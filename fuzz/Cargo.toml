@@ -11,6 +11,7 @@ cargo-fuzz = true
 [dependencies]
 cap = { version = "=0.1.2", default-features = false }
 debar-clamav-signatures = { path = "../crates/clamav-signatures" }
+debar-clamav-update-rules = { path = "../crates/clamav-update-rules" }
 debar-formats = { path = "../crates/formats" }
 debar-image = { path = "../crates/image" }
 debar-matching = { path = "../crates/matching" }
@@ -49,6 +50,13 @@ disallowed_types = "deny"
 [[bin]]
 name = "database_files"
 path = "../crates/clamav-signatures/fuzz_targets/database_files.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "whole_databases"
+path = "../crates/clamav-update-rules/fuzz_targets/whole_databases.rs"
 test = false
 doc = false
 bench = false
@@ -336,6 +344,13 @@ bench = false
 [[bin]]
 name = "signature_program_runs"
 path = "../crates/formats/fuzz_targets/signature_program_runs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rar_archives"
+path = "../crates/formats/fuzz_targets/rar_archives.rs"
 test = false
 doc = false
 bench = false

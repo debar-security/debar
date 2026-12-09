@@ -1,5 +1,6 @@
 use std::sync::LazyLock;
 
+use debar_matching::{SetupWork, WorkMeter};
 use debar_platform::input::InputError;
 
 use crate::compressed_bits::HighBitsFirst;
@@ -30,6 +31,7 @@ pub struct Bzip2<'o> {
     largest_block: u32,
     combined_crc: u32,
     state: State,
+    work: WorkMeter,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,8 +78,9 @@ enum Read<T> {
 }
 
 impl<'o> Bzip2<'o> {
-    pub const fn new(compressed: Object<'o>) -> Self {
+    pub fn new(compressed: Object<'o>) -> Self {
         Self {
+            work: compressed.work(),
             bits: HighBitsFirst::new(compressed),
             largest_block: 0,
             combined_crc: 0,
@@ -212,6 +215,8 @@ impl<'o> Bzip2<'o> {
             };
             return Ok(State::Ended(ended));
         }
+        self.work
+            .charge_setup_within_the_budget(SetupWork::Bzip2Block)?;
         Ok(match self.block()? {
             Some(Read::Value(block)) => State::Emitting(Box::new(block)),
             Some(Read::Invalid) => State::Ended(Event::Failed),
@@ -253,7 +258,9 @@ impl<'o> Bzip2<'o> {
         let mut codes = Vec::new();
         for _ in 0..groups {
             match self.code_lengths(alphabet)? {
-                Some(Read::Value(lengths)) => codes.push(PrefixCode::canonical(&lengths)),
+                Some(Read::Value(lengths)) => {
+                    codes.push(PrefixCode::canonical(&lengths, &self.work)?);
+                }
                 Some(Read::Invalid) => return Ok(Some(Read::Invalid)),
                 None => return Ok(None),
             }

@@ -123,7 +123,7 @@ fn a_process_cannot_allocate_past_the_memory_limit_it_set() {
 #[test]
 #[cfg(target_os = "linux")]
 #[cfg_attr(miri, ignore = "Miri cannot start a process")]
-fn a_confined_process_reaches_only_its_folders_and_starts_no_program_or_socket() {
+fn a_confined_process_reaches_only_its_folders_makes_no_file_and_starts_no_program_or_socket() {
     let scratch = scratch_directory("confined");
     let reading = scratch.join("reading");
     let writing = scratch.join("writing");
@@ -152,7 +152,8 @@ fn a_confined_process_reaches_only_its_folders_and_starts_no_program_or_socket()
         lines[1..],
         [
             "read inside: done",
-            "write inside: done",
+            "write a file made before: done",
+            "make a file inside: refused",
             "read outside: refused",
             "write where only reading is allowed: refused",
             "change a file's permissions: refused",

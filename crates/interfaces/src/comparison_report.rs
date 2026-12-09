@@ -6,7 +6,7 @@ use debar_platform::filesystem::{
     FileNamedWhenWritten, FilesystemError, InvalidFileName, PlainFileName, write_file_atomically,
 };
 use debar_platform::input::{InputError, ScannedFile};
-use debar_platform::mapped_file::{ExpectedAccess, MappedFile, MappingError};
+use debar_platform::mapped_file::{ExpectedAccess, MappedFile, MappingError, MappingRules};
 use debar_scan::{
     Completion, FinishedObject, LayerId, Limit, ObjectBytes, ObjectObserver, ScanFailure,
     ScanReport, ScanSettings, Verdict, scan,
@@ -55,8 +55,10 @@ pub fn write_comparison_report(
     report: &Path,
     objects: Option<&Path>,
     settings: &ScanSettings<'_>,
+    mapping_rules: &MappingRules<'_>,
 ) -> Result<(), ComparisonReportError> {
-    let mapped = MappedFile::open(image_path).map_err(ComparisonReportError::Mapping)?;
+    let mapped =
+        MappedFile::open(image_path, mapping_rules).map_err(ComparisonReportError::Mapping)?;
     let image = ready_image(&mapped).map_err(|error| match error {
         ReadyImageError::Mapping(error) => ComparisonReportError::Mapping(error),
         ReadyImageError::Image(error) => ComparisonReportError::Image(error),
@@ -282,6 +284,10 @@ pub(crate) const fn limit_name(limit: Limit) -> &'static str {
         Limit::LargestDecodedFolder => "decoded-folder-size",
         Limit::UndecodedCompression => "undecoded-compression",
         Limit::DamagedStructure => "damaged-structure",
+        Limit::MissingVolume => "missing-volume",
+        Limit::AlternateDataStream => "alternate-data-stream",
+        Limit::ServiceData => "service-data",
+        Limit::Encrypted => "encrypted",
         Limit::SectionHashBytesPerObjectByte => "section-hash-bytes-per-object-byte",
         Limit::LargestHashedSection => "largest-hashed-section",
         Limit::IconGroupEntries => "icon-group-entries",
@@ -295,6 +301,7 @@ pub(crate) const fn limit_name(limit: Limit) -> &'static str {
         Limit::RegularExpressionChoices => "regular-expression-choices",
         Limit::RegularExpressionStack => "regular-expression-stack",
         Limit::RegularExpressionInstructionsPerStep => "regular-expression-instructions-per-step",
+        Limit::WaitingCandidates => "waiting-candidates",
     }
 }
 

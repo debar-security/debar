@@ -164,7 +164,7 @@ fn matched(mut scan: PatternScan<'_, '_, '_>, object: &[u8]) -> PatternOutcomes 
 fn outcomes_of(image: &[u8], object: &[u8]) -> PatternOutcomes {
     let image = Image::open(image).unwrap();
     matched(
-        PatternScan::new(&image, request(object), || Ok(None)).unwrap(),
+        PatternScan::new(&image, request(object), object, || Ok(None)).unwrap(),
         object,
     )
 }
@@ -336,17 +336,24 @@ fn trigger_facts_belong_to_one_pass_and_survive_a_pass_matched_again() {
     let image = Image::open(&bytes).unwrap();
     let object = repeated(b"MARK.", 3);
     let first = matched(
-        PatternScan::new(&image, request(&object), || Ok(None)).unwrap(),
+        PatternScan::new(&image, request(&object), &object[..], || Ok(None)).unwrap(),
         &object,
     );
     let second = matched(
-        PatternScan::new(&image, request(&object), || Ok(None)).unwrap(),
+        PatternScan::new(&image, request(&object), &object[..], || Ok(None)).unwrap(),
         &object,
     );
     assert_eq!(facts_from(&first), [seen(3, 2)]);
     assert_eq!(facts_from(&second), [seen(3, 2)]);
     let again = matched(
-        PatternScan::reusing(&image, request(&object), || Ok(None), &first.matched_groups).unwrap(),
+        PatternScan::reusing(
+            &image,
+            request(&object),
+            &object[..],
+            || Ok(None),
+            &first.matched_groups,
+        )
+        .unwrap(),
         &object,
     );
     assert_eq!(facts_from(&again), [seen(3, 2)]);
@@ -354,6 +361,7 @@ fn trigger_facts_belong_to_one_pass_and_survive_a_pass_matched_again() {
         PatternScan::reusing(
             &image,
             request(&object),
+            &object[..],
             || Ok(None),
             &MatchedGroups::default(),
         )
@@ -381,7 +389,7 @@ const PROGRAM_COUNT_BYTES_AT_MOST: usize = 64;
 
 fn logical_state_after(image: &Image<'_>, times: usize) -> (usize, PatternOutcomes) {
     let object = repeated(b"MARK.", times);
-    let mut scan = PatternScan::new(image, request(&object), || Ok(None)).unwrap();
+    let mut scan = PatternScan::new(image, request(&object), &object[..], || Ok(None)).unwrap();
     for chunk in object.chunks(4096) {
         scan.feed(chunk).unwrap();
     }

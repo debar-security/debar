@@ -5,10 +5,12 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use debar_formats::{ProgramBounds, RunEnd, SUBSIGNATURE_FACTS, TriggerFacts, run_program};
-use debar_image::{Image, ProgramCode};
-use debar_platform::command_line::arguments;
+use debar_image::{DECLARED_LENGTH_PREFIX_BYTES, Image, ProgramCode, declared_image_length};
+use debar_platform::command_line::{arguments, environment_variables};
 use debar_platform::filesystem::{read_file, regular_files_in};
-use debar_platform::mapped_file::MappedFile;
+use debar_platform::mapped_file::{
+    DEFAULT_COPY_DIRECTORY, DEFAULT_LARGEST_COPIED, DeclaredLength, MappedFile, MappingRules,
+};
 
 const PROGRAM_WORK: u64 = 4_400_000_000;
 const PROGRAM_STATE: u64 = 1 << 20;
@@ -47,7 +49,7 @@ fn recorded_runs_in(inputs: &Path) -> Result<Vec<PathBuf>, Box<dyn std::error::E
 }
 
 fn compare(image: &Path, inputs: &Path) -> Result<bool, Box<dyn std::error::Error>> {
-    let mapped = MappedFile::open(image)?;
+    let mapped = mapped_image(image)?;
     let image = Image::open(mapped.bytes())?;
     let programs = image
         .signature_programs()?
@@ -191,4 +193,28 @@ fn facts(text: &str) -> Result<Facts, Box<dyn std::error::Error>> {
         }
     }
     Ok((counts, offsets))
+}
+
+fn mapped_image(image: &Path) -> Result<MappedFile, Box<dyn std::error::Error>> {
+    Ok(MappedFile::open(
+        image,
+        &MappingRules {
+            copy_directory: &image_copy_directory(),
+            largest_copied: DEFAULT_LARGEST_COPIED,
+            declared_length: DeclaredLength {
+                prefix_bytes: DECLARED_LENGTH_PREFIX_BYTES,
+                of: declared_image_length,
+            },
+        },
+    )?)
+}
+
+fn image_copy_directory() -> PathBuf {
+    environment_variables()
+        .into_iter()
+        .find(|(name, _)| name == "DEBAR_IMAGE__COPY_DIRECTORY")
+        .map_or_else(
+            || PathBuf::from(DEFAULT_COPY_DIRECTORY),
+            |(_, directory)| PathBuf::from(directory),
+        )
 }

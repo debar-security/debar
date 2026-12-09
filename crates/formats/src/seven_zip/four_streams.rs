@@ -180,9 +180,9 @@ impl<'o> FourStreamBytes<'o> {
             return self.after_the_conversion(0);
         }
         let mut conversion = Box::new(Conversion {
-            main: self.sub_stream_bytes(self.source.main),
-            calls: self.sub_stream_bytes(self.source.calls),
-            jumps: self.sub_stream_bytes(self.source.jumps),
+            main: self.sub_stream_bytes(self.source.main)?,
+            calls: self.sub_stream_bytes(self.source.calls)?,
+            jumps: self.sub_stream_bytes(self.source.jumps)?,
             range_coded: SubStreamBytes::new(
                 Box::new(WindowSource::new(
                     self.archive.clone(),
@@ -232,7 +232,7 @@ impl<'o> FourStreamBytes<'o> {
             self.archive.clone(),
             self.coder_source(sub_stream),
             self.reading,
-        );
+        )?;
         let mut fresh = Vec::new();
         while bytes.pull(&mut fresh)? {
             fresh.clear();
@@ -248,20 +248,20 @@ impl<'o> FourStreamBytes<'o> {
         self.source.coder_source(sub_stream)
     }
 
-    fn sub_stream_bytes(&self, sub_stream: SubStream) -> SubStreamBytes<'o> {
-        SubStreamBytes::new(
+    fn sub_stream_bytes(&self, sub_stream: SubStream) -> Result<SubStreamBytes<'o>, InputError> {
+        Ok(SubStreamBytes::new(
             Box::new(CoderBytes::new(
                 self.archive.clone(),
                 self.coder_source(sub_stream),
                 Reading::Again,
-            )),
+            )?),
             sub_stream.length,
-        )
+        ))
     }
 
     fn after_the_conversion(&self, failed_at: u64) -> Result<Stage<'o>, InputError> {
         let tail_start = self.tail_start();
-        let mut main = self.sub_stream_bytes(self.source.main);
+        let mut main = self.sub_stream_bytes(self.source.main)?;
         main.skip(failed_at.saturating_sub(tail_start))?;
         Ok(Stage::AfterTheConversion(Box::new(AfterTheConversion {
             tail_start,

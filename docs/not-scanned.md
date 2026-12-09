@@ -45,14 +45,42 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: As above: Debar produces the objects signatures were written against, and these are not among them (Constitution §2). Adding them needs a person's decision.
 - **Status**: Not planned. In force as a requirement since 2026-11-28.
 
+## RAR alternate data streams and other service data
+
+- **What**: The data of a RAR archive's service headers: NTFS alternate data streams, and access-control lists, owners, extended attributes and other service data holding bytes. Every comment other than the archive comment is service data too: one after a file header, a second one, or a RAR 1.5 to 2.x comment block outside the main header. The archive comment is scanned, and quick-open and recovery records hold no content of their own.
+- **What Debar does instead**: The data is not scanned, as the reference scanner does not scan it on the builds Debar is compatible with. The scan names `alternate-data-stream` or `service-data` among the limits reached, so it is not wholly scanned, and the entries after it are scanned (`specs/rar-archives.lazyspec.md`, "A RAR's Alternate Data Streams And Other Service Data Are Named And Not Scanned").
+- **Why**: No signature observes this data as an object (Constitution §2), but a stream can carry a payload, so it is named, never passed over silently. Scanning it would be content beyond the reference, which needs a person's decision.
+- **Status**: Not planned. The owner kept the reference scanner's behaviour and had it named on 2026-12-08.
+
 # Not yet
 
-## RAR archives
+## Compressed RAR files
 
-- **What**: RAR archives and the files in them.
-- **What Debar does instead**: The archive is matched as its own bytes; none of its files is read. With nothing detected, the file is reported not wholly scanned, naming `rar-archive` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content"). So is a RAR self-extractor found inside another file.
-- **Why**: Not built yet. Roadmap piece 6 (format modules) lists it.
-- **Status**: Not yet. Roadmap piece 6.
+- **What**: The files and comments of a RAR archive that are compressed, in every version: RAR 5 and RAR 7 (with their filters), RAR 2.9 to 4.x (LZ, PPMd and the standard filters), RAR 1.5 and 2.x (including the audio filters), and RAR 1.3 and 1.4 archives as a whole. Solid archives are compressed in the same way.
+- **What Debar does instead**: Every file header is still tested against container signatures, and stored files and the stored archive comment are scanned; any other comment, such as one stored after a file header, is service data, named and not scanned. A compressed file or comment is not scanned, and the scan names `undecoded-compression` among the limits reached and is not wholly scanned (`specs/rar-archives.lazyspec.md`, "A RAR File Debar Does Not Decode Yet Is Tested And Reported As Not Wholly Scanned"). An archive of a RAR format later than RAR 5 is not read, and names the same limit.
+- **Why**: Not built yet. Built in three steps, each its own pull request after the header walk ([#286](https://github.com/debar-security/debar/issues/286)): the RAR 5 decoder, then the RAR 2.9 to 4.x decoder, then RAR 1.5, 2.x, 1.3 and 1.4.
+- **Status**: Not yet. Planned next, in that order.
+
+## RAR comments and files the reference scanner drops
+
+- **What**: A RAR archive comment whose data fails its checksum, one in an archive whose headers up to and including its first file header fail theirs, and one its own header refuses, such as a RAR 7 comment; the entries after one that continues into a next volume, a directory included, in an archive marked as a volume; an archive whose marker starts in the last 16 bytes of the first 2 MiB and lies wholly within them; and a file header before the archive's main header.
+- **What Debar does instead**: They are not scanned, as the reference scanner does not scan them, and the scan names `damaged-structure` (the comments, the archives and the file headers before the main header) or `missing-volume` (the entries after a split one) among the limits reached, so it is not wholly scanned (`specs/rar-archives.lazyspec.md`, "A RAR's Comment Is Scanned Before Its Entries", "Each RAR Entry Is Tested Against Container Signatures By Its Name, Sizes, Encryption And Position", "A RAR Split Across Volumes Is Read As The One Volume Scanned" and "A RAR Is Read From Its Marker").
+- **Why**: Content the reference scanner does not scan must be scanned after everything it does scan, under limits of its own, so that it never takes room a detection the reference makes needs (Constitution §1). That ordering arrives with the RAR 5 self-extractors below.
+- **Status**: Not yet. Planned with the RAR 5 self-extractors, [#294](https://github.com/debar-security/debar/issues/294).
+
+## RAR 5 self-extracting archives
+
+- **What**: A RAR 5 archive inside an executable, the form a RAR 5 self-extractor takes.
+- **What Debar does instead**: The executable is matched as its own bytes; the archive in it is not found, as the reference scanner does not find it either. Nothing is named, so with nothing else detected the verdict is clean and the scan reads as wholly scanned. A RAR 1.5 to 4.x self-extractor is found and scanned.
+- **Why**: A defect: content Debar does not scan passes silently. Finding the archive and scanning it is open work in [#296](https://github.com/debar-security/debar/pull/296), for [#294](https://github.com/debar-security/debar/issues/294).
+- **Status**: Not yet. [#296](https://github.com/debar-security/debar/pull/296).
+
+## RAR 1.4 self-extracting archives
+
+- **What**: A RAR 1.4 archive inside an executable, the form a RAR 1.4 self-extractor takes.
+- **What Debar does instead**: The executable is matched as its own bytes; the archive in it is not found, as the reference scanner does not find it either. Nothing is named, so the verdict is clean and the scan reads as wholly scanned. A RAR 1.4 archive found inside a file typed RAR is not decoded and names `undecoded-compression` ("Compressed RAR files" above).
+- **Why**: A defect: content Debar does not scan passes silently. [#326](https://github.com/debar-security/debar/issues/326) tracks finding the archive and naming it.
+- **Status**: Not yet. [#326](https://github.com/debar-security/debar/issues/326).
 
 ## CAB folders compressed with LZX
 
@@ -82,21 +110,22 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: Not built yet. Roadmap piece 6.
 - **Status**: Not yet. Roadmap piece 6.
 
-## Password-protected ZIP, 7z and OLE2 content
+## Password-protected ZIP, 7z, RAR and OLE2 content
 
-- **What**: Content that needs a password: encrypted ZIP members, encrypted 7z folders and headers, and the encrypted parts of an OLE2 document.
+- **What**: Content that needs a password: encrypted ZIP members, encrypted 7z folders and headers, encrypted RAR files and headers, and the encrypted parts of an OLE2 document.
 - **What Debar does instead**: Nothing is decrypted.
   - A stored ZIP member flagged as encrypted is matched as the bytes the archive stores for it.
   - A compressed ZIP member flagged as encrypted, a deflated one for example, is decoded as if it were not encrypted. When that decoding fails, the member produces no object and nothing of it is matched on its own.
   - An archive with an encrypted header has no entry tested or scanned. In an archive with a readable header, no file of an encrypted folder is scanned, and the files of its other folders are.
   - A protected OLE2 document's streams are matched as stored.
-  - With nothing detected, the file is reported not wholly scanned, naming `encrypted-archive-member` or `encrypted-document` with the cause `encrypted` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
+  - An encrypted RAR file is tested and not scanned, and an archive with encrypted headers has no entry tested or scanned; either names `encrypted` among the limits reached, so the scan is not wholly scanned. A RAR 5 file whose encryption record has a version other than 0 is tested as not encrypted and its stored bytes are matched as stored, as the reference scanner does, and it names `encrypted` too (`specs/rar-archives.lazyspec.md`, "An Encrypted RAR File Is Tested And Not Scanned").
+  - For the ZIP, 7z and OLE2 content above, with nothing detected, the file is reported not wholly scanned, naming `encrypted-archive-member` or `encrypted-document` with the cause `encrypted` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
 - **Why**: Not built yet. Debar tries no password: reading a password database is listed as not built (`architecture-overview/ARCHITECTURE.md`, "What is not scanned").
 - **Status**: Not yet. Reported; decrypting is not built.
 
 ## 7z folders compressed by a method Debar does not read
 
-- **What**: A 7z folder that is not encrypted (see "Password-protected ZIP, 7z and OLE2 content") and is not one of these: a single copy, LZMA, LZMA2 or PPMd coder; one of them followed by the x86 or ARM branch filter; or BCJ2 with its main, call and jump streams each copy, LZMA, LZMA2 or PPMd. That leaves out other methods such as Deflate, and other filters such as Delta and the PowerPC, IA-64, SPARC, ARM Thumb and ARM64 branch filters, alone or after LZMA2.
+- **What**: A 7z folder that is not encrypted (see "Password-protected ZIP, 7z, RAR and OLE2 content") and is not one of these: a single copy, LZMA, LZMA2 or PPMd coder; one of them followed by the x86 or ARM branch filter; or BCJ2 with its main, call and jump streams each copy, LZMA, LZMA2 or PPMd. That leaves out other methods such as Deflate, and other filters such as Delta and the PowerPC, IA-64, SPARC, ARM Thumb and ARM64 branch filters, alone or after LZMA2.
 - **What Debar does instead**: The file that starts the folder's decoding is not scanned. Each later file of that folder is cut from what was decoded before the failure, followed by zeros, and is scanned when its own check holds or it has none. The scan names `damaged-structure` among the limits reached, and with nothing detected is reported not wholly scanned (`specs/seven-zip-archives.lazyspec.md`).
 - **Why**: Not built yet. [#263](https://github.com/debar-security/debar/issues/263) is where it is decided which of them to build.
 - **Status**: Not yet. [#263](https://github.com/debar-security/debar/issues/263).
@@ -166,17 +195,10 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 ## Windows executables packed by a packer Debar does not unpack
 
-- **What**: Windows executables packed by a packer other than UPX: MEW, Upack, FSG, Petite, PESpin, yC, WWPack32, ASPack and NsPack, and 64-bit executables packed by any packer, UPX included. 32-bit executables packed by UPX's NRV2B, NRV2D and NRV2E methods are unpacked and the unpacked image scanned (`specs/packed-executables.lazyspec.md`).
+- **What**: Windows executables packed by a packer other than UPX: MEW, Upack, FSG, Petite, PESpin, yC, WWPack32, ASPack and NsPack, and 64-bit executables packed by any packer, UPX included. 32-bit executables packed by UPX's NRV2B, NRV2D and NRV2E methods, and by its LZMA method, are unpacked and the unpacked image scanned (`specs/packed-executables.lazyspec.md`).
 - **What Debar does instead**: The executable is matched as its packed bytes; what it unpacks to is never looked at, and Debar recognises none of these packers, so nothing says so. The reference scanner unpacks no 64-bit executable either. An otherwise complete scan with nothing detected reports the file nothing found, not not wholly scanned: open work, [#314](https://github.com/debar-security/debar/issues/314).
 - **Why**: Not built yet. Roadmap piece 6 lists the unpackers; [#314](https://github.com/debar-security/debar/issues/314) builds them.
 - **Status**: Not yet. [#314](https://github.com/debar-security/debar/issues/314).
-
-## UPX's LZMA method
-
-- **What**: 32-bit Windows executables packed by UPX with its LZMA method.
-- **What Debar does instead**: The executable is matched as its packed bytes; its LZMA decompressor is recognised, and the scan names `undecoded-compression`, or `decoder` when the executable needs more memory than `memory.decoder` allows, and is reported not wholly scanned (`specs/packed-executables.lazyspec.md`, "A Packed Executable That Does Not Unpack Is Scanned As Its Packed Bytes Alone" and "An Unpacked Image Past A Limit Is Not Unpacked And Names The Limit").
-- **Why**: Not built yet; planned next after the NRV methods. [#252](https://github.com/debar-security/debar/issues/252) builds it.
-- **Status**: Not yet. [#252](https://github.com/debar-security/debar/issues/252).
 
 ## Executables embedded in other files
 

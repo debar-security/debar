@@ -135,6 +135,17 @@ impl LogicalFindings {
     }
 }
 
+pub(crate) struct StartsLeftToCount<'s> {
+    pub(crate) left: usize,
+    recorded: &'s [u64],
+}
+
+impl StartsLeftToCount<'_> {
+    pub(crate) fn already_recorded(&self, start: u64) -> bool {
+        self.recorded.binary_search(&start).is_ok()
+    }
+}
+
 pub(crate) enum CountedMatches {
     Once,
     EachStart(Vec<u64>),
@@ -212,6 +223,7 @@ pub(crate) struct LogicalState<'m> {
     program_counts: BTreeMap<u32, ProgramCount>,
     armed: Vec<u64>,
     armed_in_order: Vec<u32>,
+    left_incomplete: Vec<u64>,
     second_pass_wanted: bool,
 }
 
@@ -248,6 +260,7 @@ impl<'m> LogicalState<'m> {
             program_counts: BTreeMap::new(),
             armed: Vec::new(),
             armed_in_order: Vec::new(),
+            left_incomplete: Vec::new(),
             second_pass_wanted: false,
         }
     }
@@ -257,6 +270,10 @@ impl<'m> LogicalState<'m> {
             group: self.group,
             reason,
         })
+    }
+
+    pub(crate) fn leave_incomplete(&mut self, id: LogicalSignatureId) {
+        set_bit(&mut self.left_incomplete, id.0, self.view.signature_count());
     }
 
     pub(crate) fn is_armed(&self, id: LogicalSignatureId) -> bool {
@@ -303,11 +320,11 @@ impl<'m> LogicalState<'m> {
             ))
     }
 
-    pub(crate) fn counts_each_match(
+    pub(crate) fn starts_left_to_count(
         &self,
         id: LogicalSignatureId,
         index: u16,
-    ) -> Result<bool, PatternScanError> {
+    ) -> Result<Option<StartsLeftToCount<'_>>, PatternScanError> {
         let record = self
             .view
             .signature(id)
@@ -316,7 +333,26 @@ impl<'m> LogicalState<'m> {
             .view
             .subsignature(&record, index)
             .map_err(|reason| self.malformed(reason))?;
-        Ok(subsignature.ceiling > 1 || runs_a_program(&record))
+        if runs_a_program(&record) {
+            return Ok(Some(StartsLeftToCount {
+                left: usize::MAX,
+                recorded: &[],
+            }));
+        }
+        if subsignature.ceiling <= 1 {
+            return Ok(None);
+        }
+        let global = record
+            .first_subsignature
+            .checked_add(u32::from(index))
+            .ok_or_else(|| self.malformed(LogicalGroupMalformed::Layout))?;
+        let count = self.counts.get(&global);
+        let matches = count.map_or(0, SubsignatureCount::matches);
+        Ok(Some(StartsLeftToCount {
+            left: usize::try_from(subsignature.ceiling.saturating_sub(matches))
+                .unwrap_or(usize::MAX),
+            recorded: count.map_or(&[][..], |count| count.starts.as_slice()),
+        }))
     }
 
     pub(crate) fn count(
@@ -510,7 +546,11 @@ impl<'m> LogicalState<'m> {
         candidates.extend(self.view.holding_with_no_matches().map(|id| id.0));
         candidates.sort_unstable();
         candidates.dedup();
-        for id in candidates.into_iter().map(LogicalSignatureId) {
+        for id in candidates
+            .into_iter()
+            .filter(|id| !bit_is_set(&self.left_incomplete, *id))
+            .map(LogicalSignatureId)
+        {
             let record = self
                 .view
                 .signature(id)

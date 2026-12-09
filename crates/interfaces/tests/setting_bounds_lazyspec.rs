@@ -31,11 +31,13 @@ use debar_interfaces::{
     ComparisonReportError, EffectiveSettings, GivenSettings, write_comparison_report,
 };
 use debar_matching::{
-    DigestNeed, GroupSelection, MeasuredIcon, MeasuredPoint, ObjectContext, ObjectDigests,
-    PatternRequest, PatternSettings, SecondPassRoute, UnwantedCategories, WorkMeter, scan_object,
+    DEFAULT_WAITING_CANDIDATES, DigestNeed, GroupSelection, MeasuredIcon, MeasuredPoint,
+    ObjectContext, ObjectDigests, PatternRequest, PatternSettings, SecondPassRoute,
+    UnwantedCategories, WorkMeter, scan_object,
 };
-use debar_platform::filesystem::{publish_read_only_file, write_file_atomically};
+use debar_platform::filesystem::{publish_read_only_file, regular_files_in, write_file_atomically};
 use debar_platform::input::{InputError, ScannedFile};
+use debar_platform::mapped_file::{CopyRefusal, MappedFile, MappingError};
 use debar_platform::spill::{KeyPagesError, SpillSetupError, SpillWriteError};
 use debar_platform::threads::{ThreadCount, each_in_parallel};
 use debar_scan::{
@@ -1187,7 +1189,16 @@ fn a_comparison_report_spills_into_the_spill_its_caller_gives() {
             spill: SpillOfTheProcess(spill),
             ..settings(&[("memory.produced-bytes", "0B".to_owned())])
         };
-        write_comparison_report(&image, &input, &report, None, &settings)
+        write_comparison_report(
+            &image,
+            &input,
+            &report,
+            None,
+            &settings,
+            &EffectiveSettings::defaults()
+                .command_settings()
+                .mapping_rules(),
+        )
     };
 
     let into_a_directory_that_exists = report_with(&ProcessSpill::in_directory(
@@ -1929,6 +1940,13 @@ fn logical_image_and_bodies(
     signatures: &[(&str, Expression, Vec<Subsignature>)],
     bodies: &[(&str, &[u8])],
 ) -> Vec<u8> {
+    logical_builder(signatures, bodies).finish().unwrap()
+}
+
+fn logical_builder(
+    signatures: &[(&str, Expression, Vec<Subsignature>)],
+    bodies: &[(&str, &[u8])],
+) -> ImageBuilder {
     let mut builder = builder_typing(MARK, ObjectKind::BinaryData);
     builder.add_type_magic(MagicTable::Files, 0, GZIP_MAGIC, ObjectKind::Gzip);
     builder.add_type_magic(MagicTable::Files, 0, XZ_MAGIC, ObjectKind::Xz);
@@ -1961,7 +1979,7 @@ fn logical_image_and_bodies(
     for (name, body) in bodies {
         add_body(&mut builder, RAW, name, body);
     }
-    builder.finish().unwrap()
+    builder
 }
 
 fn backtracking_image(tree: ExpressionTree) -> Vec<u8> {
@@ -2747,6 +2765,41 @@ fn memory_whole_object_bytes_leaves_detections_unchanged_and_counts_reading_or_p
     a_backreference_across_pages_is_charged_and_never_silently_cut(REQUIREMENT);
     bytes_in_memory_are_matched_where_they_are(REQUIREMENT);
     recognition_spends_the_same_work_at_any_setting(REQUIREMENT);
+    a_candidate_waiting_far_ahead_is_detected_at_any_value(REQUIREMENT);
+}
+
+fn a_candidate_waiting_far_ahead_is_detected_at_any_value(requirement: &str) {
+    let mut builder = logical_builder(&[], &[]);
+    waits_for_the_end(&mut builder);
+    let image = builder.finish().unwrap();
+    let object = found_at_the_end_after_waiting(b"");
+    for value in [Some("0B"), Some("256KiB"), None] {
+        let given: Vec<(&str, String)> = value
+            .map(|value| ("memory.whole-object-bytes", value.to_owned()))
+            .into_iter()
+            .collect();
+        let (found, limits, _) = found_and_limits(&image, &object, &given);
+        assert_eq!(
+            (found, limits),
+            (vec![WAITS_FOR_THE_END.to_owned()], Vec::new()),
+            "{requirement}: a candidate waiting far ahead at {value:?}"
+        );
+    }
+    let waiting = Image::open(&image).unwrap();
+    let nothing_waits = logical_builder(&[], &[]).finish().unwrap();
+    let nothing_waits = Image::open(&nothing_waits).unwrap();
+    let path = file_holding("whole-object-bytes-waiting-far-ahead", &object);
+    for (value, read_again) in [("64KiB", true), ("512KiB", false)] {
+        let given = whole_object_bytes(Some(value));
+        let waited = scanned_whole(&waiting, &path, &given).bytes_read_again;
+        let without = scanned_whole(&nothing_waits, &path, &given).bytes_read_again;
+        println!("bytes read again at {value}: {waited} waiting, {without} with nothing waiting");
+        assert_eq!(
+            waited > without,
+            read_again,
+            "{requirement}: a candidate waiting across {WAITED_ACROSS_BYTES} bytes at {value} read {waited} bytes again, {without} with nothing waiting"
+        );
+    }
 }
 
 fn the_scan_time_is_reached_alike(image: &Image<'_>, path: &std::path::Path, requirement: &str) {
@@ -4814,4 +4867,314 @@ fn a_rescan_refused_at_the_deepest_level_keeps_the_detections_of_the_pass(
     let limits: Vec<Limit> = report.limits.iter().map(|reached| reached.limit).collect();
     assert_eq!(found, [LIKE_THE_LAST_ICON, UNCONDITIONAL], "{requirement}");
     assert_eq!(limits, [Limit::DeepestLevel], "{requirement}");
+}
+
+const COPIED_MEBIBYTE: u64 = 1024 * 1024;
+
+#[test]
+fn image_largest_copied_bounds_the_image_copied_before_it_is_mapped() {
+    const REQUIREMENT: &str = "image.largest-copied Bounds The Image Copied Before It Is Mapped";
+    let copy_directory = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("largest-copied-absent");
+    let command = EffectiveSettings::from_given(&GivenSettings {
+        settings_file: None,
+        environment: Vec::new(),
+        command_line: vec![
+            ("image.largest-copied".to_owned(), "1MiB".to_owned()),
+            (
+                "image.copy-directory".to_owned(),
+                copy_directory.display().to_string(),
+            ),
+        ],
+    })
+    .unwrap()
+    .command_settings();
+
+    let too_large = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("largest-copied-image");
+    publish_read_only_file(
+        &too_large,
+        &vec![0; usize::try_from(2 * COPIED_MEBIBYTE).unwrap()],
+    )
+    .unwrap();
+    let refused = MappedFile::open_copied(&too_large, &command.mapping_rules());
+    assert!(
+        matches!(
+            &refused,
+            Err(MappingError::NotCopied {
+                refusal: CopyRefusal::TooLarge { length, largest },
+                ..
+            }) if *length == 2 * COPIED_MEBIBYTE && *largest == COPIED_MEBIBYTE
+        ),
+        "{REQUIREMENT}: {:?}",
+        refused.as_ref().err()
+    );
+    let message = refused.err().unwrap().to_string();
+    assert!(
+        message.contains("2097152") && message.contains("1048576"),
+        "{REQUIREMENT}: {message}"
+    );
+    assert!(
+        regular_files_in(&copy_directory).is_err(),
+        "{REQUIREMENT}: nothing is made in image.copy-directory"
+    );
+
+    for refused in ["unbounded", "2TiB"] {
+        let given = GivenSettings {
+            settings_file: None,
+            environment: Vec::new(),
+            command_line: vec![("image.largest-copied".to_owned(), refused.to_owned())],
+        };
+        assert!(
+            EffectiveSettings::from_given(&given).is_err(),
+            "{REQUIREMENT}: {refused}"
+        );
+    }
+}
+
+const WAITS_FOR_THE_END: &str = "Test.WaitsForTheEnd";
+const FOUND_AT_THE_END: &[u8] = b"AxB";
+const WAITED_ACROSS_BYTES: u32 = 256 * 1024;
+const MORE_THAN_THE_DEFAULT_WAIT: u64 = DEFAULT_WAITING_CANDIDATES + 1;
+
+fn waits_for_the_end(builder: &mut ImageBuilder) {
+    builder
+        .add_pattern_signature(&PatternSignature {
+            group: RAW,
+            category: Category::Malware,
+            placement: Placement::FromStart {
+                distance: 0,
+                shift: WAITED_ACROSS_BYTES,
+            },
+            report_rank: 0,
+            pattern: &exact(FOUND_AT_THE_END),
+            outcome: PatternOutcome::Detection {
+                name: WAITS_FOR_THE_END,
+                indicator: Indicator::Strong,
+            },
+        })
+        .unwrap();
+}
+
+fn found_at_the_end_after_waiting(before_the_wait: &[u8]) -> Vec<u8> {
+    let mut object = marked(&[before_the_wait]);
+    let waited = usize::try_from(WAITED_ACROSS_BYTES).unwrap();
+    object.resize(waited.saturating_sub(FOUND_AT_THE_END.len()), b'z');
+    object.extend_from_slice(FOUND_AT_THE_END);
+    object
+}
+
+const ACROSS_A_LONG_GAP: &str = "Test.AcrossALongGap";
+const SHORT_PATTERN: &str = "Test.ShortPattern";
+const LONG_GAP_BYTES: u32 = 10_000;
+
+fn a_long_gap_waits_where_a_short_pattern_does_not(requirement: &str) {
+    let across_a_long_gap = Pattern {
+        before: None,
+        elements: b"ABCD"
+            .iter()
+            .map(|byte| PatternElement::Byte(MaskedByte::exactly(*byte)))
+            .chain([
+                PatternElement::Gap {
+                    minimum: LONG_GAP_BYTES,
+                    maximum: Some(LONG_GAP_BYTES),
+                },
+                PatternElement::Byte(MaskedByte::exactly(b'Z')),
+            ])
+            .collect(),
+        after: None,
+    };
+    let mut object = b"ABCD".to_vec();
+    object.resize(
+        object
+            .len()
+            .saturating_add(usize::try_from(LONG_GAP_BYTES).unwrap()),
+        b'z',
+    );
+    object.push(b'Z');
+    let zero = [("memory.waiting-candidates", "0".to_owned())];
+    for (name, pattern, waits) in [
+        (ACROSS_A_LONG_GAP, across_a_long_gap, true),
+        (SHORT_PATTERN, exact(b"ABCD"), false),
+    ] {
+        let mut builder = logical_builder(&[], &[]);
+        builder
+            .add_pattern_signature(&PatternSignature {
+                group: RAW,
+                category: Category::Malware,
+                placement: Placement::Anywhere,
+                report_rank: 0,
+                pattern: &pattern,
+                outcome: PatternOutcome::Detection {
+                    name,
+                    indicator: Indicator::Strong,
+                },
+            })
+            .unwrap();
+        let image = builder.finish().unwrap();
+        let (found, limits, completion) = found_and_limits(&image, &object, &zero);
+        if waits {
+            assert_eq!(
+                (found, limits),
+                (Vec::<String>::new(), vec![Limit::WaitingCandidates]),
+                "{requirement}: an anchor followed by a gap of {LONG_GAP_BYTES} bytes waits and is given up at 0"
+            );
+            assert!(
+                matches!(completion, Completion::LimitReached),
+                "{requirement}: {completion:?}"
+            );
+        } else {
+            assert_eq!(
+                (found, limits),
+                (vec![name.to_owned()], Vec::new()),
+                "{requirement}: a short anchored pattern does not wait at 0"
+            );
+            assert!(
+                matches!(completion, Completion::Complete),
+                "{requirement}: {completion:?}"
+            );
+        }
+    }
+}
+
+const ABSENT_AT_THE_END: &str = "Test.AbsentAtTheEnd";
+const LOST_NOTHING: &str = "Test.LostNothing";
+
+fn a_given_up_subsignature_is_not_counted_as_absent(requirement: &str) {
+    let waits_for_the_end = Subsignature::Content(ContentSubsignature {
+        placement: Placement::FromStart {
+            distance: 0,
+            shift: WAITED_ACROSS_BYTES,
+        },
+        patterns: vec![exact(FOUND_AT_THE_END)],
+    });
+    let absent_and_other = Expression::All(Box::new(found_exactly(0, 0)), Box::new(leaf(1)));
+    let image = logical_image(&[
+        (
+            ABSENT_AT_THE_END,
+            absent_and_other,
+            vec![waits_for_the_end, content(b"OTHERBODY")],
+        ),
+        (LOST_NOTHING, leaf(0), vec![content(b"OTHERBODY")]),
+    ]);
+    let object = found_at_the_end_after_waiting(b"....OTHERBODY....");
+    let setting = "memory.waiting-candidates";
+    for (value, limits) in [
+        (Some("0"), vec![Limit::WaitingCandidates]),
+        (None, Vec::new()),
+    ] {
+        let given: Vec<(&str, String)> = value
+            .map(|value| (setting, value.to_owned()))
+            .into_iter()
+            .collect();
+        let (found, named, _) = found_and_limits(&image, &object, &given);
+        assert_eq!(
+            (found, named),
+            (vec![LOST_NOTHING.to_owned()], limits),
+            "{requirement}: at {value:?}, a logical signature whose subsignature was given up is not evaluated as if it were absent"
+        );
+    }
+}
+
+#[test]
+fn memory_waiting_candidates_bounds_the_candidates_kept_waiting_for_bytes_far_ahead() {
+    const REQUIREMENT: &str =
+        "memory.waiting-candidates Bounds The Candidates Kept Waiting For Bytes Far Ahead";
+    let mut builder = logical_builder(&[], &[]);
+    waits_for_the_end(&mut builder);
+    let image = builder.finish().unwrap();
+    let object = found_at_the_end_after_waiting(b"");
+    let setting = "memory.waiting-candidates";
+    let (found, limits, completion) =
+        found_and_limits(&image, &object, &[(setting, "0".to_owned())]);
+    assert_eq!(
+        (found, limits),
+        (Vec::<String>::new(), vec![Limit::WaitingCandidates]),
+        "{REQUIREMENT}: a candidate waiting past the bound is given up and the bound named"
+    );
+    assert!(
+        matches!(completion, Completion::LimitReached),
+        "{REQUIREMENT}: the scan that reached the bound is not complete: {completion:?}"
+    );
+    a_long_gap_waits_where_a_short_pattern_does_not(REQUIREMENT);
+    a_given_up_subsignature_is_not_counted_as_absent(REQUIREMENT);
+    for allowed in [None, Some("1"), Some("unbounded")] {
+        let given: Vec<(&str, String)> = allowed
+            .map(|value| (setting, value.to_owned()))
+            .into_iter()
+            .collect();
+        let (found, limits, completion) = found_and_limits(&image, &object, &given);
+        assert_eq!(
+            (found, limits),
+            (vec![WAITS_FOR_THE_END.to_owned()], Vec::new()),
+            "{REQUIREMENT}: allowed more ({allowed:?}), the waiting signature is detected"
+        );
+        assert!(
+            matches!(completion, Completion::Complete),
+            "{REQUIREMENT}: allowed more ({allowed:?}), the scan is complete: {completion:?}"
+        );
+    }
+
+    let names: Vec<String> = (0..MORE_THAN_THE_DEFAULT_WAIT)
+        .map(|index| format!("Test.WaitsInTurn{index}"))
+        .collect();
+    let mut builder = logical_builder(&[], &[]);
+    for name in &names {
+        builder
+            .add_pattern_signature(&PatternSignature {
+                group: RAW,
+                category: Category::Malware,
+                placement: Placement::FromStart {
+                    distance: 0,
+                    shift: WAITED_ACROSS_BYTES,
+                },
+                report_rank: 0,
+                pattern: &exact(FOUND_AT_THE_END),
+                outcome: PatternOutcome::Detection {
+                    name,
+                    indicator: Indicator::Strong,
+                },
+            })
+            .unwrap();
+    }
+    let many_waiting = builder.finish().unwrap();
+    let (_, limits, completion) = found_and_limits(&many_waiting, &object, &[]);
+    assert_eq!(
+        limits,
+        vec![Limit::WaitingCandidates],
+        "{REQUIREMENT}: more candidates waiting at once than the default name the bound"
+    );
+    assert!(
+        matches!(completion, Completion::LimitReached),
+        "{REQUIREMENT}: past the default the scan is not complete: {completion:?}"
+    );
+
+    let both = Expression::All(Box::new(leaf(0)), Box::new(leaf(1)));
+    let mut builder = logical_builder(
+        &[(
+            IN_THE_SECOND_PASS,
+            both,
+            vec![content(b"RAREBODY"), content(b"OTHERBODY")],
+        )],
+        &[],
+    );
+    waits_for_the_end(&mut builder);
+    let image = builder.finish().unwrap();
+    let object = found_at_the_end_after_waiting(b"....OTHERBODY....RAREBODY....");
+    let given = [(setting, "0".to_owned())];
+    assert!(
+        second_pass_route(&image, &object, &given).is_some(),
+        "{REQUIREMENT}: the object takes a second pass"
+    );
+    let (found, limits, completion) = found_and_limits(&image, &object, &given);
+    assert_eq!(
+        (found, limits),
+        (
+            vec![IN_THE_SECOND_PASS.to_owned()],
+            vec![Limit::WaitingCandidates]
+        ),
+        "{REQUIREMENT}: the bound reached in the first pass stays named after the second"
+    );
+    assert!(
+        matches!(completion, Completion::LimitReached),
+        "{REQUIREMENT}: after a second pass the scan is still not complete: {completion:?}"
+    );
 }

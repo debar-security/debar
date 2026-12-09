@@ -104,6 +104,7 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 - Regular expressions, those matched by backtracking among them, byte comparisons and regular expressions placed from the object's end give the same detections at `0B`, at `256KiB` and at the default, in scans that reach no limit.
 - At a value below an object's size, an object larger than one 128 KiB page read whose bytes are not already in memory is not held whole while it is matched; where the default holds that object whole, the scan reads more of the file again than at the default.
 - An object held whole in memory, such as a PDF stream produced and held, is matched where it is at any value.
+- A signature candidate waiting for bytes far ahead, such as a subsignature placed anywhere in a section, is detected at `0B`, at `256KiB` and at the default; while the span it waits across is no larger than the value, its bytes are held, and past it they are read again when it is verified.
 - An object kept in the scan's byte store, such as a decompressed gzip or xz file or a ZIP member, is paged like a file at a value below its size: it gives the same detections, and its reads again are charged.
 - Reading part of an object again within one search, as a backreference to bytes far before it does, and producing an object's bytes again, such as decoding them, count against `limits.scan-time`, so a smaller setting can reach the scan time limit sooner.
 - A scan that reaches the scan time limit names `scan-time` among the limits reached; at no setting does it end with fewer detections without naming it.
@@ -113,6 +114,16 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 
 - The second pass over an object holds at most this many of the programs the first pass armed.
 - A logical signature whose subsignature is matched in the second pass is detected at `0`, `1`, the default and `unbounded`.
+
+## memory.waiting-candidates Bounds The Candidates Kept Waiting For Bytes Far Ahead
+
+- When more candidates than it wait for bytes far ahead, counting the later candidates of the same signatures held behind them, every one of them is given up and not detected through; `waiting-candidates` is named among the limits reached and the scan is not complete.
+- A logical signature whose subsignature lost a candidate given up is not evaluated, so one that holds when that subsignature is absent is not detected; a logical signature that lost nothing is.
+- At the default, an object whose signatures place more candidates than it waiting at once names it.
+- A signature whose anchor is followed by a gap of 10,000 bytes waits for bytes far ahead too: at `0` it is given up and the bound named, while a short anchored signature at `0` is detected and the scan complete.
+- The bound stays named when the object then takes a second pass.
+- Allowed more, the same signature is detected, no limit is named and the scan is complete.
+- It takes a whole number, or `unbounded`.
 
 ## memory.produced-bytes Leaves Detections Unchanged In A PDF's Object Streams
 
@@ -136,3 +147,8 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 - A BCJ2 folder declaring 1 GiB or less whose PPMd models each need no more than 1 GiB, and together need more memory than this, has none of its files scanned; `decoder` is named among the limits reached, and the scan is not wholly scanned.
 - A BCJ2 folder whose conversion writes over more of its own main stream than this is decoded only up to that point; `decoder` is named among the limits reached, and the scan is not wholly scanned.
 - A BCJ2 folder whose conversion fails and whose main stream then refers back further than this is decoded only up to that reference, and its first file is not scanned; `damaged-structure` and `decoder` are both named among the limits reached.
+
+## image.largest-copied Bounds The Image Copied Before It Is Mapped
+
+- An image larger than this is refused before anything is made in `image.copy-directory`, naming its size and this setting's.
+- It takes no `unbounded`, and a value over 1 TiB is refused.

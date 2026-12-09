@@ -20,8 +20,10 @@ mod flash;
 mod gzip;
 mod held_bytes;
 mod html;
+mod inflater;
 mod limits;
 mod little_endian;
+mod lzma2_chunks;
 mod lzma_decoder;
 mod lzma_history;
 mod lzma_range_coder;
@@ -35,6 +37,7 @@ mod pdf;
 mod plain_text;
 mod prefix_codes;
 mod pulled;
+mod rar;
 mod seven_zip;
 mod signature_program;
 mod tar;
@@ -76,6 +79,7 @@ pub use mach_o_universal::{MACH_O_UNIVERSAL_BINARIES, MachOUniversalBinaries};
 pub use ole2::{OLE2_DOCUMENTS, Ole2Documents};
 pub use pdf::{PDF_DOCUMENTS, PdfDocuments};
 pub use plain_text::{PLAIN_TEXT, PlainText, SCRIPT_TEXT, ScriptText};
+pub use rar::{RAR_ARCHIVES, RarArchives};
 pub use seven_zip::{SEVEN_ZIP_ARCHIVES, SevenZipArchives};
 pub use signature_program::{
     ProgramBounds, ProgramFault, ProgramLimit, ProgramRun, RunEnd, SUBSIGNATURE_FACTS,
@@ -97,6 +101,7 @@ pub const BUILT_IN_MODULES: &[&dyn FormatModule] = &[
     &XZ_FILES,
     &SEVEN_ZIP_ARCHIVES,
     &CABINET_ARCHIVES,
+    &RAR_ARCHIVES,
     &TAR_ARCHIVES,
     &CPIO_ARCHIVES,
     &MACH_O_UNIVERSAL_BINARIES,

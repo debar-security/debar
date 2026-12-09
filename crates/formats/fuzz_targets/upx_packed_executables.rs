@@ -22,7 +22,7 @@ static ALLOCATOR: Cap<System> = Cap::new(System, usize::MAX);
 const MEMORY_BOUND_BYTES: usize = 48 * 1024 * 1024;
 const FILE_SIZE_STEP: u64 = 64 * 1024;
 const SCAN_SIZE_STEP: u64 = 256 * 1024;
-const SETTINGS_BYTES: usize = 4;
+const SETTINGS_BYTES: usize = 5;
 const WINDOWS_MAGIC: &[u8] = b"MZ";
 const GENERIC: SignatureGroup = SignatureGroup(0);
 const RECOGNITION: SignatureGroup = SignatureGroup(15);
@@ -44,6 +44,27 @@ const NAMED_DECOMPRESSORS: [[u8; 13]; 4] = [
         0xeb, 0x52, 0x31, 0xc9, 0x83, 0xe8, 0x03, 0x72, 0x11, 0xc1, 0xe0, 0x08, 0x8a,
     ],
 ];
+
+const LZMA_STUB_CHOSEN: u8 = 0x80;
+const LOADS_FROM_THE_ONE_SKEW: u8 = 0x02;
+const THE_ONE_SKEW: u32 = 0x15;
+const PACKED_DATA_ADDRESS_AT: usize = 2;
+const LZMA_OUTPUT_LENGTH_AT: usize = 0x21;
+const LZMA_FIXED_PROPERTIES_AT: usize = 0x2f;
+const LZMA_FIXED_PROPERTIES_STUB: [u8; 20] = [
+    0x56, 0x83, 0xc3, 0x04, 0x53, 0x50, 0xc7, 0x03, 0x03, 0x00, 0x02, 0x00, 0x90, 0x90, 0x90, 0x90,
+    0x90, 0x55, 0x57, 0x56,
+];
+const LZMA_LATER_STUB: [u8; 19] = [
+    0x56, 0x83, 0xc3, 0x04, 0x53, 0x50, 0xc7, 0x03, 0x03, 0x00, 0x02, 0x00, 0x55, 0x57, 0x56, 0x53,
+    0x83, 0xec, 0x7c,
+];
+const LZMA_READ_OUTPUT_LENGTH_AT: usize = 0x2b;
+const LZMA_READ_PROPERTIES_AT: usize = 0x41;
+const LZMA_READ_STUB_START_AT: usize = 0x39;
+const LZMA_READ_STUB_START: [u8; 8] = [0x56, 0x83, 0xc3, 0x04, 0x53, 0x50, 0xc7, 0x03];
+const LZMA_READ_STUB_END_AT: usize = 0x45;
+const LZMA_READ_STUB_END: [u8; 8] = [0x90, 0x90, 0x90, 0x55, 0x57, 0x56, 0x53, 0x83];
 
 fn exact(text: &[u8]) -> Pattern {
     Pattern {
@@ -124,22 +145,42 @@ fn put(bytes: &mut [u8], at: usize, field: &[u8]) {
     }
 }
 
-fn wrapped(packed: &[u8], named: u8, room_steps: u8) -> Vec<u8> {
+fn wrapped(packed: &[u8], named: u8, room_steps: u8, lzma_choices: u8) -> Vec<u8> {
     let entry_at_in_data = packed.len().next_multiple_of(16);
     let mut data = packed.to_vec();
     data.resize(entry_at_in_data, 0);
+    let room = ROOM_STEP.saturating_mul(u32::from(room_steps % LZMA_STUB_CHOSEN).saturating_add(1));
+    let packed_at = UNPACKED_AT.saturating_add(room);
     let mut entry_code = vec![0u8; ENTRY_CODE_BYTES];
     put(&mut entry_code, 0, &[0x60, 0xbe]);
-    if let Some(decompressor) = NAMED_DECOMPRESSORS.get(usize::from(named % 4)) {
+    if lzma_choices & LOADS_FROM_THE_ONE_SKEW == LOADS_FROM_THE_ONE_SKEW {
+        let address = IMAGE_BASE
+            .saturating_add(packed_at)
+            .saturating_add(THE_ONE_SKEW);
+        put(
+            &mut entry_code,
+            PACKED_DATA_ADDRESS_AT,
+            &address.to_le_bytes(),
+        );
+    }
+    if room_steps >= LZMA_STUB_CHOSEN {
+        let shortfall = ROOM_STEP.saturating_mul(u32::from((lzma_choices >> 2) % 8));
+        let stub = LzmaStubChoice {
+            form: lzma_choices % 3,
+            output_length: room.saturating_sub(shortfall),
+            properties: u32::from(room_steps % 16)
+                | (u32::from((lzma_choices >> 5) % 6) << 8)
+                | (u32::from(named % 6) << 16),
+        };
+        put_lzma_stub(&mut entry_code, &stub);
+    } else if let Some(decompressor) = NAMED_DECOMPRESSORS.get(usize::from(named % 4)) {
         put(&mut entry_code, DECOMPRESSOR_NAMED_AT, decompressor);
     }
     data.extend(entry_code);
     let raw = data.len().next_multiple_of(0x200);
     data.resize(raw, 0);
     let raw = u32::try_from(raw).unwrap_or(u32::MAX);
-    let room = ROOM_STEP.saturating_mul(u32::from(room_steps).saturating_add(1));
     let packed_room = raw.next_multiple_of(ROOM_STEP);
-    let packed_at = UNPACKED_AT.saturating_add(room);
     let entry_point = packed_at.saturating_add(u32::try_from(entry_at_in_data).unwrap_or(u32::MAX));
     let mut file = vec![0u8; HEADERS_BYTES];
     put(&mut file, 0, b"MZ");
@@ -178,6 +219,40 @@ fn wrapped(packed: &[u8], named: u8, room_steps: u8) -> Vec<u8> {
     }
     file.extend(data);
     file
+}
+
+struct LzmaStubChoice {
+    form: u8,
+    output_length: u32,
+    properties: u32,
+}
+
+fn put_lzma_stub(entry_code: &mut [u8], stub: &LzmaStubChoice) {
+    let output_length = stub.output_length.to_le_bytes();
+    match stub.form {
+        0 => {
+            put(entry_code, LZMA_OUTPUT_LENGTH_AT, &output_length);
+            put(
+                entry_code,
+                LZMA_FIXED_PROPERTIES_AT,
+                &LZMA_FIXED_PROPERTIES_STUB,
+            );
+        }
+        1 => {
+            put(entry_code, LZMA_READ_OUTPUT_LENGTH_AT, &output_length);
+            put(
+                entry_code,
+                LZMA_READ_PROPERTIES_AT,
+                &stub.properties.to_le_bytes(),
+            );
+            put(entry_code, LZMA_READ_STUB_START_AT, &LZMA_READ_STUB_START);
+            put(entry_code, LZMA_READ_STUB_END_AT, &LZMA_READ_STUB_END);
+        }
+        _ => {
+            put(entry_code, LZMA_OUTPUT_LENGTH_AT, &output_length);
+            put(entry_code, LZMA_FIXED_PROPERTIES_AT, &LZMA_LATER_STUB);
+        }
+    }
 }
 
 struct Bounds {
@@ -223,9 +298,9 @@ fn fuzzed(input: &[u8]) {
     let Some((chosen, object)) = input.split_first_chunk::<SETTINGS_BYTES>() else {
         return;
     };
-    let [flags, file_steps, scan_steps, room_steps] = *chosen;
+    let [flags, file_steps, scan_steps, room_steps, lzma_choices] = *chosen;
     let object = if flags & 1 == 1 {
-        wrapped(object, flags >> 6, room_steps)
+        wrapped(object, flags >> 6, room_steps, lzma_choices)
     } else {
         object.to_vec()
     };

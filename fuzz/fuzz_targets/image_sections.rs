@@ -349,7 +349,7 @@ fn fuzzed(data: &[u8]) {
             version_information: Vec::new(),
         }))
     };
-    if let Ok(mut scan) = PatternScan::new(&image, request, layout) {
+    if let Ok(mut scan) = PatternScan::new(&image, request, OBJECT, layout) {
         for chunk in OBJECT.chunks(5) {
             if scan.feed(chunk).is_err() {
                 break;

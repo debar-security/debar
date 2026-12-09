@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use debar_platform::filesystem::{FilesystemError, regular_files_under};
 use debar_platform::input::{InputError, ScannedFile};
-use debar_platform::mapped_file::{MappedFile, MappingError};
+use debar_platform::mapped_file::{MappedFile, MappingError, MappingRules};
 use debar_platform::stopwatch::Stopwatch;
 use debar_platform::threads::{ThreadCount, ThreadsError, each_in_parallel};
 use debar_scan::{
@@ -44,8 +44,10 @@ pub fn measure_scan(
     threads: ThreadCount,
     matching: Matching,
     inputs: &[PathBuf],
+    mapping_rules: &MappingRules<'_>,
 ) -> Result<Value, ScanMeasurementError> {
-    let mapped = MappedFile::open(image_path).map_err(ScanMeasurementError::Mapping)?;
+    let mapped =
+        MappedFile::open(image_path, mapping_rules).map_err(ScanMeasurementError::Mapping)?;
     let image = ready_image(&mapped).map_err(ScanMeasurementError::Image)?;
     let mut files = Vec::new();
     for input in inputs {

@@ -3,30 +3,36 @@ use std::fs::{File, Metadata, OpenOptions, Permissions};
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 
 const ONLY_THIS_USER_READS_AND_WRITES: libc::mode_t = 0o600;
 
-pub(super) struct DirectoryDescriptor {
+pub(crate) struct DirectoryDescriptor {
     opened: File,
 }
 
 #[derive(Debug)]
-pub(super) enum NotOpenedWithoutLinks {
+pub(crate) enum NotOpenedWithoutLinks {
     ALinkInItsPath(PathBuf),
     AParentStepInItsPath,
     Failed(io::Error),
 }
 
+#[derive(Debug)]
+pub(crate) enum PrivateFileFault {
+    Failed(io::Error),
+    StillLinked { links: u64 },
+}
+
 #[derive(Clone, Copy)]
-pub(super) enum ChildFile {
+pub(crate) enum ChildFile {
     Existing,
     CreatedHere,
 }
 
 impl DirectoryDescriptor {
-    pub(super) fn open_without_links(path: &Path) -> Result<Self, NotOpenedWithoutLinks> {
+    pub(crate) fn open_without_links(path: &Path) -> Result<Self, NotOpenedWithoutLinks> {
         let mut reached = PathBuf::new();
         let mut directory = Self::start(Path::new(".")).map_err(NotOpenedWithoutLinks::Failed)?;
         for component in path.components() {
@@ -68,44 +74,52 @@ impl DirectoryDescriptor {
             .is_ok_and(|found| found.file_type().is_symlink())
     }
 
-    pub(super) fn metadata(&self) -> io::Result<Metadata> {
+    pub(crate) fn metadata(&self) -> io::Result<Metadata> {
         self.opened.metadata()
     }
 
-    pub(super) fn set_mode(&self, mode: libc::mode_t) -> io::Result<()> {
+    pub(crate) fn set_mode(&self, mode: libc::mode_t) -> io::Result<()> {
         let through_the_descriptor = format!("/proc/self/fd/{}", self.opened.as_raw_fd());
         std::fs::set_permissions(through_the_descriptor, Permissions::from_mode(mode))
     }
 
-    pub(super) fn open_child_place(&self, name: &OsStr) -> io::Result<Self> {
+    pub(crate) fn open_child_place(&self, name: &OsStr) -> io::Result<Self> {
         let opened = self.open_at(name, libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW)?;
         Ok(Self {
             opened: File::from(opened),
         })
     }
 
-    pub(super) fn opened_for_reading(&self) -> io::Result<Self> {
+    pub(crate) fn opened_for_reading(&self) -> io::Result<Self> {
         let opened = self.open_relative(c".", libc::O_RDONLY | libc::O_DIRECTORY)?;
         Ok(Self {
             opened: File::from(opened),
         })
     }
 
-    pub(super) fn names(&self) -> io::Result<Vec<OsString>> {
+    pub(crate) fn names(&self) -> io::Result<Vec<OsString>> {
         let through_the_descriptor = format!("/proc/self/fd/{}", self.opened.as_raw_fd());
         std::fs::read_dir(through_the_descriptor)?
             .map(|entry| entry.map(|entry| entry.file_name()))
             .collect()
     }
 
-    pub(super) fn open_child_directory(&self, name: &OsStr) -> io::Result<Self> {
+    pub(crate) fn first_names(&self, most: usize) -> io::Result<Vec<OsString>> {
+        let through_the_descriptor = format!("/proc/self/fd/{}", self.opened.as_raw_fd());
+        std::fs::read_dir(through_the_descriptor)?
+            .take(most)
+            .map(|entry| entry.map(|entry| entry.file_name()))
+            .collect()
+    }
+
+    pub(crate) fn open_child_directory(&self, name: &OsStr) -> io::Result<Self> {
         let opened = self.open_at(name, libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW)?;
         Ok(Self {
             opened: File::from(opened),
         })
     }
 
-    pub(super) fn open_child_file(&self, name: &OsStr, how: ChildFile) -> io::Result<File> {
+    pub(crate) fn open_child_file(&self, name: &OsStr, how: ChildFile) -> io::Result<File> {
         let creation = match how {
             ChildFile::Existing => 0,
             ChildFile::CreatedHere => libc::O_CREAT | libc::O_EXCL,
@@ -114,12 +128,47 @@ impl DirectoryDescriptor {
             .map(File::from)
     }
 
-    pub(super) fn open_unnamed_file(&self) -> io::Result<File> {
-        self.open_relative(c".", libc::O_TMPFILE | libc::O_RDWR)
+    pub(crate) fn open(path: &Path) -> io::Result<Self> {
+        Self::start(path)
+    }
+
+    pub(crate) fn open_private_file<E>(
+        &self,
+        fallback_name: impl FnOnce() -> Result<OsString, E>,
+        failed: impl Fn(PrivateFileFault) -> E,
+    ) -> Result<File, E> {
+        match self.open_unnamed_file() {
+            Ok(file) => Ok(file),
+            Err(unsupported) if has_no_unnamed_files(&unsupported) => {
+                self.open_unlinked_file(fallback_name, failed)
+            }
+            Err(reason) => Err(failed(PrivateFileFault::Failed(reason))),
+        }
+    }
+
+    pub(crate) fn open_unlinked_file<E>(
+        &self,
+        fallback_name: impl FnOnce() -> Result<OsString, E>,
+        failed: impl Fn(PrivateFileFault) -> E,
+    ) -> Result<File, E> {
+        let named = fallback_name()?;
+        let file = self
+            .open_child_file(&named, ChildFile::CreatedHere)
+            .map_err(|reason| failed(PrivateFileFault::Failed(reason)))?;
+        match self.remove_child(&named, false) {
+            Ok(()) => {}
+            Err(gone) if gone.kind() == io::ErrorKind::NotFound => {}
+            Err(reason) => return Err(failed(PrivateFileFault::Failed(reason))),
+        }
+        without_links(file).map_err(failed)
+    }
+
+    fn open_unnamed_file(&self) -> io::Result<File> {
+        self.open_relative(c".", libc::O_TMPFILE | libc::O_EXCL | libc::O_RDWR)
             .map(File::from)
     }
 
-    pub(super) fn make_child_directory(&self, name: &OsStr, mode: libc::mode_t) -> io::Result<()> {
+    pub(crate) fn make_child_directory(&self, name: &OsStr, mode: libc::mode_t) -> io::Result<()> {
         let name = c_name(name)?;
         // SAFETY: the descriptor is open for as long as self, and name is a
         // NUL-terminated string that outlives the call, which only reads it.
@@ -131,11 +180,11 @@ impl DirectoryDescriptor {
         }
     }
 
-    pub(super) fn child_identity(&self, name: &OsStr) -> io::Result<Metadata> {
+    pub(crate) fn child_identity(&self, name: &OsStr) -> io::Result<Metadata> {
         File::from(self.open_at(name, libc::O_PATH | libc::O_NOFOLLOW)?).metadata()
     }
 
-    pub(super) fn remove_child(&self, name: &OsStr, is_a_directory: bool) -> io::Result<()> {
+    pub(crate) fn remove_child(&self, name: &OsStr, is_a_directory: bool) -> io::Result<()> {
         let name = c_name(name)?;
         let flags = if is_a_directory {
             libc::AT_REMOVEDIR
@@ -152,7 +201,7 @@ impl DirectoryDescriptor {
         }
     }
 
-    pub(super) fn rename_child_without_replacing(
+    pub(crate) fn rename_child_without_replacing(
         &self,
         from: &OsStr,
         to: &OsStr,
@@ -208,6 +257,22 @@ fn c_name(name: &OsStr) -> io::Result<CString> {
         return Err(io::Error::from(io::ErrorKind::InvalidInput));
     }
     CString::new(name.as_bytes()).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))
+}
+
+fn without_links(file: File) -> Result<File, PrivateFileFault> {
+    let links = file.metadata().map_err(PrivateFileFault::Failed)?.nlink();
+    if links == 0 {
+        Ok(file)
+    } else {
+        Err(PrivateFileFault::StillLinked { links })
+    }
+}
+
+fn has_no_unnamed_files(error: &io::Error) -> bool {
+    matches!(
+        error.raw_os_error(),
+        Some(libc::EOPNOTSUPP | libc::EISDIR | libc::EINVAL)
+    )
 }
 
 #[cfg(test)]
@@ -274,7 +339,7 @@ mod tests {
     const ANOTHER_USER: u32 = 54_321;
     const PATH_TO_OPEN: &str = "DEBAR_TEST_PATH_TO_OPEN_WITHOUT_LINKS";
     const OPENED_AS_ANOTHER_USER: &str =
-        "spill::directory_descriptor::tests::opens_the_path_it_is_handed_as_another_user";
+        "directory_descriptor::tests::opens_the_path_it_is_handed_as_another_user";
 
     #[test]
     #[ignore = "run only by a_path_through_an_ancestor_another_user_may_only_search_is_opened"]
@@ -309,12 +374,30 @@ mod tests {
                 .output()
                 .unwrap();
 
+            let report = String::from_utf8_lossy(&opened.stdout);
+            assert!(opened.status.success(), "{case}: {report}");
             assert!(
-                opened.status.success(),
-                "{case}: {}",
-                String::from_utf8_lossy(&opened.stdout)
+                report.contains("test result: ok. 1 passed;"),
+                "{case}: the child ran exactly one test: {report}"
             );
         }
         std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri does not report a file's link count")]
+    fn a_private_file_that_still_has_a_name_is_refused() {
+        let directory =
+            std::env::temp_dir().join(format!("debar-still-linked-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let named = File::create(directory.join("still-named")).unwrap();
+
+        let refused = without_links(named);
+        std::fs::remove_dir_all(&directory).unwrap();
+
+        assert!(
+            matches!(refused, Err(PrivateFileFault::StillLinked { links: 1 })),
+            "{refused:?}"
+        );
     }
 }

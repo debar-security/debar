@@ -6,16 +6,18 @@ use std::process::ExitCode;
 
 use debar_formats::executable_layout;
 use debar_image::{
-    Image, KindCondition, LogicalOutcome, LogicalSignatureId, ObjectKind, SignatureGroup,
-    SignatureProgramId,
+    DECLARED_LENGTH_PREFIX_BYTES, Image, KindCondition, LogicalOutcome, LogicalSignatureId,
+    ObjectKind, SignatureGroup, SignatureProgramId, declared_image_length,
 };
 use debar_matching::{
     GroupSelection, MatchingBounds, ObjectContext, PatternRequest, PatternSettings,
     SubsignatureFacts, UnwantedCategories, VersionInformationNeed, WorkMeter, scan_object,
 };
-use debar_platform::command_line::arguments;
+use debar_platform::command_line::{arguments, environment_variables};
 use debar_platform::filesystem::{read_file, regular_files_in};
-use debar_platform::mapped_file::MappedFile;
+use debar_platform::mapped_file::{
+    DEFAULT_COPY_DIRECTORY, DEFAULT_LARGEST_COPIED, DeclaredLength, MappedFile, MappingRules,
+};
 
 fn main() -> ExitCode {
     let given: Vec<PathBuf> = arguments().into_iter().map(PathBuf::from).collect();
@@ -180,7 +182,7 @@ fn matched_facts(
 }
 
 fn compare(image: &Path, inputs: &Path) -> Result<bool, Box<dyn std::error::Error>> {
-    let mapped = MappedFile::open(image)?;
+    let mapped = mapped_image(image)?;
     let image = Image::open(mapped.bytes())?;
     let groups = groups_of(&image)?;
     let mut runs_compared = 0u32;
@@ -248,6 +250,30 @@ fn compare(image: &Path, inputs: &Path) -> Result<bool, Box<dyn std::error::Erro
         "\n{runs_agreeing} of {runs_compared} recorded runs agree\n{inputs_never_triggered} of {inputs_never_run} inputs the program never ran on trigger nothing"
     );
     Ok(runs_agreeing == runs_compared && inputs_never_triggered == inputs_never_run)
+}
+
+fn mapped_image(image: &Path) -> Result<MappedFile, Box<dyn std::error::Error>> {
+    Ok(MappedFile::open(
+        image,
+        &MappingRules {
+            copy_directory: &image_copy_directory(),
+            largest_copied: DEFAULT_LARGEST_COPIED,
+            declared_length: DeclaredLength {
+                prefix_bytes: DECLARED_LENGTH_PREFIX_BYTES,
+                of: declared_image_length,
+            },
+        },
+    )?)
+}
+
+fn image_copy_directory() -> PathBuf {
+    environment_variables()
+        .into_iter()
+        .find(|(name, _)| name == "DEBAR_IMAGE__COPY_DIRECTORY")
+        .map_or_else(
+            || PathBuf::from(DEFAULT_COPY_DIRECTORY),
+            |(_, directory)| PathBuf::from(directory),
+        )
 }
 
 fn shown(facts: &[SubsignatureFacts]) -> String {

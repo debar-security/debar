@@ -438,7 +438,7 @@ impl<'o> Walking<'o> {
         self.decoded_folder = Some(DecodedFolder {
             index,
             content: FolderContent::Cut {
-                cursor: Box::new(FolderCursor::new(object.clone(), source)),
+                cursor: Box::new(FolderCursor::new(object.clone(), source)?),
                 available: pass.length,
                 cut_by_the_history,
                 member_checks: pass.member_checks,
@@ -520,7 +520,7 @@ fn whole_folder(
     source: FolderSource,
     members: &[Member],
 ) -> Result<Pass, InputError> {
-    let mut bytes = FolderBytes::new(object.clone(), source, Reading::First);
+    let mut bytes = FolderBytes::new(object.clone(), source, Reading::First)?;
     let mut crc = Crc::new();
     let mut member_crcs = MemberCrcs::new(members);
     let mut length = 0u64;
@@ -595,15 +595,15 @@ fn cut<'o>(
 }
 
 impl<'o> FolderCursor<'o> {
-    fn new(object: Object<'o>, source: FolderSource) -> Self {
-        Self {
-            folder: FolderBytes::new(object.clone(), source, Reading::Again),
+    fn new(object: Object<'o>, source: FolderSource) -> Result<Self, InputError> {
+        Ok(Self {
+            folder: FolderBytes::new(object.clone(), source, Reading::Again)?,
             object,
             source,
             at: 0,
             ahead: Vec::new(),
             ahead_taken: 0,
-        }
+        })
     }
 
     fn copy(
@@ -613,7 +613,7 @@ impl<'o> FolderCursor<'o> {
         into: &mut dyn Production,
     ) -> Result<(), ModuleError> {
         if offset < self.at {
-            *self = Self::new(self.object.clone(), self.source);
+            *self = Self::new(self.object.clone(), self.source)?;
         }
         let mut skipped = offset.saturating_sub(self.at);
         while skipped > 0 {

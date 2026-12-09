@@ -319,9 +319,14 @@ fn setting_bounding(limit: Limit) -> Option<String> {
         Limit::RegularExpressionInstructionsPerStep => {
             SettingId::RegularExpressionInstructionsPerStep
         }
+        Limit::WaitingCandidates => SettingId::WaitingCandidates,
         Limit::LargestDecodedFolder
         | Limit::UndecodedCompression
         | Limit::DamagedStructure
+        | Limit::MissingVolume
+        | Limit::AlternateDataStream
+        | Limit::ServiceData
+        | Limit::Encrypted
         | Limit::LargestHashedSection
         | Limit::EmailLineFolds
         | Limit::EmailHeaderBytes
@@ -606,6 +611,18 @@ fn detection_records(detections: &[String]) -> Value {
             .map(|name| json!({ "name": name }))
             .collect(),
     )
+}
+
+#[must_use]
+pub fn terminal_safe(text: &str) -> String {
+    text.chars().fold(String::new(), |mut escaped, character| {
+        if needs_escaping(character) {
+            let _ = write!(escaped, "\\u{{{:x}}}", u32::from(character));
+        } else {
+            escaped.push(character);
+        }
+        escaped
+    })
 }
 
 fn needs_escaping(character: char) -> bool {

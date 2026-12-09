@@ -10,7 +10,7 @@ pub struct RecordedBound {
     pub basis: Basis,
 }
 
-pub const LEDGER: [RecordedBound; 87] = [
+pub const LEDGER: [RecordedBound; 94] = [
     RecordedBound {
         path: "crates/formats/src/bzip2_stream.rs",
         name: "LARGEST_LEVEL",
@@ -545,6 +545,13 @@ pub const LEDGER: [RecordedBound; 87] = [
     },
     RecordedBound {
         path: "crates/formats/src/lzma_decoder.rs",
+        name: "LARGEST_LITERAL_STATE_BITS",
+        basis: Basis::Format {
+            fact: "LZMA literal context bits are at most 8 and literal position bits at most 4, so literal states take at most 12 bits and the probability tables at most 0x300 << 12 two-byte literal probabilities plus the fixed ones, about 6.3 MB, reserved fallibly; a SWF file's memory.decoder bounds its history alone",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/lzma_decoder.rs",
         name: "LONGEST_SYMBOL_INPUT",
         basis: Basis::Observed {
             note: "knowledge/format-modules-swf.md",
@@ -618,6 +625,48 @@ pub const LEDGER: [RecordedBound; 87] = [
         name: "LONGEST_START_TESTED",
         basis: Basis::Format {
             fact: "a compressed SWF file starts with the three bytes CWS or ZWS, the longest start any kind left unopened is told by",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/rar/comment_text.rs",
+        name: "LONGEST_COMMENT_TEXT",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-rar.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/rar/headers.rs",
+        name: "LARGEST_COMMENT_READ",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-rar.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/rar/names.rs",
+        name: "LONGEST_NAME_FIELD",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-rar.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/rar/names.rs",
+        name: "LONGEST_NAME_PASSED",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-rar.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/rar/names.rs",
+        name: "LONGEST_WIDE_NAME",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-rar.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/rar/rar5_headers.rs",
+        name: "LARGEST_HEADER",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-rar.md",
         },
     },
 ];

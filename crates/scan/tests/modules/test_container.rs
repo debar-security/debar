@@ -15,6 +15,7 @@ use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub static READS_GOING_BACK: AtomicU64 = AtomicU64::new(0);
+pub static ONE_BYTE_READS_DONE: AtomicU64 = AtomicU64::new(0);
 
 pub const TEST_CONTAINER: ObjectKind = ObjectKind::Xar;
 pub const FOUND_TEST_CONTAINER: ObjectKind = ObjectKind::SelfExtracting;
@@ -40,6 +41,7 @@ pub const ENTRY: u8 = b'E';
 pub const FACT: u8 = b'F';
 pub const ADMIT: u8 = b'A';
 pub const QUIET_LIMIT: u8 = b'Q';
+pub const ONE_BYTE_READS: u8 = b'B';
 pub const END: u8 = b'.';
 
 pub struct TestContainer {
@@ -114,6 +116,9 @@ impl<'o> PartSource<'o> for Records<'o> {
             }
             let record_at = self.at;
             let tag = self.byte()?;
+            if self.acted_on_without_output(tag, context)? {
+                continue;
+            }
             let output = match tag {
                 WINDOW => {
                     let offset = self.number()?;
@@ -187,10 +192,6 @@ impl<'o> PartSource<'o> for Records<'o> {
                         continue;
                     }
                     ModuleOutput::Fact(fact_of(code))
-                }
-                QUIET_LIMIT => {
-                    context.reached_silently(Limit::LargestVbaModule);
-                    continue;
                 }
                 ADMIT => {
                     let needed = self.number()?;
@@ -277,6 +278,29 @@ impl<'o> Records<'o> {
             encrypted: false,
             position,
         }))
+    }
+
+    fn acted_on_without_output(
+        &mut self,
+        tag: u8,
+        context: &mut ModuleContext,
+    ) -> Result<bool, ModuleError> {
+        match tag {
+            QUIET_LIMIT => context.reached_silently(Limit::LargestVbaModule),
+            ONE_BYTE_READS => self.read_one_byte_again_and_again()?,
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    fn read_one_byte_again_and_again(&mut self) -> Result<(), ModuleError> {
+        let reads = self.number()?;
+        let mut one_byte = [0u8; 1];
+        for _ in 0..reads {
+            self.object.read_at(0, &mut one_byte)?;
+            ONE_BYTE_READS_DONE.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(())
     }
 
     fn counted_bytes(&mut self) -> Result<Vec<u8>, ModuleError> {
@@ -451,7 +475,7 @@ pub fn add_body(builder: &mut ImageBuilder, name: &str, body: &[u8]) -> Result<(
     })
 }
 
-fn describe(builder: &mut ImageBuilder, kind: ObjectKind, found: Option<FoundAtAnOffset>) {
+pub fn describe(builder: &mut ImageBuilder, kind: ObjectKind, found: Option<FoundAtAnOffset>) {
     builder.describe_object_kind(
         kind,
         KindDescription {
@@ -605,6 +629,12 @@ impl ContainerWriter {
     pub fn charged_on_every_read(mut self, bytes: &[u8]) -> Self {
         self.bytes.push(CHARGED);
         self.number(bytes.length()).raw(bytes)
+    }
+
+    #[must_use]
+    pub fn one_byte_reads(mut self, reads: u32) -> Self {
+        self.bytes.push(ONE_BYTE_READS);
+        self.number(u64::from(reads))
     }
 
     #[must_use]

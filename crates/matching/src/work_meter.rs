@@ -10,6 +10,19 @@ const BYTES_DIGESTED_FOR_A_UNIT: u64 = 256;
 const PARTS_FOR_A_BYTE_READ: u64 = PARTS_OF_A_UNIT / BYTES_READ_FOR_A_UNIT;
 const PARTS_FOR_A_BYTE_DECODED: u64 = PARTS_OF_A_UNIT / BYTES_DECODED_FOR_A_UNIT;
 const PARTS_FOR_A_BYTE_DIGESTED: u64 = PARTS_OF_A_UNIT / BYTES_DIGESTED_FOR_A_UNIT;
+const LEAST_PARTS_FOR_A_READ: u64 = PARTS_OF_A_UNIT * 17 / 4;
+const INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS: u64 = 35;
+const INSTRUCTIONS_FOR_AN_INFLATED_BLOCK: u64 = 20_000;
+const INSTRUCTIONS_FOR_A_DEFLATE_BLOCK: u64 = 610;
+const INSTRUCTIONS_FOR_A_SORTED_CODE_LENGTH: u64 = 27;
+const INSTRUCTIONS_FOR_A_CANONICAL_CODE_LENGTH: u64 = 60;
+const INSTRUCTIONS_FOR_A_BZIP2_BLOCK: u64 = 5_000;
+const INSTRUCTIONS_FOR_A_COMPRESSED_MEMBER: u64 = 4_000;
+const INSTRUCTIONS_FOR_AN_XZ_BLOCK: u64 = 6_200;
+const INSTRUCTIONS_FOR_AN_LZMA2_CHUNK: u64 = 6_000;
+const INSTRUCTIONS_FOR_AN_LZMA2_DECODER: u64 = 770;
+const INSTRUCTIONS_FOR_AN_LZMA_MODEL: u64 = 3_900;
+const INSTRUCTIONS_FOR_AN_LZMA_LITERAL_CODER: u64 = 134;
 const WORK_REFUSED: u64 = 1 << 63;
 const PARTS_FOR_A_BYTE_MATCHED_BEYOND_ITS_READ: u64 = PARTS_OF_A_UNIT - PARTS_FOR_A_BYTE_READ;
 
@@ -22,6 +35,14 @@ pub enum ByteWork {
 }
 
 impl ByteWork {
+    fn parts_for_one_charge_of(self, bytes: u64) -> u64 {
+        let parts = bytes.saturating_mul(self.parts_for_a_byte());
+        match self {
+            Self::Read => parts.max(LEAST_PARTS_FOR_A_READ),
+            Self::MatchedBeyondItsRead | Self::Decoded | Self::Digested => parts,
+        }
+    }
+
     const fn parts_for_a_byte(self) -> u64 {
         match self {
             Self::Read => PARTS_FOR_A_BYTE_READ,
@@ -30,6 +51,55 @@ impl ByteWork {
             Self::Digested => PARTS_FOR_A_BYTE_DIGESTED,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SetupWork {
+    InflatedBlock,
+    DeflateBlock,
+    SortedCodeTable { lengths: usize },
+    CanonicalCodeTable { lengths: usize },
+    Bzip2Block,
+    CompressedMember,
+    XzBlock,
+    Lzma2Chunk,
+    Lzma2Decoder,
+    LzmaModel { literal_coders: u64 },
+}
+
+impl SetupWork {
+    fn parts(self) -> u64 {
+        match self {
+            Self::InflatedBlock => parts_for_instructions(INSTRUCTIONS_FOR_AN_INFLATED_BLOCK),
+            Self::DeflateBlock => parts_for_instructions(INSTRUCTIONS_FOR_A_DEFLATE_BLOCK),
+            Self::SortedCodeTable { lengths } => parts_for_instructions(
+                as_count(lengths).saturating_mul(INSTRUCTIONS_FOR_A_SORTED_CODE_LENGTH),
+            ),
+            Self::CanonicalCodeTable { lengths } => parts_for_instructions(
+                as_count(lengths).saturating_mul(INSTRUCTIONS_FOR_A_CANONICAL_CODE_LENGTH),
+            ),
+            Self::Bzip2Block => parts_for_instructions(INSTRUCTIONS_FOR_A_BZIP2_BLOCK),
+            Self::CompressedMember => parts_for_instructions(INSTRUCTIONS_FOR_A_COMPRESSED_MEMBER),
+            Self::XzBlock => parts_for_instructions(INSTRUCTIONS_FOR_AN_XZ_BLOCK),
+            Self::Lzma2Chunk => parts_for_instructions(INSTRUCTIONS_FOR_AN_LZMA2_CHUNK),
+            Self::Lzma2Decoder => parts_for_instructions(INSTRUCTIONS_FOR_AN_LZMA2_DECODER),
+            Self::LzmaModel { literal_coders } => parts_for_instructions(
+                literal_coders
+                    .saturating_mul(INSTRUCTIONS_FOR_AN_LZMA_LITERAL_CODER)
+                    .saturating_add(INSTRUCTIONS_FOR_AN_LZMA_MODEL),
+            ),
+        }
+    }
+}
+
+const fn parts_for_instructions(instructions: u64) -> u64 {
+    instructions
+        .saturating_mul(PARTS_OF_A_UNIT)
+        .div_ceil(INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS)
+}
+
+fn as_count(count: usize) -> u64 {
+    u64::try_from(count).unwrap_or(u64::MAX)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -150,7 +220,7 @@ impl WorkMeter {
     }
 
     pub fn charge_bytes(&self, work: ByteWork, bytes: u64) {
-        self.charge_parts(bytes.saturating_mul(work.parts_for_a_byte()));
+        self.charge_parts(work.parts_for_one_charge_of(bytes));
     }
 
     #[inline]
@@ -159,14 +229,23 @@ impl WorkMeter {
         work: ByteWork,
         bytes: u64,
     ) -> Result<(), InputError> {
+        self.charge_parts_within_the_budget(work.parts_for_one_charge_of(bytes))
+    }
+
+    pub fn charge_setup(&self, setup: SetupWork) {
+        self.charge_parts(setup.parts());
+    }
+
+    pub fn charge_setup_within_the_budget(&self, setup: SetupWork) -> Result<(), InputError> {
+        self.charge_parts_within_the_budget(setup.parts())
+    }
+
+    #[inline]
+    fn charge_parts_within_the_budget(&self, parts: u64) -> Result<(), InputError> {
         if !self.tally.charging.get() {
             return Ok(());
         }
-        let spent = self
-            .tally
-            .spent_parts
-            .get()
-            .saturating_add(bytes.saturating_mul(work.parts_for_a_byte()));
+        let spent = self.tally.spent_parts.get().saturating_add(parts);
         if self.spent_past_the_allowance(spent) && self.tally.stopping.get() {
             return self.drawn_from_the_reservation_or_refused(spent);
         }
@@ -209,7 +288,7 @@ impl WorkMeter {
     pub fn reading_paid_bytes_while<T>(&self, bytes: u64, work: impl FnOnce() -> T) -> T {
         let spent = self.tally.spent_parts.get();
         if self.tally.charging.get() && spent & WORK_REFUSED == 0 {
-            let paid = bytes.saturating_mul(ByteWork::Read.parts_for_a_byte());
+            let paid = ByteWork::Read.parts_for_one_charge_of(bytes);
             self.tally.spent_parts.set(spent.saturating_sub(paid));
         }
         work()
@@ -264,15 +343,30 @@ mod tests {
 
     #[test]
     fn bytes_are_charged_in_fractions_of_a_unit_that_add_up() {
-        let work = WorkMeter::allowing(3);
-        for _ in 0..1024 {
-            work.charge_bytes(ByteWork::Read, 1);
-        }
-        work.charge_bytes(ByteWork::Decoded, 256);
-        work.charge_bytes(ByteWork::Digested, 255);
+        let work = WorkMeter::allowing(30);
+        work.charge_bytes(ByteWork::Read, 8 * 1024);
+        work.charge_bytes(ByteWork::Decoded, 8 * 256);
+        work.charge_bytes(ByteWork::Digested, 8 * 256 - 1);
 
-        assert_eq!(work.spent(), 2);
+        assert_eq!(work.spent(), 23);
         assert!(!work.ran_out());
+    }
+
+    #[test]
+    fn a_read_of_few_bytes_is_charged_more_than_four_units_and_other_work_by_the_byte() {
+        let work = WorkMeter::allowing(1_000);
+        for _ in 0..100 {
+            assert!(
+                work.charge_bytes_within_the_budget(ByteWork::Read, 1)
+                    .is_ok()
+            );
+        }
+        work.charge_bytes(ByteWork::Read, 0);
+        for _ in 0..1024 {
+            work.charge_bytes(ByteWork::Decoded, 1);
+        }
+
+        assert_eq!(work.spent(), 433);
     }
 
     #[test]
@@ -292,10 +386,10 @@ mod tests {
 
     #[test]
     fn work_past_the_budget_stops_with_the_work_spent() {
-        let work = WorkMeter::allowing(1);
+        let work = WorkMeter::allowing(5);
 
         assert!(
-            work.charge_bytes_within_the_budget(ByteWork::Decoded, 256)
+            work.charge_bytes_within_the_budget(ByteWork::Decoded, 5 * 256)
                 .is_ok()
         );
         assert!(matches!(

@@ -187,6 +187,14 @@ pub struct Image<'m> {
     programs: Option<ProgramIndex<'m>>,
 }
 
+pub const DECLARED_LENGTH_PREFIX_BYTES: usize = size_of::<Header>();
+
+#[must_use]
+pub fn declared_image_length(prefix: &[u8]) -> Option<u64> {
+    let (header, _) = Header::ref_from_prefix(prefix).ok()?;
+    (header.magic == MAGIC).then(|| header.file_length.get())
+}
+
 impl<'m> Image<'m> {
     pub fn open(bytes: &'m [u8]) -> Result<Self, ImageError> {
         let (header, rest) = Header::ref_from_prefix(bytes).map_err(|_| ImageError::TooShort)?;

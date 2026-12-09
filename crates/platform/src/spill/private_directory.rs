@@ -5,9 +5,8 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use super::SpillSetupError;
-use super::directory_descriptor::{ChildFile, DirectoryDescriptor, NotOpenedWithoutLinks};
+use crate::directory_descriptor::{ChildFile, DirectoryDescriptor, NotOpenedWithoutLinks};
 use crate::effective_user::EffectiveUser;
-use crate::randomness::fill_with_random_bytes;
 
 const NAME_PREFIX: &str = "debar-spill-";
 const BEING_MADE_PREFIX: &str = "debar-spill-making-";
@@ -169,14 +168,7 @@ fn tally(
 }
 
 pub(super) fn random_name(random_bytes: usize, prefix: &str) -> Result<String, SpillSetupError> {
-    let mut drawn = vec![0; random_bytes];
-    fill_with_random_bytes(&mut drawn).map_err(SpillSetupError::Randomness)?;
-    let mut name = String::from(prefix);
-    for byte in drawn {
-        name.extend(char::from_digit(u32::from(byte >> 4), 16));
-        name.extend(char::from_digit(u32::from(byte & 0xf), 16));
-    }
-    Ok(name)
+    crate::randomness::random_name(random_bytes, prefix).map_err(SpillSetupError::Randomness)
 }
 
 fn open_the_spill_directory(
