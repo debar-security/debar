@@ -38,10 +38,15 @@ impl MemoryHeld {
 
     pub fn mapped_bytes_the_second_image_adds(&self) -> Outcome<u64> {
         self.preconditions_hold()?;
-        Ok(self
-            .with_two_images
+        self.with_two_images
             .private_writable_bytes
-            .saturating_sub(self.with_one_image.private_writable_bytes))
+            .checked_sub(self.with_one_image.private_writable_bytes)
+            .ok_or_else(|| {
+                Failure(format!(
+                    "fewer private writable bytes mapped with two images ({:?}) than with one ({:?}): the readings are not comparable",
+                    self.with_two_images, self.with_one_image
+                ))
+            })
     }
 
     pub fn committed_bytes_the_second_image_adds(&self) -> Outcome<u64> {
@@ -173,4 +178,48 @@ fn swap(image: &Path, served_from: &Path, options: &[&str]) -> Outcome<Command> 
 #[must_use]
 pub fn served_from_the_temporary_directory(name: &str) -> PathBuf {
     std::env::temp_dir().join(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Held, MemoryHeld};
+
+    fn held(private_writable_bytes: u64) -> Held {
+        Held {
+            private_writable_bytes,
+            committed_private_bytes: 0,
+            heap_region: true,
+            arena_reservations: 0,
+            threads: 2,
+        }
+    }
+
+    #[test]
+    fn a_lower_mapped_reading_with_two_images_is_not_comparable() {
+        let memory = MemoryHeld {
+            with_one_image: held(3_022_848),
+            with_two_images: held(3_018_752),
+        };
+
+        assert!(memory.mapped_bytes_the_second_image_adds().is_err());
+    }
+
+    #[test]
+    fn a_lower_committed_reading_with_two_images_is_no_growth() {
+        let memory = MemoryHeld {
+            with_one_image: Held {
+                committed_private_bytes: 786_432,
+                ..held(3_022_848)
+            },
+            with_two_images: Held {
+                committed_private_bytes: 761_856,
+                ..held(3_141_632)
+            },
+        };
+
+        assert!(matches!(
+            memory.committed_bytes_the_second_image_adds(),
+            Ok(0)
+        ));
+    }
 }
