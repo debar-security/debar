@@ -34,7 +34,9 @@ const PARTS_FOR_A_BYTE_MATCHED_BEYOND_ITS_READ: u64 = PARTS_OF_A_UNIT - PARTS_FO
 pub const UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL: u64 = 136;
 const PARTS_FOR_A_PAGE_OPENED_FROM_THE_SPILL: u64 =
     UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL * PARTS_OF_A_UNIT;
-const TOUCH_MODEL_PAGE_BYTES: u64 = widened(PAGE_BYTES);
+const TOUCH_MODEL_PAGE_SHIFT: u32 = 12;
+const TOUCH_MODEL_PAGE_BYTES: u64 = 1 << TOUCH_MODEL_PAGE_SHIFT;
+const _: () = assert!(PAGE_BYTES == 1 << TOUCH_MODEL_PAGE_SHIFT);
 const PARTS_FOR_A_PAGE_MISSED: u64 = PARTS_OF_A_UNIT / 2;
 const BYTES_MISSED_FOR_A_UNIT: u64 = 2048;
 const BYTES_THE_LEAST_SHARE_OF_A_READ_PAYS_FOR: u64 =
@@ -46,15 +48,6 @@ const _: () = assert!(
     PARTS_FOR_A_PAGE_MISSED + TOUCH_MODEL_PAGE_BYTES * PARTS_OF_A_UNIT / BYTES_MISSED_FOR_A_UNIT
         <= TOUCH_MODEL_PAGE_BYTES * PARTS_FOR_A_BYTE_READ
 );
-
-#[expect(
-    clippy::as_conversions,
-    reason = "a usize is never wider than a u64, as the assertion proves"
-)]
-const fn widened(bytes: usize) -> u64 {
-    const { assert!(usize::BITS <= u64::BITS) };
-    bytes as u64
-}
 
 const fn parts_for_a_miss_of(bytes: u64) -> u64 {
     let pages_touched = bytes.div_ceil(TOUCH_MODEL_PAGE_BYTES).saturating_add(1);
