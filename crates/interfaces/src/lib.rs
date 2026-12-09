@@ -14,7 +14,6 @@ mod setting_values;
 mod settings_listing;
 mod settings_table;
 
-pub use debar_platform::memory;
 pub use debar_platform::threads::{Continue, ThreadsError};
 pub use debar_platform::walk::SkipReason;
 pub use effective_settings::{

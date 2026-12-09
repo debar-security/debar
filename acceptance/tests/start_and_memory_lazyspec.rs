@@ -111,56 +111,69 @@ fn holding_a_newer_image_beside_the_older_adds_at_most_256_kib_of_private_memory
         .map(|served_from| {
             let memory = memory_held(&official.image, &served_from, &[]).unwrap();
             println!(
-                "private bytes served from {}: {:?} with one image, {:?} with two",
+                "held served from {}: {:?} with one image, {:?} with two",
                 served_from.display(),
                 memory.with_one_image,
                 memory.with_two_images
             );
-            (served_from, memory.private_bytes_the_second_image_adds())
+            (served_from, memory)
         })
         .collect();
-    for (served_from, added) in measured {
-        let added = added.unwrap();
+    for (served_from, memory) in measured {
+        let added = memory.heap_bytes_the_second_image_adds().unwrap();
         assert!(
             added <= SECOND_IMAGE_PRIVATE_MEMORY_BUDGET_BYTES,
-            "{REQUIREMENT}: {added} private bytes added from {}",
+            "{REQUIREMENT}: {added} heap bytes added from {}",
             served_from.display()
         );
+        memory
+            .adds_no_anonymous_region_or_thread()
+            .map_err(|failure| format!("{REQUIREMENT}: {failure:?}"))
+            .unwrap();
     }
 }
 
 #[test]
-fn an_anonymous_mapping_held_beside_the_newer_image_is_counted_against_the_budget() {
-    const REQUIREMENT: &str =
-        "Holding A Newer Image Beside The Older Adds At Most 256 KiB Of Private Memory";
+fn heap_held_beside_the_newer_image_is_counted_against_the_budget() {
     const RETAINED: u64 = 2 * SECOND_IMAGE_PRIVATE_MEMORY_BUDGET_BYTES;
     let official = official_image().unwrap();
-    let served_from = scratch_directory("hold-an-anonymous-mapping").unwrap();
+    let served_from = scratch_directory("hold-retained-heap").unwrap();
     let plain = memory_held(&official.image, &served_from, &[]).unwrap();
     let retaining = memory_held(
         &official.image,
         &served_from,
-        &["--retain-anonymous", &RETAINED.to_string()],
+        &["--retain-heap", &RETAINED.to_string()],
     )
     .unwrap();
-    println!("private bytes with a retained anonymous mapping: {retaining:?}, without: {plain:?}");
+    println!("held with retained heap: {retaining:?}, without: {plain:?}");
 
-    assert_eq!(
-        retaining.with_two_images.anonymous_mappings,
-        plain.with_two_images.anonymous_mappings + RETAINED,
-        "{REQUIREMENT}: the retained mapping is counted"
+    assert!(
+        retaining.heap_bytes_the_second_image_adds().unwrap()
+            >= plain.heap_bytes_the_second_image_adds().unwrap() + RETAINED,
+        "the retained heap is counted"
     );
     assert!(
-        retaining.private_bytes_the_second_image_adds().unwrap()
+        retaining.heap_bytes_the_second_image_adds().unwrap()
             > SECOND_IMAGE_PRIVATE_MEMORY_BUDGET_BYTES,
-        "{REQUIREMENT}: a retained mapping beyond the budget is caught"
+        "heap retained beyond the budget is caught"
+    );
+}
+
+#[test]
+fn a_thread_started_beside_the_newer_image_is_caught() {
+    let official = official_image().unwrap();
+    let served_from = scratch_directory("hold-a-retained-thread").unwrap();
+    let retaining = memory_held(&official.image, &served_from, &["--retain-a-thread"]).unwrap();
+    println!("held with a retained thread: {retaining:?}");
+
+    assert!(
+        retaining.adds_no_anonymous_region_or_thread().is_err(),
+        "a thread and its stack started beside the newer image are caught"
     );
 }
 
 #[test]
 fn memory_released_before_a_reading_is_not_counted() {
-    const REQUIREMENT: &str =
-        "Holding A Newer Image Beside The Older Adds At Most 256 KiB Of Private Memory";
     const CHURNED: u64 = 4 * SECOND_IMAGE_PRIVATE_MEMORY_BUDGET_BYTES;
     const LARGEST_DIFFERENCE_IN_NAMES: u64 = 4096;
     let official = official_image().unwrap();
@@ -172,19 +185,20 @@ fn memory_released_before_a_reading_is_not_counted() {
         &["--churn", &CHURNED.to_string()],
     )
     .unwrap();
-    println!("private bytes after churning: {churning:?}, without: {plain:?}");
+    println!("held after churning: {churning:?}, without: {plain:?}");
 
     for (churned, without) in [
         (churning.with_one_image, plain.with_one_image),
         (churning.with_two_images, plain.with_two_images),
     ] {
-        assert_eq!(
-            churned.anonymous_mappings, without.anonymous_mappings,
-            "{REQUIREMENT}: a released mapping is not counted"
-        );
         assert!(
-            churned.heap.abs_diff(without.heap) < LARGEST_DIFFERENCE_IN_NAMES,
-            "{REQUIREMENT}: released heap is not counted: {churned:?} against {without:?}"
+            churned.heap_bytes.abs_diff(without.heap_bytes) < LARGEST_DIFFERENCE_IN_NAMES,
+            "released heap is not counted: {churned:?} against {without:?}"
+        );
+        assert_eq!(
+            (churned.anonymous_regions, churned.threads),
+            (without.anonymous_regions, without.threads),
+            "released heap leaves no region or thread counted"
         );
     }
 }

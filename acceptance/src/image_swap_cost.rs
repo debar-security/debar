@@ -5,32 +5,44 @@ use std::process::Command;
 
 use crate::{Failure, Outcome, release_binaries, run, workspace_root};
 
+const HEAP_GROWTH_KEPT_IN_THE_HEAP_REGION: &str =
+    "glibc.malloc.arena_max=1:glibc.malloc.mmap_threshold=33554432";
 const CORPUS: [&str; 4] = ["Cargo.lock", "README.md", "PRODUCT.md", "AGENTS.md"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PrivateBytesHeld {
-    pub total: u64,
-    pub heap: u64,
-    pub anonymous_mappings: u64,
+pub struct Held {
+    pub heap_bytes: u64,
+    pub anonymous_regions: u64,
+    pub threads: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MemoryHeld {
-    pub with_one_image: PrivateBytesHeld,
-    pub with_two_images: PrivateBytesHeld,
+    pub with_one_image: Held,
+    pub with_two_images: Held,
 }
 
 impl MemoryHeld {
-    pub fn private_bytes_the_second_image_adds(&self) -> Outcome<u64> {
+    pub fn heap_bytes_the_second_image_adds(&self) -> Outcome<u64> {
         self.with_two_images
-            .total
-            .checked_sub(self.with_one_image.total)
+            .heap_bytes
+            .checked_sub(self.with_one_image.heap_bytes)
             .ok_or_else(|| {
                 Failure(format!(
-                    "fewer private bytes with two images ({:?}) than with one ({:?}): the readings are not comparable",
+                    "less heap with two images ({:?}) than with one ({:?}): the readings are not comparable",
                     self.with_two_images, self.with_one_image
                 ))
             })
+    }
+
+    pub fn adds_no_anonymous_region_or_thread(&self) -> Outcome<()> {
+        let (one, two) = (self.with_one_image, self.with_two_images);
+        if two.anonymous_regions > one.anonymous_regions || two.threads > one.threads {
+            return Err(Failure(format!(
+                "holding the second image added anonymous regions or threads outside the heap: {one:?} with one image, {two:?} with two"
+            )));
+        }
+        Ok(())
     }
 }
 
@@ -55,6 +67,7 @@ pub fn swap_cost(image: &Path, served_from: &Path) -> Outcome<SwapCost> {
 
 pub fn memory_held(image: &Path, served_from: &Path, options: &[&str]) -> Outcome<MemoryHeld> {
     let mut swapping = swap(image, served_from, options)?;
+    swapping.env("GLIBC_TUNABLES", HEAP_GROWTH_KEPT_IN_THE_HEAP_REGION);
     let printed = String::from_utf8(run(&mut swapping)?)?;
     Ok(MemoryHeld {
         with_one_image: held(&printed, "one image")?,
@@ -62,8 +75,8 @@ pub fn memory_held(image: &Path, served_from: &Path, options: &[&str]) -> Outcom
     })
 }
 
-fn held(printed: &str, images: &str) -> Outcome<PrivateBytesHeld> {
-    let label = format!("private bytes with {images}: ");
+fn held(printed: &str, images: &str) -> Outcome<Held> {
+    let label = format!("held with {images}: ");
     let numbers: Vec<u64> = printed
         .lines()
         .find_map(|line| line.strip_prefix(&label))
@@ -72,10 +85,10 @@ fn held(printed: &str, images: &str) -> Outcome<PrivateBytesHeld> {
         .filter_map(|word| word.parse().ok())
         .collect();
     match numbers.as_slice() {
-        [total, heap, anonymous_mappings] => Ok(PrivateBytesHeld {
-            total: *total,
-            heap: *heap,
-            anonymous_mappings: *anonymous_mappings,
+        [heap_bytes, anonymous_regions, threads] => Ok(Held {
+            heap_bytes: *heap_bytes,
+            anonymous_regions: *anonymous_regions,
+            threads: *threads,
         }),
         _ => Err(Failure(format!(
             "swap-cost printed no \"{label}\" count: {printed}"

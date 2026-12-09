@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+use std::alloc::System;
 use std::fs;
 use std::io::Read;
 use std::os::unix::fs::PermissionsExt as _;
@@ -9,13 +10,13 @@ use std::sync::mpsc;
 use std::thread;
 
 use acceptance::{Failure, Outcome};
-use debar::memory::{AnonymousMapping, CountingAllocator, PrivateBytes, private_bytes_held};
+use cap::Cap;
 use debar::{EffectiveSettings, GivenSettings, Image, ImageCheck, Scanner};
 
 #[global_allocator]
-static COUNTED: CountingAllocator = CountingAllocator;
+static ALLOCATOR: Cap<System> = Cap::new(System, usize::MAX);
 
-const USAGE: &str = "usage: swap-cost [--end-before-the-open|--end-after-the-open] [--retain-anonymous BYTES] [--churn BYTES] SERVED NEWER CORPUS_FILE...\n  Opens the image at SERVED and, while a scan holds that image, scans the corpus on it, publishes NEWER at SERVED,\n  opens it and scans the corpus on it. Prints the private bytes held, heap and anonymous mappings, with one image\n  and with both, as the process counts them. Under callgrind, the endings around the open count its instructions\n  by their difference. --retain-anonymous holds an anonymous mapping of BYTES from the newer image's scans on;\n  --churn makes and releases BYTES of heap and of anonymous mapping just before each reading.";
+const USAGE: &str = "usage: swap-cost [--end-before-the-open|--end-after-the-open] [--retain-heap BYTES] [--retain-a-thread] [--churn BYTES] SERVED NEWER CORPUS_FILE...\n  Opens the image at SERVED and, while a scan holds that image, scans the corpus on it, publishes NEWER at SERVED,\n  opens it and scans the corpus on it. Prints, with one image and with both, the heap bytes held, the anonymous\n  regions outside the heap and the threads. Under callgrind, the endings around the open count its instructions by\n  their difference. --retain-heap and --retain-a-thread hold BYTES of heap, or a thread, from the newer image's scans\n  on; --churn allocates and releases BYTES of heap just before each reading.";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Ending {
@@ -27,8 +28,15 @@ enum Ending {
 #[derive(Clone, Copy)]
 struct Run {
     ending: Ending,
-    retained_anonymous_bytes: usize,
+    retained_heap_bytes: usize,
+    retains_a_thread: bool,
     churned_bytes: usize,
+}
+
+struct Held {
+    heap_bytes: usize,
+    anonymous_regions: usize,
+    threads: usize,
 }
 
 fn main() -> ExitCode {
@@ -51,7 +59,8 @@ fn main() -> ExitCode {
 fn run_from(mut arguments: &[PathBuf]) -> Outcome<(Run, &[PathBuf])> {
     let mut run = Run {
         ending: Ending::Measured,
-        retained_anonymous_bytes: 0,
+        retained_heap_bytes: 0,
+        retains_a_thread: false,
         churned_bytes: 0,
     };
     loop {
@@ -64,8 +73,12 @@ fn run_from(mut arguments: &[PathBuf]) -> Outcome<(Run, &[PathBuf])> {
                 run.ending = Ending::AfterTheOpen;
                 arguments = rest;
             }
-            [flag, bytes, rest @ ..] if flag == Path::new("--retain-anonymous") => {
-                run.retained_anonymous_bytes = byte_count(bytes)?;
+            [flag, rest @ ..] if flag == Path::new("--retain-a-thread") => {
+                run.retains_a_thread = true;
+                arguments = rest;
+            }
+            [flag, bytes, rest @ ..] if flag == Path::new("--retain-heap") => {
+                run.retained_heap_bytes = byte_count(bytes)?;
                 arguments = rest;
             }
             [flag, bytes, rest @ ..] if flag == Path::new("--churn") => {
@@ -94,85 +107,88 @@ fn switch_while_a_scan_holds_the_older(
     let contents = corpus_contents(corpus)?;
     let per_scan = scanner.per_scan_settings(&[])?;
     let per_scan = &per_scan;
-    let (one_image, two_images) =
-        thread::scope(|scope| -> Outcome<(PrivateBytes, PrivateBytes)> {
-            let (started, has_started) = mpsc::channel();
-            let (release, released) = mpsc::channel::<()>();
-            let holding = scope.spawn(move || {
-                per_scan.scan_stream(
-                    &mut HeldUntilReleased {
-                        started,
-                        released,
-                        waited: false,
-                    },
-                    PathBuf::from("holding the older image"),
-                )
-            });
-            has_started
-                .recv()
-                .map_err(|_| Failure("the holding scan never started".to_owned()))?;
-            scan_everything(&scanner, &contents)?;
-            scan_everything(&scanner, &contents)?;
-            let one_image = held_after_churning(run.churned_bytes)?;
-            publish(newer, served)?;
-            if run.ending == Ending::BeforeTheOpen {
-                std::process::exit(0);
-            }
-            match open_the_newer_image(&image) {
-                ImageCheck::Switched => {}
-                other => return Err(Failure(format!("the newer image was not taken: {other:?}"))),
-            }
-            if run.ending == Ending::AfterTheOpen {
-                std::process::exit(0);
-            }
-            let retained = retained_anonymous(run.retained_anonymous_bytes)?;
-            scan_everything(&scanner, &contents)?;
-            scan_everything(&scanner, &contents)?;
-            let two_images = held_after_churning(run.churned_bytes)?;
-            drop(retained);
-            release
-                .send(())
-                .map_err(|_| Failure("the holding scan ended early".to_owned()))?;
-            holding
-                .join()
-                .map_err(|_| Failure("the holding scan panicked".to_owned()))?;
-            Ok((one_image, two_images))
-        })?;
-    println!("{}", printed("one image", one_image));
-    println!("{}", printed("two images", two_images));
+    let (one_image, two_images) = thread::scope(|scope| -> Outcome<(Held, Held)> {
+        let (started, has_started) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        let holding = scope.spawn(move || {
+            per_scan.scan_stream(
+                &mut HeldUntilReleased {
+                    started,
+                    released,
+                    waited: false,
+                },
+                PathBuf::from("holding the older image"),
+            )
+        });
+        has_started
+            .recv()
+            .map_err(|_| Failure("the holding scan never started".to_owned()))?;
+        scan_everything(&scanner, &contents)?;
+        scan_everything(&scanner, &contents)?;
+        let one_image = held_after_churning(run.churned_bytes)?;
+        publish(newer, served)?;
+        if run.ending == Ending::BeforeTheOpen {
+            std::process::exit(0);
+        }
+        match open_the_newer_image(&image) {
+            ImageCheck::Switched => {}
+            other => return Err(Failure(format!("the newer image was not taken: {other:?}"))),
+        }
+        if run.ending == Ending::AfterTheOpen {
+            std::process::exit(0);
+        }
+        let retained_heap = std::hint::black_box(vec![1_u8; run.retained_heap_bytes]);
+        let (stop_the_retained_thread, stopped) = mpsc::channel::<()>();
+        let retained_thread = run
+            .retains_a_thread
+            .then(|| scope.spawn(move || stopped.recv()));
+        scan_everything(&scanner, &contents)?;
+        scan_everything(&scanner, &contents)?;
+        let two_images = held_after_churning(run.churned_bytes)?;
+        drop(retained_heap);
+        drop(stop_the_retained_thread);
+        if let Some(retained_thread) = retained_thread {
+            let _ = retained_thread.join();
+        }
+        release
+            .send(())
+            .map_err(|_| Failure("the holding scan ended early".to_owned()))?;
+        holding
+            .join()
+            .map_err(|_| Failure("the holding scan panicked".to_owned()))?;
+        Ok((one_image, two_images))
+    })?;
+    println!("{}", printed("one image", &one_image));
+    println!("{}", printed("two images", &two_images));
     Ok(())
 }
 
-fn printed(held: &str, bytes: PrivateBytes) -> String {
+fn printed(images: &str, held: &Held) -> String {
     format!(
-        "private bytes with {held}: {} heap {} anonymous {}",
-        bytes.total(),
-        bytes.heap,
-        bytes.anonymous_mappings
+        "held with {images}: heap {} anonymous-regions {} threads {}",
+        held.heap_bytes, held.anonymous_regions, held.threads
     )
 }
 
-fn retained_anonymous(bytes: usize) -> Outcome<Option<AnonymousMapping>> {
-    if bytes == 0 {
-        return Ok(None);
+fn held_after_churning(bytes: usize) -> Outcome<Held> {
+    if bytes > 0 {
+        let mut churned = vec![1_u8; bytes];
+        churned.fill(2);
+        std::hint::black_box(&churned);
+        drop(churned);
     }
-    let mut mapping = AnonymousMapping::of(bytes)?;
-    mapping.fill(1);
-    Ok(Some(mapping))
+    Ok(Held {
+        heap_bytes: ALLOCATOR.allocated(),
+        anonymous_regions: anonymous_regions()?,
+        threads: fs::read_dir("/proc/self/task")?.count(),
+    })
 }
 
-fn held_after_churning(bytes: usize) -> Outcome<PrivateBytes> {
-    if bytes > 0 {
-        let mut heap = vec![1_u8; bytes];
-        heap.fill(2);
-        std::hint::black_box(&heap);
-        let mut mapping = AnonymousMapping::of(bytes)?;
-        mapping.fill(1);
-        std::hint::black_box(&*mapping);
-        drop(mapping);
-        drop(heap);
-    }
-    Ok(private_bytes_held())
+fn anonymous_regions() -> Outcome<usize> {
+    Ok(fs::read_to_string("/proc/self/maps")?
+        .lines()
+        .filter(|region| region.split_whitespace().nth(5).is_none())
+        .count())
 }
 
 #[inline(never)]

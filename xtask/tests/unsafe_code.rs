@@ -3,9 +3,8 @@
 use serde_json::json;
 use xtask::requirements::TextFile;
 use xtask::unsafe_code::{
-    CrateRoot, UNSAFE_BLOCKS, UNSAFE_ITEMS, UnsafeCodeFinding, UnsafeItemKind, UnsafeItems,
-    UnsafeModule, UnsafeUse, crate_roots, roots_without_the_promise, unsafe_inventory_findings,
-    unsafe_uses,
+    CrateRoot, UNSAFE_BLOCKS, UnsafeCodeFinding, UnsafeModule, UnsafeUse, crate_roots,
+    roots_without_the_promise, unsafe_inventory_findings, unsafe_uses,
 };
 
 fn file(path: &str, text: &str) -> TextFile {
@@ -168,18 +167,9 @@ fn unsafe_blocks_and_unsafe_items_are_found_with_their_lines() {
         unsafe_uses(source),
         vec![
             UnsafeUse::Block { line: 2 },
-            UnsafeUse::Item {
-                line: 4,
-                kind: UnsafeItemKind::Function,
-            },
-            UnsafeUse::Item {
-                line: 5,
-                kind: UnsafeItemKind::Implementation,
-            },
-            UnsafeUse::Item {
-                line: 6,
-                kind: UnsafeItemKind::Attribute,
-            },
+            UnsafeUse::Item { line: 4 },
+            UnsafeUse::Item { line: 5 },
+            UnsafeUse::Item { line: 6 },
         ]
     );
 }
@@ -222,7 +212,7 @@ fn unsafe_blocks_where_the_inventory_lists_them_are_accepted() {
         file("crates/image/src/lib.rs", "fn read() {}\n"),
     ];
 
-    assert_eq!(unsafe_inventory_findings(&sources, &INVENTORY, &[]), vec![]);
+    assert_eq!(unsafe_inventory_findings(&sources, &INVENTORY), vec![]);
 }
 
 #[test]
@@ -239,7 +229,7 @@ fn an_unsafe_block_in_a_file_the_inventory_does_not_list_is_reported() {
     ];
 
     assert_eq!(
-        unsafe_inventory_findings(&sources, &INVENTORY, &[]),
+        unsafe_inventory_findings(&sources, &INVENTORY),
         vec![UnsafeCodeFinding::UnsafeBlocksNotInTheInventory {
             path: "crates/image/src/lib.rs".to_owned(),
             found: 1,
@@ -255,7 +245,7 @@ fn a_listed_file_with_a_different_number_of_blocks_is_reported() {
     )];
 
     assert_eq!(
-        unsafe_inventory_findings(&sources, &INVENTORY, &[]),
+        unsafe_inventory_findings(&sources, &INVENTORY),
         vec![UnsafeCodeFinding::UnsafeBlockCountDiffers {
             path: "crates/platform/src/mapped_file.rs".to_owned(),
             listed: 1,
@@ -267,7 +257,7 @@ fn a_listed_file_with_a_different_number_of_blocks_is_reported() {
 #[test]
 fn a_listed_file_that_is_gone_is_reported() {
     assert_eq!(
-        unsafe_inventory_findings(&[], &INVENTORY, &[]),
+        unsafe_inventory_findings(&[], &INVENTORY),
         vec![UnsafeCodeFinding::UnsafeBlockCountDiffers {
             path: "crates/platform/src/mapped_file.rs".to_owned(),
             listed: 1,
@@ -284,7 +274,7 @@ fn an_unsafe_function_or_implementation_is_reported_even_in_a_listed_file() {
     )];
 
     assert_eq!(
-        unsafe_inventory_findings(&sources, &INVENTORY, &[]),
+        unsafe_inventory_findings(&sources, &INVENTORY),
         vec![UnsafeCodeFinding::UnsafeItem {
             path: "crates/platform/src/mapped_file.rs".to_owned(),
             line: 2,
@@ -318,69 +308,5 @@ fn the_committed_inventory_matches_the_platform_crate() {
         })
         .collect();
 
-    assert_eq!(
-        unsafe_inventory_findings(&sources, &UNSAFE_BLOCKS, &UNSAFE_ITEMS),
-        vec![]
-    );
-}
-
-const ALLOCATOR_ITEMS: [UnsafeItems; 1] = [UnsafeItems {
-    path: "crates/platform/src/mapped_file.rs",
-    kind: UnsafeItemKind::Implementation,
-    count: 1,
-    reason: "a test entry",
-}];
-
-#[test]
-fn unsafe_items_an_entry_lists_by_kind_and_exact_count_are_accepted() {
-    let sources = [file(
-        "crates/platform/src/mapped_file.rs",
-        "fn map() { unsafe { map() } }\nunsafe impl Sync for Gate {}\n",
-    )];
-
-    assert_eq!(
-        unsafe_inventory_findings(&sources, &INVENTORY, &ALLOCATOR_ITEMS),
-        vec![]
-    );
-}
-
-#[test]
-fn a_listed_kind_with_a_different_number_of_items_is_reported() {
-    let sources = [file(
-        "crates/platform/src/mapped_file.rs",
-        "fn map() { unsafe { map() } }\nunsafe impl Sync for Gate {}\nunsafe impl Send for Gate {}\n",
-    )];
-
-    assert_eq!(
-        unsafe_inventory_findings(&sources, &INVENTORY, &ALLOCATOR_ITEMS),
-        vec![UnsafeCodeFinding::UnsafeItemCountDiffers {
-            path: "crates/platform/src/mapped_file.rs".to_owned(),
-            kind: UnsafeItemKind::Implementation,
-            listed: 1,
-            found: 2,
-        }]
-    );
-}
-
-#[test]
-fn an_unsafe_item_of_a_kind_its_file_does_not_list_is_still_reported() {
-    let sources = [file(
-        "crates/platform/src/mapped_file.rs",
-        "fn map() { unsafe { map() } }\nunsafe impl Sync for Gate {}\npub unsafe fn raw() {}\n",
-    )];
-
-    assert_eq!(
-        unsafe_inventory_findings(&sources, &INVENTORY, &ALLOCATOR_ITEMS),
-        vec![UnsafeCodeFinding::UnsafeItem {
-            path: "crates/platform/src/mapped_file.rs".to_owned(),
-            line: 3,
-        }]
-    );
-}
-
-#[test]
-fn every_listed_unsafe_item_is_in_the_platform_crate_with_a_reason() {
-    assert!(UNSAFE_ITEMS.iter().all(|listed| {
-        listed.path.starts_with("crates/platform/src/") && !listed.reason.is_empty()
-    }));
+    assert_eq!(unsafe_inventory_findings(&sources, &UNSAFE_BLOCKS), vec![]);
 }

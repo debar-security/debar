@@ -5,8 +5,8 @@ use std::mem::size_of;
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use crate::memory::AnonymousMapping;
 use aes_gcm::{Aes256Gcm, KeyInit};
+use memmap2::MmapMut;
 use zeroize::Zeroize;
 
 use super::held_on_page::{HeldOnPage, NotPlaced};
@@ -101,7 +101,7 @@ impl KeyPages {
         }
     }
 
-    pub(super) fn give_back(&self, page: AnonymousMapping) {
+    pub(super) fn give_back(&self, page: MmapMut) {
         drop(wiped(page));
         self.give_back_a_key();
     }
@@ -127,13 +127,13 @@ impl KeyPages {
     }
 }
 
-fn wiped(mut page: AnonymousMapping) -> AnonymousMapping {
+fn wiped(mut page: MmapMut) -> MmapMut {
     page.zeroize();
     page
 }
 
-fn locked_page(bytes: usize) -> Result<AnonymousMapping, KeyPagesError> {
-    let page = AnonymousMapping::of(bytes).map_err(|reason| KeyPagesError::Map { reason })?;
+fn locked_page(bytes: usize) -> Result<MmapMut, KeyPagesError> {
+    let page = MmapMut::map_anon(bytes).map_err(|reason| KeyPagesError::Map { reason })?;
     page.lock()
         .map_err(|reason| KeyPagesError::Lock { reason })?;
     page.advise(memmap2::Advice::DontDump)
@@ -160,14 +160,14 @@ fn wipe_the_stack_a_cipher_was_made_on() {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use crate::memory::AnonymousMapping;
+    use memmap2::MmapMut;
 
     use super::wiped;
 
     #[test]
     #[cfg_attr(miri, ignore = "Miri cannot map memory")]
     fn a_key_page_given_back_is_wiped_before_it_is_released() {
-        let mut page = AnonymousMapping::of(4096).unwrap();
+        let mut page = MmapMut::map_anon(4096).unwrap();
         page.fill(0xa5);
 
         let page = wiped(page);

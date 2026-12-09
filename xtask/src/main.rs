@@ -24,8 +24,7 @@ use xtask::requirements::{TextFile, is_married_test, is_specification, requireme
 use xtask::setting_defaults::SETTINGS_TABLE;
 use xtask::task_outcome::{TaskError, TaskReport};
 use xtask::unsafe_code::{
-    UNSAFE_BLOCKS, UNSAFE_ITEMS, crate_roots, roots_without_the_promise, unsafe_inventory_findings,
-    unsafe_uses,
+    UNSAFE_BLOCKS, crate_roots, roots_without_the_promise, unsafe_inventory_findings, unsafe_uses,
 };
 use xtask::unsafe_reviews::{
     DependencyWithUnsafe, REVIEW_LIST, SOURCE_DIRECTORIES_NOT_BUILT_INTO_DEBAR, registry_packages,
@@ -706,11 +705,7 @@ fn check_unsafe_code(root: &Path) -> Result<(), Failure> {
         })
         .collect::<Result<Vec<_>, Failure>>()?;
     let mut findings = roots_without_the_promise(&roots);
-    findings.extend(unsafe_inventory_findings(
-        &sources,
-        &UNSAFE_BLOCKS,
-        &UNSAFE_ITEMS,
-    ));
+    findings.extend(unsafe_inventory_findings(&sources, &UNSAFE_BLOCKS));
     report_findings(&findings)
 }
 
