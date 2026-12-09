@@ -746,17 +746,33 @@ fn section_with_a_marked_instruction_and_argument() -> (Vec<u8>, usize, usize) {
 }
 
 #[test]
-fn a_section_holding_an_instruction_or_argument_that_does_not_decode_is_not_indexed() {
+fn an_instruction_or_argument_that_does_not_decode_is_refused_where_it_is_read() {
     let (section, instruction_width, argument_width) =
         section_with_a_marked_instruction_and_argument();
-    assert!(SignaturePrograms::read(&section).unwrap().index().is_ok());
-    for width_at in [instruction_width, argument_width] {
-        let mut damaged = section.clone();
-        damaged[width_at] = u8::MAX;
-        let read = SignaturePrograms::read(&damaged).unwrap();
-        assert!(read.programs().next().unwrap().is_ok());
-        assert!(read.index().is_err());
-    }
+    let decodes = |bytes: &[u8]| {
+        let read = SignaturePrograms::read(bytes).unwrap();
+        let index = read.index().unwrap();
+        let function = *index
+            .program(SignatureProgramId(0))
+            .unwrap()
+            .code
+            .as_ref()
+            .unwrap()
+            .function(0)
+            .unwrap();
+        (
+            function.instruction(0).is_ok(),
+            function.instruction(1).is_ok(),
+            function.argument(0).is_ok(),
+        )
+    };
+    assert_eq!(decodes(&section), (true, true, true));
+    let mut damaged_instruction = section.clone();
+    damaged_instruction[instruction_width] = u8::MAX;
+    assert_eq!(decodes(&damaged_instruction), (false, true, true));
+    let mut damaged_argument = section.clone();
+    damaged_argument[argument_width] = u8::MAX;
+    assert_eq!(decodes(&damaged_argument), (true, true, false));
 }
 
 fn image_holding(program: SignatureProgram) -> Vec<u8> {
@@ -1074,7 +1090,7 @@ fn every_instruction_the_builder_encodes() -> Vec<ProgramInstruction> {
 }
 
 #[test]
-fn every_instruction_and_argument_the_builder_encodes_is_indexed_when_the_image_opens() {
+fn every_instruction_and_argument_the_builder_encodes_reads_back_from_an_opened_image() {
     let mut program = returning_operand(Operand::Zero);
     let function = &mut program.body.as_mut().unwrap().functions[0];
     function.instructions = every_instruction_the_builder_encodes();
@@ -1096,10 +1112,15 @@ fn every_instruction_and_argument_the_builder_encodes_is_indexed_when_the_image_
         .code
         .as_ref()
         .unwrap();
-    assert_eq!(
-        code.function(0).unwrap().instructions().len(),
-        every_instruction_the_builder_encodes().len()
-    );
+    let function = code.function(0).unwrap();
+    let read_back: Vec<ProgramInstruction> = (0..function.instruction_count())
+        .map(|index| function.instruction(u32::try_from(index).unwrap()).unwrap())
+        .collect();
+    assert_eq!(read_back, every_instruction_the_builder_encodes());
+    let arguments: Vec<Width> = (0..function.argument_count())
+        .map(|index| function.argument(index).unwrap().width)
+        .collect();
+    assert_eq!(arguments, Width::ALL);
 }
 
 #[test]
@@ -1127,17 +1148,16 @@ fn only_a_value_instruction_whose_frame_slots_lie_aligned_within_its_frame_is_ma
     let section = build_program_section(&rules(), &[program]).unwrap();
     let read = SignaturePrograms::read(&section).unwrap();
     let index = read.index().unwrap();
-    let fitting: Vec<bool> = index
+    let function = *index
         .program(SignatureProgramId(0))
         .unwrap()
         .code
         .as_ref()
         .unwrap()
         .function(0)
-        .unwrap()
-        .instructions()
-        .iter()
-        .map(|loaded| loaded.fits_its_frame)
+        .unwrap();
+    let fitting: Vec<bool> = (0..5)
+        .map(|at| function.record(at).unwrap().fits_its_frame())
         .collect();
     assert_eq!(fitting, [true, false, false, false, false]);
 }

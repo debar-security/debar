@@ -3,8 +3,7 @@ mod host_calls;
 mod memory;
 
 use debar_image::{
-    ArgumentRange, Fact, FunctionCode, Operand, ProgramCode, ProgramInstruction as Instruction,
-    ProgramRules, Width,
+    ArgumentRange, Fact, FunctionView, InstructionKind, Operand, ProgramCode, ProgramRules, Width,
 };
 use debar_platform::input::{InputError, ObjectBytes};
 
@@ -189,26 +188,22 @@ impl<'r> Run<'r> {
     }
 
     #[allow(clippy::too_many_lines)]
-    fn run_instructions(&mut self, entry: &'r FunctionCode<'r>) -> Result<(), RunStop> {
+    fn run_instructions(&mut self, entry: &'r FunctionView<'r>) -> Result<(), RunStop> {
         let mut function = entry;
         let mut at = 0u32;
         loop {
             self.count_instruction()?;
-            let loaded = usize::try_from(at)
-                .ok()
-                .and_then(|at| function.instructions().get(at))
-                .ok_or_else(malformed)?;
-            let fits = loaded.fits_its_frame;
+            let record = function.record(at).ok_or_else(malformed)?;
+            let fits = record.fits_its_frame();
             let next = at.checked_add(1).ok_or_else(malformed)?;
             let mut reached = Next::At(next);
-            match loaded.instruction {
-                Instruction::Arithmetic {
-                    operation,
-                    width,
-                    destination,
-                    left,
-                    right,
-                } => {
+            match record.kind().ok_or_else(malformed)? {
+                InstructionKind::Arithmetic => {
+                    let operation = record.arithmetic().ok_or_else(malformed)?;
+                    let width = record.width().ok_or_else(malformed)?;
+                    let destination = record.destination();
+                    let left = record.first();
+                    let right = record.second();
                     let result = arithmetic::arithmetic(
                         operation,
                         width,
@@ -219,14 +214,13 @@ impl<'r> Run<'r> {
                         return Err(OUTSIDE_REGION);
                     }
                 }
-                Instruction::Shift {
-                    shift,
-                    width,
-                    widest_amount,
-                    destination,
-                    value,
-                    amount,
-                } => {
+                InstructionKind::Shift => {
+                    let shift = record.shift().ok_or_else(malformed)?;
+                    let width = record.width().ok_or_else(malformed)?;
+                    let widest_amount = record.widest_shift();
+                    let destination = record.destination();
+                    let value = record.first();
+                    let amount = record.second();
                     let result = arithmetic::shift(
                         shift,
                         width,
@@ -238,13 +232,12 @@ impl<'r> Run<'r> {
                         return Err(OUTSIDE_REGION);
                     }
                 }
-                Instruction::Compare {
-                    comparison,
-                    width,
-                    destination,
-                    left,
-                    right,
-                } => {
+                InstructionKind::Compare => {
+                    let comparison = record.comparison().ok_or_else(malformed)?;
+                    let width = record.width().ok_or_else(malformed)?;
+                    let destination = record.destination();
+                    let left = record.first();
+                    let right = record.second();
                     let holds = arithmetic::compare(
                         comparison,
                         width,
@@ -255,13 +248,12 @@ impl<'r> Run<'r> {
                         return Err(OUTSIDE_REGION);
                     }
                 }
-                Instruction::Select {
-                    width,
-                    destination,
-                    condition,
-                    if_set,
-                    if_clear,
-                } => {
+                InstructionKind::Select => {
+                    let width = record.width().ok_or_else(malformed)?;
+                    let destination = record.destination();
+                    let condition = record.first();
+                    let if_set = record.second();
+                    let if_clear = record.third();
                     let chosen = if self
                         .operand(condition, Width::Bit, fits)
                         .ok_or(OUTSIDE_REGION)?
@@ -276,34 +268,31 @@ impl<'r> Run<'r> {
                         return Err(OUTSIDE_REGION);
                     }
                 }
-                Instruction::Copy {
-                    width,
-                    destination,
-                    source,
-                } => {
+                InstructionKind::Copy => {
+                    let width = record.width().ok_or_else(malformed)?;
+                    let destination = record.destination();
+                    let source = record.first();
                     let value = self.operand(source, width, fits).ok_or(OUTSIDE_REGION)?;
                     if !self.write_operand(destination, width, value, fits) {
                         return Err(OUTSIDE_REGION);
                     }
                 }
-                Instruction::Resize {
-                    from,
-                    to,
-                    destination,
-                    source,
-                } => {
+                InstructionKind::Resize => {
+                    let from = record.second_width().ok_or_else(malformed)?;
+                    let to = record.width().ok_or_else(malformed)?;
+                    let destination = record.destination();
+                    let source = record.first();
                     let value = self.operand(source, from, fits).ok_or(OUTSIDE_REGION)?;
                     if !self.write_operand(destination, to, value, fits) {
                         return Err(OUTSIDE_REGION);
                     }
                 }
-                Instruction::SignExtend {
-                    from,
-                    sign_bit,
-                    to,
-                    destination,
-                    source,
-                } => {
+                InstructionKind::SignExtend => {
+                    let from = record.second_width().ok_or_else(malformed)?;
+                    let sign_bit = record.sign_bit();
+                    let to = record.width().ok_or_else(malformed)?;
+                    let destination = record.destination();
+                    let source = record.first();
                     let value = arithmetic::sign_extended(
                         self.operand(source, from, fits).ok_or(OUTSIDE_REGION)?,
                         sign_bit,
@@ -312,20 +301,18 @@ impl<'r> Run<'r> {
                         return Err(OUTSIDE_REGION);
                     }
                 }
-                Instruction::Constant {
-                    width,
-                    destination,
-                    value,
-                } => {
+                InstructionKind::Constant => {
+                    let width = record.width().ok_or_else(malformed)?;
+                    let destination = record.destination();
+                    let value = record.first_word();
                     if !self.write_operand(destination, width, u64::from(value), fits) {
                         return Err(OUTSIDE_REGION);
                     }
                 }
-                Instruction::ByteSwap {
-                    width,
-                    destination,
-                    source,
-                } => {
+                InstructionKind::ByteSwap => {
+                    let width = record.width().ok_or_else(malformed)?;
+                    let destination = record.destination();
+                    let source = record.first();
                     let value = arithmetic::byte_swapped(
                         self.operand(source, width, fits).ok_or(OUTSIDE_REGION)?,
                         width,
@@ -334,51 +321,46 @@ impl<'r> Run<'r> {
                         return Err(OUTSIDE_REGION);
                     }
                 }
-                Instruction::ElementAddress {
-                    destination,
-                    base,
-                    index,
-                    index_width,
-                    scale,
-                } => {
+                InstructionKind::ElementAddress => {
+                    let destination = record.destination();
+                    let base = record.first();
+                    let index = record.second();
+                    let index_width = record.width().ok_or_else(malformed)?;
+                    let scale = record.third_word();
                     let index = arithmetic::signed_word(self.value(index, index_width)?);
                     let by = index.wrapping_mul(scale.cast_signed());
                     let address = self.address(base, by)?;
                     self.write(destination, Width::Double, address.0)?;
                 }
-                Instruction::MemberAddress {
-                    destination,
-                    base,
-                    offset,
-                } => {
+                InstructionKind::MemberAddress => {
+                    let destination = record.destination();
+                    let base = record.first();
+                    let offset = record.second_word();
                     let address = self.address(base, offset.cast_signed())?;
                     self.write(destination, Width::Double, address.0)?;
                 }
-                Instruction::Load {
-                    width,
-                    destination,
-                    address,
-                } => {
+                InstructionKind::Load => {
+                    let width = record.width().ok_or_else(malformed)?;
+                    let destination = record.destination();
+                    let address = record.first();
                     let pointer = self.pointer(address)?;
                     let held = self.memory.bytes_at(pointer, width.bytes())?;
                     let value = value_of(held, width);
                     self.write(destination, width, value)?;
                 }
-                Instruction::Store {
-                    width,
-                    value,
-                    address,
-                } => {
+                InstructionKind::Store => {
+                    let width = record.width().ok_or_else(malformed)?;
+                    let value = record.first();
+                    let address = record.second();
                     let value = self.value(value, width)?;
                     let pointer = self.pointer(address)?;
                     write_value(self.memory.bytes_at_mut(pointer, width.bytes())?, value);
                 }
-                Instruction::FillMemory {
-                    address,
-                    value,
-                    length,
-                    length_width,
-                } => {
+                InstructionKind::FillMemory => {
+                    let address = record.first();
+                    let value = record.second();
+                    let length = record.third();
+                    let length_width = record.width().ok_or_else(malformed)?;
                     let fill = self.value(value, Width::Word)?.to_le_bytes()[0];
                     let length = low_word(self.value(length, length_width)?);
                     let pointer = self.pointer(address)?;
@@ -386,12 +368,11 @@ impl<'r> Run<'r> {
                     self.charge_bytes(ByteWork::Fill, u64::from(length))?;
                     self.memory.bytes_at_mut(pointer, length)?.fill(fill);
                 }
-                Instruction::CopyMemory {
-                    to,
-                    from,
-                    length,
-                    length_width,
-                } => {
+                InstructionKind::CopyMemory => {
+                    let to = record.first();
+                    let from = record.second();
+                    let length = record.third();
+                    let length_width = record.width().ok_or_else(malformed)?;
                     let length = low_word(self.value(length, length_width)?);
                     let (to, from) = (self.pointer(to)?, self.pointer(from)?);
                     self.memory.check(to, length)?;
@@ -399,14 +380,13 @@ impl<'r> Run<'r> {
                     self.charge_bytes(ByteWork::Copy, u64::from(length))?;
                     self.memory.copy_bytes(to, from, length)?;
                 }
-                Instruction::CompareMemory {
-                    width,
-                    destination,
-                    left,
-                    right,
-                    length,
-                    length_width,
-                } => {
+                InstructionKind::CompareMemory => {
+                    let width = record.width().ok_or_else(malformed)?;
+                    let destination = record.destination();
+                    let left = record.first();
+                    let right = record.second();
+                    let length = record.third();
+                    let length_width = record.second_width().ok_or_else(malformed)?;
                     let length = low_word(self.value(length, length_width)?);
                     let (left, right) = (self.pointer(left)?, self.pointer(right)?);
                     self.memory.check(left, length)?;
@@ -423,40 +403,39 @@ impl<'r> Run<'r> {
                     };
                     self.write(destination, width, u64::from(sign.cast_unsigned()))?;
                 }
-                Instruction::Branch {
-                    condition,
-                    if_set,
-                    if_clear,
-                } => {
+                InstructionKind::Branch => {
+                    let condition = record.first();
+                    let if_set = record.second_word();
+                    let if_clear = record.third_word();
                     let set = self
                         .operand(condition, Width::Bit, fits)
                         .ok_or(OUTSIDE_REGION)?
                         == 1;
                     reached = Next::At(if set { if_set } else { if_clear });
                 }
-                Instruction::Jump { to } => reached = Next::At(to),
-                Instruction::Call {
-                    function: callee,
-                    destination,
-                    arguments,
-                } => {
+                InstructionKind::Jump => reached = Next::At(record.first_word()),
+                InstructionKind::Call => {
+                    let callee = record.first_word();
+                    let destination = record.destination();
+                    let arguments = record.arguments();
                     reached = self.call(function, callee, destination, arguments, next)?;
                 }
-                Instruction::Host {
-                    call,
-                    width,
-                    destination,
-                    arguments,
-                } => {
+                InstructionKind::Host => {
+                    let call = record.host_call().ok_or_else(malformed)?;
+                    let width = record.width().ok_or_else(malformed)?;
+                    let destination = record.destination();
+                    let arguments = record.arguments();
                     let result = self.host_call(function, call, arguments)?;
                     self.write(destination, width, u64::from(result))?;
                 }
-                Instruction::Return { width, value } => {
+                InstructionKind::Return => {
+                    let width = record.width().ok_or_else(malformed)?;
+                    let value = record.first();
                     let value = self.operand(value, width, fits).ok_or(OUTSIDE_REGION)?;
                     reached = self.return_from(Some((width, value)))?;
                 }
-                Instruction::ReturnNothing => reached = self.return_from(None)?,
-                Instruction::Abort => return Err(RunStop::Fault(ProgramFault::Abort)),
+                InstructionKind::ReturnNothing => reached = self.return_from(None)?,
+                InstructionKind::Abort => return Err(RunStop::Fault(ProgramFault::Abort)),
             }
             match reached {
                 Next::At(next) => at = next,
@@ -475,7 +454,7 @@ impl<'r> Run<'r> {
         }
     }
 
-    fn function(&mut self, index: u32) -> Result<&'r FunctionCode<'r>, RunStop> {
+    fn function(&mut self, index: u32) -> Result<&'r FunctionView<'r>, RunStop> {
         let found = self.code.function(index);
         let visited = u32::from(found.is_some());
         self.most_functions_visited_per_lookup =
@@ -552,7 +531,7 @@ impl<'r> Run<'r> {
         }
     }
 
-    fn enter(&mut self, function: &FunctionCode<'_>, index: u32) -> Result<(), RunStop> {
+    fn enter(&mut self, function: &FunctionView<'_>, index: u32) -> Result<(), RunStop> {
         if u32::try_from(self.memory.frames.len()).unwrap_or(u32::MAX)
             >= self.rules.most_active_frames
         {
@@ -641,7 +620,7 @@ impl<'r> Run<'r> {
 
     fn call(
         &mut self,
-        caller: &'r FunctionCode<'r>,
+        caller: &'r FunctionView<'r>,
         target: u32,
         destination: u32,
         arguments: ArgumentRange,
@@ -649,7 +628,8 @@ impl<'r> Run<'r> {
     ) -> Result<Next, RunStop> {
         self.charge_work(u64::from(arguments.count))?;
         let passed = caller.arguments(arguments).ok_or_else(malformed)?;
-        for argument in passed {
+        for argument in passed.each() {
+            let argument = argument.map_err(|_| malformed())?;
             if matches!(
                 argument.value,
                 Operand::FrameAddress(_) | Operand::Global(_)
@@ -665,7 +645,8 @@ impl<'r> Run<'r> {
         }
         let function = self.function(target)?;
         self.enter(function, target)?;
-        for argument in passed {
+        for argument in passed.each() {
+            let argument = argument.map_err(|_| malformed())?;
             let value = match argument.value {
                 Operand::Frame(offset) => self
                     .memory
@@ -694,7 +675,7 @@ impl<'r> Run<'r> {
 
     fn host_call(
         &mut self,
-        function: &'r FunctionCode<'r>,
+        function: &'r FunctionView<'r>,
         call: debar_image::HostCall,
         arguments: ArgumentRange,
     ) -> Result<u32, RunStop> {

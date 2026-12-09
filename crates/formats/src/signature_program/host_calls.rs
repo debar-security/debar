@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use debar_image::{Argument, HostCall, Operand, Width};
+use debar_image::{Argument, Arguments, HostCall, Operand, Width};
 
 use super::memory::Pointer;
 use super::{ByteWork, ProgramFault, Run, RunStop, malformed};
@@ -18,7 +18,7 @@ enum PointerCheck {
     LengthUnlessFrameVariable,
 }
 
-pub fn call(run: &mut Run<'_>, call: HostCall, arguments: &[Argument]) -> Result<u32, RunStop> {
+pub fn call(run: &mut Run<'_>, call: HostCall, arguments: Arguments<'_>) -> Result<u32, RunStop> {
     match call {
         HostCall::ReadObject => {
             let size = integer(run, arguments, 1)?;
@@ -110,18 +110,18 @@ pub fn call(run: &mut Run<'_>, call: HostCall, arguments: &[Argument]) -> Result
     }
 }
 
-fn nth(arguments: &[Argument], index: usize) -> Result<Argument, RunStop> {
-    arguments.get(index).copied().ok_or_else(malformed)
+fn nth(arguments: Arguments<'_>, index: usize) -> Result<Argument, RunStop> {
+    arguments.get(index).map_err(|_| malformed())
 }
 
-fn integer(run: &Run<'_>, arguments: &[Argument], index: usize) -> Result<u32, RunStop> {
+fn integer(run: &Run<'_>, arguments: Arguments<'_>, index: usize) -> Result<u32, RunStop> {
     let value = run.value(nth(arguments, index)?.value, Width::Word)?;
     Ok(u32::try_from(value & u64::from(u32::MAX)).unwrap_or(0))
 }
 
 fn checked_pointer(
     run: &Run<'_>,
-    arguments: &[Argument],
+    arguments: Arguments<'_>,
     index: usize,
     length: u32,
     check: PointerCheck,
