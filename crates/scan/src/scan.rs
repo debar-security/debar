@@ -558,15 +558,16 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             let length = layer.bytes.length();
             let need = whole_object_trust_digest_need(image, length)?;
             let missing = layer.digests.missing_from(need);
-            let digests = if missing.is_empty() {
-                layer.digests
-            } else {
+            if !missing.is_empty() {
                 let read_apart = layer.bytes.clone().read_again_and_metered_by(work.clone());
-                layer
-                    .digests
-                    .joined_with(digests_of(&read_apart, missing, work.clone())?)
-            };
-            if !need.is_empty() && whole_object_trust(image, length, &digests)? == Trust::Trusted {
+                layer.digests =
+                    layer
+                        .digests
+                        .joined_with(digests_of(&read_apart, missing, work.clone())?);
+            }
+            if !need.is_empty()
+                && whole_object_trust(image, length, &layer.digests)? == Trust::Trusted
+            {
                 return Ok(true);
             }
         }
