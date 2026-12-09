@@ -1384,16 +1384,11 @@ fn a_held_own_database_whose_name_is_not_text_refuses_the_update() {
 fn an_image_folder_too_long_for_the_partial_link_is_refused_and_the_next_update_proceeds() {
     const REQUIREMENT: &str =
         "debar update Publishes A Folder's Signed Databases As One Generation At image.path";
-    const LONGEST_FOLDER: usize = 4_068;
+    const LONGEST_FOLDER_WITH_ROOM: usize = 4_060;
     let deployment = Deployment::new("long-image-folder", &["main.cvd", "main-63.cvd.sign"]);
-    let mut folder = fs::canonicalize(&deployment.root).unwrap();
-    while folder.as_os_str().len() <= LONGEST_FOLDER {
-        let room = LONGEST_FOLDER + 1 - folder.as_os_str().len();
-        folder.push("d".repeat(room.min(200)));
-        fs::create_dir(&folder).unwrap();
-    }
-    let long_image_path = folder.join("image");
-    let refused = deployment.update(&[&format!("--image.path={}", long_image_path.display())]);
+    let root = fs::canonicalize(&deployment.root).unwrap();
+    let too_long = folder_of_length(&root, 'a', LONGEST_FOLDER_WITH_ROOM + 1).join("image");
+    let refused = deployment.update(&[&format!("--image.path={}", too_long.display())]);
     assert_eq!(
         refused.status.code(),
         Some(REFUSED),
@@ -1403,11 +1398,29 @@ fn an_image_folder_too_long_for_the_partial_link_is_refused_and_the_next_update_
         text(&refused.stderr).contains("too long"),
         "{REQUIREMENT}: {refused:?}"
     );
-    assert!(!long_image_path.exists(), "{REQUIREMENT}");
+    assert!(!too_long.exists(), "{REQUIREMENT}");
 
-    let output = deployment.update(&[]);
+    let longest = folder_of_length(&root, 'b', LONGEST_FOLDER_WITH_ROOM).join("image");
+    let output = deployment.update(&[&format!("--image.path={}", longest.display())]);
     assert_eq!(output.status.code(), Some(0), "{REQUIREMENT}: {output:?}");
-    assert!(deployment.published().is_some(), "{REQUIREMENT}");
+    assert!(longest.is_file(), "{REQUIREMENT}");
+}
+
+fn folder_of_length(root: &Path, letter: char, length: usize) -> PathBuf {
+    const LONGEST_NAME: usize = 200;
+    let mut folder = root.to_path_buf();
+    loop {
+        let remaining = length - folder.as_os_str().len();
+        assert_ne!(remaining, 1, "no name fits in one byte after a separator");
+        let name = match remaining {
+            0 => return folder,
+            1..=201 => remaining - 1,
+            202 => LONGEST_NAME / 2,
+            _ => LONGEST_NAME,
+        };
+        folder.push(letter.to_string().repeat(name));
+        fs::create_dir(&folder).unwrap();
+    }
 }
 
 #[test]

@@ -19,7 +19,7 @@ pub(crate) const PUBLISHERS_OWN_PREFIX: &str = ".debar-publishing";
 const PARTIAL_LINK_PREFIX: &str = ".debar-publishing-";
 pub(crate) const IMAGE_LOCK_NAME: &str = ".debar-publishing.lock";
 const PARTIAL_LINK_RECORD_SUFFIX: &str = ".publishing";
-const LONGEST_RECORDED_PARTIAL_LINK: u64 = 4096;
+const LONGEST_PARTIAL_LINK_PATH: u64 = 4095;
 
 pub(crate) enum PublicationRefused {
     LinkRemoved(UpdateError),
@@ -45,8 +45,13 @@ pub(crate) fn publish(
     let partial = real_folder.join(random_name(PARTIAL_LINK_PREFIX).map_err(refused)?);
     record_the_partial_link(generations, finished.name(), &partial)
         .map_err(|error| refused(UpdateError::Filesystem(error)))?;
-    hard_link(&finished.image_path(), &partial)
-        .map_err(|error| refused(UpdateError::Filesystem(error)))?;
+    if let Err(error) = hard_link(&finished.image_path(), &partial) {
+        return Err(refused(forgetting_the_partial_link(
+            generations,
+            finished.name(),
+            UpdateError::Filesystem(error),
+        )));
+    }
     if let Err(error) = sync_folder(folder).and_then(|()| rename(&partial, image_path)) {
         return Err(match remove_file(&partial) {
             Ok(()) => refused(UpdateError::Filesystem(error)),
@@ -74,11 +79,11 @@ pub(crate) fn refuse_a_folder_too_long_to_record(
         .saturating_add(1)
         .saturating_add(PARTIAL_LINK_PREFIX.len())
         .saturating_add(RANDOM_NAME_DIGITS);
-    if u64::try_from(partial_link_bytes).unwrap_or(u64::MAX) > LONGEST_RECORDED_PARTIAL_LINK {
+    if u64::try_from(partial_link_bytes).unwrap_or(u64::MAX) > LONGEST_PARTIAL_LINK_PATH {
         return Err(UpdateError::ImagePathRefused(
             ImagePathRefusal::FolderPathTooLong {
                 image_path: image_path.to_path_buf(),
-                most_bytes: LONGEST_RECORDED_PARTIAL_LINK,
+                most_bytes: LONGEST_PARTIAL_LINK_PATH,
             },
         ));
     }
@@ -110,16 +115,37 @@ fn record_the_partial_link(
     generation: &str,
     link: &Path,
 ) -> Result<(), FilesystemError> {
-    let root = generations.root();
     write_new_read_only_file(
-        &root.join(format!("{generation}{PARTIAL_LINK_RECORD_SUFFIX}")),
+        &partial_link_record(generations, generation),
         link.as_os_str().as_bytes(),
     )?;
-    sync_folder(root)
+    sync_folder(generations.root())
+}
+
+fn forgetting_the_partial_link(
+    generations: &Generations,
+    generation: &str,
+    error: UpdateError,
+) -> UpdateError {
+    let record = partial_link_record(generations, generation);
+    match remove_file(&record).and_then(|()| sync_folder(generations.root())) {
+        Ok(()) => error,
+        Err(removal) => UpdateError::PartialLinkRecordLeft {
+            error: Box::new(error),
+            record,
+            removal,
+        },
+    }
+}
+
+fn partial_link_record(generations: &Generations, generation: &str) -> PathBuf {
+    generations
+        .root()
+        .join(format!("{generation}{PARTIAL_LINK_RECORD_SUFFIX}"))
 }
 
 fn read_the_partial_link(record: &Path) -> Result<Option<PathBuf>, UpdateError> {
-    match read_file_of_at_most(record, LONGEST_RECORDED_PARTIAL_LINK) {
+    match read_file_of_at_most(record, LONGEST_PARTIAL_LINK_PATH) {
         Ok(link) => Ok(Some(PathBuf::from(OsStr::from_bytes(&link)))),
         Err(BoundedReadError::Unreadable(error)) if error.reason.kind() == ErrorKind::NotFound => {
             Ok(None)
