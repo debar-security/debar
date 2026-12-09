@@ -597,9 +597,13 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         let Charged::ToTrust(work) = charged else {
             return step(self);
         };
-        let Ok((stepped, ended_or_not)) = self.on_signature_trusts_ledger(work, step) else {
-            self.layers.mark_each_from_the_current_up_not_to_be_cached();
-            return Ok(Stepped::Ended(Flow::Continue));
+        let (stepped, ended_or_not) = match self.on_signature_trusts_ledger(work, step) {
+            Ok(done) => done,
+            Err(ScanFailure::Store(fault)) => return Err(ScanFailure::Store(fault)),
+            Err(_) => {
+                self.layers.mark_each_from_the_current_up_not_to_be_cached();
+                return Ok(Stepped::Ended(Flow::Continue));
+            }
         };
         Ok(match ended_or_not {
             TrustsWork::Ended => Stepped::Ended(Flow::Continue),
