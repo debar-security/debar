@@ -243,18 +243,7 @@ impl Kind {
                 Number::Read(count) => Ok(Value::Count(count)),
                 Number::TooLarge => Err(too_large(u64::MAX.to_string())),
             },
-            Self::Depth { .. } => {
-                let deepest = DeepestLevel::DEEPEST_THE_CALL_STACK_HOLDS;
-                match number_with_units(text, &NO_UNIT) {
-                    Number::Read(level) => u32::try_from(level)
-                        .ok()
-                        .and_then(DeepestLevel::new)
-                        .map(Value::Depth)
-                        .ok_or_else(|| too_large(deepest.to_string())),
-                    Number::TooLarge => Err(too_large(deepest.to_string())),
-                    Number::Unreadable => Err(not_of_its_kind()),
-                }
-            }
+            Self::Depth { .. } => self.depth_from(text),
             Self::Switch { .. } => match text {
                 "true" => Ok(Value::Switch(true)),
                 "false" => Ok(Value::Switch(false)),
@@ -279,27 +268,52 @@ impl Kind {
             Self::Versions => versions(text)
                 .map(Value::Versions)
                 .ok_or_else(not_of_its_kind),
-            Self::Threads => {
-                if text == AUTO {
-                    return Ok(Value::Threads(Threads::Auto));
-                }
-                match number_with_units(text, &NO_UNIT) {
-                    Number::Read(count) => {
-                        let count = usize::try_from(count)
-                            .ok()
-                            .filter(|count| *count <= MOST_SCANS_AT_ONCE)
-                            .ok_or_else(|| too_large(MOST_SCANS_AT_ONCE.to_string()))?;
-                        ThreadCount::new(count)
-                            .map(|count| Value::Threads(Threads::Count(count)))
-                            .ok_or_else(not_of_its_kind)
-                    }
-                    Number::TooLarge => Err(too_large(MOST_SCANS_AT_ONCE.to_string())),
-                    Number::Unreadable => Err(not_of_its_kind()),
-                }
-            }
+            Self::Threads => self.threads_from(text),
             Self::Moment => validity_moment(text)
                 .map(Value::Moment)
                 .ok_or_else(not_of_its_kind),
+        }
+    }
+
+    fn depth_from(self, text: &str) -> Result<Value, ValueNotTaken> {
+        let too_large = || ValueNotTaken::TooLarge {
+            largest: DeepestLevel::DEEPEST_THE_CALL_STACK_HOLDS.to_string(),
+        };
+        match number_with_units(text, &NO_UNIT) {
+            Number::Read(level) => u32::try_from(level)
+                .ok()
+                .and_then(DeepestLevel::new)
+                .map(Value::Depth)
+                .ok_or_else(too_large),
+            Number::TooLarge => Err(too_large()),
+            Number::Unreadable => Err(ValueNotTaken::NotOfItsKind {
+                expected: self.expected(),
+            }),
+        }
+    }
+
+    fn threads_from(self, text: &str) -> Result<Value, ValueNotTaken> {
+        if text == AUTO {
+            return Ok(Value::Threads(Threads::Auto));
+        }
+        let too_large = || ValueNotTaken::TooLarge {
+            largest: MOST_SCANS_AT_ONCE.to_string(),
+        };
+        let not_of_its_kind = || ValueNotTaken::NotOfItsKind {
+            expected: self.expected(),
+        };
+        match number_with_units(text, &NO_UNIT) {
+            Number::Read(count) => {
+                let count = usize::try_from(count)
+                    .ok()
+                    .filter(|count| *count <= MOST_SCANS_AT_ONCE)
+                    .ok_or_else(too_large)?;
+                ThreadCount::new(count)
+                    .map(|count| Value::Threads(Threads::Count(count)))
+                    .ok_or_else(not_of_its_kind)
+            }
+            Number::TooLarge => Err(too_large()),
+            Number::Unreadable => Err(not_of_its_kind()),
         }
     }
 
