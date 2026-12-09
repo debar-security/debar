@@ -179,11 +179,11 @@ reviewed-on = "2026-11-27"
 
 [[review]]
 crate = "serde_core"
-version = "1.0.229"
+version = "1.0.228"
 reached-by = "shipped debar binary (through serde_json in debar-interfaces and debar-compiler) and build and test tools"
 unsafe-code = "Two str::from_utf8_unchecked calls: one in the internal fmt::Write buffer used to format values, one when serializing an IP address built from ASCII digits and separators."
-reviewed = "Read both blocks. The format buffer only ever copies whole &str values in via write_str with a bounds check, and the IP path writes ASCII only, so the bytes are valid UTF-8; no concern."
-reviewed-on = "2026-11-27"
+reviewed = "Read both blocks. The format buffer only ever copies whole &str values in via write_str with a bounds check, and the IP path writes ASCII digits and dots only (format_u8), so the bytes are valid UTF-8; no concern."
+reviewed-on = "2026-12-09"
 
 [[review]]
 crate = "serde_json"
