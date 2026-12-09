@@ -149,7 +149,7 @@ impl StartsLeftToCount<'_> {
 pub(crate) enum CountedMatches {
     Once,
     EachStart(Vec<u64>),
-    Completion { first_part_start: u64 },
+    Completion { first_part_start: Option<u64> },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -175,14 +175,19 @@ struct ProgramCount {
 impl ProgramCount {
     fn add(&mut self, matches: &CountedMatches) {
         match matches {
-            CountedMatches::Once => self.counted = self.counted.saturating_add(1),
+            CountedMatches::Once
+            | CountedMatches::Completion {
+                first_part_start: None,
+            } => self.counted = self.counted.saturating_add(1),
             CountedMatches::EachStart(starts) => {
                 for start in starts.iter().copied() {
                     self.add_start(start, self.last_counted.is_none_or(|last| start > last));
                 }
             }
-            CountedMatches::Completion { first_part_start } => {
-                let start = *first_part_start;
+            CountedMatches::Completion {
+                first_part_start: Some(start),
+            } => {
+                let start = *start;
                 self.add_start(start, self.last_counted.is_none_or(|last| start >= last));
             }
         }
@@ -274,6 +279,14 @@ impl<'m> LogicalState<'m> {
 
     pub(crate) fn leave_incomplete(&mut self, id: LogicalSignatureId) {
         set_bit(&mut self.left_incomplete, id.0, self.view.signature_count());
+    }
+
+    pub(crate) fn runs_a_program(&self, id: LogicalSignatureId) -> Result<bool, PatternScanError> {
+        let record = self
+            .view
+            .signature(id)
+            .map_err(|reason| self.malformed(reason))?;
+        Ok(runs_a_program(&record))
     }
 
     pub(crate) fn is_armed(&self, id: LogicalSignatureId) -> bool {

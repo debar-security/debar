@@ -2,7 +2,7 @@ use debar_image::PartMemory;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PartFound {
-    pub start: u64,
+    pub start: Option<u64>,
     pub end: u64,
 }
 
@@ -65,7 +65,7 @@ impl RememberedParts {
     }
 
     pub fn first_start(&self) -> Option<u64> {
-        self.first.map(|first| first.start)
+        self.first.and_then(|first| first.start)
     }
 
     pub fn ends(&self) -> impl Iterator<Item = u64> + '_ {

@@ -2430,14 +2430,8 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             return Ok(());
         };
         if record.segment_count > 1 {
-            let chained = self.chain_part(
-                candidate,
-                header,
-                record.segment_count,
-                &program,
-                &starts,
-                earliest_end,
-            )?;
+            let chained =
+                self.chain_part(candidate, header, &record, &program, &starts, earliest_end)?;
             match chained {
                 PartChained::Armed => return Ok(()),
                 PartChained::Last => {}
@@ -2445,11 +2439,9 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         }
         if let RecordedOutcome::Subsignature { logical, index } = record.outcome {
             let matches = if record.segment_count > 1 {
-                let Some(first_part_start) = self.first_part_start(candidate.group, signature)
-                else {
-                    return Ok(());
-                };
-                CountedMatches::Completion { first_part_start }
+                CountedMatches::Completion {
+                    first_part_start: self.first_part_start(candidate.group, signature),
+                }
             } else {
                 self.each_start_counted(candidate, header, &program, &starts, logical, index)?
             };
@@ -2546,13 +2538,22 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         &mut self,
         candidate: &Candidate,
         header: &ProgramHeader,
-        segment_count: u32,
+        record: &PatternSignatureRecord,
         program: &ProgramView<'_>,
         starts: &PositionSet,
         end: u64,
     ) -> Result<PartChained, PatternScanError> {
+        let (segment_count, outcome) = (record.segment_count, record.outcome);
         let segment = header.segment.get();
         let last = segment.saturating_add(1) >= segment_count;
+        if !self.reports_part_starts(candidate.group, outcome)? {
+            if last {
+                return Ok(PartChained::Last);
+            }
+            self.remember_part(candidate.group, header, PartFound { start: None, end });
+            self.arm_next_part(candidate.group, candidate.program, end)?;
+            return Ok(PartChained::Armed);
+        }
         if last && segment != 1 {
             return Ok(PartChained::Last);
         }
@@ -2581,9 +2582,33 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         if last {
             return Ok(PartChained::Last);
         }
-        self.remember_part(candidate.group, header, PartFound { start, end });
+        self.remember_part(
+            candidate.group,
+            header,
+            PartFound {
+                start: Some(start),
+                end,
+            },
+        );
         self.arm_next_part(candidate.group, candidate.program, end)?;
         Ok(PartChained::Armed)
+    }
+
+    fn reports_part_starts(
+        &self,
+        group: usize,
+        outcome: RecordedOutcome,
+    ) -> Result<bool, PatternScanError> {
+        let RecordedOutcome::Subsignature { logical, .. } = outcome else {
+            return Ok(false);
+        };
+        Ok(self
+            .groups
+            .get(group)
+            .and_then(|group| group.logical.as_ref())
+            .map(|state| state.runs_a_program(logical))
+            .transpose()?
+            .unwrap_or(false))
     }
 
     fn remember_part(&mut self, group: usize, program: &ProgramHeader, found: PartFound) {
