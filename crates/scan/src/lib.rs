@@ -19,6 +19,7 @@ mod sightings;
 mod typing;
 
 pub use debar_formats::{Limit, StoreFault};
+pub use debar_matching::{ScanStop, StopReason};
 pub use debar_platform::spill::Shortage;
 pub use format_modules::FormatModules;
 pub use matched_content::{MatchedContent, ScanEnding, matched_content};
@@ -30,7 +31,7 @@ pub use report::{
 };
 pub use scan::{
     FinishedObject, LARGEST_OBJECT_LEFT_UNSCANNED, ObjectObserver, Unobserved, scan,
-    scan_with_modules,
+    scan_unless_stopped, scan_with_modules, scan_with_modules_unless_stopped,
 };
 pub use scan_time::{DEFAULT_LONGEST_SCAN, ScanTime};
 pub use settings::{

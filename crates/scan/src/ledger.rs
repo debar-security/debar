@@ -1,5 +1,5 @@
 use debar_formats::{Limit, Room};
-use debar_matching::WorkMeter;
+use debar_matching::{ScanStop, StopReason, WorkMeter};
 
 use crate::scan_time::work_meter_for;
 use crate::settings::Limits;
@@ -12,13 +12,17 @@ pub(crate) struct Ledger {
 }
 
 impl Ledger {
-    pub(crate) fn new(limits: &Limits) -> Self {
+    pub(crate) fn new(limits: &Limits, stop: Option<&ScanStop>) -> Self {
         Self {
             limits: *limits,
             files: 0,
             scanned_bytes: 0,
-            work: work_meter_for(limits.longest_scan),
+            work: work_meter_for(limits.longest_scan, stop),
         }
+    }
+
+    pub(crate) fn stopped_for(&self) -> Option<StopReason> {
+        self.work.stopped_for()
     }
 
     pub(crate) fn admits_a_level_below(&self, depth: u32) -> Result<(), Limit> {
