@@ -1751,7 +1751,12 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
 
     fn trust_resolved_before_the_verdict(&mut self) -> Result<(), ScanFailure> {
         let nothing_else_decides = self.layers.top_level().verdict() == Verdict::NothingFound;
-        if !nothing_else_decides || self.not_scanned.is_empty() {
+        let content_left_unread = !self.not_scanned.is_empty()
+            || self
+                .limits
+                .iter()
+                .any(|event| leaves_content_unread(event.limit));
+        if !nothing_else_decides || !content_left_unread {
             return Ok(());
         }
         match self.trusted_by_a_layer_each_from_the_current_up(TrustWork::Charged) {
@@ -1853,6 +1858,10 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             | Limit::LargestDecodedFolder
             | Limit::UndecodedCompression
             | Limit::DamagedStructure
+            | Limit::MissingVolume
+            | Limit::AlternateDataStream
+            | Limit::ServiceData
+            | Limit::Encrypted
             | Limit::SectionHashBytesPerObjectByte
             | Limit::LargestHashedSection
             | Limit::IconGroupEntries
@@ -2094,6 +2103,10 @@ const fn exceeded(limit: Limit) -> Option<EngineAlert> {
         | Limit::LargestDecodedFolder
         | Limit::UndecodedCompression
         | Limit::DamagedStructure
+        | Limit::MissingVolume
+        | Limit::AlternateDataStream
+        | Limit::ServiceData
+        | Limit::Encrypted
         | Limit::SectionHashBytesPerObjectByte
         | Limit::LargestHashedSection
         | Limit::IconGroupEntries
@@ -2108,6 +2121,40 @@ const fn exceeded(limit: Limit) -> Option<EngineAlert> {
         | Limit::RegularExpressionStack
         | Limit::RegularExpressionInstructionsPerStep
         | Limit::WaitingCandidates => None,
+    }
+}
+
+const fn leaves_content_unread(limit: Limit) -> bool {
+    match limit {
+        Limit::UndecodedCompression
+        | Limit::DamagedStructure
+        | Limit::MissingVolume
+        | Limit::AlternateDataStream
+        | Limit::ServiceData
+        | Limit::Encrypted => true,
+        Limit::ScanTime
+        | Limit::LargestFile
+        | Limit::LargestScan
+        | Limit::MostFiles
+        | Limit::DeepestLevel
+        | Limit::LargestVbaModule
+        | Limit::MostDecodedScriptBytes
+        | Limit::MostProducedBytesHeld
+        | Limit::LargestDecoderHistory
+        | Limit::LargestDecodedFolder
+        | Limit::SectionHashBytesPerObjectByte
+        | Limit::LargestHashedSection
+        | Limit::IconGroupEntries
+        | Limit::EmailLineFolds
+        | Limit::EmailHeaderBytes
+        | Limit::EmailHeaders
+        | Limit::EmailMimeArguments
+        | Limit::EmailMimeParts
+        | Limit::LargestRegularExpressionObject
+        | Limit::RegularExpressionSteps
+        | Limit::RegularExpressionChoices
+        | Limit::RegularExpressionStack
+        | Limit::RegularExpressionInstructionsPerStep => false,
     }
 }
 
