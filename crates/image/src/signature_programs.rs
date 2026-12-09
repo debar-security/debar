@@ -991,138 +991,231 @@ impl InstructionRecord<'_> {
         }
     }
 
-    #[allow(clippy::too_many_lines)]
     pub fn instruction(&self) -> Result<Instruction, ProgramsMalformed> {
-        let width = || self.width().ok_or(ProgramsMalformed);
-        let second_width = || self.second_width().ok_or(ProgramsMalformed);
+        match self.kind().ok_or(ProgramsMalformed)? {
+            InstructionKind::Arithmetic => self.calculation(Calculation::Arithmetic),
+            InstructionKind::Shift => self.calculation(Calculation::Shift),
+            InstructionKind::Compare => self.calculation(Calculation::Compare),
+            InstructionKind::Select => self.calculation(Calculation::Select),
+            InstructionKind::Copy => self.value_move(ValueMove::Copy),
+            InstructionKind::Resize => self.value_move(ValueMove::Resize),
+            InstructionKind::SignExtend => self.value_move(ValueMove::SignExtend),
+            InstructionKind::Constant => self.value_move(ValueMove::Constant),
+            InstructionKind::ByteSwap => self.value_move(ValueMove::ByteSwap),
+            InstructionKind::ElementAddress => self.memory_access(MemoryAccess::ElementAddress),
+            InstructionKind::MemberAddress => self.memory_access(MemoryAccess::MemberAddress),
+            InstructionKind::Load => self.memory_access(MemoryAccess::Load),
+            InstructionKind::Store => self.memory_access(MemoryAccess::Store),
+            InstructionKind::FillMemory => self.memory_access(MemoryAccess::FillMemory),
+            InstructionKind::CopyMemory => self.memory_access(MemoryAccess::CopyMemory),
+            InstructionKind::CompareMemory => self.memory_access(MemoryAccess::CompareMemory),
+            InstructionKind::Branch => self.control(Control::Branch),
+            InstructionKind::Jump => self.control(Control::Jump),
+            InstructionKind::Call => self.control(Control::Call),
+            InstructionKind::Host => self.control(Control::Host),
+            InstructionKind::Return => self.control(Control::Return),
+            InstructionKind::ReturnNothing => self.control(Control::ReturnNothing),
+            InstructionKind::Abort => self.control(Control::Abort),
+        }
+    }
+
+    fn checked_width(self) -> Result<Width, ProgramsMalformed> {
+        self.width().ok_or(ProgramsMalformed)
+    }
+
+    fn checked_second_width(self) -> Result<Width, ProgramsMalformed> {
+        self.second_width().ok_or(ProgramsMalformed)
+    }
+
+    fn calculation(self, calculation: Calculation) -> Result<Instruction, ProgramsMalformed> {
+        let width = self.checked_width()?;
         let destination = self.destination();
-        Ok(match self.kind().ok_or(ProgramsMalformed)? {
-            InstructionKind::Arithmetic => Instruction::Arithmetic {
+        Ok(match calculation {
+            Calculation::Arithmetic => Instruction::Arithmetic {
                 operation: self.arithmetic().ok_or(ProgramsMalformed)?,
-                width: width()?,
+                width,
                 destination,
                 left: self.first(),
                 right: self.second(),
             },
-            InstructionKind::Shift => Instruction::Shift {
+            Calculation::Shift => Instruction::Shift {
                 shift: self.shift().ok_or(ProgramsMalformed)?,
-                width: width()?,
+                width,
                 widest_amount: self.widest_shift(),
                 destination,
                 value: self.first(),
                 amount: self.second(),
             },
-            InstructionKind::Compare => Instruction::Compare {
+            Calculation::Compare => Instruction::Compare {
                 comparison: self.comparison().ok_or(ProgramsMalformed)?,
-                width: width()?,
+                width,
                 destination,
                 left: self.first(),
                 right: self.second(),
             },
-            InstructionKind::Select => Instruction::Select {
-                width: width()?,
+            Calculation::Select => Instruction::Select {
+                width,
                 destination,
                 condition: self.first(),
                 if_set: self.second(),
                 if_clear: self.third(),
             },
-            InstructionKind::Copy => Instruction::Copy {
-                width: width()?,
+        })
+    }
+
+    fn value_move(self, value_move: ValueMove) -> Result<Instruction, ProgramsMalformed> {
+        let width = self.checked_width()?;
+        let destination = self.destination();
+        let source = self.first();
+        Ok(match value_move {
+            ValueMove::Copy => Instruction::Copy {
+                width,
                 destination,
-                source: self.first(),
+                source,
             },
-            InstructionKind::Resize => Instruction::Resize {
-                from: second_width()?,
-                to: width()?,
+            ValueMove::Resize => Instruction::Resize {
+                from: self.checked_second_width()?,
+                to: width,
                 destination,
-                source: self.first(),
+                source,
             },
-            InstructionKind::SignExtend => Instruction::SignExtend {
-                from: second_width()?,
+            ValueMove::SignExtend => Instruction::SignExtend {
+                from: self.checked_second_width()?,
                 sign_bit: self.sign_bit(),
-                to: width()?,
+                to: width,
                 destination,
-                source: self.first(),
+                source,
             },
-            InstructionKind::Constant => Instruction::Constant {
-                width: width()?,
+            ValueMove::Constant => Instruction::Constant {
+                width,
                 destination,
                 value: self.first_word(),
             },
-            InstructionKind::ByteSwap => Instruction::ByteSwap {
-                width: width()?,
+            ValueMove::ByteSwap => Instruction::ByteSwap {
+                width,
                 destination,
-                source: self.first(),
+                source,
             },
-            InstructionKind::ElementAddress => Instruction::ElementAddress {
+        })
+    }
+
+    fn memory_access(self, access: MemoryAccess) -> Result<Instruction, ProgramsMalformed> {
+        let destination = self.destination();
+        Ok(match access {
+            MemoryAccess::ElementAddress => Instruction::ElementAddress {
                 destination,
                 base: self.first(),
                 index: self.second(),
-                index_width: width()?,
+                index_width: self.checked_width()?,
                 scale: self.third_word(),
             },
-            InstructionKind::MemberAddress => Instruction::MemberAddress {
+            MemoryAccess::MemberAddress => Instruction::MemberAddress {
                 destination,
                 base: self.first(),
                 offset: self.second_word(),
             },
-            InstructionKind::Load => Instruction::Load {
-                width: width()?,
+            MemoryAccess::Load => Instruction::Load {
+                width: self.checked_width()?,
                 destination,
                 address: self.first(),
             },
-            InstructionKind::Store => Instruction::Store {
-                width: width()?,
+            MemoryAccess::Store => Instruction::Store {
+                width: self.checked_width()?,
                 value: self.first(),
                 address: self.second(),
             },
-            InstructionKind::FillMemory => Instruction::FillMemory {
+            MemoryAccess::FillMemory => Instruction::FillMemory {
                 address: self.first(),
                 value: self.second(),
                 length: self.third(),
-                length_width: width()?,
+                length_width: self.checked_width()?,
             },
-            InstructionKind::CopyMemory => Instruction::CopyMemory {
+            MemoryAccess::CopyMemory => Instruction::CopyMemory {
                 to: self.first(),
                 from: self.second(),
                 length: self.third(),
-                length_width: width()?,
+                length_width: self.checked_width()?,
             },
-            InstructionKind::CompareMemory => Instruction::CompareMemory {
-                width: width()?,
+            MemoryAccess::CompareMemory => Instruction::CompareMemory {
+                width: self.checked_width()?,
                 destination,
                 left: self.first(),
                 right: self.second(),
                 length: self.third(),
-                length_width: second_width()?,
+                length_width: self.checked_second_width()?,
             },
-            InstructionKind::Branch => Instruction::Branch {
+        })
+    }
+
+    fn control(self, control: Control) -> Result<Instruction, ProgramsMalformed> {
+        let destination = self.destination();
+        Ok(match control {
+            Control::Branch => Instruction::Branch {
                 condition: self.first(),
                 if_set: self.second_word(),
                 if_clear: self.third_word(),
             },
-            InstructionKind::Jump => Instruction::Jump {
+            Control::Jump => Instruction::Jump {
                 to: self.first_word(),
             },
-            InstructionKind::Call => Instruction::Call {
+            Control::Call => Instruction::Call {
                 function: self.first_word(),
                 destination,
                 arguments: self.arguments(),
             },
-            InstructionKind::Host => Instruction::Host {
+            Control::Host => Instruction::Host {
                 call: self.host_call().ok_or(ProgramsMalformed)?,
-                width: width()?,
+                width: self.checked_width()?,
                 destination,
                 arguments: self.arguments(),
             },
-            InstructionKind::Return => Instruction::Return {
-                width: width()?,
+            Control::Return => Instruction::Return {
+                width: self.checked_width()?,
                 value: self.first(),
             },
-            InstructionKind::ReturnNothing => Instruction::ReturnNothing,
-            InstructionKind::Abort => Instruction::Abort,
+            Control::ReturnNothing => Instruction::ReturnNothing,
+            Control::Abort => Instruction::Abort,
         })
     }
+}
+
+#[derive(Clone, Copy)]
+enum Calculation {
+    Arithmetic,
+    Shift,
+    Compare,
+    Select,
+}
+
+#[derive(Clone, Copy)]
+enum ValueMove {
+    Copy,
+    Resize,
+    SignExtend,
+    Constant,
+    ByteSwap,
+}
+
+#[derive(Clone, Copy)]
+enum MemoryAccess {
+    ElementAddress,
+    MemberAddress,
+    Load,
+    Store,
+    FillMemory,
+    CopyMemory,
+    CompareMemory,
+}
+
+#[derive(Clone, Copy)]
+enum Control {
+    Branch,
+    Jump,
+    Call,
+    Host,
+    Return,
+    ReturnNothing,
+    Abort,
 }
 
 fn put_rules(fields: &mut RecordFields, rules: &ProgramRules) -> Result<(), RecordTooLarge> {

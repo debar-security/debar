@@ -891,202 +891,240 @@ fn a_section_whose_name_class_rule_is_malformed_is_refused() {
     assert!(SignaturePrograms::read(&emptied).is_err());
 }
 
-#[allow(clippy::too_many_lines)]
+const MOST: u32 = u32::MAX;
+
+const EVERY_OPERAND_KIND: [Operand; 4] = [
+    Operand::Frame(MOST_OPERAND_OFFSET),
+    Operand::FrameAddress(MOST_OPERAND_OFFSET),
+    Operand::Global(MOST_OPERAND_OFFSET),
+    Operand::Zero,
+];
+
+const EVERY_ARITHMETIC: [Arithmetic; 12] = [
+    Arithmetic::Add,
+    Arithmetic::Subtract,
+    Arithmetic::Multiply,
+    Arithmetic::UnsignedDivide,
+    Arithmetic::UnsignedRemainder,
+    Arithmetic::SignedDivide(DivisionOverflow::Wraps),
+    Arithmetic::SignedDivide(DivisionOverflow::Faults),
+    Arithmetic::SignedRemainder(DivisionOverflow::Wraps),
+    Arithmetic::SignedRemainder(DivisionOverflow::Faults),
+    Arithmetic::And,
+    Arithmetic::Or,
+    Arithmetic::Xor,
+];
+
+const EVERY_COMPARISON: [Comparison; 10] = [
+    Comparison::Equal,
+    Comparison::NotEqual,
+    Comparison::UnsignedGreater,
+    Comparison::UnsignedGreaterOrEqual,
+    Comparison::UnsignedLess,
+    Comparison::UnsignedLessOrEqual,
+    Comparison::SignedGreater,
+    Comparison::SignedGreaterOrEqual,
+    Comparison::SignedLess,
+    Comparison::SignedLessOrEqual,
+];
+
+const EVERY_HOST_CALL: [HostCall; 9] = [
+    HostCall::ReadObject,
+    HostCall::SeekObject,
+    HostCall::FindInObject,
+    HostCall::FindInObjectWithin,
+    HostCall::ObjectByteAt,
+    HostCall::ReadNumber,
+    HostCall::ReportDetection,
+    HostCall::CheckText,
+    HostCall::CheckTextNotEmpty,
+];
+
+const WIDEST_ARGUMENTS: ArgumentRange = ArgumentRange {
+    first: MOST,
+    count: MOST,
+};
+
 fn every_instruction_the_builder_encodes() -> Vec<ProgramInstruction> {
-    let operands = [
-        Operand::Frame(MOST_OPERAND_OFFSET),
-        Operand::FrameAddress(MOST_OPERAND_OFFSET),
-        Operand::Global(MOST_OPERAND_OFFSET),
-        Operand::Zero,
-    ];
-    let operations = [
-        Arithmetic::Add,
-        Arithmetic::Subtract,
-        Arithmetic::Multiply,
-        Arithmetic::UnsignedDivide,
-        Arithmetic::UnsignedRemainder,
-        Arithmetic::SignedDivide(DivisionOverflow::Wraps),
-        Arithmetic::SignedDivide(DivisionOverflow::Faults),
-        Arithmetic::SignedRemainder(DivisionOverflow::Wraps),
-        Arithmetic::SignedRemainder(DivisionOverflow::Faults),
-        Arithmetic::And,
-        Arithmetic::Or,
-        Arithmetic::Xor,
-    ];
-    let comparisons = [
-        Comparison::Equal,
-        Comparison::NotEqual,
-        Comparison::UnsignedGreater,
-        Comparison::UnsignedGreaterOrEqual,
-        Comparison::UnsignedLess,
-        Comparison::UnsignedLessOrEqual,
-        Comparison::SignedGreater,
-        Comparison::SignedGreaterOrEqual,
-        Comparison::SignedLess,
-        Comparison::SignedLessOrEqual,
-    ];
-    let calls = [
-        HostCall::ReadObject,
-        HostCall::SeekObject,
-        HostCall::FindInObject,
-        HostCall::FindInObjectWithin,
-        HostCall::ObjectByteAt,
-        HostCall::ReadNumber,
-        HostCall::ReportDetection,
-        HostCall::CheckText,
-        HostCall::CheckTextNotEmpty,
-    ];
     let mut every = Vec::new();
-    let most = u32::MAX;
     for width in Width::ALL {
-        for operand in operands {
-            for operation in operations {
-                every.push(ProgramInstruction::Arithmetic {
-                    operation,
-                    width,
-                    destination: most,
-                    left: operand,
-                    right: operand,
-                });
+        for operand in EVERY_OPERAND_KIND {
+            every.extend(calculations_over(width, operand));
+            every.extend(value_moves_over(width, operand));
+            every.extend(memory_accesses_over(width, operand));
+            every.extend(control_over(width, operand));
+            for second_width in Width::ALL {
+                every.extend(instructions_of_two_widths(width, second_width, operand));
             }
-            for shift in [Shift::Left, Shift::RightLogical, Shift::RightArithmetic] {
-                every.push(ProgramInstruction::Shift {
-                    shift,
-                    width,
-                    widest_amount: u8::MAX,
-                    destination: most,
-                    value: operand,
-                    amount: operand,
-                });
-            }
-            for comparison in comparisons {
-                every.push(ProgramInstruction::Compare {
-                    comparison,
-                    width,
-                    destination: most,
-                    left: operand,
-                    right: operand,
-                });
-            }
-            for to in Width::ALL {
-                every.extend([
-                    ProgramInstruction::Resize {
-                        from: width,
-                        to,
-                        destination: most,
-                        source: operand,
-                    },
-                    ProgramInstruction::SignExtend {
-                        from: width,
-                        sign_bit: u8::MAX,
-                        to,
-                        destination: most,
-                        source: operand,
-                    },
-                    ProgramInstruction::CompareMemory {
-                        width,
-                        destination: most,
-                        left: operand,
-                        right: operand,
-                        length: operand,
-                        length_width: to,
-                    },
-                ]);
-            }
-            for call in calls {
-                every.push(ProgramInstruction::Host {
-                    call,
-                    width,
-                    destination: most,
-                    arguments: ArgumentRange {
-                        first: most,
-                        count: most,
-                    },
-                });
-            }
-            every.extend([
-                ProgramInstruction::Select {
-                    width,
-                    destination: most,
-                    condition: operand,
-                    if_set: operand,
-                    if_clear: operand,
-                },
-                ProgramInstruction::Copy {
-                    width,
-                    destination: most,
-                    source: operand,
-                },
-                ProgramInstruction::Constant {
-                    width,
-                    destination: most,
-                    value: most,
-                },
-                ProgramInstruction::ByteSwap {
-                    width,
-                    destination: most,
-                    source: operand,
-                },
-                ProgramInstruction::ElementAddress {
-                    destination: most,
-                    base: operand,
-                    index: operand,
-                    index_width: width,
-                    scale: most,
-                },
-                ProgramInstruction::MemberAddress {
-                    destination: most,
-                    base: operand,
-                    offset: most,
-                },
-                ProgramInstruction::Load {
-                    width,
-                    destination: most,
-                    address: operand,
-                },
-                ProgramInstruction::Store {
-                    width,
-                    value: operand,
-                    address: operand,
-                },
-                ProgramInstruction::FillMemory {
-                    address: operand,
-                    value: operand,
-                    length: operand,
-                    length_width: width,
-                },
-                ProgramInstruction::CopyMemory {
-                    to: operand,
-                    from: operand,
-                    length: operand,
-                    length_width: width,
-                },
-                ProgramInstruction::Branch {
-                    condition: operand,
-                    if_set: most,
-                    if_clear: most,
-                },
-                ProgramInstruction::Return {
-                    width,
-                    value: operand,
-                },
-            ]);
         }
     }
     every.extend([
-        ProgramInstruction::Jump { to: most },
+        ProgramInstruction::Jump { to: MOST },
         ProgramInstruction::Call {
-            function: most,
-            destination: most,
-            arguments: ArgumentRange {
-                first: most,
-                count: most,
-            },
+            function: MOST,
+            destination: MOST,
+            arguments: WIDEST_ARGUMENTS,
         },
         ProgramInstruction::ReturnNothing,
         ProgramInstruction::Abort,
     ]);
     every
+}
+
+fn calculations_over(width: Width, operand: Operand) -> Vec<ProgramInstruction> {
+    let arithmetic = EVERY_ARITHMETIC
+        .into_iter()
+        .map(|operation| ProgramInstruction::Arithmetic {
+            operation,
+            width,
+            destination: MOST,
+            left: operand,
+            right: operand,
+        });
+    let shifts = [Shift::Left, Shift::RightLogical, Shift::RightArithmetic]
+        .into_iter()
+        .map(|shift| ProgramInstruction::Shift {
+            shift,
+            width,
+            widest_amount: u8::MAX,
+            destination: MOST,
+            value: operand,
+            amount: operand,
+        });
+    let comparisons = EVERY_COMPARISON
+        .into_iter()
+        .map(|comparison| ProgramInstruction::Compare {
+            comparison,
+            width,
+            destination: MOST,
+            left: operand,
+            right: operand,
+        });
+    let select = ProgramInstruction::Select {
+        width,
+        destination: MOST,
+        condition: operand,
+        if_set: operand,
+        if_clear: operand,
+    };
+    arithmetic
+        .chain(shifts)
+        .chain(comparisons)
+        .chain([select])
+        .collect()
+}
+
+fn value_moves_over(width: Width, operand: Operand) -> [ProgramInstruction; 3] {
+    [
+        ProgramInstruction::Copy {
+            width,
+            destination: MOST,
+            source: operand,
+        },
+        ProgramInstruction::Constant {
+            width,
+            destination: MOST,
+            value: MOST,
+        },
+        ProgramInstruction::ByteSwap {
+            width,
+            destination: MOST,
+            source: operand,
+        },
+    ]
+}
+
+fn instructions_of_two_widths(
+    width: Width,
+    second_width: Width,
+    operand: Operand,
+) -> [ProgramInstruction; 3] {
+    [
+        ProgramInstruction::Resize {
+            from: width,
+            to: second_width,
+            destination: MOST,
+            source: operand,
+        },
+        ProgramInstruction::SignExtend {
+            from: width,
+            sign_bit: u8::MAX,
+            to: second_width,
+            destination: MOST,
+            source: operand,
+        },
+        ProgramInstruction::CompareMemory {
+            width,
+            destination: MOST,
+            left: operand,
+            right: operand,
+            length: operand,
+            length_width: second_width,
+        },
+    ]
+}
+
+fn memory_accesses_over(width: Width, operand: Operand) -> [ProgramInstruction; 6] {
+    [
+        ProgramInstruction::ElementAddress {
+            destination: MOST,
+            base: operand,
+            index: operand,
+            index_width: width,
+            scale: MOST,
+        },
+        ProgramInstruction::MemberAddress {
+            destination: MOST,
+            base: operand,
+            offset: MOST,
+        },
+        ProgramInstruction::Load {
+            width,
+            destination: MOST,
+            address: operand,
+        },
+        ProgramInstruction::Store {
+            width,
+            value: operand,
+            address: operand,
+        },
+        ProgramInstruction::FillMemory {
+            address: operand,
+            value: operand,
+            length: operand,
+            length_width: width,
+        },
+        ProgramInstruction::CopyMemory {
+            to: operand,
+            from: operand,
+            length: operand,
+            length_width: width,
+        },
+    ]
+}
+
+fn control_over(width: Width, operand: Operand) -> Vec<ProgramInstruction> {
+    let host_calls = EVERY_HOST_CALL
+        .into_iter()
+        .map(|call| ProgramInstruction::Host {
+            call,
+            width,
+            destination: MOST,
+            arguments: WIDEST_ARGUMENTS,
+        });
+    host_calls
+        .chain([
+            ProgramInstruction::Branch {
+                condition: operand,
+                if_set: MOST,
+                if_clear: MOST,
+            },
+            ProgramInstruction::Return {
+                width,
+                value: operand,
+            },
+        ])
+        .collect()
 }
 
 #[test]
