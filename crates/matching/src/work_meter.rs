@@ -459,12 +459,24 @@ impl WorkMeter {
     #[must_use]
     #[inline]
     pub fn ran_out(&self) -> bool {
-        if !self.tally.charging.get()
-            && let Some(instead) = self.charged_instead()
-        {
-            return instead.ran_out();
+        if !self.tally.charging.get() {
+            return self.ran_out_while_not_charging();
         }
+        self.ran_out_of_its_own()
+    }
+
+    #[inline]
+    fn ran_out_of_its_own(&self) -> bool {
         self.tally.spent_parts.get() > self.tally.checked_past.get() && self.ran_out_at_a_check()
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn ran_out_while_not_charging(&self) -> bool {
+        match self.charged_instead() {
+            Some(instead) => instead.ran_out(),
+            None => self.ran_out_of_its_own(),
+        }
     }
 
     #[cold]

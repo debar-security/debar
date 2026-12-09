@@ -12,14 +12,7 @@ pub struct Object<'o> {
     start: u64,
     length: u64,
     work: WorkMeter,
-    reading: Reading,
-    charged_instead_of: Option<WorkMeter>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Reading {
-    WithinTheAllowance,
-    Again,
+    read_again_charging_instead_of: Option<WorkMeter>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,8 +55,7 @@ impl<'o> Object<'o> {
             start: 0,
             length,
             work,
-            reading: Reading::WithinTheAllowance,
-            charged_instead_of: None,
+            read_again_charging_instead_of: None,
         }
     }
 
@@ -98,11 +90,13 @@ impl<'o> Object<'o> {
 
     #[must_use]
     pub fn read_again_and_metered_by(self, work: WorkMeter) -> Self {
-        let charged_instead_of = Some(self.charged_instead_of.clone().unwrap_or(self.work.clone()));
+        let charged_instead_of = self
+            .read_again_charging_instead_of
+            .clone()
+            .unwrap_or_else(|| self.work.clone());
         Self {
             work,
-            reading: Reading::Again,
-            charged_instead_of,
+            read_again_charging_instead_of: Some(charged_instead_of),
             ..self
         }
     }
@@ -118,8 +112,7 @@ impl<'o> Object<'o> {
             start: self.start.checked_add(offset)?,
             length,
             work: self.work.clone(),
-            reading: self.reading,
-            charged_instead_of: self.charged_instead_of.clone(),
+            read_again_charging_instead_of: self.read_again_charging_instead_of.clone(),
         })
     }
 
@@ -136,9 +129,9 @@ impl ObjectBytes for Object<'_> {
 
     fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
         let at = self.charged_read_within_the_whole(offset, into.len())?;
-        let read = match self.reading {
-            Reading::WithinTheAllowance => self.whole.read_at(at, into),
-            Reading::Again => self.whole_read_again_at(at, into),
+        let read = match self.read_again_charging_instead_of {
+            None => self.whole.read_at(at, into),
+            Some(_) => self.whole_read_again_at(at, into),
         };
         match read {
             Ok(()) => Ok(()),
@@ -173,7 +166,7 @@ impl ChargedObjectBytes for Object<'_> {
 
 impl Object<'_> {
     fn whole_read_again_at(&self, at: u64, into: &mut [u8]) -> Result<(), InputError> {
-        match &self.charged_instead_of {
+        match &self.read_again_charging_instead_of {
             None => self.whole.read_again_at(at, into),
             Some(captured) => {
                 captured.charging_instead_while(&self.work, || self.whole.read_again_at(at, into))
