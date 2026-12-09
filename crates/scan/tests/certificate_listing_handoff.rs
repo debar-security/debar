@@ -204,7 +204,7 @@ fn asked_for_every_detection_a_blocked_listing_goes_on_to_what_follows_it() {
             "{certificate_trust:?}: {names:?}"
         );
         assert!(
-            certificate_trust == CertificateTrust::ByTrustingRules || names.contains(&DETECTION),
+            names.contains(&DETECTION),
             "{certificate_trust:?}: {names:?}"
         );
     }

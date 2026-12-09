@@ -427,6 +427,10 @@ impl Production for Kept {
         self.0.as_slice().length()
     }
 
+    fn kept_whole(&self) -> bool {
+        true
+    }
+
     fn finished(self: Box<Self>) -> Rc<dyn ObjectBytes> {
         Rc::new(*self)
     }

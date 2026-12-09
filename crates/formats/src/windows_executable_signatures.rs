@@ -10,6 +10,7 @@ use crate::authenticode::{
     CertificateList, CertificateTable, HELD_CERTIFICATE_BYTES, HeldCertificate, Judgement,
     ListedCertificate, ReadCertificate, RoomToHold, TrustStore,
 };
+use crate::byte_store::StoreError;
 use crate::context::{ModuleContext, SignatureTrust};
 use crate::held_bytes::{ChargedRoom, SignatureTrustMemory};
 use crate::limits::Limit;
@@ -156,7 +157,12 @@ impl<'o> PartSource<'o> for EmbeddedCertificates<'o> {
                 list,
                 trust,
                 listed_for_blocking,
-            } => self.judged_on_the_trust_meter(list, trust, listed_for_blocking, context),
+            } => {
+                if context.signature_trust().is_none() {
+                    return Ok(None);
+                }
+                self.judged_on_the_trust_meter(list, trust, listed_for_blocking, context)
+            }
             Step::Done => Ok(None),
         }
     }
@@ -174,6 +180,9 @@ impl<'o> EmbeddedCertificates<'o> {
         let charged_to_trust = self.object.read_again_on(trust_work.clone());
         let table = list.certificate_table();
         let judged = table_held_once(&charged_to_trust, table, context).and_then(|held_table| {
+            let Some(held_table) = held_table else {
+                return Ok(None);
+            };
             let read_through_the_held_table = Object::kept(
                 Rc::new(TableHeldOnce {
                     outside_the_table: self.object.read_again_on(WorkMeter::unlimited()),
@@ -328,8 +337,12 @@ fn table_held_once(
     object: &Object<'_>,
     table: CertificateTable,
     context: &ModuleContext,
-) -> Result<Rc<dyn ObjectBytes>, ModuleError> {
-    let mut production = context.produce_out_of_memory()?;
+) -> Result<Option<Rc<dyn ObjectBytes>>, ModuleError> {
+    let mut production = match context.produce_out_of_memory() {
+        Ok(production) => production,
+        Err(StoreError::Fault(_)) => return Ok(None),
+        Err(refused) => return Err(refused.into()),
+    };
     let mut piece = [0u8; TABLE_COPIED_IN_PIECES_OF];
     let mut copied = 0u64;
     while copied < table.length {
@@ -337,10 +350,17 @@ fn table_held_once(
         let length = usize::try_from(left).map_or(piece.len(), |left| left.min(piece.len()));
         let into = piece.get_mut(..length).unwrap_or_default();
         object.read_at(table.offset.saturating_add(copied), into)?;
-        production.write(into)?;
+        match production.write(into) {
+            Ok(()) => {}
+            Err(StoreError::Fault(_)) => return Ok(None),
+            Err(refused) => return Err(refused.into()),
+        }
         copied = copied.saturating_add(u64::try_from(length).unwrap_or(u64::MAX));
     }
-    Ok(production.finished())
+    if !production.kept_whole() {
+        return Ok(None);
+    }
+    Ok(Some(production.finished()))
 }
 
 struct TableHeldOnce<'o> {

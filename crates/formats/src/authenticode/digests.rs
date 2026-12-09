@@ -68,17 +68,19 @@ impl Hashing {
             bytes: [0; LONGEST_DIGEST],
             length: 0,
         };
-        let finished = match self {
-            Self::Md5(hashing) => hashing.finalize().to_vec(),
-            Self::Sha1(hashing) => hashing.finalize().to_vec(),
-            Self::Sha256(hashing) => hashing.finalize().to_vec(),
-            Self::Sha384(hashing) => hashing.finalize().to_vec(),
-            Self::Sha512(hashing) => hashing.finalize().to_vec(),
+        let mut copied = |finished: &[u8]| {
+            for (slot, byte) in digest.bytes.iter_mut().zip(finished) {
+                *slot = *byte;
+            }
+            digest.length = finished.len().min(LONGEST_DIGEST);
         };
-        for (slot, byte) in digest.bytes.iter_mut().zip(&finished) {
-            *slot = *byte;
+        match self {
+            Self::Md5(hashing) => copied(&hashing.finalize()),
+            Self::Sha1(hashing) => copied(&hashing.finalize()),
+            Self::Sha256(hashing) => copied(&hashing.finalize()),
+            Self::Sha384(hashing) => copied(&hashing.finalize()),
+            Self::Sha512(hashing) => copied(&hashing.finalize()),
         }
-        digest.length = finished.len().min(LONGEST_DIGEST);
         digest
     }
 }

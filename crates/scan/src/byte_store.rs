@@ -601,6 +601,10 @@ impl Production for UnitBeingProduced {
             .map_or(0, |place| place.length)
     }
 
+    fn kept_whole(&self) -> bool {
+        self.not_kept.is_none()
+    }
+
     fn finished(mut self: Box<Self>) -> Rc<dyn ObjectBytes> {
         self.finished = true;
         let mut stack = self.stack.stack.borrow_mut();

@@ -60,6 +60,10 @@ impl Production for Producing {
         as_length(self.bytes.len())
     }
 
+    fn kept_whole(&self) -> bool {
+        true
+    }
+
     fn finished(mut self: Box<Self>) -> Rc<dyn ObjectBytes> {
         Rc::new(Unit {
             bytes: std::mem::take(&mut self.bytes),

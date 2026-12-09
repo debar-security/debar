@@ -216,6 +216,7 @@ enum AfterTheOutput {
 
 struct ModuleRun {
     last_part: Option<PartOutcome>,
+    within_a_table_examination: bool,
     blocked: BlockedCertificates,
     certificates: CertificatesListed,
     outputs_left_to_trust: u64,
@@ -561,6 +562,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         };
         let mut run = ModuleRun {
             last_part: None,
+            within_a_table_examination: self.ledger.charges_signature_trust(),
             blocked: BlockedCertificates::default(),
             certificates: if module
                 .feature_switch()
@@ -592,9 +594,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
                     }
                 }
                 Stepped::On(AfterTheOutput::ListedWithSomeBlocked) => {
-                    if let Some(trust) = &trust {
-                        charged = Charged::ToTrust(trust.work.clone());
-                    }
+                    trust = None;
                 }
             }
         }
@@ -667,6 +667,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             Ok(None) => return Ok(Stepped::Ended(Flow::Continue)),
             Err(error) => {
                 if run.certificates == CertificatesListed::NotYet
+                    && !run.within_a_table_examination
                     && let ModuleError::Damaged { at } = error
                 {
                     self.record_fact_about_the_object(Fact::BrokenStructure { at });
