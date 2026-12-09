@@ -113,6 +113,7 @@ impl HeldCertificate {
 
 fn rule_trusts(rule: &TrustingRule, read: &ReadCertificate) -> bool {
     read.digest_algorithm.is_some()
+        && read.certificate_signing_alike_in_every_order
         && rule.serial.is_none_or(|serial| serial == read.serial)
         && within_the_rules_validity(rule, read.validity_readings())
         && read.uses.within(rule.uses)

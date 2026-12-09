@@ -52,6 +52,7 @@ What the certificate rules do to a Windows executable that carries an Authentico
 
 - With `matching.certificate-trust` on, the signature trusts the executable when its signer's certificate is embedded and trusted for signing code, the signer's signature over the signed attributes verifies, those attributes give the digest of the signed content, and the signed content gives the executable's Authenticode digest.
 - An embedded certificate is trusted directly by a trusting rule with its subject and the rule's public key, its serial unless the rule does not compare serials, a validity starting no earlier than the rule's, and uses within the rule's.
+- A trusting rule trusts a certificate directly only when its key-usage and basic-constraints extensions agree on whether it may sign certificates, so that the order they are listed in does not change the result.
 - An embedded certificate is also trusted when a trusted certificate that may sign certificates, or a trusting rule standing for one the signature does not embed, signed it; its code-signing and time-stamping uses are then no wider than its issuer's.
 - A trusting rule signs an embedded certificate only when the rule may sign certificates and the certificate's validity starts no earlier than the rule's.
 - A trusted embedded certificate signs another only when the other's validity starts within its own.
@@ -101,6 +102,7 @@ What the certificate rules do to a Windows executable that carries an Authentico
 - A countersignature by a certificate trusted for time stamping, signed at a time within both the signer's validity and its own, trusts the executable at any moment; one that does not verify keeps the signature from trusting it.
 - A countersignature's signing time is read within its field; one written as GeneralizedTime counts only when it falls within the signer's validity both as written and with its year read as its first two digits twice.
 - A countersignature's signing time counts only on a day its month has, in every year it is read in.
+- A certificate's validity time or a countersignature's signing time grants trust only when its field holds it written in full, with seconds: 13 bytes as UTCTime, 15 as GeneralizedTime.
 - A certificate's validity grants trust only where it holds both as its times are written and with a GeneralizedTime year read as its first two digits twice: the signer's at the validity moment, and an embedded issuer's at the start of the certificate it signs.
 - Judged against the validity moment, a certificate's validity grants trust only where it holds in every time zone, from 12 hours after its start to 14 hours before its end; a trusting rule trusts a certificate directly only when the certificate starts at least 14 hours after the rule's start.
 - A timestamp in the RFC 3161 form is not verified: a signature carrying only that needs the validity moment.

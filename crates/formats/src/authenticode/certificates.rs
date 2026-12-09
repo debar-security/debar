@@ -50,6 +50,7 @@ pub struct ReadCertificate {
     pub validity: Validity,
     pub validity_as_written: Option<Validity>,
     pub uses: CertificateUses,
+    pub certificate_signing_alike_in_every_order: bool,
     pub may_issue_certificates: bool,
     pub digest_algorithm: Option<DigestAlgorithm>,
     pub to_be_signed: Span,
@@ -185,6 +186,7 @@ fn certificate_within(encoded: &Encoded<'_>, whole: Element) -> Reading<ReadCert
     }
     let Extensions {
         uses,
+        certificate_signing_alike_in_every_order,
         may_issue_certificates,
     } = match version {
         Version::One => Extensions {
@@ -193,6 +195,7 @@ fn certificate_within(encoded: &Encoded<'_>, whole: Element) -> Reading<ReadCert
                 time_stamping: true,
                 certificate_signing: true,
             },
+            certificate_signing_alike_in_every_order: true,
             may_issue_certificates: false,
         },
         Version::Three => optional_fields(encoded, &mut fields)?,
@@ -218,6 +221,7 @@ fn certificate_within(encoded: &Encoded<'_>, whole: Element) -> Reading<ReadCert
         validity,
         validity_as_written,
         uses,
+        certificate_signing_alike_in_every_order,
         may_issue_certificates,
         digest_algorithm,
         to_be_signed: Span {
@@ -300,6 +304,7 @@ fn rsa_key(encoded: &Encoded<'_>, fields: &mut Cursor) -> Reading<(Vec<u8>, Vec<
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Extensions {
     uses: CertificateUses,
+    certificate_signing_alike_in_every_order: bool,
     may_issue_certificates: bool,
 }
 
@@ -310,6 +315,7 @@ fn optional_fields(encoded: &Encoded<'_>, fields: &mut Cursor) -> Reading<Extens
             time_stamping: false,
             certificate_signing: false,
         },
+        certificate_signing_alike_in_every_order: true,
         may_issue_certificates: false,
     };
     let mut last_tag = VERSION_FIELD;
@@ -347,6 +353,8 @@ fn extensions_with_the_last_deciding_certificate_signing(
     let mut every_key_usage_allows_certificate_signing = true;
     let mut basic_constraints_seen = false;
     let mut every_basic_constraint_names_an_authority = true;
+    let mut some_extension_allows_certificate_signing = false;
+    let mut some_extension_refuses_certificate_signing = false;
     let mut purposes: Option<Purposes> = None;
     let mut extensions = Cursor::over(extensions);
     while !extensions.is_empty() {
@@ -371,6 +379,8 @@ fn extensions_with_the_last_deciding_certificate_signing(
             key_usage_seen = true;
             certificate_signing = key_usage_allows_certificate_signing(encoded, value.contents)?;
             every_key_usage_allows_certificate_signing &= certificate_signing;
+            some_extension_allows_certificate_signing |= certificate_signing;
+            some_extension_refuses_certificate_signing |= !certificate_signing;
         } else if identifier == EXTENDED_KEY_USAGE {
             let seen = extended_key_usage(encoded, value.contents)?;
             let before = purposes.unwrap_or_default();
@@ -383,6 +393,8 @@ fn extensions_with_the_last_deciding_certificate_signing(
                 basic_constraints_allow_certificate_signing(encoded, value.contents)?;
             basic_constraints_seen = true;
             every_basic_constraint_names_an_authority &= certificate_signing;
+            some_extension_allows_certificate_signing |= certificate_signing;
+            some_extension_refuses_certificate_signing |= !certificate_signing;
         }
     }
     let purposes = purposes.unwrap_or(Purposes {
@@ -395,6 +407,9 @@ fn extensions_with_the_last_deciding_certificate_signing(
             time_stamping: purposes.time_stamping,
             certificate_signing: certificate_signing || !key_usage_seen,
         },
+        certificate_signing_alike_in_every_order: !key_usage_seen
+            || !(some_extension_allows_certificate_signing
+                && some_extension_refuses_certificate_signing),
         may_issue_certificates: basic_constraints_seen
             && every_basic_constraint_names_an_authority
             && every_key_usage_allows_certificate_signing,

@@ -928,6 +928,7 @@ const SIGNED_WHILE_VALID: (u8, &str) = (UTC_TIME, "250101000000Z");
 const SIGNED_AFTER_EXPIRY: (u8, &str) = (UTC_TIME, "310101000000Z");
 const STAMPER_VALID_UNTIL: (u8, &str) = (UTC_TIME, "320101000000Z");
 const STAMPER_EXPIRED_BEFORE_SIGNING: (u8, &str) = (UTC_TIME, "240101000000Z");
+const STAMPER_VALID_ONLY_AFTER_SIGNING: (u8, &str) = (UTC_TIME, "250601000000Z");
 const LATER_THAN_THE_LEAF: &str = "1609459200";
 const PE_IMAGE_DATA_OID: &[u8] = &[
     0x06, 0x0a, 0x2b, 0x06, 0x01, 0x04, 0x01, 0x82, 0x37, 0x02, 0x01, 0x0f,
@@ -1172,6 +1173,7 @@ fn a_windows_executable_whose_signature_verifies_through_a_trusting_rule_is_trus
     blocked_alike_with_trust_on_and_off(REQUIREMENT, &chain);
     held_and_blocked(REQUIREMENT, &chain);
     uses_follow_the_extensions_in_order(REQUIREMENT, &directory, &compiled.image, &chain);
+    trusted_directly_only_when_certificate_signing_reads_alike_in_every_order(REQUIREMENT, &chain);
     only_the_whole_digest_trusts(REQUIREMENT, &directory, &compiled.image, &chain);
 }
 
@@ -1207,6 +1209,58 @@ fn only_the_whole_digest_trusts(requirement: &str, directory: &Path, image: &Pat
             trusted(directory, image, &signed_over(digest_field)),
             trusts,
             "{requirement}: signed content giving {case}"
+        );
+    }
+}
+
+fn trusted_directly_only_when_certificate_signing_reads_alike_in_every_order(
+    requirement: &str,
+    chain: &Chain,
+) {
+    let signs_code = || extended_key_usage(&[CODE_SIGNING]);
+    for (extensions, trusts, case) in [
+        (
+            vec![
+                key_usage(DIGITAL_SIGNATURE),
+                basic_constraints(false),
+                signs_code(),
+            ],
+            true,
+            "key usage and basic constraints agree it signs no certificates",
+        ),
+        (
+            vec![
+                key_usage(KEY_CERTIFICATE_SIGNING),
+                basic_constraints(false),
+                signs_code(),
+            ],
+            false,
+            "key usage signs certificates and later basic constraints say it is no authority",
+        ),
+        (
+            vec![
+                basic_constraints(false),
+                key_usage(KEY_CERTIFICATE_SIGNING),
+                signs_code(),
+            ],
+            false,
+            "basic constraints say it is no authority and later key usage signs certificates",
+        ),
+    ] {
+        let leaf = Certificate {
+            extensions: Some(extensions),
+            ..chain.leaf.clone()
+        };
+        let (directory, compiled) = trust_databases(
+            "executable-signatures-trust-leaf-in-every-order",
+            &trusting_line("Test.Trust.Leaf", &leaf, "1;0;0"),
+            Some(BUILT_WHILE_VALID),
+        );
+        let signed = signed_with(&[&leaf, &chain.intermediate], &by_the_leaf(chain));
+        assert_eq!(
+            trusted(&directory, &compiled.image, &signed),
+            trusts,
+            "{requirement}: a signer trusted directly by a rule, whose {case}"
         );
     }
 }
@@ -2515,6 +2569,22 @@ fn valid_only_where_every_reading_of_the_validity_holds(requirement: &str, chain
             "strong_indicator",
             "a signer issued in 2019 by a certificate whose validity ends in 2005 as written and at the end of 2020 with its year read from its first two digits twice",
         ),
+        (
+            &issuer_valid_throughout,
+            (UTC_TIME, "1901010000Z"),
+            (UTC_TIME, "301231000000Z"),
+            "2020-06-01T00:00:00Z",
+            "strong_indicator",
+            "a signer whose validity starts at a UTCTime written without seconds",
+        ),
+        (
+            &issuer_valid_throughout,
+            (UTC_TIME, "190101000000Z"),
+            (GENERALIZED_TIME, "203012310000Z"),
+            "2020-06-01T00:00:00Z",
+            "strong_indicator",
+            "a signer whose validity ends at a GeneralizedTime written without seconds",
+        ),
     ] {
         let leaf = Certificate {
             not_before,
@@ -2660,7 +2730,7 @@ const SIGNING_TIMES_AND_WHETHER_THEY_TRUST: [((u8, &str), bool, &str); 18] = [
     ((UTC_TIME, "250101000000Z"), true, "a whole signing time"),
     (
         (UTC_TIME, "2501010000Z"),
-        true,
+        false,
         "a signing time without seconds",
     ),
     (
@@ -2682,7 +2752,7 @@ const SIGNING_TIMES_AND_WHETHER_THEY_TRUST: [((u8, &str), bool, &str); 18] = [
     ),
     (
         (GENERALIZED_TIME, "202501011200Z"),
-        true,
+        false,
         "a generalized signing time without seconds",
     ),
     (
@@ -2867,6 +2937,21 @@ fn countersigned(requirement: &str, chain: &Chain) {
             ..by_the_leaf(chain)
         },
     );
+    let stamper_not_yet_valid = Certificate {
+        not_before: STAMPER_VALID_ONLY_AFTER_SIGNING,
+        ..chain.stamper.clone()
+    };
+    let stamped_before_the_stamper_was_valid = signed_with(
+        &[&chain.leaf, &chain.intermediate, &stamper_not_yet_valid],
+        &Signing {
+            countersigning: Some(Countersigning::by(
+                &stamper_not_yet_valid,
+                STAMPING_KEY,
+                SIGNED_WHILE_VALID,
+            )),
+            ..by_the_leaf(chain)
+        },
+    );
     for (built, test) in [
         (
             Some(BUILT_AFTER_EXPIRY),
@@ -2894,6 +2979,14 @@ fn countersigned(requirement: &str, chain: &Chain) {
         assert!(
             !trusted(&directory, &compiled.image, &stamped_by_an_expired_stamper),
             "{requirement}: countersigned after the stamper's own validity ended, built at {built:?}"
+        );
+        assert!(
+            !trusted(
+                &directory,
+                &compiled.image,
+                &stamped_before_the_stamper_was_valid
+            ),
+            "{requirement}: countersigned before the stamper's own validity began, built at {built:?}"
         );
         assert_eq!(
             trusted(&directory, &compiled.image, &with_a_token),

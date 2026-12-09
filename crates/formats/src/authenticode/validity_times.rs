@@ -12,7 +12,7 @@ const ZULU: u8 = b'Z';
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TimeWindow {
     TheReferencesFixedWidth,
-    TheFieldsDeclaredLength,
+    OnlyAFieldWrittenInFull,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,7 +42,7 @@ impl SigningTime {
 }
 
 pub fn signing_time(encoded: &Encoded<'_>, cursor: &mut Cursor) -> Reading<SigningTime> {
-    let read = time_read(encoded, cursor, TimeWindow::TheFieldsDeclaredLength)?;
+    let read = time_read(encoded, cursor, TimeWindow::OnlyAFieldWrittenInFull)?;
     match read.moment_as_written {
         Some(as_written) if read.written_exactly() => Ok(SigningTime {
             as_written,
@@ -57,30 +57,30 @@ struct TimeRead {
     moment_as_written: Option<SecondsSinceTheEpoch>,
     declared_length: u64,
     parsed_length: u64,
+    length_written_in_full: u64,
     every_reading_a_calendar_day: bool,
 }
 
 impl TimeRead {
     const fn written_exactly(&self) -> bool {
-        self.declared_length == self.parsed_length && self.every_reading_a_calendar_day
+        self.declared_length == self.length_written_in_full
+            && self.parsed_length == self.length_written_in_full
+            && self.every_reading_a_calendar_day
     }
 }
 
 fn time_read(encoded: &Encoded<'_>, cursor: &mut Cursor, window: TimeWindow) -> Reading<TimeRead> {
     let element = encoded.next(cursor)?;
-    let fixed_width = match element.tag {
+    let written_in_full = match element.tag {
         UTC_TIME => UTC_TIME_LENGTH,
         GENERALIZED_TIME => GENERALIZED_TIME_LENGTH,
         _ => return Err(Unread::Structure),
     };
-    let length = match window {
-        TimeWindow::TheReferencesFixedWidth => fixed_width,
-        TimeWindow::TheFieldsDeclaredLength if element.contents.length <= fixed_width => {
-            element.contents.length
-        }
-        TimeWindow::TheFieldsDeclaredLength => return Err(Unread::Structure),
-    };
-    let text = encoded.bytes(element.contents.at, length)?;
+    if window == TimeWindow::OnlyAFieldWrittenInFull && element.contents.length != written_in_full
+    {
+        return Err(Unread::Structure);
+    }
+    let text = encoded.bytes(element.contents.at, written_in_full)?;
     let mut digits = Digits { text: &text, at: 0 };
     let (year, year_as_written) = if element.tag == GENERALIZED_TIME {
         let century = digits.pair_at(0)?;
@@ -130,6 +130,7 @@ fn time_read(encoded: &Encoded<'_>, cursor: &mut Cursor, window: TimeWindow) -> 
         moment_as_written: year_as_written.map(moment_in),
         declared_length: element.contents.length,
         parsed_length: u64::try_from(digits.at.saturating_add(1)).unwrap_or(u64::MAX),
+        length_written_in_full: written_in_full,
         every_reading_a_calendar_day: a_calendar_day_in(year)
             && year_as_written.is_none_or(a_calendar_day_in),
     })
