@@ -1177,12 +1177,12 @@ impl<'m> IndexedProgram<'m> {
 
 pub struct ProgramCode<'m> {
     pub globals: GlobalsView<'m>,
-    functions: Vec<FunctionView<'m>>,
+    functions: Vec<FunctionCode<'m>>,
 }
 
 impl<'m> ProgramCode<'m> {
     #[must_use]
-    pub fn function(&self, index: u32) -> Option<&FunctionView<'m>> {
+    pub fn function(&self, index: u32) -> Option<&FunctionCode<'m>> {
         self.functions.get(usize::try_from(index).ok()?)
     }
 
@@ -1386,7 +1386,10 @@ impl<'m> BodyView<'m> {
     pub fn code(&self) -> Result<ProgramCode<'m>, ProgramsMalformed> {
         Ok(ProgramCode {
             globals: self.globals,
-            functions: self.functions().collect::<Result<Vec<_>, _>>()?,
+            functions: self
+                .functions()
+                .map(|function| function.and_then(|function| function.decoded()))
+                .collect::<Result<Vec<_>, _>>()?,
         })
     }
 
@@ -1408,11 +1411,7 @@ pub struct FunctionView<'m> {
 
 impl FunctionView<'_> {
     pub fn constants(&self) -> impl Iterator<Item = u64> + '_ {
-        self.constants
-            .as_chunks::<8>()
-            .0
-            .iter()
-            .map(|chunk| u64::from_le_bytes(*chunk))
+        constants_in(self.constants)
     }
 
     #[must_use]
@@ -1432,13 +1431,190 @@ impl FunctionView<'_> {
 
     pub fn argument(&self, index: u32) -> Result<Argument, ProgramsMalformed> {
         let index = usize::try_from(index).map_err(|_| ProgramsMalformed)?;
-        let entry = self.arguments.get(index).ok_or(ProgramsMalformed)?;
-        Ok(Argument {
-            value: operand_of(entry.value),
-            width: width_of(entry.width)?,
-            to: entry.to.get(),
+        argument_of(self.arguments.get(index).ok_or(ProgramsMalformed)?)
+    }
+}
+
+impl<'m> FunctionView<'m> {
+    fn decoded(&self) -> Result<FunctionCode<'m>, ProgramsMalformed> {
+        let mut instructions = Vec::new();
+        instructions
+            .try_reserve_exact(self.instructions.len())
+            .map_err(|_| ProgramsMalformed)?;
+        for entry in self.instructions {
+            let instruction = decode(entry)?;
+            instructions.push(LoadedInstruction {
+                instruction,
+                fits_its_frame: fits_its_frame(&instruction, self.frame_bytes),
+            });
+        }
+        let mut arguments = Vec::new();
+        arguments
+            .try_reserve_exact(self.arguments.len())
+            .map_err(|_| ProgramsMalformed)?;
+        for entry in self.arguments {
+            arguments.push(argument_of(entry)?);
+        }
+        Ok(FunctionCode {
+            frame_bytes: self.frame_bytes,
+            constants_at: self.constants_at,
+            constants: self.constants,
+            instructions,
+            arguments,
         })
     }
+}
+
+pub struct FunctionCode<'m> {
+    pub frame_bytes: u32,
+    pub constants_at: u32,
+    constants: &'m [u8],
+    instructions: Vec<LoadedInstruction>,
+    arguments: Vec<Argument>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LoadedInstruction {
+    pub instruction: Instruction,
+    pub fits_its_frame: bool,
+}
+
+fn fits_its_frame(instruction: &Instruction, frame_bytes: u32) -> bool {
+    frame_values_of(instruction).is_some_and(|values| {
+        values.iter().all(|(operand, width)| match operand {
+            Operand::Frame(offset) => {
+                offset.is_multiple_of(width.bytes())
+                    && offset
+                        .checked_add(width.bytes())
+                        .is_some_and(|end| end <= frame_bytes)
+            }
+            Operand::FrameAddress(_) | Operand::Global(_) | Operand::Zero => true,
+        })
+    })
+}
+
+fn frame_values_of(instruction: &Instruction) -> Option<[(Operand, Width); 4]> {
+    let unused = (Operand::Zero, Width::Byte);
+    let written = |destination, width| (Operand::Frame(destination), width);
+    Some(match *instruction {
+        Instruction::Arithmetic {
+            width,
+            destination,
+            left,
+            right,
+            ..
+        }
+        | Instruction::Shift {
+            width,
+            destination,
+            value: left,
+            amount: right,
+            ..
+        } => [
+            (left, width),
+            (right, width),
+            written(destination, width),
+            unused,
+        ],
+        Instruction::Compare {
+            width,
+            destination,
+            left,
+            right,
+            ..
+        } => [
+            (left, width),
+            (right, width),
+            written(destination, Width::Byte),
+            unused,
+        ],
+        Instruction::Select {
+            width,
+            destination,
+            condition,
+            if_set,
+            if_clear,
+        } => [
+            (condition, Width::Bit),
+            (if_set, width),
+            (if_clear, width),
+            written(destination, width),
+        ],
+        Instruction::Copy {
+            width,
+            destination,
+            source,
+        }
+        | Instruction::ByteSwap {
+            width,
+            destination,
+            source,
+        } => [(source, width), written(destination, width), unused, unused],
+        Instruction::Resize {
+            from,
+            to,
+            destination,
+            source,
+        }
+        | Instruction::SignExtend {
+            from,
+            to,
+            destination,
+            source,
+            ..
+        } => [(source, from), written(destination, to), unused, unused],
+        Instruction::Constant {
+            width, destination, ..
+        } => [written(destination, width), unused, unused, unused],
+        Instruction::Branch { condition, .. } => [(condition, Width::Bit), unused, unused, unused],
+        Instruction::Return { width, value } => [(value, width), unused, unused, unused],
+        Instruction::ElementAddress { .. }
+        | Instruction::MemberAddress { .. }
+        | Instruction::Load { .. }
+        | Instruction::Store { .. }
+        | Instruction::FillMemory { .. }
+        | Instruction::CopyMemory { .. }
+        | Instruction::CompareMemory { .. }
+        | Instruction::Jump { .. }
+        | Instruction::Call { .. }
+        | Instruction::Host { .. }
+        | Instruction::ReturnNothing
+        | Instruction::Abort => return None,
+    })
+}
+
+impl FunctionCode<'_> {
+    pub fn constants(&self) -> impl Iterator<Item = u64> + '_ {
+        constants_in(self.constants)
+    }
+
+    #[must_use]
+    pub fn instructions(&self) -> &[LoadedInstruction] {
+        &self.instructions
+    }
+
+    #[must_use]
+    pub fn arguments(&self, range: ArgumentRange) -> Option<&[Argument]> {
+        let first = usize::try_from(range.first).ok()?;
+        let end = first.checked_add(usize::try_from(range.count).ok()?)?;
+        self.arguments.get(first..end)
+    }
+}
+
+fn constants_in(bytes: &[u8]) -> impl Iterator<Item = u64> + '_ {
+    bytes
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|chunk| u64::from_le_bytes(*chunk))
+}
+
+fn argument_of(entry: &ArgumentEntry) -> Result<Argument, ProgramsMalformed> {
+    Ok(Argument {
+        value: operand_of(entry.value),
+        width: width_of(entry.width)?,
+        to: entry.to.get(),
+    })
 }
 
 fn function_of(bytes: &[u8]) -> Result<FunctionView<'_>, ProgramsMalformed> {

@@ -717,6 +717,48 @@ fn a_section_holding_a_function_that_does_not_decode_is_not_indexed() {
     assert!(read.index().is_err());
 }
 
+fn section_with_a_marked_instruction_and_argument() -> (Vec<u8>, usize, usize) {
+    let mut program = returning_operand(Operand::Zero);
+    let function = &mut program.body.as_mut().unwrap().functions[0];
+    function.instructions.insert(
+        0,
+        ProgramInstruction::Constant {
+            width: Width::Word,
+            destination: 0,
+            value: 0x5eed_c0de,
+        },
+    );
+    function.arguments.push(Argument {
+        value: Operand::Zero,
+        width: Width::Word,
+        to: 0x0dd_a7e5,
+    });
+    let section = build_program_section(&rules(), &[program]).unwrap();
+    let marked = |marker: u32| {
+        section
+            .windows(4)
+            .position(|window| window == marker.to_le_bytes())
+            .unwrap()
+    };
+    let instruction_width = marked(0x5eed_c0de).checked_sub(6).unwrap();
+    let argument_width = marked(0x0dd_a7e5).checked_sub(4).unwrap();
+    (section, instruction_width, argument_width)
+}
+
+#[test]
+fn a_section_holding_an_instruction_or_argument_that_does_not_decode_is_not_indexed() {
+    let (section, instruction_width, argument_width) =
+        section_with_a_marked_instruction_and_argument();
+    assert!(SignaturePrograms::read(&section).unwrap().index().is_ok());
+    for width_at in [instruction_width, argument_width] {
+        let mut damaged = section.clone();
+        damaged[width_at] = u8::MAX;
+        let read = SignaturePrograms::read(&damaged).unwrap();
+        assert!(read.programs().next().unwrap().is_ok());
+        assert!(read.index().is_err());
+    }
+}
+
 fn image_holding(program: SignatureProgram) -> Vec<u8> {
     let mut builder = ImageBuilder::new();
     builder.set_program_rules(rules());
