@@ -1379,3 +1379,30 @@ fn a_signed_word_division_that_overflows_faults_or_wraps_as_its_variant_says() {
         0
     );
 }
+
+#[test]
+fn the_byte_order_answer_rewrites_only_the_low_byte_of_its_destination() {
+    let program = Program {
+        globals: starting_with(Vec::new()),
+        frame_bytes: 0,
+        constants: vec![0x1234_5678],
+        instructions: vec![
+            I::Copy {
+                width: Width::Word,
+                destination: 0,
+                source: Program::constant(0),
+            },
+            I::Constant {
+                width: Width::Byte,
+                destination: 0,
+                value: 0,
+            },
+            I::Return {
+                width: Width::Word,
+                value: Operand::Frame(0),
+            },
+        ],
+        arguments: Vec::new(),
+    };
+    assert_eq!(returning(program.run_over(b"", 100)), 0x1234_5600);
+}

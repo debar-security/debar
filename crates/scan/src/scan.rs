@@ -377,7 +377,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if self.settings.object_steps == ObjectSteps::RawOnly {
             let flow = self.raw_only_pass()?;
             if flow == Flow::Continue {
-                self.record_triggerless_hooks_left_unrun();
+                self.record_triggerless_hooks_left_unrun(kind);
             }
             return Ok(flow);
         }
@@ -388,7 +388,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let PassEnd::Finished { matched_groups, .. } = self.own_bytes(kind)? else {
             return Ok(Flow::Abort);
         };
-        self.record_triggerless_hooks_left_unrun();
+        self.record_triggerless_hooks_left_unrun(kind);
         if self.extra_pass(kind, &matched_groups)? == Flow::Abort {
             return Ok(Flow::Abort);
         }
@@ -948,7 +948,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         Ok(())
     }
 
-    fn record_triggerless_hooks_left_unrun(&mut self) {
+    fn record_triggerless_hooks_left_unrun(&mut self, typed_as: ObjectKind) {
         if self.settings.not_scanned == NotScannedRecords::Dropped {
             return;
         }
@@ -958,7 +958,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         };
         let kind = self.current().kind;
         for program in index.triggerless_hooks_not_proven_inert() {
-            if program.kind.hooks_into(kind) {
+            if program.kind.hooks_into(Some(typed_as)) || program.kind.hooks_into(kind) {
                 self.record_a_program_left_unrun(program.identifier);
             }
         }

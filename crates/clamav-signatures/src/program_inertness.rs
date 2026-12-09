@@ -13,10 +13,13 @@ use crate::program_text::ParsedProgram;
 
 const ENTRY_FUNCTION: usize = 0;
 const BREAK_VALUE: u64 = 0x000c_ea5e;
-const PROOF_STEPS_PER_INSTRUCTION: usize = 256;
+const MOST_PROOF_STEPS_PER_INSTRUCTION: usize = 256;
+const MOST_PROOF_STEPS_PER_DATABASE: usize = 1 << 26;
+const MOST_KNOWN_VALUES_HELD: usize = 1 << 16;
 const CONSTANT_SLOT_BYTES: u32 = 8;
 const WIDEST_KNOWN_BYTES: u32 = 8;
 const COMPARISON_RESULT_BYTES: u32 = 1;
+const BYTE_ORDER_ANSWER_BYTES: u32 = 1;
 const INTEGER_HOST_RESULT_BYTES: u32 = 4;
 const POINTER_BYTES: u32 = 8;
 const HIGHEST_INTEGER_TYPE: u16 = 64;
@@ -47,59 +50,108 @@ const PURE_OBSERVATIONS: [&str; 23] = [
     "pdf_get_offset",
 ];
 
-#[must_use]
-pub fn proven_inert(program: &ParsedProgram<'_>) -> bool {
-    prove_inert(program).is_ok()
+pub struct DatabaseProofSteps {
+    remaining: usize,
 }
 
-struct NotProven;
+impl DatabaseProofSteps {
+    #[must_use]
+    pub fn for_one_database() -> Self {
+        Self {
+            remaining: MOST_PROOF_STEPS_PER_DATABASE,
+        }
+    }
+}
 
-fn prove_inert(program: &ParsedProgram<'_>) -> Result<(), NotProven> {
+pub fn proven_inert(program: &ParsedProgram<'_>, database: &mut DatabaseProofSteps) -> bool {
+    let mut bounds = ProofBounds::for_program(program, database.remaining);
+    let proof = prove_inert(program, &mut bounds);
+    database.remaining = database.remaining.saturating_sub(bounds.steps_taken());
+    proof.is_ok()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NotProven {
+    Unproven,
+    PastAProofBound,
+}
+
+fn prove_inert(program: &ParsedProgram<'_>, bounds: &mut ProofBounds) -> Result<(), NotProven> {
     let types = Types::new(&program.types);
     let frames = program
         .functions
         .iter()
         .map(|function| FrameLayout::of(&types, function))
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| NotProven)?;
-    let mut steps = ProofSteps::for_program(program);
-    let mut reached = vec![false; program.functions.len()];
-    *reached.get_mut(ENTRY_FUNCTION).ok_or(NotProven)? = true;
-    let mut pending = vec![ENTRY_FUNCTION];
-    while let Some(index) = pending.pop() {
-        let function = program.functions.get(index).ok_or(NotProven)?;
-        let frame = frames.get(index).ok_or(NotProven)?;
-        let proof = FunctionProof::new(&types, function, frame, index == ENTRY_FUNCTION)?;
-        for callee in proof.prove(&mut steps)? {
-            let seen = reached.get_mut(callee).ok_or(NotProven)?;
-            if !*seen {
-                *seen = true;
-                pending.push(callee);
-            }
-        }
+        .map_err(|_| NotProven::Unproven)?;
+    let mut callees = CalleesReached {
+        reached: vec![false; program.functions.len()],
+        pending: Vec::new(),
+    };
+    callees.reach(ENTRY_FUNCTION)?;
+    while let Some(index) = callees.pending.pop() {
+        let function = program.functions.get(index).ok_or(NotProven::Unproven)?;
+        let frame = frames.get(index).ok_or(NotProven::Unproven)?;
+        FunctionProof::new(&types, function, frame, index == ENTRY_FUNCTION)?
+            .prove(bounds, &mut callees)?;
     }
     Ok(())
 }
 
-struct ProofSteps {
-    remaining: usize,
+struct CalleesReached {
+    reached: Vec<bool>,
+    pending: Vec<usize>,
 }
 
-impl ProofSteps {
-    fn for_program(program: &ParsedProgram<'_>) -> Self {
+impl CalleesReached {
+    fn reach(&mut self, function: usize) -> Result<(), NotProven> {
+        let seen = self.reached.get_mut(function).ok_or(NotProven::Unproven)?;
+        if !*seen {
+            *seen = true;
+            self.pending.push(function);
+        }
+        Ok(())
+    }
+}
+
+struct ProofBounds {
+    steps_allowed: usize,
+    steps_remaining: usize,
+}
+
+impl ProofBounds {
+    fn for_program(program: &ParsedProgram<'_>, database_remaining: usize) -> Self {
         let instructions = program
             .functions
             .iter()
             .flat_map(|function| &function.blocks)
             .map(Vec::len)
             .fold(1usize, usize::saturating_add);
+        let steps_allowed = instructions
+            .saturating_mul(MOST_PROOF_STEPS_PER_INSTRUCTION)
+            .min(database_remaining);
         Self {
-            remaining: instructions.saturating_mul(PROOF_STEPS_PER_INSTRUCTION),
+            steps_allowed,
+            steps_remaining: steps_allowed,
         }
     }
 
+    fn steps_taken(&self) -> usize {
+        self.steps_allowed.saturating_sub(self.steps_remaining)
+    }
+
     fn take(&mut self, count: usize) -> Result<(), NotProven> {
-        self.remaining = self.remaining.checked_sub(count.max(1)).ok_or(NotProven)?;
+        self.steps_remaining = self
+            .steps_remaining
+            .checked_sub(count.max(1))
+            .ok_or(NotProven::PastAProofBound)?;
+        Ok(())
+    }
+
+    fn hold(known_values: usize) -> Result<(), NotProven> {
+        if known_values > MOST_KNOWN_VALUES_HELD {
+            return Err(NotProven::PastAProofBound);
+        }
         Ok(())
     }
 }
@@ -138,11 +190,11 @@ impl FrameKnowledge {
         }
     }
 
-    fn keep_only_agreeing(&mut self, other: &Self) -> bool {
+    fn keep_only_agreeing(&mut self, other: &Self) -> usize {
         let before = self.by_place.len();
         self.by_place
             .retain(|place, known| other.by_place.get(place) == Some(known));
-        self.by_place.len() != before
+        before.saturating_sub(self.by_place.len())
     }
 }
 
@@ -170,7 +222,7 @@ impl<'p> FunctionProof<'p> {
             .iter()
             .map(|value| types.size(value.type_id))
             .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| NotProven)?;
+            .map_err(|_| NotProven::Unproven)?;
         slot_bytes.extend(function.constants.iter().map(|_| CONSTANT_SLOT_BYTES));
         Ok(Self {
             function,
@@ -180,13 +232,19 @@ impl<'p> FunctionProof<'p> {
         })
     }
 
-    fn prove(&self, steps: &mut ProofSteps) -> Result<Vec<usize>, NotProven> {
+    fn prove(
+        &self,
+        bounds: &mut ProofBounds,
+        callees: &mut CalleesReached,
+    ) -> Result<(), NotProven> {
         let block_count = self.function.blocks.len();
         let mut entries: Vec<Option<FrameKnowledge>> = vec![None; block_count];
-        *entries.first_mut().ok_or(NotProven)? = Some(self.knowledge_on_entry()?);
+        let on_entry = self.knowledge_on_entry()?;
+        let mut stored = on_entry.len();
+        ProofBounds::hold(stored)?;
+        *entries.first_mut().ok_or(NotProven::Unproven)? = Some(on_entry);
         let mut queued = vec![false; block_count];
         let mut queue = vec![0usize];
-        let mut callees = Vec::new();
         while let Some(block) = queue.pop() {
             if let Some(waiting) = queued.get_mut(block) {
                 *waiting = false;
@@ -194,35 +252,41 @@ impl<'p> FunctionProof<'p> {
             let mut knowledge = entries
                 .get(block)
                 .and_then(Option::clone)
-                .ok_or(NotProven)?;
-            steps.take(knowledge.len())?;
-            let instructions = self.function.blocks.get(block).ok_or(NotProven)?;
-            let successors = self.through(instructions, &mut knowledge, &mut callees, steps)?;
+                .ok_or(NotProven::Unproven)?;
+            bounds.take(knowledge.len())?;
+            let instructions = self.function.blocks.get(block).ok_or(NotProven::Unproven)?;
+            let successors = self.through(instructions, &mut knowledge, stored, bounds, callees)?;
             for successor in successors {
-                steps.take(knowledge.len())?;
-                let entry = entries.get_mut(successor).ok_or(NotProven)?;
+                bounds.take(knowledge.len())?;
+                let entry = entries.get_mut(successor).ok_or(NotProven::Unproven)?;
                 let changed = match entry {
                     None => {
+                        stored = stored.saturating_add(knowledge.len());
+                        ProofBounds::hold(stored)?;
                         *entry = Some(knowledge.clone());
                         true
                     }
-                    Some(existing) => existing.keep_only_agreeing(&knowledge),
+                    Some(existing) => {
+                        let forgotten = existing.keep_only_agreeing(&knowledge);
+                        stored = stored.saturating_sub(forgotten);
+                        forgotten > 0
+                    }
                 };
-                let waiting = queued.get_mut(successor).ok_or(NotProven)?;
+                let waiting = queued.get_mut(successor).ok_or(NotProven::Unproven)?;
                 if changed && !*waiting {
                     *waiting = true;
                     queue.push(successor);
                 }
             }
         }
-        Ok(callees)
+        Ok(())
     }
 
     fn knowledge_on_entry(&self) -> Result<FrameKnowledge, NotProven> {
         let mut knowledge = FrameKnowledge::default();
         for (index, constant) in self.function.constants.iter().enumerate() {
             let slot = u32::try_from(self.function.values.len().saturating_add(index))
-                .map_err(|_| NotProven)?;
+                .map_err(|_| NotProven::Unproven)?;
             let offset = self.offset(slot)?;
             knowledge.by_place.insert(
                 (offset, slot),
@@ -239,16 +303,18 @@ impl<'p> FunctionProof<'p> {
         &self,
         instructions: &[ProgramInstruction],
         knowledge: &mut FrameKnowledge,
-        callees: &mut Vec<usize>,
-        steps: &mut ProofSteps,
+        stored: usize,
+        bounds: &mut ProofBounds,
+        callees: &mut CalleesReached,
     ) -> Result<Vec<usize>, NotProven> {
         for instruction in instructions {
-            steps.take(1)?;
+            bounds.take(1)?;
+            ProofBounds::hold(stored.saturating_add(knowledge.len()))?;
             if let Next::Leaves(successors) = self.step(instruction, knowledge, callees)? {
                 return Ok(successors);
             }
         }
-        Err(NotProven)
+        Err(NotProven::Unproven)
     }
 
     #[expect(clippy::too_many_lines)]
@@ -256,7 +322,7 @@ impl<'p> FunctionProof<'p> {
         &self,
         instruction: &ProgramInstruction,
         knowledge: &mut FrameKnowledge,
-        callees: &mut Vec<usize>,
+        callees: &mut CalleesReached,
     ) -> Result<Next, NotProven> {
         use ProgramOperation as Op;
         let class = width_class(instruction.result_type);
@@ -300,7 +366,7 @@ impl<'p> FunctionProof<'p> {
             Op::IsBigEndian => self.write(
                 knowledge,
                 destination,
-                class_bytes(class),
+                BYTE_ORDER_ANSWER_BYTES,
                 Some(u64::from(LITTLE_ENDIAN_ANSWER)),
             )?,
             Op::Add
@@ -338,8 +404,8 @@ impl<'p> FunctionProof<'p> {
                 let callee = instruction
                     .callee
                     .and_then(|callee| usize::try_from(callee).ok())
-                    .ok_or(NotProven)?;
-                callees.push(callee);
+                    .ok_or(NotProven::Unproven)?;
+                callees.reach(callee)?;
             }
             Op::CallApi => self.host_call(instruction, knowledge)?,
             Op::Branch => {
@@ -382,10 +448,10 @@ impl<'p> FunctionProof<'p> {
             .callee
             .and_then(|callee| u16::try_from(callee).ok())
             .and_then(|callee| callee.checked_add(1))
-            .ok_or(NotProven)?;
-        let (name, prototype) = interface_function(api).ok_or(NotProven)?;
+            .ok_or(NotProven::Unproven)?;
+        let (name, prototype) = interface_function(api).ok_or(NotProven::Unproven)?;
         if !PURE_OBSERVATIONS.contains(&name) {
-            return Err(NotProven);
+            return Err(NotProven::Unproven);
         }
         if !instruction.operands.is_empty() {
             knowledge.forget_everything();
@@ -442,7 +508,7 @@ impl<'p> FunctionProof<'p> {
             .ok()
             .and_then(|value| self.function.values.get(value))
             .map(|value| value.type_id)
-            .ok_or(NotProven)
+            .ok_or(NotProven::Unproven)
     }
 
     fn slot_of(&self, operand: ProgramOperand) -> Result<u32, NotProven> {
@@ -451,13 +517,13 @@ impl<'p> FunctionProof<'p> {
             ProgramOperand::Constant(index) => u32::try_from(self.function.values.len())
                 .ok()
                 .and_then(|values| values.checked_add(index))
-                .ok_or(NotProven),
-            ProgramOperand::Global(_) => Err(NotProven),
+                .ok_or(NotProven::Unproven),
+            ProgramOperand::Global(_) => Err(NotProven::Unproven),
         }
     }
 
     fn offset(&self, slot: u32) -> Result<u32, NotProven> {
-        self.frame.slot(slot).map_err(|_| NotProven)
+        self.frame.slot(slot).map_err(|_| NotProven::Unproven)
     }
 
     fn read(
@@ -492,7 +558,7 @@ impl<'p> FunctionProof<'p> {
             .ok()
             .and_then(|slot| self.slot_bytes.get(slot))
             .copied()
-            .ok_or(NotProven)?;
+            .ok_or(NotProven::Unproven)?;
         let held = bytes.min(slot_bytes);
         if let Some(value) = value
             && held > 0
@@ -512,12 +578,16 @@ impl<'p> FunctionProof<'p> {
 fn hook_result_has_no_effect(result: Option<u64>) -> Result<(), NotProven> {
     match result {
         Some(value) if value != BREAK_VALUE => Ok(()),
-        Some(_) | None => Err(NotProven),
+        Some(_) | None => Err(NotProven::Unproven),
     }
 }
 
 fn operand(instruction: &ProgramInstruction, index: usize) -> Result<ProgramOperand, NotProven> {
-    instruction.operands.get(index).copied().ok_or(NotProven)
+    instruction
+        .operands
+        .get(index)
+        .copied()
+        .ok_or(NotProven::Unproven)
 }
 
 fn block(instruction: &ProgramInstruction, index: usize) -> Result<usize, NotProven> {
@@ -525,7 +595,7 @@ fn block(instruction: &ProgramInstruction, index: usize) -> Result<usize, NotPro
         .blocks
         .get(index)
         .map(|block| usize::from(*block))
-        .ok_or(NotProven)
+        .ok_or(NotProven::Unproven)
 }
 
 fn returns_a_pointer(prototype: u16) -> bool {
@@ -599,7 +669,10 @@ mod tests {
 
     use debar_image::ProgramKind;
 
-    use super::proven_inert;
+    use super::{
+        DatabaseProofSteps, MOST_KNOWN_VALUES_HELD, NotProven, ProofBounds, prove_inert,
+        proven_inert,
+    };
     use crate::parsed_program::{
         ProgramConstant, ProgramFunction, ProgramInstruction, ProgramOperand, ProgramOperation,
         ProgramValue,
@@ -753,6 +826,10 @@ mod tests {
         }
     }
 
+    fn inert(program: &ParsedProgram<'_>) -> bool {
+        proven_inert(program, &mut DatabaseProofSteps::for_one_database())
+    }
+
     fn instruction(
         operation: ProgramOperation,
         result_type: u16,
@@ -814,8 +891,8 @@ mod tests {
 
     #[test]
     fn a_hook_acting_only_at_a_level_the_engine_never_answers_is_inert() {
-        assert!(proven_inert(&acting_only_at_an_old_level(names)));
-        assert!(proven_inert(&acting_only_at_an_old_level(
+        assert!(inert(&acting_only_at_an_old_level(names)));
+        assert!(inert(&acting_only_at_an_old_level(
             |entry, block| entry.returns_constant(block, BREAK_VALUE)
         )));
     }
@@ -836,12 +913,12 @@ mod tests {
         entry.branch(0, below_it, acts, ends);
         names(&mut entry, acts);
         entry.returns_constant(ends, 0);
-        assert!(!proven_inert(&hook(vec![entry.parsed()])));
+        assert!(!inert(&hook(vec![entry.parsed()])));
     }
 
     #[test]
     fn a_hook_that_names_writes_or_sets_flags_is_not_inert() {
-        assert!(!proven_inert(&acting_unconditionally(names)));
+        assert!(!inert(&acting_unconditionally(names)));
         for (call, arguments) in [
             ("write", 2),
             ("extract_new", 1),
@@ -853,20 +930,20 @@ mod tests {
                 entry.call_api(block, call, operands);
                 entry.returns_constant(block, 0);
             });
-            assert!(!proven_inert(&program), "{call}");
+            assert!(!inert(&program), "{call}");
         }
     }
 
     #[test]
     fn a_hook_returning_the_break_value_or_a_value_it_cannot_fold_is_not_inert() {
-        assert!(!proven_inert(&acting_unconditionally(|entry, block| {
+        assert!(!inert(&acting_unconditionally(|entry, block| {
             entry.returns_constant(block, BREAK_VALUE);
         })));
-        assert!(!proven_inert(&acting_unconditionally(|entry, block| {
+        assert!(!inert(&acting_unconditionally(|entry, block| {
             let phase = entry.call_api(block, "pdf_get_phase", Vec::new());
             entry.returns(block, ProgramOperand::Value(phase));
         })));
-        assert!(proven_inert(&acting_unconditionally(|entry, block| {
+        assert!(inert(&acting_unconditionally(|entry, block| {
             entry.call_api(block, "pdf_get_phase", Vec::new());
             entry.returns_constant(block, 1);
         })));
@@ -884,7 +961,7 @@ mod tests {
                 entry.call_api(block, call, Vec::new());
                 entry.returns_constant(block, 0);
             });
-            assert!(!proven_inert(&program), "{call}");
+            assert!(!inert(&program), "{call}");
         }
     }
 
@@ -895,16 +972,13 @@ mod tests {
         entry.returns_constant(0, 0);
         let mut callee = Function::new();
         names(&mut callee, 0);
-        assert!(!proven_inert(&hook(vec![entry.parsed(), callee.parsed()])));
+        assert!(!inert(&hook(vec![entry.parsed(), callee.parsed()])));
 
         let mut entry = Function::new();
         entry.returns_constant(0, 0);
         let mut unreached = Function::new();
         names(&mut unreached, 0);
-        assert!(proven_inert(&hook(vec![
-            entry.parsed(),
-            unreached.parsed()
-        ])));
+        assert!(inert(&hook(vec![entry.parsed(), unreached.parsed()])));
     }
 
     #[test]
@@ -920,7 +994,7 @@ mod tests {
         clobbering.insert(1, store);
         let mut functions = program.functions.clone();
         functions[0].blocks[0] = clobbering;
-        assert!(!proven_inert(&hook(functions)));
+        assert!(!inert(&hook(functions)));
     }
 
     #[test]
@@ -946,7 +1020,7 @@ mod tests {
         entry.copy(quiet, nothing, result);
         entry.jump(quiet, ends);
         entry.returns(ends, ProgramOperand::Value(result));
-        assert!(proven_inert(&hook(vec![entry.parsed()])));
+        assert!(inert(&hook(vec![entry.parsed()])));
 
         let mut entry = Function::new();
         let quiet = entry.block();
@@ -967,7 +1041,7 @@ mod tests {
         entry.copy(quiet, nothing, result);
         entry.jump(quiet, ends);
         entry.returns(ends, ProgramOperand::Value(result));
-        assert!(!proven_inert(&hook(vec![entry.parsed()])));
+        assert!(!inert(&hook(vec![entry.parsed()])));
     }
 
     #[test]
@@ -975,7 +1049,7 @@ mod tests {
         let mut entry = Function::new();
         let result = entry.value(I32);
         entry.returns(0, ProgramOperand::Value(result));
-        assert!(!proven_inert(&hook(vec![entry.parsed()])));
+        assert!(!inert(&hook(vec![entry.parsed()])));
     }
 
     #[test]
@@ -994,7 +1068,72 @@ mod tests {
         );
         entry.branch(looping, in_it, looping, ends);
         entry.returns_constant(ends, 0);
-        assert!(proven_inert(&hook(vec![entry.parsed()])));
-        assert!(!proven_inert(&hook(Vec::new())));
+        assert!(inert(&hook(vec![entry.parsed()])));
+        assert!(!inert(&hook(Vec::new())));
+    }
+
+    #[test]
+    fn the_byte_order_answer_settles_only_the_byte_it_writes() {
+        let mut entry = Function::new();
+        let acts = entry.block();
+        let ends = entry.block();
+        let read = entry.call_api(0, "pdf_get_phase", Vec::new());
+        entry.push(
+            0,
+            instruction(ProgramOperation::IsBigEndian, I32, read, Vec::new()),
+        );
+        let nothing = entry.constant(0);
+        let any_set = entry.compare(
+            0,
+            ProgramOperation::CompareNotEqual,
+            ProgramOperand::Value(read),
+            nothing,
+        );
+        entry.branch(0, any_set, acts, ends);
+        names(&mut entry, acts);
+        entry.returns_constant(ends, 0);
+        assert!(!inert(&hook(vec![entry.parsed()])));
+    }
+
+    #[test]
+    fn a_function_whose_proof_would_hold_more_known_values_than_the_bound_is_not_proven_inert() {
+        let copies = 400u32;
+        let jumps = 200u16;
+        let mut entry = Function::new();
+        for value in 0..copies {
+            let held = entry.value(I32);
+            let constant = entry.constant(u64::from(value));
+            entry.copy(0, constant, held);
+        }
+        let mut from = 0;
+        for _ in 0..jumps {
+            let to = entry.block();
+            entry.jump(from, to);
+            from = to;
+        }
+        entry.returns_constant(from, 0);
+        let program = hook(vec![entry.parsed()]);
+        assert!(
+            usize::from(jumps).saturating_mul(usize::try_from(copies).unwrap_or(0))
+                > MOST_KNOWN_VALUES_HELD
+        );
+        let mut bounds = ProofBounds::for_program(&program, usize::MAX);
+        assert_eq!(
+            prove_inert(&program, &mut bounds),
+            Err(NotProven::PastAProofBound)
+        );
+        assert!(!inert(&program));
+    }
+
+    #[test]
+    fn a_database_whose_proof_steps_are_spent_proves_no_further_program_inert() {
+        let program = acting_only_at_an_old_level(names);
+        assert!(inert(&program));
+        let mut spent = DatabaseProofSteps { remaining: 0 };
+        assert!(!proven_inert(&program, &mut spent));
+        let mut database = DatabaseProofSteps::for_one_database();
+        let before = database.remaining;
+        assert!(proven_inert(&program, &mut database));
+        assert!(database.remaining < before);
     }
 }

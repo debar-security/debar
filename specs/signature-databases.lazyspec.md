@@ -87,6 +87,13 @@ What becomes of the databases a user loads: every line accounted for, and the im
 - The image carries the code of exactly the runnable programs.
 - The account names each of the other 15 with what it waits for: a hook point, a host call, executable facts or an operation.
 
+## A Signature Program Whose Proof Of Inertness Would Pass A Fixed Bound Is Not Proven Inert And Is Named As A Program Left Unrun
+
+- The compiler's proof that a program is inert holds at most 65,536 known values at once, takes at most 256 steps for each instruction of the program, and takes at most 67,108,864 steps for all the programs of one database file.
+- These bounds are fixed, not settings.
+- A program whose proof would pass any of them is not proven inert, and the account lists it as not yet runnable.
+- A hook program with no trigger that is not proven inert is named in a `not-scanned` finding when an object of its hook's kind is scanned, so a PDF on which nothing is detected is `incomplete`.
+
 ## Every Pinned Database Is Verified By Its Digital Signature
 
 - Each pinned database is recorded as verified by its detached signature.

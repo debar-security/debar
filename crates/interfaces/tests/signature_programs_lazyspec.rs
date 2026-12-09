@@ -8,14 +8,18 @@ use debar::{FileResult, Provenance, json_line, text_line};
 use debar_image::{
     ByteSet, Category, ContentSubsignature, Expression, Image, ImageBuilder, Indicator,
     KindDescription, LogicalConditions, LogicalOutcome, LogicalSignature, MagicTable, MaskedByte,
-    NameClasses, ObjectKind, OwnBytes, PartMemory, Pattern, PatternElement, Placement,
-    PointerNumbering, ProgramKind, ProgramRules, RecognitionRank, SignatureGroup, SignatureProgram,
-    Subsignature, TypingRules,
+    NameClasses, ObjectKind, OwnBytes, PartMemory, Pattern, PatternElement, PatternOutcome,
+    PatternSignature, Placement, PointerNumbering, ProgramKind, ProgramRules, RecognitionRank,
+    SignatureGroup, SignatureProgram, Subsignature, TypeFinding, TypingRules,
 };
 use debar_scan::{ScanSettings, Unobserved, Verdict, scan};
 use serde_json::{Value, json};
 
 const GENERIC: SignatureGroup = SignatureGroup(0);
+const RECOGNITION: SignatureGroup = SignatureGroup(15);
+const RETYPING_MARK: &[u8] = b"<html>";
+const INERT_TRIGGERED_PROGRAM: &str = "inert-triggered.cbc";
+const INERT_TRIGGER_MARK: &[u8] = b"INERT-RUN-MARK";
 const TRIGGERED_PROGRAM: &str = "3986187.cbc";
 const HOOK_PROGRAM: &str = "pdf-hook.cbc";
 const TRIGGER_MARK: &[u8] = b"PROGRAM-TRIGGER-MARK";
@@ -65,17 +69,21 @@ fn triggerless(identifier: &str, proven_inert: bool) -> SignatureProgram {
     }
 }
 
+fn exact(text: &[u8]) -> Pattern {
+    Pattern {
+        before: None,
+        elements: text
+            .iter()
+            .map(|byte| PatternElement::Byte(MaskedByte::exactly(*byte)))
+            .collect(),
+        after: None,
+    }
+}
+
 fn content(text: &[u8]) -> Subsignature {
     Subsignature::Content(ContentSubsignature {
         placement: Placement::Anywhere,
-        patterns: vec![Pattern {
-            before: None,
-            elements: text
-                .iter()
-                .map(|byte| PatternElement::Byte(MaskedByte::exactly(*byte)))
-                .collect(),
-            after: None,
-        }],
+        patterns: vec![exact(text)],
     })
 }
 
@@ -105,13 +113,31 @@ fn image_with(triggerless_hooks: &[SignatureProgram]) -> Vec<u8> {
     let mut builder = ImageBuilder::new();
     builder.set_typing(TypingRules {
         prefix_length: 1024,
-        recognition_group: None,
+        recognition_group: Some(RECOGNITION),
         text_bytes: ByteSet::of(0x09..=u8::MAX),
         wide_text_retry: None,
         most_found_at_offsets: 0,
     });
     builder.add_type_magic(MagicTable::Files, 0, PDF_MAGIC, ObjectKind::Pdf);
-    for kind in [ObjectKind::Pdf, ObjectKind::Text, ObjectKind::BinaryData] {
+    builder
+        .add_pattern_signature(&PatternSignature {
+            group: RECOGNITION,
+            category: Category::Malware,
+            placement: Placement::Anywhere,
+            report_rank: 0,
+            pattern: &exact(RETYPING_MARK),
+            outcome: PatternOutcome::TypeFound(TypeFinding {
+                found: ObjectKind::Html,
+                required: None,
+            }),
+        })
+        .unwrap();
+    for (kind, recognising_types, retypes) in [
+        (ObjectKind::Pdf, true, Vec::new()),
+        (ObjectKind::Html, false, vec![ObjectKind::Pdf]),
+        (ObjectKind::Text, false, Vec::new()),
+        (ObjectKind::BinaryData, false, Vec::new()),
+    ] {
         builder.describe_object_kind(
             kind,
             KindDescription {
@@ -120,10 +146,10 @@ fn image_with(triggerless_hooks: &[SignatureProgram]) -> Vec<u8> {
                 recognition: RecognitionRank::default(),
                 own_bytes: OwnBytes::Matched {
                     as_kind: None,
-                    recognising_types: false,
+                    recognising_types,
                 },
                 matched_again_as: None,
-                found_in_full_scan_retypes: Vec::new(),
+                found_in_full_scan_retypes: retypes,
                 found_at_an_offset: None,
                 executable: false,
             },
@@ -152,6 +178,17 @@ fn image_with(triggerless_hooks: &[SignatureProgram]) -> Vec<u8> {
         &mut builder,
         LogicalOutcome::HookTriggered(every_object_hook),
         EVERY_OBJECT_HOOK_MARK,
+    );
+    let inert_triggered = builder
+        .add_signature_program(SignatureProgram {
+            proven_inert: true,
+            ..program(INERT_TRIGGERED_PROGRAM, ProgramKind::Logical)
+        })
+        .unwrap();
+    add_trigger(
+        &mut builder,
+        LogicalOutcome::RunProgram(inert_triggered),
+        INERT_TRIGGER_MARK,
     );
     for hook in triggerless_hooks {
         builder.add_signature_program(hook.clone()).unwrap();
@@ -307,6 +344,10 @@ fn a_triggered_signature_program_that_does_not_run_leaves_the_file_incomplete_na
     for (case, marks) in [
         ("no trigger matches", vec![]),
         (
+            "the trigger of a program proven inert matches",
+            vec![INERT_TRIGGER_MARK],
+        ),
+        (
             "a hook program's logical signature matches on an object not of its hook's kind",
             vec![HOOK_MARK],
         ),
@@ -359,6 +400,20 @@ fn a_hook_program_with_no_trigger_leaves_every_object_of_its_hooks_kind_incomple
         )),
         "{requirement}: {}",
         scanned.text()
+    );
+
+    let mut retyped = b"%PDF-1.4\n".to_vec();
+    retyped.resize(2048, b' ');
+    retyped.extend_from_slice(RETYPING_MARK);
+    retyped.extend_from_slice(b"\n%%EOF\n");
+    let scanned = Scanned::of(&image, &retyped);
+    let line = scanned.native_line();
+    assert!(
+        line["findings"]
+            .as_array()
+            .unwrap()
+            .contains(&triggerless_finding),
+        "{requirement}: a PDF its full scan retypes is still an object of the hook's kind: {line}"
     );
 
     let scanned = Scanned::of(&image, &file_holding(&[]));

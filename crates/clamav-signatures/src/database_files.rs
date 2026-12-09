@@ -28,7 +28,7 @@ use crate::icon_lines::{self, MalformedIconLine, ReadIconLine};
 use crate::ignore_list::IgnoreList;
 use crate::line_text::{lines, without_line_ending};
 use crate::logical_lines::{self, MalformedLogicalLine, ReadLogicalLine};
-use crate::program_inertness;
+use crate::program_inertness::{self, DatabaseProofSteps};
 use crate::program_lowering::{self, Lowering};
 use crate::program_text::{
     MalformedProgram, ParsedProgram, ProgramSkip, ReadProgram, read_program,
@@ -435,6 +435,7 @@ pub fn compile(
         icon_groups: None,
         url_rules: Vec::new(),
         startup_program_loaded: false,
+        proof_steps: BTreeMap::new(),
     };
     for (file, kind) in databases {
         match kind {
@@ -485,6 +486,7 @@ struct Loader<'i> {
     icon_groups: Option<IconGroups>,
     url_rules: Vec<UrlRule>,
     startup_program_loaded: bool,
+    proof_steps: BTreeMap<String, DatabaseProofSteps>,
 }
 
 #[derive(Clone, Copy)]
@@ -1191,7 +1193,11 @@ impl Loader<'_> {
         triggered: bool,
     ) -> Result<debar_image::SignatureProgramId, DatabaseError> {
         let identifier = source.member.unwrap_or(source.file).to_owned();
-        let proven_inert = program_inertness::proven_inert(parsed);
+        let database_steps = self
+            .proof_steps
+            .entry(source.file_name())
+            .or_insert_with(DatabaseProofSteps::for_one_database);
+        let proven_inert = program_inertness::proven_inert(parsed, database_steps);
         let (body, readiness) = match program_lowering::lower(parsed, triggered) {
             Lowering::Runnable(body) => (Some(body), ProgramReadiness::Runnable),
             Lowering::NotYetRunnable(needs) => (None, ProgramReadiness::NotYetRunnable(needs)),

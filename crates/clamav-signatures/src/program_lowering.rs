@@ -24,6 +24,7 @@ const ENGINE_GLOBALS: u64 = 0x8000;
 const FUNCTIONALITY_LEVEL_ANSWER: u32 = 234;
 const DYNAMIC_CONFIGURATION_LEVEL_ANSWER: u32 = FUNCTIONALITY_LEVEL_ANSWER;
 pub(crate) const LITTLE_ENDIAN_ANSWER: u32 = 0;
+const BYTE_ORDER_ANSWER_WIDTH: Width = Width::Byte;
 const QUIET_ANSWER: u32 = 0;
 const HOST_RESULT_WIDTH: Width = Width::Word;
 const MEMORY_COMPARISON_WIDTH: Width = Width::Word;
@@ -1031,7 +1032,7 @@ impl FunctionLowering<'_> {
 
     fn byte_order_answer(&self, instruction: &ProgramInstruction) -> Result<Lowered, ProgramNeed> {
         Ok(Lowered::Constant {
-            width: width_class(instruction.result_type),
+            width: BYTE_ORDER_ANSWER_WIDTH,
             destination: self.destination(instruction)?,
             value: LITTLE_ENDIAN_ANSWER,
         })
@@ -1663,5 +1664,31 @@ mod tests {
                 ..
             } if offset == pointer_slot
         ));
+    }
+
+    #[test]
+    fn the_byte_order_answer_is_written_as_one_byte_whatever_the_instruction_type() {
+        let destination = 0;
+        let body = runnable(&program(
+            Vec::new(),
+            Vec::new(),
+            vec![returning(
+                vec![value(I32, false)],
+                vec![operation(
+                    ProgramOperation::IsBigEndian,
+                    I32,
+                    destination,
+                    Vec::new(),
+                )],
+            )],
+        ));
+        assert_eq!(
+            body.functions[0].instructions[0],
+            Lowered::Constant {
+                width: Width::Byte,
+                destination: 0,
+                value: 0,
+            }
+        );
     }
 }

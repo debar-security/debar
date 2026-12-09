@@ -829,6 +829,159 @@ fn the_compilers_account_names_every_compiled_signature_program_runnable_inert_o
     );
 }
 
+fn program_number(value: u64) -> String {
+    let mut nibbles = String::new();
+    let mut rest = value;
+    while rest > 0 {
+        nibbles.push(char::from(b'`' | u8::try_from(rest & 0xf).unwrap()));
+        rest = rest.wrapping_shr(4);
+    }
+    format!(
+        "{}{nibbles}",
+        char::from(b'`' | u8::try_from(nibbles.len()).unwrap())
+    )
+}
+
+fn program_fixed(value: u64, width: u32) -> String {
+    (0..width)
+        .map(|index| {
+            char::from(
+                b'`' | u8::try_from(value.wrapping_shr(index.wrapping_mul(4)) & 0xf).unwrap(),
+            )
+        })
+        .collect()
+}
+
+fn program_constant(value: u64, bytes: u64) -> String {
+    let number = program_number(value);
+    let mut marked = number.into_bytes();
+    marked[0] &= !0x20;
+    format!(
+        "{}{}",
+        String::from_utf8(marked).unwrap(),
+        program_fixed(bytes, 1)
+    )
+}
+
+const PDF_HOOK_KIND: u64 = 258;
+const COPY: u64 = 34;
+const JUMP: u64 = 18;
+const RETURN: u64 = 19;
+const I32: u64 = 32;
+
+fn triggerless_pdf_hook_copying_into_one_more_value_in_each_of(blocks: u64) -> String {
+    let empty_string = format!("|{}", program_number(0));
+    let header = [
+        "ClamBC".to_owned(),
+        program_number(7),
+        program_number(0),
+        empty_string.clone(),
+        program_number(0),
+        program_number(PDF_HOOK_KIND),
+        program_number(51),
+        program_number(0),
+        program_number(0),
+        empty_string,
+        program_number(5),
+        program_number(1),
+        program_number(0x53e5_493e_9f3d_1c30),
+        program_fixed(42, 2),
+        ":4096".to_owned(),
+    ]
+    .concat();
+    let locals: String = (0..blocks)
+        .map(|_| [program_number(I32), program_fixed(0, 1)].concat())
+        .collect();
+    let function = format!(
+        "A{}{}L{}{locals}F{}{}",
+        program_fixed(0, 1),
+        program_number(I32),
+        program_number(blocks),
+        program_number(blocks.wrapping_mul(2).wrapping_add(1)),
+        program_number(blocks.wrapping_add(1))
+    );
+    let mut lines = vec![header, String::new()];
+    lines.push(format!("T{}", program_fixed(69, 2)));
+    lines.push(format!("E{}{}", program_number(0), program_number(0)));
+    lines.push(format!("G{}{}", program_number(0), program_number(0)));
+    lines.push(function);
+    for block in 0..blocks {
+        lines.push(format!(
+            "B{}{}{}{}{}T{}{}",
+            program_number(I32),
+            program_number(0),
+            program_fixed(COPY, 2),
+            program_constant(block.wrapping_add(1), 4),
+            program_number(block),
+            program_fixed(JUMP, 2),
+            program_number(block.wrapping_add(1))
+        ));
+    }
+    lines.push(format!(
+        "BT{}{}{}E",
+        program_fixed(RETURN, 2),
+        program_number(I32),
+        program_constant(0, 4)
+    ));
+    lines.push("S source".to_owned());
+    lines.join("\n") + "\n"
+}
+
+#[test]
+fn a_signature_program_whose_proof_of_inertness_would_pass_a_fixed_bound_is_not_proven_inert_and_is_named_as_a_program_left_unrun()
+ {
+    const REQUIREMENT: &str = "A Signature Program Whose Proof Of Inertness Would Pass A Fixed Bound Is Not Proven Inert And Is Named As A Program Left Unrun";
+    const HOOK: &str = "local.cbc";
+    let directory = scratch_directory("proof-past-its-bound").unwrap();
+    for (case, blocks, inert) in [("within", 8, true), ("past", 400, false)] {
+        let databases = directory.join(case);
+        std::fs::create_dir(&databases).unwrap();
+        write_file(
+            &databases.join("local.ftm"),
+            b"0:0:255044462d:PDF document:CL_TYPE_ANY:CL_TYPE_PDF:55\n",
+        )
+        .unwrap();
+        write_file(
+            &databases.join(HOOK),
+            triggerless_pdf_hook_copying_into_one_more_value_in_each_of(blocks).as_bytes(),
+        )
+        .unwrap();
+        let compiled = compile(&databases, &directory, case).unwrap();
+        let programs = compiled.account["signature_programs"]["programs"]
+            .as_array()
+            .unwrap();
+        assert_eq!(programs.len(), 1, "{REQUIREMENT}: {case}");
+        let expected_state = if inert { "inert" } else { "not yet runnable" };
+        assert_eq!(
+            programs[0]["state"], expected_state,
+            "{REQUIREMENT}: {case}"
+        );
+
+        let pdf = directory.join(format!("{case}.pdf"));
+        write_file(&pdf, b"%PDF-1.4\nnothing any signature looks for\n%%EOF\n").unwrap();
+        let output = std::process::Command::new(&release_binaries().unwrap().debar)
+            .env_clear()
+            .arg("scan")
+            .arg("--image")
+            .arg(&compiled.image)
+            .arg(&pdf)
+            .output()
+            .unwrap();
+        let record: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let named = record["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|finding| finding["what"] == "signature-program" && finding["program"] == HOOK);
+        assert_eq!(named, !inert, "{REQUIREMENT}: {case}: {record}");
+        let verdict = if inert { "clean" } else { "incomplete" };
+        assert_eq!(
+            record["verdict"], verdict,
+            "{REQUIREMENT}: {case}: {record}"
+        );
+    }
+}
+
 #[test]
 fn every_pinned_database_is_verified_by_its_digital_signature() {
     const REQUIREMENT: &str = "Every Pinned Database Is Verified By Its Digital Signature";
