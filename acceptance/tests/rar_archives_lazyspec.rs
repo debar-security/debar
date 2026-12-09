@@ -1315,10 +1315,10 @@ fn an_encrypted_rar_file_is_tested_and_not_scanned() {
         [sha256(&secret)],
         "{REQUIREMENT} unknown version"
     );
-    assert_eq!(
-        limits(&found[0]),
-        ["encrypted"],
-        "{REQUIREMENT} unknown version"
+    assert!(
+        limits(&found[0]).is_empty(),
+        "{REQUIREMENT} unknown version {:?}",
+        limits(&found[0])
     );
 
     let archive = rar_archive(
@@ -1333,10 +1333,17 @@ fn an_encrypted_rar_file_is_tested_and_not_scanned() {
         [sha256(&secret)],
         "{REQUIREMENT} unknown version, compressed"
     );
+    assert!(
+        limits(&found[0]).is_empty(),
+        "{REQUIREMENT} unknown version, compressed {:?}",
+        limits(&found[0])
+    );
+    let (directory, compiled) = databases("rar-encrypted-unknown-version-verdict", "");
+    let scanned = debar_scan(&directory, &compiled.image, &archive, &[]);
     assert_eq!(
-        limits(&found[0]),
-        ["encrypted"],
-        "{REQUIREMENT} unknown version, compressed"
+        (&scanned["verdict"], &scanned["findings"]),
+        (&json!("detected"), &json!([])),
+        "{REQUIREMENT} unknown version, verdict {scanned}"
     );
 }
 

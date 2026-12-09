@@ -674,7 +674,7 @@ mod tests {
     }
 
     #[test]
-    fn an_encryption_record_of_an_unknown_version_leaves_the_flag_clear_and_is_known() {
+    fn an_encryption_record_of_an_unknown_version_reads_as_no_encryption_record() {
         let unknown = [2, ENCRYPTION_RECORD.try_into().unwrap(), 1];
         let Read::Block(parsed) = read(block(&file_header(3, &unknown))) else {
             panic!("refused");
@@ -683,7 +683,7 @@ mod tests {
             panic!("not a file header");
         };
         assert!(!file.encrypted());
-        assert_eq!(file.encryption, Encryption::ByAnUnknownVersion);
+        assert_eq!(file.encryption, Encryption::Plain);
     }
 
     #[test]

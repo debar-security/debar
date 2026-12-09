@@ -12,9 +12,8 @@ use crate::module::{
 use crate::object::Object;
 use crate::rar::comment_text::{RegeneratedCommentText, comment_text, conversion_of};
 use crate::rar::headers::{
-    Block, BlockKind, CommentCheck, CommentData, Content, Decoder, Encryption, EntryKind,
-    FileHeader, Format, LARGEST_COMMENT_READ, MainHeader, OldStyleComment, Rar5Compression, Read,
-    Refusal, ServiceData,
+    Block, BlockKind, CommentCheck, CommentData, Content, Decoder, EntryKind, FileHeader, Format,
+    LARGEST_COMMENT_READ, MainHeader, OldStyleComment, Rar5Compression, Read, Refusal, ServiceData,
 };
 use crate::rar::marker::{Opening, opening};
 use crate::rar::present::crc32_of_present;
@@ -405,9 +404,6 @@ impl<'o> Entries<'o> {
         file: &FileHeader,
         context: &mut ModuleContext,
     ) -> Result<(), ModuleError> {
-        if file.encryption == Encryption::ByAnUnknownVersion {
-            self.not_scanned(NotScanned::EncryptedByAnUnknownVersion, context);
-        }
         let outcome = self.outcome_of(file, context)?;
         self.hand_on(outcome, context);
         Ok(())
@@ -529,7 +525,6 @@ impl<'o> Entries<'o> {
                 context.reached_silently(Limit::Encrypted);
                 self.pending.push_back(encrypted_fact());
             }
-            NotScanned::EncryptedByAnUnknownVersion => context.reached_silently(Limit::Encrypted),
             NotScanned::MissingVolume => context.reached_silently(Limit::MissingVolume),
             NotScanned::UndecodedCompression | NotScanned::LaterFormat => {
                 context.reached_silently(Limit::UndecodedCompression);
@@ -579,7 +574,6 @@ enum EntryOutcome {
 enum NotScanned {
     RefusedByALimit,
     Encrypted,
-    EncryptedByAnUnknownVersion,
     MissingVolume,
     UndecodedCompression,
     Damaged,

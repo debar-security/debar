@@ -1593,3 +1593,46 @@ fn growing_into_a_larger_window_is_charged_for_the_larger_window() {
         "{to_512_kib} then {to_2_mib}"
     );
 }
+
+fn with_an_encryption_record(entry: Entry, version: u64) -> Walked {
+    let entry = if version == 0 {
+        entry.encrypted()
+    } else {
+        entry.encrypted_by_an_unknown_version()
+    };
+    walked(one_file(entry))
+}
+
+#[test]
+fn a_compressed_file_with_an_encryption_record_of_an_unknown_version_is_decoded_naming_nothing() {
+    let contents = text(6, "a compressed file with an unknown encryption version");
+    let walked = with_an_encryption_record(
+        Entry::file("unknown.txt", &contents).packed_as(compressed(&contents)),
+        1,
+    );
+    assert_eq!(walked.parts, [contents]);
+    assert!(walked.reached.is_empty(), "{:?}", walked.reached);
+}
+
+#[test]
+fn a_stored_file_with_an_encryption_record_of_an_unknown_version_is_scanned_raw_naming_nothing() {
+    let contents = text(6, "a stored file with an unknown encryption version");
+    let walked = with_an_encryption_record(Entry::file("unknown.txt", &contents), 1);
+    assert_eq!(walked.parts, [contents]);
+    assert!(walked.reached.is_empty(), "{:?}", walked.reached);
+}
+
+#[test]
+fn a_file_with_an_encryption_record_of_version_0_is_encrypted_and_not_scanned() {
+    let contents = text(6, "an encrypted file");
+    let walked = with_an_encryption_record(
+        Entry::file("encrypted.txt", &contents).packed_as(compressed(&contents)),
+        0,
+    );
+    assert!(walked.parts.is_empty(), "{:?}", walked.parts.len());
+    assert!(
+        walked.reached.contains(&Limit::Encrypted),
+        "{:?}",
+        walked.reached
+    );
+}

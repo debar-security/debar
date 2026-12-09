@@ -86,7 +86,6 @@ pub enum Encryption {
     #[default]
     Plain,
     Encrypted,
-    ByAnUnknownVersion,
 }
 
 impl Encryption {
@@ -94,7 +93,7 @@ impl Encryption {
     pub const fn with_a_record_of_version(self, version_is_known: bool) -> Self {
         match (self, version_is_known) {
             (Self::Encrypted, _) | (_, true) => Self::Encrypted,
-            (Self::Plain | Self::ByAnUnknownVersion, false) => Self::ByAnUnknownVersion,
+            (Self::Plain, false) => Self::Plain,
         }
     }
 }
