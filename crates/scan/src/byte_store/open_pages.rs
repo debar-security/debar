@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 
-use debar_platform::spill::{PAGE_BYTES, PageInChunk, Seal, SpillReadError};
+use debar_platform::spill::{PAGE_BYTES, PageInChunk, Seal};
 
 use super::widened;
 
@@ -19,18 +19,12 @@ struct OpenPage {
 }
 
 impl OpenPages {
-    pub fn holds(&self, seal: Seal, page: PageInChunk) -> bool {
-        self.most_recent_first
-            .iter()
-            .any(|open| open.seal == seal && open.page == page)
-    }
-
-    pub fn page(
+    pub fn page<E>(
         &mut self,
         seal: Seal,
         page: PageInChunk,
-        open: impl FnOnce(&mut [u8]) -> Result<(), SpillReadError>,
-    ) -> Result<&[u8], SpillReadError> {
+        open: impl FnOnce(&mut [u8]) -> Result<(), E>,
+    ) -> Result<&[u8], E> {
         let found = self
             .most_recent_first
             .iter()

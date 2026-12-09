@@ -982,27 +982,27 @@ fn memory_produced_bytes_leaves_an_xz_file_a_7z_member_and_a_cab_file_decoded_on
         );
         let spent_beyond_the_default = spilled.work_spent - held.work_spent;
         assert!(
-            spent_beyond_the_default.is_multiple_of(UNITS_FOR_A_PAGE_READ_BACK),
-            "{REQUIREMENT}: {test} spent {} of its time limit at 0B and {} at the default, more than its pages read back from the spill",
+            spent_beyond_the_default.is_multiple_of(UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL),
+            "{REQUIREMENT}: {test} spent {} of its time limit at 0B and {} at the default, more than its pages opened from the spill",
             spilled.work_spent,
             held.work_spent
         );
     }
 }
 
-const UNITS_FOR_A_PAGE_READ_BACK: u64 = 136;
+const UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL: u64 = 136;
 const SPILL_PAGE_BYTES: u64 = 4096;
 const CHUNKS_THE_STORE_KEEPS_IN_MEMORY: u64 = 2;
 const STORE_CHUNK_BYTES: u64 = 128 * 1024;
-const MEASURED_NANOSECONDS_TO_READ_A_PAGE_BACK: [(&str, u64); 2] = [
+const MEASURED_NANOSECONDS_TO_OPEN_A_SPILLED_PAGE: [(&str, u64); 2] = [
     ("x86_64, AMD EPYC 9V74, run 48303917684", 4_294),
     ("arm64, Neoverse-N2, run 48303917684", 3_065),
 ];
 
 #[test]
-fn each_page_read_back_from_the_spill_counts_its_measured_cost_against_the_scan_time_limit() {
+fn each_page_opened_from_the_spill_counts_its_measured_cost_against_the_scan_time_limit() {
     const REQUIREMENT: &str =
-        "Each Page Read Back From The Spill Counts Its Measured Cost Against The Scan Time Limit";
+        "Each Page Opened From The Spill Counts Its Measured Cost Against The Scan Time Limit";
     let image = compressed_image();
     let image = Image::open(&image).unwrap();
     let contents = member_contents().repeat(8);
@@ -1024,19 +1024,20 @@ fn each_page_read_back_from_the_spill_counts_its_measured_cost_against_the_scan_
         - CHUNKS_THE_STORE_KEEPS_IN_MEMORY * STORE_CHUNK_BYTES)
         / SPILL_PAGE_BYTES;
     assert!(
-        spent_reading_back.is_multiple_of(UNITS_FOR_A_PAGE_READ_BACK)
-            && spent_reading_back >= pages_spilled * UNITS_FOR_A_PAGE_READ_BACK,
+        spent_reading_back.is_multiple_of(UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL)
+            && spent_reading_back >= pages_spilled * UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL,
         "{REQUIREMENT}: {spent_reading_back} units for at least {pages_spilled} pages read back"
     );
     let nanoseconds_a_unit =
         1_000_000.0 / f64::from(u32::try_from(work_units_a_millisecond()).unwrap());
     let charged_nanoseconds =
-        f64::from(u32::try_from(UNITS_FOR_A_PAGE_READ_BACK).unwrap()) * nanoseconds_a_unit;
-    for (machine, measured) in MEASURED_NANOSECONDS_TO_READ_A_PAGE_BACK {
+        f64::from(u32::try_from(UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL).unwrap())
+            * nanoseconds_a_unit;
+    for (machine, measured) in MEASURED_NANOSECONDS_TO_OPEN_A_SPILLED_PAGE {
         let measured = f64::from(u32::try_from(measured).unwrap());
         assert!(
             measured <= 2.0 * charged_nanoseconds,
-            "{REQUIREMENT}: on {machine} a page read back took {measured} ns, more than twice the {charged_nanoseconds:.0} ns it is charged"
+            "{REQUIREMENT}: on {machine} opening a spilled page took {measured} ns, more than twice the {charged_nanoseconds:.0} ns it is charged"
         );
     }
 }

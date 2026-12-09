@@ -766,7 +766,7 @@ fn what_a_signature_sees_does_not_depend_on_how_many_produced_bytes_are_held() {
         seen_alike_or_stopped_sooner_on_the_scan_time(&held_within, &spilled_within)
     {
         failures.push(format!(
-            "{} within {scan_time} ms, the shortest scan time it is seen whole in holding produced bytes without bound, is neither seen alike holding none nor stopped sooner on the scan time, seen alike up to the stop, because reading its pages back from the spill counts against the scan time: {difference}",
+            "{} within {scan_time} ms, the shortest scan time it is seen whole in holding produced bytes without bound, is neither seen alike holding none nor stopped sooner on the scan time, seen alike up to the stop, because opening its pages from the spill counts against the scan time: {difference}",
             past_the_held_room.display()
         ));
     }

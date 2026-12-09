@@ -11,8 +11,8 @@ use debar_formats::{
 use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
 use debar_platform::spill::{
-    CHUNK_BYTES, ChunkPlace, PAGE_BYTES, PageInChunk, SLOT_BYTES, Seal, Slot, SpillFile,
-    SpilledContent,
+    CHUNK_BYTES, ChunkPlace, PAGE_BYTES, PAGES_PER_CHUNK, PageInChunk, SLOT_BYTES, Seal, Slot,
+    SpillFile, SpillReadError, SpilledContent,
 };
 
 use crate::byte_store::open_pages::{OPEN_PAGES_BYTES, OpenPages};
@@ -411,10 +411,12 @@ impl Stack {
             Some(&Chunk::Spilled { slot, seal }) => {
                 let mut bytes = vec![0; CHUNK_BYTES];
                 if let Some(spilled) = self.spilled.as_deref_mut() {
-                    spilled
-                        .file
-                        .open_chunk(slot, place_of(index), seal, &mut bytes)
-                        .map_err(|error| StoreError::Fault(StoreFault::SpillUnreadable(error)))?;
+                    opened_from_the_spill(&self.work, PAGES_IN_A_CHUNK, || {
+                        spilled
+                            .file
+                            .open_chunk(slot, place_of(index), seal, &mut bytes)
+                    })
+                    .map_err(OpeningFailure::while_writing)?;
                     spilled.slots.give_back(slot);
                 }
                 if let Some(chunk) = self.chunks.get_mut(index) {
@@ -508,13 +510,13 @@ impl Stack {
         else {
             return Ok(0);
         };
-        if !open_pages.holds(seal, page) {
-            self.work.charge_a_spilled_page_read_within_the_budget()?;
-        }
+        let work = &self.work;
         let opened = open_pages.page(seal, page, |bytes| {
-            file.open_page(slot, place_of(index), seal, page, bytes)
+            opened_from_the_spill(work, 1, || {
+                file.open_page(slot, place_of(index), seal, page, bytes)
+            })
         });
-        let page_bytes = opened.map_err(InputError::SpillUnreadable)?;
+        let page_bytes = opened.map_err(OpeningFailure::while_reading)?;
         let available = page_bytes.get(within_the_page..).unwrap_or_default();
         let copied = available.len().min(into.len());
         if let (Some(to), Some(from)) = (into.get_mut(..copied), available.get(..copied)) {
@@ -522,6 +524,39 @@ impl Stack {
         }
         Ok(copied)
     }
+}
+
+const PAGES_IN_A_CHUNK: u64 = widened(PAGES_PER_CHUNK);
+
+enum OpeningFailure {
+    WorkSpent,
+    Unreadable(SpillReadError),
+}
+
+impl OpeningFailure {
+    fn while_reading(self) -> InputError {
+        match self {
+            Self::WorkSpent => InputError::WorkSpent,
+            Self::Unreadable(error) => InputError::SpillUnreadable(error),
+        }
+    }
+
+    fn while_writing(self) -> StoreError {
+        match self {
+            Self::WorkSpent => StoreError::Refused(Limit::ScanTime),
+            Self::Unreadable(error) => StoreError::Fault(StoreFault::SpillUnreadable(error)),
+        }
+    }
+}
+
+fn opened_from_the_spill(
+    work: &WorkMeter,
+    pages: u64,
+    open: impl FnOnce() -> Result<(), SpillReadError>,
+) -> Result<(), OpeningFailure> {
+    work.charge_pages_opened_from_the_spill_within_the_budget(pages)
+        .map_err(|_| OpeningFailure::WorkSpent)?;
+    open().map_err(OpeningFailure::Unreadable)
 }
 
 fn chunk_of(at: u64) -> (usize, usize) {

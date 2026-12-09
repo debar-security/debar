@@ -172,6 +172,40 @@ fn each_page_read_back_from_the_spill_is_charged_once_while_it_stays_open() {
 }
 
 #[test]
+fn a_spilled_chunk_reopened_to_write_into_is_charged_for_every_page_it_opens() {
+    let held = ProducedBytesHeld::default();
+    let work = WorkMeter::allowing(u64::MAX);
+    let kept = KeptBytes::new(
+        a_spill(),
+        KeptBytesSettings {
+            most_held: Some(0),
+            kept_bound: None,
+            refused_past: None,
+        },
+        &held,
+        work.clone(),
+    );
+    let chunk = usize::try_from(CHUNK_LENGTH).unwrap();
+    let mut below = kept.produce().unwrap();
+    below.write(&counting(3 * chunk + chunk / 2)).unwrap();
+    let below = below.finished();
+    let mut above = kept.produce().unwrap();
+    above.write(&counting(4 * chunk)).unwrap();
+    let above = above.finished();
+    assert!(kept.chunks_spilled() >= 4);
+    drop(above);
+
+    let before = work.spent();
+    let mut written_into_the_reopened_chunk = kept.produce().unwrap();
+    written_into_the_reopened_chunk.write(&[7; 16]).unwrap();
+    let reopened = work.spent() - before;
+
+    assert_eq!(reopened, 32 * 136);
+    drop(written_into_the_reopened_chunk);
+    assert_eq!(read_whole(below.as_ref()), counting(3 * chunk + chunk / 2));
+}
+
+#[test]
 fn a_unit_freed_below_a_live_one_is_reclaimed_when_the_one_above_it_is_freed() {
     let (kept, _held) = kept_within(16 * CHUNK_LENGTH, a_spill());
     let mut production = kept.produce().unwrap();
