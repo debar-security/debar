@@ -73,6 +73,14 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 - An observer of a scan whose content is spilled at `0B` may start a scan on its own thread, or wait for a scan on another thread that spills, and each of those scans completes with the detections it gives on its own when a spill key is free for it and its spill can be made and written; when it runs short instead, its fault is a shortage the caller may retry, naming what ran short: spill keys (below), file descriptors, locked memory or the disk; any other spill fault, such as a `spill.directory` that does not exist, fails it as `scan-results` states.
 - A process's spill holds keys for a set number of scans at once, `threads.scans` for `debar scan`; a scan that spills while every key is taken fails at once, its fault a shortage of spill keys that the caller may retry.
 
+## spill.space Refuses Produced Content Past Its Steps At The Same Point On Every Run
+
+- `spill.space` holds whole steps of 16,842,752 bytes, each keeping 16 MiB of produced content past `memory.produced-bytes`.
+- Produced content that would take a scan's kept bytes past `memory.produced-bytes` and those steps together is not kept: its object is not scanned, `spill-space` is named among the limits reached and the scan is not complete.
+- The same file and settings refuse the same content on every run.
+- Content within those steps is scanned as with `spill.space` unbounded.
+- At the default, `auto`, a scan sees what it sees with `spill.space` unbounded.
+
 ## limits.rtf-object-data-depth Bounds The Groups Open Inside RTF Object Data
 
 - An RTF document whose object data holds more groups open at once than this is read no further after the group past it; the embedded objects ended before it and those still open are scanned, and `rtf-object-data-depth` is named among the limits reached with no limit alert.

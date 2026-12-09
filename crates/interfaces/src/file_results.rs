@@ -235,14 +235,14 @@ pub(crate) struct PathsWalk {
     pub(crate) scans_at_once: ThreadCount,
 }
 
-pub(crate) fn scan_paths(
-    image: &Image<'_>,
+pub(crate) fn scan_paths<Finished: Send>(
     paths: Vec<PathBuf>,
     settings: &ScanSettings<'_>,
     paths_walk: &PathsWalk,
-    permits: &ScanPermits,
-    mut finished: impl FnMut(&FileResult) -> Continue,
-    mut finished_after_the_stop: impl FnMut(&FileResult),
+    scan_file: impl Fn(Result<ScannedFile, InputError>, PathBuf) -> Finished + Sync,
+    not_scanned: impl Fn(FileResult) -> Finished + Sync,
+    finished: impl FnMut(Finished) -> Continue,
+    finished_after_the_stop: impl FnMut(Finished),
 ) -> Result<(), ThreadsError> {
     each_as_it_finishes(
         walk(paths, paths_walk.deepest_level),
@@ -250,14 +250,18 @@ pub(crate) fn scan_paths(
         |walked| match walked {
             Walked::File(opened) => {
                 let path = opened.path().to_path_buf();
-                let file = ScannedFile::from_walk(opened, settings.read_allowance());
-                scan_one(image, file, path, settings, permits)
+                scan_file(
+                    ScannedFile::from_walk(opened, settings.read_allowance()),
+                    path,
+                )
             }
-            Walked::Skipped { path, reason } => FileResult::Skipped { path, reason },
-            Walked::Unwalked(unwalked) => unwalked_result(unwalked.path, &unwalked.failure),
+            Walked::Skipped { path, reason } => not_scanned(FileResult::Skipped { path, reason }),
+            Walked::Unwalked(unwalked) => {
+                not_scanned(unwalked_result(unwalked.path, &unwalked.failure))
+            }
         },
-        |result| finished(&result),
-        |result| finished_after_the_stop(&result),
+        finished,
+        finished_after_the_stop,
     )
 }
 
@@ -454,6 +458,7 @@ fn setting_bounding(limit: Limit) -> Option<String> {
         Limit::LargestVbaModule => SettingId::VbaModuleSize,
         Limit::MostDecodedScriptBytes => SettingId::DecodedScriptSize,
         Limit::MostProducedBytesHeld => SettingId::ProducedBytes,
+        Limit::SpillSpace => SettingId::SpillSpace,
         Limit::LargestDecoderHistory => SettingId::Decoder,
         Limit::SectionHashBytesPerObjectByte => SettingId::SectionHashBytesPerObjectByte,
         Limit::IconGroupEntries => SettingId::IconGroupEntries,
@@ -568,6 +573,7 @@ fn unwalked_result(path: PathBuf, failure: &WalkFailure) -> FileResult {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Provenance {
     pub image: String,
     pub settings: String,

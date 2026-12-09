@@ -135,12 +135,18 @@ pub struct FileIdentity {
     file: u64,
 }
 
-pub fn identity_of(path: &Path) -> Result<Option<FileIdentity>, FilesystemError> {
-    match std::fs::metadata(path) {
-        Ok(metadata) => Ok(Some(FileIdentity {
+impl FileIdentity {
+    pub(crate) fn of(metadata: &std::fs::Metadata) -> Self {
+        Self {
             device: metadata.dev(),
             file: metadata.ino(),
-        })),
+        }
+    }
+}
+
+pub fn identity_of(path: &Path) -> Result<Option<FileIdentity>, FilesystemError> {
+    match std::fs::metadata(path) {
+        Ok(metadata) => Ok(Some(FileIdentity::of(&metadata))),
         Err(reason) if reason.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(reason) => Err(failed(Operation::Inspect, path)(reason)),
     }

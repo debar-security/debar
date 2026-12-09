@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use debar_platform::input::InputError;
 
-use crate::byte_store::{KeptBytes, KeptBytesSettings};
+use crate::byte_store::KeptBytes;
 use crate::evidence::{Alert, Alerting};
 use crate::format_modules::FormatModules;
 use crate::layers::{Arrival, Layer, Layers};
@@ -137,10 +137,7 @@ fn scan_stopped_by(
     let held_by_modules = ProducedBytesHeld::default();
     let kept = KeptBytes::new(
         Arc::clone(settings.spill.0),
-        KeptBytesSettings {
-            most_held: settings.limits.most_produced_bytes_held,
-            kept_bound: settings.kept_bound(),
-        },
+        settings.kept_bytes_settings(),
         &held_by_modules,
     );
     let mut scan = Scan {
@@ -1556,6 +1553,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             | Limit::LargestVbaModule
             | Limit::MostDecodedScriptBytes
             | Limit::MostProducedBytesHeld
+            | Limit::SpillSpace
             | Limit::LargestDecoderHistory
             | Limit::LargestDecodedFolder
             | Limit::UndecodedCompression
@@ -1804,6 +1802,7 @@ const fn exceeded(limit: Limit) -> Option<EngineAlert> {
         Limit::LargestVbaModule
         | Limit::MostDecodedScriptBytes
         | Limit::MostProducedBytesHeld
+        | Limit::SpillSpace
         | Limit::LargestDecoderHistory
         | Limit::LargestDecodedFolder
         | Limit::UndecodedCompression
@@ -1839,7 +1838,8 @@ const fn leaves_content_unread(limit: Limit) -> bool {
         | Limit::MissingVolume
         | Limit::AlternateDataStream
         | Limit::ServiceData
-        | Limit::Encrypted => true,
+        | Limit::Encrypted
+        | Limit::SpillSpace => true,
         Limit::ScanTime
         | Limit::LargestFile
         | Limit::LargestScan
