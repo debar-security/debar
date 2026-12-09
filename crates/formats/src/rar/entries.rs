@@ -495,7 +495,6 @@ impl<'o> Entries<'o> {
                 if let Some(reason) = reason {
                     self.not_scanned(reason, context);
                 }
-                self.not_scanned(NotScanned::MissingVolume, context);
                 self.walked_beyond_the_reference(context);
             }
             EntryOutcome::WalkEnded => self.finish(),
@@ -602,12 +601,15 @@ fn names_a_missing_volume_beside(file: &FileHeader, outcome: &EntryOutcome) -> b
         EntryKind::File | EntryKind::Directory => true,
         EntryKind::Link => false,
     };
-    let named_already = match outcome {
-        EntryOutcome::NotScanned(reason) => *reason == NotScanned::MissingVolume,
-        EntryOutcome::SkippedWhereTheRequiredWalkEnds(_) | EntryOutcome::WalkEnded => true,
-        EntryOutcome::Scanned(_) | EntryOutcome::CutShort(_) | EntryOutcome::NothingToScan => false,
+    let not_named_otherwise = match outcome {
+        EntryOutcome::NotScanned(reason) => *reason != NotScanned::MissingVolume,
+        EntryOutcome::WalkEnded => false,
+        EntryOutcome::Scanned(_)
+        | EntryOutcome::CutShort(_)
+        | EntryOutcome::NothingToScan
+        | EntryOutcome::SkippedWhereTheRequiredWalkEnds(_) => true,
     };
-    split && not_a_link && !named_already
+    split && not_a_link && not_named_otherwise
 }
 
 impl EntryOutcome {

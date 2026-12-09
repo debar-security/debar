@@ -940,6 +940,39 @@ fn a_rar_split_across_volumes_is_read_as_the_one_volume_scanned() {
     entries_past_a_split_entry_in_a_volume_are_extra_content();
     entries_past_a_split_file_in_a_volume_are_tested_and_scanned();
     every_entry_continued_from_an_earlier_volume_but_a_link_names_a_missing_volume();
+    a_link_a_size_limit_refuses_names_no_missing_volume();
+}
+
+fn a_link_a_size_limit_refuses_names_no_missing_volume() {
+    const REQUIREMENT: &str = "A RAR Split Across Volumes Is Read As The One Volume Scanned";
+    let (directory, compiled) = databases(
+        "rar-volume-refused-link",
+        "Test.Never:CL_TYPE_RAR:*:^never$:*:*:*:*:*:\n",
+    );
+    for format in Format::ALL {
+        let link = Entry::file("link", b"target.txt")
+            .from(Host::Unix)
+            .symbolic_link()
+            .declaring(1_000_000)
+            .continued_after();
+        let volume = Archive::new(format, std::slice::from_ref(&link))
+            .marked_as_a_volume()
+            .bytes();
+
+        let found = objects(
+            &directory,
+            &compiled.image,
+            &volume,
+            &["--max-file-size", "100000"],
+        );
+
+        let reached = limits(&found[0]);
+        assert!(
+            reached.contains(&"file-size".to_owned())
+                && !reached.contains(&"missing-volume".to_owned()),
+            "{REQUIREMENT} {format:?} {link:?} {reached:?}"
+        );
+    }
 }
 
 fn every_entry_continued_from_an_earlier_volume_but_a_link_names_a_missing_volume() {
