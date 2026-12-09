@@ -9,9 +9,9 @@ use debar_formats::{FormatModule, ZIP_ARCHIVES};
 use debar_image::{Image, KindDescription, MagicTable, ObjectKind, OwnBytes, RecognitionRank};
 use debar_platform::input::InputError;
 use debar_scan::{
-    Completion, ExtraContentLimits, FinishedObject, FormatModules, Limit, Limits, Matching,
-    ObjectBytes, ObjectObserver, ScanFailure, ScanSettings, ScanStop, ScanTime, StopReason,
-    Unobserved, scan_with_modules, scan_with_modules_unless_stopped,
+    Completion, DeepestLevel, ExtraContentLimits, FinishedObject, FormatModules, Limit, Limits,
+    Matching, ObjectBytes, ObjectObserver, ScanFailure, ScanSettings, ScanStop, ScanTime,
+    StopReason, Unobserved, scan_with_modules, scan_with_modules_unless_stopped,
 };
 use test_container::{
     ContainerWriter, GENERIC, TEST_CONTAINER_MODULE, add_body, test_container_image_builder,
@@ -352,4 +352,53 @@ fn a_shutdown_first_seen_while_scanning_extra_content_stops_the_scan_for_its_rea
         ["Test.Beyond"],
         "the top-level object alone: {stopped:?}"
     );
+}
+
+#[test]
+fn a_part_refused_for_its_depth_leaves_the_extra_file_place_to_a_shallower_part() {
+    const DEEPER_BODY: &[u8] = b"FOUNDONLYBYDEBARONELEVELDOWN";
+    let inner = ContainerWriter::new()
+        .beyond_the_reference(DEEPER_BODY)
+        .end()
+        .finish();
+    let container = ContainerWriter::new()
+        .stored(&inner)
+        .beyond_the_reference(BEYOND_BODY)
+        .end()
+        .finish();
+    let mut builder = test_container_image_builder().unwrap();
+    add_body(&mut builder, "Test.Beyond", BEYOND_BODY).unwrap();
+    let image = builder.finish().unwrap();
+    let image = Image::open(&image).unwrap();
+    let defaults = ScanSettings::default();
+    let settings = ScanSettings {
+        matching: Matching::EveryMatch,
+        limits: Limits {
+            deepest_level: DeepestLevel::new(1).unwrap(),
+            extra_content: ExtraContentLimits {
+                most_files: 1,
+                ..defaults.limits.extra_content
+            },
+            ..defaults.limits
+        },
+        ..defaults
+    };
+    let modules: &[&dyn FormatModule] = &[&TEST_CONTAINER_MODULE];
+
+    let report = scan_with_modules(
+        &image,
+        &Held(&container),
+        &settings,
+        FormatModules::new(modules),
+        &mut Unobserved,
+    );
+
+    assert_eq!(
+        names_reported(&report),
+        ["Test.Beyond", "Test.Beyond"],
+        "the top-level object and the shallower extra part: {report:?}"
+    );
+    let limits: Vec<Limit> = report.limits.iter().map(|event| event.limit).collect();
+    assert!(limits.contains(&Limit::ExtraDepth), "{limits:?}");
+    assert!(!limits.contains(&Limit::ExtraFiles), "{limits:?}");
 }

@@ -552,9 +552,8 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             return;
         }
         let parent = self.current().id;
-        let waiting = u64::try_from(self.waiting.len()).unwrap_or(u64::MAX);
-        if waiting >= self.settings.limits.extra_content.most_files {
-            self.left_out_of_the_queue(Limit::ExtraFiles, parent);
+        if let Some(limit) = self.no_place_in_the_queue() {
+            self.left_out_of_the_queue(limit, parent);
             return;
         }
         let settings = self.settings;
@@ -599,6 +598,18 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             place: Rc::new(self.layers.place_of_a_child()),
         });
         self.observer.extra_content_waiting(self.waiting.len());
+    }
+
+    fn no_place_in_the_queue(&self) -> Option<Limit> {
+        if self
+            .ledger
+            .admits_a_level_below(self.current().depth)
+            .is_err()
+        {
+            return Some(Limit::ExtraDepth);
+        }
+        let waiting = u64::try_from(self.waiting.len()).unwrap_or(u64::MAX);
+        (waiting >= self.settings.limits.extra_content.most_files).then_some(Limit::ExtraFiles)
     }
 
     fn left_out_of_the_queue(&mut self, limit: Limit, parent: LayerId) {
