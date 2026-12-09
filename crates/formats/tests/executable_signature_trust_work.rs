@@ -76,9 +76,10 @@ fn signed_executable() -> Vec<u8> {
     SIGNED_WITH_TRUST[SEED_SETTINGS..].to_vec()
 }
 
-fn rules(count: u8) -> TrustingRules {
+fn rules(count: u16) -> TrustingRules {
     TrustingRules::listed_newest_first(
         (0..count)
+            .map(|rule| rule.to_le_bytes()[0])
             .map(|seed| TrustingRule {
                 subject: [seed; 20],
                 serial: None,
@@ -145,7 +146,7 @@ fn authenticode_digested_bytes(executable: &[u8]) -> u64 {
     u64::try_from(executable.len() - table_length - CHECKSUM_BYTES - DIRECTORY_ENTRY_BYTES).unwrap()
 }
 
-fn work_judging(executable: Vec<u8>, rule_count: u8) -> u64 {
+fn work_judging(executable: Vec<u8>, rule_count: u16) -> u64 {
     work_walking(executable.clone(), Some(rules(rule_count)), Some(JUDGED_AT))
         - work_walking(executable, None, Some(JUDGED_AT))
 }
@@ -296,10 +297,12 @@ fn with_a_certificate_repeated(executable: &[u8], copies: usize) -> Vec<u8> {
     repeated
 }
 
+const RULE_COUNTS_ABOVE_THE_LEAST_READ: [u16; 3] = [1, 50, 500];
+
 #[test]
 fn the_work_charged_for_trust_grows_with_the_trusting_rules() {
     let executable = signed_executable();
-    let spent: Vec<u64> = [1, 10, 100]
+    let spent: Vec<u64> = RULE_COUNTS_ABOVE_THE_LEAST_READ
         .into_iter()
         .map(|count| work_judging(executable.clone(), count))
         .collect();

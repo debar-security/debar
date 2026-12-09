@@ -21,8 +21,7 @@ use test_container::{
     signed_test_container_image_builder,
 };
 
-const REQUIREMENT: &str =
-    "A Signature Is Trusted Only When The Executable's Certificate Table Was Read Whole And Found Clean";
+const REQUIREMENT: &str = "A Signature Is Trusted Only When The Executable's Certificate Table Was Read Whole And Found Clean";
 const DETECTED_BODY: &[u8] = b"DETECTEDBEFORETHESIGNATURE";
 const DETECTION: &str = "Test.BeforeTheSignature";
 const CLEAN_TABLE: &[u8] = b"\x00\x00\x00\x00a certificate table with nothing to detect";
@@ -236,7 +235,8 @@ fn untrusted_and_as_with_trust_off(
         "{REQUIREMENT}: {case}"
     );
     assert_eq!(
-        reported_names(&trusting), reported_names(&not_trusting),
+        reported_names(&trusting),
+        reported_names(&not_trusting),
         "{REQUIREMENT}: {case}"
     );
 }
@@ -258,7 +258,8 @@ fn a_signature_is_trusted_only_when_the_executables_certificate_table_was_read_w
         None,
     );
     assert_eq!(
-        whole_and_clean.verdict, Verdict::Trusted,
+        whole_and_clean.verdict,
+        Verdict::Trusted,
         "{REQUIREMENT}: a table read whole and found clean"
     );
     for (table, case) in tables_whose_walk_is_cut_short() {
@@ -277,7 +278,8 @@ fn a_signature_is_trusted_only_when_the_executables_certificate_table_was_read_w
         Some(0),
     );
     assert_eq!(
-        within_the_allowance.verdict, Verdict::Trusted,
+        within_the_allowance.verdict,
+        Verdict::Trusted,
         "{REQUIREMENT}: outputs within the allowance"
     );
     untrusted_and_as_with_trust_off(
