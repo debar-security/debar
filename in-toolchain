@@ -22,17 +22,9 @@ if [ -z "${CI:-}" ]; then
         for shard in 1 2 3 4; do
             exec 9>"/sccache/$shard.lock"
             if flock --nonblock 9; then
+                sleep infinity </dev/null >/dev/null 2>&1 &
                 export RUSTC_WRAPPER=sccache SCCACHE_DIR="/sccache/$shard" SCCACHE_CACHE_SIZE=4G
-                exec 8<&0
-                "$@" <&8 8<&- 9>&- &
-                child=$!
-                trap '\''kill -TERM "$child" 2>/dev/null'\'' TERM
-                trap '\''kill -INT "$child" 2>/dev/null'\'' INT
-                while :; do
-                    wait "$child"
-                    status=$?
-                    kill -0 "$child" 2>/dev/null || exit "$status"
-                done
+                exec "$@" 9>&-
             fi
         done
         exec 9>&-
