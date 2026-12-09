@@ -503,6 +503,29 @@ fn finds_beyond_the_reference_are_acted_on_up_to_the_extra_file_count_and_no_fur
 }
 
 #[test]
+fn a_find_beyond_the_reference_that_opens_nothing_leaves_nothing_out_at_no_extra_file_place() {
+    let standalone = [BEYOND_THE_REFERENCE_MARK, b" .... nothing more\n"].concat();
+    let carried = binary_with(&[BEYOND_THE_REFERENCE_MARK]);
+    let defaults = every_match();
+    let settings = ScanSettings {
+        limits: Limits {
+            extra_content: ExtraContentLimits {
+                most_files: 0,
+                ..defaults.limits.extra_content
+            },
+            ..defaults.limits
+        },
+        ..defaults
+    };
+
+    let standalone = scanned_with(&image(&[]), &standalone, &settings);
+    let carried = scanned_with(&image(&[]), &carried, &settings);
+
+    assert!(!extra_files_reached(&standalone), "{:?}", standalone.report);
+    assert!(extra_files_reached(&carried), "{:?}", carried.report);
+}
+
+#[test]
 fn an_embedded_object_finds_no_objects_inside_it_but_later_offsets_in_its_parent_are_still_taken() {
     let object = binary_with(&[ARCHIVE_MARK, ARCHIVE_MARK]);
     let first = offset_of(&object, ARCHIVE_MARK);

@@ -135,14 +135,14 @@ Each case is one `##` section with the same fields, in this order:
 ## A RAR 5 self-extracting archive is opened
 
 - **Debar reports**: the detections in the files of a RAR 5 archive carried inside another file, such as a RAR 5 self-extractor, with the archive scanned as an object one level below the carrier. It is extra content (`specs/extra-content.lazyspec.md`): it is scanned after every other object of the file, under its own limits.
-- **The reference scanner reports**: only what the carrier's own bytes match; its databases recognise the RAR 1.5 to 4.x marker inside other files and not the RAR 5 one.
+- **The reference scanner reports**: only what the carrier's own bytes match; it opens a RAR 1.5 to 4.x archive inside another file, but not a RAR 5 one.
 - **Settings that matter**: RAR archive scanning on (the default), and `limits.extra-files`, `limits.extra-size` and `limits.added-scan-time`.
 - **Proved by**: `specs/rar-archives.lazyspec.md`, "A RAR Archive Inside Another File Is Scanned From Its Marker".
 - **Never a false positive because**: each detection is one the reference scanner makes when that RAR 5 archive is scanned on its own. Finding the archive never changes how the carrier is typed or which of the reference's own findings inside it are acted on.
 
 ## RAR entries after one that continues into a missing volume are scanned
 
-- **Debar reports**: the detections in the stored files of a RAR archive marked as a volume that follow an entry continuing into a next volume that the reference scanner skips: a directory, an encrypted file, or a file a size limit refuses. After any other split entry, the reference's walk goes on and so does Debar's. Those entries are not tested against container signatures.
+- **Debar reports**: the detections in the stored files of a RAR archive marked as a volume that follow an entry continuing into a next volume when that entry is a directory, an encrypted file, or a file a size limit refuses. After any other split entry, the reference scanner tests and scans the entries that follow, and so does Debar. Those entries are not tested against container signatures.
 - **The reference scanner reports**: no detection in those entries and nothing tested for them; it reports only what the entries before them hold.
 - **Settings that matter**: RAR archive scanning on (the default), and `limits.extra-files`, `limits.extra-size` and `limits.added-scan-time`; the files are extra content (`specs/extra-content.lazyspec.md`).
 - **Proved by**: `specs/rar-archives.lazyspec.md`, "A RAR Split Across Volumes Is Read As The One Volume Scanned".

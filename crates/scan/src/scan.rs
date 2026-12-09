@@ -1420,9 +1420,6 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             };
             let beyond_the_reference = description.recognition.found_by == FoundBy::DebarAlone;
             let cap = self.most_finds_acted_on(action, most_recorded);
-            if beyond_the_reference && self.left_out_for_want_of_a_place() {
-                continue;
-            }
             if !beyond_the_reference {
                 if cap.is_some_and(|cap| recorded >= cap) {
                     if found.offset > last_taken {
@@ -1461,6 +1458,9 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
                     else {
                         continue;
                     };
+                    if beyond_the_reference && self.left_out_for_want_of_a_place() {
+                        continue;
+                    }
                     let host_kind = self.current_kind();
                     let modules = self.modules;
                     let mut tested = Ok(Flow::Continue);

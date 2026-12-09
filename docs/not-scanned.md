@@ -78,7 +78,7 @@ Sections are in two groups: what is not planned, then what is not built yet.
 ## RAR file headers before the main header
 
 - **What**: A file header, comment or service data that comes before a RAR archive's main header.
-- **What Debar does instead**: It is neither tested nor scanned, as the reference scanner skips everything before the main header, and the scan names `damaged-structure` among the limits reached, so it is not wholly scanned (`specs/rar-archives.lazyspec.md`, "Each RAR Entry Is Tested Against Container Signatures By Its Name, Sizes, Encryption And Position").
+- **What Debar does instead**: It is neither tested nor scanned, as the reference scanner neither tests nor scans it, and the scan names `damaged-structure` among the limits reached, so it is not wholly scanned (`specs/rar-archives.lazyspec.md`, "Each RAR Entry Is Tested Against Container Signatures By Its Name, Sizes, Encryption And Position").
 - **Why**: Not built yet. Such content could be scanned as extra content, after everything the reference finds; no issue yet.
 - **Status**: Not yet.
 
@@ -203,7 +203,7 @@ Sections are in two groups: what is not planned, then what is not built yet.
 ## RAR 5 archives appended to archives not searched for embedded types
 
 - **What**: A RAR 5 archive inside a ZIP, gzip, tar, old CPIO, Office Open XML, Hangul, TNEF or partition object, outside the files that object holds, such as one appended after a ZIP's last record.
-- **What Debar does instead**: The object and the files it holds are scanned; its own bytes are matched but not searched for the types found inside them, as the reference scanner does not search them either, so the RAR 5 archive is not found, not scanned and not named. A RAR 5 archive is never found by the reference scanner, so no detection it makes is lost.
+- **What Debar does instead**: The object and the files it holds are scanned; its own bytes are matched but not searched for the types found inside them, and the reference scanner finds no archive appended to them either, so the RAR 5 archive is not found, not scanned and not named. A RAR 5 archive is never found by the reference scanner, so no detection it makes is lost.
 - **Why**: Not built yet. [#367](https://github.com/debar-security/debar/issues/367) builds it.
 - **Status**: Not yet. [#367](https://github.com/debar-security/debar/issues/367).
 
