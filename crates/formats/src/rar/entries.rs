@@ -319,7 +319,7 @@ impl<'o> Entries<'o> {
             self.not_scanned(NotScanned::Encrypted, context);
             return Ok(());
         }
-        let (stored, found_by) = match comment.data.content {
+        let (text, regenerable, found_by) = match comment.data.content {
             Content::Stored => {
                 let found_by = if broken_while_opening
                     || comment.refused_by_its_header
@@ -333,15 +333,20 @@ impl<'o> Entries<'o> {
                 } else {
                     self.found_by()
                 };
-                let stored_length = self
-                    .object
-                    .length()
-                    .saturating_sub(comment.data.at)
-                    .min(comment.data.length_stored().min(LARGEST_COMMENT_READ));
-                let Some(stored) = self.object.window(comment.data.at, stored_length) else {
+                let Some(stored) = self.stored_comment(comment, found_by, context) else {
                     return Ok(());
                 };
-                (stored, found_by)
+                let text = conversion_of(format, &stored)
+                    .and_then(|conversion| Ok((comment_text(conversion, &stored)?, conversion)));
+                let Some((text, conversion)) = contained_beyond_the_reference(
+                    found_by,
+                    text.map_err(ModuleError::Input),
+                    context,
+                )?
+                else {
+                    return Ok(());
+                };
+                (text, Some((stored, conversion)), found_by)
             }
             Content::Compressed(Decoder::Rar50(window)) => {
                 if broken_while_opening || comment.refused_by_its_header {
@@ -349,20 +354,16 @@ impl<'o> Entries<'o> {
                     return Ok(());
                 }
                 let found_by = self.found_by();
-                let decoded = self.decoded_comment(comment, window, found_by, context);
-                let Some(decoded) = contained_beyond_the_reference(found_by, decoded, context)?
-                else {
-                    return Ok(());
-                };
-                match decoded {
-                    Ok(Some(decoded)) => (decoded, found_by),
-                    Ok(None) => return Ok(()),
-                    Err(limits) => {
+                let decoded = self.decoded_comment_text(comment, window, context);
+                match contained_beyond_the_reference(found_by, decoded, context)? {
+                    Some(Ok(text)) => (text, None, found_by),
+                    Some(Err(limits)) => {
                         for limit in limits {
                             context.reached_silently(limit);
                         }
                         return Ok(());
                     }
+                    None => return Ok(()),
                 }
             }
             Content::Compressed(_) | Content::Refused => {
@@ -370,14 +371,22 @@ impl<'o> Entries<'o> {
                 return Ok(());
             }
         };
-        let text = match found_by {
-            FoundBy::TheReference => Self::text_of_a_required_comment(format, stored, context),
-            FoundBy::DebarAlone => Self::text_of_an_extra_comment(format, stored, context),
-        };
-        let Some(bytes) =
-            contained_beyond_the_reference(found_by, text.map_err(ModuleError::Input), context)?
-        else {
-            return Ok(());
+        let length = u64::try_from(text.len()).unwrap_or(u64::MAX);
+        let bytes = match (found_by, regenerable) {
+            (FoundBy::TheReference, _) if length <= context.room_to_produce_a_part() => {
+                PartBytes::Produced(text)
+            }
+            (FoundBy::TheReference | FoundBy::DebarAlone, Some((stored, conversion))) => {
+                PartBytes::Regenerable(Box::new(RegeneratedCommentText::new(
+                    stored, conversion, length,
+                )))
+            }
+            (FoundBy::TheReference | FoundBy::DebarAlone, None) => {
+                match kept_in_the_store(&text, found_by, context)? {
+                    Some(kept) => PartBytes::Kept(kept),
+                    None => return Ok(()),
+                }
+            }
         };
         self.pending.push_back(ModuleOutput::Part(Part {
             bytes,
@@ -389,57 +398,40 @@ impl<'o> Entries<'o> {
         Ok(())
     }
 
-    fn text_of_a_required_comment(
-        format: Format,
-        stored: Object<'o>,
+    fn stored_comment(
+        &self,
+        comment: &CommentData,
+        found_by: FoundBy,
         context: &ModuleContext,
-    ) -> Result<PartBytes<'o>, InputError> {
-        let conversion = conversion_of(format, &stored)?;
-        let text = comment_text(conversion, &stored)?;
-        let length = u64::try_from(text.len()).unwrap_or(u64::MAX);
-        Ok(if length <= context.room_to_produce_a_part() {
-            PartBytes::Produced(text)
-        } else {
-            PartBytes::Regenerable(Box::new(RegeneratedCommentText::new(
-                stored, conversion, length,
-            )))
+    ) -> Option<Object<'o>> {
+        let stored_length = self
+            .object
+            .length()
+            .saturating_sub(comment.data.at)
+            .min(comment.data.length_stored().min(LARGEST_COMMENT_READ));
+        let stored = self.object.window(comment.data.at, stored_length)?;
+        Some(match (found_by, context.work_beyond_the_reference()) {
+            (FoundBy::DebarAlone, Some(work)) => stored.read_again_and_metered_by(work),
+            (FoundBy::DebarAlone, None) | (FoundBy::TheReference, _) => stored,
         })
     }
 
-    fn text_of_an_extra_comment(
-        format: Format,
-        stored: Object<'o>,
-        context: &ModuleContext,
-    ) -> Result<PartBytes<'o>, InputError> {
-        let stored = match context.work_beyond_the_reference() {
-            Some(work) => stored.read_again_and_metered_by(work),
-            None => stored,
-        };
-        let conversion = conversion_of(format, &stored)?;
-        let length = u64::try_from(comment_text(conversion, &stored)?.len()).unwrap_or(u64::MAX);
-        Ok(PartBytes::Regenerable(Box::new(
-            RegeneratedCommentText::new(stored, conversion, length),
-        )))
-    }
-
-    fn decoded_comment(
-        &mut self,
+    fn decoded_comment_text(
+        &self,
         comment: &CommentData,
         window: Rar5Compression,
-        found_by: FoundBy,
         context: &mut ModuleContext,
-    ) -> Result<Result<Option<Object<'o>>, Vec<Limit>>, ModuleError> {
+    ) -> Result<Result<Vec<u8>, Vec<Limit>>, ModuleError> {
         let alone = Rar5Compression {
             solid: false,
             ..window
         };
         let checked = !matches!(comment.check, CommentCheck::Unchecked);
-        let decoded = ArchiveDecoder::new().decoded(
+        let decoded = ArchiveDecoder::new().decoded_comment(
             &self.object,
             &comment.data,
             alone,
-            (Some(LARGEST_COMMENT_READ), checked),
-            found_by,
+            checked,
             context,
         )?;
         if decoded.limits.contains(&Limit::LargestDecoderHistory) {
@@ -451,10 +443,14 @@ impl<'o> Entries<'o> {
             (CommentCheck::LowCrc16(expected), Some(crc)) => crc & 0xffff == u32::from(expected),
             (CommentCheck::Crc32(_) | CommentCheck::LowCrc16(_), None) => false,
         };
-        match (holds && decoded.limits.is_empty(), decoded.bytes) {
-            (true, Some(bytes)) => Ok(Ok(Some(Object::kept(bytes, self.object.work())))),
-            (true, None) => Ok(Ok(None)),
-            (false, Some(_) | None) => Ok(Err(vec![Limit::DamagedStructure])),
+        match decoded.text {
+            Some(text) if holds => {
+                for limit in decoded.limits {
+                    context.reached_silently(limit);
+                }
+                Ok(Ok(text))
+            }
+            Some(_) | None => Ok(Err(vec![Limit::DamagedStructure])),
         }
     }
 
@@ -573,7 +569,7 @@ impl<'o> Entries<'o> {
             &self.object,
             &file.data,
             window,
-            (most_kept, false),
+            most_kept,
             self.found_by(),
             context,
         )?;
@@ -772,6 +768,36 @@ const fn encrypted_fact<'o>() -> ModuleOutput<'o> {
         content: EncryptedContent::Archive,
         decryptable: false,
     })
+}
+
+fn kept_in_the_store(
+    text: &[u8],
+    found_by: FoundBy,
+    context: &mut ModuleContext,
+) -> Result<Option<Rc<dyn ObjectBytes>>, ModuleError> {
+    let refused = |limit, context: &mut ModuleContext| {
+        match found_by {
+            FoundBy::TheReference => context.reached(limit),
+            FoundBy::DebarAlone => context.reached_silently(limit),
+        }
+        Ok(None)
+    };
+    let produced = match found_by {
+        FoundBy::TheReference => context.produce(),
+        FoundBy::DebarAlone => context.produce_beyond_the_reference(),
+    };
+    let mut production = match produced {
+        Ok(production) => production,
+        Err(StoreError::Refused(limit)) => return refused(limit, context),
+        Err(fault) => return Err(fault.into()),
+    };
+    let written = production.write(text);
+    let kept = production.finished();
+    match written {
+        Ok(()) => Ok(Some(kept)),
+        Err(StoreError::Refused(limit)) => refused(limit, context),
+        Err(fault) => Err(fault.into()),
+    }
 }
 
 fn contained_beyond_the_reference<T>(

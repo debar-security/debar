@@ -46,12 +46,14 @@ What a scan finds inside a RAR archive (RAR 1.5 to 4.x and RAR 5), and how each 
 - A file compressed by RAR 5's method, whatever its method number, is decoded and is an object one level below the archive, in the order of the archive's headers.
 - The delta, x86 call, x86 call-and-jump and ARM filters are undone; the block of any other filter type is left out of the object, and `damaged-structure` is named.
 - A file that ends before a filter's block is whole, or holds a block longer than its window, holds only the bytes before that block, and `damaged-structure` is named.
+- A filter whose block starts at or past the end of the file that declares it leaves that file whole, its bytes plain, with nothing named, and is not applied to the next solid file.
 - The object holds no more unfiltered bytes than the declared size; a filtered block crossing the declared size is kept whole.
 - A file whose decoded object would hold five bytes or fewer, as cut to its declared size, is not an object and names nothing.
 - Decoding stops at the first scheduled release after which the object passes its declared size; packed data left unread there names `damaged-structure`. A release forced by the limit on waiting filters does not stop it.
 - A solid file is decoded from the state the last decoded file left; a file not decoded, such as one a size limit refuses, leaves that state unchanged.
 - Bytes a file decoded and did not release, held back for an incomplete filter block or decoded before a block header or tables failed, open the next solid file's object, plain, before its own bytes and counted within its declared size.
 - When that next solid file grows the window and those bytes run across a multiple of the smaller window, its object opens instead with zeros, then the last smaller window's worth of bytes decoded before it, then its own bytes, and `damaged-structure` is named.
+- A file whose decoded bytes `spill.space` refuses is not an object and `spill-space` is named; the files after it are tested and scanned.
 - A file that is not solid keeps the window bytes the files decoded before it left, so a match reaching before its own start reads them, unless it needs a larger window, which starts zeroed.
 - A file whose packed data ends inside a block is scanned as far as it decodes, and `damaged-structure` is named.
 - Decoded output reaches the object in releases: a stream's first at the first symbol boundary at or after the smaller of its window and 4 MiB, less 4,100 bytes, and each later one at most the smaller of its window and 4 MiB after the one before.
@@ -59,6 +61,8 @@ What a scan finds inside a RAR archive (RAR 1.5 to 4.x and RAR 5), and how each 
 - A file whose last block ends before its packed data, whose block's tables or symbols run past the block's declared end, or which declares a filter block longer than 4 MiB is decoded as its stream reads, and `damaged-structure` is named.
 - A file whose window, at least 256 KiB and at most 1 GiB, does not fit what remains of `memory.decoder` is tested and not scanned, the `memory.decoder` limit is named, and the solid files after it are not scanned, up to the next compressed file that is not solid; a stored file between them is scanned and does not end that run.
 - A compressed archive comment is decoded and scanned as a stored one is.
+- A compressed comment whose decoding meets damage has the text it decoded scanned, and `damaged-structure` is named; when its checksum fails it is not an object.
+- Only a compressed comment's text is held against the file-size and scan-size limits, not its decoded size: under limits its text fits, the comment and the entries after it are scanned.
 - An archive whose comment header carries the directory flag, data or a continuation into a later volume, algorithm version 0 and a method of 5 or below, and whose headers before it are whole, has no entry tested or scanned, and `damaged-structure` is named; with a method above 5 the comment is refused, `damaged-structure` is named, and the entries after it are scanned.
 
 ## A RAR File Debar Does Not Decode Yet Is Tested And Reported As Not Wholly Scanned
