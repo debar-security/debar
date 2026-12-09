@@ -6,8 +6,9 @@
 mod test_container;
 
 use debar_formats::{
-    FeatureSwitch, FormatModule, ModuleContext, ModuleError, ModuleOutput, Object, Part, PartBytes,
-    PartRole, PartSource, Stage, Unsupported, nothing_left_unopened,
+    AfterTheEntry, ContainerEntry, FeatureSwitch, FormatModule, ModuleContext, ModuleError,
+    ModuleOutput, Object, Part, PartBytes, PartRole, PartSource, Stage, Unsupported,
+    nothing_left_unopened,
 };
 use debar_image::{EngineFeature, Image, ObjectKind};
 use debar_matching::EmbeddedCertificate;
@@ -40,6 +41,77 @@ const LISTING_CERTIFICATES_BESIDE_A_SWITCHED_OFF_MODULE: &[&dyn FormatModule] = 
     &SIGNED_TEST_CONTAINER_MODULE,
     &LEAVING_THE_TABLE_PARTLY_UNOPENED,
 ];
+
+const LISTING_CERTIFICATES_BESIDE_A_REFINEMENT_THAT_FINDS_DAMAGE: &[&dyn FormatModule] = &[
+    &TEST_CONTAINER_MODULE,
+    &SIGNED_TEST_CONTAINER_MODULE,
+    &REFINING_THE_TABLE_FINDING_DAMAGE,
+];
+const LISTING_CERTIFICATES_BESIDE_A_REFINEMENT_THAT_FINDS_NONE: &[&dyn FormatModule] = &[
+    &TEST_CONTAINER_MODULE,
+    &SIGNED_TEST_CONTAINER_MODULE,
+    &REFINING_THE_TABLE_FINDING_NONE,
+];
+
+struct RefiningTheTable {
+    finds_damage: bool,
+}
+
+static REFINING_THE_TABLE_FINDING_DAMAGE: RefiningTheTable =
+    RefiningTheTable { finds_damage: true };
+static REFINING_THE_TABLE_FINDING_NONE: RefiningTheTable = RefiningTheTable {
+    finds_damage: false,
+};
+
+impl FormatModule for RefiningTheTable {
+    fn kinds(&self) -> &[ObjectKind] {
+        &[ObjectKind::BinaryData]
+    }
+
+    fn stage(&self) -> Stage {
+        Stage::BeforeOwnBytes
+    }
+
+    fn open<'o>(
+        &self,
+        _object: Object<'o>,
+        _context: &mut ModuleContext,
+    ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
+        Ok(Box::new(NothingInIt))
+    }
+
+    fn refined_kind(
+        &self,
+        object: &Object<'_>,
+        _typed_as: ObjectKind,
+        _entries: &mut dyn FnMut(ContainerEntry) -> AfterTheEntry,
+    ) -> Result<Option<ObjectKind>, ModuleError> {
+        if self.finds_damage && is_the_clean_table(object)? {
+            return Err(ModuleError::Damaged { at: 1 });
+        }
+        Ok(None)
+    }
+}
+
+struct NothingInIt;
+
+impl<'o> PartSource<'o> for NothingInIt {
+    fn next(
+        &mut self,
+        _context: &mut ModuleContext,
+    ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
+        Ok(None)
+    }
+}
+
+fn is_the_clean_table(object: &Object<'_>) -> Result<bool, ModuleError> {
+    if usize::try_from(ObjectBytes::length(object)).ok() != Some(CLEAN_TABLE.len()) {
+        return Ok(false);
+    }
+    let mut bytes = vec![0u8; CLEAN_TABLE.len()];
+    object.read_at(0, &mut bytes).map_err(ModuleError::Input)?;
+    Ok(bytes == CLEAN_TABLE)
+}
 
 struct LeavingTheTablePartlyUnopened;
 
@@ -381,6 +453,24 @@ fn a_signature_is_trusted_only_when_the_executables_certificate_table_was_read_w
             reported_names(&not_trusting)
         );
     }
+
+    let refined_whole = scanned(
+        &signed_with_a_detected_part(CLEAN_TABLE),
+        LISTING_CERTIFICATES_BESIDE_A_REFINEMENT_THAT_FINDS_NONE,
+        CertificateTrust::ByTrustingRules,
+        None,
+    );
+    assert_eq!(
+        refined_whole.verdict,
+        Verdict::Trusted,
+        "{REQUIREMENT}: a flat table whose type is refined without damage"
+    );
+    untrusted_and_as_with_trust_off(
+        &signed_with_a_detected_part(CLEAN_TABLE),
+        LISTING_CERTIFICATES_BESIDE_A_REFINEMENT_THAT_FINDS_DAMAGE,
+        None,
+        "a flat table whose type refinement finds damage",
+    );
 
     let within_the_allowance = scanned(
         &listing(FEW_CERTIFICATES_MARK),

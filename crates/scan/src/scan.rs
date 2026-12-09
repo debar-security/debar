@@ -2046,7 +2046,12 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         tested?;
         match refined {
             Ok(refined) => Ok(refined.unwrap_or(typed)),
-            Err(ModuleError::Damaged { .. }) => Ok(typed),
+            Err(ModuleError::Damaged { .. }) => {
+                if self.ledger.charges_signature_trust() {
+                    self.end_signature_trusts_work();
+                }
+                Ok(typed)
+            }
             Err(ModuleError::Input(error)) => Err(error.into()),
             Err(ModuleError::Store(StoreError::Fault(fault))) => Err(ScanFailure::Store(fault)),
             Err(ModuleError::Store(StoreError::Refused(limit))) => {
