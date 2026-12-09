@@ -42,6 +42,7 @@ enum Placed {
 pub struct Releases {
     released: u64,
     border: u64,
+    offsets_ahead_of_the_decoded_count: u64,
     waiting: Vec<WaitingFilter>,
 }
 
@@ -58,6 +59,7 @@ impl Releases {
         Self {
             released: 0,
             border: 0,
+            offsets_ahead_of_the_decoded_count: 0,
             waiting: Vec::new(),
         }
     }
@@ -65,6 +67,32 @@ impl Releases {
     pub fn start_a_stream(&mut self, window: &Rar5Window) {
         self.released = 0;
         self.border = window.write_span();
+        self.offsets_ahead_of_the_decoded_count = 0;
+    }
+
+    pub fn window_grown(&mut self, smaller: &Rar5Window, larger: &Rar5Window, at: StreamPoint) {
+        let decoded_in_the_smaller = self.in_the_stage(at).decoded & smaller.mask();
+        let released_in_the_smaller = self.released & smaller.mask();
+        let border_in_the_smaller = self.border & smaller.mask();
+        self.offsets_ahead_of_the_decoded_count = self
+            .offsets_ahead_of_the_decoded_count
+            .saturating_add(larger.size());
+        let decoded = self.in_the_stage(at).decoded;
+        let unreleased =
+            decoded_in_the_smaller.wrapping_sub(released_in_the_smaller) & larger.mask();
+        let border_ahead =
+            border_in_the_smaller.wrapping_sub(decoded_in_the_smaller) & larger.mask();
+        self.released = decoded.saturating_sub(unreleased);
+        self.border = decoded.saturating_add(border_ahead);
+    }
+
+    const fn in_the_stage(&self, at: StreamPoint) -> StreamPoint {
+        StreamPoint {
+            decoded: at
+                .decoded
+                .saturating_add(self.offsets_ahead_of_the_decoded_count),
+            position: at.position,
+        }
     }
 
     pub fn start_an_entry(&mut self) {
@@ -72,6 +100,7 @@ impl Releases {
     }
 
     pub fn due(&self, window: &Rar5Window, at: StreamPoint) -> bool {
+        let at = self.in_the_stage(at);
         let border_ahead = self.border.wrapping_sub(at.decoded) & window.mask();
         (1..=WRITTEN_AT_THE_LATEST_WITHIN).contains(&border_ahead)
     }
@@ -90,14 +119,15 @@ impl Releases {
                 self.waiting.clear();
             }
         }
+        let at = self.in_the_stage(at);
         let start = u64::from(start);
-        let unreleased = at.decoded.saturating_sub(self.released);
+        let unreleased_in_the_window = at.decoded.wrapping_sub(self.released) & window.mask();
         self.waiting.push(WaitingFilter {
             aimed_at: at.decoded.wrapping_add(start),
             length: u64::from(length),
             block,
-            passed_over_until_its_position_is_reached: unreleased > 0
-                && start.saturating_add(unreleased) >= window.size(),
+            passed_over_until_its_position_is_reached: unreleased_in_the_window != 0
+                && start >= window.size().saturating_sub(unreleased_in_the_window),
         });
         Ok(())
     }
@@ -108,6 +138,7 @@ impl Releases {
         at: StreamPoint,
         output: &mut EntryOutput<'_>,
     ) -> Result<(), ModuleError> {
+        let at = self.in_the_stage(at);
         output.charge_a_walk_over(self.waiting.len())?;
         self.pass_over_overwritten_bytes(window, at);
         let span_start = self.released;

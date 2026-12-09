@@ -78,6 +78,8 @@ impl Rar5Decoder {
         packed: &Object<'_>,
     ) -> Result<(), ModuleError> {
         packed.charge_decoded(usize::try_from(self.window.size()).unwrap_or(usize::MAX))?;
+        self.releases
+            .window_grown(&self.window, &larger, self.reached());
         self.window = self.window.grown_into(larger, self.position);
         Ok(())
     }
@@ -146,8 +148,8 @@ impl Rar5Decoder {
 
     fn ended(&mut self, end: EntryEnd, output: &EntryOutput<'_>) -> EntryEnd {
         self.written_in_the_stream = self.written_in_the_stream.saturating_add(output.written());
-        let filtered_bytes_lost =
-            output.filtered_bytes_lost() || self.written_in_the_stream < self.decoded_in_the_stream;
+        let filtered_bytes_lost = output.filtered_bytes_lost()
+            || self.written_in_the_stream != self.decoded_in_the_stream;
         match end {
             EntryEnd::Whole if filtered_bytes_lost => EntryEnd::FilteredBytesLost,
             end => end,

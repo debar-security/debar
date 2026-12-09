@@ -708,3 +708,330 @@ fn decoding_stops_at_the_first_scheduled_release_past_the_declared_size() {
         ]
     );
 }
+
+const SMALLEST_WINDOW: usize = 0x4_0000;
+const FAR_BACK: u64 = 0x1_0001;
+const DOUBLE_THE_SMALLEST_WINDOW: u64 = 2;
+
+struct Stream {
+    window: usize,
+    tokens: Vec<Token>,
+    bytes: Vec<u8>,
+}
+
+impl Stream {
+    const fn in_a_window_of(window: usize) -> Self {
+        Self {
+            window,
+            tokens: Vec::new(),
+            bytes: Vec::new(),
+        }
+    }
+
+    fn literals_to(&mut self, end: usize) {
+        let fresh = noise(
+            end - self.bytes.len(),
+            0x5eed ^ u64::try_from(self.bytes.len()).unwrap(),
+        );
+        self.tokens.extend(literals(&fresh));
+        self.bytes.extend(fresh);
+    }
+
+    fn literal_text(&mut self, text: &[u8]) {
+        self.tokens.extend(literals(text));
+        self.bytes.extend_from_slice(text);
+    }
+
+    fn copy(&mut self, length: usize, distance: u64) {
+        self.tokens.push(Token::Match { length, distance });
+        let back = usize::try_from(distance).unwrap() % self.window;
+        for _ in 0..length {
+            self.bytes.push(self.bytes[self.bytes.len() - back]);
+        }
+    }
+
+    fn filled_to(&mut self, end: usize) {
+        let far = usize::try_from(FAR_BACK).unwrap();
+        while self.bytes.len() < end {
+            let left = end - self.bytes.len();
+            if self.bytes.len() < far {
+                self.literals_to(end.min(far));
+            } else if left < 4 {
+                self.literals_to(end);
+            } else {
+                self.copy(left.min(4000), FAR_BACK);
+            }
+        }
+    }
+
+    fn filter(&mut self, start: usize, length: u32) {
+        self.tokens
+            .push(delta_filter(u32::try_from(start).unwrap(), length));
+    }
+
+    fn entry_packed(&mut self) -> Vec<u8> {
+        compressed_blocks(&[Block::of(std::mem::take(&mut self.tokens))])
+    }
+}
+
+fn applied(stream: &Stream, blocks: &[(usize, usize)]) -> Vec<u8> {
+    blocks
+        .iter()
+        .fold(stream.bytes.clone(), |bytes, &(start, end)| {
+            delta_one_channel(&bytes, start..end)
+        })
+}
+
+fn joined(bytes: &[u8], spans: &[std::ops::Range<usize>]) -> Vec<u8> {
+    spans
+        .iter()
+        .flat_map(|span| bytes[span.clone()].to_vec())
+        .collect()
+}
+
+fn held_block_lapped_by_a_window(second_filter: impl FnOnce(&mut Stream)) -> Stream {
+    let window = SMALLEST_WINDOW;
+    let mut stream = Stream::in_a_window_of(window);
+    stream.filter(2000, u32::try_from(window - 4000).unwrap());
+    stream.filled_to(window - 4100);
+    stream.copy(2000, FAR_BACK);
+    stream.copy(4100, FAR_BACK + u64::try_from(window).unwrap());
+    second_filter(&mut stream);
+    stream
+}
+
+fn released_after_the_lap(mut stream: Stream) -> (Stream, Walked) {
+    let window = stream.window;
+    stream.filled_to(2 * window - 2101);
+    stream.copy(3000, FAR_BACK);
+    stream.literals_to(2 * window + 1000);
+    let packed = stream.entry_packed();
+    let walked = walked(one_file(
+        Entry::file("lapped.bin", &stream.bytes).packed_as(packed),
+    ));
+    (stream, walked)
+}
+
+fn first_then_solid_wxyz(
+    mut stream: Stream,
+    first: Entry,
+    (second_dictionary, second_declared): (u64, usize),
+) -> Walked {
+    stream.literal_text(b"WXYZ");
+    let second_packed = stream.entry_packed();
+    walked(
+        Archive::new(
+            Format::Rar5,
+            &[
+                first,
+                Entry::file("second.bin", &vec![0; second_declared])
+                    .packed_as(second_packed)
+                    .with_a_dictionary_of(second_dictionary)
+                    .solid(),
+            ],
+        )
+        .bytes(),
+    )
+}
+
+#[test]
+fn a_held_block_lapped_by_decoding_is_applied_to_the_latest_bytes_at_its_positions() {
+    let (stream, walked) = released_after_the_lap(held_block_lapped_by_a_window(|_| {}));
+    let n = stream.window;
+    let filtered = applied(&stream, &[(n + 2000, 2 * n - 2000)]);
+    assert_eq!(
+        walked.parts,
+        [joined(&filtered, &[0..2000, n + 2000..2 * n + 1000])]
+    );
+    assert!(walked.reached.contains(&Limit::DamagedStructure));
+}
+
+fn lapped_then_solid(end_past_the_lap: usize) -> (Stream, Walked) {
+    let second_declared = end_past_the_lap + 4;
+    let mut stream = held_block_lapped_by_a_window(|_| {});
+    let n = stream.window;
+    stream.literals_to(n + 2000 + end_past_the_lap);
+    let first = Entry::file("first.bin", &stream.bytes).packed_as(stream.entry_packed());
+    let walked = first_then_solid_wxyz(
+        Stream {
+            window: n,
+            tokens: Vec::new(),
+            bytes: stream.bytes.clone(),
+        },
+        first,
+        (0, second_declared),
+    );
+    (stream, walked)
+}
+
+#[test]
+fn decoding_exactly_one_window_past_a_held_block_passes_over_every_byte_since_it() {
+    let (stream, walked) = lapped_then_solid(0);
+    assert_eq!(
+        walked.parts,
+        [stream.bytes[..2000].to_vec(), b"WXYZ".to_vec()]
+    );
+    assert!(walked.reached.contains(&Limit::DamagedStructure));
+}
+
+#[test]
+fn a_block_held_after_a_lap_opens_the_next_solid_file_with_the_bytes_decoded_since() {
+    let (stream, walked) = lapped_then_solid(50);
+    let n = stream.window;
+    let mut second = stream.bytes[n + 2000..n + 2050].to_vec();
+    second.extend_from_slice(b"WXYZ");
+    assert_eq!(walked.parts, [stream.bytes[..2000].to_vec(), second]);
+    assert!(walked.reached.contains(&Limit::DamagedStructure));
+}
+
+fn lapped_with_a_second_filter(emitted_past_the_lap: usize, start: usize) -> (Stream, Walked) {
+    released_after_the_lap(held_block_lapped_by_a_window(|stream| {
+        let n = stream.window;
+        stream.literals_to(n + 2000 + emitted_past_the_lap);
+        stream.filter(start, 16);
+    }))
+}
+
+#[test]
+fn a_filter_emitted_exactly_one_window_past_the_released_offset_is_not_passed_over() {
+    let n = SMALLEST_WINDOW;
+    let (stream, walked) = lapped_with_a_second_filter(0, n - 3000);
+    let filtered = applied(
+        &stream,
+        &[(n + 2000, 2 * n - 2000), (2 * n - 1000, 2 * n - 984)],
+    );
+    assert_eq!(
+        walked.parts,
+        [joined(&filtered, &[0..2000, n + 2000..2 * n + 1000])]
+    );
+    assert!(walked.reached.contains(&Limit::DamagedStructure));
+}
+
+#[test]
+fn unreleased_bytes_are_counted_modulo_the_window_for_a_filter_aimed_a_window_ahead() {
+    let n = SMALLEST_WINDOW;
+    let (stream, walked) = lapped_with_a_second_filter(100, n - 3100);
+    let filtered = applied(
+        &stream,
+        &[(n + 2000, 2 * n - 2000), (2 * n - 1000, 2 * n - 984)],
+    );
+    assert_eq!(
+        walked.parts,
+        [joined(&filtered, &[0..2000, n + 2000..2 * n + 1000])]
+    );
+    assert!(walked.reached.contains(&Limit::DamagedStructure));
+}
+
+#[test]
+fn a_filter_aimed_a_window_past_the_unreleased_bytes_is_passed_over_at_its_first_release() {
+    let n = SMALLEST_WINDOW;
+    let (stream, walked) = lapped_with_a_second_filter(100, 2 * n - 3100);
+    let filtered = applied(&stream, &[(n + 2000, 2 * n - 2000)]);
+    assert_eq!(
+        walked.parts,
+        [joined(&filtered, &[0..2000, n + 2000..2 * n + 1000])]
+    );
+    assert!(walked.reached.contains(&Limit::DamagedStructure));
+}
+
+#[test]
+fn an_exemption_ends_at_a_release_whose_span_from_its_first_released_offset_holds_the_position() {
+    let n = SMALLEST_WINDOW;
+    let mut stream = Stream::in_a_window_of(n);
+    stream.literals_to(100);
+    stream.filter(10, 16);
+    stream.literals_to(200);
+    stream.filter(n - 150, 16);
+    stream.filled_to(n - 4100);
+    stream.filled_to(n + 200);
+    let packed = stream.entry_packed();
+    let walked = walked(one_file(
+        Entry::file("exempt.bin", &stream.bytes).packed_as(packed),
+    ));
+    assert_eq!(
+        walked.parts,
+        [applied(&stream, &[(110, 126), (n + 50, n + 66)])]
+    );
+    assert!(walked.reached.is_empty(), "{:?}", walked.reached);
+}
+
+#[test]
+fn a_grown_solid_window_schedules_its_next_release_a_whole_larger_window_on() {
+    let n = SMALLEST_WINDOW;
+    let mut stream = Stream::in_a_window_of(2 * n);
+    stream.literals_to(100);
+    let first = Entry::file("first.bin", &stream.bytes).packed_as(stream.entry_packed());
+    stream.filter(n + 0x100, 16);
+    stream.filter(5, 16);
+    stream.filled_to(100 + n - 4100);
+    stream.filled_to(100 + n + 0x200);
+    let second_packed = stream.entry_packed();
+    let walked = walked(
+        Archive::new(
+            Format::Rar5,
+            &[
+                first,
+                Entry::file("second.bin", &stream.bytes[100..])
+                    .packed_as(second_packed)
+                    .with_a_dictionary_of(DOUBLE_THE_SMALLEST_WINDOW)
+                    .solid(),
+            ],
+        )
+        .bytes(),
+    );
+    let filtered = applied(&stream, &[(100 + n + 0x100, 100 + n + 0x110)]);
+    assert_eq!(
+        walked.parts,
+        [stream.bytes[..100].to_vec(), filtered[100..].to_vec()]
+    );
+    assert!(walked.reached.is_empty(), "{:?}", walked.reached);
+}
+
+fn held_then_grown(
+    first_length: usize,
+    held_from: usize,
+    second_declared: usize,
+) -> (Stream, Walked) {
+    let n = SMALLEST_WINDOW;
+    let mut stream = Stream::in_a_window_of(n);
+    stream.filter(held_from, 1000);
+    stream.filled_to(first_length);
+    let first = Entry::file("first.bin", &stream.bytes).packed_as(stream.entry_packed());
+    let walked = first_then_solid_wxyz(
+        Stream {
+            window: n,
+            tokens: Vec::new(),
+            bytes: stream.bytes.clone(),
+        },
+        first,
+        (DOUBLE_THE_SMALLEST_WINDOW, second_declared),
+    );
+    (stream, walked)
+}
+
+#[test]
+fn bytes_held_across_a_multiple_of_the_smaller_window_open_a_grown_window_with_zeros_and_are_named()
+{
+    let n = SMALLEST_WINDOW;
+    let (stream, walked) = held_then_grown(n + 50, n - 100, n + 154);
+    let mut second = vec![0; 150];
+    second.extend_from_slice(&stream.bytes[50..n + 50]);
+    second.extend_from_slice(b"WXYZ");
+    assert_eq!(walked.parts.len(), 2);
+    assert_eq!(walked.parts[0], stream.bytes[..n - 100]);
+    assert_eq!(walked.parts[1].len(), second.len());
+    assert!(
+        walked.parts[1] == second,
+        "the grown window's first release differs"
+    );
+    assert!(walked.reached.contains(&Limit::DamagedStructure));
+}
+
+#[test]
+fn bytes_held_within_the_smaller_window_open_a_grown_window_as_they_were() {
+    let (stream, walked) = held_then_grown(16, 8, 12);
+    let mut second = stream.bytes[8..16].to_vec();
+    second.extend_from_slice(b"WXYZ");
+    assert_eq!(walked.parts, [stream.bytes[..8].to_vec(), second]);
+    assert!(walked.reached.contains(&Limit::DamagedStructure));
+}
