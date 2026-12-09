@@ -111,6 +111,22 @@ mod inherited_closing {
         if others.is_empty() {
             return InheritedDescriptors::Closed(OnlyTheStandardStreams(()));
         }
+        let mut inherited = false;
+        for descriptor in &others {
+            match flags_of(*descriptor) {
+                Ok(flags) => inherited |= flags & CLOSED_ON_START == 0,
+                Err(reason) => return left_open("read a descriptor's flags", &reason),
+            }
+        }
+        if !inherited {
+            return left_open(
+                "close the descriptors open at start",
+                &io::Error::other(format!(
+                    "{} already marked to close on exec, so starting again would find them open again",
+                    descriptor_list(&others)
+                )),
+            );
+        }
         if let Err(reason) = mark_close_on_start_all_but(kept) {
             return left_open("mark the inherited descriptors to close", &reason);
         }
@@ -132,6 +148,11 @@ mod inherited_closing {
             .unwrap_or_else(|| OsString::from(THIS_PROGRAM));
         let failed = Command::new(THIS_PROGRAM).arg0(name).args(arguments).exec();
         left_open("start this program again without them", &failed)
+    }
+
+    fn descriptor_list(descriptors: &[libc::c_uint]) -> String {
+        let listed: Vec<String> = descriptors.iter().map(ToString::to_string).collect();
+        format!("descriptors {} are", listed.join(", "))
     }
 
     pub(super) fn readable_regular_file_or_pipe(descriptor: libc::c_uint) -> Option<bool> {
@@ -191,6 +212,11 @@ mod inherited_closing {
         InheritedDescriptors::LeftOpen {
             reason: "this system offers no way to list a process's descriptors".to_owned(),
         }
+    }
+
+    fn descriptor_list(descriptors: &[libc::c_uint]) -> String {
+        let listed: Vec<String> = descriptors.iter().map(ToString::to_string).collect();
+        format!("descriptors {} are", listed.join(", "))
     }
 
     pub(super) fn readable_regular_file_or_pipe(_descriptor: libc::c_uint) -> Option<bool> {

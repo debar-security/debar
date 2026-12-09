@@ -150,6 +150,15 @@ fn confinement_probe(words: &[&str]) -> Result<ExitCode, ProbeError> {
             Path::new(named),
             Path::new(outside),
         ),
+        ["close-with-a-descriptor-open", file] => {
+            report("started");
+            let held = std::fs::File::open(file).map_err(setup("open a file"))?;
+            let inherited = close_the_inherited_descriptors(&[])
+                .map_err(setup("close the inherited descriptors"))?;
+            report(&format!("{inherited:?}"));
+            drop(held);
+            Ok(ExitCode::SUCCESS)
+        }
         ["without-confinement-filters", program, arguments @ ..] => {
             hide_the_confinement_filters_from_this_process()
                 .map_err(setup("hide the confinement filters"))?;

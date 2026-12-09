@@ -301,3 +301,21 @@ fn a_child_writing_past_its_time_is_ended_within_its_bound_and_its_error_output_
 fn open_descriptor_count() -> usize {
     std::fs::read_dir("/proc/self/fd").unwrap().count()
 }
+
+#[test]
+#[cfg(target_os = "linux")]
+#[cfg_attr(miri, ignore = "Miri cannot start a process")]
+fn a_descriptor_open_at_every_start_is_reported_left_open_without_starting_again() {
+    let end = run_child(
+        &["close-with-a-descriptor-open", "/proc/self/status"],
+        ENOUGH_TIME,
+    );
+    assert_eq!(end.how, HowItEnded::Exited(0), "{end:?}");
+    let lines = reported_lines(&end);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert_eq!(lines[0], "started", "{lines:?}");
+    assert!(
+        lines[1].starts_with("LeftOpen") && lines[1].contains("already marked to close on exec"),
+        "{lines:?}"
+    );
+}
