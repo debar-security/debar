@@ -636,9 +636,8 @@ impl EffectiveSettings {
         self.update_settings().image_path
     }
 
-    #[doc(hidden)]
     #[must_use]
-    pub fn update_settings(&self) -> UpdateSettings {
+    pub(crate) fn update_settings(&self) -> UpdateSettings {
         let mut update = UpdateSettings {
             image_path: PathBuf::from(DEFAULT_IMAGE_PATH),
             directory: PathBuf::from(DEFAULT_UPDATE_DIRECTORY),

@@ -21,7 +21,7 @@ use std::sync::Arc;
 use debar_platform::input::InputError;
 
 use crate::byte_store::KeptBytes;
-use crate::evidence::{Alert, Alerting};
+use crate::evidence::{Alert, Alerting, DetectionsMade};
 use crate::format_modules::FormatModules;
 use crate::layers::{Arrival, Layer, Layers};
 use crate::ledger::{Ledger, RoomOfAModuleRun};
@@ -145,6 +145,7 @@ fn scan_stopped_by(
         ledger,
         layers,
         reported: Vec::new(),
+        detections_made: DetectionsMade(0),
         limits: Vec::new(),
         limit_alerted: false,
         facts: Vec::new(),
@@ -211,7 +212,8 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     modules: FormatModules<'r>,
     ledger: Ledger,
     layers: Layers<'o>,
-    reported: Vec<Reported>,
+    reported: Vec<(DetectionsMade, Reported)>,
+    detections_made: DetectionsMade,
     limits: Vec<LimitEvent>,
     limit_alerted: bool,
     facts: Vec<ObjectFact>,
@@ -1370,18 +1372,24 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         }
         let layer = self.current().id;
         let object = self.layers.nearest_object();
+        let made = self.detections_made;
+        self.detections_made = DetectionsMade(made.0.saturating_add(1));
         if alerting == Alerting::Strong {
-            self.reported.push(Reported {
-                name: name.clone(),
-                layer,
-                object,
-            });
+            self.reported.push((
+                made,
+                Reported {
+                    name: name.clone(),
+                    layer,
+                    object,
+                },
+            ));
         }
         self.current_mut().evidence.record(Alert {
             name,
             alerting,
             layer,
             object,
+            made,
         });
         let ends_the_scan =
             alerting == Alerting::Strong && self.settings.matching == Matching::FirstMatch;
@@ -1647,14 +1655,16 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             (verdict, _) => verdict,
         };
         let mut reported = self.reported;
-        let deferred = top_level
-            .evidence
-            .potentially_unwanted()
-            .map(|alert| Reported {
-                name: alert.name.clone(),
-                layer: alert.layer,
-                object: alert.object,
-            });
+        let deferred = top_level.evidence.potentially_unwanted().map(|alert| {
+            (
+                alert.made,
+                Reported {
+                    name: alert.name.clone(),
+                    layer: alert.layer,
+                    object: alert.object,
+                },
+            )
+        });
         match self.settings.matching {
             Matching::EveryMatch => reported.extend(deferred),
             Matching::FirstMatch => {
@@ -1663,6 +1673,8 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
                 }
             }
         }
+        reported.sort_by_key(|(made, _)| *made);
+        let reported = reported.into_iter().map(|(_, reported)| reported).collect();
         ScanReport {
             verdict,
             reported,

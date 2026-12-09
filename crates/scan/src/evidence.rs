@@ -12,7 +12,11 @@ pub(crate) struct Alert {
     pub(crate) alerting: Alerting,
     pub(crate) layer: LayerId,
     pub(crate) object: LayerId,
+    pub(crate) made: DetectionsMade,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct DetectionsMade(pub(crate) usize);
 
 #[derive(Debug, Default)]
 pub(crate) struct Evidence {

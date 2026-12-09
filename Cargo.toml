@@ -4,6 +4,7 @@ members = [
     "acceptance",
     "crates/clamav-signatures",
     "crates/clamav-update-rules",
+    "crates/command-line",
     "crates/compiler",
     "crates/formats",
     "crates/image",

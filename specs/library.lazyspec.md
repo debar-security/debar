@@ -6,16 +6,24 @@
 
 # The library
 
-What a program linking the `debar` crate observes: a `Scanner` over an image and the process's effective settings, the ways a file is handed in, the settings one scan may take, and the results that come back, in the shape `debar scan` writes (`scan-results.lazyspec.md`).
+What a program linking the `debar` crate observes: a `Scanner` over an image and the process's effective settings, the ways a file is handed in, the settings one scan may take, the results that come back, in the shape `debar scan` writes (`scan-results.lazyspec.md`), and the directory gate a program walks with.
 
-## The Library Gives A File The Same Result Through A Path, An Opened File Or A Stream
+## Paths Handed To The Library Get The Records debar scan Writes For Them
 
-- A file named by its path, the same file handed in opened, and its bytes handed in as a stream of at most 16 MiB get the same verdict, detections and findings.
+- Each file a path names, and each regular file under a directory it names, gets the record `debar scan` writes for it, image and settings digests included.
+- A link or an entry that is not a file met inside a directory gets the skipped record `debar scan` writes for it, and nothing it points to is read.
+
+## An Opened File Gets The Result Its Path Gets
+
+- A file handed in opened gets the verdict, detections and findings its path gets.
+- Its result names it by the name its caller gave.
+
+## A Stream Gets The Result Its Bytes Get As A File, Held Whole Up To 16 MiB
+
+- A stream of at most 16 MiB gets the verdict, detections and findings its bytes get as a file, named by the name its caller gave.
 - A stream longer than `limits.file-size` gets the result a file of that length gets.
-- A stream is held whole, up to 16 MiB: a longer one within `limits.file-size` gets an error record of kind `stream-too-large`, not retryable, with no verdict.
+- A longer stream within `limits.file-size` gets an error record of kind `stream-too-large`, not retryable, with no verdict.
 - Past its 16 MiB, a stream is read no further than the scan's read allowance: one that spends it before passing `limits.file-size` is `incomplete`, naming `limits.reads-per-scanned-byte`, however long it runs.
-- A result handed in opened or as a stream names the file by the name its caller gave.
-- The result's image and settings digests are those `debar scan` writes for the same image and settings.
 
 ## An Opened File That Is Not A Regular File Gets An Error Record Before Any Read
 
@@ -38,3 +46,13 @@ What a program linking the `debar` crate observes: a `Scanner` over an image and
 - The code a caller gives `scan_paths` runs only on a finished result, never inside a running scan, at any `threads.scans`.
 - From a result, the caller may scan another file on its own thread, or wait on another thread's scan, even one that spills, and every scan finishes.
 - A scanner runs at most `threads.scans` scans at once, whichever way they come in, and a further scan waits for one to end, so scans that need its spill at the same time each finish.
+
+## A Program Walks A Directory Through The Library's Directory Gate Without Following A Link
+
+- Through `debar::directory`, a program opens a directory, lists each entry with its kind and file identity, and opens an entry relative to that directory.
+- An entry that is a link is listed as a link, and opening it as a file or as a directory is refused.
+- A file opened through the gate gets the result its path gets when handed in opened.
+
+## Every debar Command Is Built On The Library Alone
+
+- The `debar` program depends on no crate but the `debar` library.

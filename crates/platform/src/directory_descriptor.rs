@@ -163,6 +163,14 @@ impl DirectoryDescriptor {
             .map(File::from)
     }
 
+    pub(crate) fn open_child_file_for_reading(&self, name: &OsStr) -> io::Result<File> {
+        self.open_at(
+            name,
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NOCTTY | NOT_WAITING_ON_A_PIPE,
+        )
+        .map(File::from)
+    }
+
     pub(crate) fn identity_of_child_reached(&self, name: &OsStr) -> io::Result<Metadata> {
         File::from(self.open_at(name, libc::O_PATH)?).metadata()
     }

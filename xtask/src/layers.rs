@@ -71,6 +71,8 @@ pub const OUTSIDE_THE_PRODUCT: [&str; 2] = ["xtask", "acceptance"];
 
 pub const THE_LIBRARY_ANY_PROGRAM_LINKS: &str = "debar";
 
+pub const PROGRAMS_ON_THE_LIBRARY: [&str; 1] = ["debar-command-line"];
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum LayerFinding {
     Unplaced {
@@ -165,6 +167,7 @@ enum Placement {
     Layer { depth_from_top: usize },
     Tool { may_use: &'static [&'static str] },
     Part { may_use: &'static [&'static str] },
+    ProgramOnTheLibrary,
     OutsideTheProduct,
 }
 
@@ -347,7 +350,9 @@ fn may_use(dependent: &str, dependency: &str) -> bool {
             below || a_tool_the_interfaces_run
         }
         Placement::Tool { may_use } | Placement::Part { may_use } => may_use.contains(&dependency),
-        Placement::OutsideTheProduct => dependency == THE_LIBRARY_ANY_PROGRAM_LINKS,
+        Placement::ProgramOnTheLibrary | Placement::OutsideTheProduct => {
+            dependency == THE_LIBRARY_ANY_PROGRAM_LINKS
+        }
     }
 }
 
@@ -373,6 +378,9 @@ fn placement(crate_name: &str) -> Option<Placement> {
         return Some(Placement::Part {
             may_use: part.may_use,
         });
+    }
+    if PROGRAMS_ON_THE_LIBRARY.contains(&crate_name) {
+        return Some(Placement::ProgramOnTheLibrary);
     }
     OUTSIDE_THE_PRODUCT
         .contains(&crate_name)
