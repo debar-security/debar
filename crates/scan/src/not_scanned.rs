@@ -21,10 +21,26 @@ impl NotScannedCause {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WhatWasNotScanned {
+    Content(&'static str),
+    SignatureProgram(String),
+}
+
+impl WhatWasNotScanned {
+    #[must_use]
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Content(what) => what,
+            Self::SignatureProgram(_) => "signature-program",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContentNotScanned {
     pub first: LayerId,
-    pub what: &'static str,
+    pub what: WhatWasNotScanned,
     pub cause: NotScannedCause,
     pub at_least: u64,
 }
