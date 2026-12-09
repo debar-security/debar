@@ -868,7 +868,10 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
     fn signature_trust_for_the_current(
         &mut self,
     ) -> Result<Option<&Rc<SignatureTrust>>, ScanFailure> {
-        if self.current().bytes.is_regenerated() || self.ledger.charges_signature_trust() {
+        if self.current().bytes.is_regenerated()
+            || self.ledger.charges_signature_trust()
+            || self.ledger.scan_time_spent()
+        {
             return Ok(None);
         }
         self.signature_trust()
