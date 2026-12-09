@@ -11,7 +11,7 @@ use std::thread;
 use acceptance::{Failure, Outcome};
 use debar::{EffectiveSettings, GivenSettings, Image, ImageCheck, Scanner};
 
-const USAGE: &str = "usage: swap-cost [--end-before-the-open|--end-after-the-open] [--retain-heap BYTES] [--retain-a-thread] SERVED NEWER CORPUS_FILE...\n  Opens the image at SERVED and, while a scan holds that image, scans the corpus on it, publishes NEWER at SERVED,\n  opens it and scans the corpus on it. Prints, with one image and with both, the summed size of the private writable\n  mappings, whether the heap region is present, the 64 MiB allocator arenas reserved and the threads. Under\n  callgrind, the endings around the open count its instructions by their difference. --retain-heap and\n  --retain-a-thread hold BYTES of heap, or a thread, from the newer image's scans on.";
+const USAGE: &str = "usage: swap-cost [--end-before-the-open|--end-after-the-open] [--retain-heap BYTES] [--retain-a-thread] [--touch-reserved BYTES] SERVED NEWER CORPUS_FILE...\n  Opens the image at SERVED and, while a scan holds that image, scans the corpus on it, publishes NEWER at SERVED,\n  opens it and scans the corpus on it. Prints, with one image and with both, the summed size of the private writable\n  mappings and the private pages committed in them, whether the heap region is present, the 64 MiB allocator arenas reserved and the threads. Under\n  callgrind, the endings around the open count its instructions by their difference. --retain-heap and\n  --retain-a-thread hold BYTES of heap, or a thread, from the newer image's scans on; --touch-reserved reserves BYTES\n  of heap before the first reading and writes to them before the second.";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Ending {
@@ -25,10 +25,12 @@ struct Run {
     ending: Ending,
     retained_heap_bytes: usize,
     retains_a_thread: bool,
+    touched_reserved_bytes: usize,
 }
 
 struct Held {
     private_writable_bytes: u64,
+    committed_private_bytes: u64,
     heap_region: bool,
     arena_reservations: usize,
     threads: usize,
@@ -56,6 +58,7 @@ fn run_from(mut arguments: &[PathBuf]) -> Outcome<(Run, &[PathBuf])> {
         ending: Ending::Measured,
         retained_heap_bytes: 0,
         retains_a_thread: false,
+        touched_reserved_bytes: 0,
     };
     loop {
         match arguments {
@@ -69,6 +72,10 @@ fn run_from(mut arguments: &[PathBuf]) -> Outcome<(Run, &[PathBuf])> {
             }
             [flag, rest @ ..] if flag == Path::new("--retain-a-thread") => {
                 run.retains_a_thread = true;
+                arguments = rest;
+            }
+            [flag, bytes, rest @ ..] if flag == Path::new("--touch-reserved") => {
+                run.touched_reserved_bytes = byte_count(bytes)?;
                 arguments = rest;
             }
             [flag, bytes, rest @ ..] if flag == Path::new("--retain-heap") => {
@@ -115,6 +122,7 @@ fn switch_while_a_scan_holds_the_older(
             .map_err(|_| Failure("the holding scan never started".to_owned()))?;
         scan_everything(&scanner, &contents)?;
         scan_everything(&scanner, &contents)?;
+        let mut reserved: Vec<u8> = Vec::with_capacity(run.touched_reserved_bytes);
         let one_image = held()?;
         publish(newer, served)?;
         if run.ending == Ending::BeforeTheOpen {
@@ -127,6 +135,8 @@ fn switch_while_a_scan_holds_the_older(
         if run.ending == Ending::AfterTheOpen {
             std::process::exit(0);
         }
+        reserved.resize(run.touched_reserved_bytes, 1);
+        std::hint::black_box(&reserved);
         let retained_heap = std::hint::black_box(vec![1_u8; run.retained_heap_bytes]);
         let (stop_the_retained_thread, stopped) = mpsc::channel::<()>();
         let retained_thread = run
@@ -136,6 +146,7 @@ fn switch_while_a_scan_holds_the_older(
         scan_everything(&scanner, &contents)?;
         let two_images = held()?;
         drop(retained_heap);
+        drop(reserved);
         drop(stop_the_retained_thread);
         if let Some(retained_thread) = retained_thread {
             let _ = retained_thread.join();
@@ -155,8 +166,9 @@ fn switch_while_a_scan_holds_the_older(
 
 fn printed(images: &str, held: &Held) -> String {
     format!(
-        "held with {images}: private-writable-bytes {} heap-region {} arena-reservations {} threads {}",
+        "held with {images}: private-writable-bytes {} committed-private-bytes {} heap-region {} arena-reservations {} threads {}",
         held.private_writable_bytes,
+        held.committed_private_bytes,
         u8::from(held.heap_region),
         held.arena_reservations,
         held.threads
@@ -177,17 +189,59 @@ fn held() -> Outcome<Held> {
     let regions = maps.lines().map(region).collect::<Outcome<Vec<_>>>()?;
     let private_writable_bytes = regions
         .iter()
-        .filter(|region| {
-            region.permissions.get(1..2) == Some("w") && region.permissions.get(3..4) == Some("p")
-        })
+        .filter(|region| is_private_writable(region.permissions))
         .map(|region| region.end.saturating_sub(region.start))
         .sum();
     Ok(Held {
         private_writable_bytes,
+        committed_private_bytes: committed_private_bytes()?,
         heap_region: regions.iter().any(|region| region.name == Some("[heap]")),
         arena_reservations: arena_reservations(&regions),
         threads: fs::read_dir("/proc/self/task")?.count(),
     })
+}
+
+fn is_private_writable(permissions: &str) -> bool {
+    permissions.get(1..2) == Some("w") && permissions.get(3..4) == Some("p")
+}
+
+fn committed_private_bytes() -> Outcome<u64> {
+    let smaps = fs::read_to_string("/proc/self/smaps")?;
+    let mut committed = 0_u64;
+    let mut counted = false;
+    let mut private_dirty = 0_u64;
+    let mut anonymous = 0_u64;
+    for line in smaps.lines() {
+        let mut fields = line.split_whitespace();
+        let Some(first) = fields.next() else { continue };
+        if first.ends_with(':') {
+            let mut kibibytes = || -> Outcome<u64> {
+                fields
+                    .next()
+                    .and_then(|value| value.parse::<u64>().ok())
+                    .map(|value| value.saturating_mul(1024))
+                    .ok_or_else(|| {
+                        Failure(format!("an unreadable line in /proc/self/smaps: {line}"))
+                    })
+            };
+            match first {
+                "Private_Dirty:" => private_dirty = kibibytes()?,
+                "Anonymous:" => anonymous = kibibytes()?,
+                _ => {}
+            }
+            continue;
+        }
+        if counted {
+            committed = committed.saturating_add(private_dirty.max(anonymous));
+        }
+        counted = region(line).is_ok_and(|region| is_private_writable(region.permissions));
+        private_dirty = 0;
+        anonymous = 0;
+    }
+    if counted {
+        committed = committed.saturating_add(private_dirty.max(anonymous));
+    }
+    Ok(committed)
 }
 
 fn region(line: &str) -> Outcome<Region<'_>> {

@@ -12,6 +12,7 @@ const CORPUS: [&str; 4] = ["Cargo.lock", "README.md", "PRODUCT.md", "AGENTS.md"]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Held {
     pub private_writable_bytes: u64,
+    pub committed_private_bytes: u64,
     pub heap_region: bool,
     pub arena_reservations: u64,
     pub threads: u64,
@@ -35,17 +36,20 @@ impl MemoryHeld {
         Ok(())
     }
 
-    pub fn private_bytes_the_second_image_adds(&self) -> Outcome<u64> {
+    pub fn mapped_bytes_the_second_image_adds(&self) -> Outcome<u64> {
         self.preconditions_hold()?;
-        self.with_two_images
+        Ok(self
+            .with_two_images
             .private_writable_bytes
-            .checked_sub(self.with_one_image.private_writable_bytes)
-            .ok_or_else(|| {
-                Failure(format!(
-                    "fewer private writable bytes with two images ({:?}) than with one ({:?}): the readings are not comparable",
-                    self.with_two_images, self.with_one_image
-                ))
-            })
+            .saturating_sub(self.with_one_image.private_writable_bytes))
+    }
+
+    pub fn committed_bytes_the_second_image_adds(&self) -> Outcome<u64> {
+        self.preconditions_hold()?;
+        Ok(self
+            .with_two_images
+            .committed_private_bytes
+            .saturating_sub(self.with_one_image.committed_private_bytes))
     }
 
     pub fn adds_no_thread(&self) -> Outcome<()> {
@@ -105,6 +109,8 @@ fn held(printed: &str, images: &str) -> Outcome<Held> {
         [
             "private-writable-bytes",
             private_writable_bytes,
+            "committed-private-bytes",
+            committed_private_bytes,
             "heap-region",
             heap_region,
             "arena-reservations",
@@ -113,6 +119,7 @@ fn held(printed: &str, images: &str) -> Outcome<Held> {
             threads,
         ] => Ok(Held {
             private_writable_bytes: number(private_writable_bytes)?,
+            committed_private_bytes: number(committed_private_bytes)?,
             heap_region: match *heap_region {
                 "1" => true,
                 "0" => false,

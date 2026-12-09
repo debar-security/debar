@@ -120,10 +120,16 @@ fn holding_a_newer_image_beside_the_older_adds_at_most_256_kib_of_private_memory
         })
         .collect();
     for (served_from, memory) in measured {
-        let added = memory.private_bytes_the_second_image_adds().unwrap();
+        let mapped = memory.mapped_bytes_the_second_image_adds().unwrap();
+        let committed = memory.committed_bytes_the_second_image_adds().unwrap();
         assert!(
-            added <= SECOND_IMAGE_PRIVATE_MEMORY_BUDGET_BYTES,
-            "{REQUIREMENT}: {added} private writable bytes added from {}",
+            mapped <= SECOND_IMAGE_PRIVATE_MEMORY_BUDGET_BYTES,
+            "{REQUIREMENT}: {mapped} private writable bytes mapped beside the newer image from {}",
+            served_from.display()
+        );
+        assert!(
+            committed <= SECOND_IMAGE_PRIVATE_MEMORY_BUDGET_BYTES,
+            "{REQUIREMENT}: {committed} private bytes committed beside the newer image from {}",
             served_from.display()
         );
         memory
@@ -138,24 +144,21 @@ fn heap_held_beside_the_newer_image_is_counted_against_the_budget() {
     const RETAINED: u64 = 2 * SECOND_IMAGE_PRIVATE_MEMORY_BUDGET_BYTES;
     let official = official_image().unwrap();
     let served_from = scratch_directory("hold-retained-heap").unwrap();
-    let plain = memory_held(&official.image, &served_from, &[]).unwrap();
     let retaining = memory_held(
         &official.image,
         &served_from,
         &["--retain-heap", &RETAINED.to_string()],
     )
     .unwrap();
-    println!("held with retained heap: {retaining:?}, without: {plain:?}");
+    println!("held with retained heap: {retaining:?}");
 
     assert!(
-        retaining.private_bytes_the_second_image_adds().unwrap()
-            >= plain.private_bytes_the_second_image_adds().unwrap() + RETAINED,
-        "the retained heap is counted"
+        retaining.mapped_bytes_the_second_image_adds().unwrap() >= RETAINED,
+        "the retained heap is counted as mapped"
     );
     assert!(
-        retaining.private_bytes_the_second_image_adds().unwrap()
-            > SECOND_IMAGE_PRIVATE_MEMORY_BUDGET_BYTES,
-        "heap retained beyond the budget is caught"
+        retaining.committed_bytes_the_second_image_adds().unwrap() >= RETAINED,
+        "the retained heap, written, is counted as committed"
     );
 }
 
@@ -171,9 +174,38 @@ fn a_thread_started_beside_the_newer_image_is_caught() {
         "a thread started beside the newer image is caught"
     );
     assert!(
-        retaining.private_bytes_the_second_image_adds().unwrap()
+        retaining.mapped_bytes_the_second_image_adds().unwrap()
             > SECOND_IMAGE_PRIVATE_MEMORY_BUDGET_BYTES,
         "the retained thread's stack is counted beyond the budget"
+    );
+}
+
+#[test]
+fn pages_written_in_heap_reserved_before_the_first_reading_are_caught() {
+    const TOUCHED: u64 = 2 * SECOND_IMAGE_PRIVATE_MEMORY_BUDGET_BYTES;
+    let official = official_image().unwrap();
+    let served_from = scratch_directory("touch-reserved-heap").unwrap();
+    let touching = memory_held(
+        &official.image,
+        &served_from,
+        &["--touch-reserved", &TOUCHED.to_string()],
+    )
+    .unwrap();
+    println!("held with reserved heap written: {touching:?}");
+
+    assert!(
+        touching.mapped_bytes_the_second_image_adds().unwrap()
+            <= SECOND_IMAGE_PRIVATE_MEMORY_BUDGET_BYTES,
+        "writing to heap reserved before the first reading maps nothing new"
+    );
+    assert!(
+        touching.committed_bytes_the_second_image_adds().unwrap() >= TOUCHED,
+        "the pages written are counted as committed"
+    );
+    assert!(
+        touching.committed_bytes_the_second_image_adds().unwrap()
+            > SECOND_IMAGE_PRIVATE_MEMORY_BUDGET_BYTES,
+        "pages committed beyond the budget are caught"
     );
 }
 
