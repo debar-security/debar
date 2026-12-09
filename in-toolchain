@@ -23,7 +23,8 @@ if [ -z "${CI:-}" ]; then
             exec 9>"/sccache/$shard.lock"
             if flock --nonblock 9; then
                 export RUSTC_WRAPPER=sccache SCCACHE_DIR="/sccache/$shard" SCCACHE_CACHE_SIZE=4G
-                exec "$@"
+                "$@" 9>&-
+                exit
             fi
         done
         exec 9>&-
