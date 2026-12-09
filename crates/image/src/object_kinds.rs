@@ -61,6 +61,16 @@ pub enum OffsetAction {
     Embedded(EmbeddedObject),
 }
 
+impl OffsetAction {
+    const fn kind(self) -> OffsetActionKind {
+        match self {
+            Self::Recorded => OffsetActionKind::Recorded,
+            Self::RetypesTheObject => OffsetActionKind::RetypesTheObject,
+            Self::Embedded(_) => OffsetActionKind::Embedded,
+        }
+    }
+}
+
 const NOT_RECORDED: u8 = 0;
 const RECORDED: u8 = 1;
 const RETYPES_THE_OBJECT: u8 = 2;
@@ -132,12 +142,14 @@ pub struct TextNormalisation {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KindsNotBuilt {
     TooLarge,
+    FoundByDebarAloneButNotEmbedded(ObjectKind),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KindsMalformed {
     Layout,
     UnknownKind,
+    FoundByDebarAloneButNotEmbedded,
 }
 
 #[derive(FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
@@ -266,6 +278,7 @@ pub fn build(
     let mut retypes: Vec<U16> = Vec::new();
     let mut hosts: Vec<U16> = Vec::new();
     let mut names = Vec::new();
+    every_kind_found_by_debar_alone_is_embedded(kinds)?;
     for (kind, description) in kinds {
         let offset = EncodedOffsetFinding::of(description.found_at_an_offset.as_ref());
         let matched_as = match description.own_bytes {
@@ -520,6 +533,14 @@ impl<'m> ObjectKinds<'m> {
             _ => return Err(KindsMalformed::Layout),
         };
         let flag = |flag: u8| entry.flags & flag != 0;
+        let found_by = if flag(FOUND_BY_DEBAR_ALONE) {
+            FoundBy::DebarAlone
+        } else {
+            FoundBy::TheReference
+        };
+        if !acts_as_found_by(found_by, offset_action.map(OffsetAction::kind)) {
+            return Err(KindsMalformed::FoundByDebarAloneButNotEmbedded);
+        }
         let own_bytes = if flag(OWN_BYTES_MATCHED) {
             OwnBytes::Matched {
                 as_kind: kind_or_none(entry.matched_as.get())?,
@@ -535,11 +556,7 @@ impl<'m> ObjectKinds<'m> {
                 always_replaces: flag(ALWAYS_REPLACES),
                 left_for_the_full_scan: flag(LEFT_FOR_THE_FULL_SCAN),
                 ends_recognition: flag(ENDS_RECOGNITION),
-                found_by: if flag(FOUND_BY_DEBAR_ALONE) {
-                    FoundBy::DebarAlone
-                } else {
-                    FoundBy::TheReference
-                },
+                found_by,
             },
             own_bytes,
             matched_again_as: kind_or_none(entry.matched_again_as.get())?,
@@ -555,5 +572,105 @@ impl<'m> ObjectKinds<'m> {
         self.entries
             .iter()
             .map(|entry| ObjectKind::from_code(entry.kind.get()).ok_or(KindsMalformed::UnknownKind))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OffsetActionKind {
+    Recorded,
+    RetypesTheObject,
+    Embedded,
+}
+
+fn every_kind_found_by_debar_alone_is_embedded(
+    kinds: &BTreeMap<ObjectKind, KindDescription>,
+) -> Result<(), KindsNotBuilt> {
+    for (kind, description) in kinds {
+        if !acts_as_found_by(
+            description.recognition.found_by,
+            description
+                .found_at_an_offset
+                .as_ref()
+                .map(offset_action_of),
+        ) {
+            return Err(KindsNotBuilt::FoundByDebarAloneButNotEmbedded(*kind));
+        }
+    }
+    Ok(())
+}
+
+const fn offset_action_of(found: &FoundAtAnOffset) -> OffsetActionKind {
+    match found {
+        FoundAtAnOffset::Recorded => OffsetActionKind::Recorded,
+        FoundAtAnOffset::RetypesTheObject { .. } => OffsetActionKind::RetypesTheObject,
+        FoundAtAnOffset::Embedded { .. } => OffsetActionKind::Embedded,
+    }
+}
+
+const fn acts_as_found_by(found_by: FoundBy, action: Option<OffsetActionKind>) -> bool {
+    match (found_by, action) {
+        (FoundBy::TheReference, _)
+        | (FoundBy::DebarAlone, None | Some(OffsetActionKind::Embedded)) => true,
+        (
+            FoundBy::DebarAlone,
+            Some(OffsetActionKind::Recorded | OffsetActionKind::RetypesTheObject),
+        ) => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::arithmetic_side_effects)]
+
+    use std::collections::BTreeMap;
+
+    use super::{
+        FOUND_BY_DEBAR_ALONE, FoundAtAnOffset, FoundBy, Hosts, KindDescription, KindsHeader,
+        KindsMalformed, KindsNotBuilt, ObjectKind, ObjectKinds, OwnBytes, RecognitionRank, build,
+    };
+
+    const FLAGS_IN_AN_ENTRY_AT: usize = 6;
+
+    fn retyping_kind(found_by: FoundBy) -> BTreeMap<ObjectKind, KindDescription> {
+        BTreeMap::from([(
+            ObjectKind::AppleDiskImage,
+            KindDescription {
+                format_name: "Retyping".to_owned(),
+                groups: Vec::new(),
+                recognition: RecognitionRank {
+                    found_by,
+                    ..RecognitionRank::default()
+                },
+                own_bytes: OwnBytes::NotMatched,
+                matched_again_as: None,
+                found_in_full_scan_retypes: Vec::new(),
+                found_at_an_offset: Some(FoundAtAnOffset::RetypesTheObject { hosts: Hosts::Any }),
+                executable: false,
+            },
+        )])
+    }
+
+    #[test]
+    fn a_kind_found_by_debar_alone_that_would_retype_its_host_is_not_built() {
+        assert_eq!(
+            build(&retyping_kind(FoundBy::DebarAlone), None, None),
+            Err(KindsNotBuilt::FoundByDebarAloneButNotEmbedded(
+                ObjectKind::AppleDiskImage
+            ))
+        );
+    }
+
+    #[test]
+    fn a_kind_found_by_debar_alone_that_would_retype_its_host_is_refused_when_read() {
+        let mut bytes = build(&retyping_kind(FoundBy::TheReference), None, None).unwrap();
+        let flags_at = std::mem::size_of::<KindsHeader>() + FLAGS_IN_AN_ENTRY_AT;
+        bytes[flags_at] |= FOUND_BY_DEBAR_ALONE;
+
+        let kinds = ObjectKinds::read(&bytes).unwrap();
+
+        assert!(matches!(
+            kinds.describe(ObjectKind::AppleDiskImage),
+            Err(KindsMalformed::FoundByDebarAloneButNotEmbedded)
+        ));
     }
 }
