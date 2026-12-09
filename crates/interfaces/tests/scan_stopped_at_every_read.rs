@@ -12,7 +12,7 @@ mod stopping_scans;
 use debar_image::Image;
 use debar_scan::{Completion, ScanFailure, ScanStop, StopReason};
 use stopping_scans::{
-    WORK_AFTER_A_STOP, clean_file, compressed_file, detected_file, image, stopped_at, unstopped,
+    Scanning, WORK_AFTER_A_STOP, clean_file, compressed_file, detected_file, image,
 };
 
 type GivenSettings<'s> = [(&'s str, &'s str)];
@@ -21,6 +21,7 @@ type GivenSettings<'s> = [(&'s str, &'s str)];
 fn a_stop_at_any_read_ends_the_scan_for_its_reason_or_leaves_it_unchanged_holding_nothing() {
     let image = image();
     let image = Image::open(&image).unwrap();
+    let scanning = Scanning::with_room_for_one_scans_spill(&image);
     let detected = detected_file();
     let compressed = compressed_file();
     let cases: [(&str, &[u8], &GivenSettings); 5] = [
@@ -35,10 +36,10 @@ fn a_stop_at_any_read_ends_the_scan_for_its_reason_or_leaves_it_unchanged_holdin
         ),
     ];
     for (name, file, given) in cases {
-        let whole = unstopped(&image, file, given);
+        let whole = scanning.unstopped(file, given);
         for at_read in 1..=whole.reads {
             for reason in [StopReason::ShuttingDown, StopReason::ScanWallTime] {
-                let stopped = stopped_at(&image, file, given, &ScanStop::new(), (at_read, reason));
+                let stopped = scanning.stopped_at(file, given, &ScanStop::new(), (at_read, reason));
                 match stopped.report.completion {
                     Completion::Incomplete(ScanFailure::Stopped(named)) => {
                         assert_eq!(named, reason, "{name} at read {at_read}");
@@ -52,15 +53,18 @@ fn a_stop_at_any_read_ends_the_scan_for_its_reason_or_leaves_it_unchanged_holdin
                         );
                     }
                 }
+                assert_eq!(
+                    stopped.cacheable_once_asked_to_stop, 0,
+                    "{name} at read {at_read}"
+                );
+                let after = stopped.work_after_the_request.unwrap();
                 assert!(
-                    stopped.report.work_spent <= whole.report.work_spent + WORK_AFTER_A_STOP,
-                    "{name} at read {at_read}: {} units against {}",
-                    stopped.report.work_spent,
-                    whole.report.work_spent
+                    after <= WORK_AFTER_A_STOP,
+                    "{name} at read {at_read}: {after} units after the request"
                 );
             }
         }
-        let after_every_stop = unstopped(&image, file, given);
+        let after_every_stop = scanning.unstopped(file, given);
         assert_eq!(
             after_every_stop.summary(),
             whole.summary(),

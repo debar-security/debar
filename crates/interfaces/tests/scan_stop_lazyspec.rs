@@ -12,8 +12,8 @@ mod stopping_scans;
 use debar_image::Image;
 use debar_scan::{Completion, ScanFailure, ScanStop, StopReason};
 use stopping_scans::{
-    AT_THE_END, EARLY, NEVER, Scanned, WORK_AFTER_A_STOP, clean_file, compressed_file,
-    detected_file, image, stopped_at, unstopped,
+    AT_THE_END, EARLY, NEVER, Scanned, Scanning, WORK_AFTER_A_STOP, clean_file, compressed_file,
+    detected_file, image,
 };
 
 const SPILLED: [(&str, &str); 1] = [("memory.produced-bytes", "0B")];
@@ -60,17 +60,22 @@ fn a_scan_asked_to_stop_ends_with_a_result_naming_why_and_is_never_clean() {
         "A Scan Asked To Stop Ends With A Result Naming Why, And Is Never Clean";
     let image = image();
     let image = Image::open(&image).unwrap();
+    let scanning = Scanning::with_room_for_one_scans_spill(&image);
     let file = detected_file();
-    let whole = unstopped(&image, &file, &[]);
+    let whole = scanning.unstopped(&file, &[]);
     assert_eq!(whole.names(), [AT_THE_END, EARLY], "{REQUIREMENT}");
     for reason in REASONS {
         let mut detected_before_a_stop = false;
         for at_read in 1..=whole.reads {
-            let stopped = stopped_at(&image, &file, &[], &ScanStop::new(), (at_read, reason));
+            let stopped = scanning.stopped_at(&file, &[], &ScanStop::new(), (at_read, reason));
             assert!(
                 !stopped.names_the_scan_time(),
                 "{REQUIREMENT}: {reason:?} at read {at_read}: {}",
                 stopped.summary()
+            );
+            assert_eq!(
+                stopped.cacheable_once_asked_to_stop, 0,
+                "{REQUIREMENT}: {reason:?} at read {at_read}"
             );
             match stopped_for(&stopped) {
                 Some(named) => {
@@ -93,13 +98,7 @@ fn a_scan_asked_to_stop_ends_with_a_result_naming_why_and_is_never_clean() {
     let asked_twice = ScanStop::new();
     asked_twice.request(StopReason::ScanWallTime);
     asked_twice.request(StopReason::ShuttingDown);
-    let stopped = stopped_at(
-        &image,
-        &file,
-        &[],
-        &asked_twice,
-        (NEVER, StopReason::ShuttingDown),
-    );
+    let stopped = scanning.stopped_at(&file, &[], &asked_twice, (NEVER, StopReason::ShuttingDown));
     assert_eq!(
         stopped_for(&stopped),
         Some(StopReason::ScanWallTime),
@@ -112,25 +111,22 @@ fn a_scan_asked_to_stop_ends_within_a_bounded_amount_of_work() {
     const REQUIREMENT: &str = "A Scan Asked To Stop Ends Within A Bounded Amount Of Work";
     let image = image();
     let image = Image::open(&image).unwrap();
+    let scanning = Scanning::with_room_for_one_scans_spill(&image);
     for file in [detected_file(), compressed_file()] {
-        let whole = unstopped(&image, &file, &[]);
+        let whole = scanning.unstopped(&file, &[]);
         assert!(
             whole.report.work_spent > 10 * WORK_AFTER_A_STOP,
             "{REQUIREMENT}: the whole file takes only {} units",
             whole.report.work_spent
         );
+        assert_eq!(whole.work_after_the_request, None, "{REQUIREMENT}");
         for at_read in 1..=whole.reads {
             let reason = REASONS[usize::try_from(at_read % 2).unwrap()];
-            let stopped = stopped_at(&image, &file, &[], &ScanStop::new(), (at_read, reason));
-            let most = if at_read == 1 {
-                WORK_AFTER_A_STOP
-            } else {
-                whole.report.work_spent + WORK_AFTER_A_STOP
-            };
+            let stopped = scanning.stopped_at(&file, &[], &ScanStop::new(), (at_read, reason));
+            let after = stopped.work_after_the_request.unwrap();
             assert!(
-                stopped.report.work_spent <= most,
-                "{REQUIREMENT}: stopped at read {at_read}, {} units against {most}",
-                stopped.report.work_spent
+                after <= WORK_AFTER_A_STOP,
+                "{REQUIREMENT}: stopped at read {at_read}, {after} units after the request"
             );
         }
     }
@@ -141,8 +137,9 @@ fn a_stopped_scan_releases_the_spill_and_the_store_it_held() {
     const REQUIREMENT: &str = "A Stopped Scan Releases The Spill And The Store It Held";
     let image = image();
     let image = Image::open(&image).unwrap();
+    let scanning = Scanning::with_room_for_one_scans_spill(&image);
     let file = compressed_file();
-    let whole = unstopped(&image, &file, &SPILLED);
+    let whole = scanning.unstopped(&file, &SPILLED);
     assert!(
         matches!(whole.report.completion, Completion::Complete),
         "{REQUIREMENT}: {}",
@@ -151,7 +148,7 @@ fn a_stopped_scan_releases_the_spill_and_the_store_it_held() {
     let midway = (whole.reads / 2).max(1);
     for time in 0..10 {
         let reason = REASONS[time % 2];
-        let stopped = stopped_at(&image, &file, &SPILLED, &ScanStop::new(), (midway, reason));
+        let stopped = scanning.stopped_at(&file, &SPILLED, &ScanStop::new(), (midway, reason));
         assert_eq!(
             stopped_for(&stopped),
             Some(reason),
@@ -159,7 +156,7 @@ fn a_stopped_scan_releases_the_spill_and_the_store_it_held() {
             stopped.summary()
         );
     }
-    let after_the_stops = unstopped(&image, &file, &SPILLED);
+    let after_the_stops = scanning.unstopped(&file, &SPILLED);
     assert!(
         matches!(after_the_stops.report.completion, Completion::Complete),
         "{REQUIREMENT}: {}",
@@ -175,6 +172,7 @@ fn a_scan_never_asked_to_stop_gives_the_same_result_as_one_that_cannot_be_stoppe
         "A Scan Never Asked To Stop Gives The Same Result As One That Cannot Be Stopped";
     let image = image();
     let image = Image::open(&image).unwrap();
+    let scanning = Scanning::with_room_for_one_scans_spill(&image);
     let compressed = compressed_file();
     let detected = detected_file();
     for (name, file, given) in [
@@ -183,9 +181,8 @@ fn a_scan_never_asked_to_stop_gives_the_same_result_as_one_that_cannot_be_stoppe
         ("spilled", compressed, &SPILLED[..]),
         ("cut by the scan time", detected, &CUT_BY_THE_SCAN_TIME[..]),
     ] {
-        let cannot_be_stopped = unstopped(&image, &file, given);
-        let never_asked = stopped_at(
-            &image,
+        let cannot_be_stopped = scanning.unstopped(&file, given);
+        let never_asked = scanning.stopped_at(
             &file,
             given,
             &ScanStop::new(),

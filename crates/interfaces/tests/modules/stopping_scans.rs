@@ -1,7 +1,7 @@
 use std::cell::Cell;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use debar_image::{
     ByteSet, Category, EngineAlert, Image, ImageBuilder, Indicator, KindDescription, MagicTable,
@@ -12,8 +12,8 @@ use debar_interfaces::{EffectiveSettings, GivenSettings, Provenance, file_result
 use debar_platform::input::InputError;
 use debar_platform::threads::ThreadCount;
 use debar_scan::{
-    Limit, ObjectBytes, ProcessSpill, ScanReport, ScanSettings, ScanStop, SpillOfTheProcess,
-    StopReason, Unobserved, scan, scan_unless_stopped,
+    FinishedObject, Limit, ObjectBytes, ObjectObserver, ProcessSpill, ScanReport, ScanSettings,
+    ScanStop, SpillOfTheProcess, StopReason, scan, scan_unless_stopped,
 };
 use flate2::Compression;
 use flate2::write::GzEncoder;
@@ -119,30 +119,83 @@ pub fn compressed_file() -> Vec<u8> {
     encoder.finish().unwrap()
 }
 
-pub fn settings(given: &[(&str, &str)]) -> ScanSettings<'static> {
-    let command_line = [("matching.every-match", "true")]
-        .iter()
-        .chain(given)
-        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
-        .collect();
-    let settings = EffectiveSettings::from_given(&GivenSettings {
-        settings_file: None,
-        environment: Vec::new(),
-        command_line,
-    })
-    .unwrap()
-    .scan_settings();
-    ScanSettings {
-        alert_on_limits: true,
-        spill: SpillOfTheProcess(room_for_one_scans_spill()),
-        ..settings
+pub struct Scanning<'i> {
+    image: &'i Image<'i>,
+    spill: Arc<ProcessSpill>,
+}
+
+impl<'i> Scanning<'i> {
+    pub fn with_room_for_one_scans_spill(image: &'i Image<'i>) -> Self {
+        Self {
+            image,
+            spill: ProcessSpill::in_directory(Path::new("/tmp"), ThreadCount::new(1).unwrap()),
+        }
+    }
+
+    pub fn unstopped(&self, object: &[u8], given: &[(&str, &str)]) -> Scanned {
+        let stop = ScanStop::new();
+        let bytes = counting(object, stop.clone(), StopReason::ShuttingDown, NEVER);
+        let mut finishing = Finishing::watching(stop);
+        let report = scan(self.image, &bytes, &self.settings(given), &mut finishing);
+        Scanned::from(report, &bytes, &finishing)
+    }
+
+    pub fn stopped_at(
+        &self,
+        object: &[u8],
+        given: &[(&str, &str)],
+        stop: &ScanStop,
+        at: (u64, StopReason),
+    ) -> Scanned {
+        let (at_read, reason) = at;
+        let bytes = counting(object, stop.clone(), reason, at_read);
+        let mut finishing = Finishing::watching(stop.clone());
+        let settings = self.settings(given);
+        let report = scan_unless_stopped(self.image, &bytes, &settings, stop, &mut finishing);
+        Scanned::from(report, &bytes, &finishing)
+    }
+
+    fn settings(&self, given: &[(&str, &str)]) -> ScanSettings<'_> {
+        let command_line = [("matching.every-match", "true")]
+            .iter()
+            .chain(given)
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect();
+        let settings = EffectiveSettings::from_given(&GivenSettings {
+            settings_file: None,
+            environment: Vec::new(),
+            command_line,
+        })
+        .unwrap()
+        .scan_settings();
+        ScanSettings {
+            alert_on_limits: true,
+            spill: SpillOfTheProcess(&self.spill),
+            ..settings
+        }
     }
 }
 
-fn room_for_one_scans_spill() -> &'static Arc<ProcessSpill> {
-    static SPILL: OnceLock<Arc<ProcessSpill>> = OnceLock::new();
-    SPILL
-        .get_or_init(|| ProcessSpill::in_directory(Path::new("/tmp"), ThreadCount::new(1).unwrap()))
+struct Finishing {
+    stop: ScanStop,
+    cacheable_once_asked_to_stop: u32,
+}
+
+impl Finishing {
+    fn watching(stop: ScanStop) -> Self {
+        Self {
+            stop,
+            cacheable_once_asked_to_stop: 0,
+        }
+    }
+}
+
+impl ObjectObserver for Finishing {
+    fn object_finished(&mut self, object: &FinishedObject<'_>) {
+        if object.cacheable && self.stop.requested().is_some() {
+            self.cacheable_once_asked_to_stop += 1;
+        }
+    }
 }
 
 struct StoppingAtRead<'b> {
@@ -171,9 +224,24 @@ impl ObjectBytes for StoppingAtRead<'_> {
 pub struct Scanned {
     pub report: ScanReport,
     pub reads: u64,
+    pub work_after_the_request: Option<u64>,
+    pub cacheable_once_asked_to_stop: u32,
 }
 
 impl Scanned {
+    fn from(report: ScanReport, bytes: &StoppingAtRead<'_>, finishing: &Finishing) -> Self {
+        let work_after_the_request = bytes
+            .stop
+            .work_checked_before_the_request()
+            .map(|checked| report.work_spent - checked);
+        Self {
+            report,
+            reads: bytes.reads.get(),
+            work_after_the_request,
+            cacheable_once_asked_to_stop: finishing.cacheable_once_asked_to_stop,
+        }
+    }
+
     pub fn names(&self) -> Vec<String> {
         let mut names: Vec<String> = self
             .report
@@ -212,31 +280,6 @@ impl Scanned {
             settings: String::new(),
         };
         serde_json::from_str(&json_line(&result, &provenance)).unwrap()
-    }
-}
-
-pub fn unstopped(image: &Image<'_>, object: &[u8], given: &[(&str, &str)]) -> Scanned {
-    let bytes = counting(object, ScanStop::new(), StopReason::ShuttingDown, NEVER);
-    let report = scan(image, &bytes, &settings(given), &mut Unobserved);
-    Scanned {
-        report,
-        reads: bytes.reads.get(),
-    }
-}
-
-pub fn stopped_at(
-    image: &Image<'_>,
-    object: &[u8],
-    given: &[(&str, &str)],
-    stop: &ScanStop,
-    at: (u64, StopReason),
-) -> Scanned {
-    let (at_read, reason) = at;
-    let bytes = counting(object, stop.clone(), reason, at_read);
-    let report = scan_unless_stopped(image, &bytes, &settings(given), stop, &mut Unobserved);
-    Scanned {
-        report,
-        reads: bytes.reads.get(),
     }
 }
 

@@ -182,14 +182,10 @@ impl WorkMeter {
 
     #[must_use]
     pub fn stopped_for(&self) -> Option<StopReason> {
-        self.tally.stopped_for.get()
-    }
-
-    fn stop_seen_now(&self) -> Option<StopReason> {
         if let Some(reason) = self.tally.stopped_for.get() {
             return Some(reason);
         }
-        let reason = self.tally.stop.as_ref()?.requested()?;
+        let reason = self.tally.stop.as_ref()?.checked_at_work(self.spent())?;
         self.tally.stopped_for.set(Some(reason));
         self.tally
             .spent_parts
@@ -229,7 +225,7 @@ impl WorkMeter {
 
     #[must_use]
     pub fn reserve(&self, most_units: u64) -> u64 {
-        if self.stop_seen_now().is_some() {
+        if self.stopped_for().is_some() {
             return 0;
         }
         let charging = self.tally.charging.get();
@@ -317,7 +313,7 @@ impl WorkMeter {
     #[cold]
     #[inline(never)]
     fn charged_at_a_check(&self, spent: u64) -> Result<(), InputError> {
-        if self.stop_seen_now().is_some() {
+        if self.stopped_for().is_some() {
             return Err(InputError::WorkSpent);
         }
         self.stop_checked_at(spent);
@@ -392,7 +388,7 @@ impl WorkMeter {
 
     #[must_use]
     pub fn ran_out(&self) -> bool {
-        self.stop_seen_now().is_some()
+        self.stopped_for().is_some()
             || (self.tally.charging.get()
                 && self.tally.stopping.get()
                 && self.spent_past_the_allowance(self.tally.spent_parts.get()))
