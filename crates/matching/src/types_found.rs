@@ -1,3 +1,5 @@
+use std::collections::{BTreeMap, BTreeSet};
+
 use debar_image::{Image, ObjectKind, OffsetAction, SignatureGroup};
 
 use crate::pattern_scan::{PatternScanError, TypeFound};
@@ -10,16 +12,18 @@ pub(crate) struct TypesFound {
     held_bound_reached: bool,
     left_out: bool,
     kinds: Vec<FoundOfOneKind>,
-    may_be_taken: Vec<FindThatMayBeTaken>,
-    past_the_count: Vec<FindPastTheCount>,
+    may_be_taken: BTreeMap<Place, ObjectKind>,
+    past_the_count: BTreeMap<Place, ObjectKind>,
+    furthest_of_several: BTreeSet<Place>,
     reorder_reach: Option<u64>,
     recognition_group: RecognitionGroup,
     furthest_offset: u64,
     settled_below: u64,
+    settled_finds_changed: bool,
     settle_when_more_than: usize,
     arrivals: u64,
     #[cfg(test)]
-    finds_visited_settling: u64,
+    held_finds_visited: u64,
     #[cfg(test)]
     refused: u64,
 }
@@ -48,7 +52,7 @@ enum KindFinds {
     },
     ActedOnAtAnOffset {
         most_that_may_be_taken: usize,
-        earliest: Vec<Place>,
+        earliest: BTreeSet<Place>,
     },
 }
 
@@ -58,17 +62,16 @@ struct Place {
     order: u64,
 }
 
-#[derive(Debug, Clone, Copy)]
-struct FindThatMayBeTaken {
-    place: Place,
-    kind: ObjectKind,
+impl Place {
+    const fn first_at(offset: u64) -> Self {
+        Self { offset, order: 0 }
+    }
 }
 
-#[derive(Debug, Clone, Copy)]
-struct FindPastTheCount {
-    place: Place,
-    kind: ObjectKind,
-    furthest_of_several: bool,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stretch {
+    EndsAt(Place),
+    Open,
 }
 
 enum Holding {
@@ -86,16 +89,18 @@ impl TypesFound {
             held_bound_reached: false,
             left_out: false,
             kinds: Vec::new(),
-            may_be_taken: Vec::new(),
-            past_the_count: Vec::new(),
+            may_be_taken: BTreeMap::new(),
+            past_the_count: BTreeMap::new(),
+            furthest_of_several: BTreeSet::new(),
             reorder_reach: None,
             recognition_group: RecognitionGroup::NotYetRead,
             furthest_offset: 0,
             settled_below: 0,
+            settled_finds_changed: false,
             settle_when_more_than: FEWEST_HELD_BEFORE_SETTLING,
             arrivals: 0,
             #[cfg(test)]
-            finds_visited_settling: 0,
+            held_finds_visited: 0,
             #[cfg(test)]
             refused: 0,
         }
@@ -149,17 +154,16 @@ impl TypesFound {
                 most_that_may_be_taken,
                 earliest,
             } => {
-                let at = earliest.partition_point(|kept| *kept < place);
-                if earliest.len() < *most_that_may_be_taken {
-                    earliest.insert(at, place);
-                    Holding::MayBeTaken { pushing: None }
-                } else if at < earliest.len() {
-                    earliest.insert(at, place);
-                    Holding::MayBeTaken {
-                        pushing: earliest.pop(),
-                    }
+                earliest.insert(place);
+                let pushing = if earliest.len() > *most_that_may_be_taken {
+                    earliest.pop_last()
                 } else {
+                    None
+                };
+                if pushing == Some(place) {
                     Holding::PastTheCount
+                } else {
+                    Holding::MayBeTaken { pushing }
                 }
             }
         };
@@ -189,12 +193,7 @@ impl TypesFound {
     pub(crate) fn in_offset_order(&mut self) -> Vec<TypeFound> {
         let mut kept: Vec<(Place, ObjectKind)> = std::mem::take(&mut self.may_be_taken)
             .into_iter()
-            .map(|held| (held.place, held.kind))
-            .chain(
-                std::mem::take(&mut self.past_the_count)
-                    .into_iter()
-                    .map(|held| (held.place, held.kind)),
-            )
+            .chain(std::mem::take(&mut self.past_the_count))
             .collect();
         for found in std::mem::take(&mut self.kinds) {
             if let KindFinds::NotActedOnAtAnOffset { first, last } = found.finds {
@@ -229,53 +228,38 @@ impl TypesFound {
             },
             |most_that_may_be_taken| KindFinds::ActedOnAtAnOffset {
                 most_that_may_be_taken,
-                earliest: Vec::new(),
+                earliest: BTreeSet::new(),
             },
         );
         self.kinds.push(FoundOfOneKind { kind, finds });
         Ok(self.kinds.len().saturating_sub(1))
     }
 
-    fn stretch_of(&self, place: Place) -> usize {
+    fn stretch_of(&self, place: Place) -> Stretch {
         self.may_be_taken
-            .partition_point(|taken| taken.place < place)
+            .range(place..)
+            .next()
+            .map_or(Stretch::Open, |(end, _)| Stretch::EndsAt(*end))
     }
 
     fn hold_one_that_may_be_taken(&mut self, place: Place, kind: ObjectKind) {
-        let at = self.stretch_of(place);
         if place.offset < self.settled_below {
-            let stretch_end = self.may_be_taken.get(at).map(|taken| taken.place);
-            let from = self
-                .past_the_count
-                .partition_point(|held| held.place < place);
-            let settled_below = self.settled_below;
-            self.left_out |= self
-                .past_the_count
-                .get(from..)
-                .unwrap_or_default()
-                .iter()
-                .take_while(|held| {
-                    held.place.offset < settled_below
-                        && stretch_end.is_none_or(|end| held.place < end)
-                })
-                .any(|held| held.furthest_of_several);
+            let stretch = self.stretch_of(place);
+            let splits_a_settled_stretch =
+                self.furthest_of_several.range(place..).next().is_some_and(
+                    |merged| match stretch {
+                        Stretch::EndsAt(end) => *merged < end,
+                        Stretch::Open => true,
+                    },
+                );
+            self.left_out |= splits_a_settled_stretch;
         }
-        self.may_be_taken
-            .insert(at, FindThatMayBeTaken { place, kind });
+        self.may_be_taken.insert(place, kind);
     }
 
     fn hold_past_the_count(&mut self, place: Place, kind: ObjectKind) {
-        let at = self
-            .past_the_count
-            .partition_point(|held| held.place < place);
-        self.past_the_count.insert(
-            at,
-            FindPastTheCount {
-                place,
-                kind,
-                furthest_of_several: false,
-            },
-        );
+        self.settled_finds_changed |= place.offset < self.settled_below;
+        self.past_the_count.insert(place, kind);
     }
 
     fn settle_when_due(&mut self, reorder_reach: &impl Fn() -> u64) {
@@ -314,28 +298,30 @@ impl TypesFound {
 
     fn demote_past_the_count(&mut self, pushed: Place, reorder_reach: &impl Fn() -> u64) {
         let admitted = self.admitted_past_the_count(reorder_reach);
-        let Ok(at) = self
-            .may_be_taken
-            .binary_search_by_key(&pushed, |taken| taken.place)
-        else {
+        let Some(kind) = self.may_be_taken.remove(&pushed) else {
             return;
         };
-        let demoted = self.may_be_taken.remove(at);
+        self.settled_finds_changed |= pushed.offset < self.settled_below;
         if admitted {
-            self.hold_past_the_count(demoted.place, demoted.kind);
+            self.hold_past_the_count(pushed, kind);
         }
     }
 
     fn settle(&mut self, reach: u64) {
-        let settled_below = self.furthest_offset.saturating_sub(reach);
-        let something_settles = self
+        let settled_below = self
+            .furthest_offset
+            .saturating_sub(reach)
+            .max(self.settled_below);
+        let newly_settled = self
             .past_the_count
-            .first()
-            .is_some_and(|oldest| oldest.place.offset < settled_below);
-        if something_settles {
+            .range(Place::first_at(self.settled_below)..Place::first_at(settled_below))
+            .next()
+            .is_some();
+        if newly_settled || self.settled_finds_changed {
             self.merge_settled_finds(settled_below);
+            self.settled_finds_changed = false;
         }
-        self.settled_below = self.settled_below.max(settled_below);
+        self.settled_below = settled_below;
         self.settle_when_more_than = self
             .past_the_count
             .len()
@@ -344,43 +330,47 @@ impl TypesFound {
     }
 
     fn merge_settled_finds(&mut self, settled_below: u64) {
-        let settled = self
-            .past_the_count
-            .partition_point(|held| held.place.offset < settled_below);
-        let mut kept = vec![true; settled];
         let mut stretch = None;
-        let mut furthest_in_stretch: Vec<(ObjectKind, usize)> = Vec::new();
-        for index in 0..settled {
+        let mut furthest_in_stretch: Vec<(ObjectKind, Place)> = Vec::new();
+        let mut merged_away = Vec::new();
+        let mut merged_into = Vec::new();
+        #[cfg(test)]
+        let mut visited: u64 = 0;
+        for (&place, &kind) in self.past_the_count.range(..Place::first_at(settled_below)) {
             #[cfg(test)]
             {
-                self.finds_visited_settling = self.finds_visited_settling.saturating_add(1);
+                visited = visited.saturating_add(1);
             }
-            let Some(held) = self.past_the_count.get(index).copied() else {
-                break;
-            };
-            let its_stretch = self.stretch_of(held.place);
+            let its_stretch = self.stretch_of(place);
             if stretch != Some(its_stretch) {
                 stretch = Some(its_stretch);
                 furthest_in_stretch.clear();
             }
             match furthest_in_stretch
                 .iter_mut()
-                .find(|(kind, _)| *kind == held.kind)
+                .find(|(furthest_kind, _)| *furthest_kind == kind)
             {
-                Some((_, earlier)) => {
-                    if let Some(earlier_kept) = kept.get_mut(*earlier) {
-                        *earlier_kept = false;
-                    }
-                    *earlier = index;
-                    if let Some(furthest) = self.past_the_count.get_mut(index) {
-                        furthest.furthest_of_several = true;
-                    }
+                Some((_, furthest)) => {
+                    merged_away.push(*furthest);
+                    *furthest = place;
+                    merged_into.push(place);
                 }
-                None => furthest_in_stretch.push((held.kind, index)),
+                None => furthest_in_stretch.push((kind, place)),
             }
         }
-        let mut flags = kept.into_iter();
-        self.past_the_count.retain(|_| flags.next().unwrap_or(true));
+        #[cfg(test)]
+        {
+            self.held_finds_visited = self.held_finds_visited.saturating_add(visited);
+        }
+        for place in merged_away {
+            self.past_the_count.remove(&place);
+            self.furthest_of_several.remove(&place);
+        }
+        for place in merged_into {
+            if self.past_the_count.contains_key(&place) {
+                self.furthest_of_several.insert(place);
+            }
+        }
     }
 }
 
@@ -546,9 +536,9 @@ mod tests {
 
         assert!(ended.bound_reached);
         assert!(
-            found.finds_visited_settling <= 16,
+            found.held_finds_visited <= 16,
             "{} finds visited settling",
-            found.finds_visited_settling
+            found.held_finds_visited
         );
     }
 
@@ -723,9 +713,44 @@ mod tests {
         assert_eq!(found.may_be_taken.len(), 10_001);
         assert!(!found.ended().bound_reached);
         assert!(
-            found.finds_visited_settling <= MOST_HELD * PAST_THE_COUNT,
+            found.held_finds_visited <= MOST_HELD * PAST_THE_COUNT,
             "{} finds visited settling",
-            found.finds_visited_settling
+            found.held_finds_visited
+        );
+    }
+
+    #[test]
+    fn finds_arriving_in_reverse_order_up_to_the_bound_cost_constant_work_each() {
+        const MAY_BE_TAKEN: u64 = 10_000;
+        const MOST_HELD: u64 = 4_096;
+        const WORK_PER_FIND: u64 = 4;
+        let image_bytes = image_taking_one_of_each_typed_kind();
+        let image = Image::open(&image_bytes).unwrap();
+        let mut found = TypesFound::new(Some(MAY_BE_TAKEN), Some(MOST_HELD));
+        for offset in (0..MAY_BE_TAKEN).rev() {
+            found
+                .found(
+                    &image,
+                    RECOGNITION,
+                    COUNTED_AGAINST_THE_FILES,
+                    offset,
+                    || REACH,
+                )
+                .unwrap();
+        }
+        let first_past_the_count = 2 * MAY_BE_TAKEN;
+        for offset in (first_past_the_count..first_past_the_count + MOST_HELD).rev() {
+            found
+                .found(&image, RECOGNITION, TAKEN_AT_MOST_ONCE, offset, || REACH)
+                .unwrap();
+        }
+
+        let arrivals = MAY_BE_TAKEN + MOST_HELD;
+        assert_eq!(found.may_be_taken.len(), 10_001);
+        assert!(
+            found.held_finds_visited <= WORK_PER_FIND * arrivals,
+            "{} held finds visited for {arrivals} finds",
+            found.held_finds_visited
         );
     }
 
