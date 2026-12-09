@@ -1308,9 +1308,8 @@ fn an_image_only_debar_unpacks_is_extra_content_and_one_the_reference_unpacks_is
     );
 }
 
-#[test]
-fn spending_the_added_scan_time_on_an_image_only_debar_unpacks_leaves_later_members_scanned() {
-    let directory = scratch_directory("upx-added-scan-time-spent").unwrap();
+fn databases_typing_zip(test: &str) -> (PathBuf, CompiledImage) {
+    let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
     let file_types = format!("{FILE_TYPES}0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP\n");
@@ -1325,9 +1324,53 @@ fn spending_the_added_scan_time_on_an_image_only_debar_unpacks_leaves_later_memb
     )
     .unwrap();
     let compiled = compile(&databases, &directory, "loose").unwrap();
+    (directory, compiled)
+}
+
+#[test]
+fn spending_the_added_scan_time_on_an_image_only_debar_unpacks_leaves_later_members_scanned() {
+    let (directory, compiled) = databases_typing_zip("upx-added-scan-time-spent");
     let archive = zip_archive(&[
         Member::stored("packed.exe", &later_lzma().bytes()),
         Member::deflated("later.txt", &marked_text()),
+    ]);
+
+    let scanned = scanned_natively(
+        &directory,
+        &compiled.image,
+        &archive,
+        &["--limits.added-scan-time=0ms"],
+    );
+
+    assert_eq!(
+        named(&scanned, "detections", "name"),
+        [REPORTED_IN_THE_UNPACKED_IMAGE.to_owned()],
+        "{scanned}"
+    );
+    let limits = named(&scanned, "findings", "limit");
+    assert!(limits.contains(&"added-scan-time".to_owned()), "{scanned}");
+    assert!(!limits.contains(&"scan-time".to_owned()), "{scanned}");
+}
+
+fn loading_its_data_one_byte_in(mut executable: Vec<u8>) -> Vec<u8> {
+    let entry = executable
+        .windows(6)
+        .position(|code| code[..2] == [0x60, 0xbe] && code[4..] == [0x40, 0x00])
+        .unwrap();
+    let address = u32::from_le_bytes(executable[entry + 2..entry + 6].try_into().unwrap());
+    executable[entry + 2..entry + 6].copy_from_slice(&(address + 1).to_le_bytes());
+    executable
+}
+
+#[test]
+fn the_reference_lzma_attempt_unpacks_whatever_the_added_scan_time_left() {
+    let (directory, compiled) = databases_typing_zip("upx-reference-lzma-with-no-added-time");
+    let archive = zip_archive(&[
+        Member::stored("spends-the-added-time.exe", &later_lzma().bytes()),
+        Member::stored(
+            "reference-lzma.exe",
+            &loading_its_data_one_byte_in(lzma_fixed_properties().bytes()),
+        ),
     ]);
 
     let scanned = scanned_natively(

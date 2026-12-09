@@ -62,59 +62,97 @@ pub fn names_a_decompressor(entry_code: &[u8; ENTRY_CODE_BYTES]) -> bool {
 
 pub fn unpacked(executable: &PackedExecutable<'_>, image: &mut WorkingImage<'_, '_>) -> Outcome {
     let named = named_stream(executable.entry_code);
-    let mut unpacked = None;
-    for (stream, skew, tried_by) in tries(executable, named) {
-        unpacked = attempted_by(executable, image, tried_by, |image| {
-            decoded_from(executable, image, stream, skew)
-        })
-        .map(|made| (made, tried_by));
-        if unpacked.is_some() || image.work_ran_out() {
-            break;
+    let tries = tries(executable, named);
+    let unpacked = first_decoded(executable, image, &tries.by_the_reference);
+    if image.work_ran_out() {
+        return Outcome::WorkRanOut;
+    }
+    let stub = lzma_stub(executable.entry_code);
+    let current_length = unpacked
+        .as_ref()
+        .map_or(executable.room, UnpackedImage::length);
+    match &stub {
+        Some(stub)
+            if stub.form == LzmaStubForm::TheReferenceRecognises
+                && stub.output_length <= current_length =>
+        {
+            let outcome = lzma_unpacked(
+                executable,
+                image,
+                stub,
+                unpacked.as_ref(),
+                current_length,
+                FoundBy::TheReference,
+            );
+            if unpacked.is_some() || !matches!(outcome, Outcome::NamedButNotDecoded) {
+                return outcome;
+            }
+        }
+        Some(_) | None => {
+            if let Some(made) = unpacked {
+                return Outcome::Unpacked(made, FoundBy::TheReference);
+            }
         }
     }
+    let outcome = match executable.work_beyond_the_reference {
+        Some(beyond) => image.charging_beyond_the_reference(beyond, |image| {
+            unpacked_beyond_the_reference(executable, image, &tries.by_debar_alone, stub.as_ref())
+        }),
+        None => {
+            unpacked_beyond_the_reference(executable, image, &tries.by_debar_alone, stub.as_ref())
+        }
+    };
+    if image.work_beyond_the_reference_ran_out() {
+        return Outcome::WorkBeyondTheReferenceRanOut;
+    }
+    outcome
+}
+
+fn unpacked_beyond_the_reference(
+    executable: &PackedExecutable<'_>,
+    image: &mut WorkingImage<'_, '_>,
+    tries: &[(NrvStream, u32)],
+    stub: Option<&LzmaStub>,
+) -> Outcome {
+    let unpacked = first_decoded(executable, image, tries);
     if image.work_ran_out() {
         return work_ran_out_of(image);
     }
-    let current_length = unpacked
-        .as_ref()
-        .map_or(executable.room, |(made, _)| made.length());
-    if let Some(stub) = lzma_stub(executable.entry_code)
-        && stub.output_length <= current_length
-        && (stub.form == LzmaStubForm::TheReferenceRecognises || unpacked.is_none())
-    {
-        let tried_by = match (stub.form, &unpacked) {
-            (LzmaStubForm::TheReferenceRecognises, None | Some((_, FoundBy::TheReference))) => {
-                FoundBy::TheReference
-            }
-            (LzmaStubForm::TheReferenceRecognises, Some((_, FoundBy::DebarAlone)))
-            | (LzmaStubForm::WrittenByLaterUpx, _) => FoundBy::DebarAlone,
-        };
-        let earlier = unpacked.as_ref().map(|(made, _)| made);
-        let outcome = attempted_by(executable, image, tried_by, |image| {
-            lzma_unpacked(executable, image, &stub, earlier, current_length, tried_by)
-        });
-        if image.work_beyond_the_reference_ran_out() {
-            return Outcome::WorkBeyondTheReferenceRanOut;
-        }
-        return outcome;
+    if let Some(made) = unpacked {
+        return Outcome::Unpacked(made, FoundBy::DebarAlone);
     }
-    match unpacked {
-        Some((made, found_by)) => Outcome::Unpacked(made, found_by),
+    match stub {
+        Some(stub)
+            if stub.form == LzmaStubForm::WrittenByLaterUpx
+                && stub.output_length <= executable.room =>
+        {
+            lzma_unpacked(
+                executable,
+                image,
+                stub,
+                None,
+                executable.room,
+                FoundBy::DebarAlone,
+            )
+        }
+        Some(_) => Outcome::NamedButNotDecoded,
         None if names_a_decompressor(executable.entry_code) => Outcome::NamedButNotDecoded,
         None => Outcome::NothingNamedNorDecoded,
     }
 }
 
-fn attempted_by<T>(
+fn first_decoded(
     executable: &PackedExecutable<'_>,
     image: &mut WorkingImage<'_, '_>,
-    tried_by: FoundBy,
-    attempt: impl FnOnce(&mut WorkingImage<'_, '_>) -> T,
-) -> T {
-    match (tried_by, executable.work_beyond_the_reference) {
-        (FoundBy::DebarAlone, Some(beyond)) => image.charging_beyond_the_reference(beyond, attempt),
-        (FoundBy::DebarAlone, None) | (FoundBy::TheReference, _) => attempt(image),
+    tries: &[(NrvStream, u32)],
+) -> Option<UnpackedImage> {
+    for (stream, skew) in tries {
+        let unpacked = decoded_from(executable, image, *stream, *skew);
+        if unpacked.is_some() || image.work_ran_out() {
+            return unpacked;
+        }
     }
+    None
 }
 
 const fn work_ran_out_of(image: &WorkingImage<'_, '_>) -> Outcome {
@@ -148,37 +186,35 @@ const fn decompressor_of(stream: NrvStream) -> &'static [u8; 24] {
     }
 }
 
-fn tries(
-    executable: &PackedExecutable<'_>,
-    named: Option<NrvStream>,
-) -> Vec<(NrvStream, u32, FoundBy)> {
+fn tries(executable: &PackedExecutable<'_>, named: Option<NrvStream>) -> Tries {
     let loaded_at = loaded_displacement(executable);
-    let mut tries = Vec::new();
+    let mut by_the_reference = Vec::new();
     if let Some(named) = named {
-        tries.push((named, loaded_at));
+        by_the_reference.push((named, loaded_at));
         if loaded_at != 0 {
-            tries.push((named, 0));
+            by_the_reference.push((named, 0));
         }
     }
     for stream in EVERY_NRV_STREAM {
         if Some(stream) != named {
-            tries.push((stream, 0));
-            tries.push((stream, SKEW_OF_THE_SECOND_TRY));
+            by_the_reference.push((stream, 0));
+            by_the_reference.push((stream, SKEW_OF_THE_SECOND_TRY));
         }
     }
-    let mut tries: Vec<_> = tries
+    let by_debar_alone = EVERY_NRV_STREAM
         .into_iter()
-        .map(|(stream, skew)| (stream, skew, FoundBy::TheReference))
+        .map(|stream| (stream, loaded_at))
+        .filter(|tried| !by_the_reference.contains(tried))
         .collect();
-    for stream in EVERY_NRV_STREAM {
-        if !tries
-            .iter()
-            .any(|(tried, skew, _)| (*tried, *skew) == (stream, loaded_at))
-        {
-            tries.push((stream, loaded_at, FoundBy::DebarAlone));
-        }
+    Tries {
+        by_the_reference,
+        by_debar_alone,
     }
-    tries
+}
+
+struct Tries {
+    by_the_reference: Vec<(NrvStream, u32)>,
+    by_debar_alone: Vec<(NrvStream, u32)>,
 }
 
 fn loaded_displacement(executable: &PackedExecutable<'_>) -> u32 {
