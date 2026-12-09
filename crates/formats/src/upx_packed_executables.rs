@@ -167,6 +167,14 @@ fn upx_packed_image_left_unopened(object: &Object<'_>) -> Result<Option<Unsuppor
     Ok(names_upx.then_some(Unsupported::UpxPackedImage))
 }
 
+fn work_beyond_the_reference_ran_out(context: &mut ModuleContext) -> Result<(), ModuleError> {
+    if context.scan_stopped() {
+        return Err(ModuleError::Input(InputError::WorkSpent));
+    }
+    context.reached_silently(Limit::AddedScanTime);
+    Ok(())
+}
+
 fn entry_code_of(
     object: &Object<'_>,
     layout: &PackingLayout,
@@ -258,8 +266,7 @@ fn unpacked_image(
     );
     drop(packed_and_what_follows);
     if matches!(outcome, Outcome::WorkBeyondTheReferenceRanOut) {
-        context.reached_silently(Limit::AddedScanTime);
-        return Ok(None);
+        return work_beyond_the_reference_ran_out(context).map(|()| None);
     }
     let image = image.settled()?;
     match outcome {

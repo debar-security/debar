@@ -45,6 +45,8 @@ pub const FACT: u8 = b'F';
 pub const ADMIT: u8 = b'A';
 pub const QUIET_LIMIT: u8 = b'Q';
 pub const ADDED_SCAN_TIME_SPENT: u8 = b'T';
+pub const ADDED_SCAN_TIME_SPENT_QUIETLY: u8 = b'U';
+pub const READ_PAST_ITS_END: u8 = b'Z';
 pub const ONE_BYTE_READS: u8 = b'B';
 pub const END: u8 = b'.';
 
@@ -346,7 +348,15 @@ impl<'o> Records<'o> {
         match tag {
             QUIET_LIMIT => context.reached_silently(Limit::LargestVbaModule),
             ADDED_SCAN_TIME_SPENT => context.reached(Limit::AddedScanTime),
+            ADDED_SCAN_TIME_SPENT_QUIETLY => context.reached_silently(Limit::AddedScanTime),
             ONE_BYTE_READS => self.read_one_byte_again_and_again()?,
+            READ_PAST_ITS_END => {
+                return Err(ModuleError::Input(InputError::BeyondTheEnd {
+                    offset: self.object.length(),
+                    wanted: 1,
+                    length: self.object.length(),
+                }));
+            }
             _ => return Ok(false),
         }
         Ok(true)
@@ -731,6 +741,18 @@ impl ContainerWriter {
     #[must_use]
     pub fn added_scan_time_spent(mut self) -> Self {
         self.bytes.push(ADDED_SCAN_TIME_SPENT);
+        self
+    }
+
+    #[must_use]
+    pub fn read_past_its_end(mut self) -> Self {
+        self.bytes.push(READ_PAST_ITS_END);
+        self
+    }
+
+    #[must_use]
+    pub fn added_scan_time_spent_quietly(mut self) -> Self {
+        self.bytes.push(ADDED_SCAN_TIME_SPENT_QUIETLY);
         self
     }
 

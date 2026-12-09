@@ -6,7 +6,11 @@
 mod test_container;
 
 use debar_formats::{FormatModule, ZIP_ARCHIVES};
-use debar_image::{Image, KindDescription, MagicTable, ObjectKind, OwnBytes, RecognitionRank};
+use debar_image::{
+    Category, Digest, HashPurpose, HashSignature, HashedSize, Image, Indicator, KindDescription,
+    MagicTable, ObjectKind, OwnBytes, RecognitionRank,
+};
+use debar_matching::{DigestNeed, ObjectDigests};
 use debar_platform::input::InputError;
 use debar_scan::{
     Completion, DeepestLevel, ExtraContentLimits, FinishedObject, FormatModules, Limit, Limits,
@@ -518,5 +522,199 @@ fn added_scan_time_a_module_reports_while_required_content_is_scanned_ends_nothi
             .any(|event| event.limit == Limit::AddedScanTime),
         "{:?}",
         report.limits
+    );
+}
+
+const TRUSTED_LENGTH: u32 = 1 << 20;
+const BYTES_DIGESTED_FOR_A_UNIT: u32 = 256;
+
+fn work_with_a_trust_digest_needed(most_extra_files: u64) -> u64 {
+    let mut member = ContainerWriter::new()
+        .beyond_the_reference(b"bytes only Debar finds")
+        .end()
+        .finish();
+    member.resize(usize::try_from(TRUSTED_LENGTH).unwrap(), b'.');
+    let container = ContainerWriter::new().stored(&member).end().finish();
+    let another_file = ObjectDigests::of(
+        b"a file the databases trust",
+        DigestNeed {
+            sha256: true,
+            ..DigestNeed::default()
+        },
+    );
+    let mut builder = test_container_image_builder().unwrap();
+    builder
+        .add_hash_signature(&HashSignature {
+            purpose: HashPurpose::WholeObjectTrust,
+            category: Category::Malware,
+            size: HashedSize::Exactly(TRUSTED_LENGTH),
+            digest: Digest::Sha256(another_file.sha256.unwrap()),
+            name: "Test.Trusted",
+            indicator: Indicator::Strong,
+        })
+        .unwrap();
+    builder
+        .add_hash_signature(&HashSignature {
+            purpose: HashPurpose::WholeObjectDetection,
+            category: Category::Malware,
+            size: HashedSize::Exactly(TRUSTED_LENGTH),
+            digest: Digest::Sha256(another_file.sha256.unwrap()),
+            name: "Test.Detected",
+            indicator: Indicator::Strong,
+        })
+        .unwrap();
+    let image = builder.finish().unwrap();
+    let image = Image::open(&image).unwrap();
+    let defaults = ScanSettings::default();
+    let settings = ScanSettings {
+        limits: Limits {
+            extra_content: ExtraContentLimits {
+                most_files: most_extra_files,
+                ..defaults.limits.extra_content
+            },
+            ..defaults.limits
+        },
+        ..defaults
+    };
+    let modules: &[&dyn FormatModule] = &[&TEST_CONTAINER_MODULE];
+    scan_with_modules(
+        &image,
+        &Held(&container),
+        &settings,
+        FormatModules::new(modules),
+        &mut Unobserved,
+    )
+    .work_spent
+}
+
+#[test]
+fn a_trust_digest_extra_content_pays_for_is_paid_again_by_required_content() {
+    let queued =
+        work_with_a_trust_digest_needed(ScanSettings::default().limits.extra_content.most_files);
+    let never_queued = work_with_a_trust_digest_needed(0);
+
+    assert!(
+        queued.saturating_sub(never_queued)
+            >= u64::from(TRUSTED_LENGTH / BYTES_DIGESTED_FOR_A_UNIT),
+        "the digest is paid by both meters: {queued} against {never_queued}"
+    );
+}
+
+#[test]
+fn a_part_failing_inside_extra_content_leaves_its_later_siblings_scanned() {
+    let failing = ContainerWriter::new().read_past_its_end().end().finish();
+    let found_only_by_debar = ContainerWriter::new()
+        .stored(&failing)
+        .stored(LATER_BODY)
+        .end()
+        .finish();
+    let container = ContainerWriter::new()
+        .beyond_the_reference(&found_only_by_debar)
+        .end()
+        .finish();
+    let mut builder = test_container_image_builder().unwrap();
+    add_body(&mut builder, "Test.Later", LATER_BODY).unwrap();
+    let image = builder.finish().unwrap();
+    let image = Image::open(&image).unwrap();
+    let modules: &[&dyn FormatModule] = &[&TEST_CONTAINER_MODULE];
+
+    let report = scan_with_modules(
+        &image,
+        &Held(&container),
+        &ScanSettings {
+            matching: Matching::EveryMatch,
+            ..ScanSettings::default()
+        },
+        FormatModules::new(modules),
+        &mut Unobserved,
+    );
+
+    assert_eq!(
+        names_reported(&report),
+        ["Test.Later", "Test.Later", "Test.Later"],
+        "the top-level object, the extra container and its later member: {report:?}"
+    );
+    let limits: Vec<Limit> = report.limits.iter().map(|event| event.limit).collect();
+    assert!(limits.contains(&Limit::ExtraContentFailed), "{limits:?}");
+}
+
+#[test]
+fn added_scan_time_a_module_reports_while_extra_content_is_scanned_ends_the_extra_pass_either_way()
+{
+    for (reported, found_only_by_debar) in [
+        ("alerting", ContainerWriter::new().added_scan_time_spent()),
+        (
+            "silently",
+            ContainerWriter::new().added_scan_time_spent_quietly(),
+        ),
+    ] {
+        let found_only_by_debar = found_only_by_debar.stored(LATER_BODY).end().finish();
+        let container = ContainerWriter::new()
+            .beyond_the_reference(&found_only_by_debar)
+            .end()
+            .finish();
+        let mut builder = test_container_image_builder().unwrap();
+        add_body(&mut builder, "Test.Later", LATER_BODY).unwrap();
+        let image = builder.finish().unwrap();
+        let image = Image::open(&image).unwrap();
+        let settings = ScanSettings {
+            matching: Matching::EveryMatch,
+            ..ScanSettings::default()
+        };
+        let modules: &[&dyn FormatModule] = &[&TEST_CONTAINER_MODULE];
+
+        let report = scan_with_modules(
+            &image,
+            &Held(&container),
+            &settings,
+            FormatModules::new(modules),
+            &mut Unobserved,
+        );
+
+        assert_eq!(
+            names_reported(&report),
+            ["Test.Later"],
+            "{reported}: the top-level object alone, its own bytes holding the body: {report:?}"
+        );
+        assert!(
+            report
+                .limits
+                .iter()
+                .any(|event| event.limit == Limit::AddedScanTime),
+            "{reported}: {:?}",
+            report.limits
+        );
+    }
+}
+
+#[test]
+fn a_shutdown_seen_while_scanning_extra_content_names_no_time_limit() {
+    let first = b"the first part only Debar finds";
+    let mut long_enough_to_check_for_a_stop = vec![b'.'; LONG_ENOUGH_TO_CHECK_FOR_A_STOP];
+    long_enough_to_check_for_a_stop.extend_from_slice(BEYOND_BODY);
+    let container = ContainerWriter::new()
+        .stored(LATER_BODY)
+        .beyond_the_reference(first)
+        .beyond_the_reference(&long_enough_to_check_for_a_stop)
+        .beyond_the_reference(BEYOND_BODY)
+        .end()
+        .finish();
+
+    let stopped = scanned_beyond_the_reference(&container, first);
+
+    assert!(
+        matches!(
+            stopped.completion,
+            Completion::Incomplete(ScanFailure::Stopped(StopReason::ShuttingDown))
+        ),
+        "{stopped:?}"
+    );
+    assert!(
+        !stopped
+            .limits
+            .iter()
+            .any(|event| matches!(event.limit, Limit::AddedScanTime | Limit::ScanTime)),
+        "{:?}",
+        stopped.limits
     );
 }

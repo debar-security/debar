@@ -257,6 +257,7 @@ enum Child {
     Trusted,
     Refused(Limit),
     Queued,
+    FailedOnItsOwn,
     Aborted,
 }
 
@@ -267,6 +268,7 @@ impl Child {
             Self::Trusted => Some(PartOutcome::Trusted),
             Self::Refused(limit) => Some(PartOutcome::Refused(limit)),
             Self::Queued => Some(PartOutcome::Queued),
+            Self::FailedOnItsOwn => Some(PartOutcome::FailedOnItsOwn),
             Self::Aborted => None,
         }
     }
@@ -470,7 +472,11 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         self.finish_layer_after(&flow);
         Ok(match self.popped_after(flow)? {
             Child::Aborted => Flow::Abort,
-            Child::Scanned | Child::Trusted | Child::Refused(_) | Child::Queued => Flow::Continue,
+            Child::Scanned
+            | Child::Trusted
+            | Child::Refused(_)
+            | Child::Queued
+            | Child::FailedOnItsOwn => Flow::Continue,
         })
     }
 
@@ -716,17 +722,20 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             }
             let length = layer.bytes.length();
             let need = whole_object_trust_digest_need(image, length)?;
-            let missing = layer.digests.missing_from(need);
+            let known = layer
+                .digests
+                .joined_with(layer.digests_paid_beyond_the_reference);
+            let missing = known.missing_from(need);
             if !missing.is_empty() {
                 let read_apart = layer.bytes.clone().read_again_and_metered_by(work.clone());
-                layer.digests =
-                    layer
-                        .digests
-                        .joined_with(digests_of(&read_apart, missing, work.clone())?);
+                layer.digests_paid_beyond_the_reference = layer
+                    .digests_paid_beyond_the_reference
+                    .joined_with(digests_of(&read_apart, missing, work.clone())?);
             }
-            if !need.is_empty()
-                && whole_object_trust(image, length, &layer.digests)? == Trust::Trusted
-            {
+            let known = layer
+                .digests
+                .joined_with(layer.digests_paid_beyond_the_reference);
+            if !need.is_empty() && whole_object_trust(image, length, &known)? == Trust::Trusted {
                 return Ok(true);
             }
         }
@@ -834,7 +843,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
                 Ok(None) => return Ok(Flow::Continue),
                 Err(error) => return self.module_stopped(error),
                 Ok(Some(ModuleOutput::Part(part))) => {
-                    let child = self.scan_part(part)?;
+                    let child = self.part_scanned_or_contained(part)?;
                     last_part = child.of_part();
                     if child == Child::Aborted {
                         Flow::Abort
@@ -1025,6 +1034,16 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             }
             ModuleError::Store(StoreError::Refused(limit)) => self.limit_reached(limit),
             ModuleError::Store(StoreError::Fault(fault)) => Err(ScanFailure::Store(fault)),
+        }
+    }
+
+    fn part_scanned_or_contained(&mut self, part: Part<'o>) -> Result<Child, ScanFailure> {
+        match (self.content, self.scan_part(part)) {
+            (Content::Extra, Err(failure)) if failure.ends_only_the_object_it_came_from() => {
+                self.record_the_limit_at(Limit::ExtraContentFailed, self.current().id);
+                Ok(Child::FailedOnItsOwn)
+            }
+            (Content::Required | Content::Extra, scanned) => scanned,
         }
     }
 
@@ -1715,7 +1734,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
                 }
             };
             match child {
-                Child::Scanned | Child::Trusted | Child::Queued => {}
+                Child::Scanned | Child::Trusted | Child::Queued | Child::FailedOnItsOwn => {}
                 Child::Aborted => return Ok(PassEnd::Aborted),
                 Child::Refused(_) => a_rescan_was_refused = true,
             }
@@ -1962,8 +1981,13 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn limit_reached_silently(&mut self, limit: Limit) -> Flow {
+        let limit = self.as_reached(limit);
         self.record_the_limit(limit);
-        Flow::Continue
+        if ends_the_scan(self.content, limit) {
+            Flow::Abort
+        } else {
+            Flow::Continue
+        }
     }
 
     fn record_the_limit(&mut self, limit: Limit) {
@@ -1979,6 +2003,9 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn record_the_limit_at(&mut self, limit: Limit, layer: LayerId) {
+        if self.stopped_and_not_out_of_time(limit) {
+            return;
+        }
         let reached = LimitEvent { limit, layer };
         if !self.limits.contains(&reached) {
             self.limits.push(reached);

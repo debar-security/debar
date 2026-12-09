@@ -95,6 +95,7 @@ pub enum PartOutcome {
     Trusted,
     Refused(Limit),
     Queued,
+    FailedOnItsOwn,
 }
 
 impl<'s> ModuleContext<'s> {
@@ -166,6 +167,14 @@ impl<'s> ModuleContext<'s> {
     #[must_use]
     pub const fn unproved_extra_content(&self) -> UnprovedExtraContent {
         self.unproved_extra_content
+    }
+
+    #[must_use]
+    pub fn scan_stopped(&self) -> bool {
+        self.work.stopped_for().is_some()
+            || self
+                .work_beyond_the_reference()
+                .is_some_and(|work| work.stopped_for().is_some())
     }
 
     #[must_use]

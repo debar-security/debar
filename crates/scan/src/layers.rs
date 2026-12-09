@@ -30,6 +30,7 @@ pub(crate) struct Layer<'o> {
     pub(crate) trusted: bool,
     pub(crate) do_not_cache: bool,
     pub(crate) digests: ObjectDigests,
+    pub(crate) digests_paid_beyond_the_reference: ObjectDigests,
     pub(crate) section_bytes_hashed: u64,
     place: Option<Rc<PlaceInTheTree>>,
 }
@@ -67,6 +68,7 @@ impl<'o> Layer<'o> {
             trusted: false,
             do_not_cache: false,
             digests: ObjectDigests::default(),
+            digests_paid_beyond_the_reference: ObjectDigests::default(),
             section_bytes_hashed: 0,
             place: None,
         }

@@ -656,7 +656,9 @@ fn contained_beyond_the_reference<T>(
 ) -> Result<Option<T>, ModuleError> {
     match read {
         Ok(read) => Ok(Some(read)),
-        Err(ModuleError::Input(InputError::WorkSpent)) if found_by == FoundBy::DebarAlone => {
+        Err(ModuleError::Input(InputError::WorkSpent))
+            if found_by == FoundBy::DebarAlone && !context.scan_stopped() =>
+        {
             context.reached_silently(Limit::AddedScanTime);
             Ok(None)
         }
@@ -676,7 +678,7 @@ mod tests {
     use std::io;
 
     use debar_image::{FoundBy, ObjectKind};
-    use debar_matching::WorkMeter;
+    use debar_matching::{ScanStop, StopReason, WorkMeter};
     use debar_platform::input::InputError;
 
     use super::{CommentState, Entries, State, Walk, contained_beyond_the_reference};
@@ -877,5 +879,26 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn a_shutdown_seen_on_the_walk_beyond_the_reference_fails_the_module() {
+        let held = ProducedBytesHeld::default();
+        let stop = ScanStop::new();
+        stop.request(StopReason::ShuttingDown);
+        let extra = ExtraWork(WorkMeter::stopped_by(None, Some(stop)));
+        let mut context = context(&held).metering_work_beyond_the_reference_by(&extra);
+
+        let stopped = contained_beyond_the_reference(
+            FoundBy::DebarAlone,
+            Err::<(), _>(ModuleError::Input(InputError::WorkSpent)),
+            &mut context,
+        );
+
+        assert!(matches!(
+            stopped,
+            Err(ModuleError::Input(InputError::WorkSpent))
+        ));
+        assert_eq!(context.into_refusals(), Vec::<Reached>::new());
     }
 }
