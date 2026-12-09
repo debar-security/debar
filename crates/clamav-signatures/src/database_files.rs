@@ -6,8 +6,8 @@ use debar_image::{
     BuildError, Category, CertificateRule, ContainerSignature, DatabaseRecord, HashEntryId,
     HashPurpose, HashSignature, IconGroups, ImageBuilder, LogicalOutcome, LogicalSignature,
     MagicTable, PartMemory, Pattern, PatternOutcome, PatternSignature, Placement, ProgramKind,
-    ReportWindows, SignatureGroup, SignatureProgram, TextNormalisation, TypeFinding,
-    UnwantedCategory, UrlRule,
+    ProgramProofBounds, ReportWindows, SignatureGroup, SignatureProgram, TextNormalisation,
+    TypeFinding, UnwantedCategory, UrlRule,
 };
 
 use crate::account::{Account, FileAccount, LineOutcome, ProgramAccount, ProgramReadiness};
@@ -403,6 +403,14 @@ pub fn compile(
     files: &[DatabaseFile<'_>],
     image: &mut ImageBuilder,
 ) -> Result<Account, DatabaseError> {
+    compile_within(files, image, ProgramProofBounds::DEFAULT)
+}
+
+pub fn compile_within(
+    files: &[DatabaseFile<'_>],
+    image: &mut ImageBuilder,
+    proof_bounds: ProgramProofBounds,
+) -> Result<Account, DatabaseError> {
     for group in GROUPS_MATCHED_AGAINST_NORMALISED_TEXT {
         image.match_group_against_normalised_text(group);
     }
@@ -436,6 +444,7 @@ pub fn compile(
         url_rules: Vec::new(),
         startup_program_loaded: false,
         proof_steps: BTreeMap::new(),
+        proof_bounds,
     };
     for (file, kind) in databases {
         match kind {
@@ -487,6 +496,7 @@ struct Loader<'i> {
     url_rules: Vec<UrlRule>,
     startup_program_loaded: bool,
     proof_steps: BTreeMap<String, DatabaseProofSteps>,
+    proof_bounds: ProgramProofBounds,
 }
 
 #[derive(Clone, Copy)]
@@ -1196,8 +1206,9 @@ impl Loader<'_> {
         let database_steps = self
             .proof_steps
             .entry(source.file_name())
-            .or_insert_with(DatabaseProofSteps::for_one_database);
-        let proven_inert = program_inertness::proven_inert(parsed, database_steps);
+            .or_insert_with(|| DatabaseProofSteps::for_one_database(&self.proof_bounds));
+        let proven_inert =
+            program_inertness::proven_inert(parsed, &self.proof_bounds, database_steps);
         let (body, readiness) = match program_lowering::lower(parsed, triggered) {
             Lowering::Runnable(body) => (Some(body), ProgramReadiness::Runnable),
             Lowering::NotYetRunnable(needs) => (None, ProgramReadiness::NotYetRunnable(needs)),

@@ -251,6 +251,9 @@ mod tests {
             image_size: 0,
             keep_previous: 0,
             confinement_required: false,
+            program_proof_values: 1,
+            program_proof_steps: 1,
+            program_proof_database_steps: 1,
         }
     }
 

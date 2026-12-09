@@ -928,12 +928,39 @@ fn triggerless_pdf_hook_copying_into_one_more_value_in_each_of(blocks: u64) -> S
 }
 
 #[test]
-fn a_signature_program_whose_proof_of_inertness_would_pass_a_fixed_bound_is_not_proven_inert_and_is_named_as_a_program_left_unrun()
+fn a_signature_program_whose_proof_of_inertness_would_pass_its_bound_is_not_proven_inert_and_is_named_as_a_program_left_unrun()
  {
-    const REQUIREMENT: &str = "A Signature Program Whose Proof Of Inertness Would Pass A Fixed Bound Is Not Proven Inert And Is Named As A Program Left Unrun";
+    const REQUIREMENT: &str = "A Signature Program Whose Proof Of Inertness Would Pass Its Bound Is Not Proven Inert And Is Named As A Program Left Unrun";
     const HOOK: &str = "local.cbc";
+    let settings = std::process::Command::new(&release_binaries().unwrap().debar)
+        .env_clear()
+        .arg("settings")
+        .output()
+        .unwrap();
+    let listing = String::from_utf8(settings.stdout).unwrap();
+    for (setting, default) in [
+        ("update.program-proof-values", "65536"),
+        ("update.program-proof-steps", "256"),
+        ("update.program-proof-database-steps", "67108864"),
+    ] {
+        assert!(
+            listing
+                .lines()
+                .any(|line| line.contains(setting) && line.contains(default)),
+            "{REQUIREMENT}: {setting} defaults to {default}: {listing}"
+        );
+    }
     let directory = scratch_directory("proof-past-its-bound").unwrap();
-    for (case, blocks, inert) in [("within", 8, true), ("past", 400, false)] {
+    for (case, blocks, options, inert) in [
+        ("within", 8, &[][..], true),
+        ("past the default", 400, &[][..], false),
+        (
+            "past a lowered bound",
+            8,
+            &["--program-proof-values", "4"][..],
+            false,
+        ),
+    ] {
         let databases = directory.join(case);
         std::fs::create_dir(&databases).unwrap();
         write_file(
@@ -946,15 +973,33 @@ fn a_signature_program_whose_proof_of_inertness_would_pass_a_fixed_bound_is_not_
             triggerless_pdf_hook_copying_into_one_more_value_in_each_of(blocks).as_bytes(),
         )
         .unwrap();
-        let compiled = compile(&databases, &directory, case).unwrap();
-        let programs = compiled.account["signature_programs"]["programs"]
+        let image = directory.join(format!("{case}.image"));
+        let account = directory.join(format!("{case}.account.json"));
+        let output = std::process::Command::new(&release_binaries().unwrap().compiler)
+            .arg("--databases")
+            .arg(&databases)
+            .arg("--image")
+            .arg(&image)
+            .arg("--account")
+            .arg(&account)
+            .args(options)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{REQUIREMENT}: {case}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let account: Value = serde_json::from_slice(&std::fs::read(&account).unwrap()).unwrap();
+        let programs = account["signature_programs"]["programs"]
             .as_array()
             .unwrap();
         assert_eq!(programs.len(), 1, "{REQUIREMENT}: {case}");
-        let expected_state = if inert { "inert" } else { "not yet runnable" };
         assert_eq!(
-            programs[0]["state"], expected_state,
-            "{REQUIREMENT}: {case}"
+            programs[0]["state"] == "inert",
+            inert,
+            "{REQUIREMENT}: {case}: {}",
+            programs[0]
         );
 
         let pdf = directory.join(format!("{case}.pdf"));
@@ -963,7 +1008,7 @@ fn a_signature_program_whose_proof_of_inertness_would_pass_a_fixed_bound_is_not_
             .env_clear()
             .arg("scan")
             .arg("--image")
-            .arg(&compiled.image)
+            .arg(&image)
             .arg(&pdf)
             .output()
             .unwrap();

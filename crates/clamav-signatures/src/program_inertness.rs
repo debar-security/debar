@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use debar_image::{Comparison, Width};
+use debar_image::{Comparison, ProgramProofBounds, Width};
 
 use crate::parsed_program::{
     ProgramFunction, ProgramInstruction, ProgramOperand, ProgramOperation,
@@ -13,9 +13,6 @@ use crate::program_text::ParsedProgram;
 
 const ENTRY_FUNCTION: usize = 0;
 const BREAK_VALUE: u64 = 0x000c_ea5e;
-const MOST_PROOF_STEPS_PER_INSTRUCTION: usize = 256;
-const MOST_PROOF_STEPS_PER_DATABASE: usize = 1 << 26;
-const MOST_KNOWN_VALUES_HELD: usize = 1 << 16;
 const CONSTANT_SLOT_BYTES: u32 = 8;
 const WIDEST_KNOWN_BYTES: u32 = 8;
 const COMPARISON_RESULT_BYTES: u32 = 1;
@@ -56,18 +53,28 @@ pub struct DatabaseProofSteps {
 
 impl DatabaseProofSteps {
     #[must_use]
-    pub fn for_one_database() -> Self {
+    pub fn for_one_database(bounds: &ProgramProofBounds) -> Self {
         Self {
-            remaining: MOST_PROOF_STEPS_PER_DATABASE,
+            remaining: as_count(bounds.steps_per_database),
         }
     }
 }
 
-pub fn proven_inert(program: &ParsedProgram<'_>, database: &mut DatabaseProofSteps) -> bool {
-    let mut bounds = ProofBounds::for_program(program, database.remaining);
-    let proof = prove_inert(program, &mut bounds);
-    database.remaining = database.remaining.saturating_sub(bounds.steps_taken());
+pub fn proven_inert(
+    program: &ParsedProgram<'_>,
+    bounds: &ProgramProofBounds,
+    database: &mut DatabaseProofSteps,
+) -> bool {
+    let mut proof_bounds = ProofBounds::for_program(program, bounds, database.remaining);
+    let proof = prove_inert(program, &mut proof_bounds);
+    database.remaining = database
+        .remaining
+        .saturating_sub(proof_bounds.steps_taken());
     proof.is_ok()
+}
+
+fn as_count(bound: u64) -> usize {
+    usize::try_from(bound).unwrap_or(usize::MAX)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,10 +124,15 @@ impl CalleesReached {
 struct ProofBounds {
     steps_allowed: usize,
     steps_remaining: usize,
+    most_known_values: usize,
 }
 
 impl ProofBounds {
-    fn for_program(program: &ParsedProgram<'_>, database_remaining: usize) -> Self {
+    fn for_program(
+        program: &ParsedProgram<'_>,
+        bounds: &ProgramProofBounds,
+        database_remaining: usize,
+    ) -> Self {
         let instructions = program
             .functions
             .iter()
@@ -128,11 +140,12 @@ impl ProofBounds {
             .map(Vec::len)
             .fold(1usize, usize::saturating_add);
         let steps_allowed = instructions
-            .saturating_mul(MOST_PROOF_STEPS_PER_INSTRUCTION)
+            .saturating_mul(as_count(bounds.steps_per_instruction))
             .min(database_remaining);
         Self {
             steps_allowed,
             steps_remaining: steps_allowed,
+            most_known_values: as_count(bounds.known_values),
         }
     }
 
@@ -148,8 +161,8 @@ impl ProofBounds {
         Ok(())
     }
 
-    fn hold(known_values: usize) -> Result<(), NotProven> {
-        if known_values > MOST_KNOWN_VALUES_HELD {
+    fn hold(&self, known_values: usize) -> Result<(), NotProven> {
+        if known_values > self.most_known_values {
             return Err(NotProven::PastAProofBound);
         }
         Ok(())
@@ -239,9 +252,9 @@ impl<'p> FunctionProof<'p> {
     ) -> Result<(), NotProven> {
         let block_count = self.function.blocks.len();
         let mut entries: Vec<Option<FrameKnowledge>> = vec![None; block_count];
+        bounds.hold(self.function.constants.len())?;
         let on_entry = self.knowledge_on_entry()?;
         let mut stored = on_entry.len();
-        ProofBounds::hold(stored)?;
         *entries.first_mut().ok_or(NotProven::Unproven)? = Some(on_entry);
         let mut queued = vec![false; block_count];
         let mut queue = vec![0usize];
@@ -262,7 +275,7 @@ impl<'p> FunctionProof<'p> {
                 let changed = match entry {
                     None => {
                         stored = stored.saturating_add(knowledge.len());
-                        ProofBounds::hold(stored)?;
+                        bounds.hold(stored)?;
                         *entry = Some(knowledge.clone());
                         true
                     }
@@ -309,7 +322,7 @@ impl<'p> FunctionProof<'p> {
     ) -> Result<Vec<usize>, NotProven> {
         for instruction in instructions {
             bounds.take(1)?;
-            ProofBounds::hold(stored.saturating_add(knowledge.len()))?;
+            bounds.hold(stored.saturating_add(knowledge.len()))?;
             if let Next::Leaves(successors) = self.step(instruction, knowledge, callees)? {
                 return Ok(successors);
             }
@@ -317,7 +330,6 @@ impl<'p> FunctionProof<'p> {
         Err(NotProven::Unproven)
     }
 
-    #[expect(clippy::too_many_lines)]
     fn step(
         &self,
         instruction: &ProgramInstruction,
@@ -328,41 +340,17 @@ impl<'p> FunctionProof<'p> {
         let class = width_class(instruction.result_type);
         let destination = instruction.destination;
         match instruction.operation {
-            Op::CompareEqual => self.compare(instruction, knowledge, Comparison::Equal)?,
-            Op::CompareNotEqual => self.compare(instruction, knowledge, Comparison::NotEqual)?,
-            Op::CompareUnsignedGreater => {
-                self.compare(instruction, knowledge, Comparison::UnsignedGreater)?;
-            }
-            Op::CompareUnsignedGreaterOrEqual => {
-                self.compare(instruction, knowledge, Comparison::UnsignedGreaterOrEqual)?;
-            }
-            Op::CompareUnsignedLess => {
-                self.compare(instruction, knowledge, Comparison::UnsignedLess)?;
-            }
-            Op::CompareUnsignedLessOrEqual => {
-                self.compare(instruction, knowledge, Comparison::UnsignedLessOrEqual)?;
-            }
-            Op::CompareSignedGreater => {
-                self.compare(instruction, knowledge, Comparison::SignedGreater)?;
-            }
-            Op::CompareSignedGreaterOrEqual => {
-                self.compare(instruction, knowledge, Comparison::SignedGreaterOrEqual)?;
-            }
-            Op::CompareSignedLessOrEqual => {
-                self.compare(instruction, knowledge, Comparison::SignedLessOrEqual)?;
-            }
-            Op::CompareSignedLess => {
-                self.compare(instruction, knowledge, Comparison::SignedLess)?;
-            }
-            Op::Copy => {
-                let ProgramOperand::Value(target) = operand(instruction, 1)? else {
-                    knowledge.forget_everything();
-                    return Ok(Next::Continue);
-                };
-                let target_class = width_class(self.declared_type(target)?);
-                let copied = self.read(knowledge, operand(instruction, 0)?, target_class)?;
-                self.write(knowledge, target, class_bytes(target_class), copied)?;
-            }
+            Op::CompareEqual
+            | Op::CompareNotEqual
+            | Op::CompareUnsignedGreater
+            | Op::CompareUnsignedGreaterOrEqual
+            | Op::CompareUnsignedLess
+            | Op::CompareUnsignedLessOrEqual
+            | Op::CompareSignedGreater
+            | Op::CompareSignedGreaterOrEqual
+            | Op::CompareSignedLessOrEqual
+            | Op::CompareSignedLess => self.compare(instruction, knowledge)?,
+            Op::Copy => self.copy(instruction, knowledge)?,
             Op::IsBigEndian => self.write(
                 knowledge,
                 destination,
@@ -399,44 +387,63 @@ impl<'p> FunctionProof<'p> {
             Op::Store | Op::MemorySet | Op::MemoryCopy | Op::MemoryMove => {
                 knowledge.forget_everything();
             }
-            Op::CallFunction => {
-                knowledge.forget_everything();
-                let callee = instruction
-                    .callee
-                    .and_then(|callee| usize::try_from(callee).ok())
-                    .ok_or(NotProven::Unproven)?;
-                callees.reach(callee)?;
-            }
+            Op::CallFunction => call_function(instruction, knowledge, callees)?,
             Op::CallApi => self.host_call(instruction, knowledge)?,
-            Op::Branch => {
-                let condition = self.read(knowledge, operand(instruction, 0)?, Width::Bit)?;
-                let taken = match condition {
-                    Some(0) => vec![block(instruction, 1)?],
-                    Some(_) => vec![block(instruction, 0)?],
-                    None => vec![block(instruction, 0)?, block(instruction, 1)?],
-                };
-                return Ok(Next::Leaves(taken));
-            }
+            Op::Branch => return self.branch(instruction, knowledge),
             Op::Jump => return Ok(Next::Leaves(vec![block(instruction, 0)?])),
-            Op::Return => {
-                if self.entry {
-                    let returned = self.read(knowledge, operand(instruction, 0)?, class)?;
-                    hook_result_has_no_effect(
-                        returned.and_then(|value| self.hook_result(class, value)),
-                    )?;
-                }
-                return Ok(Next::Leaves(Vec::new()));
-            }
-            Op::ReturnVoid => {
-                if self.entry {
-                    let untouched = self.hook_result_slot_starts_zeroed().then_some(0);
-                    hook_result_has_no_effect(untouched)?;
-                }
-                return Ok(Next::Leaves(Vec::new()));
-            }
+            Op::Return => return self.returned(instruction, knowledge),
+            Op::ReturnVoid => return self.returned_nothing(),
             Op::Abort => return Ok(Next::Leaves(Vec::new())),
         }
         Ok(Next::Continue)
+    }
+
+    fn copy(
+        &self,
+        instruction: &ProgramInstruction,
+        knowledge: &mut FrameKnowledge,
+    ) -> Result<(), NotProven> {
+        let ProgramOperand::Value(target) = operand(instruction, 1)? else {
+            knowledge.forget_everything();
+            return Ok(());
+        };
+        let target_class = width_class(self.declared_type(target)?);
+        let copied = self.read(knowledge, operand(instruction, 0)?, target_class)?;
+        self.write(knowledge, target, class_bytes(target_class), copied)
+    }
+
+    fn branch(
+        &self,
+        instruction: &ProgramInstruction,
+        knowledge: &FrameKnowledge,
+    ) -> Result<Next, NotProven> {
+        let condition = self.read(knowledge, operand(instruction, 0)?, Width::Bit)?;
+        let taken = match condition {
+            Some(0) => vec![block(instruction, 1)?],
+            Some(_) => vec![block(instruction, 0)?],
+            None => vec![block(instruction, 0)?, block(instruction, 1)?],
+        };
+        Ok(Next::Leaves(taken))
+    }
+
+    fn returned(
+        &self,
+        instruction: &ProgramInstruction,
+        knowledge: &FrameKnowledge,
+    ) -> Result<Next, NotProven> {
+        if self.entry {
+            let class = width_class(instruction.result_type);
+            let value = self.read(knowledge, operand(instruction, 0)?, class)?;
+            hook_result_has_no_effect(value.and_then(|value| self.hook_result(class, value)))?;
+        }
+        Ok(Next::Leaves(Vec::new()))
+    }
+
+    fn returned_nothing(&self) -> Result<Next, NotProven> {
+        if self.entry {
+            hook_result_has_no_effect(self.hook_result_slot_starts_zeroed().then_some(0))?;
+        }
+        Ok(Next::Leaves(Vec::new()))
     }
 
     fn host_call(
@@ -487,8 +494,8 @@ impl<'p> FunctionProof<'p> {
         &self,
         instruction: &ProgramInstruction,
         knowledge: &mut FrameKnowledge,
-        comparison: Comparison,
     ) -> Result<(), NotProven> {
+        let comparison = comparison_of(instruction.operation).ok_or(NotProven::Unproven)?;
         let class = width_class(instruction.result_type);
         let left = self.read(knowledge, operand(instruction, 0)?, class)?;
         let right = self.read(knowledge, operand(instruction, 1)?, class)?;
@@ -582,6 +589,75 @@ fn hook_result_has_no_effect(result: Option<u64>) -> Result<(), NotProven> {
     }
 }
 
+fn call_function(
+    instruction: &ProgramInstruction,
+    knowledge: &mut FrameKnowledge,
+    callees: &mut CalleesReached,
+) -> Result<(), NotProven> {
+    knowledge.forget_everything();
+    let callee = instruction
+        .callee
+        .and_then(|callee| usize::try_from(callee).ok())
+        .ok_or(NotProven::Unproven)?;
+    callees.reach(callee)
+}
+
+fn comparison_of(operation: ProgramOperation) -> Option<Comparison> {
+    use ProgramOperation as Op;
+    Some(match operation {
+        Op::CompareEqual => Comparison::Equal,
+        Op::CompareNotEqual => Comparison::NotEqual,
+        Op::CompareUnsignedGreater => Comparison::UnsignedGreater,
+        Op::CompareUnsignedGreaterOrEqual => Comparison::UnsignedGreaterOrEqual,
+        Op::CompareUnsignedLess => Comparison::UnsignedLess,
+        Op::CompareUnsignedLessOrEqual => Comparison::UnsignedLessOrEqual,
+        Op::CompareSignedGreater => Comparison::SignedGreater,
+        Op::CompareSignedGreaterOrEqual => Comparison::SignedGreaterOrEqual,
+        Op::CompareSignedLessOrEqual => Comparison::SignedLessOrEqual,
+        Op::CompareSignedLess => Comparison::SignedLess,
+        Op::Add
+        | Op::Subtract
+        | Op::Multiply
+        | Op::UnsignedDivide
+        | Op::SignedDivide
+        | Op::UnsignedRemainder
+        | Op::SignedRemainder
+        | Op::ShiftLeft
+        | Op::LogicalShiftRight
+        | Op::ArithmeticShiftRight
+        | Op::And
+        | Op::Or
+        | Op::Xor
+        | Op::Truncate
+        | Op::SignExtend
+        | Op::ZeroExtend
+        | Op::Branch
+        | Op::Jump
+        | Op::Return
+        | Op::ReturnVoid
+        | Op::Select
+        | Op::CallFunction
+        | Op::CallApi
+        | Op::Copy
+        | Op::ElementPointer
+        | Op::ElementPointerFromStart
+        | Op::ElementPointerNested
+        | Op::Store
+        | Op::Load
+        | Op::MemorySet
+        | Op::MemoryCopy
+        | Op::MemoryMove
+        | Op::MemoryCompare
+        | Op::IsBigEndian
+        | Op::Abort
+        | Op::ByteSwap16
+        | Op::ByteSwap32
+        | Op::ByteSwap64
+        | Op::PointerDifference32
+        | Op::PointerToInteger64 => return None,
+    })
+}
+
 fn operand(instruction: &ProgramInstruction, index: usize) -> Result<ProgramOperand, NotProven> {
     instruction
         .operands
@@ -669,10 +745,9 @@ mod tests {
 
     use debar_image::ProgramKind;
 
-    use super::{
-        DatabaseProofSteps, MOST_KNOWN_VALUES_HELD, NotProven, ProofBounds, prove_inert,
-        proven_inert,
-    };
+    use debar_image::ProgramProofBounds;
+
+    use super::{DatabaseProofSteps, NotProven, ProofBounds, prove_inert, proven_inert};
     use crate::parsed_program::{
         ProgramConstant, ProgramFunction, ProgramInstruction, ProgramOperand, ProgramOperation,
         ProgramValue,
@@ -827,7 +902,12 @@ mod tests {
     }
 
     fn inert(program: &ParsedProgram<'_>) -> bool {
-        proven_inert(program, &mut DatabaseProofSteps::for_one_database())
+        let bounds = ProgramProofBounds::DEFAULT;
+        proven_inert(
+            program,
+            &bounds,
+            &mut DatabaseProofSteps::for_one_database(&bounds),
+        )
     }
 
     fn instruction(
@@ -1115,9 +1195,10 @@ mod tests {
         let program = hook(vec![entry.parsed()]);
         assert!(
             usize::from(jumps).saturating_mul(usize::try_from(copies).unwrap_or(0))
-                > MOST_KNOWN_VALUES_HELD
+                > usize::try_from(ProgramProofBounds::DEFAULT.known_values).unwrap_or(0)
         );
-        let mut bounds = ProofBounds::for_program(&program, usize::MAX);
+        let mut bounds =
+            ProofBounds::for_program(&program, &ProgramProofBounds::DEFAULT, usize::MAX);
         assert_eq!(
             prove_inert(&program, &mut bounds),
             Err(NotProven::PastAProofBound)
@@ -1129,11 +1210,27 @@ mod tests {
     fn a_database_whose_proof_steps_are_spent_proves_no_further_program_inert() {
         let program = acting_only_at_an_old_level(names);
         assert!(inert(&program));
+        let bounds = ProgramProofBounds::DEFAULT;
         let mut spent = DatabaseProofSteps { remaining: 0 };
-        assert!(!proven_inert(&program, &mut spent));
-        let mut database = DatabaseProofSteps::for_one_database();
+        assert!(!proven_inert(&program, &bounds, &mut spent));
+        let mut database = DatabaseProofSteps::for_one_database(&bounds);
         let before = database.remaining;
-        assert!(proven_inert(&program, &mut database));
+        assert!(proven_inert(&program, &bounds, &mut database));
         assert!(database.remaining < before);
+    }
+
+    #[test]
+    fn a_function_with_more_constants_than_the_proof_may_hold_is_not_proven_inert() {
+        let program = acting_only_at_an_old_level(names);
+        let bounds = ProgramProofBounds {
+            known_values: 1,
+            ..ProgramProofBounds::DEFAULT
+        };
+        let mut proof_bounds = ProofBounds::for_program(&program, &bounds, usize::MAX);
+        assert_eq!(
+            prove_inert(&program, &mut proof_bounds),
+            Err(NotProven::PastAProofBound)
+        );
+        assert_eq!(proof_bounds.steps_taken(), 0);
     }
 }

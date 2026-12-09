@@ -360,6 +360,25 @@ pub struct PointerNumbering {
     pub renumbered_on_return: bool,
 }
 
+pub const DEFAULT_PROGRAM_PROOF_VALUES: u64 = 1 << 16;
+pub const DEFAULT_PROGRAM_PROOF_STEPS: u64 = 256;
+pub const DEFAULT_PROGRAM_PROOF_DATABASE_STEPS: u64 = 1 << 26;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProgramProofBounds {
+    pub known_values: u64,
+    pub steps_per_instruction: u64,
+    pub steps_per_database: u64,
+}
+
+impl ProgramProofBounds {
+    pub const DEFAULT: Self = Self {
+        known_values: DEFAULT_PROGRAM_PROOF_VALUES,
+        steps_per_instruction: DEFAULT_PROGRAM_PROOF_STEPS,
+        steps_per_database: DEFAULT_PROGRAM_PROOF_DATABASE_STEPS,
+    };
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProgramRules {
     pub pointers: PointerNumbering,
