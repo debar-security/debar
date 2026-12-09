@@ -16,6 +16,22 @@ if [ "$#" -eq 0 ]; then
     set -- bash
 fi
 
+sccache=
+if [ -z "${CI:-}" ]; then
+    set -- sh -c '
+        for shard in 1 2 3 4; do
+            exec 9>"/sccache/$shard.lock"
+            if flock --nonblock 9; then
+                export RUSTC_WRAPPER=sccache SCCACHE_DIR="/sccache/$shard" SCCACHE_CACHE_SIZE=4G
+                exec "$@"
+            fi
+        done
+        exec 9>&-
+        exec "$@"
+    ' in-toolchain "$@"
+    sccache=yes
+fi
+
 set -- \
     --volume "$repository:/work" \
     --workdir /work \
@@ -26,16 +42,8 @@ set -- \
     --env GH_TOKEN \
     "$image" "$@"
 
-# Locally every worktree mounts at /work, so sccache shares compiled
-# dependencies across worktrees. CI runners start with an empty cache, where
-# the wrapper would only add overhead, so CI builds run unwrapped as before.
-if [ -z "${CI:-}" ]; then
-    set -- \
-        --volume debar-sccache:/sccache \
-        --env SCCACHE_DIR=/sccache \
-        --env SCCACHE_CACHE_SIZE=15G \
-        --env RUSTC_WRAPPER=sccache \
-        "$@"
+if [ -n "$sccache" ]; then
+    set -- --volume debar-sccache:/sccache "$@"
 fi
 
 git_common_directory="$(git -C "$repository" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
