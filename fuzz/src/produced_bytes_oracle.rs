@@ -621,6 +621,7 @@ mod tests {
             reported: Vec::new(),
             limits: Vec::new(),
             ending,
+            pages_opened_from_the_spill: 0,
         }
     }
 

@@ -48,6 +48,9 @@ fn measure() -> Outcome<()> {
     let hops = scatter_the_first_child_s_chain(&mut scattered, layout)?;
     let in_order = gzipped(&directory.join("in-order.gz"), &document)?;
     let out_of_order = gzipped(&directory.join("scattered.gz"), &scattered)?;
+    for file in [&in_order, &out_of_order] {
+        stream_reaches_matching_spilled(&debar, &image, file)?;
+    }
 
     println!(
         "miss-cost on {} ({}): an OLE2 stream of {STREAM_BYTES} bytes in a gzip file, its {hops} sectors in order or scattered, median of {RUNS} runs of `debar scan`",
@@ -97,11 +100,33 @@ fn gzipped(path: &Path, bytes: &[u8]) -> Outcome<PathBuf> {
     Ok(path.to_path_buf())
 }
 
+fn stream_reaches_matching_spilled(debar: &Path, image: &Path, file: &Path) -> Outcome<()> {
+    let output = Command::new(debar)
+        .env_clear()
+        .current_dir(workspace_root())
+        .arg("matched-content")
+        .arg("--image")
+        .arg(image)
+        .arg("--memory.produced-bytes=0B")
+        .arg(file)
+        .output()?;
+    let whole_stream = format!("\"length\":{STREAM_BYTES}");
+    if !output.status.success() || !String::from_utf8_lossy(&output.stdout).contains(&whole_stream)
+    {
+        return Err(Failure(format!(
+            "{} does not hand matching its OLE2 stream of {STREAM_BYTES} bytes, so its scans measure no sector hops",
+            file.display()
+        )));
+    }
+    Ok(())
+}
+
 fn median_seconds(debar: &Path, image: &Path, file: &Path, held: &str) -> Outcome<f64> {
     let mut seconds = Vec::with_capacity(RUNS);
     for _ in 0..RUNS {
         let started = Instant::now();
         let output = Command::new(debar)
+            .env_clear()
             .current_dir(workspace_root())
             .arg("scan")
             .arg("--image")

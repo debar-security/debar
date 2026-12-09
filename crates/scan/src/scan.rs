@@ -145,6 +145,7 @@ fn scan_stopped_by(
         Arc::clone(settings.spill.0),
         settings.kept_bytes_settings(),
         &held_by_modules,
+        ledger.shared_work(),
     );
     let mut scan = Scan {
         image,
@@ -684,8 +685,10 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         work: impl FnOnce(&mut Self) -> Result<T, ScanFailure>,
     ) -> Result<(T, TrustsWork), ScanFailure> {
         let the_scans_ledger = self.ledger.charging_trust_instead(trust_work.clone());
+        let the_scans_store_work = self.kept.charge_to(trust_work.clone());
         let outputs_before = (self.uncounted_outputs, self.uncounted_outputs_allowed);
         let done = work(self);
+        self.kept.charge_to(the_scans_store_work);
         let ended_or_not = if self.ledger.signature_trusts_work_ended() {
             self.layers.mark_each_from_the_current_up_not_to_be_cached();
             TrustsWork::Ended
@@ -2162,6 +2165,9 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn trust_declined_for(&mut self, limit: Limit) -> Flow {
+        if limit == Limit::ScanTime {
+            return self.limit_reached_silently(limit);
+        }
         self.signature_trust_withdrawn = true;
         if self.ledger.charges_signature_trust() {
             self.end_signature_trusts_work();
@@ -2410,6 +2416,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             facts: self.facts,
             not_scanned: self.not_scanned,
             work_spent: self.ledger.work_spent(),
+            pages_opened_from_the_spill: self.kept.pages_opened_from_the_spill(),
         }
     }
 
