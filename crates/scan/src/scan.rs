@@ -188,6 +188,7 @@ fn scan_stopped_by(
         WhenMemoryIsFull::Spill(Arc::clone(settings.spill.0)),
         settings.kept_bytes_settings(),
         &held_by_modules,
+        ledger.shared_work(),
     );
     let extra_work = ExtraWork::allowing(
         settings.limits.extra_content.longest_added_scan,
@@ -201,6 +202,7 @@ fn scan_stopped_by(
             refused_past: None,
         },
         &held_beyond_the_reference,
+        extra_work.meter(),
     );
     let mut scan = Scan {
         image,
@@ -2311,6 +2313,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
                 .ledger
                 .work_spent()
                 .saturating_add(self.extra_work.spent()),
+            pages_opened_from_the_spill: self.kept.pages_opened_from_the_spill(),
         }
     }
 

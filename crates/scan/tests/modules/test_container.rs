@@ -34,6 +34,7 @@ const INVERTED_VIEW: u8 = 1;
 pub const REPEATED: u8 = b'R';
 pub const REGENERATED: u8 = b'G';
 pub const CHARGED: u8 = b'C';
+pub const KEPT: u8 = b'K';
 pub const DECODED: u8 = b'D';
 pub const STORED: u8 = b'S';
 pub const BEYOND_THE_REFERENCE: u8 = b'O';
@@ -48,7 +49,7 @@ pub const ADDED_SCAN_TIME_SPENT: u8 = b'T';
 pub const ADDED_SCAN_TIME_SPENT_QUIETLY: u8 = b'U';
 pub const READ_PAST_ITS_END: u8 = b'Z';
 pub const WINDOW_PAST_ITS_OBJECT: u8 = b'Y';
-pub const MANY_ENTRIES: u8 = b'K';
+pub const MANY_ENTRIES: u8 = b'M';
 pub const MOST_ENTRIES_AT_ONCE: u64 = 1_024;
 pub const ONE_BYTE_READS: u8 = b'B';
 pub const END: u8 = b'.';
@@ -106,6 +107,12 @@ impl FormatModule for TestContainer {
     }
 }
 
+fn kept<'o>(bytes: &[u8], context: &mut ModuleContext) -> Result<ModuleOutput<'o>, ModuleError> {
+    let mut production = context.produce()?;
+    production.write(bytes)?;
+    Ok(PartBytes::Kept(production.finished()).into_part(None))
+}
+
 struct Records<'o> {
     object: Object<'o>,
     at: u64,
@@ -121,17 +128,17 @@ impl<'o> PartSource<'o> for Records<'o> {
         if context.last_part() == Some(PartOutcome::Refused(Limit::MostFiles)) {
             return Ok(None);
         }
-        if self.entries_left > 0 {
-            self.entries_left = self.entries_left.saturating_sub(1);
-            return Ok(Some(ModuleOutput::Entry(ContainerEntry {
-                name: None,
-                compressed_size: 0,
-                real_size: 0,
-                encrypted: false,
-                position: self.entries,
-            })));
-        }
         loop {
+            if self.entries_left > 0 {
+                self.entries_left = self.entries_left.saturating_sub(1);
+                return Ok(Some(ModuleOutput::Entry(ContainerEntry {
+                    name: None,
+                    compressed_size: 0,
+                    real_size: 0,
+                    encrypted: false,
+                    position: self.entries,
+                })));
+            }
             if self.at >= self.object.length() {
                 return Ok(None);
             }
@@ -149,10 +156,6 @@ impl<'o> PartSource<'o> for Records<'o> {
                 WINDOW_PAST_ITS_OBJECT => {
                     let offset = self.object.length().saturating_add(1);
                     PartBytes::Window { offset, length: 1 }.into_part(None)
-                }
-                MANY_ENTRIES => {
-                    self.entries_left = self.number()?.min(MOST_ENTRIES_AT_ONCE);
-                    return self.next(context);
                 }
                 PRODUCED => {
                     let length = self.short()?;
@@ -193,6 +196,7 @@ impl<'o> PartSource<'o> for Records<'o> {
                     continue;
                 }
                 REGENERATED | DECODED | CHARGED => self.regenerated(tag, context)?.into_part(None),
+                KEPT => kept(&self.counted_bytes()?, context)?,
                 VIEW => {
                     let offset = self.number()?;
                     let length = self.number()?;
@@ -373,6 +377,7 @@ impl<'o> Records<'o> {
             ADDED_SCAN_TIME_SPENT => context.reached(Limit::AddedScanTime),
             ADDED_SCAN_TIME_SPENT_QUIETLY => context.reached_silently(Limit::AddedScanTime),
             ONE_BYTE_READS => self.read_one_byte_again_and_again()?,
+            MANY_ENTRIES => self.entries_left = self.number()?.min(MOST_ENTRIES_AT_ONCE),
             READ_PAST_ITS_END => {
                 return Err(ModuleError::Input(InputError::BeyondTheEnd {
                     offset: self.object.length(),
@@ -727,6 +732,12 @@ impl ContainerWriter {
     pub fn decoded_through_filters(mut self, bytes: &[u8], filters: u8) -> Self {
         self.bytes.push(DECODED);
         self.bytes.push(filters);
+        self.number(bytes.length()).raw(bytes)
+    }
+
+    #[must_use]
+    pub fn kept(mut self, bytes: &[u8]) -> Self {
+        self.bytes.push(KEPT);
         self.number(bytes.length()).raw(bytes)
     }
 

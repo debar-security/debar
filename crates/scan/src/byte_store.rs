@@ -8,10 +8,11 @@ use std::sync::Arc;
 use debar_formats::{
     ByteStore, ChargedRoom, Limit, ProducedBytesHeld, Production, StoreError, StoreFault,
 };
+use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
 use debar_platform::spill::{
-    CHUNK_BYTES, ChunkPlace, PAGE_BYTES, PageInChunk, SLOT_BYTES, Seal, Slot, SpillFile,
-    SpilledContent,
+    CHUNK_BYTES, ChunkPlace, PAGE_BYTES, PAGES_PER_CHUNK, PageInChunk, SLOT_BYTES, Seal, Slot,
+    SpillFile, SpillReadError, SpilledContent,
 };
 
 use crate::byte_store::open_pages::{OPEN_PAGES_BYTES, OpenPages};
@@ -50,6 +51,7 @@ pub struct KeptBytes {
     when_full: WhenMemoryIsFull,
     settings: KeptBytesSettings,
     held: ProducedBytesHeld,
+    work: WorkMeter,
 }
 
 struct SharedStack {
@@ -63,18 +65,26 @@ impl KeptBytes {
         when_full: WhenMemoryIsFull,
         settings: KeptBytesSettings,
         held: &ProducedBytesHeld,
+        work: WorkMeter,
     ) -> Self {
         Self {
             stack: OnceCell::new(),
             when_full,
             settings,
             held: held.clone(),
+            work,
         }
     }
 
     pub fn make_room_for_admitted(&self, bytes: u64) -> Result<(), StoreFault> {
         self.stack.get().map_or(Ok(()), |stack| {
             stack.stack.borrow_mut().give_back_memory(bytes)
+        })
+    }
+
+    pub fn pages_opened_from_the_spill(&self) -> u64 {
+        self.stack.get().map_or(0, |stack| {
+            stack.stack.borrow().pages_opened_from_the_spill.get()
         })
     }
 
@@ -99,6 +109,8 @@ impl KeptBytes {
                     units: Vec::new(),
                     producing: false,
                     held: self.held.clone(),
+                    work: self.work.clone(),
+                    pages_opened_from_the_spill: Cell::new(0),
                     settings: self.settings,
                     fault: None,
                     chunks_held: 0,
@@ -205,6 +217,8 @@ struct Stack {
     units: Vec<UnitPlace>,
     producing: bool,
     held: ProducedBytesHeld,
+    work: WorkMeter,
+    pages_opened_from_the_spill: Cell<u64>,
     settings: KeptBytesSettings,
     fault: Option<StoreFault>,
     chunks_held: u64,
@@ -443,10 +457,17 @@ impl Stack {
             Some(&Chunk::Spilled { slot, seal }) => {
                 let mut bytes = vec![0; CHUNK_BYTES];
                 if let Some(spilled) = self.spilled.as_deref_mut() {
-                    spilled
-                        .file
-                        .open_chunk(slot, place_of(index), seal, &mut bytes)
-                        .map_err(|error| StoreError::Fault(StoreFault::SpillUnreadable(error)))?;
+                    opened_from_the_spill(
+                        &self.work,
+                        &self.pages_opened_from_the_spill,
+                        PAGES_IN_A_CHUNK,
+                        || {
+                            spilled
+                                .file
+                                .open_chunk(slot, place_of(index), seal, &mut bytes)
+                        },
+                    )
+                    .map_err(OpeningFailure::while_writing)?;
                     spilled.slots.give_back(slot);
                 }
                 if let Some(chunk) = self.chunks.get_mut(index) {
@@ -540,10 +561,27 @@ impl Stack {
         else {
             return Ok(0);
         };
-        let opened = open_pages.page(seal, page, |bytes| {
-            file.open_page(slot, place_of(index), seal, page, bytes)
-        });
-        let page_bytes = opened.map_err(InputError::SpillUnreadable)?;
+        let work = &self.work;
+        let pages_opened = &self.pages_opened_from_the_spill;
+        let mut opened_uncharged = Vec::new();
+        let page_bytes: &[u8] = if work.charging() {
+            open_pages
+                .page(seal, page, |bytes| {
+                    opened_from_the_spill(work, pages_opened, 1, || {
+                        file.open_page(slot, place_of(index), seal, page, bytes)
+                    })
+                })
+                .map_err(OpeningFailure::while_reading)?
+        } else if let Some(open) = open_pages.already_open(seal, page) {
+            open
+        } else {
+            opened_uncharged.resize(PAGE_BYTES, 0);
+            opened_from_the_spill(work, pages_opened, 1, || {
+                file.open_page(slot, place_of(index), seal, page, &mut opened_uncharged)
+            })
+            .map_err(OpeningFailure::while_reading)?;
+            &opened_uncharged
+        };
         let available = page_bytes.get(within_the_page..).unwrap_or_default();
         let copied = available.len().min(into.len());
         if let (Some(to), Some(from)) = (into.get_mut(..copied), available.get(..copied)) {
@@ -551,6 +589,43 @@ impl Stack {
         }
         Ok(copied)
     }
+}
+
+const PAGES_IN_A_CHUNK: u64 = widened(PAGES_PER_CHUNK);
+
+enum OpeningFailure {
+    WorkSpent,
+    Unreadable(SpillReadError),
+}
+
+impl OpeningFailure {
+    fn while_reading(self) -> InputError {
+        match self {
+            Self::WorkSpent => InputError::WorkSpent,
+            Self::Unreadable(error) => InputError::SpillUnreadable(error),
+        }
+    }
+
+    fn while_writing(self) -> StoreError {
+        match self {
+            Self::WorkSpent => StoreError::Refused(Limit::ScanTime),
+            Self::Unreadable(error) => StoreError::Fault(StoreFault::SpillUnreadable(error)),
+        }
+    }
+}
+
+fn opened_from_the_spill(
+    work: &WorkMeter,
+    pages_opened: &Cell<u64>,
+    pages: u64,
+    open: impl FnOnce() -> Result<(), SpillReadError>,
+) -> Result<(), OpeningFailure> {
+    work.charge_pages_opened_from_the_spill_within_the_budget(pages)
+        .map_err(|_| OpeningFailure::WorkSpent)?;
+    if work.charging() {
+        pages_opened.set(pages_opened.get().saturating_add(pages));
+    }
+    open().map_err(OpeningFailure::Unreadable)
 }
 
 fn chunk_of(at: u64) -> (usize, usize) {

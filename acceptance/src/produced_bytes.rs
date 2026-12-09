@@ -21,6 +21,7 @@ use crate::vba_project::{Module, compressed, dir_stream, minimal_vba_project_str
 use crate::zip_archive::{Member, zip_archive};
 use crate::{Outcome, pinned_databases, release_binaries, run, write_file};
 
+const PAGES_OPENED_FROM_THE_SPILL: &str = "pages-opened-from-the-spill";
 pub const UNBOUNDED: &str = "unbounded";
 pub const NONE_HELD: &str = "0B";
 
@@ -426,6 +427,25 @@ fn vba_project_text_alone(left_out: &LeftOut) -> Result<(), String> {
     }
 }
 
+pub fn stopped_sooner_after_spilling(
+    unbounded: &[Value],
+    none_held: &[Value],
+) -> Result<(), String> {
+    let pages_opened = pages_opened_from_the_spill(none_held);
+    if pages_opened == 0 {
+        return Err("the scan with none held opened no page from the spill".to_owned());
+    }
+    stopped_on_the_scan_time(unbounded, none_held)
+}
+
+#[must_use]
+pub fn pages_opened_from_the_spill(lines: &[Value]) -> u64 {
+    lines
+        .last()
+        .and_then(|ending| ending[PAGES_OPENED_FROM_THE_SPILL].as_u64())
+        .unwrap_or(0)
+}
+
 fn stopped_on_the_scan_time(unbounded: &[Value], none_held: &[Value]) -> Result<(), String> {
     let (held, none) = (scanned(unbounded)?, scanned(none_held)?);
     if none.ending["ending"] != "limit-reached" {
@@ -709,6 +729,7 @@ fn without_identity(line: &Value) -> Value {
     if let Some(fields) = line.as_object_mut() {
         fields.remove(OBJECT);
         fields.remove(PARENT);
+        fields.remove(PAGES_OPENED_FROM_THE_SPILL);
     }
     line
 }

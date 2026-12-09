@@ -34,7 +34,7 @@ use debar_image::{
 use debar_matching::{
     DEFAULT_WAITING_CANDIDATES, DigestNeed, GroupSelection, MeasuredIcon, MeasuredPoint,
     ObjectContext, ObjectDigests, PatternRequest, PatternSettings, SecondPassRoute,
-    UnwantedCategories, WorkMeter, scan_object,
+    UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL, UnwantedCategories, WorkMeter, scan_object,
 };
 use debar_platform::filesystem::{publish_read_only_file, regular_files_in, write_file_atomically};
 use debar_platform::input::{InputError, ScannedFile};
@@ -673,6 +673,7 @@ struct ScannedFromTheFile {
     bytes_read: u64,
     bytes_read_again: u64,
     work_spent: u64,
+    pages_opened_from_the_spill: u64,
 }
 
 fn scanned_from_the_file(
@@ -692,8 +693,10 @@ fn scanned_from_the_file(
     let verdict = report.verdict;
     let limits_reached = report.limits.len();
     let work_spent = report.work_spent;
+    let pages_opened_from_the_spill = report.pages_opened_from_the_spill;
     ScannedFromTheFile {
         work_spent,
+        pages_opened_from_the_spill,
         verdict,
         detections: complete(report),
         limits_reached,
@@ -984,11 +987,89 @@ fn memory_produced_bytes_leaves_an_xz_file_a_7z_member_and_a_cab_file_decoded_on
             spilled.bytes_read,
             held.bytes_read
         );
-        assert!(
-            spilled.work_spent <= held.work_spent,
-            "{REQUIREMENT}: {test} spent {} of its time limit at 0B and {} at the default",
+        let spent_beyond_the_default = spilled.work_spent - held.work_spent;
+        assert_eq!(held.pages_opened_from_the_spill, 0, "{REQUIREMENT}: {test}");
+        assert_eq!(
+            spilled.pages_opened_from_the_spill,
+            pages_spilled_holding_none(contents.len()),
+            "{REQUIREMENT}: {test} opens each page it spills once"
+        );
+        assert_eq!(
+            spent_beyond_the_default,
+            spilled.pages_opened_from_the_spill * UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL,
+            "{REQUIREMENT}: {test} spent {} of its time limit at 0B and {} at the default, other than one opening of each page it spilled",
             spilled.work_spent,
             held.work_spent
+        );
+    }
+}
+
+const SPILL_PAGE_BYTES: u64 = 4096;
+const CHUNKS_THE_STORE_KEEPS_IN_MEMORY: u64 = 2;
+const STORE_CHUNK_BYTES: u64 = 128 * 1024;
+
+fn pages_spilled_holding_none(length: usize) -> u64 {
+    u64::try_from(length)
+        .unwrap()
+        .div_ceil(STORE_CHUNK_BYTES)
+        .saturating_sub(CHUNKS_THE_STORE_KEEPS_IN_MEMORY)
+        * (STORE_CHUNK_BYTES / SPILL_PAGE_BYTES)
+}
+const MEASURED_NANOSECONDS_TO_OPEN_A_SPILLED_PAGE: [(&str, u64); 2] = [
+    ("x86_64, AMD EPYC 9V74, run 48303917684", 4_294),
+    ("arm64, Neoverse-N2, run 48303917684", 3_065),
+];
+
+#[test]
+fn each_page_opened_from_the_spill_counts_its_measured_cost_against_the_scan_time_limit() {
+    const REQUIREMENT: &str =
+        "Each Page Opened From The Spill Counts Its Measured Cost Against The Scan Time Limit";
+    let image = compressed_image();
+    let image = Image::open(&image).unwrap();
+    let contents = member_contents().repeat(8);
+    let file = gzip_file(&contents);
+    let test = "spilled-pages-charged";
+
+    let unbounded = scanned_from_the_file(&image, test, &file, Some("unbounded"));
+    let spilling_nothing = scanned_from_the_file(&image, test, &file, None);
+    let spilled = scanned_from_the_file(&image, test, &file, Some("0B"));
+
+    assert_eq!(unbounded.detections, [IN_A_MEMBER], "{REQUIREMENT}");
+    assert_eq!(spilled.detections, unbounded.detections, "{REQUIREMENT}");
+    assert_eq!(
+        spilling_nothing.work_spent, unbounded.work_spent,
+        "{REQUIREMENT}: a scan that spills nothing is charged as if there were no spill"
+    );
+    let spent_reading_back = spilled.work_spent - unbounded.work_spent;
+    let pages_spilled = pages_spilled_holding_none(contents.len());
+    assert_eq!(unbounded.pages_opened_from_the_spill, 0, "{REQUIREMENT}");
+    assert_eq!(
+        spilling_nothing.pages_opened_from_the_spill, 0,
+        "{REQUIREMENT}"
+    );
+    assert_eq!(
+        spilled.pages_opened_from_the_spill, pages_spilled,
+        "{REQUIREMENT}: each spilled page is opened once"
+    );
+    assert_eq!(
+        spent_reading_back,
+        spilled.pages_opened_from_the_spill * UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL,
+        "{REQUIREMENT}: {spent_reading_back} units for its {pages_spilled} spilled pages, each opened once"
+    );
+    let nanoseconds_a_unit =
+        1_000_000.0 / f64::from(u32::try_from(work_units_a_millisecond()).unwrap());
+    let charged_nanoseconds =
+        f64::from(u32::try_from(UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL).unwrap())
+            * nanoseconds_a_unit;
+    for (machine, measured) in MEASURED_NANOSECONDS_TO_OPEN_A_SPILLED_PAGE {
+        let measured = f64::from(u32::try_from(measured).unwrap());
+        assert!(
+            measured <= charged_nanoseconds,
+            "{REQUIREMENT}: on {machine} opening a spilled page took {measured} ns, longer than the {charged_nanoseconds:.0} ns it is charged"
+        );
+        assert!(
+            measured <= 2.0 * charged_nanoseconds,
+            "{REQUIREMENT}: on {machine} opening a spilled page took {measured} ns, more than twice the {charged_nanoseconds:.0} ns it is charged"
         );
     }
 }
@@ -1977,8 +2058,8 @@ fn a_section_over_one_gibibyte_is_still_skipped_and_named(image: &Image<'_>, req
 }
 
 #[test]
-fn section_hashing_of_a_program_kept_from_a_zip_member_costs_what_hashing_the_program_itself_does()
-{
+fn section_hashing_of_a_program_kept_from_a_zip_member_costs_what_hashing_the_program_itself_does_but_for_the_pages_it_opens_from_the_spill()
+ {
     let program = SPREAD.program();
     let member = zip_file_with_a_member_sized_only_in_its_central_directory("program", &program);
     let settings = settings(&[("memory.produced-bytes", "0B".to_owned())]);
@@ -1986,14 +2067,27 @@ fn section_hashing_of_a_program_kept_from_a_zip_member_costs_what_hashing_the_pr
         let image = SPREAD.image(&program, listed);
         let image = Image::open(&image).unwrap();
         let report = scan(&image, &Held(scanned), &settings, &mut Unobserved);
-        report.work_spent
+        (report.work_spent, report.pages_opened_from_the_spill)
     };
-    let hashing_work = |scanned: &[u8]| work_with(scanned, SPREAD.sections) - work_with(scanned, 0);
+    let hashing_work = |scanned: &[u8]| {
+        let (with, pages_with) = work_with(scanned, SPREAD.sections);
+        let (without, pages_without) = work_with(scanned, 0);
+        (with - without, pages_with - pages_without)
+    };
 
-    let hashing_the_program_itself = hashing_work(&program);
-    let hashing_it_kept = hashing_work(&member);
+    let (hashing_the_program_itself, pages_hashing_the_program_opens) = hashing_work(&program);
+    let (hashing_it_kept, pages_hashing_it_kept_opens) = hashing_work(&member);
 
-    assert_eq!(hashing_it_kept, hashing_the_program_itself);
+    let opening_spilled_pages = hashing_it_kept - hashing_the_program_itself;
+    let most_pages_hashing_opens = pages_spilled_holding_none(program.len());
+    assert_eq!(pages_hashing_the_program_opens, 0);
+    assert!(
+        pages_hashing_it_kept_opens > 0
+            && pages_hashing_it_kept_opens <= most_pages_hashing_opens
+            && opening_spilled_pages
+                == pages_hashing_it_kept_opens * UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL,
+        "{hashing_it_kept} units hashing it kept, {hashing_the_program_itself} hashing the program itself, beyond one opening of each of its {most_pages_hashing_opens} spilled pages"
+    );
 }
 
 const MARK: &[u8] = b"MARK";
