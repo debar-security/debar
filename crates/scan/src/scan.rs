@@ -170,7 +170,7 @@ fn scan_stopped_by(
         scan.ledger.stopped_for(),
         scan.limits
             .iter()
-            .any(|event| leaves_the_scan_short(event.limit)),
+            .any(|event| !event.declined_trust_only && leaves_the_scan_short(event.limit)),
     );
     scan.report(completion)
 }
@@ -557,10 +557,12 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         };
         let opened = self.charged_step(&charged, judged_on.as_ref(), |scan| {
             let mut context = scan.module_context(None, trust.as_ref(), &room)?;
-            let opened = module.open(object, &mut context);
-            if scan.limits_the_module_reached(context)? == Flow::Abort {
-                return Ok(Stepped::Ended(Flow::Abort));
-            }
+            let opened = match scan
+                .returned_before_its_refusals(module.open(object, &mut context), context)?
+            {
+                Stepped::On(opened) => opened,
+                Stepped::Ended(flow) => return Ok(Stepped::Ended(flow)),
+            };
             match opened {
                 Ok(parts) => Ok(Stepped::On(parts)),
                 Err(error) => {
@@ -673,10 +675,10 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         counted: bool,
     ) -> Result<Stepped<AfterTheOutput>, ScanFailure> {
         let mut context = self.module_context(run.last_part, trust, room)?;
-        let output = parts.next(&mut context);
-        if self.limits_the_module_reached(context)? == Flow::Abort {
-            return Ok(Stepped::Ended(Flow::Abort));
-        }
+        let output = match self.returned_before_its_refusals(parts.next(&mut context), context)? {
+            Stepped::On(output) => output,
+            Stepped::Ended(flow) => return Ok(Stepped::Ended(flow)),
+        };
         if let Ok(Some(output)) = &output {
             if counted {
                 self.count_uncounted(output)?;
@@ -713,7 +715,16 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             Ok(Some(ModuleOutput::Entry(entry))) => {
                 self.container_entry(self.current_kind(), &entry)?
             }
-            Ok(Some(ModuleOutput::Fact(fact))) => self.module_fact(fact)?,
+            Ok(Some(ModuleOutput::Fact(fact))) => {
+                if let Fact::BrokenStructure { at } = fact {
+                    self.listing_damage_recorded_while_trust_is_charged(
+                        &ModuleError::Damaged { at },
+                        run.certificates,
+                        run.within_a_table_examination,
+                    );
+                }
+                self.module_fact(fact)?
+            }
             Ok(Some(ModuleOutput::ExecutableSections(sections))) => {
                 self.executable_sections(&sections)?
             }
@@ -1000,6 +1011,20 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             .unwrap_or(u64::MAX)
     }
 
+    fn returned_before_its_refusals<T>(
+        &mut self,
+        returned: Result<T, ModuleError>,
+        context: ModuleContext,
+    ) -> Result<Stepped<Result<T, ModuleError>>, ScanFailure> {
+        if let Err(ModuleError::Store(StoreError::Fault(fault))) = returned {
+            return Err(ScanFailure::Store(fault));
+        }
+        if self.limits_the_module_reached(context)? == Flow::Abort {
+            return Ok(Stepped::Ended(Flow::Abort));
+        }
+        Ok(Stepped::On(returned))
+    }
+
     fn limits_the_module_reached(&mut self, context: ModuleContext) -> Result<Flow, ScanFailure> {
         if let Some(fault) = self.kept.take_fault() {
             return Err(ScanFailure::Store(fault));
@@ -1008,6 +1033,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             let flow = match reached {
                 Reached::Alerting(limit) => self.limit_reached(limit)?,
                 Reached::Silently(limit) => self.limit_reached_silently(limit),
+                Reached::DecliningTrust(limit) => self.trust_declined_for(limit),
             };
             if flow == Flow::Abort {
                 return Ok(Flow::Abort);
@@ -1932,7 +1958,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             || self
                 .limits
                 .iter()
-                .any(|event| leaves_content_unread(event.limit));
+                .any(|event| !event.declined_trust_only && leaves_content_unread(event.limit));
         if !nothing_else_decides || !content_left_unread {
             return Ok(());
         }
@@ -2000,10 +2026,20 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
     fn record_the_limit(&mut self, limit: Limit) {
         if self.ledger.charges_signature_trust() {
             self.end_signature_trusts_work();
-            if limit != Limit::SignatureTrustMemory {
-                return;
-            }
+            return;
         }
+        self.limit_event_recorded(limit, false);
+    }
+
+    fn trust_declined_for(&mut self, limit: Limit) -> Flow {
+        if self.ledger.charges_signature_trust() {
+            self.end_signature_trusts_work();
+        }
+        self.limit_event_recorded(limit, true);
+        Flow::Continue
+    }
+
+    fn limit_event_recorded(&mut self, limit: Limit, declined_trust_only: bool) {
         if self.stopped_and_not_out_of_time(limit) {
             return;
         }
@@ -2013,6 +2049,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         let reached = LimitEvent {
             limit,
             layer: self.current().id,
+            declined_trust_only,
         };
         if !self.limits.contains(&reached) {
             self.limits.push(reached);

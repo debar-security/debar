@@ -10,7 +10,7 @@ use crate::authenticode::{
     CertificateList, CertificateTable, HELD_CERTIFICATE_BYTES, HeldCertificate, Judgement,
     ListedCertificate, ReadCertificate, RoomToHold, TrustStore,
 };
-use crate::byte_store::StoreError;
+use crate::byte_store::{StoreError, StoreFault};
 use crate::context::{ModuleContext, SignatureTrust};
 use crate::held_bytes::{ChargedRoom, SignatureTrustMemory};
 use crate::limits::Limit;
@@ -247,7 +247,7 @@ impl<'o> EmbeddedCertificates<'o> {
         }
         let bookkeeping = TrustStore::bookkeeping_bytes(held.trust.rules.len(), held.held.len());
         let Some(_bookkeeping_room) = held.trust.memory.room_for(bookkeeping) else {
-            context.reached_silently(Limit::SignatureTrustMemory);
+            context.trust_declined_for(Limit::SignatureTrustMemory);
             return Ok(None);
         };
         let room = RoomTrustHolds {
@@ -263,7 +263,7 @@ impl<'o> EmbeddedCertificates<'o> {
             &room,
         )?;
         if room.refused.get() {
-            context.reached_silently(Limit::SignatureTrustMemory);
+            context.trust_declined_for(Limit::SignatureTrustMemory);
         }
         Ok(match judgement {
             Judgement::Trusted => Some(ModuleOutput::ObjectTrusted {
@@ -322,7 +322,7 @@ impl HeldCertificates {
             let bytes =
                 u64::try_from(more.saturating_mul(HELD_CERTIFICATE_BYTES)).unwrap_or(u64::MAX);
             let Some(room) = self.trust.memory.room_for(bytes) else {
-                context.reached_silently(Limit::SignatureTrustMemory);
+                context.trust_declined_for(Limit::SignatureTrustMemory);
                 return Ok(None);
             };
             self.rooms.push(room);
@@ -340,8 +340,7 @@ fn table_held_once(
 ) -> Result<Option<Rc<dyn ObjectBytes>>, ModuleError> {
     let mut production = match context.produce_out_of_memory() {
         Ok(production) => production,
-        Err(StoreError::Fault(_)) => return Ok(trust_declined_for_its_memory(context)),
-        Err(refused) => return Err(refused.into()),
+        Err(error) => return trust_declined_by_the_store(&error, context),
     };
     let mut piece = [0u8; TABLE_COPIED_IN_PIECES_OF];
     let mut copied = 0u64;
@@ -350,22 +349,47 @@ fn table_held_once(
         let length = usize::try_from(left).map_or(piece.len(), |left| left.min(piece.len()));
         let into = piece.get_mut(..length).unwrap_or_default();
         object.read_at(table.offset.saturating_add(copied), into)?;
-        match production.write(into) {
-            Ok(()) => {}
-            Err(StoreError::Fault(_)) => return Ok(trust_declined_for_its_memory(context)),
-            Err(refused) => return Err(refused.into()),
+        if let Err(error) = production.write(into) {
+            return trust_declined_by_the_store(&error, context);
         }
         copied = copied.saturating_add(u64::try_from(length).unwrap_or(u64::MAX));
     }
-    if !production.kept_whole() {
-        return Ok(trust_declined_for_its_memory(context));
+    if let Err(fault) = production.kept_whole() {
+        return trust_declined_by_a_store_fault(fault, context);
     }
     Ok(Some(production.finished()))
 }
 
-fn trust_declined_for_its_memory(context: &mut ModuleContext) -> Option<Rc<dyn ObjectBytes>> {
-    context.reached_silently(Limit::SignatureTrustMemory);
-    None
+fn trust_declined_by_the_store(
+    error: &StoreError,
+    context: &mut ModuleContext,
+) -> Result<Option<Rc<dyn ObjectBytes>>, ModuleError> {
+    match error {
+        StoreError::Refused(limit) => {
+            context.trust_declined_for(*limit);
+            Ok(None)
+        }
+        StoreError::Fault(fault) => trust_declined_by_a_store_fault(fault, context),
+    }
+}
+
+fn trust_declined_by_a_store_fault(
+    fault: &StoreFault,
+    context: &mut ModuleContext,
+) -> Result<Option<Rc<dyn ObjectBytes>>, ModuleError> {
+    let defect = match fault {
+        StoreFault::SpillNotSetUp(_)
+        | StoreFault::SpillNotWritten(_)
+        | StoreFault::SpillUnreadable(_) => {
+            context.trust_declined_for(Limit::SpillSpace);
+            return Ok(None);
+        }
+        StoreFault::BoundExceeded { kept_bound } => StoreFault::BoundExceeded {
+            kept_bound: *kept_bound,
+        },
+        StoreFault::ProducedWhileProducing => StoreFault::ProducedWhileProducing,
+    };
+    Err(ModuleError::Store(StoreError::Fault(defect)))
 }
 
 struct TableHeldOnce<'o> {

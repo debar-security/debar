@@ -2572,11 +2572,18 @@ fn valid_only_where_it_holds_in_every_time_zone(requirement: &str, chain: &Chain
             ],
             &directly_trusted,
         );
-        assert_eq!(
-            reported[0]["verdict"] == "trusted",
-            trusts,
-            "{requirement}: a rule starting {case}"
-        );
+        if trusts {
+            assert_eq!(
+                reported[0]["verdict"], "trusted",
+                "{requirement}: a rule starting {case}"
+            );
+        } else {
+            assert_eq!(
+                (reported[0]["verdict"].as_str(), detections(&reported[0])),
+                (Some("strong_indicator"), vec![MARKER.to_owned()]),
+                "{requirement}: a rule starting {case} leaves the executable scanned as any other"
+            );
+        }
     }
 }
 
@@ -3631,14 +3638,10 @@ fn a_trusted_executables_certificate_table_is_still_scanned() {
             "{REQUIREMENT}: {case} is detected and the executable scanned as any other"
         );
         let records = reports(&directory, &compiled.image, &["--every-match"], contents);
-        let payloads_beyond_the_executable: Vec<&Value> = records
-            .iter()
-            .skip(1)
-            .filter(|record| detections(record).iter().any(|name| name == PAYLOAD_NAME))
-            .collect();
-        assert!(
-            payloads_beyond_the_executable.is_empty(),
-            "{REQUIREMENT}: {case} is reported again by the certificate table's own scan: {payloads_beyond_the_executable:?}"
+        assert_eq!(
+            records.len(),
+            1,
+            "{REQUIREMENT}: {case}: only the executable is reported, nothing by the certificate table's own scan: {records:?}"
         );
     }
 

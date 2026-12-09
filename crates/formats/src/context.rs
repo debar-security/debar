@@ -215,6 +215,10 @@ impl<'s> ModuleContext<'s> {
         self.record(Reached::Silently(limit));
     }
 
+    pub fn trust_declined_for(&mut self, limit: Limit) {
+        self.record(Reached::DecliningTrust(limit));
+    }
+
     fn record(&mut self, reached: Reached) {
         if !self.refusals.contains(&reached) {
             self.refusals.push(reached);

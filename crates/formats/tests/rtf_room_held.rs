@@ -8,7 +8,7 @@ use std::rc::Rc;
 use debar_formats::{
     ByteStore, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA, DecoderHistoryHeld,
     FormatModule, Limit, ModuleContext, ModuleError, ModuleOutput, Object, PartBytes,
-    ProducedBytesHeld, Production, RTF_DOCUMENTS, Reached, Room, ScanRoom, StoreError,
+    ProducedBytesHeld, Production, RTF_DOCUMENTS, Reached, Room, ScanRoom, StoreError, StoreFault,
 };
 use debar_image::ObjectKind;
 use debar_matching::WorkMeter;
@@ -60,8 +60,8 @@ impl Production for Producing {
         as_length(self.bytes.len())
     }
 
-    fn kept_whole(&self) -> bool {
-        true
+    fn kept_whole(&self) -> Result<(), &StoreFault> {
+        Ok(())
     }
 
     fn finished(mut self: Box<Self>) -> Rc<dyn ObjectBytes> {

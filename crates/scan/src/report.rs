@@ -31,6 +31,7 @@ pub struct Reported {
 pub struct LimitEvent {
     pub limit: Limit,
     pub layer: LayerId,
+    pub declined_trust_only: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

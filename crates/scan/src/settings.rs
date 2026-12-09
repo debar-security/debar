@@ -207,6 +207,14 @@ impl<'s> ScanSettings<'s> {
             most_held: self.limits.most_produced_bytes_held,
             kept_bound: self.kept_bound(),
             refused_past: self.extent_the_spill_space_keeps(),
+            most_chunks_spilled: self.chunks_the_spill_space_keeps(),
+        }
+    }
+
+    fn chunks_the_spill_space_keeps(&self) -> Option<u64> {
+        match self.limits.spill_space {
+            SpillSpace::Bounded(space) => Some((space / STEP_BYTES).saturating_mul(SLOTS_PER_STEP)),
+            SpillSpace::OneScansWorstCase | SpillSpace::Unbounded => None,
         }
     }
 

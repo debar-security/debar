@@ -34,7 +34,7 @@ pub trait Production {
 
     fn length(&self) -> u64;
 
-    fn kept_whole(&self) -> bool;
+    fn kept_whole(&self) -> Result<(), &StoreFault>;
 
     fn finished(self: Box<Self>) -> Rc<dyn ObjectBytes>;
 }
@@ -126,8 +126,8 @@ impl Production for ProducedInMemory {
         u64::try_from(self.bytes.len()).unwrap_or(u64::MAX)
     }
 
-    fn kept_whole(&self) -> bool {
-        true
+    fn kept_whole(&self) -> Result<(), &StoreFault> {
+        Ok(())
     }
 
     fn finished(self: Box<Self>) -> Rc<dyn ObjectBytes> {

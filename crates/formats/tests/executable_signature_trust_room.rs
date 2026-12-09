@@ -6,13 +6,14 @@ use std::rc::Rc;
 
 use debar_formats::{
     ByteStore, ChargedRoom, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA,
-    DecoderHistoryHeld, FormatModule, Limit, ModuleContext, ModuleOutput, Object,
+    DecoderHistoryHeld, FormatModule, Limit, ModuleContext, ModuleError, ModuleOutput, Object,
     ProducedBytesHeld, Production, Reached, Room, SignatureTrust, SignatureTrustMemory, StoreError,
     StoreFault, WINDOWS_EXECUTABLE_SIGNATURES,
 };
 use debar_image::{ObjectKind, SecondsSinceTheEpoch};
 use debar_matching::{CertificateUses, TrustingRule, TrustingRules, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
+use debar_platform::spill::SpillSetupError;
 
 const SIGNED_WITH_TRUST: &[u8] =
     include_bytes!("../../../fuzz/seeds/executable_signatures/trusted_through_a_rule");
@@ -34,11 +35,20 @@ const TRUSTED_ROOT_MODULUS: [u8; 128] = [
     0x64, 0x23, 0xa3, 0xe8, 0x9a, 0xb0, 0xac, 0xc8, 0x6c, 0x91, 0x52, 0x85, 0x77, 0x53, 0x63, 0xff,
 ];
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum TheCopy {
     KeptWhole,
-    NotKeptWhole,
-    NeverBegun,
+    NotKeptForTheSpill,
+    NeverBegunForTheSpill,
+    RefusedByTheSpillSpace,
+    NotKeptPastTheKeptBound,
+}
+
+fn spill_not_set_up() -> StoreFault {
+    StoreFault::SpillNotSetUp(SpillSetupError::MakeDirectory {
+        path: "/nonexistent".into(),
+        reason: std::io::Error::from(std::io::ErrorKind::NotFound),
+    })
 }
 
 struct StoreHoldingEveryByte {
@@ -66,18 +76,21 @@ impl StoreHoldingEveryByte {
 
 impl ByteStore for StoreHoldingEveryByte {
     fn produce(&self) -> Result<Box<dyn Production>, StoreError> {
-        let kept_whole = match self.keeps {
-            TheCopy::KeptWhole => true,
-            TheCopy::NotKeptWhole => false,
-            TheCopy::NeverBegun => {
-                return Err(StoreError::Fault(StoreFault::BoundExceeded {
-                    kept_bound: 0,
-                }));
-            }
-        };
+        if matches!(self.keeps, TheCopy::NeverBegunForTheSpill) {
+            return Err(StoreError::Fault(spill_not_set_up()));
+        }
         Ok(Box::new(HeldTable {
             bytes: Vec::new(),
-            kept_whole,
+            keeps: self.keeps,
+            not_kept: match self.keeps {
+                TheCopy::NotKeptForTheSpill => Some(spill_not_set_up()),
+                TheCopy::NotKeptPastTheKeptBound => {
+                    Some(StoreFault::BoundExceeded { kept_bound: 0 })
+                }
+                TheCopy::KeptWhole
+                | TheCopy::NeverBegunForTheSpill
+                | TheCopy::RefusedByTheSpillSpace => None,
+            },
             finished: Rc::clone(&self.finished),
         }))
     }
@@ -97,12 +110,16 @@ impl ByteStore for StoreHoldingEveryByte {
 
 struct HeldTable {
     bytes: Vec<u8>,
-    kept_whole: bool,
+    keeps: TheCopy,
+    not_kept: Option<StoreFault>,
     finished: Rc<Cell<u32>>,
 }
 
 impl Production for HeldTable {
     fn write(&mut self, bytes: &[u8]) -> Result<(), StoreError> {
+        if matches!(self.keeps, TheCopy::RefusedByTheSpillSpace) {
+            return Err(StoreError::Refused(Limit::SpillSpace));
+        }
         self.bytes.extend_from_slice(bytes);
         Ok(())
     }
@@ -111,8 +128,8 @@ impl Production for HeldTable {
         self.bytes.as_slice().length()
     }
 
-    fn kept_whole(&self) -> bool {
-        self.kept_whole
+    fn kept_whole(&self) -> Result<(), &StoreFault> {
+        self.not_kept.as_ref().map_or(Ok(()), Err)
     }
 
     fn finished(self: Box<Self>) -> Rc<dyn ObjectBytes> {
@@ -151,6 +168,8 @@ struct Judged {
     every_one_read: bool,
     trusted: bool,
     limit_named: bool,
+    declined_for: Vec<Limit>,
+    failed: Option<ModuleError>,
     copies_finished: u32,
 }
 
@@ -213,9 +232,19 @@ fn judged_beside(most_trust_memory: u64, keeps: TheCopy) -> Judged {
         every_one_read: false,
         trusted: false,
         limit_named: false,
+        declined_for: Vec::new(),
+        failed: None,
         copies_finished: 0,
     };
-    while let Some(output) = certificates.next(&mut context).unwrap() {
+    loop {
+        let output = match certificates.next(&mut context) {
+            Ok(Some(output)) => output,
+            Ok(None) => break,
+            Err(error) => {
+                judged.failed = Some(error);
+                break;
+            }
+        };
         match output {
             ModuleOutput::EmbeddedCertificate(_) => judged.listed = judged.listed.saturating_add(1),
             ModuleOutput::EveryEmbeddedCertificateRead => judged.every_one_read = true,
@@ -223,9 +252,15 @@ fn judged_beside(most_trust_memory: u64, keeps: TheCopy) -> Judged {
             _ => {}
         }
     }
-    judged.limit_named = context
+    judged.declined_for = context
         .into_refusals()
-        .contains(&Reached::Silently(Limit::SignatureTrustMemory));
+        .into_iter()
+        .filter_map(|reached| match reached {
+            Reached::DecliningTrust(limit) => Some(limit),
+            Reached::Alerting(_) | Reached::Silently(_) => None,
+        })
+        .collect();
+    judged.limit_named = judged.declined_for.contains(&Limit::SignatureTrustMemory);
     judged.copies_finished = store.finished.get();
     judged
 }
@@ -253,25 +288,52 @@ fn a_judgement_past_its_memory_leaves_the_executable_untrusted_listed_and_names_
 }
 
 #[test]
-fn a_table_copy_the_store_could_not_keep_whole_is_never_finished_trusts_nothing_and_names_the_trust_memory()
- {
-    for keeps in [TheCopy::NotKeptWhole, TheCopy::NeverBegun] {
+fn a_table_copy_the_spill_could_not_keep_trusts_nothing_and_names_the_spill_space() {
+    for keeps in [
+        TheCopy::NotKeptForTheSpill,
+        TheCopy::NeverBegunForTheSpill,
+        TheCopy::RefusedByTheSpillSpace,
+    ] {
         let judged = judged_beside(MEMORY_FOR_THE_JUDGEMENT, keeps);
         assert!(
             !judged.trusted,
-            "trust was granted on a copy not kept whole"
+            "{keeps:?}: trust was granted on a copy not kept"
         );
-        assert_eq!(judged.copies_finished, 0, "the failed copy was finished");
-        assert!(
-            judged.limit_named,
-            "the trust memory note names why trust was declined"
+        assert_eq!(
+            judged.copies_finished, 0,
+            "{keeps:?}: the failed copy was finished"
         );
+        assert_eq!(
+            judged.declined_for,
+            vec![Limit::SpillSpace],
+            "{keeps:?}: trust is declined naming the spill space, not the trust memory"
+        );
+        assert!(judged.failed.is_none(), "{keeps:?}: {:?}", judged.failed);
         assert!(
             judged.listed >= 2 && judged.every_one_read,
-            "every certificate is still listed for blocking: {}",
+            "{keeps:?}: every certificate is still listed for blocking: {}",
             judged.listed
         );
     }
+}
+
+#[test]
+fn a_table_copy_past_the_stores_kept_bound_fails_with_the_store_fault() {
+    let judged = judged_beside(MEMORY_FOR_THE_JUDGEMENT, TheCopy::NotKeptPastTheKeptBound);
+
+    assert!(!judged.trusted);
+    assert_eq!(judged.copies_finished, 0);
+    assert!(judged.declined_for.is_empty(), "{:?}", judged.declined_for);
+    assert!(
+        matches!(
+            judged.failed,
+            Some(ModuleError::Store(StoreError::Fault(
+                StoreFault::BoundExceeded { .. }
+            )))
+        ),
+        "{:?}",
+        judged.failed
+    );
 }
 
 #[test]
@@ -279,5 +341,5 @@ fn a_table_copy_kept_whole_is_finished_once() {
     let judged = judged_beside(MEMORY_FOR_THE_JUDGEMENT, TheCopy::KeptWhole);
     assert!(judged.trusted);
     assert_eq!(judged.copies_finished, 1);
-    assert!(!judged.limit_named);
+    assert!(judged.declined_for.is_empty());
 }

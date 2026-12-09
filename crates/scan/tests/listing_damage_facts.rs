@@ -6,8 +6,8 @@
 mod test_container;
 
 use debar_formats::{
-    Fact, FeatureSwitch, FormatModule, ModuleContext, ModuleError, Object, PartSource, Stage,
-    nothing_left_unopened,
+    Fact, FeatureSwitch, FormatModule, ModuleContext, ModuleError, ModuleOutput, Object,
+    PartSource, Stage, nothing_left_unopened,
 };
 use debar_image::{
     CERTIFICATE_KEY_IDENTIFIER_LENGTH, CertificateRule, CertificateTrust as RuleTrust,
@@ -24,6 +24,53 @@ use test_container::{
 
 const ONLY_THE_SIGNED_CONTAINER: &[&dyn FormatModule] = &[&SIGNED_TEST_CONTAINER_MODULE];
 const AN_UNKNOWN_RECORD: &[u8] = b"?";
+
+struct ReportingDamageWhileListing;
+
+static REPORTING_DAMAGE_WHILE_LISTING: ReportingDamageWhileListing = ReportingDamageWhileListing;
+
+const ONLY_REPORTING_DAMAGE_WHILE_LISTING: &[&dyn FormatModule] =
+    &[&REPORTING_DAMAGE_WHILE_LISTING];
+
+impl FormatModule for ReportingDamageWhileListing {
+    fn kinds(&self) -> &[ObjectKind] {
+        &[TEST_CONTAINER]
+    }
+
+    fn stage(&self) -> Stage {
+        Stage::BeforeOwnBytes
+    }
+
+    fn feature_switch(&self) -> Option<FeatureSwitch> {
+        Some(FeatureSwitch {
+            feature: EngineFeature::ExecutableCertificates,
+            left_unopened_when_off: nothing_left_unopened,
+        })
+    }
+
+    fn open<'o>(
+        &self,
+        _object: Object<'o>,
+        _context: &mut ModuleContext,
+    ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
+        Ok(Box::new(DamageReported(false)))
+    }
+}
+
+struct DamageReported(bool);
+
+impl<'o> PartSource<'o> for DamageReported {
+    fn next(
+        &mut self,
+        _context: &mut ModuleContext,
+    ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
+        if self.0 {
+            return Ok(None);
+        }
+        self.0 = true;
+        Ok(Some(ModuleOutput::Fact(Fact::BrokenStructure { at: 0 })))
+    }
+}
 
 struct DamagedWhenOpened;
 
@@ -276,6 +323,28 @@ fn damage_met_opening_the_certificate_listing_is_recorded_once_whatever_rules_ar
         assert!(
             broken_structure_recorded(&report),
             "blocking rule {blocking_rule}: damage met opening the listing was not recorded"
+        );
+        assert_eq!(sighted.times, 1, "blocking rule {blocking_rule}");
+    }
+}
+
+#[test]
+fn damage_reported_as_a_fact_while_listing_certificates_is_recorded_once_whatever_rules_are_loaded()
+{
+    let file = ContainerWriter::new().end().finish();
+    for blocking_rule in [false, true] {
+        let mut sighted = DamageSighted::default();
+        let report = scanned_by(
+            ONLY_REPORTING_DAMAGE_WHILE_LISTING,
+            &file,
+            blocking_rule,
+            CertificateTrust::ByTrustingRules,
+            &mut sighted,
+        );
+
+        assert!(
+            broken_structure_recorded(&report),
+            "blocking rule {blocking_rule}: damage reported while listing was not recorded"
         );
         assert_eq!(sighted.times, 1, "blocking rule {blocking_rule}");
     }

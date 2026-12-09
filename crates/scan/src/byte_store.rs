@@ -37,6 +37,7 @@ pub struct KeptBytesSettings {
     pub most_held: Option<u64>,
     pub kept_bound: Option<u64>,
     pub refused_past: Option<u64>,
+    pub most_chunks_spilled: Option<u64>,
 }
 
 pub struct KeptBytes {
@@ -328,11 +329,11 @@ impl Stack {
     }
 
     fn settle(&mut self, index: usize) -> Result<(), StoreError> {
-        let held_in_memory = match self.residence {
-            Residence::HeldWhileThereIsRoom => self.room_to_hold_a_chunk(),
-            Residence::OutOfMemoryOnceSettled => false,
+        let spilled_first = match self.residence {
+            Residence::HeldWhileThereIsRoom => false,
+            Residence::OutOfMemoryOnceSettled => self.room_to_spill_a_chunk(),
         };
-        if held_in_memory {
+        if !spilled_first && self.room_to_hold_a_chunk() {
             if let Some(Chunk::InMemory { held, .. }) = self.chunks.get_mut(index) {
                 *held = Some(ChargedRoom::charged_to(&self.held, CHUNK_LENGTH));
                 self.chunks_held = self.chunks_held.saturating_add(1);
@@ -351,6 +352,9 @@ impl Stack {
                     reason: std::io::Error::from(std::io::ErrorKind::StorageFull),
                 },
             )));
+        }
+        if !self.room_to_spill_a_chunk() {
+            return Err(StoreError::Refused(Limit::SpillSpace));
         }
         self.open_the_spill_file()?;
         if let Some(Chunk::InMemory { bytes, .. }) = self.chunks.get_mut(index) {
@@ -407,6 +411,15 @@ impl Stack {
         }
         self.lowest_chunk_that_may_be_held = index;
         Ok(())
+    }
+
+    fn room_to_spill_a_chunk(&self) -> bool {
+        let Some(most) = self.settings.most_chunks_spilled else {
+            return true;
+        };
+        self.spilled
+            .as_deref()
+            .map_or(most > 0, |spilled| spilled.slots.one_more_fits_within(most))
     }
 
     fn room_to_hold_a_chunk(&self) -> bool {
@@ -601,8 +614,8 @@ impl Production for UnitBeingProduced {
             .map_or(0, |place| place.length)
     }
 
-    fn kept_whole(&self) -> bool {
-        self.not_kept.is_none()
+    fn kept_whole(&self) -> Result<(), &StoreFault> {
+        self.not_kept.as_ref().map_or(Ok(()), Err)
     }
 
     fn finished(mut self: Box<Self>) -> Rc<dyn ObjectBytes> {

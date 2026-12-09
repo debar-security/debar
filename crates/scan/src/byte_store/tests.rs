@@ -40,6 +40,7 @@ fn kept_within(most_held: u64, spill: Arc<ProcessSpill>) -> (KeptBytes, Produced
             most_held: Some(most_held),
             kept_bound: None,
             refused_past: None,
+            most_chunks_spilled: None,
         },
         &held,
     );
@@ -231,6 +232,7 @@ fn bytes_past_the_kept_bound_are_not_kept_and_fail_the_scan_once_finished() {
             most_held: None,
             kept_bound: Some(1000),
             refused_past: None,
+            most_chunks_spilled: None,
         },
         &held,
     );
@@ -256,6 +258,7 @@ fn bytes_past_what_the_spill_space_keeps_are_refused_and_free_their_room_when_dr
             most_held: Some(0),
             kept_bound: None,
             refused_past: Some(3 * CHUNK_LENGTH),
+            most_chunks_spilled: None,
         },
         &held,
     );
@@ -290,6 +293,7 @@ fn bytes_that_could_not_be_kept_fail_nothing_when_their_production_is_dropped_un
             most_held: None,
             kept_bound: Some(1000),
             refused_past: None,
+            most_chunks_spilled: None,
         },
         &held,
     );
@@ -541,4 +545,49 @@ fn a_unit_written_over_a_freed_longer_one_keeps_none_of_its_bytes_and_spills_wit
     assert_eq!(chunk.len(), 128 * 1024);
     assert_eq!(chunk[..3000], shorter_bytes[..]);
     assert!(chunk[3000..].iter().all(|byte| *byte == 0));
+}
+
+fn kept_spilling_none(most_held: u64) -> (KeptBytes, ProducedBytesHeld) {
+    let held = ProducedBytesHeld::default();
+    let no_spill_directory = Path::new("/nonexistent/debar-no-spill");
+    let kept = KeptBytes::new(
+        ProcessSpill::in_directory(no_spill_directory, ThreadCount::ONE),
+        KeptBytesSettings {
+            most_held: Some(most_held),
+            kept_bound: None,
+            refused_past: None,
+            most_chunks_spilled: Some(0),
+        },
+        &held,
+    );
+    (kept, held)
+}
+
+#[test]
+fn bytes_produced_out_of_memory_stay_in_memory_when_the_spill_space_keeps_nothing() {
+    let (kept, _held) = kept_spilling_none(16 * CHUNK_LENGTH);
+    let bytes = counting(4 * 128 * 1024 + 5);
+
+    let mut production = kept.produce_out_of_memory().unwrap();
+    production.write(&bytes).unwrap();
+    assert!(production.kept_whole().is_ok());
+    let unit = production.finished();
+
+    assert!(kept.take_fault().is_none(), "no spill was tried");
+    assert_eq!(read_whole(unit.as_ref()), bytes);
+}
+
+#[test]
+fn bytes_neither_memory_nor_the_spill_space_keeps_are_refused_by_the_spill_space() {
+    let (kept, _held) = kept_spilling_none(MEMORY_THE_STORE_WORKS_IN);
+
+    let mut production = kept.produce().unwrap();
+    let refused = production.write(&counting(6 * 128 * 1024));
+
+    assert!(matches!(
+        refused,
+        Err(StoreError::Refused(Limit::SpillSpace))
+    ));
+    drop(production);
+    assert!(kept.take_fault().is_none(), "no spill was tried");
 }
