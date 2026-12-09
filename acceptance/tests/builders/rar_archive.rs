@@ -91,9 +91,7 @@ pub struct Entry {
     pub size_unknown: bool,
     pub unicode_name: Option<Vec<u16>>,
     pub packed: Option<Vec<u8>>,
-    pub solid: bool,
-    pub dictionary_shift: u64,
-    pub algorithm_version: u64,
+    pub compression_information: u64,
 }
 
 impl Entry {
@@ -118,9 +116,7 @@ impl Entry {
             size_unknown: false,
             unicode_name: None,
             packed: None,
-            solid: false,
-            dictionary_shift: 0,
-            algorithm_version: 0,
+            compression_information: 0,
         }
     }
 
@@ -182,7 +178,7 @@ impl Entry {
     #[must_use]
     pub fn solid(self) -> Self {
         Self {
-            solid: true,
+            compression_information: self.compression_information | RAR5_SOLID,
             ..self
         }
     }
@@ -190,7 +186,7 @@ impl Entry {
     #[must_use]
     pub fn with_a_dictionary_of(self, shift: u64) -> Self {
         Self {
-            dictionary_shift: shift,
+            compression_information: self.compression_information | (shift << 10),
             ..self
         }
     }
@@ -198,7 +194,7 @@ impl Entry {
     #[must_use]
     pub fn of_algorithm_version(self, version: u64) -> Self {
         Self {
-            algorithm_version: version,
+            compression_information: self.compression_information | version,
             ..self
         }
     }
@@ -714,10 +710,7 @@ fn rar5_record(kind: u64, entry: &Entry) -> Vec<u8> {
     } else {
         0
     };
-    let solid = if entry.solid { RAR5_SOLID } else { 0 };
-    fields.extend(vint(
-        entry.algorithm_version | solid | (method << 7) | (entry.dictionary_shift << 10),
-    ));
+    fields.extend(vint(entry.compression_information | (method << 7)));
     fields.extend(vint(match entry.host {
         Host::Windows => RAR5_HOST_WINDOWS,
         Host::Unix => RAR5_HOST_UNIX,

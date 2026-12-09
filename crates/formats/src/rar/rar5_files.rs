@@ -1,5 +1,6 @@
 use std::rc::Rc;
 
+use debar_matching::ByteWork;
 use debar_platform::input::ObjectBytes;
 
 use crate::context::ModuleContext;
@@ -8,8 +9,8 @@ use crate::module::ModuleError;
 use crate::object::Object;
 use crate::rar::headers::{EntryData, Rar5Compression};
 use crate::rar::rar5_decoder::{EntryEnd, Rar5Decoder};
+use crate::rar::rar5_output::EntryOutput;
 use crate::rar::rar5_window::{Rar5Window, window_bytes_for};
-use crate::rar::rar5_writes::EntryOutput;
 
 pub struct ArchiveDecoder {
     decoder: Option<Rar5Decoder>,
@@ -18,7 +19,7 @@ pub struct ArchiveDecoder {
 
 pub struct Decoded {
     pub bytes: Option<Rc<dyn ObjectBytes>>,
-    pub crc: u32,
+    pub crc: Option<u32>,
     pub limits: Vec<Limit>,
 }
 
@@ -35,7 +36,7 @@ impl ArchiveDecoder {
         archive: &Object<'_>,
         data: &EntryData,
         compression: Rar5Compression,
-        most_kept: Option<u64>,
+        (most_kept, digested): (Option<u64>, bool),
         context: &mut ModuleContext,
     ) -> Result<Decoded, ModuleError> {
         let mut limits = Vec::new();
@@ -65,8 +66,15 @@ impl ArchiveDecoder {
         let mut production = context.produce()?;
         let mut crc = flate2::Crc::new();
         let mut produced = 0u64;
+        let work = packed.work();
         let mut sink = |bytes: &[u8]| -> Result<(), ModuleError> {
-            crc.update(bytes);
+            if digested {
+                work.charge_bytes_within_the_budget(
+                    ByteWork::Digested,
+                    u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+                )?;
+                crc.update(bytes);
+            }
             let kept = room.saturating_sub(produced);
             produced = produced.saturating_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
             let kept = bytes
@@ -77,7 +85,7 @@ impl ArchiveDecoder {
             }
             Ok(())
         };
-        let mut output = EntryOutput::new(declared_of(data), &mut sink);
+        let mut output = EntryOutput::new(declared_of(data), packed.work(), &mut sink);
         let end = stream.entry(&packed, compression.solid, &mut output)?;
         if end != EntryEnd::Whole {
             limits.push(Limit::DamagedStructure);
@@ -88,7 +96,7 @@ impl ArchiveDecoder {
         let bytes = (production.length() > 0).then(|| production.finished());
         Ok(Decoded {
             bytes,
-            crc: crc.sum(),
+            crc: digested.then(|| crc.sum()),
             limits,
         })
     }
@@ -120,10 +128,7 @@ impl ArchiveDecoder {
             };
             let larger = Rar5Window::of(history);
             match self.decoder.as_mut() {
-                Some(decoder) => {
-                    let grown = decoder.window().grown_into(larger, decoder.position);
-                    decoder.replace_window(grown);
-                }
+                Some(decoder) => decoder.grow_the_window(larger),
                 None => self.decoder = Some(Rar5Decoder::new(larger, packed)?),
             }
         }
@@ -142,7 +147,7 @@ fn not_negative(size: u64) -> u64 {
 fn nothing(limits: Vec<Limit>) -> Decoded {
     Decoded {
         bytes: None,
-        crc: 0,
+        crc: None,
         limits,
     }
 }

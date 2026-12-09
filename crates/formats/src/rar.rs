@@ -12,8 +12,8 @@ mod rar5_decoder;
 mod rar5_files;
 mod rar5_filters;
 mod rar5_headers;
+mod rar5_output;
 mod rar5_window;
-mod rar5_writes;
 
 use debar_image::ObjectKind;
 

@@ -323,11 +323,15 @@ impl<'o> Entries<'o> {
                     self.not_scanned(NotScanned::Damaged, context);
                     return Ok(());
                 }
-                let Some(decoded) = self.decoded_comment(comment, window, context)? else {
-                    self.not_scanned(NotScanned::Damaged, context);
-                    return Ok(());
-                };
-                decoded
+                match self.decoded_comment(comment, window, context)? {
+                    Ok(decoded) => decoded,
+                    Err(limits) => {
+                        for limit in limits {
+                            context.reached_silently(limit);
+                        }
+                        return Ok(());
+                    }
+                }
             }
             Content::Compressed(_) | Content::Refused => {
                 self.not_scanned(NotScanned::UndecodedCompression, context);
@@ -356,29 +360,34 @@ impl<'o> Entries<'o> {
         comment: &CommentData,
         window: Rar5Compression,
         context: &mut ModuleContext,
-    ) -> Result<Option<Object<'o>>, ModuleError> {
+    ) -> Result<Result<Object<'o>, Vec<Limit>>, ModuleError> {
         let alone = Rar5Compression {
             solid: false,
             ..window
         };
+        let checked = !matches!(comment.check, CommentCheck::Unchecked);
         let decoded = ArchiveDecoder::new().decoded(
             &self.object,
             &comment.data,
             alone,
-            Some(LARGEST_COMMENT_READ),
+            (Some(LARGEST_COMMENT_READ), checked),
             context,
         )?;
-        let holds = match comment.check {
-            CommentCheck::Unchecked => true,
-            CommentCheck::Crc32(expected) => decoded.crc == expected,
-            CommentCheck::LowCrc16(expected) => decoded.crc & 0xffff == u32::from(expected),
-        };
-        if !holds || !decoded.limits.is_empty() {
-            return Ok(None);
+        if decoded.limits.contains(&Limit::LargestDecoderHistory) {
+            return Ok(Err(vec![Limit::LargestDecoderHistory]));
         }
-        Ok(decoded
-            .bytes
-            .map(|bytes| Object::kept(bytes, self.object.work())))
+        let holds = match (comment.check, decoded.crc) {
+            (CommentCheck::Unchecked, _) => true,
+            (CommentCheck::Crc32(expected), Some(crc)) => crc == expected,
+            (CommentCheck::LowCrc16(expected), Some(crc)) => crc & 0xffff == u32::from(expected),
+            (CommentCheck::Crc32(_) | CommentCheck::LowCrc16(_), None) => false,
+        };
+        match decoded.bytes {
+            Some(bytes) if holds && decoded.limits.is_empty() => {
+                Ok(Ok(Object::kept(bytes, self.object.work())))
+            }
+            _ => Ok(Err(vec![Limit::DamagedStructure])),
+        }
     }
 
     fn check_holds(&self, comment: &CommentData) -> Result<bool, ModuleError> {
@@ -452,7 +461,7 @@ impl<'o> Entries<'o> {
                     &self.object,
                     &file.data,
                     window,
-                    context.room_to_decode(),
+                    (context.room_to_decode(), false),
                     context,
                 )?;
                 for limit in decoded.limits {

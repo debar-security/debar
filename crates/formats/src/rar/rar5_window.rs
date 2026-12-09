@@ -1,8 +1,11 @@
 use crate::decoder_history::DecoderHistory;
+use crate::module::ModuleError;
+use crate::rar::rar5_filters::Emit;
 
 pub const SMALLEST_WINDOW: u64 = 0x4_0000;
 pub const LARGEST_WINDOW: u64 = 0x4000_0000;
 const LARGEST_WRITE: u64 = 0x40_0000;
+static NEVER_WRITTEN: [u8; 0x1000] = [0; 0x1000];
 
 pub struct Rar5Window {
     history: DecoderHistory,
@@ -54,26 +57,31 @@ impl Rar5Window {
         }
     }
 
-    pub fn bytes(&self, start: u64, length: u64) -> Vec<u8> {
-        let mut bytes = Vec::with_capacity(usize::try_from(length).unwrap_or(0));
+    pub fn emit(&self, start: u64, length: u64, emit: &mut Emit<'_>) -> Result<(), ModuleError> {
         let mut at = start & self.mask;
         let mut left = length;
         while left > 0 {
             let run = left.min(self.size().saturating_sub(at));
             let from = usize::try_from(at).unwrap_or(usize::MAX);
             let to = from.saturating_add(usize::try_from(run).unwrap_or(0));
-            match self.history.bytes(from..to) {
-                Some(held) => bytes.extend_from_slice(held),
-                None => {
-                    for index in at..at.saturating_add(run) {
-                        bytes.push(self.byte(index));
-                    }
-                }
+            let (written, mut never_written) = self
+                .history
+                .written_and_never_written(from..to)
+                .unwrap_or_default();
+            if !written.is_empty() {
+                emit(written)?;
             }
-            left = left.saturating_sub(run);
+            while never_written > 0 {
+                let zeros = NEVER_WRITTEN
+                    .get(..never_written.min(NEVER_WRITTEN.len()))
+                    .unwrap_or_default();
+                emit(zeros)?;
+                never_written = never_written.saturating_sub(zeros.len().max(1));
+            }
+            left = left.saturating_sub(run.max(1));
             at = at.saturating_add(run) & self.mask;
         }
-        bytes
+        Ok(())
     }
 
     pub fn grown_into(&self, mut larger: Self, position: u64) -> Self {

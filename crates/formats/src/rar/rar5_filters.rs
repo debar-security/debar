@@ -1,11 +1,14 @@
+use crate::module::ModuleError;
+
 const X86_ADDRESS_SPACE: u32 = 0x0100_0000;
 const X86_CALL: u8 = 0xe8;
 const X86_JUMP: u8 = 0xe9;
-const X86_ADDRESS_BYTES: usize = 4;
-const ARM_INSTRUCTION_BYTES: usize = 4;
+const X86_ADDRESS_BYTES: u64 = 4;
+const ARM_INSTRUCTION_BYTES: u64 = 4;
 const ARM_BRANCH_WITH_LINK: u8 = 0xeb;
-const ARM_OFFSET_BYTES: usize = 3;
 const ARM_OFFSET_MASK: u32 = 0x00ff_ffff;
+const DELTA_CHANNEL_SLOTS: usize = 32;
+const FILTERED_CHUNK: usize = 0x1000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FilterKind {
@@ -15,100 +18,199 @@ pub enum FilterKind {
     ArmCalls,
 }
 
-pub fn filtered(kind: FilterKind, block: &[u8], offset_in_the_file: u64) -> Vec<u8> {
+pub type Emit<'e> = dyn FnMut(&[u8]) -> Result<(), ModuleError> + 'e;
+
+pub fn emit_filtered(
+    kind: FilterKind,
+    block: &dyn Fn(u64) -> u8,
+    length: u64,
+    offset_in_the_file: u64,
+    emit: &mut Emit<'_>,
+) -> Result<(), ModuleError> {
+    let mut chunked = Chunked::new(emit);
     match kind {
-        FilterKind::Delta { channels } => delta_decoded(block, channels),
-        FilterKind::X86Calls => x86_addresses_made_relative(block, offset_in_the_file, false),
+        FilterKind::Delta { channels } => delta_decoded(block, length, channels, &mut chunked)?,
+        FilterKind::X86Calls => {
+            x86_addresses_made_relative(block, length, offset_in_the_file, false, &mut chunked)?;
+        }
         FilterKind::X86CallsAndJumps => {
-            x86_addresses_made_relative(block, offset_in_the_file, true)
+            x86_addresses_made_relative(block, length, offset_in_the_file, true, &mut chunked)?;
         }
-        FilterKind::ArmCalls => arm_branches_made_relative(block, offset_in_the_file),
+        FilterKind::ArmCalls => {
+            arm_branches_made_relative(block, length, offset_in_the_file, &mut chunked)?;
+        }
+    }
+    chunked.flush()
+}
+
+struct Chunked<'c, 'e> {
+    held: [u8; FILTERED_CHUNK],
+    filled: usize,
+    emit: &'c mut Emit<'e>,
+}
+
+impl<'c, 'e> Chunked<'c, 'e> {
+    const fn new(emit: &'c mut Emit<'e>) -> Self {
+        Self {
+            held: [0; FILTERED_CHUNK],
+            filled: 0,
+            emit,
+        }
+    }
+
+    fn push(&mut self, byte: u8) -> Result<(), ModuleError> {
+        if self.filled == FILTERED_CHUNK {
+            self.flush()?;
+        }
+        if let Some(slot) = self.held.get_mut(self.filled) {
+            *slot = byte;
+            self.filled = self.filled.saturating_add(1);
+        }
+        Ok(())
+    }
+
+    fn push_all(&mut self, bytes: &[u8]) -> Result<(), ModuleError> {
+        bytes.iter().try_for_each(|byte| self.push(*byte))
+    }
+
+    fn flush(&mut self) -> Result<(), ModuleError> {
+        if let Some(held) = self.held.get(..self.filled)
+            && !held.is_empty()
+        {
+            (self.emit)(held)?;
+        }
+        self.filled = 0;
+        Ok(())
     }
 }
 
-fn delta_decoded(block: &[u8], channels: usize) -> Vec<u8> {
-    let mut decoded = vec![0u8; block.len()];
-    let mut source = block.iter();
-    for channel in 0..channels {
-        let mut previous = 0u8;
-        for slot in decoded.iter_mut().skip(channel).step_by(channels.max(1)) {
-            let Some(difference) = source.next() else {
-                return decoded;
-            };
-            previous = previous.wrapping_sub(*difference);
-            *slot = previous;
+fn delta_decoded(
+    block: &dyn Fn(u64) -> u8,
+    length: u64,
+    channels: usize,
+    out: &mut Chunked<'_, '_>,
+) -> Result<(), ModuleError> {
+    let channels = channels.clamp(1, DELTA_CHANNEL_SLOTS);
+    let stride = u64::try_from(channels).unwrap_or(1);
+    let mut first_difference = [0u64; DELTA_CHANNEL_SLOTS];
+    let mut next = 0u64;
+    for (channel, first) in (0u64..).zip(first_difference.iter_mut().take(channels)) {
+        *first = next;
+        let positions = length.saturating_sub(channel).div_ceil(stride);
+        next = next.saturating_add(positions);
+    }
+    let mut previous = [0u8; DELTA_CHANNEL_SLOTS];
+    for at in 0..length {
+        let channel = usize::try_from(at.checked_rem(stride).unwrap_or(0)).unwrap_or(0);
+        let source = first_difference
+            .get(channel)
+            .copied()
+            .unwrap_or(0)
+            .saturating_add(at.checked_div(stride).unwrap_or(0));
+        if let Some(value) = previous.get_mut(channel) {
+            *value = value.wrapping_sub(block(source));
+            out.push(*value)?;
         }
     }
-    decoded
+    Ok(())
 }
 
-fn x86_addresses_made_relative(block: &[u8], offset_in_the_file: u64, jumps_too: bool) -> Vec<u8> {
-    let mut decoded = block.to_vec();
-    let mut at = 0usize;
-    while at.saturating_add(X86_ADDRESS_BYTES) < decoded.len() {
-        let opcode = decoded.get(at).copied().unwrap_or(0);
+fn x86_addresses_made_relative(
+    block: &dyn Fn(u64) -> u8,
+    length: u64,
+    offset_in_the_file: u64,
+    jumps_too: bool,
+    out: &mut Chunked<'_, '_>,
+) -> Result<(), ModuleError> {
+    let mut at = 0u64;
+    while at < length {
+        let opcode = block(at);
+        out.push(opcode)?;
         at = at.saturating_add(1);
-        if opcode != X86_CALL && !(jumps_too && opcode == X86_JUMP) {
+        let translated = opcode == X86_CALL || (jumps_too && opcode == X86_JUMP);
+        if !translated || at.saturating_add(X86_ADDRESS_BYTES) > length {
             continue;
         }
-        let Some(field) = decoded.get_mut(at..at.saturating_add(X86_ADDRESS_BYTES)) else {
-            break;
-        };
-        let mut stored = [0u8; X86_ADDRESS_BYTES];
-        stored.copy_from_slice(field);
-        let address = u32::from_le_bytes(stored);
-        let position = position_in_the_address_space(offset_in_the_file, at);
+        let address = u32::from_le_bytes([
+            block(at),
+            block(at.saturating_add(1)),
+            block(at.saturating_add(2)),
+            block(at.saturating_add(3)),
+        ]);
+        let position =
+            u32::try_from(offset_in_the_file.wrapping_add(at) & u64::from(X86_ADDRESS_SPACE - 1))
+                .unwrap_or(0);
         let restored = if negative(address) {
-            (!negative(address.wrapping_add(position)))
-                .then(|| address.wrapping_add(X86_ADDRESS_SPACE))
+            if negative(address.wrapping_add(position)) {
+                address
+            } else {
+                address.wrapping_add(X86_ADDRESS_SPACE)
+            }
+        } else if negative(address.wrapping_sub(X86_ADDRESS_SPACE)) {
+            address.wrapping_sub(position)
         } else {
-            negative(address.wrapping_sub(X86_ADDRESS_SPACE))
-                .then(|| address.wrapping_sub(position))
+            address
         };
-        if let Some(restored) = restored {
-            field.copy_from_slice(&restored.to_le_bytes());
-        }
+        out.push_all(&restored.to_le_bytes())?;
         at = at.saturating_add(X86_ADDRESS_BYTES);
     }
-    decoded
-}
-
-fn position_in_the_address_space(offset_in_the_file: u64, at: usize) -> u32 {
-    let position = offset_in_the_file.wrapping_add(u64::try_from(at).unwrap_or(u64::MAX));
-    u32::try_from(position & u64::from(X86_ADDRESS_SPACE - 1)).unwrap_or(0)
+    Ok(())
 }
 
 const fn negative(value: u32) -> bool {
     value & 0x8000_0000 != 0
 }
 
-fn arm_branches_made_relative(block: &[u8], offset_in_the_file: u64) -> Vec<u8> {
-    let mut decoded = block.to_vec();
-    let mut at = 0usize;
-    for instruction in decoded.as_chunks_mut::<ARM_INSTRUCTION_BYTES>().0 {
-        if let [low, middle, high, ARM_BRANCH_WITH_LINK] = instruction {
-            let stored = u32::from_le_bytes([*low, *middle, *high, 0]);
-            let words_in = offset_in_the_file
-                .wrapping_add(u64::try_from(at).unwrap_or(u64::MAX))
-                .checked_div(4)
-                .unwrap_or(0);
+fn arm_branches_made_relative(
+    block: &dyn Fn(u64) -> u8,
+    length: u64,
+    offset_in_the_file: u64,
+    out: &mut Chunked<'_, '_>,
+) -> Result<(), ModuleError> {
+    let mut at = 0u64;
+    while at.saturating_add(ARM_INSTRUCTION_BYTES) <= length {
+        let [low, middle, high, opcode] =
+            [0u64, 1, 2, 3].map(|byte| block(at.saturating_add(byte)));
+        if opcode == ARM_BRANCH_WITH_LINK {
+            let stored = u32::from_le_bytes([low, middle, high, 0]);
+            let words_in = offset_in_the_file.wrapping_add(at) / ARM_INSTRUCTION_BYTES;
             let restored = stored.wrapping_sub(u32::try_from(words_in & 0xffff_ffff).unwrap_or(0))
                 & ARM_OFFSET_MASK;
-            let bytes = restored.to_le_bytes();
-            if let Some(offset) = instruction.get_mut(..ARM_OFFSET_BYTES)
-                && let Some(new) = bytes.get(..ARM_OFFSET_BYTES)
-            {
-                offset.copy_from_slice(new);
-            }
+            let [low, middle, high, _] = restored.to_le_bytes();
+            out.push_all(&[low, middle, high, opcode])?;
+        } else {
+            out.push_all(&[low, middle, high, opcode])?;
         }
         at = at.saturating_add(ARM_INSTRUCTION_BYTES);
     }
-    decoded
+    while at < length {
+        out.push(block(at))?;
+        at = at.saturating_add(1);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn filtered(kind: FilterKind, block: &[u8], offset_in_the_file: u64) -> Vec<u8> {
+        let mut decoded = Vec::new();
+        let source = |at: u64| {
+            usize::try_from(at)
+                .ok()
+                .and_then(|at| block.get(at))
+                .copied()
+                .unwrap_or(0)
+        };
+        let length = u64::try_from(block.len()).unwrap();
+        emit_filtered(kind, &source, length, offset_in_the_file, &mut |bytes| {
+            decoded.extend_from_slice(bytes);
+            Ok(())
+        })
+        .unwrap();
+        decoded
+    }
 
     #[test]
     fn a_delta_block_is_rebuilt_channel_by_channel_from_differences() {
@@ -125,6 +227,21 @@ mod tests {
         assert_eq!(
             filtered(FilterKind::Delta { channels: 3 }, &[0xff; 4], 0),
             [1, 1, 1, 2]
+        );
+        assert_eq!(
+            filtered(FilterKind::Delta { channels: 32 }, &[0xff; 3], 0),
+            [1, 1, 1]
+        );
+    }
+
+    #[test]
+    fn a_filtered_block_longer_than_one_chunk_is_emitted_whole() {
+        let block = vec![0xffu8; FILTERED_CHUNK * 2 + 3];
+        let decoded = filtered(FilterKind::Delta { channels: 1 }, &block, 0);
+        assert_eq!(decoded.len(), block.len());
+        assert_eq!(
+            decoded.last(),
+            Some(&u8::try_from((block.len()) % 256).unwrap())
         );
     }
 
@@ -178,10 +295,10 @@ mod tests {
 
     #[test]
     fn an_arm_branch_offset_is_made_relative_in_words() {
-        let branches = [0x10, 0, 0, ARM_BRANCH_WITH_LINK, 0x10, 0, 0, 0xea];
+        let branches = [0x10, 0, 0, ARM_BRANCH_WITH_LINK, 0x10, 0, 0, 0xea, 7];
         assert_eq!(
             filtered(FilterKind::ArmCalls, &branches, 8),
-            [0x0e, 0, 0, ARM_BRANCH_WITH_LINK, 0x10, 0, 0, 0xea]
+            [0x0e, 0, 0, ARM_BRANCH_WITH_LINK, 0x10, 0, 0, 0xea, 7]
         );
         assert_eq!(
             filtered(FilterKind::ArmCalls, &[0, 0, 0, ARM_BRANCH_WITH_LINK], 4),

@@ -4,8 +4,8 @@ use crate::rar::rar5_bits::{PEEKED_BITS, PackedBits};
 use crate::rar::rar5_blocks::{BlockHeader, Tables, TablesRead, block_header, tables};
 use crate::rar::rar5_codes::Rar5Code;
 use crate::rar::rar5_filters::FilterKind;
+use crate::rar::rar5_output::{Commits, EntryOutput, FilteredBlock};
 use crate::rar::rar5_window::Rar5Window;
-use crate::rar::rar5_writes::{EntryOutput, FilterQueue, QueuedKind};
 
 const LITERALS: u16 = 256;
 const FILTER_SYMBOL: u16 = 256;
@@ -27,21 +27,19 @@ const X86_CALLS: u32 = 1;
 const X86_CALLS_AND_JUMPS: u32 = 2;
 const ARM_CALLS: u32 = 3;
 pub const LARGEST_FILTER_BLOCK: u32 = 0x40_0000;
-const WRITTEN_AT_THE_LATEST_WITHIN: u64 = 4100;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EntryEnd {
     Whole,
+    FilteredBytesLost,
     DataEnded,
     Damaged,
 }
 
 pub struct Rar5Decoder {
-    pub(super) window: Rar5Window,
-    pub(super) position: u64,
-    pub(super) written_up_to: u64,
-    pub(super) next_write_at: u64,
-    pub(super) filters: FilterQueue,
+    window: Rar5Window,
+    position: u64,
+    commits: Commits,
     tables: Tables,
     tables_read: bool,
     old_distances: [u32; OLD_DISTANCES],
@@ -56,11 +54,9 @@ enum Step {
 impl Rar5Decoder {
     pub fn new(window: Rar5Window, packed: &Object<'_>) -> Result<Self, ModuleError> {
         Ok(Self {
-            next_write_at: 0,
             window,
             position: 0,
-            written_up_to: 0,
-            filters: FilterQueue::default(),
+            commits: Commits::new(),
             tables: Tables::empty(packed)?,
             tables_read: false,
             old_distances: [0; OLD_DISTANCES],
@@ -72,8 +68,8 @@ impl Rar5Decoder {
         &self.window
     }
 
-    pub fn replace_window(&mut self, window: Rar5Window) {
-        self.window = window;
+    pub fn grow_the_window(&mut self, larger: Rar5Window) {
+        self.window = self.window.grown_into(larger, self.position);
     }
 
     pub fn entry(
@@ -105,18 +101,27 @@ impl Rar5Decoder {
             if bits.beyond_the_data() {
                 break EntryEnd::DataEnded;
             }
-            if self.write_due() {
-                self.write(output)?;
+            if self.commits.due(&self.window, self.position) {
+                self.commits.commit(&self.window, self.position, output)?;
                 if output.past_the_declared_size() {
-                    return Ok(EntryEnd::Whole);
+                    return Ok(self.ended(EntryEnd::Whole, output));
                 }
             }
             if let Step::InputEnded = self.symbol(&mut bits, packed, output)? {
                 break EntryEnd::DataEnded;
             }
         };
-        self.write(output)?;
-        Ok(end)
+        self.commits.commit(&self.window, self.position, output)?;
+        Ok(self.ended(end, output))
+    }
+
+    fn ended(&self, end: EntryEnd, output: &EntryOutput<'_>) -> EntryEnd {
+        let filtered_bytes_lost =
+            output.filtered_bytes_lost() || self.commits.holds_back_bytes(self.position);
+        match end {
+            EntryEnd::Whole if filtered_bytes_lost => EntryEnd::FilteredBytesLost,
+            end => end,
+        }
     }
 
     fn start(&mut self, solid: bool, packed: &Object<'_>) -> Result<(), ModuleError> {
@@ -126,10 +131,9 @@ impl Rar5Decoder {
             self.tables = Tables::empty(packed)?;
             self.tables_read = false;
             self.position = 0;
-            self.written_up_to = 0;
-            self.next_write_at = self.window.first_write_border();
+            self.commits.start_a_stream(&self.window);
         }
-        self.filters.clear();
+        self.commits.start_an_entry();
         Ok(())
     }
 
@@ -156,12 +160,6 @@ impl Rar5Decoder {
             }
             TablesRead::Refused => Ok(None),
         }
-    }
-
-    fn write_due(&self) -> bool {
-        let mask = self.window.mask();
-        self.next_write_at != self.position
-            && self.next_write_at.wrapping_sub(self.position) & mask <= WRITTEN_AT_THE_LATEST_WITHIN
     }
 
     fn symbol(
@@ -242,17 +240,18 @@ impl Rar5Decoder {
             length = 0;
         }
         let kind = match bits.bits(FILTER_KIND_BITS)? {
-            DELTA => QueuedKind::Known(FilterKind::Delta {
+            DELTA => FilteredBlock::Transformed(FilterKind::Delta {
                 channels: usize::try_from(bits.bits(DELTA_CHANNELS_BITS)?)
                     .unwrap_or(0)
                     .saturating_add(1),
             }),
-            X86_CALLS => QueuedKind::Known(FilterKind::X86Calls),
-            X86_CALLS_AND_JUMPS => QueuedKind::Known(FilterKind::X86CallsAndJumps),
-            ARM_CALLS => QueuedKind::Known(FilterKind::ArmCalls),
-            _ => QueuedKind::LeftOut,
+            X86_CALLS => FilteredBlock::Transformed(FilterKind::X86Calls),
+            X86_CALLS_AND_JUMPS => FilteredBlock::Transformed(FilterKind::X86CallsAndJumps),
+            ARM_CALLS => FilteredBlock::Transformed(FilterKind::ArmCalls),
+            _ => FilteredBlock::LeftOut,
         };
-        self.add_filter(start, length, kind, output)?;
+        self.commits
+            .queue(&self.window, self.position, (start, length), kind, output)?;
         Ok(Step::Going)
     }
 }

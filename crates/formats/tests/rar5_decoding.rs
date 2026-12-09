@@ -9,7 +9,7 @@
 #[path = "../../../acceptance/tests/builders/rar5_compression.rs"]
 mod rar5_compression;
 #[path = "../../../acceptance/tests/builders/rar_archive.rs"]
-#[allow(dead_code, clippy::struct_excessive_bools, clippy::enum_variant_names)]
+#[allow(dead_code)]
 mod rar_archive;
 
 use std::rc::Rc;
@@ -305,6 +305,83 @@ fn filtered_blocks_are_turned_back_into_the_bytes_they_stood_for() {
         Entry::file("filtered.bin", &expected).packed_as(compressed_blocks(&[Block::of(tokens)])),
     ));
     assert_eq!(walked.parts, [expected]);
+}
+
+fn filtered_file(stored: &[u8], filter: Token) -> Walked {
+    let mut tokens = vec![filter];
+    tokens.extend(literals(stored));
+    walked(one_file(
+        Entry::file("filtered.bin", stored).packed_as(compressed_blocks(&[Block::of(tokens)])),
+    ))
+}
+
+#[test]
+fn the_block_of_an_unknown_filter_type_is_left_out_and_named_as_damage() {
+    let stored = b"keepGONE!!kept..".to_vec();
+    let walked = filtered_file(
+        &stored,
+        Token::Filter {
+            start: 4,
+            length: 6,
+            kind: FilterKind::Unknown(5),
+        },
+    );
+    assert_eq!(walked.parts, [b"keepkept..".to_vec()]);
+    assert!(walked.reached.contains(&Limit::DamagedStructure));
+}
+
+#[test]
+fn a_filter_whose_block_the_file_never_completes_holds_its_bytes_back_and_is_named() {
+    let stored = b"written.held....".to_vec();
+    let walked = filtered_file(
+        &stored,
+        Token::Filter {
+            start: 8,
+            length: 32,
+            kind: FilterKind::Delta { channels: 1 },
+        },
+    );
+    assert_eq!(walked.parts, [b"written.".to_vec()]);
+    assert!(walked.reached.contains(&Limit::DamagedStructure));
+}
+
+#[test]
+fn a_filter_longer_than_the_window_holds_back_everything_after_its_start_and_is_named() {
+    let lead = b"sixteen leading.".to_vec();
+    let mut tokens = vec![Token::Filter {
+        start: 16,
+        length: 0x5_0000,
+        kind: FilterKind::Delta { channels: 1 },
+    }];
+    tokens.extend(literals(&lead));
+    tokens.push(Token::Literal(b'x'));
+    let repeats = 0x6_0000 / 0x100;
+    tokens.extend((0..repeats).map(|_| Token::Match {
+        length: 0x100,
+        distance: 1,
+    }));
+    let mut declared = lead.clone();
+    declared.resize(lead.len() + 1 + repeats * 0x100, b'x');
+    let walked = walked(one_file(
+        Entry::file("long.bin", &declared).packed_as(compressed_blocks(&[Block::of(tokens)])),
+    ));
+    assert_eq!(walked.parts, [lead]);
+    assert!(walked.reached.contains(&Limit::DamagedStructure));
+}
+
+#[test]
+fn a_whole_filtered_file_names_no_damage() {
+    let stored = b"plain...".to_vec();
+    let walked = filtered_file(
+        &stored,
+        Token::Filter {
+            start: 0,
+            length: 8,
+            kind: FilterKind::E8,
+        },
+    );
+    assert_eq!(walked.parts, [stored]);
+    assert!(walked.reached.is_empty(), "{:?}", walked.reached);
 }
 
 #[test]

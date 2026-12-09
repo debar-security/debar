@@ -54,10 +54,10 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 ## RAR 5 files whose window does not fit memory.decoder
 
-- **What**: A RAR 5 compressed file whose window, its declared dictionary held to at least 256 KiB and at most 1 GiB, is larger than what remains of `memory.decoder` (64 MiB by default), and every solid file after it.
+- **What**: A RAR 5 compressed file whose window, its declared dictionary held to at least 256 KiB and at most 1 GiB, is larger than what remains of `memory.decoder` (64 MiB by default), and the solid files after it up to the next file that is not solid.
 - **What Debar does instead**: The file is tested against container signatures and not scanned, and the scan names the `memory.decoder` limit and is not wholly scanned (`specs/rar-archives.lazyspec.md`, "A RAR 5 Archive's Compressed Files Are Decoded And Scanned As Objects Of Their Own").
-- **Why**: A window is held whole, so that every back-reference reads what the reference scanner reads; one larger than the setting allows would exceed the memory a scan is promised. Raising `memory.decoder` decodes it.
-- **Status**: Not planned. A setting decides it.
+- **Why**: A window is held whole, so that every back-reference reads what the scanner whose signatures Debar supports reads; one larger than the setting allows would exceed the memory a scan is promised, so it fails loudly instead. The default fits the default dictionaries of the RAR 5 writers (4 MiB, and 32 MiB in the later ones). An archive made with a larger dictionary needs `memory.decoder` raised to at least its window, its declared dictionary held to at least 256 KiB and at most 1 GiB; then it is decoded.
+- **Status**: Not planned. The owner kept the 64 MiB default on 2026-12-10; a setting decides it.
 
 # Not yet
 

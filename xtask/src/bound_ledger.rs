@@ -691,7 +691,7 @@ pub const LEDGER: [RecordedBound; 106] = [
         },
     },
     RecordedBound {
-        path: "crates/formats/src/rar/rar5_decoder.rs",
+        path: "crates/formats/src/rar/rar5_output.rs",
         name: "WRITTEN_AT_THE_LATEST_WITHIN",
         basis: Basis::Observed {
             note: "knowledge/format-modules-rar5-decoder.md",
@@ -712,7 +712,7 @@ pub const LEDGER: [RecordedBound; 106] = [
         },
     },
     RecordedBound {
-        path: "crates/formats/src/rar/rar5_writes.rs",
+        path: "crates/formats/src/rar/rar5_output.rs",
         name: "MOST_FILTERS_WAITING",
         basis: Basis::Observed {
             note: "knowledge/format-modules-rar5-decoder.md",

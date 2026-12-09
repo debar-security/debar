@@ -43,14 +43,15 @@ What a scan finds inside a RAR archive (RAR 1.5 to 4.x and RAR 5), and how each 
 ## A RAR 5 Archive's Compressed Files Are Decoded And Scanned As Objects Of Their Own
 
 - A file compressed by RAR 5's method, whatever its method number, is decoded and is an object one level below the archive, in the order of the archive's headers.
-- The delta, x86 call, x86 call-and-jump and ARM filters are undone; the block of any other filter type is left out of the object.
+- The delta, x86 call, x86 call-and-jump and ARM filters are undone; the block of any other filter type is left out of the object, and `damaged-structure` is named.
+- A file that ends before a filter's block is whole, or holds a block longer than its window, holds only the bytes before that block, and `damaged-structure` is named.
 - The object holds no more unfiltered bytes than the declared size; a filtered block crossing the declared size is kept whole.
 - A solid file is decoded from the state the last decoded file left; a file not decoded, such as one a size limit refuses, leaves that state unchanged.
 - A file whose packed data ends inside a block is scanned as far as it decodes, and `damaged-structure` is named.
 - A file whose next block header or tables cannot be read loses what it decoded since its last 4 MiB of output, so a smaller one is not an object, and `damaged-structure` is named.
-- A file whose window, at least 256 KiB and at most 1 GiB, does not fit what remains of `memory.decoder` is tested and not scanned, the `memory.decoder` limit is named, and the solid files after it are not scanned.
+- A file whose window, at least 256 KiB and at most 1 GiB, does not fit what remains of `memory.decoder` is tested and not scanned, the `memory.decoder` limit is named, and the solid files after it are not scanned, up to the next file that is not solid.
 - A compressed archive comment is decoded and scanned as a stored one is.
-- An archive whose comment header carries the directory flag has no entry tested or scanned, and `damaged-structure` is named.
+- An archive whose comment header carries the directory flag and data, and whose headers before it are whole, has no entry tested or scanned, and `damaged-structure` is named.
 
 ## A RAR File Debar Does Not Decode Yet Is Tested And Reported As Not Wholly Scanned
 
