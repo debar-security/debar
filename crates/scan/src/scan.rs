@@ -5,15 +5,16 @@ use debar_formats::{
     executable_icons, holds_an_mbr_partition_table, starts_with_an_arj_main_header,
 };
 use debar_image::{
-    EngineAlert, EngineFeature, IconGroups, Image, Indicator, KindView, ObjectKind, OffsetAction,
-    OwnBytes, TypingRules,
+    EngineAlert, EngineFeature, IconGroups, Image, ImageError, Indicator, KindView, LogicalOutcome,
+    ObjectKind, OffsetAction, OwnBytes, ProgramKind, SectionKind, SignatureProgramId, TypingRules,
 };
 use debar_matching::{
     BacktrackingBound, BlockedCertificates, BlockingRules, ExecutableSection, GroupSelection,
     IconLikeness, LogicalEvent, MatchedGroups, MeasuredIcon, ObjectContext, PatternDetection,
-    PatternRequest, PatternSettings, ScanStop, Trust, TypeFound, container_entry_detections,
-    executable_section_detections, executable_section_digest_need, whole_object_detections,
-    whole_object_digest_need, whole_object_trust, whole_object_trust_digest_need,
+    PatternRequest, PatternSettings, ProgramTrigger, ScanStop, SignatureOutcome, Trust, TypeFound,
+    container_entry_detections, executable_section_detections, executable_section_digest_need,
+    whole_object_detections, whole_object_digest_need, whole_object_trust,
+    whole_object_trust_digest_need,
 };
 
 use std::sync::Arc;
@@ -26,8 +27,9 @@ use crate::format_modules::FormatModules;
 use crate::layers::{Arrival, Layer, Layers};
 use crate::ledger::{Ledger, RoomOfAModuleRun};
 use crate::not_scanned::{
-    ContentNotScanned, FoundInside, LONGEST_START_TESTED, LeftUnscanned,
-    OBJECT_FOUND_PAST_THE_RECORDED_COUNT, Structure, kind_left_unopened, left_unscanned_by,
+    ContentNotScanned, FoundInside, LONGEST_START_TESTED, LeftUnscanned, NotScannedCause,
+    OBJECT_FOUND_PAST_THE_RECORDED_COUNT, Structure, WhatWasNotScanned, kind_left_unopened,
+    left_unscanned_by,
 };
 use crate::object_bytes::ObjectBytes;
 use crate::own_bytes::match_own_bytes;
@@ -921,6 +923,49 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn record_left_unscanned(&mut self, left: LeftUnscanned) {
+        self.record_not_scanned(WhatWasNotScanned::Content(left.what), left.cause);
+    }
+
+    fn program_triggered(&mut self, trigger: &ProgramTrigger) -> Result<(), ScanFailure> {
+        if self.settings.not_scanned == NotScannedRecords::Dropped {
+            return Ok(());
+        }
+        let (identifier, reached_here) = match trigger.outcome {
+            LogicalOutcome::RunProgram(program) => (self.indexed_program(program)?.0, true),
+            LogicalOutcome::HookTriggered(program) => {
+                let (identifier, kind) = self.indexed_program(program)?;
+                (identifier, kind.hooks_into(self.current().kind))
+            }
+            LogicalOutcome::Detection => return Ok(()),
+        };
+        if reached_here {
+            self.record_a_program_left_unrun(identifier);
+        }
+        Ok(())
+    }
+
+    fn indexed_program(
+        &self,
+        program: SignatureProgramId,
+    ) -> Result<(&'m str, ProgramKind), ScanFailure> {
+        Ok(self
+            .image
+            .program_index()
+            .and_then(|index| index.program(program))
+            .map(|indexed| (indexed.identifier, indexed.kind))
+            .ok_or(ImageError::CarriedSectionMalformed(
+                SectionKind::SignaturePrograms,
+            ))?)
+    }
+
+    fn record_a_program_left_unrun(&mut self, identifier: &str) {
+        self.record_not_scanned(
+            WhatWasNotScanned::SignatureProgram(identifier.to_owned()),
+            NotScannedCause::NotBuilt,
+        );
+    }
+
+    fn record_not_scanned(&mut self, what: WhatWasNotScanned, cause: NotScannedCause) {
         if self.settings.not_scanned == NotScannedRecords::Dropped {
             return;
         }
@@ -928,15 +973,15 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         if let Some(record) = self
             .not_scanned
             .iter_mut()
-            .find(|record| record.what == left.what && record.cause == left.cause)
+            .find(|record| record.what == what && record.cause == cause)
         {
             record.count = record.count.saturating_add(1);
             return;
         }
         self.not_scanned.push(ContentNotScanned {
             first: self.layers.nearest_object_and_its_parent().0,
-            what: left.what,
-            cause: left.cause,
+            what,
+            cause,
             count: 1,
         });
     }
@@ -1196,6 +1241,9 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         let mut icons = None;
         let mut a_rescan_was_refused = false;
         for event in events {
+            if self.compares_icons_only_for_a_dropped_record(&event) {
+                continue;
+            }
             let event = match self.with_its_icons_compared(event, &mut icons, bytes)? {
                 IconsSettled::Event(event) => event,
                 IconsSettled::NotAlike => continue,
@@ -1209,9 +1257,11 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
                     }
                 }
                 LogicalEvent::Rescan(kind) => self.rescanned(kind, bytes.clone())?,
-                LogicalEvent::ProgramTrigger(_) | LogicalEvent::IfIconsMatch { .. } => {
+                LogicalEvent::ProgramTrigger(trigger) => {
+                    self.program_triggered(&trigger)?;
                     Child::Scanned
                 }
+                LogicalEvent::IfIconsMatch { .. } => Child::Scanned,
             };
             match child {
                 Child::Scanned | Child::Trusted => {}
@@ -1227,6 +1277,17 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             },
             matched_groups,
         })
+    }
+
+    fn compares_icons_only_for_a_dropped_record(&self, event: &LogicalEvent) -> bool {
+        self.settings.not_scanned == NotScannedRecords::Dropped
+            && matches!(
+                event,
+                LogicalEvent::IfIconsMatch {
+                    then: SignatureOutcome::ProgramTrigger(_),
+                    ..
+                }
+            )
     }
 
     fn with_its_icons_compared(
@@ -1257,7 +1318,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             compared.set_icons(measured);
         }
         match compared.any_alike(named, &self.ledger.shared_work()) {
-            Ok(true) => Ok(IconsSettled::Event(LogicalEvent::Detection(then))),
+            Ok(true) => Ok(IconsSettled::Event(then.into_event())),
             Ok(false) => Ok(IconsSettled::NotAlike),
             Err(InputError::WorkSpent) => self.icons_out_of_time(),
             Err(failure) => Err(failure.into()),

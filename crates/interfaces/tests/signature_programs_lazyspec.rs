@@ -1,0 +1,271 @@
+#![forbid(unsafe_code)]
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+use std::path::PathBuf;
+
+use debar::for_the_crates_own_tests::file_result;
+use debar::{FileResult, Provenance, json_line, text_line};
+use debar_image::{
+    ByteSet, Category, ContentSubsignature, Expression, Image, ImageBuilder, Indicator,
+    KindDescription, LogicalConditions, LogicalOutcome, LogicalSignature, MaskedByte, NameClasses,
+    ObjectKind, OwnBytes, PartMemory, Pattern, PatternElement, Placement, PointerNumbering,
+    ProgramKind, ProgramRules, RecognitionRank, SignatureGroup, SignatureProgram, Subsignature,
+    TypingRules,
+};
+use debar_scan::{ScanSettings, Unobserved, Verdict, scan};
+use serde_json::{Value, json};
+
+const GENERIC: SignatureGroup = SignatureGroup(0);
+const TRIGGERED_PROGRAM: &str = "3986187.cbc";
+const HOOK_PROGRAM: &str = "pdf-hook.cbc";
+const TRIGGER_MARK: &[u8] = b"PROGRAM-TRIGGER-MARK";
+const HOOK_MARK: &[u8] = b"HOOK-PROGRAM-MARK";
+const EVERY_OBJECT_HOOK_PROGRAM: &str = "before-classification-hook.cbc";
+const EVERY_OBJECT_HOOK_MARK: &[u8] = b"EVERY-OBJECT-HOOK-MARK";
+const UNRELATED_TEXT: &[u8] = b"text no signature looks for\n";
+
+fn rules() -> ProgramRules {
+    ProgramRules {
+        pointers: PointerNumbering {
+            globals: 7,
+            first_buffer: 8,
+            first_frame: -1,
+            frame_step: -1,
+            renumbered_on_return: true,
+        },
+        facts: Vec::new(),
+        most_active_frames: 10_001,
+        largest_frame: 65_535,
+        name_classes: NameClasses {
+            by_prefix: Vec::new(),
+            otherwise: Indicator::Strong,
+        },
+    }
+}
+
+fn program(identifier: &str, kind: ProgramKind) -> SignatureProgram {
+    SignatureProgram {
+        identifier: identifier.to_owned(),
+        kind,
+        from_signed_container: false,
+        triggered: true,
+        body: None,
+    }
+}
+
+fn content(text: &[u8]) -> Subsignature {
+    Subsignature::Content(ContentSubsignature {
+        placement: Placement::Anywhere,
+        patterns: vec![Pattern {
+            before: None,
+            elements: text
+                .iter()
+                .map(|byte| PatternElement::Byte(MaskedByte::exactly(*byte)))
+                .collect(),
+            after: None,
+        }],
+    })
+}
+
+fn add_trigger(builder: &mut ImageBuilder, outcome: LogicalOutcome, mark: &[u8]) {
+    builder
+        .add_logical_signature(&LogicalSignature {
+            outcome,
+            group: GENERIC,
+            category: Category::Malware,
+            name: "Test.Trigger",
+            indicator: Indicator::Strong,
+            expression: &Expression::Subsignature {
+                index: 0,
+                count: None,
+            },
+            subsignatures: &[content(mark)],
+            conditions: &LogicalConditions::default(),
+        })
+        .unwrap();
+}
+
+fn image() -> Vec<u8> {
+    let mut builder = ImageBuilder::new();
+    builder.set_typing(TypingRules {
+        prefix_length: 1024,
+        recognition_group: None,
+        text_bytes: ByteSet::of(0x09..=u8::MAX),
+        wide_text_retry: None,
+        most_found_at_offsets: 0,
+    });
+    for kind in [ObjectKind::Text, ObjectKind::BinaryData] {
+        builder.describe_object_kind(
+            kind,
+            KindDescription {
+                format_name: format!("{kind:?}"),
+                groups: vec![GENERIC],
+                recognition: RecognitionRank::default(),
+                own_bytes: OwnBytes::Matched {
+                    as_kind: None,
+                    recognising_types: false,
+                },
+                matched_again_as: None,
+                found_in_full_scan_retypes: Vec::new(),
+                found_at_an_offset: None,
+                executable: false,
+            },
+        );
+    }
+    builder.set_program_rules(rules());
+    let triggered = builder
+        .add_signature_program(program(TRIGGERED_PROGRAM, ProgramKind::Logical))
+        .unwrap();
+    let hook = builder
+        .add_signature_program(program(HOOK_PROGRAM, ProgramKind::Pdf))
+        .unwrap();
+    add_trigger(
+        &mut builder,
+        LogicalOutcome::RunProgram(triggered),
+        TRIGGER_MARK,
+    );
+    add_trigger(&mut builder, LogicalOutcome::HookTriggered(hook), HOOK_MARK);
+    let every_object_hook = builder
+        .add_signature_program(program(
+            EVERY_OBJECT_HOOK_PROGRAM,
+            ProgramKind::BeforeClassification,
+        ))
+        .unwrap();
+    add_trigger(
+        &mut builder,
+        LogicalOutcome::HookTriggered(every_object_hook),
+        EVERY_OBJECT_HOOK_MARK,
+    );
+    builder.set_part_memory(GENERIC, PartMemory::FirstAndLatestEnds { latest: 8 });
+    builder.finish().unwrap()
+}
+
+struct Scanned {
+    verdict: Verdict,
+    result: FileResult,
+}
+
+impl Scanned {
+    fn of(image: &Image<'_>, file: &[u8]) -> Self {
+        let report = scan(image, &file, &ScanSettings::default(), &mut Unobserved);
+        Self {
+            verdict: report.verdict,
+            result: file_result(PathBuf::from("scanned"), report),
+        }
+    }
+
+    fn native_line(&self) -> Value {
+        serde_json::from_str(&json_line(&self.result, &provenance())).unwrap()
+    }
+
+    fn text(&self) -> String {
+        text_line(&self.result, &provenance())
+    }
+}
+
+fn provenance() -> Provenance {
+    Provenance {
+        image: String::new(),
+        settings: String::new(),
+    }
+}
+
+fn file_holding(marks: &[&[u8]]) -> Vec<u8> {
+    let mut file = UNRELATED_TEXT.to_vec();
+    for mark in marks {
+        file.extend_from_slice(mark);
+        file.extend_from_slice(UNRELATED_TEXT);
+    }
+    file
+}
+
+#[test]
+fn a_triggered_signature_program_that_does_not_run_leaves_the_file_incomplete_naming_the_program() {
+    let requirement = "A Triggered Signature Program That Does Not Run Leaves The File Incomplete, Naming The Program";
+    let image = image();
+    let image = Image::open(&image).unwrap();
+    let program_finding = json!({
+        "kind": "not-scanned",
+        "what": "signature-program",
+        "program": TRIGGERED_PROGRAM,
+        "cause": "not-built",
+    });
+
+    for (case, marks) in [
+        ("its trigger matches once", vec![TRIGGER_MARK]),
+        (
+            "its trigger matches more than once",
+            vec![TRIGGER_MARK, TRIGGER_MARK],
+        ),
+        (
+            "its trigger matches beside a hook program's",
+            vec![HOOK_MARK, TRIGGER_MARK],
+        ),
+    ] {
+        let scanned = Scanned::of(&image, &file_holding(&marks));
+        let line = scanned.native_line();
+        assert_eq!(
+            scanned.verdict,
+            Verdict::NotWhollyScanned,
+            "{requirement}: {case}"
+        );
+        assert_eq!(
+            line["verdict"], "incomplete",
+            "{requirement}: {case}: {line}"
+        );
+        assert_eq!(
+            line["detections"],
+            json!([]),
+            "{requirement}: {case}: {line}"
+        );
+        assert_eq!(
+            line["findings"],
+            json!([program_finding]),
+            "{requirement}: {case}: {line}"
+        );
+        assert!(
+            scanned.text().starts_with(&format!(
+                "\"scanned\": incomplete (not scanned: signature-program {TRIGGERED_PROGRAM})"
+            )),
+            "{requirement}: {case}: {}",
+            scanned.text()
+        );
+    }
+
+    let hook_finding = json!({
+        "kind": "not-scanned",
+        "what": "signature-program",
+        "program": EVERY_OBJECT_HOOK_PROGRAM,
+        "cause": "not-built",
+    });
+    let scanned = Scanned::of(&image, &file_holding(&[EVERY_OBJECT_HOOK_MARK]));
+    let line = scanned.native_line();
+    assert_eq!(
+        scanned.verdict,
+        Verdict::NotWhollyScanned,
+        "{requirement}: a hook program's trigger matches on an object of its hook's kind"
+    );
+    assert_eq!(
+        line["findings"],
+        json!([hook_finding]),
+        "{requirement}: a hook program's trigger matches on an object of its hook's kind: {line}"
+    );
+
+    for (case, marks) in [
+        ("no trigger matches", vec![]),
+        (
+            "a hook program's logical signature matches on an object not of its hook's kind",
+            vec![HOOK_MARK],
+        ),
+    ] {
+        let scanned = Scanned::of(&image, &file_holding(&marks));
+        let line = scanned.native_line();
+        assert_eq!(
+            scanned.verdict,
+            Verdict::NothingFound,
+            "{requirement}: {case}"
+        );
+        assert_eq!(line["verdict"], "clean", "{requirement}: {case}: {line}");
+        assert_eq!(line["findings"], json!([]), "{requirement}: {case}: {line}");
+    }
+}
