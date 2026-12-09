@@ -34,6 +34,7 @@ const FILE_TYPES: &str = "\
 ";
 const MEMBER: &str = "Test.Member.UNOFFICIAL";
 const INNER: &str = "Test.Inner.UNOFFICIAL";
+const LONGEST_SCAN_TIME_TRIED: u64 = 10 * 60 * 1000;
 const MAX_SCAN_SIZE: &str = "Heuristics.Limits.Exceeded.MaxScanSize";
 const MAX_FILE_SIZE: &str = "Heuristics.Limits.Exceeded.MaxFileSize";
 
@@ -296,6 +297,10 @@ fn scan_time_the_required_scan_needs(directory: &Path, image: &Path, contents: &
     };
     let mut enough = 1;
     while !fits(enough) {
+        assert!(
+            enough < LONGEST_SCAN_TIME_TRIED,
+            "the required scan never found {INNER} within {enough}ms"
+        );
         enough *= 2;
     }
     let mut short = enough / 2;

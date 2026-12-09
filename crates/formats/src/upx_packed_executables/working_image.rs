@@ -1,3 +1,4 @@
+use debar_matching::WorkMeter;
 use debar_platform::input::InputError;
 
 use crate::object::Object;
@@ -60,6 +61,24 @@ impl<'w, 'o> WorkingImage<'w, 'o> {
             Some(error) => Err(error),
             None => Ok(self.bytes),
         }
+    }
+
+    pub fn charging_beyond_the_reference<T>(
+        &mut self,
+        beyond: &WorkMeter,
+        attempt: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        if self.stopped_by.is_none() {
+            let _ = self.charge_what_is_due();
+        }
+        let required = self.meter.work();
+        required.charging_instead_while(beyond, || {
+            let done = attempt(self);
+            if self.stopped_by.is_none() {
+                let _ = self.charge_what_is_due();
+            }
+            done
+        })
     }
 
     pub fn work_ran_out(&self) -> bool {

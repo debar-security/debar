@@ -71,6 +71,10 @@ impl Ledger {
         self.work.spent()
     }
 
+    pub(crate) const fn most_files(&self) -> Option<u64> {
+        self.limits.most_files
+    }
+
     pub(crate) fn room(&self) -> Room {
         Room {
             scan_time_spent: self.scan_time_spent(),

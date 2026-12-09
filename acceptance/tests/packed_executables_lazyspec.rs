@@ -1239,3 +1239,70 @@ fn unpacking_holds_only_the_packed_data_and_its_working_image(requirement: &str)
         "{requirement}: every try holds only the packed data and one working image: {extra} bytes over {held}"
     );
 }
+
+fn scanned_natively(directory: &Path, image: &Path, contents: &[u8], settings: &[&str]) -> Value {
+    let input = directory.join("scanned");
+    write_file(&input, contents).unwrap();
+    let output = Command::new(&release_binaries().unwrap().debar)
+        .env_clear()
+        .arg("scan")
+        .arg("--image")
+        .arg(image)
+        .arg("--matching.every-match=true")
+        .args(settings)
+        .arg(&input)
+        .output()
+        .unwrap();
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+fn named(record: &Value, field: &str, key: &str) -> Vec<String> {
+    record[field]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry[key].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn an_image_only_debar_unpacks_is_extra_content_and_one_the_reference_unpacks_is_not() {
+    let (directory, compiled) = databases("upx-image-beyond-the-reference", None, None);
+    let no_extra_content = ["--limits.extra-files=0"];
+    let unpacked_found = [REPORTED_IN_THE_UNPACKED_IMAGE.to_owned()];
+    for (case, executable) in [
+        ("LZMA, as UPX 3.94 and later write it", later_lzma()),
+        (
+            "loaded 48 bytes in, past where the reference tries",
+            loaded_past_where_the_reference_tries(),
+        ),
+    ] {
+        let contents = executable.bytes();
+        let scanned = scanned_natively(&directory, &compiled.image, &contents, &[]);
+        assert_eq!(
+            named(&scanned, "detections", "name"),
+            unpacked_found,
+            "{case}: {scanned}"
+        );
+        let left_out = scanned_natively(&directory, &compiled.image, &contents, &no_extra_content);
+        assert!(
+            named(&left_out, "detections", "name").is_empty(),
+            "{case}: {left_out}"
+        );
+        assert!(
+            named(&left_out, "findings", "limit").contains(&"extra-files".to_owned()),
+            "{case}: {left_out}"
+        );
+    }
+    let scanned = scanned_natively(
+        &directory,
+        &compiled.image,
+        &rebuilt().bytes(),
+        &no_extra_content,
+    );
+    assert_eq!(
+        named(&scanned, "detections", "name"),
+        unpacked_found,
+        "NRV2B, named: {scanned}"
+    );
+}

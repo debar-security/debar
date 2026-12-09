@@ -68,7 +68,7 @@ impl<'o> PartSource<'o> for UnpackedChild<'o> {
         let Some(object) = self.object.take() else {
             return Ok(None);
         };
-        let Some((working_image, unpacked)) = unpacked_image(&object, context)? else {
+        let Some((working_image, unpacked, found_by)) = unpacked_image(&object, context)? else {
             return Ok(None);
         };
         let mut production = context.produce()?;
@@ -82,7 +82,7 @@ impl<'o> PartSource<'o> for UnpackedChild<'o> {
             bytes: PartBytes::Kept(production.finished()),
             role: PartRole::Child {
                 kind: None,
-                found_by: FoundBy::TheReference,
+                found_by,
             },
         })))
     }
@@ -137,7 +137,7 @@ fn entry_code_of(
 fn unpacked_image(
     object: &Object<'_>,
     context: &mut ModuleContext,
-) -> Result<Option<(Vec<u8>, UnpackedImage)>, ModuleError> {
+) -> Result<Option<(Vec<u8>, UnpackedImage, FoundBy)>, ModuleError> {
     let Some(layout) = narrow_packing_layout(object)? else {
         return Ok(None);
     };
@@ -193,6 +193,7 @@ fn unpacked_image(
         .unwrap_or(u64::MAX)
         .saturating_add(u64::from(packed_length))
         .saturating_add(BYTES_READ_PAST_THE_PACKED_DATA);
+    let work_beyond_the_reference = context.work_beyond_the_reference();
     let mut image = WorkingImage::zeroed(working_image_bytes, object);
     let outcome = unpacked(
         &PackedExecutable {
@@ -205,16 +206,21 @@ fn unpacked_image(
             image_base: layout.image_base,
             unpacked_address: pair.unpacked.virtual_address,
             packed_address: pair.packed.virtual_address,
+            work_beyond_the_reference: work_beyond_the_reference.as_ref(),
         },
         &mut image,
     );
     drop(packed_and_what_follows);
+    if matches!(outcome, Outcome::WorkBeyondTheReferenceRanOut) {
+        context.reached_silently(Limit::AddedScanTime);
+        return Ok(None);
+    }
     let image = image.settled()?;
     match outcome {
-        Outcome::Unpacked(unpacked) => Ok(Some((image, unpacked))),
-        Outcome::UnpackedFromDataCutShort(unpacked) => {
+        Outcome::Unpacked(unpacked, found_by) => Ok(Some((image, unpacked, found_by))),
+        Outcome::UnpackedFromDataCutShort(unpacked, found_by) => {
             context.reached_silently(Limit::DamagedStructure);
-            Ok(Some((image, unpacked)))
+            Ok(Some((image, unpacked, found_by)))
         }
         Outcome::PastTheDecoderBound => {
             context.reached_silently(Limit::LargestDecoderHistory);
@@ -224,7 +230,7 @@ fn unpacked_image(
             context.reached_silently(Limit::DamagedStructure);
             Ok(None)
         }
-        Outcome::NothingNamedNorDecoded => Ok(None),
+        Outcome::NothingNamedNorDecoded | Outcome::WorkBeyondTheReferenceRanOut => Ok(None),
         Outcome::WorkRanOut => Err(ModuleError::Input(InputError::WorkSpent)),
     }
 }

@@ -471,7 +471,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         let parent = self.current().id;
         let waiting = u64::try_from(self.waiting.len()).unwrap_or(u64::MAX);
         if waiting >= self.settings.limits.extra_content.most_files {
-            self.record_the_limit_at(Limit::ExtraFiles, parent);
+            self.left_out_of_the_queue(Limit::ExtraFiles, parent);
             return;
         }
         let settings = self.settings;
@@ -489,7 +489,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
                 } else {
                     Limit::ExtraContentFailed
                 };
-                self.record_the_limit_at(limit, parent);
+                self.left_out_of_the_queue(limit, parent);
                 return;
             }
         }
@@ -500,7 +500,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             match self.held_while_it_waits(&bytes, &work) {
                 Ok(held) => held,
                 Err(limit) => {
-                    self.record_the_limit_at(limit, parent);
+                    self.left_out_of_the_queue(limit, parent);
                     return;
                 }
             }
@@ -516,6 +516,11 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             place: Rc::new(self.layers.place_of_a_child()),
         });
         self.observer.extra_content_waiting(self.waiting.len());
+    }
+
+    fn left_out_of_the_queue(&mut self, limit: Limit, parent: LayerId) {
+        self.record_the_limit_at(limit, parent);
+        self.layers.mark_each_from_the_current_up_not_to_be_cached();
     }
 
     fn held_while_it_waits(
@@ -732,7 +737,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
                 room: self.ledger.room(),
                 room_to_produce: self.room_beside_what_modules_hold(),
                 largest_decoder_history: self.settings.limits.largest_decoder_history,
-                most_files: self.settings.limits.most_files,
+                most_files: self.ledger.most_files(),
                 deepest_level: self.settings.limits.deepest_level.level(),
                 most_decoded_script_bytes: self.settings.limits.most_decoded_script_bytes,
                 largest_page_normalised: self.settings.limits.largest_page_normalised,
@@ -840,6 +845,21 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn scan_part(&mut self, part: Part<'o>) -> Result<Child, ScanFailure> {
+        if let PartRole::Child {
+            kind,
+            found_by: FoundBy::DebarAlone,
+        } = part.role
+            && self.content == Content::Required
+        {
+            let bytes = self.bytes_left_waiting(part.bytes)?;
+            self.left_waiting(FoundChild {
+                arrival: Arrival::Part,
+                kind,
+                bytes,
+                held: None,
+            });
+            return Ok(Child::Queued);
+        }
         let (bytes, produced) = self.part_bytes(part.bytes)?;
         let held = (produced > 0).then(|| ChargedRoom::charged_to(&self.held_by_modules, produced));
         match part.role {
@@ -860,19 +880,32 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         }
     }
 
+    fn bytes_left_waiting(&self, bytes: PartBytes<'o>) -> Result<Object<'o>, ScanFailure> {
+        match bytes {
+            PartBytes::Window { offset, length } => self.window_of_the_current(offset, length),
+            PartBytes::Produced(produced) => Ok(Object::held(produced, self.ledger.shared_work())),
+            PartBytes::HeldElsewhere { .. } | PartBytes::Regenerable(_) | PartBytes::Kept(_) => {
+                self.part_bytes(bytes).map(|(object, _)| object)
+            }
+        }
+    }
+
+    fn window_of_the_current(&self, offset: u64, length: u64) -> Result<Object<'o>, ScanFailure> {
+        let object = &self.current().bytes;
+        object
+            .window(offset, length)
+            .ok_or(ScanFailure::PartOutsideItsObject {
+                offset,
+                length,
+                object_length: object.length(),
+            })
+    }
+
     fn part_bytes(&self, bytes: PartBytes<'o>) -> Result<(Object<'o>, u64), ScanFailure> {
         match bytes {
             PartBytes::Window { offset, length } => {
-                let object = &self.current().bytes;
-                let window =
-                    object
-                        .window(offset, length)
-                        .ok_or(ScanFailure::PartOutsideItsObject {
-                            offset,
-                            length,
-                            object_length: object.length(),
-                        })?;
-                if object.is_regenerated() {
+                let window = self.window_of_the_current(offset, length)?;
+                if self.current().bytes.is_regenerated() {
                     return self.held_if_it_fits(window);
                 }
                 Ok((window, 0))
@@ -1205,7 +1238,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
     const fn most_finds_acted_on(&self, action: OffsetAction, most_recorded: u64) -> Option<u64> {
         match action {
             OffsetAction::Embedded(embedded) if embedded.recorded_up_to_the_file_count => {
-                self.settings.limits.most_files
+                self.ledger.most_files()
             }
             OffsetAction::Recorded | OffsetAction::RetypesTheObject | OffsetAction::Embedded(_) => {
                 Some(most_recorded)
@@ -2021,12 +2054,12 @@ const fn leaves_content_unread(limit: Limit) -> bool {
         | Limit::ServiceData
         | Limit::Encrypted
         | Limit::EncryptedExtraContent
-        | Limit::ExtraFiles => true,
-        Limit::ExtraSize
+        | Limit::ExtraFiles
+        | Limit::ExtraSize
         | Limit::AddedScanTime
         | Limit::ExtraContentFailed
-        | Limit::ExtraDepth
-        | Limit::ScanTime
+        | Limit::ExtraDepth => true,
+        Limit::ScanTime
         | Limit::LargestFile
         | Limit::LargestScan
         | Limit::MostFiles

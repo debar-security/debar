@@ -1,0 +1,235 @@
+#![forbid(unsafe_code)]
+#![allow(clippy::unwrap_used)]
+
+#[path = "modules/test_container.rs"]
+#[allow(dead_code)]
+mod test_container;
+
+use debar_formats::{FormatModule, ZIP_ARCHIVES};
+use debar_image::{Image, KindDescription, MagicTable, ObjectKind, OwnBytes, RecognitionRank};
+use debar_platform::input::InputError;
+use debar_scan::{
+    ExtraContentLimits, FormatModules, Limit, Limits, Matching, ObjectBytes, ScanSettings,
+    Unobserved, scan_with_modules,
+};
+use test_container::{
+    ContainerWriter, GENERIC, TEST_CONTAINER_MODULE, add_body, test_container_image_builder,
+};
+
+const ZIP_MAGIC: &[u8] = b"PK\x03\x04";
+const FIRST_MEMBER: &[u8] = b"a first member with nothing in it";
+const SECOND_MEMBER_BODY: &[u8] = b"SECONDMEMBERBODY";
+const LATER_BODY: &[u8] = b"LATERREQUIREDBODY";
+const INNER_LENGTH: usize = 20_000;
+const FOUND_BEYOND_THE_REFERENCE_LENGTH: usize = 18_000;
+const CRC_POLYNOMIAL: u32 = 0xedb8_8320;
+const WORK_ALLOWED_FOR_THE_RECORD: u64 = 1_000;
+
+struct Held<'b>(&'b [u8]);
+
+impl ObjectBytes for Held<'_> {
+    fn length(&self) -> u64 {
+        ObjectBytes::length(self.0)
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.0.read_at(offset, into)
+    }
+}
+
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc = u32::MAX;
+    for byte in bytes {
+        crc ^= u32::from(*byte);
+        for _ in 0..8 {
+            crc = if crc & 1 == 1 {
+                (crc >> 1) ^ CRC_POLYNOMIAL
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    !crc
+}
+
+fn stored_zip_of(members: &[(&[u8], &[u8])]) -> Vec<u8> {
+    let mut archive = Vec::new();
+    let mut central = Vec::new();
+    for (name, contents) in members {
+        let size = u32::try_from(contents.len()).unwrap();
+        let name_length = u16::try_from(name.len()).unwrap();
+        let crc = crc32(contents);
+        let local_offset = u32::try_from(archive.len()).unwrap();
+        archive.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+        for value in [20u16, 0, 0, 0, 0x21] {
+            archive.extend_from_slice(&value.to_le_bytes());
+        }
+        for value in [crc, size, size] {
+            archive.extend_from_slice(&value.to_le_bytes());
+        }
+        for value in [name_length, 0] {
+            archive.extend_from_slice(&value.to_le_bytes());
+        }
+        archive.extend_from_slice(name);
+        archive.extend_from_slice(contents);
+        central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+        for value in [20u16, 20, 0, 0, 0, 0x21] {
+            central.extend_from_slice(&value.to_le_bytes());
+        }
+        for value in [crc, size, size] {
+            central.extend_from_slice(&value.to_le_bytes());
+        }
+        for value in [name_length, 0, 0, 0, 0] {
+            central.extend_from_slice(&value.to_le_bytes());
+        }
+        for value in [0u32, local_offset] {
+            central.extend_from_slice(&value.to_le_bytes());
+        }
+        central.extend_from_slice(name);
+    }
+    let central_offset = u32::try_from(archive.len()).unwrap();
+    let central_length = u32::try_from(central.len()).unwrap();
+    let entries = u16::try_from(members.len()).unwrap();
+    archive.extend_from_slice(&central);
+    archive.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+    for value in [0u16, 0, entries, entries] {
+        archive.extend_from_slice(&value.to_le_bytes());
+    }
+    for value in [central_length, central_offset] {
+        archive.extend_from_slice(&value.to_le_bytes());
+    }
+    archive.extend_from_slice(&0u16.to_le_bytes());
+    archive
+}
+
+fn names_reported(report: &debar_scan::ScanReport) -> Vec<&str> {
+    report
+        .reported
+        .iter()
+        .map(|reported| reported.name.as_str())
+        .collect()
+}
+
+#[test]
+fn a_zip_found_beyond_the_reference_walks_its_members_on_the_extra_file_cap() {
+    let mut builder = test_container_image_builder().unwrap();
+    builder.add_type_magic(MagicTable::Files, 0, ZIP_MAGIC, ObjectKind::Zip);
+    builder.describe_object_kind(
+        ObjectKind::Zip,
+        KindDescription {
+            format_name: "Zip".to_owned(),
+            groups: vec![GENERIC],
+            recognition: RecognitionRank::default(),
+            own_bytes: OwnBytes::NotMatched,
+            matched_again_as: None,
+            found_in_full_scan_retypes: Vec::new(),
+            found_at_an_offset: None,
+            executable: false,
+        },
+    );
+    add_body(&mut builder, "Test.SecondMember", SECOND_MEMBER_BODY).unwrap();
+    let image = builder.finish().unwrap();
+    let image = Image::open(&image).unwrap();
+    let zip = stored_zip_of(&[(b"first", FIRST_MEMBER), (b"second", SECOND_MEMBER_BODY)]);
+    let container = ContainerWriter::new()
+        .beyond_the_reference(&zip)
+        .end()
+        .finish();
+    let defaults = ScanSettings::default();
+    let settings = ScanSettings {
+        matching: Matching::EveryMatch,
+        limits: Limits {
+            most_files: Some(1),
+            extra_content: ExtraContentLimits {
+                most_files: 10,
+                ..defaults.limits.extra_content
+            },
+            ..defaults.limits
+        },
+        ..defaults
+    };
+    let modules: &[&dyn FormatModule] = &[&TEST_CONTAINER_MODULE, &ZIP_ARCHIVES];
+
+    let report = scan_with_modules(
+        &image,
+        &Held(&container),
+        &settings,
+        FormatModules::new(modules),
+        &mut Unobserved,
+    );
+
+    let objects_detected: std::collections::BTreeSet<_> = report
+        .reported
+        .iter()
+        .filter(|reported| reported.name == "Test.SecondMember")
+        .map(|reported| reported.object)
+        .collect();
+    assert_eq!(
+        objects_detected.len(),
+        2,
+        "the top-level object and the second member: {report:?}"
+    );
+    assert!(
+        report
+            .limits
+            .iter()
+            .all(|event| !matches!(event.limit, Limit::ExtraFiles | Limit::MostFiles)),
+        "{:?}",
+        report.limits
+    );
+}
+
+fn work_spent_scanning(inner_records: ContainerWriter) -> debar_scan::ScanReport {
+    let mut inner = inner_records.end().finish();
+    inner.resize(INNER_LENGTH, 0);
+    let container = ContainerWriter::new()
+        .charged_on_every_read(&inner)
+        .stored(LATER_BODY)
+        .end()
+        .finish();
+    let mut builder = test_container_image_builder().unwrap();
+    add_body(&mut builder, "Test.Later", LATER_BODY).unwrap();
+    let image = builder.finish().unwrap();
+    let image = Image::open(&image).unwrap();
+    let defaults = ScanSettings::default();
+    let settings = ScanSettings {
+        limits: Limits {
+            extra_content: ExtraContentLimits {
+                most_files: 0,
+                ..defaults.limits.extra_content
+            },
+            ..defaults.limits
+        },
+        ..defaults
+    };
+    let modules: &[&dyn FormatModule] = &[&TEST_CONTAINER_MODULE];
+    scan_with_modules(
+        &image,
+        &Held(&container),
+        &settings,
+        FormatModules::new(modules),
+        &mut Unobserved,
+    )
+}
+
+#[test]
+fn a_part_only_debar_finds_spends_no_required_work_before_it_waits() {
+    let mut found_beyond_the_reference = b"bytes only Debar finds ".to_vec();
+    found_beyond_the_reference.resize(FOUND_BEYOND_THE_REFERENCE_LENGTH, b'.');
+    let with_the_part = work_spent_scanning(
+        ContainerWriter::new().beyond_the_reference(&found_beyond_the_reference),
+    );
+    let without_it = work_spent_scanning(ContainerWriter::new());
+
+    assert_eq!(
+        names_reported(&with_the_part),
+        ["Test.Later"],
+        "{with_the_part:?}"
+    );
+    assert!(
+        with_the_part.work_spent < without_it.work_spent + WORK_ALLOWED_FOR_THE_RECORD,
+        "{} against {}",
+        with_the_part.work_spent,
+        without_it.work_spent
+    );
+}
