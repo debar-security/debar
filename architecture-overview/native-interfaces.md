@@ -171,7 +171,7 @@ Two failures join the byte-store design's failure rule ("What is not scanned, an
 
 ## Build order
 
-Part of the native-mode track in [ROADMAP.md](./ROADMAP.md): native steps 3 to 7 of piece 9, the library and the first format's compatibility package. Not started. Each slice is one outcome a reviewer can check: it writes its requirements through `/lazyspec` with the code that meets them, adds its settings to the settings table with the defaults the design gives, and is held against the security model before it merges. "After" names what a slice waits for; slices with nothing between them run in parallel, each in its own worktree.
+Part of the native-mode track in [ROADMAP.md](./ROADMAP.md): native steps 3 to 7 of piece 9, the library and the first format's compatibility package. G is built, as the platform's `listener` gate, with `local_client` for the descriptor a client sends ("Daemon listeners" in `specs/`); the other slices' state is on the board. Each slice is one outcome a reviewer can check: it writes its requirements through `/lazyspec` with the code that meets them, adds its settings to the settings table with the defaults the design gives, and is held against the security model before it merges. "After" names what a slice waits for; slices with nothing between them run in parallel, each in its own worktree.
 
 | Slice | Outcome, and how it is checked | After |
 | --- | --- | --- |
