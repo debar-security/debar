@@ -11,6 +11,7 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
+use acceptance::image_swap_cost::{served_from_the_temporary_directory, swap_cost};
 use acceptance::windows_executable::{WindowsExecutable, WindowsSection};
 use acceptance::{
     CompiledImage, compile, instructions_to_scan_one_small_file, lowercase_hex,
@@ -23,6 +24,8 @@ use flate2::write::ZlibEncoder;
 const READY_BUDGET_INSTRUCTIONS: u64 = 50_000_000;
 const IMAGE_RESIDENT_ONCE_READY_BYTES: u64 = 512 * 1024;
 const PRIVATE_MEMORY_BUDGET_BYTES: u64 = 64 * 1024 * 1024;
+const OPEN_A_NEWER_IMAGE_BUDGET_INSTRUCTIONS: u64 = 600_000;
+const SECOND_IMAGE_PRIVATE_MEMORY_BUDGET_BYTES: u64 = 256 * 1024;
 const SCAN_MEMORY_BUDGET_BYTES: u64 = 32 * 1024 * 1024;
 const MEBIBYTE: usize = 1024 * 1024;
 const OBJECT_STREAM_BYTES: usize = MEBIBYTE;
@@ -71,6 +74,68 @@ fn debar_holds_at_most_64_mib_of_private_memory_once_ready() {
         "{REQUIREMENT}: {} private bytes",
         memory.private_bytes
     );
+}
+
+#[test]
+fn opening_a_newer_image_takes_at_most_600_000_instructions() {
+    const REQUIREMENT: &str = "Opening A Newer Image Takes At Most 600,000 Instructions";
+    let official = official_image().unwrap();
+    let measured: Vec<(PathBuf, u64)> = served_from_each_placement("open-a-newer-image")
+        .into_iter()
+        .map(|served_from| {
+            let cost = swap_cost(&official.image, &served_from).unwrap();
+            println!(
+                "instructions to open a newer image served from {}: {}",
+                served_from.display(),
+                cost.instructions_to_open_the_newer
+            );
+            (served_from, cost.instructions_to_open_the_newer)
+        })
+        .collect();
+    for (served_from, instructions) in measured {
+        assert!(
+            instructions <= OPEN_A_NEWER_IMAGE_BUDGET_INSTRUCTIONS,
+            "{REQUIREMENT}: {instructions} instructions from {}",
+            served_from.display()
+        );
+    }
+}
+
+#[test]
+fn holding_a_newer_image_beside_the_older_adds_at_most_256_kib_of_private_memory() {
+    const REQUIREMENT: &str =
+        "Holding A Newer Image Beside The Older Adds At Most 256 KiB Of Private Memory";
+    let official = official_image().unwrap();
+    let measured: Vec<_> = served_from_each_placement("hold-a-newer-image")
+        .into_iter()
+        .map(|served_from| {
+            let cost = swap_cost(&official.image, &served_from).unwrap();
+            println!(
+                "private bytes served from {}: {} with one image, {} with two",
+                served_from.display(),
+                cost.private_bytes_with_one_image,
+                cost.private_bytes_with_two_images
+            );
+            (served_from, cost.private_bytes_the_second_image_adds())
+        })
+        .collect();
+    for (served_from, added) in measured {
+        let added = added.unwrap();
+        assert!(
+            added <= SECOND_IMAGE_PRIVATE_MEMORY_BUDGET_BYTES,
+            "{REQUIREMENT}: {added} private bytes added from {}",
+            served_from.display()
+        );
+    }
+}
+
+fn served_from_each_placement(name: &str) -> [PathBuf; 2] {
+    let temporary = served_from_the_temporary_directory(&format!("debar-{name}"));
+    if temporary.exists() {
+        std::fs::remove_dir_all(&temporary).unwrap();
+    }
+    std::fs::create_dir_all(&temporary).unwrap();
+    [scratch_directory(name).unwrap(), temporary]
 }
 
 #[test]

@@ -16,6 +16,7 @@ debar-matching.workspace = true
 debar-platform.workspace = true
 debar-scan.workspace = true
 debar-updater.workspace = true
+self_cell.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 toml.workspace = true

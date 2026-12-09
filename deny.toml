@@ -71,5 +71,6 @@ deny = [
     { crate = "debar-platform", reason = "a layer is used only by the layers above it (Constitution §10)", wrappers = ["debar", "debar-scan", "debar-formats", "debar-matching", "debar-image", "debar-updater", "debar-compiler", "debar-fuzz"] },
     { crate = "debar-updater", reason = "a tool beside the layers is used only by the interfaces layer's update command, as xtask/src/layers.rs allows (Constitution §10)", wrappers = ["debar"] },
     { crate = "debar-clamav-signatures", reason = "a signature-format part is used only by the signature compiler (Constitution §10 and §11)", wrappers = ["debar-compiler", "debar-fuzz"] },
+    { crate = "self_cell", reason = "builds a self-referential type with unsafe code of its own; only the interfaces layer's held image may use it, to keep an image's parsed form beside its mapping, and its unsafe code is reviewed in unsafe-reviews.toml (Constitution §18)", wrappers = ["debar"] },
     { crate = "debar-clamav-update-rules", reason = "a signature format's update rules are used only by its part and by the updater, which verifies a database before anything inside it is read (Constitution §10 and §11)", wrappers = ["debar-clamav-signatures", "debar-fuzz", "debar-updater"] },
 ]

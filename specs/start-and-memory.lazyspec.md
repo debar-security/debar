@@ -20,6 +20,17 @@ How soon Debar is ready to scan and how much memory it holds, with every pinned 
 - Private memory is anonymous plus privately dirtied memory, excluding the image mapping.
 - It is measured once ready, before the first object is read.
 
+## Opening A Newer Image Takes At Most 600,000 Instructions
+
+- It is measured while a scan holds the older image, as the user-space instructions the opening thread spends from the newer image's publication to its being in use.
+- It includes the checksum over the newer image's header and section directory, which is the digest each result names.
+- It holds for an image mapped in place and for one copied before it is mapped; the copy is the kernel's work.
+
+## Holding A Newer Image Beside The Older Adds At Most 256 KiB Of Private Memory
+
+- Private memory is as above, excluding both image mappings.
+- It is measured once the newer image has scanned, while a scan still holds the older.
+
 ## Scanning One File Holds At Most 32 MiB Of Memory
 
 - It is measured as the peak heap while scanning a file of 100 MiB whose regular expressions are matched over the whole of it, less the peak heap when the file is too small to be scanned.
