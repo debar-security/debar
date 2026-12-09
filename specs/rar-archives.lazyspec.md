@@ -58,7 +58,8 @@ What a scan finds inside a RAR archive (RAR 1.5 to 4.x and RAR 5), and how each 
 
 - No other file is opened to find another volume.
 - A file continued from an earlier volume or into a later one is tested and not scanned, and the files after it are scanned, but for the next bullet.
-- In an archive marked as a volume, an entry that continues into a later volume, a directory included, is the last entry tested: the entries after it are neither tested nor scanned.
+- In an archive marked as a volume, a directory, an encrypted file or a file a size limit refuses that continues into a later volume is the last entry tested: the entries after it are neither tested nor scanned.
+- Any other file that continues into a later volume, a link included, is tested and not scanned, and the entries after it are tested and scanned.
 - `missing-volume` is named among the limits reached, and the scan is not wholly scanned.
 
 ## A RAR Ends At A Header It Cannot Read
