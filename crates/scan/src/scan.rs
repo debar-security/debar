@@ -1295,7 +1295,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             compared.set_icons(measured);
         }
         match compared.any_alike(named, &self.ledger.shared_work()) {
-            Ok(true) => Ok(IconsSettled::Event(LogicalEvent::Detection(then))),
+            Ok(true) => Ok(IconsSettled::Event(then.into_event())),
             Ok(false) => Ok(IconsSettled::NotAlike),
             Err(InputError::WorkSpent) => self.icons_out_of_time(),
             Err(failure) => Err(failure.into()),

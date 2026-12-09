@@ -24,10 +24,11 @@ use debar_image::{
     ExpressionAnchoring, ExpressionForm, ExpressionMatches, ExpressionTree, Greed, HashPurpose,
     HashSignature, HashedSize, IconGroup, IconGroupNames, IconGroups, IconMetrics, IconPoint,
     IconSignature, Image, ImageBuilder, Indicator, KindDescription, LogicalConditions,
-    LogicalOutcome, LogicalSignature, LookDirection, MagicTable, MaskedByte, ObjectKind, OwnBytes,
-    Pattern, PatternElement, PatternOutcome, PatternSignature, Placement, RecognitionRank,
-    RegularExpressionSubsignature, SignatureGroup, SignatureProgramId, Subsignature,
-    TextNormalisation, TreeRepetition, TypingRules, ValueComparison, compile_backtracking,
+    LogicalOutcome, LogicalSignature, LookDirection, MagicTable, MaskedByte, NameClasses,
+    ObjectKind, OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
+    PointerNumbering, ProgramKind, ProgramRules, RecognitionRank, RegularExpressionSubsignature,
+    SignatureGroup, SignatureProgram, SignatureProgramId, Subsignature, TextNormalisation,
+    TreeRepetition, TypingRules, ValueComparison, compile_backtracking,
 };
 use debar_matching::{
     DEFAULT_WAITING_CANDIDATES, DigestNeed, GroupSelection, MeasuredIcon, MeasuredPoint,
@@ -42,7 +43,7 @@ use debar_platform::threads::{ThreadCount, each_in_parallel};
 use debar_scan::{
     Completion, FinishedObject, FormatModules, Limit, ObjectBytes, ObjectObserver, ProcessSpill,
     ScanFailure, ScanReport, ScanSettings, ScanTime, Shortage, Sight, SpillOfTheProcess,
-    StoreFault, Unobserved, Verdict, matched_content, scan, scan_with_modules,
+    StoreFault, Unobserved, Verdict, WhatWasNotScanned, matched_content, scan, scan_with_modules,
 };
 use flate2::write::{DeflateEncoder, GzEncoder, ZlibEncoder};
 use flate2::{Compression, Crc};
@@ -4448,6 +4449,9 @@ fn icon_image_with(
         second: vec![b"G2".to_vec()],
         signatures: vec![signature],
     });
+    if let LogicalOutcome::RunProgram(_) = icon_outcome {
+        add_the_program_an_icon_signature_triggers(&mut builder);
+    }
     builder
         .add_logical_signature(&LogicalSignature {
             outcome: icon_outcome,
@@ -4553,7 +4557,11 @@ fn limits_icon_group_entries_bounds_the_icon_group_entries_whose_icons_are_compa
     measuring_icons_is_charged_to_the_scan_time(&image, REQUIREMENT);
     icons_are_measured_only_for_a_group_holding_an_icon_signature(&measured.icons[0], REQUIREMENT);
     a_time_out_on_icons_keeps_the_other_detections_of_the_pass(&measured.icons[0], REQUIREMENT);
-    no_icon_is_measured_for_a_signature_program_trigger(&measured.icons[0], REQUIREMENT);
+    a_signature_program_trigger_has_its_icons_compared_like_a_detection(
+        &measured.icons[0],
+        &alone,
+        REQUIREMENT,
+    );
     a_likeness_settled_before_the_limit_still_counts_after_it(REQUIREMENT);
     a_rescan_refused_at_the_deepest_level_keeps_the_detections_of_the_pass(
         &measured.icons[0],
@@ -4684,8 +4692,53 @@ fn a_time_out_on_icons_keeps_the_other_detections_of_the_pass(
     }
 }
 
-fn no_icon_is_measured_for_a_signature_program_trigger(icon: &MeasuredIcon, requirement: &str) {
-    let program = program_of_many_colours();
+const PROGRAM_BEHIND_AN_ICON: &str = "behind-an-icon.cbc";
+
+fn add_the_program_an_icon_signature_triggers(builder: &mut ImageBuilder) {
+    builder.set_program_rules(ProgramRules {
+        pointers: PointerNumbering {
+            globals: 7,
+            first_buffer: 8,
+            first_frame: -1,
+            frame_step: -1,
+            renumbered_on_return: true,
+        },
+        facts: Vec::new(),
+        most_active_frames: 10_001,
+        largest_frame: 65_535,
+        name_classes: NameClasses {
+            by_prefix: Vec::new(),
+            otherwise: Indicator::Strong,
+        },
+    });
+    let program = builder
+        .add_signature_program(SignatureProgram {
+            identifier: PROGRAM_BEHIND_AN_ICON.to_owned(),
+            kind: ProgramKind::Logical,
+            from_signed_container: true,
+            triggered: true,
+            body: None,
+        })
+        .unwrap();
+    assert_eq!(program, SignatureProgramId(0));
+}
+
+fn programs_named_unrun(report: &ScanReport) -> Vec<String> {
+    report
+        .not_scanned
+        .iter()
+        .filter_map(|record| match &record.what {
+            WhatWasNotScanned::SignatureProgram(program) => Some(program.clone()),
+            WhatWasNotScanned::Content(_) => None,
+        })
+        .collect()
+}
+
+fn a_signature_program_trigger_has_its_icons_compared_like_a_detection(
+    icon: &MeasuredIcon,
+    alike: &[u8],
+    requirement: &str,
+) {
     let image = icon_image_with(
         icon_signature_of(icon),
         b"G1",
@@ -4694,22 +4747,30 @@ fn no_icon_is_measured_for_a_signature_program_trigger(icon: &MeasuredIcon, requ
         &[],
     );
     let image = Image::open(&image).unwrap();
-    let report = scan(
-        &image,
-        &Held(&program),
-        &settings(&[("limits.scan-time", "1ms".to_owned())]),
-        &mut Unobserved,
+    let scanned = |program: &[u8]| {
+        scan(
+            &image,
+            &Held(program),
+            &settings(&[("limits.scan-time", "unbounded".to_owned())]),
+            &mut Unobserved,
+        )
+    };
+    let alike = scanned(alike);
+    assert_eq!(
+        programs_named_unrun(&alike),
+        [PROGRAM_BEHIND_AN_ICON],
+        "{requirement}"
     );
-    assert_eq!(report.limits, [], "{requirement}");
-    assert!(
-        matches!(report.completion, Completion::Complete),
-        "{requirement}: {:?}",
-        report.completion
+    let unlike = scanned(&program_of_many_colours());
+    assert_eq!(
+        programs_named_unrun(&unlike),
+        Vec::<String>::new(),
+        "{requirement}"
     );
     assert!(
-        report.work_spent < work_units_a_millisecond(),
+        unlike.work_spent > work_units_a_millisecond() * u64::from(LANGUAGES_OF_ONE_ENTRY),
         "{requirement}: {}",
-        report.work_spent
+        unlike.work_spent
     );
 }
 
