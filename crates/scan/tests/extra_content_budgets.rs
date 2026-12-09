@@ -906,3 +906,28 @@ fn a_detection_in_extra_content_is_trusted_or_not_within_its_added_scan_time() {
         "{only_the_match:?}"
     );
 }
+
+#[test]
+fn records_asking_for_no_entries_again_and_again_still_reach_the_member_after_them() {
+    const RECORDS_ASKING_FOR_NO_ENTRIES: usize = 200_000;
+    let mut records = ContainerWriter::new();
+    for _ in 0..RECORDS_ASKING_FOR_NO_ENTRIES {
+        records = records.many_entries(0);
+    }
+    let container = records.stored(LATER_BODY).end().finish();
+    let mut builder = test_container_image_builder().unwrap();
+    add_body(&mut builder, "Test.Later", LATER_BODY).unwrap();
+    let image = builder.finish().unwrap();
+    let image = Image::open(&image).unwrap();
+    let modules: &[&dyn FormatModule] = &[&TEST_CONTAINER_MODULE];
+
+    let report = scan_with_modules(
+        &image,
+        &Held(&container),
+        &ScanSettings::default(),
+        FormatModules::new(modules),
+        &mut Unobserved,
+    );
+
+    assert_eq!(names_reported(&report), ["Test.Later"], "{report:?}");
+}
