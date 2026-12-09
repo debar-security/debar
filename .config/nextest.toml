@@ -8,3 +8,7 @@ acceptance = { max-threads = 1 }
 filter = "package(acceptance)"
 test-group = "acceptance"
 slow-timeout = { period = "120s" }
+
+[[profile.default.overrides]]
+filter = "package(acceptance) & binary(start_and_memory_lazyspec) & (test(opening_a_newer_image) | test(holding_a_newer_image))"
+success-output = "immediate"
