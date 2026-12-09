@@ -21,18 +21,23 @@ const RECOGNITION: SignatureGroup = SignatureGroup(15);
 const MOST_FOUND_AT_OFFSETS: u32 = 10;
 const MOST_FILES: u64 = 3;
 const REPEATS: usize = 20_000;
-const CAPPED_BY_THE_TYPING_RULES: (&[u8; 4], ObjectKind) = (b"RSFX", ObjectKind::RarSelfExtracting);
-const CAPPED_BY_THE_FILE_COUNT: (&[u8; 4], ObjectKind) = (b"ZSFX", ObjectKind::ZipSelfExtracting);
-const NOT_ACTED_ON_AT_AN_OFFSET: (&[u8; 4], ObjectKind) = (b"HTML", ObjectKind::Html);
+const MARK_LENGTH: u64 = 4;
+const CAPPED_BY_THE_TYPING_RULES: ObjectKind = ObjectKind::RarSelfExtracting;
+const CAPPED_BY_THE_FILE_COUNT: ObjectKind = ObjectKind::ZipSelfExtracting;
+const NOT_ACTED_ON_AT_AN_OFFSET: ObjectKind = ObjectKind::Html;
 const MARKS: [(&[u8; 4], ObjectKind); 3] = [
-    CAPPED_BY_THE_TYPING_RULES,
-    CAPPED_BY_THE_FILE_COUNT,
-    NOT_ACTED_ON_AT_AN_OFFSET,
+    (b"RSFX", CAPPED_BY_THE_TYPING_RULES),
+    (b"ZSFX", CAPPED_BY_THE_FILE_COUNT),
+    (b"HTML", NOT_ACTED_ON_AT_AN_OFFSET),
 ];
 
 #[test]
-fn a_kind_found_at_every_offset_keeps_only_the_offsets_a_scan_can_act_on_and_its_last() {
-    let image_bytes = image_finding_each_mark();
+fn finds_past_the_count_are_kept_once_for_each_kind_between_finds_that_may_be_taken() {
+    let marks: Vec<(Vec<PatternElement>, ObjectKind)> = MARKS
+        .iter()
+        .map(|(mark, kind)| (exactly(*mark), *kind))
+        .collect();
+    let image_bytes = image_finding(&marks, MOST_FOUND_AT_OFFSETS);
     let image = Image::open(&image_bytes).unwrap();
     let object: Vec<u8> = MARKS
         .iter()
@@ -40,6 +45,45 @@ fn a_kind_found_at_every_offset_keeps_only_the_offsets_a_scan_can_act_on_and_its
         .cycle()
         .take(REPEATS * MARKS.len() * 4)
         .collect();
+
+    let found = types_found(&image, &object);
+
+    let offset_of = |repeat: u64, kind: ObjectKind| {
+        let place = MARKS
+            .iter()
+            .position(|(_, marked)| *marked == kind)
+            .unwrap() as u64;
+        (repeat * MARKS.len() as u64 + place) * MARK_LENGTH
+    };
+    let last = REPEATS as u64 - 1;
+    let may_be_taken = u64::from(MOST_FOUND_AT_OFFSETS);
+    let mut expected: Vec<(ObjectKind, u64)> = Vec::new();
+    for (kind, alone) in [
+        (CAPPED_BY_THE_TYPING_RULES, may_be_taken),
+        (CAPPED_BY_THE_FILE_COUNT, may_be_taken - 1),
+    ] {
+        expected.extend((0..alone).map(|repeat| (kind, offset_of(repeat, kind))));
+        expected.push((kind, offset_of(last, kind)));
+    }
+    expected.push((
+        NOT_ACTED_ON_AT_AN_OFFSET,
+        offset_of(0, NOT_ACTED_ON_AT_AN_OFFSET),
+    ));
+    expected.push((
+        NOT_ACTED_ON_AT_AN_OFFSET,
+        offset_of(last, NOT_ACTED_ON_AT_AN_OFFSET),
+    ));
+    expected.sort_by_key(|(_, offset)| *offset);
+    assert_eq!(found, expected);
+}
+
+fn exactly(mark: &[u8]) -> Vec<PatternElement> {
+    mark.iter()
+        .map(|byte| PatternElement::Byte(MaskedByte::exactly(*byte)))
+        .collect()
+}
+
+fn types_found(image: &Image<'_>, object: &[u8]) -> Vec<(ObjectKind, u64)> {
     let request = PatternRequest {
         selection: GroupSelection::ForKindRecognisingTypes(ObjectKind::BinaryData),
         settings: PatternSettings {
@@ -54,35 +98,20 @@ fn a_kind_found_at_every_offset_keeps_only_the_offsets_a_scan_can_act_on_and_its
         context: ObjectContext::TOP_LEVEL,
         image_fuzzy_hash: None,
     };
-
-    let outcomes = scan_object(&image, request, || Ok(None), &object).unwrap();
-
-    let found: Vec<(ObjectKind, u64)> = outcomes
+    scan_object(image, request, || Ok(None), object)
+        .unwrap()
         .types_found
         .iter()
         .map(|found| (found.kind, found.offset))
-        .collect();
-    let mut expected: Vec<(ObjectKind, u64)> = Vec::new();
-    for (place, kind, kept) in [
-        (
-            0,
-            CAPPED_BY_THE_TYPING_RULES.1,
-            u64::from(MOST_FOUND_AT_OFFSETS) + 1,
-        ),
-        (1, CAPPED_BY_THE_FILE_COUNT.1, MOST_FILES + 1),
-        (2, NOT_ACTED_ON_AT_AN_OFFSET.1, 1),
-    ] {
-        let offset_of = |repeat: u64| repeat * (MARKS.len() as u64) * 4 + place * 4;
-        expected.extend((0..kept).map(|repeat| (kind, offset_of(repeat))));
-        expected.push((kind, offset_of(REPEATS as u64 - 1)));
-    }
-    expected.sort_by_key(|(_, offset)| *offset);
-    assert_eq!(found, expected);
+        .collect()
 }
 
-fn image_finding_each_mark() -> Vec<u8> {
+fn image_finding(
+    marks: &[(Vec<PatternElement>, ObjectKind)],
+    most_found_at_offsets: u32,
+) -> Vec<u8> {
     let mut builder = ImageBuilder::new();
-    for (mark, found) in MARKS {
+    for (elements, found) in marks {
         builder
             .add_pattern_signature(&PatternSignature {
                 group: RECOGNITION,
@@ -91,14 +120,11 @@ fn image_finding_each_mark() -> Vec<u8> {
                 report_rank: 0,
                 pattern: &Pattern {
                     before: None,
-                    elements: mark
-                        .iter()
-                        .map(|byte| PatternElement::Byte(MaskedByte::exactly(*byte)))
-                        .collect(),
+                    elements: elements.clone(),
                     after: None,
                 },
                 outcome: PatternOutcome::TypeFound(TypeFinding {
-                    found,
+                    found: *found,
                     required: None,
                 }),
             })
@@ -109,7 +135,7 @@ fn image_finding_each_mark() -> Vec<u8> {
         recognition_group: Some(RECOGNITION),
         text_bytes: ByteSet::of(0x20..=0x7e),
         wide_text_retry: None,
-        most_found_at_offsets: MOST_FOUND_AT_OFFSETS,
+        most_found_at_offsets,
     });
     builder.describe_object_kind(
         ObjectKind::BinaryData,
@@ -122,14 +148,14 @@ fn image_finding_each_mark() -> Vec<u8> {
             None,
         ),
     );
-    for (kind, recorded_up_to_the_file_count) in [
-        (CAPPED_BY_THE_TYPING_RULES.1, false),
-        (CAPPED_BY_THE_FILE_COUNT.1, true),
+    for (kind, priority, recorded_up_to_the_file_count) in [
+        (CAPPED_BY_THE_TYPING_RULES, 565, false),
+        (CAPPED_BY_THE_FILE_COUNT, 564, true),
     ] {
         builder.describe_object_kind(
             kind,
             described(
-                rank(565, true),
+                rank(priority, true),
                 OwnBytes::NotMatched,
                 Some(FoundAtAnOffset::Embedded {
                     object: EmbeddedObject {
@@ -143,7 +169,7 @@ fn image_finding_each_mark() -> Vec<u8> {
         );
     }
     builder.describe_object_kind(
-        NOT_ACTED_ON_AT_AN_OFFSET.1,
+        NOT_ACTED_ON_AT_AN_OFFSET,
         described(rank(561, false), OwnBytes::NotMatched, None),
     );
     builder.finish().unwrap()

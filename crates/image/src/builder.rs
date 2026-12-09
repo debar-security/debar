@@ -92,6 +92,11 @@ pub enum BuildError {
     SelectionFilters,
     Names,
     TooManySections,
+    RecognitionPriorityShared {
+        first: ObjectKind,
+        second: ObjectKind,
+        priority: u32,
+    },
 }
 
 impl fmt::Display for BuildError {
@@ -170,6 +175,14 @@ impl fmt::Display for BuildError {
             }
             Self::Names => write!(formatter, "cannot build the names section"),
             Self::TooManySections => write!(formatter, "more sections than an image can number"),
+            Self::RecognitionPriorityShared {
+                first,
+                second,
+                priority,
+            } => write!(
+                formatter,
+                "the kinds {first:?} and {second:?}, both found by type signatures, share the recognition priority {priority}"
+            ),
         }
     }
 }
@@ -741,6 +754,7 @@ impl ImageBuilder {
             program_rules,
             normalised_text_groups,
         } = self;
+        kinds_found_have_distinct_priorities(&kinds, &groups)?;
         let (sorted_names, name_ids) = distinct_sorted_names(&name_text, &name_spans)?;
         let categories_section = categories_section(&unwanted_categories, &sorted_names)?;
         let hash_sections = hash_sections(partitions, &withdrawn_hashes, &name_ids)?;
@@ -1456,4 +1470,33 @@ fn assemble(sections: &[Section]) -> Result<Vec<u8>, BuildError> {
         .ok_or(BuildError::TooManySections)?
         .copy_from_slice(&head);
     Ok(image)
+}
+
+fn kinds_found_have_distinct_priorities(
+    kinds: &BTreeMap<ObjectKind, KindDescription>,
+    groups: &BTreeMap<SignatureGroup, PendingGroup>,
+) -> Result<(), BuildError> {
+    let found: BTreeSet<ObjectKind> = groups
+        .values()
+        .flat_map(|group| &group.patterns)
+        .filter_map(|pattern| match pattern.outcome {
+            PendingOutcome::TypeFound(finding) => Some(finding.found),
+            PendingOutcome::Detection(_) | PendingOutcome::Subsignature { .. } => None,
+        })
+        .collect();
+    let mut found_with_priority: BTreeMap<u32, ObjectKind> = BTreeMap::new();
+    for kind in found {
+        let Some(description) = kinds.get(&kind) else {
+            continue;
+        };
+        let priority = description.recognition.priority;
+        if let Some(first) = found_with_priority.insert(priority, kind) {
+            return Err(BuildError::RecognitionPriorityShared {
+                first,
+                second: kind,
+                priority,
+            });
+        }
+    }
+    Ok(())
 }

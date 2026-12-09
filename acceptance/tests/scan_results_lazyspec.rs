@@ -1406,6 +1406,29 @@ fn holding_marks(start: &[u8], mark: &[u8], count: usize) -> Vec<u8> {
     contents
 }
 
+fn cab_mark_past_the_count_between_two_zips_taken() -> Vec<u8> {
+    let first_zip = zip_archive(&[
+        Member::stored(
+            "first",
+            &holding_marks(b"first", CAB_SELF_EXTRACTOR_MARK, 5),
+        ),
+        Member::stored(
+            "second",
+            &holding_marks(b"second", CAB_SELF_EXTRACTOR_MARK, 6),
+        ),
+    ]);
+    let second_zip = zip_archive(&[Member::stored(
+        "last",
+        &holding_marks(b"last", CAB_SELF_EXTRACTOR_MARK, 1),
+    )]);
+    let mut host = b"\x00\x01binary host \xfe\xff".to_vec();
+    host.extend_from_slice(&first_zip);
+    host.extend_from_slice(&holding_marks(b"\xfe\xff", CAB_SELF_EXTRACTOR_MARK, 1));
+    host.extend_from_slice(&second_zip);
+    host.extend_from_slice(&[0x01, 0x02, 0x03, 0xfe, 0xff, 0x00]);
+    host
+}
+
 fn cab_covering_ten_more_marks() -> Checked<Vec<u8>> {
     let inner = holding_marks(b"\x00\x01inner", CAB_SELF_EXTRACTOR_MARK, 10);
     let cab = cabinet(&[CabFolder::of(
@@ -1647,6 +1670,27 @@ fn files_that_stay_clean(requirement: &str, image: &Path, files: &Path) -> Check
     Ok(())
 }
 
+fn a_mark_past_the_count_between_objects_taken_is_named(
+    requirement: &str,
+    files: &Path,
+) -> Checked<()> {
+    let official = acceptance::official_image()?;
+    let between = files.join("cab-mark-past-the-count-between-two-zips-taken");
+    write_file(&between, &cab_mark_past_the_count_between_two_zips_taken())?;
+    let (_, records) = scanned(debar_scan(&official.image)?.arg(&between))?;
+    let record = record_for(&records, &between)?;
+    assert_eq!(record["verdict"], "incomplete", "{requirement}: {record}");
+    assert_eq!(
+        content_findings(record)?,
+        [(
+            "object-found-past-the-recorded-count".to_owned(),
+            "limit".to_owned()
+        )],
+        "{requirement}: {record}"
+    );
+    Ok(())
+}
+
 fn repeating_marks_cost_a_small_multiple_of_the_file(
     requirement: &str,
     image: &Path,
@@ -1768,6 +1812,7 @@ fn a_file_holding_content_debar_does_not_unpack_or_decode_is_incomplete_naming_t
     }
     files_that_stay_clean(REQUIREMENT, &compiled.image, &files)?;
     repeating_marks_cost_a_small_multiple_of_the_file(REQUIREMENT, &compiled.image, &files)?;
+    a_mark_past_the_count_between_objects_taken_is_named(REQUIREMENT, &files)?;
     a_limit_leaves_the_encryption_named(REQUIREMENT, &compiled.image, &files)?;
     a_detection_leaves_unopened_content_named(REQUIREMENT, &compiled.image, &files)?;
     a_rar_self_extractor_read_in_part_is_never_clean(REQUIREMENT, &compiled.image, &files)?;

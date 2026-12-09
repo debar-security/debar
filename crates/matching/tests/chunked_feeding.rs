@@ -77,13 +77,17 @@ fn recognising(builder: &mut ImageBuilder) {
         most_found_at_offsets: 10,
     });
     builder.describe_object_kind(ObjectKind::BinaryData, binary_data(true));
-    for kind in FOUND_KINDS {
-        builder.describe_object_kind(kind, found_at_every_offset_without_a_count());
+    for (priority, kind) in (1..).zip(FOUND_KINDS) {
+        builder.describe_object_kind(kind, found_at_every_offset_without_a_count(priority));
     }
 }
 
-fn found_at_every_offset_without_a_count() -> KindDescription {
+fn found_at_every_offset_without_a_count(priority: u32) -> KindDescription {
     KindDescription {
+        recognition: RecognitionRank {
+            priority,
+            ..RecognitionRank::default()
+        },
         own_bytes: OwnBytes::NotMatched,
         found_at_an_offset: Some(FoundAtAnOffset::Embedded {
             object: EmbeddedObject {

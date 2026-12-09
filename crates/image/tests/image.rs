@@ -2,10 +2,10 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use debar_image::{
-    Category, DatabaseRecord, Digest, DigestAlgorithm, HashPurpose, HashSignature, HashedSize,
-    Image, ImageBuilder, ImageError, Indicator, KindDescription, MaskedByte, ObjectKind, OwnBytes,
-    PartitionKey, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement, Provenance,
-    RecognitionRank, SignatureGroup,
+    BuildError, Category, DatabaseRecord, Digest, DigestAlgorithm, HashPurpose, HashSignature,
+    HashedSize, Image, ImageBuilder, ImageError, Indicator, KindDescription, MaskedByte,
+    ObjectKind, OwnBytes, PartitionKey, Pattern, PatternElement, PatternOutcome, PatternSignature,
+    Placement, Provenance, RecognitionRank, SignatureGroup, TypeFinding,
 };
 
 fn md5(seed: u32) -> Digest {
@@ -346,4 +346,54 @@ fn the_groups_a_kind_is_matched_again_with_beyond_its_own_have_a_selection_filte
     let image = Image::open(&bytes).unwrap();
 
     assert!(image.selection_filter(&[OTHER_DATA]).unwrap().is_some());
+}
+
+#[test]
+fn two_kinds_found_by_type_signatures_never_share_a_recognition_priority() {
+    let found_with_priority = |priorities: [u32; 2]| {
+        let mut builder = ImageBuilder::new();
+        for (kind, priority) in [ObjectKind::Html, ObjectKind::Mail]
+            .into_iter()
+            .zip(priorities)
+        {
+            builder
+                .add_pattern_signature(&PatternSignature {
+                    group: SignatureGroup(0),
+                    category: Category::Malware,
+                    placement: Placement::Anywhere,
+                    report_rank: 0,
+                    pattern: &Pattern {
+                        before: None,
+                        elements: vec![PatternElement::Byte(MaskedByte::exactly(b'M'))],
+                        after: None,
+                    },
+                    outcome: PatternOutcome::TypeFound(TypeFinding {
+                        found: kind,
+                        required: None,
+                    }),
+                })
+                .unwrap();
+            builder.describe_object_kind(
+                kind,
+                KindDescription {
+                    recognition: RecognitionRank {
+                        priority,
+                        ..RecognitionRank::default()
+                    },
+                    ..kind_matched_with(vec![SignatureGroup(0)], None)
+                },
+            );
+        }
+        builder.finish().map(|_| ())
+    };
+
+    assert_eq!(found_with_priority([561, 562]), Ok(()));
+    assert_eq!(
+        found_with_priority([10, 10]),
+        Err(BuildError::RecognitionPriorityShared {
+            first: ObjectKind::Html,
+            second: ObjectKind::Mail,
+            priority: 10,
+        })
+    );
 }
