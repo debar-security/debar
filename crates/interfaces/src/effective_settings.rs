@@ -114,6 +114,7 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | SettingId::RegularExpressionInstructionsPerStep
             | SettingId::WholeObjectBytes
             | SettingId::SecondPassPrograms
+            | SettingId::WaitingCandidates
             | SettingId::ProducedBytes
             | SettingId::Decoder
             | SettingId::EveryMatch
@@ -201,6 +202,7 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
             | SettingId::RegularExpressionInstructionsPerStep
             | SettingId::WholeObjectBytes
             | SettingId::SecondPassPrograms
+            | SettingId::WaitingCandidates
             | SettingId::ProducedBytes
             | SettingId::Decoder
             | SettingId::EveryMatch
@@ -756,6 +758,9 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
         (SettingId::SecondPassPrograms, Value::Amount(amount)) => {
             limits.matching.second_pass_programs = amount.limit();
         }
+        (SettingId::WaitingCandidates, Value::Amount(amount)) => {
+            limits.matching.waiting_candidates = amount.limit();
+        }
         (SettingId::ProducedBytes, Value::Amount(amount)) => {
             limits.most_produced_bytes_held = amount.limit();
         }
@@ -802,6 +807,7 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | SettingId::RegularExpressionInstructionsPerStep
             | SettingId::WholeObjectBytes
             | SettingId::SecondPassPrograms
+            | SettingId::WaitingCandidates
             | SettingId::ProducedBytes
             | SettingId::Decoder
             | SettingId::EveryMatch

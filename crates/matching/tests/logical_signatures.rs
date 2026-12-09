@@ -406,7 +406,7 @@ fn every_split_of_an_object_into_chunks_gives_the_same_logical_detections() {
                 context: ObjectContext::TOP_LEVEL,
                 image_fuzzy_hash: None,
             };
-            let mut scan = PatternScan::new(&image, request, || Ok(None)).unwrap();
+            let mut scan = PatternScan::new(&image, request, &object[..], || Ok(None)).unwrap();
             let outcomes = loop {
                 for piece in object.chunks(chunk) {
                     scan.feed(piece).unwrap();

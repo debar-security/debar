@@ -531,6 +531,7 @@ fn a_paged_byte_comparison_is_charged_for_every_byte_it_reads_beyond_one_read_of
     let mut scan = PatternScan::reusing_with_layout_for(
         &image,
         request,
+        &object.bytes[..],
         |_| Ok(None),
         &MatchedGroups::default(),
         &work,
@@ -772,7 +773,8 @@ fn outcomes_reusing(
         context: ObjectContext::TOP_LEVEL,
         image_fuzzy_hash: None,
     };
-    let mut scan = PatternScan::reusing(image, request, || Ok(None), matched_before).unwrap();
+    let mut scan =
+        PatternScan::reusing(image, request, object, || Ok(None), matched_before).unwrap();
     loop {
         scan.feed(object).unwrap();
         match scan.finish().unwrap() {
