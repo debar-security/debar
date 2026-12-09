@@ -7,8 +7,8 @@ use debar_platform::input::{InputError, ObjectBytes};
 use sha2::{Digest as _, Sha256};
 
 use crate::authenticode::{
-    CertificateList, CertificateTable, HELD_CERTIFICATE_BYTES, HeldCertificate, Judgement, ListedCertificate,
-    ReadCertificate, RoomToHold, TrustStore,
+    CertificateList, CertificateTable, HELD_CERTIFICATE_BYTES, HeldCertificate, Judgement,
+    ListedCertificate, ReadCertificate, RoomToHold, TrustStore,
 };
 use crate::context::{ModuleContext, SignatureTrust};
 use crate::held_bytes::ChargedRoom;

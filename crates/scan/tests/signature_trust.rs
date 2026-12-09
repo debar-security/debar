@@ -18,8 +18,8 @@ use debar_platform::input::InputError;
 use debar_platform::threads::ThreadCount;
 use debar_scan::{
     CertificateTrust, Completion, Facts, FinishedObject, FormatModules, LayerId, Limit, Matching,
-    NotScannedRecords, ObjectBytes, ObjectObserver, ProcessSpill, ScanFailure, ScanReport, ScanSettings, ScanTime,
-    SpillOfTheProcess, Unobserved, Verdict, scan_with_modules,
+    NotScannedRecords, ObjectBytes, ObjectObserver, ProcessSpill, ScanFailure, ScanReport,
+    ScanSettings, ScanTime, SpillOfTheProcess, Unobserved, Verdict, scan_with_modules,
 };
 use test_container::{
     ContainerWriter, RECOGNITION, SIGNED_TEST_CONTAINER_MODULE, TEST_CONTAINER,
@@ -671,10 +671,7 @@ fn a_certificate_table_that_leaves_content_unscanned_never_trusts_and_leaves_no_
 
 const MAGIC_OF_A_KIND_NOTHING_OPENS: &[u8] = b"LHA!";
 
-fn scanned_knowing_a_kind_nothing_opens(
-    file: &[u8],
-    not_scanned: NotScannedRecords,
-) -> ScanReport {
+fn scanned_knowing_a_kind_nothing_opens(file: &[u8], not_scanned: NotScannedRecords) -> ScanReport {
     let mut builder = signed_test_container_image_builder().unwrap();
     add_body(&mut builder, DETECTION, DETECTED_BODY).unwrap();
     builder.add_type_magic(

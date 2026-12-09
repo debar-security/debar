@@ -1157,7 +1157,12 @@ fn a_windows_executable_whose_signature_verifies_through_a_trusting_rule_is_trus
     countersignatures_only_under_known_algorithms(REQUIREMENT, &chain);
     issued_only_by_an_authority(REQUIREMENT, &directory, &compiled.image, &chain);
     issued_while_the_issuer_was_valid(REQUIREMENT, &directory, &compiled.image, &chain);
-    issued_by_a_rule_only_for_an_issuer_not_embedded(REQUIREMENT, &directory, &compiled.image, &chain);
+    issued_by_a_rule_only_for_an_issuer_not_embedded(
+        REQUIREMENT,
+        &directory,
+        &compiled.image,
+        &chain,
+    );
     rules_that_do_not_trust_the_signer(REQUIREMENT, &chain);
     judged_within_its_own_trust_time(REQUIREMENT, &chain);
     a_table_arming_a_costly_expression_leaves_a_later_member_detected(REQUIREMENT, &chain);
@@ -1422,7 +1427,11 @@ fn issued_by_a_rule_only_for_an_issuer_not_embedded(
         ),
     ] {
         assert_eq!(
-            trusted(directory, image, &signed_with(&embedded, &by_the_leaf(chain))),
+            trusted(
+                directory,
+                image,
+                &signed_with(&embedded, &by_the_leaf(chain))
+            ),
             trusts,
             "{requirement}: {case}"
         );
@@ -2453,7 +2462,8 @@ fn valid_only_where_it_holds_in_every_time_zone(requirement: &str, chain: &Chain
 }
 
 fn valid_only_where_every_reading_of_the_validity_holds(requirement: &str, chain: &Chain) {
-    let (directory, compiled) = root_trusted("executable-signatures-validity-readings", chain, None);
+    let (directory, compiled) =
+        root_trusted("executable-signatures-validity-readings", chain, None);
     let issuer_valid_throughout = Certificate {
         not_before: (UTC_TIME, "990101000000Z"),
         not_after: (GENERALIZED_TIME, "21500101000000Z"),

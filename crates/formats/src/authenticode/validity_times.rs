@@ -44,12 +44,10 @@ impl SigningTime {
 pub fn signing_time(encoded: &Encoded<'_>, cursor: &mut Cursor) -> Reading<SigningTime> {
     let read = time_read(encoded, cursor, TimeWindow::TheFieldsDeclaredLength)?;
     match read.moment_as_written {
-        Some(as_written) if read.written_exactly() => {
-            Ok(SigningTime {
-                as_written,
-                as_the_reference_reads_it: read.moment,
-            })
-        }
+        Some(as_written) if read.written_exactly() => Ok(SigningTime {
+            as_written,
+            as_the_reference_reads_it: read.moment,
+        }),
         _ => Err(Unread::Structure),
     }
 }

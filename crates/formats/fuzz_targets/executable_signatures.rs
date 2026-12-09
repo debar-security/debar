@@ -6,7 +6,11 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use cap::Cap;
-use debar_formats::{ByteStore, ContextOfTheObject, FormatModule, ModuleContext, ModuleError, ModuleOutput, Object, PartBytes, ProducedBytesHeld, Production, Room, SignatureTrust, StoreError, WINDOWS_EXECUTABLE_SIGNATURES};
+use debar_formats::{
+    ByteStore, ContextOfTheObject, FormatModule, ModuleContext, ModuleError, ModuleOutput, Object,
+    PartBytes, ProducedBytesHeld, Production, Room, SignatureTrust, StoreError,
+    WINDOWS_EXECUTABLE_SIGNATURES,
+};
 use debar_image::{ObjectKind, SecondsSinceTheEpoch};
 use debar_matching::{CertificateUses, TrustingRule, TrustingRules, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
@@ -218,7 +222,11 @@ fn certificate_moduli(
                             && table_written.is_none_or(|written| written == (offset, length))
                     ),
                     PartBytes::Kept(kept) => {
-                        assert!(held_table_ends_the_object(object, kept.as_ref(), table_written));
+                        assert!(held_table_ends_the_object(
+                            object,
+                            kept.as_ref(),
+                            table_written
+                        ));
                     }
                     PartBytes::Produced(_)
                     | PartBytes::HeldElsewhere { .. }

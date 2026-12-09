@@ -265,8 +265,11 @@ impl<'r, 'h, 'e> TrustStore<'r, 'h, 'e> {
             certificates,
         };
         store.charge_comparisons(rules.len().saturating_mul(held.len()))?;
-        let standing_for_no_embedded_certificate =
-            |rule: &&TrustingRule| !held.iter().any(|certificate| certificate.subject == rule.subject);
+        let standing_for_no_embedded_certificate = |rule: &&TrustingRule| {
+            !held
+                .iter()
+                .any(|certificate| certificate.subject == rule.subject)
+        };
         store.back_to_front.extend(
             rules
                 .newest_first()

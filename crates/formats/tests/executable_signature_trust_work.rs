@@ -8,7 +8,11 @@
 
 use std::rc::Rc;
 
-use debar_formats::{ByteStore, ContextOfTheObject, FormatModule, HELD_CERTIFICATE_BYTES, ModuleContext, ModuleOutput, Object, ProducedBytesHeld, Production, Room, SignatureTrust, StoreError, WINDOWS_EXECUTABLE_SIGNATURES};
+use debar_formats::{
+    ByteStore, ContextOfTheObject, FormatModule, HELD_CERTIFICATE_BYTES, ModuleContext,
+    ModuleOutput, Object, ProducedBytesHeld, Production, Room, SignatureTrust, StoreError,
+    WINDOWS_EXECUTABLE_SIGNATURES,
+};
 use debar_image::{ObjectKind, SecondsSinceTheEpoch};
 use debar_matching::{CertificateUses, TrustingRule, TrustingRules, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
