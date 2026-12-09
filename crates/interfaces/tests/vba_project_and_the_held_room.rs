@@ -555,11 +555,15 @@ fn a_vba_project_costs_the_same_work_but_for_the_pages_it_opens_from_the_spill_a
         held.reported,
         held.completion
     );
+    assert_eq!(held.pages_opened_from_the_spill, 0);
+    assert_eq!(
+        spilled.pages_opened_from_the_spill,
+        MODULE_PRODUCTIONS * pages_spilled_of_one_production(),
+        "each page the module's two productions spill is opened once"
+    );
     assert_eq!(
         spilled.work_spent - held.work_spent,
-        MODULE_PRODUCTIONS
-            * pages_spilled_of_one_production()
-            * UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL,
+        spilled.pages_opened_from_the_spill * UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL,
         "the work charged, but for one opening of each page its two productions of the module spill: {} held, {} spilled",
         held.work_spent,
         spilled.work_spent

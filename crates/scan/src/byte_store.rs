@@ -76,6 +76,12 @@ impl KeptBytes {
         })
     }
 
+    pub fn pages_opened_from_the_spill(&self) -> u64 {
+        self.stack.get().map_or(0, |stack| {
+            stack.stack.borrow().pages_opened_from_the_spill.get()
+        })
+    }
+
     pub fn take_fault(&self) -> Option<StoreFault> {
         let stack = self.stack.get()?;
         if !stack.faulted.replace(false) {
@@ -98,6 +104,7 @@ impl KeptBytes {
                     producing: false,
                     held: self.held.clone(),
                     work: self.work.clone(),
+                    pages_opened_from_the_spill: Cell::new(0),
                     settings: self.settings,
                     fault: None,
                     chunks_held: 0,
@@ -205,6 +212,7 @@ struct Stack {
     producing: bool,
     held: ProducedBytesHeld,
     work: WorkMeter,
+    pages_opened_from_the_spill: Cell<u64>,
     settings: KeptBytesSettings,
     fault: Option<StoreFault>,
     chunks_held: u64,
@@ -411,11 +419,16 @@ impl Stack {
             Some(&Chunk::Spilled { slot, seal }) => {
                 let mut bytes = vec![0; CHUNK_BYTES];
                 if let Some(spilled) = self.spilled.as_deref_mut() {
-                    opened_from_the_spill(&self.work, PAGES_IN_A_CHUNK, || {
-                        spilled
-                            .file
-                            .open_chunk(slot, place_of(index), seal, &mut bytes)
-                    })
+                    opened_from_the_spill(
+                        &self.work,
+                        &self.pages_opened_from_the_spill,
+                        PAGES_IN_A_CHUNK,
+                        || {
+                            spilled
+                                .file
+                                .open_chunk(slot, place_of(index), seal, &mut bytes)
+                        },
+                    )
                     .map_err(OpeningFailure::while_writing)?;
                     spilled.slots.give_back(slot);
                 }
@@ -511,8 +524,9 @@ impl Stack {
             return Ok(0);
         };
         let work = &self.work;
+        let pages_opened = &self.pages_opened_from_the_spill;
         let opened = open_pages.page(seal, page, |bytes| {
-            opened_from_the_spill(work, 1, || {
+            opened_from_the_spill(work, pages_opened, 1, || {
                 file.open_page(slot, place_of(index), seal, page, bytes)
             })
         });
@@ -551,11 +565,13 @@ impl OpeningFailure {
 
 fn opened_from_the_spill(
     work: &WorkMeter,
+    pages_opened: &Cell<u64>,
     pages: u64,
     open: impl FnOnce() -> Result<(), SpillReadError>,
 ) -> Result<(), OpeningFailure> {
     work.charge_pages_opened_from_the_spill_within_the_budget(pages)
         .map_err(|_| OpeningFailure::WorkSpent)?;
+    pages_opened.set(pages_opened.get().saturating_add(pages));
     open().map_err(OpeningFailure::Unreadable)
 }
 

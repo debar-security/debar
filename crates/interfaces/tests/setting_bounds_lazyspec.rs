@@ -669,6 +669,7 @@ struct ScannedFromTheFile {
     bytes_read: u64,
     bytes_read_again: u64,
     work_spent: u64,
+    pages_opened_from_the_spill: u64,
 }
 
 fn scanned_from_the_file(
@@ -688,8 +689,10 @@ fn scanned_from_the_file(
     let verdict = report.verdict;
     let limits_reached = report.limits.len();
     let work_spent = report.work_spent;
+    let pages_opened_from_the_spill = report.pages_opened_from_the_spill;
     ScannedFromTheFile {
         work_spent,
+        pages_opened_from_the_spill,
         verdict,
         detections: complete(report),
         limits_reached,
@@ -981,9 +984,15 @@ fn memory_produced_bytes_leaves_an_xz_file_a_7z_member_and_a_cab_file_decoded_on
             held.bytes_read
         );
         let spent_beyond_the_default = spilled.work_spent - held.work_spent;
+        assert_eq!(held.pages_opened_from_the_spill, 0, "{REQUIREMENT}: {test}");
+        assert_eq!(
+            spilled.pages_opened_from_the_spill,
+            pages_spilled_holding_none(contents.len()),
+            "{REQUIREMENT}: {test} opens each page it spills once"
+        );
         assert_eq!(
             spent_beyond_the_default,
-            pages_spilled_holding_none(contents.len()) * UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL,
+            spilled.pages_opened_from_the_spill * UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL,
             "{REQUIREMENT}: {test} spent {} of its time limit at 0B and {} at the default, other than one opening of each page it spilled",
             spilled.work_spent,
             held.work_spent
@@ -1029,9 +1038,18 @@ fn each_page_opened_from_the_spill_counts_its_measured_cost_against_the_scan_tim
     );
     let spent_reading_back = spilled.work_spent - unbounded.work_spent;
     let pages_spilled = pages_spilled_holding_none(contents.len());
+    assert_eq!(unbounded.pages_opened_from_the_spill, 0, "{REQUIREMENT}");
+    assert_eq!(
+        spilling_nothing.pages_opened_from_the_spill, 0,
+        "{REQUIREMENT}"
+    );
+    assert_eq!(
+        spilled.pages_opened_from_the_spill, pages_spilled,
+        "{REQUIREMENT}: each spilled page is opened once"
+    );
     assert_eq!(
         spent_reading_back,
-        pages_spilled * UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL,
+        spilled.pages_opened_from_the_spill * UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL,
         "{REQUIREMENT}: {spent_reading_back} units for its {pages_spilled} spilled pages, each opened once"
     );
     let nanoseconds_a_unit =
@@ -2044,19 +2062,25 @@ fn section_hashing_of_a_program_kept_from_a_zip_member_costs_what_hashing_the_pr
         let image = SPREAD.image(&program, listed);
         let image = Image::open(&image).unwrap();
         let report = scan(&image, &Held(scanned), &settings, &mut Unobserved);
-        report.work_spent
+        (report.work_spent, report.pages_opened_from_the_spill)
     };
-    let hashing_work = |scanned: &[u8]| work_with(scanned, SPREAD.sections) - work_with(scanned, 0);
+    let hashing_work = |scanned: &[u8]| {
+        let (with, pages_with) = work_with(scanned, SPREAD.sections);
+        let (without, pages_without) = work_with(scanned, 0);
+        (with - without, pages_with - pages_without)
+    };
 
-    let hashing_the_program_itself = hashing_work(&program);
-    let hashing_it_kept = hashing_work(&member);
+    let (hashing_the_program_itself, pages_hashing_the_program_opens) = hashing_work(&program);
+    let (hashing_it_kept, pages_hashing_it_kept_opens) = hashing_work(&member);
 
     let opening_spilled_pages = hashing_it_kept - hashing_the_program_itself;
     let most_pages_hashing_opens = pages_spilled_holding_none(program.len());
+    assert_eq!(pages_hashing_the_program_opens, 0);
     assert!(
-        opening_spilled_pages.is_multiple_of(UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL)
+        pages_hashing_it_kept_opens > 0
+            && pages_hashing_it_kept_opens <= most_pages_hashing_opens
             && opening_spilled_pages
-                <= most_pages_hashing_opens * UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL,
+                == pages_hashing_it_kept_opens * UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL,
         "{hashing_it_kept} units hashing it kept, {hashing_the_program_itself} hashing the program itself, beyond one opening of each of its {most_pages_hashing_opens} spilled pages"
     );
 }

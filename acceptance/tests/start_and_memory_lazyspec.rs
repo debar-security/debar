@@ -4,9 +4,8 @@
 use acceptance::largest_file::{LARGEST_FILE, expressions_to_the_end, matched_only_to_the_end};
 use acceptance::produced_bytes::{
     NONE_HELD, UNBOUNDED, a_member_decoded_past_the_held_room, ended_complete, first_difference,
-    hands_matching_a_part_whole, produced_bytes_corpus,
-    seen_alike_or_stopped_sooner_on_the_scan_time, seen_by_signatures, seen_by_signatures_within,
-    shortest_scan_time_seen_whole,
+    hands_matching_a_part_whole, produced_bytes_corpus, seen_by_signatures,
+    seen_by_signatures_within, shortest_scan_time_seen_whole, stopped_sooner_after_spilling,
 };
 use std::fmt::Write as _;
 use std::io::Write as _;
@@ -762,11 +761,14 @@ fn what_a_signature_sees_does_not_depend_on_how_many_produced_bytes_are_held() {
             held_within.last()
         ));
     }
-    if let Err(difference) =
-        seen_alike_or_stopped_sooner_on_the_scan_time(&held_within, &spilled_within)
-    {
+    let compared = if ended_complete(&spilled_within) {
+        first_difference(&held_within, &spilled_within).map_or(Ok(()), Err)
+    } else {
+        stopped_sooner_after_spilling(&held_within, &spilled_within)
+    };
+    if let Err(difference) = compared {
         failures.push(format!(
-            "{} within {scan_time} ms, the shortest scan time it is seen whole in holding produced bytes without bound, is neither seen alike holding none nor stopped sooner on the scan time, seen alike up to the stop, because opening its pages from the spill counts against the scan time: {difference}",
+            "{} within {scan_time} ms, the shortest scan time it is seen whole in holding produced bytes without bound, holding none neither completes seen alike nor spills and stops sooner on the scan time, seen alike up to the stop: {difference}",
             past_the_held_room.display()
         ));
     }

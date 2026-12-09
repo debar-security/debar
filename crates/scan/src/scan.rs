@@ -1672,6 +1672,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             facts: self.facts,
             not_scanned: self.not_scanned,
             work_spent: self.ledger.work_spent(),
+            pages_opened_from_the_spill: self.kept.pages_opened_from_the_spill(),
         }
     }
 
