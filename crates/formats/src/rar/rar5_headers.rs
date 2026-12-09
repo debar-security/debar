@@ -1,0 +1,689 @@
+use debar_platform::input::ObjectBytes;
+
+use crate::module::ModuleError;
+use crate::object::Object;
+use crate::rar::headers::{
+    Block, BlockKind, CommentCheck, CommentData, Content, Decoder, Encryption, EntryData,
+    EntryKind, FileHeader, LARGEST_COMMENT_READ, MainHeader, Read, Refusal, ServiceData,
+    service_block_named,
+};
+use crate::rar::names::{LONGEST_NAME_FIELD, Rar5Host, rar5_name};
+use crate::rar::present::bytes_present;
+
+const CRC_BYTES: usize = 4;
+const FIRST_READ_LENGTH: u64 = 7;
+const LARGEST_HEADER: u64 = 0x1f_ffff;
+
+const MAIN: u64 = 1;
+const FILE: u64 = 2;
+const SERVICE: u64 = 3;
+const ENCRYPTION: u64 = 4;
+const END: u64 = 5;
+
+const HAS_EXTRA: u64 = 0x01;
+const HAS_DATA: u64 = 0x02;
+const SPLIT_BEFORE: u64 = 0x08;
+const SPLIT_AFTER: u64 = 0x10;
+
+const VOLUME: u64 = 0x01;
+
+const DIRECTORY: u64 = 0x01;
+const TIME_PRESENT: u64 = 0x02;
+const CRC_PRESENT: u64 = 0x04;
+const SIZE_UNKNOWN: u64 = 0x08;
+
+const HOST_WINDOWS: u64 = 0;
+
+const ENCRYPTION_RECORD: u64 = 1;
+const DECRYPTED_ENCRYPTION_VERSION: u64 = 0;
+const VERSION_RECORD: u64 = 4;
+const REDIRECTION_RECORD: u64 = 5;
+const SMALLEST_RECORD: usize = 2;
+
+const COMPRESSION_VERSION_BITS: u64 = 0x3f;
+const METHOD_SHIFT: u32 = 7;
+const METHOD_BITS: u64 = 0x07;
+const RAR5_COMPRESSION: u64 = 0;
+const RAR7_COMPRESSION: u64 = 1;
+const LAST_SERVICE_METHOD: u64 = 5;
+
+const COMMENT_NAME: &[u8] = b"CMT";
+
+const SHORTEST_BLOCK: u64 = 7;
+const VINT_PAYLOAD_BITS: u32 = 7;
+const VINT_CONTINUES: u8 = 0x80;
+const BITS_IN_A_NUMBER: u32 = 64;
+
+struct HeaderReader<'h> {
+    bytes: &'h [u8],
+    at: usize,
+    fields_end: Option<usize>,
+    fields_missing: bool,
+}
+
+impl<'h> HeaderReader<'h> {
+    const fn of(bytes: &'h [u8]) -> Self {
+        Self {
+            bytes,
+            at: 0,
+            fields_end: None,
+            fields_missing: false,
+        }
+    }
+
+    fn record(&self, size: usize) -> Self {
+        Self {
+            bytes: self.bytes.get(self.at..).unwrap_or_default(),
+            at: 0,
+            fields_end: Some(size),
+            fields_missing: false,
+        }
+    }
+
+    fn read_within_the_fields(&mut self) {
+        if self.fields_end.is_some_and(|end| self.at > end) {
+            self.fields_missing = true;
+        }
+    }
+
+    const fn left(&self) -> usize {
+        self.bytes.len().saturating_sub(self.at)
+    }
+
+    fn number(&mut self) -> u64 {
+        let mut value = 0u64;
+        let mut shift = 0u32;
+        while shift < BITS_IN_A_NUMBER {
+            let Some(byte) = self.bytes.get(self.at).copied() else {
+                break;
+            };
+            self.at = self.at.saturating_add(1);
+            value = value.wrapping_add(u64::from(byte & !VINT_CONTINUES).wrapping_shl(shift));
+            if byte & VINT_CONTINUES == 0 {
+                self.read_within_the_fields();
+                return value;
+            }
+            shift = shift.saturating_add(VINT_PAYLOAD_BITS);
+        }
+        self.fields_missing = true;
+        0
+    }
+
+    fn u32(&mut self) -> u32 {
+        let field = self
+            .at
+            .checked_add(4)
+            .and_then(|end| self.bytes.get(self.at..end));
+        let Some(field) = field.and_then(|field| <[u8; 4]>::try_from(field).ok()) else {
+            self.fields_missing = true;
+            return 0;
+        };
+        self.at = self.at.saturating_add(4);
+        self.read_within_the_fields();
+        u32::from_le_bytes(field)
+    }
+
+    fn bytes(&mut self, length: u64) -> &'h [u8] {
+        let wanted = usize::try_from(length).unwrap_or(usize::MAX);
+        let taken = wanted.min(self.left());
+        if taken < wanted {
+            self.fields_missing = true;
+        }
+        let start = self.at;
+        self.at = self.at.saturating_add(taken);
+        self.read_within_the_fields();
+        self.bytes.get(start..self.at).unwrap_or_default()
+    }
+}
+
+pub fn block_at(object: &Object<'_>, at: u64) -> Result<Read, ModuleError> {
+    let left = object.length().saturating_sub(at);
+    if left == 0 {
+        return Ok(Read::EndOfFile);
+    }
+    if left < FIRST_READ_LENGTH {
+        return Ok(Read::Refused(Refusal::EndedEarly));
+    }
+    let first = bytes_present(object, at, FIRST_READ_LENGTH)?;
+    let extent = match BlockExtent::of(&first, at, left) {
+        Ok(extent) => extent,
+        Err(refusal) => return Ok(Read::Refused(refusal)),
+    };
+    let block = bytes_present(object, at, extent.size)?;
+    let crc_holds = block.get(..CRC_BYTES).is_some_and(|stored| {
+        stored == crc32(block.get(CRC_BYTES..).unwrap_or_default()).to_le_bytes()
+    });
+    Ok(
+        parsed(&block, extent).map_or(Read::Refused(Refusal::Broken), |parsed| {
+            Read::Block(Block {
+                kind: parsed.kind,
+                next_at: parsed.next_at,
+                cut_short: false,
+                fields_missing: parsed.fields_missing,
+                crc_holds,
+            })
+        }),
+    )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct BlockExtent {
+    start: u64,
+    header_at: usize,
+    size: u64,
+}
+
+impl BlockExtent {
+    fn of(first: &[u8], start: u64, left: u64) -> Result<Self, Refusal> {
+        let mut size_field = HeaderReader::of(first.get(CRC_BYTES..).unwrap_or_default());
+        let header_size = size_field.number();
+        if size_field.fields_missing || header_size == 0 || header_size > LARGEST_HEADER {
+            return Err(Refusal::Broken);
+        }
+        let header_at = CRC_BYTES
+            .checked_add(size_field.at)
+            .ok_or(Refusal::Broken)?;
+        let size = u64::try_from(header_at)
+            .ok()
+            .and_then(|header_at| header_at.checked_add(header_size))
+            .ok_or(Refusal::Broken)?;
+        if size < SHORTEST_BLOCK {
+            return Err(Refusal::Broken);
+        }
+        if size > left {
+            return Err(Refusal::EndedEarly);
+        }
+        Ok(Self {
+            start,
+            header_at,
+            size,
+        })
+    }
+
+    fn fields_length(self, extra_size: u64) -> usize {
+        self.size
+            .checked_sub(extra_size)
+            .and_then(|extra_at| usize::try_from(extra_at).ok())
+            .map_or(0, |extra_at| extra_at.saturating_sub(self.header_at))
+    }
+
+    fn end(self) -> Option<u64> {
+        self.start.checked_add(self.size)
+    }
+}
+
+struct Parsed {
+    kind: BlockKind,
+    next_at: u64,
+    fields_missing: bool,
+}
+
+fn parsed(block: &[u8], extent: BlockExtent) -> Option<Parsed> {
+    let mut fields = HeaderReader::of(block.get(extent.header_at..)?);
+    let kind = fields.number();
+    let flags = fields.number();
+    let extra_size = if flags & HAS_EXTRA == 0 {
+        0
+    } else {
+        fields.number()
+    };
+    if extra_size >= extent.size {
+        return None;
+    }
+    fields.fields_end = Some(extent.fields_length(extra_size));
+    let data_size = if flags & HAS_DATA == 0 {
+        0
+    } else {
+        fields.number()
+    };
+    let header_end = extent.end()?;
+    let next_at = header_end.checked_add(data_size)?;
+    let kind = match kind {
+        MAIN => {
+            let archive_flags = fields.number();
+            BlockKind::Main(MainHeader {
+                headers_encrypted: false,
+                volume: archive_flags & VOLUME != 0,
+                old_style_comment: None,
+            })
+        }
+        ENCRYPTION => BlockKind::HeadersEncrypted,
+        END => BlockKind::End,
+        FILE => BlockKind::File(
+            file_fields(
+                &mut fields,
+                block,
+                extent,
+                extra_size,
+                header_end,
+                data_size,
+                flags,
+            )
+            .header,
+        ),
+        SERVICE => {
+            let entry = file_fields(
+                &mut fields,
+                block,
+                extent,
+                extra_size,
+                header_end,
+                data_size,
+                flags,
+            );
+            if entry.stored_name == COMMENT_NAME {
+                BlockKind::Comment(CommentData {
+                    data: entry.header.data,
+                    encrypted: entry.header.encrypted(),
+                    check: entry
+                        .crc
+                        .map_or(CommentCheck::Unchecked, CommentCheck::Crc32),
+                    refused_by_its_header: entry.method > LAST_SERVICE_METHOD
+                        || entry.version != RAR5_COMPRESSION
+                        || entry.header.data.size_passed() > LARGEST_COMMENT_READ,
+                })
+            } else {
+                service_block_named(entry.stored_name, data_size)
+            }
+        }
+        _ if data_size != 0 => BlockKind::ServiceData(ServiceData::Other),
+        _ => BlockKind::Other,
+    };
+    Some(Parsed {
+        kind,
+        next_at,
+        fields_missing: fields.fields_missing,
+    })
+}
+
+fn extra_area(block: &[u8], extent: BlockExtent, extra_size: u64, fields_end: usize) -> &[u8] {
+    let extra_at = extent
+        .size
+        .checked_sub(extra_size)
+        .and_then(|at| usize::try_from(at).ok());
+    let after_the_fields = extent.header_at.checked_add(fields_end);
+    match (extra_at, after_the_fields) {
+        (Some(extra_at), Some(after_the_fields))
+            if extra_size != 0 && extra_at >= after_the_fields =>
+        {
+            block.get(extra_at..).unwrap_or_default()
+        }
+        _ => &[],
+    }
+}
+
+struct FileFields<'h> {
+    header: FileHeader,
+    stored_name: &'h [u8],
+    crc: Option<u32>,
+    version: u64,
+    method: u64,
+}
+
+fn file_fields<'h>(
+    fields: &mut HeaderReader<'h>,
+    block: &[u8],
+    extent: BlockExtent,
+    extra_size: u64,
+    data_at: u64,
+    data_size: u64,
+    flags: u64,
+) -> FileFields<'h> {
+    let file_flags = fields.number();
+    let unpacked_size = fields.number();
+    let _attributes = fields.number();
+    if file_flags & TIME_PRESENT != 0 {
+        fields.u32();
+    }
+    let crc = (file_flags & CRC_PRESENT != 0).then(|| fields.u32());
+    let compression = fields.number();
+    let host = fields.number();
+    let name_length = fields.number();
+    let longest_read = u64::try_from(LONGEST_NAME_FIELD).unwrap_or(u64::MAX);
+    let stored_name = fields.bytes(name_length.min(longest_read));
+    let records = Records::of(extra_area(block, extent, extra_size, fields.at));
+    fields.fields_missing |= records.fields_overrun;
+    let host = if host == HOST_WINDOWS {
+        Rar5Host::Windows
+    } else {
+        Rar5Host::Other
+    };
+    let entry = if file_flags & DIRECTORY != 0 {
+        EntryKind::Directory
+    } else if records.redirected {
+        EntryKind::Link
+    } else {
+        EntryKind::File
+    };
+    let version = compression & COMPRESSION_VERSION_BITS;
+    let method = (compression >> METHOD_SHIFT) & METHOD_BITS;
+    FileFields {
+        header: FileHeader {
+            name: rar5_name(stored_name, host, records.version),
+            data: EntryData {
+                at: data_at,
+                packed_size: data_size,
+                declared_size: (file_flags & SIZE_UNKNOWN == 0).then_some(unpacked_size),
+                content: content_of(version, method),
+            },
+            encryption: records.encryption,
+            entry,
+            split_before: flags & SPLIT_BEFORE != 0,
+            split_after: flags & SPLIT_AFTER != 0,
+        },
+        stored_name,
+        crc,
+        version,
+        method,
+    }
+}
+
+const fn content_of(version: u64, method: u64) -> Content {
+    if method == 0 {
+        Content::Stored
+    } else if version == RAR5_COMPRESSION || version == RAR7_COMPRESSION {
+        Content::Compressed(Decoder::Rar50)
+    } else {
+        Content::Refused
+    }
+}
+
+#[derive(Default)]
+struct Records {
+    encryption: Encryption,
+    version: Option<u64>,
+    redirected: bool,
+    fields_overrun: bool,
+}
+
+impl Records {
+    fn of(extra: &[u8]) -> Self {
+        let mut found = Self::default();
+        let mut records = HeaderReader::of(extra);
+        while records.left() >= SMALLEST_RECORD {
+            let size = records.number();
+            let left = u64::try_from(records.left()).unwrap_or(u64::MAX);
+            if size == 0 || left == 0 || size > left || i64::try_from(size).is_err() {
+                found.fields_overrun = true;
+                break;
+            }
+            let Some((size, next)) = usize::try_from(size)
+                .ok()
+                .and_then(|size| Some((size, records.at.checked_add(size)?)))
+            else {
+                found.fields_overrun = true;
+                break;
+            };
+            let mut record = records.record(size);
+            let record_type = record.number();
+            if record.at > size {
+                found.fields_overrun = true;
+                break;
+            }
+            match record_type {
+                ENCRYPTION_RECORD => {
+                    let known = record.number() == DECRYPTED_ENCRYPTION_VERSION;
+                    found.encryption = found.encryption.with_a_record_of_version(known);
+                }
+                VERSION_RECORD => {
+                    let _flags = record.number();
+                    found.version = Some(record.number());
+                }
+                REDIRECTION_RECORD => found.redirected = true,
+                _ => {}
+            }
+            found.fields_overrun |= record.fields_missing;
+            records.at = next;
+        }
+        found.fields_overrun |= records.left() != 0 && records.left() < SMALLEST_RECORD;
+        found
+    }
+}
+
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc = flate2::Crc::new();
+    crc.update(bytes);
+    crc.sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use debar_matching::WorkMeter;
+
+    use super::*;
+
+    fn block(header: &[u8]) -> Vec<u8> {
+        let mut sized = vec![u8::try_from(header.len()).unwrap()];
+        sized.extend_from_slice(header);
+        let mut block = crc32(&sized).to_le_bytes().to_vec();
+        block.extend(sized);
+        block
+    }
+
+    fn read(bytes: Vec<u8>) -> Read {
+        block_at(&Object::held(bytes, WorkMeter::unlimited()), 0).unwrap()
+    }
+
+    fn file_header(extra_size: u8, extra: &[u8]) -> Vec<u8> {
+        let mut header = vec![2, 1, extra_size, 0, 0, 0, 0, 0, 1, b'a'];
+        header.extend_from_slice(extra);
+        header
+    }
+
+    fn encrypted(read: Read) -> bool {
+        match read {
+            Read::Block(Block {
+                kind: BlockKind::File(file),
+                ..
+            }) => file.encrypted(),
+            other => panic!("not a file header: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_header_whose_fields_run_out_is_read_as_the_reference_reads_it_and_named() {
+        let Read::Block(read) = read(block(&[2, 0, 0x80])) else {
+            panic!("refused");
+        };
+        assert!(read.fields_missing);
+        assert!(read.crc_holds);
+        let Read::Block(whole) = read_whole_main_header() else {
+            panic!("refused");
+        };
+        assert!(!whole.fields_missing);
+    }
+
+    fn read_whole_main_header() -> Read {
+        read(block(&[1, 0, 0]))
+    }
+
+    #[test]
+    fn a_header_larger_than_the_largest_a_size_field_can_state_is_refused() {
+        let mut too_large = vec![0; CRC_BYTES];
+        too_large.extend([0x80, 0x80, 0x80, 0x01, 0, 0, 0]);
+        assert_eq!(read(too_large), Read::Refused(Refusal::Broken));
+    }
+
+    #[test]
+    fn a_block_shorter_than_seven_bytes_is_refused_as_broken_and_one_cut_by_the_end_as_ended_early()
+    {
+        assert_eq!(read(block(&[1])), Read::Refused(Refusal::EndedEarly));
+        let mut declared_shorter = block(&[1]);
+        declared_shorter.push(0);
+        assert_eq!(read(declared_shorter), Read::Refused(Refusal::Broken));
+    }
+
+    #[test]
+    fn several_whole_extra_records_parse_cleanly() {
+        let encryption = [2, ENCRYPTION_RECORD.try_into().unwrap(), 0];
+        let version = [3, VERSION_RECORD.try_into().unwrap(), 0, 3];
+        let unknown = [2, 9, 0];
+        for records in [
+            [&encryption[..], &version[..]].concat(),
+            [&encryption[..], &version[..], &unknown[..]].concat(),
+        ] {
+            let extra_size = u8::try_from(records.len()).unwrap();
+            let read = read(block(&file_header(extra_size, &records)));
+            let Read::Block(parsed) = read.clone() else {
+                panic!("refused");
+            };
+            assert!(!parsed.fields_missing, "{records:?}");
+            assert!(encrypted(read));
+            let BlockKind::File(file) = parsed.kind else {
+                panic!("not a file header");
+            };
+            assert_eq!(file.name, b"a;3");
+        }
+    }
+
+    #[test]
+    fn the_block_after_a_damaged_header_is_read() {
+        let past_its_size = [1, ENCRYPTION_RECORD.try_into().unwrap(), 0];
+        let damaged = block(&file_header(3, &past_its_size));
+        let whole = block(&file_header(0, &[]));
+        let object = Object::held([damaged.clone(), whole].concat(), WorkMeter::unlimited());
+        let Read::Block(first) = block_at(&object, 0).unwrap() else {
+            panic!("refused");
+        };
+        assert!(first.fields_missing);
+        assert_eq!(first.next_at, u64::try_from(damaged.len()).unwrap());
+        let Read::Block(second) = block_at(&object, first.next_at).unwrap() else {
+            panic!("refused");
+        };
+        assert!(!second.fields_missing);
+        assert!(matches!(second.kind, BlockKind::File(_)));
+    }
+
+    #[test]
+    fn a_record_whose_fields_run_past_its_size_is_named() {
+        let within = [2, ENCRYPTION_RECORD.try_into().unwrap(), 0];
+        let Read::Block(read_within) = read(block(&file_header(3, &within))) else {
+            panic!("refused");
+        };
+        assert!(!read_within.fields_missing);
+
+        let past_its_size = [1, ENCRYPTION_RECORD.try_into().unwrap(), 0];
+        let Read::Block(read_past) = read(block(&file_header(3, &past_its_size))) else {
+            panic!("refused");
+        };
+        assert!(read_past.fields_missing);
+    }
+
+    #[test]
+    fn a_record_whose_size_overruns_the_extra_area_ends_the_records_and_is_named() {
+        let encryption = [2, ENCRYPTION_RECORD.try_into().unwrap(), 0];
+        let type_read_past_its_size = [1, 0x81, 0];
+        for malformed in [&[0, 9][..], &[9, 9][..], &type_read_past_its_size[..]] {
+            let records = [malformed, &encryption[..]].concat();
+            let extra_size = u8::try_from(records.len()).unwrap();
+            let read = read(block(&file_header(extra_size, &records)));
+            let Read::Block(parsed) = read.clone() else {
+                panic!("refused");
+            };
+            assert!(parsed.fields_missing, "{malformed:?}");
+            assert!(!encrypted(read), "{malformed:?}");
+        }
+    }
+
+    #[test]
+    fn a_record_read_past_its_size_takes_the_next_records_bytes_as_the_reference_does() {
+        let version_taken_from_the_next_byte = [1, ENCRYPTION_RECORD.try_into().unwrap(), 0];
+        let read = read(block(&file_header(3, &version_taken_from_the_next_byte)));
+        let Read::Block(parsed) = read.clone() else {
+            panic!("refused");
+        };
+        assert!(parsed.fields_missing);
+        assert!(encrypted(read));
+    }
+
+    fn long_block(header: &[u8]) -> Vec<u8> {
+        let length = u16::try_from(header.len()).unwrap();
+        let mut sized = vec![
+            u8::try_from(length & 0x7f).unwrap() | 0x80,
+            u8::try_from(length >> 7).unwrap(),
+        ];
+        sized.extend_from_slice(header);
+        let mut block = crc32(&sized).to_le_bytes().to_vec();
+        block.extend(sized);
+        block
+    }
+
+    fn named_file_header(declared_name_length: u16, name: &[u8], extra: &[u8]) -> Vec<u8> {
+        let declared = [
+            u8::try_from(declared_name_length & 0x7f).unwrap() | 0x80,
+            u8::try_from(declared_name_length >> 7).unwrap(),
+        ];
+        let mut header = vec![2, 1, u8::try_from(extra.len()).unwrap(), 0, 0, 0, 0, 0];
+        header.extend_from_slice(&declared);
+        header.extend_from_slice(name);
+        header.extend_from_slice(extra);
+        header
+    }
+
+    #[test]
+    fn a_name_is_read_to_at_most_8191_bytes_and_the_records_after_it_still_count() {
+        let encryption = [2, ENCRYPTION_RECORD.try_into().unwrap(), 0];
+        let name = vec![b'n'; LONGEST_NAME_FIELD];
+        let read = read(long_block(&named_file_header(9_000, &name, &encryption)));
+        let Read::Block(parsed) = read.clone() else {
+            panic!("refused");
+        };
+        assert!(!parsed.fields_missing);
+        assert!(encrypted(read));
+    }
+
+    #[test]
+    fn a_name_running_into_the_extra_area_drops_the_records_and_is_named() {
+        let encryption = [2, ENCRYPTION_RECORD.try_into().unwrap(), 0];
+        let read = read(long_block(&named_file_header(4, b"a", &encryption)));
+        let Read::Block(parsed) = read.clone() else {
+            panic!("refused");
+        };
+        assert!(parsed.fields_missing);
+        assert!(!encrypted(read));
+    }
+
+    #[test]
+    fn a_byte_left_after_the_last_record_is_named() {
+        let encryption = [2, ENCRYPTION_RECORD.try_into().unwrap(), 0];
+        let records = [&encryption[..], &[7][..]].concat();
+        let read = read(block(&file_header(4, &records)));
+        let Read::Block(parsed) = read.clone() else {
+            panic!("refused");
+        };
+        assert!(parsed.fields_missing);
+        assert!(encrypted(read));
+    }
+
+    #[test]
+    fn an_encryption_record_of_an_unknown_version_leaves_the_flag_clear_and_is_known() {
+        let unknown = [2, ENCRYPTION_RECORD.try_into().unwrap(), 1];
+        let Read::Block(parsed) = read(block(&file_header(3, &unknown))) else {
+            panic!("refused");
+        };
+        let BlockKind::File(file) = parsed.kind else {
+            panic!("not a file header");
+        };
+        assert!(!file.encrypted());
+        assert_eq!(file.encryption, Encryption::ByAnUnknownVersion);
+    }
+
+    #[test]
+    fn a_block_of_an_unknown_kind_holding_data_is_service_data() {
+        let Read::Block(holding) = read(block(&[9, HAS_DATA.try_into().unwrap(), 4])) else {
+            panic!("refused");
+        };
+        assert_eq!(holding.kind, BlockKind::ServiceData(ServiceData::Other));
+        let Read::Block(empty) = read(block(&[9, 0])) else {
+            panic!("refused");
+        };
+        assert_eq!(empty.kind, BlockKind::Other);
+    }
+
+    #[test]
+    fn extra_records_are_read_only_after_the_header_fields() {
+        let record = [2, ENCRYPTION_RECORD.try_into().unwrap(), 0];
+        assert!(encrypted(read(block(&file_header(3, &record)))));
+        assert!(!encrypted(read(block(&file_header(12, &record)))));
+    }
+}
