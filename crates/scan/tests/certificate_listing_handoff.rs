@@ -34,6 +34,7 @@ enum Listing {
     LeavingTheScanBudget,
     SpendingTheScanBudget,
     BlockedThenContent,
+    DecliningTrustAsItEnds,
 }
 
 struct ListingCertificates(Listing);
@@ -43,10 +44,13 @@ static LEAVING_THE_SCAN_BUDGET: ListingCertificates =
 static SPENDING_THE_SCAN_BUDGET: ListingCertificates =
     ListingCertificates(Listing::SpendingTheScanBudget);
 static BLOCKED_THEN_CONTENT: ListingCertificates = ListingCertificates(Listing::BlockedThenContent);
+static DECLINING_TRUST_AS_IT_ENDS: ListingCertificates =
+    ListingCertificates(Listing::DecliningTrustAsItEnds);
 
 const ONLY_LEAVING_THE_SCAN_BUDGET: &[&dyn FormatModule] = &[&LEAVING_THE_SCAN_BUDGET];
 const ONLY_SPENDING_THE_SCAN_BUDGET: &[&dyn FormatModule] = &[&SPENDING_THE_SCAN_BUDGET];
 const ONLY_BLOCKED_THEN_CONTENT: &[&dyn FormatModule] = &[&BLOCKED_THEN_CONTENT];
+const ONLY_DECLINING_TRUST_AS_IT_ENDS: &[&dyn FormatModule] = &[&DECLINING_TRUST_AS_IT_ENDS];
 
 impl FormatModule for ListingCertificates {
     fn kinds(&self) -> &[ObjectKind] {
@@ -102,19 +106,26 @@ impl<'o> PartSource<'o> for Outputs {
                 bytes: PartBytes::Produced(DETECTED_BODY.to_vec()),
                 role: PartRole::Child { kind: None },
             })),
+            (Listing::DecliningTrustAsItEnds, 1) => {
+                context.trust_declined_for(Limit::SignatureTrustMemory);
+                Some(ModuleOutput::EveryEmbeddedCertificateRead)
+            }
             (Listing::SpendingTheScanBudget, 1) => {
                 context.work().charge(u64::MAX);
                 context.reached_silently(Limit::ScanTime);
                 Some(ModuleOutput::EveryEmbeddedCertificateRead)
             }
-            (Listing::SpendingTheScanBudget | Listing::LeavingTheScanBudget, 2) => {
-                Some(ModuleOutput::ObjectTrusted {
-                    certificate_table: Part {
-                        bytes: PartBytes::Produced(CLEAN_TABLE.to_vec()),
-                        role: PartRole::Child { kind: None },
-                    },
-                })
-            }
+            (
+                Listing::SpendingTheScanBudget
+                | Listing::LeavingTheScanBudget
+                | Listing::DecliningTrustAsItEnds,
+                2,
+            ) => Some(ModuleOutput::ObjectTrusted {
+                certificate_table: Part {
+                    bytes: PartBytes::Produced(CLEAN_TABLE.to_vec()),
+                    role: PartRole::Child { kind: None },
+                },
+            }),
             _ => None,
         })
     }
@@ -219,4 +230,16 @@ fn asked_for_the_first_detection_a_blocked_listing_ends_the_scan() {
     );
 
     assert_eq!(reported_names(&report), vec![BLOCKED_NAME]);
+}
+
+#[test]
+fn a_listing_that_declines_trust_as_it_ends_never_trusts_whatever_follows() {
+    let report = scanned(
+        ONLY_DECLINING_TRUST_AS_IT_ENDS,
+        CertificateTrust::ByTrustingRules,
+        Matching::EveryMatch,
+    );
+
+    assert_ne!(report.verdict, Verdict::Trusted);
+    assert!(matches!(report.completion, Completion::Complete));
 }

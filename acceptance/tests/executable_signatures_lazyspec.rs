@@ -861,9 +861,10 @@ fn trust_beyond_the_held_room(requirement: &str) {
             (&serde_json::json!("detected"), &serde_json::json!(MARKER)),
             "{requirement}: an executable whose judgement does not fit {room} is scanned as any other: {cramped}"
         );
-        alike_but_for_the_trust_memory_named(
+        alike_but_for_a_trust_note(
             requirement,
             &format!("an executable whose judgement does not fit {room}"),
+            TRUST_MEMORY_NAMED,
             (&compiled.image, &directory),
             &settings,
             &signed,
@@ -906,9 +907,13 @@ fn clean_beside_a_trust_memory_note(requirement: &str, chain: &Chain, signed: &[
     );
 }
 
-fn alike_but_for_the_trust_memory_named(
+const TRUST_MEMORY_NAMED: (&str, &str) = ("signature-trust-memory", "memory.signature-trust");
+const SPILL_SPACE_NAMED: (&str, &str) = ("spill-space", "spill.space");
+
+fn alike_but_for_a_trust_note(
     requirement: &str,
     case: &str,
+    (limit, setting): (&str, &str),
     (image, directory): (&Path, &Path),
     settings: &[String],
     input: &[u8],
@@ -919,14 +924,21 @@ fn alike_but_for_the_trust_memory_named(
         native_scan(image, directory, &with_trust, input)
     };
     let (on, off) = (scanned("true"), scanned("false"));
-    let trust_memory_named = serde_json::json!({
+    let trust_note = serde_json::json!({
         "kind": "not-scanned",
-        "limit": "signature-trust-memory",
-        "setting": "memory.signature-trust",
+        "limit": limit,
+        "setting": setting,
     });
-    let mut findings_with_trust_off = off["findings"].as_array().cloned().unwrap_or_default();
-    findings_with_trust_off.push(trust_memory_named);
-    let mut findings_with_trust_on = on["findings"].as_array().cloned().unwrap_or_default();
+    let findings_of = |scanned: &serde_json::Value| {
+        assert!(
+            scanned["findings"].is_array(),
+            "{requirement}: {case}: a scanned file's findings are an array: {scanned}"
+        );
+        scanned["findings"].as_array().cloned().unwrap()
+    };
+    let mut findings_with_trust_off = findings_of(&off);
+    findings_with_trust_off.push(trust_note);
+    let mut findings_with_trust_on = findings_of(&on);
     let sorted = |findings: &mut Vec<serde_json::Value>| {
         findings.sort_by_key(ToString::to_string);
     };
@@ -940,7 +952,7 @@ fn alike_but_for_the_trust_memory_named(
             && detections.0 == detections.1
             && on["error"] == off["error"]
             && findings_with_trust_on == findings_with_trust_off,
-        "{requirement}: {case} gives the same verdict, detections and limits reached with trust on and off, but for memory.signature-trust named with it on: {on} and {off}"
+        "{requirement}: {case} gives the same verdict, detections, limits reached and completion with trust on and off, but for {setting} named with it on: {on} and {off}"
     );
 }
 
@@ -1233,6 +1245,7 @@ fn a_windows_executable_whose_signature_verifies_through_a_trusting_rule_is_trus
     judged_within_its_own_trust_time(REQUIREMENT, &chain);
     a_table_arming_a_costly_expression_leaves_a_later_member_detected(REQUIREMENT, &chain);
     untrusted_files_alike_with_trust_on_and_off(REQUIREMENT, &chain);
+    untrusted_beside_a_spill_space_note(REQUIREMENT, &chain);
     a_trusted_executable_spends_none_of_the_file_limit(REQUIREMENT, &chain);
     an_executable_in_a_stream_produced_again_is_scanned_as_with_trust_off(REQUIREMENT, &chain);
     blocked_alike_with_trust_on_and_off(REQUIREMENT, &chain);
@@ -1910,6 +1923,32 @@ fn padded_with_a_wrong_file_digest(chain: &Chain) -> Vec<u8> {
             &signed_data.content_info(),
         ),
     )
+}
+
+const COPIES_PAST_THE_TOP_OF_THE_STORE: usize = 2_000;
+
+fn untrusted_beside_a_spill_space_note(requirement: &str, chain: &Chain) {
+    let (directory, compiled) = root_trusted(
+        "executable-signatures-trust-spill-space-note",
+        chain,
+        Some(BUILT_WHILE_VALID),
+    );
+    let mut copies: Vec<&Certificate> =
+        std::iter::repeat_n(&chain.leaf, COPIES_PAST_THE_TOP_OF_THE_STORE).collect();
+    copies.push(&chain.intermediate);
+    let signed = signed_with(&copies, &by_the_leaf(chain));
+    let settings = [
+        "--memory.produced-bytes=0B".to_owned(),
+        "--spill.space=0B".to_owned(),
+    ];
+    alike_but_for_a_trust_note(
+        requirement,
+        "an executable whose certificate table the spill cannot keep a copy of",
+        SPILL_SPACE_NAMED,
+        (&compiled.image, &directory),
+        &settings,
+        &signed,
+    );
 }
 
 fn untrusted_files_alike_with_trust_on_and_off(requirement: &str, chain: &Chain) {

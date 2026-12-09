@@ -10,18 +10,15 @@ use debar_formats::{
 };
 use debar_platform::input::{InputError, ObjectBytes};
 use debar_platform::spill::{
-    CHUNK_BYTES, ChunkPlace, PAGE_BYTES, PageInChunk, SLOT_BYTES, Seal, Slot, SpillFile,
-    SpilledContent,
+    CHUNK_BYTES, ChunkPlace, PAGE_BYTES, PageInChunk, Seal, Slot, SpillFile, SpilledContent,
 };
 
-use crate::byte_store::open_pages::{OPEN_PAGES_BYTES, OpenPages};
+use crate::byte_store::open_pages::OpenPages;
 use crate::byte_store::slots::Slots;
 use crate::process_spill::ProcessSpill;
 
 pub const CHUNK_LENGTH: u64 = widened(CHUNK_BYTES);
 const CHUNKS_IN_MEMORY_AT_THE_TOP: usize = 2;
-const MEMORY_THE_STORE_WORKS_IN: u64 = 2 * CHUNK_LENGTH + OPEN_PAGES_BYTES + SEALED_SLOT_BYTES;
-const SEALED_SLOT_BYTES: u64 = widened(SLOT_BYTES);
 
 #[expect(
     clippy::as_conversions,
@@ -381,7 +378,9 @@ impl Stack {
     }
 
     fn memory_it_can_give_back(&self) -> u64 {
-        self.chunks_held.saturating_mul(CHUNK_LENGTH)
+        self.chunks_held
+            .min(self.chunks_the_spill_can_still_take())
+            .saturating_mul(CHUNK_LENGTH)
     }
 
     fn give_back_memory(&mut self, bytes: u64) -> Result<(), StoreFault> {
@@ -414,12 +413,16 @@ impl Stack {
     }
 
     fn room_to_spill_a_chunk(&self) -> bool {
+        self.chunks_the_spill_can_still_take() > 0
+    }
+
+    fn chunks_the_spill_can_still_take(&self) -> u64 {
         let Some(most) = self.settings.most_chunks_spilled else {
-            return true;
+            return u64::MAX;
         };
         self.spilled
             .as_deref()
-            .map_or(most > 0, |spilled| spilled.slots.one_more_fits_within(most))
+            .map_or(most, |spilled| spilled.slots.left_within(most))
     }
 
     fn room_to_hold_a_chunk(&self) -> bool {
@@ -427,7 +430,6 @@ impl Stack {
             self.held
                 .bytes()
                 .checked_add(CHUNK_LENGTH)
-                .and_then(|held| held.checked_add(MEMORY_THE_STORE_WORKS_IN))
                 .is_some_and(|held| held <= most)
         })
     }

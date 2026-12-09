@@ -163,6 +163,7 @@ fn scan_stopped_by(
         observer,
         blocking_rules: None,
         signature_trust: TrustingRulesLoaded::NotYet,
+        signature_trust_withdrawn: false,
     };
     let ended = scan.scan_top_level();
     let completion = completion_of(
@@ -314,6 +315,7 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     observer: &'b mut dyn ObjectObserver,
     blocking_rules: Option<BlockingRules>,
     signature_trust: TrustingRulesLoaded,
+    signature_trust_withdrawn: bool,
 }
 
 impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
@@ -598,7 +600,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
                 Stepped::Ended(flow) => return Ok(flow),
                 Stepped::On(AfterTheOutput::Next) => {}
                 Stepped::On(AfterTheOutput::ListedWithNoneBlocked) => {
-                    if self.ledger.scan_time_spent() {
+                    if !self.signature_trust_still_offered() {
                         trust = None;
                     }
                     if let Some(trust) = &trust {
@@ -779,7 +781,10 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
     ) -> Result<Flow, ScanFailure> {
         Ok(match self.certificate_table_examined(certificate_table)? {
             TableExamination::Aborted => Flow::Abort,
-            TableExamination::WholeAndClean if !self.ledger.signature_trusts_work_ended() => {
+            TableExamination::WholeAndClean
+                if !self.ledger.signature_trusts_work_ended()
+                    && self.signature_trust_still_offered() =>
+            {
                 self.trust_the_current_by_its_signature();
                 Flow::Continue
             }
@@ -922,7 +927,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
     ) -> Result<Option<&Rc<SignatureTrust>>, ScanFailure> {
         if self.current().bytes.is_regenerated()
             || self.ledger.charges_signature_trust()
-            || self.ledger.scan_time_spent()
+            || !self.signature_trust_still_offered()
         {
             return Ok(None);
         }
@@ -2031,7 +2036,12 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         self.limit_event_recorded(limit, false);
     }
 
+    fn signature_trust_still_offered(&self) -> bool {
+        !self.signature_trust_withdrawn && !self.ledger.scan_time_spent()
+    }
+
     fn trust_declined_for(&mut self, limit: Limit) -> Flow {
+        self.signature_trust_withdrawn = true;
         if self.ledger.charges_signature_trust() {
             self.end_signature_trusts_work();
         }

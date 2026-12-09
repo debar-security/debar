@@ -16,8 +16,10 @@ impl Slots {
         slot
     }
 
-    pub fn one_more_fits_within(&self, most: u64) -> bool {
-        !self.given_back.is_empty() || self.made < most
+    pub fn left_within(&self, most: u64) -> u64 {
+        u64::try_from(self.given_back.len())
+            .unwrap_or(u64::MAX)
+            .saturating_add(most.saturating_sub(self.made))
     }
 
     pub fn give_back(&mut self, slot: Slot) {

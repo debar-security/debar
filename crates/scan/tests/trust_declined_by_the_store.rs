@@ -24,6 +24,11 @@ enum Listing {
     FaultedWithAnAlertingRefusalWhenOpened,
     FaultedWithAnAlertingRefusalWhenListed,
     DecliningTrustForTheSpillSpace,
+    AdmittingOnceTrustsWorkIsSpent,
+}
+
+thread_local! {
+    static ADMITTED_ONCE_SPENT: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 struct ListingCertificates(Listing);
@@ -38,6 +43,9 @@ static DECLINING_TRUST: ListingCertificates =
 const ONLY_FAULTED_WHEN_OPENED: &[&dyn FormatModule] = &[&FAULTED_WHEN_OPENED];
 const ONLY_FAULTED_WHEN_LISTED: &[&dyn FormatModule] = &[&FAULTED_WHEN_LISTED];
 const ONLY_DECLINING_TRUST: &[&dyn FormatModule] = &[&DECLINING_TRUST];
+static ADMITTING_ONCE_SPENT: ListingCertificates =
+    ListingCertificates(Listing::AdmittingOnceTrustsWorkIsSpent);
+const ONLY_ADMITTING_ONCE_SPENT: &[&dyn FormatModule] = &[&ADMITTING_ONCE_SPENT];
 
 fn a_store_defect() -> ModuleError {
     ModuleError::Store(StoreError::Fault(StoreFault::ProducedWhileProducing))
@@ -87,6 +95,15 @@ impl<'o> PartSource<'o> for Outputs {
             }
             Listing::DecliningTrustForTheSpillSpace => {
                 context.trust_declined_for(Limit::SpillSpace);
+                Ok(None)
+            }
+            Listing::AdmittingOnceTrustsWorkIsSpent => {
+                let charged_to_trust = context.signature_trust().is_some();
+                context.work().charge(u64::MAX);
+                let admitted = context.admit(1024).is_ok();
+                if charged_to_trust {
+                    ADMITTED_ONCE_SPENT.with(|seen| seen.set(Some(admitted)));
+                }
                 Ok(None)
             }
         }
@@ -163,4 +180,19 @@ fn trust_declined_for_the_spill_space_is_named_and_leaves_the_scan_complete() {
             report.limits
         );
     }
+}
+
+#[test]
+fn a_module_on_trusts_meter_is_admitted_nothing_once_that_meter_is_spent() {
+    ADMITTED_ONCE_SPENT.with(|seen| seen.set(None));
+
+    let report = scanned(ONLY_ADMITTING_ONCE_SPENT, false);
+
+    assert_eq!(
+        ADMITTED_ONCE_SPENT.with(std::cell::Cell::get),
+        Some(false),
+        "{:?}",
+        report.completion
+    );
+    assert_ne!(report.verdict, Verdict::Trusted);
 }

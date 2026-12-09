@@ -121,6 +121,10 @@ impl CertificateList {
         Ok(ListedCertificate::EveryOneRead)
     }
 
+    pub const fn lists_a_known_digest(&self) -> bool {
+        self.signature.signed.known_digest_algorithm.is_some()
+    }
+
     pub const fn certificate_table(&self) -> CertificateTable {
         self.signature.table
     }

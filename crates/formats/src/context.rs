@@ -403,7 +403,10 @@ impl<'s> ModuleContext<'s> {
     }
 
     fn room(&self) -> Room {
-        self.live_room.map_or(self.room, ScanRoom::room)
+        Room {
+            scan_time_spent: self.work.ran_out(),
+            ..self.live_room.map_or(self.room, ScanRoom::room)
+        }
     }
 
     #[must_use]

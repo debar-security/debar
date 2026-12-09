@@ -254,14 +254,12 @@ fn a_certificate_table_of_a_kind_whose_own_bytes_are_not_matched_never_trusts() 
 }
 
 const STORE_CHUNK_BYTES: u64 = 128 * 1024;
-const MEMORY_THE_STORE_WORKS_IN: u64 =
-    2 * STORE_CHUNK_BYTES + 32 * 4096 + STORE_CHUNK_BYTES + 32 * 16;
 
 #[test]
 fn a_certificate_table_the_store_cannot_make_room_for_never_trusts() {
     let no_spill_directory = std::path::Path::new("/nonexistent/debar-signature-trust");
     let spill = ProcessSpill::in_directory(no_spill_directory, ThreadCount::ONE);
-    let room = 2 * STORE_CHUNK_BYTES + MEMORY_THE_STORE_WORKS_IN;
+    let room = 2 * STORE_CHUNK_BYTES;
     let table_past_the_free_room =
         vec![0u8; usize::try_from(room - STORE_CHUNK_BYTES / 2).unwrap()];
     let signed = ContainerWriter::new()

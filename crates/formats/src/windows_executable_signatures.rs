@@ -176,6 +176,9 @@ impl<'o> EmbeddedCertificates<'o> {
         listed_for_blocking: CertificatesListed,
         context: &mut ModuleContext,
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
+        if !list.lists_a_known_digest() {
+            return Ok(None);
+        }
         let trust_work = trust.work.clone();
         let charged_to_trust = self.object.read_again_on(trust_work.clone());
         let table = list.certificate_table();

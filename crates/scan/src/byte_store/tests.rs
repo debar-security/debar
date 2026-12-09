@@ -16,7 +16,7 @@ use debar_formats::{ByteStore, Limit, ProducedBytesHeld, StoreError, StoreFault}
 use debar_platform::input::ObjectBytes;
 use debar_platform::spill::{KeyPagesError, SpillSetupError};
 
-use super::{CHUNK_LENGTH, KeptBytes, KeptBytesSettings, MEMORY_THE_STORE_WORKS_IN};
+use super::{CHUNK_LENGTH, KeptBytes, KeptBytesSettings};
 
 fn counting(length: usize) -> Vec<u8> {
     (0..length)
@@ -94,7 +94,7 @@ fn bytes_produced_out_of_memory_hold_no_chunk_once_it_leaves_the_top() {
     ignore = "the spill locks memory and reads /proc, which Miri cannot"
 )]
 fn bytes_beyond_memory_are_spilled_and_read_back_as_written_in_any_order() {
-    let (kept, held) = kept_within(CHUNK_LENGTH + MEMORY_THE_STORE_WORKS_IN, a_spill());
+    let (kept, held) = kept_within(CHUNK_LENGTH, a_spill());
     let outer = counting(3 * 128 * 1024 + 5);
     let inner: Vec<u8> = counting(6 * 128 * 1024 + 99).into_iter().rev().collect();
 
@@ -326,7 +326,7 @@ fn memory_asked_back_when_nothing_can_be_spilled_is_kept_and_fails_nothing() {
 }
 
 fn spilled_and_read_back(spill: &Arc<ProcessSpill>) -> bool {
-    let (kept, _held) = kept_within(MEMORY_THE_STORE_WORKS_IN, Arc::clone(spill));
+    let (kept, _held) = kept_within(0, Arc::clone(spill));
     let bytes = counting(4 * 128 * 1024 + 11);
     let mut production = kept.produce().unwrap();
     production.write(&bytes).unwrap();
@@ -383,7 +383,7 @@ fn a_scan_holding_spilled_bytes_can_wait_for_another_threads_scan_that_spills() 
         ThreadCount::new(2).unwrap(),
         |side| match side {
             Side::Holding => {
-                let (holding, _held) = kept_within(MEMORY_THE_STORE_WORKS_IN, Arc::clone(&spill));
+                let (holding, _held) = kept_within(0, Arc::clone(&spill));
                 let mut production = holding.produce().unwrap();
                 production.write(&counting(4 * 128 * 1024)).unwrap();
                 let _unit = production.finished();
@@ -425,7 +425,7 @@ enum Side {
 )]
 fn a_scan_started_inside_one_holding_spilled_bytes_on_the_same_thread_spills_too() {
     let spill = a_spill_for(2);
-    let (outer, _outer_held) = kept_within(MEMORY_THE_STORE_WORKS_IN, Arc::clone(&spill));
+    let (outer, _outer_held) = kept_within(0, Arc::clone(&spill));
     let mut production = outer.produce().unwrap();
     production.write(&counting(4 * 128 * 1024)).unwrap();
     let _outer_unit = production.finished();
@@ -443,11 +443,11 @@ fn a_scan_started_inside_one_holding_spilled_bytes_on_the_same_thread_spills_too
 )]
 fn a_scan_that_spills_while_every_spill_key_is_taken_fails_at_once_once_its_bytes_are_finished() {
     let spill = a_spill_for(1);
-    let (outer, _outer_held) = kept_within(MEMORY_THE_STORE_WORKS_IN, Arc::clone(&spill));
+    let (outer, _outer_held) = kept_within(0, Arc::clone(&spill));
     let mut production = outer.produce().unwrap();
     production.write(&counting(4 * 128 * 1024)).unwrap();
     let _outer_unit = production.finished();
-    let (inner, _inner_held) = kept_within(MEMORY_THE_STORE_WORKS_IN, Arc::clone(&spill));
+    let (inner, _inner_held) = kept_within(0, Arc::clone(&spill));
 
     let mut production = inner.produce().unwrap();
     production.write(&counting(4 * 128 * 1024)).unwrap();
@@ -502,7 +502,7 @@ fn memory_given_back_for_optional_work_on_a_full_disk_records_no_fault() {
 
 #[test]
 fn a_production_finished_after_a_spill_fault_fails_the_scan_even_if_nothing_reads_it() {
-    let (kept, _held) = kept_within(MEMORY_THE_STORE_WORKS_IN, a_spill());
+    let (kept, _held) = kept_within(0, a_spill());
     kept.failing_every_spill_on_a_full_disk();
     let mut production = kept.produce().unwrap();
     production.write(&counting(4 * 128 * 1024)).unwrap();
@@ -514,7 +514,7 @@ fn a_production_finished_after_a_spill_fault_fails_the_scan_even_if_nothing_read
 
 #[test]
 fn a_production_dropped_unfinished_after_a_spill_fault_fails_nothing() {
-    let (kept, _held) = kept_within(MEMORY_THE_STORE_WORKS_IN, a_spill());
+    let (kept, _held) = kept_within(0, a_spill());
     kept.failing_every_spill_on_a_full_disk();
     let mut production = kept.produce().unwrap();
     production.write(&counting(4 * 128 * 1024)).unwrap();
@@ -530,7 +530,7 @@ fn a_production_dropped_unfinished_after_a_spill_fault_fails_nothing() {
     ignore = "the spill locks memory and reads /proc, which Miri cannot"
 )]
 fn a_unit_written_over_a_freed_longer_one_keeps_none_of_its_bytes_and_spills_with_a_zero_tail() {
-    let (kept, _held) = kept_within(MEMORY_THE_STORE_WORKS_IN, a_spill());
+    let (kept, _held) = kept_within(0, a_spill());
     let mut longer = kept.produce().unwrap();
     longer.write(&vec![0xaa; 128 * 1024 + 1000]).unwrap();
     drop(longer.finished());
@@ -579,7 +579,7 @@ fn bytes_produced_out_of_memory_stay_in_memory_when_the_spill_space_keeps_nothin
 
 #[test]
 fn bytes_neither_memory_nor_the_spill_space_keeps_are_refused_by_the_spill_space() {
-    let (kept, _held) = kept_spilling_none(MEMORY_THE_STORE_WORKS_IN);
+    let (kept, _held) = kept_spilling_none(0);
 
     let mut production = kept.produce().unwrap();
     let refused = production.write(&counting(6 * 128 * 1024));

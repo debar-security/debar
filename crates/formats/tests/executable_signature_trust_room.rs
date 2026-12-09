@@ -56,6 +56,7 @@ struct StoreHoldingEveryByte {
     gives_back: bool,
     asked_to_give_back: Cell<u64>,
     keeps: TheCopy,
+    begun: Cell<u32>,
     finished: Rc<Cell<u32>>,
 }
 
@@ -69,6 +70,7 @@ impl StoreHoldingEveryByte {
             gives_back,
             asked_to_give_back: Cell::new(0),
             keeps: TheCopy::KeptWhole,
+            begun: Cell::new(0),
             finished: Rc::new(Cell::new(0)),
         }
     }
@@ -76,6 +78,7 @@ impl StoreHoldingEveryByte {
 
 impl ByteStore for StoreHoldingEveryByte {
     fn produce(&self) -> Result<Box<dyn Production>, StoreError> {
+        self.begun.set(self.begun.get().saturating_add(1));
         if matches!(self.keeps, TheCopy::NeverBegunForTheSpill) {
             return Err(StoreError::Fault(spill_not_set_up()));
         }
@@ -170,6 +173,7 @@ struct Judged {
     limit_named: bool,
     declined_for: Vec<Limit>,
     failed: Option<ModuleError>,
+    copies_begun: u32,
     copies_finished: u32,
 }
 
@@ -181,6 +185,14 @@ fn judged_beside_a_full_store(most_trust_memory: u64) -> Judged {
 }
 
 fn judged_beside(most_trust_memory: u64, keeps: TheCopy) -> Judged {
+    judged_from(
+        SIGNED_WITH_TRUST[SEED_SETTINGS..].to_vec(),
+        most_trust_memory,
+        keeps,
+    )
+}
+
+fn judged_from(executable: Vec<u8>, most_trust_memory: u64, keeps: TheCopy) -> Judged {
     let produced_bytes_held = ProducedBytesHeld::default();
     let mut store = StoreHoldingEveryByte::filling(&produced_bytes_held, false);
     store.keeps = keeps;
@@ -220,10 +232,7 @@ fn judged_beside(most_trust_memory: u64, keeps: TheCopy) -> Judged {
         work: WorkMeter::unlimited(),
         memory: SignatureTrustMemory::bounded_by(Some(most_trust_memory)),
     }));
-    let object = Object::held(
-        SIGNED_WITH_TRUST[SEED_SETTINGS..].to_vec(),
-        WorkMeter::unlimited(),
-    );
+    let object = Object::held(executable, WorkMeter::unlimited());
     let mut certificates = WINDOWS_EXECUTABLE_SIGNATURES
         .open(object, &mut context)
         .unwrap();
@@ -234,6 +243,7 @@ fn judged_beside(most_trust_memory: u64, keeps: TheCopy) -> Judged {
         limit_named: false,
         declined_for: Vec::new(),
         failed: None,
+        copies_begun: 0,
         copies_finished: 0,
     };
     loop {
@@ -261,6 +271,7 @@ fn judged_beside(most_trust_memory: u64, keeps: TheCopy) -> Judged {
         })
         .collect();
     judged.limit_named = judged.declined_for.contains(&Limit::SignatureTrustMemory);
+    judged.copies_begun = store.begun.get();
     judged.copies_finished = store.finished.get();
     judged
 }
@@ -342,4 +353,22 @@ fn a_table_copy_kept_whole_is_finished_once() {
     assert!(judged.trusted);
     assert_eq!(judged.copies_finished, 1);
     assert_eq!(judged.declined_for, Vec::<Limit>::new());
+}
+
+const FIRST_LISTED_DIGEST_LAST_BYTE: usize = 1578 + 8;
+
+#[test]
+fn a_signature_listing_an_unknown_digest_starts_no_trust_work_and_still_lists_every_certificate() {
+    let mut executable = SIGNED_WITH_TRUST[SEED_SETTINGS..].to_vec();
+    executable[FIRST_LISTED_DIGEST_LAST_BYTE - SEED_SETTINGS] = 0x7f;
+
+    let judged = judged_from(executable, MEMORY_FOR_THE_JUDGEMENT, TheCopy::KeptWhole);
+
+    assert!(!judged.trusted);
+    assert_eq!(judged.copies_begun, 0, "no copy of the table was begun");
+    assert!(
+        judged.listed >= 2 && judged.every_one_read,
+        "every certificate is still listed for blocking: {}",
+        judged.listed
+    );
 }
