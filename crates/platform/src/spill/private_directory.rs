@@ -167,8 +167,8 @@ fn open_the_spill_directory(
     spill_directory: &Path,
 ) -> Result<DirectoryDescriptor, SpillSetupError> {
     open_trusted_directory(spill_directory).map_err(|refused| match refused {
-        DirectoryRefusal::NotTrusted(because) => SpillSetupError::SpillDirectoryNotTrusted {
-            spill_directory: spill_directory.to_path_buf(),
+        DirectoryRefusal::NotTrusted { at, because } => SpillSetupError::SpillDirectoryNotTrusted {
+            spill_directory: at,
             because,
         },
         DirectoryRefusal::Failed(reason) => SpillSetupError::MakeDirectory {
@@ -464,12 +464,12 @@ mod tests {
         std::fs::create_dir(&left).unwrap();
         std::fs::set_permissions(&left, Permissions::from_mode(ONLY_THIS_USER)).unwrap();
         std::fs::write(left.join(LOCK_FILE), b"").unwrap();
-        let opened = DirectoryDescriptor::open_without_links(&left).unwrap();
+        let opened = crate::directory_trust::open_trusted_directory(&left).unwrap();
         (left, opened)
     }
 
     fn spill_of(left: &Path) -> (DirectoryDescriptor, OsString) {
-        let spill = DirectoryDescriptor::open_without_links(left.parent().unwrap()).unwrap();
+        let spill = crate::directory_trust::open_trusted_directory(left.parent().unwrap()).unwrap();
         (spill, left.file_name().unwrap().to_os_string())
     }
 
@@ -593,7 +593,7 @@ mod tests {
         let (left, _) = a_left_directory(test);
         std::fs::remove_dir_all(&left).unwrap();
         let spill_directory = left.parent().unwrap().to_path_buf();
-        let spill = DirectoryDescriptor::open_without_links(&spill_directory).unwrap();
+        let spill = crate::directory_trust::open_trusted_directory(&spill_directory).unwrap();
         (spill_directory, spill)
     }
 

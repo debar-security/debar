@@ -90,6 +90,10 @@ mod linux {
     }
 
     pub(super) fn report_which_passed_descriptors_are_open() {
+        match Listener::passed_in() {
+            Ok(again) => eprintln!("asked again: took {}", again.len()),
+            Err(error) => eprintln!("asked again: {error}"),
+        }
         for descriptor in PASSED_DESCRIPTORS_REPORTED {
             let open = Path::new(&format!("/proc/self/fd/{descriptor}"))
                 .symlink_metadata()

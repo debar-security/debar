@@ -15,8 +15,9 @@ How a daemon listens and holds its connections: the sockets it makes or is passe
 
 ## A Unix Socket Is Made Only In A Directory No Other User Could Rearrange
 
-- A directory owned by another user who is not the administrator is refused, naming it.
-- A directory other users may write without its sticky bit is refused, naming it.
+- The socket's directory, or any directory above it, owned by another user who is not the administrator is refused, naming it.
+- The socket's directory, or any directory above it, that other users may write without its sticky bit is refused, naming it.
+- The socket is made, given its mode and checked for a listener through the directory as it was checked, never by its path again.
 - A path with a link or a parent step in it is refused, naming it.
 
 ## A Unix Listener Replaces Only A Socket Nobody Listens On
@@ -41,6 +42,7 @@ How a daemon listens and holds its connections: the sockets it makes or is passe
 - A passed descriptor that is not a listening stream socket is refused, naming its number, and left as it is; every passed listener is closed.
 - The passed listeners are taken once; asking again takes none.
 - Passed listeners asked for after Debar has made a socket of its own are refused.
+- Passed listeners asked for again after they were refused are refused again, never answered with none.
 - A passed listener set not to block still waits for its next connection.
 
 ## A Wait For A Client Ends At Its Deadline

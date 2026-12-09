@@ -94,12 +94,16 @@ fn a_unix_listeners_socket_has_exactly_the_mode_asked_for() {
 }
 
 fn refusal_of(directory: &Path) -> NotTrustedBecause {
+    refusal_naming(directory, directory)
+}
+
+fn refusal_naming(directory: &Path, untrusted: &Path) -> NotTrustedBecause {
     match Listener::on_local_path(&directory.join("socket"), mode(0o600), BACKLOG) {
         Err(ListenerError::SocketDirectoryNotTrusted {
             directory: named,
             because,
         }) => {
-            assert_eq!(named, directory);
+            assert_eq!(named, untrusted);
             because
         }
         other => panic!("expected {} refused, got {other:?}", directory.display()),
@@ -124,9 +128,20 @@ fn a_unix_socket_is_made_only_in_a_directory_no_other_user_could_rearrange() {
         "{requirement}"
     );
 
+    let mine_inside = open_to_all.join("mine");
+    set_mode(&mine_inside, 0o755);
+    assert_eq!(
+        refusal_naming(&mine_inside, &open_to_all),
+        NotTrustedBecause::WritableByOthersWithoutStickyBit,
+        "{requirement}"
+    );
+
     let sticky = directory.join("sticky");
     set_mode(&sticky, 0o1777);
     local_listener(&sticky.join("socket"));
+    let mine_under_sticky = sticky.join("mine");
+    set_mode(&mine_under_sticky, 0o755);
+    local_listener(&mine_under_sticky.join("socket"));
 
     let another_users = directory.join("another-users");
     set_mode(&another_users, 0o755);
@@ -319,6 +334,10 @@ fn a_listener_passed_in_by_the_service_manager_is_used_as_it_is() {
     );
     assert!(
         report.contains("descriptor 4 open: true"),
+        "{requirement}: {report}"
+    );
+    assert!(
+        report.contains("asked again: the passed listeners were refused"),
         "{requirement}: {report}"
     );
 

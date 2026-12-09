@@ -14,12 +14,14 @@ const MOST_PASSED_DESCRIPTORS: libc::c_int = 1024;
 const NOTHING_YET: u8 = 0;
 const PASSED_TAKEN: u8 = 1;
 const SOCKET_MADE_FIRST: u8 = 2;
+const PASSED_REFUSED: u8 = 3;
 
 static FIRST_SOCKET_EVENT: AtomicU8 = AtomicU8::new(NOTHING_YET);
 
 pub(crate) enum PassedDescriptors {
     Taken(Result<Vec<OwnedFd>, ListenerError>),
     AlreadyTaken,
+    RefusedBefore,
     ASocketWasMadeFirst,
 }
 
@@ -64,6 +66,15 @@ pub(crate) fn note_a_socket_made() {
     );
 }
 
+pub(super) fn note_refused() {
+    let _ = FIRST_SOCKET_EVENT.compare_exchange(
+        PASSED_TAKEN,
+        PASSED_REFUSED,
+        Ordering::SeqCst,
+        Ordering::SeqCst,
+    );
+}
+
 pub(super) fn take_every_passed(
     numbers: Range<libc::c_int>,
     is_a_listening_stream_socket: impl Fn(libc::c_int) -> bool,
@@ -76,6 +87,7 @@ pub(super) fn take_every_passed(
     ) {
         Ok(_) => {}
         Err(PASSED_TAKEN) => return PassedDescriptors::AlreadyTaken,
+        Err(PASSED_REFUSED) => return PassedDescriptors::RefusedBefore,
         Err(_) => return PassedDescriptors::ASocketWasMadeFirst,
     }
     let (listening, refused): (Vec<libc::c_int>, Vec<libc::c_int>) =

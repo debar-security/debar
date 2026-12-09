@@ -189,6 +189,7 @@ pub enum ListenerError {
         descriptor: i32,
     },
     PassedAfterASocketWasMade,
+    PassedRefusedBefore,
     PassedNotTaken {
         descriptor: i32,
         error: io::Error,
@@ -239,6 +240,10 @@ impl fmt::Display for ListenerError {
             Self::PassedAfterASocketWasMade => write!(
                 formatter,
                 "passed listeners are taken only before Debar makes a socket of its own"
+            ),
+            Self::PassedRefusedBefore => write!(
+                formatter,
+                "the passed listeners were refused when first asked for, and are not offered again"
             ),
             Self::PassedNotTaken { descriptor, error } => {
                 write!(formatter, "cannot take passed descriptor {descriptor}: {error}")
@@ -371,7 +376,6 @@ impl Listener {
         let unusable = || ListenerError::UnusablePath {
             path: path.to_path_buf(),
         };
-        let raw_address = SocketAddress::of_path(path).ok_or_else(unusable)?;
         let name = path.file_name().ok_or_else(unusable)?;
         let directory_path = match path.parent() {
             Some(parent) if !parent.as_os_str().is_empty() => parent,
@@ -379,19 +383,22 @@ impl Listener {
         };
         let directory =
             open_trusted_directory(directory_path).map_err(|refused| match refused {
-                DirectoryRefusal::NotTrusted(because) => ListenerError::SocketDirectoryNotTrusted {
-                    directory: directory_path.to_path_buf(),
-                    because,
-                },
+                DirectoryRefusal::NotTrusted { at, because } => {
+                    ListenerError::SocketDirectoryNotTrusted {
+                        directory: at,
+                        because,
+                    }
+                }
                 DirectoryRefusal::Failed(error) => failed(ListenerStep::OpenDirectory)(error),
             })?;
+        let raw_address =
+            SocketAddress::of_path(&directory.through_proc().join(name)).ok_or_else(unusable)?;
         let name_lock = lock_the_name(&directory, path, name)?;
         clear_a_left_socket(&directory, path, name, &raw_address)?;
         let socket = socket_setup::new_stream_socket(raw_address.family(), Waiting::Blocks)
             .map_err(failed(ListenerStep::Create))?;
         socket_setup::bind_to(socket.as_fd(), &raw_address).map_err(failed(ListenerStep::Bind))?;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode.0))
-            .map_err(failed(ListenerStep::SetMode))?;
+        set_the_mode(&directory, path, name, mode)?;
         socket_setup::start_listening(socket.as_fd(), backlog_number(backlog))
             .map_err(failed(ListenerStep::Listen))?;
         Ok(Self(ListeningSocket::Local {
@@ -419,13 +426,18 @@ impl Listener {
                 && option(libc::SO_TYPE).is_ok_and(|kind| kind == libc::SOCK_STREAM)
         };
         let owned = match passed_in::take_every_passed(numbers, is_a_listening_stream_socket) {
-            PassedDescriptors::Taken(owned) => owned?,
+            PassedDescriptors::Taken(owned) => owned,
             PassedDescriptors::AlreadyTaken => return Ok(Vec::new()),
+            PassedDescriptors::RefusedBefore => return Err(ListenerError::PassedRefusedBefore),
             PassedDescriptors::ASocketWasMadeFirst => {
                 return Err(ListenerError::PassedAfterASocketWasMade);
             }
         };
-        owned.into_iter().map(Self::passed).collect()
+        let listeners = owned.and_then(|owned| owned.into_iter().map(Self::passed).collect());
+        if listeners.is_err() {
+            passed_in::note_refused();
+        }
+        listeners
     }
 
     fn passed(socket: OwnedFd) -> Result<Self, ListenerError> {
@@ -548,6 +560,26 @@ fn local_peer(stream: &UnixStream) -> io::Result<LocalPeer> {
         group: credentials.gid,
         process: NonZeroU32::new(process).map(ProcessNumberForLogsOnly),
     })
+}
+
+fn set_the_mode(
+    directory: &DirectoryDescriptor,
+    path: &Path,
+    name: &OsStr,
+    mode: SocketMode,
+) -> Result<(), ListenerError> {
+    let node = directory
+        .open_child_node(name)
+        .map_err(failed(ListenerStep::SetMode))?;
+    let found = node.metadata().map_err(failed(ListenerStep::SetMode))?;
+    if !found.file_type().is_socket() {
+        return Err(ListenerError::NotASocketAt {
+            path: path.to_path_buf(),
+        });
+    }
+    let through_the_node = PathBuf::from(format!("/proc/self/fd/{}", node.as_raw_fd()));
+    std::fs::set_permissions(through_the_node, std::fs::Permissions::from_mode(mode.0))
+        .map_err(failed(ListenerStep::SetMode))
 }
 
 fn lock_the_name(

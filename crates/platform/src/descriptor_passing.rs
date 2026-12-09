@@ -175,6 +175,11 @@ impl ControlMessages {
         };
         let mut message = self.message_over(std::ptr::null_mut());
         message.msg_controllen = filled.min(self.capacity);
+        let buffer_end = self
+            .words
+            .as_ptr()
+            .addr()
+            .saturating_add(message.msg_controllen);
         // SAFETY: CMSG_FIRSTHDR reads the message's control pointer and length, which lie
         // inside this buffer, and returns a pointer inside it or null.
         let mut header = unsafe { libc::CMSG_FIRSTHDR(&raw const message) };
@@ -182,6 +187,10 @@ impl ControlMessages {
             // SAFETY: a header CMSG_FIRSTHDR or CMSG_NXTHDR returns lies whole inside this
             // buffer, aligned for a cmsghdr, and the buffer is borrowed for this call.
             let found = unsafe { present.read() };
+            let left_in_buffer = buffer_end.saturating_sub(present.as_ptr().addr());
+            if found.cmsg_len < data_offset || found.cmsg_len > left_in_buffer {
+                break;
+            }
             let make: Option<fn(libc::c_int) -> Carried> = match (found.cmsg_level, found.cmsg_type)
             {
                 (libc::SOL_SOCKET, libc::SCM_RIGHTS) => Some(Carried::Right),
@@ -200,15 +209,16 @@ impl ControlMessages {
                     let place = data
                         .wrapping_add(index.saturating_mul(DESCRIPTOR_BYTES))
                         .cast::<[u8; DESCRIPTOR_BYTES]>();
-                    // SAFETY: the header's length says its data holds `count` descriptors,
-                    // and CMSG_NXTHDR keeps every header and its data inside this buffer;
-                    // each is read as bytes, unaligned, since the data need not be aligned.
+                    // SAFETY: the header's length, checked above to end inside the filled part
+                    // of this buffer, says its data holds `count` descriptors; each is read as
+                    // bytes, unaligned, since the data need not be aligned.
                     let bytes = unsafe { place.read_unaligned() };
                     carried.push(make(libc::c_int::from_ne_bytes(bytes)));
                 }
             }
-            // SAFETY: CMSG_NXTHDR reads the present header's length and the message's control
-            // bounds, and returns the next header inside this buffer or null.
+            // SAFETY: CMSG_NXTHDR reads the present header's length, checked above to end inside
+            // the filled part of this buffer, and the message's control bounds, and returns the
+            // next header inside this buffer or null.
             header = unsafe { libc::CMSG_NXTHDR(&raw const message, present.as_ptr()) };
         }
         carried
@@ -313,6 +323,49 @@ mod tests {
         let first_message = control.capacity / 2;
         assert_eq!(control.carried(first_message), vec![Carried::Right(5)]);
         assert_eq!(control.carried(0), Vec::new());
+    }
+
+    fn control_from_bytes(bytes: &[u8]) -> ControlMessages {
+        let words = bytes
+            .chunks(CONTROL_ALIGNMENT_BYTES)
+            .map(|word| {
+                let mut whole = [0_u8; CONTROL_ALIGNMENT_BYTES];
+                whole
+                    .iter_mut()
+                    .zip(word)
+                    .for_each(|(to, from)| *to = *from);
+                u64::from_ne_bytes(whole)
+            })
+            .collect();
+        ControlMessages {
+            words,
+            capacity: bytes.len(),
+        }
+    }
+
+    fn header_claiming(length: usize, descriptor: libc::c_int) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&length.to_ne_bytes());
+        bytes.extend_from_slice(&libc::SOL_SOCKET.to_ne_bytes());
+        bytes.extend_from_slice(&libc::SCM_RIGHTS.to_ne_bytes());
+        bytes.extend_from_slice(&descriptor.to_ne_bytes());
+        bytes.resize(bytes.len().next_multiple_of(CONTROL_ALIGNMENT_BYTES), 0);
+        bytes
+    }
+
+    #[test]
+    fn a_header_claiming_more_than_the_buffer_holds_is_not_read_past_it() {
+        for claimed in [4096, usize::MAX] {
+            let control = control_from_bytes(&header_claiming(claimed, 5));
+            assert_eq!(carried_by(control), Vec::new(), "{claimed}");
+        }
+    }
+
+    #[test]
+    fn a_header_shorter_than_itself_ends_the_walk() {
+        let mut bytes = header_claiming(0, 5);
+        bytes.extend(header_claiming(size_of::<libc::cmsghdr>() + 4, 6));
+        assert_eq!(carried_by(control_from_bytes(&bytes)), Vec::new());
     }
 
     #[test]
