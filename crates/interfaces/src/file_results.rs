@@ -64,6 +64,31 @@ impl NotScannedCause {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WhatWasNotScanned {
+    Content(&'static str),
+    SignatureProgram(String),
+}
+
+impl WhatWasNotScanned {
+    fn of(what: &debar_scan::WhatWasNotScanned) -> Self {
+        match what {
+            debar_scan::WhatWasNotScanned::Content(content) => Self::Content(content),
+            debar_scan::WhatWasNotScanned::SignatureProgram(program) => {
+                Self::SignatureProgram(program.clone())
+            }
+        }
+    }
+
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::Content(what) => what,
+            Self::SignatureProgram(_) => "signature-program",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NotScanned {
     Limit {
         limit: &'static str,
@@ -71,7 +96,7 @@ pub enum NotScanned {
         part: Option<ObjectInTheScan>,
     },
     Content {
-        what: &'static str,
+        what: WhatWasNotScanned,
         cause: NotScannedCause,
     },
 }
@@ -210,14 +235,14 @@ pub(crate) struct PathsWalk {
     pub(crate) scans_at_once: ThreadCount,
 }
 
-pub(crate) fn scan_paths(
-    image: &Image<'_>,
+pub(crate) fn scan_paths<Finished: Send>(
     paths: Vec<PathBuf>,
     settings: &ScanSettings<'_>,
     paths_walk: &PathsWalk,
-    permits: &ScanPermits,
-    mut finished: impl FnMut(&FileResult) -> Continue,
-    mut finished_after_the_stop: impl FnMut(&FileResult),
+    scan_file: impl Fn(Result<ScannedFile, InputError>, PathBuf) -> Finished + Sync,
+    not_scanned: impl Fn(FileResult) -> Finished + Sync,
+    finished: impl FnMut(Finished) -> Continue,
+    finished_after_the_stop: impl FnMut(Finished),
 ) -> Result<(), ThreadsError> {
     each_as_it_finishes(
         walk(paths, paths_walk.deepest_level),
@@ -225,14 +250,18 @@ pub(crate) fn scan_paths(
         |walked| match walked {
             Walked::File(opened) => {
                 let path = opened.path().to_path_buf();
-                let file = ScannedFile::from_walk(opened, settings.read_allowance());
-                scan_one(image, file, path, settings, permits)
+                scan_file(
+                    ScannedFile::from_walk(opened, settings.read_allowance()),
+                    path,
+                )
             }
-            Walked::Skipped { path, reason } => FileResult::Skipped { path, reason },
-            Walked::Unwalked(unwalked) => unwalked_result(unwalked.path, &unwalked.failure),
+            Walked::Skipped { path, reason } => not_scanned(FileResult::Skipped { path, reason }),
+            Walked::Unwalked(unwalked) => {
+                not_scanned(unwalked_result(unwalked.path, &unwalked.failure))
+            }
         },
-        |result| finished(&result),
-        |result| finished_after_the_stop(&result),
+        finished,
+        finished_after_the_stop,
     )
 }
 
@@ -303,7 +332,7 @@ pub fn file_result(path: PathBuf, report: ScanReport) -> FileResult {
     let mut not_scanned: Vec<NotScanned> = Vec::new();
     for content in &report.not_scanned {
         let finding = NotScanned::Content {
-            what: content.what,
+            what: WhatWasNotScanned::of(&content.what),
             cause: NotScannedCause::of(content.cause),
         };
         if !not_scanned.contains(&finding) {
@@ -429,6 +458,7 @@ fn setting_bounding(limit: Limit) -> Option<String> {
         Limit::LargestVbaModule => SettingId::VbaModuleSize,
         Limit::MostDecodedScriptBytes => SettingId::DecodedScriptSize,
         Limit::MostProducedBytesHeld => SettingId::ProducedBytes,
+        Limit::SpillSpace => SettingId::SpillSpace,
         Limit::LargestDecoderHistory => SettingId::Decoder,
         Limit::SectionHashBytesPerObjectByte => SettingId::SectionHashBytesPerObjectByte,
         Limit::IconGroupEntries => SettingId::IconGroupEntries,
@@ -543,6 +573,7 @@ fn unwalked_result(path: PathBuf, failure: &WalkFailure) -> FileResult {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Provenance {
     pub image: String,
     pub settings: String,
@@ -670,11 +701,18 @@ pub fn text_line(result: &FileResult, provenance: &Provenance) -> String {
 
 fn write_not_scanned(line: &mut String, not_scanned: &[NotScanned]) {
     if !not_scanned.is_empty() {
-        let parts: Vec<&str> = not_scanned
+        let parts: Vec<String> = not_scanned
             .iter()
             .map(|finding| match finding {
-                NotScanned::Limit { limit, setting, .. } => setting.as_deref().unwrap_or(limit),
-                NotScanned::Content { what, .. } => what,
+                NotScanned::Limit { limit, setting, .. } => {
+                    setting.as_deref().unwrap_or(limit).to_owned()
+                }
+                NotScanned::Content { what, .. } => match what {
+                    WhatWasNotScanned::Content(content) => (*content).to_owned(),
+                    WhatWasNotScanned::SignatureProgram(program) => {
+                        format!("{} {}", what.name(), escaped_for_text(program))
+                    }
+                },
             })
             .collect();
         let _ = write!(line, " (not scanned: {})", parts.join(", "));
@@ -696,7 +734,13 @@ fn finding_records(not_scanned: &[NotScanned]) -> Value {
                         }
                     }
                     NotScanned::Content { what, cause } => {
-                        entry.insert("what".to_owned(), json!(what));
+                        entry.insert("what".to_owned(), json!(what.name()));
+                        match what {
+                            WhatWasNotScanned::Content(_) => {}
+                            WhatWasNotScanned::SignatureProgram(program) => {
+                                entry.insert("program".to_owned(), json!(program));
+                            }
+                        }
                         entry.insert("cause".to_owned(), json!(cause.name()));
                     }
                 }

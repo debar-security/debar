@@ -49,7 +49,7 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 - An entry naming no icon still counts.
 - Measuring an entry's icons, in every language, is charged to `limits.scan-time` before it is done; a scan that reaches the limit while measuring names `scan-time` among the limits reached and spends at most one colour's measuring past it.
 - A logical signature whose named icon groups hold no icon signature has no icons measured for it and spends nothing of `limits.scan-time` on icons.
-- A logical signature that triggers a signature program has no icons measured for it.
+- A logical signature that triggers a signature program has its icons measured and compared as a detection's are, and its program counts as triggered only when they are alike; when records of content not scanned are not kept, it has no icons measured for it and spends nothing of `limits.scan-time` on them.
 - A logical signature whose icons cannot be compared within `limits.scan-time` is not detected, and the other detections of the same pass are still reported.
 - A rescan a logical signature asks for that a limit refuses names that limit, and the other detections of the same pass are still reported.
 - A likeness of icons found before `limits.scan-time` is reached still counts after it; only measuring or comparing anew is refused.
@@ -72,6 +72,14 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 - A scan never waits for another scan to spill or to end.
 - An observer of a scan whose content is spilled at `0B` may start a scan on its own thread, or wait for a scan on another thread that spills, and each of those scans completes with the detections it gives on its own when a spill key is free for it and its spill can be made and written; when it runs short instead, its fault is a shortage the caller may retry, naming what ran short: spill keys (below), file descriptors, locked memory or the disk; any other spill fault, such as a `spill.directory` that does not exist, fails it as `scan-results` states.
 - A process's spill holds keys for a set number of scans at once, `threads.scans` for `debar scan`; a scan that spills while every key is taken fails at once, its fault a shortage of spill keys that the caller may retry.
+
+## spill.space Refuses Produced Content Past Its Steps At The Same Point On Every Run
+
+- `spill.space` holds whole steps of 16,842,752 bytes, each keeping 16 MiB of produced content past `memory.produced-bytes`.
+- Produced content that would take a scan's kept bytes past `memory.produced-bytes` and those steps together is not kept: its object is not scanned, `spill-space` is named among the limits reached and the scan is not complete.
+- The same file and settings refuse the same content on every run.
+- Content within those steps is scanned as with `spill.space` unbounded.
+- At the default, `auto`, a scan sees what it sees with `spill.space` unbounded.
 
 ## limits.rtf-object-data-depth Bounds The Groups Open Inside RTF Object Data
 

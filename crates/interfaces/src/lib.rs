@@ -3,7 +3,9 @@
 mod comparison_report;
 mod effective_settings;
 mod file_results;
+mod held_image;
 mod image_check;
+mod image_handle;
 mod matched_content_lines;
 mod scan_measurement;
 mod scan_permits;
@@ -19,9 +21,10 @@ pub use effective_settings::{
 };
 pub use file_results::{
     FileErrorKind, FileResult, FileVerdict, NotScanned, NotScannedCause, ObjectInTheScan, Outcome,
-    Provenance, json_line, text_line,
+    Provenance, WhatWasNotScanned, json_line, text_line,
 };
-pub use scanner::{Image, ImageError, PerScanSettings, Scanner};
+pub use image_handle::{Image, ImageCheck, ImageError};
+pub use scanner::{PerScanSettings, Scanner};
 pub use setting_values::{
     Amount, Kind, Level, OutputFormat, Threads, Value, ValueNotTaken, WrittenValue,
 };

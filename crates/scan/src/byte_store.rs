@@ -6,7 +6,7 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
 use debar_formats::{
-    ByteStore, ChargedRoom, ProducedBytesHeld, Production, StoreError, StoreFault,
+    ByteStore, ChargedRoom, Limit, ProducedBytesHeld, Production, StoreError, StoreFault,
 };
 use debar_platform::input::{InputError, ObjectBytes};
 use debar_platform::spill::{
@@ -36,6 +36,7 @@ const fn widened(bytes: usize) -> u64 {
 pub struct KeptBytesSettings {
     pub most_held: Option<u64>,
     pub kept_bound: Option<u64>,
+    pub refused_past: Option<u64>,
 }
 
 pub struct KeptBytes {
@@ -253,6 +254,13 @@ impl Stack {
             && end > kept_bound
         {
             return Err(StoreError::Fault(StoreFault::BoundExceeded { kept_bound }));
+        }
+        if self
+            .settings
+            .refused_past
+            .is_some_and(|refused_past| end > refused_past)
+        {
+            return Err(StoreError::Refused(Limit::SpillSpace));
         }
         let mut rest = bytes;
         while !rest.is_empty() {

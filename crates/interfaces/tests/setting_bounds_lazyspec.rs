@@ -24,10 +24,11 @@ use debar_image::{
     ExpressionAnchoring, ExpressionForm, ExpressionMatches, ExpressionTree, Greed, HashPurpose,
     HashSignature, HashedSize, IconGroup, IconGroupNames, IconGroups, IconMetrics, IconPoint,
     IconSignature, Image, ImageBuilder, Indicator, KindDescription, LogicalConditions,
-    LogicalOutcome, LogicalSignature, LookDirection, MagicTable, MaskedByte, ObjectKind, OwnBytes,
-    Pattern, PatternElement, PatternOutcome, PatternSignature, Placement, RecognitionRank,
-    RegularExpressionSubsignature, SignatureGroup, SignatureProgramId, Subsignature,
-    TextNormalisation, TreeRepetition, TypingRules, ValueComparison, compile_backtracking,
+    LogicalOutcome, LogicalSignature, LookDirection, MagicTable, MaskedByte, NameClasses,
+    ObjectKind, OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
+    PointerNumbering, ProgramKind, ProgramRules, RecognitionRank, RegularExpressionSubsignature,
+    SignatureGroup, SignatureProgram, SignatureProgramId, Subsignature, TextNormalisation,
+    TreeRepetition, TypingRules, ValueComparison, compile_backtracking,
 };
 use debar_matching::{
     DEFAULT_WAITING_CANDIDATES, DigestNeed, GroupSelection, MeasuredIcon, MeasuredPoint,
@@ -40,9 +41,10 @@ use debar_platform::mapped_file::{CopyRefusal, MappedFile, MappingError};
 use debar_platform::spill::{KeyPagesError, SpillSetupError, SpillWriteError};
 use debar_platform::threads::{ThreadCount, each_in_parallel};
 use debar_scan::{
-    Completion, FinishedObject, FormatModules, Limit, ObjectBytes, ObjectObserver, ProcessSpill,
-    ScanFailure, ScanReport, ScanSettings, ScanTime, Shortage, Sight, SpillOfTheProcess,
-    StoreFault, Unobserved, Verdict, matched_content, scan, scan_with_modules,
+    Completion, FinishedObject, FormatModules, Limit, NotScannedRecords, ObjectBytes,
+    ObjectObserver, ProcessSpill, ScanFailure, ScanReport, ScanSettings, ScanTime, Shortage, Sight,
+    SpillOfTheProcess, StoreFault, Unobserved, Verdict, WhatWasNotScanned, matched_content, scan,
+    scan_with_modules,
 };
 use flate2::write::{DeflateEncoder, GzEncoder, ZlibEncoder};
 use flate2::{Compression, Crc};
@@ -555,6 +557,10 @@ fn a_pdf_whose_streams_are_read_again_keeps_its_allowance(requirement: &str) {
 }
 
 fn compressed_image() -> Vec<u8> {
+    compressed_image_builder().finish().unwrap()
+}
+
+fn compressed_image_builder() -> ImageBuilder {
     let mut builder = builder_typing(GZIP_MAGIC, ObjectKind::Gzip);
     builder.add_type_magic(MagicTable::Files, 0, ZIP_MAGIC, ObjectKind::Zip);
     for kind in [
@@ -581,7 +587,7 @@ fn compressed_image() -> Vec<u8> {
         );
     }
     add_body(&mut builder, RAW, IN_A_MEMBER, b"MEMBER-END-MARK");
-    builder.finish().unwrap()
+    builder
 }
 
 fn member_contents() -> Vec<u8> {
@@ -720,6 +726,115 @@ fn memory_produced_bytes_leaves_detections_unchanged_in_a_decompressed_gzip_or_z
             held.bytes_read
         );
     }
+}
+
+const LESS_THAN_ONE_SPILL_STEP: &str = "16MiB";
+const ONE_SPILL_STEP_AND_MORE: &str = "32MiB";
+
+struct SeenWithASpillSpace {
+    verdict: Verdict,
+    completion: Completion,
+    detections: Vec<String>,
+    limits: Vec<Limit>,
+}
+
+fn seen_with_a_spill_space(
+    image: &Image<'_>,
+    file: &[u8],
+    spill_space: &str,
+) -> SeenWithASpillSpace {
+    let settings = settings(&[
+        ("memory.produced-bytes", "0B".to_owned()),
+        ("spill.space", spill_space.to_owned()),
+    ]);
+    let report = scan(image, &Held(file), &settings, &mut Unobserved);
+    let mut detections: Vec<String> = report
+        .reported
+        .iter()
+        .map(|reported| reported.name.clone())
+        .collect();
+    detections.sort();
+    detections.dedup();
+    SeenWithASpillSpace {
+        verdict: report.verdict,
+        completion: report.completion,
+        detections,
+        limits: report.limits.iter().map(|reached| reached.limit).collect(),
+    }
+}
+
+#[test]
+fn spill_space_refuses_produced_content_past_its_steps_at_the_same_point_on_every_run() {
+    const REQUIREMENT: &str =
+        "spill.space Refuses Produced Content Past Its Steps At The Same Point On Every Run";
+    let image = compressed_image();
+    let image = Image::open(&image).unwrap();
+    let file = gzip_file(&member_contents());
+
+    let unbounded = seen_with_a_spill_space(&image, &file, "unbounded");
+    assert_eq!(unbounded.detections, [IN_A_MEMBER], "{REQUIREMENT}");
+    assert!(
+        unbounded.limits.is_empty(),
+        "{REQUIREMENT}: {:?}",
+        unbounded.limits
+    );
+
+    for within_its_steps in ["auto", ONE_SPILL_STEP_AND_MORE] {
+        let within = seen_with_a_spill_space(&image, &file, within_its_steps);
+        assert_eq!(
+            within.detections, unbounded.detections,
+            "{REQUIREMENT}: {within_its_steps}"
+        );
+        assert_eq!(
+            within.verdict, unbounded.verdict,
+            "{REQUIREMENT}: {within_its_steps}"
+        );
+        assert_eq!(
+            within.limits, unbounded.limits,
+            "{REQUIREMENT}: {within_its_steps}"
+        );
+    }
+
+    let refused = seen_with_a_spill_space(&image, &file, LESS_THAN_ONE_SPILL_STEP);
+    assert!(
+        refused.detections.is_empty(),
+        "{REQUIREMENT}: {:?}",
+        refused.detections
+    );
+    assert_eq!(refused.limits, [Limit::SpillSpace], "{REQUIREMENT}");
+    assert!(
+        matches!(refused.completion, Completion::LimitReached),
+        "{REQUIREMENT}: {:?}",
+        refused.completion
+    );
+    let again = seen_with_a_spill_space(&image, &file, LESS_THAN_ONE_SPILL_STEP);
+    assert_eq!(again.detections, refused.detections, "{REQUIREMENT}");
+    assert_eq!(again.verdict, refused.verdict, "{REQUIREMENT}");
+    assert_eq!(again.limits, refused.limits, "{REQUIREMENT}");
+}
+
+#[test]
+fn a_file_listed_as_a_false_positive_that_reaches_spill_space_is_trusted() {
+    use sha2::{Digest as _, Sha256};
+    let file = gzip_file(&member_contents());
+    let mut builder = compressed_image_builder();
+    builder
+        .add_hash_signature(&HashSignature {
+            purpose: HashPurpose::WholeObjectTrust,
+            category: Category::Malware,
+            size: HashedSize::Exactly(u32::try_from(file.len()).unwrap()),
+            digest: Digest::Sha256(Sha256::digest(&file).into()),
+            name: "Test.TrustedGzip",
+            indicator: Indicator::Strong,
+        })
+        .unwrap();
+    let image = builder.finish().unwrap();
+    let image = Image::open(&image).unwrap();
+
+    let refused = seen_with_a_spill_space(&image, &file, LESS_THAN_ONE_SPILL_STEP);
+
+    assert_eq!(refused.limits, [Limit::SpillSpace]);
+    assert_eq!(refused.verdict, Verdict::Trusted);
 }
 
 const CABINET_MAGIC: &[u8] = b"MSCF";
@@ -4448,6 +4563,9 @@ fn icon_image_with(
         second: vec![b"G2".to_vec()],
         signatures: vec![signature],
     });
+    if let LogicalOutcome::RunProgram(_) = icon_outcome {
+        add_the_program_an_icon_signature_triggers(&mut builder);
+    }
     builder
         .add_logical_signature(&LogicalSignature {
             outcome: icon_outcome,
@@ -4553,7 +4671,15 @@ fn limits_icon_group_entries_bounds_the_icon_group_entries_whose_icons_are_compa
     measuring_icons_is_charged_to_the_scan_time(&image, REQUIREMENT);
     icons_are_measured_only_for_a_group_holding_an_icon_signature(&measured.icons[0], REQUIREMENT);
     a_time_out_on_icons_keeps_the_other_detections_of_the_pass(&measured.icons[0], REQUIREMENT);
-    no_icon_is_measured_for_a_signature_program_trigger(&measured.icons[0], REQUIREMENT);
+    a_signature_program_trigger_has_its_icons_compared_like_a_detection(
+        &measured.icons[0],
+        &alone,
+        REQUIREMENT,
+    );
+    a_signature_program_trigger_spends_nothing_on_icons_when_records_are_dropped(
+        &measured.icons[0],
+        REQUIREMENT,
+    );
     a_likeness_settled_before_the_limit_still_counts_after_it(REQUIREMENT);
     a_rescan_refused_at_the_deepest_level_keeps_the_detections_of_the_pass(
         &measured.icons[0],
@@ -4684,8 +4810,53 @@ fn a_time_out_on_icons_keeps_the_other_detections_of_the_pass(
     }
 }
 
-fn no_icon_is_measured_for_a_signature_program_trigger(icon: &MeasuredIcon, requirement: &str) {
-    let program = program_of_many_colours();
+const PROGRAM_BEHIND_AN_ICON: &str = "behind-an-icon.cbc";
+
+fn add_the_program_an_icon_signature_triggers(builder: &mut ImageBuilder) {
+    builder.set_program_rules(ProgramRules {
+        pointers: PointerNumbering {
+            globals: 7,
+            first_buffer: 8,
+            first_frame: -1,
+            frame_step: -1,
+            renumbered_on_return: true,
+        },
+        facts: Vec::new(),
+        most_active_frames: 10_001,
+        largest_frame: 65_535,
+        name_classes: NameClasses {
+            by_prefix: Vec::new(),
+            otherwise: Indicator::Strong,
+        },
+    });
+    let program = builder
+        .add_signature_program(SignatureProgram {
+            identifier: PROGRAM_BEHIND_AN_ICON.to_owned(),
+            kind: ProgramKind::Logical,
+            from_signed_container: true,
+            triggered: true,
+            body: None,
+        })
+        .unwrap();
+    assert_eq!(program, SignatureProgramId(0));
+}
+
+fn programs_named_unrun(report: &ScanReport) -> Vec<String> {
+    report
+        .not_scanned
+        .iter()
+        .filter_map(|record| match &record.what {
+            WhatWasNotScanned::SignatureProgram(program) => Some(program.clone()),
+            WhatWasNotScanned::Content(_) => None,
+        })
+        .collect()
+}
+
+fn a_signature_program_trigger_has_its_icons_compared_like_a_detection(
+    icon: &MeasuredIcon,
+    alike: &[u8],
+    requirement: &str,
+) {
     let image = icon_image_with(
         icon_signature_of(icon),
         b"G1",
@@ -4694,23 +4865,67 @@ fn no_icon_is_measured_for_a_signature_program_trigger(icon: &MeasuredIcon, requ
         &[],
     );
     let image = Image::open(&image).unwrap();
-    let report = scan(
-        &image,
-        &Held(&program),
-        &settings(&[("limits.scan-time", "1ms".to_owned())]),
-        &mut Unobserved,
+    let scanned = |program: &[u8]| {
+        scan(
+            &image,
+            &Held(program),
+            &settings(&[("limits.scan-time", "unbounded".to_owned())]),
+            &mut Unobserved,
+        )
+    };
+    let alike = scanned(alike);
+    assert_eq!(
+        programs_named_unrun(&alike),
+        [PROGRAM_BEHIND_AN_ICON],
+        "{requirement}"
     );
-    assert_eq!(report.limits, [], "{requirement}");
-    assert!(
-        matches!(report.completion, Completion::Complete),
-        "{requirement}: {:?}",
-        report.completion
+    let unlike = scanned(&program_of_many_colours());
+    assert_eq!(
+        programs_named_unrun(&unlike),
+        Vec::<String>::new(),
+        "{requirement}"
     );
     assert!(
-        report.work_spent < work_units_a_millisecond(),
+        unlike.work_spent > work_units_a_millisecond() * u64::from(LANGUAGES_OF_ONE_ENTRY),
         "{requirement}: {}",
-        report.work_spent
+        unlike.work_spent
     );
+}
+
+fn a_signature_program_trigger_spends_nothing_on_icons_when_records_are_dropped(
+    icon: &MeasuredIcon,
+    requirement: &str,
+) {
+    let image = icon_image_with(
+        icon_signature_of(icon),
+        b"G1",
+        LogicalOutcome::RunProgram(SignatureProgramId(0)),
+        None,
+        &[UNCONDITIONAL],
+    );
+    let image = Image::open(&image).unwrap();
+    let program = program_of_many_colours();
+    let scanned = |records: NotScannedRecords| {
+        let mut settings = settings(&[("limits.scan-time", "1ms".to_owned())]);
+        settings.not_scanned = records;
+        scan(&image, &Held(&program), &settings, &mut Unobserved)
+    };
+    let dropped = scanned(NotScannedRecords::Dropped);
+    let found: Vec<String> = dropped
+        .reported
+        .iter()
+        .map(|found| found.name.clone())
+        .collect();
+    assert_eq!(found, [UNCONDITIONAL], "{requirement}");
+    assert_eq!(dropped.limits, [], "{requirement}");
+    assert!(
+        dropped.work_spent < work_units_a_millisecond(),
+        "{requirement}: {}",
+        dropped.work_spent
+    );
+    let kept = scanned(NotScannedRecords::Kept);
+    let limits: Vec<Limit> = kept.limits.iter().map(|reached| reached.limit).collect();
+    assert_eq!(limits, [Limit::ScanTime], "{requirement}");
 }
 
 const PADDING_WHOSE_TRUST_DIGEST_RUNS_PAST_THE_LIMIT: usize = 32 * 1024 * 1024;

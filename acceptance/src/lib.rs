@@ -14,6 +14,7 @@ pub mod bzip2_files;
 pub mod cabinet;
 pub mod coded_streams;
 mod held_bytes_losses;
+pub mod image_swap_cost;
 pub mod largest_file;
 pub mod lzx_compression;
 pub mod ole2_document;
@@ -61,6 +62,7 @@ pub fn target_directory() -> PathBuf {
 pub struct Binaries {
     pub compiler: PathBuf,
     pub debar: PathBuf,
+    pub swap_cost: PathBuf,
 }
 
 pub fn release_binaries() -> Outcome<&'static Binaries> {
@@ -76,6 +78,8 @@ pub fn release_binaries() -> Outcome<&'static Binaries> {
                     "debar",
                     "--bin",
                     "debar-compiler",
+                    "--bin",
+                    "swap-cost",
                 ])
                 .current_dir(workspace_root())
                 .status()
@@ -89,6 +93,7 @@ pub fn release_binaries() -> Outcome<&'static Binaries> {
             Ok(Binaries {
                 compiler: release.join("debar-compiler"),
                 debar: release.join("debar"),
+                swap_cost: release.join("swap-cost"),
             })
         })
         .as_ref()

@@ -42,8 +42,8 @@ pub use hash_lookup::{
     whole_object_trust, whole_object_trust_digest_need,
 };
 pub use logical_state::{
-    LogicalEvent, LogicalFindings, ObjectContext, ProgramTrigger, SubsignatureFacts,
-    UnwantedCategories,
+    LogicalEvent, LogicalFindings, ObjectContext, ProgramTrigger, SignatureOutcome,
+    SubsignatureFacts, UnwantedCategories,
 };
 pub use matching_bounds::{DEFAULT_WAITING_CANDIDATES, MatchingBounds};
 pub use pattern_scan::{

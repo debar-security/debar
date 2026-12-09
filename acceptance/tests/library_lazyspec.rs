@@ -16,7 +16,7 @@ use acceptance::{
 };
 use debar::{
     Amount, Bound, Continue, EffectiveSettings, FileResult, GivenSettings, Image, Kind, PerRequest,
-    PerScanRefusal, PerScanSettings, Scanner, Setting, Value, WrittenValue, json_line,
+    PerScanRefusal, PerScanSettings, Provenance, Scanner, Setting, Value, WrittenValue, json_line,
     settings_table,
 };
 use serde_json::Value as Json;
@@ -68,26 +68,23 @@ fn opened(path: &Path) -> Checked<OwnedFd> {
 }
 
 fn results_of_paths(
-    per_scan: &PerScanSettings<'_, '_>,
+    per_scan: &PerScanSettings<'_>,
     paths: Vec<PathBuf>,
-) -> Checked<Vec<FileResult>> {
+) -> Checked<Vec<(FileResult, Provenance)>> {
     let mut results = Vec::new();
     per_scan.scan_paths(
         paths,
-        |result| {
-            results.push(result.clone());
+        |result, provenance| {
+            results.push((result.clone(), provenance.clone()));
             Continue::Next
         },
-        |_| {},
+        |_, _| {},
     )?;
     Ok(results)
 }
 
-fn record(result: &FileResult, per_scan: &PerScanSettings<'_, '_>) -> Checked<Json> {
-    Ok(serde_json::from_str(&json_line(
-        result,
-        &per_scan.provenance(),
-    ))?)
+fn record((result, provenance): &(FileResult, Provenance)) -> Checked<Json> {
+    Ok(serde_json::from_str(&json_line(result, provenance))?)
 }
 
 fn without_path(mut record: Json) -> Json {
@@ -135,11 +132,11 @@ fn the_library_gives_a_file_the_same_result_through_a_path_an_opened_file_or_a_s
         per_scan.scan_opened_file(opened(&detected)?, PathBuf::from("handed in"));
     let through_a_stream = per_scan.scan_stream(&mut &DETECTED[..], PathBuf::from("streamed"));
 
-    let by_path = record(through_the_path, &per_scan)?;
+    let by_path = record(through_the_path)?;
     assert_eq!(by_path["verdict"], "detected", "{REQUIREMENT}: {by_path}");
     assert_eq!(by_path["detections"][0]["name"], DETECTION, "{REQUIREMENT}");
-    let by_opened_file = record(&through_the_opened_file, &per_scan)?;
-    let by_stream = record(&through_a_stream, &per_scan)?;
+    let by_opened_file = record(&through_the_opened_file)?;
+    let by_stream = record(&through_a_stream)?;
     assert_eq!(by_opened_file["path"], "handed in", "{REQUIREMENT}");
     assert_eq!(by_stream["path"], "streamed", "{REQUIREMENT}");
     assert_eq!(
@@ -253,10 +250,7 @@ fn an_opened_file_that_is_not_a_regular_file_gets_an_error_record_before_any_rea
             descriptors
                 .into_iter()
                 .map(|descriptor| {
-                    record(
-                        &per_scan.scan_opened_file(descriptor, PathBuf::from("handed in")),
-                        &per_scan,
-                    )
+                    record(&per_scan.scan_opened_file(descriptor, PathBuf::from("handed in")))
                 })
                 .collect()
         })();
@@ -347,19 +341,13 @@ fn settings_per_scan_tighten_a_bound_and_never_lift_one_past_the_processs_own() 
         ("limits.file-size", "4B"),
         ("matching.every-match", "true"),
     ]))?;
-    let tight = record(
-        &tightened.scan_opened_file(opened(&detected)?, detected.clone()),
-        &tightened,
-    )?;
+    let tight = record(&tightened.scan_opened_file(opened(&detected)?, detected.clone()))?;
     assert_eq!(tight["verdict"], "incomplete", "{REQUIREMENT}: {tight}");
     assert_eq!(
         tight["findings"][0]["setting"], "limits.file-size",
         "{REQUIREMENT}: {tight}"
     );
-    let untouched = record(
-        &own.scan_opened_file(opened(&detected)?, detected.clone()),
-        &own,
-    )?;
+    let untouched = record(&own.scan_opened_file(opened(&detected)?, detected.clone()))?;
     assert_eq!(
         untouched["verdict"], "detected",
         "{REQUIREMENT}: {untouched}"
@@ -370,14 +358,8 @@ fn settings_per_scan_tighten_a_bound_and_never_lift_one_past_the_processs_own() 
     let wide = Scanner::new(&opened_image, settings(&[])?)?;
     let of_the_narrow = narrow.per_scan_settings(&[])?;
     let of_the_wide = wide.per_scan_settings(&[])?;
-    let narrowly = record(
-        &of_the_narrow.scan_opened_file(opened(&detected)?, detected.clone()),
-        &of_the_narrow,
-    )?;
-    let widely = record(
-        &of_the_wide.scan_opened_file(opened(&detected)?, detected.clone()),
-        &of_the_wide,
-    )?;
+    let narrowly = record(&of_the_narrow.scan_opened_file(opened(&detected)?, detected.clone()))?;
+    let widely = record(&of_the_wide.scan_opened_file(opened(&detected)?, detected.clone()))?;
     assert_eq!(
         narrowly["verdict"], "incomplete",
         "{REQUIREMENT}: {narrowly}"
@@ -406,7 +388,8 @@ fn the_library_reports_each_detection_as_made_beside_the_set_of_names() -> Check
         settings(&[("matching.every-match", "true")])?,
     )?;
     let per_scan = scanner.per_scan_settings(&[])?;
-    let result = per_scan.scan_opened_file(opened(&archive)?, archive.clone());
+    let with_its_provenance = per_scan.scan_opened_file(opened(&archive)?, archive.clone());
+    let result = &with_its_provenance.0;
 
     assert_eq!(
         result.detections(),
@@ -428,7 +411,7 @@ fn the_library_reports_each_detection_as_made_beside_the_set_of_names() -> Check
             .all(|name| name == OTHER_DETECTION || name == DETECTION),
         "{REQUIREMENT}: {as_made:?}"
     );
-    let written = record(&result, &per_scan)?;
+    let written = record(&with_its_provenance)?;
     assert_eq!(
         written["detections"],
         serde_json::json!([{ "name": OTHER_DETECTION }, { "name": DETECTION }]),
@@ -511,13 +494,15 @@ fn results_scanned_again_from_each_result(
         let mut verdicts = Vec::new();
         let walk_ended = per_scan.scan_paths(
             named,
-            |result| {
-                let on_this_thread =
+            |result, _| {
+                let (on_this_thread, _) =
                     per_scan.scan_stream(&mut packed.as_slice(), PathBuf::from("again"));
                 let on_another_thread = thread::scope(|inner| {
                     inner
                         .spawn(|| {
-                            per_scan.scan_stream(&mut packed.as_slice(), PathBuf::from("elsewhere"))
+                            per_scan
+                                .scan_stream(&mut packed.as_slice(), PathBuf::from("elsewhere"))
+                                .0
                         })
                         .join()
                 });
@@ -528,7 +513,7 @@ fn results_scanned_again_from_each_result(
                 ));
                 Continue::Next
             },
-            |_| {},
+            |_, _| {},
         );
         let _ = finished.send((walk_ended.map_err(|error| error.to_string()), verdicts));
     });
@@ -593,7 +578,7 @@ fn every_row_tightens_only(opened_image: &Image) -> Checked<()> {
 }
 
 fn file_and_stream_results(
-    scanner: &Scanner<'_>,
+    scanner: &Scanner,
     files: &Path,
     per_scan_settings: &[(&str, &str)],
     length: usize,
@@ -603,14 +588,9 @@ fn file_and_stream_results(
     let file = files.join(format!("{length}-bytes"));
     write_file(&file, &contents)?;
     let per_scan = scanner.per_scan_settings(&given(per_scan_settings))?;
-    let as_a_file = record(
-        &per_scan.scan_opened_file(opened(&file)?, PathBuf::from("compared")),
-        &per_scan,
-    )?;
-    let as_a_stream = record(
-        &per_scan.scan_stream(&mut contents.as_slice(), PathBuf::from("compared")),
-        &per_scan,
-    )?;
+    let as_a_file = record(&per_scan.scan_opened_file(opened(&file)?, PathBuf::from("compared")))?;
+    let as_a_stream =
+        record(&per_scan.scan_stream(&mut contents.as_slice(), PathBuf::from("compared")))?;
     Ok((as_a_file, as_a_stream))
 }
 
@@ -620,10 +600,7 @@ fn a_stream_that_never_ends(opened_image: &Image) -> Checked<Json> {
         settings(&[("limits.file-size", "1TiB"), ("limits.scan-size", "1MiB")])?,
     )?;
     let per_scan = scanner.per_scan_settings(&[])?;
-    record(
-        &per_scan.scan_stream(&mut std::io::repeat(b'.'), PathBuf::from("endless")),
-        &per_scan,
-    )
+    record(&per_scan.scan_stream(&mut std::io::repeat(b'.'), PathBuf::from("endless")))
 }
 
 struct FailingAfter(u64);
@@ -642,16 +619,13 @@ impl std::io::Read for FailingAfter {
     }
 }
 
-fn a_stream_failing_past_its_file_size(scanner: &Scanner<'_>) -> Checked<Json> {
+fn a_stream_failing_past_its_file_size(scanner: &Scanner) -> Checked<Json> {
     let per_scan = scanner.per_scan_settings(&given(&[("limits.file-size", "1MiB")]))?;
-    record(
-        &per_scan.scan_stream(&mut FailingAfter(2 << 20), PathBuf::from("failing")),
-        &per_scan,
-    )
+    record(&per_scan.scan_stream(&mut FailingAfter(2 << 20), PathBuf::from("failing")))
 }
 
 fn content_not_scanned_records(
-    per_scan: &PerScanSettings<'_, '_>,
+    per_scan: &PerScanSettings<'_>,
     image: &Path,
     files: &Path,
 ) -> Checked<(Json, Json)> {
@@ -667,16 +641,10 @@ fn content_not_scanned_records(
     let [result] = results.as_slice() else {
         return Err(format!("one result expected, got {results:?}").into());
     };
-    Ok((
-        record(result, per_scan)?,
-        debar_scan_record(image, &archive)?,
-    ))
+    Ok((record(result)?, debar_scan_record(image, &archive)?))
 }
 
-fn a_stream_past_its_hold(per_scan: &PerScanSettings<'_, '_>) -> Checked<Json> {
+fn a_stream_past_its_hold(per_scan: &PerScanSettings<'_>) -> Checked<Json> {
     let long = past_the_stream_hold();
-    record(
-        &per_scan.scan_stream(&mut long.as_slice(), PathBuf::from("long")),
-        per_scan,
-    )
+    record(&per_scan.scan_stream(&mut long.as_slice(), PathBuf::from("long")))
 }

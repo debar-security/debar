@@ -3,6 +3,7 @@ use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
 use crate::model::{Indicator, SignatureProgramId};
 use crate::names::{indicator_code, indicator_from_code};
+use crate::object_kind::ObjectKind;
 use crate::record_codec::{
     FieldReader, RecordFields, RecordMalformed, RecordTooLarge, RecordWriter, Records,
 };
@@ -19,7 +20,37 @@ pub enum ProgramKind {
     Startup,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HookObjects {
+    OfKind(ObjectKind),
+    Every,
+    None,
+}
+
 impl ProgramKind {
+    #[must_use]
+    pub const fn hook_objects(self) -> HookObjects {
+        match self {
+            Self::ExecutableUnpacker | Self::EveryExecutable => {
+                HookObjects::OfKind(ObjectKind::WindowsExecutable)
+            }
+            Self::Pdf => HookObjects::OfKind(ObjectKind::Pdf),
+            Self::ElfUnpacker => HookObjects::OfKind(ObjectKind::Elf),
+            Self::MachOUnpacker => HookObjects::OfKind(ObjectKind::MachO),
+            Self::BeforeClassification => HookObjects::Every,
+            Self::Logical | Self::Startup => HookObjects::None,
+        }
+    }
+
+    #[must_use]
+    pub fn hooks_into(self, kind: Option<ObjectKind>) -> bool {
+        match (self.hook_objects(), kind) {
+            (HookObjects::Every, _) => true,
+            (HookObjects::OfKind(wanted), Some(kind)) => wanted == kind,
+            (HookObjects::OfKind(_), None) | (HookObjects::None, _) => false,
+        }
+    }
+
     pub const ALL: [Self; 8] = [
         Self::Logical,
         Self::ExecutableUnpacker,
