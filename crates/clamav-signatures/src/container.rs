@@ -1,34 +1,26 @@
 use std::fmt;
 use std::io::Read;
 
+use debar_clamav_update_rules::{
+    DetachedSignatureInvalid, HEADER_LENGTH, HeaderError, SignatureForm, SignatureRefused,
+    TAR_BLOCK, TarBlock, TarHeaderError, index_signature_holds, read_header, tar_block,
+    verify_signature,
+};
 use debar_image::Provenance;
 use flate2::read::GzDecoder;
-use md5::Md5;
 use sha2::{Digest as _, Sha256};
 
-use crate::FUNCTIONALITY_LEVEL;
-use crate::container_verification::{
-    DetachedSignatureInvalid, DetachedVerification, detached_signature_holds,
-    header_signature_holds, index_signature_holds,
-};
+pub use debar_clamav_update_rules::ContainerHeader;
+
 use crate::ignore_list::hex_value;
 use crate::line_text::{lines, without_line_ending};
 use crate::numbers::leading_integer;
 
-const HEADER_LENGTH: usize = 512;
-const HEADER_MAGIC: &[u8] = b"ClamAV-VDB";
-const HEADER_FIELD_COUNT: usize = 9;
 const PLAIN_TAR_START: &[u8] = b"COPYING";
-const TAR_BLOCK: usize = 512;
-const TAR_NAME_FIELD: std::ops::Range<usize> = 0..100;
-const TAR_SIZE_FIELD: std::ops::Range<usize> = 124..136;
-const TAR_TYPE_FLAG: usize = 156;
 const LARGEST_PAYLOAD: u64 = 4 * 1024 * 1024 * 1024;
 const INDEX_SUFFIX: &str = ".info";
 const INDEX_SIGNATURE_PREFIX: &[u8] = b"DSIG:";
 const SHA256_HEX_LENGTH: usize = 64;
-const MD5_HEX_LENGTH: usize = 32;
-const SHORTEST_HEADER_SIGNATURE: usize = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ContainerKind {
@@ -131,14 +123,6 @@ impl fmt::Display for ContainerError {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ContainerHeader {
-    pub version: u32,
-    pub signature_count: u32,
-    pub functionality_level: u32,
-    pub build_seconds: i64,
-}
-
 pub struct Member {
     pub name: String,
     pub contents: Vec<u8>,
@@ -152,9 +136,9 @@ pub struct Container {
 }
 
 impl Container {
-    pub const fn authenticated_build_seconds(&self) -> Option<i64> {
+    pub fn authenticated_build_seconds(&self) -> Option<i64> {
         match self.provenance {
-            Provenance::DetachedSignatureVerified => Some(self.header.build_seconds),
+            Provenance::DetachedSignatureVerified => i64::try_from(self.header.build_seconds).ok(),
             Provenance::HeaderSignatureVerified | Provenance::IndexSignatureVerified => {
                 self.index.build_seconds
             }
@@ -190,10 +174,7 @@ impl Index {
 }
 
 pub fn header_version(contents: &[u8]) -> Result<u32, ContainerError> {
-    let header_bytes = contents
-        .get(..HEADER_LENGTH)
-        .ok_or(ContainerError::HeaderTooShort)?;
-    read_header(header_bytes).map(|(header, _)| header.version)
+    Ok(read_header(contents)?.version)
 }
 
 pub fn open(
@@ -201,16 +182,20 @@ pub fn open(
     kind: ContainerKind,
     detached_signature: Option<&[u8]>,
 ) -> Result<Container, ContainerError> {
-    let (header_bytes, payload) = contents
-        .split_at_checked(HEADER_LENGTH)
+    let payload = contents
+        .get(HEADER_LENGTH..)
         .ok_or(ContainerError::HeaderTooShort)?;
-    let (header, signature_fields) = read_header(header_bytes)?;
-    let provenance = match kind {
+    let (header, provenance) = match kind {
         ContainerKind::HeaderSigned => {
-            verify_header(contents, payload, &signature_fields, detached_signature)?
+            let (header, form) = verify_signature(contents, detached_signature)?;
+            let provenance = match form {
+                SignatureForm::Detached => Provenance::DetachedSignatureVerified,
+                SignatureForm::Header => Provenance::HeaderSignatureVerified,
+            };
+            (header, provenance)
         }
-        ContainerKind::IndexSigned => Provenance::IndexSignatureVerified,
-        ContainerKind::Unsigned => Provenance::UnsignedContainer,
+        ContainerKind::IndexSigned => (read_header(contents)?, Provenance::IndexSignatureVerified),
+        ContainerKind::Unsigned => (read_header(contents)?, Provenance::UnsignedContainer),
     };
     let tar = if payload.starts_with(PLAIN_TAR_START) {
         payload.to_vec()
@@ -235,97 +220,28 @@ pub fn open(
     })
 }
 
-fn verify_header(
-    contents: &[u8],
-    payload: &[u8],
-    fields: &SignatureFields,
-    detached_signature: Option<&[u8]>,
-) -> Result<Provenance, ContainerError> {
-    let level = u32::try_from(FUNCTIONALITY_LEVEL).unwrap_or(u32::MAX);
-    if let Some(detached) = detached_signature {
-        match detached_signature_holds(contents, detached, level) {
-            DetachedVerification::Verified => return Ok(Provenance::DetachedSignatureVerified),
-            DetachedVerification::Invalid(reason) => {
-                return Err(ContainerError::DetachedSignatureInvalid(reason));
-            }
-            DetachedVerification::CannotVerify => {}
+impl From<HeaderError> for ContainerError {
+    fn from(reason: HeaderError) -> Self {
+        match reason {
+            HeaderError::TooShort => Self::HeaderTooShort,
+            HeaderError::NotAContainer => Self::NotAContainer,
+            HeaderError::Field { field } => Self::HeaderField { field },
         }
     }
-    let actual_md5: [u8; 16] = Md5::digest(payload).into();
-    if fields.md5.len() == MD5_HEX_LENGTH && fields.md5 != lowercase_hex(&actual_md5).as_bytes() {
-        return Err(ContainerError::PayloadDigestMismatch);
-    }
-    if fields.signature.len() < SHORTEST_HEADER_SIGNATURE {
-        return Err(ContainerError::HeaderSignatureMissing);
-    }
-    if !header_signature_holds(&fields.signature, &actual_md5) {
-        return Err(ContainerError::HeaderSignatureDoesNotVerify);
-    }
-    Ok(Provenance::HeaderSignatureVerified)
 }
 
-fn lowercase_hex(bytes: &[u8]) -> String {
-    bytes.iter().fold(String::new(), |mut text, byte| {
-        use std::fmt::Write as _;
-        let _ = write!(text, "{byte:02x}");
-        text
-    })
-}
-
-struct SignatureFields {
-    md5: Vec<u8>,
-    signature: Vec<u8>,
-}
-
-fn read_header(bytes: &[u8]) -> Result<(ContainerHeader, SignatureFields), ContainerError> {
-    let text_end = bytes
-        .iter()
-        .rposition(|byte| !matches!(byte, b' ' | b'\0'))
-        .map_or(0, |last| last.saturating_add(1));
-    let text = bytes
-        .get(..text_end)
-        .ok_or(ContainerError::HeaderTooShort)?;
-    let fields: Vec<&[u8]> = text.split(|byte| *byte == b':').collect();
-    if fields.first() != Some(&HEADER_MAGIC) {
-        return Err(ContainerError::NotAContainer);
-    }
-    if fields.len() < HEADER_FIELD_COUNT {
-        return Err(ContainerError::HeaderField {
-            field: "field count",
-        });
-    }
-    let number = |index: usize, field: &'static str| {
-        fields
-            .get(index)
-            .and_then(|text| std::str::from_utf8(text).ok())
-            .and_then(|text| text.trim_end().parse::<u64>().ok())
-            .ok_or(ContainerError::HeaderField { field })
-    };
-    let small = |index: usize, field: &'static str| {
-        u32::try_from(number(index, field)?).map_err(|_| ContainerError::HeaderField { field })
-    };
-    let header = ContainerHeader {
-        version: small(2, "version")?,
-        signature_count: small(3, "signature count")?,
-        functionality_level: small(4, "functionality level")?,
-        build_seconds: i64::try_from(number(8, "build time")?).map_err(|_| {
-            ContainerError::HeaderField {
-                field: "build time",
+impl From<SignatureRefused> for ContainerError {
+    fn from(reason: SignatureRefused) -> Self {
+        match reason {
+            SignatureRefused::Header(reason) => reason.into(),
+            SignatureRefused::PayloadDigestMismatch => Self::PayloadDigestMismatch,
+            SignatureRefused::HeaderSignatureMissing => Self::HeaderSignatureMissing,
+            SignatureRefused::HeaderSignatureDoesNotVerify => Self::HeaderSignatureDoesNotVerify,
+            SignatureRefused::DetachedSignatureInvalid(reason) => {
+                Self::DetachedSignatureInvalid(reason)
             }
-        })?,
-    };
-    let field = |index: usize| {
-        fields
-            .get(index)
-            .map_or_else(Vec::new, |text| text.to_vec())
-    };
-    Ok((
-        header,
-        SignatureFields {
-            md5: field(5),
-            signature: field(6),
-        },
-    ))
+        }
+    }
 }
 
 fn gunzip(payload: &[u8]) -> Result<Vec<u8>, ContainerError> {
@@ -347,36 +263,25 @@ fn tar_members(tar: &[u8]) -> Result<Vec<Member>, ContainerError> {
         let (block, after) = rest
             .split_at_checked(TAR_BLOCK)
             .ok_or(ContainerError::TarHeaderTruncated)?;
-        if block.iter().all(|byte| *byte == 0) {
-            break;
-        }
-        let name_field = block
-            .get(TAR_NAME_FIELD)
-            .ok_or(ContainerError::TarHeaderTruncated)?;
-        let name_length = name_field
-            .iter()
-            .position(|byte| *byte == 0)
-            .unwrap_or(name_field.len());
-        let name =
-            String::from_utf8_lossy(name_field.get(..name_length).unwrap_or_default()).into_owned();
+        let member = match tar_block(block)? {
+            TarBlock::End => break,
+            TarBlock::Member(member) => member,
+        };
+        let name = member.name;
         if name.contains('/') {
             return Err(ContainerError::TarMemberInADirectory { member: name });
         }
-        if !matches!(block.get(TAR_TYPE_FLAG), Some(b'\0' | b'0')) {
+        if !member.is_a_regular_file {
             return Err(ContainerError::TarMemberNotAFile { member: name });
         }
-        let size = block.get(TAR_SIZE_FIELD).and_then(octal).ok_or_else(|| {
-            ContainerError::TarSizeNotOctal {
+        let padded = member
+            .size
+            .checked_next_multiple_of(TAR_BLOCK)
+            .ok_or_else(|| ContainerError::TarMemberTruncated {
                 member: name.clone(),
-            }
-        })?;
-        let padded = size.checked_next_multiple_of(TAR_BLOCK).ok_or_else(|| {
-            ContainerError::TarMemberTruncated {
-                member: name.clone(),
-            }
-        })?;
+            })?;
         let contents = after
-            .get(..size)
+            .get(..member.size)
             .ok_or_else(|| ContainerError::TarMemberTruncated {
                 member: name.clone(),
             })?
@@ -387,21 +292,13 @@ fn tar_members(tar: &[u8]) -> Result<Vec<Member>, ContainerError> {
     Ok(members)
 }
 
-fn octal(field: &[u8]) -> Option<usize> {
-    let digits: Vec<u8> = field
-        .iter()
-        .copied()
-        .skip_while(|byte| *byte == b' ')
-        .take_while(|byte| (b'0'..=b'7').contains(byte))
-        .collect();
-    if digits.is_empty() {
-        return None;
+impl From<TarHeaderError> for ContainerError {
+    fn from(reason: TarHeaderError) -> Self {
+        match reason {
+            TarHeaderError::Truncated => Self::TarHeaderTruncated,
+            TarHeaderError::SizeNotOctal { member } => Self::TarSizeNotOctal { member },
+        }
     }
-    digits.iter().try_fold(0usize, |value, digit| {
-        value
-            .checked_mul(8)?
-            .checked_add(usize::from(digit.checked_sub(b'0')?))
-    })
 }
 
 fn read_index(
@@ -417,7 +314,7 @@ fn read_index(
     let agrees = field(2) == Some(i64::from(header.version))
         && field(3) == Some(i64::from(header.signature_count))
         && field(4) == Some(i64::from(header.functionality_level))
-        && field(8).is_none_or(|seconds| header.build_seconds == seconds);
+        && field(8).is_none_or(|seconds| i64::try_from(header.build_seconds).ok() == Some(seconds));
     if !agrees {
         return Err(ContainerError::IndexHeaderDisagrees);
     }

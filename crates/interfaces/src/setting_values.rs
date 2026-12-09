@@ -35,6 +35,9 @@ pub enum Kind {
     OutputFormat { default: OutputFormat },
     Threads,
     Directory { default: &'static str },
+    File { default: &'static str },
+    OptionalDirectory,
+    Versions,
     Moment,
 }
 
@@ -46,7 +49,9 @@ pub enum Value {
     Switch(bool),
     OutputFormat(OutputFormat),
     Threads(Threads),
-    Directory(PathBuf),
+    Path(PathBuf),
+    Absent,
+    Versions(Vec<(String, u32)>),
     Moment(ValidityMoment),
 }
 
@@ -83,6 +88,8 @@ pub const AUTO: &str = "auto";
 pub const UNBOUNDED: &str = "unbounded";
 pub const DATABASES: &str = "databases";
 pub const SCAN_TIME: &str = "scan-time";
+
+pub const NONE: &str = "none";
 
 const SIZE_UNITS: [(&str, u64); 5] = [
     ("TiB", 1 << 40),
@@ -138,7 +145,11 @@ impl Kind {
             Self::Switch { default } => Value::Switch(default),
             Self::OutputFormat { default } => Value::OutputFormat(default),
             Self::Threads => Value::Threads(Threads::Auto),
-            Self::Directory { default } => Value::Directory(PathBuf::from(default)),
+            Self::Directory { default } | Self::File { default } => {
+                Value::Path(PathBuf::from(default))
+            }
+            Self::OptionalDirectory => Value::Absent,
+            Self::Versions => Value::Versions(Vec::new()),
             Self::Moment => Value::Moment(ValidityMoment::ScanTime),
         }
     }
@@ -156,7 +167,9 @@ impl Kind {
             Self::Switch { .. } => "switch",
             Self::OutputFormat { .. } => "choice",
             Self::Threads => "thread count",
-            Self::Directory { .. } => "directory",
+            Self::Directory { .. } | Self::OptionalDirectory => "directory",
+            Self::File { .. } => "file",
+            Self::Versions => "versions",
             Self::Moment => "moment",
         }
     }
@@ -176,7 +189,9 @@ impl Kind {
             Self::Switch { .. } => "none, true or false",
             Self::OutputFormat { .. } => "none, one of the choices",
             Self::Threads => "threads, or auto for the cores this process may use",
-            Self::Directory { .. } => "none, an absolute path",
+            Self::Directory { .. } | Self::File { .. } => "none, an absolute path",
+            Self::OptionalDirectory => "none, an absolute path or none",
+            Self::Versions => "none, database:version pairs separated by commas, or none",
             Self::Moment => {
                 "scan-time for the moment each scan runs, databases for the newest build time the loaded signed databases record, or a moment in RFC 3339, such as 2026-12-06T00:00:00Z, or seconds since 1970-01-01T00:00:00Z"
             }
@@ -250,13 +265,20 @@ impl Kind {
                 .find(|format| format.name() == text)
                 .map(Value::OutputFormat)
                 .ok_or_else(not_of_its_kind),
-            Self::Directory { .. } => {
-                if text.starts_with('/') && !text.contains('\0') {
-                    Ok(Value::Directory(PathBuf::from(text)))
-                } else {
-                    Err(not_of_its_kind())
+            Self::Directory { .. } | Self::File { .. } => absolute_path(text)
+                .map(Value::Path)
+                .ok_or_else(not_of_its_kind),
+            Self::OptionalDirectory => {
+                if text == NONE {
+                    return Ok(Value::Absent);
                 }
+                absolute_path(text)
+                    .map(Value::Path)
+                    .ok_or_else(not_of_its_kind)
             }
+            Self::Versions => versions(text)
+                .map(Value::Versions)
+                .ok_or_else(not_of_its_kind),
             Self::Threads => {
                 if text == AUTO {
                     return Ok(Value::Threads(Threads::Auto));
@@ -294,6 +316,9 @@ impl Kind {
             | Self::OutputFormat { .. }
             | Self::Threads
             | Self::Directory { .. }
+            | Self::File { .. }
+            | Self::OptionalDirectory
+            | Self::Versions
             | Self::Moment => &NO_UNIT,
         }
     }
@@ -325,7 +350,13 @@ impl Kind {
             Self::Threads => {
                 format!("a whole number from 1 to {MOST_SCANS_AT_ONCE}, or {AUTO}")
             }
-            Self::Directory { .. } => "an absolute path, starting with /".to_owned(),
+            Self::Directory { .. } | Self::File { .. } => {
+                "an absolute path, starting with /".to_owned()
+            }
+            Self::OptionalDirectory => format!("an absolute path, starting with /, or {NONE}"),
+            Self::Versions => format!(
+                "database:version pairs separated by commas, such as daily:28200,main:63, or {NONE}"
+            ),
             Self::Moment => format!(
                 "{SCAN_TIME}, {DATABASES}, a moment in RFC 3339, or a whole number of seconds since 1970-01-01T00:00:00Z"
             ),
@@ -342,7 +373,19 @@ impl Kind {
             Value::OutputFormat(format) => return WrittenValue::Text(format.name().to_owned()),
             Value::Threads(Threads::Auto) => return WrittenValue::Text(AUTO.to_owned()),
             Value::Threads(Threads::Count(count)) => u64::try_from(count.get()).unwrap_or(u64::MAX),
-            Value::Directory(path) => return WrittenValue::Text(path.display().to_string()),
+            Value::Path(path) => return WrittenValue::Text(path.display().to_string()),
+            Value::Absent => return WrittenValue::Text(NONE.to_owned()),
+            Value::Versions(versions) => {
+                return WrittenValue::Text(if versions.is_empty() {
+                    NONE.to_owned()
+                } else {
+                    versions
+                        .iter()
+                        .map(|(name, version)| format!("{name}:{version}"))
+                        .collect::<Vec<_>>()
+                        .join(",")
+                });
+            }
             Value::Moment(ValidityMoment::ScanTime) => {
                 return WrittenValue::Text(SCAN_TIME.to_owned());
             }
@@ -366,6 +409,9 @@ impl Kind {
             | Self::OutputFormat { .. }
             | Self::Threads
             | Self::Directory { .. }
+            | Self::File { .. }
+            | Self::OptionalDirectory
+            | Self::Versions
             | Self::Moment => WrittenValue::Number(amount),
         }
     }
@@ -547,6 +593,35 @@ fn rfc_3339(moment: SecondsSinceTheEpoch) -> String {
         "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
         time.year, time.month, time.day, time.hour, time.minute, time.second
     )
+}
+
+fn absolute_path(text: &str) -> Option<PathBuf> {
+    (text.starts_with('/') && !text.contains('\0')).then(|| PathBuf::from(text))
+}
+
+fn versions(text: &str) -> Option<Vec<(String, u32)>> {
+    if text == NONE {
+        return Some(Vec::new());
+    }
+    text.split(',')
+        .map(|pair| {
+            let (name, version) = pair.split_once(':')?;
+            let name_is_plain = !name.is_empty()
+                && name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'));
+            let version_is_digits =
+                !version.is_empty() && version.bytes().all(|byte| byte.is_ascii_digit());
+            (name_is_plain && version_is_digits)
+                .then(|| {
+                    version
+                        .parse()
+                        .ok()
+                        .map(|version| (name.to_owned(), version))
+                })
+                .flatten()
+        })
+        .collect()
 }
 
 #[cfg(test)]
