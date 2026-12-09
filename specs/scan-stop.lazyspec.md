@@ -20,7 +20,7 @@ What a scan does when something outside it, on another thread, asks it to stop: 
 
 ## A Scan Asked To Stop Ends Within A Bounded Amount Of Work
 
-- Asked to stop at any read of a file, a scan spends at most 131,072 units of work, about 4 ms of `limits.scan-time`, after the work it had spent when it last checked for a stop before the request, however much work the whole file takes.
+- Asked to stop at any read of a file, a scan spends at most 135,168 units of work, about 4.3 ms of `limits.scan-time`, after the work it had spent when it last checked for a stop before the request, however much work the whole file takes.
 - The stop records that work, so its caller can tell how much the scan spent after the request.
 
 ## A Stopped Scan Releases The Spill And The Store It Held

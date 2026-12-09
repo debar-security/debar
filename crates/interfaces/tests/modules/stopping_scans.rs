@@ -19,7 +19,7 @@ use flate2::Compression;
 use flate2::write::GzEncoder;
 use serde_json::Value;
 
-pub const WORK_AFTER_A_STOP: u64 = 131_072;
+pub const WORK_AFTER_A_STOP: u64 = 135_168;
 pub const EARLY: &str = "Test.Early";
 pub const AT_THE_END: &str = "Test.AtTheEnd";
 pub const SCAN_TIME_ALERT: &str = "Test.ScanTimeExceeded";

@@ -164,7 +164,7 @@ impl WorkMeter {
         } else {
             u64::MAX
         };
-        Self {
+        let work = Self {
             tally: Rc::new(Tally {
                 spent_parts: Cell::new(0),
                 reserved_parts: Cell::new(0),
@@ -177,7 +177,9 @@ impl WorkMeter {
             }),
             allowed,
             allowed_parts,
-        }
+        };
+        work.stop_seen_now();
+        work
     }
 
     #[must_use]
@@ -191,11 +193,6 @@ impl WorkMeter {
             .stop
             .as_ref()
             .is_some_and(|stop| stop.requested().is_some())
-    }
-
-    #[inline]
-    fn stopped_by_its_stop(&self) -> bool {
-        self.tally.stop.is_some() && self.stop_seen_now().is_some()
     }
 
     fn stop_seen_now(&self) -> Option<StopReason> {
@@ -246,7 +243,7 @@ impl WorkMeter {
 
     #[must_use]
     pub fn reserve(&self, most_units: u64) -> u64 {
-        if self.stopped_by_its_stop() {
+        if self.tally.stop.is_some() && self.stop_seen_now().is_some() {
             return 0;
         }
         let charging = self.tally.charging.get();
@@ -408,8 +405,21 @@ impl WorkMeter {
     }
 
     #[must_use]
+    #[inline]
     pub fn ran_out(&self) -> bool {
-        self.past_the_allowance_while_stopping() || self.stopped_by_its_stop()
+        self.tally.spent_parts.get() > self.tally.checked_past.get() && self.ran_out_at_a_check()
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn ran_out_at_a_check(&self) -> bool {
+        if self.stop_seen_now().is_some() {
+            return true;
+        }
+        let spent = self.tally.spent_parts.get();
+        self.stop_checked_at(spent);
+        self.check_past();
+        self.past_the_allowance_while_stopping()
     }
 
     fn past_the_allowance_while_stopping(&self) -> bool {
