@@ -438,6 +438,8 @@ pub fn peak_heap_bytes_to_scan(image: &Path, input: &Path, into: &Path) -> Outco
     peak_heap_of(&profile)
 }
 
+const UNCONFINED_UNDER_AN_INSTRUMENTING_MACHINE: &str = "--confinement.required=false";
+
 pub struct NativeScan {
     pub peak_heap_bytes: u64,
     pub result: Value,
@@ -457,9 +459,17 @@ pub fn native_scan_under_massif(
         .arg("scan")
         .arg("--image")
         .arg(image)
+        .arg(UNCONFINED_UNDER_AN_INSTRUMENTING_MACHINE)
         .args(settings)
         .arg(input)
         .output()?;
+    if !matches!(output.status.code(), Some(0..=3)) || output.stdout.is_empty() {
+        return Err(Failure(format!(
+            "debar scan under massif gave no result: {}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        )));
+    }
     Ok(NativeScan {
         peak_heap_bytes: peak_heap_of(&profile)?,
         result: serde_json::from_slice(&output.stdout)?,
