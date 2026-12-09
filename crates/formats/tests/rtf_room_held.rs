@@ -6,9 +6,9 @@ use std::fmt::Write as _;
 use std::rc::Rc;
 
 use debar_formats::{
-    ByteStore, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA, FormatModule, Limit,
-    ModuleContext, ModuleError, ModuleOutput, Object, PartBytes, ProducedBytesHeld, Production,
-    RTF_DOCUMENTS, Reached, Room, ScanRoom, StoreError,
+    ByteStore, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA, DecoderHistoryHeld,
+    FormatModule, Limit, ModuleContext, ModuleError, ModuleOutput, Object, PartBytes,
+    ProducedBytesHeld, Production, RTF_DOCUMENTS, Reached, Room, ScanRoom, StoreError,
 };
 use debar_image::ObjectKind;
 use debar_matching::WorkMeter;
@@ -161,6 +161,7 @@ fn context<'s>(
         None,
         WorkMeter::unlimited(),
         held,
+        &DecoderHistoryHeld::default(),
     )
     .watching_the_room_of(room)
     .keeping_produced_bytes_in(store)

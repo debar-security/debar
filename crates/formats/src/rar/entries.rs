@@ -685,6 +685,7 @@ mod tests {
             None,
             WorkMeter::unlimited(),
             held,
+            &crate::DecoderHistoryHeld::default(),
         )
     }
 

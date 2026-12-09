@@ -1,8 +1,9 @@
 use debar_formats::{
-    AfterTheEntry, ByteStore, ChargedRoom, ContainerEntry, ContextOfTheObject, Fact, FormatModule,
-    HeaderCheck, Limit, ModuleContext, ModuleError, ModuleOutput, Object, Part, PartBytes,
-    PartOutcome, PartRole, ProducedBytesHeld, Reached, Stage, StoreError, UnprovedExtraContent,
-    executable_icons, holds_an_mbr_partition_table, starts_with_an_arj_main_header,
+    AfterTheEntry, ByteStore, ChargedRoom, ContainerEntry, ContextOfTheObject, DecoderHistoryHeld,
+    Fact, FormatModule, HeaderCheck, Limit, ModuleContext, ModuleError, ModuleOutput, Object, Part,
+    PartBytes, PartOutcome, PartRole, ProducedBytesHeld, Reached, Stage, StoreError,
+    UnprovedExtraContent, executable_icons, holds_an_mbr_partition_table,
+    starts_with_an_arj_main_header,
 };
 use debar_image::{
     EngineAlert, EngineFeature, FoundBy, IconGroups, Image, Indicator, KindView, ObjectKind,
@@ -217,6 +218,7 @@ fn scan_stopped_by(
         facts: Vec::new(),
         not_scanned: Vec::new(),
         held_by_modules,
+        decoder_history_held: DecoderHistoryHeld::default(),
         kept: &kept,
         extra_kept: &extra_kept,
         uncounted_outputs: 0,
@@ -302,6 +304,7 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     facts: Vec<ObjectFact>,
     not_scanned: Vec<ContentNotScanned>,
     held_by_modules: ProducedBytesHeld,
+    decoder_history_held: DecoderHistoryHeld,
     kept: &'b KeptBytes,
     extra_kept: &'b KeptBytes,
     uncounted_outputs: u64,
@@ -836,6 +839,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             last_part,
             self.ledger.shared_work(),
             &self.held_by_modules,
+            &self.decoder_history_held,
         );
         Ok(context
             .keeping_produced_bytes_in(self.store())
