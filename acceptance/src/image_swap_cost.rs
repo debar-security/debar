@@ -11,8 +11,9 @@ const CORPUS: [&str; 4] = ["Cargo.lock", "README.md", "PRODUCT.md", "AGENTS.md"]
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Held {
-    pub heap_bytes: u64,
-    pub anonymous_regions: u64,
+    pub private_writable_bytes: u64,
+    pub heap_region: bool,
+    pub arena_reservations: u64,
     pub threads: u64,
 }
 
@@ -23,23 +24,35 @@ pub struct MemoryHeld {
 }
 
 impl MemoryHeld {
-    pub fn heap_bytes_the_second_image_adds(&self) -> Outcome<u64> {
+    pub fn preconditions_hold(&self) -> Outcome<()> {
+        for held in [self.with_one_image, self.with_two_images] {
+            if !held.heap_region || held.arena_reservations > 0 {
+                return Err(Failure(format!(
+                    "the measurement's preconditions do not hold: glibc must grow the heap in the [heap] region and reserve no 64 MiB arena, but {held:?}"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn private_bytes_the_second_image_adds(&self) -> Outcome<u64> {
+        self.preconditions_hold()?;
         self.with_two_images
-            .heap_bytes
-            .checked_sub(self.with_one_image.heap_bytes)
+            .private_writable_bytes
+            .checked_sub(self.with_one_image.private_writable_bytes)
             .ok_or_else(|| {
                 Failure(format!(
-                    "less heap with two images ({:?}) than with one ({:?}): the readings are not comparable",
+                    "fewer private writable bytes with two images ({:?}) than with one ({:?}): the readings are not comparable",
                     self.with_two_images, self.with_one_image
                 ))
             })
     }
 
-    pub fn adds_no_anonymous_region_or_thread(&self) -> Outcome<()> {
-        let (one, two) = (self.with_one_image, self.with_two_images);
-        if two.anonymous_regions > one.anonymous_regions || two.threads > one.threads {
+    pub fn adds_no_thread(&self) -> Outcome<()> {
+        if self.with_two_images.threads > self.with_one_image.threads {
             return Err(Failure(format!(
-                "holding the second image added anonymous regions or threads outside the heap: {one:?} with one image, {two:?} with two"
+                "holding the second image added a thread: {:?} with one image, {:?} with two",
+                self.with_one_image, self.with_two_images
             )));
         }
         Ok(())
@@ -77,22 +90,38 @@ pub fn memory_held(image: &Path, served_from: &Path, options: &[&str]) -> Outcom
 
 fn held(printed: &str, images: &str) -> Outcome<Held> {
     let label = format!("held with {images}: ");
-    let numbers: Vec<u64> = printed
+    let unreadable = || {
+        Failure(format!(
+            "swap-cost printed no readable \"{label}\" line: {printed}"
+        ))
+    };
+    let line = printed
         .lines()
         .find_map(|line| line.strip_prefix(&label))
-        .into_iter()
-        .flat_map(str::split_whitespace)
-        .filter_map(|word| word.parse().ok())
-        .collect();
-    match numbers.as_slice() {
-        [heap_bytes, anonymous_regions, threads] => Ok(Held {
-            heap_bytes: *heap_bytes,
-            anonymous_regions: *anonymous_regions,
-            threads: *threads,
+        .ok_or_else(unreadable)?;
+    let words: Vec<&str> = line.split_whitespace().collect();
+    let number = |word: &str| word.parse::<u64>().map_err(|_| unreadable());
+    match words.as_slice() {
+        [
+            "private-writable-bytes",
+            private_writable_bytes,
+            "heap-region",
+            heap_region,
+            "arena-reservations",
+            arena_reservations,
+            "threads",
+            threads,
+        ] => Ok(Held {
+            private_writable_bytes: number(private_writable_bytes)?,
+            heap_region: match *heap_region {
+                "1" => true,
+                "0" => false,
+                _ => return Err(unreadable()),
+            },
+            arena_reservations: number(arena_reservations)?,
+            threads: number(threads)?,
         }),
-        _ => Err(Failure(format!(
-            "swap-cost printed no \"{label}\" count: {printed}"
-        ))),
+        _ => Err(unreadable()),
     }
 }
 

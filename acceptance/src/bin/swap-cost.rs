@@ -1,6 +1,5 @@
 #![forbid(unsafe_code)]
 
-use std::alloc::System;
 use std::fs;
 use std::io::Read;
 use std::os::unix::fs::PermissionsExt as _;
@@ -10,13 +9,9 @@ use std::sync::mpsc;
 use std::thread;
 
 use acceptance::{Failure, Outcome};
-use cap::Cap;
 use debar::{EffectiveSettings, GivenSettings, Image, ImageCheck, Scanner};
 
-#[global_allocator]
-static ALLOCATOR: Cap<System> = Cap::new(System, usize::MAX);
-
-const USAGE: &str = "usage: swap-cost [--end-before-the-open|--end-after-the-open] [--retain-heap BYTES] [--retain-a-thread] [--churn BYTES] SERVED NEWER CORPUS_FILE...\n  Opens the image at SERVED and, while a scan holds that image, scans the corpus on it, publishes NEWER at SERVED,\n  opens it and scans the corpus on it. Prints, with one image and with both, the heap bytes held, the anonymous\n  regions outside the heap and the threads. Under callgrind, the endings around the open count its instructions by\n  their difference. --retain-heap and --retain-a-thread hold BYTES of heap, or a thread, from the newer image's scans\n  on; --churn allocates and releases BYTES of heap just before each reading.";
+const USAGE: &str = "usage: swap-cost [--end-before-the-open|--end-after-the-open] [--retain-heap BYTES] [--retain-a-thread] SERVED NEWER CORPUS_FILE...\n  Opens the image at SERVED and, while a scan holds that image, scans the corpus on it, publishes NEWER at SERVED,\n  opens it and scans the corpus on it. Prints, with one image and with both, the summed size of the private writable\n  mappings, whether the heap region is present, the 64 MiB allocator arenas reserved and the threads. Under\n  callgrind, the endings around the open count its instructions by their difference. --retain-heap and\n  --retain-a-thread hold BYTES of heap, or a thread, from the newer image's scans on.";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Ending {
@@ -30,12 +25,12 @@ struct Run {
     ending: Ending,
     retained_heap_bytes: usize,
     retains_a_thread: bool,
-    churned_bytes: usize,
 }
 
 struct Held {
-    heap_bytes: usize,
-    anonymous_regions: usize,
+    private_writable_bytes: u64,
+    heap_region: bool,
+    arena_reservations: usize,
     threads: usize,
 }
 
@@ -61,7 +56,6 @@ fn run_from(mut arguments: &[PathBuf]) -> Outcome<(Run, &[PathBuf])> {
         ending: Ending::Measured,
         retained_heap_bytes: 0,
         retains_a_thread: false,
-        churned_bytes: 0,
     };
     loop {
         match arguments {
@@ -79,10 +73,6 @@ fn run_from(mut arguments: &[PathBuf]) -> Outcome<(Run, &[PathBuf])> {
             }
             [flag, bytes, rest @ ..] if flag == Path::new("--retain-heap") => {
                 run.retained_heap_bytes = byte_count(bytes)?;
-                arguments = rest;
-            }
-            [flag, bytes, rest @ ..] if flag == Path::new("--churn") => {
-                run.churned_bytes = byte_count(bytes)?;
                 arguments = rest;
             }
             _ => return Ok((run, arguments)),
@@ -125,7 +115,7 @@ fn switch_while_a_scan_holds_the_older(
             .map_err(|_| Failure("the holding scan never started".to_owned()))?;
         scan_everything(&scanner, &contents)?;
         scan_everything(&scanner, &contents)?;
-        let one_image = held_after_churning(run.churned_bytes)?;
+        let one_image = held()?;
         publish(newer, served)?;
         if run.ending == Ending::BeforeTheOpen {
             std::process::exit(0);
@@ -144,7 +134,7 @@ fn switch_while_a_scan_holds_the_older(
             .then(|| scope.spawn(move || stopped.recv()));
         scan_everything(&scanner, &contents)?;
         scan_everything(&scanner, &contents)?;
-        let two_images = held_after_churning(run.churned_bytes)?;
+        let two_images = held()?;
         drop(retained_heap);
         drop(stop_the_retained_thread);
         if let Some(retained_thread) = retained_thread {
@@ -165,30 +155,75 @@ fn switch_while_a_scan_holds_the_older(
 
 fn printed(images: &str, held: &Held) -> String {
     format!(
-        "held with {images}: heap {} anonymous-regions {} threads {}",
-        held.heap_bytes, held.anonymous_regions, held.threads
+        "held with {images}: private-writable-bytes {} heap-region {} arena-reservations {} threads {}",
+        held.private_writable_bytes,
+        u8::from(held.heap_region),
+        held.arena_reservations,
+        held.threads
     )
 }
 
-fn held_after_churning(bytes: usize) -> Outcome<Held> {
-    if bytes > 0 {
-        let mut churned = vec![1_u8; bytes];
-        churned.fill(2);
-        std::hint::black_box(&churned);
-        drop(churned);
-    }
+const ARENA_RESERVATION_BYTES: u64 = 64 * 1024 * 1024;
+
+struct Region<'maps> {
+    start: u64,
+    end: u64,
+    permissions: &'maps str,
+    name: Option<&'maps str>,
+}
+
+fn held() -> Outcome<Held> {
+    let maps = fs::read_to_string("/proc/self/maps")?;
+    let regions = maps.lines().map(region).collect::<Outcome<Vec<_>>>()?;
+    let private_writable_bytes = regions
+        .iter()
+        .filter(|region| {
+            region.permissions.get(1..2) == Some("w") && region.permissions.get(3..4) == Some("p")
+        })
+        .map(|region| region.end.saturating_sub(region.start))
+        .sum();
     Ok(Held {
-        heap_bytes: ALLOCATOR.allocated(),
-        anonymous_regions: anonymous_regions()?,
+        private_writable_bytes,
+        heap_region: regions.iter().any(|region| region.name == Some("[heap]")),
+        arena_reservations: arena_reservations(&regions),
         threads: fs::read_dir("/proc/self/task")?.count(),
     })
 }
 
-fn anonymous_regions() -> Outcome<usize> {
-    Ok(fs::read_to_string("/proc/self/maps")?
-        .lines()
-        .filter(|region| region.split_whitespace().nth(5).is_none())
-        .count())
+fn region(line: &str) -> Outcome<Region<'_>> {
+    let mut fields = line.split_whitespace();
+    let unreadable = || Failure(format!("an unreadable line in /proc/self/maps: {line}"));
+    let (start, end) = fields
+        .next()
+        .and_then(|range| range.split_once('-'))
+        .ok_or_else(unreadable)?;
+    let permissions = fields.next().ok_or_else(unreadable)?;
+    Ok(Region {
+        start: u64::from_str_radix(start, 16).map_err(|_| unreadable())?,
+        end: u64::from_str_radix(end, 16).map_err(|_| unreadable())?,
+        permissions,
+        name: fields.nth(3),
+    })
+}
+
+fn arena_reservations(regions: &[Region<'_>]) -> usize {
+    let mut reservations: usize = 0;
+    let mut run: Option<(u64, u64)> = None;
+    for region in regions.iter().filter(|region| region.name.is_none()) {
+        run = match run {
+            Some((start, end)) if end == region.start => Some((start, region.end)),
+            _ => {
+                reservations = reservations
+                    .saturating_add(usize::from(run.is_some_and(is_an_arena_reservation)));
+                Some((region.start, region.end))
+            }
+        };
+    }
+    reservations.saturating_add(usize::from(run.is_some_and(is_an_arena_reservation)))
+}
+
+fn is_an_arena_reservation((start, end): (u64, u64)) -> bool {
+    end.saturating_sub(start) >= ARENA_RESERVATION_BYTES
 }
 
 #[inline(never)]

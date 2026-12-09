@@ -6,7 +6,6 @@ version = 4
 name = "acceptance"
 version = "0.0.0"
 dependencies = [
- "cap",
  "debar",
  "flate2",
  "lzma-rust2",

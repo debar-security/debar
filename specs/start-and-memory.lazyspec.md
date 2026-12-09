@@ -28,8 +28,8 @@ How soon Debar is ready to scan and how much memory it holds, with every pinned 
 
 ## Holding A Newer Image Beside The Older Adds At Most 256 KiB Of Private Memory
 
-- Private memory here is the heap the process holds; holding the newer image adds no other anonymous region and no thread, Debar's own anonymous mappings included.
-- Both image mappings are shared and file-backed, and are not counted.
+- Private memory here is the total size of the process's private writable mappings, excluding the image mappings.
+- Holding the newer image adds at most 256 KiB to it and adds no thread.
 - It is measured once the newer image has scanned, while a scan still holds the older.
 
 ## Scanning One File Holds At Most 32 MiB Of Memory

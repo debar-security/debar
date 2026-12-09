@@ -120,14 +120,14 @@ fn holding_a_newer_image_beside_the_older_adds_at_most_256_kib_of_private_memory
         })
         .collect();
     for (served_from, memory) in measured {
-        let added = memory.heap_bytes_the_second_image_adds().unwrap();
+        let added = memory.private_bytes_the_second_image_adds().unwrap();
         assert!(
             added <= SECOND_IMAGE_PRIVATE_MEMORY_BUDGET_BYTES,
-            "{REQUIREMENT}: {added} heap bytes added from {}",
+            "{REQUIREMENT}: {added} private writable bytes added from {}",
             served_from.display()
         );
         memory
-            .adds_no_anonymous_region_or_thread()
+            .adds_no_thread()
             .map_err(|failure| format!("{REQUIREMENT}: {failure:?}"))
             .unwrap();
     }
@@ -148,12 +148,12 @@ fn heap_held_beside_the_newer_image_is_counted_against_the_budget() {
     println!("held with retained heap: {retaining:?}, without: {plain:?}");
 
     assert!(
-        retaining.heap_bytes_the_second_image_adds().unwrap()
-            >= plain.heap_bytes_the_second_image_adds().unwrap() + RETAINED,
+        retaining.private_bytes_the_second_image_adds().unwrap()
+            >= plain.private_bytes_the_second_image_adds().unwrap() + RETAINED,
         "the retained heap is counted"
     );
     assert!(
-        retaining.heap_bytes_the_second_image_adds().unwrap()
+        retaining.private_bytes_the_second_image_adds().unwrap()
             > SECOND_IMAGE_PRIVATE_MEMORY_BUDGET_BYTES,
         "heap retained beyond the budget is caught"
     );
@@ -167,40 +167,14 @@ fn a_thread_started_beside_the_newer_image_is_caught() {
     println!("held with a retained thread: {retaining:?}");
 
     assert!(
-        retaining.adds_no_anonymous_region_or_thread().is_err(),
-        "a thread and its stack started beside the newer image are caught"
+        retaining.adds_no_thread().is_err(),
+        "a thread started beside the newer image is caught"
     );
-}
-
-#[test]
-fn memory_released_before_a_reading_is_not_counted() {
-    const CHURNED: u64 = 4 * SECOND_IMAGE_PRIVATE_MEMORY_BUDGET_BYTES;
-    const LARGEST_DIFFERENCE_IN_NAMES: u64 = 4096;
-    let official = official_image().unwrap();
-    let served_from = scratch_directory("release-before-a-reading").unwrap();
-    let plain = memory_held(&official.image, &served_from, &[]).unwrap();
-    let churning = memory_held(
-        &official.image,
-        &served_from,
-        &["--churn", &CHURNED.to_string()],
-    )
-    .unwrap();
-    println!("held after churning: {churning:?}, without: {plain:?}");
-
-    for (churned, without) in [
-        (churning.with_one_image, plain.with_one_image),
-        (churning.with_two_images, plain.with_two_images),
-    ] {
-        assert!(
-            churned.heap_bytes.abs_diff(without.heap_bytes) < LARGEST_DIFFERENCE_IN_NAMES,
-            "released heap is not counted: {churned:?} against {without:?}"
-        );
-        assert_eq!(
-            (churned.anonymous_regions, churned.threads),
-            (without.anonymous_regions, without.threads),
-            "released heap leaves no region or thread counted"
-        );
-    }
+    assert!(
+        retaining.private_bytes_the_second_image_adds().unwrap()
+            > SECOND_IMAGE_PRIVATE_MEMORY_BUDGET_BYTES,
+        "the retained thread's stack is counted beyond the budget"
+    );
 }
 
 fn served_from_each_placement(name: &str) -> [PathBuf; 2] {
