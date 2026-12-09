@@ -22,6 +22,7 @@ mod name_classes;
 mod numbers;
 mod parsed_program;
 mod posix_expression_syntax;
+mod program_inertness;
 mod program_interface;
 mod program_lowering;
 mod program_text;

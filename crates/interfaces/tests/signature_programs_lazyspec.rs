@@ -7,10 +7,10 @@ use debar::commands::file_result;
 use debar::{FileResult, Provenance, json_line, text_line};
 use debar_image::{
     ByteSet, Category, ContentSubsignature, Expression, Image, ImageBuilder, Indicator,
-    KindDescription, LogicalConditions, LogicalOutcome, LogicalSignature, MaskedByte, NameClasses,
-    ObjectKind, OwnBytes, PartMemory, Pattern, PatternElement, Placement, PointerNumbering,
-    ProgramKind, ProgramRules, RecognitionRank, SignatureGroup, SignatureProgram, Subsignature,
-    TypingRules,
+    KindDescription, LogicalConditions, LogicalOutcome, LogicalSignature, MagicTable, MaskedByte,
+    NameClasses, ObjectKind, OwnBytes, PartMemory, Pattern, PatternElement, Placement,
+    PointerNumbering, ProgramKind, ProgramRules, RecognitionRank, SignatureGroup, SignatureProgram,
+    Subsignature, TypingRules,
 };
 use debar_scan::{ScanSettings, Unobserved, Verdict, scan};
 use serde_json::{Value, json};
@@ -23,6 +23,9 @@ const HOOK_MARK: &[u8] = b"HOOK-PROGRAM-MARK";
 const EVERY_OBJECT_HOOK_PROGRAM: &str = "before-classification-hook.cbc";
 const EVERY_OBJECT_HOOK_MARK: &[u8] = b"EVERY-OBJECT-HOOK-MARK";
 const UNRELATED_TEXT: &[u8] = b"text no signature looks for\n";
+const PDF_MAGIC: &[u8] = b"%PDF-";
+const TRIGGERLESS_HOOK_PROGRAM: &str = "3986206.cbc";
+const INERT_HOOK_PROGRAM: &str = "3986212.cbc";
 
 fn rules() -> ProgramRules {
     ProgramRules {
@@ -49,7 +52,16 @@ fn program(identifier: &str, kind: ProgramKind) -> SignatureProgram {
         kind,
         from_signed_container: false,
         triggered: true,
+        proven_inert: false,
         body: None,
+    }
+}
+
+fn triggerless(identifier: &str, proven_inert: bool) -> SignatureProgram {
+    SignatureProgram {
+        triggered: false,
+        proven_inert,
+        ..program(identifier, ProgramKind::Pdf)
     }
 }
 
@@ -86,6 +98,10 @@ fn add_trigger(builder: &mut ImageBuilder, outcome: LogicalOutcome, mark: &[u8])
 }
 
 fn image() -> Vec<u8> {
+    image_with(&[])
+}
+
+fn image_with(triggerless_hooks: &[SignatureProgram]) -> Vec<u8> {
     let mut builder = ImageBuilder::new();
     builder.set_typing(TypingRules {
         prefix_length: 1024,
@@ -94,7 +110,8 @@ fn image() -> Vec<u8> {
         wide_text_retry: None,
         most_found_at_offsets: 0,
     });
-    for kind in [ObjectKind::Text, ObjectKind::BinaryData] {
+    builder.add_type_magic(MagicTable::Files, 0, PDF_MAGIC, ObjectKind::Pdf);
+    for kind in [ObjectKind::Pdf, ObjectKind::Text, ObjectKind::BinaryData] {
         builder.describe_object_kind(
             kind,
             KindDescription {
@@ -136,6 +153,9 @@ fn image() -> Vec<u8> {
         LogicalOutcome::HookTriggered(every_object_hook),
         EVERY_OBJECT_HOOK_MARK,
     );
+    for hook in triggerless_hooks {
+        builder.add_signature_program(hook.clone()).unwrap();
+    }
     builder.set_part_memory(GENERIC, PartMemory::FirstAndLatestEnds { latest: 8 });
     builder.finish().unwrap()
 }
@@ -170,6 +190,13 @@ fn provenance() -> Provenance {
     }
 }
 
+fn pdf_holding(marks: &[&[u8]]) -> Vec<u8> {
+    let mut file = b"%PDF-1.4\n".to_vec();
+    file.extend_from_slice(&file_holding(marks));
+    file.extend_from_slice(b"%%EOF\n");
+    file
+}
+
 fn file_holding(marks: &[&[u8]]) -> Vec<u8> {
     let mut file = UNRELATED_TEXT.to_vec();
     for mark in marks {
@@ -177,6 +204,30 @@ fn file_holding(marks: &[&[u8]]) -> Vec<u8> {
         file.extend_from_slice(UNRELATED_TEXT);
     }
     file
+}
+
+fn a_pdf_hook_program_is_named_when_its_trigger_matches_on_a_pdf(
+    image: &Image<'_>,
+    requirement: &str,
+) {
+    let pdf_hook_finding = json!({
+        "kind": "not-scanned",
+        "what": "signature-program",
+        "program": HOOK_PROGRAM,
+        "cause": "not-built",
+    });
+    let scanned = Scanned::of(image, &pdf_holding(&[HOOK_MARK]));
+    let line = scanned.native_line();
+    assert_eq!(
+        scanned.verdict,
+        Verdict::NotWhollyScanned,
+        "{requirement}: a PDF hook program's trigger matches on a PDF"
+    );
+    assert_eq!(
+        line["findings"],
+        json!([pdf_hook_finding]),
+        "{requirement}: a PDF hook program's trigger matches on a PDF: {line}"
+    );
 }
 
 #[test]
@@ -251,6 +302,8 @@ fn a_triggered_signature_program_that_does_not_run_leaves_the_file_incomplete_na
         "{requirement}: a hook program's trigger matches on an object of its hook's kind: {line}"
     );
 
+    a_pdf_hook_program_is_named_when_its_trigger_matches_on_a_pdf(&image, requirement);
+
     for (case, marks) in [
         ("no trigger matches", vec![]),
         (
@@ -268,4 +321,62 @@ fn a_triggered_signature_program_that_does_not_run_leaves_the_file_incomplete_na
         assert_eq!(line["verdict"], "clean", "{requirement}: {case}: {line}");
         assert_eq!(line["findings"], json!([]), "{requirement}: {case}: {line}");
     }
+}
+
+#[test]
+fn a_hook_program_with_no_trigger_leaves_every_object_of_its_hooks_kind_incomplete_naming_the_program_unless_it_is_inert()
+ {
+    let requirement = "A Hook Program With No Trigger Leaves Every Object Of Its Hook's Kind Incomplete, Naming The Program, Unless It Is Inert";
+    let image = image_with(&[
+        triggerless(TRIGGERLESS_HOOK_PROGRAM, false),
+        triggerless(INERT_HOOK_PROGRAM, true),
+    ]);
+    let image = Image::open(&image).unwrap();
+    let triggerless_finding = json!({
+        "kind": "not-scanned",
+        "what": "signature-program",
+        "program": TRIGGERLESS_HOOK_PROGRAM,
+        "cause": "not-built",
+    });
+
+    let scanned = Scanned::of(&image, &pdf_holding(&[]));
+    let line = scanned.native_line();
+    assert_eq!(
+        scanned.verdict,
+        Verdict::NotWhollyScanned,
+        "{requirement}: a PDF on which nothing matches"
+    );
+    assert_eq!(line["verdict"], "incomplete", "{requirement}: {line}");
+    assert_eq!(line["detections"], json!([]), "{requirement}: {line}");
+    assert_eq!(
+        line["findings"],
+        json!([triggerless_finding]),
+        "{requirement}: only the program not proven inert is named: {line}"
+    );
+    assert!(
+        scanned.text().starts_with(&format!(
+            "\"scanned\": incomplete (not scanned: signature-program {TRIGGERLESS_HOOK_PROGRAM})"
+        )),
+        "{requirement}: {}",
+        scanned.text()
+    );
+
+    let scanned = Scanned::of(&image, &file_holding(&[]));
+    let line = scanned.native_line();
+    assert_eq!(
+        scanned.verdict,
+        Verdict::NothingFound,
+        "{requirement}: a file holding no PDF"
+    );
+    assert_eq!(line["findings"], json!([]), "{requirement}: {line}");
+
+    let inert_only = image_with(&[triggerless(INERT_HOOK_PROGRAM, true)]);
+    let inert_only = Image::open(&inert_only).unwrap();
+    let scanned = Scanned::of(&inert_only, &pdf_holding(&[]));
+    assert_eq!(
+        scanned.verdict,
+        Verdict::NothingFound,
+        "{requirement}: an inert program is never named: {}",
+        scanned.native_line()
+    );
 }

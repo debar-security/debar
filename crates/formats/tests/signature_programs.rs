@@ -85,6 +85,7 @@ impl Program {
                 kind: ProgramKind::Logical,
                 from_signed_container: false,
                 triggered: true,
+                proven_inert: false,
                 body: Some(ProgramBody {
                     globals: self.globals.clone(),
                     functions: vec![ProgramFunction {
@@ -552,6 +553,7 @@ fn a_pointer_to_a_frame_variable_taken_before_a_call_still_reaches_it_after_the_
             kind: ProgramKind::Logical,
             from_signed_container: false,
             triggered: true,
+            proven_inert: false,
             body: Some(ProgramBody {
                 globals: starting_with(Vec::new()),
                 functions: vec![caller, leaf],
@@ -632,6 +634,7 @@ fn a_pointer_into_the_frame_of_a_call_that_has_returned_ends_the_run_as_a_fault(
             kind: ProgramKind::Logical,
             from_signed_container: false,
             triggered: true,
+            proven_inert: false,
             body: Some(ProgramBody {
                 globals: starting_with(Vec::new()),
                 functions: vec![caller, leaf],
@@ -691,6 +694,7 @@ fn run_functions_within(
             kind: ProgramKind::Logical,
             from_signed_container: false,
             triggered: true,
+            proven_inert: false,
             body: Some(ProgramBody {
                 globals: starting_with(globals),
                 functions,

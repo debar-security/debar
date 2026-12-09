@@ -769,13 +769,14 @@ fn every_signature_program_in_the_pinned_databases_is_verified_and_compiled_into
 }
 
 #[test]
-fn the_compilers_account_names_every_compiled_signature_program_runnable_or_says_what_it_waits_for()
-{
-    const REQUIREMENT: &str = "The Compiler's Account Names Every Compiled Signature Program Runnable Or Says What It Waits For";
+fn the_compilers_account_names_every_compiled_signature_program_runnable_inert_or_says_what_it_waits_for()
+ {
+    const REQUIREMENT: &str = "The Compiler's Account Names Every Compiled Signature Program Runnable, Inert, Or Says What It Waits For";
     let compiled = official_image().unwrap();
     let report = &compiled.account["signature_programs"];
     assert_eq!(report["runnable"], 65, "{REQUIREMENT}");
-    assert_eq!(report["not_yet_runnable"], 17, "{REQUIREMENT}");
+    assert_eq!(report["not_yet_runnable"], 15, "{REQUIREMENT}");
+    assert_eq!(report["inert"], 2, "{REQUIREMENT}");
     let programs = report["programs"].as_array().unwrap();
     assert_eq!(programs.len(), 82, "{REQUIREMENT}");
     let state_of = |identifier: &str| {
@@ -789,6 +790,9 @@ fn the_compilers_account_names_every_compiled_signature_program_runnable_or_says
         "runnable",
         "{REQUIREMENT}"
     );
+    for pdf_hook in ["3986206.cbc", "3986212.cbc"] {
+        assert_eq!(state_of(pdf_hook)["state"], "inert", "{REQUIREMENT}");
+    }
     for program in programs {
         assert_eq!(
             program["code_in_image"].as_bool(),
@@ -796,7 +800,7 @@ fn the_compilers_account_names_every_compiled_signature_program_runnable_or_says
             "{REQUIREMENT}: the image carries the code of exactly the runnable programs, {}",
             program["identifier"]
         );
-        if program["state"] == "runnable" {
+        if program["state"] != "not yet runnable" {
             continue;
         }
         assert!(
@@ -813,16 +817,6 @@ fn the_compilers_account_names_every_compiled_signature_program_runnable_or_says
             .map(|need| need.as_str().unwrap().to_owned())
             .collect()
     };
-    assert_eq!(
-        awaits("3986206.cbc"),
-        [
-            "hook point: Pdf",
-            "host call: engine_dconf_level",
-            "host call: pdf_get_flags",
-            "host call: pdf_get_phase"
-        ],
-        "{REQUIREMENT}"
-    );
     assert_eq!(
         awaits("3986321.cbc"),
         ["host call: disasm_x86", "executable facts"],

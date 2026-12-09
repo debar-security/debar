@@ -28,6 +28,7 @@ use crate::icon_lines::{self, MalformedIconLine, ReadIconLine};
 use crate::ignore_list::IgnoreList;
 use crate::line_text::{lines, without_line_ending};
 use crate::logical_lines::{self, MalformedLogicalLine, ReadLogicalLine};
+use crate::program_inertness;
 use crate::program_lowering::{self, Lowering};
 use crate::program_text::{
     MalformedProgram, ParsedProgram, ProgramSkip, ReadProgram, read_program,
@@ -1190,9 +1191,15 @@ impl Loader<'_> {
         triggered: bool,
     ) -> Result<debar_image::SignatureProgramId, DatabaseError> {
         let identifier = source.member.unwrap_or(source.file).to_owned();
+        let proven_inert = program_inertness::proven_inert(parsed);
         let (body, readiness) = match program_lowering::lower(parsed, triggered) {
             Lowering::Runnable(body) => (Some(body), ProgramReadiness::Runnable),
             Lowering::NotYetRunnable(needs) => (None, ProgramReadiness::NotYetRunnable(needs)),
+        };
+        let readiness = if proven_inert {
+            ProgramReadiness::Inert
+        } else {
+            readiness
         };
         self.image
             .set_program_rules(program_lowering::program_rules());
@@ -1203,6 +1210,7 @@ impl Loader<'_> {
                 kind: parsed.kind,
                 from_signed_container: source.signed,
                 triggered,
+                proven_inert,
                 body,
             })
             .map_err(DatabaseError::Image)?;
