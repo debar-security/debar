@@ -46,7 +46,7 @@ fn named_not_scanned(report: &ScanReport) -> Vec<&'static str> {
     report
         .not_scanned
         .iter()
-        .map(|record| record.what)
+        .map(|record| record.what.name())
         .collect()
 }
 
