@@ -1,0 +1,311 @@
+#![forbid(unsafe_code)]
+
+use std::process::ExitCode;
+
+use debar_formats::{ProgramBounds, SUBSIGNATURE_FACTS, TriggerFacts, run_program};
+use debar_image::{
+    Argument, ArgumentRange, Arithmetic, Comparison, GlobalSpan, HostCall, Indicator, NameClasses,
+    Operand, PointerNumbering, ProgramBody, ProgramFunction, ProgramGlobals,
+    ProgramInstruction as Instruction, ProgramKind, ProgramRules, SignatureProgram,
+    SignatureProgramId, SignaturePrograms, Width, build_program_section,
+};
+use debar_platform::command_line::arguments;
+
+const GLOBALS: i32 = 7;
+const STATE_BYTES: u64 = 1 << 20;
+const OBJECT_BYTES: usize = 1_109;
+const NEEDLE_AT: usize = 1_000;
+const SEARCHED_UP_TO: u64 = 1_152;
+const LARGEST_FRAME: u32 = 65_535;
+const MOST_ACTIVE_FRAMES: u32 = 10_001;
+
+fn main() -> ExitCode {
+    let given: Vec<String> = arguments()
+        .into_iter()
+        .map(|argument| argument.to_string_lossy().into_owned())
+        .collect();
+    let [kind, work] = given.as_slice() else {
+        eprintln!(
+            "usage: program_cost KIND WORK\n  Runs a signature program that repeats one kind of program work until it has done\n  WORK units, and prints the units it did. KIND is instructions (the reference's\n  calibration loop: add, copy, compare, branch), calls, object-bytes or search."
+        );
+        return ExitCode::from(2);
+    };
+    let Ok(work) = work.parse::<u64>() else {
+        eprintln!("program_cost: {work} is not a count of units");
+        return ExitCode::from(2);
+    };
+    match run(kind, work) {
+        Ok(done) => {
+            println!("{kind} work {done}");
+            ExitCode::SUCCESS
+        }
+        Err(reason) => {
+            eprintln!("program_cost: {reason}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(kind: &str, work: u64) -> Result<u64, Box<dyn std::error::Error>> {
+    let program = match kind {
+        "instructions" => instruction_loop(),
+        "calls" => call_loop(),
+        "object-bytes" => object_byte_loop(),
+        "search" => search_loop(),
+        other => return Err(format!("no kind of program work named {other}").into()),
+    };
+    let section = build_program_section(&rules(), &[program])
+        .map_err(|refused| format!("the program was not built: {refused:?}"))?;
+    let programs =
+        SignaturePrograms::read(&section).map_err(|_| "the program section does not read back")?;
+    let index = programs
+        .index()
+        .map_err(|_| "the program section does not index")?;
+    let code = index
+        .program(SignatureProgramId(0))
+        .and_then(|program| program.code.as_ref())
+        .ok_or("the program has no code")?;
+    let mut object = vec![b'A'; OBJECT_BYTES];
+    if let Some(byte) = object.get_mut(NEEDLE_AT) {
+        *byte = b'-';
+    }
+    let counts = [1u32; SUBSIGNATURE_FACTS];
+    let offsets = [Some(0u32); SUBSIGNATURE_FACTS];
+    let run = run_program(
+        index.rules(),
+        code,
+        &object.as_slice(),
+        TriggerFacts {
+            counts: &counts,
+            first_offsets: &offsets,
+        },
+        ProgramBounds {
+            work,
+            state_bytes: STATE_BYTES,
+        },
+    )?;
+    Ok(run.work)
+}
+
+fn rules() -> ProgramRules {
+    ProgramRules {
+        pointers: PointerNumbering {
+            globals: GLOBALS,
+            first_buffer: 8,
+            first_frame: -1,
+            frame_step: -1,
+            renumbered_on_return: true,
+        },
+        facts: Vec::new(),
+        most_active_frames: MOST_ACTIVE_FRAMES,
+        largest_frame: LARGEST_FRAME,
+        name_classes: NameClasses {
+            by_prefix: Vec::new(),
+            otherwise: Indicator::Strong,
+        },
+    }
+}
+
+fn program(globals: ProgramGlobals, functions: Vec<ProgramFunction>) -> SignatureProgram {
+    SignatureProgram {
+        identifier: "program-cost".to_owned(),
+        kind: ProgramKind::Logical,
+        from_signed_container: false,
+        triggered: true,
+        body: Some(ProgramBody { globals, functions }),
+    }
+}
+
+fn no_globals() -> ProgramGlobals {
+    ProgramGlobals {
+        length: 0,
+        spans: Vec::new(),
+    }
+}
+
+fn word_argument(value: Operand, to: u32) -> Argument {
+    Argument {
+        value,
+        width: Width::Word,
+        to,
+    }
+}
+
+fn instruction_loop() -> SignatureProgram {
+    let word = Width::Word;
+    program(
+        no_globals(),
+        vec![ProgramFunction {
+            frame_bytes: 32,
+            constants_at: 16,
+            constants: vec![1, u64::from(u32::MAX)],
+            instructions: vec![
+                Instruction::Arithmetic {
+                    operation: Arithmetic::Add,
+                    width: word,
+                    destination: 4,
+                    left: Operand::Frame(0),
+                    right: Operand::Frame(16),
+                },
+                Instruction::Copy {
+                    width: word,
+                    destination: 0,
+                    source: Operand::Frame(4),
+                },
+                Instruction::Compare {
+                    comparison: Comparison::UnsignedLess,
+                    width: word,
+                    destination: 8,
+                    left: Operand::Frame(0),
+                    right: Operand::Frame(24),
+                },
+                Instruction::Branch {
+                    condition: Operand::Frame(8),
+                    if_set: 0,
+                    if_clear: 4,
+                },
+                Instruction::Return {
+                    width: word,
+                    value: Operand::Frame(0),
+                },
+            ],
+            arguments: Vec::new(),
+        }],
+    )
+}
+
+fn call_loop() -> SignatureProgram {
+    let word = Width::Word;
+    let looping = ProgramFunction {
+        frame_bytes: 32,
+        constants_at: 16,
+        constants: vec![1, u64::from(u32::MAX)],
+        instructions: vec![
+            Instruction::Call {
+                function: 1,
+                destination: 4,
+                arguments: ArgumentRange { first: 0, count: 2 },
+            },
+            Instruction::Arithmetic {
+                operation: Arithmetic::Add,
+                width: word,
+                destination: 0,
+                left: Operand::Frame(0),
+                right: Operand::Frame(16),
+            },
+            Instruction::Compare {
+                comparison: Comparison::UnsignedLess,
+                width: word,
+                destination: 8,
+                left: Operand::Frame(0),
+                right: Operand::Frame(24),
+            },
+            Instruction::Branch {
+                condition: Operand::Frame(8),
+                if_set: 0,
+                if_clear: 4,
+            },
+            Instruction::Return {
+                width: word,
+                value: Operand::Frame(4),
+            },
+        ],
+        arguments: vec![
+            word_argument(Operand::Frame(0), 0),
+            word_argument(Operand::Frame(16), 4),
+        ],
+    };
+    let called = ProgramFunction {
+        frame_bytes: 16,
+        constants_at: 16,
+        constants: Vec::new(),
+        instructions: vec![
+            Instruction::Arithmetic {
+                operation: Arithmetic::Add,
+                width: word,
+                destination: 8,
+                left: Operand::Frame(0),
+                right: Operand::Frame(4),
+            },
+            Instruction::Return {
+                width: word,
+                value: Operand::Frame(8),
+            },
+        ],
+        arguments: Vec::new(),
+    };
+    program(no_globals(), vec![looping, called])
+}
+
+fn object_byte_loop() -> SignatureProgram {
+    let word = Width::Word;
+    program(
+        no_globals(),
+        vec![ProgramFunction {
+            frame_bytes: 32,
+            constants_at: 16,
+            constants: vec![1, 1_023],
+            instructions: vec![
+                Instruction::Host {
+                    call: HostCall::ObjectByteAt,
+                    width: word,
+                    destination: 4,
+                    arguments: ArgumentRange { first: 0, count: 1 },
+                },
+                Instruction::Arithmetic {
+                    operation: Arithmetic::Add,
+                    width: word,
+                    destination: 0,
+                    left: Operand::Frame(0),
+                    right: Operand::Frame(16),
+                },
+                Instruction::Arithmetic {
+                    operation: Arithmetic::And,
+                    width: word,
+                    destination: 0,
+                    left: Operand::Frame(0),
+                    right: Operand::Frame(24),
+                },
+                Instruction::Jump { to: 0 },
+            ],
+            arguments: vec![word_argument(Operand::Frame(0), 0)],
+        }],
+    )
+}
+
+fn search_loop() -> SignatureProgram {
+    let word = Width::Word;
+    let needle = u64::from(GLOBALS.cast_unsigned()) << 32;
+    program(
+        ProgramGlobals {
+            length: 8,
+            spans: vec![GlobalSpan {
+                offset: 0,
+                bytes: b"-".to_vec(),
+            }],
+        },
+        vec![ProgramFunction {
+            frame_bytes: 40,
+            constants_at: 16,
+            constants: vec![needle, 1, SEARCHED_UP_TO],
+            instructions: vec![
+                Instruction::Host {
+                    call: HostCall::FindInObjectWithin,
+                    width: word,
+                    destination: 0,
+                    arguments: ArgumentRange { first: 0, count: 3 },
+                },
+                Instruction::Jump { to: 0 },
+            ],
+            arguments: vec![
+                Argument {
+                    value: Operand::Frame(16),
+                    width: Width::Double,
+                    to: 0,
+                },
+                word_argument(Operand::Frame(24), 8),
+                word_argument(Operand::Frame(32), 12),
+            ],
+        }],
+    )
+}
