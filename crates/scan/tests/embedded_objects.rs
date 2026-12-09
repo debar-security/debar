@@ -12,8 +12,9 @@ use debar_image::{
 use debar_matching::{DigestNeed, ObjectDigests};
 use debar_platform::input::InputError;
 use debar_scan::{
-    AlertClass, Completion, DeepestLevel, FinishedObject, Limit, Limits, Matching, ObjectBytes,
-    ObjectObserver, ScanEnding, ScanReport, ScanSettings, Sight, Verdict, matched_content, scan,
+    AlertClass, Completion, DeepestLevel, ExtraContentLimits, FinishedObject, Limit, Limits,
+    Matching, ObjectBytes, ObjectObserver, ScanEnding, ScanReport, ScanSettings, Sight, Verdict,
+    matched_content, scan,
 };
 use std::cell::Cell;
 
@@ -460,6 +461,45 @@ fn a_kind_found_beyond_the_reference_is_scanned_last_outside_the_offset_cap() {
     let scanned_last = children.last().unwrap();
     assert_eq!(scanned_last.length, length - beyond);
     assert_eq!(scanned_last.kind, Some(ObjectKind::Rar));
+}
+
+fn children_found_beyond_the_reference(extra_files: u64) -> Scanned {
+    let object = binary_with(&[
+        BEYOND_THE_REFERENCE_MARK,
+        BEYOND_THE_REFERENCE_MARK,
+        BEYOND_THE_REFERENCE_MARK,
+    ]);
+    let defaults = every_match();
+    let settings = ScanSettings {
+        limits: Limits {
+            extra_content: ExtraContentLimits {
+                most_files: extra_files,
+                ..defaults.limits.extra_content
+            },
+            ..defaults.limits
+        },
+        ..defaults
+    };
+    scanned_with(&image(&[]), &object, &settings)
+}
+
+fn extra_files_reached(scanned: &Scanned) -> bool {
+    scanned
+        .report
+        .limits
+        .iter()
+        .any(|event| event.limit == Limit::ExtraFiles)
+}
+
+#[test]
+fn finds_beyond_the_reference_are_acted_on_up_to_the_extra_file_count_and_no_further() {
+    let at_the_count = children_found_beyond_the_reference(3);
+    let past_the_count = children_found_beyond_the_reference(2);
+
+    assert_eq!(at_the_count.children().len(), 3);
+    assert!(!extra_files_reached(&at_the_count));
+    assert_eq!(past_the_count.children().len(), 2);
+    assert!(extra_files_reached(&past_the_count));
 }
 
 #[test]

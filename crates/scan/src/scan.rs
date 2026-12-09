@@ -1276,6 +1276,33 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         Ok(shows_its_structure(unopened.shown_by(), &from)?.then(|| unopened.left_unscanned()))
     }
 
+    fn note_a_find_past_the_count(
+        &mut self,
+        action: OffsetAction,
+        description: &KindView<'m>,
+        found: &TypeFound,
+        passed_as: ObjectKind,
+    ) -> Result<(), ScanFailure> {
+        if self.settings.not_scanned == NotScannedRecords::Kept
+            && self.would_act_past_the_count(action, description, found.kind, passed_as)?
+        {
+            self.record_left_unscanned(OBJECT_FOUND_PAST_THE_RECORDED_COUNT);
+        }
+        Ok(())
+    }
+
+    fn left_out_for_want_of_a_place(&mut self) -> bool {
+        if self.content == Content::Extra {
+            return false;
+        }
+        let Some(limit) = self.no_place_in_the_queue() else {
+            return false;
+        };
+        let parent = self.current().id;
+        self.left_out_of_the_queue(limit, parent);
+        true
+    }
+
     fn would_act_past_the_count(
         &mut self,
         action: OffsetAction,
@@ -1393,18 +1420,13 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             };
             let beyond_the_reference = description.recognition.found_by == FoundBy::DebarAlone;
             let cap = self.most_finds_acted_on(action, most_recorded);
+            if beyond_the_reference && self.left_out_for_want_of_a_place() {
+                continue;
+            }
             if !beyond_the_reference {
                 if cap.is_some_and(|cap| recorded >= cap) {
-                    if found.offset > last_taken
-                        && self.settings.not_scanned == NotScannedRecords::Kept
-                        && self.would_act_past_the_count(
-                            action,
-                            &description,
-                            found.kind,
-                            passed_as,
-                        )?
-                    {
-                        self.record_left_unscanned(OBJECT_FOUND_PAST_THE_RECORDED_COUNT);
+                    if found.offset > last_taken {
+                        self.note_a_find_past_the_count(action, &description, found, passed_as)?;
                     }
                     continue;
                 }
