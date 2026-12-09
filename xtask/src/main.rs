@@ -49,6 +49,9 @@ const FUZZ_PACKAGE: &str = "debar-fuzz";
 const FUZZ_SECONDS_PER_TARGET: u32 = 60;
 const FUZZ_CORPUS_DIRECTORY: &str = "corpus";
 const FUZZ_SEEDS_DIRECTORY: &str = "seeds";
+const THE_LIBRARY: &str = "debar";
+const THE_LIBRARY_MANIFEST: &str = "crates/interfaces/Cargo.toml";
+const MAIN_BRANCH: &str = "origin/main";
 const RELEASE_TARGETS: [&str; 2] = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"];
 
 #[derive(Clone, Copy)]
@@ -65,9 +68,10 @@ enum Check {
     UnsafeCode,
     Workflows,
     FuzzTargets,
+    SemanticVersion,
 }
 
-const EVERY_CHANGE: [Check; 12] = [
+const EVERY_CHANGE: [Check; 13] = [
     Check::Format,
     Check::Lints,
     Check::Tests,
@@ -80,6 +84,7 @@ const EVERY_CHANGE: [Check; 12] = [
     Check::UnsafeCode,
     Check::Workflows,
     Check::FuzzTargets,
+    Check::SemanticVersion,
 ];
 
 impl Check {
@@ -97,6 +102,7 @@ impl Check {
             Self::UnsafeCode => "unsafe-code",
             Self::Workflows => "workflows",
             Self::FuzzTargets => "fuzz-targets",
+            Self::SemanticVersion => "semantic-version",
         }
     }
 
@@ -154,6 +160,7 @@ impl Check {
             Self::Requirements => check_requirements(root),
             Self::UnsafeCode => check_unsafe_code(root),
             Self::Workflows => run_command(root, "zizmor", &[WORKFLOWS]),
+            Self::SemanticVersion => check_semantic_version(root),
             Self::FuzzTargets => {
                 let checked = check_lint_tables_of_the_fuzz_tree(root)?;
                 let fuzz = root.join(FUZZ_DIRECTORY);
@@ -747,6 +754,62 @@ fn read_text(root: &Path, relative: &str) -> Result<String, Failure> {
 fn read_file(path: &Path) -> Result<String, Failure> {
     std::fs::read_to_string(path)
         .map_err(|error| Failure(format!("cannot read {}: {error}", path.display())))
+}
+
+fn check_semantic_version(root: &Path) -> Result<(), Failure> {
+    let baseline = semantic_version_baseline(root)?;
+    let version_then = library_version(&command_output(
+        root,
+        "git",
+        &["show", &format!("{baseline}:{THE_LIBRARY_MANIFEST}")],
+    )?)?;
+    let version_now = library_version(&std::fs::read_to_string(root.join(THE_LIBRARY_MANIFEST))?)?;
+    println!(
+        "checking {THE_LIBRARY} {version_now}'s public interface against {version_then} at {baseline}"
+    );
+    let mut arguments = vec![
+        "semver-checks",
+        "check-release",
+        "--package",
+        THE_LIBRARY,
+        "--baseline-rev",
+        &baseline,
+    ];
+    if version_now == version_then {
+        arguments.extend(["--release-type", "patch"]);
+    }
+    run_command(root, "cargo", &arguments)
+}
+
+fn library_version(manifest: &str) -> Result<String, Failure> {
+    let manifest: toml::Table = manifest.parse()?;
+    manifest
+        .get("package")
+        .and_then(|package| package.get("version"))
+        .and_then(toml::Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| Failure(format!("{THE_LIBRARY_MANIFEST} names no package version")))
+}
+
+fn semantic_version_baseline(root: &Path) -> Result<String, Failure> {
+    let head = git_revision(root, "HEAD")?;
+    let branched_from_main = command_output(root, "git", &["merge-base", "HEAD", MAIN_BRANCH])
+        .ok()
+        .map(|merge_base| merge_base.trim().to_owned())
+        .filter(|merge_base| *merge_base != head);
+    match branched_from_main {
+        Some(merge_base) => Ok(merge_base),
+        None => git_revision(root, "HEAD^1").map_err(|_| {
+            Failure(format!(
+                "the semantic-version check compares {THE_LIBRARY} with the commit before this change, and neither {MAIN_BRANCH} nor HEAD's first parent is in this checkout; fetch them"
+            ))
+        }),
+    }
+}
+
+fn git_revision(root: &Path, revision: &str) -> Result<String, Failure> {
+    command_output(root, "git", &["rev-parse", "--verify", revision])
+        .map(|found| found.trim().to_owned())
 }
 
 fn run_command(root: &Path, program: &str, arguments: &[&str]) -> Result<(), Failure> {

@@ -25,6 +25,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     cargo install --locked gungraun-runner@0.20.0
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     cargo install --locked zizmor@1.32.0
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    cargo install --locked cargo-semver-checks@0.51.0
 
 FROM ${RUST_IMAGE}
 
