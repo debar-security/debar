@@ -646,11 +646,14 @@ fn contained_beyond_the_reference<T>(
 ) -> Result<Option<T>, ModuleError> {
     match read {
         Ok(read) => Ok(Some(read)),
-        Err(ModuleError::Input(failure)) if found_by == FoundBy::DebarAlone => {
-            context.reached_silently(match failure {
-                InputError::WorkSpent => Limit::AddedScanTime,
-                _ => Limit::ExtraContentFailed,
-            });
+        Err(ModuleError::Input(InputError::WorkSpent)) if found_by == FoundBy::DebarAlone => {
+            context.reached_silently(Limit::AddedScanTime);
+            Ok(None)
+        }
+        Err(ModuleError::Input(failure))
+            if found_by == FoundBy::DebarAlone && failure.ends_only_the_object_read() =>
+        {
+            context.reached_silently(Limit::ExtraContentFailed);
             Ok(None)
         }
         Err(failure) => Err(failure),
@@ -724,6 +727,14 @@ mod tests {
         }
     }
 
+    fn read_past_the_end() -> Result<(), ModuleError> {
+        Err(ModuleError::Input(InputError::BeyondTheEnd {
+            offset: 8,
+            wanted: 4,
+            length: 10,
+        }))
+    }
+
     fn unreadable() -> Result<(), ModuleError> {
         Err(ModuleError::Input(InputError::Unreadable {
             offset: 0,
@@ -732,12 +743,13 @@ mod tests {
     }
 
     #[test]
-    fn a_read_failing_on_the_walk_beyond_the_reference_ends_only_that_walk() {
+    fn a_read_past_the_object_s_end_on_the_walk_beyond_the_reference_ends_only_that_walk() {
         let held = ProducedBytesHeld::default();
         let mut context = context(&held);
         let mut beyond = walking(FoundBy::DebarAlone);
 
-        let ended = beyond.ended_if_the_walk_beyond_the_reference_fails(unreadable(), &mut context);
+        let ended =
+            beyond.ended_if_the_walk_beyond_the_reference_fails(read_past_the_end(), &mut context);
 
         assert!(ended.is_ok());
         assert!(matches!(beyond.state, State::Finished));
@@ -745,6 +757,21 @@ mod tests {
             context.into_refusals(),
             [Reached::Silently(Limit::ExtraContentFailed)]
         );
+    }
+
+    #[test]
+    fn an_unreadable_file_on_the_walk_beyond_the_reference_fails_the_module() {
+        let held = ProducedBytesHeld::default();
+        let mut context = context(&held);
+        let mut beyond = walking(FoundBy::DebarAlone);
+
+        let ended = beyond.ended_if_the_walk_beyond_the_reference_fails(unreadable(), &mut context);
+
+        assert!(matches!(
+            ended,
+            Err(ModuleError::Input(InputError::Unreadable { .. }))
+        ));
+        assert_eq!(context.into_refusals(), Vec::<Reached>::new());
     }
 
     #[test]
@@ -769,7 +796,7 @@ mod tests {
         let mut context = context(&held);
 
         let comment_only_debar_finds =
-            contained_beyond_the_reference(FoundBy::DebarAlone, unreadable(), &mut context);
+            contained_beyond_the_reference(FoundBy::DebarAlone, read_past_the_end(), &mut context);
         let spent = contained_beyond_the_reference(
             FoundBy::DebarAlone,
             Err::<(), _>(ModuleError::Input(InputError::WorkSpent)),

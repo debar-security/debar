@@ -115,7 +115,7 @@ impl ScanFailure {
             | Self::ProducedBeyondRoom { .. }
             | Self::ModuleOutputsBeyondBound { .. } => true,
             Self::Input(error) | Self::Patterns(PatternScanError::Input(error)) => {
-                ends_only_the_object_it_came_from(error)
+                error.ends_only_the_object_read()
             }
             Self::Patterns(
                 PatternScanError::Image(_)
@@ -195,19 +195,4 @@ pub struct ScanReport {
     pub facts: Vec<ObjectFact>,
     pub not_scanned: Vec<ContentNotScanned>,
     pub work_spent: u64,
-}
-
-const fn ends_only_the_object_it_came_from(error: &InputError) -> bool {
-    match error {
-        InputError::BeyondTheEnd { .. } => true,
-        InputError::Unopenable { .. }
-        | InputError::Directory { .. }
-        | InputError::NotARegularFile { .. }
-        | InputError::StreamTooLarge { .. }
-        | InputError::Unreadable { .. }
-        | InputError::ChangedWhileScanned { .. }
-        | InputError::AllowanceSpent { .. }
-        | InputError::WorkSpent
-        | InputError::SpillUnreadable(_) => false,
-    }
 }
