@@ -20,6 +20,8 @@ pub(crate) struct TypesFound {
     arrivals: u64,
     #[cfg(test)]
     finds_visited_settling: u64,
+    #[cfg(test)]
+    refused: u64,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -101,6 +103,8 @@ impl TypesFound {
             arrivals: 0,
             #[cfg(test)]
             finds_visited_settling: 0,
+            #[cfg(test)]
+            refused: 0,
         }
     }
 
@@ -117,7 +121,7 @@ impl TypesFound {
         group: SignatureGroup,
         kind: ObjectKind,
         offset: u64,
-        reorder_reach: impl FnOnce() -> u64,
+        reorder_reach: impl Fn() -> u64,
     ) -> Result<(), PatternScanError> {
         let recognition = match self.recognition_group {
             RecognitionGroup::Read(recognition) => recognition,
@@ -170,30 +174,20 @@ impl TypesFound {
         match holding {
             Holding::MayBeTaken { pushing } => {
                 self.hold_one_that_may_be_taken(place, kind);
+                self.settle_when_due(&reorder_reach);
                 if let Some(pushed) = pushing {
-                    self.pushed_past_the_count(pushed);
-                }
-                if self.acted_on.len() > self.settle_when_more_than {
-                    self.settle_with(reorder_reach);
+                    self.demote_past_the_count(pushed, &reorder_reach);
                 }
             }
             Holding::PastTheCount => {
                 if self.held_bound_reached {
+                    self.refused_past_the_count();
                     return Ok(());
                 }
-                if self.acted_on.len() > self.settle_when_more_than {
-                    self.settle_with(reorder_reach);
-                } else if self.past_the_count_held >= self.most_held {
-                    self.settle_with(reorder_reach);
-                    if self.past_the_count_held >= self.most_held
-                        || self.past_the_count_held > self.most_held / 2
-                    {
-                        self.held_bound_reached = true;
-                        return Ok(());
-                    }
+                self.settle_when_due(&reorder_reach);
+                if self.admitted_past_the_count(&reorder_reach) {
+                    self.hold(place, kind, ALONE_PAST_THE_COUNT);
                 }
-                self.hold(place, kind, ALONE_PAST_THE_COUNT);
-                self.past_the_count_held = self.past_the_count_held.saturating_add(1);
             }
         }
         Ok(())
@@ -258,7 +252,13 @@ impl TypesFound {
         self.hold(place, kind, Role::MayBeTaken);
     }
 
-    fn settle_with(&mut self, reorder_reach: impl FnOnce() -> u64) {
+    fn settle_when_due(&mut self, reorder_reach: &impl Fn() -> u64) {
+        if self.acted_on.len() > self.settle_when_more_than {
+            self.settle_with(reorder_reach);
+        }
+    }
+
+    fn settle_with(&mut self, reorder_reach: &impl Fn() -> u64) {
         let reach = *self.reorder_reach.get_or_insert_with(reorder_reach);
         self.settle(reach);
     }
@@ -268,14 +268,43 @@ impl TypesFound {
         self.acted_on.insert(at, HeldFind { place, kind, role });
     }
 
-    fn pushed_past_the_count(&mut self, pushed: Place) {
-        if let Ok(at) = self
+    fn admitted_past_the_count(&mut self, reorder_reach: &impl Fn() -> u64) -> bool {
+        if !self.held_bound_reached && self.past_the_count_held >= self.most_held {
+            self.settle_with(reorder_reach);
+            let freed_half = self.past_the_count_held < self.most_held
+                && self.past_the_count_held <= self.most_held / 2;
+            self.held_bound_reached = !freed_half;
+        }
+        if self.held_bound_reached {
+            self.refused_past_the_count();
+            return false;
+        }
+        self.past_the_count_held = self.past_the_count_held.saturating_add(1);
+        true
+    }
+
+    #[cfg_attr(not(test), allow(clippy::unused_self))]
+    const fn refused_past_the_count(&mut self) {
+        #[cfg(test)]
+        {
+            self.refused = self.refused.saturating_add(1);
+        }
+    }
+
+    fn demote_past_the_count(&mut self, pushed: Place, reorder_reach: &impl Fn() -> u64) {
+        let admitted = self.admitted_past_the_count(reorder_reach);
+        let Ok(at) = self
             .acted_on
             .binary_search_by_key(&pushed, |held| held.place)
-            && let Some(held) = self.acted_on.get_mut(at)
-        {
-            held.role = ALONE_PAST_THE_COUNT;
-            self.past_the_count_held = self.past_the_count_held.saturating_add(1);
+        else {
+            return;
+        };
+        if admitted {
+            if let Some(held) = self.acted_on.get_mut(at) {
+                held.role = ALONE_PAST_THE_COUNT;
+            }
+        } else {
+            self.acted_on.remove(at);
         }
     }
 
@@ -375,7 +404,7 @@ mod tests {
         ObjectKind, OwnBytes, RecognitionRank, SignatureGroup, TypingRules,
     };
 
-    use super::{TypeFindsHeld, TypesFound};
+    use super::{Role, TypeFindsHeld, TypesFound};
 
     const TAKEN_AT_MOST_ONCE: ObjectKind = ObjectKind::RarSelfExtracting;
     const COUNTED_AGAINST_THE_FILES: ObjectKind = ObjectKind::ZipSelfExtracting;
@@ -518,6 +547,116 @@ mod tests {
 
         assert_eq!(kept.len(), 4);
         assert!(!ended.bound_reached);
+    }
+
+    struct Step {
+        held: usize,
+        past_the_count: usize,
+        bound_reached: bool,
+    }
+
+    fn steps_of(finds: &[(ObjectKind, u64)], most_held: u64, reach: u64) -> Vec<Step> {
+        let image_bytes = image_taking_one_of_each_typed_kind();
+        let image = Image::open(&image_bytes).unwrap();
+        let mut found = TypesFound::new(Some(3), Some(most_held));
+        finds
+            .iter()
+            .map(|(kind, offset)| {
+                found
+                    .found(&image, RECOGNITION, *kind, *offset, || reach)
+                    .unwrap();
+                Step {
+                    held: found.acted_on.len(),
+                    past_the_count: found.past_the_count_held,
+                    bound_reached: found.held_bound_reached,
+                }
+            })
+            .collect()
+    }
+
+    fn as_tuples(steps: &[Step]) -> Vec<(usize, usize, bool)> {
+        steps
+            .iter()
+            .map(|step| (step.held, step.past_the_count, step.bound_reached))
+            .collect()
+    }
+
+    #[test]
+    fn a_find_demoted_past_the_count_is_admitted_against_the_bound() {
+        let steps = steps_of(
+            &[
+                (TAKEN_AT_MOST_ONCE, 100),
+                (TAKEN_AT_MOST_ONCE, 110),
+                (TAKEN_AT_MOST_ONCE, 50),
+            ],
+            1,
+            REACH,
+        );
+
+        assert_eq!(
+            as_tuples(&steps),
+            [(1, 0, false), (2, 1, false), (2, 1, true)]
+        );
+    }
+
+    #[test]
+    fn a_find_arriving_after_settling_when_due_is_admitted_against_the_bound() {
+        let mut finds = vec![(TAKEN_AT_MOST_ONCE, 0)];
+        finds.extend((1..=300).map(|offset| (TAKEN_AT_MOST_ONCE, offset)));
+
+        let steps = steps_of(&finds, 256, 1 << 40);
+
+        for (arrived, step) in steps.iter().enumerate() {
+            let past = arrived.min(256);
+            assert_eq!(
+                (step.held, step.past_the_count, step.bound_reached),
+                (past + 1, past, arrived > 256),
+                "after {arrived} finds past the count"
+            );
+        }
+    }
+
+    #[test]
+    fn held_finds_past_the_count_never_exceed_the_bound_and_a_refusal_names_it() {
+        let image_bytes = image_taking_one_of_each_typed_kind();
+        let image = Image::open(&image_bytes).unwrap();
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = |below: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % below
+        };
+        for round in 0..200 {
+            let most_held = next(9);
+            let reach = 1 + next(64);
+            let mut found = TypesFound::new(Some(3), Some(most_held));
+            for _ in 0..400 {
+                let kind = if next(2) == 0 {
+                    TAKEN_AT_MOST_ONCE
+                } else {
+                    COUNTED_AGAINST_THE_FILES
+                };
+                found
+                    .found(&image, RECOGNITION, kind, next(2_000), || reach)
+                    .unwrap();
+                let held_past = found
+                    .acted_on
+                    .iter()
+                    .filter(|held| held.role != Role::MayBeTaken)
+                    .count();
+                assert_eq!(held_past, found.past_the_count_held, "round {round}");
+                assert!(
+                    u64::try_from(held_past).unwrap() <= most_held,
+                    "round {round}: {held_past} held past a bound of {most_held}"
+                );
+                assert_eq!(
+                    found.refused > 0,
+                    found.held_bound_reached,
+                    "round {round}: a refusal and the named bound go together"
+                );
+            }
+        }
     }
 
     #[test]
