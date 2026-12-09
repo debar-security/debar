@@ -18,7 +18,7 @@ use debar_matching::UnwantedCategories;
 use debar_platform::command_line::{arguments, environment_variables};
 use debar_platform::process::{
     Confinement, InheritedDescriptors, MissingFilter, ScannerReach,
-    close_the_inherited_descriptors, confine_this_scanner, reading_that_holds_the_spill_or_copies,
+    close_the_inherited_descriptors, confine_this_scanner,
 };
 use debar_platform::threads::ThreadCount;
 use debar_scan::{
@@ -502,21 +502,12 @@ fn confine_the_scan(
     };
     let reach = ScannerReach {
         image_directory: &image_directory,
-        spill_directory: &process.spill_directory,
-        image_copy_directory: &process.image_copy_directory,
         private_spill_directory: private_spill_directory.as_deref(),
         named: paths,
         inherited,
     };
     if let InheritedDescriptors::LeftOpen { reason } = inherited {
         eprintln!("debar: {}", terminal_safe(reason));
-    }
-    for holding in reading_that_holds_the_spill_or_copies(&reach) {
-        eprintln!(
-            "debar: {} is read by the scan and holds {}, where scans spill or images are copied; choose a spill.directory and an image.copy-directory outside every directory scanned and the image's directory",
-            terminal_safe(&holding.read.display().to_string()),
-            terminal_safe(&holding.held.display().to_string())
-        );
     }
     match confine_this_scanner(&reach) {
         Ok(Confinement::Whole { .. }) => Ok(()),
@@ -558,9 +549,6 @@ fn missing_filters(missing: &[MissingFilter]) -> String {
             MissingFilter::SystemCallFilter => "a system call filter (seccomp)",
             MissingFilter::InheritedDescriptorClosing => {
                 "a way to close the descriptors it inherited"
-            }
-            MissingFilter::ReadingApartFromSpillAndCopies => {
-                "a spill directory and an image copy directory outside every directory it reads"
             }
         })
         .collect();

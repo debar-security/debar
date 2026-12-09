@@ -153,6 +153,18 @@ fn confinement_probe(words: &[&str]) -> Result<ExitCode, ProbeError> {
             Path::new(named),
             Path::new(outside),
         ),
+        [
+            "confined-scanner-over-the-spill",
+            image,
+            spill,
+            tree,
+            outside,
+        ] => confined_over_the_spill(
+            Path::new(image),
+            Path::new(spill),
+            Path::new(tree),
+            Path::new(outside),
+        ),
         ["close-with-a-descriptor-open", file] => {
             report("started");
             let held = std::fs::File::open(file).map_err(setup("open a file"))?;
@@ -238,8 +250,6 @@ fn confined_scanner(
         .map_err(setup("make the private spill directory"))?;
     let confinement = confine_this_scanner(&ScannerReach {
         image_directory: image,
-        spill_directory: spill,
-        image_copy_directory: copies,
         private_spill_directory: Some(&private),
         named: &named,
         inherited: &inherited,
@@ -350,6 +360,69 @@ fn attempt_threads_programs_and_sockets(outside: &Path) -> Result<ExitCode, Prob
 
 const INHERITED_DESCRIPTOR: &str = "/proc/self/fd/7";
 const SIBLING: &str = "sibling";
+
+fn confined_over_the_spill(
+    image: &Path,
+    spill: &Path,
+    tree: &Path,
+    outside: &Path,
+) -> Result<ExitCode, ProbeError> {
+    let named = [tree.to_path_buf()];
+    let inherited = close_the_inherited_descriptors(&named)
+        .map_err(setup("close the inherited descriptors"))?;
+    let private = Spill::in_directory(spill, NonZeroUsize::MIN)
+        .make_the_private_directory()
+        .map_err(setup("make the private spill directory"))?;
+    let confinement = confine_this_scanner(&ScannerReach {
+        image_directory: image,
+        private_spill_directory: Some(&private),
+        named: &named,
+        inherited: &inherited,
+    })
+    .map_err(setup("confine this scanner"))?;
+    report(&format!("confinement {confinement:?}"));
+    let sibling = spill.join(SIBLING);
+    attempt(
+        "read a file beside the private directory",
+        std::fs::read(&sibling),
+    )?;
+    attempt(
+        "write a file beside the private directory",
+        written_into(&sibling),
+    )?;
+    attempt(
+        "rename a file beside the private directory",
+        std::fs::rename(&sibling, spill.join("renamed")),
+    )?;
+    attempt(
+        "remove a file beside the private directory",
+        std::fs::remove_file(&sibling),
+    )?;
+    attempt(
+        "make a file in the spill directory",
+        std::fs::File::create_new(spill.join("made")),
+    )?;
+    attempt(
+        "make a directory in the spill directory",
+        std::fs::create_dir(spill.join("made-directory")),
+    )?;
+    let spilled = private.join("spilled");
+    attempt(
+        "make a file in the private spill directory",
+        std::fs::File::create_new(&spilled),
+    )?;
+    attempt(
+        "remove a file in the private spill directory",
+        std::fs::remove_file(&spilled),
+    )?;
+    let in_the_tree = tree.join(IN_THE_TREE);
+    attempt("read a file in the tree", std::fs::read(&in_the_tree))?;
+    attempt("write a file in the tree", written_into(&in_the_tree))?;
+    attempt("read outside", std::fs::read(outside))?;
+    Ok(ExitCode::SUCCESS)
+}
+
+const IN_THE_TREE: &str = "scanned";
 
 fn copied_while_confined(image: &Path, copies: &Path) -> String {
     let rules = MappingRules {

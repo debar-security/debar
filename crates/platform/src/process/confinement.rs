@@ -8,7 +8,6 @@ pub enum MissingFilter {
     FilesystemRules,
     SystemCallFilter,
     InheritedDescriptorClosing,
-    ReadingApartFromSpillAndCopies,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,8 +25,6 @@ pub enum ConfinementInForce {
 #[derive(Debug, Clone, Copy)]
 pub struct ScannerReach<'paths> {
     pub image_directory: &'paths Path,
-    pub spill_directory: &'paths Path,
-    pub image_copy_directory: &'paths Path,
     pub private_spill_directory: Option<&'paths Path>,
     pub named: &'paths [PathBuf],
     pub inherited: &'paths InheritedDescriptors,
@@ -226,53 +223,6 @@ mod inherited_closing {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ReadingHolds {
-    pub read: PathBuf,
-    pub held: PathBuf,
-}
-
-#[must_use]
-pub fn reading_that_holds_the_spill_or_copies(reach: &ScannerReach<'_>) -> Vec<ReadingHolds> {
-    let read: Vec<PathBuf> = std::iter::once(reach.image_directory)
-        .chain(reach.named.iter().map(PathBuf::as_path))
-        .filter_map(|path| std::fs::canonicalize(path).ok())
-        .filter(|path| path.is_dir())
-        .collect();
-    let written: Vec<PathBuf> = [reach.spill_directory, reach.image_copy_directory]
-        .into_iter()
-        .filter_map(|path| std::fs::canonicalize(path).ok())
-        .collect();
-    let mut holding = Vec::new();
-    for held in &written {
-        for read in &read {
-            let found = ReadingHolds {
-                read: read.clone(),
-                held: held.clone(),
-            };
-            if held.starts_with(read) && !holding.contains(&found) {
-                holding.push(found);
-            }
-        }
-    }
-    holding
-}
-
-fn with_the_layout(confinement: Confinement, reading_holds_them: bool) -> Confinement {
-    if !reading_holds_them {
-        return confinement;
-    }
-    match confinement {
-        Confinement::Whole { .. } => Confinement::Unconfined {
-            missing: vec![MissingFilter::ReadingApartFromSpillAndCopies],
-        },
-        Confinement::Unconfined { mut missing } => {
-            missing.push(MissingFilter::ReadingApartFromSpillAndCopies);
-            Confinement::Unconfined { missing }
-        }
-    }
-}
-
 fn with_the_descriptors(confinement: Confinement, inherited: &InheritedDescriptors) -> Confinement {
     match (confinement, inherited) {
         (confinement, InheritedDescriptors::Closed(_)) => confinement,
@@ -314,10 +264,7 @@ mod on_linux {
     use super::super::landlock_ruleset::LandlockRuleset;
     use super::super::no_new_privileges::forbid_new_privileges;
     use super::super::system_call_filter::SystemCallFilter;
-    use super::{
-        Confinement, MissingFilter, ScannerReach, reading_that_holds_the_spill_or_copies, recorded,
-        with_the_descriptors, with_the_layout,
-    };
+    use super::{Confinement, MissingFilter, ScannerReach, recorded, with_the_descriptors};
 
     const THIS_PROCESS_THREADS: &str = "/proc/self/task";
 
@@ -346,7 +293,6 @@ mod on_linux {
 
     pub fn confine_this_scanner(reach: &ScannerReach<'_>) -> Result<Confinement, ProcessError> {
         let _ = crate::threads::cores_available();
-        let reading_holds_them = !reading_that_holds_the_spill_or_copies(reach).is_empty();
         confine(
             |ruleset| {
                 unless_absent(ruleset.allow_reading_beneath(reach.image_directory))
@@ -365,12 +311,7 @@ mod on_linux {
             },
             SystemCallFilter::confining_a_scan(std::process::id()),
         )
-        .map(|confinement| {
-            recorded(with_the_layout(
-                with_the_descriptors(confinement, reach.inherited),
-                reading_holds_them,
-            ))
-        })
+        .map(|confinement| recorded(with_the_descriptors(confinement, reach.inherited)))
     }
 
     pub fn hide_the_confinement_filters_from_this_process() -> Result<(), ProcessError> {
@@ -478,9 +419,9 @@ pub fn confine_this_process(
 
 #[cfg(not(target_os = "linux"))]
 pub fn confine_this_scanner(reach: &ScannerReach<'_>) -> Result<Confinement, ProcessError> {
-    Ok(recorded(with_the_layout(
-        with_the_descriptors(nothing_to_confine_with(), reach.inherited),
-        !reading_that_holds_the_spill_or_copies(reach).is_empty(),
+    Ok(recorded(with_the_descriptors(
+        nothing_to_confine_with(),
+        reach.inherited,
     )))
 }
 

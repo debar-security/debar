@@ -224,9 +224,6 @@ fn missing_name(filter: MissingFilter) -> &'static str {
     match filter {
         MissingFilter::FilesystemRules => "filesystem rules",
         MissingFilter::InheritedDescriptorClosing => "the closing of inherited descriptors",
-        MissingFilter::ReadingApartFromSpillAndCopies => {
-            "a spill and copy directory apart from what it reads"
-        }
         MissingFilter::SystemCallFilter => "a system call filter",
     }
 }

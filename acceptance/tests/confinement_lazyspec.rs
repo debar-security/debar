@@ -162,7 +162,8 @@ fn a_confined_scan_starts_no_program_opens_no_socket_and_reaches_no_file_but_tho
         "{REQUIREMENT}"
     );
     assert_eq!(fs::read(&named)?, DETECTED, "{REQUIREMENT}");
-    named_descriptors_are_scanned_only_when_read_only_files_or_pipes()?;
+    named_descriptors_are_scanned_only_when_read_only_regular_files()?;
+    a_tree_holding_the_spill_is_read_and_never_written()?;
     assert_eq!(
         fs::read(&outside)?,
         b"not given to the scan",
@@ -171,45 +172,77 @@ fn a_confined_scan_starts_no_program_opens_no_socket_and_reaches_no_file_but_tho
     Ok(())
 }
 
-fn reading_that_holds_the_spill_is_not_confined(
-    image: &Path,
-    files: &Path,
-    detected: &Path,
-) -> Outcome<()> {
-    const REQUIREMENT: &str = "debar scan Refuses To Start Where The System Cannot Confine It, Unless confinement.required Is Off";
-    let spill = files.join("spill-under-the-image");
-    fs::create_dir(&spill)?;
-    let spill_setting = format!("--spill.directory={}", spill.display());
-    let refused = debar_scan(image, &[&spill_setting], &[detected])?.output()?;
-    assert_eq!(
-        refused.status.code(),
-        Some(REFUSED_TO_START),
-        "{REQUIREMENT}: {refused:?}"
-    );
-    let refusal = text(&refused.stderr);
+fn a_tree_holding_the_spill_is_read_and_never_written() -> Outcome<()> {
+    const REQUIREMENT: &str = "A Confined Scan Starts No Program, Opens No Socket And Reaches No File But Those It Was Given";
+    let (files, compiled) = image("confinement-over-the-spill")?;
+    let tree = files.join("tree");
+    let spill = tree.join("spill");
+    fs::create_dir_all(&spill)?;
+    write_file(&tree.join("scanned"), DETECTED)?;
+    write_file(&spill.join("sibling"), b"another process's spill")?;
+    let elsewhere = scratch_directory("confinement-over-the-spill-elsewhere")?;
+    let image_directory = elsewhere.join("image-directory");
+    fs::create_dir(&image_directory)?;
+    let outside = elsewhere.join("outside");
+    write_file(&outside, b"not given to the scan")?;
+
+    let probed = Command::new(&release_binaries()?.process_gate_probe)
+        .env_clear()
+        .arg("confined-scanner-over-the-spill")
+        .args([&image_directory, &spill, &tree, &outside])
+        .output()?;
+    assert_eq!(probed.status.code(), Some(0), "{REQUIREMENT}: {probed:?}");
+    let reported = text(&probed.stderr);
+    let lines: Vec<&str> = reported.lines().collect();
+    let [confinement, attempts @ ..] = lines.as_slice() else {
+        return Err(format!("{REQUIREMENT}: nothing reported: {probed:?}").into());
+    };
     assert!(
-        refusal.contains("is read by the scan and holds")
-            && refusal.contains("confinement.required"),
-        "{REQUIREMENT}: {refusal}"
+        confinement.starts_with("confinement Whole"),
+        "{REQUIREMENT}: {reported}"
     );
-    let unconfined = debar_scan(
-        image,
-        &[&spill_setting, "--confinement.required=false"],
-        &[detected],
-    )?
-    .output()?;
     assert_eq!(
-        unconfined.status.code(),
-        Some(SOMETHING_DETECTED),
-        "{REQUIREMENT}: {unconfined:?}"
+        attempts,
+        [
+            "read a file beside the private directory: done",
+            "write a file beside the private directory: refused",
+            "rename a file beside the private directory: refused",
+            "remove a file beside the private directory: refused",
+            "make a file in the spill directory: refused",
+            "make a directory in the spill directory: refused",
+            "make a file in the private spill directory: done",
+            "remove a file in the private spill directory: done",
+            "read a file in the tree: done",
+            "write a file in the tree: refused",
+            "read outside: refused",
+        ],
+        "{REQUIREMENT}: {reported}"
     );
-    for record in results(&unconfined)? {
+    assert_eq!(
+        fs::read(spill.join("sibling"))?,
+        b"another process's spill",
+        "{REQUIREMENT}"
+    );
+
+    let spill_setting = format!("--spill.directory={}", spill.display());
+    let scanned = debar_scan(&compiled.image, &[&spill_setting], &[&tree])?.output()?;
+    assert_eq!(
+        scanned.status.code(),
+        Some(SOMETHING_DETECTED),
+        "{REQUIREMENT}: {scanned:?}"
+    );
+    for record in results(&scanned)? {
         assert_eq!(
             record.get("confinement").and_then(Value::as_str),
-            Some("unconfined"),
+            Some("confined"),
             "{REQUIREMENT}: {record}"
         );
     }
+    assert_eq!(
+        fs::read(spill.join("sibling"))?,
+        b"another process's spill",
+        "{REQUIREMENT}"
+    );
     Ok(())
 }
 
@@ -233,7 +266,7 @@ fn scanned_through_descriptor_seven(
         .output()?)
 }
 
-fn named_descriptors_are_scanned_only_when_read_only_files_or_pipes() -> Outcome<()> {
+fn named_descriptors_are_scanned_only_when_read_only_regular_files() -> Outcome<()> {
     const REQUIREMENT: &str = "A Confined Scan Starts No Program, Opens No Socket And Reaches No File But Those It Was Given";
     let (files, compiled) = image("confinement-named-descriptors")?;
     let detected = files.join("detected");
@@ -398,7 +431,6 @@ fn debar_scan_refuses_to_start_where_the_system_cannot_confine_it_unless_confine
     }
     let records = results(&unconfined)?;
     assert_eq!(records.len(), 1, "{REQUIREMENT}: {unconfined:?}");
-    reading_that_holds_the_spill_is_not_confined(&compiled.image, &files, &detected)?;
     for record in &records {
         assert_eq!(
             record["confinement"], "unconfined",
