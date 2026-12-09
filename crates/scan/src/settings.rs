@@ -3,7 +3,9 @@ use std::sync::Arc;
 
 use debar_formats::{DEFAULT_DEEPEST_RTF_OBJECT_DATA, LARGEST_WRITE_PAST_A_LIMIT};
 use debar_matching::{HashSettings, MatchingBounds, UnwantedCategories};
+use debar_platform::spill::{SLOTS_PER_STEP, STEP_BYTES};
 
+use crate::byte_store::{CHUNK_LENGTH, KeptBytesSettings};
 use crate::process_spill::ProcessSpill;
 use crate::scan_time::{DEFAULT_LONGEST_SCAN, ScanTime};
 
@@ -51,6 +53,14 @@ impl DeepestLevel {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SpillSpace {
+    #[default]
+    OneScansWorstCase,
+    Bounded(u64),
+    Unbounded,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Matching {
     #[default]
     FirstMatch,
@@ -90,6 +100,7 @@ pub struct Limits {
     pub largest_page_without_tags: Option<u64>,
     pub largest_text_normalised: Option<u64>,
     pub most_produced_bytes_held: Option<u64>,
+    pub spill_space: SpillSpace,
     pub largest_decoder_history: u64,
     pub most_uncounted_module_outputs: u64,
     pub reads_of_each_counted_byte: u64,
@@ -131,6 +142,7 @@ impl Default for Limits {
             largest_page_without_tags: Some(DEFAULT_LARGEST_PAGE_WITHOUT_TAGS),
             largest_text_normalised: Some(DEFAULT_LARGEST_TEXT_NORMALISED),
             most_produced_bytes_held: Some(DEFAULT_MOST_PRODUCED_BYTES_HELD),
+            spill_space: SpillSpace::OneScansWorstCase,
             largest_decoder_history: DEFAULT_LARGEST_DECODER_HISTORY,
             most_uncounted_module_outputs: DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS,
             reads_of_each_counted_byte: DEFAULT_READS_OF_EACH_COUNTED_BYTE,
@@ -188,6 +200,26 @@ impl<'s> ScanSettings<'s> {
         self.limits.largest_scan.map_or(u64::MAX, |largest| {
             largest.saturating_mul(self.limits.reads_of_each_counted_byte)
         })
+    }
+
+    pub(crate) fn kept_bytes_settings(&self) -> KeptBytesSettings {
+        KeptBytesSettings {
+            most_held: self.limits.most_produced_bytes_held,
+            kept_bound: self.kept_bound(),
+            refused_past: self.extent_the_spill_space_keeps(),
+        }
+    }
+
+    fn extent_the_spill_space_keeps(&self) -> Option<u64> {
+        let space = match self.limits.spill_space {
+            SpillSpace::Bounded(space) => space,
+            SpillSpace::OneScansWorstCase | SpillSpace::Unbounded => return None,
+        };
+        let chunks_held = self.limits.most_produced_bytes_held? / CHUNK_LENGTH;
+        let chunks_spilled = (space / STEP_BYTES).checked_mul(SLOTS_PER_STEP)?;
+        chunks_held
+            .checked_add(chunks_spilled)?
+            .checked_mul(CHUNK_LENGTH)
     }
 
     pub(crate) fn kept_bound(&self) -> Option<u64> {

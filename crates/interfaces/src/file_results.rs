@@ -100,6 +100,7 @@ impl Content {
             | Limit::LargestVbaModule
             | Limit::MostDecodedScriptBytes
             | Limit::MostProducedBytesHeld
+            | Limit::SpillSpace
             | Limit::LargestDecoderHistory
             | Limit::LargestDecodedFolder
             | Limit::UndecodedCompression
@@ -495,6 +496,7 @@ fn setting_bounding(limit: Limit) -> Option<String> {
         Limit::LargestVbaModule => SettingId::VbaModuleSize,
         Limit::MostDecodedScriptBytes => SettingId::DecodedScriptSize,
         Limit::MostProducedBytesHeld => SettingId::ProducedBytes,
+        Limit::SpillSpace => SettingId::SpillSpace,
         Limit::LargestDecoderHistory => SettingId::Decoder,
         Limit::ExtraSize => SettingId::ExtraSize,
         Limit::ExtraFiles => SettingId::ExtraFiles,

@@ -12,7 +12,7 @@ use std::time::Duration;
 use debar_platform::threads::{ThreadCount, each_in_parallel};
 
 use crate::process_spill::ProcessSpill;
-use debar_formats::{ByteStore, ProducedBytesHeld, StoreError, StoreFault};
+use debar_formats::{ByteStore, Limit, ProducedBytesHeld, StoreError, StoreFault};
 use debar_platform::input::ObjectBytes;
 use debar_platform::spill::{KeyPagesError, SpillSetupError};
 
@@ -41,6 +41,7 @@ fn kept_within(most_held: u64, spill: Arc<ProcessSpill>) -> (KeptBytes, Produced
         KeptBytesSettings {
             most_held: Some(most_held),
             kept_bound: None,
+            refused_past: None,
         },
         &held,
     );
@@ -184,6 +185,7 @@ fn bytes_past_the_kept_bound_are_not_kept_and_fail_the_scan_once_finished() {
         KeptBytesSettings {
             most_held: None,
             kept_bound: Some(1000),
+            refused_past: None,
         },
         &held,
     );
@@ -201,6 +203,40 @@ fn bytes_past_the_kept_bound_are_not_kept_and_fail_the_scan_once_finished() {
 }
 
 #[test]
+fn bytes_past_what_the_spill_space_keeps_are_refused_and_free_their_room_when_dropped() {
+    let held = ProducedBytesHeld::default();
+    let kept = KeptBytes::new(
+        WhenMemoryIsFull::Spill(a_spill()),
+        KeptBytesSettings {
+            most_held: Some(0),
+            kept_bound: None,
+            refused_past: Some(3 * CHUNK_LENGTH),
+        },
+        &held,
+    );
+
+    let mut below = kept.produce().unwrap();
+    below.write(&counting(2 * 128 * 1024)).unwrap();
+    let below = below.finished();
+
+    let mut past = kept.produce().unwrap();
+    past.write(&counting(128 * 1024)).unwrap();
+    assert!(matches!(
+        past.write(&[0]),
+        Err(StoreError::Refused(Limit::SpillSpace))
+    ));
+    drop(past);
+    assert_eq!(kept.extent(), 2 * CHUNK_LENGTH);
+
+    let mut within = kept.produce().unwrap();
+    within.write(&counting(128 * 1024)).unwrap();
+    let within = within.finished();
+    assert_eq!(read_whole(within.as_ref()), counting(128 * 1024));
+    assert_eq!(read_whole(below.as_ref()), counting(2 * 128 * 1024));
+    assert!(kept.take_fault().is_none());
+}
+
+#[test]
 fn bytes_that_could_not_be_kept_fail_nothing_when_their_production_is_dropped_unread() {
     let held = ProducedBytesHeld::default();
     let kept = KeptBytes::new(
@@ -208,6 +244,7 @@ fn bytes_that_could_not_be_kept_fail_nothing_when_their_production_is_dropped_un
         KeptBytesSettings {
             most_held: None,
             kept_bound: Some(1000),
+            refused_past: None,
         },
         &held,
     );
@@ -470,6 +507,7 @@ fn a_store_that_refuses_when_memory_is_full_keeps_within_memory_and_never_spills
         KeptBytesSettings {
             most_held: Some(most_held),
             kept_bound: None,
+            refused_past: None,
         },
         &held,
     );

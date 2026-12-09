@@ -182,10 +182,7 @@ fn scan_stopped_by(
     let held_by_modules = ProducedBytesHeld::default();
     let kept = KeptBytes::new(
         WhenMemoryIsFull::Spill(Arc::clone(settings.spill.0)),
-        KeptBytesSettings {
-            most_held: settings.limits.most_produced_bytes_held,
-            kept_bound: settings.kept_bound(),
-        },
+        settings.kept_bytes_settings(),
         &held_by_modules,
     );
     let extra_work = ExtraWork::allowing(
@@ -197,6 +194,7 @@ fn scan_stopped_by(
         KeptBytesSettings {
             most_held: Some(settings.limits.extra_content.most_bytes_held),
             kept_bound: None,
+            refused_past: None,
         },
         &held_by_modules,
     );
@@ -269,6 +267,49 @@ impl Child {
             Self::Queued => Some(PartOutcome::Queued),
             Self::Aborted => None,
         }
+    }
+}
+
+const fn ends_the_scan(limit: Limit) -> bool {
+    match limit {
+        Limit::ScanTime | Limit::AddedScanTime => true,
+        Limit::LargestFile
+        | Limit::LargestScan
+        | Limit::MostFiles
+        | Limit::DeepestLevel
+        | Limit::LargestVbaModule
+        | Limit::MostDecodedScriptBytes
+        | Limit::MostProducedBytesHeld
+        | Limit::SpillSpace
+        | Limit::LargestDecoderHistory
+        | Limit::LargestDecodedFolder
+        | Limit::UndecodedCompression
+        | Limit::NotBuilt
+        | Limit::DamagedStructure
+        | Limit::MissingVolume
+        | Limit::AlternateDataStream
+        | Limit::ServiceData
+        | Limit::Encrypted
+        | Limit::ExtraSize
+        | Limit::ExtraFiles
+        | Limit::ExtraContentFailed
+        | Limit::ExtraDepth
+        | Limit::EncryptedExtraContent
+        | Limit::SectionHashBytesPerObjectByte
+        | Limit::LargestHashedSection
+        | Limit::IconGroupEntries
+        | Limit::RtfObjectDataDepth
+        | Limit::EmailLineFolds
+        | Limit::EmailHeaderBytes
+        | Limit::EmailHeaders
+        | Limit::EmailMimeArguments
+        | Limit::EmailMimeParts
+        | Limit::LargestRegularExpressionObject
+        | Limit::RegularExpressionSteps
+        | Limit::RegularExpressionChoices
+        | Limit::RegularExpressionStack
+        | Limit::RegularExpressionInstructionsPerStep
+        | Limit::WaitingCandidates => false,
     }
 }
 
@@ -409,10 +450,12 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             .admission(bytes.length())
             .and_then(|()| self.ledger.admits_a_level_below(place.parent_depth))
         {
-            self.record_the_limit_at(self.as_reached(limit), place.parent());
-            return Ok(match limit {
-                Limit::ScanTime => Flow::Abort,
-                _ => Flow::Continue,
+            let limit = self.as_reached(limit);
+            self.record_the_limit_at(limit, place.parent());
+            return Ok(if ends_the_scan(limit) {
+                Flow::Abort
+            } else {
+                Flow::Continue
             });
         }
         self.layers.push_in_its_place(arrival, bytes, place);
@@ -1931,44 +1974,10 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         let limit = self.as_reached(limit);
         self.record_the_limit(limit);
         let flow = self.alert_the_limit(limit)?;
-        Ok(match limit {
-            Limit::ScanTime | Limit::AddedScanTime => Flow::Abort,
-            Limit::LargestFile
-            | Limit::LargestScan
-            | Limit::MostFiles
-            | Limit::DeepestLevel
-            | Limit::LargestVbaModule
-            | Limit::MostDecodedScriptBytes
-            | Limit::MostProducedBytesHeld
-            | Limit::LargestDecoderHistory
-            | Limit::LargestDecodedFolder
-            | Limit::UndecodedCompression
-            | Limit::NotBuilt
-            | Limit::DamagedStructure
-            | Limit::MissingVolume
-            | Limit::AlternateDataStream
-            | Limit::ServiceData
-            | Limit::Encrypted
-            | Limit::ExtraSize
-            | Limit::ExtraFiles
-            | Limit::ExtraContentFailed
-            | Limit::ExtraDepth
-            | Limit::EncryptedExtraContent
-            | Limit::SectionHashBytesPerObjectByte
-            | Limit::LargestHashedSection
-            | Limit::IconGroupEntries
-            | Limit::RtfObjectDataDepth
-            | Limit::EmailLineFolds
-            | Limit::EmailHeaderBytes
-            | Limit::EmailHeaders
-            | Limit::EmailMimeArguments
-            | Limit::EmailMimeParts
-            | Limit::LargestRegularExpressionObject
-            | Limit::RegularExpressionSteps
-            | Limit::RegularExpressionChoices
-            | Limit::RegularExpressionStack
-            | Limit::RegularExpressionInstructionsPerStep
-            | Limit::WaitingCandidates => flow,
+        Ok(if ends_the_scan(limit) {
+            Flow::Abort
+        } else {
+            flow
         })
     }
 
@@ -2205,6 +2214,7 @@ const fn exceeded(limit: Limit) -> Option<EngineAlert> {
         Limit::LargestVbaModule
         | Limit::MostDecodedScriptBytes
         | Limit::MostProducedBytesHeld
+        | Limit::SpillSpace
         | Limit::LargestDecoderHistory
         | Limit::LargestDecodedFolder
         | Limit::UndecodedCompression
@@ -2252,7 +2262,8 @@ const fn leaves_content_unread(limit: Limit) -> bool {
         | Limit::ExtraSize
         | Limit::AddedScanTime
         | Limit::ExtraContentFailed
-        | Limit::ExtraDepth => true,
+        | Limit::ExtraDepth
+        | Limit::SpillSpace => true,
         Limit::ScanTime
         | Limit::LargestFile
         | Limit::LargestScan

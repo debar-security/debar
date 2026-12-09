@@ -133,6 +133,7 @@ pub enum SettingId {
     ScansAtOnce,
     WalkDepth,
     SpillDirectory,
+    SpillSpace,
     ImagePath,
     UpdateDirectory,
     OwnDatabases,
@@ -189,6 +190,20 @@ impl Setting {
     }
 
     #[must_use]
+    pub const fn changes_results(&self) -> bool {
+        self.scope.changes_results() || self.refuses_kept_content()
+    }
+
+    #[must_use]
+    pub const fn reaches_the_scan_core(&self) -> bool {
+        self.scope.reaches_the_scan_core() || self.refuses_kept_content()
+    }
+
+    const fn refuses_kept_content(&self) -> bool {
+        matches!(self.id, SettingId::SpillSpace)
+    }
+
+    #[must_use]
     pub fn environment_variable(&self) -> String {
         format!(
             "{ENVIRONMENT_PREFIX}{}{SCOPE_SEPARATOR}{}",
@@ -215,7 +230,7 @@ const SCAN_SPEED_SIZING: &str = "processor time grows in proportion to the bytes
 
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn settings_table() -> [Setting; 50] {
+pub fn settings_table() -> [Setting; 51] {
     [
         Setting {
             id: SettingId::FileSize,
@@ -750,6 +765,19 @@ pub fn settings_table() -> [Setting; 50] {
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::AtRestart,
+        },
+        Setting {
+            id: SettingId::SpillSpace,
+            scope: Scope::Spill,
+            setting: "space",
+            kind: Kind::SpillSpace,
+            does: "The most produced bytes one scan keeps beyond `memory.produced-bytes`, sealed in its spill in `spill.directory`, counted in whole steps of 16MiB of content, each 16,842,752 bytes on disk. Content a format module produces that would take the scan's kept bytes past `memory.produced-bytes` and those steps together is not kept: it and the rest of the object it was found in are not scanned, `spill-space` is named among the limits reached and the scan is not complete, at the same point on every run, whatever is held in memory or spilled. `auto`, the default, is one scan's worst case, which the limits on the scan's size, each file's size and depth set, so it never refuses content. Nothing is refused at `unbounded`, or while `memory.produced-bytes` is `unbounded`, since nothing is then spilled.",
+            bound: Bound::Ceiling {
+                bounds: "the disk one scan's spill takes",
+                sizing: "one scan's spill file grows to at most this, rounded down to whole steps, and by up to `memory.produced-bytes` more when other produced content holds that memory; a lower value costs no processor time, and leaves content unscanned where a scan needs more",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::Live,
         },
         Setting {
             id: SettingId::ImagePath,

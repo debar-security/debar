@@ -36,6 +36,7 @@ const fn widened(bytes: usize) -> u64 {
 pub struct KeptBytesSettings {
     pub most_held: Option<u64>,
     pub kept_bound: Option<u64>,
+    pub refused_past: Option<u64>,
 }
 
 #[derive(Clone)]
@@ -259,6 +260,13 @@ impl Stack {
             && end > kept_bound
         {
             return Err(StoreError::Fault(StoreFault::BoundExceeded { kept_bound }));
+        }
+        if self
+            .settings
+            .refused_past
+            .is_some_and(|refused_past| end > refused_past)
+        {
+            return Err(StoreError::Refused(Limit::SpillSpace));
         }
         let mut rest = bytes;
         while !rest.is_empty() {

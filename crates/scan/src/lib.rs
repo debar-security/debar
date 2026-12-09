@@ -47,7 +47,7 @@ pub use settings::{
     DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS, DEFAULT_READS_OF_EACH_COUNTED_BYTE,
     DEFAULT_SECTION_HASH_BYTES_PER_OBJECT_BYTE, DeepestLevel, ExtraContentLimits, Facts,
     LARGEST_DECODER_HISTORY_TAKEN, Limits, MOST_EXTRA_BYTES_HELD_TAKEN, Matching,
-    NotScannedRecords, ObjectSteps, ScanSettings, SpillOfTheProcess,
+    NotScannedRecords, ObjectSteps, ScanSettings, SpillOfTheProcess, SpillSpace,
 };
 pub use sightings::{AlertClass, ContentRead, EntrySeen, Sight, Sighting};
 pub use typing::{TypedFromFirstBytes, TypingError, kind_after_full_scan, kind_from_first_bytes};

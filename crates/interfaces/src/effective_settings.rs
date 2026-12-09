@@ -7,7 +7,7 @@ use debar_matching::UnwantedCategories;
 use debar_platform::filesystem::{BoundedReadError, read_file_of_at_most};
 use debar_platform::mapped_file::{DeclaredLength, MappingRules};
 use debar_platform::threads::{ThreadCount, cores_available};
-use debar_scan::{Facts, Limits, Matching, ObjectSteps, ScanSettings, ScanTime};
+use debar_scan::{Facts, Limits, Matching, ObjectSteps, ScanSettings, ScanTime, SpillSpace};
 use debar_updater::UpdateSettings;
 use sha2::{Digest as _, Sha256};
 use std::time::Duration;
@@ -80,6 +80,7 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | SettingId::ScansAtOnce
             | SettingId::WalkDepth
             | SettingId::SpillDirectory
+            | SettingId::SpillSpace
             | SettingId::ImageCopyDirectory
             | SettingId::ImageLargestCopied,
             Value::Amount(_)
@@ -88,6 +89,7 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | Value::Switch(_)
             | Value::OutputFormat(_)
             | Value::Threads(_)
+            | Value::SpillSpace(_)
             | Value::Path(_)
             | Value::Absent
             | Value::Versions(_),
@@ -221,6 +223,7 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
             | SettingId::ScansAtOnce
             | SettingId::WalkDepth
             | SettingId::SpillDirectory
+            | SettingId::SpillSpace
             | SettingId::ImageCopyDirectory
             | SettingId::ImageLargestCopied,
             _,
@@ -656,7 +659,7 @@ impl EffectiveSettings {
     pub fn digest_of_what_changes_results(&self) -> String {
         let mut hasher = Sha256::new();
         for entry in &self.settings {
-            if entry.setting.scope.changes_results() {
+            if entry.setting.changes_results() {
                 hasher.update(format!(
                     "{} = {}\n",
                     entry.setting.name(),
@@ -681,7 +684,10 @@ fn amount_bounded(value: &Value) -> Option<Amount> {
         Value::Amount(amount) => Some(*amount),
         Value::Count(count) => Some(Amount::Bounded(*count)),
         Value::Depth(level) => Some(Amount::Bounded(u64::from(level.get()))),
-        Value::Switch(_)
+        Value::SpillSpace(SpillSpace::Bounded(space)) => Some(Amount::Bounded(*space)),
+        Value::SpillSpace(SpillSpace::Unbounded) => Some(Amount::Unbounded),
+        Value::SpillSpace(SpillSpace::OneScansWorstCase)
+        | Value::Switch(_)
         | Value::OutputFormat(_)
         | Value::Threads(_)
         | Value::Path(_)
@@ -788,6 +794,7 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
                 limits.extra_content.longest_added_scan = ScanTime::from_milliseconds(milliseconds);
             }
         }
+        (SettingId::SpillSpace, Value::SpillSpace(space)) => limits.spill_space = space,
         (SettingId::Decoder, Value::Amount(amount)) => {
             if let Some(largest) = amount.limit() {
                 limits.largest_decoder_history = largest;
@@ -848,6 +855,7 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | Value::Switch(_)
             | Value::OutputFormat(_)
             | Value::Threads(_)
+            | Value::SpillSpace(_)
             | Value::Path(_)
             | Value::Absent
             | Value::Versions(_),
@@ -857,6 +865,7 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | SettingId::ScansAtOnce
             | SettingId::WalkDepth
             | SettingId::SpillDirectory
+            | SettingId::SpillSpace
             | SettingId::ImagePath
             | SettingId::UpdateDirectory
             | SettingId::OwnDatabases
@@ -898,7 +907,7 @@ mod tests {
         for index in 0..defaults.settings.len() {
             let mut changed = defaults.clone();
             let entry = changed.settings.get_mut(index).unwrap();
-            if !entry.setting.scope.reaches_the_scan_core() {
+            if !entry.setting.reaches_the_scan_core() {
                 continue;
             }
             let name = entry.setting.name();
@@ -912,6 +921,7 @@ mod tests {
                 Value::Depth(level) => Value::Depth(crate::setting_values::Level::of(
                     debar_scan::DeepestLevel::new(level.get().checked_sub(1).unwrap()).unwrap(),
                 )),
+                Value::SpillSpace(_) => Value::SpillSpace(SpillSpace::Unbounded),
                 Value::OutputFormat(_)
                 | Value::Threads(_)
                 | Value::Path(_)
