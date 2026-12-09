@@ -1,4 +1,3 @@
-use debar_image::FoundBy;
 use debar_platform::input::ObjectBytes;
 
 use crate::module::ModuleError;
@@ -22,27 +21,34 @@ const PIECE_OVERLAP: u64 = MARKER_LENGTH - 1;
 const LAST_REQUIRED_MARKER_START: u64 = SEARCH_ENDS_AT - 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Search {
+    Opened(Opening),
+    PastTheReferenceSearch(ArchiveMarker),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Opening {
-    Archive {
-        format: Format,
-        blocks_at: u64,
-        found_by: FoundBy,
-    },
+    Archive { format: Format, blocks_at: u64 },
     Rar14,
     LaterFormat,
     CutShort,
     NotFound,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ArchiveMarker {
+    format: Format,
+    at: u64,
+}
+
 #[derive(Clone, Copy)]
 enum Marker {
-    Rar4,
-    Rar5,
+    Archive(Format),
     LaterFormat,
     Rar14,
 }
 
-pub fn opening(object: &Object<'_>) -> Result<Opening, ModuleError> {
+pub fn search(object: &Object<'_>) -> Result<Search, ModuleError> {
     let start = bytes_present(object, 0, MARKER_LENGTH)?;
     if let Some(marker) = marker_at_the_start(&start) {
         return finished(object, marker, 0);
@@ -67,7 +73,7 @@ pub fn opening(object: &Object<'_>) -> Result<Opening, ModuleError> {
             if rest.starts_with(RAR14_MARKER)
                 && (found_at == SEARCH_STARTS_AT || marked_as_a_self_extractor)
             {
-                return Ok(Opening::Rar14);
+                return Ok(Search::Opened(Opening::Rar14));
             }
         }
         if piece.len() < usize::try_from(read).unwrap_or(usize::MAX) {
@@ -75,7 +81,7 @@ pub fn opening(object: &Object<'_>) -> Result<Opening, ModuleError> {
         }
         piece_at = piece_at.saturating_add(searched);
     }
-    Ok(Opening::NotFound)
+    Ok(Search::Opened(Opening::NotFound))
 }
 
 fn marker_at_the_start(start: &[u8]) -> Option<Marker> {
@@ -90,8 +96,8 @@ fn whole_marker(bytes: &[u8]) -> Option<Marker> {
         return None;
     }
     match *bytes.get(MARKER_START.len())? {
-        RAR4_LAST_BYTE => Some(Marker::Rar4),
-        RAR5_LAST_BYTE => Some(Marker::Rar5),
+        RAR4_LAST_BYTE => Some(Marker::Archive(Format::Rar4)),
+        RAR5_LAST_BYTE => Some(Marker::Archive(Format::Rar5)),
         last if LATER_FORMAT_LAST_BYTES.contains(&last) => Some(Marker::LaterFormat),
         _ => None,
     }
@@ -106,32 +112,35 @@ fn marked_as_a_rar14_self_extractor(object: &Object<'_>) -> Result<bool, ModuleE
     Ok(mark == RAR14_SELF_EXTRACTOR_MARK)
 }
 
-fn finished(object: &Object<'_>, marker: Marker, at: u64) -> Result<Opening, ModuleError> {
-    let found_by = if at > LAST_REQUIRED_MARKER_START {
-        FoundBy::DebarAlone
-    } else {
-        FoundBy::TheReference
-    };
+fn finished(object: &Object<'_>, marker: Marker, at: u64) -> Result<Search, ModuleError> {
     Ok(match marker {
-        Marker::Rar4 => Opening::Archive {
-            format: Format::Rar4,
-            blocks_at: at.saturating_add(MARKER_LENGTH),
-            found_by,
-        },
-        Marker::Rar5 => {
-            let eighth_at = at.saturating_add(MARKER_LENGTH);
-            match bytes_present(object, eighth_at, 1)?.as_slice() {
-                [RAR5_EIGHTH_BYTE] => Opening::Archive {
-                    format: Format::Rar5,
-                    blocks_at: eighth_at.saturating_add(1),
-                    found_by,
-                },
-                [] => Opening::CutShort,
-                _ => Opening::LaterFormat,
-            }
+        Marker::Archive(format) if at > LAST_REQUIRED_MARKER_START => {
+            Search::PastTheReferenceSearch(ArchiveMarker { format, at })
         }
-        Marker::LaterFormat => Opening::LaterFormat,
-        Marker::Rar14 => Opening::Rar14,
+        Marker::Archive(format) => {
+            Search::Opened(archive_opening(object, ArchiveMarker { format, at })?)
+        }
+        Marker::LaterFormat => Search::Opened(Opening::LaterFormat),
+        Marker::Rar14 => Search::Opened(Opening::Rar14),
+    })
+}
+
+pub fn archive_opening(object: &Object<'_>, marker: ArchiveMarker) -> Result<Opening, ModuleError> {
+    let ArchiveMarker { format, at } = marker;
+    let after_the_marker = at.saturating_add(MARKER_LENGTH);
+    Ok(match format {
+        Format::Rar4 => Opening::Archive {
+            format,
+            blocks_at: after_the_marker,
+        },
+        Format::Rar5 => match bytes_present(object, after_the_marker, 1)?.as_slice() {
+            [RAR5_EIGHTH_BYTE] => Opening::Archive {
+                format,
+                blocks_at: after_the_marker.saturating_add(1),
+            },
+            [] => Opening::CutShort,
+            _ => Opening::LaterFormat,
+        },
     })
 }
 
@@ -141,12 +150,12 @@ mod tests {
 
     use super::*;
 
-    fn opened_with_a_marker_at(at: u64) -> Opening {
+    fn opened_with_a_marker_at(at: u64) -> Search {
         let mut bytes = vec![b'x'; usize::try_from(at).unwrap()];
         bytes.extend_from_slice(MARKER_START);
         bytes.push(RAR4_LAST_BYTE);
         bytes.extend_from_slice(&[0; 16]);
-        opening(&Object::held(bytes, WorkMeter::unlimited())).unwrap()
+        search(&Object::held(bytes, WorkMeter::unlimited())).unwrap()
     }
 
     #[test]
@@ -158,11 +167,10 @@ mod tests {
         ] {
             assert_eq!(
                 opened_with_a_marker_at(at),
-                Opening::Archive {
+                Search::Opened(Opening::Archive {
                     format: Format::Rar4,
                     blocks_at: at + MARKER_LENGTH,
-                    found_by: FoundBy::TheReference,
-                },
+                }),
                 "{at}"
             );
         }
@@ -175,14 +183,13 @@ mod tests {
         bytes.push(RAR4_LAST_BYTE);
         bytes.resize(3 * 1024 * 1024, b'x');
         let allowing_one_piece = WorkMeter::allowing(80);
-        let opened = opening(&Object::held(bytes, allowing_one_piece)).unwrap();
+        let opened = search(&Object::held(bytes, allowing_one_piece)).unwrap();
         assert_eq!(
             opened,
-            Opening::Archive {
+            Search::Opened(Opening::Archive {
                 format: Format::Rar4,
                 blocks_at: 107,
-                found_by: FoundBy::TheReference,
-            }
+            })
         );
     }
 }

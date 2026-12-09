@@ -15,7 +15,7 @@ use crate::rar::headers::{
     Block, BlockKind, CommentCheck, CommentData, Content, Encryption, EntryKind, FileHeader,
     Format, LARGEST_COMMENT_READ, MainHeader, OldStyleComment, Read, Refusal, ServiceData,
 };
-use crate::rar::marker::{Opening, opening};
+use crate::rar::marker::{Opening, Search, archive_opening, search};
 use crate::rar::present::crc32_of_present;
 use crate::rar::{rar4_headers, rar5_headers};
 
@@ -110,12 +110,19 @@ impl<'o> Entries<'o> {
 
     fn open(&mut self, context: &mut ModuleContext) -> Result<(), ModuleError> {
         self.state = State::Finished;
-        match opening(&self.object)? {
-            Opening::Archive {
-                format,
-                blocks_at,
-                found_by,
-            } => {
+        let (opened, found_by) = match search(&self.object)? {
+            Search::Opened(opened) => (opened, FoundBy::TheReference),
+            Search::PastTheReferenceSearch(marker) => {
+                self.read_beyond_the_reference(context);
+                let opened = archive_opening(&self.object, marker);
+                match contained_beyond_the_reference(FoundBy::DebarAlone, opened, context)? {
+                    Some(opened) => (opened, FoundBy::DebarAlone),
+                    None => return Ok(()),
+                }
+            }
+        };
+        match opened {
+            Opening::Archive { format, blocks_at } => {
                 self.state = State::Walking(Walk {
                     format,
                     at: blocks_at,
@@ -123,11 +130,8 @@ impl<'o> Entries<'o> {
                     comment: CommentState::StillLooking,
                     position: 0,
                     broken_while_opening: false,
-                    found_by: FoundBy::TheReference,
+                    found_by,
                 });
-                if found_by == FoundBy::DebarAlone {
-                    self.walked_beyond_the_reference(context);
-                }
             }
             Opening::Rar14 => self.not_scanned(NotScanned::UndecodedCompression, context),
             Opening::LaterFormat => self.not_scanned(NotScanned::LaterFormat, context),
@@ -538,6 +542,10 @@ impl<'o> Entries<'o> {
         if let Some(walk) = self.walk_mut() {
             walk.found_by = FoundBy::DebarAlone;
         }
+        self.read_beyond_the_reference(context);
+    }
+
+    fn read_beyond_the_reference(&mut self, context: &ModuleContext) {
         if let Some(work) = context.work_beyond_the_reference() {
             self.object = self.object.clone().read_again_and_metered_by(work);
         }
@@ -672,7 +680,7 @@ mod tests {
     use debar_platform::input::InputError;
 
     use super::{CommentState, Entries, State, Walk, contained_beyond_the_reference};
-    use crate::context::{ContextOfTheObject, ModuleContext};
+    use crate::context::{ContextOfTheObject, ModuleContext, WorkBeyondTheReference};
     use crate::held_bytes::ProducedBytesHeld;
     use crate::limits::{Limit, Reached, Room};
     use crate::module::ModuleError;
@@ -820,5 +828,54 @@ mod tests {
                 Reached::Silently(Limit::AddedScanTime)
             ]
         );
+    }
+
+    struct ExtraWork(WorkMeter);
+
+    impl WorkBeyondTheReference for ExtraWork {
+        fn meter(&self) -> WorkMeter {
+            self.0.clone()
+        }
+    }
+
+    const MARKER_PAST_THE_REFERENCE_S_SEARCH: usize = 2 * 1024 * 1024 - 10;
+
+    fn carrier_with_a_late_rar5_marker(marker_kind: u8) -> Vec<u8> {
+        let mut bytes = vec![b'x'; MARKER_PAST_THE_REFERENCE_S_SEARCH];
+        bytes.extend_from_slice(b"Rar!\x1a\x07");
+        bytes.extend_from_slice(&[marker_kind, 0]);
+        bytes.resize(MARKER_PAST_THE_REFERENCE_S_SEARCH + 64, 0);
+        bytes
+    }
+
+    fn work_of_the_marker_search() -> u64 {
+        let held = ProducedBytesHeld::default();
+        let mut context = context(&held);
+        let meter = WorkMeter::unlimited();
+        let not_a_marker = carrier_with_a_late_rar5_marker(9);
+        let mut entries = Entries::new(Object::held(not_a_marker, meter.clone()));
+        entries.open(&mut context).unwrap();
+        meter.spent().saturating_add(1)
+    }
+
+    #[test]
+    fn a_rar5_marker_past_the_reference_s_search_is_checked_on_the_extra_meter() {
+        let held = ProducedBytesHeld::default();
+        let extra = ExtraWork(WorkMeter::unlimited());
+        let mut context = context(&held).metering_work_beyond_the_reference_by(&extra);
+        let required = WorkMeter::allowing(work_of_the_marker_search());
+        let mut entries = Entries::new(Object::held(carrier_with_a_late_rar5_marker(1), required));
+
+        let opened = entries.open(&mut context);
+
+        assert!(opened.is_ok(), "{opened:?}");
+        assert!(matches!(
+            entries.state,
+            State::Walking(Walk {
+                format: Format::Rar5,
+                found_by: FoundBy::DebarAlone,
+                ..
+            })
+        ));
     }
 }
