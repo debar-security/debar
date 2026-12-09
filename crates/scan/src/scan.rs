@@ -11,7 +11,7 @@ use debar_image::{
 use debar_matching::{
     BacktrackingBound, BlockedCertificates, BlockingRules, ExecutableSection, GroupSelection,
     IconLikeness, LogicalEvent, MatchedGroups, MeasuredIcon, ObjectContext, PatternDetection,
-    PatternRequest, PatternSettings, Trust, TypeFound, container_entry_detections,
+    PatternRequest, PatternSettings, ScanStop, Trust, TypeFound, container_entry_detections,
     executable_section_detections, executable_section_digest_need, whole_object_detections,
     whole_object_digest_need, whole_object_trust, whole_object_trust_digest_need,
 };
@@ -34,6 +34,7 @@ use crate::own_bytes::match_own_bytes;
 use crate::report::{
     Completion, LayerId, LimitEvent, ObjectFact, Reported, ScanFailure, ScanReport, Verdict,
 };
+use crate::scan_end::completion_of;
 use crate::section_digests::{SectionWindow, WindowsToHash};
 use crate::settings::{Facts, Matching, NotScannedRecords, ObjectSteps, ScanSettings};
 use crate::sightings::{AlertClass, EntrySeen, ReadsWatched, Sight, Sighting};
@@ -90,7 +91,46 @@ pub fn scan_with_modules(
     modules: FormatModules<'_>,
     observer: &mut dyn ObjectObserver,
 ) -> ScanReport {
-    let ledger = Ledger::new(&settings.limits);
+    scan_stopped_by(image, object, settings, modules, None, observer)
+}
+
+pub fn scan_unless_stopped(
+    image: &Image<'_>,
+    object: &dyn ObjectBytes,
+    settings: &ScanSettings<'_>,
+    stop: &ScanStop,
+    observer: &mut dyn ObjectObserver,
+) -> ScanReport {
+    scan_stopped_by(
+        image,
+        object,
+        settings,
+        FormatModules::built_in(),
+        Some(stop),
+        observer,
+    )
+}
+
+pub fn scan_with_modules_unless_stopped(
+    image: &Image<'_>,
+    object: &dyn ObjectBytes,
+    settings: &ScanSettings<'_>,
+    modules: FormatModules<'_>,
+    stop: &ScanStop,
+    observer: &mut dyn ObjectObserver,
+) -> ScanReport {
+    scan_stopped_by(image, object, settings, modules, Some(stop), observer)
+}
+
+fn scan_stopped_by(
+    image: &Image<'_>,
+    object: &dyn ObjectBytes,
+    settings: &ScanSettings<'_>,
+    modules: FormatModules<'_>,
+    stop: Option<&ScanStop>,
+    observer: &mut dyn ObjectObserver,
+) -> ScanReport {
+    let ledger = Ledger::new(&settings.limits, stop);
     let layers = Layers::with_top_level(object, ledger.shared_work());
     let held_by_modules = ProducedBytesHeld::default();
     let kept = KeptBytes::new(
@@ -119,11 +159,12 @@ pub fn scan_with_modules(
         observer,
         blocking_rules: None,
     };
-    let completion = match scan.scan_top_level() {
-        Ok(Flow::Continue | Flow::Abort) if scan.limits.is_empty() => Completion::Complete,
-        Ok(Flow::Continue | Flow::Abort) => Completion::LimitReached,
-        Err(failure) => Completion::Incomplete(failure),
-    };
+    let ended = scan.scan_top_level();
+    let completion = completion_of(
+        ended.map(|_| ()),
+        scan.ledger.stopped_for(),
+        !scan.limits.is_empty(),
+    );
     scan.report(completion)
 }
 
@@ -1388,6 +1429,9 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn record_the_limit(&mut self, limit: Limit) {
+        if self.stopped_and_not_out_of_time(limit) {
+            return;
+        }
         if self.observer.records_sightings() {
             self.sighted(Sight::Limit(limit));
         }
@@ -1438,7 +1482,14 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         })
     }
 
+    fn stopped_and_not_out_of_time(&self, limit: Limit) -> bool {
+        limit == Limit::ScanTime && self.ledger.stopped_for().is_some()
+    }
+
     fn alert_the_limit(&mut self, limit: Limit) -> Result<Flow, ScanFailure> {
+        if self.stopped_and_not_out_of_time(limit) {
+            return Ok(Flow::Continue);
+        }
         let Some(alert) = exceeded(limit) else {
             return Ok(Flow::Continue);
         };
@@ -1529,6 +1580,9 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn finish_layer(&mut self) {
+        if self.ledger.asked_to_stop() {
+            self.layers.mark_each_from_the_current_up_not_to_be_cached();
+        }
         let layer = self.layers.current();
         let observer = &mut self.observer;
         self.ledger.shared_work().uncharged_while(|| {
@@ -1704,7 +1758,8 @@ const fn leaves_content_unread(limit: Limit) -> bool {
         | Limit::RegularExpressionSteps
         | Limit::RegularExpressionChoices
         | Limit::RegularExpressionStack
-        | Limit::RegularExpressionInstructionsPerStep => false,
+        | Limit::RegularExpressionInstructionsPerStep
+        | Limit::WaitingCandidates => false,
     }
 }
 
