@@ -1,20 +1,22 @@
 use std::cell::OnceCell;
 
 use debar_formats::WorkBeyondTheReference;
-use debar_matching::WorkMeter;
+use debar_matching::{ScanStop, WorkMeter};
 
 use crate::scan_time::{ScanTime, work_meter_for};
 
 pub(crate) struct ExtraWork {
     meter: OnceCell<WorkMeter>,
     longest: ScanTime,
+    stop: Option<ScanStop>,
 }
 
 impl ExtraWork {
-    pub(crate) const fn allowing(longest: ScanTime) -> Self {
+    pub(crate) const fn allowing(longest: ScanTime, stop: Option<ScanStop>) -> Self {
         Self {
             meter: OnceCell::new(),
             longest,
+            stop,
         }
     }
 
@@ -26,7 +28,7 @@ impl ExtraWork {
 impl WorkBeyondTheReference for ExtraWork {
     fn meter(&self) -> WorkMeter {
         self.meter
-            .get_or_init(|| work_meter_for(Some(self.longest)))
+            .get_or_init(|| work_meter_for(Some(self.longest), self.stop.as_ref()))
             .clone()
     }
 }
