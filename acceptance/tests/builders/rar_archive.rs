@@ -43,6 +43,7 @@ const RAR5_VERSION_RECORD: u64 = 4;
 const RAR5_REDIRECTION_RECORD: u64 = 5;
 const RAR5_UNIX_SYMBOLIC_LINK: u64 = 1;
 const RAR5_BEST_METHOD: u64 = 5;
+const RAR5_SOLID: u64 = 0x40;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
@@ -89,6 +90,10 @@ pub struct Entry {
     pub split: Split,
     pub size_unknown: bool,
     pub unicode_name: Option<Vec<u16>>,
+    pub packed: Option<Vec<u8>>,
+    pub compression_information: u64,
+    pub method: u64,
+    pub checksum: Checksum,
 }
 
 impl Entry {
@@ -112,6 +117,10 @@ impl Entry {
             split: Split::Whole,
             size_unknown: false,
             unicode_name: None,
+            packed: None,
+            compression_information: 0,
+            method: RAR5_BEST_METHOD,
+            checksum: Checksum::Stored,
         }
     }
 
@@ -159,6 +168,62 @@ impl Entry {
             compressed: true,
             ..self
         }
+    }
+
+    #[must_use]
+    pub fn packed_as(self, packed: Vec<u8>) -> Self {
+        Self {
+            compressed: true,
+            packed: Some(packed),
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub fn by_method(self, method: u64) -> Self {
+        assert!(
+            (1..=RAR5_METHOD_MASK).contains(&method),
+            "a compression method is 1 to 7"
+        );
+        Self { method, ..self }
+    }
+
+    #[must_use]
+    pub fn solid(self) -> Self {
+        Self {
+            compression_information: self.compression_information | RAR5_SOLID,
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub fn with_a_dictionary_of(self, shift: u64) -> Self {
+        assert!(
+            shift <= RAR5_DICTIONARY_MASK,
+            "a dictionary shift fits four bits"
+        );
+        Self {
+            compression_information: (self.compression_information
+                & !(RAR5_DICTIONARY_MASK << RAR5_DICTIONARY_SHIFT))
+                | (shift << RAR5_DICTIONARY_SHIFT),
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub fn of_algorithm_version(self, version: u64) -> Self {
+        assert!(
+            version <= RAR5_VERSION_MASK,
+            "an algorithm version fits six bits"
+        );
+        Self {
+            compression_information: (self.compression_information & !RAR5_VERSION_MASK) | version,
+            ..self
+        }
+    }
+
+    fn stored(&self) -> &[u8] {
+        self.packed.as_deref().unwrap_or(&self.data)
     }
 
     #[must_use]
@@ -258,6 +323,60 @@ impl Archive {
     }
 
     #[must_use]
+    pub fn with_packed_comment(self, text: &[u8], packed: Vec<u8>) -> Self {
+        Self {
+            comment: Some(Comment::PackedInAServiceHeader {
+                text: text.to_vec(),
+                packed,
+                checksummed: true,
+            }),
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub fn with_packed_comment_without_a_checksum(self, text: &[u8], packed: Vec<u8>) -> Self {
+        Self {
+            comment: Some(Comment::PackedInAServiceHeader {
+                text: text.to_vec(),
+                packed,
+                checksummed: false,
+            }),
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub fn with_comment_flagged_as_a_directory(self, text: &[u8]) -> Self {
+        self.with_comment_flagged_as_a_directory_by_method(text, 0)
+    }
+
+    #[must_use]
+    pub fn with_comment_flagged_as_a_directory_by_method(self, text: &[u8], method: u64) -> Self {
+        assert!(method <= RAR5_METHOD_MASK, "a method fits three bits");
+        Self {
+            comment: Some(Comment::FlaggedAsADirectory {
+                text: text.to_vec(),
+                method,
+                continued_after: false,
+            }),
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub fn with_empty_comment_flagged_as_a_directory_continued_after(self) -> Self {
+        Self {
+            comment: Some(Comment::FlaggedAsADirectory {
+                text: Vec::new(),
+                method: 0,
+                continued_after: true,
+            }),
+            ..self
+        }
+    }
+
+    #[must_use]
     pub fn with_old_style_comment(self, comment: &[u8]) -> Self {
         Self {
             comment: Some(Comment::InTheMainHeader(comment.to_vec())),
@@ -340,6 +459,10 @@ impl Archive {
                         head.extend(rar4_block(RAR4_MAIN, flags, &[0; 6]));
                         head.extend(rar4_service(b"CMT", comment));
                     }
+                    Some(
+                        Comment::PackedInAServiceHeader { .. }
+                        | Comment::FlaggedAsADirectory { .. },
+                    ) => panic!("the builder writes these comments only in RAR 5"),
                     Some(Comment::InTheMainHeader(comment)) => {
                         head.extend(rar4_main_with_old_style_comment(flags, comment));
                     }
@@ -372,6 +495,40 @@ impl Archive {
                     ) => {
                         head.extend(rar5_service(b"CMT", comment));
                     }
+                    Some(Comment::FlaggedAsADirectory {
+                        text,
+                        method,
+                        continued_after,
+                    }) => {
+                        let named = Entry::named(b"CMT", text);
+                        let flagged = Entry {
+                            kind: EntryKind::Directory,
+                            compression_information: method << 7,
+                            ..if *continued_after {
+                                named.continued_after()
+                            } else {
+                                named
+                            }
+                        };
+                        head.extend(rar5_record(RAR5_SERVICE, &flagged));
+                    }
+                    Some(Comment::PackedInAServiceHeader {
+                        text,
+                        packed,
+                        checksummed,
+                    }) => {
+                        head.extend(rar5_record(
+                            RAR5_SERVICE,
+                            &Entry {
+                                checksum: if *checksummed {
+                                    Checksum::Stored
+                                } else {
+                                    Checksum::Absent
+                                },
+                                ..Entry::named(b"CMT", text).packed_as(packed.clone())
+                            },
+                        ));
+                    }
                 }
                 head
             }
@@ -401,10 +558,26 @@ impl Archive {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Checksum {
+    Stored,
+    Absent,
+}
+
 #[derive(Debug, Clone)]
 pub enum Comment {
     InAServiceHeader(Vec<u8>),
     InTheMainHeader(Vec<u8>),
+    PackedInAServiceHeader {
+        text: Vec<u8>,
+        packed: Vec<u8>,
+        checksummed: bool,
+    },
+    FlaggedAsADirectory {
+        text: Vec<u8>,
+        method: u64,
+        continued_after: bool,
+    },
 }
 
 const RAR4_HAS_OLD_STYLE_COMMENT: u16 = 0x0002;
@@ -550,7 +723,16 @@ fn rar4_record(kind: u8, entry: &Entry, extra_flags: u16) -> Vec<u8> {
     record
 }
 
+const RAR5_DICTIONARY_SHIFT: u64 = 10;
+const RAR5_DICTIONARY_MASK: u64 = 0x0f;
+const RAR5_VERSION_MASK: u64 = 0x3f;
+const RAR5_METHOD_MASK: u64 = 0x07;
+
 fn rar4_file(entry: &Entry) -> Vec<u8> {
+    assert!(
+        entry.packed.is_none(),
+        "packed data is RAR 5 compressed data; the RAR 4 writer stores entries only"
+    );
     let kind = if entry.kind == EntryKind::Service {
         RAR4_SERVICE
     } else {
@@ -611,7 +793,11 @@ fn rar5_extra_record(kind: u64, data: &[u8]) -> Vec<u8> {
 }
 
 fn rar5_record(kind: u64, entry: &Entry) -> Vec<u8> {
-    let mut file_flags = RAR5_CRC_PRESENT;
+    let mut file_flags = if entry.checksum == Checksum::Stored {
+        RAR5_CRC_PRESENT
+    } else {
+        0
+    };
     if entry.kind == EntryKind::Directory {
         file_flags |= RAR5_DIRECTORY;
     }
@@ -625,14 +811,11 @@ fn rar5_record(kind: u64, entry: &Entry) -> Vec<u8> {
         entry.declared()
     }));
     fields.extend(vint(0x20));
-    fields.extend(crc32(&entry.data).to_le_bytes());
-    let method = if entry.compressed {
-        RAR5_BEST_METHOD
-    } else {
-        0
-    };
-    let version = 0;
-    fields.extend(vint(version | (method << 7)));
+    if entry.checksum == Checksum::Stored {
+        fields.extend(crc32(&entry.data).to_le_bytes());
+    }
+    let method = if entry.compressed { entry.method } else { 0 };
+    fields.extend(vint(entry.compression_information | (method << 7)));
     fields.extend(vint(match entry.host {
         Host::Windows => RAR5_HOST_WINDOWS,
         Host::Unix => RAR5_HOST_UNIX,
@@ -665,9 +848,9 @@ fn rar5_record(kind: u64, entry: &Entry) -> Vec<u8> {
         Split::ContinuedFromBefore => RAR5_SPLIT_BEFORE,
         Split::ContinuedAfter => RAR5_SPLIT_AFTER,
     };
-    let packed = u64::try_from(entry.data.len()).unwrap();
+    let packed = u64::try_from(entry.stored().len()).unwrap();
     let mut record = rar5_block(kind, flags, &fields, &extra, Some(packed));
-    record.extend_from_slice(&entry.data);
+    record.extend_from_slice(entry.stored());
     record
 }
 

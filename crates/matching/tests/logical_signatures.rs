@@ -307,6 +307,7 @@ fn settings(potentially_unwanted: bool, categories: UnwantedCategories<'_>) -> P
         unwanted_categories: categories,
         every_match: true,
         largest_object_for_regular_expressions: None,
+        most_files: None,
     }
 }
 
