@@ -4,9 +4,9 @@
 use debar_formats::{ProgramBounds, TriggerFacts, run_program};
 use debar_image::{
     Argument, ArgumentRange, Arithmetic, Comparison, DivisionOverflow, Fact, FactField, FactRegion,
-    GlobalSpan, HostCall, Operand, PointerNumbering, ProgramBody, ProgramFunction, ProgramGlobals,
-    ProgramInstruction, ProgramKind, ProgramRules, Shift, SignatureProgram, SignatureProgramId,
-    SignaturePrograms, Width, build_program_section,
+    GlobalSpan, HostCall, Indicator, NameClasses, Operand, PointerNumbering, ProgramBody,
+    ProgramFunction, ProgramGlobals, ProgramInstruction, ProgramKind, ProgramRules, Shift,
+    SignatureProgram, SignatureProgramId, SignaturePrograms, Width, build_program_section,
 };
 
 const FRAME_BYTES: u32 = 96;
@@ -263,6 +263,10 @@ fn rules() -> ProgramRules {
         }],
         most_active_frames: 64,
         largest_frame: 4_096,
+        name_classes: NameClasses {
+            by_prefix: Vec::new(),
+            otherwise: Indicator::Strong,
+        },
     }
 }
 

@@ -8,9 +8,9 @@ use debar_formats::{
 };
 use debar_image::{
     Argument, ArgumentRange, Arithmetic, DivisionOverflow, Fact, FactField, FactRegion, GlobalSpan,
-    HostCall, Operand, PointerNumbering, ProgramBody, ProgramFunction, ProgramGlobals,
-    ProgramInstruction as I, ProgramKind, ProgramRules, SignatureProgram, SignatureProgramId,
-    SignaturePrograms, Width, build_program_section,
+    HostCall, Indicator, NameClasses, Operand, PointerNumbering, ProgramBody, ProgramFunction,
+    ProgramGlobals, ProgramInstruction as I, ProgramKind, ProgramRules, SignatureProgram,
+    SignatureProgramId, SignaturePrograms, Width, build_program_section,
 };
 use debar_platform::input::{InputError, ObjectBytes};
 
@@ -40,6 +40,10 @@ fn rules() -> ProgramRules {
         }],
         most_active_frames: 10_001,
         largest_frame: 65_535,
+        name_classes: NameClasses {
+            by_prefix: Vec::new(),
+            otherwise: Indicator::Strong,
+        },
     }
 }
 
