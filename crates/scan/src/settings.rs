@@ -1,7 +1,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use debar_formats::LARGEST_WRITE_PAST_A_LIMIT;
+use debar_formats::{LARGEST_WRITE_PAST_A_LIMIT, UnprovedExtraContent};
 use debar_matching::{HashSettings, MatchingBounds, UnwantedCategories};
 
 use crate::process_spill::ProcessSpill;
@@ -177,6 +177,7 @@ pub struct ScanSettings<'s> {
     pub facts: Facts,
     pub not_scanned: NotScannedRecords,
     pub object_steps: ObjectSteps,
+    pub unproved_extra_content: UnprovedExtraContent,
     pub spill: SpillOfTheProcess<'s>,
 }
 

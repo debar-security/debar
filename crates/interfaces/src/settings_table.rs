@@ -126,6 +126,7 @@ pub enum SettingId {
     PotentiallyUnwanted,
     HeuristicPrecedence,
     RawOnly,
+    UnprovedExtraContent,
     OutputFormat,
     ScansAtOnce,
     WalkDepth,
@@ -212,7 +213,7 @@ const SCAN_SPEED_SIZING: &str = "processor time grows in proportion to the bytes
 
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn settings_table() -> [Setting; 49] {
+pub fn settings_table() -> [Setting; 50] {
     [
         Setting {
             id: SettingId::FileSize,
@@ -669,6 +670,16 @@ pub fn settings_table() -> [Setting; 49] {
             setting: "raw-only",
             kind: Kind::Switch { default: false },
             does: "Types each object and matches its raw bytes once against the signatures for any kind, with no format module, no object found inside it and no other pass.",
+            bound: Bound::NotABound,
+            per_request: PerRequest::Allowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::UnprovedExtraContent,
+            scope: Scope::Matching,
+            setting: "unproved-extra-content",
+            kind: Kind::Switch { default: false },
+            does: "Also scans extra content whose kind no comparison with the reference scanner has proved yet, such as a RAR comment the reference drops. Off, that content is not scanned and the scan names the limit its format gives for it, so it is not wholly scanned; a detection in it could be a false positive nothing has ruled out.",
             bound: Bound::NotABound,
             per_request: PerRequest::Allowed,
             applies: Applies::Live,

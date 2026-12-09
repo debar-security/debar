@@ -20,7 +20,7 @@ mod settings;
 mod sightings;
 mod typing;
 
-pub use debar_formats::{Limit, StoreFault};
+pub use debar_formats::{Limit, StoreFault, UnprovedExtraContent};
 pub use debar_matching::{ScanStop, StopReason};
 pub use debar_platform::spill::Shortage;
 pub use format_modules::FormatModules;

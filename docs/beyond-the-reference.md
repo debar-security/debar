@@ -126,10 +126,10 @@ Each case is one `##` section with the same fields, in this order:
 
 ## A RAR comment the reference scanner drops is scanned
 
-- **Debar reports**: the detections in a RAR archive's stored comment that the reference scanner drops: one whose data fails its checksum, one in an archive whose headers up to and including the first file header fail theirs, and one refused by its own header, such as a RAR 7 comment. The comment is extra content (`specs/extra-content.lazyspec.md`): it is scanned after every other object of the file, under its own limits, and `damaged-structure` is still named.
+- **Debar reports**: with `matching.unproved-extra-content` on (it is off by default), the detections in a RAR archive's stored comment that the reference scanner drops: one whose data fails its checksum, one in an archive whose headers up to and including the first file header fail theirs, and one refused by its own header, such as a RAR 7 comment. The comment is extra content (`specs/extra-content.lazyspec.md`): it is scanned after every other object of the file, under its own limits, and `damaged-structure` is still named. Off, the comment is not scanned and `damaged-structure` is named, so the file is not wholly scanned.
 - **The reference scanner reports**: nothing for that comment.
-- **Settings that matter**: RAR archive scanning on (the default), and `limits.extra-files`, `limits.extra-size` and `limits.added-scan-time`.
-- **Proved by**: `specs/rar-archives.lazyspec.md`, "A RAR's Comment Is Scanned Before Its Entries".
+- **Settings that matter**: RAR archive scanning on (the default), `matching.unproved-extra-content` on, and `limits.extra-files`, `limits.extra-size` and `limits.added-scan-time`.
+- **Proved by**: `specs/rar-archives.lazyspec.md`, "A RAR's Comment Is Scanned Before Its Entries", and `specs/extra-content.lazyspec.md`, "Extra Content No Comparison Has Proved Is Scanned Only When matching.unproved-extra-content Is On". It is off by default because no independent extractor shows such a comment to be in the file, so the comparison harness cannot prove a detection in it.
 - **Never a false positive because**: each detection is one the reference scanner makes on the same comment text in an archive whose checksums hold.
 
 ## A RAR 5 self-extracting archive is opened

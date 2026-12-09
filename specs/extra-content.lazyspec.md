@@ -26,3 +26,11 @@ What Debar scans beyond what the signature format's reference scanner scans, and
 - `limits.extra-size` takes no `unbounded`, and a value over 1 GiB is refused, since extra content is held in memory.
 - A file whose hash is listed as a false positive is `clean`, however much extra content they leave out.
 - None of them changes what the file's other objects give.
+
+## Extra Content No Comparison Has Proved Is Scanned Only When matching.unproved-extra-content Is On
+
+- A RAR comment the reference drops is extra content no comparison has proved.
+- `matching.unproved-extra-content` is off by default.
+- Off, such content is not scanned, the limit its format names for it is named among the limits reached, and the scan is not wholly scanned.
+- On, it is scanned as extra content, under the extra-content limits.
+- `debar comparison-report --unproved-extra-content` turns it on for that report.

@@ -61,6 +61,13 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: Not built yet. Built in three steps, each its own pull request after the header walk ([#286](https://github.com/debar-security/debar/issues/286)) and the self-extractors ([#294](https://github.com/debar-security/debar/issues/294)): the RAR 5 decoder, then the RAR 2.9 to 4.x decoder, then RAR 1.5, 2.x, 1.3 and 1.4.
 - **Status**: Not yet. Planned next, in that order.
 
+## RAR comments the reference scanner drops
+
+- **What**: A RAR archive comment whose data fails its checksum, one in an archive whose headers up to and including its first file header fail theirs, and one its own header refuses, such as a RAR 7 comment.
+- **What Debar does instead**: With `matching.unproved-extra-content` off, the default, the comment is not scanned, as the reference scanner does not scan it, and the scan names `damaged-structure` among the limits reached, so it is not wholly scanned. On, it is scanned as extra content (`specs/extra-content.lazyspec.md`, "Extra Content No Comparison Has Proved Is Scanned Only When matching.unproved-extra-content Is On").
+- **Why**: No independent extractor shows such a comment to be in the file, so the comparison harness cannot prove a detection in it beyond the reference's (Constitution §1); scanning it by default waits for that proof.
+- **Status**: Off by default; on by `matching.unproved-extra-content`.
+
 ## RAR file headers before the main header
 
 - **What**: A file header, comment or service data that comes before a RAR archive's main header.

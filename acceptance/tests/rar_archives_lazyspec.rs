@@ -423,6 +423,45 @@ fn a_comment_refused_for_depth_ends_the_walk(comment: &[u8], file: &[u8]) {
     }
 }
 
+fn a_dropped_comment_is_scanned_only_with_unproved_extra_content(comment: &[u8], file: &[u8]) {
+    const REQUIREMENT: &str = "A RAR's Comment Is Scanned Before Its Entries";
+    for format in Format::ALL {
+        let (directory, compiled) = databases("rar-comment-damaged", "");
+        let mut damaged = Archive::new(format, &[Entry::file("file.txt", file)])
+            .with_comment(comment)
+            .bytes();
+        let in_the_comment = position_of(&damaged, b"words past");
+        damaged[in_the_comment] = b'W';
+
+        let left_out = objects(&directory, &compiled.image, &damaged, &[]);
+        let found = objects(
+            &directory,
+            &compiled.image,
+            &damaged,
+            &["--unproved-extra-content"],
+        );
+
+        let damaged_text = b"a comment holding INNERBODYTEXT\0";
+        assert_eq!(
+            hashes(&members(&left_out)),
+            [sha256(file)],
+            "{REQUIREMENT} {format:?}"
+        );
+        assert_eq!(
+            hashes(&members(&found)),
+            [sha256(file), sha256(damaged_text)],
+            "{REQUIREMENT} {format:?}"
+        );
+        for reported in [&left_out, &found] {
+            assert_eq!(
+                limits(&reported[0]),
+                ["damaged-structure"],
+                "{REQUIREMENT} {format:?}"
+            );
+        }
+    }
+}
+
 fn a_comment_is_withheld_when_an_opening_header_is_broken(comment: &[u8]) {
     const REQUIREMENT: &str = "A RAR's Comment Is Scanned Before Its Entries";
     let text = b"a comment holding INNERBODYTEXT\0";
@@ -465,12 +504,20 @@ fn a_comment_is_withheld_when_an_opening_header_is_broken(comment: &[u8]) {
             .bytes();
         archive.extend(after_the_comment);
 
-        let found = objects(&directory, &compiled.image, &archive, &[]);
+        let found = objects(
+            &directory,
+            &compiled.image,
+            &archive,
+            &["--unproved-extra-content"],
+        );
         let without_extra_content = debar_scan(
             &directory,
             &compiled.image,
             &archive,
-            &["--limits.extra-files=0"],
+            &[
+                "--limits.extra-files=0",
+                "--matching.unproved-extra-content=true",
+            ],
         );
 
         assert_eq!(
@@ -581,28 +628,7 @@ fn a_rars_comment_is_scanned_before_its_entries() {
         );
     }
 
-    for format in Format::ALL {
-        let (directory, compiled) = databases("rar-comment-damaged", "");
-        let mut damaged = Archive::new(format, &[Entry::file("file.txt", &file)])
-            .with_comment(comment)
-            .bytes();
-        let in_the_comment = position_of(&damaged, b"words past");
-        damaged[in_the_comment] = b'W';
-
-        let found = objects(&directory, &compiled.image, &damaged, &[]);
-
-        let damaged_text = b"a comment holding INNERBODYTEXT\0";
-        assert_eq!(
-            hashes(&members(&found)),
-            [sha256(&file), sha256(damaged_text)],
-            "{REQUIREMENT} {format:?}"
-        );
-        assert_eq!(
-            limits(&found[0]),
-            ["damaged-structure"],
-            "{REQUIREMENT} {format:?}"
-        );
-    }
+    a_dropped_comment_is_scanned_only_with_unproved_extra_content(comment, &file);
 
     let (directory, compiled) = databases("rar-comment-old-style", "");
     let old_style = Archive::new(Format::Rar4, &[Entry::file("file.txt", &file)])
@@ -618,7 +644,12 @@ fn a_rars_comment_is_scanned_before_its_entries() {
 
     let mut broken_main_header = old_style;
     broken_main_header[RAR4_MAIN_HEADER_RESERVED_AT] ^= 0xff;
-    let found = objects(&directory, &compiled.image, &broken_main_header, &[]);
+    let found = objects(
+        &directory,
+        &compiled.image,
+        &broken_main_header,
+        &["--unproved-extra-content"],
+    );
     assert_eq!(
         hashes(&members(&found)),
         [sha256(&file), sha256(b"a comment holding INNERBODYTEXT\0")],

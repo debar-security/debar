@@ -3,7 +3,7 @@ use std::collections::VecDeque;
 
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::context::{ModuleContext, PartOutcome};
+use crate::context::{ModuleContext, PartOutcome, UnprovedExtraContent};
 use crate::facts::{EncryptedContent, Fact};
 use crate::limits::Limit;
 use crate::module::{
@@ -316,6 +316,9 @@ impl<'o> Entries<'o> {
             || !self.check_holds(comment)?
         {
             self.not_scanned(NotScanned::Damaged, context);
+            if context.unproved_extra_content() == UnprovedExtraContent::LeftOut {
+                return Ok(());
+            }
             FoundBy::DebarAlone
         } else {
             self.found_by()

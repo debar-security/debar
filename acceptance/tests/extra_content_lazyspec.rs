@@ -273,6 +273,7 @@ fn a_walk_past_the_reference_out_of_time_leaves_the_next_member_scanned(
 const LARGEST_COMMENT: usize = 16 * 1024 * 1024 - 4096;
 const ROOM_OVER_THE_REQUIRED_SCAN_TIME: u64 = 5;
 const REGENERATED_ON_EVERY_READ: &str = "--memory.produced-bytes=0B";
+const SCANNING_UNPROVED_EXTRA_CONTENT: &str = "--matching.unproved-extra-content=true";
 
 fn gzipped_with_its_first_file_header_damaged(archive: &Archive) -> Vec<u8> {
     let mut bytes = archive.bytes();
@@ -342,6 +343,7 @@ fn a_dropped_comment_is_decoded_beyond_the_required_scan_time(
         &[
             &format!("--limits.scan-time={allowed}ms"),
             "--limits.added-scan-time=1ms",
+            SCANNING_UNPROVED_EXTRA_CONTENT,
             REGENERATED_ON_EVERY_READ,
         ],
     );
@@ -528,8 +530,13 @@ fn limits_extra_files_limits_extra_size_and_limits_added_scan_time_leave_extra_c
     let in_the_comment = position_of(&dropped_comment, b"words");
     dropped_comment[in_the_comment] = b'W';
 
-    let at_the_defaults = debar_scan(&directory, &comment_compiled.image, &dropped_comment, &[]);
-    let mut found = at_the_defaults.detections.clone();
+    let scanned = debar_scan(
+        &directory,
+        &comment_compiled.image,
+        &dropped_comment,
+        &[SCANNING_UNPROVED_EXTRA_CONTENT],
+    );
+    let mut found = scanned.detections.clone();
     found.sort();
     assert_eq!(found, [INNER, MEMBER], "{REQUIREMENT}");
 
@@ -537,7 +544,7 @@ fn limits_extra_files_limits_extra_size_and_limits_added_scan_time_leave_extra_c
         &directory,
         &comment_compiled.image,
         &dropped_comment,
-        &["--limits.extra-size=0B"],
+        &["--limits.extra-size=0B", SCANNING_UNPROVED_EXTRA_CONTENT],
     );
     assert_eq!(left_out.verdict, "detected", "{REQUIREMENT}");
     assert_eq!(left_out.detections, [INNER], "{REQUIREMENT}");
@@ -545,4 +552,79 @@ fn limits_extra_files_limits_extra_size_and_limits_added_scan_time_leave_extra_c
         left_out.limits_named.contains(&"extra-size".to_owned()),
         "{REQUIREMENT}"
     );
+}
+
+#[test]
+fn extra_content_no_comparison_has_proved_is_scanned_only_when_matching_unproved_extra_content_is_on()
+ {
+    const REQUIREMENT: &str = "Extra Content No Comparison Has Proved Is Scanned Only When matching.unproved-extra-content Is On";
+    let clean = b"a file with nothing in it\n";
+    let comment_object = b"a comment holding MEMBERBODY and Words\0";
+    let (directory, compiled) =
+        databases("extra-content-unproved", comment_object, b"INNERBODYTEXT");
+    let mut dropped_comment = Archive::new(Format::Rar4, &[Entry::file("file.txt", clean)])
+        .with_comment(b"a comment holding MEMBERBODY and words")
+        .bytes();
+    let in_the_comment = position_of(&dropped_comment, b"words");
+    dropped_comment[in_the_comment] = b'W';
+
+    let at_the_defaults = debar_scan(&directory, &compiled.image, &dropped_comment, &[]);
+    let off = debar_scan(
+        &directory,
+        &compiled.image,
+        &dropped_comment,
+        &["--matching.unproved-extra-content=false"],
+    );
+    let on = debar_scan(
+        &directory,
+        &compiled.image,
+        &dropped_comment,
+        &[SCANNING_UNPROVED_EXTRA_CONTENT],
+    );
+
+    for left_out in [&at_the_defaults, &off] {
+        assert_eq!(left_out.verdict, "incomplete", "{REQUIREMENT}");
+        assert!(left_out.detections.is_empty(), "{REQUIREMENT}");
+        assert_eq!(
+            left_out.limits_named,
+            ["damaged-structure"],
+            "{REQUIREMENT}"
+        );
+    }
+    assert_eq!(on.verdict, "detected", "{REQUIREMENT}");
+    assert_eq!(on.detections, [MEMBER], "{REQUIREMENT}");
+    assert!(
+        on.limits_named.contains(&"damaged-structure".to_owned()),
+        "{REQUIREMENT}"
+    );
+    let at_no_extra_files = debar_scan(
+        &directory,
+        &compiled.image,
+        &dropped_comment,
+        &[SCANNING_UNPROVED_EXTRA_CONTENT, "--limits.extra-files=0"],
+    );
+    assert!(at_no_extra_files.detections.is_empty(), "{REQUIREMENT}");
+    assert!(
+        at_no_extra_files
+            .limits_named
+            .contains(&"extra-files".to_owned()),
+        "{REQUIREMENT}"
+    );
+
+    let input = directory.join("dropped-comment");
+    write_file(&input, &dropped_comment).unwrap();
+    for (options, comment_reported) in [
+        (vec!["--every-match"], false),
+        (vec!["--every-match", "--unproved-extra-content"], true),
+    ] {
+        let found =
+            comparison_report_objects(&compiled.image, &options, &input, &directory).unwrap();
+        assert_eq!(
+            found
+                .iter()
+                .any(|object| object["sha256"] == sha256(comment_object)),
+            comment_reported,
+            "{REQUIREMENT} {options:?}"
+        );
+    }
 }

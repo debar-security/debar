@@ -33,6 +33,14 @@ pub struct ModuleContext<'s> {
     produced_bytes_held: ProducedBytesHeld,
     store: Option<&'s dyn ByteStore>,
     work_beyond_the_reference: Option<&'s dyn WorkBeyondTheReference>,
+    unproved_extra_content: UnprovedExtraContent,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum UnprovedExtraContent {
+    #[default]
+    LeftOut,
+    Scanned,
 }
 
 pub trait WorkBeyondTheReference {
@@ -108,6 +116,7 @@ impl<'s> ModuleContext<'s> {
             produced_bytes_held: produced_bytes_held.clone(),
             store: None,
             work_beyond_the_reference: None,
+            unproved_extra_content: UnprovedExtraContent::LeftOut,
         }
     }
 
@@ -118,6 +127,20 @@ impl<'s> ModuleContext<'s> {
     ) -> Self {
         self.work_beyond_the_reference = Some(work);
         self
+    }
+
+    #[must_use]
+    pub const fn treating_unproved_extra_content(
+        mut self,
+        unproved_extra_content: UnprovedExtraContent,
+    ) -> Self {
+        self.unproved_extra_content = unproved_extra_content;
+        self
+    }
+
+    #[must_use]
+    pub const fn unproved_extra_content(&self) -> UnprovedExtraContent {
+        self.unproved_extra_content
     }
 
     #[must_use]
