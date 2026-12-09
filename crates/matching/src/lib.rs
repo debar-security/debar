@@ -19,6 +19,7 @@ mod plug_in_matching;
 mod released_bytes;
 mod scan_stop;
 mod second_pass_search;
+mod types_found;
 
 mod verification;
 mod whole_object;
@@ -45,7 +46,7 @@ pub use logical_state::{
     LogicalEvent, LogicalFindings, ObjectContext, ProgramTrigger, SignatureOutcome,
     SubsignatureFacts, UnwantedCategories,
 };
-pub use matching_bounds::{DEFAULT_WAITING_CANDIDATES, MatchingBounds};
+pub use matching_bounds::{DEFAULT_HELD_TYPE_FINDS, DEFAULT_WAITING_CANDIDATES, MatchingBounds};
 pub use pattern_scan::{
     GroupSelection, MatchedGroups, PatternDetection, PatternOutcomes, PatternRequest, PatternScan,
     PatternScanError, PatternSettings, ScanEnd, ScanProgress, SecondPassRoute, TypeFound,
@@ -54,5 +55,6 @@ pub use pattern_scan::{
 pub use released_bytes::ObjectSource;
 pub use scan_stop::{ScanStop, StopReason};
 pub use second_pass_search::{DEFAULT_SECOND_PASS_PROGRAMS, largest_armed_search_bytes};
+pub use types_found::TypeFindsHeld;
 pub use whole_object::{ChargedObjectBytes, DEFAULT_WHOLE_OBJECT_BYTES};
 pub use work_meter::{ByteWork, SetupWork, WorkMeter};

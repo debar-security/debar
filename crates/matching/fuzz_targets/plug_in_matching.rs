@@ -67,6 +67,7 @@ fn fuzzed(data: &[u8]) {
             unwanted_categories: UnwantedCategories::Every,
             every_match: true,
             largest_object_for_regular_expressions: (choice & 1 == 0).then_some(64),
+            most_files: None,
         },
         object_length: ObjectBytes::length(object),
         context: ObjectContext::TOP_LEVEL,

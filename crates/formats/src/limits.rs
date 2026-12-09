@@ -33,6 +33,8 @@ pub enum Limit {
     RegularExpressionStack,
     RegularExpressionInstructionsPerStep,
     WaitingCandidates,
+    HeldTypeFinds,
+    TypeFindsLeftOut,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
