@@ -9,8 +9,8 @@ use debar_platform::spill::Shortage;
 use debar_platform::threads::{Continue, ThreadCount, ThreadsError, each_as_it_finishes};
 use debar_platform::walk::{SkipReason, WalkFailure, Walked, walk};
 use debar_scan::{
-    Completion, LayerId, Limit, ScanFailure, ScanReport, ScanSettings, StoreFault, Unobserved,
-    Verdict, scan,
+    Completion, LayerId, Limit, ScanFailure, ScanReport, ScanSettings, StopReason, StoreFault,
+    Unobserved, Verdict, scan,
 };
 use serde_json::{Map, Value, json};
 
@@ -90,6 +90,8 @@ pub enum FileErrorKind {
     SpillUnreadable,
     StoreBoundExceeded,
     StreamTooLarge,
+    ShuttingDown,
+    ScanWallTime,
     ScanFailed,
 }
 
@@ -108,6 +110,8 @@ impl FileErrorKind {
             Self::SpillUnreadable => "spill-unreadable",
             Self::StoreBoundExceeded => "store-bound-exceeded",
             Self::StreamTooLarge => "stream-too-large",
+            Self::ShuttingDown => StopReason::ShuttingDown.name(),
+            Self::ScanWallTime => StopReason::ScanWallTime.name(),
             Self::ScanFailed => "scan-failed",
         }
     }
@@ -249,7 +253,7 @@ pub(crate) fn scan_one(
         {
             refused_for_its_size(path)
         }
-        Ok(file) => result_of(
+        Ok(file) => file_result(
             path,
             permits.holding_one(|| scan(image, &file, settings, &mut Unobserved)),
         ),
@@ -289,7 +293,8 @@ fn refused_for_its_size(path: PathBuf) -> FileResult {
     }
 }
 
-fn result_of(path: PathBuf, report: ScanReport) -> FileResult {
+#[must_use]
+pub fn file_result(path: PathBuf, report: ScanReport) -> FileResult {
     let detections: Vec<String> = report
         .reported
         .into_iter()
@@ -333,6 +338,7 @@ fn result_of(path: PathBuf, report: ScanReport) -> FileResult {
                     ScanFailure::Store(fault) => {
                         failed_in_the_store(path, &fault, detections, not_scanned)
                     }
+                    ScanFailure::Stopped(reason) => stopped(path, reason, detections, not_scanned),
                     failure => FileResult::Failed {
                         path,
                         kind: FileErrorKind::ScanFailed,
@@ -371,7 +377,28 @@ fn bound_that_ended(failure: &ScanFailure) -> Option<(&'static str, SettingId)> 
         | ScanFailure::ContainerEntries(_)
         | ScanFailure::PartOutsideItsObject { .. }
         | ScanFailure::ProducedBeyondRoom { .. }
-        | ScanFailure::Store(_) => None,
+        | ScanFailure::Store(_)
+        | ScanFailure::Stopped(_) => None,
+    }
+}
+
+fn stopped(
+    path: PathBuf,
+    reason: StopReason,
+    detections: Vec<String>,
+    not_scanned: Vec<NotScanned>,
+) -> FileResult {
+    let (kind, retryable) = match reason {
+        StopReason::ShuttingDown => (FileErrorKind::ShuttingDown, true),
+        StopReason::ScanWallTime => (FileErrorKind::ScanWallTime, false),
+    };
+    FileResult::Failed {
+        path,
+        kind,
+        message: ScanFailure::Stopped(reason).to_string(),
+        retryable,
+        detections,
+        not_scanned,
     }
 }
 
@@ -416,6 +443,10 @@ fn setting_bounding(limit: Limit) -> Option<String> {
         Limit::LargestDecodedFolder
         | Limit::UndecodedCompression
         | Limit::DamagedStructure
+        | Limit::MissingVolume
+        | Limit::AlternateDataStream
+        | Limit::ServiceData
+        | Limit::Encrypted
         | Limit::LargestHashedSection
         | Limit::EmailLineFolds
         | Limit::EmailHeaderBytes

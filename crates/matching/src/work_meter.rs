@@ -3,6 +3,8 @@ use std::rc::Rc;
 
 use debar_platform::input::InputError;
 
+use crate::scan_stop::{ScanStop, StopReason};
+
 const PARTS_OF_A_UNIT: u64 = 1024;
 const BYTES_READ_FOR_A_UNIT: u64 = 1024;
 const BYTES_DECODED_FOR_A_UNIT: u64 = 256;
@@ -24,6 +26,8 @@ const INSTRUCTIONS_FOR_AN_LZMA2_DECODER: u64 = 770;
 const INSTRUCTIONS_FOR_AN_LZMA_MODEL: u64 = 3_900;
 const INSTRUCTIONS_FOR_AN_LZMA_LITERAL_CODER: u64 = 134;
 const WORK_REFUSED: u64 = 1 << 63;
+const WORK_BETWEEN_STOP_CHECKS: u64 = 4_096;
+const PARTS_BETWEEN_STOP_CHECKS: u64 = WORK_BETWEEN_STOP_CHECKS * PARTS_OF_A_UNIT;
 const PARTS_FOR_A_BYTE_MATCHED_BEYOND_ITS_READ: u64 = PARTS_OF_A_UNIT - PARTS_FOR_A_BYTE_READ;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,12 +106,16 @@ fn as_count(count: usize) -> u64 {
     u64::try_from(count).unwrap_or(u64::MAX)
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 struct Tally {
     spent_parts: Cell<u64>,
     reserved_parts: Cell<u64>,
     charging: Cell<bool>,
     stopping: Cell<bool>,
+    checked_past: Cell<u64>,
+    next_stop_check: Cell<u64>,
+    stop: Option<ScanStop>,
+    stopped_for: Cell<Option<StopReason>>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -126,7 +134,7 @@ impl ReservedWork<'_> {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct WorkMeter {
     tally: Rc<Tally>,
     allowed: Option<u64>,
@@ -145,15 +153,79 @@ impl WorkMeter {
     }
 
     fn of(allowed: Option<u64>) -> Self {
-        Self {
+        Self::stopped_by(allowed, None)
+    }
+
+    #[must_use]
+    pub fn stopped_by(allowed: Option<u64>, stop: Option<ScanStop>) -> Self {
+        let allowed_parts = allowed.map(|units| units.saturating_mul(PARTS_OF_A_UNIT));
+        let next_stop_check = if stop.is_some() {
+            PARTS_BETWEEN_STOP_CHECKS
+        } else {
+            u64::MAX
+        };
+        let work = Self {
             tally: Rc::new(Tally {
                 spent_parts: Cell::new(0),
                 reserved_parts: Cell::new(0),
                 charging: Cell::new(true),
                 stopping: Cell::new(true),
+                checked_past: Cell::new(allowed_parts.unwrap_or(u64::MAX).min(next_stop_check)),
+                next_stop_check: Cell::new(next_stop_check),
+                stop,
+                stopped_for: Cell::new(None),
             }),
             allowed,
-            allowed_parts: allowed.map(|units| units.saturating_mul(PARTS_OF_A_UNIT)),
+            allowed_parts,
+        };
+        work.stop_seen_now();
+        work
+    }
+
+    #[must_use]
+    pub fn stopped_for(&self) -> Option<StopReason> {
+        self.tally.stopped_for.get()
+    }
+
+    #[must_use]
+    pub fn asked_to_stop(&self) -> bool {
+        self.tally
+            .stop
+            .as_ref()
+            .is_some_and(|stop| stop.requested().is_some())
+    }
+
+    fn stop_seen_now(&self) -> Option<StopReason> {
+        let stop = self.tally.stop.as_ref()?;
+        if let Some(reason) = self.tally.stopped_for.get() {
+            return Some(reason);
+        }
+        if self.refused_before_any_stop() {
+            return None;
+        }
+        let reason = stop.checked_at_work(self.spent())?;
+        self.tally.stopped_for.set(Some(reason));
+        self.tally
+            .spent_parts
+            .set(self.tally.spent_parts.get() | WORK_REFUSED);
+        Some(reason)
+    }
+
+    fn check_past(&self) {
+        let allowance = match self.allowed_parts {
+            Some(allowed) if self.tally.stopping.get() => allowed,
+            Some(_) | None => u64::MAX,
+        };
+        self.tally
+            .checked_past
+            .set(allowance.min(self.tally.next_stop_check.get()));
+    }
+
+    fn stop_checked_at(&self, spent: u64) {
+        if self.tally.stop.is_some() && spent >= self.tally.next_stop_check.get() {
+            self.tally
+                .next_stop_check
+                .set(spent.saturating_add(PARTS_BETWEEN_STOP_CHECKS));
         }
     }
 
@@ -171,6 +243,9 @@ impl WorkMeter {
 
     #[must_use]
     pub fn reserve(&self, most_units: u64) -> u64 {
+        if self.tally.stop.is_some() && self.stop_seen_now().is_some() {
+            return 0;
+        }
         let charging = self.tally.charging.get();
         let spent = self.tally.spent_parts.get();
         let room = match self.allowed_parts {
@@ -246,8 +321,8 @@ impl WorkMeter {
             return Ok(());
         }
         let spent = self.tally.spent_parts.get().saturating_add(parts);
-        if self.spent_past_the_allowance(spent) && self.tally.stopping.get() {
-            return self.drawn_from_the_reservation_or_refused(spent);
+        if spent > self.tally.checked_past.get() {
+            return self.charged_at_a_check(spent);
         }
         self.tally.spent_parts.set(spent);
         Ok(())
@@ -255,6 +330,21 @@ impl WorkMeter {
 
     #[cold]
     #[inline(never)]
+    fn charged_at_a_check(&self, spent: u64) -> Result<(), InputError> {
+        if self.stop_seen_now().is_some() {
+            return Err(InputError::WorkSpent);
+        }
+        self.stop_checked_at(spent);
+        let charged = if self.spent_past_the_allowance(spent) && self.tally.stopping.get() {
+            self.drawn_from_the_reservation_or_refused(spent)
+        } else {
+            self.tally.spent_parts.set(spent);
+            Ok(())
+        };
+        self.check_past();
+        charged
+    }
+
     fn drawn_from_the_reservation_or_refused(&self, spent: u64) -> Result<(), InputError> {
         if self.drawn_from_the_reservation(spent) {
             return Ok(());
@@ -280,8 +370,10 @@ impl WorkMeter {
 
     pub fn unstopped_while<T>(&self, work: impl FnOnce() -> T) -> T {
         let was_stopping = self.tally.stopping.replace(false);
+        self.check_past();
         let done = work();
         self.tally.stopping.set(was_stopping);
+        self.check_past();
         done
     }
 
@@ -313,17 +405,145 @@ impl WorkMeter {
     }
 
     #[must_use]
+    #[inline]
     pub fn ran_out(&self) -> bool {
+        self.tally.spent_parts.get() > self.tally.checked_past.get() && self.ran_out_at_a_check()
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn ran_out_at_a_check(&self) -> bool {
+        if self.stop_seen_now().is_some() {
+            return true;
+        }
+        let spent = self.tally.spent_parts.get();
+        self.stop_checked_at(spent);
+        self.check_past();
+        self.past_the_allowance_while_stopping()
+    }
+
+    fn past_the_allowance_while_stopping(&self) -> bool {
         self.tally.charging.get()
             && self.tally.stopping.get()
             && self.spent_past_the_allowance(self.tally.spent_parts.get())
+    }
+
+    fn refused_before_any_stop(&self) -> bool {
+        self.tally.spent_parts.get() & WORK_REFUSED != 0 || self.past_the_allowance_while_stopping()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ByteWork, WorkMeter};
+    use super::{ByteWork, WORK_BETWEEN_STOP_CHECKS, WorkMeter};
     use debar_platform::input::InputError;
+
+    use crate::scan_stop::{ScanStop, StopReason};
+
+    fn charged_until_refused(work: &WorkMeter, most_bytes: u64) -> u64 {
+        let mut charged = 0;
+        while charged < most_bytes
+            && work
+                .charge_bytes_within_the_budget(ByteWork::Read, 1024)
+                .is_ok()
+        {
+            charged = charged.saturating_add(1024);
+        }
+        charged
+    }
+
+    #[test]
+    fn a_requested_stop_refuses_work_within_the_work_between_stop_checks() {
+        let stop = ScanStop::new();
+        let work = WorkMeter::stopped_by(None, Some(stop.clone()));
+        assert_eq!(charged_until_refused(&work, 10 << 20), 10 << 20);
+
+        stop.request(StopReason::ShuttingDown);
+        let charged_after_the_request = charged_until_refused(&work, u64::MAX);
+
+        assert!(charged_after_the_request <= (WORK_BETWEEN_STOP_CHECKS + 1) * 1024);
+        assert_eq!(work.stopped_for(), Some(StopReason::ShuttingDown));
+        assert!(work.ran_out());
+        assert_eq!(work.reserve(10), 0);
+        assert!(matches!(
+            work.charge_bytes_within_the_budget(ByteWork::Read, 1),
+            Err(InputError::WorkSpent)
+        ));
+    }
+
+    #[test]
+    fn a_stop_ends_work_that_the_budget_leaves_unstopped() {
+        let stop = ScanStop::new();
+        let work = WorkMeter::stopped_by(Some(1), Some(stop.clone()));
+        stop.request(StopReason::ScanWallTime);
+
+        let charged = work.unstopped_while(|| charged_until_refused(&work, u64::MAX));
+
+        assert!(charged <= (WORK_BETWEEN_STOP_CHECKS + 1) * 1024);
+        assert_eq!(work.stopped_for(), Some(StopReason::ScanWallTime));
+    }
+
+    #[test]
+    fn a_stop_asked_for_before_the_work_starts_refuses_it_at_once() {
+        let stop = ScanStop::new();
+        stop.request(StopReason::ShuttingDown);
+        let work = WorkMeter::stopped_by(None, Some(stop));
+
+        assert!(work.ran_out());
+        assert_eq!(work.reserve(1), 0);
+        assert_eq!(work.spent(), 0);
+    }
+
+    #[test]
+    fn a_stop_never_asked_for_charges_and_refuses_exactly_as_no_stop() {
+        for allowed in [None, Some(0), Some(1), Some(5_000), Some(9_000)] {
+            let plain = WorkMeter::stopped_by(allowed, None);
+            let stoppable = WorkMeter::stopped_by(allowed, Some(ScanStop::new()));
+            for step in 0..20_000_u64 {
+                let bytes = (step * 7919) % 3000;
+                let (plain_charged, stoppable_charged) = if step % 5 == 0 {
+                    (
+                        plain.reserve(step % 17) > 0 && plain.reserved().burn_a_unit(),
+                        stoppable.reserve(step % 17) > 0 && stoppable.reserved().burn_a_unit(),
+                    )
+                } else if step % 7 == 0 {
+                    plain.release_reservation();
+                    stoppable.release_reservation();
+                    (true, true)
+                } else if step % 11 == 0 {
+                    (
+                        plain.unstopped_while(|| {
+                            plain
+                                .charge_bytes_within_the_budget(ByteWork::Digested, bytes)
+                                .is_ok()
+                        }),
+                        stoppable.unstopped_while(|| {
+                            stoppable
+                                .charge_bytes_within_the_budget(ByteWork::Digested, bytes)
+                                .is_ok()
+                        }),
+                    )
+                } else {
+                    (
+                        plain
+                            .charge_bytes_within_the_budget(ByteWork::Decoded, bytes)
+                            .is_ok(),
+                        stoppable
+                            .charge_bytes_within_the_budget(ByteWork::Decoded, bytes)
+                            .is_ok(),
+                    )
+                };
+                assert_eq!(plain_charged, stoppable_charged, "{allowed:?} at {step}");
+                assert_eq!(plain.spent(), stoppable.spent(), "{allowed:?} at {step}");
+                assert_eq!(
+                    plain.ran_out(),
+                    stoppable.ran_out(),
+                    "{allowed:?} at {step}"
+                );
+            }
+            assert_eq!(stoppable.stopped_for(), None);
+        }
+    }
 
     #[test]
     fn work_done_while_uncharged_is_not_charged_and_never_runs_out() {

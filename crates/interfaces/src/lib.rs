@@ -37,7 +37,7 @@ pub mod commands {
         ComparisonReportError, ReadyImageError, ready_image, write_comparison_report,
     };
     pub use crate::effective_settings::CommandSettings;
-    pub use crate::file_results::{ScanEnd, scan_exit_code, terminal_safe};
+    pub use crate::file_results::{ScanEnd, file_result, scan_exit_code, terminal_safe};
     pub use crate::image_check::check_image_as_a_scanner_would;
     pub use crate::matched_content_lines::{MatchedContentError, matched_content_lines};
     pub use crate::scan_measurement::{ScanMeasurementError, measure_scan};
