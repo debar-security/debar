@@ -159,6 +159,9 @@ pub enum Bound {
         bounds: &'static str,
         sizing: &'static str,
     },
+    Grant {
+        grants: &'static str,
+    },
     NotABound,
 }
 
@@ -700,7 +703,7 @@ pub fn settings_table() -> [Setting; 53] {
             kind: Kind::Moment,
             does: "The moment at which a Windows executable's signer certificate must be valid for its Authenticode signature to trust the file, when the signature carries no legacy countersignature (one that is present but does not verify keeps the signature from trusting the file at any moment, and one that verifies trusts it at any moment). `scan-time`, the default, is the time each scan runs, read once per scan, so a signer's certificate expiring can change a file's verdict from one day to the next. `databases` is the newest build time the loaded signed databases record, an unsigned database's never counting; with none recorded, such a signature never trusts the file. A fixed moment, in RFC 3339 or as seconds since 1970-01-01T00:00:00Z, gives the same verdict for the same file, databases and settings on every run.",
             bound: Bound::NotABound,
-            per_request: PerRequest::Allowed,
+            per_request: PerRequest::NotAllowed,
             applies: Applies::Live,
         },
         Setting {
@@ -709,7 +712,9 @@ pub fn settings_table() -> [Setting; 53] {
             setting: "certificate-trust",
             kind: Kind::Switch { default: true },
             does: "Lets a Windows executable whose Authenticode signature verifies through a trusting certificate rule be trusted, reported with no detection and not scanned. Turned off, no file is trusted by a certificate rule and every such executable is scanned as any other, while blocking certificate rules still detect: for an operator who would rather scan every file than rely on a signing key staying out of the wrong hands, or who wants each verdict to depend on the file's content alone.",
-            bound: Bound::NotABound,
+            bound: Bound::Grant {
+                grants: "trust of a Windows executable by its signature, which one scan may withdraw but never give where the process does not",
+            },
             per_request: PerRequest::Allowed,
             applies: Applies::Live,
         },

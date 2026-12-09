@@ -585,6 +585,10 @@ impl EffectiveSettings {
             };
             let lifts = match process.setting.bound {
                 Bound::Ceiling { .. } => !is_at_most(&taken.value, &process.value),
+                Bound::Grant { .. } => {
+                    matches!(taken.value, Value::Switch(true))
+                        && matches!(process.value, Value::Switch(false))
+                }
                 Bound::NotABound => false,
             };
             if lifts {
