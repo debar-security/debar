@@ -870,6 +870,41 @@ fn trust_beyond_the_held_room(requirement: &str) {
             &signed,
         );
     }
+    clean_beside_a_trust_memory_note(requirement, &chain, &signed);
+}
+
+fn clean_beside_a_trust_memory_note(requirement: &str, chain: &Chain, signed: &[u8]) {
+    let (directory, compiled) = trust_databases_matching(
+        "executable-signatures-clean-held-room",
+        &trusting_line("Test.Trust.Root", &chain.root, "1;1;1"),
+        None,
+        SIGNATURE_MATCHING_NO_EXECUTABLE,
+    );
+    let scanned = |trust: &str| {
+        native_scan(
+            &compiled.image,
+            &directory,
+            &[
+                validity_time_setting(WHILE_VALID),
+                "--memory.signature-trust=0B".to_owned(),
+                format!("--matching.certificate-trust={trust}"),
+            ],
+            signed,
+        )
+    };
+    let (on, off) = (scanned("true"), scanned("false"));
+    let trust_memory_named = serde_json::json!([{
+        "kind": "not-scanned",
+        "limit": "signature-trust-memory",
+        "setting": "memory.signature-trust",
+    }]);
+    assert!(
+        on["verdict"] == "clean"
+            && off["verdict"] == "clean"
+            && on["findings"] == trust_memory_named
+            && off["findings"] == serde_json::json!([]),
+        "{requirement}: a clean executable whose judgement does not fit memory.signature-trust is clean with trust on and off, naming the limit only with trust on: {on} and {off}"
+    );
 }
 
 fn alike_but_for_the_trust_memory_named(
@@ -939,6 +974,7 @@ fn alike_with_trust_on_and_off(
 
 const ROOM_FOR_FOUR_HELD_CERTIFICATES: usize = 4 * 128;
 const MARKER_SIGNATURE: &str = "Test.Marker:0:*:50450000\n";
+const SIGNATURE_MATCHING_NO_EXECUTABLE: &str = "Test.Absent:0:*:deadbeefcafef00d\n";
 const MARKER: &str = "Test.Marker.UNOFFICIAL";
 const BUILT_WHILE_VALID: u64 = 1_780_272_000;
 const BUILT_AFTER_EXPIRY: u64 = 1_924_992_000;
@@ -1020,11 +1056,20 @@ fn trusting_line(name: &str, certificate: &Certificate, uses: &str) -> String {
 }
 
 fn trust_databases(test: &str, rules: &str, built: Option<u64>) -> (PathBuf, CompiledImage) {
+    trust_databases_matching(test, rules, built, MARKER_SIGNATURE)
+}
+
+fn trust_databases_matching(
+    test: &str,
+    rules: &str,
+    built: Option<u64>,
+    signatures: &str,
+) -> (PathBuf, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
     write_file(&databases.join("types.ftm"), FILE_TYPES.as_bytes()).unwrap();
-    write_file(&databases.join("local.ndb"), MARKER_SIGNATURE.as_bytes()).unwrap();
+    write_file(&databases.join("local.ndb"), signatures.as_bytes()).unwrap();
     write_file(&databases.join("local.crb"), rules.as_bytes()).unwrap();
     if let Some(built) = built {
         write_file(

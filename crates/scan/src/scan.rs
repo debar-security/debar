@@ -171,7 +171,9 @@ fn scan_stopped_by(
     let completion = completion_of(
         ended.map(|_| ()),
         scan.ledger.stopped_for(),
-        !scan.limits.is_empty(),
+        scan.limits
+            .iter()
+            .any(|event| leaves_the_scan_short(event.limit)),
     );
     scan.report(completion)
 }
@@ -659,7 +661,13 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             Ok(None) => return Ok(Stepped::Ended(Flow::Continue)),
             Err(error) => return Ok(Stepped::Ended(self.module_stopped(error)?)),
             Ok(Some(ModuleOutput::Part(part))) => {
-                let child = self.scan_part(part)?;
+                let child = if matches!(part.role, PartRole::Child { .. })
+                    && self.nested_in_a_certificate_table()
+                {
+                    Child::Aborted
+                } else {
+                    self.scan_part(part)?
+                };
                 run.last_part = child.of_part();
                 if child == Child::Aborted {
                     Flow::Abort
@@ -2247,6 +2255,44 @@ const fn exceeded(limit: Limit) -> Option<EngineAlert> {
         | Limit::RegularExpressionInstructionsPerStep
         | Limit::WaitingCandidates
         | Limit::SignatureTrustMemory => None,
+    }
+}
+
+const fn leaves_the_scan_short(limit: Limit) -> bool {
+    match limit {
+        Limit::SignatureTrustMemory => false,
+        Limit::ScanTime
+        | Limit::LargestFile
+        | Limit::LargestScan
+        | Limit::MostFiles
+        | Limit::DeepestLevel
+        | Limit::LargestVbaModule
+        | Limit::MostDecodedScriptBytes
+        | Limit::MostProducedBytesHeld
+        | Limit::LargestDecoderHistory
+        | Limit::LargestDecodedFolder
+        | Limit::SectionHashBytesPerObjectByte
+        | Limit::LargestHashedSection
+        | Limit::IconGroupEntries
+        | Limit::RtfObjectDataDepth
+        | Limit::EmailLineFolds
+        | Limit::EmailHeaderBytes
+        | Limit::EmailHeaders
+        | Limit::EmailMimeArguments
+        | Limit::EmailMimeParts
+        | Limit::LargestRegularExpressionObject
+        | Limit::RegularExpressionSteps
+        | Limit::RegularExpressionChoices
+        | Limit::RegularExpressionStack
+        | Limit::RegularExpressionInstructionsPerStep
+        | Limit::WaitingCandidates
+        | Limit::UndecodedCompression
+        | Limit::NotBuilt
+        | Limit::DamagedStructure
+        | Limit::MissingVolume
+        | Limit::AlternateDataStream
+        | Limit::ServiceData
+        | Limit::Encrypted => true,
     }
 }
 
