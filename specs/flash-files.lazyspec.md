@@ -14,6 +14,7 @@ What a scan finds inside a compressed Flash (SWF) file, as a user of the support
 - That object is `FWS`, the file's version byte and its declared length as written, followed by the decompressed body.
 - The file's own bytes are matched as a Flash file too.
 - An uncompressed Flash file, starting `FWS`, has no object below it.
+- With a switch line turning Flash reading off, a compressed Flash file has no object below it and names `compressed-flash-file` as not scanned, so with nothing detected it is not wholly scanned; an uncompressed one names nothing.
 
 ## A Zlib-Compressed Flash File's Body Is Everything Its Stream Inflates To
 

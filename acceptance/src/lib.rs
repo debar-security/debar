@@ -15,8 +15,12 @@ pub mod cabinet;
 pub mod coded_streams;
 mod held_bytes_losses;
 pub mod largest_file;
+pub mod lzx_compression;
 pub mod ole2_document;
+mod prefix_code_lengths;
 pub mod produced_bytes;
+mod repeated_strings;
+pub mod rtf_document;
 pub mod scan_speed;
 mod scan_time_stop;
 pub mod seven_zip_archive;
@@ -423,6 +427,66 @@ pub fn peak_heap_bytes_to_scan(image: &Path, input: &Path, into: &Path) -> Outco
         .arg(input)
         .arg(into.join("report.jsonl")))?;
     peak_heap_of(&profile)
+}
+
+pub struct NativeScan {
+    pub peak_heap_bytes: u64,
+    pub result: Value,
+}
+
+pub fn native_scan_under_massif(
+    image: &Path,
+    settings: &[String],
+    input: &Path,
+    into: &Path,
+) -> Outcome<NativeScan> {
+    let profile = into.join("massif.out");
+    let output = Command::new("valgrind")
+        .arg("--tool=massif")
+        .arg(format!("--massif-out-file={}", profile.display()))
+        .arg(&release_binaries()?.debar)
+        .arg("scan")
+        .arg("--image")
+        .arg(image)
+        .args(settings)
+        .arg(input)
+        .output()?;
+    Ok(NativeScan {
+        peak_heap_bytes: peak_heap_of(&profile)?,
+        result: serde_json::from_slice(&output.stdout)?,
+    })
+}
+
+pub struct NativeVerdict {
+    pub verdict: Value,
+    pub not_scanned: Vec<Value>,
+}
+
+pub fn native_verdict(image: &Path, input: &Path) -> Outcome<NativeVerdict> {
+    let output = Command::new(&release_binaries()?.debar)
+        .env_clear()
+        .arg("scan")
+        .arg("--image")
+        .arg(image)
+        .arg(input)
+        .output()?;
+    let record: Value = serde_json::from_slice(&output.stdout)?;
+    let not_scanned = record
+        .get("findings")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|finding| {
+            finding
+                .get("kind")
+                .is_some_and(|kind| kind == "not-scanned")
+        })
+        .filter_map(|finding| finding.get("what").cloned())
+        .collect();
+    Ok(NativeVerdict {
+        verdict: record.get("verdict").cloned().unwrap_or_default(),
+        not_scanned,
+    })
 }
 
 pub struct ScanHoldingProducedBytes {

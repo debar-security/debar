@@ -189,12 +189,26 @@ pub fn seen_by_signatures_within(
     held: &str,
     scan_time_milliseconds: u64,
 ) -> Outcome<Vec<Value>> {
+    seen_by_signatures_with(
+        image,
+        input,
+        &[
+            &format!("--memory.produced-bytes={held}"),
+            &format!("--limits.scan-time={scan_time_milliseconds}ms"),
+        ],
+    )
+}
+
+pub fn seen_by_signatures_with(
+    image: &Path,
+    input: &Path,
+    settings: &[&str],
+) -> Outcome<Vec<Value>> {
     let output = run(Command::new(&release_binaries()?.debar)
         .arg("matched-content")
         .arg("--image")
         .arg(image)
-        .arg(format!("--memory.produced-bytes={held}"))
-        .arg(format!("--limits.scan-time={scan_time_milliseconds}ms"))
+        .args(settings)
         .arg(input))?;
     Ok(trace_of(&String::from_utf8_lossy(&output))?)
 }

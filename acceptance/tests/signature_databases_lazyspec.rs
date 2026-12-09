@@ -961,6 +961,87 @@ fn a_compiled_image_is_written_so_that_no_one_may_change_it_in_place() {
         .filter(|name| name.contains(".partial"))
         .collect();
     assert_eq!(left_beside, Vec::<String>::new(), "{REQUIREMENT}");
+
+    let refused_directory = scratch_directory("refused-compile").unwrap();
+    let refused = std::process::Command::new(&release_binaries().unwrap().compiler)
+        .arg("--databases")
+        .arg(refused_directory.join("absent"))
+        .arg("--image")
+        .arg(refused_directory.join("image"))
+        .arg("--account")
+        .arg(refused_directory.join("account.json"))
+        .output()
+        .unwrap();
+    assert!(!refused.status.success(), "{REQUIREMENT}: {refused:?}");
+    let left_by_the_refusal: Vec<String> = std::fs::read_dir(&refused_directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(left_by_the_refusal, Vec::<String>::new(), "{REQUIREMENT}");
+
+    let in_the_way = scratch_directory("image-path-in-the-way").unwrap();
+    let databases = in_the_way.join("databases");
+    std::fs::create_dir(&databases).unwrap();
+    write_file(
+        &databases.join("one.hdb"),
+        b"44d88612fea8a8f36de82e1278abb02f:68:Debar.Test.InTheWay\n",
+    )
+    .unwrap();
+    let image = in_the_way.join("image");
+    std::fs::create_dir(&image).unwrap();
+    write_file(&image.join("kept"), b"").unwrap();
+    let refused = std::process::Command::new(&release_binaries().unwrap().compiler)
+        .arg("--databases")
+        .arg(&databases)
+        .arg("--image")
+        .arg(&image)
+        .arg("--account")
+        .arg(in_the_way.join("account.json"))
+        .output()
+        .unwrap();
+    assert!(!refused.status.success(), "{REQUIREMENT}: {refused:?}");
+    let mut left_by_the_refusal: Vec<String> = std::fs::read_dir(&in_the_way)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    left_by_the_refusal.sort();
+    assert_eq!(left_by_the_refusal, ["databases", "image"], "{REQUIREMENT}");
+
+    let refused = std::process::Command::new(&release_binaries().unwrap().compiler)
+        .arg("--databases")
+        .arg(&databases)
+        .arg("--image")
+        .arg(&image)
+        .arg("--account")
+        .arg(in_the_way.join("account.json"))
+        .arg("--confine")
+        .output()
+        .unwrap();
+    assert!(
+        refused.status.code().is_some_and(|code| code != 0),
+        "{REQUIREMENT}: ends, not killed: {refused:?}"
+    );
+    let message = String::from_utf8_lossy(&refused.stderr).into_owned();
+    let unfinished: Vec<String> = std::fs::read_dir(&in_the_way)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.contains(".partial"))
+        .collect();
+    if message.contains("unconfined, missing") && message.contains("a system call filter") {
+        assert_eq!(unfinished, Vec::<String>::new(), "{REQUIREMENT}: {message}");
+    } else {
+        assert!(
+            message.contains("left for whoever ran it to remove"),
+            "{REQUIREMENT}: {message}"
+        );
+        assert_eq!(unfinished.len(), 2, "{REQUIREMENT}: {unfinished:?}");
+        for name in unfinished {
+            assert!(
+                message.contains(&name),
+                "{REQUIREMENT}: {name} named in {message}"
+            );
+        }
+    }
 }
 
 #[test]

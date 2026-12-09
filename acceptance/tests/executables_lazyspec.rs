@@ -10,7 +10,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use md5::Md5;
-use serde_json::Value;
+use serde_json::{Value, json};
 use sha1::Sha1;
 use sha2::{Digest as _, Sha256};
 
@@ -22,7 +22,7 @@ use acceptance::windows_executable::{
 };
 use acceptance::{
     CompiledImage, comparison_report_objects, comparison_report_with, compile, detections,
-    lowercase_hex, scratch_directory, write_file,
+    lowercase_hex, native_verdict, scratch_directory, write_file,
 };
 
 const FILE_TYPES: &str = "\
@@ -639,6 +639,13 @@ fn each_slice_of_a_mach_o_universal_binary_is_scanned_as_an_object_of_its_own() 
         &universal_binary(&[the_mach_o_slice()]),
     );
     assert_eq!(found, Vec::<String>::new(), "{REQUIREMENT}");
+    let input = directory.join("input");
+    let scanned = native_verdict(&compiled.image, &input).unwrap();
+    assert_eq!(
+        (scanned.verdict, scanned.not_scanned),
+        (json!("incomplete"), vec![json!("mach-o-universal-binary")]),
+        "{REQUIREMENT}: Mach-O parsing switched off"
+    );
 }
 
 fn section_hash_databases(test: &str, executable: &[u8]) -> (PathBuf, CompiledImage) {

@@ -3,6 +3,8 @@ use std::io::{self, Write as _};
 use flate2::Compression as Level;
 use flate2::write::DeflateEncoder;
 
+use crate::lzx_compression::{LzxBlocks, LzxSettings, lzx_frames};
+
 const SIGNATURE: &[u8] = b"MSCF";
 const HEADER_BYTES: usize = 36;
 const FOLDER_BYTES: usize = 8;
@@ -13,15 +15,53 @@ const VERSION_MINOR: u8 = 3;
 const VERSION_MAJOR: u8 = 1;
 const STORED: u16 = 0;
 const MSZIP: u16 = 1;
+const LZX: u16 = 3;
+const WINDOW_BITS_SHIFT: u32 = 8;
+const LZX_WINDOW_BITS: std::ops::RangeInclusive<u32> = 15..=21;
 const MSZIP_MARK: &[u8] = b"CK";
 pub const BLOCK_BYTES: usize = 32 * 1024;
+pub const LARGEST_PACKED_BLOCK_BYTES: usize = BLOCK_BYTES + 6 * 1024;
 const ARCHIVE_ATTRIBUTE: u16 = 0x20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Compression {
     Stored,
     Mszip,
+    Lzx(LzxSettings),
     Declared(u16),
+}
+
+impl Compression {
+    #[must_use]
+    pub const fn lzx(window_bits: u32, blocks: LzxBlocks) -> Self {
+        Self::Lzx(LzxSettings {
+            window_bits,
+            blocks,
+            translation_size: None,
+        })
+    }
+
+    fn code(self) -> io::Result<u16> {
+        Ok(match self {
+            Self::Stored => STORED,
+            Self::Mszip => MSZIP,
+            Self::Lzx(settings) => {
+                if !LZX_WINDOW_BITS.contains(&settings.window_bits) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!(
+                            "an LZX window of 2^{} bytes is not one LZX has; declare it with Compression::Declared",
+                            settings.window_bits
+                        ),
+                    ));
+                }
+                LZX | u16_of(
+                    usize::try_from(settings.window_bits).map_err(|_| beyond_its_field())?,
+                )? << WINDOW_BITS_SHIFT
+            }
+            Self::Declared(code) => code,
+        })
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -44,12 +84,31 @@ impl File {
 pub struct Folder {
     pub compression: Compression,
     pub files: Vec<File>,
+    pub packed_block_lengths: Option<Vec<usize>>,
+    pub packed_frames: Option<Vec<Vec<u8>>>,
 }
 
 impl Folder {
     #[must_use]
     pub fn of(compression: Compression, files: Vec<File>) -> Self {
-        Self { compression, files }
+        Self {
+            compression,
+            files,
+            packed_block_lengths: None,
+            packed_frames: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_packed_frames(mut self, frames: Vec<Vec<u8>>) -> Self {
+        self.packed_frames = Some(frames);
+        self
+    }
+
+    #[must_use]
+    pub fn with_packed_blocks_of(mut self, lengths: Vec<usize>) -> Self {
+        self.packed_block_lengths = Some(lengths);
+        self
     }
 }
 
@@ -86,7 +145,7 @@ pub fn cabinet_listing(folders: &[Folder], listing: &[(usize, usize)]) -> io::Re
             .iter()
             .flat_map(|file| file.contents.iter().copied())
             .collect();
-        folder_data.push(data_blocks(folder.compression, &joined)?);
+        folder_data.push(data_blocks(folder, &joined)?);
     }
     let files_start = sum([HEADER_BYTES, product(FOLDER_BYTES, folders.len())?])?;
     let file_table_bytes = listed.iter().try_fold(0usize, |total, listed| {
@@ -98,12 +157,7 @@ pub fn cabinet_listing(folders: &[Folder], listing: &[(usize, usize)]) -> io::Re
     for (folder, blocks) in folders.iter().zip(&folder_data) {
         folder_table.extend_from_slice(&u32_of(data_start)?.to_le_bytes());
         folder_table.extend_from_slice(&u16_of(blocks.len())?.to_le_bytes());
-        let code = match folder.compression {
-            Compression::Stored => STORED,
-            Compression::Mszip => MSZIP,
-            Compression::Declared(code) => code,
-        };
-        folder_table.extend_from_slice(&code.to_le_bytes());
+        folder_table.extend_from_slice(&folder.compression.code()?.to_le_bytes());
         let mut starts = Vec::new();
         for block in blocks {
             starts.push(data_start);
@@ -191,25 +245,99 @@ fn too_large() -> io::Error {
     )
 }
 
-fn data_blocks(compression: Compression, joined: &[u8]) -> io::Result<Vec<Vec<u8>>> {
-    let mut blocks = Vec::new();
-    for block in joined.chunks(BLOCK_BYTES) {
-        let packed = match compression {
-            Compression::Stored | Compression::Declared(_) => block.to_vec(),
-            Compression::Mszip => {
+fn data_blocks(folder: &Folder, joined: &[u8]) -> io::Result<Vec<Vec<u8>>> {
+    let packed = match (&folder.packed_frames, folder.compression) {
+        (Some(frames), _) => frames.clone(),
+        (None, compression) => packed_by(compression, joined)?,
+    };
+    blocks_of(folder, joined, &packed)
+}
+
+fn packed_by(compression: Compression, joined: &[u8]) -> io::Result<Vec<Vec<u8>>> {
+    Ok(match compression {
+        Compression::Stored | Compression::Declared(_) => {
+            joined.chunks(BLOCK_BYTES).map(<[u8]>::to_vec).collect()
+        }
+        Compression::Mszip => joined
+            .chunks(BLOCK_BYTES)
+            .map(|block| {
                 let mut encoder = DeflateEncoder::new(Vec::new(), Level::default());
                 encoder.write_all(block)?;
-                [MSZIP_MARK, encoder.finish()?.as_slice()].concat()
-            }
+                Ok([MSZIP_MARK, encoder.finish()?.as_slice()].concat())
+            })
+            .collect::<io::Result<Vec<_>>>()?,
+        Compression::Lzx(settings) => lzx_frames(joined, settings).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the LZX test encoder could not encode these contents",
+            )
+        })?,
+    })
+}
+
+fn blocks_of(folder: &Folder, joined: &[u8], packed: &[Vec<u8>]) -> io::Result<Vec<Vec<u8>>> {
+    let Some(lengths) = &folder.packed_block_lengths else {
+        return packed
+            .iter()
+            .zip(joined.chunks(BLOCK_BYTES))
+            .map(|(packed, block)| data_block(packed, block.len()))
+            .collect();
+    };
+    let stream = packed.concat();
+    let mut blocks = Vec::new();
+    let mut taken = 0usize;
+    let mut decoded_left = joined.len();
+    for (index, length) in lengths.iter().enumerate() {
+        if *length > LARGEST_PACKED_BLOCK_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "a packed block of {length} bytes is over the {LARGEST_PACKED_BLOCK_BYTES} a CAB data block holds"
+                ),
+            ));
+        }
+        let end = sum([taken, *length])?;
+        let Some(packed_block) = stream.get(taken..end) else {
+            return Err(not_a_partition(stream.len()));
         };
-        let mut data = Vec::with_capacity(packed.len().saturating_add(DATA_HEADER_BYTES));
-        data.extend_from_slice(&0u32.to_le_bytes());
-        data.extend_from_slice(&u16_of(packed.len())?.to_le_bytes());
-        data.extend_from_slice(&u16_of(block.len())?.to_le_bytes());
-        data.extend_from_slice(&packed);
-        blocks.push(data);
+        let last = index == lengths.len().saturating_sub(1);
+        let decoded = if last {
+            decoded_left
+        } else {
+            decoded_left.min(BLOCK_BYTES)
+        };
+        if decoded > BLOCK_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "the last block would decode to {decoded} bytes, over the {BLOCK_BYTES} a CAB data block holds"
+                ),
+            ));
+        }
+        decoded_left = decoded_left.saturating_sub(decoded);
+        blocks.push(data_block(packed_block, decoded)?);
+        taken = end;
+    }
+    if taken != stream.len() {
+        return Err(not_a_partition(stream.len()));
     }
     Ok(blocks)
+}
+
+fn not_a_partition(packed: usize) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidInput,
+        format!("the packed block lengths do not add up to the {packed} packed bytes"),
+    )
+}
+
+pub fn data_block(packed: &[u8], decoded_length: usize) -> io::Result<Vec<u8>> {
+    let mut data = Vec::with_capacity(packed.len().saturating_add(DATA_HEADER_BYTES));
+    data.extend_from_slice(&0u32.to_le_bytes());
+    data.extend_from_slice(&u16_of(packed.len())?.to_le_bytes());
+    data.extend_from_slice(&u16_of(decoded_length)?.to_le_bytes());
+    data.extend_from_slice(packed);
+    Ok(data)
 }
 
 fn beyond_its_field() -> io::Error {

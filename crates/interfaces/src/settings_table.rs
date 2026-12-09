@@ -1,11 +1,12 @@
 use debar_scan::{
-    DEFAULT_DEEPEST_LEVEL, DEFAULT_LARGEST_DECODER_HISTORY, DEFAULT_LARGEST_FILE,
-    DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS, DEFAULT_LARGEST_PAGE_NORMALISED,
-    DEFAULT_LARGEST_PAGE_WITHOUT_TAGS, DEFAULT_LARGEST_SCAN, DEFAULT_LARGEST_TEXT_NORMALISED,
-    DEFAULT_LARGEST_VBA_MODULE, DEFAULT_LONGEST_SCAN, DEFAULT_MOST_DECODED_SCRIPT_BYTES,
-    DEFAULT_MOST_FILES, DEFAULT_MOST_ICON_GROUP_ENTRIES, DEFAULT_MOST_PRODUCED_BYTES_HELD,
-    DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS, DEFAULT_READS_OF_EACH_COUNTED_BYTE,
-    DEFAULT_SECTION_HASH_BYTES_PER_OBJECT_BYTE, LARGEST_DECODER_HISTORY_TAKEN,
+    DEFAULT_DEEPEST_LEVEL, DEFAULT_DEEPEST_RTF_OBJECT_DATA, DEFAULT_LARGEST_DECODER_HISTORY,
+    DEFAULT_LARGEST_FILE, DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS,
+    DEFAULT_LARGEST_PAGE_NORMALISED, DEFAULT_LARGEST_PAGE_WITHOUT_TAGS, DEFAULT_LARGEST_SCAN,
+    DEFAULT_LARGEST_TEXT_NORMALISED, DEFAULT_LARGEST_VBA_MODULE, DEFAULT_LONGEST_SCAN,
+    DEFAULT_MOST_DECODED_SCRIPT_BYTES, DEFAULT_MOST_FILES, DEFAULT_MOST_ICON_GROUP_ENTRIES,
+    DEFAULT_MOST_PRODUCED_BYTES_HELD, DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS,
+    DEFAULT_READS_OF_EACH_COUNTED_BYTE, DEFAULT_SECTION_HASH_BYTES_PER_OBJECT_BYTE,
+    LARGEST_DECODER_HISTORY_TAKEN,
 };
 
 use debar_matching::{
@@ -14,6 +15,8 @@ use debar_matching::{
 };
 
 use crate::setting_values::{Amount, Kind, Level, OutputFormat};
+
+const RTF_OBJECT_DATA_DEPTH_SIZING: &str = "memory: each group open inside object data keeps the state of the object it pauses, about 120 bytes; massif's peak heap for `debar comparison-report` on an RTF with one such group was 267,661 bytes and with 65,536 was 8,138,801, so the default allows about 8 MB a document; processor: opening and closing a group is constant work, counted by `limits.scan-time` with the rest of the document; disk: none";
 
 pub const DEFAULT_SPILL_DIRECTORY: &str = debar_scan::DEFAULT_SPILL_DIRECTORY;
 pub const DEFAULT_IMAGE_PATH: &str = "/var/lib/debar/image";
@@ -108,6 +111,7 @@ pub enum SettingId {
     ReadsPerScannedByte,
     SectionHashBytesPerObjectByte,
     IconGroupEntries,
+    RtfObjectDataDepth,
     RegularExpressionSteps,
     RegularExpressionChoices,
     RegularExpressionStack,
@@ -207,7 +211,7 @@ const SCAN_SPEED_SIZING: &str = "processor time grows in proportion to the bytes
 
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn settings_table() -> [Setting; 46] {
+pub fn settings_table() -> [Setting; 47] {
     [
         Setting {
             id: SettingId::FileSize,
@@ -440,6 +444,22 @@ pub fn settings_table() -> [Setting; 46] {
             applies: Applies::Live,
         },
         Setting {
+            id: SettingId::RtfObjectDataDepth,
+            scope: Scope::Limits,
+            setting: "rtf-object-data-depth",
+            kind: Kind::BoundedCountFromOne {
+                unit: "groups",
+                default: DEFAULT_DEEPEST_RTF_OBJECT_DATA,
+            },
+            does: "How many groups of an RTF document may be open inside object data at once, each pausing the embedded object it interrupts; a group opened past it ends the reading of the document, the objects already ended and those still open are scanned, and `rtf-object-data-depth` is named among the limits reached with no limit alert.",
+            bound: Bound::Ceiling {
+                bounds: "the paused embedded objects of one RTF document",
+                sizing: RTF_OBJECT_DATA_DEPTH_SIZING,
+            },
+            per_request: PerRequest::Allowed,
+            applies: Applies::Live,
+        },
+        Setting {
             id: SettingId::RegularExpressionSteps,
             scope: Scope::Limits,
             setting: "regular-expression-steps",
@@ -573,10 +593,10 @@ pub fn settings_table() -> [Setting; 46] {
                 default: DEFAULT_LARGEST_DECODER_HISTORY,
                 largest: LARGEST_DECODER_HISTORY_TAKEN,
             },
-            does: "The most history one decoder keeps while it decompresses, such as an xz block's LZMA2 dictionary; a decoder keeps only the history the content it has produced needs, never more than its stream declares. Content that refers back further than this is decoded only up to that point, `decoder` is named among the limits reached and the scan is not wholly scanned. A UPX-packed executable is unpacked into one working image of its room in memory plus 8,192 bytes, which, with its packed data, and with its LZMA decoder's probability tables or, before its LZMA data is decoded over an image already rebuilt, a copy of that image, must fit within this; an executable laid out as a UPX-packed one that does not fit is not unpacked, whatever its entry point holds, `decoder` is named and the scan is not wholly scanned. It takes no `unbounded`. The default holds the dictionary of every standard xz preset.",
+            does: "The most history a decoder holds, in one of two scopes: the CAB folders being decoded, at every depth, hold their histories within it together, while each xz block or 7z folder holds its history, such as its LZMA2 dictionary, within it on its own, beside any CAB folders' histories. A decoder keeps only the history the content it has produced needs, never more than its stream declares. A CAB folder whose history does not fit what remains is not scanned, and content that refers back further than the history held is decoded only up to that point; either way `decoder` is named among the limits reached and the scan is not wholly scanned. A UPX-packed executable is unpacked into one working image of its room in memory plus 8,192 bytes, which, with its packed data, and with its LZMA decoder's probability tables or, before its LZMA data is decoded over an image already rebuilt, a copy of that image, must fit within this on its own; an executable laid out as a UPX-packed one that does not fit is not unpacked, whatever its entry point holds, `decoder` is named and the scan is not wholly scanned. It takes no `unbounded`. The default holds the dictionary of every standard xz preset.",
             bound: Bound::Ceiling {
-                bounds: "the history one decoder holds, and the working image a UPX-packed executable is unpacked into, with its LZMA probability tables",
-                sizing: "peak memory per scan grows by up to this amount while a decoder runs, independent of `memory.produced-bytes`",
+                bounds: "the decoder history the CAB folders being decoded hold together, the history each xz block or 7z folder holds on its own, and the working image a UPX-packed executable is unpacked into, with its LZMA probability tables",
+                sizing: "peak memory per scan grows by up to this amount for the CAB folders being decoded together, and by up to this amount for each xz block or 7z folder being decoded or UPX-packed executable being unpacked, independent of `memory.produced-bytes`",
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::Live,

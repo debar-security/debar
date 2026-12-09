@@ -2,7 +2,10 @@ use debar_image::{EngineFeature, ObjectKind};
 
 use crate::authenticode::{CertificateList, ListedCertificate};
 use crate::context::ModuleContext;
-use crate::module::{FormatModule, ModuleError, ModuleOutput, PartSource, Stage};
+use crate::module::{
+    FeatureSwitch, FormatModule, ModuleError, ModuleOutput, PartSource, Stage,
+    nothing_left_unopened,
+};
 use crate::object::Object;
 
 pub struct WindowsExecutableSignatures;
@@ -20,8 +23,11 @@ impl FormatModule for WindowsExecutableSignatures {
         Stage::BeforeOwnBytes
     }
 
-    fn engine_feature_needed(&self) -> Option<EngineFeature> {
-        Some(EngineFeature::ExecutableCertificates)
+    fn feature_switch(&self) -> Option<FeatureSwitch> {
+        Some(FeatureSwitch {
+            feature: EngineFeature::ExecutableCertificates,
+            left_unopened_when_off: nothing_left_unopened,
+        })
     }
 
     fn open<'o>(

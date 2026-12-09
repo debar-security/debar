@@ -371,10 +371,10 @@ impl Entries<'_> {
             };
         }
         if file.entry == EntryKind::Link {
-            return walk_ends_or(EntryOutcome::NothingToScan);
+            return EntryOutcome::NothingToScan;
         }
         if file.split_before || file.split_after {
-            return walk_ends_or(EntryOutcome::NotScanned(NotScanned::MissingVolume));
+            return EntryOutcome::NotScanned(NotScanned::MissingVolume);
         }
         match file.data.content {
             Content::Stored => self.stored(file),
