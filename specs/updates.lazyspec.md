@@ -79,6 +79,12 @@ What `debar update --from FOLDER` does with a folder the publisher's mirroring t
 - The operator's own signatures are detected through the new image.
 - Own databases a generation already holds are compared whatever `update.download-size` is, so lowering it does not refuse the update.
 
+## An Image This Build Cannot Read Is Compiled Again Though Nothing Else Is New
+
+- An update whose databases and own databases are unchanged publishes a new generation when the current image is one `debar scan` of this build refuses, such as one written in another layout.
+- `debar scan` reads the image it publishes.
+- When the current image is one this build reads, such an update publishes nothing.
+
 ## A Folder Read That Does Not Return Fails The Update Within update.download-time
 
 - The update ends and exits 1, and the next update runs.

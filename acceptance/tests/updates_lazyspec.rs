@@ -873,6 +873,56 @@ fn a_change_to_update_own_databases_alone_publishes_a_new_generation() {
 }
 
 #[test]
+fn an_image_this_build_cannot_read_is_compiled_again_though_nothing_else_is_new() {
+    const REQUIREMENT: &str =
+        "An Image This Build Cannot Read Is Compiled Again Though Nothing Else Is New";
+    const LAYOUT_VERSION_AT: u64 = 8;
+    let deployment = Deployment::new("unreadable-layout", &EVERY_PINNED_FILE);
+    let first = deployment.update(&[]);
+    assert_eq!(first.status.code(), Some(0), "{REQUIREMENT}: {first:?}");
+    let unchanged = deployment.update(&[]);
+    assert!(
+        text(&unchanged.stdout).contains("nothing new"),
+        "{REQUIREMENT}: {unchanged:?}"
+    );
+
+    let image = deployment
+        .generation_of_the_published_image()
+        .unwrap()
+        .join("compiled")
+        .join("image");
+    let read_only = fs::metadata(&image).unwrap().permissions();
+    fs::set_permissions(&image, Permissions::from_mode(0o600)).unwrap();
+    let mut file = fs::OpenOptions::new().write(true).open(&image).unwrap();
+    std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(LAYOUT_VERSION_AT)).unwrap();
+    let mut version = [0u8; 4];
+    let mut reading = fs::File::open(&image).unwrap();
+    std::io::Seek::seek(&mut reading, std::io::SeekFrom::Start(LAYOUT_VERSION_AT)).unwrap();
+    std::io::Read::read_exact(&mut reading, &mut version).unwrap();
+    let older = u32::from_le_bytes(version) - 1;
+    std::io::Write::write_all(&mut file, &older.to_le_bytes()).unwrap();
+    drop(file);
+    fs::set_permissions(&image, read_only).unwrap();
+    let refused = deployment.scan(EICAR);
+    assert_ne!(refused.status.code(), Some(DETECTED), "{REQUIREMENT}");
+    let before = deployment.published();
+
+    let rebuilt = deployment.update(&[]);
+
+    assert_eq!(rebuilt.status.code(), Some(0), "{REQUIREMENT}: {rebuilt:?}");
+    assert!(
+        text(&rebuilt.stdout).contains("published generation"),
+        "{REQUIREMENT}: {rebuilt:?}"
+    );
+    assert_ne!(deployment.published(), before, "{REQUIREMENT}");
+    assert_eq!(
+        deployment.scan(EICAR).status.code(),
+        Some(DETECTED),
+        "{REQUIREMENT}"
+    );
+}
+
+#[test]
 fn a_folder_read_that_does_not_return_fails_the_update_within_update_download_time() {
     const REQUIREMENT: &str =
         "A Folder Read That Does Not Return Fails The Update Within update.download-time";

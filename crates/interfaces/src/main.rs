@@ -6,13 +6,13 @@ use std::io::{ErrorKind, IsTerminal as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use debar_interfaces::check_image_as_a_scanner_would;
 use debar_interfaces::{
     EffectiveSettings, FileResult, GivenSettings, Listing, Outcome, OutputFormat, Provenance,
     ScanEnd, image_digest, json_line, matched_content_lines, measure_scan, ready_image,
     scan_exit_code, scan_paths, settings_listing, terminal_safe, text_line,
     write_comparison_report,
 };
+use debar_interfaces::{check_image_as_a_scanner_would, check_image_opens_as_a_scanner_would};
 use debar_matching::UnwantedCategories;
 use debar_platform::command_line::{arguments, environment_variables};
 use debar_platform::mapped_file::{MappedFile, MappingError};
@@ -24,8 +24,8 @@ use debar_scan::{
     UnprovedExtraContent,
 };
 use debar_updater::{
-    CompileConfinement, DatabaseRecord, Publication, SignedTime, UnaccountedImage, UpdateOutcome,
-    update_from_folder,
+    CompileConfinement, DatabaseRecord, ImageChecks, Publication, SignedTime, UnaccountedImage,
+    UpdateOutcome, update_from_folder,
 };
 
 const DEFAULT_RECURSION_LEVELS: u32 = 17;
@@ -517,8 +517,13 @@ fn update_command(options: &[OsString]) -> ExitCode {
         &settings,
         &from,
         unaccounted,
-        &|image: &Path, test_object: &[u8]| {
-            check_image_as_a_scanner_would(image, test_object, &mapping_rules)
+        ImageChecks {
+            as_a_scanner_would: &|image: &Path, test_object: &[u8]| {
+                check_image_as_a_scanner_would(image, test_object, &mapping_rules)
+            },
+            opened_as_a_scanner_would: &|image: &Path| {
+                check_image_opens_as_a_scanner_would(image, &mapping_rules)
+            },
         },
     ) {
         Ok(outcome) => {
