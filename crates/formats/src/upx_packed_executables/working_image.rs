@@ -66,6 +66,16 @@ impl<'w, 'o> WorkingImage<'w, 'o> {
         self.stopped_by.is_some()
     }
 
+    pub fn lent<T>(
+        &mut self,
+        borrower: impl FnOnce(Vec<u8>, &mut dyn FnMut(u64) -> Option<()>) -> (Vec<u8>, T),
+    ) -> T {
+        let bytes = std::mem::take(&mut self.bytes);
+        let (bytes, result) = borrower(bytes, &mut |work| self.charge(work));
+        self.bytes = bytes;
+        result
+    }
+
     pub fn bytes_mut(&mut self) -> &mut [u8] {
         &mut self.bytes
     }

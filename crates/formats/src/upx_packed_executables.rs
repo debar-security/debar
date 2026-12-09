@@ -1,12 +1,13 @@
 mod attempts;
 mod fixed_headers;
 mod image_fields;
+mod lzma_streams;
 mod nrv_streams;
 mod rebuilt_image;
 mod working_image;
 
 use debar_image::{EngineFeature, ObjectKind};
-use debar_platform::input::InputError;
+use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::context::ModuleContext;
 use crate::executable_layout::{PackingLayout, PackingSection, narrow_packing_layout};
@@ -31,6 +32,7 @@ pub static UPX_PACKED_EXECUTABLES: UpxPackedExecutables = UpxPackedExecutables;
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::WindowsExecutable];
 const LEAST_PACKED_BYTES: u32 = 0x1a;
 const LARGEST_IMAGE: u32 = 1 << 30;
+const BYTES_READ_PAST_THE_PACKED_DATA: u64 = 2;
 
 impl FormatModule for UpxPackedExecutables {
     fn kinds(&self) -> &[ObjectKind] {
@@ -107,7 +109,9 @@ fn room_to_unpack(room: u64, packed_length: u32, largest_decoder_history: u64) -
         return Room::TooLittleToUnpack;
     }
     let working_image_bytes = room.saturating_add(u64::from(WORKING_ROOM_PAST_THE_IMAGE));
-    let held_while_unpacking = working_image_bytes.saturating_add(u64::from(packed_length));
+    let held_while_unpacking = working_image_bytes
+        .saturating_add(u64::from(packed_length))
+        .saturating_add(BYTES_READ_PAST_THE_PACKED_DATA);
     if held_while_unpacking > largest_decoder_history || room > u64::from(LARGEST_IMAGE) {
         return Room::PastTheDecoderBound;
     }
@@ -179,18 +183,35 @@ fn unpacked_image(
     let Some(entry_code) = entry_code_of(object, &layout)? else {
         return Ok(None);
     };
-    let Some(packed) = read_within(
+    let packed_end = u64::from(pair.packed.start).saturating_add(u64::from(packed_length));
+    let read_past = object
+        .length()
+        .saturating_sub(packed_end)
+        .min(BYTES_READ_PAST_THE_PACKED_DATA);
+    let Some(packed_and_what_follows) = read_within(
         object,
         u64::from(pair.packed.start),
-        u64::from(packed_length),
+        u64::from(packed_length).saturating_add(read_past),
     )?
     else {
         return Ok(None);
     };
+    let Some(packed) = usize::try_from(packed_length)
+        .ok()
+        .and_then(|length| packed_and_what_follows.get(..length))
+    else {
+        return Ok(None);
+    };
+    let held = u64::try_from(working_image_bytes)
+        .unwrap_or(u64::MAX)
+        .saturating_add(u64::from(packed_length))
+        .saturating_add(BYTES_READ_PAST_THE_PACKED_DATA);
     let mut image = WorkingImage::zeroed(working_image_bytes, object);
     let outcome = unpacked(
         &PackedExecutable {
-            packed: &packed,
+            packed,
+            packed_and_what_follows: &packed_and_what_follows,
+            room_left_under_the_bound: context.largest_decoder_history().saturating_sub(held),
             room,
             entry_code: &entry_code,
             entry_point_address: layout.entry_point_address,
@@ -200,12 +221,16 @@ fn unpacked_image(
         },
         &mut image,
     );
-    drop(packed);
+    drop(packed_and_what_follows);
     let image = image.settled()?;
     match outcome {
         Outcome::Unpacked(unpacked) => Ok(Some((image, unpacked))),
-        Outcome::LeftForLzma => {
-            context.reached_silently(Limit::UndecodedCompression);
+        Outcome::UnpackedFromDataCutShort(unpacked) => {
+            context.reached_silently(Limit::DamagedStructure);
+            Ok(Some((image, unpacked)))
+        }
+        Outcome::PastTheDecoderBound => {
+            context.reached_silently(Limit::LargestDecoderHistory);
             Ok(None)
         }
         Outcome::NamedButNotDecoded => {

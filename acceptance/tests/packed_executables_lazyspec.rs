@@ -18,8 +18,8 @@ use acceptance::{
     peak_heap_bytes_to_scan, release_binaries, run, scratch_directory, write_file,
 };
 use upx_packed::{
-    Decompressor, NrvStream, UnpackedSection, UpxPacked, nrv_compressed, nrv2b_run_cut_short,
-    unpacked_program,
+    Decompressor, NrvStream, UnpackedSection, UpxPacked, lzma_compressed,
+    lzma_compressed_with_an_end_marker, nrv_compressed, nrv2b_run_cut_short, unpacked_program,
 };
 
 const FILE_TYPES: &str = "0:0:4d5a:DOS executable:CL_TYPE_ANY:CL_TYPE_MSEXE\n";
@@ -33,12 +33,16 @@ const EXECUTABLE_MODULES_OFF: &[u8] = b"PE:0x9FF4F\n";
 const MAX_FILE_SIZE: &str = "Heuristics.Limits.Exceeded.MaxFileSize";
 const ROOM_BESIDE_THE_PACKED_DATA: u32 = 0x3000;
 
+const LZMA_REBUILT_OVER_THE_DATA_SHA256: &str =
+    "1956a3a899289ed696b0a888a2c4f0c4ded6500195af4e1b39ec79b3890ed329";
 const REBUILT_IMAGE_SHA256: &str =
     "6ca49ff108d6fee1f724263476bc5bd1b3aa0e33f3f2cd511061917a960016bf";
 const IMAGE_BEHIND_A_FIXED_HEADER_SHA256: &str =
     "e8fa1d564e89b2015f67f22ea1f81dbcf6c8d677f80417a08819623d6dbccaca";
 const GAVE_UP_ON_THE_DECOY_SHA256: &str =
     "b088ac59d79ae484e1192f3713583f62a86b40b862124e7b911c63d92925e632";
+const LZMA_DECLARING_NO_OUTPUT_OVER_AN_NRV_IMAGE_SHA256: &str =
+    "aa387399fbce4b11b1b37d9a32d974e019582f5c18d348a9682cbde1302a6862";
 const DECODED_DATA_SHA256: &str =
     "1616ae5c4b4e3264085236a0746fe3c61bce2dd65f930f92f40333964e56ec99";
 
@@ -130,6 +134,83 @@ fn headerless_data() -> Vec<u8> {
     }
     data.extend_from_slice(UNPACKED_MARKER);
     data
+}
+
+const LZMA_PLAIN_LENGTH: u32 = 0x2200;
+const BYTES_READ_PAST_THE_PACKED_DATA: u64 = 2;
+
+fn lzma_packed(named: Decompressor, plain: &[u8]) -> UpxPacked {
+    let (literal_context_bits, position_bits) = match named {
+        Decompressor::LzmaReadingProperties { properties, .. } => {
+            ((properties & 0xff).min(8), (properties >> 16) & 0xff)
+        }
+        _ => (3, 2),
+    };
+    UpxPacked {
+        packed: lzma_compressed(plain, literal_context_bits, position_bits.min(4)),
+        decompressor: named,
+        ..packed(NrvStream::TwoB, Decompressor::Unnamed, plain)
+    }
+}
+
+fn lzma_fixed_properties() -> UpxPacked {
+    lzma_packed(
+        Decompressor::Lzma {
+            output_length: LZMA_PLAIN_LENGTH,
+        },
+        &rebuilt_program(),
+    )
+}
+
+fn nrv_under_a_later_lzma_stub() -> UpxPacked {
+    packed(
+        NrvStream::TwoB,
+        Decompressor::LaterLzma {
+            output_length: 0x1000,
+        },
+        &rebuilt_program(),
+    )
+}
+
+fn lzma_cut_midway() -> UpxPacked {
+    let whole = lzma_fixed_properties();
+    let half = 2 + (whole.packed.len() - 2) / 2;
+    UpxPacked {
+        packed: whole.packed[..half].to_vec(),
+        ..lzma_fixed_properties()
+    }
+}
+
+fn lzma_ending_before_its_declared_length() -> UpxPacked {
+    UpxPacked {
+        packed: lzma_compressed_with_an_end_marker(&rebuilt_program()),
+        decompressor: Decompressor::Lzma {
+            output_length: LZMA_PLAIN_LENGTH + 0x100,
+        },
+        ..lzma_fixed_properties()
+    }
+}
+
+fn lzma_skewed_behind_a_decoy_header() -> UpxPacked {
+    UpxPacked {
+        skew: 0x15,
+        import_pointer: Some(IMPORTS_AT),
+        ..lzma_packed(
+            Decompressor::Lzma {
+                output_length: 0x2400,
+            },
+            &program_behind_a_decoy_header(),
+        )
+    }
+}
+
+fn later_lzma() -> UpxPacked {
+    lzma_packed(
+        Decompressor::LaterLzma {
+            output_length: LZMA_PLAIN_LENGTH,
+        },
+        &rebuilt_program(),
+    )
 }
 
 fn packed(stream: NrvStream, named: Decompressor, plain: &[u8]) -> UpxPacked {
@@ -228,12 +309,8 @@ fn the_unpacked_image(requirement: &str, objects: &[Value]) -> Value {
     unpacked[0].clone()
 }
 
-#[test]
-fn a_upx_packed_windows_executables_unpacked_image_is_scanned_as_one_object() {
-    const REQUIREMENT: &str =
-        "A UPX-Packed Windows Executable's Unpacked Image Is Scanned As One Object";
-    let (directory, compiled) = databases("upx-scanned-as-one-object", None, None);
-    for (case, executable, kind) in [
+fn unpacked_as_one_object() -> Vec<(&'static str, UpxPacked, &'static str)> {
+    vec![
         ("NRV2B, named", rebuilt(), "CL_TYPE_MSEXE"),
         (
             "NRV2D, NRV2B named",
@@ -265,6 +342,32 @@ fn a_upx_packed_windows_executables_unpacked_image_is_scanned_as_one_object() {
             "CL_TYPE_MSEXE",
         ),
         (
+            "LZMA, fixed properties",
+            lzma_fixed_properties(),
+            "CL_TYPE_MSEXE",
+        ),
+        (
+            "LZMA, properties read from the code at the entry point",
+            lzma_packed(
+                Decompressor::LzmaReadingProperties {
+                    output_length: LZMA_PLAIN_LENGTH,
+                    properties: 0x0000_0000,
+                },
+                &rebuilt_program(),
+            ),
+            "CL_TYPE_MSEXE",
+        ),
+        (
+            "LZMA, as UPX 3.94 and later write it",
+            later_lzma(),
+            "CL_TYPE_MSEXE",
+        ),
+        (
+            "NRV2B, the later LZMA stub declaring a shorter output",
+            nrv_under_a_later_lzma_stub(),
+            "CL_TYPE_MSEXE",
+        ),
+        (
             "NRV2B, LZMA named with a longer output",
             packed(
                 NrvStream::TwoB,
@@ -275,7 +378,15 @@ fn a_upx_packed_windows_executables_unpacked_image_is_scanned_as_one_object() {
             ),
             "CL_TYPE_MSEXE",
         ),
-    ] {
+    ]
+}
+
+#[test]
+fn a_upx_packed_windows_executables_unpacked_image_is_scanned_as_one_object() {
+    const REQUIREMENT: &str =
+        "A UPX-Packed Windows Executable's Unpacked Image Is Scanned As One Object";
+    let (directory, compiled) = databases("upx-scanned-as-one-object", None, None);
+    for (case, executable, kind) in unpacked_as_one_object() {
         let contents = executable.bytes();
         assert!(
             !contents
@@ -357,6 +468,46 @@ fn a_upx_packed_windows_executable_unpacks_to_the_bytes_the_reference_scanner_sc
             with_a_section_outside(),
             0x4000,
             DECODED_DATA_SHA256,
+        ),
+        (
+            "LZMA, its own header",
+            lzma_fixed_properties(),
+            0x4000,
+            LZMA_REBUILT_OVER_THE_DATA_SHA256,
+        ),
+        (
+            "LZMA ending before its declared length",
+            lzma_ending_before_its_declared_length(),
+            0x4000,
+            LZMA_REBUILT_OVER_THE_DATA_SHA256,
+        ),
+        (
+            "LZMA loaded 21 bytes in, behind a decoy header",
+            lzma_skewed_behind_a_decoy_header(),
+            0x4000,
+            GAVE_UP_ON_THE_DECOY_SHA256,
+        ),
+        (
+            "NRV2B under the later LZMA stub, which the reference scanner does not read",
+            nrv_under_a_later_lzma_stub(),
+            0x3000,
+            REBUILT_IMAGE_SHA256,
+        ),
+        (
+            "LZMA as UPX 3.94 and later write it, as the reference scanner unpacks the same data",
+            later_lzma(),
+            0x4000,
+            LZMA_REBUILT_OVER_THE_DATA_SHA256,
+        ),
+        (
+            "NRV2B under an LZMA stub declaring no output",
+            packed(
+                NrvStream::TwoB,
+                Decompressor::Lzma { output_length: 0 },
+                &rebuilt_program(),
+            ),
+            0x3000,
+            LZMA_DECLARING_NO_OUTPUT_OVER_AN_NRV_IMAGE_SHA256,
         ),
     ] {
         let (directory, compiled) = databases(
@@ -528,13 +679,6 @@ fn recognised_but_not_unpacked_names_why(requirement: &str, directory: &Path, im
         packed: vec![0xff; 0x400],
         ..rebuilt()
     };
-    let lzma_named = packed(
-        NrvStream::TwoB,
-        Decompressor::Lzma {
-            output_length: 0x1000,
-        },
-        &rebuilt_program(),
-    );
     let found = objects(directory, image, &undecodable.bytes(), &[]);
     assert_eq!(
         found.len(),
@@ -580,11 +724,24 @@ fn recognised_but_not_unpacked_names_why(requirement: &str, directory: &Path, im
         "NotWhollyScanned",
         "{requirement}: longer LZMA output named, no stream decoded"
     );
+    lzma_named_but_not_unpacked_names_why(requirement, directory, image);
+}
+
+fn lzma_named_but_not_unpacked_names_why(requirement: &str, directory: &Path, image: &Path) {
+    let input = directory.join("input");
+    let lzma_named = packed(
+        NrvStream::TwoB,
+        Decompressor::Lzma {
+            output_length: 0x1000,
+        },
+        &rebuilt_program(),
+    );
     let lzma_named_over_nothing_decoded = UpxPacked {
         decompressor: Decompressor::Lzma {
             output_length: 0x1000,
         },
-        ..undecodable
+        packed: vec![0xff; 0x400],
+        ..rebuilt()
     };
     let found = objects(
         directory,
@@ -593,21 +750,55 @@ fn recognised_but_not_unpacked_names_why(requirement: &str, directory: &Path, im
         &[],
     );
     assert_eq!(
-        found[0]["limits"],
-        json!(["undecoded-compression"]),
-        "{requirement}: LZMA named, no stream decoded"
+        (found.len(), &found[0]["limits"]),
+        (1, &json!(["damaged-structure"])),
+        "{requirement}: LZMA named, its data no LZMA stream: {found:?}"
     );
     let found = objects(directory, image, &lzma_named.bytes(), &[]);
-    assert_eq!(found.len(), 1, "{requirement}: LZMA named: {found:?}");
     assert_eq!(
-        found[0]["limits"],
-        json!(["undecoded-compression"]),
-        "{requirement}: LZMA named"
+        (found.len(), &found[0]["limits"]),
+        (1, &json!(["damaged-structure"])),
+        "{requirement}: LZMA named over an NRV2B stream, which LZMA then fails on: {found:?}"
     );
     assert_eq!(
         matched_content_ending(image, &input, &[])["verdict"],
         "NotWhollyScanned",
-        "{requirement}: LZMA named"
+        "{requirement}: LZMA named over an NRV2B stream"
+    );
+    let found = objects(
+        directory,
+        image,
+        &lzma_ending_before_its_declared_length().bytes(),
+        &[],
+    );
+    assert_eq!(
+        (unpacked_objects(&found).len(), &found[0]["limits"]),
+        (1, &json!(["damaged-structure"])),
+        "{requirement}: LZMA ending before its declared length: {found:?}"
+    );
+    assert_eq!(
+        matched_content_ending(image, &input, &[])["limits"],
+        json!(["DamagedStructure"]),
+        "{requirement}: LZMA ending before its declared length, its image detected"
+    );
+    let found = objects(directory, image, &lzma_cut_midway().bytes(), &[]);
+    assert_eq!(
+        (found.len(), &found[0]["limits"]),
+        (1, &json!(["damaged-structure"])),
+        "{requirement}: LZMA cut midway, the entry code after it: {found:?}"
+    );
+    let lzma_properties_out_of_range = lzma_packed(
+        Decompressor::LzmaReadingProperties {
+            output_length: LZMA_PLAIN_LENGTH,
+            properties: 0x0002_0009,
+        },
+        &rebuilt_program(),
+    );
+    let found = objects(directory, image, &lzma_properties_out_of_range.bytes(), &[]);
+    assert_eq!(
+        (found.len(), &found[0]["limits"]),
+        (1, &json!(["damaged-structure"])),
+        "{requirement}: LZMA named with 9 literal context bits: {found:?}"
     );
 }
 
@@ -636,6 +827,55 @@ fn matched_content_ending(image: &Path, input: &Path, settings: &[&str]) -> Valu
     let text = String::from_utf8(output).unwrap();
     let lines: Vec<&str> = text.lines().collect();
     serde_json::from_str(lines[lines.len() - 2]).unwrap()
+}
+
+fn not_scanned_findings(image: &Path, input: &Path) -> Vec<Value> {
+    let output = Command::new(&release_binaries().unwrap().debar)
+        .env_clear()
+        .arg("scan")
+        .arg("--image")
+        .arg(image)
+        .arg(input)
+        .output()
+        .unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    let record: Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+    record["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|finding| finding["kind"] == "not-scanned")
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn an_unpacked_lzma_image_leaves_nothing_named_unscanned() {
+    let (directory, compiled) = databases("upx-lzma-wholly-scanned", None, None);
+    let input = directory.join("input");
+    let unpacked_by_lzma = [
+        ("fixed properties", lzma_fixed_properties()),
+        (
+            "properties read from the code at the entry point",
+            lzma_packed(
+                Decompressor::LzmaReadingProperties {
+                    output_length: LZMA_PLAIN_LENGTH,
+                    properties: 0x0000_0000,
+                },
+                &rebuilt_program(),
+            ),
+        ),
+        ("as UPX 3.94 and later write it", later_lzma()),
+        ("loaded 0x15 bytes in", lzma_skewed_behind_a_decoy_header()),
+    ];
+    for (case, executable) in unpacked_by_lzma {
+        write_file(&input, &executable.bytes()).unwrap();
+        assert_eq!(
+            not_scanned_findings(&compiled.image, &input),
+            Vec::<Value>::new(),
+            "LZMA, {case}"
+        );
+    }
 }
 
 #[test]
@@ -696,6 +936,8 @@ fn an_unpacked_image_past_a_limit_is_not_unpacked_and_names_the_limit() {
         &large_room,
     );
     refused_by_the_bound_whatever_the_entry_point_holds(REQUIREMENT, &compiled.image, &input);
+    the_copy_before_lzma_counts_against_the_bound(REQUIREMENT, &compiled.image, &input);
+    the_lzma_probability_tables_count_against_the_bound(REQUIREMENT, &compiled.image, &input);
     write_file(&input, &contents).unwrap();
     let unpacked = matched_content_ending(&compiled.image, &input, &["--memory.decoder=2MiB"]);
     assert_eq!(unpacked["limits"], json!([]), "{REQUIREMENT}");
@@ -706,6 +948,79 @@ fn an_unpacked_image_past_a_limit_is_not_unpacked_and_names_the_limit() {
 
     decoding_counts_against_the_scan_time(REQUIREMENT);
     unpacking_holds_only_the_packed_data_and_its_working_image(REQUIREMENT);
+}
+
+const LZMA_DECODING_BYTES_AT_LC3_LP0_PB2: u64 = 15_974 + 65_536;
+
+fn the_lzma_probability_tables_count_against_the_bound(
+    requirement: &str,
+    image: &Path,
+    input: &Path,
+) {
+    let lzma = lzma_fixed_properties();
+    write_file(input, &lzma.bytes()).unwrap();
+    let unpacking = u64::from(lzma.room_in_memory_together())
+        + 8192
+        + u64::from(lzma.packed_data_length())
+        + BYTES_READ_PAST_THE_PACKED_DATA;
+    let with_the_tables = unpacking + LZMA_DECODING_BYTES_AT_LC3_LP0_PB2;
+    let one_short = matched_content_ending(
+        image,
+        input,
+        &[&format!("--memory.decoder={}B", with_the_tables - 1)],
+    );
+    assert_eq!(
+        one_short["limits"],
+        json!(["LargestDecoderHistory"]),
+        "{requirement}: no room for the LZMA probability tables"
+    );
+    let enough = matched_content_ending(
+        image,
+        input,
+        &[&format!("--memory.decoder={with_the_tables}B")],
+    );
+    assert_eq!(
+        (&enough["limits"], &enough["verdict"]),
+        (&json!([]), &json!("StrongIndicator")),
+        "{requirement}: room for the LZMA probability tables: {enough}"
+    );
+}
+
+fn the_copy_before_lzma_counts_against_the_bound(requirement: &str, image: &Path, input: &Path) {
+    let nrv_under_an_lzma_name = packed(
+        NrvStream::TwoB,
+        Decompressor::Lzma {
+            output_length: 0x1000,
+        },
+        &rebuilt_program(),
+    );
+    write_file(input, &nrv_under_an_lzma_name.bytes()).unwrap();
+    let unpacking = u64::from(nrv_under_an_lzma_name.room_in_memory_together())
+        + 8192
+        + u64::from(nrv_under_an_lzma_name.packed_data_length())
+        + BYTES_READ_PAST_THE_PACKED_DATA;
+    let no_room_for_the_copy =
+        matched_content_ending(image, input, &[&format!("--memory.decoder={unpacking}B")]);
+    assert_eq!(
+        no_room_for_the_copy["limits"],
+        json!(["LargestDecoderHistory"]),
+        "{requirement}: no room to copy the rebuilt image before LZMA"
+    );
+    let rebuilt_image = 0x3000;
+    let room_for_the_copy_and_the_tables = rebuilt_image.max(LZMA_DECODING_BYTES_AT_LC3_LP0_PB2);
+    let room_for_the_copy = matched_content_ending(
+        image,
+        input,
+        &[&format!(
+            "--memory.decoder={}B",
+            unpacking + room_for_the_copy_and_the_tables
+        )],
+    );
+    assert_eq!(
+        room_for_the_copy["limits"],
+        json!(["DamagedStructure"]),
+        "{requirement}: room to copy, then LZMA fails on an NRV2B stream"
+    );
 }
 
 fn refused_by_the_bound_whatever_the_entry_point_holds(
@@ -788,7 +1103,8 @@ fn the_decoder_bound_counts_everything_unpacking_holds(
     write_file(&input, &large_room.bytes()).unwrap();
     let needed = u64::from(large_room.room_in_memory_together())
         + 8192
-        + u64::from(large_room.packed_data_length());
+        + u64::from(large_room.packed_data_length())
+        + BYTES_READ_PAST_THE_PACKED_DATA;
     let just_short = matched_content_ending(
         image,
         &input,
@@ -886,6 +1202,17 @@ fn long_run_cut_short() -> UpxPacked {
     }
 }
 
+fn lzma_short_under_a_long_declared_length() -> UpxPacked {
+    UpxPacked {
+        packed: lzma_compressed_with_an_end_marker(&headerless_data()),
+        decompressor: Decompressor::Lzma {
+            output_length: LONG_RUN_ROOM,
+        },
+        room_in_memory: LONG_RUN_ROOM,
+        ..packed(NrvStream::TwoB, Decompressor::Unnamed, &headerless_data())
+    }
+}
+
 fn decoding_counts_against_the_scan_time(requirement: &str) {
     let (directory, compiled) = databases("upx-scan-time", None, None);
     let contents = long_run_cut_short().bytes();
@@ -905,6 +1232,24 @@ fn decoding_counts_against_the_scan_time(requirement: &str) {
         found[0]["limits"],
         json!(["scan-time"]),
         "{requirement}: decoding past the scan time"
+    );
+    let short_decode = lzma_short_under_a_long_declared_length().bytes();
+    let found = objects(&directory, &compiled.image, &short_decode, &[]);
+    assert_eq!(
+        found[0]["limits"],
+        json!(["damaged-structure"]),
+        "{requirement}: a short LZMA decode under a long declared length, within the scan time"
+    );
+    let found = objects(
+        &directory,
+        &compiled.image,
+        &short_decode,
+        &["--max-scan-time", "1"],
+    );
+    assert_eq!(
+        found[0]["limits"],
+        json!(["scan-time"]),
+        "{requirement}: searching a short LZMA decode's declared length for its header past the scan time"
     );
 }
 
