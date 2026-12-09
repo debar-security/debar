@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::ProcessError;
 
@@ -47,6 +48,16 @@ pub enum InheritedDescriptors {
 }
 
 static IN_FORCE: OnceLock<ConfinementInForce> = OnceLock::new();
+static ANY_RESTRICTION_INSTALLED: AtomicBool = AtomicBool::new(false);
+
+#[must_use]
+pub(crate) fn any_restriction_installed() -> bool {
+    ANY_RESTRICTION_INSTALLED.load(Ordering::SeqCst)
+}
+
+fn restriction_installed() {
+    ANY_RESTRICTION_INSTALLED.store(true, Ordering::SeqCst);
+}
 
 const DESCRIPTOR_FOLDERS: [&str; 2] = ["/dev/fd/", "/proc/self/fd/"];
 
@@ -86,8 +97,9 @@ fn left_open(step: &str, reason: &std::io::Error) -> InheritedDescriptors {
 
 #[cfg(target_os = "linux")]
 mod inherited_closing {
-    use std::ffi::OsString;
+    use std::ffi::{OsStr, OsString};
     use std::io;
+    use std::os::unix::ffi::OsStrExt as _;
     use std::os::unix::process::CommandExt as _;
     use std::path::PathBuf;
     use std::process::Command;
@@ -102,6 +114,8 @@ mod inherited_closing {
     const OPEN_FOR: u32 = 0o3;
     const OPEN_FOR_READING_ONLY: u32 = 0o0;
     const CLOSED_ON_START: u32 = 0o2_000_000;
+    const ONLY_A_PLACE: u32 = 0o10_000_000;
+    const STARTED_AGAIN: &[u8] = b" (started again without inherited descriptors)";
 
     pub(super) fn closed_or_started_again(kept: &[libc::c_uint]) -> InheritedDescriptors {
         let open = match open_descriptors() {
@@ -116,6 +130,19 @@ mod inherited_closing {
             .collect();
         if others.is_empty() {
             return InheritedDescriptors::Closed(OnlyTheStandardStreams(()));
+        }
+        let mut arguments = std::env::args_os();
+        let name = arguments
+            .next()
+            .unwrap_or_else(|| OsString::from(THIS_PROGRAM));
+        if name.as_bytes().ends_with(STARTED_AGAIN) {
+            return left_open(
+                "close the descriptors open at start",
+                &io::Error::other(format!(
+                    "{} open again after starting once without them, so something opens them at every start",
+                    descriptor_list(&others)
+                )),
+            );
         }
         let mut inherited = false;
         for descriptor in &others {
@@ -148,11 +175,12 @@ mod inherited_closing {
                 Err(reason) => return left_open("read a descriptor's flags", &reason),
             }
         }
-        let mut arguments = std::env::args_os();
-        let name = arguments
-            .next()
-            .unwrap_or_else(|| OsString::from(THIS_PROGRAM));
-        let failed = Command::new(THIS_PROGRAM).arg0(name).args(arguments).exec();
+        let mut marked = name;
+        marked.push(OsStr::from_bytes(STARTED_AGAIN));
+        let failed = Command::new(THIS_PROGRAM)
+            .arg0(marked)
+            .args(arguments)
+            .exec();
         left_open("start this program again without them", &failed)
     }
 
@@ -168,8 +196,9 @@ mod inherited_closing {
             return Some(false);
         };
         let kind = found.file_type();
-        let read_only =
-            flags_of(descriptor).is_ok_and(|flags| flags & OPEN_FOR == OPEN_FOR_READING_ONLY);
+        let read_only = flags_of(descriptor).is_ok_and(|flags| {
+            flags & OPEN_FOR == OPEN_FOR_READING_ONLY && flags & ONLY_A_PLACE == 0
+        });
         Some(read_only && kind.is_file())
     }
 
@@ -273,7 +302,7 @@ mod on_linux {
     use super::super::system_call_filter::SystemCallFilter;
     use super::{
         Confinement, MissingFilter, ScannerReach, WhenTheFilterIsRefused, recorded,
-        with_the_descriptors,
+        restriction_installed, with_the_descriptors,
     };
 
     const THIS_PROCESS_THREADS: &str = "/proc/self/task";
@@ -399,6 +428,7 @@ mod on_linux {
             ruleset
                 .restrict_this_process()
                 .map_err(failed("apply the filesystem rules"))?;
+            restriction_installed();
             Some(version)
         } else {
             missing.push(MissingFilter::FilesystemRules);
@@ -406,7 +436,7 @@ mod on_linux {
         };
         match filter {
             Some(filter) => match filter.install_on_every_thread_of_this_process() {
-                Ok(()) => {}
+                Ok(()) => restriction_installed(),
                 Err(reason)
                     if matches!(reason.raw_os_error(), Some(libc::EINVAL | libc::ENOSYS)) =>
                 {

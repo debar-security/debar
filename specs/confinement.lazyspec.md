@@ -12,7 +12,7 @@ What `debar scan` can still do once it has mapped its image, and what it does wh
 
 - Starting a program is refused.
 - Opening a TCP, UDP or Unix socket, or connecting one, is refused.
-- A descriptor inherited beyond the standard streams is closed before the scan starts.
+- A descriptor inherited beyond the standard streams is closed before the scan starts; the standard streams are passed through as given, unchecked.
 - A path `/dev/fd/N` is scanned only when its descriptor is a regular file opened only for reading; any other, a pipe among them, is refused, naming the path.
 - A newer image that would need a copy into `image.copy-directory` is not taken, and the image in use stays in use.
 - Reads reach only the image's directory, the paths named and everything beneath them, including a spill or copy directory that lies beneath a path named.
@@ -32,4 +32,5 @@ What `debar scan` can still do once it has mapped its image, and what it does wh
 - `confinement.required` is on by default.
 - With it on, `debar scan` exits 4 without scanning, naming what the system lacks and `confinement.required`.
 - A system that cannot close the descriptors `debar scan` inherited is one that cannot confine it.
+- `debar scan` starts itself again at most once to close them; a descriptor still open after that, such as one a preloaded library opens at every start, is one it cannot close.
 - With it off, `debar scan` scans, writes a log line naming what the system lacks, and each result's `confinement` is `unconfined`.

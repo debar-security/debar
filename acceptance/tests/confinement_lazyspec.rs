@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::os::fd::OwnedFd;
-use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -22,6 +22,9 @@ const DETECTED: &[u8] = b"a file holding BCDE among other bytes";
 const DECODED_PAST_TWO_MEBIBYTES: usize = 2 * 1024 * 1024 + 1;
 const REFUSED_TO_START: i32 = 4;
 const SOMETHING_DETECTED: i32 = 1;
+const ONLY_A_PLACE: i32 = 0o10_000_000;
+const OPENS_A_DESCRIPTOR_AT_EVERY_START: &str = "#include <fcntl.h>\n\
+__attribute__((constructor)) static void open_at_every_start(void) { open(\"/dev/null\", O_RDONLY); }\n";
 
 fn image(test: &str) -> Outcome<(PathBuf, CompiledImage)> {
     let directory = scratch_directory(test)?;
@@ -267,6 +270,11 @@ fn a_refused_system_call_filter_is_missing_only_while_not_required(
         "{REQUIREMENT}: {refused:?}"
     );
     assert!(refused.stdout.is_empty(), "{REQUIREMENT}: {refused:?}");
+    let refusal = text(&refused.stderr);
+    assert!(
+        refusal.contains("confinement.required") && refusal.contains("Operation not permitted"),
+        "{REQUIREMENT}: {refusal}"
+    );
     let unconfined = refusing(&["--confinement.required=false"])?;
     assert_eq!(
         unconfined.status.code(),
@@ -275,6 +283,54 @@ fn a_refused_system_call_filter_is_missing_only_while_not_required(
     );
     assert!(
         text(&unconfined.stderr).contains("a system call filter"),
+        "{REQUIREMENT}: {unconfined:?}"
+    );
+    for record in results(&unconfined)? {
+        assert_eq!(
+            record.get("confinement").and_then(Value::as_str),
+            Some("unconfined"),
+            "{REQUIREMENT}: {record}"
+        );
+    }
+    Ok(())
+}
+
+fn a_descriptor_opened_at_every_start_starts_debar_scan_again_once(
+    image: &Path,
+    detected: &Path,
+) -> Outcome<()> {
+    const REQUIREMENT: &str = "debar scan Refuses To Start Where The System Cannot Confine It, Unless confinement.required Is Off";
+    let directory = scratch_directory("confinement-opened-at-every-start")?;
+    let source = directory.join("opens.c");
+    write_file(&source, OPENS_A_DESCRIPTOR_AT_EVERY_START.as_bytes())?;
+    let library = directory.join("opens.so");
+    let built = Command::new("g++")
+        .args(["-x", "c", "-shared", "-fPIC", "-o"])
+        .arg(&library)
+        .arg(&source)
+        .output()?;
+    assert!(built.status.success(), "{REQUIREMENT}: {built:?}");
+    let preloaded = |settings: &[&str]| -> Outcome<Output> {
+        let mut scan = debar_scan(image, settings, &[detected])?;
+        Ok(scan.env("LD_PRELOAD", &library).output()?)
+    };
+
+    let refused = preloaded(&[])?;
+    assert_eq!(
+        refused.status.code(),
+        Some(REFUSED_TO_START),
+        "{REQUIREMENT}: {refused:?}"
+    );
+    let refusal = text(&refused.stderr);
+    assert!(
+        refusal.contains("after starting once without them")
+            && refusal.contains("confinement.required"),
+        "{REQUIREMENT}: {refusal}"
+    );
+    let unconfined = preloaded(&["--confinement.required=false"])?;
+    assert_eq!(
+        unconfined.status.code(),
+        Some(SOMETHING_DETECTED),
         "{REQUIREMENT}: {unconfined:?}"
     );
     for record in results(&unconfined)? {
@@ -337,7 +393,17 @@ fn named_descriptors_are_scanned_only_when_read_only_regular_files() -> Outcome<
     )?;
     let a_pipe =
         scanned_through_descriptor_seven(&compiled.image, "<&0", &detected, Stdio::piped())?;
-    for refused in [writable, a_socket, a_pipe] {
+    let only_a_place = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(ONLY_A_PLACE)
+        .open(&detected)?;
+    let a_place = scanned_through_descriptor_seven(
+        &compiled.image,
+        "<&0",
+        &detected,
+        Stdio::from(only_a_place),
+    )?;
+    for refused in [writable, a_socket, a_pipe, a_place] {
         assert_eq!(
             refused.status.code(),
             Some(REFUSED_TO_START),
@@ -473,6 +539,7 @@ fn debar_scan_refuses_to_start_where_the_system_cannot_confine_it_unless_confine
     let records = results(&unconfined)?;
     assert_eq!(records.len(), 1, "{REQUIREMENT}: {unconfined:?}");
     a_refused_system_call_filter_is_missing_only_while_not_required(&compiled.image, &detected)?;
+    a_descriptor_opened_at_every_start_starts_debar_scan_again_once(&compiled.image, &detected)?;
     for record in &records {
         assert_eq!(
             record["confinement"], "unconfined",

@@ -21,7 +21,7 @@ pub use spill_file::{Slot, SpillFile, SpillReadError, SpillWriteError};
 use private_directory::PrivateDirectory;
 use spill_file::is_a_shortage_of_disk;
 
-use crate::process::{ConfinementInForce, confinement_in_force};
+use crate::process::any_restriction_installed;
 use crate::randomness::{RandomnessUnavailable, fill_with_random_bytes};
 
 pub const SLOTS_PER_STEP: u64 = 128;
@@ -119,7 +119,7 @@ impl Spill {
                 let SetUp { directory, swept } = if let Some(made_ahead) = state.made_ahead.take() {
                     made_ahead
                 } else if let Some(not_made) = &state.only_made_ahead
-                    && confinement_in_force() == ConfinementInForce::Confined
+                    && any_restriction_installed()
                 {
                     return Err(SpillSetupError::NotMadeAhead(not_made.clone()));
                 } else {

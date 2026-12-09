@@ -166,6 +166,7 @@ fn confinement_probe(words: &[&str]) -> Result<ExitCode, ProbeError> {
             Path::new(tree),
             Path::new(outside),
         ),
+        ["spill-after-confining", directory] => spill_after_confining(Path::new(directory)),
         ["close-with-a-descriptor-open", file] => {
             report("started");
             let held = std::fs::File::open(file).map_err(setup("open a file"))?;
@@ -439,6 +440,31 @@ fn confined_over_the_spill(
 }
 
 const IN_THE_TREE: &str = "scanned";
+
+fn spill_after_confining(directory: &Path) -> Result<ExitCode, ProbeError> {
+    let spill_directory = directory.join("spill");
+    let spill = Spill::in_directory(&spill_directory, NonZeroUsize::MIN);
+    if let Err(first) = spill.make_the_private_directory() {
+        report(&format!("made ahead: {first}"));
+    }
+    std::fs::create_dir(&spill_directory).map_err(setup("make the spill directory"))?;
+    let inherited =
+        close_the_inherited_descriptors(&[]).map_err(setup("close the inherited descriptors"))?;
+    let confinement = confine_this_scanner(&ScannerReach {
+        image_directory: directory,
+        private_spill_directory: None,
+        named: &[],
+        inherited: &inherited,
+        confinement_required: false,
+    })
+    .map_err(setup("confine this scanner"))?;
+    report(&format!("confinement {confinement:?}"));
+    match spill.file_for_a_scan() {
+        Ok(_) => report("spill: made"),
+        Err(error) => report(&format!("spill: {error}")),
+    }
+    Ok(ExitCode::SUCCESS)
+}
 
 fn copied_while_confined(image: &Path, copies: &Path) -> String {
     let rules = MappingRules {

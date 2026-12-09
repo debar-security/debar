@@ -523,7 +523,9 @@ fn confine_the_scan(
             );
             Ok(())
         }
-        Err(error) if process.confinement_required => Err(error.to_string()),
+        Err(error) if process.confinement_required => Err(format!(
+            "refusing to scan unconfined: {error}; set confinement.required to false to scan unconfined"
+        )),
         Err(error) => {
             eprintln!(
                 "debar: scanning unconfined, as confinement.required is off: {}",
