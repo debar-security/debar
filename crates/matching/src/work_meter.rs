@@ -253,9 +253,9 @@ impl WorkMeter {
     #[inline]
     fn charge_parts_within_the_budget(&self, parts: u64) -> Result<(), InputError> {
         if !self.tally.charging.get() {
-            return self
-                .charged_instead()
-                .map_or(Ok(()), |instead| instead.charge_parts_within_the_budget(parts));
+            return self.charged_instead().map_or(Ok(()), |instead| {
+                instead.charge_parts_within_the_budget(parts)
+            });
         }
         let spent = self.tally.spent_parts.get().saturating_add(parts);
         if self.spent_past_the_allowance(spent) && self.tally.stopping.get() {
@@ -410,10 +410,10 @@ mod tests {
         let refused = captured.charging_instead_while(&reader, || {
             assert!(
                 captured
-                    .charge_bytes_within_the_budget(ByteWork::Read, 1024)
+                    .charge_bytes_within_the_budget(ByteWork::Decoded, 256)
                     .is_ok()
             );
-            captured.charge_bytes_within_the_budget(ByteWork::Read, 2048)
+            captured.charge_bytes_within_the_budget(ByteWork::Decoded, 512)
         });
         assert!(matches!(refused, Err(InputError::WorkSpent)));
         assert_eq!(captured.spent(), 0);
@@ -446,10 +446,12 @@ mod tests {
         captured.charge(5);
         reader.charge(5);
         captured.charging_instead_while(&reader, || {
+            captured.charge_bytes(ByteWork::Read, 2048);
+            assert!(reader.spent() > 5);
             captured.reading_paid_bytes_while(2048, || {});
         });
         assert_eq!(captured.spent(), 5);
-        assert_eq!(reader.spent(), 3);
+        assert_eq!(reader.spent(), 5);
     }
 
     #[test]
