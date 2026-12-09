@@ -324,16 +324,18 @@ impl MappedFile {
                 placement,
             });
         }
-        // SAFETY: a Mappable is either a regular file opened read-only, whose mode gave no one
-        // write permission when it was opened and whose owner is this process's user or root, on a
-        // filesystem whose type is on MAPPED_IN_PLACE_FROM, or on overlay when
-        // image.map-overlay-in-place is on, the operator vouching that its lower layers are local;
-        // or a copy only this process holds, on such a filesystem or in an overlay's own upper
-        // layer. The copy is made unnamed with O_TMPFILE, or, where the directory refuses that
-        // with EOPNOTSUPP, EISDIR or EINVAL, created exclusively with mode 0600 under a random
-        // name, unlinked, and used only once fstat counts zero links left. Only the file's owner
-        // or root, the operator Debar trusts, can make it writable and change or shorten it while
-        // it is mapped.
+        // SAFETY: a Mappable is one of three. A regular file opened read-only, whose mode gave no
+        // one write permission when it was opened and whose owner is this process's user or root,
+        // on a filesystem whose type is on MAPPED_IN_PLACE_FROM. A copy only this process holds,
+        // on such a filesystem or in an overlay's own upper layer: made unnamed with O_TMPFILE,
+        // or, where the directory refuses that with EOPNOTSUPP, EISDIR or EINVAL, created
+        // exclusively with mode 0600 under a random name, unlinked, and used only once fstat
+        // counts zero links left. Or, the one case that rests on trust and not on anything this
+        // code verifies, a file opened and checked as the first but on overlay, mapped in place
+        // only because the administrator set image.map-overlay-in-place, attesting that the
+        // overlay's lower layers are local; nothing here checks those layers, which cannot be seen
+        // from inside the container. In every case only the file's owner or root, the operator
+        // Debar trusts, can make it writable and change or shorten it while it is mapped.
         let mapping = unsafe { Mmap::map(&mappable.file) }.map_err(|reason| MappingError::Map {
             path: path.to_path_buf(),
             reason,
