@@ -270,6 +270,27 @@ fn a_subsignature_in_parts_starts_at_the_first_part_its_second_part_chained_to()
 }
 
 #[test]
+fn a_subsignature_in_three_parts_starts_at_the_first_part_a_second_part_last_brought_forward() {
+    let mut elements = bytes(b"AA");
+    elements.push(PatternElement::PartBreak {
+        minimum: 3,
+        maximum: Some(3),
+    });
+    elements.extend(bytes(b"BB"));
+    elements.push(PatternElement::PartBreak {
+        minimum: 9,
+        maximum: Some(14),
+    });
+    elements.extend(bytes(b"CC"));
+    let subsignature = Subsignature::Content(ContentSubsignature {
+        placement: Placement::Anywhere,
+        patterns: vec![pattern(elements)],
+    });
+    let image = trigger_image(&leaf(0), &[subsignature]);
+    assert_eq!(facts(&image, b"AA...BB...AA...BB...CC"), [seen(1, 10)]);
+}
+
+#[test]
 fn a_subsignature_matched_in_a_second_pass_counts_from_the_start_of_the_object() {
     let expression = Expression::All(Box::new(leaf(0)), Box::new(leaf(1)));
     let image = trigger_image(&expression, &[content(b"RARE-SIGNED-TEXT"), content(b"MA")]);
