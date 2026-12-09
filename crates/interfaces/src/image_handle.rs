@@ -1,0 +1,281 @@
+use std::fmt;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::time::Duration;
+
+use debar_platform::filesystem::FilesystemError;
+use debar_platform::mapped_file::{MappedFile, MappingError, MappingPlace, MappingRules};
+use debar_platform::stopwatch::Stopwatch;
+use debar_platform::threads::start_thread;
+
+use crate::comparison_report::ReadyImageError;
+use crate::effective_settings::{EffectiveSettings, IMAGE_DECLARED_LENGTH};
+use crate::held_image::HeldImage;
+
+#[derive(Clone)]
+pub struct Image {
+    shared: Arc<Shared>,
+}
+
+struct Shared {
+    place: MappingPlace,
+    copy_directory: PathBuf,
+    largest_copied: u64,
+    held: Mutex<Held>,
+    one_check_at_a_time: Mutex<()>,
+}
+
+struct Held {
+    image: ImageState,
+    check_started: bool,
+}
+
+struct ImageState {
+    current: Arc<HeldImage>,
+    previous: Weak<HeldImage>,
+    since_the_last_check: Stopwatch,
+    refusal: Option<String>,
+}
+
+enum Checked {
+    Unchanged,
+    WaitingForScans,
+    Refused(ImageError),
+    Opened(HeldImage),
+}
+
+type CheckTurn<'shared> = MutexGuard<'shared, ()>;
+
+#[derive(Debug)]
+pub enum ImageCheck {
+    Unchanged,
+    Switched,
+    WaitingForScans,
+    Refused(ImageError),
+}
+
+#[derive(Debug)]
+pub struct ImageError {
+    path: PathBuf,
+    failure: ImageFailure,
+}
+
+#[derive(Debug)]
+enum ImageFailure {
+    Uninspectable(FilesystemError),
+    Unmappable(MappingError),
+    Unusable(ReadyImageError),
+}
+
+impl ImageError {
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    #[must_use]
+    pub fn image_does_not_exist(&self) -> bool {
+        matches!(
+            &self.failure,
+            ImageFailure::Unmappable(MappingError::Open { reason, .. })
+                if reason.kind() == ErrorKind::NotFound
+        )
+    }
+}
+
+impl fmt::Display for ImageError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let path = self.path.display();
+        match &self.failure {
+            ImageFailure::Uninspectable(error) => {
+                write!(
+                    formatter,
+                    "cannot look for a newer image at {path}: {error}"
+                )
+            }
+            ImageFailure::Unmappable(error) => {
+                write!(formatter, "cannot map the image {path}: {error}")
+            }
+            ImageFailure::Unusable(error) => {
+                write!(formatter, "cannot use the image {path}: {error}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for ImageError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match &self.failure {
+            ImageFailure::Uninspectable(error) => Some(error),
+            ImageFailure::Unmappable(error) => Some(error),
+            ImageFailure::Unusable(error) => Some(error),
+        }
+    }
+}
+
+impl Image {
+    pub fn open(path: &Path, settings: &EffectiveSettings) -> Result<Self, ImageError> {
+        let command = settings.command_settings();
+        let place = MappingPlace::hold(path).map_err(|error| ImageError {
+            path: path.to_path_buf(),
+            failure: ImageFailure::Unmappable(error),
+        })?;
+        let first = held_image_in(&place, &command.mapping_rules())?;
+        Ok(Self {
+            shared: Arc::new(Shared {
+                place,
+                copy_directory: command.image_copy_directory,
+                largest_copied: command.image_largest_copied,
+                held: Mutex::new(Held {
+                    image: ImageState {
+                        current: Arc::new(first),
+                        previous: Weak::new(),
+                        since_the_last_check: Stopwatch::start(),
+                        refusal: None,
+                    },
+                    check_started: false,
+                }),
+                one_check_at_a_time: Mutex::new(()),
+            }),
+        })
+    }
+
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        self.shared.place.path()
+    }
+
+    #[must_use]
+    pub fn digest(&self) -> String {
+        self.shared.held().image.current.digest().to_owned()
+    }
+
+    #[must_use]
+    pub fn refusal(&self) -> Option<String> {
+        self.shared.held().image.refusal.clone()
+    }
+
+    #[must_use]
+    pub fn check_now(&self) -> ImageCheck {
+        self.shared.check()
+    }
+
+    pub(crate) fn for_a_scan(&self, check_interval: Option<Duration>) -> Arc<HeldImage> {
+        let (current, due) = {
+            let mut held = self.shared.held();
+            let due = !held.check_started
+                && check_interval
+                    .is_some_and(|interval| held.image.since_the_last_check.elapsed() >= interval);
+            if due {
+                held.check_started = true;
+            }
+            (Arc::clone(&held.image.current), due)
+        };
+        if due {
+            let shared = Arc::clone(&self.shared);
+            let checking = start_thread(move || shared.background_check());
+            if checking.is_err() {
+                self.shared.background_check();
+            }
+        }
+        current
+    }
+}
+
+impl Shared {
+    fn held(&self) -> MutexGuard<'_, Held> {
+        self.held.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn background_check(&self) {
+        let _ = self.check();
+        self.held().check_started = false;
+    }
+
+    fn check(&self) -> ImageCheck {
+        let turn = self
+            .one_check_at_a_time
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let checked = self.look_for_a_newer_image(&turn);
+        self.record(turn, checked)
+    }
+
+    fn look_for_a_newer_image(&self, _turn: &CheckTurn<'_>) -> Checked {
+        let (opened_from, oldest_still_held) = {
+            let held = self.held();
+            (
+                held.image.current.source_identity(),
+                held.image.previous.strong_count() > 0,
+            )
+        };
+        let published = match self.place.identity() {
+            Ok(published) => published,
+            Err(error) => {
+                return Checked::Refused(ImageError {
+                    path: self.place.path().to_path_buf(),
+                    failure: ImageFailure::Uninspectable(error),
+                });
+            }
+        };
+        if published.is_none_or(|published| published == opened_from) {
+            return Checked::Unchanged;
+        }
+        if oldest_still_held {
+            return Checked::WaitingForScans;
+        }
+        let rules = MappingRules {
+            copy_directory: &self.copy_directory,
+            largest_copied: self.largest_copied,
+            declared_length: IMAGE_DECLARED_LENGTH,
+        };
+        match held_image_in(&self.place, &rules) {
+            Ok(newer) => Checked::Opened(newer),
+            Err(error) => Checked::Refused(error),
+        }
+    }
+
+    fn record(&self, _turn: CheckTurn<'_>, checked: Checked) -> ImageCheck {
+        let mut held = self.held();
+        let (next, reported) = held.image.after(checked);
+        held.image = next;
+        reported
+    }
+}
+
+impl ImageState {
+    fn after(&self, checked: Checked) -> (Self, ImageCheck) {
+        let kept = |refusal| Self {
+            current: Arc::clone(&self.current),
+            previous: Weak::clone(&self.previous),
+            since_the_last_check: Stopwatch::start(),
+            refusal,
+        };
+        match checked {
+            Checked::Unchanged => (kept(None), ImageCheck::Unchanged),
+            Checked::WaitingForScans => (kept(self.refusal.clone()), ImageCheck::WaitingForScans),
+            Checked::Refused(error) => (kept(Some(error.to_string())), ImageCheck::Refused(error)),
+            Checked::Opened(newer) => (
+                Self {
+                    current: Arc::new(newer),
+                    previous: Arc::downgrade(&self.current),
+                    since_the_last_check: Stopwatch::start(),
+                    refusal: None,
+                },
+                ImageCheck::Switched,
+            ),
+        }
+    }
+}
+
+fn held_image_in(place: &MappingPlace, rules: &MappingRules<'_>) -> Result<HeldImage, ImageError> {
+    let path = place.path();
+    let failed = |failure| ImageError {
+        path: path.to_path_buf(),
+        failure,
+    };
+    let mapped = MappedFile::open_in(place, rules)
+        .map_err(|error| failed(ImageFailure::Unmappable(error)))?;
+    HeldImage::opened_from(mapped, path).map_err(|error| failed(ImageFailure::Unusable(error)))
+}

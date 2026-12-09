@@ -12,7 +12,7 @@ use debar::commands::{
 };
 use debar::{
     Continue, EffectiveSettings, FileResult, GivenSettings, Image, Listing, Outcome, OutputFormat,
-    Scanner, json_line, settings_listing, text_line,
+    Provenance, Scanner, json_line, settings_listing, text_line,
 };
 use debar_matching::UnwantedCategories;
 use debar_platform::command_line::{arguments, environment_variables};
@@ -402,7 +402,6 @@ fn scan_command(options: &[OsString]) -> ExitCode {
             return ExitCode::from(SETTINGS_REFUSED);
         }
     };
-    let provenance = per_scan.provenance();
     let as_text = match output_format {
         OutputFormat::Text => true,
         OutputFormat::JsonLines => false,
@@ -412,12 +411,12 @@ fn scan_command(options: &[OsString]) -> ExitCode {
     let fold = |result: &FileResult| worst.set(worst.get().max(result.outcome()));
     let mut unwritable = None;
     let mut output = std::io::stdout().lock();
-    let written = |result: &FileResult| {
+    let written = |result: &FileResult, provenance: &Provenance| {
         fold(result);
         let line = if as_text {
-            text_line(result, &provenance)
+            text_line(result, provenance)
         } else {
-            json_line(result, &provenance)
+            json_line(result, provenance)
         };
         match writeln!(output, "{line}").and_then(|()| output.flush()) {
             Ok(()) => Continue::Next,
@@ -427,7 +426,7 @@ fn scan_command(options: &[OsString]) -> ExitCode {
             }
         }
     };
-    let walk_ended = per_scan.scan_paths(paths, written, &fold);
+    let walk_ended = per_scan.scan_paths(paths, written, |result, _| fold(result));
     let end = match (walk_ended, unwritable) {
         (_, Some(error)) => {
             eprintln!("debar: cannot write the results: {error}");

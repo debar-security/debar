@@ -1,6 +1,19 @@
 use debar_matching::{ScanStop, WorkMeter};
+use debar_platform::spill::PAGE_BYTES;
 
 const WORK_PER_MILLISECOND: u64 = 31_590;
+const TOUCH_MODEL_PAGE_BYTES: usize = 4096;
+const _: () = assert!(TOUCH_MODEL_PAGE_BYTES == PAGE_BYTES);
+#[expect(
+    dead_code,
+    reason = "the charge by the plan, the next slice, is the first to charge by the touch model"
+)]
+const TOUCH_MODEL_PAGES: u64 = 1024;
+#[expect(
+    dead_code,
+    reason = "the charge by the plan, the next slice, is the first to charge by the touch model"
+)]
+const WORK_A_TOUCH_MODEL_MISS_COSTS: u64 = 6;
 pub const DEFAULT_LONGEST_SCAN: ScanTime = ScanTime::from_milliseconds(120_000);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
