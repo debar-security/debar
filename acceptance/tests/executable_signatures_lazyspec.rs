@@ -871,6 +871,52 @@ fn trust_beyond_the_held_room(requirement: &str) {
         );
     }
     clean_beside_a_trust_memory_note(requirement, &chain, &signed);
+    a_later_executable_is_judged_in_its_own_room(requirement, &chain, &signed);
+}
+
+const FILLER_CERTIFICATES: u8 = 40;
+const ROOM_FOR_ONE_CHAIN_BUT_NOT_THE_FILLERS: &str = "4KiB";
+const FITTING_DETECTION: &str = "Test.Fitting.UNOFFICIAL";
+
+fn a_later_executable_is_judged_in_its_own_room(requirement: &str, chain: &Chain, signed: &[u8]) {
+    let fillers: Vec<Certificate> = (0..FILLER_CERTIFICATES)
+        .map(|seed| Certificate::named(&format!("Debar Test Filler {seed}"), seed))
+        .collect();
+    let mut held: Vec<&Certificate> = vec![&chain.leaf, &chain.intermediate];
+    held.extend(fillers.iter());
+    let overflowing = signed_with(&held, &by_the_leaf(chain));
+    let (directory, _) = root_trusted("executable-signatures-own-room", chain, None);
+    let databases = directory.join("databases");
+    let fitting_whole = format!(
+        "{}:{}:{}\n",
+        lowercase_hex(&md5::Md5::digest(signed)),
+        signed.len(),
+        FITTING_DETECTION.trim_end_matches(".UNOFFICIAL")
+    );
+    write_file(&databases.join("fitting.hdb"), fitting_whole.as_bytes()).unwrap();
+    let compiled = compile(&databases, &directory, "own-room").unwrap();
+    let settings = [
+        validity_time_setting(WHILE_VALID),
+        format!("--memory.signature-trust={ROOM_FOR_ONE_CHAIN_BUT_NOT_THE_FILLERS}"),
+        "--matching.every-match=true".to_owned(),
+    ];
+    let scanned = |contents: &[u8]| native_scan(&compiled.image, &directory, &settings, contents);
+    let (overflowing_alone, fitting_alone) = (scanned(&overflowing), scanned(signed));
+    assert!(
+        overflowing_alone["verdict"] == "detected" && fitting_alone["verdict"] == "clean",
+        "{requirement}: on its own, the executable with {FILLER_CERTIFICATES} more certificates does not fit {ROOM_FOR_ONE_CHAIN_BUT_NOT_THE_FILLERS} and the other does: {overflowing_alone} and {fitting_alone}"
+    );
+
+    let archive = zip_archive(&[
+        Member::stored("overflowing.exe", &overflowing),
+        Member::stored("fitting.exe", signed),
+    ]);
+    let both = scanned(&archive);
+    assert_eq!(
+        both["detections"],
+        serde_json::json!([{ "name": MARKER }]),
+        "{requirement}: an executable that does not fit memory.signature-trust leaves the next one in the archive trusted: {both}"
+    );
 }
 
 fn clean_beside_a_trust_memory_note(requirement: &str, chain: &Chain, signed: &[u8]) {

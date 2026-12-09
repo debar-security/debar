@@ -166,7 +166,7 @@ fn scan_stopped_by(
         observer,
         blocking_rules: None,
         signature_trust: TrustingRulesLoaded::NotYet,
-        signature_trust_withdrawn: false,
+        signature_trust_declined_in_this_run: false,
     };
     let ended = scan.scan_top_level();
     let completion = completion_of(
@@ -331,7 +331,7 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     observer: &'b mut dyn ObjectObserver,
     blocking_rules: Option<BlockingRules>,
     signature_trust: TrustingRulesLoaded,
-    signature_trust_withdrawn: bool,
+    signature_trust_declined_in_this_run: bool,
 }
 
 impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
@@ -545,6 +545,17 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn run_module(&mut self, module: &'r dyn FormatModule) -> Result<Flow, ScanFailure> {
+        if self.ledger.charges_signature_trust() {
+            return self.module_run(module);
+        }
+        let declined_around_this_run =
+            std::mem::replace(&mut self.signature_trust_declined_in_this_run, false);
+        let flow = self.module_run(module);
+        self.signature_trust_declined_in_this_run = declined_around_this_run;
+        flow
+    }
+
+    fn module_run(&mut self, module: &'r dyn FormatModule) -> Result<Flow, ScanFailure> {
         let room = self.ledger.room_of_a_module_run();
         let within_a_table_examination = self.ledger.charges_signature_trust();
         let certificates = if module
@@ -2161,14 +2172,14 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn signature_trust_still_offered(&self) -> bool {
-        !self.signature_trust_withdrawn && !self.ledger.scan_time_spent()
+        !self.signature_trust_declined_in_this_run && !self.ledger.scan_time_spent()
     }
 
     fn trust_declined_for(&mut self, limit: Limit) -> Flow {
         if limit == Limit::ScanTime {
             return self.limit_reached_silently(limit);
         }
-        self.signature_trust_withdrawn = true;
+        self.signature_trust_declined_in_this_run = true;
         if self.ledger.charges_signature_trust() {
             self.end_signature_trusts_work();
         }

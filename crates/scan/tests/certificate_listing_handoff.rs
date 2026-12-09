@@ -15,11 +15,12 @@ use debar_image::{
 };
 use debar_matching::EmbeddedCertificate;
 use debar_scan::{
-    CertificateTrust, Completion, FormatModules, Matching, ScanReport, ScanSettings, Unobserved,
-    Verdict, scan_with_modules,
+    CertificateTrust, Completion, FormatModules, Matching, ObjectBytes, ScanReport, ScanSettings,
+    Unobserved, Verdict, scan_with_modules,
 };
 use test_container::{
-    ContainerWriter, TEST_CONTAINER, add_body, signed_test_container_image_builder,
+    ContainerWriter, TEST_CONTAINER, TEST_CONTAINER_MODULE, add_body,
+    signed_test_container_image_builder,
 };
 
 const BLOCKED_NAME: &str = "Test.Block";
@@ -28,6 +29,10 @@ const BLOCKED_MODULUS_BYTE: u8 = 0xc7;
 const DETECTED_BODY: &[u8] = b"DETECTEDAFTERTHELISTING";
 const DETECTION: &str = "Test.AfterTheListing";
 const CLEAN_TABLE: &[u8] = b"\x00\x00\x00\x00a certificate table with nothing to detect";
+const LATER_BODY: &[u8] = b"DETECTEDINTHELATEREXECUTABLE";
+const LATER_DETECTION: &str = "Test.InTheLaterExecutable";
+const DECLINED_MARK: &[u8] = b"THIS EXECUTABLE DOES NOT FIT";
+const TRUSTED_MARK: &[u8] = b"THIS EXECUTABLE FITS";
 
 #[derive(Clone, Copy)]
 enum Listing {
@@ -36,6 +41,7 @@ enum Listing {
     BlockedThenContent,
     NoneBlockedThenContent,
     DecliningTrustAsItEnds,
+    NothingListed,
 }
 
 struct ListingCertificates(Listing);
@@ -55,6 +61,45 @@ const ONLY_SPENDING_THE_SCAN_BUDGET: &[&dyn FormatModule] = &[&SPENDING_THE_SCAN
 const ONLY_BLOCKED_THEN_CONTENT: &[&dyn FormatModule] = &[&BLOCKED_THEN_CONTENT];
 const ONLY_NONE_BLOCKED_THEN_CONTENT: &[&dyn FormatModule] = &[&NONE_BLOCKED_THEN_CONTENT];
 const ONLY_DECLINING_TRUST_AS_IT_ENDS: &[&dyn FormatModule] = &[&DECLINING_TRUST_AS_IT_ENDS];
+
+struct ListingByItsMark;
+
+static LISTING_BY_ITS_MARK: ListingByItsMark = ListingByItsMark;
+
+const LISTING_BY_ITS_MARK_IN_CONTAINERS: &[&dyn FormatModule] =
+    &[&LISTING_BY_ITS_MARK, &TEST_CONTAINER_MODULE];
+
+impl FormatModule for ListingByItsMark {
+    fn kinds(&self) -> &[ObjectKind] {
+        &[TEST_CONTAINER]
+    }
+
+    fn stage(&self) -> Stage {
+        Stage::BeforeOwnBytes
+    }
+
+    fn feature_switch(&self) -> Option<FeatureSwitch> {
+        LEAVING_THE_SCAN_BUDGET.feature_switch()
+    }
+
+    fn open<'o>(
+        &self,
+        object: Object<'o>,
+        _context: &mut ModuleContext,
+    ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
+        let mut bytes = vec![0; usize::try_from(object.length()).unwrap()];
+        object.read_at(0, &mut bytes)?;
+        let holds = |mark: &[u8]| bytes.windows(mark.len()).any(|window| window == mark);
+        let listing = if holds(DECLINED_MARK) {
+            Listing::DecliningTrustAsItEnds
+        } else if holds(TRUSTED_MARK) {
+            Listing::LeavingTheScanBudget
+        } else {
+            Listing::NothingListed
+        };
+        Ok(Box::new(Outputs { listing, given: 0 }))
+    }
+}
 
 impl FormatModule for ListingCertificates {
     fn kinds(&self) -> &[ObjectKind] {
@@ -163,8 +208,25 @@ fn scanned_with(
     matching: Matching,
     blocking_rule: BlockingRule,
 ) -> ScanReport {
+    scanned_file(
+        modules,
+        certificate_trust,
+        matching,
+        blocking_rule,
+        &ContainerWriter::new().end().finish(),
+    )
+}
+
+fn scanned_file(
+    modules: &'static [&'static dyn FormatModule],
+    certificate_trust: CertificateTrust,
+    matching: Matching,
+    blocking_rule: BlockingRule,
+    file: &[u8],
+) -> ScanReport {
     let mut builder = signed_test_container_image_builder().unwrap();
     add_body(&mut builder, DETECTION, DETECTED_BODY).unwrap();
+    add_body(&mut builder, LATER_DETECTION, LATER_BODY).unwrap();
     if matches!(blocking_rule, BlockingRule::InTheImage) {
         builder.add_certificate_rule(blocked_rule());
     }
@@ -178,7 +240,7 @@ fn scanned_with(
     settings.limits.most_files = None;
     scan_with_modules(
         &image,
-        &ContainerWriter::new().end().finish().as_slice(),
+        &file,
         &settings,
         FormatModules::new(modules),
         &mut Unobserved,
@@ -303,5 +365,41 @@ fn what_a_listing_with_none_blocked_hands_on_after_it_is_scanned_whether_trust_i
             );
             assert_ne!(report.verdict, Verdict::Trusted);
         }
+    }
+}
+
+#[test]
+fn an_executable_whose_trust_is_declined_leaves_the_next_one_in_the_file_trusted() {
+    let declined = ContainerWriter::new()
+        .stored(DECLINED_MARK)
+        .stored(DETECTED_BODY)
+        .end()
+        .finish();
+    let trusted = ContainerWriter::new()
+        .stored(TRUSTED_MARK)
+        .stored(LATER_BODY)
+        .end()
+        .finish();
+    let archive = ContainerWriter::new()
+        .inverted(&declined)
+        .inverted(&trusted)
+        .end()
+        .finish();
+
+    for blocking_rule in [BlockingRule::InTheImage, BlockingRule::NoneInTheImage] {
+        let report = scanned_file(
+            LISTING_BY_ITS_MARK_IN_CONTAINERS,
+            CertificateTrust::ByTrustingRules,
+            Matching::EveryMatch,
+            blocking_rule,
+            &archive,
+        );
+
+        let names = reported_names(&report);
+
+        assert!(
+            names.contains(&DETECTION) && !names.contains(&LATER_DETECTION),
+            "{blocking_rule:?}: {names:?}"
+        );
     }
 }
