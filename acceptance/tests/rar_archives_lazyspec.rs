@@ -632,6 +632,9 @@ fn a_rars_comment_is_scanned_before_its_entries() {
 
     let mut broken_main_header = old_style;
     broken_main_header[RAR4_MAIN_HEADER_RESERVED_AT] ^= 0xff;
+    let found = objects(&directory, &compiled.image, &broken_main_header, &[]);
+    assert_eq!(hashes(&members(&found)), [sha256(&file)], "{REQUIREMENT}");
+    assert_eq!(limits(&found[0]), ["damaged-structure"], "{REQUIREMENT}");
     let found = objects(
         &directory,
         &compiled.image,
