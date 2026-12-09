@@ -109,6 +109,34 @@ impl fmt::Display for ScanFailure {
 impl std::error::Error for ScanFailure {}
 
 impl ScanFailure {
+    pub(crate) const fn ends_only_the_object_it_came_from(&self) -> bool {
+        match self {
+            Self::PartOutsideItsObject { .. }
+            | Self::ProducedBeyondRoom { .. }
+            | Self::ModuleOutputsBeyondBound { .. } => true,
+            Self::Input(error) | Self::Patterns(PatternScanError::Input(error)) => {
+                ends_only_the_object_it_came_from(error)
+            }
+            Self::Patterns(
+                PatternScanError::Image(_)
+                | PatternScanError::Group(_)
+                | PatternScanError::Kinds(_)
+                | PatternScanError::KindNotDescribed(_)
+                | PatternScanError::NoTypeRecognition
+                | PatternScanError::MoreBytesThanDeclared { .. }
+                | PatternScanError::FewerBytesThanDeclared { .. }
+                | PatternScanError::SecondPassNotRun
+                | PatternScanError::WholeObjectNotGiven,
+            )
+            | Self::Image(_)
+            | Self::Typing(_)
+            | Self::KindNotDescribed(_)
+            | Self::ContainerEntries(_)
+            | Self::Store(_)
+            | Self::Stopped(_) => false,
+        }
+    }
+
     pub(crate) const fn is_work_spent(&self) -> bool {
         matches!(
             self,
@@ -167,4 +195,19 @@ pub struct ScanReport {
     pub facts: Vec<ObjectFact>,
     pub not_scanned: Vec<ContentNotScanned>,
     pub work_spent: u64,
+}
+
+const fn ends_only_the_object_it_came_from(error: &InputError) -> bool {
+    match error {
+        InputError::BeyondTheEnd { .. } => true,
+        InputError::Unopenable { .. }
+        | InputError::Directory { .. }
+        | InputError::NotARegularFile { .. }
+        | InputError::StreamTooLarge { .. }
+        | InputError::Unreadable { .. }
+        | InputError::ChangedWhileScanned { .. }
+        | InputError::AllowanceSpent { .. }
+        | InputError::WorkSpent
+        | InputError::SpillUnreadable(_) => false,
+    }
 }

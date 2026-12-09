@@ -320,7 +320,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         let flow = match flow {
             Ok(Flow::Abort) => Ok(Flow::Abort),
             Ok(required) if self.required_content_answers_the_first_match() => Ok(required),
-            Ok(required) => Ok(match self.extra_content_scanned() {
+            Ok(required) => self.extra_content_scanned().map(|extra| match extra {
                 Flow::Abort => Flow::Abort,
                 Flow::Continue => required,
             }),
@@ -345,9 +345,9 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
                 || self.layers.top_level().verdict() != Verdict::NothingFound)
     }
 
-    fn extra_content_scanned(&mut self) -> Flow {
+    fn extra_content_scanned(&mut self) -> Result<Flow, ScanFailure> {
         let Some(extra_ledger) = self.extra_ledger.as_mut() else {
-            return Flow::Continue;
+            return Ok(Flow::Continue);
         };
         std::mem::swap(&mut self.ledger, extra_ledger);
         self.content = Content::Extra;
@@ -360,7 +360,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         flow
     }
 
-    fn each_waiting_object_scanned(&mut self) -> Flow {
+    fn each_waiting_object_scanned(&mut self) -> Result<Flow, ScanFailure> {
         while let Some(waiting) = self.waiting.pop_front() {
             let held_while_scanned =
                 ChargedRoom::charged_to(&self.held_by_modules, self.extra_bytes_waiting);
@@ -371,12 +371,15 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             drop(held_while_scanned);
             self.extra_bytes_waiting = self.extra_bytes_waiting.saturating_sub(bytes_held);
             match scanned {
-                Ok(Flow::Abort) => return Flow::Abort,
+                Ok(Flow::Abort) => return Ok(Flow::Abort),
                 Ok(Flow::Continue) => {}
-                Err(_) => self.record_the_limit_at(Limit::ExtraContentFailed, parent),
+                Err(failure) if failure.ends_only_the_object_it_came_from() => {
+                    self.record_the_limit_at(Limit::ExtraContentFailed, parent);
+                }
+                Err(failure) => return Err(failure),
             }
         }
-        Flow::Continue
+        Ok(Flow::Continue)
     }
 
     fn waiting_object_scanned(&mut self, waiting: WaitingObject<'o>) -> Result<Flow, ScanFailure> {

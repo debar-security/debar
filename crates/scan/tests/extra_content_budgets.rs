@@ -402,3 +402,81 @@ fn a_part_refused_for_its_depth_leaves_the_extra_file_place_to_a_shallower_part(
     assert!(limits.contains(&Limit::ExtraDepth), "{limits:?}");
     assert!(!limits.contains(&Limit::ExtraFiles), "{limits:?}");
 }
+
+struct UnreadableOnceTold<'b> {
+    bytes: &'b [u8],
+    unreadable: &'b std::cell::Cell<bool>,
+}
+
+impl ObjectBytes for UnreadableOnceTold<'_> {
+    fn length(&self) -> u64 {
+        Held(self.bytes).length()
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        if self.unreadable.get() {
+            return Err(InputError::Unreadable {
+                offset,
+                reason: std::io::Error::other("the file became unreadable"),
+            });
+        }
+        Held(self.bytes).read_at(offset, into)
+    }
+}
+
+struct UnreadableAfter<'b> {
+    finished: &'b [u8],
+    unreadable: &'b std::cell::Cell<bool>,
+}
+
+impl ObjectObserver for UnreadableAfter<'_> {
+    fn object_finished(&mut self, object: &FinishedObject<'_>) {
+        let mut bytes = vec![0; usize::try_from(object.bytes.length()).unwrap()];
+        if object.bytes.read_at(0, &mut bytes).is_ok() && bytes == self.finished {
+            self.unreadable.set(true);
+        }
+    }
+}
+
+#[test]
+fn a_file_that_cannot_be_read_while_its_extra_content_is_scanned_fails_the_scan() {
+    let first = b"the first part only Debar finds";
+    let container = ContainerWriter::new()
+        .stored(LATER_BODY)
+        .beyond_the_reference(first)
+        .beyond_the_reference(BEYOND_BODY)
+        .end()
+        .finish();
+    let mut builder = test_container_image_builder().unwrap();
+    add_body(&mut builder, "Test.Beyond", BEYOND_BODY).unwrap();
+    let image = builder.finish().unwrap();
+    let image = Image::open(&image).unwrap();
+    let settings = ScanSettings {
+        matching: Matching::EveryMatch,
+        ..ScanSettings::default()
+    };
+    let modules: &[&dyn FormatModule] = &[&TEST_CONTAINER_MODULE];
+    let unreadable = std::cell::Cell::new(false);
+
+    let report = scan_with_modules(
+        &image,
+        &UnreadableOnceTold {
+            bytes: &container,
+            unreadable: &unreadable,
+        },
+        &settings,
+        FormatModules::new(modules),
+        &mut UnreadableAfter {
+            finished: first,
+            unreadable: &unreadable,
+        },
+    );
+
+    assert!(
+        matches!(
+            report.completion,
+            Completion::Incomplete(ScanFailure::Input(InputError::Unreadable { .. }))
+        ),
+        "{report:?}"
+    );
+}
