@@ -33,6 +33,12 @@ struct WaitingFilter {
     passed_over_until_its_position_is_reached: bool,
 }
 
+impl WaitingFilter {
+    const fn leaves_bytes_out(&self) -> bool {
+        matches!(self.block, FilteredBlock::LeftOut) && self.length > 0
+    }
+}
+
 enum Placed {
     Released,
     Waiting(WaitingFilter),
@@ -44,6 +50,7 @@ pub struct Releases {
     border: u64,
     offsets_ahead_of_the_decoded_count: u64,
     decoded_bytes_lost: bool,
+    next_release_misplaced_by_growth: bool,
     waiting: Vec<WaitingFilter>,
 }
 
@@ -62,6 +69,7 @@ impl Releases {
             border: 0,
             offsets_ahead_of_the_decoded_count: 0,
             decoded_bytes_lost: false,
+            next_release_misplaced_by_growth: false,
             waiting: Vec::new(),
         }
     }
@@ -71,6 +79,8 @@ impl Releases {
         self.border = window.write_span();
         self.offsets_ahead_of_the_decoded_count = 0;
         self.decoded_bytes_lost = false;
+        self.next_release_misplaced_by_growth = false;
+        self.waiting.clear();
     }
 
     pub fn unreleased(&self, at: StreamPoint) -> u64 {
@@ -97,7 +107,7 @@ impl Releases {
         let border_ahead =
             border_in_the_smaller.wrapping_sub(decoded_in_the_smaller) & larger.mask();
         if unreleased != unreleased_before {
-            self.decoded_bytes_lost = true;
+            self.next_release_misplaced_by_growth = true;
         }
         self.released = decoded.saturating_sub(unreleased);
         self.border = decoded.saturating_add(border_ahead);
@@ -113,6 +123,13 @@ impl Releases {
     }
 
     pub fn start_an_entry(&mut self) {
+        self.drop_the_waiting_filters();
+    }
+
+    fn drop_the_waiting_filters(&mut self) {
+        if self.waiting.iter().any(WaitingFilter::leaves_bytes_out) {
+            self.decoded_bytes_lost = true;
+        }
         self.waiting.clear();
     }
 
@@ -133,7 +150,7 @@ impl Releases {
         if self.waiting.len() >= MOST_FILTERS_WAITING {
             self.release(window, at, output)?;
             if self.waiting.len() >= MOST_FILTERS_WAITING {
-                self.waiting.clear();
+                self.drop_the_waiting_filters();
             }
         }
         let at = self.in_the_stage(at);
@@ -157,6 +174,10 @@ impl Releases {
     ) -> Result<(), ModuleError> {
         let at = self.in_the_stage(at);
         output.charge_a_walk_over(self.waiting.len())?;
+        if self.next_release_misplaced_by_growth {
+            self.next_release_misplaced_by_growth = false;
+            self.decoded_bytes_lost = true;
+        }
         self.pass_over_overwritten_bytes(window, at);
         let span_start = self.released;
         let mut still_waiting = Vec::with_capacity(self.waiting.len());

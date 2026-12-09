@@ -1009,22 +1009,111 @@ fn held_then_grown(
     (stream, walked)
 }
 
+fn held_across_the_smaller_window_then_grown(damaged_between: bool) -> (Vec<u8>, PartsWithLimits) {
+    let n = SMALLEST_WINDOW;
+    let mut stream = Stream::in_a_window_of(n);
+    stream.filter(n - 100, 1000);
+    stream.filled_to(n + 50);
+    let mut entries =
+        vec![Entry::file("first.bin", &stream.bytes).packed_as(stream.entry_packed())];
+    if damaged_between {
+        entries.push(
+            Entry::file("damaged.bin", b"")
+                .packed_as(Vec::new())
+                .with_a_dictionary_of(DOUBLE_THE_SMALLEST_WINDOW)
+                .solid(),
+        );
+    }
+    let decoded_before = stream.bytes.clone();
+    stream.literal_text(b"WXYZ");
+    entries.push(
+        Entry::file("grown.bin", &vec![0; n + 154])
+            .packed_as(stream.entry_packed())
+            .with_a_dictionary_of(DOUBLE_THE_SMALLEST_WINDOW)
+            .solid(),
+    );
+    let parts = parts_with_their_limits(Archive::new(Format::Rar5, &entries).bytes());
+    (decoded_before, parts)
+}
+
+fn zeros_then_the_smaller_window_then_wxyz(decoded_before: &[u8]) -> Vec<u8> {
+    let n = SMALLEST_WINDOW;
+    let mut grown = vec![0; 150];
+    grown.extend_from_slice(&decoded_before[50..n + 50]);
+    grown.extend_from_slice(b"WXYZ");
+    grown
+}
+
 #[test]
 fn bytes_held_across_a_multiple_of_the_smaller_window_open_a_grown_window_with_zeros_and_are_named()
 {
     let n = SMALLEST_WINDOW;
-    let (stream, walked) = held_then_grown(n + 50, n - 100, n + 154);
-    let mut second = vec![0; 150];
-    second.extend_from_slice(&stream.bytes[50..n + 50]);
-    second.extend_from_slice(b"WXYZ");
-    assert_eq!(walked.parts.len(), 2);
-    assert_eq!(walked.parts[0], stream.bytes[..n - 100]);
-    assert_eq!(walked.parts[1].len(), second.len());
+    let (decoded_before, parts) = held_across_the_smaller_window_then_grown(false);
+    assert_eq!(parts.len(), 2);
+    assert_eq!(parts[0].0, decoded_before[..n - 100]);
     assert!(
-        walked.parts[1] == second,
+        parts[0].1.contains(&Limit::DamagedStructure),
+        "{:?}",
+        parts[0].1
+    );
+    assert!(
+        parts[1].0 == zeros_then_the_smaller_window_then_wxyz(&decoded_before),
         "the grown window's first release differs"
     );
-    assert!(walked.reached.contains(&Limit::DamagedStructure));
+    assert!(
+        parts[1].1.contains(&Limit::DamagedStructure),
+        "{:?}",
+        parts[1].1
+    );
+}
+
+#[test]
+fn zeros_from_a_grown_window_are_named_in_the_file_that_writes_them_after_a_file_that_wrote_nothing()
+ {
+    let (decoded_before, parts) = held_across_the_smaller_window_then_grown(true);
+    let (grown, limits) = parts.last().unwrap();
+    assert!(
+        *grown == zeros_then_the_smaller_window_then_wxyz(&decoded_before),
+        "the grown window's first release differs"
+    );
+    assert!(limits.contains(&Limit::DamagedStructure), "{limits:?}");
+}
+
+fn a_waiting_filter_dropped_at_the_next_solid_file(kind: FilterKind) -> PartsWithLimits {
+    let mut stream = Stream::in_a_window_of(SMALLEST_WINDOW);
+    stream.tokens.push(Token::Filter {
+        start: 100,
+        length: 6,
+        kind,
+    });
+    stream.literals_to(16);
+    let first = Entry::file("first.bin", &stream.bytes).packed_as(stream.entry_packed());
+    stream.literals_to(200);
+    let second = Entry::file("second.bin", &stream.bytes[16..])
+        .packed_as(stream.entry_packed())
+        .solid();
+    let parts = parts_with_their_limits(Archive::new(Format::Rar5, &[first, second]).bytes());
+    assert_eq!(parts.len(), 2);
+    assert_eq!(parts[0].0, stream.bytes[..16]);
+    assert!(parts[0].1.is_empty(), "{:?}", parts[0].1);
+    assert_eq!(parts[1].0, stream.bytes[16..]);
+    parts
+}
+
+#[test]
+fn a_left_out_block_dropped_at_the_next_solid_file_is_written_plain_and_named() {
+    let parts = a_waiting_filter_dropped_at_the_next_solid_file(FilterKind::Unknown(5));
+    assert!(
+        parts[1].1.contains(&Limit::DamagedStructure),
+        "{:?}",
+        parts[1].1
+    );
+}
+
+#[test]
+fn a_transformed_block_dropped_at_the_next_solid_file_is_written_plain_as_the_reference_does() {
+    let parts = a_waiting_filter_dropped_at_the_next_solid_file(FilterKind::Delta { channels: 1 });
+    assert!(parts[1].1.is_empty(), "{:?}", parts[1].1);
 }
 
 #[test]
@@ -1036,7 +1125,9 @@ fn bytes_held_within_the_smaller_window_open_a_grown_window_as_they_were() {
     assert!(walked.reached.contains(&Limit::DamagedStructure));
 }
 
-fn parts_with_their_limits(archive: Vec<u8>) -> Vec<(Vec<u8>, Vec<Limit>)> {
+type PartsWithLimits = Vec<(Vec<u8>, Vec<Limit>)>;
+
+fn parts_with_their_limits(archive: Vec<u8>) -> PartsWithLimits {
     let held = ProducedBytesHeld::default();
     let history = DecoderHistoryHeld::default();
     let mut opening = context(&held, &history, DEFAULT_DECODER_HISTORY);
