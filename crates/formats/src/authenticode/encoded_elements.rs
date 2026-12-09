@@ -113,6 +113,10 @@ impl<'o> Encoded<'o> {
         self.object.length()
     }
 
+    pub fn room_for(&self, bytes: u64) -> Option<ChargedRoom> {
+        self.room.and_then(|room| room.room_for(bytes))
+    }
+
     pub fn held(&self, span: Span) -> Reading<HeldStructure> {
         if span.at.checked_add(span.length).is_none() || span.end() > self.object.length() {
             return Err(Unread::Structure);

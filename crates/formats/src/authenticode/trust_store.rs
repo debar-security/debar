@@ -11,6 +11,7 @@ use crate::authenticode::certificates::{
 };
 use crate::authenticode::encoded_elements::{Cursor, Encoded, Reading, SHA1_LENGTH, Span, Unread};
 use crate::authenticode::rsa::{PublicKey, signature_verifies};
+use crate::held_bytes::ChargedRoom;
 
 const KEY_DIGEST_LENGTH: usize = 32;
 
@@ -20,6 +21,7 @@ struct SignedParts {
     digest: Vec<u8>,
     modulus: Vec<u8>,
     exponent: Vec<u8>,
+    _room: ChargedRoom,
 }
 const SIGNATURE_LENGTHS: std::ops::RangeInclusive<usize> = 128..=513;
 
@@ -498,6 +500,11 @@ impl<'r, 'h, 'e> TrustStore<'r, 'h, 'e> {
         let Some(algorithm) = read.digest_algorithm else {
             return Ok(None);
         };
+        let digest_length = u64::try_from(algorithm.length()).unwrap_or(u64::MAX);
+        let parts_length = read.signature.length.saturating_add(digest_length);
+        let Some(room) = self.encoded.room_for(parts_length) else {
+            return Ok(None);
+        };
         let signature = signed.bytes(read.signature.at, read.signature.length)?;
         let digest = signed.digest_of(algorithm, &[], &[read.to_be_signed])?;
         Ok(Some(SignedParts {
@@ -506,6 +513,7 @@ impl<'r, 'h, 'e> TrustStore<'r, 'h, 'e> {
             digest: digest.as_slice().to_vec(),
             modulus: read.modulus,
             exponent: read.exponent,
+            _room: room,
         }))
     }
 

@@ -243,6 +243,72 @@ fn trust_is_judged_only_on_the_certificates_listed_for_blocking() {
     );
 }
 
+const PE_HEADER_POINTER_AT: usize = 0x3c;
+const OPTIONAL_HEADER_FROM_THE_PE_HEADER: usize = 24;
+const PE32_PLUS_MAGIC: u16 = 0x20b;
+const DATA_DIRECTORIES_IN_PE32: usize = 96;
+const DATA_DIRECTORIES_IN_PE32_PLUS: usize = 112;
+const SECURITY_DIRECTORY_FROM_THE_DATA_DIRECTORIES: usize = 4 * 8;
+const REVISION_FROM_THE_TABLE: usize = 4;
+const A_REVISION_NOT_READ: [u8; 2] = 0x0100u16.to_le_bytes();
+
+fn certificate_table_at(executable: &[u8]) -> usize {
+    let little_endian_u32 =
+        |at: usize| u32::from_le_bytes(executable[at..at + 4].try_into().unwrap());
+    let pe_header = usize::try_from(little_endian_u32(PE_HEADER_POINTER_AT)).unwrap();
+    let optional_header = pe_header + OPTIONAL_HEADER_FROM_THE_PE_HEADER;
+    let magic = u16::from_le_bytes(
+        executable[optional_header..optional_header + 2]
+            .try_into()
+            .unwrap(),
+    );
+    let data_directories = if magic == PE32_PLUS_MAGIC {
+        DATA_DIRECTORIES_IN_PE32_PLUS
+    } else {
+        DATA_DIRECTORIES_IN_PE32
+    };
+    let security_directory =
+        optional_header + data_directories + SECURITY_DIRECTORY_FROM_THE_DATA_DIRECTORIES;
+    usize::try_from(little_endian_u32(security_directory)).unwrap()
+}
+
+#[test]
+fn a_certificate_table_that_reads_differently_once_listed_is_not_trusted() {
+    let while_listed = SIGNED_BY_THE_LEAF[SEED_SETTINGS..].to_vec();
+    let revision_at = certificate_table_at(&while_listed) + REVISION_FROM_THE_TABLE;
+    let mut once_listed = while_listed.clone();
+    once_listed[revision_at..revision_at + 2].copy_from_slice(&A_REVISION_NOT_READ);
+    let listed = Rc::new(Cell::new(false));
+    let object = Object::kept(
+        Rc::new(ReadOneWayWhileListedThenAnother {
+            while_listed,
+            once_listed,
+            listed: Rc::clone(&listed),
+        }),
+        WorkMeter::unlimited(),
+    );
+    let mut context = context();
+    let mut certificates = WINDOWS_EXECUTABLE_SIGNATURES
+        .open(object, &mut context)
+        .unwrap();
+    let mut trusted = false;
+    while let Some(output) = certificates.next(&mut context).unwrap() {
+        match output {
+            ModuleOutput::EveryEmbeddedCertificateRead => listed.set(true),
+            ModuleOutput::ObjectTrusted { .. } => trusted = true,
+            _ => {}
+        }
+    }
+    assert!(
+        trusted_when_listed_with_the_leaf_key_read_as(LEAF_MODULUS),
+        "the same executable is trusted when it reads the same throughout"
+    );
+    assert!(
+        !trusted,
+        "an executable whose certificate table reads differently once listed is not trusted"
+    );
+}
+
 struct EveryByteReadInvertedOnceJudged {
     executable: Vec<u8>,
     judged: Rc<Cell<bool>>,

@@ -178,6 +178,11 @@ impl<'o> EmbeddedCertificates<'o> {
                 }),
                 trust_work.clone(),
             );
+            let listed_from_the_held_table =
+                CertificateList::of(&read_through_the_held_table, &trust_work)?;
+            if listed_from_the_held_table != Some(list) {
+                return Ok(None);
+            }
             Self::judged(
                 &read_through_the_held_table,
                 list,
