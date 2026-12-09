@@ -1,4 +1,8 @@
 use crate::upx_packed_executables::image_fields::u32_at;
+use crate::upx_packed_executables::lzma_streams::{
+    LZMA_IMPORT_POINTER_PLACES, LzmaDecoding, LzmaStub, LzmaStubForm, lzma_decoded, lzma_skew,
+    lzma_stub,
+};
 use crate::upx_packed_executables::nrv_streams::{EVERY_NRV_STREAM, NrvStream, decoded_length};
 use crate::upx_packed_executables::rebuilt_image::{Decoded, UnpackedImage, rebuilt};
 use crate::upx_packed_executables::working_image::WorkingImage;
@@ -7,6 +11,8 @@ pub const ENTRY_CODE_BYTES: usize = 168;
 
 pub struct PackedExecutable<'p> {
     pub packed: &'p [u8],
+    pub packed_and_what_follows: &'p [u8],
+    pub room_left_under_the_bound: u64,
     pub room: u32,
     pub entry_code: &'p [u8; ENTRY_CODE_BYTES],
     pub entry_point_address: u32,
@@ -17,7 +23,8 @@ pub struct PackedExecutable<'p> {
 
 pub enum Outcome {
     Unpacked(UnpackedImage),
-    LeftForLzma,
+    UnpackedFromDataCutShort(UnpackedImage),
+    PastTheDecoderBound,
     NamedButNotDecoded,
     NothingNamedNorDecoded,
     WorkRanOut,
@@ -44,20 +51,8 @@ const PACKED_DATA_ADDRESS_AT: usize = 2;
 const LARGEST_SKEW: u32 = 0xfff;
 const SKEW_OF_THE_SECOND_TRY: u32 = 0x15;
 
-const LZMA_FIXED_PROPERTIES_DECOMPRESSOR: [u8; 20] = [
-    0x56, 0x83, 0xc3, 0x04, 0x53, 0x50, 0xc7, 0x03, 0x03, 0x00, 0x02, 0x00, 0x90, 0x90, 0x90, 0x90,
-    0x90, 0x55, 0x57, 0x56,
-];
-const LZMA_FIXED_PROPERTIES_AT: usize = 0x2f;
-const LZMA_FIXED_PROPERTIES_LENGTH_AT: usize = 0x21;
-const LZMA_READ_PROPERTIES_START: [u8; 8] = [0x56, 0x83, 0xc3, 0x04, 0x53, 0x50, 0xc7, 0x03];
-const LZMA_READ_PROPERTIES_START_AT: usize = 0x39;
-const LZMA_READ_PROPERTIES_END: [u8; 8] = [0x90, 0x90, 0x90, 0x55, 0x57, 0x56, 0x53, 0x83];
-const LZMA_READ_PROPERTIES_END_AT: usize = 0x45;
-const LZMA_READ_PROPERTIES_LENGTH_AT: usize = 0x2b;
-
 pub fn names_a_decompressor(entry_code: &[u8; ENTRY_CODE_BYTES]) -> bool {
-    named_stream(entry_code).is_some() || lzma_output_length(entry_code).is_some()
+    named_stream(entry_code).is_some() || lzma_stub(entry_code).is_some()
 }
 
 pub fn unpacked(executable: &PackedExecutable<'_>, image: &mut WorkingImage<'_, '_>) -> Outcome {
@@ -72,15 +67,16 @@ pub fn unpacked(executable: &PackedExecutable<'_>, image: &mut WorkingImage<'_, 
     if image.work_ran_out() {
         return Outcome::WorkRanOut;
     }
-    let lzma_output_length = lzma_output_length(executable.entry_code);
-    let left_for_lzma = lzma_output_length.is_some_and(|lzma_length| {
-        lzma_length
-            <= unpacked
-                .as_ref()
-                .map_or(executable.room, UnpackedImage::length)
-    });
+    let current_length = unpacked
+        .as_ref()
+        .map_or(executable.room, UnpackedImage::length);
+    if let Some(stub) = lzma_stub(executable.entry_code)
+        && stub.output_length <= current_length
+        && (stub.form == LzmaStubForm::TheReferenceRecognises || unpacked.is_none())
+    {
+        return lzma_unpacked(executable, image, &stub, unpacked.as_ref(), current_length);
+    }
     match unpacked {
-        _ if left_for_lzma => Outcome::LeftForLzma,
         Some(made) => Outcome::Unpacked(made),
         None if names_a_decompressor(executable.entry_code) => Outcome::NamedButNotDecoded,
         None => Outcome::NothingNamedNorDecoded,
@@ -176,22 +172,104 @@ fn decoded_from(
     rebuilt(&decoded, image, executable.room)
 }
 
-fn lzma_output_length(entry_code: &[u8; ENTRY_CODE_BYTES]) -> Option<u32> {
-    let holds = |at: usize, expected: &[u8]| {
-        at.checked_add(expected.len())
-            .and_then(|end| entry_code.get(at..end))
-            == Some(expected)
+fn lzma_unpacked(
+    executable: &PackedExecutable<'_>,
+    image: &mut WorkingImage<'_, '_>,
+    stub: &LzmaStub,
+    unpacked: Option<&UnpackedImage>,
+    current_length: u32,
+) -> Outcome {
+    let room_left_under_the_bound = executable.room_left_under_the_bound;
+    if let Some(earlier) = unpacked {
+        match copied_over_the_working_image(earlier, image, room_left_under_the_bound) {
+            CopyOver::Copied => {}
+            CopyOver::PastTheDecoderBound => return Outcome::PastTheDecoderBound,
+            CopyOver::NotCopied if image.work_ran_out() => return Outcome::WorkRanOut,
+            CopyOver::NotCopied => return Outcome::NamedButNotDecoded,
+        }
+    }
+    let skew = lzma_skew(
+        executable.entry_code,
+        executable.packed.len(),
+        executable.packed_address,
+        executable.image_base,
+    );
+    let Ok(skew_at) = usize::try_from(skew) else {
+        return Outcome::NamedButNotDecoded;
     };
-    if holds(
-        LZMA_FIXED_PROPERTIES_AT,
-        &LZMA_FIXED_PROPERTIES_DECOMPRESSOR,
-    ) {
-        return u32_at(entry_code, LZMA_FIXED_PROPERTIES_LENGTH_AT);
+    let stream = executable
+        .packed_and_what_follows
+        .get(skew_at..)
+        .unwrap_or_default();
+    let cut_short = match lzma_decoded(stub, stream, image, room_left_under_the_bound) {
+        LzmaDecoding::Decoded => false,
+        LzmaDecoding::DecodedShort => true,
+        LzmaDecoding::Failed => return Outcome::NamedButNotDecoded,
+        LzmaDecoding::PastTheDecoderBound => return Outcome::PastTheDecoderBound,
+        LzmaDecoding::WorkRanOut => return Outcome::WorkRanOut,
+    };
+    let decoded = Decoded {
+        packed: executable.packed.get(skew_at..).unwrap_or_default(),
+        import_pointer_places: &LZMA_IMPORT_POINTER_PLACES,
+        entry_point_address: i64::from(executable.entry_point_address),
+        unpacked_address: executable.unpacked_address,
+        packed_address: executable.packed_address,
+        end_of_the_data: stub.output_length,
+    };
+    let unpacked = match rebuilt(&decoded, image, stub.output_length) {
+        Some(made) => made.over_the_working_image(current_length),
+        None if image.work_ran_out() => return Outcome::WorkRanOut,
+        None => UnpackedImage::InTheWorkingImage {
+            length: current_length,
+        },
+    };
+    if cut_short {
+        Outcome::UnpackedFromDataCutShort(unpacked)
+    } else {
+        Outcome::Unpacked(unpacked)
     }
-    if holds(LZMA_READ_PROPERTIES_START_AT, &LZMA_READ_PROPERTIES_START)
-        && holds(LZMA_READ_PROPERTIES_END_AT, &LZMA_READ_PROPERTIES_END)
-    {
-        return u32_at(entry_code, LZMA_READ_PROPERTIES_LENGTH_AT);
+}
+
+enum CopyOver {
+    Copied,
+    PastTheDecoderBound,
+    NotCopied,
+}
+
+fn copied_over_the_working_image(
+    earlier: &UnpackedImage,
+    image: &mut WorkingImage<'_, '_>,
+    room_left_under_the_bound: u64,
+) -> CopyOver {
+    if matches!(earlier, UnpackedImage::InTheWorkingImage { .. }) {
+        return CopyOver::Copied;
     }
-    None
+    if u64::from(earlier.length()) > room_left_under_the_bound {
+        return CopyOver::PastTheDecoderBound;
+    }
+    let mut copy = Vec::new();
+    let Ok(copy_length) = usize::try_from(earlier.length()) else {
+        return CopyOver::PastTheDecoderBound;
+    };
+    if copy.try_reserve_exact(copy_length).is_err() {
+        return CopyOver::PastTheDecoderBound;
+    }
+    let written = earlier.write_from(image.bytes_mut(), &mut |bytes| {
+        copy.extend_from_slice(bytes);
+        Ok::<(), ()>(())
+    });
+    let copied = matches!(written, Some(Ok(())))
+        && image
+            .bytes_mut()
+            .get_mut(..copy.len())
+            .map(|start| start.copy_from_slice(&copy))
+            .is_some()
+        && image
+            .charge(u64::try_from(copy.len()).unwrap_or(u64::MAX))
+            .is_some();
+    if copied {
+        CopyOver::Copied
+    } else {
+        CopyOver::NotCopied
+    }
 }

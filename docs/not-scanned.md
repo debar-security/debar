@@ -166,17 +166,10 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 ## Windows executables packed by a packer Debar does not unpack
 
-- **What**: Windows executables packed by a packer other than UPX: MEW, Upack, FSG, Petite, PESpin, yC, WWPack32, ASPack and NsPack, and 64-bit executables packed by any packer, UPX included. 32-bit executables packed by UPX's NRV2B, NRV2D and NRV2E methods are unpacked and the unpacked image scanned (`specs/packed-executables.lazyspec.md`).
+- **What**: Windows executables packed by a packer other than UPX: MEW, Upack, FSG, Petite, PESpin, yC, WWPack32, ASPack and NsPack, and 64-bit executables packed by any packer, UPX included. 32-bit executables packed by UPX's NRV2B, NRV2D and NRV2E methods, and by its LZMA method, are unpacked and the unpacked image scanned (`specs/packed-executables.lazyspec.md`).
 - **What Debar does instead**: The executable is matched as its packed bytes; what it unpacks to is never looked at, and Debar recognises none of these packers, so nothing says so. The reference scanner unpacks no 64-bit executable either. An otherwise complete scan with nothing detected reports the file nothing found, not not wholly scanned: open work, [#314](https://github.com/debar-security/debar/issues/314).
 - **Why**: Not built yet. Roadmap piece 6 lists the unpackers; [#314](https://github.com/debar-security/debar/issues/314) builds them.
 - **Status**: Not yet. [#314](https://github.com/debar-security/debar/issues/314).
-
-## UPX's LZMA method
-
-- **What**: 32-bit Windows executables packed by UPX with its LZMA method.
-- **What Debar does instead**: The executable is matched as its packed bytes; its LZMA decompressor is recognised, and the scan names `undecoded-compression`, or `decoder` when the executable needs more memory than `memory.decoder` allows, and is reported not wholly scanned (`specs/packed-executables.lazyspec.md`, "A Packed Executable That Does Not Unpack Is Scanned As Its Packed Bytes Alone" and "An Unpacked Image Past A Limit Is Not Unpacked And Names The Limit").
-- **Why**: Not built yet; planned next after the NRV methods. [#252](https://github.com/debar-security/debar/issues/252) builds it.
-- **Status**: Not yet. [#252](https://github.com/debar-security/debar/issues/252).
 
 ## Executables embedded in other files
 
