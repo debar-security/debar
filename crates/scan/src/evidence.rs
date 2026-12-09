@@ -1,4 +1,4 @@
-use crate::report::{LayerId, Verdict};
+use crate::report::{LayerId, MadeOrder, Verdict};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Alerting {
@@ -12,11 +12,8 @@ pub(crate) struct Alert {
     pub(crate) alerting: Alerting,
     pub(crate) layer: LayerId,
     pub(crate) object: LayerId,
-    pub(crate) made: DetectionsMade,
+    pub(crate) made: MadeOrder,
 }
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct DetectionsMade(pub(crate) usize);
 
 #[derive(Debug, Default)]
 pub(crate) struct Evidence {

@@ -300,11 +300,9 @@ fn refused_for_its_size(path: PathBuf) -> FileResult {
 
 #[must_use]
 pub fn file_result(path: PathBuf, report: ScanReport) -> FileResult {
-    let detections: Vec<String> = report
-        .reported
-        .into_iter()
-        .map(|reported| reported.name)
-        .collect();
+    let mut as_made = report.reported;
+    as_made.sort_by_key(|reported| reported.made);
+    let detections: Vec<String> = as_made.into_iter().map(|reported| reported.name).collect();
     let mut not_scanned: Vec<NotScanned> = Vec::new();
     for content in &report.not_scanned {
         let finding = NotScanned::Content {
