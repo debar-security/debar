@@ -9,7 +9,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
-use debar_matching::WorkMeter;
+use debar_matching::{UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL, WorkMeter};
 use debar_platform::threads::{ThreadCount, each_in_parallel};
 
 use crate::process_spill::ProcessSpill;
@@ -167,7 +167,10 @@ fn each_page_read_back_from_the_spill_is_charged_once_while_it_stays_open() {
     }
     let reads_while_open = work.spent() - before - first_reads;
 
-    assert_eq!(first_reads, pages_of_the_first_chunk * 136);
+    assert_eq!(
+        first_reads,
+        pages_of_the_first_chunk * UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL
+    );
     assert_eq!(reads_while_open, 0);
 }
 
@@ -200,7 +203,7 @@ fn a_spilled_chunk_reopened_to_write_into_is_charged_for_every_page_it_opens() {
     written_into_the_reopened_chunk.write(&[7; 16]).unwrap();
     let reopened = work.spent() - before;
 
-    assert_eq!(reopened, 32 * 136);
+    assert_eq!(reopened, 32 * UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL);
     drop(written_into_the_reopened_chunk);
     assert_eq!(read_whole(below.as_ref()), counting(3 * chunk + chunk / 2));
 }
