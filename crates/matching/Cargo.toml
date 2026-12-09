@@ -17,6 +17,7 @@ sha2.workspace = true
 zerocopy.workspace = true
 
 [dev-dependencies]
+cap.workspace = true
 regex-syntax.workspace = true
 
 [lints]
