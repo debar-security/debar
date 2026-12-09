@@ -100,6 +100,7 @@ What a scan finds inside a RAR archive (RAR 1.5 to 4.x and RAR 5), and how each 
 
 ## A RAR Archive Inside Another File Is Scanned From Its Marker
 
-- An object that is not a RAR archive and holds a RAR 1.5 to 4.x or RAR 5 marker has a RAR archive one level below it, from the marker to the object's end, and that archive's files are scanned.
+- An object that is not a RAR archive, whose own bytes are searched for the types found inside them, and that holds a RAR 1.5 to 4.x or RAR 5 marker has a RAR archive one level below it, from the marker to the object's end, and that archive's files are scanned.
+- ZIP, gzip, tar, old CPIO, Office Open XML, Hangul, TNEF and partition objects are not searched so; a RAR archive appended to one is not found (`docs/not-scanned.md`).
 - A RAR 5 archive is found so whether or not the databases name its marker, and finding it leaves the object's own type and every other type found in it as they would be without it.
 - A RAR 5 archive found so is extra content (`extra-content`).

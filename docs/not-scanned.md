@@ -193,6 +193,13 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: Not built yet. Roadmap piece 6 lists the unpackers; [#314](https://github.com/debar-security/debar/issues/314) builds them.
 - **Status**: Not yet. [#314](https://github.com/debar-security/debar/issues/314).
 
+## RAR 5 archives appended to archives not searched for embedded types
+
+- **What**: A RAR 5 archive inside a ZIP, gzip, tar, old CPIO, Office Open XML, Hangul, TNEF or partition object, outside the files that object holds, such as one appended after a ZIP's last record.
+- **What Debar does instead**: The object and the files it holds are scanned; its own bytes are matched but not searched for the types found inside them, as the reference scanner does not search them either, so the RAR 5 archive is not found, not scanned and not named. A RAR 5 archive is never found by the reference scanner, so no detection it makes is lost.
+- **Why**: Not built yet. [#367](https://github.com/debar-security/debar/issues/367) builds it.
+- **Status**: Not yet. [#367](https://github.com/debar-security/debar/issues/367).
+
 ## Executables embedded in other files
 
 - **What**: A Windows executable embedded in another executable, a ZIP or an OLE2 file, at an offset where it would run as its own object.
