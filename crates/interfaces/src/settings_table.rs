@@ -99,6 +99,7 @@ pub enum SettingId {
     SpillDirectory,
     ImageCopyDirectory,
     ImageLargestCopied,
+    ImageMapOverlayInPlace,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,7 +168,7 @@ const SCAN_SPEED_SIZING: &str = "processor time grows in proportion to the bytes
 
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn settings_table() -> [Setting; 33] {
+pub fn settings_table() -> [Setting; 34] {
     [
         Setting {
             id: SettingId::FileSize,
@@ -652,6 +653,16 @@ pub fn settings_table() -> [Setting; 33] {
                 bounds: "the bytes one copy of the image takes in `image.copy-directory`, and the time copying them takes at each start",
                 sizing: "each Debar process that copies the image takes up to this much space in `image.copy-directory`, and copying takes time in proportion to the image's size",
             },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::AtRestart,
+        },
+        Setting {
+            id: SettingId::ImageMapOverlayInPlace,
+            scope: Scope::Image,
+            setting: "map-overlay-in-place",
+            kind: Kind::Switch { default: false },
+            does: "Maps an image on overlay in place instead of copying it into `image.copy-directory` first. From inside an overlay Debar cannot see which filesystem its lower layers sit on, so turning this on is the operator vouching that every lower layer holding the image is on local storage: a lower layer on a network or userspace filesystem could change or shorten the image while it is in use. It suits an image baked into a container image on local storage, where the image's directory cannot be bind-mounted from the host. Off, an image on overlay is copied at each start, which costs one copy of the image in time and in `image.copy-directory` space.",
+            bound: Bound::NotABound,
             per_request: PerRequest::NotAllowed,
             applies: Applies::AtRestart,
         },

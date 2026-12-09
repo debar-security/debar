@@ -8,7 +8,7 @@ use debar_platform::filesystem::{
     publish_read_only_file, read_file, regular_files_in, write_file_atomically,
 };
 use debar_platform::mapped_file::{
-    DeclaredLength, ExpectedAccess, MappedFile, MappingError, MappingRules,
+    DeclaredLength, ExpectedAccess, MappedFile, MappingError, MappingRules, Overlay,
 };
 
 const ANOTHER_USER: u32 = 54_321;
@@ -41,6 +41,7 @@ fn rules(copy_directory: &std::path::Path) -> MappingRules<'_> {
             prefix_bytes: 8,
             of: length_in_its_first_eight_bytes,
         },
+        overlay: Overlay::Copied,
     }
 }
 
