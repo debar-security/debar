@@ -7,7 +7,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::byte_store::StoreError;
 use crate::context::ModuleContext;
-use crate::facts::Fact;
+use crate::facts::{Fact, Unsupported};
 use crate::held_bytes::HeldBytes;
 use crate::object::Object;
 
@@ -17,12 +17,24 @@ pub enum Stage {
     AfterOwnBytes,
 }
 
+#[derive(Clone, Copy)]
+pub struct FeatureSwitch {
+    pub feature: EngineFeature,
+    pub left_unopened_when_off: LeftUnopenedWhenOff,
+}
+
+pub type LeftUnopenedWhenOff = fn(&Object<'_>) -> Result<Option<Unsupported>, InputError>;
+
+pub const fn nothing_left_unopened(_: &Object<'_>) -> Result<Option<Unsupported>, InputError> {
+    Ok(None)
+}
+
 pub trait FormatModule: Sync {
     fn kinds(&self) -> &[ObjectKind];
 
     fn stage(&self) -> Stage;
 
-    fn engine_feature_needed(&self) -> Option<EngineFeature> {
+    fn feature_switch(&self) -> Option<FeatureSwitch> {
         None
     }
 

@@ -10,14 +10,14 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use acceptance::{
-    CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, release_binaries,
-    run, scratch_directory, write_file,
+    CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, native_verdict,
+    release_binaries, run, scratch_directory, write_file,
 };
 use crafted::{LzmaSymbols, cws as flash_cws, lcg, stored_zlib, zws as flash_zws};
 use flate2::write::{DeflateEncoder, ZlibEncoder};
 use flate2::{Compression, Decompress, FlushDecompress};
 use lzma_rust2::{LzmaOptions, LzmaWriter};
-use serde_json::Value;
+use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
 const FILE_TYPES: &str = "\
@@ -41,6 +41,7 @@ const ZLIB: &str = "Test.Zlib.UNOFFICIAL";
 const LZMA: &str = "Test.Lzma.UNOFFICIAL";
 const MAX_FILE_SIZE: &str = "Heuristics.Limits.Exceeded.MaxFileSize";
 const MAX_SCAN_SIZE: &str = "Heuristics.Limits.Exceeded.MaxScanSize";
+const FLASH_READING_OFF: &[u8] = b"DOCUMENT:0x7BF\n";
 const VERSION: u8 = 10;
 const HEADER_BYTES: usize = 8;
 const PIECE: usize = 8192;
@@ -222,6 +223,43 @@ fn a_compressed_flash_files_content_is_scanned_as_an_uncompressed_flash_file() {
     let mut seen = detections(&plain[0]);
     seen.sort();
     assert_eq!(seen, [BODY, TAIL, UNCOMPRESSED], "{REQUIREMENT}");
+    a_compressed_file_not_opened_is_named(REQUIREMENT, &body, declared);
+}
+
+fn a_compressed_file_not_opened_is_named(requirement: &str, body: &[u8], declared: u32) {
+    let directory = scratch_directory("flash-switched-off").unwrap();
+    let databases = directory.join("databases");
+    std::fs::create_dir(&databases).unwrap();
+    write_file(&databases.join("types.ftm"), FILE_TYPES.as_bytes()).unwrap();
+    write_file(&databases.join("daily.cfg"), FLASH_READING_OFF).unwrap();
+    let compiled = compile(&databases, &directory, "loose").unwrap();
+    let input = directory.join("input");
+    for (case, file, named) in [
+        (
+            "zlib",
+            cws(declared, &zlib(body)),
+            vec![json!("compressed-flash-file")],
+        ),
+        (
+            "LZMA",
+            zws(declared, &lzma(body, true)),
+            vec![json!("compressed-flash-file")],
+        ),
+        ("uncompressed", uncompressed(declared, body), vec![]),
+    ] {
+        write_file(&input, &file).unwrap();
+        let scanned = native_verdict(&compiled.image, &input).unwrap();
+        let verdict = if named.is_empty() {
+            "clean"
+        } else {
+            "incomplete"
+        };
+        assert_eq!(
+            (scanned.verdict, scanned.not_scanned),
+            (json!(verdict), named),
+            "{requirement}: Flash reading switched off: {case}"
+        );
+    }
 }
 
 #[test]

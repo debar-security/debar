@@ -11,7 +11,9 @@ fn a_windows_executable_meets_its_signature_judgement_before_any_other_module() 
     });
     assert!(
         first_before_its_own_bytes.is_some_and(|module| {
-            module.engine_feature_needed() == Some(EngineFeature::ExecutableCertificates)
+            module
+                .feature_switch()
+                .is_some_and(|switch| switch.feature == EngineFeature::ExecutableCertificates)
         }),
         "the signature module is the first to run on a Windows executable, before its own bytes are matched, so no detection can come before trust is judged"
     );

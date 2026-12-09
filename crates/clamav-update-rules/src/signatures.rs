@@ -68,7 +68,14 @@ pub enum DetachedSignatureInvalid {
     DigestDiffers,
     SignatureDoesNotVerify,
     ChainDoesNotReachTheTrustedRoot,
-    MoreCertificatesThan { most: usize },
+    MoreCertificatesThan {
+        most: usize,
+    },
+    KeyBeyondTheLimits {
+        largest_modulus_bits: u64,
+        largest_exponent_bits: u64,
+        smallest_exponent: u32,
+    },
 }
 
 #[must_use]
@@ -316,8 +323,14 @@ fn verify_signed_data(
     {
         return Err(DetachedSignatureInvalid::SignatureDoesNotVerify);
     }
-    let key =
-        rsa_key(signer_certificate).ok_or(DetachedSignatureInvalid::SignatureDoesNotVerify)?;
+    let key = rsa_key(signer_certificate).map_err(|refused| match refused {
+        KeyRefused::BeyondTheLimits => DetachedSignatureInvalid::KeyBeyondTheLimits {
+            largest_modulus_bits: LARGEST_KEY_MODULUS_BITS,
+            largest_exponent_bits: LARGEST_KEY_EXPONENT_BITS,
+            smallest_exponent: SMALLEST_KEY_EXPONENT,
+        },
+        KeyRefused::Unreadable => DetachedSignatureInvalid::SignatureDoesNotVerify,
+    })?;
     if !key.holds(
         signer_information.signature.as_bytes(),
         &SHA256_DIGEST_INFO,
@@ -374,7 +387,7 @@ fn certificate_signed_by(certificate: &Certificate, issuer: &Certificate) -> boo
     let Ok(signed) = certificate.tbs_certificate.to_der() else {
         return false;
     };
-    let Some(key) = rsa_key(issuer) else {
+    let Ok(key) = rsa_key(issuer) else {
         return false;
     };
     let Some(signature) = certificate.signature.as_bytes() else {
@@ -422,27 +435,38 @@ impl RsaKey {
     }
 }
 
-fn rsa_key(certificate: &Certificate) -> Option<RsaKey> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeyRefused {
+    Unreadable,
+    BeyondTheLimits,
+}
+
+fn rsa_key(certificate: &Certificate) -> Result<RsaKey, KeyRefused> {
     let public_key = &certificate.tbs_certificate.subject_public_key_info;
     if public_key.algorithm.oid != RSA_ENCRYPTION {
-        return None;
+        return Err(KeyRefused::Unreadable);
     }
-    let (modulus, exponent) = rsa_public_key(public_key.subject_public_key.as_bytes()?)?;
+    let encoded = public_key
+        .subject_public_key
+        .as_bytes()
+        .ok_or(KeyRefused::Unreadable)?;
+    let (modulus, exponent) = rsa_public_key(encoded).ok_or(KeyRefused::Unreadable)?;
     RsaKey::within_limits(modulus, exponent)
 }
 
 impl RsaKey {
-    fn within_limits(modulus: &[u8], exponent: &[u8]) -> Option<Self> {
+    fn within_limits(modulus: &[u8], exponent: &[u8]) -> Result<Self, KeyRefused> {
         let modulus = BigUint::from_bytes_be(modulus);
         let exponent = BigUint::from_bytes_be(exponent);
         if modulus.bits() > LARGEST_KEY_MODULUS_BITS
             || exponent.bits() > LARGEST_KEY_EXPONENT_BITS
             || exponent < BigUint::from(SMALLEST_KEY_EXPONENT)
         {
-            return None;
+            return Err(KeyRefused::BeyondTheLimits);
         }
-        let length = usize::try_from(modulus.bits().div_ceil(8)).ok()?;
-        Some(Self {
+        let length =
+            usize::try_from(modulus.bits().div_ceil(8)).map_err(|_| KeyRefused::Unreadable)?;
+        Ok(Self {
             modulus,
             exponent,
             length,
@@ -535,7 +559,7 @@ mod tests {
 
     #[test]
     fn a_key_as_large_as_the_signing_chain_s_is_used() {
-        assert!(RsaKey::within_limits(&LARGEST_MODULUS, &COMMON_EXPONENT).is_some());
+        assert!(RsaKey::within_limits(&LARGEST_MODULUS, &COMMON_EXPONENT).is_ok());
     }
 
     #[test]
@@ -550,8 +574,9 @@ mod tests {
             (LARGEST_MODULUS.as_slice(), [0x02].as_slice()),
             (LARGEST_MODULUS.as_slice(), [].as_slice()),
         ] {
-            assert!(
-                RsaKey::within_limits(modulus, exponent).is_none(),
+            assert_eq!(
+                RsaKey::within_limits(modulus, exponent).err(),
+                Some(KeyRefused::BeyondTheLimits),
                 "{} modulus bytes, exponent {exponent:02x?}",
                 modulus.len()
             );

@@ -8,7 +8,8 @@ mod test_container;
 use std::sync::LazyLock;
 
 use debar_formats::{
-    FormatModule, ModuleContext, ModuleError, ModuleOutput, Object, PartSource, Stage,
+    FeatureSwitch, FormatModule, ModuleContext, ModuleError, ModuleOutput, Object, PartSource,
+    Stage, nothing_left_unopened,
 };
 use debar_image::{EngineFeature, Image, ObjectKind};
 use debar_scan::{
@@ -38,8 +39,11 @@ impl FormatModule for StoppedWhileTrustIsJudged {
         Stage::AfterOwnBytes
     }
 
-    fn engine_feature_needed(&self) -> Option<EngineFeature> {
-        Some(EngineFeature::ExecutableCertificates)
+    fn feature_switch(&self) -> Option<FeatureSwitch> {
+        Some(FeatureSwitch {
+            feature: EngineFeature::ExecutableCertificates,
+            left_unopened_when_off: nothing_left_unopened,
+        })
     }
 
     fn open<'o>(

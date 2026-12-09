@@ -6,8 +6,8 @@
 mod test_container;
 
 use debar_formats::{
-    FormatModule, ModuleContext, ModuleError, ModuleOutput, Object, Part, PartBytes, PartRole,
-    PartSource, Stage,
+    FeatureSwitch, FormatModule, ModuleContext, ModuleError, ModuleOutput, Object, Part, PartBytes,
+    PartRole, PartSource, Stage, nothing_left_unopened,
 };
 use debar_image::{EngineFeature, Image, ObjectKind};
 use debar_matching::EmbeddedCertificate;
@@ -67,8 +67,11 @@ impl FormatModule for ListingCertificatesByMark {
         Stage::BeforeOwnBytes
     }
 
-    fn engine_feature_needed(&self) -> Option<EngineFeature> {
-        Some(EngineFeature::ExecutableCertificates)
+    fn feature_switch(&self) -> Option<FeatureSwitch> {
+        Some(FeatureSwitch {
+            feature: EngineFeature::ExecutableCertificates,
+            left_unopened_when_off: nothing_left_unopened,
+        })
     }
 
     fn open<'o>(

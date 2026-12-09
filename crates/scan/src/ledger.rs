@@ -1,14 +1,15 @@
-use debar_formats::{Limit, Room};
+use std::cell::Cell;
+use std::rc::Rc;
+
+use debar_formats::{LARGEST_WRITE_PAST_A_LIMIT, Limit, Room, ScanRoom};
 use debar_matching::{ScanStop, StopReason, WorkMeter};
 
 use crate::scan_time::{ScanTime, work_meter_for};
 use crate::settings::Limits;
 
-#[derive(Clone)]
 pub(crate) struct Ledger {
     limits: Limits,
-    files: u64,
-    scanned_bytes: u64,
+    counts: Rc<Counts>,
     work: WorkMeter,
     stop: Option<ScanStop>,
     charged: ChargedWork,
@@ -20,12 +21,40 @@ enum ChargedWork {
     SignatureTrusts { ended: bool },
 }
 
+#[derive(Default)]
+struct Counts {
+    files: Cell<u64>,
+    scanned_bytes: Cell<u64>,
+    held_for_objects_not_yet_handed_on: Cell<u64>,
+    kept_beyond_handed_on_parts: Cell<u64>,
+}
+
+impl Counts {
+    fn copied(&self) -> Self {
+        Self {
+            files: Cell::new(self.files.get()),
+            scanned_bytes: Cell::new(self.scanned_bytes.get()),
+            held_for_objects_not_yet_handed_on: Cell::new(
+                self.held_for_objects_not_yet_handed_on.get(),
+            ),
+            kept_beyond_handed_on_parts: Cell::new(self.kept_beyond_handed_on_parts.get()),
+        }
+    }
+}
+
+pub(crate) struct RoomOfAModuleRun {
+    limits: Limits,
+    counts: Rc<Counts>,
+    work: WorkMeter,
+    held_by_this_run: Cell<u64>,
+    kept_beyond_by_this_run: Cell<u64>,
+}
+
 impl Ledger {
     pub(crate) fn new(limits: &Limits, stop: Option<&ScanStop>) -> Self {
         Self {
             limits: *limits,
-            files: 0,
-            scanned_bytes: 0,
+            counts: Rc::new(Counts::default()),
             work: work_meter_for(limits.longest_scan, stop),
             stop: stop.cloned(),
             charged: ChargedWork::TheScans,
@@ -53,8 +82,11 @@ impl Ledger {
 
     pub(crate) fn count(&mut self, length: u64) -> Result<(), Limit> {
         self.admit(length)?;
-        self.files = self.files.saturating_add(1);
-        self.scanned_bytes = self.scanned_bytes.saturating_add(length);
+        let counts = &self.counts;
+        counts.files.set(counts.files.get().saturating_add(1));
+        counts
+            .scanned_bytes
+            .set(counts.scanned_bytes.get().saturating_add(length));
         Ok(())
     }
 
@@ -71,7 +103,14 @@ impl Ledger {
     }
 
     pub(crate) fn charging_trust_instead(&mut self, trust_work: WorkMeter) -> Self {
-        let the_scans = self.clone();
+        let the_scans = Self {
+            limits: self.limits,
+            counts: Rc::clone(&self.counts),
+            work: self.work.clone(),
+            stop: self.stop.clone(),
+            charged: self.charged,
+        };
+        self.counts = Rc::new(self.counts.copied());
         self.work = trust_work;
         self.charged = ChargedWork::SignatureTrusts { ended: false };
         the_scans
@@ -100,17 +139,74 @@ impl Ledger {
     }
 
     pub(crate) fn room(&self) -> Room {
-        Room {
-            scan_time_spent: self.scan_time_spent(),
-            largest_file: self.limits.largest_file,
-            scan_bytes_left: self
-                .limits
-                .largest_scan
-                .map(|largest| largest.saturating_sub(self.scanned_bytes)),
-            files_left: self
-                .limits
-                .most_files
-                .map(|most| most.saturating_sub(self.files)),
+        room_from(&self.limits, &self.counts, &self.work)
+    }
+
+    pub(crate) fn room_of_a_module_run(&self) -> RoomOfAModuleRun {
+        RoomOfAModuleRun {
+            limits: self.limits,
+            counts: Rc::clone(&self.counts),
+            work: self.work.clone(),
+            held_by_this_run: Cell::new(0),
+            kept_beyond_by_this_run: Cell::new(0),
         }
+    }
+}
+
+impl ScanRoom for RoomOfAModuleRun {
+    fn room(&self) -> Room {
+        room_from(&self.limits, &self.counts, &self.work)
+    }
+
+    fn room_to_hold(&self) -> Option<u64> {
+        self.limits.largest_scan.map(|largest| {
+            largest
+                .saturating_sub(self.counts.scanned_bytes.get())
+                .saturating_add(LARGEST_WRITE_PAST_A_LIMIT)
+                .saturating_sub(self.counts.held_for_objects_not_yet_handed_on.get())
+                .saturating_sub(self.counts.kept_beyond_handed_on_parts.get())
+        })
+    }
+
+    fn hold(&self, bytes: u64) {
+        let held = &self.counts.held_for_objects_not_yet_handed_on;
+        held.set(
+            held.get()
+                .saturating_sub(self.held_by_this_run.get())
+                .saturating_add(bytes),
+        );
+        self.held_by_this_run.set(bytes);
+    }
+
+    fn keep_beyond_a_handed_on_part(&self, bytes: u64) {
+        let kept = &self.counts.kept_beyond_handed_on_parts;
+        kept.set(
+            kept.get()
+                .saturating_sub(self.kept_beyond_by_this_run.get())
+                .saturating_add(bytes),
+        );
+        self.kept_beyond_by_this_run.set(bytes);
+    }
+}
+
+impl Drop for RoomOfAModuleRun {
+    fn drop(&mut self) {
+        self.hold(0);
+        self.keep_beyond_a_handed_on_part(0);
+    }
+}
+
+fn room_from(limits: &Limits, counts: &Counts, work: &WorkMeter) -> Room {
+    Room {
+        scan_time_spent: work.ran_out(),
+        largest_file: limits.largest_file,
+        scan_bytes_left: limits.largest_scan.map(|largest| {
+            largest
+                .saturating_sub(counts.scanned_bytes.get())
+                .saturating_sub(counts.held_for_objects_not_yet_handed_on.get())
+        }),
+        files_left: limits
+            .most_files
+            .map(|most| most.saturating_sub(counts.files.get())),
     }
 }

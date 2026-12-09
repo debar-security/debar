@@ -7,9 +7,9 @@ use std::rc::Rc;
 
 use cap::Cap;
 use debar_formats::{
-    ByteStore, ContextOfTheObject, FormatModule, ModuleContext, ModuleError, ModuleOutput, Object,
-    PartBytes, ProducedBytesHeld, Production, Room, SignatureTrust, StoreError,
-    WINDOWS_EXECUTABLE_SIGNATURES,
+    ByteStore, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA, FormatModule, ModuleContext,
+    ModuleError, ModuleOutput, Object, PartBytes, ProducedBytesHeld, Production, Room,
+    SignatureTrust, StoreError, WINDOWS_EXECUTABLE_SIGNATURES,
 };
 use debar_image::{ObjectKind, SecondsSinceTheEpoch};
 use debar_matching::{CertificateUses, TrustingRule, TrustingRules, WorkMeter};
@@ -174,6 +174,7 @@ fn fresh_context(trusting: bool, judging_work: WorkMeter) -> ModuleContext<'stat
             largest_page_without_tags: None,
             largest_text_normalised: None,
             largest_vba_module: None,
+            deepest_rtf_object_data: DEFAULT_DEEPEST_RTF_OBJECT_DATA,
             found_inside_another: false,
             facts_wanted: false,
             records_wanted: false,

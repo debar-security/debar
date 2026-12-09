@@ -110,6 +110,7 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | SettingId::ReadsPerScannedByte
             | SettingId::SectionHashBytesPerObjectByte
             | SettingId::IconGroupEntries
+            | SettingId::RtfObjectDataDepth
             | SettingId::RegularExpressionSteps
             | SettingId::RegularExpressionChoices
             | SettingId::RegularExpressionStack
@@ -201,6 +202,7 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
             | SettingId::ReadsPerScannedByte
             | SettingId::SectionHashBytesPerObjectByte
             | SettingId::IconGroupEntries
+            | SettingId::RtfObjectDataDepth
             | SettingId::RegularExpressionSteps
             | SettingId::RegularExpressionChoices
             | SettingId::RegularExpressionStack
@@ -616,6 +618,9 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
         (SettingId::IconGroupEntries, Value::Count(count)) => {
             limits.most_icon_group_entries = count;
         }
+        (SettingId::RtfObjectDataDepth, Value::Count(count)) => {
+            limits.deepest_rtf_object_data = count;
+        }
         (SettingId::RegularExpressionSteps, Value::Amount(amount)) => {
             limits.matching.backtracking.steps_per_start = amount.limit();
         }
@@ -688,6 +693,7 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | SettingId::ReadsPerScannedByte
             | SettingId::SectionHashBytesPerObjectByte
             | SettingId::IconGroupEntries
+            | SettingId::RtfObjectDataDepth
             | SettingId::RegularExpressionSteps
             | SettingId::RegularExpressionChoices
             | SettingId::RegularExpressionStack

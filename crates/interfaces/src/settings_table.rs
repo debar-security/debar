@@ -1,12 +1,12 @@
 use debar_scan::{
-    DEFAULT_DEEPEST_LEVEL, DEFAULT_LARGEST_DECODER_HISTORY, DEFAULT_LARGEST_FILE,
-    DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS, DEFAULT_LARGEST_PAGE_NORMALISED,
-    DEFAULT_LARGEST_PAGE_WITHOUT_TAGS, DEFAULT_LARGEST_SCAN, DEFAULT_LARGEST_TEXT_NORMALISED,
-    DEFAULT_LARGEST_VBA_MODULE, DEFAULT_LONGEST_CERTIFICATE_TRUST, DEFAULT_LONGEST_SCAN,
-    DEFAULT_MOST_DECODED_SCRIPT_BYTES, DEFAULT_MOST_FILES, DEFAULT_MOST_ICON_GROUP_ENTRIES,
-    DEFAULT_MOST_PRODUCED_BYTES_HELD, DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS,
-    DEFAULT_READS_OF_EACH_COUNTED_BYTE, DEFAULT_SECTION_HASH_BYTES_PER_OBJECT_BYTE,
-    LARGEST_DECODER_HISTORY_TAKEN,
+    DEFAULT_DEEPEST_LEVEL, DEFAULT_DEEPEST_RTF_OBJECT_DATA, DEFAULT_LARGEST_DECODER_HISTORY,
+    DEFAULT_LARGEST_FILE, DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS,
+    DEFAULT_LARGEST_PAGE_NORMALISED, DEFAULT_LARGEST_PAGE_WITHOUT_TAGS, DEFAULT_LARGEST_SCAN,
+    DEFAULT_LARGEST_TEXT_NORMALISED, DEFAULT_LARGEST_VBA_MODULE, DEFAULT_LONGEST_CERTIFICATE_TRUST,
+    DEFAULT_LONGEST_SCAN, DEFAULT_MOST_DECODED_SCRIPT_BYTES, DEFAULT_MOST_FILES,
+    DEFAULT_MOST_ICON_GROUP_ENTRIES, DEFAULT_MOST_PRODUCED_BYTES_HELD,
+    DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS, DEFAULT_READS_OF_EACH_COUNTED_BYTE,
+    DEFAULT_SECTION_HASH_BYTES_PER_OBJECT_BYTE, LARGEST_DECODER_HISTORY_TAKEN,
 };
 
 use debar_matching::{
@@ -15,6 +15,8 @@ use debar_matching::{
 };
 
 use crate::setting_values::{Amount, Kind, OutputFormat};
+
+const RTF_OBJECT_DATA_DEPTH_SIZING: &str = "memory: each group open inside object data keeps the state of the object it pauses, about 120 bytes; massif's peak heap for `debar comparison-report` on an RTF with one such group was 267,661 bytes and with 65,536 was 8,138,801, so the default allows about 8 MB a document; processor: opening and closing a group is constant work, counted by `limits.scan-time` with the rest of the document; disk: none";
 
 pub const DEFAULT_SPILL_DIRECTORY: &str = debar_scan::DEFAULT_SPILL_DIRECTORY;
 pub const DEFAULT_IMAGE_PATH: &str = "/var/lib/debar/image";
@@ -110,6 +112,7 @@ pub enum SettingId {
     ReadsPerScannedByte,
     SectionHashBytesPerObjectByte,
     IconGroupEntries,
+    RtfObjectDataDepth,
     RegularExpressionSteps,
     RegularExpressionChoices,
     RegularExpressionStack,
@@ -211,7 +214,7 @@ const SCAN_SPEED_SIZING: &str = "processor time grows in proportion to the bytes
 
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn settings_table() -> [Setting; 49] {
+pub fn settings_table() -> [Setting; 50] {
     [
         Setting {
             id: SettingId::FileSize,
@@ -454,6 +457,22 @@ pub fn settings_table() -> [Setting; 49] {
             bound: Bound::Resource {
                 bounds: "the icons measured for one Windows program",
                 sizing: "each entry decodes the icons it names, each at most 256 by 256 pixels, scaled to at most 32 by 32 before it is measured, all counted by `limits.scan-time`; processor: `./in-toolchain cargo run --release --locked -p acceptance --bin icon-cost` builds programs of 100 and 1,000 entries, each a 32 by 32 icon of 256 colours no other icon has, and counts the instructions of scanning them with icon matching on and off: about 22 million instructions an entry at 100 entries and 23 million at 1,000, so the cost is linear in the entries measured (0.63 and 6.3 seconds on an Apple M2 Max); memory: one decoded icon, at most 256 KiB, is held at a time, and each measured icon keeps a few hundred bytes; the same tool measured peak resident memory of 4.3 MB at 100 entries and 7.6 MB at 1,000, whose file is 3 MB larger; disk: none",
+            },
+            per_request: PerRequest::Allowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::RtfObjectDataDepth,
+            scope: Scope::Limits,
+            setting: "rtf-object-data-depth",
+            kind: Kind::BoundedCountFromOne {
+                unit: "groups",
+                default: DEFAULT_DEEPEST_RTF_OBJECT_DATA,
+            },
+            does: "How many groups of an RTF document may be open inside object data at once, each pausing the embedded object it interrupts; a group opened past it ends the reading of the document, the objects already ended and those still open are scanned, and `rtf-object-data-depth` is named among the limits reached with no limit alert.",
+            bound: Bound::Resource {
+                bounds: "the paused embedded objects of one RTF document",
+                sizing: RTF_OBJECT_DATA_DEPTH_SIZING,
             },
             per_request: PerRequest::Allowed,
             applies: Applies::Live,

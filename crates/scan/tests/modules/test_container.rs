@@ -1,7 +1,7 @@
 use debar_formats::{
-    AfterTheEntry, ContainerEntry, EncryptedContent, Fact, FormatModule, HeaderCheck, Limit,
-    MacroLanguage, ModuleContext, ModuleError, ModuleOutput, Object, Part, PartBytes, PartOutcome,
-    PartRole, PartSource, Stage,
+    AfterTheEntry, ContainerEntry, EncryptedContent, Fact, FeatureSwitch, FormatModule,
+    HeaderCheck, Limit, MacroLanguage, ModuleContext, ModuleError, ModuleOutput, Object, Part,
+    PartBytes, PartOutcome, PartRole, PartSource, Stage, nothing_left_unopened,
 };
 use debar_image::{
     BuildError, ByteSet, CERTIFICATE_KEY_IDENTIFIER_LENGTH, Category, CertificateRule,
@@ -77,9 +77,11 @@ impl FormatModule for TestContainer {
         self.stage
     }
 
-    fn engine_feature_needed(&self) -> Option<EngineFeature> {
-        self.lists_certificates
-            .then_some(EngineFeature::ExecutableCertificates)
+    fn feature_switch(&self) -> Option<FeatureSwitch> {
+        self.lists_certificates.then_some(FeatureSwitch {
+            feature: EngineFeature::ExecutableCertificates,
+            left_unopened_when_off: nothing_left_unopened,
+        })
     }
 
     fn open<'o>(

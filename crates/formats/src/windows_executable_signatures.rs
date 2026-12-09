@@ -14,7 +14,8 @@ use crate::context::{ModuleContext, SignatureTrust};
 use crate::held_bytes::ChargedRoom;
 use crate::limits::Limit;
 use crate::module::{
-    FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource, Stage,
+    FeatureSwitch, FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource,
+    Stage, nothing_left_unopened,
 };
 use crate::object::Object;
 
@@ -35,8 +36,11 @@ impl FormatModule for WindowsExecutableSignatures {
         Stage::BeforeOwnBytes
     }
 
-    fn engine_feature_needed(&self) -> Option<EngineFeature> {
-        Some(EngineFeature::ExecutableCertificates)
+    fn feature_switch(&self) -> Option<FeatureSwitch> {
+        Some(FeatureSwitch {
+            feature: EngineFeature::ExecutableCertificates,
+            left_unopened_when_off: nothing_left_unopened,
+        })
     }
 
     fn open<'o>(
