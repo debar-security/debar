@@ -5,7 +5,15 @@ mod marker;
 mod names;
 mod present;
 mod rar4_headers;
+mod rar5_bits;
+mod rar5_blocks;
+mod rar5_codes;
+mod rar5_decoder;
+mod rar5_files;
+mod rar5_filters;
 mod rar5_headers;
+mod rar5_output;
+mod rar5_window;
 
 use debar_image::ObjectKind;
 

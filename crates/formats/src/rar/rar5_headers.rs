@@ -4,8 +4,8 @@ use crate::module::ModuleError;
 use crate::object::Object;
 use crate::rar::headers::{
     Block, BlockKind, CommentCheck, CommentData, Content, Decoder, Encryption, EntryData,
-    EntryKind, FileHeader, LARGEST_COMMENT_READ, MainHeader, Read, Refusal, ServiceData,
-    service_block_named,
+    EntryKind, FileHeader, LARGEST_COMMENT_READ, MainHeader, Rar5Compression, Read, Refusal,
+    ServiceData, service_block_named,
 };
 use crate::rar::names::{LONGEST_NAME_FIELD, Rar5Host, rar5_name};
 use crate::rar::present::bytes_present;
@@ -41,6 +41,10 @@ const REDIRECTION_RECORD: u64 = 5;
 const SMALLEST_RECORD: usize = 2;
 
 const COMPRESSION_VERSION_BITS: u64 = 0x3f;
+const SOLID: u64 = 0x40;
+const DICTIONARY_SHIFT: u32 = 10;
+const DICTIONARY_BITS: u64 = 0x0f;
+const SMALLEST_DICTIONARY: u64 = 128 * 1024;
 const METHOD_SHIFT: u32 = 7;
 const METHOD_BITS: u64 = 0x07;
 const RAR5_COMPRESSION: u64 = 0;
@@ -281,6 +285,10 @@ fn parsed(block: &[u8], extent: BlockExtent) -> Option<Parsed> {
                     refused_by_its_header: entry.method > LAST_SERVICE_METHOD
                         || entry.version != RAR5_COMPRESSION
                         || entry.header.data.size_passed() > LARGEST_COMMENT_READ,
+                    opens_no_window: entry.header.entry == EntryKind::Directory
+                        && entry.method <= LAST_SERVICE_METHOD
+                        && entry.version == RAR5_COMPRESSION
+                        && (data_size != 0 || entry.header.split_after),
                 })
             } else {
                 service_block_named(entry.stored_name, data_size)
@@ -364,7 +372,7 @@ fn file_fields<'h>(
                 at: data_at,
                 packed_size: data_size,
                 declared_size: (file_flags & SIZE_UNKNOWN == 0).then_some(unpacked_size),
-                content: content_of(version, method),
+                content: content_of(version, method, window_of(compression)),
             },
             encryption: records.encryption,
             entry,
@@ -378,13 +386,23 @@ fn file_fields<'h>(
     }
 }
 
-const fn content_of(version: u64, method: u64) -> Content {
+fn content_of(version: u64, method: u64, window: Rar5Compression) -> Content {
     if method == 0 {
         Content::Stored
-    } else if version == RAR5_COMPRESSION || version == RAR7_COMPRESSION {
-        Content::Compressed(Decoder::Rar50)
+    } else if version == RAR5_COMPRESSION {
+        Content::Compressed(Decoder::Rar50(window))
+    } else if version == RAR7_COMPRESSION {
+        Content::Compressed(Decoder::Rar70)
     } else {
         Content::Refused
+    }
+}
+
+fn window_of(compression: u64) -> Rar5Compression {
+    let shift = u32::try_from((compression >> DICTIONARY_SHIFT) & DICTIONARY_BITS).unwrap_or(0);
+    Rar5Compression {
+        dictionary: SMALLEST_DICTIONARY.checked_shl(shift).unwrap_or(u64::MAX),
+        solid: compression & SOLID != 0,
     }
 }
 
@@ -656,7 +674,7 @@ mod tests {
     }
 
     #[test]
-    fn an_encryption_record_of_an_unknown_version_leaves_the_flag_clear_and_is_known() {
+    fn an_encryption_record_of_an_unknown_version_reads_as_no_encryption_record() {
         let unknown = [2, ENCRYPTION_RECORD.try_into().unwrap(), 1];
         let Read::Block(parsed) = read(block(&file_header(3, &unknown))) else {
             panic!("refused");
@@ -665,7 +683,7 @@ mod tests {
             panic!("not a file header");
         };
         assert!(!file.encrypted());
-        assert_eq!(file.encryption, Encryption::ByAnUnknownVersion);
+        assert_eq!(file.encryption, Encryption::Plain);
     }
 
     #[test]

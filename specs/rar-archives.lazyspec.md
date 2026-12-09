@@ -13,6 +13,7 @@ What a scan finds inside a RAR archive (RAR 1.5 to 4.x and RAR 5), and how each 
 - Each file stored without compression is an object one level below the archive, in the order of the archive's headers.
 - The object holds the file's first bytes, as many as the smaller of its packed and its declared size, or as the archive still has.
 - Directories and links are not objects.
+- A file whose object would hold five bytes or fewer is not an object and names nothing; it is still tested against container signatures.
 - A file whose data fails its checksum is scanned all the same.
 - A detection in a file is reported on the file.
 - A stored file the depth limit refuses ends the archive: no entry after it is tested or scanned.
@@ -40,9 +41,29 @@ What a scan finds inside a RAR archive (RAR 1.5 to 4.x and RAR 5), and how each 
 - A comment whose data fails its checksum, or one in an archive whose headers up to and including its first file header fail theirs or are refused as broken, is not an object, and `damaged-structure` is named among the limits reached.
 - A RAR 5 header there that the end of the file cuts short, or any header whose fields run out, names the damage and leaves the comment an object; a RAR 1.5 to 4.x header cut within its first 7 bytes has a header size of 0, so it is broken.
 
+## A RAR 5 Archive's Compressed Files Are Decoded And Scanned As Objects Of Their Own
+
+- A file compressed by RAR 5's method, whatever its method number, is decoded and is an object one level below the archive, in the order of the archive's headers.
+- The delta, x86 call, x86 call-and-jump and ARM filters are undone; the block of any other filter type is left out of the object, and `damaged-structure` is named.
+- A file that ends before a filter's block is whole, or holds a block longer than its window, holds only the bytes before that block, and `damaged-structure` is named.
+- The object holds no more unfiltered bytes than the declared size; a filtered block crossing the declared size is kept whole.
+- A file whose decoded object would hold five bytes or fewer, as cut to its declared size, is not an object and names nothing.
+- Decoding stops at the first scheduled release after which the object passes its declared size; packed data left unread there names `damaged-structure`. A release forced by the limit on waiting filters does not stop it.
+- A solid file is decoded from the state the last decoded file left; a file not decoded, such as one a size limit refuses, leaves that state unchanged.
+- Bytes a file decoded and did not release, held back for an incomplete filter block or decoded before a block header or tables failed, open the next solid file's object, plain, before its own bytes and counted within its declared size.
+- When that next solid file grows the window and those bytes run across a multiple of the smaller window, its object opens instead with zeros, then the last smaller window's worth of bytes decoded before it, then its own bytes, and `damaged-structure` is named.
+- A file that is not solid keeps the window bytes the files decoded before it left, so a match reaching before its own start reads them, unless it needs a larger window, which starts zeroed.
+- A file whose packed data ends inside a block is scanned as far as it decodes, and `damaged-structure` is named.
+- Decoded output reaches the object in releases: a stream's first at the first symbol boundary at or after the smaller of its window and 4 MiB, less 4,100 bytes, and each later one at most the smaller of its window and 4 MiB after the one before.
+- A file whose next block header or tables cannot be read loses what it decoded since its last release, so one that fails before its first release is not an object, and `damaged-structure` is named.
+- A file whose last block ends before its packed data, whose block's tables or symbols run past the block's declared end, or which declares a filter block longer than 4 MiB is decoded as its stream reads, and `damaged-structure` is named.
+- A file whose window, at least 256 KiB and at most 1 GiB, does not fit what remains of `memory.decoder` is tested and not scanned, the `memory.decoder` limit is named, and the solid files after it are not scanned, up to the next compressed file that is not solid; a stored file between them is scanned and does not end that run.
+- A compressed archive comment is decoded and scanned as a stored one is.
+- An archive whose comment header carries the directory flag, data or a continuation into a later volume, algorithm version 0 and a method of 5 or below, and whose headers before it are whole, has no entry tested or scanned, and `damaged-structure` is named; with a method above 5 the comment is refused, `damaged-structure` is named, and the entries after it are scanned.
+
 ## A RAR File Debar Does Not Decode Yet Is Tested And Reported As Not Wholly Scanned
 
-- A compressed file is tested against container signatures and not scanned; a compressed comment is not scanned.
+- A file compressed by RAR 1.5 to 4.x or by RAR 7's method is tested against container signatures and not scanned; such a compressed comment is not scanned.
 - `undecoded-compression` is named among the limits reached, and the scan is not wholly scanned.
 - The files after it are scanned.
 - An archive holding such a file, with nothing detected, is `clean` when its hash is listed as a false positive.
@@ -52,7 +73,7 @@ What a scan finds inside a RAR archive (RAR 1.5 to 4.x and RAR 5), and how each 
 - An encrypted file is tested with the encrypted flag and is not an object, and the files after it are scanned unless it continues into a later volume of an archive marked as a volume.
 - An archive whose headers are encrypted has no entry tested or scanned.
 - `encrypted` is named among the limits reached, and the scan is not wholly scanned.
-- A RAR 5 file whose encryption record has a version other than 0 is tested with the encrypted flag clear, its stored bytes are scanned as they are, and `encrypted` is named.
+- A RAR 5 file whose encryption record has a version other than 0 is read as if it had no encryption record: it is tested with the encrypted flag clear, a stored one's bytes are scanned as they are, a compressed one is decoded, and the record names no `encrypted`; limits such as `decoder` still apply to it.
 
 ## A RAR Split Across Volumes Is Read As The One Volume Scanned
 
