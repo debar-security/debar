@@ -38,6 +38,8 @@ mod plain_text;
 mod prefix_codes;
 mod pulled;
 mod rar;
+mod rtf;
+mod scan_room;
 mod seven_zip;
 mod signature_program;
 mod tar;
@@ -64,10 +66,11 @@ pub use lzma_decoder::{
 pub use mail::{DEEPEST_MIME_NESTING, MAIL_MESSAGES, MailMessages};
 pub use mbr_partition_table::holds_an_mbr_partition_table;
 pub use module::{
-    AfterTheEntry, ContainerEntry, FormatModule, HeaderCheck, ModuleError, ModuleOutput, Part,
-    PartBytes, PartRole, PartSource, Stage,
+    AfterTheEntry, ContainerEntry, FeatureSwitch, FormatModule, HeaderCheck, ModuleError,
+    ModuleOutput, Part, PartBytes, PartRole, PartSource, Stage,
 };
 pub use object::Object;
+pub use scan_room::ScanRoom;
 
 pub use bzip2::{BZIP2_FILES, Bzip2Files};
 pub use cabinet::{CABINET_ARCHIVES, CabinetArchives};
@@ -80,6 +83,7 @@ pub use ole2::{OLE2_DOCUMENTS, Ole2Documents};
 pub use pdf::{PDF_DOCUMENTS, PdfDocuments};
 pub use plain_text::{PLAIN_TEXT, PlainText, SCRIPT_TEXT, ScriptText};
 pub use rar::{RAR_ARCHIVES, RarArchives};
+pub use rtf::{DEFAULT_DEEPEST_RTF_OBJECT_DATA, RTF_DOCUMENTS, RtfDocuments};
 pub use seven_zip::{SEVEN_ZIP_ARCHIVES, SevenZipArchives};
 pub use signature_program::{
     ProgramBounds, ProgramFault, ProgramLimit, ProgramRun, RunEnd, SUBSIGNATURE_FACTS,
@@ -108,6 +112,7 @@ pub const BUILT_IN_MODULES: &[&dyn FormatModule] = &[
     &OLE2_DOCUMENTS,
     &PDF_DOCUMENTS,
     &FLASH_FILES,
+    &RTF_DOCUMENTS,
     &HTML_PAGES,
     &MAIL_MESSAGES,
     &PLAIN_TEXT,

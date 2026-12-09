@@ -237,6 +237,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "rtf_documents"
+path = "../crates/formats/fuzz_targets/rtf_documents.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "gzip_files"
 path = "../crates/formats/fuzz_targets/gzip_files.rs"
 test = false

@@ -24,7 +24,7 @@ use crate::byte_store::{KeptBytes, KeptBytesSettings};
 use crate::evidence::{Alert, Alerting};
 use crate::format_modules::FormatModules;
 use crate::layers::{Arrival, Layer, Layers};
-use crate::ledger::Ledger;
+use crate::ledger::{Ledger, RoomOfAModuleRun};
 use crate::not_scanned::{
     ContentNotScanned, FoundInside, LONGEST_START_TESTED, LeftUnscanned,
     OBJECT_FOUND_PAST_THE_RECORDED_COUNT, Structure, kind_left_unopened, left_unscanned_by,
@@ -402,12 +402,8 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
 
     fn run_modules(&mut self, kind: ObjectKind, stage: Stage) -> Result<Flow, ScanFailure> {
         for module in self.modules.for_kind(kind, stage) {
-            if !self.image_uses_the_output_of(module)? {
-                continue;
-            }
-            if module.engine_feature_needed() == Some(EngineFeature::ExecutableCertificates)
-                && self.blocking_rules()?.is_empty()
-            {
+            if !self.module_runs(module)? {
+                self.note_what_a_switched_off_module_leaves_unopened(module)?;
                 continue;
             }
             if self.run_module(module)? == Flow::Abort {
@@ -418,11 +414,12 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn run_module(&mut self, module: &'r dyn FormatModule) -> Result<Flow, ScanFailure> {
+        let room = self.ledger.room_of_a_module_run();
         let object = self.current().bytes.clone();
         self.uncounted_outputs_allowed = self
             .uncounted_outputs_allowed
             .saturating_add(object.length());
-        let mut context = self.module_context(None)?;
+        let mut context = self.module_context(None, &room)?;
         let opened = module.open(object, &mut context);
         if self.limits_the_module_reached(context)? == Flow::Abort {
             return Ok(Flow::Abort);
@@ -434,7 +431,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         let mut last_part = None;
         let mut blocked = BlockedCertificates::default();
         loop {
-            let mut context = self.module_context(last_part)?;
+            let mut context = self.module_context(last_part, &room)?;
             let output = parts.next(&mut context);
             if self.limits_the_module_reached(context)? == Flow::Abort {
                 return Ok(Flow::Abort);
@@ -492,10 +489,14 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         Ok(())
     }
 
-    fn module_context(
+    fn module_context<'c>(
         &self,
         last_part: Option<PartOutcome>,
-    ) -> Result<ModuleContext<'b>, ScanFailure> {
+        room: &'c RoomOfAModuleRun,
+    ) -> Result<ModuleContext<'c>, ScanFailure>
+    where
+        'b: 'c,
+    {
         let text_normalised_in_pieces_of = self
             .image
             .object_kinds()?
@@ -513,6 +514,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
                 largest_page_without_tags: self.settings.limits.largest_page_without_tags,
                 largest_text_normalised: self.settings.limits.largest_text_normalised,
                 largest_vba_module: self.settings.limits.largest_vba_module,
+                deepest_rtf_object_data: self.settings.limits.deepest_rtf_object_data,
                 found_inside_another: self.current().arrival == Arrival::Embedded,
                 facts_wanted: self.settings.facts == Facts::Gathered,
                 records_wanted: self.settings.not_scanned == NotScannedRecords::Kept,
@@ -523,7 +525,8 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             self.ledger.shared_work(),
             &self.held_by_modules,
         )
-        .keeping_produced_bytes_in(self.kept))
+        .keeping_produced_bytes_in(self.kept)
+        .watching_the_room_of(room))
     }
 
     fn room_to_produce(&self) -> u64 {
@@ -706,7 +709,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn executable_sections(&mut self, sections: &[ExecutableSection]) -> Result<Flow, ScanFailure> {
-        if !self.section_hashes_switched_on()? {
+        if !self.feature_switched_on(EngineFeature::ExecutableSectionHashes)? {
             return Ok(Flow::Continue);
         }
         let hashes = self.settings.hashes();
@@ -786,21 +789,51 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         Ok(Flow::Continue)
     }
 
-    fn image_uses_the_output_of(&self, module: &dyn FormatModule) -> Result<bool, ScanFailure> {
-        let Some(needed) = module.engine_feature_needed() else {
+    fn module_runs(&mut self, module: &dyn FormatModule) -> Result<bool, ScanFailure> {
+        let Some(switch) = module.feature_switch() else {
             return Ok(true);
         };
+        if !self.feature_switched_on(switch.feature)? {
+            return Ok(false);
+        }
+        Ok(switch.feature != EngineFeature::ExecutableCertificates
+            || !self.blocking_rules()?.is_empty())
+    }
+
+    fn a_running_module_claims(&mut self, kind: ObjectKind) -> Result<bool, ScanFailure> {
+        let modules = self.modules;
+        for module in modules.claiming(kind) {
+            if self.module_runs(module)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn note_what_a_switched_off_module_leaves_unopened(
+        &mut self,
+        module: &dyn FormatModule,
+    ) -> Result<(), ScanFailure> {
+        if self.settings.not_scanned == NotScannedRecords::Dropped {
+            return Ok(());
+        }
+        let Some(switch) = module.feature_switch() else {
+            return Ok(());
+        };
+        let object = self.current().bytes.clone();
+        if let Some(unopened) = (switch.left_unopened_when_off)(&object)?
+            && let Some(left) = left_unscanned_by(Fact::Unsupported(unopened))
+        {
+            self.record_left_unscanned(left);
+        }
+        Ok(())
+    }
+
+    fn feature_switched_on(&self, needed: EngineFeature) -> Result<bool, ScanFailure> {
         Ok(self
             .image
             .engine_features()?
             .is_some_and(|features| features.contains(needed)))
-    }
-
-    fn section_hashes_switched_on(&self) -> Result<bool, ScanFailure> {
-        Ok(self
-            .image
-            .engine_features()?
-            .is_some_and(|features| features.contains(EngineFeature::ExecutableSectionHashes)))
     }
 
     fn module_fact(&mut self, fact: Fact) -> Result<Flow, ScanFailure> {
@@ -845,7 +878,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn found_kind_left_unopened(
-        &self,
+        &mut self,
         found: &TypeFound,
     ) -> Result<Option<LeftUnscanned>, ScanFailure> {
         if self.settings.not_scanned == NotScannedRecords::Dropped {
@@ -854,7 +887,9 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         let Some(unopened) = kind_left_unopened(found.kind) else {
             return Ok(None);
         };
-        if unopened.found_inside() != FoundInside::Recorded || self.modules.claim(found.kind) {
+        if unopened.found_inside() != FoundInside::Recorded
+            || self.a_running_module_claims(found.kind)?
+        {
             return Ok(None);
         }
         let Some(from) = self.current().bytes.onward_from(found.offset) else {
@@ -864,23 +899,23 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn would_act_past_the_count(
-        &self,
+        &mut self,
         action: OffsetAction,
         description: &KindView<'m>,
         kind: ObjectKind,
         passed_as: ObjectKind,
-    ) -> bool {
-        match action {
+    ) -> Result<bool, ScanFailure> {
+        Ok(match action {
             OffsetAction::Recorded => {
                 kind_left_unopened(kind)
                     .is_some_and(|unopened| unopened.found_inside() == FoundInside::Recorded)
-                    && !self.modules.claim(kind)
+                    && !self.a_running_module_claims(kind)?
             }
             OffsetAction::RetypesTheObject => {
                 description.acts_in(self.current().kind.unwrap_or(passed_as))
             }
             OffsetAction::Embedded(_) => description.acts_in(passed_as),
-        }
+        })
     }
 
     fn record_left_unscanned(&mut self, left: LeftUnscanned) {
@@ -978,7 +1013,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             if cap.is_some_and(|cap| recorded >= cap) {
                 if found.offset > last_taken
                     && self.settings.not_scanned == NotScannedRecords::Kept
-                    && self.would_act_past_the_count(action, &description, found.kind, passed_as)
+                    && self.would_act_past_the_count(action, &description, found.kind, passed_as)?
                 {
                     self.record_left_unscanned(OBJECT_FOUND_PAST_THE_RECORDED_COUNT);
                 }
@@ -1460,6 +1495,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             | Limit::LargestDecoderHistory
             | Limit::LargestDecodedFolder
             | Limit::UndecodedCompression
+            | Limit::NotBuilt
             | Limit::DamagedStructure
             | Limit::MissingVolume
             | Limit::AlternateDataStream
@@ -1468,6 +1504,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             | Limit::SectionHashBytesPerObjectByte
             | Limit::LargestHashedSection
             | Limit::IconGroupEntries
+            | Limit::RtfObjectDataDepth
             | Limit::EmailLineFolds
             | Limit::EmailHeaderBytes
             | Limit::EmailHeaders
@@ -1706,6 +1743,7 @@ const fn exceeded(limit: Limit) -> Option<EngineAlert> {
         | Limit::LargestDecoderHistory
         | Limit::LargestDecodedFolder
         | Limit::UndecodedCompression
+        | Limit::NotBuilt
         | Limit::DamagedStructure
         | Limit::MissingVolume
         | Limit::AlternateDataStream
@@ -1714,6 +1752,7 @@ const fn exceeded(limit: Limit) -> Option<EngineAlert> {
         | Limit::SectionHashBytesPerObjectByte
         | Limit::LargestHashedSection
         | Limit::IconGroupEntries
+        | Limit::RtfObjectDataDepth
         | Limit::EmailLineFolds
         | Limit::EmailHeaderBytes
         | Limit::EmailHeaders
@@ -1731,6 +1770,7 @@ const fn exceeded(limit: Limit) -> Option<EngineAlert> {
 const fn leaves_content_unread(limit: Limit) -> bool {
     match limit {
         Limit::UndecodedCompression
+        | Limit::NotBuilt
         | Limit::DamagedStructure
         | Limit::MissingVolume
         | Limit::AlternateDataStream
@@ -1749,6 +1789,7 @@ const fn leaves_content_unread(limit: Limit) -> bool {
         | Limit::SectionHashBytesPerObjectByte
         | Limit::LargestHashedSection
         | Limit::IconGroupEntries
+        | Limit::RtfObjectDataDepth
         | Limit::EmailLineFolds
         | Limit::EmailHeaderBytes
         | Limit::EmailHeaders
