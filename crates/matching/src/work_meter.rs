@@ -17,6 +17,7 @@ const INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS: u64 = 35;
 const INSTRUCTIONS_FOR_AN_INFLATED_BLOCK: u64 = 20_000;
 const INSTRUCTIONS_FOR_A_DEFLATE_BLOCK: u64 = 610;
 const INSTRUCTIONS_FOR_AN_LZX_BLOCK: u64 = INSTRUCTIONS_FOR_A_DEFLATE_BLOCK;
+const INSTRUCTIONS_FOR_A_RAR5_BLOCK: u64 = INSTRUCTIONS_FOR_A_DEFLATE_BLOCK;
 const INSTRUCTIONS_FOR_A_SORTED_CODE_LENGTH: u64 = 27;
 const INSTRUCTIONS_FOR_A_CANONICAL_CODE_LENGTH: u64 = 60;
 const INSTRUCTIONS_FOR_A_BZIP2_BLOCK: u64 = 5_000;
@@ -63,6 +64,7 @@ pub enum SetupWork {
     InflatedBlock,
     DeflateBlock,
     LzxBlock,
+    Rar5Block,
     SortedCodeTable { lengths: usize },
     CanonicalCodeTable { lengths: usize },
     Bzip2Block,
@@ -79,6 +81,7 @@ impl SetupWork {
             Self::InflatedBlock => parts_for_instructions(INSTRUCTIONS_FOR_AN_INFLATED_BLOCK),
             Self::DeflateBlock => parts_for_instructions(INSTRUCTIONS_FOR_A_DEFLATE_BLOCK),
             Self::LzxBlock => parts_for_instructions(INSTRUCTIONS_FOR_AN_LZX_BLOCK),
+            Self::Rar5Block => parts_for_instructions(INSTRUCTIONS_FOR_A_RAR5_BLOCK),
             Self::SortedCodeTable { lengths } => parts_for_instructions(
                 as_count(lengths).saturating_mul(INSTRUCTIONS_FOR_A_SORTED_CODE_LENGTH),
             ),

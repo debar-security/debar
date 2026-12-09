@@ -159,6 +159,7 @@ fn matched_facts(
             unwanted_categories: UnwantedCategories::Every,
             every_match: true,
             largest_object_for_regular_expressions: None,
+            most_files: None,
             bounds: &bounds,
         },
         object_length: u64::try_from(object.len())?,
