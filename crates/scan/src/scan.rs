@@ -1777,7 +1777,8 @@ const fn leaves_content_unread(limit: Limit) -> bool {
         | Limit::MissingVolume
         | Limit::AlternateDataStream
         | Limit::ServiceData
-        | Limit::Encrypted => true,
+        | Limit::Encrypted
+        | Limit::SpillSpace => true,
         Limit::ScanTime
         | Limit::LargestFile
         | Limit::LargestScan
@@ -1786,7 +1787,6 @@ const fn leaves_content_unread(limit: Limit) -> bool {
         | Limit::LargestVbaModule
         | Limit::MostDecodedScriptBytes
         | Limit::MostProducedBytesHeld
-        | Limit::SpillSpace
         | Limit::LargestDecoderHistory
         | Limit::LargestDecodedFolder
         | Limit::SectionHashBytesPerObjectByte

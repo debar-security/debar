@@ -555,6 +555,10 @@ fn a_pdf_whose_streams_are_read_again_keeps_its_allowance(requirement: &str) {
 }
 
 fn compressed_image() -> Vec<u8> {
+    compressed_image_builder().finish().unwrap()
+}
+
+fn compressed_image_builder() -> ImageBuilder {
     let mut builder = builder_typing(GZIP_MAGIC, ObjectKind::Gzip);
     builder.add_type_magic(MagicTable::Files, 0, ZIP_MAGIC, ObjectKind::Zip);
     for kind in [
@@ -581,7 +585,7 @@ fn compressed_image() -> Vec<u8> {
         );
     }
     add_body(&mut builder, RAW, IN_A_MEMBER, b"MEMBER-END-MARK");
-    builder.finish().unwrap()
+    builder
 }
 
 fn member_contents() -> Vec<u8> {
@@ -805,6 +809,30 @@ fn spill_space_refuses_produced_content_past_its_steps_at_the_same_point_on_ever
     assert_eq!(again.detections, refused.detections, "{REQUIREMENT}");
     assert_eq!(again.verdict, refused.verdict, "{REQUIREMENT}");
     assert_eq!(again.limits, refused.limits, "{REQUIREMENT}");
+}
+
+#[test]
+fn a_file_listed_as_a_false_positive_that_reaches_spill_space_is_trusted() {
+    use sha2::{Digest as _, Sha256};
+    let file = gzip_file(&member_contents());
+    let mut builder = compressed_image_builder();
+    builder
+        .add_hash_signature(&HashSignature {
+            purpose: HashPurpose::WholeObjectTrust,
+            category: Category::Malware,
+            size: HashedSize::Exactly(u32::try_from(file.len()).unwrap()),
+            digest: Digest::Sha256(Sha256::digest(&file).into()),
+            name: "Test.TrustedGzip",
+            indicator: Indicator::Strong,
+        })
+        .unwrap();
+    let image = builder.finish().unwrap();
+    let image = Image::open(&image).unwrap();
+
+    let refused = seen_with_a_spill_space(&image, &file, LESS_THAN_ONE_SPILL_STEP);
+
+    assert_eq!(refused.limits, [Limit::SpillSpace]);
+    assert_eq!(refused.verdict, Verdict::Trusted);
 }
 
 const CABINET_MAGIC: &[u8] = b"MSCF";
