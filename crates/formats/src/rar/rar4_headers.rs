@@ -1,0 +1,456 @@
+use debar_platform::input::ObjectBytes;
+
+use crate::module::ModuleError;
+use crate::object::Object;
+use crate::rar::headers::{
+    Block, BlockKind, CommentCheck, CommentData, Content, Decoder, Encryption, EntryData,
+    EntryKind, FileHeader, LARGEST_COMMENT_READ, MainHeader, OldStyleComment, Read, Refusal,
+    ServiceData, service_block_named,
+};
+use crate::rar::names::rar4_name;
+use crate::rar::present::bytes_present;
+
+const BASE_HEADER: u16 = 7;
+const MAIN_FIXED_HEADER: u16 = 13;
+const OLD_COMMENT_HEADER: u16 = 13;
+const FILE_FIELDS: usize = 32;
+const LARGE_SIZE_FIELDS: usize = 8;
+
+const MAIN: u8 = 0x73;
+const FILE: u8 = 0x74;
+const OLD_COMMENT: u8 = 0x75;
+const OLD_SERVICE: u8 = 0x77;
+const PROTECT: u8 = 0x78;
+const SERVICE: u8 = 0x7a;
+const END: u8 = 0x7b;
+const KNOWN_KINDS: std::ops::RangeInclusive<u8> = 0x72..=END;
+
+const ADDED_SIZE_FOLLOWS: u16 = 0x8000;
+
+const VOLUME: u16 = 0x0001;
+const HAS_OLD_COMMENT: u16 = 0x0002;
+const HEADERS_ENCRYPTED: u16 = 0x0080;
+
+const SPLIT_BEFORE: u16 = 0x0001;
+const SPLIT_AFTER: u16 = 0x0002;
+const ENCRYPTED: u16 = 0x0004;
+const DIRECTORY_WINDOW: u16 = 0x00e0;
+const LARGE: u16 = 0x0100;
+const UNICODE_NAME: u16 = 0x0200;
+
+const FIRST_VERSION_WITHOUT_DOS_DIRECTORIES: u8 = 20;
+const DOS_DIRECTORY_ATTRIBUTE: u32 = 0x10;
+const HOST_UNIX: u8 = 3;
+const UNIX_FILE_TYPE: u32 = 0o170_000;
+const UNIX_SYMBOLIC_LINK: u32 = 0o120_000;
+
+const STORED: u8 = 0x30;
+const BEST_METHOD: u8 = 0x35;
+const LAST_VERSION: u8 = 29;
+const UNKNOWN_SIZE_PART: u32 = 0xffff_ffff;
+const LAST_SERVICE_METHOD: u8 = 5;
+
+const COMMENT_NAME: &[u8] = b"CMT";
+const OLD_STREAM_SUBTYPE: u16 = 0x0105;
+const OLD_SUBTYPE_AT: usize = 11;
+
+struct Header {
+    read: Vec<u8>,
+    length_read: usize,
+    fields_missing: std::cell::Cell<bool>,
+}
+
+impl Header {
+    fn field<const N: usize>(&self, at: usize) -> [u8; N] {
+        let field = at
+            .checked_add(N)
+            .and_then(|end| self.read.get(at..end))
+            .and_then(|field| <[u8; N]>::try_from(field).ok());
+        field.unwrap_or_else(|| {
+            self.fields_missing.set(true);
+            [0; N]
+        })
+    }
+
+    fn byte(&self, at: usize) -> u8 {
+        u8::from_le_bytes(self.field(at))
+    }
+
+    fn u16_at(&self, at: usize) -> u16 {
+        u16::from_le_bytes(self.field(at))
+    }
+
+    fn u32_at(&self, at: usize) -> u32 {
+        u32::from_le_bytes(self.field(at))
+    }
+
+    fn bytes(&self, at: usize, length: usize) -> &[u8] {
+        let end = at.saturating_add(length).min(self.read.len());
+        let bytes = self.read.get(at..end).unwrap_or_default();
+        if bytes.len() < length {
+            self.fields_missing.set(true);
+        }
+        bytes
+    }
+
+    fn crc_holds(&self) -> bool {
+        let read = self.read.get(2..).unwrap_or_default();
+        let stored = self.read.get(..2).map_or(0, |crc| {
+            u16::from_le_bytes(<[u8; 2]>::try_from(crc).unwrap_or_default())
+        });
+        low_crc16(read) == stored
+    }
+
+    fn cut_short(&self) -> bool {
+        self.read.len() < self.length_read
+    }
+}
+
+pub fn block_at(object: &Object<'_>, at: u64) -> Result<Read, ModuleError> {
+    if at >= object.length() {
+        return Ok(Read::EndOfFile);
+    }
+    let base = header_read(object, at, BASE_HEADER)?;
+    let header_size = base.u16_at(5);
+    if header_size < BASE_HEADER {
+        return Ok(Read::Refused(Refusal::Broken));
+    }
+    let kind = base.byte(2);
+    let flags = base.u16_at(3);
+    let header = header_read(object, at, length_read(kind, flags, header_size))?;
+    if kind == MAIN && header_size < MAIN_FIXED_HEADER {
+        header.fields_missing.set(true);
+    }
+    let Some(header_end) = at.checked_add(u64::from(header_size)) else {
+        return Ok(Read::Refused(Refusal::Broken));
+    };
+    let added = match kind {
+        FILE | SERVICE => packed_size(&header, flags),
+        PROTECT | OLD_SERVICE => u64::from(header.u32_at(7)),
+        MAIN | OLD_COMMENT | END => 0,
+        _ if flags & ADDED_SIZE_FOLLOWS != 0 => u64::from(header.u32_at(7)),
+        _ => 0,
+    };
+    let Some(next_at) = header_end
+        .checked_add(added)
+        .filter(|next_at| *next_at > at)
+    else {
+        return Ok(Read::Refused(Refusal::Broken));
+    };
+    let kind = match kind {
+        MAIN => BlockKind::Main(main_header(object, at, flags)?),
+        END => BlockKind::End,
+        FILE => BlockKind::File(file_header(&header, flags, header_end)),
+        SERVICE => service_block(&header, flags, header_end),
+        OLD_SERVICE => old_service_block(&header, added),
+        OLD_COMMENT if header_size > OLD_COMMENT_HEADER => {
+            BlockKind::ServiceData(ServiceData::Other)
+        }
+        _ if !KNOWN_KINDS.contains(&kind) && added != 0 => {
+            BlockKind::ServiceData(ServiceData::Other)
+        }
+        _ => BlockKind::Other,
+    };
+    Ok(Read::Block(Block {
+        kind,
+        next_at,
+        cut_short: header.cut_short(),
+        fields_missing: header.fields_missing.get(),
+        crc_holds: header.crc_holds(),
+    }))
+}
+
+const fn length_read(kind: u8, flags: u16, header_size: u16) -> u16 {
+    match kind {
+        OLD_COMMENT => OLD_COMMENT_HEADER,
+        MAIN if flags & HAS_OLD_COMMENT != 0 => MAIN_FIXED_HEADER,
+        _ => header_size,
+    }
+}
+
+fn header_read(object: &Object<'_>, at: u64, length: u16) -> Result<Header, ModuleError> {
+    Ok(Header {
+        read: bytes_present(object, at, u64::from(length))?,
+        length_read: usize::from(length),
+        fields_missing: std::cell::Cell::new(false),
+    })
+}
+
+fn packed_size(header: &Header, flags: u16) -> u64 {
+    let low = u64::from(header.u32_at(7));
+    if flags & LARGE == 0 {
+        return low;
+    }
+    u64::from(header.u32_at(FILE_FIELDS)) << 32 | low
+}
+
+fn main_header(object: &Object<'_>, at: u64, flags: u16) -> Result<MainHeader, ModuleError> {
+    let old_style_comment = if flags & HAS_OLD_COMMENT == 0 {
+        None
+    } else {
+        Some(old_style_comment(
+            object,
+            at.saturating_add(u64::from(MAIN_FIXED_HEADER)),
+        )?)
+    };
+    Ok(MainHeader {
+        headers_encrypted: flags & HEADERS_ENCRYPTED != 0,
+        volume: flags & VOLUME != 0,
+        old_style_comment,
+    })
+}
+
+fn old_style_comment(object: &Object<'_>, at: u64) -> Result<OldStyleComment, ModuleError> {
+    let header = header_read(object, at, OLD_COMMENT_HEADER)?;
+    let size = header.u16_at(5);
+    if header.byte(2) != OLD_COMMENT || size < OLD_COMMENT_HEADER || !header.crc_holds() {
+        return Ok(OldStyleComment::Refused);
+    }
+    let version = header.byte(9);
+    let method = header.byte(10);
+    let content = if method == STORED {
+        Content::Stored
+    } else if (15..=LAST_VERSION).contains(&version) && method <= BEST_METHOD {
+        Content::Compressed(decoder_of(version))
+    } else {
+        return Ok(OldStyleComment::Refused);
+    };
+    let packed_size = u64::from(size.saturating_sub(OLD_COMMENT_HEADER));
+    Ok(OldStyleComment::Readable(CommentData {
+        data: EntryData {
+            at: at.saturating_add(u64::from(OLD_COMMENT_HEADER)),
+            packed_size,
+            declared_size: Some(if content == Content::Stored {
+                packed_size
+            } else {
+                u64::from(header.u16_at(7))
+            }),
+            content,
+        },
+        encrypted: false,
+        check: CommentCheck::LowCrc16(header.u16_at(11)),
+        refused_by_its_header: false,
+    }))
+}
+
+struct FileFields {
+    data: EntryData,
+    name_field: Vec<u8>,
+    encrypted: bool,
+    version: u8,
+    host: u8,
+    attributes: u32,
+    method: u8,
+    crc: u32,
+}
+
+fn file_fields(header: &Header, flags: u16, data_at: u64) -> FileFields {
+    let unpacked_low = header.u32_at(11);
+    let (unpacked_size, name_at) = if flags & LARGE == 0 {
+        (
+            (unpacked_low != UNKNOWN_SIZE_PART).then_some(u64::from(unpacked_low)),
+            FILE_FIELDS,
+        )
+    } else {
+        let unpacked_high = header.u32_at(FILE_FIELDS.saturating_add(4));
+        let unknown = unpacked_low == UNKNOWN_SIZE_PART && unpacked_high == UNKNOWN_SIZE_PART;
+        (
+            (!unknown).then_some(u64::from(unpacked_high) << 32 | u64::from(unpacked_low)),
+            FILE_FIELDS.saturating_add(LARGE_SIZE_FIELDS),
+        )
+    };
+    let name_length = usize::from(header.u16_at(26));
+    let version = header.byte(24);
+    let method = header.byte(25);
+    FileFields {
+        data: EntryData {
+            at: data_at,
+            packed_size: packed_size(header, flags),
+            declared_size: unpacked_size,
+            content: content_of(version, method),
+        },
+        name_field: header.bytes(name_at, name_length).to_vec(),
+        encrypted: flags & ENCRYPTED != 0,
+        version,
+        host: header.byte(15),
+        method,
+        crc: header.u32_at(16),
+        attributes: header.u32_at(28),
+    }
+}
+
+fn file_header(header: &Header, flags: u16, data_at: u64) -> FileHeader {
+    let fields = file_fields(header, flags, data_at);
+    let directory = flags & DIRECTORY_WINDOW == DIRECTORY_WINDOW
+        || (fields.version < FIRST_VERSION_WITHOUT_DOS_DIRECTORIES
+            && fields.attributes & DOS_DIRECTORY_ATTRIBUTE != 0);
+    let entry = if directory {
+        EntryKind::Directory
+    } else if fields.host == HOST_UNIX && fields.attributes & UNIX_FILE_TYPE == UNIX_SYMBOLIC_LINK {
+        EntryKind::Link
+    } else {
+        EntryKind::File
+    };
+    FileHeader {
+        name: rar4_name(&fields.name_field, flags & UNICODE_NAME != 0),
+        data: fields.data,
+        encryption: if fields.encrypted {
+            Encryption::Encrypted
+        } else {
+            Encryption::Plain
+        },
+        entry,
+        split_before: flags & SPLIT_BEFORE != 0,
+        split_after: flags & SPLIT_AFTER != 0,
+    }
+}
+
+fn service_block(header: &Header, flags: u16, data_at: u64) -> BlockKind {
+    let fields = file_fields(header, flags, data_at);
+    let name_end = fields
+        .name_field
+        .iter()
+        .position(|byte| *byte == 0)
+        .unwrap_or(fields.name_field.len());
+    let name = fields.name_field.get(..name_end).unwrap_or_default();
+    if name != COMMENT_NAME {
+        return service_block_named(name, fields.data.packed_size);
+    }
+    BlockKind::Comment(CommentData {
+        data: fields.data,
+        encrypted: fields.encrypted,
+        check: CommentCheck::Crc32(fields.crc),
+        refused_by_its_header: fields.method.saturating_sub(STORED) > LAST_SERVICE_METHOD
+            || fields.version > LAST_VERSION
+            || fields.data.size_passed() > LARGEST_COMMENT_READ,
+    })
+}
+
+fn old_service_block(header: &Header, data_length: u64) -> BlockKind {
+    match header.u16_at(OLD_SUBTYPE_AT) {
+        _ if data_length == 0 => BlockKind::Other,
+        OLD_STREAM_SUBTYPE => BlockKind::ServiceData(ServiceData::AlternateDataStream),
+        _ => BlockKind::ServiceData(ServiceData::Other),
+    }
+}
+
+fn decoder_of(version: u8) -> Decoder {
+    match version {
+        13..=15 => Decoder::Rar15,
+        20 | 26 => Decoder::Rar20,
+        29 => Decoder::Rar29,
+        _ => Decoder::NothingDecoded,
+    }
+}
+
+fn content_of(version: u8, method: u8) -> Content {
+    if method == STORED {
+        Content::Stored
+    } else if (13..=LAST_VERSION).contains(&version) {
+        Content::Compressed(decoder_of(version))
+    } else {
+        Content::Refused
+    }
+}
+
+fn low_crc16(bytes: &[u8]) -> u16 {
+    let mut crc = flate2::Crc::new();
+    crc.update(bytes);
+    u16::try_from(crc.sum() & 0xffff).unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use debar_matching::WorkMeter;
+
+    use super::*;
+
+    fn rar4_block(kind: u8, fields: &[u8]) -> Vec<u8> {
+        let mut header = vec![kind, 0, 0];
+        header.extend(
+            u16::try_from(fields.len().checked_add(7).unwrap())
+                .unwrap()
+                .to_le_bytes(),
+        );
+        header.extend_from_slice(fields);
+        let mut block = low_crc16(&header).to_le_bytes().to_vec();
+        block.extend(header);
+        block
+    }
+
+    fn read(bytes: Vec<u8>) -> Block {
+        match block_at(&Object::held(bytes, WorkMeter::unlimited()), 0).unwrap() {
+            Read::Block(block) => block,
+            other => panic!("not a block: {other:?}"),
+        }
+    }
+
+    fn old_service_block_of(subtype: u16, data: &[u8]) -> BlockKind {
+        let mut fields = u32::try_from(data.len()).unwrap().to_le_bytes().to_vec();
+        fields.extend(subtype.to_le_bytes());
+        fields.push(0);
+        let mut bytes = rar4_block(OLD_SERVICE, &fields);
+        bytes.extend_from_slice(data);
+        read(bytes).kind
+    }
+
+    #[test]
+    fn an_old_service_block_holding_a_stream_or_other_data_is_named_by_what_it_holds() {
+        assert_eq!(
+            old_service_block_of(OLD_STREAM_SUBTYPE, b"stream bytes"),
+            BlockKind::ServiceData(ServiceData::AlternateDataStream)
+        );
+        assert_eq!(
+            old_service_block_of(0x0100, b"extended attributes"),
+            BlockKind::ServiceData(ServiceData::Other)
+        );
+        assert_eq!(
+            old_service_block_of(OLD_STREAM_SUBTYPE, b""),
+            BlockKind::Other
+        );
+    }
+
+    #[test]
+    fn an_old_style_comment_block_outside_the_main_header_is_service_data() {
+        let mut fields = 5u16.to_le_bytes().to_vec();
+        fields.extend([20, STORED, 0, 0]);
+        fields.extend(b"notes");
+        assert_eq!(
+            read(rar4_block(OLD_COMMENT, &fields)).kind,
+            BlockKind::ServiceData(ServiceData::Other)
+        );
+        assert_eq!(
+            read(rar4_block(OLD_COMMENT, fields.get(..6).unwrap())).kind,
+            BlockKind::Other
+        );
+    }
+
+    #[test]
+    fn a_file_header_too_short_for_its_fields_is_read_and_named() {
+        let short = read(rar4_block(FILE, &[]));
+        assert!(short.fields_missing);
+        assert!(short.crc_holds);
+        assert_eq!(short.next_at, 7);
+    }
+
+    #[test]
+    fn a_header_whose_checksum_fails_is_read_all_the_same() {
+        let mut damaged = rar4_block(END, &[]);
+        damaged[0] ^= 0xff;
+        let read = read(damaged);
+        assert!(!read.crc_holds);
+        assert!(!read.fields_missing);
+    }
+
+    #[test]
+    fn a_main_header_with_an_old_style_comment_is_checked_over_its_fixed_fields() {
+        let mut fixed = vec![MAIN];
+        fixed.extend(HAS_OLD_COMMENT.to_le_bytes());
+        fixed.extend(40u16.to_le_bytes());
+        fixed.extend([0; 6]);
+        let mut block = low_crc16(&fixed).to_le_bytes().to_vec();
+        block.extend(fixed);
+        block.extend([0x55; 27]);
+        assert!(read(block).crc_holds);
+    }
+}

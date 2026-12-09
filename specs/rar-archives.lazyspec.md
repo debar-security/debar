@@ -1,0 +1,98 @@
+> **lazyspec.** Humans edit freely. Agents change this only through
+> `/lazyspec`, with its tests, in one edit.
+>
+> Each `##` heading is one requirement. Its test repeats that heading
+> as its own name — to find it, search the tests for that text.
+
+# RAR archives
+
+What a scan finds inside a RAR archive (RAR 1.5 to 4.x and RAR 5), and how each entry is tested, as a user of the supported signature format observes it.
+
+## A RAR's Stored Files Are Scanned As Objects Of Their Own
+
+- Each file stored without compression is an object one level below the archive, in the order of the archive's headers.
+- The object holds the file's first bytes, as many as the smaller of its packed and its declared size, or as the archive still has.
+- Directories and links are not objects.
+- A file whose data fails its checksum is scanned all the same.
+- A detection in a file is reported on the file.
+- A stored file the depth limit refuses ends the archive: no entry after it is tested or scanned.
+
+## Each RAR Entry Is Tested Against Container Signatures By Its Name, Sizes, Encryption And Position
+
+- Every file header after the archive's main header is tested, directories, links and files that are not scanned included.
+- A file header before the archive's main header is neither tested nor scanned, and `damaged-structure` is named among the limits reached.
+- In a RAR 1.5 to 4.x name, `\` becomes `/`; in a RAR 5 name, `\` becomes `_` when the archive was made on Windows and stays otherwise.
+- A RAR 5 name with a file version other than zero ends in `;` and that version.
+- A name ends before its first character outside ASCII, except a RAR 1.5 to 4.x name stored without Unicode, which keeps its bytes.
+- A name is cut to 1,023 bytes.
+- The compressed size tested is the packed size of this volume's part, and the real size is the declared size, 9223372034707292159 when the size is unknown.
+- The encrypted flag is the entry's, and the position counts every file header from 1, directories included.
+- The container tested is the archive, of kind RAR.
+
+## A RAR's Comment Is Scanned Before Its Entries
+
+- A stored comment is an object one level below the archive, holding its text up to its first zero byte, converted as the next bullet says and then cut to 65,535 bytes, followed by one zero byte.
+- A RAR 5 comment's text ends before its first character outside ASCII, as a name does, unless it holds U+FFFE anywhere before its first zero byte: then U+FFFE is dropped, U+E080 to U+E0FF become the bytes 0x80 to 0xFF, and every other character outside ASCII becomes `_`.
+- The comment is the one in a RAR 1.5 to 2.x main header, or else the first one before the archive's first file header.
+- It is the same object whatever `memory.produced-bytes` holds.
+- A comment of four characters or fewer is not an object.
+- A comment the depth or scan-size limit refuses ends the archive: no entry after it is tested or scanned.
+- A comment whose data fails its checksum, or one in an archive whose headers up to and including its first file header fail theirs or are refused as broken, is not an object, and `damaged-structure` is named among the limits reached.
+- A RAR 5 header there that the end of the file cuts short, or any header whose fields run out, names the damage and leaves the comment an object; a RAR 1.5 to 4.x header cut within its first 7 bytes has a header size of 0, so it is broken.
+
+## A RAR File Debar Does Not Decode Yet Is Tested And Reported As Not Wholly Scanned
+
+- A compressed file is tested against container signatures and not scanned; a compressed comment is not scanned.
+- `undecoded-compression` is named among the limits reached, and the scan is not wholly scanned.
+- The files after it are scanned.
+- An archive holding such a file, with nothing detected, is `clean` when its hash is listed as a false positive.
+
+## An Encrypted RAR File Is Tested And Not Scanned
+
+- An encrypted file is tested with the encrypted flag and is not an object, and the files after it are scanned unless it continues into a later volume of an archive marked as a volume.
+- An archive whose headers are encrypted has no entry tested or scanned.
+- `encrypted` is named among the limits reached, and the scan is not wholly scanned.
+- A RAR 5 file whose encryption record has a version other than 0 is tested with the encrypted flag clear, its stored bytes are scanned as they are, and `encrypted` is named.
+
+## A RAR Split Across Volumes Is Read As The One Volume Scanned
+
+- No other file is opened to find another volume.
+- A file continued from an earlier volume or into a later one is tested and not scanned, and the files after it are scanned, but for the next bullet.
+- In an archive marked as a volume, an entry that continues into a later volume, a directory included, is the last entry tested: the entries after it are neither tested nor scanned.
+- `missing-volume` is named among the limits reached, and the scan is not wholly scanned.
+
+## A RAR Ends At A Header It Cannot Read
+
+- The entries before that header are still scanned.
+- A header whose checksum fails is read all the same, and the damage is named.
+- A RAR 1.5 to 4.x main header declaring 7 to 12 bytes is read all the same, its missing fields taken as 0, and the damage is named; one declaring fewer than 7 bytes is not read, the walk ends there, and the damage is named.
+- `damaged-structure` is named among the limits reached, and the scan is not wholly scanned.
+- A file whose data the archive cuts short is scanned as far as it goes, and the damage is named.
+- A header whose data runs past the archive's end names the damage, whatever the header holds.
+- A packed or declared size with its top bit set is tested against container signatures as it is stored, is scanned as 0, and the damage is named.
+- An archive that ends after its marker, before its main header, names the damage, whether at the end of the file or at an end block.
+
+## A RAR File A Size Limit Refuses Is Skipped And The Files After It Are Scanned
+
+- A file whose declared size exceeds the file-size limit, or what is left of the scan-size limit, is tested and not scanned; the files after it are scanned unless it continues into a later volume of an archive marked as a volume.
+- A file of unknown size is refused by either limit.
+- The limit is reported when limit alerts are asked for.
+
+## A RAR Ends At The File-Count Limit
+
+- The entry tested when the limit is reached is the last one tested.
+- The limit is reported when limit alerts are asked for.
+
+## A RAR's Alternate Data Streams And Other Service Data Are Named And Not Scanned
+
+- An NTFS alternate data stream stored in a RAR archive is not scanned, and `alternate-data-stream` is named among the limits reached.
+- Other service data holding bytes, such as access-control lists, owners and extended attributes, is not scanned, and `service-data` is named.
+- The archive comment, a quick-open record and a recovery record are not service data; every other comment is, such as one after a file header, one in a main header after the first, or a RAR 1.5 to 2.x comment block outside the main header; a comment that cannot be read names `damaged-structure` instead.
+- A block of a kind the format does not define, holding data, is service data too.
+- The scan is not wholly scanned, and the entries after them are scanned.
+
+## A RAR Is Read From Its Marker
+
+- An archive that starts with `Rar!` but not with a marker is read from the first marker found from its seventh byte on that starts at or before offset 2,097,136.
+- A marker found only past that offset, yet wholly within the first 2 MiB, is not read; `damaged-structure` is named among the limits reached.
+- An archive of a RAR format later than RAR 5 is not read; `undecoded-compression` is named among the limits reached, and the scan is not wholly scanned.

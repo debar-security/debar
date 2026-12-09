@@ -1,0 +1,214 @@
+pub const UNKNOWN_SIZE_PASSED: u64 = 0x7fff_ffff_7fff_ffff;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    Rar4,
+    Rar5,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Read {
+    Block(Block),
+    EndOfFile,
+    Refused(Refusal),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    Broken,
+    EndedEarly,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Block {
+    pub kind: BlockKind,
+    pub next_at: u64,
+    pub cut_short: bool,
+    pub fields_missing: bool,
+    pub crc_holds: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BlockKind {
+    Main(MainHeader),
+    HeadersEncrypted,
+    File(FileHeader),
+    Comment(CommentData),
+    ServiceData(ServiceData),
+    Other,
+    End,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServiceData {
+    AlternateDataStream,
+    Other,
+}
+
+const STREAM_NAME: &[u8] = b"STM";
+const QUICK_OPEN_NAME: &[u8] = b"QO";
+const RECOVERY_RECORD_NAME: &[u8] = b"RR";
+
+pub fn service_block_named(name: &[u8], data_length: u64) -> BlockKind {
+    match name {
+        _ if data_length == 0 => BlockKind::Other,
+        QUICK_OPEN_NAME | RECOVERY_RECORD_NAME => BlockKind::Other,
+        STREAM_NAME => BlockKind::ServiceData(ServiceData::AlternateDataStream),
+        _ => BlockKind::ServiceData(ServiceData::Other),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MainHeader {
+    pub headers_encrypted: bool,
+    pub volume: bool,
+    pub old_style_comment: Option<OldStyleComment>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OldStyleComment {
+    Readable(CommentData),
+    Refused,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileHeader {
+    pub name: Vec<u8>,
+    pub data: EntryData,
+    pub encryption: Encryption,
+    pub entry: EntryKind,
+    pub split_before: bool,
+    pub split_after: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Encryption {
+    #[default]
+    Plain,
+    Encrypted,
+    ByAnUnknownVersion,
+}
+
+impl Encryption {
+    #[must_use]
+    pub const fn with_a_record_of_version(self, version_is_known: bool) -> Self {
+        match (self, version_is_known) {
+            (Self::Encrypted, _) | (_, true) => Self::Encrypted,
+            (Self::Plain | Self::ByAnUnknownVersion, false) => Self::ByAnUnknownVersion,
+        }
+    }
+}
+
+impl FileHeader {
+    pub const fn encrypted(&self) -> bool {
+        matches!(self.encryption, Encryption::Encrypted)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntryData {
+    pub at: u64,
+    pub packed_size: u64,
+    pub declared_size: Option<u64>,
+    pub content: Content,
+}
+
+impl EntryData {
+    pub const fn size_passed(&self) -> u64 {
+        match self.declared_size {
+            Some(size) => size,
+            None => UNKNOWN_SIZE_PASSED,
+        }
+    }
+
+    pub fn length_stored(&self) -> u64 {
+        not_negative(self.packed_size).min(not_negative(self.size_passed()))
+    }
+
+    pub fn has_a_size_taken_as_nothing(&self) -> bool {
+        not_negative(self.packed_size) != self.packed_size
+            || not_negative(self.size_passed()) != self.size_passed()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CommentData {
+    pub data: EntryData,
+    pub encrypted: bool,
+    pub check: CommentCheck,
+    pub refused_by_its_header: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommentCheck {
+    Crc32(u32),
+    LowCrc16(u16),
+    Unchecked,
+}
+
+pub const LARGEST_COMMENT_READ: u64 = 16 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntryKind {
+    File,
+    Directory,
+    Link,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Content {
+    Stored,
+    Compressed(Decoder),
+    Refused,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Decoder {
+    Rar15,
+    Rar20,
+    Rar29,
+    Rar50,
+    NothingDecoded,
+}
+
+fn not_negative(size: u64) -> u64 {
+    if i64::try_from(size).is_ok() { size } else { 0 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unknown_size_is_passed_as_the_reference_passes_it() {
+        let data = EntryData {
+            at: 0,
+            packed_size: 10,
+            declared_size: None,
+            content: Content::Stored,
+        };
+        assert_eq!(data.size_passed(), 9_223_372_034_707_292_159);
+        assert_eq!(data.length_stored(), 10);
+    }
+
+    #[test]
+    fn a_size_with_its_top_bit_set_is_taken_as_nothing_and_shown_to_be() {
+        for (packed_size, declared_size) in [(u64::MAX, Some(10)), (10, Some(1 << 63))] {
+            let data = EntryData {
+                at: 0,
+                packed_size,
+                declared_size,
+                content: Content::Stored,
+            };
+            assert_eq!(data.length_stored(), 0);
+            assert!(data.has_a_size_taken_as_nothing());
+        }
+        let whole = EntryData {
+            at: 0,
+            packed_size: 10,
+            declared_size: Some(10),
+            content: Content::Stored,
+        };
+        assert!(!whole.has_a_size_taken_as_nothing());
+    }
+}

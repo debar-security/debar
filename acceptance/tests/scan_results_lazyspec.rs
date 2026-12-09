@@ -1034,8 +1034,7 @@ fn a_file_whose_produced_bytes_cannot_be_spilled_gets_an_error_record_and_is_nev
     Ok(())
 }
 
-const UNOPENED_TYPES: [(&str, &str); 33] = [
-    ("CL_TYPE_RAR", "rar-archive"),
+const UNOPENED_TYPES: [(&str, &str); 32] = [
     ("CL_TYPE_ARJ", "arj-archive"),
     ("CL_TYPE_LHA_LZH", "lha-archive"),
     ("CL_TYPE_ALZ", "alz-archive"),
@@ -1204,12 +1203,6 @@ fn content_found_by_modules_and_at_offsets() -> Vec<LeftUnopened> {
             "not-built",
         ),
         left(
-            "rar-self-extractor-in-an-executable",
-            executable_carrying(b"Rar!\x1a\x07\x00"),
-            "rar-archive",
-            "not-built",
-        ),
-        left(
             "arj-self-extractor-in-an-executable",
             executable_carrying(&arj_main_header()),
             "arj-archive",
@@ -1251,9 +1244,9 @@ fn content_left_unopened() -> Checked<Vec<LeftUnopened>> {
         Member::stored("inner", &tagged(0)),
     ]);
     files.push(left(
-        "rar-archive-inside-a-zip",
+        "arj-archive-inside-a-zip",
         inside,
-        "rar-archive",
+        "arj-archive",
         "not-built",
     ));
     files.push(left(
@@ -1604,7 +1597,7 @@ fn files_that_stay_clean(requirement: &str, image: &Path, files: &Path) -> Check
             holding_marks(b"\x00\x01binary", CAB_SELF_EXTRACTOR_MARK, 10),
         ),
         (
-            "rar-archive-listed-as-a-false-positive",
+            "arj-archive-listed-as-a-false-positive",
             listed_as_a_false_positive(),
         ),
     ];
@@ -1664,7 +1657,7 @@ fn a_detection_leaves_unopened_content_named(
     image: &Path,
     files: &Path,
 ) -> Checked<()> {
-    let detected_with_unopened_content = files.join("detected-rar-archive");
+    let detected_with_unopened_content = files.join("detected-arj-archive");
     let mut contents = tagged(0);
     contents.extend_from_slice(ANYWHERE);
     write_file(&detected_with_unopened_content, &contents)?;
@@ -1681,7 +1674,7 @@ fn a_detection_leaves_unopened_content_named(
         );
         assert_eq!(
             content_findings(record)?,
-            [("rar-archive".to_owned(), "not-built".to_owned())],
+            [("arj-archive".to_owned(), "not-built".to_owned())],
             "{requirement}: every match {every_match}"
         );
     }
@@ -1748,5 +1741,25 @@ fn a_file_holding_content_debar_does_not_unpack_or_decode_is_incomplete_naming_t
     repeating_marks_cost_a_small_multiple_of_the_file(REQUIREMENT, &compiled.image, &files)?;
     a_limit_leaves_the_encryption_named(REQUIREMENT, &compiled.image, &files)?;
     a_detection_leaves_unopened_content_named(REQUIREMENT, &compiled.image, &files)?;
+    a_rar_self_extractor_read_in_part_is_never_clean(REQUIREMENT, &compiled.image, &files)?;
+    Ok(())
+}
+
+fn a_rar_self_extractor_read_in_part_is_never_clean(
+    requirement: &str,
+    image: &Path,
+    files: &Path,
+) -> Checked<()> {
+    let carrier = files.join("rar-self-extractor-in-an-executable");
+    write_file(&carrier, &executable_carrying(b"Rar!\x1a\x07\x00"))?;
+    let (_, records) = scanned(debar_scan(image)?.arg(&carrier))?;
+    let record = record_for(&records, &carrier)?;
+    assert_eq!(record["verdict"], "incomplete", "{requirement}: {record}");
+    assert!(
+        findings(record)?
+            .iter()
+            .any(|(limit, _)| limit == "damaged-structure"),
+        "{requirement}: {record}"
+    );
     Ok(())
 }
