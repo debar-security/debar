@@ -159,15 +159,12 @@ impl<'o> Layers<'o> {
 
     pub(crate) fn place_of_a_child(&self) -> PlaceInTheTree {
         let current = self.current();
+        let chain = self.chain();
         PlaceInTheTree {
             parent: current.id,
             parent_depth: current.depth,
             nearest_object: self.nearest_object(),
-            kinds_above: self
-                .objects_from_the_current_up()
-                .map(|layer| layer.kind.unwrap_or(ObjectKind::Untyped))
-                .chain(self.kinds_above_the_chain())
-                .collect(),
+            kinds_above: chain.object_kinds_up().collect(),
         }
     }
 
@@ -178,54 +175,35 @@ impl<'o> Layers<'o> {
 
     pub(crate) fn sighting_from(&self, levels_up: usize, sight: Sight) -> Sighting {
         let kept = self.nested.len().saturating_sub(levels_up);
-        let nested = self.nested.get(..kept).unwrap_or(&[]);
-        let here = nested.last().unwrap_or(&self.top_level);
-        let mut objects = nested
-            .iter()
-            .rev()
-            .chain(std::iter::once(&self.top_level))
-            .filter(|layer| layer.arrival != Arrival::View);
-        let nearest = objects.next().unwrap_or(&self.top_level);
-        let parent = objects.next().map(|layer| layer.id);
-        let ancestors = nested
-            .iter()
-            .rev()
-            .chain(std::iter::once(&self.top_level))
-            .filter(|layer| layer.arrival != Arrival::View)
-            .skip(1)
-            .map(|layer| layer.kind.unwrap_or(ObjectKind::Untyped))
-            .collect();
+        let chain = Chain {
+            top_level: &self.top_level,
+            nested: self.nested.get(..kept).unwrap_or(&[]),
+        };
+        let here = chain.nested.last().unwrap_or(&self.top_level);
+        let (object, parent) = chain.nearest_object_and_its_parent();
+        let mut kinds = chain.object_kinds_up();
+        let within = kinds.next().unwrap_or(ObjectKind::Untyped);
         Sighting {
-            object: nearest.id,
+            object,
             parent,
             depth: here.depth,
-            ancestors,
-            within: nearest.kind.unwrap_or(ObjectKind::Untyped),
+            ancestors: kinds.collect(),
+            within,
             kind: here.kind.unwrap_or(ObjectKind::Untyped),
             sight,
         }
     }
 
     pub(crate) fn nearest_object_and_its_parent(&self) -> (LayerId, Option<LayerId>) {
-        let above = self.place_of_the_chain().map(|place| place.nearest_object);
-        let mut objects = self
-            .objects_from_the_current_up()
-            .map(|layer| layer.id)
-            .chain(above);
-        let nearest = objects.next().unwrap_or(self.top_level.id);
-        (nearest, objects.next())
+        self.chain().nearest_object_and_its_parent()
     }
 
     pub(crate) fn ancestor_kinds(&self) -> Vec<ObjectKind> {
-        self.objects_from_the_current_up()
-            .map(|layer| layer.kind.unwrap_or(ObjectKind::Untyped))
-            .chain(self.kinds_above_the_chain())
-            .skip(1)
-            .collect()
+        self.chain().object_kinds_up().skip(1).collect()
     }
 
     pub(crate) fn each_from_the_current_up(&mut self) -> impl Iterator<Item = &mut Layer<'o>> {
-        let placed_at = self.placed_at();
+        let placed_at = self.chain().placed_at();
         let top_level = placed_at.is_none().then_some(&mut self.top_level);
         self.nested
             .get_mut(placed_at.unwrap_or(0)..)
@@ -235,37 +213,11 @@ impl<'o> Layers<'o> {
             .chain(top_level)
     }
 
-    fn chain_from_the_current_up(&self) -> impl Iterator<Item = &Layer<'o>> {
-        let placed_at = self.placed_at();
-        let top_level = placed_at.is_none().then_some(&self.top_level);
-        self.nested
-            .get(placed_at.unwrap_or(0)..)
-            .unwrap_or_default()
-            .iter()
-            .rev()
-            .chain(top_level)
-    }
-
-    fn objects_from_the_current_up(&self) -> impl Iterator<Item = &Layer<'o>> {
-        self.chain_from_the_current_up()
-            .filter(|layer| layer.arrival != Arrival::View)
-    }
-
-    fn placed_at(&self) -> Option<usize> {
-        self.nested.iter().rposition(|layer| layer.place.is_some())
-    }
-
-    fn place_of_the_chain(&self) -> Option<&PlaceInTheTree> {
-        self.nested
-            .iter()
-            .rev()
-            .find_map(|layer| layer.place.as_deref())
-    }
-
-    fn kinds_above_the_chain(&self) -> impl Iterator<Item = ObjectKind> + '_ {
-        self.place_of_the_chain()
-            .into_iter()
-            .flat_map(|place| place.kinds_above.iter().copied())
+    fn chain(&self) -> Chain<'_, 'o> {
+        Chain {
+            top_level: &self.top_level,
+            nested: &self.nested,
+        }
     }
 
     pub(crate) fn trust_each_from_the_current_up_to(&mut self, highest: LayerId) {
@@ -281,5 +233,51 @@ impl<'o> Layers<'o> {
         for layer in self.each_from_the_current_up() {
             layer.do_not_cache = true;
         }
+    }
+}
+
+struct Chain<'a, 'o> {
+    top_level: &'a Layer<'o>,
+    nested: &'a [Layer<'o>],
+}
+
+impl<'a, 'o> Chain<'a, 'o> {
+    fn nearest_object_and_its_parent(&self) -> (LayerId, Option<LayerId>) {
+        let above = self.place().map(|place| place.nearest_object);
+        let mut objects = self.objects_up().map(|layer| layer.id).chain(above);
+        let nearest = objects.next().unwrap_or(self.top_level.id);
+        (nearest, objects.next())
+    }
+
+    fn object_kinds_up(&self) -> impl Iterator<Item = ObjectKind> + use<'a, 'o> {
+        let above = self
+            .place()
+            .into_iter()
+            .flat_map(|place| place.kinds_above.iter().copied());
+        self.objects_up()
+            .map(|layer| layer.kind.unwrap_or(ObjectKind::Untyped))
+            .chain(above)
+    }
+
+    fn objects_up(&self) -> impl Iterator<Item = &'a Layer<'o>> + use<'a, 'o> {
+        let placed_at = self.placed_at();
+        let top_level = placed_at.is_none().then_some(self.top_level);
+        self.nested
+            .get(placed_at.unwrap_or(0)..)
+            .unwrap_or_default()
+            .iter()
+            .rev()
+            .chain(top_level)
+            .filter(|layer| layer.arrival != Arrival::View)
+    }
+
+    fn placed_at(&self) -> Option<usize> {
+        self.nested.iter().rposition(|layer| layer.place.is_some())
+    }
+
+    fn place(&self) -> Option<&'a PlaceInTheTree> {
+        self.placed_at()
+            .and_then(|at| self.nested.get(at))
+            .and_then(|layer| layer.place.as_deref())
     }
 }
