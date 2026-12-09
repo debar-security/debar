@@ -5,15 +5,16 @@ use debar_formats::{
     executable_icons, holds_an_mbr_partition_table, starts_with_an_arj_main_header,
 };
 use debar_image::{
-    EngineAlert, EngineFeature, IconGroups, Image, Indicator, KindView, ObjectKind, OffsetAction,
-    OwnBytes, TypingRules,
+    EngineAlert, EngineFeature, IconGroups, Image, ImageError, Indicator, KindView, LogicalOutcome,
+    ObjectKind, OffsetAction, OwnBytes, SectionKind, SignatureProgramId, TypingRules,
 };
 use debar_matching::{
     BacktrackingBound, BlockedCertificates, BlockingRules, ExecutableSection, GroupSelection,
     IconLikeness, LogicalEvent, MatchedGroups, MeasuredIcon, ObjectContext, PatternDetection,
-    PatternRequest, PatternSettings, ScanStop, Trust, TypeFound, container_entry_detections,
-    executable_section_detections, executable_section_digest_need, whole_object_detections,
-    whole_object_digest_need, whole_object_trust, whole_object_trust_digest_need,
+    PatternRequest, PatternSettings, ProgramTrigger, ScanStop, Trust, TypeFound,
+    container_entry_detections, executable_section_detections, executable_section_digest_need,
+    whole_object_detections, whole_object_digest_need, whole_object_trust,
+    whole_object_trust_digest_need,
 };
 
 use std::sync::Arc;
@@ -26,8 +27,9 @@ use crate::format_modules::FormatModules;
 use crate::layers::{Arrival, Layer, Layers};
 use crate::ledger::{Ledger, RoomOfAModuleRun};
 use crate::not_scanned::{
-    ContentNotScanned, FoundInside, LONGEST_START_TESTED, LeftUnscanned,
-    OBJECT_FOUND_PAST_THE_RECORDED_COUNT, Structure, kind_left_unopened, left_unscanned_by,
+    ContentNotScanned, FoundInside, LONGEST_START_TESTED, LeftUnscanned, NotScannedCause,
+    OBJECT_FOUND_PAST_THE_RECORDED_COUNT, Structure, WhatWasNotScanned, kind_left_unopened,
+    left_unscanned_by,
 };
 use crate::object_bytes::ObjectBytes;
 use crate::own_bytes::match_own_bytes;
@@ -922,6 +924,39 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn record_left_unscanned(&mut self, left: LeftUnscanned) {
+        self.record_not_scanned(WhatWasNotScanned::Content(left.what), left.cause);
+    }
+
+    fn program_triggered(&mut self, trigger: &ProgramTrigger) -> Result<(), ScanFailure> {
+        match trigger.outcome {
+            LogicalOutcome::RunProgram(program) => self.record_a_program_left_unrun(program),
+            LogicalOutcome::HookTriggered(_) | LogicalOutcome::Detection => Ok(()),
+        }
+    }
+
+    fn record_a_program_left_unrun(
+        &mut self,
+        program: SignatureProgramId,
+    ) -> Result<(), ScanFailure> {
+        if self.settings.not_scanned == NotScannedRecords::Dropped {
+            return Ok(());
+        }
+        let identifier = self
+            .image
+            .program_index()
+            .and_then(|index| index.program(program))
+            .map(|indexed| indexed.identifier)
+            .ok_or(ImageError::CarriedSectionMalformed(
+                SectionKind::SignaturePrograms,
+            ))?;
+        self.record_not_scanned(
+            WhatWasNotScanned::SignatureProgram(identifier.to_owned()),
+            NotScannedCause::NotBuilt,
+        );
+        Ok(())
+    }
+
+    fn record_not_scanned(&mut self, what: WhatWasNotScanned, cause: NotScannedCause) {
         if self.settings.not_scanned == NotScannedRecords::Dropped {
             return;
         }
@@ -929,15 +964,15 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         if let Some(record) = self
             .not_scanned
             .iter_mut()
-            .find(|record| record.what == left.what && record.cause == left.cause)
+            .find(|record| record.what == what && record.cause == cause)
         {
             record.count = record.count.saturating_add(1);
             return;
         }
         self.not_scanned.push(ContentNotScanned {
             first: self.layers.nearest_object_and_its_parent().0,
-            what: left.what,
-            cause: left.cause,
+            what,
+            cause,
             count: 1,
         });
     }
@@ -1210,9 +1245,11 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
                     }
                 }
                 LogicalEvent::Rescan(kind) => self.rescanned(kind, bytes.clone())?,
-                LogicalEvent::ProgramTrigger(_) | LogicalEvent::IfIconsMatch { .. } => {
+                LogicalEvent::ProgramTrigger(trigger) => {
+                    self.program_triggered(&trigger)?;
                     Child::Scanned
                 }
+                LogicalEvent::IfIconsMatch { .. } => Child::Scanned,
             };
             match child {
                 Child::Scanned | Child::Trusted => {}

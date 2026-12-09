@@ -217,6 +217,6 @@ Sections are in two groups: what is not planned, then what is not built yet.
 ## Signature programs
 
 - **What**: Signature programs: the code a signature runs when its trigger matches, to report a detection or hand back new content.
-- **What Debar does instead**: The programs are compiled into the image and their triggers match, but nothing runs them, so a detection a program would make is missing. An otherwise complete scan with nothing detected reports the file nothing found, not not wholly scanned: open work, [#327](https://github.com/debar-security/debar/issues/327). The design records each program that could have run as content not built ([#194](https://github.com/debar-security/debar/pull/194)).
+- **What Debar does instead**: The programs are compiled into the image and their triggers match, but nothing runs them, so a detection a program would make is missing. When a triggered program's trigger matches, the scan records the program as not scanned, cause `not-built`, so a file with nothing detected is not wholly scanned in native mode, naming the program (`signature-program 3986187.cbc` in text, `"what": "signature-program", "program": "3986187.cbc"` in JSON). A hook program left unrun is not yet recorded: an otherwise complete scan with nothing detected reports the file nothing found, open work in slice 4 of `architecture-overview/signature-programs.md`.
 - **Why**: Not built yet. Roadmap piece 7.
-- **Status**: Not yet. Roadmap piece 7, [#292](https://github.com/debar-security/debar/issues/292) and [#327](https://github.com/debar-security/debar/issues/327).
+- **Status**: Not yet. Roadmap piece 7, [#292](https://github.com/debar-security/debar/issues/292).

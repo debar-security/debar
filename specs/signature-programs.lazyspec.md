@@ -1,0 +1,16 @@
+> **lazyspec.** Humans edit freely. Agents change this only through
+> `/lazyspec`, with its tests, in one edit.
+>
+> Each `##` heading is one requirement. Its test repeats that heading
+> as its own name — to find it, search the tests for that text.
+
+# Signature programs
+
+What a scan reports for the signature programs its image holds: the code a signature runs when its trigger matches.
+
+## A Triggered Signature Program That Does Not Run Leaves The File Incomplete, Naming The Program
+
+- A file with no detection on which a logical signature that triggers a signature program matches, and the program does not run, is `incomplete`, never `clean`.
+- Its result names the program in a `not-scanned` finding, with `what` `signature-program`, `program` the program's identifier and `cause` `not-built`; a text result names it as `signature-program` followed by the identifier.
+- A program whose trigger matches more than once in a file is named once.
+- A file on which no program's trigger matches leaves no such finding, and so does a matched logical signature of a hook program.

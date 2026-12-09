@@ -9,7 +9,8 @@ use debar_platform::threads::{Continue, ThreadsError, each_as_it_finishes};
 use debar_platform::walk::{SkipReason, WalkFailure, Walked, walk};
 use debar_scan::{
     Completion, LayerId, Limit, NotScannedCause, ProcessSpill, ScanFailure, ScanReport,
-    ScanSettings, SpillOfTheProcess, StopReason, StoreFault, Unobserved, Verdict, scan,
+    ScanSettings, SpillOfTheProcess, StopReason, StoreFault, Unobserved, Verdict,
+    WhatWasNotScanned, scan,
 };
 use serde_json::{Map, Value, json};
 
@@ -41,7 +42,7 @@ pub enum NotScanned {
         part: Option<LayerId>,
     },
     Content {
-        what: &'static str,
+        what: WhatWasNotScanned,
         cause: NotScannedCause,
     },
 }
@@ -223,7 +224,7 @@ pub fn file_result(path: PathBuf, report: ScanReport) -> FileResult {
     let mut not_scanned: Vec<NotScanned> = Vec::new();
     for content in &report.not_scanned {
         let finding = NotScanned::Content {
-            what: content.what,
+            what: content.what.clone(),
             cause: content.cause,
         };
         if !not_scanned.contains(&finding) {
@@ -576,11 +577,18 @@ pub fn text_line(result: &FileResult, provenance: &Provenance) -> String {
 
 fn write_not_scanned(line: &mut String, not_scanned: &[NotScanned]) {
     if !not_scanned.is_empty() {
-        let parts: Vec<&str> = not_scanned
+        let parts: Vec<String> = not_scanned
             .iter()
             .map(|finding| match finding {
-                NotScanned::Limit { limit, setting, .. } => setting.as_deref().unwrap_or(limit),
-                NotScanned::Content { what, .. } => what,
+                NotScanned::Limit { limit, setting, .. } => {
+                    setting.as_deref().unwrap_or(limit).to_owned()
+                }
+                NotScanned::Content { what, .. } => match what {
+                    WhatWasNotScanned::Content(content) => (*content).to_owned(),
+                    WhatWasNotScanned::SignatureProgram(program) => {
+                        format!("{} {}", what.name(), escaped_for_text(program))
+                    }
+                },
             })
             .collect();
         let _ = write!(line, " (not scanned: {})", parts.join(", "));
@@ -602,7 +610,13 @@ fn finding_records(not_scanned: &[NotScanned]) -> Value {
                         }
                     }
                     NotScanned::Content { what, cause } => {
-                        entry.insert("what".to_owned(), json!(what));
+                        entry.insert("what".to_owned(), json!(what.name()));
+                        match what {
+                            WhatWasNotScanned::Content(_) => {}
+                            WhatWasNotScanned::SignatureProgram(program) => {
+                                entry.insert("program".to_owned(), json!(program));
+                            }
+                        }
                         entry.insert("cause".to_owned(), json!(cause.name()));
                     }
                 }
