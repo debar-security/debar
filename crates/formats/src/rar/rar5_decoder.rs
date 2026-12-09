@@ -78,7 +78,7 @@ impl Rar5Decoder {
         larger: Rar5Window,
         packed: &Object<'_>,
     ) -> Result<(), ModuleError> {
-        packed.charge_decoded(usize::try_from(self.window.size()).unwrap_or(usize::MAX))?;
+        packed.charge_decoded(usize::try_from(larger.size()).unwrap_or(usize::MAX))?;
         self.releases
             .window_grown(&self.window, &larger, self.reached());
         self.window = self.window.grown_into(larger, self.position);
@@ -116,7 +116,7 @@ impl Rar5Decoder {
                     self.read_otherwise_than_declared = true;
                 }
                 if header.last {
-                    if bits.data_left_unread() {
+                    if bits.data_left_unread() || bits.read_past_the_data() {
                         self.read_otherwise_than_declared = true;
                     }
                     break EntryEnd::Whole;
@@ -134,7 +134,7 @@ impl Rar5Decoder {
                 self.releases
                     .release(&self.window, self.reached(), output)?;
                 if output.past_the_declared_size() {
-                    if bits.data_left_unread() {
+                    if bits.data_left_unread() || bits.read_past_the_data() {
                         self.read_otherwise_than_declared = true;
                     }
                     return Ok(EntryEnd::Whole);

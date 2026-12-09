@@ -1544,3 +1544,52 @@ fn a_whole_window_passed_over_carries_nothing_into_the_next_solid_file() {
     assert_eq!(last, b"WXYZ");
     assert!(limits.is_empty(), "{limits:?}");
 }
+
+#[test]
+fn a_last_block_ending_in_the_byte_past_its_packed_data_is_named() {
+    let (contents, packed) = (1..40)
+        .map(|lines| {
+            let contents = text(lines, "a block ending past its data");
+            let packed = compressed(&contents);
+            (contents, packed)
+        })
+        .find(|(_, packed)| packed[0] & 7 != 7)
+        .unwrap();
+    let short = packed[..packed.len() - 1].to_vec();
+    let walked = walked(one_file(
+        Entry::file("past-the-data.txt", &contents).packed_as(short),
+    ));
+    assert!(walked.reached.contains(&Limit::DamagedStructure));
+}
+
+fn work_spent_growing_from_the_smallest_window(dictionary_shift: u64) -> u64 {
+    let archive = Archive::new(
+        Format::Rar5,
+        &[
+            Entry::file("first", b"x").packed_as(compressed(b"x")),
+            Entry::file("grown", b"y")
+                .packed_as(compressed(b"y"))
+                .with_a_dictionary_of(dictionary_shift)
+                .solid(),
+        ],
+    )
+    .bytes();
+    let work = WorkMeter::unlimited();
+    walked_with_work(archive, &work).unwrap();
+    work.spent()
+}
+
+#[test]
+fn growing_into_a_larger_window_is_charged_for_the_larger_window() {
+    let to_512_kib = work_spent_growing_from_the_smallest_window(2);
+    let to_2_mib = work_spent_growing_from_the_smallest_window(4);
+    let difference = WorkMeter::unlimited();
+    difference.charge_bytes(
+        debar_matching::ByteWork::Decoded,
+        2 * 1024 * 1024 - 512 * 1024,
+    );
+    assert!(
+        to_2_mib - to_512_kib >= difference.spent(),
+        "{to_512_kib} then {to_2_mib}"
+    );
+}

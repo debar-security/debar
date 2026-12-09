@@ -36,6 +36,10 @@ impl<'o> PackedBits<'o> {
         self.consumed / BYTES_BITS_U64 > self.bits_in_the_data / BYTES_BITS_U64
     }
 
+    pub const fn read_past_the_data(&self) -> bool {
+        self.consumed > self.bits_in_the_data
+    }
+
     pub const fn data_left_unread(&self) -> bool {
         self.consumed.div_ceil(BYTES_BITS_U64) < self.bits_in_the_data / BYTES_BITS_U64
     }
