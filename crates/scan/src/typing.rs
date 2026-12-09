@@ -6,7 +6,7 @@ use debar_image::{
 };
 use debar_matching::{
     BacktrackingBound, GroupSelection, MatchingBounds, ObjectContext, PatternRequest,
-    PatternScanError, PatternSettings, TypeFound, UnwantedCategories, WorkMeter,
+    PatternScanError, PatternSettings, TypeFindsHeld, TypeFound, UnwantedCategories, WorkMeter,
     scan_object_within,
 };
 
@@ -55,6 +55,7 @@ impl From<PatternScanError> for TypingError {
 pub struct TypedFromFirstBytes {
     pub kind: ObjectKind,
     pub backtracking_bounds_reached: Vec<BacktrackingBound>,
+    pub type_finds: TypeFindsHeld,
 }
 
 #[inline(never)]
@@ -79,6 +80,7 @@ pub(crate) fn kind_from_first_bytes_and_structure(
         bounds,
         work: work.clone(),
         bounds_reached: Vec::new(),
+        type_finds: TypeFindsHeld::default(),
     };
     let kind = recognition.kind_of(object, kind_in_binary_data)?;
     let mut backtracking_bounds_reached = recognition.bounds_reached;
@@ -87,6 +89,7 @@ pub(crate) fn kind_from_first_bytes_and_structure(
     Ok(TypedFromFirstBytes {
         kind,
         backtracking_bounds_reached,
+        type_finds: recognition.type_finds,
     })
 }
 
@@ -95,6 +98,7 @@ struct Recognition<'i, 'm, 'b> {
     bounds: &'b MatchingBounds,
     work: WorkMeter,
     bounds_reached: Vec<BacktrackingBound>,
+    type_finds: TypeFindsHeld,
 }
 
 impl Recognition<'_, '_, '_> {
@@ -209,6 +213,8 @@ impl Recognition<'_, '_, '_> {
         let outcomes = scan_object_within(self.image, request, || Ok(None), bytes, &mut self.work)?;
         self.bounds_reached
             .extend(outcomes.backtracking_bounds_reached);
+        self.type_finds.bound_reached |= outcomes.type_finds.bound_reached;
+        self.type_finds.left_out |= outcomes.type_finds.left_out;
         Ok(outcomes.types_found)
     }
 }

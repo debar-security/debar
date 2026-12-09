@@ -11,9 +11,10 @@ use debar_image::{
 use debar_matching::{
     BacktrackingBound, BlockedCertificates, BlockingRules, ExecutableSection, GroupSelection,
     IconLikeness, LogicalEvent, MatchedGroups, MeasuredIcon, ObjectContext, PatternDetection,
-    PatternRequest, PatternSettings, ScanStop, Trust, TypeFound, container_entry_detections,
-    executable_section_detections, executable_section_digest_need, whole_object_detections,
-    whole_object_digest_need, whole_object_trust, whole_object_trust_digest_need,
+    PatternRequest, PatternSettings, ScanStop, Trust, TypeFindsHeld, TypeFound,
+    container_entry_detections, executable_section_detections, executable_section_digest_need,
+    whole_object_detections, whole_object_digest_need, whole_object_trust,
+    whole_object_trust_digest_need,
 };
 
 use std::sync::Arc;
@@ -928,14 +929,14 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             .iter_mut()
             .find(|record| record.what == left.what && record.cause == left.cause)
         {
-            record.count = record.count.saturating_add(1);
+            record.at_least = record.at_least.saturating_add(1);
             return;
         }
         self.not_scanned.push(ContentNotScanned {
             first: self.layers.nearest_object_and_its_parent().0,
             what: left.what,
             cause: left.cause,
-            count: 1,
+            at_least: 1,
         });
     }
 
@@ -1147,12 +1148,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         if matched.outcomes.waiting_candidates_given_up {
             self.limit_reached_silently(Limit::WaitingCandidates);
         }
-        if matched.outcomes.type_finds.bound_reached {
-            self.limit_reached_silently(Limit::HeldTypeFinds);
-        }
-        if matched.outcomes.type_finds.left_out {
-            self.limit_reached_silently(Limit::TypeFindsLeftOut);
-        }
+        self.type_finds_limits_reached(matched.outcomes.type_finds);
         for bound in &matched.outcomes.backtracking_bounds_reached {
             self.limit_reached_silently(limit_of_the_bound(*bound));
         }
@@ -1550,6 +1546,15 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         self.alert(name.text, name.indicator)
     }
 
+    fn type_finds_limits_reached(&mut self, type_finds: TypeFindsHeld) {
+        if type_finds.bound_reached {
+            self.limit_reached_silently(Limit::HeldTypeFinds);
+        }
+        if type_finds.left_out {
+            self.limit_reached_silently(Limit::TypeFindsLeftOut);
+        }
+    }
+
     fn typing_rules(&self) -> Result<TypingRules, ScanFailure> {
         let kinds = self.image.object_kinds()?.ok_or(TypingError::NoKinds)?;
         Ok(kinds.typing_rules())
@@ -1560,6 +1565,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         for bound in typed.backtracking_bounds_reached {
             self.limit_reached_silently(limit_of_the_bound(bound));
         }
+        self.type_finds_limits_reached(typed.type_finds);
         let typed = typed.kind;
         let bytes = self.current().bytes.clone();
         let modules = self.modules;

@@ -5466,7 +5466,7 @@ fn marks_acted_on_at_offsets_image() -> Vec<u8> {
 fn marks_acted_on_at_offsets_builder() -> ImageBuilder {
     let mut builder = ImageBuilder::new();
     builder.set_typing(TypingRules {
-        prefix_length: 16,
+        prefix_length: 32,
         recognition_group: Some(TYPE_RECOGNITION),
         text_bytes: ByteSet::of(0x20..=0x7e),
         wide_text_retry: None,
@@ -5561,6 +5561,42 @@ fn memory_type_finds_bounds_the_type_finds_held_at_offsets_and_keeps_every_detec
         );
     }
     a_listed_file_reaching_the_bound_is_trusted(REQUIREMENT);
+    the_bound_reached_while_typing_is_named(REQUIREMENT);
+}
+
+fn the_bound_reached_while_typing_is_named(requirement: &str) {
+    let image = marks_acted_on_at_offsets_image();
+    let mut typed_by_its_marks = Vec::new();
+    for _ in 0..2 {
+        typed_by_its_marks.extend_from_slice(b"\x00\x01");
+        typed_by_its_marks.extend_from_slice(ACTED_ON_MARK);
+    }
+    let setting = "memory.type-finds";
+
+    let (_, limits, completion) =
+        found_and_limits(&image, &typed_by_its_marks, &[(setting, "0".to_owned())]);
+    assert!(
+        limits.contains(&Limit::HeldTypeFinds),
+        "{requirement}: the bound reached while typing the object is named: {limits:?}"
+    );
+    assert!(
+        !matches!(completion, Completion::Complete),
+        "{requirement}: the bound reached while typing the object leaves the scan not complete"
+    );
+
+    let (_, limits, completion) = found_and_limits(
+        &image,
+        &typed_by_its_marks,
+        &[(setting, "unbounded".to_owned())],
+    );
+    assert!(
+        !limits.contains(&Limit::HeldTypeFinds),
+        "{requirement}: allowed every find while typing, the bound is not named: {limits:?}"
+    );
+    assert!(
+        matches!(completion, Completion::Complete),
+        "{requirement}: allowed every find while typing, the scan is complete: {completion:?}"
+    );
 }
 
 fn a_listed_file_reaching_the_bound_is_trusted(requirement: &str) {
