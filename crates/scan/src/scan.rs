@@ -1248,7 +1248,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         &mut self,
         module: &dyn FormatModule,
     ) -> Result<(), ScanFailure> {
-        if self.settings.not_scanned == NotScannedRecords::Dropped {
+        if !self.content_left_unscanned_matters() {
             return Ok(());
         }
         let Some(switch) = module.feature_switch() else {

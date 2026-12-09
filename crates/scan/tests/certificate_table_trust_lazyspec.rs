@@ -7,14 +7,14 @@ mod test_container;
 
 use debar_formats::{
     FeatureSwitch, FormatModule, ModuleContext, ModuleError, ModuleOutput, Object, Part, PartBytes,
-    PartRole, PartSource, Stage, nothing_left_unopened,
+    PartRole, PartSource, Stage, Unsupported, nothing_left_unopened,
 };
 use debar_image::{EngineFeature, Image, ObjectKind};
 use debar_matching::EmbeddedCertificate;
 use debar_platform::input::InputError;
 use debar_scan::{
-    CertificateTrust, Completion, FormatModules, Matching, ObjectBytes, ScanReport, ScanSettings,
-    Unobserved, Verdict, scan_with_modules,
+    CertificateTrust, Completion, FormatModules, Matching, NotScannedRecords, ObjectBytes,
+    ScanReport, ScanSettings, Unobserved, Verdict, scan_with_modules,
 };
 use test_container::{
     ContainerWriter, SIGNED_TEST_CONTAINER_MODULE, TEST_CONTAINER_MODULE, add_body,
@@ -33,6 +33,53 @@ const CERTIFICATES_BEYOND_THE_OBJECTS_LENGTH: u64 = 10;
 
 const LISTING_CERTIFICATES: &[&dyn FormatModule] =
     &[&TEST_CONTAINER_MODULE, &SIGNED_TEST_CONTAINER_MODULE];
+const TABLE_LEFT_PARTLY_UNOPENED: &[u8] =
+    b"\x00\x00\x00\x00a certificate table a switched-off module leaves partly unopened";
+const LISTING_CERTIFICATES_BESIDE_A_SWITCHED_OFF_MODULE: &[&dyn FormatModule] = &[
+    &TEST_CONTAINER_MODULE,
+    &SIGNED_TEST_CONTAINER_MODULE,
+    &LEAVING_THE_TABLE_PARTLY_UNOPENED,
+];
+
+struct LeavingTheTablePartlyUnopened;
+
+static LEAVING_THE_TABLE_PARTLY_UNOPENED: LeavingTheTablePartlyUnopened =
+    LeavingTheTablePartlyUnopened;
+
+impl FormatModule for LeavingTheTablePartlyUnopened {
+    fn kinds(&self) -> &[ObjectKind] {
+        &[ObjectKind::BinaryData]
+    }
+
+    fn stage(&self) -> Stage {
+        Stage::BeforeOwnBytes
+    }
+
+    fn feature_switch(&self) -> Option<FeatureSwitch> {
+        Some(FeatureSwitch {
+            feature: EngineFeature::UnpackUpx,
+            left_unopened_when_off: the_table_left_partly_unopened,
+        })
+    }
+
+    fn open<'o>(
+        &self,
+        _object: Object<'o>,
+        _context: &mut ModuleContext,
+    ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
+        Err(ModuleError::Damaged { at: 0 })
+    }
+}
+
+fn the_table_left_partly_unopened(object: &Object<'_>) -> Result<Option<Unsupported>, InputError> {
+    let length = ObjectBytes::length(object);
+    if usize::try_from(length).ok() != Some(TABLE_LEFT_PARTLY_UNOPENED.len()) {
+        return Ok(None);
+    }
+    let mut bytes = vec![0u8; TABLE_LEFT_PARTLY_UNOPENED.len()];
+    object.read_at(0, &mut bytes)?;
+    Ok((bytes == TABLE_LEFT_PARTLY_UNOPENED).then_some(Unsupported::UpxPackedImage))
+}
 
 struct Held<'b>(&'b [u8]);
 
@@ -132,6 +179,22 @@ fn scanned(
     certificate_trust: CertificateTrust,
     most_uncounted_module_outputs: Option<u64>,
 ) -> ScanReport {
+    scanned_recording(
+        file,
+        modules,
+        certificate_trust,
+        most_uncounted_module_outputs,
+        ScanSettings::default().not_scanned,
+    )
+}
+
+fn scanned_recording(
+    file: &[u8],
+    modules: &'static [&'static dyn FormatModule],
+    certificate_trust: CertificateTrust,
+    most_uncounted_module_outputs: Option<u64>,
+    not_scanned: NotScannedRecords,
+) -> ScanReport {
     let mut builder = signed_test_container_image_builder().unwrap();
     add_body(&mut builder, DETECTION, DETECTED_BODY).unwrap();
     let image = builder.finish().unwrap();
@@ -139,6 +202,7 @@ fn scanned(
     let mut settings = ScanSettings {
         matching: Matching::EveryMatch,
         certificate_trust,
+        not_scanned,
         ..ScanSettings::default()
     };
     settings.limits.most_files = None;
@@ -287,6 +351,34 @@ fn a_signature_is_trusted_only_when_the_executables_certificate_table_was_read_w
             LISTING_CERTIFICATES,
             None,
             case,
+        );
+    }
+
+    for records in [NotScannedRecords::Dropped, NotScannedRecords::Kept] {
+        let partly_unopened = signed_with_a_detected_part(TABLE_LEFT_PARTLY_UNOPENED);
+        let scanned_with = |certificate_trust| {
+            scanned_recording(
+                &partly_unopened,
+                LISTING_CERTIFICATES_BESIDE_A_SWITCHED_OFF_MODULE,
+                certificate_trust,
+                None,
+                records,
+            )
+        };
+        let (trusting, not_trusting) = (
+            scanned_with(CertificateTrust::ByTrustingRules),
+            scanned_with(CertificateTrust::Never),
+        );
+        assert!(
+            trusting.verdict != Verdict::Trusted
+                && reported_names(&trusting).contains(&DETECTION)
+                && trusting.verdict == not_trusting.verdict
+                && reported_names(&trusting) == reported_names(&not_trusting),
+            "{REQUIREMENT}: a table a switched-off module leaves partly unopened, not-scanned records {records:?}: {:?} {:?}, and with trust off {:?} {:?}",
+            trusting.verdict,
+            reported_names(&trusting),
+            not_trusting.verdict,
+            reported_names(&not_trusting)
         );
     }
 
