@@ -1071,6 +1071,9 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         if matched.outcomes.regular_expressions_skipped {
             self.limit_reached_silently(Limit::LargestRegularExpressionObject);
         }
+        if matched.outcomes.waiting_candidates_given_up {
+            self.limit_reached_silently(Limit::WaitingCandidates);
+        }
         for bound in &matched.outcomes.backtracking_bounds_reached {
             self.limit_reached_silently(limit_of_the_bound(*bound));
         }
@@ -1424,7 +1427,8 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             | Limit::RegularExpressionSteps
             | Limit::RegularExpressionChoices
             | Limit::RegularExpressionStack
-            | Limit::RegularExpressionInstructionsPerStep => flow,
+            | Limit::RegularExpressionInstructionsPerStep
+            | Limit::WaitingCandidates => flow,
         })
     }
 
@@ -1655,7 +1659,8 @@ const fn exceeded(limit: Limit) -> Option<EngineAlert> {
         | Limit::RegularExpressionSteps
         | Limit::RegularExpressionChoices
         | Limit::RegularExpressionStack
-        | Limit::RegularExpressionInstructionsPerStep => None,
+        | Limit::RegularExpressionInstructionsPerStep
+        | Limit::WaitingCandidates => None,
     }
 }
 
