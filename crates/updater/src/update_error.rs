@@ -71,6 +71,16 @@ pub enum UpdateError {
         error: Box<UpdateError>,
         removal: FilesystemError,
     },
+    PartialLinkLeft {
+        error: Box<UpdateError>,
+        link: PathBuf,
+        removal: FilesystemError,
+    },
+    PartialLinkRecordLeft {
+        error: Box<UpdateError>,
+        record: PathBuf,
+        removal: FilesystemError,
+    },
 }
 
 impl fmt::Display for UpdateError {
@@ -155,6 +165,24 @@ impl fmt::Display for UpdateError {
             Self::Discarded { error, removal } => write!(
                 formatter,
                 "{error}; and the unfinished generation could not be removed: {removal}"
+            ),
+            Self::PartialLinkLeft {
+                error,
+                link,
+                removal,
+            } => write!(
+                formatter,
+                "{error}; and {} could not be removed ({removal}), so its generation is kept for the next update to remove both",
+                link.display()
+            ),
+            Self::PartialLinkRecordLeft {
+                error,
+                record,
+                removal,
+            } => write!(
+                formatter,
+                "{error}; and the record of its partial link, {}, could not be removed ({removal}), so the next update removes it",
+                record.display()
             ),
         }
     }

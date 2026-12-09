@@ -6,8 +6,8 @@ use std::io::Write as _;
 
 use cap::Cap;
 use debar_formats::{
-    ContextOfTheObject, DecoderHistoryHeld, FormatModule, ModuleContext, ModuleOutput, Object,
-    PDF_DOCUMENTS, PartBytes, ProducedBytesHeld, Room,
+    ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA, DecoderHistoryHeld, FormatModule,
+    ModuleContext, ModuleOutput, Object, PDF_DOCUMENTS, PartBytes, ProducedBytesHeld, Room,
 };
 use debar_image::ObjectKind;
 use debar_matching::WorkMeter;
@@ -109,6 +109,7 @@ fn context(room: u64, held: &ProducedBytesHeld) -> ModuleContext<'_> {
             largest_page_without_tags: None,
             largest_text_normalised: None,
             largest_vba_module: None,
+            deepest_rtf_object_data: DEFAULT_DEEPEST_RTF_OBJECT_DATA,
             largest_decoder_history: 0,
             found_inside_another: false,
             facts_wanted: false,

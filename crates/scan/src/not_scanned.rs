@@ -160,11 +160,11 @@ pub(crate) const fn kind_left_unopened(kind: ObjectKind) -> Option<KindLeftUnope
         ObjectKind::XmlHangul => Some(content("hwp-xml-document")),
         ObjectKind::HangulOle2 => Some(content("hwp-ole2-document")),
         ObjectKind::OneNote => Some(content("onenote-document")),
-        ObjectKind::RichText => Some(content("rtf-document")),
         ObjectKind::HtmlUtf16 => Some(content("utf-16-web-page")),
         ObjectKind::Uuencoded => Some(content("uuencoded-file")),
         ObjectKind::ScriptEncoded => Some(content("encoded-script")),
         ObjectKind::CryptFf => Some(content("cryptff-file")),
+        ObjectKind::RichText => Some(content("rtf-document")),
         ObjectKind::Flash => Some(KindLeftUnopened {
             only_when_it_starts_with: COMPRESSED_FLASH_STARTS,
             ..content("compressed-flash-file")
@@ -227,6 +227,26 @@ pub(crate) const fn left_unscanned_by(fact: Fact) -> Option<LeftUnscanned> {
         }),
         Fact::Unsupported(Unsupported::HangulDocument) => Some(LeftUnscanned {
             what: "hwp-ole2-document",
+            cause: NotScannedCause::NotBuilt,
+        }),
+        Fact::Unsupported(Unsupported::RtfDocument) => Some(LeftUnscanned {
+            what: "rtf-document",
+            cause: NotScannedCause::NotBuilt,
+        }),
+        Fact::Unsupported(Unsupported::CompressedFlashFile) => Some(LeftUnscanned {
+            what: "compressed-flash-file",
+            cause: NotScannedCause::NotBuilt,
+        }),
+        Fact::Unsupported(Unsupported::MachOUniversalBinary) => Some(LeftUnscanned {
+            what: "mach-o-universal-binary",
+            cause: NotScannedCause::NotBuilt,
+        }),
+        Fact::Unsupported(Unsupported::UpxPackedImage) => Some(LeftUnscanned {
+            what: "upx-packed-image",
+            cause: NotScannedCause::NotBuilt,
+        }),
+        Fact::Unsupported(Unsupported::RtfContentOutsideObjectData) => Some(LeftUnscanned {
+            what: "rtf-content-outside-object-data",
             cause: NotScannedCause::NotBuilt,
         }),
         Fact::Macros(MacroLanguage::SpreadsheetFormulas) => Some(LeftUnscanned {

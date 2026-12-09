@@ -38,6 +38,13 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: As above: Debar produces the objects signatures were written against, and these are not among them (Constitution §2). Adding them needs a person's decision.
 - **Status**: Not planned. In force as a requirement since 2026-11-28.
 
+## Pictures and other RTF destinations outside object data
+
+- **What**: The content of an RTF document's destinations other than `\objdata` that can carry a file: pictures in `\pict`, `\bin` runs, `\datastore`, `\result`, form-field data in `\datafield`, embedded fonts in `\fontemb` and `\fontfile`, `\themedata`, `\colorschememapping`, `\objalias` and `\objsect`, and the hex after an `\objdata` word that does not start object data. An OLE2 file or other content hidden in one of them is not extracted.
+- **What Debar does instead**: The destination's hex stays part of the RTF document, which is matched as its own bytes. Only the objects in `\objdata` are objects of their own. A document holding such a destination names `rtf-content-outside-object-data`, so with nothing detected it is reported not wholly scanned; one holding only object data is not (`specs/rtf-documents.lazyspec.md`, "An RTF Document's Embedded Objects Are Scanned As Objects Of Their Own"; `specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content"). Fonts, fields and `\objclass` are the document's own text, matched as its bytes.
+- **Why**: Debar produces the objects signatures were written against, and these are not among them (Constitution §2). Adding them needs a person's decision.
+- **Status**: Not planned. In force as a requirement since 2026-12-08.
+
 ## RAR alternate data streams and other service data
 
 - **What**: The data of a RAR archive's service headers: NTFS alternate data streams, and access-control lists, owners, extended attributes and other service data holding bytes. Every comment other than the archive comment is service data too: one after a file header, a second one, or a RAR 1.5 to 2.x comment block outside the main header. The archive comment is scanned, and quick-open and recovery records hold no content of their own.
@@ -46,6 +53,13 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Status**: Not planned. The owner kept the reference scanner's behaviour and had it named on 2026-12-08.
 
 # Not yet
+
+## OLE1 native data of other classes in RTF
+
+- **What**: The native data of an OLE1 object embedded in an RTF document whose class is not `Package` and whose native data does not start as a compound file, such as an equation.
+- **What Debar does instead**: The native data is read as a package, as the scanner whose signatures Debar supports reads it, so any file found that way is scanned. The rest of the native data is not read as its own class, and the scan names `not-built`, so a scan with nothing detected is reported not wholly scanned (`specs/rtf-documents.lazyspec.md`, "An RTF Document's Embedded Objects Are Scanned As Objects Of Their Own").
+- **Why**: Not built yet. [#317](https://github.com/debar-security/debar/issues/317) builds it.
+- **Status**: Not yet. [#317](https://github.com/debar-security/debar/issues/317).
 
 ## Compressed RAR files
 
@@ -143,13 +157,6 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **What Debar does instead**: The file is matched as its own bytes, and read as whatever container Debar already reads it as, such as an OLE2 compound file; the format's own parts are not extracted. With nothing detected, the file is reported not wholly scanned, naming the format, such as `word-2003-xml-document`, `hwp-ole2-document` for an HWP document in an OLE2 file, or `onenote-document` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
 - **Why**: Not built yet. Roadmap piece 6 (format modules) is in progress and has no issue for these yet.
 - **Status**: Not yet. Roadmap piece 6.
-
-## Objects embedded in RTF documents
-
-- **What**: The objects an RTF document embeds.
-- **What Debar does instead**: The document is matched as its own bytes; the embedded objects are not extracted. Every RTF document is reported, whether or not it embeds an object, since Debar does not read its structure: with nothing detected, the file is reported not wholly scanned, naming `rtf-document` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
-- **Why**: Not built yet. [#249](https://github.com/debar-security/debar/issues/249) builds it.
-- **Status**: Not yet. [#249](https://github.com/debar-security/debar/issues/249).
 
 ## Uuencoded files, encoded scripts and CryptFF files
 

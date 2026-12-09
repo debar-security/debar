@@ -8,8 +8,9 @@
 )]
 
 use debar_formats::{
-    ContextOfTheObject, DecoderHistoryHeld, FormatModule, ModuleContext, ModuleOutput, Object,
-    ProducedBytesHeld, Room, WINDOWS_EXECUTABLE_SECTIONS, executable_layout,
+    ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA, DecoderHistoryHeld, FormatModule,
+    ModuleContext, ModuleOutput, Object, ProducedBytesHeld, Room, WINDOWS_EXECUTABLE_SECTIONS,
+    executable_layout,
 };
 use debar_image::ObjectKind;
 use debar_matching::{ExecutableLayout, ExecutableSection, VersionInformationNeed, WorkMeter};
@@ -141,6 +142,7 @@ impl Pe {
                 largest_page_without_tags: None,
                 largest_text_normalised: None,
                 largest_vba_module: None,
+                deepest_rtf_object_data: DEFAULT_DEEPEST_RTF_OBJECT_DATA,
                 found_inside_another: false,
                 facts_wanted: false,
                 records_wanted: false,

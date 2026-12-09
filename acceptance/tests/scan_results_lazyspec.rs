@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use acceptance::cabinet::{Compression, File as CabFile, Folder as CabFolder, cabinet};
 use acceptance::ole2_document::{Node, ole2_document};
+use acceptance::rtf_document::{ole1_object, package};
 use acceptance::seven_zip_archive::{
     Archive, Entry as SevenZipEntry, Folder, Method as SevenZipMethod, seven_zip_archive,
 };
@@ -1034,7 +1035,7 @@ fn a_file_whose_produced_bytes_cannot_be_spilled_gets_an_error_record_and_is_nev
     Ok(())
 }
 
-const UNOPENED_TYPES: [(&str, &str); 32] = [
+const UNOPENED_TYPES: [(&str, &str); 31] = [
     ("CL_TYPE_ARJ", "arj-archive"),
     ("CL_TYPE_LHA_LZH", "lha-archive"),
     ("CL_TYPE_ALZ", "alz-archive"),
@@ -1062,7 +1063,6 @@ const UNOPENED_TYPES: [(&str, &str); 32] = [
     ("CL_TYPE_XML_HWP", "hwp-xml-document"),
     ("CL_TYPE_HWPOLE2", "hwp-ole2-document"),
     ("CL_TYPE_ONENOTE", "onenote-document"),
-    ("CL_TYPE_RTF", "rtf-document"),
     ("CL_TYPE_HTML_UTF16", "utf-16-web-page"),
     ("CL_TYPE_UUENCODED", "uuencoded-file"),
     ("CL_TYPE_SCRENC", "encoded-script"),
@@ -1081,6 +1081,7 @@ const CONTAINER_TYPES: &str = "\
 1:*:a3484bbe986c4aa9994c530a86d6487d4155332145413035:AUTOIT:CL_TYPE_ANY:CL_TYPE_AUTOIT
 1:*:4d53434600000000:CAB-SFX:CL_TYPE_ANY:CL_TYPE_CABSFX
 0:0:465753:SWF:CL_TYPE_ANY:CL_TYPE_SWF
+0:0:7b5c7274:RTF:CL_TYPE_ANY:CL_TYPE_RTF
 ";
 
 fn tag_of(index: usize) -> Vec<u8> {
@@ -1203,6 +1204,16 @@ fn content_found_by_modules_and_at_offsets() -> Vec<LeftUnopened> {
             "not-built",
         ),
         left(
+            "rtf-document-with-a-picture",
+            rtf_document(&format!(
+                "{{\\pict\\pngblip {}}}{}",
+                lowercase_hex(&clean_contents()),
+                rtf_object_data()
+            )),
+            "rtf-content-outside-object-data",
+            "not-built",
+        ),
+        left(
             "arj-self-extractor-in-an-executable",
             executable_carrying(&arj_main_header()),
             "arj-archive",
@@ -1227,6 +1238,20 @@ fn content_found_by_modules_and_at_offsets() -> Vec<LeftUnopened> {
             "encrypted",
         ),
     ]
+}
+
+fn rtf_document(body: &str) -> Vec<u8> {
+    format!("{{\\rtf1\\ansi{{\\fonttbl{{\\f0 Arial;}}}}{body}\\par text}}").into_bytes()
+}
+
+fn rtf_object_data() -> String {
+    format!(
+        "{{\\object\\objemb{{\\*\\objclass Package}}{{\\*\\objdata {}}}}}",
+        lowercase_hex(&ole1_object(
+            b"Package\0",
+            &package("clean.txt", &clean_contents())
+        ))
+    )
 }
 
 fn content_left_unopened() -> Checked<Vec<LeftUnopened>> {
@@ -1560,6 +1585,10 @@ fn files_that_stay_clean(requirement: &str, image: &Path, files: &Path) -> Check
     flash.extend_from_slice(&clean_contents());
     let clean = [
         ("uncompressed-flash-file", flash),
+        (
+            "rtf-document-holding-only-object-data",
+            rtf_document(&rtf_object_data()),
+        ),
         (
             "unencrypted-pdf",
             pdf_with_a_trailer(b"<< /Root 1 0 R /EncryptMetadata false >>"),

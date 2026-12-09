@@ -10,7 +10,7 @@ pub struct RecordedBound {
     pub basis: Basis,
 }
 
-pub const LEDGER: [RecordedBound; 97] = [
+pub const LEDGER: [RecordedBound; 99] = [
     RecordedBound {
         path: "crates/formats/src/bzip2_stream.rs",
         name: "LARGEST_LEVEL",
@@ -688,6 +688,20 @@ pub const LEDGER: [RecordedBound; 97] = [
         name: "LONGEST_CODE_BITS",
         basis: Basis::Format {
             fact: "LZX code lengths run from 0 to 16 bits",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/rtf/embedded_objects.rs",
+        name: "LONGEST_CLASS_NAME",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-rtf.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/rtf/tokens.rs",
+        name: "LONGEST_CONTROL_WORD",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-rtf.md",
         },
     },
 ];

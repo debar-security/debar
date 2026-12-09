@@ -11,10 +11,12 @@ use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::context::ModuleContext;
 use crate::executable_layout::{PackingLayout, PackingSection, narrow_packing_layout};
+use crate::facts::Unsupported;
 use crate::limits::Limit;
 use crate::little_endian::read_within;
 use crate::module::{
-    FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource, Stage,
+    FeatureSwitch, FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource,
+    Stage,
 };
 use crate::object::Object;
 use crate::upx_packed_executables::attempts::{
@@ -41,8 +43,11 @@ impl FormatModule for UpxPackedExecutables {
         Stage::AfterOwnBytes
     }
 
-    fn engine_feature_needed(&self) -> Option<EngineFeature> {
-        Some(EngineFeature::UnpackUpx)
+    fn feature_switch(&self) -> Option<FeatureSwitch> {
+        Some(FeatureSwitch {
+            feature: EngineFeature::UnpackUpx,
+            left_unopened_when_off: upx_packed_image_left_unopened,
+        })
     }
 
     fn open<'o>(
@@ -117,6 +122,17 @@ fn room_to_unpack(room: u64, packed_length: u32, largest_decoder_history: u64) -
         },
         _ => Room::PastTheDecoderBound,
     }
+}
+
+fn upx_packed_image_left_unopened(object: &Object<'_>) -> Result<Option<Unsupported>, InputError> {
+    let Some(layout) = narrow_packing_layout(object)? else {
+        return Ok(None);
+    };
+    if packed_pair(&layout).is_none() {
+        return Ok(None);
+    }
+    let names_upx = entry_code_of(object, &layout)?.is_some_and(|code| names_a_decompressor(&code));
+    Ok(names_upx.then_some(Unsupported::UpxPackedImage))
 }
 
 fn entry_code_of(

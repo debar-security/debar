@@ -7,9 +7,9 @@ use std::rc::Rc;
 
 use cap::Cap;
 use debar_formats::{
-    ByteStore, CABINET_ARCHIVES, ContextOfTheObject, DecoderHistoryHeld, FormatModule, Limit,
-    ModuleContext, ModuleError, ModuleOutput, Object, PartBytes, ProducedBytesHeld, Production,
-    Reached, Room, StoreError,
+    ByteStore, CABINET_ARCHIVES, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA,
+    DecoderHistoryHeld, FormatModule, Limit, ModuleContext, ModuleError, ModuleOutput, Object,
+    PartBytes, ProducedBytesHeld, Production, Reached, Room, StoreError,
 };
 use debar_image::ObjectKind;
 use debar_matching::WorkMeter;
@@ -170,6 +170,7 @@ fn context_within(held: &ProducedBytesHeld, room: Room) -> ModuleContext<'_> {
             largest_page_without_tags: None,
             largest_text_normalised: None,
             largest_vba_module: None,
+            deepest_rtf_object_data: DEFAULT_DEEPEST_RTF_OBJECT_DATA,
             largest_decoder_history: DEFAULT_DECODER_HISTORY,
             found_inside_another: false,
             facts_wanted: false,

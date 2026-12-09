@@ -6,8 +6,8 @@ use std::cell::Cell;
 
 use cap::Cap;
 use debar_formats::{
-    ContextOfTheObject, DecoderHistoryHeld, FormatModule, ModuleContext, ModuleError, ModuleOutput,
-    Object, ProducedBytesHeld, Room, WINDOWS_EXECUTABLE_SIGNATURES,
+    ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA, DecoderHistoryHeld, FormatModule, ModuleContext, ModuleError,
+    ModuleOutput, Object, ProducedBytesHeld, Room, WINDOWS_EXECUTABLE_SIGNATURES,
 };
 use debar_image::ObjectKind;
 use debar_matching::WorkMeter;
@@ -122,6 +122,7 @@ fn fresh_context() -> ModuleContext<'static> {
             largest_page_without_tags: None,
             largest_text_normalised: None,
             largest_vba_module: None,
+            deepest_rtf_object_data: DEFAULT_DEEPEST_RTF_OBJECT_DATA,
             found_inside_another: false,
             facts_wanted: false,
             records_wanted: false,
