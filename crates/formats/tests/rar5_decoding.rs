@@ -570,3 +570,141 @@ fn a_window_larger_than_the_decoder_history_allows_is_not_decoded_and_names_the_
     let decoded = walked_within(archive, 0x10_0000);
     assert_eq!(decoded.parts, [contents]);
 }
+
+const FIRST_SCHEDULED_RELEASE: usize = 0x4_0000 - 4100;
+
+fn delta_one_channel(stored: &[u8], block: std::ops::Range<usize>) -> Vec<u8> {
+    let mut filtered = stored.to_vec();
+    let mut previous = 0u8;
+    for at in block {
+        previous = previous.wrapping_sub(stored[at]);
+        filtered[at] = previous;
+    }
+    filtered
+}
+
+fn delta_filter(start: u32, length: u32) -> Token {
+    Token::Filter {
+        start,
+        length,
+        kind: FilterKind::Delta { channels: 1 },
+    }
+}
+
+fn two_filters_out_of_order(stored: &[u8], later_start: u32) -> Walked {
+    let mut tokens = vec![delta_filter(later_start, 16)];
+    tokens.extend(literals(&stored[..10]));
+    tokens.push(delta_filter(0, 16));
+    tokens.extend(literals(&stored[10..]));
+    walked(one_file(
+        Entry::file("out-of-order.bin", stored).packed_as(compressed_blocks(&[Block::of(tokens)])),
+    ))
+}
+
+#[test]
+fn a_filter_whose_start_the_release_already_passed_is_not_applied() {
+    let stored = noise(300, 52);
+    let walked = two_filters_out_of_order(&stored, 200);
+    assert_eq!(walked.parts, [delta_one_channel(&stored, 200..216)]);
+}
+
+#[test]
+fn a_release_between_two_filters_emitted_out_of_order_applies_both() {
+    let later = FIRST_SCHEDULED_RELEASE + 100;
+    let stored = noise(later + 200, 53);
+    let walked = two_filters_out_of_order(&stored, u32::try_from(later).unwrap());
+    let expected = delta_one_channel(&delta_one_channel(&stored, 10..26), later..later + 16);
+    assert_eq!(walked.parts, [expected]);
+}
+
+#[test]
+fn bytes_a_damaged_block_header_left_unreleased_open_the_next_solid_file() {
+    let first = noise(20, 54);
+    let first_packed = compressed_blocks(&[Block::of(literals(&first)).not_last()]);
+    let mut second = first.clone();
+    second.extend_from_slice(b"WXYZ");
+    let walked = walked(
+        Archive::new(
+            Format::Rar5,
+            &[
+                Entry::file("first.bin", &first).packed_as(first_packed),
+                Entry::file("second.bin", &second)
+                    .packed_as(compressed_blocks(&[Block::of(literals(b"WXYZ"))]))
+                    .solid(),
+            ],
+        )
+        .bytes(),
+    );
+    let written: Vec<_> = walked
+        .parts
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect();
+    assert_eq!(written, [second]);
+    assert!(walked.reached.contains(&Limit::DamagedStructure));
+}
+
+#[test]
+fn bytes_held_back_for_an_incomplete_filtered_block_open_the_next_solid_file() {
+    let first = noise(16, 46);
+    let mut first_tokens = vec![delta_filter(8, 32)];
+    first_tokens.extend(literals(&first));
+    let mut second = first[8..].to_vec();
+    second.extend_from_slice(b"WXYZ");
+    let walked = walked(
+        Archive::new(
+            Format::Rar5,
+            &[
+                Entry::file("first.bin", &first)
+                    .packed_as(compressed_blocks(&[Block::of(first_tokens)])),
+                Entry::file("second.bin", &second)
+                    .packed_as(compressed_blocks(&[Block::of(literals(b"WXYZ"))]))
+                    .solid(),
+            ],
+        )
+        .bytes(),
+    );
+    assert_eq!(walked.parts, [first[..8].to_vec(), second]);
+    assert!(walked.reached.contains(&Limit::DamagedStructure));
+}
+
+fn declared_shorter_then_continued(first: &[u8], declared: usize) -> Walked {
+    let second_packed = compressed_blocks(&[Block::of(vec![Token::Match {
+        length: 5,
+        distance: 5,
+    }])]);
+    walked(
+        Archive::new(
+            Format::Rar5,
+            &[
+                Entry::file("first.bin", first)
+                    .packed_as(compressed_blocks(&[Block::of(literals(first))]))
+                    .declaring(u64::try_from(declared).unwrap()),
+                Entry::file("second.bin", &[0; 5])
+                    .packed_as(second_packed)
+                    .solid(),
+            ],
+        )
+        .bytes(),
+    )
+}
+
+#[test]
+fn a_short_file_declared_smaller_is_decoded_whole_and_the_next_solid_file_follows_it() {
+    let first = noise(20, 47);
+    let walked = declared_shorter_then_continued(&first, 10);
+    assert_eq!(walked.parts, [first[..10].to_vec(), first[15..20].to_vec()]);
+}
+
+#[test]
+fn decoding_stops_at_the_first_scheduled_release_past_the_declared_size() {
+    let first = noise(FIRST_SCHEDULED_RELEASE + 0x100, 147);
+    let walked = declared_shorter_then_continued(&first, 10);
+    assert_eq!(
+        walked.parts,
+        [
+            first[..10].to_vec(),
+            first[FIRST_SCHEDULED_RELEASE - 5..FIRST_SCHEDULED_RELEASE].to_vec()
+        ]
+    );
+}
