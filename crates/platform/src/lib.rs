@@ -5,6 +5,7 @@ mod effective_user;
 pub mod filesystem;
 pub mod input;
 pub mod mapped_file;
+pub mod memory;
 pub mod process;
 pub mod randomness;
 pub mod spill;

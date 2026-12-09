@@ -1,7 +1,7 @@
 use std::marker::PhantomData;
 use std::mem::{align_of, size_of};
 
-use memmap2::MmapMut;
+use crate::memory::AnonymousMapping;
 use zeroize::Zeroize;
 
 pub(super) trait HeldWithoutInteriorMutability {}
@@ -9,13 +9,13 @@ pub(super) trait HeldWithoutInteriorMutability {}
 impl HeldWithoutInteriorMutability for aes_gcm::Aes256Gcm {}
 
 pub(super) struct HeldOnPage<T: HeldWithoutInteriorMutability> {
-    page: Option<MmapMut>,
+    page: Option<AnonymousMapping>,
     held: PhantomData<T>,
 }
 
 pub(super) enum NotPlaced<E> {
-    DoesNotFit(MmapMut),
-    NotMade(MmapMut, E),
+    DoesNotFit(AnonymousMapping),
+    NotMade(AnonymousMapping, E),
 }
 
 struct WipedIfUnwinding<'bytes> {
@@ -32,7 +32,7 @@ impl Drop for WipedIfUnwinding<'_> {
 
 impl<T: HeldWithoutInteriorMutability> HeldOnPage<T> {
     pub(super) fn place<E>(
-        mut page: MmapMut,
+        mut page: AnonymousMapping,
         make: impl FnOnce(&mut [u8]) -> Result<T, E>,
     ) -> Result<Self, NotPlaced<E>> {
         let fits = page.len() >= size_of::<T>() && page.as_ptr().align_offset(align_of::<T>()) == 0;
@@ -75,7 +75,7 @@ impl<T: HeldWithoutInteriorMutability> HeldOnPage<T> {
         Some(unsafe { &*page.as_ptr().cast::<T>() })
     }
 
-    pub(super) fn take_back_the_page(&mut self) -> Option<MmapMut> {
+    pub(super) fn take_back_the_page(&mut self) -> Option<AnonymousMapping> {
         let mut page = self.page.take()?;
         // SAFETY: page held an initialised T at its start, written by place and
         // dropped nowhere else, since page was Some until the take above; after
@@ -120,8 +120,8 @@ mod tests {
         }
     }
 
-    fn page() -> MmapMut {
-        MmapMut::map_anon(PAGE).unwrap()
+    fn page() -> AnonymousMapping {
+        AnonymousMapping::of(PAGE).unwrap()
     }
 
     #[test]

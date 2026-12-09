@@ -11,7 +11,7 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use acceptance::image_swap_cost::{served_from_the_temporary_directory, swap_cost};
+use acceptance::image_swap_cost::{memory_held, served_from_the_temporary_directory, swap_cost};
 use acceptance::windows_executable::{WindowsExecutable, WindowsSection};
 use acceptance::{
     CompiledImage, compile, instructions_to_scan_one_small_file, lowercase_hex,
@@ -109,22 +109,82 @@ fn holding_a_newer_image_beside_the_older_adds_at_most_256_kib_of_private_memory
     let measured: Vec<_> = served_from_each_placement("hold-a-newer-image")
         .into_iter()
         .map(|served_from| {
-            let cost = swap_cost(&official.image, &served_from).unwrap();
+            let memory = memory_held(&official.image, &served_from, &[]).unwrap();
             println!(
-                "heap bytes served from {}: {} with one image, {} with two",
+                "private bytes served from {}: {:?} with one image, {:?} with two",
                 served_from.display(),
-                cost.heap_bytes_with_one_image,
-                cost.heap_bytes_with_two_images
+                memory.with_one_image,
+                memory.with_two_images
             );
-            (served_from, cost.heap_bytes_the_second_image_adds())
+            (served_from, memory.private_bytes_the_second_image_adds())
         })
         .collect();
     for (served_from, added) in measured {
         let added = added.unwrap();
         assert!(
             added <= SECOND_IMAGE_PRIVATE_MEMORY_BUDGET_BYTES,
-            "{REQUIREMENT}: {added} heap bytes added from {}",
+            "{REQUIREMENT}: {added} private bytes added from {}",
             served_from.display()
+        );
+    }
+}
+
+#[test]
+fn an_anonymous_mapping_held_beside_the_newer_image_is_counted_against_the_budget() {
+    const REQUIREMENT: &str =
+        "Holding A Newer Image Beside The Older Adds At Most 256 KiB Of Private Memory";
+    const RETAINED: u64 = 2 * SECOND_IMAGE_PRIVATE_MEMORY_BUDGET_BYTES;
+    let official = official_image().unwrap();
+    let served_from = scratch_directory("hold-an-anonymous-mapping").unwrap();
+    let plain = memory_held(&official.image, &served_from, &[]).unwrap();
+    let retaining = memory_held(
+        &official.image,
+        &served_from,
+        &["--retain-anonymous", &RETAINED.to_string()],
+    )
+    .unwrap();
+    println!("private bytes with a retained anonymous mapping: {retaining:?}, without: {plain:?}");
+
+    assert_eq!(
+        retaining.with_two_images.anonymous_mappings,
+        plain.with_two_images.anonymous_mappings + RETAINED,
+        "{REQUIREMENT}: the retained mapping is counted"
+    );
+    assert!(
+        retaining.private_bytes_the_second_image_adds().unwrap()
+            > SECOND_IMAGE_PRIVATE_MEMORY_BUDGET_BYTES,
+        "{REQUIREMENT}: a retained mapping beyond the budget is caught"
+    );
+}
+
+#[test]
+fn memory_released_before_a_reading_is_not_counted() {
+    const REQUIREMENT: &str =
+        "Holding A Newer Image Beside The Older Adds At Most 256 KiB Of Private Memory";
+    const CHURNED: u64 = 4 * SECOND_IMAGE_PRIVATE_MEMORY_BUDGET_BYTES;
+    const LARGEST_DIFFERENCE_IN_NAMES: u64 = 4096;
+    let official = official_image().unwrap();
+    let served_from = scratch_directory("release-before-a-reading").unwrap();
+    let plain = memory_held(&official.image, &served_from, &[]).unwrap();
+    let churning = memory_held(
+        &official.image,
+        &served_from,
+        &["--churn", &CHURNED.to_string()],
+    )
+    .unwrap();
+    println!("private bytes after churning: {churning:?}, without: {plain:?}");
+
+    for (churned, without) in [
+        (churning.with_one_image, plain.with_one_image),
+        (churning.with_two_images, plain.with_two_images),
+    ] {
+        assert_eq!(
+            churned.anonymous_mappings, without.anonymous_mappings,
+            "{REQUIREMENT}: a released mapping is not counted"
+        );
+        assert!(
+            churned.heap.abs_diff(without.heap) < LARGEST_DIFFERENCE_IN_NAMES,
+            "{REQUIREMENT}: released heap is not counted: {churned:?} against {without:?}"
         );
     }
 }
