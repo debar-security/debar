@@ -43,7 +43,8 @@ use debar_platform::threads::{ThreadCount, each_in_parallel};
 use debar_scan::{
     Completion, FinishedObject, FormatModules, Limit, ObjectBytes, ObjectObserver, ProcessSpill,
     ScanFailure, ScanReport, ScanSettings, ScanTime, Shortage, Sight, SpillOfTheProcess,
-    StoreFault, Unobserved, Verdict, matched_content, scan, scan_with_modules,
+    StoreFault, Unobserved, UnprovedExtraContent, Verdict, matched_content, scan,
+    scan_with_modules,
 };
 use flate2::write::{DeflateEncoder, GzEncoder, ZlibEncoder};
 use flate2::{Compression, Crc};
@@ -1196,6 +1197,7 @@ fn a_comparison_report_spills_into_the_spill_its_caller_gives() {
             &report,
             None,
             &settings,
+            UnprovedExtraContent::LeftOut,
             &EffectiveSettings::defaults()
                 .command_settings()
                 .mapping_rules(),

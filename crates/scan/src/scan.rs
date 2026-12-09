@@ -1,8 +1,8 @@
 use debar_formats::{
     AfterTheEntry, ByteStore, ChargedRoom, ContainerEntry, ContextOfTheObject, Fact, FormatModule,
     HeaderCheck, Limit, ModuleContext, ModuleError, ModuleOutput, Object, Part, PartBytes,
-    PartOutcome, PartRole, ProducedBytesHeld, Reached, Stage, StoreError, executable_icons,
-    holds_an_mbr_partition_table, starts_with_an_arj_main_header,
+    PartOutcome, PartRole, ProducedBytesHeld, Reached, Stage, StoreError, UnprovedExtraContent,
+    executable_icons, holds_an_mbr_partition_table, starts_with_an_arj_main_header,
 };
 use debar_image::{
     EngineAlert, EngineFeature, FoundBy, IconGroups, Image, Indicator, KindView, ObjectKind,
@@ -101,7 +101,15 @@ pub fn scan_with_modules(
     modules: FormatModules<'_>,
     observer: &mut dyn ObjectObserver,
 ) -> ScanReport {
-    scan_stopped_by(image, object, settings, modules, None, observer)
+    scan_stopped_by(
+        image,
+        object,
+        settings,
+        modules,
+        None,
+        UnprovedExtraContent::LeftOut,
+        observer,
+    )
 }
 
 pub fn scan_unless_stopped(
@@ -117,6 +125,7 @@ pub fn scan_unless_stopped(
         settings,
         FormatModules::built_in(),
         Some(stop),
+        UnprovedExtraContent::LeftOut,
         observer,
     )
 }
@@ -129,7 +138,33 @@ pub fn scan_with_modules_unless_stopped(
     stop: &ScanStop,
     observer: &mut dyn ObjectObserver,
 ) -> ScanReport {
-    scan_stopped_by(image, object, settings, modules, Some(stop), observer)
+    scan_stopped_by(
+        image,
+        object,
+        settings,
+        modules,
+        Some(stop),
+        UnprovedExtraContent::LeftOut,
+        observer,
+    )
+}
+
+pub fn scan_for_a_comparison_report(
+    image: &Image<'_>,
+    object: &dyn ObjectBytes,
+    settings: &ScanSettings<'_>,
+    unproved_extra_content: UnprovedExtraContent,
+    observer: &mut dyn ObjectObserver,
+) -> ScanReport {
+    scan_stopped_by(
+        image,
+        object,
+        settings,
+        FormatModules::built_in(),
+        None,
+        unproved_extra_content,
+        observer,
+    )
 }
 
 fn scan_stopped_by(
@@ -138,6 +173,7 @@ fn scan_stopped_by(
     settings: &ScanSettings<'_>,
     modules: FormatModules<'_>,
     stop: Option<&ScanStop>,
+    unproved_extra_content: UnprovedExtraContent,
     observer: &mut dyn ObjectObserver,
 ) -> ScanReport {
     let ledger = Ledger::new(&settings.limits, stop);
@@ -170,6 +206,7 @@ fn scan_stopped_by(
         ledger,
         extra_ledger: None,
         extra_work: &extra_work,
+        unproved_extra_content,
         content: Content::Required,
         waiting: VecDeque::new(),
         extra_bytes_waiting: 0,
@@ -254,6 +291,7 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     ledger: Ledger,
     extra_ledger: Option<Ledger>,
     extra_work: &'b ExtraWork,
+    unproved_extra_content: UnprovedExtraContent,
     content: Content,
     waiting: VecDeque<WaitingObject<'o>>,
     extra_bytes_waiting: u64,
@@ -802,7 +840,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         Ok(context
             .keeping_produced_bytes_in(self.store())
             .metering_work_beyond_the_reference_by(self.extra_work)
-            .treating_unproved_extra_content(self.settings.unproved_extra_content)
+            .treating_unproved_extra_content(self.unproved_extra_content)
             .watching_the_room_of(room))
     }
 

@@ -146,7 +146,6 @@ impl Unwanted {
             facts: Facts::NotGathered,
             not_scanned: NotScannedRecords::Dropped,
             object_steps: scan_limits.object_steps,
-            unproved_extra_content: scan_limits.unproved_extra_content,
         }
     }
 }
@@ -228,6 +227,7 @@ fn main() -> ExitCode {
                     largest_object_for_regular_expressions,
                     &scan_limits,
                 ),
+                scan_limits.unproved_extra_content,
                 &effective.command_settings().mapping_rules(),
             )
             .map_err(|error| error.to_string())

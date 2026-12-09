@@ -9,7 +9,7 @@ use debar_platform::input::{InputError, ScannedFile};
 use debar_platform::mapped_file::{ExpectedAccess, MappedFile, MappingError, MappingRules};
 use debar_scan::{
     Completion, FinishedObject, LayerId, Limit, ObjectBytes, ObjectObserver, ScanFailure,
-    ScanReport, ScanSettings, Verdict, scan,
+    ScanReport, ScanSettings, UnprovedExtraContent, Verdict, scan_for_a_comparison_report,
 };
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -55,6 +55,7 @@ pub fn write_comparison_report(
     report: &Path,
     objects: Option<&Path>,
     settings: &ScanSettings<'_>,
+    unproved_extra_content: UnprovedExtraContent,
     mapping_rules: &MappingRules<'_>,
 ) -> Result<(), ComparisonReportError> {
     let mapped =
@@ -70,7 +71,13 @@ pub fn write_comparison_report(
         views: Vec::new(),
         objects_directory: objects,
     };
-    let scanned = scan(&image, &file, settings, &mut records);
+    let scanned = scan_for_a_comparison_report(
+        &image,
+        &file,
+        settings,
+        unproved_extra_content,
+        &mut records,
+    );
     if let Completion::Incomplete(failure) = scanned.completion {
         return Err(ComparisonReportError::Scan(failure));
     }

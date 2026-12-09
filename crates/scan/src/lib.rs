@@ -33,7 +33,8 @@ pub use report::{
 };
 pub use scan::{
     FinishedObject, LARGEST_OBJECT_LEFT_UNSCANNED, ObjectObserver, Unobserved, scan,
-    scan_unless_stopped, scan_with_modules, scan_with_modules_unless_stopped,
+    scan_for_a_comparison_report, scan_unless_stopped, scan_with_modules,
+    scan_with_modules_unless_stopped,
 };
 pub use scan_time::{DEFAULT_LONGEST_SCAN, ScanTime};
 pub use settings::{
