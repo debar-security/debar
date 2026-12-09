@@ -88,7 +88,7 @@ impl<'o> PartSource<'o> for Entries<'o> {
                 State::Unopened => self.open(context)?,
                 State::Walking(walk) => {
                     let read = self.next_block(walk, context);
-                    self.ended_if_the_work_beyond_the_reference_is_spent(read, context)?;
+                    self.ended_if_the_walk_beyond_the_reference_fails(read, context)?;
                 }
             }
         }
@@ -539,16 +539,17 @@ impl<'o> Entries<'o> {
         }
     }
 
-    fn ended_if_the_work_beyond_the_reference_is_spent(
+    fn ended_if_the_walk_beyond_the_reference_fails(
         &mut self,
         read: Result<(), ModuleError>,
         context: &mut ModuleContext,
     ) -> Result<(), ModuleError> {
         match read {
-            Err(ModuleError::Input(InputError::WorkSpent))
-                if self.found_by() == FoundBy::DebarAlone =>
-            {
-                context.reached_silently(Limit::AddedScanTime);
+            Err(ModuleError::Input(failure)) if self.found_by() == FoundBy::DebarAlone => {
+                context.reached_silently(match failure {
+                    InputError::WorkSpent => Limit::AddedScanTime,
+                    _ => Limit::ExtraContentFailed,
+                });
                 self.finish();
                 Ok(())
             }
@@ -624,4 +625,109 @@ const fn encrypted_fact<'o>() -> ModuleOutput<'o> {
         content: EncryptedContent::Archive,
         decryptable: false,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+    use std::io;
+
+    use debar_image::{FoundBy, ObjectKind};
+    use debar_matching::WorkMeter;
+    use debar_platform::input::InputError;
+
+    use super::{CommentState, Entries, State, Walk};
+    use crate::context::{ContextOfTheObject, ModuleContext};
+    use crate::held_bytes::ProducedBytesHeld;
+    use crate::limits::{Limit, Reached, Room};
+    use crate::module::ModuleError;
+    use crate::object::Object;
+    use crate::rar::headers::Format;
+
+    fn context(held: &ProducedBytesHeld) -> ModuleContext<'_> {
+        ModuleContext::new(
+            ContextOfTheObject {
+                room: Room {
+                    scan_time_spent: false,
+                    largest_file: None,
+                    scan_bytes_left: None,
+                    files_left: None,
+                },
+                room_to_produce: 0,
+                most_files: None,
+                deepest_level: 16,
+                most_decoded_script_bytes: None,
+                largest_page_normalised: None,
+                largest_page_without_tags: None,
+                largest_text_normalised: None,
+                largest_vba_module: None,
+                largest_decoder_history: 0,
+                found_inside_another: false,
+                facts_wanted: false,
+                records_wanted: false,
+                current_kind: ObjectKind::Rar,
+                text_normalised_in_pieces_of: None,
+            },
+            None,
+            WorkMeter::unlimited(),
+            held,
+        )
+    }
+
+    fn walking(found_by: FoundBy) -> Entries<'static> {
+        Entries {
+            object: Object::held(Vec::new(), WorkMeter::unlimited()),
+            state: State::Walking(Walk {
+                format: Format::Rar5,
+                at: 0,
+                main: None,
+                comment: CommentState::StillLooking,
+                position: 0,
+                broken_while_opening: false,
+                found_by,
+            }),
+            pending: VecDeque::new(),
+            tested: None,
+            awaiting_a_part: false,
+        }
+    }
+
+    fn unreadable() -> Result<(), ModuleError> {
+        Err(ModuleError::Input(InputError::Unreadable {
+            offset: 0,
+            reason: io::Error::other("the fault this test injects"),
+        }))
+    }
+
+    #[test]
+    fn a_read_failing_on_the_walk_beyond_the_reference_ends_only_that_walk() {
+        let held = ProducedBytesHeld::default();
+        let mut context = context(&held);
+        let mut beyond = walking(FoundBy::DebarAlone);
+
+        let ended = beyond.ended_if_the_walk_beyond_the_reference_fails(unreadable(), &mut context);
+
+        assert!(ended.is_ok());
+        assert!(matches!(beyond.state, State::Finished));
+        assert_eq!(
+            context.into_refusals(),
+            [Reached::Silently(Limit::ExtraContentFailed)]
+        );
+    }
+
+    #[test]
+    fn a_read_failing_on_the_reference_walk_fails_the_module() {
+        let held = ProducedBytesHeld::default();
+        let mut context = context(&held);
+        let mut required = walking(FoundBy::TheReference);
+
+        let ended =
+            required.ended_if_the_walk_beyond_the_reference_fails(unreadable(), &mut context);
+
+        assert!(matches!(
+            ended,
+            Err(ModuleError::Input(InputError::Unreadable { .. }))
+        ));
+        assert_eq!(context.into_refusals(), Vec::<Reached>::new());
+    }
 }
