@@ -2154,7 +2154,8 @@ const fn leaves_content_unread(limit: Limit) -> bool {
         | Limit::RegularExpressionSteps
         | Limit::RegularExpressionChoices
         | Limit::RegularExpressionStack
-        | Limit::RegularExpressionInstructionsPerStep => false,
+        | Limit::RegularExpressionInstructionsPerStep
+        | Limit::WaitingCandidates => false,
     }
 }
 

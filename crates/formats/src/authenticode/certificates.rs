@@ -408,8 +408,8 @@ fn extensions_with_the_last_deciding_certificate_signing(
             certificate_signing: certificate_signing || !key_usage_seen,
         },
         certificate_signing_alike_in_every_order: !key_usage_seen
-            || !(some_extension_allows_certificate_signing
-                && some_extension_refuses_certificate_signing),
+            || !some_extension_allows_certificate_signing
+            || !some_extension_refuses_certificate_signing,
         may_issue_certificates: basic_constraints_seen
             && every_basic_constraint_names_an_authority
             && every_key_usage_allows_certificate_signing,

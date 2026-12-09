@@ -76,8 +76,7 @@ fn time_read(encoded: &Encoded<'_>, cursor: &mut Cursor, window: TimeWindow) -> 
         GENERALIZED_TIME => GENERALIZED_TIME_LENGTH,
         _ => return Err(Unread::Structure),
     };
-    if window == TimeWindow::OnlyAFieldWrittenInFull && element.contents.length != written_in_full
-    {
+    if window == TimeWindow::OnlyAFieldWrittenInFull && element.contents.length != written_in_full {
         return Err(Unread::Structure);
     }
     let text = encoded.bytes(element.contents.at, written_in_full)?;
