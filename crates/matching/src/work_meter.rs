@@ -187,6 +187,18 @@ impl WorkMeter {
         self.tally.stopped_for.get()
     }
 
+    pub fn stopped_as(&self, stopped_elsewhere: &Self) {
+        let Some(reason) = stopped_elsewhere.stopped_for() else {
+            return;
+        };
+        if self.tally.stopped_for.get().is_none() {
+            self.tally.stopped_for.set(Some(reason));
+        }
+        self.tally
+            .spent_parts
+            .set(self.tally.spent_parts.get() | WORK_REFUSED);
+    }
+
     #[must_use]
     pub fn asked_to_stop(&self) -> bool {
         self.tally
