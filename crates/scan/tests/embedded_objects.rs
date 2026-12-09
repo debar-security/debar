@@ -554,7 +554,11 @@ fn every_one_of_hundreds_of_finds_beyond_the_reference_in_one_carrier_is_scanned
         .filter(|child| child.parent == Some(0))
         .count();
     assert_eq!(found_in_the_carrier, FINDS_BEYOND_THE_REFERENCE);
-    assert!(!extra_files_reached(&scanned), "{:?}", scanned.report.limits);
+    assert!(
+        !extra_files_reached(&scanned),
+        "{:?}",
+        scanned.report.limits
+    );
 }
 
 #[test]
