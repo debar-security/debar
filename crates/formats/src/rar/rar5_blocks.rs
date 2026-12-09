@@ -34,6 +34,7 @@ const LONG_RUN_BASE: usize = 11;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BlockHeader {
+    pub content_from: u64,
     pub end: u64,
     pub last: bool,
     pub tables_present: bool,
@@ -66,6 +67,7 @@ pub fn block_header(bits: &mut PackedBits<'_>) -> Result<Option<BlockHeader>, In
         .saturating_sub(BYTE_BITS)
         .saturating_add(bits_in_the_last_byte);
     Ok(Some(BlockHeader {
+        content_from: bits.consumed(),
         end,
         last: flags & LAST_BLOCK != 0,
         tables_present: flags & TABLES_PRESENT != 0,

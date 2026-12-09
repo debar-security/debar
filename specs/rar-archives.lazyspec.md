@@ -48,7 +48,9 @@ What a scan finds inside a RAR archive (RAR 1.5 to 4.x and RAR 5), and how each 
 - The object holds no more unfiltered bytes than the declared size; a filtered block crossing the declared size is kept whole.
 - A solid file is decoded from the state the last decoded file left; a file not decoded, such as one a size limit refuses, leaves that state unchanged.
 - A file whose packed data ends inside a block is scanned as far as it decodes, and `damaged-structure` is named.
-- A file whose next block header or tables cannot be read loses what it decoded since its last 4 MiB of output, so a smaller one is not an object, and `damaged-structure` is named.
+- Decoded output reaches the object in releases: a stream's first at the first symbol boundary at or after the smaller of its window and 4 MiB, less 4,100 bytes, and each later one at most the smaller of its window and 4 MiB after the one before.
+- A file whose next block header or tables cannot be read loses what it decoded since its last release, so one that fails before its first release is not an object, and `damaged-structure` is named.
+- A file whose last block ends before its packed data, whose block's tables or symbols run past the block's declared end, or which declares a filter block longer than 4 MiB is decoded as its stream reads, and `damaged-structure` is named.
 - A file whose window, at least 256 KiB and at most 1 GiB, does not fit what remains of `memory.decoder` is tested and not scanned, the `memory.decoder` limit is named, and the solid files after it are not scanned, up to the next file that is not solid.
 - A compressed archive comment is decoded and scanned as a stored one is.
 - An archive whose comment header carries the directory flag and data, and whose headers before it are whole, has no entry tested or scanned, and `damaged-structure` is named.

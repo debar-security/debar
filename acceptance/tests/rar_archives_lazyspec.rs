@@ -746,6 +746,8 @@ fn a_rar_5_archives_compressed_files_are_decoded_and_scanned_as_objects_of_their
     filtered_bytes_a_rar_5_file_cannot_hold_are_named_as_damage();
     a_rar_5_file_cut_short_is_scanned_as_far_as_it_decodes();
     a_rar_5_file_whose_next_block_header_fails_is_not_an_object();
+    a_rar_5_file_whose_next_block_header_fails_after_its_first_release_keeps_what_was_released();
+    a_rar_5_file_read_otherwise_than_its_blocks_and_filters_declare_is_named();
     a_rar_5_window_beyond_memory_decoder_is_not_scanned_nor_the_solid_chain_it_starts();
     a_compressed_rar_5_comment_is_scanned();
     a_comment_flagged_as_a_directory_leaves_the_archive_unopened();
@@ -903,20 +905,114 @@ fn a_rar_5_file_whose_next_block_header_fails_is_not_an_object() {
     );
 }
 
+const SMALLEST_WINDOW: usize = 0x4_0000;
+const WRITTEN_AT_THE_LATEST_WITHIN: usize = 4100;
+
+fn with_a_bad_second_block_header(first: &[u8], second: &[u8]) -> Vec<u8> {
+    let first_block = Block::of(literals(first)).not_last();
+    let mut packed = compressed_blocks(&[first_block.clone(), Block::of(literals(second))]);
+    let second_header = compressed_blocks(&[first_block]).len();
+    packed[second_header + 1] ^= 0xff;
+    packed
+}
+
+fn a_rar_5_file_whose_next_block_header_fails_after_its_first_release_keeps_what_was_released() {
+    let first_release = SMALLEST_WINDOW - WRITTEN_AT_THE_LATEST_WITHIN;
+    let mut first = text_holding(b"MEMBERBODY", "a file released before its damage", 1);
+    first.extend((0..first_release + 2000 - first.len()).map(|at| b"abcdefghij"[at % 10]));
+    let second = text_holding(b"nothing", "the second block", 3);
+    let (directory, compiled) = databases("rar5-bad-block-header-after-a-release", "");
+    let archive = rar5(&[
+        Entry::file("broken.txt", &[first.as_slice(), &second].concat())
+            .packed_as(with_a_bad_second_block_header(&first, &second)),
+    ]);
+
+    let found = objects(&directory, &compiled.image, &archive, &[]);
+
+    assert_eq!(
+        hashes(&members(&found)),
+        [sha256(&first[..first_release])],
+        "{RAR5_DECODED}"
+    );
+    assert_eq!(limits(&found[0]), ["damaged-structure"], "{RAR5_DECODED}");
+}
+
+fn with_one_valid_bit_fewer(mut packed: Vec<u8>) -> Vec<u8> {
+    let flags = packed[0];
+    let size_bytes = usize::from((flags >> 3) & 3) + 1;
+    let size = packed[2..2 + size_bytes]
+        .iter()
+        .rev()
+        .fold(0usize, |size, byte| (size << 8) | usize::from(*byte));
+    let valid_bits = (size - 1) * 8 + usize::from(flags & 7);
+    let new_size = valid_bits.div_ceil(8);
+    let new_flags = (flags & !7) | u8::try_from(valid_bits - (new_size - 1) * 8 - 1).unwrap();
+    packed[0] = new_flags;
+    for (index, slot) in packed[2..2 + size_bytes].iter_mut().enumerate() {
+        *slot = u8::try_from((new_size >> (8 * index)) & 0xff).unwrap();
+    }
+    packed[1] = packed[2..2 + size_bytes]
+        .iter()
+        .fold(0x5a ^ new_flags, |check, byte| check ^ byte);
+    packed
+}
+
+fn a_rar_5_file_read_otherwise_than_its_blocks_and_filters_declare_is_named() {
+    let contents = text_holding(b"MEMBERBODY", "a stream read otherwise than declared", 2);
+    let mut trailing = compressed(&contents);
+    trailing.extend_from_slice(b"packed data after the last block");
+    let mut oversized = vec![Token::Filter {
+        start: 4,
+        length: 0x40_0001,
+        kind: FilterKind::Unknown(7),
+    }];
+    oversized.extend(literals(&contents));
+    let (directory, compiled) = databases("rar5-read-otherwise-than-declared", "");
+    for (case, packed) in [
+        ("packed data after the last block", trailing),
+        (
+            "a block declared shorter than its symbols",
+            with_one_valid_bit_fewer(compressed(&contents)),
+        ),
+        (
+            "a filter declared longer than 4 MiB",
+            compressed_blocks(&[Block::of(oversized)]),
+        ),
+    ] {
+        let archive = rar5(&[Entry::file("declared.txt", &contents).packed_as(packed)]);
+
+        let found = objects(&directory, &compiled.image, &archive, &[]);
+
+        assert_eq!(
+            hashes(&members(&found)),
+            [sha256(&contents)],
+            "{RAR5_DECODED} {case}"
+        );
+        assert_eq!(
+            limits(&found[0]),
+            ["damaged-structure"],
+            "{RAR5_DECODED} {case}"
+        );
+    }
+}
+
 fn a_rar_5_window_beyond_memory_decoder_is_not_scanned_nor_the_solid_chain_it_starts() {
-    let first = text_holding(b"MEMBERBODY", "a file with a large window", 5);
+    let large = text_holding(b"MEMBERBODY", "a file with a large window", 5);
+    let solid = text_holding(b"MEMBERBODY", "a solid file with a window that fits", 6);
+    let restart = text_holding(b"MEMBERBODY", "the next file that is not solid", 7);
+    let restart_solid = text_holding(b"MEMBERBODY", "a solid file after the restart", 8);
     let (directory, compiled) = databases("rar5-window-beyond-memory-decoder", "");
     let archive = rar5(&[
-        Entry::file("large.txt", &first)
-            .packed_as(compressed(&first))
+        Entry::file("large.txt", &large)
+            .packed_as(compressed(&large))
             .with_a_dictionary_of(3),
-        Entry::file("solid.txt", &first)
-            .packed_as(compressed(&first))
-            .with_a_dictionary_of(3)
+        Entry::file("solid.txt", &solid)
+            .packed_as(compressed(&solid))
+            .with_a_dictionary_of(1)
             .solid(),
-        Entry::file("restart.txt", &first).packed_as(compressed(&first)),
-        Entry::file("restart-solid.txt", &first)
-            .packed_as(compressed(&first))
+        Entry::file("restart.txt", &restart).packed_as(compressed(&restart)),
+        Entry::file("restart-solid.txt", &restart_solid)
+            .packed_as(compressed(&restart_solid))
             .solid(),
     ]);
 
@@ -924,10 +1020,11 @@ fn a_rar_5_window_beyond_memory_decoder_is_not_scanned_nor_the_solid_chain_it_st
     write_file(&input, &archive).unwrap();
     let seen = |held: &str| {
         let lines = seen_by_signatures_with(&compiled.image, &input, &[held]).unwrap();
-        let files = lines
+        let files: Vec<u64> = lines
             .iter()
             .filter(|line| line["sight"] == "matched" && line["depth"] == 1)
-            .count();
+            .map(|line| line["length"].as_u64().unwrap())
+            .collect();
         let [.., report, _ending] = lines.as_slice() else {
             panic!("{RAR5_DECODED}: the scan printed no report");
         };
@@ -937,9 +1034,23 @@ fn a_rar_5_window_beyond_memory_decoder_is_not_scanned_nor_the_solid_chain_it_st
     let (held_files, held_limits) = seen("--memory.decoder=2MiB");
     let (refused_files, refused_limits) = seen("--memory.decoder=512KiB");
 
-    assert_eq!(held_files, 4, "{RAR5_DECODED}");
+    let length = |bytes: &[u8]| u64::try_from(bytes.len()).unwrap();
+    assert_eq!(
+        held_files,
+        [
+            length(&large),
+            length(&solid),
+            length(&restart),
+            length(&restart_solid)
+        ],
+        "{RAR5_DECODED}"
+    );
     assert_eq!(held_limits, json!([]), "{RAR5_DECODED}");
-    assert_eq!(refused_files, 2, "{RAR5_DECODED}");
+    assert_eq!(
+        refused_files,
+        [length(&restart), length(&restart_solid)],
+        "{RAR5_DECODED}"
+    );
     assert_eq!(
         refused_limits,
         json!(["LargestDecoderHistory"]),

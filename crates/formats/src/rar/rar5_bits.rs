@@ -36,6 +36,10 @@ impl<'o> PackedBits<'o> {
         self.consumed / BYTES_BITS_U64 > self.bits_in_the_data / BYTES_BITS_U64
     }
 
+    pub const fn data_left_unread(&self) -> bool {
+        self.consumed.div_ceil(BYTES_BITS_U64) < self.bits_in_the_data / BYTES_BITS_U64
+    }
+
     pub fn peek(&mut self, count: u32) -> Result<u32, InputError> {
         self.hold(count)?;
         let shift = HELD_BITS.saturating_sub(count);

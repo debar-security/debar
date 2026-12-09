@@ -16,8 +16,8 @@ use std::rc::Rc;
 
 use debar_formats::{
     ByteStore, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA, DecoderHistoryHeld,
-    FormatModule, Limit, ModuleContext, ModuleOutput, Object, PartBytes, ProducedBytesHeld,
-    Production, RAR_ARCHIVES, Reached, Room, StoreError,
+    FormatModule, Limit, ModuleContext, ModuleError, ModuleOutput, Object, PartBytes,
+    ProducedBytesHeld, Production, RAR_ARCHIVES, Reached, Room, StoreError,
 };
 use debar_image::ObjectKind;
 use debar_matching::WorkMeter;
@@ -461,20 +461,16 @@ fn windows_grown_again_and_again(cycles: usize) -> Vec<u8> {
     Archive::new(Format::Rar5, &entries).bytes()
 }
 
-fn walk_ran_out_of_work(archive: Vec<u8>, work: &WorkMeter) -> bool {
+fn walked_with_work(archive: Vec<u8>, work: &WorkMeter) -> Result<(), ModuleError> {
     let held = ProducedBytesHeld::default();
     let history = DecoderHistoryHeld::default();
     let mut opening = context(&held, &history, DEFAULT_DECODER_HISTORY);
     let object = Object::held(archive, work.clone());
-    let Ok(mut entries) = RAR_ARCHIVES.open(object, &mut opening) else {
-        return true;
-    };
+    let mut entries = RAR_ARCHIVES.open(object, &mut opening)?;
     loop {
         let mut walking = context(&held, &history, DEFAULT_DECODER_HISTORY);
-        match entries.next(&mut walking) {
-            Ok(Some(_)) => {}
-            Ok(None) => return false,
-            Err(_) => return true,
+        if entries.next(&mut walking)?.is_none() {
+            return Ok(());
         }
     }
 }
@@ -484,14 +480,21 @@ fn growing_a_window_again_and_again_is_charged_as_work_until_the_scan_runs_out()
     let one_cycle = WorkMeter::unlimited();
     one_cycle.charge_bytes(debar_matching::ByteWork::Decoded, 32 * 1024 * 1024);
     let allowed = one_cycle.spent() * 4;
-    assert!(!walk_ran_out_of_work(
-        windows_grown_again_and_again(1),
-        &WorkMeter::allowing(allowed)
-    ));
-    assert!(walk_ran_out_of_work(
+    assert!(
+        walked_with_work(
+            windows_grown_again_and_again(1),
+            &WorkMeter::allowing(allowed)
+        )
+        .is_ok()
+    );
+    let long = walked_with_work(
         windows_grown_again_and_again(20),
-        &WorkMeter::allowing(allowed)
-    ));
+        &WorkMeter::allowing(allowed),
+    );
+    assert!(
+        matches!(long, Err(ModuleError::Input(InputError::WorkSpent))),
+        "{long:?}"
+    );
 }
 
 #[test]
@@ -1216,4 +1219,148 @@ fn a_solid_file_after_a_lapped_one_names_nothing_it_did_not_lose() {
     );
     assert_eq!(parts[1].0, b"WXYZ");
     assert!(parts[1].1.is_empty(), "{:?}", parts[1].1);
+}
+
+fn with_one_valid_bit_fewer(mut packed: Vec<u8>) -> Vec<u8> {
+    let flags = packed[0];
+    let size_bytes = usize::from((flags >> 3) & 3) + 1;
+    let size = packed[2..2 + size_bytes]
+        .iter()
+        .rev()
+        .fold(0usize, |size, byte| (size << 8) | usize::from(*byte));
+    let valid_bits = (size - 1) * 8 + usize::from(flags & 7) + 1 - 1;
+    let new_size = valid_bits.div_ceil(8);
+    let new_flags = (flags & !7) | u8::try_from(valid_bits - (new_size - 1) * 8 - 1).unwrap();
+    packed[0] = new_flags;
+    for (index, slot) in packed[2..2 + size_bytes].iter_mut().enumerate() {
+        *slot = u8::try_from((new_size >> (8 * index)) & 0xff).unwrap();
+    }
+    packed[1] = packed[2..2 + size_bytes]
+        .iter()
+        .fold(0x5a ^ new_flags, |check, byte| check ^ byte);
+    packed
+}
+
+#[test]
+fn packed_data_left_after_the_last_block_is_named() {
+    let contents = text(4, "a last block before the end of its data");
+    let mut packed = compressed(&contents);
+    packed.extend_from_slice(b"more packed data the stream never reads");
+    let walked = walked(one_file(
+        Entry::file("trailing.txt", &contents).packed_as(packed),
+    ));
+    assert_eq!(walked.parts, [contents]);
+    assert!(walked.reached.contains(&Limit::DamagedStructure));
+}
+
+#[test]
+fn a_symbol_running_past_its_blocks_declared_end_is_decoded_and_named() {
+    let contents = text(4, "a block declared one bit short");
+    let walked = walked(one_file(
+        Entry::file("short-block.txt", &contents)
+            .packed_as(with_one_valid_bit_fewer(compressed(&contents))),
+    ));
+    assert_eq!(walked.parts, [contents]);
+    assert!(walked.reached.contains(&Limit::DamagedStructure));
+}
+
+#[test]
+fn a_filter_declared_longer_than_4_mib_leaves_its_bytes_plain_and_is_named() {
+    let stored = b"keep every one of these bytes".to_vec();
+    for kind in [FilterKind::Delta { channels: 1 }, FilterKind::Unknown(5)] {
+        let walked = filtered_file(
+            &stored,
+            Token::Filter {
+                start: 4,
+                length: 0x40_0001,
+                kind,
+            },
+        );
+        assert_eq!(walked.parts, std::slice::from_ref(&stored), "{kind:?}");
+        assert!(
+            walked.reached.contains(&Limit::DamagedStructure),
+            "{kind:?}"
+        );
+    }
+}
+
+#[test]
+fn an_x86_call_and_jump_filter_converts_jumps_where_a_call_filter_leaves_them() {
+    let mut stored = b"lead".to_vec();
+    stored.extend([0xe9, 0x10, 0x00, 0x00, 0x00]);
+    stored.extend([0xe8, 0x20, 0x00, 0x00, 0x00, 0x90, 0x90, 0x90, 0x90]);
+    let converted = |kind: FilterKind| {
+        filtered_file(
+            &stored,
+            Token::Filter {
+                start: 4,
+                length: 14,
+                kind,
+            },
+        )
+    };
+    let mut calls_only = b"lead".to_vec();
+    calls_only.extend([0xe9, 0x10, 0x00, 0x00, 0x00]);
+    calls_only.extend([0xe8, 0x20 - 10, 0x00, 0x00, 0x00, 0x90, 0x90, 0x90, 0x90]);
+    let mut calls_and_jumps = b"lead".to_vec();
+    calls_and_jumps.extend([0xe9, 0x10 - 5, 0x00, 0x00, 0x00]);
+    calls_and_jumps.extend([0xe8, 0x20 - 10, 0x00, 0x00, 0x00, 0x90, 0x90, 0x90, 0x90]);
+    assert_eq!(converted(FilterKind::E8).parts, [calls_only]);
+    assert_eq!(converted(FilterKind::E8E9).parts, [calls_and_jumps]);
+}
+
+fn fuzz_framed(header: &[u8]) -> Vec<u8> {
+    let mut sized = rar_archive::vint(u64::try_from(header.len()).unwrap());
+    sized.extend_from_slice(header);
+    let mut crc = flate2::Crc::new();
+    crc.update(&sized);
+    let mut block = crc.sum().to_le_bytes().to_vec();
+    block.extend(sized);
+    block
+}
+
+fn archive_the_fuzz_target_builds_from(input: &[u8]) -> Vec<u8> {
+    let (settings, packed) = input.split_at(8);
+    let entries = settings[0] % 8 + 1;
+    let piece = packed.len() / usize::from(entries);
+    let mut archive = b"Rar!\x1a\x07\x01\x00".to_vec();
+    archive.extend(fuzz_framed(&[1, 0, 0]));
+    for (index, piece_of) in (0..entries).zip(packed.chunks(piece.max(1))) {
+        let shape = settings[1 + usize::from(index) % 6];
+        let growing = if shape & 0x20 == 0 { 0 } else { index };
+        let shift = u64::from(((shape & 0x07) + growing).min(0x0f));
+        let solid = if shape & 0x10 == 0 { 0 } else { 0x40 };
+        let declared = u64::from(settings[7].wrapping_add(index.wrapping_mul(37))) * 1024;
+        let mut header = vec![2, 0x02];
+        header.extend(rar_archive::vint(u64::try_from(piece_of.len()).unwrap()));
+        header.push(0);
+        header.extend(rar_archive::vint(declared));
+        header.push(0x20);
+        header.extend(rar_archive::vint((5 << 7) | (shift << 10) | solid));
+        header.extend([0, 1, b'f']);
+        archive.extend(fuzz_framed(&header));
+        archive.extend_from_slice(piece_of);
+    }
+    archive
+}
+
+#[test]
+fn the_fuzz_seeds_reach_decoding_filters_and_a_solid_continuation() {
+    let filters = walked(archive_the_fuzz_target_builds_from(include_bytes!(
+        "../../../fuzz/seeds/rar5_compressed_files/decoded_filters"
+    )));
+    let mut filtered = b"lead".to_vec();
+    filtered.extend([0xe8, 0x10 - 5, 0, 0, 0, 0x90, 0x90, 0x90]);
+    filtered.extend([0xff, 0xfb, 0xfd, 0xf5, 0xfa, 0xee, 0xf6, 0xe6]);
+    assert_eq!(filters.parts, [filtered]);
+    assert!(filters.reached.is_empty(), "{:?}", filters.reached);
+
+    let solid = walked(archive_the_fuzz_target_builds_from(include_bytes!(
+        "../../../fuzz/seeds/rar5_compressed_files/solid_continuation"
+    )));
+    let first = b"seed: the first entry decodes to these bytes.".to_vec();
+    let mut second = first[..20].to_vec();
+    second.extend((0..42).map(|at| b"then the solid entry adds its own"[at % 33]));
+    assert_eq!(solid.parts, [first, second]);
+    assert!(solid.reached.is_empty(), "{:?}", solid.reached);
 }

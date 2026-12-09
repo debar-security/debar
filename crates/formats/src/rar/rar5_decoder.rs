@@ -32,6 +32,7 @@ pub const LARGEST_FILTER_BLOCK: u32 = 0x40_0000;
 pub enum EntryEnd {
     Whole,
     FilteredBytesLost,
+    ReadOtherwiseThanDeclared,
     DataEnded,
     Damaged,
 }
@@ -41,6 +42,7 @@ pub struct Rar5Decoder {
     position: u64,
     decoded_in_the_stream: u64,
     releases: Releases,
+    read_otherwise_than_declared: bool,
     tables: Tables,
     tables_read: bool,
     old_distances: [u32; OLD_DISTANCES],
@@ -59,6 +61,7 @@ impl Rar5Decoder {
             position: 0,
             decoded_in_the_stream: 0,
             releases: Releases::new(),
+            read_otherwise_than_declared: false,
             tables: Tables::empty(packed)?,
             tables_read: false,
             old_distances: [0; OLD_DISTANCES],
@@ -109,7 +112,13 @@ impl Rar5Decoder {
         let end = loop {
             self.position &= self.window.mask();
             if bits.consumed() >= header.end {
+                if bits.consumed() > header.end.max(header.content_from) {
+                    self.read_otherwise_than_declared = true;
+                }
                 if header.last {
+                    if bits.data_left_unread() {
+                        self.read_otherwise_than_declared = true;
+                    }
                     break EntryEnd::Whole;
                 }
                 let Some(next) = self.block(&mut bits, packed)? else {
@@ -149,13 +158,16 @@ impl Rar5Decoder {
         let held_back = self.releases.unreleased(self.reached()) > 0;
         let filtered_bytes_lost =
             output.filtered_bytes_lost() || passed_over_or_replaced || held_back;
+        let read_otherwise_than_declared = std::mem::take(&mut self.read_otherwise_than_declared);
         match end {
             EntryEnd::Whole if filtered_bytes_lost => EntryEnd::FilteredBytesLost,
+            EntryEnd::Whole if read_otherwise_than_declared => EntryEnd::ReadOtherwiseThanDeclared,
             end => end,
         }
     }
 
     fn start(&mut self, solid: bool, packed: &Object<'_>) -> Result<(), ModuleError> {
+        self.read_otherwise_than_declared = false;
         if !solid {
             self.old_distances = [0; OLD_DISTANCES];
             self.last_length = 0;
@@ -270,6 +282,7 @@ impl Rar5Decoder {
         let start = filter_number(bits)?;
         let mut length = filter_number(bits)?;
         if length > LARGEST_FILTER_BLOCK {
+            self.read_otherwise_than_declared = true;
             length = 0;
         }
         let kind = match bits.bits(FILTER_KIND_BITS)? {
