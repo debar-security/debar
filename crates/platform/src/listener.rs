@@ -260,6 +260,10 @@ impl Listener {
             .map_err(failed(ListenerStep::Create))?;
         socket_setup::turn_on(socket.as_fd(), libc::SOL_SOCKET, libc::SO_REUSEADDR)
             .map_err(failed(ListenerStep::Configure))?;
+        if address.is_ipv6() {
+            socket_setup::turn_on(socket.as_fd(), libc::IPPROTO_IPV6, libc::IPV6_V6ONLY)
+                .map_err(failed(ListenerStep::Configure))?;
+        }
         socket_setup::bind_to(socket.as_fd(), &raw_address).map_err(failed(ListenerStep::Bind))?;
         socket_setup::start_listening(socket.as_fd(), backlog_number(backlog))
             .map_err(failed(ListenerStep::Listen))?;

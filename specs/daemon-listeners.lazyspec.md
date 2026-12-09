@@ -23,6 +23,10 @@ How a daemon listens and holds its connections: the sockets it makes or is passe
 
 - A listener opened on a port whose last listener closed with connections still ending opens without waiting for them.
 
+## A TCP Listener Listens Only On The Address It Names
+
+- A listener on an IPv6 address takes no IPv4 connection, so an IPv4 listener can share its port.
+
 ## A Listener Passed In By The Service Manager Is Used As It Is
 
 - The listeners the service manager passed to this process are taken in the order it passed them, and accept connections as they were made.
