@@ -2,7 +2,7 @@ use std::fmt;
 use std::path::PathBuf;
 
 use debar_platform::threads::ThreadCount;
-use debar_scan::DeepestLevel;
+use debar_scan::{DeepestLevel, SpillSpace};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Amount {
@@ -29,6 +29,7 @@ pub enum Kind {
     CountFromOne { unit: &'static str, default: Amount },
     BoundedCountFromOne { unit: &'static str, default: u64 },
     BoundedSize { default: u64, largest: u64 },
+    SpillSpace,
     Depth { default: DeepestLevel },
     Switch { default: bool },
     OutputFormat { default: OutputFormat },
@@ -47,6 +48,7 @@ pub enum Value {
     Switch(bool),
     OutputFormat(OutputFormat),
     Threads(Threads),
+    SpillSpace(SpillSpace),
     Path(PathBuf),
     Absent,
     Versions(Vec<(String, u32)>),
@@ -144,6 +146,7 @@ impl Kind {
                 Value::Path(PathBuf::from(default))
             }
             Self::OptionalDirectory => Value::Absent,
+            Self::SpillSpace => Value::SpillSpace(SpillSpace::OneScansWorstCase),
             Self::Versions => Value::Versions(Vec::new()),
         }
     }
@@ -151,7 +154,7 @@ impl Kind {
     #[must_use]
     pub const fn type_name(self) -> &'static str {
         match self {
-            Self::Size { .. } | Self::BoundedSize { .. } => "size",
+            Self::Size { .. } | Self::BoundedSize { .. } | Self::SpillSpace => "size",
             Self::Duration { .. } => "duration",
             Self::Count { .. }
             | Self::BoundedCount { .. }
@@ -172,6 +175,9 @@ impl Kind {
         match self {
             Self::Size { .. } | Self::BoundedSize { .. } => {
                 "bytes, written with B, KiB, MiB, GiB or TiB"
+            }
+            Self::SpillSpace => {
+                "bytes, written with B, KiB, MiB, GiB or TiB, or auto for one scan's worst case"
             }
             Self::Duration { .. } => "time, written with ms, s or min",
             Self::Count { unit, .. }
@@ -204,6 +210,7 @@ impl Kind {
                     Number::Unreadable => Err(not_of_its_kind()),
                 }
             }
+            Self::SpillSpace => self.spill_space(text),
             Self::BoundedSize { largest, .. } => match number_with_units(text, &SIZE_UNITS) {
                 Number::Read(amount) if amount <= largest => {
                     Ok(Value::Amount(Amount::Bounded(amount)))
@@ -290,9 +297,26 @@ impl Kind {
         }
     }
 
+    fn spill_space(self, text: &str) -> Result<Value, ValueNotTaken> {
+        match text {
+            AUTO => return Ok(Value::SpillSpace(SpillSpace::OneScansWorstCase)),
+            UNBOUNDED => return Ok(Value::SpillSpace(SpillSpace::Unbounded)),
+            _ => {}
+        }
+        match number_with_units(text, &SIZE_UNITS) {
+            Number::Read(space) => Ok(Value::SpillSpace(SpillSpace::Bounded(space))),
+            Number::TooLarge => Err(ValueNotTaken::TooLarge {
+                largest: self.written(Value::Count(u64::MAX)).bare(),
+            }),
+            Number::Unreadable => Err(ValueNotTaken::NotOfItsKind {
+                expected: self.expected(),
+            }),
+        }
+    }
+
     const fn units(self) -> &'static [(&'static str, u64)] {
         match self {
-            Self::Size { .. } | Self::BoundedSize { .. } => &SIZE_UNITS,
+            Self::Size { .. } | Self::BoundedSize { .. } | Self::SpillSpace => &SIZE_UNITS,
             Self::Duration { .. } => &DURATION_UNITS,
             Self::Count { .. }
             | Self::BoundedCount { .. }
@@ -323,6 +347,9 @@ impl Kind {
             Self::BoundedCountFromOne { .. } => "a whole number of at least 1".to_owned(),
             Self::BoundedSize { .. } => {
                 "a whole number followed by B, KiB, MiB, GiB or TiB".to_owned()
+            }
+            Self::SpillSpace => {
+                format!("a whole number followed by B, KiB, MiB, GiB or TiB, {AUTO} or {UNBOUNDED}")
             }
             Self::Depth { .. } => format!(
                 "a whole number of at most {}",
@@ -356,6 +383,13 @@ impl Kind {
             Value::OutputFormat(format) => return WrittenValue::Text(format.name().to_owned()),
             Value::Threads(Threads::Auto) => return WrittenValue::Text(AUTO.to_owned()),
             Value::Threads(Threads::Count(count)) => u64::try_from(count.get()).unwrap_or(u64::MAX),
+            Value::SpillSpace(SpillSpace::OneScansWorstCase) => {
+                return WrittenValue::Text(AUTO.to_owned());
+            }
+            Value::SpillSpace(SpillSpace::Unbounded) => {
+                return WrittenValue::Text(UNBOUNDED.to_owned());
+            }
+            Value::SpillSpace(SpillSpace::Bounded(space)) => space,
             Value::Path(path) => return WrittenValue::Text(path.display().to_string()),
             Value::Absent => return WrittenValue::Text(NONE.to_owned()),
             Value::Versions(versions) => {
@@ -371,7 +405,10 @@ impl Kind {
             }
         };
         match self {
-            Self::Size { .. } | Self::BoundedSize { .. } | Self::Duration { .. } => {
+            Self::Size { .. }
+            | Self::BoundedSize { .. }
+            | Self::SpillSpace
+            | Self::Duration { .. } => {
                 WrittenValue::Text(with_largest_whole_unit(amount, self.units()))
             }
             Self::Count { .. }

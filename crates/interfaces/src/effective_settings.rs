@@ -80,6 +80,7 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | SettingId::ScansAtOnce
             | SettingId::WalkDepth
             | SettingId::SpillDirectory
+            | SettingId::SpillSpace
             | SettingId::ImageCopyDirectory
             | SettingId::ImageLargestCopied,
             Value::Amount(_)
@@ -88,6 +89,7 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | Value::Switch(_)
             | Value::OutputFormat(_)
             | Value::Threads(_)
+            | Value::SpillSpace(_)
             | Value::Path(_)
             | Value::Absent
             | Value::Versions(_),
@@ -215,6 +217,7 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
             | SettingId::ScansAtOnce
             | SettingId::WalkDepth
             | SettingId::SpillDirectory
+            | SettingId::SpillSpace
             | SettingId::ImageCopyDirectory
             | SettingId::ImageLargestCopied,
             _,
@@ -538,7 +541,7 @@ impl EffectiveSettings {
     pub fn digest_of_what_changes_results(&self) -> String {
         let mut hasher = Sha256::new();
         for entry in &self.settings {
-            if entry.setting.scope.changes_results() {
+            if entry.setting.changes_results() {
                 hasher.update(format!(
                     "{} = {}\n",
                     entry.setting.name(),
@@ -635,6 +638,7 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
         (SettingId::ProducedBytes, Value::Amount(amount)) => {
             limits.most_produced_bytes_held = amount.limit();
         }
+        (SettingId::SpillSpace, Value::SpillSpace(space)) => limits.spill_space = space,
         (SettingId::Decoder, Value::Amount(amount)) => {
             if let Some(largest) = amount.limit() {
                 limits.largest_decoder_history = largest;
@@ -692,6 +696,7 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | Value::Switch(_)
             | Value::OutputFormat(_)
             | Value::Threads(_)
+            | Value::SpillSpace(_)
             | Value::Path(_)
             | Value::Absent
             | Value::Versions(_),
@@ -701,6 +706,7 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | SettingId::ScansAtOnce
             | SettingId::WalkDepth
             | SettingId::SpillDirectory
+            | SettingId::SpillSpace
             | SettingId::ImagePath
             | SettingId::UpdateDirectory
             | SettingId::OwnDatabases
@@ -742,7 +748,7 @@ mod tests {
         for index in 0..defaults.settings.len() {
             let mut changed = defaults.clone();
             let entry = changed.settings.get_mut(index).unwrap();
-            if !entry.setting.scope.reaches_the_scan_core() {
+            if !entry.setting.reaches_the_scan_core() {
                 continue;
             }
             let name = entry.setting.name();
@@ -756,6 +762,7 @@ mod tests {
                 Value::Depth(level) => Value::Depth(
                     debar_scan::DeepestLevel::new(level.level().checked_sub(1).unwrap()).unwrap(),
                 ),
+                Value::SpillSpace(_) => Value::SpillSpace(debar_scan::SpillSpace::Unbounded),
                 Value::OutputFormat(_)
                 | Value::Threads(_)
                 | Value::Path(_)
