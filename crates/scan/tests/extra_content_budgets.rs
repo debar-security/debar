@@ -718,3 +718,191 @@ fn a_shutdown_seen_while_scanning_extra_content_names_no_time_limit() {
         stopped.limits
     );
 }
+
+struct CacheableWhenFinished<'b> {
+    watched: &'b [u8],
+    cacheable: Option<bool>,
+}
+
+impl ObjectObserver for CacheableWhenFinished<'_> {
+    fn object_finished(&mut self, object: &FinishedObject<'_>) {
+        let mut bytes = vec![0; usize::try_from(object.bytes.length()).unwrap()];
+        if object.bytes.read_at(0, &mut bytes).is_ok() && bytes == self.watched {
+            self.cacheable = Some(object.cacheable);
+        }
+    }
+}
+
+#[test]
+fn a_part_failing_before_it_is_pushed_leaves_its_extra_container_uncacheable() {
+    let found_only_by_debar = ContainerWriter::new()
+        .window_past_its_object()
+        .stored(LATER_BODY)
+        .end()
+        .finish();
+    let container = ContainerWriter::new()
+        .beyond_the_reference(&found_only_by_debar)
+        .end()
+        .finish();
+    let mut builder = test_container_image_builder().unwrap();
+    add_body(&mut builder, "Test.Later", LATER_BODY).unwrap();
+    let image = builder.finish().unwrap();
+    let image = Image::open(&image).unwrap();
+    let modules: &[&dyn FormatModule] = &[&TEST_CONTAINER_MODULE];
+    let mut observer = CacheableWhenFinished {
+        watched: &found_only_by_debar,
+        cacheable: None,
+    };
+
+    let report = scan_with_modules(
+        &image,
+        &Held(&container),
+        &ScanSettings {
+            matching: Matching::EveryMatch,
+            ..ScanSettings::default()
+        },
+        FormatModules::new(modules),
+        &mut observer,
+    );
+
+    assert_eq!(
+        names_reported(&report),
+        ["Test.Later", "Test.Later", "Test.Later"],
+        "the top-level object, the extra container and its later member: {report:?}"
+    );
+    assert!(
+        report
+            .limits
+            .iter()
+            .any(|event| event.limit == Limit::ExtraContentFailed),
+        "{:?}",
+        report.limits
+    );
+    assert_eq!(observer.cacheable, Some(false));
+}
+
+fn extra_content_refused_for_its_outputs(most_uncounted_module_outputs: u64) -> bool {
+    const ENTRIES_BEYOND_ITS_OWN_BYTES: u64 = 10_000;
+    let found_only_by_debar = ContainerWriter::new()
+        .many_entries(ENTRIES_BEYOND_ITS_OWN_BYTES)
+        .end()
+        .finish();
+    let container = ContainerWriter::new()
+        .beyond_the_reference(&found_only_by_debar)
+        .end()
+        .finish();
+    let image = test_container_image_builder().unwrap().finish().unwrap();
+    let image = Image::open(&image).unwrap();
+    let defaults = ScanSettings::default();
+    let settings = ScanSettings {
+        limits: Limits {
+            most_uncounted_module_outputs,
+            ..defaults.limits
+        },
+        ..defaults
+    };
+    let modules: &[&dyn FormatModule] = &[&TEST_CONTAINER_MODULE];
+    let report = scan_with_modules(
+        &image,
+        &Held(&container),
+        &settings,
+        FormatModules::new(modules),
+        &mut Unobserved,
+    );
+    assert!(
+        matches!(
+            report.completion,
+            Completion::Complete | Completion::LimitReached
+        ),
+        "{report:?}"
+    );
+    report
+        .limits
+        .iter()
+        .any(|event| event.limit == Limit::ExtraContentFailed)
+}
+
+#[test]
+fn extra_content_s_outputs_are_bounded_by_its_own_bytes_whatever_module_outputs_allows() {
+    assert!(extra_content_refused_for_its_outputs(0));
+    assert!(extra_content_refused_for_its_outputs(1_000_000));
+}
+
+const TRUSTED_EXTRA_LENGTH: u32 = 8 << 20;
+
+fn reported_with_an_added_scan_of(milliseconds: u64) -> debar_scan::ScanReport {
+    let mut found_only_by_debar = ContainerWriter::new().stored(BEYOND_BODY).end().finish();
+    found_only_by_debar.resize(usize::try_from(TRUSTED_EXTRA_LENGTH).unwrap(), b'.');
+    let container = ContainerWriter::new()
+        .beyond_the_reference(&found_only_by_debar)
+        .end()
+        .finish();
+    let another_file = ObjectDigests::of(
+        b"a file the databases trust",
+        DigestNeed {
+            sha256: true,
+            ..DigestNeed::default()
+        },
+    );
+    let mut builder = test_container_image_builder().unwrap();
+    add_body(&mut builder, "Test.Beyond", BEYOND_BODY).unwrap();
+    builder
+        .add_hash_signature(&HashSignature {
+            purpose: HashPurpose::WholeObjectTrust,
+            category: Category::Malware,
+            size: HashedSize::Exactly(TRUSTED_EXTRA_LENGTH),
+            digest: Digest::Sha256(another_file.sha256.unwrap()),
+            name: "Test.Trusted",
+            indicator: Indicator::Strong,
+        })
+        .unwrap();
+    let image = builder.finish().unwrap();
+    let image = Image::open(&image).unwrap();
+    let defaults = ScanSettings::default();
+    let settings = ScanSettings {
+        matching: Matching::EveryMatch,
+        limits: Limits {
+            extra_content: ExtraContentLimits {
+                longest_added_scan: ScanTime::from_milliseconds(milliseconds),
+                ..defaults.limits.extra_content
+            },
+            ..defaults.limits
+        },
+        ..defaults
+    };
+    let modules: &[&dyn FormatModule] = &[&TEST_CONTAINER_MODULE];
+    scan_with_modules(
+        &image,
+        &Held(&container),
+        &settings,
+        FormatModules::new(modules),
+        &mut Unobserved,
+    )
+}
+
+#[test]
+fn a_detection_in_extra_content_is_trusted_or_not_within_its_added_scan_time() {
+    let roomy = reported_with_an_added_scan_of(10_000);
+    let only_the_match = reported_with_an_added_scan_of(1);
+
+    assert!(names_reported(&roomy).len() > 1, "{roomy:?}");
+    assert!(
+        !roomy
+            .limits
+            .iter()
+            .any(|event| event.limit == Limit::AddedScanTime),
+        "{roomy:?}"
+    );
+    assert_eq!(
+        names_reported(&only_the_match),
+        ["Test.Beyond"],
+        "the top-level object alone: {only_the_match:?}"
+    );
+    assert!(
+        only_the_match
+            .limits
+            .iter()
+            .any(|event| event.limit == Limit::AddedScanTime),
+        "{only_the_match:?}"
+    );
+}

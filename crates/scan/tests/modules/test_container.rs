@@ -47,6 +47,8 @@ pub const QUIET_LIMIT: u8 = b'Q';
 pub const ADDED_SCAN_TIME_SPENT: u8 = b'T';
 pub const ADDED_SCAN_TIME_SPENT_QUIETLY: u8 = b'U';
 pub const READ_PAST_ITS_END: u8 = b'Z';
+pub const WINDOW_PAST_ITS_OBJECT: u8 = b'Y';
+pub const MANY_ENTRIES: u8 = b'K';
 pub const ONE_BYTE_READS: u8 = b'B';
 pub const END: u8 = b'.';
 
@@ -80,6 +82,7 @@ impl FormatModule for TestContainer {
             object,
             at: HEADER_LENGTH,
             entries: 0,
+            entries_left: 0,
         }))
     }
 
@@ -106,6 +109,7 @@ struct Records<'o> {
     object: Object<'o>,
     at: u64,
     entries: u64,
+    entries_left: u64,
 }
 
 impl<'o> PartSource<'o> for Records<'o> {
@@ -115,6 +119,16 @@ impl<'o> PartSource<'o> for Records<'o> {
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
         if context.last_part() == Some(PartOutcome::Refused(Limit::MostFiles)) {
             return Ok(None);
+        }
+        if self.entries_left > 0 {
+            self.entries_left = self.entries_left.saturating_sub(1);
+            return Ok(Some(ModuleOutput::Entry(ContainerEntry {
+                name: None,
+                compressed_size: 0,
+                real_size: 0,
+                encrypted: false,
+                position: self.entries,
+            })));
         }
         loop {
             if self.at >= self.object.length() {
@@ -130,6 +144,14 @@ impl<'o> PartSource<'o> for Records<'o> {
                     let offset = self.number()?;
                     let length = self.number()?;
                     self.part(PartBytes::Window { offset, length }, None)
+                }
+                WINDOW_PAST_ITS_OBJECT => {
+                    let offset = self.object.length().saturating_add(1);
+                    PartBytes::Window { offset, length: 1 }.into_part(None)
+                }
+                MANY_ENTRIES => {
+                    self.entries_left = self.number()?;
+                    return self.next(context);
                 }
                 PRODUCED => {
                     let length = self.short()?;
@@ -742,6 +764,18 @@ impl ContainerWriter {
     pub fn added_scan_time_spent(mut self) -> Self {
         self.bytes.push(ADDED_SCAN_TIME_SPENT);
         self
+    }
+
+    #[must_use]
+    pub fn window_past_its_object(mut self) -> Self {
+        self.bytes.push(WINDOW_PAST_ITS_OBJECT);
+        self
+    }
+
+    #[must_use]
+    pub fn many_entries(mut self, entries: u64) -> Self {
+        self.bytes.push(MANY_ENTRIES);
+        self.number(entries)
     }
 
     #[must_use]

@@ -223,14 +223,40 @@ fn scan_stopped_by(
         decoder_history_held: DecoderHistoryHeld::default(),
         kept: &kept,
         extra_kept: &extra_kept,
-        uncounted_outputs: 0,
-        uncounted_outputs_allowed: settings.limits.most_uncounted_module_outputs,
+        required_outputs: UncountedOutputs::allowing(settings.limits.most_uncounted_module_outputs),
+        extra_outputs: UncountedOutputs::allowing(0),
         observer,
         blocking_rules: None,
     };
     let ended = scan.scan_top_level();
     let completion = completion_of(ended.map(|_| ()), scan.stop_seen(), !scan.limits.is_empty());
     scan.report(completion)
+}
+
+struct UncountedOutputs {
+    counted: u64,
+    allowed: u64,
+}
+
+impl UncountedOutputs {
+    const fn allowing(allowed: u64) -> Self {
+        Self {
+            counted: 0,
+            allowed,
+        }
+    }
+
+    const fn allow_for_an_object_of(&mut self, length: u64) {
+        self.allowed = self.allowed.saturating_add(length);
+    }
+
+    const fn counted_one_more(&mut self) -> Result<(), ScanFailure> {
+        self.counted = self.counted.saturating_add(1);
+        if self.counted > self.allowed {
+            return Err(ScanFailure::ModuleOutputsBeyondBound { most: self.allowed });
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -374,8 +400,8 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     decoder_history_held: DecoderHistoryHeld,
     kept: &'b KeptBytes,
     extra_kept: &'b KeptBytes,
-    uncounted_outputs: u64,
-    uncounted_outputs_allowed: u64,
+    required_outputs: UncountedOutputs,
+    extra_outputs: UncountedOutputs,
     observer: &'b mut dyn ObjectObserver,
     blocking_rules: Option<BlockingRules>,
 }
@@ -818,9 +844,8 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
     fn run_module(&mut self, module: &'r dyn FormatModule) -> Result<Flow, ScanFailure> {
         let room = self.ledger.room_of_a_module_run();
         let object = self.current().bytes.clone();
-        self.uncounted_outputs_allowed = self
-            .uncounted_outputs_allowed
-            .saturating_add(object.length());
+        self.uncounted_outputs()
+            .allow_for_an_object_of(object.length());
         let mut context = self.module_context(None, &room)?;
         let opened = module.open(object, &mut context);
         if self.limits_the_module_reached(context)? == Flow::Abort {
@@ -882,13 +907,14 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         {
             return Ok(());
         }
-        self.uncounted_outputs = self.uncounted_outputs.saturating_add(1);
-        if self.uncounted_outputs > self.uncounted_outputs_allowed {
-            return Err(ScanFailure::ModuleOutputsBeyondBound {
-                most: self.uncounted_outputs_allowed,
-            });
+        self.uncounted_outputs().counted_one_more()
+    }
+
+    const fn uncounted_outputs(&mut self) -> &mut UncountedOutputs {
+        match self.content {
+            Content::Required => &mut self.required_outputs,
+            Content::Extra => &mut self.extra_outputs,
         }
-        Ok(())
     }
 
     fn module_context<'c>(
@@ -1042,7 +1068,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
     fn part_scanned_or_contained(&mut self, part: Part<'o>) -> Result<Child, ScanFailure> {
         match (self.content, self.scan_part(part)) {
             (Content::Extra, Err(failure)) if failure.ends_only_the_object_it_came_from() => {
-                self.record_the_limit_at(Limit::ExtraContentFailed, self.current().id);
+                self.record_the_limit(Limit::ExtraContentFailed);
                 Ok(Child::FailedOnItsOwn)
             }
             (Content::Required | Content::Extra, scanned) => scanned,
@@ -1931,9 +1957,12 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             AlertClass::Strong => Some(Alerting::Strong),
             AlertClass::PotentiallyUnwanted => Some(Alerting::PotentiallyUnwanted),
         };
-        let trust_checked = alerting.map(|_| {
-            self.trusted_by_a_layer_each_from_the_current_up(TrustWork::UnstoppedForADetection)
-        });
+        let trust_work = match self.content {
+            Content::Required => TrustWork::UnstoppedForADetection,
+            Content::Extra => TrustWork::Charged,
+        };
+        let trust_checked =
+            alerting.map(|_| self.trusted_by_a_layer_each_from_the_current_up(trust_work));
         if self.observer.records_sightings() {
             self.sighted(Sight::Alert {
                 name: name.clone(),
@@ -1944,7 +1973,12 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
                     .copied(),
             });
         }
-        let trusted = trust_checked.transpose()?;
+        let trusted = match trust_checked.transpose() {
+            Err(failure) if self.content == Content::Extra && failure.is_work_spent() => {
+                return self.limit_reached(Limit::ScanTime);
+            }
+            checked => checked?,
+        };
         let Some(alerting) = alerting else {
             return Ok(Flow::Continue);
         };
