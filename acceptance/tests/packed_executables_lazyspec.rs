@@ -14,7 +14,7 @@ use std::process::Command;
 use serde_json::{Value, json};
 
 use acceptance::{
-    CompiledImage, comparison_report_objects, compile, detections, lowercase_hex,
+    CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, native_verdict,
     peak_heap_bytes_to_scan, release_binaries, run, scratch_directory, write_file,
 };
 use upx_packed::{
@@ -29,6 +29,7 @@ const WHOLE_UNPACKED_IMAGE: &str = "Test.WholeUnpackedImage";
 const REPORTED_IN_THE_UNPACKED_IMAGE: &str = "Test.InTheUnpackedImage.UNOFFICIAL";
 const REPORTED_WHOLE_UNPACKED_IMAGE: &str = "Test.WholeUnpackedImage.UNOFFICIAL";
 const UPX_UNPACKING_OFF: &[u8] = b"PE:0xBFF5F\n";
+const EXECUTABLE_MODULES_OFF: &[u8] = b"PE:0x9FF4F\n";
 const MAX_FILE_SIZE: &str = "Heuristics.Limits.Exceeded.MaxFileSize";
 const ROOM_BESIDE_THE_PACKED_DATA: u32 = 0x3000;
 
@@ -597,6 +598,40 @@ fn a_packed_executable_that_does_not_unpack_is_scanned_as_its_packed_bytes_alone
     let found = objects(&directory, &compiled.image, &rebuilt().bytes(), &[]);
     assert_eq!(found.len(), 1, "{REQUIREMENT}: switched off: {found:?}");
     assert_eq!(found[0]["verdict"], "nothing_found", "{REQUIREMENT}");
+    switched_off_unpacking_names_only_what_it_would_have_unpacked(REQUIREMENT);
+}
+
+fn switched_off_unpacking_names_only_what_it_would_have_unpacked(requirement: &str) {
+    for (case, switches) in [
+        ("UPX unpacking off", UPX_UNPACKING_OFF),
+        (
+            "UPX unpacking, section hashes and certificates off",
+            EXECUTABLE_MODULES_OFF,
+        ),
+    ] {
+        let (directory, compiled) = databases("upx-switched-off-named", None, Some(switches));
+        let input = directory.join("input");
+        for (executable, verdict, named) in [
+            (
+                rebuilt().bytes(),
+                "incomplete",
+                vec![json!("upx-packed-image")],
+            ),
+            (
+                program_with_its_header(&[(0x1000, 0x800, b"text of the program ".repeat(40))]),
+                "clean",
+                vec![],
+            ),
+        ] {
+            write_file(&input, &executable).unwrap();
+            let scanned = native_verdict(&compiled.image, &input).unwrap();
+            assert_eq!(
+                (scanned.verdict, scanned.not_scanned),
+                (json!(verdict), named),
+                "{requirement}: {case}"
+            );
+        }
+    }
 }
 
 fn room_no_larger_than_the_packed_data() -> UpxPacked {

@@ -34,7 +34,7 @@ What a scan finds inside a Windows executable packed by a packer the supported s
 - A 64-bit Windows executable is never unpacked.
 - An executable whose packed data is under 26 bytes, or whose two sections' room in memory together is no larger than its packed data, is not unpacked.
 - An executable with fewer than 168 bytes from its entry point to its end is not unpacked.
-- With a switch line turning UPX unpacking off, nothing is unpacked.
+- With a switch line turning UPX unpacking off, nothing is unpacked; an executable whose entry point names a decompressor and whose sections are laid out for unpacking names `upx-packed-image` as not scanned, and the scan is not wholly scanned. An executable that is not packed names nothing, whichever of UPX unpacking, section hashes and certificates its switch line turns off.
 - An executable whose entry point holds UPX's LZMA decompressor, declaring an output no longer than the image the three streams gave or, when they gave none, its room in memory, is read as an LZMA stream, and that result replaces theirs, as the reference scanner's does: data that is no LZMA stream, or properties out of range, gives no unpacked object, `damaged-structure` is named, and the scan is not wholly scanned.
 - One whose LZMA decompressor declares a longer output is unpacked only when one of the three streams decodes, as the reference scanner does; when none decodes, `damaged-structure` is named and the scan is not wholly scanned.
 

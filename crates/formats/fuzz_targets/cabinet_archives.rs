@@ -36,6 +36,15 @@ const HEADER_BYTES: usize = 36;
 const FOLDER_BYTES: usize = 8;
 const FILE_FIXED_BYTES: usize = 16;
 const BLOCK_HEADER_BYTES: usize = 8;
+const STORED: u16 = 0;
+const MSZIP: u16 = 1;
+const QUANTUM: u16 = 2;
+const LZX: u16 = 3;
+const WINDOW_SHIFT: u16 = 8;
+const QUANTUM_SMALLEST_WINDOW: u16 = 10;
+const QUANTUM_WINDOWS: u16 = 12;
+const LZX_SMALLEST_WINDOW: u16 = 15;
+const LZX_WINDOWS: u16 = 7;
 
 fn exact(text: &[u8]) -> Pattern {
     Pattern {
@@ -169,6 +178,22 @@ fn wrapped(contents: &[u8], compression: u16) -> Vec<u8> {
     cabinet
 }
 
+fn compression_of(chosen: u8) -> u16 {
+    let window = u16::from(chosen >> 2);
+    match chosen & 3 {
+        0 => STORED,
+        1 => MSZIP,
+        2 => QUANTUM | windowed(QUANTUM_SMALLEST_WINDOW, window, QUANTUM_WINDOWS),
+        _ => LZX | windowed(LZX_SMALLEST_WINDOW, window, LZX_WINDOWS),
+    }
+}
+
+fn windowed(smallest: u16, chosen: u16, windows: u16) -> u16 {
+    smallest
+        .wrapping_add(chosen.checked_rem(windows).unwrap_or(0))
+        .wrapping_shl(u32::from(WINDOW_SHIFT))
+}
+
 struct Bounds {
     deepest_level: u32,
     most_files: u64,
@@ -214,7 +239,7 @@ fn fuzzed(input: &[u8]) {
     };
     let [flags, file_steps, scan_steps, files] = *chosen;
     let cabinet = if flags & 1 == 1 {
-        wrapped(object, u16::from(file_steps & 1))
+        wrapped(object, compression_of(file_steps))
     } else {
         object.to_vec()
     };

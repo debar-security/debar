@@ -17,13 +17,6 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 # Not planned
 
-## CAB folders compressed with Quantum
-
-- **What**: The files of a cabinet folder compressed with the Quantum method.
-- **What Debar does instead**: The cabinet's other files are scanned. Each file of such a folder is tested against container signatures and not scanned, and a scan with nothing detected is reported not wholly scanned, naming `undecoded-compression` (`specs/cabinet-archives.lazyspec.md`, "A CAB File Compressed With LZX Or Quantum Is Tested And Reported As Not Wholly Scanned").
-- **Why**: No signature in the supported databases needs it, it is practically extinct in real cabinets, and a decoder with its fuzzing is not worth its cost.
-- **Status**: Not planned. Decided 2026-12-08.
-
 ## Signature-program hook points inside a PDF
 
 - **What**: The points in the reading of a PDF at which a signature program attached to PDFs would run.
@@ -45,6 +38,13 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: As above: Debar produces the objects signatures were written against, and these are not among them (Constitution §2). Adding them needs a person's decision.
 - **Status**: Not planned. In force as a requirement since 2026-11-28.
 
+## Pictures and other RTF destinations outside object data
+
+- **What**: The content of an RTF document's destinations other than `\objdata` that can carry a file: pictures in `\pict`, `\bin` runs, `\datastore`, `\result`, form-field data in `\datafield`, embedded fonts in `\fontemb` and `\fontfile`, `\themedata`, `\colorschememapping`, `\objalias` and `\objsect`, and the hex after an `\objdata` word that does not start object data. An OLE2 file or other content hidden in one of them is not extracted.
+- **What Debar does instead**: The destination's hex stays part of the RTF document, which is matched as its own bytes. Only the objects in `\objdata` are objects of their own. A document holding such a destination names `rtf-content-outside-object-data`, so with nothing detected it is reported not wholly scanned; one holding only object data is not (`specs/rtf-documents.lazyspec.md`, "An RTF Document's Embedded Objects Are Scanned As Objects Of Their Own"; `specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content"). Fonts, fields and `\objclass` are the document's own text, matched as its bytes.
+- **Why**: Debar produces the objects signatures were written against, and these are not among them (Constitution §2). Adding them needs a person's decision.
+- **Status**: Not planned. In force as a requirement since 2026-12-08.
+
 ## RAR alternate data streams and other service data
 
 - **What**: The data of a RAR archive's service headers: NTFS alternate data streams, and access-control lists, owners, extended attributes and other service data holding bytes. Every comment other than the archive comment is service data too: one after a file header, a second one, or a RAR 1.5 to 2.x comment block outside the main header. The archive comment is scanned, and quick-open and recovery records hold no content of their own.
@@ -53,6 +53,13 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Status**: Not planned. The owner kept the reference scanner's behaviour and had it named on 2026-12-08.
 
 # Not yet
+
+## OLE1 native data of other classes in RTF
+
+- **What**: The native data of an OLE1 object embedded in an RTF document whose class is not `Package` and whose native data does not start as a compound file, such as an equation.
+- **What Debar does instead**: The native data is read as a package, as the scanner whose signatures Debar supports reads it, so any file found that way is scanned. The rest of the native data is not read as its own class, and the scan names `not-built`, so a scan with nothing detected is reported not wholly scanned (`specs/rtf-documents.lazyspec.md`, "An RTF Document's Embedded Objects Are Scanned As Objects Of Their Own").
+- **Why**: Not built yet. [#317](https://github.com/debar-security/debar/issues/317) builds it.
+- **Status**: Not yet. [#317](https://github.com/debar-security/debar/issues/317).
 
 ## Compressed RAR files
 
@@ -63,8 +70,8 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 ## RAR comments and files the reference scanner drops
 
-- **What**: A RAR archive comment whose data fails its checksum, one in an archive whose headers up to and including its first file header fail theirs, and one its own header refuses, such as a RAR 7 comment; the entries after one that continues into a next volume, a directory included, in an archive marked as a volume; an archive whose marker starts in the last 16 bytes of the first 2 MiB and lies wholly within them; and a file header before the archive's main header.
-- **What Debar does instead**: They are not scanned, as the reference scanner does not scan them, and the scan names `damaged-structure` (the comments, the archives and the file headers before the main header) or `missing-volume` (the entries after a split one) among the limits reached, so it is not wholly scanned (`specs/rar-archives.lazyspec.md`, "A RAR's Comment Is Scanned Before Its Entries", "Each RAR Entry Is Tested Against Container Signatures By Its Name, Sizes, Encryption And Position", "A RAR Split Across Volumes Is Read As The One Volume Scanned" and "A RAR Is Read From Its Marker").
+- **What**: A RAR archive comment whose data fails its checksum, one in an archive whose headers up to and including its first file header fail theirs, and one its own header refuses, such as a RAR 7 comment; the entries after a directory, an encrypted file or a file a size limit refuses that continues into a next volume, in an archive marked as a volume; an archive whose marker starts in the last 16 bytes of the first 2 MiB and lies wholly within them; and a file header before the archive's main header.
+- **What Debar does instead**: They are not scanned, as the reference scanner does not scan them, and the scan names `damaged-structure` (the comments, the archives and the file headers before the main header) or `missing-volume` (the entries after such a split one) among the limits reached, so it is not wholly scanned (`specs/rar-archives.lazyspec.md`, "A RAR's Comment Is Scanned Before Its Entries", "Each RAR Entry Is Tested Against Container Signatures By Its Name, Sizes, Encryption And Position", "A RAR Split Across Volumes Is Read As The One Volume Scanned" and "A RAR Is Read From Its Marker").
 - **Why**: Content the reference scanner does not scan must be scanned after everything it does scan, under limits of its own, so that it never takes room a detection the reference makes needs (Constitution §1). That ordering arrives with the RAR 5 self-extractors below.
 - **Status**: Not yet. Planned with the RAR 5 self-extractors, [#294](https://github.com/debar-security/debar/issues/294).
 
@@ -82,12 +89,12 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: A defect: content Debar does not scan passes silently. [#326](https://github.com/debar-security/debar/issues/326) tracks finding the archive and naming it.
 - **Status**: Not yet. [#326](https://github.com/debar-security/debar/issues/326).
 
-## CAB folders compressed with LZX
+## CAB folders compressed with Quantum
 
-- **What**: The files of a cabinet folder compressed with the LZX method.
-- **What Debar does instead**: As for Quantum above: each file of such a folder is tested against container signatures and not scanned, and a scan with nothing detected is reported not wholly scanned, naming `undecoded-compression`.
-- **Why**: Not built yet. [#250](https://github.com/debar-security/debar/issues/250) builds it.
-- **Status**: Not yet. [#250](https://github.com/debar-security/debar/issues/250).
+- **What**: The files of a cabinet folder compressed with the Quantum method.
+- **What Debar does instead**: The cabinet's other files are scanned. Each file of such a folder is tested against container signatures and not scanned, and a scan with nothing detected is reported not wholly scanned, naming `undecoded-compression` (`specs/cabinet-archives.lazyspec.md`, "A CAB File Compressed With Quantum Is Tested And Reported As Not Wholly Scanned").
+- **Why**: Not built yet. Roadmap piece 6 lists it, after LZX.
+- **Status**: Not yet. Roadmap piece 6.
 
 ## Other archive and compressed-file formats
 
@@ -150,13 +157,6 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **What Debar does instead**: The file is matched as its own bytes, and read as whatever container Debar already reads it as, such as an OLE2 compound file; the format's own parts are not extracted. With nothing detected, the file is reported not wholly scanned, naming the format, such as `word-2003-xml-document`, `hwp-ole2-document` for an HWP document in an OLE2 file, or `onenote-document` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
 - **Why**: Not built yet. Roadmap piece 6 (format modules) is in progress and has no issue for these yet.
 - **Status**: Not yet. Roadmap piece 6.
-
-## Objects embedded in RTF documents
-
-- **What**: The objects an RTF document embeds.
-- **What Debar does instead**: The document is matched as its own bytes; the embedded objects are not extracted. Every RTF document is reported, whether or not it embeds an object, since Debar does not read its structure: with nothing detected, the file is reported not wholly scanned, naming `rtf-document` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
-- **Why**: Not built yet. [#249](https://github.com/debar-security/debar/issues/249) builds it.
-- **Status**: Not yet. [#249](https://github.com/debar-security/debar/issues/249).
 
 ## Uuencoded files, encoded scripts and CryptFF files
 
