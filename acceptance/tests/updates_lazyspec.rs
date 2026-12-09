@@ -9,7 +9,7 @@
 use std::fmt::Write as _;
 use std::fs::{self, File, Permissions};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 
@@ -32,6 +32,11 @@ const BASE64_DIGITS: &[u8; 64] =
     b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 const DATA_CONTENT_ARCS: [u8; 9] = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x01];
 const SIGNED_DATA_ARCS: [u8; 9] = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x02];
+const SHA256_WITH_RSA_ARCS: [u8; 9] = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b];
+const RSA_ENCRYPTION_ARCS: [u8; 9] = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01];
+const SHA256_ARCS: [u8; 9] = [0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01];
+const CONTENT_TYPE_ARCS: [u8; 9] = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x03];
+const MESSAGE_DIGEST_ARCS: [u8; 9] = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x04];
 const DETECTED: i32 = 1;
 
 struct Deployment {
@@ -74,8 +79,12 @@ impl Deployment {
     }
 
     fn command(&self, settings: &[&str]) -> Command {
-        let mut command = Command::new(&release_binaries().unwrap().debar);
-        command
+        self.command_of(&release_binaries().unwrap().debar, settings)
+    }
+
+    fn command_of(&self, debar: &Path, settings: &[&str]) -> Command {
+        let mut command = Command::new(debar);
+        without_deployment_settings(&mut command)
             .arg("update")
             .arg("--from")
             .arg(&self.source)
@@ -120,16 +129,60 @@ impl Deployment {
     }
 
     fn scan(&self, object: &[u8]) -> Output {
+        self.scan_naming(&self.image_path, None, object)
+    }
+
+    fn scan_naming(&self, image: &Path, image_path: Option<&Path>, object: &[u8]) -> Output {
         let input = self.root.join("object");
         fs::write(&input, object).unwrap();
-        Command::new(&release_binaries().unwrap().debar)
+        let mut command = Command::new(&release_binaries().unwrap().debar);
+        without_deployment_settings(&mut command)
             .arg("scan")
             .arg("--image")
-            .arg(&self.image_path)
-            .arg(&input)
-            .output()
-            .unwrap()
+            .arg(image);
+        if let Some(image_path) = image_path {
+            command.arg(format!("--image.path={}", image_path.display()));
+        }
+        command.arg(&input).output().unwrap()
     }
+}
+
+fn without_deployment_settings(command: &mut Command) -> &mut Command {
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("DEBAR_") {
+            command.env_remove(name);
+        }
+    }
+    command
+}
+
+fn compiler_that_cannot_confine(compiler: &Path) -> String {
+    format!(
+        "#!/bin/sh\n\
+         echo 'debar-compiler: confinement: unconfined, missing landlock' >&2\n\
+         for argument in \"$@\"; do [ \"$argument\" = --confinement-required ] && exit 3; done\n\
+         for argument in \"$@\"; do shift; [ \"$argument\" = --confine ] || set -- \"$@\" \"$argument\"; done\n\
+         exec '{}' \"$@\"\n",
+        compiler.display()
+    )
+}
+
+fn compiler_that_pauses(compiler: &Path, milestones: &Path, milestone: &str) -> String {
+    let compile_first = if milestone == "compiled" {
+        format!("'{}' \"$@\" || exit $?\n", compiler.display())
+    } else {
+        String::new()
+    };
+    let reached = milestones.join(milestone);
+    format!(
+        "#!/bin/sh\n\
+         PATH=/usr/bin:/bin\n\
+         {compile_first}\
+         echo reached > '{reached}.writing' && mv '{reached}.writing' '{reached}'\n\
+         while [ ! -e '{reached}.stop' ]; do sleep 0.05; done\n\
+         exit 1\n",
+        reached = reached.display()
+    )
 }
 
 fn text(bytes: &[u8]) -> String {
@@ -207,7 +260,83 @@ fn detached_signature_carrying(certificates: u8) -> Vec<u8> {
         tagged(0x31, &[]),
     ]
     .concat();
-    let content = tagged(0xa0, &tagged(0x30, &signed_data));
+    clamsign(&signed_data)
+}
+
+fn detached_signature_by_a_key(modulus: &[u8], exponent: &[u8], container: &[u8]) -> Vec<u8> {
+    let name = tagged(0x30, &[]);
+    let serial = positive_integer(&[0x01]);
+    let numbers = [positive_integer(modulus), positive_integer(exponent)].concat();
+    let key = tagged(0x30, &numbers);
+    let key_information = [algorithm(&RSA_ENCRYPTION_ARCS), bit_string(&key)].concat();
+    let not_before = tagged(0x17, b"250101000000Z");
+    let not_after = tagged(0x17, b"350101000000Z");
+    let validity = tagged(0x30, &[not_before, not_after].concat());
+    let to_be_signed = [
+        tagged(0xa0, &positive_integer(&[0x02])),
+        serial.clone(),
+        algorithm(&SHA256_WITH_RSA_ARCS),
+        name.clone(),
+        validity,
+        name.clone(),
+        tagged(0x30, &key_information),
+    ]
+    .concat();
+    let certificate = [
+        tagged(0x30, &to_be_signed),
+        algorithm(&SHA256_WITH_RSA_ARCS),
+        bit_string(&[0x00; 16]),
+    ]
+    .concat();
+    let digest = <sha2::Sha256 as sha2::Digest>::digest(container);
+    let content_type = attribute(&CONTENT_TYPE_ARCS, &object_identifier(&DATA_CONTENT_ARCS));
+    let message_digest = attribute(&MESSAGE_DIGEST_ARCS, &tagged(0x04, digest.as_slice()));
+    let signer = [
+        positive_integer(&[0x01]),
+        tagged(0x30, &[name, serial].concat()),
+        algorithm(&SHA256_ARCS),
+        tagged(0xa0, &[content_type, message_digest].concat()),
+        algorithm(&RSA_ENCRYPTION_ARCS),
+        tagged(0x04, &[0x00; 16]),
+    ]
+    .concat();
+    let signed_data = [
+        positive_integer(&[0x01]),
+        tagged(0x31, &algorithm(&SHA256_ARCS)),
+        tagged(0x30, &object_identifier(&DATA_CONTENT_ARCS)),
+        tagged(0xa0, &tagged(0x30, &certificate)),
+        tagged(0x31, &tagged(0x30, &signer)),
+    ]
+    .concat();
+    clamsign(&signed_data)
+}
+
+fn algorithm(arcs: &[u8]) -> Vec<u8> {
+    tagged(0x30, &[object_identifier(arcs), tagged(0x05, &[])].concat())
+}
+
+fn attribute(arcs: &[u8], value: &[u8]) -> Vec<u8> {
+    tagged(
+        0x30,
+        &[object_identifier(arcs), tagged(0x31, value)].concat(),
+    )
+}
+
+fn positive_integer(magnitude: &[u8]) -> Vec<u8> {
+    let mut encoded = Vec::new();
+    if magnitude.first().is_some_and(|byte| byte & 0x80 != 0) {
+        encoded.push(0);
+    }
+    encoded.extend_from_slice(magnitude);
+    tagged(0x02, &encoded)
+}
+
+fn bit_string(bytes: &[u8]) -> Vec<u8> {
+    tagged(0x03, &[&[0x00][..], bytes].concat())
+}
+
+fn clamsign(signed_data: &[u8]) -> Vec<u8> {
+    let content = tagged(0xa0, &tagged(0x30, signed_data));
     let content_type = object_identifier(&SIGNED_DATA_ARCS);
     let content_info = tagged(0x30, &[content_type, content].concat());
     let signature = base64(&content_info);
@@ -263,6 +392,31 @@ fn debar_update_publishes_a_folder_s_signed_databases_as_one_generation_at_image
         "{REQUIREMENT}: {again:?}"
     );
     assert_eq!(deployment.published(), published, "{REQUIREMENT}");
+
+    let longest = Deployment::new("longest-name", &["main.cvd", "main-63.cvd.sign"]);
+    let longest_image_path = longest.root.join("published").join("i".repeat(255));
+    let named_longest = format!("--image.path={}", longest_image_path.display());
+    let output = longest.update(&[&named_longest]);
+    assert_eq!(output.status.code(), Some(0), "{REQUIREMENT}: {output:?}");
+    assert!(longest_image_path.is_file(), "{REQUIREMENT}");
+
+    let refusing = Deployment::new("publisher-names", &[]);
+    let in_its_names = refusing
+        .root
+        .join("published")
+        .join(".debar-publishing-image");
+    let named_in_its_names = format!("--image.path={}", in_its_names.display());
+    let refused = refusing.update(&[&named_in_its_names]);
+    assert_eq!(
+        refused.status.code(),
+        Some(REFUSED),
+        "{REQUIREMENT}: {refused:?}"
+    );
+    assert!(
+        text(&refused.stderr).contains("named like the files the updater keeps"),
+        "{REQUIREMENT}: {refused:?}"
+    );
+    assert!(!in_its_names.exists(), "{REQUIREMENT}");
 }
 
 #[test]
@@ -356,6 +510,40 @@ fn a_detached_signature_carrying_more_than_16_certificates_is_refused_before_any
         text(&refused.stderr).contains("MoreCertificatesThan { most: 16 }"),
         "{REQUIREMENT}: {refused:?}"
     );
+}
+
+#[test]
+fn a_signing_key_beyond_8192_bits_or_an_exponent_outside_3_to_32_bits_is_refused_before_use() {
+    const REQUIREMENT: &str =
+        "A Signing Key Beyond 8192 Bits Or An Exponent Outside 3 To 32 Bits Is Refused Before Use";
+    let deployment = Deployment::new("key-limits", &["main.cvd", "main-63.cvd.sign"]);
+    let first = deployment.update(&[]);
+    assert_eq!(first.status.code(), Some(0), "{REQUIREMENT}: {first:?}");
+    let before = deployment.published();
+    let database = fs::read(deployment.source.join("main.cvd")).unwrap();
+    let largest = [0xffu8; 1024];
+    let mut oversized = vec![0x01u8];
+    oversized.extend_from_slice(&largest);
+    for (modulus, exponent) in [
+        (oversized.as_slice(), [0x01u8, 0x00, 0x01].as_slice()),
+        (largest.as_slice(), [0x01u8].as_slice()),
+        (
+            largest.as_slice(),
+            [0x01u8, 0x00, 0x00, 0x00, 0x01].as_slice(),
+        ),
+    ] {
+        fs::write(
+            deployment.source.join("main-63.cvd.sign"),
+            detached_signature_by_a_key(modulus, exponent, &database),
+        )
+        .unwrap();
+        let refused = deployment.update(&[]);
+        assert_refused_and_unchanged(&deployment, &refused, before, REQUIREMENT);
+        let message = text(&refused.stderr);
+        for named in ["KeyBeyondTheLimits", "largest_modulus_bits: 8192"] {
+            assert!(message.contains(named), "{REQUIREMENT}: {refused:?}");
+        }
+    }
 }
 
 #[test]
@@ -521,6 +709,24 @@ fn debar_scan_maps_the_image_at_image_path_unless_image_names_another() {
         Some(DETECTED),
         "{REQUIREMENT}"
     );
+
+    let no_image = deployment.root.join("no-image-here");
+    let image_named = deployment.scan_naming(&deployment.image_path, Some(&no_image), EICAR);
+    assert_eq!(
+        image_named.status.code(),
+        Some(DETECTED),
+        "{REQUIREMENT}: --image wins over image.path: {image_named:?}"
+    );
+    let missing_named = deployment.scan_naming(&no_image, Some(&deployment.image_path), EICAR);
+    assert_eq!(
+        missing_named.status.code(),
+        Some(4),
+        "{REQUIREMENT}: {missing_named:?}"
+    );
+    assert!(
+        text(&missing_named.stderr).contains("--image names"),
+        "{REQUIREMENT}: {missing_named:?}"
+    );
 }
 
 #[test]
@@ -581,6 +787,35 @@ fn an_update_compiles_only_confined_unless_confinement_required_is_off() {
         text(&output.stdout).contains("compiled confined"),
         "{REQUIREMENT}: {output:?}"
     );
+
+    let unconfinable = Deployment::new("unconfinable", &["main.cvd", "main-63.cvd.sign"]);
+    let binaries = release_binaries().unwrap();
+    let programs = unconfinable.root.join("programs");
+    fs::create_dir(&programs).unwrap();
+    let debar = programs.join("debar");
+    fs::copy(&binaries.debar, &debar).unwrap();
+    let compiler = programs.join("debar-compiler");
+    fs::write(&compiler, compiler_that_cannot_confine(&binaries.compiler)).unwrap();
+    fs::set_permissions(&compiler, Permissions::from_mode(0o755)).unwrap();
+    let refused = unconfinable.command_of(&debar, &[]).output().unwrap();
+    assert_refused_and_unchanged(&unconfinable, &refused, None, REQUIREMENT);
+    assert!(
+        text(&refused.stderr).contains("could not be confined"),
+        "{REQUIREMENT}: {refused:?}"
+    );
+    let unconfined = unconfinable
+        .command_of(&debar, &["--confinement.required=false"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        unconfined.status.code(),
+        Some(0),
+        "{REQUIREMENT}: {unconfined:?}"
+    );
+    assert!(
+        text(&unconfined.stdout).contains("compiled unconfined, missing landlock"),
+        "{REQUIREMENT}: {unconfined:?}"
+    );
 }
 
 #[test]
@@ -593,6 +828,12 @@ fn an_update_refuses_an_image_larger_than_update_image_size() {
         text(&output.stderr).contains("update.image-size"),
         "{REQUIREMENT}: {output:?}"
     );
+    let unfinished: Vec<String> = fs::read_dir(deployment.directory.join("generations"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.starts_with('.'))
+        .collect();
+    assert_eq!(unfinished, Vec::<String>::new(), "{REQUIREMENT}");
 
     let output = deployment.update(&[]);
     assert_eq!(output.status.code(), Some(0), "{REQUIREMENT}: {output:?}");
@@ -788,20 +1029,7 @@ fn an_update_keeps_the_current_generation_and_the_newest_update_keep_previous_be
 fn an_update_ended_at_any_moment_leaves_image_path_naming_one_whole_generation_s_image() {
     const REQUIREMENT: &str =
         "An Update Ended At Any Moment Leaves image.path Naming One Whole Generation's Image";
-    let deployment = Deployment::new("ended-at-any-moment", &EVERY_PINNED_FILE);
-    let own = deployment.root.join("own");
-    fs::create_dir(&own).unwrap();
-    fs::set_permissions(&own, Permissions::from_mode(0o755)).unwrap();
-    let own_setting = format!("--update.own-databases={}", own.display());
-    let whole = |deployment: &Deployment| match deployment.published() {
-        None => true,
-        Some(_) => deployment
-            .generation_of_the_published_image()
-            .is_some_and(|generation| {
-                generation.join("databases").join("main.cvd").is_file()
-                    && generation.join("databases.list").is_file()
-            }),
-    };
+    let (deployment, own, own_setting) = deployment_with_own_databases("ended-at-any-moment");
     for (round, delay) in [10u64, 200, 1_000, 4_000, 15_000, 45_000]
         .into_iter()
         .enumerate()
@@ -811,17 +1039,11 @@ fn an_update_ended_at_any_moment_leaves_image_path_naming_one_whole_generation_s
             format!("{round:032x}:1:Debar.Round.{round}\n"),
         )
         .unwrap();
-        let mut child = deployment.command(&[&own_setting]).spawn().unwrap();
-        let started = Instant::now();
-        while started.elapsed() < Duration::from_millis(delay) {
-            if child.try_wait().unwrap().is_some() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        let _ = child.kill();
-        child.wait().unwrap();
-        assert!(whole(&deployment), "{REQUIREMENT}: after {delay} ms");
+        end_an_update_after(&deployment, &own_setting, delay);
+        assert!(
+            names_one_whole_generation(&deployment),
+            "{REQUIREMENT}: after {delay} ms"
+        );
     }
     let finished = deployment.update(&[&own_setting]);
     assert_eq!(
@@ -829,7 +1051,113 @@ fn an_update_ended_at_any_moment_leaves_image_path_naming_one_whole_generation_s
         Some(0),
         "{REQUIREMENT}: {finished:?}"
     );
-    assert!(whole(&deployment), "{REQUIREMENT}");
+    assert!(names_one_whole_generation(&deployment), "{REQUIREMENT}");
+
+    for (round, delay) in [200u64, 1_000, 4_000, 15_000].into_iter().enumerate() {
+        fs::write(
+            own.join("own.hdb"),
+            format!("{round:032x}:2:Debar.Replacing.{round}\n"),
+        )
+        .unwrap();
+        let baseline = deployment.generation_of_the_published_image().unwrap();
+        end_an_update_after(&deployment, &own_setting, delay);
+        let left = deployment.generation_of_the_published_image();
+        assert!(
+            left.is_some_and(|left| left >= baseline) && names_one_whole_generation(&deployment),
+            "{REQUIREMENT}: replacing a published generation, after {delay} ms"
+        );
+    }
+}
+
+#[test]
+fn an_update_ended_at_a_compile_milestone_leaves_the_published_image() {
+    const REQUIREMENT: &str =
+        "An Update Ended At Any Moment Leaves image.path Naming One Whole Generation's Image";
+    let (deployment, own, own_setting) = deployment_with_own_databases("ended-at-a-milestone");
+    let first = deployment.update(&[&own_setting]);
+    assert_eq!(first.status.code(), Some(0), "{REQUIREMENT}: {first:?}");
+
+    let binaries = release_binaries().unwrap();
+    let programs = deployment.root.join("programs");
+    let milestones = deployment.root.join("milestones");
+    for folder in [&programs, &milestones] {
+        fs::create_dir(folder).unwrap();
+    }
+    let debar = programs.join("debar");
+    fs::copy(&binaries.debar, &debar).unwrap();
+    let compiler = programs.join("debar-compiler");
+    for (round, milestone) in ["compiling", "compiled"].into_iter().enumerate() {
+        fs::write(
+            own.join("own.hdb"),
+            format!("{round:032x}:3:Debar.Milestone.{round}\n"),
+        )
+        .unwrap();
+        fs::write(
+            &compiler,
+            compiler_that_pauses(&binaries.compiler, &milestones, milestone),
+        )
+        .unwrap();
+        fs::set_permissions(&compiler, Permissions::from_mode(0o755)).unwrap();
+        let baseline = deployment.published();
+        let mut child = deployment
+            .command_of(&debar, &[&own_setting])
+            .spawn()
+            .unwrap();
+        let reached = milestones.join(milestone);
+        while !reached.exists() {
+            assert!(
+                child.try_wait().unwrap().is_none(),
+                "{REQUIREMENT}: the update ended before {milestone}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        child.kill().unwrap();
+        child.wait().unwrap();
+        fs::write(milestones.join(format!("{milestone}.stop")), b"").unwrap();
+        assert_eq!(
+            deployment.published(),
+            baseline,
+            "{REQUIREMENT}: killed at {milestone}"
+        );
+        assert!(
+            names_one_whole_generation(&deployment),
+            "{REQUIREMENT}: killed at {milestone}"
+        );
+    }
+}
+
+fn deployment_with_own_databases(test: &str) -> (Deployment, PathBuf, String) {
+    let deployment = Deployment::new(test, &EVERY_PINNED_FILE);
+    let own = deployment.root.join("own");
+    fs::create_dir(&own).unwrap();
+    fs::set_permissions(&own, Permissions::from_mode(0o755)).unwrap();
+    let own_setting = format!("--update.own-databases={}", own.display());
+    (deployment, own, own_setting)
+}
+
+fn names_one_whole_generation(deployment: &Deployment) -> bool {
+    match deployment.published() {
+        None => true,
+        Some(_) => deployment
+            .generation_of_the_published_image()
+            .is_some_and(|generation| {
+                generation.join("databases").join("main.cvd").is_file()
+                    && generation.join("databases.list").is_file()
+            }),
+    }
+}
+
+fn end_an_update_after(deployment: &Deployment, own_setting: &str, delay: u64) {
+    let mut child = deployment.command(&[own_setting]).spawn().unwrap();
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_millis(delay) {
+        if child.try_wait().unwrap().is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let _ = child.kill();
+    child.wait().unwrap();
 }
 
 #[test]
@@ -930,6 +1258,28 @@ fn an_update_directory_serves_one_image_path() {
     }
     assert_eq!(deployment.published(), published, "{REQUIREMENT}");
     assert!(!other_image_path.exists(), "{REQUIREMENT}");
+
+    let recorded = fs::read(&record).unwrap();
+    let pending = deployment.directory.join("image-path.pending");
+    fs::remove_file(&record).unwrap();
+    fs::write(&pending, &recorded).unwrap();
+    let named_other = format!("--image.path={}", other_image_path.display());
+    let refused_while_pending = deployment.update(&[&named_other]);
+    assert_eq!(
+        refused_while_pending.status.code(),
+        Some(REFUSED),
+        "{REQUIREMENT}: ended between publishing and recording: {refused_while_pending:?}"
+    );
+    assert!(!other_image_path.exists(), "{REQUIREMENT}");
+    assert_eq!(fs::read(&record).unwrap(), recorded, "{REQUIREMENT}");
+
+    let never_published = Deployment::new("pending-unpublished", &["main.cvd", "main-63.cvd.sign"]);
+    let elsewhere = never_published.root.join("published").join("elsewhere");
+    let left_pending = never_published.directory.join("image-path.pending");
+    fs::write(&left_pending, elsewhere.to_str().unwrap()).unwrap();
+    let output = never_published.update(&[]);
+    assert_eq!(output.status.code(), Some(0), "{REQUIREMENT}: {output:?}");
+    assert!(!left_pending.exists(), "{REQUIREMENT}");
 }
 
 #[test]
@@ -974,6 +1324,7 @@ fn a_generation_serving_without_its_published_record_stays_a_rollback_target() {
 
 #[test]
 fn own_databases_held_beyond_a_lowered_update_download_size_do_not_refuse_the_next_update() {
+    const REQUIREMENT: &str = "A Change To update.own-databases Alone Publishes A New Generation";
     const EICAR_HASH: &str = "44d88612fea8a8f36de82e1278abb02f:68:Debar.Own.Eicar";
     let deployment = Deployment::new(
         "own-beyond-download-size",
@@ -989,13 +1340,13 @@ fn own_databases_held_beyond_a_lowered_update_download_size_do_not_refuse_the_ne
     }
     fs::write(own.join("own.hdb"), held).unwrap();
     let first = deployment.update(&[&own_setting]);
-    assert_eq!(first.status.code(), Some(0), "{first:?}");
+    assert_eq!(first.status.code(), Some(0), "{REQUIREMENT}: {first:?}");
     let held_bytes = fs::metadata(own.join("own.hdb")).unwrap().len();
 
     fs::write(own.join("own.hdb"), format!("{EICAR_HASH}\n")).unwrap();
     let lowered = format!("--update.download-size={}B", held_bytes / 2);
     let second = deployment.update(&[&own_setting, &lowered]);
-    assert_eq!(second.status.code(), Some(0), "{second:?}");
+    assert_eq!(second.status.code(), Some(0), "{REQUIREMENT}: {second:?}");
 }
 
 #[test]
@@ -1030,6 +1381,49 @@ fn a_held_own_database_whose_name_is_not_text_refuses_the_update() {
 }
 
 #[test]
+fn an_image_folder_too_long_for_the_partial_link_is_refused_and_the_next_update_proceeds() {
+    const REQUIREMENT: &str =
+        "debar update Publishes A Folder's Signed Databases As One Generation At image.path";
+    const LONGEST_FOLDER_WITH_ROOM: usize = 4_060;
+    let deployment = Deployment::new("long-image-folder", &["main.cvd", "main-63.cvd.sign"]);
+    let root = fs::canonicalize(&deployment.root).unwrap();
+    let too_long = folder_of_length(&root, 'a', LONGEST_FOLDER_WITH_ROOM + 1).join("image");
+    let refused = deployment.update(&[&format!("--image.path={}", too_long.display())]);
+    assert_eq!(
+        refused.status.code(),
+        Some(REFUSED),
+        "{REQUIREMENT}: {refused:?}"
+    );
+    assert!(
+        text(&refused.stderr).contains("too long"),
+        "{REQUIREMENT}: {refused:?}"
+    );
+    assert!(!too_long.exists(), "{REQUIREMENT}");
+
+    let longest = folder_of_length(&root, 'b', LONGEST_FOLDER_WITH_ROOM).join("image");
+    let output = deployment.update(&[&format!("--image.path={}", longest.display())]);
+    assert_eq!(output.status.code(), Some(0), "{REQUIREMENT}: {output:?}");
+    assert!(longest.is_file(), "{REQUIREMENT}");
+}
+
+fn folder_of_length(root: &Path, letter: char, length: usize) -> PathBuf {
+    const LONGEST_NAME: usize = 200;
+    let mut folder = root.to_path_buf();
+    loop {
+        let remaining = length - folder.as_os_str().len();
+        assert_ne!(remaining, 1, "no name fits in one byte after a separator");
+        let name = match remaining {
+            0 => return folder,
+            1..=201 => remaining - 1,
+            202 => LONGEST_NAME / 2,
+            _ => LONGEST_NAME,
+        };
+        folder.push(letter.to_string().repeat(name));
+        fs::create_dir(&folder).unwrap();
+    }
+}
+
+#[test]
 fn a_publication_refused_before_its_rename_leaves_no_unpublished_generation() {
     let deployment = Deployment::new("publication-refused", &EVERY_PINNED_FILE);
     fs::create_dir(&deployment.image_path).unwrap();
@@ -1044,6 +1438,7 @@ fn a_publication_refused_before_its_rename_leaves_no_unpublished_generation() {
     let generations: Vec<String> = fs::read_dir(deployment.directory.join("generations"))
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.len() == 20)
         .collect();
     assert!(
         generations.is_empty(),
@@ -1052,7 +1447,7 @@ fn a_publication_refused_before_its_rename_leaves_no_unpublished_generation() {
     let left_links: Vec<String> = fs::read_dir(deployment.image_path.parent().unwrap())
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .filter(|name| name.starts_with(".image.partial-"))
+        .filter(|name| name.starts_with(".debar-publishing-"))
         .collect();
     assert!(
         left_links.is_empty(),
@@ -1061,28 +1456,95 @@ fn a_publication_refused_before_its_rename_leaves_no_unpublished_generation() {
 }
 
 #[test]
-fn the_sweep_of_abandoned_publication_links_removes_only_links_to_this_store_s_generations() {
-    let deployment = Deployment::new("partial-link-sweep", &["main.cvd", "main-63.cvd.sign"]);
-    let first = deployment.update(&[]);
-    assert_eq!(first.status.code(), Some(0), "{first:?}");
-    let folder = deployment.image_path.parent().unwrap().to_path_buf();
-    let generation_image = deployment
-        .generation_of_the_published_image()
-        .unwrap()
-        .join("compiled")
-        .join("image");
-    let abandoned = folder.join(".image.partial-0123456789abcdef");
-    fs::hard_link(&generation_image, &abandoned).unwrap();
-    let another_deployment_s = folder.join(".image.partial-fedcba9876543210");
-    fs::write(&another_deployment_s, b"another deployment's image").unwrap();
-    let unrelated = folder.join(".image.partial-notes");
-    fs::write(&unrelated, b"the operator's own file").unwrap();
-    let output = deployment.update(&["--update.max-age=1s"]);
-    assert_eq!(output.status.code(), Some(REFUSED), "{output:?}");
-    assert!(!abandoned.exists(), "the abandoned link is swept");
-    assert_eq!(
-        fs::read(&another_deployment_s).unwrap(),
-        b"another deployment's image"
+fn a_publication_whose_partial_link_cannot_be_removed_keeps_its_generation_until_the_link_is_removed()
+ {
+    const REQUIREMENT: &str = "A Publication Whose Partial Link Cannot Be Removed Keeps Its Generation Until The Link Is Removed";
+    let deployment = Deployment::new("partial-link-left", &["main.cvd", "main-63.cvd.sign"]);
+    let own = deployment.root.join("own");
+    fs::create_dir(&own).unwrap();
+    fs::set_permissions(&own, Permissions::from_mode(0o755)).unwrap();
+    let own_setting = format!("--update.own-databases={}", own.display());
+    let elsewhere = deployment.root.join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    fs::set_permissions(&elsewhere, Permissions::from_mode(0o755)).unwrap();
+    let not_recorded = elsewhere.join(".debar-publishing-fedcba9876543210");
+    fs::write(&not_recorded, b"not this store's link").unwrap();
+    let generations_folder = deployment.directory.join("generations");
+    let mut round = 0_u32;
+    let mut update = |change_own_databases: bool| {
+        if change_own_databases {
+            round += 1;
+            fs::write(
+                own.join("own.hdb"),
+                format!("{}:{round}:{OWN_SIGNATURE_NAME}.{round}\n", "0".repeat(32)),
+            )
+            .unwrap();
+        }
+        let output = deployment.update(&[&own_setting]);
+        assert_eq!(output.status.code(), Some(0), "{REQUIREMENT}: {output:?}");
+        deployment.generation_of_the_published_image().unwrap()
+    };
+    let leave_a_partial_link_to = |generation: &Path, folder: &Path| {
+        let name = generation.file_name().unwrap().to_str().unwrap();
+        fs::remove_file(generations_folder.join(format!("{name}.published"))).unwrap();
+        let link = folder.join(".debar-publishing-0123456789abcdef");
+        fs::hard_link(generation.join("compiled").join("image"), &link).unwrap();
+        fs::write(
+            generations_folder.join(format!("{name}.publishing")),
+            link.as_os_str().as_encoded_bytes(),
+        )
+        .unwrap();
+        link
+    };
+
+    update(true);
+    let kept = update(true);
+    let current = update(true);
+    let link = leave_a_partial_link_to(&kept, &elsewhere);
+    assert!(kept.is_dir(), "{REQUIREMENT}");
+    assert_eq!(update(false), current, "{REQUIREMENT}: nothing new");
+    assert!(!link.exists(), "{REQUIREMENT}: nothing new, the link goes");
+    assert!(
+        !kept.exists(),
+        "{REQUIREMENT}: nothing new, then the generation"
     );
-    assert_eq!(fs::read(&unrelated).unwrap(), b"the operator's own file");
+
+    let kept = update(true);
+    update(true);
+    let link = leave_a_partial_link_to(&kept, &elsewhere);
+    let published = update(true);
+    assert_ne!(published, kept, "{REQUIREMENT}");
+    assert!(!link.exists(), "{REQUIREMENT}: publishing, the link goes");
+    assert!(
+        !kept.exists(),
+        "{REQUIREMENT}: publishing, then the generation"
+    );
+    assert_eq!(
+        fs::read(&not_recorded).unwrap(),
+        b"not this store's link",
+        "{REQUIREMENT}"
+    );
+
+    let kept = update(true);
+    update(true);
+    let through = deployment.root.join("through");
+    std::os::unix::fs::symlink(&elsewhere, &through).unwrap();
+    let recorded_link = leave_a_partial_link_to(&kept, &through);
+    let link = elsewhere.join(recorded_link.file_name().unwrap());
+    fs::remove_file(&through).unwrap();
+    std::os::unix::fs::symlink(&through, &through).unwrap();
+    let before = deployment.published();
+    let failed = deployment.update(&[&own_setting]);
+    assert_ne!(failed.status.code(), Some(0), "{REQUIREMENT}: {failed:?}");
+    assert_eq!(deployment.published(), before, "{REQUIREMENT}");
+    assert!(
+        link.exists(),
+        "{REQUIREMENT}: the link stays while it cannot be removed"
+    );
+    assert!(kept.is_dir(), "{REQUIREMENT}: so does its generation");
+    fs::remove_file(&through).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &through).unwrap();
+    update(false);
+    assert!(!link.exists(), "{REQUIREMENT}: once it can, the link goes");
+    assert!(!kept.exists(), "{REQUIREMENT}: then the generation");
 }
