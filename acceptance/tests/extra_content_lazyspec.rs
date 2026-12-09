@@ -509,3 +509,45 @@ fn every_switch_flipped_from_its_default() -> Vec<String> {
     assert!(flipped.len() >= 4, "{text}");
     flipped
 }
+
+#[test]
+fn limits_file_size_bounds_an_object_decompressed_from_extra_content_as_from_required_content() {
+    let member = text_holding(
+        b"MEMBERBODY",
+        "a member larger than the file-size ceiling",
+        2_000,
+    );
+    let (directory, compiled) = databases("extra-file-size", &member, b"nothing holds this");
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::best());
+    std::io::Write::write_all(&mut encoder, &member).unwrap();
+    let gzip = encoder.finish().unwrap();
+    let ceiling = 16 * 1024;
+    assert!(gzip.len() < ceiling && member.len() > ceiling);
+    let carried = self_extractor(&rar_archive(
+        Format::Rar5,
+        &[Entry::file("member.gz", &gzip)],
+    ));
+
+    for (scanned, content) in [(&gzip, "required"), (&carried, "extra")] {
+        let unbounded = debar_scan(&directory, &compiled.image, scanned, &[]);
+        let bounded = debar_scan(
+            &directory,
+            &compiled.image,
+            scanned,
+            &["--limits.file-size=16KiB"],
+        );
+
+        assert!(
+            unbounded.detections.contains(&MEMBER.to_owned()),
+            "{content}: {:?}",
+            unbounded.detections
+        );
+        assert!(
+            !bounded.detections.contains(&MEMBER.to_owned())
+                && bounded.limits_named.contains(&"file-size".to_owned()),
+            "{content}: {:?} {:?}",
+            bounded.detections,
+            bounded.limits_named
+        );
+    }
+}
