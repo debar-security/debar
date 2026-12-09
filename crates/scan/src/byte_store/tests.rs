@@ -503,7 +503,7 @@ fn a_store_that_refuses_when_memory_is_full_keeps_within_memory_and_never_spills
     let held = ProducedBytesHeld::default();
     let most_held = 4 * CHUNK_LENGTH;
     let kept = KeptBytes::new(
-        WhenMemoryIsFull::Refuse,
+        WhenMemoryIsFull::Refuse(debar_formats::Limit::ExtraSize),
         KeptBytesSettings {
             most_held: Some(most_held),
             kept_bound: None,
@@ -526,9 +526,7 @@ fn a_store_that_refuses_when_memory_is_full_keeps_within_memory_and_never_spills
     let mut production = kept.produce().unwrap();
     assert!(matches!(
         production.write(&too_much),
-        Err(StoreError::Refused(
-            debar_formats::Limit::MostProducedBytesHeld
-        ))
+        Err(StoreError::Refused(debar_formats::Limit::ExtraSize))
     ));
     drop(production);
     assert_eq!(kept.chunks_spilled(), 0);

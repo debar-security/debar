@@ -180,6 +180,7 @@ fn scan_stopped_by(
     let ledger = Ledger::new(&settings.limits, stop);
     let layers = Layers::with_top_level(object, ledger.shared_work());
     let held_by_modules = ProducedBytesHeld::default();
+    let held_beyond_the_reference = ProducedBytesHeld::default();
     let kept = KeptBytes::new(
         WhenMemoryIsFull::Spill(Arc::clone(settings.spill.0)),
         settings.kept_bytes_settings(),
@@ -190,13 +191,13 @@ fn scan_stopped_by(
         stop.cloned(),
     );
     let extra_kept = KeptBytes::new(
-        WhenMemoryIsFull::Refuse,
+        WhenMemoryIsFull::Refuse(Limit::ExtraSize),
         KeptBytesSettings {
             most_held: Some(settings.limits.extra_content.most_bytes_held),
             kept_bound: None,
             refused_past: None,
         },
-        &held_by_modules,
+        &held_beyond_the_reference,
     );
     let mut scan = Scan {
         image,
@@ -216,6 +217,7 @@ fn scan_stopped_by(
         facts: Vec::new(),
         not_scanned: Vec::new(),
         held_by_modules,
+        held_beyond_the_reference,
         decoder_history_held: DecoderHistoryHeld::default(),
         kept: &kept,
         extra_kept: &extra_kept,
@@ -364,6 +366,7 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     facts: Vec<ObjectFact>,
     not_scanned: Vec<ContentNotScanned>,
     held_by_modules: ProducedBytesHeld,
+    held_beyond_the_reference: ProducedBytesHeld,
     decoder_history_held: DecoderHistoryHeld,
     kept: &'b KeptBytes,
     extra_kept: &'b KeptBytes,
@@ -422,8 +425,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
 
     fn each_waiting_object_scanned(&mut self) -> Result<Flow, ScanFailure> {
         while let Some(waiting) = self.waiting.pop_front() {
-            let held_while_scanned =
-                ChargedRoom::charged_to(&self.held_by_modules, self.extra_bytes_waiting);
+            let held_while_scanned = ChargedRoom::charged_to(self.held(), self.extra_bytes_waiting);
             let bytes_held = waiting.bytes_held;
             let parent = waiting.place.parent();
             let scanned = self.waiting_object_scanned(waiting);
@@ -912,11 +914,13 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             },
             last_part,
             self.ledger.shared_work(),
-            &self.held_by_modules,
+            self.held(),
             &self.decoder_history_held,
         );
         Ok(context
             .keeping_produced_bytes_in(self.store())
+            .keeping_bytes_beyond_the_reference_in(self.extra_kept)
+            .leaving_no_place_beyond_the_reference(self.no_place_beyond_the_reference())
             .metering_work_beyond_the_reference_by(self.extra_work)
             .treating_unproved_extra_content(self.unproved_extra_content)
             .watching_the_room_of(room))
@@ -929,6 +933,23 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         }
     }
 
+    const fn held(&self) -> &ProducedBytesHeld {
+        match self.content {
+            Content::Required => &self.held_by_modules,
+            Content::Extra => &self.held_beyond_the_reference,
+        }
+    }
+
+    fn no_place_beyond_the_reference(&self) -> Option<Limit> {
+        match self.content {
+            Content::Required => self.no_place_in_the_queue(),
+            Content::Extra => self
+                .admission_a_level_below(0)
+                .err()
+                .map(|limit| self.as_reached(limit)),
+        }
+    }
+
     fn room_to_produce(&self) -> u64 {
         self.room_free_now()
             .saturating_add(self.store().memory_it_can_give_back())
@@ -936,7 +957,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
 
     fn room_free_now(&self) -> u64 {
         self.room_beside_what_modules_hold()
-            .saturating_sub(self.held_by_modules.bytes())
+            .saturating_sub(self.held().bytes())
     }
 
     fn room_made_for(&self, bytes: u64) -> u64 {
@@ -1024,7 +1045,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             return Ok(Child::Queued);
         }
         let (bytes, produced) = self.part_bytes(part.bytes)?;
-        let held = (produced > 0).then(|| ChargedRoom::charged_to(&self.held_by_modules, produced));
+        let held = (produced > 0).then(|| ChargedRoom::charged_to(self.held(), produced));
         match part.role {
             PartRole::Child { kind, found_by } => self.found_child(
                 found_by,

@@ -1329,6 +1329,21 @@ fn an_image_only_debar_unpacks_is_extra_content_and_one_the_reference_unpacks_is
             named(&left_out, "findings", "limit").contains(&"extra-files".to_owned()),
             "{case}: {left_out}"
         );
+        let no_required_room = scanned_natively(
+            &directory,
+            &compiled.image,
+            &contents,
+            &["--memory.produced-bytes=0B", "--spill.space=0B"],
+        );
+        assert_eq!(
+            named(&no_required_room, "detections", "name"),
+            unpacked_found,
+            "{case}: {no_required_room}"
+        );
+        assert!(
+            named(&no_required_room, "findings", "limit").is_empty(),
+            "{case}: {no_required_room}"
+        );
     }
     let scanned = scanned_natively(
         &directory,

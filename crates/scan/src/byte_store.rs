@@ -42,7 +42,7 @@ pub struct KeptBytesSettings {
 #[derive(Clone)]
 pub enum WhenMemoryIsFull {
     Spill(Arc<ProcessSpill>),
-    Refuse,
+    Refuse(Limit),
 }
 
 pub struct KeptBytes {
@@ -317,7 +317,7 @@ impl Stack {
         }
         match self.when_full {
             WhenMemoryIsFull::Spill(_) => self.spill_chunk(index),
-            WhenMemoryIsFull::Refuse => Err(StoreError::Refused(Limit::MostProducedBytesHeld)),
+            WhenMemoryIsFull::Refuse(limit) => Err(StoreError::Refused(limit)),
         }
     }
 
@@ -357,7 +357,7 @@ impl Stack {
     fn memory_it_can_give_back(&self) -> u64 {
         match self.when_full {
             WhenMemoryIsFull::Spill(_) => self.chunks_held.saturating_mul(CHUNK_LENGTH),
-            WhenMemoryIsFull::Refuse => 0,
+            WhenMemoryIsFull::Refuse(_) => 0,
         }
     }
 
@@ -382,9 +382,16 @@ impl Stack {
         Ok(())
     }
 
+    const fn limit_when_full(&self) -> Limit {
+        match self.when_full {
+            WhenMemoryIsFull::Spill(_) => Limit::MostProducedBytesHeld,
+            WhenMemoryIsFull::Refuse(limit) => limit,
+        }
+    }
+
     fn room_charged_for_a_chunk(&mut self) -> Result<ChargedRoom, StoreError> {
         if !self.room_to_hold_a_chunk() {
-            return Err(StoreError::Refused(Limit::MostProducedBytesHeld));
+            return Err(StoreError::Refused(self.limit_when_full()));
         }
         self.chunks_held = self.chunks_held.saturating_add(1);
         Ok(ChargedRoom::charged_to(&self.held, CHUNK_LENGTH))
@@ -393,7 +400,7 @@ impl Stack {
     fn room_to_hold_a_chunk(&self) -> bool {
         let working_memory = match self.when_full {
             WhenMemoryIsFull::Spill(_) => MEMORY_THE_STORE_WORKS_IN,
-            WhenMemoryIsFull::Refuse => 0,
+            WhenMemoryIsFull::Refuse(_) => 0,
         };
         self.settings.most_held.is_none_or(|most| {
             self.held
@@ -409,7 +416,7 @@ impl Stack {
             return Ok(());
         }
         let WhenMemoryIsFull::Spill(spill) = &self.when_full else {
-            return Err(StoreError::Refused(Limit::MostProducedBytesHeld));
+            return Err(StoreError::Refused(self.limit_when_full()));
         };
         let file = spill.file_for_a_scan().map_err(StoreError::Fault)?;
         self.spilled = Some(Box::new(Spilled {
@@ -425,7 +432,7 @@ impl Stack {
             None => {
                 let held = match self.when_full {
                     WhenMemoryIsFull::Spill(_) => None,
-                    WhenMemoryIsFull::Refuse => Some(self.room_charged_for_a_chunk()?),
+                    WhenMemoryIsFull::Refuse(_) => Some(self.room_charged_for_a_chunk()?),
                 };
                 self.chunks.push(Chunk::InMemory {
                     bytes: Vec::with_capacity(CHUNK_BYTES),

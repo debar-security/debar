@@ -9,6 +9,7 @@ mod working_image;
 use debar_image::{EngineFeature, FoundBy, ObjectKind};
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::byte_store::StoreError;
 use crate::context::ModuleContext;
 use crate::executable_layout::{PackingLayout, PackingSection, narrow_packing_layout};
 use crate::facts::Unsupported;
@@ -76,11 +77,21 @@ impl<'o> PartSource<'o> for UnpackedChild<'o> {
         let Some((working_image, unpacked, found_by)) = unpacked_image(&object, context)? else {
             return Ok(None);
         };
-        let mut production = context.produce()?;
+        let production = match found_by {
+            FoundBy::TheReference => context.produce(),
+            FoundBy::DebarAlone => context.produce_beyond_the_reference(),
+        };
+        let Some(mut production) = kept_where_found(found_by, production, context)? else {
+            return Ok(None);
+        };
         let written = unpacked.write_from(&working_image, &mut |bytes| production.write(bytes));
         drop(working_image);
         match written {
-            Some(written) => written?,
+            Some(written) => {
+                if kept_where_found(found_by, written, context)?.is_none() {
+                    return Ok(None);
+                }
+            }
             None => return Ok(None),
         }
         Ok(Some(ModuleOutput::Part(Part {
@@ -90,6 +101,24 @@ impl<'o> PartSource<'o> for UnpackedChild<'o> {
                 found_by,
             },
         })))
+    }
+}
+
+fn kept_where_found<T>(
+    found_by: FoundBy,
+    kept: Result<T, StoreError>,
+    context: &mut ModuleContext,
+) -> Result<Option<T>, ModuleError> {
+    match (found_by, kept) {
+        (_, Ok(kept)) => Ok(Some(kept)),
+        (FoundBy::DebarAlone, Err(StoreError::Refused(limit))) => {
+            context.reached_silently(limit);
+            Ok(None)
+        }
+        (FoundBy::TheReference, Err(refused @ StoreError::Refused(_)))
+        | (FoundBy::TheReference | FoundBy::DebarAlone, Err(refused @ StoreError::Fault(_))) => {
+            Err(ModuleError::Store(refused))
+        }
     }
 }
 
@@ -223,6 +252,7 @@ fn unpacked_image(
             unpacked_address: pair.unpacked.virtual_address,
             packed_address: pair.packed.virtual_address,
             work_beyond_the_reference: work_beyond_the_reference.as_ref(),
+            no_place_beyond_the_reference: context.no_place_beyond_the_reference(),
         },
         &mut image,
     );
@@ -244,6 +274,10 @@ fn unpacked_image(
         }
         Outcome::NamedButNotDecoded => {
             context.reached_silently(Limit::DamagedStructure);
+            Ok(None)
+        }
+        Outcome::LeftOutBeyondTheReference(limit) => {
+            context.reached_silently(limit);
             Ok(None)
         }
         Outcome::NothingNamedNorDecoded | Outcome::WorkBeyondTheReferenceRanOut => Ok(None),

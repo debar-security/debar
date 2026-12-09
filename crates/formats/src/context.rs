@@ -40,7 +40,9 @@ pub struct ModuleContext<'s> {
     produced_bytes_held: ProducedBytesHeld,
     decoder_history_held: DecoderHistoryHeld,
     store: Option<&'s dyn ByteStore>,
+    store_beyond_the_reference: Option<&'s dyn ByteStore>,
     work_beyond_the_reference: Option<&'s dyn WorkBeyondTheReference>,
+    no_place_beyond_the_reference: Option<Limit>,
     unproved_extra_content: UnprovedExtraContent,
 }
 
@@ -130,7 +132,9 @@ impl<'s> ModuleContext<'s> {
             produced_bytes_held: produced_bytes_held.clone(),
             decoder_history_held: decoder_history_held.clone(),
             store: None,
+            store_beyond_the_reference: None,
             work_beyond_the_reference: None,
+            no_place_beyond_the_reference: None,
             unproved_extra_content: UnprovedExtraContent::LeftOut,
         }
     }
@@ -174,6 +178,30 @@ impl<'s> ModuleContext<'s> {
     pub fn keeping_produced_bytes_in(mut self, store: &'s dyn ByteStore) -> Self {
         self.store = Some(store);
         self
+    }
+
+    #[must_use]
+    pub fn keeping_bytes_beyond_the_reference_in(mut self, store: &'s dyn ByteStore) -> Self {
+        self.store_beyond_the_reference = Some(store);
+        self
+    }
+
+    #[must_use]
+    pub const fn leaving_no_place_beyond_the_reference(mut self, because: Option<Limit>) -> Self {
+        self.no_place_beyond_the_reference = because;
+        self
+    }
+
+    #[must_use]
+    pub const fn no_place_beyond_the_reference(&self) -> Option<Limit> {
+        self.no_place_beyond_the_reference
+    }
+
+    pub fn produce_beyond_the_reference(&self) -> Result<Box<dyn Production>, StoreError> {
+        match self.store_beyond_the_reference {
+            Some(store) => store.produce(),
+            None => Err(StoreError::Refused(Limit::ExtraSize)),
+        }
     }
 
     pub fn produce(&self) -> Result<Box<dyn Production>, StoreError> {

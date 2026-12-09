@@ -1,6 +1,7 @@
 use debar_image::FoundBy;
 use debar_matching::WorkMeter;
 
+use crate::limits::Limit;
 use crate::upx_packed_executables::image_fields::u32_at;
 use crate::upx_packed_executables::lzma_streams::{
     LZMA_IMPORT_POINTER_PLACES, LzmaDecoding, LzmaStub, LzmaStubForm, lzma_decoded, lzma_skew,
@@ -23,6 +24,7 @@ pub struct PackedExecutable<'p> {
     pub unpacked_address: u32,
     pub packed_address: u32,
     pub work_beyond_the_reference: Option<&'p WorkMeter>,
+    pub no_place_beyond_the_reference: Option<Limit>,
 }
 
 pub enum Outcome {
@@ -33,6 +35,7 @@ pub enum Outcome {
     NothingNamedNorDecoded,
     WorkRanOut,
     WorkBeyondTheReferenceRanOut,
+    LeftOutBeyondTheReference(Limit),
 }
 
 const NRV2B_DECOMPRESSOR: [u8; 24] = [
@@ -94,6 +97,11 @@ pub fn unpacked(executable: &PackedExecutable<'_>, image: &mut WorkingImage<'_, 
             }
         }
     }
+    if let Some(limit) = executable.no_place_beyond_the_reference
+        && tries_beyond_the_reference(executable, &tries.by_debar_alone, stub.as_ref())
+    {
+        return Outcome::LeftOutBeyondTheReference(limit);
+    }
     let outcome = match executable.work_beyond_the_reference {
         Some(beyond) => image.charging_beyond_the_reference(beyond, |image| {
             unpacked_beyond_the_reference(executable, image, &tries.by_debar_alone, stub.as_ref())
@@ -106,6 +114,17 @@ pub fn unpacked(executable: &PackedExecutable<'_>, image: &mut WorkingImage<'_, 
         return Outcome::WorkBeyondTheReferenceRanOut;
     }
     outcome
+}
+
+fn tries_beyond_the_reference(
+    executable: &PackedExecutable<'_>,
+    tries: &[(NrvStream, u32)],
+    stub: Option<&LzmaStub>,
+) -> bool {
+    !tries.is_empty()
+        || stub.is_some_and(|stub| {
+            stub.form == LzmaStubForm::WrittenByLaterUpx && stub.output_length <= executable.room
+        })
 }
 
 fn unpacked_beyond_the_reference(
