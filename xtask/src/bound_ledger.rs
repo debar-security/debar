@@ -10,7 +10,7 @@ pub struct RecordedBound {
     pub basis: Basis,
 }
 
-pub const LEDGER: [RecordedBound; 87] = [
+pub const LEDGER: [RecordedBound; 88] = [
     RecordedBound {
         path: "crates/formats/src/bzip2_stream.rs",
         name: "LARGEST_LEVEL",
@@ -541,6 +541,13 @@ pub const LEDGER: [RecordedBound; 87] = [
         name: "LARGEST_POSITION_STATES",
         basis: Basis::Format {
             fact: "LZMA position bits are at most 4, so there are at most 16 position states",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/lzma_decoder.rs",
+        name: "LARGEST_LITERAL_STATE_BITS",
+        basis: Basis::Format {
+            fact: "LZMA literal context bits are at most 8 and literal position bits at most 4, so literal states take at most 12 bits and the probability tables at most 0x300 << 12 two-byte literal probabilities plus the fixed ones, about 6.3 MB, reserved fallibly; a SWF file's memory.decoder bounds its history alone",
         },
     },
     RecordedBound {
