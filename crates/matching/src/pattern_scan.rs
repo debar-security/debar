@@ -31,6 +31,7 @@ use crate::released_bytes::{
     ObjectSource, Reach, each_window_of_released, each_window_of_starts, starts_held,
 };
 use crate::second_pass_search::{ArmedGroup, SecondPassSearch};
+use crate::types_found::{TypeFindsHeld, TypesFound};
 use crate::verification::{PositionSet, RetainedBytes, anchor_rules_out, earliest_end};
 use crate::whole_object::{ChargedObjectBytes, WholeObject};
 use crate::work_meter::{ByteWork, WorkMeter};
@@ -49,6 +50,7 @@ pub struct PatternSettings<'s> {
     pub unwanted_categories: UnwantedCategories<'s>,
     pub every_match: bool,
     pub largest_object_for_regular_expressions: Option<u64>,
+    pub most_files: Option<u64>,
     pub bounds: &'s MatchingBounds,
 }
 
@@ -59,6 +61,7 @@ impl Default for PatternSettings<'_> {
             unwanted_categories: UnwantedCategories::default(),
             every_match: false,
             largest_object_for_regular_expressions: None,
+            most_files: None,
             bounds: &MatchingBounds::DEFAULT,
         }
     }
@@ -113,6 +116,7 @@ pub struct PatternOutcomes {
     pub matched_groups: MatchedGroups,
     pub regular_expressions_skipped: bool,
     pub waiting_candidates_given_up: bool,
+    pub type_finds: TypeFindsHeld,
     pub backtracking_bounds_reached: Vec<BacktrackingBound>,
     pub second_pass: Option<SecondPassRoute>,
 }
@@ -1049,7 +1053,7 @@ pub struct PatternScan<'i, 'm, 'r> {
     selection_filter: Option<SelectionFilter<'m>>,
     found: Vec<Found>,
     matched_before: Vec<(usize, LogicalFindings)>,
-    types_found: Vec<TypeFound>,
+    types_found: TypesFound,
     types_found_at_every_offset: bool,
     type_weighing: TypeWeighing,
     stop_once_past: Option<u64>,
@@ -1222,7 +1226,10 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             selection_filter,
             found,
             matched_before: logical_before,
-            types_found: Vec::new(),
+            types_found: TypesFound::new(
+                request.settings.most_files,
+                request.settings.bounds.held_type_finds,
+            ),
             types_found_at_every_offset: matches!(
                 request.selection,
                 GroupSelection::ForKindRecognisingTypes(_)
@@ -1505,15 +1512,17 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                 break;
             }
         }
-        self.types_found.sort_by_key(|found| found.offset);
+        let types_found_ended = self.types_found.ended();
+        let types_found = self.types_found.in_offset_order();
         if self.stopped || self.stop_once_past.is_some() {
             return Ok(PatternOutcomes {
                 detections,
-                types_found: self.types_found,
+                types_found,
                 logical: LogicalFindings::default(),
                 matched_groups: MatchedGroups::default(),
                 regular_expressions_skipped: self.regular_expressions.skipped_for_size,
                 waiting_candidates_given_up: self.waiting_far == WaitingFar::GivenUpPastTheBound,
+                type_finds: types_found_ended,
                 backtracking_bounds_reached: self.regular_expressions.bounds_reached,
                 second_pass: self.second_pass,
             });
@@ -1523,11 +1532,12 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         let matched_groups = self.matched_groups(each_group_logical);
         Ok(PatternOutcomes {
             detections,
-            types_found: self.types_found,
+            types_found,
             logical,
             matched_groups,
             regular_expressions_skipped: self.regular_expressions.skipped_for_size,
             waiting_candidates_given_up: self.waiting_far == WaitingFar::GivenUpPastTheBound,
+            type_finds: types_found_ended,
             backtracking_bounds_reached: self.regular_expressions.bounds_reached,
             second_pass: self.second_pass,
         })
@@ -2759,10 +2769,18 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                     .required
                     .is_none_or(|required| required == self.kind)
                 {
-                    self.types_found.push(TypeFound {
-                        kind: finding.found,
-                        offset: candidate.first_start,
-                    });
+                    let group = self
+                        .groups
+                        .get(candidate.group)
+                        .map_or(SignatureGroup(u32::MAX), |group| group.id);
+                    let (image, matched_as) = (self.image, self.kind);
+                    self.types_found.found(
+                        image,
+                        group,
+                        finding.found,
+                        candidate.first_start,
+                        || image.type_reorder_reach(matched_as),
+                    )?;
                     self.weigh_type_found(candidate.group, signature, finding.found)?;
                 }
             }

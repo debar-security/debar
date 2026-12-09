@@ -79,6 +79,25 @@ impl DecoderHistory {
         self.written.get(range)
     }
 
+    pub fn written_and_never_written(
+        &self,
+        range: std::ops::Range<usize>,
+    ) -> Option<(&[u8], usize)> {
+        if range.end > self.length || range.start > range.end {
+            return None;
+        }
+        let written_end = range.end.min(self.written.len());
+        let written = self
+            .written
+            .get(range.start.min(written_end)..written_end)
+            .unwrap_or_default();
+        let never_written = range
+            .end
+            .saturating_sub(range.start)
+            .saturating_sub(written.len());
+        Some((written, never_written))
+    }
+
     pub fn bytes_mut(&mut self, range: std::ops::Range<usize>) -> Option<&mut [u8]> {
         self.written_up_to(range.end)?;
         self.written.get_mut(range)

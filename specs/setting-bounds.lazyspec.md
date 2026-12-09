@@ -63,9 +63,15 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 ## memory.produced-bytes Leaves An Xz File, A 7z Member And A CAB File Decoded Once
 
 - An xz file, a 7z member and an MSZIP CAB file, each decoding to more than 1 MiB, give the same detections and verdict at `0B` as at the default while the spill holds their content; a spill that fails gives the error record of `scan-results`.
-- At `0B` each is decoded once: the scan reads no more of the file, and spends no more of its time limit decoding it, than at the default.
+- At `0B` each is decoded once: the scan reads no more of the file than at the default, and spends no more of its time limit than at the default but for the pages it opens from the spill.
 - An xz block that refers back beyond `memory.decoder` is decoded again from the block's start up to that point, at any value.
 - Content inside it that is produced again, such as a PDF stream through its filters, is charged to `limits.scan-time` each time it is produced, so it can spend more at `0B`.
+
+## Each Page Opened From The Spill Counts Its Measured Cost Against The Scan Time Limit
+
+- Each page of produced content opened from the spill, to read it or to write into it, counts 136 units against the scan time limit, on top of the read's own share; a page the store already has open counts nothing more.
+- A scan that spills nothing is charged as if there were no spill.
+- 136 units take at least as long as opening a page from the spill took on the x86_64 and arm64 machines measured, so a scan made wholly of reads from the spill there reaches its time limit within twice the limit in wall-clock time.
 
 ## memory.produced-bytes At 0B Lets A Scan's Observer Start Or Wait For Another Scan That Spills
 
@@ -127,6 +133,15 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 
 - The second pass over an object holds at most this many of the programs the first pass armed.
 - A logical signature whose subsignature is matched in the second pass is detected at `0`, `1`, the default and `unbounded`.
+
+## memory.type-finds Bounds The Type Finds Held At Offsets And Keeps Every Detection
+
+- One object's matching holds at most this many finds of types acted on at an offset beyond the earliest of each kind the scan may take; past it, further finds are not held, `type-finds` is named among the limits reached and the scan is not complete.
+- A detection found in that object, before or after the bound is reached, is still reported.
+- A file listed as a false positive that reaches the bound is trusted, like one that reaches any other limit leaving content unread.
+- The earliest finds of each kind that the scan may take never count against it.
+- Allowed more, the same file names no limit and the scan is complete.
+- It takes a whole number, or `unbounded`.
 
 ## memory.waiting-candidates Bounds The Candidates Kept Waiting For Bytes Far Ahead
 
