@@ -53,11 +53,12 @@ fn switch_while_a_scan_holds_the_older(
     scan_everything(&scanner, &contents)?;
     scan_everything(&scanner, &contents)?;
     let one_image = private_bytes()?;
-    let (started, has_started) = mpsc::channel();
-    let (release, released) = mpsc::channel();
     let per_scan = scanner.per_scan_settings(&[])?;
+    let per_scan = &per_scan;
     let two_images = thread::scope(|scope| -> Outcome<u64> {
-        let holding = scope.spawn(|| {
+        let (started, has_started) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        let holding = scope.spawn(move || {
             per_scan.scan_stream(
                 &mut HeldUntilReleased {
                     started,

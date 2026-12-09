@@ -96,7 +96,15 @@ impl Read for HeldOpen {
     }
 }
 
-fn held_open() -> (HeldOpen, mpsc::Receiver<()>, mpsc::Sender<()>) {
+struct ReleasedOnDrop(mpsc::Sender<()>);
+
+impl ReleasedOnDrop {
+    fn release(self) -> Checked<()> {
+        Ok(self.0.send(())?)
+    }
+}
+
+fn held_open() -> (HeldOpen, mpsc::Receiver<()>, ReleasedOnDrop) {
     let (started, has_started) = mpsc::channel();
     let (release, released) = mpsc::channel();
     (
@@ -106,7 +114,7 @@ fn held_open() -> (HeldOpen, mpsc::Receiver<()>, mpsc::Sender<()>) {
             rest: EVERY_SIGNATURE,
         },
         has_started,
-        release,
+        ReleasedOnDrop(release),
     )
 }
 
@@ -221,11 +229,12 @@ fn every_result_names_the_one_image_its_scan_used() -> Checked<()> {
     let image = Image::open(&at, &settings(&[NEVER_DUE])?)?;
     let scanner = Scanner::new(&image, settings(&[NEVER_DUE])?)?;
 
-    let (mut held, has_started, release) = held_open();
     let per_scan = scanner.per_scan_settings(&[])?;
+    let per_scan = &per_scan;
     thread::scope(|scope| -> Checked<()> {
+        let (mut held, has_started, release) = held_open();
         let started_on_alpha =
-            scope.spawn(|| per_scan.scan_stream(&mut held, PathBuf::from("started on alpha")));
+            scope.spawn(move || per_scan.scan_stream(&mut held, PathBuf::from("started on alpha")));
         has_started.recv_timeout(LONGEST_WAIT)?;
         publish(&images.beta, &at)?;
         assert!(
@@ -237,7 +246,7 @@ fn every_result_names_the_one_image_its_scan_used() -> Checked<()> {
             (found, provenance.image),
             (vec![BETA.to_owned()], beta.clone())
         );
-        release.send(())?;
+        release.release()?;
         let (result, provenance) = started_on_alpha.join().map_err(|_| "the scan panicked")?;
         assert_eq!(
             (detections(&result), provenance.image),
@@ -299,11 +308,12 @@ fn a_scanner_holds_at_most_two_images() -> Checked<()> {
     let image = Image::open(&at, &settings(&[NEVER_DUE])?)?;
     let scanner = Scanner::new(&image, settings(&[NEVER_DUE])?)?;
 
-    let (mut held, has_started, release) = held_open();
     let per_scan = scanner.per_scan_settings(&[])?;
+    let per_scan = &per_scan;
     thread::scope(|scope| -> Checked<()> {
+        let (mut held, has_started, release) = held_open();
         let holding_alpha =
-            scope.spawn(|| per_scan.scan_stream(&mut held, PathBuf::from("holding alpha")));
+            scope.spawn(move || per_scan.scan_stream(&mut held, PathBuf::from("holding alpha")));
         has_started.recv_timeout(LONGEST_WAIT)?;
         publish(&images.beta, &at)?;
         assert!(
@@ -317,7 +327,7 @@ fn a_scanner_holds_at_most_two_images() -> Checked<()> {
         );
         let (found, _) = scanned(&scanner)?;
         assert_eq!(found, [BETA], "{REQUIREMENT}");
-        release.send(())?;
+        release.release()?;
         let (result, _) = holding_alpha.join().map_err(|_| "the scan panicked")?;
         assert_eq!(detections(&result), [ALPHA], "{REQUIREMENT}");
         Ok(())
@@ -366,6 +376,67 @@ fn a_newer_image_that_will_not_open_leaves_the_current_one_in_use() -> Checked<(
     );
     assert_eq!(image.refusal(), None, "{REQUIREMENT}");
     let (found, _) = scanned(&scanner)?;
+    assert_eq!(found, [BETA], "{REQUIREMENT}");
+    Ok(())
+}
+
+#[test]
+fn the_refusal_reported_is_the_latest_checks_however_many_checks_run_at_once() -> Checked<()> {
+    const REQUIREMENT: &str = "A Newer Image That Will Not Open Leaves The Current One In Use";
+    const CHECKS_AT_ONCE: usize = 4;
+    const PUBLICATIONS: usize = 40;
+    let images = images("image-swap-latest-refusal")?;
+    let at = images.directory.join("served.image");
+    publish(&images.alpha, &at)?;
+    let not_an_image = images.directory.join("not-an-image");
+    write_file(&not_an_image, b"not a compiled image")?;
+    let image = Image::open(&at, &settings(&[NEVER_DUE])?)?;
+    let checked_each_scan = Scanner::new(&image, settings(&[ALWAYS_DUE])?)?;
+
+    let publishing = std::sync::atomic::AtomicBool::new(true);
+    thread::scope(|scope| -> Checked<()> {
+        let checking: Vec<_> = (0..CHECKS_AT_ONCE)
+            .map(|_| {
+                scope.spawn(|| -> Checked<()> {
+                    while publishing.load(std::sync::atomic::Ordering::Relaxed) {
+                        let _ = image.check_now();
+                        scanned(&checked_each_scan)?;
+                    }
+                    Ok(())
+                })
+            })
+            .collect();
+        let published = (|| -> Checked<()> {
+            for publication in 0..PUBLICATIONS {
+                let next = if publication % 2 == 0 {
+                    &not_an_image
+                } else {
+                    &images.beta
+                };
+                publish(next, &at)?;
+            }
+            Ok(())
+        })();
+        publishing.store(false, std::sync::atomic::Ordering::Relaxed);
+        for checks in checking {
+            checks.join().map_err(|_| "a check panicked")??;
+        }
+        published
+    })?;
+
+    let started = Instant::now();
+    while !matches!(image.check_now(), ImageCheck::Unchanged) {
+        assert!(
+            started.elapsed() < LONGEST_WAIT,
+            "{REQUIREMENT}: the last image published was never taken"
+        );
+    }
+    assert_eq!(
+        image.refusal(),
+        None,
+        "{REQUIREMENT}: the last image published was taken, so no refusal is current"
+    );
+    let (found, _) = scanned(&checked_each_scan)?;
     assert_eq!(found, [BETA], "{REQUIREMENT}");
     Ok(())
 }

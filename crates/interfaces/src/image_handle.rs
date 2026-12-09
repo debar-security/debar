@@ -27,12 +27,25 @@ struct Shared {
 }
 
 struct Held {
+    image: ImageState,
+    check_started: bool,
+}
+
+struct ImageState {
     current: Arc<HeldImage>,
     previous: Weak<HeldImage>,
     since_the_last_check: Stopwatch,
-    check_started: bool,
     refusal: Option<String>,
 }
+
+enum Checked {
+    Unchanged,
+    WaitingForScans,
+    Refused(ImageError),
+    Opened(HeldImage),
+}
+
+type CheckTurn<'shared> = MutexGuard<'shared, ()>;
 
 #[derive(Debug)]
 pub enum ImageCheck {
@@ -111,11 +124,13 @@ impl Image {
                 copy_directory: command.image_copy_directory,
                 largest_copied: command.image_largest_copied,
                 held: Mutex::new(Held {
-                    current: Arc::new(first),
-                    previous: Weak::new(),
-                    since_the_last_check: Stopwatch::start(),
+                    image: ImageState {
+                        current: Arc::new(first),
+                        previous: Weak::new(),
+                        since_the_last_check: Stopwatch::start(),
+                        refusal: None,
+                    },
                     check_started: false,
-                    refusal: None,
                 }),
                 one_check_at_a_time: Mutex::new(()),
             }),
@@ -129,12 +144,12 @@ impl Image {
 
     #[must_use]
     pub fn digest(&self) -> String {
-        self.shared.held().current.digest().to_owned()
+        self.shared.held().image.current.digest().to_owned()
     }
 
     #[must_use]
     pub fn refusal(&self) -> Option<String> {
-        self.shared.held().refusal.clone()
+        self.shared.held().image.refusal.clone()
     }
 
     #[must_use]
@@ -147,11 +162,11 @@ impl Image {
             let mut held = self.shared.held();
             let due = !held.check_started
                 && check_interval
-                    .is_some_and(|interval| held.since_the_last_check.elapsed() >= interval);
+                    .is_some_and(|interval| held.image.since_the_last_check.elapsed() >= interval);
             if due {
                 held.check_started = true;
             }
-            (Arc::clone(&held.current), due)
+            (Arc::clone(&held.image.current), due)
         };
         if due {
             let shared = Arc::clone(&self.shared);
@@ -175,59 +190,78 @@ impl Shared {
     }
 
     fn check(&self) -> ImageCheck {
-        let checked = {
-            let _one_at_a_time = self
-                .one_check_at_a_time
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            self.take_a_newer_image()
-        };
-        let mut held = self.held();
-        held.since_the_last_check = Stopwatch::start();
-        match &checked {
-            ImageCheck::Refused(error) => held.refusal = Some(error.to_string()),
-            ImageCheck::Switched => held.refusal = None,
-            ImageCheck::Unchanged | ImageCheck::WaitingForScans => {}
-        }
-        checked
+        let turn = self
+            .one_check_at_a_time
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let checked = self.look_for_a_newer_image(&turn);
+        self.record(turn, checked)
     }
 
-    fn take_a_newer_image(&self) -> ImageCheck {
+    fn look_for_a_newer_image(&self, _turn: &CheckTurn<'_>) -> Checked {
         let (opened_from, oldest_still_held) = {
             let held = self.held();
             (
-                held.current.source_identity(),
-                held.previous.strong_count() > 0,
+                held.image.current.source_identity(),
+                held.image.previous.strong_count() > 0,
             )
         };
         let published = match identity_of(&self.path) {
             Ok(published) => published,
             Err(error) => {
-                return ImageCheck::Refused(ImageError {
+                return Checked::Refused(ImageError {
                     path: self.path.clone(),
                     failure: ImageFailure::Uninspectable(error),
                 });
             }
         };
         if published.is_none_or(|published| published == opened_from) {
-            return ImageCheck::Unchanged;
+            return Checked::Unchanged;
         }
         if oldest_still_held {
-            return ImageCheck::WaitingForScans;
+            return Checked::WaitingForScans;
         }
         let rules = MappingRules {
             copy_directory: &self.copy_directory,
             largest_copied: self.largest_copied,
             declared_length: IMAGE_DECLARED_LENGTH,
         };
-        let newer = match held_image_at(&self.path, &rules) {
-            Ok(newer) => newer,
-            Err(error) => return ImageCheck::Refused(error),
-        };
+        match held_image_at(&self.path, &rules) {
+            Ok(newer) => Checked::Opened(newer),
+            Err(error) => Checked::Refused(error),
+        }
+    }
+
+    fn record(&self, _turn: CheckTurn<'_>, checked: Checked) -> ImageCheck {
         let mut held = self.held();
-        held.previous = Arc::downgrade(&held.current);
-        held.current = Arc::new(newer);
-        ImageCheck::Switched
+        let (next, reported) = held.image.after(checked);
+        held.image = next;
+        reported
+    }
+}
+
+impl ImageState {
+    fn after(&self, checked: Checked) -> (Self, ImageCheck) {
+        let kept = |refusal| Self {
+            current: Arc::clone(&self.current),
+            previous: Weak::clone(&self.previous),
+            since_the_last_check: Stopwatch::start(),
+            refusal,
+        };
+        match checked {
+            Checked::Unchanged => (kept(self.refusal.clone()), ImageCheck::Unchanged),
+            Checked::WaitingForScans => (kept(self.refusal.clone()), ImageCheck::WaitingForScans),
+            Checked::Refused(error) => (kept(Some(error.to_string())), ImageCheck::Refused(error)),
+            Checked::Opened(newer) => (
+                Self {
+                    current: Arc::new(newer),
+                    previous: Arc::downgrade(&self.current),
+                    since_the_last_check: Stopwatch::start(),
+                    refusal: None,
+                },
+                ImageCheck::Switched,
+            ),
+        }
     }
 }
 
@@ -238,5 +272,5 @@ fn held_image_at(path: &Path, rules: &MappingRules<'_>) -> Result<HeldImage, Ima
     };
     let mapped =
         MappedFile::open(path, rules).map_err(|error| failed(ImageFailure::Unmappable(error)))?;
-    HeldImage::opened_from(mapped).map_err(|error| failed(ImageFailure::Unusable(error)))
+    HeldImage::opened_from(mapped, path).map_err(|error| failed(ImageFailure::Unusable(error)))
 }

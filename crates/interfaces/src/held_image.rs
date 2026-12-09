@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use debar_image::Image as OpenedImage;
 use debar_platform::filesystem::FileIdentity;
 use debar_platform::mapped_file::MappedFile;
@@ -35,8 +37,10 @@ pub(crate) struct HeldImage {
 }
 
 impl HeldImage {
-    pub(crate) fn opened_from(mapped: MappedFile) -> Result<Self, ReadyImageError> {
-        let source = mapped.source_identity();
+    pub(crate) fn opened_from(mapped: MappedFile, path: &Path) -> Result<Self, ReadyImageError> {
+        let source = mapped
+            .source_identity(path)
+            .map_err(ReadyImageError::Mapping)?;
         let parsed = ParsedImage::try_new(ImageBytes::Mapped(mapped), opened)?;
         let digest = parsed.with_dependent(|_, image| image_digest(image));
         Ok(Self {

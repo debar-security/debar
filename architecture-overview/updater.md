@@ -250,7 +250,7 @@ Build step 1 is built, but for three of its parts: the free-space check has no t
      - a run of publishes faster than a long scan, never holding a third image;
      - a handle with no image reporting none, and taking the first image published.
 
-   Built, but for three of its parts: a handle with no image (opening one still fails loud, as a one-shot scanner must; the daemon needs the empty handle, piece 9); concurrent `debar scan` over a tree across a publish (the library's scans across 40 publishes on four threads are checked); and a native result naming its databases' versions and signatures' age beside the image's digest. On CI the open took 23,279 instructions in place on arm64 and 292,791 on x86_64, where nearly all of it is the header checksum, hashed in software under the measurement; the second image added 124 KiB of private memory on arm64 and 120 KiB on x86_64.
+   Built, but for three of its parts: a handle with no image (opening one still fails loud, as a one-shot scanner must; the daemon needs the empty handle, piece 9); concurrent `debar scan` over a tree across a publish (the library's scans across 40 publishes on four threads are checked); and a native result naming its databases' versions and signatures' age beside the image's digest. On CI the open took 23,694 instructions in place and 25,158 copied first on arm64, and 293,202 in place and 294,791 copied first on x86_64, where nearly all of it is the header checksum, hashed in software under the measurement; the second image added 124 KiB of private memory on arm64 and 120 KiB on x86_64.
 
    This build step and build step 1 bring a running scanner from one published set of databases to the next.
 3. **Rollback and the hold.**

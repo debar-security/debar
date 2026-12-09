@@ -114,13 +114,9 @@ pub struct MappedFile {
     source: Source,
 }
 
-struct Source {
-    identity: FileIdentity,
-    #[expect(
-        dead_code,
-        reason = "held open so the source's file number is not reused while its copy is in use"
-    )]
-    held_open_while_copied: Option<File>,
+enum Source {
+    MappedInPlace(FileIdentity),
+    CopiedFrom(File),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -163,6 +159,10 @@ pub enum MappingError {
         reason: io::Error,
     },
     Filesystem {
+        path: PathBuf,
+        reason: io::Error,
+    },
+    SourceUninspectable {
         path: PathBuf,
         reason: io::Error,
     },
@@ -280,6 +280,11 @@ impl fmt::Display for MappingError {
                 "cannot tell which filesystem holds {}: {reason}",
                 path.display()
             ),
+            Self::SourceUninspectable { path, reason } => write!(
+                formatter,
+                "cannot read the identity of the file {} was copied from: {reason}",
+                path.display()
+            ),
             Self::NotCopied {
                 path,
                 copy_directory,
@@ -315,9 +320,17 @@ impl MappedFile {
         self.placement
     }
 
-    #[must_use]
-    pub fn source_identity(&self) -> FileIdentity {
-        self.source.identity
+    pub fn source_identity(&self, path: &Path) -> Result<FileIdentity, MappingError> {
+        match &self.source {
+            Source::MappedInPlace(identity) => Ok(*identity),
+            Source::CopiedFrom(held_open) => held_open
+                .metadata()
+                .map(|metadata| FileIdentity::of(&metadata))
+                .map_err(|reason| MappingError::SourceUninspectable {
+                    path: path.to_path_buf(),
+                    reason,
+                }),
+        }
     }
 
     fn map(mappable: Mappable, path: &Path) -> Result<Self, MappingError> {
@@ -445,10 +458,7 @@ impl Mappable {
             file: source.file,
             length: source.length,
             placement: Placement::InPlace,
-            source: Source {
-                identity: source.identity,
-                held_open_while_copied: None,
-            },
+            source: Source::MappedInPlace(source.identity),
         }
     }
 
@@ -477,10 +487,7 @@ impl Mappable {
             file,
             length,
             placement: Placement::PrivateCopy { copied_from },
-            source: Source {
-                identity: source.identity,
-                held_open_while_copied: Some(source.file),
-            },
+            source: Source::CopiedFrom(source.file),
         })
     }
 
@@ -768,7 +775,10 @@ mod tests {
         let names_left = std::fs::read_dir(&copy_directory).unwrap().count();
         let bytes = mapped.bytes().to_vec();
         let source_identity = crate::filesystem::identity_of(&image).unwrap();
-        assert_eq!(Some(mapped.source_identity()), source_identity);
+        assert_eq!(
+            Some(mapped.source_identity(&image).unwrap()),
+            source_identity
+        );
         drop(mapped);
         std::fs::remove_dir_all(&scratch).unwrap();
 

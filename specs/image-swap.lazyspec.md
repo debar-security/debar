@@ -29,5 +29,6 @@ What a running scanner, the library and every program built on it, does when a n
 ## A Newer Image That Will Not Open Leaves The Current One In Use
 
 - The refusal is reported, naming the image path.
+- The refusal reported is the latest check's, however many checks run at once: a check that takes a newer image clears it.
 - Scans go on with the current image.
 - The next check tries again.
