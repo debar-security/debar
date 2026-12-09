@@ -17,6 +17,7 @@ How a daemon listens and holds its connections: the sockets it makes or is passe
 
 - The socket's directory, or any directory above it, owned by another user who is not the administrator is refused, naming it.
 - The socket's directory, or any directory above it, that other users may write without its sticky bit is refused, naming it.
+- A relative path is checked from the root, through the working directory's own ancestors.
 - The socket is made, given its mode and checked for a listener through the directory as it was checked, never by its path again.
 - A path with a link or a parent step in it is refused, naming it.
 

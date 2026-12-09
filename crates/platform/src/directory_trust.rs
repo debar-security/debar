@@ -8,6 +8,7 @@ use crate::effective_user::EffectiveUser;
 
 const WRITABLE_BY_GROUP_OR_OTHERS: u32 = 0o022;
 const STICKY: u32 = 0o1000;
+const ROOT: &str = "/";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NotTrustedBecause {
@@ -27,11 +28,16 @@ pub(crate) enum DirectoryRefusal {
 }
 
 pub(crate) fn open_trusted_directory(path: &Path) -> Result<DirectoryDescriptor, DirectoryRefusal> {
-    let start = if path.is_absolute() {
-        Path::new("/")
+    let from_the_root;
+    let path = if path.is_absolute() {
+        path
     } else {
-        Path::new(".")
+        from_the_root = std::env::current_dir()
+            .map_err(DirectoryRefusal::Failed)?
+            .join(path);
+        &from_the_root
     };
+    let start = Path::new(ROOT);
     let mut reached = start.to_path_buf();
     let mut directory = DirectoryDescriptor::open(start).map_err(DirectoryRefusal::Failed)?;
     trusted_as_reached(&directory, &reached)?;

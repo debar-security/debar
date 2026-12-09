@@ -213,7 +213,10 @@ impl ControlMessages {
                     // of this buffer, says its data holds `count` descriptors; each is read as
                     // bytes, unaligned, since the data need not be aligned.
                     let bytes = unsafe { place.read_unaligned() };
-                    carried.push(make(libc::c_int::from_ne_bytes(bytes)));
+                    let descriptor = libc::c_int::from_ne_bytes(bytes);
+                    if descriptor >= 0 {
+                        carried.push(make(descriptor));
+                    }
                 }
             }
             // SAFETY: CMSG_NXTHDR reads the present header's length, checked above to end inside
@@ -366,6 +369,15 @@ mod tests {
         let mut bytes = header_claiming(0, 5);
         bytes.extend(header_claiming(size_of::<libc::cmsghdr>() + 4, 6));
         assert_eq!(carried_by(control_from_bytes(&bytes)), Vec::new());
+    }
+
+    #[test]
+    fn a_negative_descriptor_number_is_never_taken() {
+        let control = control_holding(&[
+            (libc::SOL_SOCKET, PROCESS_DESCRIPTOR_MESSAGE, &[-1]),
+            (libc::SOL_SOCKET, libc::SCM_RIGHTS, &[-1, 5]),
+        ]);
+        assert_eq!(carried_by(control), vec![Carried::Right(5)]);
     }
 
     #[test]

@@ -136,6 +136,15 @@ fn a_unix_socket_is_made_only_in_a_directory_no_other_user_could_rearrange() {
         "{requirement}"
     );
 
+    std::env::set_current_dir(&mine_inside).unwrap();
+    match Listener::on_local_path(Path::new("socket"), mode(0o600), BACKLOG) {
+        Err(ListenerError::SocketDirectoryNotTrusted {
+            directory: named,
+            because: NotTrustedBecause::WritableByOthersWithoutStickyBit,
+        }) => assert_eq!(named, open_to_all, "{requirement}"),
+        other => panic!("{requirement}: expected the relative path refused, got {other:?}"),
+    }
+
     let sticky = directory.join("sticky");
     set_mode(&sticky, 0o1777);
     local_listener(&sticky.join("socket"));
