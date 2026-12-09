@@ -328,15 +328,14 @@ impl<'o> Entries<'o> {
         let Some(stored) = self.object.window(comment.data.at, stored_length) else {
             return Ok(());
         };
-        let bytes = match found_by {
-            FoundBy::TheReference => Self::text_of_a_required_comment(format, stored, context)?,
-            FoundBy::DebarAlone => match Self::text_of_an_extra_comment(format, stored, context) {
-                Err(InputError::WorkSpent) => {
-                    context.reached_silently(Limit::AddedScanTime);
-                    return Ok(());
-                }
-                text => text?,
-            },
+        let text = match found_by {
+            FoundBy::TheReference => Self::text_of_a_required_comment(format, stored, context),
+            FoundBy::DebarAlone => Self::text_of_an_extra_comment(format, stored, context),
+        };
+        let Some(bytes) =
+            contained_beyond_the_reference(found_by, text.map_err(ModuleError::Input), context)?
+        else {
+            return Ok(());
         };
         self.pending.push_back(ModuleOutput::Part(Part {
             bytes,
@@ -544,17 +543,10 @@ impl<'o> Entries<'o> {
         read: Result<(), ModuleError>,
         context: &mut ModuleContext,
     ) -> Result<(), ModuleError> {
-        match read {
-            Err(ModuleError::Input(failure)) if self.found_by() == FoundBy::DebarAlone => {
-                context.reached_silently(match failure {
-                    InputError::WorkSpent => Limit::AddedScanTime,
-                    _ => Limit::ExtraContentFailed,
-                });
-                self.finish();
-                Ok(())
-            }
-            read => read,
+        if contained_beyond_the_reference(self.found_by(), read, context)?.is_none() {
+            self.finish();
         }
+        Ok(())
     }
 
     fn found_by(&self) -> FoundBy {
@@ -627,6 +619,24 @@ const fn encrypted_fact<'o>() -> ModuleOutput<'o> {
     })
 }
 
+fn contained_beyond_the_reference<T>(
+    found_by: FoundBy,
+    read: Result<T, ModuleError>,
+    context: &mut ModuleContext,
+) -> Result<Option<T>, ModuleError> {
+    match read {
+        Ok(read) => Ok(Some(read)),
+        Err(ModuleError::Input(failure)) if found_by == FoundBy::DebarAlone => {
+            context.reached_silently(match failure {
+                InputError::WorkSpent => Limit::AddedScanTime,
+                _ => Limit::ExtraContentFailed,
+            });
+            Ok(None)
+        }
+        Err(failure) => Err(failure),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::VecDeque;
@@ -636,7 +646,7 @@ mod tests {
     use debar_matching::WorkMeter;
     use debar_platform::input::InputError;
 
-    use super::{CommentState, Entries, State, Walk};
+    use super::{CommentState, Entries, State, Walk, contained_beyond_the_reference};
     use crate::context::{ContextOfTheObject, ModuleContext};
     use crate::held_bytes::ProducedBytesHeld;
     use crate::limits::{Limit, Reached, Room};
@@ -729,5 +739,35 @@ mod tests {
             Err(ModuleError::Input(InputError::Unreadable { .. }))
         ));
         assert_eq!(context.into_refusals(), Vec::<Reached>::new());
+    }
+
+    #[test]
+    fn each_item_is_contained_by_its_own_provenance() {
+        let held = ProducedBytesHeld::default();
+        let mut context = context(&held);
+
+        let comment_only_debar_finds =
+            contained_beyond_the_reference(FoundBy::DebarAlone, unreadable(), &mut context);
+        let spent = contained_beyond_the_reference(
+            FoundBy::DebarAlone,
+            Err::<(), _>(ModuleError::Input(InputError::WorkSpent)),
+            &mut context,
+        );
+        let comment_the_reference_reads =
+            contained_beyond_the_reference(FoundBy::TheReference, unreadable(), &mut context);
+
+        assert!(matches!(comment_only_debar_finds, Ok(None)));
+        assert!(matches!(spent, Ok(None)));
+        assert!(matches!(
+            comment_the_reference_reads,
+            Err(ModuleError::Input(InputError::Unreadable { .. }))
+        ));
+        assert_eq!(
+            context.into_refusals(),
+            [
+                Reached::Silently(Limit::ExtraContentFailed),
+                Reached::Silently(Limit::AddedScanTime)
+            ]
+        );
     }
 }
