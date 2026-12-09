@@ -1,0 +1,418 @@
+#![forbid(unsafe_code)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::as_conversions,
+    clippy::cast_possible_truncation
+)]
+
+use debar_image::{
+    ByteComparison, ByteEncoding, ByteOrder, Category, ContentSubsignature, CountComparison,
+    CountTest, Expression, ExpressionAnchoring, ExpressionForm, ExpressionMatches, Image,
+    ImageBuilder, Indicator, KindDescription, LogicalConditions, LogicalOutcome, LogicalSignature,
+    MaskedByte, ObjectKind, OwnBytes, PartMemory, Pattern, PatternElement, Placement,
+    RecognitionRank, RegularExpressionSubsignature, SignatureGroup, SignatureProgramId,
+    Subsignature, ValueComparison,
+};
+use debar_matching::{
+    GroupSelection, MatchedGroups, ObjectContext, PatternOutcomes, PatternRequest, PatternScan,
+    PatternSettings, ScanEnd, SubsignatureFacts, UnwantedCategories,
+};
+
+const GENERIC: SignatureGroup = SignatureGroup(0);
+const PROGRAM: SignatureProgramId = SignatureProgramId(0);
+
+fn bytes(text: &[u8]) -> Vec<PatternElement> {
+    text.iter()
+        .map(|byte| PatternElement::Byte(MaskedByte::exactly(*byte)))
+        .collect()
+}
+
+fn pattern(elements: Vec<PatternElement>) -> Pattern {
+    Pattern {
+        before: None,
+        elements,
+        after: None,
+    }
+}
+
+fn content(text: &[u8]) -> Subsignature {
+    alternatives(&[text])
+}
+
+fn alternatives(texts: &[&[u8]]) -> Subsignature {
+    Subsignature::Content(ContentSubsignature {
+        placement: Placement::Anywhere,
+        patterns: texts.iter().map(|text| pattern(bytes(text))).collect(),
+    })
+}
+
+fn in_parts(first: &[u8], minimum: u32, maximum: u32, second: &[u8]) -> Subsignature {
+    let mut elements = bytes(first);
+    elements.push(PatternElement::PartBreak {
+        minimum,
+        maximum: Some(maximum),
+    });
+    elements.extend(bytes(second));
+    Subsignature::Content(ContentSubsignature {
+        placement: Placement::Anywhere,
+        patterns: vec![pattern(elements)],
+    })
+}
+
+fn leaf(index: u16) -> Expression {
+    Expression::Subsignature { index, count: None }
+}
+
+fn more_than(index: u16, count: u32) -> Expression {
+    Expression::Subsignature {
+        index,
+        count: Some(CountTest {
+            comparison: CountComparison::MoreThan(count),
+            distinct_at_least: 0,
+        }),
+    }
+}
+
+fn binary_data() -> KindDescription {
+    KindDescription {
+        format_name: "binary data".to_owned(),
+        groups: vec![GENERIC],
+        recognition: RecognitionRank::default(),
+        own_bytes: OwnBytes::Matched {
+            as_kind: None,
+            recognising_types: false,
+        },
+        matched_again_as: None,
+        found_in_full_scan_retypes: Vec::new(),
+        found_at_an_offset: None,
+        executable: false,
+    }
+}
+
+fn image_of(
+    outcome: LogicalOutcome,
+    expression: &Expression,
+    subsignatures: &[Subsignature],
+) -> Vec<u8> {
+    let mut builder = ImageBuilder::new();
+    builder
+        .add_logical_signature(&LogicalSignature {
+            outcome,
+            group: GENERIC,
+            category: Category::Malware,
+            name: "Test.Trigger",
+            indicator: Indicator::Strong,
+            expression,
+            subsignatures,
+            conditions: &LogicalConditions::default(),
+        })
+        .unwrap();
+    builder.set_part_memory(GENERIC, PartMemory::FirstAndLatestEnds { latest: 8 });
+    builder.describe_object_kind(ObjectKind::BinaryData, binary_data());
+    builder.finish().unwrap()
+}
+
+fn trigger_image(expression: &Expression, subsignatures: &[Subsignature]) -> Vec<u8> {
+    image_of(
+        LogicalOutcome::RunProgram(PROGRAM),
+        expression,
+        subsignatures,
+    )
+}
+
+fn request(object: &[u8]) -> PatternRequest<'static> {
+    PatternRequest {
+        selection: GroupSelection::ForKind(ObjectKind::BinaryData),
+        settings: PatternSettings {
+            bounds: &debar_matching::MatchingBounds::DEFAULT,
+            potentially_unwanted: false,
+            unwanted_categories: UnwantedCategories::Every,
+            every_match: true,
+            largest_object_for_regular_expressions: None,
+        },
+        object_length: object.len() as u64,
+        context: ObjectContext::TOP_LEVEL,
+        image_fuzzy_hash: None,
+    }
+}
+
+fn matched(mut scan: PatternScan<'_, '_, '_>, object: &[u8]) -> PatternOutcomes {
+    loop {
+        if scan.needs_the_bytes() {
+            for chunk in object.chunks(7) {
+                scan.feed(chunk).unwrap();
+            }
+        } else {
+            scan.skip(object.len()).unwrap();
+        }
+        match scan.finish().unwrap() {
+            ScanEnd::Complete(outcomes) => return outcomes,
+            ScanEnd::SecondPassNeeded(second) => scan = *second,
+            ScanEnd::WholeObjectNeeded(waiting) => {
+                return waiting
+                    .match_whole_object(&object)
+                    .unwrap()
+                    .into_outcomes()
+                    .unwrap();
+            }
+        }
+    }
+}
+
+fn outcomes_of(image: &[u8], object: &[u8]) -> PatternOutcomes {
+    let image = Image::open(image).unwrap();
+    matched(
+        PatternScan::new(&image, request(object), || Ok(None)).unwrap(),
+        object,
+    )
+}
+
+fn facts_from(outcomes: &PatternOutcomes) -> Vec<SubsignatureFacts> {
+    let triggers: Vec<_> = outcomes.logical.program_triggers().collect();
+    assert_eq!(triggers.len(), 1, "one program trigger");
+    assert_eq!(triggers[0].outcome, LogicalOutcome::RunProgram(PROGRAM));
+    triggers[0].subsignatures.clone()
+}
+
+fn facts(image: &[u8], object: &[u8]) -> Vec<SubsignatureFacts> {
+    facts_from(&outcomes_of(image, object))
+}
+
+fn seen(count: u32, first_start: u64) -> SubsignatureFacts {
+    SubsignatureFacts {
+        count,
+        first_start: Some(first_start),
+    }
+}
+
+const NEVER_SEEN: SubsignatureFacts = SubsignatureFacts {
+    count: 0,
+    first_start: None,
+};
+
+fn repeated(piece: &[u8], times: usize) -> Vec<u8> {
+    let mut object = b"..".to_vec();
+    for _ in 0..times {
+        object.extend_from_slice(piece);
+    }
+    object
+}
+
+#[test]
+fn a_trigger_counts_every_match_past_the_ceiling_its_expression_needs() {
+    let image = trigger_image(&leaf(0), &[content(b"MARK")]);
+    assert_eq!(facts(&image, &repeated(b"MARK.", 5)), [seen(5, 2)]);
+    let counted = trigger_image(&more_than(0, 2), &[content(b"MARK")]);
+    assert_eq!(facts(&counted, &repeated(b"MARK.", 40)), [seen(40, 2)]);
+}
+
+#[test]
+fn a_trigger_counts_overlapping_matches_at_each_later_start() {
+    let image = trigger_image(&leaf(0), &[content(b"AAAA")]);
+    assert_eq!(facts(&image, b"AAAAAA"), [seen(3, 0)]);
+}
+
+#[test]
+fn a_match_at_a_start_already_counted_is_seen_but_not_counted_again() {
+    let image = trigger_image(&leaf(0), &[alternatives(&[b"MARK", b"MARKER"])]);
+    assert_eq!(facts(&image, b"..MARKER..MARK"), [seen(2, 2)]);
+}
+
+#[test]
+fn a_subsignature_that_never_matched_has_no_count_and_no_first_start() {
+    let expression = Expression::Any(Box::new(leaf(0)), Box::new(leaf(1)));
+    let image = trigger_image(&expression, &[content(b"MARK"), content(b"SIGN")]);
+    assert_eq!(facts(&image, b"....MARK"), [seen(1, 4), NEVER_SEEN]);
+}
+
+#[test]
+fn a_subsignature_in_parts_starts_where_its_first_part_starts() {
+    let image = trigger_image(&leaf(0), &[in_parts(b"ABCD", 2, 6, b"xy")]);
+    assert_eq!(facts(&image, b"...ABCD...xy"), [seen(1, 3)]);
+}
+
+#[test]
+fn a_first_part_of_varying_length_starts_at_its_first_byte() {
+    let mut elements = bytes(b"AB");
+    elements.push(PatternElement::Gap {
+        minimum: 0,
+        maximum: Some(3),
+    });
+    elements.extend(bytes(b"CD"));
+    elements.push(PatternElement::PartBreak {
+        minimum: 0,
+        maximum: Some(4),
+    });
+    elements.extend(bytes(b"xy"));
+    let subsignature = Subsignature::Content(ContentSubsignature {
+        placement: Placement::Anywhere,
+        patterns: vec![pattern(elements)],
+    });
+    let image = trigger_image(&leaf(0), &[subsignature]);
+    assert_eq!(facts(&image, b"...AB..CD..xy"), [seen(1, 3)]);
+}
+
+#[test]
+fn a_subsignature_in_parts_counts_each_completion_from_the_same_first_part() {
+    let image = trigger_image(&leaf(0), &[in_parts(b"ABCD", 2, 6, b"xy")]);
+    assert_eq!(facts(&image, b"ABCD..xy.xy"), [seen(2, 0)]);
+}
+
+#[test]
+fn a_subsignature_in_parts_starts_at_the_first_part_its_second_part_chained_to() {
+    let image = trigger_image(&leaf(0), &[in_parts(b"ABCD", 2, 6, b"xy")]);
+    let mut object = b"ABCD".to_vec();
+    object.extend_from_slice(&[b'.'; 20]);
+    object.extend_from_slice(b"ABCD...xy");
+    assert_eq!(facts(&image, &object), [seen(1, 24)]);
+}
+
+#[test]
+fn a_subsignature_matched_in_a_second_pass_counts_from_the_start_of_the_object() {
+    let expression = Expression::All(Box::new(leaf(0)), Box::new(leaf(1)));
+    let image = trigger_image(&expression, &[content(b"RARE-SIGNED-TEXT"), content(b"MA")]);
+    let object = b"MA..MA..RARE-SIGNED-TEXT..MA";
+    let outcomes = outcomes_of(&image, object);
+    assert!(outcomes.second_pass.is_some(), "the common part is gated");
+    assert_eq!(facts_from(&outcomes), [seen(1, 8), seen(3, 0)]);
+}
+
+#[test]
+fn a_regular_expression_in_a_trigger_counts_each_match_from_its_start() {
+    let expression = leaf(1);
+    let regular = RegularExpressionSubsignature {
+        trigger: Some(leaf(0)),
+        placement: Placement::Anywhere,
+        expression: ExpressionForm::Linear(
+            regex_syntax::ParserBuilder::new()
+                .unicode(false)
+                .utf8(false)
+                .build()
+                .parse("x[0-9]+y")
+                .unwrap(),
+        ),
+        anchoring: ExpressionAnchoring::AtAnUnshiftedPlacement,
+        matches: ExpressionMatches::EveryOneNotOverlapping,
+        bounded_by_shift: false,
+    };
+    let image = trigger_image(
+        &expression,
+        &[content(b"MARK"), Subsignature::RegularExpression(regular)],
+    );
+    assert_eq!(
+        facts(&image, b"MARK.x1y.x22y.x3y"),
+        [seen(1, 0), seen(3, 5)]
+    );
+}
+
+#[test]
+fn a_byte_comparison_in_a_trigger_is_counted_with_no_first_start() {
+    let comparison = Subsignature::ByteComparison(ByteComparison {
+        subsignature: 0,
+        displacement: 4,
+        encoding: ByteEncoding::Binary(ByteOrder::Big),
+        length: 2,
+        exact: false,
+        comparisons: vec![ValueComparison::Greater(512)],
+    });
+    let image = trigger_image(&leaf(1), &[content(b"MARK"), comparison]);
+    assert_eq!(
+        facts(&image, b"..MARK\x02\x01"),
+        [
+            seen(1, 2),
+            SubsignatureFacts {
+                count: 1,
+                first_start: None
+            }
+        ]
+    );
+}
+
+#[test]
+fn trigger_facts_belong_to_one_pass_and_survive_a_pass_matched_again() {
+    let bytes = trigger_image(&leaf(0), &[content(b"MARK")]);
+    let image = Image::open(&bytes).unwrap();
+    let object = repeated(b"MARK.", 3);
+    let first = matched(
+        PatternScan::new(&image, request(&object), || Ok(None)).unwrap(),
+        &object,
+    );
+    let second = matched(
+        PatternScan::new(&image, request(&object), || Ok(None)).unwrap(),
+        &object,
+    );
+    assert_eq!(facts_from(&first), [seen(3, 2)]);
+    assert_eq!(facts_from(&second), [seen(3, 2)]);
+    let again = matched(
+        PatternScan::reusing(&image, request(&object), || Ok(None), &first.matched_groups).unwrap(),
+        &object,
+    );
+    assert_eq!(facts_from(&again), [seen(3, 2)]);
+    let fresh = matched(
+        PatternScan::reusing(
+            &image,
+            request(&object),
+            || Ok(None),
+            &MatchedGroups::default(),
+        )
+        .unwrap(),
+        &object,
+    );
+    assert_eq!(facts_from(&fresh), [seen(3, 2)]);
+}
+
+#[test]
+fn a_hook_trigger_carries_no_subsignature_facts() {
+    let image = image_of(
+        LogicalOutcome::HookTriggered(PROGRAM),
+        &leaf(0),
+        &[content(b"MARK")],
+    );
+    let outcomes = outcomes_of(&image, b"..MARK..");
+    let triggers: Vec<_> = outcomes.logical.program_triggers().collect();
+    assert_eq!(triggers.len(), 1);
+    assert_eq!(triggers[0].outcome, LogicalOutcome::HookTriggered(PROGRAM));
+    assert_eq!(triggers[0].subsignatures, []);
+}
+
+const PROGRAM_COUNT_BYTES_AT_MOST: usize = 64;
+
+fn logical_state_after(image: &Image<'_>, times: usize) -> (usize, PatternOutcomes) {
+    let object = repeated(b"MARK.", times);
+    let mut scan = PatternScan::new(image, request(&object), || Ok(None)).unwrap();
+    for chunk in object.chunks(4096) {
+        scan.feed(chunk).unwrap();
+    }
+    let state = scan.logical_state_bytes();
+    (state, matched(scan, &[]))
+}
+
+#[test]
+fn a_trigger_holds_the_same_logical_state_however_many_times_it_matches() {
+    let trigger = trigger_image(&more_than(0, 2), &[content(b"MARK")]);
+    let trigger = Image::open(&trigger).unwrap();
+    let (few, few_matched) = logical_state_after(&trigger, 4);
+    let (many, many_matched) = logical_state_after(&trigger, 20_000);
+    assert_eq!(facts_from(&few_matched), [seen(4, 2)]);
+    assert_eq!(facts_from(&many_matched), [seen(20_000, 2)]);
+    assert_eq!(few, many);
+    let ordinary = image_of(
+        LogicalOutcome::Detection,
+        &more_than(0, 2),
+        &[content(b"MARK")],
+    );
+    let ordinary = Image::open(&ordinary).unwrap();
+    let (ordinary_few, ordinary_matched) = logical_state_after(&ordinary, 4);
+    let (ordinary_many, _) = logical_state_after(&ordinary, 20_000);
+    assert_eq!(ordinary_matched.logical.detections().count(), 1);
+    assert_eq!(ordinary_few, ordinary_many);
+    let trigger_subsignatures = trigger
+        .logical_group(GENERIC)
+        .unwrap()
+        .unwrap()
+        .program_trigger_subsignature_count() as usize;
+    assert_eq!(trigger_subsignatures, 1);
+    assert!(many <= ordinary_many + trigger_subsignatures * PROGRAM_COUNT_BYTES_AT_MOST);
+}

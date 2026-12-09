@@ -50,6 +50,9 @@ fn group_bound(
         logical
             .counted_matches_at_most()
             .saturating_mul(COUNTED_START_BYTES),
+        logical
+            .program_trigger_subsignature_count()
+            .saturating_mul(MAP_ENTRY_BYTES),
     ]
     .into_iter()
     .fold(0u64, u64::saturating_add))

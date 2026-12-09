@@ -566,6 +566,16 @@ impl<'m> LogicalGroup<'m> {
     }
 
     #[must_use]
+    pub fn program_trigger_subsignature_count(&self) -> u64 {
+        self.signatures
+            .iter()
+            .filter(|entry| entry.outcome == OUTCOME_RUN_PROGRAM)
+            .fold(0u64, |total, entry| {
+                total.saturating_add(u64::from(entry.subsignature_count.get()))
+            })
+    }
+
+    #[must_use]
     pub fn second_pass_subsignature_count(&self) -> u32 {
         self.header.second_pass_subsignature_count.get()
     }

@@ -11,9 +11,9 @@ mod hash_lookup;
 mod logical_state;
 mod matching_bounds;
 mod paged_expression_search;
-mod part_ends;
 mod pattern_scan;
 mod plug_in_matching;
+mod remembered_parts;
 mod second_pass_search;
 
 mod verification;
@@ -37,7 +37,10 @@ pub use hash_lookup::{
     executable_section_digest_need, whole_object_detections, whole_object_digest_need,
     whole_object_trust, whole_object_trust_digest_need,
 };
-pub use logical_state::{LogicalEvent, LogicalFindings, ObjectContext, UnwantedCategories};
+pub use logical_state::{
+    LogicalEvent, LogicalFindings, ObjectContext, ProgramTrigger, SubsignatureFacts,
+    UnwantedCategories,
+};
 pub use matching_bounds::MatchingBounds;
 pub use pattern_scan::{
     GroupSelection, MatchedGroups, PatternDetection, PatternOutcomes, PatternRequest, PatternScan,

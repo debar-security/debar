@@ -927,7 +927,10 @@ fn a_logical_signature_that_triggers_a_program_reports_the_trigger_and_no_detect
         .logical;
     assert_eq!(findings.detections().count(), 0);
     assert_eq!(
-        findings.program_triggers().collect::<Vec<_>>(),
+        findings
+            .program_triggers()
+            .map(|trigger| trigger.outcome)
+            .collect::<Vec<_>>(),
         [LogicalOutcome::RunProgram(SignatureProgramId(0))]
     );
 }

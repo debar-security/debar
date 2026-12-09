@@ -60,6 +60,15 @@ impl PositionSet {
         self.first.as_ref().map(|range| range.start)
     }
 
+    pub(crate) fn limited_to(&self, first: u64, last: u64) -> Self {
+        Self::of_ranges(self.ranges().map(|range| {
+            (
+                range.start.max(first),
+                range.end.saturating_sub(1).min(last),
+            )
+        }))
+    }
+
     pub(crate) fn positions(&self) -> impl Iterator<Item = u64> + '_ {
         self.ranges().flat_map(Clone::clone)
     }
