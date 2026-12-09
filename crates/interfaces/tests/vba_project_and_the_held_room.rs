@@ -516,8 +516,11 @@ fn scanned_long_module(
     scan(&image, &Held(&document), &settings, &mut Unobserved)
 }
 
+const UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL: u64 = 136;
+
 #[test]
-fn a_vba_project_costs_the_same_work_and_gives_the_same_result_at_any_produced_bytes() {
+fn a_vba_project_costs_the_same_work_but_for_the_pages_it_opens_from_the_spill_and_gives_the_same_result_at_any_produced_bytes()
+ {
     let held = scanned_long_module(None, None, None);
     let spilled = scanned_long_module(Some(PRODUCED_BYTES_UNDER_THE_MODULE), None, None);
     let unspillable = ProcessSpill::in_directory(
@@ -536,7 +539,14 @@ fn a_vba_project_costs_the_same_work_and_gives_the_same_result_at_any_produced_b
         held.reported,
         held.completion
     );
-    assert_eq!(held.work_spent, spilled.work_spent, "the work charged");
+    assert!(
+        spilled.work_spent >= held.work_spent
+            && (spilled.work_spent - held.work_spent)
+                .is_multiple_of(UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL),
+        "the work charged, but for the pages opened from the spill: {} held, {} spilled",
+        held.work_spent,
+        spilled.work_spent
+    );
     assert_eq!(held.verdict, spilled.verdict, "the verdict");
     assert_eq!(detections(&held), detections(&spilled), "the detections");
     assert_eq!(

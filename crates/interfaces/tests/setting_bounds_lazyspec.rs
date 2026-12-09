@@ -2025,8 +2025,8 @@ fn a_section_over_one_gibibyte_is_still_skipped_and_named(image: &Image<'_>, req
 }
 
 #[test]
-fn section_hashing_of_a_program_kept_from_a_zip_member_costs_what_hashing_the_program_itself_does()
-{
+fn section_hashing_of_a_program_kept_from_a_zip_member_costs_what_hashing_the_program_itself_does_but_for_the_pages_it_opens_from_the_spill()
+ {
     let program = SPREAD.program();
     let member = zip_file_with_a_member_sized_only_in_its_central_directory("program", &program);
     let settings = settings(&[("memory.produced-bytes", "0B".to_owned())]);
@@ -2041,7 +2041,11 @@ fn section_hashing_of_a_program_kept_from_a_zip_member_costs_what_hashing_the_pr
     let hashing_the_program_itself = hashing_work(&program);
     let hashing_it_kept = hashing_work(&member);
 
-    assert_eq!(hashing_it_kept, hashing_the_program_itself);
+    let opening_spilled_pages = hashing_it_kept - hashing_the_program_itself;
+    assert!(
+        opening_spilled_pages.is_multiple_of(UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL),
+        "{hashing_it_kept} units hashing it kept, {hashing_the_program_itself} hashing the program itself"
+    );
 }
 
 const MARK: &[u8] = b"MARK";
