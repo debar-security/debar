@@ -5,29 +5,76 @@ use std::process::Command;
 
 use crate::{Failure, Outcome, release_binaries, run, workspace_root};
 
+const HEAP_GROWTH_KEPT_IN_THE_HEAP_REGION: &str =
+    "glibc.malloc.arena_max=1:glibc.malloc.mmap_threshold=33554432";
 const CORPUS: [&str; 4] = ["Cargo.lock", "README.md", "PRODUCT.md", "AGENTS.md"];
 
-pub struct SwapCost {
-    pub instructions_to_open_the_newer: u64,
-    pub private_bytes_with_one_image: u64,
-    pub private_bytes_with_two_images: u64,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Held {
+    pub private_writable_bytes: u64,
+    pub committed_private_bytes: u64,
+    pub heap_region: bool,
+    pub arena_reservations: u64,
+    pub threads: u64,
 }
 
-impl SwapCost {
-    pub fn private_bytes_the_second_image_adds(&self) -> Outcome<u64> {
-        self.private_bytes_with_two_images
-            .checked_sub(self.private_bytes_with_one_image)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MemoryHeld {
+    pub with_one_image: Held,
+    pub with_two_images: Held,
+}
+
+impl MemoryHeld {
+    pub fn preconditions_hold(&self) -> Outcome<()> {
+        for held in [self.with_one_image, self.with_two_images] {
+            if !held.heap_region || held.arena_reservations > 0 {
+                return Err(Failure(format!(
+                    "the measurement's preconditions do not hold: glibc must grow the heap in the [heap] region and reserve no 64 MiB arena, but {held:?}"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn mapped_bytes_the_second_image_adds(&self) -> Outcome<u64> {
+        self.preconditions_hold()?;
+        self.with_two_images
+            .private_writable_bytes
+            .checked_sub(self.with_one_image.private_writable_bytes)
             .ok_or_else(|| {
                 Failure(format!(
-                    "fewer private bytes with two images ({}) than with one ({}): the readings are not comparable",
-                    self.private_bytes_with_two_images, self.private_bytes_with_one_image
+                    "fewer private writable bytes mapped with two images ({:?}) than with one ({:?}): the readings are not comparable",
+                    self.with_two_images, self.with_one_image
                 ))
             })
     }
+
+    pub fn committed_bytes_the_second_image_adds(&self) -> Outcome<u64> {
+        self.preconditions_hold()?;
+        Ok(self
+            .with_two_images
+            .committed_private_bytes
+            .saturating_sub(self.with_one_image.committed_private_bytes))
+    }
+
+    pub fn adds_no_thread(&self) -> Outcome<()> {
+        if self.with_two_images.threads > self.with_one_image.threads {
+            return Err(Failure(format!(
+                "holding the second image added a thread: {:?} with one image, {:?} with two",
+                self.with_one_image, self.with_two_images
+            )));
+        }
+        Ok(())
+    }
+}
+
+pub struct SwapCost {
+    pub instructions_to_open_the_newer: u64,
+    pub memory: MemoryHeld,
 }
 
 pub fn swap_cost(image: &Path, served_from: &Path) -> Outcome<SwapCost> {
-    let memory = String::from_utf8(run(&mut swap(image, served_from, None)?)?)?;
+    let memory = memory_held(image, served_from, &[])?;
     let before = instructions_until(image, served_from, "--end-before-the-open")?;
     let after = instructions_until(image, served_from, "--end-after-the-open")?;
     Ok(SwapCost {
@@ -36,9 +83,58 @@ pub fn swap_cost(image: &Path, served_from: &Path) -> Outcome<SwapCost> {
                 "ending after the open took fewer instructions ({after}) than ending before it ({before})"
             ))
         })?,
-        private_bytes_with_one_image: printed(&memory, "private bytes with one image: ")?,
-        private_bytes_with_two_images: printed(&memory, "private bytes with two images: ")?,
+        memory,
     })
+}
+
+pub fn memory_held(image: &Path, served_from: &Path, options: &[&str]) -> Outcome<MemoryHeld> {
+    let mut swapping = swap(image, served_from, options)?;
+    swapping.env("GLIBC_TUNABLES", HEAP_GROWTH_KEPT_IN_THE_HEAP_REGION);
+    let printed = String::from_utf8(run(&mut swapping)?)?;
+    Ok(MemoryHeld {
+        with_one_image: held(&printed, "one image")?,
+        with_two_images: held(&printed, "two images")?,
+    })
+}
+
+fn held(printed: &str, images: &str) -> Outcome<Held> {
+    let label = format!("held with {images}: ");
+    let unreadable = || {
+        Failure(format!(
+            "swap-cost printed no readable \"{label}\" line: {printed}"
+        ))
+    };
+    let line = printed
+        .lines()
+        .find_map(|line| line.strip_prefix(&label))
+        .ok_or_else(unreadable)?;
+    let words: Vec<&str> = line.split_whitespace().collect();
+    let number = |word: &str| word.parse::<u64>().map_err(|_| unreadable());
+    match words.as_slice() {
+        [
+            "private-writable-bytes",
+            private_writable_bytes,
+            "committed-private-bytes",
+            committed_private_bytes,
+            "heap-region",
+            heap_region,
+            "arena-reservations",
+            arena_reservations,
+            "threads",
+            threads,
+        ] => Ok(Held {
+            private_writable_bytes: number(private_writable_bytes)?,
+            committed_private_bytes: number(committed_private_bytes)?,
+            heap_region: match *heap_region {
+                "1" => true,
+                "0" => false,
+                _ => return Err(unreadable()),
+            },
+            arena_reservations: number(arena_reservations)?,
+            threads: number(threads)?,
+        }),
+        _ => Err(unreadable()),
+    }
 }
 
 fn instructions_until(image: &Path, served_from: &Path, ending: &str) -> Outcome<u64> {
@@ -48,7 +144,7 @@ fn instructions_until(image: &Path, served_from: &Path, ending: &str) -> Outcome
         .arg("--tool=callgrind")
         .arg("--separate-threads=yes")
         .arg(format!("--callgrind-out-file={}", profile.display()));
-    let swapping = swap(image, served_from, Some(ending))?;
+    let swapping = swap(image, served_from, &[ending])?;
     measured
         .arg(swapping.get_program())
         .args(swapping.get_args());
@@ -66,7 +162,7 @@ fn instructions_until(image: &Path, served_from: &Path, ending: &str) -> Outcome
         })
 }
 
-fn swap(image: &Path, served_from: &Path, ending: Option<&str>) -> Outcome<Command> {
+fn swap(image: &Path, served_from: &Path, options: &[&str]) -> Outcome<Command> {
     let served = served_from.join("served.image");
     if served.exists() {
         fs::remove_file(&served)?;
@@ -74,20 +170,56 @@ fn swap(image: &Path, served_from: &Path, ending: Option<&str>) -> Outcome<Comma
     fs::copy(image, &served)?;
     fs::set_permissions(&served, fs::Permissions::from_mode(0o444))?;
     let mut command = Command::new(&release_binaries()?.swap_cost);
-    command.args(ending).arg(&served).arg(image);
+    command.args(options).arg(&served).arg(image);
     command.args(CORPUS.iter().map(|name| workspace_root().join(name)));
     Ok(command)
-}
-
-fn printed(output: &str, label: &str) -> Outcome<u64> {
-    output
-        .lines()
-        .find_map(|line| line.strip_prefix(label))
-        .and_then(|value| value.trim().parse().ok())
-        .ok_or_else(|| Failure(format!("swap-cost printed no \"{label}\": {output}")))
 }
 
 #[must_use]
 pub fn served_from_the_temporary_directory(name: &str) -> PathBuf {
     std::env::temp_dir().join(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Held, MemoryHeld};
+
+    fn held(private_writable_bytes: u64) -> Held {
+        Held {
+            private_writable_bytes,
+            committed_private_bytes: 0,
+            heap_region: true,
+            arena_reservations: 0,
+            threads: 2,
+        }
+    }
+
+    #[test]
+    fn a_lower_mapped_reading_with_two_images_is_not_comparable() {
+        let memory = MemoryHeld {
+            with_one_image: held(3_022_848),
+            with_two_images: held(3_018_752),
+        };
+
+        assert!(memory.mapped_bytes_the_second_image_adds().is_err());
+    }
+
+    #[test]
+    fn a_lower_committed_reading_with_two_images_is_no_growth() {
+        let memory = MemoryHeld {
+            with_one_image: Held {
+                committed_private_bytes: 786_432,
+                ..held(3_022_848)
+            },
+            with_two_images: Held {
+                committed_private_bytes: 761_856,
+                ..held(3_141_632)
+            },
+        };
+
+        assert!(matches!(
+            memory.committed_bytes_the_second_image_adds(),
+            Ok(0)
+        ));
+    }
 }
