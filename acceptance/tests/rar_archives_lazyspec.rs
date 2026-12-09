@@ -819,7 +819,6 @@ fn entries_past_a_split_entry_in_a_volume_are_extra_content() {
     for format in Format::ALL {
         for skipped in [
             Entry::directory("folder").continued_after(),
-            Entry::file("begun.txt", b"the start of a file").continued_after(),
             Entry::file("big.bin", b"declared larger than allowed")
                 .declaring(1_000_000)
                 .continued_after(),
@@ -868,7 +867,12 @@ fn entries_past_a_split_entry_in_a_volume_are_extra_content() {
                 "{REQUIREMENT} {format:?}"
             );
 
-            let native = debar_scan(&directory, &compiled.image, &volume, &[]);
+            let native = debar_scan(
+                &directory,
+                &compiled.image,
+                &volume,
+                &["--limits.file-size=100KiB"],
+            );
             let encrypted_left_out = native["findings"]
                 .as_array()
                 .unwrap()
@@ -935,6 +939,58 @@ fn a_rar_split_across_volumes_is_read_as_the_one_volume_scanned() {
     }
 
     entries_past_a_split_entry_in_a_volume_are_extra_content();
+    entries_past_a_split_file_in_a_volume_are_tested_and_scanned();
+}
+
+fn entries_past_a_split_file_in_a_volume_are_tested_and_scanned() {
+    const REQUIREMENT: &str = "A RAR Split Across Volumes Is Read As The One Volume Scanned";
+    let after = text_holding(b"MEMBERBODY", "a file after a split file", 4);
+    for format in Format::ALL {
+        for (split, holds_content) in [
+            (
+                Entry::file("begun.txt", b"the start of a file").continued_after(),
+                true,
+            ),
+            (
+                Entry::file("packed.bin", b"the start of a packed file")
+                    .compressed()
+                    .continued_after(),
+                true,
+            ),
+            (
+                Entry::file("link", b"target.txt")
+                    .from(Host::Unix)
+                    .symbolic_link()
+                    .continued_after(),
+                false,
+            ),
+        ] {
+            let (directory, compiled) = databases(
+                "rar-volume-extracted",
+                "Test.After:CL_TYPE_RAR:*:^after\\.txt$:*:*:*:*:*:\n",
+            );
+            let volume = Archive::new(format, &[split.clone(), Entry::file("after.txt", &after)])
+                .marked_as_a_volume()
+                .bytes();
+
+            let found = objects(&directory, &compiled.image, &volume, &[]);
+
+            assert_eq!(
+                hashes(&members(&found)),
+                [sha256(&after)],
+                "{REQUIREMENT} {format:?} {split:?}"
+            );
+            assert!(
+                every_detection(&found).contains(&"Test.After.UNOFFICIAL".to_owned()),
+                "{REQUIREMENT} {format:?} {split:?}"
+            );
+            assert_eq!(
+                limits(&found[0]).contains(&"missing-volume".to_owned()),
+                holds_content,
+                "{REQUIREMENT} {format:?} {split:?}"
+            );
+        }
+    }
 }
 
 #[test]

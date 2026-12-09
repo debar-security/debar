@@ -142,7 +142,7 @@ Each case is one `##` section with the same fields, in this order:
 
 ## RAR entries after one that continues into a missing volume are scanned
 
-- **Debar reports**: the detections in the stored files of a RAR archive marked as a volume that follow an entry continuing into a next volume: a file skipped by a limit or by its encryption, a directory, or a file whose data is not extracted. Those entries are not tested against container signatures.
+- **Debar reports**: the detections in the stored files of a RAR archive marked as a volume that follow an entry continuing into a next volume that the reference scanner skips: a directory, an encrypted file, or a file a size limit refuses. After any other split entry, the reference's walk goes on and so does Debar's. Those entries are not tested against container signatures.
 - **The reference scanner reports**: no detection in those entries and nothing tested for them; it reports only what the entries before them hold.
 - **Settings that matter**: RAR archive scanning on (the default), and `limits.extra-files`, `limits.extra-size` and `limits.added-scan-time`; the files are extra content (`specs/extra-content.lazyspec.md`).
 - **Proved by**: `specs/rar-archives.lazyspec.md`, "A RAR Split Across Volumes Is Read As The One Volume Scanned".

@@ -227,7 +227,7 @@ fn a_walk_past_the_reference_out_of_time_leaves_the_next_member_scanned(
         let volume = Archive::new(
             format,
             &[
-                Entry::file("begun.txt", b"the start of a file").continued_after(),
+                Entry::directory("folder").continued_after(),
                 Entry::file("after.txt", inside),
             ],
         )
