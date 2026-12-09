@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fmt;
 use std::ops::Range;
 
@@ -20,8 +21,9 @@ use crate::logical_group::{LogicalGroup, LogicalGroupMalformed};
 use crate::model::UnwantedCategory;
 use crate::model::{DatabaseRecord, Provenance, SignatureGroup, SignatureName};
 use crate::names::{NameId, NamesMalformed, NamesView};
+use crate::object_kind::ObjectKind;
 use crate::object_kinds::{KindsMalformed, ObjectKinds};
-use crate::pattern_group::{GroupMalformed, PatternGroup};
+use crate::pattern_group::{GroupMalformed, PatternGroup, PatternSignatureId, RecordedOutcome};
 use crate::plug_in_subsignatures::{PlugInSubsignatures, PlugInsMalformed};
 use crate::selection_filters::{self, FiltersMalformed, SelectionFilter};
 use crate::signature_programs::{ProgramIndex, SignaturePrograms};
@@ -84,6 +86,11 @@ pub enum ImageError {
     },
     ContainerSignaturesMalformed,
     CarriedSectionMalformed(SectionKind),
+    RecognitionPriorityShared {
+        first: ObjectKind,
+        second: ObjectKind,
+        priority: u32,
+    },
 }
 
 impl fmt::Display for ImageError {
@@ -93,6 +100,14 @@ impl fmt::Display for ImageError {
                 formatter,
                 "the regular expressions, byte comparisons or image hashes of group {} are malformed: {reason:?}",
                 group.0
+            ),
+            Self::RecognitionPriorityShared {
+                first,
+                second,
+                priority,
+            } => write!(
+                formatter,
+                "the kinds {first:?} and {second:?}, both found by type signatures, share the recognition priority {priority}"
             ),
             Self::CarriedSectionMalformed(kind) => {
                 write!(formatter, "the {kind:?} section is malformed")
@@ -241,7 +256,48 @@ impl<'m> Image<'m> {
             programs: None,
         };
         image.programs = image.indexed_programs()?;
+        image.recognised_kinds_have_distinct_priorities()?;
         Ok(image)
+    }
+
+    fn recognised_kinds_have_distinct_priorities(&self) -> Result<(), ImageError> {
+        let Some(kinds) = self.object_kinds()? else {
+            return Ok(());
+        };
+        let Some(group) = kinds.typing_rules().recognition_group else {
+            return Ok(());
+        };
+        let Some(view) = self.pattern_group(group)? else {
+            return Ok(());
+        };
+        let mut found_with_priority: BTreeMap<u32, ObjectKind> = BTreeMap::new();
+        for index in 0..view.all_signature_count() {
+            let id = PatternSignatureId(u32::try_from(index).unwrap_or(u32::MAX));
+            let record = view
+                .signature(id)
+                .map_err(|reason| ImageError::PatternGroupMalformed { group, reason })?;
+            let RecordedOutcome::TypeFound(finding) = record.outcome else {
+                continue;
+            };
+            let Some(description) = kinds
+                .describe(finding.found)
+                .map_err(ImageError::ObjectKindsMalformed)?
+            else {
+                continue;
+            };
+            let priority = description.recognition.priority;
+            match found_with_priority.insert(priority, finding.found) {
+                Some(first) if first != finding.found => {
+                    return Err(ImageError::RecognitionPriorityShared {
+                        first,
+                        second: finding.found,
+                        priority,
+                    });
+                }
+                Some(_) | None => {}
+            }
+        }
+        Ok(())
     }
 
     fn indexed_programs(&self) -> Result<Option<ProgramIndex<'m>>, ImageError> {

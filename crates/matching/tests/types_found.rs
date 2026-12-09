@@ -32,7 +32,7 @@ const MARKS: [(&[u8; 4], ObjectKind); 3] = [
 ];
 
 #[test]
-fn finds_past_the_count_are_kept_once_for_each_kind_between_finds_that_may_be_taken() {
+fn finds_of_a_kind_at_every_offset_keep_their_earliest_and_last_and_stay_bounded() {
     let marks: Vec<(Vec<PatternElement>, ObjectKind)> = MARKS
         .iter()
         .map(|(mark, kind)| (exactly(*mark), *kind))
@@ -56,25 +56,43 @@ fn finds_past_the_count_are_kept_once_for_each_kind_between_finds_that_may_be_ta
         (repeat * MARKS.len() as u64 + place) * MARK_LENGTH
     };
     let last = REPEATS as u64 - 1;
-    let may_be_taken = u64::from(MOST_FOUND_AT_OFFSETS);
-    let mut expected: Vec<(ObjectKind, u64)> = Vec::new();
-    for (kind, alone) in [
-        (CAPPED_BY_THE_TYPING_RULES, may_be_taken),
-        (CAPPED_BY_THE_FILE_COUNT, may_be_taken - 1),
+    let of_kind = |kind: ObjectKind| -> Vec<u64> {
+        found
+            .iter()
+            .filter(|(found, _)| *found == kind)
+            .map(|(_, offset)| *offset)
+            .collect()
+    };
+    assert!(found.len() < 1_000, "{} finds kept", found.len());
+    assert!(found.windows(2).all(|pair| pair[0].1 <= pair[1].1));
+    for (kind, earliest) in [
+        (CAPPED_BY_THE_TYPING_RULES, u64::from(MOST_FOUND_AT_OFFSETS)),
+        (CAPPED_BY_THE_FILE_COUNT, MOST_FILES),
     ] {
-        expected.extend((0..alone).map(|repeat| (kind, offset_of(repeat, kind))));
-        expected.push((kind, offset_of(last, kind)));
+        let offsets = of_kind(kind);
+        let expected_earliest: Vec<u64> = (0..earliest)
+            .map(|repeat| offset_of(repeat, kind))
+            .collect();
+        assert_eq!(
+            offsets[..expected_earliest.len()],
+            expected_earliest[..],
+            "{kind:?}"
+        );
+        assert_eq!(offsets.last(), Some(&offset_of(last, kind)), "{kind:?}");
+        assert!(
+            offsets.iter().all(|offset| (offset - offset_of(0, kind))
+                % (MARKS.len() as u64 * MARK_LENGTH)
+                == 0),
+            "{kind:?} kept an offset where it was not found"
+        );
     }
-    expected.push((
-        NOT_ACTED_ON_AT_AN_OFFSET,
-        offset_of(0, NOT_ACTED_ON_AT_AN_OFFSET),
-    ));
-    expected.push((
-        NOT_ACTED_ON_AT_AN_OFFSET,
-        offset_of(last, NOT_ACTED_ON_AT_AN_OFFSET),
-    ));
-    expected.sort_by_key(|(_, offset)| *offset);
-    assert_eq!(found, expected);
+    assert_eq!(
+        of_kind(NOT_ACTED_ON_AT_AN_OFFSET),
+        [
+            offset_of(0, NOT_ACTED_ON_AT_AN_OFFSET),
+            offset_of(last, NOT_ACTED_ON_AT_AN_OFFSET)
+        ]
+    );
 }
 
 fn exactly(mark: &[u8]) -> Vec<PatternElement> {

@@ -1406,6 +1406,26 @@ fn holding_marks(start: &[u8], mark: &[u8], count: usize) -> Vec<u8> {
     contents
 }
 
+fn cab_marks_past_the_count_inside_zips_taken() -> Vec<u8> {
+    let mut host = b"\x00\x01binary host \xfe\xff".to_vec();
+    host.extend_from_slice(&zip_archive(&[
+        Member::stored(
+            "first",
+            &holding_marks(b"first", CAB_SELF_EXTRACTOR_MARK, 5),
+        ),
+        Member::stored(
+            "second",
+            &holding_marks(b"second", CAB_SELF_EXTRACTOR_MARK, 6),
+        ),
+    ]));
+    host.extend_from_slice(&zip_archive(&[Member::stored(
+        "last",
+        &holding_marks(b"last", CAB_SELF_EXTRACTOR_MARK, 1),
+    )]));
+    host.extend_from_slice(&[0x01, 0x02, 0x03, 0xfe, 0xff, 0x00]);
+    host
+}
+
 fn cab_mark_past_the_count_between_two_zips_taken() -> Vec<u8> {
     let first_zip = zip_archive(&[
         Member::stored(
@@ -1675,6 +1695,11 @@ fn a_mark_past_the_count_between_objects_taken_is_named(
     files: &Path,
 ) -> Checked<()> {
     let official = acceptance::official_image()?;
+    let covered = files.join("cab-marks-past-the-count-inside-zips-taken");
+    write_file(&covered, &cab_marks_past_the_count_inside_zips_taken())?;
+    let (_, records) = scanned(debar_scan(&official.image)?.arg(&covered))?;
+    let record = record_for(&records, &covered)?;
+    assert_eq!(record["verdict"], "clean", "{requirement}: {record}");
     let between = files.join("cab-mark-past-the-count-between-two-zips-taken");
     write_file(&between, &cab_mark_past_the_count_between_two_zips_taken())?;
     let (_, records) = scanned(debar_scan(&official.image)?.arg(&between))?;
