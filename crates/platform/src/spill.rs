@@ -21,6 +21,7 @@ pub use spill_file::{Slot, SpillFile, SpillReadError, SpillWriteError};
 use private_directory::PrivateDirectory;
 use spill_file::is_a_shortage_of_disk;
 
+use crate::process::{ConfinementInForce, confinement_in_force};
 use crate::randomness::{RandomnessUnavailable, fill_with_random_bytes};
 
 pub const SLOTS_PER_STEP: u64 = 128;
@@ -117,7 +118,9 @@ impl Spill {
             if state.set_up.is_none() {
                 let SetUp { directory, swept } = if let Some(made_ahead) = state.made_ahead.take() {
                     made_ahead
-                } else if let Some(not_made) = &state.only_made_ahead {
+                } else if let Some(not_made) = &state.only_made_ahead
+                    && confinement_in_force() == ConfinementInForce::Confined
+                {
                     return Err(SpillSetupError::NotMadeAhead(not_made.clone()));
                 } else {
                     let directory = PrivateDirectory::make_in(&self.made_in)?;
@@ -427,6 +430,18 @@ mod tests {
                 reason: io::Error::from(io::ErrorKind::NotFound),
             })
         }
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri cannot lock memory")]
+    fn an_unconfined_spill_tries_again_after_its_directory_could_not_be_made_ahead() {
+        let (directory, _) = spill_in("made-ahead-then-tried-again", NonZeroUsize::MIN);
+        let missing = directory.join("not-yet");
+        let spill = Spill::in_directory(&missing, NonZeroUsize::MIN);
+        assert!(spill.make_the_private_directory().is_err());
+        std::fs::create_dir(&missing).unwrap();
+        assert!(spill.file_for_a_scan().is_ok());
+        assert!(spill.private_directory().is_some());
     }
 
     #[test]

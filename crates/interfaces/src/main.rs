@@ -505,6 +505,7 @@ fn confine_the_scan(
         private_spill_directory: private_spill_directory.as_deref(),
         named: paths,
         inherited,
+        confinement_required: process.confinement_required,
     };
     if let InheritedDescriptors::LeftOpen { reason } = inherited {
         eprintln!("debar: {}", terminal_safe(reason));

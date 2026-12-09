@@ -14,6 +14,7 @@ use debar_platform::process::{
     ScannerReach, close_the_inherited_descriptors, confine_this_process, confine_this_scanner,
     confinement_in_force, hide_the_confinement_filters_from_this_process,
     limit_each_file_this_process_writes, limit_this_process_memory,
+    refuse_the_system_call_filter_to_this_process,
 };
 use debar_platform::spill::Spill;
 
@@ -174,6 +175,19 @@ fn confinement_probe(words: &[&str]) -> Result<ExitCode, ProbeError> {
             drop(held);
             Ok(ExitCode::SUCCESS)
         }
+        [
+            "with-the-system-call-filter-refused",
+            program,
+            arguments @ ..,
+        ] => {
+            refuse_the_system_call_filter_to_this_process()
+                .map_err(setup("refuse the system call filter"))?;
+            let failed = Command::new(program).args(arguments).exec();
+            Err(ProbeError::Setup {
+                step: "start the program",
+                cause: failed.to_string(),
+            })
+        }
         ["without-confinement-filters", program, arguments @ ..] => {
             hide_the_confinement_filters_from_this_process()
                 .map_err(setup("hide the confinement filters"))?;
@@ -253,6 +267,7 @@ fn confined_scanner(
         private_spill_directory: Some(&private),
         named: &named,
         inherited: &inherited,
+        confinement_required: true,
     })
     .map_err(setup("confine this scanner"))?;
     report(&format!("confinement {confinement:?}"));
@@ -378,6 +393,7 @@ fn confined_over_the_spill(
         private_spill_directory: Some(&private),
         named: &named,
         inherited: &inherited,
+        confinement_required: true,
     })
     .map_err(setup("confine this scanner"))?;
     report(&format!("confinement {confinement:?}"));

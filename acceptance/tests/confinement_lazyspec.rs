@@ -246,6 +246,47 @@ fn a_tree_holding_the_spill_is_read_and_never_written() -> Outcome<()> {
     Ok(())
 }
 
+fn a_refused_system_call_filter_is_missing_only_while_not_required(
+    image: &Path,
+    detected: &Path,
+) -> Outcome<()> {
+    const REQUIREMENT: &str = "debar scan Refuses To Start Where The System Cannot Confine It, Unless confinement.required Is Off";
+    let refusing = |settings: &[&str]| -> Outcome<Output> {
+        let scan = debar_scan(image, settings, &[detected])?;
+        Ok(Command::new(&release_binaries()?.process_gate_probe)
+            .env_clear()
+            .arg("with-the-system-call-filter-refused")
+            .arg(scan.get_program())
+            .args(scan.get_args())
+            .output()?)
+    };
+    let refused = refusing(&[])?;
+    assert_eq!(
+        refused.status.code(),
+        Some(REFUSED_TO_START),
+        "{REQUIREMENT}: {refused:?}"
+    );
+    assert!(refused.stdout.is_empty(), "{REQUIREMENT}: {refused:?}");
+    let unconfined = refusing(&["--confinement.required=false"])?;
+    assert_eq!(
+        unconfined.status.code(),
+        Some(SOMETHING_DETECTED),
+        "{REQUIREMENT}: {unconfined:?}"
+    );
+    assert!(
+        text(&unconfined.stderr).contains("a system call filter"),
+        "{REQUIREMENT}: {unconfined:?}"
+    );
+    for record in results(&unconfined)? {
+        assert_eq!(
+            record.get("confinement").and_then(Value::as_str),
+            Some("unconfined"),
+            "{REQUIREMENT}: {record}"
+        );
+    }
+    Ok(())
+}
+
 fn scanned_through_descriptor_seven(
     image: &Path,
     opening: &str,
@@ -431,6 +472,7 @@ fn debar_scan_refuses_to_start_where_the_system_cannot_confine_it_unless_confine
     }
     let records = results(&unconfined)?;
     assert_eq!(records.len(), 1, "{REQUIREMENT}: {unconfined:?}");
+    a_refused_system_call_filter_is_missing_only_while_not_required(&compiled.image, &detected)?;
     for record in &records {
         assert_eq!(
             record["confinement"], "unconfined",

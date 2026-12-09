@@ -28,6 +28,13 @@ pub struct ScannerReach<'paths> {
     pub private_spill_directory: Option<&'paths Path>,
     pub named: &'paths [PathBuf],
     pub inherited: &'paths InheritedDescriptors,
+    pub confinement_required: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WhenTheFilterIsRefused {
+    Fail,
+    CountItMissing,
 }
 
 #[derive(Debug)]
@@ -264,7 +271,10 @@ mod on_linux {
     use super::super::landlock_ruleset::LandlockRuleset;
     use super::super::no_new_privileges::forbid_new_privileges;
     use super::super::system_call_filter::SystemCallFilter;
-    use super::{Confinement, MissingFilter, ScannerReach, recorded, with_the_descriptors};
+    use super::{
+        Confinement, MissingFilter, ScannerReach, WhenTheFilterIsRefused, recorded,
+        with_the_descriptors,
+    };
 
     const THIS_PROCESS_THREADS: &str = "/proc/self/task";
 
@@ -287,6 +297,7 @@ mod on_linux {
                 Ok(())
             },
             SystemCallFilter::confining_a_compile(std::process::id()),
+            WhenTheFilterIsRefused::Fail,
         )
         .map(recorded)
     }
@@ -310,8 +321,26 @@ mod on_linux {
                 Ok(())
             },
             SystemCallFilter::confining_a_scan(std::process::id()),
+            if reach.confinement_required {
+                WhenTheFilterIsRefused::Fail
+            } else {
+                WhenTheFilterIsRefused::CountItMissing
+            },
         )
         .map(|confinement| recorded(with_the_descriptors(confinement, reach.inherited)))
+    }
+
+    pub fn refuse_the_system_call_filter_to_this_process() -> Result<(), ProcessError> {
+        let filter = SystemCallFilter::refusing_the_system_call_filter().ok_or(
+            ProcessError::Confinement {
+                step: "build the filter refusing the system call filter",
+                reason: io::Error::from(io::ErrorKind::Unsupported),
+            },
+        )?;
+        forbid_new_privileges().map_err(failed("forbid new privileges"))?;
+        filter
+            .install_on_every_thread_of_this_process()
+            .map_err(failed("refuse the system call filter"))
     }
 
     pub fn hide_the_confinement_filters_from_this_process() -> Result<(), ProcessError> {
@@ -348,6 +377,7 @@ mod on_linux {
     fn confine(
         rules: impl FnOnce(&mut LandlockRuleset) -> Result<(), ProcessError>,
         filter: Option<SystemCallFilter>,
+        when_refused: WhenTheFilterIsRefused,
     ) -> Result<Confinement, ProcessError> {
         let threads = threads_in_this_process().map_err(failed("count this process's threads"))?;
         if threads != 1 {
@@ -378,10 +408,13 @@ mod on_linux {
             Some(filter) => match filter.install_on_every_thread_of_this_process() {
                 Ok(()) => {}
                 Err(reason)
-                    if matches!(
-                        reason.raw_os_error(),
-                        Some(libc::EINVAL | libc::ENOSYS | libc::EPERM | libc::EACCES)
-                    ) =>
+                    if matches!(reason.raw_os_error(), Some(libc::EINVAL | libc::ENOSYS)) =>
+                {
+                    missing.push(MissingFilter::SystemCallFilter);
+                }
+                Err(reason)
+                    if when_refused == WhenTheFilterIsRefused::CountItMissing
+                        && matches!(reason.raw_os_error(), Some(libc::EPERM | libc::EACCES)) =>
                 {
                     missing.push(MissingFilter::SystemCallFilter);
                 }
@@ -407,6 +440,7 @@ mod on_linux {
 #[cfg(target_os = "linux")]
 pub use on_linux::{
     confine_this_process, confine_this_scanner, hide_the_confinement_filters_from_this_process,
+    refuse_the_system_call_filter_to_this_process,
 };
 
 #[cfg(not(target_os = "linux"))]
@@ -427,6 +461,11 @@ pub fn confine_this_scanner(reach: &ScannerReach<'_>) -> Result<Confinement, Pro
 
 #[cfg(not(target_os = "linux"))]
 pub fn hide_the_confinement_filters_from_this_process() -> Result<(), ProcessError> {
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn refuse_the_system_call_filter_to_this_process() -> Result<(), ProcessError> {
     Ok(())
 }
 

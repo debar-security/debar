@@ -228,6 +228,11 @@ impl SystemCallFilter {
         Self::on_this_machine(|architecture| refusing(architecture, &refused, Target::Refuse))
     }
 
+    pub(super) fn refusing_the_system_call_filter() -> Option<Self> {
+        let refused = [u32::try_from(libc::SYS_seccomp).ok()?];
+        Self::on_this_machine(|architecture| refusing(architecture, &refused, Target::Refuse))
+    }
+
     pub(super) fn hiding_the_confinement_filters() -> Option<Self> {
         let hidden = THE_CONFINEMENT_FILTERS
             .iter()
