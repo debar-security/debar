@@ -16,6 +16,7 @@ fn main() -> ExitCode {
         ["passed-in"] => linux::accept_on_each_passed_listener(),
         ["passed-in-after-a-socket"] => linux::take_passed_after_making_a_socket(),
         ["accept-out-of-descriptors"] => linux::accept_with_no_descriptor_left(),
+        ["listen-on", path] => linux::listen_on(path),
         _ => return ExitCode::from(NOT_UNDERSTOOD),
     };
     match outcome {
@@ -41,7 +42,7 @@ mod linux {
     use std::path::Path;
     use std::time::Duration;
 
-    use debar_platform::listener::{AcceptError, Deadline, Listener};
+    use debar_platform::listener::{AcceptError, Deadline, Listener, SocketMode};
 
     const REPLY_TIME: Duration = Duration::from_secs(30);
     const BACKLOG: NonZeroU32 = NonZeroU32::new(4).unwrap();
@@ -87,6 +88,13 @@ mod linux {
         listener.accept().map_err(|error| error.to_string())?;
         eprintln!("accepted once descriptors were free");
         Ok(())
+    }
+
+    pub(super) fn listen_on(path: &str) -> Result<(), String> {
+        let mode = SocketMode::new(0o600).ok_or("no mode")?;
+        Listener::on_local_path(Path::new(path), mode, BACKLOG)
+            .map(drop)
+            .map_err(|error| error.to_string())
     }
 
     pub(super) fn report_which_passed_descriptors_are_open() {

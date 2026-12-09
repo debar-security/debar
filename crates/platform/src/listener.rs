@@ -32,6 +32,7 @@ const SHORTEST_WAIT: Duration = Duration::from_micros(1);
 const DISCARD_BUFFER_BYTES: usize = 16 * 1024;
 const MOST_PERMISSION_BITS: u32 = 0o777;
 const LOCK_SUFFIX: &str = ".lock";
+const LOCK_MODE: u32 = 0o600;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SocketMode(u32);
@@ -602,6 +603,8 @@ fn lock_the_name(
             path: path.with_file_name(&lock_name),
         });
     }
+    lock.set_permissions(std::fs::Permissions::from_mode(LOCK_MODE))
+        .map_err(failed(ListenerStep::Lock))?;
     match lock.try_lock() {
         Ok(()) => Ok(lock),
         Err(TryLockError::WouldBlock) => Err(ListenerError::SomethingListensAt {
