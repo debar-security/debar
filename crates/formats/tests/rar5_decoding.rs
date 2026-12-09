@@ -223,13 +223,16 @@ fn repeated_lengths_and_distances_are_taken_from_the_ones_before() {
             length: 3,
             distance: 2,
         },
+        Token::Literal(b'y'),
+        Token::Literal(b'z'),
         Token::RepeatLast,
+        Token::Literal(b'w'),
         Token::RepeatOld {
             index: 1,
             length: 5,
         },
     ];
-    let contents = b"abcdabcdxdxdxdxdxdxd".to_vec();
+    let contents = b"abcdabcdxdxdyzyzywyzywy".to_vec();
     let walked = walked(one_file(
         Entry::file("a.txt", &contents).packed_as(compressed_blocks(&[Block::of(tokens)])),
     ));
@@ -554,8 +557,9 @@ fn a_file_whose_packed_data_is_cut_short_is_scanned_as_far_as_it_decodes_and_nam
     let cut = archive.len() - packed.len() / 2;
     let walked = walked(archive[..cut].to_vec());
     assert_eq!(walked.parts.len(), 1);
-    assert!(walked.parts[0].len() > 1000);
-    assert_eq!(walked.parts[0][..1000], contents[..1000]);
+    let decoded = walked.parts[0].len();
+    assert!((1000..contents.len()).contains(&decoded), "{decoded}");
+    assert_eq!(walked.parts[0][..decoded - 1], contents[..decoded - 1]);
     assert!(walked.reached.contains(&Limit::DamagedStructure));
 }
 

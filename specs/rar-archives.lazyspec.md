@@ -51,6 +51,7 @@ What a scan finds inside a RAR archive (RAR 1.5 to 4.x and RAR 5), and how each 
 - Decoding stops at the first scheduled release after which the object passes its declared size; packed data left unread there names `damaged-structure`. A release forced by the limit on waiting filters does not stop it.
 - A solid file is decoded from the state the last decoded file left; a file not decoded, such as one a size limit refuses, leaves that state unchanged.
 - Bytes a file decoded and did not release, held back for an incomplete filter block or decoded before a block header or tables failed, open the next solid file's object, plain, before its own bytes and counted within its declared size.
+- When that next solid file grows the window and those bytes run across a multiple of the smaller window, its object opens instead with zeros, then the last smaller window's worth of bytes decoded before it, then its own bytes, and `damaged-structure` is named.
 - A file that is not solid keeps the window bytes the files decoded before it left, so a match reaching before its own start reads them, unless it needs a larger window, which starts zeroed.
 - A file whose packed data ends inside a block is scanned as far as it decodes, and `damaged-structure` is named.
 - Decoded output reaches the object in releases: a stream's first at the first symbol boundary at or after the smaller of its window and 4 MiB, less 4,100 bytes, and each later one at most the smaller of its window and 4 MiB after the one before.

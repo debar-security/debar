@@ -92,6 +92,7 @@ pub struct Entry {
     pub unicode_name: Option<Vec<u16>>,
     pub packed: Option<Vec<u8>>,
     pub compression_information: u64,
+    pub method: u64,
 }
 
 impl Entry {
@@ -117,6 +118,7 @@ impl Entry {
             unicode_name: None,
             packed: None,
             compression_information: 0,
+            method: RAR5_BEST_METHOD,
         }
     }
 
@@ -173,6 +175,15 @@ impl Entry {
             packed: Some(packed),
             ..self
         }
+    }
+
+    #[must_use]
+    pub fn by_method(self, method: u64) -> Self {
+        assert!(
+            (1..=RAR5_METHOD_MASK).contains(&method),
+            "a compression method is 1 to 7"
+        );
+        Self { method, ..self }
     }
 
     #[must_use]
@@ -764,11 +775,7 @@ fn rar5_record(kind: u64, entry: &Entry) -> Vec<u8> {
     }));
     fields.extend(vint(0x20));
     fields.extend(crc32(&entry.data).to_le_bytes());
-    let method = if entry.compressed {
-        RAR5_BEST_METHOD
-    } else {
-        0
-    };
+    let method = if entry.compressed { entry.method } else { 0 };
     fields.extend(vint(entry.compression_information | (method << 7)));
     fields.extend(vint(match entry.host {
         Host::Windows => RAR5_HOST_WINDOWS,

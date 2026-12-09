@@ -783,6 +783,8 @@ fn a_rar_5_archives_compressed_files_are_decoded_and_scanned_as_objects_of_their
     a_release_forced_by_waiting_filters_does_not_stop_a_file_past_its_declared_size();
     a_rar_5_file_decoding_to_five_bytes_or_fewer_is_not_an_object();
     bytes_a_rar_5_file_held_back_open_the_next_solid_file();
+    bytes_held_across_the_smaller_window_open_a_grown_solid_window_with_zeros();
+    a_rar_5_file_is_decoded_whatever_its_method_number();
     a_rar_5_window_beyond_memory_decoder_is_not_scanned_nor_the_solid_chain_it_starts();
     a_compressed_rar_5_comment_is_scanned();
     a_comment_flagged_as_a_directory_leaves_the_archive_unopened();
@@ -1080,6 +1082,64 @@ fn bytes_a_rar_5_file_held_back_open_the_next_solid_file() {
     assert_eq!(limits(&found[0]), ["damaged-structure"], "{RAR5_DECODED}");
 }
 
+fn bytes_held_across_the_smaller_window_open_a_grown_solid_window_with_zeros() {
+    let smaller = 0x4_0000;
+    let first: Vec<u8> = (0..smaller + 50)
+        .map(|offset: usize| b"held across the window "[offset % 23])
+        .collect();
+    let mut tokens = vec![Token::Filter {
+        start: u32::try_from(smaller - 100).unwrap(),
+        length: 1000,
+        kind: FilterKind::Delta { channels: 1 },
+    }];
+    tokens.extend(literals(&first));
+    let mut grown = vec![0; 150];
+    grown.extend_from_slice(&first[50..]);
+    grown.extend_from_slice(b"WXYZ");
+    let (directory, compiled) = databases("rar5-held-into-a-grown-window", "");
+    let archive = rar5(&[
+        Entry::file("first.bin", &first).packed_as(compressed_blocks(&[Block::of(tokens)])),
+        Entry::file("grown.bin", &grown)
+            .packed_as(compressed_blocks(&[Block::of(literals(b"WXYZ"))]))
+            .with_a_dictionary_of(2)
+            .solid(),
+    ]);
+
+    let found = objects(&directory, &compiled.image, &archive, &[]);
+
+    assert_eq!(
+        hashes(&members(&found)),
+        [sha256(&first[..smaller - 100]), sha256(&grown)],
+        "{RAR5_DECODED}"
+    );
+    assert_eq!(limits(&found[0]), ["damaged-structure"], "{RAR5_DECODED}");
+}
+
+fn a_rar_5_file_is_decoded_whatever_its_method_number() {
+    let contents = text_holding(b"MEMBERBODY", "a file of each method", 5);
+    let (directory, compiled) = databases("rar5-each-method", "");
+    let entries: Vec<Entry> = (1..=7)
+        .map(|method| {
+            Entry::file(&format!("method-{method}.txt"), &contents)
+                .packed_as(compressed(&contents))
+                .by_method(method)
+        })
+        .collect();
+
+    let found = objects(&directory, &compiled.image, &rar5(&entries), &[]);
+
+    assert_eq!(
+        hashes(&members(&found)),
+        vec![sha256(&contents); 7],
+        "{RAR5_DECODED}"
+    );
+    assert!(
+        limits(&found[0]).is_empty(),
+        "{RAR5_DECODED} {:?}",
+        limits(&found[0])
+    );
+}
+
 fn a_rar_5_file_decoding_to_five_bytes_or_fewer_is_not_an_object() {
     let (directory, compiled) = databases("rar5-decoded-five-bytes", FIVE_BYTE_ENTRY_SIGNATURE);
     let archive = rar5(&[
@@ -1201,7 +1261,10 @@ fn a_rar_5_window_beyond_memory_decoder_is_not_scanned_nor_the_solid_chain_it_st
     let solid = text_holding(b"MEMBERBODY", "a solid file with a window that fits", 6);
     let restart = text_holding(b"MEMBERBODY", "the next file that is not solid", 7);
     let restart_solid = text_holding(b"MEMBERBODY", "a solid file after the restart", 8);
-    let (directory, compiled) = databases("rar5-window-beyond-memory-decoder", "");
+    let (directory, compiled) = databases(
+        "rar5-window-beyond-memory-decoder",
+        "Test.Large:CL_TYPE_RAR:*:^large\\.txt$:*:*:*:*:*:\n",
+    );
     let archive = rar5(&[
         Entry::file("large.txt", &large)
             .packed_as(compressed(&large))
@@ -1229,11 +1292,15 @@ fn a_rar_5_window_beyond_memory_decoder_is_not_scanned_nor_the_solid_chain_it_st
         let [.., report, _ending] = lines.as_slice() else {
             panic!("{RAR5_DECODED}: the scan printed no report");
         };
-        (files, report["limits"].clone())
+        let large_tested = lines
+            .iter()
+            .any(|line| line["sight"] == "alert" && line["name"] == "Test.Large.UNOFFICIAL");
+        (files, report["limits"].clone(), large_tested)
     };
 
-    let (held_files, held_limits) = seen("--memory.decoder=2MiB");
-    let (refused_files, refused_limits) = seen("--memory.decoder=512KiB");
+    let (held_files, held_limits, held_tested) = seen("--memory.decoder=2MiB");
+    let (refused_files, refused_limits, refused_tested) = seen("--memory.decoder=512KiB");
+    assert!(held_tested && refused_tested, "{RAR5_DECODED}");
 
     let length = |bytes: &[u8]| u64::try_from(bytes.len()).unwrap();
     assert_eq!(
