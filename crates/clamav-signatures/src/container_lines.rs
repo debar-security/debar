@@ -4,8 +4,8 @@ use debar_image::{Indicator, KindCondition, SizeCondition};
 use regex_syntax::hir::Hir;
 
 use crate::FUNCTIONALITY_LEVEL;
-use crate::hash_lines::indicator_named;
 use crate::ignore_list::IgnoreList;
+use crate::name_classes::indicator_named;
 use crate::posix_expression_syntax::{MalformedPosixExpression, translate_posix};
 use crate::type_names::{NamedType, type_named};
 

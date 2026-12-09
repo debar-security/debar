@@ -3,12 +3,13 @@ use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use debar::commands::file_result;
+use debar::{EffectiveSettings, GivenSettings, Provenance, json_line};
 use debar_image::{
     ByteSet, Category, EngineAlert, Image, ImageBuilder, Indicator, KindDescription, MagicTable,
     MaskedByte, ObjectKind, OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature,
     Placement, RecognitionRank, SignatureGroup, TypingRules,
 };
-use debar_interfaces::{EffectiveSettings, GivenSettings, Provenance, file_result, json_line};
 use debar_platform::input::InputError;
 use debar_platform::threads::ThreadCount;
 use debar_scan::{

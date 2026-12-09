@@ -5,11 +5,11 @@ use debar_image::{
     ByteSet, Category, CertificateRule, CertificateTrust, Digest, DigestAlgorithm, EngineFeature,
     ExecutableAnchor, HashPurpose, HashSignature, HashedSize, IconGroups, IconMetrics,
     IconSignature, Image, ImageBuilder, Indicator, KindDescription, MagicTable, MaskedByte,
-    ObjectKind, OwnBytes, PartMemory, PartitionKey, Pattern, PatternElement, PatternOutcome,
-    PatternSignature, Placement, PointerNumbering, ProgramBody, ProgramFunction, ProgramGlobals,
-    ProgramInstruction, ProgramKind, ProgramRules, ProgramsMalformed, RecognitionRank,
-    SignatureGroup, SignatureProgram, SignaturePrograms, TypeFinding, TypingRules, UrlList,
-    UrlPattern, UrlRule, UrlVerdict, WideTextRetry, Width,
+    NameClasses, ObjectKind, OwnBytes, PartMemory, PartitionKey, Pattern, PatternElement,
+    PatternOutcome, PatternSignature, Placement, PointerNumbering, ProgramBody, ProgramFunction,
+    ProgramGlobals, ProgramInstruction, ProgramKind, ProgramRules, ProgramsMalformed,
+    RecognitionRank, SignatureGroup, SignatureProgram, SignaturePrograms, TypeFinding, TypingRules,
+    UrlList, UrlPattern, UrlRule, UrlVerdict, WideTextRetry, Width,
 };
 use debar_matching::{
     ExecutableLayout, ExecutableSection, GroupSelection, ObjectContext, PatternRequest,
@@ -79,6 +79,10 @@ fn add_carried_sections(builder: &mut ImageBuilder) {
         facts: Vec::new(),
         most_active_frames: 16,
         largest_frame: 1_024,
+        name_classes: NameClasses {
+            by_prefix: Vec::new(),
+            otherwise: Indicator::Strong,
+        },
     });
     let _ = builder.add_signature_program(SignatureProgram {
         identifier: "fuzz.cbc".to_owned(),

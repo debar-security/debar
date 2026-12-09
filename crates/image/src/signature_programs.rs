@@ -1,7 +1,8 @@
 use zerocopy::little_endian::U32;
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
-use crate::model::SignatureProgramId;
+use crate::model::{Indicator, SignatureProgramId};
+use crate::names::{indicator_code, indicator_from_code};
 use crate::record_codec::{
     FieldReader, RecordFields, RecordMalformed, RecordTooLarge, RecordWriter, Records,
 };
@@ -333,6 +334,33 @@ pub struct ProgramRules {
     pub facts: Vec<FactRegion>,
     pub most_active_frames: u32,
     pub largest_frame: u32,
+    pub name_classes: NameClasses,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrefixClass {
+    pub prefix: Vec<u8>,
+    pub indicator: Indicator,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NameClasses {
+    pub by_prefix: Vec<PrefixClass>,
+    pub otherwise: Indicator,
+}
+
+impl NameClasses {
+    #[must_use]
+    pub fn class_of(&self, name: &[u8]) -> Indicator {
+        self.by_prefix
+            .iter()
+            .find(|class| name.starts_with(&class.prefix))
+            .map_or(self.otherwise, |class| class.indicator)
+    }
+
+    fn prefixes_are_named(&self) -> bool {
+        self.by_prefix.iter().all(|class| !class.prefix.is_empty())
+    }
 }
 
 const OP_ARITHMETIC: u8 = 1;
@@ -443,6 +471,7 @@ pub enum ProgramsNotBuilt {
     GlobalSpanBeyondGlobals,
     RegionNumbersOverlap,
     FactFieldBeyondRegion,
+    EmptyNamePrefix,
 }
 
 impl From<RecordTooLarge> for ProgramsNotBuilt {
@@ -954,6 +983,14 @@ fn put_rules(fields: &mut RecordFields, rules: &ProgramRules) -> Result<(), Reco
                 .u64(field.absent);
         }
     }
+    let classes = &rules.name_classes;
+    fields.count_of(classes.by_prefix.len())?;
+    for class in &classes.by_prefix {
+        fields
+            .bytes(&class.prefix)?
+            .byte(indicator_code(class.indicator));
+    }
+    fields.byte(indicator_code(classes.otherwise));
     Ok(())
 }
 
@@ -1003,6 +1040,9 @@ pub fn build(
     }
     if !fields_fit_their_regions(rules) {
         return Err(ProgramsNotBuilt::FactFieldBeyondRegion);
+    }
+    if !rules.name_classes.prefixes_are_named() {
+        return Err(ProgramsNotBuilt::EmptyNamePrefix);
     }
     put_rules(&mut header, rules)?;
     writer.record(&header)?;
@@ -1186,18 +1226,38 @@ fn rules_of(fields: &mut FieldReader<'_>) -> Result<ProgramRules, ProgramsMalfor
             fields: region_fields,
         });
     }
+    let name_classes = name_classes_of(fields)?;
     fields.finish()?;
     let rules = ProgramRules {
         pointers,
         facts,
         most_active_frames,
         largest_frame,
+        name_classes,
     };
-    if numbering_is_apart(&rules) && fields_fit_their_regions(&rules) {
+    if numbering_is_apart(&rules)
+        && fields_fit_their_regions(&rules)
+        && rules.name_classes.prefixes_are_named()
+    {
         Ok(rules)
     } else {
         Err(ProgramsMalformed)
     }
+}
+
+fn name_classes_of(fields: &mut FieldReader<'_>) -> Result<NameClasses, ProgramsMalformed> {
+    let class_of_code = |code| indicator_from_code(code).ok_or(ProgramsMalformed);
+    let mut by_prefix = Vec::new();
+    for _ in 0..fields.count(5)? {
+        by_prefix.push(PrefixClass {
+            prefix: fields.bytes()?.to_vec(),
+            indicator: class_of_code(fields.byte()?)?,
+        });
+    }
+    Ok(NameClasses {
+        by_prefix,
+        otherwise: class_of_code(fields.byte()?)?,
+    })
 }
 
 fn fields_fit_their_regions(rules: &ProgramRules) -> bool {

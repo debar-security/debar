@@ -345,8 +345,8 @@ mod tests {
     use super::{account_report, programs_report};
     use debar_clamav_signatures::{Account, ProgramAccount, ProgramNeed, ProgramReadiness};
     use debar_image::{
-        Image, ImageBuilder, ImageError, PointerNumbering, ProgramKind, ProgramRules, SectionKind,
-        SignatureProgram, SignatureProgramId,
+        Image, ImageBuilder, ImageError, Indicator, NameClasses, PointerNumbering, ProgramKind,
+        ProgramRules, SectionKind, SignatureProgram, SignatureProgramId,
     };
 
     fn rules() -> ProgramRules {
@@ -361,6 +361,10 @@ mod tests {
             facts: Vec::new(),
             most_active_frames: 1,
             largest_frame: 8,
+            name_classes: NameClasses {
+                by_prefix: Vec::new(),
+                otherwise: Indicator::Strong,
+            },
         }
     }
 

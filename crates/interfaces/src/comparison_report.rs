@@ -100,6 +100,15 @@ impl fmt::Display for ReadyImageError {
     }
 }
 
+impl std::error::Error for ReadyImageError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Mapping(error) => Some(error),
+            Self::Image(error) => Some(error),
+        }
+    }
+}
+
 pub fn ready_image(mapped: &MappedFile) -> Result<Image<'_>, ReadyImageError> {
     mapped
         .advise(0..mapped.bytes().len(), ExpectedAccess::Random)

@@ -5,12 +5,12 @@
     clippy::arithmetic_side_effects
 )]
 
+use debar::{EffectiveSettings, GivenSettings};
 use debar_image::{
     ByteSet, Category, Image, ImageBuilder, Indicator, KindDescription, MagicTable, MaskedByte,
     ObjectKind, OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
     RecognitionRank, SignatureGroup, TypingRules,
 };
-use debar_interfaces::{EffectiveSettings, GivenSettings};
 use debar_platform::input::InputError;
 use debar_scan::{
     Completion, Limit, ObjectBytes, ProcessSpill, ScanFailure, ScanReport, ScanSettings,
