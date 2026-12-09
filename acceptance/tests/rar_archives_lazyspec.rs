@@ -510,29 +510,17 @@ fn a_comment_is_withheld_when_an_opening_header_is_broken(comment: &[u8]) {
             &archive,
             &["--unproved-extra-content"],
         );
-        let without_extra_content = debar_scan(
-            &directory,
-            &compiled.image,
-            &archive,
-            &[
-                "--limits.extra-files=0",
-                "--matching.unproved-extra-content=true",
-            ],
-        );
+        let without_unproved_content = objects(&directory, &compiled.image, &archive, &[]);
 
         assert_eq!(
             hashes(&members(&found)),
             [sha256(text)],
             "{REQUIREMENT} {format:?} {case}"
         );
-        let left_out_as_extra_content = without_extra_content["findings"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|finding| finding["limit"] == "extra-files");
+        let left_out_as_extra_content = members(&without_unproved_content).is_empty();
         assert_eq!(
             left_out_as_extra_content, withheld,
-            "{REQUIREMENT} {format:?} {case}: {without_extra_content}"
+            "{REQUIREMENT} {format:?} {case}"
         );
         assert_eq!(
             limits(&found[0]),

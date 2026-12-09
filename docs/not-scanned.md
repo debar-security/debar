@@ -64,9 +64,9 @@ Sections are in two groups: what is not planned, then what is not built yet.
 ## RAR comments the reference scanner drops
 
 - **What**: A RAR archive comment whose data fails its checksum, one in an archive whose headers up to and including its first file header fail theirs, and one its own header refuses, such as a RAR 7 comment.
-- **What Debar does instead**: With `matching.unproved-extra-content` off, the default, the comment is not scanned, as the reference scanner does not scan it, and the scan names `damaged-structure` among the limits reached, so it is not wholly scanned. On, it is scanned as extra content (`specs/extra-content.lazyspec.md`, "Extra Content No Comparison Has Proved Is Scanned Only When matching.unproved-extra-content Is On").
-- **Why**: No independent extractor shows such a comment to be in the file, so the comparison harness cannot prove a detection in it beyond the reference's (Constitution §1); scanning it by default waits for that proof.
-- **Status**: Off by default; on by `matching.unproved-extra-content`.
+- **What Debar does instead**: The comment is not scanned, as the reference scanner does not scan it, whatever the settings, and the scan names `damaged-structure` among the limits reached, so it is not wholly scanned (`specs/extra-content.lazyspec.md`, "Extra Content No Comparison Has Proved Is Never Reported By A Scan"). Only a comparison report asked for it with `--unproved-extra-content` scans it.
+- **Why**: No independent extractor shows such a comment to be in the file, so no comparison can prove a detection in it beyond the reference's (Constitution §1).
+- **Status**: Not scanned until such a proof exists.
 
 ## RAR file headers before the main header
 

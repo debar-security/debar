@@ -89,8 +89,8 @@ const USAGE: &str = "usage: debar comparison-report --image IMAGE [--objects DIR
   group entries measured for icon signatures, default 100, 0 measures the first), or\n\
   --alert-exceeds-max, which\n\
   reports the first limit reached as a potentially unwanted detection, or\n\
-  --unproved-extra-content, which also scans extra content no comparison has proved yet\n\
-  (matching.unproved-extra-content).\n\
+  --unproved-extra-content, which also scans extra content no comparison has proved yet, such\n\
+  as a RAR comment the reference drops; no scan setting does.\n\
        debar measure-scan --image IMAGE [--threads COUNT] [--every-match] PATH...\n\
   Scans every regular file under each PATH as a top-level object, COUNT files at once (default\n\
   1), each to its first strong detection unless --every-match is given, and prints how many bytes were scanned, how many were read and read again, how fast, how\n\

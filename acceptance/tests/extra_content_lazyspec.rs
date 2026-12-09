@@ -34,7 +34,6 @@ const FILE_TYPES: &str = "\
 ";
 const MEMBER: &str = "Test.Member.UNOFFICIAL";
 const INNER: &str = "Test.Inner.UNOFFICIAL";
-const LONGEST_SCAN_TIME_TRIED: u64 = 10 * 60 * 1000;
 const MAX_SCAN_SIZE: &str = "Heuristics.Limits.Exceeded.MaxScanSize";
 const MAX_FILE_SIZE: &str = "Heuristics.Limits.Exceeded.MaxFileSize";
 
@@ -270,97 +269,6 @@ fn a_walk_past_the_reference_out_of_time_leaves_the_next_member_scanned(
     }
 }
 
-const LARGEST_COMMENT: usize = 16 * 1024 * 1024 - 4096;
-const ROOM_OVER_THE_REQUIRED_SCAN_TIME: u64 = 5;
-const REGENERATED_ON_EVERY_READ: &str = "--memory.produced-bytes=0B";
-const SCANNING_UNPROVED_EXTRA_CONTENT: &str = "--matching.unproved-extra-content=true";
-
-fn gzipped_with_its_first_file_header_damaged(archive: &Archive) -> Vec<u8> {
-    let mut bytes = archive.bytes();
-    bytes[archive.entry_offsets()[0]] ^= 0xff;
-    let mut encoder = GzEncoder::new(Vec::new(), Compression::best());
-    std::io::Write::write_all(&mut encoder, &bytes).unwrap();
-    encoder.finish().unwrap()
-}
-
-fn scan_time_the_required_scan_needs(directory: &Path, image: &Path, contents: &[u8]) -> u64 {
-    let fits = |milliseconds: u64| {
-        let scanned = debar_scan(
-            directory,
-            image,
-            contents,
-            &[
-                &format!("--limits.scan-time={milliseconds}ms"),
-                REGENERATED_ON_EVERY_READ,
-            ],
-        );
-        scanned.detections == [INNER] && !scanned.limits_named.contains(&"scan-time".to_owned())
-    };
-    let mut enough = 1;
-    while !fits(enough) {
-        assert!(
-            enough < LONGEST_SCAN_TIME_TRIED,
-            "the required scan never found {INNER} within {enough}ms"
-        );
-        enough *= 2;
-    }
-    let mut short = enough / 2;
-    while enough - short > 1 && enough - short > enough / 32 {
-        let middle = short + (enough - short) / 2;
-        if fits(middle) {
-            enough = middle;
-        } else {
-            short = middle;
-        }
-    }
-    enough
-}
-
-fn a_dropped_comment_is_decoded_beyond_the_required_scan_time(
-    directory: &Path,
-    image: &Path,
-    later: &[u8],
-) {
-    const REQUIREMENT: &str = "Content Found Beyond The Reference Never Takes A Limit's Room From The Reference's Objects";
-    let comment = b"words and words ".repeat(LARGEST_COMMENT / 16);
-    let dropped_comment = gzipped_with_its_first_file_header_damaged(
-        &Archive::new(Format::Rar4, &[Entry::file("later.txt", later)]).with_comment(&comment),
-    );
-    let comment_never_read = gzipped_with_its_first_file_header_damaged(&Archive::new(
-        Format::Rar4,
-        &[
-            Entry::service("ACL", &comment),
-            Entry::file("later.txt", later),
-        ],
-    ));
-    let required = scan_time_the_required_scan_needs(directory, image, &comment_never_read);
-    let allowed = required + required * ROOM_OVER_THE_REQUIRED_SCAN_TIME / 20;
-
-    let scanned = debar_scan(
-        directory,
-        image,
-        &dropped_comment,
-        &[
-            &format!("--limits.scan-time={allowed}ms"),
-            "--limits.added-scan-time=1ms",
-            SCANNING_UNPROVED_EXTRA_CONTENT,
-            REGENERATED_ON_EVERY_READ,
-        ],
-    );
-
-    assert_eq!(scanned.detections, [INNER], "{REQUIREMENT}: {required}ms");
-    assert!(
-        !scanned.limits_named.contains(&"scan-time".to_owned()),
-        "{REQUIREMENT}: {required}ms {:?}",
-        scanned.limits_named
-    );
-    assert!(
-        scanned.limits_named.contains(&"added-scan-time".to_owned()),
-        "{REQUIREMENT}: {:?}",
-        scanned.limits_named
-    );
-}
-
 #[test]
 fn content_found_beyond_the_reference_never_takes_a_limits_room_from_the_references_objects() {
     const REQUIREMENT: &str = "Content Found Beyond The Reference Never Takes A Limit's Room From The Reference's Objects";
@@ -415,8 +323,6 @@ fn content_found_beyond_the_reference_never_takes_a_limits_room_from_the_referen
 
     assert_eq!(every_detection(&first_found), [INNER], "{REQUIREMENT}");
 
-    a_dropped_comment_is_decoded_beyond_the_required_scan_time(&directory, &compiled.image, &later);
-
     let only_potentially_unwanted = rar_archive(
         Format::Rar4,
         &[
@@ -447,9 +353,7 @@ fn limits_extra_files_limits_extra_size_and_limits_added_scan_time_leave_extra_c
     const REQUIREMENT: &str = "limits.extra-files, limits.extra-size And limits.added-scan-time Leave Extra Content Out And Name Themselves";
     let inside = text_holding(b"MEMBERBODY", "a file only Debar finds", 10);
     let file = text_holding(b"INNERBODYTEXT", "a file the reference finds", 5);
-    let comment_object = b"a comment holding MEMBERBODY and Words\0";
     let (directory, compiled) = databases("extra-content-budgets", &inside, &file);
-    let (_, comment_compiled) = databases("extra-content-budgets-comment", comment_object, &file);
     let carrier = self_extractor(&rar_archive(
         Format::Rar5,
         &[Entry::file("inside.txt", &inside)],
@@ -523,41 +427,11 @@ fn limits_extra_files_limits_extra_size_and_limits_added_scan_time_leave_extra_c
         queued.limits_named.contains(&"extra-files".to_owned()),
         "{REQUIREMENT}"
     );
-
-    let mut dropped_comment = Archive::new(Format::Rar4, &[Entry::file("file.txt", &file)])
-        .with_comment(b"a comment holding MEMBERBODY and words")
-        .bytes();
-    let in_the_comment = position_of(&dropped_comment, b"words");
-    dropped_comment[in_the_comment] = b'W';
-
-    let scanned = debar_scan(
-        &directory,
-        &comment_compiled.image,
-        &dropped_comment,
-        &[SCANNING_UNPROVED_EXTRA_CONTENT],
-    );
-    let mut found = scanned.detections.clone();
-    found.sort();
-    assert_eq!(found, [INNER, MEMBER], "{REQUIREMENT}");
-
-    let left_out = debar_scan(
-        &directory,
-        &comment_compiled.image,
-        &dropped_comment,
-        &["--limits.extra-size=0B", SCANNING_UNPROVED_EXTRA_CONTENT],
-    );
-    assert_eq!(left_out.verdict, "detected", "{REQUIREMENT}");
-    assert_eq!(left_out.detections, [INNER], "{REQUIREMENT}");
-    assert!(
-        left_out.limits_named.contains(&"extra-size".to_owned()),
-        "{REQUIREMENT}"
-    );
 }
 
 #[test]
-fn extra_content_no_comparison_has_proved_is_scanned_only_when_matching_unproved_extra_content_is_on()
- {
-    const REQUIREMENT: &str = "Extra Content No Comparison Has Proved Is Scanned Only When matching.unproved-extra-content Is On";
+fn extra_content_no_comparison_has_proved_is_never_reported_by_a_scan() {
+    const REQUIREMENT: &str = "Extra Content No Comparison Has Proved Is Never Reported By A Scan";
     let clean = b"a file with nothing in it\n";
     let comment_object = b"a comment holding MEMBERBODY and Words\0";
     let (directory, compiled) =
@@ -569,47 +443,26 @@ fn extra_content_no_comparison_has_proved_is_scanned_only_when_matching_unproved
     dropped_comment[in_the_comment] = b'W';
 
     let at_the_defaults = debar_scan(&directory, &compiled.image, &dropped_comment, &[]);
-    let off = debar_scan(
-        &directory,
-        &compiled.image,
-        &dropped_comment,
-        &["--matching.unproved-extra-content=false"],
+    assert!(at_the_defaults.detections.is_empty(), "{REQUIREMENT}");
+    assert_eq!(
+        at_the_defaults.limits_named,
+        ["damaged-structure"],
+        "{REQUIREMENT}"
     );
-    let on = debar_scan(
-        &directory,
-        &compiled.image,
-        &dropped_comment,
-        &[SCANNING_UNPROVED_EXTRA_CONTENT],
-    );
-
-    for left_out in [&at_the_defaults, &off] {
-        assert_eq!(left_out.verdict, "incomplete", "{REQUIREMENT}");
-        assert!(left_out.detections.is_empty(), "{REQUIREMENT}");
-        assert_eq!(
-            left_out.limits_named,
-            ["damaged-structure"],
-            "{REQUIREMENT}"
-        );
+    assert_eq!(at_the_defaults.verdict, "incomplete", "{REQUIREMENT}");
+    for switch in every_switch_flipped_from_its_default() {
+        let flipped = debar_scan(&directory, &compiled.image, &dropped_comment, &[&switch]);
+        assert!(flipped.detections.is_empty(), "{REQUIREMENT} {switch}");
     }
-    assert_eq!(on.verdict, "detected", "{REQUIREMENT}");
-    assert_eq!(on.detections, [MEMBER], "{REQUIREMENT}");
-    assert!(
-        on.limits_named.contains(&"damaged-structure".to_owned()),
-        "{REQUIREMENT}"
-    );
-    let at_no_extra_files = debar_scan(
-        &directory,
-        &compiled.image,
-        &dropped_comment,
-        &[SCANNING_UNPROVED_EXTRA_CONTENT, "--limits.extra-files=0"],
-    );
-    assert!(at_no_extra_files.detections.is_empty(), "{REQUIREMENT}");
-    assert!(
-        at_no_extra_files
-            .limits_named
-            .contains(&"extra-files".to_owned()),
-        "{REQUIREMENT}"
-    );
+    let refused = Command::new(&release_binaries().unwrap().debar)
+        .env_clear()
+        .args(["scan", "--matching.unproved-extra-content=true"])
+        .arg("--image")
+        .arg(&compiled.image)
+        .arg(directory.join("scanned"))
+        .output()
+        .unwrap();
+    assert!(!refused.status.success(), "{REQUIREMENT}");
 
     let input = directory.join("dropped-comment");
     write_file(&input, &dropped_comment).unwrap();
@@ -619,12 +472,40 @@ fn extra_content_no_comparison_has_proved_is_scanned_only_when_matching_unproved
     ] {
         let found =
             comparison_report_objects(&compiled.image, &options, &input, &directory).unwrap();
+        let comment = found
+            .iter()
+            .find(|object| object["sha256"] == sha256(comment_object));
         assert_eq!(
-            found
-                .iter()
-                .any(|object| object["sha256"] == sha256(comment_object)),
+            comment.is_some(),
             comment_reported,
             "{REQUIREMENT} {options:?}"
         );
+        if let Some(comment) = comment {
+            assert_eq!(detections(comment), [MEMBER], "{REQUIREMENT}");
+        }
     }
+}
+
+fn every_switch_flipped_from_its_default() -> Vec<String> {
+    let output = Command::new(&release_binaries().unwrap().debar)
+        .env_clear()
+        .arg("settings")
+        .output()
+        .unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    let flipped: Vec<String> = text
+        .lines()
+        .filter_map(|line| {
+            let (name, rest) = line.split_once(" = ")?;
+            let value = rest.split_whitespace().next()?;
+            let flipped = match value {
+                "true" => "false",
+                "false" => "true",
+                _ => return None,
+            };
+            Some(format!("--{name}={flipped}"))
+        })
+        .collect();
+    assert!(flipped.len() >= 4, "{text}");
+    flipped
 }
