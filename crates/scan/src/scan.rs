@@ -1,13 +1,14 @@
 use debar_formats::{
     AfterTheEntry, ByteStore, ChargedRoom, ContainerEntry, ContextOfTheObject, DecoderHistoryHeld,
     Fact, FormatModule, HeaderCheck, Limit, ModuleContext, ModuleError, ModuleOutput, Object, Part,
-    PartBytes, PartOutcome, PartRole, ProducedBytesHeld, Reached, Stage, StoreError,
-    executable_icons, holds_an_mbr_partition_table, starts_with_an_arj_main_header,
+    PartBytes, PartOutcome, PartRole, ProducedBytesHeld, ProgramBounds, ProgramLimit, Reached,
+    RunEnd, ScanTimeCharge, Stage, StoreError, executable_icons, holds_an_mbr_partition_table,
+    run_program_charged, starts_with_an_arj_main_header,
 };
 use debar_image::{
     EngineAlert, EngineFeature, IconGroups, Image, ImageError, IndexedProgram, Indicator, KindView,
-    LogicalOutcome, ObjectKind, OffsetAction, OwnBytes, SectionKind, SignatureProgramId,
-    TypingRules,
+    LogicalOutcome, ObjectKind, OffsetAction, OwnBytes, ProgramCode, ProgramIndex, ProgramRules,
+    SectionKind, SignatureProgramId, TypingRules,
 };
 use debar_matching::{
     BacktrackingBound, BlockedCertificates, BlockingRules, ExecutableSection, GroupSelection,
@@ -34,13 +35,18 @@ use crate::not_scanned::{
 };
 use crate::object_bytes::ObjectBytes;
 use crate::own_bytes::match_own_bytes;
+use crate::program_runs::{ReadThroughAWindow, RunAllowance, TriggerFactsHeld, run_allowance};
 use crate::report::{
     Completion, LayerId, LimitEvent, MadeOrder, ObjectFact, Reported, ScanFailure, ScanReport,
     Verdict,
 };
 use crate::scan_end::completion_of;
+use crate::scan_time::PROGRAM_WORK_IN_A_UNIT_OF_SCAN_TIME;
 use crate::section_digests::{SectionWindow, WindowsToHash};
-use crate::settings::{Facts, Matching, NotScannedRecords, ObjectSteps, ScanSettings};
+use crate::settings::{
+    Facts, Matching, NotScannedRecords, ObjectSteps, ScanSettings, SignaturePrograms,
+    UnsignedPrograms,
+};
 use crate::sightings::{AlertClass, EntrySeen, ReadsWatched, Sight, Sighting};
 use crate::typing::{
     TypedFromFirstBytes, TypingError, kind_after_full_scan, kind_from_first_bytes_and_structure,
@@ -934,22 +940,131 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         self.record_not_scanned(WhatWasNotScanned::Content(left.what), left.cause);
     }
 
-    fn program_triggered(&mut self, trigger: &ProgramTrigger) -> Result<(), ScanFailure> {
-        if self.settings.not_scanned == NotScannedRecords::Dropped {
-            return Ok(());
+    fn program_triggered(&mut self, trigger: &ProgramTrigger) -> Result<Flow, ScanFailure> {
+        match self.what_a_trigger_asks(trigger.outcome)? {
+            TriggerAsks::Run(program, code) => self.run_a_triggered_program(program, code, trigger),
+            TriggerAsks::RecordLeftUnrun(program) => {
+                self.record_a_program_left_unrun(program.identifier);
+                Ok(Flow::Continue)
+            }
+            TriggerAsks::Nothing => Ok(Flow::Continue),
         }
-        let (program, reached_here) = match trigger.outcome {
+    }
+
+    fn what_a_trigger_asks(
+        &self,
+        outcome: LogicalOutcome,
+    ) -> Result<TriggerAsks<'i, 'm>, ScanFailure> {
+        let (program, runs_here) = match outcome {
             LogicalOutcome::RunProgram(program) => (self.indexed_program(program)?, true),
             LogicalOutcome::HookTriggered(program) => {
                 let program = self.indexed_program(program)?;
-                (program, program.kind.hooks_into(self.current().kind))
+                if !program.kind.hooks_into(self.current().kind) {
+                    return Ok(TriggerAsks::Nothing);
+                }
+                (program, false)
             }
-            LogicalOutcome::Detection => return Ok(()),
+            LogicalOutcome::Detection => return Ok(TriggerAsks::Nothing),
         };
-        if reached_here && !program.proven_inert {
-            self.record_a_program_left_unrun(program.identifier);
+        if program.proven_inert || !self.programs_switched_on_for(program) {
+            return Ok(TriggerAsks::Nothing);
         }
-        Ok(())
+        Ok(match &program.code {
+            Some(code) if runs_here => TriggerAsks::Run(program, code),
+            Some(_) | None if self.settings.not_scanned == NotScannedRecords::Dropped => {
+                TriggerAsks::Nothing
+            }
+            Some(_) | None => TriggerAsks::RecordLeftUnrun(program),
+        })
+    }
+
+    fn programs_switched_on_for(&self, program: &IndexedProgram<'_>) -> bool {
+        match (self.settings.programs, self.settings.unsigned_programs) {
+            (SignaturePrograms::NotRun, _) => false,
+            (SignaturePrograms::Run, UnsignedPrograms::Run) => true,
+            (SignaturePrograms::Run, UnsignedPrograms::NotRun) => program.from_signed_container,
+        }
+    }
+
+    fn run_a_triggered_program(
+        &mut self,
+        program: &'i IndexedProgram<'m>,
+        code: &'i ProgramCode<'m>,
+        trigger: &ProgramTrigger,
+    ) -> Result<Flow, ScanFailure> {
+        let rules = self.program_rules()?;
+        let allowance = run_allowance(
+            self.settings.limits.most_program_work,
+            self.ledger.work_left(),
+        );
+        let facts = TriggerFactsHeld::of(&trigger.subsignatures);
+        let object = self.current().bytes.clone();
+        let meter = self.ledger.shared_work();
+        let run = run_program_charged(
+            rules,
+            code,
+            &ReadThroughAWindow::over(&object),
+            facts.facts(),
+            ProgramBounds {
+                work: allowance.work,
+                state_bytes: self
+                    .settings
+                    .limits
+                    .largest_program_state
+                    .unwrap_or(u64::MAX),
+            },
+            ScanTimeCharge {
+                meter: &meter,
+                program_work_in_a_unit: PROGRAM_WORK_IN_A_UNIT_OF_SCAN_TIME,
+            },
+        )?;
+        let flow = self.program_run_ended(program, rules, run.end, allowance)?;
+        if flow == Flow::Continue && self.ledger.scan_time_spent() {
+            return self.limit_reached(Limit::ScanTime);
+        }
+        Ok(flow)
+    }
+
+    fn program_run_ended(
+        &mut self,
+        program: &IndexedProgram<'_>,
+        rules: &ProgramRules,
+        end: RunEnd,
+        allowance: RunAllowance,
+    ) -> Result<Flow, ScanFailure> {
+        match end {
+            RunEnd::Finished {
+                detection: Some(name),
+                ..
+            } => {
+                let indicator = rules.name_classes.class_of(&name);
+                self.alert(String::from_utf8_lossy(&name).into_owned(), indicator)
+            }
+            RunEnd::Finished {
+                detection: None, ..
+            } => Ok(Flow::Continue),
+            RunEnd::Fault(_) => {
+                self.record_not_scanned(
+                    WhatWasNotScanned::SignatureProgram(program.identifier.to_owned()),
+                    NotScannedCause::ProgramFault,
+                );
+                Ok(Flow::Continue)
+            }
+            RunEnd::LimitReached(ProgramLimit::Work) => {
+                if allowance.ends_with == Limit::ScanTime {
+                    self.ledger.work().refuse_further_work();
+                }
+                self.limit_reached(allowance.ends_with)
+            }
+            RunEnd::LimitReached(ProgramLimit::State) => self.limit_reached(Limit::ProgramState),
+        }
+    }
+
+    fn program_rules(&self) -> Result<&'i ProgramRules, ScanFailure> {
+        let image = self.image;
+        Ok(image.program_index().map(ProgramIndex::rules).ok_or(
+            ImageError::CarriedSectionMalformed(SectionKind::SignaturePrograms),
+        )?)
     }
 
     fn record_triggerless_hooks_left_unrun(&mut self, typed_as: ObjectKind) {
@@ -962,7 +1077,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         };
         let kind = self.current().kind;
         for program in index.triggerless_hooks_not_proven_inert() {
-            if program.kind.hooks_into(Some(typed_as)) || program.kind.hooks_into(kind) {
+            if (program.kind.hooks_into(Some(typed_as)) || program.kind.hooks_into(kind))
+                && self.programs_switched_on_for(program)
+            {
                 self.record_a_program_left_unrun(program.identifier);
             }
         }
@@ -1265,7 +1382,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let mut icons = None;
         let mut a_rescan_was_refused = false;
         for event in events {
-            if self.compares_icons_only_for_a_dropped_record(&event) {
+            if self.compares_icons_for_nothing(&event)? {
                 continue;
             }
             let event = match self.with_its_icons_compared(event, &mut icons, bytes)? {
@@ -1281,10 +1398,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     }
                 }
                 LogicalEvent::Rescan(kind) => self.rescanned(kind, bytes.clone())?,
-                LogicalEvent::ProgramTrigger(trigger) => {
-                    self.program_triggered(&trigger)?;
-                    Child::Scanned
-                }
+                LogicalEvent::ProgramTrigger(trigger) => match self.program_triggered(&trigger)? {
+                    Flow::Continue => Child::Scanned,
+                    Flow::Abort => Child::Aborted,
+                },
                 LogicalEvent::IfIconsMatch { .. } => Child::Scanned,
             };
             match child {
@@ -1303,15 +1420,18 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         })
     }
 
-    fn compares_icons_only_for_a_dropped_record(&self, event: &LogicalEvent) -> bool {
-        self.settings.not_scanned == NotScannedRecords::Dropped
-            && matches!(
-                event,
-                LogicalEvent::IfIconsMatch {
-                    then: SignatureOutcome::ProgramTrigger(_),
-                    ..
-                }
-            )
+    fn compares_icons_for_nothing(&self, event: &LogicalEvent) -> Result<bool, ScanFailure> {
+        let LogicalEvent::IfIconsMatch {
+            then: SignatureOutcome::ProgramTrigger(trigger),
+            ..
+        } = event
+        else {
+            return Ok(false);
+        };
+        Ok(matches!(
+            self.what_a_trigger_asks(trigger.outcome)?,
+            TriggerAsks::Nothing
+        ))
     }
 
     fn with_its_icons_compared(
@@ -1610,7 +1730,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             | Limit::RegularExpressionInstructionsPerStep
             | Limit::WaitingCandidates
             | Limit::HeldTypeFinds
-            | Limit::TypeFindsLeftOut => flow,
+            | Limit::TypeFindsLeftOut
+            | Limit::ProgramWork
+            | Limit::ProgramState => flow,
         })
     }
 
@@ -1873,7 +1995,9 @@ const fn exceeded(limit: Limit) -> Option<EngineAlert> {
         | Limit::RegularExpressionInstructionsPerStep
         | Limit::WaitingCandidates
         | Limit::HeldTypeFinds
-        | Limit::TypeFindsLeftOut => None,
+        | Limit::TypeFindsLeftOut
+        | Limit::ProgramWork
+        | Limit::ProgramState => None,
     }
 }
 
@@ -1888,7 +2012,9 @@ const fn leaves_content_unread(limit: Limit) -> bool {
         | Limit::Encrypted
         | Limit::SpillSpace
         | Limit::HeldTypeFinds
-        | Limit::TypeFindsLeftOut => true,
+        | Limit::TypeFindsLeftOut
+        | Limit::ProgramWork
+        | Limit::ProgramState => true,
         Limit::ScanTime
         | Limit::LargestFile
         | Limit::LargestScan
@@ -1924,6 +2050,12 @@ const fn limit_of_the_bound(bound: BacktrackingBound) -> Limit {
         BacktrackingBound::Stack => Limit::RegularExpressionStack,
         BacktrackingBound::InstructionsPerStep => Limit::RegularExpressionInstructionsPerStep,
     }
+}
+
+enum TriggerAsks<'i, 'm> {
+    Run(&'i IndexedProgram<'m>, &'i ProgramCode<'m>),
+    RecordLeftUnrun(&'i IndexedProgram<'m>),
+    Nothing,
 }
 
 enum IconsSettled {

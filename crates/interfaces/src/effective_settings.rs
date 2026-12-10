@@ -10,7 +10,10 @@ use debar_matching::UnwantedCategories;
 use debar_platform::filesystem::{BoundedReadError, read_file_of_at_most};
 use debar_platform::mapped_file::{DeclaredLength, MappingRules};
 use debar_platform::threads::{ThreadCount, cores_available};
-use debar_scan::{Facts, Limits, Matching, ObjectSteps, ScanSettings, ScanTime, SpillSpace};
+use debar_scan::{
+    Facts, Limits, Matching, ObjectSteps, ScanSettings, ScanTime, SignaturePrograms, SpillSpace,
+    UnsignedPrograms,
+};
 use debar_updater::UpdateSettings;
 use sha2::{Digest as _, Sha256};
 use std::time::Duration;
@@ -139,6 +142,10 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | SettingId::PotentiallyUnwanted
             | SettingId::HeuristicPrecedence
             | SettingId::RawOnly
+            | SettingId::ProgramWork
+            | SettingId::ProgramState
+            | SettingId::Programs
+            | SettingId::UnsignedPrograms
             | SettingId::ImagePath
             | SettingId::UpdateDirectory
             | SettingId::OwnDatabases
@@ -241,6 +248,10 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
             | SettingId::PotentiallyUnwanted
             | SettingId::HeuristicPrecedence
             | SettingId::RawOnly
+            | SettingId::ProgramWork
+            | SettingId::ProgramState
+            | SettingId::Programs
+            | SettingId::UnsignedPrograms
             | SettingId::OutputFormat
             | SettingId::ScansAtOnce
             | SettingId::WalkDepth
@@ -833,6 +844,26 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
         }
         (SettingId::PotentiallyUnwanted, Value::Switch(on)) => scan.potentially_unwanted = on,
         (SettingId::HeuristicPrecedence, Value::Switch(on)) => scan.heuristic_precedence = on,
+        (SettingId::ProgramWork, Value::Amount(amount)) => {
+            limits.most_program_work = amount.limit();
+        }
+        (SettingId::ProgramState, Value::Amount(amount)) => {
+            limits.largest_program_state = amount.limit();
+        }
+        (SettingId::Programs, Value::Switch(on)) => {
+            scan.programs = if on {
+                SignaturePrograms::Run
+            } else {
+                SignaturePrograms::NotRun
+            };
+        }
+        (SettingId::UnsignedPrograms, Value::Switch(on)) => {
+            scan.unsigned_programs = if on {
+                UnsignedPrograms::Run
+            } else {
+                UnsignedPrograms::NotRun
+            };
+        }
         (SettingId::RawOnly, Value::Switch(on)) => {
             scan.object_steps = if on {
                 ObjectSteps::RawOnly
@@ -870,7 +901,11 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | SettingId::EveryMatch
             | SettingId::PotentiallyUnwanted
             | SettingId::HeuristicPrecedence
-            | SettingId::RawOnly,
+            | SettingId::RawOnly
+            | SettingId::ProgramWork
+            | SettingId::ProgramState
+            | SettingId::Programs
+            | SettingId::UnsignedPrograms,
             Value::Amount(_)
             | Value::Count(_)
             | Value::Depth(_)

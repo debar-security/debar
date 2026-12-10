@@ -351,6 +351,10 @@ impl WorkMeter {
         )
     }
 
+    pub fn charge_within_the_budget(&self, units: u64) -> Result<(), InputError> {
+        self.charge_parts_within_the_budget(units.saturating_mul(PARTS_OF_A_UNIT))
+    }
+
     pub fn charge_setup(&self, setup: SetupWork) {
         self.charge_parts(setup.parts());
     }
