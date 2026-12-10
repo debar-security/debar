@@ -695,12 +695,15 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             let Some(mut parts) = scan.trusts_own_pull(opened, context)? else {
                 return Ok(Flow::Continue);
             };
-            for _ in 0..=listings_allowed {
+            for slots_left in (0..=listings_allowed).rev() {
                 let mut context = scan.module_context(None, Some(&trust), &room)?;
                 let pulled = parts.next(&mut context);
                 let Some(Some(output)) = scan.trusts_own_pull(pulled, context)? else {
                     break;
                 };
+                if slots_left == 0 {
+                    break;
+                }
                 match output {
                     ModuleOutput::EmbeddedCertificate(_) => {}
                     ModuleOutput::EveryEmbeddedCertificateRead {
@@ -746,6 +749,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         judgement: Box<dyn TrustJudgement<'o> + 'o>,
         room: &RoomOfAModuleRun,
     ) -> Result<Flow, ScanFailure> {
+        if self.ledger.signature_trusts_work_ended() || !self.signature_trust_still_offered() {
+            return Ok(Flow::Continue);
+        }
         let mut context = self.module_context(None, Some(trust), room)?;
         let judged = judgement.judged(&mut context).map_err(ScanFailure::Store)?;
         if self.limits_the_module_reached(context)? == Flow::Abort {

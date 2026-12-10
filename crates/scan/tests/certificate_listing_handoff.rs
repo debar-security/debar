@@ -23,6 +23,7 @@ use debar_scan::{
     scan_with_modules,
 };
 use std::io;
+use std::sync::atomic::{AtomicU64, Ordering};
 use test_container::{
     ContainerWriter, TEST_CONTAINER, TEST_CONTAINER_MODULE, add_body, exact,
     signed_test_container_image_builder,
@@ -856,4 +857,236 @@ fn with_the_tables_group_malformed(sound: &[u8]) -> Vec<u8> {
     let mut malformed = sound.to_vec();
     malformed.get_mut(range).unwrap().fill(0xff);
     malformed
+}
+
+const OUTPUT_ALLOWANCE: u64 = 8;
+
+#[derive(Clone, Copy, Debug)]
+enum SlotOfTheEnd {
+    TheLastAllowed,
+    OneBeyondTheAllowance,
+}
+
+struct ListingToTheAllowance(SlotOfTheEnd);
+
+static ENDING_IN_THE_LAST_ALLOWED_SLOT: ListingToTheAllowance =
+    ListingToTheAllowance(SlotOfTheEnd::TheLastAllowed);
+static ENDING_ONE_BEYOND_THE_ALLOWANCE: ListingToTheAllowance =
+    ListingToTheAllowance(SlotOfTheEnd::OneBeyondTheAllowance);
+
+impl FormatModule for ListingToTheAllowance {
+    fn kinds(&self) -> &[ObjectKind] {
+        &[TEST_CONTAINER]
+    }
+
+    fn stage(&self) -> Stage {
+        Stage::BeforeOwnBytes
+    }
+
+    fn feature_switch(&self) -> Option<FeatureSwitch> {
+        Some(LISTING_CERTIFICATES)
+    }
+
+    fn open<'o>(
+        &self,
+        object: Object<'o>,
+        _context: &mut ModuleContext,
+    ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
+        let slots = OUTPUT_ALLOWANCE.saturating_add(object.length());
+        let certificates_left = match self.0 {
+            SlotOfTheEnd::TheLastAllowed => slots.saturating_sub(1),
+            SlotOfTheEnd::OneBeyondTheAllowance => slots,
+        };
+        Ok(Box::new(CertificatesThenTheEnd {
+            certificates_left,
+            ended: false,
+        }))
+    }
+}
+
+struct CertificatesThenTheEnd {
+    certificates_left: u64,
+    ended: bool,
+}
+
+impl<'o> PartSource<'o> for CertificatesThenTheEnd {
+    fn next(
+        &mut self,
+        _context: &mut ModuleContext,
+    ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
+        if self.certificates_left > 0 {
+            self.certificates_left = self.certificates_left.saturating_sub(1);
+            return Ok(Some(ModuleOutput::EmbeddedCertificate(
+                EmbeddedCertificate {
+                    subject: [1; CERTIFICATE_KEY_IDENTIFIER_LENGTH],
+                    serial: [1; CERTIFICATE_KEY_IDENTIFIER_LENGTH],
+                    modulus: vec![1; 128],
+                },
+            )));
+        }
+        if self.ended {
+            return Ok(None);
+        }
+        self.ended = true;
+        Ok(Some(every_one_read(Judged::TrustedWithACleanTable)))
+    }
+}
+
+fn scanned_for_trust_alone_with_an_output_allowance(
+    module: &'static ListingToTheAllowance,
+) -> ScanReport {
+    let image = image_built(BlockingRule::NoneInTheImage).finish().unwrap();
+    let image = Image::open(&image).unwrap();
+    let file = ContainerWriter::new().end().finish();
+    let mut settings = ScanSettings {
+        matching: Matching::EveryMatch,
+        certificate_trust: CertificateTrust::ByTrustingRules,
+        ..ScanSettings::default()
+    };
+    settings.limits.most_files = None;
+    settings.limits.most_uncounted_module_outputs = OUTPUT_ALLOWANCE;
+    let module: &'static dyn FormatModule = module;
+    let modules: &'static [&'static dyn FormatModule] = Box::leak(Box::new([module]));
+    scan_with_modules(
+        &image,
+        &file.as_slice(),
+        &settings,
+        FormatModules::new(modules),
+        &mut Unobserved,
+    )
+}
+
+#[test]
+fn a_listing_for_trust_alone_that_ends_in_its_last_allowed_output_is_judged() {
+    let report = scanned_for_trust_alone_with_an_output_allowance(&ENDING_IN_THE_LAST_ALLOWED_SLOT);
+
+    assert_eq!(report.verdict, Verdict::Trusted, "{:?}", report.completion);
+}
+
+#[test]
+fn a_listing_for_trust_alone_that_ends_beyond_its_output_allowance_declines_trust() {
+    let report = scanned_for_trust_alone_with_an_output_allowance(&ENDING_ONE_BEYOND_THE_ALLOWANCE);
+
+    assert_ne!(report.verdict, Verdict::Trusted);
+    assert!(
+        matches!(report.completion, Completion::Complete),
+        "{:?}",
+        report.completion
+    );
+}
+
+struct ListingJudgedByACountedJudgement {
+    declining_trust_as_it_ends: bool,
+    judgements: &'static AtomicU64,
+}
+
+static JUDGEMENTS_AFTER_A_REFUSAL: AtomicU64 = AtomicU64::new(0);
+static JUDGEMENTS_WITHOUT_A_REFUSAL: AtomicU64 = AtomicU64::new(0);
+static DECLINING_TRUST_BESIDE_A_COUNTED_JUDGEMENT: ListingJudgedByACountedJudgement =
+    ListingJudgedByACountedJudgement {
+        declining_trust_as_it_ends: true,
+        judgements: &JUDGEMENTS_AFTER_A_REFUSAL,
+    };
+static ENDING_WITH_A_COUNTED_JUDGEMENT: ListingJudgedByACountedJudgement =
+    ListingJudgedByACountedJudgement {
+        declining_trust_as_it_ends: false,
+        judgements: &JUDGEMENTS_WITHOUT_A_REFUSAL,
+    };
+
+impl FormatModule for ListingJudgedByACountedJudgement {
+    fn kinds(&self) -> &[ObjectKind] {
+        &[TEST_CONTAINER]
+    }
+
+    fn stage(&self) -> Stage {
+        Stage::BeforeOwnBytes
+    }
+
+    fn feature_switch(&self) -> Option<FeatureSwitch> {
+        Some(LISTING_CERTIFICATES)
+    }
+
+    fn open<'o>(
+        &self,
+        _object: Object<'o>,
+        _context: &mut ModuleContext,
+    ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
+        Ok(Box::new(EndHandingACountedJudgement {
+            declining_trust_as_it_ends: self.declining_trust_as_it_ends,
+            judgements: Some(self.judgements),
+        }))
+    }
+}
+
+struct EndHandingACountedJudgement {
+    declining_trust_as_it_ends: bool,
+    judgements: Option<&'static AtomicU64>,
+}
+
+impl<'o> PartSource<'o> for EndHandingACountedJudgement {
+    fn next(
+        &mut self,
+        context: &mut ModuleContext,
+    ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
+        let Some(judgements) = self.judgements.take() else {
+            return Ok(None);
+        };
+        if self.declining_trust_as_it_ends {
+            context.trust_declined_for(Limit::SignatureTrustMemory);
+        }
+        Ok(Some(ModuleOutput::EveryEmbeddedCertificateRead {
+            trust_judgement: Some(Box::new(CountedJudging(judgements))),
+        }))
+    }
+}
+
+struct CountedJudging(&'static AtomicU64);
+
+impl<'o> TrustJudgement<'o> for CountedJudging {
+    fn judged(self: Box<Self>, context: &mut ModuleContext) -> Result<TrustJudged<'o>, StoreFault> {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        Box::new(Judging(Judged::TrustedWithACleanTable)).judged(context)
+    }
+}
+
+fn judgements_while_scanned(
+    module: &'static ListingJudgedByACountedJudgement,
+    blocking_rule: BlockingRule,
+) -> (ScanReport, u64) {
+    let listing: &'static dyn FormatModule = module;
+    let modules: &'static [&'static dyn FormatModule] = Box::leak(Box::new([listing]));
+    let before = module.judgements.load(Ordering::Relaxed);
+    let report = scanned_with(
+        modules,
+        CertificateTrust::ByTrustingRules,
+        Matching::EveryMatch,
+        blocking_rule,
+    );
+    let judgements = module
+        .judgements
+        .load(Ordering::Relaxed)
+        .saturating_sub(before);
+    (report, judgements)
+}
+
+#[test]
+fn a_listing_that_declines_trust_as_it_ends_has_its_judgement_never_called() {
+    for blocking_rule in [BlockingRule::InTheImage, BlockingRule::NoneInTheImage] {
+        let (report, judgements) =
+            judgements_while_scanned(&DECLINING_TRUST_BESIDE_A_COUNTED_JUDGEMENT, blocking_rule);
+
+        assert_eq!(judgements, 0, "{blocking_rule:?}");
+        assert_ne!(report.verdict, Verdict::Trusted, "{blocking_rule:?}");
+    }
+}
+
+#[test]
+fn a_listing_that_ends_without_a_refusal_has_its_judgement_called() {
+    for blocking_rule in [BlockingRule::InTheImage, BlockingRule::NoneInTheImage] {
+        let (report, judgements) =
+            judgements_while_scanned(&ENDING_WITH_A_COUNTED_JUDGEMENT, blocking_rule);
+
+        assert_eq!(judgements, 1, "{blocking_rule:?}");
+        assert_eq!(report.verdict, Verdict::Trusted, "{blocking_rule:?}");
+    }
 }

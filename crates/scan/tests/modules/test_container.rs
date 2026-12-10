@@ -20,7 +20,6 @@ use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub static READS_GOING_BACK: AtomicU64 = AtomicU64::new(0);
-pub static ONE_BYTE_READS_DONE: AtomicU64 = AtomicU64::new(0);
 pub static READS_OF_REGENERATED_PARTS: AtomicU64 = AtomicU64::new(0);
 
 pub const TEST_CONTAINER: ObjectKind = ObjectKind::Xar;
@@ -57,21 +56,38 @@ pub const END: u8 = b'.';
 pub struct TestContainer {
     stage: Stage,
     lists_certificates: bool,
+    one_byte_reads_counted_in: Option<&'static AtomicU64>,
+}
+
+impl TestContainer {
+    pub const fn counting_one_byte_reads_in(
+        one_byte_reads_done: &'static AtomicU64,
+        lists_certificates: bool,
+    ) -> Self {
+        Self {
+            stage: Stage::BeforeOwnBytes,
+            lists_certificates,
+            one_byte_reads_counted_in: Some(one_byte_reads_done),
+        }
+    }
 }
 
 pub static TEST_CONTAINER_MODULE: TestContainer = TestContainer {
     stage: Stage::BeforeOwnBytes,
     lists_certificates: false,
+    one_byte_reads_counted_in: None,
 };
 
 pub static OWN_BYTES_FIRST_TEST_CONTAINER_MODULE: TestContainer = TestContainer {
     stage: Stage::AfterOwnBytes,
     lists_certificates: false,
+    one_byte_reads_counted_in: None,
 };
 
 pub static SIGNED_TEST_CONTAINER_MODULE: TestContainer = TestContainer {
     stage: Stage::BeforeOwnBytes,
     lists_certificates: true,
+    one_byte_reads_counted_in: None,
 };
 
 impl FormatModule for TestContainer {
@@ -101,6 +117,7 @@ impl FormatModule for TestContainer {
             entries: 0,
             lists_certificates: self.lists_certificates,
             kept_until_the_end: Vec::new(),
+            one_byte_reads_counted_in: self.one_byte_reads_counted_in,
         }))
     }
 
@@ -135,6 +152,7 @@ struct Records<'o> {
     entries: u64,
     lists_certificates: bool,
     kept_until_the_end: Vec<std::rc::Rc<dyn ObjectBytes>>,
+    one_byte_reads_counted_in: Option<&'static AtomicU64>,
 }
 
 impl<'o> PartSource<'o> for Records<'o> {
@@ -430,7 +448,9 @@ impl<'o> Records<'o> {
         let mut one_byte = [0u8; 1];
         for _ in 0..reads {
             self.object.read_at(0, &mut one_byte)?;
-            ONE_BYTE_READS_DONE.fetch_add(1, Ordering::Relaxed);
+            if let Some(one_byte_reads_done) = self.one_byte_reads_counted_in {
+                one_byte_reads_done.fetch_add(1, Ordering::Relaxed);
+            }
         }
         Ok(())
     }

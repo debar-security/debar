@@ -5,7 +5,7 @@
 #[allow(dead_code)]
 mod test_container;
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use debar_formats::FormatModule;
 use debar_image::Image;
@@ -15,12 +15,18 @@ use debar_scan::{
     Unobserved, Verdict, scan_with_modules,
 };
 use test_container::{
-    ContainerWriter, ONE_BYTE_READS_DONE, SIGNED_TEST_CONTAINER_MODULE, TEST_CONTAINER_MODULE,
-    signed_test_container_image_builder, test_container_image_builder,
+    ContainerWriter, TestContainer, signed_test_container_image_builder,
+    test_container_image_builder,
 };
 
-const MODULES: &[&dyn FormatModule] = &[&TEST_CONTAINER_MODULE];
-const LISTING_CERTIFICATES: &[&dyn FormatModule] = &[&SIGNED_TEST_CONTAINER_MODULE];
+static ONE_BYTE_READS_WITHIN_THE_SCAN_TIME: AtomicU64 = AtomicU64::new(0);
+static ONE_BYTE_READS_WHILE_LISTING_CERTIFICATES: AtomicU64 = AtomicU64::new(0);
+static READING_WITHIN_THE_SCAN_TIME: TestContainer =
+    TestContainer::counting_one_byte_reads_in(&ONE_BYTE_READS_WITHIN_THE_SCAN_TIME, false);
+static READING_WHILE_LISTING_CERTIFICATES: TestContainer =
+    TestContainer::counting_one_byte_reads_in(&ONE_BYTE_READS_WHILE_LISTING_CERTIFICATES, true);
+const MODULES: &[&dyn FormatModule] = &[&READING_WITHIN_THE_SCAN_TIME];
+const LISTING_CERTIFICATES: &[&dyn FormatModule] = &[&READING_WHILE_LISTING_CERTIFICATES];
 const COMPARED_SCAN_TIME: ScanTime = ScanTime::from_milliseconds(100);
 const CLEAN_TABLE: &[u8] = b"a certificate table with nothing to detect";
 const SCAN_TIME: ScanTime = ScanTime::from_milliseconds(1);
@@ -61,7 +67,7 @@ fn a_loop_of_one_byte_reads_ends_at_the_scan_time_limit_paying_at_least_four_uni
         &mut Unobserved,
     );
 
-    let reads_done = ONE_BYTE_READS_DONE.load(Ordering::Relaxed);
+    let reads_done = ONE_BYTE_READS_WITHIN_THE_SCAN_TIME.load(Ordering::Relaxed);
     assert!(
         matches!(report.completion, Completion::LimitReached),
         "{:?}",
@@ -91,7 +97,7 @@ fn scanned_listing_certificates(
         .finish()
         .unwrap();
     let image = Image::open(&image).unwrap();
-    let reads_before = ONE_BYTE_READS_DONE.load(Ordering::Relaxed);
+    let reads_before = ONE_BYTE_READS_WHILE_LISTING_CERTIFICATES.load(Ordering::Relaxed);
     let report = scan_with_modules(
         &image,
         &Held(container),
@@ -107,7 +113,7 @@ fn scanned_listing_certificates(
         FormatModules::new(LISTING_CERTIFICATES),
         &mut Unobserved,
     );
-    let reads_done = ONE_BYTE_READS_DONE
+    let reads_done = ONE_BYTE_READS_WHILE_LISTING_CERTIFICATES
         .load(Ordering::Relaxed)
         .saturating_sub(reads_before);
     (report.verdict, reads_done)
@@ -128,6 +134,7 @@ fn a_signed_container_compared_with_records_kept_and_dropped_reads_within_one_sc
         let (_, reads_done) = scanned_listing_certificates(&reading, not_scanned);
         let (clean_verdict, _) = scanned_listing_certificates(&clean, not_scanned);
 
+        assert!(reads_done > 0, "{not_scanned:?}: the listing read nothing");
         assert!(
             reads_done.saturating_mul(LEAST_UNITS_A_ONE_BYTE_READ_COSTS)
                 <= COMPARED_SCAN_TIME.work_allowed(),
