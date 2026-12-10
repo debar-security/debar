@@ -844,6 +844,85 @@ fn a_certificate_table_whose_examination_ends_on_a_detection_is_never_cacheable(
     );
 }
 
+struct SpendsTheWorkLeftAfterItsOwnBytes;
+
+static SPENDS_THE_WORK_LEFT_AFTER_ITS_OWN_BYTES: SpendsTheWorkLeftAfterItsOwnBytes =
+    SpendsTheWorkLeftAfterItsOwnBytes;
+
+struct SpendsTheWorkLeft;
+
+impl FormatModule for SpendsTheWorkLeftAfterItsOwnBytes {
+    fn kinds(&self) -> &[ObjectKind] {
+        &[ObjectKind::BinaryData]
+    }
+
+    fn stage(&self) -> Stage {
+        Stage::AfterOwnBytes
+    }
+
+    fn open<'o>(
+        &self,
+        _object: Object<'o>,
+        _context: &mut ModuleContext,
+    ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
+        Ok(Box::new(SpendsTheWorkLeft))
+    }
+}
+
+impl<'o> PartSource<'o> for SpendsTheWorkLeft {
+    fn next(
+        &mut self,
+        context: &mut ModuleContext,
+    ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
+        let work = context.work();
+        work.charge(work.left().map_or(0, |left| left.saturating_add(1)));
+        Ok(None)
+    }
+}
+
+const LISTING_CERTIFICATES_AND_SPENDING_THE_WORK_LEFT: &[&dyn FormatModule] = &[
+    &TEST_CONTAINER_MODULE,
+    &SIGNED_TEST_CONTAINER_MODULE,
+    &SPENDS_THE_WORK_LEFT_AFTER_ITS_OWN_BYTES,
+];
+
+#[test]
+fn a_certificate_table_whose_module_spends_the_trust_time_without_failing_is_never_cacheable() {
+    let file = ContainerWriter::new()
+        .trusted_by_its_signature(CLEAN_TABLE)
+        .end()
+        .finish();
+    let image = signed_test_container_image_builder()
+        .unwrap()
+        .finish()
+        .unwrap();
+    let image = Image::open(&image).unwrap();
+    let mut cacheability = Cacheability::default();
+
+    let report = scan_with_modules(
+        &image,
+        &Held(&file),
+        &ScanSettings::default(),
+        FormatModules::new(LISTING_CERTIFICATES_AND_SPENDING_THE_WORK_LEFT),
+        &mut cacheability,
+    );
+
+    assert_ne!(report.verdict, Verdict::Trusted);
+    let table_length = ObjectBytes::length(CLEAN_TABLE);
+    let tables: Vec<bool> = cacheability
+        .finished
+        .iter()
+        .filter(|(_, _, length)| *length == table_length)
+        .map(|(_, cacheable, _)| *cacheable)
+        .collect();
+    assert_eq!(
+        tables,
+        vec![false],
+        "a table whose module spent the trust time and returned without failing is not cacheable: {:?}",
+        cacheability.finished
+    );
+}
+
 struct FactsBeyondOnePerByte;
 
 static FACTS_BEYOND_ONE_PER_BYTE: FactsBeyondOnePerByte = FactsBeyondOnePerByte;

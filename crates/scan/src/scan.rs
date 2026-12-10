@@ -2517,7 +2517,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn finish_layer_after(&mut self, flow: &Result<Flow, ScanFailure>) {
-        if flow.is_err() {
+        if flow.is_err() || self.ledger.scan_time_spent() {
             self.layers.mark_each_from_the_current_up_not_to_be_cached();
         }
         self.finish_layer();
