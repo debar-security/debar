@@ -1,8 +1,8 @@
 use debar_formats::{
     AfterTheEntry, ContainerEntry, EncryptedContent, Fact, FeatureSwitch, FormatModule,
     HeaderCheck, Limit, MacroLanguage, ModuleContext, ModuleError, ModuleOutput, Object, Part,
-    PartBytes, PartOutcome, PartRole, PartSource, Stage, StoreFault, TrustJudged, TrustJudgement,
-    nothing_left_unopened,
+    PartBytes, PartOutcome, PartRole, PartSource, Stage, StoreError, StoreFault, TrustJudged,
+    TrustJudgement, nothing_left_unopened,
 };
 use debar_image::{
     Argument, ArgumentRange, Arithmetic, BuildError, ByteSet, CERTIFICATE_KEY_IDENTIFIER_LENGTH,
@@ -58,6 +58,7 @@ pub const WINDOW_PAST_ITS_OBJECT: u8 = b'Y';
 pub const MANY_ENTRIES: u8 = b'M';
 pub const MOST_ENTRIES_AT_ONCE: u64 = 1_024;
 pub const TRUSTED_BY_ITS_SIGNATURE: u8 = b'T';
+pub const TRUSTED_WITH_ITS_TABLE_HELD: u8 = b't';
 pub const KEPT_UNTIL_THE_END: u8 = b'U';
 pub const MOST_BYTES_KEPT_UNTIL_THE_END: u64 = 8 * 1024 * 1024;
 pub const ONE_BYTE_READS: u8 = b'B';
@@ -214,6 +215,44 @@ impl<'o> TrustJudgement<'o> for JudgedTrustedWithItsTable<'o> {
     }
 }
 
+struct JudgedWithItsTableHeld {
+    certificate_table: Vec<u8>,
+}
+
+impl<'o> TrustJudgement<'o> for JudgedWithItsTableHeld {
+    fn judged(self: Box<Self>, context: &mut ModuleContext) -> Result<TrustJudged<'o>, StoreFault> {
+        let mut production = match context.produce_out_of_memory() {
+            Ok(production) => production,
+            Err(error) => return trust_declined_by_the_store(error, context),
+        };
+        if let Err(error) = production.write(&self.certificate_table) {
+            return trust_declined_by_the_store(error, context);
+        }
+        Ok(TrustJudged::Trusted {
+            certificate_table: Part {
+                bytes: PartBytes::Kept(production.finished()),
+                role: PartRole::Child {
+                    kind: None,
+                    found_by: FoundBy::TheReference,
+                },
+            },
+        })
+    }
+}
+
+fn trust_declined_by_the_store<'o>(
+    error: StoreError,
+    context: &mut ModuleContext,
+) -> Result<TrustJudged<'o>, StoreFault> {
+    match error {
+        StoreError::Refused(limit) => {
+            context.trust_declined_for(limit);
+            Ok(TrustJudged::NotTrusted)
+        }
+        StoreError::Fault(fault) => Err(fault),
+    }
+}
+
 fn is_about_certificates(output: &ModuleOutput<'_>) -> bool {
     matches!(
         output,
@@ -295,6 +334,7 @@ impl<'o> Records<'o> {
                 }
                 ENTRY => self.entry()?,
                 TRUSTED_BY_ITS_SIGNATURE => self.trusted_by_its_signature(context)?,
+                TRUSTED_WITH_ITS_TABLE_HELD => self.trusted_with_its_table_held()?,
                 KEPT_UNTIL_THE_END if self.lists_certificates => {
                     self.byte()?;
                     self.number()?;
@@ -469,6 +509,13 @@ impl<'o> Records<'o> {
             encrypted: false,
             position,
         }))
+    }
+
+    fn trusted_with_its_table_held(&mut self) -> Result<ModuleOutput<'o>, ModuleError> {
+        let certificate_table = self.counted_bytes()?;
+        Ok(ModuleOutput::EveryEmbeddedCertificateRead {
+            trust_judgement: Some(Box::new(JudgedWithItsTableHeld { certificate_table })),
+        })
     }
 
     fn trusted_by_its_signature(
@@ -1153,6 +1200,13 @@ impl ContainerWriter {
     #[must_use]
     pub fn trusted_by_its_signature(mut self, certificate_table: &[u8]) -> Self {
         self.bytes.push(TRUSTED_BY_ITS_SIGNATURE);
+        self.number(certificate_table.length())
+            .raw(certificate_table)
+    }
+
+    #[must_use]
+    pub fn trusted_with_its_table_held(mut self, certificate_table: &[u8]) -> Self {
+        self.bytes.push(TRUSTED_WITH_ITS_TABLE_HELD);
         self.number(certificate_table.length())
             .raw(certificate_table)
     }

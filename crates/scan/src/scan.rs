@@ -1473,12 +1473,18 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             self.held(),
             &self.decoder_history_held,
         )
-        .keeping_produced_bytes_in(self.store())
-        .keeping_bytes_beyond_the_reference_in(self.extra_kept)
-        .leaving_no_place_beyond_the_reference(self.no_place_beyond_the_reference())
-        .metering_work_beyond_the_reference_by(self.extra_work)
-        .treating_unproved_extra_content(self.unproved_extra_content)
-        .watching_the_room_of(room);
+        .keeping_produced_bytes_in(self.store());
+        let context = if self.ledger.charges_signature_trust() {
+            context
+        } else {
+            context
+                .keeping_bytes_beyond_the_reference_in(self.extra_kept)
+                .metering_work_beyond_the_reference_by(self.extra_work)
+        };
+        let mut context = context
+            .leaving_no_place_beyond_the_reference(self.no_place_beyond_the_reference())
+            .treating_unproved_extra_content(self.unproved_extra_content)
+            .watching_the_room_of(room);
         if let Some(trust) = trust {
             context.judging_trust_with(Rc::clone(trust));
         }
@@ -1500,6 +1506,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn no_place_beyond_the_reference(&self) -> Option<Limit> {
+        if self.ledger.charges_signature_trust() {
+            return Some(Limit::ExtraFiles);
+        }
         match self.content {
             Content::Required => self.no_place_in_the_queue(),
             Content::Extra => self
@@ -2427,6 +2436,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         kind: ObjectKind,
         bytes: Object<'o>,
     ) -> Result<Child, ScanFailure> {
+        if self.nested_in_a_certificate_table() {
+            return Ok(Child::Aborted);
+        }
         let beyond_the_reference = found_by == FoundBy::DebarAlone;
         let Some(bytes) = self.within_its_proved_extent(beyond_the_reference, kind, bytes)? else {
             return Ok(Child::Scanned);
@@ -2949,7 +2961,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if self.stopped_and_not_out_of_time(limit) {
             return;
         }
-        let limit = self.as_reached(limit);
+        let limit = if declined_trust_only {
+            self.as_declining_trust(limit)
+        } else {
+            self.as_reached(limit)
+        };
         if self.observer.records_sightings() {
             self.sighted(Sight::Limit(limit));
         }
@@ -2979,6 +2995,15 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     fn limit_event_pushed(&mut self, reached: LimitEvent) {
         if !self.limits.contains(&reached) {
             self.limits.push(reached);
+        }
+    }
+
+    const fn as_declining_trust(&self, limit: Limit) -> Limit {
+        match (self.content, limit) {
+            (Content::Extra, Limit::ExtraSize | Limit::MostProducedBytesHeld) => {
+                Limit::SignatureTrustMemory
+            }
+            (Content::Required | Content::Extra, limit) => limit,
         }
     }
 
