@@ -502,7 +502,7 @@ fn failed_by_input(
         path,
         kind,
         message: error.to_string(),
-        retryable: false,
+        retryable: kind == FileErrorKind::ChangedWhileScanned,
         detections,
         not_scanned,
     }
@@ -865,6 +865,7 @@ pub fn image_digest(image: &Image<'_>) -> String {
 
 #[cfg(test)]
 mod tests {
+    use debar_platform::input::{FileChange, PartOfTheFileState};
     use debar_platform::spill::{SpillSetupError, SpillWriteError};
 
     use super::*;
@@ -976,6 +977,18 @@ mod tests {
 
         let parsed: Value = serde_json::from_str(&json_line(&result, &provenance())).unwrap();
         assert_eq!(parsed["error"]["kind"], "spill-disk-full");
+        assert_eq!(parsed["error"]["retryable"], true);
+    }
+
+    #[test]
+    fn a_file_changed_while_it_was_scanned_is_a_retryable_failure() {
+        let changed =
+            InputError::ChangedWhileScanned(FileChange::StateDiffers(PartOfTheFileState::Size));
+
+        let result = failed_by_input(PathBuf::from("p"), &changed, Vec::new(), Vec::new());
+
+        let parsed: Value = serde_json::from_str(&json_line(&result, &provenance())).unwrap();
+        assert_eq!(parsed["error"]["kind"], "changed-while-scanned");
         assert_eq!(parsed["error"]["retryable"], true);
     }
 

@@ -12,18 +12,19 @@ use debar_image::{
     SecondsSinceTheEpoch, SectionKind, SignatureProgramId, TypingRules,
 };
 use debar_matching::{
-    BacktrackingBound, BlockedCertificates, BlockingRules, ExecutableSection, GroupSelection,
-    IconLikeness, LogicalEvent, MatchedGroups, MeasuredIcon, ObjectContext, PatternDetection,
-    PatternRequest, PatternSettings, ProgramTrigger, ScanStop, SignatureOutcome, Trust,
-    TrustingRules, TypeFindsHeld, TypeFound, WorkMeter, container_entry_detections,
-    executable_section_detections, executable_section_digest_need, whole_object_detections,
-    whole_object_digest_needs, whole_object_trust, whole_object_trust_digest_need,
+    BacktrackingBound, BlockedCertificates, BlockingRules, DigestNeed, ExecutableSection,
+    GroupSelection, IconLikeness, LogicalEvent, MatchedGroups, MeasuredIcon, ObjectContext,
+    ObjectDigests, PatternDetection, PatternRequest, PatternSettings, ProgramTrigger, ScanStop,
+    SignatureOutcome, Trust, TrustingRules, TypeFindsHeld, TypeFound, WorkMeter,
+    container_entry_detections, executable_section_detections, executable_section_digest_need,
+    whole_object_detections, whole_object_digest_needs, whole_object_trust,
+    whole_object_trust_digest_need,
 };
 
 use std::sync::Arc;
 
 use debar_platform::clock;
-use debar_platform::input::InputError;
+use debar_platform::input::{FileChange, InputError};
 use std::rc::Rc;
 
 use crate::byte_store::KeptBytes;
@@ -36,7 +37,7 @@ use crate::not_scanned::{
     OBJECT_FOUND_PAST_THE_RECORDED_COUNT, Structure, WhatWasNotScanned, kind_left_unopened,
     left_unscanned_by,
 };
-use crate::object_bytes::ObjectBytes;
+use crate::object_bytes::{ObjectBytes, digests_of};
 use crate::own_bytes::{DigestsWhileRead, match_own_bytes};
 use crate::program_runs::{ReadThroughAWindow, RunAllowance, TriggerFactsHeld, run_allowance};
 use crate::report::{
@@ -159,6 +160,7 @@ fn scan_stopped_by(
         ledger,
         layers,
         scanned: object,
+        hash_trust_granted: Vec::new(),
         reported: Vec::new(),
         detections_made: 0,
         limits: Vec::new(),
@@ -176,7 +178,8 @@ fn scan_stopped_by(
         signature_trust_declined_in_this_run: false,
         examining_a_certificate_table: false,
     };
-    let ended = unless_the_scanned_object_changed(scan.scan_top_level(), object);
+    let ended = scan.scan_top_level();
+    let ended = scan.ended_unless_the_scanned_file_changed(ended);
     let completion = completion_of(
         ended.map(|_| ()),
         scan.ledger.stopped_for(),
@@ -187,15 +190,11 @@ fn scan_stopped_by(
     scan.report(completion)
 }
 
-fn unless_the_scanned_object_changed(
-    ended: Result<Flow, ScanFailure>,
-    object: &dyn ObjectBytes,
-) -> Result<Flow, ScanFailure> {
-    match (ended, object.unchanged_since_opened()) {
-        (Err(failure), _) if !failure.is_work_spent() => Err(failure),
-        (_, Err(changed)) => Err(changed.into()),
-        (ended, Ok(())) => ended,
-    }
+struct HashTrustGranted<'o> {
+    layer: LayerId,
+    bytes: Object<'o>,
+    need: DigestNeed,
+    digests: ObjectDigests,
 }
 
 #[derive(Debug, Clone)]
@@ -289,6 +288,7 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     ledger: Ledger,
     layers: Layers<'o>,
     scanned: &'o dyn ObjectBytes,
+    hash_trust_granted: Vec<HashTrustGranted<'o>>,
     reported: Vec<Reported>,
     detections_made: usize,
     limits: Vec<LimitEvent>,
@@ -2188,7 +2188,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             });
         }
         let trusted = match trust_checked.transpose() {
-            Err(failure) if failure.is_a_change_of_the_scanned_file() => {
+            Err(failure) if failure.leaves_the_scanned_file_unconfirmed() => {
                 if let Some(alerting) = alerting {
                     self.record_the_alert(name, alerting);
                 }
@@ -2296,9 +2296,77 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
         if let Some(highest) = trusted_from {
             self.scanned.unchanged_since_opened()?;
+            self.remember_the_hash_trust_granted_at(levels_up)?;
             self.layers.trust_each_from_the_current_up_to(highest);
         }
         Ok(trusted_from.is_some())
+    }
+
+    fn remember_the_hash_trust_granted_at(&mut self, levels_up: usize) -> Result<(), ScanFailure> {
+        let image = self.image;
+        let Some(layer) = self.layers.each_from_the_current_up().nth(levels_up) else {
+            return Ok(());
+        };
+        if layer.bytes.offset_in_the_scanned_file().is_none()
+            || self
+                .hash_trust_granted
+                .iter()
+                .any(|granted| granted.layer == layer.id)
+        {
+            return Ok(());
+        }
+        let need = whole_object_trust_digest_need(image, layer.bytes.length())?;
+        let granted = HashTrustGranted {
+            layer: layer.id,
+            bytes: layer.bytes.clone(),
+            need,
+            digests: layer.digests,
+        };
+        self.hash_trust_granted.push(granted);
+        Ok(())
+    }
+
+    fn the_hash_trust_granted_still_holds(&self) -> Result<(), InputError> {
+        let work = self.ledger.shared_work();
+        for granted in &self.hash_trust_granted {
+            let again = granted.bytes.read_again_on(work.clone());
+            let digests =
+                work.unstopped_while(|| digests_of(&again, granted.need, work.clone()))?;
+            if !digests.agree_with(&granted.digests, granted.need) {
+                return Err(InputError::ChangedWhileScanned(
+                    FileChange::ContentDiffers {
+                        offset: granted.bytes.offset_in_the_scanned_file().unwrap_or(0),
+                        length: granted.bytes.length(),
+                    },
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn ended_unless_the_scanned_file_changed(
+        &self,
+        ended: Result<Flow, ScanFailure>,
+    ) -> Result<Flow, ScanFailure> {
+        let checked = self
+            .the_hash_trust_granted_still_holds()
+            .and_then(|()| self.scanned.unchanged_since_opened());
+        match (ended, checked) {
+            (ended, Ok(())) => ended,
+            (Err(failure), Err(_))
+                if !failure.is_work_spent() && !self.verdict_would_be_trusted_or_clean() =>
+            {
+                Err(failure)
+            }
+            (_, Err(changed)) => Err(changed.into()),
+        }
+    }
+
+    fn verdict_would_be_trusted_or_clean(&self) -> bool {
+        matches!(
+            self.layers.top_level().verdict(),
+            Verdict::Trusted | Verdict::NothingFound
+        )
     }
 
     fn limit_reached_silently(&mut self, limit: Limit) -> Flow {
@@ -2543,7 +2611,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 Verdict::NotWhollyScanned
             }
             (Verdict::Trusted, Completion::Incomplete(failure))
-                if failure.is_a_change_of_the_scanned_file() =>
+                if failure.leaves_the_scanned_file_unconfirmed() =>
             {
                 Verdict::NotWhollyScanned
             }

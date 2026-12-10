@@ -97,14 +97,18 @@ fn sha256_of(bytes: &[u8]) -> Digest {
 }
 
 fn scanned_trusting_its_hash(file: &ChangingFile<'_>) -> ScanReport {
+    scanned_trusting_its_hash_from(file.bytes, file)
+}
+
+fn scanned_trusting_its_hash_from(bytes: &[u8], file: &dyn ObjectBytes) -> ScanReport {
     let mut builder = signed_test_container_image_builder().unwrap();
     add_body(&mut builder, DETECTION, DETECTED_BODY).unwrap();
     builder
         .add_hash_signature(&HashSignature {
             purpose: HashPurpose::WholeObjectTrust,
             category: Category::Malware,
-            size: HashedSize::Exactly(u32::try_from(file.bytes.len()).unwrap()),
-            digest: sha256_of(file.bytes),
+            size: HashedSize::Exactly(u32::try_from(bytes.len()).unwrap()),
+            digest: sha256_of(bytes),
             name: "Test.Trusted",
             indicator: Indicator::Strong,
         })
@@ -216,4 +220,117 @@ fn a_file_left_unchanged_is_scanned_as_before() {
         "{REQUIREMENT}: {:?}",
         report.completion
     );
+}
+
+struct ReadAgainDifferently<'b> {
+    bytes: &'b [u8],
+    read_again: &'b [u8],
+}
+
+impl ObjectBytes for ReadAgainDifferently<'_> {
+    fn length(&self) -> u64 {
+        ObjectBytes::length(self.bytes)
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.bytes.read_at(offset, into)
+    }
+
+    fn read_again_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.read_again.read_at(offset, into)
+    }
+}
+
+#[test]
+fn a_file_whose_trusted_bytes_differ_when_read_again_with_its_state_unchanged_fails_the_scan() {
+    let bytes = container_with_a_detected_part();
+    let mut different = bytes.clone();
+    *different.last_mut().unwrap() ^= 0xff;
+
+    let same = scanned_trusting_its_hash_from(
+        &bytes,
+        &ReadAgainDifferently {
+            bytes: &bytes,
+            read_again: &bytes,
+        },
+    );
+    let differing = scanned_trusting_its_hash_from(
+        &bytes,
+        &ReadAgainDifferently {
+            bytes: &bytes,
+            read_again: &different,
+        },
+    );
+
+    assert_eq!(same.verdict, Verdict::Trusted, "{REQUIREMENT}");
+    assert!(
+        matches!(same.completion, Completion::Complete),
+        "{REQUIREMENT}"
+    );
+    assert!(
+        matches!(
+            differing.completion,
+            Completion::Incomplete(ScanFailure::Input(InputError::ChangedWhileScanned(
+                FileChange::ContentDiffers { .. }
+            )))
+        ),
+        "{REQUIREMENT}: {:?}",
+        differing.completion
+    );
+    assert_ne!(differing.verdict, Verdict::Trusted, "{REQUIREMENT}");
+}
+
+struct FailingAndChangedAfter<'b> {
+    bytes: &'b [u8],
+    reads_before_both: u64,
+    reads: Cell<u64>,
+}
+
+impl ObjectBytes for FailingAndChangedAfter<'_> {
+    fn length(&self) -> u64 {
+        ObjectBytes::length(self.bytes)
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        let reads = self.reads.get() + 1;
+        self.reads.set(reads);
+        if reads > self.reads_before_both {
+            return Err(InputError::Unreadable {
+                offset,
+                reason: std::io::Error::other("the device went away"),
+            });
+        }
+        self.bytes.read_at(offset, into)
+    }
+
+    fn unchanged_since_opened(&self) -> Result<(), InputError> {
+        if self.reads.get() >= self.reads_before_both {
+            return Err(InputError::ChangedWhileScanned(FileChange::StateDiffers(
+                PartOfTheFileState::Size,
+            )));
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn a_change_seen_after_another_failure_is_reported_when_nothing_was_detected() {
+    let bytes = clean_container();
+    let (_, reads) = reads_of_an_unchanged_scan(&bytes);
+
+    for reads_before_both in 0..reads {
+        let report = scanned_trusting_its_hash_from(
+            &bytes,
+            &FailingAndChangedAfter {
+                bytes: &bytes,
+                reads_before_both,
+                reads: Cell::new(0),
+            },
+        );
+        assert!(
+            failed_as_changed(&report),
+            "{REQUIREMENT}: failing and changed after {reads_before_both} of {reads} reads: {:?}",
+            report.completion
+        );
+    }
 }

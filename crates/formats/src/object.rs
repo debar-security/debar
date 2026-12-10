@@ -9,6 +9,7 @@ use crate::held_bytes::HeldBytes;
 pub struct Object<'o> {
     whole: Rc<dyn ObjectBytes + 'o>,
     source: Source,
+    read_from_the_scanned_file: bool,
     start: u64,
     length: u64,
     work: WorkMeter,
@@ -23,6 +24,13 @@ enum Source {
 impl<'o> Object<'o> {
     pub fn borrowed(bytes: &'o dyn ObjectBytes, work: WorkMeter) -> Self {
         Self::whole(Rc::new(bytes), Source::Positional, work)
+    }
+
+    pub fn of_the_scanned_file(bytes: &'o dyn ObjectBytes, work: WorkMeter) -> Self {
+        Self {
+            read_from_the_scanned_file: true,
+            ..Self::borrowed(bytes, work)
+        }
     }
 
     #[must_use]
@@ -50,6 +58,7 @@ impl<'o> Object<'o> {
         Self {
             whole,
             source,
+            read_from_the_scanned_file: false,
             start: 0,
             length,
             work,
@@ -76,6 +85,15 @@ impl<'o> Object<'o> {
     }
 
     #[must_use]
+    pub const fn offset_in_the_scanned_file(&self) -> Option<u64> {
+        if self.read_from_the_scanned_file {
+            Some(self.start)
+        } else {
+            None
+        }
+    }
+
+    #[must_use]
     pub fn is_regenerated(&self) -> bool {
         self.source == Source::Regenerated
     }
@@ -88,6 +106,7 @@ impl<'o> Object<'o> {
         Some(Self {
             whole: Rc::clone(&self.whole),
             source: self.source,
+            read_from_the_scanned_file: self.read_from_the_scanned_file,
             start: self.start.checked_add(offset)?,
             length,
             work: self.work.clone(),
@@ -99,6 +118,7 @@ impl<'o> Object<'o> {
         Self {
             whole: Rc::new(ReadAgain(Rc::clone(&self.whole))),
             source: self.source,
+            read_from_the_scanned_file: self.read_from_the_scanned_file,
             start: self.start,
             length: self.length,
             work,

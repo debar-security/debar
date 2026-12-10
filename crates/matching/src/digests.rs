@@ -55,6 +55,13 @@ impl ObjectDigests {
     }
 
     #[must_use]
+    pub fn agree_with(&self, other: &Self, need: DigestNeed) -> bool {
+        (!need.md5 || self.md5 == other.md5)
+            && (!need.sha1 || self.sha1 == other.sha1)
+            && (!need.sha256 || self.sha256 == other.sha256)
+    }
+
+    #[must_use]
     pub fn joined_with(self, other: Self) -> Self {
         Self {
             md5: self.md5.or(other.md5),
