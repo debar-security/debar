@@ -257,7 +257,7 @@ pub const LEDGER: [RecordedBound; 109] = [
         },
     },
     RecordedBound {
-        path: "crates/formats/src/xz/unpacked.rs",
+        path: "crates/formats/src/lzma2_decoder.rs",
         name: "LARGEST_DICTIONARY_PROPERTY",
         basis: Basis::Observed {
             note: "knowledge/format-modules-archives.md",

@@ -1,3 +1,4 @@
+use crate::lzma2_decoder::lzma2_dictionary;
 use crate::seven_zip::opening::LARGEST_ALLOCATION;
 
 const COPY: u64 = 0x00;
@@ -10,7 +11,6 @@ const ARM_BRANCHES: u64 = 0x03_03_05_01;
 const AES: u64 = 0x06_f1_07_01;
 const LZMA_PROPERTIES_BYTES: usize = 5;
 const LZMA_LARGEST_PROPERTIES: u8 = 9 * 5 * 5;
-const LZMA2_LARGEST_DICTIONARY_PROPERTY: u8 = 40;
 const PPMD_PROPERTIES_BYTES: usize = 5;
 const PPMD_SMALLEST_ORDER: u8 = 2;
 const PPMD_LARGEST_ORDER: u8 = 64;
@@ -64,8 +64,8 @@ pub struct FourStreamPlan {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MainCoder {
     Copy,
-    Lzma { properties: u8 },
-    Lzma2,
+    Lzma { properties: u8, dictionary: u32 },
+    Lzma2 { dictionary: u32 },
     Ppmd { order: u8, memory: u32 },
 }
 
@@ -73,7 +73,7 @@ impl MainCoder {
     pub fn model_memory(self) -> u64 {
         match self {
             Self::Ppmd { memory, .. } => u64::from(memory),
-            Self::Copy | Self::Lzma { .. } | Self::Lzma2 => 0,
+            Self::Copy | Self::Lzma { .. } | Self::Lzma2 { .. } => 0,
         }
     }
 }
@@ -224,20 +224,18 @@ fn decoded(method: MainMethod, coder: &Coder, branches: Option<BranchFilter>) ->
 fn main_coder(method: MainMethod, coder: &Coder) -> Option<MainCoder> {
     match method {
         MainMethod::Copy => Some(MainCoder::Copy),
-        MainMethod::Lzma => match coder.properties.first() {
-            Some(properties)
-                if coder.properties.len() >= LZMA_PROPERTIES_BYTES
-                    && *properties < LZMA_LARGEST_PROPERTIES =>
-            {
+        MainMethod::Lzma => match coder.properties.get(..LZMA_PROPERTIES_BYTES) {
+            Some(&[properties, d0, d1, d2, d3]) if properties < LZMA_LARGEST_PROPERTIES => {
                 Some(MainCoder::Lzma {
-                    properties: *properties,
+                    properties,
+                    dictionary: u32::from_le_bytes([d0, d1, d2, d3]),
                 })
             }
             Some(_) | None => None,
         },
         MainMethod::Lzma2 => match coder.properties.as_slice() {
-            [dictionary] if *dictionary <= LZMA2_LARGEST_DICTIONARY_PROPERTY => {
-                Some(MainCoder::Lzma2)
+            [property] => {
+                lzma2_dictionary(*property).map(|dictionary| MainCoder::Lzma2 { dictionary })
             }
             _ => None,
         },

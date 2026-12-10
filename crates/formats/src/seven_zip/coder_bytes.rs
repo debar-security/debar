@@ -1,11 +1,11 @@
 use debar_matching::SetupWork;
 use debar_platform::input::{InputError, ObjectBytes};
+use lzma_rust2::FilterConfig;
 use lzma_rust2::filter::StreamFilter;
-use lzma_rust2::{Action, FilterConfig, Lzma2Stream, LzmaStream, Status};
 
 use crate::filter_chain::FilterChain;
-use crate::lzma_history::refers_back_beyond_the_window;
-use crate::lzma2_chunks::Lzma2Chunks;
+use crate::lzma_decoder::{LzmaBounds, LzmaDecoder, LzmaProperties, LzmaStop};
+use crate::lzma2_decoder::{Lzma2Decoder, Lzma2Stop};
 use crate::object::Object;
 use crate::pulled::{Pull, Reading};
 use crate::seven_zip::folder::{BranchFilter, MainCoder};
@@ -14,7 +14,6 @@ use crate::seven_zip::ppmd_stream::{PpmdStart, PpmdStep, PpmdStream};
 
 const PIECE_BYTES: usize = 64 * 1024;
 const SMALLEST_HISTORY: u64 = 4096;
-const FAILURE_SEARCH_BYTES: usize = 64 * 1024;
 const LZMA_LITERAL_CONTEXT_VALUES: u8 = 9;
 const LZMA_LITERAL_POSITION_VALUES: u8 = 5;
 
@@ -39,44 +38,28 @@ pub struct CoderBytes<'o> {
     branches: Option<FilterChain>,
     length: u64,
     decoded: u64,
-    window: u64,
     ending: Ending,
     ended_short: bool,
-    recovered_by_a_counted_replay: bool,
+    input_short: bool,
     filtered_to_the_end: bool,
-    lzma2_chunks: Lzma2Chunks,
 }
 
 enum Coder<'o> {
     Copy,
-    Lzma(Box<LzmaStream>),
-    Lzma2(Box<Lzma2Stream>),
+    Lzma(Box<LzmaDecoder>),
+    Lzma2(Box<Lzma2Decoder>),
     PpmdUnstarted { order: u8, memory: u32 },
     Ppmd(Box<PpmdStream<'o>>),
     Done,
 }
 
-impl Coder<'_> {
-    fn total_out(&self) -> u64 {
-        match self {
-            Self::Lzma(stream) => stream.total_out(),
-            Self::Lzma2(stream) => stream.total_out(),
-            Self::Copy | Self::PpmdUnstarted { .. } | Self::Ppmd(_) | Self::Done => 0,
-        }
-    }
-
-    fn process(
-        &mut self,
-        input: &[u8],
-        output: &mut [u8],
-        action: Action,
-    ) -> Option<std::io::Result<lzma_rust2::StreamResult>> {
-        match self {
-            Self::Lzma(stream) => Some(stream.process(input, output, action)),
-            Self::Lzma2(stream) => Some(stream.process(input, output, action)),
-            Self::Copy | Self::PpmdUnstarted { .. } | Self::Ppmd(_) | Self::Done => None,
-        }
-    }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Decompressed {
+    Going,
+    InputShort,
+    StreamEnded,
+    Failed,
+    HistoryOutgrown,
 }
 
 impl CoderSource {
@@ -100,8 +83,7 @@ impl<'o> CoderBytes<'o> {
             .offset
             .saturating_add(source.packed.length)
             .min(archive.length());
-        let window = source.history_window();
-        let coder = main_coder(&source, window);
+        let coder = main_coder(&source);
         let branches = source.branches.map(|filter| {
             let config = match filter {
                 BranchFilter::X86 => FilterConfig::new_bcj_x86(0),
@@ -110,7 +92,6 @@ impl<'o> CoderBytes<'o> {
             FilterChain::decoding_in_order(StreamFilter::new(&config).into_iter().collect())
         });
         Ok(Self {
-            lzma2_chunks: Lzma2Chunks::new(archive.work()),
             archive,
             source,
             reading,
@@ -127,9 +108,8 @@ impl<'o> CoderBytes<'o> {
             branches,
             length: source.length,
             decoded: 0,
-            window,
             ended_short: false,
-            recovered_by_a_counted_replay: false,
+            input_short: false,
             filtered_to_the_end: false,
         })
     }
@@ -165,9 +145,6 @@ impl<'o> CoderBytes<'o> {
             Coder::PpmdUnstarted { .. } | Coder::Ppmd(_) => self.ppmd_decoded(piece, wanted)?,
             Coder::Done => self.ending = Ending::Failed,
         }
-        if std::mem::take(&mut self.recovered_by_a_counted_replay) {
-            return Ok(());
-        }
         self.archive.charge_decoded(piece.len())
     }
 
@@ -187,34 +164,31 @@ impl<'o> CoderBytes<'o> {
     }
 
     fn decompressed(&mut self, piece: &mut Vec<u8>, wanted: usize) -> Result<(), InputError> {
-        if self.input_taken >= self.input.len() {
+        if self.input_taken >= self.input.len() || std::mem::take(&mut self.input_short) {
             self.refill()?;
         }
         let input = self.input.get(self.input_taken..).unwrap_or_default();
         let room = if wanted == 0 { 1 } else { wanted };
-        piece.resize(room, 0);
-        let action = if input.is_empty() {
-            Action::Finish
-        } else {
-            Action::Run
-        };
-        let processed = match &mut self.coder {
-            Coder::Lzma(stream) => stream.process(input, piece, action),
-            Coder::Lzma2(stream) => stream.process(input, piece, action),
+        piece.clear();
+        let (consumed, decompressed) = match &mut self.coder {
+            Coder::Lzma(decoder) => {
+                let step = decoder.decode(input, piece, room);
+                (step.consumed, lzma_step(step.stop))
+            }
+            Coder::Lzma2(decoder) => {
+                let step = decoder.decode(input, piece, room);
+                for _ in 0..step.chunks_begun {
+                    self.archive
+                        .work()
+                        .charge_setup_within_the_budget(SetupWork::Lzma2Chunk)?;
+                }
+                (step.consumed, lzma2_step(step.stop))
+            }
             Coder::Copy | Coder::PpmdUnstarted { .. } | Coder::Ppmd(_) | Coder::Done => {
                 return Ok(());
             }
         };
-        let result = match processed {
-            Ok(result) => result,
-            Err(error) => return self.decoding_failed(piece, &error),
-        };
-        if matches!(self.coder, Coder::Lzma2(_)) {
-            self.lzma2_chunks
-                .consumed(input.get(..result.bytes_consumed).unwrap_or_default())?;
-        }
-        self.input_taken = self.input_taken.saturating_add(result.bytes_consumed);
-        piece.truncate(result.bytes_produced);
+        self.input_taken = self.input_taken.saturating_add(consumed);
         if wanted == 0 && !piece.is_empty() {
             piece.clear();
             self.ending = Ending::Failed;
@@ -222,11 +196,20 @@ impl<'o> CoderBytes<'o> {
         }
         let at_the_end = self.decoded.saturating_add(piece.as_slice().length()) >= self.length;
         let lzma_ends_with_its_length = matches!(self.coder, Coder::Lzma(_)) && at_the_end;
-        if result.status == Status::StreamEnd || lzma_ends_with_its_length {
-            self.ended_short = !at_the_end;
-            self.ending = Ending::Whole;
-        } else if result.bytes_consumed == 0 && result.bytes_produced == 0 {
-            self.ending = Ending::Failed;
+        let packed_used_up = self.packed_at >= self.packed_end;
+        match decompressed {
+            Decompressed::StreamEnded => {
+                self.ended_short = !at_the_end;
+                self.ending = Ending::Whole;
+            }
+            Decompressed::Going | Decompressed::InputShort if lzma_ends_with_its_length => {
+                self.ending = Ending::Whole;
+            }
+            Decompressed::InputShort if packed_used_up => self.ending = Ending::Failed,
+            Decompressed::InputShort => self.input_short = true,
+            Decompressed::Going => {}
+            Decompressed::Failed => self.ending = Ending::Failed,
+            Decompressed::HistoryOutgrown => self.ending = Ending::HistoryOutgrown,
         }
         Ok(())
     }
@@ -264,110 +247,19 @@ impl<'o> CoderBytes<'o> {
         Ok(())
     }
 
-    fn decoding_failed(
-        &mut self,
-        piece: &mut Vec<u8>,
-        error: &std::io::Error,
-    ) -> Result<(), InputError> {
-        self.recovered_by_a_counted_replay = true;
-        let most = piece.len();
-        self.coder = Coder::Done;
-        *piece = if self.decoded >= self.length {
-            Vec::new()
-        } else {
-            self.decoded_again_up_to_the_failure(most)?
-        };
-        piece.truncate(
-            usize::try_from(self.length.saturating_sub(self.decoded)).unwrap_or(usize::MAX),
-        );
-        let produced = self.decoded.saturating_add(piece.as_slice().length());
-        self.ending = if self.window < self.length
-            && produced >= self.window
-            && refers_back_beyond_the_window(error)
-        {
-            Ending::HistoryOutgrown
-        } else {
-            Ending::Failed
-        };
-        Ok(())
-    }
-
-    fn decoded_again_up_to_the_failure(&self, most: usize) -> Result<Vec<u8>, InputError> {
-        let mut before_the_failure = Vec::new();
-        let Some(mut coder) = main_coder(&self.source, self.window) else {
-            return Ok(before_the_failure);
-        };
-        let failed_call_from = self.packed_at.saturating_sub(
-            self.input
-                .as_slice()
-                .length()
-                .saturating_sub(u64::try_from(self.input_taken).unwrap_or(u64::MAX)),
-        );
-        let mut packed_at = self.source.packed.offset.min(self.archive.length());
-        let mut input = Vec::new();
-        let mut input_taken = 0usize;
-        let mut out = vec![0u8; FAILURE_SEARCH_BYTES];
-        loop {
-            if input_taken >= input.len() {
-                let available = usize::try_from(self.packed_end.saturating_sub(packed_at))
-                    .unwrap_or(usize::MAX)
-                    .min(PIECE_BYTES);
-                input.resize(available, 0);
-                if !input.is_empty() {
-                    self.archive.read_again_at(packed_at, &mut input)?;
-                }
-                packed_at = packed_at.saturating_add(input.as_slice().length());
-                input_taken = 0;
-            }
-            let fresh = input.get(input_taken..).unwrap_or_default();
-            let fed_from = packed_at.saturating_sub(fresh.length());
-            let fed = usize::try_from(failed_call_from.saturating_sub(fed_from))
-                .unwrap_or(usize::MAX)
-                .max(1);
-            let fresh = fresh.get(..fed.min(fresh.len())).unwrap_or_default();
-            let action = if fresh.is_empty() {
-                Action::Finish
-            } else {
-                Action::Run
-            };
-            let before_the_call = coder.total_out();
-            let Some(processed) = coder.process(fresh, &mut out, action) else {
-                break;
-            };
-            let produced = usize::try_from(coder.total_out().saturating_sub(before_the_call))
-                .unwrap_or(0)
-                .min(out.len());
-            self.archive.count_decoded_after_the_budget(produced);
-            let already_handed = usize::try_from(self.decoded.saturating_sub(before_the_call))
-                .unwrap_or(usize::MAX)
-                .min(produced);
-            let room = most.saturating_sub(before_the_failure.len());
-            let kept = produced.min(already_handed.saturating_add(room));
-            before_the_failure.extend_from_slice(out.get(already_handed..kept).unwrap_or_default());
-            if before_the_failure.len() >= most {
-                break;
-            }
-            let Ok(result) = processed else {
-                break;
-            };
-            input_taken = input_taken.saturating_add(result.bytes_consumed);
-            let stuck = result.bytes_consumed == 0 && result.bytes_produced == 0;
-            if stuck || result.status == Status::StreamEnd {
-                break;
-            }
-        }
-        Ok(before_the_failure)
-    }
-
     fn refill(&mut self) -> Result<(), InputError> {
         let available = usize::try_from(self.packed_end.saturating_sub(self.packed_at))
             .unwrap_or(usize::MAX)
             .min(PIECE_BYTES);
-        let mut fresh = std::mem::take(&mut self.input);
-        fresh.resize(available, 0);
-        self.read_packed(&mut fresh)?;
-        self.packed_at = self.packed_at.saturating_add(fresh.as_slice().length());
-        self.input = fresh;
+        let mut input = std::mem::take(&mut self.input);
+        input.drain(..self.input_taken.min(input.len()));
+        let unread = input.len();
+        input.resize(unread.saturating_add(available), 0);
+        self.read_packed(input.get_mut(unread..).unwrap_or_default())?;
+        self.packed_at = self
+            .packed_at
+            .saturating_add(u64::try_from(available).unwrap_or(u64::MAX));
+        self.input = input;
         self.input_taken = 0;
         Ok(())
     }
@@ -404,7 +296,7 @@ impl CoderBytes<'_> {
 
 fn setup_of(source: &CoderSource) -> Option<SetupWork> {
     match source.main {
-        Some(MainCoder::Lzma { properties }) => {
+        Some(MainCoder::Lzma { properties, .. }) => {
             let literal_bits = u32::from(properties % LZMA_LITERAL_CONTEXT_VALUES);
             let position_bits =
                 u32::from(properties / LZMA_LITERAL_CONTEXT_VALUES % LZMA_LITERAL_POSITION_VALUES);
@@ -414,24 +306,53 @@ fn setup_of(source: &CoderSource) -> Option<SetupWork> {
                     .unwrap_or(u64::MAX),
             })
         }
-        Some(MainCoder::Lzma2) => Some(SetupWork::Lzma2Decoder),
+        Some(MainCoder::Lzma2 { .. }) => Some(SetupWork::Lzma2Decoder),
         Some(MainCoder::Copy | MainCoder::Ppmd { .. }) | None => None,
     }
 }
 
-fn main_coder<'o>(source: &CoderSource, window: u64) -> Option<Coder<'o>> {
+fn main_coder<'o>(source: &CoderSource) -> Option<Coder<'o>> {
+    let window = source.history_window();
     match source.main {
         Some(MainCoder::Copy) if source.packed.length == source.length => Some(Coder::Copy),
         Some(MainCoder::Copy) | None => None,
-        Some(MainCoder::Lzma { properties }) => u32::try_from(window).ok().and_then(|window| {
-            LzmaStream::new_with_props(source.length, properties, window, None)
+        Some(MainCoder::Lzma {
+            properties,
+            dictionary,
+        }) => {
+            let properties = LzmaProperties::read(properties, dictionary)?;
+            let bounds = LzmaBounds {
+                most_output: window,
+                largest_history: window,
+            };
+            LzmaDecoder::new(properties, bounds)
                 .ok()
-                .map(|stream| Coder::Lzma(Box::new(stream)))
-        }),
-        Some(MainCoder::Lzma2) => u32::try_from(window)
+                .map(|decoder| Coder::Lzma(Box::new(decoder)))
+        }
+        Some(MainCoder::Lzma2 { dictionary }) => Lzma2Decoder::new(dictionary, window)
             .ok()
-            .map(|window| Coder::Lzma2(Box::new(Lzma2Stream::new(window)))),
+            .map(|decoder| Coder::Lzma2(Box::new(decoder))),
         Some(MainCoder::Ppmd { order, memory }) => Some(Coder::PpmdUnstarted { order, memory }),
+    }
+}
+
+const fn lzma_step(stop: LzmaStop) -> Decompressed {
+    match stop {
+        LzmaStop::OutputFull => Decompressed::Going,
+        LzmaStop::InputShort => Decompressed::InputShort,
+        LzmaStop::EndMarker => Decompressed::StreamEnded,
+        LzmaStop::Corrupt => Decompressed::Failed,
+        LzmaStop::HistoryOutgrown => Decompressed::HistoryOutgrown,
+    }
+}
+
+const fn lzma2_step(stop: Lzma2Stop) -> Decompressed {
+    match stop {
+        Lzma2Stop::OutputFull => Decompressed::Going,
+        Lzma2Stop::InputShort => Decompressed::InputShort,
+        Lzma2Stop::Ended => Decompressed::StreamEnded,
+        Lzma2Stop::Corrupt => Decompressed::Failed,
+        Lzma2Stop::HistoryOutgrown => Decompressed::HistoryOutgrown,
     }
 }
 

@@ -1,11 +1,15 @@
-use crate::lzma_range_coder::{BitCoder, Learning};
+use crate::lzma_history::History;
+use crate::lzma_range_coder::{BitCoder, LEARNS, LOOKS};
 
 const PROBABILITY_START: u16 = 1024;
 const STATES: usize = 12;
 const LARGEST_POSITION_STATES: usize = 16;
 const CONTEXTS: usize = STATES * LARGEST_POSITION_STATES;
 const LITERAL_PROBABILITIES: usize = 0x300;
+const LITERAL_SYMBOLS_END: usize = 0x100;
+const BYTE_BITS: u32 = 8;
 const LARGEST_LITERAL_STATE_BITS: u32 = 12;
+const CHUNK_LITERAL_STATE_BITS: u32 = 4;
 const LOW_LENGTH_BITS: u32 = 3;
 const MIDDLE_LENGTH_BITS: u32 = 3;
 const HIGH_LENGTH_BITS: u32 = 8;
@@ -22,7 +26,6 @@ const END_MARKER_DISTANCE: u32 = u32::MAX;
 const STATES_AFTER_A_LITERAL: usize = 7;
 const RANGE_CODER_START_BYTES: usize = 5;
 pub const LONGEST_SYMBOL_INPUT: usize = 20;
-const LITERAL_CONTEXT_BYTES: usize = 1;
 const SMALLEST_CHECKED_DICTIONARY: u64 = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,18 +39,15 @@ pub struct LzmaProperties {
 impl LzmaProperties {
     const LARGEST_COMBINED: u8 = 224;
 
-    fn literal_probabilities(self) -> usize {
-        let literal_state_bits = self
-            .literal_context_bits
+    fn literal_state_bits(self) -> u32 {
+        self.literal_context_bits
             .saturating_add(self.literal_position_bits)
-            .min(LARGEST_LITERAL_STATE_BITS);
-        LITERAL_PROBABILITIES.saturating_mul(1usize << literal_state_bits)
+            .min(LARGEST_LITERAL_STATE_BITS)
     }
 
     #[must_use]
     pub fn probability_bytes(self) -> u64 {
-        let count = FIXED_PROBABILITIES.saturating_add(self.literal_probabilities());
-        u64::try_from(count.saturating_mul(std::mem::size_of::<u16>())).unwrap_or(u64::MAX)
+        probability_bytes(self.literal_state_bits())
     }
 
     #[must_use]
@@ -63,6 +63,27 @@ impl LzmaProperties {
             dictionary,
         })
     }
+
+    pub(crate) fn fit_chunks(self) -> bool {
+        self.literal_context_bits
+            .saturating_add(self.literal_position_bits)
+            <= CHUNK_LITERAL_STATE_BITS
+    }
+}
+
+fn low_bits(count: u32) -> u64 {
+    1u64.checked_shl(count)
+        .map_or(u64::MAX, |bit| bit.wrapping_sub(1))
+}
+
+fn literal_probabilities(literal_state_bits: u32) -> usize {
+    LITERAL_PROBABILITIES
+        .saturating_mul(1usize << literal_state_bits.min(LARGEST_LITERAL_STATE_BITS))
+}
+
+fn probability_bytes(literal_state_bits: u32) -> u64 {
+    let count = FIXED_PROBABILITIES.saturating_add(literal_probabilities(literal_state_bits));
+    u64::try_from(count.saturating_mul(std::mem::size_of::<u16>())).unwrap_or(u64::MAX)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -151,7 +172,19 @@ impl LengthProbabilities {
         })
     }
 
-    fn length(&mut self, coder: &mut BitCoder<'_>, position_state: usize) -> Option<u32> {
+    fn reset(&mut self) {
+        self.choice = PROBABILITY_START;
+        self.second_choice = PROBABILITY_START;
+        for table in [&mut self.low, &mut self.middle, &mut self.high] {
+            table.fill(PROBABILITY_START);
+        }
+    }
+
+    fn length<const LEARNING: bool>(
+        &mut self,
+        coder: &mut BitCoder<'_, LEARNING>,
+        position_state: usize,
+    ) -> Option<u32> {
         if coder.bit(&mut self.choice)? == 0 {
             let base = position_state.checked_shl(LOW_LENGTH_BITS)?;
             return coder.tree(self.low.get_mut(base..)?, LOW_LENGTH_BITS);
@@ -167,7 +200,7 @@ impl LengthProbabilities {
 }
 
 impl Probabilities {
-    fn new(properties: LzmaProperties) -> Option<Self> {
+    fn new(literal_state_bits: u32) -> Option<Self> {
         Some(Self {
             is_match: probabilities(CONTEXTS)?,
             is_rep: probabilities(STATES)?,
@@ -175,7 +208,7 @@ impl Probabilities {
             is_rep_g1: probabilities(STATES)?,
             is_rep_g2: probabilities(STATES)?,
             is_rep0_long: probabilities(CONTEXTS)?,
-            literals: probabilities(properties.literal_probabilities())?,
+            literals: probabilities(literal_probabilities(literal_state_bits))?,
             slots: probabilities(LENGTH_STATES << SLOT_BITS)?,
             modelled_distances: probabilities(MODELLED_DISTANCE_PROBABILITIES)?,
             align: probabilities(1 << ALIGN_BITS)?,
@@ -183,69 +216,24 @@ impl Probabilities {
             rep_lengths: LengthProbabilities::new()?,
         })
     }
-}
 
-struct History {
-    bytes: Vec<u8>,
-    reach: usize,
-    next: usize,
-    held: usize,
-}
-
-impl History {
-    fn allocated(reach: usize) -> Option<Self> {
-        let size = reach.max(LITERAL_CONTEXT_BYTES);
-        let mut bytes = Vec::new();
-        bytes.try_reserve_exact(size).ok()?;
-        bytes.resize(size, 0);
-        Some(Self {
-            bytes,
-            reach,
-            next: 0,
-            held: 0,
-        })
-    }
-
-    fn lent(bytes: Vec<u8>, reach: usize) -> Result<Self, Vec<u8>> {
-        if bytes.is_empty() || reach > bytes.len() {
-            return Err(bytes);
+    fn reset(&mut self) {
+        for table in [
+            &mut self.is_match,
+            &mut self.is_rep,
+            &mut self.is_rep_g0,
+            &mut self.is_rep_g1,
+            &mut self.is_rep_g2,
+            &mut self.is_rep0_long,
+            &mut self.literals,
+            &mut self.slots,
+            &mut self.modelled_distances,
+            &mut self.align,
+        ] {
+            table.fill(PROBABILITY_START);
         }
-        Ok(Self {
-            bytes,
-            reach,
-            next: 0,
-            held: 0,
-        })
-    }
-
-    fn reaches(&self, distance: u32) -> bool {
-        usize::try_from(distance).is_ok_and(|distance| distance < self.reach.min(self.held))
-    }
-
-    fn back(&self, distance: u32) -> Option<u8> {
-        let distance = usize::try_from(distance).ok()?;
-        if distance >= self.held {
-            return None;
-        }
-        let at = self
-            .next
-            .checked_add(self.bytes.len())?
-            .checked_sub(1)?
-            .checked_sub(distance)?
-            .checked_rem(self.bytes.len())?;
-        self.bytes.get(at).copied()
-    }
-
-    fn push(&mut self, byte: u8) {
-        if let Some(slot) = self.bytes.get_mut(self.next) {
-            *slot = byte;
-        }
-        self.next = self
-            .next
-            .saturating_add(1)
-            .checked_rem(self.bytes.len())
-            .unwrap_or(0);
-        self.held = self.held.saturating_add(1).min(self.bytes.len());
+        self.match_lengths.reset();
+        self.rep_lengths.reset();
     }
 }
 
@@ -259,9 +247,13 @@ pub struct LzmaDecoder {
     reps: [u32; 4],
     history: History,
     produced: u64,
+    since_dictionary_reset: u64,
+    position_mask: u64,
+    literal_position_mask: u64,
     copy_left: Option<(u32, u32)>,
     stopped: Option<LzmaStop>,
     pass_began_at: u64,
+    next_pass_boundary: u64,
     pass_ends_after_the_symbol: bool,
     holding_input: bool,
     output_ends_at: Option<u64>,
@@ -272,17 +264,40 @@ impl LzmaDecoder {
         properties: LzmaProperties,
         bounds: LzmaBounds,
     ) -> Result<Self, HistoryNotAllocated> {
+        Self::growing(properties, properties.literal_state_bits(), bounds)
+    }
+
+    pub(crate) fn for_chunks(
+        dictionary: u32,
+        bounds: LzmaBounds,
+    ) -> Result<Self, HistoryNotAllocated> {
+        let properties = LzmaProperties {
+            literal_context_bits: 0,
+            literal_position_bits: 0,
+            position_bits: 0,
+            dictionary,
+        };
+        Self::growing(properties, CHUNK_LITERAL_STATE_BITS, bounds)
+    }
+
+    fn growing(
+        properties: LzmaProperties,
+        literal_state_bits: u32,
+        bounds: LzmaBounds,
+    ) -> Result<Self, HistoryNotAllocated> {
         let reach = u64::from(properties.dictionary)
             .max(SMALLEST_CHECKED_DICTIONARY)
             .min(bounds.most_output)
             .min(bounds.largest_history);
-        let history = usize::try_from(reach)
-            .ok()
-            .and_then(History::allocated)
-            .ok_or(HistoryNotAllocated { bytes: reach })?;
-        Self::with_history(properties, history).ok_or(HistoryNotAllocated {
-            bytes: properties.probability_bytes(),
-        })
+        let reach = usize::try_from(reach).map_err(|_| HistoryNotAllocated { bytes: reach })?;
+        let probabilities = Probabilities::new(literal_state_bits).ok_or(HistoryNotAllocated {
+            bytes: probability_bytes(literal_state_bits),
+        })?;
+        Ok(Self::with_parts(
+            properties,
+            probabilities,
+            History::growing(reach),
+        ))
     }
 
     pub fn writing_into(
@@ -291,8 +306,8 @@ impl LzmaDecoder {
         output_length: usize,
     ) -> Result<Self, Vec<u8>> {
         let history = History::lent(buffer, output_length)?;
-        let Some(probabilities) = Probabilities::new(properties) else {
-            return Err(history.bytes);
+        let Some(probabilities) = Probabilities::new(properties.literal_state_bits()) else {
+            return Err(history.into_bytes());
         };
         let mut decoder = Self::with_parts(properties, probabilities, history);
         decoder.output_ends_at = u64::try_from(output_length).ok();
@@ -301,15 +316,7 @@ impl LzmaDecoder {
 
     #[must_use]
     pub fn into_buffer(self) -> Vec<u8> {
-        self.history.bytes
-    }
-
-    fn with_history(properties: LzmaProperties, history: History) -> Option<Self> {
-        Some(Self::with_parts(
-            properties,
-            Probabilities::new(properties)?,
-            history,
-        ))
+        self.history.into_bytes()
     }
 
     fn with_parts(
@@ -317,7 +324,7 @@ impl LzmaDecoder {
         probabilities: Probabilities,
         history: History,
     ) -> Self {
-        Self {
+        let mut decoder = Self {
             properties,
             probabilities,
             range: u32::MAX,
@@ -327,24 +334,75 @@ impl LzmaDecoder {
             reps: [0; 4],
             history,
             produced: 0,
+            since_dictionary_reset: 0,
+            position_mask: low_bits(properties.position_bits),
+            literal_position_mask: low_bits(properties.literal_position_bits),
             copy_left: None,
             stopped: None,
             pass_began_at: 0,
+            next_pass_boundary: 0,
             pass_ends_after_the_symbol: false,
             holding_input: false,
             output_ends_at: None,
-        }
+        };
+        decoder.next_pass_boundary = decoder.checked_dictionary();
+        decoder
     }
 
     #[must_use]
     pub const fn history_bytes(&self) -> usize {
-        self.history.reach
+        self.history.reach()
     }
 
     pub fn decode(&mut self, input: &[u8], output: &mut Vec<u8>, room: usize) -> LzmaDecoded {
         let mut consumed = 0usize;
         let stop = self.decode_into(input, &mut consumed, output, room);
+        self.history.hand_over(output);
         LzmaDecoded { consumed, stop }
+    }
+
+    pub(crate) fn reset_dictionary(&mut self) {
+        self.since_dictionary_reset = 0;
+        self.history.forget();
+    }
+
+    pub(crate) fn reset_state(&mut self) {
+        self.probabilities.reset();
+        self.state = 0;
+        self.reps = [0; 4];
+    }
+
+    pub(crate) fn take_properties(&mut self, properties: LzmaProperties) {
+        self.properties.literal_context_bits = properties.literal_context_bits;
+        self.properties.literal_position_bits = properties.literal_position_bits;
+        self.properties.position_bits = properties.position_bits;
+        self.position_mask = low_bits(properties.position_bits);
+        self.literal_position_mask = low_bits(properties.literal_position_bits);
+    }
+
+    pub(crate) const fn restart_range_coder(&mut self) {
+        self.started = false;
+        self.range = u32::MAX;
+        self.code = 0;
+        self.copy_left = None;
+    }
+
+    pub(crate) const fn ended_cleanly(&self) -> bool {
+        self.started && self.code == 0 && self.copy_left.is_none()
+    }
+
+    pub(crate) fn take_uncompressed(
+        &mut self,
+        bytes: &[u8],
+        output: &mut Vec<u8>,
+    ) -> Option<LzmaStop> {
+        let extended = self.history.extend(bytes, output);
+        self.history.hand_over(output);
+        if extended.is_err() {
+            return Some(self.stop(LzmaStop::HistoryOutgrown));
+        }
+        self.advanced(bytes.len());
+        None
     }
 
     fn decode_into(
@@ -371,22 +429,19 @@ impl LzmaDecoder {
             self.started = true;
             *consumed = RANGE_CODER_START_BYTES;
         }
-        let room = match self.output_ends_at {
-            Some(end) => {
-                room.min(usize::try_from(end.saturating_sub(self.produced)).unwrap_or(usize::MAX))
-            }
-            None => room,
-        };
-        let limit = output.len().saturating_add(room);
+        let end = self
+            .produced
+            .saturating_add(u64::try_from(room).unwrap_or(u64::MAX));
+        let end = self.output_ends_at.map_or(end, |ends_at| end.min(ends_at));
         let mut completing_held_input = std::mem::take(&mut self.holding_input);
         loop {
-            if let Some(stop) = self.copy(output, limit) {
+            if let Some(stop) = self.copy(output, end) {
                 return stop;
             }
             if std::mem::take(&mut self.pass_ends_after_the_symbol) {
                 self.pass_began_at = self.produced;
             }
-            if output.len() >= limit {
+            if self.produced >= end {
                 return LzmaStop::OutputFull;
             }
             let unread = input.get(*consumed..).unwrap_or_default();
@@ -399,7 +454,7 @@ impl LzmaDecoder {
             if alone {
                 self.pass_began_at = self.produced;
             }
-            let mut coder = BitCoder::new(self.range, self.code, unread, Learning::Learn);
+            let mut coder = BitCoder::<LEARNS>::new(self.range, self.code, unread);
             let Some(symbol) = self.normalised_symbol(&mut coder) else {
                 return LzmaStop::InputShort;
             };
@@ -434,23 +489,27 @@ impl LzmaDecoder {
     }
 
     fn symbol_fits(&mut self, unread: &[u8]) -> bool {
-        let mut coder = BitCoder::new(self.range, self.code, unread, Learning::Look);
+        let mut coder = BitCoder::<LOOKS>::new(self.range, self.code, unread);
         self.normalised_symbol(&mut coder).is_some()
     }
 
-    fn normalised_symbol(&mut self, coder: &mut BitCoder<'_>) -> Option<Symbol> {
+    #[inline]
+    fn normalised_symbol<const LEARNING: bool>(
+        &mut self,
+        coder: &mut BitCoder<'_, LEARNING>,
+    ) -> Option<Symbol> {
         let symbol = self.read_symbol(coder)?;
         coder.normalised_after_the_symbol().then_some(symbol)
     }
 
     fn position_state(&self) -> usize {
-        let mask = 1u64
-            .checked_shl(self.properties.position_bits)
-            .map_or(0, |states| states.saturating_sub(1));
-        usize::try_from(self.produced & mask).unwrap_or(0)
+        usize::try_from(self.since_dictionary_reset & self.position_mask).unwrap_or(0)
     }
 
-    fn read_symbol(&mut self, coder: &mut BitCoder<'_>) -> Option<Symbol> {
+    fn read_symbol<const LEARNING: bool>(
+        &mut self,
+        coder: &mut BitCoder<'_, LEARNING>,
+    ) -> Option<Symbol> {
         let position_state = self.position_state();
         let state = self.state;
         let at = state
@@ -490,51 +549,55 @@ impl LzmaDecoder {
         })
     }
 
-    fn read_literal(&mut self, coder: &mut BitCoder<'_>) -> Option<u8> {
-        let previous = usize::from(self.history.back(0).unwrap_or(0));
-        let position_mask = 1u64
-            .checked_shl(self.properties.literal_position_bits)?
-            .checked_sub(1)?;
-        let position = usize::try_from(self.produced & position_mask).ok()?;
+    fn read_literal<const LEARNING: bool>(
+        &mut self,
+        coder: &mut BitCoder<'_, LEARNING>,
+    ) -> Option<u8> {
+        let previous = usize::from(self.history.last().unwrap_or(0));
+        let position =
+            usize::try_from(self.since_dictionary_reset & self.literal_position_mask).ok()?;
         let context_bits = self.properties.literal_context_bits;
-        let literal_state = position.checked_shl(context_bits)?.checked_add(
-            previous
-                .checked_shr(8u32.checked_sub(context_bits)?)
-                .unwrap_or(0),
-        )?;
+        let literal_state = position.checked_shl(context_bits)?
+            | previous
+                .checked_shr(BYTE_BITS.wrapping_sub(context_bits))
+                .unwrap_or(0);
         let base = literal_state.checked_mul(LITERAL_PROBABILITIES)?;
         let match_byte = if self.state >= STATES_AFTER_A_LITERAL {
-            Some(usize::from(self.history.back(self.reps[0])?))
+            let distance = usize::try_from(self.reps[0]).ok()?;
+            Some(usize::from(self.history.back(distance)?))
         } else {
             None
         };
-        let probabilities = self.probabilities.literals.get_mut(base..)?;
+        let probabilities = self
+            .probabilities
+            .literals
+            .get_mut(base..)?
+            .first_chunk_mut::<LITERAL_PROBABILITIES>()?;
         let mut symbol = 1usize;
         if let Some(mut match_byte) = match_byte {
-            while symbol < 0x100 {
+            while symbol < LITERAL_SYMBOLS_END {
                 let match_bit = (match_byte >> 7) & 1;
                 match_byte <<= 1;
-                let at = match_bit
-                    .checked_add(1)?
-                    .checked_shl(8)?
-                    .checked_add(symbol)?;
+                let at = LITERAL_SYMBOLS_END
+                    .wrapping_add(match_bit << 8)
+                    .wrapping_add(symbol);
                 let bit = usize::try_from(coder.bit(probabilities.get_mut(at)?)?).ok()?;
-                symbol = symbol.checked_shl(1)? | bit;
+                symbol = (symbol << 1) | bit;
                 if match_bit != bit {
                     break;
                 }
             }
         }
-        while symbol < 0x100 {
+        while symbol < LITERAL_SYMBOLS_END {
             let bit = usize::try_from(coder.bit(probabilities.get_mut(symbol)?)?).ok()?;
-            symbol = symbol.checked_shl(1)? | bit;
+            symbol = (symbol << 1) | bit;
         }
-        u8::try_from(symbol.checked_sub(0x100)?).ok()
+        u8::try_from(symbol.wrapping_sub(LITERAL_SYMBOLS_END)).ok()
     }
 
-    fn read_distance(
+    fn read_distance<const LEARNING: bool>(
         probabilities: &mut Probabilities,
-        coder: &mut BitCoder<'_>,
+        coder: &mut BitCoder<'_, LEARNING>,
         length: u32,
     ) -> Option<u32> {
         let length_state = usize::try_from(length)
@@ -572,8 +635,7 @@ impl LzmaDecoder {
                     4..=9 => state.saturating_sub(3),
                     _ => state.saturating_sub(6),
                 };
-                self.emit(byte, output);
-                None
+                self.emit(byte, output)
             }
             Symbol::EndMarker => Some(self.stop(LzmaStop::EndMarker)),
             Symbol::Match { length, distance } => {
@@ -582,14 +644,14 @@ impl LzmaDecoder {
                 self.start_copy(length)
             }
             Symbol::ShortRep => {
-                if self.produced == 0 {
+                if self.since_dictionary_reset == 0 {
                     return Some(self.stop(LzmaStop::Corrupt));
                 }
                 self.state = if after_literal { 9 } else { 11 };
                 self.start_copy(1)
             }
             Symbol::Rep { length, which } => {
-                if self.produced == 0 {
+                if self.since_dictionary_reset == 0 {
                     return Some(self.stop(LzmaStop::Corrupt));
                 }
                 let [rep0, rep1, rep2, rep3] = self.reps;
@@ -607,7 +669,7 @@ impl LzmaDecoder {
 
     fn start_copy(&mut self, length: u32) -> Option<LzmaStop> {
         let distance = self.reps[0];
-        let reachable = self.produced.min(self.checked_dictionary());
+        let reachable = self.since_dictionary_reset.min(self.checked_dictionary());
         if u64::from(distance) >= reachable {
             return Some(self.stop(LzmaStop::Corrupt));
         }
@@ -618,28 +680,40 @@ impl LzmaDecoder {
         None
     }
 
-    fn copy(&mut self, output: &mut Vec<u8>, limit: usize) -> Option<LzmaStop> {
-        while let Some((distance, left)) = self.copy_left {
-            if left == 0 {
-                self.copy_left = None;
-                break;
-            }
-            if output.len() >= limit {
-                return Some(LzmaStop::OutputFull);
-            }
-            let byte = self.history.back(distance)?;
-            self.emit(byte, output);
-            self.copy_left = Some((distance, left.saturating_sub(1)));
+    fn copy(&mut self, output: &mut Vec<u8>, end: u64) -> Option<LzmaStop> {
+        let (distance, left) = self.copy_left?;
+        let count = u64::from(left).min(end.saturating_sub(self.produced));
+        let count = usize::try_from(count).unwrap_or(usize::MAX);
+        if self.history.copy_match(distance, count, output).is_err() {
+            return Some(self.stop(LzmaStop::HistoryOutgrown));
         }
+        self.advanced(count);
+        let left = left.saturating_sub(u32::try_from(count).unwrap_or(u32::MAX));
+        if left == 0 {
+            self.copy_left = None;
+            return None;
+        }
+        self.copy_left = Some((distance, left));
+        Some(LzmaStop::OutputFull)
+    }
+
+    fn emit(&mut self, byte: u8, output: &mut Vec<u8>) -> Option<LzmaStop> {
+        if self.history.push(byte, output).is_err() {
+            return Some(self.stop(LzmaStop::HistoryOutgrown));
+        }
+        self.advanced(1);
         None
     }
 
-    fn emit(&mut self, byte: u8, output: &mut Vec<u8>) {
-        self.history.push(byte);
-        self.produced = self.produced.saturating_add(1);
-        output.push(byte);
-        if self.produced.checked_rem(self.checked_dictionary()) == Some(0) {
-            self.pass_began_at = self.produced;
+    fn advanced(&mut self, count: usize) {
+        let count = u64::try_from(count).unwrap_or(u64::MAX);
+        self.produced = self.produced.saturating_add(count);
+        self.since_dictionary_reset = self.since_dictionary_reset.saturating_add(count);
+        if self.produced >= self.next_pass_boundary {
+            let dictionary = self.checked_dictionary();
+            let past_the_boundary = self.produced.checked_rem(dictionary).unwrap_or(0);
+            self.pass_began_at = self.produced.saturating_sub(past_the_boundary);
+            self.next_pass_boundary = self.pass_began_at.saturating_add(dictionary);
         }
     }
 }
