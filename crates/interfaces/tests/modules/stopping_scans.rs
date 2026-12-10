@@ -3,7 +3,7 @@ use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use debar::commands::file_result;
+use debar::for_the_crates_own_tests::file_result;
 use debar::{EffectiveSettings, GivenSettings, Provenance, json_line};
 use debar_image::{
     Argument, ArgumentRange, ByteSet, Category, ContentSubsignature, EngineAlert, Expression,

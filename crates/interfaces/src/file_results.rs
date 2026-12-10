@@ -210,30 +210,6 @@ impl FileResult {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ScanEnd {
-    Finished,
-    ScanFailed,
-    ResultsUnwritable,
-}
-
-const SCANNED_ALL_CLEAN: u8 = 0;
-const SCANNED_DETECTED: u8 = 1;
-const SCANNED_INCOMPLETE: u8 = 2;
-const SCANNED_WITH_ERRORS: u8 = 3;
-const RESULTS_UNWRITABLE: u8 = 5;
-
-#[must_use]
-pub const fn scan_exit_code(worst: Outcome, end: ScanEnd) -> u8 {
-    match (worst, end) {
-        (Outcome::Detected, _) => SCANNED_DETECTED,
-        (_, ScanEnd::ResultsUnwritable) => RESULTS_UNWRITABLE,
-        (_, ScanEnd::ScanFailed) | (Outcome::Error, ScanEnd::Finished) => SCANNED_WITH_ERRORS,
-        (Outcome::Incomplete, ScanEnd::Finished) => SCANNED_INCOMPLETE,
-        (Outcome::Clean | Outcome::Skipped, ScanEnd::Finished) => SCANNED_ALL_CLEAN,
-    }
-}
-
 pub(crate) struct PathsWalk {
     pub(crate) deepest_level: u64,
     pub(crate) scans_at_once: ThreadCount,
@@ -328,11 +304,9 @@ fn refused_for_its_size(path: PathBuf) -> FileResult {
 
 #[must_use]
 pub fn file_result(path: PathBuf, report: ScanReport) -> FileResult {
-    let detections: Vec<String> = report
-        .reported
-        .into_iter()
-        .map(|reported| reported.name)
-        .collect();
+    let mut as_made = report.reported;
+    as_made.sort_by_key(|reported| reported.made);
+    let detections: Vec<String> = as_made.into_iter().map(|reported| reported.name).collect();
     let mut not_scanned: Vec<NotScanned> = Vec::new();
     for content in &report.not_scanned {
         let finding = NotScanned::Content {
@@ -1045,10 +1019,6 @@ mod tests {
             text_line(&result, &provenance()),
             "\"p\": error: full (partial: Found) [image , settings , confined]"
         );
-        assert_eq!(
-            scan_exit_code(result.outcome(), ScanEnd::Finished),
-            SCANNED_WITH_ERRORS
-        );
     }
 
     #[test]
@@ -1057,32 +1027,5 @@ mod tests {
         assert!(Outcome::Error > Outcome::Incomplete);
         assert!(Outcome::Incomplete > Outcome::Skipped);
         assert!(Outcome::Skipped > Outcome::Clean);
-    }
-
-    #[test]
-    fn a_detection_exits_one_however_the_scan_ends() {
-        for end in [
-            ScanEnd::Finished,
-            ScanEnd::ScanFailed,
-            ScanEnd::ResultsUnwritable,
-        ] {
-            assert_eq!(scan_exit_code(Outcome::Detected, end), SCANNED_DETECTED);
-        }
-        assert_eq!(
-            scan_exit_code(Outcome::Clean, ScanEnd::ScanFailed),
-            SCANNED_WITH_ERRORS
-        );
-        assert_eq!(
-            scan_exit_code(Outcome::Incomplete, ScanEnd::ResultsUnwritable),
-            RESULTS_UNWRITABLE
-        );
-        assert_eq!(
-            scan_exit_code(Outcome::Error, ScanEnd::Finished),
-            SCANNED_WITH_ERRORS
-        );
-        assert_eq!(
-            scan_exit_code(Outcome::Skipped, ScanEnd::Finished),
-            SCANNED_ALL_CLEAN
-        );
     }
 }
