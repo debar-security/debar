@@ -93,6 +93,7 @@ pub struct Entry {
     pub packed: Option<Vec<u8>>,
     pub compression_information: u64,
     pub method: u64,
+    pub checksum: Checksum,
 }
 
 impl Entry {
@@ -119,6 +120,7 @@ impl Entry {
             packed: None,
             compression_information: 0,
             method: RAR5_BEST_METHOD,
+            checksum: Checksum::Stored,
         }
     }
 
@@ -326,6 +328,19 @@ impl Archive {
             comment: Some(Comment::PackedInAServiceHeader {
                 text: text.to_vec(),
                 packed,
+                checksummed: true,
+            }),
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub fn with_packed_comment_without_a_checksum(self, text: &[u8], packed: Vec<u8>) -> Self {
+        Self {
+            comment: Some(Comment::PackedInAServiceHeader {
+                text: text.to_vec(),
+                packed,
+                checksummed: false,
             }),
             ..self
         }
@@ -497,10 +512,21 @@ impl Archive {
                         };
                         head.extend(rar5_record(RAR5_SERVICE, &flagged));
                     }
-                    Some(Comment::PackedInAServiceHeader { text, packed }) => {
+                    Some(Comment::PackedInAServiceHeader {
+                        text,
+                        packed,
+                        checksummed,
+                    }) => {
                         head.extend(rar5_record(
                             RAR5_SERVICE,
-                            &Entry::named(b"CMT", text).packed_as(packed.clone()),
+                            &Entry {
+                                checksum: if *checksummed {
+                                    Checksum::Stored
+                                } else {
+                                    Checksum::Absent
+                                },
+                                ..Entry::named(b"CMT", text).packed_as(packed.clone())
+                            },
                         ));
                     }
                 }
@@ -532,6 +558,12 @@ impl Archive {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Checksum {
+    Stored,
+    Absent,
+}
+
 #[derive(Debug, Clone)]
 pub enum Comment {
     InAServiceHeader(Vec<u8>),
@@ -539,6 +571,7 @@ pub enum Comment {
     PackedInAServiceHeader {
         text: Vec<u8>,
         packed: Vec<u8>,
+        checksummed: bool,
     },
     FlaggedAsADirectory {
         text: Vec<u8>,
@@ -760,7 +793,11 @@ fn rar5_extra_record(kind: u64, data: &[u8]) -> Vec<u8> {
 }
 
 fn rar5_record(kind: u64, entry: &Entry) -> Vec<u8> {
-    let mut file_flags = RAR5_CRC_PRESENT;
+    let mut file_flags = if entry.checksum == Checksum::Stored {
+        RAR5_CRC_PRESENT
+    } else {
+        0
+    };
     if entry.kind == EntryKind::Directory {
         file_flags |= RAR5_DIRECTORY;
     }
@@ -774,7 +811,9 @@ fn rar5_record(kind: u64, entry: &Entry) -> Vec<u8> {
         entry.declared()
     }));
     fields.extend(vint(0x20));
-    fields.extend(crc32(&entry.data).to_le_bytes());
+    if entry.checksum == Checksum::Stored {
+        fields.extend(crc32(&entry.data).to_le_bytes());
+    }
     let method = if entry.compressed { entry.method } else { 0 };
     fields.extend(vint(entry.compression_information | (method << 7)));
     fields.extend(vint(match entry.host {

@@ -15,6 +15,10 @@ use debar_matching::{
     DEFAULT_WHOLE_OBJECT_BYTES,
 };
 
+use debar_image::{
+    DEFAULT_PROGRAM_PROOF_DATABASE_STEPS, DEFAULT_PROGRAM_PROOF_STEPS, DEFAULT_PROGRAM_PROOF_VALUES,
+};
+
 use crate::setting_values::{Amount, Kind, Level, OutputFormat};
 
 const RTF_OBJECT_DATA_DEPTH_SIZING: &str = "memory: each group open inside object data keeps the state of the object it pauses, about 120 bytes; massif's peak heap for `debar comparison-report` on an RTF with one such group was 267,661 bytes and with 65,536 was 8,138,801, so the default allows about 8 MB a document; processor: opening and closing a group is constant work, counted by `limits.scan-time` with the rest of the document; disk: none";
@@ -144,6 +148,9 @@ pub enum SettingId {
     DownloadTime,
     ImageSize,
     KeepPrevious,
+    ProgramProofValues,
+    ProgramProofSteps,
+    ProgramProofDatabaseSteps,
     ConfinementRequired,
     ImageCopyDirectory,
     ImageLargestCopied,
@@ -230,7 +237,7 @@ const SCAN_SPEED_SIZING: &str = "processor time grows in proportion to the bytes
 
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn settings_table() -> [Setting; 50] {
+pub fn settings_table() -> [Setting; 53] {
     [
         Setting {
             id: SettingId::FileSize,
@@ -612,7 +619,7 @@ pub fn settings_table() -> [Setting; 50] {
             kind: Kind::Size {
                 default: Amount::Bounded(DEFAULT_MOST_PRODUCED_BYTES_HELD),
             },
-            does: "The most bytes format modules produce (decoded, decompressed or normalised content) that one scan holds in memory at once; beyond it, the decompressed content of bzip2, gzip and xz files, 7z, CAB and ZIP members, mail parts, normalised text, OLE2 streams' inflated content and VBA project text is produced once and sealed into the scan's spill in `spill.directory`, which costs neither detections nor scan time (a VBA project's module streams are decompressed twice, to check them and to write the text, at any value), and other content, a web page's views and a PDF's streams, is produced again when read, which costs time, not detections, unless a limit on that time stops the scan first. A PDF's streams produced again, whose filters are rebuilt for a retry, are decoded again from their start, and decoding them again is charged to `limits.scan-time` each time, reading the scanned file again outside `limits.reads-per-scanned-byte`. A lower value can therefore make the scan time limit arrive sooner, before a later match, and the scan says so, never silently: it ends with a limit reached, naming `scan-time`. Normalised views are produced again from bytes read outside that allowance. One known exception leaves content out and names `held-bytes` among the limits reached: a VBA project whose `dir` stream does not fit.",
+            does: "The most bytes format modules produce (decoded, decompressed or normalised content) that one scan holds in memory at once; beyond it, the decompressed content of bzip2, gzip and xz files, 7z, CAB and ZIP members, mail parts, normalised text, OLE2 streams' inflated content and VBA project text is produced once and sealed into the scan's spill in `spill.directory`, which costs no detections, but each page opened from the spill counts 136 units against `limits.scan-time`, so a scan that spills can reach that limit sooner (a VBA project's module streams are decompressed twice, to check them and to write the text, at any value), and other content, a web page's views and a PDF's streams, is produced again when read, which costs time, not detections, unless a limit on that time stops the scan first. A PDF's streams produced again, whose filters are rebuilt for a retry, are decoded again from their start, and decoding them again is charged to `limits.scan-time` each time, reading the scanned file again outside `limits.reads-per-scanned-byte`. A lower value can therefore make the scan time limit arrive sooner, before a later match, and the scan says so, never silently: it ends with a limit reached, naming `scan-time`. Normalised views are produced again from bytes read outside that allowance. One known exception leaves content out and names `held-bytes` among the limits reached: a VBA project whose `dir` stream does not fit.",
             bound: Bound::Ceiling {
                 bounds: "the memory one scan holds for produced content",
                 sizing: "peak memory per scan grows by up to this amount, a PDF's object streams held for the rest of their document included, plus up to 512.5KiB the scan's byte store works in once a module first produces into it (its top two 128KiB chunks, 128KiB of opened spill pages and one sealed chunk), at any value of this setting; a lower value costs processor time to produce content again: a PDF of 40 object streams of 1MiB each takes 1.6 times the processor instructions at 16MiB and 1.9 times at 2MiB or 0B that it takes at `unbounded`, and one object stream of 32 scripts of 64KiB takes 1.4 times at 2MiB, 2.5 times at 128KiB, where what the stream's decoding keeps between scripts no longer fits beside each script and each is decoded from the stream's start, and 4.1 times at 0B, where each script larger than the room is decoded from its stream's start, and one object stream of 100 objects of 320KiB, wider than what is read of the stream at once to find them, takes 15 times at 16MiB, 2MiB or 128KiB and 16 times at 0B, where the stream is decoded again from its start to find each object, as counted by `valgrind --tool=cachegrind` over `debar matched-content`. At `unbounded`, a window of a regenerated object can be held whole, as large as `limits.file-size` and `limits.scan-size` let an object be, and without bound when both are `unbounded`",
@@ -909,6 +916,54 @@ pub fn settings_table() -> [Setting; 50] {
             bound: Bound::Ceiling {
                 bounds: "the generations kept in `update.directory`",
                 sizing: "each generation holds its image, about 493MiB for the official databases, and the databases that changed",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::AtRestart,
+        },
+        Setting {
+            id: SettingId::ProgramProofValues,
+            scope: Scope::Update,
+            setting: "program-proof-values",
+            kind: Kind::BoundedCount {
+                unit: "known values",
+                default: DEFAULT_PROGRAM_PROOF_VALUES,
+            },
+            does: "How many known values the compiler's proof that a signature program is inert may hold at once. A program whose proof would hold more is not proven inert, and a scan names it where it could have run, as a program left unrun.",
+            bound: Bound::Ceiling {
+                bounds: "the memory of one program's proof, while the compile runs",
+                sizing: "memory: about 40 bytes for each known value held, so the default holds about 2.5MiB for one program at a time, within `update.compile-memory`; the official databases' proofs hold at most 1,540; processor: none beyond the steps `update.program-proof-steps` bounds; disk: none",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::AtRestart,
+        },
+        Setting {
+            id: SettingId::ProgramProofSteps,
+            scope: Scope::Update,
+            setting: "program-proof-steps",
+            kind: Kind::BoundedCount {
+                unit: "steps for each instruction",
+                default: DEFAULT_PROGRAM_PROOF_STEPS,
+            },
+            does: "How many steps the compiler's proof that a signature program is inert may take for each instruction of the program. A program whose proof would take more is not proven inert, and a scan names it where it could have run, as a program left unrun.",
+            bound: Bound::Ceiling {
+                bounds: "the processor time of one program's proof, while the compile runs",
+                sizing: "processor: a step is one instruction folded or one known value copied or compared; the official databases' longest proof takes 2,601 steps and all of theirs 14,517, a few milliseconds; memory: none beyond `update.program-proof-values`; disk: none",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::AtRestart,
+        },
+        Setting {
+            id: SettingId::ProgramProofDatabaseSteps,
+            scope: Scope::Update,
+            setting: "program-proof-database-steps",
+            kind: Kind::BoundedCount {
+                unit: "steps",
+                default: DEFAULT_PROGRAM_PROOF_DATABASE_STEPS,
+            },
+            does: "How many steps the proofs that signature programs are inert may take together for all the programs of one database file. A program whose proof would pass what is left is not proven inert, and a scan names it where it could have run, as a program left unrun.",
+            bound: Bound::Ceiling {
+                bounds: "the processor time the proofs of one database file take, while the compile runs",
+                sizing: "processor: at the default, at most a few seconds a database file, within `update.compile-time`; the official databases' proofs take 14,517 steps in all; memory: none beyond `update.program-proof-values`; disk: none",
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::AtRestart,

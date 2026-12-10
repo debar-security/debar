@@ -34,6 +34,7 @@ const INVERTED_VIEW: u8 = 1;
 pub const REPEATED: u8 = b'R';
 pub const REGENERATED: u8 = b'G';
 pub const CHARGED: u8 = b'C';
+pub const KEPT: u8 = b'K';
 pub const DECODED: u8 = b'D';
 pub const STORED: u8 = b'S';
 pub const VIEW: u8 = b'V';
@@ -94,6 +95,12 @@ impl FormatModule for TestContainer {
         }
         Ok(HeaderCheck::Holds { length })
     }
+}
+
+fn kept<'o>(bytes: &[u8], context: &mut ModuleContext) -> Result<ModuleOutput<'o>, ModuleError> {
+    let mut production = context.produce()?;
+    production.write(bytes)?;
+    Ok(PartBytes::Kept(production.finished()).into_part(None))
 }
 
 struct Records<'o> {
@@ -175,6 +182,7 @@ impl<'o> PartSource<'o> for Records<'o> {
                     }))
                     .into_part(None)
                 }
+                KEPT => kept(&self.counted_bytes()?, context)?,
                 CHARGED => PartBytes::Regenerable(Box::new(ChargedOnEveryRead {
                     bytes: self.counted_bytes()?,
                     work: context.work(),
@@ -622,6 +630,12 @@ impl ContainerWriter {
     pub fn decoded_through_filters(mut self, bytes: &[u8], filters: u8) -> Self {
         self.bytes.push(DECODED);
         self.bytes.push(filters);
+        self.number(bytes.length()).raw(bytes)
+    }
+
+    #[must_use]
+    pub fn kept(mut self, bytes: &[u8]) -> Self {
+        self.bytes.push(KEPT);
         self.number(bytes.length()).raw(bytes)
     }
 

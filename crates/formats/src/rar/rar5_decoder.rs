@@ -161,8 +161,7 @@ impl Rar5Decoder {
     fn ended(&mut self, end: EntryEnd, output: &EntryOutput<'_>) -> EntryEnd {
         let passed_over_or_replaced = self.releases.decoded_bytes_lost_since_last_asked();
         let held_back = self.releases.unreleased(self.reached()) > 0
-            || self.releases.left_out_block_passed_over(self.reached())
-            || self.releases.filter_block_starting_at(self.reached());
+            || self.releases.left_out_block_passed_over(self.reached());
         let filtered_bytes_lost =
             output.filtered_bytes_lost() || passed_over_or_replaced || held_back;
         let read_otherwise_than_declared = std::mem::take(&mut self.read_otherwise_than_declared);

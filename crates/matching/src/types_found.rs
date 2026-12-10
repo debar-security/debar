@@ -42,14 +42,13 @@ enum RecognitionGroup {
 
 struct FoundOfOneKind {
     kind: ObjectKind,
+    first: Place,
+    last: Place,
     finds: KindFinds,
 }
 
 enum KindFinds {
-    NotActedOnAtAnOffset {
-        first: Place,
-        last: Place,
-    },
+    NotActedOnAtAnOffset,
     ActedOnAtAnOffset {
         most_that_may_be_taken: usize,
         earliest: BTreeSet<Place>,
@@ -144,12 +143,10 @@ impl TypesFound {
         let Some(found) = self.kinds.get_mut(index) else {
             return Ok(());
         };
+        found.first = found.first.min(place);
+        found.last = found.last.max(place);
         let holding = match &mut found.finds {
-            KindFinds::NotActedOnAtAnOffset { first, last } => {
-                *first = (*first).min(place);
-                *last = (*last).max(place);
-                return Ok(());
-            }
+            KindFinds::NotActedOnAtAnOffset => return Ok(()),
             KindFinds::ActedOnAtAnOffset {
                 most_that_may_be_taken,
                 earliest,
@@ -196,14 +193,11 @@ impl TypesFound {
             .chain(std::mem::take(&mut self.past_the_count))
             .collect();
         for found in std::mem::take(&mut self.kinds) {
-            if let KindFinds::NotActedOnAtAnOffset { first, last } = found.finds {
-                kept.push((first, found.kind));
-                if last != first {
-                    kept.push((last, found.kind));
-                }
-            }
+            kept.push((found.first, found.kind));
+            kept.push((found.last, found.kind));
         }
         kept.sort_by_key(|(place, _)| *place);
+        kept.dedup_by_key(|(place, _)| *place);
         kept.into_iter()
             .map(|(place, kind)| TypeFound {
                 kind,
@@ -222,16 +216,18 @@ impl TypesFound {
             return Ok(index);
         }
         let finds = most_that_may_be_taken(image, kind, self.most_files)?.map_or(
-            KindFinds::NotActedOnAtAnOffset {
-                first: place,
-                last: place,
-            },
+            KindFinds::NotActedOnAtAnOffset,
             |most_that_may_be_taken| KindFinds::ActedOnAtAnOffset {
                 most_that_may_be_taken,
                 earliest: BTreeSet::new(),
             },
         );
-        self.kinds.push(FoundOfOneKind { kind, finds });
+        self.kinds.push(FoundOfOneKind {
+            kind,
+            first: place,
+            last: place,
+            finds,
+        });
         Ok(self.kinds.len().saturating_sub(1))
     }
 
@@ -521,7 +517,10 @@ mod tests {
 
         let (kept, ended) = found_after(&finds, Some(4));
 
-        assert_eq!(kept.len(), 5);
+        assert_eq!(
+            kept,
+            [0, 1, 2, 3, 4, 8].map(|offset| (TAKEN_AT_MOST_ONCE, offset))
+        );
         assert!(ended.bound_reached);
         assert!(!ended.left_out);
     }
@@ -539,6 +538,28 @@ mod tests {
             found.held_finds_visited <= 16,
             "{} finds visited settling",
             found.held_finds_visited
+        );
+    }
+
+    #[test]
+    fn the_last_find_of_each_kind_is_kept_beyond_the_held_bound() {
+        let finds = [
+            (TAKEN_AT_MOST_ONCE, 2),
+            (COUNTED_AGAINST_THE_FILES, 12),
+            (TAKEN_AT_MOST_ONCE, 22),
+            (TAKEN_AT_MOST_ONCE, 32),
+        ];
+
+        let (kept, ended) = found_after(&finds, Some(0));
+
+        assert!(ended.bound_reached);
+        assert_eq!(
+            kept,
+            [
+                (TAKEN_AT_MOST_ONCE, 2),
+                (COUNTED_AGAINST_THE_FILES, 12),
+                (TAKEN_AT_MOST_ONCE, 32),
+            ]
         );
     }
 

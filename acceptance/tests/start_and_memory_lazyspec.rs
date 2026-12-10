@@ -5,13 +5,15 @@ use acceptance::largest_file::{LARGEST_FILE, expressions_to_the_end, matched_onl
 use acceptance::produced_bytes::{
     NONE_HELD, UNBOUNDED, a_member_decoded_past_the_held_room, ended_complete, first_difference,
     hands_matching_a_part_whole, produced_bytes_corpus, seen_by_signatures,
-    seen_by_signatures_within, shortest_scan_time_seen_whole,
+    seen_by_signatures_within, shortest_scan_time_seen_whole, stopped_sooner_after_spilling,
 };
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use acceptance::image_swap_cost::{memory_held, served_from_the_temporary_directory, swap_cost};
+use acceptance::image_swap_cost::{
+    memory_held, memory_held_writing_a_reservation, served_from_the_temporary_directory, swap_cost,
+};
 use acceptance::windows_executable::{WindowsExecutable, WindowsSection};
 use acceptance::{
     CompiledImage, compile, instructions_to_scan_one_small_file, lowercase_hex,
@@ -180,26 +182,48 @@ fn a_thread_started_beside_the_newer_image_is_caught() {
     );
 }
 
+const ALLOCATOR_HEADER_PAGES: u64 = 1;
+
 #[test]
 fn pages_written_in_heap_reserved_before_the_first_reading_are_caught() {
     const TOUCHED: u64 = 2 * SECOND_IMAGE_PRIVATE_MEMORY_BUDGET_BYTES;
     let official = official_image().unwrap();
     let served_from = scratch_directory("touch-reserved-heap").unwrap();
-    let touching = memory_held(
-        &official.image,
-        &served_from,
-        &["--touch-reserved", &TOUCHED.to_string()],
-    )
-    .unwrap();
-    println!("held with reserved heap written: {touching:?}");
+    let (touching, reservation) =
+        memory_held_writing_a_reservation(&official.image, &served_from, TOUCHED).unwrap();
+    println!("held with reserved heap written: {touching:?}, its own pages: {reservation:?}");
 
     assert!(
         touching.mapped_bytes_the_second_image_adds().unwrap()
             <= SECOND_IMAGE_PRIVATE_MEMORY_BUDGET_BYTES,
         "writing to heap reserved before the first reading maps nothing new"
     );
+    let newly_committed_pages = reservation
+        .present_at_the_second_reading
+        .checked_sub(reservation.present_at_the_first_reading);
+    assert_eq!(
+        newly_committed_pages,
+        reservation
+            .spanned_by_the_write
+            .checked_sub(ALLOCATOR_HEADER_PAGES),
+        "the write newly commits every page it spans but the allocator's header page, and no other"
+    );
+    assert_eq!(
+        (
+            reservation.mapping_counted_at_the_first_reading,
+            reservation.mapping_counted_at_the_second_reading
+        ),
+        (
+            reservation.mapping_present_at_the_first_reading,
+            reservation.mapping_present_at_the_second_reading
+        ),
+        "the counter's own figure for the reservation's mapping is exactly the pages present in it, at both readings"
+    );
     assert!(
-        touching.committed_bytes_the_second_image_adds().unwrap() >= TOUCHED,
+        touching.committed_bytes_the_second_image_adds().unwrap()
+            >= newly_committed_pages
+                .unwrap_or(u64::MAX)
+                .saturating_mul(reservation.page_bytes),
         "the pages written are counted as committed"
     );
     assert!(
@@ -828,18 +852,21 @@ fn what_a_signature_sees_does_not_depend_on_how_many_produced_bytes_are_held() {
     let spilled_within =
         seen_by_signatures_within(&official.image, &past_the_held_room, NONE_HELD, scan_time)
             .unwrap();
-    for (held, lines) in [(UNBOUNDED, &held_within), (NONE_HELD, &spilled_within)] {
-        if !ended_complete(lines) {
-            failures.push(format!(
-                "{} within {scan_time} ms, holding {held}, does not complete: {:?}",
-                past_the_held_room.display(),
-                lines.last()
-            ));
-        }
-    }
-    if let Some(difference) = first_difference(&held_within, &spilled_within) {
+    if !ended_complete(&held_within) {
         failures.push(format!(
-            "{} within {scan_time} ms, the shortest scan time it is seen whole in holding produced bytes without bound: {difference}",
+            "{} within {scan_time} ms, holding {UNBOUNDED}, does not complete: {:?}",
+            past_the_held_room.display(),
+            held_within.last()
+        ));
+    }
+    let compared = if ended_complete(&spilled_within) {
+        first_difference(&held_within, &spilled_within).map_or(Ok(()), Err)
+    } else {
+        stopped_sooner_after_spilling(&held_within, &spilled_within)
+    };
+    if let Err(difference) = compared {
+        failures.push(format!(
+            "{} within {scan_time} ms, the shortest scan time it is seen whole in holding produced bytes without bound, holding none neither completes seen alike nor spills and stops sooner on the scan time, seen alike up to the stop: {difference}",
             past_the_held_room.display()
         ));
     }

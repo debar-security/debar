@@ -2,6 +2,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use debar_platform::input::InputError;
+use debar_platform::spill::PAGE_BYTES;
 
 use crate::scan_stop::{ScanStop, StopReason};
 
@@ -31,6 +32,34 @@ const WORK_REFUSED: u64 = 1 << 63;
 const WORK_BETWEEN_STOP_CHECKS: u64 = 4_096;
 const PARTS_BETWEEN_STOP_CHECKS: u64 = WORK_BETWEEN_STOP_CHECKS * PARTS_OF_A_UNIT;
 const PARTS_FOR_A_BYTE_MATCHED_BEYOND_ITS_READ: u64 = PARTS_OF_A_UNIT - PARTS_FOR_A_BYTE_READ;
+pub const UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL: u64 = 136;
+const PARTS_FOR_A_PAGE_OPENED_FROM_THE_SPILL: u64 =
+    UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL * PARTS_OF_A_UNIT;
+const TOUCH_MODEL_PAGE_SHIFT: u32 = 12;
+const TOUCH_MODEL_PAGE_BYTES: u64 = 1 << TOUCH_MODEL_PAGE_SHIFT;
+const _: () = assert!(PAGE_BYTES == 1 << TOUCH_MODEL_PAGE_SHIFT);
+const PARTS_FOR_A_PAGE_MISSED: u64 = PARTS_OF_A_UNIT / 2;
+const BYTES_MISSED_FOR_A_UNIT: u64 = 2048;
+const BYTES_THE_LEAST_SHARE_OF_A_READ_PAYS_FOR: u64 =
+    LEAST_PARTS_FOR_A_READ.div_ceil(PARTS_FOR_A_BYTE_READ);
+const _: () = assert!(
+    parts_for_a_miss_of(BYTES_THE_LEAST_SHARE_OF_A_READ_PAYS_FOR) <= LEAST_PARTS_FOR_A_READ
+);
+const _: () = assert!(
+    PARTS_FOR_A_PAGE_MISSED + TOUCH_MODEL_PAGE_BYTES * PARTS_OF_A_UNIT / BYTES_MISSED_FOR_A_UNIT
+        <= TOUCH_MODEL_PAGE_BYTES * PARTS_FOR_A_BYTE_READ
+);
+
+const fn parts_for_a_miss_of(bytes: u64) -> u64 {
+    let pages_touched = bytes.div_ceil(TOUCH_MODEL_PAGE_BYTES).saturating_add(1);
+    pages_touched
+        .saturating_mul(PARTS_FOR_A_PAGE_MISSED)
+        .saturating_add(
+            bytes
+                .saturating_mul(PARTS_OF_A_UNIT)
+                .div_ceil(BYTES_MISSED_FOR_A_UNIT),
+        )
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ByteWork {
@@ -313,6 +342,15 @@ impl WorkMeter {
         self.charge_parts_within_the_budget(work.parts_for_one_charge_of(bytes))
     }
 
+    pub fn charge_pages_opened_from_the_spill_within_the_budget(
+        &self,
+        pages: u64,
+    ) -> Result<(), InputError> {
+        self.charge_parts_within_the_budget(
+            pages.saturating_mul(PARTS_FOR_A_PAGE_OPENED_FROM_THE_SPILL),
+        )
+    }
+
     pub fn charge_setup(&self, setup: SetupWork) {
         self.charge_parts(setup.parts());
     }
@@ -392,6 +430,11 @@ impl WorkMeter {
         work()
     }
 
+    #[must_use]
+    pub fn charging(&self) -> bool {
+        self.tally.charging.get()
+    }
+
     pub fn uncharged_while<T>(&self, work: impl FnOnce() -> T) -> T {
         let was_charging = self.tally.charging.replace(false);
         let done = work();
@@ -441,7 +484,7 @@ impl WorkMeter {
 
 #[cfg(test)]
 mod tests {
-    use super::{ByteWork, WORK_BETWEEN_STOP_CHECKS, WorkMeter};
+    use super::{ByteWork, WORK_BETWEEN_STOP_CHECKS, WorkMeter, parts_for_a_miss_of};
     use debar_platform::input::InputError;
 
     use crate::scan_stop::{ScanStop, StopReason};
@@ -456,6 +499,18 @@ mod tests {
             charged = charged.saturating_add(1024);
         }
         charged
+    }
+
+    #[test]
+    fn a_read_s_charge_covers_every_page_the_touch_model_could_miss_for_it() {
+        for bytes in 0..=(4 << 20) {
+            let read = ByteWork::Read.parts_for_one_charge_of(bytes);
+            let misses = parts_for_a_miss_of(bytes);
+            assert!(
+                read >= misses,
+                "a read of {bytes} bytes is charged {read} parts, below {misses} for its misses"
+            );
+        }
     }
 
     #[test]

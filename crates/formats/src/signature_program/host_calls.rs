@@ -1,4 +1,6 @@
-use debar_image::{Argument, HostCall, Operand, Width};
+use std::ops::Range;
+
+use debar_image::{Argument, Arguments, HostCall, Operand, Width};
 
 use super::memory::Pointer;
 use super::{ByteWork, ProgramFault, Run, RunStop, malformed};
@@ -16,7 +18,7 @@ enum PointerCheck {
     LengthUnlessFrameVariable,
 }
 
-pub fn call(run: &mut Run<'_>, call: HostCall, arguments: &[Argument]) -> Result<u32, RunStop> {
+pub fn call(run: &mut Run<'_>, call: HostCall, arguments: Arguments<'_>) -> Result<u32, RunStop> {
     match call {
         HostCall::ReadObject => {
             let size = integer(run, arguments, 1)?;
@@ -46,7 +48,7 @@ pub fn call(run: &mut Run<'_>, call: HostCall, arguments: &[Argument]) -> Result
             if length == 0 {
                 return Ok(FAILED);
             }
-            let limit = u32::try_from(run.object.length() & u64::from(u32::MAX))
+            let limit = u32::try_from(run.object_length & u64::from(u32::MAX))
                 .unwrap_or(0)
                 .cast_signed();
             find(run, needle, length, limit)
@@ -59,7 +61,7 @@ pub fn call(run: &mut Run<'_>, call: HostCall, arguments: &[Argument]) -> Result
         }
         HostCall::ObjectByteAt => {
             let offset = u64::from(integer(run, arguments, 0)?);
-            if offset >= run.object.length() {
+            if offset >= run.object_length {
                 return Ok(FAILED);
             }
             run.charge_work(1)?;
@@ -108,25 +110,25 @@ pub fn call(run: &mut Run<'_>, call: HostCall, arguments: &[Argument]) -> Result
     }
 }
 
-fn nth(arguments: &[Argument], index: usize) -> Result<Argument, RunStop> {
-    arguments.get(index).copied().ok_or_else(malformed)
+fn nth(arguments: Arguments<'_>, index: usize) -> Result<Argument, RunStop> {
+    arguments.get(index).map_err(|_| malformed())
 }
 
-fn integer(run: &Run<'_>, arguments: &[Argument], index: usize) -> Result<u32, RunStop> {
+fn integer(run: &Run<'_>, arguments: Arguments<'_>, index: usize) -> Result<u32, RunStop> {
     let value = run.value(nth(arguments, index)?.value, Width::Word)?;
     Ok(u32::try_from(value & u64::from(u32::MAX)).unwrap_or(0))
 }
 
 fn checked_pointer(
     run: &Run<'_>,
-    arguments: &[Argument],
+    arguments: Arguments<'_>,
     index: usize,
     length: u32,
     check: PointerCheck,
 ) -> Result<Pointer, RunStop> {
     let operand = nth(arguments, index)?.value;
     let pointer = run.pointer(operand)?;
-    let memory = run.memory()?;
+    let memory = &run.memory;
     match (check, operand) {
         (PointerCheck::LengthUnlessFrameVariable, Operand::FrameAddress(_)) => {
             memory.check_start(pointer)?;
@@ -140,16 +142,16 @@ fn checked_pointer(
 }
 
 fn read_object(run: &mut Run<'_>, buffer: Pointer, size: u32) -> Result<u32, RunStop> {
-    let remaining = run.object.length().saturating_sub(run.position);
+    let remaining = run.object_length.saturating_sub(run.position);
     let count = u64::from(size).min(remaining);
     let count = u32::try_from(count).map_err(|_| malformed())?;
     if count == 0 {
         return Ok(0);
     }
-    run.memory()?.bytes_at(buffer, count)?;
+    run.memory.bytes_at(buffer, count)?;
     run.charge_bytes(ByteWork::ObjectRead, u64::from(count))?;
     let (object, position) = (run.object, run.position);
-    let into = run.memory_mut()?.bytes_at_mut(buffer, count)?;
+    let into = run.memory.bytes_at_mut(buffer, count)?;
     object.read_at(position, into)?;
     run.position = position.saturating_add(u64::from(count));
     Ok(count)
@@ -159,11 +161,11 @@ fn seek(run: &mut Run<'_>, offset: i32, whence: u32) -> u32 {
     let base = match whence {
         WHENCE_START => 0i64,
         WHENCE_POSITION => i64::try_from(run.position).unwrap_or(i64::MAX),
-        WHENCE_END => i64::try_from(run.object.length()).unwrap_or(i64::MAX),
+        WHENCE_END => i64::try_from(run.object_length).unwrap_or(i64::MAX),
         _ => return FAILED,
     };
     let target = base.saturating_add(i64::from(offset));
-    let length = i64::try_from(run.object.length()).unwrap_or(i64::MAX);
+    let length = i64::try_from(run.object_length).unwrap_or(i64::MAX);
     if target < 0 || target > length {
         return FAILED;
     }
@@ -176,8 +178,7 @@ fn find(run: &mut Run<'_>, needle: Pointer, length: u32, limit: i32) -> Result<u
         return Ok(FAILED);
     }
     run.charge_bytes(ByteWork::Copy, u64::from(length))?;
-    let needle = run.memory()?.bytes_at(needle, length)?.to_vec();
-    let finder = memchr::memmem::Finder::new(&needle);
+    let needle = run.memory.range_at(needle, length)?;
     let limit = u64::from(limit.cast_unsigned());
     let mut at = run.position & u64::from(u32::MAX);
     loop {
@@ -185,18 +186,46 @@ fn find(run: &mut Run<'_>, needle: Pointer, length: u32, limit: i32) -> Result<u
             return Ok(FAILED);
         }
         let wanted = SEARCH_CHUNK.min(limit.saturating_sub(at));
-        let available = run.object.length().saturating_sub(at).min(wanted);
+        let available = run.object_length.saturating_sub(at).min(wanted);
         if available < u64::from(length) {
             return Ok(FAILED);
         }
         run.charge_bytes(ByteWork::ObjectSearch, available)?;
-        let mut chunk = vec![0u8; usize::try_from(available).map_err(|_| malformed())?];
-        run.object.read_at(at, &mut chunk)?;
-        if let Some(found) = finder.find(&chunk) {
+        if let Some(found) = found_in_chunk(run, needle.clone(), at, available)? {
             let found = at.saturating_add(u64::try_from(found).unwrap_or(u64::MAX));
             return Ok(u32::try_from(found & u64::from(u32::MAX)).unwrap_or(FAILED));
         }
         at = at.saturating_add(available);
+    }
+}
+
+fn found_in_chunk(
+    run: &mut Run<'_>,
+    needle: Range<usize>,
+    at: u64,
+    available: u64,
+) -> Result<Option<usize>, RunStop> {
+    let start = usize::try_from(at).map_err(|_| malformed())?;
+    let end = start
+        .checked_add(usize::try_from(available).map_err(|_| malformed())?)
+        .ok_or_else(malformed)?;
+    let Run {
+        object,
+        memory,
+        search_chunk,
+        ..
+    } = run;
+    let needle = memory.held_bytes_in(needle).ok_or_else(malformed)?;
+    search_chunk.clear();
+    search_chunk.resize(end.saturating_sub(start), 0);
+    object.read_at(at, search_chunk)?;
+    Ok(first_found(search_chunk, needle))
+}
+
+fn first_found(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    match needle {
+        [byte] => memchr::memchr(*byte, haystack),
+        _ => memchr::memmem::find(haystack, needle),
     }
 }
 
@@ -208,7 +237,7 @@ fn read_number(run: &mut Run<'_>, radix: u32) -> Result<u32, RunStop> {
     if radix != 10 && radix != 16 {
         return Ok(FAILED);
     }
-    let length = run.object.length();
+    let length = run.object_length;
     loop {
         let window_start = run.position;
         if window_start.saturating_add(NUMBER_WINDOW) > length {
@@ -232,7 +261,7 @@ fn read_number(run: &mut Run<'_>, radix: u32) -> Result<u32, RunStop> {
 }
 
 fn object_byte(run: &Run<'_>, at: u64) -> Result<Option<u8>, RunStop> {
-    if at >= run.object.length() {
+    if at >= run.object_length {
         return Ok(None);
     }
     let mut byte = [0u8; 1];

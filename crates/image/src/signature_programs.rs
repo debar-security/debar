@@ -324,6 +324,7 @@ pub struct SignatureProgram {
     pub kind: ProgramKind,
     pub from_signed_container: bool,
     pub triggered: bool,
+    pub proven_inert: bool,
     pub body: Option<ProgramBody>,
 }
 
@@ -357,6 +358,25 @@ pub struct PointerNumbering {
     pub first_frame: i32,
     pub frame_step: i32,
     pub renumbered_on_return: bool,
+}
+
+pub const DEFAULT_PROGRAM_PROOF_VALUES: u64 = 1 << 16;
+pub const DEFAULT_PROGRAM_PROOF_STEPS: u64 = 256;
+pub const DEFAULT_PROGRAM_PROOF_DATABASE_STEPS: u64 = 1 << 26;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProgramProofBounds {
+    pub known_values: u64,
+    pub steps_per_instruction: u64,
+    pub steps_per_database: u64,
+}
+
+impl ProgramProofBounds {
+    pub const DEFAULT: Self = Self {
+        known_values: DEFAULT_PROGRAM_PROOF_VALUES,
+        steps_per_instruction: DEFAULT_PROGRAM_PROOF_STEPS,
+        steps_per_database: DEFAULT_PROGRAM_PROOF_DATABASE_STEPS,
+    };
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -468,6 +488,7 @@ const OPERAND_FRAME_ADDRESS: u32 = 1 << 30;
 const OPERAND_GLOBAL: u32 = 2 << 30;
 const OPERAND_ZERO: u32 = 3 << 30;
 const OPERAND_TAG: u32 = 3 << 30;
+const FITS_ITS_FRAME: u32 = 1;
 
 #[derive(FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned, Clone, Copy, Default)]
 #[repr(C)]
@@ -480,7 +501,7 @@ struct InstructionEntry {
     a: U32,
     b: U32,
     c: U32,
-    d: U32,
+    marks: U32,
 }
 
 #[derive(FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned, Clone, Copy)]
@@ -525,6 +546,7 @@ fn position<T: PartialEq>(table: &[T], wanted: &T) -> u8 {
         .unwrap_or(u8::MAX)
 }
 
+#[inline]
 fn decoded<T: Copy>(table: &[T], code: u8) -> Result<T, ProgramsMalformed> {
     table
         .get(usize::from(code))
@@ -536,6 +558,7 @@ fn width_code(width: Width) -> u8 {
     position(&Width::ALL, &width)
 }
 
+#[inline]
 fn width_of(code: u8) -> Result<Width, ProgramsMalformed> {
     decoded(&Width::ALL, code)
 }
@@ -553,6 +576,7 @@ fn operand_code(operand: Operand) -> Result<u32, ProgramsNotBuilt> {
     Ok(tag | offset)
 }
 
+#[inline]
 fn operand_of(code: U32) -> Operand {
     let code = code.get();
     let offset = code & MOST_OPERAND_OFFSET;
@@ -564,8 +588,16 @@ fn operand_of(code: U32) -> Operand {
     }
 }
 
-fn encode(instruction: &Instruction) -> Result<InstructionEntry, ProgramsNotBuilt> {
+fn encode(
+    instruction: &Instruction,
+    frame_bytes: u32,
+) -> Result<InstructionEntry, ProgramsNotBuilt> {
     let [a, b, c] = slots(instruction)?;
+    let marks = if fits_its_frame(instruction, frame_bytes) {
+        FITS_ITS_FRAME
+    } else {
+        0
+    };
     Ok(InstructionEntry {
         op: op_code(instruction),
         variant: variant_code(instruction),
@@ -575,7 +607,7 @@ fn encode(instruction: &Instruction) -> Result<InstructionEntry, ProgramsNotBuil
         a,
         b,
         c,
-        ..InstructionEntry::default()
+        marks: U32::new(marks),
     })
 }
 
@@ -808,185 +840,402 @@ fn slots(instruction: &Instruction) -> Result<[U32; 3], ProgramsNotBuilt> {
     })
 }
 
-fn decode(entry: &InstructionEntry) -> Result<Instruction, ProgramsMalformed> {
-    match entry.op {
-        OP_ARITHMETIC | OP_SHIFT | OP_COMPARE | OP_SELECT => decode_calculation(entry),
-        OP_COPY | OP_RESIZE | OP_SIGN_EXTEND | OP_CONSTANT | OP_BYTE_SWAP => {
-            decode_value_move(entry)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstructionKind {
+    Arithmetic,
+    Shift,
+    Compare,
+    Select,
+    Copy,
+    Resize,
+    SignExtend,
+    Constant,
+    ByteSwap,
+    ElementAddress,
+    MemberAddress,
+    Load,
+    Store,
+    FillMemory,
+    CopyMemory,
+    CompareMemory,
+    Branch,
+    Jump,
+    Call,
+    Host,
+    Return,
+    ReturnNothing,
+    Abort,
+}
+
+const KINDS_FROM_OP_ONE: [InstructionKind; 23] = [
+    InstructionKind::Arithmetic,
+    InstructionKind::Shift,
+    InstructionKind::Compare,
+    InstructionKind::Select,
+    InstructionKind::Copy,
+    InstructionKind::Resize,
+    InstructionKind::SignExtend,
+    InstructionKind::Constant,
+    InstructionKind::ByteSwap,
+    InstructionKind::ElementAddress,
+    InstructionKind::MemberAddress,
+    InstructionKind::Load,
+    InstructionKind::Store,
+    InstructionKind::FillMemory,
+    InstructionKind::CopyMemory,
+    InstructionKind::CompareMemory,
+    InstructionKind::Branch,
+    InstructionKind::Jump,
+    InstructionKind::Call,
+    InstructionKind::Host,
+    InstructionKind::Return,
+    InstructionKind::ReturnNothing,
+    InstructionKind::Abort,
+];
+
+#[derive(Clone, Copy)]
+pub struct InstructionRecord<'f> {
+    entry: &'f InstructionEntry,
+}
+
+impl InstructionRecord<'_> {
+    #[inline]
+    #[must_use]
+    pub fn kind(&self) -> Option<InstructionKind> {
+        let index = self.entry.op.checked_sub(1)?;
+        KINDS_FROM_OP_ONE.get(usize::from(index)).copied()
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn fits_its_frame(&self) -> bool {
+        self.entry.marks.get() & FITS_ITS_FRAME != 0
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn width(&self) -> Option<Width> {
+        Width::ALL.get(usize::from(self.entry.width)).copied()
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn second_width(&self) -> Option<Width> {
+        Width::ALL.get(usize::from(self.entry.extra)).copied()
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn widest_shift(&self) -> u8 {
+        self.entry.extra
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn sign_bit(&self) -> u8 {
+        self.entry.variant
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn arithmetic(&self) -> Option<Arithmetic> {
+        ARITHMETIC.get(usize::from(self.entry.variant)).copied()
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn shift(&self) -> Option<Shift> {
+        SHIFTS.get(usize::from(self.entry.variant)).copied()
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn comparison(&self) -> Option<Comparison> {
+        COMPARISONS.get(usize::from(self.entry.variant)).copied()
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn host_call(&self) -> Option<HostCall> {
+        HOST_CALLS.get(usize::from(self.entry.variant)).copied()
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn destination(&self) -> u32 {
+        self.entry.destination.get()
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn first(&self) -> Operand {
+        operand_of(self.entry.a)
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn second(&self) -> Operand {
+        operand_of(self.entry.b)
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn third(&self) -> Operand {
+        operand_of(self.entry.c)
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn first_word(&self) -> u32 {
+        self.entry.a.get()
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn second_word(&self) -> u32 {
+        self.entry.b.get()
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn third_word(&self) -> u32 {
+        self.entry.c.get()
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn arguments(&self) -> ArgumentRange {
+        ArgumentRange {
+            first: self.entry.b.get(),
+            count: self.entry.c.get(),
         }
-        OP_ELEMENT_ADDRESS | OP_MEMBER_ADDRESS | OP_LOAD | OP_STORE | OP_FILL_MEMORY
-        | OP_COPY_MEMORY | OP_COMPARE_MEMORY => decode_memory_access(entry),
-        _ => decode_control(entry),
+    }
+
+    pub fn instruction(&self) -> Result<Instruction, ProgramsMalformed> {
+        match self.kind().ok_or(ProgramsMalformed)? {
+            InstructionKind::Arithmetic => self.calculation(Calculation::Arithmetic),
+            InstructionKind::Shift => self.calculation(Calculation::Shift),
+            InstructionKind::Compare => self.calculation(Calculation::Compare),
+            InstructionKind::Select => self.calculation(Calculation::Select),
+            InstructionKind::Copy => self.value_move(ValueMove::Copy),
+            InstructionKind::Resize => self.value_move(ValueMove::Resize),
+            InstructionKind::SignExtend => self.value_move(ValueMove::SignExtend),
+            InstructionKind::Constant => self.value_move(ValueMove::Constant),
+            InstructionKind::ByteSwap => self.value_move(ValueMove::ByteSwap),
+            InstructionKind::ElementAddress => self.memory_access(MemoryAccess::ElementAddress),
+            InstructionKind::MemberAddress => self.memory_access(MemoryAccess::MemberAddress),
+            InstructionKind::Load => self.memory_access(MemoryAccess::Load),
+            InstructionKind::Store => self.memory_access(MemoryAccess::Store),
+            InstructionKind::FillMemory => self.memory_access(MemoryAccess::FillMemory),
+            InstructionKind::CopyMemory => self.memory_access(MemoryAccess::CopyMemory),
+            InstructionKind::CompareMemory => self.memory_access(MemoryAccess::CompareMemory),
+            InstructionKind::Branch => self.control(Control::Branch),
+            InstructionKind::Jump => self.control(Control::Jump),
+            InstructionKind::Call => self.control(Control::Call),
+            InstructionKind::Host => self.control(Control::Host),
+            InstructionKind::Return => self.control(Control::Return),
+            InstructionKind::ReturnNothing => self.control(Control::ReturnNothing),
+            InstructionKind::Abort => self.control(Control::Abort),
+        }
+    }
+
+    fn checked_width(self) -> Result<Width, ProgramsMalformed> {
+        self.width().ok_or(ProgramsMalformed)
+    }
+
+    fn checked_second_width(self) -> Result<Width, ProgramsMalformed> {
+        self.second_width().ok_or(ProgramsMalformed)
+    }
+
+    fn calculation(self, calculation: Calculation) -> Result<Instruction, ProgramsMalformed> {
+        let width = self.checked_width()?;
+        let destination = self.destination();
+        Ok(match calculation {
+            Calculation::Arithmetic => Instruction::Arithmetic {
+                operation: self.arithmetic().ok_or(ProgramsMalformed)?,
+                width,
+                destination,
+                left: self.first(),
+                right: self.second(),
+            },
+            Calculation::Shift => Instruction::Shift {
+                shift: self.shift().ok_or(ProgramsMalformed)?,
+                width,
+                widest_amount: self.widest_shift(),
+                destination,
+                value: self.first(),
+                amount: self.second(),
+            },
+            Calculation::Compare => Instruction::Compare {
+                comparison: self.comparison().ok_or(ProgramsMalformed)?,
+                width,
+                destination,
+                left: self.first(),
+                right: self.second(),
+            },
+            Calculation::Select => Instruction::Select {
+                width,
+                destination,
+                condition: self.first(),
+                if_set: self.second(),
+                if_clear: self.third(),
+            },
+        })
+    }
+
+    fn value_move(self, value_move: ValueMove) -> Result<Instruction, ProgramsMalformed> {
+        let width = self.checked_width()?;
+        let destination = self.destination();
+        let source = self.first();
+        Ok(match value_move {
+            ValueMove::Copy => Instruction::Copy {
+                width,
+                destination,
+                source,
+            },
+            ValueMove::Resize => Instruction::Resize {
+                from: self.checked_second_width()?,
+                to: width,
+                destination,
+                source,
+            },
+            ValueMove::SignExtend => Instruction::SignExtend {
+                from: self.checked_second_width()?,
+                sign_bit: self.sign_bit(),
+                to: width,
+                destination,
+                source,
+            },
+            ValueMove::Constant => Instruction::Constant {
+                width,
+                destination,
+                value: self.first_word(),
+            },
+            ValueMove::ByteSwap => Instruction::ByteSwap {
+                width,
+                destination,
+                source,
+            },
+        })
+    }
+
+    fn memory_access(self, access: MemoryAccess) -> Result<Instruction, ProgramsMalformed> {
+        let destination = self.destination();
+        Ok(match access {
+            MemoryAccess::ElementAddress => Instruction::ElementAddress {
+                destination,
+                base: self.first(),
+                index: self.second(),
+                index_width: self.checked_width()?,
+                scale: self.third_word(),
+            },
+            MemoryAccess::MemberAddress => Instruction::MemberAddress {
+                destination,
+                base: self.first(),
+                offset: self.second_word(),
+            },
+            MemoryAccess::Load => Instruction::Load {
+                width: self.checked_width()?,
+                destination,
+                address: self.first(),
+            },
+            MemoryAccess::Store => Instruction::Store {
+                width: self.checked_width()?,
+                value: self.first(),
+                address: self.second(),
+            },
+            MemoryAccess::FillMemory => Instruction::FillMemory {
+                address: self.first(),
+                value: self.second(),
+                length: self.third(),
+                length_width: self.checked_width()?,
+            },
+            MemoryAccess::CopyMemory => Instruction::CopyMemory {
+                to: self.first(),
+                from: self.second(),
+                length: self.third(),
+                length_width: self.checked_width()?,
+            },
+            MemoryAccess::CompareMemory => Instruction::CompareMemory {
+                width: self.checked_width()?,
+                destination,
+                left: self.first(),
+                right: self.second(),
+                length: self.third(),
+                length_width: self.checked_second_width()?,
+            },
+        })
+    }
+
+    fn control(self, control: Control) -> Result<Instruction, ProgramsMalformed> {
+        let destination = self.destination();
+        Ok(match control {
+            Control::Branch => Instruction::Branch {
+                condition: self.first(),
+                if_set: self.second_word(),
+                if_clear: self.third_word(),
+            },
+            Control::Jump => Instruction::Jump {
+                to: self.first_word(),
+            },
+            Control::Call => Instruction::Call {
+                function: self.first_word(),
+                destination,
+                arguments: self.arguments(),
+            },
+            Control::Host => Instruction::Host {
+                call: self.host_call().ok_or(ProgramsMalformed)?,
+                width: self.checked_width()?,
+                destination,
+                arguments: self.arguments(),
+            },
+            Control::Return => Instruction::Return {
+                width: self.checked_width()?,
+                value: self.first(),
+            },
+            Control::ReturnNothing => Instruction::ReturnNothing,
+            Control::Abort => Instruction::Abort,
+        })
     }
 }
 
-fn slot_operands(entry: &InstructionEntry) -> (Operand, Operand, Operand) {
-    (
-        operand_of(entry.a),
-        operand_of(entry.b),
-        operand_of(entry.c),
-    )
+#[derive(Clone, Copy)]
+enum Calculation {
+    Arithmetic,
+    Shift,
+    Compare,
+    Select,
 }
 
-fn decode_calculation(entry: &InstructionEntry) -> Result<Instruction, ProgramsMalformed> {
-    let destination = entry.destination.get();
-    let width = width_of(entry.width)?;
-    let (a, b, c) = slot_operands(entry);
-    Ok(match entry.op {
-        OP_ARITHMETIC => Instruction::Arithmetic {
-            operation: decoded(&ARITHMETIC, entry.variant)?,
-            width,
-            destination,
-            left: a,
-            right: b,
-        },
-        OP_SHIFT => Instruction::Shift {
-            shift: decoded(&SHIFTS, entry.variant)?,
-            width,
-            widest_amount: entry.extra,
-            destination,
-            value: a,
-            amount: b,
-        },
-        OP_COMPARE => Instruction::Compare {
-            comparison: decoded(&COMPARISONS, entry.variant)?,
-            width,
-            destination,
-            left: a,
-            right: b,
-        },
-        OP_SELECT => Instruction::Select {
-            width,
-            destination,
-            condition: a,
-            if_set: b,
-            if_clear: c,
-        },
-        _ => return Err(ProgramsMalformed),
-    })
+#[derive(Clone, Copy)]
+enum ValueMove {
+    Copy,
+    Resize,
+    SignExtend,
+    Constant,
+    ByteSwap,
 }
 
-fn decode_value_move(entry: &InstructionEntry) -> Result<Instruction, ProgramsMalformed> {
-    let destination = entry.destination.get();
-    let width = width_of(entry.width)?;
-    let source = operand_of(entry.a);
-    Ok(match entry.op {
-        OP_COPY => Instruction::Copy {
-            width,
-            destination,
-            source,
-        },
-        OP_RESIZE => Instruction::Resize {
-            from: width_of(entry.extra)?,
-            to: width,
-            destination,
-            source,
-        },
-        OP_SIGN_EXTEND => Instruction::SignExtend {
-            from: width_of(entry.extra)?,
-            sign_bit: entry.variant,
-            to: width,
-            destination,
-            source,
-        },
-        OP_CONSTANT => Instruction::Constant {
-            width,
-            destination,
-            value: entry.a.get(),
-        },
-        OP_BYTE_SWAP => Instruction::ByteSwap {
-            width,
-            destination,
-            source,
-        },
-        _ => return Err(ProgramsMalformed),
-    })
+#[derive(Clone, Copy)]
+enum MemoryAccess {
+    ElementAddress,
+    MemberAddress,
+    Load,
+    Store,
+    FillMemory,
+    CopyMemory,
+    CompareMemory,
 }
 
-fn decode_memory_access(entry: &InstructionEntry) -> Result<Instruction, ProgramsMalformed> {
-    let destination = entry.destination.get();
-    let width = || width_of(entry.width);
-    let (a, b, c) = slot_operands(entry);
-    Ok(match entry.op {
-        OP_ELEMENT_ADDRESS => Instruction::ElementAddress {
-            destination,
-            base: a,
-            index: b,
-            index_width: width()?,
-            scale: entry.c.get(),
-        },
-        OP_MEMBER_ADDRESS => Instruction::MemberAddress {
-            destination,
-            base: a,
-            offset: entry.b.get(),
-        },
-        OP_LOAD => Instruction::Load {
-            width: width()?,
-            destination,
-            address: a,
-        },
-        OP_STORE => Instruction::Store {
-            width: width()?,
-            value: a,
-            address: b,
-        },
-        OP_FILL_MEMORY => Instruction::FillMemory {
-            address: a,
-            value: b,
-            length: c,
-            length_width: width()?,
-        },
-        OP_COPY_MEMORY => Instruction::CopyMemory {
-            to: a,
-            from: b,
-            length: c,
-            length_width: width()?,
-        },
-        OP_COMPARE_MEMORY => Instruction::CompareMemory {
-            width: width()?,
-            destination,
-            left: a,
-            right: b,
-            length: c,
-            length_width: width_of(entry.extra)?,
-        },
-        _ => return Err(ProgramsMalformed),
-    })
-}
-
-fn decode_control(entry: &InstructionEntry) -> Result<Instruction, ProgramsMalformed> {
-    let destination = entry.destination.get();
-    let width = || width_of(entry.width);
-    let arguments = ArgumentRange {
-        first: entry.b.get(),
-        count: entry.c.get(),
-    };
-    Ok(match entry.op {
-        OP_BRANCH => Instruction::Branch {
-            condition: operand_of(entry.a),
-            if_set: entry.b.get(),
-            if_clear: entry.c.get(),
-        },
-        OP_JUMP => Instruction::Jump { to: entry.a.get() },
-        OP_CALL => Instruction::Call {
-            function: entry.a.get(),
-            destination,
-            arguments,
-        },
-        OP_HOST => Instruction::Host {
-            call: decoded(&HOST_CALLS, entry.variant)?,
-            width: width()?,
-            destination,
-            arguments,
-        },
-        OP_RETURN => Instruction::Return {
-            width: width()?,
-            value: operand_of(entry.a),
-        },
-        OP_RETURN_NOTHING => Instruction::ReturnNothing,
-        OP_ABORT => Instruction::Abort,
-        _ => return Err(ProgramsMalformed),
-    })
+#[derive(Clone, Copy)]
+enum Control {
+    Branch,
+    Jump,
+    Call,
+    Host,
+    Return,
+    ReturnNothing,
+    Abort,
 }
 
 fn put_rules(fields: &mut RecordFields, rules: &ProgramRules) -> Result<(), RecordTooLarge> {
@@ -1032,7 +1281,7 @@ fn put_function(
     let instructions = function
         .instructions
         .iter()
-        .map(encode)
+        .map(|instruction| encode(instruction, function.frame_bytes))
         .collect::<Result<Vec<InstructionEntry>, _>>()?;
     let arguments = function
         .arguments
@@ -1084,6 +1333,7 @@ pub fn build(
             .byte(position(&KINDS, &program.kind))
             .flag(program.from_signed_container)
             .flag(program.triggered)
+            .flag(program.proven_inert)
             .flag(program.body.is_some());
         if let Some(body) = &program.body {
             fields
@@ -1159,9 +1409,20 @@ impl<'m> SignaturePrograms<'m> {
         if u32::try_from(programs.len()).ok() != Some(self.count()) {
             return Err(ProgramsMalformed);
         }
+        let triggerless_hooks_not_proven_inert = programs
+            .iter()
+            .enumerate()
+            .filter(|(_, program)| {
+                !program.triggered
+                    && !program.proven_inert
+                    && program.kind.hook_objects() != HookObjects::None
+            })
+            .map(|(index, _)| index)
+            .collect();
         Ok(ProgramIndex {
             rules: self.rules.clone(),
             programs,
+            triggerless_hooks_not_proven_inert,
         })
     }
 }
@@ -1169,6 +1430,7 @@ impl<'m> SignaturePrograms<'m> {
 pub struct ProgramIndex<'m> {
     rules: ProgramRules,
     programs: Vec<IndexedProgram<'m>>,
+    triggerless_hooks_not_proven_inert: Vec<usize>,
 }
 
 impl<'m> ProgramIndex<'m> {
@@ -1184,6 +1446,12 @@ impl<'m> ProgramIndex<'m> {
     pub fn programs(&self) -> impl Iterator<Item = &IndexedProgram<'m>> {
         self.programs.iter()
     }
+
+    pub fn triggerless_hooks_not_proven_inert(&self) -> impl Iterator<Item = &IndexedProgram<'m>> {
+        self.triggerless_hooks_not_proven_inert
+            .iter()
+            .filter_map(|index| self.programs.get(*index))
+    }
 }
 
 pub struct IndexedProgram<'m> {
@@ -1191,6 +1459,7 @@ pub struct IndexedProgram<'m> {
     pub kind: ProgramKind,
     pub from_signed_container: bool,
     pub triggered: bool,
+    pub proven_inert: bool,
     pub code: Option<ProgramCode<'m>>,
 }
 
@@ -1201,6 +1470,7 @@ impl<'m> IndexedProgram<'m> {
             kind: record.kind,
             from_signed_container: record.from_signed_container,
             triggered: record.triggered,
+            proven_inert: record.proven_inert,
             code: record.body.as_ref().map(BodyView::code).transpose()?,
         })
     }
@@ -1331,6 +1601,7 @@ pub struct ProgramRecord<'m> {
     pub kind: ProgramKind,
     pub from_signed_container: bool,
     pub triggered: bool,
+    pub proven_inert: bool,
     pub body: Option<BodyView<'m>>,
 }
 
@@ -1439,11 +1710,7 @@ pub struct FunctionView<'m> {
 
 impl FunctionView<'_> {
     pub fn constants(&self) -> impl Iterator<Item = u64> + '_ {
-        self.constants
-            .as_chunks::<8>()
-            .0
-            .iter()
-            .map(|chunk| u64::from_le_bytes(*chunk))
+        constants_in(self.constants)
     }
 
     #[must_use]
@@ -1457,18 +1724,171 @@ impl FunctionView<'_> {
     }
 
     pub fn instruction(&self, index: u32) -> Result<Instruction, ProgramsMalformed> {
-        let index = usize::try_from(index).map_err(|_| ProgramsMalformed)?;
-        decode(self.instructions.get(index).ok_or(ProgramsMalformed)?)
+        self.record(index).ok_or(ProgramsMalformed)?.instruction()
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn record(&self, index: u32) -> Option<InstructionRecord<'_>> {
+        let entry = self.instructions.get(usize::try_from(index).ok()?)?;
+        Some(InstructionRecord { entry })
+    }
+
+    #[must_use]
+    pub fn arguments(&self, range: ArgumentRange) -> Option<Arguments<'_>> {
+        if range.count == 0 {
+            return Some(Arguments { entries: &[] });
+        }
+        let first = usize::try_from(range.first).ok()?;
+        let end = first.checked_add(usize::try_from(range.count).ok()?)?;
+        Some(Arguments {
+            entries: self.arguments.get(first..end)?,
+        })
     }
 
     pub fn argument(&self, index: u32) -> Result<Argument, ProgramsMalformed> {
         let index = usize::try_from(index).map_err(|_| ProgramsMalformed)?;
-        let entry = self.arguments.get(index).ok_or(ProgramsMalformed)?;
-        Ok(Argument {
-            value: operand_of(entry.value),
-            width: width_of(entry.width)?,
-            to: entry.to.get(),
+        argument_of(self.arguments.get(index).ok_or(ProgramsMalformed)?)
+    }
+}
+
+fn fits_its_frame(instruction: &Instruction, frame_bytes: u32) -> bool {
+    frame_values_of(instruction).is_some_and(|values| {
+        values.iter().all(|(operand, width)| match operand {
+            Operand::Frame(offset) => {
+                offset.is_multiple_of(width.bytes())
+                    && offset
+                        .checked_add(width.bytes())
+                        .is_some_and(|end| end <= frame_bytes)
+            }
+            Operand::FrameAddress(_) | Operand::Global(_) | Operand::Zero => true,
         })
+    })
+}
+
+fn frame_values_of(instruction: &Instruction) -> Option<[(Operand, Width); 4]> {
+    let unused = (Operand::Zero, Width::Byte);
+    let written = |destination, width| (Operand::Frame(destination), width);
+    Some(match *instruction {
+        Instruction::Arithmetic {
+            width,
+            destination,
+            left,
+            right,
+            ..
+        }
+        | Instruction::Shift {
+            width,
+            destination,
+            value: left,
+            amount: right,
+            ..
+        } => [
+            (left, width),
+            (right, width),
+            written(destination, width),
+            unused,
+        ],
+        Instruction::Compare {
+            width,
+            destination,
+            left,
+            right,
+            ..
+        } => [
+            (left, width),
+            (right, width),
+            written(destination, Width::Byte),
+            unused,
+        ],
+        Instruction::Select {
+            width,
+            destination,
+            condition,
+            if_set,
+            if_clear,
+        } => [
+            (condition, Width::Bit),
+            (if_set, width),
+            (if_clear, width),
+            written(destination, width),
+        ],
+        Instruction::Copy {
+            width,
+            destination,
+            source,
+        }
+        | Instruction::ByteSwap {
+            width,
+            destination,
+            source,
+        } => [(source, width), written(destination, width), unused, unused],
+        Instruction::Resize {
+            from,
+            to,
+            destination,
+            source,
+        }
+        | Instruction::SignExtend {
+            from,
+            to,
+            destination,
+            source,
+            ..
+        } => [(source, from), written(destination, to), unused, unused],
+        Instruction::Constant {
+            width, destination, ..
+        } => [written(destination, width), unused, unused, unused],
+        Instruction::Branch { condition, .. } => [(condition, Width::Bit), unused, unused, unused],
+        Instruction::Return { width, value } => [(value, width), unused, unused, unused],
+        Instruction::ElementAddress { .. }
+        | Instruction::MemberAddress { .. }
+        | Instruction::Load { .. }
+        | Instruction::Store { .. }
+        | Instruction::FillMemory { .. }
+        | Instruction::CopyMemory { .. }
+        | Instruction::CompareMemory { .. }
+        | Instruction::Jump { .. }
+        | Instruction::Call { .. }
+        | Instruction::Host { .. }
+        | Instruction::ReturnNothing
+        | Instruction::Abort => return None,
+    })
+}
+
+fn constants_in(bytes: &[u8]) -> impl Iterator<Item = u64> + '_ {
+    bytes
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|chunk| u64::from_le_bytes(*chunk))
+}
+
+fn argument_of(entry: &ArgumentEntry) -> Result<Argument, ProgramsMalformed> {
+    Ok(Argument {
+        value: operand_of(entry.value),
+        width: width_of(entry.width)?,
+        to: entry.to.get(),
+    })
+}
+
+#[derive(Clone, Copy)]
+pub struct Arguments<'f> {
+    entries: &'f [ArgumentEntry],
+}
+
+impl Arguments<'_> {
+    #[must_use]
+    pub fn count(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn get(&self, index: usize) -> Result<Argument, ProgramsMalformed> {
+        argument_of(self.entries.get(index).ok_or(ProgramsMalformed)?)
+    }
+
+    pub fn each(&self) -> impl Iterator<Item = Result<Argument, ProgramsMalformed>> + '_ {
+        self.entries.iter().map(argument_of)
     }
 }
 
@@ -1499,6 +1919,7 @@ fn program_of(mut fields: FieldReader<'_>) -> Result<ProgramRecord<'_>, Programs
     let kind = decoded(&KINDS, fields.byte()?)?;
     let from_signed_container = fields.flag()?;
     let triggered = fields.flag()?;
+    let proven_inert = fields.flag()?;
     let body = if fields.flag()? {
         let length = fields.u32()?;
         let globals = globals_of(length, fields.bytes()?)?;
@@ -1523,6 +1944,7 @@ fn program_of(mut fields: FieldReader<'_>) -> Result<ProgramRecord<'_>, Programs
         kind,
         from_signed_container,
         triggered,
+        proven_inert,
         body,
     })
 }

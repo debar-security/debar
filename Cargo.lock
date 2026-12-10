@@ -274,6 +274,7 @@ dependencies = [
 name = "debar-image"
 version = "0.0.0"
 dependencies = [
+ "debar-platform",
  "regex-automata",
  "regex-syntax",
  "sha2",
@@ -284,6 +285,7 @@ dependencies = [
 name = "debar-matching"
 version = "0.0.0"
 dependencies = [
+ "cap",
  "debar-image",
  "debar-platform",
  "md-5",
@@ -302,6 +304,7 @@ dependencies = [
  "aes-gcm",
  "libc",
  "memmap2",
+ "regex-automata",
  "zeroize",
 ]
 

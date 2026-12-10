@@ -61,6 +61,7 @@ pub struct ProgramAccount {
 pub enum ProgramReadiness {
     Runnable,
     NotYetRunnable(Vec<ProgramNeed>),
+    Inert,
 }
 
 pub use crate::program_lowering::ProgramNeed;
