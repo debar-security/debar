@@ -25,7 +25,11 @@ pub struct Reported {
     pub name: String,
     pub layer: LayerId,
     pub object: LayerId,
+    pub made: MadeOrder,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct MadeOrder(pub(crate) usize);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LimitEvent {

@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+use std::ffi::OsStr;
 use std::fs::File;
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
@@ -12,8 +13,10 @@ use std::time::Duration;
 use acceptance::xz_files::{Check, xz_file};
 use acceptance::zip_archive::{Member, zip_archive};
 use acceptance::{
-    CompiledImage, Outcome, compile, release_binaries, scratch_directory, write_file,
+    CompiledImage, Outcome, compile, release_binaries, scratch_directory, workspace_root,
+    write_file,
 };
+use debar::directory::{Directory, EntryKind, FileIdentity, OpenFileError};
 use debar::{
     Amount, Bound, Continue, EffectiveSettings, FileResult, GivenSettings, Image, Kind, PerRequest,
     PerScanRefusal, PerScanSettings, Provenance, Scanner, Setting, Value, WrittenValue, json_line,
@@ -28,6 +31,9 @@ const TYPES: &str =
     "0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP\n0:0:fd377a585a00:XZ:CL_TYPE_ANY:CL_TYPE_XZ\n";
 const DETECTION: &str = "Test.Body.UNOFFICIAL";
 const OTHER_DETECTION: &str = "Test.Other.UNOFFICIAL";
+const UNWANTED_DATABASE: &str = "PUA.Test.Unwanted:0:*:554e5754\n";
+const UNWANTED_DETECTION: &str = "PUA.Test.Unwanted.UNOFFICIAL";
+const UNWANTED: &[u8] = b"a file holding UNWT among other bytes";
 const DETECTED: &[u8] = b"a file holding BCDE among other bytes";
 const OTHER: &[u8] = b"a file holding OTHR among other bytes";
 const LONGEST_WAIT: Duration = Duration::from_secs(120);
@@ -41,6 +47,7 @@ fn image(test: &str) -> Checked<(PathBuf, CompiledImage)> {
     let databases = directory.join("databases");
     std::fs::create_dir(&databases)?;
     write_file(&databases.join("local.ndb"), DATABASE.as_bytes())?;
+    write_file(&databases.join("local.ndu"), UNWANTED_DATABASE.as_bytes())?;
     write_file(&databases.join("types.ftm"), TYPES.as_bytes())?;
     let compiled = compile(&databases, &directory, "library")?;
     let files = directory.join("files");
@@ -94,16 +101,26 @@ fn without_path(mut record: Json) -> Json {
     record
 }
 
-fn debar_scan_record(image: &Path, file: &Path) -> Checked<Json> {
+fn without_confinement(mut record: Json) -> Json {
+    if let Some(fields) = record.as_object_mut() {
+        fields.remove("confinement");
+    }
+    record
+}
+
+fn debar_scan_records(image: &Path, paths: &[&Path]) -> Checked<Vec<Json>> {
     let output = Command::new(&release_binaries()?.debar)
         .env_clear()
         .arg("scan")
         .arg("--image")
         .arg(image)
-        .arg(file)
+        .arg("--")
+        .args(paths)
         .output()?;
-    let line = String::from_utf8(output.stdout)?;
-    Ok(serde_json::from_str(line.trim_end())?)
+    String::from_utf8(output.stdout)?
+        .lines()
+        .map(|line| Ok(serde_json::from_str(line)?))
+        .collect()
 }
 
 fn past_the_stream_hold() -> Vec<u8> {
@@ -113,11 +130,75 @@ fn past_the_stream_hold() -> Vec<u8> {
 }
 
 #[test]
-fn the_library_gives_a_file_the_same_result_through_a_path_an_opened_file_or_a_stream()
--> Checked<()> {
+fn paths_handed_to_the_library_get_the_records_debar_scan_writes_for_them() -> Checked<()> {
     const REQUIREMENT: &str =
-        "The Library Gives A File The Same Result Through A Path, An Opened File Or A Stream";
-    let (files, compiled) = image("library-ways-in")?;
+        "Paths Handed To The Library Get The Records debar scan Writes For Them";
+    let (files, compiled) = image("library-paths")?;
+    let walked = files.join("walked");
+    std::fs::create_dir(&walked)?;
+    let detected = walked.join("detected");
+    write_file(&detected, DETECTED)?;
+    write_file(
+        &walked.join("encrypted.zip"),
+        &zip_archive(&[Member {
+            encrypted: true,
+            ..Member::deflated("locked", DETECTED)
+        }]),
+    )?;
+    std::os::unix::fs::symlink(&detected, walked.join("link"))?;
+    let opened_image = Image::open(&compiled.image, &settings(&[])?)?;
+    let scanner = Scanner::new(&opened_image, settings(&[])?)?;
+    let per_scan = scanner.per_scan_settings(&[])?;
+
+    let written_by_the_library = results_of_paths(&per_scan, vec![walked.clone(), detected])?
+        .iter()
+        .map(record)
+        .collect::<Checked<Vec<Json>>>()?;
+    let confinements: Vec<&Json> = written_by_the_library
+        .iter()
+        .filter_map(|written| written.get("confinement"))
+        .collect();
+    assert!(
+        !confinements.is_empty()
+            && confinements
+                .iter()
+                .all(|in_force| *in_force == "unconfined"),
+        "{REQUIREMENT}: nothing confines this test's own process: {written_by_the_library:?}"
+    );
+    let mut by_the_library: Vec<Json> = written_by_the_library
+        .into_iter()
+        .map(without_confinement)
+        .collect();
+    let mut by_debar_scan: Vec<Json> =
+        debar_scan_records(&compiled.image, &[&walked, &walked.join("detected")])?
+            .into_iter()
+            .map(without_confinement)
+            .collect();
+    by_the_library.sort_by_key(ToString::to_string);
+    by_debar_scan.sort_by_key(ToString::to_string);
+    assert_eq!(by_the_library.len(), 4, "{REQUIREMENT}: {by_the_library:?}");
+    assert_eq!(by_the_library, by_debar_scan, "{REQUIREMENT}");
+    let causes: Vec<&Json> = by_the_library
+        .iter()
+        .map(|written| &written["findings"][0]["cause"])
+        .collect();
+    assert!(
+        causes.contains(&&Json::from("encrypted")),
+        "{REQUIREMENT}: {by_the_library:?}"
+    );
+    assert!(
+        by_the_library
+            .iter()
+            .any(|written| written["skipped"]["reason"] == "link"),
+        "{REQUIREMENT}: {by_the_library:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn an_opened_file_gets_the_result_its_path_gets() -> Checked<()> {
+    const REQUIREMENT: &str = "An Opened File Gets The Result Its Path Gets";
+    let (files, compiled) = image("library-opened-file")?;
     let detected = files.join("detected");
     write_file(&detected, DETECTED)?;
     let opened_image = Image::open(&compiled.image, &settings(&[])?)?;
@@ -128,39 +209,66 @@ fn the_library_gives_a_file_the_same_result_through_a_path_an_opened_file_or_a_s
     let [through_the_path] = through_the_path.as_slice() else {
         return Err(format!("{REQUIREMENT}: one result expected, got {through_the_path:?}").into());
     };
-    let through_the_opened_file =
-        per_scan.scan_opened_file(opened(&detected)?, PathBuf::from("handed in"));
-    let through_a_stream = per_scan.scan_stream(&mut &DETECTED[..], PathBuf::from("streamed"));
-
     let by_path = record(through_the_path)?;
     assert_eq!(by_path["verdict"], "detected", "{REQUIREMENT}: {by_path}");
     assert_eq!(by_path["detections"][0]["name"], DETECTION, "{REQUIREMENT}");
-    let by_opened_file = record(&through_the_opened_file)?;
-    let by_stream = record(&through_a_stream)?;
+    let by_opened_file =
+        record(&per_scan.scan_opened_file(opened(&detected)?, PathBuf::from("handed in")))?;
     assert_eq!(by_opened_file["path"], "handed in", "{REQUIREMENT}");
-    assert_eq!(by_stream["path"], "streamed", "{REQUIREMENT}");
+    assert_digests_debar_scan_writes(&compiled.image, &detected, &by_opened_file, REQUIREMENT)?;
     assert_eq!(
-        without_path(by_path.clone()),
+        without_path(by_path),
         without_path(by_opened_file),
         "{REQUIREMENT}"
     );
+    Ok(())
+}
+
+fn assert_digests_debar_scan_writes(
+    image: &Path,
+    file: &Path,
+    record: &Json,
+    requirement: &str,
+) -> Checked<()> {
+    let written = debar_scan_records(image, &[file])?;
+    let [written] = written.as_slice() else {
+        return Err(
+            format!("{requirement}: one debar scan record expected, got {written:?}").into(),
+        );
+    };
+    assert_eq!(record["image"], written["image"], "{requirement}: {record}");
     assert_eq!(
-        without_path(by_path.clone()),
+        record["settings"], written["settings"],
+        "{requirement}: {record}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_stream_gets_the_result_its_bytes_get_as_a_file_held_whole_up_to_16_mib() -> Checked<()> {
+    const REQUIREMENT: &str =
+        "A Stream Gets The Result Its Bytes Get As A File, Held Whole Up To 16 MiB";
+    let (files, compiled) = image("library-stream")?;
+    let detected = files.join("detected");
+    write_file(&detected, DETECTED)?;
+    let opened_image = Image::open(&compiled.image, &settings(&[])?)?;
+    let scanner = Scanner::new(&opened_image, settings(&[])?)?;
+    let per_scan = scanner.per_scan_settings(&[])?;
+
+    let as_a_file =
+        record(&per_scan.scan_opened_file(opened(&detected)?, PathBuf::from("as a file")))?;
+    let by_stream = record(&per_scan.scan_stream(&mut &DETECTED[..], PathBuf::from("streamed")))?;
+    assert_eq!(
+        as_a_file["verdict"], "detected",
+        "{REQUIREMENT}: {as_a_file}"
+    );
+    assert_eq!(by_stream["path"], "streamed", "{REQUIREMENT}");
+    assert_digests_debar_scan_writes(&compiled.image, &detected, &by_stream, REQUIREMENT)?;
+    assert_eq!(
+        without_path(as_a_file),
         without_path(by_stream),
         "{REQUIREMENT}"
     );
-
-    let (by_the_library, by_debar_scan) =
-        content_not_scanned_records(&per_scan, &compiled.image, &files)?;
-    assert_eq!(
-        by_the_library["findings"][0]["cause"], "encrypted",
-        "{REQUIREMENT}: {by_the_library}"
-    );
-    assert_eq!(by_the_library, by_debar_scan, "{REQUIREMENT}");
-
-    let written = debar_scan_record(&compiled.image, &detected)?;
-    assert_eq!(by_path["image"], written["image"], "{REQUIREMENT}");
-    assert_eq!(by_path["settings"], written["settings"], "{REQUIREMENT}");
 
     let held_too_long = a_stream_past_its_hold(&per_scan)?;
     assert_eq!(
@@ -417,6 +525,30 @@ fn the_library_reports_each_detection_as_made_beside_the_set_of_names() -> Check
         serde_json::json!([{ "name": OTHER_DETECTION }, { "name": DETECTION }]),
         "{REQUIREMENT}: {written}"
     );
+
+    let unwanted_first = files.join("unwanted-first.zip");
+    write_file(
+        &unwanted_first,
+        &zip_archive(&[
+            Member::deflated("first", UNWANTED),
+            Member::deflated("second", DETECTED),
+        ]),
+    )?;
+    let reporting_unwanted = Scanner::new(
+        &opened_image,
+        settings(&[
+            ("matching.every-match", "true"),
+            ("matching.potentially-unwanted", "true"),
+        ])?,
+    )?;
+    let (result, _) = reporting_unwanted
+        .per_scan_settings(&[])?
+        .scan_opened_file(opened(&unwanted_first)?, unwanted_first.clone());
+    let as_made = result.detections_as_made();
+    assert!(
+        as_made.starts_with(&[UNWANTED_DETECTION.to_owned(), DETECTION.to_owned()]),
+        "{REQUIREMENT}: a potentially unwanted detection made before a strong one comes first: {as_made:?}"
+    );
     Ok(())
 }
 
@@ -624,27 +756,163 @@ fn a_stream_failing_past_its_file_size(scanner: &Scanner) -> Checked<Json> {
     record(&per_scan.scan_stream(&mut FailingAfter(2 << 20), PathBuf::from("failing")))
 }
 
-fn content_not_scanned_records(
-    per_scan: &PerScanSettings<'_>,
-    image: &Path,
-    files: &Path,
-) -> Checked<(Json, Json)> {
-    let archive = files.join("encrypted.zip");
-    write_file(
-        &archive,
-        &zip_archive(&[Member {
-            encrypted: true,
-            ..Member::deflated("locked", DETECTED)
-        }]),
-    )?;
-    let results = results_of_paths(per_scan, vec![archive.clone()])?;
-    let [result] = results.as_slice() else {
-        return Err(format!("one result expected, got {results:?}").into());
-    };
-    Ok((record(result)?, debar_scan_record(image, &archive)?))
-}
-
 fn a_stream_past_its_hold(per_scan: &PerScanSettings<'_>) -> Checked<Json> {
     let long = past_the_stream_hold();
     record(&per_scan.scan_stream(&mut long.as_slice(), PathBuf::from("long")))
+}
+
+#[test]
+fn a_program_walks_a_directory_through_the_librarys_directory_gate_without_following_a_link()
+-> Checked<()> {
+    const REQUIREMENT: &str =
+        "A Program Walks A Directory Through The Library's Directory Gate Without Following A Link";
+    let (files, compiled) = image("library-directory-gate")?;
+    let walked = files.join("walked");
+    std::fs::create_dir(&walked)?;
+    write_file(&walked.join("detected"), DETECTED)?;
+    std::fs::create_dir(walked.join("inner"))?;
+    std::os::unix::fs::symlink(walked.join("detected"), walked.join("file-link"))?;
+    std::os::unix::fs::symlink(walked.join("inner"), walked.join("directory-link"))?;
+
+    let directory = Directory::open(&walked)?;
+    let mut entries = directory
+        .entries()?
+        .map(|entry| entry.map(|entry| (entry.name.to_string_lossy().into_owned(), entry)))
+        .collect::<Result<Vec<_>, _>>()?;
+    entries.sort_by(|one, other| one.0.cmp(&other.0));
+    let kinds: Vec<(&str, EntryKind)> = entries
+        .iter()
+        .map(|(name, entry)| (name.as_str(), entry.kind))
+        .collect();
+    assert_eq!(
+        kinds,
+        vec![
+            ("detected", EntryKind::File),
+            ("directory-link", EntryKind::Link),
+            ("file-link", EntryKind::Link),
+            ("inner", EntryKind::Directory),
+        ],
+        "{REQUIREMENT}"
+    );
+    let identities: Vec<FileIdentity> = entries.iter().map(|(_, entry)| entry.identity).collect();
+    assert!(
+        identities
+            .iter()
+            .enumerate()
+            .all(|(at, identity)| !identities
+                .iter()
+                .skip(at + 1)
+                .any(|other| other == identity)),
+        "{REQUIREMENT}: each entry has its own identity: {identities:?}"
+    );
+    assert!(
+        directory.open_file(OsStr::new("file-link")).is_err(),
+        "{REQUIREMENT}: a link to a file was opened"
+    );
+    assert!(
+        directory
+            .open_directory(OsStr::new("directory-link"))
+            .is_err(),
+        "{REQUIREMENT}: a link to a directory was opened"
+    );
+    assert!(
+        directory
+            .open_directory(OsStr::new("inner"))?
+            .entries()?
+            .next()
+            .is_none(),
+        "{REQUIREMENT}"
+    );
+
+    let opened_image = Image::open(&compiled.image, &settings(&[])?)?;
+    let scanner = Scanner::new(&opened_image, settings(&[])?)?;
+    let per_scan = scanner.per_scan_settings(&[])?;
+    let through_the_gate = record(&per_scan.scan_opened_file(
+        directory.open_file(OsStr::new("detected"))?,
+        PathBuf::from("detected"),
+    ))?;
+    let handed_in = record(
+        &per_scan.scan_opened_file(opened(&walked.join("detected"))?, PathBuf::from("detected")),
+    )?;
+    assert_eq!(through_the_gate["verdict"], "detected", "{REQUIREMENT}");
+    assert_eq!(through_the_gate, handed_in, "{REQUIREMENT}");
+    refuses_what_stands_in_for_a_listed_file(REQUIREMENT)?;
+    Ok(())
+}
+
+fn refuses_what_stands_in_for_a_listed_file(requirement: &str) -> Checked<()> {
+    let swapped = std::env::temp_dir().join(format!("debar-gate-swap-{}", std::process::id()));
+    if swapped.exists() {
+        std::fs::remove_dir_all(&swapped)?;
+    }
+    std::fs::create_dir(&swapped)?;
+    for name in ["becomes-a-pipe", "becomes-a-device"] {
+        write_file(&swapped.join(name), DETECTED)?;
+    }
+    let directory = Directory::open(&swapped)?;
+    let listed = directory
+        .entries()?
+        .map(|entry| entry.map(|entry| entry.kind))
+        .collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(listed, vec![EntryKind::File; 2], "{requirement}");
+
+    std::fs::remove_file(swapped.join("becomes-a-pipe"))?;
+    run(Command::new("mkfifo").arg(swapped.join("becomes-a-pipe")))?;
+    std::fs::remove_file(swapped.join("becomes-a-device"))?;
+    run(Command::new("mknod")
+        .arg(swapped.join("becomes-a-device"))
+        .args(["c", "1", "3"]))?;
+
+    for name in ["becomes-a-pipe", "becomes-a-device"] {
+        let refused = directory.open_file(OsStr::new(name));
+        assert!(
+            matches!(
+                refused,
+                Err(OpenFileError::NotARegularFile {
+                    kind: EntryKind::Other
+                })
+            ),
+            "{requirement}: {name} was opened for reading: {refused:?}"
+        );
+    }
+    std::fs::remove_dir_all(&swapped)?;
+    Ok(())
+}
+
+fn run(command: &mut Command) -> Checked<()> {
+    let status = command.status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("{command:?} failed: {status}").into())
+    }
+}
+
+#[test]
+fn every_debar_command_is_built_on_the_library_alone() -> Checked<()> {
+    const REQUIREMENT: &str = "Every debar Command Is Built On The Library Alone";
+    let manifest_path = workspace_root().join("crates/command-line/Cargo.toml");
+    let manifest: toml::Table = std::fs::read_to_string(&manifest_path)?.parse()?;
+    let programs: Vec<&str> = manifest
+        .get("bin")
+        .and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|program| program.get("name").and_then(toml::Value::as_str))
+        .collect();
+    assert_eq!(programs, vec!["debar"], "{REQUIREMENT}: {manifest_path:?}");
+    let dependencies: Vec<&String> = manifest
+        .get("dependencies")
+        .and_then(toml::Value::as_table)
+        .into_iter()
+        .flat_map(toml::Table::keys)
+        .collect();
+    assert_eq!(dependencies, vec!["debar"], "{REQUIREMENT}");
+    for elsewhere in ["build-dependencies", "target"] {
+        assert!(
+            !manifest.contains_key(elsewhere),
+            "{REQUIREMENT}: {manifest_path:?} has a [{elsewhere}] table"
+        );
+    }
+    Ok(())
 }

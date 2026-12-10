@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use debar_image::Image;
 use debar_platform::input::{InputError, ScannedFile};
+use debar_platform::process::ConfinementInForce;
 use debar_platform::spill::Shortage;
 use debar_platform::threads::{Continue, ThreadCount, ThreadsError, each_as_it_finishes};
 use debar_platform::walk::{SkipReason, WalkFailure, Walked, walk};
@@ -268,30 +269,6 @@ impl FileResult {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ScanEnd {
-    Finished,
-    ScanFailed,
-    ResultsUnwritable,
-}
-
-const SCANNED_ALL_CLEAN: u8 = 0;
-const SCANNED_DETECTED: u8 = 1;
-const SCANNED_INCOMPLETE: u8 = 2;
-const SCANNED_WITH_ERRORS: u8 = 3;
-const RESULTS_UNWRITABLE: u8 = 5;
-
-#[must_use]
-pub const fn scan_exit_code(worst: Outcome, end: ScanEnd) -> u8 {
-    match (worst, end) {
-        (Outcome::Detected, _) => SCANNED_DETECTED,
-        (_, ScanEnd::ResultsUnwritable) => RESULTS_UNWRITABLE,
-        (_, ScanEnd::ScanFailed) | (Outcome::Error, ScanEnd::Finished) => SCANNED_WITH_ERRORS,
-        (Outcome::Incomplete, ScanEnd::Finished) => SCANNED_INCOMPLETE,
-        (Outcome::Clean | Outcome::Skipped, ScanEnd::Finished) => SCANNED_ALL_CLEAN,
-    }
-}
-
 pub(crate) struct PathsWalk {
     pub(crate) deepest_level: u64,
     pub(crate) scans_at_once: ThreadCount,
@@ -388,11 +365,9 @@ fn refused_for_its_size(path: PathBuf) -> FileResult {
 
 #[must_use]
 pub fn file_result(path: PathBuf, report: ScanReport) -> FileResult {
-    let detections: Vec<String> = report
-        .reported
-        .into_iter()
-        .map(|reported| reported.name)
-        .collect();
+    let mut as_made = report.reported;
+    as_made.sort_by_key(|reported| reported.made);
+    let detections: Vec<String> = as_made.into_iter().map(|reported| reported.name).collect();
     let mut not_scanned: Vec<NotScanned> = Vec::new();
     for content in &report.not_scanned {
         let finding = NotScanned::Content {
@@ -653,6 +628,15 @@ fn unwalked_result(path: PathBuf, failure: &WalkFailure) -> FileResult {
 pub struct Provenance {
     pub image: String,
     pub settings: String,
+    pub confinement: ConfinementInForce,
+    pub newer_image_refused: Option<String>,
+}
+
+const fn confinement_word(confinement: ConfinementInForce) -> &'static str {
+    match confinement {
+        ConfinementInForce::Confined => "confined",
+        ConfinementInForce::Unconfined => "unconfined",
+    }
 }
 
 #[must_use]
@@ -709,6 +693,13 @@ pub fn json_line(result: &FileResult, provenance: &Provenance) -> String {
     }
     record.insert("image".to_owned(), json!(provenance.image));
     record.insert("settings".to_owned(), json!(provenance.settings));
+    record.insert(
+        "confinement".to_owned(),
+        json!(confinement_word(provenance.confinement)),
+    );
+    if let Some(refused) = &provenance.newer_image_refused {
+        record.insert("newer_image_refused".to_owned(), json!(refused));
+    }
     Value::Object(record)
         .to_string()
         .chars()
@@ -768,10 +759,18 @@ pub fn text_line(result: &FileResult, provenance: &Provenance) -> String {
     }
     let _ = write!(
         line,
-        " [image {}, settings {}]",
+        " [image {}, settings {}, {}]",
         escaped_for_text(&provenance.image),
-        escaped_for_text(&provenance.settings)
+        escaped_for_text(&provenance.settings),
+        confinement_word(provenance.confinement)
     );
+    if let Some(refused) = &provenance.newer_image_refused {
+        let _ = write!(
+            line,
+            " [newer image refused: {}]",
+            escaped_for_text(refused)
+        );
+    }
     line
 }
 
@@ -948,7 +947,31 @@ mod tests {
         Provenance {
             image: String::new(),
             settings: String::new(),
+            confinement: ConfinementInForce::Confined,
+            newer_image_refused: None,
         }
+    }
+
+    #[test]
+    fn a_result_names_a_newer_image_refused_beside_the_image_in_use() {
+        let result = FileResult::Skipped {
+            path: PathBuf::from("p"),
+            reason: SkipReason::Link,
+        };
+        let refused = Provenance {
+            image: "in-use".to_owned(),
+            newer_image_refused: Some(HOSTILE.to_owned()),
+            ..provenance()
+        };
+        let parsed: Value = serde_json::from_str(&json_line(&result, &refused)).unwrap();
+        assert_eq!(parsed["image"], "in-use");
+        assert_eq!(parsed["newer_image_refused"], HOSTILE);
+        let text = text_line(&result, &refused);
+        assert!(text.contains("[image in-use, "), "{text}");
+        assert!(text.contains("[newer image refused: "), "{text}");
+        assert!(!text.contains('\u{1b}'), "{text}");
+        let unrefused: Value = serde_json::from_str(&json_line(&result, &provenance())).unwrap();
+        assert!(unrefused.get("newer_image_refused").is_none());
     }
 
     #[test]
@@ -1012,7 +1035,7 @@ mod tests {
         assert_eq!(parsed["findings"][0]["setting"], "limits.file-size");
         assert_eq!(
             text_line(&result, &provenance()),
-            "\"p\": detected Found (error: failed) (not scanned: limits.file-size) [image , settings ]"
+            "\"p\": detected Found (error: failed) (not scanned: limits.file-size) [image , settings , confined]"
         );
     }
 
@@ -1070,11 +1093,7 @@ mod tests {
         assert_eq!(parsed["detections"][0]["name"], "Found");
         assert_eq!(
             text_line(&result, &provenance()),
-            "\"p\": error: full (partial: Found) [image , settings ]"
-        );
-        assert_eq!(
-            scan_exit_code(result.outcome(), ScanEnd::Finished),
-            SCANNED_WITH_ERRORS
+            "\"p\": error: full (partial: Found) [image , settings , confined]"
         );
     }
 
@@ -1084,32 +1103,5 @@ mod tests {
         assert!(Outcome::Error > Outcome::Incomplete);
         assert!(Outcome::Incomplete > Outcome::Skipped);
         assert!(Outcome::Skipped > Outcome::Clean);
-    }
-
-    #[test]
-    fn a_detection_exits_one_however_the_scan_ends() {
-        for end in [
-            ScanEnd::Finished,
-            ScanEnd::ScanFailed,
-            ScanEnd::ResultsUnwritable,
-        ] {
-            assert_eq!(scan_exit_code(Outcome::Detected, end), SCANNED_DETECTED);
-        }
-        assert_eq!(
-            scan_exit_code(Outcome::Clean, ScanEnd::ScanFailed),
-            SCANNED_WITH_ERRORS
-        );
-        assert_eq!(
-            scan_exit_code(Outcome::Incomplete, ScanEnd::ResultsUnwritable),
-            RESULTS_UNWRITABLE
-        );
-        assert_eq!(
-            scan_exit_code(Outcome::Error, ScanEnd::Finished),
-            SCANNED_WITH_ERRORS
-        );
-        assert_eq!(
-            scan_exit_code(Outcome::Skipped, ScanEnd::Finished),
-            SCANNED_ALL_CLEAN
-        );
     }
 }

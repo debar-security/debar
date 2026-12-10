@@ -3,6 +3,7 @@ pub mod clock;
 pub mod command_line;
 #[cfg(target_os = "linux")]
 mod descriptor_passing;
+pub mod directory;
 mod directory_descriptor;
 mod directory_trust;
 mod effective_user;

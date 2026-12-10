@@ -29,7 +29,8 @@ pub use not_scanned::{ContentNotScanned, NotScannedCause, WhatWasNotScanned};
 pub use object_bytes::ObjectBytes;
 pub use process_spill::{DEFAULT_SPILL_DIRECTORY, ProcessSpill};
 pub use report::{
-    Completion, LayerId, LimitEvent, ObjectFact, Reported, ScanFailure, ScanReport, Verdict,
+    Completion, LayerId, LimitEvent, MadeOrder, ObjectFact, Reported, ScanFailure, ScanReport,
+    Verdict,
 };
 pub use scan::{
     FinishedObject, LARGEST_OBJECT_LEFT_UNSCANNED, ObjectObserver, Unobserved, scan,

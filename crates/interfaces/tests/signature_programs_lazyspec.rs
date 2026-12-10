@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use debar::commands::file_result;
+use debar::for_the_crates_own_tests::file_result;
 use debar::{FileResult, Provenance, json_line, text_line};
 use debar_image::{
     ByteSet, Category, ContentSubsignature, Expression, Image, ImageBuilder, Indicator,
@@ -225,6 +225,8 @@ fn provenance() -> Provenance {
     Provenance {
         image: String::new(),
         settings: String::new(),
+        confinement: debar_platform::process::ConfinementInForce::Unconfined,
+        newer_image_refused: None,
     }
 }
 

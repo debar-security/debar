@@ -1,7 +1,7 @@
 use std::fmt;
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::thread;
 
 const WORKER_STACK_BYTES: usize = 8 * 1024 * 1024;
@@ -104,7 +104,8 @@ pub fn start_thread<R: Send + 'static>(
 
 #[must_use]
 pub fn cores_available() -> ThreadCount {
-    thread::available_parallelism().map_or(ThreadCount::ONE, ThreadCount)
+    static COUNTED: OnceLock<ThreadCount> = OnceLock::new();
+    *COUNTED.get_or_init(|| thread::available_parallelism().map_or(ThreadCount::ONE, ThreadCount))
 }
 
 pub fn each_as_it_finishes<T, R>(

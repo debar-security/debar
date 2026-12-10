@@ -40,6 +40,7 @@ pub struct CommandSettings {
     pub image_copy_directory: PathBuf,
     pub image_largest_copied: u64,
     pub image_check_interval: Option<Duration>,
+    pub confinement_required: bool,
 }
 
 impl CommandSettings {
@@ -83,6 +84,9 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
         (SettingId::ImageCheckInterval, Value::Amount(amount)) => {
             command.image_check_interval = amount.limit().map(Duration::from_millis);
         }
+        (SettingId::ConfinementRequired, Value::Switch(required)) => {
+            command.confinement_required = required;
+        }
         (
             SettingId::OutputFormat
             | SettingId::ScansAtOnce
@@ -91,7 +95,8 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | SettingId::SpillSpace
             | SettingId::ImageCopyDirectory
             | SettingId::ImageLargestCopied
-            | SettingId::ImageCheckInterval,
+            | SettingId::ImageCheckInterval
+            | SettingId::ConfinementRequired,
             Value::Amount(_)
             | Value::Count(_)
             | Value::Depth(_)
@@ -150,8 +155,7 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | SettingId::KeepPrevious
             | SettingId::ProgramProofValues
             | SettingId::ProgramProofSteps
-            | SettingId::ProgramProofDatabaseSteps
-            | SettingId::ConfinementRequired,
+            | SettingId::ProgramProofDatabaseSteps,
             _,
         ) => {}
     }
@@ -648,6 +652,7 @@ impl EffectiveSettings {
             image_check_interval: Some(Duration::from_millis(
                 DEFAULT_IMAGE_CHECK_INTERVAL_MILLISECONDS,
             )),
+            confinement_required: true,
         };
         for entry in &self.settings {
             apply_to_command(entry.setting.id, entry.value.clone(), &mut command);
@@ -656,13 +661,17 @@ impl EffectiveSettings {
     }
 
     #[must_use]
+    pub fn confinement_required(&self) -> bool {
+        self.command_settings().confinement_required
+    }
+
+    #[must_use]
     pub fn image_path(&self) -> PathBuf {
         self.update_settings().image_path
     }
 
-    #[doc(hidden)]
     #[must_use]
-    pub fn update_settings(&self) -> UpdateSettings {
+    pub(crate) fn update_settings(&self) -> UpdateSettings {
         let mut update = UpdateSettings {
             image_path: PathBuf::from(DEFAULT_IMAGE_PATH),
             directory: PathBuf::from(DEFAULT_UPDATE_DIRECTORY),

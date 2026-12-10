@@ -14,6 +14,7 @@ dependencies = [
  "serde_json",
  "sha1",
  "sha2",
+ "toml",
 ]
 
 [[package]]
@@ -189,7 +190,7 @@ dependencies = [
 
 [[package]]
 name = "debar"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "debar-formats",
  "debar-image",
@@ -232,6 +233,13 @@ dependencies = [
  "num-bigint",
  "sha2",
  "x509-cert",
+]
+
+[[package]]
+name = "debar-command-line"
+version = "0.0.0"
+dependencies = [
+ "debar",
 ]
 
 [[package]]

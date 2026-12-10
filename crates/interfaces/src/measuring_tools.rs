@@ -1,0 +1,416 @@
+use std::ffi::OsString;
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use debar_matching::UnwantedCategories;
+use debar_platform::command_line::environment_variables;
+use debar_platform::threads::ThreadCount;
+use debar_scan::{
+    DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS, DeepestLevel, Facts, Limits, Matching,
+    NotScannedRecords, ObjectSteps, ScanSettings, ScanTime, SpillOfTheProcess,
+    UnprovedExtraContent,
+};
+
+use crate::comparison_report::write_comparison_report;
+use crate::effective_settings::{EffectiveSettings, GivenSettings};
+use crate::matched_content_lines::matched_content_lines;
+use crate::scan_measurement::measure_scan;
+
+const DEFAULT_RECURSION_LEVELS: u32 = 17;
+const MOST_RECURSION_LEVELS: u32 = 100;
+
+const USAGE: &str = "usage: debar comparison-report --image IMAGE [--objects DIRECTORY] [--every-match] [--heuristic-precedence] [LIMIT] [SCAN OPTION]... [UNWANTED] INPUT REPORT\n\
+  Scans INPUT as one top-level object with the compiled IMAGE and writes REPORT in the\n\
+  comparison harness's report schema, version 1. It is for comparison runs, not for users.\n\
+  --objects writes the content of every object in REPORT into DIRECTORY, which must exist, as\n\
+  a file named by the object's SHA-256.\n\
+  The scan stops at its first strong detection unless --every-match is given.\n\
+  --heuristic-precedence records a potentially unwanted detection as a strong one.\n\
+  UNWANTED is --potentially-unwanted, which also reports potentially unwanted signatures,\n\
+  optionally followed by --unwanted-category-containing TEXT or\n\
+  --unwanted-category-not-containing TEXT to keep only those whose category does or does not\n\
+  contain TEXT. LIMIT is --largest-regular-expression-object BYTES: regular expressions are\n\
+  not matched in an object larger than BYTES (default 104857600; 0 matches them in any object).\n\
+  SCAN OPTION is --raw-only, which types each object and matches it once against the\n\
+  signatures for any kind, with no other pass, no object found inside it and no limit alert,\n\
+  or a limit: --max-scan-time MILLISECONDS (default 120000, counted as work done, never on a\n\
+  clock), --max-files COUNT, --max-scan-size BYTES, --max-file-size BYTES,\n\
+  --max-decoded-script-size BYTES (the bytes decoding may add to one script of a web page,\n\
+  default 16777216) (0 switches each off),\n\
+  --max-recursion LEVELS (0 is the default of 17, at most 100), --max-iconspe COUNT (the icon\n\
+  group entries measured for icon signatures, default 100, 0 measures the first), or\n\
+  --alert-exceeds-max, which\n\
+  reports the first limit reached as a potentially unwanted detection, or\n\
+  --unproved-extra-content, which also scans extra content no comparison has proved yet, such\n\
+  as a RAR comment the reference drops; no scan setting does.\n\
+       debar measure-scan --image IMAGE [--threads COUNT] [--every-match] PATH...\n\
+  Scans every regular file under each PATH as a top-level object, COUNT files at once (default\n\
+  1), each to its first strong detection unless --every-match is given, and prints how many bytes were scanned, how many were read and read again, how fast, how\n\
+  much of the scan time limit's work they took, and the verdict and detections of every file\n\
+  with any, as JSON. It is for measuring throughput, not for users.\n\
+  comparison-report and measure-scan take image.copy-directory and image.largest-copied from\n\
+  the environment, as debar settings does.\n\
+       debar matched-content --image IMAGE [--SETTING=VALUE]... INPUT\n\
+  Scans INPUT for every detection, gathering facts, under the default limits, and prints as one\n\
+  JSON line each everything a signature sees, in order: each object and view handed to matching\n\
+  (with every run of bytes matching read and its SHA-256), the digests hash signatures were\n\
+  tested with, container entry, fact, signature match and limit reached, each with its depth, the kinds holding it and its kind; then\n\
+  the verdict, reported names and limits, and how the scan ended. Each SETTING is written as\n\
+  debar settings takes it: memory.produced-bytes, the most produced bytes the scan holds at\n\
+  once, a size such as 0B or 16MiB, or unbounded (default 16MiB); memory.decoder, the most\n\
+  history the CAB folders being decoded hold together at every depth, and that each xz block\n\
+  or 7z folder holds on its own, a size such as 1MiB (default 64MiB); limits.scan-time, the work one\n\
+  scan may do, a duration such as 1ms or 2s (0ms allows no work; unbounded switches the limit\n\
+  off; default 120000ms); limits.depth, a level such as 0; limits.reads-per-scanned-byte, a\n\
+  count such as 4; image.copy-directory and image.largest-copied, as debar settings describes\n\
+  them, which the environment may also give. It is for checking that what is held never changes what a signature sees,\n\
+  and what a scan reports at a limit, not for users.";
+
+enum Unwanted {
+    Off,
+    Every,
+    Containing(String),
+    NotContaining(String),
+}
+
+impl Unwanted {
+    fn settings(
+        &self,
+        matching: Matching,
+        heuristic_precedence: bool,
+        largest_object_for_regular_expressions: Option<u64>,
+        scan_limits: &ScanLimits,
+    ) -> ScanSettings<'_> {
+        let (potentially_unwanted, unwanted_categories) = match self {
+            Self::Off => (false, UnwantedCategories::Every),
+            Self::Every => (true, UnwantedCategories::Every),
+            Self::Containing(text) => (true, UnwantedCategories::Containing(text)),
+            Self::NotContaining(text) => (true, UnwantedCategories::NotContaining(text)),
+        };
+        ScanSettings {
+            matching,
+            heuristic_precedence,
+            potentially_unwanted,
+            unwanted_categories,
+            largest_object_for_regular_expressions,
+            limits: scan_limits.limits,
+            alert_on_limits: scan_limits.alert_on_limits,
+            spill: SpillOfTheProcess::default(),
+            facts: Facts::NotGathered,
+            not_scanned: NotScannedRecords::Dropped,
+            object_steps: scan_limits.object_steps,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct ScanLimits {
+    limits: Limits,
+    alert_on_limits: bool,
+    object_steps: ObjectSteps,
+    unproved_extra_content: UnprovedExtraContent,
+}
+
+enum Request {
+    ComparisonReport {
+        image: PathBuf,
+        objects: Option<PathBuf>,
+        matching: Matching,
+        heuristic_precedence: bool,
+        largest_object_for_regular_expressions: Option<u64>,
+        scan_limits: Box<ScanLimits>,
+        unwanted: Unwanted,
+        input: PathBuf,
+        report: PathBuf,
+    },
+    MeasureScan {
+        image: PathBuf,
+        threads: ThreadCount,
+        matching: Matching,
+        inputs: Vec<PathBuf>,
+    },
+    MatchedContent {
+        image: PathBuf,
+        given_settings: Result<Vec<(String, String)>, String>,
+        input: PathBuf,
+    },
+}
+
+pub fn run_measuring_tool(arguments: &[OsString]) -> ExitCode {
+    let Some(request) = request_from(arguments) else {
+        eprintln!("{USAGE}");
+        return ExitCode::from(2);
+    };
+    let outcome = match request {
+        Request::ComparisonReport {
+            image,
+            objects,
+            matching,
+            heuristic_precedence,
+            largest_object_for_regular_expressions,
+            scan_limits,
+            unwanted,
+            input,
+            report,
+        } => tool_settings(Vec::new()).and_then(|effective| {
+            write_comparison_report(
+                &image,
+                &input,
+                &report,
+                objects.as_deref(),
+                &unwanted.settings(
+                    matching,
+                    heuristic_precedence,
+                    largest_object_for_regular_expressions,
+                    &scan_limits,
+                ),
+                scan_limits.unproved_extra_content,
+                &effective.command_settings().mapping_rules(),
+            )
+            .map_err(|error| error.to_string())
+        }),
+        Request::MeasureScan {
+            image,
+            threads,
+            matching,
+            inputs,
+        } => tool_settings(Vec::new()).and_then(|effective| {
+            measure_scan(
+                &image,
+                threads,
+                matching,
+                &inputs,
+                &effective.command_settings().mapping_rules(),
+            )
+            .map(|measurement| println!("{measurement}"))
+            .map_err(|error| error.to_string())
+        }),
+        Request::MatchedContent {
+            image,
+            given_settings,
+            input,
+        } => given_settings
+            .and_then(tool_settings)
+            .and_then(|effective| {
+                matched_content_lines(
+                    &image,
+                    &input,
+                    &effective.scan_settings().limits,
+                    &effective.command_settings().mapping_rules(),
+                )
+                .map(|lines| print!("{lines}"))
+                .map_err(|error| error.to_string())
+            }),
+    };
+    match outcome {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("debar: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn request_from(arguments: &[OsString]) -> Option<Request> {
+    match arguments {
+        [command, flag, image, rest @ .., input, report]
+            if command == "comparison-report" && flag == "--image" =>
+        {
+            let (objects, rest) = objects_from(rest);
+            let (matching, rest) = matching_from(rest);
+            let (heuristic_precedence, rest) = heuristic_precedence_from(rest);
+            let (largest_object_for_regular_expressions, rest) = regular_expression_limit(rest)?;
+            let (scan_limits, rest) = scan_limits_from(rest)?;
+            Some(Request::ComparisonReport {
+                image: PathBuf::from(image),
+                objects,
+                matching,
+                heuristic_precedence,
+                largest_object_for_regular_expressions,
+                scan_limits: Box::new(scan_limits),
+                unwanted: unwanted_from(rest)?,
+                input: PathBuf::from(input),
+                report: PathBuf::from(report),
+            })
+        }
+        [command, flag, image, rest @ ..] if command == "measure-scan" && flag == "--image" => {
+            let (threads, rest) = threads_from(rest)?;
+            let (matching, inputs) = matching_from(rest);
+            (!inputs.is_empty()).then(|| Request::MeasureScan {
+                image: PathBuf::from(image),
+                threads,
+                matching,
+                inputs: inputs.iter().map(PathBuf::from).collect(),
+            })
+        }
+        [command, flag, image, rest @ .., input]
+            if command == "matched-content" && flag == "--image" =>
+        {
+            Some(Request::MatchedContent {
+                image: PathBuf::from(image),
+                given_settings: matched_content_settings_from(rest)?,
+                input: PathBuf::from(input),
+            })
+        }
+        _ => None,
+    }
+}
+
+const MATCHED_CONTENT_SETTINGS: [&str; 7] = [
+    "image.copy-directory",
+    "image.largest-copied",
+    "memory.produced-bytes",
+    "memory.decoder",
+    "limits.scan-time",
+    "limits.depth",
+    "limits.reads-per-scanned-byte",
+];
+
+fn matched_content_settings_from(
+    mut options: &[OsString],
+) -> Option<Result<Vec<(String, String)>, String>> {
+    let mut given = Vec::new();
+    while let Some((option, rest)) = options.split_first() {
+        let option = option.to_str()?;
+        let setting = option.strip_prefix("--")?;
+        match setting.split_once('=') {
+            Some((name, value)) if MATCHED_CONTENT_SETTINGS.contains(&name) => {
+                given.push((name.to_owned(), value.to_owned()));
+            }
+            None if MATCHED_CONTENT_SETTINGS.contains(&setting) => {
+                return Some(Err(the_value_is_not_joined(
+                    option,
+                    rest.first().and_then(|next| next.to_str()),
+                )));
+            }
+            Some(_) | None => return None,
+        }
+        options = rest;
+    }
+    Some(Ok(given))
+}
+
+fn the_value_is_not_joined(option: &str, next: Option<&str>) -> String {
+    let example = next
+        .filter(|next| !next.starts_with("--"))
+        .unwrap_or("VALUE");
+    format!("{option} has no value; join the value to it with =, as in {option}={example}")
+}
+
+fn tool_settings(command_line: Vec<(String, String)>) -> Result<EffectiveSettings, String> {
+    let given = GivenSettings {
+        settings_file: None,
+        environment: environment_variables(),
+        command_line,
+    };
+    EffectiveSettings::from_given(&given).map_err(|error| error.to_string())
+}
+
+fn threads_from(options: &[OsString]) -> Option<(ThreadCount, &[OsString])> {
+    match options {
+        [flag, count, rest @ ..] if flag == "--threads" => {
+            Some((ThreadCount::new(count.to_str()?.parse().ok()?)?, rest))
+        }
+        _ => Some((ThreadCount::ONE, options)),
+    }
+}
+
+fn objects_from(options: &[OsString]) -> (Option<PathBuf>, &[OsString]) {
+    match options {
+        [flag, directory, rest @ ..] if flag == "--objects" => {
+            (Some(PathBuf::from(directory)), rest)
+        }
+        _ => (None, options),
+    }
+}
+
+fn matching_from(options: &[OsString]) -> (Matching, &[OsString]) {
+    match options {
+        [flag, rest @ ..] if flag == "--every-match" => (Matching::EveryMatch, rest),
+        _ => (Matching::FirstMatch, options),
+    }
+}
+
+fn heuristic_precedence_from(options: &[OsString]) -> (bool, &[OsString]) {
+    match options {
+        [flag, rest @ ..] if flag == "--heuristic-precedence" => (true, rest),
+        _ => (false, options),
+    }
+}
+
+fn regular_expression_limit(options: &[OsString]) -> Option<(Option<u64>, &[OsString])> {
+    match options {
+        [flag, value, rest @ ..] if flag == "--largest-regular-expression-object" => {
+            let bytes: u64 = value.to_str()?.parse().ok()?;
+            Some(((bytes != 0).then_some(bytes), rest))
+        }
+        _ => Some((
+            Some(DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS),
+            options,
+        )),
+    }
+}
+
+fn scan_limits_from(mut options: &[OsString]) -> Option<(ScanLimits, &[OsString])> {
+    let mut scan_limits = ScanLimits::default();
+    loop {
+        match options {
+            [flag, rest @ ..] if flag == "--alert-exceeds-max" => {
+                scan_limits.alert_on_limits = true;
+                options = rest;
+            }
+            [flag, rest @ ..] if flag == "--raw-only" => {
+                scan_limits.object_steps = ObjectSteps::RawOnly;
+                options = rest;
+            }
+            [flag, rest @ ..] if flag == "--unproved-extra-content" => {
+                scan_limits.unproved_extra_content = UnprovedExtraContent::Scanned;
+                options = rest;
+            }
+            [flag, value, rest @ ..] if flag.to_str()?.starts_with("--max-") => {
+                let number: u64 = value.to_str()?.parse().ok()?;
+                let limit = (number != 0).then_some(number);
+                let limits = &mut scan_limits.limits;
+                match flag.to_str()? {
+                    "--max-scan-time" => {
+                        limits.longest_scan = limit.map(ScanTime::from_milliseconds);
+                    }
+                    "--max-files" => limits.most_files = limit,
+                    "--max-scan-size" => limits.largest_scan = limit,
+                    "--max-file-size" => limits.largest_file = limit,
+                    "--max-decoded-script-size" => limits.most_decoded_script_bytes = limit,
+                    "--max-vba-module-size" => limits.largest_vba_module = limit,
+                    "--max-iconspe" => limits.most_icon_group_entries = number.max(1),
+                    "--max-recursion" => {
+                        let levels = match u32::try_from(number).ok()? {
+                            0 => DEFAULT_RECURSION_LEVELS,
+                            levels => levels.min(MOST_RECURSION_LEVELS),
+                        };
+                        limits.deepest_level = DeepestLevel::new(levels.saturating_sub(1))?;
+                    }
+                    _ => return None,
+                }
+                options = rest;
+            }
+            _ => return Some((scan_limits, options)),
+        }
+    }
+}
+
+fn unwanted_from(options: &[OsString]) -> Option<Unwanted> {
+    let text = |value: &OsString| value.to_str().map(str::to_owned);
+    match options {
+        [] => Some(Unwanted::Off),
+        [flag] if flag == "--potentially-unwanted" => Some(Unwanted::Every),
+        [flag, filter, value] if flag == "--potentially-unwanted" => {
+            if filter == "--unwanted-category-containing" {
+                Some(Unwanted::Containing(text(value)?))
+            } else if filter == "--unwanted-category-not-containing" {
+                Some(Unwanted::NotContaining(text(value)?))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
