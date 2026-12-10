@@ -19,8 +19,8 @@ use debar_platform::input::ObjectBytes;
 
 use crate::byte_store::{Production, write_within};
 use crate::context::{ModuleContext, PartOutcome};
-use crate::held_bytes::HeldBytes;
-use crate::html::output::Output;
+use crate::held_bytes::{ChargedRoom, HeldPieces, Pieces};
+use crate::html::output::{Output, Ready};
 use crate::html::page_chunks::{PageInChunks, Reread};
 use crate::html::page_normaliser::View;
 use crate::limits::Limit;
@@ -63,14 +63,19 @@ fn exceeds(length: u64, largest: Option<u64>) -> bool {
 enum PageViews<'o> {
     WithoutCommentsNext(Object<'o>),
     WithoutTagsNext(Object<'o>, LaterViews),
-    ScriptsAsAPageNext(Object<'o>, Option<HeldBytes>),
+    ScriptsAsAPageNext(Object<'o>, LaterView),
     ScriptsAsTextNext(Rc<dyn ObjectBytes>),
     Finished,
 }
 
 struct LaterViews {
-    without_tags: Option<HeldBytes>,
-    scripts: Option<HeldBytes>,
+    without_tags: LaterView,
+    scripts: LaterView,
+}
+
+struct LaterView {
+    length: u64,
+    held: Option<HeldPieces>,
 }
 
 impl<'o> PartSource<'o> for PageViews<'o> {
@@ -99,6 +104,14 @@ impl<'o> PartSource<'o> for PageViews<'o> {
                     *self = PageViews::ScriptsAsAPageNext(page, scripts);
                     return self.next(context);
                 }
+                let scripts = if without_tags.held.is_none() {
+                    LaterView {
+                        length: scripts.length,
+                        held: None,
+                    }
+                } else {
+                    scripts
+                };
                 let Some(kept) = kept_later_view(&page, View::WithoutTags, without_tags, context)?
                 else {
                     return Ok(None);
@@ -107,12 +120,10 @@ impl<'o> PartSource<'o> for PageViews<'o> {
                 Ok(Some(view_part(kept, ObjectKind::Html)))
             }
             PageViews::ScriptsAsAPageNext(page, scripts) => {
-                if context.last_part() != Some(PartOutcome::Scanned) {
+                if context.last_part() != Some(PartOutcome::Scanned) || scripts.length == 0 {
                     return Ok(None);
                 }
-                let Some(kept) = kept_later_view(&page, View::Scripts, scripts, context)?
-                    .filter(|kept| kept.length() > 0)
-                else {
+                let Some(kept) = kept_later_view(&page, View::Scripts, scripts, context)? else {
                     return Ok(None);
                 };
                 *self = PageViews::ScriptsAsTextNext(Rc::clone(&kept));
@@ -141,23 +152,33 @@ fn kept_first_view(
     context: &mut ModuleContext,
 ) -> Result<(Option<Rc<dyn ObjectBytes>>, LaterViews), ModuleError> {
     let mut production = context.produce()?;
+    let without_tags_matched = !exceeds(page.length(), context.largest_page_without_tags());
     let produced = produce_a_view(
         page,
         View::WithoutComments,
         Normalising::First {
-            most_held_beside: context.room_to_produce_a_part(),
+            hold_without_tags: without_tags_matched,
         },
         context.most_decoded_script_bytes(),
         production.as_mut(),
         context.most_written_before_admission(),
+        &|growth: Growth| {
+            let room_beside_the_first_view = growth.bytes.saturating_add(growth.left_to_read);
+            (context.room_to_produce() >= room_beside_the_first_view)
+                .then(|| context.charge(growth.bytes))
+                .flatten()
+        },
     )?;
     if produced.a_script_was_cut_by_the_decoding_allowance {
         context.reached_silently(Limit::MostDecodedScriptBytes);
     }
     let kept = admitted(production.finished(), produced.length, context);
-    let [without_tags, scripts] = produced
-        .held_beside
-        .map(|held| held.and_then(|bytes| context.hold(bytes).ok()));
+    let [without_tags, scripts] = produced.later.map(|later| LaterView {
+        length: later.length,
+        held: later
+            .held
+            .and_then(|growing| context.hold_pieces(growing.into_pieces()).ok()),
+    });
     Ok((
         kept,
         LaterViews {
@@ -170,17 +191,14 @@ fn kept_first_view(
 fn kept_later_view(
     page: &Object<'_>,
     view: View,
-    held: Option<HeldBytes>,
+    later: LaterView,
     context: &mut ModuleContext,
 ) -> Result<Option<Rc<dyn ObjectBytes>>, ModuleError> {
     let mut production = context.produce()?;
     let most_written = context.most_written_before_admission();
-    let length = match held {
-        Some(held) => {
-            let length = held.length();
-            held.moved_into(production.as_mut(), most_written)?;
-            length
-        }
+    match later.held {
+        Some(held) => held.moved_into(production.as_mut(), most_written)?,
+        None if later.length == 0 => {}
         None => {
             produce_a_view(
                 page,
@@ -189,11 +207,11 @@ fn kept_later_view(
                 context.most_decoded_script_bytes(),
                 production.as_mut(),
                 most_written,
-            )?
-            .length
+                &|_| None,
+            )?;
         }
-    };
-    Ok(admitted(production.finished(), length, context))
+    }
+    Ok(admitted(production.finished(), later.length, context))
 }
 
 fn admitted(
@@ -209,16 +227,70 @@ fn admitted(
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Normalising {
-    First { most_held_beside: u64 },
+    First { hold_without_tags: bool },
     Again,
 }
 
-const VIEWS_HELD_BESIDE_THE_FIRST: [View; 2] = [View::WithoutTags, View::Scripts];
+const LATER_VIEWS: [View; 2] = [View::WithoutTags, View::Scripts];
 
 struct ProducedView {
     length: u64,
     a_script_was_cut_by_the_decoding_allowance: bool,
-    held_beside: [Option<Vec<u8>>; 2],
+    later: [MeasuredView; 2],
+}
+
+struct MeasuredView {
+    length: u64,
+    held: Option<GrowingView>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Growth {
+    bytes: u64,
+    left_to_read: u64,
+}
+
+struct GrowingView {
+    pieces: Pieces,
+    charged: Vec<ChargedRoom>,
+    charged_bytes: u64,
+}
+
+impl GrowingView {
+    fn new() -> Self {
+        Self {
+            pieces: Pieces::default(),
+            charged: Vec::new(),
+            charged_bytes: 0,
+        }
+    }
+
+    fn grown_within(
+        &mut self,
+        bytes: &[u8],
+        left_to_read: u64,
+        charge: &dyn Fn(Growth) -> Option<ChargedRoom>,
+    ) -> bool {
+        self.pieces.extend_from_slice(bytes);
+        let growth = self.pieces.capacity().saturating_sub(self.charged_bytes);
+        if growth == 0 {
+            return true;
+        }
+        let Some(room) = charge(Growth {
+            bytes: growth,
+            left_to_read,
+        }) else {
+            return false;
+        };
+        self.charged.push(room);
+        self.charged_bytes = self.charged_bytes.saturating_add(growth);
+        true
+    }
+
+    fn into_pieces(self) -> Pieces {
+        drop(self.charged);
+        self.pieces
+    }
 }
 
 fn produce_a_view(
@@ -228,74 +300,77 @@ fn produce_a_view(
     decoding_allowance: Option<u64>,
     production: &mut dyn Production,
     most_written: u64,
+    charge: &dyn Fn(Growth) -> Option<ChargedRoom>,
 ) -> Result<ProducedView, ModuleError> {
-    let (read, reread, most_held_beside) = match normalising {
-        Normalising::First { most_held_beside } => (page.clone(), Reread::No, most_held_beside),
-        Normalising::Again => (page.clone(), Reread::Yes, 0),
+    let reread = match normalising {
+        Normalising::First { .. } => Reread::No,
+        Normalising::Again => Reread::Yes,
     };
     let mut chunks = PageInChunks::new(
-        read,
-        Output::kept(),
-        Output::kept(),
-        Output::kept(),
+        page.clone(),
+        Output::new(),
+        Output::new(),
+        Output::new(),
         decoding_allowance,
     );
-    let others = View::ALL.into_iter().filter(|other| *other != view);
-    let holding_beside = view == View::WithoutComments && most_held_beside > 0;
-    if !holding_beside {
-        for other in others.clone() {
-            chunks.output(other).stop_keeping();
+    let mut held = LATER_VIEWS.map(|later| match normalising {
+        Normalising::First { hold_without_tags } if later != view => {
+            (later != View::WithoutTags || hold_without_tags).then(GrowingView::new)
         }
-    }
-    let mut length = 0u64;
-    while chunks.normalise_a_chunk(reread)? {
-        if holding_beside {
-            keep_beside_within(&mut chunks, most_held_beside);
-        }
-        for other in others.clone() {
-            chunks.output(other).let_go_of_settled_bytes();
-        }
-        let settled = if chunks.is_finished() {
-            chunks.output(view).take_all()
-        } else {
-            chunks.output(view).take_settled()
-        };
-        length = length.saturating_add(ObjectBytes::length(settled.as_slice()));
-        write_within(production, &settled, most_written)?;
-    }
-    let held_beside = VIEWS_HELD_BESIDE_THE_FIRST.map(|other| {
-        let output = chunks.output(other);
-        (other != view && output.is_kept()).then(|| output.take_all())
+        Normalising::First { .. } | Normalising::Again => None,
     });
+    while chunks.normalise_a_chunk(reread)? {
+        let ready = if chunks.is_finished() {
+            Ready::Every
+        } else {
+            Ready::Settled
+        };
+        write_within(production, chunks.output(view).ready(ready), most_written)?;
+        hold_within(&mut chunks, &mut held, ready, charge);
+        for every in View::ALL {
+            chunks.output(every).let_go_of(ready);
+        }
+    }
+    let [without_tags, scripts] = held;
     Ok(ProducedView {
-        length,
+        length: chunks.output(view).length(),
         a_script_was_cut_by_the_decoding_allowance: chunks
             .a_script_was_cut_by_the_decoding_allowance(),
-        held_beside,
+        later: [
+            MeasuredView {
+                length: chunks.output(View::WithoutTags).length(),
+                held: without_tags,
+            },
+            MeasuredView {
+                length: chunks.output(View::Scripts).length(),
+                held: scripts,
+            },
+        ],
     })
 }
 
-fn keep_beside_within(chunks: &mut PageInChunks<'_>, most_held: u64) {
-    let mut held = VIEWS_HELD_BESIDE_THE_FIRST
-        .into_iter()
-        .map(|other| {
-            let output = chunks.output(other);
-            if output.is_kept() {
-                output.held_length()
-            } else {
-                0
-            }
-        })
-        .fold(0u64, u64::saturating_add);
-    for other in VIEWS_HELD_BESIDE_THE_FIRST.into_iter().rev() {
-        if held <= most_held {
-            return;
-        }
-        let output = chunks.output(other);
-        if output.is_kept() {
-            held = held.saturating_sub(output.held_length());
-            output.stop_keeping();
-        }
+fn hold_within(
+    chunks: &mut PageInChunks<'_>,
+    held: &mut [Option<GrowingView>; 2],
+    ready: Ready,
+    charge: &dyn Fn(Growth) -> Option<ChargedRoom>,
+) {
+    let left_to_read = chunks.left_to_read();
+    let [without_tags, scripts] = held;
+    let without_tags_fits = without_tags.as_mut().is_none_or(|growing| {
+        let bytes = chunks.output(View::WithoutTags).ready(ready);
+        growing.grown_within(bytes, left_to_read, charge)
+            || (scripts.take().is_some() && growing.grown_within(&[], left_to_read, charge))
+    });
+    if !without_tags_fits {
+        *without_tags = None;
+    }
+    let scripts_fit = scripts.as_mut().is_none_or(|growing| {
+        let bytes = chunks.output(View::Scripts).ready(ready);
+        growing.grown_within(bytes, left_to_read, charge)
+    });
+    if !scripts_fit {
+        *scripts = None;
     }
 }
 
@@ -308,6 +383,7 @@ mod tests {
     use debar_platform::input::InputError;
 
     use crate::byte_store::ProducedInMemory;
+    use crate::held_bytes::ProducedBytesHeld;
 
     fn page() -> Vec<u8> {
         let mut page = b"<html>".to_vec();
@@ -323,13 +399,17 @@ mod tests {
     fn every_view_in_one_pass(page: &Object<'_>) -> [Vec<u8>; 3] {
         let mut chunks = PageInChunks::new(
             page.clone(),
-            Output::kept(),
-            Output::kept(),
-            Output::kept(),
+            Output::new(),
+            Output::new(),
+            Output::new(),
             None,
         );
         while chunks.normalise_a_chunk(Reread::No).unwrap() {}
-        View::ALL.map(|view| chunks.output(view).take_all())
+        View::ALL.map(|view| chunks.output(view).ready(Ready::Every).to_vec())
+    }
+
+    fn no_room(_: Growth) -> Option<ChargedRoom> {
+        None
     }
 
     fn produced(
@@ -337,11 +417,29 @@ mod tests {
         view: View,
         normalising: Normalising,
         most_written: u64,
+        charge: &dyn Fn(Growth) -> Option<ChargedRoom>,
     ) -> (Vec<u8>, ProducedView) {
         let mut production = ProducedInMemory::default();
-        let produced =
-            produce_a_view(page, view, normalising, None, &mut production, most_written).unwrap();
+        let produced = produce_a_view(
+            page,
+            view,
+            normalising,
+            None,
+            &mut production,
+            most_written,
+            charge,
+        )
+        .unwrap();
         (production.bytes, produced)
+    }
+
+    const FIRST: Normalising = Normalising::First {
+        hold_without_tags: true,
+    };
+
+    fn taken(view: MeasuredView) -> Option<Vec<u8>> {
+        view.held
+            .map(|growing| growing.into_pieces().into_contiguous())
     }
 
     #[test]
@@ -349,13 +447,8 @@ mod tests {
         let page = Object::held(page(), WorkMeter::unlimited());
         let in_one_pass = every_view_in_one_pass(&page);
         for (view, expected) in View::ALL.into_iter().zip(in_one_pass) {
-            for normalising in [
-                Normalising::First {
-                    most_held_beside: 0,
-                },
-                Normalising::Again,
-            ] {
-                let (bytes, produced) = produced(&page, view, normalising, u64::MAX);
+            for normalising in [FIRST, Normalising::Again] {
+                let (bytes, produced) = produced(&page, view, normalising, u64::MAX, &no_room);
                 assert_eq!(bytes, expected);
                 assert_eq!(produced.length, ObjectBytes::length(expected.as_slice()));
             }
@@ -363,18 +456,30 @@ mod tests {
     }
 
     #[test]
+    fn the_first_pass_measures_the_later_views() {
+        let page = Object::held(page(), WorkMeter::unlimited());
+        let [_, without_tags, scripts] = every_view_in_one_pass(&page);
+
+        let (_, produced) = produced(&page, View::WithoutComments, FIRST, u64::MAX, &no_room);
+
+        let [measured_without_tags, measured_scripts] = produced.later;
+        assert!(measured_without_tags.held.is_none());
+        assert_eq!(
+            measured_without_tags.length,
+            ObjectBytes::length(without_tags.as_slice())
+        );
+        assert_eq!(
+            measured_scripts.length,
+            ObjectBytes::length(scripts.as_slice())
+        );
+    }
+
+    #[test]
     fn a_view_past_the_most_written_keeps_its_start_and_measures_its_whole_length() {
         let page = Object::held(page(), WorkMeter::unlimited());
         let [without_comments, ..] = every_view_in_one_pass(&page);
 
-        let (bytes, produced) = produced(
-            &page,
-            View::WithoutComments,
-            Normalising::First {
-                most_held_beside: 0,
-            },
-            100,
-        );
+        let (bytes, produced) = produced(&page, View::WithoutComments, FIRST, 100, &no_room);
 
         assert_eq!(bytes, without_comments[..100]);
         assert_eq!(
@@ -383,21 +488,100 @@ mod tests {
         );
     }
 
+    fn charged_within(
+        held: &ProducedBytesHeld,
+        most: u64,
+    ) -> impl Fn(Growth) -> Option<ChargedRoom> + '_ {
+        move |growth| {
+            (held.bytes().saturating_add(growth.bytes) <= most)
+                .then(|| ChargedRoom::charged_to(held, growth.bytes))
+        }
+    }
+
+    #[test]
+    fn the_views_held_beside_the_first_are_the_views_one_pass_normalises_and_are_charged() {
+        let page = Object::held(page(), WorkMeter::unlimited());
+        let [without_comments, without_tags, scripts] = every_view_in_one_pass(&page);
+        let held = ProducedBytesHeld::default();
+
+        let (bytes, produced) = produced(
+            &page,
+            View::WithoutComments,
+            FIRST,
+            u64::MAX,
+            &charged_within(&held, u64::MAX),
+        );
+
+        assert_eq!(bytes, without_comments);
+        let [held_without_tags, held_scripts] = produced.later;
+        let charged = held.bytes();
+        let held_without_tags = taken(held_without_tags).unwrap();
+        let held_scripts = taken(held_scripts).unwrap();
+        assert!(
+            charged
+                >= ObjectBytes::length(held_without_tags.as_slice())
+                    .saturating_add(ObjectBytes::length(held_scripts.as_slice()))
+        );
+        assert_eq!(held_without_tags, without_tags);
+        assert_eq!(held_scripts, scripts);
+        assert_eq!(held.bytes(), 0);
+    }
+
+    #[test]
+    fn the_scripts_are_let_go_before_the_page_without_tags_when_both_do_not_fit() {
+        let page = Object::held(page(), WorkMeter::unlimited());
+        let [_, without_tags, _] = every_view_in_one_pass(&page);
+        let mut alone = Pieces::default();
+        alone.extend_from_slice(&without_tags);
+        let held = ProducedBytesHeld::default();
+
+        let (_, produced) = produced(
+            &page,
+            View::WithoutComments,
+            FIRST,
+            u64::MAX,
+            &charged_within(&held, alone.capacity()),
+        );
+
+        let [held_without_tags, held_scripts] = produced.later;
+        assert!(held_scripts.held.is_none());
+        assert_eq!(taken(held_without_tags), Some(without_tags));
+    }
+
+    #[test]
+    fn a_page_without_tags_never_matched_is_not_held() {
+        let page = Object::held(page(), WorkMeter::unlimited());
+        let held = ProducedBytesHeld::default();
+
+        let (_, produced) = produced(
+            &page,
+            View::WithoutComments,
+            Normalising::First {
+                hold_without_tags: false,
+            },
+            u64::MAX,
+            &charged_within(&held, u64::MAX),
+        );
+
+        let [held_without_tags, held_scripts] = produced.later;
+        assert!(held_without_tags.held.is_none());
+        assert!(held_scripts.held.is_some());
+    }
+
     #[test]
     fn normalising_again_is_charged_as_the_first_pass_is() {
         let work = WorkMeter::unlimited();
         let page = Object::held(page(), work.clone());
 
+        produced(&page, View::WithoutComments, FIRST, u64::MAX, &no_room);
+        let charged_for_the_first = work.spent();
         produced(
             &page,
-            View::WithoutComments,
-            Normalising::First {
-                most_held_beside: u64::MAX,
-            },
+            View::WithoutTags,
+            Normalising::Again,
             u64::MAX,
+            &no_room,
         );
-        let charged_for_the_first = work.spent();
-        produced(&page, View::WithoutTags, Normalising::Again, u64::MAX);
         let charged_for_the_second = work.spent().saturating_sub(charged_for_the_first);
 
         assert!(charged_for_the_first > 0);
@@ -408,9 +592,14 @@ mod tests {
     fn normalising_again_stops_when_the_work_runs_out() {
         let measuring = WorkMeter::unlimited();
         let measured = Object::held(page(), measuring.clone());
-        produced(&measured, View::WithoutTags, Normalising::Again, u64::MAX);
-        let work = WorkMeter::allowing(measuring.spent() / 2);
-        let page = Object::held(page(), work);
+        produced(
+            &measured,
+            View::WithoutTags,
+            Normalising::Again,
+            u64::MAX,
+            &no_room,
+        );
+        let page = Object::held(page(), WorkMeter::allowing(measuring.spent() / 2));
         let mut production = ProducedInMemory::default();
 
         let normalised = produce_a_view(
@@ -420,51 +609,12 @@ mod tests {
             None,
             &mut production,
             u64::MAX,
+            &no_room,
         );
 
         assert!(matches!(
             normalised,
             Err(ModuleError::Input(InputError::WorkSpent))
         ));
-    }
-
-    #[test]
-    fn the_views_held_beside_the_first_are_the_views_one_pass_normalises() {
-        let page = Object::held(page(), WorkMeter::unlimited());
-        let [without_comments, without_tags, scripts] = every_view_in_one_pass(&page);
-
-        let (bytes, produced) = produced(
-            &page,
-            View::WithoutComments,
-            Normalising::First {
-                most_held_beside: u64::MAX,
-            },
-            u64::MAX,
-        );
-
-        assert_eq!(bytes, without_comments);
-        let [held_without_tags, held_scripts] = produced.held_beside;
-        assert_eq!(held_without_tags, Some(without_tags));
-        assert_eq!(held_scripts, Some(scripts));
-    }
-
-    #[test]
-    fn the_scripts_are_let_go_before_the_page_without_tags_when_both_do_not_fit() {
-        let page = Object::held(page(), WorkMeter::unlimited());
-        let [_, without_tags, _] = every_view_in_one_pass(&page);
-        let without_tags_length = ObjectBytes::length(without_tags.as_slice());
-
-        let (_, produced) = produced(
-            &page,
-            View::WithoutComments,
-            Normalising::First {
-                most_held_beside: without_tags_length,
-            },
-            u64::MAX,
-        );
-
-        let [held_without_tags, held_scripts] = produced.held_beside;
-        assert_eq!(held_without_tags, Some(without_tags));
-        assert!(held_scripts.is_none());
     }
 }
