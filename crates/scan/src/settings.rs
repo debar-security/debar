@@ -226,25 +226,49 @@ impl<'s> ScanSettings<'s> {
         let SpillSpace::Bounded(space) = self.limits.spill_space else {
             return None;
         };
+        let steps_one_scan_needs = self.steps_one_scan_needs()?;
+        let steps_kept = space.checked_div(STEP_BYTES)?;
+        match steps_one_scan_needs {
+            StepsNeeded::Unbounded => Some(SpillSpaceShortfall {
+                steps_kept,
+                steps_one_scan_needs,
+            }),
+            StepsNeeded::Bounded(needed) => (steps_kept < needed).then_some(SpillSpaceShortfall {
+                steps_kept,
+                steps_one_scan_needs,
+            }),
+        }
+    }
+
+    #[must_use]
+    pub fn disk_the_spill_space_lets_one_scan_take(&self) -> Option<u64> {
+        let Some(steps_one_scan_needs) = self.steps_one_scan_needs() else {
+            return Some(0);
+        };
+        match (self.limits.spill_space, steps_one_scan_needs) {
+            (SpillSpace::Bounded(space), _) => Some(space),
+            (SpillSpace::OneScansWorstCase, StepsNeeded::Bounded(needed)) => {
+                needed.checked_mul(STEP_BYTES)
+            }
+            (SpillSpace::OneScansWorstCase, StepsNeeded::Unbounded)
+            | (SpillSpace::Unbounded, _) => None,
+        }
+    }
+
+    fn steps_one_scan_needs(&self) -> Option<StepsNeeded> {
         let chunks_held = self
             .limits
             .most_produced_bytes_held?
             .checked_div(CHUNK_LENGTH)?;
-        let steps_kept = space.checked_div(STEP_BYTES)?;
         let Some(kept_bound) = self.kept_bound() else {
-            return Some(SpillSpaceShortfall {
-                steps_kept,
-                steps_one_scan_needs: StepsNeeded::Unbounded,
-            });
+            return Some(StepsNeeded::Unbounded);
         };
-        let steps_one_scan_needs = kept_bound
-            .div_ceil(CHUNK_LENGTH)
-            .saturating_sub(chunks_held)
-            .div_ceil(SLOTS_PER_STEP);
-        (steps_kept < steps_one_scan_needs).then_some(SpillSpaceShortfall {
-            steps_kept,
-            steps_one_scan_needs: StepsNeeded::Bounded(steps_one_scan_needs),
-        })
+        Some(StepsNeeded::Bounded(
+            kept_bound
+                .div_ceil(CHUNK_LENGTH)
+                .saturating_sub(chunks_held)
+                .div_ceil(SLOTS_PER_STEP),
+        ))
     }
 
     fn extent_the_spill_space_keeps(&self) -> Option<u64> {

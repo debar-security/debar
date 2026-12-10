@@ -596,3 +596,77 @@ fn debar_scan_and_debar_settings_warn_when_spill_space_is_below_one_scans_worst_
         "{REQUIREMENT}: {warned}"
     );
 }
+
+const MORE_THAN_ANY_DISK: &str = "1048576TiB";
+const MORE_THAN_ANY_DISK_IN_BYTES: &str = "1152921504606846976";
+
+fn warned_by_default_limits(arguments: &[&str]) -> String {
+    let output = debar_settings(arguments, &[]);
+    assert!(output.status.success());
+    let listed_out = String::from_utf8(output.stdout).unwrap();
+    assert!(listed_out.contains("spill.space = "));
+    String::from_utf8(output.stderr).unwrap()
+}
+
+#[test]
+fn debar_scan_and_debar_settings_warn_when_spill_directory_has_less_free_space_than_spill_space() {
+    const REQUIREMENT: &str = "debar scan And debar settings Warn When spill.directory Has Less Free Space Than spill.space";
+    let space = format!("--spill.space={MORE_THAN_ANY_DISK}");
+    let warned = warned_by_default_limits(&[&space]);
+    assert!(
+        warned.contains("warning")
+            && warned.contains("spill.directory")
+            && warned.contains("bytes free")
+            && warned.contains(MORE_THAN_ANY_DISK_IN_BYTES),
+        "{REQUIREMENT}: {warned}"
+    );
+
+    let warned = warned_by_default_limits(&[&format!("--limits.scan-size={MORE_THAN_ANY_DISK}")]);
+    assert!(
+        warned.contains("spill.directory") && warned.contains("auto"),
+        "{REQUIREMENT}: auto: {warned}"
+    );
+
+    let directory = scratch_directory("spill-free-space-warning").unwrap();
+    let missing_spill = directory.join("no-spill-directory");
+    let missing_setting = format!("--spill.directory={}", missing_spill.display());
+    let warned = warned_by_default_limits(&[&missing_setting]);
+    assert!(
+        warned.contains("spill.directory") && warned.contains(path_text(&missing_spill)),
+        "{REQUIREMENT}: unreadable: {warned}"
+    );
+
+    for quiet_arguments in [
+        &["--spill.space=16842752B"][..],
+        &["--spill.space=unbounded"][..],
+        &["--limits.scan-size=unbounded"][..],
+        &[space.as_str(), "--memory.produced-bytes=unbounded"][..],
+        &["--spill.space=unbounded", missing_setting.as_str()][..],
+    ] {
+        let quiet = warned_by_default_limits(quiet_arguments);
+        assert!(
+            !quiet.contains("spill.directory"),
+            "{REQUIREMENT}: {quiet_arguments:?}: {quiet}"
+        );
+    }
+
+    let missing_image = directory.join("no-image");
+    let scanned = directory.join("scanned");
+    write_file(&scanned, b"nothing to see").unwrap();
+    let output = Command::new(&release_binaries().unwrap().debar)
+        .env_clear()
+        .arg("scan")
+        .arg("--image")
+        .arg(&missing_image)
+        .arg(&space)
+        .arg(&scanned)
+        .output()
+        .unwrap();
+    let warned = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        warned.contains("warning")
+            && warned.contains("spill.directory")
+            && warned.contains(MORE_THAN_ANY_DISK_IN_BYTES),
+        "{REQUIREMENT}: debar scan: {warned}"
+    );
+}

@@ -1,5 +1,6 @@
 use std::ffi::OsString;
 use std::fmt;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use debar_image::{
@@ -7,7 +8,9 @@ use debar_image::{
     DEFAULT_PROGRAM_PROOF_STEPS, DEFAULT_PROGRAM_PROOF_VALUES, declared_image_length,
 };
 use debar_matching::UnwantedCategories;
-use debar_platform::filesystem::{BoundedReadError, read_file_of_at_most};
+use debar_platform::filesystem::{
+    BoundedReadError, free_bytes_for_this_user, read_file_of_at_most,
+};
 use debar_platform::mapped_file::{DeclaredLength, MappingRules};
 use debar_platform::spill::STEP_BYTES;
 use debar_platform::threads::{ThreadCount, cores_available};
@@ -269,9 +272,28 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug)]
 pub enum SettingsWarning {
     SpillSpaceBelowOneScansWorstCase(SpillSpaceShortfall),
+    SpillDirectoryFreeSpaceBelowSpillSpace(SpillDirectoryShortOfSpace),
+    SpillDirectoryFreeSpaceUnread {
+        spill_directory: PathBuf,
+        reason: io::Error,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpillDirectoryShortOfSpace {
+    pub spill_directory: PathBuf,
+    pub free_bytes: u64,
+    pub spill_space_bytes: u64,
+    pub spill_space_written: SpillSpaceWritten,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpillSpaceWritten {
+    Auto,
+    Bounded,
 }
 
 impl fmt::Display for SettingsWarning {
@@ -294,6 +316,27 @@ impl fmt::Display for SettingsWarning {
                     ),
                 }
             }
+            Self::SpillDirectoryFreeSpaceBelowSpillSpace(short) => {
+                let spill_space = match short.spill_space_written {
+                    SpillSpaceWritten::Auto => "spill.space at auto, one scan's worst case,",
+                    SpillSpaceWritten::Bounded => "spill.space",
+                };
+                write!(
+                    formatter,
+                    "spill.directory {} has {} bytes free for this user, less than the {} bytes {spill_space} lets one scan's spill take, so a scan can fail with spill-disk-full",
+                    short.spill_directory.display(),
+                    short.free_bytes,
+                    short.spill_space_bytes
+                )
+            }
+            Self::SpillDirectoryFreeSpaceUnread {
+                spill_directory,
+                reason,
+            } => write!(
+                formatter,
+                "the free space of spill.directory {} cannot be read, so it is not compared with spill.space: {reason}",
+                spill_directory.display()
+            ),
         }
     }
 }
@@ -660,11 +703,39 @@ impl EffectiveSettings {
 
     #[must_use]
     pub fn warnings(&self) -> Vec<SettingsWarning> {
-        self.scan_settings()
-            .spill_space_shortfall()
+        let scan = self.scan_settings();
+        scan.spill_space_shortfall()
             .map(SettingsWarning::SpillSpaceBelowOneScansWorstCase)
             .into_iter()
+            .chain(self.spill_directory_short_of_space(&scan))
             .collect()
+    }
+
+    fn spill_directory_short_of_space(&self, scan: &ScanSettings<'_>) -> Option<SettingsWarning> {
+        let spill_space_bytes = scan
+            .disk_the_spill_space_lets_one_scan_take()
+            .filter(|bytes| *bytes > 0)?;
+        let spill_space_written = match scan.limits.spill_space {
+            SpillSpace::OneScansWorstCase => SpillSpaceWritten::Auto,
+            SpillSpace::Bounded(_) | SpillSpace::Unbounded => SpillSpaceWritten::Bounded,
+        };
+        let spill_directory = self.command_settings().spill_directory;
+        match free_bytes_for_this_user(&spill_directory) {
+            Ok(free_bytes) => (free_bytes < spill_space_bytes).then_some({
+                SettingsWarning::SpillDirectoryFreeSpaceBelowSpillSpace(
+                    SpillDirectoryShortOfSpace {
+                        spill_directory,
+                        free_bytes,
+                        spill_space_bytes,
+                        spill_space_written,
+                    },
+                )
+            }),
+            Err(unread) => Some(SettingsWarning::SpillDirectoryFreeSpaceUnread {
+                spill_directory,
+                reason: unread.reason,
+            }),
+        }
     }
 
     #[must_use]
