@@ -20,6 +20,14 @@ pub mod command_line {
     pub use debar_platform::command_line::{arguments, environment_variables};
 }
 
+pub mod confinement {
+    pub use debar_platform::process::{
+        Confinement, InheritedDescriptors, MissingFilter, OnlyTheStandardStreams, ProcessError,
+        ScannerReach, close_the_inherited_descriptors, confine_this_scanner,
+    };
+    pub use debar_platform::spill::{PrivateSpillDirectory, SpillSetupError};
+}
+
 pub mod directory {
     pub use debar_platform::directory::{Directory, Entries, Entry, EntryKind, OpenFileError};
     pub use debar_platform::filesystem::FileIdentity;

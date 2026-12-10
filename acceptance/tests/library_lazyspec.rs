@@ -101,6 +101,13 @@ fn without_path(mut record: Json) -> Json {
     record
 }
 
+fn without_confinement(mut record: Json) -> Json {
+    if let Some(fields) = record.as_object_mut() {
+        fields.remove("confinement");
+    }
+    record
+}
+
 fn debar_scan_records(image: &Path, paths: &[&Path]) -> Checked<Vec<Json>> {
     let output = Command::new(&release_binaries()?.debar)
         .env_clear()
@@ -143,12 +150,30 @@ fn paths_handed_to_the_library_get_the_records_debar_scan_writes_for_them() -> C
     let scanner = Scanner::new(&opened_image, settings(&[])?)?;
     let per_scan = scanner.per_scan_settings(&[])?;
 
-    let mut by_the_library = results_of_paths(&per_scan, vec![walked.clone(), detected])?
+    let written_by_the_library = results_of_paths(&per_scan, vec![walked.clone(), detected])?
         .iter()
         .map(record)
         .collect::<Checked<Vec<Json>>>()?;
-    let mut by_debar_scan =
-        debar_scan_records(&compiled.image, &[&walked, &walked.join("detected")])?;
+    let confinements: Vec<&Json> = written_by_the_library
+        .iter()
+        .filter_map(|written| written.get("confinement"))
+        .collect();
+    assert!(
+        !confinements.is_empty()
+            && confinements
+                .iter()
+                .all(|in_force| *in_force == "unconfined"),
+        "{REQUIREMENT}: nothing confines this test's own process: {written_by_the_library:?}"
+    );
+    let mut by_the_library: Vec<Json> = written_by_the_library
+        .into_iter()
+        .map(without_confinement)
+        .collect();
+    let mut by_debar_scan: Vec<Json> =
+        debar_scan_records(&compiled.image, &[&walked, &walked.join("detected")])?
+            .into_iter()
+            .map(without_confinement)
+            .collect();
     by_the_library.sort_by_key(ToString::to_string);
     by_debar_scan.sort_by_key(ToString::to_string);
     assert_eq!(by_the_library.len(), 4, "{REQUIREMENT}: {by_the_library:?}");

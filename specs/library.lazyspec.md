@@ -10,7 +10,7 @@ What a program linking the `debar` crate observes: a `Scanner` over an image and
 
 ## Paths Handed To The Library Get The Records debar scan Writes For Them
 
-- Each file a path names, and each regular file under a directory it names, gets the record `debar scan` writes for it, image and settings digests included.
+- Each file a path names, and each regular file under a directory it names, gets the record `debar scan` writes for it, image and settings digests included, but for its `confinement`, which names the confinement in force in the process that scanned it.
 - A link or an entry that is not a file met inside a directory gets the skipped record `debar scan` writes for it, and nothing it points to is read.
 
 ## An Opened File Gets The Result Its Path Gets

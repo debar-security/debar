@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use debar_image::Image;
 use debar_platform::input::{InputError, ScannedFile};
+use debar_platform::process::ConfinementInForce;
 use debar_platform::spill::Shortage;
 use debar_platform::threads::{Continue, ThreadCount, ThreadsError, each_as_it_finishes};
 use debar_platform::walk::{SkipReason, WalkFailure, Walked, walk};
@@ -553,6 +554,15 @@ fn unwalked_result(path: PathBuf, failure: &WalkFailure) -> FileResult {
 pub struct Provenance {
     pub image: String,
     pub settings: String,
+    pub confinement: ConfinementInForce,
+    pub newer_image_refused: Option<String>,
+}
+
+const fn confinement_word(confinement: ConfinementInForce) -> &'static str {
+    match confinement {
+        ConfinementInForce::Confined => "confined",
+        ConfinementInForce::Unconfined => "unconfined",
+    }
 }
 
 #[must_use]
@@ -609,6 +619,13 @@ pub fn json_line(result: &FileResult, provenance: &Provenance) -> String {
     }
     record.insert("image".to_owned(), json!(provenance.image));
     record.insert("settings".to_owned(), json!(provenance.settings));
+    record.insert(
+        "confinement".to_owned(),
+        json!(confinement_word(provenance.confinement)),
+    );
+    if let Some(refused) = &provenance.newer_image_refused {
+        record.insert("newer_image_refused".to_owned(), json!(refused));
+    }
     Value::Object(record)
         .to_string()
         .chars()
@@ -668,10 +685,18 @@ pub fn text_line(result: &FileResult, provenance: &Provenance) -> String {
     }
     let _ = write!(
         line,
-        " [image {}, settings {}]",
+        " [image {}, settings {}, {}]",
         escaped_for_text(&provenance.image),
-        escaped_for_text(&provenance.settings)
+        escaped_for_text(&provenance.settings),
+        confinement_word(provenance.confinement)
     );
+    if let Some(refused) = &provenance.newer_image_refused {
+        let _ = write!(
+            line,
+            " [newer image refused: {}]",
+            escaped_for_text(refused)
+        );
+    }
     line
 }
 
@@ -842,7 +867,31 @@ mod tests {
         Provenance {
             image: String::new(),
             settings: String::new(),
+            confinement: ConfinementInForce::Confined,
+            newer_image_refused: None,
         }
+    }
+
+    #[test]
+    fn a_result_names_a_newer_image_refused_beside_the_image_in_use() {
+        let result = FileResult::Skipped {
+            path: PathBuf::from("p"),
+            reason: SkipReason::Link,
+        };
+        let refused = Provenance {
+            image: "in-use".to_owned(),
+            newer_image_refused: Some(HOSTILE.to_owned()),
+            ..provenance()
+        };
+        let parsed: Value = serde_json::from_str(&json_line(&result, &refused)).unwrap();
+        assert_eq!(parsed["image"], "in-use");
+        assert_eq!(parsed["newer_image_refused"], HOSTILE);
+        let text = text_line(&result, &refused);
+        assert!(text.contains("[image in-use, "), "{text}");
+        assert!(text.contains("[newer image refused: "), "{text}");
+        assert!(!text.contains('\u{1b}'), "{text}");
+        let unrefused: Value = serde_json::from_str(&json_line(&result, &provenance())).unwrap();
+        assert!(unrefused.get("newer_image_refused").is_none());
     }
 
     #[test]
@@ -905,7 +954,7 @@ mod tests {
         assert_eq!(parsed["findings"][0]["setting"], "limits.file-size");
         assert_eq!(
             text_line(&result, &provenance()),
-            "\"p\": detected Found (error: failed) (not scanned: limits.file-size) [image , settings ]"
+            "\"p\": detected Found (error: failed) (not scanned: limits.file-size) [image , settings , confined]"
         );
     }
 
@@ -963,7 +1012,7 @@ mod tests {
         assert_eq!(parsed["detections"][0]["name"], "Found");
         assert_eq!(
             text_line(&result, &provenance()),
-            "\"p\": error: full (partial: Found) [image , settings ]"
+            "\"p\": error: full (partial: Found) [image , settings , confined]"
         );
     }
 
