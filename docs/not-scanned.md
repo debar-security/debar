@@ -62,14 +62,14 @@ Sections are in two groups: what is not planned, then what is not built yet.
 ## PNG pictures whose decoder needs more than memory.picture leaves
 
 - **What**: A PNG picture whose decoder's own allocations, such as an inflated colour profile or text chunks, would exceed what `memory.picture` leaves after Debar's own working rows. The decoder is given half of what remains, never more than the reference's 512 MiB bound; this is reached only near a profile or text chunks of 1 GiB or more under the 2 GiB default.
-- **What Debar does instead**: The picture is not decoded and gets no hash, though the reference scanner might hash it. The file is not wholly scanned: a `not-scanned` finding with `limit` `picture` and `setting` `memory.picture` (`specs/image-fuzzy-hashes.lazyspec.md`, "A Picture Larger Than memory.picture Allows Is Not Decoded, And The Setting Is Named"). Raising `memory.picture` decodes it.
+- **What Debar does instead**: The picture is not decoded and gets no hash, though the reference scanner might hash it. The file is not wholly scanned: a `not-scanned` finding with `limit` `picture` and `setting` `memory.picture` (`specs/picture-fingerprints.lazyspec.md`, "A Picture Larger Than memory.picture Allows Is Not Decoded, And The Setting Is Named"). Raising `memory.picture` decodes it.
 - **Why**: Not planned: every decoder allocation is held to the memory the setting promises, and a picture refused by it is named, never silently left unhashed.
 - **Status**: Not planned. The owner accepted it on 2026-12-11; a setting decides it.
 
 ## Pictures left unhashed by matching.picture-hashes
 
 - **What**: Every PNG or GIF picture a loaded signature could test, when `matching.picture-hashes` is off.
-- **What Debar does instead**: No picture is decoded. Each one is named: a `not-scanned` finding with `what` `fact`, `fact` `picture-fingerprint`, `cause` `setting` and `setting` `matching.picture-hashes`, so its file is not wholly scanned (`specs/image-fuzzy-hashes.lazyspec.md`, "matching.picture-hashes Off Decodes No Picture And Names Each One").
+- **What Debar does instead**: No picture is decoded. The pictures left are named, at any depth, in a `not-scanned` finding with `what` `fact`, `fact` `picture-fingerprint`, `cause` `setting` and `setting` `matching.picture-hashes`, so its file is not wholly scanned (`specs/picture-fingerprints.lazyspec.md`, "matching.picture-hashes Off Decodes No Picture And Names The Pictures Left").
 - **Why**: Not planned: the setting exists to switch the decoders off, and what it leaves unchecked is reported.
 - **Status**: Not planned. The owner kept each picture named on 2026-12-11; a setting decides it.
 
@@ -230,7 +230,7 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 ## Image hashes
 
-- **What**: Decoding a JPEG, TIFF or BMP picture to compute the fuzzy hash that some signatures test. PNG and GIF pictures are decoded and their hash matched (`specs/image-fuzzy-hashes.lazyspec.md`).
+- **What**: Decoding a JPEG, TIFF or BMP picture to compute the fuzzy hash that some signatures test. PNG and GIF pictures are decoded and their hash matched (`specs/picture-fingerprints.lazyspec.md`).
 - **What Debar does instead**: The picture is matched as its encoded bytes; signatures that test its hash cannot match. When a loaded signature could test it, the file is not wholly scanned: a `not-scanned` finding with `what` `fact`, `fact` `picture-fingerprint` and `cause` `not-built`.
 - **Why**: Not built yet. Designed in `architecture-overview/image-fuzzy-hash.md`, built under [#325](https://github.com/debar-security/debar/issues/325).
 - **Status**: PNG and GIF done; JPEG, TIFF and BMP not yet. [#325](https://github.com/debar-security/debar/issues/325).

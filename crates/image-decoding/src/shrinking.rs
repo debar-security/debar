@@ -240,13 +240,17 @@ impl ShrinkingPlan {
 
     pub(crate) fn start(self) -> Shrinking {
         let across_weights = self.across_spans.map(|span| self.across.weights(span));
+        let held = match self.path {
+            Path::Held => Vec::with_capacity(usize::try_from(self.size.pixels()).unwrap_or(0)),
+            Path::Empty | Path::Copied | Path::Streamed => Vec::new(),
+        };
         Shrinking {
             plan: self,
             across_weights,
             next_row: 0,
             open: VecDeque::new(),
             next_output: 0,
-            held: Vec::new(),
+            held,
             shrunken: [[0; SIDE]; SIDE],
         }
     }

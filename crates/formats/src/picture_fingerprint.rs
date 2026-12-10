@@ -63,7 +63,7 @@ pub fn fingerprint_picture(
             work.charge_bytes_within_the_budget(ByteWork::Read, 0)?;
         }
     }
-    let mut reader = ObjectReader::new(object);
+    let mut reader = ObjectReader::new(object, Parsing::of(format));
     let outcome = picture_fingerprint(
         format,
         &mut reader,
@@ -77,6 +77,7 @@ pub fn fingerprint_picture(
                 shrinking_terms: picture.shrinking_terms,
                 kernel_evaluations: picture.kernel_evaluations,
                 profile_bytes_inflated: picture.inflated_bytes,
+                ..PictureCounts::NONE
             }))
         },
     );
@@ -99,8 +100,39 @@ pub fn fingerprint_picture(
     }
 }
 
+#[derive(Clone, Copy)]
+enum Parsing {
+    Png,
+    Gif,
+}
+
+impl Parsing {
+    const fn of(format: PictureFormat) -> Self {
+        match format {
+            PictureFormat::Gif => Self::Gif,
+            PictureFormat::Png | PictureFormat::Jpeg | PictureFormat::Tiff | PictureFormat::Bmp => {
+                Self::Png
+            }
+        }
+    }
+
+    fn counts_for(self, bytes: u64) -> PictureCounts {
+        match self {
+            Self::Png => PictureCounts {
+                png_bytes_parsed: bytes,
+                ..PictureCounts::NONE
+            },
+            Self::Gif => PictureCounts {
+                gif_bytes_parsed: bytes,
+                ..PictureCounts::NONE
+            },
+        }
+    }
+}
+
 struct ObjectReader<'r, 'o> {
     object: &'r Object<'o>,
+    parsing: Parsing,
     position: u64,
     buffer: Vec<u8>,
     buffer_start: u64,
@@ -108,9 +140,10 @@ struct ObjectReader<'r, 'o> {
 }
 
 impl<'r, 'o> ObjectReader<'r, 'o> {
-    fn new(object: &'r Object<'o>) -> Self {
+    fn new(object: &'r Object<'o>, parsing: Parsing) -> Self {
         Self {
             object,
+            parsing,
             position: 0,
             buffer: Vec::new(),
             buffer_start: 0,
@@ -135,7 +168,14 @@ impl<'r, 'o> ObjectReader<'r, 'o> {
         let buffer = &mut self.buffer;
         let read = object
             .work()
-            .uncharged_while(|| object.read_at(position, buffer));
+            .charge_setup_within_the_budget(SetupWork::PictureFingerprint(
+                self.parsing.counts_for(as_u64(wanted)),
+            ))
+            .and_then(|()| {
+                object
+                    .work()
+                    .uncharged_while(|| object.read_at(position, buffer))
+            });
         match read {
             Ok(()) => {
                 self.buffer_start = position;

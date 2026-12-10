@@ -1,5 +1,8 @@
 #![forbid(unsafe_code)]
 
+#[path = "builders/pictures.rs"]
+mod pictures;
+
 use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::io::{BufRead as _, BufReader};
@@ -11,9 +14,6 @@ use std::time::Duration;
 
 use acceptance::cabinet::{Compression, File as CabFile, Folder as CabFolder, cabinet};
 use acceptance::ole2_document::{Node, ole2_document};
-use acceptance::picture_files::{
-    STUDY_PNG_FINGERPRINT, png_beyond_the_reference_bound, truncated_png,
-};
 use acceptance::rtf_document::{ole1_object, package};
 use acceptance::seven_zip_archive::{
     Archive, Entry as SevenZipEntry, Folder, Method as SevenZipMethod, seven_zip_archive,
@@ -24,6 +24,7 @@ use acceptance::{
     CompiledImage, Outcome, compile, lowercase_hex, release_binaries, scratch_directory, write_file,
 };
 use md5::{Digest as _, Md5};
+use pictures::{STUDY_PNG_FINGERPRINT, png_beyond_the_reference_bound, study_fixture};
 use serde_json::Value;
 
 type Checked<T> = Outcome<T>;
@@ -1863,7 +1864,11 @@ fn a_picture_without_a_hash_is_named(requirement: &str) -> Checked<()> {
     )?;
     let compiled = compile(&databases, &directory, "loose")?;
     for (name, contents, cause) in [
-        ("truncated-png", truncated_png(), "damage"),
+        (
+            "truncated-png",
+            study_fixture("png-truncated-idat-96x64.png"),
+            "damage",
+        ),
         (
             "png-beyond-the-reference-bound",
             png_beyond_the_reference_bound(),

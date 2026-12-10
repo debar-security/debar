@@ -1,10 +1,10 @@
 # Image fuzzy hash
 
-How Debar computes the fact that image fuzzy hash subsignatures test (issue #325, roadmap piece 6). Nothing here is built yet. What it promises is written as requirements in `specs/` by the slices that build it (below). Every statement about what the reference scanner does, and every figure behind a default, has its evidence in the study folder's note "Image fuzzy hash exactly" (`image-fuzzy-hash.md` in the format's `knowledge/`, with the image sections of `format-modules-other.md`), cited below by its section letters; this file says only what Debar does and why.
+How Debar computes the fact that image fuzzy hash subsignatures test (issue #325, roadmap piece 6). PNG and GIF are built; JPEG, TIFF and BMP are not yet. What it promises is written as requirements in `specs/picture-fingerprints.lazyspec.md` by the slices that build it (below). Every statement about what the reference scanner does, and every figure behind a default, has its evidence in the study folder's note "Image fuzzy hash exactly" (`image-fuzzy-hash.md` in the format's `knowledge/`, with the image sections of `format-modules-other.md`), cited below by its section letters; this file says only what Debar does and why.
 
 ## What exists, and what is missing
 
-The signature-format part already compiles every image fuzzy hash subsignature into the image (a sorted table per signature group), and matching already counts one, once per report window, when the scan hands it an object's hash (`debar-matching`, `PatternRequest::image_fuzzy_hash`). The scan core hands it `None` for every object. So a signature that tests an image's hash never matches, and nothing reports that: an image the databases could have detected reads as nothing found (`docs/not-scanned.md`, "Image hashes").
+The signature-format part already compiles every image fuzzy hash subsignature into the image (a sorted table per signature group), and matching already counts one, once per report window, when the scan hands it an object's hash (`debar-matching`, `PatternRequest::image_fuzzy_hash`). The scan core hands it the fingerprint of every PNG and GIF a loaded signature could test, and names every JPEG, TIFF and BMP it could test as not scanned with cause `not-built` (`docs/not-scanned.md`, "Image hashes").
 
 The pinned databases hold 109 such signatures, each a single subsignature with the expression `0`, half with the any-kind target and half with the graphics target. Their names point at lure images inside Office documents, so the images that matter arrive mostly as members of archives and documents, not as files on their own.
 
@@ -106,11 +106,12 @@ Decoding is charged like every other decode ("Every Stage That Works On Scanned 
 
 - every format: a share per byte of the object read, and a share per decoded pixel, covering decoding, conversion, resampling and the DCT; a picture of fewer than 32 rows, whose vertical sums are formed as the horizontal pass asks for them, is charged for each time it forms one;
 - JPEG: a share per block per scan, since each scan of a progressive picture walks its blocks again, and a scan can be a few bytes. The decoder refuses more than 100 scans (note B4); Debar counts them first by walking the JPEG's markers itself, a walk bounded by the object's length and charged per byte, so a baseline picture is not charged as if it had 100;
-- any other loop whose count the input controls, found while building each format (strips in a TIFF, extension blocks in a GIF, compressed text and profile chunks a PNG decoder inflates), with its own share.
+- any other loop whose count the input controls, found while building each format (strips in a TIFF, extension blocks in a GIF, compressed text and profile chunks a PNG decoder inflates), with its own share;
+- every format: a share per encoded byte handed to its decoder, charged as each block is handed over, for the work bytes do without giving pixels: 160 instructions a byte for PNG (text chunks are the dearest) and 1,100 for GIF (an LZW clear code costs about 340 instructions, and a byte holds up to eight thirds of a code).
 
 Each share is a constant measured on the slowest supported runner on adversarial fixtures (the largest picture per byte, 100 scans, the most strips), as the program-work charge was. A requirement proves the formula: over the fixtures and the fuzz corpus, no decode's measured instructions exceed its charge at the rate the scan time limit's unit stands for. Uncharged work over an input-controlled size is unbounded, so a loop the formula misses fails that requirement, and the format does not merge until it is charged.
 
-Charged up front, the limit is reached before a decode, never during one. The verdict is the reference's: a hash the time limit cannot pay for is a hash whose detection the reference loses too, since it finishes the hash and then stops before the lookup (note A5). A decoder that loops inside its own code is what the fuzz targets and the cost requirement hunt for; the `daemon.scan-wall-time` watchdog stays the last line, as for every module.
+The pixels are charged once the header is read and checked against the reference's size bound, so a picture past that bound is refused before it is charged; the bytes are charged as they are handed to the decoder. The limit is reached before a decode's pixels, or between blocks of its bytes. The verdict is the reference's: a hash the time limit cannot pay for is a hash whose detection the reference loses too, since it finishes the hash and then stops before the lookup (note A5). A decoder that loops inside its own code is what the fuzz targets and the cost requirement hunt for; the `daemon.scan-wall-time` watchdog stays the last line, as for every module.
 
 ### Only when a signature can observe it
 
@@ -145,7 +146,8 @@ Every image Debar does not hash, when the image holds a signature that could obs
 | Why there is no hash | Cause | Native verdict with nothing detected | Comparison report |
 | --- | --- | --- | --- |
 | Not built yet (until slice 1 below lands, and for each format until its slice lands) | `not-built` | not wholly scanned | nothing found |
-| Its picture needs more than `memory.picture` has left, or more work than `limits.scan-time` has left, or `matching.picture-hashes` is off | `setting`, naming the setting | not wholly scanned, the setting named | nothing found; the reference hashes it |
+| Its picture needs more than `memory.picture` has left, or more work than `limits.scan-time` has left | the limit reached, naming its setting (`picture` for `memory.picture`) | not wholly scanned, the setting named | nothing found; the reference hashes it |
+| `matching.picture-hashes` is off | `setting`, naming the setting | not wholly scanned, the setting named | nothing found; the reference hashes it |
 | A PNG, GIF, TIFF or BMP failed on damaged data, a JPEG of more than 100 scans, or a decoder panicked | `damage`, with a `broken-structure` finding | not wholly scanned | nothing found, as the reference |
 | A variant the decoder does not read (12-bit, arithmetic or lossless JPEG; palette, YCbCr or old-JPEG TIFF), or a picture over the reference's own size bound (step 2) | `unsupported` | not wholly scanned | nothing found, as the reference |
 | The databases' engine switch for image fingerprints, or for that kind, is off | `not-built`, as for other content the databases switch off (`docs/beyond-the-reference.md`) | not wholly scanned | nothing found, as the reference |
@@ -157,20 +159,16 @@ Compatibility mode reports as the reference does: no alert for any of these, exc
 
 ## Requirements
 
-The build writes them, through `/lazyspec`, into a new `specs/image-fuzzy-hashes.lazyspec.md` married to `crates/scan/tests/image_fuzzy_hashes_lazyspec.rs` (or the acceptance crate where the comparison fixtures need the release binary), each in the slice that makes it true:
+They are written, through `/lazyspec`, in `specs/picture-fingerprints.lazyspec.md`, married to `acceptance/tests/picture_fingerprints_lazyspec.rs`, each in the slice that makes it true. PNG and GIF hold every one of them. What each later slice adds to them:
 
-- **An Image's Fuzzy Hash Is Matched By The Signatures That Test It**: an image of each supported format, top-level and inside a ZIP, an Office document and a mail, is detected by a signature carrying its hash; the same image changed by one pixel level where its hash changes is not; the count is one per report window.
-- **An Image Is Hashed From Its First Picture Whatever Follows It**: an animated GIF, an animated PNG, a multi-page TIFF and an image with appended bytes give the hash of their first picture.
-- **An Image Is Hashed Only When Its Bytes Are A Format It Is Typed As**: a BMP is hashed as `Graphics`; a JPEG 2000 file, a `GIF` mark of an unknown version and an `MM` mark that is not TIFF get no hash and no record.
-- **A Damaged Image Gives The Hash Of What Decodes, Or None**: the study's damaged fixtures give exactly the reference's result: a truncated or corrupt JPEG its partly grey picture's hash, a truncated PNG, GIF, TIFF or BMP none, a JPEG of 100 scans a hash and one of 101 none.
-- **An Image's Hash Is The Same On Every Platform**: the fixtures give the same hashes on CI's x86_64 runner, which has AVX2, and its arm64 runner, and Debar's filter sine equals the study's recorded values.
-- **Every Picture The Reference Fingerprints Is Fingerprinted At The Default Settings**: the study's cost cases (a 13,000 × 13,000 PNG, an 11,500 × 11,500 GIF screen, a 23,000 × 23,000 grey JPEG) give the reference's hashes; a picture past the reference's size bound gives none.
-- **A Streamed Picture Holds Memory For Its Width, Not Its Height**: a PNG of 65,535 × 65,535 declared in a few hundred bytes is decoded holding under 4 MiB.
-- **A Picture Larger Than memory.picture Allows Is Not Decoded, And The Setting Is Named**: refused before any allocation.
-- **matching.picture-hashes Off Decodes No Picture And Names Each One**.
-- **Decoding An Image Never Costs More Than It Is Charged**: the cost requirement above, per format, with the adversarial fixtures named (largest picture per byte, most progressive scans, most strips).
-- **An Image Is Decoded Only When A Loaded Signature Tests Its Hash**: with no image hash signature loaded, an image costs what it costs today.
-- **An Image Debar Does Not Hash Leaves Its File Not Wholly Scanned**: one case per cause in the report table above, the verdict and the record named.
+- **A Picture's Fingerprint Is Matched By The Signatures That Test It**: a picture of the new format, top-level and inside a ZIP.
+- **Every Picture The Reference Fingerprints Is Fingerprinted At The Default Settings**: the new format's study fixtures, and the study's cost cases (a 13,000 × 13,000 PNG, an 11,500 × 11,500 GIF screen, a 23,000 × 23,000 grey JPEG), each giving the reference's fingerprint.
+- **A Picture Is Fingerprinted From Its First Frame Whatever Follows It**: an animated PNG and a multi-page TIFF.
+- **A Picture Is Fingerprinted Only When Its Bytes Are A Format It Is Typed As**: a BMP fingerprinted as `Graphics`; a JPEG 2000 file and an `MM` mark that is not TIFF get no fingerprint and no record.
+- **A Damaged Picture Gives The Fingerprint Of What Decodes, Or None**: a truncated or corrupt JPEG its partly grey picture's fingerprint, a truncated TIFF or BMP none, a JPEG of 100 scans a fingerprint and one of 101 none.
+- **A Streamed Picture Holds Memory For Its Width, Not Its Height**: a PNG of 65,535 × 65,535 declared in a few hundred bytes decoded holding under 4 MiB.
+- **Decoding A Picture Never Costs More Than It Is Charged**: the new format's adversarial fixtures (largest picture per byte, most progressive scans, most strips).
+- **A Picture Debar Does Not Fingerprint Leaves Its File Not Wholly Scanned**: the new format's causes, its `not-built` case leaving.
 
 `docs/not-scanned.md` "Image hashes" changes with each slice, and leaves the page when the last format lands; `docs/beyond-the-reference.md` gains an entry only if point 6 makes Debar detect more than one of the reference's builds.
 
@@ -191,10 +189,10 @@ Debar's side reports each object's hash in the comparison report, so a differenc
 
 Each slice is one pull request a reviewer can check end to end, after this design is approved.
 
-1. **The record.** With no decoding yet, every image object, when a loaded signature could observe its hash, gets the `not-built` record, so files stop reading as nothing found. It closes the reporting half of #325 at once and is small.
-2. **The steps after decoding, and PNG.** The `debar-image-decoding` crate with the dependency, its bans, its layer and its unsafe reviews; Debar's grey, resampling, DCT and bits proved bit for bit against the pinned crates; PNG decoded row by row through the reader into the streamed resampling (and interlaced PNG into the grey picture), bounded by `memory.picture` and charged, with its fuzz target and fixtures; the hash handed to matching. PNG first because it is the most common lure format and its decoder the simplest to bound.
+1. **The record** (built). With no decoding yet, every image object, when a loaded signature could observe its hash, gets the `not-built` record, so files stop reading as nothing found. It closes the reporting half of #325 at once and is small.
+2. **The steps after decoding, PNG and GIF** (built). The `debar-image-decoding` crate with the dependency, its bans, its layer and its unsafe reviews; Debar's grey, resampling, DCT and bits proved bit for bit against the pinned crates; PNG decoded row by row through the reader into the streamed resampling (and interlaced PNG into the grey picture), bounded by `memory.picture` and charged, with its fuzz target and fixtures; the hash handed to matching. PNG first because it is the most common lure format and its decoder the simplest to bound; GIF beside it, since its decoder gives rows the same way.
 3. **JPEG**, with the marker walk, the per-scan charge, the AVX2 measurement of point 6 and its fuzz targets.
-4. **GIF and BMP**, together: both small; BMP with Debar's own row reader and its differential fuzz target against the image crate's decoder.
+4. **BMP**, with Debar's own row reader and its differential fuzz target against the image crate's decoder.
 5. **TIFF**, with its compressions (the second JPEG decoder and the fax decoder among them) and the damaged-Deflate check of the `miniz_oxide` difference.
 
 The slices after 1 can run in parallel once slice 2 has merged the crate and the post-decode steps, each in its own worktree; they share only the crate's one entry point and the charge formula's shape.

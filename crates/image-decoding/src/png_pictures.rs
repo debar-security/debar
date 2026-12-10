@@ -100,6 +100,13 @@ pub(crate) fn png_fingerprint<R: BufRead + Seek, E>(
         height: header.height,
     };
     let interlaced = header.interlaced;
+    if size.pixels().saturating_mul(least_expanded_bytes_per_pixel(
+        header.color_type,
+        header.bit_depth,
+    )) > REFERENCE_PICTURE_BOUND
+    {
+        return Err(NoFingerprint::Refused(Refusal::BeyondTheReferenceBound));
+    }
     let plan = ShrinkingPlan::new(size, !interlaced);
     let decoder_rows = u64::from(size.width)
         .saturating_mul(LARGEST_SAMPLE_BYTES)
@@ -257,6 +264,20 @@ fn compressed_profile_bytes<R: Read + Seek, E>(reader: &mut R) -> Result<u64, No
             .saturating_add(length)
             .saturating_add(CHUNK_TAIL_LENGTH);
     }
+}
+
+fn least_expanded_bytes_per_pixel(colour: ColorType, depth: BitDepth) -> u64 {
+    let samples = match colour {
+        ColorType::Grayscale => 1_u64,
+        ColorType::GrayscaleAlpha => 2,
+        ColorType::Rgb | ColorType::Indexed => 3,
+        ColorType::Rgba => 4,
+    };
+    let sample_bytes = match depth {
+        BitDepth::Sixteen if colour != ColorType::Indexed => 2,
+        BitDepth::One | BitDepth::Two | BitDepth::Four | BitDepth::Eight | BitDepth::Sixteen => 1,
+    };
+    samples.saturating_mul(sample_bytes)
 }
 
 fn layout_of<E>((colour, depth): (ColorType, BitDepth)) -> Result<PixelLayout, NoFingerprint<E>> {

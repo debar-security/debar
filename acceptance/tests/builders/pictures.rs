@@ -1,5 +1,5 @@
-#![forbid(unsafe_code)]
 #![allow(
+    dead_code,
     clippy::arithmetic_side_effects,
     clippy::as_conversions,
     clippy::cast_possible_truncation,
@@ -10,13 +10,11 @@
 )]
 
 use std::collections::BTreeMap;
-use std::io::Cursor;
 
-use debar_image_decoding::{NoFingerprint, PictureFormat, PictureWork, picture_fingerprint};
 use sha2::{Digest, Sha256};
 
-type Pixel = Vec<u32>;
-type Rows = Vec<Vec<Pixel>>;
+pub type Pixel = Vec<u32>;
+pub type Rows = Vec<Vec<Pixel>>;
 
 fn pattern(width: u32, height: u32) -> Rows {
     (0..height)
@@ -33,7 +31,7 @@ fn pattern(width: u32, height: u32) -> Rows {
         .collect()
 }
 
-fn crc32(bytes: &[u8]) -> u32 {
+pub fn crc32(bytes: &[u8]) -> u32 {
     let mut crc = 0xffff_ffff_u32;
     for byte in bytes {
         crc ^= u32::from(*byte);
@@ -57,7 +55,7 @@ fn adler32(bytes: &[u8]) -> u32 {
     (high << 16) | low
 }
 
-fn chunk(kind: &[u8], data: &[u8]) -> Vec<u8> {
+pub fn chunk(kind: &[u8], data: &[u8]) -> Vec<u8> {
     let mut body = kind.to_vec();
     body.extend_from_slice(data);
     let mut out = (data.len() as u32).to_be_bytes().to_vec();
@@ -66,7 +64,7 @@ fn chunk(kind: &[u8], data: &[u8]) -> Vec<u8> {
     out
 }
 
-fn stored_zlib(data: &[u8]) -> Vec<u8> {
+pub fn stored_zlib(data: &[u8]) -> Vec<u8> {
     let mut out = vec![0x78, 0x01];
     let blocks: Vec<&[u8]> = if data.is_empty() {
         vec![&[]]
@@ -121,7 +119,7 @@ fn pack_row(pixels: &[&Pixel], depth: u32) -> Vec<u8> {
         .collect()
 }
 
-fn png(
+pub fn png(
     width: u32,
     height: u32,
     colour: u8,
@@ -167,7 +165,7 @@ fn png(
     out
 }
 
-fn lzw(indices: &[u32], min_code_size: u32) -> Vec<u8> {
+pub fn lzw(indices: &[u32], min_code_size: u32) -> Vec<u8> {
     let clear = 1 << min_code_size;
     let width = min_code_size + 1;
     let run = (1 << min_code_size) - 2;
@@ -195,7 +193,7 @@ fn lzw(indices: &[u32], min_code_size: u32) -> Vec<u8> {
     out
 }
 
-fn sub_blocks(data: &[u8]) -> Vec<u8> {
+pub fn sub_blocks(data: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     for part in data.chunks(255) {
         out.push(part.len() as u8);
@@ -205,16 +203,16 @@ fn sub_blocks(data: &[u8]) -> Vec<u8> {
     out
 }
 
-struct GifFrame<'a> {
-    left: u16,
-    top: u16,
-    width: u16,
-    height: u16,
-    interlaced: bool,
+pub struct GifFrame<'a> {
+    pub left: u16,
+    pub top: u16,
+    pub width: u16,
+    pub height: u16,
+    pub interlaced: bool,
     rows: &'a [Vec<u32>],
 }
 
-fn gif_header(version: &[u8], screen: (u16, u16), palette: &[[u8; 3]]) -> (Vec<u8>, u32) {
+pub fn gif_header(version: &[u8], screen: (u16, u16), palette: &[[u8; 3]]) -> (Vec<u8>, u32) {
     let size_bits = (palette.len() - 1).bit_width().max(1);
     let mut out = version.to_vec();
     out.extend_from_slice(&screen.0.to_le_bytes());
@@ -226,7 +224,7 @@ fn gif_header(version: &[u8], screen: (u16, u16), palette: &[[u8; 3]]) -> (Vec<u
     (out, size_bits)
 }
 
-fn gif_frame(out: &mut Vec<u8>, frame: &GifFrame<'_>, min_code_size: u32) {
+pub fn gif_frame(out: &mut Vec<u8>, frame: &GifFrame<'_>, min_code_size: u32) {
     out.push(0x2c);
     for value in [frame.left, frame.top, frame.width, frame.height] {
         out.extend_from_slice(&value.to_le_bytes());
@@ -254,7 +252,7 @@ fn gif_frame(out: &mut Vec<u8>, frame: &GifFrame<'_>, min_code_size: u32) {
     out.push(0x3b);
 }
 
-fn gif(
+pub fn gif(
     screen: (u16, u16),
     palette: &[[u8; 3]],
     frame: &GifFrame<'_>,
@@ -269,13 +267,13 @@ fn gif(
     out
 }
 
-fn grid(width: u32, height: u32, value: impl Fn(u32, u32) -> u32) -> Vec<Vec<u32>> {
+pub fn grid(width: u32, height: u32, value: impl Fn(u32, u32) -> u32) -> Vec<Vec<u32>> {
     (0..height)
         .map(|y| (0..width).map(|x| value(x, y)).collect())
         .collect()
 }
 
-fn fixtures() -> BTreeMap<&'static str, Vec<u8>> {
+pub fn study_fixtures() -> BTreeMap<&'static str, Vec<u8>> {
     let rgb = pattern(96, 64);
     let mut files = BTreeMap::new();
     files.insert("png-rgb8-96x64.png", png(96, 64, 2, 8, &rgb, false, &[]));
@@ -504,10 +502,56 @@ fn fixtures() -> BTreeMap<&'static str, Vec<u8>> {
         "gif-truncated-96x64.gif",
         whole_gif[..whole_gif.len() * 2 / 3].to_vec(),
     );
+    let second = grid(96, 64, |x, y| (x * 17 + y * 29) % 256);
+    let second_whole = GifFrame {
+        left: 0,
+        top: 0,
+        width: 96,
+        height: 64,
+        interlaced: false,
+        rows: &second,
+    };
+    let mut animated = whole_gif[..whole_gif.len() - 1].to_vec();
+    animated.extend_from_slice(&[0x21, 0xf9, 0x04, 0x00, 0x0a, 0x00, 0x00, 0x00]);
+    gif_frame(&mut animated, &second_whole, 8);
+    files.insert("gif-animated-96x64.gif", animated);
+    files.insert(
+        "gif-second-frame-alone-96x64.gif",
+        gif((96, 64), &gif_palette, &second_whole, b"GIF89a", None),
+    );
+    files.insert("gif-appended-96x64.gif", with_bytes_appended(&whole_gif));
+    files.insert(
+        "png-appended-96x64.png",
+        with_bytes_appended(&files["png-rgb8-96x64.png"]),
+    );
     files
 }
 
-const REFERENCE: [(&str, &str, Option<u64>); 27] = [
+pub fn with_bytes_appended(picture: &[u8]) -> Vec<u8> {
+    [picture, &b"trailing bytes after the picture".repeat(8)].concat()
+}
+
+pub const REFERENCE: [(&str, &str, Option<u64>); 31] = [
+    (
+        "gif-animated-96x64.gif",
+        "b80b92fcc5f17eda4a0269220d9cce30a9795a464731c1471e8d57b3b40b4502",
+        Some(0xf0a7_0eb8_0155_df55),
+    ),
+    (
+        "gif-appended-96x64.gif",
+        "89f024f2e5a3e71e3d8a1cd8859e80aa5ad59967e4de4552a094fc4bb28edbd8",
+        Some(0xf0a7_0eb8_0155_df55),
+    ),
+    (
+        "gif-second-frame-alone-96x64.gif",
+        "3b816571f06ff7617b1d866b4110b84c2aa2825357e18973194b31391d5a93f7",
+        Some(0xd5de_40dd_40d5_44dd),
+    ),
+    (
+        "png-appended-96x64.png",
+        "a0ee4e93965afa2483b97c95bc5f2a21aab90cfd4d5019ea4216df4e2e74b9c2",
+        Some(0xc2f9_d379_8329_8356),
+    ),
     (
         "gif-96x64.gif",
         "28ffc38817477800f37b6392eaf407f7fd77c6237c19dc9aaa8868761ad2f023",
@@ -645,93 +689,143 @@ const REFERENCE: [(&str, &str, Option<u64>); 27] = [
     ),
 ];
 
-fn sha256_hex(bytes: &[u8]) -> String {
+pub fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
         .fold(String::new(), |hex, byte| hex + &format!("{byte:02x}"))
 }
 
-fn fingerprint(bytes: &[u8], memory: Option<u64>) -> Result<u64, NoFingerprint<()>> {
-    let format = PictureFormat::recognised(bytes.len() as u64, bytes).unwrap();
-    picture_fingerprint(
-        format,
-        Cursor::new(bytes),
-        bytes.len() as u64,
-        memory,
-        |_: PictureWork| Ok(()),
+pub const STUDY_PNG: &str = "png-rgb8-96x64.png";
+pub const STUDY_GIF: &str = "gif-96x64.gif";
+pub const STUDY_PNG_FINGERPRINT: &str = "c2f9d37983298356";
+pub const STUDY_GIF_FINGERPRINT: &str = "f0a70eb80155df55";
+
+pub fn study_fixture(name: &str) -> Vec<u8> {
+    study_fixtures()[name].clone()
+}
+
+pub fn expected_fingerprints() -> Vec<String> {
+    let mut fingerprints: Vec<String> = REFERENCE
+        .iter()
+        .filter_map(|(_, _, expected)| expected.map(|hash| format!("{hash:016x}")))
+        .collect();
+    fingerprints.sort();
+    fingerprints.dedup();
+    fingerprints
+}
+
+pub fn gif_marked(mark: [u8; 6]) -> Vec<u8> {
+    let mut gif = study_fixture(STUDY_GIF);
+    gif[..6].copy_from_slice(&mark);
+    gif
+}
+
+pub fn other_png() -> Vec<u8> {
+    let rows: Rows = (0..64)
+        .map(|y| {
+            (0..96)
+                .map(|x| vec![(x * 29 + y * 3) % 251, (x * y) % 256, (x + y * 41) % 256])
+                .collect()
+        })
+        .collect();
+    png(96, 64, 2, 8, &rows, false, &[])
+}
+
+pub fn png_beyond_the_reference_bound() -> Vec<u8> {
+    let mut header = Vec::new();
+    header.extend_from_slice(&20_000_u32.to_be_bytes());
+    header.extend_from_slice(&20_000_u32.to_be_bytes());
+    header.extend_from_slice(&[8, 2, 0, 0, 0]);
+    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+    out.extend(chunk(b"IHDR", &header));
+    out.extend(chunk(b"IDAT", &stored_zlib(&[0; 64])));
+    out.extend(chunk(b"IEND", &[]));
+    out
+}
+
+pub fn jpeg_marks() -> Vec<u8> {
+    [
+        &[0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10][..],
+        b"JFIF\0",
+        &[1, 1, 0, 0, 1, 0, 1, 0, 0, 0xff, 0xd9],
+    ]
+    .concat()
+}
+
+pub fn tiff_marks() -> Vec<u8> {
+    [&b"II*\0"[..], &[8, 0, 0, 0, 0, 0, 0, 0, 0, 0]].concat()
+}
+
+pub fn bmp_marks() -> Vec<u8> {
+    [
+        &b"BM"[..],
+        &[62, 0, 0, 0, 0, 0, 0, 0, 26, 0, 0, 0, 12, 0, 0, 0],
+    ]
+    .concat()
+}
+
+fn small_png_after(before_data: &[u8]) -> Vec<u8> {
+    png(1, 1, 0, 8, &vec![vec![vec![7]]], false, before_data)
+}
+
+pub fn png_after_empty_chunks(count: usize) -> Vec<u8> {
+    small_png_after(&chunk(b"prVt", &[]).repeat(count))
+}
+
+pub fn png_after_text_chunks(count: usize) -> Vec<u8> {
+    small_png_after(&chunk(b"tEXt", b"a\0").repeat(count))
+}
+
+fn one_pixel_gif_screen() -> Vec<u8> {
+    gif_header(
+        b"GIF89a",
+        (1, 1),
+        &[[0, 0, 0], [255, 255, 255], [9, 9, 9], [3, 3, 3]],
     )
+    .0
 }
 
-#[test]
-fn every_fixture_gives_the_reference_result() {
-    let files = fixtures();
-    assert_eq!(files.len(), REFERENCE.len());
-    for (name, sha256, expected) in REFERENCE {
-        let bytes = &files[name];
-        assert_eq!(
-            sha256_hex(bytes),
-            sha256,
-            "{name} is not the study's fixture"
-        );
-        let found = fingerprint(bytes, Some(2 << 30)).ok();
-        assert_eq!(
-            found.map(|hash| format!("{hash:016x}")),
-            expected.map(|hash| format!("{hash:016x}")),
-            "{name}"
-        );
-    }
-}
-
-#[test]
-fn a_damaged_picture_is_named_as_damage() {
-    let files = fixtures();
-    for name in [
-        "png-truncated-idat-96x64.png",
-        "png-no-iend-96x64.png",
-        "gif-truncated-96x64.gif",
-    ] {
-        assert_eq!(
-            fingerprint(&files[name], None),
-            Err(NoFingerprint::Damaged),
-            "{name}"
-        );
-    }
-}
-
-#[test]
-fn a_picture_needing_more_memory_than_allowed_is_refused_before_decoding() {
-    let files = fixtures();
-    let mut charged = false;
-    let bytes = &files["png-rgb8-96x64.png"];
-    let refused = picture_fingerprint(
-        PictureFormat::Png,
-        Cursor::new(bytes),
-        bytes.len() as u64,
-        Some(1024),
-        |_: PictureWork| -> Result<(), ()> {
-            charged = true;
-            Ok(())
+pub fn gif_after_comment_sub_blocks(count: usize) -> Vec<u8> {
+    let mut out = one_pixel_gif_screen();
+    out.extend_from_slice(&[0x21, 0xfe]);
+    out.extend(b"\x01x".repeat(count));
+    out.push(0);
+    let rows = grid(1, 1, |_, _| 1);
+    gif_frame(
+        &mut out,
+        &GifFrame {
+            left: 0,
+            top: 0,
+            width: 1,
+            height: 1,
+            interlaced: false,
+            rows: &rows,
         },
+        2,
     );
-    assert_eq!(
-        refused,
-        Err(NoFingerprint::Refused(
-            debar_image_decoding::Refusal::MemoryLimit
-        ))
-    );
-    assert!(!charged);
+    out
 }
 
-#[test]
-fn an_unpaid_picture_is_not_decoded() {
-    let files = fixtures();
-    let bytes = &files["gif-96x64.gif"];
-    let refused = picture_fingerprint(
-        PictureFormat::Gif,
-        Cursor::new(bytes),
-        bytes.len() as u64,
-        None,
-        |_| Err("spent"),
-    );
-    assert_eq!(refused, Err(NoFingerprint::Unpaid("spent")));
+pub fn gif_of_clear_codes_in_one_byte_sub_blocks(count: usize) -> Vec<u8> {
+    let mut out = one_pixel_gif_screen();
+    out.extend_from_slice(&[0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2]);
+    let codes = std::iter::repeat_n(4_u32, count).chain([1, 5]);
+    let (mut data, mut gathered, mut bits) = (Vec::new(), 0_u64, 0_u32);
+    for code in codes {
+        gathered |= u64::from(code) << bits;
+        bits += 3;
+        while bits >= 8 {
+            data.push((gathered & 0xff) as u8);
+            gathered >>= 8;
+            bits -= 8;
+        }
+    }
+    if bits > 0 {
+        data.push((gathered & 0xff) as u8);
+    }
+    for byte in data {
+        out.extend_from_slice(&[1, byte]);
+    }
+    out.extend_from_slice(&[0, 0x3b]);
+    out
 }

@@ -18,7 +18,6 @@ pub mod image_swap_cost;
 pub mod largest_file;
 pub mod lzx_compression;
 pub mod ole2_document;
-pub mod picture_files;
 mod prefix_code_lengths;
 pub mod produced_bytes;
 pub mod program_cost;
