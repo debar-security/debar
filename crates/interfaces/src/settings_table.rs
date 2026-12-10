@@ -3,9 +3,10 @@ use debar_scan::{
     DEFAULT_LARGEST_FILE, DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS,
     DEFAULT_LARGEST_PAGE_NORMALISED, DEFAULT_LARGEST_PAGE_WITHOUT_TAGS,
     DEFAULT_LARGEST_PROGRAM_STATE, DEFAULT_LARGEST_SCAN, DEFAULT_LARGEST_TEXT_NORMALISED,
-    DEFAULT_LARGEST_VBA_MODULE, DEFAULT_LONGEST_SCAN, DEFAULT_MOST_DECODED_SCRIPT_BYTES,
-    DEFAULT_MOST_FILES, DEFAULT_MOST_ICON_GROUP_ENTRIES, DEFAULT_MOST_PRODUCED_BYTES_HELD,
-    DEFAULT_MOST_PROGRAM_WORK, DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS,
+    DEFAULT_LARGEST_VBA_MODULE, DEFAULT_LONGEST_CERTIFICATE_TRUST, DEFAULT_LONGEST_SCAN,
+    DEFAULT_MOST_DECODED_SCRIPT_BYTES, DEFAULT_MOST_FILES, DEFAULT_MOST_ICON_GROUP_ENTRIES,
+    DEFAULT_MOST_PRODUCED_BYTES_HELD, DEFAULT_MOST_PROGRAM_WORK,
+    DEFAULT_MOST_SIGNATURE_TRUST_MEMORY, DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS,
     DEFAULT_READS_OF_EACH_COUNTED_BYTE, DEFAULT_SECTION_HASH_BYTES_PER_OBJECT_BYTE,
     LARGEST_DECODER_HISTORY_TAKEN,
 };
@@ -108,6 +109,7 @@ pub enum SettingId {
     Files,
     Depth,
     ScanTime,
+    CertificateTrustTime,
     DecodedScriptSize,
     VbaModuleSize,
     RegularExpressionObjectSize,
@@ -128,11 +130,14 @@ pub enum SettingId {
     WaitingCandidates,
     HeldTypeFinds,
     ProducedBytes,
+    SignatureTrust,
     Decoder,
     EveryMatch,
     PotentiallyUnwanted,
     HeuristicPrecedence,
     RawOnly,
+    CertificateValidityTime,
+    CertificateTrust,
     ProgramWork,
     ProgramState,
     Programs,
@@ -167,6 +172,9 @@ pub enum Bound {
     Ceiling {
         bounds: &'static str,
         sizing: &'static str,
+    },
+    Grant {
+        grants: &'static str,
     },
     NotABound,
 }
@@ -246,7 +254,7 @@ const SCAN_SPEED_SIZING: &str = "processor time grows in proportion to the bytes
 
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn settings_table() -> [Setting; 57] {
+pub fn settings_table() -> [Setting; 61] {
     [
         Setting {
             id: SettingId::FileSize,
@@ -320,6 +328,21 @@ pub fn settings_table() -> [Setting; 57] {
             bound: Bound::Ceiling {
                 bounds: "the processor work of one scan",
                 sizing: "the work allowed is the same on every machine; a faster machine finishes it sooner",
+            },
+            per_request: PerRequest::Allowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::CertificateTrustTime,
+            scope: Scope::Limits,
+            setting: "certificate-trust-time",
+            kind: Kind::Duration {
+                default: Amount::Bounded(DEFAULT_LONGEST_CERTIFICATE_TRUST.milliseconds()),
+            },
+            does: "The work one scan may do deciding whether Windows executables are trusted by their Authenticode signatures, converted from this time by the same fixed rate as `limits.scan-time` and counted apart from it: reading and checking signatures and certificates, and scanning a signed executable's certificate table before its signature may trust it. Once it is spent, no further executable in the scan is trusted by its signature, each is scanned as any other, and no limit is named, since nothing is left unscanned. This work never draws on `limits.scan-time`, so turning `matching.certificate-trust` on or off leaves the scan's own work allowance unchanged.",
+            bound: Bound::Ceiling {
+                bounds: "the processor work one scan spends deciding signature trust, beside the work `limits.scan-time` allows",
+                sizing: "the work allowed is the same on every machine; a faster machine finishes it sooner; a scan's processor work is at most the sum of this and `limits.scan-time`; a legitimate signature takes a small fraction of the default",
             },
             per_request: PerRequest::Allowed,
             applies: Applies::Live,
@@ -637,6 +660,21 @@ pub fn settings_table() -> [Setting; 57] {
             applies: Applies::Live,
         },
         Setting {
+            id: SettingId::SignatureTrust,
+            scope: Scope::Memory,
+            setting: "signature-trust",
+            kind: Kind::Size {
+                default: Amount::Bounded(DEFAULT_MOST_SIGNATURE_TRUST_MEMORY),
+            },
+            does: "The most memory one scan holds at once to judge whether a Windows executable's signature trusts it: a record for each distinct certificate the signature embeds, the bookkeeping of the chain search, and the copies of a certificate, its signature and the signed attributes made while one is verified; a signature whose judgement does not fit does not trust the executable, which is scanned as any other, and the limit is named",
+            bound: Bound::Ceiling {
+                bounds: "the memory one scan holds to judge a Windows executable's signature",
+                sizing: "memory only, held while one signature is judged and given back after, a little over 1 KiB for each distinct certificate it embeds; the 40 largest certificate tables among 4,956 signed Windows executables measured needed at most 4,446 bytes to be judged, so the default of 256 KiB is over 50 times that",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::Live,
+        },
+        Setting {
             id: SettingId::Decoder,
             scope: Scope::Memory,
             setting: "decoder",
@@ -689,6 +727,28 @@ pub fn settings_table() -> [Setting; 57] {
             kind: Kind::Switch { default: false },
             does: "Types each object and matches its raw bytes once against the signatures for any kind, with no format module, no object found inside it and no other pass.",
             bound: Bound::NotABound,
+            per_request: PerRequest::Allowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::CertificateValidityTime,
+            scope: Scope::Matching,
+            setting: "certificate-validity-time",
+            kind: Kind::Moment,
+            does: "The moment at which a Windows executable's signer certificate must be valid for its Authenticode signature to trust the file, when the signature carries no legacy countersignature (one that is present but does not verify keeps the signature from trusting the file at any moment, and one that verifies trusts it at any moment). `scan-time`, the default, is the time each scan runs, read once per scan, so a signer's certificate expiring can change a file's verdict from one day to the next. `databases` is the newest build time the loaded signed databases record, an unsigned database's never counting; with none recorded, such a signature never trusts the file. A fixed moment, in RFC 3339 or as seconds since 1970-01-01T00:00:00Z, gives the same verdict for the same file, databases and settings on every run.",
+            bound: Bound::NotABound,
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::CertificateTrust,
+            scope: Scope::Matching,
+            setting: "certificate-trust",
+            kind: Kind::Switch { default: true },
+            does: "Lets a Windows executable whose Authenticode signature verifies through a trusting certificate rule be trusted, reported with no detection and not scanned. Turned off, no file is trusted by a certificate rule and every such executable is scanned as any other, while blocking certificate rules still detect: for an operator who would rather scan every file than rely on a signing key staying out of the wrong hands, or who wants each verdict to depend on the file's content alone.",
+            bound: Bound::Grant {
+                grants: "trust of a Windows executable by its signature, which one scan may withdraw but never give where the process does not",
+            },
             per_request: PerRequest::Allowed,
             applies: Applies::Live,
         },

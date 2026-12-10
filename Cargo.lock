@@ -10,6 +10,7 @@ dependencies = [
  "flate2",
  "lzma-rust2",
  "md-5",
+ "num-bigint",
  "ppmd-rust",
  "serde_json",
  "sha1",
@@ -190,7 +191,7 @@ dependencies = [
 
 [[package]]
 name = "debar"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "debar-formats",
  "debar-image",
@@ -263,8 +264,10 @@ dependencies = [
  "debar-platform",
  "flate2",
  "lzma-rust2",
+ "md-5",
  "memchr",
  "miniz_oxide",
+ "num-bigint",
  "ppmd-rust",
  "sha1",
  "sha2",

@@ -17,7 +17,7 @@ use debar_formats::{ByteStore, Limit, ProducedBytesHeld, StoreError, StoreFault}
 use debar_platform::input::ObjectBytes;
 use debar_platform::spill::{KeyPagesError, SpillSetupError};
 
-use super::{CHUNK_LENGTH, KeptBytes, KeptBytesSettings, MEMORY_THE_STORE_WORKS_IN};
+use super::{CHUNK_LENGTH, KeptBytes, KeptBytesSettings};
 
 fn counting(length: usize) -> Vec<u8> {
     (0..length)
@@ -41,6 +41,7 @@ fn kept_within(most_held: u64, spill: Arc<ProcessSpill>) -> (KeptBytes, Produced
             most_held: Some(most_held),
             kept_bound: None,
             refused_past: None,
+            most_chunks_spilled: None,
         },
         &held,
         WorkMeter::unlimited(),
@@ -76,8 +77,26 @@ fn bytes_produced_within_memory_are_read_back_as_written_without_a_spill() {
     miri,
     ignore = "the spill locks memory and reads /proc, which Miri cannot"
 )]
+fn bytes_produced_out_of_memory_hold_no_chunk_once_it_leaves_the_top() {
+    let (kept, held) = kept_within(12 * CHUNK_LENGTH, a_spill());
+    let bytes = counting(5 * 128 * 1024 + 17);
+
+    let mut production = kept.produce_out_of_memory().unwrap();
+    production.write(&bytes).unwrap();
+    let unit = production.finished();
+
+    assert_eq!(read_whole(&*unit), bytes);
+    assert_eq!(held.bytes(), 0);
+    assert_eq!(kept.chunks_spilled(), 4);
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "the spill locks memory and reads /proc, which Miri cannot"
+)]
 fn bytes_beyond_memory_are_spilled_and_read_back_as_written_in_any_order() {
-    let (kept, held) = kept_within(CHUNK_LENGTH + MEMORY_THE_STORE_WORKS_IN, a_spill());
+    let (kept, held) = kept_within(CHUNK_LENGTH, a_spill());
     let outer = counting(3 * 128 * 1024 + 5);
     let inner: Vec<u8> = counting(6 * 128 * 1024 + 99).into_iter().rev().collect();
 
@@ -135,6 +154,35 @@ fn memory_held_for_kept_bytes_is_given_back_to_the_spill_when_asked_and_read_bac
     assert_eq!(read_whole(&*unit), bytes);
 }
 
+fn chunks_visited_giving_back_one_chunk_at_a_time(chunks: usize) -> u64 {
+    let (kept, _held) = kept_within(u64::MAX / 2, a_spill());
+    let mut production = kept.produce().unwrap();
+    production
+        .write(&counting(chunks * usize::try_from(CHUNK_LENGTH).unwrap()))
+        .unwrap();
+    let _unit = production.finished();
+    while kept.memory_it_can_give_back() > 0 {
+        kept.give_back_memory(1);
+    }
+    assert!(kept.take_fault().is_none());
+    kept.chunks_visited_giving_back()
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "the spill locks memory and reads /proc, which Miri cannot"
+)]
+fn memory_given_back_one_chunk_at_a_time_visits_each_chunk_a_bounded_number_of_times() {
+    let visited = chunks_visited_giving_back_one_chunk_at_a_time(64);
+    let visited_for_twice_as_many = chunks_visited_giving_back_one_chunk_at_a_time(128);
+
+    assert!(
+        visited_for_twice_as_many < 3 * visited,
+        "{visited} chunks visited for 64 given back one at a time, {visited_for_twice_as_many} for 128"
+    );
+}
+
 #[test]
 fn each_page_read_back_from_the_spill_is_charged_once_while_it_stays_open() {
     let held = ProducedBytesHeld::default();
@@ -145,6 +193,7 @@ fn each_page_read_back_from_the_spill_is_charged_once_while_it_stays_open() {
             most_held: Some(0),
             kept_bound: None,
             refused_past: None,
+            most_chunks_spilled: None,
         },
         &held,
         work.clone(),
@@ -175,6 +224,46 @@ fn each_page_read_back_from_the_spill_is_charged_once_while_it_stays_open() {
 }
 
 #[test]
+fn a_page_read_back_while_another_meter_is_charged_spends_that_meter_and_not_the_scans() {
+    let held = ProducedBytesHeld::default();
+    let the_scans = WorkMeter::allowing(u64::MAX);
+    let signature_trusts = WorkMeter::allowing(u64::MAX);
+    let kept = KeptBytes::new(
+        a_spill(),
+        KeptBytesSettings {
+            most_held: Some(0),
+            kept_bound: None,
+            refused_past: None,
+            most_chunks_spilled: None,
+        },
+        &held,
+        the_scans.clone(),
+    );
+    let mut production = kept.produce().unwrap();
+    production.write(&counting(8 * 128 * 1024)).unwrap();
+    let unit = production.finished();
+    assert!(kept.chunks_spilled() > 0);
+    let mut page = [0u8; 4096];
+
+    let scans_before = the_scans.spent();
+    let previous = kept.charge_to(signature_trusts.clone());
+    unit.read_at(0, &mut page).unwrap();
+    kept.charge_to(previous);
+    let scans_after_trusts_read = the_scans.spent();
+    unit.read_at(4096, &mut page).unwrap();
+
+    assert_eq!(scans_after_trusts_read, scans_before);
+    assert_eq!(
+        signature_trusts.spent(),
+        UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL
+    );
+    assert_eq!(
+        the_scans.spent() - scans_after_trusts_read,
+        UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL
+    );
+}
+
+#[test]
 fn a_spilled_chunk_reopened_to_write_into_is_charged_for_every_page_it_opens() {
     let held = ProducedBytesHeld::default();
     let work = WorkMeter::allowing(u64::MAX);
@@ -184,6 +273,7 @@ fn a_spilled_chunk_reopened_to_write_into_is_charged_for_every_page_it_opens() {
             most_held: Some(0),
             kept_bound: None,
             refused_past: None,
+            most_chunks_spilled: None,
         },
         &held,
         work.clone(),
@@ -259,6 +349,7 @@ fn bytes_past_the_kept_bound_are_not_kept_and_fail_the_scan_once_finished() {
             most_held: None,
             kept_bound: Some(1000),
             refused_past: None,
+            most_chunks_spilled: None,
         },
         &held,
         WorkMeter::unlimited(),
@@ -285,6 +376,7 @@ fn bytes_past_what_the_spill_space_keeps_are_refused_and_free_their_room_when_dr
             most_held: Some(0),
             kept_bound: None,
             refused_past: Some(3 * CHUNK_LENGTH),
+            most_chunks_spilled: None,
         },
         &held,
         WorkMeter::unlimited(),
@@ -320,6 +412,7 @@ fn bytes_that_could_not_be_kept_fail_nothing_when_their_production_is_dropped_un
             most_held: None,
             kept_bound: Some(1000),
             refused_past: None,
+            most_chunks_spilled: None,
         },
         &held,
         WorkMeter::unlimited(),
@@ -353,7 +446,7 @@ fn memory_asked_back_when_nothing_can_be_spilled_is_kept_and_fails_nothing() {
 }
 
 fn spilled_and_read_back(spill: &Arc<ProcessSpill>) -> bool {
-    let (kept, _held) = kept_within(MEMORY_THE_STORE_WORKS_IN, Arc::clone(spill));
+    let (kept, _held) = kept_within(0, Arc::clone(spill));
     let bytes = counting(4 * 128 * 1024 + 11);
     let mut production = kept.produce().unwrap();
     production.write(&bytes).unwrap();
@@ -410,7 +503,7 @@ fn a_scan_holding_spilled_bytes_can_wait_for_another_threads_scan_that_spills() 
         ThreadCount::new(2).unwrap(),
         |side| match side {
             Side::Holding => {
-                let (holding, _held) = kept_within(MEMORY_THE_STORE_WORKS_IN, Arc::clone(&spill));
+                let (holding, _held) = kept_within(0, Arc::clone(&spill));
                 let mut production = holding.produce().unwrap();
                 production.write(&counting(4 * 128 * 1024)).unwrap();
                 let _unit = production.finished();
@@ -452,7 +545,7 @@ enum Side {
 )]
 fn a_scan_started_inside_one_holding_spilled_bytes_on_the_same_thread_spills_too() {
     let spill = a_spill_for(2);
-    let (outer, _outer_held) = kept_within(MEMORY_THE_STORE_WORKS_IN, Arc::clone(&spill));
+    let (outer, _outer_held) = kept_within(0, Arc::clone(&spill));
     let mut production = outer.produce().unwrap();
     production.write(&counting(4 * 128 * 1024)).unwrap();
     let _outer_unit = production.finished();
@@ -470,11 +563,11 @@ fn a_scan_started_inside_one_holding_spilled_bytes_on_the_same_thread_spills_too
 )]
 fn a_scan_that_spills_while_every_spill_key_is_taken_fails_at_once_once_its_bytes_are_finished() {
     let spill = a_spill_for(1);
-    let (outer, _outer_held) = kept_within(MEMORY_THE_STORE_WORKS_IN, Arc::clone(&spill));
+    let (outer, _outer_held) = kept_within(0, Arc::clone(&spill));
     let mut production = outer.produce().unwrap();
     production.write(&counting(4 * 128 * 1024)).unwrap();
     let _outer_unit = production.finished();
-    let (inner, _inner_held) = kept_within(MEMORY_THE_STORE_WORKS_IN, Arc::clone(&spill));
+    let (inner, _inner_held) = kept_within(0, Arc::clone(&spill));
 
     let mut production = inner.produce().unwrap();
     production.write(&counting(4 * 128 * 1024)).unwrap();
@@ -529,7 +622,7 @@ fn memory_given_back_for_optional_work_on_a_full_disk_records_no_fault() {
 
 #[test]
 fn a_production_finished_after_a_spill_fault_fails_the_scan_even_if_nothing_reads_it() {
-    let (kept, _held) = kept_within(MEMORY_THE_STORE_WORKS_IN, a_spill());
+    let (kept, _held) = kept_within(0, a_spill());
     kept.failing_every_spill_on_a_full_disk();
     let mut production = kept.produce().unwrap();
     production.write(&counting(4 * 128 * 1024)).unwrap();
@@ -541,7 +634,7 @@ fn a_production_finished_after_a_spill_fault_fails_the_scan_even_if_nothing_read
 
 #[test]
 fn a_production_dropped_unfinished_after_a_spill_fault_fails_nothing() {
-    let (kept, _held) = kept_within(MEMORY_THE_STORE_WORKS_IN, a_spill());
+    let (kept, _held) = kept_within(0, a_spill());
     kept.failing_every_spill_on_a_full_disk();
     let mut production = kept.produce().unwrap();
     production.write(&counting(4 * 128 * 1024)).unwrap();
@@ -557,7 +650,7 @@ fn a_production_dropped_unfinished_after_a_spill_fault_fails_nothing() {
     ignore = "the spill locks memory and reads /proc, which Miri cannot"
 )]
 fn a_unit_written_over_a_freed_longer_one_keeps_none_of_its_bytes_and_spills_with_a_zero_tail() {
-    let (kept, _held) = kept_within(MEMORY_THE_STORE_WORKS_IN, a_spill());
+    let (kept, _held) = kept_within(0, a_spill());
     let mut longer = kept.produce().unwrap();
     longer.write(&vec![0xaa; 128 * 1024 + 1000]).unwrap();
     drop(longer.finished());
@@ -572,4 +665,82 @@ fn a_unit_written_over_a_freed_longer_one_keeps_none_of_its_bytes_and_spills_wit
     assert_eq!(chunk.len(), 128 * 1024);
     assert_eq!(chunk[..3000], shorter_bytes[..]);
     assert!(chunk[3000..].iter().all(|byte| *byte == 0));
+}
+
+fn kept_spilling_none(most_held: u64) -> (KeptBytes, ProducedBytesHeld) {
+    let held = ProducedBytesHeld::default();
+    let no_spill_directory = Path::new("/nonexistent/debar-no-spill");
+    let kept = KeptBytes::new(
+        ProcessSpill::in_directory(no_spill_directory, ThreadCount::ONE),
+        KeptBytesSettings {
+            most_held: Some(most_held),
+            kept_bound: None,
+            refused_past: None,
+            most_chunks_spilled: Some(0),
+        },
+        &held,
+        WorkMeter::unlimited(),
+    );
+    (kept, held)
+}
+
+#[test]
+fn bytes_produced_out_of_memory_stay_in_memory_when_the_spill_space_keeps_nothing() {
+    let (kept, _held) = kept_spilling_none(16 * CHUNK_LENGTH);
+    let bytes = counting(4 * 128 * 1024 + 5);
+
+    let mut production = kept.produce_out_of_memory().unwrap();
+    production.write(&bytes).unwrap();
+    assert!(production.kept_whole().is_ok());
+    let unit = production.finished();
+
+    assert!(kept.take_fault().is_none(), "no spill was tried");
+    assert_eq!(read_whole(unit.as_ref()), bytes);
+}
+
+#[test]
+fn bytes_neither_memory_nor_the_spill_space_keeps_are_refused_by_the_spill_space() {
+    let (kept, _held) = kept_spilling_none(0);
+
+    let mut production = kept.produce().unwrap();
+    let refused = production.write(&counting(6 * 128 * 1024));
+
+    assert!(matches!(
+        refused,
+        Err(StoreError::Refused(Limit::SpillSpace))
+    ));
+    drop(production);
+    assert!(kept.take_fault().is_none(), "no spill was tried");
+}
+
+#[test]
+fn a_spill_slot_whose_seal_failed_is_given_back_for_the_next_spill() {
+    let held = ProducedBytesHeld::default();
+    let kept = KeptBytes::new(
+        a_spill(),
+        KeptBytesSettings {
+            most_held: Some(0),
+            kept_bound: None,
+            refused_past: None,
+            most_chunks_spilled: Some(1),
+        },
+        &held,
+        WorkMeter::unlimited(),
+    );
+    kept.failing_every_spill_on_a_full_disk();
+    let mut failed = kept.produce().unwrap();
+    failed.write(&counting(3 * 128 * 1024)).unwrap();
+    assert!(failed.kept_whole().is_err(), "the seal failed");
+    drop(failed);
+    kept.spills_succeeding_again();
+
+    let mut production = kept.produce().unwrap();
+    production.write(&counting(3 * 128 * 1024)).unwrap();
+
+    assert!(
+        production.kept_whole().is_ok(),
+        "the one slot is still there to spill into"
+    );
+    drop(production.finished());
+    assert!(kept.take_fault().is_none());
 }

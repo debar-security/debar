@@ -690,6 +690,33 @@ fn every_row_tightens_only(opened_image: &Image) -> Checked<()> {
                     );
                 }
             }
+            (PerRequest::Allowed, Bound::Grant { .. }) => {
+                assert!(
+                    matches!(setting.kind, Kind::Switch { .. }),
+                    "{REQUIREMENT}: {name} grants something per request and is not a switch"
+                );
+                let granting = Scanner::new(opened_image, settings(&[(&name, "true")])?)?;
+                for switched in ["true", "false"] {
+                    assert!(
+                        granting
+                            .per_scan_settings(&given(&[(&name, switched)]))
+                            .is_ok(),
+                        "{REQUIREMENT}: {name}={switched} was refused where the process grants it"
+                    );
+                }
+                let withholding = Scanner::new(opened_image, settings(&[(&name, "false")])?)?;
+                assert!(
+                    withholding
+                        .per_scan_settings(&given(&[(&name, "false")]))
+                        .is_ok(),
+                    "{REQUIREMENT}: {name}=false was refused where the process withholds it"
+                );
+                let lifted = withholding.per_scan_settings(&given(&[(&name, "true")]));
+                assert!(
+                    matches!(&lifted, Err(PerScanRefusal::LiftsABound { name: refused, .. }) if *refused == name),
+                    "{REQUIREMENT}: {name}=true was taken over the process's false"
+                );
+            }
             (PerRequest::Allowed, Bound::NotABound) => {
                 let scanner = Scanner::new(opened_image, settings(&[])?)?;
                 assert!(
@@ -704,6 +731,25 @@ fn every_row_tightens_only(opened_image: &Image) -> Checked<()> {
                 }
             }
         }
+    }
+
+    let scanner = Scanner::new(opened_image, settings(&[])?)?;
+    let moment = scanner.per_scan_settings(&given(&[(
+        "matching.certificate-validity-time",
+        "2001-01-01T00:00:00Z",
+    )]));
+    assert!(
+        matches!(&moment, Err(PerScanRefusal::NotSettablePerScan { name }) if name == "matching.certificate-validity-time"),
+        "{REQUIREMENT}: matching.certificate-validity-time was taken for one scan"
+    );
+    for trust_bound in ["limits.certificate-trust-time", "memory.signature-trust"] {
+        assert!(
+            settings_table()
+                .iter()
+                .any(|setting| setting.name() == trust_bound
+                    && matches!(setting.bound, Bound::Ceiling { .. })),
+            "{REQUIREMENT}: {trust_bound} is not a bound one scan may only tighten"
+        );
     }
 
     Ok(())

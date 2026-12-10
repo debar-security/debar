@@ -11,18 +11,16 @@ use debar_formats::{
 use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
 use debar_platform::spill::{
-    CHUNK_BYTES, ChunkPlace, PAGE_BYTES, PAGES_PER_CHUNK, PageInChunk, SLOT_BYTES, Seal, Slot,
-    SpillFile, SpillReadError, SpilledContent,
+    CHUNK_BYTES, ChunkPlace, PAGE_BYTES, PAGES_PER_CHUNK, PageInChunk, Seal, Slot, SpillFile,
+    SpillReadError, SpilledContent,
 };
 
-use crate::byte_store::open_pages::{OPEN_PAGES_BYTES, OpenPages};
+use crate::byte_store::open_pages::OpenPages;
 use crate::byte_store::slots::Slots;
 use crate::process_spill::ProcessSpill;
 
 pub const CHUNK_LENGTH: u64 = widened(CHUNK_BYTES);
 const CHUNKS_IN_MEMORY_AT_THE_TOP: usize = 2;
-const MEMORY_THE_STORE_WORKS_IN: u64 = 2 * CHUNK_LENGTH + OPEN_PAGES_BYTES + SEALED_SLOT_BYTES;
-const SEALED_SLOT_BYTES: u64 = widened(SLOT_BYTES);
 
 #[expect(
     clippy::as_conversions,
@@ -38,6 +36,7 @@ pub struct KeptBytesSettings {
     pub most_held: Option<u64>,
     pub kept_bound: Option<u64>,
     pub refused_past: Option<u64>,
+    pub most_chunks_spilled: Option<u64>,
 }
 
 pub struct KeptBytes {
@@ -45,7 +44,7 @@ pub struct KeptBytes {
     spill: Arc<ProcessSpill>,
     settings: KeptBytesSettings,
     held: ProducedBytesHeld,
-    work: WorkMeter,
+    work: RefCell<WorkMeter>,
 }
 
 struct SharedStack {
@@ -66,8 +65,15 @@ impl KeptBytes {
             spill,
             settings,
             held: held.clone(),
-            work,
+            work: RefCell::new(work),
         }
+    }
+
+    pub fn charge_to(&self, work: WorkMeter) -> WorkMeter {
+        if let Some(stack) = self.stack.get() {
+            stack.stack.borrow_mut().work = work.clone();
+        }
+        self.work.replace(work)
     }
 
     pub fn make_room_for_admitted(&self, bytes: u64) -> Result<(), StoreFault> {
@@ -102,14 +108,18 @@ impl KeptBytes {
                     extent: 0,
                     units: Vec::new(),
                     producing: false,
+                    residence: Residence::HeldWhileThereIsRoom,
                     held: self.held.clone(),
-                    work: self.work.clone(),
+                    work: self.work.borrow().clone(),
                     pages_opened_from_the_spill: Cell::new(0),
                     settings: self.settings,
                     fault: None,
                     chunks_held: 0,
+                    lowest_chunk_that_may_be_held: 0,
                     #[cfg(test)]
                     spills_fail_on_a_full_disk: false,
+                    #[cfg(test)]
+                    chunks_visited_giving_back: 0,
                 }),
             })
         })
@@ -140,8 +150,20 @@ impl KeptBytes {
     }
 
     #[cfg(test)]
+    fn chunks_visited_giving_back(&self) -> u64 {
+        self.stack
+            .get()
+            .map_or(0, |stack| stack.stack.borrow().chunks_visited_giving_back)
+    }
+
+    #[cfg(test)]
     fn failing_every_spill_on_a_full_disk(&self) {
         self.stack().stack.borrow_mut().spills_fail_on_a_full_disk = true;
+    }
+
+    #[cfg(test)]
+    fn spills_succeeding_again(&self) {
+        self.stack().stack.borrow_mut().spills_fail_on_a_full_disk = false;
     }
 
     #[cfg(test)]
@@ -162,7 +184,11 @@ impl Drop for KeptBytes {
 
 impl ByteStore for KeptBytes {
     fn produce(&self) -> Result<Box<dyn Production>, StoreError> {
-        self.stack().produce()
+        self.stack().produce(Residence::HeldWhileThereIsRoom)
+    }
+
+    fn produce_out_of_memory(&self) -> Result<Box<dyn Production>, StoreError> {
+        self.stack().produce(Residence::OutOfMemoryOnceSettled)
     }
 
     fn memory_it_can_give_back(&self) -> u64 {
@@ -179,11 +205,11 @@ impl ByteStore for KeptBytes {
 }
 
 impl SharedStack {
-    fn produce(&self) -> Result<Box<dyn Production>, StoreError> {
+    fn produce(&self, residence: Residence) -> Result<Box<dyn Production>, StoreError> {
         let Some(stack) = self.itself.upgrade() else {
             return Err(StoreError::Fault(StoreFault::ProducedWhileProducing));
         };
-        let unit = self.stack.borrow_mut().begin_a_unit()?;
+        let unit = self.stack.borrow_mut().begin_a_unit(residence)?;
         Ok(Box::new(UnitBeingProduced {
             stack,
             unit,
@@ -210,14 +236,18 @@ struct Stack {
     extent: u64,
     units: Vec<UnitPlace>,
     producing: bool,
+    residence: Residence,
     held: ProducedBytesHeld,
     work: WorkMeter,
     pages_opened_from_the_spill: Cell<u64>,
     settings: KeptBytesSettings,
     fault: Option<StoreFault>,
     chunks_held: u64,
+    lowest_chunk_that_may_be_held: usize,
     #[cfg(test)]
     spills_fail_on_a_full_disk: bool,
+    #[cfg(test)]
+    chunks_visited_giving_back: u64,
 }
 
 struct Spilled {
@@ -247,12 +277,19 @@ struct UnitPlace {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct UnitIndex(usize);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Residence {
+    HeldWhileThereIsRoom,
+    OutOfMemoryOnceSettled,
+}
+
 impl Stack {
-    fn begin_a_unit(&mut self) -> Result<UnitIndex, StoreError> {
+    fn begin_a_unit(&mut self, residence: Residence) -> Result<UnitIndex, StoreError> {
         if self.producing {
             return Err(StoreError::Fault(StoreFault::ProducedWhileProducing));
         }
         self.producing = true;
+        self.residence = residence;
         self.units.push(UnitPlace {
             start: self.extent,
             length: 0,
@@ -316,10 +353,15 @@ impl Stack {
     }
 
     fn settle(&mut self, index: usize) -> Result<(), StoreError> {
-        if self.room_to_hold_a_chunk() {
+        let spilled_first = match self.residence {
+            Residence::HeldWhileThereIsRoom => false,
+            Residence::OutOfMemoryOnceSettled => self.room_to_spill_a_chunk(),
+        };
+        if !spilled_first && self.room_to_hold_a_chunk() {
             if let Some(Chunk::InMemory { held, .. }) = self.chunks.get_mut(index) {
                 *held = Some(ChargedRoom::charged_to(&self.held, CHUNK_LENGTH));
                 self.chunks_held = self.chunks_held.saturating_add(1);
+                self.lowest_chunk_that_may_be_held = self.lowest_chunk_that_may_be_held.min(index);
             }
             return Ok(());
         }
@@ -327,13 +369,8 @@ impl Stack {
     }
 
     fn spill_chunk(&mut self, index: usize) -> Result<(), StoreError> {
-        #[cfg(test)]
-        if self.spills_fail_on_a_full_disk {
-            return Err(StoreError::Fault(StoreFault::SpillNotWritten(
-                debar_platform::spill::SpillWriteError::DiskFull {
-                    reason: std::io::Error::from(std::io::ErrorKind::StorageFull),
-                },
-            )));
+        if !self.room_to_spill_a_chunk() {
+            return Err(StoreError::Refused(Limit::SpillSpace));
         }
         self.open_the_spill_file()?;
         if let Some(Chunk::InMemory { bytes, .. }) = self.chunks.get_mut(index) {
@@ -346,10 +383,23 @@ impl Stack {
         };
         let slot = spilled.slots.take();
         let was_held = held.is_some();
-        let seal = spilled
-            .file
-            .seal_chunk(slot, place_of(index), bytes)
-            .map_err(|error| StoreError::Fault(StoreFault::SpillNotWritten(error)))?;
+        #[cfg(test)]
+        let sealed = if self.spills_fail_on_a_full_disk {
+            Err(debar_platform::spill::SpillWriteError::DiskFull {
+                reason: std::io::Error::from(std::io::ErrorKind::StorageFull),
+            })
+        } else {
+            spilled.file.seal_chunk(slot, place_of(index), bytes)
+        };
+        #[cfg(not(test))]
+        let sealed = spilled.file.seal_chunk(slot, place_of(index), bytes);
+        let seal = match sealed {
+            Ok(seal) => seal,
+            Err(error) => {
+                spilled.slots.give_back(slot);
+                return Err(StoreError::Fault(StoreFault::SpillNotWritten(error)));
+            }
+        };
         if let Some(chunk) = self.chunks.get_mut(index) {
             *chunk = Chunk::Spilled { slot, seal };
         }
@@ -360,28 +410,51 @@ impl Stack {
     }
 
     fn memory_it_can_give_back(&self) -> u64 {
-        self.chunks_held.saturating_mul(CHUNK_LENGTH)
+        self.chunks_held
+            .min(self.chunks_the_spill_can_still_take())
+            .saturating_mul(CHUNK_LENGTH)
     }
 
     fn give_back_memory(&mut self, bytes: u64) -> Result<(), StoreFault> {
         let mut given_back = 0u64;
-        for index in 0..self.chunks.len() {
-            if given_back >= bytes {
-                break;
+        let mut index = self.lowest_chunk_that_may_be_held;
+        while given_back < bytes && index < self.chunks.len() {
+            #[cfg(test)]
+            {
+                self.chunks_visited_giving_back = self.chunks_visited_giving_back.saturating_add(1);
             }
             if matches!(
                 self.chunks.get(index),
                 Some(Chunk::InMemory { held: Some(_), .. })
             ) {
-                match self.spill_chunk(index) {
+                let spilled = self.spill_chunk(index);
+                if spilled.is_err() {
+                    self.lowest_chunk_that_may_be_held = index;
+                }
+                match spilled {
                     Ok(()) => {}
                     Err(StoreError::Fault(fault)) => return Err(fault),
                     Err(StoreError::Refused(_)) => return Ok(()),
                 }
                 given_back = given_back.saturating_add(CHUNK_LENGTH);
             }
+            index = index.saturating_add(1);
         }
+        self.lowest_chunk_that_may_be_held = index;
         Ok(())
+    }
+
+    fn room_to_spill_a_chunk(&self) -> bool {
+        self.chunks_the_spill_can_still_take() > 0
+    }
+
+    fn chunks_the_spill_can_still_take(&self) -> u64 {
+        let Some(most) = self.settings.most_chunks_spilled else {
+            return u64::MAX;
+        };
+        self.spilled
+            .as_deref()
+            .map_or(most, |spilled| spilled.slots.left_within(most))
     }
 
     fn room_to_hold_a_chunk(&self) -> bool {
@@ -389,7 +462,6 @@ impl Stack {
             self.held
                 .bytes()
                 .checked_add(CHUNK_LENGTH)
-                .and_then(|held| held.checked_add(MEMORY_THE_STORE_WORKS_IN))
                 .is_some_and(|held| held <= most)
         })
     }
@@ -443,6 +515,7 @@ impl Stack {
 
     fn finish(&mut self) {
         self.producing = false;
+        self.residence = Residence::HeldWhileThereIsRoom;
     }
 
     fn free(&mut self, unit: UnitIndex) {
@@ -634,6 +707,10 @@ impl Production for UnitBeingProduced {
             .units
             .get(self.unit.0)
             .map_or(0, |place| place.length)
+    }
+
+    fn kept_whole(&self) -> Result<(), &StoreFault> {
+        self.not_kept.as_ref().map_or(Ok(()), Err)
     }
 
     fn finished(mut self: Box<Self>) -> Rc<dyn ObjectBytes> {
