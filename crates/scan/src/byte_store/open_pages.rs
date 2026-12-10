@@ -2,14 +2,9 @@ use std::collections::VecDeque;
 
 use debar_platform::spill::{PAGE_BYTES, PageInChunk, Seal};
 
-use super::widened;
-
-pub const PAGES_KEPT_OPEN: usize = 32;
-pub const OPEN_PAGES_BYTES: u64 = widened(PAGES_KEPT_OPEN * PAGE_BYTES);
-
-#[derive(Default)]
 pub struct OpenPages {
     most_recent_first: VecDeque<OpenPage>,
+    most_kept: usize,
 }
 
 struct OpenPage {
@@ -19,6 +14,13 @@ struct OpenPage {
 }
 
 impl OpenPages {
+    pub const fn keeping(most_kept: usize) -> Self {
+        Self {
+            most_recent_first: VecDeque::new(),
+            most_kept,
+        }
+    }
+
     pub fn already_open(&self, seal: Seal, page: PageInChunk) -> Option<&[u8]> {
         self.most_recent_first
             .iter()
@@ -39,7 +41,7 @@ impl OpenPages {
         let opened = if let Some(opened) = found.and_then(|at| self.most_recent_first.remove(at)) {
             opened
         } else {
-            let mut bytes = if self.most_recent_first.len() >= PAGES_KEPT_OPEN {
+            let mut bytes = if self.most_recent_first.len() >= self.most_kept {
                 self.most_recent_first
                     .pop_back()
                     .map_or_else(|| vec![0; PAGE_BYTES].into_boxed_slice(), |old| old.bytes)

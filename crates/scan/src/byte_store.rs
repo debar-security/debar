@@ -15,13 +15,13 @@ use debar_platform::spill::{
     SpillFile, SpillReadError, SpilledContent,
 };
 
-use crate::byte_store::open_pages::{OPEN_PAGES_BYTES, OpenPages};
+use crate::byte_store::open_pages::OpenPages;
 use crate::byte_store::slots::Slots;
 use crate::process_spill::ProcessSpill;
 
 pub const CHUNK_LENGTH: u64 = widened(CHUNK_BYTES);
 const CHUNKS_IN_MEMORY_AT_THE_TOP: usize = 2;
-const MEMORY_THE_STORE_WORKS_IN: u64 = 2 * CHUNK_LENGTH + OPEN_PAGES_BYTES + SEALED_SLOT_BYTES;
+const MEMORY_THE_STORE_WORKS_IN: u64 = 2 * CHUNK_LENGTH + SEALED_SLOT_BYTES;
 const SEALED_SLOT_BYTES: u64 = widened(SLOT_BYTES);
 
 #[expect(
@@ -38,6 +38,7 @@ pub struct KeptBytesSettings {
     pub most_held: Option<u64>,
     pub kept_bound: Option<u64>,
     pub refused_past: Option<u64>,
+    pub pages_kept_open: usize,
 }
 
 pub struct KeptBytes {
@@ -402,7 +403,7 @@ impl Stack {
         self.spilled = Some(Box::new(Spilled {
             file,
             slots: Slots::default(),
-            open_pages: OpenPages::default(),
+            open_pages: OpenPages::keeping(self.settings.pages_kept_open),
         }));
         Ok(())
     }

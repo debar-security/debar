@@ -7,7 +7,7 @@ use debar_scan::{
     DEFAULT_MOST_FILES, DEFAULT_MOST_ICON_GROUP_ENTRIES, DEFAULT_MOST_PRODUCED_BYTES_HELD,
     DEFAULT_MOST_PROGRAM_WORK, DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS,
     DEFAULT_READS_OF_EACH_COUNTED_BYTE, DEFAULT_SECTION_HASH_BYTES_PER_OBJECT_BYTE,
-    LARGEST_DECODER_HISTORY_TAKEN,
+    LARGEST_DECODER_HISTORY_TAKEN, ReadAhead,
 };
 
 use debar_matching::{
@@ -128,6 +128,7 @@ pub enum SettingId {
     WaitingCandidates,
     HeldTypeFinds,
     ProducedBytes,
+    ReadAhead,
     Decoder,
     EveryMatch,
     PotentiallyUnwanted,
@@ -246,7 +247,7 @@ const SCAN_SPEED_SIZING: &str = "processor time grows in proportion to the bytes
 
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn settings_table() -> [Setting; 57] {
+pub fn settings_table() -> [Setting; 58] {
     [
         Setting {
             id: SettingId::FileSize,
@@ -631,7 +632,22 @@ pub fn settings_table() -> [Setting; 57] {
             does: "The most bytes format modules produce (decoded, decompressed or normalised content) that one scan holds in memory at once; beyond it, the decompressed content of bzip2, gzip and xz files, 7z, CAB and ZIP members, mail parts, normalised text, OLE2 streams' inflated content and VBA project text is produced once and sealed into the scan's spill in `spill.directory`, which costs no detections, but each page opened from the spill counts 136 units against `limits.scan-time`, so a scan that spills can reach that limit sooner (a VBA project's module streams are decompressed twice, to check them and to write the text, at any value), and other content, a web page's views and a PDF's streams, is produced again when read, which costs time, not detections, unless a limit on that time stops the scan first. A PDF's streams produced again, whose filters are rebuilt for a retry, are decoded again from their start, and decoding them again is charged to `limits.scan-time` each time, reading the scanned file again outside `limits.reads-per-scanned-byte`. A lower value can therefore make the scan time limit arrive sooner, before a later match, and the scan says so, never silently: it ends with a limit reached, naming `scan-time`. Normalised views are produced again from bytes read outside that allowance. One known exception leaves content out and names `held-bytes` among the limits reached: a VBA project whose `dir` stream does not fit.",
             bound: Bound::Ceiling {
                 bounds: "the memory one scan holds for produced content",
-                sizing: "peak memory per scan grows by up to this amount, a PDF's object streams held for the rest of their document included, plus up to 512.5KiB the scan's byte store works in once a module first produces into it (its top two 128KiB chunks, 128KiB of opened spill pages and one sealed chunk), at any value of this setting; a lower value costs processor time to produce content again: a PDF of 40 object streams of 1MiB each takes 1.6 times the processor instructions at 16MiB and 1.9 times at 2MiB or 0B that it takes at `unbounded`, and one object stream of 32 scripts of 64KiB takes 1.4 times at 2MiB, 2.5 times at 128KiB, where what the stream's decoding keeps between scripts no longer fits beside each script and each is decoded from the stream's start, and 4.1 times at 0B, where each script larger than the room is decoded from its stream's start, and one object stream of 100 objects of 320KiB, wider than what is read of the stream at once to find them, takes 15 times at 16MiB, 2MiB or 128KiB and 16 times at 0B, where the stream is decoded again from its start to find each object, as counted by `valgrind --tool=cachegrind` over `debar matched-content`. At `unbounded`, a window of a regenerated object can be held whole, as large as `limits.file-size` and `limits.scan-size` let an object be, and without bound when both are `unbounded`",
+                sizing: "peak memory per scan grows by up to this amount, a PDF's object streams held for the rest of their document included, plus up to 384.5KiB the scan's byte store works in once a module first produces into it (its top two 128KiB chunks and one sealed chunk), and the spill pages `memory.read-ahead` keeps open, at any value of this setting; a lower value costs processor time to produce content again: a PDF of 40 object streams of 1MiB each takes 1.6 times the processor instructions at 16MiB and 1.9 times at 2MiB or 0B that it takes at `unbounded`, and one object stream of 32 scripts of 64KiB takes 1.4 times at 2MiB, 2.5 times at 128KiB, where what the stream's decoding keeps between scripts no longer fits beside each script and each is decoded from the stream's start, and 4.1 times at 0B, where each script larger than the room is decoded from its stream's start, and one object stream of 100 objects of 320KiB, wider than what is read of the stream at once to find them, takes 15 times at 16MiB, 2MiB or 128KiB and 16 times at 0B, where the stream is decoded again from its start to find each object, as counted by `valgrind --tool=cachegrind` over `debar matched-content`. At `unbounded`, a window of a regenerated object can be held whole, as large as `limits.file-size` and `limits.scan-size` let an object be, and without bound when both are `unbounded`",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::ReadAhead,
+            scope: Scope::Memory,
+            setting: "read-ahead",
+            kind: Kind::SizeOfAtLeast {
+                least: ReadAhead::LEAST,
+            },
+            does: "The most bytes of pages opened from the scan's spill that one scan keeps open, the least recently read given up first, so a page read again while it is kept is not opened again. It takes no less than 4MiB, the 1,024 pages of 4KiB that a read out of order is charged by against `limits.scan-time`, so a page kept open is never charged its opening twice while the charge counts it as touched, and no `unbounded`. It never changes what a scan sees; a larger value opens fewer pages again, and each page opened counts against `limits.scan-time` as `memory.produced-bytes` says.",
+            bound: Bound::Ceiling {
+                bounds: "the memory one scan holds for pages opened from its spill",
+                sizing: "peak memory per scan grows by up to this amount once the scan reads back from its spill, and by nothing for a scan that spills nothing; a smaller value opens a page read again from the spill once more, 136 units of `limits.scan-time` each",
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::Live,

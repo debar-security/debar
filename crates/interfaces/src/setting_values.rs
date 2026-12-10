@@ -47,6 +47,7 @@ pub enum Kind {
     CountFromOne { unit: &'static str, default: Amount },
     BoundedCountFromOne { unit: &'static str, default: u64 },
     BoundedSize { default: u64, largest: u64 },
+    SizeOfAtLeast { least: u64 },
     SpillSpace,
     Depth { default: Level },
     Switch { default: bool },
@@ -122,6 +123,7 @@ const NO_UNIT: [(&str, u64); 1] = [("", 1)];
 pub enum ValueNotTaken {
     NotOfItsKind { expected: String },
     TooLarge { largest: String },
+    TooSmall { least: String },
 }
 
 impl fmt::Display for ValueNotTaken {
@@ -133,6 +135,9 @@ impl fmt::Display for ValueNotTaken {
                     formatter,
                     "it is too large: the largest it takes is {largest}"
                 )
+            }
+            Self::TooSmall { least } => {
+                write!(formatter, "it is too small: the least it takes is {least}")
             }
         }
     }
@@ -156,6 +161,7 @@ impl Kind {
                 Value::Count(default)
             }
             Self::BoundedSize { default, .. } => Value::Amount(Amount::Bounded(default)),
+            Self::SizeOfAtLeast { least } => Value::Amount(Amount::Bounded(least)),
             Self::Depth { default } => Value::Depth(default),
             Self::Switch { default } => Value::Switch(default),
             Self::OutputFormat { default } => Value::OutputFormat(default),
@@ -172,7 +178,10 @@ impl Kind {
     #[must_use]
     pub const fn type_name(self) -> &'static str {
         match self {
-            Self::Size { .. } | Self::BoundedSize { .. } | Self::SpillSpace => "size",
+            Self::Size { .. }
+            | Self::BoundedSize { .. }
+            | Self::SizeOfAtLeast { .. }
+            | Self::SpillSpace => "size",
             Self::Duration { .. } => "duration",
             Self::Count { .. }
             | Self::BoundedCount { .. }
@@ -191,7 +200,7 @@ impl Kind {
     #[must_use]
     pub const fn unit(self) -> &'static str {
         match self {
-            Self::Size { .. } | Self::BoundedSize { .. } => {
+            Self::Size { .. } | Self::BoundedSize { .. } | Self::SizeOfAtLeast { .. } => {
                 "bytes, written with B, KiB, MiB, GiB or TiB"
             }
             Self::SpillSpace => {
@@ -238,6 +247,7 @@ impl Kind {
                 )),
                 Number::Unreadable => Err(not_of_its_kind()),
             },
+            Self::SizeOfAtLeast { least } => self.size_of_at_least(text, least),
             Self::BoundedCount { .. } => match number_with_units(text, &NO_UNIT) {
                 Number::Read(count) => Ok(Value::Count(count)),
                 Number::TooLarge => Err(too_large(u64::MAX.to_string())),
@@ -294,24 +304,47 @@ impl Kind {
             Self::Versions => versions(text)
                 .map(Value::Versions)
                 .ok_or_else(not_of_its_kind),
-            Self::Threads => {
-                if text == AUTO {
-                    return Ok(Value::Threads(Threads::Auto));
-                }
-                match number_with_units(text, &NO_UNIT) {
-                    Number::Read(count) => {
-                        let count = usize::try_from(count)
-                            .ok()
-                            .filter(|count| *count <= MOST_SCANS_AT_ONCE)
-                            .ok_or_else(|| too_large(MOST_SCANS_AT_ONCE.to_string()))?;
-                        NonZeroUsize::new(count)
-                            .map(|count| Value::Threads(Threads::Count(count)))
-                            .ok_or_else(not_of_its_kind)
-                    }
-                    Number::TooLarge => Err(too_large(MOST_SCANS_AT_ONCE.to_string())),
-                    Number::Unreadable => Err(not_of_its_kind()),
-                }
+            Self::Threads => self.threads(text),
+        }
+    }
+
+    fn threads(self, text: &str) -> Result<Value, ValueNotTaken> {
+        let not_of_its_kind = || ValueNotTaken::NotOfItsKind {
+            expected: self.expected(),
+        };
+        let too_large = || ValueNotTaken::TooLarge {
+            largest: MOST_SCANS_AT_ONCE.to_string(),
+        };
+        if text == AUTO {
+            return Ok(Value::Threads(Threads::Auto));
+        }
+        match number_with_units(text, &NO_UNIT) {
+            Number::Read(count) => {
+                let count = usize::try_from(count)
+                    .ok()
+                    .filter(|count| *count <= MOST_SCANS_AT_ONCE)
+                    .ok_or_else(too_large)?;
+                NonZeroUsize::new(count)
+                    .map(|count| Value::Threads(Threads::Count(count)))
+                    .ok_or_else(not_of_its_kind)
             }
+            Number::TooLarge => Err(too_large()),
+            Number::Unreadable => Err(not_of_its_kind()),
+        }
+    }
+
+    fn size_of_at_least(self, text: &str, least: u64) -> Result<Value, ValueNotTaken> {
+        match number_with_units(text, &SIZE_UNITS) {
+            Number::Read(amount) if amount >= least => Ok(Value::Amount(Amount::Bounded(amount))),
+            Number::Read(_) => Err(ValueNotTaken::TooSmall {
+                least: self.written(Value::Amount(Amount::Bounded(least))).bare(),
+            }),
+            Number::TooLarge => Err(ValueNotTaken::TooLarge {
+                largest: self.written(Value::Count(u64::MAX)).bare(),
+            }),
+            Number::Unreadable => Err(ValueNotTaken::NotOfItsKind {
+                expected: self.expected(),
+            }),
         }
     }
 
@@ -334,7 +367,10 @@ impl Kind {
 
     const fn units(self) -> &'static [(&'static str, u64)] {
         match self {
-            Self::Size { .. } | Self::BoundedSize { .. } | Self::SpillSpace => &SIZE_UNITS,
+            Self::Size { .. }
+            | Self::BoundedSize { .. }
+            | Self::SizeOfAtLeast { .. }
+            | Self::SpillSpace => &SIZE_UNITS,
             Self::Duration { .. } => &DURATION_UNITS,
             Self::Count { .. }
             | Self::BoundedCount { .. }
@@ -366,6 +402,10 @@ impl Kind {
             Self::BoundedSize { .. } => {
                 "a whole number followed by B, KiB, MiB, GiB or TiB".to_owned()
             }
+            Self::SizeOfAtLeast { least } => format!(
+                "a whole number followed by B, KiB, MiB, GiB or TiB, of at least {}",
+                with_largest_whole_unit(least, &SIZE_UNITS)
+            ),
             Self::SpillSpace => {
                 format!("a whole number followed by B, KiB, MiB, GiB or TiB, {AUTO} or {UNBOUNDED}")
             }
@@ -425,6 +465,7 @@ impl Kind {
         match self {
             Self::Size { .. }
             | Self::BoundedSize { .. }
+            | Self::SizeOfAtLeast { .. }
             | Self::SpillSpace
             | Self::Duration { .. } => {
                 WrittenValue::Text(with_largest_whole_unit(amount, self.units()))
