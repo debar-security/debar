@@ -1336,10 +1336,6 @@ impl Loader<'_> {
                     .collect(),
                 after: None,
             };
-            self.lengthen(
-                TYPE_RECOGNITION_GROUP,
-                u32::try_from(found.mark.len()).unwrap_or(u32::MAX),
-            );
             self.add_pattern(
                 TYPE_RECOGNITION_GROUP,
                 Category::Malware,
