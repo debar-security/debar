@@ -40,7 +40,7 @@ use crate::object_bytes::ObjectBytes;
 use crate::own_bytes::match_own_bytes;
 use crate::program_runs::{ReadThroughAWindow, RunAllowance, TriggerFactsHeld, run_allowance};
 use crate::report::{
-    Completion, FailureOfTrustsWork, LayerId, LimitEvent, MadeOrder, ObjectFact, Reported,
+    Completion, FailureOfTheTableExamination, LayerId, LimitEvent, MadeOrder, ObjectFact, Reported,
     ScanFailure, ScanReport, Verdict,
 };
 use crate::scan_end::completion_of;
@@ -740,16 +740,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         once_trusts_work_ended: fn(Stepped<T>) -> Stepped<T>,
         step: impl FnOnce(&mut Self) -> Result<Stepped<T>, ScanFailure>,
     ) -> Result<Stepped<T>, ScanFailure> {
-        let (stepped, ended_or_not) = match self.on_signature_trusts_ledger(work, step) {
-            Ok(done) => done,
-            Err(failure) => match failure.reached_on_signature_trusts_ledger() {
-                FailureOfTrustsWork::DeclinesTrust => {
-                    self.layers.mark_each_from_the_current_up_not_to_be_cached();
-                    return Ok(Stepped::Ended(Flow::Continue));
-                }
-                FailureOfTrustsWork::ReachesTheCaller => return Err(failure),
-            },
-        };
+        let (stepped, ended_or_not) = self.on_signature_trusts_ledger(work, step)?;
         Ok(match ended_or_not {
             TrustsWork::Ended => once_trusts_work_ended(stepped),
             TrustsWork::Continues => stepped,
@@ -917,7 +908,17 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         &mut self,
         certificate_table: Part<'o>,
     ) -> Result<Flow, ScanFailure> {
-        Ok(match self.certificate_table_examined(certificate_table)? {
+        let examined = match self.certificate_table_examined(certificate_table) {
+            Ok(examined) => examined,
+            Err(failure) => match failure.reached_examining_the_certificate_table() {
+                FailureOfTheTableExamination::DeclinesTrust => {
+                    self.end_signature_trusts_work();
+                    TableExamination::NotWholeOrNotClean
+                }
+                FailureOfTheTableExamination::ReachesTheCaller => return Err(failure),
+            },
+        };
+        Ok(match examined {
             TableExamination::Aborted => Flow::Abort,
             TableExamination::WholeAndClean
                 if !self.ledger.signature_trusts_work_ended()
@@ -1218,7 +1219,13 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     fn module_stopped(&mut self, error: ModuleError) -> Result<Flow, ScanFailure> {
         match error {
             ModuleError::Input(InputError::WorkSpent) => self.limit_reached(Limit::ScanTime),
-            ModuleError::Input(error) => Err(ScanFailure::Input(error)),
+            ModuleError::TrustJudgementUnread(_) if self.ledger.charges_signature_trust() => {
+                self.end_signature_trusts_work();
+                Ok(Flow::Continue)
+            }
+            ModuleError::Input(error) | ModuleError::TrustJudgementUnread(error) => {
+                Err(ScanFailure::Input(error))
+            }
             ModuleError::Damaged { at } => {
                 if self.ledger.charges_signature_trust() {
                     self.end_signature_trusts_work();
@@ -1929,7 +1936,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     let bytes = match check {
                         Ok(HeaderCheck::NotNeeded) => from,
                         Ok(HeaderCheck::Fails) | Err(ModuleError::Damaged { .. }) => continue,
-                        Err(ModuleError::Input(error)) => return Err(error.into()),
+                        Err(
+                            ModuleError::Input(error) | ModuleError::TrustJudgementUnread(error),
+                        ) => return Err(error.into()),
                         Err(ModuleError::Store(StoreError::Fault(fault))) => {
                             return Err(ScanFailure::Store(fault));
                         }
@@ -2515,7 +2524,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 }
                 Ok(typed)
             }
-            Err(ModuleError::Input(error)) => Err(error.into()),
+            Err(ModuleError::Input(error) | ModuleError::TrustJudgementUnread(error)) => {
+                Err(error.into())
+            }
             Err(ModuleError::Store(StoreError::Fault(fault))) => Err(ScanFailure::Store(fault)),
             Err(ModuleError::Store(StoreError::Refused(limit))) => {
                 self.limit_reached(limit)?;

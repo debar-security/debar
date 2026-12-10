@@ -137,6 +137,7 @@ pub struct ContainerEntry {
 #[derive(Debug)]
 pub enum ModuleError {
     Input(InputError),
+    TrustJudgementUnread(InputError),
     Damaged { at: u64 },
     Store(StoreError),
 }
@@ -145,6 +146,9 @@ impl fmt::Display for ModuleError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Input(error) => write!(formatter, "{error}"),
+            Self::TrustJudgementUnread(error) => {
+                write!(formatter, "cannot judge the signature trust: {error}")
+            }
             Self::Damaged { at } => write!(formatter, "the object is damaged at {at}"),
             Self::Store(error) => write!(formatter, "{error}"),
         }

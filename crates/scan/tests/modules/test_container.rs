@@ -342,9 +342,15 @@ impl<'o> Records<'o> {
         &mut self,
         context: &ModuleContext,
     ) -> Result<ModuleOutput<'o>, ModuleError> {
+        let table = self.counted_bytes().map_err(|error| match error {
+            ModuleError::Input(error) => ModuleError::TrustJudgementUnread(error),
+            error @ (ModuleError::TrustJudgementUnread(_)
+            | ModuleError::Damaged { .. }
+            | ModuleError::Store(_)) => error,
+        })?;
         let trusted = ModuleOutput::ObjectTrusted {
             certificate_table: Part {
-                bytes: within_the_room(self.counted_bytes()?, context),
+                bytes: within_the_room(table, context),
                 role: PartRole::Child { kind: None },
             },
         };

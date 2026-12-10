@@ -43,6 +43,7 @@ enum TheCopy {
     RefusedByTheSpillSpace,
     NotKeptPastTheKeptBound,
     UnreadableOnceKept,
+    NotKeptAfterItsFirstPiece,
 }
 
 fn spill_not_set_up() -> StoreFault {
@@ -94,7 +95,8 @@ impl ByteStore for StoreHoldingEveryByte {
                 TheCopy::KeptWhole
                 | TheCopy::NeverBegunForTheSpill
                 | TheCopy::RefusedByTheSpillSpace
-                | TheCopy::UnreadableOnceKept => None,
+                | TheCopy::UnreadableOnceKept
+                | TheCopy::NotKeptAfterItsFirstPiece => None,
             },
             finished: Rc::clone(&self.finished),
         }))
@@ -126,6 +128,9 @@ impl Production for HeldTable {
             return Err(StoreError::Refused(Limit::SpillSpace));
         }
         self.bytes.extend_from_slice(bytes);
+        if matches!(self.keeps, TheCopy::NotKeptAfterItsFirstPiece) {
+            self.not_kept.get_or_insert_with(spill_not_set_up);
+        }
         Ok(())
     }
 
@@ -200,6 +205,14 @@ fn judged_beside(most_trust_memory: u64, keeps: TheCopy) -> Judged {
 }
 
 fn judged_from(executable: Vec<u8>, most_trust_memory: u64, keeps: TheCopy) -> Judged {
+    judged_reading(
+        Object::held(executable, WorkMeter::unlimited()),
+        most_trust_memory,
+        keeps,
+    )
+}
+
+fn judged_reading(object: Object<'_>, most_trust_memory: u64, keeps: TheCopy) -> Judged {
     let produced_bytes_held = ProducedBytesHeld::default();
     let mut store = StoreHoldingEveryByte::filling(&produced_bytes_held, false);
     store.keeps = keeps;
@@ -239,7 +252,6 @@ fn judged_from(executable: Vec<u8>, most_trust_memory: u64, keeps: TheCopy) -> J
         work: WorkMeter::unlimited(),
         memory: SignatureTrustMemory::bounded_by(Some(most_trust_memory)),
     }));
-    let object = Object::held(executable, WorkMeter::unlimited());
     let mut certificates = WINDOWS_EXECUTABLE_SIGNATURES
         .open(object, &mut context)
         .unwrap();
@@ -379,5 +391,97 @@ fn a_signature_listing_an_unknown_digest_starts_no_trust_work_and_still_lists_ev
         judged.listed >= 2 && judged.every_one_read,
         "every certificate is still listed for blocking: {}",
         judged.listed
+    );
+}
+
+const TABLE_DIRECTORY_AT: usize = 0x80 + 24 + 96 + 4 * 8;
+const TABLE_DIRECTORY_SIZE_AT: usize = TABLE_DIRECTORY_AT + 4;
+const TABLE_DIRECTORY_SIZE_END: usize = TABLE_DIRECTORY_SIZE_AT + 4;
+const TABLE_PADDED_BY: usize = 4096;
+const TABLE_COPIED_IN_PIECES_OF: u64 = 4096;
+
+fn with_its_certificate_table_padded(mut executable: Vec<u8>) -> (Vec<u8>, u64) {
+    let field = |executable: &[u8], at: usize| {
+        u32::from_le_bytes(
+            executable[at..at.checked_add(4).unwrap()]
+                .try_into()
+                .unwrap(),
+        )
+    };
+    let table_at = field(&executable, TABLE_DIRECTORY_AT);
+    let size = field(&executable, TABLE_DIRECTORY_SIZE_AT);
+    let padded = size.checked_add(u32::try_from(TABLE_PADDED_BY).unwrap());
+    executable[TABLE_DIRECTORY_SIZE_AT..TABLE_DIRECTORY_SIZE_END]
+        .copy_from_slice(&padded.unwrap().to_le_bytes());
+    let table_end = executable.len();
+    executable.resize(table_end.checked_add(TABLE_PADDED_BY).unwrap(), 0);
+    let past_the_first_piece = u64::from(table_at).checked_add(TABLE_COPIED_IN_PIECES_OF);
+    (executable, past_the_first_piece.unwrap())
+}
+
+struct UnreadablePast {
+    bytes: Vec<u8>,
+    unreadable_from: u64,
+}
+
+impl ObjectBytes for UnreadablePast {
+    fn length(&self) -> u64 {
+        self.bytes.as_slice().length()
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        let end = offset.checked_add(u64::try_from(into.len()).unwrap());
+        if end.is_none_or(|end| end > self.unreadable_from) {
+            return Err(InputError::Unreadable {
+                offset,
+                reason: std::io::Error::other("past the readable bytes"),
+            });
+        }
+        self.bytes.as_slice().read_at(offset, into)
+    }
+}
+
+fn judged_unreadable_past_its_first_table_piece(keeps: TheCopy) -> Judged {
+    let (executable, unreadable_from) =
+        with_its_certificate_table_padded(SIGNED_WITH_TRUST[SEED_SETTINGS..].to_vec());
+    judged_reading(
+        Object::kept(
+            Rc::new(UnreadablePast {
+                bytes: executable,
+                unreadable_from,
+            }),
+            WorkMeter::unlimited(),
+        ),
+        MEMORY_FOR_THE_JUDGEMENT,
+        keeps,
+    )
+}
+
+#[test]
+fn a_spill_fault_in_the_table_copy_declines_trust_for_the_spill_space_before_another_read() {
+    let judged = judged_unreadable_past_its_first_table_piece(TheCopy::NotKeptAfterItsFirstPiece);
+
+    assert!(!judged.trusted);
+    assert_eq!(judged.copies_finished, 0);
+    assert!(judged.failed.is_none(), "{:?}", judged.failed);
+    assert_eq!(judged.declined_for, vec![Limit::SpillSpace]);
+}
+
+#[test]
+fn a_table_copy_that_cannot_be_read_fails_as_the_judgement_of_trust_not_as_the_listing() {
+    let judged = judged_unreadable_past_its_first_table_piece(TheCopy::KeptWhole);
+
+    assert!(!judged.trusted);
+    assert!(judged.every_one_read);
+    assert_eq!(judged.declined_for, Vec::<Limit>::new());
+    assert!(
+        matches!(
+            judged.failed,
+            Some(ModuleError::TrustJudgementUnread(
+                InputError::Unreadable { .. }
+            ))
+        ),
+        "{:?}",
+        judged.failed
     );
 }

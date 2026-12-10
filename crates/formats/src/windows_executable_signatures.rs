@@ -216,6 +216,7 @@ impl<'o> EmbeddedCertificates<'o> {
                 context.trust_declined_for(Limit::SpillSpace);
                 Ok(None)
             }
+            Err(ModuleError::Input(error)) => Err(ModuleError::TrustJudgementUnread(error)),
             judged => judged,
         }
     }
@@ -359,10 +360,10 @@ fn table_held_once(
         if let Err(error) = production.write(into) {
             return trust_declined_by_the_store(&error, context);
         }
+        if let Err(fault) = production.kept_whole() {
+            return trust_declined_by_a_store_fault(fault, context);
+        }
         copied = copied.saturating_add(u64::try_from(length).unwrap_or(u64::MAX));
-    }
-    if let Err(fault) = production.kept_whole() {
-        return trust_declined_by_a_store_fault(fault, context);
     }
     Ok(Some(production.finished()))
 }

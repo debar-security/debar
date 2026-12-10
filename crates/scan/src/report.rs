@@ -122,13 +122,15 @@ impl ScanFailure {
         )
     }
 
-    pub(crate) const fn reached_on_signature_trusts_ledger(&self) -> FailureOfTrustsWork {
+    pub(crate) const fn reached_examining_the_certificate_table(
+        &self,
+    ) -> FailureOfTheTableExamination {
         match self {
             Self::Input(_) | Self::ModuleOutputsBeyondBound { .. } => {
-                FailureOfTrustsWork::DeclinesTrust
+                FailureOfTheTableExamination::DeclinesTrust
             }
             Self::Patterns(error) | Self::Typing(TypingError::Patterns(error)) => {
-                pattern_failure_of_trusts_work(error)
+                pattern_failure_of_the_table_examination(error)
             }
             Self::Image(_)
             | Self::Typing(
@@ -142,20 +144,22 @@ impl ScanFailure {
             | Self::PartOutsideItsObject { .. }
             | Self::ProducedBeyondRoom { .. }
             | Self::Store(_)
-            | Self::Stopped(_) => FailureOfTrustsWork::ReachesTheCaller,
+            | Self::Stopped(_) => FailureOfTheTableExamination::ReachesTheCaller,
         }
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FailureOfTrustsWork {
+pub(crate) enum FailureOfTheTableExamination {
     DeclinesTrust,
     ReachesTheCaller,
 }
 
-const fn pattern_failure_of_trusts_work(error: &PatternScanError) -> FailureOfTrustsWork {
+const fn pattern_failure_of_the_table_examination(
+    error: &PatternScanError,
+) -> FailureOfTheTableExamination {
     match error {
-        PatternScanError::Input(_) => FailureOfTrustsWork::DeclinesTrust,
+        PatternScanError::Input(_) => FailureOfTheTableExamination::DeclinesTrust,
         PatternScanError::Image(_)
         | PatternScanError::Group(_)
         | PatternScanError::Kinds(_)
@@ -164,7 +168,7 @@ const fn pattern_failure_of_trusts_work(error: &PatternScanError) -> FailureOfTr
         | PatternScanError::MoreBytesThanDeclared { .. }
         | PatternScanError::FewerBytesThanDeclared { .. }
         | PatternScanError::SecondPassNotRun
-        | PatternScanError::WholeObjectNotGiven => FailureOfTrustsWork::ReachesTheCaller,
+        | PatternScanError::WholeObjectNotGiven => FailureOfTheTableExamination::ReachesTheCaller,
     }
 }
 

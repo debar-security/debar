@@ -49,6 +49,8 @@ enum Listing {
     NoneBlockedThenContentAsTrustsWorkRunsOut,
     NoneBlockedThenAnUnreadableTable,
     NoneBlockedThenATableOfItsOwnKind,
+    NoneBlockedThenAnUnreadableChild,
+    NoneBlockedThenATrustJudgementUnread,
     DecliningTrustAsItEnds,
     NothingListed,
 }
@@ -68,6 +70,10 @@ static NONE_BLOCKED_THEN_AN_UNREADABLE_TABLE: ListingCertificates =
     ListingCertificates(Listing::NoneBlockedThenAnUnreadableTable);
 static NONE_BLOCKED_THEN_A_TABLE_OF_ITS_OWN_KIND: ListingCertificates =
     ListingCertificates(Listing::NoneBlockedThenATableOfItsOwnKind);
+static NONE_BLOCKED_THEN_AN_UNREADABLE_CHILD: ListingCertificates =
+    ListingCertificates(Listing::NoneBlockedThenAnUnreadableChild);
+static NONE_BLOCKED_THEN_A_TRUST_JUDGEMENT_UNREAD: ListingCertificates =
+    ListingCertificates(Listing::NoneBlockedThenATrustJudgementUnread);
 static DECLINING_TRUST_AS_IT_ENDS: ListingCertificates =
     ListingCertificates(Listing::DecliningTrustAsItEnds);
 
@@ -81,6 +87,10 @@ const ONLY_NONE_BLOCKED_THEN_AN_UNREADABLE_TABLE: &[&dyn FormatModule] =
     &[&NONE_BLOCKED_THEN_AN_UNREADABLE_TABLE];
 const ONLY_NONE_BLOCKED_THEN_A_TABLE_OF_ITS_OWN_KIND: &[&dyn FormatModule] =
     &[&NONE_BLOCKED_THEN_A_TABLE_OF_ITS_OWN_KIND];
+const ONLY_NONE_BLOCKED_THEN_AN_UNREADABLE_CHILD: &[&dyn FormatModule] =
+    &[&NONE_BLOCKED_THEN_AN_UNREADABLE_CHILD];
+const ONLY_NONE_BLOCKED_THEN_A_TRUST_JUDGEMENT_UNREAD: &[&dyn FormatModule] =
+    &[&NONE_BLOCKED_THEN_A_TRUST_JUDGEMENT_UNREAD];
 const ONLY_DECLINING_TRUST_AS_IT_ENDS: &[&dyn FormatModule] = &[&DECLINING_TRUST_AS_IT_ENDS];
 
 struct ListingByItsMark;
@@ -161,6 +171,15 @@ impl<'o> PartSource<'o> for Outputs {
         context: &mut ModuleContext,
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
         self.given = self.given.saturating_add(1);
+        match (self.listing, self.given) {
+            (Listing::NoneBlockedThenAnUnreadableChild, 2) => {
+                return Err(ModuleError::Input(unreadable()));
+            }
+            (Listing::NoneBlockedThenATrustJudgementUnread, 2) => {
+                return Err(ModuleError::TrustJudgementUnread(unreadable()));
+            }
+            _ => {}
+        }
         Ok(match (self.listing, self.given) {
             (Listing::BlockedThenContent, 1) => {
                 Some(ModuleOutput::EmbeddedCertificate(EmbeddedCertificate {
@@ -175,7 +194,9 @@ impl<'o> PartSource<'o> for Outputs {
                 | Listing::NoneBlockedThenContent
                 | Listing::NoneBlockedThenContentAsTrustsWorkRunsOut
                 | Listing::NoneBlockedThenAnUnreadableTable
-                | Listing::NoneBlockedThenATableOfItsOwnKind,
+                | Listing::NoneBlockedThenATableOfItsOwnKind
+                | Listing::NoneBlockedThenAnUnreadableChild
+                | Listing::NoneBlockedThenATrustJudgementUnread,
                 1,
             ) => Some(ModuleOutput::EveryEmbeddedCertificateRead),
             (Listing::NoneBlockedThenContentAsTrustsWorkRunsOut, 2) => {
@@ -227,6 +248,13 @@ impl<'o> PartSource<'o> for Outputs {
             }),
             _ => None,
         })
+    }
+}
+
+fn unreadable() -> InputError {
+    InputError::Unreadable {
+        offset: 0,
+        reason: io::Error::other("the object cannot be read"),
     }
 }
 
@@ -517,6 +545,55 @@ fn a_certificate_table_that_cannot_be_read_declines_trust_and_the_scan_completes
     for blocking_rule in [BlockingRule::InTheImage, BlockingRule::NoneInTheImage] {
         let report = scanned_with(
             ONLY_NONE_BLOCKED_THEN_AN_UNREADABLE_TABLE,
+            CertificateTrust::ByTrustingRules,
+            Matching::EveryMatch,
+            blocking_rule,
+        );
+
+        assert_ne!(report.verdict, Verdict::Trusted, "{blocking_rule:?}");
+        assert!(
+            matches!(report.completion, Completion::Complete),
+            "{blocking_rule:?}: {:?}",
+            report.completion
+        );
+    }
+}
+
+#[test]
+fn an_ordinary_read_that_fails_after_the_listing_reaches_the_caller_whether_trust_is_on_or_off() {
+    let listing_runs = [
+        (BlockingRule::InTheImage, CertificateTrust::Never),
+        (BlockingRule::InTheImage, CertificateTrust::ByTrustingRules),
+        (
+            BlockingRule::NoneInTheImage,
+            CertificateTrust::ByTrustingRules,
+        ),
+    ];
+    for (blocking_rule, certificate_trust) in listing_runs {
+        let report = scanned_with(
+            ONLY_NONE_BLOCKED_THEN_AN_UNREADABLE_CHILD,
+            certificate_trust,
+            Matching::EveryMatch,
+            blocking_rule,
+        );
+
+        assert!(
+            matches!(
+                report.completion,
+                Completion::Incomplete(ScanFailure::Input(InputError::Unreadable { .. }))
+            ),
+            "{blocking_rule:?}, {certificate_trust:?}: {:?}",
+            report.completion
+        );
+        assert_ne!(report.verdict, Verdict::Trusted);
+    }
+}
+
+#[test]
+fn a_trust_judgement_that_cannot_read_declines_trust_and_the_scan_completes() {
+    for blocking_rule in [BlockingRule::InTheImage, BlockingRule::NoneInTheImage] {
+        let report = scanned_with(
+            ONLY_NONE_BLOCKED_THEN_A_TRUST_JUDGEMENT_UNREAD,
             CertificateTrust::ByTrustingRules,
             Matching::EveryMatch,
             blocking_rule,
