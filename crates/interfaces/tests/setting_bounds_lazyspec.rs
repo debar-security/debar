@@ -5932,3 +5932,233 @@ fn a_listed_file_reaching_the_bound_is_trusted(requirement: &str) {
         "{requirement}: a file listed as a false positive that reaches the bound is trusted"
     );
 }
+
+const MEBIBYTE: u64 = 1024 * 1024;
+const WRITTEN_PAST_A_LIMIT_AT_EACH_LEVEL: u64 = MEBIBYTE;
+
+enum Generated {
+    Text(usize),
+    Data(usize),
+    Gzip(Box<Generated>),
+    Zip(Vec<Generated>),
+}
+
+struct Generator(u64);
+
+impl Generator {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn below(&mut self, bound: u64) -> u64 {
+        self.next() % bound
+    }
+
+    fn file(&mut self, levels_left: u32, largest_leaf: u64, leaves_left: &mut u32) -> Generated {
+        let leaf_length = || usize::try_from(largest_leaf).unwrap();
+        if levels_left == 0 || *leaves_left <= 1 || self.below(5) == 0 {
+            *leaves_left = leaves_left.saturating_sub(1);
+            let length = self.below(largest_leaf) + 1;
+            let length = usize::try_from(length).unwrap().min(leaf_length());
+            return if self.below(3) == 0 {
+                Generated::Data(length)
+            } else {
+                Generated::Text(length)
+            };
+        }
+        if self.below(2) == 0 {
+            Generated::Gzip(Box::new(self.file(
+                levels_left - 1,
+                largest_leaf,
+                leaves_left,
+            )))
+        } else {
+            let members = self.below(3) + 1;
+            Generated::Zip(
+                (0..members)
+                    .map(|_| self.file(levels_left - 1, largest_leaf, leaves_left))
+                    .collect(),
+            )
+        }
+    }
+}
+
+fn generated_bytes(file: &Generated, seed: &mut Generator) -> Vec<u8> {
+    match file {
+        Generated::Text(length) => {
+            let mut text = Vec::with_capacity(*length + 64);
+            let mut line = 0u32;
+            while text.len() < *length {
+                text.extend_from_slice(format!("line {line} of generated text\n").as_bytes());
+                line += 1;
+            }
+            text.truncate(*length);
+            text
+        }
+        Generated::Data(length) => (0..*length)
+            .map(|_| u8::try_from(seed.next() & 0xff).unwrap())
+            .collect(),
+        Generated::Gzip(inner) => gzip_file(&generated_bytes(inner, seed)),
+        Generated::Zip(members) => {
+            let mut archive = Vec::new();
+            let mut central_directory = Vec::new();
+            for (index, member) in members.iter().enumerate() {
+                let contents = generated_bytes(member, seed);
+                let name = format!("member{index}");
+                let mut encoder = DeflateEncoder::new(Vec::new(), Compression::fast());
+                encoder.write_all(&contents).unwrap();
+                let deflated = encoder.finish().unwrap();
+                let mut crc = Crc::new();
+                crc.update(&contents);
+                let mut header = Vec::new();
+                header.extend_from_slice(&20u16.to_le_bytes());
+                header.extend_from_slice(&0u16.to_le_bytes());
+                header.extend_from_slice(&8u16.to_le_bytes());
+                header.extend_from_slice(&0u32.to_le_bytes());
+                header.extend_from_slice(&crc.sum().to_le_bytes());
+                header.extend_from_slice(&u32::try_from(deflated.len()).unwrap().to_le_bytes());
+                header.extend_from_slice(&u32::try_from(contents.len()).unwrap().to_le_bytes());
+                header.extend_from_slice(&u16::try_from(name.len()).unwrap().to_le_bytes());
+                header.extend_from_slice(&0u16.to_le_bytes());
+                let at = u32::try_from(archive.len()).unwrap();
+                archive.extend_from_slice(b"PK\x03\x04");
+                archive.extend_from_slice(&header);
+                archive.extend_from_slice(name.as_bytes());
+                archive.extend_from_slice(&deflated);
+                central_directory.extend_from_slice(b"PK\x01\x02");
+                central_directory.extend_from_slice(&20u16.to_le_bytes());
+                central_directory.extend_from_slice(&header);
+                central_directory.extend_from_slice(&[0; 10]);
+                central_directory.extend_from_slice(&at.to_le_bytes());
+                central_directory.extend_from_slice(name.as_bytes());
+            }
+            let central_directory_at = u32::try_from(archive.len()).unwrap();
+            let entries = u16::try_from(members.len()).unwrap();
+            archive.extend_from_slice(&central_directory);
+            archive.extend_from_slice(b"PK\x05\x06");
+            archive.extend_from_slice(&[0, 0, 0, 0]);
+            archive.extend_from_slice(&entries.to_le_bytes());
+            archive.extend_from_slice(&entries.to_le_bytes());
+            archive.extend_from_slice(
+                &u32::try_from(central_directory.len())
+                    .unwrap()
+                    .to_le_bytes(),
+            );
+            archive.extend_from_slice(&central_directory_at.to_le_bytes());
+            archive.extend_from_slice(&0u16.to_le_bytes());
+            archive
+        }
+    }
+}
+
+fn kept_bound_image() -> Vec<u8> {
+    let mut builder = compressed_image_builder();
+    builder.set_text_normalisation(TextNormalisation {
+        normalised_in_pieces_of: 131_072,
+    });
+    builder.match_group_against_normalised_text(NORMALISED);
+    add_body(
+        &mut builder,
+        NORMALISED,
+        IN_NORMALISED_TEXT,
+        b"text hello world",
+    );
+    builder.finish().unwrap()
+}
+
+struct KeptBoundCase {
+    file_size: Option<u64>,
+    scan_size: Option<u64>,
+    depth: u32,
+    produced_bytes: &'static str,
+}
+
+impl KeptBoundCase {
+    fn kept_bound(&self) -> Option<u64> {
+        let levels = u64::from(self.depth) + 1;
+        let views = u64::from(self.depth / 2) + 1;
+        Some(
+            self.scan_size? + views * self.file_size? + levels * WRITTEN_PAST_A_LIMIT_AT_EACH_LEVEL,
+        )
+    }
+
+    fn given(&self) -> Vec<(&'static str, String)> {
+        let size = |amount: Option<u64>| {
+            amount.map_or("unbounded".to_owned(), |bytes| format!("{bytes}B"))
+        };
+        vec![
+            ("limits.file-size", size(self.file_size)),
+            ("limits.scan-size", size(self.scan_size)),
+            ("limits.depth", self.depth.to_string()),
+            ("limits.scan-time", "unbounded".to_owned()),
+            ("memory.produced-bytes", self.produced_bytes.to_owned()),
+        ]
+    }
+}
+
+#[test]
+fn a_scan_never_keeps_more_produced_bytes_than_its_limits_bound() {
+    const REQUIREMENT: &str = "A Scan Never Keeps More Produced Bytes Than Its Limits Bound";
+    const FILES_PER_CASE: u64 = 3;
+    const MOST_LEAVES_IN_A_FILE: u32 = 8;
+    let image = kept_bound_image();
+    let image = Image::open(&image).unwrap();
+    let defaults = KeptBoundCase {
+        file_size: Some(100 * MEBIBYTE),
+        scan_size: Some(400 * MEBIBYTE),
+        depth: 16,
+        produced_bytes: "16MiB",
+    };
+    let mut cases = vec![defaults];
+    for file_size in [64 * 1024, MEBIBYTE] {
+        for scan_size in [128 * 1024, 3 * MEBIBYTE] {
+            for (depth, produced_bytes) in [(1, "0B"), (3, "16MiB"), (4, "0B"), (6, "256KiB")] {
+                cases.push(KeptBoundCase {
+                    file_size: Some(file_size),
+                    scan_size: Some(scan_size),
+                    depth,
+                    produced_bytes,
+                });
+            }
+        }
+    }
+    let mut seed = Generator(0x9e37_79b9_7f4a_7c15);
+    let mut nearest = 0.0f64;
+    for case in &cases {
+        let settings = settings(&case.given());
+        let bound = case.kept_bound().unwrap();
+        let largest_leaf = case.file_size.unwrap().min(MEBIBYTE) * 3 / 2;
+        for _ in 0..FILES_PER_CASE {
+            let mut leaves_left = MOST_LEAVES_IN_A_FILE;
+            let generated = seed.file(case.depth + 2, largest_leaf, &mut leaves_left);
+            let file = generated_bytes(&generated, &mut seed);
+            let report = scan(&image, &file.as_slice(), &settings, &mut Unobserved);
+            assert!(
+                !matches!(
+                    report.completion,
+                    Completion::Incomplete(ScanFailure::Store(StoreFault::BoundExceeded { .. }))
+                ),
+                "{REQUIREMENT}: {:?} at {:?}",
+                report.completion,
+                case.given()
+            );
+            assert!(
+                report.most_bytes_kept <= bound,
+                "{REQUIREMENT}: kept {} bytes past its bound of {bound} at {:?}",
+                report.most_bytes_kept,
+                case.given()
+            );
+            #[allow(clippy::cast_precision_loss, clippy::as_conversions)]
+            let share = report.most_bytes_kept as f64 / bound as f64;
+            nearest = nearest.max(share);
+        }
+    }
+    println!("{REQUIREMENT}: the most kept was {nearest:.3} of its bound");
+    assert!(
+        nearest > 0.0,
+        "{REQUIREMENT}: the generated files produced something to keep"
+    );
+}

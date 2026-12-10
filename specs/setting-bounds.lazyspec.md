@@ -87,6 +87,12 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 - Content within those steps is scanned as with `spill.space` unbounded.
 - At the default, `auto`, a scan sees what it sees with `spill.space` unbounded.
 
+## A Scan Never Keeps More Produced Bytes Than Its Limits Bound
+
+- The produced bytes one scan keeps at once, held and spilled together, never pass its kept bound: `limits.scan-size`, plus `limits.file-size` for each of ⌊`limits.depth` ÷ 2⌋ + 1 levels, plus 1 MiB for each of `limits.depth` + 1 levels.
+- The bound is unbounded when `limits.scan-size` or `limits.file-size` is.
+- Over generated gzip and ZIP files nested deeper than `limits.depth` allows, holding text and other data past `limits.file-size` and `limits.scan-size`, at the default limits and lowered ones, with produced bytes held or spilled, no scan keeps more and none fails with `store-bound-exceeded`.
+
 ## limits.rtf-object-data-depth Bounds The Groups Open Inside RTF Object Data
 
 - An RTF document whose object data holds more groups open at once than this is read no further after the group past it; the embedded objects ended before it and those still open are scanned, and `rtf-object-data-depth` is named among the limits reached with no limit alert.
