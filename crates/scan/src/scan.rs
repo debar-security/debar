@@ -33,8 +33,8 @@ use crate::layers::{Arrival, Layer, Layers, OwnBytesPass};
 use crate::ledger::{Ledger, RoomOfAModuleRun};
 use crate::not_scanned::{
     ContentNotScanned, FoundInside, LONGEST_START_TESTED, LeftUnscanned, NotScannedCause,
-    OBJECT_FOUND_PAST_THE_RECORDED_COUNT, Structure, WhatWasNotScanned, kind_left_unopened,
-    left_unscanned_by,
+    OBJECT_FOUND_PAST_THE_RECORDED_COUNT, Structure, SwitchedOff, WhatWasNotScanned,
+    kind_left_unopened, left_unscanned_by,
 };
 use crate::object_bytes::ObjectBytes;
 use crate::own_bytes::match_own_bytes;
@@ -1506,8 +1506,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     fn program_triggered(&mut self, trigger: &ProgramTrigger) -> Result<Flow, ScanFailure> {
         match self.what_a_trigger_asks(trigger.outcome)? {
             TriggerAsks::Run(program, code) => self.run_a_triggered_program(program, code, trigger),
-            TriggerAsks::RecordLeftUnrun(program) => {
-                self.record_a_program_left_unrun(program.identifier);
+            TriggerAsks::RecordNotRun(program, cause) => {
+                self.record_a_program_not_run(program.identifier, cause);
                 Ok(Flow::Continue)
             }
             TriggerAsks::Nothing => Ok(Flow::Continue),
@@ -1529,21 +1529,28 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             }
             LogicalOutcome::Detection => return Ok(TriggerAsks::Nothing),
         };
-        if program.proven_inert || !self.programs_switched_on_for(program) {
+        if program.proven_inert {
             return Ok(TriggerAsks::Nothing);
         }
-        Ok(match &program.code {
-            Some(code) if runs_here => TriggerAsks::Run(program, code),
-            Some(_) | None if !self.content_left_unscanned_matters() => TriggerAsks::Nothing,
-            Some(_) | None => TriggerAsks::RecordLeftUnrun(program),
+        Ok(match (self.switch_holding_off(program), &program.code) {
+            (None, Some(code)) if runs_here => TriggerAsks::Run(program, code),
+            _ if !self.content_left_unscanned_matters() => TriggerAsks::Nothing,
+            (Some(switch), _) => {
+                TriggerAsks::RecordNotRun(program, NotScannedCause::SwitchedOff(switch))
+            }
+            (None, Some(_) | None) => TriggerAsks::RecordNotRun(program, NotScannedCause::NotBuilt),
         })
     }
 
-    fn programs_switched_on_for(&self, program: &IndexedProgram<'_>) -> bool {
+    fn switch_holding_off(&self, program: &IndexedProgram<'_>) -> Option<SwitchedOff> {
         match (self.settings.programs, self.settings.unsigned_programs) {
-            (SignaturePrograms::NotRun, _) => false,
-            (SignaturePrograms::Run, UnsignedPrograms::Run) => true,
-            (SignaturePrograms::Run, UnsignedPrograms::NotRun) => program.from_signed_container,
+            (SignaturePrograms::NotRun, _) => Some(SwitchedOff::SignaturePrograms),
+            (SignaturePrograms::Run, UnsignedPrograms::NotRun)
+                if !program.from_signed_container =>
+            {
+                Some(SwitchedOff::UnsignedPrograms)
+            }
+            (SignaturePrograms::Run, UnsignedPrograms::Run | UnsignedPrograms::NotRun) => None,
         }
     }
 
@@ -1638,10 +1645,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         };
         let kind = self.current().kind;
         for program in index.triggerless_hooks_not_proven_inert() {
-            if (program.kind.hooks_into(Some(typed_as)) || program.kind.hooks_into(kind))
-                && self.programs_switched_on_for(program)
-            {
-                self.record_a_program_left_unrun(program.identifier);
+            if program.kind.hooks_into(Some(typed_as)) || program.kind.hooks_into(kind) {
+                let cause = self
+                    .switch_holding_off(program)
+                    .map_or(NotScannedCause::NotBuilt, NotScannedCause::SwitchedOff);
+                self.record_a_program_not_run(program.identifier, cause);
             }
         }
     }
@@ -1659,10 +1667,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             ))?)
     }
 
-    fn record_a_program_left_unrun(&mut self, identifier: &str) {
+    fn record_a_program_not_run(&mut self, identifier: &str, cause: NotScannedCause) {
         self.record_not_scanned(
             WhatWasNotScanned::SignatureProgram(identifier.to_owned()),
-            NotScannedCause::NotBuilt,
+            cause,
         );
     }
 
@@ -2732,7 +2740,7 @@ const fn limit_of_the_bound(bound: BacktrackingBound) -> Limit {
 
 enum TriggerAsks<'i, 'm> {
     Run(&'i IndexedProgram<'m>, &'i ProgramCode<'m>),
-    RecordLeftUnrun(&'i IndexedProgram<'m>),
+    RecordNotRun(&'i IndexedProgram<'m>, NotScannedCause),
     Nothing,
 }
 

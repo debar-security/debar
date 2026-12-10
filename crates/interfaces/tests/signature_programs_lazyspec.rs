@@ -12,13 +12,13 @@ use debar::{FileResult, Provenance, json_line, text_line};
 use debar_formats::{ProgramBounds, RunEnd, TriggerFacts, run_program};
 use debar_image::{
     Argument, ArgumentRange, Arithmetic, ByteSet, Category, Comparison, ContentSubsignature,
-    Expression, Fact, FactField, FactRegion, GlobalSpan, HostCall, Image, ImageBuilder, Indicator,
-    KindDescription, LogicalConditions, LogicalOutcome, LogicalSignature, MagicTable, MaskedByte,
-    NameClasses, ObjectKind, Operand, OwnBytes, PartMemory, Pattern, PatternElement,
-    PatternOutcome, PatternSignature, Placement, PointerNumbering, PrefixClass, ProgramBody,
-    ProgramFunction, ProgramGlobals, ProgramInstruction as I, ProgramKind, ProgramRules,
-    RecognitionRank, SignatureGroup, SignatureProgram, Subsignature, TypeFinding, TypingRules,
-    Width, build_program_section,
+    Digest, Expression, Fact, FactField, FactRegion, GlobalSpan, HashPurpose, HashSignature,
+    HashedSize, HostCall, Image, ImageBuilder, Indicator, KindDescription, LogicalConditions,
+    LogicalOutcome, LogicalSignature, MagicTable, MaskedByte, NameClasses, ObjectKind, Operand,
+    OwnBytes, PartMemory, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
+    PointerNumbering, PrefixClass, ProgramBody, ProgramFunction, ProgramGlobals,
+    ProgramInstruction as I, ProgramKind, ProgramRules, RecognitionRank, SignatureGroup,
+    SignatureProgram, Subsignature, TypeFinding, TypingRules, Width, build_program_section,
 };
 use debar_platform::input::{InputError, ObjectBytes};
 use debar_scan::{
@@ -314,6 +314,24 @@ fn a_pdf_hook_program_is_named_when_its_trigger_matches_on_a_pdf(
     );
 }
 
+fn a_program_a_setting_switched_off_is_named_with_cause_setting(
+    image: &Image<'_>,
+    requirement: &str,
+) {
+    let scanned = Scanned::under(image, &file_holding(&[TRIGGER_MARK]), &programs_off());
+    let line = scanned.native_line();
+    assert_eq!(
+        scanned.verdict,
+        Verdict::NotWhollyScanned,
+        "{requirement}: a setting switched the program off: {line}"
+    );
+    assert_eq!(
+        line["findings"],
+        json!([skipped(TRIGGERED_PROGRAM, "matching.programs")]),
+        "{requirement}: a setting switched the program off: {line}"
+    );
+}
+
 #[test]
 fn a_triggered_signature_program_that_does_not_run_leaves_the_file_incomplete_naming_the_program() {
     let requirement = "A Triggered Signature Program That Does Not Run Leaves The File Incomplete, Naming The Program";
@@ -387,6 +405,7 @@ fn a_triggered_signature_program_that_does_not_run_leaves_the_file_incomplete_na
     );
 
     a_pdf_hook_program_is_named_when_its_trigger_matches_on_a_pdf(&image, requirement);
+    a_program_a_setting_switched_off_is_named_with_cause_setting(&image, requirement);
 
     for (case, marks) in [
         ("no trigger matches", vec![]),
@@ -1142,26 +1161,164 @@ fn signature_program_runs_count_one_unit_of_the_scan_time_limit_for_every_three_
     }
 }
 
+fn skipped(program: &str, setting: &str) -> Value {
+    json!({
+        "kind": "not-scanned",
+        "what": "signature-program",
+        "program": program,
+        "cause": "setting",
+        "setting": setting,
+    })
+}
+
+fn programs_off() -> ScanSettings<'static> {
+    ScanSettings {
+        programs: SignaturePrograms::NotRun,
+        ..ScanSettings::default()
+    }
+}
+
+fn assert_named_alone(
+    scanned: &Scanned,
+    program: &str,
+    setting: &str,
+    requirement: &str,
+    case: &str,
+) {
+    let line = scanned.native_line();
+    assert_eq!(
+        scanned.verdict,
+        Verdict::NotWhollyScanned,
+        "{requirement}: {case}: {line}"
+    );
+    assert_eq!(
+        line["verdict"], "incomplete",
+        "{requirement}: {case}: {line}"
+    );
+    assert_eq!(
+        line["detections"],
+        json!([]),
+        "{requirement}: {case}: {line}"
+    );
+    assert_eq!(
+        line["findings"],
+        json!([skipped(program, setting)]),
+        "{requirement}: {case}: {line}"
+    );
+    assert!(
+        scanned.text().starts_with(&format!(
+            "\"scanned\": incomplete (not scanned: signature-program {program} by {setting})"
+        )),
+        "{requirement}: {case}: {}",
+        scanned.text()
+    );
+}
+
+fn image_trusting(file: &[u8], triggered: SignatureProgram) -> Vec<u8> {
+    use sha2::{Digest as _, Sha256};
+    let mut builder = builder_with_kinds();
+    builder.set_program_rules(rules());
+    let id = builder.add_signature_program(triggered).unwrap();
+    add_trigger(&mut builder, LogicalOutcome::RunProgram(id), TRIGGER_MARK);
+    builder
+        .add_hash_signature(&HashSignature {
+            purpose: HashPurpose::WholeObjectTrust,
+            category: Category::Malware,
+            size: HashedSize::Exactly(u32::try_from(file.len()).unwrap()),
+            digest: Digest::Sha256(Sha256::digest(file).into()),
+            name: "Test.Trusted",
+            indicator: Indicator::Strong,
+        })
+        .unwrap();
+    builder.set_part_memory(GENERIC, PartMemory::FirstAndLatestEnds { latest: 8 });
+    builder.finish().unwrap()
+}
+
+fn assert_trusted(
+    triggered: SignatureProgram,
+    settings: &ScanSettings<'_>,
+    requirement: &str,
+    case: &str,
+) {
+    let trusted_file = file_holding(&[TRIGGER_MARK]);
+    let trusting = image_trusting(&trusted_file, triggered);
+    let trusting = Image::open(&trusting).unwrap();
+    let scanned = Scanned::under(&trusting, &trusted_file, settings);
+    let line = scanned.native_line();
+    assert_eq!(
+        scanned.verdict,
+        Verdict::Trusted,
+        "{requirement}: {case}: {line}"
+    );
+    assert_eq!(line["verdict"], "clean", "{requirement}: {case}: {line}");
+}
+
+fn runnable_program(identifier: &str, from_signed_container: bool) -> SignatureProgram {
+    SignatureProgram {
+        from_signed_container,
+        body: Some(naming(STRONG_NAME)),
+        ..program(identifier, ProgramKind::Logical)
+    }
+}
+
 #[test]
-fn matching_programs_off_runs_no_signature_program_and_names_none() {
-    let requirement = "matching.programs Off Runs No Signature Program And Names None";
+fn matching_programs_off_runs_no_signature_program_and_names_each_one_it_skips() {
+    let requirement = "matching.programs Off Runs No Signature Program And Names Each One It Skips";
     assert_eq!(
         ScanSettings::default().programs,
         SignaturePrograms::Run,
         "{requirement}: it is on by default"
     );
-    let image = running_image();
-    let image = Image::open(&image).unwrap();
-    let off = ScanSettings {
-        programs: SignaturePrograms::NotRun,
-        ..ScanSettings::default()
-    };
-    for (case, mark) in [
-        ("a runnable program", STRONG_MARK),
-        ("a program that fails", FAILING_MARK),
-        ("a program that cannot run", TRIGGER_MARK),
+    let setting = "matching.programs";
+    let running = running_image();
+    let running = Image::open(&running).unwrap();
+    for (case, mark, skipped_program) in [
+        ("a runnable program", STRONG_MARK, "strong.cbc"),
+        ("a program that fails", FAILING_MARK, FAILING_PROGRAM),
+        ("a program that cannot run", TRIGGER_MARK, TRIGGERED_PROGRAM),
     ] {
-        let scanned = Scanned::under(&image, &file_holding(&[mark]), &off);
+        let scanned = Scanned::under(&running, &file_holding(&[mark, mark]), &programs_off());
+        assert_named_alone(&scanned, skipped_program, setting, requirement, case);
+    }
+
+    let unrunnable = image_with(&[
+        triggerless(TRIGGERLESS_HOOK_PROGRAM, false),
+        triggerless(INERT_HOOK_PROGRAM, true),
+    ]);
+    let unrunnable = Image::open(&unrunnable).unwrap();
+    let scanned = Scanned::under(
+        &unrunnable,
+        &file_holding(&[EVERY_OBJECT_HOOK_MARK]),
+        &programs_off(),
+    );
+    assert_named_alone(
+        &scanned,
+        EVERY_OBJECT_HOOK_PROGRAM,
+        setting,
+        requirement,
+        "a hook program's trigger matches on an object of its hook's kind",
+    );
+    let scanned = Scanned::under(&unrunnable, &pdf_holding(&[]), &programs_off());
+    assert_named_alone(
+        &scanned,
+        TRIGGERLESS_HOOK_PROGRAM,
+        setting,
+        requirement,
+        "a hook program with no trigger reaches an object of its hook's kind",
+    );
+
+    for (case, marks) in [
+        ("no trigger matches", vec![]),
+        (
+            "the trigger of a program proven inert matches",
+            vec![INERT_TRIGGER_MARK],
+        ),
+        (
+            "a hook program's trigger matches on an object not of its hook's kind",
+            vec![HOOK_MARK],
+        ),
+    ] {
+        let scanned = Scanned::under(&unrunnable, &file_holding(&marks), &programs_off());
         let line = scanned.native_line();
         assert_eq!(
             scanned.verdict,
@@ -1170,6 +1327,19 @@ fn matching_programs_off_runs_no_signature_program_and_names_none() {
         );
         assert_eq!(line["findings"], json!([]), "{requirement}: {case}: {line}");
     }
+
+    assert_trusted(
+        program(TRIGGERED_PROGRAM, ProgramKind::Logical),
+        &programs_off(),
+        requirement,
+        "a file trusted by a false-positive hash, its program not runnable",
+    );
+    assert_trusted(
+        runnable_program("strong.cbc", true),
+        &programs_off(),
+        requirement,
+        "a file trusted by a false-positive hash, its program runnable",
+    );
 }
 
 #[test]
@@ -1183,14 +1353,20 @@ fn a_signature_program_from_an_unsigned_database_file_runs_only_with_matching_un
     let image = running_image();
     let image = Image::open(&image).unwrap();
     let file = file_holding(&[UNSIGNED_MARK]);
-    let scanned = Scanned::of(&image, &file);
-    let line = scanned.native_line();
-    assert_eq!(
-        scanned.verdict,
-        Verdict::NothingFound,
-        "{requirement}: {line}"
+    assert_named_alone(
+        &Scanned::of(&image, &file),
+        "unsigned.cbc",
+        "matching.unsigned-programs",
+        requirement,
+        "a runnable unsigned program",
     );
-    assert_eq!(line["findings"], json!([]), "{requirement}: {line}");
+    assert_named_alone(
+        &Scanned::under(&image, &file, &programs_off()),
+        "unsigned.cbc",
+        "matching.programs",
+        requirement,
+        "with matching.programs off as well",
+    );
 
     let scanned = Scanned::under(
         &image,
@@ -1220,11 +1396,19 @@ fn a_signature_program_from_an_unsigned_database_file_runs_only_with_matching_un
         builder.finish().unwrap()
     };
     let unsigned_unrunnable = Image::open(&unsigned_unrunnable).unwrap();
-    let scanned = Scanned::of(&unsigned_unrunnable, &file_holding(&[TRIGGER_MARK]));
-    assert_eq!(
-        scanned.native_line()["findings"],
-        json!([]),
-        "{requirement}: an unsigned program that cannot run is not named"
+    assert_named_alone(
+        &Scanned::of(&unsigned_unrunnable, &file_holding(&[TRIGGER_MARK])),
+        TRIGGERED_PROGRAM,
+        "matching.unsigned-programs",
+        requirement,
+        "an unsigned program that cannot run",
+    );
+
+    assert_trusted(
+        runnable_program("unsigned.cbc", false),
+        &ScanSettings::default(),
+        requirement,
+        "a file trusted by a false-positive hash, its unsigned program runnable",
     );
 }
 
