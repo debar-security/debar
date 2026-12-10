@@ -4,7 +4,7 @@ use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::context::ModuleContext;
-use crate::held_bytes::HeldBytes;
+use crate::held_bytes::{HeldBytes, Pieces};
 use crate::module::{ModuleError, PartBytes};
 use crate::object::Object;
 use crate::pdf::document::DocumentBytes;
@@ -144,14 +144,16 @@ impl<'o> Extraction<'_, 'o> {
                 let mut held = measured.held;
                 let mut kept = None;
                 if let Some(layout) = layout {
-                    if held.is_none() && length <= context.room_to_produce() {
-                        held = Some(held_decoding(&window, through_filters)?);
-                    }
-                    match held.take().map(|bytes| context.hold(bytes)) {
-                        Some(Ok(charged)) => kept = Some(Rc::new(charged)),
-                        Some(Err(bytes)) => held = Some(bytes),
-                        None => {}
-                    }
+                    let whole = match held.take() {
+                        Some(pieces) => Some(pieces.into_contiguous()),
+                        None if length <= context.room_to_produce() => {
+                            Some(held_decoding(&window, through_filters)?)
+                        }
+                        None => None,
+                    };
+                    kept = whole
+                        .and_then(|bytes| context.hold(bytes).ok())
+                        .map(Rc::new);
                     self.keep_object_stream(
                         kept.clone(),
                         window.decoded_again(through_filters),
@@ -175,7 +177,7 @@ impl<'o> Extraction<'_, 'o> {
                 let decoding_again =
                     || -> Box<dyn Pull + 'o> { window.decoding(through_filters, Reading::Again) };
                 let part = match held {
-                    Some(bytes) => kept_from_bytes_or_a_pull(bytes, &decoding_again, context)?,
+                    Some(pieces) => kept_from_pieces_or_a_pull(pieces, &decoding_again, context)?,
                     None => kept_from_a_pull(decoding_again().as_mut(), context)?,
                 };
                 kept_part(part, wants_page_text, context)
@@ -470,6 +472,25 @@ enum Kept {
     Refused,
 }
 
+fn kept_from_pieces_or_a_pull<'o>(
+    pieces: Pieces,
+    again: &dyn Fn() -> Box<dyn Pull + 'o>,
+    context: &mut ModuleContext,
+) -> Result<Kept, ModuleError> {
+    match context.hold_pieces(pieces) {
+        Ok(held) => {
+            let length = held.length();
+            let mut production = context.produce()?;
+            held.moved_into(production.as_mut(), context.most_written_before_admission())?;
+            Ok(admitted(production.finished(), length, context))
+        }
+        Err(not_held) => {
+            drop(not_held);
+            kept_from_a_pull(again().as_mut(), context)
+        }
+    }
+}
+
 fn kept_from_bytes_or_a_pull<'o>(
     bytes: Vec<u8>,
     again: &dyn Fn() -> Box<dyn Pull + 'o>,
@@ -487,7 +508,7 @@ fn kept_from_bytes_or_a_pull<'o>(
 fn kept_from_held(held: HeldBytes, context: &mut ModuleContext) -> Result<Kept, ModuleError> {
     let length = held.length();
     let mut production = context.produce()?;
-    held.moved_into(production.as_mut(), context.most_written_before_admission())?;
+    held.written_then_freed(production.as_mut(), context.most_written_before_admission())?;
     Ok(admitted(production.finished(), length, context))
 }
 

@@ -295,3 +295,97 @@ fn forty_object_streams_of_one_mebibyte_hold_no_more_than_two_mebibytes_between_
     );
     Ok(())
 }
+
+static MOST_ALLOCATED_WHILE_WRITING: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+struct SampledInMemory;
+
+struct SampledPieces(Vec<Vec<u8>>);
+
+impl ByteStore for SampledInMemory {
+    fn produce(&self) -> Result<Box<dyn Production>, StoreError> {
+        Ok(Box::new(SampledPieces(Vec::new())))
+    }
+
+    fn memory_it_can_give_back(&self) -> u64 {
+        0
+    }
+
+    fn give_back_memory(&self, _bytes: u64) {}
+}
+
+impl Production for SampledPieces {
+    fn write(&mut self, bytes: &[u8]) -> Result<(), StoreError> {
+        self.0.push(bytes.to_vec());
+        MOST_ALLOCATED_WHILE_WRITING
+            .fetch_max(ALLOCATOR.allocated(), std::sync::atomic::Ordering::Relaxed);
+        Ok(())
+    }
+
+    fn length(&self) -> u64 {
+        self.0.iter().map(|piece| piece.as_slice().length()).sum()
+    }
+
+    fn kept_whole(&self) -> Result<(), &StoreFault> {
+        Ok(())
+    }
+
+    fn finished(self: Box<Self>) -> Rc<dyn ObjectBytes> {
+        Rc::new(Kept(self.0.concat()))
+    }
+}
+
+fn pdf_of_one_flate_stream(decoded: &[u8]) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let data = flated(decoded.to_vec(), 1)?;
+    let mut document = b"%PDF-1.4\n".to_vec();
+    write!(
+        &mut WriteBytes(&mut document),
+        "1 0 obj\n<< /Filter /FlateDecode /Length {} >>\nstream\n",
+        data.len()
+    )?;
+    document.extend_from_slice(&data);
+    document.extend_from_slice(b"\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n");
+    Ok(document)
+}
+
+#[test]
+fn a_decoded_stream_moved_into_the_store_is_never_held_twice() -> Outcome {
+    const DECODED_BYTES: usize = 8 * MEBIBYTE;
+    let _measured_alone = MEASURING_THE_ALLOCATOR
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let decoded: Vec<u8> = b"BT (a line of the page) Tj ET\n"
+        .iter()
+        .copied()
+        .cycle()
+        .take(DECODED_BYTES)
+        .collect();
+    let document = pdf_of_one_flate_stream(&decoded)?;
+    drop(decoded);
+    let held = ProducedBytesHeld::default();
+    let room = u64::try_from(2 * DECODED_BYTES)?;
+    let sampled = |held| context(room, held).keeping_produced_bytes_in(&SampledInMemory);
+    let object = Object::held(document, WorkMeter::unlimited());
+    let before = ALLOCATOR.allocated();
+    MOST_ALLOCATED_WHILE_WRITING.store(before, std::sync::atomic::Ordering::Relaxed);
+    let mut parts = PDF_DOCUMENTS.open(object, &mut sampled(&held))?;
+    let mut kept = 0usize;
+    while let Some(output) = parts.next(&mut sampled(&held))? {
+        if let ModuleOutput::Part(part) = output
+            && let PartBytes::Kept(bytes) = part.bytes
+        {
+            kept = kept.max(usize::try_from(bytes.length())?);
+        }
+    }
+
+    let most = MOST_ALLOCATED_WHILE_WRITING
+        .load(std::sync::atomic::Ordering::Relaxed)
+        .saturating_sub(before);
+    assert_eq!(kept, DECODED_BYTES, "the stream is kept whole");
+    assert!(
+        most <= DECODED_BYTES.saturating_add(MEBIBYTE),
+        "{most} bytes allocated at once while moving a {DECODED_BYTES}-byte stream into the store"
+    );
+    Ok(())
+}
