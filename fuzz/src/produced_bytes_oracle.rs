@@ -5,9 +5,9 @@ use debar_formats::{Fact, Limit};
 use debar_image::ObjectKind;
 use debar_platform::threads::ThreadCount;
 use debar_scan::{
-    AlertClass, DEFAULT_MOST_PRODUCED_BYTES_HELD, Facts, Limits, MatchedContent, Matching,
-    ObjectObserver, ProcessSpill, ScanEnding, ScanReport, ScanSettings, ScanTime, Sight, Sighting,
-    SpillOfTheProcess, Unobserved, Verdict, matched_content,
+    AlertClass, Completion, DEFAULT_MOST_PRODUCED_BYTES_HELD, Facts, Limits, MatchedContent,
+    Matching, ObjectObserver, ProcessSpill, ScanEnding, ScanReport, ScanSettings, ScanTime, Sight,
+    Sighting, SpillOfTheProcess, Unobserved, Verdict, matched_content,
 };
 
 use crate::held_bytes_losses::{
@@ -62,7 +62,7 @@ pub fn seen_alike_however_many_produced_bytes_are_held(
             .limits
             .iter()
             .any(|reached| reached.limit == Limit::ScanTime);
-        (!reached_the_scan_time).then_some(report.work_spent)
+        work_counted_from_a_probe(&report.completion, reached_the_scan_time, report.work_spent)
     };
     let work_spent_within_a_wider_scan_time = |room: u64| {
         let longest_scan = settings.limits.longest_scan?;
@@ -125,6 +125,17 @@ pub fn seen_alike_however_many_produced_bytes_are_held(
                     && the_stop_comes_sooner_from_the_spill(room, &fewer_held)),
             "what a signature sees depends on how many produced bytes are held: {difference}\nunbounded: {unbounded:#?}\nholding {room} bytes: {fewer_held:#?}"
         );
+    }
+}
+
+fn work_counted_from_a_probe(
+    completion: &Completion,
+    reached_the_scan_time: bool,
+    work_spent: u64,
+) -> Option<u64> {
+    match completion {
+        Completion::Complete => (!reached_the_scan_time).then_some(work_spent),
+        Completion::LimitReached | Completion::Incomplete(_) => None,
     }
 }
 
@@ -2782,5 +2793,52 @@ mod a_text_too_long_to_finish_within_four_times_the_scan_time {
             )
         });
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod a_probe_counts_as_evidence_of_work_only_when_its_scan_finished {
+    use debar_image::ObjectKind;
+    use debar_scan::{Completion, ScanFailure};
+
+    use super::work_counted_from_a_probe;
+
+    const WORK_SPENT: u64 = 7;
+
+    #[test]
+    fn a_complete_scan_within_the_scan_time_counts() {
+        assert_eq!(
+            work_counted_from_a_probe(&Completion::Complete, false, WORK_SPENT),
+            Some(WORK_SPENT)
+        );
+    }
+
+    #[test]
+    fn a_scan_that_reached_the_scan_time_does_not_count() {
+        assert_eq!(
+            work_counted_from_a_probe(&Completion::Complete, true, WORK_SPENT),
+            None
+        );
+        assert_eq!(
+            work_counted_from_a_probe(&Completion::LimitReached, true, WORK_SPENT),
+            None
+        );
+    }
+
+    #[test]
+    fn a_scan_that_ended_incomplete_for_another_reason_does_not_count() {
+        let incomplete = Completion::Incomplete(ScanFailure::KindNotDescribed(ObjectKind::Untyped));
+        assert_eq!(
+            work_counted_from_a_probe(&incomplete, false, WORK_SPENT),
+            None
+        );
+    }
+
+    #[test]
+    fn a_scan_that_reached_another_limit_does_not_count() {
+        assert_eq!(
+            work_counted_from_a_probe(&Completion::LimitReached, false, WORK_SPENT),
+            None
+        );
     }
 }
