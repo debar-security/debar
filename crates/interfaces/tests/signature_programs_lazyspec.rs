@@ -9,6 +9,7 @@ use std::path::PathBuf;
 
 use debar::for_the_crates_own_tests::file_result;
 use debar::{FileResult, Provenance, json_line, text_line};
+use debar_formats::{ProgramBounds, RunEnd, TriggerFacts, run_program};
 use debar_image::{
     Argument, ArgumentRange, Arithmetic, ByteSet, Category, Comparison, ContentSubsignature,
     Expression, Fact, FactField, FactRegion, GlobalSpan, HostCall, Image, ImageBuilder, Indicator,
@@ -17,8 +18,9 @@ use debar_image::{
     PatternOutcome, PatternSignature, Placement, PointerNumbering, PrefixClass, ProgramBody,
     ProgramFunction, ProgramGlobals, ProgramInstruction as I, ProgramKind, ProgramRules,
     RecognitionRank, SignatureGroup, SignatureProgram, Subsignature, TypeFinding, TypingRules,
-    Width,
+    Width, build_program_section,
 };
+use debar_platform::input::{InputError, ObjectBytes};
 use debar_scan::{
     Limit, Limits, Matching, PROGRAM_WORK_IN_A_UNIT_OF_SCAN_TIME, ScanReport, ScanSettings,
     ScanTime, SignaturePrograms, Unobserved, UnsignedPrograms, Verdict, scan,
@@ -1261,13 +1263,32 @@ fn a_signature_program_reads_only_the_object_it_runs_on_and_reaches_nothing_else
         HostCall::CheckText,
         HostCall::CheckTextNotEmpty,
     ] {
+        let object = ReadsRecorded::of(b"12345 the object a program runs on");
+        let end = run_making_one_host_call(call, &object);
         assert!(
-            matches!(
-                what_a_host_call_reaches(call),
-                Reach::TheObject | Reach::ItsOwnMemory | Reach::TheNameItReports
-            ),
-            "{requirement}: {call:?}"
+            !matches!(end, RunEnd::Fault(_)),
+            "{requirement}: {call:?} ran to its end: {end:?}"
         );
+        let reads = object.reads.take();
+        let length = object.length();
+        assert!(
+            reads.iter().all(|read| read.end <= length),
+            "{requirement}: {call:?} read only inside its object: {reads:?}"
+        );
+        match what_a_host_call_reaches(call) {
+            Reach::TheObject => {}
+            Reach::ItsOwnMemory | Reach::TheNameItReports => assert!(
+                reads.is_empty(),
+                "{requirement}: {call:?} reads nothing of the object: {reads:?}"
+            ),
+        }
+        if call == HostCall::ObjectByteAt {
+            assert_eq!(
+                reads,
+                vec![0..1],
+                "{requirement}: the object's reads are all recorded"
+            );
+        }
     }
     let image = running_image();
     let image = Image::open(&image).unwrap();
@@ -1278,4 +1299,101 @@ fn a_signature_program_reads_only_the_object_it_runs_on_and_reaches_nothing_else
         "{requirement}: the run read its object's first byte, and a read at its end failed: {}",
         scanned.native_line()
     );
+}
+
+struct ReadsRecorded<'o> {
+    bytes: &'o [u8],
+    reads: std::cell::Cell<Vec<std::ops::Range<u64>>>,
+}
+
+impl<'o> ReadsRecorded<'o> {
+    fn of(bytes: &'o [u8]) -> Self {
+        Self {
+            bytes,
+            reads: std::cell::Cell::new(Vec::new()),
+        }
+    }
+}
+
+impl ObjectBytes for ReadsRecorded<'_> {
+    fn length(&self) -> u64 {
+        self.bytes.length()
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        let mut reads = self.reads.take();
+        reads.push(offset..offset + u64::try_from(into.len()).unwrap());
+        self.reads.set(reads);
+        self.bytes.read_at(offset, into)
+    }
+}
+
+fn run_making_one_host_call(call: HostCall, object: &dyn ObjectBytes) -> RunEnd {
+    let (first, count) = match call {
+        HostCall::SeekObject => (3, 2),
+        HostCall::ObjectByteAt => (3, 1),
+        HostCall::ReadNumber => (5, 1),
+        HostCall::ReadObject
+        | HostCall::FindInObject
+        | HostCall::FindInObjectWithin
+        | HostCall::ReportDetection
+        | HostCall::CheckText
+        | HostCall::CheckTextNotEmpty => (0, 3),
+    };
+    let program = body(
+        globals_holding_a_name(CONFINED_NAME),
+        vec![pointer_into(GLOBALS_REGION, NAME_AT), 1, 64, 0, 0, 10],
+        vec![
+            I::Host {
+                call,
+                width: Width::Word,
+                destination: 8,
+                arguments: ArgumentRange { first, count },
+            },
+            I::ReturnNothing,
+        ],
+        vec![
+            passing(frame_constant(0), Width::Double),
+            passing(frame_constant(1), Width::Word),
+            passing(frame_constant(2), Width::Word),
+            passing(frame_constant(3), Width::Word),
+            passing(frame_constant(4), Width::Word),
+            passing(frame_constant(5), Width::Word),
+        ],
+    );
+    let section = build_program_section(
+        &rules(),
+        &[SignatureProgram {
+            identifier: "one-host-call.cbc".to_owned(),
+            kind: ProgramKind::Logical,
+            from_signed_container: true,
+            triggered: true,
+            proven_inert: false,
+            body: Some(program),
+        }],
+    )
+    .unwrap();
+    let programs = debar_image::SignaturePrograms::read(&section).unwrap();
+    let index = programs.index().unwrap();
+    let code = index
+        .program(debar_image::SignatureProgramId(0))
+        .unwrap()
+        .code
+        .as_ref()
+        .unwrap();
+    run_program(
+        index.rules(),
+        code,
+        object,
+        TriggerFacts {
+            counts: &[],
+            first_offsets: &[],
+        },
+        ProgramBounds {
+            work: 1_000_000,
+            state_bytes: 1 << 20,
+        },
+    )
+    .unwrap()
+    .end
 }

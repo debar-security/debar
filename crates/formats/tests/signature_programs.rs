@@ -4,7 +4,8 @@
 use std::cell::Cell;
 
 use debar_formats::{
-    ProgramBounds, ProgramFault, ProgramLimit, ProgramRun, RunEnd, TriggerFacts, run_program,
+    ProgramBounds, ProgramFault, ProgramLimit, ProgramRun, RunEnd, ScanTimeCharge, TriggerFacts,
+    run_program, run_program_charged,
 };
 use debar_image::{
     Argument, ArgumentRange, Arithmetic, DivisionOverflow, Fact, FactField, FactRegion, GlobalSpan,
@@ -12,6 +13,7 @@ use debar_image::{
     ProgramGlobals, ProgramInstruction as I, ProgramKind, ProgramRules, SignatureProgram,
     SignatureProgramId, SignaturePrograms, Width, build_program_section,
 };
+use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
 
 const GLOBALS: i32 = 7;
@@ -84,6 +86,16 @@ impl Program {
     }
 
     fn outcome_over(&self, object: &dyn ObjectBytes, work: u64) -> Result<RunEnd, InputError> {
+        self.outcome_charged_to(object, work, &WorkMeter::unlimited(), 1)
+    }
+
+    fn outcome_charged_to(
+        &self,
+        object: &dyn ObjectBytes,
+        work: u64,
+        meter: &WorkMeter,
+        program_work_in_a_unit: u64,
+    ) -> Result<RunEnd, InputError> {
         let section = build_program_section(
             &rules(),
             &[SignatureProgram {
@@ -118,7 +130,7 @@ impl Program {
             .code
             .as_ref()
             .unwrap();
-        run_program(
+        run_program_charged(
             index.rules(),
             code,
             object,
@@ -129,6 +141,10 @@ impl Program {
             ProgramBounds {
                 work,
                 state_bytes: 1 << 20,
+            },
+            ScanTimeCharge {
+                meter,
+                program_work_in_a_unit,
             },
         )
         .map(|run| run.end)
@@ -1649,4 +1665,38 @@ fn setting_up_a_runs_state_is_charged_as_zeroing_all_of_it_and_copying_its_start
     assert_eq!(run.work, whole_run);
     let run = run_functions(leaf(), starting, whole_run - 1);
     assert_eq!(run.end, RunEnd::LimitReached(ProgramLimit::Work));
+}
+
+fn finishing_after(instructions: u32) -> Program {
+    let mut steps: Vec<I> = (1..=instructions)
+        .map(|next| I::Jump { to: next })
+        .collect();
+    steps.push(I::Return {
+        width: Width::Word,
+        value: Program::constant(0),
+    });
+    Program {
+        globals: starting_with(Vec::new()),
+        frame_bytes: 0,
+        constants: vec![7],
+        instructions: steps,
+        arguments: Vec::new(),
+    }
+}
+
+#[test]
+fn a_run_whose_last_work_lands_exactly_on_the_scan_time_limit_finishes_and_one_unit_past_it_is_refused()
+ {
+    const RATE: u64 = 3;
+    let program = finishing_after(30);
+    let work = least_work_to_finish(|work| program.run_over(b"", work));
+    let units = work.div_ceil(RATE);
+    assert!(matches!(
+        program.outcome_charged_to(&b"".as_slice(), work, &WorkMeter::allowing(units), RATE),
+        Ok(RunEnd::Finished { result: 7, .. })
+    ));
+    assert!(matches!(
+        program.outcome_charged_to(&b"".as_slice(), work, &WorkMeter::allowing(units - 1), RATE),
+        Err(InputError::WorkSpent)
+    ));
 }

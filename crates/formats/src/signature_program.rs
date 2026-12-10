@@ -165,10 +165,12 @@ pub fn run_program_charged(
         }),
         Err(stop) => Err(stop),
     };
-    run.charge_what_is_left();
-    let end = match ended {
-        Ok(end) => end,
-        Err(stop) => end_of(stop)?,
+    let settled = run.charge_what_is_left();
+    let end = match (ended, settled) {
+        (Err(RunStop::Input(error)), _) => return Err(*error),
+        (_, Err(error)) => return Err(error),
+        (Ok(end), Ok(())) => end,
+        (Err(stop), Ok(())) => end_of(stop)?,
     };
     Ok(ProgramRun {
         end,
@@ -574,13 +576,13 @@ impl<'r> Run<'r> {
         Ok(())
     }
 
-    fn charge_what_is_left(&mut self) {
+    fn charge_what_is_left(&mut self) -> Result<(), InputError> {
         let owed = self
             .work_done()
             .div_ceil(self.charge.program_work_in_a_unit.max(1))
             .saturating_sub(self.units_charged);
-        self.charge.meter.charge(owed);
         self.units_charged = self.units_charged.saturating_add(owed);
+        self.charge.meter.charge_within_the_budget(owed)
     }
 
     fn charge_bytes(&mut self, kind: ByteWork, bytes: u64) -> Result<(), RunStop> {
