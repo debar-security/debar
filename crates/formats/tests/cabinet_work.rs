@@ -9,7 +9,7 @@ use cap::Cap;
 use debar_formats::{
     ByteStore, CABINET_ARCHIVES, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA,
     DecoderHistoryHeld, FormatModule, Limit, ModuleContext, ModuleError, ModuleOutput, Object,
-    PartBytes, ProducedBytesHeld, Production, Reached, Room, StoreError,
+    PartBytes, ProducedBytesHeld, Production, Reached, Room, StoreError, StoreFault,
 };
 use debar_image::ObjectKind;
 use debar_matching::WorkMeter;
@@ -137,6 +137,10 @@ impl Production for Kept {
 
     fn length(&self) -> u64 {
         self.0.as_slice().length()
+    }
+
+    fn kept_whole(&self) -> Result<(), &StoreFault> {
+        Ok(())
     }
 
     fn finished(self: Box<Self>) -> Rc<dyn ObjectBytes> {
@@ -1019,4 +1023,18 @@ fn every_lzx_block_is_charged_its_setup_so_raw_blocks_of_the_same_bytes_cost_mor
          less than {at_least} more"
     );
     Ok(())
+}
+
+#[test]
+fn a_context_given_a_spent_scan_time_admits_nothing() {
+    let held = ProducedBytesHeld::default();
+    let mut context = context_within(
+        &held,
+        Room {
+            scan_time_spent: true,
+            ..UNBOUNDED
+        },
+    );
+
+    assert_eq!(context.admit(1024), Err(Limit::ScanTime));
 }

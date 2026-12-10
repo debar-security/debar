@@ -4,13 +4,21 @@ use std::rc::Rc;
 use debar_formats::{LARGEST_WRITE_PAST_A_LIMIT, Limit, Room, ScanRoom};
 use debar_matching::{ScanStop, StopReason, WorkMeter};
 
-use crate::scan_time::work_meter_for;
+use crate::scan_time::{ScanTime, work_meter_for};
 use crate::settings::Limits;
 
 pub(crate) struct Ledger {
     limits: Limits,
     counts: Rc<Counts>,
     work: WorkMeter,
+    stop: Option<ScanStop>,
+    charged: ChargedWork,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ChargedWork {
+    TheScans,
+    SignatureTrusts { ended: bool },
 }
 
 #[derive(Default)]
@@ -19,6 +27,19 @@ struct Counts {
     scanned_bytes: Cell<u64>,
     held_for_objects_not_yet_handed_on: Cell<u64>,
     kept_beyond_handed_on_parts: Cell<u64>,
+}
+
+impl Counts {
+    fn copied(&self) -> Self {
+        Self {
+            files: Cell::new(self.files.get()),
+            scanned_bytes: Cell::new(self.scanned_bytes.get()),
+            held_for_objects_not_yet_handed_on: Cell::new(
+                self.held_for_objects_not_yet_handed_on.get(),
+            ),
+            kept_beyond_handed_on_parts: Cell::new(self.kept_beyond_handed_on_parts.get()),
+        }
+    }
 }
 
 pub(crate) struct RoomOfAModuleRun {
@@ -35,7 +56,13 @@ impl Ledger {
             limits: *limits,
             counts: Rc::new(Counts::default()),
             work: work_meter_for(limits.longest_scan, stop),
+            stop: stop.cloned(),
+            charged: ChargedWork::TheScans,
         }
+    }
+
+    pub(crate) fn meter_stopped_with_the_scan(&self, longest: Option<ScanTime>) -> WorkMeter {
+        work_meter_for(longest, self.stop.as_ref())
     }
 
     pub(crate) fn stopped_for(&self) -> Option<StopReason> {
@@ -73,6 +100,34 @@ impl Ledger {
 
     pub(crate) fn shared_work(&self) -> WorkMeter {
         self.work.clone()
+    }
+
+    pub(crate) fn charging_trust_instead(&mut self, trust_work: WorkMeter) -> Self {
+        let the_scans = Self {
+            limits: self.limits,
+            counts: Rc::clone(&self.counts),
+            work: self.work.clone(),
+            stop: self.stop.clone(),
+            charged: self.charged,
+        };
+        self.counts = Rc::new(self.counts.copied());
+        self.work = trust_work;
+        self.charged = ChargedWork::SignatureTrusts { ended: false };
+        the_scans
+    }
+
+    pub(crate) const fn charges_signature_trust(&self) -> bool {
+        matches!(self.charged, ChargedWork::SignatureTrusts { .. })
+    }
+
+    pub(crate) fn end_signature_trusts_work(&mut self) {
+        if self.charges_signature_trust() {
+            self.charged = ChargedWork::SignatureTrusts { ended: true };
+        }
+    }
+
+    pub(crate) fn signature_trusts_work_ended(&self) -> bool {
+        self.charged == ChargedWork::SignatureTrusts { ended: true } || self.work.ran_out()
     }
 
     pub(crate) fn scan_time_spent(&self) -> bool {

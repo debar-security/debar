@@ -1,17 +1,18 @@
 use debar_formats::{
-    AfterTheEntry, ContainerEntry, EncryptedContent, Fact, FormatModule, HeaderCheck, Limit,
-    MacroLanguage, ModuleContext, ModuleError, ModuleOutput, Object, Part, PartBytes, PartOutcome,
-    PartRole, PartSource, Stage,
+    AfterTheEntry, ContainerEntry, EncryptedContent, Fact, FeatureSwitch, FormatModule,
+    HeaderCheck, Limit, MacroLanguage, ModuleContext, ModuleError, ModuleOutput, Object, Part,
+    PartBytes, PartOutcome, PartRole, PartSource, Stage, StoreFault, TrustJudged, TrustJudgement,
+    nothing_left_unopened,
 };
 use debar_image::{
-    Argument, ArgumentRange, Arithmetic, BuildError, ByteSet, Category, Comparison,
-    ContentSubsignature, EmbeddedObject, EngineAlert, Expression, FoundAtAnOffset, GlobalSpan,
-    HostCall, Hosts, ImageBuilder, Indicator, KindDescription, LogicalConditions, LogicalOutcome,
-    LogicalSignature, MagicTable, MaskedByte, NameClasses, ObjectKind, Operand, OwnBytes, Pattern,
-    PatternElement, PatternOutcome, PatternSignature, Placement, PointerNumbering, ProgramBody,
-    ProgramFunction, ProgramGlobals, ProgramInstruction, ProgramKind, ProgramRules,
-    RecognitionRank, SignatureGroup, SignatureProgram, Subsignature, TypeFinding, TypingRules,
-    Width,
+    Argument, ArgumentRange, Arithmetic, BuildError, ByteSet, CERTIFICATE_KEY_IDENTIFIER_LENGTH,
+    Category, CertificateRule, CertificateTrust, Comparison, ContentSubsignature, EmbeddedObject,
+    EngineAlert, EngineFeature, Expression, FoundAtAnOffset, GlobalSpan, HostCall, Hosts,
+    ImageBuilder, Indicator, KindDescription, LogicalConditions, LogicalOutcome, LogicalSignature,
+    MagicTable, MaskedByte, NameClasses, ObjectKind, Operand, OwnBytes, Pattern, PatternElement,
+    PatternOutcome, PatternSignature, Placement, PointerNumbering, ProgramBody, ProgramFunction,
+    ProgramGlobals, ProgramInstruction, ProgramKind, ProgramRules, RecognitionRank, SignatureGroup,
+    SignatureProgram, Subsignature, TypeFinding, TypingRules, Width,
 };
 use debar_matching::{ByteWork, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
@@ -19,7 +20,6 @@ use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub static READS_GOING_BACK: AtomicU64 = AtomicU64::new(0);
-pub static ONE_BYTE_READS_DONE: AtomicU64 = AtomicU64::new(0);
 pub static READS_OF_REGENERATED_PARTS: AtomicU64 = AtomicU64::new(0);
 
 pub const TEST_CONTAINER: ObjectKind = ObjectKind::Xar;
@@ -28,7 +28,7 @@ pub const MAGIC: &[u8] = b"TOYC";
 pub const HEADER_LENGTH: u64 = 8;
 pub const VIEWED_AS: ObjectKind = ObjectKind::Text;
 pub const GENERIC: SignatureGroup = SignatureGroup(0);
-const RECOGNITION: SignatureGroup = SignatureGroup(15);
+pub const RECOGNITION: SignatureGroup = SignatureGroup(15);
 const MOST_FOUND_AT_OFFSETS: u32 = 10;
 
 pub const WINDOW: u8 = b'W';
@@ -47,19 +47,47 @@ pub const ENTRY: u8 = b'E';
 pub const FACT: u8 = b'F';
 pub const ADMIT: u8 = b'A';
 pub const QUIET_LIMIT: u8 = b'Q';
+pub const TRUSTED_BY_ITS_SIGNATURE: u8 = b'T';
+pub const KEPT_UNTIL_THE_END: u8 = b'U';
+pub const MOST_BYTES_KEPT_UNTIL_THE_END: u64 = 8 * 1024 * 1024;
 pub const ONE_BYTE_READS: u8 = b'B';
 pub const END: u8 = b'.';
 
 pub struct TestContainer {
     stage: Stage,
+    lists_certificates: bool,
+    one_byte_reads_counted_in: Option<&'static AtomicU64>,
+}
+
+impl TestContainer {
+    pub const fn counting_one_byte_reads_in(
+        one_byte_reads_done: &'static AtomicU64,
+        lists_certificates: bool,
+    ) -> Self {
+        Self {
+            stage: Stage::BeforeOwnBytes,
+            lists_certificates,
+            one_byte_reads_counted_in: Some(one_byte_reads_done),
+        }
+    }
 }
 
 pub static TEST_CONTAINER_MODULE: TestContainer = TestContainer {
     stage: Stage::BeforeOwnBytes,
+    lists_certificates: false,
+    one_byte_reads_counted_in: None,
 };
 
 pub static OWN_BYTES_FIRST_TEST_CONTAINER_MODULE: TestContainer = TestContainer {
     stage: Stage::AfterOwnBytes,
+    lists_certificates: false,
+    one_byte_reads_counted_in: None,
+};
+
+pub static SIGNED_TEST_CONTAINER_MODULE: TestContainer = TestContainer {
+    stage: Stage::BeforeOwnBytes,
+    lists_certificates: true,
+    one_byte_reads_counted_in: None,
 };
 
 impl FormatModule for TestContainer {
@@ -71,6 +99,13 @@ impl FormatModule for TestContainer {
         self.stage
     }
 
+    fn feature_switch(&self) -> Option<FeatureSwitch> {
+        self.lists_certificates.then_some(FeatureSwitch {
+            feature: EngineFeature::ExecutableCertificates,
+            left_unopened_when_off: nothing_left_unopened,
+        })
+    }
+
     fn open<'o>(
         &self,
         object: Object<'o>,
@@ -80,6 +115,9 @@ impl FormatModule for TestContainer {
             object,
             at: HEADER_LENGTH,
             entries: 0,
+            lists_certificates: self.lists_certificates,
+            kept_until_the_end: Vec::new(),
+            one_byte_reads_counted_in: self.one_byte_reads_counted_in,
         }))
     }
 
@@ -112,10 +150,47 @@ struct Records<'o> {
     object: Object<'o>,
     at: u64,
     entries: u64,
+    lists_certificates: bool,
+    kept_until_the_end: Vec<std::rc::Rc<dyn ObjectBytes>>,
+    one_byte_reads_counted_in: Option<&'static AtomicU64>,
 }
 
 impl<'o> PartSource<'o> for Records<'o> {
     fn next(
+        &mut self,
+        context: &mut ModuleContext,
+    ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
+        self.next_record(context)
+    }
+}
+
+struct JudgedTrustedWithItsTable<'o> {
+    certificate_table: PartBytes<'o>,
+}
+
+impl<'o> TrustJudgement<'o> for JudgedTrustedWithItsTable<'o> {
+    fn judged(
+        self: Box<Self>,
+        _context: &mut ModuleContext,
+    ) -> Result<TrustJudged<'o>, StoreFault> {
+        Ok(TrustJudged::Trusted {
+            certificate_table: Part {
+                bytes: self.certificate_table,
+                role: PartRole::Child { kind: None },
+            },
+        })
+    }
+}
+
+fn is_about_certificates(output: &ModuleOutput<'_>) -> bool {
+    matches!(
+        output,
+        ModuleOutput::EmbeddedCertificate(_) | ModuleOutput::EveryEmbeddedCertificateRead { .. }
+    )
+}
+
+impl<'o> Records<'o> {
+    fn next_record(
         &mut self,
         context: &mut ModuleContext,
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
@@ -148,20 +223,7 @@ impl<'o> PartSource<'o> for Records<'o> {
                     let viewed_as = (role == INVERTED_VIEW).then_some(VIEWED_AS);
                     within_the_room(inverted, context).into_part(viewed_as)
                 }
-                REPEATED => {
-                    let unit_length = self.short()?;
-                    let unit = self.bytes(unit_length)?;
-                    let times = self.number()?;
-                    let length = unit_length
-                        .checked_mul(times)
-                        .ok_or(ModuleError::Damaged { at: record_at })?;
-                    let bytes = if length <= context.room_to_produce_a_part() {
-                        PartBytes::Produced(Repeated { unit, length }.all()?)
-                    } else {
-                        PartBytes::Regenerable(Box::new(Repeated { unit, length }))
-                    };
-                    bytes.into_part(None)
-                }
+                REPEATED => self.repeated(record_at, context)?,
                 STORED => {
                     let length = self.number()?;
                     let offset = self.at;
@@ -199,6 +261,16 @@ impl<'o> PartSource<'o> for Records<'o> {
                     self.part(PartBytes::Window { offset, length }, Some(VIEWED_AS))
                 }
                 ENTRY => self.entry()?,
+                TRUSTED_BY_ITS_SIGNATURE => self.trusted_by_its_signature(context)?,
+                KEPT_UNTIL_THE_END if self.lists_certificates => {
+                    self.byte()?;
+                    self.number()?;
+                    continue;
+                }
+                KEPT_UNTIL_THE_END => match self.kept_until_the_end(context)? {
+                    Some(output) => output,
+                    None => return Ok(None),
+                },
                 FACT => {
                     let code = self.byte()?;
                     if !context.facts_wanted() {
@@ -216,6 +288,9 @@ impl<'o> PartSource<'o> for Records<'o> {
                 END => return Ok(None),
                 _ => return Err(ModuleError::Damaged { at: record_at }),
             };
+            if self.lists_certificates && !is_about_certificates(&output) {
+                continue;
+            }
             return Ok(Some(output));
         }
     }
@@ -293,6 +368,68 @@ impl<'o> Records<'o> {
         }))
     }
 
+    fn trusted_by_its_signature(
+        &mut self,
+        context: &ModuleContext,
+    ) -> Result<ModuleOutput<'o>, ModuleError> {
+        let table = self.counted_bytes()?;
+        Ok(ModuleOutput::EveryEmbeddedCertificateRead {
+            trust_judgement: Some(Box::new(JudgedTrustedWithItsTable {
+                certificate_table: within_the_room(table, context),
+            })),
+        })
+    }
+
+    fn repeated(
+        &mut self,
+        record_at: u64,
+        context: &ModuleContext,
+    ) -> Result<ModuleOutput<'o>, ModuleError> {
+        let unit_length = self.short()?;
+        let unit = self.bytes(unit_length)?;
+        let times = self.number()?;
+        let length = unit_length
+            .checked_mul(times)
+            .ok_or(ModuleError::Damaged { at: record_at })?;
+        let bytes = if length <= context.room_to_produce_a_part() {
+            PartBytes::Produced(Repeated { unit, length }.all()?)
+        } else {
+            PartBytes::Regenerable(Box::new(Repeated { unit, length }))
+        };
+        Ok(bytes.into_part(None))
+    }
+
+    fn kept_until_the_end(
+        &mut self,
+        context: &mut ModuleContext,
+    ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
+        let byte = self.byte()?;
+        let length = self.number()?;
+        let kept_in_all = self
+            .kept_until_the_end
+            .iter()
+            .map(|kept| kept.length())
+            .fold(length, u64::saturating_add);
+        if kept_in_all > MOST_BYTES_KEPT_UNTIL_THE_END || context.admit(length).is_err() {
+            return Ok(None);
+        }
+        let mut production = context.produce()?;
+        let piece = [byte; 4096];
+        let mut left = length;
+        while left > 0 {
+            let now = left.min(4096);
+            production.write(
+                piece
+                    .get(..usize::try_from(now).unwrap_or(0))
+                    .unwrap_or_default(),
+            )?;
+            left = left.saturating_sub(now);
+        }
+        let kept = production.finished();
+        self.kept_until_the_end.push(std::rc::Rc::clone(&kept));
+        Ok(Some(PartBytes::Kept(kept).into_part(None)))
+    }
+
     fn acted_on_without_output(
         &mut self,
         tag: u8,
@@ -311,7 +448,9 @@ impl<'o> Records<'o> {
         let mut one_byte = [0u8; 1];
         for _ in 0..reads {
             self.object.read_at(0, &mut one_byte)?;
-            ONE_BYTE_READS_DONE.fetch_add(1, Ordering::Relaxed);
+            if let Some(one_byte_reads_done) = self.one_byte_reads_counted_in {
+                one_byte_reads_done.fetch_add(1, Ordering::Relaxed);
+            }
         }
         Ok(())
     }
@@ -347,6 +486,7 @@ const fn fact_of(code: u8) -> Fact {
             content: EncryptedContent::Archive,
             decryptable: false,
         },
+        2 => Fact::OverlappingParts,
         _ => Fact::ExecutableContent,
     }
 }
@@ -754,6 +894,26 @@ pub fn describe(builder: &mut ImageBuilder, kind: ObjectKind, found: Option<Foun
     );
 }
 
+pub fn signed_test_container_image_builder() -> Result<ImageBuilder, BuildError> {
+    let mut builder = test_container_image_builder()?;
+    builder.set_engine_features(&[EngineFeature::ExecutableCertificates]);
+    builder.add_certificate_rule(CertificateRule {
+        reported_name: "Test.Trust".to_owned(),
+        indicator: Indicator::Strong,
+        trust: CertificateTrust::Trusted,
+        subject: [1; CERTIFICATE_KEY_IDENTIFIER_LENGTH],
+        serial: [1; CERTIFICATE_KEY_IDENTIFIER_LENGTH],
+        compares_serial: false,
+        modulus: vec![0xc5; 128],
+        exponent: 65537,
+        code_signing: true,
+        time_stamping: true,
+        certificate_signing: true,
+        not_before: 0,
+    });
+    Ok(builder)
+}
+
 pub fn test_container_image_builder() -> Result<ImageBuilder, BuildError> {
     let mut builder = ImageBuilder::new();
     builder.set_typing(TypingRules {
@@ -860,6 +1020,19 @@ impl ContainerWriter {
     pub fn repeated(mut self, unit: &[u8], times: u32) -> Self {
         self.bytes.push(REPEATED);
         self.short(unit.len()).raw(unit).number(u64::from(times))
+    }
+
+    #[must_use]
+    pub fn trusted_by_its_signature(mut self, certificate_table: &[u8]) -> Self {
+        self.bytes.push(TRUSTED_BY_ITS_SIGNATURE);
+        self.number(certificate_table.length())
+            .raw(certificate_table)
+    }
+
+    #[must_use]
+    pub fn kept_until_the_end(mut self, byte: u8, length: u64) -> Self {
+        self.bytes.extend_from_slice(&[KEPT_UNTIL_THE_END, byte]);
+        self.number(length)
     }
 
     #[must_use]
