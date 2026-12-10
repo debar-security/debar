@@ -243,19 +243,15 @@ fn loaded_displacement(executable: &PackedExecutable<'_>) -> u32 {
     let Some(address) = u32_at(executable.entry_code, PACKED_DATA_ADDRESS_AT) else {
         return 0;
     };
-    let displacement = i64::from(address)
-        .saturating_sub(i64::from(executable.image_base))
-        .saturating_sub(i64::from(executable.packed_address));
-    let packed_length = i64::try_from(executable.packed.len()).unwrap_or(i64::MAX);
-    match u32::try_from(displacement) {
-        Ok(displacement)
-            if displacement > 0
-                && displacement <= LARGEST_SKEW
-                && i64::from(displacement) <= packed_length =>
-        {
-            displacement
-        }
-        _ => 0,
+    let displacement = address
+        .wrapping_sub(executable.image_base)
+        .wrapping_sub(executable.packed_address);
+    let within_the_packed_data = usize::try_from(displacement)
+        .is_ok_and(|displacement| displacement <= executable.packed.len());
+    if (1..=LARGEST_SKEW).contains(&displacement) && within_the_packed_data {
+        displacement
+    } else {
+        0
     }
 }
 

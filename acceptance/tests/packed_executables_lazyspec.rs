@@ -228,6 +228,7 @@ fn packed(stream: NrvStream, named: Decompressor, plain: &[u8]) -> UpxPacked {
         file_alignment: None,
         packed_bytes_in_the_file: None,
         entry_point_address: None,
+        image_base: None,
     }
 }
 
@@ -423,6 +424,14 @@ fn a_upx_packed_windows_executables_unpacked_image_is_scanned_as_one_object() {
     );
 }
 
+fn loaded_through_an_address_that_wraps() -> UpxPacked {
+    UpxPacked {
+        skew: 0x30,
+        image_base: Some(0xffff_f000),
+        ..rebuilt()
+    }
+}
+
 fn loaded_past_where_the_reference_tries() -> UpxPacked {
     UpxPacked {
         skew: 0x30,
@@ -434,15 +443,18 @@ fn loaded_past_where_the_reference_tries() -> UpxPacked {
     }
 }
 
-#[test]
-fn a_upx_packed_windows_executable_unpacks_to_the_bytes_the_reference_scanner_scans() {
-    const REQUIREMENT: &str =
-        "A UPX-Packed Windows Executable Unpacks To The Bytes The Reference Scanner Scans";
-    for (case, executable, length, sha256) in [
+fn unpacked_to_the_reference_bytes() -> Vec<(&'static str, UpxPacked, usize, &'static str)> {
+    vec![
         ("its own header", rebuilt(), 0x3000, REBUILT_IMAGE_SHA256),
         (
             "packed data 21 bytes in",
             skewed(),
+            0x3000,
+            REBUILT_IMAGE_SHA256,
+        ),
+        (
+            "packed data 48 bytes in, its address past the end of the 32-bit address space",
+            loaded_through_an_address_that_wraps(),
             0x3000,
             REBUILT_IMAGE_SHA256,
         ),
@@ -510,7 +522,14 @@ fn a_upx_packed_windows_executable_unpacks_to_the_bytes_the_reference_scanner_sc
             0x3000,
             LZMA_DECLARING_NO_OUTPUT_OVER_AN_NRV_IMAGE_SHA256,
         ),
-    ] {
+    ]
+}
+
+#[test]
+fn a_upx_packed_windows_executable_unpacks_to_the_bytes_the_reference_scanner_scans() {
+    const REQUIREMENT: &str =
+        "A UPX-Packed Windows Executable Unpacks To The Bytes The Reference Scanner Scans";
+    for (case, executable, length, sha256) in unpacked_to_the_reference_bytes() {
         let (directory, compiled) = databases(
             &format!("upx-unpacked-bytes-{}", case.replace(' ', "-")),
             Some((length, sha256)),
