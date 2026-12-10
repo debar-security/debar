@@ -7,8 +7,8 @@ use debar_platform::command_line::environment_variables;
 use debar_platform::threads::ThreadCount;
 use debar_scan::{
     DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS, DeepestLevel, Facts, Limits, Matching,
-    NotScannedRecords, ObjectSteps, ScanSettings, ScanTime, SpillOfTheProcess,
-    UnprovedExtraContent,
+    NotScannedRecords, ObjectSteps, ScanSettings, ScanTime, SignaturePrograms, SpillOfTheProcess,
+    UnprovedExtraContent, UnsignedPrograms,
 };
 
 use crate::comparison_report::write_comparison_report;
@@ -99,6 +99,8 @@ impl Unwanted {
             facts: Facts::NotGathered,
             not_scanned: NotScannedRecords::Dropped,
             object_steps: scan_limits.object_steps,
+            programs: SignaturePrograms::default(),
+            unsigned_programs: UnsignedPrograms::default(),
         }
     }
 }

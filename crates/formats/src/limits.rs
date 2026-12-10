@@ -41,6 +41,8 @@ pub enum Limit {
     WaitingCandidates,
     HeldTypeFinds,
     TypeFindsLeftOut,
+    ProgramWork,
+    ProgramState,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

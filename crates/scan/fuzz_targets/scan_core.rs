@@ -8,7 +8,8 @@ use cap::Cap;
 use debar_formats::FormatModule;
 use debar_fuzz::seen_alike_however_many_produced_bytes_are_held;
 use debar_fuzz::test_container::{
-    MAGIC, TEST_CONTAINER_MODULE, add_body, test_container_image_builder,
+    MAGIC, TEST_CONTAINER_MODULE, add_body, add_program_reading_every_byte,
+    test_container_image_builder,
 };
 use debar_image::{FoundBy, Image};
 use debar_scan::{
@@ -31,6 +32,7 @@ fn compiled_image() -> &'static [u8] {
     IMAGE.get_or_init(|| {
         let mut builder = test_container_image_builder().unwrap();
         add_body(&mut builder, "Test.Body", b"BODY").unwrap();
+        add_program_reading_every_byte(&mut builder, "Test.Program", b"PROG").unwrap();
         builder.finish().unwrap()
     })
 }

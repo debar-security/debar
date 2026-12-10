@@ -31,6 +31,8 @@ pub const DEFAULT_MOST_EXTRA_BYTES_HELD: u64 = 4 * MEBIBYTE;
 pub const MOST_EXTRA_BYTES_HELD_TAKEN: u64 = 1024 * MEBIBYTE;
 pub const DEFAULT_MOST_EXTRA_FILES: u64 = DEFAULT_MOST_FILES;
 pub const DEFAULT_LONGEST_ADDED_SCAN: ScanTime = DEFAULT_LONGEST_SCAN;
+pub const DEFAULT_MOST_PROGRAM_WORK: u64 = 4_400_000_000;
+pub const DEFAULT_LARGEST_PROGRAM_STATE: u64 = MEBIBYTE;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DeepestLevel(u32);
@@ -82,6 +84,20 @@ pub enum NotScannedRecords {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SignaturePrograms {
+    #[default]
+    Run,
+    NotRun,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum UnsignedPrograms {
+    #[default]
+    NotRun,
+    Run,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ObjectSteps {
     #[default]
     Every,
@@ -109,6 +125,8 @@ pub struct Limits {
     pub most_icon_group_entries: u64,
     pub extra_content: ExtraContentLimits,
     pub deepest_rtf_object_data: u64,
+    pub most_program_work: Option<u64>,
+    pub largest_program_state: Option<u64>,
     pub matching: MatchingBounds,
 }
 
@@ -151,6 +169,8 @@ impl Default for Limits {
             most_icon_group_entries: DEFAULT_MOST_ICON_GROUP_ENTRIES,
             extra_content: ExtraContentLimits::default(),
             deepest_rtf_object_data: DEFAULT_DEEPEST_RTF_OBJECT_DATA,
+            most_program_work: Some(DEFAULT_MOST_PROGRAM_WORK),
+            largest_program_state: Some(DEFAULT_LARGEST_PROGRAM_STATE),
             matching: MatchingBounds::default(),
         }
     }
@@ -191,6 +211,8 @@ pub struct ScanSettings<'s> {
     pub facts: Facts,
     pub not_scanned: NotScannedRecords,
     pub object_steps: ObjectSteps,
+    pub programs: SignaturePrograms,
+    pub unsigned_programs: UnsignedPrograms,
     pub spill: SpillOfTheProcess<'s>,
 }
 

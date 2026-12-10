@@ -14,12 +14,13 @@ use debar_platform::input::InputError;
 use debar_scan::{Completion, ScanFailure, ScanStop, StopReason};
 use stopping_scans::{
     AT_THE_END, EARLY, NEVER, Scanned, Scanning, WORK_AFTER_A_STOP, clean_file, compressed_file,
-    detected_file, image,
+    detected_file, file_running_an_endless_program, image,
 };
 
 const SPILLED: [(&str, &str); 1] = [("memory.produced-bytes", "0B")];
 const CUT_BY_THE_SCAN_TIME: [(&str, &str); 1] = [("limits.scan-time", "1ms")];
 const REASONS: [StopReason; 2] = [StopReason::ShuttingDown, StopReason::ScanWallTime];
+const PROGRAM_WORK_OF_A_LONG_RUN: [(&str, &str); 1] = [("limits.program-work", "100000000")];
 
 fn stopped_for(scanned: &Scanned) -> Option<StopReason> {
     match scanned.report.completion {
@@ -182,6 +183,33 @@ fn a_scan_asked_to_stop_ends_within_a_bounded_amount_of_work() {
                 "{REQUIREMENT}: stopped at read {at_read}, {after} units after the request"
             );
         }
+    }
+    let file = file_running_an_endless_program();
+    let whole = scanning.unstopped(&file, &PROGRAM_WORK_OF_A_LONG_RUN);
+    assert!(
+        whole.report.work_spent > 100 * WORK_AFTER_A_STOP,
+        "{REQUIREMENT}: the program's run takes only {} units",
+        whole.report.work_spent
+    );
+    for reason in REASONS {
+        let stopped = scanning.stopped_at(
+            &file,
+            &PROGRAM_WORK_OF_A_LONG_RUN,
+            &ScanStop::new(),
+            (whole.reads, reason),
+        );
+        let after = stopped.work_after_the_request.unwrap();
+        assert!(
+            after <= WORK_AFTER_A_STOP,
+            "{REQUIREMENT}: stopped while a program runs, {after} units after the request"
+        );
+        assert_eq!(
+            stopped_for(&stopped),
+            Some(reason),
+            "{REQUIREMENT}: {}",
+            stopped.summary()
+        );
+        assert!(stopped.names().is_empty(), "{REQUIREMENT}");
     }
 }
 

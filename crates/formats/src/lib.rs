@@ -92,7 +92,7 @@ pub use rtf::{DEFAULT_DEEPEST_RTF_OBJECT_DATA, RTF_DOCUMENTS, RtfDocuments};
 pub use seven_zip::{SEVEN_ZIP_ARCHIVES, SevenZipArchives};
 pub use signature_program::{
     ProgramBounds, ProgramFault, ProgramLimit, ProgramRun, RunEnd, SUBSIGNATURE_FACTS,
-    TriggerFacts, run_program,
+    ScanTimeCharge, TriggerFacts, run_program, run_program_charged,
 };
 pub use tar::{TAR_ARCHIVES, TarArchives};
 pub use upx_packed_executables::{UPX_PACKED_EXECUTABLES, UpxPackedExecutables};

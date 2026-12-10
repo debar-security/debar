@@ -8,6 +8,7 @@ pub enum NotScannedCause {
     NotBuilt,
     Encrypted,
     Limit,
+    ProgramFault,
 }
 
 impl NotScannedCause {
@@ -17,6 +18,7 @@ impl NotScannedCause {
             Self::NotBuilt => "not-built",
             Self::Encrypted => "encrypted",
             Self::Limit => "limit",
+            Self::ProgramFault => "program-fault",
         }
     }
 }
