@@ -1147,27 +1147,31 @@ fn read_ahead_given(value: &str) -> Result<EffectiveSettings, impl std::fmt::Deb
 fn memory_read_ahead_keeps_open_every_spilled_page_the_touch_model_holds() {
     const REQUIREMENT: &str =
         "memory.read-ahead Keeps Open Every Spilled Page The Touch Model Holds";
-    const THREE_MEBIBYTES: usize = 3 * 1024 * 1024;
+    const MEBIBYTE: usize = 1024 * 1024;
     let image = compressed_image();
     let image = Image::open(&image).unwrap();
-    let mut contents = Vec::with_capacity(THREE_MEBIBYTES + 64);
-    let mut line = 0u32;
-    while contents.len() < THREE_MEBIBYTES {
-        contents.extend_from_slice(format!("line {line} of a member\n").as_bytes());
-        line += 1;
-    }
-    contents.extend_from_slice(b"MEMBER-END-MARK\n");
-    let archive = zip_file_with_a_stored_member("member.txt", &contents);
-    let file = gzip_file(&archive);
-    let test = "read-ahead-keeps-the-model";
+    let gzip_holding_a_stored_member = |length: usize| {
+        let mut contents = Vec::with_capacity(length + 64);
+        let mut line = 0u32;
+        while contents.len() < length {
+            contents.extend_from_slice(format!("line {line} of a member\n").as_bytes());
+            line += 1;
+        }
+        contents.extend_from_slice(b"MEMBER-END-MARK\n");
+        let archive = zip_file_with_a_stored_member("member.txt", &contents);
+        (
+            gzip_file(&archive),
+            pages_spilled_holding_none(archive.len()),
+        )
+    };
 
+    let (file, spilled) = gzip_holding_a_stored_member(3 * MEBIBYTE);
+    let test = "read-ahead-keeps-the-model";
     let at_the_default = scanned_spilled_with_a_read_ahead(&image, test, &file, None);
     let larger = scanned_spilled_with_a_read_ahead(&image, test, &file, Some("64MiB"));
-
     assert_eq!(at_the_default.detections, [IN_A_MEMBER], "{REQUIREMENT}");
     assert_eq!(
-        at_the_default.pages_opened_from_the_spill,
-        pages_spilled_holding_none(archive.len()),
+        at_the_default.pages_opened_from_the_spill, spilled,
         "{REQUIREMENT}: each spilled page is opened once"
     );
     assert_eq!(
@@ -1184,11 +1188,29 @@ fn memory_read_ahead_keeps_open_every_spilled_page_the_touch_model_holds() {
         "{REQUIREMENT}"
     );
 
+    let (file, spilled) = gzip_holding_a_stored_member(6 * MEBIBYTE);
+    let test = "read-ahead-gives-up-the-least-recent";
+    let at_the_default = scanned_spilled_with_a_read_ahead(&image, test, &file, None);
+    let holding_it_all = scanned_spilled_with_a_read_ahead(&image, test, &file, Some("8MiB"));
+    assert_eq!(at_the_default.detections, [IN_A_MEMBER], "{REQUIREMENT}");
+    assert_eq!(holding_it_all.detections, [IN_A_MEMBER], "{REQUIREMENT}");
+    assert_eq!(
+        at_the_default.pages_opened_from_the_spill,
+        2 * spilled,
+        "{REQUIREMENT}: past the model each spilled page is given up before it is read again"
+    );
+    assert_eq!(
+        holding_it_all.pages_opened_from_the_spill, spilled,
+        "{REQUIREMENT}: each spilled page is opened once at 8 MiB"
+    );
+
     assert!(read_ahead_given("4MiB").is_ok(), "{REQUIREMENT}");
-    for refused in ["4095KiB", "0B", "unbounded"] {
+    assert!(read_ahead_given("1GiB").is_ok(), "{REQUIREMENT}");
+    for refused in ["4095KiB", "0B", "unbounded", "1025MiB"] {
+        let refusal = format!("{:?}", read_ahead_given(refused).unwrap_err());
         assert!(
-            read_ahead_given(refused).is_err(),
-            "{REQUIREMENT}: {refused} is refused"
+            refusal.contains("MiB") || refusal.contains("GiB"),
+            "{REQUIREMENT}: {refused} is refused naming the size it takes: {refusal}"
         );
     }
 }

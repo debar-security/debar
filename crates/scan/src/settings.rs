@@ -57,13 +57,17 @@ pub struct ReadAhead(u64);
 
 impl ReadAhead {
     pub const LEAST: u64 = TOUCH_MODEL_BYTES;
+    pub const LARGEST: u64 = 1024 * MEBIBYTE;
 
     #[must_use]
-    pub const fn new(bytes: u64) -> Option<Self> {
+    pub const fn within_its_bounds(bytes: u64) -> Self {
         if bytes < Self::LEAST {
-            return None;
+            return Self(Self::LEAST);
         }
-        Some(Self(bytes))
+        if bytes > Self::LARGEST {
+            return Self(Self::LARGEST);
+        }
+        Self(bytes)
     }
 
     #[must_use]

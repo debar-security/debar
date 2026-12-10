@@ -641,13 +641,14 @@ pub fn settings_table() -> [Setting; 58] {
             id: SettingId::ReadAhead,
             scope: Scope::Memory,
             setting: "read-ahead",
-            kind: Kind::SizeOfAtLeast {
+            kind: Kind::SizeBetween {
                 least: ReadAhead::LEAST,
+                largest: ReadAhead::LARGEST,
             },
-            does: "The most bytes of pages opened from the scan's spill that one scan keeps open, the least recently read given up first, so a page read again while it is kept is not opened again. It takes no less than 4MiB, the 1,024 pages of 4KiB that a read out of order is charged by against `limits.scan-time`, so a page kept open is never charged its opening twice while the charge counts it as touched, and no `unbounded`. It never changes what a scan sees; a larger value opens fewer pages again, and each page opened counts against `limits.scan-time` as `memory.produced-bytes` says.",
+            does: "The most bytes of pages opened from the scan's spill that one scan keeps open, the least recently read given up first, so a page read again while it is kept is not opened again. It takes no less than 4MiB, the 1,024 pages of 4KiB that a read out of order is charged by against `limits.scan-time`, so a page kept open is never charged its opening twice while the charge counts it as touched, and at most 1GiB. It never changes what a scan sees; a larger value opens fewer pages again, and each page opened counts against `limits.scan-time` as `memory.produced-bytes` says.",
             bound: Bound::Ceiling {
                 bounds: "the memory one scan holds for pages opened from its spill",
-                sizing: "peak memory per scan grows by up to this amount once the scan reads back from its spill, and by nothing for a scan that spills nothing; a smaller value opens a page read again from the spill once more, 136 units of `limits.scan-time` each",
+                sizing: "peak memory per scan grows by up to this amount, and by about 64 bytes of bookkeeping for each 4KiB page, once the scan reads back from its spill, and by nothing for a scan that spills nothing; a smaller value opens a page read again from the spill once more, 136 units of `limits.scan-time` each",
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::Live,

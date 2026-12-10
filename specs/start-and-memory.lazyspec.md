@@ -44,6 +44,7 @@ How soon Debar is ready to scan and how much memory it holds, with every pinned 
 - So is a file of 4 MiB that repeats a signature's anchor throughout, with the rest of its body more than 10,000 bytes past the anchor; the signature is detected at the end and no limit is named.
 - So is a file of 40 MiB that repeats, throughout, the mark of a type looked for at every offset; a signature at its end is detected and no limit is named.
 - So is a file of 40 MiB that interleaves, throughout, the marks of three such types, one of them counted against the file count; a signature at its end is detected and no limit is named.
+- So is a bzip2 file holding a tar file whose member of 22 MiB passes `memory.produced-bytes`, its spilled pages read again through a `memory.read-ahead` holding its whole 4 MiB; the member's signature at its end is detected.
 
 ## A PDF's Object Streams Are Held Among The Produced Bytes
 

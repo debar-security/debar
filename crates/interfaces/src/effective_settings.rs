@@ -833,9 +833,7 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
         }
         (SettingId::SpillSpace, Value::SpillSpace(space)) => limits.spill_space = space,
         (SettingId::ReadAhead, Value::Amount(amount)) => {
-            if let Some(read_ahead) = amount.limit().and_then(ReadAhead::new) {
-                limits.read_ahead = read_ahead;
-            }
+            limits.read_ahead = ReadAhead::within_its_bounds(amount.limit().unwrap_or(u64::MAX));
         }
         (SettingId::Decoder, Value::Amount(amount)) => {
             if let Some(largest) = amount.limit() {
@@ -983,7 +981,7 @@ mod tests {
             entry.value = match entry.value.clone() {
                 Value::Switch(on) => Value::Switch(!on),
                 Value::Amount(Amount::Bounded(amount)) => match entry.setting.kind {
-                    Kind::SizeOfAtLeast { .. } => {
+                    Kind::SizeBetween { .. } => {
                         Value::Amount(Amount::Bounded(amount.checked_add(1).unwrap()))
                     }
                     _ => Value::Amount(Amount::Bounded(amount.checked_sub(1).unwrap())),

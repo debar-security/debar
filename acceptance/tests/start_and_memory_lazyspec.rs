@@ -1,12 +1,16 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used)]
 
-use acceptance::largest_file::{LARGEST_FILE, expressions_to_the_end, matched_only_to_the_end};
+use acceptance::bzip2_files::bzip2_file;
+use acceptance::largest_file::{
+    EXPRESSIONS_TO_THE_END, LARGEST_FILE, expressions_to_the_end, matched_only_to_the_end,
+};
 use acceptance::produced_bytes::{
     NONE_HELD, UNBOUNDED, a_member_decoded_past_the_held_room, ended_complete, first_difference,
     hands_matching_a_part_whole, produced_bytes_corpus, seen_by_signatures,
     seen_by_signatures_within, shortest_scan_time_seen_whole, stopped_sooner_after_spilling,
 };
+use acceptance::tar_archive::{Entry, tar_archive};
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -347,6 +351,81 @@ fn scanning_one_file_holds_at_most_32_mib_of_memory() {
         &waiting,
         nothing_scanned.peak_heap_bytes,
         REQUIREMENT,
+    );
+
+    a_spilled_member_read_again_through_a_full_read_ahead_stays_within_the_budget(REQUIREMENT);
+}
+
+fn a_spilled_member_read_again_through_a_full_read_ahead_stays_within_the_budget(
+    requirement: &str,
+) {
+    const ARCHIVE_FILE_TYPES: &str = "\
+0:0:425a68:BZip:CL_TYPE_ANY:CL_TYPE_BZ
+0:257:7573746172:TAR-POSIX:CL_TYPE_ANY:CL_TYPE_POSIX_TAR
+";
+    const PAGES_THE_READ_AHEAD_HOLDS: u64 = 1024;
+    let directory = scratch_directory("memory-per-scan-read-ahead").unwrap();
+    let databases = directory.join("databases");
+    std::fs::create_dir_all(&databases).unwrap();
+    write_file(&databases.join("types.ftm"), ARCHIVE_FILE_TYPES.as_bytes()).unwrap();
+    write_file(
+        &databases.join("local.ldb"),
+        EXPRESSIONS_TO_THE_END.as_bytes(),
+    )
+    .unwrap();
+    let compiled = compile(&databases, &directory, "read-ahead").unwrap();
+    let mut member = b"MARK\n".to_vec();
+    let mut line = 0u32;
+    while member.len() < 22 * MEBIBYTE {
+        member.extend_from_slice(format!("member line {line} of filler words\n").as_bytes());
+        line = line.wrapping_add(1);
+    }
+    member.extend_from_slice(b"TAIL1234END\n");
+    let input = directory.join("member.tar.bz2");
+    write_file(
+        &input,
+        &bzip2_file(&tar_archive(&[Entry::file("member", &member)])),
+    )
+    .unwrap();
+    let unscanned = directory.join("unscanned");
+    write_file(&unscanned, b"MARK").unwrap();
+
+    let scanned =
+        scan_holding_produced_bytes(&compiled.image, "16MiB", &input, &directory).unwrap();
+    let nothing_scanned =
+        scan_holding_produced_bytes(&compiled.image, "16MiB", &unscanned, &directory).unwrap();
+    let held = scanned
+        .peak_heap_bytes
+        .saturating_sub(nothing_scanned.peak_heap_bytes);
+    println!(
+        "peak heap bytes held reading a spilled member again through memory.read-ahead: {held}"
+    );
+    let report = scanned
+        .seen
+        .iter()
+        .find(|line| line.get("verdict").is_some())
+        .unwrap();
+    assert!(
+        report["reported"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|name| *name == "Test.Tail.UNOFFICIAL"),
+        "{requirement}: the member's signature is not detected: {report}"
+    );
+    let opened = scanned
+        .seen
+        .iter()
+        .find_map(|line| line.get("pages-opened-from-the-spill"))
+        .and_then(serde_json::Value::as_u64)
+        .unwrap();
+    assert!(
+        opened > PAGES_THE_READ_AHEAD_HOLDS,
+        "{requirement}: only {opened} pages were opened from the spill, too few to fill memory.read-ahead"
+    );
+    assert!(
+        held <= SCAN_MEMORY_BUDGET_BYTES,
+        "{requirement}: {held} bytes reading a spilled member again through memory.read-ahead"
     );
 }
 

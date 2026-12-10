@@ -47,7 +47,7 @@ pub enum Kind {
     CountFromOne { unit: &'static str, default: Amount },
     BoundedCountFromOne { unit: &'static str, default: u64 },
     BoundedSize { default: u64, largest: u64 },
-    SizeOfAtLeast { least: u64 },
+    SizeBetween { least: u64, largest: u64 },
     SpillSpace,
     Depth { default: Level },
     Switch { default: bool },
@@ -161,7 +161,7 @@ impl Kind {
                 Value::Count(default)
             }
             Self::BoundedSize { default, .. } => Value::Amount(Amount::Bounded(default)),
-            Self::SizeOfAtLeast { least } => Value::Amount(Amount::Bounded(least)),
+            Self::SizeBetween { least, .. } => Value::Amount(Amount::Bounded(least)),
             Self::Depth { default } => Value::Depth(default),
             Self::Switch { default } => Value::Switch(default),
             Self::OutputFormat { default } => Value::OutputFormat(default),
@@ -180,7 +180,7 @@ impl Kind {
         match self {
             Self::Size { .. }
             | Self::BoundedSize { .. }
-            | Self::SizeOfAtLeast { .. }
+            | Self::SizeBetween { .. }
             | Self::SpillSpace => "size",
             Self::Duration { .. } => "duration",
             Self::Count { .. }
@@ -200,7 +200,7 @@ impl Kind {
     #[must_use]
     pub const fn unit(self) -> &'static str {
         match self {
-            Self::Size { .. } | Self::BoundedSize { .. } | Self::SizeOfAtLeast { .. } => {
+            Self::Size { .. } | Self::BoundedSize { .. } | Self::SizeBetween { .. } => {
                 "bytes, written with B, KiB, MiB, GiB or TiB"
             }
             Self::SpillSpace => {
@@ -247,7 +247,7 @@ impl Kind {
                 )),
                 Number::Unreadable => Err(not_of_its_kind()),
             },
-            Self::SizeOfAtLeast { least } => self.size_of_at_least(text, least),
+            Self::SizeBetween { least, largest } => self.size_between(text, least, largest),
             Self::BoundedCount { .. } => match number_with_units(text, &NO_UNIT) {
                 Number::Read(count) => Ok(Value::Count(count)),
                 Number::TooLarge => Err(too_large(u64::MAX.to_string())),
@@ -333,14 +333,15 @@ impl Kind {
         }
     }
 
-    fn size_of_at_least(self, text: &str, least: u64) -> Result<Value, ValueNotTaken> {
+    fn size_between(self, text: &str, least: u64, largest: u64) -> Result<Value, ValueNotTaken> {
+        let written = |bytes: u64| self.written(Value::Amount(Amount::Bounded(bytes))).bare();
         match number_with_units(text, &SIZE_UNITS) {
-            Number::Read(amount) if amount >= least => Ok(Value::Amount(Amount::Bounded(amount))),
-            Number::Read(_) => Err(ValueNotTaken::TooSmall {
-                least: self.written(Value::Amount(Amount::Bounded(least))).bare(),
+            Number::Read(amount) if amount < least => Err(ValueNotTaken::TooSmall {
+                least: written(least),
             }),
-            Number::TooLarge => Err(ValueNotTaken::TooLarge {
-                largest: self.written(Value::Count(u64::MAX)).bare(),
+            Number::Read(amount) if amount <= largest => Ok(Value::Amount(Amount::Bounded(amount))),
+            Number::Read(_) | Number::TooLarge => Err(ValueNotTaken::TooLarge {
+                largest: written(largest),
             }),
             Number::Unreadable => Err(ValueNotTaken::NotOfItsKind {
                 expected: self.expected(),
@@ -369,7 +370,7 @@ impl Kind {
         match self {
             Self::Size { .. }
             | Self::BoundedSize { .. }
-            | Self::SizeOfAtLeast { .. }
+            | Self::SizeBetween { .. }
             | Self::SpillSpace => &SIZE_UNITS,
             Self::Duration { .. } => &DURATION_UNITS,
             Self::Count { .. }
@@ -402,9 +403,10 @@ impl Kind {
             Self::BoundedSize { .. } => {
                 "a whole number followed by B, KiB, MiB, GiB or TiB".to_owned()
             }
-            Self::SizeOfAtLeast { least } => format!(
-                "a whole number followed by B, KiB, MiB, GiB or TiB, of at least {}",
-                with_largest_whole_unit(least, &SIZE_UNITS)
+            Self::SizeBetween { least, largest } => format!(
+                "a whole number followed by B, KiB, MiB, GiB or TiB, from {} to {}",
+                with_largest_whole_unit(least, &SIZE_UNITS),
+                with_largest_whole_unit(largest, &SIZE_UNITS)
             ),
             Self::SpillSpace => {
                 format!("a whole number followed by B, KiB, MiB, GiB or TiB, {AUTO} or {UNBOUNDED}")
@@ -465,7 +467,7 @@ impl Kind {
         match self {
             Self::Size { .. }
             | Self::BoundedSize { .. }
-            | Self::SizeOfAtLeast { .. }
+            | Self::SizeBetween { .. }
             | Self::SpillSpace
             | Self::Duration { .. } => {
                 WrittenValue::Text(with_largest_whole_unit(amount, self.units()))
