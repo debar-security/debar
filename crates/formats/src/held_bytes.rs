@@ -3,6 +3,10 @@ use std::rc::Rc;
 
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::byte_store::{Production, StoreError, write_within};
+
+const MOVED_PIECE_BYTES: usize = 128 * 1024;
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ProducedBytesHeld(Rc<Cell<u64>>);
 
@@ -76,6 +80,21 @@ impl HeldBytes {
     #[must_use]
     pub fn into_vec(mut self) -> Vec<u8> {
         std::mem::take(&mut self.bytes)
+    }
+
+    pub(crate) fn moved_into(
+        mut self,
+        production: &mut dyn Production,
+        most_written: u64,
+    ) -> Result<(), StoreError> {
+        let bytes = std::mem::take(&mut self.bytes);
+        for piece in bytes.chunks(MOVED_PIECE_BYTES) {
+            write_within(production, piece, most_written)?;
+            let moved = ObjectBytes::length(piece).min(self.charged);
+            self.held.release(moved);
+            self.charged = self.charged.saturating_sub(moved);
+        }
+        Ok(())
     }
 }
 

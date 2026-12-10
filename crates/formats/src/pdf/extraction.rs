@@ -3,7 +3,6 @@ use std::rc::Rc;
 use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::byte_store::write_within;
 use crate::context::ModuleContext;
 use crate::held_bytes::HeldBytes;
 use crate::module::{ModuleError, PartBytes};
@@ -173,12 +172,11 @@ impl<'o> Extraction<'_, 'o> {
                         context.work(),
                     ));
                 }
+                let decoding_again =
+                    || -> Box<dyn Pull + 'o> { window.decoding(through_filters, Reading::Again) };
                 let part = match held {
-                    Some(bytes) => kept_from_bytes(bytes, context)?,
-                    None => kept_from_a_pull(
-                        window.decoding(through_filters, Reading::Again).as_mut(),
-                        context,
-                    )?,
+                    Some(bytes) => kept_from_bytes_or_a_pull(bytes, &decoding_again, context)?,
+                    None => kept_from_a_pull(decoding_again().as_mut(), context)?,
                 };
                 kept_part(part, wants_page_text, context)
             }
@@ -309,14 +307,19 @@ impl<'o> Extraction<'_, 'o> {
             }
         };
         let wants_page_text = object.marks.has(Mark::Contents);
+        let length = gathered.held.as_ref().map_or(gathered.length, |bytes| {
+            ObjectBytes::length(bytes.as_slice())
+        });
+        if length == 0 {
+            return Ok(Extracted::Nothing);
+        }
+        if context.admit_a_part(length).is_err() {
+            return Ok(Extracted::Nothing);
+        }
+        let scripts_again = scripts_pulled(text, start, size, gathered.pieces);
         let part = match gathered.held {
-            Some(bytes) if bytes.is_empty() => return Ok(Extracted::Nothing),
-            Some(bytes) => kept_from_bytes(bytes, context)?,
-            None if gathered.length == 0 => return Ok(Extracted::Nothing),
-            None => {
-                let mut scripts = scripts_pulled(text, start, size, gathered.pieces)();
-                kept_from_a_pull(scripts.as_mut(), context)?
-            }
+            Some(bytes) => kept_from_bytes_or_a_pull(bytes, &scripts_again, context)?,
+            None => kept_from_a_pull(scripts_again().as_mut(), context)?,
         };
         Ok(kept_part(part, wants_page_text, context))
     }
@@ -375,8 +378,16 @@ impl<'o> Extraction<'_, 'o> {
                     context.work(),
                 ));
             }
-            Some(ObjectText::Copied { bytes, .. }) => kept_from_bytes(bytes.into_vec(), context)?,
-            Some(ObjectText::DecodedAgain { decoding, .. }) => {
+            Some(ObjectText::Copied { bytes }) => {
+                if context.admit_a_part(bytes.length()).is_err() {
+                    return Ok(Extracted::Nothing);
+                }
+                kept_from_held(bytes, context)?
+            }
+            Some(ObjectText::DecodedAgain { decoding, length }) => {
+                if context.admit_a_part(length).is_err() {
+                    return Ok(Extracted::Nothing);
+                }
                 kept_from_a_pull(decoding().as_mut(), context)?
             }
         };
@@ -459,20 +470,24 @@ enum Kept {
     Refused,
 }
 
-fn kept_from_bytes(bytes: Vec<u8>, context: &mut ModuleContext) -> Result<Kept, ModuleError> {
-    let length = ObjectBytes::length(bytes.as_slice());
-    let charged = context.hold(bytes);
-    let written = match &charged {
-        Ok(held) => held.as_slice(),
-        Err(bytes) => bytes.as_slice(),
-    };
+fn kept_from_bytes_or_a_pull<'o>(
+    bytes: Vec<u8>,
+    again: &dyn Fn() -> Box<dyn Pull + 'o>,
+    context: &mut ModuleContext,
+) -> Result<Kept, ModuleError> {
+    match context.hold(bytes) {
+        Ok(held) => kept_from_held(held, context),
+        Err(not_held) => {
+            drop(not_held);
+            kept_from_a_pull(again().as_mut(), context)
+        }
+    }
+}
+
+fn kept_from_held(held: HeldBytes, context: &mut ModuleContext) -> Result<Kept, ModuleError> {
+    let length = held.length();
     let mut production = context.produce()?;
-    write_within(
-        production.as_mut(),
-        written,
-        context.most_written_before_admission(),
-    )?;
-    drop(charged);
+    held.moved_into(production.as_mut(), context.most_written_before_admission())?;
     Ok(admitted(production.finished(), length, context))
 }
 
