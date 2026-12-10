@@ -2,12 +2,12 @@
 #![no_main]
 
 use std::alloc::System;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::num::NonZeroU64;
 
 use cap::Cap;
 use debar_formats::{Lzma2Decoder, Lzma2Stop, LzmaBounds, LzmaDecoder, LzmaProperties, LzmaStop};
-use lzma_rust2::{Lzma2Options, Lzma2Writer, LzmaOptions, LzmaWriter};
+use lzma_rust2::{Lzma2Options, Lzma2Reader, Lzma2Writer, LzmaOptions, LzmaReader, LzmaWriter};
 
 #[global_allocator]
 static ALLOCATOR: Cap<System> = Cap::new(System, usize::MAX);
@@ -15,6 +15,7 @@ static ALLOCATOR: Cap<System> = Cap::new(System, usize::MAX);
 const MEMORY_BOUND_BYTES: usize = 32 * 1024 * 1024;
 const LARGEST_HISTORY: u64 = 1 << 20;
 const LARGEST_OUTPUT: usize = 4 << 20;
+const LARGEST_ROUND_TRIP_BODY: usize = LARGEST_OUTPUT - 1;
 const SETTINGS_BYTES: usize = 8;
 const DICTIONARIES: [u32; 4] = [4096, 6144, 1 << 16, 1 << 20];
 const PRESETS: u8 = 10;
@@ -144,13 +145,45 @@ fn encoded(encoding: Encoding, body: &[u8]) -> (u8, Vec<u8>) {
     (properties, writer.finish().unwrap())
 }
 
+#[expect(clippy::unwrap_used)]
+fn crate_decoded_chunks(dictionary: u32, stream: &[u8]) -> Vec<u8> {
+    let mut output = Vec::new();
+    Lzma2Reader::new(stream, dictionary, None)
+        .read_to_end(&mut output)
+        .unwrap();
+    output
+}
+
+#[expect(clippy::unwrap_used)]
+fn crate_decoded(encoding: Encoding, properties: u8, stream: &[u8], length: usize) -> Vec<u8> {
+    let mut output = Vec::new();
+    LzmaReader::new_with_props(
+        stream,
+        u64::try_from(length).unwrap(),
+        properties,
+        encoding.dictionary,
+        None,
+    )
+    .unwrap()
+    .read_to_end(&mut output)
+    .unwrap();
+    output
+}
+
 fn encoded_chunks_round_trip(encoding: Encoding, body: &[u8], feeding: Feeding) {
     let stream = encoded_in_chunks(encoding, body);
+    let theirs = crate_decoded_chunks(encoding.dictionary, &stream);
+    assert!(
+        theirs == body,
+        "lzma-rust2 decoded a valid LZMA2 stream from {encoding:?} to {} bytes, not its body",
+        theirs.len()
+    );
     let decoded = chunks_decoded(encoding.dictionary, &stream, feeding);
     assert!(
         decoded
             .as_ref()
-            .is_some_and(|decoded| decoded.output == body
+            .is_some_and(|decoded| decoded.output == theirs
+                && decoded.output == body
                 && decoded.stop == Lzma2Stop::Ended
                 && decoded.consumed == stream.len()),
         "a valid LZMA2 stream from {encoding:?} fed {feeding:?} decoded to {:?}",
@@ -188,14 +221,16 @@ fn lzma_decoded(
 }
 
 fn encoded_lzma_round_trips(encoding: Encoding, body: &[u8], feeding: Feeding) {
-    let (properties, stream) = encoded(encoding, body);
-    let Some(properties) = LzmaProperties::read(properties, encoding.dictionary) else {
+    let (written_properties, stream) = encoded(encoding, body);
+    let Some(properties) = LzmaProperties::read(written_properties, encoding.dictionary) else {
         return;
     };
+    let theirs = crate_decoded(encoding, written_properties, &stream, body.len());
     let decoded = lzma_decoded(properties, &stream, body.len(), feeding);
     assert!(
         decoded.as_ref().is_some_and(|(output, stop)| {
-            output == body
+            *output == theirs
+                && output == body
                 && (*stop == LzmaStop::OutputFull
                     || (body.is_empty() && *stop != LzmaStop::Corrupt))
         }),
@@ -261,9 +296,10 @@ fn fuzzed(input: &[u8]) {
     set_memory_limit(ALLOCATOR.allocated().saturating_add(MEMORY_BOUND_BYTES));
     arbitrary_chunks_decode_alike_whole_and_in_pieces(dictionary, data, feeding);
     set_memory_limit(usize::MAX);
+    let body = data.get(..LARGEST_ROUND_TRIP_BODY).unwrap_or(data);
     match (flags >> 1) & 1 {
-        0 => encoded_chunks_round_trip(encoding, data, feeding),
-        _ => encoded_lzma_round_trips(encoding, data, feeding),
+        0 => encoded_chunks_round_trip(encoding, body, feeding),
+        _ => encoded_lzma_round_trips(encoding, body, feeding),
     }
 }
 
