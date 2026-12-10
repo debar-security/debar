@@ -25,6 +25,21 @@ jobs:
         run: |
           git fetch --no-tags origin main
           git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD
+      - name: The tag names the version of the debar program and library
+        run: |
+          tagged_version="${GITHUB_REF_NAME#v}"
+          ./in-toolchain cargo metadata --no-deps --format-version 1 --locked > metadata.json
+          mismatched=0
+          require_tagged_version() {
+            crate_version="$(jq -r --arg package "$1" '.packages[] | select(.name == $package) | .version' metadata.json)"
+            if [ "$crate_version" != "$tagged_version" ]; then
+              echo "::error::The tag $GITHUB_REF_NAME asks for version $tagged_version, but $3 ($2) has version \"$crate_version\". Set version = \"$tagged_version\" in $2, commit it to main with the Cargo.lock it changes, and tag that commit; or delete this tag and tag the version the crates hold."
+              mismatched=1
+            fi
+          }
+          require_tagged_version debar-command-line crates/command-line/Cargo.toml "the debar program"
+          require_tagged_version debar crates/interfaces/Cargo.toml "the debar library"
+          exit "$mismatched"
       - run: ./in-toolchain cargo xtask release-check
 
   check:
