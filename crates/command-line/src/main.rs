@@ -99,6 +99,7 @@ fn print_settings(options: &[OsString]) -> ExitCode {
     };
     match EffectiveSettings::from_given(&given) {
         Ok(effective) => {
+            warn_of(&effective);
             print!("{}", settings_listing(&effective, listing));
             ExitCode::SUCCESS
         }
@@ -106,6 +107,12 @@ fn print_settings(options: &[OsString]) -> ExitCode {
             eprintln!("debar: {error}");
             ExitCode::from(SETTINGS_REFUSED)
         }
+    }
+}
+
+fn warn_of(effective: &EffectiveSettings) {
+    for warning in effective.warnings() {
+        eprintln!("debar: warning: {warning}");
     }
 }
 
@@ -211,6 +218,7 @@ fn scan_command(options: &[OsString]) -> ExitCode {
             return ExitCode::from(SETTINGS_REFUSED);
         }
     };
+    warn_of(&effective);
     let output_format = effective.output_format();
     let named_by_the_option = image_path.is_some();
     let image_path = image_path.unwrap_or_else(|| effective.image_path());

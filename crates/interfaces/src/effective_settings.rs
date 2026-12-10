@@ -12,7 +12,7 @@ use debar_platform::mapped_file::{DeclaredLength, MappingRules};
 use debar_platform::threads::{ThreadCount, cores_available};
 use debar_scan::{
     Facts, Limits, Matching, ObjectSteps, ScanSettings, ScanTime, SignaturePrograms, SpillSpace,
-    UnsignedPrograms,
+    SpillSpaceShortfall, UnsignedPrograms,
 };
 use debar_updater::UpdateSettings;
 use sha2::{Digest as _, Sha256};
@@ -96,6 +96,7 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | SettingId::WalkDepth
             | SettingId::SpillDirectory
             | SettingId::SpillSpace
+            | SettingId::SpillMode
             | SettingId::ImageCopyDirectory
             | SettingId::ImageLargestCopied
             | SettingId::ImageCheckInterval
@@ -105,6 +106,7 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | Value::Depth(_)
             | Value::Switch(_)
             | Value::OutputFormat(_)
+            | Value::SpillMode(_)
             | Value::Threads(_)
             | Value::SpillSpace(_)
             | Value::Path(_)
@@ -257,11 +259,35 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
             | SettingId::WalkDepth
             | SettingId::SpillDirectory
             | SettingId::SpillSpace
+            | SettingId::SpillMode
             | SettingId::ImageCopyDirectory
             | SettingId::ImageLargestCopied
             | SettingId::ImageCheckInterval,
             _,
         ) => {}
+    }
+}
+
+const SPILL_STEP_BYTES: u64 = 16_842_752;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsWarning {
+    SpillSpaceBelowOneScansWorstCase(SpillSpaceShortfall),
+}
+
+impl fmt::Display for SettingsWarning {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::SpillSpaceBelowOneScansWorstCase(shortfall) => write!(
+                formatter,
+                "spill.space keeps {} spill steps beyond memory.produced-bytes, fewer than the {} one scan's produced content can need at these limits, so a scan can reach spill-space and leave content unscanned; spill.space at auto, or at least {} bytes, keeps it",
+                shortfall.steps_kept,
+                shortfall.steps_one_scan_needs,
+                shortfall
+                    .steps_one_scan_needs
+                    .saturating_mul(SPILL_STEP_BYTES)
+            ),
+        }
     }
 }
 
@@ -626,6 +652,15 @@ impl EffectiveSettings {
     }
 
     #[must_use]
+    pub fn warnings(&self) -> Vec<SettingsWarning> {
+        self.scan_settings()
+            .spill_space_shortfall()
+            .map(SettingsWarning::SpillSpaceBelowOneScansWorstCase)
+            .into_iter()
+            .collect()
+    }
+
+    #[must_use]
     pub fn output_format(&self) -> OutputFormat {
         self.command_settings().output_format
     }
@@ -734,6 +769,7 @@ fn amount_bounded(value: &Value) -> Option<Amount> {
         Value::SpillSpace(SpillSpace::OneScansWorstCase)
         | Value::Switch(_)
         | Value::OutputFormat(_)
+        | Value::SpillMode(_)
         | Value::Threads(_)
         | Value::Path(_)
         | Value::Absent
@@ -911,6 +947,7 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | Value::Depth(_)
             | Value::Switch(_)
             | Value::OutputFormat(_)
+            | Value::SpillMode(_)
             | Value::Threads(_)
             | Value::SpillSpace(_)
             | Value::Path(_)
@@ -923,6 +960,7 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | SettingId::WalkDepth
             | SettingId::SpillDirectory
             | SettingId::SpillSpace
+            | SettingId::SpillMode
             | SettingId::ImagePath
             | SettingId::UpdateDirectory
             | SettingId::OwnDatabases
@@ -984,6 +1022,7 @@ mod tests {
                 )),
                 Value::SpillSpace(_) => Value::SpillSpace(SpillSpace::Unbounded),
                 Value::OutputFormat(_)
+                | Value::SpillMode(_)
                 | Value::Threads(_)
                 | Value::Path(_)
                 | Value::Absent
