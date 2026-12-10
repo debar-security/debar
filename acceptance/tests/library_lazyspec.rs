@@ -94,6 +94,13 @@ fn without_path(mut record: Json) -> Json {
     record
 }
 
+fn without_confinement(mut record: Json) -> Json {
+    if let Some(fields) = record.as_object_mut() {
+        fields.remove("confinement");
+    }
+    record
+}
+
 fn debar_scan_record(image: &Path, file: &Path) -> Checked<Json> {
     let output = Command::new(&release_binaries()?.debar)
         .env_clear()
@@ -641,7 +648,10 @@ fn content_not_scanned_records(
     let [result] = results.as_slice() else {
         return Err(format!("one result expected, got {results:?}").into());
     };
-    Ok((record(result)?, debar_scan_record(image, &archive)?))
+    Ok((
+        without_confinement(record(result)?),
+        without_confinement(debar_scan_record(image, &archive)?),
+    ))
 }
 
 fn a_stream_past_its_hold(per_scan: &PerScanSettings<'_>) -> Checked<Json> {

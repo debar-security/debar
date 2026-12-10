@@ -1,14 +1,22 @@
 #![forbid(unsafe_code)]
 
 use std::io::Write as _;
+use std::num::NonZeroUsize;
 use std::os::unix::process::CommandExt as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::Duration;
 
-use debar_platform::process::{
-    confine_this_process, limit_each_file_this_process_writes, limit_this_process_memory,
+use debar_platform::mapped_file::{
+    CopyRefusal, DeclaredLength, MappedFile, MappingError, MappingRules,
 };
+use debar_platform::process::{
+    ScannerReach, close_the_inherited_descriptors, confine_this_process, confine_this_scanner,
+    confinement_in_force, hide_the_confinement_filters_from_this_process,
+    limit_each_file_this_process_writes, limit_this_process_memory,
+    refuse_the_system_call_filter_to_this_process,
+};
+use debar_platform::spill::Spill;
 
 const NOT_UNDERSTOOD: u8 = 2;
 const SETUP_FAILED: u8 = 1;
@@ -133,6 +141,63 @@ fn probe(words: &[&str]) -> Result<ExitCode, ProbeError> {
         ["confined", reading, writing, outside] => {
             confined(Path::new(reading), Path::new(writing), Path::new(outside))
         }
+        _ => confinement_probe(words),
+    }
+}
+
+fn confinement_probe(words: &[&str]) -> Result<ExitCode, ProbeError> {
+    match words {
+        ["confined-scanner", image, copies, spill, named, outside] => confined_scanner(
+            Path::new(image),
+            Path::new(copies),
+            Path::new(spill),
+            Path::new(named),
+            Path::new(outside),
+        ),
+        [
+            "confined-scanner-over-the-spill",
+            image,
+            spill,
+            tree,
+            outside,
+        ] => confined_over_the_spill(
+            Path::new(image),
+            Path::new(spill),
+            Path::new(tree),
+            Path::new(outside),
+        ),
+        ["spill-after-confining", directory] => spill_after_confining(Path::new(directory)),
+        ["close-with-a-descriptor-open", file] => {
+            report("started");
+            let held = std::fs::File::open(file).map_err(setup("open a file"))?;
+            let inherited = close_the_inherited_descriptors(&[])
+                .map_err(setup("close the inherited descriptors"))?;
+            report(&format!("{inherited:?}"));
+            drop(held);
+            Ok(ExitCode::SUCCESS)
+        }
+        [
+            "with-the-system-call-filter-refused",
+            program,
+            arguments @ ..,
+        ] => {
+            refuse_the_system_call_filter_to_this_process()
+                .map_err(setup("refuse the system call filter"))?;
+            let failed = Command::new(program).args(arguments).exec();
+            Err(ProbeError::Setup {
+                step: "start the program",
+                cause: failed.to_string(),
+            })
+        }
+        ["without-confinement-filters", program, arguments @ ..] => {
+            hide_the_confinement_filters_from_this_process()
+                .map_err(setup("hide the confinement filters"))?;
+            let failed = Command::new(program).args(arguments).exec();
+            Err(ProbeError::Setup {
+                step: "start the program",
+                cause: failed.to_string(),
+            })
+        }
         _ => Err(ProbeError::NotUnderstood),
     }
 }
@@ -177,6 +242,281 @@ fn confined(reading: &Path, writing: &Path, outside: &Path) -> Result<ExitCode, 
         Command::new(SHELL).arg("-c").arg("true").status(),
     )?;
     Ok(ExitCode::SUCCESS)
+}
+
+fn confined_scanner(
+    image: &Path,
+    copies: &Path,
+    spill: &Path,
+    named: &Path,
+    outside: &Path,
+) -> Result<ExitCode, ProbeError> {
+    helper(SHELL, "start a program")?;
+    let named = [named.to_path_buf()];
+    let descriptor_seven = Path::new(INHERITED_DESCRIPTOR);
+    report(&format!(
+        "inherited descriptor before: {}",
+        open_or_closed(descriptor_seven)
+    ));
+    let inherited = close_the_inherited_descriptors(&named)
+        .map_err(setup("close the inherited descriptors"))?;
+    let private = Spill::in_directory(spill, NonZeroUsize::MIN)
+        .make_the_private_directory()
+        .map_err(setup("make the private spill directory"))?;
+    let confinement = confine_this_scanner(&ScannerReach {
+        image_directory: image,
+        private_spill_directory: Some(&private),
+        named: &named,
+        inherited: &inherited,
+        confinement_required: true,
+    })
+    .map_err(setup("confine this scanner"))?;
+    report(&format!("confinement {confinement:?}"));
+    report(&format!("in force {:?}", confinement_in_force()));
+    report(&format!(
+        "inherited descriptor after: {}",
+        open_or_closed(descriptor_seven)
+    ));
+    let [named] = named;
+    let the_image = image.join("image");
+    attempt("read the path named", std::fs::read(&named))?;
+    attempt("read the image", std::fs::read(&the_image))?;
+    attempt("write the image", written_into(&the_image))?;
+    attempt_naming_the_filter("truncate the image", truncated(&the_image))?;
+    attempt_naming_the_filter("truncate the path named", truncated(&named))?;
+    attempt(
+        "make a file in the image's directory",
+        std::fs::File::create_new(image.join("another")),
+    )?;
+    attempt(
+        "make a file in the copy directory",
+        std::fs::File::create_new(copies.join("copy")),
+    )?;
+    report(&format!(
+        "copy the image: {}",
+        copied_while_confined(&the_image, copies)
+    ));
+    let spilled = private.path().join("spilled");
+    attempt(
+        "make a file in the private spill directory",
+        std::fs::File::create_new(&spilled),
+    )?;
+    attempt_naming_the_filter(
+        "replace a file in the private spill directory",
+        std::fs::File::create(&spilled),
+    )?;
+    attempt(
+        "remove a file in the private spill directory",
+        std::fs::remove_file(&spilled),
+    )?;
+    attempt(
+        "make a file in the spill directory",
+        std::fs::File::create_new(spill.join("made")),
+    )?;
+    let sibling = spill.join(SIBLING);
+    attempt(
+        "read a file beside the private directory",
+        std::fs::read(&sibling),
+    )?;
+    attempt(
+        "write a file beside the private directory",
+        written_into(&sibling),
+    )?;
+    attempt(
+        "remove a file beside the private directory",
+        std::fs::remove_file(&sibling),
+    )?;
+    attempt("read outside", std::fs::read(outside))?;
+    attempt("write outside", written_into(outside))?;
+    attempt(
+        "make a file beside the path named",
+        std::fs::File::create_new(beside(&named)),
+    )?;
+    attempt_threads_programs_and_sockets(outside)
+}
+
+fn attempt_threads_programs_and_sockets(outside: &Path) -> Result<ExitCode, ProbeError> {
+    let from_a_thread = outside.to_path_buf();
+    let thread = std::thread::Builder::new()
+        .spawn(move || std::fs::read(from_a_thread))
+        .map(|started| {
+            started.join().unwrap_or_else(|_| {
+                Err(std::io::Error::other("the thread ended without its result"))
+            })
+        });
+    if let Some(read) = attempt("start a thread", thread)? {
+        attempt("read outside from a thread", read)?;
+    }
+    attempt(
+        "start a program",
+        Command::new(SHELL).arg("-c").arg("true").status(),
+    )?;
+    attempt(
+        "open a TCP socket",
+        std::net::TcpListener::bind("127.0.0.1:0"),
+    )?;
+    attempt(
+        "open a UDP socket",
+        std::net::UdpSocket::bind("127.0.0.1:0"),
+    )?;
+    attempt(
+        "connect to a TCP socket",
+        std::net::TcpStream::connect("127.0.0.1:9"),
+    )?;
+    attempt(
+        "open a Unix socket",
+        std::os::unix::net::UnixDatagram::unbound(),
+    )?;
+    attempt(
+        "open a pair of Unix sockets",
+        std::os::unix::net::UnixStream::pair(),
+    )?;
+    Ok(ExitCode::SUCCESS)
+}
+
+const INHERITED_DESCRIPTOR: &str = "/proc/self/fd/7";
+const SIBLING: &str = "sibling";
+
+fn confined_over_the_spill(
+    image: &Path,
+    spill: &Path,
+    tree: &Path,
+    outside: &Path,
+) -> Result<ExitCode, ProbeError> {
+    let named = [tree.to_path_buf()];
+    let inherited = close_the_inherited_descriptors(&named)
+        .map_err(setup("close the inherited descriptors"))?;
+    let private = Spill::in_directory(spill, NonZeroUsize::MIN)
+        .make_the_private_directory()
+        .map_err(setup("make the private spill directory"))?;
+    let confinement = confine_this_scanner(&ScannerReach {
+        image_directory: image,
+        private_spill_directory: Some(&private),
+        named: &named,
+        inherited: &inherited,
+        confinement_required: true,
+    })
+    .map_err(setup("confine this scanner"))?;
+    report(&format!("confinement {confinement:?}"));
+    let sibling = spill.join(SIBLING);
+    attempt(
+        "read a file beside the private directory",
+        std::fs::read(&sibling),
+    )?;
+    attempt(
+        "write a file beside the private directory",
+        written_into(&sibling),
+    )?;
+    attempt(
+        "rename a file beside the private directory",
+        std::fs::rename(&sibling, spill.join("renamed")),
+    )?;
+    attempt(
+        "remove a file beside the private directory",
+        std::fs::remove_file(&sibling),
+    )?;
+    attempt(
+        "make a file in the spill directory",
+        std::fs::File::create_new(spill.join("made")),
+    )?;
+    attempt(
+        "make a directory in the spill directory",
+        std::fs::create_dir(spill.join("made-directory")),
+    )?;
+    let spilled = private.path().join("spilled");
+    attempt(
+        "make a file in the private spill directory",
+        std::fs::File::create_new(&spilled),
+    )?;
+    attempt(
+        "remove a file in the private spill directory",
+        std::fs::remove_file(&spilled),
+    )?;
+    let in_the_tree = tree.join(IN_THE_TREE);
+    attempt("read a file in the tree", std::fs::read(&in_the_tree))?;
+    attempt("write a file in the tree", written_into(&in_the_tree))?;
+    attempt("read outside", std::fs::read(outside))?;
+    Ok(ExitCode::SUCCESS)
+}
+
+const IN_THE_TREE: &str = "scanned";
+
+fn spill_after_confining(directory: &Path) -> Result<ExitCode, ProbeError> {
+    let spill_directory = directory.join("spill");
+    let spill = Spill::in_directory(&spill_directory, NonZeroUsize::MIN);
+    if let Err(first) = spill.make_the_private_directory() {
+        report(&format!("made ahead: {first}"));
+    }
+    std::fs::create_dir(&spill_directory).map_err(setup("make the spill directory"))?;
+    let inherited =
+        close_the_inherited_descriptors(&[]).map_err(setup("close the inherited descriptors"))?;
+    let confinement = confine_this_scanner(&ScannerReach {
+        image_directory: directory,
+        private_spill_directory: None,
+        named: &[],
+        inherited: &inherited,
+        confinement_required: false,
+    })
+    .map_err(setup("confine this scanner"))?;
+    report(&format!("confinement {confinement:?}"));
+    match spill.file_for_a_scan() {
+        Ok(_) => report("spill: made"),
+        Err(error) => report(&format!("spill: {error}")),
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn copied_while_confined(image: &Path, copies: &Path) -> String {
+    let rules = MappingRules {
+        copy_directory: copies,
+        largest_copied: u64::MAX,
+        declared_length: DeclaredLength {
+            prefix_bytes: 0,
+            of: |_| None,
+        },
+    };
+    match MappedFile::open_copied(image, &rules) {
+        Ok(_) => "done".to_owned(),
+        Err(MappingError::NotCopied {
+            refusal: CopyRefusal::WhileConfined,
+            ..
+        }) => "refused while confined".to_owned(),
+        Err(other) => format!("failed: {other}"),
+    }
+}
+
+fn open_or_closed(descriptor: &Path) -> &'static str {
+    if std::fs::symlink_metadata(descriptor).is_ok() {
+        "open"
+    } else {
+        "closed"
+    }
+}
+
+fn truncated(path: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .open(path)
+}
+
+fn attempt_naming_the_filter<T>(
+    what: &'static str,
+    outcome: std::io::Result<T>,
+) -> Result<(), ProbeError> {
+    match outcome {
+        Err(refusal) if refusal.raw_os_error() == Some(libc::EPERM) => {
+            report(&format!("{what}: refused by the system call filter"));
+            Ok(())
+        }
+        outcome => attempt(what, outcome).map(drop),
+    }
+}
+
+fn beside(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".beside");
+    PathBuf::from(name)
 }
 
 fn written_into(path: &Path) -> std::io::Result<()> {

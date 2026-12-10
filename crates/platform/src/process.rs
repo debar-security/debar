@@ -28,7 +28,13 @@ use crate::filesystem::PlainFileName;
 use crate::stopwatch::Stopwatch;
 use crate::threads::{ThreadsError, start_thread};
 
-pub use confinement::{Confinement, MissingFilter, confine_this_process};
+pub(crate) use confinement::any_restriction_installed;
+pub use confinement::{
+    Confinement, ConfinementInForce, InheritedDescriptors, MissingFilter, OnlyTheStandardStreams,
+    ScannerReach, close_the_inherited_descriptors, confine_this_process, confine_this_scanner,
+    confinement_in_force, hide_the_confinement_filters_from_this_process,
+    refuse_the_system_call_filter_to_this_process,
+};
 
 pub use file_size_limit::{FileSizeLimit, limit_each_file_this_process_writes};
 pub use memory_limit::{MemoryLimit, limit_this_process_memory};
@@ -124,6 +130,9 @@ pub enum ProcessError {
     ConfinementNeedsOneThread {
         threads: usize,
     },
+    NamedDescriptorRefused {
+        path: PathBuf,
+    },
 }
 
 impl fmt::Display for ProcessError {
@@ -181,6 +190,11 @@ impl fmt::Display for ProcessError {
             Self::Confinement { step, reason } => {
                 write!(formatter, "cannot confine this process ({step}): {reason}")
             }
+            Self::NamedDescriptorRefused { path } => write!(
+                formatter,
+                "{} names an inherited descriptor that is not a regular file opened only for reading",
+                path.display()
+            ),
             Self::ConfinementNeedsOneThread { threads } => write!(
                 formatter,
                 "cannot confine this process: it runs {threads} threads, and its confinement holds only for a process confined while it has one"

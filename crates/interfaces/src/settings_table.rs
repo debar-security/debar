@@ -1033,7 +1033,7 @@ pub fn settings_table() -> [Setting; 57] {
             scope: Scope::Confinement,
             setting: "required",
             kind: Kind::Switch { default: true },
-            does: "Whether Debar refuses to go on when the operating system cannot confine it. It is on unless the operator turns it off: `debar update` then refuses to compile where the system cannot confine the compile, since an unconfined compiler that a crafted database exploits could open any file this user can, another process's memory among them. Off, the compile runs unconfined and the update says so.",
+            does: "Whether Debar refuses to go on when the operating system cannot confine it. It is on unless the operator turns it off. `debar scan` confines itself once its image is mapped, so it can start no program, open no socket and reach no file but those under the image's directory and the paths named, read only, and its own private directory in `spill.directory`, and refuses to start where the system lacks the filters (Landlock and seccomp on Linux; every other system lacks them), since a parser a crafted file exploits could otherwise reach anything this user can. `debar update` refuses to compile where the system cannot confine the compile, since an unconfined compiler that a crafted database exploits could open any file this user can, another process's memory among them. Off, each runs unconfined: the scan writes a log line naming what the system lacks and each result says `unconfined`, and the update says the compile ran unconfined.",
             bound: Bound::NotABound,
             per_request: PerRequest::NotAllowed,
             applies: Applies::AtRestart,
