@@ -3007,6 +3007,7 @@ fn a_rar_is_read_from_its_marker() {
     }
 
     files_past_the_last_marker_read_are_scanned_only_when_their_extraction_proves_them();
+    a_marker_cut_short_is_named_by_where_it_was_found();
 
     let (directory, compiled) = databases("rar-marker-later-format", "");
     for later in [&b"Rar!\x1a\x07\x01\x01"[..], b"Rar!\x1a\x07\x02\x00"] {
@@ -3032,6 +3033,35 @@ fn a_rar_is_read_from_its_marker() {
         assert!(members(&found).is_empty(), "{REQUIREMENT}");
         assert_eq!(found[0]["type"], "CL_TYPE_RAR", "{REQUIREMENT}");
     }
+}
+
+fn a_marker_cut_short_is_named_by_where_it_was_found() {
+    const REQUIREMENT: &str = "A RAR Is Read From Its Marker";
+    let (directory, compiled) = databases("rar-marker-cut-short", "");
+    let kinds_naming_damage = |scanned: &[u8]| -> Vec<Value> {
+        let native = debar_scan(&directory, &compiled.image, scanned, &[]);
+        native["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|finding| finding["limit"] == "damaged-structure")
+            .map(|finding| finding["kind"].clone())
+            .collect()
+    };
+    let mut past_the_reference = b"Rar!".to_vec();
+    past_the_reference.resize(THE_LAST_MARKER_START_READ + 1, b'.');
+    past_the_reference.extend_from_slice(b"Rar!\x1a\x07\x01");
+
+    assert_eq!(
+        kinds_naming_damage(&past_the_reference),
+        ["extra-not-scanned"],
+        "{REQUIREMENT}"
+    );
+    assert_eq!(
+        kinds_naming_damage(b"Rar!\x1a\x07\x01"),
+        ["not-scanned"],
+        "{REQUIREMENT}"
+    );
 }
 
 fn files_past_the_last_marker_read_are_scanned_only_when_their_extraction_proves_them() {

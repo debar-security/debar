@@ -566,7 +566,12 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             let scanned = self.stopped_if_the_work_was_spent(scanned);
             drop(held_while_scanned);
             match scanned {
-                Ok(Flow::Abort) => return Ok(Flow::Abort),
+                Ok(Flow::Abort) => {
+                    if self.ledger.scan_time_spent() {
+                        self.extra_content_left_waiting_named(Limit::AddedScanTime);
+                    }
+                    return Ok(Flow::Abort);
+                }
                 Ok(Flow::Continue) => {}
                 Err(failure) if failure.ends_only_the_object_it_came_from() => {
                     self.record_the_limit_at(Limit::ExtraContentFailed, parent);

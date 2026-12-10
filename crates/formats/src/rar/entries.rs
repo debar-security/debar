@@ -143,10 +143,14 @@ impl<'o> Entries<'o> {
                     found_by,
                 });
             }
-            Opening::Rar14 => self.not_scanned(NotScanned::UndecodedCompression, context),
-            Opening::LaterFormat => self.not_scanned(NotScanned::LaterFormat, context),
+            Opening::Rar14 => {
+                self.not_scanned_where_found(NotScanned::UndecodedCompression, found_by, context);
+            }
+            Opening::LaterFormat => {
+                self.not_scanned_where_found(NotScanned::LaterFormat, found_by, context);
+            }
             Opening::CutShort | Opening::NotFound => {
-                self.not_scanned(NotScanned::Damaged, context);
+                self.not_scanned_where_found(NotScanned::Damaged, found_by, context);
             }
         }
         Ok(())
@@ -700,22 +704,23 @@ impl<'o> Entries<'o> {
         }
     }
 
-    fn encrypted_limit(&self) -> Limit {
-        match self.found_by() {
-            FoundBy::TheReference => Limit::Encrypted,
-            FoundBy::DebarAlone => Limit::EncryptedExtraContent,
-        }
+    fn not_scanned(&mut self, reason: NotScanned, context: &mut ModuleContext) {
+        self.not_scanned_where_found(reason, self.found_by(), context);
     }
 
-    fn not_scanned(&mut self, reason: NotScanned, context: &mut ModuleContext) {
-        let found_by = self.found_by();
+    fn not_scanned_where_found(
+        &mut self,
+        reason: NotScanned,
+        found_by: FoundBy,
+        context: &mut ModuleContext,
+    ) {
         let limit = match reason {
             NotScanned::RefusedByALimit => return,
             NotScanned::Encrypted => {
                 if found_by == FoundBy::TheReference {
                     self.pending.push_back(encrypted_fact());
                 }
-                self.encrypted_limit()
+                encrypted_limit(found_by)
             }
             NotScanned::MissingVolume => Limit::MissingVolume,
             NotScanned::UndecodedCompression | NotScanned::LaterFormat => {
@@ -825,6 +830,13 @@ fn unproved_by_its_header(outcome: EntryOutcome) -> EntryOutcome {
         | EntryOutcome::NotScanned(_)
         | EntryOutcome::SkippedWhereTheRequiredWalkEnds(_)
         | EntryOutcome::WalkEnded => outcome,
+    }
+}
+
+const fn encrypted_limit(found_by: FoundBy) -> Limit {
+    match found_by {
+        FoundBy::TheReference => Limit::Encrypted,
+        FoundBy::DebarAlone => Limit::EncryptedExtraContent,
     }
 }
 

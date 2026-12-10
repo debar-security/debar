@@ -221,6 +221,21 @@ mod tests {
     }
 
     #[test]
+    fn an_end_block_with_a_data_area_proves_no_extent() {
+        let mut end_header = vec![5, 2, 4, 0];
+        let mut sized = vint(end_header.len());
+        sized.append(&mut end_header);
+        let mut end_block = crc32(&sized).to_le_bytes().to_vec();
+        end_block.extend(sized);
+        end_block.extend(b"data");
+        let mut bytes = MARKER.to_vec();
+        bytes.extend(block(1, &[0]));
+        bytes.extend(end_block);
+
+        assert_eq!(extent_of(bytes), ExtentFound::Unestablished);
+    }
+
+    #[test]
     fn an_archive_without_a_whole_main_header_first_has_no_extent() {
         let mut end_alone = MARKER.to_vec();
         end_alone.extend(block(5, &[0]));

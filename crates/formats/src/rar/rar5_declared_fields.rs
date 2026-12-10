@@ -65,6 +65,9 @@ fn every_declared_field(header: &[u8]) -> Option<()> {
         read.number()?
     };
     if flags & HAS_DATA != 0 {
+        if kind == END {
+            return None;
+        }
         read.number()?;
     }
     let fields_length = read

@@ -182,16 +182,11 @@ fn a_failure_pulled_past_the_added_scan_time_is_kept_beside_that_limit() {
     );
 }
 
-#[test]
-fn every_object_waiting_when_the_added_scan_time_is_spent_is_named_under_its_own_parent() {
-    let failing_once_spent = ContainerWriter::new()
-        .failure_after_the_scan_time_is_spent(READ_PAST_ITS_END_AFTER_THE_SCAN_TIME)
-        .end()
-        .finish();
+fn parents_named_for_the_added_scan_time(first_in_the_queue: &[u8]) -> usize {
     let waiting = ContainerWriter::new().end().finish();
     let member = ContainerWriter::new()
         .end()
-        .raw(&failing_once_spent)
+        .raw(first_in_the_queue)
         .raw(&waiting)
         .finish();
     let carrier = ContainerWriter::new()
@@ -223,5 +218,27 @@ fn every_object_waiting_when_the_added_scan_time_is_spent_is_named_under_its_own
         .collect();
     parents_named.sort_unstable();
     parents_named.dedup();
-    assert_eq!(parents_named.len(), 3, "{report:?}");
+    parents_named.len()
+}
+
+#[test]
+fn every_object_waiting_when_the_added_scan_time_is_spent_is_named_under_its_own_parent() {
+    let failing_once_spent = ContainerWriter::new()
+        .failure_after_the_scan_time_is_spent(READ_PAST_ITS_END_AFTER_THE_SCAN_TIME)
+        .end()
+        .finish();
+    let stopped_once_spent = ContainerWriter::new()
+        .scan_time_spent_while_the_walk_goes_on()
+        .entry_after_the_scan_time_is_spent(ENTRY_SIZE)
+        .end()
+        .finish();
+
+    assert_eq!(
+        parents_named_for_the_added_scan_time(&failing_once_spent),
+        3
+    );
+    assert_eq!(
+        parents_named_for_the_added_scan_time(&stopped_once_spent),
+        3
+    );
 }
