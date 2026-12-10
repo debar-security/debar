@@ -158,6 +158,10 @@ impl<'o> Encoded<'o> {
             .checked_add(into.len())
             .and_then(|to| held.bytes.get(from..to))
             .ok_or(Unread::Structure)?;
+        self.work.charge_bytes_within_the_budget(
+            ByteWork::Read,
+            u64::try_from(into.len()).map_err(|_| Unread::Structure)?,
+        )?;
         into.copy_from_slice(piece);
         Ok(())
     }
@@ -236,10 +240,6 @@ impl<'o> Encoded<'o> {
         if end > self.object.length() {
             return Err(Unread::Structure);
         }
-        if self.read_from_held.is_some() {
-            self.work
-                .charge_bytes_within_the_budget(ByteWork::Read, length)?;
-        }
         let length = usize::try_from(length).map_err(|_| Unread::Structure)?;
         let mut bytes = vec![0u8; length];
         self.read(at, &mut bytes)?;
@@ -273,7 +273,8 @@ mod tests {
 
     use debar_matching::WorkMeter;
 
-    use super::{Cursor, Encoded, RoomToHold, Span};
+    use super::{Cursor, Encoded, Reading, RoomToHold, SHA1_LENGTH, Span};
+    use crate::authenticode::algorithms::DigestAlgorithm;
     use crate::held_bytes::{ChargedRoom, ProducedBytesHeld};
 
     const OCTET_STRING: u8 = 0x04;
@@ -330,5 +331,80 @@ mod tests {
             many > one,
             "thirty elements cost more than one of the same length: {many} against {one}"
         );
+    }
+
+    const DIGESTED_LENGTH: usize = 9000;
+    const WHOLE_UNIT_ROUNDING: u64 = 1;
+
+    fn whole(bytes: &[u8]) -> Span {
+        Span {
+            at: 0,
+            length: u64::try_from(bytes.len()).unwrap(),
+        }
+    }
+
+    fn digested_from_the_source<T>(
+        bytes: &[u8],
+        work: &WorkMeter,
+        digesting: impl Fn(&Encoded<'_>, Span) -> Reading<T>,
+    ) -> Reading<T> {
+        digesting(&Encoded::new(&bytes, work), whole(bytes))
+    }
+
+    fn digested_once_held<T>(
+        bytes: &[u8],
+        work: &WorkMeter,
+        digesting: impl Fn(&Encoded<'_>, Span) -> Reading<T>,
+    ) -> Reading<T> {
+        let room = AnyRoom(ProducedBytesHeld::default());
+        let encoded = Encoded::holding_within(&bytes, work, &room);
+        let held = encoded.held(whole(bytes))?;
+        digesting(&encoded.reading_only(&held), whole(bytes))
+    }
+
+    fn spent_on<T>(bytes: &[u8], digested: impl Fn(&[u8], &WorkMeter) -> Reading<T>) -> u64 {
+        let work = WorkMeter::unlimited();
+        assert!(digested(bytes, &work).is_ok());
+        work.spent()
+    }
+
+    fn a_digest_of_held_bytes_is_charged_for_copying_them<T>(
+        digesting: impl Fn(&Encoded<'_>, Span) -> Reading<T> + Copy,
+    ) {
+        let bytes = vec![0x5a; DIGESTED_LENGTH];
+        let from_the_source = spent_on(&bytes, |bytes, work| {
+            digested_from_the_source(bytes, work, digesting)
+        });
+        let once_held = spent_on(&bytes, |bytes, work| {
+            digested_once_held(bytes, work, digesting)
+        });
+
+        let enough = once_held.saturating_add(WHOLE_UNIT_ROUNDING);
+        let only_digesting = from_the_source.saturating_add(WHOLE_UNIT_ROUNDING);
+        assert!(
+            once_held > only_digesting,
+            "copying held bytes costs work: {once_held} against {from_the_source}"
+        );
+        assert!(digested_once_held(&bytes, &WorkMeter::allowing(enough), digesting).is_ok());
+        assert!(
+            digested_once_held(&bytes, &WorkMeter::allowing(only_digesting), digesting).is_err(),
+            "a budget that pays only for digesting is refused once the bytes are held"
+        );
+    }
+
+    fn sha1_of_the_span(encoded: &Encoded<'_>, span: Span) -> Reading<[u8; SHA1_LENGTH]> {
+        encoded.sha1_of(span)
+    }
+
+    #[test]
+    fn a_sha1_of_held_bytes_is_charged_for_copying_them_and_refused_past_the_budget() {
+        a_digest_of_held_bytes_is_charged_for_copying_them(sha1_of_the_span);
+    }
+
+    #[test]
+    fn a_digest_of_held_bytes_is_charged_for_copying_them_and_refused_past_the_budget() {
+        a_digest_of_held_bytes_is_charged_for_copying_them(|encoded, span| {
+            encoded.digest_of(DigestAlgorithm::Sha256, &[], &[span])
+        });
     }
 }
