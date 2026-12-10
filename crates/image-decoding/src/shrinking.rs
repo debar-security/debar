@@ -1,0 +1,361 @@
+use std::collections::VecDeque;
+use std::f32::consts::PI;
+
+use crate::cosine_transform::SIDE;
+use crate::fingerprint_bits::ShrunkenPicture;
+use crate::float_conversions::{saturated_byte, saturated_whole, single_of_count};
+use crate::kernel_sine::kernel_sine;
+
+const SHRUNKEN_SIDE: u32 = 32;
+const KERNEL_REACH: f32 = 3.0;
+const BYTES_PER_SUM: u64 = 4;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PictureSize {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+}
+
+impl PictureSize {
+    pub(crate) fn pixels(self) -> u64 {
+        u64::from(self.width).saturating_mul(u64::from(self.height))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Path {
+    Empty,
+    Copied,
+    Streamed,
+    Held,
+}
+
+#[derive(Clone, Copy)]
+struct Axis {
+    length: u32,
+    ratio: f32,
+    stretch: f32,
+}
+
+#[derive(Clone, Copy)]
+struct Span {
+    first: u32,
+    end: u32,
+    centre: f32,
+}
+
+const NO_SPAN: Span = Span {
+    first: 0,
+    end: 0,
+    centre: 0.0,
+};
+
+impl Span {
+    fn length(self) -> u64 {
+        u64::from(self.end.saturating_sub(self.first))
+    }
+}
+
+impl Axis {
+    fn new(length: u32) -> Self {
+        let ratio = single_of_count(length) / single_of_count(SHRUNKEN_SIDE);
+        let stretch = if ratio < 1.0 { 1.0 } else { ratio };
+        Self {
+            length,
+            ratio,
+            stretch,
+        }
+    }
+
+    fn spans(self) -> [Span; SIDE] {
+        let reach = KERNEL_REACH * self.stretch;
+        let last = i64::from(self.length).saturating_sub(1);
+        let mut spans = [NO_SPAN; SIDE];
+        for (output, span) in (0..SHRUNKEN_SIDE).zip(spans.iter_mut()) {
+            let centre = (single_of_count(output) + 0.5) * self.ratio;
+            let first = saturated_whole((centre - reach).floor()).clamp(0, last);
+            let end = saturated_whole((centre + reach).ceil())
+                .clamp(first.saturating_add(1), i64::from(self.length));
+            *span = Span {
+                first: u32::try_from(first).unwrap_or(0),
+                end: u32::try_from(end).unwrap_or(0),
+                centre: centre - 0.5,
+            };
+        }
+        spans
+    }
+
+    fn weights(self, span: Span) -> Vec<f32> {
+        let mut weights: Vec<f32> = (span.first..span.end)
+            .map(|position| lanczos3((single_of_count(position) - span.centre) / self.stretch))
+            .collect();
+        let mut total = 0.0_f32;
+        for weight in &weights {
+            total += weight;
+        }
+        for weight in &mut weights {
+            *weight /= total;
+        }
+        weights
+    }
+}
+
+fn lanczos3(distance: f32) -> f32 {
+    if distance.abs() < KERNEL_REACH {
+        sinc(distance) * sinc(distance / KERNEL_REACH)
+    } else {
+        0.0
+    }
+}
+
+fn sinc(distance: f32) -> f32 {
+    let angle = distance * PI;
+    if distance == 0.0 {
+        1.0
+    } else {
+        kernel_sine(angle) / angle
+    }
+}
+
+fn total_length(spans: &[Span; SIDE]) -> u64 {
+    spans
+        .iter()
+        .map(|span| span.length())
+        .fold(0, u64::saturating_add)
+}
+
+fn most_open_at_once(spans: &[Span; SIDE]) -> (u64, u64) {
+    let mut most_rows = 0_u64;
+    let mut most_weights = 0_u64;
+    for (opening, span) in spans.iter().enumerate() {
+        let open = spans
+            .iter()
+            .take(opening.saturating_add(1))
+            .filter(|earlier| earlier.end > span.first);
+        let rows = u64::try_from(open.clone().count()).unwrap_or(u64::MAX);
+        let weights = open.map(|earlier| earlier.length()).fold(0, u64::saturating_add);
+        most_rows = most_rows.max(rows);
+        most_weights = most_weights.max(weights);
+    }
+    (most_rows, most_weights)
+}
+
+fn weighted_sum(first: u32, weights: &[f32], samples: impl Iterator<Item = f32>) -> f32 {
+    let mut total = 0.0_f32;
+    for (sample, weight) in samples
+        .skip(usize::try_from(first).unwrap_or(usize::MAX))
+        .zip(weights)
+    {
+        total += sample * weight;
+    }
+    total
+}
+
+pub(crate) struct ShrinkingPlan {
+    size: PictureSize,
+    path: Path,
+    downward: Axis,
+    across: Axis,
+    downward_spans: [Span; SIDE],
+    across_spans: [Span; SIDE],
+}
+
+impl ShrinkingPlan {
+    pub(crate) fn new(size: PictureSize, rows_arrive_in_order: bool) -> Self {
+        let path = if size.width == 0 || size.height == 0 {
+            Path::Empty
+        } else if size.width == SHRUNKEN_SIDE && size.height == SHRUNKEN_SIDE {
+            Path::Copied
+        } else if rows_arrive_in_order && size.height >= SHRUNKEN_SIDE {
+            Path::Streamed
+        } else {
+            Path::Held
+        };
+        let downward = Axis::new(size.height);
+        let across = Axis::new(size.width);
+        let resampled = matches!(path, Path::Streamed | Path::Held);
+        let downward_spans = if resampled {
+            downward.spans()
+        } else {
+            [NO_SPAN; SIDE]
+        };
+        let across_spans = if resampled {
+            across.spans()
+        } else {
+            [NO_SPAN; SIDE]
+        };
+        Self {
+            size,
+            path,
+            downward,
+            across,
+            downward_spans,
+            across_spans,
+        }
+    }
+
+    pub(crate) fn working_bytes(&self) -> u64 {
+        let width = u64::from(self.size.width);
+        let across_weights = total_length(&self.across_spans).saturating_mul(BYTES_PER_SUM);
+        match self.path {
+            Path::Empty | Path::Copied => 0,
+            Path::Streamed => {
+                let (rows, weights) = most_open_at_once(&self.downward_spans);
+                rows.saturating_mul(width)
+                    .saturating_mul(BYTES_PER_SUM)
+                    .saturating_add(weights.saturating_mul(BYTES_PER_SUM))
+                    .saturating_add(across_weights)
+            }
+            Path::Held => {
+                let longest = self
+                    .downward_spans
+                    .iter()
+                    .map(|span| span.length())
+                    .max()
+                    .unwrap_or(0);
+                self.size
+                    .pixels()
+                    .saturating_add(width.saturating_mul(BYTES_PER_SUM))
+                    .saturating_add(longest.saturating_mul(BYTES_PER_SUM))
+                    .saturating_add(across_weights)
+            }
+        }
+    }
+
+    pub(crate) fn weighted_terms(&self) -> u64 {
+        total_length(&self.downward_spans)
+            .saturating_mul(u64::from(self.size.width))
+            .saturating_add(total_length(&self.across_spans).saturating_mul(u64::from(SHRUNKEN_SIDE)))
+    }
+
+    pub(crate) fn kernel_evaluations(&self) -> u64 {
+        total_length(&self.downward_spans).saturating_add(total_length(&self.across_spans))
+    }
+
+    pub(crate) fn start(self) -> Shrinking {
+        let across_weights = self.across_spans.map(|span| self.across.weights(span));
+        Shrinking {
+            plan: self,
+            across_weights,
+            next_row: 0,
+            open: VecDeque::new(),
+            next_output: 0,
+            held: Vec::new(),
+            shrunken: [[0; SIDE]; SIDE],
+        }
+    }
+}
+
+struct OpenRow {
+    weights: Vec<f32>,
+    sums: Vec<f32>,
+}
+
+pub(crate) struct Shrinking {
+    plan: ShrinkingPlan,
+    across_weights: [Vec<f32>; SIDE],
+    next_row: u32,
+    open: VecDeque<OpenRow>,
+    next_output: usize,
+    held: Vec<u8>,
+    shrunken: ShrunkenPicture,
+}
+
+impl Shrinking {
+    pub(crate) fn take_row(&mut self, grey: &[u8]) {
+        let row = self.next_row;
+        self.next_row = self.next_row.saturating_add(1);
+        match self.plan.path {
+            Path::Empty => {}
+            Path::Copied => {
+                if let Some(target) = self.shrunken.get_mut(usize::try_from(row).unwrap_or(usize::MAX)) {
+                    for (value, grey) in target.iter_mut().zip(grey) {
+                        *value = *grey;
+                    }
+                }
+            }
+            Path::Held => self.held.extend_from_slice(grey),
+            Path::Streamed => self.add_streamed_row(row, grey),
+        }
+    }
+
+    fn add_streamed_row(&mut self, row: u32, grey: &[u8]) {
+        let width = usize::try_from(self.plan.size.width).unwrap_or(usize::MAX);
+        let opened = self.next_output.saturating_add(self.open.len());
+        for span in self.plan.downward_spans.iter().skip(opened) {
+            if span.first > row {
+                break;
+            }
+            self.open.push_back(OpenRow {
+                weights: self.plan.downward.weights(*span),
+                sums: vec![0.0; width],
+            });
+        }
+        for (span, open) in self
+            .plan
+            .downward_spans
+            .iter()
+            .skip(self.next_output)
+            .zip(self.open.iter_mut())
+        {
+            let Some(weight) = open
+                .weights
+                .get(usize::try_from(row.saturating_sub(span.first)).unwrap_or(usize::MAX))
+            else {
+                continue;
+            };
+            for (sum, value) in open.sums.iter_mut().zip(grey) {
+                *sum += f32::from(*value) * weight;
+            }
+        }
+        while let Some(span) = self.plan.downward_spans.get(self.next_output) {
+            if span.end > row.saturating_add(1) {
+                break;
+            }
+            let Some(finished) = self.open.pop_front() else {
+                break;
+            };
+            self.finish_output_row(&finished.sums);
+        }
+    }
+
+    fn finish_output_row(&mut self, sums: &[f32]) {
+        if let Some(target) = self.shrunken.get_mut(self.next_output) {
+            for ((value, span), weights) in target
+                .iter_mut()
+                .zip(&self.plan.across_spans)
+                .zip(&self.across_weights)
+            {
+                let total = weighted_sum(span.first, weights, sums.iter().copied());
+                *value = saturated_byte(total.clamp(0.0, 255.0).round());
+            }
+        }
+        self.next_output = self.next_output.saturating_add(1);
+    }
+
+    pub(crate) fn take_held_picture(mut self, grey_picture: Vec<u8>) -> ShrunkenPicture {
+        self.held = grey_picture;
+        self.finish()
+    }
+
+    pub(crate) fn finish(mut self) -> ShrunkenPicture {
+        if self.plan.path == Path::Held {
+            let width = usize::try_from(self.plan.size.width).unwrap_or(usize::MAX);
+            let held = std::mem::take(&mut self.held);
+            for span in self.plan.downward_spans {
+                let weights = self.plan.downward.weights(span);
+                let mut sums = vec![0.0_f32; width];
+                let rows = held
+                    .chunks_exact(width.max(1))
+                    .skip(usize::try_from(span.first).unwrap_or(usize::MAX));
+                for (row, weight) in rows.zip(&weights) {
+                    for (sum, value) in sums.iter_mut().zip(row) {
+                        *sum += f32::from(*value) * weight;
+                    }
+                }
+                self.finish_output_row(&sums);
+            }
+        }
+        self.shrunken
+    }
+}

@@ -1,0 +1,19 @@
+[package]
+name = "debar-image-decoding"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+fdeflate.workspace = true
+gif.workspace = true
+png.workspace = true
+weezl.workspace = true
+
+[dev-dependencies]
+sha2.workspace = true
+
+[lints]
+workspace = true
