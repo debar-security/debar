@@ -1448,7 +1448,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             .object_kinds()?
             .and_then(|kinds| kinds.text_normalisation())
             .map(|text| u64::from(text.normalised_in_pieces_of));
-        let mut context = ModuleContext::new(
+        let context = ModuleContext::new(
             ContextOfTheObject {
                 room: self.ledger.room(),
                 room_to_produce: self.room_beside_what_modules_hold(),
@@ -2489,12 +2489,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             ExtentFound::EndsBefore { length } => (checked_extent(from, length), Limit::NotBuilt),
             ExtentFound::Unestablished => (from, Limit::DamagedStructure),
         };
+        self.record_the_limit_at(named, parent);
+        self.layers.mark_each_from_the_current_up_not_to_be_cached();
         Ok(match self.unproved_extra_content {
             UnprovedExtraContent::Scanned => Some(unproved),
-            UnprovedExtraContent::LeftOut => {
-                self.left_out_of_the_queue(named, parent);
-                None
-            }
+            UnprovedExtraContent::LeftOut => None,
         })
     }
 

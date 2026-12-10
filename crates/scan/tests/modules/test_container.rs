@@ -261,6 +261,20 @@ fn is_about_certificates(output: &ModuleOutput<'_>) -> bool {
 }
 
 impl<'o> Records<'o> {
+    fn one_of_many_entries(&mut self) -> Option<ModuleOutput<'o>> {
+        if self.entries_left == 0 {
+            return None;
+        }
+        self.entries_left = self.entries_left.saturating_sub(1);
+        Some(ModuleOutput::Entry(ContainerEntry {
+            name: None,
+            compressed_size: 0,
+            real_size: 0,
+            encrypted: false,
+            position: self.entries,
+        }))
+    }
+
     fn next_record(
         &mut self,
         context: &mut ModuleContext,
@@ -269,15 +283,8 @@ impl<'o> Records<'o> {
             return Ok(None);
         }
         loop {
-            if self.entries_left > 0 {
-                self.entries_left = self.entries_left.saturating_sub(1);
-                return Ok(Some(ModuleOutput::Entry(ContainerEntry {
-                    name: None,
-                    compressed_size: 0,
-                    real_size: 0,
-                    encrypted: false,
-                    position: self.entries,
-                })));
+            if let Some(entry) = self.one_of_many_entries() {
+                return Ok(Some(entry));
             }
             if self.at >= self.object.length() {
                 return Ok(None);
@@ -333,8 +340,9 @@ impl<'o> Records<'o> {
                     self.part(PartBytes::Window { offset, length }, Some(VIEWED_AS))
                 }
                 ENTRY => self.entry()?,
-                TRUSTED_BY_ITS_SIGNATURE => self.trusted_by_its_signature(context)?,
-                TRUSTED_WITH_ITS_TABLE_HELD => self.trusted_with_its_table_held()?,
+                TRUSTED_BY_ITS_SIGNATURE | TRUSTED_WITH_ITS_TABLE_HELD => {
+                    self.trusted(tag, context)?
+                }
                 KEPT_UNTIL_THE_END if self.lists_certificates => {
                     self.byte()?;
                     self.number()?;
@@ -509,6 +517,18 @@ impl<'o> Records<'o> {
             encrypted: false,
             position,
         }))
+    }
+
+    fn trusted(
+        &mut self,
+        tag: u8,
+        context: &ModuleContext,
+    ) -> Result<ModuleOutput<'o>, ModuleError> {
+        if tag == TRUSTED_WITH_ITS_TABLE_HELD {
+            self.trusted_with_its_table_held()
+        } else {
+            self.trusted_by_its_signature(context)
+        }
     }
 
     fn trusted_with_its_table_held(&mut self) -> Result<ModuleOutput<'o>, ModuleError> {

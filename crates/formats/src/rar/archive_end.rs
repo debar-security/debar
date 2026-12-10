@@ -2,7 +2,7 @@ use debar_platform::input::ObjectBytes;
 
 use crate::module::{ExtentFound, ModuleError};
 use crate::object::Object;
-use crate::rar::headers::{BlockKind, Format, Read};
+use crate::rar::headers::{Block, BlockKind, Format, Read};
 use crate::rar::marker::{Opening, Search, search};
 use crate::rar::rar5_headers;
 
@@ -25,6 +25,18 @@ pub fn rar5_archive_extent(object: &Object<'_>) -> Result<ExtentFound, ModuleErr
         | Search::PastTheReferenceSearch(_) => return Ok(ExtentFound::ToTheEnd),
     };
     let length = object.length();
+    match rar5_headers::block_at(object, blocks_at)? {
+        Read::Block(Block {
+            kind: BlockKind::Main(_),
+            crc_holds: true,
+            fields_missing: false,
+            cut_short: false,
+            ..
+        }) => {}
+        Read::Block(_) | Read::EndOfFile | Read::Refused(_) => {
+            return Ok(ExtentFound::Unestablished);
+        }
+    }
     let mut at = blocks_at;
     loop {
         let Read::Block(block) = rar5_headers::block_at(object, at)? else {
@@ -124,5 +136,19 @@ mod tests {
 
         assert_eq!(extent_of(without_an_end), ExtentFound::Unestablished);
         assert_eq!(extent_of(damaged), ExtentFound::Unestablished);
+    }
+
+    #[test]
+    fn an_archive_without_a_whole_main_header_first_has_no_extent() {
+        let mut end_alone = MARKER.to_vec();
+        end_alone.extend(block(5, &[0]));
+        let mut main_header_failing_its_checksum = archive();
+        main_header_failing_its_checksum[MARKER.len()] ^= 0x01;
+
+        assert_eq!(extent_of(end_alone), ExtentFound::Unestablished);
+        assert_eq!(
+            extent_of(main_header_failing_its_checksum),
+            ExtentFound::Unestablished
+        );
     }
 }

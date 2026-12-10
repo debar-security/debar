@@ -89,7 +89,7 @@ What a scan finds inside a RAR archive (RAR 1.5 to 4.x and RAR 5), and how each 
 - After such a directory or encrypted file, the files that follow are extra content (`extra-content`); after such a file a size limit refuses, they are scanned only by `debar comparison-report --unproved-extra-content`.
 - Past such an entry, the walk ends at the first header whose checksum fails, whose fields run out or whose data runs past the archive's end, or at that entry when its own header is so damaged; `damaged-structure` is named.
 - Any other file that continues into a later volume, a link included, is tested and not scanned, and the entries after it are tested and scanned.
-- An encrypted file among those entries raises no alert; it is left out of the extra content, naming `encrypted`.
+- An encrypted file among the extra-content files after such a directory or encrypted file raises no alert; it is left out of the extra content, naming `encrypted`.
 
 ## A RAR Ends At A Header It Cannot Read
 

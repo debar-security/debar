@@ -341,15 +341,29 @@ impl<'o> Entries<'o> {
                 (text, Some((stored, conversion)), found_by)
             }
             Content::Compressed(Decoder::Rar50(window)) => {
-                if broken_while_opening || comment.refused_by_its_header {
+                let opened_damaged = broken_while_opening || comment.refused_by_its_header;
+                if opened_damaged {
                     self.not_scanned(NotScanned::Damaged, context);
-                    return Ok(());
+                    if context.unproved_extra_content() == UnprovedExtraContent::LeftOut {
+                        return Ok(());
+                    }
                 }
-                let found_by = self.found_by();
-                let decoded = self.decoded_comment_text(comment, window, context);
+                let found_by = if opened_damaged {
+                    FoundBy::DebarAlone
+                } else {
+                    self.found_by()
+                };
+                let decoded = self.decoded_comment_text(comment, window, found_by, context);
                 match contained_beyond_the_reference(found_by, decoded, context)? {
-                    Some(Ok(text)) => (text, None, found_by),
-                    Some(Err(limits)) => {
+                    Some(CommentDecoded::Whole(text)) => (text, None, found_by),
+                    Some(CommentDecoded::FailingItsCheck(text)) => {
+                        self.not_scanned(NotScanned::Damaged, context);
+                        if context.unproved_extra_content() == UnprovedExtraContent::LeftOut {
+                            return Ok(());
+                        }
+                        (text, None, FoundBy::DebarAlone)
+                    }
+                    Some(CommentDecoded::NotDecoded(limits)) => {
                         for limit in limits {
                             context.reached_silently(limit);
                         }
@@ -412,22 +426,31 @@ impl<'o> Entries<'o> {
         &self,
         comment: &CommentData,
         window: Rar5Compression,
+        found_by: FoundBy,
         context: &mut ModuleContext,
-    ) -> Result<Result<Vec<u8>, Vec<Limit>>, ModuleError> {
+    ) -> Result<CommentDecoded, ModuleError> {
         let alone = Rar5Compression {
             solid: false,
             ..window
         };
         let checked = !matches!(comment.check, CommentCheck::Unchecked);
+        let archive = match (found_by, context.work_beyond_the_reference()) {
+            (FoundBy::DebarAlone, Some(work)) => {
+                self.object.clone().read_again_and_metered_by(work)
+            }
+            (FoundBy::DebarAlone, None) | (FoundBy::TheReference, _) => self.object.clone(),
+        };
         let decoded = ArchiveDecoder::new().decoded_comment(
-            &self.object,
+            &archive,
             &comment.data,
             alone,
             checked,
             context,
         )?;
         if decoded.limits.contains(&Limit::LargestDecoderHistory) {
-            return Ok(Err(vec![Limit::LargestDecoderHistory]));
+            return Ok(CommentDecoded::NotDecoded(vec![
+                Limit::LargestDecoderHistory,
+            ]));
         }
         let holds = match (comment.check, decoded.crc) {
             (CommentCheck::Unchecked, _) => true,
@@ -440,9 +463,10 @@ impl<'o> Entries<'o> {
                 for limit in decoded.limits {
                     context.reached_silently(limit);
                 }
-                Ok(Ok(text))
+                Ok(CommentDecoded::Whole(text))
             }
-            Some(_) | None => Ok(Err(vec![Limit::DamagedStructure])),
+            Some(text) => Ok(CommentDecoded::FailingItsCheck(text)),
+            None => Ok(CommentDecoded::NotDecoded(vec![Limit::DamagedStructure])),
         }
     }
 
@@ -809,6 +833,12 @@ fn kept_in_the_store(
         Err(StoreError::Refused(limit)) => refused(limit, context),
         Err(fault) => Err(fault.into()),
     }
+}
+
+enum CommentDecoded {
+    Whole(Vec<u8>),
+    FailingItsCheck(Vec<u8>),
+    NotDecoded(Vec<Limit>),
 }
 
 fn contained_beyond_the_reference<T>(

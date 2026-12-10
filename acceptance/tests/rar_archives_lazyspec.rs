@@ -1299,23 +1299,47 @@ fn a_damaged_compressed_comment_scans_what_it_decoded_unless_its_checksum_fails(
 
         let found = objects(&directory, &compiled.image, &archive, &[]);
 
-        let objects = members(&found);
-        let after = objects.last().unwrap();
+        let scanned = members(&found);
+        let after = scanned.last().unwrap();
         assert_eq!(after["sha256"], json!(sha256(&file)), "{RAR5_DECODED}");
         assert_eq!(
-            objects.len(),
+            scanned.len(),
             if checksummed { 1 } else { 2 },
             "{RAR5_DECODED} checksummed {checksummed}"
         );
         if !checksummed {
             assert_eq!(
-                distinct(objects[0]),
+                distinct(scanned[0]),
                 ["Test.Member.UNOFFICIAL"],
                 "{RAR5_DECODED}"
             );
         }
         assert_eq!(
             limits(&found[0]),
+            ["damaged-structure"],
+            "{RAR5_DECODED} checksummed {checksummed}"
+        );
+
+        let unproved = objects(
+            &directory,
+            &compiled.image,
+            &archive,
+            &["--unproved-extra-content"],
+        );
+        let unproved_objects = members(&unproved);
+        assert_eq!(
+            unproved_objects.len(),
+            2,
+            "{RAR5_DECODED} checksummed {checksummed}"
+        );
+        assert!(
+            unproved_objects
+                .iter()
+                .any(|object| distinct(object) == ["Test.Member.UNOFFICIAL"]),
+            "{RAR5_DECODED} checksummed {checksummed}"
+        );
+        assert_eq!(
+            limits(&unproved[0]),
             ["damaged-structure"],
             "{RAR5_DECODED} checksummed {checksummed}"
         );
@@ -2954,6 +2978,21 @@ fn a_rar5_archive_not_ending_its_carrier_is_scanned_only_unproved(file: &[u8]) {
     let (directory, compiled) = databases("rar-self-extractor-unproved", "");
     let mut stub = b"MZ\x90\x00\x03\x00\x00\x00\x04\x00".to_vec();
     stub.extend((0u8..=255).cycle().take(600));
+    let ending_its_carrier = [
+        stub.as_slice(),
+        &Archive::new(Format::Rar5, &[Entry::file("inside.txt", file)]).bytes(),
+    ]
+    .concat();
+    let unproved = objects(
+        &directory,
+        &compiled.image,
+        &ending_its_carrier,
+        &["--unproved-extra-content"],
+    );
+    assert!(
+        limits(&unproved[0]).is_empty(),
+        "{REQUIREMENT} ending its carrier"
+    );
     let ended = Archive::new(Format::Rar5, &[Entry::file("inside.txt", file)]);
     let unended = ended.clone().without_an_end().bytes();
     let ended = ended.bytes();
@@ -2986,6 +3025,10 @@ fn a_rar5_archive_not_ending_its_carrier_is_scanned_only_unproved(file: &[u8]) {
             &compiled.image,
             &carrier,
             &["--unproved-extra-content"],
+        );
+        assert!(
+            limits(&unproved[0]).contains(&named.to_owned()),
+            "{REQUIREMENT} {named} unproved"
         );
         let inner = members(&unproved);
         assert_eq!(hashes(&inner), [sha256(&archive)], "{REQUIREMENT} {named}");
