@@ -86,8 +86,8 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 - **What**: A RAR 5 archive inside another file that other bytes follow, such as a self-extractor with data appended after its archive, or whose end block or headers cannot be read whole; and, in an archive marked as a volume, the entries after a file that continues into the next volume and that a size limit refuses.
 - **What Debar does instead**: They are not scanned, whatever the settings, as the reference scanner does not scan them either. The scan names `not-built` for an archive that other bytes follow, `damaged-structure` for one whose end or headers cannot be read whole, and `missing-volume` with the size limit for the entries after a refused split file, so it is not wholly scanned (`specs/extra-content.lazyspec.md`, "Extra Content No Comparison Has Proved Is Never Reported By A Scan"). Only a comparison report asked for it with `--unproved-extra-content` scans them; it scans such an archive from its marker to the end of its end block.
-- **Why**: Not built yet. A detection beyond the reference's must be one a comparison proves, and the comparison harness's independent extractor does not yet prove these forms: [debar-security/debar-clamav-harness#52](https://github.com/debar-security/debar-clamav-harness/issues/52).
-- **Status**: Not yet. [debar-security/debar-clamav-harness#52](https://github.com/debar-security/debar-clamav-harness/issues/52).
+- **Why**: Not built yet. A detection beyond the reference's must be one a comparison proves, and the comparison harness's independent extractor does not yet prove these forms: the comparison harness's issue 52.
+- **Status**: Not yet. the comparison harness's issue 52.
 
 ## RAR files continued in another volume
 
