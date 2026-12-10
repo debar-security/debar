@@ -6,24 +6,27 @@ use debar_matching::UnwantedCategories;
 use debar_platform::command_line::environment_variables;
 use debar_platform::threads::ThreadCount;
 use debar_scan::{
-    DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS, DeepestLevel, Facts, Limits, Matching,
-    NotScannedRecords, ObjectSteps, PictureHashes, ScanSettings, ScanTime, SignaturePrograms,
-    SpillOfTheProcess, UnsignedPrograms,
+    CertificateTrust, DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS, DeepestLevel, Facts, Limits,
+    Matching, NotScannedRecords, ObjectSteps, PictureHashes, ScanSettings, ScanTime,
+    SignaturePrograms, SpillOfTheProcess, UnsignedPrograms, ValidityMoment,
 };
 
 use crate::comparison_report::write_comparison_report;
 use crate::effective_settings::{EffectiveSettings, GivenSettings};
 use crate::matched_content_lines::matched_content_lines;
 use crate::scan_measurement::measure_scan;
+use crate::setting_values::{Kind, Value};
 
 const DEFAULT_RECURSION_LEVELS: u32 = 17;
 const MOST_RECURSION_LEVELS: u32 = 100;
 
-const USAGE: &str = "usage: debar comparison-report --image IMAGE [--objects DIRECTORY] [--every-match] [--heuristic-precedence] [LIMIT] [SCAN OPTION]... [UNWANTED] INPUT REPORT\n\
+const USAGE: &str = "usage: debar comparison-report --image IMAGE [--objects DIRECTORY] [--certificate-validity-time MOMENT] [--every-match] [--heuristic-precedence] [LIMIT] [SCAN OPTION]... [UNWANTED] INPUT REPORT\n\
   Scans INPUT as one top-level object with the compiled IMAGE and writes REPORT in the\n\
   comparison harness's report schema, version 1. It is for comparison runs, not for users.\n\
   --objects writes the content of every object in REPORT into DIRECTORY, which must exist, as\n\
   a file named by the object's SHA-256.\n\
+  --certificate-validity-time judges a Windows executable's signer at MOMENT, written as\n\
+  matching.certificate-validity-time takes it, instead of at the time of the scan.\n\
   The scan stops at its first strong detection unless --every-match is given.\n\
   --heuristic-precedence records a potentially unwanted detection as a strong one.\n\
   UNWANTED is --potentially-unwanted, which also reports potentially unwanted signatures,\n\
@@ -78,6 +81,7 @@ impl Unwanted {
         heuristic_precedence: bool,
         largest_object_for_regular_expressions: Option<u64>,
         scan_limits: &ScanLimits,
+        validity_moment: ValidityMoment,
     ) -> ScanSettings<'_> {
         let (potentially_unwanted, unwanted_categories) = match self {
             Self::Off => (false, UnwantedCategories::Every),
@@ -97,6 +101,8 @@ impl Unwanted {
             facts: Facts::NotGathered,
             not_scanned: NotScannedRecords::Dropped,
             object_steps: scan_limits.object_steps,
+            validity_moment,
+            certificate_trust: CertificateTrust::ByTrustingRules,
             programs: SignaturePrograms::default(),
             picture_hashes: PictureHashes::default(),
             unsigned_programs: UnsignedPrograms::default(),
@@ -115,6 +121,7 @@ enum Request {
     ComparisonReport {
         image: PathBuf,
         objects: Option<PathBuf>,
+        validity_moment: ValidityMoment,
         matching: Matching,
         heuristic_precedence: bool,
         largest_object_for_regular_expressions: Option<u64>,
@@ -145,6 +152,7 @@ pub fn run_measuring_tool(arguments: &[OsString]) -> ExitCode {
         Request::ComparisonReport {
             image,
             objects,
+            validity_moment,
             matching,
             heuristic_precedence,
             largest_object_for_regular_expressions,
@@ -163,6 +171,7 @@ pub fn run_measuring_tool(arguments: &[OsString]) -> ExitCode {
                     heuristic_precedence,
                     largest_object_for_regular_expressions,
                     &scan_limits,
+                    validity_moment,
                 ),
                 &effective.command_settings().mapping_rules(),
             )
@@ -216,6 +225,7 @@ fn request_from(arguments: &[OsString]) -> Option<Request> {
             if command == "comparison-report" && flag == "--image" =>
         {
             let (objects, rest) = objects_from(rest);
+            let (validity_moment, rest) = validity_moment_from(rest)?;
             let (matching, rest) = matching_from(rest);
             let (heuristic_precedence, rest) = heuristic_precedence_from(rest);
             let (largest_object_for_regular_expressions, rest) = regular_expression_limit(rest)?;
@@ -223,6 +233,7 @@ fn request_from(arguments: &[OsString]) -> Option<Request> {
             Some(Request::ComparisonReport {
                 image: PathBuf::from(image),
                 objects,
+                validity_moment,
                 matching,
                 heuristic_precedence,
                 largest_object_for_regular_expressions,
@@ -320,6 +331,27 @@ fn objects_from(options: &[OsString]) -> (Option<PathBuf>, &[OsString]) {
             (Some(PathBuf::from(directory)), rest)
         }
         _ => (None, options),
+    }
+}
+
+fn validity_moment_from(options: &[OsString]) -> Option<(ValidityMoment, &[OsString])> {
+    match options {
+        [flag, moment, rest @ ..] if flag == "--certificate-validity-time" => {
+            match Kind::Moment.parse(moment.to_str()?).ok()? {
+                Value::Moment(moment) => Some((moment, rest)),
+                Value::Amount(_)
+                | Value::Count(_)
+                | Value::Depth(_)
+                | Value::Switch(_)
+                | Value::OutputFormat(_)
+                | Value::Threads(_)
+                | Value::Path(_)
+                | Value::Absent
+                | Value::Versions(_)
+                | Value::SpillSpace(_) => None,
+            }
+        }
+        _ => Some((ValidityMoment::ScanTime, options)),
     }
 }
 

@@ -5,7 +5,7 @@ use debar_image::{EngineFeature, ObjectKind};
 use debar_matching::{EmbeddedCertificate, ExecutableSection};
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::byte_store::StoreError;
+use crate::byte_store::{StoreError, StoreFault};
 use crate::context::ModuleContext;
 use crate::facts::{Fact, Unsupported};
 use crate::held_bytes::HeldBytes;
@@ -25,7 +25,6 @@ pub struct FeatureSwitch {
 
 pub type LeftUnopenedWhenOff = fn(&Object<'_>) -> Result<Option<Unsupported>, InputError>;
 
-#[expect(clippy::unnecessary_wraps)]
 pub const fn nothing_left_unopened(_: &Object<'_>) -> Result<Option<Unsupported>, InputError> {
     Ok(None)
 }
@@ -96,7 +95,18 @@ pub enum ModuleOutput<'o> {
     Fact(Fact),
     ExecutableSections(Vec<ExecutableSection>),
     EmbeddedCertificate(EmbeddedCertificate),
-    EveryEmbeddedCertificateRead,
+    EveryEmbeddedCertificateRead {
+        trust_judgement: Option<Box<dyn TrustJudgement<'o> + 'o>>,
+    },
+}
+
+pub trait TrustJudgement<'o> {
+    fn judged(self: Box<Self>, context: &mut ModuleContext) -> Result<TrustJudged<'o>, StoreFault>;
+}
+
+pub enum TrustJudged<'o> {
+    Trusted { certificate_table: Part<'o> },
+    NotTrusted,
 }
 
 pub struct Part<'o> {
@@ -156,6 +166,12 @@ impl std::error::Error for ModuleError {}
 impl From<StoreError> for ModuleError {
     fn from(error: StoreError) -> Self {
         Self::Store(error)
+    }
+}
+
+impl From<StoreFault> for ModuleError {
+    fn from(fault: StoreFault) -> Self {
+        Self::Store(StoreError::Fault(fault))
     }
 }
 

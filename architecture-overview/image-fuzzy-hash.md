@@ -96,7 +96,7 @@ All other input reaches the decoders through a reader over the object (the input
 
 So streamed pictures fit inside the existing memory requirements at every width that occurs in practice, and only a whole picture held by a decoder with no rows needs more than "Scanning One File Holds At Most 32 MiB Of Memory" measures: a JPEG above about 10 million colour pixels, an interlaced PNG or GIF, an RLE BMP or a one-strip TIFF above about 32 million. That requirement's workloads hold no picture and keep holding; the ready-memory budget is untouched, since nothing is allocated until a picture is decoded. The memory a picture needs is its own allowance, `memory.picture` (below), counted in the scan's peak like every other memory setting and released when the hash is made.
 
-A test proves the bound: over every fixture and the fuzz corpus, the peak heap of a decode, measured with `cap` as the memory requirements are, never passes what step 3 admitted; and a requirement proves the streamed peak for a picture of 65,535 × 65,535 declared in a few hundred bytes.
+A test proves the bound: over every fixture and the fuzz corpus, the peak heap of a decode, measured with `cap` as the memory requirements are, never passes what step 3 admitted; and a requirement proves the streamed peak for a greyscale picture of 65,535 × 8,192 declared in a few hundred bytes, the widest that stays within the 512 MiB refusal of step 2 (536,862,720 bytes).
 
 **Decompression bombs.** A picture that declares huge dimensions over a few bytes costs a streamed path only its band and its charged work, and costs a whole-picture path its need, refused at step 3 when the allowance cannot hold it; past the reference's own bound it is refused at step 2 as the reference refuses it. The output is sized from the header, never by what the decoder writes.
 
@@ -115,7 +115,7 @@ The pixels are charged once the header is read and checked against the reference
 
 ### Only when a signature can observe it
 
-An object is decoded only when the image holds an image fuzzy hash subsignature in a signature group the object's kind selects, and the databases' switches for image hashing and for that kind are on. With no such signature loaded, no image is decoded and nothing is charged. The pinned databases hold 109, so with them every image object is decoded.
+An object is decoded only when the image holds an image fuzzy hash subsignature in a signature group the object's kind selects, and the databases' switches for image hashing and for that kind are on. With no such signature loaded, no image is decoded and nothing is charged. The pinned databases hold 109, so with them every image object is decoded, except in a raw-only scan (`raw-only`): it runs no format module and matches each object whole as its own bytes, so it decodes no picture and records none as not scanned (ARCHITECTURE.md, "Not records").
 
 ### Fuzz targets
 
@@ -128,7 +128,7 @@ Every value a person might want to change, under the names the settings table us
 | Entry | What it means | Default, and why | Unit | When it is reached |
 | --- | --- | --- | --- | --- |
 | `memory.picture` (new) | The most memory decoding one picture to compute its fingerprint may hold at once: the band of rows being shrunk, or the whole picture where its format gives no rows, with what its decoder holds beside it. | **2 GiB**: Debar's largest need for any picture the reference fingerprints (1.84 GiB, a progressive CMYK JPEG at the reference's 512 MiB picture bound, "Memory" above), rounded up, so that no picture the reference fingerprints is declined. It is a ceiling, not a reservation: a typical picture needs about a MiB, a streamed one under 4 MiB at any practical width, and nothing is held between pictures. Counted in the scan's peak like every memory setting. | bytes, or `unbounded` | That picture is not decoded and has no fingerprint; the scan names `memory.picture` among the limits reached, so a file with nothing detected is not wholly scanned. The rest of the scan goes on. |
-| `matching.picture-hashes` (new) | Whether pictures are decoded to compute the fingerprint that some signatures test. | **On**: those signatures are part of the databases loaded unchanged (Constitution §1), and the scanner whose interface the compatibility package translates has it on by default. A compatibility package maps that scanner's options for image scanning and image fingerprints onto it. | switch | Off: no picture is decoded. Each picture a loaded signature could test is named as not scanned with cause `setting`, naming this entry, so a file with nothing detected is not wholly scanned. `matching.programs` off names the programs it skips in the same way. |
+| `matching.picture-hashes` (new) | Whether pictures are decoded to compute the fingerprint that some signatures test. | **On**: those signatures are part of the databases loaded unchanged (Constitution §1), and the scanner whose interface the compatibility package translates has it on by default. A compatibility package maps that scanner's options for image scanning and image fingerprints onto it. | switch | Off: no picture is decoded. Each picture a loaded signature could test is named as not scanned with cause `setting`, naming this entry, so a file with nothing detected is not wholly scanned. `matching.programs` off names the programs it skips in the same way once #454 lands; until then it names none (`specs/signature-programs.lazyspec.md`). |
 | `limits.scan-time` (existing) | The work one scan may do; each picture's decoding is charged to it before it runs. | Unchanged. | its existing units | As today: the picture is not decoded and the limit is named. |
 
 **Not settings, and why:**
@@ -137,7 +137,7 @@ Every value a person might want to change, under the names the settings table us
 - **The fingerprint's shape** (32 × 32, the 8 × 8 coefficients, the filter, the bit order), **the JPEG decoder's 100-scan limit** and the decoders' own refusals: what the signatures observe (Constitution §2), so fixed.
 - **The charge's shares per byte, pixel and scan**: constants of the charge, like its other rates (ARCHITECTURE.md, "Settings and memory": "Not settings").
 - **The number of rows held while shrinking**: a consequence of the arithmetic, at most 8, not a choice.
-- **`memory.decoder`**: unchanged; it bounds decoder histories, RAR windows and UPX working images, not pictures.
+- **`memory.decoder`**: not used. The decoded picture, the rows being shrunk and what the decoders hold are bounded by `memory.picture` alone, so the byte store's retirement of `memory.decoder` (ROADMAP.md, the byte store's step 2) leaves pictures bounded as they are.
 
 ## Reports
 
@@ -166,7 +166,7 @@ They are written, through `/lazyspec`, in `specs/picture-fingerprints.lazyspec.m
 - **A Picture Is Fingerprinted From Its First Frame Whatever Follows It**: an animated PNG and a multi-page TIFF.
 - **A Picture Is Fingerprinted Only When Its Bytes Are A Format It Is Typed As**: a BMP fingerprinted as `Graphics`; a JPEG 2000 file and an `MM` mark that is not TIFF get no fingerprint and no record.
 - **A Damaged Picture Gives The Fingerprint Of What Decodes, Or None**: a truncated or corrupt JPEG its partly grey picture's fingerprint, a truncated TIFF or BMP none, a JPEG of 100 scans a fingerprint and one of 101 none.
-- **A Streamed Picture Holds Memory For Its Width, Not Its Height**: a PNG of 65,535 × 65,535 declared in a few hundred bytes decoded holding under 4 MiB.
+- **A Streamed Picture Holds Memory For Its Width, Not Its Height**: a greyscale PNG of 65,535 × 8,192, declared in a few hundred bytes and within the 512 MiB refusal, decoded holding under 4 MiB.
 - **Decoding A Picture Never Costs More Than It Is Charged**: the new format's adversarial fixtures (largest picture per byte, most progressive scans, most strips).
 - **A Picture Debar Does Not Fingerprint Leaves Its File Not Wholly Scanned**: the new format's causes, its `not-built` case leaving.
 

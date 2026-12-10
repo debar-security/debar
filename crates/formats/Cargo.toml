@@ -15,7 +15,9 @@ flate2.workspace = true
 lzma-rust2.workspace = true
 miniz_oxide.workspace = true
 ppmd-rust.workspace = true
+md-5.workspace = true
 memchr.workspace = true
+num-bigint.workspace = true
 sha1.workspace = true
 sha2.workspace = true
 

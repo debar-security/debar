@@ -279,6 +279,21 @@ impl WorkMeter {
         self.tally.stopped_for.get()
     }
 
+    pub fn stopped_as(&self, stopped_elsewhere: &Self) {
+        let Some(reason) = stopped_elsewhere.stopped_for() else {
+            return;
+        };
+        if self.tally.stopped_for.get().is_none() && self.refused_before_any_stop() {
+            return;
+        }
+        if self.tally.stopped_for.get().is_none() {
+            self.tally.stopped_for.set(Some(reason));
+        }
+        self.tally
+            .spent_parts
+            .set(self.tally.spent_parts.get() | WORK_REFUSED);
+    }
+
     #[must_use]
     pub fn asked_to_stop(&self) -> bool {
         self.tally
@@ -603,6 +618,36 @@ mod tests {
 
         assert!(charged <= (WORK_BETWEEN_STOP_CHECKS + 1) * 1024);
         assert_eq!(work.stopped_for(), Some(StopReason::ScanWallTime));
+    }
+
+    #[test]
+    fn a_stop_seen_elsewhere_after_the_budget_is_spent_leaves_the_budget_as_what_ended_the_work() {
+        let stop = ScanStop::new();
+        let work = WorkMeter::stopped_by(Some(1), Some(stop.clone()));
+        assert!(
+            work.charge_bytes_within_the_budget(ByteWork::Decoded, 2 * 256)
+                .is_err()
+        );
+        stop.request(StopReason::ShuttingDown);
+        let elsewhere = WorkMeter::stopped_by(None, Some(stop));
+
+        work.stopped_as(&elsewhere);
+
+        assert_eq!(work.stopped_for(), None);
+        assert!(work.ran_out());
+    }
+
+    #[test]
+    fn a_stop_seen_elsewhere_before_the_budget_is_spent_ends_the_work_as_a_stop() {
+        let stop = ScanStop::new();
+        let work = WorkMeter::stopped_by(Some(100), Some(stop.clone()));
+        stop.request(StopReason::ShuttingDown);
+        let elsewhere = WorkMeter::stopped_by(None, Some(stop));
+
+        work.stopped_as(&elsewhere);
+
+        assert_eq!(work.stopped_for(), Some(StopReason::ShuttingDown));
+        assert!(work.ran_out());
     }
 
     #[test]

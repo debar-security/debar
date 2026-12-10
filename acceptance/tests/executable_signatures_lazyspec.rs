@@ -5,29 +5,45 @@
     clippy::arithmetic_side_effects
 )]
 
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use flate2::Compression;
+use flate2::write::ZlibEncoder;
+use num_bigint::BigUint;
 use serde_json::Value;
 use sha1::{Digest as _, Sha1};
 
+use acceptance::authenticode_signing::{
+    CODE_SIGNING, Countersigning, DIGITAL_SIGNATURE, INTERMEDIATE_KEY, KEY_CERTIFICATE_SIGNING,
+    LEAF_KEY, ROOT_KEY, SHA512, STAMPING_KEY, SignerDigest, Signing, TIME_STAMPING,
+    TIMESTAMP_TOKEN_ATTRIBUTE, TestKey, attribute, basic_constraints, extended_key_usage,
+    indirect_data_contents, indirect_data_with_digest_field, key_usage, signed_certificate,
+};
+use acceptance::database_container::unsigned_container;
 use acceptance::signed_executable::{
     Certificate, CertificateTableHeader, EC_PUBLIC_KEY, FIRST_CONTEXT, GENERALIZED_TIME,
-    INDIRECT_DATA, INTEGER, MD2_WITH_RSA, OBJECT_ID, SEQUENCE, SET, SHA1_WITH_RSA, SIGNED_DATA,
-    SignedData, UTC_TIME, algorithm, certificate_table, element, element_with_four_length_bytes,
-    name_contents, set_security_directory, signed_executable,
+    INDIRECT_DATA, INTEGER, MD2_WITH_RSA, OBJECT_ID, OCTET_STRING, RSA_ENCRYPTION, SEQUENCE, SET,
+    SHA1_WITH_RSA, SHA512_WITH_RSA, SIGNED_DATA, SignedData, UNKNOWN_SIGNATURE_ALGORITHM, UTC_TIME,
+    algorithm, authenticode_sha256, certificate_table, element, element_with_four_length_bytes,
+    executable_signed_by, name_contents, set_security_directory, signed_executable,
     signed_executable_whose_digest_matches, unsigned_executable, with_certificate_table,
 };
+use acceptance::tar_archive::{Entry, tar_archive};
 use acceptance::windows_executable::{WindowsExecutable, WindowsSection};
 use acceptance::zip_archive::{Member, zip_archive};
 use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, lowercase_hex,
-    peak_heap_bytes_to_scan, release_binaries, run, scratch_directory, write_file,
+    peak_heap_bytes_to_scan, peak_heap_bytes_to_scan_judged_at, pinned_databases, release_binaries,
+    run, scratch_directory, write_file,
 };
 
 const FILE_TYPES: &str = "\
 0:0:4d5a:DOS executable:CL_TYPE_ANY:CL_TYPE_MSEXE
 0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP
+0:257:7573746172:TAR-POSIX:CL_TYPE_ANY:CL_TYPE_POSIX_TAR
+0:0:255044462d:PDF document:CL_TYPE_ANY:CL_TYPE_PDF
 ";
 
 const UNRELATED_SIGNATURE: &str = "Test.Unrelated:0:*:6e6f742d696e2d616e792d66696c65\n";
@@ -82,7 +98,31 @@ fn databases(test: &str, rules: &[Rule<'_>]) -> (PathBuf, CompiledImage) {
     (directory, compiled)
 }
 
+const VALIDITY_MOMENT_OPTION: &str = "--certificate-validity-time";
+const AT_THE_DATABASES_BUILD_TIME: &str = "databases";
+
+const RECORDED_BUILD_TIME: &str = "recorded-build-time";
+
+fn recorded_moment(directory: &Path) -> String {
+    std::fs::read_to_string(directory.join(RECORDED_BUILD_TIME))
+        .unwrap_or_else(|_| AT_THE_DATABASES_BUILD_TIME.to_owned())
+}
+
 fn reports(directory: &Path, image: &Path, options: &[&str], contents: &[u8]) -> Vec<Value> {
+    if options.contains(&VALIDITY_MOMENT_OPTION) {
+        return reports_at_the_moment_given(directory, image, options, contents);
+    }
+    let moment = recorded_moment(directory);
+    let pinned = [&[VALIDITY_MOMENT_OPTION, moment.as_str()][..], options].concat();
+    reports_at_the_moment_given(directory, image, &pinned, contents)
+}
+
+fn reports_at_the_moment_given(
+    directory: &Path,
+    image: &Path,
+    options: &[&str],
+    contents: &[u8],
+) -> Vec<Value> {
     let input = directory.join("input");
     write_file(&input, contents).unwrap();
     let objects = comparison_report_objects(image, options, &input, directory).unwrap();
@@ -587,6 +627,13 @@ fn a_certificate_the_reference_scanner_skips_is_never_blocked() {
     let differing = skipped("Debar Test Differing", 10, &|certificate| {
         certificate.outer_algorithm = SHA1_WITH_RSA;
     });
+    let unknown_beside_sha512 = skipped("Debar Test Unknown Beside SHA-512", 11, &|certificate| {
+        certificate.inner_algorithm = UNKNOWN_SIGNATURE_ALGORITHM;
+        certificate.outer_algorithm = SHA512_WITH_RSA;
+    });
+    let unknown_beside_sha256 = skipped("Debar Test Unknown Beside SHA-256", 12, &|certificate| {
+        certificate.inner_algorithm = UNKNOWN_SIGNATURE_ALGORITHM;
+    });
     let every = [
         ("Test.Block.Leaf", &leaf),
         ("Test.Block.Ends2051", &ends_in_2051),
@@ -597,6 +644,8 @@ fn a_certificate_the_reference_scanner_skips_is_never_blocked() {
         ("Test.Block.VersionTwo", &version_two),
         ("Test.Block.Md2", &md2),
         ("Test.Block.Differing", &differing),
+        ("Test.Block.UnknownBesideSha512", &unknown_beside_sha512),
+        ("Test.Block.UnknownBesideSha256", &unknown_beside_sha256),
     ];
     let rules: Vec<Rule<'_>> = every
         .iter()
@@ -621,7 +670,8 @@ fn a_certificate_the_reference_scanner_skips_is_never_blocked() {
         sorted(&[
             "Test.Block.Leaf",
             "Test.Block.Ends2150",
-            "Test.Block.From2019To2051"
+            "Test.Block.From2019To2051",
+            "Test.Block.UnknownBesideSha512"
         ]),
         "{REQUIREMENT}: a four-digit year 2051 reads as 2020, so a certificate from 2020 to 2051 ends as it starts and is skipped; \
          keys other than RSA of 1,024 to 4,096 bits, version 2, MD2 and differing algorithms are skipped; the others are still tested"
@@ -655,25 +705,17 @@ fn with_table_header(signature: &[u8], header: CertificateTableHeader) -> Vec<u8
     with_certificate_table(unsigned_executable(), &certificate_table(header, signature))
 }
 
+fn with_no_security_directory(mut executable: Vec<u8>) -> Vec<u8> {
+    set_security_directory(&mut executable, 0, 0);
+    executable
+}
+
 fn heap_held_reading(directory: &Path, image: &Path, signature: &[u8], what: &str) -> u64 {
     let read = directory.join(format!("{what}-read"));
     let unread = directory.join(format!("{what}-unread"));
-    write_file(
-        &read,
-        &with_table_header(signature, CertificateTableHeader::default()),
-    )
-    .unwrap();
-    write_file(
-        &unread,
-        &with_table_header(
-            signature,
-            CertificateTableHeader {
-                revision: 0x0100,
-                ..CertificateTableHeader::default()
-            },
-        ),
-    )
-    .unwrap();
+    let with_the_table = with_table_header(signature, CertificateTableHeader::default());
+    write_file(&read, &with_the_table).unwrap();
+    write_file(&unread, &with_no_security_directory(with_the_table)).unwrap();
     let reading = peak_heap_bytes_to_scan(image, &read, directory).unwrap();
     let not_reading = peak_heap_bytes_to_scan(image, &unread, directory).unwrap();
     reading.saturating_sub(not_reading)
@@ -734,5 +776,3035 @@ fn reading_an_executables_signature_holds_memory_that_does_not_grow_with_the_sig
     assert!(
         many_certificates < MOST_HEAP_FOR_A_SIGNATURE,
         "{REQUIREMENT}: {many_certificates} bytes"
+    );
+    let many_trusted = heap_held_trusting_many_copies();
+    assert!(
+        many_trusted < MOST_HEAP_FOR_A_SIGNATURE,
+        "{REQUIREMENT}: trusting through {MANY_CERTIFICATES} copies, {many_trusted} bytes"
+    );
+    trust_beyond_the_held_room(REQUIREMENT);
+}
+
+fn heap_held_trusting_many_copies() -> u64 {
+    let chain = chain();
+    let (directory, compiled) = root_trusted(
+        "executable-signatures-heap-trusted",
+        &chain,
+        Some(BUILT_WHILE_VALID),
+    );
+    let executable = unsigned_executable();
+    let mut many: Vec<&Certificate> = std::iter::repeat_n(&chain.leaf, MANY_CERTIFICATES).collect();
+    many.push(&chain.intermediate);
+    let mut signed_data = SignedData::embedding(&many);
+    signed_data.file_digest = authenticode_sha256(&executable);
+    signed_data.signer_info =
+        Some(by_the_leaf(&chain).signer_info(&indirect_data_contents(&signed_data.file_digest)));
+    let signature = signed_data.content_info();
+    let read = with_certificate_table(
+        executable,
+        &certificate_table(CertificateTableHeader::default(), &signature),
+    );
+    let unread = with_no_security_directory(read.clone());
+    assert!(
+        trusted(&directory, &compiled.image, &read),
+        "the measured scan grants trust"
+    );
+    let peak = |contents: &[u8], what: &str| {
+        let input = directory.join(what);
+        write_file(&input, contents).unwrap();
+        let peak = peak_heap_bytes_to_scan_judged_at(
+            &compiled.image,
+            Some(&recorded_moment(&directory)),
+            &input,
+            &directory,
+        )
+        .unwrap();
+        let profiled = std::fs::read_to_string(directory.join("report.jsonl")).unwrap();
+        let top_level: Value = serde_json::from_str(profiled.lines().next().unwrap()).unwrap();
+        (peak, top_level["verdict"].clone())
+    };
+    let (read_peak, read_verdict) = peak(&read, "trusted-read");
+    assert_eq!(
+        read_verdict, "trusted",
+        "the profiled scan of the many copies grants trust"
+    );
+    let (unread_peak, _) = peak(&unread, "trusted-unread");
+    read_peak.saturating_sub(unread_peak)
+}
+
+fn trust_beyond_the_held_room(requirement: &str) {
+    let chain = chain();
+    let signed = signed_with(&[&chain.leaf, &chain.intermediate], &by_the_leaf(&chain));
+    let (directory, compiled) = root_trusted("executable-signatures-held-room", &chain, None);
+    let moment = validity_time_setting(WHILE_VALID);
+    let holding_no_produced_bytes = native_scan(
+        &compiled.image,
+        &directory,
+        &[moment, "--memory.produced-bytes=0B".to_owned()],
+        &signed,
+    );
+    assert_eq!(
+        holding_no_produced_bytes["verdict"], "clean",
+        "{requirement}: trust is judged outside memory.produced-bytes: {holding_no_produced_bytes}"
+    );
+    for room in [
+        "0B".to_owned(),
+        format!("{}B", ROOM_FOR_FOUR_HELD_CERTIFICATES + 1),
+    ] {
+        let settings = [
+            validity_time_setting(WHILE_VALID),
+            format!("--memory.signature-trust={room}"),
+        ];
+        let cramped = native_scan(&compiled.image, &directory, &settings, &signed);
+        assert_eq!(
+            (&cramped["verdict"], &cramped["detections"][0]["name"]),
+            (&serde_json::json!("detected"), &serde_json::json!(MARKER)),
+            "{requirement}: an executable whose judgement does not fit {room} is scanned as any other: {cramped}"
+        );
+        alike_but_for_a_trust_note(
+            requirement,
+            &format!("an executable whose judgement does not fit {room}"),
+            TRUST_MEMORY_NAMED,
+            (&compiled.image, &directory),
+            &settings,
+            &signed,
+        );
+    }
+    clean_beside_a_trust_memory_note(requirement, &chain, &signed);
+    a_later_executable_is_judged_in_its_own_room(requirement, &chain, &signed);
+}
+
+const FILLER_CERTIFICATES: u8 = 40;
+const ROOM_FOR_ONE_CHAIN_BUT_NOT_THE_FILLERS: &str = "4KiB";
+const FITTING_DETECTION: &str = "Test.Fitting.UNOFFICIAL";
+
+fn a_later_executable_is_judged_in_its_own_room(requirement: &str, chain: &Chain, signed: &[u8]) {
+    let fillers: Vec<Certificate> = (0..FILLER_CERTIFICATES)
+        .map(|seed| Certificate::named(&format!("Debar Test Filler {seed}"), seed))
+        .collect();
+    let mut held: Vec<&Certificate> = vec![&chain.leaf, &chain.intermediate];
+    held.extend(fillers.iter());
+    let overflowing = signed_with(&held, &by_the_leaf(chain));
+    let (directory, _) = root_trusted("executable-signatures-own-room", chain, None);
+    let databases = directory.join("databases");
+    let fitting_whole = format!(
+        "{}:{}:{}\n",
+        lowercase_hex(&md5::Md5::digest(signed)),
+        signed.len(),
+        FITTING_DETECTION.trim_end_matches(".UNOFFICIAL")
+    );
+    write_file(&databases.join("fitting.hdb"), fitting_whole.as_bytes()).unwrap();
+    let compiled = compile(&databases, &directory, "own-room").unwrap();
+    let settings = [
+        validity_time_setting(WHILE_VALID),
+        format!("--memory.signature-trust={ROOM_FOR_ONE_CHAIN_BUT_NOT_THE_FILLERS}"),
+        "--matching.every-match=true".to_owned(),
+    ];
+    let scanned = |contents: &[u8]| native_scan(&compiled.image, &directory, &settings, contents);
+    let (overflowing_alone, fitting_alone) = (scanned(&overflowing), scanned(signed));
+    assert!(
+        overflowing_alone["verdict"] == "detected" && fitting_alone["verdict"] == "clean",
+        "{requirement}: on its own, the executable with {FILLER_CERTIFICATES} more certificates does not fit {ROOM_FOR_ONE_CHAIN_BUT_NOT_THE_FILLERS} and the other does: {overflowing_alone} and {fitting_alone}"
+    );
+
+    let archive = zip_archive(&[
+        Member::stored("overflowing.exe", &overflowing),
+        Member::stored("fitting.exe", signed),
+    ]);
+    let both = scanned(&archive);
+    assert_eq!(
+        both["detections"],
+        serde_json::json!([{ "name": MARKER }]),
+        "{requirement}: an executable that does not fit memory.signature-trust leaves the next one in the archive trusted: {both}"
+    );
+}
+
+fn clean_beside_a_trust_memory_note(requirement: &str, chain: &Chain, signed: &[u8]) {
+    let (directory, compiled) = trust_databases_matching(
+        "executable-signatures-clean-held-room",
+        &trusting_line("Test.Trust.Root", &chain.root, "1;1;1"),
+        None,
+        SIGNATURE_MATCHING_NO_EXECUTABLE,
+    );
+    let scanned = |trust: &str| {
+        native_scan(
+            &compiled.image,
+            &directory,
+            &[
+                validity_time_setting(WHILE_VALID),
+                "--memory.signature-trust=0B".to_owned(),
+                format!("--matching.certificate-trust={trust}"),
+            ],
+            signed,
+        )
+    };
+    let (on, off) = (scanned("true"), scanned("false"));
+    let trust_memory_named = serde_json::json!([{
+        "kind": "not-scanned",
+        "limit": "signature-trust-memory",
+        "setting": "memory.signature-trust",
+    }]);
+    assert!(
+        on["verdict"] == "clean"
+            && off["verdict"] == "clean"
+            && on["findings"] == trust_memory_named
+            && off["findings"] == serde_json::json!([]),
+        "{requirement}: a clean executable whose judgement does not fit memory.signature-trust is clean with trust on and off, naming the limit only with trust on: {on} and {off}"
+    );
+}
+
+const TRUST_MEMORY_NAMED: (&str, &str) = ("signature-trust-memory", "memory.signature-trust");
+const SPILL_SPACE_NAMED: (&str, &str) = ("spill-space", "spill.space");
+
+fn alike_but_for_a_trust_note(
+    requirement: &str,
+    case: &str,
+    (limit, setting): (&str, &str),
+    (image, directory): (&Path, &Path),
+    settings: &[String],
+    input: &[u8],
+) {
+    let scanned = |trust: &str| {
+        let mut with_trust = settings.to_vec();
+        with_trust.push(format!("--matching.certificate-trust={trust}"));
+        native_scan(image, directory, &with_trust, input)
+    };
+    let (on, off) = (scanned("true"), scanned("false"));
+    let trust_note = serde_json::json!({
+        "kind": "not-scanned",
+        "limit": limit,
+        "setting": setting,
+    });
+    let findings_of = |scanned: &serde_json::Value| {
+        assert!(
+            scanned["findings"].is_array(),
+            "{requirement}: {case}: a scanned file's findings are an array: {scanned}"
+        );
+        scanned["findings"].as_array().cloned().unwrap()
+    };
+    let mut findings_with_trust_off = findings_of(&off);
+    findings_with_trust_off.push(trust_note);
+    let mut findings_with_trust_on = findings_of(&on);
+    let sorted = |findings: &mut Vec<serde_json::Value>| {
+        findings.sort_by_key(ToString::to_string);
+    };
+    sorted(&mut findings_with_trust_off);
+    sorted(&mut findings_with_trust_on);
+    let mut detections = (native_detections(&on), native_detections(&off));
+    detections.0.sort();
+    detections.1.sort();
+    assert!(
+        on["verdict"] == off["verdict"]
+            && detections.0 == detections.1
+            && on["error"] == off["error"]
+            && findings_with_trust_on == findings_with_trust_off,
+        "{requirement}: {case} gives the same verdict, detections, limits reached and completion with trust on and off, but for {setting} named with it on: {on} and {off}"
+    );
+}
+
+fn alike_with_trust_on_and_off(
+    requirement: &str,
+    case: &str,
+    (image, directory): (&Path, &Path),
+    settings: &[String],
+    input: &[u8],
+) {
+    let scanned = |trust: &str| {
+        let mut with_trust = settings.to_vec();
+        with_trust.push(format!("--matching.certificate-trust={trust}"));
+        let scanned = native_scan(image, directory, &with_trust, input);
+        let mut detections = native_detections(&scanned);
+        detections.sort();
+        (
+            scanned["verdict"].clone(),
+            detections,
+            scanned["findings"].clone(),
+            scanned["error"].clone(),
+        )
+    };
+    assert_eq!(
+        scanned("true"),
+        scanned("false"),
+        "{requirement}: {case} gives the same verdict, detections and limits reached with trust on and off"
+    );
+}
+
+const ROOM_FOR_FOUR_HELD_CERTIFICATES: usize = 4 * 128;
+const MARKER_SIGNATURE: &str = "Test.Marker:0:*:50450000\n";
+const SIGNATURE_MATCHING_NO_EXECUTABLE: &str = "Test.Absent:0:*:deadbeefcafef00d\n";
+const MARKER: &str = "Test.Marker.UNOFFICIAL";
+const BUILT_WHILE_VALID: u64 = 1_780_272_000;
+const BUILT_AFTER_EXPIRY: u64 = 1_924_992_000;
+const BUILT_IN_2001: u64 = 978_307_200;
+const WHILE_VALID: &str = "2026-06-01T00:00:00Z";
+const AFTER_EXPIRY: &str = "2031-01-01T00:00:00Z";
+const SIGNED_WHILE_VALID: (u8, &str) = (UTC_TIME, "250101000000Z");
+const SIGNED_AFTER_EXPIRY: (u8, &str) = (UTC_TIME, "310101000000Z");
+const STAMPER_VALID_UNTIL: (u8, &str) = (UTC_TIME, "320101000000Z");
+const STAMPER_EXPIRED_BEFORE_SIGNING: (u8, &str) = (UTC_TIME, "240101000000Z");
+const STAMPER_VALID_ONLY_AFTER_SIGNING: (u8, &str) = (UTC_TIME, "250601000000Z");
+const LATER_THAN_THE_LEAF: &str = "1609459200";
+const PE_IMAGE_DATA_OID: &[u8] = &[
+    0x06, 0x0a, 0x2b, 0x06, 0x01, 0x04, 0x01, 0x82, 0x37, 0x02, 0x01, 0x0f,
+];
+
+struct Chain {
+    root: Certificate,
+    intermediate: Certificate,
+    leaf: Certificate,
+    stamper: Certificate,
+}
+
+fn chain() -> Chain {
+    let authority = || vec![basic_constraints(true), key_usage(KEY_CERTIFICATE_SIGNING)];
+    let mut intermediate = signed_certificate(
+        "Debar Test Intermediate",
+        "Debar Test Root CA",
+        INTERMEDIATE_KEY,
+        ROOT_KEY,
+        authority(),
+    );
+    intermediate.inner_algorithm = SHA1_WITH_RSA;
+    intermediate.outer_algorithm = SHA1_WITH_RSA;
+    Chain {
+        root: signed_certificate(
+            "Debar Test Root CA",
+            "Debar Test Root CA",
+            ROOT_KEY,
+            ROOT_KEY,
+            authority(),
+        ),
+        intermediate,
+        leaf: signed_certificate(
+            "Debar Test Signer",
+            "Debar Test Intermediate",
+            LEAF_KEY,
+            INTERMEDIATE_KEY,
+            vec![
+                basic_constraints(false),
+                key_usage(DIGITAL_SIGNATURE),
+                extended_key_usage(&[CODE_SIGNING]),
+            ],
+        ),
+        stamper: Certificate {
+            not_after: STAMPER_VALID_UNTIL,
+            ..signed_certificate(
+                "Debar Test Stamper",
+                "Debar Test Root CA",
+                STAMPING_KEY,
+                ROOT_KEY,
+                vec![
+                    basic_constraints(false),
+                    key_usage(DIGITAL_SIGNATURE),
+                    extended_key_usage(&[TIME_STAMPING]),
+                ],
+            )
+        },
+    }
+}
+
+fn trusting_line(name: &str, certificate: &Certificate, uses: &str) -> String {
+    format!(
+        "{name};1;{};{};{};010001;{uses};;\n",
+        subject_identifier(certificate),
+        serial_identifier(&certificate.serial),
+        certificate.modulus_hex()
+    )
+}
+
+fn trust_databases(test: &str, rules: &str, built: Option<u64>) -> (PathBuf, CompiledImage) {
+    trust_databases_matching(test, rules, built, MARKER_SIGNATURE)
+}
+
+fn trust_databases_matching(
+    test: &str,
+    rules: &str,
+    built: Option<u64>,
+    signatures: &str,
+) -> (PathBuf, CompiledImage) {
+    let directory = scratch_directory(test).unwrap();
+    let databases = directory.join("databases");
+    std::fs::create_dir(&databases).unwrap();
+    write_file(&databases.join("types.ftm"), FILE_TYPES.as_bytes()).unwrap();
+    write_file(&databases.join("local.ndb"), signatures.as_bytes()).unwrap();
+    write_file(&databases.join("local.crb"), rules.as_bytes()).unwrap();
+    if let Some(built) = built {
+        write_file(
+            &directory.join(RECORDED_BUILD_TIME),
+            built.to_string().as_bytes(),
+        )
+        .unwrap();
+    }
+    let compiled = compile(&databases, &directory, "trust").unwrap();
+    (directory, compiled)
+}
+
+fn root_trusted(test: &str, chain: &Chain, built: Option<u64>) -> (PathBuf, CompiledImage) {
+    trust_databases(
+        test,
+        &trusting_line("Test.Trust.Root", &chain.root, "1;1;1"),
+        built,
+    )
+}
+
+fn signed_with(certificates: &[&Certificate], signing: &Signing<'_>) -> Vec<u8> {
+    executable_signed_by(
+        SignedData::embedding(certificates),
+        signing,
+        unsigned_executable(),
+    )
+}
+
+fn by_the_leaf(chain: &Chain) -> Signing<'_> {
+    Signing::by(&chain.leaf, LEAF_KEY)
+}
+
+fn verdict_and_detections(
+    directory: &Path,
+    image: &Path,
+    contents: &[u8],
+) -> (String, Vec<String>) {
+    let reported = reports(directory, image, &["--every-match"], contents);
+    let mut names = detections(&reported[0]);
+    names.sort();
+    (reported[0]["verdict"].as_str().unwrap().to_owned(), names)
+}
+
+fn trusted(directory: &Path, image: &Path, contents: &[u8]) -> bool {
+    let (verdict, names) = verdict_and_detections(directory, image, contents);
+    if verdict == "trusted" {
+        assert!(names.is_empty(), "a trusted file reported {names:?}");
+        true
+    } else {
+        assert_eq!(names, [MARKER], "an untrusted file is scanned as any other");
+        assert_eq!(
+            verdict, "strong_indicator",
+            "an untrusted file is scanned as any other"
+        );
+        false
+    }
+}
+
+fn native_scan(image: &Path, directory: &Path, settings: &[String], contents: &[u8]) -> Value {
+    let pinned = validity_time_setting(&recorded_moment(directory));
+    let mut settings = settings.to_vec();
+    if !settings
+        .iter()
+        .any(|setting| setting.starts_with("--matching.certificate-validity-time="))
+    {
+        settings.insert(0, pinned);
+    }
+    native_scan_as_set(image, directory, &settings, contents)
+}
+
+fn native_scan_as_set(
+    image: &Path,
+    directory: &Path,
+    settings: &[String],
+    contents: &[u8],
+) -> Value {
+    let input = directory.join("native-input");
+    write_file(&input, contents).unwrap();
+    let output = Command::new(&release_binaries().unwrap().debar)
+        .env_clear()
+        .arg("scan")
+        .arg("--image")
+        .arg(image)
+        .args(settings)
+        .arg(&input)
+        .output()
+        .unwrap();
+    assert!(
+        matches!(output.status.code(), Some(0..=2)),
+        "debar scan: {output:?}"
+    );
+    serde_json::from_slice(output.stdout.split(|byte| *byte == b'\n').next().unwrap()).unwrap()
+}
+
+fn validity_time_setting(moment: &str) -> String {
+    format!("--matching.certificate-validity-time={moment}")
+}
+
+#[test]
+fn a_windows_executable_whose_signature_verifies_through_a_trusting_rule_is_trusted_and_not_scanned()
+ {
+    const REQUIREMENT: &str = "A Windows Executable Whose Signature Verifies Through A Trusting Rule Is Trusted And Not Scanned";
+    let chain = chain();
+    let signed = signed_with(&[&chain.leaf, &chain.intermediate], &by_the_leaf(&chain));
+    let (directory, compiled) = root_trusted(
+        "executable-signatures-trust",
+        &chain,
+        Some(BUILT_WHILE_VALID),
+    );
+    assert!(
+        trusted(&directory, &compiled.image, &signed),
+        "{REQUIREMENT}: through a chain to a trusting rule that is not embedded"
+    );
+    let with_the_root = signed_with(
+        &[&chain.root, &chain.leaf, &chain.intermediate],
+        &by_the_leaf(&chain),
+    );
+    assert!(
+        trusted(&directory, &compiled.image, &with_the_root),
+        "{REQUIREMENT}: through a chain that embeds the root"
+    );
+
+    let (leaf_directory, leaf_trusted) = trust_databases(
+        "executable-signatures-trust-leaf",
+        &trusting_line("Test.Trust.Leaf", &chain.leaf, "1;0;0"),
+        Some(BUILT_WHILE_VALID),
+    );
+    assert!(
+        trusted(&leaf_directory, &leaf_trusted.image, &signed),
+        "{REQUIREMENT}: directly by a rule for the signer"
+    );
+    let (narrow_directory, narrow) = trust_databases(
+        "executable-signatures-trust-narrow",
+        &trusting_line("Test.Trust.Root", &chain.root, "0;1;1"),
+        Some(BUILT_WHILE_VALID),
+    );
+    assert!(
+        !trusted(&narrow_directory, &narrow.image, &signed),
+        "{REQUIREMENT}: a rule that may not sign code passes that on down the chain"
+    );
+    let (none_directory, none) = trust_databases(
+        "executable-signatures-trust-none",
+        "",
+        Some(BUILT_WHILE_VALID),
+    );
+    assert!(
+        !trusted(&none_directory, &none.image, &signed),
+        "{REQUIREMENT}: without a trusting rule"
+    );
+
+    untrusted_when_broken(REQUIREMENT, &directory, &compiled.image, &chain);
+    countersignatures_only_under_known_algorithms(REQUIREMENT, &chain);
+    issued_only_by_an_authority(REQUIREMENT, &directory, &compiled.image, &chain);
+    issued_while_the_issuer_was_valid(REQUIREMENT, &directory, &compiled.image, &chain);
+    issued_by_a_rule_only_for_an_issuer_not_embedded(
+        REQUIREMENT,
+        &directory,
+        &compiled.image,
+        &chain,
+    );
+    rules_that_do_not_trust_the_signer(REQUIREMENT, &chain);
+    judged_within_its_own_trust_time(REQUIREMENT, &chain);
+    a_table_arming_a_costly_expression_leaves_a_later_member_detected(REQUIREMENT, &chain);
+    untrusted_files_alike_with_trust_on_and_off(REQUIREMENT, &chain);
+    untrusted_beside_a_spill_space_note(REQUIREMENT, &chain);
+    a_trusted_executable_spends_none_of_the_file_limit(REQUIREMENT, &chain);
+    an_executable_in_a_stream_produced_again_is_scanned_as_with_trust_off(REQUIREMENT, &chain);
+    blocked_alike_with_trust_on_and_off(REQUIREMENT, &chain);
+    held_and_blocked(REQUIREMENT, &chain);
+    uses_follow_the_extensions_in_order(REQUIREMENT, &directory, &compiled.image, &chain);
+    trusted_directly_only_when_certificate_signing_reads_alike_in_every_order(REQUIREMENT, &chain);
+    only_the_whole_digest_trusts(REQUIREMENT, &directory, &compiled.image, &chain);
+}
+
+fn only_the_whole_digest_trusts(requirement: &str, directory: &Path, image: &Path, chain: &Chain) {
+    let executable = unsigned_executable();
+    let digest = authenticode_sha256(&executable);
+    let signed_over = |digest_field: Vec<u8>| {
+        let mut signed_data = SignedData::embedding(&[&chain.leaf, &chain.intermediate]);
+        signed_data.indirect_data = Some(indirect_data_with_digest_field(&digest_field));
+        executable_signed_by(signed_data, &by_the_leaf(chain), executable.clone())
+    };
+    let longer = [&digest[..], &[0]].concat();
+    for (digest_field, trusts, case) in [
+        (element(OCTET_STRING, &digest), true, "the whole digest"),
+        (
+            element(OCTET_STRING, &digest[..digest.len() - 1]),
+            false,
+            "the digest without its last byte",
+        ),
+        (element(OCTET_STRING, &[]), false, "an empty digest"),
+        (
+            element(OCTET_STRING, &longer),
+            false,
+            "the digest with a byte after it",
+        ),
+        (
+            [element(OCTET_STRING, &digest), element(OCTET_STRING, &[])].concat(),
+            false,
+            "the digest followed by another field",
+        ),
+    ] {
+        assert_eq!(
+            trusted(directory, image, &signed_over(digest_field)),
+            trusts,
+            "{requirement}: signed content giving {case}"
+        );
+    }
+}
+
+fn trusted_directly_only_when_certificate_signing_reads_alike_in_every_order(
+    requirement: &str,
+    chain: &Chain,
+) {
+    let signs_code = || extended_key_usage(&[CODE_SIGNING]);
+    for (extensions, trusts, case) in [
+        (
+            vec![
+                key_usage(DIGITAL_SIGNATURE),
+                basic_constraints(false),
+                signs_code(),
+            ],
+            true,
+            "key usage and basic constraints agree it signs no certificates",
+        ),
+        (
+            vec![
+                key_usage(KEY_CERTIFICATE_SIGNING),
+                basic_constraints(false),
+                signs_code(),
+            ],
+            false,
+            "key usage signs certificates and later basic constraints say it is no authority",
+        ),
+        (
+            vec![
+                basic_constraints(false),
+                key_usage(KEY_CERTIFICATE_SIGNING),
+                signs_code(),
+            ],
+            false,
+            "basic constraints say it is no authority and later key usage signs certificates",
+        ),
+    ] {
+        let leaf = Certificate {
+            extensions: Some(extensions),
+            ..chain.leaf.clone()
+        };
+        let (directory, compiled) = trust_databases(
+            "executable-signatures-trust-leaf-in-every-order",
+            &trusting_line("Test.Trust.Leaf", &leaf, "1;0;0"),
+            Some(BUILT_WHILE_VALID),
+        );
+        let signed = signed_with(&[&leaf, &chain.intermediate], &by_the_leaf(chain));
+        assert_eq!(
+            trusted(&directory, &compiled.image, &signed),
+            trusts,
+            "{requirement}: a signer trusted directly by a rule, whose {case}"
+        );
+    }
+}
+
+fn uses_follow_the_extensions_in_order(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+    chain: &Chain,
+) {
+    let signs_certificates = key_usage(KEY_CERTIFICATE_SIGNING);
+    let signs_no_certificates = key_usage(DIGITAL_SIGNATURE);
+    for (extensions, signs, case) in [
+        (
+            vec![signs_certificates.clone(), basic_constraints(true)],
+            true,
+            "basic constraints naming an authority after key usage that signs certificates",
+        ),
+        (
+            vec![basic_constraints(true), signs_certificates.clone()],
+            true,
+            "key usage that signs certificates after basic constraints naming an authority",
+        ),
+        (
+            vec![signs_certificates.clone(), basic_constraints(false)],
+            false,
+            "basic constraints after key usage",
+        ),
+        (
+            vec![basic_constraints(false), signs_certificates.clone()],
+            false,
+            "key usage after basic constraints that say it is not an authority",
+        ),
+        (
+            vec![signs_certificates.clone(), signs_no_certificates.clone()],
+            false,
+            "key usage repeated, the later without certificate signing",
+        ),
+        (
+            vec![
+                basic_constraints(true),
+                signs_no_certificates,
+                signs_certificates,
+            ],
+            false,
+            "key usage repeated, only the later with certificate signing",
+        ),
+    ] {
+        let intermediate = Certificate {
+            extensions: Some(extensions),
+            ..chain.intermediate.clone()
+        };
+        let signed = signed_with(&[&chain.leaf, &intermediate], &by_the_leaf(chain));
+        assert_eq!(
+            trusted(directory, image, &signed),
+            signs,
+            "{requirement}: an intermediate whose {case}"
+        );
+    }
+    for (purposes, signs_code, case) in [
+        (
+            vec![
+                extended_key_usage(&[CODE_SIGNING]),
+                extended_key_usage(&[TIME_STAMPING]),
+            ],
+            true,
+            "code signing, then time stamping",
+        ),
+        (
+            vec![
+                extended_key_usage(&[TIME_STAMPING]),
+                extended_key_usage(&[CODE_SIGNING]),
+            ],
+            true,
+            "time stamping, then code signing",
+        ),
+        (
+            vec![extended_key_usage(&[TIME_STAMPING])],
+            false,
+            "time stamping alone",
+        ),
+    ] {
+        let mut extensions = vec![basic_constraints(false), key_usage(DIGITAL_SIGNATURE)];
+        extensions.extend(purposes);
+        let leaf = Certificate {
+            extensions: Some(extensions),
+            ..chain.leaf.clone()
+        };
+        let signed = signed_with(
+            &[&leaf, &chain.intermediate],
+            &by_the_leaf_certificate(&leaf),
+        );
+        assert_eq!(
+            trusted(directory, image, &signed),
+            signs_code,
+            "{requirement}: a signer whose extended key usages list {case}"
+        );
+    }
+}
+
+fn issued_only_by_an_authority(requirement: &str, directory: &Path, image: &Path, chain: &Chain) {
+    for (extensions, trusts, case) in [
+        (vec![basic_constraints(true)], true, "names it an authority"),
+        (
+            vec![basic_constraints(true), key_usage(KEY_CERTIFICATE_SIGNING)],
+            true,
+            "names it an authority that may sign certificates",
+        ),
+        (vec![], false, "are absent"),
+        (
+            vec![basic_constraints(false)],
+            false,
+            "say it is not an authority",
+        ),
+        (
+            vec![basic_constraints(true), key_usage(DIGITAL_SIGNATURE)],
+            false,
+            "name it an authority whose key usage does not sign certificates",
+        ),
+        (
+            vec![key_usage(KEY_CERTIFICATE_SIGNING)],
+            false,
+            "allow signing certificates without naming it an authority",
+        ),
+    ] {
+        let issuer = signed_certificate(
+            "Debar Test Intermediate",
+            "Debar Test Root CA",
+            INTERMEDIATE_KEY,
+            ROOT_KEY,
+            extensions,
+        );
+        assert_eq!(
+            trusted(
+                directory,
+                image,
+                &signed_with(&[&chain.leaf, &issuer], &by_the_leaf(chain))
+            ),
+            trusts,
+            "{requirement}: a signer issued by a certificate whose constraints {case}"
+        );
+    }
+}
+
+fn issued_while_the_issuer_was_valid(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+    chain: &Chain,
+) {
+    for (not_before, not_after, trusts, case) in [
+        (
+            "150101000000Z",
+            "350101000000Z",
+            true,
+            "valid from before the signer's validity starts",
+        ),
+        (
+            "100101000000Z",
+            "191231000000Z",
+            false,
+            "whose validity ended before the signer's starts",
+        ),
+        (
+            "210101000000Z",
+            "350101000000Z",
+            false,
+            "whose validity starts after the signer's",
+        ),
+    ] {
+        let issuer = Certificate {
+            not_before: (UTC_TIME, not_before),
+            not_after: (UTC_TIME, not_after),
+            ..chain.intermediate.clone()
+        };
+        assert_eq!(
+            trusted(
+                directory,
+                image,
+                &signed_with(&[&chain.leaf, &issuer], &by_the_leaf(chain))
+            ),
+            trusts,
+            "{requirement}: a signer issued by an embedded certificate {case}"
+        );
+    }
+}
+
+fn issued_by_a_rule_only_for_an_issuer_not_embedded(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+    chain: &Chain,
+) {
+    let root_ended_before_the_intermediate_started = Certificate {
+        not_before: (UTC_TIME, "100101000000Z"),
+        not_after: (UTC_TIME, "191231000000Z"),
+        ..chain.root.clone()
+    };
+    for (embedded, trusts, case) in [
+        (
+            vec![&chain.leaf, &chain.intermediate],
+            true,
+            "a chain whose root only the rule stands for",
+        ),
+        (
+            vec![&chain.leaf, &chain.intermediate, &chain.root],
+            true,
+            "a chain that embeds a root valid when the intermediate starts",
+        ),
+        (
+            vec![
+                &chain.leaf,
+                &chain.intermediate,
+                &root_ended_before_the_intermediate_started,
+            ],
+            false,
+            "a chain that embeds its root, ended before the intermediate starts, which the rule does not stand in for",
+        ),
+    ] {
+        assert_eq!(
+            trusted(
+                directory,
+                image,
+                &signed_with(&embedded, &by_the_leaf(chain))
+            ),
+            trusts,
+            "{requirement}: {case}"
+        );
+    }
+
+    let (later_directory, later) = trust_databases(
+        "executable-signatures-trust-embedded-root-rule-later",
+        &format!(
+            "Test.Trust.Root;1;{};{};{};010001;1;1;1;{LATER_THAN_THE_LEAF};;\n",
+            subject_identifier(&chain.root),
+            serial_identifier(&chain.root.serial),
+            chain.root.modulus_hex()
+        ),
+        Some(BUILT_WHILE_VALID),
+    );
+    assert!(
+        !trusted(
+            &later_directory,
+            &later.image,
+            &signed_with(
+                &[&chain.leaf, &chain.intermediate, &chain.root],
+                &by_the_leaf(chain)
+            )
+        ),
+        "{requirement}: an embedded root valid before a rule's start, whose intermediate starts before it too, issues nothing"
+    );
+}
+
+fn untrusted_when_broken(requirement: &str, directory: &Path, image: &Path, chain: &Chain) {
+    let mut tampered = signed_with(&[&chain.leaf, &chain.intermediate], &by_the_leaf(chain));
+    tampered[TAMPERED_AT] ^= 0xff;
+    assert!(
+        !trusted(directory, image, &tampered),
+        "{requirement}: an executable changed after it was signed"
+    );
+    let wrong_key = signed_with(
+        &[&chain.leaf, &chain.intermediate],
+        &Signing::by(&chain.leaf, ROOT_KEY),
+    );
+    assert!(
+        !trusted(directory, image, &wrong_key),
+        "{requirement}: a signature over the attributes that does not verify"
+    );
+    let mut forged = chain.intermediate.clone();
+    forged.signed_with = Some(LEAF_KEY);
+    let broken_chain = signed_with(&[&chain.leaf, &forged], &by_the_leaf(chain));
+    assert!(
+        !trusted(directory, image, &broken_chain),
+        "{requirement}: a chain that does not verify"
+    );
+    let only_the_leaf = signed_with(&[&chain.leaf], &by_the_leaf(chain));
+    assert!(
+        !trusted(directory, image, &only_the_leaf),
+        "{requirement}: a chain missing a link"
+    );
+    let mut other_content = signed_with(&[&chain.leaf, &chain.intermediate], &by_the_leaf(chain));
+    let image_data = other_content
+        .windows(PE_IMAGE_DATA_OID.len())
+        .position(|window| window == PE_IMAGE_DATA_OID)
+        .unwrap();
+    let empty_value = image_data + PE_IMAGE_DATA_OID.len();
+    assert_eq!(other_content[empty_value..empty_value + 2], [0x30, 0x00]);
+    other_content[empty_value] = 0x31;
+    assert!(
+        !trusted(directory, image, &other_content),
+        "{requirement}: signed content whose digest the signed attributes do not give"
+    );
+    let executable = unsigned_executable();
+    let mut signed_data = SignedData::embedding(&[&chain.leaf, &chain.intermediate]);
+    signed_data.file_digest = authenticode_sha256(&executable);
+    let signer_info =
+        by_the_leaf(chain).signer_info(&indirect_data_contents(&signed_data.file_digest));
+    signed_data.signer_info = Some(with_the_modulus_added(&signer_info, LEAF_KEY));
+    let beyond_the_modulus = with_certificate_table(
+        executable,
+        &certificate_table(
+            CertificateTableHeader::default(),
+            &signed_data.content_info(),
+        ),
+    );
+    assert!(
+        !trusted(directory, image, &beyond_the_modulus),
+        "{requirement}: a signature whose value is not below the modulus"
+    );
+    let leading_zero =
+        signed_by_the_leaf_where(chain, |signature| signature[0] == 0, <[u8]>::to_vec);
+    assert!(
+        trusted(directory, image, &leading_zero),
+        "{requirement}: a signature written with a leading zero byte"
+    );
+    let at_the_modulus_width = signed_by_the_leaf_where(
+        chain,
+        |signature| {
+            BigUint::from_bytes_be(signature) + BigUint::from_bytes_be(&LEAF_KEY.modulus_integer())
+                < BigUint::from(1u8) << (8 * LEAF_MODULUS_BYTES)
+        },
+        |signer_info| {
+            let (fields, signature) = signer_info.split_at(signer_info.len() - LEAF_MODULUS_BYTES);
+            let beyond = (BigUint::from_bytes_be(signature)
+                + BigUint::from_bytes_be(&LEAF_KEY.modulus_integer()))
+            .to_bytes_be();
+            [fields, &beyond].concat()
+        },
+    );
+    assert!(
+        !trusted(directory, image, &at_the_modulus_width),
+        "{requirement}: a signature whose value is not below the modulus, written at the modulus's width"
+    );
+    for (written_as, trusts, case) in [
+        (SHA512, true, "a signature over SHA-512"),
+        (
+            UNKNOWN_DIGEST,
+            false,
+            "a signature naming an unknown digest algorithm",
+        ),
+    ] {
+        let mut signed_data = SignedData::embedding(&[&chain.leaf, &chain.intermediate]);
+        signed_data.digest_algorithms = vec![algorithm(written_as)];
+        let signing = Signing {
+            digest: SignerDigest::Sha512 { written_as },
+            ..by_the_leaf(chain)
+        };
+        let signed = executable_signed_by(signed_data, &signing, unsigned_executable());
+        assert_eq!(
+            trusted(directory, image, &signed),
+            trusts,
+            "{requirement}: {case}"
+        );
+    }
+}
+
+fn with_the_modulus_added(signer_info: &[u8], key: TestKey) -> Vec<u8> {
+    let contents = &signer_info[signer_info.len() - content_length(signer_info)..];
+    let modulus_length = key.modulus.len() / 2;
+    let (fields, signature) = contents.split_at(contents.len() - modulus_length);
+    let fields = &fields[..fields.len() - 3];
+    let beyond = BigUint::from_bytes_be(signature) + BigUint::from_bytes_be(&key.modulus_integer());
+    let mut beyond = beyond.to_bytes_be();
+    while beyond.len() <= modulus_length {
+        beyond.insert(0, 0);
+    }
+    element(
+        SEQUENCE,
+        &[fields.to_vec(), element(OCTET_STRING, &beyond)].concat(),
+    )
+}
+
+const LEAF_MODULUS_BYTES: usize = 128;
+const VARIED_AT: usize = 0x500;
+const UNKNOWN_DIGEST: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x7f];
+
+fn signed_by_the_leaf_where(
+    chain: &Chain,
+    wanted: impl Fn(&[u8]) -> bool,
+    rewritten: impl Fn(&[u8]) -> Vec<u8>,
+) -> Vec<u8> {
+    (0u16..4096)
+        .find_map(|variant| {
+            let mut executable = unsigned_executable();
+            executable[VARIED_AT..VARIED_AT + 2].copy_from_slice(&variant.to_le_bytes());
+            let mut signed_data = SignedData::embedding(&[&chain.leaf, &chain.intermediate]);
+            signed_data.file_digest = authenticode_sha256(&executable);
+            let signer_info =
+                by_the_leaf(chain).signer_info(&indirect_data_contents(&signed_data.file_digest));
+            let signature = &signer_info[signer_info.len() - LEAF_MODULUS_BYTES..];
+            wanted(signature).then(|| {
+                signed_data.signer_info = Some(rewritten(&signer_info));
+                with_certificate_table(
+                    executable,
+                    &certificate_table(
+                        CertificateTableHeader::default(),
+                        &signed_data.content_info(),
+                    ),
+                )
+            })
+        })
+        .unwrap()
+}
+
+fn rules_that_do_not_trust_the_signer(requirement: &str, chain: &Chain) {
+    let signed = signed_with(&[&chain.leaf, &chain.intermediate], &by_the_leaf(chain));
+    let leaf_rule = |serial: &str, not_before: &str| {
+        format!(
+            "Test.Trust.Leaf;1;{};{serial};{};010001;1;0;0;{not_before};;\n",
+            subject_identifier(&chain.leaf),
+            chain.leaf.modulus_hex()
+        )
+    };
+    for (test, rule, case) in [
+        (
+            "executable-signatures-trust-later-rule",
+            leaf_rule(&serial_identifier(&chain.leaf.serial), LATER_THAN_THE_LEAF),
+            "a rule whose validity starts after the certificate's",
+        ),
+        (
+            "executable-signatures-trust-other-serial",
+            leaf_rule(&serial_identifier(b"another serial"), ""),
+            "a rule for another serial",
+        ),
+    ] {
+        let (directory, compiled) = trust_databases(test, &rule, Some(BUILT_WHILE_VALID));
+        assert!(
+            !trusted(&directory, &compiled.image, &signed),
+            "{requirement}: {case}"
+        );
+    }
+    let (directory, compiled) = trust_databases(
+        "executable-signatures-trust-any-serial",
+        &leaf_rule("", ""),
+        Some(BUILT_WHILE_VALID),
+    );
+    assert!(
+        trusted(&directory, &compiled.image, &signed),
+        "{requirement}: a rule that does not compare serials"
+    );
+    let mut unknown_algorithm = chain.leaf.clone();
+    unknown_algorithm.inner_algorithm = UNKNOWN_SIGNATURE_ALGORITHM;
+    unknown_algorithm.outer_algorithm = UNKNOWN_SIGNATURE_ALGORITHM;
+    let signed_under_an_unknown_algorithm = signed_with(
+        &[&unknown_algorithm, &chain.intermediate],
+        &Signing::by(&unknown_algorithm, LEAF_KEY),
+    );
+    assert!(
+        !trusted(
+            &directory,
+            &compiled.image,
+            &signed_under_an_unknown_algorithm
+        ),
+        "{requirement}: a certificate a rule trusts directly, signed under an algorithm Debar does not know"
+    );
+    let root_rule_from_later = format!(
+        "Test.Trust.Root;1;{};{};{};010001;1;1;1;{LATER_THAN_THE_LEAF};;\n",
+        subject_identifier(&chain.root),
+        serial_identifier(&chain.root.serial),
+        chain.root.modulus_hex()
+    );
+    let (directory, compiled) = trust_databases(
+        "executable-signatures-trust-issuer-rule-later",
+        &root_rule_from_later,
+        Some(BUILT_WHILE_VALID),
+    );
+    assert!(
+        !trusted(&directory, &compiled.image, &signed),
+        "{requirement}: a rule signing a certificate whose validity starts before the rule's"
+    );
+}
+
+const COSTLY_EXPONENT_BYTES: usize = 128;
+const COSTLY_ISSUERS: u8 = 20;
+const HASH_DETECTION: &str = "Test.WholeFile.UNOFFICIAL";
+
+fn costly_to_judge_yet_valid(chain: &Chain) -> Vec<u8> {
+    let costly_issuers: Vec<Certificate> = (0..COSTLY_ISSUERS)
+        .map(|serial| {
+            let mut issuer = chain.intermediate.clone();
+            issuer.serial = vec![0x40 + serial];
+            issuer.exponent = vec![0xff; COSTLY_EXPONENT_BYTES];
+            issuer
+        })
+        .collect();
+    let mut embedded: Vec<&Certificate> = vec![&chain.leaf];
+    embedded.extend(costly_issuers.iter());
+    embedded.push(&chain.intermediate);
+    signed_with(&embedded, &by_the_leaf(chain))
+}
+
+const TRUST_TIME_TOO_SHORT_FOR_A_COSTLY_JUDGEMENT: &str = "1ms";
+const EXPRESSION_DETECTION: &str = "Test.Expression.UNOFFICIAL";
+const EXPRESSION_AT_THE_START: &str = "Test.Expression;Target:1;0&1;0:4d5a;0/^MZ/\n";
+
+fn judged_within_its_own_trust_time(requirement: &str, chain: &Chain) {
+    let executable = costly_to_judge_yet_valid(chain);
+    let archive = tar_archive(&[Entry::file("signed.exe", &executable)]);
+    let (directory, _) = root_trusted(
+        "executable-signatures-trust-time",
+        chain,
+        Some(BUILT_WHILE_VALID),
+    );
+    let databases = directory.join("databases");
+    let whole_file = format!(
+        "{}:{}:{}\n",
+        lowercase_hex(&md5::Md5::digest(&executable)),
+        executable.len(),
+        HASH_DETECTION.trim_end_matches(".UNOFFICIAL")
+    );
+    write_file(&databases.join("local.hdb"), whole_file.as_bytes()).unwrap();
+    write_file(
+        &databases.join("expression.ldb"),
+        EXPRESSION_AT_THE_START.as_bytes(),
+    )
+    .unwrap();
+    let compiled = compile(&databases, &directory, "trust-time").unwrap();
+    for (input, case) in [(&executable, "an executable"), (&archive, "a TAR member")] {
+        let scanned = |trust: &str, trust_time: &str, scan_time: &str| {
+            let scanned = native_scan(
+                &compiled.image,
+                &directory,
+                &[
+                    format!("--matching.certificate-trust={trust}"),
+                    format!("--limits.certificate-trust-time={trust_time}"),
+                    format!("--limits.scan-time={scan_time}"),
+                    "--matching.every-match=true".to_owned(),
+                ],
+                input,
+            );
+            let mut detections = native_detections(&scanned);
+            detections.sort();
+            detections
+        };
+        let its_own = [EXPRESSION_DETECTION, HASH_DETECTION, MARKER].map(str::to_owned);
+        let trusted = scanned("true", "unbounded", "unbounded");
+        assert!(
+            !trusted.contains(&its_own[0]) && !trusted.contains(&its_own[1]),
+            "{requirement}: {case} costly to judge is trusted when its trust time allows the judgement: {trusted:?}"
+        );
+        let untrusted = scanned("false", "unbounded", "unbounded");
+        assert!(
+            its_own.iter().all(|name| untrusted.contains(name)),
+            "{requirement}: {case} scanned with trust off: {untrusted:?}"
+        );
+        for scan_time in SCAN_TIMES_FROM_TIGHT_TO_UNBOUNDED {
+            assert_eq!(
+                scanned(
+                    "true",
+                    TRUST_TIME_TOO_SHORT_FOR_A_COSTLY_JUDGEMENT,
+                    scan_time
+                ),
+                scanned(
+                    "false",
+                    TRUST_TIME_TOO_SHORT_FOR_A_COSTLY_JUDGEMENT,
+                    scan_time
+                ),
+                "{requirement}: {case} whose judgement outlasts its trust time is scanned as with trust off, at a scan time of {scan_time}"
+            );
+        }
+    }
+}
+
+const PADDING_COPIES: usize = 2_000;
+const TIGHTEST_REGULAR_EXPRESSION_STEPS: &str = "1";
+const READS_PER_SCANNED_BYTE_FROM_TIGHT: [u32; 3] = [1, 2, 3];
+
+fn padded_with_a_wrong_file_digest(chain: &Chain) -> Vec<u8> {
+    let executable = unsigned_executable();
+    let mut padded: Vec<&Certificate> = std::iter::repeat_n(&chain.leaf, PADDING_COPIES).collect();
+    padded.push(&chain.intermediate);
+    let mut signed_data = SignedData::embedding(&padded);
+    let mut wrong_digest = authenticode_sha256(&executable);
+    wrong_digest[0] ^= 0xff;
+    signed_data.file_digest = wrong_digest;
+    signed_data.signer_info =
+        Some(by_the_leaf(chain).signer_info(&indirect_data_contents(&signed_data.file_digest)));
+    with_certificate_table(
+        executable,
+        &certificate_table(
+            CertificateTableHeader::default(),
+            &signed_data.content_info(),
+        ),
+    )
+}
+
+const COPIES_PAST_THE_TOP_OF_THE_STORE: usize = 2_000;
+
+fn untrusted_beside_a_spill_space_note(requirement: &str, chain: &Chain) {
+    let (directory, compiled) = root_trusted(
+        "executable-signatures-trust-spill-space-note",
+        chain,
+        Some(BUILT_WHILE_VALID),
+    );
+    let mut copies: Vec<&Certificate> =
+        std::iter::repeat_n(&chain.leaf, COPIES_PAST_THE_TOP_OF_THE_STORE).collect();
+    copies.push(&chain.intermediate);
+    let signed = signed_with(&copies, &by_the_leaf(chain));
+    let settings = [
+        "--memory.produced-bytes=0B".to_owned(),
+        "--spill.space=0B".to_owned(),
+    ];
+    alike_but_for_a_trust_note(
+        requirement,
+        "an executable whose certificate table the spill cannot keep a copy of",
+        SPILL_SPACE_NAMED,
+        (&compiled.image, &directory),
+        &settings,
+        &signed,
+    );
+}
+
+fn untrusted_files_alike_with_trust_on_and_off(requirement: &str, chain: &Chain) {
+    let (directory, _) = root_trusted(
+        "executable-signatures-trust-leaves-no-trace",
+        chain,
+        Some(BUILT_WHILE_VALID),
+    );
+    let databases = directory.join("databases");
+    let member = format!(
+        "{}:{}:{}\n",
+        lowercase_hex(&md5::Md5::digest(MEMBER)),
+        MEMBER.len(),
+        MEMBER_DETECTION.trim_end_matches(".UNOFFICIAL")
+    );
+    write_file(&databases.join("member.hdb"), member.as_bytes()).unwrap();
+    write_file(
+        &databases.join("exhausting.ldb"),
+        COSTLY_EXPRESSION_ARMED_BY_A_TABLE.as_bytes(),
+    )
+    .unwrap();
+    let compiled = compile(&databases, &directory, "no-trace").unwrap();
+    let mut not_embedded = chain.leaf.clone();
+    not_embedded.serial = vec![0x55];
+    let (blocking_directory, with_a_blocking_rule) = databases_beside(
+        &directory,
+        "with-a-blocking-rule",
+        &[(
+            "blocking.crb",
+            blocking_line(&Rule {
+                name: "Test.Block.NotEmbedded",
+                certificate: &not_embedded,
+                serial: Serial::Compared,
+            }),
+        )],
+    );
+
+    let cases = cases_trust_must_leave_no_trace_on(chain);
+    for (image, image_directory, loaded) in [
+        (
+            compiled.image.as_path(),
+            directory.as_path(),
+            "no blocking rule",
+        ),
+        (
+            with_a_blocking_rule.as_path(),
+            blocking_directory.as_path(),
+            "a blocking rule",
+        ),
+    ] {
+        for (case, settings, input) in &cases {
+            alike_with_trust_on_and_off(
+                requirement,
+                &format!("{case}, with {loaded} loaded"),
+                (image, image_directory),
+                settings,
+                input,
+            );
+        }
+    }
+}
+
+const OBJECTS_BUT_FOR_THE_TABLE: usize = 3;
+
+fn a_trusted_executable_spends_none_of_the_file_limit(requirement: &str, chain: &Chain) {
+    let (directory, _) = root_trusted(
+        "executable-signatures-trust-spends-no-file-count",
+        chain,
+        Some(BUILT_WHILE_VALID),
+    );
+    let databases = directory.join("databases");
+    let member = format!(
+        "{}:{}:{}\n",
+        lowercase_hex(&md5::Md5::digest(MEMBER)),
+        MEMBER.len(),
+        MEMBER_DETECTION.trim_end_matches(".UNOFFICIAL")
+    );
+    write_file(&databases.join("member.hdb"), member.as_bytes()).unwrap();
+    let compiled = compile(&databases, &directory, "no-file-count").unwrap();
+    let signed = signed_with(&[&chain.leaf, &chain.intermediate], &by_the_leaf(chain));
+    let archive = tar_archive(&[
+        Entry::file("signed.exe", &signed),
+        Entry::file("member", MEMBER),
+    ]);
+    let at_the_file_limit = [
+        format!("--limits.files={OBJECTS_BUT_FOR_THE_TABLE}"),
+        "--matching.every-match=true".to_owned(),
+    ];
+    for trust in ["true", "false"] {
+        let mut settings = at_the_file_limit.to_vec();
+        settings.push(format!("--matching.certificate-trust={trust}"));
+        let scanned = native_scan(&compiled.image, &directory, &settings, &archive);
+        assert!(
+            native_detections(&scanned).contains(&MEMBER_DETECTION.to_owned()),
+            "{requirement}: a member after a trusted executable, at a file limit with no room for its certificate table, is detected with trust {trust}: {scanned}"
+        );
+    }
+    let trusting = native_scan(&compiled.image, &directory, &at_the_file_limit, &signed);
+    assert!(
+        native_detections(&trusting).is_empty(),
+        "{requirement}: the executable alone is trusted: {trusting}"
+    );
+}
+
+type UntrustedCase = (String, Vec<String>, Vec<u8>);
+
+fn cases_trust_must_leave_no_trace_on(chain: &Chain) -> Vec<UntrustedCase> {
+    let padded_executable = padded_with_a_wrong_file_digest(chain);
+    let padded = tar_archive(&[
+        Entry::file("padded.exe", &padded_executable),
+        Entry::file("member", MEMBER),
+    ]);
+    let signed = signed_with(&[&chain.leaf, &chain.intermediate], &by_the_leaf(chain));
+    let mut signing = by_the_leaf(chain);
+    signing.unauthenticated = vec![attribute(
+        UNKNOWN_ATTRIBUTE,
+        &element(
+            OCTET_STRING,
+            &vec![b'a'; RUN_THE_EXPRESSION_BACKTRACKS_OVER],
+        ),
+    )];
+    let armed = signed_with(&[&chain.leaf, &chain.intermediate], &signing);
+    let mut cases: Vec<UntrustedCase> = SCAN_TIMES_FROM_TIGHT_TO_UNBOUNDED
+        .iter()
+        .map(|scan_time| {
+            (
+                format!("a TAR whose padded certificate set comes before a detected member, at a scan time of {scan_time}"),
+                vec![format!("--limits.scan-time={scan_time}")],
+                padded.clone(),
+            )
+        })
+        .collect();
+    cases.push((
+        "a signed executable at limits.files=1, whose table may not be pushed".to_owned(),
+        vec!["--limits.files=1".to_owned()],
+        signed,
+    ));
+    cases.push((
+        "a signed executable whose table trips a regular expression's step bound".to_owned(),
+        vec![format!(
+            "--limits.regular-expression-steps={TIGHTEST_REGULAR_EXPRESSION_STEPS}"
+        )],
+        armed,
+    ));
+    for reads in READS_PER_SCANNED_BYTE_FROM_TIGHT {
+        cases.push((
+            format!("a padded executable read at most {reads} times its own size"),
+            vec![
+                format!("--limits.scan-size={}B", padded_executable.len()),
+                format!("--limits.reads-per-scanned-byte={reads}"),
+            ],
+            padded_executable.clone(),
+        ));
+    }
+    cases
+}
+
+const NOTHING_PRODUCED_IS_HELD: &str = "--memory.produced-bytes=0B";
+
+fn pdf_with_a_flated_stream_of(contents: &[u8]) -> Vec<u8> {
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(contents).unwrap();
+    let flated = encoder.finish().unwrap();
+    let mut document = b"%PDF-1.4\n1 0 obj\n<< /Filter /FlateDecode /Length ".to_vec();
+    document.extend_from_slice(format!("{} >>\nstream\n", flated.len()).as_bytes());
+    document.extend_from_slice(&flated);
+    document.extend_from_slice(b"\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n");
+    document
+}
+
+fn an_executable_in_a_stream_produced_again_is_scanned_as_with_trust_off(
+    requirement: &str,
+    chain: &Chain,
+) {
+    let signed = signed_with(&[&chain.leaf, &chain.intermediate], &by_the_leaf(chain));
+    let document = pdf_with_a_flated_stream_of(&signed);
+    let (directory, compiled) = root_trusted(
+        "executable-signatures-trust-produced-again",
+        chain,
+        Some(BUILT_WHILE_VALID),
+    );
+    let not_trusting = native_scan(
+        &compiled.image,
+        &directory,
+        &["--matching.certificate-trust=false".to_owned()],
+        &document,
+    );
+    assert!(
+        native_detections(&not_trusting).contains(&MARKER.to_owned()),
+        "{requirement}: an executable in a stream is reached and detected with trust off: {not_trusting}"
+    );
+    let held = native_scan(&compiled.image, &directory, &[], &document);
+    assert!(
+        native_detections(&held).is_empty(),
+        "{requirement}: an executable in a stream held whole is trusted: {held}"
+    );
+    assert_eq!(
+        held["verdict"], "clean",
+        "{requirement}: an executable in a stream held whole is trusted: {held}"
+    );
+    let produced_again = native_scan(
+        &compiled.image,
+        &directory,
+        &[NOTHING_PRODUCED_IS_HELD.to_owned()],
+        &document,
+    );
+    assert!(
+        native_detections(&produced_again).contains(&MARKER.to_owned()),
+        "{requirement}: an executable whose bytes would be produced again is not judged for trust and is scanned: {produced_again}"
+    );
+    for scan_time in SCAN_TIMES_FROM_TIGHT_TO_UNBOUNDED {
+        alike_with_trust_on_and_off(
+            requirement,
+            &format!("an executable in a stream produced again, at a scan time of {scan_time}"),
+            (&compiled.image, &directory),
+            &[
+                NOTHING_PRODUCED_IS_HELD.to_owned(),
+                format!("--limits.scan-time={scan_time}"),
+            ],
+            &document,
+        );
+    }
+}
+
+const COSTLY_EXPRESSION_ARMED_BY_A_TABLE: &str =
+    "Test.Exhausting;Target:0;0&1;4:00020200;0/(a+)+\\1b/\n";
+const RUN_THE_EXPRESSION_BACKTRACKS_OVER: usize = 4096;
+const MEMBER_DETECTION: &str = "Test.Member.UNOFFICIAL";
+const MEMBER: &[u8] = b"a member scanned after the signed executable";
+const SCAN_TIME_FOR_BOTH_MEMBERS: &str = "200ms";
+const TRUST_TIME_THE_TABLE_OUTLASTS: &str = "50ms";
+
+fn a_table_arming_a_costly_expression_leaves_a_later_member_detected(
+    requirement: &str,
+    chain: &Chain,
+) {
+    let mut signing = by_the_leaf(chain);
+    signing.unauthenticated = vec![attribute(
+        UNKNOWN_ATTRIBUTE,
+        &element(
+            OCTET_STRING,
+            &vec![b'a'; RUN_THE_EXPRESSION_BACKTRACKS_OVER],
+        ),
+    )];
+    let armed = signed_with(&[&chain.leaf, &chain.intermediate], &signing);
+    let later = signed_with(&[&chain.leaf, &chain.intermediate], &by_the_leaf(chain));
+    let archive = tar_archive(&[
+        Entry::file("signed.exe", &armed),
+        Entry::file("member", MEMBER),
+        Entry::file("later.exe", &later),
+    ]);
+    let (directory, _) = root_trusted(
+        "executable-signatures-trust-costly-table",
+        chain,
+        Some(BUILT_WHILE_VALID),
+    );
+    let databases = directory.join("databases");
+    let member = format!(
+        "{}:{}:{}\n",
+        lowercase_hex(&md5::Md5::digest(MEMBER)),
+        MEMBER.len(),
+        MEMBER_DETECTION.trim_end_matches(".UNOFFICIAL")
+    );
+    let later_scanned = format!(
+        "{}:{}:{}\n",
+        lowercase_hex(&md5::Md5::digest(&later)),
+        later.len(),
+        LATER_DETECTION.trim_end_matches(".UNOFFICIAL")
+    );
+    write_file(
+        &databases.join("member.hdb"),
+        format!("{member}{later_scanned}").as_bytes(),
+    )
+    .unwrap();
+    write_file(
+        &databases.join("exhausting.ldb"),
+        COSTLY_EXPRESSION_ARMED_BY_A_TABLE.as_bytes(),
+    )
+    .unwrap();
+    let compiled = compile(&databases, &directory, "costly-table").unwrap();
+    let detected_with_trust = |trust: &str, input: &[u8]| {
+        let scanned = native_scan(
+            &compiled.image,
+            &directory,
+            &[
+                format!("--matching.certificate-trust={trust}"),
+                format!("--limits.certificate-trust-time={TRUST_TIME_THE_TABLE_OUTLASTS}"),
+                format!("--limits.scan-time={SCAN_TIME_FOR_BOTH_MEMBERS}"),
+                "--limits.regular-expression-steps=unbounded".to_owned(),
+                "--matching.every-match=true".to_owned(),
+            ],
+            input,
+        );
+        native_detections(&scanned)
+    };
+    assert!(
+        detected_with_trust("false", &archive).contains(&MEMBER_DETECTION.to_owned()),
+        "{requirement}: the later member is detected with trust off"
+    );
+    let with_trust = detected_with_trust("true", &archive);
+    assert!(
+        with_trust.contains(&MEMBER_DETECTION.to_owned()),
+        "{requirement}: a certificate table arming a costly expression spends only the trust time, and the later member is still detected: {with_trust:?}"
+    );
+    assert!(
+        !detected_with_trust("true", &later).contains(&LATER_DETECTION.to_owned()),
+        "{requirement}: the later signed executable alone is trusted"
+    );
+    assert!(
+        with_trust.contains(&LATER_DETECTION.to_owned()),
+        "{requirement}: once the first table has spent the scan's trust time, a later signed executable is not trusted and is scanned: {with_trust:?}"
+    );
+}
+
+const LATER_DETECTION: &str = "Test.Later.UNOFFICIAL";
+
+const SCAN_TIMES_FROM_TIGHT_TO_UNBOUNDED: [&str; 7] =
+    ["1ms", "2ms", "3ms", "5ms", "10ms", "50ms", "unbounded"];
+
+fn blocked_alike_with_trust_on_and_off(requirement: &str, chain: &Chain) {
+    let mut blocked_leaf = chain.leaf.clone();
+    blocked_leaf.serial = vec![0x77];
+    let block = Rule {
+        name: "Test.Block.Leaf",
+        certificate: &blocked_leaf,
+        serial: Serial::Compared,
+    };
+    let (directory, compiled) = trust_databases(
+        "executable-signatures-trust-blocked-alike",
+        &format!(
+            "{}{}",
+            trusting_line("Test.Trust.Root", &chain.root, "1;1;1"),
+            blocking_line(&block)
+        ),
+        Some(BUILT_WHILE_VALID),
+    );
+    let costly = costly_to_judge_yet_valid(chain);
+    let blocked = signed_with(
+        &[&blocked_leaf, &chain.intermediate],
+        &by_the_leaf_certificate(&blocked_leaf),
+    );
+    let (trusting_directory, trusting) = root_trusted(
+        "executable-signatures-trust-blocked-alike-unblocked",
+        chain,
+        Some(BUILT_WHILE_VALID),
+    );
+    assert!(
+        trusted(&trusting_directory, &trusting.image, &blocked),
+        "{requirement}: the executable whose leaf is blocked is trusted with only the trusting rule"
+    );
+    let archive = tar_archive(&[
+        Entry::file("costly.exe", &costly),
+        Entry::file("blocked.exe", &blocked),
+    ]);
+    for (input, case) in [
+        (&blocked, "an executable"),
+        (
+            &archive,
+            "a TAR whose blocked member follows one costly to judge",
+        ),
+    ] {
+        for scan_time in SCAN_TIMES_FROM_TIGHT_TO_UNBOUNDED {
+            let blocked_with_trust = |trust: &str| {
+                let scanned = native_scan(
+                    &compiled.image,
+                    &directory,
+                    &[
+                        format!("--matching.certificate-trust={trust}"),
+                        "--matching.every-match=true".to_owned(),
+                        format!("--limits.scan-time={scan_time}"),
+                    ],
+                    input,
+                );
+                native_detections(&scanned).contains(&block.name.to_owned())
+            };
+            let (with_trust, without_trust) =
+                (blocked_with_trust("true"), blocked_with_trust("false"));
+            assert_eq!(
+                with_trust, without_trust,
+                "{requirement}: {case} is blocked alike with trust on and off at a scan time of {scan_time}"
+            );
+            if input == &blocked || scan_time == "unbounded" {
+                assert!(
+                    with_trust && without_trust,
+                    "{requirement}: {case} is blocked with trust on and off at a scan time of {scan_time}"
+                );
+            }
+        }
+    }
+}
+
+fn held_and_blocked(requirement: &str, chain: &Chain) {
+    let signed = signed_with(&[&chain.leaf, &chain.intermediate], &by_the_leaf(chain));
+    let block = Rule {
+        name: "Test.Block.Intermediate",
+        certificate: &chain.intermediate,
+        serial: Serial::Compared,
+    };
+    let rules = format!(
+        "{}{}",
+        trusting_line("Test.Trust.Root", &chain.root, "1;1;1"),
+        blocking_line(&block)
+    );
+    let (directory, compiled) = trust_databases(
+        "executable-signatures-trust-blocked",
+        &rules,
+        Some(BUILT_WHILE_VALID),
+    );
+    let (verdict, names) = verdict_and_detections(&directory, &compiled.image, &signed);
+    assert_eq!(verdict, "strong_indicator", "{requirement}: blocked");
+    assert_eq!(
+        names,
+        sorted(&["Test.Block.Intermediate", MARKER]),
+        "{requirement}: an executable that embeds a blocked certificate"
+    );
+
+    let (directory, compiled) = root_trusted(
+        "executable-signatures-trust-held",
+        chain,
+        Some(BUILT_WHILE_VALID),
+    );
+    let archive = zip_archive(&[
+        Member::deflated("signed.exe", &signed),
+        Member::deflated("other.bin", b"PE\0\0 is not trusted here"),
+    ]);
+    let objects = reports(&directory, &compiled.image, &["--every-match"], &archive);
+    let names: Vec<String> = objects.iter().flat_map(detections).collect();
+    assert!(
+        !names.is_empty() && names.iter().all(|name| name == MARKER),
+        "{requirement}: the archive holding a trusted executable is scanned as usual: {names:?}"
+    );
+    let executable = objects
+        .iter()
+        .find(|object| object["type"] == "CL_TYPE_MSEXE")
+        .unwrap();
+    assert!(
+        detections(executable).is_empty(),
+        "{requirement}: the executable in the archive is trusted"
+    );
+}
+
+fn judged_at_the_scan_time_by_default(chain: &Chain) {
+    const REQUIREMENT: &str = "An Executable's Signer Must Be Valid At The Validity Moment";
+    let (directory, built_before_either_leaf_changed) = root_trusted(
+        "executable-signatures-moment-scan-time",
+        chain,
+        Some(BUILT_IN_2001),
+    );
+    let valid_now = Certificate {
+        not_before: (UTC_TIME, "200101000000Z"),
+        not_after: (GENERALIZED_TIME, "21500101000000Z"),
+        ..chain.leaf.clone()
+    };
+    let expired_now = Certificate {
+        not_before: (UTC_TIME, "000101000000Z"),
+        not_after: (UTC_TIME, "100101000000Z"),
+        ..chain.leaf.clone()
+    };
+    let issuer_valid_for_both = Certificate {
+        not_before: (UTC_TIME, "990101000000Z"),
+        not_after: (GENERALIZED_TIME, "21500101000000Z"),
+        ..chain.intermediate.clone()
+    };
+    let before_and_after_2010 = ["2005-01-01T00:00:00Z", "2011-01-01T00:00:00Z"];
+    for (leaf, verdict, at_the_build_time, at_the_fixed_moments, case) in [
+        (
+            &valid_now,
+            "clean",
+            "detected",
+            ["detected", "detected"],
+            "valid at the scan time",
+        ),
+        (
+            &expired_now,
+            "detected",
+            "clean",
+            ["clean", "detected"],
+            "expired at the scan time",
+        ),
+    ] {
+        let signed = signed_with(
+            &[leaf, &issuer_valid_for_both],
+            &by_the_leaf_certificate(leaf),
+        );
+        let image = &built_before_either_leaf_changed.image;
+        assert_eq!(
+            native_scan_as_set(image, &directory, &[], &signed)["verdict"],
+            verdict,
+            "{REQUIREMENT}: by default, a signer {case}"
+        );
+        assert_eq!(
+            native_scan(image, &directory, &[], &signed)["verdict"],
+            at_the_build_time,
+            "{REQUIREMENT}: set to the databases' recorded build time, the same signer judged in 2001"
+        );
+        for (moment, at_the_moment) in before_and_after_2010.into_iter().zip(at_the_fixed_moments) {
+            let verdicts: Vec<Value> = (0..2)
+                .map(|_| {
+                    native_scan_as_set(image, &directory, &[validity_time_setting(moment)], &signed)
+                        ["verdict"]
+                        .clone()
+                })
+                .collect();
+            assert_eq!(
+                verdicts, [at_the_moment; 2],
+                "{REQUIREMENT}: set to {moment}, a signer {case} gets the verdict of that moment on every run"
+            );
+        }
+        let reported = reports_at_the_moment_given(&directory, image, &["--every-match"], &signed);
+        assert_eq!(
+            reported[0]["verdict"],
+            if verdict == "clean" {
+                "trusted"
+            } else {
+                "strong_indicator"
+            },
+            "{REQUIREMENT}: the comparison report, by default, a signer {case}"
+        );
+    }
+}
+
+#[test]
+fn an_executables_signer_must_be_valid_at_the_validity_moment() {
+    const REQUIREMENT: &str = "An Executable's Signer Must Be Valid At The Validity Moment";
+    let chain = chain();
+    judged_at_the_scan_time_by_default(&chain);
+    let signed = signed_with(&[&chain.leaf, &chain.intermediate], &by_the_leaf(&chain));
+    let (expired_directory, built_after_expiry) = root_trusted(
+        "executable-signatures-moment-after",
+        &chain,
+        Some(BUILT_AFTER_EXPIRY),
+    );
+    judged_at_the_signed_databases_build_time(REQUIREMENT, &chain, &signed);
+    let (loose_directory, loose) = root_trusted("executable-signatures-moment-none", &chain, None);
+    assert!(
+        !trusted(&loose_directory, &loose.image, &signed),
+        "{REQUIREMENT}: with no moment"
+    );
+
+    let (valid_directory, built_while_valid) = root_trusted(
+        "executable-signatures-moment-valid",
+        &chain,
+        Some(BUILT_WHILE_VALID),
+    );
+    for (moment, verdict) in [(WHILE_VALID, "clean"), (AFTER_EXPIRY, "detected")] {
+        for (image, directory) in [
+            (&loose.image, &loose_directory),
+            (&built_after_expiry.image, &expired_directory),
+            (&built_while_valid.image, &valid_directory),
+        ] {
+            let scanned = native_scan(image, directory, &[validity_time_setting(moment)], &signed);
+            assert_eq!(
+                scanned["verdict"], verdict,
+                "{REQUIREMENT}: the moment set, {moment}"
+            );
+        }
+    }
+
+    for (moment, verdict) in [(WHILE_VALID, "trusted"), (AFTER_EXPIRY, "strong_indicator")] {
+        let reported = reports(
+            &loose_directory,
+            &loose.image,
+            &["--certificate-validity-time", moment, "--every-match"],
+            &signed,
+        );
+        assert_eq!(
+            reported[0]["verdict"], verdict,
+            "{REQUIREMENT}: the moment given to the comparison report, {moment}"
+        );
+    }
+
+    countersigned(REQUIREMENT, &chain);
+    signing_times_read_within_their_field(REQUIREMENT, &chain);
+    valid_only_where_every_reading_of_the_validity_holds(REQUIREMENT, &chain);
+    valid_only_where_it_holds_in_every_time_zone(REQUIREMENT, &chain);
+}
+
+const LEAF_VALID_FROM_2020_AT_MIDNIGHT: i64 = 1_577_836_800;
+const HOURS_AHEAD_OF_UTC_OF_THE_ZONE_FIRST_TO_REACH_A_TIME: i64 = 14;
+
+fn valid_only_where_it_holds_in_every_time_zone(requirement: &str, chain: &Chain) {
+    let leaf = Certificate {
+        not_before: (UTC_TIME, "200101000000Z"),
+        not_after: (UTC_TIME, "201231000000Z"),
+        ..chain.leaf.clone()
+    };
+    let issuer = Certificate {
+        not_before: (UTC_TIME, "990101000000Z"),
+        not_after: (GENERALIZED_TIME, "21500101000000Z"),
+        ..chain.intermediate.clone()
+    };
+    let signed = signed_with(&[&leaf, &issuer], &by_the_leaf_certificate(&leaf));
+    let (directory, compiled) = root_trusted("executable-signatures-validity-zones", chain, None);
+    for (moment, verdict, case) in [
+        (
+            "2020-01-01T11:59:59Z",
+            "strong_indicator",
+            "a second before its start has passed in every time zone",
+        ),
+        (
+            "2020-01-01T12:00:00Z",
+            "trusted",
+            "once its start has passed in every time zone",
+        ),
+        (
+            "2020-12-30T10:00:00Z",
+            "trusted",
+            "until its end is reached in the first time zone",
+        ),
+        (
+            "2020-12-30T10:00:01Z",
+            "strong_indicator",
+            "a second after its end is reached in the first time zone",
+        ),
+    ] {
+        let reported = reports(
+            &directory,
+            &compiled.image,
+            &["--certificate-validity-time", moment, "--every-match"],
+            &signed,
+        );
+        assert_eq!(
+            reported[0]["verdict"], verdict,
+            "{requirement}: a signer valid from 2020-01-01 to 2020-12-31 at midnight, at {moment}, {case}"
+        );
+    }
+
+    let directly_trusted = signed_with(&[&leaf], &by_the_leaf_certificate(&leaf));
+    let starts_in_every_zone_no_earlier_than = LEAF_VALID_FROM_2020_AT_MIDNIGHT
+        - HOURS_AHEAD_OF_UTC_OF_THE_ZONE_FIRST_TO_REACH_A_TIME * 60 * 60;
+    for (rule_starts, trusts, case) in [
+        (
+            starts_in_every_zone_no_earlier_than,
+            true,
+            "as early as the certificate's start in the first time zone",
+        ),
+        (
+            starts_in_every_zone_no_earlier_than + 1,
+            false,
+            "a second later than the certificate's start in the first time zone",
+        ),
+    ] {
+        let rule = format!(
+            "Test.Trust.Leaf;1;{};;{};010001;1;0;0;{rule_starts};;\n",
+            subject_identifier(&leaf),
+            leaf.modulus_hex()
+        );
+        let (directory, compiled) = trust_databases(
+            &format!("executable-signatures-validity-zones-rule-{rule_starts}"),
+            &rule,
+            None,
+        );
+        let reported = reports(
+            &directory,
+            &compiled.image,
+            &[
+                "--certificate-validity-time",
+                "2020-06-01T00:00:00Z",
+                "--every-match",
+            ],
+            &directly_trusted,
+        );
+        if trusts {
+            assert_eq!(
+                reported[0]["verdict"], "trusted",
+                "{requirement}: a rule starting {case}"
+            );
+        } else {
+            assert_eq!(
+                (reported[0]["verdict"].as_str(), detections(&reported[0])),
+                (Some("strong_indicator"), vec![MARKER.to_owned()]),
+                "{requirement}: a rule starting {case} leaves the executable scanned as any other"
+            );
+        }
+    }
+}
+
+fn valid_only_where_every_reading_of_the_validity_holds(requirement: &str, chain: &Chain) {
+    let (directory, compiled) =
+        root_trusted("executable-signatures-validity-readings", chain, None);
+    let issuer_valid_throughout = Certificate {
+        not_before: (UTC_TIME, "990101000000Z"),
+        not_after: (GENERALIZED_TIME, "21500101000000Z"),
+        ..chain.intermediate.clone()
+    };
+    let issuer_ended_in_2005_as_written = Certificate {
+        not_before: (UTC_TIME, "990101000000Z"),
+        not_after: (GENERALIZED_TIME, "20051231000000Z"),
+        ..chain.intermediate.clone()
+    };
+    for (issuer, not_before, not_after, moment, verdict, case) in [
+        (
+            &issuer_valid_throughout,
+            (GENERALIZED_TIME, "20200101000000Z"),
+            (GENERALIZED_TIME, "21500101000000Z"),
+            "2026-06-01T00:00:00Z",
+            "trusted",
+            "a signer valid at the moment however its years are read",
+        ),
+        (
+            &issuer_valid_throughout,
+            (GENERALIZED_TIME, "20990101000000Z"),
+            (GENERALIZED_TIME, "21500101000000Z"),
+            "2026-06-01T00:00:00Z",
+            "strong_indicator",
+            "a signer whose validity starts in 2099 as written and in 2020 with its year read from its first two digits twice",
+        ),
+        (
+            &issuer_valid_throughout,
+            (UTC_TIME, "190101000000Z"),
+            (GENERALIZED_TIME, "20201231000000Z"),
+            "2020-06-01T00:00:00Z",
+            "trusted",
+            "a signer whose validity ends at the end of 2020 however its year is read",
+        ),
+        (
+            &issuer_valid_throughout,
+            (UTC_TIME, "190101000000Z"),
+            (GENERALIZED_TIME, "20051231000000Z"),
+            "2020-06-01T00:00:00Z",
+            "strong_indicator",
+            "a signer whose validity ends in 2005 as written and at the end of 2020 with its year read from its first two digits twice",
+        ),
+        (
+            &issuer_ended_in_2005_as_written,
+            (UTC_TIME, "190101000000Z"),
+            (UTC_TIME, "301231000000Z"),
+            "2020-06-01T00:00:00Z",
+            "strong_indicator",
+            "a signer issued in 2019 by a certificate whose validity ends in 2005 as written and at the end of 2020 with its year read from its first two digits twice",
+        ),
+        (
+            &issuer_valid_throughout,
+            (UTC_TIME, "1901010000Z"),
+            (UTC_TIME, "301231000000Z"),
+            "2020-06-01T00:00:00Z",
+            "strong_indicator",
+            "a signer whose validity starts at a UTCTime written without seconds",
+        ),
+        (
+            &issuer_valid_throughout,
+            (UTC_TIME, "190101000000Z"),
+            (GENERALIZED_TIME, "203012310000Z"),
+            "2020-06-01T00:00:00Z",
+            "strong_indicator",
+            "a signer whose validity ends at a GeneralizedTime written without seconds",
+        ),
+    ] {
+        let leaf = Certificate {
+            not_before,
+            not_after,
+            ..chain.leaf.clone()
+        };
+        let signed = signed_with(&[&leaf, issuer], &by_the_leaf_certificate(&leaf));
+        let reported = reports(
+            &directory,
+            &compiled.image,
+            &["--certificate-validity-time", moment, "--every-match"],
+            &signed,
+        );
+        assert_eq!(
+            reported[0]["verdict"], verdict,
+            "{requirement}: at {moment}, {case}"
+        );
+    }
+}
+
+const PINNED_BYTECODE_DATABASE: [&str; 2] = ["bytecode.cvd", "bytecode-339.cvd.sign"];
+const PINNED_DAILY_DATABASE: [&str; 2] = ["daily.cvd", "daily-28165.cvd.sign"];
+const ENDS_BETWEEN_THE_PINNED_BUILD_TIMES: (u8, &str) = (UTC_TIME, "260101000000Z");
+
+fn with_databases(
+    test: &str,
+    chain: &Chain,
+    pinned: &[[&str; 2]],
+    unsigned_built: Option<u64>,
+) -> (PathBuf, CompiledImage) {
+    let directory = scratch_directory(test).unwrap();
+    let databases = directory.join("databases");
+    std::fs::create_dir(&databases).unwrap();
+    write_file(&databases.join("types.ftm"), FILE_TYPES.as_bytes()).unwrap();
+    write_file(&databases.join("local.ndb"), MARKER_SIGNATURE.as_bytes()).unwrap();
+    write_file(
+        &databases.join("local.crb"),
+        trusting_line("Test.Trust.Root", &chain.root, "1;1;1").as_bytes(),
+    )
+    .unwrap();
+    let source = pinned_databases().unwrap();
+    for name in pinned.iter().flatten() {
+        std::fs::copy(source.join(name), databases.join(name)).unwrap();
+    }
+    if let Some(built) = unsigned_built {
+        let container = unsigned_container(
+            "unofficial",
+            &[("unofficial.ndb", UNRELATED_SIGNATURE.as_bytes())],
+            built,
+        );
+        write_file(&databases.join("unofficial.cud"), &container).unwrap();
+    }
+    let compiled = compile(&databases, &directory, "signed-build-time").unwrap();
+    if unsigned_built.is_some() {
+        let loaded = compiled.account["databases"].as_array().unwrap();
+        assert!(
+            loaded
+                .iter()
+                .any(|database| database["name"] == "unofficial"
+                    && database["provenance"] == "unsigned container"),
+            "the unsigned database is compiled in: {loaded:?}"
+        );
+    }
+    (directory, compiled)
+}
+
+fn trusted_at_the_databases_build_time(directory: &Path, image: &Path, contents: &[u8]) -> bool {
+    let reported = reports(
+        directory,
+        image,
+        &[
+            VALIDITY_MOMENT_OPTION,
+            AT_THE_DATABASES_BUILD_TIME,
+            "--every-match",
+        ],
+        contents,
+    );
+    reported[0]["verdict"] == "trusted"
+}
+
+fn judged_at_the_signed_databases_build_time(requirement: &str, chain: &Chain, signed: &[u8]) {
+    let ends_in_2026 = Certificate {
+        not_after: ENDS_BETWEEN_THE_PINNED_BUILD_TIMES,
+        ..chain.leaf.clone()
+    };
+    let signed_until_2026 = signed_with(
+        &[&ends_in_2026, &chain.intermediate],
+        &by_the_leaf_certificate(&ends_in_2026),
+    );
+    let countersigned = signed_with(
+        &[&chain.leaf, &chain.intermediate, &chain.stamper],
+        &Signing {
+            countersigning: Some(Countersigning::by(
+                &chain.stamper,
+                STAMPING_KEY,
+                SIGNED_WHILE_VALID,
+            )),
+            ..by_the_leaf(chain)
+        },
+    );
+    for (test, pinned, unsigned_built, contents, trusts, case) in [
+        (
+            "executable-signatures-moment-signed",
+            &[PINNED_BYTECODE_DATABASE][..],
+            None,
+            signed,
+            true,
+            "a signer valid at the signed database's build time",
+        ),
+        (
+            "executable-signatures-moment-signed-newest",
+            &[PINNED_BYTECODE_DATABASE, PINNED_DAILY_DATABASE][..],
+            None,
+            &signed_until_2026[..],
+            false,
+            "a signer expired at the newest signed database's build time, though valid at an older one's",
+        ),
+        (
+            "executable-signatures-moment-unsigned-only",
+            &[][..],
+            Some(BUILT_WHILE_VALID),
+            signed,
+            false,
+            "an unsigned database's build time, with no signed database, never counts",
+        ),
+        (
+            "executable-signatures-moment-unsigned-only-countersigned",
+            &[][..],
+            Some(BUILT_WHILE_VALID),
+            &countersigned[..],
+            true,
+            "a legacy countersignature that verifies trusts at any moment, with no signed build time recorded",
+        ),
+        (
+            "executable-signatures-moment-unsigned-later",
+            &[PINNED_BYTECODE_DATABASE][..],
+            Some(BUILT_AFTER_EXPIRY),
+            signed,
+            true,
+            "a later build time in an unsigned database does not move the moment",
+        ),
+    ] {
+        let (directory, compiled) = with_databases(test, chain, pinned, unsigned_built);
+        assert_eq!(
+            trusted_at_the_databases_build_time(&directory, &compiled.image, contents),
+            trusts,
+            "{requirement}: {case}"
+        );
+    }
+}
+
+const SIGNING_TIMES_AND_WHETHER_THEY_TRUST: [((u8, &str), bool, &str); 18] = [
+    ((UTC_TIME, "250101000000Z"), true, "a whole signing time"),
+    (
+        (UTC_TIME, "2501010000Z"),
+        false,
+        "a signing time without seconds",
+    ),
+    (
+        (UTC_TIME, "250101000000Z0"),
+        false,
+        "a signing time with a byte after it",
+    ),
+    (
+        (UTC_TIME, "250101000000"),
+        false,
+        "a signing time without its Z",
+    ),
+    ((UTC_TIME, "2501010000"), false, "a signing time cut short"),
+    ((UTC_TIME, ""), false, "an empty signing time"),
+    (
+        (GENERALIZED_TIME, "20250101120000Z"),
+        true,
+        "a generalized signing time within the signer's validity",
+    ),
+    (
+        (GENERALIZED_TIME, "202501011200Z"),
+        false,
+        "a generalized signing time without seconds",
+    ),
+    (
+        (GENERALIZED_TIME, "20350101120000Z"),
+        false,
+        "a generalized signing time after the signer's validity, in the same century",
+    ),
+    (
+        (GENERALIZED_TIME, "20AB0101120000Z"),
+        false,
+        "a generalized signing time whose year is not digits",
+    ),
+    (
+        (UTC_TIME, "240229120000Z"),
+        true,
+        "a signing time on 29 February of a leap year",
+    ),
+    (
+        (UTC_TIME, "250228235959Z"),
+        true,
+        "a signing time on the last moment of February",
+    ),
+    (
+        (UTC_TIME, "250229120000Z"),
+        false,
+        "a signing time on 29 February of a common year",
+    ),
+    (
+        (UTC_TIME, "250230120000Z"),
+        false,
+        "a signing time on 30 February",
+    ),
+    (
+        (UTC_TIME, "250431120000Z"),
+        false,
+        "a signing time on 31 April",
+    ),
+    (
+        (UTC_TIME, "251301120000Z"),
+        false,
+        "a signing time in a thirteenth month",
+    ),
+    (
+        (UTC_TIME, "250101240000Z"),
+        false,
+        "a signing time at hour 24",
+    ),
+    (
+        (GENERALIZED_TIME, "20250230120000Z"),
+        false,
+        "a generalized signing time on 30 February",
+    ),
+];
+
+fn signing_times_read_within_their_field(requirement: &str, chain: &Chain) {
+    let (directory, compiled) = root_trusted(
+        "executable-signatures-signing-time-field",
+        chain,
+        Some(BUILT_AFTER_EXPIRY),
+    );
+    let certificates = [&chain.leaf, &chain.intermediate, &chain.stamper];
+    for (signed_at, trusts, case) in SIGNING_TIMES_AND_WHETHER_THEY_TRUST {
+        let signing = Signing {
+            countersigning: Some(Countersigning::by(&chain.stamper, STAMPING_KEY, signed_at)),
+            ..by_the_leaf(chain)
+        };
+        assert_eq!(
+            trusted(
+                &directory,
+                &compiled.image,
+                &signed_with(&certificates, &signing)
+            ),
+            trusts,
+            "{requirement}: a countersignature with {case}"
+        );
+    }
+    let mut valid_from_2021 = chain.leaf.clone();
+    valid_from_2021.not_before = (UTC_TIME, "210101000000Z");
+    for (signed_at, trusts, case) in [
+        (
+            (UTC_TIME, "260101120000Z"),
+            true,
+            "2026, written as UTCTime",
+        ),
+        (
+            (GENERALIZED_TIME, "20260101120000Z"),
+            false,
+            "2026, written as GeneralizedTime, whose first two digits twice give 2020",
+        ),
+    ] {
+        let signing = Signing {
+            countersigning: Some(Countersigning::by(&chain.stamper, STAMPING_KEY, signed_at)),
+            ..by_the_leaf_certificate(&valid_from_2021)
+        };
+        assert_eq!(
+            trusted(
+                &directory,
+                &compiled.image,
+                &signed_with(
+                    &[&valid_from_2021, &chain.intermediate, &chain.stamper],
+                    &signing
+                )
+            ),
+            trusts,
+            "{requirement}: a signer valid from 2021 countersigned in {case}"
+        );
+    }
+}
+
+fn countersignatures_only_under_known_algorithms(requirement: &str, chain: &Chain) {
+    let (directory, compiled) = root_trusted(
+        "executable-signatures-countersignature-algorithm",
+        chain,
+        Some(BUILT_AFTER_EXPIRY),
+    );
+    let certificates = [&chain.leaf, &chain.intermediate, &chain.stamper];
+    for (signature_algorithm, trusts, case) in [
+        (RSA_ENCRYPTION, true, "RSA"),
+        (
+            UNKNOWN_SIGNATURE_ALGORITHM,
+            false,
+            "an algorithm Debar does not know",
+        ),
+    ] {
+        let signing = Signing {
+            countersigning: Some(Countersigning {
+                digest: SignerDigest::Sha512 { written_as: SHA512 },
+                signature_algorithm,
+                ..Countersigning::by(&chain.stamper, STAMPING_KEY, SIGNED_WHILE_VALID)
+            }),
+            ..by_the_leaf(chain)
+        };
+        assert_eq!(
+            trusted(
+                &directory,
+                &compiled.image,
+                &signed_with(&certificates, &signing)
+            ),
+            trusts,
+            "{requirement}: a SHA-512 countersignature signed under {case}"
+        );
+    }
+}
+
+fn countersigned(requirement: &str, chain: &Chain) {
+    let stamped_at = |signed_at| Signing {
+        countersigning: Some(Countersigning::by(&chain.stamper, STAMPING_KEY, signed_at)),
+        ..by_the_leaf(chain)
+    };
+    let certificates = [&chain.leaf, &chain.intermediate, &chain.stamper];
+    let stamped = signed_with(&certificates, &stamped_at(SIGNED_WHILE_VALID));
+    let stamped_late = signed_with(&certificates, &stamped_at(SIGNED_AFTER_EXPIRY));
+    let stamped_unverified = signed_with(
+        &certificates,
+        &Signing {
+            countersigning: Some(Countersigning::by(
+                &chain.stamper,
+                LEAF_KEY,
+                SIGNED_WHILE_VALID,
+            )),
+            ..by_the_leaf(chain)
+        },
+    );
+    let mut timestamp_token = by_the_leaf(chain);
+    timestamp_token.unauthenticated = vec![attribute(
+        TIMESTAMP_TOKEN_ATTRIBUTE,
+        &element(SEQUENCE, &[]),
+    )];
+    let with_a_token = signed_with(&certificates, &timestamp_token);
+    let expired_stamper = Certificate {
+        not_after: STAMPER_EXPIRED_BEFORE_SIGNING,
+        ..chain.stamper.clone()
+    };
+    let stamped_by_an_expired_stamper = signed_with(
+        &[&chain.leaf, &chain.intermediate, &expired_stamper],
+        &Signing {
+            countersigning: Some(Countersigning::by(
+                &expired_stamper,
+                STAMPING_KEY,
+                SIGNED_WHILE_VALID,
+            )),
+            ..by_the_leaf(chain)
+        },
+    );
+    let stamper_not_yet_valid = Certificate {
+        not_before: STAMPER_VALID_ONLY_AFTER_SIGNING,
+        ..chain.stamper.clone()
+    };
+    let stamped_before_the_stamper_was_valid = signed_with(
+        &[&chain.leaf, &chain.intermediate, &stamper_not_yet_valid],
+        &Signing {
+            countersigning: Some(Countersigning::by(
+                &stamper_not_yet_valid,
+                STAMPING_KEY,
+                SIGNED_WHILE_VALID,
+            )),
+            ..by_the_leaf(chain)
+        },
+    );
+    for (built, test) in [
+        (
+            Some(BUILT_AFTER_EXPIRY),
+            "executable-signatures-stamped-after",
+        ),
+        (None, "executable-signatures-stamped-none"),
+        (
+            Some(BUILT_WHILE_VALID),
+            "executable-signatures-stamped-valid",
+        ),
+    ] {
+        let (directory, compiled) = root_trusted(test, chain, built);
+        assert!(
+            trusted(&directory, &compiled.image, &stamped),
+            "{requirement}: countersigned, databases built at {built:?}"
+        );
+        assert!(
+            !trusted(&directory, &compiled.image, &stamped_late),
+            "{requirement}: countersigned outside the signer's validity, built at {built:?}"
+        );
+        assert!(
+            !trusted(&directory, &compiled.image, &stamped_unverified),
+            "{requirement}: a countersignature that does not verify, built at {built:?}"
+        );
+        assert!(
+            !trusted(&directory, &compiled.image, &stamped_by_an_expired_stamper),
+            "{requirement}: countersigned after the stamper's own validity ended, built at {built:?}"
+        );
+        assert!(
+            !trusted(
+                &directory,
+                &compiled.image,
+                &stamped_before_the_stamper_was_valid
+            ),
+            "{requirement}: countersigned before the stamper's own validity began, built at {built:?}"
+        );
+        assert_eq!(
+            trusted(&directory, &compiled.image, &with_a_token),
+            built == Some(BUILT_WHILE_VALID),
+            "{requirement}: an RFC 3161 timestamp, built at {built:?}"
+        );
+    }
+}
+
+#[test]
+fn a_certificate_embedded_again_counts_only_as_its_earlier_copy() {
+    const REQUIREMENT: &str = "A Certificate Embedded Again Counts Only As Its Earlier Copy";
+    let chain = chain();
+    let mut forged = chain.intermediate.clone();
+    forged.signed_with = Some(LEAF_KEY);
+    let (directory, compiled) = root_trusted(
+        "executable-signatures-copies",
+        &chain,
+        Some(BUILT_WHILE_VALID),
+    );
+    let good_first = signed_with(
+        &[&chain.leaf, &chain.intermediate, &forged],
+        &by_the_leaf(&chain),
+    );
+    let forged_first = signed_with(
+        &[&chain.leaf, &forged, &chain.intermediate],
+        &by_the_leaf(&chain),
+    );
+    assert!(
+        trusted(&directory, &compiled.image, &good_first),
+        "{REQUIREMENT}: a later copy that does not verify"
+    );
+    assert!(
+        !trusted(&directory, &compiled.image, &forged_first),
+        "{REQUIREMENT}: an earlier copy that does not verify"
+    );
+}
+
+fn root_key_with_exponent(exponent: u64) -> Option<TestKey> {
+    let private = BigUint::parse_bytes(ROOT_KEY.private_exponent.as_bytes(), 16)?;
+    let multiple_of_the_order = BigUint::from(0x0001_0001u32) * private - 1u32;
+    let inverse = BigUint::from(exponent).modinv(&multiple_of_the_order)?;
+    Some(TestKey {
+        modulus: ROOT_KEY.modulus,
+        private_exponent: Box::leak(lowercase_hex(&inverse.to_bytes_be()).into_boxed_str()),
+    })
+}
+
+fn root_with_exponent(chain: &Chain, exponent: &[u8], key: TestKey) -> Certificate {
+    let mut root = chain.root.clone();
+    root.exponent = exponent.to_vec();
+    root.extensions = Some(vec![basic_constraints(true)]);
+    root.signed_with = Some(key);
+    root
+}
+
+fn signed_by_itself(certificate: &Certificate, key: TestKey) -> Vec<u8> {
+    signed_with(&[certificate], &Signing::by(certificate, key))
+}
+
+fn another_exponent(requirement: &str, directory: &Path, image: &Path, chain: &Chain) {
+    let (exponent, key) = [3u64, 5, 7, 11, 13, 17]
+        .into_iter()
+        .find_map(|exponent| root_key_with_exponent(exponent).map(|key| (exponent, key)))
+        .unwrap();
+    let exponent_bytes = BigUint::from(exponent).to_bytes_be();
+    let mut signer_with_that_exponent = signed_certificate(
+        "Debar Test Signer",
+        "Debar Test Root CA",
+        key,
+        ROOT_KEY,
+        vec![
+            basic_constraints(false),
+            key_usage(DIGITAL_SIGNATURE),
+            extended_key_usage(&[CODE_SIGNING]),
+        ],
+    );
+    signer_with_that_exponent
+        .exponent
+        .clone_from(&exponent_bytes);
+    assert!(
+        trusted(
+            directory,
+            image,
+            &signed_with(
+                &[&signer_with_that_exponent],
+                &Signing::by(&signer_with_that_exponent, key)
+            )
+        ),
+        "{requirement}: a signature under exponent {exponent} verifies, through a certificate the rule's root issued"
+    );
+    let other_exponent = root_with_exponent(chain, &exponent_bytes, key);
+    assert!(
+        !trusted(directory, image, &signed_by_itself(&other_exponent, key)),
+        "{requirement}: a certificate whose exponent is not the rule's"
+    );
+}
+
+const PAST_32_BITS: u64 = 1 << 32;
+
+fn an_exponent_past_32_bits(requirement: &str, directory: &Path, image: &Path) {
+    let (exponent, key) = (PAST_32_BITS + 1..)
+        .step_by(2)
+        .take(64)
+        .find_map(|exponent| root_key_with_exponent(exponent).map(|key| (exponent, key)))
+        .unwrap();
+    let mut signer = signed_certificate(
+        "Debar Test Signer",
+        "Debar Test Root CA",
+        key,
+        ROOT_KEY,
+        vec![
+            basic_constraints(false),
+            key_usage(DIGITAL_SIGNATURE),
+            extended_key_usage(&[CODE_SIGNING]),
+        ],
+    );
+    signer.exponent = BigUint::from(exponent).to_bytes_be();
+    assert!(
+        !trusted(
+            directory,
+            image,
+            &signed_with(&[&signer], &Signing::by(&signer, key))
+        ),
+        "{requirement}: no signature verifies under a public exponent wider than 32 bits ({exponent})"
+    );
+}
+
+#[test]
+fn a_certificate_trusted_by_a_rule_must_carry_the_rules_public_key() {
+    const REQUIREMENT: &str = "A Certificate Trusted By A Rule Must Carry The Rule's Public Key";
+    let chain = chain();
+    let (directory, compiled) = root_trusted(
+        "executable-signatures-rule-key",
+        &chain,
+        Some(BUILT_WHILE_VALID),
+    );
+    another_exponent(REQUIREMENT, &directory, &compiled.image, &chain);
+    an_exponent_past_32_bits(REQUIREMENT, &directory, &compiled.image);
+    let as_the_rule = root_with_exponent(&chain, &[0x01, 0x00, 0x01], ROOT_KEY);
+    assert!(
+        trusted(
+            &directory,
+            &compiled.image,
+            &signed_by_itself(&as_the_rule, ROOT_KEY)
+        ),
+        "{REQUIREMENT}: a certificate carrying the rule's key"
+    );
+
+    let identity = TestKey {
+        modulus: ROOT_KEY.modulus,
+        private_exponent: "01",
+    };
+    let exponent_one = root_with_exponent(&chain, &[0x01], identity);
+    let leaf = signed_certificate(
+        "Debar Test Signer",
+        "Debar Test Root CA",
+        LEAF_KEY,
+        identity,
+        vec![
+            basic_constraints(false),
+            key_usage(DIGITAL_SIGNATURE),
+            extended_key_usage(&[CODE_SIGNING]),
+        ],
+    );
+    assert!(
+        !trusted(
+            &directory,
+            &compiled.image,
+            &signed_by_itself(&exponent_one, identity)
+        ),
+        "{REQUIREMENT}: a certificate whose exponent is below 3 and not the rule's"
+    );
+    assert!(
+        !trusted(
+            &directory,
+            &compiled.image,
+            &signed_with(&[&exponent_one, &leaf], &by_the_leaf_certificate(&leaf))
+        ),
+        "{REQUIREMENT}: a certificate signed by one whose exponent is not the rule's"
+    );
+    let mut issued_exponent_one = signed_certificate(
+        "Debar Test Signer",
+        "Debar Test Root CA",
+        LEAF_KEY,
+        ROOT_KEY,
+        vec![
+            basic_constraints(false),
+            key_usage(DIGITAL_SIGNATURE),
+            extended_key_usage(&[CODE_SIGNING]),
+        ],
+    );
+    issued_exponent_one.exponent = vec![0x01];
+    let leaf_identity = TestKey {
+        modulus: LEAF_KEY.modulus,
+        private_exponent: "01",
+    };
+    assert!(
+        !trusted(
+            &directory,
+            &compiled.image,
+            &signed_with(
+                &[&issued_exponent_one],
+                &Signing::by(&issued_exponent_one, leaf_identity)
+            )
+        ),
+        "{REQUIREMENT}: a signature under a public exponent below 3"
+    );
+}
+
+fn by_the_leaf_certificate(leaf: &Certificate) -> Signing<'_> {
+    Signing::by(leaf, LEAF_KEY)
+}
+
+fn with_table(executable: Vec<u8>, mut table: Vec<u8>, declared_length: Option<u32>) -> Vec<u8> {
+    if let Some(declared_length) = declared_length {
+        table[..4].copy_from_slice(&declared_length.to_le_bytes());
+    }
+    with_certificate_table(executable, &table)
+}
+
+const LONGEST_ALIGNMENT: usize = 7;
+
+fn declared_lengths_that_round_up(
+    directory: &Path,
+    image: &Path,
+    executable: &[u8],
+    signature: &[u8],
+) {
+    const REQUIREMENT: &str =
+        "An Executable Is Trusted Only When Its Certificate Table Holds Nothing But Its Signature";
+    let executable = executable.to_vec();
+    let table = certificate_table(CertificateTableHeader::default(), signature);
+    let unrounded = u32::try_from(signature.len() + 8).unwrap();
+    assert!(
+        trusted(
+            directory,
+            image,
+            &with_table(executable.clone(), table.clone(), Some(unrounded))
+        ),
+        "{REQUIREMENT}: a declared length that rounds up to the directory's size"
+    );
+    assert!(
+        !trusted(
+            directory,
+            image,
+            &with_table(executable.clone(), table.clone(), Some(unrounded - 1))
+        ),
+        "{REQUIREMENT}: a declared length the signature runs past"
+    );
+    let table = certificate_table(CertificateTableHeader::default(), signature);
+    let shorter = u32::try_from(table.len() - 8).unwrap();
+    assert!(
+        !trusted(
+            directory,
+            image,
+            &with_table(executable.clone(), table.clone(), Some(shorter))
+        ),
+        "{REQUIREMENT}: a declared length that ends before the signature does"
+    );
+    let mut one_zero_longer = table.clone();
+    one_zero_longer.push(0);
+    assert!(
+        one_zero_longer.len() - (signature.len() + 8) <= LONGEST_ALIGNMENT,
+        "the fixture keeps the zero bytes after the signature within an alignment"
+    );
+    assert!(
+        !trusted(
+            directory,
+            image,
+            &with_table(executable.clone(), one_zero_longer, Some(unrounded))
+        ),
+        "{REQUIREMENT}: a directory one zero byte longer than the declared length rounded up"
+    );
+    let longer = u32::try_from(table.len() + 8).unwrap();
+    assert!(
+        !trusted(
+            directory,
+            image,
+            &with_table(executable.clone(), table, Some(longer))
+        ),
+        "{REQUIREMENT}: a declared length that is not the directory's size"
+    );
+}
+
+#[test]
+fn an_executable_is_trusted_only_when_its_certificate_table_holds_nothing_but_its_signature() {
+    const REQUIREMENT: &str =
+        "An Executable Is Trusted Only When Its Certificate Table Holds Nothing But Its Signature";
+    let chain = chain();
+    let block = Rule {
+        name: "Test.Block.Intermediate",
+        certificate: &chain.intermediate,
+        serial: Serial::Compared,
+    };
+    let rules = format!(
+        "{}{}",
+        trusting_line("Test.Trust.Root", &chain.root, "1;1;1"),
+        blocking_line(&block)
+    );
+    let (directory, compiled) = root_trusted(
+        "executable-signatures-table-holds",
+        &chain,
+        Some(BUILT_WHILE_VALID),
+    );
+    let (blocking_directory, blocking) = trust_databases(
+        "executable-signatures-table-holds-blocked",
+        &rules,
+        Some(BUILT_WHILE_VALID),
+    );
+    let executable = unsigned_executable();
+    let mut signed_data = SignedData::embedding(&[&chain.leaf, &chain.intermediate]);
+    signed_data.file_digest = authenticode_sha256(&executable);
+    signed_data.signer_info =
+        Some(by_the_leaf(&chain).signer_info(&indirect_data_contents(&signed_data.file_digest)));
+    let signature = signed_data.content_info();
+    let table_holding = |after: &[u8]| {
+        certificate_table(
+            CertificateTableHeader::default(),
+            &[signature.clone(), after.to_vec()].concat(),
+        )
+    };
+
+    assert!(
+        trusted(
+            &directory,
+            &compiled.image,
+            &with_table(executable.clone(), table_holding(&[]), None)
+        ),
+        "{REQUIREMENT}: a table holding the signature and its alignment"
+    );
+    let mut seven_zeros = table_holding(&[]);
+    let alignment = seven_zeros.len() - signature.len() - 8;
+    seven_zeros.extend(std::iter::repeat_n(0, 7 - alignment));
+    let seven_zeros_length = u32::try_from(seven_zeros.len()).unwrap();
+    let mut eight_zeros = seven_zeros.clone();
+    eight_zeros.push(0);
+    assert_eq!(eight_zeros.len() - signature.len() - 8, 8);
+    let eight_zeros_length = u32::try_from(eight_zeros.len()).unwrap();
+    assert!(
+        trusted(
+            &directory,
+            &compiled.image,
+            &with_table(executable.clone(), seven_zeros, Some(seven_zeros_length))
+        ),
+        "{REQUIREMENT}: 7 zero bytes after the signature"
+    );
+    assert!(
+        !trusted(
+            &directory,
+            &compiled.image,
+            &with_table(executable.clone(), eight_zeros, Some(eight_zeros_length))
+        ),
+        "{REQUIREMENT}: exactly 8 zero bytes after the signature"
+    );
+    for (after, case) in [
+        (
+            &b"PE\0\0 after the signature"[..],
+            "bytes after the signature",
+        ),
+        (&[1u8][..], "a byte that is not zero after the signature"),
+    ] {
+        let table = table_holding(after);
+        assert!(
+            !trusted(
+                &directory,
+                &compiled.image,
+                &with_table(executable.clone(), table, None)
+            ),
+            "{REQUIREMENT}: {case}"
+        );
+    }
+    declared_lengths_that_round_up(&directory, &compiled.image, &executable, &signature);
+
+    let appended = with_table(
+        executable,
+        table_holding(b"PE\0\0 after the signature"),
+        None,
+    );
+    let (verdict, names) = verdict_and_detections(&blocking_directory, &blocking.image, &appended);
+    assert_eq!(verdict, "strong_indicator", "{REQUIREMENT}: still blocked");
+    assert_eq!(
+        names,
+        sorted(&["Test.Block.Intermediate", MARKER]),
+        "{REQUIREMENT}: the certificates are still read and blocked"
+    );
+}
+
+#[test]
+fn matching_certificate_trust_turned_off_trusts_no_executable_by_its_signature() {
+    const REQUIREMENT: &str =
+        "matching.certificate-trust Turned Off Trusts No Executable By Its Signature";
+    const TRUST_OFF: &str = "--matching.certificate-trust=false";
+    let chain = chain();
+    let signed = signed_with(&[&chain.leaf, &chain.intermediate], &by_the_leaf(&chain));
+    let (directory, compiled) = root_trusted(
+        "executable-signatures-trust-off",
+        &chain,
+        Some(BUILT_WHILE_VALID),
+    );
+    for (settings, case) in [
+        (Vec::new(), "on by default"),
+        (
+            vec!["--matching.certificate-trust=true".to_owned()],
+            "turned on",
+        ),
+    ] {
+        let scanned = native_scan(&compiled.image, &directory, &settings, &signed);
+        assert_eq!(scanned["verdict"], "clean", "{REQUIREMENT}: {case}");
+        assert!(
+            native_detections(&scanned).is_empty(),
+            "{REQUIREMENT}: {case}, trusted and not scanned"
+        );
+    }
+    let scanned = native_scan(
+        &compiled.image,
+        &directory,
+        &[TRUST_OFF.to_owned()],
+        &signed,
+    );
+    assert_eq!(
+        scanned["verdict"], "detected",
+        "{REQUIREMENT}: turned off, scanned as any other"
+    );
+    assert_eq!(
+        native_detections(&scanned),
+        [MARKER],
+        "{REQUIREMENT}: turned off, its detections are reported"
+    );
+
+    let block = Rule {
+        name: "Test.Block.Intermediate",
+        certificate: &chain.intermediate,
+        serial: Serial::Compared,
+    };
+    let (blocking_directory, blocking) = trust_databases(
+        "executable-signatures-trust-off-blocked",
+        &format!(
+            "{}{}",
+            trusting_line("Test.Trust.Root", &chain.root, "1;1;1"),
+            blocking_line(&block)
+        ),
+        Some(BUILT_WHILE_VALID),
+    );
+    let scanned = native_scan(
+        &blocking.image,
+        &blocking_directory,
+        &[
+            TRUST_OFF.to_owned(),
+            "--matching.every-match=true".to_owned(),
+        ],
+        &signed,
+    );
+    let mut names = native_detections(&scanned);
+    names.sort();
+    assert_eq!(
+        names,
+        sorted(&["Test.Block.Intermediate", MARKER]),
+        "{REQUIREMENT}: turned off, a blocked certificate is still detected"
+    );
+}
+
+fn native_detections(scanned: &Value) -> Vec<String> {
+    scanned["detections"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|detection| detection["name"].as_str())
+        .map(str::to_owned)
+        .collect()
+}
+
+const PAYLOAD: &[u8] = b"an unsigned payload";
+const TABLE_LARGER_THAN: usize = 64;
+const SECURITY_DIRECTORY_SIZE_AT: usize = 0x80 + 24 + 96 + 4 * 8 + 4;
+const PAYLOAD_NAME: &str = "Test.Payload.UNOFFICIAL";
+const UNKNOWN_ATTRIBUTE: &[u8] = &[0x2b, 0x06, 0x01, 0x04, 0x01, 0x82, 0x37, 0x7f, 0x7f];
+
+fn payload_databases(test: &str, chain: &Chain) -> (PathBuf, CompiledImage) {
+    let (directory, _) = root_trusted(test, chain, Some(BUILT_WHILE_VALID));
+    let databases = directory.join("databases");
+    write_file(
+        &databases.join("payload.ndb"),
+        format!("Test.Payload:0:*:{}\n", lowercase_hex(PAYLOAD)).as_bytes(),
+    )
+    .unwrap();
+    let compiled = compile(&databases, &directory, "payload").unwrap();
+    (directory, compiled)
+}
+
+fn databases_beside(directory: &Path, name: &str, extra: &[(&str, String)]) -> (PathBuf, PathBuf) {
+    let compiled_directory = directory.join(name);
+    let databases = compiled_directory.join("databases");
+    std::fs::create_dir_all(&databases).unwrap();
+    for entry in std::fs::read_dir(directory.join("databases")).unwrap() {
+        let entry = entry.unwrap();
+        std::fs::copy(entry.path(), databases.join(entry.file_name())).unwrap();
+    }
+    for (file, line) in extra {
+        write_file(&databases.join(file), line.as_bytes()).unwrap();
+    }
+    if let Ok(moment) = std::fs::read(directory.join(RECORDED_BUILD_TIME)) {
+        write_file(&compiled_directory.join(RECORDED_BUILD_TIME), &moment).unwrap();
+    }
+    let image = compile(&databases, &compiled_directory, name)
+        .unwrap()
+        .image;
+    (compiled_directory, image)
+}
+
+fn table_trusted_by_a_hash(directory: &Path, signed: &[u8]) {
+    const REQUIREMENT: &str = "A Trusted Executable's Certificate Table Is Still Scanned";
+    let table_length = usize::try_from(u32::from_le_bytes(
+        signed[SECURITY_DIRECTORY_SIZE_AT..SECURITY_DIRECTORY_SIZE_AT + 4]
+            .try_into()
+            .unwrap(),
+    ))
+    .unwrap();
+    let table = &signed[signed.len() - table_length..];
+    let table_hash = format!(
+        "{}:{}",
+        lowercase_hex(&md5::Md5::digest(table)),
+        table.len()
+    );
+    let table_detection = ("table.hdb", format!("{table_hash}:Test.Table\n"));
+    let trusted_away = ("table.fp", format!("{table_hash}:Test.TableListed\n"));
+    for (name, extra, expected, case) in [
+        (
+            "table-detected",
+            vec![table_detection.clone()],
+            vec![MARKER.to_owned()],
+            "a table detected by its hash leaves the executable untrusted, the table's own detection unreported",
+        ),
+        (
+            "table-trusted-away",
+            vec![table_detection.clone(), trusted_away],
+            vec![MARKER.to_owned()],
+            "a table whose detection a hash trusts away is not a table scanned whole",
+        ),
+    ] {
+        let (compiled_directory, image) = databases_beside(directory, name, &extra);
+        let (verdict, _) = verdict_and_detections(&compiled_directory, &image, signed);
+        assert_eq!(verdict, "strong_indicator", "{REQUIREMENT}: {case}");
+        let names = detected(&compiled_directory, &image, signed);
+        assert_eq!(
+            names, expected,
+            "{REQUIREMENT}: {case}, in every object reported"
+        );
+        for matching in ["false", "true"] {
+            alike_with_trust_on_and_off(
+                REQUIREMENT,
+                &format!("{case}, with every match asked for: {matching}"),
+                (&image, &compiled_directory),
+                &[
+                    validity_time_setting(WHILE_VALID),
+                    format!("--matching.every-match={matching}"),
+                ],
+                signed,
+            );
+        }
+    }
+}
+
+#[test]
+fn a_trusted_executables_certificate_table_is_still_scanned() {
+    const REQUIREMENT: &str = "A Trusted Executable's Certificate Table Is Still Scanned";
+    let chain = chain();
+    let (directory, compiled) = payload_databases("executable-signatures-table-scanned", &chain);
+    let clean = signed_with(&[&chain.leaf, &chain.intermediate], &by_the_leaf(&chain));
+    assert!(
+        trusted(&directory, &compiled.image, &clean),
+        "{REQUIREMENT}: a clean table"
+    );
+
+    let executable = unsigned_executable();
+    let mut with_lists = SignedData::embedding(&[&chain.leaf, &chain.intermediate]);
+    with_lists.revocation_lists = Some(element(OCTET_STRING, PAYLOAD));
+    let in_the_lists = executable_signed_by(with_lists, &by_the_leaf(&chain), executable.clone());
+    let mut signing = by_the_leaf(&chain);
+    signing.unauthenticated = vec![attribute(
+        UNKNOWN_ATTRIBUTE,
+        &element(OCTET_STRING, PAYLOAD),
+    )];
+    let in_an_attribute = signed_with(&[&chain.leaf, &chain.intermediate], &signing);
+    for (contents, case) in [
+        (&in_the_lists, "a payload in the revocation lists"),
+        (
+            &in_an_attribute,
+            "a payload in an unknown unsigned attribute",
+        ),
+    ] {
+        let (verdict, names) = verdict_and_detections(&directory, &compiled.image, contents);
+        assert_eq!(verdict, "strong_indicator", "{REQUIREMENT}: {case}");
+        assert_eq!(
+            names,
+            sorted(&[MARKER, PAYLOAD_NAME]),
+            "{REQUIREMENT}: {case} is detected and the executable scanned as any other"
+        );
+        let records = reports(&directory, &compiled.image, &["--every-match"], contents);
+        let reported_beyond_the_executable: Vec<&Value> = records
+            .iter()
+            .skip(1)
+            .filter(|record| !detections(record).is_empty())
+            .collect();
+        assert!(
+            reported_beyond_the_executable.is_empty(),
+            "{REQUIREMENT}: {case}: the certificate table's own scan reports nothing: {reported_beyond_the_executable:?}"
+        );
+    }
+
+    let (regex_directory, with_a_regex) = databases_beside(
+        &directory,
+        "regex",
+        &[(
+            "regex.ldb",
+            format!(
+                "Test.Regex;Target:0;0&1;{};0/Debar Test Nowhere/\n",
+                lowercase_hex(b"Debar Test")
+            ),
+        )],
+    );
+    for (settings, verdict, case) in [
+        (Vec::new(), "clean", "a table scanned whole"),
+        (
+            vec![format!(
+                "--limits.regular-expression-object-size={}B",
+                TABLE_LARGER_THAN
+            )],
+            "detected",
+            "a table whose scan reaches a limit",
+        ),
+    ] {
+        let scanned = native_scan(&with_a_regex, &regex_directory, &settings, &clean);
+        assert_eq!(
+            scanned["verdict"], verdict,
+            "{REQUIREMENT}: {case}: {scanned}"
+        );
+    }
+
+    table_trusted_by_a_hash(&directory, &clean);
+
+    let refused = reports(
+        &directory,
+        &compiled.image,
+        &["--every-match", "--max-files", "1"],
+        &clean,
+    );
+    let names: Vec<String> = refused.iter().flat_map(detections).collect();
+    assert_eq!(
+        names,
+        [MARKER],
+        "{REQUIREMENT}: a table the limits refuse leaves the executable untrusted"
     );
 }
