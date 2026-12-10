@@ -89,6 +89,7 @@ impl Program {
                 kind: ProgramKind::Logical,
                 from_signed_container: false,
                 triggered: true,
+                proven_inert: false,
                 body: Some(ProgramBody {
                     globals: self.globals.clone(),
                     functions: vec![ProgramFunction {
@@ -558,6 +559,7 @@ fn a_pointer_to_a_frame_variable_taken_before_a_call_still_reaches_it_after_the_
             kind: ProgramKind::Logical,
             from_signed_container: false,
             triggered: true,
+            proven_inert: false,
             body: Some(ProgramBody {
                 globals: starting_with(Vec::new()),
                 functions: vec![caller, leaf],
@@ -638,6 +640,7 @@ fn a_pointer_into_the_frame_of_a_call_that_has_returned_ends_the_run_as_a_fault(
             kind: ProgramKind::Logical,
             from_signed_container: false,
             triggered: true,
+            proven_inert: false,
             body: Some(ProgramBody {
                 globals: starting_with(Vec::new()),
                 functions: vec![caller, leaf],
@@ -697,6 +700,7 @@ fn run_functions_within(
             kind: ProgramKind::Logical,
             from_signed_container: false,
             triggered: true,
+            proven_inert: false,
             body: Some(ProgramBody {
                 globals: starting_with(globals),
                 functions,
@@ -1586,4 +1590,31 @@ fn a_call_passing_no_arguments_enters_its_callee_wherever_its_argument_range_sta
         returning(run_functions(vec![calling_with_none, returning_nine], Vec::new(), 100).end),
         9
     );
+}
+
+#[test]
+fn the_byte_order_answer_rewrites_only_the_low_byte_of_its_destination() {
+    let program = Program {
+        globals: starting_with(Vec::new()),
+        frame_bytes: 0,
+        constants: vec![0x1234_5678],
+        instructions: vec![
+            I::Copy {
+                width: Width::Word,
+                destination: 0,
+                source: Program::constant(0),
+            },
+            I::Constant {
+                width: Width::Byte,
+                destination: 0,
+                value: 0,
+            },
+            I::Return {
+                width: Width::Word,
+                value: Operand::Frame(0),
+            },
+        ],
+        arguments: Vec::new(),
+    };
+    assert_eq!(returning(program.run_over(b"", 100)), 0x1234_5600);
 }

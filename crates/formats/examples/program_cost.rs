@@ -112,6 +112,7 @@ fn program(globals: ProgramGlobals, functions: Vec<ProgramFunction>) -> Signatur
         kind: ProgramKind::Logical,
         from_signed_container: false,
         triggered: true,
+        proven_inert: false,
         body: Some(ProgramBody { globals, functions }),
     }
 }

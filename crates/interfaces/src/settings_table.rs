@@ -15,6 +15,10 @@ use debar_matching::{
     DEFAULT_WHOLE_OBJECT_BYTES,
 };
 
+use debar_image::{
+    DEFAULT_PROGRAM_PROOF_DATABASE_STEPS, DEFAULT_PROGRAM_PROOF_STEPS, DEFAULT_PROGRAM_PROOF_VALUES,
+};
+
 use crate::setting_values::{Amount, Kind, Level, OutputFormat};
 
 const RTF_OBJECT_DATA_DEPTH_SIZING: &str = "memory: each group open inside object data keeps the state of the object it pauses, about 120 bytes; massif's peak heap for `debar comparison-report` on an RTF with one such group was 267,661 bytes and with 65,536 was 8,138,801, so the default allows about 8 MB a document; processor: opening and closing a group is constant work, counted by `limits.scan-time` with the rest of the document; disk: none";
@@ -144,6 +148,9 @@ pub enum SettingId {
     DownloadTime,
     ImageSize,
     KeepPrevious,
+    ProgramProofValues,
+    ProgramProofSteps,
+    ProgramProofDatabaseSteps,
     ConfinementRequired,
     ImageCopyDirectory,
     ImageLargestCopied,
@@ -230,7 +237,7 @@ const SCAN_SPEED_SIZING: &str = "processor time grows in proportion to the bytes
 
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn settings_table() -> [Setting; 50] {
+pub fn settings_table() -> [Setting; 53] {
     [
         Setting {
             id: SettingId::FileSize,
@@ -909,6 +916,54 @@ pub fn settings_table() -> [Setting; 50] {
             bound: Bound::Ceiling {
                 bounds: "the generations kept in `update.directory`",
                 sizing: "each generation holds its image, about 493MiB for the official databases, and the databases that changed",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::AtRestart,
+        },
+        Setting {
+            id: SettingId::ProgramProofValues,
+            scope: Scope::Update,
+            setting: "program-proof-values",
+            kind: Kind::BoundedCount {
+                unit: "known values",
+                default: DEFAULT_PROGRAM_PROOF_VALUES,
+            },
+            does: "How many known values the compiler's proof that a signature program is inert may hold at once. A program whose proof would hold more is not proven inert, and a scan names it where it could have run, as a program left unrun.",
+            bound: Bound::Ceiling {
+                bounds: "the memory of one program's proof, while the compile runs",
+                sizing: "memory: about 40 bytes for each known value held, so the default holds about 2.5MiB for one program at a time, within `update.compile-memory`; the official databases' proofs hold at most 1,540; processor: none beyond the steps `update.program-proof-steps` bounds; disk: none",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::AtRestart,
+        },
+        Setting {
+            id: SettingId::ProgramProofSteps,
+            scope: Scope::Update,
+            setting: "program-proof-steps",
+            kind: Kind::BoundedCount {
+                unit: "steps for each instruction",
+                default: DEFAULT_PROGRAM_PROOF_STEPS,
+            },
+            does: "How many steps the compiler's proof that a signature program is inert may take for each instruction of the program. A program whose proof would take more is not proven inert, and a scan names it where it could have run, as a program left unrun.",
+            bound: Bound::Ceiling {
+                bounds: "the processor time of one program's proof, while the compile runs",
+                sizing: "processor: a step is one instruction folded or one known value copied or compared; the official databases' longest proof takes 2,601 steps and all of theirs 14,517, a few milliseconds; memory: none beyond `update.program-proof-values`; disk: none",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::AtRestart,
+        },
+        Setting {
+            id: SettingId::ProgramProofDatabaseSteps,
+            scope: Scope::Update,
+            setting: "program-proof-database-steps",
+            kind: Kind::BoundedCount {
+                unit: "steps",
+                default: DEFAULT_PROGRAM_PROOF_DATABASE_STEPS,
+            },
+            does: "How many steps the proofs that signature programs are inert may take together for all the programs of one database file. A program whose proof would pass what is left is not proven inert, and a scan names it where it could have run, as a program left unrun.",
+            bound: Bound::Ceiling {
+                bounds: "the processor time the proofs of one database file take, while the compile runs",
+                sizing: "processor: at the default, at most a few seconds a database file, within `update.compile-time`; the official databases' proofs take 14,517 steps in all; memory: none beyond `update.program-proof-values`; disk: none",
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::AtRestart,

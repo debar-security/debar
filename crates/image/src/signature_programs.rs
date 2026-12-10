@@ -324,6 +324,7 @@ pub struct SignatureProgram {
     pub kind: ProgramKind,
     pub from_signed_container: bool,
     pub triggered: bool,
+    pub proven_inert: bool,
     pub body: Option<ProgramBody>,
 }
 
@@ -357,6 +358,25 @@ pub struct PointerNumbering {
     pub first_frame: i32,
     pub frame_step: i32,
     pub renumbered_on_return: bool,
+}
+
+pub const DEFAULT_PROGRAM_PROOF_VALUES: u64 = 1 << 16;
+pub const DEFAULT_PROGRAM_PROOF_STEPS: u64 = 256;
+pub const DEFAULT_PROGRAM_PROOF_DATABASE_STEPS: u64 = 1 << 26;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProgramProofBounds {
+    pub known_values: u64,
+    pub steps_per_instruction: u64,
+    pub steps_per_database: u64,
+}
+
+impl ProgramProofBounds {
+    pub const DEFAULT: Self = Self {
+        known_values: DEFAULT_PROGRAM_PROOF_VALUES,
+        steps_per_instruction: DEFAULT_PROGRAM_PROOF_STEPS,
+        steps_per_database: DEFAULT_PROGRAM_PROOF_DATABASE_STEPS,
+    };
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1313,6 +1333,7 @@ pub fn build(
             .byte(position(&KINDS, &program.kind))
             .flag(program.from_signed_container)
             .flag(program.triggered)
+            .flag(program.proven_inert)
             .flag(program.body.is_some());
         if let Some(body) = &program.body {
             fields
@@ -1388,9 +1409,20 @@ impl<'m> SignaturePrograms<'m> {
         if u32::try_from(programs.len()).ok() != Some(self.count()) {
             return Err(ProgramsMalformed);
         }
+        let triggerless_hooks_not_proven_inert = programs
+            .iter()
+            .enumerate()
+            .filter(|(_, program)| {
+                !program.triggered
+                    && !program.proven_inert
+                    && program.kind.hook_objects() != HookObjects::None
+            })
+            .map(|(index, _)| index)
+            .collect();
         Ok(ProgramIndex {
             rules: self.rules.clone(),
             programs,
+            triggerless_hooks_not_proven_inert,
         })
     }
 }
@@ -1398,6 +1430,7 @@ impl<'m> SignaturePrograms<'m> {
 pub struct ProgramIndex<'m> {
     rules: ProgramRules,
     programs: Vec<IndexedProgram<'m>>,
+    triggerless_hooks_not_proven_inert: Vec<usize>,
 }
 
 impl<'m> ProgramIndex<'m> {
@@ -1413,6 +1446,12 @@ impl<'m> ProgramIndex<'m> {
     pub fn programs(&self) -> impl Iterator<Item = &IndexedProgram<'m>> {
         self.programs.iter()
     }
+
+    pub fn triggerless_hooks_not_proven_inert(&self) -> impl Iterator<Item = &IndexedProgram<'m>> {
+        self.triggerless_hooks_not_proven_inert
+            .iter()
+            .filter_map(|index| self.programs.get(*index))
+    }
 }
 
 pub struct IndexedProgram<'m> {
@@ -1420,6 +1459,7 @@ pub struct IndexedProgram<'m> {
     pub kind: ProgramKind,
     pub from_signed_container: bool,
     pub triggered: bool,
+    pub proven_inert: bool,
     pub code: Option<ProgramCode<'m>>,
 }
 
@@ -1430,6 +1470,7 @@ impl<'m> IndexedProgram<'m> {
             kind: record.kind,
             from_signed_container: record.from_signed_container,
             triggered: record.triggered,
+            proven_inert: record.proven_inert,
             code: record.body.as_ref().map(BodyView::code).transpose()?,
         })
     }
@@ -1560,6 +1601,7 @@ pub struct ProgramRecord<'m> {
     pub kind: ProgramKind,
     pub from_signed_container: bool,
     pub triggered: bool,
+    pub proven_inert: bool,
     pub body: Option<BodyView<'m>>,
 }
 
@@ -1877,6 +1919,7 @@ fn program_of(mut fields: FieldReader<'_>) -> Result<ProgramRecord<'_>, Programs
     let kind = decoded(&KINDS, fields.byte()?)?;
     let from_signed_container = fields.flag()?;
     let triggered = fields.flag()?;
+    let proven_inert = fields.flag()?;
     let body = if fields.flag()? {
         let length = fields.u32()?;
         let globals = globals_of(length, fields.bytes()?)?;
@@ -1901,6 +1944,7 @@ fn program_of(mut fields: FieldReader<'_>) -> Result<ProgramRecord<'_>, Programs
         kind,
         from_signed_container,
         triggered,
+        proven_inert,
         body,
     })
 }

@@ -5,8 +5,8 @@ mod account_report;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use debar_clamav_signatures::{Account, DatabaseError, DatabaseFile, compile};
-use debar_image::{BuildError, Image, ImageBuilder, ImageError};
+use debar_clamav_signatures::{Account, DatabaseError, DatabaseFile, compile_within};
+use debar_image::{BuildError, Image, ImageBuilder, ImageError, ProgramProofBounds};
 use debar_platform::filesystem::{FilesystemError, PreparedFile, read_file, regular_files_in};
 
 pub use account_report::account_report;
@@ -99,10 +99,13 @@ pub struct Compilation {
 }
 
 pub fn compile_directory(directory: &Path) -> Result<Compilation, CompileError> {
-    compile_directories(&[directory])
+    compile_directories(&[directory], ProgramProofBounds::DEFAULT)
 }
 
-pub fn compile_directories(directories: &[&Path]) -> Result<Compilation, CompileError> {
+pub fn compile_directories(
+    directories: &[&Path],
+    proof_bounds: ProgramProofBounds,
+) -> Result<Compilation, CompileError> {
     let mut contents: Vec<(String, Vec<u8>)> = Vec::new();
     for directory in directories {
         for path in regular_files_in(directory).map_err(CompileError::Filesystem)? {
@@ -122,7 +125,8 @@ pub fn compile_directories(directories: &[&Path]) -> Result<Compilation, Compile
         .map(|(name, contents)| DatabaseFile { name, contents })
         .collect();
     let mut builder = ImageBuilder::new();
-    let account = compile(&files, &mut builder).map_err(CompileError::Database)?;
+    let account =
+        compile_within(&files, &mut builder, proof_bounds).map_err(CompileError::Database)?;
     let image = builder.finish().map_err(CompileError::Build)?;
     Image::open(&image).map_err(CompileError::BuiltImageUnreadable)?;
     Ok(Compilation { image, account })
@@ -168,11 +172,13 @@ impl Outputs {
 
 pub fn compile_to_files(
     databases: &[&Path],
+    proof_bounds: ProgramProofBounds,
     outputs: Outputs,
     most_file_bytes: Option<u64>,
     when: WhenUnfinished,
 ) -> Result<Compilation, CompileError> {
-    let (compilation, report) = match compiled_within(databases, &outputs, most_file_bytes) {
+    let compiled = compiled_within(databases, proof_bounds, &outputs, most_file_bytes);
+    let (compilation, report) = match compiled {
         Ok(compiled) => compiled,
         Err(error) => return Err(outputs.end_unfinished(when, error)),
     };
@@ -197,10 +203,11 @@ pub fn compile_to_files(
 
 fn compiled_within(
     databases: &[&Path],
+    proof_bounds: ProgramProofBounds,
     outputs: &Outputs,
     most_file_bytes: Option<u64>,
 ) -> Result<(Compilation, String), CompileError> {
-    let compilation = compile_directories(databases)?;
+    let compilation = compile_directories(databases, proof_bounds)?;
     let report = account_report(&compilation.account, &compilation.image)
         .map_err(CompileError::BuiltImageUnreadable)?
         .to_string();
