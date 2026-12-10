@@ -1,7 +1,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use debar_image::{EngineFeature, ObjectKind};
+use debar_image::{EngineFeature, FoundBy, ObjectKind};
 use debar_matching::{ByteWork, EmbeddedCertificate, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 use sha2::{Digest as _, Sha256};
@@ -181,7 +181,10 @@ impl<'o> TrustJudgement<'o> for SignatureTrustJudgement<'o> {
             Some(held_table) => TrustJudged::Trusted {
                 certificate_table: Part {
                     bytes: PartBytes::Kept(held_table),
-                    role: PartRole::Child { kind: None },
+                    role: PartRole::Child {
+                        kind: None,
+                        found_by: FoundBy::TheReference,
+                    },
                 },
             },
             None => TrustJudged::NotTrusted,

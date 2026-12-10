@@ -1,6 +1,6 @@
 use debar_formats::{
-    AfterTheEntry, BUILT_IN_MODULES, ContainerEntry, FormatModule, HeaderCheck, ModuleError,
-    Object, Stage,
+    AfterTheEntry, BUILT_IN_MODULES, ContainerEntry, ExtentFound, FormatModule, HeaderCheck,
+    ModuleError, Object, Stage,
 };
 use debar_image::ObjectKind;
 
@@ -46,6 +46,20 @@ impl<'r> FormatModules<'r> {
             }
         }
         Ok(HeaderCheck::NotNeeded)
+    }
+
+    pub(crate) fn extent_found_beyond_the_reference(
+        self,
+        kind: ObjectKind,
+        from: &Object<'_>,
+    ) -> Result<ExtentFound, ModuleError> {
+        for module in self.claiming(kind) {
+            let extent = module.extent_found_beyond_the_reference(from)?;
+            if extent != ExtentFound::ToTheEnd {
+                return Ok(extent);
+            }
+        }
+        Ok(ExtentFound::ToTheEnd)
     }
 
     pub(crate) fn refined_kind(

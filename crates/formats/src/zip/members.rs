@@ -1,3 +1,4 @@
+use debar_image::FoundBy;
 use std::collections::VecDeque;
 
 use debar_platform::input::ObjectBytes;
@@ -203,7 +204,10 @@ impl<'o> Members<'o> {
     fn member(&mut self, bytes: PartBytes<'o>) {
         self.pending.push_back(ModuleOutput::Part(Part {
             bytes,
-            role: PartRole::Child { kind: None },
+            role: PartRole::Child {
+                kind: None,
+                found_by: FoundBy::TheReference,
+            },
         }));
     }
 }

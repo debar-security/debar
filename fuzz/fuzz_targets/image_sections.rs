@@ -251,6 +251,7 @@ fn describe_executables(builder: &mut ImageBuilder) {
                 always_replaces: true,
                 left_for_the_full_scan: false,
                 ends_recognition: false,
+                ..RecognitionRank::default()
             },
             own_bytes: OwnBytes::Matched {
                 as_kind: None,
@@ -266,6 +267,7 @@ fn describe_executables(builder: &mut ImageBuilder) {
         prefix_length: 1024,
         most_found_at_offsets: 10,
         recognition_group: Some(RECOGNITION),
+        entries_beyond_the_reference: 0,
         text_bytes: ByteSet::of(0x20..=0x7e),
         wide_text_retry: Some(WideTextRetry {
             found: ObjectKind::Html,
@@ -333,6 +335,7 @@ fn fuzzed(data: &[u8]) {
         every_match: true,
         largest_object_for_regular_expressions: None,
         most_files: None,
+        most_extra_files: None,
     };
     let request = PatternRequest {
         selection: GroupSelection::ForKindRecognisingTypes(ObjectKind::WindowsExecutable),
