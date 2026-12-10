@@ -38,7 +38,8 @@ use crate::not_scanned::{
 use crate::object_bytes::ObjectBytes;
 use crate::own_bytes::match_own_bytes;
 use crate::report::{
-    Completion, LayerId, LimitEvent, ObjectFact, Reported, ScanFailure, ScanReport, Verdict,
+    Completion, LayerId, LimitEvent, MadeOrder, ObjectFact, Reported, ScanFailure, ScanReport,
+    Verdict,
 };
 use crate::scan_end::completion_of;
 use crate::section_digests::{SectionWindow, WindowsToHash};
@@ -154,6 +155,7 @@ fn scan_stopped_by(
         ledger,
         layers,
         reported: Vec::new(),
+        detections_made: 0,
         limits: Vec::new(),
         limit_alerted: false,
         facts: Vec::new(),
@@ -319,6 +321,7 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     ledger: Ledger,
     layers: Layers<'o>,
     reported: Vec<Reported>,
+    detections_made: usize,
     limits: Vec<LimitEvent>,
     limit_alerted: bool,
     facts: Vec<ObjectFact>,
@@ -2090,11 +2093,14 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
         let layer = self.current().id;
         let object = self.layers.nearest_object();
+        let made = MadeOrder(self.detections_made);
+        self.detections_made = self.detections_made.saturating_add(1);
         if alerting == Alerting::Strong {
             self.reported.push(Reported {
                 name: name.clone(),
                 layer,
                 object,
+                made,
             });
         }
         self.current_mut().evidence.record(Alert {
@@ -2102,6 +2108,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             alerting,
             layer,
             object,
+            made,
         });
         let ends_the_scan =
             alerting == Alerting::Strong && self.settings.matching == Matching::FirstMatch;
@@ -2430,6 +2437,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 name: alert.name.clone(),
                 layer: alert.layer,
                 object: alert.object,
+                made: alert.made,
             });
         match self.settings.matching {
             Matching::EveryMatch => reported.extend(deferred),

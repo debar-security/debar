@@ -67,6 +67,36 @@ fn a_crate_outside_the_product_may_link_the_library_and_nothing_beneath_it() {
 }
 
 #[test]
+fn every_command_is_built_on_the_library_alone() {
+    let workspace = workspace(vec![
+        member(
+            "debar-command-line",
+            &[
+                ("debar", DependencyKind::Normal),
+                ("debar-scan", DependencyKind::Normal),
+                ("debar-platform", DependencyKind::Normal),
+                ("debar-updater", DependencyKind::Normal),
+            ],
+        ),
+        member("debar", &[]),
+        member("debar-scan", &[]),
+        member("debar-platform", &[]),
+        member("debar-updater", &[]),
+    ]);
+
+    assert_eq!(
+        layer_findings(&workspace),
+        ["debar-scan", "debar-platform", "debar-updater"]
+            .into_iter()
+            .map(|used| LayerFinding::ForbiddenDependency {
+                user: "debar-command-line".to_owned(),
+                used: used.to_owned(),
+            })
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
 fn a_layer_using_the_layer_above_it_is_reported() {
     let workspace = workspace(vec![
         member("debar-image", &[]),

@@ -32,7 +32,7 @@ impl std::error::Error for MatchedContentError {}
 pub fn matched_content_lines(
     image_path: &Path,
     input: &Path,
-    limits: Limits,
+    limits: &Limits,
     mapping_rules: &MappingRules<'_>,
 ) -> Result<String, MatchedContentError> {
     let mapped =
@@ -41,7 +41,7 @@ pub fn matched_content_lines(
     let settings = ScanSettings {
         matching: Matching::EveryMatch,
         facts: Facts::Gathered,
-        limits,
+        limits: *limits,
         ..ScanSettings::default()
     };
     let file =

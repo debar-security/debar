@@ -23,6 +23,10 @@ const REFUSE_AS_NOT_EXISTING: u32 = 0x0005_0000 | 0x26;
 
 const HIGHEST_KNOWN_SYSTEM_CALL: u32 = 469;
 const OPENING_TO_CREATE_OR_TRUNCATE: u32 = 0o100 | 0o1000 | 0o2000_0000;
+const STARTING_A_THREAD: u32 = 0x0001_0000;
+const TRUNCATING: u32 = 0o1000;
+const CREATING: u32 = 0o100;
+const CREATING_ONLY_ANEW: u32 = 0o200;
 
 #[cfg(target_arch = "x86_64")]
 const THIS_ARCHITECTURE: Option<Architecture> = Some(Architecture {
@@ -51,6 +55,13 @@ enum Need {
     Seeding,
     Aborting,
     Exiting,
+    Threads,
+    Waiting,
+    Signals,
+    Time,
+    Identity,
+    Locking,
+    MakingAndRemoving,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,9 +69,12 @@ enum Only {
     Always,
     WithoutCreatingOrTruncating,
     OnThisProcess,
+    WithinThisProcess,
+    StartingAThread,
+    WithoutTruncatingOrReplacing,
 }
 
-const NEEDED_ON_EVERY_ARCHITECTURE: [(libc::c_long, Need, Only); 20] = [
+const NEEDED_TO_COMPILE_ON_EVERY_ARCHITECTURE: [(libc::c_long, Need, Only); 20] = [
     (libc::SYS_brk, Need::Memory, Only::Always),
     (libc::SYS_mmap, Need::Memory, Only::Always),
     (libc::SYS_munmap, Need::Memory, Only::Always),
@@ -87,10 +101,87 @@ const NEEDED_ON_EVERY_ARCHITECTURE: [(libc::c_long, Need, Only); 20] = [
     (libc::SYS_exit_group, Need::Exiting, Only::Always),
 ];
 #[cfg(target_arch = "x86_64")]
-const NEEDED_ON_THIS_ARCHITECTURE: [(libc::c_long, Need, Only); 1] =
+const NEEDED_TO_COMPILE_ON_THIS_ARCHITECTURE: [(libc::c_long, Need, Only); 1] =
     [(libc::SYS_rename, Need::Replacing, Only::Always)];
 #[cfg(not(target_arch = "x86_64"))]
-const NEEDED_ON_THIS_ARCHITECTURE: [(libc::c_long, Need, Only); 0] = [];
+const NEEDED_TO_COMPILE_ON_THIS_ARCHITECTURE: [(libc::c_long, Need, Only); 0] = [];
+
+const NEEDED_TO_SCAN_ON_EVERY_ARCHITECTURE: [(libc::c_long, Need, Only); 54] = [
+    (libc::SYS_brk, Need::Memory, Only::Always),
+    (libc::SYS_mmap, Need::Memory, Only::Always),
+    (libc::SYS_munmap, Need::Memory, Only::Always),
+    (libc::SYS_mremap, Need::Memory, Only::Always),
+    (libc::SYS_mprotect, Need::Memory, Only::Always),
+    (libc::SYS_madvise, Need::Memory, Only::Always),
+    (libc::SYS_mlock, Need::Memory, Only::Always),
+    (libc::SYS_munlock, Need::Memory, Only::Always),
+    (libc::SYS_read, Need::Reading, Only::Always),
+    (libc::SYS_pread64, Need::Reading, Only::Always),
+    (libc::SYS_readv, Need::Reading, Only::Always),
+    (libc::SYS_lseek, Need::Reading, Only::Always),
+    (libc::SYS_write, Need::Writing, Only::Always),
+    (libc::SYS_pwrite64, Need::Writing, Only::Always),
+    (libc::SYS_writev, Need::Writing, Only::Always),
+    (
+        libc::SYS_openat,
+        Need::Opening,
+        Only::WithoutTruncatingOrReplacing,
+    ),
+    (libc::SYS_fcntl, Need::Opening, Only::Always),
+    (libc::SYS_close, Need::Closing, Only::Always),
+    (libc::SYS_statx, Need::Inspecting, Only::Always),
+    (libc::SYS_fstat, Need::Inspecting, Only::Always),
+    (libc::SYS_newfstatat, Need::Inspecting, Only::Always),
+    (libc::SYS_fstatfs, Need::Inspecting, Only::Always),
+    (libc::SYS_statfs, Need::Inspecting, Only::Always),
+    (libc::SYS_getdents64, Need::Listing, Only::Always),
+    (libc::SYS_fsync, Need::Syncing, Only::Always),
+    (libc::SYS_fdatasync, Need::Syncing, Only::Always),
+    (libc::SYS_unlinkat, Need::MakingAndRemoving, Only::Always),
+    (libc::SYS_flock, Need::Locking, Only::Always),
+    (libc::SYS_clone, Need::Threads, Only::StartingAThread),
+    (libc::SYS_set_robust_list, Need::Threads, Only::Always),
+    (libc::SYS_rseq, Need::Threads, Only::Always),
+    (libc::SYS_sched_getaffinity, Need::Threads, Only::Always),
+    (libc::SYS_sched_yield, Need::Threads, Only::Always),
+    (libc::SYS_exit, Need::Threads, Only::Always),
+    (libc::SYS_futex, Need::Waiting, Only::Always),
+    (libc::SYS_nanosleep, Need::Waiting, Only::Always),
+    (libc::SYS_clock_nanosleep, Need::Waiting, Only::Always),
+    (libc::SYS_sigaltstack, Need::Signals, Only::Always),
+    (libc::SYS_rt_sigaction, Need::Signals, Only::Always),
+    (libc::SYS_rt_sigreturn, Need::Signals, Only::Always),
+    (libc::SYS_restart_syscall, Need::Signals, Only::Always),
+    (libc::SYS_clock_gettime, Need::Time, Only::Always),
+    (libc::SYS_clock_getres, Need::Time, Only::Always),
+    (libc::SYS_gettimeofday, Need::Time, Only::Always),
+    (libc::SYS_getuid, Need::Identity, Only::Always),
+    (libc::SYS_geteuid, Need::Identity, Only::Always),
+    (libc::SYS_getgid, Need::Identity, Only::Always),
+    (libc::SYS_getegid, Need::Identity, Only::Always),
+    (libc::SYS_getrandom, Need::Seeding, Only::Always),
+    (libc::SYS_rt_sigprocmask, Need::Aborting, Only::Always),
+    (libc::SYS_getpid, Need::Aborting, Only::Always),
+    (libc::SYS_gettid, Need::Aborting, Only::Always),
+    (libc::SYS_tgkill, Need::Aborting, Only::WithinThisProcess),
+    (libc::SYS_exit_group, Need::Exiting, Only::Always),
+];
+
+#[cfg(target_arch = "x86_64")]
+const NEEDED_TO_SCAN_ON_THIS_ARCHITECTURE: [(libc::c_long, Need, Only); 1] =
+    [(libc::SYS_unlink, Need::MakingAndRemoving, Only::Always)];
+#[cfg(not(target_arch = "x86_64"))]
+const NEEDED_TO_SCAN_ON_THIS_ARCHITECTURE: [(libc::c_long, Need, Only); 0] = [];
+
+const MISSING_TO_A_SCAN: [libc::c_long; 1] = [libc::SYS_clone3];
+
+const THE_CONFINEMENT_FILTERS: [libc::c_long; 5] = [
+    libc::SYS_landlock_create_ruleset,
+    libc::SYS_landlock_add_rule,
+    libc::SYS_landlock_restrict_self,
+    libc::SYS_seccomp,
+    libc::SYS_close_range,
+];
 
 const LEAVING_THE_PROCESS_GROUP: [libc::c_long; 2] = [libc::SYS_setsid, libc::SYS_setpgid];
 
@@ -113,13 +204,30 @@ pub(super) struct SystemCallFilter {
 }
 
 impl SystemCallFilter {
-    pub(super) fn confining(this_process: u32) -> Option<Self> {
-        let needed = NEEDED_ON_EVERY_ARCHITECTURE
+    pub(super) fn confining_a_compile(this_process: u32) -> Option<Self> {
+        let needed = numbered(
+            NEEDED_TO_COMPILE_ON_EVERY_ARCHITECTURE
+                .iter()
+                .chain(&NEEDED_TO_COMPILE_ON_THIS_ARCHITECTURE),
+        )?;
+        Self::on_this_machine(|architecture| {
+            allowing_only(architecture, &needed, &[], this_process)
+        })
+    }
+
+    pub(super) fn confining_a_scan(this_process: u32) -> Option<Self> {
+        let needed = numbered(
+            NEEDED_TO_SCAN_ON_EVERY_ARCHITECTURE
+                .iter()
+                .chain(&NEEDED_TO_SCAN_ON_THIS_ARCHITECTURE),
+        )?;
+        let missing = MISSING_TO_A_SCAN
             .iter()
-            .chain(&NEEDED_ON_THIS_ARCHITECTURE)
-            .map(|(number, _, only)| Some((u32::try_from(*number).ok()?, *only)))
+            .map(|number| u32::try_from(*number).ok())
             .collect::<Option<Vec<_>>>()?;
-        Self::on_this_machine(|architecture| allowing_only(architecture, &needed, this_process))
+        Self::on_this_machine(|architecture| {
+            allowing_only(architecture, &needed, &missing, this_process)
+        })
     }
 
     pub(super) fn keeping_every_process_in_its_group() -> Option<Self> {
@@ -127,7 +235,20 @@ impl SystemCallFilter {
             .iter()
             .map(|number| u32::try_from(*number).ok())
             .collect::<Option<Vec<_>>>()?;
-        Self::on_this_machine(|architecture| refusing(architecture, &refused))
+        Self::on_this_machine(|architecture| refusing(architecture, &refused, Target::Refuse))
+    }
+
+    pub(super) fn refusing_the_system_call_filter() -> Option<Self> {
+        let refused = [u32::try_from(libc::SYS_seccomp).ok()?];
+        Self::on_this_machine(|architecture| refusing(architecture, &refused, Target::Refuse))
+    }
+
+    pub(super) fn hiding_the_confinement_filters() -> Option<Self> {
+        let hidden = THE_CONFINEMENT_FILTERS
+            .iter()
+            .map(|number| u32::try_from(*number).ok())
+            .collect::<Option<Vec<_>>>()?;
+        Self::on_this_machine(|architecture| refusing(architecture, &hidden, Target::NotExisting))
     }
 
     fn on_this_machine(
@@ -185,12 +306,18 @@ enum Target {
     NotExisting,
     CheckingTheOpening,
     CheckingTheProcess,
+    CheckingTheProcessAlone,
+    CheckingTheThread,
+    CheckingTheCreation,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 struct Checks {
-    opening_at: Option<usize>,
-    the_process_at: Option<usize>,
+    opening: Option<usize>,
+    the_process: Option<usize>,
+    the_process_alone: Option<usize>,
+    the_thread: Option<usize>,
+    the_creation: Option<usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -237,8 +364,11 @@ impl Program {
                 Target::Allow => allow_at,
                 Target::Refuse => refuse_at,
                 Target::NotExisting => not_existing_at,
-                Target::CheckingTheOpening => checks.opening_at?,
-                Target::CheckingTheProcess => checks.the_process_at?,
+                Target::CheckingTheOpening => checks.opening?,
+                Target::CheckingTheProcess => checks.the_process?,
+                Target::CheckingTheProcessAlone => checks.the_process_alone?,
+                Target::CheckingTheThread => checks.the_thread?,
+                Target::CheckingTheCreation => checks.the_creation?,
             };
             let distance = u8::try_from(to.checked_sub(at.checked_add(1)?)?).ok()?;
             let instruction = self.instructions.get_mut(at)?;
@@ -251,9 +381,18 @@ impl Program {
     }
 }
 
+fn numbered<'listed>(
+    listed: impl Iterator<Item = &'listed (libc::c_long, Need, Only)>,
+) -> Option<Vec<(u32, Only)>> {
+    listed
+        .map(|(number, _, only)| Some((u32::try_from(*number).ok()?, *only)))
+        .collect()
+}
+
 fn allowing_only(
     architecture: Architecture,
     needed: &[(u32, Only)],
+    missing: &[u32],
     this_process: u32,
 ) -> Option<Vec<Instruction>> {
     let mut program = Program::checking_the_architecture(architecture);
@@ -271,11 +410,17 @@ fn allowing_only(
         Target::NotExisting,
         Branch::IfTrue,
     );
+    for number in missing {
+        program.jump_to(JUMP_IF_EQUAL, *number, Target::NotExisting, Branch::IfTrue);
+    }
     for (number, only) in needed {
         let target = match only {
             Only::Always => Target::Allow,
             Only::WithoutCreatingOrTruncating => Target::CheckingTheOpening,
             Only::OnThisProcess => Target::CheckingTheProcess,
+            Only::WithinThisProcess => Target::CheckingTheProcessAlone,
+            Only::StartingAThread => Target::CheckingTheThread,
+            Only::WithoutTruncatingOrReplacing => Target::CheckingTheCreation,
         };
         program.jump_to(JUMP_IF_EQUAL, *number, target, Branch::IfTrue);
     }
@@ -295,13 +440,44 @@ fn allowing_only(
     program.push(load(SECOND_ARGUMENT_LOW_WORD_OFFSET));
     program.jump_to(JUMP_IF_EQUAL, this_process, Target::Allow, Branch::IfTrue);
     program.push(give(REFUSE_AS_NOT_PERMITTED));
+    let the_process_alone_at = program.here();
+    program.push(load(FIRST_ARGUMENT_LOW_WORD_OFFSET));
+    program.jump_to(JUMP_IF_EQUAL, this_process, Target::Allow, Branch::IfTrue);
+    program.push(give(REFUSE_AS_NOT_PERMITTED));
+    let the_thread_at = program.here();
+    program.push(load(FIRST_ARGUMENT_LOW_WORD_OFFSET));
+    program.jump_to(
+        JUMP_IF_ANY_BIT,
+        STARTING_A_THREAD,
+        Target::Allow,
+        Branch::IfTrue,
+    );
+    program.push(give(REFUSE_AS_NOT_PERMITTED));
+    let the_creation_at = program.here();
+    program.push(load(THIRD_ARGUMENT_LOW_WORD_OFFSET));
+    program.jump_to(JUMP_IF_ANY_BIT, TRUNCATING, Target::Refuse, Branch::IfTrue);
+    program.jump_to(JUMP_IF_ANY_BIT, CREATING, Target::Allow, Branch::IfFalse);
+    program.jump_to(
+        JUMP_IF_ANY_BIT,
+        CREATING_ONLY_ANEW,
+        Target::Allow,
+        Branch::IfTrue,
+    );
+    program.push(give(REFUSE_AS_NOT_PERMITTED));
     program.ending_with_the_verdicts(Checks {
-        opening_at: Some(opening_at),
-        the_process_at: Some(the_process_at),
+        opening: Some(opening_at),
+        the_process: Some(the_process_at),
+        the_process_alone: Some(the_process_alone_at),
+        the_thread: Some(the_thread_at),
+        the_creation: Some(the_creation_at),
     })
 }
 
-fn refusing(architecture: Architecture, refused: &[u32]) -> Option<Vec<Instruction>> {
+fn refusing(
+    architecture: Architecture,
+    refused: &[u32],
+    verdict: Target,
+) -> Option<Vec<Instruction>> {
     let mut program = Program::checking_the_architecture(architecture);
     if let Some(first_foreign) = architecture.first_foreign_number {
         program.jump_to(
@@ -312,7 +488,7 @@ fn refusing(architecture: Architecture, refused: &[u32]) -> Option<Vec<Instructi
         );
     }
     for number in refused {
-        program.jump_to(JUMP_IF_EQUAL, *number, Target::Refuse, Branch::IfTrue);
+        program.jump_to(JUMP_IF_EQUAL, *number, verdict, Branch::IfTrue);
     }
     program.push(give(ALLOW));
     program.ending_with_the_verdicts(Checks::default())
@@ -434,7 +610,7 @@ mod tests {
     #[test]
     fn the_confining_filter_allows_only_the_needed_calls() {
         for architecture in [X86_64, AARCH64] {
-            let program = allowing_only(architecture, &NEEDED, THIS_PROCESS).unwrap();
+            let program = allowing_only(architecture, &NEEDED, &[], THIS_PROCESS).unwrap();
             assert_eq!(verdict(&program, architecture.audit_code, READ), ALLOW);
             for unneeded in [1, 2, 41, 59, 101, 256, 258, 452, 469] {
                 assert_eq!(
@@ -449,7 +625,7 @@ mod tests {
     #[test]
     fn the_confining_filter_refuses_a_number_no_kernel_it_knows_has_as_not_existing() {
         for architecture in [X86_64, AARCH64] {
-            let program = allowing_only(architecture, &NEEDED, THIS_PROCESS).unwrap();
+            let program = allowing_only(architecture, &NEEDED, &[], THIS_PROCESS).unwrap();
             for unknown in [470, 471, 600, 0x3fff_ffff] {
                 assert_eq!(
                     verdict(&program, architecture.audit_code, unknown),
@@ -461,7 +637,7 @@ mod tests {
 
     #[test]
     fn the_confining_filter_opens_files_only_without_creating_or_truncating_them() {
-        let program = allowing_only(X86_64, &NEEDED, THIS_PROCESS).unwrap();
+        let program = allowing_only(X86_64, &NEEDED, &[], THIS_PROCESS).unwrap();
         let opening = |flags| verdict_with(&program, X86_64.audit_code, OPEN, [0, 0, flags]);
         for reading_or_writing in [0, 0o2_000_001, 0o2_204_000] {
             assert_eq!(
@@ -481,7 +657,7 @@ mod tests {
 
     #[test]
     fn the_confining_filter_signals_only_this_process() {
-        let program = allowing_only(AARCH64, &NEEDED, THIS_PROCESS).unwrap();
+        let program = allowing_only(AARCH64, &NEEDED, &[], THIS_PROCESS).unwrap();
         let signalling = |process, thread| {
             verdict_with(
                 &program,
@@ -498,12 +674,12 @@ mod tests {
 
     #[test]
     fn the_filter_ends_a_process_calling_as_another_architecture() {
-        let program = allowing_only(X86_64, &NEEDED, THIS_PROCESS).unwrap();
+        let program = allowing_only(X86_64, &NEEDED, &[], THIS_PROCESS).unwrap();
         assert_eq!(
             verdict(&program, AARCH64.audit_code, READ),
             KILL_THE_PROCESS
         );
-        let program = refusing(X86_64, &[112]).unwrap();
+        let program = refusing(X86_64, &[112], Target::Refuse).unwrap();
         assert_eq!(
             verdict(&program, AARCH64.audit_code, READ),
             KILL_THE_PROCESS
@@ -512,7 +688,7 @@ mod tests {
 
     #[test]
     fn the_confining_filter_refuses_the_numbers_of_a_foreign_calling_convention() {
-        let program = allowing_only(X86_64, &NEEDED, THIS_PROCESS).unwrap();
+        let program = allowing_only(X86_64, &NEEDED, &[], THIS_PROCESS).unwrap();
         for foreign in [0x4000_0000, 0x4000_0000 + READ] {
             assert_eq!(
                 verdict(&program, X86_64.audit_code, foreign),
@@ -524,7 +700,7 @@ mod tests {
     #[test]
     fn the_group_filter_refuses_each_listed_call_and_allows_every_other() {
         for architecture in [X86_64, AARCH64] {
-            let program = refusing(architecture, &[109, 112]).unwrap();
+            let program = refusing(architecture, &[109, 112], Target::Refuse).unwrap();
             for refused in [109, 112] {
                 assert_eq!(
                     verdict(&program, architecture.audit_code, refused),
@@ -539,7 +715,7 @@ mod tests {
 
     #[test]
     fn the_group_filter_refuses_the_numbers_of_a_foreign_calling_convention() {
-        let program = refusing(X86_64, &[109, 112]).unwrap();
+        let program = refusing(X86_64, &[109, 112], Target::Refuse).unwrap();
         for foreign in [0x4000_0000, 0x4000_006d, 0x4000_0070, u32::MAX] {
             assert_eq!(
                 verdict(&program, X86_64.audit_code, foreign),
@@ -564,25 +740,167 @@ mod tests {
         }
     }
 
+    const CLONE: u32 = 220;
+    const CLONE3: u32 = 435;
+    const STARTING_A_PROCESS: u32 = 0x11;
+    const STARTING_A_THREAD_AS_THE_C_LIBRARY_DOES: u32 = 0x003d_0f00;
+
+    #[test]
+    fn a_filter_starts_threads_only_and_refuses_every_other_clone() {
+        let needed = [(CLONE, Only::StartingAThread)];
+        let program = allowing_only(AARCH64, &needed, &[CLONE3], THIS_PROCESS).unwrap();
+        let cloning = |flags| verdict_with(&program, AARCH64.audit_code, CLONE, [flags, 0, 0]);
+        assert_eq!(cloning(STARTING_A_THREAD_AS_THE_C_LIBRARY_DOES), ALLOW);
+        for not_a_thread in [STARTING_A_PROCESS, 0, 0x0000_4111, 0x0001_0000 - 1] {
+            assert_eq!(
+                cloning(not_a_thread),
+                REFUSE_AS_NOT_PERMITTED,
+                "{not_a_thread:#x}"
+            );
+        }
+        assert_eq!(
+            verdict(&program, AARCH64.audit_code, CLONE3),
+            REFUSE_AS_NOT_EXISTING
+        );
+    }
+
+    #[test]
+    fn a_filter_signals_any_thread_of_this_process_and_no_other_process() {
+        let needed = [(SIGNAL_A_THREAD, Only::WithinThisProcess)];
+        let program = allowing_only(X86_64, &needed, &[], THIS_PROCESS).unwrap();
+        let signalling = |process, thread| {
+            verdict_with(
+                &program,
+                X86_64.audit_code,
+                SIGNAL_A_THREAD,
+                [process, thread, 6],
+            )
+        };
+        assert_eq!(signalling(THIS_PROCESS, THIS_PROCESS), ALLOW);
+        assert_eq!(signalling(THIS_PROCESS, THIS_PROCESS + 7), ALLOW);
+        assert_eq!(signalling(1, THIS_PROCESS), REFUSE_AS_NOT_PERMITTED);
+        assert_eq!(signalling(1, 1), REFUSE_AS_NOT_PERMITTED);
+    }
+
+    #[test]
+    fn the_hiding_filter_answers_each_listed_call_as_not_existing() {
+        for architecture in [X86_64, AARCH64] {
+            let program = refusing(architecture, &[444, 445], Target::NotExisting).unwrap();
+            for hidden in [444, 445] {
+                assert_eq!(
+                    verdict(&program, architecture.audit_code, hidden),
+                    REFUSE_AS_NOT_EXISTING
+                );
+            }
+            for allowed in [0, 59, 446] {
+                assert_eq!(verdict(&program, architecture.audit_code, allowed), ALLOW);
+            }
+        }
+    }
+
+    #[test]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    fn this_machine_s_scan_filter_refuses_programs_sockets_and_reaching_other_processes() {
+        let architecture = THIS_ARCHITECTURE.unwrap();
+        let this_process = std::process::id();
+        let program = installed(&SystemCallFilter::confining_a_scan(this_process).unwrap());
+        let number = |call: libc::c_long| u32::try_from(call).unwrap();
+        let another_process = this_process + 1;
+        let refused = [
+            (number(libc::SYS_execve), [0, 0, 0]),
+            (number(libc::SYS_execveat), [0, 0, 0]),
+            (number(libc::SYS_clone), [STARTING_A_PROCESS, 0, 0]),
+            (number(libc::SYS_socket), [2, 1, 0]),
+            (number(libc::SYS_socketpair), [1, 1, 0]),
+            (number(libc::SYS_connect), [0, 0, 0]),
+            (number(libc::SYS_bind), [0, 0, 0]),
+            (number(libc::SYS_io_uring_setup), [0, 0, 0]),
+            (number(libc::SYS_ptrace), [0, another_process, 0]),
+            (number(libc::SYS_process_vm_writev), [another_process, 0, 0]),
+            (number(libc::SYS_kill), [another_process, 9, 0]),
+            (
+                number(libc::SYS_tgkill),
+                [another_process, another_process, 9],
+            ),
+            (number(libc::SYS_prctl), [0, 0, 0]),
+            (number(libc::SYS_ioctl), [0, 0x4008_6602, 0]),
+            (number(libc::SYS_fchmodat), [0, 0, 0]),
+            (number(libc::SYS_fchownat), [0, 0, 0]),
+            (number(libc::SYS_fchmod), [0, 0o700, 0]),
+            (number(libc::SYS_openat), [0, 0, 0o1_000]),
+            (number(libc::SYS_openat), [0, 0, 0o1_102]),
+            (number(libc::SYS_openat), [0, 0, 0o1_302]),
+            (number(libc::SYS_openat), [0, 0, 0o102]),
+            (number(libc::SYS_openat), [0, 0, 0o2_000_101]),
+            (number(libc::SYS_truncate), [0, 0, 0]),
+            (number(libc::SYS_ftruncate), [0, 0, 0]),
+            (number(libc::SYS_fallocate), [0, 0, 0]),
+            (number(libc::SYS_mkdirat), [0, 0, 0]),
+            (number(libc::SYS_renameat2), [0, 0, 0]),
+            (number(libc::SYS_linkat), [0, 0, 0]),
+            (number(libc::SYS_symlinkat), [0, 0, 0]),
+            (number(libc::SYS_mount), [0, 0, 0]),
+            (number(libc::SYS_bpf), [0, 0, 0]),
+            (number(libc::SYS_memfd_create), [0, 0, 0]),
+            (number(libc::SYS_landlock_create_ruleset), [0, 0, 0]),
+            (number(libc::SYS_seccomp), [0, 0, 0]),
+        ];
+        for (call, arguments) in refused {
+            assert_eq!(
+                verdict_with(&program, architecture.audit_code, call, arguments),
+                REFUSE_AS_NOT_PERMITTED,
+                "{call}"
+            );
+        }
+        assert_eq!(
+            verdict(&program, architecture.audit_code, number(libc::SYS_clone3)),
+            REFUSE_AS_NOT_EXISTING
+        );
+        let allowed = [
+            (number(libc::SYS_read), [0, 0, 0]),
+            (number(libc::SYS_openat), [0, 0, 0o2_020_302]),
+            (
+                number(libc::SYS_clone),
+                [STARTING_A_THREAD_AS_THE_C_LIBRARY_DOES, 0, 0],
+            ),
+            (number(libc::SYS_tgkill), [this_process, another_process, 6]),
+            (number(libc::SYS_openat), [0, 0, 0o2_000_302]),
+            (number(libc::SYS_openat), [0, 0, 0o20_200_002]),
+            (number(libc::SYS_openat), [0, 0, 0o2_000_000]),
+        ];
+        for (call, arguments) in allowed {
+            assert_eq!(
+                verdict_with(&program, architecture.audit_code, call, arguments),
+                ALLOW,
+                "{call}"
+            );
+        }
+    }
+
     #[test]
     fn a_filter_whose_jumps_would_not_fit_is_not_built() {
         let too_many: Vec<u32> = (0..300).collect();
-        assert!(refusing(X86_64, &too_many).is_none());
+        assert!(refusing(X86_64, &too_many, Target::Refuse).is_none());
         let too_many: Vec<(u32, Only)> = (0..300).map(|number| (number, Only::Always)).collect();
-        assert!(allowing_only(X86_64, &too_many, THIS_PROCESS).is_none());
+        assert!(allowing_only(X86_64, &too_many, &[], THIS_PROCESS).is_none());
     }
 
     #[test]
     fn each_needed_call_is_listed_once() {
-        let mut numbers: Vec<libc::c_long> = NEEDED_ON_EVERY_ARCHITECTURE
+        let compiling = NEEDED_TO_COMPILE_ON_EVERY_ARCHITECTURE
             .iter()
-            .chain(&NEEDED_ON_THIS_ARCHITECTURE)
-            .map(|(number, _, _)| *number)
-            .collect();
-        let listed = numbers.len();
-        numbers.sort_unstable();
-        numbers.dedup();
-        assert_eq!(numbers.len(), listed);
+            .chain(&NEEDED_TO_COMPILE_ON_THIS_ARCHITECTURE);
+        let scanning = NEEDED_TO_SCAN_ON_EVERY_ARCHITECTURE
+            .iter()
+            .chain(&NEEDED_TO_SCAN_ON_THIS_ARCHITECTURE);
+        for listed in [compiling.collect::<Vec<_>>(), scanning.collect()] {
+            let mut numbers: Vec<libc::c_long> =
+                listed.iter().map(|(number, _, _)| *number).collect();
+            let count = numbers.len();
+            numbers.sort_unstable();
+            numbers.dedup();
+            assert_eq!(numbers.len(), count);
+        }
     }
 
     #[test]
@@ -590,7 +908,7 @@ mod tests {
     fn this_machine_s_confinement_refuses_calls_that_reach_beyond_the_process_or_its_files() {
         let architecture = THIS_ARCHITECTURE.unwrap();
         let this_process = std::process::id();
-        let program = installed(&SystemCallFilter::confining(this_process).unwrap());
+        let program = installed(&SystemCallFilter::confining_a_compile(this_process).unwrap());
         let number = |call: libc::c_long| u32::try_from(call).unwrap();
         let another_process = this_process + 1;
         let refused = [
@@ -648,9 +966,41 @@ mod tests {
         }
     }
 
+    #[cfg(target_arch = "x86_64")]
+    const REMOVING_A_FILE: [u32; 2] = [87, 263];
+    #[cfg(target_arch = "x86_64")]
+    const MAKING_A_DIRECTORY_OR_RENAMING: [u32; 5] = [82, 83, 258, 264, 316];
+    #[cfg(target_arch = "aarch64")]
+    const REMOVING_A_FILE: [u32; 1] = [35];
+    #[cfg(target_arch = "aarch64")]
+    const MAKING_A_DIRECTORY_OR_RENAMING: [u32; 3] = [34, 38, 276];
+
+    #[test]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    fn a_confined_scan_removes_a_file_by_each_call_its_architecture_offers_and_renames_nothing() {
+        let architecture = THIS_ARCHITECTURE.unwrap();
+        let program = installed(&SystemCallFilter::confining_a_scan(std::process::id()).unwrap());
+        for removing in REMOVING_A_FILE {
+            assert_eq!(
+                verdict(&program, architecture.audit_code, removing),
+                ALLOW,
+                "{removing}"
+            );
+        }
+        for refused in MAKING_A_DIRECTORY_OR_RENAMING {
+            assert_eq!(
+                verdict(&program, architecture.audit_code, refused),
+                REFUSE_AS_NOT_PERMITTED,
+                "{refused}"
+            );
+        }
+    }
+
     #[test]
     fn this_machine_has_its_filters() {
-        assert!(SystemCallFilter::confining(std::process::id()).is_some());
+        assert!(SystemCallFilter::confining_a_compile(std::process::id()).is_some());
+        assert!(SystemCallFilter::confining_a_scan(std::process::id()).is_some());
         assert!(SystemCallFilter::keeping_every_process_in_its_group().is_some());
+        assert!(SystemCallFilter::hiding_the_confinement_filters().is_some());
     }
 }

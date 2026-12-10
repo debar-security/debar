@@ -14,6 +14,7 @@ use memmap2::{Advice, Mmap};
 use crate::directory_descriptor::{DirectoryDescriptor, NOT_WAITING_ON_A_PIPE, PrivateFileFault};
 use crate::effective_user::EffectiveUser;
 use crate::filesystem::{FileIdentity, FilesystemError, Operation};
+use crate::process::{ConfinementInForce, confinement_in_force};
 use crate::randomness::{RandomnessUnavailable, random_name};
 
 const ANY_WRITE_PERMISSION: u32 = 0o222;
@@ -182,6 +183,7 @@ pub enum MappingError {
 
 #[derive(Debug)]
 pub enum CopyRefusal {
+    WhileConfined,
     TooLarge { length: u64, largest: u64 },
     DeclaresNoLength,
     ReadingTheHeader { reason: io::Error },
@@ -204,6 +206,10 @@ impl CopyRefusal {
         let path = path.display();
         let copy_directory = copy_directory.display();
         match self {
+            Self::WhileConfined => write!(
+                formatter,
+                "{path} must be copied into {copy_directory} before it is mapped, which this process may not do once confined; the image already in use stays in use until it starts again"
+            ),
             Self::TooLarge { length, largest } => write!(
                 formatter,
                 "{path} is {length} bytes, more than the {largest} bytes image.largest-copied lets Debar copy before mapping it"
@@ -569,6 +575,9 @@ impl Mappable {
         rules: &MappingRules<'_>,
         open_copy: OpenCopy,
     ) -> Result<(File, u64), CopyRefusal> {
+        if confinement_in_force() == ConfinementInForce::Confined {
+            return Err(CopyRefusal::WhileConfined);
+        }
         if source.length > rules.largest_copied {
             return Err(CopyRefusal::TooLarge {
                 length: source.length,

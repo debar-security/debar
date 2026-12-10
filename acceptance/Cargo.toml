@@ -17,6 +17,9 @@ sha1.workspace = true
 sha2.workspace = true
 debar.workspace = true
 
+[dev-dependencies]
+toml.workspace = true
+
 [lints.rust]
 unsafe_code = "forbid"
 unsafe_op_in_unsafe_fn = "deny"

@@ -720,6 +720,64 @@ fn a_section_holding_a_function_that_does_not_decode_is_not_indexed() {
     assert!(read.index().is_err());
 }
 
+fn section_with_a_marked_instruction_and_argument() -> (Vec<u8>, usize, usize) {
+    let mut program = returning_operand(Operand::Zero);
+    let function = &mut program.body.as_mut().unwrap().functions[0];
+    function.instructions.insert(
+        0,
+        ProgramInstruction::Constant {
+            width: Width::Word,
+            destination: 0,
+            value: 0x5eed_c0de,
+        },
+    );
+    function.arguments.push(Argument {
+        value: Operand::Zero,
+        width: Width::Word,
+        to: 0x0dd_a7e5,
+    });
+    let section = build_program_section(&rules(), &[program]).unwrap();
+    let marked = |marker: u32| {
+        section
+            .windows(4)
+            .position(|window| window == marker.to_le_bytes())
+            .unwrap()
+    };
+    let instruction_width = marked(0x5eed_c0de).checked_sub(6).unwrap();
+    let argument_width = marked(0x0dd_a7e5).checked_sub(4).unwrap();
+    (section, instruction_width, argument_width)
+}
+
+#[test]
+fn an_instruction_or_argument_that_does_not_decode_is_refused_where_it_is_read() {
+    let (section, instruction_width, argument_width) =
+        section_with_a_marked_instruction_and_argument();
+    let decodes = |bytes: &[u8]| {
+        let read = SignaturePrograms::read(bytes).unwrap();
+        let index = read.index().unwrap();
+        let function = *index
+            .program(SignatureProgramId(0))
+            .unwrap()
+            .code
+            .as_ref()
+            .unwrap()
+            .function(0)
+            .unwrap();
+        (
+            function.instruction(0).is_ok(),
+            function.instruction(1).is_ok(),
+            function.argument(0).is_ok(),
+        )
+    };
+    assert_eq!(decodes(&section), (true, true, true));
+    let mut damaged_instruction = section.clone();
+    damaged_instruction[instruction_width] = u8::MAX;
+    assert_eq!(decodes(&damaged_instruction), (false, true, true));
+    let mut damaged_argument = section.clone();
+    damaged_argument[argument_width] = u8::MAX;
+    assert_eq!(decodes(&damaged_argument), (true, true, false));
+}
+
 fn image_holding(program: SignatureProgram) -> Vec<u8> {
     let mut builder = ImageBuilder::new();
     builder.set_program_rules(rules());
@@ -878,4 +936,313 @@ fn a_section_whose_name_class_rule_is_malformed_is_refused() {
     let shortened = rules_record - u32::try_from(b"Weak.".len()).unwrap();
     emptied[4..8].copy_from_slice(&shortened.to_le_bytes());
     assert!(SignaturePrograms::read(&emptied).is_err());
+}
+
+const MOST: u32 = u32::MAX;
+
+const EVERY_OPERAND_KIND: [Operand; 4] = [
+    Operand::Frame(MOST_OPERAND_OFFSET),
+    Operand::FrameAddress(MOST_OPERAND_OFFSET),
+    Operand::Global(MOST_OPERAND_OFFSET),
+    Operand::Zero,
+];
+
+const EVERY_ARITHMETIC: [Arithmetic; 12] = [
+    Arithmetic::Add,
+    Arithmetic::Subtract,
+    Arithmetic::Multiply,
+    Arithmetic::UnsignedDivide,
+    Arithmetic::UnsignedRemainder,
+    Arithmetic::SignedDivide(DivisionOverflow::Wraps),
+    Arithmetic::SignedDivide(DivisionOverflow::Faults),
+    Arithmetic::SignedRemainder(DivisionOverflow::Wraps),
+    Arithmetic::SignedRemainder(DivisionOverflow::Faults),
+    Arithmetic::And,
+    Arithmetic::Or,
+    Arithmetic::Xor,
+];
+
+const EVERY_COMPARISON: [Comparison; 10] = [
+    Comparison::Equal,
+    Comparison::NotEqual,
+    Comparison::UnsignedGreater,
+    Comparison::UnsignedGreaterOrEqual,
+    Comparison::UnsignedLess,
+    Comparison::UnsignedLessOrEqual,
+    Comparison::SignedGreater,
+    Comparison::SignedGreaterOrEqual,
+    Comparison::SignedLess,
+    Comparison::SignedLessOrEqual,
+];
+
+const EVERY_HOST_CALL: [HostCall; 9] = [
+    HostCall::ReadObject,
+    HostCall::SeekObject,
+    HostCall::FindInObject,
+    HostCall::FindInObjectWithin,
+    HostCall::ObjectByteAt,
+    HostCall::ReadNumber,
+    HostCall::ReportDetection,
+    HostCall::CheckText,
+    HostCall::CheckTextNotEmpty,
+];
+
+const WIDEST_ARGUMENTS: ArgumentRange = ArgumentRange {
+    first: MOST,
+    count: MOST,
+};
+
+fn every_instruction_the_builder_encodes() -> Vec<ProgramInstruction> {
+    let mut every = Vec::new();
+    for width in Width::ALL {
+        for operand in EVERY_OPERAND_KIND {
+            every.extend(calculations_over(width, operand));
+            every.extend(value_moves_over(width, operand));
+            every.extend(memory_accesses_over(width, operand));
+            every.extend(control_over(width, operand));
+            for second_width in Width::ALL {
+                every.extend(instructions_of_two_widths(width, second_width, operand));
+            }
+        }
+    }
+    every.extend([
+        ProgramInstruction::Jump { to: MOST },
+        ProgramInstruction::Call {
+            function: MOST,
+            destination: MOST,
+            arguments: WIDEST_ARGUMENTS,
+        },
+        ProgramInstruction::ReturnNothing,
+        ProgramInstruction::Abort,
+    ]);
+    every
+}
+
+fn calculations_over(width: Width, operand: Operand) -> Vec<ProgramInstruction> {
+    let arithmetic = EVERY_ARITHMETIC
+        .into_iter()
+        .map(|operation| ProgramInstruction::Arithmetic {
+            operation,
+            width,
+            destination: MOST,
+            left: operand,
+            right: operand,
+        });
+    let shifts = [Shift::Left, Shift::RightLogical, Shift::RightArithmetic]
+        .into_iter()
+        .map(|shift| ProgramInstruction::Shift {
+            shift,
+            width,
+            widest_amount: u8::MAX,
+            destination: MOST,
+            value: operand,
+            amount: operand,
+        });
+    let comparisons = EVERY_COMPARISON
+        .into_iter()
+        .map(|comparison| ProgramInstruction::Compare {
+            comparison,
+            width,
+            destination: MOST,
+            left: operand,
+            right: operand,
+        });
+    let select = ProgramInstruction::Select {
+        width,
+        destination: MOST,
+        condition: operand,
+        if_set: operand,
+        if_clear: operand,
+    };
+    arithmetic
+        .chain(shifts)
+        .chain(comparisons)
+        .chain([select])
+        .collect()
+}
+
+fn value_moves_over(width: Width, operand: Operand) -> [ProgramInstruction; 3] {
+    [
+        ProgramInstruction::Copy {
+            width,
+            destination: MOST,
+            source: operand,
+        },
+        ProgramInstruction::Constant {
+            width,
+            destination: MOST,
+            value: MOST,
+        },
+        ProgramInstruction::ByteSwap {
+            width,
+            destination: MOST,
+            source: operand,
+        },
+    ]
+}
+
+fn instructions_of_two_widths(
+    width: Width,
+    second_width: Width,
+    operand: Operand,
+) -> [ProgramInstruction; 3] {
+    [
+        ProgramInstruction::Resize {
+            from: width,
+            to: second_width,
+            destination: MOST,
+            source: operand,
+        },
+        ProgramInstruction::SignExtend {
+            from: width,
+            sign_bit: u8::MAX,
+            to: second_width,
+            destination: MOST,
+            source: operand,
+        },
+        ProgramInstruction::CompareMemory {
+            width,
+            destination: MOST,
+            left: operand,
+            right: operand,
+            length: operand,
+            length_width: second_width,
+        },
+    ]
+}
+
+fn memory_accesses_over(width: Width, operand: Operand) -> [ProgramInstruction; 6] {
+    [
+        ProgramInstruction::ElementAddress {
+            destination: MOST,
+            base: operand,
+            index: operand,
+            index_width: width,
+            scale: MOST,
+        },
+        ProgramInstruction::MemberAddress {
+            destination: MOST,
+            base: operand,
+            offset: MOST,
+        },
+        ProgramInstruction::Load {
+            width,
+            destination: MOST,
+            address: operand,
+        },
+        ProgramInstruction::Store {
+            width,
+            value: operand,
+            address: operand,
+        },
+        ProgramInstruction::FillMemory {
+            address: operand,
+            value: operand,
+            length: operand,
+            length_width: width,
+        },
+        ProgramInstruction::CopyMemory {
+            to: operand,
+            from: operand,
+            length: operand,
+            length_width: width,
+        },
+    ]
+}
+
+fn control_over(width: Width, operand: Operand) -> Vec<ProgramInstruction> {
+    let host_calls = EVERY_HOST_CALL
+        .into_iter()
+        .map(|call| ProgramInstruction::Host {
+            call,
+            width,
+            destination: MOST,
+            arguments: WIDEST_ARGUMENTS,
+        });
+    host_calls
+        .chain([
+            ProgramInstruction::Branch {
+                condition: operand,
+                if_set: MOST,
+                if_clear: MOST,
+            },
+            ProgramInstruction::Return {
+                width,
+                value: operand,
+            },
+        ])
+        .collect()
+}
+
+#[test]
+fn every_instruction_and_argument_the_builder_encodes_reads_back_from_an_opened_image() {
+    let mut program = returning_operand(Operand::Zero);
+    let function = &mut program.body.as_mut().unwrap().functions[0];
+    function.instructions = every_instruction_the_builder_encodes();
+    function.arguments = Width::ALL
+        .into_iter()
+        .map(|width| Argument {
+            value: Operand::Global(MOST_OPERAND_OFFSET),
+            width,
+            to: u32::MAX,
+        })
+        .collect();
+    let opened_image = image_holding(program);
+    let opened = Image::open(&opened_image).unwrap();
+    let code = opened
+        .program_index()
+        .unwrap()
+        .program(SignatureProgramId(0))
+        .unwrap()
+        .code
+        .as_ref()
+        .unwrap();
+    let function = code.function(0).unwrap();
+    let read_back: Vec<ProgramInstruction> = (0..function.instruction_count())
+        .map(|index| function.instruction(u32::try_from(index).unwrap()).unwrap())
+        .collect();
+    assert_eq!(read_back, every_instruction_the_builder_encodes());
+    let arguments: Vec<Width> = (0..function.argument_count())
+        .map(|index| function.argument(index).unwrap().width)
+        .collect();
+    assert_eq!(arguments, Width::ALL);
+}
+
+#[test]
+fn only_a_value_instruction_whose_frame_slots_lie_aligned_within_its_frame_is_marked_fitting() {
+    let copy = |destination, source| ProgramInstruction::Copy {
+        width: Width::Word,
+        destination,
+        source: Operand::Frame(source),
+    };
+    let mut program = returning_operand(Operand::Zero);
+    let function = &mut program.body.as_mut().unwrap().functions[0];
+    function.frame_bytes = 16;
+    function.constants_at = 16;
+    function.instructions = vec![
+        copy(12, 0),
+        copy(16, 0),
+        copy(0, 13),
+        copy(2, 0),
+        ProgramInstruction::Load {
+            width: Width::Word,
+            destination: 0,
+            address: Operand::Frame(8),
+        },
+    ];
+    let section = build_program_section(&rules(), &[program]).unwrap();
+    let read = SignaturePrograms::read(&section).unwrap();
+    let index = read.index().unwrap();
+    let function = *index
+        .program(SignatureProgramId(0))
+        .unwrap()
+        .code
+        .as_ref()
+        .unwrap()
+        .function(0)
+        .unwrap();
+    let fitting: Vec<bool> = (0..5)
+        .map(|at| function.record(at).unwrap().fits_its_frame())
+        .collect();
+    assert_eq!(fitting, [true, false, false, false, false]);
 }
