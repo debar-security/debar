@@ -6188,8 +6188,8 @@ fn a_scan_never_keeps_more_produced_bytes_than_its_limits_bound() {
         largest_leaf: 3 * MEBIBYTE / 2,
     };
     let large_leaves_understated = KeptBoundCase {
-        file_size: Some(64 * 1024),
-        scan_size: Some(128 * 1024),
+        file_size: Some(512 * 1024),
+        scan_size: Some(MEBIBYTE),
         depth: 1,
         produced_bytes: "0B",
         leaves: Leaves::LargeAndUnderstated,
