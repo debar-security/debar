@@ -10,9 +10,11 @@ const PARTS_OF_A_UNIT: u64 = 1024;
 const BYTES_READ_FOR_A_UNIT: u64 = 1024;
 const BYTES_DECODED_FOR_A_UNIT: u64 = 256;
 const BYTES_DIGESTED_FOR_A_UNIT: u64 = 256;
+const BYTES_CONVERTED_AGAIN_FOR_A_UNIT: u64 = 2;
 const PARTS_FOR_A_BYTE_READ: u64 = PARTS_OF_A_UNIT / BYTES_READ_FOR_A_UNIT;
 const PARTS_FOR_A_BYTE_DECODED: u64 = PARTS_OF_A_UNIT / BYTES_DECODED_FOR_A_UNIT;
 const PARTS_FOR_A_BYTE_DIGESTED: u64 = PARTS_OF_A_UNIT / BYTES_DIGESTED_FOR_A_UNIT;
+const PARTS_FOR_A_BYTE_CONVERTED_AGAIN: u64 = PARTS_OF_A_UNIT / BYTES_CONVERTED_AGAIN_FOR_A_UNIT;
 const LEAST_PARTS_FOR_A_READ: u64 = PARTS_OF_A_UNIT * 17 / 4;
 const INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS: u64 = 35;
 const INSTRUCTIONS_FOR_AN_INFLATED_BLOCK: u64 = 20_000;
@@ -67,6 +69,7 @@ pub enum ByteWork {
     MatchedBeyondItsRead,
     Decoded,
     Digested,
+    ConvertedAgain,
 }
 
 impl ByteWork {
@@ -74,7 +77,9 @@ impl ByteWork {
         let parts = bytes.saturating_mul(self.parts_for_a_byte());
         match self {
             Self::Read => parts.max(LEAST_PARTS_FOR_A_READ),
-            Self::MatchedBeyondItsRead | Self::Decoded | Self::Digested => parts,
+            Self::MatchedBeyondItsRead | Self::Decoded | Self::Digested | Self::ConvertedAgain => {
+                parts
+            }
         }
     }
 
@@ -84,6 +89,7 @@ impl ByteWork {
             Self::MatchedBeyondItsRead => PARTS_FOR_A_BYTE_MATCHED_BEYOND_ITS_READ,
             Self::Decoded => PARTS_FOR_A_BYTE_DECODED,
             Self::Digested => PARTS_FOR_A_BYTE_DIGESTED,
+            Self::ConvertedAgain => PARTS_FOR_A_BYTE_CONVERTED_AGAIN,
         }
     }
 }
@@ -873,12 +879,13 @@ mod tests {
 
     #[test]
     fn bytes_are_charged_in_fractions_of_a_unit_that_add_up() {
-        let work = WorkMeter::allowing(30);
+        let work = WorkMeter::allowing(40);
         work.charge_bytes(ByteWork::Read, 8 * 1024);
         work.charge_bytes(ByteWork::Decoded, 8 * 256);
         work.charge_bytes(ByteWork::Digested, 8 * 256 - 1);
+        work.charge_bytes(ByteWork::ConvertedAgain, 4 * 2);
 
-        assert_eq!(work.spent(), 23);
+        assert_eq!(work.spent(), 27);
         assert!(!work.ran_out());
     }
 

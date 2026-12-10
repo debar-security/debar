@@ -125,6 +125,7 @@ fn ia64_bundle_branching_in_its_last_slot() -> [u8; PLANTED_BRANCHES_BYTES] {
 
 const ARM_START_OFFSET: u32 = 0x1000;
 const DELTA_DISTANCE: u32 = 4;
+const X86_START_OFFSET: u32 = 0x400;
 
 fn pre_filters() -> Vec<PreFilter> {
     let branch = |id, decoding, planted| PreFilter {
@@ -135,6 +136,21 @@ fn pre_filters() -> Vec<PreFilter> {
         planted,
     };
     vec![
+        PreFilter {
+            id: 0x04,
+            decoding: FilterConfig::new_bcj_x86,
+            argument: X86_START_OFFSET,
+            properties: X86_START_OFFSET.to_le_bytes().to_vec(),
+            planted: [
+                0xE8, 0x12, 0x34, 0x56, 0x00, 0x90, 0xE9, 0x78, 0x9A, 0x0B, 0xFF, 0x90, 0x90, 0x90,
+                0x90, 0x90,
+            ],
+        },
+        branch(
+            0x08,
+            FilterConfig::new_bcj_arm_thumb,
+            four_words([0x12, 0xF1, 0x34, 0xFA]),
+        ),
         branch(
             0x05,
             FilterConfig::new_bcj_ppc,
