@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 mod folders;
 mod free_space;
+mod private_file;
 
 pub use folders::{
     FileIdentity, FolderLock, FolderLockError, FolderRefusal, TimedReadError, folders_in,
@@ -16,6 +17,7 @@ pub use folders::{
     size_of, sync_folder, write_new_read_only_file,
 };
 pub use free_space::free_bytes_for_this_user;
+pub use private_file::{PrivateFileRefused, read_private_file};
 
 #[derive(Debug)]
 pub struct FilesystemError {
