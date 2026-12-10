@@ -30,7 +30,7 @@ What a scan finds inside a compressed Flash (SWF) file, as a user of the support
 - The 5 property bytes are at offset 12, after a 4-byte compressed length that is not used, and the data follows them.
 - Properties the decoder refuses, or a dictionary over 1 GiB, give no object, whether or not data follows them.
 - A file of 12 bytes or fewer gives no object; one with fewer than 5 property bytes, or with valid properties and no data, gives the 8 header bytes alone.
-- The body ends at the declared length, at the end marker, or where the data ends, whichever comes first.
+- The body ends at the declared length, at the end marker, or where the data ends, whichever comes first; an end marker the range coder does not end at zero after still keeps everything decoded before it.
 - Where the data ends, a symbol is decoded only when every byte its decoding reads is present, together with the byte the range coder reads after its last bit when it needs one.
 - A declared length of zero takes the body's length from the 8 bytes after the properties, and the data follows them.
 

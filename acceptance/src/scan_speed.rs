@@ -6,7 +6,9 @@ use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
 use crate::bzip2_files::bzip2_file;
+use crate::seven_zip_archive::{Archive, Entry, Folder, Method, seven_zip_archive};
 use crate::windows_executable::{WindowsExecutable, WindowsSection};
+use crate::xz_files::{Check, compressed_xz_file};
 use crate::{
     Failure, Outcome, instructions_to_measure_scan, lowercase_hex, release_binaries,
     target_directory, workspace_root,
@@ -31,7 +33,7 @@ struct RunnerRates {
     instructions_per_nanosecond: f64,
 }
 
-pub const CALIBRATIONS: [Calibration; 9] = [
+pub const CALIBRATIONS: [Calibration; 11] = [
     Calibration {
         kind: "system",
         x86_64: RunnerRates {
@@ -131,7 +133,33 @@ pub const CALIBRATIONS: [Calibration; 9] = [
             instructions_per_nanosecond: 10.7,
         },
     },
+    Calibration {
+        kind: "xz",
+        x86_64: RunnerRates {
+            reference_mebibytes_per_second: XZ_REFERENCE_X86_64,
+            instructions_per_nanosecond: 11.0,
+        },
+        aarch64: RunnerRates {
+            reference_mebibytes_per_second: XZ_REFERENCE_AARCH64,
+            instructions_per_nanosecond: 7.35,
+        },
+    },
+    Calibration {
+        kind: "7z",
+        x86_64: RunnerRates {
+            reference_mebibytes_per_second: SEVEN_ZIP_REFERENCE_X86_64,
+            instructions_per_nanosecond: 11.0,
+        },
+        aarch64: RunnerRates {
+            reference_mebibytes_per_second: SEVEN_ZIP_REFERENCE_AARCH64,
+            instructions_per_nanosecond: 7.35,
+        },
+    },
 ];
+const XZ_REFERENCE_X86_64: f64 = 0.532;
+const XZ_REFERENCE_AARCH64: f64 = 0.561;
+const SEVEN_ZIP_REFERENCE_X86_64: f64 = 0.532;
+const SEVEN_ZIP_REFERENCE_AARCH64: f64 = 0.561;
 
 impl Calibration {
     #[must_use]
@@ -219,6 +247,8 @@ pub(crate) fn measurement_key(image: &Path, measuring_source: &[u8]) -> Outcome<
     hasher.update(include_bytes!("scan_speed.rs"));
     hasher.update(include_bytes!("windows_executable.rs"));
     hasher.update(include_bytes!("bzip2_files.rs"));
+    hasher.update(include_bytes!("xz_files.rs"));
+    hasher.update(include_bytes!("seven_zip_archive.rs"));
     hasher.update(measuring_source);
     hasher.update(crate::STRING_ROUTINES_FIXED_ON_X86_64);
     hasher.update(image.as_os_str().as_encoded_bytes());
@@ -514,6 +544,9 @@ pub(crate) const GENERATED_SLICES: [&str; 7] =
     ["text", "html", "binary", "pdf", "ole2", "tar", PE_SLICE];
 pub const BZIP2_SLICE: &str = "bzip2";
 pub const BZIP2_SLICE_DECODED_PAST_THE_HELD_ROOM: usize = 17 << 20;
+pub const XZ_SLICE: &str = "xz";
+pub const SEVEN_ZIP_SLICE: &str = "7z";
+const SEVEN_ZIP_METHODS: [Method; 2] = [Method::Lzma, Method::Lzma2];
 const SLICE_SEED: u64 = 0x6465_6261_725f_736c;
 pub(crate) const SYSTEM_FILES: &str = "/usr/bin";
 const SYSTEM_SLICE_BYTES: u64 = 4 << 20;
@@ -534,6 +567,26 @@ pub fn benchmark_slices(into: &Path) -> Outcome<Vec<(String, Vec<PathBuf>)>> {
     ));
     slices.push(generated_slice(into, PE_SLICE, &mut random, &words)?);
     slices.push(("system".to_owned(), system_files()?));
+    slices.push((
+        XZ_SLICE.to_owned(),
+        tar_archives_written_as(
+            &into.join(XZ_SLICE),
+            XZ_SLICE,
+            &mut random,
+            &words,
+            |tar, _| Ok(compressed_xz_file(tar, Check::Crc64)?),
+        )?,
+    ));
+    slices.push((
+        SEVEN_ZIP_SLICE.to_owned(),
+        tar_archives_written_as(
+            &into.join(SEVEN_ZIP_SLICE),
+            SEVEN_ZIP_SLICE,
+            &mut random,
+            &words,
+            seven_zip_holding,
+        )?,
+    ));
     Ok(slices)
 }
 
@@ -574,6 +627,39 @@ fn bzip2_slice(
         files.push(path);
     }
     Ok(files)
+}
+
+fn tar_archives_written_as(
+    directory: &Path,
+    kind: &str,
+    random: &mut SliceRandom,
+    words: &[String],
+    written: impl Fn(&[u8], usize) -> Outcome<Vec<u8>>,
+) -> Outcome<Vec<PathBuf>> {
+    fs::create_dir_all(directory)?;
+    let mut files = Vec::new();
+    let decoded_lengths = SLICE_FILE_LENGTHS
+        .iter()
+        .zip(SLICE_FILES_PER_LENGTH)
+        .flat_map(|(length, count)| std::iter::repeat_n(*length, count));
+    for (index, length) in decoded_lengths.enumerate() {
+        let path = directory.join(format!("{kind}-{length:08}-{index:02}"));
+        fs::write(&path, written(&tar_archive(random, words, length), index)?)?;
+        files.push(path);
+    }
+    Ok(files)
+}
+
+fn seven_zip_holding(tar: &[u8], index: usize) -> Outcome<Vec<u8>> {
+    let method = SEVEN_ZIP_METHODS
+        .get(index.checked_rem(SEVEN_ZIP_METHODS.len()).unwrap_or(0))
+        .copied()
+        .unwrap_or(Method::Lzma2);
+    let archive = Archive::new(
+        &[Folder::of(method)],
+        vec![Entry::file("member.tar", tar, 0)],
+    );
+    Ok(seven_zip_archive(&archive)?.bytes)
 }
 
 fn system_files() -> Outcome<Vec<PathBuf>> {

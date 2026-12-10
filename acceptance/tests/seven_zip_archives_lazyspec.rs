@@ -1003,6 +1003,43 @@ fn sizes_of_folders_without_a_size_record(requirement: &str) -> Outcome<()> {
 }
 
 #[test]
+fn a_7z_folder_whose_lzma_stream_leaves_its_range_coder_unfinished_after_its_end_marker_fails_to_decode()
+-> Outcome<()> {
+    const REQUIREMENT: &str = "A 7z Folder Whose LZMA Stream Leaves Its Range Coder Unfinished After Its End Marker Fails To Decode";
+    const DECLARED_BEYOND_THE_MARKER: u64 = 5000;
+    let (directory, compiled) = databases("7z-lzma-end-marker", "")?;
+    let (archive, contents) = three_files(&[Folder::of(Method::LzmaEndingInAMarker)], true);
+    let [first, second, third] = &contents;
+    let decoded = first.len() + second.len() + third.len();
+    let archive = archive.declaring_for_folder(
+        0,
+        u64::try_from(decoded)?.saturating_add(DECLARED_BEYOND_THE_MARKER),
+    );
+    let written = seven_zip_archive(&archive)?;
+    let found = objects(&directory, &compiled.image, &written.bytes, &[])?;
+    assert_eq!(
+        member_hashes(&found)?,
+        [sha256(first), sha256(second), sha256(third)],
+        "{REQUIREMENT}: the range coder ends at zero"
+    );
+    let last_packed = written
+        .packed
+        .first()
+        .ok_or_else(|| missing("packed folder"))?
+        .end
+        .checked_sub(1)
+        .ok_or_else(|| missing("packed byte"))?;
+    let unfinished = with_byte(&written.bytes, last_packed, |byte| *byte ^= 1)?;
+    let found = objects(&directory, &compiled.image, &unfinished, &[])?;
+    assert_eq!(
+        member_hashes(&found)?,
+        [sha256(second), sha256(third)],
+        "{REQUIREMENT}: the range coder does not end at zero"
+    );
+    Ok(())
+}
+
+#[test]
 fn a_7z_archive_read_past_its_damage_names_damaged_structure() -> Outcome<()> {
     const REQUIREMENT: &str = "A 7z Archive Read Past Its Damage Names Damaged Structure";
     const DECLARED_BEYOND_THE_STREAM: u64 = 64 * 1024;

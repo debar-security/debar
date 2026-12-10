@@ -49,7 +49,8 @@ pub const TOOLS_BESIDE_THE_LAYERS: [ToolBesideTheLayers; 3] = [
     },
 ];
 
-pub const FUZZ_MAY_ALSO_USE_FROM_CRATES_IO: [&str; 4] = ["cap", "flate2", "libfuzzer-sys", "md-5"];
+pub const FUZZ_MAY_ALSO_USE_FROM_CRATES_IO: [&str; 5] =
+    ["cap", "flate2", "libfuzzer-sys", "lzma-rust2", "md-5"];
 
 pub struct SignatureFormatPart {
     pub name: &'static str,

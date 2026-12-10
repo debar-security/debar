@@ -198,7 +198,9 @@ fn decoded_through(
                     LzmaDecoding::DecodedShort
                 };
             }
-            LzmaStop::Corrupt | LzmaStop::HistoryOutgrown => return LzmaDecoding::Failed,
+            LzmaStop::EndMarkerUnfinished | LzmaStop::Corrupt | LzmaStop::HistoryOutgrown => {
+                return LzmaDecoding::Failed;
+            }
         }
     }
 }

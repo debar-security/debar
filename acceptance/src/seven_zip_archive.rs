@@ -40,6 +40,7 @@ pub const PPMD_MEMORY: u32 = 1 << 20;
 pub enum Method {
     Copy,
     Lzma,
+    LzmaEndingInAMarker,
     Lzma2,
     Lzma2Stored { cut_after: Option<usize> },
     Aes,
@@ -402,9 +403,10 @@ fn main_coded(method: Method, filtered: &[u8]) -> io::Result<(Vec<u8>, Vec<u8>)>
                 coder(&[0x21], &[LZMA2_DICTIONARY_PROPERTY]),
             )
         }
-        Method::Lzma => {
+        Method::Lzma | Method::LzmaEndingInAMarker => {
             let options = LzmaOptions::with_preset(LZMA_PRESET);
-            let mut writer = LzmaWriter::new_no_header(Vec::new(), &options, false)?;
+            let end_marker = method == Method::LzmaEndingInAMarker;
+            let mut writer = LzmaWriter::new_no_header(Vec::new(), &options, end_marker)?;
             let mut properties = vec![writer.props()];
             properties.extend_from_slice(&options.dict_size.to_le_bytes());
             writer.write_all(filtered)?;
@@ -499,6 +501,7 @@ const fn whole(method: Method) -> Method {
         Method::Lzma2Stored { .. } => Method::Lzma2Stored { cut_after: None },
         Method::Copy
         | Method::Lzma
+        | Method::LzmaEndingInAMarker
         | Method::Lzma2
         | Method::Aes
         | Method::Deflate
