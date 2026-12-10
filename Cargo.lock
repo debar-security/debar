@@ -190,7 +190,7 @@ dependencies = [
 
 [[package]]
 name = "debar"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "debar-formats",
  "debar-image",
