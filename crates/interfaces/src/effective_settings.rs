@@ -9,10 +9,11 @@ use debar_image::{
 use debar_matching::UnwantedCategories;
 use debar_platform::filesystem::{BoundedReadError, read_file_of_at_most};
 use debar_platform::mapped_file::{DeclaredLength, MappingRules};
+use debar_platform::spill::STEP_BYTES;
 use debar_platform::threads::{ThreadCount, cores_available};
 use debar_scan::{
     Facts, Limits, Matching, ObjectSteps, ScanSettings, ScanTime, SignaturePrograms, SpillSpace,
-    SpillSpaceShortfall, UnsignedPrograms,
+    SpillSpaceShortfall, StepsNeeded, UnsignedPrograms,
 };
 use debar_updater::UpdateSettings;
 use sha2::{Digest as _, Sha256};
@@ -268,8 +269,6 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
     }
 }
 
-const SPILL_STEP_BYTES: u64 = 16_842_752;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsWarning {
     SpillSpaceBelowOneScansWorstCase(SpillSpaceShortfall),
@@ -278,15 +277,23 @@ pub enum SettingsWarning {
 impl fmt::Display for SettingsWarning {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::SpillSpaceBelowOneScansWorstCase(shortfall) => write!(
-                formatter,
-                "spill.space keeps {} spill steps beyond memory.produced-bytes, fewer than the {} one scan's produced content can need at these limits, so a scan can reach spill-space and leave content unscanned; spill.space at auto, or at least {} bytes, keeps it",
-                shortfall.steps_kept,
-                shortfall.steps_one_scan_needs,
-                shortfall
-                    .steps_one_scan_needs
-                    .saturating_mul(SPILL_STEP_BYTES)
-            ),
+            Self::SpillSpaceBelowOneScansWorstCase(shortfall) => {
+                let kept = match shortfall.steps_kept {
+                    1 => "1 spill step".to_owned(),
+                    steps => format!("{steps} spill steps"),
+                };
+                match shortfall.steps_one_scan_needs {
+                    StepsNeeded::Bounded(needed) => write!(
+                        formatter,
+                        "spill.space keeps {kept} beyond memory.produced-bytes, fewer than the {needed} one scan's produced content can need at these limits, so a scan can reach spill-space and leave content unscanned; spill.space at auto, or at least {} bytes, keeps it",
+                        needed.saturating_mul(STEP_BYTES)
+                    ),
+                    StepsNeeded::Unbounded => write!(
+                        formatter,
+                        "spill.space keeps {kept} beyond memory.produced-bytes, but with limits.scan-size or limits.file-size unbounded one scan's produced content can need any number, so a scan can reach spill-space and leave content unscanned; spill.space at auto keeps it"
+                    ),
+                }
+            }
         }
     }
 }

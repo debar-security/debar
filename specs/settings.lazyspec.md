@@ -75,4 +75,5 @@ How each setting is named and set, and what `debar settings` shows.
 
 - When `spill.space` keeps fewer spill steps than one scan's produced content can need beyond `memory.produced-bytes` at the effective limits, `debar settings` and `debar scan` print a warning on standard error naming `spill.space`, the steps it keeps and the steps needed.
 - `debar settings` still lists every setting and exits 0.
-- At `auto` or `unbounded`, at a value keeping the steps needed, or with `memory.produced-bytes` or `limits.scan-size` unbounded, nothing is warned.
+- With `limits.scan-size` or `limits.file-size` unbounded, one scan's worst case is unbounded, so every bounded `spill.space` is warned of.
+- At `auto` or `unbounded`, at a value keeping the steps needed, or with `memory.produced-bytes` unbounded, nothing is warned.
