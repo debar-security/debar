@@ -9,6 +9,7 @@ use crate::kernel_sine::kernel_sine;
 const SHRUNKEN_SIDE: u32 = 32;
 const KERNEL_REACH: f32 = 3.0;
 const BYTES_PER_SUM: u64 = 4;
+const SHRUNKEN_PIXELS: u64 = 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PictureSize {
@@ -198,7 +199,8 @@ impl ShrinkingPlan {
         let width = u64::from(self.size.width);
         let across_weights = total_length(&self.across_spans).saturating_mul(BYTES_PER_SUM);
         match self.path {
-            Path::Empty | Path::Copied => 0,
+            Path::Empty => 0,
+            Path::Copied => SHRUNKEN_PIXELS,
             Path::Streamed => {
                 let (rows, weights) = most_open_at_once(&self.downward_spans);
                 rows.saturating_mul(width)
@@ -334,7 +336,14 @@ impl Shrinking {
     }
 
     pub(crate) fn take_held_picture(mut self, grey_picture: Vec<u8>) -> ShrunkenPicture {
-        self.held = grey_picture;
+        if self.plan.path == Path::Held {
+            self.held = grey_picture;
+        } else {
+            let width = usize::try_from(self.plan.size.width).unwrap_or(usize::MAX).max(1);
+            for row in grey_picture.chunks_exact(width) {
+                self.take_row(row);
+            }
+        }
         self.finish()
     }
 

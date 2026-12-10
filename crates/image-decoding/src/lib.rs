@@ -3,9 +3,104 @@
 mod cosine_transform;
 mod fingerprint_bits;
 mod float_conversions;
+mod gif_pictures;
 mod kernel_sine;
 mod pixel_colours;
+mod png_pictures;
 mod shrinking;
+
+use std::io::{BufRead, Seek};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+const REFERENCE_PICTURE_BOUND: u64 = 512 * 1024 * 1024;
+const SMALLEST_OBJECT_FINGERPRINTED: u64 = 6;
+const PNG_MARK: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+const GIF_MARKS: [[u8; 6]; 2] = [*b"GIF87a", *b"GIF89a"];
+const JPEG_MARK: [u8; 3] = [0xff, 0xd8, 0xff];
+const TIFF_MARKS: [[u8; 4]; 2] = [*b"II*\0", *b"MM\0*"];
+const BMP_MARK: [u8; 2] = *b"BM";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PictureFormat {
+    Png,
+    Gif,
+    Jpeg,
+    Tiff,
+    Bmp,
+}
+
+impl PictureFormat {
+    #[must_use]
+    pub fn recognised(object_length: u64, first_bytes: &[u8]) -> Option<Self> {
+        if object_length < SMALLEST_OBJECT_FINGERPRINTED {
+            return None;
+        }
+        if first_bytes.starts_with(&PNG_MARK) {
+            Some(Self::Png)
+        } else if GIF_MARKS.iter().any(|mark| first_bytes.starts_with(mark)) {
+            Some(Self::Gif)
+        } else if first_bytes.starts_with(&JPEG_MARK) {
+            Some(Self::Jpeg)
+        } else if TIFF_MARKS.iter().any(|mark| first_bytes.starts_with(mark)) {
+            Some(Self::Tiff)
+        } else if first_bytes.starts_with(&BMP_MARK) {
+            Some(Self::Bmp)
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PictureWork {
+    pub decoded_pixels: u64,
+    pub shrinking_terms: u64,
+    pub kernel_evaluations: u64,
+    pub inflated_bytes: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    BeyondTheReferenceBound,
+    VariantNotRead,
+    MemoryLimit,
+    NotBuilt,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum NoFingerprint<E> {
+    Damaged,
+    DecoderPanicked,
+    Refused(Refusal),
+    Unpaid(E),
+}
+
+pub fn picture_fingerprint<R: BufRead + Seek, E>(
+    format: PictureFormat,
+    reader: R,
+    object_length: u64,
+    memory: Option<u64>,
+    pay: impl FnOnce(PictureWork) -> Result<(), E>,
+) -> Result<u64, NoFingerprint<E>> {
+    catch_unwind(AssertUnwindSafe(|| match format {
+        PictureFormat::Png => png_pictures::png_fingerprint(reader, memory, pay),
+        PictureFormat::Gif => gif_pictures::gif_fingerprint(reader, object_length, memory, pay),
+        PictureFormat::Jpeg | PictureFormat::Tiff | PictureFormat::Bmp => {
+            Err(NoFingerprint::Refused(Refusal::NotBuilt))
+        }
+    }))
+    .unwrap_or(Err(NoFingerprint::DecoderPanicked))
+}
+
+fn allowance_after<E>(memory: Option<u64>, need: u64) -> Result<u64, NoFingerprint<E>> {
+    match memory {
+        None => Ok(u64::MAX),
+        Some(memory) => memory
+            .checked_sub(need)
+            .filter(|left| *left > 0)
+            .ok_or(NoFingerprint::Refused(Refusal::MemoryLimit)),
+    }
+}
 
 #[cfg(test)]
 mod study_pictures {
@@ -21,7 +116,7 @@ mod study_pictures {
             for x in 0..width {
                 let red = 127.5 + 127.5 * (f64::from(x) / f64::from(width.max(1)) * 6.0).sin();
                 let green = 127.5 + 127.5 * (f64::from(y) / f64::from(height.max(1)) * 5.0).cos();
-                let blue = (x * 7 + y * 13) % 256;
+                let blue = x.wrapping_mul(7).wrapping_add(y.wrapping_mul(13)) % 256;
                 pixels.extend([
                     whole_byte(red),
                     whole_byte(green),
@@ -46,14 +141,13 @@ mod study_pictures {
         rows_arrive_in_order: bool,
     ) -> u64 {
         let pixels = study_pattern(width, height);
-        let digest: String = Sha256::digest(&pixels)
+        let digest = Sha256::digest(&pixels)
             .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
+            .fold(String::new(), |hex, byte| hex + &format!("{byte:02x}"));
         assert_eq!(digest, pattern_sha256);
         let size = PictureSize { width, height };
         let mut shrinking = ShrinkingPlan::new(size, rows_arrive_in_order).start();
-        let row_bytes = usize::try_from(width).unwrap_or(0) * 3;
+        let row_bytes = usize::try_from(width).unwrap_or(0).wrapping_mul(3);
         let mut grey = vec![0; usize::try_from(width).unwrap_or(0)];
         for row in pixels.chunks_exact(row_bytes) {
             grey_row(PixelLayout::Rgb8, row, &mut grey);

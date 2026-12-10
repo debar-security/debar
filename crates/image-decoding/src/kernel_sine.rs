@@ -100,7 +100,7 @@ mod tests {
             let angle = f32::from_bits(bits);
             if angle.abs() < KERNEL_DOMAIN_LIMIT {
                 hash = fold(hash, kernel_sine(angle));
-                count += 1;
+                count = count.wrapping_add(1);
             }
         }
         (count, hash)

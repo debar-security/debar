@@ -1,0 +1,218 @@
+use std::io::{BufRead, Read, Seek, SeekFrom};
+
+use png::{BitDepth, ColorType, Decoder, DecodingError, Limits, Transformations};
+
+use crate::fingerprint_bits::fingerprint_of;
+use crate::pixel_colours::{PixelLayout, grey_row};
+use crate::shrinking::{PictureSize, ShrinkingPlan};
+use crate::{NoFingerprint, PictureWork, Refusal, REFERENCE_PICTURE_BOUND, allowance_after};
+
+const SIGNATURE_LENGTH: u64 = 8;
+const CHUNK_HEAD_LENGTH: u64 = 8;
+const CHUNK_TAIL_LENGTH: u64 = 4;
+const PROFILE_CHUNK: [u8; 4] = *b"iCCP";
+const PICTURE_DATA_CHUNK: [u8; 4] = *b"IDAT";
+const LARGEST_INFLATION: u64 = 1032;
+const DECODER_ROWS_HELD: u64 = 3;
+const DECODER_GROWTH: u64 = 2;
+const LARGEST_SAMPLE_BYTES: u64 = 8;
+
+struct PassGeometry {
+    column_step: u32,
+    first_column: u32,
+    row_step: u32,
+    first_row: u32,
+}
+
+const INTERLACE_PASSES: [PassGeometry; 7] = [
+    PassGeometry { column_step: 8, first_column: 0, row_step: 8, first_row: 0 },
+    PassGeometry { column_step: 8, first_column: 4, row_step: 8, first_row: 0 },
+    PassGeometry { column_step: 4, first_column: 0, row_step: 8, first_row: 4 },
+    PassGeometry { column_step: 4, first_column: 2, row_step: 4, first_row: 0 },
+    PassGeometry { column_step: 2, first_column: 0, row_step: 4, first_row: 2 },
+    PassGeometry { column_step: 2, first_column: 1, row_step: 2, first_row: 0 },
+    PassGeometry { column_step: 1, first_column: 0, row_step: 2, first_row: 1 },
+];
+
+impl PassGeometry {
+    fn count(length: u32, first: u32, step: u32) -> u32 {
+        length.saturating_sub(first).div_ceil(step)
+    }
+}
+
+pub(crate) fn png_fingerprint<R: BufRead + Seek, E>(
+    mut reader: R,
+    memory: Option<u64>,
+    pay: impl FnOnce(PictureWork) -> Result<(), E>,
+) -> Result<u64, NoFingerprint<E>> {
+    let compressed_profile_bytes = compressed_profile_bytes(&mut reader)?;
+    reader.seek(SeekFrom::Start(0)).map_err(|_| NoFingerprint::Damaged)?;
+
+    let mut decoder = Decoder::new_with_limits(reader, Limits { bytes: usize_of(REFERENCE_PICTURE_BOUND) });
+    decoder.set_ignore_text_chunk(false);
+    let header = decoder.read_header_info().map_err(|error| refusal_within(&error, false))?;
+    let size = PictureSize {
+        width: header.width,
+        height: header.height,
+    };
+    let plan = ShrinkingPlan::new(size, !header.interlaced);
+    let decoder_rows = u64::from(size.width)
+        .saturating_mul(LARGEST_SAMPLE_BYTES)
+        .saturating_add(1)
+        .saturating_mul(DECODER_ROWS_HELD.saturating_add(1));
+    let own_need = plan.working_bytes().saturating_add(decoder_rows);
+    let decoder_allowance = allowance_after(memory, own_need)?;
+    let decoder_limit = REFERENCE_PICTURE_BOUND.min(decoder_allowance / DECODER_GROWTH);
+    decoder.set_limits(Limits { bytes: usize_of(decoder_limit) });
+    pay(PictureWork {
+        decoded_pixels: size.pixels(),
+        shrinking_terms: plan.weighted_terms(),
+        kernel_evaluations: plan.kernel_evaluations(),
+        inflated_bytes: decoder_limit.min(compressed_profile_bytes.saturating_mul(LARGEST_INFLATION)),
+    })
+    .map_err(NoFingerprint::Unpaid)?;
+
+    decoder.set_transformations(Transformations::EXPAND);
+    let limited = decoder_limit < REFERENCE_PICTURE_BOUND;
+    let mut reader = decoder.read_info().map_err(|error| refusal_within(&error, limited))?;
+    let layout = layout_of(reader.output_color_type())?;
+    let picture_bytes = size
+        .pixels()
+        .checked_mul(u64::try_from(layout.bytes_per_pixel()).unwrap_or(u64::MAX))
+        .ok_or(NoFingerprint::Refused(Refusal::BeyondTheReferenceBound))?;
+    if picture_bytes > REFERENCE_PICTURE_BOUND {
+        return Err(NoFingerprint::Refused(Refusal::BeyondTheReferenceBound));
+    }
+    let line_bytes = reader
+        .output_line_size(size.width)
+        .ok_or(NoFingerprint::Refused(Refusal::BeyondTheReferenceBound))?;
+    let mut line = vec![0_u8; line_bytes];
+    let width = usize_of(u64::from(size.width));
+    let mut grey = vec![0_u8; width];
+    let mut shrinking = plan.start();
+    if header_is_interlaced(&reader) {
+        let mut plane = vec![0_u8; usize_of(size.pixels())];
+        for pass in &INTERLACE_PASSES {
+            let samples = PassGeometry::count(size.width, pass.first_column, pass.column_step);
+            let lines = PassGeometry::count(size.height, pass.first_row, pass.row_step);
+            if samples == 0 || lines == 0 {
+                continue;
+            }
+            for pass_line in 0..lines {
+                read_one_row(&mut reader, &mut line, limited)?;
+                grey_row(layout, &line, &mut grey);
+                let row = pass_line.saturating_mul(pass.row_step).saturating_add(pass.first_row);
+                place_pass_row(&mut plane, width, row, pass, &grey, samples);
+            }
+        }
+        finish_rows(&mut reader, &mut line, limited)?;
+        return Ok(fingerprint_of(&shrinking.take_held_picture(plane)));
+    }
+    for _ in 0..size.height {
+        read_one_row(&mut reader, &mut line, limited)?;
+        grey_row(layout, &line, &mut grey);
+        shrinking.take_row(&grey);
+    }
+    finish_rows(&mut reader, &mut line, limited)?;
+    Ok(fingerprint_of(&shrinking.finish()))
+}
+
+fn header_is_interlaced<R: BufRead + Seek>(reader: &png::Reader<R>) -> bool {
+    reader.info().interlaced
+}
+
+fn read_one_row<R: BufRead + Seek, E>(
+    reader: &mut png::Reader<R>,
+    line: &mut [u8],
+    limited: bool,
+) -> Result<(), NoFingerprint<E>> {
+    match reader.read_row(line) {
+        Ok(Some(_)) => Ok(()),
+        Ok(None) => Err(NoFingerprint::Damaged),
+        Err(error) => Err(refusal_within(&error, limited)),
+    }
+}
+
+fn finish_rows<R: BufRead + Seek, E>(
+    reader: &mut png::Reader<R>,
+    line: &mut [u8],
+    limited: bool,
+) -> Result<(), NoFingerprint<E>> {
+    match reader.read_row(line) {
+        Ok(None) => Ok(()),
+        Ok(Some(_)) => Err(NoFingerprint::Damaged),
+        Err(error) => Err(refusal_within(&error, limited)),
+    }
+}
+
+fn place_pass_row(plane: &mut [u8], width: usize, row: u32, pass: &PassGeometry, grey: &[u8], samples: u32) {
+    let start = usize_of(u64::from(row)).saturating_mul(width);
+    let Some(target) = plane.get_mut(start..start.saturating_add(width)) else {
+        return;
+    };
+    let columns = target
+        .iter_mut()
+        .skip(usize_of(u64::from(pass.first_column)))
+        .step_by(usize_of(u64::from(pass.column_step)));
+    for (slot, value) in columns.zip(grey).take(usize_of(u64::from(samples))) {
+        *slot = *value;
+    }
+}
+
+fn compressed_profile_bytes<R: Read + Seek, E>(reader: &mut R) -> Result<u64, NoFingerprint<E>> {
+    let mut total = 0_u64;
+    let mut position = SIGNATURE_LENGTH;
+    loop {
+        if reader.seek(SeekFrom::Start(position)).is_err() {
+            return Ok(total);
+        }
+        let mut head = [0_u8; 8];
+        if reader.read_exact(&mut head).is_err() {
+            return Ok(total);
+        }
+        let [l0, l1, l2, l3, t0, t1, t2, t3] = head;
+        let length = u64::from(u32::from_be_bytes([l0, l1, l2, l3]));
+        let kind = [t0, t1, t2, t3];
+        if kind == PICTURE_DATA_CHUNK {
+            return Ok(total);
+        }
+        if kind == PROFILE_CHUNK {
+            total = total.saturating_add(length);
+        }
+        position = position
+            .saturating_add(CHUNK_HEAD_LENGTH)
+            .saturating_add(length)
+            .saturating_add(CHUNK_TAIL_LENGTH);
+    }
+}
+
+fn layout_of<E>((colour, depth): (ColorType, BitDepth)) -> Result<PixelLayout, NoFingerprint<E>> {
+    match (colour, depth) {
+        (ColorType::Grayscale, BitDepth::Eight) => Ok(PixelLayout::Grey8),
+        (ColorType::Grayscale, BitDepth::Sixteen) => Ok(PixelLayout::Grey16),
+        (ColorType::GrayscaleAlpha, BitDepth::Eight) => Ok(PixelLayout::GreyAlpha8),
+        (ColorType::GrayscaleAlpha, BitDepth::Sixteen) => Ok(PixelLayout::GreyAlpha16),
+        (ColorType::Rgb, BitDepth::Eight) => Ok(PixelLayout::Rgb8),
+        (ColorType::Rgb, BitDepth::Sixteen) => Ok(PixelLayout::Rgb16),
+        (ColorType::Rgba, BitDepth::Eight) => Ok(PixelLayout::Rgba8),
+        (ColorType::Rgba, BitDepth::Sixteen) => Ok(PixelLayout::Rgba16),
+        (
+            ColorType::Grayscale | ColorType::GrayscaleAlpha | ColorType::Rgb | ColorType::Rgba | ColorType::Indexed,
+            BitDepth::One | BitDepth::Two | BitDepth::Four | BitDepth::Eight | BitDepth::Sixteen,
+        ) => Err(NoFingerprint::Refused(Refusal::VariantNotRead)),
+    }
+}
+
+fn refusal_within<E>(error: &DecodingError, limited: bool) -> NoFingerprint<E> {
+    match error {
+        DecodingError::LimitsExceeded if limited => NoFingerprint::Refused(Refusal::MemoryLimit),
+        DecodingError::LimitsExceeded => NoFingerprint::Refused(Refusal::BeyondTheReferenceBound),
+        DecodingError::IoError(_) | DecodingError::Format(_) | DecodingError::Parameter(_) => {
+            NoFingerprint::Damaged
+        }
+    }
+}
+
+fn usize_of(value: u64) -> usize {
+    usize::try_from(value).unwrap_or(usize::MAX)
+}

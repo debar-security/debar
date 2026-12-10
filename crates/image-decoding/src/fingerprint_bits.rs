@@ -36,6 +36,7 @@ fn brightness(grey: u8) -> f32 {
     (f32::from(grey) / 255.0).clamp(0.0, 1.0)
 }
 
+#[expect(clippy::manual_midpoint)]
 fn bits_above_the_median(low: &[f32; 64]) -> u64 {
     let mut sorted = *low;
     sorted.sort_by(f32::total_cmp);

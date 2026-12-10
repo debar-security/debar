@@ -92,19 +92,21 @@ fn cosine_transform_32(samples: [f32; SIDE]) -> [f32; SIDE] {
     let (_, later_evens) = quarter_evens.split_at(1);
     let (_, later_odds) = quarter_odds.split_at(1);
     for (position, (((group, half_pair), cosine_output), odd)) in groups
-        .chunks_exact_mut(4)
-        .zip(later_halves.chunks_exact(2))
-        .zip(later_evens.iter())
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(later_halves.as_chunks::<2>().0)
+        .zip(later_evens)
         .zip(later_odds.iter().rev())
         .enumerate()
     {
         let sine_output = if position % 2 == 0 { *odd } else { -*odd };
-        if let ([first, second, third, fourth], [half_first, half_second]) = (group, half_pair) {
-            *first = cosine_output + sine_output;
-            *second = *half_first;
-            *third = cosine_output - sine_output;
-            *fourth = *half_second;
-        }
+        let [first, second, third, fourth] = group;
+        let [half_first, half_second] = half_pair;
+        *first = cosine_output + sine_output;
+        *second = *half_first;
+        *third = cosine_output - sine_output;
+        *fourth = *half_second;
     }
     transformed
 }
