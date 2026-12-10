@@ -314,6 +314,24 @@ fn a_pdf_hook_program_is_named_when_its_trigger_matches_on_a_pdf(
     );
 }
 
+fn a_program_a_setting_switched_off_is_named_with_cause_setting(
+    image: &Image<'_>,
+    requirement: &str,
+) {
+    let scanned = Scanned::under(image, &file_holding(&[TRIGGER_MARK]), &programs_off());
+    let line = scanned.native_line();
+    assert_eq!(
+        scanned.verdict,
+        Verdict::NotWhollyScanned,
+        "{requirement}: a setting switched the program off: {line}"
+    );
+    assert_eq!(
+        line["findings"],
+        json!([skipped(TRIGGERED_PROGRAM, "matching.programs")]),
+        "{requirement}: a setting switched the program off: {line}"
+    );
+}
+
 #[test]
 fn a_triggered_signature_program_that_does_not_run_leaves_the_file_incomplete_naming_the_program() {
     let requirement = "A Triggered Signature Program That Does Not Run Leaves The File Incomplete, Naming The Program";
@@ -387,6 +405,7 @@ fn a_triggered_signature_program_that_does_not_run_leaves_the_file_incomplete_na
     );
 
     a_pdf_hook_program_is_named_when_its_trigger_matches_on_a_pdf(&image, requirement);
+    a_program_a_setting_switched_off_is_named_with_cause_setting(&image, requirement);
 
     for (case, marks) in [
         ("no trigger matches", vec![]),
@@ -1195,13 +1214,11 @@ fn assert_named_alone(
     );
 }
 
-fn image_trusting(file: &[u8]) -> Vec<u8> {
+fn image_trusting(file: &[u8], triggered: SignatureProgram) -> Vec<u8> {
     use sha2::{Digest as _, Sha256};
     let mut builder = builder_with_kinds();
     builder.set_program_rules(rules());
-    let id = builder
-        .add_signature_program(program(TRIGGERED_PROGRAM, ProgramKind::Logical))
-        .unwrap();
+    let id = builder.add_signature_program(triggered).unwrap();
     add_trigger(&mut builder, LogicalOutcome::RunProgram(id), TRIGGER_MARK);
     builder
         .add_hash_signature(&HashSignature {
@@ -1215,6 +1232,33 @@ fn image_trusting(file: &[u8]) -> Vec<u8> {
         .unwrap();
     builder.set_part_memory(GENERIC, PartMemory::FirstAndLatestEnds { latest: 8 });
     builder.finish().unwrap()
+}
+
+fn assert_trusted(
+    triggered: SignatureProgram,
+    settings: &ScanSettings<'_>,
+    requirement: &str,
+    case: &str,
+) {
+    let trusted_file = file_holding(&[TRIGGER_MARK]);
+    let trusting = image_trusting(&trusted_file, triggered);
+    let trusting = Image::open(&trusting).unwrap();
+    let scanned = Scanned::under(&trusting, &trusted_file, settings);
+    let line = scanned.native_line();
+    assert_eq!(
+        scanned.verdict,
+        Verdict::Trusted,
+        "{requirement}: {case}: {line}"
+    );
+    assert_eq!(line["verdict"], "clean", "{requirement}: {case}: {line}");
+}
+
+fn runnable_program(identifier: &str, from_signed_container: bool) -> SignatureProgram {
+    SignatureProgram {
+        from_signed_container,
+        body: Some(naming(STRONG_NAME)),
+        ..program(identifier, ProgramKind::Logical)
+    }
 }
 
 #[test]
@@ -1284,19 +1328,17 @@ fn matching_programs_off_runs_no_signature_program_and_names_each_one_it_skips()
         assert_eq!(line["findings"], json!([]), "{requirement}: {case}: {line}");
     }
 
-    let trusted_file = file_holding(&[TRIGGER_MARK]);
-    let trusting = image_trusting(&trusted_file);
-    let trusting = Image::open(&trusting).unwrap();
-    let scanned = Scanned::under(&trusting, &trusted_file, &programs_off());
-    let line = scanned.native_line();
-    assert_eq!(
-        scanned.verdict,
-        Verdict::Trusted,
-        "{requirement}: a file trusted by a false-positive hash: {line}"
+    assert_trusted(
+        program(TRIGGERED_PROGRAM, ProgramKind::Logical),
+        &programs_off(),
+        requirement,
+        "a file trusted by a false-positive hash, its program not runnable",
     );
-    assert_eq!(
-        line["verdict"], "clean",
-        "{requirement}: a file trusted by a false-positive hash: {line}"
+    assert_trusted(
+        runnable_program("strong.cbc", true),
+        &programs_off(),
+        requirement,
+        "a file trusted by a false-positive hash, its program runnable",
     );
 }
 
@@ -1360,6 +1402,13 @@ fn a_signature_program_from_an_unsigned_database_file_runs_only_with_matching_un
         "matching.unsigned-programs",
         requirement,
         "an unsigned program that cannot run",
+    );
+
+    assert_trusted(
+        runnable_program("unsigned.cbc", false),
+        &ScanSettings::default(),
+        requirement,
+        "a file trusted by a false-positive hash, its unsigned program runnable",
     );
 }
 
