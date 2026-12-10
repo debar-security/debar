@@ -198,14 +198,33 @@ fn pages_written_in_heap_reserved_before_the_first_reading_are_caught() {
             <= SECOND_IMAGE_PRIVATE_MEMORY_BUDGET_BYTES,
         "writing to heap reserved before the first reading maps nothing new"
     );
+    let newly_committed_pages = reservation
+        .present_at_the_second_reading
+        .checked_sub(reservation.present_at_the_first_reading);
     assert_eq!(
-        reservation
-            .present_at_the_second_reading
-            .checked_sub(reservation.present_at_the_first_reading),
+        newly_committed_pages,
         reservation
             .spanned_by_the_write
             .checked_sub(ALLOCATOR_HEADER_PAGES),
-        "the pages written are counted as committed: every page the write spans but the allocator's header page, and no other"
+        "the write newly commits every page it spans but the allocator's header page, and no other"
+    );
+    assert_eq!(
+        (
+            reservation.mapping_counted_at_the_first_reading,
+            reservation.mapping_counted_at_the_second_reading
+        ),
+        (
+            reservation.mapping_present_at_the_first_reading,
+            reservation.mapping_present_at_the_second_reading
+        ),
+        "the counter's own figure for the reservation's mapping is exactly the pages present in it, at both readings"
+    );
+    assert!(
+        touching.committed_bytes_the_second_image_adds().unwrap()
+            >= newly_committed_pages
+                .unwrap_or(u64::MAX)
+                .saturating_mul(reservation.page_bytes),
+        "the pages written are counted as committed"
     );
     assert!(
         touching.committed_bytes_the_second_image_adds().unwrap()

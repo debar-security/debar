@@ -127,7 +127,7 @@ fn switch_while_a_scan_holds_the_older(
         let mut reserved = untouched_reservation(run.touched_reserved_bytes);
         let one_image = held()?;
         let written_span = span_to_be_written(&reserved, run.touched_reserved_bytes)?;
-        let present_at_the_first_reading = written_span.map(present_pages).transpose()?;
+        let at_the_first_reading = written_span.map(reservation_reading).transpose()?;
         publish(newer, served)?;
         if run.ending == Ending::BeforeTheOpen {
             std::process::exit(0);
@@ -149,16 +149,11 @@ fn switch_while_a_scan_holds_the_older(
         scan_everything(&scanner, &contents)?;
         scan_everything(&scanner, &contents)?;
         let two_images = held()?;
-        let present_at_the_second_reading = written_span.map(present_pages).transpose()?;
-        if let (Some(span), Some(before), Some(after)) = (
-            written_span,
-            present_at_the_first_reading,
-            present_at_the_second_reading,
-        ) {
-            println!(
-                "touched reservation: pages-spanned {} present-at-the-first-reading {before} present-at-the-second-reading {after}",
-                span.pages
-            );
+        let at_the_second_reading = written_span.map(reservation_reading).transpose()?;
+        if let (Some(span), Some(first), Some(second)) =
+            (written_span, at_the_first_reading, at_the_second_reading)
+        {
+            println!("{}", printed_reservation(span, first, second));
         }
         drop(retained_heap);
         drop(reserved);
@@ -188,8 +183,17 @@ fn untouched_reservation(bytes: usize) -> Vec<u8> {
 
 #[derive(Clone, Copy)]
 struct WrittenSpan {
+    address: u64,
+    page_bytes: u64,
     first_page: u64,
     pages: u64,
+}
+
+#[derive(Clone, Copy)]
+struct ReservationReading {
+    span_present_pages: u64,
+    mapping_counted_bytes: u64,
+    mapping_present_bytes: u64,
 }
 
 fn span_to_be_written(reserved: &[u8], bytes: usize) -> Outcome<Option<WrittenSpan>> {
@@ -197,20 +201,71 @@ fn span_to_be_written(reserved: &[u8], bytes: usize) -> Outcome<Option<WrittenSp
         return Ok(None);
     }
     let too_far = || Failure("the reservation lies beyond the address space".to_owned());
-    let start = u64::try_from(reserved.as_ptr().addr()).map_err(|_| too_far())?;
+    let address = u64::try_from(reserved.as_ptr().addr()).map_err(|_| too_far())?;
     let last = u64::try_from(bytes)
         .ok()
-        .and_then(|bytes| start.checked_add(bytes))
+        .and_then(|bytes| address.checked_add(bytes))
         .and_then(|end| end.checked_sub(1))
         .ok_or_else(too_far)?;
-    let page_bytes = kernel_page_bytes_at(start)?;
-    let first_page = start.checked_div(page_bytes).ok_or_else(too_far)?;
+    let page_bytes = kernel_page_bytes_at(address)?;
+    let first_page = address.checked_div(page_bytes).ok_or_else(too_far)?;
     let last_page = last.checked_div(page_bytes).ok_or_else(too_far)?;
     let pages = last_page
         .checked_sub(first_page)
         .and_then(|pages| pages.checked_add(1))
         .ok_or_else(too_far)?;
-    Ok(Some(WrittenSpan { first_page, pages }))
+    Ok(Some(WrittenSpan {
+        address,
+        page_bytes,
+        first_page,
+        pages,
+    }))
+}
+
+fn reservation_reading(span: WrittenSpan) -> Outcome<ReservationReading> {
+    let mapping = committed_by_mapping()?
+        .into_iter()
+        .find(|mapping| mapping.start <= span.address && span.address < mapping.end)
+        .ok_or_else(|| {
+            Failure(format!(
+                "the counter reads no private writable mapping holding the reservation at {:#x}",
+                span.address
+            ))
+        })?;
+    let unaddressable = || Failure("the reservation's mapping is not page-aligned".to_owned());
+    let mapping_first_page = mapping
+        .start
+        .checked_div(span.page_bytes)
+        .ok_or_else(unaddressable)?;
+    let mapping_pages = mapping
+        .end
+        .checked_sub(mapping.start)
+        .and_then(|bytes| bytes.checked_div(span.page_bytes))
+        .ok_or_else(unaddressable)?;
+    Ok(ReservationReading {
+        span_present_pages: present_pages(span.first_page, span.pages)?,
+        mapping_counted_bytes: mapping.committed_bytes,
+        mapping_present_bytes: present_pages(mapping_first_page, mapping_pages)?
+            .saturating_mul(span.page_bytes),
+    })
+}
+
+fn printed_reservation(
+    span: WrittenSpan,
+    first: ReservationReading,
+    second: ReservationReading,
+) -> String {
+    format!(
+        "touched reservation: page-bytes {} pages-spanned {} present-at-the-first-reading {} present-at-the-second-reading {} mapping-counted-at-the-first-reading {} mapping-present-at-the-first-reading {} mapping-counted-at-the-second-reading {} mapping-present-at-the-second-reading {}",
+        span.page_bytes,
+        span.pages,
+        first.span_present_pages,
+        second.span_present_pages,
+        first.mapping_counted_bytes,
+        first.mapping_present_bytes,
+        second.mapping_counted_bytes,
+        second.mapping_present_bytes,
+    )
 }
 
 fn kernel_page_bytes_at(address: u64) -> Outcome<u64> {
@@ -239,17 +294,14 @@ fn kernel_page_bytes_at(address: u64) -> Outcome<u64> {
 
 const PAGEMAP_ENTRY_BYTES: u64 = 8;
 const PAGE_PRESENT: u64 = 1 << 63;
-const PAGE_SWAPPED: u64 = 1 << 62;
 
-fn present_pages(span: WrittenSpan) -> Outcome<u64> {
+fn present_pages(first_page: u64, pages: u64) -> Outcome<u64> {
     let unaddressable =
         || Failure("the reservation's pagemap entries lie beyond a file offset".to_owned());
-    let offset = span
-        .first_page
+    let offset = first_page
         .checked_mul(PAGEMAP_ENTRY_BYTES)
         .ok_or_else(unaddressable)?;
-    let length = span
-        .pages
+    let length = pages
         .checked_mul(PAGEMAP_ENTRY_BYTES)
         .and_then(|length| usize::try_from(length).ok())
         .ok_or_else(unaddressable)?;
@@ -259,7 +311,7 @@ fn present_pages(span: WrittenSpan) -> Outcome<u64> {
     Ok(whole_entries
         .iter()
         .map(|entry| u64::from_le_bytes(*entry))
-        .filter(|entry| entry & (PAGE_PRESENT | PAGE_SWAPPED) != 0)
+        .filter(|entry| entry & PAGE_PRESENT != 0)
         .map(|_| 1)
         .sum())
 }
@@ -306,11 +358,33 @@ fn is_private_writable(permissions: &str) -> bool {
 }
 
 fn committed_private_bytes() -> Outcome<u64> {
+    Ok(committed_by_mapping()?
+        .iter()
+        .map(|mapping| mapping.committed_bytes)
+        .sum())
+}
+
+struct MappingCommitted {
+    start: u64,
+    end: u64,
+    committed_bytes: u64,
+}
+
+fn committed_by_mapping() -> Outcome<Vec<MappingCommitted>> {
     let smaps = fs::read_to_string("/proc/self/smaps")?;
-    let mut committed = 0_u64;
-    let mut counted = false;
+    let mut mappings = Vec::new();
+    let mut counted: Option<(u64, u64)> = None;
     let mut private_dirty = 0_u64;
     let mut anonymous = 0_u64;
+    let mut finish = |counted: Option<(u64, u64)>, private_dirty: u64, anonymous: u64| {
+        if let Some((start, end)) = counted {
+            mappings.push(MappingCommitted {
+                start,
+                end,
+                committed_bytes: private_dirty.max(anonymous),
+            });
+        }
+    };
     for line in smaps.lines() {
         let mut fields = line.split_whitespace();
         let Some(first) = fields.next() else { continue };
@@ -331,17 +405,16 @@ fn committed_private_bytes() -> Outcome<u64> {
             }
             continue;
         }
-        if counted {
-            committed = committed.saturating_add(private_dirty.max(anonymous));
-        }
-        counted = region(line).is_ok_and(|region| is_private_writable(region.permissions));
+        finish(counted, private_dirty, anonymous);
+        counted = region(line)
+            .ok()
+            .filter(|region| is_private_writable(region.permissions))
+            .map(|region| (region.start, region.end));
         private_dirty = 0;
         anonymous = 0;
     }
-    if counted {
-        committed = committed.saturating_add(private_dirty.max(anonymous));
-    }
-    Ok(committed)
+    finish(counted, private_dirty, anonymous);
+    Ok(mappings)
 }
 
 fn region(line: &str) -> Outcome<Region<'_>> {

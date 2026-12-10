@@ -89,9 +89,14 @@ pub fn swap_cost(image: &Path, served_from: &Path) -> Outcome<SwapCost> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReservationPages {
+    pub page_bytes: u64,
     pub spanned_by_the_write: u64,
     pub present_at_the_first_reading: u64,
     pub present_at_the_second_reading: u64,
+    pub mapping_counted_at_the_first_reading: u64,
+    pub mapping_present_at_the_first_reading: u64,
+    pub mapping_counted_at_the_second_reading: u64,
+    pub mapping_present_at_the_second_reading: u64,
 }
 
 pub fn memory_held(image: &Path, served_from: &Path, options: &[&str]) -> Outcome<MemoryHeld> {
@@ -142,16 +147,31 @@ fn reservation_pages(printed: &str) -> Outcome<ReservationPages> {
     let number = |word: &str| word.parse::<u64>().map_err(|_| unreadable());
     match words.as_slice() {
         [
+            "page-bytes",
+            page_bytes,
             "pages-spanned",
             spanned,
             "present-at-the-first-reading",
             before,
             "present-at-the-second-reading",
             after,
+            "mapping-counted-at-the-first-reading",
+            counted_before,
+            "mapping-present-at-the-first-reading",
+            present_before,
+            "mapping-counted-at-the-second-reading",
+            counted_after,
+            "mapping-present-at-the-second-reading",
+            present_after,
         ] => Ok(ReservationPages {
+            page_bytes: number(page_bytes)?,
             spanned_by_the_write: number(spanned)?,
             present_at_the_first_reading: number(before)?,
             present_at_the_second_reading: number(after)?,
+            mapping_counted_at_the_first_reading: number(counted_before)?,
+            mapping_present_at_the_first_reading: number(present_before)?,
+            mapping_counted_at_the_second_reading: number(counted_after)?,
+            mapping_present_at_the_second_reading: number(present_after)?,
         }),
         _ => Err(unreadable()),
     }
