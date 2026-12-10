@@ -1,5 +1,9 @@
 #![forbid(unsafe_code)]
-#![allow(clippy::unwrap_used)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
 
 #[path = "modules/test_container.rs"]
 #[allow(dead_code)]
@@ -8,17 +12,23 @@ mod test_container;
 use debar_formats::{
     AfterTheEntry, ContainerEntry, Fact, FeatureSwitch, FormatModule, ModuleContext, ModuleError,
     ModuleOutput, Object, Part, PartBytes, PartRole, PartSource, Stage, Unsupported,
-    nothing_left_unopened,
+    executable_icons, nothing_left_unopened,
 };
-use debar_image::{EngineFeature, Image, ObjectKind};
-use debar_matching::EmbeddedCertificate;
+use debar_image::{
+    Category, ContentSubsignature, EngineFeature, Expression, IconGroup, IconGroupNames,
+    IconGroups, IconMetrics, IconPoint, IconSignature, Image, ImageBuilder, Indicator,
+    KindDescription, LogicalConditions, LogicalOutcome, LogicalSignature, MagicTable, NameClasses,
+    ObjectKind, OwnBytes, Placement, PointerNumbering, ProgramKind, ProgramRules, RecognitionRank,
+    SignatureProgram, SignatureProgramId, Subsignature,
+};
+use debar_matching::{EmbeddedCertificate, MeasuredIcon, MeasuredPoint, WorkMeter};
 use debar_platform::input::InputError;
 use debar_scan::{
     CertificateTrust, Completion, Facts, FormatModules, Matching, NotScannedRecords, ObjectBytes,
     ScanReport, ScanSettings, Unobserved, Verdict, scan_with_modules,
 };
 use test_container::{
-    ContainerWriter, SIGNED_TEST_CONTAINER_MODULE, TEST_CONTAINER_MODULE, add_body,
+    ContainerWriter, GENERIC, SIGNED_TEST_CONTAINER_MODULE, TEST_CONTAINER_MODULE, add_body, exact,
     signed_test_container_image_builder,
 };
 
@@ -41,6 +51,34 @@ const LISTING_CERTIFICATES_BESIDE_A_SWITCHED_OFF_MODULE: &[&dyn FormatModule] = 
     &SIGNED_TEST_CONTAINER_MODULE,
     &LEAVING_THE_TABLE_PARTLY_UNOPENED,
 ];
+
+const LISTING_CERTIFICATES_BESIDE_AN_EXECUTABLE_MODULE: &[&dyn FormatModule] = &[
+    &TEST_CONTAINER_MODULE,
+    &SIGNED_TEST_CONTAINER_MODULE,
+    &OPENING_EXECUTABLES_TO_NOTHING,
+];
+
+struct OpeningExecutablesToNothing;
+
+static OPENING_EXECUTABLES_TO_NOTHING: OpeningExecutablesToNothing = OpeningExecutablesToNothing;
+
+impl FormatModule for OpeningExecutablesToNothing {
+    fn kinds(&self) -> &[ObjectKind] {
+        &[ObjectKind::WindowsExecutable]
+    }
+
+    fn stage(&self) -> Stage {
+        Stage::BeforeOwnBytes
+    }
+
+    fn open<'o>(
+        &self,
+        _object: Object<'o>,
+        _context: &mut ModuleContext,
+    ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
+        Ok(Box::new(NothingInIt))
+    }
+}
 
 const LISTING_CERTIFICATES_BESIDE_A_REFINEMENT_THAT_FINDS_DAMAGE: &[&dyn FormatModule] = &[
     &TEST_CONTAINER_MODULE,
@@ -327,10 +365,29 @@ fn scanned_gathering(
     modules: &'static [&'static dyn FormatModule],
     certificate_trust: CertificateTrust,
     most_uncounted_module_outputs: Option<u64>,
+    records_and_facts: (NotScannedRecords, Facts),
+) -> ScanReport {
+    scanned_with_signatures(
+        file,
+        modules,
+        certificate_trust,
+        most_uncounted_module_outputs,
+        records_and_facts,
+        |_| {},
+    )
+}
+
+fn scanned_with_signatures(
+    file: &[u8],
+    modules: &'static [&'static dyn FormatModule],
+    certificate_trust: CertificateTrust,
+    most_uncounted_module_outputs: Option<u64>,
     (not_scanned, facts): (NotScannedRecords, Facts),
+    more_signatures: impl Fn(&mut ImageBuilder),
 ) -> ScanReport {
     let mut builder = signed_test_container_image_builder().unwrap();
     add_body(&mut builder, DETECTION, DETECTED_BODY).unwrap();
+    more_signatures(&mut builder);
     let image = builder.finish().unwrap();
     let image = Image::open(&image).unwrap();
     let mut settings = ScanSettings {
@@ -351,6 +408,292 @@ fn scanned_gathering(
         FormatModules::new(modules),
         &mut Unobserved,
     )
+}
+
+fn untrusted_alike_whether_records_are_kept_or_dropped(
+    file: &[u8],
+    modules: &'static [&'static dyn FormatModule],
+    more_signatures: fn(&mut ImageBuilder),
+    case: &str,
+) {
+    let scanned_with = |certificate_trust, records| {
+        scanned_with_signatures(
+            file,
+            modules,
+            certificate_trust,
+            None,
+            (records, ScanSettings::default().facts),
+            more_signatures,
+        )
+    };
+    let mut seen = Vec::new();
+    for records in [NotScannedRecords::Dropped, NotScannedRecords::Kept] {
+        let (trusting, not_trusting) = (
+            scanned_with(CertificateTrust::ByTrustingRules, records),
+            scanned_with(CertificateTrust::Never, records),
+        );
+        assert!(
+            trusting.verdict != Verdict::Trusted
+                && reported_names(&trusting).contains(&DETECTION)
+                && trusting.verdict == not_trusting.verdict
+                && reported_names(&trusting) == reported_names(&not_trusting),
+            "{REQUIREMENT}: {case}, not-scanned records {records:?}: {:?} {:?}, and with trust off {:?} {:?}",
+            trusting.verdict,
+            reported_names(&trusting),
+            not_trusting.verdict,
+            reported_names(&not_trusting)
+        );
+        seen.push((
+            trusting.verdict,
+            reported_names(&trusting)
+                .into_iter()
+                .map(str::to_owned)
+                .collect::<Vec<_>>(),
+        ));
+    }
+    assert!(
+        seen.windows(2).all(|pair| pair[0] == pair[1]),
+        "{REQUIREMENT}: {case}: the same whether not-scanned records are kept or dropped: {seen:?}"
+    );
+}
+
+const PROGRAM_BEHIND_THE_ICON: &str = "Test.ProgramBehindTheIcon";
+const TRIGGERLESS_HOOK: &str = "Test.TriggerlessHook";
+const ICON_GROUP: &[u8] = b"G1";
+const SECOND_ICON_GROUP: &[u8] = b"G2";
+const ICON_RESOURCES_ADDRESS: u32 = 0x2000;
+const ICON_RESOURCES_AT: usize = 0x400;
+const SUBDIRECTORY_BIT: u32 = 0x8000_0000;
+
+fn program_rules() -> ProgramRules {
+    ProgramRules {
+        pointers: PointerNumbering {
+            globals: 7,
+            first_buffer: 8,
+            first_frame: -1,
+            frame_step: -1,
+            renumbered_on_return: true,
+        },
+        facts: Vec::new(),
+        most_active_frames: 10_001,
+        largest_frame: 65_535,
+        name_classes: NameClasses {
+            by_prefix: Vec::new(),
+            otherwise: Indicator::Strong,
+        },
+    }
+}
+
+fn add_a_triggerless_hook_into_every_object(builder: &mut ImageBuilder) {
+    builder.set_program_rules(program_rules());
+    builder
+        .add_signature_program(SignatureProgram {
+            identifier: TRIGGERLESS_HOOK.to_owned(),
+            kind: ProgramKind::BeforeClassification,
+            from_signed_container: false,
+            triggered: false,
+            proven_inert: false,
+            body: None,
+        })
+        .unwrap();
+}
+
+fn add_a_program_triggered_by_the_tables_icon(builder: &mut ImageBuilder) {
+    builder.add_type_magic(MagicTable::Files, 0, b"MZ", ObjectKind::WindowsExecutable);
+    builder.describe_object_kind(
+        ObjectKind::WindowsExecutable,
+        KindDescription {
+            format_name: "WindowsExecutable".to_owned(),
+            groups: vec![GENERIC],
+            recognition: RecognitionRank {
+                priority: u32::from(ObjectKind::WindowsExecutable.code()),
+                ..RecognitionRank::default()
+            },
+            own_bytes: OwnBytes::Matched {
+                as_kind: None,
+                recognising_types: true,
+            },
+            matched_again_as: None,
+            found_in_full_scan_retypes: Vec::new(),
+            found_at_an_offset: None,
+            executable: true,
+        },
+    );
+    builder.set_engine_features(&[
+        EngineFeature::ExecutableCertificates,
+        EngineFeature::ExecutableIcons,
+    ]);
+    let program = program_with_one_icon(&an_icon());
+    let measured = executable_icons(&program.as_slice(), &WorkMeter::unlimited(), 1).unwrap();
+    builder.set_icon_groups(IconGroups {
+        first: vec![ICON_GROUP.to_vec()],
+        second: vec![SECOND_ICON_GROUP.to_vec()],
+        signatures: vec![icon_signature_of(&measured.icons[0])],
+    });
+    builder.set_program_rules(program_rules());
+    let triggered = builder
+        .add_signature_program(SignatureProgram {
+            identifier: PROGRAM_BEHIND_THE_ICON.to_owned(),
+            kind: ProgramKind::Logical,
+            from_signed_container: false,
+            triggered: true,
+            proven_inert: false,
+            body: None,
+        })
+        .unwrap();
+    assert_eq!(triggered, SignatureProgramId(0));
+    builder
+        .add_logical_signature(&LogicalSignature {
+            outcome: LogicalOutcome::RunProgram(triggered),
+            group: GENERIC,
+            category: Category::Malware,
+            name: "Test.LikeTheTablesIcon",
+            indicator: Indicator::Strong,
+            expression: &Expression::Subsignature {
+                index: 0,
+                count: None,
+            },
+            subsignatures: &[Subsignature::Content(ContentSubsignature {
+                placement: Placement::Anywhere,
+                patterns: vec![exact(b"MZ")],
+            })],
+            conditions: &LogicalConditions {
+                icon_groups: IconGroupNames {
+                    first: Some(IconGroup::Named(ICON_GROUP.to_vec())),
+                    second: None,
+                },
+                ..LogicalConditions::default()
+            },
+        })
+        .unwrap();
+}
+
+fn an_icon() -> Vec<u8> {
+    let mut bitmap = Vec::new();
+    bitmap.extend(40u32.to_le_bytes());
+    bitmap.extend(16u32.to_le_bytes());
+    bitmap.extend(32u32.to_le_bytes());
+    bitmap.extend(1u16.to_le_bytes());
+    bitmap.extend(24u16.to_le_bytes());
+    bitmap.resize(40, 0);
+    for y in 0..16 {
+        for x in 0..16 {
+            let inside = (4..12).contains(&x) && (4..12).contains(&y);
+            bitmap.extend(if inside {
+                [0, 0, 0xff]
+            } else {
+                [0xff, 0xff, 0xff]
+            });
+        }
+    }
+    bitmap.resize(bitmap.len() + 16 * 4, 0);
+    bitmap
+}
+
+fn resource_directory(bytes: &mut Vec<u8>, entries: &[(u32, u32)]) -> usize {
+    let at = bytes.len();
+    bytes.resize(at + 16, 0);
+    bytes[at + 14..at + 16].copy_from_slice(&u16::try_from(entries.len()).unwrap().to_le_bytes());
+    for (name, offset) in entries {
+        bytes.extend(name.to_le_bytes());
+        bytes.extend(offset.to_le_bytes());
+    }
+    at
+}
+
+fn resource_data(bytes: &mut Vec<u8>, contents: &[u8]) -> u32 {
+    let entry = bytes.len();
+    let contents_at = u32::try_from(entry + 16).unwrap();
+    bytes.extend((ICON_RESOURCES_ADDRESS + contents_at).to_le_bytes());
+    bytes.extend(u32::try_from(contents.len()).unwrap().to_le_bytes());
+    bytes.resize(entry + 16, 0);
+    bytes.extend_from_slice(contents);
+    bytes.resize(bytes.len().next_multiple_of(4), 0);
+    u32::try_from(entry).unwrap()
+}
+
+fn program_with_one_icon(icon: &[u8]) -> Vec<u8> {
+    let mut group = vec![0, 0, 1, 0, 1, 0];
+    group.extend([16, 16, 0, 0, 1, 0, 24, 0, 0, 0, 0, 0]);
+    group.extend(1u16.to_le_bytes());
+    let mut tree = Vec::new();
+    resource_directory(&mut tree, &[(3, 0), (14, 0)]);
+    let icon_data = resource_data(&mut tree, icon);
+    let icon_language = resource_directory(&mut tree, &[(0x409, icon_data)]);
+    let group_data = resource_data(&mut tree, &group);
+    let group_language = resource_directory(&mut tree, &[(0x409, group_data)]);
+    let icon_names = resource_directory(
+        &mut tree,
+        &[(1, SUBDIRECTORY_BIT | u32::try_from(icon_language).unwrap())],
+    );
+    let group_names = resource_directory(
+        &mut tree,
+        &[(1, SUBDIRECTORY_BIT | u32::try_from(group_language).unwrap())],
+    );
+    tree[20..24]
+        .copy_from_slice(&(SUBDIRECTORY_BIT | u32::try_from(icon_names).unwrap()).to_le_bytes());
+    tree[28..32]
+        .copy_from_slice(&(SUBDIRECTORY_BIT | u32::try_from(group_names).unwrap()).to_le_bytes());
+    let resources_length = u32::try_from(tree.len()).unwrap();
+    let mut program = vec![0u8; ICON_RESOURCES_AT];
+    let mut put = |at: usize, field: &[u8]| program[at..at + field.len()].copy_from_slice(field);
+    put(0, b"MZ");
+    put(0x3c, &0x80u32.to_le_bytes());
+    put(0x80, b"PE\0\0");
+    put(0x86, &2u16.to_le_bytes());
+    put(0x94, &0xe0u16.to_le_bytes());
+    put(0x98, &0x10bu16.to_le_bytes());
+    put(0x98 + 16, &0x1000u32.to_le_bytes());
+    put(0x98 + 32, &0x1000u32.to_le_bytes());
+    put(0x98 + 36, &0x200u32.to_le_bytes());
+    put(0x98 + 60, &0x200u32.to_le_bytes());
+    put(0x98 + 92, &16u32.to_le_bytes());
+    put(0x98 + 112, &ICON_RESOURCES_ADDRESS.to_le_bytes());
+    put(0x98 + 116, &resources_length.to_le_bytes());
+    for (index, (address, raw_pointer, raw_size)) in [
+        (0x1000u32, 0x200u32, 0x200u32),
+        (ICON_RESOURCES_ADDRESS, 0x400u32, resources_length),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let at = 0x178 + index * 40;
+        put(at + 8, &raw_size.to_le_bytes());
+        put(at + 12, &address.to_le_bytes());
+        put(at + 16, &raw_size.to_le_bytes());
+        put(at + 20, &raw_pointer.to_le_bytes());
+    }
+    program.extend(tree);
+    program
+}
+
+fn listed_points(points: [MeasuredPoint; 3]) -> [IconPoint; 3] {
+    points.map(|point| IconPoint {
+        average: u16::try_from(point.average).unwrap(),
+        x: u8::try_from(point.x).unwrap(),
+        y: u8::try_from(point.y).unwrap(),
+    })
+}
+
+fn icon_signature_of(icon: &MeasuredIcon) -> IconSignature {
+    IconSignature {
+        name: "Test.Icon".to_owned(),
+        first_group: 0,
+        second_group: 0,
+        metrics: IconMetrics {
+            edge_length: u8::try_from(icon.side).unwrap(),
+            colour: listed_points(icon.colour),
+            gray: listed_points(icon.gray),
+            bright: listed_points(icon.bright),
+            dark: listed_points(icon.dark),
+            edge: listed_points(icon.edge),
+            no_edge: listed_points(icon.no_edge),
+            red_sum: u8::try_from(icon.spread.red).unwrap(),
+            green_sum: u8::try_from(icon.spread.green).unwrap(),
+            blue_sum: u8::try_from(icon.spread.blue).unwrap(),
+            colour_count: u8::try_from(icon.spread.coloured_share).unwrap(),
+        },
+    }
 }
 
 fn reported_names(report: &ScanReport) -> Vec<&str> {
@@ -545,6 +888,18 @@ fn a_signature_is_trusted_only_when_the_executables_certificate_table_was_read_w
             reported_names(&not_trusting)
         );
     }
+    untrusted_alike_whether_records_are_kept_or_dropped(
+        &signed_with_a_detected_part(CLEAN_TABLE),
+        LISTING_CERTIFICATES,
+        add_a_triggerless_hook_into_every_object,
+        "a table a triggerless hook not proven inert reaches",
+    );
+    untrusted_alike_whether_records_are_kept_or_dropped(
+        &signed_with_a_detected_part(&program_with_one_icon(&an_icon())),
+        LISTING_CERTIFICATES_BESIDE_AN_EXECUTABLE_MODULE,
+        add_a_program_triggered_by_the_tables_icon,
+        "a table whose icon triggers a signature program",
+    );
 
     let refined_whole = scanned(
         &signed_with_a_detected_part(CLEAN_TABLE),

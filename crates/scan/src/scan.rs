@@ -1560,7 +1560,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn record_triggerless_hooks_left_unrun(&mut self, typed_as: ObjectKind) {
-        if self.settings.not_scanned == NotScannedRecords::Dropped {
+        if !self.content_left_unscanned_matters() {
             return;
         }
         let image = self.image;
@@ -1600,7 +1600,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             self.end_signature_trusts_work();
             return;
         }
-        if self.settings.not_scanned == NotScannedRecords::Dropped {
+        if !self.content_left_unscanned_matters() {
             return;
         }
         self.layers.mark_each_from_the_current_up_not_to_be_cached();
@@ -1932,7 +1932,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn compares_icons_only_for_a_dropped_record(&self, event: &LogicalEvent) -> bool {
-        self.settings.not_scanned == NotScannedRecords::Dropped
+        !self.content_left_unscanned_matters()
             && matches!(
                 event,
                 LogicalEvent::IfIconsMatch {
