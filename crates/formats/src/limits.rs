@@ -35,6 +35,7 @@ pub enum Limit {
     WaitingCandidates,
     HeldTypeFinds,
     TypeFindsLeftOut,
+    SignatureTrustMemory,
     ProgramWork,
     ProgramState,
 }
@@ -43,6 +44,7 @@ pub enum Limit {
 pub enum Reached {
     Alerting(Limit),
     Silently(Limit),
+    DecliningTrust(Limit),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
