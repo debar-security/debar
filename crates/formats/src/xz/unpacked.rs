@@ -13,6 +13,10 @@ use crate::lzma_history::{OutputKept, RECENT_OUTPUT_BYTES};
 use crate::lzma2_decoder::{Lzma2Decoder, Lzma2Stop, lzma2_dictionary};
 use crate::object::Object;
 use crate::xz::block_check::{BlockCheck, CheckKind};
+use crate::xz::branch_checkpoints::{
+    BranchCheckpoints, CHECKPOINT_SPACING, SequentialBranches, SequentialConversion,
+    X86_BRANCH_BYTES,
+};
 use crate::xz::branch_conversion::{BUNDLE_BYTES, BranchesConverted, LocalBranches};
 use crate::xz::headers::{
     BlockHeader, BlocksSummary, FilterFlags, FoundAt, IndexRecord, NextInStream, Read, StreamFlags,
@@ -96,22 +100,23 @@ struct Block {
     history_outgrown: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug)]
 enum BlockHistory {
     ReadBackFromTheKeptContent(FilterUndone),
     HeldInMemory,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug)]
 enum FilterUndone {
     NoFilter,
     Delta(usize),
     Branches(BranchesConverted),
+    SequentialBranches(BranchCheckpoints),
 }
 
 struct BlockContentKept<'p> {
     kept: OutputKept<'p>,
-    filter: FilterUndone,
+    filter: &'p FilterUndone,
 }
 
 enum Made {
@@ -272,7 +277,7 @@ impl Unpacked<'_> {
             return Ok((Made::Nothing, self.input_ended(at)));
         }
         self.decoded.clear();
-        let step = match block.history {
+        let step = match &block.history {
             BlockHistory::ReadBackFromTheKeptContent(filter) => block.decoder.decode_reading_back(
                 input,
                 &mut self.decoded,
@@ -436,12 +441,25 @@ impl Block {
     }
 
     fn filter(&mut self, decoded: &[u8]) {
+        let before = self.settled.len();
         self.filters.push(decoded, &mut self.settled);
+        self.observe_settled_from(before);
     }
 
     fn finish_filtering(&mut self) {
+        let before = self.settled.len();
         self.filters.finish(&mut self.settled);
+        self.observe_settled_from(before);
         self.lzma2_ended = true;
+    }
+
+    fn observe_settled_from(&mut self, before: usize) {
+        if let BlockHistory::ReadBackFromTheKeptContent(FilterUndone::SequentialBranches(
+            checkpoints,
+        )) = &mut self.history
+        {
+            checkpoints.observe(self.settled.get(before..).unwrap_or_default());
+        }
     }
 }
 
@@ -496,10 +514,10 @@ fn block_settings(header: &BlockHeader) -> Option<(u32, Vec<StreamFilter>, Block
         .rev()
         .map(|flags| pre_filter(flags).and_then(|config| StreamFilter::new(&config).ok()))
         .collect::<Option<Vec<StreamFilter>>>()?;
-    Some((dictionary, filters, history_of(pre_filters)?))
+    Some((dictionary, filters, history_of(pre_filters, dictionary)?))
 }
 
-fn history_of(pre_filters: &[FilterFlags]) -> Option<BlockHistory> {
+fn history_of(pre_filters: &[FilterFlags], dictionary: u32) -> Option<BlockHistory> {
     let [only] = pre_filters else {
         return Some(match pre_filters {
             [] => BlockHistory::ReadBackFromTheKeptContent(FilterUndone::NoFilter),
@@ -512,7 +530,8 @@ fn history_of(pre_filters: &[FilterFlags]) -> Option<BlockHistory> {
                 FilterUndone::Delta(delta_distance(only)?),
             ));
         }
-        PreFilter::X86 | PreFilter::ArmThumb => return Some(BlockHistory::HeldInMemory),
+        PreFilter::X86 => return sequential(SequentialBranches::X86, only, dictionary),
+        PreFilter::ArmThumb => return sequential(SequentialBranches::ArmThumb, only, dictionary),
         PreFilter::PowerPc => LocalBranches::PowerPc,
         PreFilter::Arm => LocalBranches::Arm,
         PreFilter::Sparc => LocalBranches::Sparc,
@@ -523,6 +542,20 @@ fn history_of(pre_filters: &[FilterFlags]) -> Option<BlockHistory> {
             branches: local_branches,
             start: branches_start(only)?,
         }),
+    ))
+}
+
+fn sequential(
+    branches: SequentialBranches,
+    flags: &FilterFlags,
+    dictionary: u32,
+) -> Option<BlockHistory> {
+    let conversion = SequentialConversion {
+        branches,
+        start: branches_start(flags)?,
+    };
+    Some(BlockHistory::ReadBackFromTheKeptContent(
+        FilterUndone::SequentialBranches(BranchCheckpoints::new(conversion, dictionary)),
     ))
 }
 
@@ -554,15 +587,62 @@ impl EarlierOutput for BlockContentKept<'_> {
     fn read(&mut self, position: u64, into: &mut [u8]) -> Result<EarlierRead, InputError> {
         match self.filter {
             FilterUndone::NoFilter => self.kept.read(position, into),
-            FilterUndone::Delta(distance) => self.read_undoing_the_delta(position, distance, into),
+            FilterUndone::Delta(distance) => self.read_undoing_the_delta(position, *distance, into),
             FilterUndone::Branches(converted) => {
-                self.read_converting_the_branches_back(position, converted, into)
+                self.read_converting_the_branches_back(position, *converted, into)
+            }
+            FilterUndone::SequentialBranches(checkpoints) => {
+                self.read_converting_back_from_a_checkpoint(position, checkpoints, into)
             }
         }
     }
 }
 
 impl BlockContentKept<'_> {
+    fn read_converting_back_from_a_checkpoint(
+        &mut self,
+        position: u64,
+        checkpoints: &BranchCheckpoints,
+        into: &mut [u8],
+    ) -> Result<EarlierRead, InputError> {
+        let Some(from) = checkpoints.resume_point_before(position) else {
+            return Ok(EarlierRead::NotKept);
+        };
+        let lookahead = u64::try_from(X86_BRANCH_BYTES.saturating_sub(1)).unwrap_or(u64::MAX);
+        let end = u64::try_from(into.len())
+            .ok()
+            .and_then(|length| position.checked_add(length))
+            .and_then(|end| end.checked_add(lookahead));
+        let mut kept = [0u8; CHECKPOINT_SPACING + 2 * X86_BRANCH_BYTES + LONGEST_EARLIER_READ];
+        let Some(kept) = end
+            .and_then(|end| end.checked_sub(from.at()))
+            .and_then(|length| usize::try_from(length).ok())
+            .and_then(|length| kept.get_mut(..length))
+        else {
+            return Ok(EarlierRead::NotKept);
+        };
+        if self.kept.read(from.at(), kept)? == EarlierRead::NotKept {
+            return Ok(EarlierRead::NotKept);
+        }
+        let converted = u64::try_from(kept.len()).unwrap_or(u64::MAX);
+        self.kept
+            .work
+            .charge_bytes_within_the_budget(ByteWork::ConvertedAgain, converted)?;
+        checkpoints.convert_back(from, kept);
+        let Some(wanted) = usize::try_from(position.saturating_sub(from.at()))
+            .ok()
+            .and_then(|skipped| {
+                skipped
+                    .checked_add(into.len())
+                    .and_then(|end| kept.get(skipped..end))
+            })
+        else {
+            return Ok(EarlierRead::NotKept);
+        };
+        into.copy_from_slice(wanted);
+        Ok(EarlierRead::Read)
+    }
+
     fn read_converting_the_branches_back(
         &mut self,
         position: u64,
@@ -701,7 +781,7 @@ mod tests {
                 output_starts_at: u64::try_from(before_the_block.len()).unwrap(),
                 work: &work,
             },
-            filter: FilterUndone::Delta(distance),
+            filter: &FilterUndone::Delta(distance),
         };
         for (position, length) in [(0, 3), (0, 20), (4, 10), (7, 1), (1000, 274), (4726, 274)] {
             let mut read = vec![0; length];
@@ -745,7 +825,7 @@ mod tests {
                 output_starts_at: u64::try_from(before_the_block.len()).unwrap(),
                 work: &work,
             },
-            filter: FilterUndone::Branches(BranchesConverted {
+            filter: &FilterUndone::Branches(BranchesConverted {
                 branches: LocalBranches::Arm,
                 start,
             }),

@@ -38,7 +38,7 @@ What a scan finds inside a gzip, bzip2 or xz file, as a user of the supported si
 
 ## An Xz Block Referring Back Further Than 64 MiB Is Decoded Whole
 
-- A block with no filter before LZMA2, or one delta, PowerPC, IA-64, ARM or SPARC filter, whose content refers back further than 64 MiB within its declared dictionary of at most 1 GiB, is decoded whole and its content scanned, with no limit reached.
+- A block with no filter before LZMA2, or one delta, x86, PowerPC, IA-64, ARM, ARM-Thumb or SPARC filter, whose content refers back further than 64 MiB within its declared dictionary of at most 1 GiB, is decoded whole and its content scanned, with no limit reached.
 - Its history is read back from its content as the scan keeps it, so `memory.decoder` does not bound it, and it is decoded whole alike at any value of `memory.produced-bytes`, 0B among them.
 
 ## A Damaged Xz File Is Scanned Only When The Damage Follows A Block's End In The Same 262,144 Bytes

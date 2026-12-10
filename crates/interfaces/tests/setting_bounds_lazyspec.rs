@@ -971,7 +971,7 @@ fn memory_produced_bytes_leaves_an_xz_file_a_7z_member_and_a_cab_file_decoded_on
     for (test, file) in [
         (
             "decoded-once-xz",
-            xz_with_a_large_dictionary(&contents, None),
+            xz_with_a_large_dictionary(&contents, &[]),
         ),
         ("decoded-once-7z", seven_zip_with_one_file(&contents, 1)),
         ("decoded-once-cab", mszip_cabinet_with_one_file(&contents)),
@@ -1336,7 +1336,7 @@ fn memory_produced_bytes_at_0b_lets_a_scans_observer_start_or_wait_for_another_s
     const REQUIREMENT: &str = "memory.produced-bytes At 0B Lets A Scan's Observer Start Or Wait For Another Scan That Spills";
     let image = archives_image();
     let image = Image::open(&image).unwrap();
-    let file = xz_with_a_large_dictionary(&decoded_past_a_mebibyte(), None);
+    let file = xz_with_a_large_dictionary(&decoded_past_a_mebibyte(), &[]);
     let at_0b = settings(&[("memory.produced-bytes", "0B".to_owned())]);
 
     let mut starting = ScanningAgainFromAnObserver {
@@ -1378,7 +1378,7 @@ fn a_comparison_report_spills_into_the_spill_its_caller_gives() {
     publish_read_only_file(&image, &archives_image()).unwrap();
     let input = file_holding(
         "comparison-report-spill-input",
-        &xz_with_a_large_dictionary(&decoded_past_a_mebibyte(), None),
+        &xz_with_a_large_dictionary(&decoded_past_a_mebibyte(), &[]),
     );
     let report = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("comparison-report-spill");
     let report_with = |spill: &Arc<ProcessSpill>| {
@@ -3642,6 +3642,7 @@ const XZ_NO_CHECK_FLAGS: [u8; 2] = [0, 0];
 const XZ_LZMA2_FILTER: u8 = 0x21;
 const XZ_X86_FILTER: u8 = 0x04;
 const XZ_ARM_THUMB_FILTER: u8 = 0x08;
+const FILTERED_TWICE: &[u8] = &[XZ_X86_FILTER, XZ_ARM_THUMB_FILTER];
 const XZ_THIRTY_TWO_MIB_DICTIONARY: u8 = 26;
 const ENCODED_WITH_DICTIONARY: u32 = 4 << 20;
 const FAR_APART: usize = 1_536 * 1024;
@@ -3666,10 +3667,10 @@ fn variable_length(into: &mut Vec<u8>, mut value: u64) {
 }
 
 fn xz_declaring_a_large_dictionary(contents: &[u8]) -> Vec<u8> {
-    xz_with_a_large_dictionary(contents, None)
+    xz_with_a_large_dictionary(contents, &[])
 }
 
-fn xz_with_a_large_dictionary(contents: &[u8], branch_filter: Option<u8>) -> Vec<u8> {
+fn xz_with_a_large_dictionary(contents: &[u8], pre_filters: &[u8]) -> Vec<u8> {
     let mut options = Lzma2Options::with_preset(6);
     options.lzma_options.dict_size = ENCODED_WITH_DICTIONARY;
     let mut writer = Lzma2Writer::new(Vec::new(), options);
@@ -3678,29 +3679,13 @@ fn xz_with_a_large_dictionary(contents: &[u8], branch_filter: Option<u8>) -> Vec
     let mut file = XZ_MAGIC.to_vec();
     file.extend_from_slice(&XZ_NO_CHECK_FLAGS);
     file.extend_from_slice(&crc32(&XZ_NO_CHECK_FLAGS));
-    let mut header = if let Some(branch_filter) = branch_filter {
-        vec![
-            2u8,
-            0x01,
-            branch_filter,
-            0,
-            XZ_LZMA2_FILTER,
-            1,
-            XZ_THIRTY_TWO_MIB_DICTIONARY,
-            0,
-        ]
-    } else {
-        vec![
-            2u8,
-            0x00,
-            XZ_LZMA2_FILTER,
-            1,
-            XZ_THIRTY_TWO_MIB_DICTIONARY,
-            0,
-            0,
-            0,
-        ]
-    };
+    let mut header = vec![0u8, u8::try_from(pre_filters.len()).unwrap()];
+    for id in pre_filters {
+        header.extend_from_slice(&[*id, 0]);
+    }
+    header.extend_from_slice(&[XZ_LZMA2_FILTER, 1, XZ_THIRTY_TWO_MIB_DICTIONARY]);
+    header.resize(header.len().next_multiple_of(4), 0);
+    header[0] = u8::try_from(header.len() / 4).unwrap();
     let header_crc = crc32(&header);
     header.extend_from_slice(&header_crc);
     file.extend_from_slice(&header);
@@ -3771,12 +3756,13 @@ fn marked_before_a_far_reference() -> Vec<u8> {
 }
 
 #[test]
-fn memory_decoder_bounds_the_history_an_xz_block_filtered_by_x86_or_arm_thumb_is_decoded_with() {
-    const REQUIREMENT: &str = "memory.decoder Bounds The History An Xz Block Filtered By x86 Or ARM-Thumb Is Decoded With";
+fn memory_decoder_bounds_the_history_an_xz_block_with_more_than_one_filter_is_decoded_with() {
+    const REQUIREMENT: &str =
+        "memory.decoder Bounds The History An Xz Block With More Than One Filter Is Decoded With";
     let image = xz_image();
     let image = Image::open(&image).unwrap();
-    let far = xz_with_a_large_dictionary(&repeated_far_apart(FAR_APART), Some(XZ_X86_FILTER));
-    let near = xz_with_a_large_dictionary(&repeated_far_apart(NEAR_TOGETHER), Some(XZ_X86_FILTER));
+    let far = xz_with_a_large_dictionary(&repeated_far_apart(FAR_APART), FILTERED_TWICE);
+    let near = xz_with_a_large_dictionary(&repeated_far_apart(NEAR_TOGETHER), FILTERED_TWICE);
     let scanned = |file: &[u8], given: &[(&str, String)]| {
         scan(&image, &Held(file), &settings(given), &mut Unobserved)
     };
@@ -3807,20 +3793,8 @@ fn memory_decoder_bounds_the_history_an_xz_block_filtered_by_x86_or_arm_thumb_is
         cut.completion
     );
     assert_eq!(cut_holding_none.verdict, cut.verdict, "{REQUIREMENT}");
-    let cut_thumb = scanned(
-        &xz_with_a_large_dictionary(&repeated_far_apart(FAR_APART), Some(XZ_ARM_THUMB_FILTER)),
-        &one_mebibyte,
-    );
-    assert!(
-        cut_thumb
-            .limits
-            .iter()
-            .any(|reached| reached.limit == Limit::LargestDecoderHistory),
-        "{REQUIREMENT}: ARM-Thumb {:?}",
-        cut_thumb.limits
-    );
     let marked_then_cut = scanned(
-        &xz_with_a_large_dictionary(&marked_before_a_far_reference(), Some(XZ_X86_FILTER)),
+        &xz_with_a_large_dictionary(&marked_before_a_far_reference(), FILTERED_TWICE),
         &one_mebibyte,
     );
     assert_eq!(
