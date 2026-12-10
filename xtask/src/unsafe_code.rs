@@ -13,7 +13,11 @@ pub struct UnsafeModule {
     pub blocks: usize,
 }
 
-pub const UNSAFE_BLOCKS: [UnsafeModule; 19] = [
+pub const UNSAFE_BLOCKS: [UnsafeModule; 20] = [
+    UnsafeModule {
+        path: "crates/platform/src/checked_automata.rs",
+        blocks: 1,
+    },
     UnsafeModule {
         path: "crates/platform/src/filesystem/free_space.rs",
         blocks: 2,

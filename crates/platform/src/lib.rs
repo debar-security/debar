@@ -1,3 +1,4 @@
+pub mod checked_automata;
 pub mod clock;
 pub mod command_line;
 #[cfg(target_os = "linux")]

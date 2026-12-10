@@ -6,7 +6,6 @@ use debar_image::{
 };
 use debar_platform::input::InputError;
 use regex_automata::dfa::Automaton as _;
-use regex_automata::dfa::regex::Regex;
 use regex_automata::{Anchored, Input, Match};
 
 use crate::backtracking_search::{
@@ -587,6 +586,39 @@ fn in_place<'a, 'm: 'a>(
     automaton_in_place(copy.as_bytes())
 }
 
+fn found_by_both_automata(
+    forward: &InPlaceAutomaton<'_>,
+    reverse: &InPlaceAutomaton<'_>,
+    input: &Input<'_>,
+) -> Result<Option<(usize, usize)>, ExpressionFailure> {
+    let Some(end) = forward
+        .try_search_fwd(input)
+        .map_err(|_| ExpressionFailure::Malformed)?
+    else {
+        return Ok(None);
+    };
+    let anchored_at_the_start = match input.get_anchored() {
+        Anchored::No => forward.is_always_start_anchored(),
+        Anchored::Yes | Anchored::Pattern(_) => true,
+    };
+    if input.start() == end.offset() || anchored_at_the_start {
+        return Ok(Some((input.start(), end.offset())));
+    }
+    let back_to_the_start = input
+        .clone()
+        .span(input.start()..end.offset())
+        .anchored(Anchored::Yes)
+        .earliest(false);
+    let start = reverse
+        .try_search_rev(&back_to_the_start)
+        .map_err(|_| ExpressionFailure::Malformed)?
+        .ok_or(ExpressionFailure::Malformed)?;
+    if start.pattern() != end.pattern() || start.offset() > end.offset() {
+        return Err(ExpressionFailure::Malformed);
+    }
+    Ok(Some((start.offset(), end.offset())))
+}
+
 fn held_starts<'m>(
     request: &PlugInRequest<'_, 'm>,
     record: &ExpressionRecord<'m>,
@@ -616,7 +648,6 @@ fn held_starts<'m>(
                 return Ok(Starts::default());
             }
             let reverse = in_place(image, reverse_bytes, &mut reverse_copy)?;
-            let regex = Regex::builder().build_from_dfas(forward, reverse);
             Starts::without_giving_up(matched_starts(
                 record,
                 subject,
@@ -624,10 +655,7 @@ fn held_starts<'m>(
                 work,
                 |from, work| {
                     let input = Input::new(haystack).range(from..).anchored(anchored);
-                    let found = regex
-                        .try_search(&input)
-                        .map(automaton_search)
-                        .map_err(|_| ExpressionFailure::Malformed)?;
+                    let found = found_by_both_automata(&forward, &reverse, &input)?;
                     charge_searched(work, from, found, haystack.len());
                     Ok(found)
                 },
@@ -805,4 +833,55 @@ fn charge_searched(
         .div_ceil(BYTES_SEARCHED_PER_WORK_UNIT)
         .max(1);
     work.charge(u64::try_from(units).unwrap_or(u64::MAX));
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use regex_automata::dfa::{StartKind, dense};
+    use regex_automata::nfa::thompson;
+    use regex_automata::util::syntax;
+    use regex_automata::{Input, MatchKind};
+
+    use super::{ExpressionFailure, found_by_both_automata};
+
+    fn automaton(pattern: &str, reverse: bool) -> dense::DFA<Vec<u32>> {
+        let config = if reverse {
+            dense::Config::new()
+                .start_kind(StartKind::Anchored)
+                .match_kind(MatchKind::All)
+        } else {
+            dense::Config::new()
+                .start_kind(StartKind::Both)
+                .match_kind(MatchKind::LeftmostFirst)
+        };
+        dense::Builder::new()
+            .configure(config)
+            .syntax(syntax::Config::new().unicode(false).utf8(false))
+            .thompson(thompson::Config::new().utf8(false).reverse(reverse))
+            .build(pattern)
+            .unwrap()
+    }
+
+    #[test]
+    fn a_reverse_automaton_that_does_not_confirm_the_forward_match_is_malformed() {
+        let forward = automaton("ab", false);
+        let reverse = automaton("zz", true);
+        let input = Input::new(b"xxab");
+
+        let found = found_by_both_automata(&forward.as_ref(), &reverse.as_ref(), &input);
+
+        assert!(matches!(found, Err(ExpressionFailure::Malformed)));
+    }
+
+    #[test]
+    fn automata_that_agree_find_the_whole_match() {
+        let forward = automaton("ab", false);
+        let reverse = automaton("ab", true);
+        let input = Input::new(b"xxab");
+
+        let found = found_by_both_automata(&forward.as_ref(), &reverse.as_ref(), &input);
+
+        assert!(matches!(found, Ok(Some((2, 4)))));
+    }
 }
