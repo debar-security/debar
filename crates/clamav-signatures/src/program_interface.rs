@@ -37,6 +37,15 @@ const fn defined(index: u16) -> u16 {
 
 use InterfaceTypeKind::{Array, Function, Pointer, Struct};
 
+pub fn is_an_interface_pointer(id: u16) -> bool {
+    match id.checked_sub(FIRST_DEFINED_TYPE) {
+        Some(index) => INTERFACE_TYPES
+            .get(usize::from(index))
+            .is_some_and(|interface| interface.kind == Pointer),
+        None => id >= P8,
+    }
+}
+
 pub const INTERFACE_TYPES: [InterfaceType; 31] = [
     interface(
         Struct,

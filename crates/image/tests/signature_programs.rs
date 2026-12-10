@@ -3,10 +3,11 @@
 
 use debar_image::{
     Argument, ArgumentRange, Arithmetic, Comparison, DivisionOverflow, Fact, FactField, FactRegion,
-    GlobalSpan, HostCall, Image, ImageBuilder, ImageError, Indicator, MOST_OPERAND_OFFSET,
-    NameClasses, Operand, PointerNumbering, PrefixClass, ProgramBody, ProgramFunction,
-    ProgramGlobals, ProgramInstruction, ProgramKind, ProgramRules, ProgramsNotBuilt, SectionRecord,
-    Shift, SignatureProgram, SignatureProgramId, SignaturePrograms, Width, build_program_section,
+    GlobalSpan, HostCall, Image, ImageBuilder, ImageError, Indicator, LARGEST_SECTION_RECORD,
+    MOST_OPERAND_OFFSET, NameClasses, Operand, PointerNumbering, PrefixClass, ProgramBody,
+    ProgramFunction, ProgramGlobals, ProgramInstruction, ProgramKind, ProgramRules,
+    ProgramsNotBuilt, SectionRecord, Shift, SignatureProgram, SignatureProgramId,
+    SignaturePrograms, Width, build_program_section,
 };
 
 fn rules() -> ProgramRules {
@@ -670,6 +671,19 @@ fn a_fact_field_reaching_past_its_region_is_refused() {
     assert_eq!(
         build_program_section(&endless, &[returning_operand(Operand::Zero)]),
         Err(ProgramsNotBuilt::FactFieldBeyondRegion)
+    );
+}
+
+#[test]
+fn a_section_record_larger_than_the_largest_a_program_may_be_handed_is_refused() {
+    let mut largest = rules();
+    largest.section_record.bytes = u32::try_from(LARGEST_SECTION_RECORD).unwrap();
+    assert!(build_program_section(&largest, &[returning_operand(Operand::Zero)]).is_ok());
+    let mut larger = rules();
+    larger.section_record.bytes = u32::try_from(LARGEST_SECTION_RECORD + 1).unwrap();
+    assert_eq!(
+        build_program_section(&larger, &[returning_operand(Operand::Zero)]),
+        Err(ProgramsNotBuilt::SectionRecordTooLarge)
     );
 }
 

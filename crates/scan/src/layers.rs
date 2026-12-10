@@ -1,4 +1,6 @@
-use debar_formats::Object;
+use std::rc::Rc;
+
+use debar_formats::{ExecutableFacts, Object};
 use debar_image::ObjectKind;
 use debar_matching::{DigestNeed, ObjectDigests, WorkMeter};
 use debar_platform::input::InputError;
@@ -29,6 +31,13 @@ pub(crate) struct Layer<'o> {
     pub(crate) do_not_cache: bool,
     pub(crate) digests: ObjectDigests,
     pub(crate) section_bytes_hashed: u64,
+    pub(crate) program_executable: ProgramExecutable,
+}
+
+#[derive(Clone)]
+pub(crate) enum ProgramExecutable {
+    NotRead,
+    Read(Option<Rc<ExecutableFacts>>),
 }
 
 impl<'o> Layer<'o> {
@@ -45,6 +54,7 @@ impl<'o> Layer<'o> {
             do_not_cache: false,
             digests: ObjectDigests::default(),
             section_bytes_hashed: 0,
+            program_executable: ProgramExecutable::NotRead,
         }
     }
 

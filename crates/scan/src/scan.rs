@@ -1,9 +1,9 @@
 use debar_formats::{
     AfterTheEntry, ByteStore, ChargedRoom, ContainerEntry, ContextOfTheObject, DecoderHistoryHeld,
-    Fact, FormatModule, HeaderCheck, Limit, ModuleContext, ModuleError, ModuleOutput, Object, Part,
-    PartBytes, PartOutcome, PartRole, ProducedBytesHeld, ProgramBounds, ProgramHost, ProgramLimit,
-    Reached, RunEnd, RunFailure, ScanTimeCharge, Stage, StoreError, executable_icons,
-    holds_an_mbr_partition_table, program_executable_facts, run_program_charged,
+    ExecutableFacts, Fact, FormatModule, HeaderCheck, Limit, ModuleContext, ModuleError,
+    ModuleOutput, Object, Part, PartBytes, PartOutcome, PartRole, ProducedBytesHeld, ProgramBounds,
+    ProgramHost, ProgramLimit, Reached, RunEnd, RunFailure, ScanTimeCharge, Stage, StoreError,
+    executable_icons, holds_an_mbr_partition_table, program_executable_facts, run_program_charged,
     starts_with_an_arj_main_header,
 };
 use debar_image::{
@@ -20,6 +20,7 @@ use debar_matching::{
     whole_object_trust, whole_object_trust_digest_need,
 };
 
+use std::rc::Rc;
 use std::sync::Arc;
 
 use debar_platform::input::InputError;
@@ -27,7 +28,7 @@ use debar_platform::input::InputError;
 use crate::byte_store::KeptBytes;
 use crate::evidence::{Alert, Alerting};
 use crate::format_modules::FormatModules;
-use crate::layers::{Arrival, Layer, Layers};
+use crate::layers::{Arrival, Layer, Layers, ProgramExecutable};
 use crate::ledger::{Ledger, RoomOfAModuleRun};
 use crate::not_scanned::{
     ContentNotScanned, FoundInside, LONGEST_START_TESTED, LeftUnscanned, NotScannedCause,
@@ -1000,10 +1001,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         );
         let facts = TriggerFactsHeld::of(&trigger.subsignatures);
         let object = self.current().bytes.clone();
-        let executable = match self.current().kind {
-            Some(kind) => program_executable_facts(kind, &object)?,
-            None => None,
-        };
+        let executable = self.program_executable(&object)?;
         let meter = self.ledger.shared_work();
         let run = run_program_charged(
             rules,
@@ -1023,7 +1021,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 program_work_in_a_unit: PROGRAM_WORK_IN_A_UNIT_OF_SCAN_TIME,
             },
             ProgramHost {
-                executable: executable.as_ref(),
+                executable: executable.as_deref(),
                 buffers: self.kept,
             },
         )
@@ -1036,6 +1034,23 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             return self.limit_reached(Limit::ScanTime);
         }
         Ok(flow)
+    }
+
+    fn program_executable(
+        &mut self,
+        object: &Object<'o>,
+    ) -> Result<Option<Rc<ExecutableFacts>>, ScanFailure> {
+        if let ProgramExecutable::Read(facts) = &self.current().program_executable {
+            return Ok(facts.clone());
+        }
+        let facts = match self.current().kind {
+            Some(kind) => {
+                program_executable_facts(kind, object, &self.ledger.shared_work())?.map(Rc::new)
+            }
+            None => None,
+        };
+        self.current_mut().program_executable = ProgramExecutable::Read(facts.clone());
+        Ok(facts)
     }
 
     fn program_run_ended(
@@ -1070,7 +1085,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 self.limit_reached(allowance.ends_with)
             }
             RunEnd::LimitReached(ProgramLimit::State) => self.limit_reached(Limit::ProgramState),
-            RunEnd::LimitReached(ProgramLimit::Buffers(limit)) => self.limit_reached(limit),
+            RunEnd::LimitReached(ProgramLimit::Buffers(limit)) => {
+                Ok(self.limit_reached_silently(limit))
+            }
         }
     }
 

@@ -3,6 +3,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::executable_layout::header_fields::{ByteOrder, HeaderFields, low_32_bits};
 use crate::little_endian::read_within;
+use crate::signature_program::{ExecutableFacts, ExecutableSectionFacts};
 
 const HEADER_BYTES: u64 = 28;
 const CPU_TYPE_AT: usize = 4;
@@ -125,13 +126,54 @@ struct Commands {
 }
 
 pub fn layout(object: &dyn ObjectBytes) -> Result<Option<ExecutableLayout>, InputError> {
+    Ok(placed(object)?.map(|placed| ExecutableLayout {
+        entry_point: placed.entry_point,
+        sections: placed
+            .sections
+            .iter()
+            .map(|section| ExecutableSection {
+                start: section.file_offset,
+                length: section.raw_length,
+            })
+            .collect(),
+        version_information: Vec::new(),
+    }))
+}
+
+pub fn program_facts(object: &dyn ObjectBytes) -> Result<Option<ExecutableFacts>, InputError> {
+    Ok(placed(object)?.map(|placed| ExecutableFacts {
+        entry_point: placed.entry_point,
+        section_count: placed.section_count,
+        header_bytes: 0,
+        header_offset: 0,
+        sections: placed
+            .sections
+            .iter()
+            .map(|section| ExecutableSectionFacts {
+                virtual_address: section.address,
+                virtual_size: section.address_span,
+                start: section.file_offset,
+                length: section.raw_length,
+                ..ExecutableSectionFacts::default()
+            })
+            .collect(),
+    }))
+}
+
+struct Placed {
+    entry_point: u32,
+    section_count: u16,
+    sections: Vec<Section>,
+}
+
+fn placed(object: &dyn ObjectBytes) -> Result<Option<Placed>, InputError> {
     let Some(header) = file_header(object)? else {
         return Ok(None);
     };
     let Some(commands) = commands(object, &header)? else {
         return Ok(None);
     };
-    Ok(executable_layout_of(commands))
+    Ok(placed_from(commands))
 }
 
 fn file_header(object: &dyn ObjectBytes) -> Result<Option<FileHeader>, InputError> {
@@ -295,26 +337,18 @@ fn thread(
     Ok(Some(state_at.saturating_add(state.bytes())))
 }
 
-fn executable_layout_of(mut commands: Commands) -> Option<ExecutableLayout> {
-    commands
-        .sections
-        .truncate(usize::from(low_16_bits(commands.section_count)));
+fn placed_from(mut commands: Commands) -> Option<Placed> {
+    let section_count = low_16_bits(commands.section_count);
+    commands.sections.truncate(usize::from(section_count));
     let entry_point = if commands.entry_address == 0 || commands.section_count == 0 {
         commands.entry_address
     } else {
         entry_offset(commands.entry_address, &commands.sections)?
     };
-    Some(ExecutableLayout {
+    Some(Placed {
         entry_point,
-        sections: commands
-            .sections
-            .iter()
-            .map(|section| ExecutableSection {
-                start: section.file_offset,
-                length: section.raw_length,
-            })
-            .collect(),
-        version_information: Vec::new(),
+        section_count,
+        sections: commands.sections,
     })
 }
 

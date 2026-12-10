@@ -105,11 +105,6 @@ impl Span {
         (end <= self.length)
             .then(|| self.start.saturating_add(offset)..self.start.saturating_add(end))
     }
-
-    fn after(self, offset: u32) -> Option<Range<usize>> {
-        let offset = usize::try_from(offset).ok()?;
-        (offset <= self.length).then(|| self.start.saturating_add(offset)..self.end())
-    }
 }
 
 pub struct Frame {
@@ -183,6 +178,11 @@ fn first_not_before(count: usize, before: impl Fn(usize) -> bool, visited: &mut 
 }
 
 const BOUNCE_BYTES: usize = 4096;
+
+pub enum TextPiece {
+    Ended { read: usize, text: usize },
+    Continues { read: usize },
+}
 
 #[derive(Clone, Copy)]
 struct HeldBuffer {
@@ -617,12 +617,6 @@ impl<'b> Memory<'b> {
         Ok(Ordering::Equal)
     }
 
-    pub fn bytes_of(&self, pointer: Pointer, length: u32) -> Result<Vec<u8>, RunStop> {
-        let mut held = vec![0u8; usize::try_from(length).map_err(|_| outside())?];
-        self.read(pointer, &mut held)?;
-        Ok(held)
-    }
-
     pub fn held_bytes_in(&self, range: Range<usize>) -> Option<&[u8]> {
         self.held_regions.get(range)
     }
@@ -672,45 +666,25 @@ impl<'b> Memory<'b> {
         }
     }
 
-    pub fn text_at(&self, pointer: Pointer) -> Result<Vec<u8>, RunStop> {
+    pub fn text_piece(&self, pointer: Pointer, into: &mut [u8]) -> Result<TextPiece, RunStop> {
         let unreadable = || RunStop::Fault(ProgramFault::NameUnreadable);
-        match self.place(pointer.region()).ok_or_else(unreadable)? {
-            Place::Held(span) => {
-                let from = span
-                    .after(pointer.offset())
-                    .and_then(|range| self.held_regions.get(range))
-                    .ok_or_else(unreadable)?;
-                let end = from
-                    .iter()
-                    .position(|byte| *byte == 0)
-                    .ok_or_else(unreadable)?;
-                Ok(from.get(..end).unwrap_or_default().to_vec())
-            }
-            Place::Buffer(held) => self.text_in_buffer(held, pointer.offset()),
-        }
+        let place = self.place(pointer.region()).ok_or_else(unreadable)?;
+        let size = u32::try_from(place.length()).map_err(|_| unreadable())?;
+        let left = size
+            .checked_sub(pointer.offset())
+            .filter(|left| *left > 0)
+            .ok_or_else(unreadable)?;
+        let read = usize::try_from(left).unwrap_or(usize::MAX).min(into.len());
+        let held = into.get_mut(..read).ok_or_else(unreadable)?;
+        self.read(pointer, held)?;
+        Ok(match held.iter().position(|byte| *byte == 0) {
+            Some(end) => TextPiece::Ended { read, text: end },
+            None => TextPiece::Continues { read },
+        })
     }
 
-    fn text_in_buffer(&self, held: HeldBuffer, offset: u32) -> Result<Vec<u8>, RunStop> {
-        let unreadable = || RunStop::Fault(ProgramFault::NameUnreadable);
-        let mut text = Vec::new();
-        let mut at = offset;
-        let mut bounce = [0u8; BOUNCE_BYTES];
-        while at < held.length {
-            let piece = usize::try_from(held.length.saturating_sub(at))
-                .unwrap_or(BOUNCE_BYTES)
-                .min(BOUNCE_BYTES);
-            let read = bounce.get_mut(..piece).ok_or_else(unreadable)?;
-            self.store
-                .read(held.buffer, at, read)
-                .map_err(stopped_by_the_store)?;
-            if let Some(end) = read.iter().position(|byte| *byte == 0) {
-                text.extend_from_slice(read.get(..end).unwrap_or_default());
-                return Ok(text);
-            }
-            text.extend_from_slice(read);
-            at = at.saturating_add(u32::try_from(piece).unwrap_or(u32::MAX));
-        }
-        Err(unreadable())
+    pub fn hold(&mut self, bytes: u64) -> Result<(), RunStop> {
+        self.charge(bytes)
     }
 
     #[inline]

@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 
-use crate::byte_store::StoreError;
+use crate::byte_store::{StoreError, StoreFault};
 use crate::limits::Limit;
 
 pub const BUFFER_PAGE_BYTES: u64 = 4096;
@@ -60,7 +60,11 @@ fn page_and_within(at: u64) -> (usize, usize) {
     )
 }
 
-fn beyond_the_buffer() -> StoreError {
+fn not_held() -> StoreError {
+    StoreError::Fault(StoreFault::BufferNotHeld)
+}
+
+fn refused() -> StoreError {
     StoreError::Refused(Limit::ProgramBuffers)
 }
 
@@ -69,11 +73,11 @@ impl ProgramBuffers for ProgramBuffersInMemory {
         let mut buffers = self.buffers.borrow_mut();
         let held = Self::bytes_held(&buffers).saturating_add(bytes_in_whole_pages(length));
         if self.most_bytes.is_some_and(|most| held > most) {
-            return Err(StoreError::Refused(Limit::ProgramBuffers));
+            return Err(refused());
         }
         let pages = usize::try_from(bytes_in_whole_pages(length) / BUFFER_PAGE_BYTES)
-            .map_err(|_| beyond_the_buffer())?;
-        let index = u32::try_from(buffers.len()).map_err(|_| beyond_the_buffer())?;
+            .map_err(|_| refused())?;
+        let index = u32::try_from(buffers.len()).map_err(|_| refused())?;
         buffers.push(PagesInMemory {
             length,
             pages: (0..pages).map(|_| None).collect(),
@@ -85,18 +89,18 @@ impl ProgramBuffers for ProgramBuffersInMemory {
         let buffers = self.buffers.borrow();
         let held = buffers
             .get(usize::try_from(buffer.0).unwrap_or(usize::MAX))
-            .ok_or_else(beyond_the_buffer)?;
+            .ok_or_else(not_held)?;
         let mut at = u64::from(at);
         let mut filled = 0usize;
         while let Some(rest) = into.get_mut(filled..).filter(|rest| !rest.is_empty()) {
             let (page, within) = page_and_within(at);
             let taken = PAGE.saturating_sub(within).min(rest.len());
-            let to = rest.get_mut(..taken).ok_or_else(beyond_the_buffer)?;
-            match held.pages.get(page).ok_or_else(beyond_the_buffer)? {
+            let to = rest.get_mut(..taken).ok_or_else(not_held)?;
+            match held.pages.get(page).ok_or_else(not_held)? {
                 Some(bytes) => to.copy_from_slice(
                     bytes
                         .get(within..within.saturating_add(taken))
-                        .ok_or_else(beyond_the_buffer)?,
+                        .ok_or_else(not_held)?,
                 ),
                 None => to.fill(0),
             }
@@ -110,18 +114,18 @@ impl ProgramBuffers for ProgramBuffersInMemory {
         let mut buffers = self.buffers.borrow_mut();
         let held = buffers
             .get_mut(usize::try_from(buffer.0).unwrap_or(usize::MAX))
-            .ok_or_else(beyond_the_buffer)?;
+            .ok_or_else(not_held)?;
         let mut at = u64::from(at);
         let mut written = 0usize;
         while let Some(rest) = bytes.get(written..).filter(|rest| !rest.is_empty()) {
             let (page, within) = page_and_within(at);
             let taken = PAGE.saturating_sub(within).min(rest.len());
-            let slot = held.pages.get_mut(page).ok_or_else(beyond_the_buffer)?;
+            let slot = held.pages.get_mut(page).ok_or_else(not_held)?;
             let page_bytes = slot.get_or_insert_with(|| vec![0; PAGE].into_boxed_slice());
             page_bytes
                 .get_mut(within..within.saturating_add(taken))
-                .ok_or_else(beyond_the_buffer)?
-                .copy_from_slice(rest.get(..taken).ok_or_else(beyond_the_buffer)?);
+                .ok_or_else(not_held)?
+                .copy_from_slice(rest.get(..taken).ok_or_else(not_held)?);
             written = written.saturating_add(taken);
             at = at.saturating_add(u64::try_from(taken).unwrap_or(u64::MAX));
         }

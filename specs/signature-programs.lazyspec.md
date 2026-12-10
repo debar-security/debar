@@ -65,11 +65,13 @@ What a scan reports for the signature programs its image holds: the code a signa
 - A file with no detection on which a run ends so is `incomplete`, never `clean`.
 - Its default is 128 MiB, and it takes no `unbounded`.
 
-## A Signature Program Reads A Windows Executable's Entry Point, Section Count, Header Size And Sections
+## A Signature Program Reads An Executable's Entry Point, Section Count, Header Size And Sections
 
 - On a Windows executable whose headers Debar reads, a run sees the entry point as a file offset, the number of sections, and the size of the headers rounded up to the section alignment.
 - A run asks for a section by its number and gets its address, virtual size, place and length in the file, each aligned as the format aligns it, its characteristics, and the same four as the section table declares them; a number past the last section answers failure and writes nothing.
-- On any other object, or a Windows executable whose headers do not parse, each of these facts reads zero and every section answers failure.
+- On an ELF or Mach-O object whose headers Debar reads, a run sees the entry point as a file offset and the number of sections, and a header size of zero.
+- An ELF section gives its address, place and length; a Mach-O section gives its address, size, place and length rounded up to its alignment, or zero for a zero-filled section; every other field of either reads zero.
+- On any other object, or an executable whose headers do not parse, each of these facts reads zero and every section answers failure.
 
 ## Signature Program Runs Count One Unit Of The Scan Time Limit For Every Three Units Of Program Work
 

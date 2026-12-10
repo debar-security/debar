@@ -87,6 +87,7 @@ impl Width {
 }
 
 pub const MOST_OPERAND_OFFSET: u32 = (1 << 30) - 1;
+pub const LARGEST_SECTION_RECORD: usize = 256;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Operand {
@@ -373,6 +374,12 @@ pub struct SectionRecord {
     pub fields: Vec<FactField>,
 }
 
+impl SectionRecord {
+    fn is_within_the_largest(&self) -> bool {
+        usize::try_from(self.bytes).is_ok_and(|bytes| bytes <= LARGEST_SECTION_RECORD)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PointerNumbering {
     pub globals: i32,
@@ -563,6 +570,7 @@ pub enum ProgramsNotBuilt {
     GlobalSpanBeyondGlobals,
     RegionNumbersOverlap,
     FactFieldBeyondRegion,
+    SectionRecordTooLarge,
     EmptyNamePrefix,
 }
 
@@ -1367,6 +1375,9 @@ pub fn build(
     if !numbering_is_apart(rules) {
         return Err(ProgramsNotBuilt::RegionNumbersOverlap);
     }
+    if !rules.section_record.is_within_the_largest() {
+        return Err(ProgramsNotBuilt::SectionRecordTooLarge);
+    }
     if !fields_fit_their_regions(rules) {
         return Err(ProgramsNotBuilt::FactFieldBeyondRegion);
     }
@@ -1583,6 +1594,7 @@ fn rules_of(fields: &mut FieldReader<'_>) -> Result<ProgramRules, ProgramsMalfor
         name_classes,
     };
     if numbering_is_apart(&rules)
+        && rules.section_record.is_within_the_largest()
         && fields_fit_their_regions(&rules)
         && rules.name_classes.prefixes_are_named()
     {

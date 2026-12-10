@@ -12,6 +12,7 @@ use crate::parsed_program::{
 };
 use crate::program_interface::{
     FIRST_DEFINED_TYPE, INTERFACE_FUNCTIONS, INTERFACE_TYPES, InterfaceTypeKind,
+    is_an_interface_pointer,
 };
 use crate::program_text::ParsedProgram;
 
@@ -1304,7 +1305,7 @@ impl FunctionLowering<'_> {
             .ok_or(ProgramNeed::LayoutBeyondForm)?;
         let parameters = signature.contained.get(1..).unwrap_or_default();
         let width = match signature.contained.first() {
-            Some(returned) if *returned >= BUILT_IN_POINTERS => HOST_POINTER_RESULT_WIDTH,
+            Some(returned) if is_an_interface_pointer(*returned) => HOST_POINTER_RESULT_WIDTH,
             Some(_) | None => width,
         };
         if parameters.len() != instruction.operands.len() {

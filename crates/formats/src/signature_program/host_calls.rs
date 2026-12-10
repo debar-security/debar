@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use debar_image::{Argument, Arguments, HostCall, Operand, Width};
+use debar_image::{Argument, Arguments, HostCall, LARGEST_SECTION_RECORD, Operand, Width};
 
 use super::memory::Pointer;
 use super::{ByteWork, FactSources, ProgramFault, Run, RunStop, fill_fields, malformed};
@@ -14,6 +14,7 @@ const WHENCE_POSITION: u32 = 1;
 const WHENCE_END: u32 = 2;
 const OBJECT_READ_PIECE: usize = 4096;
 const MEMORY_SEARCH_PIECE: u32 = 4096;
+const MEMORY_SEARCH_PIECE_BYTES: usize = 4096;
 const NULL_POINTER: u64 = 0;
 const OBJECT_READ_PIECE_WORD: u32 = 4096;
 
@@ -419,26 +420,118 @@ fn find_in_memory(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u32, Ru
     if needle == haystack {
         return Ok(0);
     }
-    run.charge_bytes(ByteWork::Copy, u64::from(needle_length))?;
-    let needle = run.memory.bytes_of(needle, needle_length)?;
-    let overlap = needle_length.saturating_sub(1);
-    let mut at = 0u32;
-    while at < haystack_length {
-        let piece = haystack_length.saturating_sub(at).min(MEMORY_SEARCH_PIECE);
-        let searched = piece
-            .saturating_add(overlap)
-            .min(haystack_length.saturating_sub(at));
-        run.charge_bytes(ByteWork::ObjectSearch, u64::from(piece))?;
-        let held = run
-            .memory
-            .bytes_of(haystack.moved_within_region(at.cast_signed()), searched)?;
-        if let Some(found) = first_found(&held, &needle) {
-            let found = u32::try_from(found).map_err(|_| malformed())?;
-            return Ok(at.saturating_add(found));
-        }
-        at = at.saturating_add(piece);
+    let searched = MemorySearch {
+        haystack,
+        haystack_length,
+        needle,
+        needle_length,
+    };
+    if let Some(found) = searched.found_in_held_regions(run)? {
+        return Ok(found);
     }
-    Ok(FAILED)
+    searched.found_through_pieces(run)
+}
+
+struct MemorySearch {
+    haystack: Pointer,
+    haystack_length: u32,
+    needle: Pointer,
+    needle_length: u32,
+}
+
+impl MemorySearch {
+    fn found_in_held_regions(&self, run: &mut Run<'_>) -> Result<Option<u32>, RunStop> {
+        let (Some(haystack), Some(needle)) = (
+            run.memory.held_range(self.haystack, self.haystack_length)?,
+            run.memory.held_range(self.needle, self.needle_length)?,
+        ) else {
+            return Ok(None);
+        };
+        run.charge_bytes(ByteWork::ObjectSearch, u64::from(self.haystack_length))?;
+        let memory = &run.memory;
+        let held = |range| memory.held_bytes_in(range).ok_or_else(malformed);
+        Ok(Some(match first_found(held(haystack)?, held(needle)?) {
+            Some(found) => u32::try_from(found).map_err(|_| malformed())?,
+            None => FAILED,
+        }))
+    }
+
+    fn found_through_pieces(&self, run: &mut Run<'_>) -> Result<u32, RunStop> {
+        let prefix_length = self.needle_length.min(MEMORY_SEARCH_PIECE);
+        let mut prefix = [0u8; MEMORY_SEARCH_PIECE_BYTES];
+        let prefix = prefix
+            .get_mut(..usize::try_from(prefix_length).map_err(|_| malformed())?)
+            .ok_or_else(malformed)?;
+        run.charge_bytes(ByteWork::Copy, u64::from(prefix_length))?;
+        run.memory.read(self.needle, prefix)?;
+        let finder = memchr::memmem::Finder::new(prefix);
+        let last_start = self.haystack_length.saturating_sub(self.needle_length);
+        let readable_end = last_start.saturating_add(prefix_length);
+        let carried_at_most =
+            usize::try_from(prefix_length.saturating_sub(1)).map_err(|_| malformed())?;
+        let mut window = [0u8; 2 * MEMORY_SEARCH_PIECE_BYTES];
+        let mut window_length = 0usize;
+        let mut window_start = 0u32;
+        let mut read_to = 0u32;
+        while read_to < readable_end {
+            let piece = readable_end
+                .saturating_sub(read_to)
+                .min(MEMORY_SEARCH_PIECE);
+            let piece_bytes = usize::try_from(piece).map_err(|_| malformed())?;
+            let filled = window_length.saturating_add(piece_bytes);
+            run.charge_bytes(ByteWork::ObjectSearch, bytes_counted(filled))?;
+            let into = window
+                .get_mut(window_length..filled)
+                .ok_or_else(malformed)?;
+            run.memory.read(
+                self.haystack.moved_within_region(read_to.cast_signed()),
+                into,
+            )?;
+            read_to = read_to.saturating_add(piece);
+            let mut from = 0usize;
+            while let Some(found) = window
+                .get(from..filled)
+                .and_then(|searched| finder.find(searched))
+            {
+                let candidate = from.saturating_add(found);
+                let at =
+                    window_start.saturating_add(u32::try_from(candidate).map_err(|_| malformed())?);
+                if self.whole_needle_at(run, at, prefix_length)? {
+                    return Ok(at);
+                }
+                from = candidate.saturating_add(1);
+            }
+            let carried = carried_at_most.min(filled);
+            window.copy_within(filled.saturating_sub(carried)..filled, 0);
+            window_start = read_to.saturating_sub(u32::try_from(carried).map_err(|_| malformed())?);
+            window_length = carried;
+        }
+        Ok(FAILED)
+    }
+
+    fn whole_needle_at(
+        &self,
+        run: &mut Run<'_>,
+        at: u32,
+        prefix_length: u32,
+    ) -> Result<bool, RunStop> {
+        let rest = self.needle_length.saturating_sub(prefix_length);
+        if rest == 0 {
+            return Ok(true);
+        }
+        run.charge_bytes(ByteWork::Compare, u64::from(rest).saturating_mul(2))?;
+        let order = run.memory.compare(
+            self.haystack
+                .moved_within_region(at.saturating_add(prefix_length).cast_signed()),
+            self.needle.moved_within_region(prefix_length.cast_signed()),
+            rest,
+        )?;
+        Ok(order == std::cmp::Ordering::Equal)
+    }
+}
+
+fn bytes_counted(length: usize) -> u64 {
+    u64::try_from(length).unwrap_or(u64::MAX)
 }
 
 fn executable_section(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u32, RunStop> {
@@ -462,14 +555,17 @@ fn executable_section(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u32
     };
     let fields = &run.rules.section_record.fields;
     run.charge_work(u64::try_from(fields.len()).unwrap_or(u64::MAX))?;
-    let mut bytes = run
-        .memory
-        .bytes_of(record, run.rules.section_record.bytes)?;
+    run.charge_bytes(ByteWork::Copy, u64::from(record_bytes).saturating_mul(2))?;
+    let mut held = [0u8; LARGEST_SECTION_RECORD];
+    let bytes = held
+        .get_mut(..usize::try_from(record_bytes).map_err(|_| malformed())?)
+        .ok_or_else(malformed)?;
+    run.memory.read(record, bytes)?;
     fill_fields(
-        &mut bytes,
+        bytes,
         fields,
         &FactSources::of_a_section(run.object_length, section),
     );
-    run.memory.write(record, &bytes)?;
+    run.memory.write(record, bytes)?;
     Ok(0)
 }

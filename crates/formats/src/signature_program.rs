@@ -12,7 +12,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 use crate::byte_store::{StoreError, StoreFault};
 use crate::limits::Limit;
 use crate::program_buffers::{ProgramBuffers, ProgramBuffersInMemory};
-use memory::{Memory, Pointer, value_of, write_value};
+use memory::{Memory, Pointer, TextPiece, value_of, write_value};
 
 pub const SUBSIGNATURE_FACTS: usize = 64;
 
@@ -149,6 +149,7 @@ impl From<InputError> for RunStop {
 
 const ENTRY_FUNCTION: u32 = 0;
 const PROGRAM_WORK_BETWEEN_CHARGES: u64 = 8_192;
+const NAME_PIECE_BYTES: usize = 4_096;
 const OUTSIDE_REGION: RunStop = RunStop::Fault(ProgramFault::OutsideRegion);
 
 #[derive(Debug, Clone, Copy)]
@@ -737,10 +738,30 @@ impl<'r> Run<'r> {
         Ok(())
     }
 
-    fn detection_name(&self) -> Result<Option<Vec<u8>>, RunStop> {
-        self.detection
-            .map(|pointer| self.memory.text_at(pointer))
-            .transpose()
+    fn detection_name(&mut self) -> Result<Option<Vec<u8>>, RunStop> {
+        let Some(pointer) = self.detection else {
+            return Ok(None);
+        };
+        let mut name = Vec::new();
+        let mut piece = [0u8; NAME_PIECE_BYTES];
+        loop {
+            let at = u32::try_from(name.len())
+                .map_err(|_| RunStop::Fault(ProgramFault::NameUnreadable))?
+                .cast_signed();
+            let read = self
+                .memory
+                .text_piece(pointer.moved_within_region(at), &mut piece)?;
+            let (read, text, ended) = match read {
+                TextPiece::Ended { read, text } => (read, text, true),
+                TextPiece::Continues { read } => (read, read, false),
+            };
+            self.charge_bytes(ByteWork::Copy, bytes_in(read))?;
+            self.memory.hold(bytes_in(text))?;
+            name.extend_from_slice(piece.get(..text).ok_or_else(malformed)?);
+            if ended {
+                return Ok(Some(name));
+            }
+        }
     }
 
     #[inline]
@@ -949,6 +970,10 @@ enum Next {
     At(u32),
     Enter(u32),
     Returned,
+}
+
+fn bytes_in(length: usize) -> u64 {
+    u64::try_from(length).unwrap_or(u64::MAX)
 }
 
 fn width_bytes(width: Width) -> usize {
