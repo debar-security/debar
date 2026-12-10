@@ -195,7 +195,7 @@ mod tests {
     }
 
     #[test]
-    fn every_header_proves_an_extent_only_when_its_extra_area_holds_whole_records() {
+    fn a_main_header_proves_an_extent_only_when_its_extra_area_holds_whole_records() {
         const WHOLE_RECORD: &[u8] = &[2, 1, 0];
         const RECORD_RUNNING_OUT: &[u8] = &[5, 1, 0];
         let with_main_extra = |extra: &[u8]| {
@@ -217,10 +217,7 @@ mod tests {
             ExtentFound::Unestablished
         );
         assert_eq!(with_end_extra(WHOLE_RECORD), ExtentFound::ToTheEnd);
-        assert_eq!(
-            with_end_extra(RECORD_RUNNING_OUT),
-            ExtentFound::Unestablished
-        );
+        assert_eq!(with_end_extra(RECORD_RUNNING_OUT), ExtentFound::ToTheEnd);
     }
 
     #[test]

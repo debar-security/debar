@@ -1,6 +1,7 @@
 use crate::rar::rar5_headers::{
     CRC_PRESENT, ENCRYPTION, ENCRYPTION_RECORD, END, FILE, HAS_DATA, HAS_EXTRA, MAIN,
-    REDIRECTION_RECORD, SERVICE, TIME_PRESENT, VERSION_RECORD, VOLUME_NUMBER_PRESENT,
+    REDIRECTION_RECORD, SERVICE, SERVICE_DATA_RECORD, TIME_PRESENT, VERSION_RECORD,
+    VOLUME_NUMBER_PRESENT,
 };
 
 const LONGEST_NUMBER: usize = 10;
@@ -16,9 +17,18 @@ const INITIALISATION_VECTOR_BYTES: u64 = 16;
 const PASSWORD_CHECK_BYTES: u64 = 12;
 const PASSWORD_CHECK_PRESENT: u64 = 0x01;
 
+const SHORTEST_RECORD_READ: usize = 2;
+const KNOWN_ENCRYPTION_VERSION: u64 = 0;
+
 const LOCATOR_RECORD: u64 = 1;
 const QUICK_OPEN_OFFSET_PRESENT: u64 = 0x01;
 const RECOVERY_RECORD_OFFSET_PRESENT: u64 = 0x02;
+
+const METADATA_RECORD: u64 = 2;
+const ARCHIVE_NAME_PRESENT: u64 = 0x01;
+const ARCHIVE_TIME_PRESENT: u64 = 0x02;
+const ARCHIVE_TIME_UNIX: u64 = 0x04;
+const ARCHIVE_TIME_NANOSECONDS: u64 = 0x08;
 
 const HASH_RECORD: u64 = 2;
 const BLAKE2SP: u64 = 0;
@@ -35,6 +45,7 @@ const WINDOWS_TIME_BYTES: u64 = 8;
 const NANOSECONDS_BYTES: u64 = 4;
 
 const OWNER_RECORD: u64 = 6;
+const SERVICE_DATA_SIZE_WRITTEN_SHORT_BY: u64 = 1;
 const USER_NAME_PRESENT: u64 = 0x01;
 const GROUP_NAME_PRESENT: u64 = 0x02;
 const USER_ID_PRESENT: u64 = 0x04;
@@ -99,35 +110,60 @@ fn fields_of_the_kind(kind: u64, fields: &mut Fields<'_>) -> Option<()> {
 }
 
 fn records_of_the_kind(kind: u64, extra: &mut Fields<'_>) -> Option<()> {
-    while !extra.bytes.is_empty() {
+    if !matches!(kind, MAIN | FILE | SERVICE) {
+        return Some(());
+    }
+    while extra.bytes.len() >= SHORTEST_RECORD_READ {
         let size = extra.number()?;
         if size == 0 {
             return None;
         }
         let mut record = extra.taken(Some(size))?;
         let record_type = record.number()?;
-        match kind {
-            MAIN => main_record(record_type, &mut record)?,
-            FILE | SERVICE => file_record(record_type, &mut record)?,
-            _ => {}
+        if kind == MAIN {
+            main_record(record_type, &mut record)?;
+        } else {
+            file_record(record_type, &mut record)?;
+        }
+        if kind == SERVICE && record_type == SERVICE_DATA_RECORD && extra.bytes.len() == 1 {
+            extra.skipped(SERVICE_DATA_SIZE_WRITTEN_SHORT_BY)?;
         }
     }
     Some(())
 }
 
 fn main_record(record_type: u64, record: &mut Fields<'_>) -> Option<()> {
-    if record_type != LOCATOR_RECORD {
-        return Some(());
+    match record_type {
+        LOCATOR_RECORD => {
+            let locator_flags = record.number()?;
+            record.number_if(locator_flags & QUICK_OPEN_OFFSET_PRESENT != 0)?;
+            record.number_if(locator_flags & RECOVERY_RECORD_OFFSET_PRESENT != 0)
+        }
+        METADATA_RECORD => {
+            let metadata_flags = record.number()?;
+            if metadata_flags & ARCHIVE_NAME_PRESENT != 0 {
+                let name_length = record.number()?;
+                record.skipped(name_length)?;
+            }
+            let time_bytes = if metadata_flags & ARCHIVE_TIME_UNIX != 0
+                && metadata_flags & ARCHIVE_TIME_NANOSECONDS == 0
+            {
+                UNIX_TIME_BYTES
+            } else {
+                WINDOWS_TIME_BYTES
+            };
+            record.skipped_if(metadata_flags & ARCHIVE_TIME_PRESENT != 0, time_bytes)
+        }
+        _ => Some(()),
     }
-    let locator_flags = record.number()?;
-    record.number_if(locator_flags & QUICK_OPEN_OFFSET_PRESENT != 0)?;
-    record.number_if(locator_flags & RECOVERY_RECORD_OFFSET_PRESENT != 0)
 }
 
 fn file_record(record_type: u64, record: &mut Fields<'_>) -> Option<()> {
     match record_type {
         ENCRYPTION_RECORD => {
-            let _version = record.number()?;
+            if record.number()? != KNOWN_ENCRYPTION_VERSION {
+                return None;
+            }
             let encryption_flags = record.number()?;
             record.skipped(KDF_COUNT_BYTES)?;
             record.skipped(SALT_BYTES)?;
@@ -412,5 +448,88 @@ mod tests {
         assert_eq!(fields_held(&[1, 1, 2, 0, 1, 4]), Some(FieldsHeld::All));
         assert_eq!(fields_held(&[1, 1, 2, 0, 1, 9]), Some(FieldsHeld::All));
         assert_ne!(fields_held(&[1, 1, 2, 0, 3, 4]), Some(FieldsHeld::All));
+    }
+
+    fn file_fields() -> Vec<u8> {
+        let name = b"name.txt";
+        let mut fields = vec![0, 4, 0x20, 0, 0, u8::try_from(name.len()).unwrap()];
+        fields.extend_from_slice(name);
+        fields
+    }
+
+    fn held_with(kind: u8, fields: Vec<u8>, extra: Vec<u8>) -> Option<FieldsHeld> {
+        fields_held(
+            &Header {
+                kind,
+                fields,
+                extra,
+            }
+            .bytes(0),
+        )
+    }
+
+    #[test]
+    fn a_main_header_s_metadata_record_holds_its_name_and_time_or_does_not_prove() {
+        let main = |metadata: &[u8]| held_with(1, vec![0], record(2, metadata));
+        let mut whole = vec![0x03, 3, b'a', b'b', b'c'];
+        whole.extend([9; 8]);
+        let mut unix_time = vec![0x06];
+        unix_time.extend([9; 4]);
+
+        assert_eq!(main(&whole), Some(FieldsHeld::All));
+        assert_eq!(main(&unix_time), Some(FieldsHeld::All));
+        assert_ne!(main(&[0x01, 3, b'a', b'b']), Some(FieldsHeld::All));
+        assert_ne!(main(&[0x02, 9, 9, 9, 9]), Some(FieldsHeld::All));
+        assert_ne!(main(&[0x01]), Some(FieldsHeld::All));
+    }
+
+    #[test]
+    fn a_service_data_record_written_one_byte_short_still_holds_every_field() {
+        let mut written_short = vec![2, 7, 0xaa];
+        written_short.push(0xbb);
+
+        assert_eq!(
+            held_with(3, file_fields(), written_short),
+            Some(FieldsHeld::All)
+        );
+    }
+
+    #[test]
+    fn one_byte_after_the_last_record_is_not_read_but_two_are() {
+        let mut one_after = record(1, &[0]);
+        one_after.push(0x05);
+        let mut two_after = record(1, &[0]);
+        two_after.extend([0x05, 0x01]);
+
+        assert_eq!(held_with(1, vec![0], one_after), Some(FieldsHeld::All));
+        assert_ne!(held_with(1, vec![0], two_after), Some(FieldsHeld::All));
+    }
+
+    #[test]
+    fn the_extra_area_of_a_kind_whose_records_are_never_read_need_hold_no_records() {
+        let not_records = vec![0x7f, 0x7f, 0x7f];
+        let mut headers_encrypted = vec![0, 0, 15];
+        headers_encrypted.extend([0x77; 16]);
+
+        assert_eq!(
+            held_with(5, vec![0], not_records.clone()),
+            Some(FieldsHeld::All)
+        );
+        assert_eq!(
+            held_with(4, headers_encrypted, not_records.clone()),
+            Some(FieldsHeld::All)
+        );
+        assert_eq!(held_with(9, Vec::new(), not_records), Some(FieldsHeld::All));
+    }
+
+    #[test]
+    fn an_encryption_record_of_a_later_version_does_not_prove() {
+        let mut later = vec![1, 1, 15];
+        later.extend([0x11; 16 + 16 + 12]);
+
+        assert_ne!(
+            held_with(2, file_fields(), record(1, &later)),
+            Some(FieldsHeld::All)
+        );
     }
 }

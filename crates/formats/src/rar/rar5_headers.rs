@@ -40,6 +40,7 @@ pub const ENCRYPTION_RECORD: u64 = 1;
 const DECRYPTED_ENCRYPTION_VERSION: u64 = 0;
 pub const VERSION_RECORD: u64 = 4;
 pub const REDIRECTION_RECORD: u64 = 5;
+pub const SERVICE_DATA_RECORD: u64 = 7;
 const SMALLEST_RECORD: usize = 2;
 
 const COMPRESSION_VERSION_BITS: u64 = 0x3f;
@@ -259,8 +260,8 @@ fn parsed(block: &[u8], extent: BlockExtent) -> Option<Parsed> {
         }
         ENCRYPTION => BlockKind::HeadersEncrypted,
         END => BlockKind::End,
-        FILE => BlockKind::File(
-            file_fields(
+        FILE => {
+            let entry = file_fields(
                 &mut fields,
                 block,
                 extent,
@@ -268,9 +269,10 @@ fn parsed(block: &[u8], extent: BlockExtent) -> Option<Parsed> {
                 header_end,
                 data_size,
                 flags,
-            )
-            .header,
-        ),
+            );
+            fields.fields_missing |= entry.left_after_the_records.is_a_remnant_of(FILE);
+            BlockKind::File(entry.header)
+        }
         SERVICE => {
             let entry = file_fields(
                 &mut fields,
@@ -281,6 +283,7 @@ fn parsed(block: &[u8], extent: BlockExtent) -> Option<Parsed> {
                 data_size,
                 flags,
             );
+            fields.fields_missing |= entry.left_after_the_records.is_a_remnant_of(SERVICE);
             if entry.stored_name == COMMENT_NAME {
                 BlockKind::Comment(CommentData {
                     data: entry.header.data,
@@ -335,6 +338,7 @@ struct FileFields<'h> {
     crc: Option<u32>,
     version: u64,
     method: u64,
+    left_after_the_records: LeftAfterTheRecords,
 }
 
 fn file_fields<'h>(
@@ -393,6 +397,7 @@ fn file_fields<'h>(
         crc,
         version,
         method,
+        left_after_the_records: records.left_after_them,
     }
 }
 
@@ -422,12 +427,32 @@ struct Records {
     version: Option<u64>,
     redirected: bool,
     fields_overrun: bool,
+    left_after_them: LeftAfterTheRecords,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum LeftAfterTheRecords {
+    #[default]
+    Nothing,
+    OneByte {
+        after_service_data: bool,
+    },
+}
+
+impl LeftAfterTheRecords {
+    const fn is_a_remnant_of(self, kind: u64) -> bool {
+        match self {
+            Self::Nothing => false,
+            Self::OneByte { after_service_data } => !(after_service_data && kind == SERVICE),
+        }
+    }
 }
 
 impl Records {
     fn of(extra: &[u8]) -> Self {
         let mut found = Self::default();
         let mut records = HeaderReader::of(extra);
+        let mut last_record_type = None;
         while records.left() >= SMALLEST_RECORD {
             let size = records.number();
             let left = u64::try_from(records.left()).unwrap_or(u64::MAX);
@@ -461,9 +486,14 @@ impl Records {
                 _ => {}
             }
             found.fields_overrun |= record.fields_missing;
+            last_record_type = Some(record_type);
             records.at = next;
         }
-        found.fields_overrun |= records.left() != 0 && records.left() < SMALLEST_RECORD;
+        if records.left() != 0 && records.left() < SMALLEST_RECORD {
+            found.left_after_them = LeftAfterTheRecords::OneByte {
+                after_service_data: last_record_type == Some(SERVICE_DATA_RECORD),
+            };
+        }
         found
     }
 }
