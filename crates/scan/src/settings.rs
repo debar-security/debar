@@ -32,7 +32,6 @@ pub const DEFAULT_READS_OF_EACH_COUNTED_BYTE: u64 = 8;
 pub const DEFAULT_MOST_PROGRAM_WORK: u64 = 4_400_000_000;
 pub const DEFAULT_LARGEST_PROGRAM_STATE: u64 = MEBIBYTE;
 pub const DEFAULT_MOST_PROGRAM_BUFFER_BYTES: u64 = 128 * MEBIBYTE;
-pub const MOST_PROGRAM_BUFFER_BYTES_TAKEN: u64 = 1 << 40;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DeepestLevel(u32);

@@ -49,7 +49,7 @@ pub use settings::{
     DEFAULT_MOST_PROGRAM_BUFFER_BYTES, DEFAULT_MOST_PROGRAM_WORK,
     DEFAULT_MOST_SIGNATURE_TRUST_MEMORY, DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS,
     DEFAULT_READS_OF_EACH_COUNTED_BYTE, DEFAULT_SECTION_HASH_BYTES_PER_OBJECT_BYTE, DeepestLevel,
-    Facts, LARGEST_DECODER_HISTORY_TAKEN, Limits, MOST_PROGRAM_BUFFER_BYTES_TAKEN, Matching,
+    Facts, LARGEST_DECODER_HISTORY_TAKEN, Limits, Matching,
     NotScannedRecords, ObjectSteps, ScanSettings, SignaturePrograms, SpillOfTheProcess, SpillSpace,
     UnsignedPrograms, ValidityMoment,
 };
