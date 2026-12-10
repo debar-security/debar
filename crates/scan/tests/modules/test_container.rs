@@ -58,6 +58,8 @@ pub const WINDOW_PAST_ITS_OBJECT: u8 = b'Y';
 pub const MANY_ENTRIES: u8 = b'M';
 pub const MOST_ENTRIES_AT_ONCE: u64 = 1_024;
 pub const ONE_BYTE_READS: u8 = b'B';
+pub const SCAN_TIME_SPENT_WHILE_THE_WALK_GOES_ON: u8 = b'J';
+pub const MOST_CHARGES_TO_SPEND_THE_SCAN_TIME: u32 = 1 << 20;
 pub const END: u8 = b'.';
 
 pub struct TestContainer {
@@ -401,6 +403,9 @@ impl<'o> Records<'o> {
             ADDED_SCAN_TIME_SPENT => context.reached(Limit::AddedScanTime),
             ADDED_SCAN_TIME_SPENT_QUIETLY => context.reached_silently(Limit::AddedScanTime),
             ONE_BYTE_READS => self.read_one_byte_again_and_again()?,
+            SCAN_TIME_SPENT_WHILE_THE_WALK_GOES_ON => {
+                self.scan_time_spent_as_the_last_record(context);
+            }
             MANY_ENTRIES => self.entries_left = self.number()?.min(MOST_ENTRIES_AT_ONCE),
             READ_PAST_ITS_END => {
                 return Err(ModuleError::Input(InputError::BeyondTheEnd {
@@ -412,6 +417,17 @@ impl<'o> Records<'o> {
             _ => return Ok(false),
         }
         Ok(true)
+    }
+
+    fn scan_time_spent_as_the_last_record(&mut self, context: &ModuleContext) {
+        let work = context.work();
+        for _ in 0..MOST_CHARGES_TO_SPEND_THE_SCAN_TIME {
+            work.charge(self.object.length());
+            if work.ran_out() {
+                break;
+            }
+        }
+        self.at = self.object.length();
     }
 
     fn read_one_byte_again_and_again(&mut self) -> Result<(), ModuleError> {
@@ -1072,6 +1088,12 @@ impl ContainerWriter {
     #[must_use]
     pub fn added_scan_time_spent_quietly(mut self) -> Self {
         self.bytes.push(ADDED_SCAN_TIME_SPENT_QUIETLY);
+        self
+    }
+
+    #[must_use]
+    pub fn scan_time_spent_while_the_walk_goes_on(mut self) -> Self {
+        self.bytes.push(SCAN_TIME_SPENT_WHILE_THE_WALK_GOES_ON);
         self
     }
 

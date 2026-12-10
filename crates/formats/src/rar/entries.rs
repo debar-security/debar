@@ -14,7 +14,7 @@ use crate::module::{
 use crate::object::Object;
 use crate::rar::comment_text::{RegeneratedCommentText, comment_text, conversion_of};
 use crate::rar::headers::{
-    Block, BlockKind, CommentCheck, CommentData, Content, Decoder, EntryKind, FileHeader, Format,
+    BlockKind, CommentCheck, CommentData, Content, Decoder, EntryKind, FileHeader, Format,
     LARGEST_COMMENT_READ, MainHeader, OldStyleComment, Rar5Compression, Read, Refusal, ServiceData,
 };
 use crate::rar::marker::{Opening, Search, archive_opening, search};
@@ -45,6 +45,7 @@ struct Walk {
     comment: CommentState,
     position: u64,
     broken_while_opening: bool,
+    last_block_whole: bool,
     found_by: FoundBy,
 }
 
@@ -136,6 +137,7 @@ impl<'o> Entries<'o> {
                     comment: CommentState::StillLooking,
                     position: 0,
                     broken_while_opening: false,
+                    last_block_whole: false,
                     found_by,
                 });
             }
@@ -153,13 +155,7 @@ impl<'o> Entries<'o> {
             Format::Rar4 => rar4_headers::block_at(&self.object, walk.at)?,
             Format::Rar5 => rar5_headers::block_at(&self.object, walk.at)?,
         };
-        let Block {
-            kind,
-            next_at,
-            cut_short,
-            fields_missing,
-            crc_holds,
-        } = match read {
+        let block = match read {
             Read::Block(block) => block,
             Read::EndOfFile => {
                 if walk.main.is_none() {
@@ -180,25 +176,21 @@ impl<'o> Entries<'o> {
                 return Ok(());
             }
         };
-        let data_past_the_end = next_at > self.object.length();
-        let size_taken_as_nothing = match &kind {
-            BlockKind::File(file) => file.data.has_a_size_taken_as_nothing(),
-            BlockKind::Comment(comment) => comment.data.has_a_size_taken_as_nothing(),
-            BlockKind::Main(_)
-            | BlockKind::HeadersEncrypted
-            | BlockKind::End
-            | BlockKind::Other
-            | BlockKind::ServiceData(_) => false,
-        };
-        if cut_short || fields_missing || !crc_holds || data_past_the_end || size_taken_as_nothing {
+        let whole = block.is_whole_within(self.object.length());
+        if !whole {
             self.not_scanned(NotScanned::Damaged, context);
+            if walk.found_by == FoundBy::DebarAlone {
+                self.finish();
+                return Ok(());
+            }
         }
         let opening = walk.position == 0;
         if let Some(walking) = self.walk_mut() {
-            walking.at = next_at;
-            walking.broken_while_opening |= opening && !crc_holds;
+            walking.at = block.next_at;
+            walking.broken_while_opening |= opening && !block.crc_holds;
+            walking.last_block_whole = whole;
         }
-        match kind {
+        match block.kind {
             BlockKind::Main(main) => self.main_header(main, context),
             BlockKind::HeadersEncrypted => {
                 self.not_scanned(NotScanned::Encrypted, context);
@@ -619,7 +611,11 @@ impl<'o> Entries<'o> {
                 if let Some(reason) = reason {
                     self.not_scanned(reason, context);
                 }
-                self.walked_beyond_the_reference(context);
+                if self.walk_past_the_split_entry_is_proved(reason, context) {
+                    self.walked_beyond_the_reference(context);
+                } else {
+                    self.finish();
+                }
             }
             EntryOutcome::WalkEnded => self.finish(),
         }
@@ -653,6 +649,21 @@ impl<'o> Entries<'o> {
                 context.reached_silently(Limit::ServiceData);
             }
         }
+    }
+
+    fn walk_past_the_split_entry_is_proved(
+        &self,
+        reason: Option<NotScanned>,
+        context: &ModuleContext,
+    ) -> bool {
+        let its_end_is_where_its_header_says = match &self.state {
+            State::Walking(walk) => walk.last_block_whole,
+            State::Unopened | State::Finished => false,
+        };
+        let refused_by_a_size_limit = reason == Some(NotScanned::RefusedByALimit);
+        its_end_is_where_its_header_says
+            && (!refused_by_a_size_limit
+                || context.unproved_extra_content() == UnprovedExtraContent::Scanned)
     }
 
     fn walked_beyond_the_reference(&mut self, context: &ModuleContext) {
@@ -887,6 +898,7 @@ mod tests {
                 comment: CommentState::StillLooking,
                 position: 0,
                 broken_while_opening: false,
+                last_block_whole: false,
                 found_by,
             }),
             pending: VecDeque::new(),

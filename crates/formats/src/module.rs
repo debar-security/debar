@@ -54,6 +54,14 @@ pub trait FormatModule: Sync {
         Ok(HeaderCheck::NotNeeded)
     }
 
+    fn extent_found_beyond_the_reference(
+        &self,
+        from: &Object<'_>,
+    ) -> Result<ExtentFound, ModuleError> {
+        let _ = from;
+        Ok(ExtentFound::ToTheEnd)
+    }
+
     fn kind_in_binary_data(&self, first_bytes: &[u8]) -> Option<ObjectKind> {
         let _ = first_bytes;
         None
@@ -88,6 +96,13 @@ pub enum HeaderCheck {
     NotNeeded,
     Holds { length: u64 },
     Fails,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExtentFound {
+    ToTheEnd,
+    EndsBefore { length: u64 },
+    Unestablished,
 }
 
 pub enum ModuleOutput<'o> {

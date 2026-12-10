@@ -1,8 +1,8 @@
 use debar_formats::{
     AfterTheEntry, ByteStore, ChargedRoom, ContainerEntry, ContextOfTheObject, DecoderHistoryHeld,
-    Fact, FormatModule, HeaderCheck, Limit, ModuleContext, ModuleError, ModuleOutput, Object, Part,
-    PartBytes, PartOutcome, PartRole, ProducedBytesHeld, ProgramBounds, ProgramLimit, Reached,
-    RunEnd, ScanTimeCharge, Stage, StoreError, UnprovedExtraContent, executable_icons,
+    ExtentFound, Fact, FormatModule, HeaderCheck, Limit, ModuleContext, ModuleError, ModuleOutput,
+    Object, Part, PartBytes, PartOutcome, PartRole, ProducedBytesHeld, ProgramBounds, ProgramLimit,
+    Reached, RunEnd, ScanTimeCharge, Stage, StoreError, UnprovedExtraContent, executable_icons,
     holds_an_mbr_partition_table, run_program_charged, starts_with_an_arj_main_header,
 };
 use debar_image::{
@@ -429,6 +429,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let flow = match flow {
             Ok(Flow::Abort) => Ok(Flow::Abort),
             Ok(required) if self.required_content_answers_the_first_match() => Ok(required),
+            Ok(required) if self.ledger.scan_time_spent() => {
+                self.extra_content_left_for_the_spent_scan_time();
+                Ok(required)
+            }
             Ok(required) => self.extra_content_scanned().map(|extra| match extra {
                 Flow::Abort => Flow::Abort,
                 Flow::Continue => required,
@@ -452,6 +456,12 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         self.settings.matching == Matching::FirstMatch
             && (!self.reported.is_empty()
                 || self.layers.top_level().verdict() != Verdict::NothingFound)
+    }
+
+    fn extra_content_left_for_the_spent_scan_time(&mut self) {
+        while let Some(waiting) = self.waiting.pop_front() {
+            self.record_the_limit_at(Limit::ScanTime, waiting.place.parent());
+        }
     }
 
     fn extra_content_scanned(&mut self) -> Result<Flow, ScanFailure> {
@@ -671,12 +681,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             self.left_out_of_the_queue(limit, parent);
             return Ok(());
         }
-        let settings = self.settings;
-        let extra_work = self.extra_work;
-        let work = self
-            .extra_ledger
-            .get_or_insert_with(|| Ledger::for_extra_content(&settings.limits, extra_work.meter()))
-            .shared_work();
+        let work = self.work_beyond_the_reference();
         match self.trusted_above_without_charge_to_required_content(&work) {
             Ok(false) => {}
             Ok(true) => return Ok(()),
@@ -1809,6 +1814,12 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                             checked_extent(from, length)
                         }
                     };
+                    let kind = embedded.scanned_as;
+                    let Some(bytes) =
+                        self.within_its_proved_extent(beyond_the_reference, kind, bytes)?
+                    else {
+                        continue;
+                    };
                     let child = FoundChild {
                         arrival: Arrival::Embedded,
                         kind: Some(embedded.scanned_as),
@@ -1823,6 +1834,67 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             }
         }
         Ok(Flow::Continue)
+    }
+
+    fn within_its_proved_extent(
+        &mut self,
+        beyond_the_reference: bool,
+        kind: ObjectKind,
+        from: Object<'o>,
+    ) -> Result<Option<Object<'o>>, ScanFailure> {
+        if !beyond_the_reference {
+            return Ok(Some(from));
+        }
+        let parent = self.current().id;
+        let read_apart = from
+            .clone()
+            .read_again_and_metered_by(self.work_beyond_the_reference());
+        let extent = match self
+            .modules
+            .extent_found_beyond_the_reference(kind, &read_apart)
+        {
+            Ok(extent) => extent,
+            Err(ModuleError::Damaged { .. }) => ExtentFound::Unestablished,
+            Err(ModuleError::Input(error)) => {
+                let limit = extra_content_left_out_by(ScanFailure::Input(error))?;
+                self.left_out_of_the_queue(limit, parent);
+                return Ok(None);
+            }
+            Err(ModuleError::Store(StoreError::Refused(limit))) => {
+                self.left_out_of_the_queue(limit, parent);
+                return Ok(None);
+            }
+            Err(ModuleError::Store(StoreError::Fault(fault))) => {
+                return Err(ScanFailure::Store(fault));
+            }
+        };
+        let (unproved, named) = match extent {
+            ExtentFound::ToTheEnd => return Ok(Some(from)),
+            ExtentFound::EndsBefore { length } => (checked_extent(from, length), Limit::NotBuilt),
+            ExtentFound::Unestablished => (from, Limit::DamagedStructure),
+        };
+        Ok(match self.unproved_extra_content {
+            UnprovedExtraContent::Scanned => Some(unproved),
+            UnprovedExtraContent::LeftOut => {
+                self.left_out_of_the_queue(named, parent);
+                None
+            }
+        })
+    }
+
+    fn work_beyond_the_reference(&mut self) -> WorkMeter {
+        match self.content {
+            Content::Extra => self.ledger.shared_work(),
+            Content::Required => {
+                let settings = self.settings;
+                let extra_work = self.extra_work;
+                self.extra_ledger
+                    .get_or_insert_with(|| {
+                        Ledger::for_extra_content(&settings.limits, extra_work.meter())
+                    })
+                    .shared_work()
+            }
+        }
     }
 
     fn retype(&mut self, kind: ObjectKind) -> Result<Flow, ScanFailure> {

@@ -18,7 +18,8 @@ use debar_scan::{
     StopReason, Unobserved, scan_with_modules, scan_with_modules_unless_stopped,
 };
 use test_container::{
-    ContainerWriter, GENERIC, TEST_CONTAINER_MODULE, add_body, test_container_image_builder,
+    ContainerWriter, GENERIC, OWN_BYTES_FIRST_TEST_CONTAINER_MODULE, TEST_CONTAINER_MODULE,
+    add_body, test_container_image_builder,
 };
 
 const ZIP_MAGIC: &[u8] = b"PK\x03\x04";
@@ -31,6 +32,7 @@ const FOUND_BEYOND_THE_REFERENCE_LENGTH: usize = 18_000;
 const CRC_POLYNOMIAL: u32 = 0xedb8_8320;
 const WORK_ALLOWED_FOR_THE_RECORD: u64 = 1_000;
 const LONG_ENOUGH_TO_CHECK_FOR_A_STOP: usize = 1 << 20;
+const SMALL_ENOUGH_TO_MATCH_WITHIN_THE_SCAN_TIME: usize = 4_096;
 
 struct Held<'b>(&'b [u8]);
 
@@ -262,6 +264,64 @@ fn content_only_debar_finds_is_never_scanned_once_the_required_scan_stops() {
         ..ScanSettings::default()
     };
     let modules: &[&dyn FormatModule] = &[&TEST_CONTAINER_MODULE];
+
+    let report = scan_with_modules(
+        &image,
+        &Held(&container),
+        &settings,
+        FormatModules::new(modules),
+        &mut Unobserved,
+    );
+
+    assert_eq!(names_reported(&report), Vec::<&str>::new(), "{report:?}");
+    assert!(
+        report
+            .limits
+            .iter()
+            .any(|event| event.limit == Limit::ScanTime),
+        "{:?}",
+        report.limits
+    );
+}
+
+#[test]
+fn content_only_debar_finds_waits_unscanned_when_the_required_scan_time_is_spent_without_an_end() {
+    let found_only_by_debar = b"a part only Debar finds, detected by its hash";
+    let mut container = ContainerWriter::new()
+        .beyond_the_reference(found_only_by_debar)
+        .scan_time_spent_while_the_walk_goes_on()
+        .end()
+        .finish();
+    container.resize(SMALL_ENOUGH_TO_MATCH_WITHIN_THE_SCAN_TIME, b'.');
+    let digests = ObjectDigests::of(
+        found_only_by_debar,
+        DigestNeed {
+            sha256: true,
+            ..DigestNeed::default()
+        },
+    );
+    let mut builder = test_container_image_builder().unwrap();
+    builder
+        .add_hash_signature(&HashSignature {
+            purpose: HashPurpose::WholeObjectDetection,
+            category: Category::Malware,
+            size: HashedSize::Exactly(u32::try_from(found_only_by_debar.len()).unwrap()),
+            digest: Digest::Sha256(digests.sha256.unwrap()),
+            name: "Test.Beyond",
+            indicator: Indicator::Strong,
+        })
+        .unwrap();
+    let image = builder.finish().unwrap();
+    let image = Image::open(&image).unwrap();
+    let settings = ScanSettings {
+        limits: Limits {
+            longest_scan: Some(ScanTime::from_milliseconds(1)),
+            ..Limits::default()
+        },
+        matching: Matching::FirstMatch,
+        ..ScanSettings::default()
+    };
+    let modules: &[&dyn FormatModule] = &[&OWN_BYTES_FIRST_TEST_CONTAINER_MODULE];
 
     let report = scan_with_modules(
         &image,

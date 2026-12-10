@@ -37,6 +37,7 @@ Test.Inner:0:*:494e4e4552424f445954455854
 ";
 const MAX_SCAN_SIZE: &str = "Heuristics.Limits.Exceeded.MaxScanSize";
 const MAX_FILES: &str = "Heuristics.Limits.Exceeded.MaxFiles";
+const MAX_FILE_SIZE: &str = "Heuristics.Limits.Exceeded.MaxFileSize";
 const AT_LEAST_THE_LARGEST_LINE_NUMBER: &str = "4294967295-0";
 const RAR4_MAIN_HEADER_RESERVED_AT: usize = 7 + 7;
 const SEARCH_WINDOW: usize = 2 * 1024 * 1024;
@@ -1945,60 +1946,136 @@ fn entries_past_a_split_entry_in_a_volume_are_extra_content() {
             )
             .marked_as_a_volume()
             .bytes();
+            let refused_for_its_size = skipped.declared_size.is_some();
+            let named_by_the_skipped_entry = limits_named_by(&skipped);
+            let walked_past = !refused_for_its_size;
+            for (options, scanned_past_it) in [
+                (
+                    vec!["--max-file-size", "100000", "--alert-exceeds-max"],
+                    walked_past,
+                ),
+                (
+                    vec![
+                        "--max-file-size",
+                        "100000",
+                        "--alert-exceeds-max",
+                        "--unproved-extra-content",
+                    ],
+                    true,
+                ),
+            ] {
+                let found = objects(&directory, &compiled.image, &volume, &options);
+                let carrier_detections: Vec<&str> = [
+                    refused_for_its_size.then_some(MAX_FILE_SIZE),
+                    Some("Test.Member.UNOFFICIAL"),
+                    Some("Test.Split.UNOFFICIAL"),
+                ]
+                .into_iter()
+                .flatten()
+                .collect();
 
-            let found = objects(
-                &directory,
-                &compiled.image,
-                &volume,
-                &["--max-file-size", "100000", "--alert-exceeds-max"],
-            );
+                let expected_members = if scanned_past_it {
+                    vec![sha256(&after), sha256(b"declared larger")]
+                } else {
+                    Vec::new()
+                };
+                assert_eq!(
+                    hashes(&members(&found)),
+                    expected_members,
+                    "{REQUIREMENT} {format:?} {skipped:?} {options:?}"
+                );
+                assert_eq!(
+                    distinct(&found[0]),
+                    carrier_detections,
+                    "{REQUIREMENT} {format:?} {skipped:?} {options:?}"
+                );
+                let member_detections: Vec<Vec<String>> =
+                    members(&found).into_iter().map(distinct).collect();
+                let expected_member_detections: Vec<Vec<String>> = if scanned_past_it {
+                    vec![vec!["Test.Member.UNOFFICIAL".to_owned()], Vec::new()]
+                } else {
+                    Vec::new()
+                };
+                assert_eq!(
+                    member_detections, expected_member_detections,
+                    "{REQUIREMENT} {format:?} {skipped:?} {options:?}"
+                );
+                let named_by_the_encrypted_extra_content: &[&str] =
+                    if scanned_past_it { &["encrypted"] } else { &[] };
+                assert_eq!(
+                    limit_set(&found[0]),
+                    named_by_the_skipped_entry
+                        .iter()
+                        .chain(named_by_the_encrypted_extra_content)
+                        .map(|limit| (*limit).to_owned())
+                        .collect::<BTreeSet<_>>(),
+                    "{REQUIREMENT} {format:?} {skipped:?} {options:?}"
+                );
+            }
 
             assert_eq!(
-                hashes(&members(&found)),
-                [sha256(&after), sha256(b"declared larger")],
-                "{REQUIREMENT} {format:?} {skipped:?}"
+                encrypted_extra_content_named(&directory, &compiled.image, &volume),
+                walked_past,
+                "{REQUIREMENT} {format:?}"
             );
-            let reported = every_detection(&found);
-            let alerts_of_its_own = skipped.declared_size.is_some();
-            assert!(
-                reported.contains(&"Test.Split.UNOFFICIAL".to_owned())
-                    && !reported.contains(&"Test.After.UNOFFICIAL".to_owned())
-                    && (alerts_of_its_own
-                        || !reported.iter().any(|name| name.starts_with("Heuristics."))),
-                "{REQUIREMENT} {format:?} {skipped:?} {reported:?}"
-            );
-            let named_by_the_skipped_entry: &[&str] = if skipped.encrypted {
-                &["encrypted", "missing-volume"]
-            } else if skipped.declared_size.is_some() {
-                &["file-size", "missing-volume"]
-            } else {
-                &["missing-volume"]
-            };
-            let named_by_the_encrypted_extra_content = "encrypted";
-            assert_eq!(
-                limit_set(&found[0]),
-                named_by_the_skipped_entry
-                    .iter()
-                    .chain([&named_by_the_encrypted_extra_content])
-                    .map(|limit| (*limit).to_owned())
-                    .collect::<BTreeSet<_>>(),
-                "{REQUIREMENT} {format:?} {skipped:?}"
-            );
+        }
+    }
+    a_damaged_header_ends_the_walk_past_a_split_entry();
+}
 
-            let native = debar_scan(
-                &directory,
-                &compiled.image,
-                &volume,
-                &["--limits.file-size=100KiB"],
+fn limits_named_by(skipped: &Entry) -> &'static [&'static str] {
+    if skipped.encrypted {
+        &["encrypted", "missing-volume"]
+    } else if skipped.declared_size.is_some() {
+        &["file-size", "missing-volume"]
+    } else {
+        &["missing-volume"]
+    }
+}
+
+fn encrypted_extra_content_named(directory: &Path, image: &Path, volume: &[u8]) -> bool {
+    let native = debar_scan(directory, image, volume, &["--limits.file-size=100KiB"]);
+    native["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|finding| finding["kind"] == "extra-not-scanned" && finding["limit"] == "encrypted")
+}
+
+fn a_damaged_header_ends_the_walk_past_a_split_entry() {
+    const REQUIREMENT: &str = "A RAR Split Across Volumes Is Read As The One Volume Scanned";
+    let after = text_holding(b"MEMBERBODY", "a file after a skipped split directory", 4);
+    let last = text_holding(b"INNERBODYTEXT", "a file after the damaged header", 4);
+    for format in Format::ALL {
+        let (directory, compiled) = databases("rar-volume-damaged-past-the-split", "");
+        let archive = Archive::new(
+            format,
+            &[
+                Entry::directory("folder").continued_after(),
+                Entry::file("after.txt", &after),
+                Entry::file("last.txt", &last),
+            ],
+        )
+        .marked_as_a_volume();
+        let offsets = archive.entry_offsets();
+        for (damaged, members_left) in [(None, 2), (Some(1), 0), (Some(0), 0)] {
+            let mut volume = archive.bytes();
+            if let Some(entry) = damaged {
+                volume[offsets[entry]] ^= 0xff;
+            }
+
+            let found = objects(&directory, &compiled.image, &volume, &[]);
+
+            assert_eq!(
+                members(&found).len(),
+                members_left,
+                "{REQUIREMENT} {format:?} {damaged:?}"
             );
-            let encrypted_left_out = native["findings"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|finding| {
-                    finding["kind"] == "extra-not-scanned" && finding["limit"] == "encrypted"
-                });
-            assert!(encrypted_left_out, "{REQUIREMENT} {format:?} {native}");
+            assert_eq!(
+                limit_set(&found[0]).contains("damaged-structure"),
+                damaged.is_some(),
+                "{REQUIREMENT} {format:?} {damaged:?}"
+            );
         }
     }
 }
@@ -2795,10 +2872,21 @@ fn a_rar5_archive_takes_no_place_among_the_types_found_in_its_carrier() {
         .collect();
     let without = [carrier.as_slice(), &found_by_the_reference].concat();
     let with = [carrier.as_slice(), &rar5, &found_by_the_reference].concat();
-    let rar5_sha256 = sha256(&with[carrier.len()..]);
+    let rar5_sha256 = sha256(&rar5);
+    let followed_by_other_archives = ["--unproved-extra-content"];
 
-    let found_without = objects(&directory, &compiled.image, &without, &[]);
-    let found_with = objects(&directory, &compiled.image, &with, &[]);
+    let found_without = objects(
+        &directory,
+        &compiled.image,
+        &without,
+        &followed_by_other_archives,
+    );
+    let found_with = objects(
+        &directory,
+        &compiled.image,
+        &with,
+        &followed_by_other_archives,
+    );
 
     assert_eq!(
         members(&found_without).len(),
@@ -2858,4 +2946,58 @@ fn a_rar_archive_inside_another_file_is_scanned_from_its_marker() {
     }
     a_compressed_file_inside_a_self_extractor_is_decoded_as_in_any_archive(&file);
     a_rar5_archive_takes_no_place_among_the_types_found_in_its_carrier();
+    a_rar5_archive_not_ending_its_carrier_is_scanned_only_unproved(&file);
+}
+
+fn a_rar5_archive_not_ending_its_carrier_is_scanned_only_unproved(file: &[u8]) {
+    const REQUIREMENT: &str = "A RAR Archive Inside Another File Is Scanned From Its Marker";
+    let (directory, compiled) = databases("rar-self-extractor-unproved", "");
+    let mut stub = b"MZ\x90\x00\x03\x00\x00\x00\x04\x00".to_vec();
+    stub.extend((0u8..=255).cycle().take(600));
+    let ended = Archive::new(Format::Rar5, &[Entry::file("inside.txt", file)]);
+    let unended = ended.clone().without_an_end().bytes();
+    let ended = ended.bytes();
+    let followed = [
+        stub.as_slice(),
+        &ended,
+        b"bytes of the carrier after its archive",
+    ]
+    .concat();
+    let without_an_end = [stub.as_slice(), &unended].concat();
+    for (carrier, archive, named) in [
+        (followed, ended, "not-built"),
+        (without_an_end, unended, "damaged-structure"),
+    ] {
+        let left_out = objects(&directory, &compiled.image, &carrier, &[]);
+        assert!(members(&left_out).is_empty(), "{REQUIREMENT} {named}");
+        assert!(
+            limits(&left_out[0]).contains(&named.to_owned()),
+            "{REQUIREMENT} {named}"
+        );
+        assert!(
+            left_out
+                .iter()
+                .all(|object| object["sha256"] != sha256(file).as_str()),
+            "{REQUIREMENT} {named}"
+        );
+
+        let unproved = objects(
+            &directory,
+            &compiled.image,
+            &carrier,
+            &["--unproved-extra-content"],
+        );
+        let inner = members(&unproved);
+        assert_eq!(hashes(&inner), [sha256(&archive)], "{REQUIREMENT} {named}");
+        let files: Vec<&Value> = unproved
+            .iter()
+            .filter(|object| object["parent"] == inner[0]["id"])
+            .collect();
+        assert_eq!(hashes(&files), [sha256(file)], "{REQUIREMENT} {named}");
+        assert_eq!(
+            distinct(files[0]),
+            ["Test.Inner.UNOFFICIAL"],
+            "{REQUIREMENT} {named}"
+        );
+    }
 }

@@ -485,6 +485,80 @@ fn extra_content_no_comparison_has_proved_is_never_reported_by_a_scan() {
             assert_eq!(detections(comment), [MEMBER], "{REQUIREMENT}");
         }
     }
+    unproved_rar_content_is_scanned_only_for_a_comparison_report_that_asks();
+}
+
+fn unproved_rar_content_is_scanned_only_for_a_comparison_report_that_asks() {
+    const REQUIREMENT: &str = "Extra Content No Comparison Has Proved Is Never Reported By A Scan";
+    let member = text_holding(b"", "a file in content no comparison has proved", 4);
+    let (directory, compiled) = databases("extra-content-unproved-rar", &member, b"nothing");
+    let mut followed = self_extractor(&rar_archive(
+        Format::Rar5,
+        &[Entry::file("inside.txt", &member)],
+    ));
+    followed.extend_from_slice(b"bytes of the carrier after its archive");
+    let after_a_refused_split_file = Archive::new(
+        Format::Rar4,
+        &[
+            Entry::file("big.bin", b"declared larger than allowed")
+                .declaring(1_000_000)
+                .continued_after(),
+            Entry::file("after.txt", &member),
+        ],
+    )
+    .marked_as_a_volume()
+    .bytes();
+    for (case, contents, named) in [
+        ("followed", followed, "not-built"),
+        (
+            "after-a-refused-split-file",
+            after_a_refused_split_file,
+            "missing-volume",
+        ),
+    ] {
+        let scanned = debar_scan(
+            &directory,
+            &compiled.image,
+            &contents,
+            &["--limits.file-size=100KiB"],
+        );
+        assert!(scanned.detections.is_empty(), "{REQUIREMENT} {case}");
+        assert!(
+            scanned.limits_named.contains(&named.to_owned()),
+            "{REQUIREMENT} {case} {:?}",
+            scanned.limits_named
+        );
+        assert_eq!(scanned.verdict, "incomplete", "{REQUIREMENT} {case}");
+
+        let input = directory.join(case);
+        write_file(&input, &contents).unwrap();
+        for (options, member_reported) in [
+            (vec!["--every-match", "--max-file-size", "100000"], false),
+            (
+                vec![
+                    "--every-match",
+                    "--max-file-size",
+                    "100000",
+                    "--unproved-extra-content",
+                ],
+                true,
+            ),
+        ] {
+            let found =
+                comparison_report_objects(&compiled.image, &options, &input, &directory).unwrap();
+            let reported = found
+                .iter()
+                .find(|object| object["sha256"] == sha256(&member));
+            assert_eq!(
+                reported.is_some(),
+                member_reported,
+                "{REQUIREMENT} {case} {options:?}"
+            );
+            if let Some(reported) = reported {
+                assert_eq!(detections(reported), [MEMBER], "{REQUIREMENT} {case}");
+            }
+        }
+    }
 }
 
 fn every_switch_flipped_from_its_default() -> Vec<String> {

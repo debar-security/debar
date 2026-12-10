@@ -85,7 +85,9 @@ What a scan finds inside a RAR archive (RAR 1.5 to 4.x and RAR 5), and how each 
 - No other file is opened to find another volume.
 - A file continued from an earlier volume or into a later one is tested and not scanned, and the files after it are scanned, but for the next bullets.
 - `missing-volume` is named among the limits reached, and the scan is not wholly scanned, for every such entry but a link, which holds nothing that is scanned.
-- In an archive marked as a volume, a directory, an encrypted file or a file a size limit refuses that continues into a later volume is the last entry the reference scanner tests; the entries after it are not tested against container signatures, and their stored files are extra content (`extra-content`).
+- In an archive marked as a volume, a directory, an encrypted file or a file a size limit refuses that continues into a later volume is the last entry the reference scanner tests; the entries after it are not tested against container signatures.
+- After such a directory or encrypted file, the files that follow are extra content (`extra-content`); after such a file a size limit refuses, they are scanned only by `debar comparison-report --unproved-extra-content`.
+- Past such an entry, the walk ends at the first header whose checksum fails, whose fields run out or whose data runs past the archive's end, or at that entry when its own header is so damaged; `damaged-structure` is named.
 - Any other file that continues into a later volume, a link included, is tested and not scanned, and the entries after it are tested and scanned.
 - An encrypted file among those entries raises no alert; it is left out of the extra content, naming `encrypted`.
 
@@ -130,4 +132,5 @@ What a scan finds inside a RAR archive (RAR 1.5 to 4.x and RAR 5), and how each 
 - An object that is not a RAR archive, whose own bytes are searched for the types found inside them, and that holds a RAR 1.5 to 4.x or RAR 5 marker has a RAR archive one level below it, from the marker to the object's end, and that archive's files are scanned.
 - ZIP, gzip, tar, old CPIO, Office Open XML, Hangul, TNEF and partition objects are not searched so; a RAR archive appended to one is not found (`docs/not-scanned.md`).
 - A RAR 5 archive is found so whether or not the databases name its marker, and finding it leaves the object's own type and every other type found in it as they would be without it.
-- A RAR 5 archive found so is extra content (`extra-content`).
+- A RAR 5 archive found so is extra content (`extra-content`) when its end block ends the object and every header up to it is whole.
+- One that other bytes follow names `not-built`, and one whose end block or headers cannot be read whole names `damaged-structure`; either is scanned, up to the end of its end block, only by `debar comparison-report --unproved-extra-content`.

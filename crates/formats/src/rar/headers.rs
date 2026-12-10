@@ -28,6 +28,25 @@ pub struct Block {
     pub crc_holds: bool,
 }
 
+impl Block {
+    pub fn is_whole_within(&self, object_length: u64) -> bool {
+        let size_taken_as_nothing = match &self.kind {
+            BlockKind::File(file) => file.data.has_a_size_taken_as_nothing(),
+            BlockKind::Comment(comment) => comment.data.has_a_size_taken_as_nothing(),
+            BlockKind::Main(_)
+            | BlockKind::HeadersEncrypted
+            | BlockKind::End
+            | BlockKind::Other
+            | BlockKind::ServiceData(_) => false,
+        };
+        !self.cut_short
+            && !self.fields_missing
+            && self.crc_holds
+            && self.next_at <= object_length
+            && !size_taken_as_nothing
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BlockKind {
     Main(MainHeader),
