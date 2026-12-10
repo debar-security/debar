@@ -16,6 +16,18 @@ use debar_image::ObjectKind;
 use debar_matching::{ExecutableLayout, VersionInformationNeed, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::signature_program::ExecutableFacts;
+
+pub fn program_executable_facts(
+    kind: ObjectKind,
+    object: &dyn ObjectBytes,
+) -> Result<Option<ExecutableFacts>, InputError> {
+    match kind {
+        ObjectKind::WindowsExecutable => windows_executable::program_facts(object),
+        _ => Ok(None),
+    }
+}
+
 pub fn executable_layout(
     kind: ObjectKind,
     object: &dyn ObjectBytes,

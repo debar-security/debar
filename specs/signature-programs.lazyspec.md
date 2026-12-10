@@ -50,6 +50,27 @@ What a scan reports for the signature programs its image holds: the code a signa
 - A file with no detection on which a run stops so is `incomplete`, never `clean`.
 - Its default is 1 MiB.
 
+## A Buffer A Signature Program Allocates Holds What The Program Last Wrote, Wherever Its Pages Are Kept
+
+- An allocation gives the program a buffer of the length it asked for, every byte zero, which it reads and writes at any offset, again and again.
+- Each offset of a buffer reads back what the run last wrote there, a page written again after it was sealed into the scan's spill included.
+- A run's result is the same whatever `memory.produced-bytes` holds.
+- A buffer lives until the run that made it ends.
+
+## limits.program-buffers Bounds The Buffers Signature Programs Hold In One Scan
+
+- Each buffer counts against `limits.program-buffers` in whole 4 KiB pages, so many small buffers count as many pages.
+- An allocation that would take the scan's buffers past `limits.program-buffers` ends the run, which reports nothing, and `program-buffers` is named among the limits reached; the scan carries on.
+- A buffer longer than `limits.file-size` ends the run the same way, naming `file-size`.
+- A file with no detection on which a run ends so is `incomplete`, never `clean`.
+- Its default is 128 MiB, and it takes no `unbounded`.
+
+## A Signature Program Reads A Windows Executable's Entry Point, Section Count, Header Size And Sections
+
+- On a Windows executable whose headers Debar reads, a run sees the entry point as a file offset, the number of sections, and the size of the headers rounded up to the section alignment.
+- A run asks for a section by its number and gets its address, virtual size, place and length in the file, each aligned as the format aligns it, its characteristics, and the same four as the section table declares them; a number past the last section answers failure and writes nothing.
+- On any other object, or a Windows executable whose headers do not parse, each of these facts reads zero and every section answers failure.
+
 ## Signature Program Runs Count One Unit Of The Scan Time Limit For Every Three Units Of Program Work
 
 - Each run counts its program work against `limits.scan-time`, one unit for every 3 units of program work, rounded up.
@@ -70,4 +91,4 @@ What a scan reports for the signature programs its image holds: the code a signa
 ## A Signature Program Reads Only The Object It Runs On And Reaches Nothing Else
 
 - A run reads the bytes of the object it runs on, and a read past that object's end fails.
-- What a run can do outside its own memory is to read that object and to report a name; it reaches no file, socket, clock, environment, process or other object.
+- What a run can do outside its own memory, the buffers it allocates included, is to read that object and the layout facts Debar found in it, and to report a name; it reaches no file, socket, clock, environment, process or other object.

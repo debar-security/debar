@@ -29,6 +29,8 @@ pub const DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS: u64 = 100_000;
 pub const DEFAULT_READS_OF_EACH_COUNTED_BYTE: u64 = 8;
 pub const DEFAULT_MOST_PROGRAM_WORK: u64 = 4_400_000_000;
 pub const DEFAULT_LARGEST_PROGRAM_STATE: u64 = MEBIBYTE;
+pub const DEFAULT_MOST_PROGRAM_BUFFER_BYTES: u64 = 128 * MEBIBYTE;
+pub const MOST_PROGRAM_BUFFER_BYTES_TAKEN: u64 = 1 << 40;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DeepestLevel(u32);
@@ -122,6 +124,7 @@ pub struct Limits {
     pub deepest_rtf_object_data: u64,
     pub most_program_work: Option<u64>,
     pub largest_program_state: Option<u64>,
+    pub most_program_buffer_bytes: u64,
     pub matching: MatchingBounds,
 }
 
@@ -148,6 +151,7 @@ impl Default for Limits {
             deepest_rtf_object_data: DEFAULT_DEEPEST_RTF_OBJECT_DATA,
             most_program_work: Some(DEFAULT_MOST_PROGRAM_WORK),
             largest_program_state: Some(DEFAULT_LARGEST_PROGRAM_STATE),
+            most_program_buffer_bytes: DEFAULT_MOST_PROGRAM_BUFFER_BYTES,
             matching: MatchingBounds::default(),
         }
     }
@@ -206,6 +210,8 @@ impl<'s> ScanSettings<'s> {
             most_held: self.limits.most_produced_bytes_held,
             kept_bound: self.kept_bound(),
             refused_past: self.extent_the_spill_space_keeps(),
+            most_buffer_bytes: Some(self.limits.most_program_buffer_bytes),
+            largest_buffer: self.limits.largest_file,
         }
     }
 
@@ -229,9 +235,13 @@ impl<'s> ScanSettings<'s> {
             .checked_add(1)?;
         let views = views_alive_at_once.checked_mul(limits.largest_file?)?;
         let written_past_limits = levels.checked_mul(LARGEST_WRITE_PAST_A_LIMIT)?;
+        let program_buffers = limits
+            .most_program_buffer_bytes
+            .checked_next_multiple_of(CHUNK_LENGTH)?;
         limits
             .largest_scan?
             .checked_add(views)?
+            .checked_add(program_buffers)?
             .checked_add(written_past_limits)
     }
 

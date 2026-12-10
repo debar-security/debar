@@ -1,9 +1,10 @@
 use debar_formats::{
     AfterTheEntry, ByteStore, ChargedRoom, ContainerEntry, ContextOfTheObject, DecoderHistoryHeld,
     Fact, FormatModule, HeaderCheck, Limit, ModuleContext, ModuleError, ModuleOutput, Object, Part,
-    PartBytes, PartOutcome, PartRole, ProducedBytesHeld, ProgramBounds, ProgramLimit, Reached,
-    RunEnd, ScanTimeCharge, Stage, StoreError, executable_icons, holds_an_mbr_partition_table,
-    run_program_charged, starts_with_an_arj_main_header,
+    PartBytes, PartOutcome, PartRole, ProducedBytesHeld, ProgramBounds, ProgramHost, ProgramLimit,
+    Reached, RunEnd, RunFailure, ScanTimeCharge, Stage, StoreError, executable_icons,
+    holds_an_mbr_partition_table, program_executable_facts, run_program_charged,
+    starts_with_an_arj_main_header,
 };
 use debar_image::{
     EngineAlert, EngineFeature, IconGroups, Image, ImageError, IndexedProgram, Indicator, KindView,
@@ -999,6 +1000,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         );
         let facts = TriggerFactsHeld::of(&trigger.subsignatures);
         let object = self.current().bytes.clone();
+        let executable = match self.current().kind {
+            Some(kind) => program_executable_facts(kind, &object)?,
+            None => None,
+        };
         let meter = self.ledger.shared_work();
         let run = run_program_charged(
             rules,
@@ -1017,7 +1022,15 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 meter: &meter,
                 program_work_in_a_unit: PROGRAM_WORK_IN_A_UNIT_OF_SCAN_TIME,
             },
-        )?;
+            ProgramHost {
+                executable: executable.as_ref(),
+                buffers: self.kept,
+            },
+        )
+        .map_err(|failure| match failure {
+            RunFailure::Input(error) => ScanFailure::Input(error),
+            RunFailure::Store(fault) => ScanFailure::Store(fault),
+        })?;
         let flow = self.program_run_ended(program, rules, run.end, allowance)?;
         if flow == Flow::Continue && self.ledger.scan_time_spent() {
             return self.limit_reached(Limit::ScanTime);
@@ -1057,6 +1070,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 self.limit_reached(allowance.ends_with)
             }
             RunEnd::LimitReached(ProgramLimit::State) => self.limit_reached(Limit::ProgramState),
+            RunEnd::LimitReached(ProgramLimit::Buffers(limit)) => self.limit_reached(limit),
         }
     }
 
@@ -1732,7 +1746,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             | Limit::HeldTypeFinds
             | Limit::TypeFindsLeftOut
             | Limit::ProgramWork
-            | Limit::ProgramState => flow,
+            | Limit::ProgramState
+            | Limit::ProgramBuffers => flow,
         })
     }
 
@@ -1997,7 +2012,8 @@ const fn exceeded(limit: Limit) -> Option<EngineAlert> {
         | Limit::HeldTypeFinds
         | Limit::TypeFindsLeftOut
         | Limit::ProgramWork
-        | Limit::ProgramState => None,
+        | Limit::ProgramState
+        | Limit::ProgramBuffers => None,
     }
 }
 
@@ -2014,7 +2030,8 @@ const fn leaves_content_unread(limit: Limit) -> bool {
         | Limit::HeldTypeFinds
         | Limit::TypeFindsLeftOut
         | Limit::ProgramWork
-        | Limit::ProgramState => true,
+        | Limit::ProgramState
+        | Limit::ProgramBuffers => true,
         Limit::ScanTime
         | Limit::LargestFile
         | Limit::LargestScan

@@ -3,7 +3,7 @@ use std::ops::Range;
 use debar_image::{Argument, Arguments, HostCall, Operand, Width};
 
 use super::memory::Pointer;
-use super::{ByteWork, ProgramFault, Run, RunStop, malformed};
+use super::{ByteWork, FactSources, ProgramFault, Run, RunStop, fill_fields, malformed};
 
 const FAILED: u32 = u32::MAX;
 const SEARCH_CHUNK: u64 = 4_096;
@@ -12,14 +12,18 @@ const NUMBER_WINDOW: u64 = 16;
 const WHENCE_START: u32 = 0;
 const WHENCE_POSITION: u32 = 1;
 const WHENCE_END: u32 = 2;
+const OBJECT_READ_PIECE: usize = 4096;
+const MEMORY_SEARCH_PIECE: u32 = 4096;
+const NULL_POINTER: u64 = 0;
+const OBJECT_READ_PIECE_WORD: u32 = 4096;
 
 enum PointerCheck {
     Length,
     LengthUnlessFrameVariable,
 }
 
-pub fn call(run: &mut Run<'_>, call: HostCall, arguments: Arguments<'_>) -> Result<u32, RunStop> {
-    match call {
+pub fn call(run: &mut Run<'_>, call: HostCall, arguments: Arguments<'_>) -> Result<u64, RunStop> {
+    word_result(match call {
         HostCall::ReadObject => {
             let size = integer(run, arguments, 1)?;
             let buffer = checked_pointer(
@@ -38,15 +42,14 @@ pub fn call(run: &mut Run<'_>, call: HostCall, arguments: Arguments<'_>) -> Resu
         }
         HostCall::FindInObject => {
             let length = integer(run, arguments, 1)?;
-            let needle = checked_pointer(
+            let needle = checked_needle(
                 run,
                 arguments,
-                0,
                 length,
                 PointerCheck::LengthUnlessFrameVariable,
             )?;
             if length == 0 {
-                return Ok(FAILED);
+                return Ok(u64::from(FAILED));
             }
             let limit = u32::try_from(run.object_length & u64::from(u32::MAX))
                 .unwrap_or(0)
@@ -55,14 +58,14 @@ pub fn call(run: &mut Run<'_>, call: HostCall, arguments: Arguments<'_>) -> Resu
         }
         HostCall::FindInObjectWithin => {
             let length = integer(run, arguments, 1)?;
-            let needle = checked_pointer(run, arguments, 0, length, PointerCheck::Length)?;
+            let needle = checked_needle(run, arguments, length, PointerCheck::Length)?;
             let limit = integer(run, arguments, 2)?.cast_signed();
             find(run, needle, length, limit)
         }
         HostCall::ObjectByteAt => {
             let offset = u64::from(integer(run, arguments, 0)?);
             if offset >= run.object_length {
-                return Ok(FAILED);
+                return Ok(u64::from(FAILED));
             }
             run.charge_work(1)?;
             let mut byte = [0u8; 1];
@@ -107,7 +110,17 @@ pub fn call(run: &mut Run<'_>, call: HostCall, arguments: Arguments<'_>) -> Resu
             )?;
             Ok(if length == 0 { FAILED } else { 0 })
         }
-    }
+        HostCall::AllocateBuffer => {
+            let length = integer(run, arguments, 0)?;
+            return allocate(run, length);
+        }
+        HostCall::FindInMemory => find_in_memory(run, arguments),
+        HostCall::ExecutableSection => executable_section(run, arguments),
+    })
+}
+
+fn word_result(result: Result<u32, RunStop>) -> Result<u64, RunStop> {
+    result.map(u64::from)
 }
 
 fn nth(arguments: Arguments<'_>, index: usize) -> Result<Argument, RunStop> {
@@ -148,11 +161,26 @@ fn read_object(run: &mut Run<'_>, buffer: Pointer, size: u32) -> Result<u32, Run
     if count == 0 {
         return Ok(0);
     }
-    run.memory.bytes_at(buffer, count)?;
+    run.memory.check(buffer, count)?;
     run.charge_bytes(ByteWork::ObjectRead, u64::from(count))?;
     let (object, position) = (run.object, run.position);
-    let into = run.memory.bytes_at_mut(buffer, count)?;
-    object.read_at(position, into)?;
+    if let Some(into) = run.memory.held_bytes_mut(buffer, count)? {
+        object.read_at(position, into)?;
+        run.position = position.saturating_add(u64::from(count));
+        return Ok(count);
+    }
+    let mut piece = [0u8; OBJECT_READ_PIECE];
+    let mut moved = 0u32;
+    while moved < count {
+        let length = count.saturating_sub(moved).min(OBJECT_READ_PIECE_WORD);
+        let held = piece
+            .get_mut(..usize::try_from(length).map_err(|_| malformed())?)
+            .ok_or_else(malformed)?;
+        object.read_at(position.saturating_add(u64::from(moved)), held)?;
+        run.memory
+            .write(buffer.moved_within_region(moved.cast_signed()), held)?;
+        moved = moved.saturating_add(length);
+    }
     run.position = position.saturating_add(u64::from(count));
     Ok(count)
 }
@@ -173,12 +201,57 @@ fn seek(run: &mut Run<'_>, offset: i32, whence: u32) -> u32 {
     u32::try_from(run.position & u64::from(u32::MAX)).unwrap_or(0)
 }
 
-fn find(run: &mut Run<'_>, needle: Pointer, length: u32, limit: i32) -> Result<u32, RunStop> {
+struct CheckedNeedle {
+    pointer: Pointer,
+    held: Option<Range<usize>>,
+}
+
+fn checked_needle(
+    run: &Run<'_>,
+    arguments: Arguments<'_>,
+    length: u32,
+    check: PointerCheck,
+) -> Result<CheckedNeedle, RunStop> {
+    let operand = nth(arguments, 0)?.value;
+    let pointer = run.pointer(operand)?;
+    let held = match (check, operand) {
+        (PointerCheck::LengthUnlessFrameVariable, Operand::FrameAddress(_)) => {
+            run.memory.check_start(pointer)?;
+            None
+        }
+        (PointerCheck::Length, Operand::FrameAddress(_)) => {
+            return Err(RunStop::Fault(ProgramFault::OutsideRegion));
+        }
+        _ => run.memory.held_range(pointer, length)?,
+    };
+    Ok(CheckedNeedle { pointer, held })
+}
+
+fn find(
+    run: &mut Run<'_>,
+    checked: CheckedNeedle,
+    length: u32,
+    limit: i32,
+) -> Result<u32, RunStop> {
     if length > LONGEST_NEEDLE || length == 0 || limit <= 0 {
         return Ok(FAILED);
     }
     run.charge_bytes(ByteWork::Copy, u64::from(length))?;
-    let needle = run.memory.range_at(needle, length)?;
+    let needle = checked.pointer;
+    let held = match checked.held {
+        Some(range) => Some(range),
+        None => run.memory.held_range(needle, length)?,
+    };
+    let needle = if let Some(range) = held {
+        Needle::Held(range)
+    } else {
+        let mut copied = std::mem::take(&mut run.search_needle);
+        copied.resize(usize::try_from(length).map_err(|_| malformed())?, 0);
+        let read = run.memory.read(needle, &mut copied);
+        run.search_needle = copied;
+        read?;
+        Needle::Copied
+    };
     let limit = u64::from(limit.cast_unsigned());
     let mut at = run.position & u64::from(u32::MAX);
     loop {
@@ -191,7 +264,7 @@ fn find(run: &mut Run<'_>, needle: Pointer, length: u32, limit: i32) -> Result<u
             return Ok(FAILED);
         }
         run.charge_bytes(ByteWork::ObjectSearch, available)?;
-        if let Some(found) = found_in_chunk(run, needle.clone(), at, available)? {
+        if let Some(found) = found_in_chunk(run, &needle, at, available)? {
             let found = at.saturating_add(u64::try_from(found).unwrap_or(u64::MAX));
             return Ok(u32::try_from(found & u64::from(u32::MAX)).unwrap_or(FAILED));
         }
@@ -199,9 +272,14 @@ fn find(run: &mut Run<'_>, needle: Pointer, length: u32, limit: i32) -> Result<u
     }
 }
 
+enum Needle {
+    Held(Range<usize>),
+    Copied,
+}
+
 fn found_in_chunk(
     run: &mut Run<'_>,
-    needle: Range<usize>,
+    needle: &Needle,
     at: u64,
     available: u64,
 ) -> Result<Option<usize>, RunStop> {
@@ -213,9 +291,13 @@ fn found_in_chunk(
         object,
         memory,
         search_chunk,
+        search_needle,
         ..
     } = run;
-    let needle = memory.held_bytes_in(needle).ok_or_else(malformed)?;
+    let needle = match needle {
+        Needle::Held(range) => memory.held_bytes_in(range.clone()).ok_or_else(malformed)?,
+        Needle::Copied => search_needle.as_slice(),
+    };
     search_chunk.clear();
     search_chunk.resize(end.saturating_sub(start), 0);
     object.read_at(at, search_chunk)?;
@@ -316,4 +398,78 @@ impl NumberDigits<'_, '_> {
         self.examined = self.examined.saturating_add(1);
         object_byte(self.run, at)
     }
+}
+
+fn allocate(run: &mut Run<'_>, length: u32) -> Result<u64, RunStop> {
+    if length == 0 || length > run.rules.largest_buffer {
+        return Ok(NULL_POINTER);
+    }
+    run.charge_bytes(ByteWork::Fill, u64::from(length))?;
+    Ok(run.memory.allocate(length)?.0)
+}
+
+fn find_in_memory(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u32, RunStop> {
+    let haystack_length = integer(run, arguments, 1)?;
+    let haystack = checked_pointer(run, arguments, 0, haystack_length, PointerCheck::Length)?;
+    let needle_length = integer(run, arguments, 3)?;
+    let needle = checked_pointer(run, arguments, 2, needle_length, PointerCheck::Length)?;
+    if haystack_length == 0 || needle_length == 0 || needle_length > haystack_length {
+        return Ok(FAILED);
+    }
+    if needle == haystack {
+        return Ok(0);
+    }
+    run.charge_bytes(ByteWork::Copy, u64::from(needle_length))?;
+    let needle = run.memory.bytes_of(needle, needle_length)?;
+    let overlap = needle_length.saturating_sub(1);
+    let mut at = 0u32;
+    while at < haystack_length {
+        let piece = haystack_length.saturating_sub(at).min(MEMORY_SEARCH_PIECE);
+        let searched = piece
+            .saturating_add(overlap)
+            .min(haystack_length.saturating_sub(at));
+        run.charge_bytes(ByteWork::ObjectSearch, u64::from(piece))?;
+        let held = run
+            .memory
+            .bytes_of(haystack.moved_within_region(at.cast_signed()), searched)?;
+        if let Some(found) = first_found(&held, &needle) {
+            let found = u32::try_from(found).map_err(|_| malformed())?;
+            return Ok(at.saturating_add(found));
+        }
+        at = at.saturating_add(piece);
+    }
+    Ok(FAILED)
+}
+
+fn executable_section(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u32, RunStop> {
+    let record_bytes = run.rules.section_record.bytes;
+    let record = checked_pointer(
+        run,
+        arguments,
+        0,
+        record_bytes,
+        PointerCheck::LengthUnlessFrameVariable,
+    )?;
+    let number = integer(run, arguments, 1)?;
+    let Some(executable) = run.executable else {
+        return Ok(FAILED);
+    };
+    let Some(section) = usize::try_from(number)
+        .ok()
+        .and_then(|index| executable.sections.get(index))
+    else {
+        return Ok(FAILED);
+    };
+    let fields = &run.rules.section_record.fields;
+    run.charge_work(u64::try_from(fields.len()).unwrap_or(u64::MAX))?;
+    let mut bytes = run
+        .memory
+        .bytes_of(record, run.rules.section_record.bytes)?;
+    fill_fields(
+        &mut bytes,
+        fields,
+        &FactSources::of_a_section(run.object_length, section),
+    );
+    run.memory.write(record, &bytes)?;
+    Ok(0)
 }

@@ -148,6 +148,9 @@ pub enum HostCall {
     ReportDetection,
     CheckText,
     CheckTextNotEmpty,
+    AllocateBuffer,
+    FindInMemory,
+    ExecutableSection,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -333,6 +336,19 @@ pub enum Fact {
     SubsignatureCount,
     SubsignatureFirstOffset,
     ObjectLength,
+    ExecutableEntryPoint,
+    ExecutableSectionCount,
+    ExecutableHeaderBytes,
+    ExecutableHeaderOffset,
+    SectionVirtualAddress,
+    SectionVirtualSize,
+    SectionStart,
+    SectionLength,
+    SectionCharacteristics,
+    SectionDeclaredVirtualAddress,
+    SectionDeclaredVirtualSize,
+    SectionDeclaredStart,
+    SectionDeclaredLength,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -347,6 +363,12 @@ pub struct FactField {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FactRegion {
     pub number: i32,
+    pub bytes: u32,
+    pub fields: Vec<FactField>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SectionRecord {
     pub bytes: u32,
     pub fields: Vec<FactField>,
 }
@@ -383,6 +405,8 @@ impl ProgramProofBounds {
 pub struct ProgramRules {
     pub pointers: PointerNumbering,
     pub facts: Vec<FactRegion>,
+    pub section_record: SectionRecord,
+    pub largest_buffer: u32,
     pub most_active_frames: u32,
     pub largest_frame: u32,
     pub name_classes: NameClasses,
@@ -465,7 +489,7 @@ const COMPARISONS: [Comparison; 10] = [
     Comparison::SignedLess,
     Comparison::SignedLessOrEqual,
 ];
-const HOST_CALLS: [HostCall; 9] = [
+const HOST_CALLS: [HostCall; 12] = [
     HostCall::ReadObject,
     HostCall::SeekObject,
     HostCall::FindInObject,
@@ -475,11 +499,27 @@ const HOST_CALLS: [HostCall; 9] = [
     HostCall::ReportDetection,
     HostCall::CheckText,
     HostCall::CheckTextNotEmpty,
+    HostCall::AllocateBuffer,
+    HostCall::FindInMemory,
+    HostCall::ExecutableSection,
 ];
-const FACTS: [Fact; 3] = [
+const FACTS: [Fact; 16] = [
     Fact::SubsignatureCount,
     Fact::SubsignatureFirstOffset,
     Fact::ObjectLength,
+    Fact::ExecutableEntryPoint,
+    Fact::ExecutableSectionCount,
+    Fact::ExecutableHeaderBytes,
+    Fact::ExecutableHeaderOffset,
+    Fact::SectionVirtualAddress,
+    Fact::SectionVirtualSize,
+    Fact::SectionStart,
+    Fact::SectionLength,
+    Fact::SectionCharacteristics,
+    Fact::SectionDeclaredVirtualAddress,
+    Fact::SectionDeclaredVirtualSize,
+    Fact::SectionDeclaredStart,
+    Fact::SectionDeclaredLength,
 ];
 const KINDS: [ProgramKind; 8] = ProgramKind::ALL;
 
@@ -1248,21 +1288,14 @@ fn put_rules(fields: &mut RecordFields, rules: &ProgramRules) -> Result<(), Reco
         .flag(pointers.renumbered_on_return)
         .u32(rules.most_active_frames)
         .u32(rules.largest_frame)
+        .u32(rules.largest_buffer)
         .count_of(rules.facts.len())?;
     for region in &rules.facts {
-        fields
-            .u32(region.number.cast_unsigned())
-            .u32(region.bytes)
-            .count_of(region.fields.len())?;
-        for field in &region.fields {
-            fields
-                .byte(position(&FACTS, &field.fact))
-                .u32(field.offset)
-                .byte(width_code(field.width))
-                .u32(field.count)
-                .u64(field.absent);
-        }
+        fields.u32(region.number.cast_unsigned()).u32(region.bytes);
+        put_fact_fields(fields, &region.fields)?;
     }
+    fields.u32(rules.section_record.bytes);
+    put_fact_fields(fields, &rules.section_record.fields)?;
     let classes = &rules.name_classes;
     fields.count_of(classes.by_prefix.len())?;
     for class in &classes.by_prefix {
@@ -1271,6 +1304,22 @@ fn put_rules(fields: &mut RecordFields, rules: &ProgramRules) -> Result<(), Reco
             .byte(indicator_code(class.indicator));
     }
     fields.byte(indicator_code(classes.otherwise));
+    Ok(())
+}
+
+fn put_fact_fields(
+    fields: &mut RecordFields,
+    fact_fields: &[FactField],
+) -> Result<(), RecordTooLarge> {
+    fields.count_of(fact_fields.len())?;
+    for field in fact_fields {
+        fields
+            .byte(position(&FACTS, &field.fact))
+            .u32(field.offset)
+            .byte(width_code(field.width))
+            .u32(field.count)
+            .u64(field.absent);
+    }
     Ok(())
 }
 
@@ -1507,31 +1556,28 @@ fn rules_of(fields: &mut FieldReader<'_>) -> Result<ProgramRules, ProgramsMalfor
     };
     let most_active_frames = fields.u32()?;
     let largest_frame = fields.u32()?;
+    let largest_buffer = fields.u32()?;
     let mut facts = Vec::new();
     for _ in 0..fields.count(12)? {
         let number = signed(fields.u32()?);
         let bytes = fields.u32()?;
-        let mut region_fields = Vec::new();
-        for _ in 0..fields.count(18)? {
-            region_fields.push(FactField {
-                fact: decoded(&FACTS, fields.byte()?)?,
-                offset: fields.u32()?,
-                width: width_of(fields.byte()?)?,
-                count: fields.u32()?,
-                absent: fields.u64()?,
-            });
-        }
         facts.push(FactRegion {
             number,
             bytes,
-            fields: region_fields,
+            fields: fact_fields_of(fields)?,
         });
     }
+    let section_record = SectionRecord {
+        bytes: fields.u32()?,
+        fields: fact_fields_of(fields)?,
+    };
     let name_classes = name_classes_of(fields)?;
     fields.finish()?;
     let rules = ProgramRules {
         pointers,
         facts,
+        section_record,
+        largest_buffer,
         most_active_frames,
         largest_frame,
         name_classes,
@@ -1544,6 +1590,20 @@ fn rules_of(fields: &mut FieldReader<'_>) -> Result<ProgramRules, ProgramsMalfor
     } else {
         Err(ProgramsMalformed)
     }
+}
+
+fn fact_fields_of(fields: &mut FieldReader<'_>) -> Result<Vec<FactField>, ProgramsMalformed> {
+    let mut fact_fields = Vec::new();
+    for _ in 0..fields.count(18)? {
+        fact_fields.push(FactField {
+            fact: decoded(&FACTS, fields.byte()?)?,
+            offset: fields.u32()?,
+            width: width_of(fields.byte()?)?,
+            count: fields.u32()?,
+            absent: fields.u64()?,
+        });
+    }
+    Ok(fact_fields)
 }
 
 fn name_classes_of(fields: &mut FieldReader<'_>) -> Result<NameClasses, ProgramsMalformed> {
@@ -1562,15 +1622,20 @@ fn name_classes_of(fields: &mut FieldReader<'_>) -> Result<NameClasses, Programs
 }
 
 fn fields_fit_their_regions(rules: &ProgramRules) -> bool {
-    rules.facts.iter().all(|region| {
-        region.fields.iter().all(|field| {
+    let fit = |fields: &[FactField], bytes: u32| {
+        fields.iter().all(|field| {
             field
                 .count
                 .checked_mul(field.width.bytes())
                 .and_then(|span| span.checked_add(field.offset))
-                .is_some_and(|end| end <= region.bytes)
+                .is_some_and(|end| end <= bytes)
         })
-    })
+    };
+    rules
+        .facts
+        .iter()
+        .all(|region| fit(&region.fields, region.bytes))
+        && fit(&rules.section_record.fields, rules.section_record.bytes)
 }
 
 fn numbering_is_apart(rules: &ProgramRules) -> bool {

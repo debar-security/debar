@@ -6,7 +6,7 @@ use debar_formats::{ProgramBounds, SUBSIGNATURE_FACTS, TriggerFacts, run_program
 use debar_image::{
     Argument, ArgumentRange, Arithmetic, Comparison, GlobalSpan, HostCall, Indicator, NameClasses,
     Operand, PointerNumbering, ProgramBody, ProgramFunction, ProgramGlobals,
-    ProgramInstruction as Instruction, ProgramKind, ProgramRules, SignatureProgram,
+    ProgramInstruction as Instruction, ProgramKind, ProgramRules, SectionRecord, SignatureProgram,
     SignatureProgramId, SignaturePrograms, Width, build_program_section,
 };
 use debar_platform::command_line::arguments;
@@ -107,6 +107,8 @@ fn rules() -> ProgramRules {
             renumbered_on_return: true,
         },
         facts: Vec::new(),
+        section_record: SectionRecord::default(),
+        largest_buffer: 1 << 30,
         most_active_frames: MOST_ACTIVE_FRAMES,
         largest_frame: LARGEST_FRAME,
         name_classes: NameClasses {

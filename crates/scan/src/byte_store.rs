@@ -1,4 +1,5 @@
 mod open_pages;
+mod program_buffers;
 mod slots;
 
 use std::cell::{Cell, OnceCell, RefCell};
@@ -6,7 +7,8 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
 use debar_formats::{
-    ByteStore, ChargedRoom, Limit, ProducedBytesHeld, Production, StoreError, StoreFault,
+    ByteStore, ChargedRoom, Limit, ProducedBytesHeld, Production, ProgramBuffer, ProgramBuffers,
+    StoreError, StoreFault,
 };
 use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
@@ -16,6 +18,7 @@ use debar_platform::spill::{
 };
 
 use crate::byte_store::open_pages::{OPEN_PAGES_BYTES, OpenPages};
+use crate::byte_store::program_buffers::BufferPages;
 use crate::byte_store::slots::Slots;
 use crate::process_spill::ProcessSpill;
 
@@ -38,6 +41,8 @@ pub struct KeptBytesSettings {
     pub most_held: Option<u64>,
     pub kept_bound: Option<u64>,
     pub refused_past: Option<u64>,
+    pub most_buffer_bytes: Option<u64>,
+    pub largest_buffer: Option<u64>,
 }
 
 pub struct KeptBytes {
@@ -108,6 +113,7 @@ impl KeptBytes {
                     settings: self.settings,
                     fault: None,
                     chunks_held: 0,
+                    buffers: BufferPages::default(),
                     #[cfg(test)]
                     spills_fail_on_a_full_disk: false,
                 }),
@@ -178,6 +184,32 @@ impl ByteStore for KeptBytes {
     }
 }
 
+impl ProgramBuffers for KeptBytes {
+    fn allocate(&self, length: u32) -> Result<ProgramBuffer, StoreError> {
+        self.stack().stack.borrow_mut().allocate_buffer(length)
+    }
+
+    fn read(&self, buffer: ProgramBuffer, at: u32, into: &mut [u8]) -> Result<(), StoreError> {
+        self.stack()
+            .stack
+            .borrow_mut()
+            .read_buffer(buffer, at, into)
+    }
+
+    fn write(&self, buffer: ProgramBuffer, at: u32, bytes: &[u8]) -> Result<(), StoreError> {
+        self.stack()
+            .stack
+            .borrow_mut()
+            .write_buffer(buffer, at, bytes)
+    }
+
+    fn free_from(&self, first: ProgramBuffer) {
+        if let Some(stack) = self.stack.get() {
+            stack.stack.borrow_mut().free_buffers_from(first);
+        }
+    }
+}
+
 impl SharedStack {
     fn produce(&self) -> Result<Box<dyn Production>, StoreError> {
         let Some(stack) = self.itself.upgrade() else {
@@ -216,6 +248,7 @@ struct Stack {
     settings: KeptBytesSettings,
     fault: Option<StoreFault>,
     chunks_held: u64,
+    buffers: BufferPages,
     #[cfg(test)]
     spills_fail_on_a_full_disk: bool,
 }
@@ -264,15 +297,16 @@ impl Stack {
     fn write(&mut self, unit: UnitIndex, bytes: &[u8]) -> Result<(), StoreError> {
         let written = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
         let end = self.extent.saturating_add(written);
+        let kept = end.saturating_add(self.buffers.bytes_reserved_in_whole_chunks());
         if let Some(kept_bound) = self.settings.kept_bound
-            && end > kept_bound
+            && kept > kept_bound
         {
             return Err(StoreError::Fault(StoreFault::BoundExceeded { kept_bound }));
         }
         if self
             .settings
             .refused_past
-            .is_some_and(|refused_past| end > refused_past)
+            .is_some_and(|refused_past| kept > refused_past)
         {
             return Err(StoreError::Refused(Limit::SpillSpace));
         }

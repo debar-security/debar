@@ -5,6 +5,7 @@ use crate::executable_layout::address_index::{AddressIndex, MappedSection};
 use crate::executable_layout::header_fields::{ByteOrder, HeaderFields};
 use crate::executable_layout::version_information::{AddressMap, ResourceDirectory, string_keys};
 use crate::little_endian::read_within;
+use crate::signature_program::{ExecutableFacts, ExecutableSectionFacts};
 
 const DOS_MAGICS: [&[u8]; 2] = [b"MZ", b"ZM"];
 const NEW_HEADER_POINTER_AT: u64 = 0x3c;
@@ -25,6 +26,7 @@ const RESOURCE_DIRECTORY_INDEX: u32 = 2;
 const CERTIFICATE_TABLE_INDEX: u32 = 4;
 const MOST_DATA_DIRECTORIES: u32 = 16;
 const SECTION_HEADER_BYTES: usize = 40;
+const SECTION_CHARACTERISTICS_AT: usize = 36;
 const SECTION_TABLE_ENTRY_BYTES: u64 = 40;
 const FALLBACK_FILE_ALIGNMENT: u32 = 0x200;
 const SIGN_BIT: u32 = 0x8000_0000;
@@ -66,12 +68,13 @@ pub struct CertificateTableEntry {
     pub size: u32,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 struct SectionHeader {
     virtual_address: u32,
     virtual_size: u32,
     raw_bytes: u32,
     raw_pointer: u32,
+    characteristics: u32,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -80,6 +83,7 @@ struct PlacedSection {
     virtual_size: u32,
     start: u32,
     length: u32,
+    declared: SectionHeader,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,6 +120,36 @@ pub fn layout(
             .map(PlacedSection::in_the_file)
             .collect(),
         version_information,
+    }))
+}
+
+pub fn program_facts(object: &dyn ObjectBytes) -> Result<Option<ExecutableFacts>, InputError> {
+    let Some(parsed) = parsed(object, SectionsBeyondTheEnd::KeptEmpty)? else {
+        return Ok(None);
+    };
+    Ok(Some(ExecutableFacts {
+        entry_point: parsed.entry_point,
+        section_count: u16::try_from(parsed.sections.len()).unwrap_or(u16::MAX),
+        header_bytes: aligned_up(
+            parsed.headers.header_bytes,
+            parsed.headers.section_alignment,
+        ),
+        header_offset: 0,
+        sections: parsed
+            .sections
+            .iter()
+            .map(|section| ExecutableSectionFacts {
+                virtual_address: section.virtual_address,
+                virtual_size: section.virtual_size,
+                start: section.start,
+                length: section.length,
+                characteristics: section.declared.characteristics,
+                declared_virtual_address: section.declared.virtual_address,
+                declared_virtual_size: section.declared.virtual_size,
+                declared_start: section.declared.raw_pointer,
+                declared_length: section.declared.raw_bytes,
+            })
+            .collect(),
     }))
 }
 
@@ -426,6 +460,7 @@ fn parse_section_headers(section_table: &[u8]) -> Option<Vec<SectionHeader>> {
                 virtual_address: fields.u32_at(12)?,
                 raw_bytes: fields.u32_at(16)?,
                 raw_pointer: fields.u32_at(20)?,
+                characteristics: fields.u32_at(SECTION_CHARACTERISTICS_AT)?,
             })
         })
         .collect()
@@ -517,6 +552,10 @@ fn placed_section(
         virtual_size,
         start,
         length,
+        declared: SectionHeader {
+            raw_bytes: declared_length,
+            ..*header
+        },
     })
 }
 

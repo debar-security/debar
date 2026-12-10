@@ -1,18 +1,23 @@
 #![forbid(unsafe_code)]
 #![no_main]
 
-use debar_formats::{ProgramBounds, TriggerFacts, run_program};
+use debar_formats::{
+    ExecutableFacts, ExecutableSectionFacts, ProgramBounds, ProgramBuffersInMemory, ProgramHost,
+    ScanTimeCharge, TriggerFacts, run_program_charged,
+};
 use debar_image::{
     Argument, ArgumentRange, Arithmetic, Comparison, DivisionOverflow, Fact, FactField, FactRegion,
     GlobalSpan, HostCall, Indicator, NameClasses, Operand, PointerNumbering, ProgramBody,
-    ProgramFunction, ProgramGlobals, ProgramInstruction, ProgramKind, ProgramRules, Shift,
-    SignatureProgram, SignatureProgramId, SignaturePrograms, Width, build_program_section,
+    ProgramFunction, ProgramGlobals, ProgramInstruction, ProgramKind, ProgramRules, SectionRecord,
+    Shift, SignatureProgram, SignatureProgramId, SignaturePrograms, Width, build_program_section,
 };
+use debar_matching::WorkMeter;
 
 const FRAME_BYTES: u32 = 96;
 const CONSTANTS_AT: u32 = 64;
 const MOST_WORK: u64 = 20_000;
 const STATE_BYTES: u64 = 1 << 16;
+const BUFFER_BYTES: u64 = 1 << 20;
 const WIDTHS: [Width; 5] = [
     Width::Bit,
     Width::Byte,
@@ -41,7 +46,7 @@ const COMPARISONS: [Comparison; 4] = [
     Comparison::SignedGreaterOrEqual,
 ];
 const SHIFTS: [Shift; 3] = [Shift::Left, Shift::RightLogical, Shift::RightArithmetic];
-const HOST_CALLS: [HostCall; 9] = [
+const HOST_CALLS: [HostCall; 12] = [
     HostCall::ReadObject,
     HostCall::SeekObject,
     HostCall::FindInObject,
@@ -51,6 +56,9 @@ const HOST_CALLS: [HostCall; 9] = [
     HostCall::ReportDetection,
     HostCall::CheckText,
     HostCall::CheckTextNotEmpty,
+    HostCall::AllocateBuffer,
+    HostCall::FindInMemory,
+    HostCall::ExecutableSection,
 ];
 
 struct Bytes<'b>(&'b [u8]);
@@ -209,7 +217,7 @@ fn host_call(
     arguments: &mut Vec<Argument>,
 ) -> Option<ProgramInstruction> {
     let first = u32::try_from(arguments.len()).ok()?;
-    for _ in 0..3 {
+    for _ in 0..4 {
         arguments.push(Argument {
             value: bytes.operand(),
             width: bytes.pick(&[Width::Word, Width::Double])?,
@@ -218,9 +226,9 @@ fn host_call(
     }
     Some(ProgramInstruction::Host {
         call: bytes.pick(&HOST_CALLS)?,
-        width: Width::Word,
+        width: bytes.pick(&[Width::Word, Width::Double])?,
         destination,
-        arguments: ArgumentRange { first, count: 3 },
+        arguments: ArgumentRange { first, count: 4 },
     })
 }
 
@@ -261,6 +269,25 @@ fn rules() -> ProgramRules {
                 absent: 0,
             }],
         }],
+        section_record: SectionRecord {
+            bytes: 12,
+            fields: [
+                Fact::SectionVirtualAddress,
+                Fact::SectionStart,
+                Fact::SectionLength,
+            ]
+            .into_iter()
+            .zip([0, 4, 8])
+            .map(|(fact, offset)| FactField {
+                fact,
+                offset,
+                width: Width::Word,
+                count: 1,
+                absent: 0,
+            })
+            .collect(),
+        },
+        largest_buffer: 1 << 30,
         most_active_frames: 64,
         largest_frame: 4_096,
         name_classes: NameClasses {
@@ -311,7 +338,24 @@ fn fuzzed(data: &[u8]) {
     let object = bytes.0;
     let counts = [1u32; 4];
     let offsets = [Some(0u32), None, Some(7), None];
-    if let Ok(run) = run_program(
+    let executable = ExecutableFacts {
+        entry_point: 0x40,
+        section_count: 2,
+        header_bytes: 0x200,
+        header_offset: 0,
+        sections: vec![
+            ExecutableSectionFacts {
+                virtual_address: 0x1000,
+                start: 0x200,
+                length: 0x100,
+                ..ExecutableSectionFacts::default()
+            };
+            2
+        ],
+    };
+    let buffers = ProgramBuffersInMemory::bounded_by(Some(BUFFER_BYTES));
+    let meter = WorkMeter::unlimited();
+    if let Ok(run) = run_program_charged(
         index.rules(),
         code,
         &object,
@@ -322,6 +366,14 @@ fn fuzzed(data: &[u8]) {
         ProgramBounds {
             work: MOST_WORK,
             state_bytes: STATE_BYTES,
+        },
+        ScanTimeCharge {
+            meter: &meter,
+            program_work_in_a_unit: 1,
+        },
+        ProgramHost {
+            executable: Some(&executable),
+            buffers: &buffers,
         },
     ) {
         assert!(run.work <= MOST_WORK);

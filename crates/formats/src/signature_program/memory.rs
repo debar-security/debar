@@ -1,9 +1,11 @@
 use std::cell::Cell;
+use std::cmp::Ordering;
 use std::ops::Range;
 
 use debar_image::{FactRegion, GlobalsView, PointerNumbering, Width};
 
-use super::{ProgramFault, ProgramLimit, RunStop, malformed};
+use super::{ProgramFault, ProgramLimit, RunStop, malformed, stopped_by_the_store};
+use crate::program_buffers::{ProgramBuffer, ProgramBuffers};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Pointer(pub u64);
@@ -180,7 +182,32 @@ fn first_not_before(count: usize, before: impl Fn(usize) -> bool, visited: &mut 
     low
 }
 
-pub struct Memory {
+const BOUNCE_BYTES: usize = 4096;
+
+#[derive(Clone, Copy)]
+struct HeldBuffer {
+    buffer: ProgramBuffer,
+    length: u32,
+}
+
+#[derive(Clone, Copy)]
+enum Place {
+    Held(Span),
+    Buffer(HeldBuffer),
+}
+
+impl Place {
+    fn length(self) -> usize {
+        match self {
+            Self::Held(span) => span.length,
+            Self::Buffer(held) => usize::try_from(held.length).unwrap_or(usize::MAX),
+        }
+    }
+}
+
+pub struct Memory<'b> {
+    store: &'b dyn ProgramBuffers,
+    buffers: Vec<HeldBuffer>,
     most_visited_per_lookup: Cell<u32>,
     numbering: PointerNumbering,
     held_regions: Vec<u8>,
@@ -201,9 +228,11 @@ fn outside() -> RunStop {
     RunStop::Fault(ProgramFault::OutsideRegion)
 }
 
-impl Memory {
-    pub fn unheld(numbering: PointerNumbering) -> Self {
+impl<'b> Memory<'b> {
+    pub fn unheld(numbering: PointerNumbering, store: &'b dyn ProgramBuffers) -> Self {
         Self {
+            store,
+            buffers: Vec::new(),
             most_visited_per_lookup: Cell::new(0),
             numbering,
             held_regions: Vec::new(),
@@ -222,6 +251,7 @@ impl Memory {
         globals: GlobalsView<'_>,
         facts: &[FactRegion],
         state_budget: u64,
+        store: &'b dyn ProgramBuffers,
     ) -> Result<Self, RunStop> {
         let held = facts
             .iter()
@@ -234,7 +264,7 @@ impl Memory {
         let mut memory = Self {
             held,
             state_budget,
-            ..Self::unheld(numbering)
+            ..Self::unheld(numbering, store)
         };
         memory.globals = memory.zeroed_span(globals.length)?;
         for region in facts {
@@ -425,56 +455,213 @@ impl Memory {
         held
     }
 
-    fn region(&self, region: i32) -> Option<Span> {
+    fn place(&self, region: i32) -> Option<Place> {
         if region == self.numbering.globals {
-            return Some(self.globals);
+            return Some(Place::Held(self.globals));
         }
         if let Some(span) = self.frame_holding(region) {
-            return Some(span);
+            return Some(Place::Held(span));
+        }
+        if let Some(held) = self.buffer_numbered(region) {
+            return Some(Place::Buffer(held));
         }
         self.facts
             .iter()
             .find(|(number, _)| *number == region)
-            .map(|(_, span)| *span)
+            .map(|(_, span)| Place::Held(*span))
+    }
+
+    fn buffer_numbered(&self, region: i32) -> Option<HeldBuffer> {
+        let index = region.checked_sub(self.numbering.first_buffer)?;
+        self.buffers.get(usize::try_from(index).ok()?).copied()
+    }
+
+    pub fn allocate(&mut self, length: u32) -> Result<Pointer, RunStop> {
+        let number = i32::try_from(self.buffers.len())
+            .ok()
+            .and_then(|index| self.numbering.first_buffer.checked_add(index))
+            .ok_or(RunStop::Fault(ProgramFault::FrameNumbersExhausted))?;
+        let buffer = self.store.allocate(length).map_err(stopped_by_the_store)?;
+        self.buffers.push(HeldBuffer { buffer, length });
+        Ok(Pointer::composed(number, 0))
+    }
+
+    pub fn store(&self) -> &'b dyn ProgramBuffers {
+        self.store
+    }
+
+    pub fn first_buffer(&self) -> Option<ProgramBuffer> {
+        self.buffers.first().map(|held| held.buffer)
+    }
+
+    fn located(&self, pointer: Pointer, length: u32) -> Result<(Place, u32), RunStop> {
+        let place = self.place(pointer.region()).ok_or_else(outside)?;
+        let size = u32::try_from(place.length()).map_err(|_| outside())?;
+        let offset = pointer.offset();
+        if offset < size
+            && length <= size
+            && offset.checked_add(length).is_some_and(|end| end <= size)
+        {
+            Ok((place, offset))
+        } else {
+            Err(outside())
+        }
+    }
+
+    pub fn read(&self, pointer: Pointer, into: &mut [u8]) -> Result<(), RunStop> {
+        let length = u32::try_from(into.len()).map_err(|_| outside())?;
+        match self.located(pointer, length)? {
+            (Place::Held(span), offset) => {
+                let range = span.within(offset, length).ok_or_else(outside)?;
+                into.copy_from_slice(self.held_regions.get(range).ok_or_else(outside)?);
+                Ok(())
+            }
+            (Place::Buffer(held), offset) => self
+                .store
+                .read(held.buffer, offset, into)
+                .map_err(stopped_by_the_store),
+        }
+    }
+
+    pub fn write(&mut self, pointer: Pointer, bytes: &[u8]) -> Result<(), RunStop> {
+        let length = u32::try_from(bytes.len()).map_err(|_| outside())?;
+        match self.located(pointer, length)? {
+            (Place::Held(span), offset) => {
+                let range = span.within(offset, length).ok_or_else(outside)?;
+                self.held_regions
+                    .get_mut(range)
+                    .ok_or_else(outside)?
+                    .copy_from_slice(bytes);
+                Ok(())
+            }
+            (Place::Buffer(held), offset) => self
+                .store
+                .write(held.buffer, offset, bytes)
+                .map_err(stopped_by_the_store),
+        }
+    }
+
+    pub fn fill(&mut self, pointer: Pointer, length: u32, byte: u8) -> Result<(), RunStop> {
+        match self.located(pointer, length)? {
+            (Place::Held(span), offset) => {
+                let range = span.within(offset, length).ok_or_else(outside)?;
+                self.held_regions
+                    .get_mut(range)
+                    .ok_or_else(outside)?
+                    .fill(byte);
+                Ok(())
+            }
+            (Place::Buffer(_), _) => {
+                let filled = [byte; BOUNCE_BYTES];
+                for (at, piece) in Pieces::of(length).forwards() {
+                    let bytes = filled.get(..piece).ok_or_else(outside)?;
+                    self.write(pointer.moved_within_region(at), bytes)?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    pub fn copy_bytes(&mut self, to: Pointer, from: Pointer, length: u32) -> Result<(), RunStop> {
+        let (target, target_offset) = self.located(to, length)?;
+        let (source, source_offset) = self.located(from, length)?;
+        if let (Place::Held(target_span), Place::Held(source_span)) = (target, source) {
+            let target = target_span
+                .within(target_offset, length)
+                .ok_or_else(outside)?;
+            let source = source_span
+                .within(source_offset, length)
+                .ok_or_else(outside)?;
+            if source.end.max(target.end) > self.held_regions.len() {
+                return Err(outside());
+            }
+            self.held_regions.copy_within(source, target.start);
+            return Ok(());
+        }
+        let pieces = Pieces::of(length);
+        let mut bounce = [0u8; BOUNCE_BYTES];
+        let mut move_one = |(at, piece): (i32, usize)| {
+            let held = bounce.get_mut(..piece).ok_or_else(outside)?;
+            self.read(from.moved_within_region(at), held)?;
+            self.write(to.moved_within_region(at), held)
+        };
+        if to.region() == from.region() && target_offset > source_offset {
+            pieces.backwards().try_for_each(&mut move_one)
+        } else {
+            pieces.forwards().try_for_each(&mut move_one)
+        }
+    }
+
+    pub fn compare(&self, left: Pointer, right: Pointer, length: u32) -> Result<Ordering, RunStop> {
+        let (left_place, left_offset) = self.located(left, length)?;
+        let (right_place, right_offset) = self.located(right, length)?;
+        if let (Place::Held(left_span), Place::Held(right_span)) = (left_place, right_place) {
+            let held = |span: Span, offset| {
+                span.within(offset, length)
+                    .and_then(|range| self.held_regions.get(range))
+                    .ok_or_else(outside)
+            };
+            return Ok(held(left_span, left_offset)?.cmp(held(right_span, right_offset)?));
+        }
+        let (mut left_bytes, mut right_bytes) = ([0u8; BOUNCE_BYTES], [0u8; BOUNCE_BYTES]);
+        for (at, piece) in Pieces::of(length).forwards() {
+            let held_left = left_bytes.get_mut(..piece).ok_or_else(outside)?;
+            self.read(left.moved_within_region(at), held_left)?;
+            let held_right = right_bytes.get_mut(..piece).ok_or_else(outside)?;
+            self.read(right.moved_within_region(at), held_right)?;
+            let order = (*held_left).cmp(&*held_right);
+            if order != Ordering::Equal {
+                return Ok(order);
+            }
+        }
+        Ok(Ordering::Equal)
+    }
+
+    pub fn bytes_of(&self, pointer: Pointer, length: u32) -> Result<Vec<u8>, RunStop> {
+        let mut held = vec![0u8; usize::try_from(length).map_err(|_| outside())?];
+        self.read(pointer, &mut held)?;
+        Ok(held)
     }
 
     pub fn held_bytes_in(&self, range: Range<usize>) -> Option<&[u8]> {
         self.held_regions.get(range)
     }
 
-    pub fn range_at(&self, pointer: Pointer, length: u32) -> Result<Range<usize>, RunStop> {
-        self.region(pointer.region())
-            .and_then(|span| span.within(pointer.offset(), length))
-            .ok_or_else(outside)
+    pub fn held_range(
+        &self,
+        pointer: Pointer,
+        length: u32,
+    ) -> Result<Option<Range<usize>>, RunStop> {
+        match self.located(pointer, length)? {
+            (Place::Held(span), offset) => {
+                span.within(offset, length).ok_or_else(outside).map(Some)
+            }
+            (Place::Buffer(_), _) => Ok(None),
+        }
     }
 
-    pub fn copy_bytes(&mut self, to: Pointer, from: Pointer, length: u32) -> Result<(), RunStop> {
-        let target = self.range_at(to, length)?;
-        let source = self.range_at(from, length)?;
-        if source.end.max(target.end) > self.held_regions.len() {
-            return Err(outside());
+    pub fn held_bytes_mut(
+        &mut self,
+        pointer: Pointer,
+        length: u32,
+    ) -> Result<Option<&mut [u8]>, RunStop> {
+        match self.located(pointer, length)? {
+            (Place::Held(span), offset) => {
+                let range = span.within(offset, length).ok_or_else(outside)?;
+                Ok(Some(self.held_regions.get_mut(range).ok_or_else(outside)?))
+            }
+            (Place::Buffer(_), _) => Ok(None),
         }
-        self.held_regions.copy_within(source, target.start);
-        Ok(())
     }
 
     pub fn region_length(&self, pointer: Pointer) -> Result<u32, RunStop> {
-        self.region(pointer.region())
-            .and_then(|span| u32::try_from(span.length).ok())
+        self.place(pointer.region())
+            .and_then(|place| u32::try_from(place.length()).ok())
             .ok_or_else(outside)
     }
 
     pub fn check(&self, pointer: Pointer, length: u32) -> Result<(), RunStop> {
-        let size = self.region_length(pointer)?;
-        let offset = pointer.offset();
-        if offset < size
-            && length <= size
-            && offset.checked_add(length).is_some_and(|end| end <= size)
-        {
-            Ok(())
-        } else {
-            Err(outside())
-        }
+        self.located(pointer, length).map(|_| ())
     }
 
     pub fn check_start(&self, pointer: Pointer) -> Result<(), RunStop> {
@@ -485,28 +672,45 @@ impl Memory {
         }
     }
 
-    pub fn bytes_at(&self, pointer: Pointer, length: u32) -> Result<&[u8], RunStop> {
-        let range = self.range_at(pointer, length)?;
-        self.held_regions.get(range).ok_or_else(outside)
-    }
-
-    pub fn bytes_at_mut(&mut self, pointer: Pointer, length: u32) -> Result<&mut [u8], RunStop> {
-        let range = self.range_at(pointer, length)?;
-        self.held_regions.get_mut(range).ok_or_else(outside)
-    }
-
     pub fn text_at(&self, pointer: Pointer) -> Result<Vec<u8>, RunStop> {
         let unreadable = || RunStop::Fault(ProgramFault::NameUnreadable);
-        let from = self
-            .region(pointer.region())
-            .and_then(|span| span.after(pointer.offset()))
-            .and_then(|range| self.held_regions.get(range))
-            .ok_or_else(unreadable)?;
-        let end = from
-            .iter()
-            .position(|byte| *byte == 0)
-            .ok_or_else(unreadable)?;
-        Ok(from.get(..end).unwrap_or_default().to_vec())
+        match self.place(pointer.region()).ok_or_else(unreadable)? {
+            Place::Held(span) => {
+                let from = span
+                    .after(pointer.offset())
+                    .and_then(|range| self.held_regions.get(range))
+                    .ok_or_else(unreadable)?;
+                let end = from
+                    .iter()
+                    .position(|byte| *byte == 0)
+                    .ok_or_else(unreadable)?;
+                Ok(from.get(..end).unwrap_or_default().to_vec())
+            }
+            Place::Buffer(held) => self.text_in_buffer(held, pointer.offset()),
+        }
+    }
+
+    fn text_in_buffer(&self, held: HeldBuffer, offset: u32) -> Result<Vec<u8>, RunStop> {
+        let unreadable = || RunStop::Fault(ProgramFault::NameUnreadable);
+        let mut text = Vec::new();
+        let mut at = offset;
+        let mut bounce = [0u8; BOUNCE_BYTES];
+        while at < held.length {
+            let piece = usize::try_from(held.length.saturating_sub(at))
+                .unwrap_or(BOUNCE_BYTES)
+                .min(BOUNCE_BYTES);
+            let read = bounce.get_mut(..piece).ok_or_else(unreadable)?;
+            self.store
+                .read(held.buffer, at, read)
+                .map_err(stopped_by_the_store)?;
+            if let Some(end) = read.iter().position(|byte| *byte == 0) {
+                text.extend_from_slice(read.get(..end).unwrap_or_default());
+                return Ok(text);
+            }
+            text.extend_from_slice(read);
+            at = at.saturating_add(u32::try_from(piece).unwrap_or(u32::MAX));
+        }
+        Err(unreadable())
     }
 
     #[inline]
@@ -602,6 +806,37 @@ impl Memory {
             .first_chunk_mut::<WIDEST_VALUE_BYTES>()?;
         merge_into(into, width, value);
         Some(())
+    }
+}
+
+struct Pieces {
+    length: usize,
+    count: usize,
+}
+
+impl Pieces {
+    fn of(length: u32) -> Self {
+        let length = usize::try_from(length).unwrap_or(0);
+        Self {
+            length,
+            count: length.div_ceil(BOUNCE_BYTES),
+        }
+    }
+
+    fn nth(&self, index: usize) -> (i32, usize) {
+        let at = index.saturating_mul(BOUNCE_BYTES);
+        (
+            i32::try_from(at).unwrap_or(i32::MAX),
+            self.length.saturating_sub(at).min(BOUNCE_BYTES),
+        )
+    }
+
+    fn forwards(&self) -> impl Iterator<Item = (i32, usize)> + '_ {
+        (0..self.count).map(|index| self.nth(index))
+    }
+
+    fn backwards(&self) -> impl Iterator<Item = (i32, usize)> + '_ {
+        (0..self.count).rev().map(|index| self.nth(index))
     }
 }
 

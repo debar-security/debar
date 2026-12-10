@@ -4,14 +4,14 @@
 use std::cell::Cell;
 
 use debar_formats::{
-    ProgramBounds, ProgramFault, ProgramLimit, ProgramRun, RunEnd, ScanTimeCharge, TriggerFacts,
-    run_program, run_program_charged,
+    ProgramBounds, ProgramBuffersInMemory, ProgramFault, ProgramHost, ProgramLimit, ProgramRun,
+    RunEnd, RunFailure, ScanTimeCharge, TriggerFacts, run_program, run_program_charged,
 };
 use debar_image::{
     Argument, ArgumentRange, Arithmetic, DivisionOverflow, Fact, FactField, FactRegion, GlobalSpan,
     HostCall, Indicator, NameClasses, Operand, PointerNumbering, ProgramBody, ProgramFunction,
-    ProgramGlobals, ProgramInstruction as I, ProgramKind, ProgramRules, SignatureProgram,
-    SignatureProgramId, SignaturePrograms, Width, build_program_section,
+    ProgramGlobals, ProgramInstruction as I, ProgramKind, ProgramRules, SectionRecord,
+    SignatureProgram, SignatureProgramId, SignaturePrograms, Width, build_program_section,
 };
 use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
@@ -42,6 +42,8 @@ fn rules() -> ProgramRules {
                 absent: 0,
             }],
         }],
+        section_record: SectionRecord::default(),
+        largest_buffer: 1 << 30,
         most_active_frames: 10_001,
         largest_frame: 65_535,
         name_classes: NameClasses {
@@ -85,7 +87,7 @@ impl Program {
         self.outcome_over(object, work).unwrap()
     }
 
-    fn outcome_over(&self, object: &dyn ObjectBytes, work: u64) -> Result<RunEnd, InputError> {
+    fn outcome_over(&self, object: &dyn ObjectBytes, work: u64) -> Result<RunEnd, RunFailure> {
         self.outcome_charged_to(object, work, &WorkMeter::unlimited(), 1)
     }
 
@@ -95,7 +97,7 @@ impl Program {
         work: u64,
         meter: &WorkMeter,
         program_work_in_a_unit: u64,
-    ) -> Result<RunEnd, InputError> {
+    ) -> Result<RunEnd, RunFailure> {
         let section = build_program_section(
             &rules(),
             &[SignatureProgram {
@@ -145,6 +147,10 @@ impl Program {
             ScanTimeCharge {
                 meter,
                 program_work_in_a_unit,
+            },
+            ProgramHost {
+                executable: None,
+                buffers: &ProgramBuffersInMemory::bounded_by(None),
             },
         )
         .map(|run| run.end)
@@ -1568,12 +1574,12 @@ fn a_search_charges_every_chunk_it_reads_whether_or_not_the_object_is_held_in_me
         let spent = MeteredObject::over(&object, held_in_memory, 0);
         assert!(matches!(
             search.outcome_over(&spent, SEARCH_ALLOWANCE),
-            Err(InputError::WorkSpent)
+            Err(RunFailure::Input(InputError::WorkSpent))
         ));
         let one_chunk = MeteredObject::over(&object, held_in_memory, 1);
         assert!(matches!(
             search.outcome_over(&one_chunk, SEARCH_ALLOWANCE),
-            Err(InputError::WorkSpent)
+            Err(RunFailure::Input(InputError::WorkSpent))
         ));
         let enough = MeteredObject::over(&object, held_in_memory, 2);
         assert_eq!(
@@ -1697,6 +1703,84 @@ fn a_run_whose_last_work_lands_exactly_on_the_scan_time_limit_finishes_and_one_u
     ));
     assert!(matches!(
         program.outcome_charged_to(&b"".as_slice(), work, &WorkMeter::allowing(units - 1), RATE),
-        Err(InputError::WorkSpent)
+        Err(RunFailure::Input(InputError::WorkSpent))
     ));
+}
+
+fn searching_memory(
+    haystack: &[u8],
+    haystack_length: u64,
+    needle_at: u32,
+    needle_length: u64,
+) -> u32 {
+    let program = Program {
+        globals: starting_with(haystack.to_vec()),
+        frame_bytes: 0,
+        constants: vec![
+            pointer_to_global(0),
+            haystack_length,
+            pointer_to_global(needle_at),
+            needle_length,
+        ],
+        ..host_then_return(
+            HostCall::FindInMemory,
+            vec![
+                argument(Program::constant(0), Width::Double),
+                argument(Program::constant(1), Width::Word),
+                argument(Program::constant(2), Width::Double),
+                argument(Program::constant(3), Width::Word),
+            ],
+            Vec::new(),
+        )
+    };
+    returning(program.run_over(b"", SEARCH_ALLOWANCE))
+}
+
+#[test]
+fn a_search_of_memory_answers_the_first_match_from_its_start_or_failure() {
+    let haystack = b"xxABCABDABD";
+    assert_eq!(searching_memory(haystack, 11, 8, 3), 5);
+    assert_eq!(searching_memory(haystack, 11, 2, 0), u32::MAX);
+    assert_eq!(searching_memory(haystack, 2, 8, 3), u32::MAX);
+    assert_eq!(searching_memory(haystack, 0, 8, 3), u32::MAX);
+    assert_eq!(searching_memory(haystack, 11, 0, 4), 0);
+    assert_eq!(searching_memory(haystack, 7, 8, 3), u32::MAX);
+    assert_eq!(searching_memory(b"needle", 6, 4, 2), 4);
+}
+
+fn allocating_then_returning_its_region(length: u64) -> u32 {
+    let program = Program {
+        globals: starting_with(Vec::new()),
+        frame_bytes: 24,
+        constants: vec![length, 32],
+        instructions: vec![
+            I::Host {
+                call: HostCall::AllocateBuffer,
+                width: Width::Double,
+                destination: 0,
+                arguments: ArgumentRange { first: 0, count: 1 },
+            },
+            I::Shift {
+                shift: debar_image::Shift::RightLogical,
+                width: Width::Double,
+                widest_amount: 64,
+                destination: 8,
+                value: Operand::Frame(0),
+                amount: Program::constant(1),
+            },
+            I::Return {
+                width: Width::Word,
+                value: Operand::Frame(8),
+            },
+        ],
+        arguments: vec![argument(Program::constant(0), Width::Word)],
+    };
+    returning(program.run_over(b"", SEARCH_ALLOWANCE))
+}
+
+#[test]
+fn an_allocation_the_format_refuses_answers_a_null_pointer_and_takes_no_region_number() {
+    assert_eq!(allocating_then_returning_its_region(16), 8);
+    assert_eq!(allocating_then_returning_its_region(0), 0);
+    assert_eq!(allocating_then_returning_its_region((1 << 30) + 1), 0);
 }

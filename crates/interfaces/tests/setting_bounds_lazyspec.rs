@@ -27,9 +27,9 @@ use debar_image::{
     Indicator, KindDescription, LogicalConditions, LogicalOutcome, LogicalSignature, LookDirection,
     MagicTable, MaskedByte, NameClasses, ObjectKind, OwnBytes, Pattern, PatternElement,
     PatternOutcome, PatternSignature, Placement, PointerNumbering, ProgramKind, ProgramRules,
-    RecognitionRank, RegularExpressionSubsignature, SignatureGroup, SignatureProgram,
-    SignatureProgramId, Subsignature, TextNormalisation, TreeRepetition, TypeFinding, TypingRules,
-    ValueComparison, compile_backtracking,
+    RecognitionRank, RegularExpressionSubsignature, SectionRecord, SignatureGroup,
+    SignatureProgram, SignatureProgramId, Subsignature, TextNormalisation, TreeRepetition,
+    TypeFinding, TypingRules, ValueComparison, compile_backtracking,
 };
 use debar_matching::{
     DEFAULT_WAITING_CANDIDATES, DigestNeed, GroupSelection, MeasuredIcon, MeasuredPoint,
@@ -4918,6 +4918,8 @@ fn add_the_program_an_icon_signature_triggers(builder: &mut ImageBuilder) {
             renumbered_on_return: true,
         },
         facts: Vec::new(),
+        section_record: SectionRecord::default(),
+        largest_buffer: 1 << 30,
         most_active_frames: 10_001,
         largest_frame: 65_535,
         name_classes: NameClasses {

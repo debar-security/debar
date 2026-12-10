@@ -37,6 +37,7 @@ pub enum Limit {
     TypeFindsLeftOut,
     ProgramWork,
     ProgramState,
+    ProgramBuffers,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

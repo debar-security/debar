@@ -106,8 +106,8 @@ pub use signature_programs::{
     Instruction as ProgramInstruction, InstructionKind, InstructionRecord, MOST_OPERAND_OFFSET,
     NameClasses, Operand, PointerNumbering, PrefixClass, ProgramBody, ProgramCode, ProgramFunction,
     ProgramGlobals, ProgramIndex, ProgramKind, ProgramProofBounds, ProgramRecord, ProgramRules,
-    ProgramsMalformed, ProgramsNotBuilt, Shift, SignatureProgram, SignaturePrograms, Width,
-    build as build_program_section,
+    ProgramsMalformed, ProgramsNotBuilt, SectionRecord, Shift, SignatureProgram, SignaturePrograms,
+    Width, build as build_program_section,
 };
 pub use type_magic::{MagicMalformed, MagicTable, TypeMagic};
 pub use unwanted_categories::CategoriesMalformed;

@@ -46,6 +46,7 @@ pub enum StoreFault {
     SpillUnreadable(SpillReadError),
     BoundExceeded { kept_bound: u64 },
     ProducedWhileProducing,
+    BufferNotHeld,
 }
 
 impl fmt::Display for StoreError {
@@ -73,7 +74,8 @@ impl StoreFault {
             )
             | Self::SpillUnreadable(_)
             | Self::BoundExceeded { .. }
-            | Self::ProducedWhileProducing => None,
+            | Self::ProducedWhileProducing
+            | Self::BufferNotHeld => None,
         }
     }
 }
@@ -94,6 +96,10 @@ impl fmt::Display for StoreFault {
             Self::ProducedWhileProducing => write!(
                 formatter,
                 "a format module began producing an object while another was being produced, a defect in Debar"
+            ),
+            Self::BufferNotHeld => write!(
+                formatter,
+                "a signature program reached a buffer the scan's byte store does not hold, a defect in Debar"
             ),
         }
     }

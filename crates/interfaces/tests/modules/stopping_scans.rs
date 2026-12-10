@@ -11,7 +11,8 @@ use debar_image::{
     LogicalSignature, MagicTable, MaskedByte, NameClasses, ObjectKind, Operand, OwnBytes, Pattern,
     PatternElement, PatternOutcome, PatternSignature, Placement, PointerNumbering, ProgramBody,
     ProgramFunction, ProgramGlobals, ProgramInstruction, ProgramKind, ProgramRules,
-    RecognitionRank, SignatureGroup, SignatureProgram, Subsignature, TypingRules, Width,
+    RecognitionRank, SectionRecord, SignatureGroup, SignatureProgram, Subsignature, TypingRules,
+    Width,
 };
 use debar_platform::input::InputError;
 use debar_platform::process::ConfinementInForce;
@@ -102,6 +103,8 @@ fn add_a_program_reading_its_first_byte_forever(builder: &mut ImageBuilder) {
             renumbered_on_return: true,
         },
         facts: Vec::new(),
+        section_record: SectionRecord::default(),
+        largest_buffer: 1 << 30,
         most_active_frames: 10_001,
         largest_frame: 65_535,
         name_classes: NameClasses {

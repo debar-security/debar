@@ -5,8 +5,8 @@ use debar_image::{
     Argument, ArgumentRange, Arithmetic, Comparison, DivisionOverflow, Fact, FactField, FactRegion,
     GlobalSpan, HostCall, Image, ImageBuilder, ImageError, Indicator, MOST_OPERAND_OFFSET,
     NameClasses, Operand, PointerNumbering, PrefixClass, ProgramBody, ProgramFunction,
-    ProgramGlobals, ProgramInstruction, ProgramKind, ProgramRules, ProgramsNotBuilt, Shift,
-    SignatureProgram, SignatureProgramId, SignaturePrograms, Width, build_program_section,
+    ProgramGlobals, ProgramInstruction, ProgramKind, ProgramRules, ProgramsNotBuilt, SectionRecord,
+    Shift, SignatureProgram, SignatureProgramId, SignaturePrograms, Width, build_program_section,
 };
 
 fn rules() -> ProgramRules {
@@ -29,6 +29,8 @@ fn rules() -> ProgramRules {
                 absent: 0xffff_fffe,
             }],
         }],
+        section_record: SectionRecord::default(),
+        largest_buffer: 1 << 30,
         most_active_frames: 10_001,
         largest_frame: 65_535,
         name_classes: name_classes(),
