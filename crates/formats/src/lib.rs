@@ -72,7 +72,8 @@ pub use mail::{DEEPEST_MIME_NESTING, MAIL_MESSAGES, MailMessages};
 pub use mbr_partition_table::holds_an_mbr_partition_table;
 pub use module::{
     AfterTheEntry, ContainerEntry, FeatureSwitch, FormatModule, HeaderCheck, ModuleError,
-    ModuleOutput, Part, PartBytes, PartRole, PartSource, Stage, nothing_left_unopened,
+    ModuleOutput, Part, PartBytes, PartRole, PartSource, Stage, TrustJudged, TrustJudgement,
+    nothing_left_unopened,
 };
 pub use object::Object;
 pub use scan_room::ScanRoom;

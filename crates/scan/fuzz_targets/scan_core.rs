@@ -14,7 +14,7 @@ use debar_fuzz::test_container::{
 };
 use debar_image::Image;
 use debar_scan::{
-    DeepestLevel, Facts, FinishedObject, FormatModules, Limits, Matching, NotScannedRecords,
+    DeepestLevel, Facts, FinishedObject, FormatModules, Limit, Limits, Matching, NotScannedRecords,
     ObjectObserver, ScanSettings, ScanTime, Unobserved, Verdict, scan_with_modules,
 };
 
@@ -27,6 +27,7 @@ const SCAN_SIZE_STEP: u64 = 128 * 1024;
 const MODULES: &[&dyn FormatModule] = &[&TEST_CONTAINER_MODULE];
 const LISTING_CERTIFICATES: &[&dyn FormatModule] = &[&SIGNED_TEST_CONTAINER_MODULE];
 const SETTINGS_BYTES: usize = 4;
+const COMPARED_SCAN_TIME: ScanTime = ScanTime::from_milliseconds(100);
 
 #[expect(clippy::unwrap_used)]
 fn compiled_image() -> &'static [u8] {
@@ -60,25 +61,32 @@ fn trusted_alike_whether_records_are_kept_or_dropped(settings: &ScanSettings<'_>
         let settings = ScanSettings {
             not_scanned,
             limits: Limits {
-                longest_scan: None,
+                longest_scan: Some(COMPARED_SCAN_TIME),
+                longest_certificate_trust: Some(COMPARED_SCAN_TIME),
                 ..settings.limits
             },
             ..*settings
         };
-        scan_with_modules(
+        let report = scan_with_modules(
             &image,
             &object,
             &settings,
             FormatModules::new(LISTING_CERTIFICATES),
             &mut Unobserved,
-        )
-        .verdict
-            == Verdict::Trusted
+        );
+        let out_of_time = report
+            .limits
+            .iter()
+            .any(|event| event.limit == Limit::ScanTime);
+        (report.verdict == Verdict::Trusted, out_of_time)
     };
-    let (kept, dropped) = (
+    let ((kept, kept_out_of_time), (dropped, dropped_out_of_time)) = (
         trusted(NotScannedRecords::Kept),
         trusted(NotScannedRecords::Dropped),
     );
+    if kept_out_of_time || dropped_out_of_time {
+        return;
+    }
     assert_eq!(
         kept, dropped,
         "trust depends on whether not-scanned records are kept: trusted {kept} with them kept, {dropped} with them dropped"

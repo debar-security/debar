@@ -11,8 +11,8 @@ use std::rc::Rc;
 use debar_formats::{
     ByteStore, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA, DecoderHistoryHeld,
     FormatModule, HELD_CERTIFICATE_BYTES, ModuleContext, ModuleOutput, Object, ProducedBytesHeld,
-    Production, Room, SignatureTrust, SignatureTrustMemory, StoreError, StoreFault,
-    WINDOWS_EXECUTABLE_SIGNATURES,
+    Production, Room, SignatureTrust, SignatureTrustMemory, StoreError, StoreFault, TrustJudged,
+    TrustJudgement, WINDOWS_EXECUTABLE_SIGNATURES,
 };
 use debar_image::{ObjectKind, SecondsSinceTheEpoch};
 use debar_matching::{CertificateUses, TrustingRule, TrustingRules, WorkMeter};
@@ -166,7 +166,11 @@ fn work_walking(
     let mut certificates = WINDOWS_EXECUTABLE_SIGNATURES
         .open(object, &mut context)
         .unwrap();
-    while certificates.next(&mut context).unwrap().is_some() {}
+    while let Some(output) = certificates.next(&mut context).unwrap() {
+        if let ModuleOutput::EveryEmbeddedCertificateRead { trust_judgement } = output {
+            judged_trusted(trust_judgement, &mut context);
+        }
+    }
     work.spent()
 }
 
@@ -185,10 +189,9 @@ fn judged_at(executable: Vec<u8>, moment: Option<SecondsSinceTheEpoch>) -> Judge
     let mut listed_at = None;
     let mut trusted = false;
     while let Some(output) = certificates.next(&mut context).unwrap() {
-        match output {
-            ModuleOutput::EveryEmbeddedCertificateRead => listed_at = Some(work.spent()),
-            ModuleOutput::ObjectTrusted { .. } => trusted = true,
-            _ => {}
+        if let ModuleOutput::EveryEmbeddedCertificateRead { trust_judgement } = output {
+            listed_at = Some(work.spent());
+            trusted = judged_trusted(trust_judgement, &mut context);
         }
     }
     Judged {
@@ -373,21 +376,23 @@ fn every_certificate_is_listed_for_blocking_before_any_trust_work() {
         .open(object, &mut context)
         .unwrap();
     let mut listed = 0;
-    loop {
+    let trust_judgement = loop {
         match certificates.next(&mut context) {
             Ok(Some(ModuleOutput::EmbeddedCertificate(_))) => listed += 1,
-            Ok(Some(ModuleOutput::EveryEmbeddedCertificateRead)) => break,
+            Ok(Some(ModuleOutput::EveryEmbeddedCertificateRead { trust_judgement })) => {
+                break trust_judgement;
+            }
             Ok(Some(_)) => {}
             Ok(None) => panic!("the listing ended before every certificate was read"),
             Err(error) => panic!("listing for blocking ran out of work after {listed}: {error}"),
         }
-    }
+    };
     assert!(
         listed >= 2,
         "every embedded certificate is listed: {listed}"
     );
     assert!(
-        matches!(certificates.next(&mut context), Ok(None)),
+        !judged_trusted(trust_judgement, &mut context),
         "trust work past its own allowance leaves the executable untrusted"
     );
     assert!(
@@ -444,4 +449,13 @@ impl ObjectBytes for Kept {
     fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
         self.0.as_slice().read_at(offset, into)
     }
+}
+
+fn judged_trusted<'o>(
+    trust_judgement: Option<Box<dyn TrustJudgement<'o> + 'o>>,
+    context: &mut ModuleContext,
+) -> bool {
+    trust_judgement.is_some_and(|judgement| {
+        matches!(judgement.judged(context), Ok(TrustJudged::Trusted { .. }))
+    })
 }

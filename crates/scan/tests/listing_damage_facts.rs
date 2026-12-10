@@ -210,13 +210,13 @@ fn broken_structure_recorded(report: &ScanReport) -> bool {
 }
 
 #[test]
-fn damage_met_listing_certificates_is_recorded_whenever_the_listing_runs() {
+fn damage_met_listing_certificates_is_recorded_only_when_listed_for_blocking() {
     for (blocking_rule, certificate_trust, recorded, case) in [
         (
             false,
             CertificateTrust::ByTrustingRules,
-            true,
-            "trusting rules alone, listed for trust",
+            false,
+            "trusting rules alone, listed only for trust",
         ),
         (
             false,
@@ -308,7 +308,7 @@ fn damage_met_listing_a_certificate_table_examined_for_trust_is_never_recorded()
 }
 
 #[test]
-fn damage_met_opening_the_certificate_listing_is_recorded_once_whatever_rules_are_loaded() {
+fn damage_met_opening_the_certificate_listing_is_recorded_once_when_listed_for_blocking() {
     let file = ContainerWriter::new().end().finish();
     for blocking_rule in [false, true] {
         let mut sighted = DamageSighted::default();
@@ -320,16 +320,21 @@ fn damage_met_opening_the_certificate_listing_is_recorded_once_whatever_rules_ar
             &mut sighted,
         );
 
-        assert!(
+        assert_eq!(
             broken_structure_recorded(&report),
-            "blocking rule {blocking_rule}: damage met opening the listing was not recorded"
+            blocking_rule,
+            "blocking rule {blocking_rule}: damage met opening the listing is recorded only when listed for blocking"
         );
-        assert_eq!(sighted.times, 1, "blocking rule {blocking_rule}");
+        assert_eq!(
+            sighted.times,
+            usize::from(blocking_rule),
+            "blocking rule {blocking_rule}"
+        );
     }
 }
 
 #[test]
-fn damage_reported_as_a_fact_while_listing_certificates_is_recorded_once_whatever_rules_are_loaded()
+fn damage_reported_as_a_fact_while_listing_certificates_is_recorded_once_when_listed_for_blocking()
 {
     let file = ContainerWriter::new().end().finish();
     for blocking_rule in [false, true] {
@@ -342,10 +347,15 @@ fn damage_reported_as_a_fact_while_listing_certificates_is_recorded_once_whateve
             &mut sighted,
         );
 
-        assert!(
+        assert_eq!(
             broken_structure_recorded(&report),
-            "blocking rule {blocking_rule}: damage reported while listing was not recorded"
+            blocking_rule,
+            "blocking rule {blocking_rule}: damage reported while listing is recorded only when listed for blocking"
         );
-        assert_eq!(sighted.times, 1, "blocking rule {blocking_rule}");
+        assert_eq!(
+            sighted.times,
+            usize::from(blocking_rule),
+            "blocking rule {blocking_rule}"
+        );
     }
 }

@@ -9,7 +9,7 @@ use cap::Cap;
 use debar_formats::{
     ByteStore, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA, DecoderHistoryHeld,
     FormatModule, ModuleContext, ModuleError, ModuleOutput, Object, PartBytes, ProducedBytesHeld,
-    Production, Room, SignatureTrust, SignatureTrustMemory, StoreError, StoreFault,
+    Production, Room, SignatureTrust, SignatureTrustMemory, StoreError, StoreFault, TrustJudged,
     WINDOWS_EXECUTABLE_SIGNATURES,
 };
 use debar_image::{ObjectKind, SecondsSinceTheEpoch};
@@ -214,28 +214,40 @@ fn certificate_moduli(
                 assert!(!ended);
                 moduli.push(certificate.modulus.len());
             }
-            Ok(Some(ModuleOutput::EveryEmbeddedCertificateRead)) => {
+            Ok(Some(ModuleOutput::EveryEmbeddedCertificateRead { trust_judgement })) => {
                 assert!(!ended);
                 ended = true;
-            }
-            Ok(Some(ModuleOutput::ObjectTrusted { certificate_table })) => {
-                assert!(ended && trusting);
-                match certificate_table.bytes {
-                    PartBytes::Window { offset, length } => assert!(
-                        offset.checked_add(length) == Some(ObjectBytes::length(object))
-                            && table_written.is_none_or(|written| written == (offset, length))
-                    ),
-                    PartBytes::Kept(kept) => {
-                        assert!(held_table_ends_the_object(
-                            object,
-                            kept.as_ref(),
-                            table_written
-                        ));
+                let Some(judgement) = trust_judgement else {
+                    continue;
+                };
+                assert!(trusting);
+                match judgement.judged(&mut context) {
+                    Ok(TrustJudged::NotTrusted) => {}
+                    Ok(TrustJudged::Trusted { certificate_table }) => {
+                        match certificate_table.bytes {
+                            PartBytes::Window { offset, length } => assert!(
+                                offset.checked_add(length) == Some(ObjectBytes::length(object))
+                                    && table_written
+                                        .is_none_or(|written| written == (offset, length))
+                            ),
+                            PartBytes::Kept(kept) => {
+                                assert!(held_table_ends_the_object(
+                                    object,
+                                    kept.as_ref(),
+                                    table_written
+                                ));
+                            }
+                            PartBytes::Produced(_)
+                            | PartBytes::HeldElsewhere { .. }
+                            | PartBytes::Regenerable(_) => {
+                                panic!(
+                                    "a trusted table is the object's own end, as a window or held once"
+                                )
+                            }
+                        }
                     }
-                    PartBytes::Produced(_)
-                    | PartBytes::HeldElsewhere { .. }
-                    | PartBytes::Regenerable(_) => {
-                        panic!("a trusted table is the object's own end, as a window or held once")
+                    Err(fault) => {
+                        panic!("the judgement of trust keeps its table in memory: {fault:?}")
                     }
                 }
             }

@@ -11,8 +11,8 @@ mod test_container;
 
 use debar_formats::{
     AfterTheEntry, ContainerEntry, Fact, FeatureSwitch, FormatModule, ModuleContext, ModuleError,
-    ModuleOutput, Object, Part, PartBytes, PartRole, PartSource, Stage, Unsupported,
-    executable_icons, nothing_left_unopened,
+    ModuleOutput, Object, Part, PartBytes, PartRole, PartSource, Stage, StoreFault, TrustJudged,
+    TrustJudgement, Unsupported, executable_icons, nothing_left_unopened,
 };
 use debar_image::{
     Category, ContentSubsignature, EngineFeature, Expression, IconGroup, IconGroupNames,
@@ -258,7 +258,22 @@ const ONLY_LISTING_CERTIFICATES_BY_MARK: &[&dyn FormatModule] = &[&LISTING_CERTI
 struct CertificatesThenTrust {
     left: u64,
     every_one_read: bool,
-    trusted: bool,
+}
+
+struct JudgedTrustedWithACleanTable;
+
+impl<'o> TrustJudgement<'o> for JudgedTrustedWithACleanTable {
+    fn judged(
+        self: Box<Self>,
+        _context: &mut ModuleContext,
+    ) -> Result<TrustJudged<'o>, StoreFault> {
+        Ok(TrustJudged::Trusted {
+            certificate_table: Part {
+                bytes: PartBytes::Produced(CLEAN_TABLE.to_vec()),
+                role: PartRole::Child { kind: None },
+            },
+        })
+    }
 }
 
 impl FormatModule for ListingCertificatesByMark {
@@ -293,7 +308,6 @@ impl FormatModule for ListingCertificatesByMark {
         Ok(Box::new(CertificatesThenTrust {
             left,
             every_one_read: false,
-            trusted: false,
         }))
     }
 }
@@ -314,15 +328,8 @@ impl<'o> PartSource<'o> for CertificatesThenTrust {
         }
         if !self.every_one_read {
             self.every_one_read = true;
-            return Ok(Some(ModuleOutput::EveryEmbeddedCertificateRead));
-        }
-        if !self.trusted {
-            self.trusted = true;
-            return Ok(Some(ModuleOutput::ObjectTrusted {
-                certificate_table: Part {
-                    bytes: PartBytes::Produced(CLEAN_TABLE.to_vec()),
-                    role: PartRole::Child { kind: None },
-                },
+            return Ok(Some(ModuleOutput::EveryEmbeddedCertificateRead {
+                trust_judgement: Some(Box::new(JudgedTrustedWithACleanTable)),
             }));
         }
         Ok(None)

@@ -11,13 +11,18 @@ use debar_formats::FormatModule;
 use debar_image::Image;
 use debar_platform::input::{InputError, ObjectBytes};
 use debar_scan::{
-    Completion, FormatModules, Limit, Limits, ScanSettings, ScanTime, Unobserved, scan_with_modules,
+    Completion, FormatModules, Limit, Limits, NotScannedRecords, ScanSettings, ScanTime,
+    Unobserved, Verdict, scan_with_modules,
 };
 use test_container::{
-    ContainerWriter, ONE_BYTE_READS_DONE, TEST_CONTAINER_MODULE, test_container_image_builder,
+    ContainerWriter, ONE_BYTE_READS_DONE, SIGNED_TEST_CONTAINER_MODULE, TEST_CONTAINER_MODULE,
+    signed_test_container_image_builder, test_container_image_builder,
 };
 
 const MODULES: &[&dyn FormatModule] = &[&TEST_CONTAINER_MODULE];
+const LISTING_CERTIFICATES: &[&dyn FormatModule] = &[&SIGNED_TEST_CONTAINER_MODULE];
+const COMPARED_SCAN_TIME: ScanTime = ScanTime::from_milliseconds(100);
+const CLEAN_TABLE: &[u8] = b"a certificate table with nothing to detect";
 const SCAN_TIME: ScanTime = ScanTime::from_milliseconds(1);
 const LEAST_UNITS_A_ONE_BYTE_READ_COSTS: u64 = 4;
 
@@ -75,4 +80,60 @@ fn a_loop_of_one_byte_reads_ends_at_the_scan_time_limit_paying_at_least_four_uni
         "{reads_done} one-byte reads within an allowance of {} units",
         SCAN_TIME.work_allowed()
     );
+}
+
+fn scanned_listing_certificates(
+    container: &[u8],
+    not_scanned: NotScannedRecords,
+) -> (Verdict, u64) {
+    let image = signed_test_container_image_builder()
+        .unwrap()
+        .finish()
+        .unwrap();
+    let image = Image::open(&image).unwrap();
+    let reads_before = ONE_BYTE_READS_DONE.load(Ordering::Relaxed);
+    let report = scan_with_modules(
+        &image,
+        &Held(container),
+        &ScanSettings {
+            not_scanned,
+            limits: Limits {
+                longest_scan: Some(COMPARED_SCAN_TIME),
+                longest_certificate_trust: Some(COMPARED_SCAN_TIME),
+                ..Limits::default()
+            },
+            ..ScanSettings::default()
+        },
+        FormatModules::new(LISTING_CERTIFICATES),
+        &mut Unobserved,
+    );
+    let reads_done = ONE_BYTE_READS_DONE
+        .load(Ordering::Relaxed)
+        .saturating_sub(reads_before);
+    (report.verdict, reads_done)
+}
+
+#[test]
+fn a_signed_container_compared_with_records_kept_and_dropped_reads_within_one_scan_time() {
+    let reading = ContainerWriter::new()
+        .one_byte_reads(u32::MAX)
+        .end()
+        .finish();
+    let clean = ContainerWriter::new()
+        .trusted_by_its_signature(CLEAN_TABLE)
+        .end()
+        .finish();
+
+    for not_scanned in [NotScannedRecords::Kept, NotScannedRecords::Dropped] {
+        let (_, reads_done) = scanned_listing_certificates(&reading, not_scanned);
+        let (clean_verdict, _) = scanned_listing_certificates(&clean, not_scanned);
+
+        assert!(
+            reads_done.saturating_mul(LEAST_UNITS_A_ONE_BYTE_READ_COSTS)
+                <= COMPARED_SCAN_TIME.work_allowed(),
+            "{not_scanned:?}: {reads_done} one-byte reads within an allowance of {} units",
+            COMPARED_SCAN_TIME.work_allowed()
+        );
+        assert_eq!(clean_verdict, Verdict::Trusted, "{not_scanned:?}");
+    }
 }

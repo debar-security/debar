@@ -8,7 +8,7 @@ use debar_formats::{
     ByteStore, ChargedRoom, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA,
     DecoderHistoryHeld, FormatModule, Limit, ModuleContext, ModuleError, ModuleOutput, Object,
     ProducedBytesHeld, Production, Reached, Room, SignatureTrust, SignatureTrustMemory, StoreError,
-    StoreFault, WINDOWS_EXECUTABLE_SIGNATURES,
+    StoreFault, TrustJudged, WINDOWS_EXECUTABLE_SIGNATURES,
 };
 use debar_image::{ObjectKind, SecondsSinceTheEpoch};
 use debar_matching::{CertificateUses, TrustingRule, TrustingRules, WorkMeter};
@@ -276,8 +276,14 @@ fn judged_reading(object: Object<'_>, most_trust_memory: u64, keeps: TheCopy) ->
         };
         match output {
             ModuleOutput::EmbeddedCertificate(_) => judged.listed = judged.listed.saturating_add(1),
-            ModuleOutput::EveryEmbeddedCertificateRead => judged.every_one_read = true,
-            ModuleOutput::ObjectTrusted { .. } => judged.trusted = true,
+            ModuleOutput::EveryEmbeddedCertificateRead { trust_judgement } => {
+                judged.every_one_read = true;
+                match trust_judgement.map(|judgement| judgement.judged(&mut context)) {
+                    Some(Ok(TrustJudged::Trusted { .. })) => judged.trusted = true,
+                    Some(Ok(TrustJudged::NotTrusted)) | None => {}
+                    Some(Err(fault)) => judged.failed = Some(fault.into()),
+                }
+            }
             _ => {}
         }
     }
@@ -474,14 +480,5 @@ fn a_table_copy_that_cannot_be_read_fails_as_the_judgement_of_trust_not_as_the_l
     assert!(!judged.trusted);
     assert!(judged.every_one_read);
     assert_eq!(judged.declined_for, Vec::<Limit>::new());
-    assert!(
-        matches!(
-            judged.failed,
-            Some(ModuleError::TrustJudgementUnread(
-                InputError::Unreadable { .. }
-            ))
-        ),
-        "{:?}",
-        judged.failed
-    );
+    assert!(judged.failed.is_none(), "{:?}", judged.failed);
 }

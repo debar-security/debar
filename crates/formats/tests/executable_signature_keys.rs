@@ -11,8 +11,8 @@ use std::rc::Rc;
 use debar_formats::{
     ByteStore, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA, DecoderHistoryHeld,
     FormatModule, ModuleContext, ModuleOutput, Object, PartBytes, ProducedBytesHeld, Production,
-    Room, SignatureTrust, SignatureTrustMemory, StoreError, StoreFault,
-    WINDOWS_EXECUTABLE_SIGNATURES,
+    Room, SignatureTrust, SignatureTrustMemory, StoreError, StoreFault, TrustJudged,
+    TrustJudgement, WINDOWS_EXECUTABLE_SIGNATURES,
 };
 use debar_image::{ObjectKind, SecondsSinceTheEpoch};
 use debar_matching::{CertificateUses, TrustingRule, TrustingRules, WorkMeter};
@@ -157,10 +157,9 @@ fn trusted_with_the_leaf_key_read_after_listing_as(seed: &[u8], modulus: &str) -
         .unwrap();
     let mut trusted = false;
     while let Some(output) = certificates.next(&mut context).unwrap() {
-        match output {
-            ModuleOutput::EveryEmbeddedCertificateRead => listed.set(true),
-            ModuleOutput::ObjectTrusted { .. } => trusted = true,
-            _ => {}
+        if let ModuleOutput::EveryEmbeddedCertificateRead { trust_judgement } = output {
+            listed.set(true);
+            trusted = judged_trusted(trust_judgement, &mut context);
         }
     }
     trusted
@@ -227,10 +226,9 @@ fn trusted_when_listed_with_the_leaf_key_read_as(modulus: &str) -> bool {
         .unwrap();
     let mut trusted = false;
     while let Some(output) = certificates.next(&mut context).unwrap() {
-        match output {
-            ModuleOutput::EveryEmbeddedCertificateRead => listed.set(true),
-            ModuleOutput::ObjectTrusted { .. } => trusted = true,
-            _ => {}
+        if let ModuleOutput::EveryEmbeddedCertificateRead { trust_judgement } = output {
+            listed.set(true);
+            trusted = judged_trusted(trust_judgement, &mut context);
         }
     }
     trusted
@@ -298,10 +296,9 @@ fn a_certificate_table_that_reads_differently_once_listed_is_not_trusted() {
         .unwrap();
     let mut trusted = false;
     while let Some(output) = certificates.next(&mut context).unwrap() {
-        match output {
-            ModuleOutput::EveryEmbeddedCertificateRead => listed.set(true),
-            ModuleOutput::ObjectTrusted { .. } => trusted = true,
-            _ => {}
+        if let ModuleOutput::EveryEmbeddedCertificateRead { trust_judgement } = output {
+            listed.set(true);
+            trusted = judged_trusted(trust_judgement, &mut context);
         }
     }
     assert!(
@@ -352,7 +349,11 @@ fn the_certificate_table_handed_on_is_the_one_trust_judged() {
         .unwrap();
     let mut table = None;
     while let Some(output) = certificates.next(&mut context).unwrap() {
-        if let ModuleOutput::ObjectTrusted { certificate_table } = output {
+        if let ModuleOutput::EveryEmbeddedCertificateRead {
+            trust_judgement: Some(judgement),
+        } = output
+            && let Ok(TrustJudged::Trusted { certificate_table }) = judgement.judged(&mut context)
+        {
             judged.set(true);
             table = Some(certificate_table.bytes);
         }
@@ -414,4 +415,13 @@ impl ObjectBytes for Kept {
     fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
         self.0.as_slice().read_at(offset, into)
     }
+}
+
+fn judged_trusted<'o>(
+    trust_judgement: Option<Box<dyn TrustJudgement<'o> + 'o>>,
+    context: &mut ModuleContext,
+) -> bool {
+    trust_judgement.is_some_and(|judgement| {
+        matches!(judgement.judged(context), Ok(TrustJudged::Trusted { .. }))
+    })
 }

@@ -16,7 +16,7 @@ use crate::held_bytes::{ChargedRoom, SignatureTrustMemory};
 use crate::limits::Limit;
 use crate::module::{
     FeatureSwitch, FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource,
-    Stage, nothing_left_unopened,
+    Stage, TrustJudged, TrustJudgement, nothing_left_unopened,
 };
 use crate::object::Object;
 
@@ -52,7 +52,7 @@ impl FormatModule for WindowsExecutableSignatures {
         let Some(list) = CertificateList::of(&object, &object.work())? else {
             return Ok(Box::new(EmbeddedCertificates {
                 object,
-                step: Step::Done,
+                listing: None,
             }));
         };
         let trust = context
@@ -61,32 +61,24 @@ impl FormatModule for WindowsExecutableSignatures {
             .cloned();
         Ok(Box::new(EmbeddedCertificates {
             object,
-            step: Step::ListingForBlocking {
+            listing: Some(ListingForBlocking {
                 list,
                 listed_again_for_trust: list,
                 trust: trust.map(|trust| (trust, Box::new(Sha256::new()))),
-            },
+            }),
         }))
     }
 }
 
 struct EmbeddedCertificates<'o> {
     object: Object<'o>,
-    step: Step,
+    listing: Option<ListingForBlocking>,
 }
 
-enum Step {
-    ListingForBlocking {
-        list: CertificateList,
-        listed_again_for_trust: CertificateList,
-        trust: Option<(SignatureTrust, Box<Sha256>)>,
-    },
-    JudgingTrust {
-        list: CertificateList,
-        trust: SignatureTrust,
-        listed_for_blocking: CertificatesListed,
-    },
-    Done,
+struct ListingForBlocking {
+    list: CertificateList,
+    listed_again_for_trust: CertificateList,
+    trust: Option<(SignatureTrust, Box<Sha256>)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -120,169 +112,173 @@ struct HeldCertificates {
 impl<'o> PartSource<'o> for EmbeddedCertificates<'o> {
     fn next(
         &mut self,
-        context: &mut ModuleContext,
+        _context: &mut ModuleContext,
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
-        match std::mem::replace(&mut self.step, Step::Done) {
-            Step::ListingForBlocking {
-                mut list,
-                listed_again_for_trust,
-                trust,
-            } => match list.next(&self.object, &self.object.work())? {
-                ListedCertificate::Read { certificate, .. } => {
-                    let embedded = certificate.as_embedded();
-                    let trust = trust.map(|(trust, mut listing)| {
-                        listed_into(&mut listing, &embedded, &trust.work);
-                        (trust, listing)
-                    });
-                    self.step = Step::ListingForBlocking {
-                        list,
-                        listed_again_for_trust,
-                        trust,
-                    };
-                    Ok(Some(ModuleOutput::EmbeddedCertificate(embedded)))
-                }
-                ListedCertificate::EveryOneRead => {
-                    if let Some((trust, listing)) = trust {
-                        self.step = Step::JudgingTrust {
+        let Some(ListingForBlocking {
+            mut list,
+            listed_again_for_trust,
+            trust,
+        }) = self.listing.take()
+        else {
+            return Ok(None);
+        };
+        match list.next(&self.object, &self.object.work())? {
+            ListedCertificate::Read { certificate, .. } => {
+                let embedded = certificate.as_embedded();
+                let trust = trust.map(|(trust, mut listing)| {
+                    listed_into(&mut listing, &embedded, &trust.work);
+                    (trust, listing)
+                });
+                self.listing = Some(ListingForBlocking {
+                    list,
+                    listed_again_for_trust,
+                    trust,
+                });
+                Ok(Some(ModuleOutput::EmbeddedCertificate(embedded)))
+            }
+            ListedCertificate::EveryOneRead => {
+                let trust_judgement = trust.map(|(trust, listing)| {
+                    let judgement: Box<dyn TrustJudgement<'o> + 'o> =
+                        Box::new(SignatureTrustJudgement {
+                            object: self.object.clone(),
                             list: listed_again_for_trust,
                             trust,
                             listed_for_blocking: CertificatesListed((*listing).finalize().into()),
-                        };
-                    }
-                    Ok(Some(ModuleOutput::EveryEmbeddedCertificateRead))
-                }
-                ListedCertificate::ListUnreadable { at } => Err(ModuleError::Damaged { at }),
-            },
-            Step::JudgingTrust {
-                list,
-                trust,
-                listed_for_blocking,
-            } => {
-                if context.signature_trust().is_none() {
-                    return Ok(None);
-                }
-                self.judged_on_the_trust_meter(list, trust, listed_for_blocking, context)
+                        });
+                    judgement
+                });
+                Ok(Some(ModuleOutput::EveryEmbeddedCertificateRead {
+                    trust_judgement,
+                }))
             }
-            Step::Done => Ok(None),
+            ListedCertificate::ListUnreadable { at } => Err(ModuleError::Damaged { at }),
         }
     }
 }
 
-impl<'o> EmbeddedCertificates<'o> {
-    fn judged_on_the_trust_meter(
-        &self,
-        list: CertificateList,
-        trust: SignatureTrust,
-        listed_for_blocking: CertificatesListed,
-        context: &mut ModuleContext,
-    ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
-        if !list.lists_a_known_digest() {
-            return Ok(None);
-        }
-        let trust_work = trust.work.clone();
-        let charged_to_trust = self.object.read_again_on(trust_work.clone());
-        let table = list.certificate_table();
-        let judged = table_held_once(&charged_to_trust, table, context).and_then(|held_table| {
-            let Some(held_table) = held_table else {
-                return Ok(None);
-            };
-            let read_through_the_held_table = Object::kept(
-                Rc::new(TableHeldOnce {
-                    outside_the_table: self.object.read_again_on(WorkMeter::unlimited()),
-                    table,
-                    held: Rc::clone(&held_table),
-                }),
-                trust_work.clone(),
-            );
-            let listed_from_the_held_table =
-                CertificateList::of(&read_through_the_held_table, &trust_work)?;
-            if listed_from_the_held_table != Some(list) {
-                return Ok(None);
-            }
-            Self::judged(
-                &read_through_the_held_table,
-                list,
-                trust,
-                listed_for_blocking,
-                held_table,
-                context,
-            )
-        });
-        match judged {
-            Err(ModuleError::Input(InputError::WorkSpent)) | Ok(_) if trust_work.ran_out() => {
-                Ok(None)
-            }
+struct SignatureTrustJudgement<'o> {
+    object: Object<'o>,
+    list: CertificateList,
+    trust: SignatureTrust,
+    listed_for_blocking: CertificatesListed,
+}
+
+impl<'o> TrustJudgement<'o> for SignatureTrustJudgement<'o> {
+    fn judged(self: Box<Self>, context: &mut ModuleContext) -> Result<TrustJudged<'o>, StoreFault> {
+        let trust_work = self.trust.work.clone();
+        let judged = self.judged_on_the_trust_meter(context);
+        let certificate_table = match judged {
+            Ok(_) | Err(ModuleError::Input(InputError::WorkSpent)) if trust_work.ran_out() => None,
+            Ok(certificate_table) => certificate_table,
             Err(ModuleError::Input(InputError::SpillUnreadable(_))) => {
                 context.trust_declined_for(Limit::SpillSpace);
-                Ok(None)
+                None
             }
-            Err(ModuleError::Input(error)) => Err(ModuleError::TrustJudgementUnread(error)),
-            judged => judged,
-        }
-    }
-
-    fn judged(
-        object: &Object<'_>,
-        mut list: CertificateList,
-        trust: SignatureTrust,
-        listed_for_blocking: CertificatesListed,
-        held_table: Rc<dyn ObjectBytes>,
-        context: &mut ModuleContext,
-    ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
-        let mut held = HeldCertificates {
-            trust,
-            held: Vec::new(),
-            rooms: Vec::new(),
+            Err(ModuleError::Input(_) | ModuleError::Damaged { .. }) => None,
+            Err(ModuleError::Store(error)) => trust_declined_by_the_store(&error, context)?,
         };
-        let mut listing = Sha256::new();
-        loop {
-            match list.next(object, &object.work())? {
-                ListedCertificate::Read { certificate, at } => {
-                    listed_into(&mut listing, &certificate.as_embedded(), &object.work());
-                    let Some(holding) = held.holding(&certificate, at, object, context)? else {
-                        return Ok(None);
-                    };
-                    held = holding;
-                }
-                ListedCertificate::EveryOneRead => {
-                    if CertificatesListed(listing.finalize().into()) != listed_for_blocking {
-                        return Ok(None);
-                    }
-                    break;
-                }
-                ListedCertificate::ListUnreadable { .. } => return Ok(None),
-            }
-        }
-        let bookkeeping = TrustStore::bookkeeping_bytes(held.trust.rules.len(), held.held.len());
-        let Some(_bookkeeping_room) = held.trust.memory.room_for(bookkeeping) else {
-            context.trust_declined_for(Limit::SignatureTrustMemory);
-            return Ok(None);
-        };
-        let room = RoomTrustHolds {
-            memory: &held.trust.memory,
-            refused: Cell::new(false),
-        };
-        let judgement = list.judge(
-            object,
-            &object.work(),
-            &held.held,
-            &held.trust.rules,
-            held.trust.moment,
-            &room,
-        )?;
-        if room.refused.get() {
-            context.trust_declined_for(Limit::SignatureTrustMemory);
-        }
-        Ok(match judgement {
-            Judgement::Trusted => Some(ModuleOutput::ObjectTrusted {
+        Ok(match certificate_table {
+            Some(held_table) => TrustJudged::Trusted {
                 certificate_table: Part {
                     bytes: PartBytes::Kept(held_table),
                     role: PartRole::Child { kind: None },
                 },
-            }),
-            Judgement::NotTrusted => None,
+            },
+            None => TrustJudged::NotTrusted,
         })
     }
+}
+
+impl SignatureTrustJudgement<'_> {
+    fn judged_on_the_trust_meter(
+        self,
+        context: &mut ModuleContext,
+    ) -> Result<Option<Rc<dyn ObjectBytes>>, ModuleError> {
+        if !self.list.lists_a_known_digest() {
+            return Ok(None);
+        }
+        let trust_work = self.trust.work.clone();
+        let charged_to_trust = self.object.read_again_on(trust_work.clone());
+        let table = self.list.certificate_table();
+        let Some(held_table) = table_held_once(&charged_to_trust, table, context)? else {
+            return Ok(None);
+        };
+        let read_through_the_held_table = Object::kept(
+            Rc::new(TableHeldOnce {
+                outside_the_table: self.object.read_again_on(WorkMeter::unlimited()),
+                table,
+                held: Rc::clone(&held_table),
+            }),
+            trust_work.clone(),
+        );
+        let listed_from_the_held_table =
+            CertificateList::of(&read_through_the_held_table, &trust_work)?;
+        if listed_from_the_held_table != Some(self.list) {
+            return Ok(None);
+        }
+        let trusted = judged(
+            &read_through_the_held_table,
+            self.list,
+            self.trust,
+            self.listed_for_blocking,
+            context,
+        )?;
+        Ok(trusted.then_some(held_table))
+    }
+}
+
+fn judged(
+    object: &Object<'_>,
+    mut list: CertificateList,
+    trust: SignatureTrust,
+    listed_for_blocking: CertificatesListed,
+    context: &mut ModuleContext,
+) -> Result<bool, ModuleError> {
+    let mut held = HeldCertificates {
+        trust,
+        held: Vec::new(),
+        rooms: Vec::new(),
+    };
+    let mut listing = Sha256::new();
+    loop {
+        match list.next(object, &object.work())? {
+            ListedCertificate::Read { certificate, at } => {
+                listed_into(&mut listing, &certificate.as_embedded(), &object.work());
+                let Some(holding) = held.holding(&certificate, at, object, context)? else {
+                    return Ok(false);
+                };
+                held = holding;
+            }
+            ListedCertificate::EveryOneRead => {
+                if CertificatesListed(listing.finalize().into()) != listed_for_blocking {
+                    return Ok(false);
+                }
+                break;
+            }
+            ListedCertificate::ListUnreadable { .. } => return Ok(false),
+        }
+    }
+    let bookkeeping = TrustStore::bookkeeping_bytes(held.trust.rules.len(), held.held.len());
+    let Some(_bookkeeping_room) = held.trust.memory.room_for(bookkeeping) else {
+        context.trust_declined_for(Limit::SignatureTrustMemory);
+        return Ok(false);
+    };
+    let room = RoomTrustHolds {
+        memory: &held.trust.memory,
+        refused: Cell::new(false),
+    };
+    let judgement = list.judge(
+        object,
+        &object.work(),
+        &held.held,
+        &held.trust.rules,
+        held.trust.moment,
+        &room,
+    )?;
+    if room.refused.get() {
+        context.trust_declined_for(Limit::SignatureTrustMemory);
+    }
+    Ok(judgement == Judgement::Trusted)
 }
 
 struct RoomTrustHolds<'m> {
@@ -348,7 +344,7 @@ fn table_held_once(
 ) -> Result<Option<Rc<dyn ObjectBytes>>, ModuleError> {
     let mut production = match context.produce_out_of_memory() {
         Ok(production) => production,
-        Err(error) => return trust_declined_by_the_store(&error, context),
+        Err(error) => return Ok(trust_declined_by_the_store(&error, context)?),
     };
     let mut piece = [0u8; TABLE_COPIED_IN_PIECES_OF];
     let mut copied = 0u64;
@@ -358,20 +354,20 @@ fn table_held_once(
         let into = piece.get_mut(..length).unwrap_or_default();
         object.read_at(table.offset.saturating_add(copied), into)?;
         if let Err(error) = production.write(into) {
-            return trust_declined_by_the_store(&error, context);
+            return Ok(trust_declined_by_the_store(&error, context)?);
         }
         if let Err(fault) = production.kept_whole() {
-            return trust_declined_by_a_store_fault(fault, context);
+            return Ok(trust_declined_by_a_store_fault(fault, context)?);
         }
         copied = copied.saturating_add(u64::try_from(length).unwrap_or(u64::MAX));
     }
     Ok(Some(production.finished()))
 }
 
-fn trust_declined_by_the_store(
+fn trust_declined_by_the_store<T>(
     error: &StoreError,
     context: &mut ModuleContext,
-) -> Result<Option<Rc<dyn ObjectBytes>>, ModuleError> {
+) -> Result<Option<T>, StoreFault> {
     match error {
         StoreError::Refused(limit) => {
             context.trust_declined_for(*limit);
@@ -381,23 +377,22 @@ fn trust_declined_by_the_store(
     }
 }
 
-fn trust_declined_by_a_store_fault(
+fn trust_declined_by_a_store_fault<T>(
     fault: &StoreFault,
     context: &mut ModuleContext,
-) -> Result<Option<Rc<dyn ObjectBytes>>, ModuleError> {
-    let defect = match fault {
+) -> Result<Option<T>, StoreFault> {
+    match fault {
         StoreFault::SpillNotSetUp(_)
         | StoreFault::SpillNotWritten(_)
         | StoreFault::SpillUnreadable(_) => {
             context.trust_declined_for(Limit::SpillSpace);
-            return Ok(None);
+            Ok(None)
         }
-        StoreFault::BoundExceeded { kept_bound } => StoreFault::BoundExceeded {
+        StoreFault::BoundExceeded { kept_bound } => Err(StoreFault::BoundExceeded {
             kept_bound: *kept_bound,
-        },
-        StoreFault::ProducedWhileProducing => StoreFault::ProducedWhileProducing,
-    };
-    Err(ModuleError::Store(StoreError::Fault(defect)))
+        }),
+        StoreFault::ProducedWhileProducing => Err(StoreFault::ProducedWhileProducing),
+    }
 }
 
 struct TableHeldOnce<'o> {

@@ -1,7 +1,8 @@
 use debar_formats::{
     AfterTheEntry, ContainerEntry, EncryptedContent, Fact, FeatureSwitch, FormatModule,
     HeaderCheck, Limit, MacroLanguage, ModuleContext, ModuleError, ModuleOutput, Object, Part,
-    PartBytes, PartOutcome, PartRole, PartSource, Stage, nothing_left_unopened,
+    PartBytes, PartOutcome, PartRole, PartSource, Stage, StoreFault, TrustJudged, TrustJudgement,
+    nothing_left_unopened,
 };
 use debar_image::{
     Argument, ArgumentRange, Arithmetic, BuildError, ByteSet, CERTIFICATE_KEY_IDENTIFIER_LENGTH,
@@ -99,7 +100,6 @@ impl FormatModule for TestContainer {
             at: HEADER_LENGTH,
             entries: 0,
             lists_certificates: self.lists_certificates,
-            trusted_next: None,
             kept_until_the_end: Vec::new(),
         }))
     }
@@ -134,7 +134,6 @@ struct Records<'o> {
     at: u64,
     entries: u64,
     lists_certificates: bool,
-    trusted_next: Option<ModuleOutput<'o>>,
     kept_until_the_end: Vec<std::rc::Rc<dyn ObjectBytes>>,
 }
 
@@ -143,19 +142,32 @@ impl<'o> PartSource<'o> for Records<'o> {
         &mut self,
         context: &mut ModuleContext,
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
-        match self.trusted_next.take() {
-            Some(trusted) => Ok(Some(trusted)),
-            None => self.next_record(context),
-        }
+        self.next_record(context)
+    }
+}
+
+struct JudgedTrustedWithItsTable<'o> {
+    certificate_table: PartBytes<'o>,
+}
+
+impl<'o> TrustJudgement<'o> for JudgedTrustedWithItsTable<'o> {
+    fn judged(
+        self: Box<Self>,
+        _context: &mut ModuleContext,
+    ) -> Result<TrustJudged<'o>, StoreFault> {
+        Ok(TrustJudged::Trusted {
+            certificate_table: Part {
+                bytes: self.certificate_table,
+                role: PartRole::Child { kind: None },
+            },
+        })
     }
 }
 
 fn is_about_certificates(output: &ModuleOutput<'_>) -> bool {
     matches!(
         output,
-        ModuleOutput::EmbeddedCertificate(_)
-            | ModuleOutput::EveryEmbeddedCertificateRead
-            | ModuleOutput::ObjectTrusted { .. }
+        ModuleOutput::EmbeddedCertificate(_) | ModuleOutput::EveryEmbeddedCertificateRead { .. }
     )
 }
 
@@ -342,23 +354,12 @@ impl<'o> Records<'o> {
         &mut self,
         context: &ModuleContext,
     ) -> Result<ModuleOutput<'o>, ModuleError> {
-        let table = self.counted_bytes().map_err(|error| match error {
-            ModuleError::Input(error) => ModuleError::TrustJudgementUnread(error),
-            error @ (ModuleError::TrustJudgementUnread(_)
-            | ModuleError::Damaged { .. }
-            | ModuleError::Store(_)) => error,
-        })?;
-        let trusted = ModuleOutput::ObjectTrusted {
-            certificate_table: Part {
-                bytes: within_the_room(table, context),
-                role: PartRole::Child { kind: None },
-            },
-        };
-        if !self.lists_certificates {
-            return Ok(trusted);
-        }
-        self.trusted_next = Some(trusted);
-        Ok(ModuleOutput::EveryEmbeddedCertificateRead)
+        let table = self.counted_bytes()?;
+        Ok(ModuleOutput::EveryEmbeddedCertificateRead {
+            trust_judgement: Some(Box::new(JudgedTrustedWithItsTable {
+                certificate_table: within_the_room(table, context),
+            })),
+        })
     }
 
     fn repeated(
