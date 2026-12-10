@@ -10,11 +10,16 @@ use acceptance::largest_file::{LARGEST_FILE, expressions_to_the_end, matched_onl
 use acceptance::ole2_document::{
     Node, directory_entry_offset, ole2_document, ole2_document_with_layout,
 };
+use acceptance::signed_executable::{
+    Certificate, CertificateTableHeader, SignedData, certificate_table, name_contents,
+    with_certificate_table,
+};
 use acceptance::tar_archive::{Entry, tar_archive};
 use acceptance::vba_project::{
     CHUNK_BYTES, Module, compressed, compressed_of_repeated_chunks, dir_stream,
     minimal_vba_project_stream,
 };
+use acceptance::windows_executable::{WindowsExecutable, WindowsSection};
 use acceptance::zip_archive::{Member, zip_archive};
 use acceptance::{
     CompiledImage, comparison_report, comparison_report_objects, comparison_report_with, compile,
@@ -656,6 +661,114 @@ fn a_scan_that_would_exceed_its_time_limit_stops_keeps_what_it_found_and_alerts_
         detections(&switched_off),
         ["Test.First.UNOFFICIAL", "Test.Last.UNOFFICIAL"],
         "{REQUIREMENT}"
+    );
+    trust_checks_finish_past_the_limit(REQUIREMENT);
+}
+
+const SIGNED_EXECUTABLE_LENGTH: u32 = 64 * 1024 * 1024;
+const SCAN_TIME_BEFORE_A_WHOLE_DIGEST: &str = "2";
+
+fn trust_checks_finish_past_the_limit(requirement: &str) {
+    let blocked = Certificate::named("Debar Test Blocked", 9);
+    let executable = WindowsExecutable {
+        entry_point_address: 0x1010,
+        section_alignment: 0x1000,
+        file_alignment: 0x200,
+        headers_size: 0x400,
+        sections: vec![WindowsSection {
+            virtual_address: 0x1000,
+            virtual_size: SIGNED_EXECUTABLE_LENGTH - 0x400,
+            raw_pointer: 0x400,
+            raw_size: SIGNED_EXECUTABLE_LENGTH - 0x400,
+        }],
+        length: usize::try_from(SIGNED_EXECUTABLE_LENGTH).unwrap(),
+    }
+    .bytes();
+    let signed = with_certificate_table(
+        executable,
+        &certificate_table(
+            CertificateTableHeader::default(),
+            &SignedData::embedding(&[&blocked]).content_info(),
+        ),
+    );
+    let directory = scratch_directory("scan-time-stops-trust-checks").unwrap();
+    let databases = directory.join("databases");
+    std::fs::create_dir(&databases).unwrap();
+    write_file(
+        &databases.join("types.ftm"),
+        b"0:0:4d5a:DOS executable:CL_TYPE_ANY:CL_TYPE_MSEXE\n",
+    )
+    .unwrap();
+    let block = format!(
+        "Test.Block;0;{};;{};010001;1;0;0;;\n",
+        lowercase_hex(&sha1::Sha1::digest(name_contents(&blocked.subject))),
+        blocked.modulus_hex()
+    );
+    write_file(&databases.join("local.crb"), block.as_bytes()).unwrap();
+    let listed = format!("{}:{}:Test.Listed\n", "0".repeat(32), signed.len());
+    write_file(&databases.join("local.fp"), listed.as_bytes()).unwrap();
+    let compiled = compile(&databases, &directory, "trust-checks").unwrap();
+    let input = directory.join("input");
+    write_file(&input, &signed).unwrap();
+    let scanned = |options: &[&str]| {
+        comparison_report_with(&compiled.image, options, &input, &directory).unwrap()
+    };
+
+    let stopped = scanned(&[
+        "--every-match",
+        "--max-scan-time",
+        SCAN_TIME_BEFORE_A_WHOLE_DIGEST,
+    ]);
+    assert_eq!(
+        detections(&stopped),
+        ["Test.Block"],
+        "{requirement}: a detection whose trust check runs past the limit: {stopped}"
+    );
+    assert_eq!(
+        stopped["limits"],
+        serde_json::json!(["scan-time"]),
+        "{requirement}"
+    );
+    let alerted = scanned(&[
+        "--every-match",
+        "--max-scan-time",
+        SCAN_TIME_BEFORE_A_WHOLE_DIGEST,
+        "--alert-exceeds-max",
+    ]);
+    assert_eq!(
+        detections(&alerted),
+        ["Test.Block", "Heuristics.Limits.Exceeded.MaxScanTime"],
+        "{requirement}: the limit's own alert: {alerted}"
+    );
+    let switched_off = scanned(&["--every-match", "--max-scan-time", "0"]);
+    assert_eq!(detections(&switched_off), ["Test.Block"], "{requirement}");
+
+    let listed_whole = format!(
+        "{}:{}:Test.Listed\n",
+        lowercase_hex(&md5::Md5::digest(&signed)),
+        signed.len()
+    );
+    write_file(&databases.join("local.fp"), listed_whole.as_bytes()).unwrap();
+    let compiled = compile(&databases, &directory, "trust-checks-listed").unwrap();
+    let finished = comparison_report_with(
+        &compiled.image,
+        &[
+            "--every-match",
+            "--max-scan-time",
+            SCAN_TIME_BEFORE_A_WHOLE_DIGEST,
+        ],
+        &input,
+        &directory,
+    )
+    .unwrap();
+    assert!(
+        detections(&finished).is_empty(),
+        "{requirement}: a trust check that runs past the limit still finishes and trusts the file its digest lists: {finished}"
+    );
+    assert_eq!(
+        finished["limits"],
+        serde_json::json!(["scan-time"]),
+        "{requirement}"
     );
 }
 

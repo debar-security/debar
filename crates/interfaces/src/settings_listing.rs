@@ -45,6 +45,9 @@ fn description(entry: &EffectiveSetting) -> String {
             let _ = writeln!(text, "#   bounds: {bounds}");
             let _ = writeln!(text, "#   sizing: {sizing}");
         }
+        Bound::Grant { grants } => {
+            let _ = writeln!(text, "#   grants: {grants}");
+        }
         Bound::NotABound => {}
     }
     let per_request = match setting.per_request {

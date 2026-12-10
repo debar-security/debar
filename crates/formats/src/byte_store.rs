@@ -9,6 +9,10 @@ use crate::limits::Limit;
 pub trait ByteStore {
     fn produce(&self) -> Result<Box<dyn Production>, StoreError>;
 
+    fn produce_out_of_memory(&self) -> Result<Box<dyn Production>, StoreError> {
+        self.produce()
+    }
+
     fn memory_it_can_give_back(&self) -> u64;
 
     fn give_back_memory(&self, bytes: u64);
@@ -29,6 +33,8 @@ pub trait Production {
     fn write(&mut self, bytes: &[u8]) -> Result<(), StoreError>;
 
     fn length(&self) -> u64;
+
+    fn kept_whole(&self) -> Result<(), &StoreFault>;
 
     fn finished(self: Box<Self>) -> Rc<dyn ObjectBytes>;
 }
@@ -124,6 +130,10 @@ impl Production for ProducedInMemory {
 
     fn length(&self) -> u64 {
         u64::try_from(self.bytes.len()).unwrap_or(u64::MAX)
+    }
+
+    fn kept_whole(&self) -> Result<(), &StoreFault> {
+        Ok(())
     }
 
     fn finished(self: Box<Self>) -> Rc<dyn ObjectBytes> {

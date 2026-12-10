@@ -124,6 +124,54 @@ Each case is one `##` section with the same fields, in this order:
 - **Proved by**: `specs/executables.lazyspec.md`, "A Windows Executable Whose Icon Is Like An Icon Signature In The Named Groups Is Detected".
 - **Never a false positive because**: the icon Debar detects is in the file, as an extraction independent of Debar shows, and the reference scanner detects that same icon under the same signature names and class when an ordinary executable holds it. The proof, run on both of the reference scanner's builds, is recorded in the study folder. Admitted by the owner's decision on pull request #209.
 
+## A signature naming a digest or signature algorithm Debar does not know never trusts
+
+- **Debar reports**: the detections of a Windows executable whose Authenticode signature would verify through a trusting certificate rule but names a digest algorithm other than MD5, SHA-1, SHA-256, SHA-384 or SHA-512 in its signed data, signer, countersignature or signed content, or a signature algorithm other than RSA over one of those in its signer, countersignature or certificates.
+- **The reference scanner reports**: `OK` for the same file when the rest of the signature verifies.
+- **Settings that matter**: trusting certificate rules (`.crb`).
+- **Proved by**: `specs/executable-signatures.lazyspec.md`, "A Windows Executable Whose Signature Verifies Through A Trusting Rule Is Trusted And Not Scanned".
+- **Never a false positive because**: the detections are of signatures matching the file as written, and the reference scanner makes them for the same file without a trusting rule. Blocking is unchanged: a certificate naming an unknown algorithm is still read and blocked. The reference trusts such a file, and its one option that removes that trust (`--nocerts`, `DisableCertCheck`) turns every certificate check off with it, so the same-trust proof Constitution §1 asks for cannot come from the reference: this kind is admitted by the owner's decision on pull request #226 as coming from a reference defect no option lifts, and the proof owed for each detection of it (the content shown in the file by an extraction independent of Debar, and the reference detecting that content with the same trust and context) is outstanding.
+
+## A trusting rule issues no certificate whose validity starts before the rule's
+
+- **Debar reports**: the detections of a Windows executable whose Authenticode chain reaches a trusting certificate rule only through a certificate the rule signed, when that certificate's validity starts before the rule's own start date.
+- **The reference scanner reports**: `OK` for the same file when the rest of the signature verifies.
+- **Settings that matter**: trusting certificate rules (`.crb`) that give a start date.
+- **Proved by**: `specs/executable-signatures.lazyspec.md`, "A Windows Executable Whose Signature Verifies Through A Trusting Rule Is Trusted And Not Scanned".
+- **Never a false positive because**: the detections are of signatures matching the file as written, and the reference scanner makes them for the same file without a trusting rule. A rule that leaves its start date empty is unaffected. The reference trusts such a file, and its one option that removes that trust (`--nocerts`, `DisableCertCheck`) turns every certificate check off with it, so the same-trust proof Constitution §1 asks for cannot come from the reference: this kind is admitted by the supervisor's decision on pull request #226, under the owner's secure-defaults rule, and the proof owed for each detection of it (the content shown in the file by an extraction independent of Debar, and the reference detecting that content with the same trust and context) is outstanding.
+
+## A countersignature counts only within the time-stamping certificate's own validity
+
+- **Debar reports**: the detections of a Windows executable whose signature is trusted only through a legacy countersignature whose signing time falls outside the time-stamping certificate's own validity.
+- **The reference scanner reports**: `OK` for the same file when the signing time falls within the signer's validity and the countersignature verifies.
+- **Settings that matter**: trusting certificate rules (`.crb`) that trust a time-stamping certificate.
+- **Proved by**: `specs/executable-signatures.lazyspec.md`, "An Executable's Signer Must Be Valid At The Validity Moment".
+- **Never a false positive because**: the detections are of signatures matching the file as written, and the reference scanner makes them for the same file without a trusting rule. The reference trusts such a file, and its one option that removes that trust (`--nocerts`, `DisableCertCheck`) turns every certificate check off with it, so the same-trust proof Constitution §1 asks for cannot come from the reference: this kind is admitted by the supervisor's decision on pull request #226, under the owner's secure-defaults rule, and the proof owed for each detection of it (the content shown in the file by an extraction independent of Debar, and the reference detecting that content with the same trust and context) is outstanding.
+
+## A trusted executable's certificate table is scanned, and one holding more than its signature is not trusted
+
+- **Debar reports**: the detections of a Windows executable whose Authenticode signature verifies through a trusting certificate rule when its certificate table holds anything a signature detects, including bytes the signature does not cover, such as revocation lists, unsigned attributes or other unsigned elements of the signed data; the whole table is scanned as an object inside the executable before the signature may trust it. It also reports the detections of such an executable whose table declares a length that neither equals the security directory entry's size nor rounds up to it at a multiple of 8, or holds more than 7 zero bytes of alignment after the signature.
+- **The reference scanner reports**: `OK` for the same file when the signature verifies through a trusting certificate rule.
+- **Settings that matter**: trusting certificate rules (`.crb`); `matching.certificate-trust`; `limits.certificate-trust-time`, which the table's scan counts against; the limits, since a table the limits refuse to scan leaves the executable untrusted.
+- **Proved by**: `specs/executable-signatures.lazyspec.md`, "A Trusted Executable's Certificate Table Is Still Scanned" and "An Executable Is Trusted Only When Its Certificate Table Holds Nothing But Its Signature".
+- **Never a false positive because**: the detections are of signatures matching the file as written, and the reference scanner makes them for the same file without a trusting rule; the bytes they are found in are outside what the signature covers, so its trust says nothing about them. The reference trusts such a file, and its one option that removes that trust (`--nocerts`, `DisableCertCheck`) turns every certificate check off with it, so the same-trust proof Constitution §1 asks for cannot come from the reference: this kind is admitted by the owner's decision on pull request #226 as coming from a reference defect no option lifts, and the proof owed for each detection of it (the table's content shown in the file by an extraction independent of Debar, and the reference detecting that content with the same trust and context) is outstanding.
+
+## An executable Debar would have to decode again is never trusted
+
+- **Debar reports**: in native mode, the detections of a signed Windows executable nested in another file, such as a stream of a PDF document, when Debar does not hold its decoded content and would have to decode it again to read it once more. Such an executable is scanned exactly as with `matching.certificate-trust` off, even when its Authenticode signature verifies through a trusting certificate rule.
+- **The reference scanner reports**: `OK` for that executable's content when its signature verifies through a trusting certificate rule.
+- **Settings that matter**: `memory.produced-bytes`, when it leaves no room to hold the decoded executable; trusting certificate rules (`.crb`); `matching.certificate-trust`.
+- **Proved by**: the tests `an_executable_whose_bytes_are_produced_again_is_never_judged_for_trust` in `crates/scan/tests/signature_trust.rs` and `an_executable_in_a_stream_produced_again_is_scanned_as_with_trust_off` in `acceptance/tests/executable_signatures_lazyspec.rs`; no requirement of its own.
+- **Never a false positive because**: the detections are of signatures matching the executable's content as written, and the reference scanner makes them for the same content without a trusting rule. With a `memory.produced-bytes` large enough to hold the executable, Debar trusts it as the reference does. The proof of each such detection with the same trust and context (Constitution §1) is outstanding, as for the other trust kinds on this page.
+
+## An executable whose signature's judgement does not fit `memory.signature-trust` is never trusted
+
+- **Debar reports**: in native mode, the detections of a signed Windows executable, at top level or nested, when judging its signature needs more memory than `memory.signature-trust`, with that limit named. Such an executable is scanned as with `matching.certificate-trust` off, whole, so one with no detection is still nothing found, with the limit named beside it.
+- **The reference scanner reports**: `OK` for the same file when its signature verifies through a trusting certificate rule.
+- **Settings that matter**: `memory.signature-trust`; trusting certificate rules (`.crb`); `matching.certificate-trust`. `memory.produced-bytes` does not change it.
+- **Proved by**: `specs/executable-signatures.lazyspec.md`, "Reading An Executable's Signature Holds Memory That Does Not Grow With The Signature", and `specs/start-and-memory.lazyspec.md`, "What A Signature Sees Does Not Depend On How Many Produced Bytes Are Held".
+- **Never a false positive because**: the detections are of signatures matching the file as written, and the reference scanner makes them for the same file without a trusting rule. With the default `memory.signature-trust`, which is over 50 times what the largest real signatures measured need, Debar trusts the file as the reference does. The proof of each such detection with the same trust and context (Constitution §1) is outstanding, as for the other trust kinds on this page.
+
 ## A RAR marker in the last bytes of the first 2 MiB is named
 
 - **Debar reports**: in native mode, not wholly scanned, naming `damaged-structure`, for an object that starts with `Rar!` but not with a marker and holds a marker that starts in the last 16 bytes of the first 2 MiB and lies wholly within them. The archive is not read.

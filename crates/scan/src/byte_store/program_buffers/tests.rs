@@ -30,6 +30,7 @@ fn settings(most_held: u64) -> KeptBytesSettings {
         refused_past: None,
         most_buffer_bytes: None,
         largest_buffer: None,
+        most_chunks_spilled: None,
     }
 }
 

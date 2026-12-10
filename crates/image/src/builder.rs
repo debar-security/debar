@@ -3,7 +3,7 @@ use std::fmt;
 
 use sha2::{Digest as _, Sha256};
 use zerocopy::IntoBytes;
-use zerocopy::little_endian::{U32, U64};
+use zerocopy::little_endian::{I64, U32, U64};
 
 use crate::byte_rarity::{MatchedContent, rarity_of};
 use crate::certificate_rules::{self, CertificateRule};
@@ -1412,6 +1412,8 @@ fn databases_section(databases: &[DatabaseRecord]) -> Result<Section, BuildError
             declared_signature_count: U32::new(database.declared_signature_count),
             functionality_level: U32::new(database.functionality_level),
             provenance: U32::new(provenance_code(database.provenance)),
+            built_recorded: U32::new(u32::from(database.built.is_some())),
+            built: I64::new(database.built.map_or(0, |built| built.0)),
         };
         bytes.extend_from_slice(entry.as_bytes());
     }

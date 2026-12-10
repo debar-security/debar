@@ -7,7 +7,7 @@ use debar_platform::spill::{
     ChunkPlace, PAGE_BYTES, PAGES_PER_CHUNK, PageInChunk, Seal, Slot, SpilledContent,
 };
 
-use super::{MEMORY_THE_STORE_WORKS_IN, OpeningFailure, Stack, opened_from_the_spill, widened};
+use super::{OpeningFailure, Stack, opened_from_the_spill, widened};
 
 pub const BUFFER_PAGES_KEPT_OPEN: usize = 16;
 const PAGE_LENGTH: u64 = widened(PAGE_BYTES);
@@ -333,9 +333,17 @@ impl Stack {
         if self.buffers.slots.len() <= chunk {
             self.buffers.slots.resize(chunk.saturating_add(1), None);
         }
+        if let Some(Some(slot)) = self.buffers.slots.get(chunk) {
+            return Ok(*slot);
+        }
+        if self.chunks_the_spill_can_still_take() == 0 {
+            return Err(StoreError::Refused(Limit::SpillSpace));
+        }
         let spilled = self.spilled.as_deref_mut().ok_or_else(not_held)?;
+        let slot = spilled.slots.take();
         let held = self.buffers.slots.get_mut(chunk).ok_or_else(not_held)?;
-        Ok(*held.get_or_insert_with(|| spilled.slots.take()))
+        *held = Some(slot);
+        Ok(slot)
     }
 
     fn opened_from_its_slot(
@@ -361,7 +369,6 @@ impl Stack {
             self.held
                 .bytes()
                 .checked_add(PAGE_LENGTH)
-                .and_then(|held| held.checked_add(MEMORY_THE_STORE_WORKS_IN))
                 .is_some_and(|held| held <= most)
         })
     }
