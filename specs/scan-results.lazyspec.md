@@ -13,7 +13,7 @@ What `debar scan --image IMAGE PATH...` writes for each file it scans, and how i
 - Each regular file named, and each regular file under a directory named, gets one result.
 - A result is written, and reaches whoever reads the output, as soon as its file is scanned, while later files are still being scanned.
 - With `output.format` `json-lines`, or `auto` when standard output is not a terminal, each result is one line holding one JSON object.
-- With `output.format` `text`, each result is one line starting with the file's path and ending with the image and the settings digest.
+- With `output.format` `text`, each result is one line starting with the file's path and ending with the image, the settings digest and the confinement in force.
 
 ## A Result Names The File, Its Verdict, Its Detections, Its Findings, The Image And The Settings
 

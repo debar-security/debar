@@ -224,6 +224,8 @@ fn provenance() -> Provenance {
     Provenance {
         image: String::new(),
         settings: String::new(),
+        confinement: debar_platform::process::ConfinementInForce::Unconfined,
+        newer_image_refused: None,
     }
 }
 

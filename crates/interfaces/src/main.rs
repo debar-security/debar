@@ -16,6 +16,10 @@ use debar::{
 };
 use debar_matching::UnwantedCategories;
 use debar_platform::command_line::{arguments, environment_variables};
+use debar_platform::process::{
+    Confinement, InheritedDescriptors, MissingFilter, ScannerReach,
+    close_the_inherited_descriptors, confine_this_scanner,
+};
 use debar_platform::threads::ThreadCount;
 use debar_scan::{
     DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS, DeepestLevel, Facts, Limits, Matching,
@@ -43,7 +47,13 @@ const SCAN_USAGE: &str = "usage: debar scan [--image IMAGE] [--settings-file FIL
   given as debar settings takes them. A link or an entry that is not a file met inside a\n\
   directory gets a skipped record. Exits 1 when any file is detected; otherwise 3 when any file\n\
   could not be scanned; otherwise 2 when any is incomplete; otherwise 0. Exits 4 when the\n\
-  options, the settings or the image are refused, and 5 when the results cannot be written.";
+  options, the settings or the image are refused, or when this system cannot confine the scan\n\
+  while confinement.required is on, and 5 when the results cannot be written. On Linux with\n\
+  Landlock and seccomp, it closes the descriptors it inherited beyond the standard streams and,\n\
+  once its image is mapped, starts no program, opens no socket and reaches no file but those\n\
+  under the image's directory and the paths named, read only, and its own private directory in\n\
+  spill.directory. Where the system offers less, it refuses to start unless confinement.required\n\
+  is off.";
 
 const UPDATE_USAGE: &str = "usage: debar update --from FOLDER [--replace-unaccounted-image] [--settings-file FILE]\n\
                     [--SCOPE.SETTING=VALUE]...\n\
@@ -344,11 +354,18 @@ fn scan_request_from(mut options: &[OsString]) -> Result<ScanRequest, String> {
 
 const IMAGE_OPTION: &str = "--image";
 
-fn scan_command(options: &[OsString]) -> ExitCode {
-    let (image_path, given, paths) = match scan_request_from(options) {
+type ScanAsked = (
+    Option<PathBuf>,
+    GivenSettings,
+    Vec<PathBuf>,
+    InheritedDescriptors,
+);
+
+fn scan_asked_with_only_the_standard_streams(options: &[OsString]) -> Result<ScanAsked, ExitCode> {
+    let asked = match scan_request_from(options) {
         Ok(ScanRequest::Help) => {
             println!("{SCAN_USAGE}");
-            return ExitCode::SUCCESS;
+            return Err(ExitCode::SUCCESS);
         }
         Ok(ScanRequest::Scan {
             image,
@@ -357,9 +374,30 @@ fn scan_command(options: &[OsString]) -> ExitCode {
         }) => (image, given, paths),
         Err(refusal) => {
             eprintln!("debar: {refusal}\n{SCAN_USAGE}");
-            return ExitCode::from(SETTINGS_REFUSED);
+            return Err(ExitCode::from(SETTINGS_REFUSED));
         }
     };
+    let (image, given, paths) = asked;
+    let kept: Vec<PathBuf> = paths
+        .iter()
+        .chain(given.settings_file.as_ref())
+        .cloned()
+        .collect();
+    match close_the_inherited_descriptors(&kept) {
+        Ok(inherited) => Ok((image, given, paths, inherited)),
+        Err(error) => {
+            eprintln!("debar: {}", terminal_safe(&error.to_string()));
+            Err(ExitCode::from(SETTINGS_REFUSED))
+        }
+    }
+}
+
+fn scan_command(options: &[OsString]) -> ExitCode {
+    let (image_path, given, paths, inherited) =
+        match scan_asked_with_only_the_standard_streams(options) {
+            Ok(asked) => asked,
+            Err(ended) => return ended,
+        };
     let effective = match EffectiveSettings::from_given(&given) {
         Ok(effective) => effective,
         Err(error) => {
@@ -426,6 +464,10 @@ fn scan_command(options: &[OsString]) -> ExitCode {
             }
         }
     };
+    if let Err(refused) = confine_the_scan(&scanner, &paths, &inherited) {
+        eprintln!("debar: {}", terminal_safe(&refused));
+        return ExitCode::from(SETTINGS_REFUSED);
+    }
     let walk_ended = per_scan.scan_paths(paths, written, |result, _| fold(result));
     let end = match (walk_ended, unwritable) {
         (_, Some(error)) => {
@@ -439,6 +481,81 @@ fn scan_command(options: &[OsString]) -> ExitCode {
         (Ok(()), None) => ScanEnd::Finished,
     };
     ExitCode::from(scan_exit_code(worst.get(), end))
+}
+
+fn confine_the_scan(
+    scanner: &Scanner,
+    paths: &[PathBuf],
+    inherited: &InheritedDescriptors,
+) -> Result<(), String> {
+    let process = scanner.settings().command_settings();
+    let image_directory = directory_holding(scanner.image().path());
+    let private_spill_directory = match scanner.make_the_private_spill_directory() {
+        Ok(private) => Some(private),
+        Err(error) => {
+            eprintln!(
+                "debar: {}; a file whose scan needs the spill is not scanned whole",
+                terminal_safe(&error.to_string())
+            );
+            None
+        }
+    };
+    let reach = ScannerReach {
+        image_directory: &image_directory,
+        private_spill_directory: private_spill_directory.as_ref(),
+        named: paths,
+        inherited,
+        confinement_required: process.confinement_required,
+    };
+    if let InheritedDescriptors::LeftOpen { reason } = inherited {
+        eprintln!("debar: {}", terminal_safe(reason));
+    }
+    match confine_this_scanner(&reach) {
+        Ok(Confinement::Whole { .. }) => Ok(()),
+        Ok(Confinement::Unconfined { missing }) if process.confinement_required => Err(format!(
+            "refusing to scan unconfined: its confinement lacks {}; set confinement.required to false to scan unconfined",
+            missing_filters(&missing)
+        )),
+        Ok(Confinement::Unconfined { missing }) => {
+            eprintln!(
+                "debar: scanning unconfined, as confinement.required is off: its confinement lacks {}",
+                missing_filters(&missing)
+            );
+            Ok(())
+        }
+        Err(error) if process.confinement_required => Err(format!(
+            "refusing to scan unconfined: {error}; set confinement.required to false to scan unconfined"
+        )),
+        Err(error) => {
+            eprintln!(
+                "debar: scanning unconfined, as confinement.required is off: {}",
+                terminal_safe(&error.to_string())
+            );
+            Ok(())
+        }
+    }
+}
+
+fn directory_holding(path: &Path) -> PathBuf {
+    match path.parent() {
+        Some(parent) if parent.as_os_str().is_empty() => PathBuf::from("."),
+        Some(parent) => parent.to_path_buf(),
+        None => path.to_path_buf(),
+    }
+}
+
+fn missing_filters(missing: &[MissingFilter]) -> String {
+    let names: Vec<&str> = missing
+        .iter()
+        .map(|filter| match filter {
+            MissingFilter::FilesystemRules => "filesystem rules (Landlock)",
+            MissingFilter::SystemCallFilter => "a system call filter (seccomp)",
+            MissingFilter::InheritedDescriptorClosing => {
+                "a way to close the descriptors it inherited"
+            }
+        })
+        .collect();
+    names.join(" and ")
 }
 
 enum UpdateRequest {

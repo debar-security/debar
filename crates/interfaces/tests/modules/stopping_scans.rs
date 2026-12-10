@@ -11,6 +11,7 @@ use debar_image::{
     Placement, RecognitionRank, SignatureGroup, TypingRules,
 };
 use debar_platform::input::InputError;
+use debar_platform::process::ConfinementInForce;
 use debar_platform::threads::ThreadCount;
 use debar_scan::{
     FinishedObject, Limit, ObjectBytes, ObjectObserver, ProcessSpill, ScanReport, ScanSettings,
@@ -332,6 +333,8 @@ impl Scanned {
         let provenance = Provenance {
             image: String::new(),
             settings: String::new(),
+            confinement: ConfinementInForce::Unconfined,
+            newer_image_refused: None,
         };
         serde_json::from_str(&json_line(&result, &provenance)).unwrap()
     }
