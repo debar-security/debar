@@ -226,4 +226,18 @@ fn a_private_file_is_read_only_while_no_other_user_may_read_or_write_it() {
         read_private_file(&link, 64),
         Err(PrivateFileRefused::Unreadable(_))
     ));
+
+    std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let second_name = directory.join("second-name");
+    std::fs::hard_link(&secret, &second_name).unwrap();
+    for name in [&secret, &second_name] {
+        assert!(
+            matches!(
+                read_private_file(name, 64),
+                Err(PrivateFileRefused::MoreThanOneName { links: 2, .. })
+            ),
+            "{}",
+            name.display()
+        );
+    }
 }

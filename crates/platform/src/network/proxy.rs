@@ -125,11 +125,16 @@ mod tests {
     }
 
     #[test]
-    fn credentials_to_a_remote_proxy_over_plain_http_are_refused() {
-        assert!(matches!(
-            Proxy::new(address("http://proxy.example:3128"), Some(credentials())),
-            Err(ProxyRefused::CredentialsInClear { .. })
-        ));
+    fn credentials_to_a_proxy_over_plain_http_not_at_a_loopback_address_are_refused() {
+        for proxy in ["http://proxy.example:3128", "http://localhost:3128"] {
+            assert!(
+                matches!(
+                    Proxy::new(address(proxy), Some(credentials())),
+                    Err(ProxyRefused::CredentialsInClear { .. })
+                ),
+                "{proxy}"
+            );
+        }
     }
 
     #[test]
@@ -138,7 +143,6 @@ mod tests {
             "https://proxy.example:3128",
             "http://127.0.0.1:3128",
             "http://[::1]:3128",
-            "http://localhost:3128",
         ] {
             assert!(
                 Proxy::new(address(proxy), Some(credentials())).is_ok(),

@@ -91,10 +91,11 @@ fn framing(head: &ResponseHead) -> Result<Framing, NetworkError> {
         return Err(NetworkError::BodyFramingNotUnderstood);
     }
     if codings.peek().is_some() {
-        let only_chunked = codings
-            .flat_map(|value| value.split(','))
-            .map(str::trim)
-            .all(|coding| coding.eq_ignore_ascii_case("chunked"));
+        let mut each_coding = codings.flat_map(|value| value.split(',')).map(str::trim);
+        let only_chunked = each_coding
+            .next()
+            .is_some_and(|coding| coding.eq_ignore_ascii_case("chunked"))
+            && each_coding.next().is_none();
         return if only_chunked {
             Ok(Framing::Chunked)
         } else {

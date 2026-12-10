@@ -495,9 +495,15 @@ fn a_body_two_readers_could_frame_differently_is_refused() {
             answering(
                 b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n+5\r\nhello\r\n0\r\n\r\n",
             ),
+            answering(
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked, chunked\r\n\r\n0\r\n\r\n0\r\n\r\n",
+            ),
+            answering(
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+            ),
         ],
     );
-    for _ in 0..4 {
+    for _ in 0..6 {
         let refused = plain_client().get(
             &mirror.address("http", "/daily.cvd"),
             Wanted::Whole,

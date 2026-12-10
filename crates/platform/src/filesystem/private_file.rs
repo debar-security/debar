@@ -17,6 +17,7 @@ pub enum PrivateFileRefused {
     NotAFile { path: PathBuf },
     OwnedByAnotherUser { path: PathBuf, owner: u32 },
     OpenToOthers { path: PathBuf, mode: u32 },
+    MoreThanOneName { path: PathBuf, links: u64 },
     LargerThan { path: PathBuf, most_bytes: u64 },
 }
 
@@ -35,6 +36,11 @@ impl fmt::Display for PrivateFileRefused {
             Self::OpenToOthers { path, mode } => write!(
                 formatter,
                 "{} has permissions {mode:o}, so other users could read or write it",
+                path.display()
+            ),
+            Self::MoreThanOneName { path, links } => write!(
+                formatter,
+                "{} has {links} names, so it may be another file linked here",
                 path.display()
             ),
             Self::LargerThan { path, most_bytes } => write!(
@@ -69,6 +75,12 @@ pub fn read_private_file(
         return Err(PrivateFileRefused::OwnedByAnotherUser {
             path: path.to_path_buf(),
             owner: metadata.uid(),
+        });
+    }
+    if metadata.nlink() != 1 {
+        return Err(PrivateFileRefused::MoreThanOneName {
+            path: path.to_path_buf(),
+            links: metadata.nlink(),
         });
     }
     let mode = metadata.mode() & 0o7777;

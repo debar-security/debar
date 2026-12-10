@@ -37,7 +37,7 @@ impl Host {
     #[must_use]
     pub fn is_loopback(&self) -> bool {
         match self {
-            Self::Name(name) => name.eq_ignore_ascii_case("localhost"),
+            Self::Name(_) => false,
             Self::Address(address) => address.is_loopback(),
         }
     }
@@ -67,6 +67,7 @@ pub enum WebAddressRefused {
     NotHttpOrHttps,
     CarriesCredentials,
     CarriesAFragment,
+    CarriesAQuery,
     NoHost,
     HostNotUnderstood,
     PortNotANumber,
@@ -84,6 +85,7 @@ impl fmt::Display for WebAddressRefused {
                 "carries a user or password, which is never sent in an address"
             ),
             Self::CarriesAFragment => write!(formatter, "carries a fragment (#)"),
+            Self::CarriesAQuery => write!(formatter, "carries a query (?)"),
             Self::NoHost => write!(formatter, "names no host"),
             Self::HostNotUnderstood => write!(formatter, "names a host that is not understood"),
             Self::PortNotANumber => write!(formatter, "names a port that is not a number"),
@@ -103,6 +105,11 @@ impl std::error::Error for WebAddressRefused {}
 
 impl WebAddress {
     pub fn parse(text: &str) -> Result<Self, WebAddressRefused> {
+        refuse_a_query(text)?;
+        Self::parse_with_any_query(text)
+    }
+
+    fn parse_with_any_query(text: &str) -> Result<Self, WebAddressRefused> {
         refuse_unsafe_text(text)?;
         let (scheme, rest) = if let Some(rest) = strip_prefix_ignoring_case(text, "https://") {
             (Scheme::Https, rest)
@@ -135,7 +142,7 @@ impl WebAddress {
                 ..self.clone()
             });
         }
-        match Self::parse(location) {
+        match Self::parse_with_any_query(location) {
             Err(WebAddressRefused::NotHttpOrHttps) => Err(WebAddressRefused::NotAbsoluteOrRooted),
             parsed => parsed,
         }
@@ -147,6 +154,7 @@ impl WebAddress {
             path.push('/');
         }
         path.push_str(file_name);
+        refuse_a_query(file_name)?;
         refuse_unsafe_text(&path)?;
         Ok(Self {
             path,
@@ -212,6 +220,13 @@ fn refuse_unsafe_text(text: &str) -> Result<(), WebAddressRefused> {
     }
     if text.contains('#') {
         return Err(WebAddressRefused::CarriesAFragment);
+    }
+    Ok(())
+}
+
+fn refuse_a_query(text: &str) -> Result<(), WebAddressRefused> {
+    if text.contains('?') {
+        return Err(WebAddressRefused::CarriesAQuery);
     }
     Ok(())
 }
@@ -297,6 +312,12 @@ mod tests {
         let address = WebAddress::parse("http://[::1]").unwrap();
         assert_eq!(address.port(), 80);
         assert!(address.host().is_loopback());
+        assert!(
+            !WebAddress::parse("http://localhost/")
+                .unwrap()
+                .host()
+                .is_loopback()
+        );
         assert_eq!(
             address.with_file("main.cvd").unwrap().to_string(),
             "http://[::1]/main.cvd"
@@ -314,6 +335,7 @@ mod tests {
             ("main\0.cvd", WebAddressRefused::UnsafeCharacter),
             ("main cvd", WebAddressRefused::UnsafeCharacter),
             ("main.cvd#part", WebAddressRefused::CarriesAFragment),
+            ("main.cvd?x=1", WebAddressRefused::CarriesAQuery),
         ] {
             assert_eq!(address.with_file(name), Err(refused), "{name:?}");
         }
@@ -333,6 +355,11 @@ mod tests {
                 WebAddressRefused::CarriesCredentials,
             ),
             ("http://mirror/#part", WebAddressRefused::CarriesAFragment),
+            (
+                "http://mirror/databases?x=1",
+                WebAddressRefused::CarriesAQuery,
+            ),
+            ("http://mirror?x=1", WebAddressRefused::CarriesAQuery),
             ("ftp://mirror/", WebAddressRefused::NotHttpOrHttps),
             ("http://mirror/a b", WebAddressRefused::UnsafeCharacter),
             ("http://mirror:0/", WebAddressRefused::PortNotANumber),
