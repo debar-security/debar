@@ -931,3 +931,63 @@ fn records_asking_for_no_entries_again_and_again_still_reach_the_member_after_th
 
     assert_eq!(names_reported(&report), ["Test.Later"], "{report:?}");
 }
+
+#[test]
+fn a_member_kept_beyond_the_reference_reaches_matching_within_the_extra_size_and_no_copy_of_it_exceeds_it()
+ {
+    const STORE_CHUNK: u64 = 128 * 1024;
+    const EXTRA_SIZE: u64 = 4 * STORE_CHUNK;
+    const MEMBER_LENGTH: usize = 300 * 1024;
+    let mut member = vec![b'.'; MEMBER_LENGTH];
+    member[MEMBER_LENGTH - BEYOND_BODY.len()..].copy_from_slice(BEYOND_BODY);
+    let container = ContainerWriter::new()
+        .kept_beyond_the_reference(&member)
+        .end()
+        .finish();
+    let mut builder = test_container_image_builder().unwrap();
+    add_body(&mut builder, "Test.Beyond", BEYOND_BODY).unwrap();
+    let image = builder.finish().unwrap();
+    let image = Image::open(&image).unwrap();
+    let defaults = ScanSettings::default();
+    let settings = ScanSettings {
+        matching: Matching::EveryMatch,
+        limits: Limits {
+            extra_content: ExtraContentLimits {
+                most_bytes_held: EXTRA_SIZE,
+                ..defaults.limits.extra_content
+            },
+            ..defaults.limits
+        },
+        ..defaults
+    };
+    let modules: &[&dyn FormatModule] = &[&TEST_CONTAINER_MODULE];
+
+    let report = scan_with_modules(
+        &image,
+        &Held(&container),
+        &settings,
+        FormatModules::new(modules),
+        &mut Unobserved,
+    );
+
+    assert!(
+        report
+            .reported
+            .iter()
+            .any(|reported| reported.name == "Test.Beyond" && reported.layer.0 != 0),
+        "{report:?}"
+    );
+    assert!(
+        report
+            .limits
+            .iter()
+            .all(|event| event.limit != Limit::ExtraSize),
+        "{report:?}"
+    );
+    assert!(report.most_extra_bytes_held > 0);
+    assert!(
+        report.most_extra_bytes_held <= EXTRA_SIZE,
+        "{} held beyond the reference at most, against {EXTRA_SIZE}",
+        report.most_extra_bytes_held
+    );
+}

@@ -215,7 +215,6 @@ fn scan_stopped_by(
         unproved_extra_content,
         content: Content::Required,
         waiting: VecDeque::new(),
-        extra_bytes_waiting: 0,
         layers,
         reported: Vec::new(),
         detections_made: 0,
@@ -357,7 +356,10 @@ const fn ends_the_scan(content: Content, limit: Limit) -> bool {
 }
 
 enum QueueCopy<'o> {
-    Held { bytes: Object<'o>, length: u64 },
+    Held {
+        bytes: Object<'o>,
+        room: ChargedRoom,
+    },
     LeftOut(Limit),
 }
 
@@ -381,7 +383,7 @@ struct WaitingObject<'o> {
     arrival: Arrival,
     kind: Option<ObjectKind>,
     bytes: Object<'o>,
-    bytes_held: u64,
+    room: Option<ChargedRoom>,
     place: Rc<PlaceInTheTree>,
 }
 
@@ -395,7 +397,6 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     unproved_extra_content: UnprovedExtraContent,
     content: Content,
     waiting: VecDeque<WaitingObject<'o>>,
-    extra_bytes_waiting: u64,
     layers: Layers<'o>,
     reported: Vec<Reported>,
     detections_made: usize,
@@ -462,14 +463,12 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn each_waiting_object_scanned(&mut self) -> Result<Flow, ScanFailure> {
-        while let Some(waiting) = self.waiting.pop_front() {
-            let held_while_scanned = ChargedRoom::charged_to(self.held(), self.extra_bytes_waiting);
-            let bytes_held = waiting.bytes_held;
+        while let Some(mut waiting) = self.waiting.pop_front() {
+            let held_while_scanned = waiting.room.take();
             let parent = waiting.place.parent();
             let scanned = self.waiting_object_scanned(waiting);
             let scanned = self.stopped_if_the_work_was_spent(scanned);
             drop(held_while_scanned);
-            self.extra_bytes_waiting = self.extra_bytes_waiting.saturating_sub(bytes_held);
             match scanned {
                 Ok(Flow::Abort) => return Ok(Flow::Abort),
                 Ok(Flow::Continue) => {}
@@ -680,11 +679,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             }
         }
         let bytes = bytes.read_again_and_metered_by(work.clone());
-        let (bytes, bytes_held) = if bytes.lies_in_the_scanned_input() {
-            (bytes, 0)
+        let (bytes, room) = if bytes.lies_in_the_scanned_input() || bytes.is_a_whole_kept_unit() {
+            (bytes, None)
         } else {
             match self.held_while_it_waits(&bytes, &work)? {
-                QueueCopy::Held { bytes, length } => (bytes, length),
+                QueueCopy::Held { bytes, room } => (bytes, Some(room)),
                 QueueCopy::LeftOut(limit) => {
                     self.left_out_of_the_queue(limit, parent);
                     return Ok(());
@@ -693,12 +692,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         };
         drop(held);
         self.layers.mark_each_from_the_current_up_not_to_be_cached();
-        self.extra_bytes_waiting = self.extra_bytes_waiting.saturating_add(bytes_held);
         self.waiting.push_back(WaitingObject {
             arrival,
             kind,
             bytes,
-            bytes_held,
+            room,
             place: Rc::new(self.layers.place_of_a_child()),
         });
         self.observer.extra_content_waiting(self.waiting.len());
@@ -733,15 +731,16 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             .limits
             .extra_content
             .most_bytes_held
-            .saturating_sub(self.extra_bytes_waiting);
+            .saturating_sub(self.held_beyond_the_reference.bytes());
         let Some(size) = usize::try_from(length).ok().filter(|_| length <= room) else {
             return Ok(QueueCopy::LeftOut(Limit::ExtraSize));
         };
+        let room = ChargedRoom::charged_to(&self.held_beyond_the_reference, length);
         let mut held = vec![0u8; size];
         match bytes.read_at(0, &mut held) {
             Ok(()) => Ok(QueueCopy::Held {
                 bytes: Object::held(held, work.clone()),
-                length,
+                room,
             }),
             Err(error) => extra_content_left_out_by(error.into()).map(QueueCopy::LeftOut),
         }
@@ -2346,6 +2345,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 .work_spent()
                 .saturating_add(self.extra_work.spent()),
             pages_opened_from_the_spill: self.kept.pages_opened_from_the_spill(),
+            most_extra_bytes_held: self.held_beyond_the_reference.most_bytes(),
         }
     }
 

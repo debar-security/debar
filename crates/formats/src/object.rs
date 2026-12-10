@@ -19,6 +19,7 @@ pub struct Object<'o> {
 enum Source {
     ScannedInput,
     Positional,
+    Kept,
     Regenerated,
 }
 
@@ -39,7 +40,7 @@ impl<'o> Object<'o> {
 
     #[must_use]
     pub fn kept(bytes: Rc<dyn ObjectBytes>, work: WorkMeter) -> Self {
-        Self::whole(bytes, Source::Positional, work)
+        Self::whole(bytes, Source::Kept, work)
     }
 
     #[must_use]
@@ -81,6 +82,11 @@ impl<'o> Object<'o> {
     #[must_use]
     pub fn is_regenerated(&self) -> bool {
         self.source == Source::Regenerated
+    }
+
+    #[must_use]
+    pub fn is_a_whole_kept_unit(&self) -> bool {
+        self.source == Source::Kept && self.start == 0 && self.length == self.whole.length()
     }
 
     #[must_use]
