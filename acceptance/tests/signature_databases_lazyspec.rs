@@ -5,9 +5,9 @@ use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
 
 use acceptance::{
-    comparison_report, compile, detections, lowercase_hex, members_of_pinned_databases,
-    official_image, pinned_databases, release_binaries, scratch_directory, target_directory,
-    write_file,
+    comparison_report, comparison_report_with, compile, detections, lowercase_hex,
+    members_of_pinned_databases, official_image, pinned_databases, release_binaries,
+    scratch_directory, target_directory, write_file,
 };
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
@@ -759,12 +759,18 @@ fn every_signature_program_in_the_pinned_databases_is_verified_and_compiled_into
         b"X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*",
     )
     .unwrap();
-    let report = comparison_report(&compiled.image, &input, &directory).unwrap();
-    assert!(
-        !detections(&report)
-            .iter()
-            .any(|name| name == "Eicar-Signature"),
-        "{REQUIREMENT}: a program's trigger reports no detection of its own"
+    let report =
+        comparison_report_with(&compiled.image, &["--every-match"], &input, &directory).unwrap();
+    let mut reported = detections(&report);
+    reported.sort();
+    assert_eq!(
+        reported,
+        [
+            "Eicar-Signature",
+            "Eicar-Test-Signature",
+            "Eicar-Test-Signature"
+        ],
+        "{REQUIREMENT}: the compiled program 6327695.cbc runs where its trigger matches and names what it finds, beside the two hash entries"
     );
 }
 
