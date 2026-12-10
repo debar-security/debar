@@ -36,6 +36,8 @@ What a program linking the `debar` crate observes: a `Scanner` over an image and
 - A setting `debar settings --describe` marks as settable per request may be set for one scan; any other is refused, naming it.
 - A bound set for one scan may be at most the process's own; a larger one, or `unbounded` where the process's is bounded, is refused, naming the setting and the process's value.
 - A tighter bound applies to that scan alone, and changes its settings digest.
+- `matching.certificate-trust` may be turned off for one scan, never on where the process's is off; that is refused, naming the setting and the process's value.
+- `matching.certificate-validity-time` is the process's alone; setting it for one scan is refused, naming it.
 - Settings for one scan are taken from one scanner and scan only through it, under its own image and settings.
 
 ## The Library Reports Each Detection As Made, Beside The Set Of Names

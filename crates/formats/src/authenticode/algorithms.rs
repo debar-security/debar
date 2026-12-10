@@ -18,7 +18,6 @@ const SHA256: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01];
 const SHA384: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x02];
 const SHA512: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x03];
 
-#[expect(clippy::enum_variant_names)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SignatureAlgorithm {
     Sha1WithRsa,
@@ -28,6 +27,7 @@ pub enum SignatureAlgorithm {
     Sha256WithRsa,
     Sha384WithRsa,
     Sha512WithRsa,
+    Unknown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,11 +76,21 @@ pub fn signature_algorithm(
     encoded: &Encoded<'_>,
     cursor: &mut Cursor,
 ) -> Reading<SignatureAlgorithm> {
-    one_of_or_the_last(encoded, cursor, &SIGNATURE_ALGORITHMS)
+    Ok(known_in(encoded, cursor, &SIGNATURE_ALGORITHMS)?.unwrap_or(SignatureAlgorithm::Unknown))
 }
 
-pub fn digest_algorithm(encoded: &Encoded<'_>, cursor: &mut Cursor) -> Reading<DigestAlgorithm> {
-    one_of_or_the_last(encoded, cursor, &DIGEST_ALGORITHMS)
+pub fn listed_digest_algorithm_if_known(
+    encoded: &Encoded<'_>,
+    cursor: &mut Cursor,
+) -> Reading<Option<DigestAlgorithm>> {
+    known_in(encoded, cursor, &DIGEST_ALGORITHMS)
+}
+
+pub fn known_digest_algorithm(
+    encoded: &Encoded<'_>,
+    cursor: &mut Cursor,
+) -> Reading<DigestAlgorithm> {
+    known_in(encoded, cursor, &DIGEST_ALGORITHMS)?.ok_or(Unread::Structure)
 }
 
 pub fn expect_algorithm(
@@ -93,17 +103,17 @@ pub fn expect_algorithm(
     nothing_but_an_optional_null(encoded, &mut parameters)
 }
 
-fn one_of_or_the_last<A: Copy>(
+fn known_in<A: Copy>(
     encoded: &Encoded<'_>,
     cursor: &mut Cursor,
     known: &[(&[u8], A)],
-) -> Reading<A> {
+) -> Reading<Option<A>> {
     let mut parameters = algorithm_identifier(encoded, cursor)?;
     let identifier = encoded.expect(&mut parameters, OBJECT_ID)?;
-    if identifier.contents.length == 0 {
+    let length = identifier.contents.length;
+    if length == 0 {
         return Err(Unread::Structure);
     }
-    let length = identifier.contents.length;
     let written = if known
         .iter()
         .any(|(candidate, _)| u64::try_from(candidate.len()).ok() == Some(length))
@@ -112,16 +122,14 @@ fn one_of_or_the_last<A: Copy>(
     } else {
         None
     };
-    let (_, algorithm) = written
-        .and_then(|written| {
-            known
-                .iter()
-                .find(|(candidate, _)| *candidate == written.as_slice())
-        })
-        .or_else(|| known.last())
-        .ok_or(Unread::Structure)?;
+    let found = written.and_then(|written| {
+        known
+            .iter()
+            .find(|(candidate, _)| *candidate == written.as_slice())
+            .map(|(_, algorithm)| *algorithm)
+    });
     nothing_but_an_optional_null(encoded, &mut parameters)?;
-    Ok(*algorithm)
+    Ok(found)
 }
 
 fn algorithm_identifier(encoded: &Encoded<'_>, cursor: &mut Cursor) -> Reading<Cursor> {

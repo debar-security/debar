@@ -35,6 +35,7 @@ pub struct MadeOrder(pub(crate) usize);
 pub struct LimitEvent {
     pub limit: Limit,
     pub layer: LayerId,
+    pub declined_trust_only: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,6 +120,55 @@ impl ScanFailure {
             Self::Input(InputError::WorkSpent)
                 | Self::Patterns(PatternScanError::Input(InputError::WorkSpent))
         )
+    }
+
+    pub(crate) const fn reached_examining_the_certificate_table(
+        &self,
+    ) -> FailureOfTheTableExamination {
+        match self {
+            Self::Input(_) | Self::ModuleOutputsBeyondBound { .. } => {
+                FailureOfTheTableExamination::DeclinesTrust
+            }
+            Self::Patterns(error) | Self::Typing(TypingError::Patterns(error)) => {
+                pattern_failure_of_the_table_examination(error)
+            }
+            Self::Image(_)
+            | Self::Typing(
+                TypingError::Image(_)
+                | TypingError::Kinds(_)
+                | TypingError::Magic(_)
+                | TypingError::NoKinds,
+            )
+            | Self::KindNotDescribed(_)
+            | Self::ContainerEntries(_)
+            | Self::PartOutsideItsObject { .. }
+            | Self::ProducedBeyondRoom { .. }
+            | Self::Store(_)
+            | Self::Stopped(_) => FailureOfTheTableExamination::ReachesTheCaller,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FailureOfTheTableExamination {
+    DeclinesTrust,
+    ReachesTheCaller,
+}
+
+const fn pattern_failure_of_the_table_examination(
+    error: &PatternScanError,
+) -> FailureOfTheTableExamination {
+    match error {
+        PatternScanError::Input(_) => FailureOfTheTableExamination::DeclinesTrust,
+        PatternScanError::Image(_)
+        | PatternScanError::Group(_)
+        | PatternScanError::Kinds(_)
+        | PatternScanError::KindNotDescribed(_)
+        | PatternScanError::NoTypeRecognition
+        | PatternScanError::MoreBytesThanDeclared { .. }
+        | PatternScanError::FewerBytesThanDeclared { .. }
+        | PatternScanError::SecondPassNotRun
+        | PatternScanError::WholeObjectNotGiven => FailureOfTheTableExamination::ReachesTheCaller,
     }
 }
 
