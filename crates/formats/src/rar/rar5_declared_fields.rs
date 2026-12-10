@@ -241,7 +241,12 @@ impl Fields<'_> {
             let shift = u32::try_from(index)
                 .ok()?
                 .checked_mul(NUMBER_PAYLOAD_BITS)?;
-            value |= u64::from(byte & !NUMBER_CONTINUES).checked_shl(shift)?;
+            let payload = u64::from(byte & !NUMBER_CONTINUES);
+            let placed = payload.checked_shl(shift)?;
+            if placed.checked_shr(shift)? != payload {
+                return None;
+            }
+            value |= placed;
             if byte & NUMBER_CONTINUES == 0 {
                 self.bytes = self.bytes.get(index.checked_add(1)?..)?;
                 return Some(value);
@@ -530,6 +535,47 @@ mod tests {
         assert_ne!(
             held_with(2, file_fields(), record(1, &later)),
             Some(FieldsHeld::All)
+        );
+    }
+
+    #[test]
+    fn a_number_holding_bits_past_64_or_running_past_10_bytes_does_not_prove() {
+        let size_of = |number: &[u8]| {
+            let mut header = vec![1, 1];
+            header.extend_from_slice(number);
+            header.push(0);
+            fields_held(&header)
+        };
+        let mut bit_63_alone = vec![0x80; 9];
+        bit_63_alone.push(0x01);
+        let mut past_bit_63 = vec![0x80; 9];
+        past_bit_63.push(0x02);
+        let mut eleven_bytes = vec![0x80; 10];
+        eleven_bytes.push(0x00);
+
+        assert_ne!(size_of(&bit_63_alone), Some(FieldsHeld::All));
+        assert_ne!(size_of(&past_bit_63), Some(FieldsHeld::All));
+        assert_ne!(size_of(&eleven_bytes), Some(FieldsHeld::All));
+        assert_eq!(size_of(&[0x80, 0x00]), Some(FieldsHeld::All));
+    }
+
+    #[test]
+    fn a_number_is_read_whole_up_to_bit_63_and_refused_past_it() {
+        let mut bit_63 = vec![0x80; 9];
+        bit_63.push(0x01);
+        let mut past_bit_63 = vec![0x80; 9];
+        past_bit_63.push(0x02);
+        let mut most = vec![0xff; 9];
+        most.push(0x01);
+
+        assert_eq!(super::Fields { bytes: &bit_63 }.number(), Some(1 << 63));
+        assert_eq!(super::Fields { bytes: &most }.number(), Some(u64::MAX));
+        assert_eq!(
+            super::Fields {
+                bytes: &past_bit_63
+            }
+            .number(),
+            None
         );
     }
 }

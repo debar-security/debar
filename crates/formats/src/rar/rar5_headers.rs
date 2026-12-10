@@ -539,6 +539,18 @@ mod tests {
     }
 
     #[test]
+    fn a_number_whose_tenth_byte_carries_bits_past_63_keeps_only_bit_63_as_the_reference_reads_it()
+    {
+        let mut bit_63 = vec![0x80; 9];
+        bit_63.push(0x01);
+        let mut past_bit_63 = vec![0x80; 9];
+        past_bit_63.push(0x03);
+
+        assert_eq!(HeaderReader::of(&bit_63).number(), 1 << 63);
+        assert_eq!(HeaderReader::of(&past_bit_63).number(), 1 << 63);
+    }
+
+    #[test]
     fn a_header_whose_fields_run_out_is_read_as_the_reference_reads_it_and_named() {
         let Read::Block(read) = read(block(&[2, 0, 0x80])) else {
             panic!("refused");
