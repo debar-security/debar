@@ -6,7 +6,6 @@ use debar_image::{
 };
 use debar_platform::input::InputError;
 use regex_automata::dfa::Automaton as _;
-use regex_automata::dfa::regex::Regex;
 use regex_automata::{Anchored, Input, Match};
 
 use crate::backtracking_search::{
@@ -587,6 +586,39 @@ fn in_place<'a, 'm: 'a>(
     automaton_in_place(copy.as_bytes())
 }
 
+fn found_by_both_automata(
+    forward: &InPlaceAutomaton<'_>,
+    reverse: &InPlaceAutomaton<'_>,
+    input: &Input<'_>,
+) -> Result<Option<(usize, usize)>, ExpressionFailure> {
+    let Some(end) = forward
+        .try_search_fwd(input)
+        .map_err(|_| ExpressionFailure::Malformed)?
+    else {
+        return Ok(None);
+    };
+    let anchored_at_the_start = match input.get_anchored() {
+        Anchored::No => forward.is_always_start_anchored(),
+        Anchored::Yes | Anchored::Pattern(_) => true,
+    };
+    if input.start() == end.offset() || anchored_at_the_start {
+        return Ok(Some((input.start(), end.offset())));
+    }
+    let back_to_the_start = input
+        .clone()
+        .span(input.start()..end.offset())
+        .anchored(Anchored::Yes)
+        .earliest(false);
+    let start = reverse
+        .try_search_rev(&back_to_the_start)
+        .map_err(|_| ExpressionFailure::Malformed)?
+        .ok_or(ExpressionFailure::Malformed)?;
+    if start.pattern() != end.pattern() || start.offset() > end.offset() {
+        return Err(ExpressionFailure::Malformed);
+    }
+    Ok(Some((start.offset(), end.offset())))
+}
+
 fn held_starts<'m>(
     request: &PlugInRequest<'_, 'm>,
     record: &ExpressionRecord<'m>,
@@ -616,7 +648,6 @@ fn held_starts<'m>(
                 return Ok(Starts::default());
             }
             let reverse = in_place(image, reverse_bytes, &mut reverse_copy)?;
-            let regex = Regex::builder().build_from_dfas(forward, reverse);
             Starts::without_giving_up(matched_starts(
                 record,
                 subject,
@@ -624,10 +655,7 @@ fn held_starts<'m>(
                 work,
                 |from, work| {
                     let input = Input::new(haystack).range(from..).anchored(anchored);
-                    let found = regex
-                        .try_search(&input)
-                        .map(automaton_search)
-                        .map_err(|_| ExpressionFailure::Malformed)?;
+                    let found = found_by_both_automata(&forward, &reverse, &input)?;
                     charge_searched(work, from, found, haystack.len());
                     Ok(found)
                 },
