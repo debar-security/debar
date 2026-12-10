@@ -77,3 +77,10 @@ How each setting is named and set, and what `debar settings` shows.
 - `debar settings` still lists every setting and exits 0.
 - With `limits.scan-size` or `limits.file-size` unbounded, one scan's worst case is unbounded, so every bounded `spill.space` is warned of.
 - At `auto` or `unbounded`, at a value keeping the steps needed, or with `memory.produced-bytes` unbounded, nothing is warned.
+
+## debar scan And debar settings Warn When spill.directory Has Less Free Space Than spill.space
+
+- When the free space `spill.directory` offers this user is below `spill.space`, `debar settings` and `debar scan` print a warning on standard error naming `spill.directory`, its free bytes and `spill.space` in bytes.
+- At `auto`, `spill.space` is one scan's worst case in whole steps.
+- When the free space of `spill.directory` cannot be read, the warning names `spill.directory` and why.
+- At `unbounded`, at `auto` with one scan's worst case unbounded, or with `memory.produced-bytes` unbounded, nothing is spilled past a bound, so nothing is compared and nothing is warned.
