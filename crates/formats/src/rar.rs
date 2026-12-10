@@ -1,6 +1,7 @@
 mod archive_end;
 mod comment_text;
 mod entries;
+mod extraction_proof;
 mod headers;
 mod marker;
 mod names;

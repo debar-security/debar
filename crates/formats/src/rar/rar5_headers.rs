@@ -4,8 +4,8 @@ use crate::module::ModuleError;
 use crate::object::Object;
 use crate::rar::headers::{
     Block, BlockKind, CommentCheck, CommentData, Content, Decoder, Encryption, EntryData,
-    EntryKind, FileHeader, LARGEST_COMMENT_READ, MainHeader, Rar5Compression, Read, Refusal,
-    ServiceData, service_block_named,
+    EntryKind, FieldsHeld, FileHeader, LARGEST_COMMENT_READ, MainHeader, Rar5Compression, Read,
+    Refusal, ServiceData, service_block_named,
 };
 use crate::rar::names::{LONGEST_NAME_FIELD, Rar5Host, rar5_name};
 use crate::rar::present::bytes_present;
@@ -64,6 +64,7 @@ struct HeaderReader<'h> {
     at: usize,
     fields_end: Option<usize>,
     fields_missing: bool,
+    name_runs_past_its_fields: bool,
 }
 
 impl<'h> HeaderReader<'h> {
@@ -73,6 +74,7 @@ impl<'h> HeaderReader<'h> {
             at: 0,
             fields_end: None,
             fields_missing: false,
+            name_runs_past_its_fields: false,
         }
     }
 
@@ -82,6 +84,7 @@ impl<'h> HeaderReader<'h> {
             at: 0,
             fields_end: Some(size),
             fields_missing: false,
+            name_runs_past_its_fields: false,
         }
     }
 
@@ -128,6 +131,13 @@ impl<'h> HeaderReader<'h> {
         u32::from_le_bytes(field)
     }
 
+    fn holds_more(&self, length: u64) -> bool {
+        let room = self.fields_end.map_or(self.left(), |end| {
+            end.saturating_sub(self.at).min(self.left())
+        });
+        usize::try_from(length).is_ok_and(|length| length <= room)
+    }
+
     fn bytes(&mut self, length: u64) -> &'h [u8] {
         let wanted = usize::try_from(length).unwrap_or(usize::MAX);
         let taken = wanted.min(self.left());
@@ -164,7 +174,7 @@ pub fn block_at(object: &Object<'_>, at: u64) -> Result<Read, ModuleError> {
                 kind: parsed.kind,
                 next_at: parsed.next_at,
                 cut_short: false,
-                fields_missing: parsed.fields_missing,
+                fields: FieldsHeld::of(parsed.fields_missing, parsed.name_runs_past_its_fields),
                 crc_holds,
             })
         }),
@@ -221,6 +231,7 @@ struct Parsed {
     kind: BlockKind,
     next_at: u64,
     fields_missing: bool,
+    name_runs_past_its_fields: bool,
 }
 
 fn parsed(block: &[u8], extent: BlockExtent) -> Option<Parsed> {
@@ -305,6 +316,7 @@ fn parsed(block: &[u8], extent: BlockExtent) -> Option<Parsed> {
         kind,
         next_at,
         fields_missing: fields.fields_missing,
+        name_runs_past_its_fields: fields.name_runs_past_its_fields,
     })
 }
 
@@ -353,6 +365,7 @@ fn file_fields<'h>(
     let name_length = fields.number();
     let longest_read = u64::try_from(LONGEST_NAME_FIELD).unwrap_or(u64::MAX);
     let stored_name = fields.bytes(name_length.min(longest_read));
+    fields.name_runs_past_its_fields = !fields.holds_more(name_length.saturating_sub(longest_read));
     let records = Records::of(extra_area(block, extent, extra_size, fields.at));
     fields.fields_missing |= records.fields_overrun;
     let host = if host == HOST_WINDOWS {
@@ -382,6 +395,7 @@ fn file_fields<'h>(
             entry,
             split_before: flags & SPLIT_BEFORE != 0,
             split_after: flags & SPLIT_AFTER != 0,
+            listed_crc: crc,
         },
         stored_name,
         crc,
@@ -507,12 +521,12 @@ mod tests {
         let Read::Block(read) = read(block(&[2, 0, 0x80])) else {
             panic!("refused");
         };
-        assert!(read.fields_missing);
+        assert_eq!(read.fields, FieldsHeld::NotAll);
         assert!(read.crc_holds);
         let Read::Block(whole) = read_whole_main_header() else {
             panic!("refused");
         };
-        assert!(!whole.fields_missing);
+        assert_ne!(whole.fields, FieldsHeld::NotAll);
     }
 
     fn read_whole_main_header() -> Read {
@@ -549,7 +563,7 @@ mod tests {
             let Read::Block(parsed) = read.clone() else {
                 panic!("refused");
             };
-            assert!(!parsed.fields_missing, "{records:?}");
+            assert_ne!(parsed.fields, FieldsHeld::NotAll, "{records:?}");
             assert!(encrypted(read));
             let BlockKind::File(file) = parsed.kind else {
                 panic!("not a file header");
@@ -567,12 +581,12 @@ mod tests {
         let Read::Block(first) = block_at(&object, 0).unwrap() else {
             panic!("refused");
         };
-        assert!(first.fields_missing);
+        assert_eq!(first.fields, FieldsHeld::NotAll);
         assert_eq!(first.next_at, u64::try_from(damaged.len()).unwrap());
         let Read::Block(second) = block_at(&object, first.next_at).unwrap() else {
             panic!("refused");
         };
-        assert!(!second.fields_missing);
+        assert_ne!(second.fields, FieldsHeld::NotAll);
         assert!(matches!(second.kind, BlockKind::File(_)));
     }
 
@@ -582,13 +596,13 @@ mod tests {
         let Read::Block(read_within) = read(block(&file_header(3, &within))) else {
             panic!("refused");
         };
-        assert!(!read_within.fields_missing);
+        assert_ne!(read_within.fields, FieldsHeld::NotAll);
 
         let past_its_size = [1, ENCRYPTION_RECORD.try_into().unwrap(), 0];
         let Read::Block(read_past) = read(block(&file_header(3, &past_its_size))) else {
             panic!("refused");
         };
-        assert!(read_past.fields_missing);
+        assert_eq!(read_past.fields, FieldsHeld::NotAll);
     }
 
     #[test]
@@ -602,7 +616,7 @@ mod tests {
             let Read::Block(parsed) = read.clone() else {
                 panic!("refused");
             };
-            assert!(parsed.fields_missing, "{malformed:?}");
+            assert_eq!(parsed.fields, FieldsHeld::NotAll, "{malformed:?}");
             assert!(!encrypted(read), "{malformed:?}");
         }
     }
@@ -614,7 +628,7 @@ mod tests {
         let Read::Block(parsed) = read.clone() else {
             panic!("refused");
         };
-        assert!(parsed.fields_missing);
+        assert_eq!(parsed.fields, FieldsHeld::NotAll);
         assert!(encrypted(read));
     }
 
@@ -650,7 +664,7 @@ mod tests {
         let Read::Block(parsed) = read.clone() else {
             panic!("refused");
         };
-        assert!(!parsed.fields_missing);
+        assert_ne!(parsed.fields, FieldsHeld::NotAll);
         assert!(encrypted(read));
     }
 
@@ -661,7 +675,7 @@ mod tests {
         let Read::Block(parsed) = read.clone() else {
             panic!("refused");
         };
-        assert!(parsed.fields_missing);
+        assert_eq!(parsed.fields, FieldsHeld::NotAll);
         assert!(!encrypted(read));
     }
 
@@ -673,7 +687,7 @@ mod tests {
         let Read::Block(parsed) = read.clone() else {
             panic!("refused");
         };
-        assert!(parsed.fields_missing);
+        assert_eq!(parsed.fields, FieldsHeld::NotAll);
         assert!(encrypted(read));
     }
 

@@ -24,8 +24,25 @@ pub struct Block {
     pub kind: BlockKind,
     pub next_at: u64,
     pub cut_short: bool,
-    pub fields_missing: bool,
+    pub fields: FieldsHeld,
     pub crc_holds: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FieldsHeld {
+    All,
+    AllButTheWholeName,
+    NotAll,
+}
+
+impl FieldsHeld {
+    pub const fn of(fields_missing: bool, name_runs_past_its_fields: bool) -> Self {
+        match (fields_missing, name_runs_past_its_fields) {
+            (true, _) => Self::NotAll,
+            (false, true) => Self::AllButTheWholeName,
+            (false, false) => Self::All,
+        }
+    }
 }
 
 impl Block {
@@ -40,7 +57,7 @@ impl Block {
             | BlockKind::ServiceData(_) => false,
         };
         !self.cut_short
-            && !self.fields_missing
+            && self.fields != FieldsHeld::NotAll
             && self.crc_holds
             && self.next_at <= object_length
             && !size_taken_as_nothing
@@ -98,6 +115,7 @@ pub struct FileHeader {
     pub entry: EntryKind,
     pub split_before: bool,
     pub split_after: bool,
+    pub listed_crc: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

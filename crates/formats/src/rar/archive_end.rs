@@ -2,7 +2,7 @@ use debar_platform::input::ObjectBytes;
 
 use crate::module::{ExtentFound, ModuleError};
 use crate::object::Object;
-use crate::rar::headers::{Block, BlockKind, Format, Read};
+use crate::rar::headers::{Block, BlockKind, FieldsHeld, Format, Read};
 use crate::rar::marker::{Opening, Search, search};
 use crate::rar::rar5_headers;
 
@@ -29,7 +29,7 @@ pub fn rar5_archive_extent(object: &Object<'_>) -> Result<ExtentFound, ModuleErr
         Read::Block(Block {
             kind: BlockKind::Main(_),
             crc_holds: true,
-            fields_missing: false,
+            fields: FieldsHeld::All,
             cut_short: false,
             ..
         }) => {}
@@ -42,7 +42,8 @@ pub fn rar5_archive_extent(object: &Object<'_>) -> Result<ExtentFound, ModuleErr
         let Read::Block(block) = rar5_headers::block_at(object, at)? else {
             return Ok(ExtentFound::Unestablished);
         };
-        if !block.is_whole_within(length) || block.next_at <= at {
+        if !block.is_whole_within(length) || block.fields != FieldsHeld::All || block.next_at <= at
+        {
             return Ok(ExtentFound::Unestablished);
         }
         if block.kind == BlockKind::End {
@@ -83,10 +84,23 @@ mod tests {
         !crc
     }
 
+    fn vint(mut value: usize) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        loop {
+            let low = u8::try_from(value & 0x7f).unwrap();
+            value >>= 7;
+            if value == 0 {
+                bytes.push(low);
+                return bytes;
+            }
+            bytes.push(low | 0x80);
+        }
+    }
+
     fn block(kind: u8, fields: &[u8]) -> Vec<u8> {
         let mut header = vec![kind, 0];
         header.extend_from_slice(fields);
-        let mut sized = vec![u8::try_from(header.len()).unwrap()];
+        let mut sized = vint(header.len());
         sized.extend(header);
         let mut whole = crc32(&sized).to_le_bytes().to_vec();
         whole.extend(sized);
@@ -149,6 +163,24 @@ mod tests {
 
         assert_eq!(ended_by(&[3]), ExtentFound::Unestablished);
         assert_eq!(ended_by(&[3, 2]), ExtentFound::ToTheEnd);
+    }
+
+    #[test]
+    fn a_file_header_proves_an_extent_only_when_it_holds_the_whole_name_it_declares() {
+        const DECLARED_NAME: usize = 9_000;
+        let with_a_name_of = |held: usize| {
+            let mut fields = vec![0, 0, 0, 0, 0];
+            fields.extend(vint(DECLARED_NAME));
+            fields.extend(vec![b'n'; held]);
+            let mut bytes = MARKER.to_vec();
+            bytes.extend(block(1, &[0]));
+            bytes.extend(block(2, &fields));
+            bytes.extend(block(5, &[0]));
+            extent_of(bytes)
+        };
+
+        assert_eq!(with_a_name_of(DECLARED_NAME), ExtentFound::ToTheEnd);
+        assert_eq!(with_a_name_of(8_191), ExtentFound::Unestablished);
     }
 
     #[test]

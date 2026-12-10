@@ -13,6 +13,7 @@ use crate::module::{
 };
 use crate::object::Object;
 use crate::rar::comment_text::{RegeneratedCommentText, comment_text, conversion_of};
+use crate::rar::extraction_proof::{ExtractionProof, proof_is_wanted, proof_of};
 use crate::rar::headers::{
     BlockKind, CommentCheck, CommentData, Content, Decoder, EntryKind, FileHeader, Format,
     LARGEST_COMMENT_READ, MainHeader, OldStyleComment, Rar5Compression, Read, Refusal, ServiceData,
@@ -537,15 +538,7 @@ impl<'o> Entries<'o> {
         if file.split_before || file.split_after {
             return Ok(EntryOutcome::NotScanned(NotScanned::MissingVolume));
         }
-        Ok(match file.data.content {
-            Content::Stored => self.stored(file),
-            Content::Compressed(Decoder::Rar50(window)) => {
-                self.decoded_file(file, window, context.room_to_decode(), context)?
-            }
-            Content::Compressed(_) | Content::Refused => {
-                EntryOutcome::NotScanned(NotScanned::UndecodedCompression)
-            }
-        })
+        self.content_outcome(file, context.room_to_decode(), context)
     }
 
     fn outcome_beyond_the_reference(
@@ -563,10 +556,22 @@ impl<'o> Entries<'o> {
         if file.split_before || file.split_after {
             return Ok(EntryOutcome::NotScanned(NotScanned::MissingVolume));
         }
+        self.content_outcome(file, context.largest_file(), context)
+    }
+
+    fn content_outcome(
+        &mut self,
+        file: &FileHeader,
+        most_kept: Option<u64>,
+        context: &mut ModuleContext,
+    ) -> Result<EntryOutcome, ModuleError> {
         Ok(match file.data.content {
+            Content::Stored if proof_is_wanted(self.found_by(), context) => {
+                self.stored_and_proved(file)?
+            }
             Content::Stored => self.stored(file),
             Content::Compressed(Decoder::Rar50(window)) => {
-                self.decoded_file(file, window, context.largest_file(), context)?
+                self.decoded_file(file, window, most_kept, context)?
             }
             Content::Compressed(_) | Content::Refused => {
                 EntryOutcome::NotScanned(NotScanned::UndecodedCompression)
@@ -589,12 +594,38 @@ impl<'o> Entries<'o> {
             self.found_by(),
             context,
         )?;
+        let whole = !decoded.limits.contains(&Limit::DamagedStructure);
         for limit in decoded.limits {
             context.reached_silently(limit);
         }
-        Ok(decoded
-            .bytes
-            .map_or(EntryOutcome::NothingToScan, EntryOutcome::Decoded))
+        let Some(bytes) = decoded.bytes else {
+            return Ok(EntryOutcome::NothingToScan);
+        };
+        let outcome = EntryOutcome::Decoded(bytes);
+        Ok(match decoded.digest {
+            Some(digest) if whole => {
+                proved_or_named(proof_of(file, digest.produced, || Ok(digest.crc))?, outcome)
+            }
+            Some(_) => proved_or_named(ExtractionProof::FailsItsCheck, outcome),
+            None => outcome,
+        })
+    }
+
+    fn stored_and_proved(&self, file: &FileHeader) -> Result<EntryOutcome, ModuleError> {
+        let outcome = self.stored(file);
+        let present = match &outcome {
+            EntryOutcome::Scanned(bytes) | EntryOutcome::CutShort(bytes) => *bytes,
+            EntryOutcome::Decoded(_)
+            | EntryOutcome::NothingToScan
+            | EntryOutcome::NotScanned(_)
+            | EntryOutcome::Unproved(..)
+            | EntryOutcome::SkippedWhereTheRequiredWalkEnds(_)
+            | EntryOutcome::WalkEnded => return Ok(outcome),
+        };
+        let proof = proof_of(file, present.length, || {
+            crc32_of_present(&self.object, present.offset, present.length)
+        })?;
+        Ok(proved_or_named(proof, EntryOutcome::Scanned(present)))
     }
 
     fn stored(&self, file: &FileHeader) -> EntryOutcome {
@@ -631,6 +662,12 @@ impl<'o> Entries<'o> {
             })),
             EntryOutcome::NothingToScan => {}
             EntryOutcome::NotScanned(reason) => self.not_scanned(reason, context),
+            EntryOutcome::Unproved(reason, outcome) => {
+                self.not_scanned(reason, context);
+                if context.unproved_extra_content() == UnprovedExtraContent::Scanned {
+                    self.hand_on(*outcome, context);
+                }
+            }
             EntryOutcome::SkippedWhereTheRequiredWalkEnds(reason) => {
                 if let Some(reason) = reason {
                     self.not_scanned(reason, context);
@@ -666,6 +703,7 @@ impl<'o> Entries<'o> {
                 context.reached_silently(Limit::UndecodedCompression);
             }
             NotScanned::Damaged => context.reached_silently(Limit::DamagedStructure),
+            NotScanned::Unproved => context.reached_silently(Limit::NotBuilt),
             NotScanned::ServiceData(ServiceData::AlternateDataStream) => {
                 context.reached_silently(Limit::AlternateDataStream);
             }
@@ -751,8 +789,21 @@ enum EntryOutcome {
     CutShort(Stored),
     NothingToScan,
     NotScanned(NotScanned),
+    Unproved(NotScanned, Box<EntryOutcome>),
     SkippedWhereTheRequiredWalkEnds(Option<NotScanned>),
     WalkEnded,
+}
+
+fn proved_or_named(proof: ExtractionProof, outcome: EntryOutcome) -> EntryOutcome {
+    match proof {
+        ExtractionProof::Holds => outcome,
+        ExtractionProof::FailsItsCheck => {
+            EntryOutcome::Unproved(NotScanned::Damaged, Box::new(outcome))
+        }
+        ExtractionProof::HasNoCheck => {
+            EntryOutcome::Unproved(NotScanned::Unproved, Box::new(outcome))
+        }
+    }
 }
 
 fn names_a_missing_volume_beside(file: &FileHeader, outcome: &EntryOutcome) -> bool {
@@ -767,6 +818,7 @@ fn names_a_missing_volume_beside(file: &FileHeader, outcome: &EntryOutcome) -> b
         EntryOutcome::Scanned(_)
         | EntryOutcome::Decoded(_)
         | EntryOutcome::CutShort(_)
+        | EntryOutcome::Unproved(..)
         | EntryOutcome::NothingToScan
         | EntryOutcome::SkippedWhereTheRequiredWalkEnds(_) => true,
     };
@@ -776,7 +828,7 @@ fn names_a_missing_volume_beside(file: &FileHeader, outcome: &EntryOutcome) -> b
 impl EntryOutcome {
     const fn not_scanned_because(&self) -> Option<NotScanned> {
         match self {
-            Self::NotScanned(reason) => Some(*reason),
+            Self::NotScanned(reason) | Self::Unproved(reason, _) => Some(*reason),
             Self::SkippedWhereTheRequiredWalkEnds(reason) => *reason,
             Self::Scanned(_)
             | Self::Decoded(_)
@@ -794,6 +846,7 @@ enum NotScanned {
     MissingVolume,
     UndecodedCompression,
     Damaged,
+    Unproved,
     LaterFormat,
     ServiceData(ServiceData),
 }

@@ -1,10 +1,11 @@
 use debar_formats::{
-    AfterTheEntry, ByteStore, ChargedRoom, ContainerEntry, ContextOfTheObject, DecoderHistoryHeld,
-    ExtentFound, Fact, FormatModule, HeaderCheck, Limit, ModuleContext, ModuleError, ModuleOutput,
-    Object, Part, PartBytes, PartOutcome, PartRole, PartSource, ProducedBytesHeld, ProgramBounds,
-    ProgramLimit, Reached, RunEnd, ScanTimeCharge, SignatureTrust, SignatureTrustMemory, Stage,
-    StoreError, TrustJudged, TrustJudgement, UnprovedExtraContent, executable_icons,
-    holds_an_mbr_partition_table, run_program_charged, starts_with_an_arj_main_header,
+    AfterTheEntry, ByteStore, ChargedRoom, ContainerEntry, ContentBeingScanned, ContextOfTheObject,
+    DecoderHistoryHeld, ExtentFound, Fact, FormatModule, HeaderCheck, Limit, ModuleContext,
+    ModuleError, ModuleOutput, Object, Part, PartBytes, PartOutcome, PartRole, PartSource,
+    ProducedBytesHeld, ProgramBounds, ProgramLimit, Reached, RunEnd, ScanTimeCharge,
+    SignatureTrust, SignatureTrustMemory, Stage, StoreError, TrustJudged, TrustJudgement,
+    UnprovedExtraContent, executable_icons, holds_an_mbr_partition_table, run_program_charged,
+    starts_with_an_arj_main_header,
 };
 use debar_image::{
     EngineAlert, EngineFeature, FoundBy, IconGroups, Image, ImageError, IndexedProgram, Indicator,
@@ -529,7 +530,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
 
     fn extra_content_left_for_the_spent_scan_time(&mut self) {
         while let Some(waiting) = self.waiting.pop_front() {
-            self.record_the_limit_at(Limit::ScanTime, waiting.place.parent());
+            self.omission_recorded_at(
+                Limit::ScanTime,
+                waiting.place.parent(),
+                OmittedContent::Extra,
+            );
         }
     }
 
@@ -1016,6 +1021,17 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
     }
 
+    fn added_scan_time_named_beside(
+        &mut self,
+        pulled: Result<Option<ModuleOutput<'o>>, ModuleError>,
+    ) -> Result<Flow, ScanFailure> {
+        let flow = self.limit_reached(Limit::ScanTime)?;
+        match pulled {
+            Err(ModuleError::Input(InputError::WorkSpent)) | Ok(_) => Ok(flow),
+            Err(error) => self.module_stopped(error).map(|_| flow),
+        }
+    }
+
     fn added_scan_time_spent(&self) -> bool {
         self.content == Content::Extra && self.ledger.scan_time_spent()
     }
@@ -1055,7 +1071,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 Stepped::Ended(flow) => return Ok(Stepped::Ended(flow)),
             };
         if self.added_scan_time_spent() {
-            return Ok(Stepped::Ended(self.limit_reached(Limit::ScanTime)?));
+            return self
+                .added_scan_time_named_beside(output)
+                .map(Stepped::Ended);
         }
         if let Ok(Some(output)) = &output {
             self.count_uncounted(output)?;
@@ -1491,6 +1509,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let mut context = context
             .leaving_no_place_beyond_the_reference(self.no_place_beyond_the_reference())
             .treating_unproved_extra_content(self.unproved_extra_content)
+            .scanning(match self.content {
+                Content::Required => ContentBeingScanned::Required,
+                Content::Extra => ContentBeingScanned::Extra,
+            })
             .watching_the_room_of(room);
         if let Some(trust) = trust {
             context.judging_trust_with(Rc::clone(trust));
@@ -2979,13 +3001,20 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             limit,
             layer: self.current().id,
             declined_trust_only,
-            omitted: OmittedContent::Required,
+            omitted: self.content_being_scanned(),
         });
         self.layers.mark_each_from_the_current_up_not_to_be_cached();
     }
 
     fn record_the_limit_at(&mut self, limit: Limit, layer: LayerId) {
-        self.omission_recorded_at(limit, layer, OmittedContent::Required);
+        self.omission_recorded_at(limit, layer, self.content_being_scanned());
+    }
+
+    const fn content_being_scanned(&self) -> OmittedContent {
+        match self.content {
+            Content::Required => OmittedContent::Required,
+            Content::Extra => OmittedContent::Extra,
+        }
     }
 
     fn omission_recorded_at(&mut self, limit: Limit, layer: LayerId, omitted: OmittedContent) {

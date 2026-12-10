@@ -46,6 +46,14 @@ pub struct ModuleContext<'s> {
     work_beyond_the_reference: Option<&'s dyn WorkBeyondTheReference>,
     no_place_beyond_the_reference: Option<Limit>,
     unproved_extra_content: UnprovedExtraContent,
+    content_being_scanned: ContentBeingScanned,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ContentBeingScanned {
+    #[default]
+    Required,
+    Extra,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -149,6 +157,7 @@ impl<'s> ModuleContext<'s> {
             work_beyond_the_reference: None,
             no_place_beyond_the_reference: None,
             unproved_extra_content: UnprovedExtraContent::LeftOut,
+            content_being_scanned: ContentBeingScanned::Required,
         }
     }
 
@@ -179,6 +188,17 @@ impl<'s> ModuleContext<'s> {
     #[must_use]
     pub const fn unproved_extra_content(&self) -> UnprovedExtraContent {
         self.unproved_extra_content
+    }
+
+    #[must_use]
+    pub const fn scanning(mut self, content_being_scanned: ContentBeingScanned) -> Self {
+        self.content_being_scanned = content_being_scanned;
+        self
+    }
+
+    #[must_use]
+    pub const fn content_being_scanned(&self) -> ContentBeingScanned {
+        self.content_being_scanned
     }
 
     #[must_use]

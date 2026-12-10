@@ -64,6 +64,9 @@ pub const MOST_BYTES_KEPT_UNTIL_THE_END: u64 = 8 * 1024 * 1024;
 pub const ONE_BYTE_READS: u8 = b'B';
 pub const SCAN_TIME_SPENT_WHILE_THE_WALK_GOES_ON: u8 = b'J';
 pub const ENTRY_AFTER_THE_SCAN_TIME_IS_SPENT: u8 = b'j';
+pub const FAILURE_AFTER_THE_SCAN_TIME_IS_SPENT: u8 = b'k';
+pub const DAMAGED_AFTER_THE_SCAN_TIME: u8 = 0;
+pub const READ_PAST_ITS_END_AFTER_THE_SCAN_TIME: u8 = 1;
 pub const MOST_CHARGES_TO_SPEND_THE_SCAN_TIME: u32 = 1 << 20;
 pub const END: u8 = b'.';
 
@@ -276,6 +279,22 @@ impl<'o> Records<'o> {
         }))
     }
 
+    fn after_the_scan_time_is_spent(
+        &mut self,
+        tag: u8,
+        record_at: u64,
+        context: &mut ModuleContext,
+    ) -> Result<ModuleOutput<'o>, ModuleError> {
+        if tag == FAILURE_AFTER_THE_SCAN_TIME_IS_SPENT {
+            let failure = self.byte()?;
+            self.scan_time_spent(context);
+            return Err(self.failure_after_the_scan_time(failure, record_at));
+        }
+        let size = self.number()?;
+        self.scan_time_spent(context);
+        Ok(self.entry_of_size(size))
+    }
+
     fn next_record(
         &mut self,
         context: &mut ModuleContext,
@@ -341,10 +360,8 @@ impl<'o> Records<'o> {
                     self.part(PartBytes::Window { offset, length }, Some(VIEWED_AS))
                 }
                 ENTRY => self.entry()?,
-                ENTRY_AFTER_THE_SCAN_TIME_IS_SPENT => {
-                    let size = self.number()?;
-                    self.scan_time_spent(context);
-                    self.entry_of_size(size)
+                FAILURE_AFTER_THE_SCAN_TIME_IS_SPENT | ENTRY_AFTER_THE_SCAN_TIME_IS_SPENT => {
+                    self.after_the_scan_time_is_spent(tag, record_at, context)?
                 }
                 TRUSTED_BY_ITS_SIGNATURE | TRUSTED_WITH_ITS_TABLE_HELD => {
                     self.trusted(tag, context)?
@@ -523,6 +540,18 @@ impl<'o> Records<'o> {
             encrypted: false,
             position,
         }))
+    }
+
+    fn failure_after_the_scan_time(&self, failure: u8, record_at: u64) -> ModuleError {
+        if failure == READ_PAST_ITS_END_AFTER_THE_SCAN_TIME {
+            ModuleError::Input(InputError::BeyondTheEnd {
+                offset: self.object.length(),
+                wanted: 1,
+                length: self.object.length(),
+            })
+        } else {
+            ModuleError::Damaged { at: record_at }
+        }
     }
 
     fn entry_of_size(&mut self, size: u64) -> ModuleOutput<'o> {
@@ -1110,6 +1139,50 @@ pub fn describe(builder: &mut ImageBuilder, kind: ObjectKind, found: Option<Foun
     );
 }
 
+pub fn describe_a_test_container_found_by_debar_alone(
+    builder: &mut ImageBuilder,
+    kind: ObjectKind,
+) -> Result<(), BuildError> {
+    builder.describe_object_kind(
+        kind,
+        KindDescription {
+            format_name: format!("{kind:?}"),
+            groups: vec![GENERIC],
+            recognition: RecognitionRank {
+                left_for_the_full_scan: true,
+                found_by: FoundBy::DebarAlone,
+                ..RecognitionRank::default()
+            },
+            own_bytes: OwnBytes::Matched {
+                as_kind: None,
+                recognising_types: false,
+            },
+            matched_again_as: None,
+            found_in_full_scan_retypes: Vec::new(),
+            found_at_an_offset: Some(FoundAtAnOffset::Embedded {
+                object: EmbeddedObject {
+                    scanned_as: TEST_CONTAINER,
+                    starts_before_the_match: 0,
+                    recorded_up_to_the_file_count: false,
+                },
+                hosts: Hosts::Any,
+            }),
+            executable: false,
+        },
+    );
+    builder.add_pattern_signature(&PatternSignature {
+        group: RECOGNITION,
+        category: Category::Malware,
+        placement: Placement::Anywhere,
+        report_rank: 0,
+        pattern: &exact(MAGIC),
+        outcome: PatternOutcome::TypeFound(TypeFinding {
+            found: kind,
+            required: None,
+        }),
+    })
+}
+
 pub fn signed_test_container_image_builder() -> Result<ImageBuilder, BuildError> {
     let mut builder = test_container_image_builder()?;
     builder.set_engine_features(&[EngineFeature::ExecutableCertificates]);
@@ -1366,6 +1439,13 @@ impl ContainerWriter {
     #[must_use]
     pub fn scan_time_spent_while_the_walk_goes_on(mut self) -> Self {
         self.bytes.push(SCAN_TIME_SPENT_WHILE_THE_WALK_GOES_ON);
+        self
+    }
+
+    #[must_use]
+    pub fn failure_after_the_scan_time_is_spent(mut self, failure: u8) -> Self {
+        self.bytes
+            .extend_from_slice(&[FAILURE_AFTER_THE_SCAN_TIME_IS_SPENT, failure]);
         self
     }
 

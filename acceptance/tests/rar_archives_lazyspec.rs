@@ -20,7 +20,7 @@ use acceptance::{
     scratch_directory, write_file,
 };
 use md5::Md5;
-use rar_archive::{Archive, Entry, Format, Host, block_of_an_unknown_kind, rar_archive};
+use rar_archive::{Archive, Checksum, Entry, Format, Host, block_of_an_unknown_kind, rar_archive};
 use rar5_compression::{
     Block, FilterKind, Token, compressed, compressed_blocks, literals, tokens_for,
 };
@@ -1989,48 +1989,43 @@ fn entries_past_a_split_entry_in_a_volume_are_extra_content() {
                 ),
             ] {
                 let found = objects(&directory, &compiled.image, &volume, &options);
-                let carrier_detections: Vec<&str> = [
-                    refused_for_its_size.then_some(MAX_FILE_SIZE),
-                    Some("Test.Member.UNOFFICIAL"),
-                    Some("Test.Split.UNOFFICIAL"),
-                ]
-                .into_iter()
-                .flatten()
-                .collect();
+                let unproved = options.contains(&"--unproved-extra-content");
 
-                let expected_members = if scanned_past_it {
-                    vec![sha256(&after), sha256(b"declared larger")]
-                } else {
-                    Vec::new()
+                let member = (sha256(&after), vec!["Test.Member.UNOFFICIAL".to_owned()]);
+                let declared_larger = (sha256(b"declared larger"), Vec::new());
+                let expected_members = match (scanned_past_it, unproved) {
+                    (true, true) => vec![member, declared_larger],
+                    (true, false) => vec![member],
+                    (false, _) => Vec::new(),
                 };
+                let scanned_members: Vec<(String, Vec<String>)> = members(&found)
+                    .into_iter()
+                    .map(|object| {
+                        (
+                            object["sha256"].as_str().unwrap().to_owned(),
+                            distinct(object),
+                        )
+                    })
+                    .collect();
                 assert_eq!(
-                    hashes(&members(&found)),
-                    expected_members,
+                    scanned_members, expected_members,
                     "{REQUIREMENT} {format:?} {skipped:?} {options:?}"
                 );
                 assert_eq!(
                     distinct(&found[0]),
-                    carrier_detections,
+                    split_volume_detections(refused_for_its_size),
                     "{REQUIREMENT} {format:?} {skipped:?} {options:?}"
                 );
-                let member_detections: Vec<Vec<String>> =
-                    members(&found).into_iter().map(distinct).collect();
-                let expected_member_detections: Vec<Vec<String>> = if scanned_past_it {
-                    vec![vec!["Test.Member.UNOFFICIAL".to_owned()], Vec::new()]
+                let named_by_the_extra_content: &[&str] = if scanned_past_it {
+                    &["damaged-structure", "encrypted"]
                 } else {
-                    Vec::new()
+                    &[]
                 };
-                assert_eq!(
-                    member_detections, expected_member_detections,
-                    "{REQUIREMENT} {format:?} {skipped:?} {options:?}"
-                );
-                let named_by_the_encrypted_extra_content: &[&str] =
-                    if scanned_past_it { &["encrypted"] } else { &[] };
                 assert_eq!(
                     limit_set(&found[0]),
                     named_by_the_skipped_entry
                         .iter()
-                        .chain(named_by_the_encrypted_extra_content)
+                        .chain(named_by_the_extra_content)
                         .map(|limit| (*limit).to_owned())
                         .collect::<BTreeSet<_>>(),
                     "{REQUIREMENT} {format:?} {skipped:?} {options:?}"
@@ -2045,6 +2040,134 @@ fn entries_past_a_split_entry_in_a_volume_are_extra_content() {
         }
     }
     a_damaged_header_ends_the_walk_past_a_split_entry();
+    files_past_a_split_entry_are_scanned_only_when_their_extraction_proves_them();
+}
+
+fn files_past_a_split_entry_are_scanned_only_when_their_extraction_proves_them() {
+    const REQUIREMENT: &str = "A RAR Split Across Volumes Is Read As The One Volume Scanned";
+    for format in Format::ALL {
+        let volume = Archive::new(
+            format,
+            &[
+                vec![Entry::directory("folder").continued_after()],
+                files_to_prove(format),
+            ]
+            .concat(),
+        )
+        .marked_as_a_volume()
+        .bytes();
+        only_files_their_extraction_proves_are_scanned_unless_unproved(
+            REQUIREMENT,
+            format,
+            &failing_its_crc(volume),
+            FilesAre::OfTheObject,
+        );
+    }
+}
+
+const PROVED_BODY: &[u8] = b"MEMBERBODY proved by its crc\n";
+const FAILING_BODY: &[u8] = b"MEMBERBODY failing its crc\n";
+const FAILED_BODY: &[u8] = b"MEMBERBODY failing its CRC\n";
+const UNCHECKED_BODY: &[u8] = b"MEMBERBODY listing no crc\n";
+
+fn files_to_prove(format: Format) -> Vec<Entry> {
+    let mut files = vec![
+        Entry::file("proved.txt", PROVED_BODY),
+        Entry::file("failing.txt", FAILING_BODY),
+    ];
+    if format == Format::Rar5 {
+        files.push(Entry {
+            checksum: Checksum::Absent,
+            ..Entry::file("unchecked.txt", UNCHECKED_BODY)
+        });
+    }
+    files
+}
+
+fn failing_its_crc(mut archive: Vec<u8>) -> Vec<u8> {
+    let at = position_of(&archive, FAILING_BODY);
+    archive.splice(at..at + FAILING_BODY.len(), FAILED_BODY.iter().copied());
+    archive
+}
+
+#[derive(Debug, Clone, Copy)]
+enum FilesAre {
+    OfTheObject,
+    OfAnArchiveInsideIt,
+}
+
+fn files_found(found: &[Value], files_are: FilesAre) -> Vec<&Value> {
+    match files_are {
+        FilesAre::OfTheObject => members(found),
+        FilesAre::OfAnArchiveInsideIt => {
+            let archive = &members(found)[0]["id"];
+            found
+                .iter()
+                .filter(|object| object["parent"] == *archive)
+                .collect()
+        }
+    }
+}
+
+fn only_files_their_extraction_proves_are_scanned_unless_unproved(
+    requirement: &str,
+    format: Format,
+    scanned: &[u8],
+    files_are: FilesAre,
+) {
+    let (directory, compiled) = databases("rar-extraction-proof", "");
+    let found = objects(&directory, &compiled.image, scanned, &[]);
+    assert_eq!(
+        hashes(&files_found(&found, files_are)),
+        [sha256(PROVED_BODY)],
+        "{requirement} {format:?} {files_are:?}"
+    );
+    let mut named = vec!["damaged-structure"];
+    if format == Format::Rar5 {
+        named.push("not-built");
+    }
+    let native = debar_scan(&directory, &compiled.image, scanned, &[]);
+    for limit in &named {
+        assert!(
+            limits(&found[0]).contains(&(*limit).to_owned()),
+            "{requirement} {format:?} {files_are:?} {limit}"
+        );
+        assert!(
+            native["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|finding| finding["limit"] == *limit),
+            "{requirement} {format:?} {files_are:?} {limit} {native}"
+        );
+    }
+
+    let unproved = objects(
+        &directory,
+        &compiled.image,
+        scanned,
+        &["--unproved-extra-content"],
+    );
+    let mut every_file = vec![sha256(PROVED_BODY), sha256(FAILED_BODY)];
+    if format == Format::Rar5 {
+        every_file.push(sha256(UNCHECKED_BODY));
+    }
+    assert_eq!(
+        hashes(&files_found(&unproved, files_are)),
+        every_file,
+        "{requirement} {format:?} {files_are:?} unproved"
+    );
+}
+
+fn split_volume_detections(refused_for_its_size: bool) -> Vec<&'static str> {
+    [
+        refused_for_its_size.then_some(MAX_FILE_SIZE),
+        Some("Test.Member.UNOFFICIAL"),
+        Some("Test.Split.UNOFFICIAL"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 fn limits_named_by(skipped: &Entry) -> &'static [&'static str] {
@@ -2785,6 +2908,8 @@ fn a_rar_is_read_from_its_marker() {
         );
     }
 
+    files_past_the_last_marker_read_are_scanned_only_when_their_extraction_proves_them();
+
     let (directory, compiled) = databases("rar-marker-later-format", "");
     for later in [&b"Rar!\x1a\x07\x01\x01"[..], b"Rar!\x1a\x07\x02\x00"] {
         let mut archive = later.to_vec();
@@ -2808,6 +2933,23 @@ fn a_rar_is_read_from_its_marker() {
 
         assert!(members(&found).is_empty(), "{REQUIREMENT}");
         assert_eq!(found[0]["type"], "CL_TYPE_RAR", "{REQUIREMENT}");
+    }
+}
+
+fn files_past_the_last_marker_read_are_scanned_only_when_their_extraction_proves_them() {
+    const REQUIREMENT: &str = "A RAR Is Read From Its Marker";
+    for format in Format::ALL {
+        let mut searched = b"Rar!".to_vec();
+        searched.resize(THE_LAST_MARKER_START_READ + 1, b'.');
+        searched.extend(failing_its_crc(
+            Archive::new(format, &files_to_prove(format)).bytes(),
+        ));
+        only_files_their_extraction_proves_are_scanned_unless_unproved(
+            REQUIREMENT,
+            format,
+            &searched,
+            FilesAre::OfTheObject,
+        );
     }
 }
 
@@ -2971,6 +3113,17 @@ fn a_rar_archive_inside_another_file_is_scanned_from_its_marker() {
     a_compressed_file_inside_a_self_extractor_is_decoded_as_in_any_archive(&file);
     a_rar5_archive_takes_no_place_among_the_types_found_in_its_carrier();
     a_rar5_archive_not_ending_its_carrier_is_scanned_only_unproved(&file);
+    let mut carrier = b"MZ\x90\x00\x03\x00\x00\x00\x04\x00".to_vec();
+    carrier.extend((0u8..=255).cycle().take(600));
+    carrier.extend(failing_its_crc(
+        Archive::new(Format::Rar5, &files_to_prove(Format::Rar5)).bytes(),
+    ));
+    only_files_their_extraction_proves_are_scanned_unless_unproved(
+        REQUIREMENT,
+        Format::Rar5,
+        &carrier,
+        FilesAre::OfAnArchiveInsideIt,
+    );
 }
 
 fn a_rar5_archive_not_ending_its_carrier_is_scanned_only_unproved(file: &[u8]) {

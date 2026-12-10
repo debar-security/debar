@@ -10,6 +10,7 @@ use crate::limits::Limit;
 use crate::module::ModuleError;
 use crate::object::Object;
 use crate::rar::comment_text::CommentTextOfAStream;
+use crate::rar::extraction_proof::proof_is_wanted;
 use crate::rar::headers::{EntryData, Rar5Compression};
 use crate::rar::rar5_decoder::{EntryEnd, Rar5Decoder};
 use crate::rar::rar5_filters::Emit;
@@ -24,6 +25,13 @@ pub struct ArchiveDecoder {
 pub struct Decoded {
     pub bytes: Option<Rc<dyn ObjectBytes>>,
     pub limits: Vec<Limit>,
+    pub digest: Option<Digest>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Digest {
+    pub produced: u64,
+    pub crc: u32,
 }
 
 struct Packed<'o> {
@@ -54,6 +62,7 @@ impl ArchiveDecoder {
         found_by: FoundBy,
         context: &mut ModuleContext,
     ) -> Result<Decoded, ModuleError> {
+        let digested = proof_is_wanted(found_by, context);
         let (packed, mut limits) =
             match self.packed_for_the_decoder(archive, data, compression, context)? {
                 Ok(Packed { packed, limits }) => (packed, limits),
@@ -61,6 +70,7 @@ impl ArchiveDecoder {
                     return Ok(Decoded {
                         bytes: None,
                         limits,
+                        digest: None,
                     });
                 }
             };
@@ -71,7 +81,16 @@ impl ArchiveDecoder {
         };
         let mut produced = 0u64;
         let mut refused_by_the_store = None;
+        let mut crc = flate2::Crc::new();
+        let work = packed.work();
         let mut sink = |bytes: &[u8]| -> Result<(), ModuleError> {
+            if digested {
+                work.charge_bytes_within_the_budget(
+                    ByteWork::Digested,
+                    u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+                )?;
+                crc.update(bytes);
+            }
             let kept = room.saturating_sub(produced);
             produced = produced.saturating_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
             let kept = bytes
@@ -100,7 +119,15 @@ impl ArchiveDecoder {
             limits.push(cut_by(context));
         }
         let bytes = (finished.length() > 0 && refused_by_the_store.is_none()).then_some(finished);
-        Ok(Decoded { bytes, limits })
+        let digest = digested.then(|| Digest {
+            produced,
+            crc: crc.sum(),
+        });
+        Ok(Decoded {
+            bytes,
+            limits,
+            digest,
+        })
     }
 
     pub fn decoded_comment(

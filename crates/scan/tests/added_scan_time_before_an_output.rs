@@ -5,6 +5,7 @@
 #[allow(dead_code)]
 mod test_container;
 
+use debar_formats::Fact;
 use debar_formats::FormatModule;
 use debar_image::{
     Category, ContainerSignature, EmbeddedObject, FoundAtAnOffset, FoundBy, Hosts, Image,
@@ -13,12 +14,13 @@ use debar_image::{
 };
 use debar_platform::input::InputError;
 use debar_scan::{
-    ExtraContentLimits, FormatModules, Limit, ObjectBytes, ScanSettings, ScanTime, Unobserved,
-    scan_with_modules,
+    ExtraContentLimits, Facts, FormatModules, Limit, ObjectBytes, ScanReport, ScanSettings,
+    ScanTime, Unobserved, scan_with_modules,
 };
 use test_container::{
-    ContainerWriter, GENERIC, MAGIC, RECOGNITION, TEST_CONTAINER, TEST_CONTAINER_MODULE, exact,
-    test_container_image_builder,
+    ContainerWriter, DAMAGED_AFTER_THE_SCAN_TIME, GENERIC, MAGIC,
+    READ_PAST_ITS_END_AFTER_THE_SCAN_TIME, RECOGNITION, TEST_CONTAINER, TEST_CONTAINER_MODULE,
+    exact, test_container_image_builder,
 };
 
 const MODULES: &[&dyn FormatModule] = &[&TEST_CONTAINER_MODULE];
@@ -102,22 +104,7 @@ fn an_extra_content_output_pulled_past_the_added_scan_time_names_that_limit_and_
         .entry_after_the_scan_time_is_spent(ENTRY_SIZE)
         .end()
         .finish();
-    let carrier = ContainerWriter::new().end().raw(&inner).finish();
-    let image = image();
-    let image = Image::open(&image).unwrap();
-    let mut settings = ScanSettings::default();
-    settings.limits.extra_content = ExtraContentLimits {
-        longest_added_scan: ScanTime::from_milliseconds(1),
-        ..ExtraContentLimits::default()
-    };
-
-    let report = scan_with_modules(
-        &image,
-        &Held(&carrier),
-        &settings,
-        FormatModules::new(MODULES),
-        &mut Unobserved,
-    );
+    let report = scanned_as_extra_content(&inner);
 
     assert!(
         report
@@ -131,6 +118,66 @@ fn an_extra_content_output_pulled_past_the_added_scan_time_names_that_limit_and_
             .reported
             .iter()
             .all(|reported| reported.name != ENTRY_DETECTION),
+        "{report:?}"
+    );
+}
+
+fn scanned_as_extra_content(inner: &[u8]) -> ScanReport {
+    let carrier = ContainerWriter::new().end().raw(inner).finish();
+    let image = image();
+    let image = Image::open(&image).unwrap();
+    let mut settings = ScanSettings {
+        facts: Facts::Gathered,
+        ..ScanSettings::default()
+    };
+    settings.limits.extra_content = ExtraContentLimits {
+        longest_added_scan: ScanTime::from_milliseconds(1),
+        ..ExtraContentLimits::default()
+    };
+    scan_with_modules(
+        &image,
+        &Held(&carrier),
+        &settings,
+        FormatModules::new(MODULES),
+        &mut Unobserved,
+    )
+}
+
+fn limits_named(report: &ScanReport) -> Vec<Limit> {
+    report.limits.iter().map(|event| event.limit).collect()
+}
+
+#[test]
+fn a_failure_pulled_past_the_added_scan_time_is_kept_beside_that_limit() {
+    let damaged = ContainerWriter::new()
+        .failure_after_the_scan_time_is_spent(DAMAGED_AFTER_THE_SCAN_TIME)
+        .end()
+        .finish();
+    let unreadable = ContainerWriter::new()
+        .failure_after_the_scan_time_is_spent(READ_PAST_ITS_END_AFTER_THE_SCAN_TIME)
+        .end()
+        .finish();
+
+    let report = scanned_as_extra_content(&damaged);
+    assert!(
+        limits_named(&report).contains(&Limit::AddedScanTime),
+        "{report:?}"
+    );
+    assert!(
+        report
+            .facts
+            .iter()
+            .any(|found| matches!(found.fact, Fact::BrokenStructure { .. })),
+        "{report:?}"
+    );
+
+    let report = scanned_as_extra_content(&unreadable);
+    assert!(
+        limits_named(&report).contains(&Limit::AddedScanTime),
+        "{report:?}"
+    );
+    assert!(
+        limits_named(&report).contains(&Limit::ExtraContentFailed),
         "{report:?}"
     );
 }
