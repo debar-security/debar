@@ -65,7 +65,7 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 - An xz file, a 7z member and an MSZIP CAB file, each decoding to more than 1 MiB, give the same detections and verdict at `0B` as at the default while the spill holds their content; a spill that fails gives the error record of `scan-results`.
 - At `0B` each is decoded once: the scan reads no more of the file than at the default, and spends no more of its time limit than at the default but for the pages it opens from the spill.
 - An xz block that refers back beyond `memory.decoder` is decoded again from the block's start up to that point, at any value.
-- Content inside it that is produced again, such as a PDF stream through its filters, is charged to `limits.scan-time` each time it is produced, so it can spend more at `0B`.
+- Content inside it that is produced again, such as a web page's views, is charged to `limits.scan-time` each time it is produced, so it can spend more at `0B`.
 
 ## Each Page Opened From The Spill Counts Its Measured Cost Against The Scan Time Limit
 
@@ -122,9 +122,9 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 
 - Regular expressions, those matched by backtracking among them, byte comparisons and regular expressions placed from the object's end give the same detections at `0B`, at `256KiB` and at the default, in scans that reach no limit.
 - At a value below an object's size, an object larger than one 128 KiB page read whose bytes are not already in memory is not held whole while it is matched; where the default holds that object whole, the scan reads more of the file again than at the default.
-- An object held whole in memory, such as a PDF stream produced and held, is matched where it is at any value.
+- An object whose bytes are already in memory, such as a file a scan is handed in memory, is matched where it is at any value.
 - A signature candidate waiting for bytes far ahead, such as a subsignature placed anywhere in a section, is detected at `0B`, at `256KiB` and at the default; while the span it waits across is no larger than the value, its bytes are held, and past it they are read again when it is verified.
-- An object kept in the scan's byte store, such as a decompressed gzip or xz file or a ZIP member, is paged like a file at a value below its size: it gives the same detections, and its reads again are charged.
+- An object kept in the scan's byte store, such as a decompressed gzip or xz file, a ZIP member or a decoded PDF stream, is paged like a file at a value below its size: it gives the same detections, and its reads again are charged.
 - Reading part of an object again within one search, as a backreference to bytes far before it does, and producing an object's bytes again, such as decoding them, count against `limits.scan-time`, so a smaller setting can reach the scan time limit sooner.
 - A scan that reaches the scan time limit names `scan-time` among the limits reached; at no setting does it end with fewer detections without naming it.
 - A plain file, or an object held once produced, whose searches read no part of it twice reaches the scan time limit with the same detections and limits named at `0B` as at the default.

@@ -22,6 +22,7 @@ use acceptance::authenticode_signing::{
     indirect_data_contents, indirect_data_with_digest_field, key_usage, signed_certificate,
 };
 use acceptance::database_container::unsigned_container;
+use acceptance::ole2_document::{Node, ole2_document};
 use acceptance::signed_executable::{
     Certificate, CertificateTableHeader, EC_PUBLIC_KEY, FIRST_CONTEXT, GENERALIZED_TIME,
     INDIRECT_DATA, INTEGER, MD2_WITH_RSA, OBJECT_ID, OCTET_STRING, RSA_ENCRYPTION, SEQUENCE, SET,
@@ -44,6 +45,7 @@ const FILE_TYPES: &str = "\
 0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP
 0:257:7573746172:TAR-POSIX:CL_TYPE_ANY:CL_TYPE_POSIX_TAR
 0:0:255044462d:PDF document:CL_TYPE_ANY:CL_TYPE_PDF
+0:0:d0cf11e0a1b11ae1:OLE2 container:CL_TYPE_ANY:CL_TYPE_MSOLE2
 ";
 
 const UNRELATED_SIGNATURE: &str = "Test.Unrelated:0:*:6e6f742d696e2d616e792d66696c65\n";
@@ -1293,7 +1295,14 @@ fn a_windows_executable_whose_signature_verifies_through_a_trusting_rule_is_trus
     untrusted_files_alike_with_trust_on_and_off(REQUIREMENT, &chain);
     untrusted_beside_a_spill_space_note(REQUIREMENT, &chain);
     a_trusted_executable_spends_none_of_the_file_limit(REQUIREMENT, &chain);
-    an_executable_in_a_stream_produced_again_is_scanned_as_with_trust_off(REQUIREMENT, &chain);
+    an_executable_in_a_pdf_stream_is_judged_for_trust_held_or_kept_in_the_spill(
+        REQUIREMENT,
+        &chain,
+    );
+    an_executable_in_an_ole2_stream_produced_again_is_scanned_as_with_trust_off(
+        REQUIREMENT,
+        &chain,
+    );
     blocked_alike_with_trust_on_and_off(REQUIREMENT, &chain);
     held_and_blocked(REQUIREMENT, &chain);
     uses_follow_the_extensions_in_order(REQUIREMENT, &directory, &compiled.image, &chain);
@@ -2165,14 +2174,14 @@ fn pdf_with_a_flated_stream_of(contents: &[u8]) -> Vec<u8> {
     document
 }
 
-fn an_executable_in_a_stream_produced_again_is_scanned_as_with_trust_off(
+fn an_executable_in_a_pdf_stream_is_judged_for_trust_held_or_kept_in_the_spill(
     requirement: &str,
     chain: &Chain,
 ) {
     let signed = signed_with(&[&chain.leaf, &chain.intermediate], &by_the_leaf(chain));
     let document = pdf_with_a_flated_stream_of(&signed);
     let (directory, compiled) = root_trusted(
-        "executable-signatures-trust-produced-again",
+        "executable-signatures-trust-pdf-stream",
         chain,
         Some(BUILT_WHILE_VALID),
     );
@@ -2186,21 +2195,37 @@ fn an_executable_in_a_stream_produced_again_is_scanned_as_with_trust_off(
         native_detections(&not_trusting).contains(&MARKER.to_owned()),
         "{requirement}: an executable in a stream is reached and detected with trust off: {not_trusting}"
     );
-    let held = native_scan(&compiled.image, &directory, &[], &document);
-    assert!(
-        native_detections(&held).is_empty(),
-        "{requirement}: an executable in a stream held whole is trusted: {held}"
+    for (held_or_kept, settings) in [
+        ("held whole", Vec::new()),
+        (
+            "kept in the spill",
+            vec![NOTHING_PRODUCED_IS_HELD.to_owned()],
+        ),
+    ] {
+        let trusting = native_scan(&compiled.image, &directory, &settings, &document);
+        assert!(
+            native_detections(&trusting).is_empty(),
+            "{requirement}: an executable in a stream {held_or_kept} is trusted: {trusting}"
+        );
+        assert_eq!(
+            trusting["verdict"], "clean",
+            "{requirement}: an executable in a stream {held_or_kept} is trusted: {trusting}"
+        );
+    }
+}
+
+fn an_executable_in_an_ole2_stream_produced_again_is_scanned_as_with_trust_off(
+    requirement: &str,
+    chain: &Chain,
+) {
+    let signed = signed_with(&[&chain.leaf, &chain.intermediate], &by_the_leaf(chain));
+    let document = ole2_document(&[Node::stream("Signed", &signed)]);
+    let (directory, compiled) = root_trusted(
+        "executable-signatures-trust-produced-again",
+        chain,
+        Some(BUILT_WHILE_VALID),
     );
-    assert_eq!(
-        held["verdict"], "clean",
-        "{requirement}: an executable in a stream held whole is trusted: {held}"
-    );
-    let produced_again = native_scan(
-        &compiled.image,
-        &directory,
-        &[NOTHING_PRODUCED_IS_HELD.to_owned()],
-        &document,
-    );
+    let produced_again = native_scan(&compiled.image, &directory, &[], &document);
     assert!(
         native_detections(&produced_again).contains(&MARKER.to_owned()),
         "{requirement}: an executable whose bytes would be produced again is not judged for trust and is scanned: {produced_again}"
@@ -2208,12 +2233,11 @@ fn an_executable_in_a_stream_produced_again_is_scanned_as_with_trust_off(
     for scan_time in SCAN_TIMES_FROM_TIGHT_TO_UNBOUNDED {
         alike_with_trust_on_and_off(
             requirement,
-            &format!("an executable in a stream produced again, at a scan time of {scan_time}"),
+            &format!(
+                "an executable in an OLE2 stream produced again, at a scan time of {scan_time}"
+            ),
             (&compiled.image, &directory),
-            &[
-                NOTHING_PRODUCED_IS_HELD.to_owned(),
-                format!("--limits.scan-time={scan_time}"),
-            ],
+            &[format!("--limits.scan-time={scan_time}")],
             &document,
         );
     }

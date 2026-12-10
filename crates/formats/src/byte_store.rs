@@ -110,6 +110,22 @@ impl std::error::Error for StoreError {}
 impl std::error::Error for StoreFault {}
 
 #[cfg(test)]
+pub struct StoreInMemory;
+
+#[cfg(test)]
+impl ByteStore for StoreInMemory {
+    fn produce(&self) -> Result<Box<dyn Production>, StoreError> {
+        Ok(Box::new(ProducedInMemory::default()))
+    }
+
+    fn memory_it_can_give_back(&self) -> u64 {
+        0
+    }
+
+    fn give_back_memory(&self, _bytes: u64) {}
+}
+
+#[cfg(test)]
 #[derive(Default)]
 pub struct ProducedInMemory {
     pub bytes: Vec<u8>,

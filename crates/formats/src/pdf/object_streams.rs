@@ -95,7 +95,6 @@ pub enum ObjectText<'o> {
     },
     Copied {
         bytes: HeldBytes,
-        decoding: Decoding<'o>,
     },
     DecodedAgain {
         decoding: Decoding<'o>,
@@ -193,10 +192,7 @@ impl<'o> ObjectStreams<'o> {
         let copied = context.hold(serving.copy(start, length, &decoding)?);
         self.serving = serving.kept_within(context);
         Ok(Some(match copied {
-            Ok(bytes) => ObjectText::Copied {
-                bytes,
-                decoding: window,
-            },
+            Ok(bytes) => ObjectText::Copied { bytes },
             Err(_) => ObjectText::DecodedAgain {
                 decoding: window,
                 length,

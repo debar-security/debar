@@ -90,16 +90,6 @@ impl PageText {
     }
 }
 
-pub fn page_text_of(bytes: &[u8]) -> Vec<u8> {
-    let mut text = PageText::new();
-    let mut written = Vec::new();
-    for block in bytes.chunks(READ_IN_BLOCKS_OF) {
-        text.block(block, &mut written);
-    }
-    text.finish(&mut written);
-    written
-}
-
 pub struct PageTextOf<'a> {
     source: Box<dyn Pull + 'a>,
     text: PageText,

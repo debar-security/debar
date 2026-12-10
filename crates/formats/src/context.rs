@@ -8,7 +8,9 @@ use debar_platform::input::ObjectBytes;
 use crate::byte_store::{ByteStore, Production, StoreError};
 use crate::decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
 use crate::decoder_history::{DecoderHistory, DecoderHistoryHeld};
-use crate::held_bytes::{ChargedRoom, HeldBytes, ProducedBytesHeld, SignatureTrustMemory};
+use crate::held_bytes::{
+    ChargedRoom, HeldBytes, HeldPieces, Pieces, ProducedBytesHeld, SignatureTrustMemory,
+};
 use crate::limits::{Limit, Reached, Room};
 use crate::scan_room::ScanRoom;
 
@@ -348,6 +350,13 @@ impl<'s> ModuleContext<'s> {
             return Err(bytes);
         }
         Ok(HeldBytes::charged_to(&self.produced_bytes_held, bytes))
+    }
+
+    pub fn hold_pieces(&self, pieces: Pieces) -> Result<HeldPieces, Pieces> {
+        if !self.room_made_for(pieces.capacity()) {
+            return Err(pieces);
+        }
+        Ok(HeldPieces::charged_to(&self.produced_bytes_held, pieces))
     }
 
     #[must_use]

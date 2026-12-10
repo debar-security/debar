@@ -165,7 +165,7 @@ impl TakenFromTheRoom {
         self.room.most.saturating_sub(others)
     }
 
-    fn covers_capacity(&mut self, capacity: u64) -> bool {
+    pub fn covers_capacity(&mut self, capacity: u64) -> bool {
         let others = self.room.held.get().checked_sub(self.bytes);
         let held = others.and_then(|others| others.checked_add(capacity));
         match held {

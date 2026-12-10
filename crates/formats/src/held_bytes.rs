@@ -1,7 +1,12 @@
 use std::cell::Cell;
+use std::collections::VecDeque;
 use std::rc::Rc;
 
 use debar_platform::input::{InputError, ObjectBytes};
+
+use crate::byte_store::{Production, StoreError, write_within};
+
+const PIECE_BYTES: usize = 128 * 1024;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ProducedBytesHeld(Rc<Cell<u64>>);
@@ -77,6 +82,110 @@ impl HeldBytes {
     pub fn into_vec(mut self) -> Vec<u8> {
         std::mem::take(&mut self.bytes)
     }
+
+    pub(crate) fn written_then_freed(
+        self,
+        production: &mut dyn Production,
+        most_written: u64,
+    ) -> Result<(), StoreError> {
+        write_within(production, self.as_slice(), most_written)
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Pieces {
+    pieces: VecDeque<Vec<u8>>,
+    length: u64,
+}
+
+impl Pieces {
+    pub fn extend_from_slice(&mut self, mut bytes: &[u8]) {
+        while !bytes.is_empty() {
+            if self
+                .pieces
+                .back()
+                .is_none_or(|last| last.len() >= PIECE_BYTES)
+            {
+                self.pieces.push_back(Vec::with_capacity(PIECE_BYTES));
+            }
+            let Some(last) = self.pieces.back_mut() else {
+                return;
+            };
+            let room = PIECE_BYTES.saturating_sub(last.len()).min(bytes.len());
+            let (now, rest) = bytes.split_at(room);
+            last.extend_from_slice(now);
+            self.length = self.length.saturating_add(now.length());
+            bytes = rest;
+        }
+    }
+
+    #[must_use]
+    pub const fn length(&self) -> u64 {
+        self.length
+    }
+
+    #[must_use]
+    pub fn capacity(&self) -> u64 {
+        widened(self.pieces.len()).saturating_mul(widened(PIECE_BYTES))
+    }
+
+    #[must_use]
+    pub fn into_contiguous(mut self) -> Vec<u8> {
+        let mut whole = Vec::with_capacity(usize::try_from(self.length).unwrap_or(0));
+        while let Some(piece) = self.pieces.pop_front() {
+            whole.extend_from_slice(&piece);
+        }
+        whole
+    }
+}
+
+#[derive(Debug)]
+pub struct HeldPieces {
+    pieces: Pieces,
+    charged: u64,
+    held: ProducedBytesHeld,
+}
+
+impl HeldPieces {
+    pub(crate) fn charged_to(held: &ProducedBytesHeld, pieces: Pieces) -> Self {
+        let charged = pieces.capacity();
+        held.charge(charged);
+        Self {
+            pieces,
+            charged,
+            held: held.clone(),
+        }
+    }
+
+    #[must_use]
+    pub const fn length(&self) -> u64 {
+        self.pieces.length()
+    }
+
+    pub(crate) fn moved_into(
+        mut self,
+        production: &mut dyn Production,
+        most_written: u64,
+    ) -> Result<(), StoreError> {
+        while let Some(piece) = self.pieces.pieces.pop_front() {
+            write_within(production, &piece, most_written)?;
+            let freed = widened(piece.capacity()).min(self.charged);
+            drop(piece);
+            self.held.release(freed);
+            self.charged = self.charged.saturating_sub(freed);
+        }
+        Ok(())
+    }
+}
+
+impl Drop for HeldPieces {
+    fn drop(&mut self) {
+        self.held.release(self.charged);
+    }
+}
+
+fn widened(count: usize) -> u64 {
+    u64::try_from(count).unwrap_or(u64::MAX)
 }
 
 impl Drop for HeldBytes {
@@ -124,7 +233,76 @@ impl ObjectBytes for HeldBytes {
 
 #[cfg(test)]
 mod tests {
-    use super::{HeldBytes, ProducedBytesHeld, SignatureTrustMemory};
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use debar_platform::input::ObjectBytes;
+
+    use super::{
+        HeldBytes, HeldPieces, PIECE_BYTES, Pieces, ProducedBytesHeld, SignatureTrustMemory,
+    };
+    use crate::byte_store::{Production, StoreError, StoreFault};
+
+    struct ChargedLikeTheStore {
+        written: Vec<u8>,
+        held: ProducedBytesHeld,
+        most_held: Rc<Cell<u64>>,
+    }
+
+    impl Production for ChargedLikeTheStore {
+        fn write(&mut self, bytes: &[u8]) -> Result<(), StoreError> {
+            self.written.extend_from_slice(bytes);
+            self.held.charge(bytes.length());
+            self.most_held
+                .set(self.most_held.get().max(self.held.bytes()));
+            Ok(())
+        }
+
+        fn length(&self) -> u64 {
+            self.written.as_slice().length()
+        }
+
+        fn kept_whole(&self) -> Result<(), &StoreFault> {
+            Ok(())
+        }
+
+        fn finished(self: Box<Self>) -> Rc<dyn ObjectBytes> {
+            Rc::new(HeldBytes::charged_to(
+                &ProducedBytesHeld::default(),
+                self.written.clone(),
+            ))
+        }
+    }
+
+    #[test]
+    fn held_pieces_moved_into_the_store_are_never_charged_twice_and_are_freed_as_they_move() {
+        const PIECES: usize = 32;
+        let held = ProducedBytesHeld::default();
+        let contents: Vec<u8> = (0..PIECES * PIECE_BYTES)
+            .map(|at| u8::try_from(at % 251).unwrap_or(0))
+            .collect();
+        let mut pieces = Pieces::default();
+        pieces.extend_from_slice(&contents);
+        let moved = HeldPieces::charged_to(&held, pieces);
+        let most_held = Rc::new(Cell::new(held.bytes()));
+        let mut store = ChargedLikeTheStore {
+            written: Vec::new(),
+            held: held.clone(),
+            most_held: Rc::clone(&most_held),
+        };
+
+        moved.moved_into(&mut store, u64::MAX).unwrap_or_default();
+
+        let whole = contents.as_slice().length();
+        let one_piece = u64::try_from(PIECE_BYTES).unwrap_or(u64::MAX);
+        assert_eq!(store.written, contents);
+        assert!(
+            most_held.get() <= whole.saturating_add(one_piece),
+            "{} bytes charged at once while moving {whole}",
+            most_held.get()
+        );
+        assert_eq!(held.bytes(), whole, "only the store's copy stays charged");
+    }
 
     #[test]
     fn bytes_held_count_until_they_are_dropped_or_handed_on() {
