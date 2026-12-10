@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod admission;
 mod comparison_report;
 mod effective_settings;
 mod file_results;
@@ -9,7 +10,7 @@ mod image_handle;
 mod matched_content_lines;
 mod measuring_tools;
 mod scan_measurement;
-mod scan_permits;
+mod scan_stop;
 mod scanner;
 mod setting_values;
 mod settings_listing;
@@ -35,6 +36,7 @@ pub mod directory {
 
 pub use debar_platform::threads::{Continue, ThreadsError};
 pub use debar_platform::walk::SkipReason;
+pub use debar_scan::StopReason;
 pub use effective_settings::{
     EffectiveSetting, EffectiveSettings, GivenSettings, PerScanRefusal, SettingsError, Source,
 };
@@ -44,6 +46,7 @@ pub use file_results::{
 };
 pub use image_handle::{Image, ImageCheck, ImageError};
 pub use measuring_tools::run_measuring_tool;
+pub use scan_stop::ScanStop;
 pub use scanner::{PerScanSettings, Scanner};
 pub use setting_values::{
     Amount, Kind, Level, OutputFormat, Threads, Value, ValueNotTaken, WrittenValue,

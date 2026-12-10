@@ -10,24 +10,28 @@ use debar_platform::spill::{PrivateSpillDirectory, SpillSetupError};
 use debar_platform::threads::{Continue, ThreadsError};
 use debar_scan::{ProcessSpill, ScanSettings, SpillOfTheProcess};
 
+use crate::admission::Admission;
 use crate::effective_settings::{EffectiveSettings, PerScanRefusal};
-use crate::file_results::{FileResult, PathsWalk, Provenance, scan_one, scan_paths};
+use crate::file_results::{
+    FileResult, PathsWalk, Provenance, scan_one, scan_paths, stopped_before_its_scan,
+};
 use crate::held_image::HeldImage;
 use crate::image_handle::{Image, ImageError};
-use crate::scan_permits::ScanPermits;
+use crate::scan_stop::ScanStop;
 
 pub struct Scanner {
     image: Image,
     check_interval: Option<Duration>,
     settings: EffectiveSettings,
     spill: Arc<ProcessSpill>,
-    permits: ScanPermits,
+    admission: Arc<Admission>,
 }
 
 pub struct PerScanSettings<'scanner> {
     scanner: &'scanner Scanner,
     effective: EffectiveSettings,
     settings_digest: String,
+    stop: Option<ScanStop>,
 }
 
 impl Scanner {
@@ -35,13 +39,13 @@ impl Scanner {
         let process = settings.command_settings();
         let scans_at_once = process.scans_at_once();
         let spill = ProcessSpill::in_directory(&process.spill_directory, scans_at_once);
-        let permits = ScanPermits::for_scans_at_once(scans_at_once);
+        let admission = Admission::for_scans_at_once(scans_at_once);
         Ok(Self {
             image: image.clone(),
             check_interval: process.image_check_interval,
             settings,
             spill,
-            permits,
+            admission,
         })
     }
 
@@ -64,7 +68,13 @@ impl Scanner {
             scanner: self,
             settings_digest: effective.digest_of_what_changes_results(),
             effective,
+            stop: None,
         })
+    }
+
+    #[must_use]
+    pub fn scans_waiting(&self) -> usize {
+        self.admission.scans_waiting()
     }
 
     pub fn make_the_private_spill_directory(
@@ -79,6 +89,13 @@ impl Scanner {
 }
 
 impl PerScanSettings<'_> {
+    #[must_use]
+    pub fn stopped_by(mut self, stop: &ScanStop) -> Self {
+        stop.wakes(&self.scanner.admission);
+        self.stop = Some(stop.clone());
+        self
+    }
+
     pub fn scan_paths(
         &self,
         paths: Vec<PathBuf>,
@@ -89,6 +106,8 @@ impl PerScanSettings<'_> {
         let paths_walk = PathsWalk {
             deepest_level: process.deepest_level,
             scans_at_once: process.scans_at_once(),
+            admission: &self.scanner.admission,
+            stop: self.stop.as_ref(),
         };
         let settings = self.scan_settings();
         scan_paths(
@@ -110,23 +129,48 @@ impl PerScanSettings<'_> {
 
     #[must_use]
     pub fn scan_opened_file(&self, descriptor: OwnedFd, name: PathBuf) -> (FileResult, Provenance) {
-        let image = self.scanner.image_for_a_scan();
-        let settings = self.scan_settings();
-        let file =
-            ScannedFile::from_opened_regular_file(descriptor, &name, settings.read_allowance());
-        self.scanned_on(&image, file, name, &settings)
+        let allowance = self.scan_settings().read_allowance();
+        let file = ScannedFile::from_opened_regular_file(descriptor, &name, allowance);
+        if file.is_err() {
+            let image = self.scanner.image_for_a_scan();
+            return self.scanned_on(&image, file, name, &self.scan_settings());
+        }
+        self.scanned_once_admitted(name, |_| file)
     }
 
     #[must_use]
     pub fn scan_stream(&self, stream: &mut dyn Read, name: PathBuf) -> (FileResult, Provenance) {
+        self.scanned_once_admitted(name, |settings| {
+            let passes_the_file_size_at = settings
+                .limits
+                .largest_file
+                .map(|largest| largest.saturating_add(1));
+            ScannedFile::from_stream(stream, settings.read_allowance(), passes_the_file_size_at)
+        })
+    }
+
+    fn scanned_once_admitted(
+        &self,
+        name: PathBuf,
+        file: impl FnOnce(&ScanSettings<'_>) -> Result<ScannedFile, InputError>,
+    ) -> (FileResult, Provenance) {
+        let _admitted = match self
+            .scanner
+            .admission
+            .admit_unless_stopped(self.stop.as_ref())
+        {
+            Ok(admitted) => admitted,
+            Err(reason) => {
+                let image = self.scanner.image.digest();
+                return (
+                    stopped_before_its_scan(name, reason),
+                    self.provenance_of(&image),
+                );
+            }
+        };
         let image = self.scanner.image_for_a_scan();
         let settings = self.scan_settings();
-        let passes_the_file_size_at = settings
-            .limits
-            .largest_file
-            .map(|largest| largest.saturating_add(1));
-        let file =
-            ScannedFile::from_stream(stream, settings.read_allowance(), passes_the_file_size_at);
+        let file = file(&settings);
         self.scanned_on(&image, file, name, &settings)
     }
 
@@ -137,8 +181,8 @@ impl PerScanSettings<'_> {
         name: PathBuf,
         settings: &ScanSettings<'_>,
     ) -> (FileResult, Provenance) {
-        let result = image
-            .with_image(|opened| scan_one(opened, file, name, settings, &self.scanner.permits));
+        let result =
+            image.with_image(|opened| scan_one(opened, file, name, settings, self.stop.as_ref()));
         (result, self.provenance_of(image.digest()))
     }
 
