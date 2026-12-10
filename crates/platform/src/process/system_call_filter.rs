@@ -106,7 +106,7 @@ const NEEDED_TO_COMPILE_ON_THIS_ARCHITECTURE: [(libc::c_long, Need, Only); 1] =
 #[cfg(not(target_arch = "x86_64"))]
 const NEEDED_TO_COMPILE_ON_THIS_ARCHITECTURE: [(libc::c_long, Need, Only); 0] = [];
 
-const NEEDED_TO_SCAN: [(libc::c_long, Need, Only); 54] = [
+const NEEDED_TO_SCAN_ON_EVERY_ARCHITECTURE: [(libc::c_long, Need, Only); 54] = [
     (libc::SYS_brk, Need::Memory, Only::Always),
     (libc::SYS_mmap, Need::Memory, Only::Always),
     (libc::SYS_munmap, Need::Memory, Only::Always),
@@ -167,6 +167,12 @@ const NEEDED_TO_SCAN: [(libc::c_long, Need, Only); 54] = [
     (libc::SYS_exit_group, Need::Exiting, Only::Always),
 ];
 
+#[cfg(target_arch = "x86_64")]
+const NEEDED_TO_SCAN_ON_THIS_ARCHITECTURE: [(libc::c_long, Need, Only); 1] =
+    [(libc::SYS_unlink, Need::MakingAndRemoving, Only::Always)];
+#[cfg(not(target_arch = "x86_64"))]
+const NEEDED_TO_SCAN_ON_THIS_ARCHITECTURE: [(libc::c_long, Need, Only); 0] = [];
+
 const MISSING_TO_A_SCAN: [libc::c_long; 1] = [libc::SYS_clone3];
 
 const THE_CONFINEMENT_FILTERS: [libc::c_long; 5] = [
@@ -210,7 +216,11 @@ impl SystemCallFilter {
     }
 
     pub(super) fn confining_a_scan(this_process: u32) -> Option<Self> {
-        let needed = numbered(NEEDED_TO_SCAN.iter())?;
+        let needed = numbered(
+            NEEDED_TO_SCAN_ON_EVERY_ARCHITECTURE
+                .iter()
+                .chain(&NEEDED_TO_SCAN_ON_THIS_ARCHITECTURE),
+        )?;
         let missing = MISSING_TO_A_SCAN
             .iter()
             .map(|number| u32::try_from(*number).ok())
@@ -880,10 +890,10 @@ mod tests {
         let compiling = NEEDED_TO_COMPILE_ON_EVERY_ARCHITECTURE
             .iter()
             .chain(&NEEDED_TO_COMPILE_ON_THIS_ARCHITECTURE);
-        for listed in [
-            compiling.collect::<Vec<_>>(),
-            NEEDED_TO_SCAN.iter().collect(),
-        ] {
+        let scanning = NEEDED_TO_SCAN_ON_EVERY_ARCHITECTURE
+            .iter()
+            .chain(&NEEDED_TO_SCAN_ON_THIS_ARCHITECTURE);
+        for listed in [compiling.collect::<Vec<_>>(), scanning.collect()] {
             let mut numbers: Vec<libc::c_long> =
                 listed.iter().map(|(number, _, _)| *number).collect();
             let count = numbers.len();
@@ -952,6 +962,36 @@ mod tests {
                 verdict_with(&program, architecture.audit_code, call, arguments),
                 ALLOW,
                 "{call}"
+            );
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    const REMOVING_A_FILE: [u32; 2] = [87, 263];
+    #[cfg(target_arch = "x86_64")]
+    const MAKING_A_DIRECTORY_OR_RENAMING: [u32; 5] = [82, 83, 258, 264, 316];
+    #[cfg(target_arch = "aarch64")]
+    const REMOVING_A_FILE: [u32; 1] = [35];
+    #[cfg(target_arch = "aarch64")]
+    const MAKING_A_DIRECTORY_OR_RENAMING: [u32; 3] = [34, 38, 276];
+
+    #[test]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    fn a_confined_scan_removes_a_file_by_each_call_its_architecture_offers_and_renames_nothing() {
+        let architecture = THIS_ARCHITECTURE.unwrap();
+        let program = installed(&SystemCallFilter::confining_a_scan(std::process::id()).unwrap());
+        for removing in REMOVING_A_FILE {
+            assert_eq!(
+                verdict(&program, architecture.audit_code, removing),
+                ALLOW,
+                "{removing}"
+            );
+        }
+        for refused in MAKING_A_DIRECTORY_OR_RENAMING {
+            assert_eq!(
+                verdict(&program, architecture.audit_code, refused),
+                REFUSE_AS_NOT_PERMITTED,
+                "{refused}"
             );
         }
     }
