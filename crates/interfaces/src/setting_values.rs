@@ -40,6 +40,7 @@ impl Level {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Kind {
     Size { default: Amount },
     Duration { default: Amount },
@@ -62,6 +63,7 @@ pub enum Kind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Value {
     Amount(Amount),
     Count(u64),

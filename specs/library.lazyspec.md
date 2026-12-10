@@ -51,6 +51,21 @@ What a program linking the `debar` crate observes: a `Scanner` over an image and
 - From a result, the caller may scan another file on its own thread, or wait on another thread's scan, even one that spills, and every scan finishes.
 - A scanner runs at most `threads.scans` scans at once, whichever way they come in, and a further scan waits for one to end, so scans that need its spill at the same time each finish.
 
+## A Scanner Admits Every Way In In Arrival Order, Holding Nothing While A Scan Waits
+
+- A scanner admits at most `threads.scans` scans at once, whether they come in as paths, opened files or streams, in the order they arrived: no scan starts while one that arrived before it still waits.
+- A scanner reports how many scans wait to be admitted.
+- A stream waiting to be admitted has none of its bytes read.
+- A file a `scan_paths` call walks to is opened for reading only once its scan is admitted, and a walk with no file left ends without waiting to be admitted.
+
+## A Library Scan Stops When Its Caller Asks, Waiting Or Running
+
+- A scan asked to stop while it runs, whether it came in as a stream, an opened file or a path, gets the error record of a stopped scan (`scan-stop.lazyspec.md`), of kind `shutting-down` or `scan-wall-time` as asked, and gives up its place to the next scan.
+- A stream asked to stop while it is read is read no further.
+- A scan asked to stop while it waits to be admitted ends its wait at once with that record and no detections, and none of its stream is read; the scans behind it keep their order.
+- A `scan_paths` call asked to stop walks to no further file and ends with an error naming the stop, so a walk cut short never reads as a whole one.
+- A file a `scan_paths` call has walked to and that waits to be admitted when the stop comes gets that record, and nothing of it stays open.
+
 ## A Program Walks A Directory Through The Library's Directory Gate Without Following A Link
 
 - Through `debar::directory`, a program opens a directory, lists each entry with its kind and file identity, and opens an entry relative to that directory.

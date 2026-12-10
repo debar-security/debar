@@ -2,6 +2,8 @@ use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use debar_image::Image;
 use debar_platform::input::{InputError, ScannedFile};
@@ -11,12 +13,13 @@ use debar_platform::threads::{Continue, ThreadCount, ThreadsError, each_as_it_fi
 use debar_platform::walk::{SkipReason, WalkFailure, Walked, walk};
 use debar_scan::{
     Completion, LayerId, Limit, OmittedContent, ScanFailure, ScanReport, ScanSettings, StopReason,
-    StoreFault, Unobserved, Verdict, scan,
+    StoreFault, Unobserved, Verdict, scan, scan_unless_stopped,
 };
 use serde_json::{Map, Value, json};
 
+use crate::admission::Admission;
 use crate::comparison_report::{limit_name, lowercase_hex};
-use crate::scan_permits::ScanPermits;
+use crate::scan_stop::{ScanStop, StopReason as LibraryStopReason, stop_that_ended_the_read};
 use crate::settings_table::{Setting, SettingId, settings_table};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -122,6 +125,7 @@ impl Content {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum FileErrorKind {
     Unopenable,
     UnreadableDirectory,
@@ -226,39 +230,115 @@ impl FileResult {
     }
 }
 
-pub(crate) struct PathsWalk {
+pub(crate) struct PathsWalk<'scanner> {
     pub(crate) deepest_level: u64,
     pub(crate) scans_at_once: ThreadCount,
+    pub(crate) admission: &'scanner Admission,
+    pub(crate) stop: Option<&'scanner ScanStop>,
 }
+
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum PathsScanError {
+    ThreadsFailed(ThreadsError),
+    StoppedBeforeTheWalkEnded(LibraryStopReason),
+}
+
+impl std::fmt::Display for PathsScanError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ThreadsFailed(error) => write!(formatter, "{error}"),
+            Self::StoppedBeforeTheWalkEnded(reason) => write!(
+                formatter,
+                "the scan was stopped ({}) before every file under the paths named was scanned",
+                reason.name()
+            ),
+        }
+    }
+}
+
+impl std::error::Error for PathsScanError {}
 
 pub(crate) fn scan_paths<Finished: Send>(
     paths: Vec<PathBuf>,
     settings: &ScanSettings<'_>,
-    paths_walk: &PathsWalk,
+    paths_walk: &PathsWalk<'_>,
     scan_file: impl Fn(Result<ScannedFile, InputError>, PathBuf) -> Finished + Sync,
     not_scanned: impl Fn(FileResult) -> Finished + Sync,
-    finished: impl FnMut(Finished) -> Continue,
-    finished_after_the_stop: impl FnMut(Finished),
-) -> Result<(), ThreadsError> {
+    mut finished: impl FnMut(Finished) -> Continue,
+    mut finished_after_the_stop: impl FnMut(Finished),
+) -> Result<(), PathsScanError> {
+    let paths = Mutex::new(walk(paths, paths_walk.deepest_level));
+    let walk_ended = AtomicBool::new(false);
+    let more_to_walk = || {
+        !walk_ended.load(Ordering::Acquire)
+            && paths_walk.stop.and_then(ScanStop::requested).is_none()
+    };
     each_as_it_finishes(
-        walk(paths, paths_walk.deepest_level),
+        std::iter::from_fn(|| more_to_walk().then_some(())),
         paths_walk.scans_at_once,
-        |walked| match walked {
-            Walked::File(opened) => {
-                let path = opened.path().to_path_buf();
-                scan_file(
-                    ScannedFile::from_walk(opened, settings.read_allowance()),
-                    path,
-                )
+        |()| {
+            if !more_to_walk() {
+                return None;
             }
-            Walked::Skipped { path, reason } => not_scanned(FileResult::Skipped { path, reason }),
-            Walked::Unwalked(unwalked) => {
-                not_scanned(unwalked_result(unwalked.path, &unwalked.failure))
+            let walked = {
+                let mut walking = paths.lock().unwrap_or_else(PoisonError::into_inner);
+                if paths_walk.stop.and_then(ScanStop::requested).is_some() {
+                    return None;
+                }
+                walking.next()
+            };
+            let Some(walked) = walked else {
+                walk_ended.store(true, Ordering::Release);
+                return None;
+            };
+            Some(match walked {
+                Walked::File(located) => {
+                    let _admitted = match paths_walk.admission.admit_unless_stopped(paths_walk.stop)
+                    {
+                        Ok(admitted) => admitted,
+                        Err(reason) => {
+                            return Some(not_scanned(stopped_before_its_scan(
+                                located.path().to_path_buf(),
+                                reason,
+                            )));
+                        }
+                    };
+                    match located.open_for_reading() {
+                        Ok(opened) => {
+                            let path = opened.path().to_path_buf();
+                            scan_file(
+                                ScannedFile::from_walk(opened, settings.read_allowance()),
+                                path,
+                            )
+                        }
+                        Err(unwalked) => {
+                            not_scanned(unwalked_result(unwalked.path, &unwalked.failure))
+                        }
+                    }
+                }
+                Walked::Skipped { path, reason } => {
+                    not_scanned(FileResult::Skipped { path, reason })
+                }
+                Walked::Unwalked(unwalked) => {
+                    not_scanned(unwalked_result(unwalked.path, &unwalked.failure))
+                }
+            })
+        },
+        |result| result.map_or(Continue::Next, &mut finished),
+        |result| {
+            if let Some(result) = result {
+                finished_after_the_stop(result);
             }
         },
-        finished,
-        finished_after_the_stop,
     )
+    .map_err(PathsScanError::ThreadsFailed)?;
+    match paths_walk.stop.and_then(ScanStop::requested) {
+        Some(reason) if !walk_ended.load(Ordering::Acquire) => {
+            Err(PathsScanError::StoppedBeforeTheWalkEnded(reason))
+        }
+        Some(_) | None => Ok(()),
+    }
 }
 
 pub(crate) fn scan_one(
@@ -266,8 +346,11 @@ pub(crate) fn scan_one(
     file: Result<ScannedFile, InputError>,
     path: PathBuf,
     settings: &ScanSettings<'_>,
-    permits: &ScanPermits,
+    stop: Option<&ScanStop>,
 ) -> FileResult {
+    if let Some(reason) = file.as_ref().err().and_then(stop_that_ended_the_read) {
+        return stopped_before_its_scan(path, reason);
+    }
     match file {
         Ok(file) if over_the_file_size(&file, settings) => refused_for_its_size(path),
         Err(InputError::StreamTooLarge { length_read, .. })
@@ -280,7 +363,16 @@ pub(crate) fn scan_one(
         }
         Ok(file) => file_result(
             path,
-            permits.holding_one(|| scan(image, &file, settings, &mut Unobserved)),
+            match stop {
+                Some(stop) => scan_unless_stopped(
+                    image,
+                    &file,
+                    settings,
+                    stop.for_the_scan_core(),
+                    &mut Unobserved,
+                ),
+                None => scan(image, &file, settings, &mut Unobserved),
+            },
         ),
         Err(error) => match input_bound_that_ended(&error) {
             Some((limit, setting)) => FileResult::Scanned {
@@ -297,6 +389,10 @@ pub(crate) fn scan_one(
             None => failed_by_input(path, &error, Vec::new(), Vec::new()),
         },
     }
+}
+
+pub(crate) fn stopped_before_its_scan(path: PathBuf, reason: LibraryStopReason) -> FileResult {
+    stopped(path, reason.in_the_scan_core(), Vec::new(), Vec::new())
 }
 
 fn over_the_file_size(file: &ScannedFile, settings: &ScanSettings<'_>) -> bool {
