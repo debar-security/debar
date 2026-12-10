@@ -99,6 +99,7 @@ fn run_compiler(
         settings.image_size.to_string().into(),
         "--confine".into(),
     ]);
+    arguments.extend(program_proof_arguments(settings));
     if settings.confinement_required {
         arguments.push("--confinement-required".into());
     }
@@ -106,6 +107,17 @@ fn run_compiler(
         run_to_end(&program, &arguments, settings.compile_time).map_err(UpdateError::Process)?;
     let error_output = String::from_utf8_lossy(&end.error_output).into_owned();
     judged(end.how, error_output, settings)
+}
+
+fn program_proof_arguments(settings: &UpdateSettings) -> [OsString; 6] {
+    [
+        "--program-proof-values".into(),
+        settings.program_proof_values.to_string().into(),
+        "--program-proof-steps".into(),
+        settings.program_proof_steps.to_string().into(),
+        "--program-proof-database-steps".into(),
+        settings.program_proof_database_steps.to_string().into(),
+    ]
 }
 
 fn judged(
@@ -177,11 +189,39 @@ mod tests {
             image_size: 0,
             keep_previous: 0,
             confinement_required,
+            program_proof_values: 1,
+            program_proof_steps: 1,
+            program_proof_database_steps: 1,
         }
     }
 
     fn reporting(confinement: &str) -> String {
         format!("{CONFINEMENT_LINE_PREFIX}{confinement}\n")
+    }
+
+    #[test]
+    fn the_compiler_is_given_each_program_proof_bound_by_its_setting() {
+        let settings = UpdateSettings {
+            program_proof_values: 7,
+            program_proof_steps: 11,
+            program_proof_database_steps: 13,
+            ..settings(true)
+        };
+        let given: Vec<String> = program_proof_arguments(&settings)
+            .iter()
+            .map(|argument| argument.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            given,
+            [
+                "--program-proof-values",
+                "7",
+                "--program-proof-steps",
+                "11",
+                "--program-proof-database-steps",
+                "13"
+            ]
+        );
     }
 
     #[test]
