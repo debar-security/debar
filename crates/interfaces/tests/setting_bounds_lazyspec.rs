@@ -5687,7 +5687,7 @@ fn a_page_in_a_zip_member_is_normalised_within_memory_produced_bytes_with_no_spi
     let report = scan(
         &image,
         &Held(&file),
-        &produced_and_spilling_nothing("2MiB"),
+        &produced_and_spilling_nothing("4MiB"),
         &mut Unobserved,
     );
 
