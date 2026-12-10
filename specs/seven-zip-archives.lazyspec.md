@@ -63,6 +63,11 @@ What a scan finds inside a 7z archive, and how each entry is tested, as a user o
 - Every file of a solid folder holding 1,000 files of 99 KiB each is scanned, at the default settings and with `memory.produced-bytes` at 64 KiB.
 - Neither scan reaches a limit.
 
+## A 7z Folder Whose LZMA Stream Leaves Its Range Coder Unfinished After Its End Marker Fails To Decode
+
+- An LZMA stream whose end marker comes before its folder's declared size, with its range coder ending at zero, has every file within what it decoded scanned.
+- The same stream with its range coder not ending at zero after the marker fails to decode: its first file is not scanned, and each later file is scanned when its own check holds.
+
 ## A 7z Archive Read Past Its Damage Names Damaged Structure
 
 - With no size record, each folder holding files gives its whole size to one file, in header order, and the files after the last folder's are empty: folders of 10 and 20 bytes holding 2 and 1 files give files of 10, 20 and 0 bytes, and only the first is scanned.

@@ -83,7 +83,10 @@ impl<'o> CoderBytes<'o> {
             .offset
             .saturating_add(source.packed.length)
             .min(archive.length());
-        let coder = main_coder(&source);
+        let (ending, coder) = match main_coder(&source) {
+            Ok(coder) => (Ending::Going, coder),
+            Err(ending) => (ending, Coder::Done),
+        };
         let branches = source.branches.map(|filter| {
             let config = match filter {
                 BranchFilter::X86 => FilterConfig::new_bcj_x86(0),
@@ -99,12 +102,8 @@ impl<'o> CoderBytes<'o> {
             packed_end,
             input: Vec::new(),
             input_taken: 0,
-            ending: if coder.is_some() {
-                Ending::Going
-            } else {
-                Ending::Failed
-            },
-            coder: coder.unwrap_or(Coder::Done),
+            ending,
+            coder,
             branches,
             length: source.length,
             decoded: 0,
@@ -311,28 +310,28 @@ fn setup_of(source: &CoderSource) -> Option<SetupWork> {
     }
 }
 
-fn main_coder<'o>(source: &CoderSource) -> Option<Coder<'o>> {
+fn main_coder<'o>(source: &CoderSource) -> Result<Coder<'o>, Ending> {
     let window = source.history_window();
     match source.main {
-        Some(MainCoder::Copy) if source.packed.length == source.length => Some(Coder::Copy),
-        Some(MainCoder::Copy) | None => None,
+        Some(MainCoder::Copy) if source.packed.length == source.length => Ok(Coder::Copy),
+        Some(MainCoder::Copy) | None => Err(Ending::Failed),
         Some(MainCoder::Lzma {
             properties,
             dictionary,
         }) => {
-            let properties = LzmaProperties::read(properties, dictionary)?;
+            let properties = LzmaProperties::read(properties, dictionary).ok_or(Ending::Failed)?;
             let bounds = LzmaBounds {
                 most_output: window,
                 largest_history: window,
             };
             LzmaDecoder::new(properties, bounds)
-                .ok()
                 .map(|decoder| Coder::Lzma(Box::new(decoder)))
+                .map_err(|_| Ending::HistoryOutgrown)
         }
         Some(MainCoder::Lzma2 { dictionary }) => Lzma2Decoder::new(dictionary, window)
-            .ok()
-            .map(|decoder| Coder::Lzma2(Box::new(decoder))),
-        Some(MainCoder::Ppmd { order, memory }) => Some(Coder::PpmdUnstarted { order, memory }),
+            .map(|decoder| Coder::Lzma2(Box::new(decoder)))
+            .map_err(|_| Ending::HistoryOutgrown),
+        Some(MainCoder::Ppmd { order, memory }) => Ok(Coder::PpmdUnstarted { order, memory }),
     }
 }
 

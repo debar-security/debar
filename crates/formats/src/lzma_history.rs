@@ -1,4 +1,5 @@
 const SMALLEST_GROWTH: usize = 64 * 1024;
+const SHORTEST_BULK_COPY: usize = 17;
 
 pub struct History {
     bytes: Vec<u8>,
@@ -55,27 +56,18 @@ impl History {
     }
 
     pub fn last(&self) -> Option<u8> {
-        if self.held == 0 {
-            return None;
-        }
-        let at = self
-            .next
-            .checked_sub(1)
-            .unwrap_or(self.size.wrapping_sub(1));
-        self.bytes.get(at).copied()
+        self.back(0)
     }
 
     pub fn back(&self, distance: usize) -> Option<u8> {
         if distance >= self.held {
             return None;
         }
-        let at = match self.next.checked_sub(distance) {
-            Some(after) if after > 0 => after.wrapping_sub(1),
-            _ => self
-                .next
-                .checked_add(self.size)?
-                .checked_sub(1)?
-                .checked_sub(distance)?,
+        let behind = distance.wrapping_add(1);
+        let at = if self.next >= behind {
+            self.next.wrapping_sub(behind)
+        } else {
+            self.next.wrapping_add(self.size).wrapping_sub(behind)
         };
         self.bytes.get(at).copied()
     }
@@ -94,10 +86,9 @@ impl History {
         if let Some(slot) = self.bytes.get_mut(self.next) {
             *slot = byte;
         } else {
-            if self.bytes.len() == self.bytes.capacity() {
-                self.grow(self.bytes.len().saturating_add(1))?;
-            }
-            self.bytes.push(byte);
+            self.make_room(self.next.saturating_add(1))?;
+            let slot = self.bytes.get_mut(self.next).ok_or(HistoryNotGrown)?;
+            *slot = byte;
         }
         self.advance(1, output);
         Ok(())
@@ -111,13 +102,17 @@ impl History {
         while !bytes.is_empty() {
             let run = bytes.len().min(self.size.saturating_sub(self.next));
             let (now, later) = bytes.split_at(run);
-            self.write_at_next(now)?;
+            let end = self.next.saturating_add(run);
+            self.make_room(end)?;
+            let slots = self.bytes.get_mut(self.next..end).ok_or(HistoryNotGrown)?;
+            slots.copy_from_slice(now);
             self.advance(run, output);
             bytes = later;
         }
         Ok(())
     }
 
+    #[inline]
     pub fn copy_match(
         &mut self,
         distance: u32,
@@ -140,36 +135,52 @@ impl History {
                     .ok_or(HistoryNotGrown)?,
             };
             let run = left
-                .min(back)
                 .min(self.size.saturating_sub(from))
                 .min(self.size.saturating_sub(self.next));
-            let source_end = from.checked_add(run).ok_or(HistoryNotGrown)?;
-            if source_end > self.bytes.len() {
-                return Err(HistoryNotGrown);
-            }
-            if self.next == self.bytes.len() {
-                self.room_for(run)?;
-                self.bytes.extend_from_within(from..source_end);
-            } else if self.next.saturating_add(run) <= self.bytes.len() {
-                self.bytes.copy_within(from..source_end, self.next);
-            } else {
-                return Err(HistoryNotGrown);
-            }
+            self.make_room(self.next.saturating_add(run))?;
+            self.repeat(from, run)?;
             self.advance(run, output);
             left = left.saturating_sub(run);
         }
         Ok(())
     }
 
-    fn write_at_next(&mut self, bytes: &[u8]) -> Result<(), HistoryNotGrown> {
-        if self.next == self.bytes.len() {
-            self.room_for(bytes.len())?;
-            self.bytes.extend_from_slice(bytes);
+    #[inline]
+    fn repeat(&mut self, from: usize, run: usize) -> Result<(), HistoryNotGrown> {
+        let to = self.next;
+        if run < SHORTEST_BULK_COPY {
+            for offset in 0..run {
+                let byte = *self
+                    .bytes
+                    .get(from.wrapping_add(offset))
+                    .ok_or(HistoryNotGrown)?;
+                let slot = self
+                    .bytes
+                    .get_mut(to.wrapping_add(offset))
+                    .ok_or(HistoryNotGrown)?;
+                *slot = byte;
+            }
             return Ok(());
         }
-        let end = self.next.saturating_add(bytes.len());
-        let slots = self.bytes.get_mut(self.next..end).ok_or(HistoryNotGrown)?;
-        slots.copy_from_slice(bytes);
+        let Some(period) = to.checked_sub(from).filter(|period| *period < run) else {
+            let source_end = from.checked_add(run).ok_or(HistoryNotGrown)?;
+            if source_end > self.bytes.len() || to.saturating_add(run) > self.bytes.len() {
+                return Err(HistoryNotGrown);
+            }
+            self.bytes.copy_within(from..source_end, to);
+            return Ok(());
+        };
+        let window_end = to.checked_add(run).ok_or(HistoryNotGrown)?;
+        let window = self
+            .bytes
+            .get_mut(from..window_end)
+            .ok_or(HistoryNotGrown)?;
+        let mut filled = period;
+        while filled < window.len() {
+            let chunk = filled.min(window.len().wrapping_sub(filled));
+            window.copy_within(..chunk, filled);
+            filled = filled.wrapping_add(chunk);
+        }
         Ok(())
     }
 
@@ -186,27 +197,33 @@ impl History {
         }
     }
 
-    fn room_for(&mut self, count: usize) -> Result<(), HistoryNotGrown> {
-        let wanted = self.bytes.len().saturating_add(count);
-        if wanted <= self.bytes.capacity() {
+    #[inline]
+    fn make_room(&mut self, end: usize) -> Result<(), HistoryNotGrown> {
+        if end <= self.bytes.len() {
             return Ok(());
         }
-        self.grow(wanted)
+        self.grow(end)
     }
 
     #[cold]
     #[inline(never)]
-    fn grow(&mut self, wanted: usize) -> Result<(), HistoryNotGrown> {
-        if wanted > self.size {
+    fn grow(&mut self, end: usize) -> Result<(), HistoryNotGrown> {
+        if end > self.size {
             return Err(HistoryNotGrown);
         }
-        let capacity = wanted
-            .max(self.bytes.capacity().saturating_mul(2))
-            .max(SMALLEST_GROWTH)
+        let length = end
+            .max(self.bytes.len().saturating_add(SMALLEST_GROWTH))
             .min(self.size);
-        self.bytes
-            .try_reserve_exact(capacity.saturating_sub(self.bytes.len()))
-            .map_err(|_| HistoryNotGrown)
+        if length > self.bytes.capacity() {
+            let capacity = length
+                .max(self.bytes.capacity().saturating_mul(2))
+                .min(self.size);
+            self.bytes
+                .try_reserve_exact(capacity.saturating_sub(self.bytes.len()))
+                .map_err(|_| HistoryNotGrown)?;
+        }
+        self.bytes.resize(length, 0);
+        Ok(())
     }
 }
 

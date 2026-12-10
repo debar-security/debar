@@ -339,7 +339,11 @@ impl Lzma2Decoder {
         let before = output.len();
         let step = self.lzma.decode(window, output, room);
         let unread = window.get(step.consumed..).unwrap_or_default();
+        let fresh_runs_past_the_window = window.len().saturating_sub(held) < fresh.len();
         let taken_from_fresh = match step.stop {
+            LzmaStop::InputShort if fresh_runs_past_the_window => {
+                step.consumed.saturating_sub(held)
+            }
             LzmaStop::InputShort => window.len().saturating_sub(held),
             LzmaStop::OutputFull
             | LzmaStop::EndMarker
@@ -347,6 +351,7 @@ impl Lzma2Decoder {
             | LzmaStop::HistoryOutgrown => step.consumed.saturating_sub(held),
         };
         let now_held: Vec<u8> = match step.stop {
+            LzmaStop::InputShort if fresh_runs_past_the_window => Vec::new(),
             LzmaStop::InputShort => unread.to_vec(),
             LzmaStop::OutputFull
             | LzmaStop::EndMarker

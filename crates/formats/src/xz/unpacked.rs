@@ -188,11 +188,15 @@ impl Unpacked<'_> {
                 self.work
                     .charge_setup_within_the_budget(SetupWork::XzBlock)?;
                 match block(&header, stream.flags.check, self.largest_history) {
-                    Some(block) => {
+                    Ok(block) => {
                         self.last_block_ended_in_call = None;
                         Phase::BlockData(stream, Box::new(block))
                     }
-                    None => self.damaged(at, FoundAt::TheNextByte),
+                    Err(BlockRefused::Unreadable) => self.damaged(at, FoundAt::TheNextByte),
+                    Err(BlockRefused::HistoryNotAllocated) => {
+                        self.ending = Ending::HistoryOutgrown;
+                        Phase::Ended
+                    }
                 }
             }
             Read::Found(NextInStream::Index) => self.index_and_footer(&stream)?,
@@ -390,7 +394,33 @@ const fn call_of(offset: u64) -> u64 {
     offset / INPUT_CALL_BYTES
 }
 
-fn block(header: &BlockHeader, check: CheckKind, largest_history: u64) -> Option<Block> {
+enum BlockRefused {
+    Unreadable,
+    HistoryNotAllocated,
+}
+
+fn block(
+    header: &BlockHeader,
+    check: CheckKind,
+    largest_history: u64,
+) -> Result<Block, BlockRefused> {
+    let (dictionary, filters) = block_settings(header).ok_or(BlockRefused::Unreadable)?;
+    Ok(Block {
+        header_length: header.length,
+        decoder: Lzma2Decoder::new(dictionary, largest_history)
+            .map_err(|_| BlockRefused::HistoryNotAllocated)?,
+        compressed: 0,
+        filters: FilterChain::decoding_in_order(filters),
+        settled: Vec::new(),
+        handed_out: 0,
+        check: BlockCheck::new(check),
+        uncompressed: 0,
+        lzma2_ended: false,
+        history_outgrown: false,
+    })
+}
+
+fn block_settings(header: &BlockHeader) -> Option<(u32, Vec<StreamFilter>)> {
     let (lzma2, pre_filters) = header.filters.split_last()?;
     if lzma2.id != LZMA2_FILTER_ID {
         return None;
@@ -404,18 +434,7 @@ fn block(header: &BlockHeader, check: CheckKind, largest_history: u64) -> Option
         .rev()
         .map(|flags| pre_filter(flags).and_then(|config| StreamFilter::new(&config).ok()))
         .collect::<Option<Vec<StreamFilter>>>()?;
-    Some(Block {
-        header_length: header.length,
-        decoder: Lzma2Decoder::new(dictionary, largest_history).ok()?,
-        compressed: 0,
-        filters: FilterChain::decoding_in_order(filters),
-        settled: Vec::new(),
-        handed_out: 0,
-        check: BlockCheck::new(check),
-        uncompressed: 0,
-        lzma2_ended: false,
-        history_outgrown: false,
-    })
+    Some((dictionary, filters))
 }
 
 fn dictionary_size(property: u8) -> Option<u32> {
