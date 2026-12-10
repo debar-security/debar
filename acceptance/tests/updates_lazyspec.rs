@@ -6,6 +6,7 @@
     clippy::arithmetic_side_effects
 )]
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::fs::{self, File, Permissions};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -14,6 +15,14 @@ use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 
 use acceptance::{pinned_databases, release_binaries, run, scratch_directory};
+use loopback_certificates::loopback_certificates;
+use loopback_mirror::{LoopbackMirror, Served, Tls};
+
+#[path = "builders/loopback_mirror.rs"]
+mod loopback_mirror;
+
+#[path = "../../crates/platform/tests/network/loopback_certificates.rs"]
+mod loopback_certificates;
 use md5::{Digest as _, Md5};
 
 const EICAR: &[u8] = b"X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*";
@@ -1638,4 +1647,567 @@ fn a_publication_whose_partial_link_cannot_be_removed_keeps_its_generation_until
     update(false);
     assert!(!link.exists(), "{REQUIREMENT}: once it can, the link goes");
     assert!(!kept.exists(), "{REQUIREMENT}: then the generation");
+}
+
+const FINISHED_WITH_WARNINGS: i32 = 2;
+const WAITING_FOR_MIRRORS: i32 = 3;
+const SETTINGS_REFUSED: i32 = 4;
+
+impl Deployment {
+    fn update_from_mirrors(&self, mirrors: &[&str], settings: &[&str]) -> Output {
+        self.command_from_mirrors(mirrors, settings)
+            .output()
+            .unwrap()
+    }
+
+    fn command_from_mirrors(&self, mirrors: &[&str], settings: &[&str]) -> Command {
+        let mut command = Command::new(&release_binaries().unwrap().debar);
+        without_deployment_settings(&mut command)
+            .arg("update")
+            .arg(format!("--image.path={}", self.image_path.display()))
+            .arg(format!("--update.directory={}", self.directory.display()))
+            .arg("--update.max-age=unbounded")
+            .arg(format!("--update.mirrors={}", mirrors.join(",")));
+        command.args(settings);
+        command
+    }
+}
+
+fn pinned(file: &str) -> Vec<u8> {
+    fs::read(pinned_databases().unwrap().join(file)).unwrap()
+}
+
+fn mirror_serving(files: Vec<(&str, Served)>) -> LoopbackMirror {
+    LoopbackMirror::serve(
+        files
+            .into_iter()
+            .map(|(file, served)| (format!("/{file}"), served))
+            .collect::<HashMap<_, _>>(),
+        None,
+    )
+}
+
+fn deployment_holding_main(test: &str) -> (Deployment, Option<(u64, u64)>) {
+    let deployment = Deployment::new(test, &["main.cvd", "main-63.cvd.sign"]);
+    let first = deployment.update(&[]);
+    assert_eq!(first.status.code(), Some(0), "{test}: {first:?}");
+    let published = deployment.published();
+    assert!(published.is_some(), "{test}");
+    (deployment, published)
+}
+
+fn without_its_header_signature(contents: &[u8]) -> Vec<u8> {
+    let header = text(&contents[..512]);
+    let mut fields: Vec<&str> = header.trim_end().split(':').collect();
+    fields[6] = "";
+    let mut unsigned = fields.join(":").into_bytes();
+    unsigned.resize(512, b' ');
+    unsigned.extend_from_slice(&contents[512..]);
+    unsigned
+}
+
+#[test]
+fn debar_update_publishes_the_signed_databases_a_mirror_serves() {
+    const REQUIREMENT: &str = "debar update Publishes The Signed Databases A Mirror Serves";
+    let deployment = Deployment::new("mirror-publishes", &[]);
+    let mirror = mirror_serving(vec![
+        ("main.cvd", Served::File(pinned("main.cvd"))),
+        ("main-63.cvd.sign", Served::File(pinned("main-63.cvd.sign"))),
+    ]);
+    let unreachable = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port())
+    };
+    let output =
+        deployment.update_from_mirrors(&[&unreachable, &mirror.address], &["--update.attempts=2"]);
+    assert_eq!(
+        output.status.code(),
+        Some(FINISHED_WITH_WARNINGS),
+        "{REQUIREMENT}: {output:?}"
+    );
+    assert!(
+        text(&output.stderr).contains(&format!(
+            "debar: warning: a mirror failed and was passed over for the next: {unreachable}"
+        )),
+        "{REQUIREMENT}: {output:?}"
+    );
+    assert!(
+        text(&output.stdout).contains("published generation")
+            && text(&output.stdout).contains("main 63"),
+        "{REQUIREMENT}: {output:?}"
+    );
+    assert!(
+        deployment
+            .generation_of_the_published_image()
+            .expect(REQUIREMENT)
+            .join("databases")
+            .join("main-63.cvd.sign")
+            .is_file(),
+        "{REQUIREMENT}"
+    );
+    assert_eq!(
+        deployment.scan(EICAR).status.code(),
+        Some(DETECTED),
+        "{REQUIREMENT}"
+    );
+    assert_eq!(
+        mirror.requests(),
+        [
+            "GET /bytecode.cvd HTTP/1.1 range",
+            "GET /daily.cvd HTTP/1.1 range",
+            "GET /main.cvd HTTP/1.1 range",
+            "GET /main.cvd HTTP/1.1",
+            "GET /main-63.cvd.sign HTTP/1.1",
+        ],
+        "{REQUIREMENT}"
+    );
+
+    let published = deployment.published();
+    let again = deployment.update_from_mirrors(&[&mirror.address], &[]);
+    assert!(
+        again.status.success() && text(&again.stdout).contains("nothing new"),
+        "{REQUIREMENT}: {again:?}"
+    );
+    assert_eq!(deployment.published(), published, "{REQUIREMENT}");
+    assert!(
+        mirror.requests()[5..]
+            .iter()
+            .all(|request| request.ends_with(" range")),
+        "{REQUIREMENT}: {:?}",
+        mirror.requests()
+    );
+
+    a_mirror_serving_no_listed_database_is_passed_over(REQUIREMENT);
+
+    let refused = deployment.update_from_mirrors(&["none"], &[]);
+    assert_eq!(
+        refused.status.code(),
+        Some(SETTINGS_REFUSED),
+        "{REQUIREMENT}: {refused:?}"
+    );
+    let said = text(&refused.stderr);
+    assert!(
+        said.contains("update.mirrors") && said.contains("--from FOLDER"),
+        "{REQUIREMENT}: {refused:?}"
+    );
+}
+
+fn a_mirror_serving_no_listed_database_is_passed_over(requirement: &str) {
+    let (holding, held) = deployment_holding_main("mirror-fails-over");
+    let empty = mirror_serving(Vec::new());
+    let daily = mirror_serving(vec![
+        ("daily.cvd", Served::File(pinned("daily.cvd"))),
+        (
+            "daily-28165.cvd.sign",
+            Served::File(pinned("daily-28165.cvd.sign")),
+        ),
+        ("main.cvd", Served::File(pinned("main.cvd"))),
+    ]);
+    let output =
+        holding.update_from_mirrors(&[&empty.address, &daily.address], &["--update.attempts=1"]);
+    assert_eq!(
+        output.status.code(),
+        Some(FINISHED_WITH_WARNINGS),
+        "{requirement}: {output:?}"
+    );
+    assert!(
+        text(&output.stdout).contains("published generation")
+            && text(&output.stdout).contains("daily 28165"),
+        "{requirement}: {output:?}"
+    );
+    assert_ne!(holding.published(), held, "{requirement}");
+    assert_eq!(
+        empty.requests().len(),
+        3,
+        "{requirement}: {:?}",
+        empty.requests()
+    );
+}
+
+#[test]
+fn a_mirror_s_database_below_its_floor_is_refused_and_the_current_generation_stays() {
+    const REQUIREMENT: &str =
+        "A Mirror's Database Below Its Floor Is Refused And The Current Generation Stays";
+    let (deployment, published) = deployment_holding_main("mirror-floor");
+    let mirror = mirror_serving(vec![
+        ("daily.cvd", Served::File(pinned("daily.cvd"))),
+        (
+            "daily-28165.cvd.sign",
+            Served::File(pinned("daily-28165.cvd.sign")),
+        ),
+        ("main.cvd", Served::File(pinned("main.cvd"))),
+    ]);
+    let output = deployment.update_from_mirrors(
+        &[&mirror.address],
+        &["--update.minimum-versions=daily:99999"],
+    );
+    assert_refused_and_unchanged(&deployment, &output, published, REQUIREMENT);
+    assert!(
+        text(&output.stderr).contains("below its floor 99999"),
+        "{REQUIREMENT}: {output:?}"
+    );
+
+    let generation = deployment.generation_of_the_published_image().unwrap();
+    let record = generation.join("databases.list");
+    run(Command::new("chmod")
+        .arg("u+w")
+        .arg(&generation)
+        .arg(&record))
+    .unwrap();
+    let held_newer = fs::read_to_string(&record)
+        .unwrap()
+        .replacen("main 63 ", "main 64 ", 1);
+    fs::write(&record, held_newer).unwrap();
+    let older = mirror_serving(vec![
+        ("main.cvd", Served::File(pinned("main.cvd"))),
+        ("main-63.cvd.sign", Served::File(pinned("main-63.cvd.sign"))),
+    ]);
+    let output = deployment.update_from_mirrors(&[&older.address], &[]);
+    assert_refused_and_unchanged(&deployment, &output, published, REQUIREMENT);
+    assert!(
+        text(&output.stderr).contains("the version the current generation holds"),
+        "{REQUIREMENT}: {output:?}"
+    );
+}
+
+#[test]
+fn a_mirror_whose_files_are_refused_is_passed_over_with_a_warning_naming_it() {
+    const REQUIREMENT: &str =
+        "A Mirror Whose Files Are Refused Is Passed Over, With A Warning Naming It";
+    let (deployment, published) = deployment_holding_main("mirror-passed-over");
+    let mut tampered_daily = pinned("daily.cvd");
+    let last = tampered_daily.len() - 1;
+    tampered_daily[last] ^= 1;
+    let tampered = mirror_serving(vec![
+        ("daily.cvd", Served::File(tampered_daily)),
+        (
+            "daily-28165.cvd.sign",
+            Served::File(pinned("daily-28165.cvd.sign")),
+        ),
+        ("main.cvd", Served::File(pinned("main.cvd"))),
+    ]);
+    let older = mirror_serving(vec![(
+        "main.cvd",
+        Served::File(with_header_field_replaced(
+            &pinned("main.cvd"),
+            ":63:",
+            ":62:",
+        )),
+    )]);
+    let without_main = mirror_serving(vec![
+        ("daily.cvd", Served::File(pinned("daily.cvd"))),
+        (
+            "daily-28165.cvd.sign",
+            Served::File(pinned("daily-28165.cvd.sign")),
+        ),
+    ]);
+    let refused = [&tampered, &older, &without_main];
+    let addresses: Vec<&str> = refused
+        .iter()
+        .map(|mirror| mirror.address.as_str())
+        .collect();
+
+    let output = deployment.update_from_mirrors(&addresses, &[]);
+    assert_refused_and_unchanged(&deployment, &output, published, REQUIREMENT);
+    for address in &addresses {
+        assert!(
+            text(&output.stderr).contains(address),
+            "{REQUIREMENT}: every failure is named: {output:?}"
+        );
+    }
+
+    let good = mirror_serving(vec![
+        ("daily.cvd", Served::File(pinned("daily.cvd"))),
+        (
+            "daily-28165.cvd.sign",
+            Served::File(pinned("daily-28165.cvd.sign")),
+        ),
+        ("main.cvd", Served::File(pinned("main.cvd"))),
+    ]);
+    let mut in_order = addresses.clone();
+    in_order.push(&good.address);
+    let output = deployment.update_from_mirrors(&in_order, &[]);
+    assert_eq!(
+        output.status.code(),
+        Some(FINISHED_WITH_WARNINGS),
+        "{REQUIREMENT}: {output:?}"
+    );
+    assert_ne!(deployment.published(), published, "{REQUIREMENT}");
+    let stderr = text(&output.stderr);
+    let warnings: Vec<&str> = stderr
+        .lines()
+        .filter(|line| line.starts_with("debar: warning:"))
+        .collect();
+    for address in &addresses {
+        assert!(
+            warnings.iter().any(|warning| warning.contains(address)),
+            "{REQUIREMENT}: {address} is named in a warning: {output:?}"
+        );
+    }
+    for mirror in refused {
+        let daily_asked = mirror
+            .requests()
+            .iter()
+            .filter(|request| request.as_str() == "GET /daily.cvd HTTP/1.1")
+            .count();
+        assert!(
+            daily_asked <= 2,
+            "{REQUIREMENT}: a refused mirror is not attempted again: {:?}",
+            mirror.requests()
+        );
+    }
+}
+
+#[test]
+fn a_mirror_s_tampered_or_unsigned_database_is_refused_and_the_current_generation_stays() {
+    const REQUIREMENT: &str =
+        "A Mirror's Tampered Or Unsigned Database Is Refused And The Current Generation Stays";
+    let (deployment, published) = deployment_holding_main("mirror-tampered");
+    let mut tampered = pinned("daily.cvd");
+    let last = tampered.len() - 1;
+    tampered[last] ^= 1;
+    for with_its_signature in [true, false] {
+        let mut files = vec![
+            ("daily.cvd", Served::File(tampered.clone())),
+            ("main.cvd", Served::File(pinned("main.cvd"))),
+        ];
+        if with_its_signature {
+            files.push((
+                "daily-28165.cvd.sign",
+                Served::File(pinned("daily-28165.cvd.sign")),
+            ));
+        }
+        let mirror = mirror_serving(files);
+        let output = deployment.update_from_mirrors(&[&mirror.address], &[]);
+        assert_refused_and_unchanged(&deployment, &output, published, REQUIREMENT);
+    }
+    let mirror = mirror_serving(vec![
+        (
+            "daily.cvd",
+            Served::File(without_its_header_signature(&pinned("daily.cvd"))),
+        ),
+        ("main.cvd", Served::File(pinned("main.cvd"))),
+    ]);
+    let output = deployment.update_from_mirrors(&[&mirror.address], &[]);
+    assert_refused_and_unchanged(&deployment, &output, published, REQUIREMENT);
+    assert!(
+        text(&output.stderr).contains("not signed"),
+        "{REQUIREMENT}: {output:?}"
+    );
+}
+
+#[test]
+fn a_mirror_s_set_older_than_update_max_age_is_refused_even_with_no_generation_yet() {
+    const REQUIREMENT: &str =
+        "A Mirror's Set Older Than update.max-age Is Refused, Even With No Generation Yet";
+    let deployment = Deployment::new("mirror-max-age", &[]);
+    let mirror = mirror_serving(vec![
+        ("main.cvd", Served::File(pinned("main.cvd"))),
+        ("main-63.cvd.sign", Served::File(pinned("main-63.cvd.sign"))),
+    ]);
+    let output = deployment.update_from_mirrors(&[&mirror.address], &["--update.max-age=1s"]);
+    assert_refused_and_unchanged(&deployment, &output, None, REQUIREMENT);
+    assert!(
+        text(&output.stderr).contains("update.max-age"),
+        "{REQUIREMENT}: {output:?}"
+    );
+}
+
+#[test]
+fn a_mirror_s_old_database_under_a_relabelled_header_and_version_answer_is_refused() {
+    const REQUIREMENT: &str =
+        "A Mirror's Old Database Under A Relabelled Header And Version Answer Is Refused";
+    let (deployment, published) = deployment_holding_main("mirror-relabelled");
+    let relabelled = with_header_field_replaced(&pinned("main.cvd"), ":63:", ":64:");
+    for with_its_signature_renamed in [true, false] {
+        let mut files = vec![("main.cvd", Served::File(relabelled.clone()))];
+        if with_its_signature_renamed {
+            files.push(("main-64.cvd.sign", Served::File(pinned("main-63.cvd.sign"))));
+        }
+        let mirror = mirror_serving(files);
+        let output = deployment.update_from_mirrors(&[&mirror.address], &[]);
+        assert_refused_and_unchanged(&deployment, &output, published, REQUIREMENT);
+        assert!(
+            mirror
+                .requests()
+                .contains(&"GET /main.cvd HTTP/1.1".to_owned()),
+            "{REQUIREMENT}: the newer version answered is taken to be verified: {:?}",
+            mirror.requests()
+        );
+    }
+}
+
+#[test]
+fn a_mirror_s_body_without_end_is_ended_at_update_download_size_and_the_current_generation_stays() {
+    const REQUIREMENT: &str = "A Mirror's Body Without End Is Ended At update.download-size And The Current Generation Stays";
+    let (deployment, published) = deployment_holding_main("mirror-endless");
+    let mirror = mirror_serving(vec![(
+        "daily.cvd",
+        Served::Endless {
+            version_answer: pinned("daily.cvd")[..512].to_vec(),
+        },
+    )]);
+    let output =
+        deployment.update_from_mirrors(&[&mirror.address], &["--update.download-size=1MiB"]);
+    assert_refused_and_unchanged(&deployment, &output, published, REQUIREMENT);
+    assert!(
+        text(&output.stderr).contains("larger than the 1048576 bytes allowed"),
+        "{REQUIREMENT}: {output:?}"
+    );
+}
+
+#[test]
+fn a_mirror_that_stalls_is_ended_at_update_receive_timeout_and_the_current_generation_stays() {
+    const REQUIREMENT: &str =
+        "A Mirror That Stalls Is Ended At update.receive-timeout And The Current Generation Stays";
+    let (deployment, published) = deployment_holding_main("mirror-stall");
+    let mirror = mirror_serving(vec![("daily.cvd", Served::Stall)]);
+    let started = Instant::now();
+    let output = deployment.update_from_mirrors(
+        &[&mirror.address],
+        &["--update.receive-timeout=1s", "--update.attempts=1"],
+    );
+    assert_refused_and_unchanged(&deployment, &output, published, REQUIREMENT);
+    assert!(
+        text(&output.stderr).contains("less than one byte a second for 1 s"),
+        "{REQUIREMENT}: {output:?}"
+    );
+    assert!(started.elapsed() < Duration::from_secs(60), "{REQUIREMENT}");
+}
+
+#[test]
+fn a_mirror_s_response_head_larger_than_16_kib_is_refused_and_the_current_generation_stays() {
+    const REQUIREMENT: &str =
+        "A Mirror's Response Head Larger Than 16 KiB Is Refused And The Current Generation Stays";
+    let (deployment, published) = deployment_holding_main("mirror-head");
+    let mirror = mirror_serving(vec![("daily.cvd", Served::HeadOf { bytes: 17 * 1024 })]);
+    let output = deployment.update_from_mirrors(&[&mirror.address], &[]);
+    assert_refused_and_unchanged(&deployment, &output, published, REQUIREMENT);
+    assert!(
+        text(&output.stderr).contains("larger than 16384 bytes"),
+        "{REQUIREMENT}: {output:?}"
+    );
+}
+
+#[test]
+fn a_redirect_from_https_to_http_is_never_followed_and_the_current_generation_stays() {
+    const REQUIREMENT: &str =
+        "A Redirect From HTTPS To HTTP Is Never Followed And The Current Generation Stays";
+    let (deployment, published) = deployment_holding_main("mirror-downgrade");
+    let plain = mirror_serving(vec![("daily.cvd", Served::File(pinned("daily.cvd")))]);
+    let certificates = loopback_certificates("debar acceptance authority", &["localhost"], true);
+    let authorities = deployment.root.join("authorities.pem");
+    fs::write(&authorities, &certificates.authority_pem).unwrap();
+    let secure = LoopbackMirror::serve(
+        HashMap::from([(
+            "/daily.cvd".to_owned(),
+            Served::Redirect {
+                to: format!("{}/daily.cvd", plain.address),
+            },
+        )]),
+        Some(Tls {
+            certificate: certificates.server_certificate,
+            key: certificates.server_key,
+        }),
+    );
+    let output = deployment
+        .command_from_mirrors(&[&secure.address], &["--update.attempts=1"])
+        .env("SSL_CERT_FILE", &authorities)
+        .output()
+        .unwrap();
+    assert_refused_and_unchanged(&deployment, &output, published, REQUIREMENT);
+    assert!(
+        text(&output.stderr).contains("from HTTPS to plain HTTP"),
+        "{REQUIREMENT}: {output:?}"
+    );
+    assert_eq!(
+        secure.requests().len(),
+        2,
+        "{REQUIREMENT}: {:?}",
+        secure.requests()
+    );
+    assert!(plain.requests().is_empty(), "{REQUIREMENT}");
+}
+
+#[test]
+fn a_mirror_asking_to_retry_later_is_left_alone_until_then_and_the_wait_is_reported() {
+    const REQUIREMENT: &str =
+        "A Mirror Asking To Retry Later Is Left Alone Until Then, And The Wait Is Reported";
+    let (deployment, published) = deployment_holding_main("mirror-retry-later");
+    let mirror = mirror_serving(vec![("daily.cvd", Served::RetryLater { seconds: 3600 })]);
+    let output = deployment.update_from_mirrors(&[&mirror.address], &[]);
+    assert_eq!(
+        output.status.code(),
+        Some(WAITING_FOR_MIRRORS),
+        "{REQUIREMENT}: {output:?}"
+    );
+    let said = text(&output.stdout);
+    assert!(
+        said.contains("retried later")
+            && said.contains(&mirror.address)
+            && said.contains(" s ago")
+            && said.contains("main 63"),
+        "{REQUIREMENT}: {output:?}"
+    );
+    assert_eq!(deployment.published(), published, "{REQUIREMENT}");
+    let asked = mirror.requests().len();
+
+    let again = deployment.update_from_mirrors(&[&mirror.address], &[]);
+    assert_eq!(
+        again.status.code(),
+        Some(WAITING_FOR_MIRRORS),
+        "{REQUIREMENT}: {again:?}"
+    );
+    assert_eq!(mirror.requests().len(), asked, "{REQUIREMENT}");
+    assert_eq!(deployment.published(), published, "{REQUIREMENT}");
+}
+
+#[test]
+fn a_proxy_given_credentials_over_plain_http_to_another_host_is_refused_at_start() {
+    const REQUIREMENT: &str =
+        "A Proxy Given Credentials Over Plain HTTP To Another Host Is Refused At Start";
+    let deployment = Deployment::new("proxy-credentials", &[]);
+    let mirror = mirror_serving(vec![("main.cvd", Served::File(pinned("main.cvd")))]);
+    let credentials = deployment.directory.join("proxy-credentials");
+    fs::write(&credentials, "user:secret\n").unwrap();
+    fs::set_permissions(&credentials, Permissions::from_mode(0o600)).unwrap();
+    let output = deployment.update_from_mirrors(
+        &[&mirror.address],
+        &["--update.proxy=http://proxy.example:3128"],
+    );
+    assert_refused_and_unchanged(&deployment, &output, None, REQUIREMENT);
+    let said = text(&output.stderr);
+    assert!(
+        said.contains("update.proxy") && !said.contains("secret"),
+        "{REQUIREMENT}: {output:?}"
+    );
+    assert!(mirror.requests().is_empty(), "{REQUIREMENT}");
+
+    let elsewhere = deployment.root.join("other-credentials");
+    fs::write(&elsewhere, "user:secret\n").unwrap();
+    fs::set_permissions(&elsewhere, Permissions::from_mode(0o600)).unwrap();
+    let output = deployment.update_from_mirrors(
+        &[&mirror.address],
+        &[
+            "--update.proxy=http://127.0.0.1:3128",
+            &format!("--update.proxy-credentials-file={}", elsewhere.display()),
+        ],
+    );
+    assert_eq!(
+        output.status.code(),
+        Some(SETTINGS_REFUSED),
+        "{REQUIREMENT}: {output:?}"
+    );
+    assert!(mirror.requests().is_empty(), "{REQUIREMENT}");
+
+    fs::set_permissions(&credentials, Permissions::from_mode(0o644)).unwrap();
+    let output = deployment.update_from_mirrors(
+        &[&mirror.address],
+        &["--update.proxy=http://127.0.0.1:3128"],
+    );
+    assert_refused_and_unchanged(&deployment, &output, None, REQUIREMENT);
+    assert!(
+        text(&output.stderr).contains("proxy-credentials in update.directory"),
+        "{REQUIREMENT}: {output:?}"
+    );
 }

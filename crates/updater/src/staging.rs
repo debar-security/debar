@@ -39,6 +39,21 @@ impl Staging {
         remove_folder_and_contents(&self.folder)
     }
 
+    pub(crate) fn start_receiving_again(&self) -> Result<(), UpdateError> {
+        let received = self.folder.join(RECEIVED_FOLDER);
+        remove_folder_and_contents(&received).map_err(UpdateError::Filesystem)?;
+        make_private_folder(&received).map_err(UpdateError::Filesystem)
+    }
+
+    pub(crate) fn keep_received(
+        &self,
+        name: &str,
+        contents: &[u8],
+        settings: &UpdateSettings,
+    ) -> Result<(), UpdateError> {
+        keep(&self.folder.join(RECEIVED_FOLDER), name, contents, settings)
+    }
+
     pub(crate) fn receive(
         &self,
         source: &Path,
@@ -170,7 +185,7 @@ impl<'a> Intake<'a> {
         Self {
             settings,
             stopwatch: Stopwatch::start(),
-            bytes_left: settings.download_size,
+            bytes_left: settings.download_size.min(settings.disk_space),
         }
     }
 

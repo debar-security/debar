@@ -55,6 +55,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "mirror_version_answer"
+path = "../crates/clamav-update-rules/fuzz_targets/mirror_version_answer.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "whole_databases"
 path = "../crates/clamav-update-rules/fuzz_targets/whole_databases.rs"
 test = false

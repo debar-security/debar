@@ -6,7 +6,7 @@
 
 # Updates
 
-What `debar update --from FOLDER` does with a folder the publisher's mirroring tool fills, and what it leaves at `image.path`.
+What `debar update` does with a folder the publisher's mirroring tool fills (`--from FOLDER`) or with the mirrors in `update.mirrors` that serve its output, and what it leaves at `image.path`.
 
 ## debar update Publishes A Folder's Signed Databases As One Generation At image.path
 
@@ -132,3 +132,64 @@ What `debar update --from FOLDER` does with a folder the publisher's mirroring t
 
 - The next update removes the link, then the generation.
 - This holds when the next update has nothing new to publish, and when the link is in another folder than `image.path`'s.
+
+## debar update Publishes The Signed Databases A Mirror Serves
+
+- Without `--from`, it takes each database the format lists, with its detached signature, from the first mirror in `update.mirrors` that serves them, and publishes them as one generation.
+- Run again while the mirror serves the same versions, it asks only for each database's version and says nothing is new.
+- A mirror that cannot be reached is tried `update.attempts` times, then the next mirror is, and the update exits 2, warning with the passed-over mirror's address.
+- A mirror that serves none of the databases the format lists fails, and the next mirror is asked.
+- With no mirror and no `--from`, it is refused, naming `update.mirrors` and `--from FOLDER`.
+
+## A Mirror Whose Files Are Refused Is Passed Over, With A Warning Naming It
+
+- A mirror is passed over for the next, without another attempt, when a database it serves fails verification, offers a version older than the current generation's, or is not found though the current generation holds it.
+- The next mirror's databases alone are verified and published, and the update exits 2, warning with each passed-over mirror's address and what was refused.
+- When every mirror fails, the update exits 1, naming each mirror's failure, and `image.path` is left as it was.
+
+## A Mirror's Database Below Its Floor Is Refused And The Current Generation Stays
+
+- A database below `update.minimum-versions` is refused, naming the floor, and `image.path` is left as it was.
+- A database older than the version the current generation holds is refused, naming that floor.
+
+## A Mirror's Tampered Or Unsigned Database Is Refused And The Current Generation Stays
+
+- A database changed by one byte is refused, with its detached signature and without it.
+- A database whose header carries no signature and that has no detached signature is refused.
+- Each exits 1 and leaves `image.path` as it was.
+
+## A Mirror's Set Older Than update.max-age Is Refused, Even With No Generation Yet
+
+- A first update from a mirror whose newest database is older than `update.max-age` is refused, naming the setting, and leaves no image.
+
+## A Mirror's Old Database Under A Relabelled Header And Version Answer Is Refused
+
+- A database whose header and version answer claim a newer version than it was signed with is refused, with its detached signature renamed to match and without it, and `image.path` is left as it was.
+
+## A Mirror's Body Without End Is Ended At update.download-size And The Current Generation Stays
+
+- The update is refused, naming the bound, and `image.path` is left as it was.
+
+## A Mirror That Stalls Is Ended At update.receive-timeout And The Current Generation Stays
+
+- A download receiving less than one byte a second for `update.receive-timeout` is ended, the update is refused, and `image.path` is left as it was.
+
+## A Mirror's Response Head Larger Than 16 KiB Is Refused And The Current Generation Stays
+
+- The update is refused, naming the bound, and `image.path` is left as it was.
+
+## A Redirect From HTTPS To HTTP Is Never Followed And The Current Generation Stays
+
+- An HTTPS mirror, verified against the system's certificate authorities, that redirects to plain HTTP fails the update, and the plain address is never asked.
+- `image.path` is left as it was.
+
+## A Mirror Asking To Retry Later Is Left Alone Until Then, And The Wait Is Reported
+
+- The update exits 3, takes nothing, names the mirror and the time it named, says how long ago the current databases were signed, and leaves `image.path` as it was.
+- The next update makes no request to that mirror before that time.
+
+## A Proxy Given Credentials Over Plain HTTP To Another Host Is Refused At Start
+
+- The update exits 1 naming `update.proxy`, before any request, and `image.path` is left as it was.
+- The proxy's credentials are read only from `proxy-credentials` in `update.directory`; a setting naming another file is refused.
+- A credentials file another user could read is refused, naming it.

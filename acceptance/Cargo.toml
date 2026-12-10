@@ -18,6 +18,9 @@ sha2.workspace = true
 debar.workspace = true
 
 [dev-dependencies]
+base64ct.workspace = true
+ring.workspace = true
+rustls.workspace = true
 toml.workspace = true
 
 [lints.rust]
