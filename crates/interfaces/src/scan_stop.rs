@@ -4,9 +4,36 @@ use std::io::{self, Read};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use debar_platform::input::InputError;
-use debar_scan::StopReason;
 
 use crate::admission::Admission;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum StopReason {
+    ShuttingDown,
+    ScanWallTime,
+}
+
+impl StopReason {
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        self.in_the_scan_core().name()
+    }
+
+    pub(crate) const fn in_the_scan_core(self) -> debar_scan::StopReason {
+        match self {
+            Self::ShuttingDown => debar_scan::StopReason::ShuttingDown,
+            Self::ScanWallTime => debar_scan::StopReason::ScanWallTime,
+        }
+    }
+
+    const fn from_the_scan_core(reason: debar_scan::StopReason) -> Self {
+        match reason {
+            debar_scan::StopReason::ShuttingDown => Self::ShuttingDown,
+            debar_scan::StopReason::ScanWallTime => Self::ScanWallTime,
+        }
+    }
+}
 
 #[derive(Clone, Default)]
 pub struct ScanStop {
@@ -21,7 +48,7 @@ impl ScanStop {
     }
 
     pub fn request(&self, reason: StopReason) {
-        self.scans.request(reason);
+        self.scans.request(reason.in_the_scan_core());
         let admissions: Vec<Arc<Admission>> =
             self.admissions().iter().filter_map(Weak::upgrade).collect();
         for admission in admissions {
@@ -31,7 +58,7 @@ impl ScanStop {
 
     #[must_use]
     pub fn requested(&self) -> Option<StopReason> {
-        self.scans.requested()
+        self.scans.requested().map(StopReason::from_the_scan_core)
     }
 
     pub(crate) const fn checked_between_reads<'stream>(

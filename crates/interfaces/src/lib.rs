@@ -36,7 +36,6 @@ pub mod directory {
 
 pub use debar_platform::threads::{Continue, ThreadsError};
 pub use debar_platform::walk::SkipReason;
-pub use debar_scan::StopReason;
 pub use effective_settings::{
     EffectiveSetting, EffectiveSettings, GivenSettings, PerScanRefusal, SettingsError, Source,
 };
@@ -46,7 +45,7 @@ pub use file_results::{
 };
 pub use image_handle::{Image, ImageCheck, ImageError};
 pub use measuring_tools::run_measuring_tool;
-pub use scan_stop::ScanStop;
+pub use scan_stop::{ScanStop, StopReason};
 pub use scanner::{PerScanSettings, Scanner};
 pub use setting_values::{
     Amount, Kind, Level, OutputFormat, Threads, Value, ValueNotTaken, WrittenValue,

@@ -19,7 +19,7 @@ use serde_json::{Map, Value, json};
 
 use crate::admission::Admission;
 use crate::comparison_report::{limit_name, lowercase_hex};
-use crate::scan_stop::{ScanStop, stop_that_ended_the_read};
+use crate::scan_stop::{ScanStop, StopReason as LibraryStopReason, stop_that_ended_the_read};
 use crate::settings_table::{Setting, SettingId, settings_table};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -109,6 +109,7 @@ pub enum NotScanned {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum FileErrorKind {
     Unopenable,
     UnreadableDirectory,
@@ -221,9 +222,10 @@ pub(crate) struct PathsWalk<'scanner> {
 }
 
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum PathsScanError {
     ThreadsFailed(ThreadsError),
-    StoppedBeforeTheWalkEnded(StopReason),
+    StoppedBeforeTheWalkEnded(LibraryStopReason),
 }
 
 impl std::fmt::Display for PathsScanError {
@@ -357,8 +359,8 @@ pub(crate) fn scan_one(
     }
 }
 
-pub(crate) fn stopped_before_its_scan(path: PathBuf, reason: StopReason) -> FileResult {
-    stopped(path, reason, Vec::new(), Vec::new())
+pub(crate) fn stopped_before_its_scan(path: PathBuf, reason: LibraryStopReason) -> FileResult {
+    stopped(path, reason.in_the_scan_core(), Vec::new(), Vec::new())
 }
 
 fn over_the_file_size(file: &ScannedFile, settings: &ScanSettings<'_>) -> bool {

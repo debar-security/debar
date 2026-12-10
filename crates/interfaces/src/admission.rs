@@ -1,10 +1,8 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
+use crate::scan_stop::{ScanStop, StopReason};
 use debar_platform::threads::ThreadCount;
-use debar_scan::StopReason;
-
-use crate::scan_stop::ScanStop;
 
 pub(crate) struct Admission {
     scans_at_once: usize,
@@ -94,11 +92,9 @@ impl Drop for Admitted<'_> {
 
 #[cfg(test)]
 mod tests {
-    use debar_platform::threads::ThreadCount;
-    use debar_scan::StopReason;
-
     use super::Admission;
-    use crate::scan_stop::ScanStop;
+    use crate::scan_stop::{ScanStop, StopReason};
+    use debar_platform::threads::ThreadCount;
 
     #[test]
     fn a_scan_already_stopped_is_never_admitted_and_leaves_no_place_waiting() {

@@ -1112,10 +1112,9 @@ fn streams_stopped_as_they_are_read_and_once_read(
             Some(kind),
             "{requirement}: a stream asked to stop as it is read: {as_read}"
         );
-        assert!(
-            endless.reads <= 3,
-            "{requirement}: a stream asked to stop was read {} times more",
-            endless.reads.saturating_sub(2)
+        assert_eq!(
+            endless.reads, 2,
+            "{requirement}: a stream asked to stop on its second read was read again"
         );
         assert_eq!(scanner.scans_running(), 0, "{requirement}");
 
