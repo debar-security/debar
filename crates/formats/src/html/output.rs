@@ -13,10 +13,6 @@ impl Output {
         }
     }
 
-    pub fn reserve(&mut self, length: usize) {
-        self.bytes.reserve(length);
-    }
-
     #[inline]
     pub fn write(&mut self, byte: u8) {
         self.bytes.push(byte);
@@ -48,8 +44,8 @@ impl Output {
         self.keeping
     }
 
-    pub fn held_length(&self) -> usize {
-        self.bytes.len()
+    pub fn held_length(&self) -> u64 {
+        u64::try_from(self.bytes.len()).unwrap_or(u64::MAX)
     }
 
     pub fn stop_keeping(&mut self) {

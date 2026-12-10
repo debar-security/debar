@@ -12,12 +12,15 @@ mod script_tokeniser;
 mod script_tokens;
 mod script_writer;
 
-use std::cell::RefCell;
+use std::rc::Rc;
 
 use debar_image::ObjectKind;
-use debar_platform::input::{InputError, ObjectBytes};
+use debar_matching::WorkMeter;
+use debar_platform::input::ObjectBytes;
 
+use crate::byte_store::{Production, write_within};
 use crate::context::{ModuleContext, PartOutcome};
+use crate::held_bytes::HeldBytes;
 use crate::html::output::Output;
 use crate::html::page_chunks::{PageInChunks, Reread};
 use crate::html::page_normaliser::View;
@@ -50,7 +53,7 @@ impl FormatModule for HtmlPages {
         if exceeds(object.length(), context.largest_page_normalised()) {
             return Ok(Box::new(PageViews::Finished));
         }
-        Ok(Box::new(PageViews::Pending(object)))
+        Ok(Box::new(PageViews::WithoutCommentsNext(object)))
     }
 }
 
@@ -59,30 +62,16 @@ fn exceeds(length: u64, largest: Option<u64>) -> bool {
 }
 
 enum PageViews<'o> {
-    Pending(Object<'o>),
-    WithoutTagsNext(Object<'o>, Box<LaterViews>),
-    ScriptsAsAPageNext(Object<'o>, NormalisedView),
-    ScriptsAsTextNext(Object<'o>, NormalisedView),
+    WithoutCommentsNext(Object<'o>),
+    WithoutTagsNext(Object<'o>, LaterViews),
+    ScriptsAsAPageNext(Object<'o>, Option<HeldBytes>),
+    ScriptsAsTextNext(Rc<dyn ObjectBytes>),
     Finished,
 }
 
 struct LaterViews {
-    without_tags: NormalisedView,
-    scripts: NormalisedView,
-}
-
-enum NormalisedView {
-    Held(Vec<u8>),
-    Measured(u64),
-}
-
-impl NormalisedView {
-    const fn is_empty(&self) -> bool {
-        match self {
-            Self::Held(bytes) => bytes.is_empty(),
-            Self::Measured(length) => *length == 0,
-        }
-    }
+    without_tags: Option<HeldBytes>,
+    scripts: Option<HeldBytes>,
 }
 
 impl<'o> PartSource<'o> for PageViews<'o> {
@@ -91,28 +80,13 @@ impl<'o> PartSource<'o> for PageViews<'o> {
         context: &mut ModuleContext,
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
         match std::mem::replace(self, PageViews::Finished) {
-            PageViews::Pending(page) => {
-                let views = normalise(
-                    &page,
-                    context.room_to_produce_a_part(),
-                    context.most_decoded_script_bytes(),
-                )?;
-                if views.a_script_was_cut_by_the_decoding_allowance {
-                    context.reached_silently(Limit::MostDecodedScriptBytes);
-                }
-                let part = view_part(
-                    &page,
-                    View::WithoutComments,
-                    views.without_comments,
-                    ObjectKind::Html,
-                    context.most_decoded_script_bytes(),
-                );
-                let later = LaterViews {
-                    without_tags: views.without_tags,
-                    scripts: views.scripts,
+            PageViews::WithoutCommentsNext(page) => {
+                let (kept, later) = kept_first_view(&page, context)?;
+                let Some(kept) = kept else {
+                    return Ok(None);
                 };
-                *self = PageViews::WithoutTagsNext(page, Box::new(later));
-                Ok(Some(part))
+                *self = PageViews::WithoutTagsNext(page, later);
+                Ok(Some(view_part(kept, ObjectKind::Html)))
             }
             PageViews::WithoutTagsNext(page, later) => {
                 if context.last_part() != Some(PartOutcome::Scanned) {
@@ -121,253 +95,207 @@ impl<'o> PartSource<'o> for PageViews<'o> {
                 let LaterViews {
                     without_tags,
                     scripts,
-                } = *later;
-                *self = PageViews::ScriptsAsAPageNext(page.clone(), scripts);
+                } = later;
                 if exceeds(page.length(), context.largest_page_without_tags()) {
+                    *self = PageViews::ScriptsAsAPageNext(page, scripts);
                     return self.next(context);
                 }
-                Ok(Some(view_part(
-                    &page,
-                    View::WithoutTags,
-                    without_tags,
-                    ObjectKind::Html,
-                    context.most_decoded_script_bytes(),
-                )))
+                let Some(kept) = kept_later_view(&page, View::WithoutTags, without_tags, context)?
+                else {
+                    return Ok(None);
+                };
+                *self = PageViews::ScriptsAsAPageNext(page, scripts);
+                Ok(Some(view_part(kept, ObjectKind::Html)))
             }
             PageViews::ScriptsAsAPageNext(page, scripts) => {
-                if context.last_part() != Some(PartOutcome::Scanned) || scripts.is_empty() {
-                    return Ok(None);
-                }
-                let first_pass = match &scripts {
-                    NormalisedView::Held(bytes) => NormalisedView::Held(bytes.clone()),
-                    NormalisedView::Measured(length) => NormalisedView::Measured(*length),
-                };
-                *self = PageViews::ScriptsAsTextNext(page.clone(), scripts);
-                Ok(Some(view_part(
-                    &page,
-                    View::Scripts,
-                    first_pass,
-                    ObjectKind::Html,
-                    context.most_decoded_script_bytes(),
-                )))
-            }
-            PageViews::ScriptsAsTextNext(page, scripts) => {
                 if context.last_part() != Some(PartOutcome::Scanned) {
                     return Ok(None);
                 }
-                Ok(Some(view_part(
-                    &page,
-                    View::Scripts,
-                    scripts,
-                    ObjectKind::Text,
-                    context.most_decoded_script_bytes(),
-                )))
+                let Some(kept) = kept_later_view(&page, View::Scripts, scripts, context)?
+                    .filter(|kept| kept.length() > 0)
+                else {
+                    return Ok(None);
+                };
+                *self = PageViews::ScriptsAsTextNext(Rc::clone(&kept));
+                Ok(Some(view_part(kept, ObjectKind::Html)))
+            }
+            PageViews::ScriptsAsTextNext(kept) => {
+                if context.last_part() != Some(PartOutcome::Scanned) {
+                    return Ok(None);
+                }
+                Ok(Some(view_part(kept, ObjectKind::Text)))
             }
             PageViews::Finished => Ok(None),
         }
     }
 }
 
-fn view_part<'o>(
-    page: &Object<'o>,
-    view: View,
-    normalised: NormalisedView,
-    matched_as: ObjectKind,
-    decoding_allowance: Option<u64>,
-) -> ModuleOutput<'o> {
-    let bytes = match normalised {
-        NormalisedView::Held(bytes) => PartBytes::Produced(bytes),
-        NormalisedView::Measured(length) => PartBytes::Regenerable(Box::new(Regenerated::new(
-            page.clone(),
-            view,
-            length,
-            decoding_allowance,
-        ))),
-    };
+fn view_part<'o>(kept: Rc<dyn ObjectBytes>, matched_as: ObjectKind) -> ModuleOutput<'o> {
     ModuleOutput::Part(Part {
-        bytes,
+        bytes: PartBytes::Kept(kept),
         role: PartRole::View { matched_as },
     })
 }
 
-struct PageNormalised {
-    without_comments: NormalisedView,
-    without_tags: NormalisedView,
-    scripts: NormalisedView,
-    a_script_was_cut_by_the_decoding_allowance: bool,
+fn kept_first_view(
+    page: &Object<'_>,
+    context: &mut ModuleContext,
+) -> Result<(Option<Rc<dyn ObjectBytes>>, LaterViews), ModuleError> {
+    let mut production = context.produce()?;
+    let produced = produce_a_view(
+        page,
+        View::WithoutComments,
+        Normalising::First {
+            most_held_beside: context.room_to_produce_a_part(),
+        },
+        context.most_decoded_script_bytes(),
+        production.as_mut(),
+        context.most_written_before_admission(),
+    )?;
+    if produced.a_script_was_cut_by_the_decoding_allowance {
+        context.reached_silently(Limit::MostDecodedScriptBytes);
+    }
+    let kept = admitted(production.finished(), produced.length, context);
+    let [without_tags, scripts] = produced
+        .held_beside
+        .map(|held| held.and_then(|bytes| context.hold(bytes).ok()));
+    Ok((
+        kept,
+        LaterViews {
+            without_tags,
+            scripts,
+        },
+    ))
 }
 
-fn normalise(
+fn kept_later_view(
     page: &Object<'_>,
-    most_held: u64,
+    view: View,
+    held: Option<HeldBytes>,
+    context: &mut ModuleContext,
+) -> Result<Option<Rc<dyn ObjectBytes>>, ModuleError> {
+    let mut production = context.produce()?;
+    let most_written = context.most_written_before_admission();
+    let length = match held {
+        Some(held) => {
+            let length = held.length();
+            held.moved_into(production.as_mut(), most_written)?;
+            length
+        }
+        None => {
+            produce_a_view(
+                page,
+                view,
+                Normalising::Again,
+                context.most_decoded_script_bytes(),
+                production.as_mut(),
+                most_written,
+            )?
+            .length
+        }
+    };
+    Ok(admitted(production.finished(), length, context))
+}
+
+fn admitted(
+    kept: Rc<dyn ObjectBytes>,
+    length: u64,
+    context: &mut ModuleContext,
+) -> Option<Rc<dyn ObjectBytes>> {
+    if kept.length() < length && context.admit_a_view(length).is_err() {
+        return None;
+    }
+    Some(kept)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Normalising {
+    First { most_held_beside: u64 },
+    Again,
+}
+
+const VIEWS_HELD_BESIDE_THE_FIRST: [View; 2] = [View::WithoutTags, View::Scripts];
+
+struct ProducedView {
+    length: u64,
+    a_script_was_cut_by_the_decoding_allowance: bool,
+    held_beside: [Option<Vec<u8>>; 2],
+}
+
+fn produce_a_view(
+    page: &Object<'_>,
+    view: View,
+    normalising: Normalising,
     decoding_allowance: Option<u64>,
-) -> Result<PageNormalised, InputError> {
+    production: &mut dyn Production,
+    most_written: u64,
+) -> Result<ProducedView, ModuleError> {
+    let (read, reread, most_held_beside) = match normalising {
+        Normalising::First { most_held_beside } => (page.clone(), Reread::No, most_held_beside),
+        Normalising::Again => (page.read_again_on(WorkMeter::unlimited()), Reread::Yes, 0),
+    };
     let mut chunks = PageInChunks::new(
-        page.clone(),
+        read,
         Output::kept(),
         Output::kept(),
         Output::kept(),
         decoding_allowance,
     );
-    let most_held = usize::try_from(most_held).unwrap_or(usize::MAX);
-    let expected = usize::try_from(page.length())
-        .unwrap_or(usize::MAX)
-        .min(most_held.checked_div(2).unwrap_or(0));
-    chunks.output(View::WithoutComments).reserve(expected);
-    chunks.output(View::WithoutTags).reserve(expected);
-    while chunks.normalise_a_chunk(Reread::No)? {
-        let held_without_comments = chunks.output(View::WithoutComments).held_length();
-        let held_without_tags = chunks.output(View::WithoutTags).held_length();
-        let held_scripts_twice = chunks.output(View::Scripts).held_length().saturating_mul(2);
-        let held_page_views = held_without_comments.saturating_add(held_without_tags);
-        if held_page_views.saturating_add(held_scripts_twice) > most_held {
-            chunks.output(View::Scripts).stop_keeping();
-        }
-        if held_page_views > most_held {
-            chunks.output(View::WithoutTags).stop_keeping();
-        }
-        if held_without_comments > most_held {
-            chunks.output(View::WithoutComments).stop_keeping();
-        }
-        for view in View::ALL {
-            chunks.output(view).let_go_of_settled_bytes();
+    let others = View::ALL.into_iter().filter(|other| *other != view);
+    let holding_beside = view == View::WithoutComments && most_held_beside > 0;
+    if !holding_beside {
+        for other in others.clone() {
+            chunks.output(other).stop_keeping();
         }
     }
-    Ok(PageNormalised {
+    let mut length = 0u64;
+    while chunks.normalise_a_chunk(reread)? {
+        if holding_beside {
+            keep_beside_within(&mut chunks, most_held_beside);
+        }
+        for other in others.clone() {
+            chunks.output(other).let_go_of_settled_bytes();
+        }
+        let settled = if chunks.is_finished() {
+            chunks.output(view).take_all()
+        } else {
+            chunks.output(view).take_settled()
+        };
+        length = length.saturating_add(ObjectBytes::length(settled.as_slice()));
+        write_within(production, &settled, most_written)?;
+    }
+    let held_beside = VIEWS_HELD_BESIDE_THE_FIRST.map(|other| {
+        let output = chunks.output(other);
+        (other != view && output.is_kept()).then(|| output.take_all())
+    });
+    Ok(ProducedView {
+        length,
         a_script_was_cut_by_the_decoding_allowance: chunks
             .a_script_was_cut_by_the_decoding_allowance(),
-        without_comments: finished_view(chunks.output(View::WithoutComments)),
-        without_tags: finished_view(chunks.output(View::WithoutTags)),
-        scripts: finished_view(chunks.output(View::Scripts)),
+        held_beside,
     })
 }
 
-fn finished_view(output: &mut Output) -> NormalisedView {
-    if output.is_kept() {
-        NormalisedView::Held(output.take_all())
-    } else {
-        NormalisedView::Measured(output.length())
-    }
-}
-
-struct Regenerated<'o> {
-    page: Object<'o>,
-    view: View,
-    length: u64,
-    decoding_allowance: Option<u64>,
-    reading: RefCell<Reading<'o>>,
-}
-
-impl<'o> Regenerated<'o> {
-    fn new(page: Object<'o>, view: View, length: u64, decoding_allowance: Option<u64>) -> Self {
-        let reading = RefCell::new(Reading::from_the_start(&page, decoding_allowance));
-        Self {
-            page,
-            view,
-            length,
-            decoding_allowance,
-            reading,
-        }
-    }
-}
-
-impl ObjectBytes for Regenerated<'_> {
-    fn length(&self) -> u64 {
-        self.length
-    }
-
-    fn start_over(&self) {
-        *self.reading.borrow_mut() = Reading::from_the_start(&self.page, self.decoding_allowance);
-    }
-
-    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
-        let wanted = into.length();
-        let beyond_the_end = |at: u64, wanted: u64| InputError::BeyondTheEnd {
-            offset: at,
-            wanted,
-            length: self.length,
-        };
-        if offset
-            .checked_add(wanted)
-            .is_none_or(|end| end > self.length)
-        {
-            return Err(beyond_the_end(offset, wanted));
-        }
-        let mut reading = self.reading.borrow_mut();
-        if offset < reading.window_start {
-            *reading = Reading::from_the_start(&self.page, self.decoding_allowance);
-        }
-        let mut filled = 0usize;
-        while let Some(rest) = into.get_mut(filled..).filter(|rest| !rest.is_empty()) {
-            let at = offset.saturating_add(rest_offset(filled));
-            let copied = reading.copy_from(self.view, at, rest)?;
-            if copied == 0 {
-                return Err(beyond_the_end(at, rest.length()));
+fn keep_beside_within(chunks: &mut PageInChunks<'_>, most_held: u64) {
+    let mut held = VIEWS_HELD_BESIDE_THE_FIRST
+        .into_iter()
+        .map(|other| {
+            let output = chunks.output(other);
+            if output.is_kept() {
+                output.held_length()
+            } else {
+                0
             }
-            filled = filled.saturating_add(copied);
+        })
+        .fold(0u64, u64::saturating_add);
+    for other in VIEWS_HELD_BESIDE_THE_FIRST.into_iter().rev() {
+        if held <= most_held {
+            return;
         }
-        Ok(())
-    }
-}
-
-fn rest_offset(filled: usize) -> u64 {
-    u64::try_from(filled).unwrap_or(u64::MAX)
-}
-
-struct Reading<'o> {
-    chunks: PageInChunks<'o>,
-    window: Vec<u8>,
-    window_start: u64,
-}
-
-impl<'o> Reading<'o> {
-    fn from_the_start(page: &Object<'o>, decoding_allowance: Option<u64>) -> Self {
-        Self {
-            chunks: PageInChunks::new(
-                page.clone(),
-                Output::kept(),
-                Output::kept(),
-                Output::kept(),
-                decoding_allowance,
-            ),
-            window: Vec::new(),
-            window_start: 0,
-        }
-    }
-
-    fn copy_from(&mut self, view: View, at: u64, into: &mut [u8]) -> Result<usize, InputError> {
-        loop {
-            let window_end = self
-                .window_start
-                .saturating_add(rest_offset(self.window.len()));
-            if at < window_end {
-                let skip = usize::try_from(at.saturating_sub(self.window_start)).unwrap_or(0);
-                let available = self.window.get(skip..).unwrap_or_default();
-                let copied = available.len().min(into.len());
-                if let (Some(to), Some(from)) = (into.get_mut(..copied), available.get(..copied)) {
-                    to.copy_from_slice(from);
-                }
-                return Ok(copied);
-            }
-            self.window_start = window_end;
-            self.window.clear();
-            loop {
-                let more = self.chunks.normalise_a_chunk(Reread::Yes)?;
-                for other in View::ALL.into_iter().filter(|other| *other != view) {
-                    self.chunks.output(other).take_all();
-                }
-                self.window = if self.chunks.is_finished() {
-                    self.chunks.output(view).take_all()
-                } else {
-                    self.chunks.output(view).take_settled()
-                };
-                if !self.window.is_empty() {
-                    break;
-                }
-                if !more {
-                    return Ok(0);
-                }
-            }
+        let output = chunks.output(other);
+        if output.is_kept() {
+            held = held.saturating_sub(output.held_length());
+            output.stop_keeping();
         }
     }
 }
@@ -377,6 +305,7 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+    use crate::byte_store::ProducedInMemory;
 
     fn page() -> Vec<u8> {
         let mut page = b"<html>".to_vec();
@@ -389,60 +318,127 @@ mod tests {
         page
     }
 
-    fn read_whole(view: &dyn ObjectBytes) -> Vec<u8> {
-        let mut bytes = vec![0u8; usize::try_from(view.length()).unwrap()];
-        view.read_at(0, &mut bytes).unwrap();
-        bytes
-    }
-
-    fn held(normalised: NormalisedView) -> Vec<u8> {
-        match normalised {
-            NormalisedView::Held(bytes) => bytes,
-            NormalisedView::Measured(_) => Vec::new(),
-        }
-    }
-
-    #[test]
-    fn regenerated_views_read_as_the_held_views_do() {
-        let page = Object::held(page(), debar_matching::WorkMeter::unlimited());
-        let held_views = normalise(&page, u64::MAX, None).unwrap();
-        let measured_views = normalise(&page, 10, None).unwrap();
-        for (view, held_view, measured) in [
-            (
-                View::WithoutComments,
-                held(held_views.without_comments),
-                measured_views.without_comments,
-            ),
-            (
-                View::WithoutTags,
-                held(held_views.without_tags),
-                measured_views.without_tags,
-            ),
-            (
-                View::Scripts,
-                held(held_views.scripts),
-                measured_views.scripts,
-            ),
-        ] {
-            let NormalisedView::Measured(length) = measured else {
-                panic!("a view beyond the room is measured");
-            };
-            let regenerated = Regenerated::new(page.clone(), view, length, None);
-            assert_eq!(read_whole(&regenerated), held_view);
-            let mut early = [0u8; 16];
-            regenerated.read_at(5, &mut early).unwrap();
-            assert_eq!(Some(early.as_slice()), held_view.get(5..21));
-        }
-    }
-
-    #[test]
-    fn the_page_without_tags_is_held_only_when_both_views_fit_the_room() {
-        let page = Object::held(
-            b"<html><b>some words</b> and more words".to_vec(),
-            debar_matching::WorkMeter::unlimited(),
+    fn every_view_in_one_pass(page: &Object<'_>) -> [Vec<u8>; 3] {
+        let mut chunks = PageInChunks::new(
+            page.clone(),
+            Output::kept(),
+            Output::kept(),
+            Output::kept(),
+            None,
         );
-        let views = normalise(&page, 40, None).unwrap();
-        assert!(matches!(views.without_comments, NormalisedView::Held(_)));
-        assert!(matches!(views.without_tags, NormalisedView::Measured(_)));
+        while chunks.normalise_a_chunk(Reread::No).unwrap() {}
+        View::ALL.map(|view| chunks.output(view).take_all())
+    }
+
+    fn produced(
+        page: &Object<'_>,
+        view: View,
+        normalising: Normalising,
+        most_written: u64,
+    ) -> (Vec<u8>, ProducedView) {
+        let mut production = ProducedInMemory::default();
+        let produced =
+            produce_a_view(page, view, normalising, None, &mut production, most_written).unwrap();
+        (production.bytes, produced)
+    }
+
+    #[test]
+    fn each_view_produced_by_its_own_pass_is_the_view_one_pass_normalises() {
+        let page = Object::held(page(), WorkMeter::unlimited());
+        let in_one_pass = every_view_in_one_pass(&page);
+        for (view, expected) in View::ALL.into_iter().zip(in_one_pass) {
+            for normalising in [
+                Normalising::First {
+                    most_held_beside: 0,
+                },
+                Normalising::Again,
+            ] {
+                let (bytes, produced) = produced(&page, view, normalising, u64::MAX);
+                assert_eq!(bytes, expected);
+                assert_eq!(produced.length, ObjectBytes::length(expected.as_slice()));
+            }
+        }
+    }
+
+    #[test]
+    fn a_view_past_the_most_written_keeps_its_start_and_measures_its_whole_length() {
+        let page = Object::held(page(), WorkMeter::unlimited());
+        let [without_comments, ..] = every_view_in_one_pass(&page);
+
+        let (bytes, produced) = produced(
+            &page,
+            View::WithoutComments,
+            Normalising::First {
+                most_held_beside: 0,
+            },
+            100,
+        );
+
+        assert_eq!(bytes, without_comments[..100]);
+        assert_eq!(
+            produced.length,
+            ObjectBytes::length(without_comments.as_slice())
+        );
+    }
+
+    #[test]
+    fn only_the_first_normalising_pass_is_charged() {
+        let work = WorkMeter::unlimited();
+        let page = Object::held(page(), work.clone());
+
+        produced(
+            &page,
+            View::WithoutComments,
+            Normalising::First {
+                most_held_beside: u64::MAX,
+            },
+            u64::MAX,
+        );
+        let charged_for_the_first = work.spent();
+        produced(&page, View::WithoutTags, Normalising::Again, u64::MAX);
+        produced(&page, View::Scripts, Normalising::Again, u64::MAX);
+
+        assert!(charged_for_the_first > 0);
+        assert_eq!(work.spent(), charged_for_the_first);
+    }
+
+    #[test]
+    fn the_views_held_beside_the_first_are_the_views_one_pass_normalises() {
+        let page = Object::held(page(), WorkMeter::unlimited());
+        let [without_comments, without_tags, scripts] = every_view_in_one_pass(&page);
+
+        let (bytes, produced) = produced(
+            &page,
+            View::WithoutComments,
+            Normalising::First {
+                most_held_beside: u64::MAX,
+            },
+            u64::MAX,
+        );
+
+        assert_eq!(bytes, without_comments);
+        let [held_without_tags, held_scripts] = produced.held_beside;
+        assert_eq!(held_without_tags, Some(without_tags));
+        assert_eq!(held_scripts, Some(scripts));
+    }
+
+    #[test]
+    fn the_scripts_are_let_go_before_the_page_without_tags_when_both_do_not_fit() {
+        let page = Object::held(page(), WorkMeter::unlimited());
+        let [_, without_tags, _] = every_view_in_one_pass(&page);
+        let without_tags_length = ObjectBytes::length(without_tags.as_slice());
+
+        let (_, produced) = produced(
+            &page,
+            View::WithoutComments,
+            Normalising::First {
+                most_held_beside: without_tags_length,
+            },
+            u64::MAX,
+        );
+
+        let [held_without_tags, held_scripts] = produced.held_beside;
+        assert_eq!(held_without_tags, Some(without_tags));
+        assert!(held_scripts.is_none());
     }
 }
