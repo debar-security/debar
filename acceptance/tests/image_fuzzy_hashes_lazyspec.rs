@@ -228,13 +228,7 @@ fn native(image: &Path, directory: &Path, file: &[u8], options: &[&str]) -> Valu
         .arg(&input)
         .output()
         .unwrap();
-    serde_json::from_slice(&output.stdout).unwrap_or_else(|_| {
-        panic!(
-            "{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        )
-    })
+    serde_json::from_slice(&output.stdout).unwrap()
 }
 
 fn not_scanned(record: &Value) -> Vec<Value> {

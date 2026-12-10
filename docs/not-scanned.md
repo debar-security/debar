@@ -216,10 +216,10 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 ## Image hashes
 
-- **What**: Decoding an image to compute the fuzzy hash that some signatures test.
-- **What Debar does instead**: The image is matched as its encoded bytes; signatures that test an image hash cannot match. An otherwise complete scan with nothing detected reports the file nothing found, not not wholly scanned: open work, [#325](https://github.com/debar-security/debar/issues/325).
+- **What**: Decoding a JPEG, TIFF or BMP picture to compute the fuzzy hash that some signatures test. PNG and GIF pictures are decoded and their hash matched (`specs/image-fuzzy-hashes.lazyspec.md`).
+- **What Debar does instead**: The picture is matched as its encoded bytes; signatures that test its hash cannot match. When a loaded signature could test it, the file is not wholly scanned: a `not-scanned` finding with `what` `fact`, `fact` `picture-fingerprint` and `cause` `not-built`.
 - **Why**: Not built yet. Designed in `architecture-overview/image-fuzzy-hash.md`, built under [#325](https://github.com/debar-security/debar/issues/325).
-- **Status**: Not yet. [#325](https://github.com/debar-security/debar/issues/325).
+- **Status**: PNG and GIF done; JPEG, TIFF and BMP not yet. [#325](https://github.com/debar-security/debar/issues/325).
 
 ## Signature programs
 
