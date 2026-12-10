@@ -162,7 +162,10 @@ impl History {
             }
             return Ok(());
         }
-        let Some(period) = to.checked_sub(from).filter(|period| *period < run) else {
+        let Some(period) = to
+            .checked_sub(from)
+            .filter(|period| (1..run).contains(period))
+        else {
             let source_end = from.checked_add(run).ok_or(HistoryNotGrown)?;
             if source_end > self.bytes.len() || to.saturating_add(run) > self.bytes.len() {
                 return Err(HistoryNotGrown);
@@ -249,6 +252,18 @@ mod tests {
         assert_eq!(history.back(0), Some(b'g'));
         assert_eq!(history.back(7), Some(b'f'));
         assert_eq!(history.back(8), None);
+    }
+
+    #[test]
+    fn a_match_as_far_back_as_a_full_history_repeats_its_oldest_bytes() {
+        let mut history = History::growing(32);
+        let mut output = Vec::new();
+        let first: Vec<u8> = (0..32).collect();
+        history.extend(&first, &mut output).unwrap();
+        history.copy_match(31, 20, &mut output).unwrap();
+        let mut expected = first.clone();
+        expected.extend_from_slice(&first[..20]);
+        assert_eq!(written(&mut history, &mut output), expected);
     }
 
     #[test]
