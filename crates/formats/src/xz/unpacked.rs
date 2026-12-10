@@ -313,14 +313,18 @@ impl Unpacked<'_> {
         block.compressed = block
             .compressed
             .saturating_add(u64::try_from(step.consumed).unwrap_or(u64::MAX));
-        block.filter(&self.decoded);
+        let mut observed = block.filter(&self.decoded);
         if step.stop == Lzma2Stop::Ended {
-            block.finish_filtering();
+            observed = observed.saturating_add(block.finish_filtering());
             self.last_block_ended_in_call = Some(call_of(self.input.taken().saturating_sub(1)));
         } else if step.stop == Lzma2Stop::HistoryOutgrown {
-            block.finish_filtering();
+            observed = observed.saturating_add(block.finish_filtering());
             block.history_outgrown = true;
         }
+        self.work.charge_bytes_within_the_budget(
+            ByteWork::ConvertedAgain,
+            u64::try_from(observed).unwrap_or(u64::MAX),
+        )?;
         Ok((Made::Nothing, Phase::BlockData(stream, block)))
     }
 
@@ -440,26 +444,28 @@ impl Block {
         count
     }
 
-    fn filter(&mut self, decoded: &[u8]) {
+    fn filter(&mut self, decoded: &[u8]) -> usize {
         let before = self.settled.len();
         self.filters.push(decoded, &mut self.settled);
-        self.observe_settled_from(before);
+        self.observe_settled_from(before)
     }
 
-    fn finish_filtering(&mut self) {
+    fn finish_filtering(&mut self) -> usize {
         let before = self.settled.len();
         self.filters.finish(&mut self.settled);
-        self.observe_settled_from(before);
         self.lzma2_ended = true;
+        self.observe_settled_from(before)
     }
 
-    fn observe_settled_from(&mut self, before: usize) {
-        if let BlockHistory::ReadBackFromTheKeptContent(FilterUndone::SequentialBranches(
-            checkpoints,
-        )) = &mut self.history
-        {
-            checkpoints.observe(self.settled.get(before..).unwrap_or_default());
-        }
+    fn observe_settled_from(&mut self, before: usize) -> usize {
+        let BlockHistory::ReadBackFromTheKeptContent(FilterUndone::SequentialBranches(checkpoints)) =
+            &mut self.history
+        else {
+            return 0;
+        };
+        let settled = self.settled.get(before..).unwrap_or_default();
+        checkpoints.observe(settled);
+        settled.len()
     }
 }
 

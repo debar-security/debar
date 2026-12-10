@@ -10,7 +10,7 @@ const PARTS_OF_A_UNIT: u64 = 1024;
 const BYTES_READ_FOR_A_UNIT: u64 = 1024;
 const BYTES_DECODED_FOR_A_UNIT: u64 = 256;
 const BYTES_DIGESTED_FOR_A_UNIT: u64 = 256;
-const BYTES_CONVERTED_AGAIN_FOR_A_UNIT: u64 = 16;
+const BYTES_CONVERTED_AGAIN_FOR_A_UNIT: u64 = 2;
 const PARTS_FOR_A_BYTE_READ: u64 = PARTS_OF_A_UNIT / BYTES_READ_FOR_A_UNIT;
 const PARTS_FOR_A_BYTE_DECODED: u64 = PARTS_OF_A_UNIT / BYTES_DECODED_FOR_A_UNIT;
 const PARTS_FOR_A_BYTE_DIGESTED: u64 = PARTS_OF_A_UNIT / BYTES_DIGESTED_FOR_A_UNIT;
@@ -883,7 +883,7 @@ mod tests {
         work.charge_bytes(ByteWork::Read, 8 * 1024);
         work.charge_bytes(ByteWork::Decoded, 8 * 256);
         work.charge_bytes(ByteWork::Digested, 8 * 256 - 1);
-        work.charge_bytes(ByteWork::ConvertedAgain, 4 * 16);
+        work.charge_bytes(ByteWork::ConvertedAgain, 4 * 2);
 
         assert_eq!(work.spent(), 27);
         assert!(!work.ran_out());

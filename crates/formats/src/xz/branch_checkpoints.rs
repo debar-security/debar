@@ -45,6 +45,7 @@ pub struct BranchCheckpoints {
     checkpoints: VecDeque<u8>,
     first_checkpoint: u64,
     most_checkpoints: usize,
+    every_checkpoint_held: bool,
 }
 
 impl ScanState {
@@ -57,6 +58,7 @@ impl BranchCheckpoints {
     pub fn new(conversion: SequentialConversion, dictionary: u32) -> Self {
         let reach = usize::try_from(dictionary).unwrap_or(usize::MAX);
         let mut checkpoints = VecDeque::new();
+        let every_checkpoint_held = checkpoints.try_reserve(1).is_ok();
         checkpoints.push_back(0);
         Self {
             conversion,
@@ -68,6 +70,7 @@ impl BranchCheckpoints {
             checkpoints,
             first_checkpoint: 0,
             most_checkpoints: (reach / CHECKPOINT_SPACING).saturating_add(2),
+            every_checkpoint_held,
         }
     }
 
@@ -95,6 +98,9 @@ impl BranchCheckpoints {
     }
 
     pub fn resume_point_before(&self, position: u64) -> Option<ScanState> {
+        if !self.every_checkpoint_held {
+            return None;
+        }
         let recorded = u64::try_from(self.checkpoints.len()).ok()?;
         let last = self
             .first_checkpoint
@@ -144,6 +150,12 @@ impl BranchCheckpoints {
     fn record(&mut self, state: ScanState) {
         let resumes_after = state.at.checked_rem(spacing()).unwrap_or(0);
         let resumes_after = u8::try_from(resumes_after).unwrap_or(u8::MAX);
+        if self.checkpoints.len() < self.most_checkpoints
+            && self.checkpoints.try_reserve(1).is_err()
+        {
+            self.every_checkpoint_held = false;
+            return;
+        }
         self.checkpoints
             .push_back((resumes_after << RESUME_SHIFT) | (state.recent_branches & X86_MASK_BITS));
         if self.checkpoints.len() > self.most_checkpoints {

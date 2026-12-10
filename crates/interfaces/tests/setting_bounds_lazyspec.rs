@@ -5982,3 +5982,22 @@ fn a_listed_file_reaching_the_bound_is_trusted(requirement: &str) {
         "{requirement}: a file listed as a false positive that reaches the bound is trusted"
     );
 }
+
+#[test]
+fn an_x86_filtered_xz_block_is_charged_for_every_byte_its_checkpoints_observe() {
+    const BYTES_OBSERVED_FOR_A_UNIT: u64 = 16;
+    let image = xz_image();
+    let image = Image::open(&image).unwrap();
+    let contents = repeated_far_apart(NEAR_TOGETHER);
+    let spent = |pre_filters: &[u8]| {
+        let file = xz_with_a_large_dictionary(&contents, pre_filters);
+        scan(&image, &Held(&file), &settings(&[]), &mut Unobserved).work_spent
+    };
+    let unfiltered = spent(&[]);
+    let filtered = spent(&[XZ_X86_FILTER]);
+    let observed = u64::try_from(contents.len()).unwrap();
+    assert!(
+        filtered >= unfiltered + observed / BYTES_OBSERVED_FOR_A_UNIT,
+        "{filtered} spent filtered, {unfiltered} unfiltered, {observed} bytes observed"
+    );
+}
