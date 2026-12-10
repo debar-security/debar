@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::io::Read;
-use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::fs::{FileExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::mpsc;
@@ -126,6 +126,8 @@ fn switch_while_a_scan_holds_the_older(
         scan_everything(&scanner, &contents)?;
         let mut reserved = untouched_reservation(run.touched_reserved_bytes);
         let one_image = held()?;
+        let written_span = span_to_be_written(&reserved, run.touched_reserved_bytes)?;
+        let present_at_the_first_reading = written_span.map(present_pages).transpose()?;
         publish(newer, served)?;
         if run.ending == Ending::BeforeTheOpen {
             std::process::exit(0);
@@ -147,6 +149,17 @@ fn switch_while_a_scan_holds_the_older(
         scan_everything(&scanner, &contents)?;
         scan_everything(&scanner, &contents)?;
         let two_images = held()?;
+        let present_at_the_second_reading = written_span.map(present_pages).transpose()?;
+        if let (Some(span), Some(before), Some(after)) = (
+            written_span,
+            present_at_the_first_reading,
+            present_at_the_second_reading,
+        ) {
+            println!(
+                "touched reservation: pages-spanned {} present-at-the-first-reading {before} present-at-the-second-reading {after}",
+                span.pages
+            );
+        }
         drop(retained_heap);
         drop(reserved);
         drop(stop_the_retained_thread);
@@ -171,6 +184,84 @@ fn untouched_reservation(bytes: usize) -> Vec<u8> {
         return Vec::new();
     }
     Vec::with_capacity(bytes.max(A_MAPPING_OF_ITS_OWN_BYTES))
+}
+
+#[derive(Clone, Copy)]
+struct WrittenSpan {
+    first_page: u64,
+    pages: u64,
+}
+
+fn span_to_be_written(reserved: &[u8], bytes: usize) -> Outcome<Option<WrittenSpan>> {
+    if bytes == 0 {
+        return Ok(None);
+    }
+    let too_far = || Failure("the reservation lies beyond the address space".to_owned());
+    let start = u64::try_from(reserved.as_ptr().addr()).map_err(|_| too_far())?;
+    let last = u64::try_from(bytes)
+        .ok()
+        .and_then(|bytes| start.checked_add(bytes))
+        .and_then(|end| end.checked_sub(1))
+        .ok_or_else(too_far)?;
+    let page_bytes = kernel_page_bytes_at(start)?;
+    let first_page = start.checked_div(page_bytes).ok_or_else(too_far)?;
+    let last_page = last.checked_div(page_bytes).ok_or_else(too_far)?;
+    let pages = last_page
+        .checked_sub(first_page)
+        .and_then(|pages| pages.checked_add(1))
+        .ok_or_else(too_far)?;
+    Ok(Some(WrittenSpan { first_page, pages }))
+}
+
+fn kernel_page_bytes_at(address: u64) -> Outcome<u64> {
+    let smaps = fs::read_to_string("/proc/self/smaps")?;
+    let mut inside = false;
+    for line in smaps.lines() {
+        if let Some(kibibytes) = line.strip_prefix("KernelPageSize:") {
+            if inside {
+                return kibibytes
+                    .trim()
+                    .strip_suffix("kB")
+                    .and_then(|value| value.trim().parse::<u64>().ok())
+                    .map(|value| value.saturating_mul(1024))
+                    .ok_or_else(|| {
+                        Failure(format!("an unreadable line in /proc/self/smaps: {line}"))
+                    });
+            }
+        } else if let Ok(found) = region(line) {
+            inside = found.start <= address && address < found.end;
+        }
+    }
+    Err(Failure(format!(
+        "no mapping in /proc/self/smaps holds the reservation at {address:#x}"
+    )))
+}
+
+const PAGEMAP_ENTRY_BYTES: u64 = 8;
+const PAGE_PRESENT: u64 = 1 << 63;
+const PAGE_SWAPPED: u64 = 1 << 62;
+
+fn present_pages(span: WrittenSpan) -> Outcome<u64> {
+    let unaddressable =
+        || Failure("the reservation's pagemap entries lie beyond a file offset".to_owned());
+    let offset = span
+        .first_page
+        .checked_mul(PAGEMAP_ENTRY_BYTES)
+        .ok_or_else(unaddressable)?;
+    let length = span
+        .pages
+        .checked_mul(PAGEMAP_ENTRY_BYTES)
+        .and_then(|length| usize::try_from(length).ok())
+        .ok_or_else(unaddressable)?;
+    let mut entries = vec![0_u8; length];
+    fs::File::open("/proc/self/pagemap")?.read_exact_at(&mut entries, offset)?;
+    let (whole_entries, _) = entries.as_chunks::<8>();
+    Ok(whole_entries
+        .iter()
+        .map(|entry| u64::from_le_bytes(*entry))
+        .filter(|entry| entry & (PAGE_PRESENT | PAGE_SWAPPED) != 0)
+        .map(|_| 1)
+        .sum())
 }
 
 fn printed(images: &str, held: &Held) -> String {

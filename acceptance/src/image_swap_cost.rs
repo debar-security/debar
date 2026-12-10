@@ -87,14 +87,74 @@ pub fn swap_cost(image: &Path, served_from: &Path) -> Outcome<SwapCost> {
     })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReservationPages {
+    pub spanned_by_the_write: u64,
+    pub present_at_the_first_reading: u64,
+    pub present_at_the_second_reading: u64,
+}
+
 pub fn memory_held(image: &Path, served_from: &Path, options: &[&str]) -> Outcome<MemoryHeld> {
+    memory_held_as_printed(&printed_memory_held(image, served_from, options)?)
+}
+
+pub fn memory_held_writing_a_reservation(
+    image: &Path,
+    served_from: &Path,
+    bytes: u64,
+) -> Outcome<(MemoryHeld, ReservationPages)> {
+    let printed = printed_memory_held(
+        image,
+        served_from,
+        &["--touch-reserved", &bytes.to_string()],
+    )?;
+    Ok((
+        memory_held_as_printed(&printed)?,
+        reservation_pages(&printed)?,
+    ))
+}
+
+fn printed_memory_held(image: &Path, served_from: &Path, options: &[&str]) -> Outcome<String> {
     let mut swapping = swap(image, served_from, options)?;
     swapping.env("GLIBC_TUNABLES", HEAP_GROWTH_KEPT_IN_THE_HEAP_REGION);
-    let printed = String::from_utf8(run(&mut swapping)?)?;
+    Ok(String::from_utf8(run(&mut swapping)?)?)
+}
+
+fn memory_held_as_printed(printed: &str) -> Outcome<MemoryHeld> {
     Ok(MemoryHeld {
-        with_one_image: held(&printed, "one image")?,
-        with_two_images: held(&printed, "two images")?,
+        with_one_image: held(printed, "one image")?,
+        with_two_images: held(printed, "two images")?,
     })
+}
+
+fn reservation_pages(printed: &str) -> Outcome<ReservationPages> {
+    let label = "touched reservation: ";
+    let unreadable = || {
+        Failure(format!(
+            "swap-cost printed no readable \"{label}\" line: {printed}"
+        ))
+    };
+    let line = printed
+        .lines()
+        .find_map(|line| line.strip_prefix(label))
+        .ok_or_else(unreadable)?;
+    let words: Vec<&str> = line.split_whitespace().collect();
+    let number = |word: &str| word.parse::<u64>().map_err(|_| unreadable());
+    match words.as_slice() {
+        [
+            "pages-spanned",
+            spanned,
+            "present-at-the-first-reading",
+            before,
+            "present-at-the-second-reading",
+            after,
+        ] => Ok(ReservationPages {
+            spanned_by_the_write: number(spanned)?,
+            present_at_the_first_reading: number(before)?,
+            present_at_the_second_reading: number(after)?,
+        }),
+        _ => Err(unreadable()),
+    }
 }
 
 fn held(printed: &str, images: &str) -> Outcome<Held> {

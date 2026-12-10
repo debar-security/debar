@@ -11,7 +11,9 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use acceptance::image_swap_cost::{memory_held, served_from_the_temporary_directory, swap_cost};
+use acceptance::image_swap_cost::{
+    memory_held, memory_held_writing_a_reservation, served_from_the_temporary_directory, swap_cost,
+};
 use acceptance::windows_executable::{WindowsExecutable, WindowsSection};
 use acceptance::{
     CompiledImage, compile, instructions_to_scan_one_small_file, lowercase_hex,
@@ -180,27 +182,30 @@ fn a_thread_started_beside_the_newer_image_is_caught() {
     );
 }
 
+const ALLOCATOR_HEADER_PAGES: u64 = 1;
+
 #[test]
 fn pages_written_in_heap_reserved_before_the_first_reading_are_caught() {
     const TOUCHED: u64 = 2 * SECOND_IMAGE_PRIVATE_MEMORY_BUDGET_BYTES;
     let official = official_image().unwrap();
     let served_from = scratch_directory("touch-reserved-heap").unwrap();
-    let touching = memory_held(
-        &official.image,
-        &served_from,
-        &["--touch-reserved", &TOUCHED.to_string()],
-    )
-    .unwrap();
-    println!("held with reserved heap written: {touching:?}");
+    let (touching, reservation) =
+        memory_held_writing_a_reservation(&official.image, &served_from, TOUCHED).unwrap();
+    println!("held with reserved heap written: {touching:?}, its own pages: {reservation:?}");
 
     assert!(
         touching.mapped_bytes_the_second_image_adds().unwrap()
             <= SECOND_IMAGE_PRIVATE_MEMORY_BUDGET_BYTES,
         "writing to heap reserved before the first reading maps nothing new"
     );
-    assert!(
-        touching.committed_bytes_the_second_image_adds().unwrap() >= TOUCHED,
-        "the pages written are counted as committed"
+    assert_eq!(
+        reservation
+            .present_at_the_second_reading
+            .checked_sub(reservation.present_at_the_first_reading),
+        reservation
+            .spanned_by_the_write
+            .checked_sub(ALLOCATOR_HEADER_PAGES),
+        "the pages written are counted as committed: every page the write spans but the allocator's header page, and no other"
     );
     assert!(
         touching.committed_bytes_the_second_image_adds().unwrap()
