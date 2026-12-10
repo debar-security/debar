@@ -1,25 +1,23 @@
 use std::time::Duration;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RetryAfter {
-    Delay(Duration),
-    SecondsSinceTheEpoch(u64),
-}
+pub const LONGEST_RETRY_AFTER: Duration = Duration::from_hours(24);
 
 const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
 const SECONDS_PER_DAY: u64 = 86_400;
 
-pub(crate) fn retry_after(value: &str) -> Option<RetryAfter> {
+pub(crate) fn retry_after(value: &str, now: Option<Duration>) -> Option<Duration> {
     let value = value.trim();
-    if !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()) {
-        return value
+    let delay = if !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()) {
+        value
             .parse::<u64>()
-            .ok()
-            .map(|seconds| RetryAfter::Delay(Duration::from_secs(seconds)));
-    }
-    http_date(value).map(RetryAfter::SecondsSinceTheEpoch)
+            .map_or(LONGEST_RETRY_AFTER, Duration::from_secs)
+    } else {
+        let date = Duration::from_secs(http_date(value)?);
+        date.saturating_sub(now?)
+    };
+    Some(delay.min(LONGEST_RETRY_AFTER))
 }
 
 fn http_date(value: &str) -> Option<u64> {
@@ -81,30 +79,58 @@ fn days_since_the_epoch(year: u64, month: u64, day: u64) -> Option<u64> {
 mod tests {
     use super::*;
 
+    const NOW: Duration = Duration::from_secs(784_111_000);
+
     #[test]
     fn retry_after_is_a_delay_in_seconds_or_an_http_date() {
         assert_eq!(
-            retry_after("120"),
-            Some(RetryAfter::Delay(Duration::from_secs(120)))
+            retry_after("120", Some(NOW)),
+            Some(Duration::from_secs(120))
         );
         assert_eq!(
-            retry_after("Sun, 06 Nov 1994 08:49:37 GMT"),
-            Some(RetryAfter::SecondsSinceTheEpoch(784_111_777))
+            retry_after("Sun, 06 Nov 1994 08:49:37 GMT", Some(NOW)),
+            Some(Duration::from_secs(777))
         );
         assert_eq!(
-            retry_after("Thu, 01 Jan 1970 00:00:00 GMT"),
-            Some(RetryAfter::SecondsSinceTheEpoch(0))
+            retry_after("Thu, 01 Jan 1970 00:00:00 GMT", Some(NOW)),
+            Some(Duration::ZERO)
         );
         assert_eq!(
-            retry_after("Tue, 29 Feb 2028 12:00:00 GMT"),
-            Some(RetryAfter::SecondsSinceTheEpoch(1_835_438_400))
+            retry_after(
+                "Tue, 29 Feb 2028 12:00:00 GMT",
+                Some(Duration::from_secs(1_835_438_000))
+            ),
+            Some(Duration::from_secs(400))
         );
     }
 
     #[test]
-    fn a_retry_after_not_understood_gives_no_time() {
-        for value in ["", "-5", "soon", "Sun, 06 Nov 1994 08:49:37 UTC", "1e9"] {
-            assert_eq!(retry_after(value), None, "{value}");
+    fn a_retry_after_is_never_longer_than_a_day() {
+        for value in [
+            "86401",
+            "99999999999999999999999",
+            "Fri, 31 Dec 9999 23:59:59 GMT",
+        ] {
+            assert_eq!(
+                retry_after(value, Some(NOW)),
+                Some(LONGEST_RETRY_AFTER),
+                "{value}"
+            );
         }
+    }
+
+    #[test]
+    fn a_retry_after_not_understood_gives_no_time() {
+        for value in [
+            "",
+            "-5",
+            "soon",
+            "Sun, 06 Nov 1994 08:49:37 UTC",
+            "1e9",
+            "+5",
+        ] {
+            assert_eq!(retry_after(value, Some(NOW)), None, "{value}");
+        }
+        assert_eq!(retry_after("Sun, 06 Nov 1994 08:49:37 GMT", None), None);
     }
 }

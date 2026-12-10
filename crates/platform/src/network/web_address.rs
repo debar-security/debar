@@ -141,17 +141,17 @@ impl WebAddress {
         }
     }
 
-    #[must_use]
-    pub fn with_file(&self, file_name: &str) -> Self {
+    pub fn with_file(&self, file_name: &str) -> Result<Self, WebAddressRefused> {
         let mut path = self.path.clone();
         if !path.ends_with('/') {
             path.push('/');
         }
         path.push_str(file_name);
-        Self {
+        refuse_unsafe_text(&path)?;
+        Ok(Self {
             path,
             ..self.clone()
-        }
+        })
     }
 
     #[must_use]
@@ -287,7 +287,7 @@ mod tests {
         assert_eq!(address.host(), &Host::Name("mirror.example".to_owned()));
         assert_eq!(address.port(), 8443);
         assert_eq!(
-            address.with_file("daily.cvd").to_string(),
+            address.with_file("daily.cvd").unwrap().to_string(),
             "https://mirror.example:8443/databases/daily.cvd"
         );
     }
@@ -298,8 +298,30 @@ mod tests {
         assert_eq!(address.port(), 80);
         assert!(address.host().is_loopback());
         assert_eq!(
-            address.with_file("main.cvd").to_string(),
+            address.with_file("main.cvd").unwrap().to_string(),
             "http://[::1]/main.cvd"
+        );
+    }
+
+    #[test]
+    fn a_file_name_with_a_control_byte_a_space_or_too_many_bytes_is_refused() {
+        let address = WebAddress::parse("http://mirror/databases").unwrap();
+        for (name, refused) in [
+            (
+                "main.cvd\r\nX-Injected: 1",
+                WebAddressRefused::UnsafeCharacter,
+            ),
+            ("main\0.cvd", WebAddressRefused::UnsafeCharacter),
+            ("main cvd", WebAddressRefused::UnsafeCharacter),
+            ("main.cvd#part", WebAddressRefused::CarriesAFragment),
+        ] {
+            assert_eq!(address.with_file(name), Err(refused), "{name:?}");
+        }
+        assert_eq!(
+            address.with_file(&"a".repeat(LONGEST_ADDRESS)),
+            Err(WebAddressRefused::TooLong {
+                longest: LONGEST_ADDRESS
+            })
         );
     }
 

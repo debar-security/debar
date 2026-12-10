@@ -1,12 +1,16 @@
 use std::fmt;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use rustls::time_provider::TimeProvider;
 use rustls::{ClientConfig, RootCertStore};
-use rustls_pki_types::CertificateDer;
 use rustls_pki_types::pem::PemObject as _;
+use rustls_pki_types::{CertificateDer, UnixTime};
 
-use crate::filesystem::{BoundedReadError, read_file_of_at_most};
+use crate::clock::time_since_the_epoch;
+use crate::command_line::environment_variable;
+use crate::filesystem::{BoundedReadError, read_regular_file_of_at_most};
 
 const LARGEST_BUNDLE: u64 = 16 * 1024 * 1024;
 const BUNDLE_VARIABLE: &str = "SSL_CERT_FILE";
@@ -70,11 +74,10 @@ impl std::error::Error for TrustRefused {}
 pub(crate) fn client_configuration(
     source: &TrustSource,
 ) -> Result<Arc<ClientConfig>, TrustRefused> {
-    let bundle = match source {
-        TrustSource::Bundle(bundle) => bundle.clone(),
+    let (bundle, pem) = match source {
+        TrustSource::Bundle(bundle) => (bundle.clone(), read_bundle(bundle)?),
         TrustSource::ThisSystem => system_bundle()?,
     };
-    let pem = read_file_of_at_most(&bundle, LARGEST_BUNDLE).map_err(TrustRefused::Unreadable)?;
     let certificates = CertificateDer::pem_slice_iter(&pem)
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| TrustRefused::NotUnderstood {
@@ -86,7 +89,7 @@ pub(crate) fn client_configuration(
         return Err(TrustRefused::NoCertificate { bundle });
     }
     let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let configuration = ClientConfig::builder_with_provider(provider)
+    let configuration = ClientConfig::builder_with_details(provider, Arc::new(PlatformClock))
         .with_safe_default_protocol_versions()
         .map_err(TrustRefused::Tls)?
         .with_root_certificates(roots)
@@ -94,18 +97,33 @@ pub(crate) fn client_configuration(
     Ok(Arc::new(configuration))
 }
 
-fn system_bundle() -> Result<PathBuf, TrustRefused> {
-    if let Some(named) = std::env::var_os(BUNDLE_VARIABLE).filter(|named| !named.is_empty()) {
-        return Ok(PathBuf::from(named));
+#[derive(Debug)]
+struct PlatformClock;
+
+impl TimeProvider for PlatformClock {
+    fn current_time(&self) -> Option<UnixTime> {
+        time_since_the_epoch().ok().map(UnixTime::since_unix_epoch)
     }
-    let tried: Vec<PathBuf> = SYSTEM_BUNDLES.iter().map(PathBuf::from).collect();
-    tried
-        .iter()
-        .find(|bundle| is_a_file(bundle))
-        .cloned()
-        .ok_or(TrustRefused::NoBundle { tried })
 }
 
-fn is_a_file(path: &Path) -> bool {
-    std::fs::metadata(path).is_ok_and(|metadata| metadata.is_file())
+fn read_bundle(bundle: &Path) -> Result<Vec<u8>, TrustRefused> {
+    read_regular_file_of_at_most(bundle, LARGEST_BUNDLE).map_err(TrustRefused::Unreadable)
+}
+
+fn system_bundle() -> Result<(PathBuf, Vec<u8>), TrustRefused> {
+    if let Some(named) = environment_variable(BUNDLE_VARIABLE).filter(|named| !named.is_empty()) {
+        let bundle = PathBuf::from(named);
+        let pem = read_bundle(&bundle)?;
+        return Ok((bundle, pem));
+    }
+    let tried: Vec<PathBuf> = SYSTEM_BUNDLES.iter().map(PathBuf::from).collect();
+    for bundle in &tried {
+        match read_regular_file_of_at_most(bundle, LARGEST_BUNDLE) {
+            Ok(pem) => return Ok((bundle.clone(), pem)),
+            Err(BoundedReadError::Unreadable(error))
+                if error.reason.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(TrustRefused::Unreadable(error)),
+        }
+    }
+    Err(TrustRefused::NoBundle { tried })
 }

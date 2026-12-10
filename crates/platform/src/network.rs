@@ -15,13 +15,15 @@ mod web_address;
 
 pub use proxy::{Proxy, ProxyCredentials, ProxyRefused};
 pub use response_head::{HeadRefused, LARGEST_RESPONSE_HEAD, MOST_RESPONSE_HEADERS};
-pub use retry_after::RetryAfter;
+pub use retry_after::LONGEST_RETRY_AFTER;
 pub use trusted_certificates::{TrustRefused, TrustSource};
 pub use web_address::{Host, Scheme, WebAddress, WebAddressRefused};
 
+use crate::clock::time_since_the_epoch;
 use crate::stopwatch::Stopwatch;
+use crate::threads::ThreadsError;
 use body::{Taken, receive_body};
-use connection::Connection;
+use connection::{BoundReached, Connection};
 use retry_after::retry_after;
 use trusted_certificates::client_configuration;
 
@@ -30,6 +32,8 @@ pub const MOST_REDIRECTS: usize = 3;
 const REDIRECT_STATUSES: [u16; 5] = [301, 302, 303, 307, 308];
 const NOT_FOUND_STATUSES: [u16; 2] = [404, 410];
 const RETRY_LATER_STATUSES: [u16; 2] = [429, 503];
+const PARTIAL_CONTENT: u16 = 206;
+const FROM_THE_START: &str = "bytes 0-";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NetworkBounds {
@@ -55,13 +59,18 @@ pub enum Wanted {
 pub enum WebAnswer {
     Found(Vec<u8>),
     NotFound,
-    RetryLater(Option<RetryAfter>),
+    RetryLater(Option<Duration>),
     Refused { status: u16 },
 }
 
-pub struct DownloadBudget {
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Deadline {
     stopwatch: Stopwatch,
     time: Duration,
+}
+
+pub struct DownloadBudget {
+    deadline: Deadline,
     most_bytes: u64,
     bytes_left: u64,
 }
@@ -77,7 +86,7 @@ pub enum NetworkError {
     TooLarge {
         most_bytes: u64,
     },
-    CannotResolve(io::Error),
+    CannotResolve(ThreadsError),
     NotResolved {
         host: String,
         reason: io::Error,
@@ -119,6 +128,9 @@ pub enum NetworkError {
         proxy: String,
         status: u16,
     },
+    EndedWithoutCloseNotify,
+    PartialContentNotAsked,
+    PartialContentNotFromTheStart,
     BytesBeforeTheTunnel {
         proxy: String,
     },
@@ -172,12 +184,12 @@ impl WebClient {
         budget: &mut DownloadBudget,
     ) -> Result<Exchange, NetworkError> {
         let mut connection = self.connect(address, budget)?;
-        connection.send(
-            request(address, wanted, &self.user_agent).as_bytes(),
-            budget,
-        )?;
-        let head = connection.receive_head(budget)?;
+        connection.send(request(address, wanted, &self.user_agent).as_bytes())?;
+        let head = connection.receive_head()?;
         let status = head.status;
+        if status == PARTIAL_CONTENT {
+            refuse_a_range_not_asked_for(&head, wanted)?;
+        }
         if REDIRECT_STATUSES.contains(&status) {
             let location =
                 head.header("location")
@@ -195,7 +207,11 @@ impl WebClient {
         } else if NOT_FOUND_STATUSES.contains(&status) {
             WebAnswer::NotFound
         } else if RETRY_LATER_STATUSES.contains(&status) {
-            WebAnswer::RetryLater(head.header("retry-after").and_then(retry_after))
+            let now = time_since_the_epoch().ok();
+            WebAnswer::RetryLater(
+                head.header("retry-after")
+                    .and_then(|value| retry_after(value, now)),
+            )
         } else {
             WebAnswer::Refused { status }
         };
@@ -213,13 +229,13 @@ impl WebClient {
             first_hop.port(),
             self.bounds.connect_timeout,
             self.bounds.receive_timeout,
-            budget,
+            budget.deadline(),
         )?;
         if first_hop.scheme() == Scheme::Https {
             connection = connection.secure(first_hop.host(), self.tls_configuration()?)?;
         }
         if let Some(proxy) = &self.proxy {
-            open_the_tunnel(&mut connection, proxy, target, budget)?;
+            open_the_tunnel(&mut connection, proxy, target)?;
             if target.scheme() == Scheme::Https {
                 connection = connection.secure(target.host(), self.tls_configuration()?)?;
             }
@@ -259,6 +275,25 @@ fn next_address(from: &WebAddress, location: &str) -> Result<WebAddress, Network
     Ok(to)
 }
 
+fn refuse_a_range_not_asked_for(
+    head: &response_head::ResponseHead,
+    wanted: Wanted,
+) -> Result<(), NetworkError> {
+    match wanted {
+        Wanted::Whole => Err(NetworkError::PartialContentNotAsked),
+        Wanted::FirstBytes(_) => {
+            let from_the_start = head
+                .header("content-range")
+                .is_some_and(|range| range.starts_with(FROM_THE_START));
+            if from_the_start {
+                Ok(())
+            } else {
+                Err(NetworkError::PartialContentNotFromTheStart)
+            }
+        }
+    }
+}
+
 fn request(address: &WebAddress, wanted: Wanted, user_agent: &str) -> String {
     let range = match wanted {
         Wanted::Whole => String::new(),
@@ -277,10 +312,9 @@ fn open_the_tunnel(
     connection: &mut Connection,
     proxy: &Proxy,
     target: &WebAddress,
-    budget: &DownloadBudget,
 ) -> Result<(), NetworkError> {
-    connection.send(proxy.tunnel_request(target).as_bytes(), budget)?;
-    let head = connection.receive_head(budget)?;
+    connection.send(proxy.tunnel_request(target).as_bytes())?;
+    let head = connection.receive_head()?;
     if !(200..300).contains(&head.status) {
         return Err(NetworkError::TunnelRefused {
             proxy: proxy.address().to_string(),
@@ -295,12 +329,28 @@ fn open_the_tunnel(
     Ok(())
 }
 
+impl Deadline {
+    pub(crate) fn elapsed(&self) -> Duration {
+        self.stopwatch.elapsed()
+    }
+
+    pub(crate) fn left(&self) -> Result<Duration, BoundReached> {
+        let left = self.time.saturating_sub(self.elapsed());
+        if left.is_zero() {
+            return Err(BoundReached::OutOfTime { time: self.time });
+        }
+        Ok(left)
+    }
+}
+
 impl DownloadBudget {
     #[must_use]
     pub fn new(most_bytes: u64, time: Duration) -> Self {
         Self {
-            stopwatch: Stopwatch::start(),
-            time,
+            deadline: Deadline {
+                stopwatch: Stopwatch::start(),
+                time,
+            },
             most_bytes,
             bytes_left: most_bytes,
         }
@@ -311,16 +361,8 @@ impl DownloadBudget {
         self.bytes_left
     }
 
-    pub(crate) fn elapsed(&self) -> Duration {
-        self.stopwatch.elapsed()
-    }
-
-    pub(crate) fn time_left(&self) -> Result<Duration, NetworkError> {
-        let left = self.time.saturating_sub(self.elapsed());
-        if left.is_zero() {
-            return Err(NetworkError::OutOfTime { time: self.time });
-        }
-        Ok(left)
+    pub(crate) fn deadline(&self) -> Deadline {
+        self.deadline
     }
 
     pub(crate) fn refuse_more_than_left(&self, bytes: u64) -> Result<(), NetworkError> {
@@ -409,6 +451,18 @@ impl fmt::Display for NetworkError {
             Self::TunnelRefused { proxy, status } => write!(
                 formatter,
                 "the proxy {proxy} refused the tunnel with status {status}"
+            ),
+            Self::EndedWithoutCloseNotify => write!(
+                formatter,
+                "the TLS connection ended without saying so, so the response may be cut short"
+            ),
+            Self::PartialContentNotAsked => write!(
+                formatter,
+                "the server answered with part of a file when the whole was asked for"
+            ),
+            Self::PartialContentNotFromTheStart => write!(
+                formatter,
+                "the server answered a range with one not starting at the first byte"
             ),
             Self::BytesBeforeTheTunnel { proxy } => write!(
                 formatter,

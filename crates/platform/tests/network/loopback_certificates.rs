@@ -26,7 +26,15 @@ pub struct LoopbackCertificates {
     pub server_key: Vec<u8>,
 }
 
-pub fn loopback_certificates(authority_name: &str) -> LoopbackCertificates {
+const IP_ADDRESS_NAME: u8 = 0x87;
+const DNS_NAME: u8 = 0x82;
+const LOOPBACK_ADDRESS: [u8; 4] = [127, 0, 0, 1];
+
+pub fn loopback_certificates(
+    authority_name: &str,
+    host_names: &[&str],
+    names_the_loopback_address: bool,
+) -> LoopbackCertificates {
     let random = SystemRandom::new();
     let authority_key = key_pair(&random);
     let server_key = key_pair(&random);
@@ -42,8 +50,13 @@ pub fn loopback_certificates(authority_name: &str) -> LoopbackCertificates {
         )],
         &random,
     );
-    let subject_alternative_names =
-        [tagged(0x87, &[127, 0, 0, 1]), tagged(0x82, b"localhost")].concat();
+    let mut subject_alternative_names: Vec<u8> = host_names
+        .iter()
+        .flat_map(|name| tagged(DNS_NAME, name.as_bytes()))
+        .collect();
+    if names_the_loopback_address {
+        subject_alternative_names.extend(tagged(IP_ADDRESS_NAME, &LOOPBACK_ADDRESS));
+    }
     let server = certificate(
         authority_name,
         "loopback mirror",

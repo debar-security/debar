@@ -169,6 +169,41 @@ pub fn read_file_of_at_most(path: &Path, most_bytes: u64) -> Result<Vec<u8>, Bou
     Ok(contents)
 }
 
+pub fn read_regular_file_of_at_most(
+    path: &Path,
+    most_bytes: u64,
+) -> Result<Vec<u8>, BoundedReadError> {
+    let unreadable = |reason| {
+        BoundedReadError::Unreadable(FilesystemError {
+            operation: Operation::Read,
+            path: path.to_path_buf(),
+            reason,
+        })
+    };
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+        .map_err(unreadable)?;
+    if !file.metadata().map_err(unreadable)?.is_file() {
+        return Err(unreadable(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a regular file",
+        )));
+    }
+    let mut contents = Vec::new();
+    file.take(most_bytes.saturating_add(1))
+        .read_to_end(&mut contents)
+        .map_err(unreadable)?;
+    if u64::try_from(contents.len()).map_or(true, |length| length > most_bytes) {
+        return Err(BoundedReadError::LargerThan {
+            path: path.to_path_buf(),
+            most_bytes,
+        });
+    }
+    Ok(contents)
+}
+
 const READABLE_AND_WRITABLE_BY_ALL_BEFORE_THE_UMASK: u32 = 0o666;
 const READABLE_BY_ALL_AND_WRITABLE_BY_NONE: u32 = 0o444;
 

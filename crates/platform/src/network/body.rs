@@ -58,6 +58,15 @@ impl Body {
         self.most.is_some_and(|most| self.length() >= most)
     }
 
+    fn has_ended(&self, received: Received) -> Result<bool, NetworkError> {
+        match received {
+            Received::More => Ok(false),
+            Received::Ended => Ok(true),
+            Received::EndedWithoutCloseNotify if self.most.is_some() => Ok(true),
+            Received::EndedWithoutCloseNotify => Err(NetworkError::EndedWithoutCloseNotify),
+        }
+    }
+
     fn take(&mut self, bytes: &[u8], budget: &mut DownloadBudget) -> Result<(), NetworkError> {
         let room = self
             .most
@@ -119,9 +128,7 @@ fn receive_exactly(
 ) -> Result<(), NetworkError> {
     let mut left = length;
     while left > 0 && !body.is_full() {
-        if connection.unread().is_empty()
-            && let Received::Ended = connection.receive_more(budget)?
-        {
+        if connection.unread().is_empty() && !matches!(connection.receive_more()?, Received::More) {
             return Err(NetworkError::BodyEndedEarly);
         }
         let available = connection.unread();
@@ -148,7 +155,7 @@ fn receive_until_closed(
         if body.is_full() {
             return Ok(());
         }
-        if let Received::Ended = connection.receive_more(budget)? {
+        if body.has_ended(connection.receive_more()?)? {
             let rest = connection.unread().to_vec();
             connection.consume(rest.len());
             return body.take(&rest, budget);
@@ -162,14 +169,16 @@ fn receive_chunks(
     budget: &mut DownloadBudget,
 ) -> Result<(), NetworkError> {
     loop {
-        let line = receive_line(connection, LONGEST_CHUNK_LINE, budget)?;
+        let line = receive_line(connection, LONGEST_CHUNK_LINE)?;
         let size = line.split(';').next().unwrap_or_default().trim();
-        let size = (!size.is_empty() && size.len() <= 16)
-            .then(|| u64::from_str_radix(size, 16).ok())
-            .flatten()
-            .ok_or(NetworkError::BodyFramingNotUnderstood)?;
+        let size = (!size.is_empty()
+            && size.len() <= 16
+            && size.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .then(|| u64::from_str_radix(size, 16).ok())
+        .flatten()
+        .ok_or(NetworkError::BodyFramingNotUnderstood)?;
         if size == 0 {
-            return receive_trailers(connection, budget);
+            return receive_trailers(connection);
         }
         if body.most.is_none() {
             budget.refuse_more_than_left(size)?;
@@ -178,19 +187,16 @@ fn receive_chunks(
         if body.is_full() {
             return Ok(());
         }
-        if !receive_line(connection, 0, budget)?.is_empty() {
+        if !receive_line(connection, 0)?.is_empty() {
             return Err(NetworkError::BodyFramingNotUnderstood);
         }
     }
 }
 
-fn receive_trailers(
-    connection: &mut Connection,
-    budget: &mut DownloadBudget,
-) -> Result<(), NetworkError> {
+fn receive_trailers(connection: &mut Connection) -> Result<(), NetworkError> {
     let mut trailer_bytes = 0usize;
     loop {
-        let line = receive_line(connection, LARGEST_RESPONSE_HEAD, budget)?;
+        let line = receive_line(connection, LARGEST_RESPONSE_HEAD)?;
         if line.is_empty() {
             return Ok(());
         }
@@ -201,11 +207,7 @@ fn receive_trailers(
     }
 }
 
-fn receive_line(
-    connection: &mut Connection,
-    longest: usize,
-    budget: &DownloadBudget,
-) -> Result<String, NetworkError> {
+fn receive_line(connection: &mut Connection, longest: usize) -> Result<String, NetworkError> {
     loop {
         let unread = connection.unread();
         if let Some(end) = unread.windows(2).position(|pair| pair == b"\r\n") {
@@ -218,7 +220,7 @@ fn receive_line(
         if unread.len() > longest.saturating_add(1) {
             return Err(NetworkError::BodyFramingNotUnderstood);
         }
-        if let Received::Ended = connection.receive_more(budget)? {
+        if !matches!(connection.receive_more()?, Received::More) {
             return Err(NetworkError::BodyEndedEarly);
         }
     }

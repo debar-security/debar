@@ -13,8 +13,8 @@ use std::thread;
 use std::time::Duration;
 
 use debar_platform::network::{
-    DownloadBudget, HeadRefused, NetworkBounds, NetworkError, Proxy, ProxyCredentials, RetryAfter,
-    TrustSource, Wanted, WebAddress, WebAnswer, WebClient,
+    DownloadBudget, HeadRefused, NetworkBounds, NetworkError, Proxy, ProxyCredentials, TrustSource,
+    Wanted, WebAddress, WebAnswer, WebClient,
 };
 use loopback_certificates::{LoopbackCertificates, loopback_certificates};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
@@ -67,6 +67,23 @@ fn serve(tls: Option<Arc<ServerConfig>>, answers: Vec<Answer>) -> Loopback {
             answer(&mut stream);
             let _ = stream.flush();
         }
+        let _ = served_until.recv();
+    });
+    Loopback {
+        port,
+        requests,
+        _keep_serving: keep_serving,
+    }
+}
+
+fn serve_without_reading(answer: Box<dyn FnOnce(std::net::TcpStream) + Send>) -> Loopback {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (_report_request, requests) = mpsc::channel();
+    let (keep_serving, served_until) = mpsc::channel::<()>();
+    thread::spawn(move || {
+        let (socket, _) = listener.accept().unwrap();
+        answer(socket);
         let _ = served_until.recv();
     });
     Loopback {
@@ -322,7 +339,7 @@ fn not_found_and_retry_later_answers_are_told_apart() {
         answers,
         [
             WebAnswer::NotFound,
-            WebAnswer::RetryLater(Some(RetryAfter::Delay(Duration::from_secs(3600)))),
+            WebAnswer::RetryLater(Some(Duration::from_secs(3600))),
             WebAnswer::RetryLater(None),
             WebAnswer::Refused { status: 403 },
         ]
@@ -366,7 +383,7 @@ fn at_most_3_redirects_are_followed() {
 #[test]
 #[cfg_attr(miri, ignore = "Miri cannot open a socket")]
 fn https_is_verified_against_the_trusted_authorities() {
-    let certificates = loopback_certificates("debar loopback authority");
+    let certificates = loopback_certificates("debar loopback authority", &["localhost"], true);
     let mirror = serve(
         Some(tls_server(&certificates)),
         vec![answering(
@@ -382,7 +399,7 @@ fn https_is_verified_against_the_trusted_authorities() {
         .unwrap();
     assert_eq!(answer, WebAnswer::Found(b"secure".to_vec()));
 
-    let stranger = loopback_certificates("another authority");
+    let stranger = loopback_certificates("another authority", &["localhost"], true);
     let untrusted = serve(
         Some(tls_server(&certificates)),
         vec![answering(
@@ -400,7 +417,7 @@ fn https_is_verified_against_the_trusted_authorities() {
 #[test]
 #[cfg_attr(miri, ignore = "Miri cannot open a socket")]
 fn a_redirect_from_https_to_http_is_never_followed() {
-    let certificates = loopback_certificates("debar loopback authority");
+    let certificates = loopback_certificates("debar loopback authority", &["localhost"], true);
     let plain = serve(
         None,
         vec![answering(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nno")],
@@ -475,9 +492,12 @@ fn a_body_two_readers_could_frame_differently_is_refused() {
             ),
             answering(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 6\r\n\r\nhello!"),
             answering(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\n\r\n0\r\n\r\n"),
+            answering(
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n+5\r\nhello\r\n0\r\n\r\n",
+            ),
         ],
     );
-    for _ in 0..3 {
+    for _ in 0..4 {
         let refused = plain_client().get(
             &mirror.address("http", "/daily.cvd"),
             Wanted::Whole,
@@ -488,4 +508,158 @@ fn a_body_two_readers_could_frame_differently_is_refused() {
             "{refused:?}"
         );
     }
+}
+
+fn https_client_for(certificates: &LoopbackCertificates, test: &str) -> WebClient {
+    client(trusting(certificates, test))
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Miri cannot open a socket")]
+fn a_tls_peer_silent_after_accepting_is_ended_by_the_receive_timeout() {
+    let certificates = loopback_certificates("debar loopback authority", &["localhost"], true);
+    let (release, until) = mpsc::channel::<()>();
+    let silent = serve_without_reading(Box::new(move |_socket| {
+        let _ = until.recv();
+    }));
+    let refused = https_client_for(&certificates, "silent").get(
+        &silent.address("https", "/daily.cvd"),
+        Wanted::Whole,
+        &mut budget(),
+    );
+    drop(release);
+    assert!(
+        matches!(refused, Err(NetworkError::TooSlow { receive_timeout }) if receive_timeout == BOUNDS.receive_timeout),
+        "{refused:?}"
+    );
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Miri cannot open a socket")]
+fn a_tls_peer_dripping_its_handshake_is_ended_at_the_download_s_time() {
+    let certificates = loopback_certificates("debar loopback authority", &["localhost"], true);
+    let dripping = serve_without_reading(Box::new(|mut socket| {
+        let record_header = [0x16u8, 0x03, 0x03, 0x40, 0x00];
+        for byte in record_header.into_iter().chain(std::iter::repeat(0)) {
+            if socket.write_all(&[byte]).is_err() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+    }));
+    let refused = https_client_for(&certificates, "dripping").get(
+        &dripping.address("https", "/daily.cvd"),
+        Wanted::Whole,
+        &mut DownloadBudget::new(1 << 20, Duration::from_secs(2)),
+    );
+    assert!(
+        matches!(refused, Err(NetworkError::OutOfTime { time }) if time == Duration::from_secs(2)),
+        "{refused:?}"
+    );
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Miri cannot open a socket")]
+fn a_slow_body_over_tls_is_ended_by_the_receive_timeout() {
+    let certificates = loopback_certificates("debar loopback authority", &["localhost"], true);
+    let (release, until) = mpsc::channel();
+    let mirror = serve(
+        Some(tls_server(&certificates)),
+        vec![stalling_after(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nx",
+            until,
+        )],
+    );
+    let refused = https_client_for(&certificates, "slow-body").get(
+        &mirror.address("https", "/daily.cvd"),
+        Wanted::Whole,
+        &mut budget(),
+    );
+    drop(release);
+    assert!(
+        matches!(refused, Err(NetworkError::TooSlow { receive_timeout }) if receive_timeout == BOUNDS.receive_timeout),
+        "{refused:?}"
+    );
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Miri cannot open a socket")]
+fn a_trusted_certificate_for_another_host_is_refused() {
+    let certificates =
+        loopback_certificates("debar loopback authority", &["mirror.example"], false);
+    let mirror = serve(
+        Some(tls_server(&certificates)),
+        vec![answering(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nno")],
+    );
+    let refused = https_client_for(&certificates, "another-host").get(
+        &mirror.address("https", "/daily.cvd"),
+        Wanted::Whole,
+        &mut budget(),
+    );
+    assert!(
+        matches!(
+            &refused,
+            Err(NetworkError::Tls(rustls::Error::InvalidCertificate(reason)))
+                if format!("{reason:?}").contains("NotValidForName")
+        ),
+        "{refused:?}"
+    );
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Miri cannot open a socket")]
+fn a_tls_body_ended_without_close_notify_is_refused_unless_only_its_first_bytes_were_wanted() {
+    let certificates = loopback_certificates("debar loopback authority", &["localhost"], true);
+    let mirror = serve(
+        Some(tls_server(&certificates)),
+        vec![
+            answering(b"HTTP/1.0 200 OK\r\n\r\nhello"),
+            answering(b"HTTP/1.0 200 OK\r\n\r\nhello"),
+        ],
+    );
+    let address = mirror.address("https", "/daily.cvd");
+    let client = https_client_for(&certificates, "close-notify");
+    let refused = client.get(&address, Wanted::Whole, &mut budget());
+    assert!(
+        matches!(refused, Err(NetworkError::EndedWithoutCloseNotify)),
+        "{refused:?}"
+    );
+    let first_bytes = client
+        .get(&address, Wanted::FirstBytes(100), &mut budget())
+        .unwrap();
+    assert_eq!(first_bytes, WebAnswer::Found(b"hello".to_vec()));
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Miri cannot open a socket")]
+fn partial_content_is_taken_only_when_asked_for_and_from_the_first_byte() {
+    let mirror = serve(
+        None,
+        vec![
+            answering(
+                b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-3/10\r\nContent-Length: 4\r\n\r\n0123",
+            ),
+            answering(
+                b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 5-8/10\r\nContent-Length: 4\r\n\r\n5678",
+            ),
+            answering(
+                b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-3/10\r\nContent-Length: 4\r\n\r\n0123",
+            ),
+        ],
+    );
+    let address = mirror.address("http", "/main.cvd");
+    let answer = plain_client()
+        .get(&address, Wanted::FirstBytes(4), &mut budget())
+        .unwrap();
+    assert_eq!(answer, WebAnswer::Found(b"0123".to_vec()));
+    let refused = plain_client().get(&address, Wanted::FirstBytes(4), &mut budget());
+    assert!(
+        matches!(refused, Err(NetworkError::PartialContentNotFromTheStart)),
+        "{refused:?}"
+    );
+    let refused = plain_client().get(&address, Wanted::Whole, &mut budget());
+    assert!(
+        matches!(refused, Err(NetworkError::PartialContentNotAsked)),
+        "{refused:?}"
+    );
 }

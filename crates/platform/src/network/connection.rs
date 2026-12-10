@@ -1,7 +1,7 @@
+use std::fmt;
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::{Arc, mpsc};
-use std::thread;
 use std::time::Duration;
 
 use rustls::pki_types::ServerName;
@@ -9,7 +9,8 @@ use rustls::{ClientConfig, ClientConnection, StreamOwned};
 
 use super::response_head::{HeadRefused, LARGEST_RESPONSE_HEAD, ResponseHead, end_of_head};
 use super::web_address::Host;
-use super::{DownloadBudget, NetworkError};
+use super::{Deadline, NetworkError};
+use crate::threads::start_thread;
 
 const RECEIVE_CHUNK: usize = 16 * 1024;
 const SHORTEST_WAIT: Duration = Duration::from_millis(1);
@@ -19,11 +20,22 @@ trait Transport: Read + Write + Send {}
 impl<T: Read + Write + Send> Transport for T {}
 
 pub(crate) struct Connection {
-    socket: TcpStream,
     stream: Box<dyn Transport>,
-    pace: Pace,
     received: Vec<u8>,
     consumed: usize,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Received {
+    More,
+    Ended,
+    EndedWithoutCloseNotify,
+}
+
+struct PacedSocket {
+    socket: TcpStream,
+    deadline: Deadline,
+    pace: Pace,
 }
 
 struct Pace {
@@ -32,9 +44,30 @@ struct Pace {
     window_bytes: u64,
 }
 
-pub(crate) enum Received {
-    More,
-    Ended,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BoundReached {
+    OutOfTime { time: Duration },
+    TooSlow { receive_timeout: Duration },
+}
+
+impl fmt::Display for BoundReached {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::OutOfTime { .. } => write!(formatter, "the download's time is spent"),
+            Self::TooSlow { .. } => write!(formatter, "the peer sends too slowly"),
+        }
+    }
+}
+
+impl std::error::Error for BoundReached {}
+
+impl BoundReached {
+    pub(crate) fn as_network_error(self) -> NetworkError {
+        match self {
+            Self::OutOfTime { time } => NetworkError::OutOfTime { time },
+            Self::TooSlow { receive_timeout } => NetworkError::TooSlow { receive_timeout },
+        }
+    }
 }
 
 impl Connection {
@@ -43,18 +76,19 @@ impl Connection {
         port: u16,
         connect_timeout: Duration,
         receive_timeout: Duration,
-        budget: &DownloadBudget,
+        deadline: Deadline,
     ) -> Result<Self, NetworkError> {
-        let socket = connect(host, port, connect_timeout, budget)?;
-        let stream = socket.try_clone().map_err(NetworkError::Connect)?;
+        let socket = connect(host, port, connect_timeout, deadline)?;
         Ok(Self {
-            socket,
-            stream: Box::new(stream),
-            pace: Pace {
-                receive_timeout,
-                window_started: budget.elapsed(),
-                window_bytes: 0,
-            },
+            stream: Box::new(PacedSocket {
+                socket,
+                deadline,
+                pace: Pace {
+                    receive_timeout,
+                    window_started: deadline.elapsed(),
+                    window_bytes: 0,
+                },
+            }),
             received: Vec::new(),
             consumed: 0,
         })
@@ -73,28 +107,14 @@ impl Connection {
         })
     }
 
-    pub(crate) fn send(
-        &mut self,
-        bytes: &[u8],
-        budget: &DownloadBudget,
-    ) -> Result<(), NetworkError> {
-        let wait = budget
-            .time_left()?
-            .min(self.pace.receive_timeout)
-            .max(SHORTEST_WAIT);
-        self.socket
-            .set_write_timeout(Some(wait))
-            .map_err(NetworkError::Send)?;
+    pub(crate) fn send(&mut self, bytes: &[u8]) -> Result<(), NetworkError> {
         self.stream
             .write_all(bytes)
             .and_then(|()| self.stream.flush())
             .map_err(|error| classified(error, NetworkError::Send))
     }
 
-    pub(crate) fn receive_head(
-        &mut self,
-        budget: &DownloadBudget,
-    ) -> Result<ResponseHead, NetworkError> {
+    pub(crate) fn receive_head(&mut self) -> Result<ResponseHead, NetworkError> {
         loop {
             if let Some(end) = end_of_head(self.unread()) {
                 if end > LARGEST_RESPONSE_HEAD {
@@ -108,8 +128,11 @@ impl Connection {
             if self.unread().len() >= LARGEST_RESPONSE_HEAD {
                 break;
             }
-            if let Received::Ended = self.receive_more(budget)? {
-                return Err(NetworkError::HeadEndedEarly);
+            match self.receive_more()? {
+                Received::More => {}
+                Received::Ended | Received::EndedWithoutCloseNotify => {
+                    return Err(NetworkError::HeadEndedEarly);
+                }
             }
         }
         Err(NetworkError::Head(HeadRefused::TooLarge {
@@ -129,44 +152,83 @@ impl Connection {
         }
     }
 
-    pub(crate) fn receive_more(
-        &mut self,
-        budget: &DownloadBudget,
-    ) -> Result<Received, NetworkError> {
+    pub(crate) fn receive_more(&mut self) -> Result<Received, NetworkError> {
         let mut chunk = [0u8; RECEIVE_CHUNK];
+        match self.stream.read(&mut chunk) {
+            Ok(0) => Ok(Received::Ended),
+            Ok(count) => {
+                self.received
+                    .extend_from_slice(chunk.get(..count).unwrap_or_default());
+                Ok(Received::More)
+            }
+            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => {
+                Ok(Received::EndedWithoutCloseNotify)
+            }
+            Err(error) => Err(classified(error, NetworkError::Receive)),
+        }
+    }
+}
+
+impl Read for PacedSocket {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         loop {
-            let now = budget.elapsed();
-            let wait = budget.time_left()?.min(self.pace.window_left(now)?);
+            let now = self.deadline.elapsed();
+            let wait = self
+                .deadline
+                .left()
+                .and_then(|left| Ok(left.min(self.pace.window_left(now)?)))
+                .map_err(io::Error::other)?;
             self.socket
-                .set_read_timeout(Some(wait.max(SHORTEST_WAIT)))
-                .map_err(NetworkError::Receive)?;
-            match self.stream.read(&mut chunk) {
-                Ok(0) => return Ok(Received::Ended),
+                .set_read_timeout(Some(wait.max(SHORTEST_WAIT)))?;
+            match self.socket.read(buffer) {
                 Ok(count) => {
                     self.pace.received(count);
-                    self.received
-                        .extend_from_slice(chunk.get(..count).unwrap_or_default());
-                    return Ok(Received::More);
+                    return Ok(count);
                 }
                 Err(error) if is_a_wait(&error) => {}
-                Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => {
-                    return Ok(Received::Ended);
-                }
-                Err(error) => return Err(classified(error, NetworkError::Receive)),
+                Err(error) => return Err(error),
             }
         }
     }
 }
 
+impl Write for PacedSocket {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let wait = self
+            .deadline
+            .left()
+            .map_err(io::Error::other)?
+            .min(self.pace.receive_timeout);
+        self.socket
+            .set_write_timeout(Some(wait.max(SHORTEST_WAIT)))?;
+        match self.socket.write(bytes) {
+            Err(error) if is_a_wait(&error) => {
+                let reached = match self.deadline.left() {
+                    Err(reached) => reached,
+                    Ok(_) => BoundReached::TooSlow {
+                        receive_timeout: self.pace.receive_timeout,
+                    },
+                };
+                Err(io::Error::other(reached))
+            }
+            written => written,
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.socket.flush()
+    }
+}
+
 impl Pace {
-    fn window_left(&mut self, now: Duration) -> Result<Duration, NetworkError> {
+    fn window_left(&mut self, now: Duration) -> Result<Duration, BoundReached> {
         let window_ends = self.window_started.saturating_add(self.receive_timeout);
         if now < window_ends {
             return Ok(window_ends.saturating_sub(now));
         }
         let needed = self.receive_timeout.as_secs().max(1);
         if self.window_bytes < needed {
-            return Err(NetworkError::TooSlow {
+            return Err(BoundReached::TooSlow {
                 receive_timeout: self.receive_timeout,
             });
         }
@@ -190,13 +252,14 @@ fn is_a_wait(error: &io::Error) -> bool {
 }
 
 fn classified(error: io::Error, otherwise: fn(io::Error) -> NetworkError) -> NetworkError {
-    match error
-        .get_ref()
-        .and_then(|inner| inner.downcast_ref::<rustls::Error>())
-    {
-        Some(tls) => NetworkError::Tls(tls.clone()),
-        None => otherwise(error),
+    let inner = error.get_ref();
+    if let Some(reached) = inner.and_then(|inner| inner.downcast_ref::<BoundReached>()) {
+        return reached.as_network_error();
     }
+    if let Some(tls) = inner.and_then(|inner| inner.downcast_ref::<rustls::Error>()) {
+        return NetworkError::Tls(tls.clone());
+    }
+    otherwise(error)
 }
 
 fn server_name(host: &Host) -> Result<ServerName<'static>, NetworkError> {
@@ -211,11 +274,11 @@ fn connect(
     host: &Host,
     port: u16,
     connect_timeout: Duration,
-    budget: &DownloadBudget,
+    deadline: Deadline,
 ) -> Result<TcpStream, NetworkError> {
-    let started = budget.elapsed();
+    let started = deadline.elapsed();
     let time_left = || {
-        let spent = budget.elapsed().saturating_sub(started);
+        let spent = deadline.elapsed().saturating_sub(started);
         let left = connect_timeout.saturating_sub(spent);
         if left.is_zero() {
             return Err(NetworkError::ConnectTimedOut {
@@ -223,7 +286,7 @@ fn connect(
                 time: connect_timeout,
             });
         }
-        Ok(left.min(budget.time_left()?))
+        Ok(left.min(deadline.left().map_err(BoundReached::as_network_error)?))
     };
     let addresses = match host {
         Host::Address(address) => vec![SocketAddr::new(*address, port)],
@@ -247,15 +310,13 @@ fn connect(
 fn resolve(name: &str, port: u16, wait: Duration) -> Result<Vec<SocketAddr>, NetworkError> {
     let (answer, answered) = mpsc::channel();
     let asked = name.to_owned();
-    thread::Builder::new()
-        .name("debar-resolve".to_owned())
-        .spawn(move || {
-            let addresses = (asked.as_str(), port)
-                .to_socket_addrs()
-                .map(Iterator::collect::<Vec<_>>);
-            let _ = answer.send(addresses);
-        })
-        .map_err(NetworkError::CannotResolve)?;
+    start_thread(move || {
+        let addresses = (asked.as_str(), port)
+            .to_socket_addrs()
+            .map(Iterator::collect::<Vec<_>>);
+        let _ = answer.send(addresses);
+    })
+    .map_err(NetworkError::CannotResolve)?;
     match answered.recv_timeout(wait) {
         Ok(Ok(addresses)) => Ok(addresses),
         Ok(Err(error)) => Err(NetworkError::NotResolved {
@@ -286,12 +347,12 @@ mod tests {
         let mut slow = pace(10);
         slow.received(9);
         assert_eq!(
-            slow.window_left(Duration::from_secs(4)).ok(),
-            Some(Duration::from_secs(6))
+            slow.window_left(Duration::from_secs(4)),
+            Ok(Duration::from_secs(6))
         );
         assert!(matches!(
             slow.window_left(Duration::from_secs(10)),
-            Err(NetworkError::TooSlow { .. })
+            Err(BoundReached::TooSlow { .. })
         ));
     }
 
@@ -300,12 +361,12 @@ mod tests {
         let mut steady = pace(10);
         steady.received(10);
         assert_eq!(
-            steady.window_left(Duration::from_secs(11)).ok(),
-            Some(Duration::from_secs(10))
+            steady.window_left(Duration::from_secs(11)),
+            Ok(Duration::from_secs(10))
         );
         assert!(matches!(
             steady.window_left(Duration::from_secs(21)),
-            Err(NetworkError::TooSlow { .. })
+            Err(BoundReached::TooSlow { .. })
         ));
     }
 }
