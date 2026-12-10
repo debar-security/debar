@@ -65,7 +65,7 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 - An xz file, a 7z member and an MSZIP CAB file, each decoding to more than 1 MiB, give the same detections and verdict at `0B` as at the default while the spill holds their content; a spill that fails gives the error record of `scan-results`.
 - At `0B` each is decoded once: the scan reads no more of the file than at the default, and spends no more of its time limit than at the default but for the pages it opens from the spill.
 - An xz block that refers back beyond `memory.decoder` is decoded again from the block's start up to that point, at any value.
-- Content inside it that is produced again, such as a PDF's object streams that do not fit, is charged to `limits.scan-time` each time it is produced, so it can spend more at `0B`.
+- Content inside it that is produced again, such as a PDF's object streams or a web page's views that do not fit, is charged to `limits.scan-time` each time it is produced, so it can spend more at `0B`.
 
 ## Each Page Opened From The Spill Counts Its Measured Cost Against The Scan Time Limit
 

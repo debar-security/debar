@@ -6,8 +6,11 @@ use debar_image::{
     ObjectKind, OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
     RecognitionRank, SignatureGroup, TypingRules,
 };
+use debar_matching::UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL;
 use debar_platform::input::InputError;
-use debar_scan::{Completion, ObjectBytes, ScanReport, ScanSettings, Unobserved, scan};
+use debar_scan::{
+    Completion, Limit, ObjectBytes, ScanReport, ScanSettings, ScanTime, Unobserved, scan,
+};
 
 const PAGE_START: &[u8] = b"<html>";
 const PAGE_BYTES: usize = 6 * 1024 * 1024;
@@ -157,6 +160,62 @@ fn a_web_page_whose_views_do_not_fit_the_produced_bytes_held_is_kept_in_the_spil
     assert!(
         report.pages_opened_from_the_spill > 0,
         "a page of {PAGE_BYTES} bytes holding no produced bytes opened no page from the spill"
+    );
+    Ok(())
+}
+
+fn holding_none() -> (String, String) {
+    ("memory.produced-bytes".to_owned(), "0B".to_owned())
+}
+
+fn within(milliseconds: u64) -> (String, String) {
+    ("limits.scan-time".to_owned(), format!("{milliseconds}ms"))
+}
+
+fn names_the_scan_time(report: &ScanReport) -> bool {
+    report
+        .limits
+        .iter()
+        .any(|reached| reached.limit == Limit::ScanTime)
+}
+
+#[test]
+fn a_web_page_whose_later_views_do_not_fit_is_charged_for_normalising_it_again() -> Outcome {
+    let image = page_image()?;
+    let image = Image::open(&image)?;
+    let page = page();
+
+    let held = scanned_with(&image, &page, Vec::new())?;
+    let none_held = scanned_with(&image, &page, vec![holding_none()])?;
+    let spent_on_the_spill = none_held
+        .pages_opened_from_the_spill
+        .saturating_mul(UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL);
+    let spent_otherwise = none_held.work_spent.saturating_sub(spent_on_the_spill);
+
+    assert!(
+        spent_otherwise > held.work_spent,
+        "holding none spent {spent_otherwise} units beside the spill, no more than {} holding the views",
+        held.work_spent
+    );
+
+    let per_millisecond = ScanTime::from_milliseconds(1).work_allowed();
+    let milliseconds = held.work_spent.div_ceil(per_millisecond).saturating_add(1);
+    assert!(
+        none_held.work_spent > ScanTime::from_milliseconds(milliseconds).work_allowed(),
+        "holding none spends {} units, within the {milliseconds} ms the views held need",
+        none_held.work_spent
+    );
+    let held_within = scanned_with(&image, &page, vec![within(milliseconds)])?;
+    let none_held_within = scanned_with(&image, &page, vec![holding_none(), within(milliseconds)])?;
+
+    let Completion::Complete = held_within.completion else {
+        panic!("{:?}", held_within.completion);
+    };
+    assert!(found_without_tags(&held_within));
+    assert!(
+        names_the_scan_time(&none_held_within),
+        "holding none within {milliseconds} ms names no scan-time: {:?}",
+        none_held_within.limits
     );
     Ok(())
 }

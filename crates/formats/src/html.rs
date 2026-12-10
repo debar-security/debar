@@ -15,7 +15,6 @@ mod script_writer;
 use std::rc::Rc;
 
 use debar_image::ObjectKind;
-use debar_matching::WorkMeter;
 use debar_platform::input::ObjectBytes;
 
 use crate::byte_store::{Production, write_within};
@@ -232,7 +231,7 @@ fn produce_a_view(
 ) -> Result<ProducedView, ModuleError> {
     let (read, reread, most_held_beside) = match normalising {
         Normalising::First { most_held_beside } => (page.clone(), Reread::No, most_held_beside),
-        Normalising::Again => (page.read_again_on(WorkMeter::unlimited()), Reread::Yes, 0),
+        Normalising::Again => (page.clone(), Reread::Yes, 0),
     };
     let mut chunks = PageInChunks::new(
         read,
@@ -305,6 +304,9 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+    use debar_matching::WorkMeter;
+    use debar_platform::input::InputError;
+
     use crate::byte_store::ProducedInMemory;
 
     fn page() -> Vec<u8> {
@@ -382,7 +384,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_first_normalising_pass_is_charged() {
+    fn normalising_again_is_charged_as_the_first_pass_is() {
         let work = WorkMeter::unlimited();
         let page = Object::held(page(), work.clone());
 
@@ -396,10 +398,34 @@ mod tests {
         );
         let charged_for_the_first = work.spent();
         produced(&page, View::WithoutTags, Normalising::Again, u64::MAX);
-        produced(&page, View::Scripts, Normalising::Again, u64::MAX);
+        let charged_for_the_second = work.spent().saturating_sub(charged_for_the_first);
 
         assert!(charged_for_the_first > 0);
-        assert_eq!(work.spent(), charged_for_the_first);
+        assert_eq!(charged_for_the_second, charged_for_the_first);
+    }
+
+    #[test]
+    fn normalising_again_stops_when_the_work_runs_out() {
+        let measuring = WorkMeter::unlimited();
+        let measured = Object::held(page(), measuring.clone());
+        produced(&measured, View::WithoutTags, Normalising::Again, u64::MAX);
+        let work = WorkMeter::allowing(measuring.spent() / 2);
+        let page = Object::held(page(), work);
+        let mut production = ProducedInMemory::default();
+
+        let normalised = produce_a_view(
+            &page,
+            View::WithoutTags,
+            Normalising::Again,
+            None,
+            &mut production,
+            u64::MAX,
+        );
+
+        assert!(matches!(
+            normalised,
+            Err(ModuleError::Input(InputError::WorkSpent))
+        ));
     }
 
     #[test]
