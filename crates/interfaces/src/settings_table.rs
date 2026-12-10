@@ -36,6 +36,9 @@ pub const DEFAULT_IMAGE_CHECK_INTERVAL_MILLISECONDS: u64 = 5 * 1000;
 pub const DEFAULT_DOWNLOAD_SIZE: u64 = 512 << 20;
 pub const LARGEST_DOWNLOAD_SIZE: u64 = 64 << 30;
 pub const DEFAULT_DOWNLOAD_TIME_MILLISECONDS: u64 = 10 * 60 * 1000;
+pub const DEFAULT_ATTEMPTS: u64 = 3;
+pub const DEFAULT_CONNECT_TIMEOUT_MILLISECONDS: u64 = 30 * 1000;
+pub const DEFAULT_RECEIVE_TIMEOUT_MILLISECONDS: u64 = 60 * 1000;
 pub const DEFAULT_IMAGE_SIZE: u64 = 2 << 30;
 pub const DEFAULT_KEEP_PREVIOUS: u64 = 1;
 pub const LARGEST_IMAGE_SIZE: u64 = 1 << 40;
@@ -156,6 +159,12 @@ pub enum SettingId {
     CompileTime,
     DownloadSize,
     DownloadTime,
+    Mirrors,
+    Proxy,
+    Attempts,
+    ConnectTimeout,
+    ReceiveTimeout,
+    DiskSpace,
     ImageSize,
     KeepPrevious,
     ProgramProofValues,
@@ -254,7 +263,7 @@ const SCAN_SPEED_SIZING: &str = "processor time grows in proportion to the bytes
 
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn settings_table() -> [Setting; 61] {
+pub fn settings_table() -> [Setting; 67] {
     [
         Setting {
             id: SettingId::FileSize,
@@ -985,7 +994,7 @@ pub fn settings_table() -> [Setting; 61] {
                 default: DEFAULT_DOWNLOAD_SIZE,
                 largest: LARGEST_DOWNLOAD_SIZE,
             },
-            does: "The most bytes `debar update` reads from one source folder, every file it takes together; more fails the update.",
+            does: "The most bytes `debar update` reads from one source folder or mirror, every file it takes together; more fails the update.",
             bound: Bound::Ceiling {
                 bounds: "the bytes taken in from one source folder",
                 sizing: "each file taken is held in memory while it is verified",
@@ -997,13 +1006,98 @@ pub fn settings_table() -> [Setting; 61] {
             id: SettingId::DownloadTime,
             scope: Scope::Update,
             setting: "download-time",
-            kind: Kind::Duration {
+            kind: Kind::DurationFromOne {
                 default: Amount::Bounded(DEFAULT_DOWNLOAD_TIME_MILLISECONDS),
             },
-            does: "How long `debar update` may take to list and read one source folder, every file together; a listing or read still blocked then, as on a stalled shared filesystem, fails the update and releases its locks.",
+            does: "How long `debar update` may take to list and read one source folder, or to download from one mirror, every file together; a listing, read or download still blocked then, as on a stalled shared filesystem or mirror, fails the update and releases its locks.",
             bound: Bound::Ceiling {
                 bounds: "the time one source folder is taken in for",
                 sizing: "a read left blocked holds one thread until it returns",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::AtRestart,
+        },
+        Setting {
+            id: SettingId::Mirrors,
+            scope: Scope::Update,
+            setting: "mirrors",
+            kind: Kind::WebAddresses,
+            does: "The mirrors, in order, that `debar update` fetches whole databases from when it is not given `--from`: each serves the output of the publisher's mirroring tool over HTTP or HTTPS. A mirror that fails is tried `update.attempts` times before the next; one that asks to be retried later is left alone until the time it names, at most a day. Every database is verified by its publisher's signature, so HTTP is allowed. With none, `debar update` needs `--from FOLDER`.",
+            bound: Bound::Ceiling {
+                bounds: "the places `debar update` fetches databases from, tried in order",
+                sizing: "each mirror's downloads take at most `update.download-size` and `update.download-time`, `update.attempts` times",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::AtRestart,
+        },
+        Setting {
+            id: SettingId::Proxy,
+            scope: Scope::Update,
+            setting: "proxy",
+            kind: Kind::OptionalWebAddress,
+            does: "The HTTP proxy `debar update` reaches every mirror through, by a CONNECT tunnel, named by its scheme, host and port. Its user and password are read only from the file `proxy-credentials` in `update.directory`, one line of user:password that no other user may read or write; with it, the proxy must be reached over https:// or on this machine, or the update is refused at start, so the password never crosses a network in clear.",
+            bound: Bound::Ceiling {
+                bounds: "the one host every request to a mirror goes through",
+                sizing: "it costs nothing beyond the downloads it carries",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::AtRestart,
+        },
+        Setting {
+            id: SettingId::Attempts,
+            scope: Scope::Update,
+            setting: "attempts",
+            kind: Kind::BoundedCountFromOne {
+                unit: "attempts",
+                default: DEFAULT_ATTEMPTS,
+            },
+            does: "How many times `debar update` tries one mirror that fails before it goes to the next in `update.mirrors`.",
+            bound: Bound::Ceiling {
+                bounds: "the attempts on one mirror",
+                sizing: "each attempt takes at most `update.download-time` and `update.download-size`",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::AtRestart,
+        },
+        Setting {
+            id: SettingId::ConnectTimeout,
+            scope: Scope::Update,
+            setting: "connect-timeout",
+            kind: Kind::DurationFromOne {
+                default: Amount::Bounded(DEFAULT_CONNECT_TIMEOUT_MILLISECONDS),
+            },
+            does: "How long `debar update` may take to resolve a mirror's or proxy's name and connect to it.",
+            bound: Bound::Ceiling {
+                bounds: "the time one connection takes to set up",
+                sizing: "a name still resolving then holds one thread until it returns",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::AtRestart,
+        },
+        Setting {
+            id: SettingId::ReceiveTimeout,
+            scope: Scope::Update,
+            setting: "receive-timeout",
+            kind: Kind::DurationFromOne {
+                default: Amount::Bounded(DEFAULT_RECEIVE_TIMEOUT_MILLISECONDS),
+            },
+            does: "How long a download from a mirror may receive less than one byte a second before `debar update` ends it, as a mirror that stalls; the attempt fails and the next is made.",
+            bound: Bound::Ceiling {
+                bounds: "the time a download may stall",
+                sizing: "it costs nothing; it only ends a stalled download",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::AtRestart,
+        },
+        Setting {
+            id: SettingId::DiskSpace,
+            scope: Scope::Update,
+            setting: "disk-space",
+            kind: Kind::DiskSpace,
+            does: "The most bytes `debar update` writes to its private staging folder, every file it takes from one source together; more fails the update. `auto` is `update.download-size` plus `update.image-size`, the downloads' sizes plus one image.",
+            bound: Bound::Ceiling {
+                bounds: "the bytes in the staging folder",
+                sizing: "the staging folder is removed when the update ends",
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::AtRestart,

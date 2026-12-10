@@ -7,13 +7,17 @@ use debar_clamav_update_rules::VerificationError;
 use crate::compiler_child::CompileFailure;
 use debar_platform::clock::ClockBeforeTheEpoch;
 use debar_platform::filesystem::{
-    FilesystemError, FolderLockError, FolderRefusal, InvalidFileName, TimedReadError,
+    BoundedReadError, FilesystemError, FolderLockError, FolderRefusal, InvalidFileName,
+    PrivateFileRefused, TimedReadError,
 };
+use debar_platform::network::ProxyRefused;
 use debar_platform::process::ProcessError;
 use debar_platform::randomness::RandomnessUnavailable;
 
 use crate::database_set::FloorSource;
 use crate::image_path_refusal::ImagePathRefusal;
+use crate::mirror_intake::MirrorFailure;
+use crate::retry_later::MirrorWait;
 
 #[derive(Debug)]
 pub enum UpdateError {
@@ -81,9 +85,61 @@ pub enum UpdateError {
         record: PathBuf,
         removal: FilesystemError,
     },
+    NoMirrors,
+    ProxyRefused(ProxyRefused),
+    ProxyCredentialsFile(PrivateFileRefused),
+    RetryLaterUnreadable(BoundedReadError),
+    RetryLaterRecordMalformed {
+        path: PathBuf,
+    },
+    Mirrors {
+        failures: Vec<MirrorFailure>,
+        waiting: Vec<MirrorWait>,
+    },
+}
+
+impl UpdateError {
+    pub(crate) fn refuses_what_a_source_offered(&self) -> bool {
+        match self {
+            Self::NotWholeAndSigned { .. }
+            | Self::NotVerified(_)
+            | Self::NotAListedDatabase { .. }
+            | Self::BelowItsFloor { .. }
+            | Self::NoDatabases
+            | Self::NoSignedTime
+            | Self::NoSignedTimeFor { .. }
+            | Self::DatabaseTooOld { .. }
+            | Self::TooOld { .. } => true,
+            Self::ImagePathHasNoFolder(_)
+            | Self::FolderRefused(_)
+            | Self::ImagePathRefused(_)
+            | Self::Lock(_)
+            | Self::Filesystem(_)
+            | Self::SourceRead(_)
+            | Self::FileNameNotText(_)
+            | Self::Clock(_)
+            | Self::NoRoom { .. }
+            | Self::Randomness(_)
+            | Self::Process(_)
+            | Self::CompilerName(_)
+            | Self::Compile(_)
+            | Self::ImageRefused { .. }
+            | Self::GenerationRecordMalformed { .. }
+            | Self::Discarded { .. }
+            | Self::PartialLinkLeft { .. }
+            | Self::PartialLinkRecordLeft { .. }
+            | Self::NoMirrors
+            | Self::ProxyRefused(_)
+            | Self::ProxyCredentialsFile(_)
+            | Self::RetryLaterUnreadable(_)
+            | Self::RetryLaterRecordMalformed { .. }
+            | Self::Mirrors { .. } => false,
+        }
+    }
 }
 
 impl fmt::Display for UpdateError {
+    #[allow(clippy::too_many_lines)]
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::ImagePathHasNoFolder(path) => write!(
@@ -120,7 +176,7 @@ impl fmt::Display for UpdateError {
             ),
             Self::NoDatabases => write!(
                 formatter,
-                "the folder holds no whole signed database and there is no current generation"
+                "the source holds no whole signed database and there is no current generation"
             ),
             Self::NoSignedTime => write!(
                 formatter,
@@ -184,6 +240,35 @@ impl fmt::Display for UpdateError {
                 "{error}; and the record of its partial link, {}, could not be removed ({removal}), so the next update removes it",
                 record.display()
             ),
+            Self::NoMirrors => write!(
+                formatter,
+                "update.mirrors names no mirror; name one, or take the databases from the folder the publisher's mirroring tool fills with debar update --from FOLDER"
+            ),
+            Self::ProxyRefused(refusal) => write!(formatter, "update.proxy is refused: {refusal}"),
+            Self::ProxyCredentialsFile(refusal) => write!(
+                formatter,
+                "the proxy's credentials, read only from proxy-credentials in update.directory, are refused: {refusal}"
+            ),
+            Self::RetryLaterUnreadable(error) => write!(formatter, "{error}"),
+            Self::RetryLaterRecordMalformed { path } => write!(
+                formatter,
+                "{} is malformed; remove it to forget every mirror's retry-later time",
+                path.display()
+            ),
+            Self::Mirrors { failures, waiting } => {
+                write!(formatter, "no mirror in update.mirrors gave the databases:")?;
+                for failure in failures {
+                    write!(formatter, " {failure};")?;
+                }
+                for wait in waiting {
+                    write!(
+                        formatter,
+                        " {} asked to retry after {} (seconds since 1970);",
+                        wait.mirror, wait.until_seconds_since_the_epoch
+                    )?;
+                }
+                Ok(())
+            }
         }
     }
 }

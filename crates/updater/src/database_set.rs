@@ -247,6 +247,7 @@ mod tests {
             compile_memory: 0,
             compile_time: std::time::Duration::ZERO,
             download_size: 0,
+            disk_space: 0,
             download_time: std::time::Duration::ZERO,
             image_size: 0,
             keep_previous: 0,

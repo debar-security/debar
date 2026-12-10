@@ -14,23 +14,25 @@ use debar_scan::{
     CertificateTrust, Facts, Limits, Matching, ObjectSteps, ScanSettings, ScanTime,
     SignaturePrograms, SpillSpace, UnsignedPrograms,
 };
-use debar_updater::UpdateSettings;
+use debar_updater::{MirrorSettings, UpdateSettings};
 use sha2::{Digest as _, Sha256};
 use std::time::Duration;
 use toml::{Table, Value as TomlValue};
 
 use crate::comparison_report::lowercase_hex;
 use crate::setting_values::{
-    Amount, MOST_SCANS_AT_ONCE, OutputFormat, Threads, Value, ValueNotTaken, WrittenValue,
+    Amount, DiskSpace, MOST_SCANS_AT_ONCE, OutputFormat, Threads, Value, ValueNotTaken,
+    WrittenValue,
 };
 use crate::settings_table::{
-    Bound, DEFAULT_COMPILE_MEMORY, DEFAULT_COMPILE_TIME_MILLISECONDS, DEFAULT_DOWNLOAD_SIZE,
+    Bound, DEFAULT_ATTEMPTS, DEFAULT_COMPILE_MEMORY, DEFAULT_COMPILE_TIME_MILLISECONDS,
+    DEFAULT_CONNECT_TIMEOUT_MILLISECONDS, DEFAULT_DOWNLOAD_SIZE,
     DEFAULT_DOWNLOAD_TIME_MILLISECONDS, DEFAULT_IMAGE_CHECK_INTERVAL_MILLISECONDS,
     DEFAULT_IMAGE_COPY_DIRECTORY, DEFAULT_IMAGE_PATH, DEFAULT_IMAGE_SIZE, DEFAULT_KEEP_PREVIOUS,
-    DEFAULT_LARGEST_IMAGE_COPIED, DEFAULT_MAX_AGE_MILLISECONDS, DEFAULT_SPILL_DIRECTORY,
-    DEFAULT_UPDATE_DIRECTORY, DEFAULT_WALK_DEPTH, ENVIRONMENT_PREFIX, LARGEST_COMPILE_MEMORY,
-    LARGEST_DOWNLOAD_SIZE, LARGEST_IMAGE_SIZE, PerRequest, SCOPE_SEPARATOR, Setting, SettingId,
-    settings_table,
+    DEFAULT_LARGEST_IMAGE_COPIED, DEFAULT_MAX_AGE_MILLISECONDS,
+    DEFAULT_RECEIVE_TIMEOUT_MILLISECONDS, DEFAULT_SPILL_DIRECTORY, DEFAULT_UPDATE_DIRECTORY,
+    DEFAULT_WALK_DEPTH, ENVIRONMENT_PREFIX, LARGEST_COMPILE_MEMORY, LARGEST_DOWNLOAD_SIZE,
+    LARGEST_IMAGE_SIZE, PerRequest, SCOPE_SEPARATOR, Setting, SettingId, settings_table,
 };
 
 #[doc(hidden)]
@@ -70,6 +72,7 @@ pub(crate) const IMAGE_DECLARED_LENGTH: DeclaredLength = DeclaredLength {
     of: declared_image_length,
 };
 
+#[allow(clippy::too_many_lines)]
 fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) {
     match (id, value) {
         (SettingId::OutputFormat, Value::OutputFormat(format)) => command.output_format = format,
@@ -110,7 +113,10 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | Value::Path(_)
             | Value::Absent
             | Value::Versions(_)
-            | Value::Moment(_),
+            | Value::Moment(_)
+            | Value::WebAddresses(_)
+            | Value::WebAddress(_)
+            | Value::DiskSpace(_),
         )
         | (
             SettingId::FileSize
@@ -160,11 +166,104 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | SettingId::CompileTime
             | SettingId::DownloadSize
             | SettingId::DownloadTime
+            | SettingId::Mirrors
+            | SettingId::Proxy
+            | SettingId::Attempts
+            | SettingId::ConnectTimeout
+            | SettingId::ReceiveTimeout
+            | SettingId::DiskSpace
             | SettingId::ImageSize
             | SettingId::KeepPrevious
             | SettingId::ProgramProofValues
             | SettingId::ProgramProofSteps
             | SettingId::ProgramProofDatabaseSteps,
+            _,
+        ) => {}
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+fn apply_to_mirrors(id: SettingId, value: Value, mirrors: &mut MirrorSettings) {
+    let as_duration = |amount: Amount| amount.limit().map_or(Duration::MAX, Duration::from_millis);
+    match (id, value) {
+        (SettingId::Mirrors, Value::WebAddresses(addresses)) => mirrors.mirrors = addresses,
+        (SettingId::Proxy, Value::WebAddress(address)) => mirrors.proxy = Some(address),
+        (SettingId::Proxy, Value::Absent) => mirrors.proxy = None,
+        (SettingId::Attempts, Value::Count(attempts)) => mirrors.attempts = attempts,
+        (SettingId::ConnectTimeout, Value::Amount(amount)) => {
+            mirrors.connect_timeout = as_duration(amount);
+        }
+        (SettingId::ReceiveTimeout, Value::Amount(amount)) => {
+            mirrors.receive_timeout = as_duration(amount);
+        }
+        (
+            SettingId::FileSize
+            | SettingId::ScanSize
+            | SettingId::Files
+            | SettingId::Depth
+            | SettingId::ScanTime
+            | SettingId::DecodedScriptSize
+            | SettingId::VbaModuleSize
+            | SettingId::RegularExpressionObjectSize
+            | SettingId::NormalisedPageSize
+            | SettingId::PageWithoutTagsSize
+            | SettingId::NormalisedTextSize
+            | SettingId::ModuleOutputs
+            | SettingId::ReadsPerScannedByte
+            | SettingId::SectionHashBytesPerObjectByte
+            | SettingId::IconGroupEntries
+            | SettingId::RtfObjectDataDepth
+            | SettingId::RegularExpressionSteps
+            | SettingId::RegularExpressionChoices
+            | SettingId::RegularExpressionStack
+            | SettingId::RegularExpressionInstructionsPerStep
+            | SettingId::WholeObjectBytes
+            | SettingId::SecondPassPrograms
+            | SettingId::WaitingCandidates
+            | SettingId::HeldTypeFinds
+            | SettingId::ProducedBytes
+            | SettingId::Decoder
+            | SettingId::EveryMatch
+            | SettingId::PotentiallyUnwanted
+            | SettingId::HeuristicPrecedence
+            | SettingId::RawOnly
+            | SettingId::ProgramWork
+            | SettingId::ProgramState
+            | SettingId::Programs
+            | SettingId::UnsignedPrograms
+            | SettingId::OutputFormat
+            | SettingId::ScansAtOnce
+            | SettingId::WalkDepth
+            | SettingId::SpillDirectory
+            | SettingId::SpillSpace
+            | SettingId::ImagePath
+            | SettingId::UpdateDirectory
+            | SettingId::OwnDatabases
+            | SettingId::MinimumVersions
+            | SettingId::MaxAge
+            | SettingId::CompileMemory
+            | SettingId::CompileTime
+            | SettingId::DownloadSize
+            | SettingId::DownloadTime
+            | SettingId::Mirrors
+            | SettingId::Proxy
+            | SettingId::Attempts
+            | SettingId::ConnectTimeout
+            | SettingId::ReceiveTimeout
+            | SettingId::DiskSpace
+            | SettingId::ImageSize
+            | SettingId::KeepPrevious
+            | SettingId::ProgramProofValues
+            | SettingId::ProgramProofSteps
+            | SettingId::ProgramProofDatabaseSteps
+            | SettingId::ConfinementRequired
+            | SettingId::ImageCopyDirectory
+            | SettingId::ImageLargestCopied
+            | SettingId::CertificateTrustTime
+            | SettingId::SignatureTrust
+            | SettingId::CertificateValidityTime
+            | SettingId::CertificateTrust
+            | SettingId::ImageCheckInterval,
             _,
         ) => {}
     }
@@ -207,6 +306,13 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
         }
         (SettingId::ConfinementRequired, Value::Switch(required)) => {
             update.confinement_required = required;
+        }
+        (SettingId::DiskSpace, Value::DiskSpace(space)) => {
+            update.disk_space = match space {
+                DiskSpace::Reckoned => update.download_size.saturating_add(update.image_size),
+                DiskSpace::Bounded(space) => space,
+                DiskSpace::Unbounded => u64::MAX,
+            };
         }
         (
             SettingId::ImagePath
@@ -269,7 +375,13 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
             | SettingId::SpillSpace
             | SettingId::ImageCopyDirectory
             | SettingId::ImageLargestCopied
-            | SettingId::ImageCheckInterval,
+            | SettingId::ImageCheckInterval
+            | SettingId::Mirrors
+            | SettingId::Proxy
+            | SettingId::Attempts
+            | SettingId::ConnectTimeout
+            | SettingId::ReceiveTimeout
+            | SettingId::DiskSpace,
             _,
         ) => {}
     }
@@ -690,6 +802,22 @@ impl EffectiveSettings {
     }
 
     #[must_use]
+    pub(crate) fn mirror_settings(&self) -> MirrorSettings {
+        let mut mirrors = MirrorSettings {
+            mirrors: Vec::new(),
+            proxy: None,
+            attempts: DEFAULT_ATTEMPTS,
+            connect_timeout: Duration::from_millis(DEFAULT_CONNECT_TIMEOUT_MILLISECONDS),
+            receive_timeout: Duration::from_millis(DEFAULT_RECEIVE_TIMEOUT_MILLISECONDS),
+            user_agent: format!("Debar/{}", env!("CARGO_PKG_VERSION")),
+        };
+        for entry in &self.settings {
+            apply_to_mirrors(entry.setting.id, entry.value.clone(), &mut mirrors);
+        }
+        mirrors
+    }
+
+    #[must_use]
     pub(crate) fn update_settings(&self) -> UpdateSettings {
         let mut update = UpdateSettings {
             image_path: PathBuf::from(DEFAULT_IMAGE_PATH),
@@ -701,6 +829,7 @@ impl EffectiveSettings {
             compile_time: Duration::from_millis(DEFAULT_COMPILE_TIME_MILLISECONDS),
             download_size: DEFAULT_DOWNLOAD_SIZE,
             download_time: Duration::from_millis(DEFAULT_DOWNLOAD_TIME_MILLISECONDS),
+            disk_space: DEFAULT_DOWNLOAD_SIZE.saturating_add(DEFAULT_IMAGE_SIZE),
             image_size: DEFAULT_IMAGE_SIZE,
             keep_previous: DEFAULT_KEEP_PREVIOUS,
             confinement_required: true,
@@ -709,7 +838,14 @@ impl EffectiveSettings {
             program_proof_database_steps: DEFAULT_PROGRAM_PROOF_DATABASE_STEPS,
         };
         for entry in &self.settings {
-            apply_to_update(entry.setting.id, entry.value.clone(), &mut update);
+            if entry.setting.id != SettingId::DiskSpace {
+                apply_to_update(entry.setting.id, entry.value.clone(), &mut update);
+            }
+        }
+        for entry in &self.settings {
+            if entry.setting.id == SettingId::DiskSpace {
+                apply_to_update(entry.setting.id, entry.value.clone(), &mut update);
+            }
         }
         update
     }
@@ -743,9 +879,15 @@ fn amount_bounded(value: &Value) -> Option<Amount> {
         Value::Amount(amount) => Some(*amount),
         Value::Count(count) => Some(Amount::Bounded(*count)),
         Value::Depth(level) => Some(Amount::Bounded(u64::from(level.get()))),
-        Value::SpillSpace(SpillSpace::Bounded(space)) => Some(Amount::Bounded(*space)),
-        Value::SpillSpace(SpillSpace::Unbounded) => Some(Amount::Unbounded),
+        Value::SpillSpace(SpillSpace::Bounded(space))
+        | Value::DiskSpace(DiskSpace::Bounded(space)) => Some(Amount::Bounded(*space)),
+        Value::SpillSpace(SpillSpace::Unbounded) | Value::DiskSpace(DiskSpace::Unbounded) => {
+            Some(Amount::Unbounded)
+        }
         Value::SpillSpace(SpillSpace::OneScansWorstCase)
+        | Value::DiskSpace(DiskSpace::Reckoned)
+        | Value::WebAddresses(_)
+        | Value::WebAddress(_)
         | Value::Switch(_)
         | Value::OutputFormat(_)
         | Value::Threads(_)
@@ -951,7 +1093,10 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | Value::Path(_)
             | Value::Absent
             | Value::Versions(_)
-            | Value::Moment(_),
+            | Value::Moment(_)
+            | Value::WebAddresses(_)
+            | Value::WebAddress(_)
+            | Value::DiskSpace(_),
         )
         | (
             SettingId::OutputFormat
@@ -968,6 +1113,12 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | SettingId::CompileTime
             | SettingId::DownloadSize
             | SettingId::DownloadTime
+            | SettingId::Mirrors
+            | SettingId::Proxy
+            | SettingId::Attempts
+            | SettingId::ConnectTimeout
+            | SettingId::ReceiveTimeout
+            | SettingId::DiskSpace
             | SettingId::ImageSize
             | SettingId::KeepPrevious
             | SettingId::ProgramProofValues
@@ -1027,11 +1178,14 @@ mod tests {
                     Value::Moment(ValidityMoment::ScanTime)
                 }
                 Value::SpillSpace(_) => Value::SpillSpace(SpillSpace::Unbounded),
+                Value::DiskSpace(_) => Value::DiskSpace(DiskSpace::Unbounded),
                 Value::OutputFormat(_)
                 | Value::Threads(_)
                 | Value::Path(_)
                 | Value::Absent
-                | Value::Versions(_) => continue,
+                | Value::Versions(_)
+                | Value::WebAddresses(_)
+                | Value::WebAddress(_) => continue,
             };
             assert_ne!(changed.scan_settings(), defaults.scan_settings(), "{name}");
         }
