@@ -10,6 +10,7 @@ mod rar4_headers;
 mod rar5_bits;
 mod rar5_blocks;
 mod rar5_codes;
+mod rar5_declared_fields;
 mod rar5_decoder;
 mod rar5_files;
 mod rar5_filters;

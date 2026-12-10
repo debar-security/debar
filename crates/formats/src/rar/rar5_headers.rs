@@ -9,36 +9,37 @@ use crate::rar::headers::{
 };
 use crate::rar::names::{LONGEST_NAME_FIELD, Rar5Host, rar5_name};
 use crate::rar::present::bytes_present;
+use crate::rar::rar5_declared_fields::holds_every_declared_field;
 
 const CRC_BYTES: usize = 4;
 const FIRST_READ_LENGTH: u64 = 7;
 const LARGEST_HEADER: u64 = 0x1f_ffff;
 
-const MAIN: u64 = 1;
-const FILE: u64 = 2;
-const SERVICE: u64 = 3;
-const ENCRYPTION: u64 = 4;
-const END: u64 = 5;
+pub const MAIN: u64 = 1;
+pub const FILE: u64 = 2;
+pub const SERVICE: u64 = 3;
+pub const ENCRYPTION: u64 = 4;
+pub const END: u64 = 5;
 
-const HAS_EXTRA: u64 = 0x01;
-const HAS_DATA: u64 = 0x02;
+pub const HAS_EXTRA: u64 = 0x01;
+pub const HAS_DATA: u64 = 0x02;
 const SPLIT_BEFORE: u64 = 0x08;
 const SPLIT_AFTER: u64 = 0x10;
 
 const VOLUME: u64 = 0x01;
-const VOLUME_NUMBER_PRESENT: u64 = 0x02;
+pub const VOLUME_NUMBER_PRESENT: u64 = 0x02;
 
 const DIRECTORY: u64 = 0x01;
-const TIME_PRESENT: u64 = 0x02;
-const CRC_PRESENT: u64 = 0x04;
+pub const TIME_PRESENT: u64 = 0x02;
+pub const CRC_PRESENT: u64 = 0x04;
 const SIZE_UNKNOWN: u64 = 0x08;
 
 const HOST_WINDOWS: u64 = 0;
 
-const ENCRYPTION_RECORD: u64 = 1;
+pub const ENCRYPTION_RECORD: u64 = 1;
 const DECRYPTED_ENCRYPTION_VERSION: u64 = 0;
-const VERSION_RECORD: u64 = 4;
-const REDIRECTION_RECORD: u64 = 5;
+pub const VERSION_RECORD: u64 = 4;
+pub const REDIRECTION_RECORD: u64 = 5;
 const SMALLEST_RECORD: usize = 2;
 
 const COMPRESSION_VERSION_BITS: u64 = 0x3f;
@@ -64,7 +65,6 @@ struct HeaderReader<'h> {
     at: usize,
     fields_end: Option<usize>,
     fields_missing: bool,
-    name_runs_past_its_fields: bool,
 }
 
 impl<'h> HeaderReader<'h> {
@@ -74,7 +74,6 @@ impl<'h> HeaderReader<'h> {
             at: 0,
             fields_end: None,
             fields_missing: false,
-            name_runs_past_its_fields: false,
         }
     }
 
@@ -84,7 +83,6 @@ impl<'h> HeaderReader<'h> {
             at: 0,
             fields_end: Some(size),
             fields_missing: false,
-            name_runs_past_its_fields: false,
         }
     }
 
@@ -129,13 +127,6 @@ impl<'h> HeaderReader<'h> {
         self.at = self.at.saturating_add(4);
         self.read_within_the_fields();
         u32::from_le_bytes(field)
-    }
-
-    fn holds_more(&self, length: u64) -> bool {
-        let room = self.fields_end.map_or(self.left(), |end| {
-            end.saturating_sub(self.at).min(self.left())
-        });
-        usize::try_from(length).is_ok_and(|length| length <= room)
     }
 
     fn bytes(&mut self, length: u64) -> &'h [u8] {
@@ -312,8 +303,8 @@ fn parsed(block: &[u8], extent: BlockExtent) -> Option<Parsed> {
         _ if data_size != 0 => BlockKind::ServiceData(ServiceData::Other),
         _ => BlockKind::Other,
     };
-    let unread_fields_run_out = fields.name_runs_past_its_fields
-        || Records::of(extra_area(block, extent, extra_size, fields.at)).fields_overrun;
+    let unread_fields_run_out =
+        !holds_every_declared_field(block.get(extent.header_at..).unwrap_or_default());
     Some(Parsed {
         kind,
         next_at,
@@ -367,7 +358,6 @@ fn file_fields<'h>(
     let name_length = fields.number();
     let longest_read = u64::try_from(LONGEST_NAME_FIELD).unwrap_or(u64::MAX);
     let stored_name = fields.bytes(name_length.min(longest_read));
-    fields.name_runs_past_its_fields = !fields.holds_more(name_length.saturating_sub(longest_read));
     let records = Records::of(extra_area(block, extent, extra_size, fields.at));
     fields.fields_missing |= records.fields_overrun;
     let host = if host == HOST_WINDOWS {
