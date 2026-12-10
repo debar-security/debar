@@ -8,13 +8,14 @@ use cap::Cap;
 use debar_formats::FormatModule;
 use debar_fuzz::seen_alike_however_many_produced_bytes_are_held;
 use debar_fuzz::test_container::{
-    MAGIC, TEST_CONTAINER_MODULE, add_body, add_program_reading_every_byte,
+    MAGIC, SIGNED_TEST_CONTAINER_MODULE, TEST_CONTAINER_MODULE, add_body,
+    add_program_reading_every_byte, signed_test_container_image_builder,
     test_container_image_builder,
 };
 use debar_image::{FoundBy, Image};
 use debar_scan::{
-    DeepestLevel, Facts, FinishedObject, FormatModules, Limits, Matching, ObjectObserver,
-    ScanSettings, ScanTime, scan_with_modules,
+    DeepestLevel, Facts, FinishedObject, FormatModules, Limit, Limits, Matching, NotScannedRecords,
+    ObjectObserver, ScanSettings, ScanTime, Unobserved, Verdict, scan_with_modules,
 };
 
 #[global_allocator]
@@ -24,7 +25,9 @@ const MEMORY_BOUND_BYTES: usize = 32 * 1024 * 1024;
 const FILE_SIZE_STEP: u64 = 32 * 1024;
 const SCAN_SIZE_STEP: u64 = 128 * 1024;
 const MODULES: &[&dyn FormatModule] = &[&TEST_CONTAINER_MODULE];
+const LISTING_CERTIFICATES: &[&dyn FormatModule] = &[&SIGNED_TEST_CONTAINER_MODULE];
 const SETTINGS_BYTES: usize = 4;
+const COMPARED_SCAN_TIME: ScanTime = ScanTime::from_milliseconds(100);
 
 #[expect(clippy::unwrap_used)]
 fn compiled_image() -> &'static [u8] {
@@ -35,6 +38,59 @@ fn compiled_image() -> &'static [u8] {
         add_program_reading_every_byte(&mut builder, "Test.Program", b"PROG").unwrap();
         builder.finish().unwrap()
     })
+}
+
+#[expect(clippy::unwrap_used)]
+fn compiled_signed_image() -> &'static [u8] {
+    static IMAGE: OnceLock<Vec<u8>> = OnceLock::new();
+    IMAGE.get_or_init(|| {
+        let mut builder = signed_test_container_image_builder().unwrap();
+        add_body(&mut builder, "Test.Body", b"BODY").unwrap();
+        builder.finish().unwrap()
+    })
+}
+
+#[expect(clippy::unwrap_used)]
+fn opened_signed_image() -> Image<'static> {
+    Image::open(compiled_signed_image()).unwrap()
+}
+
+fn trusted_alike_whether_records_are_kept_or_dropped(settings: &ScanSettings<'_>, object: &[u8]) {
+    let image = opened_signed_image();
+    let trusted = |not_scanned| {
+        let settings = ScanSettings {
+            not_scanned,
+            limits: Limits {
+                longest_scan: Some(COMPARED_SCAN_TIME),
+                longest_certificate_trust: Some(COMPARED_SCAN_TIME),
+                ..settings.limits
+            },
+            ..*settings
+        };
+        let report = scan_with_modules(
+            &image,
+            &object,
+            &settings,
+            FormatModules::new(LISTING_CERTIFICATES),
+            &mut Unobserved,
+        );
+        let out_of_time = report
+            .limits
+            .iter()
+            .any(|event| event.limit == Limit::ScanTime);
+        (report.verdict == Verdict::Trusted, out_of_time)
+    };
+    let ((kept, kept_out_of_time), (dropped, dropped_out_of_time)) = (
+        trusted(NotScannedRecords::Kept),
+        trusted(NotScannedRecords::Dropped),
+    );
+    if kept_out_of_time || dropped_out_of_time {
+        return;
+    }
+    assert_eq!(
+        kept, dropped,
+        "trust depends on whether not-scanned records are kept: trusted {kept} with them kept, {dropped} with them dropped"
+    );
 }
 
 struct Bounds {
@@ -152,6 +208,7 @@ fn fuzzed(input: &[u8]) {
             observer,
         )
     });
+    trusted_alike_whether_records_are_kept_or_dropped(&settings, &object);
     set_memory_limit(usize::MAX);
 }
 

@@ -156,6 +156,7 @@ impl Content {
             | Limit::WaitingCandidates
             | Limit::NotBuilt
             | Limit::RtfObjectDataDepth
+            | Limit::SignatureTrustMemory
             | Limit::ProgramWork
             | Limit::ProgramState => Self::Required,
         }
@@ -507,6 +508,7 @@ fn setting_bounding(limit: Limit) -> Option<String> {
         Limit::LargestVbaModule => SettingId::VbaModuleSize,
         Limit::MostDecodedScriptBytes => SettingId::DecodedScriptSize,
         Limit::MostProducedBytesHeld => SettingId::ProducedBytes,
+        Limit::SignatureTrustMemory => SettingId::SignatureTrust,
         Limit::SpillSpace => SettingId::SpillSpace,
         Limit::LargestDecoderHistory => SettingId::Decoder,
         Limit::ExtraSize => SettingId::ExtraSize,

@@ -1,36 +1,37 @@
 use debar_formats::{
     AfterTheEntry, ByteStore, ChargedRoom, ContainerEntry, ContextOfTheObject, DecoderHistoryHeld,
     ExtentFound, Fact, FormatModule, HeaderCheck, Limit, ModuleContext, ModuleError, ModuleOutput,
-    Object, Part, PartBytes, PartOutcome, PartRole, ProducedBytesHeld, ProgramBounds, ProgramLimit,
-    Reached, RunEnd, ScanTimeCharge, Stage, StoreError, UnprovedExtraContent, executable_icons,
+    Object, Part, PartBytes, PartOutcome, PartRole, PartSource, ProducedBytesHeld, ProgramBounds,
+    ProgramLimit, Reached, RunEnd, ScanTimeCharge, SignatureTrust, SignatureTrustMemory, Stage,
+    StoreError, TrustJudged, TrustJudgement, UnprovedExtraContent, executable_icons,
     holds_an_mbr_partition_table, run_program_charged, starts_with_an_arj_main_header,
 };
 use debar_image::{
     EngineAlert, EngineFeature, FoundBy, IconGroups, Image, ImageError, IndexedProgram, Indicator,
     KindView, LogicalOutcome, ObjectKind, OffsetAction, OwnBytes, ProgramCode, ProgramIndex,
-    ProgramRules, SectionKind, SignatureProgramId, TypingRules,
+    ProgramRules, SecondsSinceTheEpoch, SectionKind, SignatureProgramId, TypingRules,
 };
 use debar_matching::{
     BacktrackingBound, BlockedCertificates, BlockingRules, ExecutableSection, GroupSelection,
     IconLikeness, LogicalEvent, MatchedGroups, MeasuredIcon, ObjectContext, PatternDetection,
     PatternRequest, PatternSettings, ProgramTrigger, ScanStop, SignatureOutcome, StopReason, Trust,
-    TypeFindsHeld, TypeFound, container_entry_detections, executable_section_detections,
-    executable_section_digest_need, whole_object_detections, whole_object_digest_need,
-    whole_object_trust, whole_object_trust_digest_need,
+    TrustingRules, TypeFindsHeld, TypeFound, WorkMeter, container_entry_detections,
+    executable_section_detections, executable_section_digest_need, whole_object_detections,
+    whole_object_digest_need, whole_object_trust, whole_object_trust_digest_need,
 };
 
 use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use debar_matching::WorkMeter;
+use debar_platform::clock;
 use debar_platform::input::InputError;
 
 use crate::byte_store::{KeptBytes, KeptBytesSettings, WhenMemoryIsFull};
 use crate::evidence::{Alert, Alerting};
 use crate::extra_work::ExtraWork;
 use crate::format_modules::FormatModules;
-use crate::layers::{Arrival, FoundChild, Layer, Layers, PlaceInTheTree};
+use crate::layers::{Arrival, FoundChild, Layer, Layers, OwnBytesPass, PlaceInTheTree};
 use crate::ledger::{Ledger, RoomOfAModuleRun};
 use crate::not_scanned::{
     ContentNotScanned, FoundInside, LONGEST_START_TESTED, LeftUnscanned, NotScannedCause,
@@ -41,15 +42,15 @@ use crate::object_bytes::{ObjectBytes, digests_of};
 use crate::own_bytes::match_own_bytes;
 use crate::program_runs::{ReadThroughAWindow, RunAllowance, TriggerFactsHeld, run_allowance};
 use crate::report::{
-    Completion, LayerId, LimitEvent, MadeOrder, ObjectFact, Reported, ScanFailure, ScanReport,
-    Verdict,
+    Completion, FailureOfTheTableExamination, LayerId, LimitEvent, MadeOrder, ObjectFact, Reported,
+    ScanFailure, ScanReport, Verdict,
 };
 use crate::scan_end::completion_of;
 use crate::scan_time::PROGRAM_WORK_IN_A_UNIT_OF_SCAN_TIME;
 use crate::section_digests::{SectionWindow, WindowsToHash};
 use crate::settings::{
-    Facts, Matching, NotScannedRecords, ObjectSteps, ScanSettings, SignaturePrograms,
-    UnsignedPrograms,
+    CertificateTrust, Facts, Matching, NotScannedRecords, ObjectSteps, ScanSettings,
+    SignaturePrograms, UnsignedPrograms, ValidityMoment,
 };
 use crate::sightings::{AlertClass, EntrySeen, ReadsWatched, Sight, Sighting};
 use crate::typing::{
@@ -206,6 +207,7 @@ fn scan_stopped_by(
             most_held: Some(settings.limits.extra_content.most_bytes_held),
             kept_bound: None,
             refused_past: None,
+            most_chunks_spilled: None,
         },
         &held_beyond_the_reference,
         extra_work.meter(),
@@ -236,9 +238,18 @@ fn scan_stopped_by(
         extra_outputs: UncountedOutputs::allowing(0),
         observer,
         blocking_rules: None,
+        signature_trust: TrustingRulesLoaded::NotYet,
+        signature_trust_declined_in_this_run: false,
+        examining_a_certificate_table: false,
     };
     let ended = scan.scan_top_level();
-    let completion = completion_of(ended.map(|_| ()), scan.stop_seen(), !scan.limits.is_empty());
+    let completion = completion_of(
+        ended.map(|_| ()),
+        scan.stop_seen(),
+        scan.limits
+            .iter()
+            .any(|event| !event.declined_trust_only && leaves_the_scan_short(event.limit)),
+    );
     scan.report(completion)
 }
 
@@ -259,6 +270,15 @@ impl UncountedOutputs {
         self.allowed = self.allowed.saturating_add(length);
     }
 
+    const fn counted_and_allowed(&self) -> (u64, u64) {
+        (self.counted, self.allowed)
+    }
+
+    const fn restore(&mut self, (counted, allowed): (u64, u64)) {
+        self.counted = counted;
+        self.allowed = allowed;
+    }
+
     const fn counted_one_more(&mut self) -> Result<(), ScanFailure> {
         self.counted = self.counted.saturating_add(1);
         if self.counted > self.allowed {
@@ -266,6 +286,44 @@ impl UncountedOutputs {
         }
         Ok(())
     }
+}
+
+#[derive(Debug, Clone)]
+enum TrustingRulesLoaded {
+    NotYet,
+    Loaded(Option<Rc<SignatureTrust>>),
+}
+
+impl TrustingRulesLoaded {
+    fn loaded(&self) -> Option<&Rc<SignatureTrust>> {
+        match self {
+            Self::NotYet | Self::Loaded(None) => None,
+            Self::Loaded(Some(trust)) => Some(trust),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TrustsWork {
+    Continues,
+    Ended,
+}
+
+enum Stepped<T> {
+    On(T),
+    Ended(Flow),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ModuleRunFor {
+    Scanning,
+    SignatureTrustAlone,
+}
+
+struct ModuleRun {
+    last_part: Option<PartOutcome>,
+    blocked: BlockedCertificates,
+    trust: Option<Rc<SignatureTrust>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -295,6 +353,13 @@ enum Child {
     Refused(Limit),
     Queued,
     FailedOnItsOwn,
+    Aborted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TableExamination {
+    WholeAndClean,
+    NotWholeOrNotClean,
     Aborted,
 }
 
@@ -357,6 +422,7 @@ const fn ends_the_scan(content: Content, limit: Limit) -> bool {
         | Limit::WaitingCandidates
         | Limit::HeldTypeFinds
         | Limit::TypeFindsLeftOut
+        | Limit::SignatureTrustMemory
         | Limit::ProgramWork
         | Limit::ProgramState => false,
     }
@@ -420,6 +486,9 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     extra_outputs: UncountedOutputs,
     observer: &'b mut dyn ObjectObserver,
     blocking_rules: Option<BlockingRules>,
+    signature_trust: TrustingRulesLoaded,
+    signature_trust_declined_in_this_run: bool,
+    examining_a_certificate_table: bool,
 }
 
 impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
@@ -554,6 +623,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         given_kind: Option<ObjectKind>,
         bytes: Object<'o>,
     ) -> Result<Child, ScanFailure> {
+        if self.nested_in_a_certificate_table() {
+            return Ok(Child::Aborted);
+        }
         if bytes.length() <= LARGEST_OBJECT_LEFT_UNSCANNED {
             return Ok(Child::Scanned);
         }
@@ -563,7 +635,18 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         self.scanned_once_admitted(arrival, given_kind, bytes)
     }
 
+    fn nested_in_a_certificate_table(&mut self) -> bool {
+        if !self.ledger.charges_signature_trust() {
+            return false;
+        }
+        self.end_signature_trusts_work();
+        true
+    }
+
     fn rescanned(&mut self, kind: ObjectKind, bytes: Object<'o>) -> Result<Child, ScanFailure> {
+        if self.nested_in_a_certificate_table() {
+            return Ok(Child::Aborted);
+        }
         if bytes.length() <= LARGEST_OBJECT_LEFT_UNSCANNED {
             return Ok(Child::Scanned);
         }
@@ -655,6 +738,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         found_by: FoundBy,
         child: FoundChild<'o>,
     ) -> Result<Child, ScanFailure> {
+        if self.nested_in_a_certificate_table() {
+            return Ok(Child::Aborted);
+        }
         match (self.content, found_by) {
             (Content::Required, FoundBy::TheReference) | (Content::Extra, _) => {
                 self.scan_found_child(child)
@@ -830,9 +916,15 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if self.run_modules(kind, Stage::BeforeOwnBytes)? == Flow::Abort {
             return Ok(Flow::Abort);
         }
+        if self.current().trusted_by_its_signature {
+            return Ok(Flow::Continue);
+        }
         let PassEnd::Finished { matched_groups, .. } = self.own_bytes(kind)? else {
             return Ok(Flow::Abort);
         };
+        if self.current().trusted_by_its_signature {
+            return Ok(Flow::Continue);
+        }
         self.record_triggerless_hooks_left_unrun(kind);
         if self.extra_pass(kind, &matched_groups)? == Flow::Abort {
             return Ok(Flow::Abort);
@@ -854,73 +946,449 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
 
     fn run_modules(&mut self, kind: ObjectKind, stage: Stage) -> Result<Flow, ScanFailure> {
         for module in self.modules.for_kind(kind, stage) {
-            if !self.module_runs(module)? {
+            let run_for = if self.module_runs(module)? {
+                ModuleRunFor::Scanning
+            } else {
                 self.note_what_a_switched_off_module_leaves_unopened(module)?;
-                continue;
-            }
-            if self.run_module(module)? == Flow::Abort {
+                ModuleRunFor::SignatureTrustAlone
+            };
+            if self.run_module(module, run_for)? == Flow::Abort {
                 return Ok(Flow::Abort);
+            }
+            if self.current().trusted_by_its_signature {
+                break;
             }
         }
         Ok(Flow::Continue)
     }
 
-    fn run_module(&mut self, module: &'r dyn FormatModule) -> Result<Flow, ScanFailure> {
+    fn run_module(
+        &mut self,
+        module: &'r dyn FormatModule,
+        run_for: ModuleRunFor,
+    ) -> Result<Flow, ScanFailure> {
+        if self.ledger.charges_signature_trust() {
+            return self.module_run(module, run_for);
+        }
+        let declined_around_this_run =
+            std::mem::replace(&mut self.signature_trust_declined_in_this_run, false);
+        let flow = self.module_run(module, run_for);
+        self.signature_trust_declined_in_this_run = declined_around_this_run;
+        flow
+    }
+
+    fn module_run(
+        &mut self,
+        module: &'r dyn FormatModule,
+        run_for: ModuleRunFor,
+    ) -> Result<Flow, ScanFailure> {
+        match run_for {
+            ModuleRunFor::Scanning => self.module_scanned(module),
+            ModuleRunFor::SignatureTrustAlone => self.listed_and_judged_for_trust_alone(module),
+        }
+    }
+
+    fn module_scanned(&mut self, module: &'r dyn FormatModule) -> Result<Flow, ScanFailure> {
         let room = self.ledger.room_of_a_module_run();
+        let trust = self.trust_the_module_judges(module)?;
         let object = self.current().bytes.clone();
         self.uncounted_outputs()
             .allow_for_an_object_of(object.length());
-        let mut context = self.module_context(None, &room)?;
-        let opened = module.open(object, &mut context);
-        if self.limits_the_module_reached(context)? == Flow::Abort {
-            return Ok(Flow::Abort);
-        }
-        let mut parts = match opened {
-            Ok(parts) => parts,
-            Err(error) => return self.module_stopped(error),
+        let trust_work = trust.as_ref().map(|trust| trust.work.clone());
+        let context = self.module_context(None, trust.as_ref(), &room)?;
+        let opened = self.module_opened(module, object, context);
+        self.stop_seen_by_trust_carried_to_the_scan(trust_work.as_ref());
+        let mut parts = match opened? {
+            Stepped::On(parts) => parts,
+            Stepped::Ended(flow) => return Ok(flow),
         };
-        let mut last_part = None;
-        let mut blocked = BlockedCertificates::default();
+        let mut run = ModuleRun {
+            last_part: None,
+            blocked: BlockedCertificates::default(),
+            trust,
+        };
         loop {
-            let mut context = self.module_context(last_part, &room)?;
-            let output = parts.next(&mut context);
-            if self.limits_the_module_reached(context)? == Flow::Abort {
-                return Ok(Flow::Abort);
+            let handled = self.module_output_handled(&mut *parts, &mut run, &room);
+            self.stop_seen_by_trust_carried_to_the_scan(trust_work.as_ref());
+            if let Stepped::Ended(flow) = handled? {
+                return Ok(flow);
             }
-            if let Ok(Some(output)) = &output {
-                self.count_uncounted(output)?;
-            }
-            let flow = match output {
-                Ok(None) => return Ok(Flow::Continue),
-                Err(error) => return self.module_stopped(error),
-                Ok(Some(ModuleOutput::Part(part))) => {
-                    let child = self.part_scanned_or_contained(part)?;
-                    last_part = child.of_part();
-                    if child == Child::Aborted {
-                        Flow::Abort
-                    } else {
-                        Flow::Continue
-                    }
-                }
-                Ok(Some(ModuleOutput::Entry(entry))) => {
-                    self.container_entry(self.current_kind(), &entry)?
-                }
-                Ok(Some(ModuleOutput::Fact(fact))) => self.module_fact(fact)?,
-                Ok(Some(ModuleOutput::ExecutableSections(sections))) => {
-                    self.executable_sections(&sections)?
-                }
-                Ok(Some(ModuleOutput::EmbeddedCertificate(certificate))) => {
-                    blocked.saw(self.blocking_rules()?, &certificate);
+        }
+    }
+
+    fn stop_seen_by_trust_carried_to_the_scan(&mut self, trust_work: Option<&WorkMeter>) {
+        if let Some(trust_work) = trust_work {
+            self.ledger.work().stopped_as(trust_work);
+        }
+    }
+
+    fn module_opened(
+        &mut self,
+        module: &'r dyn FormatModule,
+        object: Object<'o>,
+        mut context: ModuleContext,
+    ) -> Result<Stepped<Box<dyn PartSource<'o> + 'o>>, ScanFailure> {
+        let opened =
+            match self.returned_before_its_refusals(module.open(object, &mut context), context)? {
+                Stepped::On(opened) => opened,
+                Stepped::Ended(flow) => return Ok(Stepped::Ended(flow)),
+            };
+        match opened {
+            Ok(parts) => Ok(Stepped::On(parts)),
+            Err(error) => Ok(Stepped::Ended(self.module_stopped(error)?)),
+        }
+    }
+
+    fn module_output_handled(
+        &mut self,
+        parts: &mut dyn PartSource<'o>,
+        run: &mut ModuleRun,
+        room: &RoomOfAModuleRun,
+    ) -> Result<Stepped<()>, ScanFailure> {
+        let output =
+            match self.next_module_output(parts, run.last_part, run.trust.as_ref(), room)? {
+                Stepped::On(output) => output,
+                Stepped::Ended(flow) => return Ok(Stepped::Ended(flow)),
+            };
+        if let Ok(Some(output)) = &output {
+            self.count_uncounted(output)?;
+        }
+        let flow = match output {
+            Ok(None) => return Ok(Stepped::Ended(Flow::Continue)),
+            Err(error) => return Ok(Stepped::Ended(self.module_stopped(error)?)),
+            Ok(Some(ModuleOutput::Part(part))) => {
+                let child = if matches!(part.role, PartRole::Child { .. })
+                    && self.nested_in_a_certificate_table()
+                {
+                    Child::Aborted
+                } else {
+                    self.part_scanned_or_contained(part)?
+                };
+                run.last_part = child.of_part();
+                if child == Child::Aborted {
+                    Flow::Abort
+                } else {
                     Flow::Continue
                 }
-                Ok(Some(ModuleOutput::EveryEmbeddedCertificateRead)) => {
-                    self.certificates_blocked(std::mem::take(&mut blocked))?
-                }
-            };
-            if flow == Flow::Abort {
-                return Ok(Flow::Abort);
             }
+            Ok(Some(ModuleOutput::Entry(entry))) => {
+                self.container_entry(self.current_kind(), &entry)?
+            }
+            Ok(Some(ModuleOutput::Fact(fact))) => self.module_fact(fact)?,
+            Ok(Some(ModuleOutput::ExecutableSections(sections))) => {
+                self.executable_sections(&sections)?
+            }
+            Ok(Some(ModuleOutput::EmbeddedCertificate(certificate))) => {
+                run.blocked.saw(self.blocking_rules()?, &certificate);
+                Flow::Continue
+            }
+            Ok(Some(ModuleOutput::EveryEmbeddedCertificateRead { trust_judgement })) => {
+                self.every_embedded_certificate_read(run, trust_judgement)?
+            }
+        };
+        Ok(match flow {
+            Flow::Abort => Stepped::Ended(Flow::Abort),
+            Flow::Continue if self.current().trusted_by_its_signature => {
+                Stepped::Ended(Flow::Continue)
+            }
+            Flow::Continue => Stepped::On(()),
+        })
+    }
+
+    fn every_embedded_certificate_read(
+        &mut self,
+        run: &mut ModuleRun,
+        trust_judgement: Option<Box<dyn TrustJudgement<'o> + 'o>>,
+    ) -> Result<Flow, ScanFailure> {
+        let none_blocked = run.blocked.is_empty();
+        let trust = run.trust.take();
+        if self.certificates_blocked(std::mem::take(&mut run.blocked))? == Flow::Abort {
+            return Ok(Flow::Abort);
         }
+        match (trust, trust_judgement) {
+            (Some(trust), Some(judgement))
+                if none_blocked && self.signature_trust_still_offered() =>
+            {
+                self.signature_trust_judged_on_its_ledger(&trust, judgement)
+            }
+            (Some(_) | None, Some(_) | None) => Ok(Flow::Continue),
+        }
+    }
+
+    fn signature_trust_judged_on_its_ledger(
+        &mut self,
+        trust: &Rc<SignatureTrust>,
+        judgement: Box<dyn TrustJudgement<'o> + 'o>,
+    ) -> Result<Flow, ScanFailure> {
+        self.trusts_own_step(trust, |scan| {
+            let room = scan.ledger.room_of_a_module_run();
+            scan.signature_trust_judged(trust, judgement, &room)
+        })
+    }
+
+    fn listed_and_judged_for_trust_alone(
+        &mut self,
+        module: &'r dyn FormatModule,
+    ) -> Result<Flow, ScanFailure> {
+        let Some(trust) = self.trust_judged_alone_by(module)? else {
+            return Ok(Flow::Continue);
+        };
+        let object = self.current().bytes.read_again_on(trust.work.clone());
+        let outputs = self.uncounted_outputs();
+        let listings_allowed = outputs
+            .allowed
+            .saturating_sub(outputs.counted)
+            .saturating_add(object.length());
+        self.trusts_own_step(&trust, |scan| {
+            let room = scan.ledger.room_of_a_module_run();
+            let mut context = scan.module_context(None, Some(&trust), &room)?;
+            let opened = module.open(object, &mut context);
+            let Some(mut parts) = scan.trusts_own_pull(opened, context)? else {
+                return Ok(Flow::Continue);
+            };
+            for slots_left in (0..=listings_allowed).rev() {
+                let mut context = scan.module_context(None, Some(&trust), &room)?;
+                let pulled = parts.next(&mut context);
+                let Some(Some(output)) = scan.trusts_own_pull(pulled, context)? else {
+                    break;
+                };
+                if slots_left == 0 {
+                    break;
+                }
+                match output {
+                    ModuleOutput::EmbeddedCertificate(_) => {}
+                    ModuleOutput::EveryEmbeddedCertificateRead {
+                        trust_judgement: Some(judgement),
+                    } => return scan.signature_trust_judged(&trust, judgement, &room),
+                    ModuleOutput::EveryEmbeddedCertificateRead {
+                        trust_judgement: None,
+                    }
+                    | ModuleOutput::Part(_)
+                    | ModuleOutput::Entry(_)
+                    | ModuleOutput::Fact(_)
+                    | ModuleOutput::ExecutableSections(_) => break,
+                }
+            }
+            scan.end_signature_trusts_work();
+            Ok(Flow::Continue)
+        })
+    }
+
+    fn trusts_own_pull<T>(
+        &mut self,
+        pulled: Result<T, ModuleError>,
+        context: ModuleContext,
+    ) -> Result<Option<T>, ScanFailure> {
+        let pulled = match self.returned_before_its_refusals(pulled, context)? {
+            Stepped::On(pulled) => pulled,
+            Stepped::Ended(_) => return Ok(None),
+        };
+        match pulled {
+            Ok(pulled) => Ok(Some(pulled)),
+            Err(ModuleError::Store(StoreError::Fault(fault))) => Err(ScanFailure::Store(fault)),
+            Err(
+                ModuleError::Input(_)
+                | ModuleError::Damaged { .. }
+                | ModuleError::Store(StoreError::Refused(_)),
+            ) => Ok(None),
+        }
+    }
+
+    fn signature_trust_judged(
+        &mut self,
+        trust: &Rc<SignatureTrust>,
+        judgement: Box<dyn TrustJudgement<'o> + 'o>,
+        room: &RoomOfAModuleRun,
+    ) -> Result<Flow, ScanFailure> {
+        if self.ledger.signature_trusts_work_ended() || !self.signature_trust_still_offered() {
+            return Ok(Flow::Continue);
+        }
+        let mut context = self.module_context(None, Some(trust), room)?;
+        let judged = judgement.judged(&mut context).map_err(ScanFailure::Store)?;
+        if self.limits_the_module_reached(context)? == Flow::Abort {
+            return Ok(Flow::Continue);
+        }
+        match judged {
+            TrustJudged::Trusted { certificate_table } => {
+                self.trusted_if_its_certificate_table_is_clean(certificate_table)
+            }
+            TrustJudged::NotTrusted => Ok(Flow::Continue),
+        }
+    }
+
+    fn trusts_own_step(
+        &mut self,
+        trust: &Rc<SignatureTrust>,
+        step: impl FnOnce(&mut Self) -> Result<Flow, ScanFailure>,
+    ) -> Result<Flow, ScanFailure> {
+        let stepped = self.on_signature_trusts_ledger(&trust.work, step);
+        self.stop_seen_by_trust_carried_to_the_scan(Some(&trust.work));
+        Ok(match stepped? {
+            (_, TrustsWork::Ended) => Flow::Continue,
+            (flow, TrustsWork::Continues) => flow,
+        })
+    }
+
+    fn on_signature_trusts_ledger<T>(
+        &mut self,
+        trust_work: &WorkMeter,
+        work: impl FnOnce(&mut Self) -> Result<T, ScanFailure>,
+    ) -> Result<(T, TrustsWork), ScanFailure> {
+        let the_scans_ledger = self.ledger.charging_trust_instead(trust_work.clone());
+        let the_scans_store_work = self.store().charge_to(trust_work.clone());
+        let outputs_before = self.uncounted_outputs().counted_and_allowed();
+        let done = work(self);
+        self.store().charge_to(the_scans_store_work);
+        let ended_or_not = if self.ledger.signature_trusts_work_ended() {
+            self.layers.mark_each_from_the_current_up_not_to_be_cached();
+            TrustsWork::Ended
+        } else {
+            TrustsWork::Continues
+        };
+        self.ledger = the_scans_ledger;
+        self.uncounted_outputs().restore(outputs_before);
+        Ok((done?, ended_or_not))
+    }
+
+    fn next_module_output(
+        &mut self,
+        parts: &mut dyn PartSource<'o>,
+        last_part: Option<PartOutcome>,
+        trust: Option<&Rc<SignatureTrust>>,
+        room: &RoomOfAModuleRun,
+    ) -> Result<Stepped<Result<Option<ModuleOutput<'o>>, ModuleError>>, ScanFailure> {
+        let mut context = self.module_context(last_part, trust, room)?;
+        self.returned_before_its_refusals(parts.next(&mut context), context)
+    }
+
+    fn trusted_if_its_certificate_table_is_clean(
+        &mut self,
+        certificate_table: Part<'o>,
+    ) -> Result<Flow, ScanFailure> {
+        let examined = match self.certificate_table_examined(certificate_table) {
+            Ok(examined) => examined,
+            Err(failure) => match failure.reached_examining_the_certificate_table() {
+                FailureOfTheTableExamination::DeclinesTrust => {
+                    self.end_signature_trusts_work();
+                    TableExamination::NotWholeOrNotClean
+                }
+                FailureOfTheTableExamination::ReachesTheCaller => return Err(failure),
+            },
+        };
+        Ok(match examined {
+            TableExamination::Aborted => Flow::Abort,
+            TableExamination::WholeAndClean
+                if !self.ledger.signature_trusts_work_ended()
+                    && self.signature_trust_still_offered() =>
+            {
+                self.trust_the_current_by_its_signature();
+                Flow::Continue
+            }
+            TableExamination::WholeAndClean | TableExamination::NotWholeOrNotClean => {
+                Flow::Continue
+            }
+        })
+    }
+
+    fn certificate_table_examined(
+        &mut self,
+        certificate_table: Part<'o>,
+    ) -> Result<TableExamination, ScanFailure> {
+        let PartRole::Child { kind, .. } = certificate_table.role else {
+            return Ok(TableExamination::NotWholeOrNotClean);
+        };
+        if !self.ledger.charges_signature_trust() || self.ledger.signature_trusts_work_ended() {
+            return Ok(TableExamination::NotWholeOrNotClean);
+        }
+        let examined = self.table_examined(kind, certificate_table.bytes)?;
+        Ok(if self.ledger.signature_trusts_work_ended() {
+            TableExamination::NotWholeOrNotClean
+        } else {
+            examined
+        })
+    }
+
+    fn table_examined(
+        &mut self,
+        kind: Option<ObjectKind>,
+        table_bytes: PartBytes<'o>,
+    ) -> Result<TableExamination, ScanFailure> {
+        let Some((bytes, produced)) = self.certificate_table_bytes(table_bytes)? else {
+            self.limit_reached_silently(Limit::MostProducedBytesHeld);
+            return Ok(TableExamination::NotWholeOrNotClean);
+        };
+        let _held_while_examined =
+            (produced > 0).then(|| ChargedRoom::charged_to(self.held(), produced));
+        if bytes.length() <= LARGEST_OBJECT_LEFT_UNSCANNED {
+            return Ok(TableExamination::NotWholeOrNotClean);
+        }
+        match self.refused_at_the_push(bytes.length())? {
+            Some(Child::Aborted) => return Ok(TableExamination::Aborted),
+            Some(_) => return Ok(TableExamination::NotWholeOrNotClean),
+            None => {}
+        }
+        self.table_scanned(kind, bytes)
+    }
+
+    fn table_scanned(
+        &mut self,
+        kind: Option<ObjectKind>,
+        bytes: Object<'o>,
+    ) -> Result<TableExamination, ScanFailure> {
+        let alerts_before = self.current().evidence.alerts_recorded();
+        let reported_before = self.reported.len();
+        self.layers.push(Arrival::Part, bytes);
+        let examining_around_this_table =
+            std::mem::replace(&mut self.examining_a_certificate_table, true);
+        let flow = self.object_steps(kind);
+        self.examining_a_certificate_table = examining_around_this_table;
+        let flow = self.stopped_if_the_work_was_spent(flow);
+        self.finish_layer_after(&flow);
+        let table = self.layers.pop();
+        if flow? == Flow::Abort {
+            return Ok(TableExamination::Aborted);
+        }
+        let examined_whole = table
+            .is_some_and(|table| table.own_bytes_pass == OwnBytesPass::Finished && !table.trusted);
+        let clean = self.current().evidence.alerts_recorded() == alerts_before
+            && self.reported.len() == reported_before;
+        Ok(if examined_whole && clean {
+            TableExamination::WholeAndClean
+        } else {
+            TableExamination::NotWholeOrNotClean
+        })
+    }
+
+    fn certificate_table_bytes(
+        &self,
+        bytes: PartBytes<'o>,
+    ) -> Result<Option<(Object<'o>, u64)>, ScanFailure> {
+        match bytes {
+            PartBytes::Window { offset, length } => Ok(Some((
+                self.window_of_the_current(offset, length)?
+                    .read_again_on(self.ledger.shared_work()),
+                0,
+            ))),
+            PartBytes::Produced(produced) => {
+                let length = ObjectBytes::length(produced.as_slice());
+                if length > self.room_made_for(length) {
+                    return Ok(None);
+                }
+                Ok(Some((
+                    Object::held(produced, self.ledger.shared_work()),
+                    length,
+                )))
+            }
+            bytes @ (PartBytes::HeldElsewhere { .. }
+            | PartBytes::Regenerable(_)
+            | PartBytes::Kept(_)) => self.part_bytes(bytes).map(Some),
+        }
+    }
+
+    fn trust_the_current_by_its_signature(&mut self) {
+        let trusted = self.current().id;
+        self.reported.retain(|reported| reported.layer < trusted);
+        self.layers.trust_the_current_by_its_signature();
     }
 
     fn count_uncounted(&mut self, output: &ModuleOutput<'_>) -> Result<(), ScanFailure> {
@@ -941,9 +1409,35 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
     }
 
+    fn trust_the_module_judges(
+        &mut self,
+        module: &dyn FormatModule,
+    ) -> Result<Option<Rc<SignatureTrust>>, ScanFailure> {
+        if module
+            .feature_switch()
+            .is_none_or(|switch| switch.feature != EngineFeature::ExecutableCertificates)
+        {
+            return Ok(None);
+        }
+        Ok(self.signature_trust_for_the_current()?.cloned())
+    }
+
+    fn signature_trust_for_the_current(
+        &mut self,
+    ) -> Result<Option<&Rc<SignatureTrust>>, ScanFailure> {
+        if self.current().bytes.is_regenerated()
+            || self.ledger.charges_signature_trust()
+            || !self.signature_trust_still_offered()
+        {
+            return Ok(None);
+        }
+        self.signature_trust()
+    }
+
     fn module_context<'c>(
         &self,
         last_part: Option<PartOutcome>,
+        trust: Option<&Rc<SignatureTrust>>,
         room: &'c RoomOfAModuleRun,
     ) -> Result<ModuleContext<'c>, ScanFailure>
     where
@@ -954,7 +1448,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             .object_kinds()?
             .and_then(|kinds| kinds.text_normalisation())
             .map(|text| u64::from(text.normalised_in_pieces_of));
-        let context = ModuleContext::new(
+        let mut context = ModuleContext::new(
             ContextOfTheObject {
                 room: self.ledger.room(),
                 room_to_produce: self.room_beside_what_modules_hold(),
@@ -968,8 +1462,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 largest_vba_module: self.settings.limits.largest_vba_module,
                 deepest_rtf_object_data: self.settings.limits.deepest_rtf_object_data,
                 found_inside_another: self.current().arrival == Arrival::Embedded,
-                facts_wanted: self.settings.facts == Facts::Gathered,
-                records_wanted: self.settings.not_scanned == NotScannedRecords::Kept,
+                facts_wanted: self.settings.facts == Facts::Gathered
+                    || self.examining_a_certificate_table,
+                records_wanted: self.content_left_unscanned_matters(),
                 current_kind: self.current().kind.unwrap_or(ObjectKind::Untyped),
                 text_normalised_in_pieces_of,
             },
@@ -977,14 +1472,17 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             self.ledger.shared_work(),
             self.held(),
             &self.decoder_history_held,
-        );
-        Ok(context
-            .keeping_produced_bytes_in(self.store())
-            .keeping_bytes_beyond_the_reference_in(self.extra_kept)
-            .leaving_no_place_beyond_the_reference(self.no_place_beyond_the_reference())
-            .metering_work_beyond_the_reference_by(self.extra_work)
-            .treating_unproved_extra_content(self.unproved_extra_content)
-            .watching_the_room_of(room))
+        )
+        .keeping_produced_bytes_in(self.store())
+        .keeping_bytes_beyond_the_reference_in(self.extra_kept)
+        .leaving_no_place_beyond_the_reference(self.no_place_beyond_the_reference())
+        .metering_work_beyond_the_reference_by(self.extra_work)
+        .treating_unproved_extra_content(self.unproved_extra_content)
+        .watching_the_room_of(room);
+        if let Some(trust) = trust {
+            context.judging_trust_with(Rc::clone(trust));
+        }
+        Ok(context)
     }
 
     fn store(&self) -> &'b KeptBytes {
@@ -1050,20 +1548,37 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
     }
 
+    fn returned_before_its_refusals<T>(
+        &mut self,
+        returned: Result<T, ModuleError>,
+        context: ModuleContext,
+    ) -> Result<Stepped<Result<T, ModuleError>>, ScanFailure> {
+        if let Err(ModuleError::Store(StoreError::Fault(fault))) = returned {
+            return Err(ScanFailure::Store(fault));
+        }
+        if self.limits_the_module_reached(context)? == Flow::Abort {
+            return Ok(Stepped::Ended(Flow::Abort));
+        }
+        Ok(Stepped::On(returned))
+    }
+
     fn limits_the_module_reached(&mut self, context: ModuleContext) -> Result<Flow, ScanFailure> {
         if let Some(fault) = self.store().take_fault() {
             return Err(ScanFailure::Store(fault));
         }
+        let mut flow = Flow::Continue;
         for reached in context.into_refusals() {
-            let flow = match reached {
-                Reached::Alerting(limit) => self.limit_reached(limit)?,
-                Reached::Silently(limit) => self.limit_reached_silently(limit),
+            flow = match (flow, reached) {
+                (_, Reached::DecliningTrust(limit)) => {
+                    self.trust_declined_for(limit);
+                    flow
+                }
+                (Flow::Abort, Reached::Alerting(_) | Reached::Silently(_)) => Flow::Abort,
+                (Flow::Continue, Reached::Alerting(limit)) => self.limit_reached(limit)?,
+                (Flow::Continue, Reached::Silently(limit)) => self.limit_reached_silently(limit),
             };
-            if flow == Flow::Abort {
-                return Ok(Flow::Abort);
-            }
         }
-        Ok(Flow::Continue)
+        Ok(flow)
     }
 
     fn stopped_if_the_work_was_spent(
@@ -1081,6 +1596,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             ModuleError::Input(InputError::WorkSpent) => self.limit_reached(Limit::ScanTime),
             ModuleError::Input(error) => Err(ScanFailure::Input(error)),
             ModuleError::Damaged { at } => {
+                if self.ledger.charges_signature_trust() {
+                    self.end_signature_trusts_work();
+                    return Ok(Flow::Abort);
+                }
                 self.record_fact(Fact::BrokenStructure { at });
                 Ok(Flow::Continue)
             }
@@ -1312,6 +1831,41 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         Ok(self.blocking_rules.insert(rules))
     }
 
+    fn signature_trust(&mut self) -> Result<Option<&Rc<SignatureTrust>>, ScanFailure> {
+        if matches!(self.signature_trust, TrustingRulesLoaded::NotYet) {
+            self.signature_trust =
+                TrustingRulesLoaded::Loaded(self.signature_trust_to_load()?.map(Rc::new));
+        }
+        Ok(self.signature_trust.loaded())
+    }
+
+    fn signature_trust_to_load(&self) -> Result<Option<SignatureTrust>, ScanFailure> {
+        if self.settings.certificate_trust == CertificateTrust::Never {
+            return Ok(None);
+        }
+        let rules = TrustingRules::of(self.image)?;
+        if rules.is_empty() {
+            return Ok(None);
+        }
+        let moment = match self.settings.validity_moment {
+            ValidityMoment::ScanTime => {
+                Some(SecondsSinceTheEpoch(clock::seconds_since_the_epoch_now()))
+            }
+            ValidityMoment::DatabasesBuildTime => self.image.newest_signed_database_build_time()?,
+            ValidityMoment::Fixed(moment) => Some(moment),
+        };
+        Ok(Some(SignatureTrust {
+            rules: Rc::new(rules),
+            moment,
+            memory: SignatureTrustMemory::bounded_by(
+                self.settings.limits.most_signature_trust_memory,
+            ),
+            work: self
+                .ledger
+                .meter_stopped_with_the_scan(self.settings.limits.longest_certificate_trust),
+        }))
+    }
+
     fn certificates_blocked(&mut self, blocked: BlockedCertificates) -> Result<Flow, ScanFailure> {
         let detections = blocked.detections(self.blocking_rules()?);
         for detection in detections {
@@ -1333,6 +1887,16 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             || !self.blocking_rules()?.is_empty())
     }
 
+    fn trust_judged_alone_by(
+        &mut self,
+        module: &dyn FormatModule,
+    ) -> Result<Option<Rc<SignatureTrust>>, ScanFailure> {
+        if !self.feature_switched_on(EngineFeature::ExecutableCertificates)? {
+            return Ok(None);
+        }
+        self.trust_the_module_judges(module)
+    }
+
     fn a_running_module_claims(&mut self, kind: ObjectKind) -> Result<bool, ScanFailure> {
         let modules = self.modules;
         for module in modules.claiming(kind) {
@@ -1347,7 +1911,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         &mut self,
         module: &dyn FormatModule,
     ) -> Result<(), ScanFailure> {
-        if self.settings.not_scanned == NotScannedRecords::Dropped {
+        if !self.content_left_unscanned_matters() {
             return Ok(());
         }
         let Some(switch) = module.feature_switch() else {
@@ -1371,8 +1935,15 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
 
     fn module_fact(&mut self, fact: Fact) -> Result<Flow, ScanFailure> {
         self.record_fact(fact);
+        if self.ledger.charges_signature_trust() && matches!(fact, Fact::BrokenStructure { .. }) {
+            self.end_signature_trusts_work();
+            return Ok(Flow::Abort);
+        }
         if let Some(left) = left_unscanned_by(fact) {
             self.record_left_unscanned(left);
+            if self.ledger.charges_signature_trust() {
+                return Ok(Flow::Abort);
+            }
         }
         let Some(alert) = alerted_for(fact) else {
             return Ok(Flow::Continue);
@@ -1384,7 +1955,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn note_a_kind_left_unopened(&mut self, kind: ObjectKind) -> Result<(), ScanFailure> {
-        if self.settings.not_scanned == NotScannedRecords::Dropped {
+        if !self.content_left_unscanned_matters() {
             return Ok(());
         }
         let Some(unopened) = kind_left_unopened(kind) else {
@@ -1414,7 +1985,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         &mut self,
         found: &TypeFound,
     ) -> Result<Option<LeftUnscanned>, ScanFailure> {
-        if self.settings.not_scanned == NotScannedRecords::Dropped {
+        if !self.content_left_unscanned_matters() {
             return Ok(None);
         }
         let Some(unopened) = kind_left_unopened(found.kind) else {
@@ -1438,7 +2009,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         found: &TypeFound,
         passed_as: ObjectKind,
     ) -> Result<(), ScanFailure> {
-        if self.settings.not_scanned == NotScannedRecords::Kept
+        if self.content_left_unscanned_matters()
             && self.would_act_past_the_count(action, description, found.kind, passed_as)?
         {
             self.record_left_unscanned(OBJECT_FOUND_PAST_THE_RECORDED_COUNT);
@@ -1478,6 +2049,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         })
     }
 
+    fn content_left_unscanned_matters(&self) -> bool {
+        self.settings.not_scanned == NotScannedRecords::Kept
+            || self.ledger.charges_signature_trust()
+    }
+
     fn record_left_unscanned(&mut self, left: LeftUnscanned) {
         self.record_not_scanned(WhatWasNotScanned::Content(left.what), left.cause);
     }
@@ -1513,9 +2089,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
         Ok(match &program.code {
             Some(code) if runs_here => TriggerAsks::Run(program, code),
-            Some(_) | None if self.settings.not_scanned == NotScannedRecords::Dropped => {
-                TriggerAsks::Nothing
-            }
+            Some(_) | None if !self.content_left_unscanned_matters() => TriggerAsks::Nothing,
             Some(_) | None => TriggerAsks::RecordLeftUnrun(program),
         })
     }
@@ -1610,7 +2184,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn record_triggerless_hooks_left_unrun(&mut self, typed_as: ObjectKind) {
-        if self.settings.not_scanned == NotScannedRecords::Dropped {
+        if !self.content_left_unscanned_matters() {
             return;
         }
         let image = self.image;
@@ -1648,7 +2222,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn record_not_scanned(&mut self, what: WhatWasNotScanned, cause: NotScannedCause) {
-        if self.settings.not_scanned == NotScannedRecords::Dropped {
+        if self.ledger.charges_signature_trust() {
+            self.end_signature_trusts_work();
+            return;
+        }
+        if !self.content_left_unscanned_matters() {
             return;
         }
         self.layers.mark_each_from_the_current_up_not_to_be_cached();
@@ -1669,6 +2247,13 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn record_fact(&mut self, fact: Fact) {
+        if self.ledger.charges_signature_trust() {
+            return;
+        }
+        self.record_fact_about_the_object(fact);
+    }
+
+    fn record_fact_about_the_object(&mut self, fact: Fact) {
         if self.observer.records_sightings() {
             self.sighted(Sight::Fact(fact));
         }
@@ -1705,8 +2290,15 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         else {
             return Ok(PassEnd::Aborted);
         };
+        self.current_mut().own_bytes_pass = OwnBytesPass::Finished;
         if self.found_at_offsets(kind, &types_found)? == Flow::Abort {
             return Ok(PassEnd::Aborted);
+        }
+        if self.current().trusted_by_its_signature {
+            return Ok(PassEnd::Finished {
+                types_found,
+                matched_groups,
+            });
         }
         let found_kind = kind_after_full_scan(self.image, kind, &types_found)?;
         if found_kind != kind && self.retype(found_kind)? == Flow::Abort {
@@ -1769,6 +2361,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     {
                         return Ok(Flow::Abort);
                     }
+                    if self.current().trusted_by_its_signature {
+                        return Ok(Flow::Continue);
+                    }
                 }
                 OffsetAction::Embedded(embedded) => {
                     let before = u64::from(embedded.starts_before_the_match);
@@ -1814,19 +2409,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                             checked_extent(from, length)
                         }
                     };
-                    let kind = embedded.scanned_as;
-                    let Some(bytes) =
-                        self.within_its_proved_extent(beyond_the_reference, kind, bytes)?
-                    else {
-                        continue;
-                    };
-                    let child = FoundChild {
-                        arrival: Arrival::Embedded,
-                        kind: Some(embedded.scanned_as),
-                        bytes,
-                        held: None,
-                    };
-                    if self.found_child(description.recognition.found_by, child)? == Child::Aborted
+                    let found_by = description.recognition.found_by;
+                    if self.embedded_find_scanned(found_by, embedded.scanned_as, bytes)?
+                        == Child::Aborted
                     {
                         return Ok(Flow::Abort);
                     }
@@ -1834,6 +2419,25 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             }
         }
         Ok(Flow::Continue)
+    }
+
+    fn embedded_find_scanned(
+        &mut self,
+        found_by: FoundBy,
+        kind: ObjectKind,
+        bytes: Object<'o>,
+    ) -> Result<Child, ScanFailure> {
+        let beyond_the_reference = found_by == FoundBy::DebarAlone;
+        let Some(bytes) = self.within_its_proved_extent(beyond_the_reference, kind, bytes)? else {
+            return Ok(Child::Scanned);
+        };
+        let child = FoundChild {
+            arrival: Arrival::Embedded,
+            kind: Some(kind),
+            bytes,
+            held: None,
+        };
+        self.found_child(found_by, child)
     }
 
     fn within_its_proved_extent(
@@ -1886,12 +2490,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         match self.content {
             Content::Extra => self.ledger.shared_work(),
             Content::Required => {
-                let settings = self.settings;
+                let ledger = &self.ledger;
                 let extra_work = self.extra_work;
                 self.extra_ledger
-                    .get_or_insert_with(|| {
-                        Ledger::for_extra_content(&settings.limits, extra_work.meter())
-                    })
+                    .get_or_insert_with(|| ledger.for_extra_content(extra_work.meter()))
                     .shared_work()
             }
         }
@@ -1961,12 +2563,12 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         for bound in &matched.outcomes.backtracking_bounds_reached {
             self.limit_reached_silently(limit_of_the_bound(*bound));
         }
-        if self.ledger.scan_time_spent() {
-            return self.stopped_by_the_scan_time_limit(matched.outcomes.detections);
-        }
         if let Some(digests) = matched.digests_while_read {
             let layer = self.current_mut();
             layer.digests = layer.digests.joined_with(digests);
+        }
+        if self.ledger.scan_time_spent() {
+            return self.stopped_by_the_scan_time_limit(matched.outcomes.detections);
         }
         let mut outcomes = matched.outcomes;
         let matched_groups = std::mem::take(&mut outcomes.matched_groups);
@@ -2180,6 +2782,13 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             AlertClass::Strong => Some(Alerting::Strong),
             AlertClass::PotentiallyUnwanted => Some(Alerting::PotentiallyUnwanted),
         };
+        if self.ledger.charges_signature_trust() {
+            if alerting.is_some() {
+                self.end_signature_trusts_work();
+                return Ok(Flow::Abort);
+            }
+            return Ok(Flow::Continue);
+        }
         let trust_work = match self.content {
             Content::Required => TrustWork::UnstoppedForADetection,
             Content::Extra => TrustWork::Charged,
@@ -2242,7 +2851,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             || self
                 .limits
                 .iter()
-                .any(|event| leaves_content_unread(event.limit));
+                .any(|event| !event.declined_trust_only && leaves_content_unread(event.limit));
         if !nothing_else_decides || !content_left_unread {
             return Ok(());
         }
@@ -2313,6 +2922,30 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn record_the_limit(&mut self, limit: Limit) {
+        if self.ledger.charges_signature_trust() {
+            self.end_signature_trusts_work();
+            return;
+        }
+        self.limit_event_recorded(limit, false);
+    }
+
+    fn signature_trust_still_offered(&self) -> bool {
+        !self.signature_trust_declined_in_this_run && !self.ledger.scan_time_spent()
+    }
+
+    fn trust_declined_for(&mut self, limit: Limit) -> Flow {
+        if limit == Limit::ScanTime {
+            return self.limit_reached_silently(limit);
+        }
+        self.signature_trust_declined_in_this_run = true;
+        if self.ledger.charges_signature_trust() {
+            self.end_signature_trusts_work();
+        }
+        self.limit_event_recorded(limit, true);
+        Flow::Continue
+    }
+
+    fn limit_event_recorded(&mut self, limit: Limit, declined_trust_only: bool) {
         if self.stopped_and_not_out_of_time(limit) {
             return;
         }
@@ -2320,15 +2953,30 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if self.observer.records_sightings() {
             self.sighted(Sight::Limit(limit));
         }
-        self.record_the_limit_at(limit, self.current().id);
+        self.limit_event_pushed(LimitEvent {
+            limit,
+            layer: self.current().id,
+            declined_trust_only,
+        });
         self.layers.mark_each_from_the_current_up_not_to_be_cached();
     }
 
     fn record_the_limit_at(&mut self, limit: Limit, layer: LayerId) {
+        if self.ledger.charges_signature_trust() {
+            self.end_signature_trusts_work();
+            return;
+        }
         if self.stopped_and_not_out_of_time(limit) {
             return;
         }
-        let reached = LimitEvent { limit, layer };
+        self.limit_event_pushed(LimitEvent {
+            limit,
+            layer,
+            declined_trust_only: false,
+        });
+    }
+
+    fn limit_event_pushed(&mut self, reached: LimitEvent) {
         if !self.limits.contains(&reached) {
             self.limits.push(reached);
         }
@@ -2345,6 +2993,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn limit_reached(&mut self, limit: Limit) -> Result<Flow, ScanFailure> {
+        if self.ledger.charges_signature_trust() {
+            self.end_signature_trusts_work();
+            return Ok(Flow::Abort);
+        }
         let limit = self.as_reached(limit);
         self.record_the_limit(limit);
         let flow = self.alert_the_limit(limit)?;
@@ -2366,6 +3018,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn alert_the_limit(&mut self, limit: Limit) -> Result<Flow, ScanFailure> {
+        if self.ledger.charges_signature_trust() {
+            self.end_signature_trusts_work();
+            return Ok(Flow::Abort);
+        }
         if self.stopped_and_not_out_of_time(limit) {
             return Ok(Flow::Continue);
         }
@@ -2418,7 +3074,12 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         tested?;
         match refined {
             Ok(refined) => Ok(refined.unwrap_or(typed)),
-            Err(ModuleError::Damaged { .. }) => Ok(typed),
+            Err(ModuleError::Damaged { .. }) => {
+                if self.ledger.charges_signature_trust() {
+                    self.end_signature_trusts_work();
+                }
+                Ok(typed)
+            }
             Err(ModuleError::Input(error)) => Err(error.into()),
             Err(ModuleError::Store(StoreError::Fault(fault))) => Err(ScanFailure::Store(fault)),
             Err(ModuleError::Store(StoreError::Refused(limit))) => {
@@ -2467,8 +3128,13 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             .ok_or(ScanFailure::KindNotDescribed(kind))
     }
 
+    fn end_signature_trusts_work(&mut self) {
+        self.layers.mark_each_from_the_current_up_not_to_be_cached();
+        self.ledger.end_signature_trusts_work();
+    }
+
     fn finish_layer_after(&mut self, flow: &Result<Flow, ScanFailure>) {
-        if flow.is_err() {
+        if flow.is_err() || self.ledger.scan_time_spent() {
             self.layers.mark_each_from_the_current_up_not_to_be_cached();
         }
         self.finish_layer();
@@ -2642,8 +3308,58 @@ const fn exceeded(limit: Limit) -> Option<EngineAlert> {
         | Limit::WaitingCandidates
         | Limit::HeldTypeFinds
         | Limit::TypeFindsLeftOut
+        | Limit::SignatureTrustMemory
         | Limit::ProgramWork
         | Limit::ProgramState => None,
+    }
+}
+
+const fn leaves_the_scan_short(limit: Limit) -> bool {
+    match limit {
+        Limit::SignatureTrustMemory => false,
+        Limit::ScanTime
+        | Limit::LargestFile
+        | Limit::LargestScan
+        | Limit::MostFiles
+        | Limit::DeepestLevel
+        | Limit::LargestVbaModule
+        | Limit::MostDecodedScriptBytes
+        | Limit::MostProducedBytesHeld
+        | Limit::LargestDecoderHistory
+        | Limit::LargestDecodedFolder
+        | Limit::SectionHashBytesPerObjectByte
+        | Limit::LargestHashedSection
+        | Limit::IconGroupEntries
+        | Limit::RtfObjectDataDepth
+        | Limit::EmailLineFolds
+        | Limit::EmailHeaderBytes
+        | Limit::EmailHeaders
+        | Limit::EmailMimeArguments
+        | Limit::EmailMimeParts
+        | Limit::LargestRegularExpressionObject
+        | Limit::RegularExpressionSteps
+        | Limit::RegularExpressionChoices
+        | Limit::RegularExpressionStack
+        | Limit::RegularExpressionInstructionsPerStep
+        | Limit::WaitingCandidates
+        | Limit::UndecodedCompression
+        | Limit::NotBuilt
+        | Limit::DamagedStructure
+        | Limit::MissingVolume
+        | Limit::AlternateDataStream
+        | Limit::ServiceData
+        | Limit::Encrypted
+        | Limit::ExtraSize
+        | Limit::ExtraFiles
+        | Limit::AddedScanTime
+        | Limit::ExtraContentFailed
+        | Limit::ExtraDepth
+        | Limit::EncryptedExtraContent
+        | Limit::SpillSpace
+        | Limit::HeldTypeFinds
+        | Limit::TypeFindsLeftOut
+        | Limit::ProgramWork
+        | Limit::ProgramState => true,
     }
 }
 
@@ -2691,7 +3407,8 @@ const fn leaves_content_unread(limit: Limit) -> bool {
         | Limit::RegularExpressionChoices
         | Limit::RegularExpressionStack
         | Limit::RegularExpressionInstructionsPerStep
-        | Limit::WaitingCandidates => false,
+        | Limit::WaitingCandidates
+        | Limit::SignatureTrustMemory => false,
     }
 }
 

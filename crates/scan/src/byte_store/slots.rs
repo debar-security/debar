@@ -16,6 +16,12 @@ impl Slots {
         slot
     }
 
+    pub fn left_within(&self, most: u64) -> u64 {
+        u64::try_from(self.given_back.len())
+            .unwrap_or(u64::MAX)
+            .saturating_add(most.saturating_sub(self.made))
+    }
+
     pub fn give_back(&mut self, slot: Slot) {
         self.given_back.push(slot);
     }

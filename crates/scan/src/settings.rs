@@ -2,12 +2,13 @@ use std::fmt;
 use std::sync::Arc;
 
 use debar_formats::{DEFAULT_DEEPEST_RTF_OBJECT_DATA, LARGEST_WRITE_PAST_A_LIMIT};
+use debar_image::SecondsSinceTheEpoch;
 use debar_matching::{HashSettings, MatchingBounds, UnwantedCategories};
 use debar_platform::spill::{SLOTS_PER_STEP, STEP_BYTES};
 
 use crate::byte_store::{CHUNK_LENGTH, KeptBytesSettings};
 use crate::process_spill::ProcessSpill;
-use crate::scan_time::{DEFAULT_LONGEST_SCAN, ScanTime};
+use crate::scan_time::{DEFAULT_LONGEST_CERTIFICATE_TRUST, DEFAULT_LONGEST_SCAN, ScanTime};
 
 const MEBIBYTE: u64 = 1024 * 1024;
 pub const DEFAULT_LARGEST_FILE: u64 = 100 * MEBIBYTE;
@@ -23,6 +24,7 @@ pub const DEFAULT_LARGEST_PAGE_NORMALISED: u64 = 40 * MEBIBYTE;
 pub const DEFAULT_LARGEST_PAGE_WITHOUT_TAGS: u64 = 8 * MEBIBYTE;
 pub const DEFAULT_LARGEST_TEXT_NORMALISED: u64 = 20 * MEBIBYTE;
 pub const DEFAULT_MOST_PRODUCED_BYTES_HELD: u64 = 16 * MEBIBYTE;
+pub const DEFAULT_MOST_SIGNATURE_TRUST_MEMORY: u64 = 256 * 1024;
 pub const DEFAULT_LARGEST_DECODER_HISTORY: u64 = 64 * MEBIBYTE;
 pub const LARGEST_DECODER_HISTORY_TAKEN: u64 = 1024 * MEBIBYTE;
 pub const DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS: u64 = 100_000;
@@ -77,6 +79,21 @@ pub enum Facts {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CertificateTrust {
+    #[default]
+    ByTrustingRules,
+    Never,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ValidityMoment {
+    #[default]
+    ScanTime,
+    DatabasesBuildTime,
+    Fixed(SecondsSinceTheEpoch),
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum NotScannedRecords {
     #[default]
     Kept,
@@ -107,6 +124,7 @@ pub enum ObjectSteps {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
     pub longest_scan: Option<ScanTime>,
+    pub longest_certificate_trust: Option<ScanTime>,
     pub largest_file: Option<u64>,
     pub largest_scan: Option<u64>,
     pub most_files: Option<u64>,
@@ -116,6 +134,7 @@ pub struct Limits {
     pub largest_page_without_tags: Option<u64>,
     pub largest_text_normalised: Option<u64>,
     pub most_produced_bytes_held: Option<u64>,
+    pub most_signature_trust_memory: Option<u64>,
     pub spill_space: SpillSpace,
     pub largest_decoder_history: u64,
     pub most_uncounted_module_outputs: u64,
@@ -151,6 +170,7 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             longest_scan: Some(DEFAULT_LONGEST_SCAN),
+            longest_certificate_trust: Some(DEFAULT_LONGEST_CERTIFICATE_TRUST),
             largest_file: Some(DEFAULT_LARGEST_FILE),
             largest_scan: Some(DEFAULT_LARGEST_SCAN),
             most_files: Some(DEFAULT_MOST_FILES),
@@ -160,6 +180,7 @@ impl Default for Limits {
             largest_page_without_tags: Some(DEFAULT_LARGEST_PAGE_WITHOUT_TAGS),
             largest_text_normalised: Some(DEFAULT_LARGEST_TEXT_NORMALISED),
             most_produced_bytes_held: Some(DEFAULT_MOST_PRODUCED_BYTES_HELD),
+            most_signature_trust_memory: Some(DEFAULT_MOST_SIGNATURE_TRUST_MEMORY),
             spill_space: SpillSpace::OneScansWorstCase,
             largest_decoder_history: DEFAULT_LARGEST_DECODER_HISTORY,
             most_uncounted_module_outputs: DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS,
@@ -211,6 +232,8 @@ pub struct ScanSettings<'s> {
     pub facts: Facts,
     pub not_scanned: NotScannedRecords,
     pub object_steps: ObjectSteps,
+    pub validity_moment: ValidityMoment,
+    pub certificate_trust: CertificateTrust,
     pub programs: SignaturePrograms,
     pub unsigned_programs: UnsignedPrograms,
     pub spill: SpillOfTheProcess<'s>,
@@ -229,6 +252,14 @@ impl<'s> ScanSettings<'s> {
             most_held: self.limits.most_produced_bytes_held,
             kept_bound: self.kept_bound(),
             refused_past: self.extent_the_spill_space_keeps(),
+            most_chunks_spilled: self.chunks_the_spill_space_keeps(),
+        }
+    }
+
+    fn chunks_the_spill_space_keeps(&self) -> Option<u64> {
+        match self.limits.spill_space {
+            SpillSpace::Bounded(space) => Some((space / STEP_BYTES).saturating_mul(SLOTS_PER_STEP)),
+            SpillSpace::OneScansWorstCase | SpillSpace::Unbounded => None,
         }
     }
 

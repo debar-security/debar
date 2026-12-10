@@ -6,8 +6,8 @@ use debar_image::{
     BuildError, Category, CertificateRule, ContainerSignature, DatabaseRecord, HashEntryId,
     HashPurpose, HashSignature, IconGroups, ImageBuilder, LogicalOutcome, LogicalSignature,
     MagicTable, MaskedByte, PartMemory, Pattern, PatternElement, PatternOutcome, PatternSignature,
-    Placement, ProgramKind, ProgramProofBounds, ReportWindows, SignatureGroup, SignatureProgram,
-    TextNormalisation, TypeFinding, UnwantedCategory, UrlRule,
+    Placement, ProgramKind, ProgramProofBounds, ReportWindows, SecondsSinceTheEpoch,
+    SignatureGroup, SignatureProgram, TextNormalisation, TypeFinding, UnwantedCategory, UrlRule,
 };
 
 use crate::account::{Account, FileAccount, LineOutcome, ProgramAccount, ProgramReadiness};
@@ -635,6 +635,9 @@ impl Loader<'_> {
                 declared_signature_count: container.header.signature_count,
                 functionality_level: container.header.functionality_level,
                 provenance: container.provenance,
+                built: container
+                    .authenticated_build_seconds()
+                    .map(SecondsSinceTheEpoch),
             })
             .map_err(DatabaseError::Image)?;
         for member in &container.members {

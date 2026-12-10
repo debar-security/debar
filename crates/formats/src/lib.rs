@@ -51,9 +51,10 @@ mod xz;
 mod zip;
 
 pub use arj_main_header::starts_with_an_arj_main_header;
+pub use authenticode::HELD_CERTIFICATE_BYTES;
 pub use byte_store::{ByteStore, Production, StoreError, StoreFault};
 pub use context::{
-    ContextOfTheObject, LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext, PartOutcome,
+    ContextOfTheObject, LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext, PartOutcome, SignatureTrust,
     UnprovedExtraContent, WorkBeyondTheReference,
 };
 pub use decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
@@ -63,7 +64,7 @@ pub use executable_layout::{ExecutableIcons, executable_icons, executable_layout
 pub use facts::{
     DocumentAction, EncryptedContent, Fact, MacroLanguage, ScriptLanguage, Unsupported,
 };
-pub use held_bytes::{ChargedRoom, HeldBytes, ProducedBytesHeld};
+pub use held_bytes::{ChargedRoom, HeldBytes, ProducedBytesHeld, SignatureTrustMemory};
 pub use limits::{Limit, Reached, Room};
 pub use lzma_decoder::{
     HistoryNotAllocated, LzmaBounds, LzmaDecoded, LzmaDecoder, LzmaProperties, LzmaStop,
@@ -72,7 +73,8 @@ pub use mail::{DEEPEST_MIME_NESTING, MAIL_MESSAGES, MailMessages};
 pub use mbr_partition_table::holds_an_mbr_partition_table;
 pub use module::{
     AfterTheEntry, ContainerEntry, ExtentFound, FeatureSwitch, FormatModule, HeaderCheck,
-    ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource, Stage,
+    ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource, Stage, TrustJudged,
+    TrustJudgement, nothing_left_unopened,
 };
 pub use object::Object;
 pub use scan_room::ScanRoom;

@@ -10,7 +10,21 @@ pub struct RecordedBound {
     pub basis: Basis,
 }
 
-pub const LEDGER: [RecordedBound; 107] = [
+pub const LEDGER: [RecordedBound; 110] = [
+    RecordedBound {
+        path: "crates/formats/src/authenticode.rs",
+        name: "LONGEST_ALIGNMENT_AFTER_THE_SIGNATURE",
+        basis: Basis::Format {
+            fact: "the PE format aligns each attribute certificate to 8 bytes, so at most 7 bytes of padding follow one",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/authenticode/digests.rs",
+        name: "LONGEST_DIGEST",
+        basis: Basis::Format {
+            fact: "SHA-512, the longest digest Authenticode names that Debar supports, is 64 bytes",
+        },
+    },
     RecordedBound {
         path: "crates/formats/src/bzip2_stream.rs",
         name: "LARGEST_LEVEL",
@@ -387,6 +401,13 @@ pub const LEDGER: [RecordedBound; 107] = [
         name: "LONGEST_MODULUS",
         basis: Basis::Observed {
             note: "knowledge/authenticode.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/authenticode/rsa.rs",
+        name: "LONGEST_EXPONENT",
+        basis: Basis::Security {
+            risk: "the public exponent of a key read from a scanned file sets the work of one modular exponentiation, so a setting past 32 bits would let one signature in a scanned file spend the whole trust allowance in a single step",
         },
     },
     RecordedBound {
