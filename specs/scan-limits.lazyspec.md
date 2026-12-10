@@ -95,6 +95,6 @@ What a scan leaves unscanned because of a size, and what it reports for it.
 ## A Scan That Leaves Content Unscanned Is Never Reported As Nothing Found
 
 - A scan that reaches the scan time limit, or another limit that leaves content unscanned such as `limits.depth`, with nothing detected reports the verdict that the file was not wholly scanned, names each limit reached, and ends limit-reached.
-- A scan that fails with nothing detected reports the verdict that the file was not wholly scanned, and ends incomplete.
+- A scan that fails with nothing detected reports the verdict that the file was not wholly scanned, and ends incomplete; when its failure is retryable, such as a spill short of room for its key, `debar scan` gives the file a retryable error record with no verdict instead (`scan-results`).
 - Nothing found is reported only when the whole file was scanned, or when the file is five bytes or less and so is never scanned.
 - The reference's report (`debar comparison-report`) gives such a scan the reference scanner's verdict, nothing found.
