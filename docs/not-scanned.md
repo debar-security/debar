@@ -82,6 +82,13 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: No independent extractor shows such a comment to be in the file, so no comparison can prove a detection in it beyond the reference's (Constitution §1).
 - **Status**: Not scanned until such a proof exists.
 
+## RAR files continued in another volume
+
+- **What**: A file in a RAR archive marked as a volume that continues into the next volume, or that continues from an earlier one.
+- **What Debar does instead**: Its header is tested against container signatures, its content is not scanned, and the scan names `missing-volume` among the limits reached, so it is not wholly scanned (`specs/rar-archives.lazyspec.md`, "A RAR Split Across Volumes Is Read As The One Volume Scanned"). The entries after it are scanned, as extra content where the reference scanner stops ("RAR 5 self-extracting archives" and `docs/beyond-the-reference.md`).
+- **Why**: A scan sees one file; the other volumes are not in it.
+- **Status**: Not scanned; a scan of one file cannot hold the other volumes.
+
 ## RAR file headers before the main header
 
 - **What**: A file header, comment or service data that comes before a RAR archive's main header.
