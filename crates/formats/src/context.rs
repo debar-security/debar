@@ -1,13 +1,14 @@
 use std::fmt;
+use std::rc::Rc;
 
-use debar_image::ObjectKind;
-use debar_matching::WorkMeter;
+use debar_image::{ObjectKind, SecondsSinceTheEpoch};
+use debar_matching::{TrustingRules, WorkMeter};
 use debar_platform::input::ObjectBytes;
 
 use crate::byte_store::{ByteStore, Production, StoreError};
 use crate::decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
 use crate::decoder_history::{DecoderHistory, DecoderHistoryHeld};
-use crate::held_bytes::{ChargedRoom, HeldBytes, ProducedBytesHeld};
+use crate::held_bytes::{ChargedRoom, HeldBytes, ProducedBytesHeld, SignatureTrustMemory};
 use crate::limits::{Limit, Reached, Room};
 use crate::scan_room::ScanRoom;
 
@@ -38,6 +39,7 @@ pub struct ModuleContext<'s> {
     kept_beyond_without_a_live_room: u64,
     live_room: Option<&'s dyn ScanRoom>,
     produced_bytes_held: ProducedBytesHeld,
+    signature_trust: Option<Rc<SignatureTrust>>,
     decoder_history_held: DecoderHistoryHeld,
     store: Option<&'s dyn ByteStore>,
 }
@@ -50,8 +52,17 @@ impl fmt::Debug for ModuleContext<'_> {
             .field("current_kind", &self.current_kind)
             .field("refusals", &self.refusals)
             .field("keeps_produced_bytes", &self.store.is_some())
+            .field("signature_trust", &self.signature_trust)
             .finish_non_exhaustive()
     }
+}
+
+#[derive(Debug, Clone)]
+pub struct SignatureTrust {
+    pub rules: Rc<TrustingRules>,
+    pub moment: Option<SecondsSinceTheEpoch>,
+    pub work: WorkMeter,
+    pub memory: SignatureTrustMemory,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,6 +125,7 @@ impl<'s> ModuleContext<'s> {
             kept_beyond_without_a_live_room: 0,
             live_room: None,
             produced_bytes_held: produced_bytes_held.clone(),
+            signature_trust: None,
             decoder_history_held: decoder_history_held.clone(),
             store: None,
         }
@@ -136,6 +148,28 @@ impl<'s> ModuleContext<'s> {
             Some(store) => store.produce(),
             None => Err(StoreError::Refused(Limit::MostProducedBytesHeld)),
         }
+    }
+
+    pub fn produce_out_of_memory(&self) -> Result<Box<dyn Production>, StoreError> {
+        match self.store {
+            Some(store) => store.produce_out_of_memory(),
+            None => Err(StoreError::Refused(Limit::MostProducedBytesHeld)),
+        }
+    }
+
+    #[must_use]
+    pub fn with_signature_trust(mut self, signature_trust: Option<SignatureTrust>) -> Self {
+        self.signature_trust = signature_trust.map(Rc::new);
+        self
+    }
+
+    pub fn judging_trust_with(&mut self, signature_trust: Rc<SignatureTrust>) {
+        self.signature_trust = Some(signature_trust);
+    }
+
+    #[must_use]
+    pub fn signature_trust(&self) -> Option<&SignatureTrust> {
+        self.signature_trust.as_deref()
     }
 
     #[must_use]
@@ -179,6 +213,10 @@ impl<'s> ModuleContext<'s> {
 
     pub fn reached_silently(&mut self, limit: Limit) {
         self.record(Reached::Silently(limit));
+    }
+
+    pub fn trust_declined_for(&mut self, limit: Limit) {
+        self.record(Reached::DecliningTrust(limit));
     }
 
     fn record(&mut self, reached: Reached) {
@@ -369,7 +407,11 @@ impl<'s> ModuleContext<'s> {
     }
 
     fn room(&self) -> Room {
-        self.live_room.map_or(self.room, ScanRoom::room)
+        let room = self.live_room.map_or(self.room, ScanRoom::room);
+        Room {
+            scan_time_spent: room.scan_time_spent || self.work.ran_out(),
+            ..room
+        }
     }
 
     #[must_use]
