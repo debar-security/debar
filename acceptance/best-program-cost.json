@@ -4,5 +4,11 @@
     "calls": 487200007,
     "object-bytes": 304800026,
     "search": 224000030
+  },
+  "x86_64": {
+    "instructions": 334800082,
+    "calls": 532000026,
+    "object-bytes": 324000082,
+    "search": 209400012
   }
 }
