@@ -124,16 +124,31 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: ./in-toolchain cargo build --release --locked --bin debar
-      - name: Pack the program with its licence
+      - run: ./in-toolchain cargo build --release --locked --bin debar --bin debar-compiler
+      - name: Pack the programs with their licence
         run: |
           name="debar-$GITHUB_REF_NAME-linux-$ARCHITECTURE"
           commit_time="$(git log -1 --format=%ct)"
           mkdir -p "staging/$name" dist
-          cp target/release/debar COPYING "staging/$name/"
+          cp target/release/debar target/release/debar-compiler COPYING "staging/$name/"
           tar --create --directory staging --sort=name --mtime="@$commit_time" \
             --owner=0 --group=0 --numeric-owner --mode=u+rw,go+r,go-w "$name" \
             | gzip --no-name --best > "dist/$name.tar.gz"
+        env:
+          ARCHITECTURE: ${{ matrix.architecture }}
+      - name: The archive holds debar and the debar-compiler it runs to update
+        run: |
+          name="debar-$GITHUB_REF_NAME-linux-$ARCHITECTURE"
+          mkdir unpacked
+          tar --extract --gzip --file "dist/$name.tar.gz" --directory unpacked
+          missing=0
+          for program in debar debar-compiler; do
+            if [ ! -x "unpacked/$name/$program" ]; then
+              echo "::error::dist/$name.tar.gz holds no executable $name/$program."
+              missing=1
+            fi
+          done
+          exit "$missing"
         env:
           ARCHITECTURE: ${{ matrix.architecture }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -171,7 +186,7 @@ jobs:
             --verify-tag \
             --draft \
             --title "Debar $GITHUB_REF_NAME" \
-            --notes "Debar $GITHUB_REF_NAME for Linux on amd64 and arm64. Check a download against SHA256SUMS, and its build provenance with \`gh attestation verify <archive> --repo $GITHUB_REPOSITORY\`." \
+            --notes "Debar $GITHUB_REF_NAME for Linux on amd64 and arm64: each archive holds debar and the debar-compiler that debar update runs beside it. Check a download against SHA256SUMS, and its build provenance with \`gh attestation verify <archive> --repo $GITHUB_REPOSITORY\`." \
             dist/*.tar.gz dist/SHA256SUMS
         env:
           GH_TOKEN: ${{ github.token }}
