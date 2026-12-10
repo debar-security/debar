@@ -71,6 +71,7 @@ fn low_word(offset: u64) -> u32 {
 pub(crate) struct ReadThroughAWindow<'w, 'o> {
     object: &'w Object<'o>,
     window: Cell<Window>,
+    blocks_read: Cell<Vec<u64>>,
 }
 
 #[derive(Default)]
@@ -86,31 +87,26 @@ impl Window {
     }
 }
 
+const BLOCK_BYTES: u64 = 4096;
+const BLOCKS_IN_A_WORD: u64 = 64;
+
 impl<'w, 'o> ReadThroughAWindow<'w, 'o> {
     pub(crate) fn over(object: &'w Object<'o>) -> Self {
         Self {
             object,
             window: Cell::new(Window::default()),
+            blocks_read: Cell::new(Vec::new()),
         }
     }
 
-    fn read_into_the_window(
+    fn read_through(
         &self,
         window: &mut Window,
         offset: u64,
         into: &mut [u8],
     ) -> Result<(), InputError> {
-        if let Some(held) = window.holding(offset, into.len()) {
-            into.copy_from_slice(held);
-            return Ok(());
-        }
-        let left = self.object.length().saturating_sub(offset);
-        let length = usize::try_from(left).map_or(WINDOW_LENGTH, |left| left.min(WINDOW_LENGTH));
-        window.bytes.resize(length, 0);
-        window.start = offset;
-        if let Err(error) = self.object.read_at(offset, &mut window.bytes) {
-            window.bytes.clear();
-            return Err(error);
+        if window.holding(offset, into.len()).is_none() {
+            self.load_the_block_holding(window, offset)?;
         }
         match window.holding(offset, into.len()) {
             Some(held) => {
@@ -120,6 +116,49 @@ impl<'w, 'o> ReadThroughAWindow<'w, 'o> {
             None => self.object.read_at(offset, into),
         }
     }
+
+    fn load_the_block_holding(&self, window: &mut Window, offset: u64) -> Result<(), InputError> {
+        let block = offset / BLOCK_BYTES;
+        let start = block.saturating_mul(BLOCK_BYTES);
+        let left = self.object.length().saturating_sub(start);
+        let length = usize::try_from(left.min(BLOCK_BYTES)).unwrap_or(WINDOW_LENGTH);
+        window.bytes.resize(length, 0);
+        window.start = start;
+        let loaded = if self.read_before(block) {
+            self.object.read_again_at(start, &mut window.bytes)
+        } else {
+            self.object.read_at(start, &mut window.bytes)
+        };
+        if let Err(error) = loaded {
+            window.bytes.clear();
+            return Err(error);
+        }
+        self.mark_read(block);
+        Ok(())
+    }
+
+    fn read_before(&self, block: u64) -> bool {
+        let blocks = self.blocks_read.take();
+        let read = usize::try_from(block / BLOCKS_IN_A_WORD)
+            .ok()
+            .and_then(|word| blocks.get(word))
+            .is_some_and(|word| word & (1 << (block % BLOCKS_IN_A_WORD)) != 0);
+        self.blocks_read.set(blocks);
+        read
+    }
+
+    fn mark_read(&self, block: u64) {
+        let mut blocks = self.blocks_read.take();
+        if let Ok(word) = usize::try_from(block / BLOCKS_IN_A_WORD) {
+            if blocks.len() <= word {
+                blocks.resize(word.saturating_add(1), 0);
+            }
+            if let Some(bits) = blocks.get_mut(word) {
+                *bits |= 1 << (block % BLOCKS_IN_A_WORD);
+            }
+        }
+        self.blocks_read.set(blocks);
+    }
 }
 
 impl ObjectBytes for ReadThroughAWindow<'_, '_> {
@@ -128,19 +167,12 @@ impl ObjectBytes for ReadThroughAWindow<'_, '_> {
     }
 
     fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
-        if let Some(in_memory) = self.object.bytes_in_memory() {
-            return in_memory.read_at(offset, into);
-        }
         if into.len() > WINDOW_LENGTH {
             return self.object.read_at(offset, into);
         }
         let mut window = self.window.take();
-        let read = self.read_into_the_window(&mut window, offset, into);
+        let read = self.read_through(&mut window, offset, into);
         self.window.set(window);
         read
-    }
-
-    fn bytes_in_memory(&self) -> Option<&[u8]> {
-        self.object.bytes_in_memory()
     }
 }

@@ -10,6 +10,7 @@
 mod test_container;
 
 use std::cell::Cell;
+use std::sync::atomic::Ordering;
 
 use debar_formats::FormatModule;
 use debar_image::Image;
@@ -18,14 +19,18 @@ use debar_scan::{
     FormatModules, ScanReport, ScanSettings, SignaturePrograms, Unobserved, scan_with_modules,
 };
 use test_container::{
-    TEST_CONTAINER_MODULE, add_program_reading_every_byte, test_container_image_builder,
+    ContainerWriter, READS_OF_REGENERATED_PARTS, TEST_CONTAINER_MODULE,
+    add_program_reading_every_byte, add_program_reading_every_byte_backward_from,
+    test_container_image_builder,
 };
 
 const MODULES: &[&dyn FormatModule] = &[&TEST_CONTAINER_MODULE];
-const PROGRAM_NAME: &str = "Test.Program.ReadEveryByte";
-const TRIGGER: &[u8] = b"PROG";
+const FORWARD_NAME: &str = "Test.Program.ReadEveryByte";
+const BACKWARD_NAME: &str = "Test.Program.ReadEveryByteBackward";
+const FORWARD: &[u8] = b"PROG";
+const BACKWARD: &[u8] = b"BACK";
 const FILE_LENGTH: usize = 64 * 1024;
-const WINDOW_LENGTH: u64 = 4096;
+const BLOCKS: u64 = 16;
 
 struct CountedReads<'b> {
     bytes: &'b [u8],
@@ -43,51 +48,128 @@ impl ObjectBytes for CountedReads<'_> {
     }
 }
 
-fn file() -> Vec<u8> {
+fn file_triggering(trigger: &[u8]) -> Vec<u8> {
     let mut file = vec![b' '; FILE_LENGTH];
-    file[100..104].copy_from_slice(TRIGGER);
+    file[100..104].copy_from_slice(trigger);
     file
 }
 
-fn scanned(programs: SignaturePrograms) -> (ScanReport, u64) {
+fn image() -> Vec<u8> {
     let mut builder = test_container_image_builder().unwrap();
-    add_program_reading_every_byte(&mut builder, PROGRAM_NAME, TRIGGER).unwrap();
-    let image = builder.finish().unwrap();
+    add_program_reading_every_byte(&mut builder, FORWARD_NAME, FORWARD).unwrap();
+    add_program_reading_every_byte_backward_from(
+        &mut builder,
+        BACKWARD_NAME,
+        BACKWARD,
+        u32::try_from(FILE_LENGTH - 1).unwrap(),
+    )
+    .unwrap();
+    builder.finish().unwrap()
+}
+
+fn settings(programs: SignaturePrograms) -> ScanSettings<'static> {
+    ScanSettings {
+        programs,
+        ..ScanSettings::default()
+    }
+}
+
+fn scanned_from_a_file(file: &[u8], programs: SignaturePrograms) -> (ScanReport, u64) {
+    let image = image();
     let image = Image::open(&image).unwrap();
-    let file = file();
     let object = CountedReads {
-        bytes: &file,
+        bytes: file,
         reads: Cell::new(0),
     };
     let report = scan_with_modules(
         &image,
         &object,
-        &ScanSettings {
-            programs,
-            ..ScanSettings::default()
-        },
+        &settings(programs),
         FormatModules::new(MODULES),
         &mut Unobserved,
     );
     (report, object.reads.get())
 }
 
-#[test]
-fn a_program_reading_every_byte_of_an_object_not_in_memory_reads_it_a_window_at_a_time() {
-    let (with_the_run, reads_with_the_run) = scanned(SignaturePrograms::Run);
-    let (without, reads_without) = scanned(SignaturePrograms::NotRun);
-    let names: Vec<&str> = with_the_run
+fn scanned_in_memory(file: &[u8], programs: SignaturePrograms) -> ScanReport {
+    let image = image();
+    let image = Image::open(&image).unwrap();
+    scan_with_modules(
+        &image,
+        &file,
+        &settings(programs),
+        FormatModules::new(MODULES),
+        &mut Unobserved,
+    )
+}
+
+fn names(report: &ScanReport) -> Vec<&str> {
+    report
         .reported
         .iter()
         .map(|found| found.name.as_str())
-        .collect();
-    assert_eq!(names, [PROGRAM_NAME]);
-    let windows = u64::try_from(FILE_LENGTH).unwrap() / WINDOW_LENGTH;
-    assert_eq!(reads_with_the_run - reads_without, windows);
+        .collect()
+}
+
+#[test]
+fn a_program_reading_every_byte_of_an_object_not_in_memory_reads_each_block_once() {
+    let file = file_triggering(FORWARD);
+    let (with_the_run, reads_with_the_run) = scanned_from_a_file(&file, SignaturePrograms::Run);
+    let (without, reads_without) = scanned_from_a_file(&file, SignaturePrograms::NotRun);
+    assert_eq!(names(&with_the_run), [FORWARD_NAME]);
+    assert_eq!(reads_with_the_run - reads_without, BLOCKS);
     let program_work = u64::try_from(FILE_LENGTH).unwrap() * 6;
     assert!(
-        with_the_run.work_spent - without.work_spent >= program_work / 5,
+        with_the_run.work_spent - without.work_spent >= program_work / 3,
         "{} units more",
         with_the_run.work_spent - without.work_spent
     );
+}
+
+#[test]
+fn a_program_walking_backward_over_an_object_not_in_memory_reads_each_block_once() {
+    let file = file_triggering(BACKWARD);
+    let (with_the_run, reads_with_the_run) = scanned_from_a_file(&file, SignaturePrograms::Run);
+    let (_, reads_without) = scanned_from_a_file(&file, SignaturePrograms::NotRun);
+    assert_eq!(names(&with_the_run), [BACKWARD_NAME]);
+    assert_eq!(reads_with_the_run - reads_without, BLOCKS);
+}
+
+#[test]
+fn a_programs_reads_cost_the_same_scan_time_whether_or_not_its_object_is_in_memory() {
+    for trigger in [FORWARD, BACKWARD] {
+        let file = file_triggering(trigger);
+        let from_a_file = scanned_from_a_file(&file, SignaturePrograms::Run)
+            .0
+            .work_spent
+            - scanned_from_a_file(&file, SignaturePrograms::NotRun)
+                .0
+                .work_spent;
+        let in_memory = scanned_in_memory(&file, SignaturePrograms::Run).work_spent
+            - scanned_in_memory(&file, SignaturePrograms::NotRun).work_spent;
+        assert_eq!(in_memory, from_a_file);
+    }
+}
+
+#[test]
+fn a_program_walking_backward_over_a_regenerated_part_reads_each_block_once() {
+    let part = file_triggering(BACKWARD);
+    let container = ContainerWriter::new().regenerated(&part).end().finish();
+    let image = image();
+    let image = Image::open(&image).unwrap();
+    let reads_under = |programs| {
+        READS_OF_REGENERATED_PARTS.store(0, Ordering::Relaxed);
+        let report = scan_with_modules(
+            &image,
+            &container.as_slice(),
+            &settings(programs),
+            FormatModules::new(MODULES),
+            &mut Unobserved,
+        );
+        (report, READS_OF_REGENERATED_PARTS.load(Ordering::Relaxed))
+    };
+    let (with_the_run, reads_with_the_run) = reads_under(SignaturePrograms::Run);
+    let (_, reads_without) = reads_under(SignaturePrograms::NotRun);
+    assert_eq!(names(&with_the_run), [BACKWARD_NAME]);
+    assert_eq!(reads_with_the_run - reads_without, BLOCKS);
 }

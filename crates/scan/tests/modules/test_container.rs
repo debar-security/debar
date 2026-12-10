@@ -20,6 +20,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 pub static READS_GOING_BACK: AtomicU64 = AtomicU64::new(0);
 pub static ONE_BYTE_READS_DONE: AtomicU64 = AtomicU64::new(0);
+pub static READS_OF_REGENERATED_PARTS: AtomicU64 = AtomicU64::new(0);
 
 pub const TEST_CONTAINER: ObjectKind = ObjectKind::Xar;
 pub const FOUND_TEST_CONTAINER: ObjectKind = ObjectKind::SelfExtracting;
@@ -413,6 +414,7 @@ impl ObjectBytes for ReadsCounted {
 
     fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
         self.bytes.as_slice().read_at(offset, into)?;
+        READS_OF_REGENERATED_PARTS.fetch_add(1, Ordering::Relaxed);
         if offset < self.furthest_read.get() {
             READS_GOING_BACK.fetch_add(1, Ordering::Relaxed);
         }
@@ -494,6 +496,90 @@ const A_READ_THAT_FAILS: u64 = 0xffff_ffff;
 
 fn program_constant(index: u32) -> Operand {
     Operand::Frame(PROGRAM_CONSTANTS_AT.saturating_add(index.saturating_mul(8)))
+}
+
+fn reading_backward_then_naming(name: &str, last_offset: u32) -> ProgramBody {
+    let mut globals = vec![0u8; 8];
+    globals.extend_from_slice(name.as_bytes());
+    globals.push(0);
+    let length = |bytes: usize| u32::try_from(bytes).unwrap_or(u32::MAX);
+    let constants = vec![
+        u64::from(last_offset),
+        0,
+        1,
+        (u64::from(PROGRAM_GLOBALS.cast_unsigned()) << 32) | u64::from(PROGRAM_NAME_AT),
+        u64::from(length(name.len())),
+    ];
+    let frame_bytes =
+        PROGRAM_CONSTANTS_AT.saturating_add(length(constants.len()).saturating_mul(8));
+    let word = |value: Operand| Argument {
+        value,
+        width: Width::Word,
+        to: 0,
+    };
+    ProgramBody {
+        globals: ProgramGlobals {
+            length: length(globals.len()),
+            spans: vec![GlobalSpan {
+                offset: 0,
+                bytes: globals,
+            }],
+        },
+        functions: vec![ProgramFunction {
+            frame_bytes,
+            constants_at: PROGRAM_CONSTANTS_AT,
+            constants,
+            instructions: vec![
+                ProgramInstruction::Copy {
+                    width: Width::Word,
+                    destination: 0,
+                    source: program_constant(0),
+                },
+                ProgramInstruction::Host {
+                    call: HostCall::ObjectByteAt,
+                    width: Width::Word,
+                    destination: 8,
+                    arguments: ArgumentRange { first: 0, count: 1 },
+                },
+                ProgramInstruction::Compare {
+                    comparison: Comparison::Equal,
+                    width: Width::Word,
+                    destination: 12,
+                    left: Operand::Frame(0),
+                    right: program_constant(1),
+                },
+                ProgramInstruction::Branch {
+                    condition: Operand::Frame(12),
+                    if_set: 6,
+                    if_clear: 4,
+                },
+                ProgramInstruction::Arithmetic {
+                    operation: Arithmetic::Subtract,
+                    width: Width::Word,
+                    destination: 0,
+                    left: Operand::Frame(0),
+                    right: program_constant(2),
+                },
+                ProgramInstruction::Jump { to: 1 },
+                ProgramInstruction::Host {
+                    call: HostCall::ReportDetection,
+                    width: Width::Word,
+                    destination: 8,
+                    arguments: ArgumentRange { first: 1, count: 2 },
+                },
+                ProgramInstruction::ReturnNothing,
+            ],
+            arguments: vec![
+                word(Operand::Frame(0)),
+                Argument {
+                    value: program_constant(3),
+                    width: Width::Double,
+                    to: 0,
+                },
+                word(program_constant(4)),
+            ],
+        }],
+    }
 }
 
 fn reading_every_byte_then_naming(name: &str) -> ProgramBody {
@@ -582,6 +668,27 @@ pub fn add_program_reading_every_byte(
     name: &str,
     trigger: &[u8],
 ) -> Result<(), BuildError> {
+    add_triggered_program(builder, reading_every_byte_then_naming(name), trigger)
+}
+
+pub fn add_program_reading_every_byte_backward_from(
+    builder: &mut ImageBuilder,
+    name: &str,
+    trigger: &[u8],
+    last_offset: u32,
+) -> Result<(), BuildError> {
+    add_triggered_program(
+        builder,
+        reading_backward_then_naming(name, last_offset),
+        trigger,
+    )
+}
+
+fn add_triggered_program(
+    builder: &mut ImageBuilder,
+    body: ProgramBody,
+    trigger: &[u8],
+) -> Result<(), BuildError> {
     builder.set_program_rules(ProgramRules {
         pointers: PointerNumbering {
             globals: PROGRAM_GLOBALS,
@@ -599,12 +706,12 @@ pub fn add_program_reading_every_byte(
         },
     });
     let program = builder.add_signature_program(SignatureProgram {
-        identifier: "reading-every-byte.cbc".to_owned(),
+        identifier: format!("reading-{}.cbc", String::from_utf8_lossy(trigger)),
         kind: ProgramKind::Logical,
         from_signed_container: true,
         triggered: true,
         proven_inert: false,
-        body: Some(reading_every_byte_then_naming(name)),
+        body: Some(body),
     })?;
     builder.add_logical_signature(&LogicalSignature {
         outcome: LogicalOutcome::RunProgram(program),
