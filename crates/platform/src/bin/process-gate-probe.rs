@@ -296,7 +296,7 @@ fn confined_scanner(
         "copy the image: {}",
         copied_while_confined(&the_image, copies)
     ));
-    let spilled = private.join("spilled");
+    let spilled = private.path().join("spilled");
     attempt(
         "make a file in the private spill directory",
         std::fs::File::create_new(&spilled),
@@ -423,7 +423,7 @@ fn confined_over_the_spill(
         "make a directory in the spill directory",
         std::fs::create_dir(spill.join("made-directory")),
     )?;
-    let spilled = private.join("spilled");
+    let spilled = private.path().join("spilled");
     attempt(
         "make a file in the private spill directory",
         std::fs::File::create_new(&spilled),

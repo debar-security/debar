@@ -3,6 +3,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::ProcessError;
+use crate::spill::PrivateSpillDirectory;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MissingFilter {
@@ -26,7 +27,7 @@ pub enum ConfinementInForce {
 #[derive(Debug, Clone, Copy)]
 pub struct ScannerReach<'paths> {
     pub image_directory: &'paths Path,
-    pub private_spill_directory: Option<&'paths Path>,
+    pub private_spill_directory: Option<&'paths PrivateSpillDirectory>,
     pub named: &'paths [PathBuf],
     pub inherited: &'paths InheritedDescriptors,
     pub confinement_required: bool,
@@ -339,7 +340,7 @@ mod on_linux {
                     .map_err(failed("allow reading the image's directory"))?;
                 if let Some(private) = reach.private_spill_directory {
                     ruleset
-                        .allow_spilling_beneath(private)
+                        .allow_spilling_beneath_the_held(private.held())
                         .map_err(failed("allow spilling into the private spill directory"))?;
                 }
                 for path in reach.named {

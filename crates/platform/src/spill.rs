@@ -5,6 +5,7 @@ mod sealing;
 mod spill_file;
 
 use std::fmt;
+use std::fs::File;
 use std::io;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
@@ -47,6 +48,31 @@ struct State {
     only_made_ahead: Option<NotMadeAhead>,
 }
 
+#[derive(Debug)]
+pub struct PrivateSpillDirectory {
+    path: PathBuf,
+    held: File,
+}
+
+impl PrivateSpillDirectory {
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub(crate) fn held(&self) -> &File {
+        &self.held
+    }
+
+    fn of(directory: &PrivateDirectory) -> Result<Self, SpillSetupError> {
+        let path = directory.path().to_path_buf();
+        match directory.descriptor().held_again() {
+            Ok(held) => Ok(Self { path, held }),
+            Err(reason) => Err(SpillSetupError::HoldDirectory { path, reason }),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NotMadeAhead {
     shortage: Option<Shortage>,
@@ -72,17 +98,18 @@ impl Spill {
         self.file_for_a_scan().map(drop)
     }
 
-    pub fn make_the_private_directory(&self) -> Result<PathBuf, SpillSetupError> {
+    pub fn make_the_private_directory(&self) -> Result<PrivateSpillDirectory, SpillSetupError> {
         let mut state = self.state();
         if let Some(set_up) = state.set_up.as_ref().or(state.made_ahead.as_ref()) {
-            return Ok(set_up.directory.path().to_path_buf());
+            return PrivateSpillDirectory::of(&set_up.directory);
         }
         let made = PrivateDirectory::make_in(&self.made_in).and_then(|directory| {
             let swept = directory.sweep_the_others()?;
-            Ok(SetUp { directory, swept })
+            let held = PrivateSpillDirectory::of(&directory)?;
+            Ok((SetUp { directory, swept }, held))
         });
         match made {
-            Ok(made) => {
+            Ok((made, held)) => {
                 let path = made.directory.path().to_path_buf();
                 state.made_ahead = Some(made);
                 state.only_made_ahead = Some(NotMadeAhead {
@@ -92,7 +119,7 @@ impl Spill {
                         path.display()
                     ),
                 });
-                Ok(path)
+                Ok(held)
             }
             Err(error) => {
                 state.only_made_ahead = Some(NotMadeAhead {
@@ -267,6 +294,10 @@ pub enum SpillSetupError {
         because: NotTrustedBecause,
     },
     NotMadeAhead(NotMadeAhead),
+    HoldDirectory {
+        path: PathBuf,
+        reason: io::Error,
+    },
 }
 
 impl SpillSetupError {
@@ -278,6 +309,7 @@ impl SpillSetupError {
     pub fn shortage(&self) -> Option<Shortage> {
         match self {
             Self::MakeDirectory { reason, .. }
+            | Self::HoldDirectory { reason, .. }
             | Self::Lock { reason, .. }
             | Self::Sweep { reason, .. }
             | Self::SpillFile { reason, .. }
@@ -313,6 +345,11 @@ impl fmt::Display for SpillSetupError {
             Self::MakeDirectory { path, reason } => write!(
                 formatter,
                 "cannot make the private spill directory {}: {reason}",
+                path.display()
+            ),
+            Self::HoldDirectory { path, reason } => write!(
+                formatter,
+                "cannot hold the private spill directory {} open for the confinement's rules: {reason}",
                 path.display()
             ),
             Self::NoUnusedName { spill_directory } => write!(
@@ -442,6 +479,40 @@ mod tests {
         std::fs::create_dir(&missing).unwrap();
         assert!(spill.file_for_a_scan().is_ok());
         assert!(spill.private_directory().is_some());
+    }
+
+    fn identity(metadata: &std::fs::Metadata) -> (u64, u64) {
+        use std::os::unix::fs::MetadataExt as _;
+        (metadata.dev(), metadata.ino())
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri cannot open a directory by its descriptor")]
+    fn the_private_directory_handed_to_confinement_is_the_one_made_and_locked_whatever_its_path_now_names()
+     {
+        let (directory, spill) = spill_in("held-for-confinement", NonZeroUsize::MIN);
+        let handed = spill.make_the_private_directory().unwrap();
+        let made = identity(
+            &spill
+                .state()
+                .made_ahead
+                .as_ref()
+                .unwrap()
+                .directory
+                .descriptor()
+                .metadata()
+                .unwrap(),
+        );
+        assert_eq!(identity(&handed.held().metadata().unwrap()), made);
+
+        std::fs::rename(handed.path(), directory.join("moved-aside")).unwrap();
+        std::fs::create_dir(handed.path()).unwrap();
+        let put_in_its_place = identity(&std::fs::metadata(handed.path()).unwrap());
+
+        assert_ne!(put_in_its_place, made);
+        assert_eq!(identity(&handed.held().metadata().unwrap()), made);
+        let handed_again = spill.make_the_private_directory().unwrap();
+        assert_eq!(identity(&handed_again.held().metadata().unwrap()), made);
     }
 
     #[test]

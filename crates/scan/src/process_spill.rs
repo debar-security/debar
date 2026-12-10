@@ -1,8 +1,8 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
 use debar_formats::StoreFault;
-use debar_platform::spill::{Spill, SpillFile, SpillSetupError};
+use debar_platform::spill::{PrivateSpillDirectory, Spill, SpillFile, SpillSetupError};
 use debar_platform::threads::{ThreadCount, cores_available};
 
 pub const DEFAULT_SPILL_DIRECTORY: &str = "/var/tmp";
@@ -27,7 +27,7 @@ impl ProcessSpill {
         })
     }
 
-    pub fn make_the_private_directory(&self) -> Result<PathBuf, SpillSetupError> {
+    pub fn make_the_private_directory(&self) -> Result<PrivateSpillDirectory, SpillSetupError> {
         self.spill.make_the_private_directory()
     }
 

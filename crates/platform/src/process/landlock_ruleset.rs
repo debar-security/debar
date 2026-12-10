@@ -93,8 +93,8 @@ impl LandlockRuleset {
         self.allow_beneath(folder, WRITING)
     }
 
-    pub(super) fn allow_spilling_beneath(&mut self, folder: &Path) -> io::Result<()> {
-        self.allow_beneath(folder, SPILLING)
+    pub(super) fn allow_spilling_beneath_the_held(&mut self, folder: &File) -> io::Result<()> {
+        self.allow_on(folder, SPILLING)
     }
 
     pub(super) fn allow_reading_what_is_at(&mut self, path: &Path) -> io::Result<()> {

@@ -502,7 +502,7 @@ fn confine_the_scan(
     };
     let reach = ScannerReach {
         image_directory: &image_directory,
-        private_spill_directory: private_spill_directory.as_deref(),
+        private_spill_directory: private_spill_directory.as_ref(),
         named: paths,
         inherited,
         confinement_required: process.confinement_required,
