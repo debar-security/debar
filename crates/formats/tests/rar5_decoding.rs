@@ -17,8 +17,10 @@ use std::rc::Rc;
 use debar_formats::{
     ByteStore, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA, DecoderHistoryHeld,
     FormatModule, Limit, ModuleContext, ModuleError, ModuleOutput, Object, PartBytes,
-    ProducedBytesHeld, Production, RAR_ARCHIVES, Reached, Room, StoreError,
+    ProducedBytesHeld, Production, RAR_ARCHIVES, Reached, Room, StoreError, StoreFault,
 };
+
+const PENDING_FAULT: StoreFault = StoreFault::BoundExceeded { kept_bound: 0 };
 use debar_image::ObjectKind;
 use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
@@ -60,6 +62,10 @@ impl Production for Kept {
 
     fn length(&self) -> u64 {
         self.0.as_slice().length()
+    }
+
+    fn kept_whole(&self) -> Result<(), &StoreFault> {
+        Ok(())
     }
 
     fn finished(self: Box<Self>) -> Rc<dyn ObjectBytes> {
@@ -153,7 +159,9 @@ fn refusals(context: ModuleContext<'_>) -> Vec<Limit> {
         .into_refusals()
         .into_iter()
         .map(|reached| match reached {
-            Reached::Alerting(limit) | Reached::Silently(limit) => limit,
+            Reached::Alerting(limit)
+            | Reached::Silently(limit)
+            | Reached::DecliningTrust(limit) => limit,
         })
         .collect()
 }
@@ -1430,6 +1438,14 @@ impl Production for FaultedProduction {
         0
     }
 
+    fn kept_whole(&self) -> Result<(), &StoreFault> {
+        if self.fault_pending {
+            Err(&PENDING_FAULT)
+        } else {
+            Ok(())
+        }
+    }
+
     fn finished(self: Box<Self>) -> Rc<dyn ObjectBytes> {
         if self.fault_pending {
             self.faults_recorded.set(self.faults_recorded.get() + 1);
@@ -1877,6 +1893,10 @@ impl Production for RefusedPast {
 
     fn finished(self: Box<Self>) -> Rc<dyn ObjectBytes> {
         Rc::new(Kept(self.kept))
+    }
+
+    fn kept_whole(&self) -> Result<(), &StoreFault> {
+        Ok(())
     }
 }
 

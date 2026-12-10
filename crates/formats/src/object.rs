@@ -36,7 +36,7 @@ impl<'o> Object<'o> {
     }
 
     #[must_use]
-    pub fn kept(bytes: Rc<dyn ObjectBytes>, work: WorkMeter) -> Self {
+    pub fn kept(bytes: Rc<dyn ObjectBytes + 'o>, work: WorkMeter) -> Self {
         Self::whole(bytes, Source::Positional, work)
     }
 
@@ -92,6 +92,17 @@ impl<'o> Object<'o> {
             length,
             work: self.work.clone(),
         })
+    }
+
+    #[must_use]
+    pub fn read_again_on(&self, work: WorkMeter) -> Self {
+        Self {
+            whole: Rc::new(ReadAgain(Rc::clone(&self.whole))),
+            source: self.source,
+            start: self.start,
+            length: self.length,
+            work,
+        }
     }
 
     #[must_use]
@@ -201,5 +212,29 @@ impl ObjectBytes for Shared {
 
     fn bytes_in_memory(&self) -> Option<&[u8]> {
         Some(self.0.as_slice())
+    }
+}
+
+struct ReadAgain<'o>(Rc<dyn ObjectBytes + 'o>);
+
+impl ObjectBytes for ReadAgain<'_> {
+    fn length(&self) -> u64 {
+        self.0.length()
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.0.read_again_at(offset, into)
+    }
+
+    fn read_again_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.0.read_again_at(offset, into)
+    }
+
+    fn start_over(&self) {
+        self.0.start_over();
+    }
+
+    fn bytes_in_memory(&self) -> Option<&[u8]> {
+        self.0.bytes_in_memory()
     }
 }
