@@ -1,0 +1,116 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release-check:
+    name: cargo xtask release-check
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The tagged commit is in main
+        run: |
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD
+      - run: ./in-toolchain cargo xtask release-check
+
+  check:
+    name: cargo xtask check (${{ matrix.runner }})
+    strategy:
+      fail-fast: true
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Fetch the pinned databases
+        run: crates/clamav-signatures/fetch-pinned-databases target/pinned-databases
+      - run: ./in-toolchain cargo xtask check
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  build:
+    name: build (linux ${{ matrix.architecture }})
+    needs: [release-check, check]
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            architecture: amd64
+          - runner: ubuntu-24.04-arm
+            architecture: arm64
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: ./in-toolchain cargo build --release --locked --bin debar
+      - name: Pack the program with its licence
+        run: |
+          name="debar-$GITHUB_REF_NAME-linux-$ARCHITECTURE"
+          commit_time="$(git log -1 --format=%ct)"
+          mkdir -p "staging/$name" dist
+          cp target/release/debar COPYING "staging/$name/"
+          tar --create --directory staging --sort=name --mtime="@$commit_time" \
+            --owner=0 --group=0 --numeric-owner --mode=u+rw,go+r,go-w "$name" \
+            | gzip --no-name --best > "dist/$name.tar.gz"
+        env:
+          ARCHITECTURE: ${{ matrix.architecture }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-linux-${{ matrix.architecture }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  draft-release:
+    name: draft the release
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write # creates the draft release and uploads its files
+      id-token: write # signs the build provenance through Sigstore
+      attestations: write # records the build provenance for each archive
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-linux-*
+          path: dist
+          merge-multiple: true
+      - name: Write the digests
+        working-directory: dist
+        run: sha256sum -- *.tar.gz > SHA256SUMS
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*.tar.gz
+      - name: Create the draft release
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            --repo "$GITHUB_REPOSITORY" \
+            --verify-tag \
+            --draft \
+            --title "Debar $GITHUB_REF_NAME" \
+            --notes "Debar $GITHUB_REF_NAME for Linux on amd64 and arm64. Check a download against SHA256SUMS, and its build provenance with \`gh attestation verify <archive> --repo $GITHUB_REPOSITORY\`." \
+            dist/*.tar.gz dist/SHA256SUMS
+        env:
+          GH_TOKEN: ${{ github.token }}
