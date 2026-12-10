@@ -6,8 +6,8 @@ use debar_image::{
     BuildError, Category, CertificateRule, ContainerSignature, DatabaseRecord, HashEntryId,
     HashPurpose, HashSignature, IconGroups, ImageBuilder, LogicalOutcome, LogicalSignature,
     MagicTable, MaskedByte, PartMemory, Pattern, PatternElement, PatternOutcome, PatternSignature,
-    Placement, ProgramKind, ReportWindows, SignatureGroup, SignatureProgram, TextNormalisation,
-    TypeFinding, UnwantedCategory, UrlRule,
+    Placement, ProgramKind, ProgramProofBounds, ReportWindows, SignatureGroup, SignatureProgram,
+    TextNormalisation, TypeFinding, UnwantedCategory, UrlRule,
 };
 
 use crate::account::{Account, FileAccount, LineOutcome, ProgramAccount, ProgramReadiness};
@@ -28,6 +28,7 @@ use crate::icon_lines::{self, MalformedIconLine, ReadIconLine};
 use crate::ignore_list::IgnoreList;
 use crate::line_text::{lines, without_line_ending};
 use crate::logical_lines::{self, MalformedLogicalLine, ReadLogicalLine};
+use crate::program_inertness::{self, DatabaseProofSteps};
 use crate::program_lowering::{self, Lowering};
 use crate::program_text::{
     MalformedProgram, ParsedProgram, ProgramSkip, ReadProgram, read_program,
@@ -402,6 +403,14 @@ pub fn compile(
     files: &[DatabaseFile<'_>],
     image: &mut ImageBuilder,
 ) -> Result<Account, DatabaseError> {
+    compile_within(files, image, ProgramProofBounds::DEFAULT)
+}
+
+pub fn compile_within(
+    files: &[DatabaseFile<'_>],
+    image: &mut ImageBuilder,
+    proof_bounds: ProgramProofBounds,
+) -> Result<Account, DatabaseError> {
     for group in GROUPS_MATCHED_AGAINST_NORMALISED_TEXT {
         image.match_group_against_normalised_text(group);
     }
@@ -434,6 +443,8 @@ pub fn compile(
         icon_groups: None,
         url_rules: Vec::new(),
         startup_program_loaded: false,
+        proof_steps: BTreeMap::new(),
+        proof_bounds,
     };
     for (file, kind) in databases {
         match kind {
@@ -484,6 +495,8 @@ struct Loader<'i> {
     icon_groups: Option<IconGroups>,
     url_rules: Vec<UrlRule>,
     startup_program_loaded: bool,
+    proof_steps: BTreeMap<String, DatabaseProofSteps>,
+    proof_bounds: ProgramProofBounds,
 }
 
 #[derive(Clone, Copy)]
@@ -1191,9 +1204,20 @@ impl Loader<'_> {
         triggered: bool,
     ) -> Result<debar_image::SignatureProgramId, DatabaseError> {
         let identifier = source.member.unwrap_or(source.file).to_owned();
+        let database_steps = self
+            .proof_steps
+            .entry(source.file_name())
+            .or_insert_with(|| DatabaseProofSteps::for_one_database(&self.proof_bounds));
+        let proven_inert =
+            program_inertness::proven_inert(parsed, &self.proof_bounds, database_steps);
         let (body, readiness) = match program_lowering::lower(parsed, triggered) {
             Lowering::Runnable(body) => (Some(body), ProgramReadiness::Runnable),
             Lowering::NotYetRunnable(needs) => (None, ProgramReadiness::NotYetRunnable(needs)),
+        };
+        let readiness = if proven_inert {
+            ProgramReadiness::Inert
+        } else {
+            readiness
         };
         self.image
             .set_program_rules(program_lowering::program_rules());
@@ -1204,6 +1228,7 @@ impl Loader<'_> {
                 kind: parsed.kind,
                 from_signed_container: source.signed,
                 triggered,
+                proven_inert,
                 body,
             })
             .map_err(DatabaseError::Image)?;

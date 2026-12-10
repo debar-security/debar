@@ -49,6 +49,9 @@ pub struct UpdateSettings {
     pub image_size: u64,
     pub keep_previous: u64,
     pub confinement_required: bool,
+    pub program_proof_values: u64,
+    pub program_proof_steps: u64,
+    pub program_proof_database_steps: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

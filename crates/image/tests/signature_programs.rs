@@ -403,6 +403,7 @@ fn program(seed: &mut Seeded) -> SignatureProgram {
         kind: seed.pick(&ProgramKind::ALL),
         from_signed_container: seed.below(2) == 1,
         triggered: seed.below(2) == 1,
+        proven_inert: seed.below(2) == 1,
         body: (seed.below(4) != 0).then(|| ProgramBody {
             globals: globals(seed),
             functions,
@@ -422,6 +423,7 @@ fn read_back(programs: &[SignatureProgram]) -> Vec<SignatureProgram> {
                 kind: record.kind,
                 from_signed_container: record.from_signed_container,
                 triggered: record.triggered,
+                proven_inert: record.proven_inert,
                 body: record.body.map(|body| ProgramBody {
                     globals: ProgramGlobals {
                         length: body.globals.length,
@@ -477,6 +479,7 @@ fn returning_operand(operand: Operand) -> SignatureProgram {
         kind: ProgramKind::Logical,
         from_signed_container: false,
         triggered: true,
+        proven_inert: false,
         body: Some(ProgramBody {
             globals: ProgramGlobals {
                 length: 0,
@@ -541,7 +544,7 @@ fn two_function_section() -> (Vec<u8>, usize) {
         usize::try_from(u32::from_le_bytes(section[4..8].try_into().unwrap())).unwrap();
     let program_record = rules_record.checked_add(12).unwrap();
     let identifier = "edge.cbc".len().checked_add(4).unwrap();
-    let kind_and_flags = 4;
+    let kind_and_flags = 5;
     let globals_length = 4;
     let empty_span_table = 8;
     let function_count = 4;
@@ -752,6 +755,50 @@ fn an_image_whose_program_framing_is_damaged_is_refused_when_opened() {
         Image::open(&image),
         Err(ImageError::CarriedSectionMalformed(_))
     ));
+}
+
+#[test]
+fn the_index_lists_each_triggerless_hook_program_not_proven_inert() {
+    let program = |identifier: &str, kind, triggered, proven_inert| SignatureProgram {
+        identifier: identifier.to_owned(),
+        kind,
+        from_signed_container: true,
+        triggered,
+        proven_inert,
+        body: None,
+    };
+    let mut builder = ImageBuilder::new();
+    builder.set_program_rules(rules());
+    for added in [
+        program("triggerless-pdf-hook.cbc", ProgramKind::Pdf, false, false),
+        program("inert-pdf-hook.cbc", ProgramKind::Pdf, false, true),
+        program("triggered-pdf-hook.cbc", ProgramKind::Pdf, true, false),
+        program("logical.cbc", ProgramKind::Logical, true, false),
+        program("startup.cbc", ProgramKind::Startup, false, false),
+        program(
+            "triggerless-every-object-hook.cbc",
+            ProgramKind::BeforeClassification,
+            false,
+            false,
+        ),
+    ] {
+        builder.add_signature_program(added).unwrap();
+    }
+    let image = builder.finish().unwrap();
+    let opened = Image::open(&image).unwrap();
+    let index = opened.program_index().unwrap();
+    let listed: Vec<&str> = index
+        .triggerless_hooks_not_proven_inert()
+        .map(|program| program.identifier)
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            "triggerless-pdf-hook.cbc",
+            "triggerless-every-object-hook.cbc"
+        ]
+    );
+    assert!(index.program(SignatureProgramId(1)).unwrap().proven_inert);
 }
 
 #[test]

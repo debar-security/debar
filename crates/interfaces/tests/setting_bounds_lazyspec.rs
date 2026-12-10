@@ -4935,6 +4935,7 @@ fn add_the_program_an_icon_signature_triggers(builder: &mut ImageBuilder) {
             kind: ProgramKind::Logical,
             from_signed_container: true,
             triggered: true,
+            proven_inert: false,
             body: None,
         })
         .unwrap();

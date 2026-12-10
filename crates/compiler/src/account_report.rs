@@ -194,10 +194,16 @@ fn programs_report(programs: &[ProgramAccount], carrying_code: &[bool]) -> Value
             .copied()
             .unwrap_or(false)
     };
-    let runnable = programs
-        .iter()
-        .filter(|program| program.readiness == ProgramReadiness::Runnable)
-        .count();
+    let in_state = |state: fn(&ProgramReadiness) -> bool| {
+        programs
+            .iter()
+            .filter(|program| state(&program.readiness))
+            .count()
+    };
+    let runnable = in_state(|readiness| *readiness == ProgramReadiness::Runnable);
+    let inert = in_state(|readiness| *readiness == ProgramReadiness::Inert);
+    let not_yet_runnable =
+        in_state(|readiness| matches!(readiness, ProgramReadiness::NotYetRunnable(_)));
     let listed: Vec<Value> = programs
         .iter()
         .map(|program| match &program.readiness {
@@ -214,11 +220,18 @@ fn programs_report(programs: &[ProgramAccount], carrying_code: &[bool]) -> Value
                 "awaits": needs.iter().map(|need| need_name(*need)).collect::<Vec<_>>(),
                 "code_in_image": code_in_image(program),
             }),
+            ProgramReadiness::Inert => json!({
+                "container": program.container,
+                "identifier": program.identifier,
+                "state": "inert",
+                "code_in_image": code_in_image(program),
+            }),
         })
         .collect();
     json!({
         "runnable": runnable,
-        "not_yet_runnable": programs.len().saturating_sub(runnable),
+        "not_yet_runnable": not_yet_runnable,
+        "inert": inert,
         "programs": listed,
     })
 }
@@ -377,6 +390,7 @@ mod tests {
                 kind: ProgramKind::Logical,
                 from_signed_container: false,
                 triggered: true,
+                proven_inert: false,
                 body: None,
             })
             .unwrap();
@@ -475,5 +489,28 @@ mod tests {
         assert_eq!(listed[0]["code_in_image"], false);
         assert_eq!(listed[1]["container"], "second.cvd");
         assert_eq!(listed[1]["code_in_image"], true);
+    }
+
+    #[test]
+    fn a_program_proven_inert_is_counted_and_listed_as_inert() {
+        let account = |record, readiness| ProgramAccount {
+            container: "bytecode.cvd".to_owned(),
+            identifier: format!("{record}.cbc"),
+            image_program: SignatureProgramId(record),
+            readiness,
+        };
+        let programs = [
+            account(0, ProgramReadiness::Runnable),
+            account(
+                1,
+                ProgramReadiness::NotYetRunnable(vec![ProgramNeed::HookPoint(ProgramKind::Pdf)]),
+            ),
+            account(2, ProgramReadiness::Inert),
+        ];
+        let report = programs_report(&programs, &[true, false, false]);
+        assert_eq!(report["runnable"], 1);
+        assert_eq!(report["not_yet_runnable"], 1);
+        assert_eq!(report["inert"], 1);
+        assert_eq!(report["programs"][2]["state"], "inert");
     }
 }
