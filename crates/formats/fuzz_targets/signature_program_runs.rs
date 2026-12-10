@@ -287,6 +287,7 @@ fn fuzzed(data: &[u8]) {
         kind: ProgramKind::Logical,
         from_signed_container: false,
         triggered: true,
+        proven_inert: false,
         body: Some(ProgramBody {
             globals,
             functions: vec![first, second],

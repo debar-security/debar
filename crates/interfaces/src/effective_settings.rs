@@ -2,7 +2,10 @@ use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use debar_image::{DECLARED_LENGTH_PREFIX_BYTES, declared_image_length};
+use debar_image::{
+    DECLARED_LENGTH_PREFIX_BYTES, DEFAULT_PROGRAM_PROOF_DATABASE_STEPS,
+    DEFAULT_PROGRAM_PROOF_STEPS, DEFAULT_PROGRAM_PROOF_VALUES, declared_image_length,
+};
 use debar_matching::UnwantedCategories;
 use debar_platform::filesystem::{BoundedReadError, read_file_of_at_most};
 use debar_platform::mapped_file::{DeclaredLength, MappingRules};
@@ -146,7 +149,10 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | SettingId::DownloadSize
             | SettingId::DownloadTime
             | SettingId::ImageSize
-            | SettingId::KeepPrevious,
+            | SettingId::KeepPrevious
+            | SettingId::ProgramProofValues
+            | SettingId::ProgramProofSteps
+            | SettingId::ProgramProofDatabaseSteps,
             _,
         ) => {}
     }
@@ -173,6 +179,13 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
             update.download_size = amount.limit().unwrap_or(LARGEST_DOWNLOAD_SIZE);
         }
         (SettingId::KeepPrevious, Value::Count(count)) => update.keep_previous = count,
+        (SettingId::ProgramProofValues, Value::Count(count)) => {
+            update.program_proof_values = count;
+        }
+        (SettingId::ProgramProofSteps, Value::Count(count)) => update.program_proof_steps = count,
+        (SettingId::ProgramProofDatabaseSteps, Value::Count(count)) => {
+            update.program_proof_database_steps = count;
+        }
         (SettingId::ImageSize, Value::Amount(amount)) => {
             update.image_size = amount.limit().unwrap_or(LARGEST_IMAGE_SIZE);
         }
@@ -194,6 +207,9 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
             | SettingId::DownloadTime
             | SettingId::ImageSize
             | SettingId::KeepPrevious
+            | SettingId::ProgramProofValues
+            | SettingId::ProgramProofSteps
+            | SettingId::ProgramProofDatabaseSteps
             | SettingId::ConfinementRequired
             | SettingId::FileSize
             | SettingId::ScanSize
@@ -659,6 +675,9 @@ impl EffectiveSettings {
             image_size: DEFAULT_IMAGE_SIZE,
             keep_previous: DEFAULT_KEEP_PREVIOUS,
             confinement_required: true,
+            program_proof_values: DEFAULT_PROGRAM_PROOF_VALUES,
+            program_proof_steps: DEFAULT_PROGRAM_PROOF_STEPS,
+            program_proof_database_steps: DEFAULT_PROGRAM_PROOF_DATABASE_STEPS,
         };
         for entry in &self.settings {
             apply_to_update(entry.setting.id, entry.value.clone(), &mut update);
@@ -876,6 +895,9 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | SettingId::DownloadTime
             | SettingId::ImageSize
             | SettingId::KeepPrevious
+            | SettingId::ProgramProofValues
+            | SettingId::ProgramProofSteps
+            | SettingId::ProgramProofDatabaseSteps
             | SettingId::ConfinementRequired
             | SettingId::ImageCopyDirectory
             | SettingId::ImageLargestCopied
