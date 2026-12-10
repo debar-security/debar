@@ -130,8 +130,6 @@ Everything builds and runs inside the toolchain image, on CI and on a developer 
 | format the code | `./in-toolchain cargo fmt --all` |
 | open a shell in the image | `./in-toolchain` |
 
-Debug builds carry line tables only (`[profile.dev]` in `Cargo.toml`): panics and backtraces show file and line, and a debugger shows no variables.
-
 What each check enforces:
 
 - **format**, **lints**, **tests**: `cargo fmt --check`, `cargo clippy` with warnings denied, `cargo nextest run`. The lints include the gates (Constitution §9): `clippy.toml` disallows files, sockets, processes, the environment, the clock, memory maps and randomness, and only the platform crate allows them. The tests include the `acceptance` crate's, which build Debar's release binaries, compile the pinned databases in `target/pinned-databases` and fail until those are fetched; `.config/nextest.toml` runs them one at a time.
