@@ -33,6 +33,8 @@ use test_container::{
 };
 
 const REQUIREMENT: &str = "A Signature Is Trusted Only When The Executable's Certificate Table Was Read Whole And Found Clean";
+const ALREADY_DETECTED: &str =
+    "A Signature Never Trusts An Object Something Was Already Detected In";
 const DETECTED_BODY: &[u8] = b"DETECTEDBEFORETHESIGNATURE";
 const DETECTION: &str = "Test.BeforeTheSignature";
 const CLEAN_TABLE: &[u8] = b"\x00\x00\x00\x00a certificate table with nothing to detect";
@@ -43,18 +45,20 @@ const FEW_CERTIFICATES_MARK: &[u8] = b"FEWCERTIFICATES";
 const CERTIFICATES_BEYOND_THE_OBJECTS_LENGTH: u64 = 10;
 
 const LISTING_CERTIFICATES: &[&dyn FormatModule] =
+    &[&SIGNED_TEST_CONTAINER_MODULE, &TEST_CONTAINER_MODULE];
+const DETECTING_BEFORE_LISTING_CERTIFICATES: &[&dyn FormatModule] =
     &[&TEST_CONTAINER_MODULE, &SIGNED_TEST_CONTAINER_MODULE];
 const TABLE_LEFT_PARTLY_UNOPENED: &[u8] =
     b"\x00\x00\x00\x00a certificate table a switched-off module leaves partly unopened";
 const LISTING_CERTIFICATES_BESIDE_A_SWITCHED_OFF_MODULE: &[&dyn FormatModule] = &[
-    &TEST_CONTAINER_MODULE,
     &SIGNED_TEST_CONTAINER_MODULE,
+    &TEST_CONTAINER_MODULE,
     &LEAVING_THE_TABLE_PARTLY_UNOPENED,
 ];
 
 const LISTING_CERTIFICATES_BESIDE_AN_EXECUTABLE_MODULE: &[&dyn FormatModule] = &[
-    &TEST_CONTAINER_MODULE,
     &SIGNED_TEST_CONTAINER_MODULE,
+    &TEST_CONTAINER_MODULE,
     &OPENING_EXECUTABLES_TO_NOTHING,
 ];
 
@@ -81,19 +85,19 @@ impl FormatModule for OpeningExecutablesToNothing {
 }
 
 const LISTING_CERTIFICATES_BESIDE_A_REFINEMENT_THAT_FINDS_DAMAGE: &[&dyn FormatModule] = &[
-    &TEST_CONTAINER_MODULE,
     &SIGNED_TEST_CONTAINER_MODULE,
+    &TEST_CONTAINER_MODULE,
     &REFINING_THE_TABLE_FINDING_DAMAGE,
 ];
 const LISTING_CERTIFICATES_BESIDE_A_REFINEMENT_THAT_FINDS_NONE: &[&dyn FormatModule] = &[
-    &TEST_CONTAINER_MODULE,
     &SIGNED_TEST_CONTAINER_MODULE,
+    &TEST_CONTAINER_MODULE,
     &REFINING_THE_TABLE_FINDING_NONE,
 ];
 
 const LISTING_CERTIFICATES_BESIDE_A_WALK_REPORTING_DAMAGE: &[&dyn FormatModule] = &[
-    &TEST_CONTAINER_MODULE,
     &SIGNED_TEST_CONTAINER_MODULE,
+    &TEST_CONTAINER_MODULE,
     &REPORTING_DAMAGE_IN_THE_TABLE,
 ];
 
@@ -944,5 +948,58 @@ fn a_signature_is_trusted_only_when_the_executables_certificate_table_was_read_w
         ONLY_LISTING_CERTIFICATES_BY_MARK,
         Some(0),
         "outputs beyond the allowance",
+    );
+}
+
+#[test]
+fn a_signature_never_trusts_an_object_something_was_already_detected_in() {
+    let file = ContainerWriter::new()
+        .stored(&detected_part())
+        .trusted_by_its_signature(CLEAN_TABLE)
+        .end()
+        .finish();
+    let clean = ContainerWriter::new()
+        .trusted_by_its_signature(CLEAN_TABLE)
+        .end()
+        .finish();
+
+    let trusting = scanned(
+        &file,
+        DETECTING_BEFORE_LISTING_CERTIFICATES,
+        CertificateTrust::ByTrustingRules,
+        None,
+    );
+    let not_trusting = scanned(
+        &file,
+        DETECTING_BEFORE_LISTING_CERTIFICATES,
+        CertificateTrust::Never,
+        None,
+    );
+    let clean_trusting = scanned(
+        &clean,
+        DETECTING_BEFORE_LISTING_CERTIFICATES,
+        CertificateTrust::ByTrustingRules,
+        None,
+    );
+
+    assert_eq!(
+        trusting.verdict,
+        Verdict::StrongIndicator,
+        "{ALREADY_DETECTED}"
+    );
+    assert!(
+        reported_names(&trusting).contains(&DETECTION),
+        "{ALREADY_DETECTED}"
+    );
+    assert_eq!(trusting.verdict, not_trusting.verdict, "{ALREADY_DETECTED}");
+    assert_eq!(
+        reported_names(&trusting),
+        reported_names(&not_trusting),
+        "{ALREADY_DETECTED}"
+    );
+    assert_eq!(
+        clean_trusting.verdict,
+        Verdict::Trusted,
+        "{ALREADY_DETECTED}"
     );
 }

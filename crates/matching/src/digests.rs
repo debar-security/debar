@@ -98,6 +98,26 @@ impl DigestsInProgress {
         Ok(())
     }
 
+    pub fn keep_only(&mut self, need: DigestNeed) {
+        if !need.md5 {
+            self.md5 = None;
+        }
+        if !need.sha1 {
+            self.sha1 = None;
+        }
+        if !need.sha256 {
+            self.sha256 = None;
+        }
+        self.digests_taken = [
+            self.md5.is_some(),
+            self.sha1.is_some(),
+            self.sha256.is_some(),
+        ]
+        .into_iter()
+        .map(u64::from)
+        .sum();
+    }
+
     fn digest(&mut self, bytes: &[u8]) {
         if let Some(md5) = &mut self.md5 {
             md5.update(bytes);

@@ -122,6 +122,10 @@ impl ScanFailure {
         )
     }
 
+    pub(crate) const fn is_a_change_of_the_scanned_file(&self) -> bool {
+        matches!(self, Self::Input(InputError::ChangedWhileScanned(_)))
+    }
+
     pub(crate) const fn reached_examining_the_certificate_table(
         &self,
     ) -> FailureOfTheTableExamination {

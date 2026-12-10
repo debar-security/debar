@@ -8,9 +8,17 @@ use debar_matching::{
 
 use debar_platform::input::InputError;
 
-use crate::object_bytes::{ChunkUse, ObjectBytes, ReadThrough, Reading, read_in_chunks};
+use crate::object_bytes::{
+    ChunkUse, ObjectBytes, ReadThrough, Reading, read_in_chunks, read_in_chunks_from,
+};
 use crate::report::ScanFailure;
 use crate::sightings::ReadsWatched;
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct DigestsWhileRead {
+    pub(crate) needed: DigestNeed,
+    pub(crate) past_the_patterns: DigestNeed,
+}
 
 pub(crate) struct OwnBytesMatched {
     pub(crate) outcomes: PatternOutcomes,
@@ -21,7 +29,7 @@ pub(crate) fn match_own_bytes(
     image: &Image<'_>,
     bytes: &ReadsWatched<'_>,
     request: PatternRequest<'_>,
-    digest_need: DigestNeed,
+    digests: DigestsWhileRead,
     matched_before: &MatchedGroups,
     work: &mut WorkMeter,
 ) -> Result<OwnBytesMatched, ScanFailure> {
@@ -36,11 +44,17 @@ pub(crate) fn match_own_bytes(
         work,
     )?;
     let mut digesting =
-        (!digest_need.is_empty()).then(|| DigestsInProgress::new(digest_need, work.clone()));
+        (!digests.needed.is_empty()).then(|| DigestsInProgress::new(digests.needed, work.clone()));
     let mut digests_while_read = None;
     loop {
         if scan.needs_the_bytes() || digesting.is_some() {
-            let fed = feed_the_object(&mut scan, bytes, digesting.as_mut(), work)?;
+            let fed = feed_the_object(
+                &mut scan,
+                bytes,
+                digesting.as_mut(),
+                digests.past_the_patterns,
+                work,
+            )?;
             let read_through = match fed {
                 Fed::ReadThrough(read_through) if !work.ran_out() => read_through,
                 Fed::ReadThrough(_) | Fed::OutOfWork => {
@@ -92,10 +106,12 @@ fn feed_the_object(
     scan: &mut PatternScan<'_, '_, '_>,
     bytes: &dyn ObjectBytes,
     mut digesting: Option<&mut DigestsInProgress>,
+    digested_past_the_patterns: DigestNeed,
     work: &mut WorkMeter,
 ) -> Result<Fed, ScanFailure> {
     let mut refused: Option<PatternScanError> = None;
     let mut digest_stopped: Option<InputError> = None;
+    let mut patterns_stopped = false;
     let matching = scan.needs_the_bytes();
     let read_through = read_in_chunks(bytes, Reading::Counted, |chunk| {
         if matching {
@@ -115,9 +131,11 @@ fn feed_the_object(
         }
         match scan.feed(chunk) {
             Ok(ScanProgress::Continue) => ChunkUse::Continue,
-            Ok(ScanProgress::Stopped) | Err(PatternScanError::Input(InputError::WorkSpent)) => {
+            Ok(ScanProgress::Stopped) => {
+                patterns_stopped = true;
                 ChunkUse::Stop
             }
+            Err(PatternScanError::Input(InputError::WorkSpent)) => ChunkUse::Stop,
             Err(error) => {
                 refused = Some(error);
                 ChunkUse::Stop
@@ -141,6 +159,42 @@ fn feed_the_object(
     {
         let rest = bytes.length().saturating_sub(offset);
         scan.skip(usize::try_from(rest).unwrap_or(usize::MAX))?;
+        if let Some(digesting) = digesting
+            && patterns_stopped
+            && !digested_past_the_patterns.is_empty()
+        {
+            digesting.keep_only(digested_past_the_patterns);
+            if digested_to_the_end(bytes, offset, digesting, work)? {
+                return Ok(Fed::ReadThrough(ReadThrough::ToTheEnd));
+            }
+        }
     }
     Ok(Fed::ReadThrough(read_through))
+}
+
+fn digested_to_the_end(
+    bytes: &dyn ObjectBytes,
+    from: u64,
+    digesting: &mut DigestsInProgress,
+    work: &WorkMeter,
+) -> Result<bool, InputError> {
+    work.unstopped_while(|| {
+        let mut digest_stopped = None;
+        let read = read_in_chunks_from(bytes, from, Reading::Counted, |chunk| {
+            match digesting.update(chunk) {
+                Ok(()) => ChunkUse::Continue,
+                Err(error) => {
+                    digest_stopped = Some(error);
+                    ChunkUse::Stop
+                }
+            }
+        });
+        match (read, digest_stopped) {
+            (Ok(ReadThrough::ToTheEnd), None) => Ok(true),
+            (Err(InputError::WorkSpent), _)
+            | (_, Some(InputError::WorkSpent))
+            | (Ok(ReadThrough::StoppedAt(_)), None) => Ok(false),
+            (Err(error), _) | (_, Some(error)) => Err(error),
+        }
+    })
 }

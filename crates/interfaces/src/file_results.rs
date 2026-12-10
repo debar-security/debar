@@ -420,7 +420,8 @@ fn input_bound_that_ended(error: &InputError) -> Option<(&'static str, SettingId
         | InputError::NotARegularFile { .. }
         | InputError::StreamTooLarge { .. }
         | InputError::Unreadable { .. }
-        | InputError::ChangedWhileScanned { .. }
+        | InputError::ChangedWhileScanned(_)
+        | InputError::StateUnreadable { .. }
         | InputError::BeyondTheEnd { .. }
         | InputError::SpillUnreadable(_) => None,
     }
@@ -488,10 +489,11 @@ fn failed_by_input(
     let kind = match error {
         InputError::Unopenable { .. } | InputError::Directory { .. } => FileErrorKind::Unopenable,
         InputError::NotARegularFile { .. } => FileErrorKind::NotAFile,
-        InputError::ChangedWhileScanned { .. } => FileErrorKind::ChangedWhileScanned,
+        InputError::ChangedWhileScanned(_) => FileErrorKind::ChangedWhileScanned,
         InputError::SpillUnreadable(_) => FileErrorKind::SpillUnreadable,
         InputError::StreamTooLarge { .. } => FileErrorKind::StreamTooLarge,
         InputError::Unreadable { .. }
+        | InputError::StateUnreadable { .. }
         | InputError::BeyondTheEnd { .. }
         | InputError::AllowanceSpent { .. }
         | InputError::WorkSpent => FileErrorKind::Unreadable,

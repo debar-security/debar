@@ -17,7 +17,7 @@ use debar_matching::{
     PatternRequest, PatternSettings, ProgramTrigger, ScanStop, SignatureOutcome, Trust,
     TrustingRules, TypeFindsHeld, TypeFound, WorkMeter, container_entry_detections,
     executable_section_detections, executable_section_digest_need, whole_object_detections,
-    whole_object_digest_need, whole_object_trust, whole_object_trust_digest_need,
+    whole_object_digest_needs, whole_object_trust, whole_object_trust_digest_need,
 };
 
 use std::sync::Arc;
@@ -37,7 +37,7 @@ use crate::not_scanned::{
     left_unscanned_by,
 };
 use crate::object_bytes::ObjectBytes;
-use crate::own_bytes::match_own_bytes;
+use crate::own_bytes::{DigestsWhileRead, match_own_bytes};
 use crate::program_runs::{ReadThroughAWindow, RunAllowance, TriggerFactsHeld, run_allowance};
 use crate::report::{
     Completion, FailureOfTheTableExamination, LayerId, LimitEvent, MadeOrder, ObjectFact, Reported,
@@ -158,6 +158,7 @@ fn scan_stopped_by(
         modules,
         ledger,
         layers,
+        scanned: object,
         reported: Vec::new(),
         detections_made: 0,
         limits: Vec::new(),
@@ -175,7 +176,7 @@ fn scan_stopped_by(
         signature_trust_declined_in_this_run: false,
         examining_a_certificate_table: false,
     };
-    let ended = scan.scan_top_level();
+    let ended = unless_the_scanned_object_changed(scan.scan_top_level(), object);
     let completion = completion_of(
         ended.map(|_| ()),
         scan.ledger.stopped_for(),
@@ -184,6 +185,17 @@ fn scan_stopped_by(
             .any(|event| !event.declined_trust_only && leaves_the_scan_short(event.limit)),
     );
     scan.report(completion)
+}
+
+fn unless_the_scanned_object_changed(
+    ended: Result<Flow, ScanFailure>,
+    object: &dyn ObjectBytes,
+) -> Result<Flow, ScanFailure> {
+    match (ended, object.unchanged_since_opened()) {
+        (Err(failure), _) if !failure.is_work_spent() => Err(failure),
+        (_, Err(changed)) => Err(changed.into()),
+        (ended, Ok(())) => ended,
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -276,6 +288,7 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     modules: FormatModules<'r>,
     ledger: Ledger,
     layers: Layers<'o>,
+    scanned: &'o dyn ObjectBytes,
     reported: Vec<Reported>,
     detections_made: usize,
     limits: Vec<LimitEvent>,
@@ -830,7 +843,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 if !self.ledger.signature_trusts_work_ended()
                     && self.signature_trust_still_offered() =>
             {
-                self.trust_the_current_by_its_signature();
+                self.trust_the_current_by_its_signature()?;
                 Flow::Continue
             }
             TableExamination::WholeAndClean | TableExamination::NotWholeOrNotClean => {
@@ -934,10 +947,22 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
     }
 
-    fn trust_the_current_by_its_signature(&mut self) {
-        let trusted = self.current().id;
-        self.reported.retain(|reported| reported.layer < trusted);
+    fn trust_the_current_by_its_signature(&mut self) -> Result<(), ScanFailure> {
+        if self.detected_in_the_current() {
+            return Ok(());
+        }
+        self.scanned.unchanged_since_opened()?;
         self.layers.trust_the_current_by_its_signature();
+        Ok(())
+    }
+
+    fn detected_in_the_current(&self) -> bool {
+        let current = self.current();
+        current.evidence.alerts_recorded() > 0
+            || self
+                .reported
+                .iter()
+                .any(|reported| reported.layer >= current.id)
     }
 
     fn count_uncounted(&mut self, output: &ModuleOutput<'_>) -> Result<(), ScanFailure> {
@@ -1886,7 +1911,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let bytes = self.current().bytes.clone();
         let length = bytes.length();
         let hashes = self.settings.hashes();
-        let digest_need = whole_object_digest_need(self.image, length, hashes)?;
+        let needs = whole_object_digest_needs(self.image, length, hashes)?;
+        let digest_need = needs.detection_and_trust;
         let ancestors = self.layers.ancestor_kinds();
         let context = ObjectContext {
             ancestors: &ancestors,
@@ -1898,7 +1924,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             self.image,
             &watched,
             self.pattern_request(selection, length, context),
-            missing_digests,
+            DigestsWhileRead {
+                needed: missing_digests,
+                past_the_patterns: self.current().digests.missing_from(needs.trust),
+            },
             matched_before,
             self.ledger.work(),
         );
@@ -2158,13 +2187,25 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     .copied(),
             });
         }
-        let trusted = trust_checked.transpose()?;
+        let trusted = match trust_checked.transpose() {
+            Err(failure) if failure.is_a_change_of_the_scanned_file() => {
+                if let Some(alerting) = alerting {
+                    self.record_the_alert(name, alerting);
+                }
+                return Err(failure);
+            }
+            checked => checked?,
+        };
         let Some(alerting) = alerting else {
             return Ok(Flow::Continue);
         };
         if trusted == Some(true) {
             return Ok(Flow::Continue);
         }
+        Ok(self.record_the_alert(name, alerting))
+    }
+
+    fn record_the_alert(&mut self, name: String, alerting: Alerting) -> Flow {
         let layer = self.current().id;
         let object = self.layers.nearest_object();
         let made = MadeOrder(self.detections_made);
@@ -2186,11 +2227,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         });
         let ends_the_scan =
             alerting == Alerting::Strong && self.settings.matching == Matching::FirstMatch;
-        Ok(if ends_the_scan {
+        if ends_the_scan {
             Flow::Abort
         } else {
             Flow::Continue
-        })
+        }
     }
 
     fn trust_resolved_before_the_verdict(&mut self) -> Result<(), ScanFailure> {
@@ -2254,6 +2295,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             levels_up = levels_up.saturating_add(1);
         }
         if let Some(highest) = trusted_from {
+            self.scanned.unchanged_since_opened()?;
             self.layers.trust_each_from_the_current_up_to(highest);
         }
         Ok(trusted_from.is_some())
@@ -2498,6 +2540,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let top_level = self.layers.top_level();
         let verdict = match (top_level.verdict(), &completion) {
             (Verdict::NothingFound, Completion::LimitReached | Completion::Incomplete(_)) => {
+                Verdict::NotWhollyScanned
+            }
+            (Verdict::Trusted, Completion::Incomplete(failure))
+                if failure.is_a_change_of_the_scanned_file() =>
+            {
                 Verdict::NotWhollyScanned
             }
             (Verdict::NothingFound, Completion::Complete) if !self.not_scanned.is_empty() => {

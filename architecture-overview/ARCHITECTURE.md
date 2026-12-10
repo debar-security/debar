@@ -174,7 +174,7 @@ Longer `spill.wait` means fewer `spill-short` errors under bursts and slower ans
 | **I7** | **A scan's stack never passes `W`** | a property test over generated files nested as deep as `limits.depth` allows, with a view at every other level, auxiliary content and walk state up to `limits.walk-size` (a PDF of thousands of tiny object streams among them), every limit's overshoot taken, at the default limits and lowered ones |
 | **I8** | **Only a chunk's last sealed ciphertext opens** | the ciphertext-replay test: a chunk sealed again (reopened and grown past, or its slot reused) with an older ciphertext of it, or another slot's, written back fails to open, and the scan gives `spill-unreadable` |
 
-A file that changes in place while keeping its length is not detected, and is outside I1 and I2; a change of length is the error `changed-while-scanned`.
+A file that changes while it is scanned is outside I1 and I2. The input gate records a regular file's size, modification and change times, device and inode when it opens it, and checks them before any trust is granted and when the scan ends; a change it sees, or a read that ends before the length the file had when opened, is the error `changed-while-scanned`. A file whose bytes differ between reads while that state stays the same, as a remote or user-space filesystem can serve, is not seen.
 
 ### What is not scanned, and how it is reported
 
