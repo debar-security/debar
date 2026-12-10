@@ -2532,6 +2532,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             not_scanned: self.not_scanned,
             work_spent: self.ledger.work_spent(),
             pages_opened_from_the_spill: self.kept.pages_opened_from_the_spill(),
+            most_bytes_kept: self.kept.most_bytes_kept(),
         }
     }
 

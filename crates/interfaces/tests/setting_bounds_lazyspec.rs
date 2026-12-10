@@ -844,28 +844,46 @@ fn a_file_listed_as_a_false_positive_that_reaches_spill_space_is_trusted() {
 const CABINET_MAGIC: &[u8] = b"MSCF";
 const CABINET_HEADER_BYTES: usize = 36;
 const CABINET_FOLDER_BYTES: usize = 8;
-const CABINET_FILE_ENTRY_BYTES: usize = 18;
-const CABINET_FILE_NAME: &[u8] = b"f\0";
+const CABINET_FILE_ENTRY_FIXED_BYTES: usize = 16;
 const CABINET_BLOCK_HEADER_BYTES: usize = 8;
 const CABINET_BLOCK_DATA_BYTES: usize = 32 * 1024;
 const CABINET_MSZIP: u16 = 1;
+const CABINET_LZX: u16 = 3;
+const CABINET_LZX_WINDOW_BITS: u16 = 16;
 const MSZIP_MARK: &[u8] = b"CK";
+const LZX_UNCOMPRESSED_BLOCK: u64 = 3;
+const LZX_BLOCK_HEADER_BITS: u32 = 27;
+const LZX_REPEATED_OFFSETS_AT_START: [u32; 3] = [1, 1, 1];
 const DECODED_PAST_A_MEBIBYTE: usize = 2 * 1024 * 1024;
 
+#[derive(Clone, Copy, Debug)]
+enum CabinetCompression {
+    Mszip,
+    Lzx,
+}
+
 fn mszip_cabinet_with_one_file(contents: &[u8]) -> Vec<u8> {
-    let blocks: Vec<(Vec<u8>, usize)> = contents
-        .chunks(CABINET_BLOCK_DATA_BYTES)
-        .map(|block| {
-            let mut encoder = DeflateEncoder::new(Vec::new(), Compression::default());
-            encoder.write_all(block).unwrap();
-            (
-                [MSZIP_MARK, &encoder.finish().unwrap()].concat(),
-                block.len(),
-            )
-        })
+    cabinet_of(CabinetCompression::Mszip, &[contents.to_vec()])
+}
+
+fn cabinet_of(compression: CabinetCompression, files: &[Vec<u8>]) -> Vec<u8> {
+    let folder = files.concat();
+    let (blocks, compression_code) = match compression {
+        CabinetCompression::Mszip => (mszip_blocks(&folder), CABINET_MSZIP),
+        CabinetCompression::Lzx => (
+            lzx_uncompressed_frames(&folder),
+            CABINET_LZX | CABINET_LZX_WINDOW_BITS << 8,
+        ),
+    };
+    let names: Vec<Vec<u8>> = (0..files.len())
+        .map(|index| format!("f{index}\0").into_bytes())
         .collect();
     let files_at = CABINET_HEADER_BYTES + CABINET_FOLDER_BYTES;
-    let data_at = files_at + CABINET_FILE_ENTRY_BYTES;
+    let data_at = files_at
+        + names
+            .iter()
+            .map(|name| CABINET_FILE_ENTRY_FIXED_BYTES + name.len())
+            .sum::<usize>();
     let length = data_at
         + blocks
             .iter()
@@ -880,15 +898,19 @@ fn mszip_cabinet_with_one_file(contents: &[u8]) -> Vec<u8> {
     cabinet.extend_from_slice(&0u32.to_le_bytes());
     cabinet.extend_from_slice(&[3, 1]);
     cabinet.extend_from_slice(&1u16.to_le_bytes());
-    cabinet.extend_from_slice(&1u16.to_le_bytes());
+    cabinet.extend_from_slice(&u16::try_from(files.len()).unwrap().to_le_bytes());
     cabinet.extend_from_slice(&[0; 6]);
     cabinet.extend_from_slice(&u32::try_from(data_at).unwrap().to_le_bytes());
     cabinet.extend_from_slice(&u16::try_from(blocks.len()).unwrap().to_le_bytes());
-    cabinet.extend_from_slice(&CABINET_MSZIP.to_le_bytes());
-    cabinet.extend_from_slice(&u32::try_from(contents.len()).unwrap().to_le_bytes());
-    cabinet.extend_from_slice(&0u32.to_le_bytes());
-    cabinet.extend_from_slice(&[0; 8]);
-    cabinet.extend_from_slice(CABINET_FILE_NAME);
+    cabinet.extend_from_slice(&compression_code.to_le_bytes());
+    let mut offset_in_the_folder = 0usize;
+    for (file, name) in files.iter().zip(&names) {
+        cabinet.extend_from_slice(&u32::try_from(file.len()).unwrap().to_le_bytes());
+        cabinet.extend_from_slice(&u32::try_from(offset_in_the_folder).unwrap().to_le_bytes());
+        cabinet.extend_from_slice(&[0; 8]);
+        cabinet.extend_from_slice(name);
+        offset_in_the_folder += file.len();
+    }
     for (payload, decoded_length) in &blocks {
         cabinet.extend_from_slice(&0u32.to_le_bytes());
         cabinet.extend_from_slice(&u16::try_from(payload.len()).unwrap().to_le_bytes());
@@ -896,6 +918,48 @@ fn mszip_cabinet_with_one_file(contents: &[u8]) -> Vec<u8> {
         cabinet.extend_from_slice(payload);
     }
     cabinet
+}
+
+fn mszip_blocks(folder: &[u8]) -> Vec<(Vec<u8>, usize)> {
+    folder
+        .chunks(CABINET_BLOCK_DATA_BYTES)
+        .map(|block| {
+            let mut encoder = DeflateEncoder::new(Vec::new(), Compression::default());
+            encoder.write_all(block).unwrap();
+            (
+                [MSZIP_MARK, &encoder.finish().unwrap()].concat(),
+                block.len(),
+            )
+        })
+        .collect()
+}
+
+fn lzx_uncompressed_frames(folder: &[u8]) -> Vec<(Vec<u8>, usize)> {
+    folder
+        .chunks(CABINET_BLOCK_DATA_BYTES)
+        .enumerate()
+        .map(|(index, frame)| {
+            let mut header = LZX_UNCOMPRESSED_BLOCK << 24 | u64::try_from(frame.len()).unwrap();
+            let translation_flag_bits = u32::from(index == 0);
+            let mut header_bits = LZX_BLOCK_HEADER_BITS + translation_flag_bits;
+            let padding = 16 - header_bits % 16;
+            header <<= padding;
+            header_bits += padding;
+            let mut packed = Vec::with_capacity(frame.len() + 16);
+            for word in (0..header_bits / 16).rev() {
+                let bits = u16::try_from(header >> (16 * word) & 0xffff).unwrap();
+                packed.extend_from_slice(&bits.to_le_bytes());
+            }
+            for offset in LZX_REPEATED_OFFSETS_AT_START {
+                packed.extend_from_slice(&offset.to_le_bytes());
+            }
+            packed.extend_from_slice(frame);
+            if frame.len() % 2 == 1 {
+                packed.push(0);
+            }
+            (packed, frame.len())
+        })
+        .collect()
 }
 
 fn archives_image() -> Vec<u8> {
@@ -5986,5 +6050,1079 @@ fn a_listed_file_reaching_the_bound_is_trusted(requirement: &str) {
         verdict_and_limits(&listed.finish().unwrap()).0,
         Verdict::Trusted,
         "{requirement}: a file listed as a false positive that reaches the bound is trusted"
+    );
+}
+
+const MEBIBYTE: u64 = 1024 * 1024;
+const WRITTEN_PAST_A_LIMIT_AT_EACH_LEVEL: u64 = MEBIBYTE;
+
+#[derive(Debug)]
+enum Generated {
+    Text(usize),
+    Data(usize),
+    VbaProject(usize),
+    Gzip(Box<Generated>),
+    GzipDeclaringOneByte(Box<Generated>),
+    Xz(Box<Generated>),
+    Bzip2(Box<Generated>),
+    Zip(Vec<Generated>),
+    SevenZip(Vec<Generated>),
+    Cabinet(CabinetCompression, Vec<Generated>),
+    Mail(Vec<(TransferEncoding, Generated)>),
+    Ole2(Vec<(Ole2Stream, Generated)>),
+}
+
+#[derive(Clone, Copy, Debug)]
+enum TransferEncoding {
+    Base64,
+    QuotedPrintable,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Ole2Stream {
+    AsStored,
+    Inflated,
+}
+
+#[derive(Clone, Copy)]
+enum Leaves {
+    Mixed,
+    LargeAndUnderstated,
+}
+
+#[derive(Clone, Copy)]
+enum Understating {
+    GzipDeclaringOneByte,
+    Bzip2,
+    Ole2InflatedStream,
+}
+
+const EVERY_UNDERSTATING: [Understating; 3] = [
+    Understating::GzipDeclaringOneByte,
+    Understating::Bzip2,
+    Understating::Ole2InflatedStream,
+];
+
+#[derive(Clone, Copy)]
+enum FileShape {
+    Mixed,
+    LargeLeavesUnderstatedBy(Understating),
+}
+
+struct Generator(u64);
+
+impl Generator {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn below(&mut self, bound: u64) -> u64 {
+        self.next() % bound
+    }
+
+    fn file(
+        &mut self,
+        levels_left: u32,
+        largest_leaf: u64,
+        shape: FileShape,
+        leaves_left: &mut u32,
+    ) -> Generated {
+        let a_leaf_here = match shape {
+            FileShape::Mixed => self.below(5) == 0,
+            FileShape::LargeLeavesUnderstatedBy(_) => false,
+        };
+        if levels_left == 0 || *leaves_left <= 1 || a_leaf_here {
+            *leaves_left = leaves_left.saturating_sub(1);
+            return match shape {
+                FileShape::LargeLeavesUnderstatedBy(_) => Generated::Text(
+                    usize::try_from(largest_leaf / 2 + self.below(largest_leaf / 2) + 1).unwrap(),
+                ),
+                FileShape::Mixed => self.mixed_leaf(largest_leaf),
+            };
+        }
+        let inner = |generator: &mut Self, leaves_left: &mut u32| {
+            generator.file(levels_left - 1, largest_leaf, shape, leaves_left)
+        };
+        let members = |generator: &mut Self, leaves_left: &mut u32| {
+            let count = generator.below(3) + 1;
+            (0..count)
+                .map(|_| inner(generator, leaves_left))
+                .collect::<Vec<_>>()
+        };
+        if let FileShape::LargeLeavesUnderstatedBy(understating) = shape {
+            let inner = inner(self, leaves_left);
+            return match understating {
+                Understating::GzipDeclaringOneByte => {
+                    Generated::GzipDeclaringOneByte(Box::new(inner))
+                }
+                Understating::Bzip2 => Generated::Bzip2(Box::new(inner)),
+                Understating::Ole2InflatedStream => {
+                    Generated::Ole2(vec![(Ole2Stream::Inflated, inner)])
+                }
+            };
+        }
+        match self.below(13) {
+            0..=1 => Generated::Gzip(Box::new(inner(self, leaves_left))),
+            2 => Generated::Xz(Box::new(inner(self, leaves_left))),
+            3..=4 => Generated::Bzip2(Box::new(inner(self, leaves_left))),
+            5..=6 => Generated::Zip(members(self, leaves_left)),
+            7 => Generated::SevenZip(members(self, leaves_left)),
+            8 => Generated::Cabinet(CabinetCompression::Mszip, members(self, leaves_left)),
+            9 => Generated::Cabinet(CabinetCompression::Lzx, members(self, leaves_left)),
+            10 => {
+                let parts = members(self, leaves_left);
+                Generated::Mail(
+                    parts
+                        .into_iter()
+                        .map(|part| {
+                            let encoding = if self.below(2) == 0 {
+                                TransferEncoding::Base64
+                            } else {
+                                TransferEncoding::QuotedPrintable
+                            };
+                            (encoding, part)
+                        })
+                        .collect(),
+                )
+            }
+            _ => {
+                let streams = members(self, leaves_left);
+                Generated::Ole2(
+                    streams
+                        .into_iter()
+                        .map(|stream| {
+                            let held_as = if self.below(2) == 0 {
+                                Ole2Stream::AsStored
+                            } else {
+                                Ole2Stream::Inflated
+                            };
+                            (held_as, stream)
+                        })
+                        .collect(),
+                )
+            }
+        }
+    }
+
+    fn mixed_leaf(&mut self, largest_leaf: u64) -> Generated {
+        let length = usize::try_from(self.below(largest_leaf) + 1).unwrap();
+        match self.below(6) {
+            0..=1 => Generated::Data(length),
+            2 => Generated::VbaProject(length),
+            _ => Generated::Text(length),
+        }
+    }
+}
+
+fn generated_text(length: usize) -> Vec<u8> {
+    let mut text = Vec::with_capacity(length + 64);
+    let mut line = 0u32;
+    while text.len() < length {
+        text.extend_from_slice(format!("line {line} of generated text\n").as_bytes());
+        line += 1;
+    }
+    text.truncate(length);
+    text
+}
+
+fn generated_bytes(file: &Generated, seed: &mut Generator) -> Vec<u8> {
+    let each = |members: &[Generated], seed: &mut Generator| -> Vec<Vec<u8>> {
+        members
+            .iter()
+            .map(|member| generated_bytes(member, seed))
+            .collect()
+    };
+    match file {
+        Generated::Text(length) => generated_text(*length),
+        Generated::Data(length) => (0..*length)
+            .map(|_| u8::try_from(seed.next() & 0xff).unwrap())
+            .collect(),
+        Generated::VbaProject(length) => vba_project_document(&generated_text(*length)),
+        Generated::Gzip(inner) => gzip_file(&generated_bytes(inner, seed)),
+        Generated::GzipDeclaringOneByte(inner) => {
+            let mut file = gzip_file(&generated_bytes(inner, seed));
+            let declared_size_at = file.len() - 4;
+            file[declared_size_at..].copy_from_slice(&1u32.to_le_bytes());
+            file
+        }
+        Generated::Xz(inner) => xz_declaring_a_large_dictionary(&generated_bytes(inner, seed)),
+        Generated::Bzip2(inner) => bzip2_file(&generated_bytes(inner, seed)),
+        Generated::SevenZip(members) => {
+            let contents = each(members, seed);
+            let sizes: Vec<usize> = contents.iter().map(Vec::len).collect();
+            let stored = [0x01, 0x01, 0x00];
+            seven_zip_files_in_a_folder(
+                &[contents.concat()],
+                &stored,
+                &[sizes.iter().sum()],
+                sizes.len(),
+                sizes.get(..sizes.len() - 1).unwrap_or_default(),
+            )
+        }
+        Generated::Zip(members) => deflated_zip_archive(&each(members, seed)),
+        Generated::Cabinet(compression, members) => cabinet_of(*compression, &each(members, seed)),
+        Generated::Mail(parts) => {
+            let boundary = format!("kept-bound-{:016x}", seed.next());
+            let encoded: Vec<(TransferEncoding, Vec<u8>)> = parts
+                .iter()
+                .map(|(encoding, part)| (*encoding, generated_bytes(part, seed)))
+                .collect();
+            multipart_mail(&boundary, &encoded)
+        }
+        Generated::Ole2(streams) => ole2_document(
+            streams
+                .iter()
+                .enumerate()
+                .map(|(index, (held_as, stream))| {
+                    let contents = generated_bytes(stream, seed);
+                    let contents = match held_as {
+                        Ole2Stream::AsStored => contents,
+                        Ole2Stream::Inflated => ole2_compressed_stream(&contents),
+                    };
+                    Ole2Node::Stream(format!("s{index}"), contents)
+                })
+                .collect(),
+        ),
+    }
+}
+
+fn deflated_zip_archive(members: &[Vec<u8>]) -> Vec<u8> {
+    let mut archive = Vec::new();
+    let mut central_directory = Vec::new();
+    for (index, contents) in members.iter().enumerate() {
+        let name = format!("member{index}");
+        let mut encoder = DeflateEncoder::new(Vec::new(), Compression::fast());
+        encoder.write_all(contents).unwrap();
+        let deflated = encoder.finish().unwrap();
+        let mut crc = Crc::new();
+        crc.update(contents);
+        let mut header = Vec::new();
+        header.extend_from_slice(&20u16.to_le_bytes());
+        header.extend_from_slice(&0u16.to_le_bytes());
+        header.extend_from_slice(&8u16.to_le_bytes());
+        header.extend_from_slice(&0u32.to_le_bytes());
+        header.extend_from_slice(&crc.sum().to_le_bytes());
+        header.extend_from_slice(&u32::try_from(deflated.len()).unwrap().to_le_bytes());
+        header.extend_from_slice(&u32::try_from(contents.len()).unwrap().to_le_bytes());
+        header.extend_from_slice(&u16::try_from(name.len()).unwrap().to_le_bytes());
+        header.extend_from_slice(&0u16.to_le_bytes());
+        let at = u32::try_from(archive.len()).unwrap();
+        archive.extend_from_slice(b"PK\x03\x04");
+        archive.extend_from_slice(&header);
+        archive.extend_from_slice(name.as_bytes());
+        archive.extend_from_slice(&deflated);
+        central_directory.extend_from_slice(b"PK\x01\x02");
+        central_directory.extend_from_slice(&20u16.to_le_bytes());
+        central_directory.extend_from_slice(&header);
+        central_directory.extend_from_slice(&[0; 10]);
+        central_directory.extend_from_slice(&at.to_le_bytes());
+        central_directory.extend_from_slice(name.as_bytes());
+    }
+    let central_directory_at = u32::try_from(archive.len()).unwrap();
+    let entries = u16::try_from(members.len()).unwrap();
+    archive.extend_from_slice(&central_directory);
+    archive.extend_from_slice(b"PK\x05\x06");
+    archive.extend_from_slice(&[0, 0, 0, 0]);
+    archive.extend_from_slice(&entries.to_le_bytes());
+    archive.extend_from_slice(&entries.to_le_bytes());
+    archive.extend_from_slice(
+        &u32::try_from(central_directory.len())
+            .unwrap()
+            .to_le_bytes(),
+    );
+    archive.extend_from_slice(&central_directory_at.to_le_bytes());
+    archive.extend_from_slice(&0u16.to_le_bytes());
+    archive
+}
+
+const BZIP2_MAGIC: &[u8] = b"BZh";
+const BZIP2_STREAM_HEADER: &[u8] = b"BZh1";
+const BZIP2_BLOCK_MAGIC: u64 = 0x3141_5926_5359;
+const BZIP2_END_OF_STREAM_MAGIC: u64 = 0x1772_4538_5090;
+const BZIP2_MAGIC_BITS: u32 = 48;
+const BZIP2_LARGEST_RUN_LENGTH_CODED_BLOCK: usize = 100_000 - 19;
+const BZIP2_SHORTEST_CODED_RUN: usize = 4;
+const BZIP2_LONGEST_CODED_RUN: usize = BZIP2_SHORTEST_CODED_RUN + 251;
+const BZIP2_CODING_TABLES: u64 = 2;
+const BZIP2_SYMBOLS_PER_SELECTOR: usize = 50;
+const BZIP2_RUN_A: u16 = 0;
+const BZIP2_RUN_B: u16 = 1;
+const BZIP2_CRC_POLYNOMIAL: u32 = 0x04c1_1db7;
+
+#[derive(Default)]
+struct HighBitsFirst {
+    bytes: Vec<u8>,
+    held: u64,
+    held_count: u32,
+}
+
+impl HighBitsFirst {
+    fn bits(&mut self, value: u64, count: u32) {
+        self.held = (self.held << count) | (value & ((1u64 << count) - 1));
+        self.held_count += count;
+        while self.held_count >= 8 {
+            self.held_count -= 8;
+            self.bytes
+                .push(u8::try_from(self.held >> self.held_count & 0xff).unwrap());
+        }
+    }
+
+    fn finish(mut self) -> Vec<u8> {
+        if self.held_count > 0 {
+            self.bits(0, 8 - self.held_count);
+        }
+        self.bytes
+    }
+}
+
+fn bzip2_file(contents: &[u8]) -> Vec<u8> {
+    let crc_table = bzip2_crc_table();
+    let mut out = HighBitsFirst::default();
+    for byte in BZIP2_STREAM_HEADER {
+        out.bits(u64::from(*byte), 8);
+    }
+    let mut combined_crc = 0u32;
+    let mut rest = contents;
+    while !rest.is_empty() {
+        let (taken, run_length_coded) = bzip2_run_length_coded_block(rest);
+        let (block, after) = rest.split_at(taken);
+        let crc = bzip2_block_crc(&crc_table, block);
+        combined_crc = combined_crc.rotate_left(1) ^ crc;
+        bzip2_block(&mut out, &run_length_coded, crc);
+        rest = after;
+    }
+    out.bits(BZIP2_END_OF_STREAM_MAGIC, BZIP2_MAGIC_BITS);
+    out.bits(u64::from(combined_crc), 32);
+    out.finish()
+}
+
+fn bzip2_run_length_coded_block(contents: &[u8]) -> (usize, Vec<u8>) {
+    let mut coded = Vec::with_capacity(BZIP2_LARGEST_RUN_LENGTH_CODED_BLOCK + 8);
+    let mut taken = 0;
+    while taken < contents.len() && coded.len() < BZIP2_LARGEST_RUN_LENGTH_CODED_BLOCK {
+        let byte = contents[taken];
+        let run = contents[taken..]
+            .iter()
+            .take(BZIP2_LONGEST_CODED_RUN)
+            .take_while(|next| **next == byte)
+            .count();
+        if run >= BZIP2_SHORTEST_CODED_RUN {
+            coded.extend(std::iter::repeat_n(byte, BZIP2_SHORTEST_CODED_RUN));
+            coded.push(u8::try_from(run - BZIP2_SHORTEST_CODED_RUN).unwrap());
+        } else {
+            coded.extend(std::iter::repeat_n(byte, run));
+        }
+        taken += run;
+    }
+    (taken, coded)
+}
+
+fn bzip2_block(out: &mut HighBitsFirst, block: &[u8], crc: u32) {
+    let (origin, last_column) = burrows_wheeler(block);
+    let mut present = [false; 256];
+    for byte in &last_column {
+        present[usize::from(*byte)] = true;
+    }
+    let used: Vec<u8> = (0..=u8::MAX)
+        .filter(|byte| present[usize::from(*byte)])
+        .collect();
+    let symbols = bzip2_move_to_front_symbols(&last_column, &used);
+    let (lengths, codes) = complete_prefix_code(used.len() + 2);
+    out.bits(BZIP2_BLOCK_MAGIC, BZIP2_MAGIC_BITS);
+    out.bits(u64::from(crc), 32);
+    out.bits(0, 1);
+    out.bits(u64::try_from(origin).unwrap(), 24);
+    let in_range = |range: u8| used.iter().any(|byte| byte / 16 == range);
+    for range in 0..16u8 {
+        out.bits(u64::from(in_range(range)), 1);
+    }
+    for range in (0..16u8).filter(|range| in_range(*range)) {
+        for low in 0..16u8 {
+            out.bits(u64::from(present[usize::from((range * 16) | low)]), 1);
+        }
+    }
+    out.bits(BZIP2_CODING_TABLES, 3);
+    let selectors = symbols.len().div_ceil(BZIP2_SYMBOLS_PER_SELECTOR);
+    out.bits(u64::try_from(selectors).unwrap(), 15);
+    for _ in 0..selectors {
+        out.bits(0, 1);
+    }
+    for _ in 0..BZIP2_CODING_TABLES {
+        let mut current = lengths[0];
+        out.bits(u64::from(current), 5);
+        for length in &lengths {
+            while current < *length {
+                out.bits(0b10, 2);
+                current += 1;
+            }
+            while current > *length {
+                out.bits(0b11, 2);
+                current -= 1;
+            }
+            out.bits(0, 1);
+        }
+    }
+    for symbol in symbols {
+        let symbol = usize::from(symbol);
+        out.bits(codes[symbol], lengths[symbol]);
+    }
+}
+
+fn complete_prefix_code(alphabet: usize) -> (Vec<u32>, Vec<u64>) {
+    let longest = alphabet.next_power_of_two().trailing_zeros();
+    let shorter = alphabet.next_power_of_two() - alphabet;
+    let lengths: Vec<u32> = (0..alphabet)
+        .map(|symbol| {
+            if symbol < shorter {
+                longest - 1
+            } else {
+                longest
+            }
+        })
+        .collect();
+    let mut codes = vec![0u64; alphabet];
+    let mut code = 0u64;
+    for length in longest - 1..=longest {
+        for symbol in (0..alphabet).filter(|symbol| lengths[*symbol] == length) {
+            codes[symbol] = code;
+            code += 1;
+        }
+        code <<= 1;
+    }
+    (lengths, codes)
+}
+
+fn burrows_wheeler(block: &[u8]) -> (usize, Vec<u8>) {
+    let length = block.len();
+    let doubled = [block, block].concat();
+    let mut sorted: Vec<usize> = (0..length).collect();
+    sorted.sort_unstable_by(|first, second| {
+        doubled[*first..*first + length].cmp(&doubled[*second..*second + length])
+    });
+    let origin = sorted.iter().position(|start| *start == 0).unwrap();
+    let last_column = sorted
+        .iter()
+        .map(|start| doubled[start + length - 1])
+        .collect();
+    (origin, last_column)
+}
+
+fn bzip2_move_to_front_symbols(last_column: &[u8], used: &[u8]) -> Vec<u16> {
+    let end_of_block = u16::try_from(used.len() + 1).unwrap();
+    let mut order = used.to_vec();
+    let mut symbols = Vec::with_capacity(last_column.len() + 1);
+    let mut zeros = 0usize;
+    for byte in last_column {
+        let at = order.iter().position(|held| held == byte).unwrap();
+        if at == 0 {
+            zeros += 1;
+            continue;
+        }
+        bzip2_zero_run(&mut symbols, zeros);
+        zeros = 0;
+        order.copy_within(..at, 1);
+        order[0] = *byte;
+        symbols.push(u16::try_from(at + 1).unwrap());
+    }
+    bzip2_zero_run(&mut symbols, zeros);
+    symbols.push(end_of_block);
+    symbols
+}
+
+fn bzip2_zero_run(symbols: &mut Vec<u16>, mut run: usize) {
+    while run > 0 {
+        if run % 2 == 1 {
+            symbols.push(BZIP2_RUN_A);
+            run = (run - 1) / 2;
+        } else {
+            symbols.push(BZIP2_RUN_B);
+            run = (run - 2) / 2;
+        }
+    }
+}
+
+fn bzip2_crc_table() -> [u32; 256] {
+    let mut table = [0u32; 256];
+    for (index, entry) in (0u32..).zip(table.iter_mut()) {
+        *entry = (0..8).fold(index << 24, |crc, _| {
+            if crc & 0x8000_0000 == 0 {
+                crc << 1
+            } else {
+                (crc << 1) ^ BZIP2_CRC_POLYNOMIAL
+            }
+        });
+    }
+    table
+}
+
+fn bzip2_block_crc(table: &[u32; 256], block: &[u8]) -> u32 {
+    !block.iter().fold(u32::MAX, |crc, byte| {
+        (crc << 8) ^ table[usize::from(u8::try_from(crc >> 24).unwrap() ^ *byte)]
+    })
+}
+
+const MAIL_MAGIC: &[u8] = b"From: ";
+const BASE64_ALPHABET: &[u8; 64] =
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const BASE64_BYTES_PER_LINE: usize = 57;
+const QUOTED_PRINTABLE_LINE_LENGTH: usize = 72;
+const HEXADECIMAL_DIGITS: &[u8; 16] = b"0123456789ABCDEF";
+
+fn multipart_mail(boundary: &str, parts: &[(TransferEncoding, Vec<u8>)]) -> Vec<u8> {
+    let mut message = format!(
+        "From: a@example.com\nTo: b@example.com\nSubject: s\nMIME-Version: 1.0\nContent-Type: multipart/mixed; boundary=\"{boundary}\"\n\n"
+    )
+    .into_bytes();
+    for (encoding, contents) in parts {
+        let (name, encoded) = match encoding {
+            TransferEncoding::Base64 => ("base64", base64_lines(contents)),
+            TransferEncoding::QuotedPrintable => ("quoted-printable", quoted_printable(contents)),
+        };
+        message.extend_from_slice(
+            format!(
+                "--{boundary}\nContent-Type: application/octet-stream\nContent-Transfer-Encoding: {name}\n\n"
+            )
+            .as_bytes(),
+        );
+        message.extend_from_slice(&encoded);
+        message.push(b'\n');
+    }
+    message.extend_from_slice(format!("--{boundary}--\n").as_bytes());
+    message
+}
+
+fn base64_lines(contents: &[u8]) -> Vec<u8> {
+    let mut encoded = Vec::with_capacity(contents.len() / 3 * 4 + contents.len() / 57 + 8);
+    for line in contents.chunks(BASE64_BYTES_PER_LINE) {
+        for group in line.chunks(3) {
+            let value = group
+                .iter()
+                .zip([16, 8, 0])
+                .fold(0u32, |value, (byte, shift)| {
+                    value | u32::from(*byte) << shift
+                });
+            for at in 0..4 {
+                if at <= group.len() {
+                    let digit = usize::try_from(value >> (18 - 6 * at) & 0x3f).unwrap();
+                    encoded.push(BASE64_ALPHABET[digit]);
+                } else {
+                    encoded.push(b'=');
+                }
+            }
+        }
+        encoded.push(b'\n');
+    }
+    encoded
+}
+
+fn quoted_printable(contents: &[u8]) -> Vec<u8> {
+    let mut encoded = Vec::with_capacity(contents.len() * 2);
+    let mut line_length = 0;
+    for byte in contents {
+        let literal = (b'!'..=b'~').contains(byte) && !matches!(byte, b'=' | b'-');
+        let width = if literal { 1 } else { 3 };
+        if line_length + width > QUOTED_PRINTABLE_LINE_LENGTH {
+            encoded.extend_from_slice(b"=\n");
+            line_length = 0;
+        }
+        if literal {
+            encoded.push(*byte);
+        } else {
+            encoded.push(b'=');
+            encoded.push(HEXADECIMAL_DIGITS[usize::from(byte >> 4)]);
+            encoded.push(HEXADECIMAL_DIGITS[usize::from(byte & 0x0f)]);
+        }
+        line_length += width;
+    }
+    encoded
+}
+
+const OLE2_MAGIC: &[u8] = &[0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
+const OLE2_SECTOR_BYTES: usize = 512;
+const OLE2_DIRECTORY_ENTRY_BYTES: usize = 128;
+const OLE2_ENTRIES_PER_SECTOR: usize = OLE2_SECTOR_BYTES / OLE2_DIRECTORY_ENTRY_BYTES;
+const OLE2_FAT_ENTRIES_PER_SECTOR: usize = OLE2_SECTOR_BYTES / 4;
+const OLE2_FAT_SECTORS_IN_THE_HEADER: usize = 109;
+const OLE2_FAT_SECTORS_PER_DIFAT_SECTOR: usize = OLE2_FAT_ENTRIES_PER_SECTOR - 1;
+const OLE2_FREE: u32 = 0xffff_ffff;
+const OLE2_END_OF_CHAIN: u32 = 0xffff_fffe;
+const OLE2_FAT_SECTOR: u32 = 0xffff_fffd;
+const OLE2_DIFAT_SECTOR: u32 = 0xffff_fffc;
+const OLE2_NO_ENTRY: u32 = 0xffff_ffff;
+const OLE2_STORAGE: u8 = 1;
+const OLE2_STREAM: u8 = 2;
+const OLE2_ROOT: u8 = 5;
+const OLE2_BLACK: u8 = 1;
+const MINIMAL_VBA_PROJECT_STREAM: [u8; 7] = [0xcc, 0x61, 0xff, 0xff, 0x00, 0x00, 0x00];
+const VBA_COMPRESSED_CONTAINER: u8 = 0x01;
+const VBA_COMPRESSED_CHUNK: u16 = 0b1011 << 12;
+const VBA_CHUNK_BYTES: usize = 4096;
+const VBA_LITERALS_PER_FLAG_BYTE: usize = 8;
+
+enum Ole2Node {
+    Stream(String, Vec<u8>),
+    Storage(String, Vec<Ole2Node>),
+}
+
+struct Ole2Entry {
+    name: String,
+    kind: u8,
+    right: u32,
+    child: u32,
+    start: u32,
+    contents: Vec<u8>,
+}
+
+impl Ole2Entry {
+    fn new(name: String, kind: u8, contents: Vec<u8>) -> Self {
+        Self {
+            name,
+            kind,
+            right: OLE2_NO_ENTRY,
+            child: OLE2_NO_ENTRY,
+            start: OLE2_END_OF_CHAIN,
+            contents,
+        }
+    }
+}
+
+fn ole2_compressed_stream(contents: &[u8]) -> Vec<u8> {
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(contents).unwrap();
+    let mut stream = u32::try_from(contents.len())
+        .unwrap()
+        .to_le_bytes()
+        .to_vec();
+    stream.extend_from_slice(&encoder.finish().unwrap());
+    stream
+}
+
+fn vba_project_document(module_source: &[u8]) -> Vec<u8> {
+    ole2_document(vec![Ole2Node::Storage(
+        "VBA".to_owned(),
+        vec![
+            Ole2Node::Stream(
+                "_VBA_PROJECT".to_owned(),
+                MINIMAL_VBA_PROJECT_STREAM.to_vec(),
+            ),
+            Ole2Node::Stream(
+                "dir".to_owned(),
+                vba_compressed(&vba_dir_stream_of_one_module("Module1")),
+            ),
+            Ole2Node::Stream("Module1".to_owned(), vba_compressed(module_source)),
+        ],
+    )])
+}
+
+fn vba_compressed(source: &[u8]) -> Vec<u8> {
+    let mut container = vec![VBA_COMPRESSED_CONTAINER];
+    for chunk in source.chunks(VBA_CHUNK_BYTES) {
+        let mut body = Vec::with_capacity(chunk.len() * 9 / 8 + 1);
+        for literals in chunk.chunks(VBA_LITERALS_PER_FLAG_BYTE) {
+            body.push(0);
+            body.extend_from_slice(literals);
+        }
+        let size_less_three = u16::try_from(body.len() + 2 - 3).unwrap();
+        container.extend_from_slice(&(VBA_COMPRESSED_CHUNK | size_less_three).to_le_bytes());
+        container.extend_from_slice(&body);
+    }
+    container
+}
+
+fn vba_record(into: &mut Vec<u8>, id: u16, data: &[u8]) {
+    into.extend_from_slice(&id.to_le_bytes());
+    into.extend_from_slice(&u32::try_from(data.len()).unwrap().to_le_bytes());
+    into.extend_from_slice(data);
+}
+
+fn vba_dir_stream_of_one_module(module: &str) -> Vec<u8> {
+    let unicode: Vec<u8> = module.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let mut records = Vec::new();
+    vba_record(&mut records, 0x0001, &1u32.to_le_bytes());
+    vba_record(&mut records, 0x0002, &0x409u32.to_le_bytes());
+    vba_record(&mut records, 0x0014, &0x409u32.to_le_bytes());
+    vba_record(&mut records, 0x0003, &1252u16.to_le_bytes());
+    vba_record(&mut records, 0x0004, b"VBAProject");
+    vba_record(&mut records, 0x0005, b"");
+    vba_record(&mut records, 0x0040, b"");
+    vba_record(&mut records, 0x0006, b"");
+    vba_record(&mut records, 0x003d, b"");
+    vba_record(&mut records, 0x0007, &0u32.to_le_bytes());
+    vba_record(&mut records, 0x0008, &0u32.to_le_bytes());
+    vba_record(&mut records, 0x0009, &0x5c1a_3d2bu32.to_le_bytes());
+    records.extend_from_slice(&0x0012u16.to_le_bytes());
+    vba_record(&mut records, 0x000f, &1u16.to_le_bytes());
+    vba_record(&mut records, 0x0013, &0xffffu16.to_le_bytes());
+    vba_record(&mut records, 0x0019, module.as_bytes());
+    vba_record(&mut records, 0x0047, &unicode);
+    vba_record(&mut records, 0x001a, module.as_bytes());
+    vba_record(&mut records, 0x0032, &unicode);
+    vba_record(&mut records, 0x001c, b"");
+    vba_record(&mut records, 0x0048, b"");
+    vba_record(&mut records, 0x0031, &0u32.to_le_bytes());
+    vba_record(&mut records, 0x001e, &0u32.to_le_bytes());
+    vba_record(&mut records, 0x002c, &0xffffu16.to_le_bytes());
+    vba_record(&mut records, 0x0021, b"");
+    vba_record(&mut records, 0x002b, b"");
+    vba_record(&mut records, 0x0010, b"");
+    records
+}
+
+fn ole2_entries_of(children: Vec<Ole2Node>, entries: &mut Vec<Ole2Entry>) -> u32 {
+    let mut first = OLE2_NO_ENTRY;
+    let mut previous: Option<usize> = None;
+    for node in children {
+        let index = entries.len();
+        match node {
+            Ole2Node::Stream(name, contents) => {
+                entries.push(Ole2Entry::new(name, OLE2_STREAM, contents));
+            }
+            Ole2Node::Storage(name, children) => {
+                entries.push(Ole2Entry::new(name, OLE2_STORAGE, Vec::new()));
+                entries[index].child = ole2_entries_of(children, entries);
+            }
+        }
+        let number = u32::try_from(index).unwrap();
+        match previous {
+            None => first = number,
+            Some(previous) => entries[previous].right = number,
+        }
+        previous = Some(index);
+    }
+    first
+}
+
+fn ole2_chain(fat: &mut Vec<u32>, sectors: usize) -> u32 {
+    let start = u32::try_from(fat.len()).unwrap();
+    for _ in 1..sectors {
+        fat.push(u32::try_from(fat.len() + 1).unwrap());
+    }
+    fat.push(OLE2_END_OF_CHAIN);
+    start
+}
+
+fn ole2_document(children: Vec<Ole2Node>) -> Vec<u8> {
+    let mut entries = vec![Ole2Entry::new(
+        "Root Entry".to_owned(),
+        OLE2_ROOT,
+        Vec::new(),
+    )];
+    entries[0].child = ole2_entries_of(children, &mut entries);
+    let directory_sectors = entries.len().div_ceil(OLE2_ENTRIES_PER_SECTOR);
+    let stream_sectors: usize = entries
+        .iter()
+        .map(|entry| entry.contents.len().div_ceil(OLE2_SECTOR_BYTES))
+        .sum();
+    let mut fat_sectors = 1;
+    let mut difat_sectors = 0;
+    while fat_sectors * OLE2_FAT_ENTRIES_PER_SECTOR
+        < fat_sectors + difat_sectors + directory_sectors + stream_sectors
+    {
+        fat_sectors += 1;
+        difat_sectors = fat_sectors
+            .saturating_sub(OLE2_FAT_SECTORS_IN_THE_HEADER)
+            .div_ceil(OLE2_FAT_SECTORS_PER_DIFAT_SECTOR);
+    }
+    let mut fat = vec![OLE2_FAT_SECTOR; fat_sectors];
+    fat.extend(std::iter::repeat_n(OLE2_DIFAT_SECTOR, difat_sectors));
+    let first_directory_sector = ole2_chain(&mut fat, directory_sectors);
+    for entry in &mut entries {
+        if entry.kind == OLE2_STREAM && !entry.contents.is_empty() {
+            entry.start = ole2_chain(&mut fat, entry.contents.len().div_ceil(OLE2_SECTOR_BYTES));
+        }
+    }
+    fat.resize(fat_sectors * OLE2_FAT_ENTRIES_PER_SECTOR, OLE2_FREE);
+    let fat_sector_numbers: Vec<u32> = (0..fat_sectors)
+        .map(|sector| u32::try_from(sector).unwrap())
+        .collect();
+    let (in_the_header, in_difat_sectors) =
+        fat_sector_numbers.split_at(fat_sectors.min(OLE2_FAT_SECTORS_IN_THE_HEADER));
+    let mut document = vec![0u8; OLE2_SECTOR_BYTES];
+    let mut put = |at: usize, value: &[u8]| {
+        document[at..at + value.len()].copy_from_slice(value);
+    };
+    put(0, OLE2_MAGIC);
+    put(24, &0x003e_u16.to_le_bytes());
+    put(26, &3_u16.to_le_bytes());
+    put(28, &0xfffe_u16.to_le_bytes());
+    put(30, &9_u16.to_le_bytes());
+    put(32, &6_u16.to_le_bytes());
+    put(44, &u32::try_from(fat_sectors).unwrap().to_le_bytes());
+    put(48, &first_directory_sector.to_le_bytes());
+    put(56, &0u32.to_le_bytes());
+    put(60, &OLE2_END_OF_CHAIN.to_le_bytes());
+    let first_difat_sector = if difat_sectors == 0 {
+        OLE2_END_OF_CHAIN
+    } else {
+        u32::try_from(fat_sectors).unwrap()
+    };
+    put(68, &first_difat_sector.to_le_bytes());
+    put(72, &u32::try_from(difat_sectors).unwrap().to_le_bytes());
+    for slot in 0..OLE2_FAT_SECTORS_IN_THE_HEADER {
+        let sector = in_the_header.get(slot).copied().unwrap_or(OLE2_FREE);
+        put(76 + slot * 4, &sector.to_le_bytes());
+    }
+    document.extend(fat.iter().flat_map(|entry| entry.to_le_bytes()));
+    let difat_chunks: Vec<&[u32]> = in_difat_sectors
+        .chunks(OLE2_FAT_SECTORS_PER_DIFAT_SECTOR)
+        .collect();
+    for (index, listed) in difat_chunks.iter().enumerate() {
+        let mut difat = listed.to_vec();
+        difat.resize(OLE2_FAT_SECTORS_PER_DIFAT_SECTOR, OLE2_FREE);
+        difat.push(if index + 1 < difat_chunks.len() {
+            u32::try_from(fat_sectors + index + 1).unwrap()
+        } else {
+            OLE2_END_OF_CHAIN
+        });
+        document.extend(difat.iter().flat_map(|entry| entry.to_le_bytes()));
+    }
+    for entry in &entries {
+        document.extend_from_slice(&ole2_directory_entry(entry));
+    }
+    for _ in entries.len()..directory_sectors * OLE2_ENTRIES_PER_SECTOR {
+        document.extend_from_slice(&ole2_unused_directory_entry());
+    }
+    for entry in &entries {
+        if entry.kind == OLE2_STREAM {
+            document.extend_from_slice(&entry.contents);
+            document.resize(
+                document.len().div_ceil(OLE2_SECTOR_BYTES) * OLE2_SECTOR_BYTES,
+                0,
+            );
+        }
+    }
+    document
+}
+
+fn ole2_directory_entry(entry: &Ole2Entry) -> [u8; OLE2_DIRECTORY_ENTRY_BYTES] {
+    let mut bytes = [0u8; OLE2_DIRECTORY_ENTRY_BYTES];
+    let mut put = |at: usize, value: &[u8]| {
+        bytes[at..at + value.len()].copy_from_slice(value);
+    };
+    let name: Vec<u8> = entry
+        .name
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    put(0, &name);
+    put(64, &u16::try_from(name.len()).unwrap().to_le_bytes());
+    put(66, &[entry.kind, OLE2_BLACK]);
+    put(68, &OLE2_NO_ENTRY.to_le_bytes());
+    put(72, &entry.right.to_le_bytes());
+    put(76, &entry.child.to_le_bytes());
+    put(116, &entry.start.to_le_bytes());
+    put(
+        120,
+        &u64::try_from(entry.contents.len()).unwrap().to_le_bytes(),
+    );
+    bytes
+}
+
+fn ole2_unused_directory_entry() -> [u8; OLE2_DIRECTORY_ENTRY_BYTES] {
+    let mut bytes = [0u8; OLE2_DIRECTORY_ENTRY_BYTES];
+    for at in [68, 72, 76] {
+        bytes[at..at + 4].copy_from_slice(&OLE2_NO_ENTRY.to_le_bytes());
+    }
+    bytes
+}
+
+fn kept_bound_image() -> Vec<u8> {
+    let mut builder = compressed_image_builder();
+    builder.add_type_magic(MagicTable::Files, 0, XZ_MAGIC, ObjectKind::Xz);
+    builder.add_type_magic(MagicTable::Files, 0, SEVEN_ZIP_MAGIC, ObjectKind::SevenZip);
+    builder.add_type_magic(MagicTable::Files, 0, BZIP2_MAGIC, ObjectKind::Bzip2);
+    builder.add_type_magic(
+        MagicTable::Files,
+        0,
+        CABINET_MAGIC,
+        ObjectKind::MicrosoftCabinet,
+    );
+    builder.add_type_magic(MagicTable::Files, 0, MAIL_MAGIC, ObjectKind::Mail);
+    builder.add_type_magic(MagicTable::Files, 0, OLE2_MAGIC, ObjectKind::Ole2);
+    for kind in ObjectKind::ALL {
+        builder.describe_object_kind(
+            kind,
+            KindDescription {
+                format_name: format!("{kind:?}"),
+                groups: vec![RAW],
+                recognition: RecognitionRank::default(),
+                own_bytes: OwnBytes::Matched {
+                    as_kind: None,
+                    recognising_types: false,
+                },
+                matched_again_as: None,
+                found_in_full_scan_retypes: Vec::new(),
+                found_at_an_offset: None,
+                executable: false,
+            },
+        );
+    }
+    builder.set_text_normalisation(TextNormalisation {
+        normalised_in_pieces_of: 131_072,
+    });
+    builder.match_group_against_normalised_text(NORMALISED);
+    add_body(
+        &mut builder,
+        NORMALISED,
+        IN_NORMALISED_TEXT,
+        b"text hello world",
+    );
+    builder.finish().unwrap()
+}
+
+const MOST_LEAVES_IN_A_FILE: u32 = 8;
+const MOST_ATTEMPTS_AT_A_FILE_WITHIN_ITS_FILE_SIZE: u32 = 8;
+
+struct KeptBoundCase {
+    file_size: Option<u64>,
+    scan_size: Option<u64>,
+    depth: u32,
+    produced_bytes: &'static str,
+    leaves: Leaves,
+    largest_leaf: u64,
+}
+
+impl KeptBoundCase {
+    fn kept_bound(&self) -> Option<u64> {
+        let levels = u64::from(self.depth) + 1;
+        let views = u64::from(self.depth / 2) + 1;
+        Some(
+            self.scan_size? + views * self.file_size? + levels * WRITTEN_PAST_A_LIMIT_AT_EACH_LEVEL,
+        )
+    }
+
+    fn file_within_its_file_size(
+        &self,
+        shape: FileShape,
+        seed: &mut Generator,
+    ) -> (Generated, Vec<u8>) {
+        let levels = match self.leaves {
+            Leaves::Mixed => self.depth + 2,
+            Leaves::LargeAndUnderstated => self.depth,
+        };
+        let mut attempts = 1;
+        loop {
+            let mut leaves_left = MOST_LEAVES_IN_A_FILE;
+            let generated = seed.file(levels, self.largest_leaf, shape, &mut leaves_left);
+            let file = generated_bytes(&generated, seed);
+            let within = self
+                .file_size
+                .is_none_or(|largest| u64::try_from(file.len()).unwrap() <= largest);
+            if within || attempts == MOST_ATTEMPTS_AT_A_FILE_WITHIN_ITS_FILE_SIZE {
+                return (generated, file);
+            }
+            attempts += 1;
+        }
+    }
+
+    fn given(&self) -> Vec<(&'static str, String)> {
+        let size = |amount: Option<u64>| {
+            amount.map_or("unbounded".to_owned(), |bytes| format!("{bytes}B"))
+        };
+        vec![
+            ("limits.file-size", size(self.file_size)),
+            ("limits.scan-size", size(self.scan_size)),
+            ("limits.depth", self.depth.to_string()),
+            ("limits.scan-time", "unbounded".to_owned()),
+            ("memory.produced-bytes", self.produced_bytes.to_owned()),
+        ]
+    }
+}
+
+#[test]
+fn a_scan_never_keeps_more_produced_bytes_than_its_limits_bound() {
+    const REQUIREMENT: &str = "A Scan Never Keeps More Produced Bytes Than Its Limits Bound";
+    const FILES_PER_CASE: usize = 2;
+    let image = kept_bound_image();
+    let image = Image::open(&image).unwrap();
+    let defaults = KeptBoundCase {
+        file_size: Some(100 * MEBIBYTE),
+        scan_size: Some(400 * MEBIBYTE),
+        depth: 16,
+        produced_bytes: "16MiB",
+        leaves: Leaves::Mixed,
+        largest_leaf: 3 * MEBIBYTE / 2,
+    };
+    let large_leaves_understated = KeptBoundCase {
+        file_size: Some(512 * 1024),
+        scan_size: Some(MEBIBYTE),
+        depth: 1,
+        produced_bytes: "0B",
+        leaves: Leaves::LargeAndUnderstated,
+        largest_leaf: 4 * MEBIBYTE,
+    };
+    let leaves_filling_the_file_size = KeptBoundCase {
+        file_size: Some(8 * MEBIBYTE),
+        scan_size: Some(8 * MEBIBYTE),
+        depth: 1,
+        produced_bytes: "0B",
+        leaves: Leaves::LargeAndUnderstated,
+        largest_leaf: 18 * MEBIBYTE,
+    };
+    let mut cases = vec![
+        defaults,
+        large_leaves_understated,
+        leaves_filling_the_file_size,
+    ];
+    for file_size in [64 * 1024, MEBIBYTE] {
+        for scan_size in [128 * 1024, 3 * MEBIBYTE] {
+            for (depth, produced_bytes) in [(1, "0B"), (3, "16MiB"), (4, "0B"), (6, "256KiB")] {
+                cases.push(KeptBoundCase {
+                    file_size: Some(file_size),
+                    scan_size: Some(scan_size),
+                    depth,
+                    produced_bytes,
+                    leaves: Leaves::Mixed,
+                    largest_leaf: file_size.min(MEBIBYTE) * 3 / 2,
+                });
+            }
+        }
+    }
+    let mut seed = Generator(0x9e37_79b9_7f4a_7c15);
+    let mut nearest = 0.0f64;
+    for case in &cases {
+        let settings = settings(&case.given());
+        let bound = case.kept_bound().unwrap();
+        let shapes = match case.leaves {
+            Leaves::Mixed => vec![FileShape::Mixed; FILES_PER_CASE],
+            Leaves::LargeAndUnderstated => EVERY_UNDERSTATING
+                .map(FileShape::LargeLeavesUnderstatedBy)
+                .to_vec(),
+        };
+        for shape in shapes {
+            let (generated, file) = case.file_within_its_file_size(shape, &mut seed);
+            let report = scan(&image, &file.as_slice(), &settings, &mut Unobserved);
+            assert!(
+                !matches!(
+                    report.completion,
+                    Completion::Incomplete(ScanFailure::Store(StoreFault::BoundExceeded { .. }))
+                ),
+                "{REQUIREMENT}: {:?} at {:?} for {generated:?}",
+                report.completion,
+                case.given()
+            );
+            assert!(
+                report.most_bytes_kept <= bound,
+                "{REQUIREMENT}: kept {} bytes past its bound of {bound} at {:?} for {generated:?}",
+                report.most_bytes_kept,
+                case.given()
+            );
+            #[allow(clippy::cast_precision_loss, clippy::as_conversions)]
+            let share = report.most_bytes_kept as f64 / bound as f64;
+            nearest = nearest.max(share);
+            println!(
+                "{REQUIREMENT}: kept {share:.3} of the bound at {:?} for {generated:?}",
+                case.given()
+            );
+        }
+    }
+    println!("{REQUIREMENT}: the most kept was {nearest:.3} of its bound");
+    assert!(
+        nearest > 0.0,
+        "{REQUIREMENT}: the generated files produced something to keep"
     );
 }
