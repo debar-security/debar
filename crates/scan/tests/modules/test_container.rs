@@ -63,6 +63,7 @@ pub const KEPT_UNTIL_THE_END: u8 = b'U';
 pub const MOST_BYTES_KEPT_UNTIL_THE_END: u64 = 8 * 1024 * 1024;
 pub const ONE_BYTE_READS: u8 = b'B';
 pub const SCAN_TIME_SPENT_WHILE_THE_WALK_GOES_ON: u8 = b'J';
+pub const ENTRY_AFTER_THE_SCAN_TIME_IS_SPENT: u8 = b'j';
 pub const MOST_CHARGES_TO_SPEND_THE_SCAN_TIME: u32 = 1 << 20;
 pub const END: u8 = b'.';
 
@@ -340,6 +341,11 @@ impl<'o> Records<'o> {
                     self.part(PartBytes::Window { offset, length }, Some(VIEWED_AS))
                 }
                 ENTRY => self.entry()?,
+                ENTRY_AFTER_THE_SCAN_TIME_IS_SPENT => {
+                    let size = self.number()?;
+                    self.scan_time_spent(context);
+                    self.entry_of_size(size)
+                }
                 TRUSTED_BY_ITS_SIGNATURE | TRUSTED_WITH_ITS_TABLE_HELD => {
                     self.trusted(tag, context)?
                 }
@@ -519,6 +525,18 @@ impl<'o> Records<'o> {
         }))
     }
 
+    fn entry_of_size(&mut self, size: u64) -> ModuleOutput<'o> {
+        let position = self.entries;
+        self.entries = self.entries.saturating_add(1);
+        ModuleOutput::Entry(ContainerEntry {
+            name: None,
+            compressed_size: size,
+            real_size: size,
+            encrypted: false,
+            position,
+        })
+    }
+
     fn trusted(
         &mut self,
         tag: u8,
@@ -627,6 +645,11 @@ impl<'o> Records<'o> {
     }
 
     fn scan_time_spent_as_the_last_record(&mut self, context: &ModuleContext) {
+        self.scan_time_spent(context);
+        self.at = self.object.length();
+    }
+
+    fn scan_time_spent(&self, context: &ModuleContext) {
         let work = context.work();
         for _ in 0..MOST_CHARGES_TO_SPEND_THE_SCAN_TIME {
             work.charge(self.object.length());
@@ -634,7 +657,6 @@ impl<'o> Records<'o> {
                 break;
             }
         }
-        self.at = self.object.length();
     }
 
     fn read_one_byte_again_and_again(&mut self) -> Result<(), ModuleError> {
@@ -1345,6 +1367,12 @@ impl ContainerWriter {
     pub fn scan_time_spent_while_the_walk_goes_on(mut self) -> Self {
         self.bytes.push(SCAN_TIME_SPENT_WHILE_THE_WALK_GOES_ON);
         self
+    }
+
+    #[must_use]
+    pub fn entry_after_the_scan_time_is_spent(mut self, size: u32) -> Self {
+        self.bytes.push(ENTRY_AFTER_THE_SCAN_TIME_IS_SPENT);
+        self.number(u64::from(size))
     }
 
     #[must_use]

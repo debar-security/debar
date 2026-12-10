@@ -139,6 +139,19 @@ mod tests {
     }
 
     #[test]
+    fn a_main_header_naming_a_volume_number_proves_an_extent_only_when_it_holds_one() {
+        let ended_by = |main_fields: &[u8]| {
+            let mut bytes = MARKER.to_vec();
+            bytes.extend(block(1, main_fields));
+            bytes.extend(block(5, &[0]));
+            extent_of(bytes)
+        };
+
+        assert_eq!(ended_by(&[3]), ExtentFound::Unestablished);
+        assert_eq!(ended_by(&[3, 2]), ExtentFound::ToTheEnd);
+    }
+
+    #[test]
     fn an_archive_without_a_whole_main_header_first_has_no_extent() {
         let mut end_alone = MARKER.to_vec();
         end_alone.extend(block(5, &[0]));

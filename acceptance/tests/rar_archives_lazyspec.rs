@@ -3009,6 +3009,19 @@ fn a_rar5_archive_not_ending_its_carrier_is_scanned_only_unproved(file: &[u8]) {
     ] {
         let left_out = objects(&directory, &compiled.image, &carrier, &[]);
         assert!(members(&left_out).is_empty(), "{REQUIREMENT} {named}");
+        let native = debar_scan(&directory, &compiled.image, &carrier, &[]);
+        let kinds_naming: Vec<&Value> = native["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|finding| finding["limit"] == named)
+            .map(|finding| &finding["kind"])
+            .collect();
+        assert_eq!(
+            kinds_naming,
+            ["extra-not-scanned"],
+            "{REQUIREMENT} {named} {native}"
+        );
         assert!(
             limits(&left_out[0]).contains(&named.to_owned()),
             "{REQUIREMENT} {named}"

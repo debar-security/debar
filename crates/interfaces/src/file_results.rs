@@ -10,8 +10,8 @@ use debar_platform::spill::Shortage;
 use debar_platform::threads::{Continue, ThreadCount, ThreadsError, each_as_it_finishes};
 use debar_platform::walk::{SkipReason, WalkFailure, Walked, walk};
 use debar_scan::{
-    Completion, LayerId, Limit, ScanFailure, ScanReport, ScanSettings, StopReason, StoreFault,
-    Unobserved, Verdict, scan,
+    Completion, LayerId, Limit, OmittedContent, ScanFailure, ScanReport, ScanSettings, StopReason,
+    StoreFault, Unobserved, Verdict, scan,
 };
 use serde_json::{Map, Value, json};
 
@@ -402,7 +402,10 @@ pub fn file_result(path: PathBuf, report: ScanReport) -> FileResult {
         add(
             limit_name(reached.limit),
             setting_bounding(reached.limit),
-            Content::left_out_by(reached.limit),
+            match reached.omitted {
+                OmittedContent::Extra => Content::Extra,
+                OmittedContent::Required => Content::left_out_by(reached.limit),
+            },
             Some(ObjectInTheScan(reached.layer)),
         );
     }

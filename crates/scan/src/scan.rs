@@ -42,8 +42,8 @@ use crate::object_bytes::{ObjectBytes, digests_of};
 use crate::own_bytes::match_own_bytes;
 use crate::program_runs::{ReadThroughAWindow, RunAllowance, TriggerFactsHeld, run_allowance};
 use crate::report::{
-    Completion, FailureOfTheTableExamination, LayerId, LimitEvent, MadeOrder, ObjectFact, Reported,
-    ScanFailure, ScanReport, Verdict,
+    Completion, FailureOfTheTableExamination, LayerId, LimitEvent, MadeOrder, ObjectFact,
+    OmittedContent, Reported, ScanFailure, ScanReport, Verdict,
 };
 use crate::scan_end::completion_of;
 use crate::scan_time::PROGRAM_WORK_IN_A_UNIT_OF_SCAN_TIME;
@@ -1016,6 +1016,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
     }
 
+    fn added_scan_time_spent(&self) -> bool {
+        self.content == Content::Extra && self.ledger.scan_time_spent()
+    }
+
     fn stop_seen_by_trust_carried_to_the_scan(&mut self, trust_work: Option<&WorkMeter>) {
         if let Some(trust_work) = trust_work {
             self.ledger.work().stopped_as(trust_work);
@@ -1050,6 +1054,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 Stepped::On(output) => output,
                 Stepped::Ended(flow) => return Ok(Stepped::Ended(flow)),
             };
+        if self.added_scan_time_spent() {
+            return Ok(Stepped::Ended(self.limit_reached(Limit::ScanTime)?));
+        }
         if let Ok(Some(output)) = &output {
             self.count_uncounted(output)?;
         }
@@ -2489,7 +2496,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             ExtentFound::EndsBefore { length } => (checked_extent(from, length), Limit::NotBuilt),
             ExtentFound::Unestablished => (from, Limit::DamagedStructure),
         };
-        self.record_the_limit_at(named, parent);
+        self.omission_recorded_at(named, parent, OmittedContent::Extra);
         self.layers.mark_each_from_the_current_up_not_to_be_cached();
         Ok(match self.unproved_extra_content {
             UnprovedExtraContent::Scanned => Some(unproved),
@@ -2972,11 +2979,16 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             limit,
             layer: self.current().id,
             declined_trust_only,
+            omitted: OmittedContent::Required,
         });
         self.layers.mark_each_from_the_current_up_not_to_be_cached();
     }
 
     fn record_the_limit_at(&mut self, limit: Limit, layer: LayerId) {
+        self.omission_recorded_at(limit, layer, OmittedContent::Required);
+    }
+
+    fn omission_recorded_at(&mut self, limit: Limit, layer: LayerId, omitted: OmittedContent) {
         if self.ledger.charges_signature_trust() {
             self.end_signature_trusts_work();
             return;
@@ -2988,6 +3000,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             limit,
             layer,
             declined_trust_only: false,
+            omitted,
         });
     }
 

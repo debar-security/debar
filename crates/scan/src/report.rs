@@ -36,6 +36,13 @@ pub struct LimitEvent {
     pub limit: Limit,
     pub layer: LayerId,
     pub declined_trust_only: bool,
+    pub omitted: OmittedContent,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OmittedContent {
+    Required,
+    Extra,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

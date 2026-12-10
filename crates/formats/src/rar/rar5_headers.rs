@@ -26,6 +26,7 @@ const SPLIT_BEFORE: u64 = 0x08;
 const SPLIT_AFTER: u64 = 0x10;
 
 const VOLUME: u64 = 0x01;
+const VOLUME_NUMBER_PRESENT: u64 = 0x02;
 
 const DIRECTORY: u64 = 0x01;
 const TIME_PRESENT: u64 = 0x02;
@@ -245,6 +246,9 @@ fn parsed(block: &[u8], extent: BlockExtent) -> Option<Parsed> {
     let kind = match kind {
         MAIN => {
             let archive_flags = fields.number();
+            if archive_flags & VOLUME_NUMBER_PRESENT != 0 {
+                fields.number();
+            }
             BlockKind::Main(MainHeader {
                 headers_encrypted: false,
                 volume: archive_flags & VOLUME != 0,
