@@ -472,6 +472,7 @@ fn update_outcome_line(outcome: &UpdateOutcome) -> String {
             generation,
             databases,
             confinement,
+            replaced_unreadable_image,
         })
         | UpdateOutcome::PublishedWithWarnings {
             publication:
@@ -479,6 +480,7 @@ fn update_outcome_line(outcome: &UpdateOutcome) -> String {
                     generation,
                     databases,
                     confinement,
+                    replaced_unreadable_image,
                 },
             ..
         } => {
@@ -486,8 +488,14 @@ fn update_outcome_line(outcome: &UpdateOutcome) -> String {
                 CompileConfinement::Confined => "compiled confined".to_owned(),
                 CompileConfinement::Unconfined { reported } => format!("compiled {reported}"),
             };
+            let replaced = match replaced_unreadable_image {
+                Some(reason) => {
+                    format!(", replacing an image this scanner cannot read ({reason})")
+                }
+                None => String::new(),
+            };
             format!(
-                "debar: published generation {generation}, {confinement}: {}",
+                "debar: published generation {generation}, {confinement}{replaced}: {}",
                 versions(databases)
             )
         }
