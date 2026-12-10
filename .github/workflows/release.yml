@@ -1,0 +1,192 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release-check:
+    name: cargo xtask release-check
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The tagged commit is in main
+        run: |
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD
+      - name: The tag names the version of the debar program and library
+        run: |
+          tagged_version="${GITHUB_REF_NAME#v}"
+          ./in-toolchain cargo metadata --no-deps --format-version 1 --locked > metadata.json
+          mismatched=0
+          require_tagged_version() {
+            crate_version="$(jq -r --arg package "$1" '.packages[] | select(.name == $package) | .version' metadata.json)"
+            if [ "$crate_version" != "$tagged_version" ]; then
+              echo "::error::The tag $GITHUB_REF_NAME asks for version $tagged_version, but $3 ($2) has version \"$crate_version\". Set version = \"$tagged_version\" in $2, commit it to main with the Cargo.lock it changes, and tag that commit; or delete this tag and tag the version the crates hold."
+              mismatched=1
+            fi
+          }
+          require_tagged_version debar-command-line crates/command-line/Cargo.toml "the debar program"
+          require_tagged_version debar crates/interfaces/Cargo.toml "the debar library"
+          exit "$mismatched"
+      - run: ./in-toolchain cargo xtask release-check
+
+  check:
+    name: cargo xtask check (${{ matrix.runner }})
+    strategy:
+      fail-fast: true
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Fetch the pinned databases
+        run: crates/clamav-signatures/fetch-pinned-databases target/pinned-databases
+      - run: ./in-toolchain cargo xtask check
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: official-image-sha256-${{ matrix.runner }}
+          path: target/acceptance/official-image.sha256
+          if-no-files-found: error
+
+  same-image-on-every-platform:
+    name: the same image on amd64 and arm64
+    needs: check
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: official-image-sha256-*
+      - name: Compare the image digests
+        run: |
+          amd64="$(cat official-image-sha256-ubuntu-24.04/official-image.sha256)"
+          arm64="$(cat official-image-sha256-ubuntu-24.04-arm/official-image.sha256)"
+          echo "amd64: $amd64"
+          echo "arm64: $arm64"
+          test "$amd64" = "$arm64"
+
+  miri:
+    name: cargo xtask miri
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: ./in-toolchain cargo xtask miri
+
+  fuzz:
+    name: cargo xtask fuzz
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: ./in-toolchain cargo xtask fuzz 30
+
+  build:
+    name: build (linux ${{ matrix.architecture }})
+    needs: [release-check, check, same-image-on-every-platform, miri, fuzz]
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            architecture: amd64
+          - runner: ubuntu-24.04-arm
+            architecture: arm64
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: ./in-toolchain cargo build --release --locked --bin debar --bin debar-compiler
+      - name: Pack the programs with their licence
+        run: |
+          name="debar-$GITHUB_REF_NAME-linux-$ARCHITECTURE"
+          commit_time="$(git log -1 --format=%ct)"
+          mkdir -p "staging/$name" dist
+          cp target/release/debar target/release/debar-compiler COPYING "staging/$name/"
+          tar --create --directory staging --sort=name --mtime="@$commit_time" \
+            --owner=0 --group=0 --numeric-owner --mode=u+rw,go+r,go-w "$name" \
+            | gzip --no-name --best > "dist/$name.tar.gz"
+        env:
+          ARCHITECTURE: ${{ matrix.architecture }}
+      - name: The archive holds debar and the debar-compiler it runs to update
+        run: |
+          name="debar-$GITHUB_REF_NAME-linux-$ARCHITECTURE"
+          mkdir unpacked
+          tar --extract --gzip --file "dist/$name.tar.gz" --directory unpacked
+          missing=0
+          for program in debar debar-compiler; do
+            if [ ! -x "unpacked/$name/$program" ]; then
+              echo "::error::dist/$name.tar.gz holds no executable $name/$program."
+              missing=1
+            fi
+          done
+          exit "$missing"
+        env:
+          ARCHITECTURE: ${{ matrix.architecture }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-linux-${{ matrix.architecture }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  draft-release:
+    name: draft the release
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write # creates the draft release and uploads its files
+      id-token: write # signs the build provenance through Sigstore
+      attestations: write # records the build provenance for each archive
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-linux-*
+          path: dist
+          merge-multiple: true
+      - name: Write the digests
+        working-directory: dist
+        run: sha256sum -- *.tar.gz > SHA256SUMS
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/*.tar.gz
+            dist/SHA256SUMS
+      - name: Create the draft release
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            --repo "$GITHUB_REPOSITORY" \
+            --verify-tag \
+            --draft \
+            --title "Debar $GITHUB_REF_NAME" \
+            --notes "Debar $GITHUB_REF_NAME for Linux on amd64 and arm64: each archive holds debar and the debar-compiler that debar update runs beside it. Check a download against SHA256SUMS, and its build provenance with \`gh attestation verify <archive> --repo $GITHUB_REPOSITORY\`." \
+            dist/*.tar.gz dist/SHA256SUMS
+        env:
+          GH_TOKEN: ${{ github.token }}
