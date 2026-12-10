@@ -59,24 +59,37 @@ pub fn seen_alike_however_many_produced_bytes_are_held(
             .any(|reached| reached.limit == Limit::ScanTime);
         (!reached_the_scan_time).then_some(report.work_spent)
     };
-    let the_stop_comes_from_producing_again = |room: u64, stopped: &MatchedContent| {
-        let Some(longest_scan) = settings.limits.longest_scan else {
-            return false;
-        };
+    let work_spent_within_a_wider_scan_time = |room: u64| {
+        let longest_scan = settings.limits.longest_scan?;
         let wider = ScanTime::from_milliseconds(
             longest_scan
                 .milliseconds()
                 .saturating_mul(WIDER_SCAN_TIME_FOR_THE_TOTALS),
         );
-        let totals = (
-            work_spent_within(None, wider),
-            work_spent_within(Some(room), wider),
-        );
-        let (Some(held_work_spent), Some(fewer_held_work_spent)) = totals else {
-            return false;
-        };
-        producing_again_crossed_the_scan_time(longest_scan, held_work_spent, fewer_held_work_spent)
-            && first_difference(stopped, &scanned_holding(Some(room))).is_none()
+        Some((
+            longest_scan,
+            work_spent_within(None, wider)?,
+            work_spent_within(Some(room), wider)?,
+        ))
+    };
+    let the_stop_comes_from_producing_again = |room: u64, stopped: &MatchedContent| {
+        work_spent_within_a_wider_scan_time(room).is_some_and(
+            |(longest_scan, held_work_spent, fewer_held_work_spent)| {
+                producing_again_crossed_the_scan_time(
+                    longest_scan,
+                    held_work_spent,
+                    fewer_held_work_spent,
+                ) && first_difference(stopped, &scanned_holding(Some(room))).is_none()
+            },
+        )
+    };
+    let the_stop_comes_sooner_from_the_spill = |room: u64, stopped: &MatchedContent| {
+        work_spent_within_a_wider_scan_time(room).is_some_and(
+            |(_, held_work_spent, fewer_held_work_spent)| {
+                fewer_held_work_spent > held_work_spent
+                    && first_difference(stopped, &scanned_holding(Some(room))).is_none()
+            },
+        )
     };
     let unbounded = scanned_holding(None);
     let given = settings
@@ -98,7 +111,9 @@ pub fn seen_alike_however_many_produced_bytes_are_held(
         assert!(
             a_known_defect_explains(&unbounded, &fewer_held)
                 || (the_scan_time_limit_reached_sooner_explains(&unbounded, &fewer_held)
-                    && the_stop_comes_from_producing_again(room, &fewer_held)),
+                    && the_stop_comes_from_producing_again(room, &fewer_held))
+                || (both_stopped_by_the_scan_time_the_bounded_sooner(&unbounded, &fewer_held)
+                    && the_stop_comes_sooner_from_the_spill(room, &fewer_held)),
             "what a signature sees depends on how many produced bytes are held: {difference}\nunbounded: {unbounded:#?}\nholding {room} bytes: {fewer_held:#?}"
         );
     }
@@ -177,6 +192,47 @@ fn the_scan_time_limit_reached_sooner_explains(
         && objects_correspond(&sighted(&held.seen), &sighted(before_the_stop), &kept).is_ok()
         && reports(held, &the_report_the_held_sightings_leave)
         && reports(fewer_held, &the_report_the_stop_leaves)
+}
+
+fn both_stopped_by_the_scan_time_the_bounded_sooner(
+    held: &MatchedContent,
+    fewer_held: &MatchedContent,
+) -> bool {
+    let (Some((held_stop, held_before)), Some((fewer_held_stop, fewer_held_before))) =
+        (held.seen.split_last(), fewer_held.seen.split_last())
+    else {
+        return false;
+    };
+    let (Some((held_cut, held_alike)), Some((fewer_held_cut, fewer_held_alike))) =
+        (held_before.split_last(), fewer_held_before.split_last())
+    else {
+        return false;
+    };
+    let kept: Vec<(usize, usize)> = (0..fewer_held.seen.len())
+        .map(|index| (index, index))
+        .collect();
+    stopped_by_the_scan_time(held, held_stop)
+        && stopped_by_the_scan_time(fewer_held, fewer_held_stop)
+        && held_stop.object == fewer_held_stop.object
+        && held_stop.seen_alike(fewer_held_stop)
+        && held_alike.len() == fewer_held_alike.len()
+        && held_alike
+            .iter()
+            .zip(fewer_held_alike)
+            .all(|(there, here)| here.seen_alike(there))
+        && held_cut.object == fewer_held_cut.object
+        && the_same_pass_cut_short_by_the_stop(held_cut, fewer_held_cut)
+        && fewer_held.pages_opened_from_the_spill > held.pages_opened_from_the_spill
+        && held.verdict == fewer_held.verdict
+        && held.reported == fewer_held.reported
+        && held.limits == fewer_held.limits
+        && objects_correspond(&sighted(&held.seen), &sighted(&fewer_held.seen), &kept).is_ok()
+}
+
+fn stopped_by_the_scan_time(scanned: &MatchedContent, last: &Sighting) -> bool {
+    matches!(last.sight, Sight::Limit(Limit::ScanTime))
+        && scanned.limits.contains(&Limit::ScanTime)
+        && scanned.ending == ScanEnding::LimitReached
 }
 
 fn seen_alike_up_to_the_stop(held: &[Sighting], before_the_stop: &[Sighting]) -> bool {
@@ -458,8 +514,9 @@ mod tests {
     };
 
     use super::{
-        a_known_defect_explains, first_difference, producing_again_crossed_the_scan_time,
-        report_differs_only_by, the_scan_time_limit_reached_sooner_explains,
+        a_known_defect_explains, both_stopped_by_the_scan_time_the_bounded_sooner,
+        first_difference, producing_again_crossed_the_scan_time, report_differs_only_by,
+        the_scan_time_limit_reached_sooner_explains,
     };
 
     const OLE2: ObjectKind = ObjectKind::Ole2;
@@ -1076,13 +1133,23 @@ mod tests {
     }
 
     fn matched_in_runs(object: &Object, runs: &[(u64, u64, u8)]) -> Sighting {
+        matched_as_in_runs(object, object.kind, object.kind, 9, runs)
+    }
+
+    fn matched_as_in_runs(
+        object: &Object,
+        kind: ObjectKind,
+        matched_as: ObjectKind,
+        length: u64,
+        runs: &[(u64, u64, u8)],
+    ) -> Sighting {
         sighted(
             object,
             object.depth,
-            object.kind,
+            kind,
             Sight::Matched {
-                matched_as: object.kind,
-                length: 9,
+                matched_as,
+                length,
                 reads: runs
                     .iter()
                     .map(|(offset, length, digest)| ContentRead {
@@ -2325,6 +2392,276 @@ mod tests {
             &with_limits(held_bytes_reached(Vec::new()), 2),
             &[&lost_limit],
             1
+        ));
+    }
+
+    fn stopped_after_reads(object: &Object, runs: &[(u64, u64, u8)], pages: u64) -> MatchedContent {
+        MatchedContent {
+            pages_opened_from_the_spill: pages,
+            ..stopped_on_scan_time(vec![matched_in_runs(object, runs), scan_time_named(object)])
+        }
+    }
+
+    const WHOLE_READS: [(u64, u64, u8); 2] = [(0, 4, 1), (4, 5, 2)];
+    const CUT_SHORTER: [(u64, u64, u8); 2] = [(0, 4, 1), (4, 3, 7)];
+    const SPILL_PAGES: u64 = 640;
+
+    #[test]
+    fn both_stopped_by_the_scan_time_the_bounded_sooner_after_opening_spill_pages_is_explained() {
+        let (_, member) = a_decoded_member();
+        let held = stopped_after_reads(&member, &WHOLE_READS, 0);
+        let fewer_held = stopped_after_reads(&member, &CUT_SHORTER, SPILL_PAGES);
+
+        assert!(both_stopped_by_the_scan_time_the_bounded_sooner(
+            &held,
+            &fewer_held
+        ));
+    }
+
+    #[test]
+    fn both_stopped_with_no_more_spill_pages_than_the_unbounded_run_is_not_explained() {
+        let (_, member) = a_decoded_member();
+        let held = stopped_after_reads(&member, &WHOLE_READS, SPILL_PAGES);
+        let fewer_held = stopped_after_reads(&member, &CUT_SHORTER, SPILL_PAGES);
+
+        assert!(!both_stopped_by_the_scan_time_the_bounded_sooner(
+            &held,
+            &fewer_held
+        ));
+    }
+
+    #[test]
+    fn both_stopped_sooner_without_opening_spill_pages_is_not_explained() {
+        let (_, member) = a_decoded_member();
+        let held = stopped_after_reads(&member, &WHOLE_READS, 0);
+        let fewer_held = stopped_after_reads(&member, &CUT_SHORTER, 0);
+
+        assert!(!both_stopped_by_the_scan_time_the_bounded_sooner(
+            &held,
+            &fewer_held
+        ));
+    }
+
+    #[test]
+    fn both_stopped_with_a_read_before_the_last_that_differs_is_not_explained() {
+        let (_, member) = a_decoded_member();
+        let held = stopped_after_reads(&member, &WHOLE_READS, 0);
+        let fewer_held = stopped_after_reads(&member, &[(0, 4, 9), (4, 3, 7)], SPILL_PAGES);
+
+        assert!(!both_stopped_by_the_scan_time_the_bounded_sooner(
+            &held,
+            &fewer_held
+        ));
+    }
+
+    #[test]
+    fn both_stopped_with_the_bounded_run_reading_further_is_not_explained() {
+        let (_, member) = a_decoded_member();
+        let held = stopped_after_reads(&member, &CUT_SHORTER, 0);
+        let fewer_held = stopped_after_reads(&member, &WHOLE_READS, SPILL_PAGES);
+
+        assert!(!both_stopped_by_the_scan_time_the_bounded_sooner(
+            &held,
+            &fewer_held
+        ));
+    }
+
+    #[test]
+    fn both_stopped_in_different_objects_is_not_explained() {
+        let (archive, member) = a_decoded_member();
+        let held = MatchedContent {
+            pages_opened_from_the_spill: 0,
+            ..stopped_on_scan_time(vec![
+                matched_in_runs(&member, &WHOLE_READS),
+                scan_time_named(&archive),
+            ])
+        };
+        let fewer_held = stopped_after_reads(&member, &CUT_SHORTER, SPILL_PAGES);
+
+        assert!(!both_stopped_by_the_scan_time_the_bounded_sooner(
+            &held,
+            &fewer_held
+        ));
+    }
+
+    #[test]
+    fn a_stop_only_the_bounded_run_reports_is_not_explained_here() {
+        let (_, member) = a_decoded_member();
+        let held = complete(vec![matched_in_runs(&member, &WHOLE_READS)]);
+        let fewer_held = stopped_after_reads(&member, &CUT_SHORTER, SPILL_PAGES);
+
+        assert!(!both_stopped_by_the_scan_time_the_bounded_sooner(
+            &held,
+            &fewer_held
+        ));
+    }
+
+    fn stopped_after(seen: Vec<Sighting>, pages: u64) -> MatchedContent {
+        MatchedContent {
+            pages_opened_from_the_spill: pages,
+            ..stopped_on_scan_time(seen)
+        }
+    }
+
+    fn the_bounded_sooner_explains(held: &MatchedContent, fewer_held: &MatchedContent) -> bool {
+        both_stopped_by_the_scan_time_the_bounded_sooner(held, fewer_held)
+    }
+
+    #[test]
+    fn both_stopped_with_an_earlier_sighting_that_differs_is_not_explained() {
+        let (archive, member) = a_decoded_member();
+        let held = stopped_after(
+            vec![
+                matched(&archive, 7),
+                matched_in_runs(&member, &WHOLE_READS),
+                scan_time_named(&member),
+            ],
+            0,
+        );
+        let fewer_held = stopped_after(
+            vec![
+                matched(&archive, 8),
+                matched_in_runs(&member, &CUT_SHORTER),
+                scan_time_named(&member),
+            ],
+            SPILL_PAGES,
+        );
+
+        assert!(!the_bounded_sooner_explains(&held, &fewer_held));
+    }
+
+    #[test]
+    fn both_stopped_with_the_pass_cut_short_in_another_object_is_not_explained() {
+        let (_, member) = a_decoded_member();
+        let another = numbered(&member, 2);
+        let held = stopped_after_reads(&member, &WHOLE_READS, 0);
+        let fewer_held = stopped_after(
+            vec![
+                matched_in_runs(&another, &CUT_SHORTER),
+                scan_time_named(&member),
+            ],
+            SPILL_PAGES,
+        );
+
+        assert!(!the_bounded_sooner_explains(&held, &fewer_held));
+    }
+
+    #[test]
+    fn both_stopped_with_the_pass_cut_short_of_another_kind_is_not_explained() {
+        let (_, member) = a_decoded_member();
+        let held = stopped_after_reads(&member, &WHOLE_READS, 0);
+        let fewer_held = stopped_after(
+            vec![
+                matched_as_in_runs(&member, ObjectKind::Script, member.kind, 9, &CUT_SHORTER),
+                scan_time_named(&member),
+            ],
+            SPILL_PAGES,
+        );
+
+        assert!(!the_bounded_sooner_explains(&held, &fewer_held));
+    }
+
+    #[test]
+    fn both_stopped_with_the_pass_cut_short_matched_as_another_kind_is_not_explained() {
+        let (_, member) = a_decoded_member();
+        let held = stopped_after_reads(&member, &WHOLE_READS, 0);
+        let fewer_held = stopped_after(
+            vec![
+                matched_as_in_runs(&member, member.kind, ObjectKind::Script, 9, &CUT_SHORTER),
+                scan_time_named(&member),
+            ],
+            SPILL_PAGES,
+        );
+
+        assert!(!the_bounded_sooner_explains(&held, &fewer_held));
+    }
+
+    #[test]
+    fn both_stopped_with_the_pass_cut_short_of_another_length_is_not_explained() {
+        let (_, member) = a_decoded_member();
+        let held = stopped_after_reads(&member, &WHOLE_READS, 0);
+        let fewer_held = stopped_after(
+            vec![
+                matched_as_in_runs(&member, member.kind, member.kind, 10, &CUT_SHORTER),
+                scan_time_named(&member),
+            ],
+            SPILL_PAGES,
+        );
+
+        assert!(!the_bounded_sooner_explains(&held, &fewer_held));
+    }
+
+    #[test]
+    fn both_stopped_with_the_last_read_at_another_offset_is_not_explained() {
+        let (_, member) = a_decoded_member();
+        let held = stopped_after_reads(&member, &WHOLE_READS, 0);
+        let fewer_held = stopped_after_reads(&member, &[(0, 4, 1), (5, 3, 7)], SPILL_PAGES);
+
+        assert!(!the_bounded_sooner_explains(&held, &fewer_held));
+    }
+
+    #[test]
+    fn both_stopped_with_another_verdict_is_not_explained() {
+        let (_, member) = a_decoded_member();
+        let held = stopped_after_reads(&member, &WHOLE_READS, 0);
+        let fewer_held = MatchedContent {
+            verdict: Verdict::NothingFound,
+            ..stopped_after_reads(&member, &CUT_SHORTER, SPILL_PAGES)
+        };
+
+        assert!(!the_bounded_sooner_explains(&held, &fewer_held));
+    }
+
+    #[test]
+    fn both_stopped_with_other_limits_reached_is_not_explained() {
+        let (_, member) = a_decoded_member();
+        let held = stopped_after_reads(&member, &WHOLE_READS, 0);
+        let fewer_held = MatchedContent {
+            limits: vec![Limit::ScanTime, Limit::MostProducedBytesHeld],
+            ..stopped_after_reads(&member, &CUT_SHORTER, SPILL_PAGES)
+        };
+
+        assert!(!the_bounded_sooner_explains(&held, &fewer_held));
+    }
+
+    #[test]
+    fn both_stopped_by_a_limit_other_than_the_scan_time_is_not_explained() {
+        let (_, member) = a_decoded_member();
+        let held_bytes_named = |object: &Object| {
+            sighted(
+                object,
+                object.depth,
+                object.kind,
+                Sight::Limit(Limit::MostProducedBytesHeld),
+            )
+        };
+        let held = held_bytes_reached(vec![
+            matched_in_runs(&member, &WHOLE_READS),
+            held_bytes_named(&member),
+        ]);
+        let fewer_held = MatchedContent {
+            pages_opened_from_the_spill: SPILL_PAGES,
+            ..held_bytes_reached(vec![
+                matched_in_runs(&member, &CUT_SHORTER),
+                held_bytes_named(&member),
+            ])
+        };
+
+        assert!(!the_bounded_sooner_explains(&held, &fewer_held));
+    }
+
+    #[test]
+    fn both_stopped_with_different_names_reported_is_not_explained() {
+        let (_, member) = a_decoded_member();
+        let held = MatchedContent {
+            reported: vec!["Test.Found".to_owned()],
+            ..stopped_after_reads(&member, &WHOLE_READS, 0)
+        };
+        let fewer_held = stopped_after_reads(&member, &CUT_SHORTER, SPILL_PAGES);
+
+        assert!(!both_stopped_by_the_scan_time_the_bounded_sooner(
+            &held,
+            &fewer_held
         ));
     }
 }
