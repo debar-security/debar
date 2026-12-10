@@ -2048,6 +2048,7 @@ fn entries_past_a_split_entry_in_a_volume_are_extra_content() {
 fn files_past_a_split_entry_are_scanned_only_when_their_extraction_proves_them() {
     const REQUIREMENT: &str = "A RAR Split Across Volumes Is Read As The One Volume Scanned";
     a_split_entry_whose_name_runs_past_its_header_ends_the_walk();
+    a_limit_named_past_a_split_entry_is_named_as_extra_content();
     for format in Format::ALL {
         let volume = Archive::new(
             format,
@@ -2060,12 +2061,51 @@ fn files_past_a_split_entry_are_scanned_only_when_their_extraction_proves_them()
         .marked_as_a_volume()
         .bytes();
         only_files_their_extraction_proves_are_scanned_unless_unproved(
+            "rar-extraction-proof-split",
             REQUIREMENT,
             format,
             &failing_its_crc(volume),
             FilesAre::OfTheObject,
         );
     }
+}
+
+fn a_limit_named_past_a_split_entry_is_named_as_extra_content() {
+    const REQUIREMENT: &str = "A RAR Split Across Volumes Is Read As The One Volume Scanned";
+    let volume = Archive::new(
+        Format::Rar4,
+        &[
+            Entry::file("secret.bin", b"encrypted bytes")
+                .encrypted()
+                .continued_after(),
+            Entry::file("packed.txt", PROVED_BODY).compressed(),
+        ],
+    )
+    .marked_as_a_volume()
+    .bytes();
+    let (directory, compiled) = databases("rar-volume-limit-past-a-split-entry", "");
+
+    let native = debar_scan(&directory, &compiled.image, &volume, &[]);
+
+    let kinds_naming = |limit: &str| -> Vec<Value> {
+        native["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|finding| finding["limit"] == limit)
+            .map(|finding| finding["kind"].clone())
+            .collect()
+    };
+    assert_eq!(
+        kinds_naming("undecoded-compression"),
+        ["extra-not-scanned"],
+        "{REQUIREMENT} {native}"
+    );
+    assert_eq!(
+        kinds_naming("encrypted"),
+        ["not-scanned"],
+        "{REQUIREMENT} {native}"
+    );
 }
 
 fn a_split_entry_whose_name_runs_past_its_header_ends_the_walk() {
@@ -2167,12 +2207,13 @@ fn files_found(found: &[Value], files_are: FilesAre) -> Vec<&Value> {
 }
 
 fn only_files_their_extraction_proves_are_scanned_unless_unproved(
+    scratch: &str,
     requirement: &str,
     format: Format,
     scanned: &[u8],
     files_are: FilesAre,
 ) {
-    let (directory, compiled) = databases("rar-extraction-proof", "");
+    let (directory, compiled) = databases(&format!("{scratch}-{format:?}"), "");
     let found = objects(&directory, &compiled.image, scanned, &[]);
     assert_eq!(
         hashes(&files_found(&found, files_are)),
@@ -3002,6 +3043,7 @@ fn files_past_the_last_marker_read_are_scanned_only_when_their_extraction_proves
             Archive::new(format, &files_to_prove(format)).bytes(),
         ));
         only_files_their_extraction_proves_are_scanned_unless_unproved(
+            "rar-extraction-proof-late-marker",
             REQUIREMENT,
             format,
             &searched,
@@ -3176,6 +3218,7 @@ fn a_rar_archive_inside_another_file_is_scanned_from_its_marker() {
         Archive::new(Format::Rar5, &files_to_prove(Format::Rar5)).bytes(),
     ));
     only_files_their_extraction_proves_are_scanned_unless_unproved(
+        "rar-extraction-proof-self-extractor",
         REQUIREMENT,
         Format::Rar5,
         &carrier,

@@ -1628,9 +1628,15 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     self.trust_declined_for(limit);
                     flow
                 }
-                (Flow::Abort, Reached::Alerting(_) | Reached::Silently(_)) => Flow::Abort,
+                (
+                    Flow::Abort,
+                    Reached::Alerting(_) | Reached::Silently(_) | Reached::BeyondTheReference(_),
+                ) => Flow::Abort,
                 (Flow::Continue, Reached::Alerting(limit)) => self.limit_reached(limit)?,
                 (Flow::Continue, Reached::Silently(limit)) => self.limit_reached_silently(limit),
+                (Flow::Continue, Reached::BeyondTheReference(limit)) => {
+                    self.limit_reached_beyond_the_reference(limit)
+                }
             };
         }
         Ok(flow)
@@ -2969,8 +2975,16 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn limit_reached_silently(&mut self, limit: Limit) -> Flow {
+        self.limit_reached_silently_omitting(limit, FoundBy::TheReference)
+    }
+
+    fn limit_reached_beyond_the_reference(&mut self, limit: Limit) -> Flow {
+        self.limit_reached_silently_omitting(limit, FoundBy::DebarAlone)
+    }
+
+    fn limit_reached_silently_omitting(&mut self, limit: Limit, found_by: FoundBy) -> Flow {
         let limit = self.as_reached(limit);
-        self.record_the_limit(limit);
+        self.record_the_limit_of(limit, found_by);
         if ends_the_scan(self.content, limit) {
             Flow::Abort
         } else {
@@ -2979,11 +2993,15 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn record_the_limit(&mut self, limit: Limit) {
+        self.record_the_limit_of(limit, FoundBy::TheReference);
+    }
+
+    fn record_the_limit_of(&mut self, limit: Limit, found_by: FoundBy) {
         if self.ledger.charges_signature_trust() {
             self.end_signature_trusts_work();
             return;
         }
-        self.limit_event_recorded(limit, false);
+        self.limit_event_recorded(limit, false, found_by);
     }
 
     fn signature_trust_still_offered(&self) -> bool {
@@ -2998,11 +3016,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if self.ledger.charges_signature_trust() {
             self.end_signature_trusts_work();
         }
-        self.limit_event_recorded(limit, true);
+        self.limit_event_recorded(limit, true, FoundBy::TheReference);
         Flow::Continue
     }
 
-    fn limit_event_recorded(&mut self, limit: Limit, declined_trust_only: bool) {
+    fn limit_event_recorded(&mut self, limit: Limit, declined_trust_only: bool, found_by: FoundBy) {
         if self.stopped_and_not_out_of_time(limit) {
             return;
         }
@@ -3018,19 +3036,21 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             limit,
             layer: self.current().id,
             declined_trust_only,
-            omitted: self.omitted_by(limit),
+            omitted: self.omitted_by(limit, found_by),
         });
         self.layers.mark_each_from_the_current_up_not_to_be_cached();
     }
 
     fn record_the_limit_at(&mut self, limit: Limit, layer: LayerId) {
-        self.omission_recorded_at(limit, layer, self.omitted_by(limit));
+        self.omission_recorded_at(limit, layer, self.omitted_by(limit, FoundBy::TheReference));
     }
 
-    const fn omitted_by(&self, limit: Limit) -> OmittedContent {
-        match (self.content, limit.bounds_only_extra_content()) {
-            (Content::Extra, _) | (Content::Required, true) => OmittedContent::Extra,
-            (Content::Required, false) => OmittedContent::Required,
+    const fn omitted_by(&self, limit: Limit, found_by: FoundBy) -> OmittedContent {
+        match (self.content, found_by, limit.bounds_only_extra_content()) {
+            (Content::Extra, _, _) | (Content::Required, FoundBy::DebarAlone, _) | (_, _, true) => {
+                OmittedContent::Extra
+            }
+            (Content::Required, FoundBy::TheReference, false) => OmittedContent::Required,
         }
     }
 

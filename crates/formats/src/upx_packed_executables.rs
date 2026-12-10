@@ -112,7 +112,7 @@ fn kept_where_found<T>(
     match (found_by, kept) {
         (_, Ok(kept)) => Ok(Some(kept)),
         (FoundBy::DebarAlone, Err(StoreError::Refused(limit))) => {
-            context.reached_silently(limit);
+            context.reached_beyond_the_reference(limit);
             Ok(None)
         }
         (FoundBy::TheReference, Err(refused @ StoreError::Refused(_)))
@@ -171,7 +171,7 @@ fn work_beyond_the_reference_ran_out(context: &mut ModuleContext) -> Result<(), 
     if context.scan_stopped() {
         return Err(ModuleError::Input(InputError::WorkSpent));
     }
-    context.reached_silently(Limit::AddedScanTime);
+    context.reached_beyond_the_reference(Limit::AddedScanTime);
     Ok(())
 }
 
@@ -272,7 +272,7 @@ fn unpacked_image(
     match outcome {
         Outcome::Unpacked(unpacked, found_by) => Ok(Some((image, unpacked, found_by))),
         Outcome::UnpackedFromDataCutShort(unpacked, found_by) => {
-            context.reached_silently(Limit::DamagedStructure);
+            context.reached_silently_where_found(found_by, Limit::DamagedStructure);
             Ok(Some((image, unpacked, found_by)))
         }
         Outcome::PastTheDecoderBound => {
@@ -284,7 +284,7 @@ fn unpacked_image(
             Ok(None)
         }
         Outcome::LeftOutBeyondTheReference(limit) => {
-            context.reached_silently(limit);
+            context.reached_beyond_the_reference(limit);
             Ok(None)
         }
         Outcome::NothingNamedNorDecoded | Outcome::WorkBeyondTheReferenceRanOut => Ok(None),

@@ -370,7 +370,7 @@ impl<'o> Entries<'o> {
                     }
                     Some(CommentDecoded::NotDecoded(limits)) => {
                         for limit in limits {
-                            context.reached_silently(limit);
+                            context.reached_silently_where_found(found_by, limit);
                         }
                         return Ok(());
                     }
@@ -466,7 +466,7 @@ impl<'o> Entries<'o> {
         match decoded.text {
             Some(text) if holds => {
                 for limit in decoded.limits {
-                    context.reached_silently(limit);
+                    context.reached_silently_where_found(found_by, limit);
                 }
                 Ok(CommentDecoded::Whole(text))
             }
@@ -607,7 +607,7 @@ impl<'o> Entries<'o> {
         )?;
         let whole = !decoded.limits.contains(&Limit::DamagedStructure);
         for limit in decoded.limits {
-            context.reached_silently(limit);
+            context.reached_silently_where_found(self.found_by(), limit);
         }
         let Some(bytes) = decoded.bytes else {
             return Ok(EntryOutcome::NothingToScan);
@@ -704,27 +704,25 @@ impl<'o> Entries<'o> {
     }
 
     fn not_scanned(&mut self, reason: NotScanned, context: &mut ModuleContext) {
-        match reason {
-            NotScanned::RefusedByALimit => {}
+        let found_by = self.found_by();
+        let limit = match reason {
+            NotScanned::RefusedByALimit => return,
             NotScanned::Encrypted => {
-                context.reached_silently(self.encrypted_limit());
-                if self.found_by() == FoundBy::TheReference {
+                if found_by == FoundBy::TheReference {
                     self.pending.push_back(encrypted_fact());
                 }
+                self.encrypted_limit()
             }
-            NotScanned::MissingVolume => context.reached_silently(Limit::MissingVolume),
+            NotScanned::MissingVolume => Limit::MissingVolume,
             NotScanned::UndecodedCompression | NotScanned::LaterFormat => {
-                context.reached_silently(Limit::UndecodedCompression);
+                Limit::UndecodedCompression
             }
-            NotScanned::Damaged => context.reached_silently(Limit::DamagedStructure),
-            NotScanned::Unproved => context.reached_silently(Limit::NotBuilt),
-            NotScanned::ServiceData(ServiceData::AlternateDataStream) => {
-                context.reached_silently(Limit::AlternateDataStream);
-            }
-            NotScanned::ServiceData(ServiceData::Other) => {
-                context.reached_silently(Limit::ServiceData);
-            }
-        }
+            NotScanned::Damaged => Limit::DamagedStructure,
+            NotScanned::Unproved => Limit::NotBuilt,
+            NotScanned::ServiceData(ServiceData::AlternateDataStream) => Limit::AlternateDataStream,
+            NotScanned::ServiceData(ServiceData::Other) => Limit::ServiceData,
+        };
+        context.reached_silently_where_found(found_by, limit);
     }
 
     fn walk_past_the_split_entry_is_proved(
@@ -898,7 +896,7 @@ fn kept_in_the_store(
     let refused = |limit, context: &mut ModuleContext| {
         match found_by {
             FoundBy::TheReference => context.reached(limit),
-            FoundBy::DebarAlone => context.reached_silently(limit),
+            FoundBy::DebarAlone => context.reached_beyond_the_reference(limit),
         }
         Ok(None)
     };
@@ -936,17 +934,17 @@ fn contained_beyond_the_reference<T>(
         Err(ModuleError::Input(InputError::WorkSpent))
             if found_by == FoundBy::DebarAlone && !context.scan_stopped() =>
         {
-            context.reached_silently(Limit::AddedScanTime);
+            context.reached_beyond_the_reference(Limit::AddedScanTime);
             Ok(None)
         }
         Err(ModuleError::Store(StoreError::Refused(limit))) if found_by == FoundBy::DebarAlone => {
-            context.reached_silently(limit);
+            context.reached_beyond_the_reference(limit);
             Ok(None)
         }
         Err(ModuleError::Input(failure))
             if found_by == FoundBy::DebarAlone && failure.ends_only_the_object_read() =>
         {
-            context.reached_silently(Limit::ExtraContentFailed);
+            context.reached_beyond_the_reference(Limit::ExtraContentFailed);
             Ok(None)
         }
         Err(failure) => Err(failure),
@@ -1051,7 +1049,7 @@ mod tests {
         assert!(matches!(beyond.state, State::Finished));
         assert_eq!(
             context.into_refusals(),
-            [Reached::Silently(Limit::ExtraContentFailed)]
+            [Reached::BeyondTheReference(Limit::ExtraContentFailed)]
         );
     }
 
@@ -1110,8 +1108,8 @@ mod tests {
         assert_eq!(
             context.into_refusals(),
             [
-                Reached::Silently(Limit::ExtraContentFailed),
-                Reached::Silently(Limit::AddedScanTime)
+                Reached::BeyondTheReference(Limit::ExtraContentFailed),
+                Reached::BeyondTheReference(Limit::AddedScanTime)
             ]
         );
     }

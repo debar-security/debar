@@ -109,7 +109,7 @@ impl ArchiveDecoder {
         if let Some(limit) = refused_by_the_store {
             match found_by {
                 FoundBy::TheReference => context.reached(limit),
-                FoundBy::DebarAlone => context.reached_silently(limit),
+                FoundBy::DebarAlone => context.reached_beyond_the_reference(limit),
             }
         }
         if !whole? {

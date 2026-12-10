@@ -10,7 +10,7 @@ pub struct RecordedBound {
     pub basis: Basis,
 }
 
-pub const LEDGER: [RecordedBound; 110] = [
+pub const LEDGER: [RecordedBound; 111] = [
     RecordedBound {
         path: "crates/formats/src/authenticode.rs",
         name: "LONGEST_ALIGNMENT_AFTER_THE_SIGNATURE",
@@ -688,6 +688,13 @@ pub const LEDGER: [RecordedBound; 110] = [
         name: "LARGEST_HEADER",
         basis: Basis::Observed {
             note: "knowledge/format-modules-rar.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/rar/rar5_declared_fields.rs",
+        name: "LONGEST_NUMBER",
+        basis: Basis::Format {
+            fact: "a RAR 5 variable-length integer carries 7 bits per byte and holds at most 64 bits, so it is at most 10 bytes long",
         },
     },
     RecordedBound {

@@ -1,7 +1,7 @@
 use std::fmt;
 use std::rc::Rc;
 
-use debar_image::{ObjectKind, SecondsSinceTheEpoch};
+use debar_image::{FoundBy, ObjectKind, SecondsSinceTheEpoch};
 use debar_matching::{TrustingRules, WorkMeter};
 use debar_platform::input::ObjectBytes;
 
@@ -315,6 +315,17 @@ impl<'s> ModuleContext<'s> {
 
     pub fn reached_silently(&mut self, limit: Limit) {
         self.record(Reached::Silently(limit));
+    }
+
+    pub fn reached_beyond_the_reference(&mut self, limit: Limit) {
+        self.record(Reached::BeyondTheReference(limit));
+    }
+
+    pub fn reached_silently_where_found(&mut self, found_by: FoundBy, limit: Limit) {
+        match found_by {
+            FoundBy::TheReference => self.reached_silently(limit),
+            FoundBy::DebarAlone => self.reached_beyond_the_reference(limit),
+        }
     }
 
     pub fn trust_declined_for(&mut self, limit: Limit) {
