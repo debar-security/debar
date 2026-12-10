@@ -2,11 +2,11 @@ use debar_scan::{
     DEFAULT_DEEPEST_LEVEL, DEFAULT_DEEPEST_RTF_OBJECT_DATA, DEFAULT_LARGEST_DECODER_HISTORY,
     DEFAULT_LARGEST_FILE, DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS,
     DEFAULT_LARGEST_PAGE_NORMALISED, DEFAULT_LARGEST_PAGE_WITHOUT_TAGS,
-    DEFAULT_LARGEST_PROGRAM_STATE, DEFAULT_LARGEST_SCAN, DEFAULT_LARGEST_TEXT_NORMALISED,
-    DEFAULT_LARGEST_VBA_MODULE, DEFAULT_LONGEST_ADDED_SCAN, DEFAULT_LONGEST_CERTIFICATE_TRUST,
-    DEFAULT_LONGEST_SCAN, DEFAULT_MOST_DECODED_SCRIPT_BYTES, DEFAULT_MOST_EXTRA_BYTES_HELD,
-    DEFAULT_MOST_EXTRA_FILES, DEFAULT_MOST_FILES, DEFAULT_MOST_ICON_GROUP_ENTRIES,
-    DEFAULT_MOST_PRODUCED_BYTES_HELD, DEFAULT_MOST_PROGRAM_WORK,
+    DEFAULT_LARGEST_PROGRAM_STATE, DEFAULT_LARGEST_SCAN, DEFAULT_LARGEST_SOLID_BLOCKS,
+    DEFAULT_LARGEST_TEXT_NORMALISED, DEFAULT_LARGEST_VBA_MODULE, DEFAULT_LONGEST_ADDED_SCAN,
+    DEFAULT_LONGEST_CERTIFICATE_TRUST, DEFAULT_LONGEST_SCAN, DEFAULT_MOST_DECODED_SCRIPT_BYTES,
+    DEFAULT_MOST_EXTRA_BYTES_HELD, DEFAULT_MOST_EXTRA_FILES, DEFAULT_MOST_FILES,
+    DEFAULT_MOST_ICON_GROUP_ENTRIES, DEFAULT_MOST_PRODUCED_BYTES_HELD, DEFAULT_MOST_PROGRAM_WORK,
     DEFAULT_MOST_SIGNATURE_TRUST_MEMORY, DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS,
     DEFAULT_READS_OF_EACH_COUNTED_BYTE, DEFAULT_SECTION_HASH_BYTES_PER_OBJECT_BYTE,
     LARGEST_DECODER_HISTORY_TAKEN, MOST_EXTRA_BYTES_HELD_TAKEN,
@@ -136,6 +136,7 @@ pub enum SettingId {
     ExtraSize,
     ExtraFiles,
     AddedScanTime,
+    SolidBlocksKept,
     EveryMatch,
     PotentiallyUnwanted,
     HeuristicPrecedence,
@@ -258,7 +259,7 @@ const SCAN_SPEED_SIZING: &str = "processor time grows in proportion to the bytes
 
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn settings_table() -> [Setting; 64] {
+pub fn settings_table() -> [Setting; 65] {
     [
         Setting {
             id: SettingId::FileSize,
@@ -317,6 +318,21 @@ pub fn settings_table() -> [Setting; 64] {
             bound: Bound::Ceiling {
                 bounds: "how deeply extracted objects nest",
                 sizing: "each level holds one more object's state on the scanning thread's stack",
+            },
+            per_request: PerRequest::Allowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::SolidBlocksKept,
+            scope: Scope::Limits,
+            setting: "solid-blocks-kept",
+            kind: Kind::Size {
+                default: Amount::Bounded(DEFAULT_LARGEST_SOLID_BLOCKS),
+            },
+            does: "The most decoded bytes the solid blocks a scan keeps at once hold together, at every depth. A solid block is a folder of an archive whose files are compressed together, such as a 7z folder: it is decoded once, to its end, and its bytes up to the end of the last of its files that can be scanned, by their size against `limits.file-size` and what remains of `limits.scan-size`, are kept in the content the scan keeps, held within `memory.produced-bytes` and spilled beyond it, and its files are read from them. A folder whose kept bytes would take the solid blocks kept past this is not decoded, its files are not scanned, `solid-blocks-kept` is named among the limits reached and the scan is not wholly scanned. The default, 2GiB, holds the largest folder a supported format allows; left at its default, it is `unbounded` while `limits.scan-size` is.",
+            bound: Bound::Ceiling {
+                bounds: "the decoded solid blocks one scan keeps at once",
+                sizing: "the content one scan keeps, in memory up to `memory.produced-bytes` and in its spill beyond it, grows by up to this amount; a lower value costs no processor time, and leaves the files of a larger folder unscanned",
             },
             per_request: PerRequest::Allowed,
             applies: Applies::Live,
@@ -686,10 +702,10 @@ pub fn settings_table() -> [Setting; 64] {
                 default: DEFAULT_LARGEST_DECODER_HISTORY,
                 largest: LARGEST_DECODER_HISTORY_TAKEN,
             },
-            does: "The most history a decoder holds, in one of two scopes: the CAB folders being decoded, at every depth, hold their histories within it together, while each 7z folder, and each xz block with more than one filter, holds its history, such as its LZMA2 dictionary, within it on its own, beside any CAB folders' histories. Any other xz block, and the body of an LZMA-compressed Flash file, reads its history back from the content the scan keeps, held within `memory.produced-bytes` and spilled beyond it, so this does not bound it. A decoder keeps only the history the content it has produced needs, never more than its stream declares. A CAB folder whose history does not fit what remains is not scanned, and content that refers back further than the history held is decoded only up to that point; either way `decoder` is named among the limits reached and the scan is not wholly scanned. A UPX-packed executable is unpacked into one working image of its room in memory plus 8,192 bytes, which, with its packed data, and with its LZMA decoder's probability tables or, before its LZMA data is decoded over an image already rebuilt, a copy of that image, must fit within this on its own; an executable laid out as a UPX-packed one that does not fit is not unpacked, whatever its entry point holds, `decoder` is named and the scan is not wholly scanned. A RAR archive's RAR 5 decoder holds its whole window within it on its own, the archive's declared dictionary held to at least 256 KiB and at most 1 GiB; a file whose window does not fit what remains is not scanned, nor the solid files after it, `decoder` is named and the scan is not wholly scanned, so an archive made with a larger dictionary needs this raised to at least its window, and one whose solid files grow the window needs the window held and the larger one together while it grows, so 12 MiB to grow from 4 MiB to 8 MiB; a smaller window declared between them does not shrink the one held. It takes no `unbounded`. The default holds the dictionary of every standard xz preset and the default dictionaries of the RAR 5 writers.",
+            does: "The most history a decoder holds, in one of two scopes: the CAB folders being decoded, at every depth, hold their histories within it together, while each 7z folder compressed with PPMd or with BCJ2, and each xz block with more than one filter, holds its history, such as its PPMd model or LZMA2 dictionary, within it on its own, beside any CAB folders' histories. Any other 7z folder reads its history back from its own decoded content, bounded by `limits.solid-blocks-kept`; any other xz block, and the body of an LZMA-compressed Flash file, reads its history back from the content the scan keeps, held within `memory.produced-bytes` and spilled beyond it, so this does not bound it. A decoder keeps only the history the content it has produced needs, never more than its stream declares. A CAB folder whose history does not fit what remains is not scanned, and content that refers back further than the history held is decoded only up to that point; either way `decoder` is named among the limits reached and the scan is not wholly scanned. A UPX-packed executable is unpacked into one working image of its room in memory plus 8,192 bytes, which, with its packed data, and with its LZMA decoder's probability tables or, before its LZMA data is decoded over an image already rebuilt, a copy of that image, must fit within this on its own; an executable laid out as a UPX-packed one that does not fit is not unpacked, whatever its entry point holds, `decoder` is named and the scan is not wholly scanned. A RAR archive's RAR 5 decoder holds its whole window within it on its own, the archive's declared dictionary held to at least 256 KiB and at most 1 GiB; a file whose window does not fit what remains is not scanned, nor the solid files after it, `decoder` is named and the scan is not wholly scanned, so an archive made with a larger dictionary needs this raised to at least its window, and one whose solid files grow the window needs the window held and the larger one together while it grows, so 12 MiB to grow from 4 MiB to 8 MiB; a smaller window declared between them does not shrink the one held. It takes no `unbounded`. The default holds the dictionary of every standard xz preset and the default dictionaries of the RAR 5 writers.",
             bound: Bound::Ceiling {
-                bounds: "the decoder history the CAB folders being decoded hold together, the history each 7z folder, or xz block with more than one filter, holds on its own, the window a RAR archive's RAR 5 decoder holds, and the working image a UPX-packed executable is unpacked into, with its LZMA probability tables",
-                sizing: "peak memory per scan grows by up to this amount for the CAB folders being decoded together, and by up to this amount for each 7z folder, or xz block with more than one filter, being decoded, RAR archive whose RAR 5 files are decoded or UPX-packed executable being unpacked, independent of `memory.produced-bytes`",
+                bounds: "the decoder history the CAB folders being decoded hold together, the history each 7z folder compressed with PPMd or BCJ2, or xz block with more than one filter, holds on its own, the window a RAR archive's RAR 5 decoder holds, and the working image a UPX-packed executable is unpacked into, with its LZMA probability tables",
+                sizing: "peak memory per scan grows by up to this amount for the CAB folders being decoded together, and by up to this amount for each 7z folder compressed with PPMd or BCJ2, or xz block with more than one filter, being decoded, RAR archive whose RAR 5 files are decoded or UPX-packed executable being unpacked, independent of `memory.produced-bytes`",
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::Live,
@@ -918,7 +934,7 @@ pub fn settings_table() -> [Setting; 64] {
             scope: Scope::Spill,
             setting: "space",
             kind: Kind::SpillSpace,
-            does: "The most produced bytes one scan keeps beyond `memory.produced-bytes`, sealed in its spill in `spill.directory`, counted in whole steps of 16MiB of content, each 16,842,752 bytes on disk. Content a format module produces that would take the scan's kept bytes past `memory.produced-bytes` and those steps together is not kept: it and the rest of the object it was found in are not scanned, `spill-space` is named among the limits reached and the scan is not complete, at the same point on every run, whatever is held in memory or spilled. `auto`, the default, is one scan's worst case, which the limits on the scan's size, each file's size and depth set, so it never refuses content. Nothing is refused at `unbounded`, or while `memory.produced-bytes` is `unbounded`, since nothing is then spilled.",
+            does: "The most produced bytes one scan keeps beyond `memory.produced-bytes`, sealed in its spill in `spill.directory`, counted in whole steps of 16MiB of content, each 16,842,752 bytes on disk. Content a format module produces that would take the scan's kept bytes past `memory.produced-bytes` and those steps together is not kept: it and the rest of the object it was found in are not scanned, `spill-space` is named among the limits reached and the scan is not complete, at the same point on every run, whatever is held in memory or spilled. `auto`, the default, is one scan's worst case, which the limits on the scan's size, each file's size, depth and solid blocks set, so it never refuses content. Nothing is refused at `unbounded`, or while `memory.produced-bytes` is `unbounded`, since nothing is then spilled.",
             bound: Bound::Ceiling {
                 bounds: "the disk one scan's spill takes",
                 sizing: "one scan's spill file grows to at most this, rounded down to whole steps, and by up to `memory.produced-bytes` more when other produced content holds that memory; a lower value costs no processor time, and leaves content unscanned where a scan needs more",

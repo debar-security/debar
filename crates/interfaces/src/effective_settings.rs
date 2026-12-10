@@ -70,6 +70,7 @@ pub(crate) const IMAGE_DECLARED_LENGTH: DeclaredLength = DeclaredLength {
     of: declared_image_length,
 };
 
+#[allow(clippy::too_many_lines)]
 fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) {
     match (id, value) {
         (SettingId::OutputFormat, Value::OutputFormat(format)) => command.output_format = format,
@@ -144,6 +145,7 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | SettingId::ExtraSize
             | SettingId::ExtraFiles
             | SettingId::AddedScanTime
+            | SettingId::SolidBlocksKept
             | SettingId::EveryMatch
             | SettingId::PotentiallyUnwanted
             | SettingId::HeuristicPrecedence
@@ -258,6 +260,7 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
             | SettingId::ExtraSize
             | SettingId::ExtraFiles
             | SettingId::AddedScanTime
+            | SettingId::SolidBlocksKept
             | SettingId::EveryMatch
             | SettingId::PotentiallyUnwanted
             | SettingId::HeuristicPrecedence
@@ -661,7 +664,16 @@ impl EffectiveSettings {
         for entry in &self.settings {
             apply_to_scan(entry.setting.id, entry.value.clone(), &mut scan);
         }
+        if scan.limits.largest_scan.is_none() && self.solid_blocks_kept_is_default() {
+            scan.limits.largest_solid_blocks = None;
+        }
         scan
+    }
+
+    fn solid_blocks_kept_is_default(&self) -> bool {
+        self.settings.iter().any(|entry| {
+            entry.setting.id == SettingId::SolidBlocksKept && entry.source == Source::Default
+        })
     }
 
     #[doc(hidden)]
@@ -875,6 +887,9 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
                 limits.largest_decoder_history = largest;
             }
         }
+        (SettingId::SolidBlocksKept, Value::Amount(amount)) => {
+            limits.largest_solid_blocks = amount.limit();
+        }
         (SettingId::EveryMatch, Value::Switch(on)) => {
             scan.matching = if on {
                 Matching::EveryMatch
@@ -953,6 +968,7 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | SettingId::ExtraSize
             | SettingId::ExtraFiles
             | SettingId::AddedScanTime
+            | SettingId::SolidBlocksKept
             | SettingId::EveryMatch
             | SettingId::PotentiallyUnwanted
             | SettingId::HeuristicPrecedence

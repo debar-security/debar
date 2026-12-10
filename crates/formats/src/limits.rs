@@ -11,6 +11,7 @@ pub enum Limit {
     SpillSpace,
     LargestDecoderHistory,
     LargestDecodedFolder,
+    LargestSolidBlocks,
     UndecodedCompression,
     NotBuilt,
     DamagedStructure,
@@ -67,6 +68,7 @@ impl Limit {
             | Self::SpillSpace
             | Self::LargestDecoderHistory
             | Self::LargestDecodedFolder
+            | Self::LargestSolidBlocks
             | Self::UndecodedCompression
             | Self::DamagedStructure
             | Self::MissingVolume

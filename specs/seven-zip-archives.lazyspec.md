@@ -91,3 +91,8 @@ What a scan finds inside a 7z archive, and how each entry is tested, as a user o
 - An intact, unencrypted header compressed with PPMd, whose model and decoded size fit `memory.decoder`, is read: its files within the file-size limit are tested, and those of unencrypted folders within the default limits are scanned.
 - A header compressed with PPMd whose model needs more than `memory.decoder`, and no more than 1 GiB, has no entry tested or scanned, and names `decoder` among the limits reached.
 - An intact archive whose header and folders are all within the default limits reaches no limit.
+
+## A 7z Folder Compressed With LZMA Or LZMA2 Is Decoded Whole However Far Back Its Matches Refer
+
+- A folder compressed with LZMA or LZMA2, alone or after an x86 or ARM branch filter, reads its history back from its decoded content as the scan keeps it, so `memory.decoder` does not bound it.
+- Its files are decoded and scanned alike at any value of `memory.produced-bytes`, 0B among them, with no limit reached.

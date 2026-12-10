@@ -4,7 +4,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::object::Object;
 use crate::pulled::{Pull, Reading, WindowSource};
-use crate::seven_zip::coder_bytes::{CoderBytes, CoderSource};
+use crate::seven_zip::coder_bytes::{CoderBytes, CoderHistory, CoderSource};
 use crate::seven_zip::folder::MainCoder;
 use crate::seven_zip::folder_bytes::{Ending, PackedStream};
 use crate::seven_zip::opening::LARGEST_ALLOCATION;
@@ -50,6 +50,7 @@ impl FourStreamSource {
             packed: sub_stream.packed,
             length: sub_stream.length,
             largest_history: self.largest_history,
+            history: CoderHistory::HeldInMemory,
         }
     }
 }

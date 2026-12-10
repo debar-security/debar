@@ -1,5 +1,6 @@
 use debar_image::FoundBy;
 use std::collections::VecDeque;
+use std::rc::Rc;
 
 use debar_platform::input::{InputError, ObjectBytes};
 use flate2::Crc;
@@ -7,37 +8,40 @@ use flate2::Crc;
 use crate::byte_store::Production;
 use crate::context::{ModuleContext, PartOutcome};
 use crate::facts::{EncryptedContent, Fact};
+use crate::kept_window::KeptWindow;
 use crate::limits::Limit;
 use crate::module::{
     ContainerEntry, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource,
 };
 use crate::object::Object;
-use crate::pulled::{Pull, Reading};
+use crate::pulled::Reading;
 use crate::seven_zip::folder::Decoding;
 use crate::seven_zip::folder_bytes::{Ending, FolderBytes, FolderSource, packs_from};
 use crate::seven_zip::opening::{Archive, LARGEST_ALLOCATION, Opened, opened};
 use crate::seven_zip::walk::{Content, FileRecord, FolderPlace, Walk};
+use crate::solid_blocks::SolidBlockKept;
 
 const WALKED_RECORD_BYTES: usize = 32;
+const ZEROS_WRITTEN_TOGETHER: usize = 4 * 1024;
 
 pub struct Entries<'o> {
     object: Object<'o>,
-    state: State<'o>,
+    state: State,
     pending: VecDeque<ModuleOutput<'o>>,
     awaiting_the_file: bool,
 }
 
-enum State<'o> {
+enum State {
     Unopened,
-    Walking(Box<Walking<'o>>),
+    Walking(Box<Walking>),
     Finished,
 }
 
-struct Walking<'o> {
+struct Walking {
     archive: Archive,
     walk: Walk,
     folder_packs: Vec<Option<FolderPacks>>,
-    decoded_folder: Option<DecodedFolder<'o>>,
+    decoded_folder: Option<DecodedFolder>,
     encrypted: bool,
 }
 
@@ -47,14 +51,15 @@ struct FolderPacks {
     offset: u64,
 }
 
-struct DecodedFolder<'o> {
+struct DecodedFolder {
     index: u32,
-    content: FolderContent<'o>,
+    content: FolderContent,
 }
 
-enum FolderContent<'o> {
-    Cut {
-        cursor: Box<FolderCursor<'o>>,
+enum FolderContent {
+    Kept {
+        unit: Rc<dyn ObjectBytes>,
+        _within_the_solid_blocks: SolidBlockKept,
         available: u64,
         member_checks: Vec<MemberCheck>,
         cut_by_the_history: bool,
@@ -85,15 +90,6 @@ pub(super) fn held_for_each_folder_member() -> u64 {
 struct MemberCheck {
     offset: u64,
     check: u32,
-}
-
-struct FolderCursor<'o> {
-    object: Object<'o>,
-    source: FolderSource,
-    folder: FolderBytes<'o>,
-    at: u64,
-    ahead: Vec<u8>,
-    ahead_taken: usize,
 }
 
 enum Extraction<'o> {
@@ -215,8 +211,8 @@ fn folder_packs(archive: &Archive) -> Vec<Option<FolderPacks>> {
         .collect()
 }
 
-impl<'o> Walking<'o> {
-    fn next_entry(
+impl Walking {
+    fn next_entry<'o>(
         &mut self,
         object: &Object<'o>,
         context: &mut ModuleContext,
@@ -277,7 +273,7 @@ impl<'o> Walking<'o> {
             .map_or_else(Vec::new, <[u8]>::to_vec)
     }
 
-    fn extract(
+    fn extract<'o>(
         &mut self,
         object: &Object<'o>,
         record: &FileRecord,
@@ -307,19 +303,21 @@ impl<'o> Walking<'o> {
                 Opening::NotDecoded => return Ok(Extraction::NotDecoded),
             }
         }
-        let Some(decoded) = &mut self.decoded_folder else {
+        let Some(decoded) = &self.decoded_folder else {
             return Ok(Extraction::Failed);
         };
-        cut(&mut decoded.content, place, record, context)
+        Ok(cut(&decoded.content, place, record))
     }
 
     fn members_of(
         &self,
-        object: &Object<'o>,
+        object: &Object<'_>,
         folder: u32,
         folder_length: u64,
         first: &FileRecord,
+        context: &ModuleContext,
     ) -> Result<Vec<Member>, InputError> {
+        let room_to_scan = context.room_to_decode();
         let mut members = Vec::new();
         let mut walk = self.walk.clone();
         let mut record = Some(*first);
@@ -330,7 +328,8 @@ impl<'o> Walking<'o> {
                         .offset
                         .checked_add(found.size())
                         .is_some_and(|end| end <= folder_length);
-                    if found.size() != 0 && within_the_folder {
+                    let could_be_scanned = room_to_scan.is_none_or(|room| found.size() <= room);
+                    if found.size() != 0 && within_the_folder && could_be_scanned {
                         members.push(Member {
                             offset: place.offset,
                             size: found.size(),
@@ -356,12 +355,12 @@ impl<'o> Walking<'o> {
 
     fn decode_folder(
         &mut self,
-        object: &Object<'o>,
+        object: &Object<'_>,
         index: u32,
         packs: FolderPacks,
         first: &FileRecord,
         context: &mut ModuleContext,
-    ) -> Result<Opening, InputError> {
+    ) -> Result<Opening, ModuleError> {
         let Some(folder) = self
             .archive
             .header
@@ -405,35 +404,24 @@ impl<'o> Walking<'o> {
             Some(source) if decoding != Decoding::Fails => (source, Opening::Decoded),
             Some(_) | None => (FolderSource::failing(length), Opening::Failed),
         };
-        let members = self.members_of(object, index, length, first)?;
+        let members = self.members_of(object, index, length, first, context)?;
         let members = members.as_slice();
-        let pass = whole_folder(object, source, members)?;
-        let (source, pass, opening) = match (pass.ending, opening) {
-            (Ending::Whole, Opening::Decoded) => {
-                if pass.ended_short {
-                    context.reached_silently(Limit::DamagedStructure);
-                }
-                let checked = folder.check.is_none_or(|check| check == pass.check);
-                let opening = if checked {
-                    Opening::Decoded
-                } else {
-                    Opening::Failed
-                };
-                (source, pass, opening)
-            }
-            (Ending::HistoryOutgrown, _) => (source, pass, Opening::Decoded),
-            (Ending::Going | Ending::Failed | Ending::Whole, _) => {
-                if source.has_branches() {
-                    let unfiltered = source.unfiltered();
-                    (
-                        unfiltered,
-                        whole_folder(object, unfiltered, members)?,
-                        Opening::Failed,
-                    )
-                } else {
-                    (source, pass, Opening::Failed)
-                }
-            }
+        let mut solid_block = context.keep_a_solid_block();
+        let Some((production, pass, opening)) = decoded_whole(
+            object,
+            &FolderToKeep {
+                source,
+                members,
+                kept_until: end_of_the_last(members),
+                check: folder.check,
+            },
+            opening,
+            &mut solid_block,
+            context,
+        )?
+        else {
+            context.reached_silently(Limit::LargestSolidBlocks);
+            return Ok(self.not_decoded(index));
         };
         let cut_by_the_history = pass.cut_by_the_history;
         if cut_by_the_history {
@@ -441,9 +429,10 @@ impl<'o> Walking<'o> {
         }
         self.decoded_folder = Some(DecodedFolder {
             index,
-            content: FolderContent::Cut {
-                cursor: Box::new(FolderCursor::new(object.clone(), source)?),
-                available: pass.length,
+            content: FolderContent::Kept {
+                unit: production.finished(),
+                _within_the_solid_blocks: solid_block,
+                available: pass.kept,
                 cut_by_the_history,
                 member_checks: pass.member_checks,
             },
@@ -452,11 +441,92 @@ impl<'o> Walking<'o> {
     }
 }
 
+struct FolderToKeep<'m> {
+    source: FolderSource,
+    members: &'m [Member],
+    kept_until: u64,
+    check: Option<u32>,
+}
+
+type Decoded = (Box<dyn Production>, Pass, Opening);
+
+fn decoded_whole(
+    object: &Object<'_>,
+    folder: &FolderToKeep<'_>,
+    opening: Opening,
+    solid_block: &mut SolidBlockKept,
+    context: &mut ModuleContext,
+) -> Result<Option<Decoded>, ModuleError> {
+    let FolderToKeep {
+        source,
+        members,
+        kept_until,
+        check,
+    } = *folder;
+    let mut production = context.produce()?;
+    let Some(pass) = whole_folder(
+        object,
+        source,
+        members,
+        kept_until,
+        production.as_mut(),
+        solid_block,
+    )?
+    else {
+        return Ok(None);
+    };
+    let settled = match (pass.ending, opening) {
+        (Ending::Whole, Opening::Decoded) => {
+            if pass.ended_short {
+                context.reached_silently(Limit::DamagedStructure);
+            }
+            let checked = check.is_none_or(|check| check == pass.check);
+            let opening = if checked {
+                Opening::Decoded
+            } else {
+                Opening::Failed
+            };
+            (production, pass, opening)
+        }
+        (Ending::HistoryOutgrown, _) => (production, pass, Opening::Decoded),
+        (Ending::Going | Ending::Failed | Ending::Whole, _) => {
+            if source.has_branches() {
+                drop(production);
+                *solid_block = context.keep_a_solid_block();
+                let mut unfiltered = context.produce()?;
+                let Some(pass) = whole_folder(
+                    object,
+                    source.unfiltered(),
+                    members,
+                    kept_until,
+                    unfiltered.as_mut(),
+                    solid_block,
+                )?
+                else {
+                    return Ok(None);
+                };
+                (unfiltered, pass, Opening::Failed)
+            } else {
+                (production, pass, Opening::Failed)
+            }
+        }
+    };
+    Ok(Some(settled))
+}
+
+fn end_of_the_last(members: &[Member]) -> u64 {
+    members
+        .iter()
+        .map(|member| member.offset.saturating_add(member.size))
+        .max()
+        .unwrap_or(0)
+}
+
 struct Pass {
     ending: Ending,
     cut_by_the_history: bool,
     ended_short: bool,
-    length: u64,
+    kept: u64,
     check: u32,
     member_checks: Vec<MemberCheck>,
 }
@@ -523,50 +593,62 @@ fn whole_folder(
     object: &Object<'_>,
     source: FolderSource,
     members: &[Member],
-) -> Result<Pass, InputError> {
+    kept_until: u64,
+    kept: &mut dyn Production,
+    solid_block: &mut SolidBlockKept,
+) -> Result<Option<Pass>, ModuleError> {
     let mut bytes = FolderBytes::new(object.clone(), source, Reading::First)?;
     let mut crc = Crc::new();
     let mut member_crcs = MemberCrcs::new(members);
     let mut length = 0u64;
     let mut fresh = Vec::new();
-    while bytes.pull(&mut fresh)? {
+    while bytes.pull_reading_back(&mut fresh, kept)? {
         crc.update(&fresh);
         member_crcs.update(length, &fresh);
+        let to_keep = fresh
+            .get(..usize::try_from(kept_until.saturating_sub(length)).unwrap_or(usize::MAX))
+            .unwrap_or(&fresh);
+        if solid_block.grow(to_keep.length()).is_err() {
+            return Ok(None);
+        }
+        kept.write(to_keep)?;
         length = length.saturating_add(fresh.as_slice().length());
         fresh.clear();
         if let Some(zeros) = bytes.only_zeros_left() {
             crc.combine(&crc_of_zeros(zeros));
             member_crcs.zeros(length, zeros);
-            length = length.saturating_add(zeros);
+            let to_keep = zeros.min(kept_until.saturating_sub(length));
+            object.charge_decoded(usize::try_from(to_keep).unwrap_or(usize::MAX))?;
+            if solid_block.grow(to_keep).is_err() {
+                return Ok(None);
+            }
+            write_zeros(kept, to_keep)?;
             break;
         }
     }
-    Ok(Pass {
+    let outgrown = bytes.ending() == Ending::HistoryOutgrown;
+    Ok(Some(Pass {
         ending: bytes.ending(),
-        cut_by_the_history: bytes.ending() == Ending::HistoryOutgrown
+        cut_by_the_history: (outgrown && length < kept_until)
             || bytes.failed_then_cut_by_the_history(),
         ended_short: bytes.ended_short(),
-        length,
+        kept: kept.length(),
         check: crc.sum(),
         member_checks: member_crcs.checks(),
-    })
+    }))
 }
 
-fn cut<'o>(
-    folder: &mut FolderContent<'o>,
-    place: FolderPlace,
-    record: &FileRecord,
-    context: &ModuleContext,
-) -> Result<Extraction<'o>, ModuleError> {
-    let (cursor, available, member_checks, cut_by_the_history) = match folder {
-        FolderContent::Cut {
-            cursor,
+fn cut<'o>(folder: &FolderContent, place: FolderPlace, record: &FileRecord) -> Extraction<'o> {
+    let (unit, available, member_checks, cut_by_the_history) = match folder {
+        FolderContent::Kept {
+            unit,
             available,
             member_checks,
             cut_by_the_history,
-        } => (cursor, *available, member_checks, *cut_by_the_history),
-        FolderContent::Encrypted => return Ok(Extraction::Encrypted),
-        FolderContent::NotDecoded => return Ok(Extraction::NotDecoded),
+            ..
+        } => (unit, *available, member_checks, *cut_by_the_history),
+        FolderContent::Encrypted => return Extraction::Encrypted,
+        FolderContent::NotDecoded => return Extraction::NotDecoded,
     };
     let size = record.size();
     if place
@@ -574,14 +656,14 @@ fn cut<'o>(
         .checked_add(size)
         .is_none_or(|end| end > available)
     {
-        return Ok(if cut_by_the_history {
+        return if cut_by_the_history {
             Extraction::NotDecoded
         } else {
             Extraction::Failed
-        });
+        };
     }
     if size == 0 {
-        return Ok(Extraction::Empty);
+        return Extraction::Empty;
     }
     let check = member_checks
         .binary_search_by_key(&place.offset, |member| member.offset)
@@ -591,70 +673,23 @@ fn cut<'o>(
     if let Some(expected) = record.check()
         && check != Some(expected)
     {
-        return Ok(Extraction::Failed);
+        return Extraction::Failed;
     }
-    let mut production = context.produce()?;
-    cursor.copy(place.offset, size, production.as_mut())?;
-    Ok(Extraction::Bytes(PartBytes::Kept(production.finished())))
+    match KeptWindow::of(unit, place.offset, size) {
+        Some(window) => Extraction::Bytes(PartBytes::Kept(Rc::new(window))),
+        None => Extraction::Failed,
+    }
 }
 
-impl<'o> FolderCursor<'o> {
-    fn new(object: Object<'o>, source: FolderSource) -> Result<Self, InputError> {
-        Ok(Self {
-            folder: FolderBytes::new(object.clone(), source, Reading::Again)?,
-            object,
-            source,
-            at: 0,
-            ahead: Vec::new(),
-            ahead_taken: 0,
-        })
+fn write_zeros(kept: &mut dyn Production, count: u64) -> Result<(), ModuleError> {
+    let zeros = [0u8; ZEROS_WRITTEN_TOGETHER];
+    let mut left = count;
+    while left > 0 {
+        let now = usize::try_from(left).unwrap_or(usize::MAX).min(zeros.len());
+        kept.write(zeros.get(..now).unwrap_or_default())?;
+        left = left.saturating_sub(u64::try_from(now).unwrap_or(u64::MAX));
     }
-
-    fn copy(
-        &mut self,
-        offset: u64,
-        size: u64,
-        into: &mut dyn Production,
-    ) -> Result<(), ModuleError> {
-        if offset < self.at {
-            *self = Self::new(self.object.clone(), self.source)?;
-        }
-        let mut skipped = offset.saturating_sub(self.at);
-        while skipped > 0 {
-            let Some(piece) = self.next_piece(skipped)? else {
-                return Ok(());
-            };
-            skipped = skipped.saturating_sub(piece.length());
-        }
-        let mut left = size;
-        while left > 0 {
-            let Some(piece) = self.next_piece(left)? else {
-                break;
-            };
-            left = left.saturating_sub(piece.length());
-            into.write(piece)?;
-        }
-        Ok(())
-    }
-
-    fn next_piece(&mut self, most: u64) -> Result<Option<&[u8]>, InputError> {
-        if self.ahead_taken >= self.ahead.len() {
-            self.ahead.clear();
-            self.ahead_taken = 0;
-            if !self.folder.pull(&mut self.ahead)? {
-                return Ok(None);
-            }
-        }
-        let start = self.ahead_taken;
-        let taken = usize::try_from(most)
-            .unwrap_or(usize::MAX)
-            .min(self.ahead.len().saturating_sub(start));
-        self.ahead_taken = start.saturating_add(taken);
-        self.at = self
-            .at
-            .saturating_add(u64::try_from(taken).unwrap_or(u64::MAX));
-        Ok(self.ahead.get(start..self.ahead_taken))
-    }
+    Ok(())
 }
 
 const fn encrypted_fact<'o>() -> ModuleOutput<'o> {
