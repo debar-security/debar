@@ -95,22 +95,13 @@ pub fn stored_block_with_filters(
     property: u8,
     pre_filters: &[u8],
 ) -> XzBlock {
-    let filters_less_one = u8::try_from(pre_filters.len()).unwrap_or(u8::MAX);
-    let mut header = vec![0u8, filters_less_one];
-    for id in pre_filters {
-        header.extend_from_slice(&[*id, 0]);
-    }
-    header.extend_from_slice(&[LZMA2_FILTER, 1, property]);
-    while header.len() % 4 != 0 {
-        header.push(0);
-    }
-    let size_byte = u8::try_from(header.len() / 4).unwrap_or(u8::MAX);
-    if let Some(first) = header.first_mut() {
-        *first = size_byte;
-    }
-    let header_crc = crc32(&header);
-    header.extend_from_slice(&header_crc.to_le_bytes());
-    block_holding(header, contents, check, stored_lzma2(contents))
+    let pre_filters: Vec<(u8, &[u8])> = pre_filters.iter().map(|id| (*id, &[][..])).collect();
+    block_holding(
+        header_with_filters(property, &pre_filters),
+        contents,
+        check,
+        stored_lzma2(contents),
+    )
 }
 
 pub fn compressed_xz_file(contents: &[u8], check: Check) -> io::Result<Vec<u8>> {
@@ -125,11 +116,52 @@ pub fn compressed_xz_file(contents: &[u8], check: Check) -> io::Result<Vec<u8>> 
 }
 
 #[must_use]
-pub fn lzma2_block(lzma2: Vec<u8>, contents: &[u8], check: Check, property: u8) -> XzBlock {
-    let mut header = vec![2u8, 0, LZMA2_FILTER, 1, property, 0, 0, 0];
+pub fn lzma2_block(
+    lzma2: Vec<u8>,
+    contents: &[u8],
+    check: Check,
+    property: u8,
+    pre_filters: &[u8],
+) -> XzBlock {
+    let pre_filters: Vec<(u8, &[u8])> = pre_filters.iter().map(|id| (*id, &[][..])).collect();
+    lzma2_block_with_filter_properties(lzma2, contents, check, property, &pre_filters)
+}
+
+#[must_use]
+pub fn lzma2_block_with_filter_properties(
+    lzma2: Vec<u8>,
+    contents: &[u8],
+    check: Check,
+    property: u8,
+    pre_filters: &[(u8, &[u8])],
+) -> XzBlock {
+    block_holding(
+        header_with_filters(property, pre_filters),
+        contents,
+        check,
+        lzma2,
+    )
+}
+
+fn header_with_filters(property: u8, pre_filters: &[(u8, &[u8])]) -> Vec<u8> {
+    let filters_less_one = u8::try_from(pre_filters.len()).unwrap_or(u8::MAX);
+    let mut header = vec![0u8, filters_less_one];
+    for (id, properties) in pre_filters {
+        header.push(*id);
+        header.push(u8::try_from(properties.len()).unwrap_or(u8::MAX));
+        header.extend_from_slice(properties);
+    }
+    header.extend_from_slice(&[LZMA2_FILTER, 1, property]);
+    while header.len() % 4 != 0 {
+        header.push(0);
+    }
+    let size_byte = u8::try_from(header.len() / 4).unwrap_or(u8::MAX);
+    if let Some(first) = header.first_mut() {
+        *first = size_byte;
+    }
     let header_crc = crc32(&header);
     header.extend_from_slice(&header_crc.to_le_bytes());
-    block_holding(header, contents, check, lzma2)
+    header
 }
 
 fn block_holding(header: Vec<u8>, contents: &[u8], check: Check, data: Vec<u8>) -> XzBlock {
