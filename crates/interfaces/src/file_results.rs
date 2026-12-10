@@ -113,55 +113,6 @@ pub enum Content {
 }
 
 impl Content {
-    const fn left_out_by(limit: Limit) -> Self {
-        match limit {
-            Limit::ExtraSize
-            | Limit::ExtraFiles
-            | Limit::AddedScanTime
-            | Limit::ExtraContentFailed
-            | Limit::ExtraDepth
-            | Limit::EncryptedExtraContent => Self::Extra,
-            Limit::ScanTime
-            | Limit::LargestFile
-            | Limit::LargestScan
-            | Limit::MostFiles
-            | Limit::DeepestLevel
-            | Limit::LargestVbaModule
-            | Limit::MostDecodedScriptBytes
-            | Limit::MostProducedBytesHeld
-            | Limit::SpillSpace
-            | Limit::LargestDecoderHistory
-            | Limit::LargestDecodedFolder
-            | Limit::UndecodedCompression
-            | Limit::DamagedStructure
-            | Limit::MissingVolume
-            | Limit::AlternateDataStream
-            | Limit::ServiceData
-            | Limit::Encrypted
-            | Limit::SectionHashBytesPerObjectByte
-            | Limit::LargestHashedSection
-            | Limit::IconGroupEntries
-            | Limit::EmailLineFolds
-            | Limit::EmailHeaderBytes
-            | Limit::EmailHeaders
-            | Limit::EmailMimeArguments
-            | Limit::EmailMimeParts
-            | Limit::LargestRegularExpressionObject
-            | Limit::RegularExpressionSteps
-            | Limit::RegularExpressionChoices
-            | Limit::RegularExpressionStack
-            | Limit::RegularExpressionInstructionsPerStep
-            | Limit::HeldTypeFinds
-            | Limit::TypeFindsLeftOut
-            | Limit::WaitingCandidates
-            | Limit::NotBuilt
-            | Limit::RtfObjectDataDepth
-            | Limit::SignatureTrustMemory
-            | Limit::ProgramWork
-            | Limit::ProgramState => Self::Required,
-        }
-    }
-
     const fn finding_kind(self) -> &'static str {
         match self {
             Self::Required => "not-scanned",
@@ -404,7 +355,7 @@ pub fn file_result(path: PathBuf, report: ScanReport) -> FileResult {
             setting_bounding(reached.limit),
             match reached.omitted {
                 OmittedContent::Extra => Content::Extra,
-                OmittedContent::Required => Content::left_out_by(reached.limit),
+                OmittedContent::Required => Content::Required,
             },
             Some(ObjectInTheScan(reached.layer)),
         );

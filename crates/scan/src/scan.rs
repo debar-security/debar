@@ -819,7 +819,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn left_out_of_the_queue(&mut self, limit: Limit, parent: LayerId) {
-        self.record_the_limit_at(limit, parent);
+        self.omission_recorded_at(limit, parent, OmittedContent::Extra);
         self.layers.mark_each_from_the_current_up_not_to_be_cached();
     }
 
@@ -1026,9 +1026,24 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         pulled: Result<Option<ModuleOutput<'o>>, ModuleError>,
     ) -> Result<Flow, ScanFailure> {
         let flow = self.limit_reached(Limit::ScanTime)?;
-        match pulled {
-            Err(ModuleError::Input(InputError::WorkSpent)) | Ok(_) => Ok(flow),
-            Err(error) => self.module_stopped(error).map(|_| flow),
+        self.error_kept_beside(pulled, flow)
+    }
+
+    fn error_kept_beside<T>(
+        &mut self,
+        returned: Result<T, ModuleError>,
+        flow: Flow,
+    ) -> Result<Flow, ScanFailure> {
+        let Err(error) = returned else {
+            return Ok(flow);
+        };
+        if self.ledger.charges_signature_trust() {
+            self.end_signature_trusts_work();
+            return Ok(flow);
+        }
+        match error {
+            ModuleError::Input(InputError::WorkSpent) => Ok(flow),
+            error => self.module_stopped(error).map(|_| flow),
         }
     }
 
@@ -1595,7 +1610,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             return Err(ScanFailure::Store(fault));
         }
         if self.limits_the_module_reached(context)? == Flow::Abort {
-            return Ok(Stepped::Ended(Flow::Abort));
+            return self
+                .error_kept_beside(returned, Flow::Abort)
+                .map(Stepped::Ended);
         }
         Ok(Stepped::On(returned))
     }
@@ -3001,19 +3018,19 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             limit,
             layer: self.current().id,
             declined_trust_only,
-            omitted: self.content_being_scanned(),
+            omitted: self.omitted_by(limit),
         });
         self.layers.mark_each_from_the_current_up_not_to_be_cached();
     }
 
     fn record_the_limit_at(&mut self, limit: Limit, layer: LayerId) {
-        self.omission_recorded_at(limit, layer, self.content_being_scanned());
+        self.omission_recorded_at(limit, layer, self.omitted_by(limit));
     }
 
-    const fn content_being_scanned(&self) -> OmittedContent {
-        match self.content {
-            Content::Required => OmittedContent::Required,
-            Content::Extra => OmittedContent::Extra,
+    const fn omitted_by(&self, limit: Limit) -> OmittedContent {
+        match (self.content, limit.bounds_only_extra_content()) {
+            (Content::Extra, _) | (Content::Required, true) => OmittedContent::Extra,
+            (Content::Required, false) => OmittedContent::Required,
         }
     }
 

@@ -20,7 +20,9 @@ use acceptance::{
     scratch_directory, write_file,
 };
 use md5::Md5;
-use rar_archive::{Archive, Checksum, Entry, Format, Host, block_of_an_unknown_kind, rar_archive};
+use rar_archive::{
+    Archive, Checksum, Entry, Format, Host, block_of_an_unknown_kind, rar_archive, vint,
+};
 use rar5_compression::{
     Block, FilterKind, Token, compressed, compressed_blocks, literals, tokens_for,
 };
@@ -2045,6 +2047,7 @@ fn entries_past_a_split_entry_in_a_volume_are_extra_content() {
 
 fn files_past_a_split_entry_are_scanned_only_when_their_extraction_proves_them() {
     const REQUIREMENT: &str = "A RAR Split Across Volumes Is Read As The One Volume Scanned";
+    a_split_entry_whose_name_runs_past_its_header_ends_the_walk();
     for format in Format::ALL {
         let volume = Archive::new(
             format,
@@ -2063,6 +2066,60 @@ fn files_past_a_split_entry_are_scanned_only_when_their_extraction_proves_them()
             FilesAre::OfTheObject,
         );
     }
+}
+
+fn a_split_entry_whose_name_runs_past_its_header_ends_the_walk() {
+    const REQUIREMENT: &str = "A RAR Split Across Volumes Is Read As The One Volume Scanned";
+    const NAME_LENGTH: u64 = 9_000;
+    let name = "n".repeat(usize::try_from(NAME_LENGTH).unwrap());
+    let archive = Archive::new(
+        Format::Rar5,
+        &[
+            Entry::directory(&name).continued_after(),
+            Entry::file("after.txt", PROVED_BODY),
+        ],
+    )
+    .marked_as_a_volume();
+    let split_at = archive.entry_offsets()[0];
+    let held_whole = archive.bytes();
+    let mut running_past = held_whole.clone();
+    let declared = [vint(NAME_LENGTH), b"nnnn".to_vec()].concat();
+    let length_at = split_at + position_of(&running_past[split_at..], &declared);
+    let one_longer = vint(NAME_LENGTH + 1);
+    running_past.splice(length_at..length_at + one_longer.len(), one_longer);
+    with_its_header_checksum_written_again(&mut running_past, split_at);
+
+    let (directory, compiled) = databases("rar-volume-name-past-its-header", "");
+    for options in [&[][..], &["--unproved-extra-content"]] {
+        let found = objects(&directory, &compiled.image, &held_whole, options);
+        assert_eq!(
+            hashes(&members(&found)),
+            [sha256(PROVED_BODY)],
+            "{REQUIREMENT} {options:?}"
+        );
+        let found = objects(&directory, &compiled.image, &running_past, options);
+        assert!(members(&found).is_empty(), "{REQUIREMENT} {options:?}");
+        assert!(
+            limits(&found[0]).contains(&"damaged-structure".to_owned()),
+            "{REQUIREMENT} {options:?}"
+        );
+    }
+}
+
+fn with_its_header_checksum_written_again(archive: &mut [u8], block_at: usize) {
+    let sized_at = block_at + 4;
+    let mut header_size = 0usize;
+    let mut size_field_length = 0;
+    for (index, byte) in archive[sized_at..].iter().enumerate() {
+        header_size |= usize::from(byte & 0x7f) << (7 * index);
+        if byte & 0x80 == 0 {
+            size_field_length = index + 1;
+            break;
+        }
+    }
+    let mut crc = flate2::Crc::new();
+    crc.update(&archive[sized_at..sized_at + size_field_length + header_size]);
+    archive[block_at..sized_at].copy_from_slice(&crc.sum().to_le_bytes());
 }
 
 const PROVED_BODY: &[u8] = b"MEMBERBODY proved by its crc\n";

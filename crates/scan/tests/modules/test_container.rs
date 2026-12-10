@@ -65,8 +65,10 @@ pub const ONE_BYTE_READS: u8 = b'B';
 pub const SCAN_TIME_SPENT_WHILE_THE_WALK_GOES_ON: u8 = b'J';
 pub const ENTRY_AFTER_THE_SCAN_TIME_IS_SPENT: u8 = b'j';
 pub const FAILURE_AFTER_THE_SCAN_TIME_IS_SPENT: u8 = b'k';
+const FAILURE_BESIDE_A_SCAN_TIME_REFUSAL: u8 = b'r';
 pub const DAMAGED_AFTER_THE_SCAN_TIME: u8 = 0;
 pub const READ_PAST_ITS_END_AFTER_THE_SCAN_TIME: u8 = 1;
+pub const UNREADABLE_AFTER_THE_SCAN_TIME: u8 = 2;
 pub const MOST_CHARGES_TO_SPEND_THE_SCAN_TIME: u32 = 1 << 20;
 pub const END: u8 = b'.';
 
@@ -279,7 +281,7 @@ impl<'o> Records<'o> {
         }))
     }
 
-    fn after_the_scan_time_is_spent(
+    fn around_the_scan_time(
         &mut self,
         tag: u8,
         record_at: u64,
@@ -288,6 +290,11 @@ impl<'o> Records<'o> {
         if tag == FAILURE_AFTER_THE_SCAN_TIME_IS_SPENT {
             let failure = self.byte()?;
             self.scan_time_spent(context);
+            return Err(self.failure_after_the_scan_time(failure, record_at));
+        }
+        if tag == FAILURE_BESIDE_A_SCAN_TIME_REFUSAL {
+            let failure = self.byte()?;
+            context.reached_silently(Limit::ScanTime);
             return Err(self.failure_after_the_scan_time(failure, record_at));
         }
         let size = self.number()?;
@@ -360,8 +367,10 @@ impl<'o> Records<'o> {
                     self.part(PartBytes::Window { offset, length }, Some(VIEWED_AS))
                 }
                 ENTRY => self.entry()?,
-                FAILURE_AFTER_THE_SCAN_TIME_IS_SPENT | ENTRY_AFTER_THE_SCAN_TIME_IS_SPENT => {
-                    self.after_the_scan_time_is_spent(tag, record_at, context)?
+                FAILURE_AFTER_THE_SCAN_TIME_IS_SPENT
+                | FAILURE_BESIDE_A_SCAN_TIME_REFUSAL
+                | ENTRY_AFTER_THE_SCAN_TIME_IS_SPENT => {
+                    self.around_the_scan_time(tag, record_at, context)?
                 }
                 TRUSTED_BY_ITS_SIGNATURE | TRUSTED_WITH_ITS_TABLE_HELD => {
                     self.trusted(tag, context)?
@@ -543,14 +552,17 @@ impl<'o> Records<'o> {
     }
 
     fn failure_after_the_scan_time(&self, failure: u8, record_at: u64) -> ModuleError {
-        if failure == READ_PAST_ITS_END_AFTER_THE_SCAN_TIME {
-            ModuleError::Input(InputError::BeyondTheEnd {
+        match failure {
+            READ_PAST_ITS_END_AFTER_THE_SCAN_TIME => ModuleError::Input(InputError::BeyondTheEnd {
                 offset: self.object.length(),
                 wanted: 1,
                 length: self.object.length(),
-            })
-        } else {
-            ModuleError::Damaged { at: record_at }
+            }),
+            UNREADABLE_AFTER_THE_SCAN_TIME => ModuleError::Input(InputError::Unreadable {
+                offset: record_at,
+                reason: std::io::Error::other("the fault this test container injects"),
+            }),
+            _ => ModuleError::Damaged { at: record_at },
         }
     }
 
@@ -1439,6 +1451,13 @@ impl ContainerWriter {
     #[must_use]
     pub fn scan_time_spent_while_the_walk_goes_on(mut self) -> Self {
         self.bytes.push(SCAN_TIME_SPENT_WHILE_THE_WALK_GOES_ON);
+        self
+    }
+
+    #[must_use]
+    pub fn failure_beside_a_scan_time_refusal(mut self, failure: u8) -> Self {
+        self.bytes
+            .extend_from_slice(&[FAILURE_BESIDE_A_SCAN_TIME_REFUSAL, failure]);
         self
     }
 

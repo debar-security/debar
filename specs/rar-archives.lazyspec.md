@@ -14,7 +14,7 @@ What a scan finds inside a RAR archive (RAR 1.5 to 4.x and RAR 5), and how each 
 - The object holds the file's first bytes, as many as the smaller of its packed and its declared size, or as the archive still has.
 - Directories and links are not objects.
 - A file whose object would hold five bytes or fewer is not an object and names nothing; it is still tested against container signatures.
-- A file whose data fails its checksum is scanned all the same.
+- A file whose data fails its checksum is scanned all the same, unless it is extra content (`extra-content`).
 - A detection in a file is reported on the file.
 - A stored file the depth limit refuses ends the archive: no entry after it is tested or scanned.
 
@@ -87,6 +87,7 @@ What a scan finds inside a RAR archive (RAR 1.5 to 4.x and RAR 5), and how each 
 - `missing-volume` is named among the limits reached, and the scan is not wholly scanned, for every such entry but a link, which holds nothing that is scanned.
 - In an archive marked as a volume, a directory, an encrypted file or a file a size limit refuses that continues into a later volume is the last entry the reference scanner tests; the entries after it are not tested against container signatures.
 - After such a directory or encrypted file, the files that follow are extra content (`extra-content`); after such a file a size limit refuses, they are scanned only by `debar comparison-report --unproved-extra-content`.
+- A file of such extra content is scanned only when its size and CRC-32 equal those its header lists; any other names `damaged-structure`, or `not-built` when its header lists no CRC-32 or no size, and is scanned only by `debar comparison-report --unproved-extra-content`.
 - Past such an entry, the walk ends at the first header whose checksum fails, whose fields run out or whose data runs past the archive's end, or at that entry when its own header is so damaged; `damaged-structure` is named.
 - Any other file that continues into a later volume, a link included, is tested and not scanned, and the entries after it are tested and scanned.
 - An encrypted file among the extra-content files after such a directory or encrypted file raises no alert; it is left out of the extra content, naming `encrypted`.
@@ -125,6 +126,7 @@ What a scan finds inside a RAR archive (RAR 1.5 to 4.x and RAR 5), and how each 
 
 - An archive that starts with `Rar!` but not with a marker is read from the first marker found from its seventh byte on that starts at or before offset 2,097,136.
 - A marker found only past that offset, yet wholly within the first 2 MiB, opens an archive that is extra content (`extra-content`): its entries are not tested against container signatures, and its stored files are scanned as extra content.
+- A file of such extra content is scanned only when its size and CRC-32 equal those its header lists; any other names `damaged-structure`, or `not-built` when its header lists no CRC-32 or no size, and is scanned only by `debar comparison-report --unproved-extra-content`.
 - An archive of a RAR format later than RAR 5 is not read; `undecoded-compression` is named among the limits reached, and the scan is not wholly scanned.
 
 ## A RAR Archive Inside Another File Is Scanned From Its Marker
@@ -133,4 +135,5 @@ What a scan finds inside a RAR archive (RAR 1.5 to 4.x and RAR 5), and how each 
 - ZIP, gzip, tar, old CPIO, Office Open XML, Hangul, TNEF and partition objects are not searched so; a RAR archive appended to one is not found (`docs/not-scanned.md`).
 - A RAR 5 archive is found so whether or not the databases name its marker, and finding it leaves the object's own type and every other type found in it as they would be without it.
 - A RAR 5 archive found so is extra content (`extra-content`) when its end block ends the object and every header up to it is whole.
+- A file of such extra content is scanned only when its size and CRC-32 equal those its header lists; any other names `damaged-structure`, or `not-built` when its header lists no CRC-32 or no size, and is scanned only by `debar comparison-report --unproved-extra-content`.
 - One that other bytes follow names `not-built`, and one whose end block or headers cannot be read whole names `damaged-structure`; either is scanned, up to the end of its end block, only by `debar comparison-report --unproved-extra-content`.

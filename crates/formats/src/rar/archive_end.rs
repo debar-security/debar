@@ -42,8 +42,7 @@ pub fn rar5_archive_extent(object: &Object<'_>) -> Result<ExtentFound, ModuleErr
         let Read::Block(block) = rar5_headers::block_at(object, at)? else {
             return Ok(ExtentFound::Unestablished);
         };
-        if !block.is_whole_within(length) || block.fields != FieldsHeld::All || block.next_at <= at
-        {
+        if !block.is_proved_whole_within(length) || block.next_at <= at {
             return Ok(ExtentFound::Unestablished);
         }
         if block.kind == BlockKind::End {
@@ -181,6 +180,47 @@ mod tests {
 
         assert_eq!(with_a_name_of(DECLARED_NAME), ExtentFound::ToTheEnd);
         assert_eq!(with_a_name_of(8_191), ExtentFound::Unestablished);
+    }
+
+    fn block_with_an_extra_area(kind: u8, fields: &[u8], extra: &[u8]) -> Vec<u8> {
+        let mut header = vec![kind, 1];
+        header.extend(vint(extra.len()));
+        header.extend_from_slice(fields);
+        header.extend_from_slice(extra);
+        let mut sized = vint(header.len());
+        sized.extend(header);
+        let mut whole = crc32(&sized).to_le_bytes().to_vec();
+        whole.extend(sized);
+        whole
+    }
+
+    #[test]
+    fn every_header_proves_an_extent_only_when_its_extra_area_holds_whole_records() {
+        const WHOLE_RECORD: &[u8] = &[2, 1, 0];
+        const RECORD_RUNNING_OUT: &[u8] = &[5, 1, 0];
+        let with_main_extra = |extra: &[u8]| {
+            let mut bytes = MARKER.to_vec();
+            bytes.extend(block_with_an_extra_area(1, &[0], extra));
+            bytes.extend(block(5, &[0]));
+            extent_of(bytes)
+        };
+        let with_end_extra = |extra: &[u8]| {
+            let mut bytes = MARKER.to_vec();
+            bytes.extend(block(1, &[0]));
+            bytes.extend(block_with_an_extra_area(5, &[0], extra));
+            extent_of(bytes)
+        };
+
+        assert_eq!(with_main_extra(WHOLE_RECORD), ExtentFound::ToTheEnd);
+        assert_eq!(
+            with_main_extra(RECORD_RUNNING_OUT),
+            ExtentFound::Unestablished
+        );
+        assert_eq!(with_end_extra(WHOLE_RECORD), ExtentFound::ToTheEnd);
+        assert_eq!(
+            with_end_extra(RECORD_RUNNING_OUT),
+            ExtentFound::Unestablished
+        );
     }
 
     #[test]

@@ -33,17 +33,21 @@ impl ObjectBytes for Held<'_> {
 }
 
 fn scanned(file: &[u8]) -> ScanReport {
+    let mut settings = ScanSettings::default();
+    settings.limits.largest_file = Some(LARGEST_FILE);
+    scanned_with(file, &settings)
+}
+
+fn scanned_with(file: &[u8], settings: &ScanSettings) -> ScanReport {
     let mut builder = test_container_image_builder().unwrap();
     describe_a_test_container_found_by_debar_alone(&mut builder, ObjectKind::Rar5SelfExtracting)
         .unwrap();
     let image = builder.finish().unwrap();
     let image = Image::open(&image).unwrap();
-    let mut settings = ScanSettings::default();
-    settings.limits.largest_file = Some(LARGEST_FILE);
     scan_with_modules(
         &image,
         &Held(file),
-        &settings,
+        settings,
         FormatModules::new(MODULES),
         &mut Unobserved,
     )
@@ -85,5 +89,51 @@ fn a_shared_limit_reached_in_extra_content_records_extra_content_omitted() {
         omitted_for_the_largest_file(&in_extra),
         [OmittedContent::Extra],
         "{in_extra:?}"
+    );
+}
+
+fn omitted_for(report: &ScanReport, limit: Limit) -> Vec<OmittedContent> {
+    report
+        .limits
+        .iter()
+        .filter(|event| event.limit == limit)
+        .map(|event| event.omitted)
+        .collect()
+}
+
+#[test]
+fn extra_content_refused_a_place_in_the_queue_records_extra_content_omitted() {
+    let found_beyond_the_reference = ContainerWriter::new()
+        .beyond_the_reference(b"content only Debar finds")
+        .end()
+        .finish();
+    let mut settings = ScanSettings::default();
+    settings.limits.extra_content.most_files = 0;
+
+    let report = scanned_with(&found_beyond_the_reference, &settings);
+
+    assert_eq!(
+        omitted_for(&report, Limit::ExtraFiles),
+        [OmittedContent::Extra],
+        "{report:?}"
+    );
+}
+
+#[test]
+fn a_required_file_count_refusal_records_required_content_omitted() {
+    let two_parts = ContainerWriter::new()
+        .repeated(b"the first part ", 2)
+        .repeated(b"the second part ", 2)
+        .end()
+        .finish();
+    let mut settings = ScanSettings::default();
+    settings.limits.most_files = Some(1);
+
+    let report = scanned_with(&two_parts, &settings);
+
+    assert_eq!(
+        omitted_for(&report, Limit::MostFiles),
+        [OmittedContent::Required],
+        "{report:?}"
     );
 }

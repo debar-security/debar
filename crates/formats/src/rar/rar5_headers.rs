@@ -174,7 +174,7 @@ pub fn block_at(object: &Object<'_>, at: u64) -> Result<Read, ModuleError> {
                 kind: parsed.kind,
                 next_at: parsed.next_at,
                 cut_short: false,
-                fields: FieldsHeld::of(parsed.fields_missing, parsed.name_runs_past_its_fields),
+                fields: FieldsHeld::of(parsed.fields_missing, parsed.unread_fields_run_out),
                 crc_holds,
             })
         }),
@@ -231,7 +231,7 @@ struct Parsed {
     kind: BlockKind,
     next_at: u64,
     fields_missing: bool,
-    name_runs_past_its_fields: bool,
+    unread_fields_run_out: bool,
 }
 
 fn parsed(block: &[u8], extent: BlockExtent) -> Option<Parsed> {
@@ -312,11 +312,13 @@ fn parsed(block: &[u8], extent: BlockExtent) -> Option<Parsed> {
         _ if data_size != 0 => BlockKind::ServiceData(ServiceData::Other),
         _ => BlockKind::Other,
     };
+    let unread_fields_run_out = fields.name_runs_past_its_fields
+        || Records::of(extra_area(block, extent, extra_size, fields.at)).fields_overrun;
     Some(Parsed {
         kind,
         next_at,
         fields_missing: fields.fields_missing,
-        name_runs_past_its_fields: fields.name_runs_past_its_fields,
+        unread_fields_run_out,
     })
 }
 

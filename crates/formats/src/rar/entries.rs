@@ -46,7 +46,7 @@ struct Walk {
     comment: CommentState,
     position: u64,
     broken_while_opening: bool,
-    last_block_whole: bool,
+    last_block_proved_whole: bool,
     found_by: FoundBy,
 }
 
@@ -138,7 +138,7 @@ impl<'o> Entries<'o> {
                     comment: CommentState::StillLooking,
                     position: 0,
                     broken_while_opening: false,
-                    last_block_whole: false,
+                    last_block_proved_whole: false,
                     found_by,
                 });
             }
@@ -177,7 +177,11 @@ impl<'o> Entries<'o> {
                 return Ok(());
             }
         };
-        let whole = block.is_whole_within(self.object.length());
+        let proved_whole = block.is_proved_whole_within(self.object.length());
+        let whole = match walk.found_by {
+            FoundBy::TheReference => block.is_whole_within(self.object.length()),
+            FoundBy::DebarAlone => proved_whole,
+        };
         if !whole {
             self.not_scanned(NotScanned::Damaged, context);
             if walk.found_by == FoundBy::DebarAlone {
@@ -189,7 +193,7 @@ impl<'o> Entries<'o> {
         if let Some(walking) = self.walk_mut() {
             walking.at = block.next_at;
             walking.broken_while_opening |= opening && !block.crc_holds;
-            walking.last_block_whole = whole;
+            walking.last_block_proved_whole = proved_whole;
         }
         match block.kind {
             BlockKind::Main(main) => self.main_header(main, context),
@@ -565,7 +569,9 @@ impl<'o> Entries<'o> {
         most_kept: Option<u64>,
         context: &mut ModuleContext,
     ) -> Result<EntryOutcome, ModuleError> {
-        Ok(match file.data.content {
+        let header_proved =
+            !proof_is_wanted(self.found_by(), context) || self.last_block_proved_whole();
+        let outcome = match file.data.content {
             Content::Stored if proof_is_wanted(self.found_by(), context) => {
                 self.stored_and_proved(file)?
             }
@@ -576,6 +582,11 @@ impl<'o> Entries<'o> {
             Content::Compressed(_) | Content::Refused => {
                 EntryOutcome::NotScanned(NotScanned::UndecodedCompression)
             }
+        };
+        Ok(if header_proved {
+            outcome
+        } else {
+            unproved_by_its_header(outcome)
         })
     }
 
@@ -675,6 +686,9 @@ impl<'o> Entries<'o> {
                 if self.walk_past_the_split_entry_is_proved(reason, context) {
                     self.walked_beyond_the_reference(context);
                 } else {
+                    if !self.last_block_proved_whole() {
+                        self.not_scanned(NotScanned::Damaged, context);
+                    }
                     self.finish();
                 }
             }
@@ -718,14 +732,17 @@ impl<'o> Entries<'o> {
         reason: Option<NotScanned>,
         context: &ModuleContext,
     ) -> bool {
-        let its_end_is_where_its_header_says = match &self.state {
-            State::Walking(walk) => walk.last_block_whole,
-            State::Unopened | State::Finished => false,
-        };
         let refused_by_a_size_limit = reason == Some(NotScanned::RefusedByALimit);
-        its_end_is_where_its_header_says
+        self.last_block_proved_whole()
             && (!refused_by_a_size_limit
                 || context.unproved_extra_content() == UnprovedExtraContent::Scanned)
+    }
+
+    const fn last_block_proved_whole(&self) -> bool {
+        match &self.state {
+            State::Walking(walk) => walk.last_block_proved_whole,
+            State::Unopened | State::Finished => false,
+        }
     }
 
     fn walked_beyond_the_reference(&mut self, context: &ModuleContext) {
@@ -792,6 +809,21 @@ enum EntryOutcome {
     Unproved(NotScanned, Box<EntryOutcome>),
     SkippedWhereTheRequiredWalkEnds(Option<NotScanned>),
     WalkEnded,
+}
+
+fn unproved_by_its_header(outcome: EntryOutcome) -> EntryOutcome {
+    match outcome {
+        EntryOutcome::Scanned(_) | EntryOutcome::CutShort(_) | EntryOutcome::Decoded(_) => {
+            EntryOutcome::Unproved(NotScanned::Damaged, Box::new(outcome))
+        }
+        EntryOutcome::Unproved(_, scannable) => {
+            EntryOutcome::Unproved(NotScanned::Damaged, scannable)
+        }
+        EntryOutcome::NothingToScan
+        | EntryOutcome::NotScanned(_)
+        | EntryOutcome::SkippedWhereTheRequiredWalkEnds(_)
+        | EntryOutcome::WalkEnded => outcome,
+    }
 }
 
 fn proved_or_named(proof: ExtractionProof, outcome: EntryOutcome) -> EntryOutcome {
@@ -981,7 +1013,7 @@ mod tests {
                 comment: CommentState::StillLooking,
                 position: 0,
                 broken_while_opening: false,
-                last_block_whole: false,
+                last_block_proved_whole: false,
                 found_by,
             }),
             pending: VecDeque::new(),

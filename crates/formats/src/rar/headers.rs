@@ -31,15 +31,15 @@ pub struct Block {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FieldsHeld {
     All,
-    AllButTheWholeName,
+    AllTheReferenceReads,
     NotAll,
 }
 
 impl FieldsHeld {
-    pub const fn of(fields_missing: bool, name_runs_past_its_fields: bool) -> Self {
-        match (fields_missing, name_runs_past_its_fields) {
+    pub const fn of(fields_missing: bool, unread_fields_run_out: bool) -> Self {
+        match (fields_missing, unread_fields_run_out) {
             (true, _) => Self::NotAll,
-            (false, true) => Self::AllButTheWholeName,
+            (false, true) => Self::AllTheReferenceReads,
             (false, false) => Self::All,
         }
     }
@@ -61,6 +61,10 @@ impl Block {
             && self.crc_holds
             && self.next_at <= object_length
             && !size_taken_as_nothing
+    }
+
+    pub fn is_proved_whole_within(&self, object_length: u64) -> bool {
+        self.fields == FieldsHeld::All && self.is_whole_within(object_length)
     }
 }
 

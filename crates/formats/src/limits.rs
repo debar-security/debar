@@ -46,6 +46,58 @@ pub enum Limit {
     ProgramState,
 }
 
+impl Limit {
+    #[must_use]
+    pub const fn bounds_only_extra_content(self) -> bool {
+        match self {
+            Self::ExtraSize
+            | Self::ExtraFiles
+            | Self::AddedScanTime
+            | Self::ExtraContentFailed
+            | Self::ExtraDepth
+            | Self::EncryptedExtraContent => true,
+            Self::ScanTime
+            | Self::LargestFile
+            | Self::LargestScan
+            | Self::MostFiles
+            | Self::DeepestLevel
+            | Self::LargestVbaModule
+            | Self::MostDecodedScriptBytes
+            | Self::MostProducedBytesHeld
+            | Self::SpillSpace
+            | Self::LargestDecoderHistory
+            | Self::LargestDecodedFolder
+            | Self::UndecodedCompression
+            | Self::DamagedStructure
+            | Self::MissingVolume
+            | Self::AlternateDataStream
+            | Self::ServiceData
+            | Self::Encrypted
+            | Self::SectionHashBytesPerObjectByte
+            | Self::LargestHashedSection
+            | Self::IconGroupEntries
+            | Self::EmailLineFolds
+            | Self::EmailHeaderBytes
+            | Self::EmailHeaders
+            | Self::EmailMimeArguments
+            | Self::EmailMimeParts
+            | Self::LargestRegularExpressionObject
+            | Self::RegularExpressionSteps
+            | Self::RegularExpressionChoices
+            | Self::RegularExpressionStack
+            | Self::RegularExpressionInstructionsPerStep
+            | Self::HeldTypeFinds
+            | Self::TypeFindsLeftOut
+            | Self::WaitingCandidates
+            | Self::NotBuilt
+            | Self::RtfObjectDataDepth
+            | Self::SignatureTrustMemory
+            | Self::ProgramWork
+            | Self::ProgramState => false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reached {
     Alerting(Limit),
