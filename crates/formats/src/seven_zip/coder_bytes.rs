@@ -340,7 +340,7 @@ const fn lzma_step(stop: LzmaStop) -> Decompressed {
         LzmaStop::OutputFull => Decompressed::Going,
         LzmaStop::InputShort => Decompressed::InputShort,
         LzmaStop::EndMarker => Decompressed::StreamEnded,
-        LzmaStop::Corrupt => Decompressed::Failed,
+        LzmaStop::EndMarkerUnfinished | LzmaStop::Corrupt => Decompressed::Failed,
         LzmaStop::HistoryOutgrown => Decompressed::HistoryOutgrown,
     }
 }

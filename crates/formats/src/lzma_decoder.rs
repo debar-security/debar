@@ -97,6 +97,7 @@ pub enum LzmaStop {
     OutputFull,
     InputShort,
     EndMarker,
+    EndMarkerUnfinished,
     Corrupt,
     HistoryOutgrown,
 }
@@ -474,7 +475,7 @@ impl LzmaDecoder {
             return Some(LzmaStop::InputShort);
         };
         if matches!(symbol, Symbol::EndMarker) && !coder.finished_cleanly() {
-            return Some(self.stop(LzmaStop::Corrupt));
+            return Some(self.stop(LzmaStop::EndMarkerUnfinished));
         }
         self.apply(symbol, output)
     }
@@ -870,13 +871,14 @@ mod tests {
     }
 
     #[test]
-    fn an_end_marker_leaving_the_range_coder_unfinished_is_corrupt() {
+    fn an_end_marker_leaving_the_range_coder_unfinished_is_told_apart() {
         let body = body();
         let (properties, mut stream) = compressed(&body, true);
         *stream.last_mut().unwrap() ^= 1;
         for piece in [1, 8192, stream.len()] {
-            let (_, stop) = decoded_in_pieces(properties, &stream, piece);
-            assert_eq!(stop, LzmaStop::Corrupt, "fed {piece} at a time");
+            let (output, stop) = decoded_in_pieces(properties, &stream, piece);
+            assert_eq!(stop, LzmaStop::EndMarkerUnfinished, "fed {piece} at a time");
+            assert_eq!(output, body, "fed {piece} at a time");
         }
     }
 

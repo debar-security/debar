@@ -131,7 +131,7 @@ impl LzmaBody<'_> {
                     AfterTheStep::More
                 }
             }
-            LzmaStop::EndMarker => AfterTheStep::Ended,
+            LzmaStop::EndMarker | LzmaStop::EndMarkerUnfinished => AfterTheStep::Ended,
             LzmaStop::Corrupt => {
                 let kept = self.decoder.pass_began_at().saturating_sub(began_at);
                 self.decoded
