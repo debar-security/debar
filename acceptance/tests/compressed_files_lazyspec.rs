@@ -23,6 +23,8 @@ use acceptance::{
 };
 use flate2::Compression;
 use flate2::write::GzEncoder;
+use lzma_rust2::FilterConfig;
+use lzma_rust2::filter::StreamFilter;
 use lzma_symbols::{LARGEST_LZMA2_CHUNK, Lzma2Chunks, lcg};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
@@ -98,6 +100,51 @@ const BETWEEN_THE_REFERENCE_AND_WHAT_IT_REFERS_TO: usize = 64 * 1024 * 1024 + 40
 const REFERENCE_LENGTH: usize = 200;
 const LONGEST_MATCH: usize = 273;
 const XZ_128_MIB_DICTIONARY: u8 = 30;
+const PLANTED_BRANCHES_BYTES: usize = 16;
+const PLANTED_BRANCHES_BEFORE_THE_MARK: usize = 64;
+
+struct BranchFilter {
+    id: u8,
+    decoding: fn(u32) -> FilterConfig,
+    planted: [u8; PLANTED_BRANCHES_BYTES],
+}
+
+const fn four_words(word: [u8; 4]) -> [u8; PLANTED_BRANCHES_BYTES] {
+    let [a, b, c, d] = word;
+    [a, b, c, d, a, b, c, d, a, b, c, d, a, b, c, d]
+}
+
+fn ia64_bundle_branching_in_its_last_slot() -> [u8; PLANTED_BRANCHES_BYTES] {
+    let last_slot_at = 5 + 2 * 41;
+    let bundle: u128 =
+        0x10 | (0x05u128 << (last_slot_at + 37)) | (0x1_2345u128 << (last_slot_at + 13));
+    bundle.to_le_bytes()
+}
+
+fn branch_filters() -> [BranchFilter; 4] {
+    [
+        BranchFilter {
+            id: 0x05,
+            decoding: FilterConfig::new_bcj_ppc,
+            planted: four_words([0x48, 0x12, 0x34, 0x55]),
+        },
+        BranchFilter {
+            id: 0x06,
+            decoding: FilterConfig::new_bcj_ia64,
+            planted: ia64_bundle_branching_in_its_last_slot(),
+        },
+        BranchFilter {
+            id: 0x07,
+            decoding: FilterConfig::new_bcj_arm,
+            planted: four_words([0x12, 0x34, 0x56, 0xEB]),
+        },
+        BranchFilter {
+            id: 0x09,
+            decoding: FilterConfig::new_bcj_sparc,
+            planted: four_words([0x40, 0x12, 0x34, 0x56]),
+        },
+    ]
+}
 
 fn databases(test: &str) -> (PathBuf, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
@@ -392,11 +439,17 @@ fn an_xz_files_content_is_scanned_as_one_object() {
     assert!(detections(first_only).is_empty(), "{REQUIREMENT}");
 }
 
-fn xz_referring_back_beyond_64_mebibytes() -> (Vec<u8>, Vec<u8>) {
+fn xz_referring_back_beyond_64_mebibytes(filter: Option<&BranchFilter>) -> (Vec<u8>, Vec<u8>) {
     let mut chunks = Lzma2Chunks::new();
     let mut referred_to = lcg(REFERRED_TO_BYTES, 7);
     let mark_at = referred_to.len() - FAR_REFERENCE_MARK.len();
     referred_to[mark_at..].copy_from_slice(FAR_REFERENCE_MARK);
+    let planted_at = (mark_at - PLANTED_BRANCHES_BEFORE_THE_MARK) / PLANTED_BRANCHES_BYTES
+        * PLANTED_BRANCHES_BYTES;
+    let planted = planted_at..planted_at + PLANTED_BRANCHES_BYTES;
+    if let Some(filter) = filter {
+        referred_to[planted.clone()].copy_from_slice(&filter.planted);
+    }
     chunks.stored(&referred_to);
     chunks.symbols.literal(0);
     while chunks.symbols.decoded().len()
@@ -412,13 +465,25 @@ fn xz_referring_back_beyond_64_mebibytes() -> (Vec<u8>, Vec<u8>) {
     assert!(distance > 64 * 1024 * 1024);
     chunks.symbols.copied_match(distance, REFERENCE_LENGTH);
     chunks.symbols.literals(FAR_REFERENCE_END);
-    let (lzma2, contents) = chunks.finish();
+    let (lzma2, lzma2_output) = chunks.finish();
+    let (contents, pre_filters) = match filter {
+        None => (lzma2_output, vec![]),
+        Some(filter) => {
+            let mut contents = lzma2_output.clone();
+            let mut decoding = StreamFilter::new(&(filter.decoding)(0)).unwrap();
+            decoding.decode(&mut contents);
+            decoding.finish();
+            assert_ne!(contents[planted.clone()], lzma2_output[planted]);
+            (contents, vec![filter.id])
+        }
+    };
     let file = xz_stream(
         &[lzma2_block(
             lzma2,
             &contents,
             Check::Crc32,
             XZ_128_MIB_DICTIONARY,
+            &pre_filters,
         )],
         Check::Crc32,
     );
@@ -443,45 +508,80 @@ fn matched_content(image: &Path, input: &Path, settings: &[&str]) -> Vec<Value> 
 fn an_xz_block_referring_back_further_than_64_mib_is_decoded_whole() {
     const REQUIREMENT: &str = "An Xz Block Referring Back Further Than 64 MiB Is Decoded Whole";
     let (directory, compiled) = databases("xz-far-reference");
-    let (file, contents) = xz_referring_back_beyond_64_mebibytes();
-    let input = directory.join("far-reference.xz");
-    write_file(&input, &file).unwrap();
-
-    for settings in [
+    let unfiltered = [
         &[][..],
         &["--memory.produced-bytes=0B"],
         &["--memory.decoder=1KiB"],
-    ] {
-        let seen = matched_content(&compiled.image, &input, settings);
-        let matched = seen
-            .iter()
-            .find(|line| line["depth"] == 1 && line["sight"] == "matched")
-            .unwrap_or_else(|| panic!("{REQUIREMENT}: {settings:?} matched no content"));
-        assert_eq!(
-            (&matched["length"], &matched["reads"][0]["sha256"]),
-            (
-                &serde_json::json!(contents.len()),
-                &serde_json::json!(sha256(&contents))
-            ),
-            "{REQUIREMENT}: {settings:?}"
-        );
-        let [.., report, ending] = seen.as_slice() else {
-            panic!("{REQUIREMENT}: {settings:?} printed no report");
-        };
-        let mut reported: Vec<&str> = report["reported"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(Value::as_str)
-            .collect();
-        reported.dedup();
-        assert_eq!(
-            (reported, &report["limits"]),
-            (vec!["Test.FarReference.UNOFFICIAL"], &serde_json::json!([])),
-            "{REQUIREMENT}: {settings:?}"
-        );
-        assert_eq!(ending["ending"], "complete", "{REQUIREMENT}: {settings:?}");
+    ];
+    let filtered = [&["--memory.produced-bytes=0B", "--memory.decoder=1KiB"][..]];
+    let filters = branch_filters();
+    let cases = std::iter::once((None, &unfiltered[..]))
+        .chain(filters.iter().map(|filter| (Some(filter), &filtered[..])));
+    for (filter, settings_tried) in cases {
+        let (file, contents) = xz_referring_back_beyond_64_mebibytes(filter);
+        let input = directory.join("far-reference.xz");
+        write_file(&input, &file).unwrap();
+        let filter_id = filter.map(|filter| filter.id);
+        for settings in settings_tried {
+            far_reference_decoded_whole(
+                REQUIREMENT,
+                &compiled.image,
+                &input,
+                &contents,
+                settings,
+                filter_id,
+            );
+        }
     }
+}
+
+fn far_reference_decoded_whole(
+    requirement: &str,
+    image: &Path,
+    input: &Path,
+    contents: &[u8],
+    settings: &[&str],
+    filter_id: Option<u8>,
+) {
+    let settings_and_filter = (settings, filter_id);
+    let seen = matched_content(image, input, settings);
+    let matched = seen
+        .iter()
+        .find(|line| line["depth"] == 1 && line["sight"] == "matched");
+    assert!(
+        matched.is_some(),
+        "{requirement}: {settings_and_filter:?} matched no content"
+    );
+    let matched = matched.unwrap();
+    assert_eq!(
+        (&matched["length"], &matched["reads"][0]["sha256"]),
+        (
+            &serde_json::json!(contents.len()),
+            &serde_json::json!(sha256(contents))
+        ),
+        "{requirement}: {settings_and_filter:?}"
+    );
+    assert!(
+        seen.len() >= 2,
+        "{requirement}: {settings_and_filter:?} printed no report"
+    );
+    let (report, ending) = (&seen[seen.len() - 2], &seen[seen.len() - 1]);
+    let mut reported: Vec<&str> = report["reported"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    reported.dedup();
+    assert_eq!(
+        (reported, &report["limits"]),
+        (vec!["Test.FarReference.UNOFFICIAL"], &serde_json::json!([])),
+        "{requirement}: {settings_and_filter:?}"
+    );
+    assert_eq!(
+        ending["ending"], "complete",
+        "{requirement}: {settings_and_filter:?}"
+    );
 }
 
 #[test]
