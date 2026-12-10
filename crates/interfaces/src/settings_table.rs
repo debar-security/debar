@@ -1,10 +1,11 @@
 use debar_scan::{
     DEFAULT_DEEPEST_LEVEL, DEFAULT_DEEPEST_RTF_OBJECT_DATA, DEFAULT_LARGEST_DECODER_HISTORY,
     DEFAULT_LARGEST_FILE, DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS,
-    DEFAULT_LARGEST_PAGE_NORMALISED, DEFAULT_LARGEST_PAGE_WITHOUT_TAGS, DEFAULT_LARGEST_SCAN,
-    DEFAULT_LARGEST_TEXT_NORMALISED, DEFAULT_LARGEST_VBA_MODULE, DEFAULT_LONGEST_SCAN,
-    DEFAULT_MOST_DECODED_SCRIPT_BYTES, DEFAULT_MOST_FILES, DEFAULT_MOST_ICON_GROUP_ENTRIES,
-    DEFAULT_MOST_PRODUCED_BYTES_HELD, DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS,
+    DEFAULT_LARGEST_PAGE_NORMALISED, DEFAULT_LARGEST_PAGE_WITHOUT_TAGS,
+    DEFAULT_LARGEST_PROGRAM_STATE, DEFAULT_LARGEST_SCAN, DEFAULT_LARGEST_TEXT_NORMALISED,
+    DEFAULT_LARGEST_VBA_MODULE, DEFAULT_LONGEST_SCAN, DEFAULT_MOST_DECODED_SCRIPT_BYTES,
+    DEFAULT_MOST_FILES, DEFAULT_MOST_ICON_GROUP_ENTRIES, DEFAULT_MOST_PRODUCED_BYTES_HELD,
+    DEFAULT_MOST_PROGRAM_WORK, DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS,
     DEFAULT_READS_OF_EACH_COUNTED_BYTE, DEFAULT_SECTION_HASH_BYTES_PER_OBJECT_BYTE,
     LARGEST_DECODER_HISTORY_TAKEN,
 };
@@ -132,6 +133,10 @@ pub enum SettingId {
     PotentiallyUnwanted,
     HeuristicPrecedence,
     RawOnly,
+    ProgramWork,
+    ProgramState,
+    Programs,
+    UnsignedPrograms,
     OutputFormat,
     ScansAtOnce,
     WalkDepth,
@@ -233,11 +238,15 @@ const REGULAR_EXPRESSION_WORK_SIZING: &str = "it bounds the backtracking steps a
 
 const REGULAR_EXPRESSION_STACK_SIZING: &str = "each entry a search holds takes at most 32 bytes; `limits.regular-expression-stack` bounds them all, so one search holds at most that many times 32 bytes";
 
+const PROGRAM_WORK_SIZING: &str = "processor: a unit of program work took 3.12 to 5.92 ns on GitHub's x86_64 runner (Intel Xeon 6975P-C) and 4.74 to 7.91 ns on its arm64 runner (Neoverse-N2), calls the costliest, so the default allows one run about 14 to 35 s of processor there, and `limits.scan-time`, counting one unit for every 3 units of program work, bounds all of a scan's runs together; memory and disk: none";
+
+const PROGRAM_STATE_SIZING: &str = "memory: a scan's peak heap grows by at most this amount while a run holds it, and by nothing once the run ends; massif's peak heap for `debar comparison-report` on a file whose program held all of the default 1 MiB was 918,848 bytes above the same scan with no program run; processor: setting up a run's state is charged as program work before it is made, one unit for every 293 bytes zeroed and every 235 bytes of starting globals copied, so `limits.program-work` and `limits.scan-time` bound it; disk: none";
+
 const SCAN_SPEED_SIZING: &str = "processor time grows in proportion to the bytes scanned; `debar measure-scan` measures it on this machine";
 
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn settings_table() -> [Setting; 53] {
+pub fn settings_table() -> [Setting; 57] {
     [
         Setting {
             id: SettingId::FileSize,
@@ -307,7 +316,7 @@ pub fn settings_table() -> [Setting; 53] {
             kind: Kind::Duration {
                 default: Amount::Bounded(DEFAULT_LONGEST_SCAN.milliseconds()),
             },
-            does: "The work one scan may do, converted from this time by a fixed rate and never read from a clock: reading, decoding, digesting and matching scanned content each count as they are done. A scan that spends it stops where it is, keeps what it found and names `scan-time` among the limits reached; two pieces of work that decide something already started finish first: hashing a Windows program's sections, once started within the limit, runs to its end within `limits.section-hash-bytes-per-object-byte`, and the trust check of a detection already found completes; with nothing found, its verdict says the file was not wholly scanned, never that nothing was found.",
+            does: "The work one scan may do, converted from this time by a fixed rate and never read from a clock: reading, decoding, digesting and matching scanned content each count as they are done, and each run of a signature program counts one unit for every 3 units of its program work. A scan that spends it stops where it is, keeps what it found and names `scan-time` among the limits reached; two pieces of work that decide something already started finish first: hashing a Windows program's sections, once started within the limit, runs to its end within `limits.section-hash-bytes-per-object-byte`, and the trust check of a detection already found completes; with nothing found, its verdict says the file was not wholly scanned, never that nothing was found.",
             bound: Bound::Ceiling {
                 bounds: "the processor work of one scan",
                 sizing: "the work allowed is the same on every machine; a faster machine finishes it sooner",
@@ -679,6 +688,57 @@ pub fn settings_table() -> [Setting; 53] {
             setting: "raw-only",
             kind: Kind::Switch { default: false },
             does: "Types each object and matches its raw bytes once against the signatures for any kind, with no format module, no object found inside it and no other pass.",
+            bound: Bound::NotABound,
+            per_request: PerRequest::Allowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::ProgramWork,
+            scope: Scope::Limits,
+            setting: "program-work",
+            kind: Kind::Count {
+                unit: "units",
+                default: Amount::Bounded(DEFAULT_MOST_PROGRAM_WORK),
+            },
+            does: "The most program work one run of a signature program may do, counted in units of program work: each instruction is one unit, each argument a call passes one more, each byte read from the object one more, and copying, filling, comparing, reading into memory and searching one unit for each block of bytes they handle. A run that reaches it reports nothing, and `program-work` is named among the limits reached, so a file with nothing detected was not wholly scanned. A run is also bounded by what is left of `limits.scan-time`, which counts one unit for every 3 units of program work; a run that reaches that bound first ends the scan, naming `scan-time`.",
+            bound: Bound::Ceiling {
+                bounds: "the processor work of one signature program's run",
+                sizing: PROGRAM_WORK_SIZING,
+            },
+            per_request: PerRequest::Allowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::ProgramState,
+            scope: Scope::Memory,
+            setting: "program-state",
+            kind: Kind::Size {
+                default: Amount::Bounded(DEFAULT_LARGEST_PROGRAM_STATE),
+            },
+            does: "The most fixed state a run of a signature program holds: its globals, the facts it is given and the frames of the calls it has made. A run that would hold more reports nothing, and `program-state` is named among the limits reached, so a file with nothing detected was not wholly scanned. Runs on one scan never overlap, so this is also the most that all of a scan's runs hold at once.",
+            bound: Bound::Ceiling {
+                bounds: "the memory of one signature program's run",
+                sizing: PROGRAM_STATE_SIZING,
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::Programs,
+            scope: Scope::Matching,
+            setting: "programs",
+            kind: Kind::Switch { default: true },
+            does: "Runs the signature programs whose triggers match. Off, no program runs and none is named as not scanned, as with any family of signatures switched off.",
+            bound: Bound::NotABound,
+            per_request: PerRequest::Allowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::UnsignedPrograms,
+            scope: Scope::Matching,
+            setting: "unsigned-programs",
+            kind: Kind::Switch { default: false },
+            does: "Also runs signature programs from database files outside their publisher's signed containers, such as a program file loaded on its own. Off, such a program does not run and is not named as not scanned.",
             bound: Bound::NotABound,
             per_request: PerRequest::Allowed,
             applies: Applies::Live,

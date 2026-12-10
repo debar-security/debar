@@ -43,6 +43,7 @@ pub enum NotScannedCause {
     NotBuilt,
     Encrypted,
     Limit,
+    ProgramFault,
 }
 
 impl NotScannedCause {
@@ -51,6 +52,7 @@ impl NotScannedCause {
             debar_scan::NotScannedCause::NotBuilt => Self::NotBuilt,
             debar_scan::NotScannedCause::Encrypted => Self::Encrypted,
             debar_scan::NotScannedCause::Limit => Self::Limit,
+            debar_scan::NotScannedCause::ProgramFault => Self::ProgramFault,
         }
     }
 
@@ -60,6 +62,7 @@ impl NotScannedCause {
             Self::NotBuilt => "not-built",
             Self::Encrypted => "encrypted",
             Self::Limit => "limit",
+            Self::ProgramFault => "program-fault",
         }
     }
 }
@@ -447,6 +450,8 @@ fn setting_bounding(limit: Limit) -> Option<String> {
         }
         Limit::WaitingCandidates => SettingId::WaitingCandidates,
         Limit::HeldTypeFinds => SettingId::HeldTypeFinds,
+        Limit::ProgramWork => SettingId::ProgramWork,
+        Limit::ProgramState => SettingId::ProgramState,
         Limit::LargestDecodedFolder
         | Limit::UndecodedCompression
         | Limit::NotBuilt

@@ -1,18 +1,30 @@
 #![forbid(unsafe_code)]
-#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
 
 use std::path::PathBuf;
 
 use debar::for_the_crates_own_tests::file_result;
 use debar::{FileResult, Provenance, json_line, text_line};
+use debar_formats::{ProgramBounds, RunEnd, TriggerFacts, run_program};
 use debar_image::{
-    ByteSet, Category, ContentSubsignature, Expression, Image, ImageBuilder, Indicator,
+    Argument, ArgumentRange, Arithmetic, ByteSet, Category, Comparison, ContentSubsignature,
+    Expression, Fact, FactField, FactRegion, GlobalSpan, HostCall, Image, ImageBuilder, Indicator,
     KindDescription, LogicalConditions, LogicalOutcome, LogicalSignature, MagicTable, MaskedByte,
-    NameClasses, ObjectKind, OwnBytes, PartMemory, Pattern, PatternElement, PatternOutcome,
-    PatternSignature, Placement, PointerNumbering, ProgramKind, ProgramRules, RecognitionRank,
-    SignatureGroup, SignatureProgram, Subsignature, TypeFinding, TypingRules,
+    NameClasses, ObjectKind, Operand, OwnBytes, PartMemory, Pattern, PatternElement,
+    PatternOutcome, PatternSignature, Placement, PointerNumbering, PrefixClass, ProgramBody,
+    ProgramFunction, ProgramGlobals, ProgramInstruction as I, ProgramKind, ProgramRules,
+    RecognitionRank, SignatureGroup, SignatureProgram, Subsignature, TypeFinding, TypingRules,
+    Width, build_program_section,
 };
-use debar_scan::{ScanSettings, Unobserved, Verdict, scan};
+use debar_platform::input::{InputError, ObjectBytes};
+use debar_scan::{
+    Limit, Limits, Matching, PROGRAM_WORK_IN_A_UNIT_OF_SCAN_TIME, ScanReport, ScanSettings,
+    ScanTime, SignaturePrograms, Unobserved, UnsignedPrograms, Verdict, scan,
+};
 use serde_json::{Value, json};
 
 const GENERIC: SignatureGroup = SignatureGroup(0);
@@ -30,21 +42,45 @@ const UNRELATED_TEXT: &[u8] = b"text no signature looks for\n";
 const PDF_MAGIC: &[u8] = b"%PDF-";
 const TRIGGERLESS_HOOK_PROGRAM: &str = "3986206.cbc";
 const INERT_HOOK_PROGRAM: &str = "3986212.cbc";
+const OBJECT_LENGTH_REGION: i32 = 5;
+const GLOBALS_REGION: i32 = 7;
+const CONSTANTS_AT: u32 = 16;
+const NAME_AT: u32 = 8;
+const A_READ_THAT_FAILS: u64 = 0xffff_ffff;
 
 fn rules() -> ProgramRules {
     ProgramRules {
         pointers: PointerNumbering {
-            globals: 7,
+            globals: GLOBALS_REGION,
             first_buffer: 8,
             first_frame: -1,
             frame_step: -1,
             renumbered_on_return: true,
         },
-        facts: Vec::new(),
+        facts: vec![FactRegion {
+            number: OBJECT_LENGTH_REGION,
+            bytes: 4,
+            fields: vec![FactField {
+                fact: Fact::ObjectLength,
+                offset: 0,
+                width: Width::Word,
+                count: 1,
+                absent: 0,
+            }],
+        }],
         most_active_frames: 10_001,
         largest_frame: 65_535,
         name_classes: NameClasses {
-            by_prefix: Vec::new(),
+            by_prefix: vec![
+                PrefixClass {
+                    prefix: b"PUA.".to_vec(),
+                    indicator: Indicator::PotentiallyUnwanted,
+                },
+                PrefixClass {
+                    prefix: b"Weak.".to_vec(),
+                    indicator: Indicator::Weak,
+                },
+            ],
             otherwise: Indicator::Strong,
         },
     }
@@ -54,7 +90,7 @@ fn program(identifier: &str, kind: ProgramKind) -> SignatureProgram {
     SignatureProgram {
         identifier: identifier.to_owned(),
         kind,
-        from_signed_container: false,
+        from_signed_container: true,
         triggered: true,
         proven_inert: false,
         body: None,
@@ -110,6 +146,50 @@ fn image() -> Vec<u8> {
 }
 
 fn image_with(triggerless_hooks: &[SignatureProgram]) -> Vec<u8> {
+    let mut builder = builder_with_kinds();
+    builder.set_program_rules(rules());
+    let triggered = builder
+        .add_signature_program(program(TRIGGERED_PROGRAM, ProgramKind::Logical))
+        .unwrap();
+    let hook = builder
+        .add_signature_program(program(HOOK_PROGRAM, ProgramKind::Pdf))
+        .unwrap();
+    add_trigger(
+        &mut builder,
+        LogicalOutcome::RunProgram(triggered),
+        TRIGGER_MARK,
+    );
+    add_trigger(&mut builder, LogicalOutcome::HookTriggered(hook), HOOK_MARK);
+    let every_object_hook = builder
+        .add_signature_program(program(
+            EVERY_OBJECT_HOOK_PROGRAM,
+            ProgramKind::BeforeClassification,
+        ))
+        .unwrap();
+    add_trigger(
+        &mut builder,
+        LogicalOutcome::HookTriggered(every_object_hook),
+        EVERY_OBJECT_HOOK_MARK,
+    );
+    let inert_triggered = builder
+        .add_signature_program(SignatureProgram {
+            proven_inert: true,
+            ..program(INERT_TRIGGERED_PROGRAM, ProgramKind::Logical)
+        })
+        .unwrap();
+    add_trigger(
+        &mut builder,
+        LogicalOutcome::RunProgram(inert_triggered),
+        INERT_TRIGGER_MARK,
+    );
+    for hook in triggerless_hooks {
+        builder.add_signature_program(hook.clone()).unwrap();
+    }
+    builder.set_part_memory(GENERIC, PartMemory::FirstAndLatestEnds { latest: 8 });
+    builder.finish().unwrap()
+}
+
+fn builder_with_kinds() -> ImageBuilder {
     let mut builder = ImageBuilder::new();
     builder.set_typing(TypingRules {
         prefix_length: 1024,
@@ -155,46 +235,7 @@ fn image_with(triggerless_hooks: &[SignatureProgram]) -> Vec<u8> {
             },
         );
     }
-    builder.set_program_rules(rules());
-    let triggered = builder
-        .add_signature_program(program(TRIGGERED_PROGRAM, ProgramKind::Logical))
-        .unwrap();
-    let hook = builder
-        .add_signature_program(program(HOOK_PROGRAM, ProgramKind::Pdf))
-        .unwrap();
-    add_trigger(
-        &mut builder,
-        LogicalOutcome::RunProgram(triggered),
-        TRIGGER_MARK,
-    );
-    add_trigger(&mut builder, LogicalOutcome::HookTriggered(hook), HOOK_MARK);
-    let every_object_hook = builder
-        .add_signature_program(program(
-            EVERY_OBJECT_HOOK_PROGRAM,
-            ProgramKind::BeforeClassification,
-        ))
-        .unwrap();
-    add_trigger(
-        &mut builder,
-        LogicalOutcome::HookTriggered(every_object_hook),
-        EVERY_OBJECT_HOOK_MARK,
-    );
-    let inert_triggered = builder
-        .add_signature_program(SignatureProgram {
-            proven_inert: true,
-            ..program(INERT_TRIGGERED_PROGRAM, ProgramKind::Logical)
-        })
-        .unwrap();
-    add_trigger(
-        &mut builder,
-        LogicalOutcome::RunProgram(inert_triggered),
-        INERT_TRIGGER_MARK,
-    );
-    for hook in triggerless_hooks {
-        builder.add_signature_program(hook.clone()).unwrap();
-    }
-    builder.set_part_memory(GENERIC, PartMemory::FirstAndLatestEnds { latest: 8 });
-    builder.finish().unwrap()
+    builder
 }
 
 struct Scanned {
@@ -204,7 +245,11 @@ struct Scanned {
 
 impl Scanned {
     fn of(image: &Image<'_>, file: &[u8]) -> Self {
-        let report = scan(image, &file, &ScanSettings::default(), &mut Unobserved);
+        Self::under(image, file, &ScanSettings::default())
+    }
+
+    fn under(image: &Image<'_>, file: &[u8], settings: &ScanSettings<'_>) -> Self {
+        let report = scan(image, &file, settings, &mut Unobserved);
         Self {
             verdict: report.verdict,
             result: file_result(PathBuf::from("scanned"), report),
@@ -436,4 +481,919 @@ fn a_hook_program_with_no_trigger_leaves_every_object_of_its_hooks_kind_incomple
         "{requirement}: an inert program is never named: {}",
         scanned.native_line()
     );
+}
+
+const STRONG_MARK: &[u8] = b"STRONG-PROGRAM-MARK";
+const LATER_STRONG_MARK: &[u8] = b"LATER-STRONG-PROGRAM-MARK";
+const UNWANTED_MARK: &[u8] = b"UNWANTED-PROGRAM-MARK";
+const WEAK_MARK: &[u8] = b"WEAK-PROGRAM-MARK";
+const SILENT_MARK: &[u8] = b"SILENT-PROGRAM-MARK";
+const FAILING_MARK: &[u8] = b"FAILING-PROGRAM-MARK";
+const ENDLESS_MARK: &[u8] = b"ENDLESS-PROGRAM-MARK";
+const STATEFUL_MARK: &[u8] = b"STATEFUL-PROGRAM-MARK";
+const COUNTED_MARK: &[u8] = b"COUNTED-PROGRAM-MARK";
+const UNSIGNED_MARK: &[u8] = b"UNSIGNED-PROGRAM-MARK";
+const CONFINED_MARK: &[u8] = b"CONFINED-PROGRAM-MARK";
+const STRONG_NAME: &str = "Test.Program.Strong";
+const LATER_STRONG_NAME: &str = "Test.Program.Later";
+const UNWANTED_NAME: &str = "PUA.Test.Program";
+const WEAK_NAME: &str = "Weak.Test.Program";
+const FAILING_NAME: &str = "Test.Program.Failing";
+const UNSIGNED_NAME: &str = "Test.Program.Unsigned";
+const CONFINED_NAME: &str = "Test.Program.Confined";
+const FAILING_PROGRAM: &str = "failing.cbc";
+const STATE_HELD_PAST_THE_DEFAULT: u32 = (1 << 20) + 1;
+const COPIES_COUNTED: usize = 1_000;
+const SLOWEST_MEASURED_NANOSECONDS_FOR_A_UNIT_OF_THE_COSTLIEST_PROGRAM_WORK: [(&str, f64); 2] = [
+    (
+        "x86_64, GitHub ubuntu-24.04, Intel Xeon 6975P-C, calls",
+        6.024,
+    ),
+    ("arm64, GitHub ubuntu-24.04-arm, Neoverse-N2, calls", 8.294),
+];
+const NANOSECONDS_IN_A_UNIT_OF_SCAN_TIME: f64 = 1_000_000.0 / 31_590.0;
+
+fn frame_constant(index: u32) -> Operand {
+    Operand::Frame(CONSTANTS_AT + 8 * index)
+}
+
+fn passing(value: Operand, width: Width) -> Argument {
+    Argument {
+        value,
+        width,
+        to: 0,
+    }
+}
+
+fn pointer_into(region: i32, offset: u32) -> u64 {
+    (u64::from(region.cast_unsigned()) << 32) | u64::from(offset)
+}
+
+fn body(
+    globals: ProgramGlobals,
+    constants: Vec<u64>,
+    instructions: Vec<I>,
+    arguments: Vec<Argument>,
+) -> ProgramBody {
+    let frame_bytes = CONSTANTS_AT + 8 * u32::try_from(constants.len()).unwrap();
+    ProgramBody {
+        globals,
+        functions: vec![ProgramFunction {
+            frame_bytes,
+            constants_at: CONSTANTS_AT,
+            constants,
+            instructions,
+            arguments,
+        }],
+    }
+}
+
+fn globals_holding_a_name(name: &str) -> ProgramGlobals {
+    let mut bytes = vec![0u8; usize::try_from(NAME_AT).unwrap()];
+    bytes.extend_from_slice(name.as_bytes());
+    bytes.push(0);
+    ProgramGlobals {
+        length: u32::try_from(bytes.len()).unwrap(),
+        spans: vec![GlobalSpan { offset: 0, bytes }],
+    }
+}
+
+fn no_globals() -> ProgramGlobals {
+    ProgramGlobals {
+        length: 0,
+        spans: Vec::new(),
+    }
+}
+
+fn report_name_at(first_argument: u32) -> I {
+    I::Host {
+        call: HostCall::ReportDetection,
+        width: Width::Word,
+        destination: 8,
+        arguments: ArgumentRange {
+            first: first_argument,
+            count: 2,
+        },
+    }
+}
+
+fn naming(name: &str) -> ProgramBody {
+    body(
+        globals_holding_a_name(name),
+        vec![
+            pointer_into(GLOBALS_REGION, NAME_AT),
+            u64::try_from(name.len()).unwrap(),
+        ],
+        vec![report_name_at(0), I::ReturnNothing],
+        vec![
+            passing(frame_constant(0), Width::Double),
+            passing(frame_constant(1), Width::Word),
+        ],
+    )
+}
+
+fn naming_then_dividing_by_zero(name: &str) -> ProgramBody {
+    body(
+        globals_holding_a_name(name),
+        vec![
+            pointer_into(GLOBALS_REGION, NAME_AT),
+            u64::try_from(name.len()).unwrap(),
+            7,
+            0,
+        ],
+        vec![
+            report_name_at(0),
+            I::Arithmetic {
+                operation: Arithmetic::UnsignedDivide,
+                width: Width::Word,
+                destination: 0,
+                left: frame_constant(2),
+                right: frame_constant(3),
+            },
+            I::ReturnNothing,
+        ],
+        vec![
+            passing(frame_constant(0), Width::Double),
+            passing(frame_constant(1), Width::Word),
+        ],
+    )
+}
+
+fn endless() -> ProgramBody {
+    body(
+        no_globals(),
+        Vec::new(),
+        vec![I::Jump { to: 0 }],
+        Vec::new(),
+    )
+}
+
+fn silent() -> ProgramBody {
+    body(no_globals(), Vec::new(), vec![I::ReturnNothing], Vec::new())
+}
+
+fn holding_globals_of(length: u32) -> ProgramBody {
+    body(
+        ProgramGlobals {
+            length,
+            spans: Vec::new(),
+        },
+        Vec::new(),
+        vec![I::ReturnNothing],
+        Vec::new(),
+    )
+}
+
+fn copying_times(copies: usize) -> ProgramBody {
+    let mut instructions = vec![
+        I::Copy {
+            width: Width::Word,
+            destination: 0,
+            source: Operand::Frame(8),
+        };
+        copies
+    ];
+    instructions.push(I::ReturnNothing);
+    body(no_globals(), Vec::new(), instructions, Vec::new())
+}
+
+fn naming_when_it_reads_its_first_byte_and_not_past_its_end(
+    name: &str,
+    first_byte: u8,
+) -> ProgramBody {
+    let finish = 9;
+    body(
+        globals_holding_a_name(name),
+        vec![
+            pointer_into(OBJECT_LENGTH_REGION, 0),
+            A_READ_THAT_FAILS,
+            pointer_into(GLOBALS_REGION, NAME_AT),
+            u64::try_from(name.len()).unwrap(),
+            0,
+            u64::from(first_byte),
+        ],
+        vec![
+            I::Load {
+                width: Width::Word,
+                destination: 0,
+                address: frame_constant(0),
+            },
+            I::Host {
+                call: HostCall::ObjectByteAt,
+                width: Width::Word,
+                destination: 8,
+                arguments: ArgumentRange { first: 0, count: 1 },
+            },
+            I::Compare {
+                comparison: Comparison::Equal,
+                width: Width::Word,
+                destination: 12,
+                left: Operand::Frame(8),
+                right: frame_constant(1),
+            },
+            I::Branch {
+                condition: Operand::Frame(12),
+                if_set: 4,
+                if_clear: finish,
+            },
+            I::Host {
+                call: HostCall::ObjectByteAt,
+                width: Width::Word,
+                destination: 8,
+                arguments: ArgumentRange { first: 1, count: 1 },
+            },
+            I::Compare {
+                comparison: Comparison::Equal,
+                width: Width::Word,
+                destination: 12,
+                left: Operand::Frame(8),
+                right: frame_constant(5),
+            },
+            I::Branch {
+                condition: Operand::Frame(12),
+                if_set: 7,
+                if_clear: finish,
+            },
+            report_name_at(2),
+            I::ReturnNothing,
+            I::ReturnNothing,
+        ],
+        vec![
+            passing(Operand::Frame(0), Width::Word),
+            passing(frame_constant(4), Width::Word),
+            passing(frame_constant(2), Width::Double),
+            passing(frame_constant(3), Width::Word),
+        ],
+    )
+}
+
+struct Runnable {
+    identifier: &'static str,
+    signed: bool,
+    body: ProgramBody,
+    mark: &'static [u8],
+}
+
+fn signed(identifier: &'static str, body: ProgramBody, mark: &'static [u8]) -> Runnable {
+    Runnable {
+        identifier,
+        signed: true,
+        body,
+        mark,
+    }
+}
+
+fn running_image() -> Vec<u8> {
+    let mut builder = builder_with_kinds();
+    builder.set_program_rules(rules());
+    let first_byte = UNRELATED_TEXT[0];
+    for runnable in [
+        signed("endless.cbc", endless(), ENDLESS_MARK),
+        signed(
+            "stateful.cbc",
+            holding_globals_of(STATE_HELD_PAST_THE_DEFAULT),
+            STATEFUL_MARK,
+        ),
+        signed(
+            FAILING_PROGRAM,
+            naming_then_dividing_by_zero(FAILING_NAME),
+            FAILING_MARK,
+        ),
+        signed("unwanted.cbc", naming(UNWANTED_NAME), UNWANTED_MARK),
+        signed("weak.cbc", naming(WEAK_NAME), WEAK_MARK),
+        signed("silent.cbc", silent(), SILENT_MARK),
+        signed("counted.cbc", copying_times(COPIES_COUNTED), COUNTED_MARK),
+        signed(
+            "confined.cbc",
+            naming_when_it_reads_its_first_byte_and_not_past_its_end(CONFINED_NAME, first_byte),
+            CONFINED_MARK,
+        ),
+        Runnable {
+            identifier: "unsigned.cbc",
+            signed: false,
+            body: naming(UNSIGNED_NAME),
+            mark: UNSIGNED_MARK,
+        },
+        signed("strong.cbc", naming(STRONG_NAME), STRONG_MARK),
+        signed("later.cbc", naming(LATER_STRONG_NAME), LATER_STRONG_MARK),
+    ] {
+        let id = builder
+            .add_signature_program(SignatureProgram {
+                identifier: runnable.identifier.to_owned(),
+                kind: ProgramKind::Logical,
+                from_signed_container: runnable.signed,
+                triggered: true,
+                proven_inert: false,
+                body: Some(runnable.body),
+            })
+            .unwrap();
+        add_trigger(&mut builder, LogicalOutcome::RunProgram(id), runnable.mark);
+    }
+    let not_runnable = builder
+        .add_signature_program(program(TRIGGERED_PROGRAM, ProgramKind::Logical))
+        .unwrap();
+    add_trigger(
+        &mut builder,
+        LogicalOutcome::RunProgram(not_runnable),
+        TRIGGER_MARK,
+    );
+    builder.set_part_memory(GENERIC, PartMemory::FirstAndLatestEnds { latest: 8 });
+    builder.finish().unwrap()
+}
+
+const PROGRAMS_SETTING_UP_LARGE_STATE: usize = 100;
+const LARGE_GLOBALS: u32 = 1_000_000;
+
+fn setting_up_large_state() -> (Vec<u8>, Vec<Vec<u8>>) {
+    let mut builder = builder_with_kinds();
+    builder.set_program_rules(rules());
+    let mut marks = Vec::new();
+    for index in 0..PROGRAMS_SETTING_UP_LARGE_STATE {
+        let mark = format!("SETTING-UP-{index:03}-MARK").into_bytes();
+        let id = builder
+            .add_signature_program(SignatureProgram {
+                identifier: format!("setting-up-{index}.cbc"),
+                kind: ProgramKind::Logical,
+                from_signed_container: true,
+                triggered: true,
+                proven_inert: false,
+                body: Some(holding_globals_of(LARGE_GLOBALS)),
+            })
+            .unwrap();
+        add_trigger(&mut builder, LogicalOutcome::RunProgram(id), &mark);
+        marks.push(mark);
+    }
+    builder.set_part_memory(GENERIC, PartMemory::FirstAndLatestEnds { latest: 8 });
+    (builder.finish().unwrap(), marks)
+}
+
+fn report_under(image: &Image<'_>, file: &[u8], settings: &ScanSettings<'_>) -> ScanReport {
+    scan(image, &file, settings, &mut Unobserved)
+}
+
+fn names_reported(scanned: &Scanned) -> Value {
+    Value::Array(
+        scanned.native_line()["detections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|detection| detection["name"].clone())
+            .collect(),
+    )
+}
+
+fn limits_of(report: &ScanReport) -> Vec<Limit> {
+    report.limits.iter().map(|reached| reached.limit).collect()
+}
+
+fn every_match() -> ScanSettings<'static> {
+    ScanSettings {
+        matching: Matching::EveryMatch,
+        ..ScanSettings::default()
+    }
+}
+
+fn with_limits(limits: &Limits) -> ScanSettings<'static> {
+    ScanSettings {
+        limits: *limits,
+        ..ScanSettings::default()
+    }
+}
+
+#[test]
+fn a_triggered_signature_program_runs_where_its_trigger_matches_and_reports_the_name_it_chooses() {
+    let requirement = "A Triggered Signature Program Runs Where Its Trigger Matches And Reports The Name It Chooses";
+    let image = running_image();
+    let image = Image::open(&image).unwrap();
+
+    let scanned = Scanned::of(&image, &file_holding(&[STRONG_MARK]));
+    assert_eq!(scanned.verdict, Verdict::StrongIndicator, "{requirement}");
+    assert_eq!(
+        names_reported(&scanned),
+        json!([STRONG_NAME]),
+        "{requirement}: {}",
+        scanned.native_line()
+    );
+
+    let scanned = Scanned::of(&image, &file_holding(&[LATER_STRONG_MARK, STRONG_MARK]));
+    assert_eq!(
+        names_reported(&scanned),
+        json!([STRONG_NAME]),
+        "{requirement}: a strong name ends a scan that stops at the first detection"
+    );
+    let scanned = Scanned::under(
+        &image,
+        &file_holding(&[LATER_STRONG_MARK, STRONG_MARK]),
+        &every_match(),
+    );
+    assert_eq!(
+        names_reported(&scanned),
+        json!([STRONG_NAME, LATER_STRONG_NAME]),
+        "{requirement}: with every detection asked for, each program's name is reported"
+    );
+
+    let unwanted_first = file_holding(&[UNWANTED_MARK, STRONG_MARK]);
+    let report = report_under(&image, &unwanted_first, &ScanSettings::default());
+    let reported: Vec<&str> = report
+        .reported
+        .iter()
+        .map(|found| found.name.as_str())
+        .collect();
+    assert_eq!(
+        reported,
+        [STRONG_NAME],
+        "{requirement}: a potentially unwanted name does not end the scan"
+    );
+    let report = report_under(
+        &image,
+        &unwanted_first,
+        &ScanSettings {
+            heuristic_precedence: true,
+            ..ScanSettings::default()
+        },
+    );
+    let reported: Vec<&str> = report
+        .reported
+        .iter()
+        .map(|found| found.name.as_str())
+        .collect();
+    assert_eq!(
+        reported,
+        [UNWANTED_NAME],
+        "{requirement}: a potentially unwanted name ends the scan under heuristic precedence"
+    );
+    let scanned = Scanned::of(&image, &file_holding(&[UNWANTED_MARK]));
+    assert_eq!(
+        scanned.verdict,
+        Verdict::PotentiallyUnwanted,
+        "{requirement}: a potentially unwanted name is a detection: {}",
+        scanned.native_line()
+    );
+
+    for (case, mark) in [
+        ("a weak name is never reported", WEAK_MARK),
+        ("a run that reports no name", SILENT_MARK),
+    ] {
+        let scanned = Scanned::of(&image, &file_holding(&[mark]));
+        let line = scanned.native_line();
+        assert_eq!(
+            scanned.verdict,
+            Verdict::NothingFound,
+            "{requirement}: {case}: {line}"
+        );
+        assert_eq!(line["verdict"], "clean", "{requirement}: {case}: {line}");
+        assert_eq!(line["findings"], json!([]), "{requirement}: {case}: {line}");
+    }
+}
+
+#[test]
+fn a_signature_program_run_that_fails_leaves_the_file_incomplete_naming_the_program() {
+    let requirement =
+        "A Signature Program Run That Fails Leaves The File Incomplete, Naming The Program";
+    let image = running_image();
+    let image = Image::open(&image).unwrap();
+    let scanned = Scanned::of(&image, &file_holding(&[FAILING_MARK]));
+    let line = scanned.native_line();
+    assert_eq!(scanned.verdict, Verdict::NotWhollyScanned, "{requirement}");
+    assert_eq!(line["verdict"], "incomplete", "{requirement}: {line}");
+    assert_eq!(
+        line["detections"],
+        json!([]),
+        "{requirement}: a failed run reports nothing, even a name it had chosen: {line}"
+    );
+    assert_eq!(
+        line["findings"],
+        json!([{
+            "kind": "not-scanned",
+            "what": "signature-program",
+            "program": FAILING_PROGRAM,
+            "cause": "program-fault",
+        }]),
+        "{requirement}: {line}"
+    );
+}
+
+#[test]
+fn limits_program_work_bounds_the_program_work_of_one_run() {
+    let requirement = "limits.program-work Bounds The Program Work Of One Run";
+    let image = running_image();
+    let image = Image::open(&image).unwrap();
+    assert_eq!(
+        Limits::default().most_program_work,
+        Some(4_400_000_000),
+        "{requirement}: its default"
+    );
+    let bounded = with_limits(&Limits {
+        most_program_work: Some(1_000),
+        ..Limits::default()
+    });
+
+    let report = report_under(&image, &file_holding(&[ENDLESS_MARK]), &bounded);
+    assert_eq!(limits_of(&report), [Limit::ProgramWork], "{requirement}");
+    assert_eq!(report.verdict, Verdict::NotWhollyScanned, "{requirement}");
+    let scanned = Scanned::under(&image, &file_holding(&[ENDLESS_MARK]), &bounded);
+    assert_eq!(
+        scanned.native_line()["verdict"],
+        "incomplete",
+        "{requirement}: {}",
+        scanned.native_line()
+    );
+
+    let scanned = Scanned::under(
+        &image,
+        &file_holding(&[ENDLESS_MARK, STRONG_MARK]),
+        &bounded,
+    );
+    assert_eq!(
+        names_reported(&scanned),
+        json!([STRONG_NAME]),
+        "{requirement}: the scan carries on past a run that reaches it"
+    );
+}
+
+#[test]
+fn memory_program_state_bounds_the_fixed_state_one_run_holds() {
+    let requirement = "memory.program-state Bounds The Fixed State One Run Holds";
+    let image = running_image();
+    let image = Image::open(&image).unwrap();
+    assert_eq!(
+        Limits::default().largest_program_state,
+        Some(1 << 20),
+        "{requirement}: its default"
+    );
+
+    let report = report_under(
+        &image,
+        &file_holding(&[STATEFUL_MARK, STRONG_MARK]),
+        &every_match(),
+    );
+    assert_eq!(limits_of(&report), [Limit::ProgramState], "{requirement}");
+    let reported: Vec<&str> = report
+        .reported
+        .iter()
+        .map(|found| found.name.as_str())
+        .collect();
+    assert_eq!(
+        reported,
+        [STRONG_NAME],
+        "{requirement}: the scan carries on past a run that reaches it"
+    );
+    let scanned = Scanned::of(&image, &file_holding(&[STATEFUL_MARK]));
+    assert_eq!(
+        scanned.native_line()["verdict"],
+        "incomplete",
+        "{requirement}: {}",
+        scanned.native_line()
+    );
+
+    let roomier = with_limits(&Limits {
+        largest_program_state: Some(2 << 20),
+        ..Limits::default()
+    });
+    let scanned = Scanned::under(&image, &file_holding(&[STATEFUL_MARK]), &roomier);
+    assert_eq!(
+        scanned.verdict,
+        Verdict::NothingFound,
+        "{requirement}: a run within it is not stopped: {}",
+        scanned.native_line()
+    );
+}
+
+#[test]
+fn signature_program_runs_count_one_unit_of_the_scan_time_limit_for_every_three_units_of_program_work()
+ {
+    let requirement = "Signature Program Runs Count One Unit Of The Scan Time Limit For Every Three Units Of Program Work";
+    let image = running_image();
+    let image = Image::open(&image).unwrap();
+    assert_eq!(PROGRAM_WORK_IN_A_UNIT_OF_SCAN_TIME, 3, "{requirement}");
+
+    let counted = file_holding(&[COUNTED_MARK]);
+    let not_run = ScanSettings {
+        programs: SignaturePrograms::NotRun,
+        ..ScanSettings::default()
+    };
+    let with_the_run = report_under(&image, &counted, &ScanSettings::default());
+    let without = report_under(&image, &counted, &not_run);
+    assert_eq!(with_the_run.verdict, Verdict::NothingFound, "{requirement}");
+    let fact_setup = 1;
+    let frame_zeroed = 1;
+    let program_work = fact_setup + frame_zeroed + u64::try_from(COPIES_COUNTED).unwrap() + 1;
+    assert_eq!(
+        with_the_run.work_spent - without.work_spent,
+        program_work.div_ceil(3),
+        "{requirement}: {program_work} units of program work, rounded up"
+    );
+
+    let (programs_setting_up, setting_up_marks) = setting_up_large_state();
+    let programs_setting_up = Image::open(&programs_setting_up).unwrap();
+    let marks: Vec<&[u8]> = setting_up_marks.iter().map(Vec::as_slice).collect();
+    let file = file_holding(&marks);
+    let tight = with_limits(&Limits {
+        longest_scan: Some(ScanTime::from_milliseconds(1)),
+        ..Limits::default()
+    });
+    let report = report_under(&programs_setting_up, &file, &tight);
+    assert_eq!(
+        limits_of(&report),
+        [Limit::ScanTime],
+        "{requirement}: runs that only set up their state reach the scan time limit"
+    );
+    let report = report_under(
+        &programs_setting_up,
+        &file,
+        &ScanSettings {
+            programs: SignaturePrograms::NotRun,
+            ..tight
+        },
+    );
+    assert!(limits_of(&report).is_empty(), "{requirement}");
+
+    let short = with_limits(&Limits {
+        longest_scan: Some(ScanTime::from_milliseconds(1)),
+        ..Limits::default()
+    });
+    let report = report_under(
+        &image,
+        &file_holding(&[ENDLESS_MARK, STRONG_MARK]),
+        &ScanSettings {
+            matching: Matching::EveryMatch,
+            ..short
+        },
+    );
+    assert_eq!(
+        limits_of(&report),
+        [Limit::ScanTime],
+        "{requirement}: a run stopped by what is left of the scan time limit names scan-time"
+    );
+    assert!(
+        report.reported.is_empty(),
+        "{requirement}: it ends the scan, so the later program does not run"
+    );
+    assert_eq!(report.verdict, Verdict::NotWhollyScanned, "{requirement}");
+
+    for (machine, nanoseconds) in
+        SLOWEST_MEASURED_NANOSECONDS_FOR_A_UNIT_OF_THE_COSTLIEST_PROGRAM_WORK
+    {
+        let three_units = nanoseconds * 3.0;
+        assert!(
+            three_units <= NANOSECONDS_IN_A_UNIT_OF_SCAN_TIME,
+            "{requirement}: three units take {three_units} ns on {machine}"
+        );
+    }
+}
+
+#[test]
+fn matching_programs_off_runs_no_signature_program_and_names_none() {
+    let requirement = "matching.programs Off Runs No Signature Program And Names None";
+    assert_eq!(
+        ScanSettings::default().programs,
+        SignaturePrograms::Run,
+        "{requirement}: it is on by default"
+    );
+    let image = running_image();
+    let image = Image::open(&image).unwrap();
+    let off = ScanSettings {
+        programs: SignaturePrograms::NotRun,
+        ..ScanSettings::default()
+    };
+    for (case, mark) in [
+        ("a runnable program", STRONG_MARK),
+        ("a program that fails", FAILING_MARK),
+        ("a program that cannot run", TRIGGER_MARK),
+    ] {
+        let scanned = Scanned::under(&image, &file_holding(&[mark]), &off);
+        let line = scanned.native_line();
+        assert_eq!(
+            scanned.verdict,
+            Verdict::NothingFound,
+            "{requirement}: {case}: {line}"
+        );
+        assert_eq!(line["findings"], json!([]), "{requirement}: {case}: {line}");
+    }
+}
+
+#[test]
+fn a_signature_program_from_an_unsigned_database_file_runs_only_with_matching_unsigned_programs() {
+    let requirement = "A Signature Program From An Unsigned Database File Runs Only With matching.unsigned-programs";
+    assert_eq!(
+        ScanSettings::default().unsigned_programs,
+        UnsignedPrograms::NotRun,
+        "{requirement}: it is off by default"
+    );
+    let image = running_image();
+    let image = Image::open(&image).unwrap();
+    let file = file_holding(&[UNSIGNED_MARK]);
+    let scanned = Scanned::of(&image, &file);
+    let line = scanned.native_line();
+    assert_eq!(
+        scanned.verdict,
+        Verdict::NothingFound,
+        "{requirement}: {line}"
+    );
+    assert_eq!(line["findings"], json!([]), "{requirement}: {line}");
+
+    let scanned = Scanned::under(
+        &image,
+        &file,
+        &ScanSettings {
+            unsigned_programs: UnsignedPrograms::Run,
+            ..ScanSettings::default()
+        },
+    );
+    assert_eq!(
+        names_reported(&scanned),
+        json!([UNSIGNED_NAME]),
+        "{requirement}: with it on, the program runs"
+    );
+
+    let unsigned_unrunnable = {
+        let mut builder = builder_with_kinds();
+        builder.set_program_rules(rules());
+        let id = builder
+            .add_signature_program(SignatureProgram {
+                from_signed_container: false,
+                ..program(TRIGGERED_PROGRAM, ProgramKind::Logical)
+            })
+            .unwrap();
+        add_trigger(&mut builder, LogicalOutcome::RunProgram(id), TRIGGER_MARK);
+        builder.set_part_memory(GENERIC, PartMemory::FirstAndLatestEnds { latest: 8 });
+        builder.finish().unwrap()
+    };
+    let unsigned_unrunnable = Image::open(&unsigned_unrunnable).unwrap();
+    let scanned = Scanned::of(&unsigned_unrunnable, &file_holding(&[TRIGGER_MARK]));
+    assert_eq!(
+        scanned.native_line()["findings"],
+        json!([]),
+        "{requirement}: an unsigned program that cannot run is not named"
+    );
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Reach {
+    TheObject,
+    ItsOwnMemory,
+    TheNameItReports,
+}
+
+const fn what_a_host_call_reaches(call: HostCall) -> Reach {
+    match call {
+        HostCall::ReadObject
+        | HostCall::SeekObject
+        | HostCall::FindInObject
+        | HostCall::FindInObjectWithin
+        | HostCall::ObjectByteAt
+        | HostCall::ReadNumber => Reach::TheObject,
+        HostCall::CheckText | HostCall::CheckTextNotEmpty => Reach::ItsOwnMemory,
+        HostCall::ReportDetection => Reach::TheNameItReports,
+    }
+}
+
+#[test]
+fn a_signature_program_reads_only_the_object_it_runs_on_and_reaches_nothing_else() {
+    let requirement =
+        "A Signature Program Reads Only The Object It Runs On And Reaches Nothing Else";
+    for call in [
+        HostCall::ReadObject,
+        HostCall::SeekObject,
+        HostCall::FindInObject,
+        HostCall::FindInObjectWithin,
+        HostCall::ObjectByteAt,
+        HostCall::ReadNumber,
+        HostCall::ReportDetection,
+        HostCall::CheckText,
+        HostCall::CheckTextNotEmpty,
+    ] {
+        let object = ReadsRecorded::of(b"12345 the object a program runs on");
+        let end = run_making_one_host_call(call, &object);
+        assert!(
+            !matches!(end, RunEnd::Fault(_)),
+            "{requirement}: {call:?} ran to its end: {end:?}"
+        );
+        let reads = object.reads.take();
+        let length = object.length();
+        assert!(
+            reads.iter().all(|read| read.end <= length),
+            "{requirement}: {call:?} read only inside its object: {reads:?}"
+        );
+        match what_a_host_call_reaches(call) {
+            Reach::TheObject => {}
+            Reach::ItsOwnMemory | Reach::TheNameItReports => assert!(
+                reads.is_empty(),
+                "{requirement}: {call:?} reads nothing of the object: {reads:?}"
+            ),
+        }
+        if call == HostCall::ObjectByteAt {
+            assert_eq!(
+                reads,
+                vec![0..1],
+                "{requirement}: the object's reads are all recorded"
+            );
+        }
+    }
+    let image = running_image();
+    let image = Image::open(&image).unwrap();
+    let scanned = Scanned::of(&image, &file_holding(&[CONFINED_MARK]));
+    assert_eq!(
+        names_reported(&scanned),
+        json!([CONFINED_NAME]),
+        "{requirement}: the run read its object's first byte, and a read at its end failed: {}",
+        scanned.native_line()
+    );
+}
+
+struct ReadsRecorded<'o> {
+    bytes: &'o [u8],
+    reads: std::cell::Cell<Vec<std::ops::Range<u64>>>,
+}
+
+impl<'o> ReadsRecorded<'o> {
+    fn of(bytes: &'o [u8]) -> Self {
+        Self {
+            bytes,
+            reads: std::cell::Cell::new(Vec::new()),
+        }
+    }
+}
+
+impl ObjectBytes for ReadsRecorded<'_> {
+    fn length(&self) -> u64 {
+        self.bytes.length()
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        let mut reads = self.reads.take();
+        reads.push(offset..offset + u64::try_from(into.len()).unwrap());
+        self.reads.set(reads);
+        self.bytes.read_at(offset, into)
+    }
+}
+
+fn run_making_one_host_call(call: HostCall, object: &dyn ObjectBytes) -> RunEnd {
+    let (first, count) = match call {
+        HostCall::SeekObject => (3, 2),
+        HostCall::ObjectByteAt => (3, 1),
+        HostCall::ReadNumber => (5, 1),
+        HostCall::ReadObject
+        | HostCall::FindInObject
+        | HostCall::FindInObjectWithin
+        | HostCall::ReportDetection
+        | HostCall::CheckText
+        | HostCall::CheckTextNotEmpty => (0, 3),
+    };
+    let program = body(
+        globals_holding_a_name(CONFINED_NAME),
+        vec![pointer_into(GLOBALS_REGION, NAME_AT), 1, 64, 0, 0, 10],
+        vec![
+            I::Host {
+                call,
+                width: Width::Word,
+                destination: 8,
+                arguments: ArgumentRange { first, count },
+            },
+            I::ReturnNothing,
+        ],
+        vec![
+            passing(frame_constant(0), Width::Double),
+            passing(frame_constant(1), Width::Word),
+            passing(frame_constant(2), Width::Word),
+            passing(frame_constant(3), Width::Word),
+            passing(frame_constant(4), Width::Word),
+            passing(frame_constant(5), Width::Word),
+        ],
+    );
+    let section = build_program_section(
+        &rules(),
+        &[SignatureProgram {
+            identifier: "one-host-call.cbc".to_owned(),
+            kind: ProgramKind::Logical,
+            from_signed_container: true,
+            triggered: true,
+            proven_inert: false,
+            body: Some(program),
+        }],
+    )
+    .unwrap();
+    let programs = debar_image::SignaturePrograms::read(&section).unwrap();
+    let index = programs.index().unwrap();
+    let code = index
+        .program(debar_image::SignatureProgramId(0))
+        .unwrap()
+        .code
+        .as_ref()
+        .unwrap();
+    run_program(
+        index.rules(),
+        code,
+        object,
+        TriggerFacts {
+            counts: &[],
+            first_offsets: &[],
+        },
+        ProgramBounds {
+            work: 1_000_000,
+            state_bytes: 1 << 20,
+        },
+    )
+    .unwrap()
+    .end
 }
