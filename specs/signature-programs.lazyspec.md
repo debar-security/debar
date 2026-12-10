@@ -11,7 +11,7 @@ What a scan reports for the signature programs its image holds: the code a signa
 ## A Triggered Signature Program That Does Not Run Leaves The File Incomplete, Naming The Program
 
 - A file with no detection on which a logical signature that triggers a signature program matches, and the program does not run, is `incomplete`, never `clean`.
-- Its result names the program in a `not-scanned` finding, with `what` `signature-program`, `program` the program's identifier and `cause` `not-built`; a text result names it as `signature-program` followed by the identifier.
+- Its result names the program in a `not-scanned` finding, with `what` `signature-program`, `program` the program's identifier and `cause` `not-built`, or `setting` when a setting switched the program off; a text result names it as `signature-program` followed by the identifier.
 - A program whose trigger matches more than once in a file is named once.
 - A hook program is named the same way when its trigger matches on an object of its hook's kind.
 - A program proven inert is not named when its trigger matches.
@@ -57,14 +57,19 @@ What a scan reports for the signature programs its image holds: the code a signa
 - A run may do no more program work than 3 times what is left of the scan time limit; a run stopped by that ends the scan, and `scan-time`, not `program-work`, is named among the limits reached.
 - Three units of the costliest kind of program work took at most one unit of the scan time limit, 31.66 ns, in every round measured on each machine measured.
 
-## matching.programs Off Runs No Signature Program And Names None
+## matching.programs Off Runs No Signature Program And Names Each One It Skips
 
-- With `matching.programs` off, no program runs, and no program is named in a `not-scanned` finding, whether or not it could run.
+- With `matching.programs` off, no program runs.
+- A program it skips is named wherever, with it on, the program would run or be named with `cause` `not-built`: in a `not-scanned` finding with `what` `signature-program`, `program` the program's identifier, `cause` `setting` and `setting` `matching.programs`; a text result names it as `signature-program`, the identifier, `by` and the setting.
+- A file with no detection on which a program is so named is `incomplete`, never `clean`.
+- A program proven inert is not named.
+- A file the databases trust by a false-positive hash is `clean`.
 - It is on by default.
 
 ## A Signature Program From An Unsigned Database File Runs Only With matching.unsigned-programs
 
-- A program from a database file outside its publisher's signed containers does not run, and is not named in a `not-scanned` finding, unless `matching.unsigned-programs` is on.
+- A program from a database file outside its publisher's signed containers does not run unless `matching.unsigned-programs` is on.
+- With it off, such a program is named as `matching.programs` off names a program it skips, with `setting` `matching.unsigned-programs`; with `matching.programs` off as well, the setting named is `matching.programs`.
 - It is off by default.
 
 ## A Signature Program Reads Only The Object It Runs On And Reaches Nothing Else
