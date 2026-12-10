@@ -59,6 +59,7 @@ pub struct Publication {
     pub generation: String,
     pub databases: Vec<DatabaseRecord>,
     pub confinement: CompileConfinement,
+    pub replaced_unreadable_image: Option<String>,
 }
 
 #[derive(Debug)]
@@ -213,7 +214,9 @@ fn update_through(
     };
     let now = time_since_the_epoch().map_err(UpdateError::Clock)?;
     refuse_a_stale_set(&set, settings.max_age, now)?;
-    if !set.takes_anything() && own_unchanged {
+    let unreadable = current
+        .and_then(|current| why_this_scanner_cannot_read(current, check_image_as_a_scanner_would));
+    if !set.takes_anything() && own_unchanged && unreadable.is_none() {
         return Ok(UpdateOutcome::NothingNew {
             databases: set.records(),
         });
@@ -272,6 +275,7 @@ fn update_through(
         generation: finished.name().to_owned(),
         databases: set.records(),
         confinement: finished.confinement().clone(),
+        replaced_unreadable_image: unreadable,
     };
     Ok(if warnings.is_empty() {
         UpdateOutcome::Published(publication)
@@ -281,6 +285,13 @@ fn update_through(
             warnings,
         }
     })
+}
+
+fn why_this_scanner_cannot_read(
+    current: &generations::Generation,
+    check_image_as_a_scanner_would: ImageCheck<'_>,
+) -> Option<String> {
+    check_image_as_a_scanner_would(&current.image_path(), TEST_OBJECT).err()
 }
 
 fn refuse_an_image_named_like_the_publishers_own_files(
