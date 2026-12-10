@@ -11,6 +11,7 @@ mod rar5_compression;
 #[path = "builders/rar_archive.rs"]
 mod rar_archive;
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use acceptance::produced_bytes::seen_by_signatures_with;
@@ -135,6 +136,13 @@ fn limits(object: &Value) -> Vec<String> {
             .map(|limit| limit.as_str().unwrap().to_owned())
             .collect()
     })
+}
+
+fn limit_set(object: &Value) -> BTreeSet<String> {
+    let reached = limits(object);
+    let set: BTreeSet<String> = reached.iter().cloned().collect();
+    assert_eq!(set.len(), reached.len(), "a limit named twice: {reached:?}");
+    set
 }
 
 fn debar_scan(directory: &Path, image: &Path, contents: &[u8], settings: &[&str]) -> Value {
@@ -1959,19 +1967,22 @@ fn entries_past_a_split_entry_in_a_volume_are_extra_content() {
                         || !reported.iter().any(|name| name.starts_with("Heuristics."))),
                 "{REQUIREMENT} {format:?} {skipped:?} {reported:?}"
             );
-            let named: &[&str] = if skipped.encrypted {
+            let named_by_the_skipped_entry: &[&str] = if skipped.encrypted {
                 &["encrypted", "missing-volume"]
             } else if skipped.declared_size.is_some() {
                 &["file-size", "missing-volume"]
             } else {
                 &["missing-volume"]
             };
-            let reached = limits(&found[0]);
-            assert!(
-                named
+            let named_by_the_encrypted_extra_content = "encrypted";
+            assert_eq!(
+                limit_set(&found[0]),
+                named_by_the_skipped_entry
                     .iter()
-                    .all(|limit| reached.contains(&(*limit).to_owned())),
-                "{REQUIREMENT} {format:?} {skipped:?} {reached:?}"
+                    .chain([&named_by_the_encrypted_extra_content])
+                    .map(|limit| (*limit).to_owned())
+                    .collect::<BTreeSet<_>>(),
+                "{REQUIREMENT} {format:?} {skipped:?}"
             );
 
             let native = debar_scan(
@@ -2074,11 +2085,10 @@ fn a_link_a_size_limit_refuses_names_no_missing_volume() {
             &["--max-file-size", "100000"],
         );
 
-        let reached = limits(&found[0]);
-        assert!(
-            reached.contains(&"file-size".to_owned())
-                && !reached.contains(&"missing-volume".to_owned()),
-            "{REQUIREMENT} {format:?} {link:?} {reached:?}"
+        assert_eq!(
+            limit_set(&found[0]),
+            BTreeSet::from(["file-size".to_owned()]),
+            "{REQUIREMENT} {format:?} {link:?}"
         );
     }
 }
@@ -2114,11 +2124,14 @@ fn every_entry_continued_from_an_earlier_volume_but_a_link_names_a_missing_volum
                 &["--max-file-size", "100000"],
             );
 
-            let reached = limits(&found[0]);
-            assert!(
-                reached.contains(&"missing-volume".to_owned())
-                    && also_named.is_none_or(|limit| reached.contains(&limit.to_owned())),
-                "{REQUIREMENT} {format:?} {continued:?} {reached:?}"
+            assert_eq!(
+                limit_set(&found[0]),
+                ["missing-volume"]
+                    .into_iter()
+                    .chain(also_named)
+                    .map(str::to_owned)
+                    .collect::<BTreeSet<_>>(),
+                "{REQUIREMENT} {format:?} {continued:?}"
             );
         }
     }
