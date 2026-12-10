@@ -283,7 +283,7 @@ fn a_changed_byte_in_the_header_is_refused_at_opening() {
     );
 }
 
-const LAYOUT_BEFORE_DATABASE_BUILD_TIMES: u32 = 11;
+const LAYOUT_BEFORE_DATABASE_BUILD_TIMES: u32 = 13;
 const LAYOUT_VERSION_AT: std::ops::Range<usize> = 8..12;
 
 #[test]
