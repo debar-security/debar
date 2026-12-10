@@ -317,6 +317,8 @@ pub(crate) const fn limit_name(limit: Limit) -> &'static str {
         Limit::WaitingCandidates => "waiting-candidates",
         Limit::HeldTypeFinds => "type-finds",
         Limit::TypeFindsLeftOut => "type-finds-left-out",
+        Limit::ProgramWork => "program-work",
+        Limit::ProgramState => "program-state",
     }
 }
 

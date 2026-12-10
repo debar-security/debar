@@ -29,6 +29,8 @@ pub const DEFAULT_LARGEST_DECODER_HISTORY: u64 = 64 * MEBIBYTE;
 pub const LARGEST_DECODER_HISTORY_TAKEN: u64 = 1024 * MEBIBYTE;
 pub const DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS: u64 = 100_000;
 pub const DEFAULT_READS_OF_EACH_COUNTED_BYTE: u64 = 8;
+pub const DEFAULT_MOST_PROGRAM_WORK: u64 = 4_400_000_000;
+pub const DEFAULT_LARGEST_PROGRAM_STATE: u64 = MEBIBYTE;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DeepestLevel(u32);
@@ -95,6 +97,20 @@ pub enum NotScannedRecords {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SignaturePrograms {
+    #[default]
+    Run,
+    NotRun,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum UnsignedPrograms {
+    #[default]
+    NotRun,
+    Run,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ObjectSteps {
     #[default]
     Every,
@@ -123,6 +139,8 @@ pub struct Limits {
     pub section_hash_bytes_per_object_byte: u64,
     pub most_icon_group_entries: u64,
     pub deepest_rtf_object_data: u64,
+    pub most_program_work: Option<u64>,
+    pub largest_program_state: Option<u64>,
     pub matching: MatchingBounds,
 }
 
@@ -149,6 +167,8 @@ impl Default for Limits {
             section_hash_bytes_per_object_byte: DEFAULT_SECTION_HASH_BYTES_PER_OBJECT_BYTE,
             most_icon_group_entries: DEFAULT_MOST_ICON_GROUP_ENTRIES,
             deepest_rtf_object_data: DEFAULT_DEEPEST_RTF_OBJECT_DATA,
+            most_program_work: Some(DEFAULT_MOST_PROGRAM_WORK),
+            largest_program_state: Some(DEFAULT_LARGEST_PROGRAM_STATE),
             matching: MatchingBounds::default(),
         }
     }
@@ -191,6 +211,8 @@ pub struct ScanSettings<'s> {
     pub object_steps: ObjectSteps,
     pub validity_moment: ValidityMoment,
     pub certificate_trust: CertificateTrust,
+    pub programs: SignaturePrograms,
+    pub unsigned_programs: UnsignedPrograms,
     pub spill: SpillOfTheProcess<'s>,
 }
 

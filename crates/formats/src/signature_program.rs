@@ -6,6 +6,7 @@ use debar_image::{
     ArgumentRange, Fact, FunctionView, InstructionKind, InstructionRecord, Operand, ProgramCode,
     ProgramRules, Width,
 };
+use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use memory::{Memory, Pointer, value_of, write_value};
@@ -63,6 +64,12 @@ pub struct ProgramBounds {
     pub state_bytes: u64,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct ScanTimeCharge<'m> {
+    pub meter: &'m WorkMeter,
+    pub program_work_in_a_unit: u64,
+}
+
 #[derive(Debug)]
 pub enum RunStop {
     Fault(ProgramFault),
@@ -77,6 +84,7 @@ impl From<InputError> for RunStop {
 }
 
 const ENTRY_FUNCTION: u32 = 0;
+const PROGRAM_WORK_BETWEEN_CHARGES: u64 = 8_192;
 const OUTSIDE_REGION: RunStop = RunStop::Fault(ProgramFault::OutsideRegion);
 
 #[derive(Debug, Clone, Copy)]
@@ -109,6 +117,29 @@ pub fn run_program(
     facts: TriggerFacts<'_>,
     bounds: ProgramBounds,
 ) -> Result<ProgramRun, InputError> {
+    let uncharged = WorkMeter::unlimited();
+    run_program_charged(
+        rules,
+        code,
+        object,
+        facts,
+        bounds,
+        ScanTimeCharge {
+            meter: &uncharged,
+            program_work_in_a_unit: 1,
+        },
+    )
+}
+
+pub fn run_program_charged(
+    rules: &ProgramRules,
+    code: &ProgramCode<'_>,
+    object: &dyn ObjectBytes,
+    facts: TriggerFacts<'_>,
+    bounds: ProgramBounds,
+    charge: ScanTimeCharge<'_>,
+) -> Result<ProgramRun, InputError> {
+    let first_segment = bounds.work.min(PROGRAM_WORK_BETWEEN_CHARGES);
     let mut run = Run {
         rules,
         code,
@@ -119,24 +150,31 @@ pub fn run_program(
         position: 0,
         detection: None,
         result: 0,
-        work_left: bounds.work,
+        work_left: first_segment,
+        work_beyond_the_segment: bounds.work.saturating_sub(first_segment),
+        charge,
+        units_charged: 0,
         most_state_held: 0,
         most_functions_visited_per_lookup: 0,
         bounds,
     };
-    let end = match run.execute(facts) {
-        Ok(()) => match run.detection_name() {
-            Ok(detection) => RunEnd::Finished {
-                detection,
-                result: run.result,
-            },
-            Err(stop) => end_of(stop)?,
-        },
-        Err(stop) => end_of(stop)?,
+    let ended = match run.execute(facts) {
+        Ok(()) => run.detection_name().map(|detection| RunEnd::Finished {
+            detection,
+            result: run.result,
+        }),
+        Err(stop) => Err(stop),
+    };
+    let settled = run.charge_what_is_left();
+    let end = match (ended, settled) {
+        (Err(RunStop::Input(error)), _) => return Err(*error),
+        (_, Err(error)) => return Err(error),
+        (Ok(end), Ok(())) => end,
+        (Err(stop), Ok(())) => end_of(stop)?,
     };
     Ok(ProgramRun {
         end,
-        work: bounds.work.saturating_sub(run.work_left),
+        work: run.work_done(),
         most_state_held: run.most_state_held,
         most_frames_visited_per_lookup: run.memory.most_frames_visited_per_lookup(),
         most_functions_visited_per_lookup: run.most_functions_visited_per_lookup,
@@ -162,6 +200,9 @@ struct Run<'r> {
     detection: Option<Pointer>,
     result: u32,
     work_left: u64,
+    work_beyond_the_segment: u64,
+    charge: ScanTimeCharge<'r>,
+    units_charged: u64,
     most_state_held: u64,
     most_functions_visited_per_lookup: u32,
     bounds: ProgramBounds,
@@ -173,8 +214,10 @@ fn malformed() -> RunStop {
 
 impl<'r> Run<'r> {
     fn execute(&mut self, facts: TriggerFacts<'_>) -> Result<(), RunStop> {
-        self.admit_fixed_state()?;
+        let fixed_state = self.admitted_fixed_state()?;
         self.charge_work(self.fact_setup_work())?;
+        self.charge_bytes(ByteWork::Fill, fixed_state)?;
+        self.charge_bytes(ByteWork::Copy, self.starting_global_bytes()?)?;
         self.memory = Memory::new(
             self.rules.pointers,
             self.code.globals,
@@ -493,30 +536,75 @@ impl<'r> Run<'r> {
 
     #[inline]
     fn charge_work(&mut self, units: u64) -> Result<(), RunStop> {
-        self.work_left = self
-            .work_left
-            .checked_sub(units)
-            .ok_or(RunStop::Limit(ProgramLimit::Work))?;
+        match self.work_left.checked_sub(units) {
+            Some(left) => {
+                self.work_left = left;
+                Ok(())
+            }
+            None => self.next_segment(units),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn next_segment(&mut self, units: u64) -> Result<(), RunStop> {
+        let left = self.work_left.saturating_add(self.work_beyond_the_segment);
+        let Some(left_after) = left.checked_sub(units) else {
+            return Err(RunStop::Limit(ProgramLimit::Work));
+        };
+        self.charge_the_scan_time_owed()?;
+        let segment = left_after.min(PROGRAM_WORK_BETWEEN_CHARGES);
+        self.work_left = segment;
+        self.work_beyond_the_segment = left_after.saturating_sub(segment);
         Ok(())
+    }
+
+    fn work_done(&self) -> u64 {
+        self.bounds
+            .work
+            .saturating_sub(self.work_left.saturating_add(self.work_beyond_the_segment))
+    }
+
+    fn charge_the_scan_time_owed(&mut self) -> Result<(), RunStop> {
+        let owed = self
+            .work_done()
+            .checked_div(self.charge.program_work_in_a_unit)
+            .unwrap_or(0)
+            .saturating_sub(self.units_charged);
+        self.charge.meter.charge_within_the_budget(owed)?;
+        self.units_charged = self.units_charged.saturating_add(owed);
+        Ok(())
+    }
+
+    fn charge_what_is_left(&mut self) -> Result<(), InputError> {
+        let owed = self
+            .work_done()
+            .div_ceil(self.charge.program_work_in_a_unit.max(1))
+            .saturating_sub(self.units_charged);
+        self.units_charged = self.units_charged.saturating_add(owed);
+        self.charge.meter.charge_within_the_budget(owed)
     }
 
     fn charge_bytes(&mut self, kind: ByteWork, bytes: u64) -> Result<(), RunStop> {
         self.charge_work(bytes.div_ceil(kind.bytes_per_unit()))
     }
 
-    fn admit_fixed_state(&self) -> Result<(), RunStop> {
-        let fixed_state = self
-            .rules
+    fn admitted_fixed_state(&self) -> Result<u64, RunStop> {
+        self.rules
             .facts
             .iter()
             .try_fold(u64::from(self.code.globals.length), |held, region| {
                 held.checked_add(u64::from(region.bytes))
-            });
-        if fixed_state.is_some_and(|held| held <= self.bounds.state_bytes) {
-            Ok(())
-        } else {
-            Err(RunStop::Limit(ProgramLimit::State))
-        }
+            })
+            .filter(|held| *held <= self.bounds.state_bytes)
+            .ok_or(RunStop::Limit(ProgramLimit::State))
+    }
+
+    fn starting_global_bytes(&self) -> Result<u64, RunStop> {
+        self.code.globals.spans().try_fold(0u64, |bytes, span| {
+            let (_, written) = span.map_err(|_| malformed())?;
+            Ok(bytes.saturating_add(u64::try_from(written.len()).unwrap_or(u64::MAX)))
+        })
     }
 
     fn fact_setup_work(&self) -> u64 {

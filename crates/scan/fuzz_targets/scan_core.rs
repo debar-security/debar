@@ -9,7 +9,8 @@ use debar_formats::FormatModule;
 use debar_fuzz::seen_alike_however_many_produced_bytes_are_held;
 use debar_fuzz::test_container::{
     MAGIC, SIGNED_TEST_CONTAINER_MODULE, TEST_CONTAINER_MODULE, add_body,
-    signed_test_container_image_builder, test_container_image_builder,
+    add_program_reading_every_byte, signed_test_container_image_builder,
+    test_container_image_builder,
 };
 use debar_image::Image;
 use debar_scan::{
@@ -33,6 +34,7 @@ fn compiled_image() -> &'static [u8] {
     IMAGE.get_or_init(|| {
         let mut builder = test_container_image_builder().unwrap();
         add_body(&mut builder, "Test.Body", b"BODY").unwrap();
+        add_program_reading_every_byte(&mut builder, "Test.Program", b"PROG").unwrap();
         builder.finish().unwrap()
     })
 }

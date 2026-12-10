@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use acceptance::{
-    CompiledImage, comparison_report_with, compile, detections, lowercase_hex, official_image,
+    CompiledImage, comparison_report_with, compile, detections, lowercase_hex, pinned_databases,
     scratch_directory, write_file,
 };
 use md5::Md5;
@@ -34,6 +34,22 @@ fn loose_databases(test: &str, files: &[(&str, String)]) -> (PathBuf, CompiledIm
         write_file(&databases.join(name), contents.as_bytes()).unwrap();
     }
     let compiled = compile(&databases, &directory, "loose").unwrap();
+    (directory, compiled)
+}
+
+fn signed_containers_holding_the_eicar_hashes(test: &str) -> (PathBuf, CompiledImage) {
+    let directory = scratch_directory(test).unwrap();
+    let databases = directory.join("databases");
+    std::fs::create_dir(&databases).unwrap();
+    let pinned = pinned_databases().unwrap();
+    for entry in std::fs::read_dir(&pinned).unwrap() {
+        let name = entry.unwrap().file_name();
+        let container = name.to_string_lossy();
+        if container.starts_with("main") || container.starts_with("daily") {
+            std::fs::copy(pinned.join(&name), databases.join(&name)).unwrap();
+        }
+    }
+    let compiled = compile(&databases, &directory, "signed").unwrap();
     (directory, compiled)
 }
 
@@ -110,10 +126,9 @@ fn a_listed_false_positive_hash_suppresses_the_detection() {
 #[test]
 fn a_signature_from_a_file_outside_a_signed_container_is_reported_with_unofficial_after_its_name() {
     const REQUIREMENT: &str = "A Signature From A File Outside A Signed Container Is Reported With .UNOFFICIAL After Its Name";
-    let official = official_image().unwrap();
-    let directory = scratch_directory("official-names").unwrap();
+    let (directory, signed) = signed_containers_holding_the_eicar_hashes("official-names");
 
-    let scanned = scan(&directory, &official.image, EICAR);
+    let scanned = scan(&directory, &signed.image, EICAR);
 
     assert_eq!(
         detections(&scanned.report),

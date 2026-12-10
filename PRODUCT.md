@@ -170,7 +170,7 @@ What the compiler reads: a publisher's databases, taken from a folder another to
 - **No source trusts away another's.** One source's trust or false-positive list never trusts a file against another source's detections; the operator's own files, which the operator trusts, keep the format's meaning (piece 10).
 - **Parsed as hostile.** A database is bounded like scanned content, and a malformed line fails the compile, naming it (§8; "A Malformed Extended Signature Line Fails The Compile"; "A Malformed Logical Signature Line Fails The Compile"; "A Malformed Container Signature Line Fails The Compile"; "A Malformed Certificate, Icon, URL-Rule Or Switch Line, Or A Malformed Signature Program, Fails The Compile"; a fuzz target for every part parser).
 - **Reproducible.** "The Same Databases Always Compile To The Same Image, Byte For Byte", so an image can be checked against its sources.
-- **Signature programs confined.** A signature program reads only the object it runs on, within the scan's limits, and reaches nothing else (piece 7).
+- **Signature programs confined.** A signature program reads only the object it runs on, within the scan's limits, and reaches nothing else ("A Signature Program Reads Only The Object It Runs On And Reaches Nothing Else").
 
 ### The updater's downloads
 

@@ -134,6 +134,10 @@ impl Ledger {
         self.work.ran_out()
     }
 
+    pub(crate) fn work_left(&self) -> Option<u64> {
+        self.work.left()
+    }
+
     pub(crate) fn work_spent(&self) -> u64 {
         self.work.spent()
     }

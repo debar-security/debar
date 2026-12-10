@@ -36,6 +36,8 @@ pub enum Limit {
     HeldTypeFinds,
     TypeFindsLeftOut,
     SignatureTrustMemory,
+    ProgramWork,
+    ProgramState,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

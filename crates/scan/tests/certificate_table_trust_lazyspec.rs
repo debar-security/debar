@@ -490,7 +490,7 @@ fn add_a_triggerless_hook_into_every_object(builder: &mut ImageBuilder) {
         .add_signature_program(SignatureProgram {
             identifier: TRIGGERLESS_HOOK.to_owned(),
             kind: ProgramKind::BeforeClassification,
-            from_signed_container: false,
+            from_signed_container: true,
             triggered: false,
             proven_inert: false,
             body: None,
@@ -535,7 +535,7 @@ fn add_a_program_triggered_by_the_tables_icon(builder: &mut ImageBuilder) {
         .add_signature_program(SignatureProgram {
             identifier: PROGRAM_BEHIND_THE_ICON.to_owned(),
             kind: ProgramKind::Logical,
-            from_signed_container: false,
+            from_signed_container: true,
             triggered: true,
             proven_inert: false,
             body: None,

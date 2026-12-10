@@ -18,6 +18,7 @@ const NEEDLE_AT: usize = 1_000;
 const SEARCHED_UP_TO: u64 = 1_152;
 const LARGEST_FRAME: u32 = 65_535;
 const MOST_ACTIVE_FRAMES: u32 = 10_001;
+const SET_UP_STATE_BYTES: u32 = 1_048_000;
 
 fn main() -> ExitCode {
     let given: Vec<String> = arguments()
@@ -26,7 +27,7 @@ fn main() -> ExitCode {
         .collect();
     let [kind, work] = given.as_slice() else {
         eprintln!(
-            "usage: program_cost KIND WORK\n  Runs a signature program that repeats one kind of program work until it has done\n  WORK units, and prints the units it did. KIND is instructions (the reference's\n  calibration loop: add, copy, compare, branch), calls, object-bytes or search."
+            "usage: program_cost KIND WORK\n  Runs a signature program that repeats one kind of program work until it has done\n  WORK units, and prints the units it did. KIND is instructions (add, copy,\n  compare, branch), calls, object-bytes, search, or\n  state-zeroing or state-copying, which repeat runs that only set up 1 MB of globals,\n  zeroed or copied in from the image."
         );
         return ExitCode::from(2);
     };
@@ -52,6 +53,8 @@ fn run(kind: &str, work: u64) -> Result<u64, Box<dyn std::error::Error>> {
         "calls" => call_loop(),
         "object-bytes" => object_byte_loop(),
         "search" => search_loop(),
+        "state-zeroing" => setting_up_state(false),
+        "state-copying" => setting_up_state(true),
         other => return Err(format!("no kind of program work named {other}").into()),
     };
     let section = build_program_section(&rules(), &[program])
@@ -71,20 +74,27 @@ fn run(kind: &str, work: u64) -> Result<u64, Box<dyn std::error::Error>> {
     }
     let counts = [1u32; SUBSIGNATURE_FACTS];
     let offsets = [Some(0u32); SUBSIGNATURE_FACTS];
-    let run = run_program(
-        index.rules(),
-        code,
-        &object.as_slice(),
-        TriggerFacts {
-            counts: &counts,
-            first_offsets: &offsets,
-        },
-        ProgramBounds {
-            work,
-            state_bytes: STATE_BYTES,
-        },
-    )?;
-    Ok(run.work)
+    let mut done = 0u64;
+    while done < work {
+        let run = run_program(
+            index.rules(),
+            code,
+            &object.as_slice(),
+            TriggerFacts {
+                counts: &counts,
+                first_offsets: &offsets,
+            },
+            ProgramBounds {
+                work: work.saturating_sub(done),
+                state_bytes: STATE_BYTES,
+            },
+        )?;
+        if run.work == 0 {
+            break;
+        }
+        done = done.saturating_add(run.work);
+    }
+    Ok(done)
 }
 
 fn rules() -> ProgramRules {
@@ -115,6 +125,30 @@ fn program(globals: ProgramGlobals, functions: Vec<ProgramFunction>) -> Signatur
         proven_inert: false,
         body: Some(ProgramBody { globals, functions }),
     }
+}
+
+fn setting_up_state(copied: bool) -> SignatureProgram {
+    let spans = if copied {
+        vec![GlobalSpan {
+            offset: 0,
+            bytes: vec![1; usize::try_from(SET_UP_STATE_BYTES).unwrap_or(0)],
+        }]
+    } else {
+        Vec::new()
+    };
+    program(
+        ProgramGlobals {
+            length: SET_UP_STATE_BYTES,
+            spans,
+        },
+        vec![ProgramFunction {
+            frame_bytes: 0,
+            constants_at: 0,
+            constants: Vec::new(),
+            instructions: vec![Instruction::ReturnNothing],
+            arguments: Vec::new(),
+        }],
+    )
 }
 
 fn no_globals() -> ProgramGlobals {
