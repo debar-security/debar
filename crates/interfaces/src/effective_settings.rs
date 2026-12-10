@@ -149,6 +149,7 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | SettingId::CertificateTrust
             | SettingId::ProgramWork
             | SettingId::ProgramState
+            | SettingId::ProgramBuffers
             | SettingId::Programs
             | SettingId::UnsignedPrograms
             | SettingId::ImagePath
@@ -260,6 +261,7 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
             | SettingId::CertificateTrust
             | SettingId::ProgramWork
             | SettingId::ProgramState
+            | SettingId::ProgramBuffers
             | SettingId::Programs
             | SettingId::UnsignedPrograms
             | SettingId::OutputFormat
@@ -881,6 +883,11 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
         (SettingId::ProgramState, Value::Amount(amount)) => {
             limits.largest_program_state = amount.limit();
         }
+        (SettingId::ProgramBuffers, Value::Amount(amount)) => {
+            if let Some(most) = amount.limit() {
+                limits.most_program_buffer_bytes = most;
+            }
+        }
         (SettingId::Programs, Value::Switch(on)) => {
             scan.programs = if on {
                 SignaturePrograms::Run
@@ -939,6 +946,7 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | SettingId::CertificateTrust
             | SettingId::ProgramWork
             | SettingId::ProgramState
+            | SettingId::ProgramBuffers
             | SettingId::Programs
             | SettingId::UnsignedPrograms,
             Value::Amount(_)

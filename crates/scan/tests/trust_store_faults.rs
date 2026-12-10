@@ -90,6 +90,7 @@ fn bytes_produced_past_the_kept_bound_while_trust_is_judged_fail_the_scan() {
     };
     settings.limits.largest_file = Some(LARGEST);
     settings.limits.largest_scan = Some(LARGEST);
+    settings.limits.most_program_buffer_bytes = 0;
     settings.limits.deepest_level = DeepestLevel::new(0).unwrap();
 
     let report = scan_with_modules(

@@ -5,7 +5,7 @@ use debar_scan::{
     DEFAULT_LARGEST_PROGRAM_STATE, DEFAULT_LARGEST_SCAN, DEFAULT_LARGEST_TEXT_NORMALISED,
     DEFAULT_LARGEST_VBA_MODULE, DEFAULT_LONGEST_CERTIFICATE_TRUST, DEFAULT_LONGEST_SCAN,
     DEFAULT_MOST_DECODED_SCRIPT_BYTES, DEFAULT_MOST_FILES, DEFAULT_MOST_ICON_GROUP_ENTRIES,
-    DEFAULT_MOST_PRODUCED_BYTES_HELD, DEFAULT_MOST_PROGRAM_WORK,
+    DEFAULT_MOST_PRODUCED_BYTES_HELD, DEFAULT_MOST_PROGRAM_BUFFER_BYTES, DEFAULT_MOST_PROGRAM_WORK,
     DEFAULT_MOST_SIGNATURE_TRUST_MEMORY, DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS,
     DEFAULT_READS_OF_EACH_COUNTED_BYTE, DEFAULT_SECTION_HASH_BYTES_PER_OBJECT_BYTE,
     LARGEST_DECODER_HISTORY_TAKEN,
@@ -42,6 +42,7 @@ pub const LARGEST_IMAGE_SIZE: u64 = 1 << 40;
 pub const DEFAULT_IMAGE_COPY_DIRECTORY: &str = debar_platform::mapped_file::DEFAULT_COPY_DIRECTORY;
 pub const DEFAULT_LARGEST_IMAGE_COPIED: u64 = debar_platform::mapped_file::DEFAULT_LARGEST_COPIED;
 const LARGEST_IMAGE_COPIED_TAKEN: u64 = 1024 * 1024 * 1024 * 1024;
+const MOST_PROGRAM_BUFFER_BYTES_TAKEN: u64 = 1 << 40;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
@@ -140,6 +141,7 @@ pub enum SettingId {
     CertificateTrust,
     ProgramWork,
     ProgramState,
+    ProgramBuffers,
     Programs,
     UnsignedPrograms,
     OutputFormat,
@@ -250,11 +252,13 @@ const PROGRAM_WORK_SIZING: &str = "processor: a unit of program work took 3.12 t
 
 const PROGRAM_STATE_SIZING: &str = "memory: a scan's peak heap grows by at most this amount while a run holds it, and by nothing once the run ends; massif's peak heap for `debar comparison-report` on a file whose program held all of the default 1 MiB was 918,848 bytes above the same scan with no program run; processor: setting up a run's state is charged as program work before it is made, one unit for every 293 bytes zeroed and every 235 bytes of starting globals copied, so `limits.program-work` and `limits.scan-time` bound it; disk: none";
 
+const PROGRAM_BUFFERS_SIZING: &str = "memory: buffer pages are held within `memory.produced-bytes`, beside a working set of 16 pages (64 KiB) while a run uses buffers it cannot hold, and a page table of about 32 bytes for each page allocated, at most 1 MiB at the default; disk: under `spill.mode` `temp-file` the pages that do not fit are sealed into the scan's spill, so this amount, in whole 128 KiB chunks, is a term of the kept bound and of `spill.space` `auto`; processor: making a buffer is charged as program work, one unit for every 293 bytes zeroed, and every page opened from the spill is charged to `limits.scan-time` at its measured cost";
+
 const SCAN_SPEED_SIZING: &str = "processor time grows in proportion to the bytes scanned; `debar measure-scan` measures it on this machine";
 
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn settings_table() -> [Setting; 61] {
+pub fn settings_table() -> [Setting; 62] {
     [
         Setting {
             id: SettingId::FileSize,
@@ -779,6 +783,22 @@ pub fn settings_table() -> [Setting; 61] {
             bound: Bound::Ceiling {
                 bounds: "the memory of one signature program's run",
                 sizing: PROGRAM_STATE_SIZING,
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::ProgramBuffers,
+            scope: Scope::Limits,
+            setting: "program-buffers",
+            kind: Kind::BoundedSize {
+                default: DEFAULT_MOST_PROGRAM_BUFFER_BYTES,
+                largest: MOST_PROGRAM_BUFFER_BYTES_TAKEN,
+            },
+            does: "The most memory the buffers that signature programs allocate may hold at once in one scan, each buffer counted in whole 4 KiB pages. A buffer larger than `limits.file-size`, or one that would take the scan's buffers past this, is never handed to the program: the run reports nothing, the limit is named among the limits reached, and a file with nothing detected was not wholly scanned. A buffer is freed when the run that made it ends. It takes no `unbounded`. The default holds what the official databases' programs allocate on an object as large as the default `limits.file-size`, one object's length and 5,000 bytes, with room to spare.",
+            bound: Bound::Ceiling {
+                bounds: "the memory signature programs' buffers hold in one scan",
+                sizing: PROGRAM_BUFFERS_SIZING,
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::Live,

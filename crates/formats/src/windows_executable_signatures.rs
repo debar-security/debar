@@ -392,6 +392,7 @@ fn trust_declined_by_a_store_fault<T>(
             kept_bound: *kept_bound,
         }),
         StoreFault::ProducedWhileProducing => Err(StoreFault::ProducedWhileProducing),
+        StoreFault::BufferNotHeld => Err(StoreFault::BufferNotHeld),
     }
 }
 

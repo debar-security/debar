@@ -4,14 +4,15 @@
 use std::cell::Cell;
 
 use debar_formats::{
-    ProgramBounds, ProgramFault, ProgramLimit, ProgramRun, RunEnd, ScanTimeCharge, TriggerFacts,
-    run_program, run_program_charged,
+    ProgramBounds, ProgramBuffer, ProgramBuffers, ProgramBuffersInMemory, ProgramFault,
+    ProgramHost, ProgramLimit, ProgramRun, RunEnd, RunFailure, ScanTimeCharge, StoreError,
+    TriggerFacts, run_program, run_program_charged,
 };
 use debar_image::{
     Argument, ArgumentRange, Arithmetic, DivisionOverflow, Fact, FactField, FactRegion, GlobalSpan,
     HostCall, Indicator, NameClasses, Operand, PointerNumbering, ProgramBody, ProgramFunction,
-    ProgramGlobals, ProgramInstruction as I, ProgramKind, ProgramRules, SignatureProgram,
-    SignatureProgramId, SignaturePrograms, Width, build_program_section,
+    ProgramGlobals, ProgramInstruction as I, ProgramKind, ProgramRules, SectionRecord,
+    SignatureProgram, SignatureProgramId, SignaturePrograms, Width, build_program_section,
 };
 use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
@@ -42,6 +43,8 @@ fn rules() -> ProgramRules {
                 absent: 0,
             }],
         }],
+        section_record: SectionRecord::default(),
+        largest_buffer: 1 << 30,
         most_active_frames: 10_001,
         largest_frame: 65_535,
         name_classes: NameClasses {
@@ -85,7 +88,7 @@ impl Program {
         self.outcome_over(object, work).unwrap()
     }
 
-    fn outcome_over(&self, object: &dyn ObjectBytes, work: u64) -> Result<RunEnd, InputError> {
+    fn outcome_over(&self, object: &dyn ObjectBytes, work: u64) -> Result<RunEnd, RunFailure> {
         self.outcome_charged_to(object, work, &WorkMeter::unlimited(), 1)
     }
 
@@ -95,7 +98,26 @@ impl Program {
         work: u64,
         meter: &WorkMeter,
         program_work_in_a_unit: u64,
-    ) -> Result<RunEnd, InputError> {
+    ) -> Result<RunEnd, RunFailure> {
+        self.run_with(
+            object,
+            work,
+            ScanTimeCharge {
+                meter,
+                program_work_in_a_unit,
+            },
+            &ProgramBuffersInMemory::bounded_by(None),
+        )
+        .map(|run| run.end)
+    }
+
+    fn run_with(
+        &self,
+        object: &dyn ObjectBytes,
+        work: u64,
+        charge: ScanTimeCharge<'_>,
+        buffers: &dyn ProgramBuffers,
+    ) -> Result<ProgramRun, RunFailure> {
         let section = build_program_section(
             &rules(),
             &[SignatureProgram {
@@ -142,12 +164,12 @@ impl Program {
                 work,
                 state_bytes: 1 << 20,
             },
-            ScanTimeCharge {
-                meter,
-                program_work_in_a_unit,
+            charge,
+            ProgramHost {
+                executable: None,
+                buffers,
             },
         )
-        .map(|run| run.end)
     }
 }
 
@@ -1568,12 +1590,12 @@ fn a_search_charges_every_chunk_it_reads_whether_or_not_the_object_is_held_in_me
         let spent = MeteredObject::over(&object, held_in_memory, 0);
         assert!(matches!(
             search.outcome_over(&spent, SEARCH_ALLOWANCE),
-            Err(InputError::WorkSpent)
+            Err(RunFailure::Input(InputError::WorkSpent))
         ));
         let one_chunk = MeteredObject::over(&object, held_in_memory, 1);
         assert!(matches!(
             search.outcome_over(&one_chunk, SEARCH_ALLOWANCE),
-            Err(InputError::WorkSpent)
+            Err(RunFailure::Input(InputError::WorkSpent))
         ));
         let enough = MeteredObject::over(&object, held_in_memory, 2);
         assert_eq!(
@@ -1697,6 +1719,272 @@ fn a_run_whose_last_work_lands_exactly_on_the_scan_time_limit_finishes_and_one_u
     ));
     assert!(matches!(
         program.outcome_charged_to(&b"".as_slice(), work, &WorkMeter::allowing(units - 1), RATE),
-        Err(InputError::WorkSpent)
+        Err(RunFailure::Input(InputError::WorkSpent))
     ));
+}
+
+fn searching_memory(
+    haystack: &[u8],
+    haystack_length: u64,
+    needle_at: u32,
+    needle_length: u64,
+) -> u32 {
+    let program = Program {
+        globals: starting_with(haystack.to_vec()),
+        frame_bytes: 0,
+        constants: vec![
+            pointer_to_global(0),
+            haystack_length,
+            pointer_to_global(needle_at),
+            needle_length,
+        ],
+        ..host_then_return(
+            HostCall::FindInMemory,
+            vec![
+                argument(Program::constant(0), Width::Double),
+                argument(Program::constant(1), Width::Word),
+                argument(Program::constant(2), Width::Double),
+                argument(Program::constant(3), Width::Word),
+            ],
+            Vec::new(),
+        )
+    };
+    returning(program.run_over(b"", SEARCH_ALLOWANCE))
+}
+
+#[test]
+fn a_search_of_memory_answers_the_first_match_from_its_start_or_failure() {
+    let haystack = b"xxABCABDABD";
+    assert_eq!(searching_memory(haystack, 11, 8, 3), 5);
+    assert_eq!(searching_memory(haystack, 11, 2, 0), u32::MAX);
+    assert_eq!(searching_memory(haystack, 2, 8, 3), u32::MAX);
+    assert_eq!(searching_memory(haystack, 0, 8, 3), u32::MAX);
+    assert_eq!(searching_memory(haystack, 11, 0, 4), 0);
+    assert_eq!(searching_memory(haystack, 7, 8, 3), u32::MAX);
+    assert_eq!(searching_memory(b"needle", 6, 4, 2), 4);
+}
+
+struct LargestAccessRecorded {
+    buffers: ProgramBuffersInMemory,
+    largest: Cell<usize>,
+}
+
+impl LargestAccessRecorded {
+    fn new() -> Self {
+        Self {
+            buffers: ProgramBuffersInMemory::bounded_by(None),
+            largest: Cell::new(0),
+        }
+    }
+
+    fn seen(&self, bytes: usize) {
+        self.largest.set(self.largest.get().max(bytes));
+    }
+}
+
+impl ProgramBuffers for LargestAccessRecorded {
+    fn allocate(&self, length: u32) -> Result<ProgramBuffer, StoreError> {
+        self.buffers.allocate(length)
+    }
+
+    fn read(&self, buffer: ProgramBuffer, at: u32, into: &mut [u8]) -> Result<(), StoreError> {
+        self.seen(into.len());
+        self.buffers.read(buffer, at, into)
+    }
+
+    fn write(&self, buffer: ProgramBuffer, at: u32, bytes: &[u8]) -> Result<(), StoreError> {
+        self.seen(bytes.len());
+        self.buffers.write(buffer, at, bytes)
+    }
+
+    fn free_from(&self, first: ProgramBuffer) {
+        self.buffers.free_from(first);
+    }
+}
+
+const SEARCH_PIECE: usize = 4096;
+const SEARCH_PIECE_LENGTH: u64 = 4096;
+const MARKED_AT: u32 = 64;
+const OBJECT_SEARCH_BYTES_PER_UNIT: u64 = 93;
+const FILL_BYTES_PER_UNIT: u64 = 293;
+
+fn searching_a_buffer_for_a_buffer(
+    haystack_length: u64,
+    needle_length: u64,
+    needle_marked_at: u64,
+    haystack_marked_at: u64,
+) -> Program {
+    let marking = |pointer: u32, index: u32| {
+        [
+            I::ElementAddress {
+                destination: MARKED_AT,
+                base: Operand::Frame(pointer),
+                index: Program::constant(index),
+                index_width: Width::Double,
+                scale: 1,
+            },
+            I::Store {
+                width: Width::Byte,
+                value: Program::constant(2),
+                address: Operand::Frame(MARKED_AT),
+            },
+        ]
+    };
+    let allocating = |destination, constant| I::Host {
+        call: HostCall::AllocateBuffer,
+        width: Width::Double,
+        destination,
+        arguments: ArgumentRange {
+            first: constant,
+            count: 1,
+        },
+    };
+    Program {
+        globals: starting_with(Vec::new()),
+        frame_bytes: MARKED_AT + 8,
+        constants: vec![
+            haystack_length,
+            needle_length,
+            1,
+            needle_marked_at,
+            haystack_marked_at,
+        ],
+        instructions: [allocating(0, 0), allocating(8, 1)]
+            .into_iter()
+            .chain(marking(8, 3))
+            .chain(marking(0, 4))
+            .chain([
+                I::Host {
+                    call: HostCall::FindInMemory,
+                    width: Width::Word,
+                    destination: 0,
+                    arguments: ArgumentRange { first: 2, count: 4 },
+                },
+                I::Return {
+                    width: Width::Word,
+                    value: Operand::Frame(0),
+                },
+            ])
+            .collect(),
+        arguments: vec![
+            argument(Program::constant(0), Width::Word),
+            argument(Program::constant(1), Width::Word),
+            argument(Operand::Frame(0), Width::Double),
+            argument(Program::constant(0), Width::Word),
+            argument(Operand::Frame(8), Width::Double),
+            argument(Program::constant(1), Width::Word),
+        ],
+    }
+}
+
+#[test]
+fn a_search_of_memory_works_in_pieces_and_its_work_grows_with_the_haystack_not_the_needle() {
+    let haystack_length: u64 = 8 << 20;
+    for needle_length in [4u64 << 10, 4 << 20] {
+        let program =
+            searching_a_buffer_for_a_buffer(haystack_length, needle_length, 0, haystack_length - 1);
+        let buffers = LargestAccessRecorded::new();
+        let run = program
+            .run_with(
+                &b"".as_slice(),
+                u64::MAX,
+                ScanTimeCharge {
+                    meter: &WorkMeter::unlimited(),
+                    program_work_in_a_unit: 1,
+                },
+                &buffers,
+            )
+            .unwrap();
+        assert!(
+            matches!(
+                run.end,
+                RunEnd::Finished {
+                    result: u32::MAX,
+                    ..
+                }
+            ),
+            "{run:?}"
+        );
+        assert!(
+            buffers.largest.get() <= SEARCH_PIECE,
+            "{}",
+            buffers.largest.get()
+        );
+        let pieces = haystack_length.div_ceil(SEARCH_PIECE_LENGTH);
+        let searched_twice = 2 * haystack_length.div_ceil(OBJECT_SEARCH_BYTES_PER_UNIT) + pieces;
+        let both_zeroed = (haystack_length + needle_length).div_ceil(FILL_BYTES_PER_UNIT);
+        assert!(
+            run.work <= searched_twice + both_zeroed + 1_000,
+            "{}",
+            run.work
+        );
+    }
+}
+
+#[test]
+fn a_search_of_memory_whose_needle_starts_everywhere_charges_each_comparison_and_stops_at_its_limit()
+ {
+    let needle_length: u64 = 512 << 10;
+    let program = searching_a_buffer_for_a_buffer(1 << 20, needle_length, needle_length - 1, 0);
+    let buffers = LargestAccessRecorded::new();
+    let run = program
+        .run_with(
+            &b"".as_slice(),
+            10_000_000,
+            ScanTimeCharge {
+                meter: &WorkMeter::unlimited(),
+                program_work_in_a_unit: 1,
+            },
+            &buffers,
+        )
+        .unwrap();
+    assert_eq!(run.end, RunEnd::LimitReached(ProgramLimit::Work));
+    assert!(
+        buffers.largest.get() <= SEARCH_PIECE,
+        "{}",
+        buffers.largest.get()
+    );
+}
+
+#[test]
+fn a_search_of_memory_finds_a_match_that_starts_inside_a_candidate_it_rejected() {
+    let program = searching_a_buffer_for_a_buffer(4_098, 4_097, 4_096, 4_097);
+    assert_eq!(returning(program.run_over(b"", SEARCH_ALLOWANCE)), 1);
+}
+
+fn allocating_then_returning_its_region(length: u64) -> u32 {
+    let program = Program {
+        globals: starting_with(Vec::new()),
+        frame_bytes: 24,
+        constants: vec![length, 32],
+        instructions: vec![
+            I::Host {
+                call: HostCall::AllocateBuffer,
+                width: Width::Double,
+                destination: 0,
+                arguments: ArgumentRange { first: 0, count: 1 },
+            },
+            I::Shift {
+                shift: debar_image::Shift::RightLogical,
+                width: Width::Double,
+                widest_amount: 64,
+                destination: 8,
+                value: Operand::Frame(0),
+                amount: Program::constant(1),
+            },
+            I::Return {
+                width: Width::Word,
+                value: Operand::Frame(8),
+            },
+        ],
+        arguments: vec![argument(Program::constant(0), Width::Word)],
+    };
+    returning(program.run_over(b"", SEARCH_ALLOWANCE))
+}
+
+#[test]
+fn an_allocation_the_format_refuses_answers_a_null_pointer_and_takes_no_region_number() {
+    assert_eq!(allocating_then_returning_its_region(16), 8);
+    assert_eq!(allocating_then_returning_its_region(0), 0);
+    assert_eq!(allocating_then_returning_its_region((1 << 30) + 1), 0);
 }

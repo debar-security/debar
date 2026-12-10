@@ -105,11 +105,11 @@ pub use signature_programs::{
     DEFAULT_PROGRAM_PROOF_DATABASE_STEPS, DEFAULT_PROGRAM_PROOF_STEPS,
     DEFAULT_PROGRAM_PROOF_VALUES, DivisionOverflow, Fact, FactField, FactRegion, FunctionView,
     GlobalSpan, GlobalsView, HookObjects, HostCall, IndexedProgram,
-    Instruction as ProgramInstruction, InstructionKind, InstructionRecord, MOST_OPERAND_OFFSET,
-    NameClasses, Operand, PointerNumbering, PrefixClass, ProgramBody, ProgramCode, ProgramFunction,
-    ProgramGlobals, ProgramIndex, ProgramKind, ProgramProofBounds, ProgramRecord, ProgramRules,
-    ProgramsMalformed, ProgramsNotBuilt, Shift, SignatureProgram, SignaturePrograms, Width,
-    build as build_program_section,
+    Instruction as ProgramInstruction, InstructionKind, InstructionRecord, LARGEST_SECTION_RECORD,
+    MOST_OPERAND_OFFSET, NameClasses, Operand, PointerNumbering, PrefixClass, ProgramBody,
+    ProgramCode, ProgramFunction, ProgramGlobals, ProgramIndex, ProgramKind, ProgramProofBounds,
+    ProgramRecord, ProgramRules, ProgramsMalformed, ProgramsNotBuilt, SectionRecord, Shift,
+    SignatureProgram, SignaturePrograms, Width, build as build_program_section,
 };
 pub use type_magic::{MagicMalformed, MagicTable, TypeMagic};
 pub use unwanted_categories::CategoriesMalformed;

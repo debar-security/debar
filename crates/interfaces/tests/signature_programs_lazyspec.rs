@@ -8,7 +8,7 @@
 use std::path::PathBuf;
 
 use debar::for_the_crates_own_tests::file_result;
-use debar::{FileResult, Provenance, json_line, text_line};
+use debar::{EffectiveSettings, FileResult, GivenSettings, Provenance, json_line, text_line};
 use debar_formats::{ProgramBounds, RunEnd, TriggerFacts, run_program};
 use debar_image::{
     Argument, ArgumentRange, Arithmetic, ByteSet, Category, Comparison, ContentSubsignature,
@@ -17,8 +17,8 @@ use debar_image::{
     NameClasses, ObjectKind, Operand, OwnBytes, PartMemory, Pattern, PatternElement,
     PatternOutcome, PatternSignature, Placement, PointerNumbering, PrefixClass, ProgramBody,
     ProgramFunction, ProgramGlobals, ProgramInstruction as I, ProgramKind, ProgramRules,
-    RecognitionRank, SignatureGroup, SignatureProgram, Subsignature, TypeFinding, TypingRules,
-    Width, build_program_section,
+    RecognitionRank, SectionRecord, SignatureGroup, SignatureProgram, Subsignature, TypeFinding,
+    TypingRules, Width, build_program_section,
 };
 use debar_platform::input::{InputError, ObjectBytes};
 use debar_scan::{
@@ -68,6 +68,8 @@ fn rules() -> ProgramRules {
                 absent: 0,
             }],
         }],
+        section_record: SectionRecord::default(),
+        largest_buffer: 1 << 30,
         most_active_frames: 10_001,
         largest_frame: 65_535,
         name_classes: NameClasses {
@@ -1232,6 +1234,7 @@ fn a_signature_program_from_an_unsigned_database_file_runs_only_with_matching_un
 enum Reach {
     TheObject,
     ItsOwnMemory,
+    TheObjectsFacts,
     TheNameItReports,
 }
 
@@ -1243,7 +1246,11 @@ const fn what_a_host_call_reaches(call: HostCall) -> Reach {
         | HostCall::FindInObjectWithin
         | HostCall::ObjectByteAt
         | HostCall::ReadNumber => Reach::TheObject,
-        HostCall::CheckText | HostCall::CheckTextNotEmpty => Reach::ItsOwnMemory,
+        HostCall::CheckText
+        | HostCall::CheckTextNotEmpty
+        | HostCall::AllocateBuffer
+        | HostCall::FindInMemory => Reach::ItsOwnMemory,
+        HostCall::ExecutableSection => Reach::TheObjectsFacts,
         HostCall::ReportDetection => Reach::TheNameItReports,
     }
 }
@@ -1262,6 +1269,9 @@ fn a_signature_program_reads_only_the_object_it_runs_on_and_reaches_nothing_else
         HostCall::ReportDetection,
         HostCall::CheckText,
         HostCall::CheckTextNotEmpty,
+        HostCall::AllocateBuffer,
+        HostCall::FindInMemory,
+        HostCall::ExecutableSection,
     ] {
         let object = ReadsRecorded::of(b"12345 the object a program runs on");
         let end = run_making_one_host_call(call, &object);
@@ -1277,7 +1287,7 @@ fn a_signature_program_reads_only_the_object_it_runs_on_and_reaches_nothing_else
         );
         match what_a_host_call_reaches(call) {
             Reach::TheObject => {}
-            Reach::ItsOwnMemory | Reach::TheNameItReports => assert!(
+            Reach::ItsOwnMemory | Reach::TheObjectsFacts | Reach::TheNameItReports => assert!(
                 reads.is_empty(),
                 "{requirement}: {call:?} reads nothing of the object: {reads:?}"
             ),
@@ -1333,6 +1343,9 @@ fn run_making_one_host_call(call: HostCall, object: &dyn ObjectBytes) -> RunEnd 
         HostCall::SeekObject => (3, 2),
         HostCall::ObjectByteAt => (3, 1),
         HostCall::ReadNumber => (5, 1),
+        HostCall::AllocateBuffer => (7, 1),
+        HostCall::FindInMemory => (6, 4),
+        HostCall::ExecutableSection => (10, 2),
         HostCall::ReadObject
         | HostCall::FindInObject
         | HostCall::FindInObjectWithin
@@ -1359,6 +1372,12 @@ fn run_making_one_host_call(call: HostCall, object: &dyn ObjectBytes) -> RunEnd 
             passing(frame_constant(3), Width::Word),
             passing(frame_constant(4), Width::Word),
             passing(frame_constant(5), Width::Word),
+            passing(frame_constant(0), Width::Double),
+            passing(frame_constant(1), Width::Word),
+            passing(frame_constant(0), Width::Double),
+            passing(frame_constant(1), Width::Word),
+            passing(Operand::FrameAddress(0), Width::Double),
+            passing(frame_constant(3), Width::Word),
         ],
     );
     let section = build_program_section(
@@ -1396,4 +1415,997 @@ fn run_making_one_host_call(call: HostCall, object: &dyn ObjectBytes) -> RunEnd 
     )
     .unwrap()
     .end
+}
+
+const BUFFER_PAGE: u32 = 4096;
+const BUFFER_PAGES_WRITTEN: u32 = 48;
+const BUFFER_NAME: &str = "Test.Program.Buffer";
+const BUFFER_MARK: &[u8] = b"BUFFER-PROGRAM-MARK";
+const MANY_BUFFERS_MARK: &[u8] = b"MANY-ALLOCATIONS-MARK";
+const LONG_BUFFER_MARK: &[u8] = b"TOO-LONG-ALLOCATION-MARK";
+const LAST_WORD_MARK: &[u8] = b"LAST-WORD-OF-A-BUFFER-MARK";
+const PAST_THE_END_MARK: &[u8] = b"PAST-THE-END-OF-A-BUFFER-MARK";
+const FIRST_HALF_MARK: &[u8] = b"FIRST-OF-TWO-HALVES-MARK";
+const SECOND_HALF_MARK: &[u8] = b"SECOND-OF-TWO-HALVES-MARK";
+const MANY_BUFFERS_NAME: &str = "Test.Program.ManyBuffers";
+const LONG_BUFFER_NAME: &str = "Test.Program.LongBuffer";
+const LAST_WORD_NAME: &str = "Test.Program.LastWord";
+const PAST_THE_END_NAME: &str = "Test.Program.PastTheEnd";
+const FIRST_HALF_NAME: &str = "Test.Program.FirstHalf";
+const SECOND_HALF_NAME: &str = "Test.Program.SecondHalf";
+const MORE_THAN_HALF_THE_BUFFERS: u32 = 10 * 4096;
+const BUFFERS_HALVES_SHARE: u64 = 16 * 4096;
+const MANY_BUFFERS: u32 = 9;
+const LONG_BUFFER: u32 = 5_000;
+const FIRST_WRITTEN: u64 = 0x1111_1111;
+const WRITTEN_AGAIN: u64 = 0x2222_2222;
+const BUFFER_AT: u32 = 0;
+const ADDRESS_AT: u32 = 8;
+const LOADED_AT: u32 = 16;
+const HOLDS_AT: u32 = 20;
+const BUFFER_CONSTANTS_AT: u32 = 24;
+
+fn buffer_constant(index: u32) -> Operand {
+    Operand::Frame(BUFFER_CONSTANTS_AT + 8 * index)
+}
+
+fn buffer_body(
+    name: &str,
+    constants: Vec<u64>,
+    instructions: Vec<I>,
+    arguments: Vec<Argument>,
+) -> ProgramBody {
+    let frame_bytes = BUFFER_CONSTANTS_AT + 8 * u32::try_from(constants.len()).unwrap();
+    ProgramBody {
+        globals: globals_holding_a_name(name),
+        functions: vec![ProgramFunction {
+            frame_bytes,
+            constants_at: BUFFER_CONSTANTS_AT,
+            constants,
+            instructions,
+            arguments,
+        }],
+    }
+}
+
+fn allocating(length_constant: u32, destination: u32) -> I {
+    I::Host {
+        call: HostCall::AllocateBuffer,
+        width: Width::Double,
+        destination,
+        arguments: ArgumentRange {
+            first: length_constant,
+            count: 1,
+        },
+    }
+}
+
+fn storing_at(offset: u32, value: Operand) -> [I; 2] {
+    [
+        I::MemberAddress {
+            destination: ADDRESS_AT,
+            base: Operand::Frame(BUFFER_AT),
+            offset,
+        },
+        I::Store {
+            width: Width::Word,
+            value,
+            address: Operand::Frame(ADDRESS_AT),
+        },
+    ]
+}
+
+fn naming_when_its_buffer_reads_back_the_rewrite(name: &str) -> ProgramBody {
+    let constants = vec![
+        u64::from((BUFFER_PAGES_WRITTEN + 1) * BUFFER_PAGE),
+        FIRST_WRITTEN,
+        WRITTEN_AGAIN,
+        pointer_into(GLOBALS_REGION, NAME_AT),
+        u64::try_from(name.len()).unwrap(),
+        0,
+    ];
+    let mut instructions = vec![allocating(0, BUFFER_AT)];
+    for page in 0..BUFFER_PAGES_WRITTEN {
+        instructions.extend(storing_at(page * BUFFER_PAGE + 9, buffer_constant(1)));
+    }
+    instructions.extend(storing_at(9, buffer_constant(2)));
+    for page in (1..BUFFER_PAGES_WRITTEN).rev() {
+        instructions.extend(storing_at(page * BUFFER_PAGE + 100, buffer_constant(2)));
+    }
+    let check = |offset: u32, expected: u32, instructions: &mut Vec<I>| {
+        instructions.extend([
+            I::MemberAddress {
+                destination: ADDRESS_AT,
+                base: Operand::Frame(BUFFER_AT),
+                offset,
+            },
+            I::Load {
+                width: Width::Word,
+                destination: LOADED_AT,
+                address: Operand::Frame(ADDRESS_AT),
+            },
+            I::Compare {
+                comparison: Comparison::Equal,
+                width: Width::Word,
+                destination: HOLDS_AT,
+                left: Operand::Frame(LOADED_AT),
+                right: buffer_constant(expected),
+            },
+        ]);
+        let next = u32::try_from(instructions.len()).unwrap() + 1;
+        instructions.push(I::Branch {
+            condition: Operand::Frame(HOLDS_AT),
+            if_set: next,
+            if_clear: u32::MAX,
+        });
+    };
+    check(9, 2, &mut instructions);
+    check(BUFFER_PAGE * 20 + 9, 1, &mut instructions);
+    check(BUFFER_PAGE * 20 + 100, 2, &mut instructions);
+    check(BUFFER_PAGE * 20 + 500, 5, &mut instructions);
+    check(BUFFER_PAGE * BUFFER_PAGES_WRITTEN + 9, 5, &mut instructions);
+    instructions.push(report_name_at(1));
+    instructions.push(I::ReturnNothing);
+    let silent_end = u32::try_from(instructions.len()).unwrap() - 1;
+    for instruction in &mut instructions {
+        if let I::Branch { if_clear, .. } = instruction
+            && *if_clear == u32::MAX
+        {
+            *if_clear = silent_end;
+        }
+    }
+    buffer_body(
+        name,
+        constants,
+        instructions,
+        vec![
+            passing(buffer_constant(0), Width::Word),
+            passing(buffer_constant(3), Width::Double),
+            passing(buffer_constant(4), Width::Word),
+        ],
+    )
+}
+
+fn naming_after(name: &str, length: u32, instructions: Vec<I>) -> ProgramBody {
+    let instructions = instructions
+        .into_iter()
+        .chain([report_name_at(1), I::ReturnNothing])
+        .collect();
+    buffer_body(
+        name,
+        vec![
+            u64::from(length),
+            pointer_into(GLOBALS_REGION, NAME_AT),
+            u64::try_from(name.len()).unwrap(),
+        ],
+        instructions,
+        vec![
+            passing(buffer_constant(0), Width::Word),
+            passing(buffer_constant(1), Width::Double),
+            passing(buffer_constant(2), Width::Word),
+        ],
+    )
+}
+
+fn naming_after_allocating_buffers_of(name: &str, length: u32, count: u32) -> ProgramBody {
+    naming_after(
+        name,
+        length,
+        (0..count).map(|_| allocating(0, BUFFER_AT)).collect(),
+    )
+}
+
+fn naming_after_loading_a_word_of_its_buffer(name: &str, length: u32, offset: u32) -> ProgramBody {
+    naming_after(
+        name,
+        length,
+        vec![
+            allocating(0, BUFFER_AT),
+            I::MemberAddress {
+                destination: ADDRESS_AT,
+                base: Operand::Frame(BUFFER_AT),
+                offset,
+            },
+            I::Load {
+                width: Width::Word,
+                destination: LOADED_AT,
+                address: Operand::Frame(ADDRESS_AT),
+            },
+        ],
+    )
+}
+
+fn buffer_image() -> Vec<u8> {
+    let mut builder = builder_with_kinds();
+    builder.set_program_rules(rules());
+    for (identifier, body, mark) in [
+        (
+            "buffer.cbc",
+            naming_when_its_buffer_reads_back_the_rewrite(BUFFER_NAME),
+            BUFFER_MARK,
+        ),
+        (
+            "many-buffers.cbc",
+            naming_after_allocating_buffers_of(MANY_BUFFERS_NAME, 1, MANY_BUFFERS),
+            MANY_BUFFERS_MARK,
+        ),
+        (
+            "long-buffer.cbc",
+            naming_after_allocating_buffers_of(LONG_BUFFER_NAME, LONG_BUFFER, 1),
+            LONG_BUFFER_MARK,
+        ),
+        (
+            "last-word.cbc",
+            naming_after_loading_a_word_of_its_buffer(LAST_WORD_NAME, LONG_BUFFER, LONG_BUFFER - 4),
+            LAST_WORD_MARK,
+        ),
+        (
+            "past-the-end.cbc",
+            naming_after_loading_a_word_of_its_buffer(
+                PAST_THE_END_NAME,
+                LONG_BUFFER,
+                LONG_BUFFER - 3,
+            ),
+            PAST_THE_END_MARK,
+        ),
+        (
+            "first-half.cbc",
+            naming_after_allocating_buffers_of(FIRST_HALF_NAME, MORE_THAN_HALF_THE_BUFFERS, 1),
+            FIRST_HALF_MARK,
+        ),
+        (
+            "second-half.cbc",
+            naming_after_allocating_buffers_of(SECOND_HALF_NAME, MORE_THAN_HALF_THE_BUFFERS, 1),
+            SECOND_HALF_MARK,
+        ),
+        ("strong.cbc", naming(STRONG_NAME), STRONG_MARK),
+    ] {
+        let id = builder
+            .add_signature_program(SignatureProgram {
+                identifier: identifier.to_owned(),
+                kind: ProgramKind::Logical,
+                from_signed_container: true,
+                triggered: true,
+                proven_inert: false,
+                body: Some(body),
+            })
+            .unwrap();
+        add_trigger(&mut builder, LogicalOutcome::RunProgram(id), mark);
+    }
+    builder.set_part_memory(GENERIC, PartMemory::FirstAndLatestEnds { latest: 8 });
+    builder.finish().unwrap()
+}
+
+#[test]
+fn a_buffer_a_signature_program_allocates_holds_what_the_program_last_wrote_wherever_its_pages_are_kept()
+ {
+    let requirement = "A Buffer A Signature Program Allocates Holds What The Program Last Wrote, Wherever Its Pages Are Kept";
+    let image = buffer_image();
+    let image = Image::open(&image).unwrap();
+    let file = file_holding(&[BUFFER_MARK]);
+
+    for most_produced_bytes_held in [None, Some(16 << 20), Some(0)] {
+        let settings = with_limits(&Limits {
+            most_produced_bytes_held,
+            ..Limits::default()
+        });
+        let scanned = Scanned::under(&image, &file, &settings);
+        assert_eq!(
+            names_reported(&scanned),
+            json!([BUFFER_NAME]),
+            "{requirement}: memory.produced-bytes {most_produced_bytes_held:?}: {}",
+            scanned.native_line()
+        );
+        let report = report_under(&image, &file, &settings);
+        assert!(limits_of(&report).is_empty(), "{requirement}");
+    }
+
+    let scanned = Scanned::of(&image, &file_holding(&[LAST_WORD_MARK]));
+    assert_eq!(
+        names_reported(&scanned),
+        json!([LAST_WORD_NAME]),
+        "{requirement}: the last word of the length asked for reads: {}",
+        scanned.native_line()
+    );
+    let scanned = Scanned::of(&image, &file_holding(&[PAST_THE_END_MARK]));
+    assert_eq!(
+        names_reported(&scanned),
+        json!([]),
+        "{requirement}: a word reaching past the length asked for does not read: {}",
+        scanned.native_line()
+    );
+    assert_eq!(
+        scanned.native_line()["verdict"],
+        "incomplete",
+        "{requirement}: {}",
+        scanned.native_line()
+    );
+
+    let halves_share = ScanSettings {
+        matching: Matching::EveryMatch,
+        ..with_limits(&Limits {
+            most_program_buffer_bytes: BUFFERS_HALVES_SHARE,
+            ..Limits::default()
+        })
+    };
+    let halves = file_holding(&[FIRST_HALF_MARK, SECOND_HALF_MARK]);
+    let report = report_under(&image, &halves, &halves_share);
+    let mut reported: Vec<&str> = report
+        .reported
+        .iter()
+        .map(|found| found.name.as_str())
+        .collect();
+    reported.sort_unstable();
+    assert_eq!(
+        reported,
+        [FIRST_HALF_NAME, SECOND_HALF_NAME],
+        "{requirement}: each run's buffer is gone when it ends, so two runs each holding more than half of limits.program-buffers both run"
+    );
+    assert!(limits_of(&report).is_empty(), "{requirement}");
+}
+
+#[test]
+fn limits_program_buffers_bounds_the_buffers_signature_programs_hold_in_one_scan() {
+    let requirement =
+        "limits.program-buffers Bounds The Buffers Signature Programs Hold In One Scan";
+    let image = buffer_image();
+    let image = Image::open(&image).unwrap();
+    assert_eq!(
+        Limits::default().most_program_buffer_bytes,
+        128 << 20,
+        "{requirement}: its default"
+    );
+    let below_many_pages = Limits {
+        most_program_buffer_bytes: u64::from((MANY_BUFFERS - 1) * BUFFER_PAGE),
+        ..Limits::default()
+    };
+
+    let report = report_under(
+        &image,
+        &file_holding(&[MANY_BUFFERS_MARK, STRONG_MARK]),
+        &ScanSettings {
+            matching: Matching::EveryMatch,
+            ..with_limits(&below_many_pages)
+        },
+    );
+    assert_eq!(limits_of(&report), [Limit::ProgramBuffers], "{requirement}");
+    let reported: Vec<&str> = report
+        .reported
+        .iter()
+        .map(|found| found.name.as_str())
+        .collect();
+    assert_eq!(
+        reported,
+        [STRONG_NAME],
+        "{requirement}: the scan carries on"
+    );
+    let scanned = Scanned::under(
+        &image,
+        &file_holding(&[MANY_BUFFERS_MARK]),
+        &with_limits(&below_many_pages),
+    );
+    assert_eq!(
+        scanned.native_line()["verdict"],
+        "incomplete",
+        "{requirement}: {}",
+        scanned.native_line()
+    );
+    let roomy = with_limits(&Limits {
+        most_program_buffer_bytes: u64::from(MANY_BUFFERS * BUFFER_PAGE),
+        ..Limits::default()
+    });
+    let scanned = Scanned::under(&image, &file_holding(&[MANY_BUFFERS_MARK]), &roomy);
+    assert_eq!(
+        names_reported(&scanned),
+        json!([MANY_BUFFERS_NAME]),
+        "{requirement}: {}",
+        scanned.native_line()
+    );
+
+    let file = file_holding(&[LONG_BUFFER_MARK]);
+    let shorter_than_the_buffer = ScanSettings {
+        alert_on_limits: true,
+        ..with_limits(&Limits {
+            largest_file: Some(u64::from(LONG_BUFFER) - 1),
+            ..Limits::default()
+        })
+    };
+    let report = report_under(&image, &file, &shorter_than_the_buffer);
+    assert_eq!(limits_of(&report), [Limit::LargestFile], "{requirement}");
+    let scanned = Scanned::under(&image, &file, &shorter_than_the_buffer);
+    assert_eq!(
+        scanned.native_line()["verdict"],
+        "incomplete",
+        "{requirement}"
+    );
+    assert_eq!(
+        names_reported(&scanned),
+        json!([]),
+        "{requirement}: the run reports nothing"
+    );
+    let scanned = Scanned::of(&image, &file);
+    assert_eq!(
+        names_reported(&scanned),
+        json!([LONG_BUFFER_NAME]),
+        "{requirement}: {}",
+        scanned.native_line()
+    );
+
+    for (given, accepted) in [("unbounded", false), ("64KiB", true)] {
+        let given = GivenSettings {
+            settings_file: None,
+            environment: Vec::new(),
+            command_line: vec![("limits.program-buffers".to_owned(), given.to_owned())],
+        };
+        assert_eq!(
+            EffectiveSettings::from_given(&given).is_ok(),
+            accepted,
+            "{requirement}: it takes no unbounded"
+        );
+    }
+}
+
+const PE_FACTS_NAME: &str = "Test.Program.ExecutableFacts";
+const NO_FACTS_NAME: &str = "Test.Program.NoExecutableFacts";
+const PE_FACTS_MARK: &[u8] = b"PE-FACTS-PROGRAM-MARK";
+const ELF_FACTS_NAME: &str = "Test.Program.ElfFacts";
+const ELF_FACTS_MARK: &[u8] = b"ELF-FACTS-PROGRAM-MARK";
+const MACH_O_FACTS_NAME: &str = "Test.Program.MachOFacts";
+const MACH_O_FACTS_MARK: &[u8] = b"MACH-O-FACTS-PROGRAM-MARK";
+const NO_FACTS_MARK: &[u8] = b"NO-FACTS-PROGRAM-MARK";
+const EXECUTABLE_FACTS_REGION: i32 = 4;
+const SECTION_RECORD_AT: u32 = 64;
+const FACTS_CONSTANTS_AT: u32 = 104;
+const SECTION_ANSWER_AT: u32 = 0;
+const FACT_LOADED_AT: u32 = 8;
+const FACT_HOLDS_AT: u32 = 16;
+const A_FAILED_CALL: u64 = 0xffff_ffff;
+
+enum FactCheck {
+    Executable {
+        offset: u32,
+        width: Width,
+        expected: u64,
+    },
+    Section {
+        number: u64,
+        answer: u64,
+    },
+    SectionField {
+        offset: u32,
+        expected: u64,
+    },
+}
+
+fn naming_when_its_executable_facts_are(name: &str, checks: &[FactCheck]) -> ProgramBody {
+    let mut constants = vec![
+        pointer_into(GLOBALS_REGION, NAME_AT),
+        u64::try_from(name.len()).unwrap(),
+    ];
+    let mut arguments = vec![
+        passing(Operand::Frame(FACTS_CONSTANTS_AT), Width::Double),
+        passing(Operand::Frame(FACTS_CONSTANTS_AT + 8), Width::Word),
+    ];
+    let mut instructions = Vec::new();
+    let constant = |value: u64, constants: &mut Vec<u64>| {
+        constants.push(value);
+        Operand::Frame(FACTS_CONSTANTS_AT + 8 * u32::try_from(constants.len() - 1).unwrap())
+    };
+    for check in checks {
+        let (loaded, width, expected) = match *check {
+            FactCheck::Executable {
+                offset,
+                width,
+                expected,
+            } => {
+                let address = constant(
+                    pointer_into(EXECUTABLE_FACTS_REGION, offset),
+                    &mut constants,
+                );
+                instructions.push(I::Load {
+                    width,
+                    destination: FACT_LOADED_AT,
+                    address,
+                });
+                (Operand::Frame(FACT_LOADED_AT), width, expected)
+            }
+            FactCheck::Section { number, answer } => {
+                let number = constant(number, &mut constants);
+                let first = u32::try_from(arguments.len()).unwrap();
+                arguments.push(passing(
+                    Operand::FrameAddress(SECTION_RECORD_AT),
+                    Width::Double,
+                ));
+                arguments.push(passing(number, Width::Word));
+                instructions.push(I::Host {
+                    call: HostCall::ExecutableSection,
+                    width: Width::Word,
+                    destination: SECTION_ANSWER_AT,
+                    arguments: ArgumentRange { first, count: 2 },
+                });
+                (Operand::Frame(SECTION_ANSWER_AT), Width::Word, answer)
+            }
+            FactCheck::SectionField { offset, expected } => {
+                instructions.push(I::Load {
+                    width: Width::Word,
+                    destination: FACT_LOADED_AT,
+                    address: Operand::FrameAddress(SECTION_RECORD_AT + offset),
+                });
+                (Operand::Frame(FACT_LOADED_AT), Width::Word, expected)
+            }
+        };
+        let expected = constant(expected, &mut constants);
+        instructions.push(I::Compare {
+            comparison: Comparison::Equal,
+            width,
+            destination: FACT_HOLDS_AT,
+            left: loaded,
+            right: expected,
+        });
+        let next = u32::try_from(instructions.len()).unwrap() + 1;
+        instructions.push(I::Branch {
+            condition: Operand::Frame(FACT_HOLDS_AT),
+            if_set: next,
+            if_clear: u32::MAX,
+        });
+    }
+    instructions.push(report_name_at(0));
+    instructions.push(I::ReturnNothing);
+    let silent_end = u32::try_from(instructions.len()).unwrap() - 1;
+    for instruction in &mut instructions {
+        if let I::Branch { if_clear, .. } = instruction
+            && *if_clear == u32::MAX
+        {
+            *if_clear = silent_end;
+        }
+    }
+    let frame_bytes = FACTS_CONSTANTS_AT + 8 * u32::try_from(constants.len()).unwrap();
+    ProgramBody {
+        globals: globals_holding_a_name(name),
+        functions: vec![ProgramFunction {
+            frame_bytes,
+            constants_at: FACTS_CONSTANTS_AT,
+            constants,
+            instructions,
+            arguments,
+        }],
+    }
+}
+
+fn rules_with_executable_facts() -> ProgramRules {
+    let fact = |fact, offset, width| FactField {
+        fact,
+        offset,
+        width,
+        count: 1,
+        absent: 0,
+    };
+    let mut rules = rules();
+    rules.facts.push(FactRegion {
+        number: EXECUTABLE_FACTS_REGION,
+        bytes: 648,
+        fields: vec![
+            fact(Fact::ExecutableHeaderOffset, 0, Width::Word),
+            fact(Fact::ExecutableEntryPoint, 4, Width::Word),
+            fact(Fact::ExecutableSectionCount, 8, Width::Half),
+            fact(Fact::ExecutableHeaderBytes, 644, Width::Word),
+        ],
+    });
+    rules.section_record = SectionRecord {
+        bytes: 36,
+        fields: [
+            Fact::SectionVirtualAddress,
+            Fact::SectionVirtualSize,
+            Fact::SectionStart,
+            Fact::SectionLength,
+            Fact::SectionCharacteristics,
+            Fact::SectionDeclaredVirtualAddress,
+            Fact::SectionDeclaredVirtualSize,
+            Fact::SectionDeclaredStart,
+            Fact::SectionDeclaredLength,
+        ]
+        .into_iter()
+        .zip((0u32..).step_by(4))
+        .map(|(field, offset)| fact(field, offset, Width::Word))
+        .collect(),
+    };
+    rules
+}
+
+fn facts_and_sections(
+    entry_point: u64,
+    section_count: u64,
+    sections: &[[u64; 9]],
+) -> Vec<FactCheck> {
+    let mut checks = vec![
+        FactCheck::Executable {
+            offset: 0,
+            width: Width::Word,
+            expected: 0,
+        },
+        FactCheck::Executable {
+            offset: 4,
+            width: Width::Word,
+            expected: entry_point,
+        },
+        FactCheck::Executable {
+            offset: 8,
+            width: Width::Half,
+            expected: section_count,
+        },
+        FactCheck::Executable {
+            offset: 644,
+            width: Width::Word,
+            expected: 0,
+        },
+    ];
+    for (number, fields) in sections.iter().enumerate() {
+        checks.push(FactCheck::Section {
+            number: u64::try_from(number).unwrap(),
+            answer: 0,
+        });
+        for (field, expected) in (0u32..).step_by(4).zip(fields) {
+            checks.push(FactCheck::SectionField {
+                offset: field,
+                expected: *expected,
+            });
+        }
+    }
+    checks.push(FactCheck::Section {
+        number: u64::try_from(sections.len()).unwrap(),
+        answer: A_FAILED_CALL,
+    });
+    checks
+}
+
+fn elf_fact_checks() -> Vec<FactCheck> {
+    facts_and_sections(
+        0x100,
+        2,
+        &[[0; 9], [0x0804_8200, 0, 0x200, 0x80, 0, 0, 0, 0, 0]],
+    )
+}
+
+fn mach_o_fact_checks() -> Vec<FactCheck> {
+    facts_and_sections(0x210, 1, &[[0x1000, 0x123, 0x200, 0x130, 0, 0, 0, 0, 0]])
+}
+
+fn a_failed_section_answer_leaving_the_record_as_it_was() -> [FactCheck; 3] {
+    [
+        FactCheck::Section {
+            number: 2,
+            answer: A_FAILED_CALL,
+        },
+        FactCheck::SectionField {
+            offset: 0,
+            expected: 0x2000,
+        },
+        FactCheck::SectionField {
+            offset: 16,
+            expected: 0xc000_0040,
+        },
+    ]
+}
+
+fn executable_fact_checks() -> (Vec<FactCheck>, Vec<FactCheck>) {
+    let word = Width::Word;
+    let on_a_windows_executable: Vec<FactCheck> = [
+        FactCheck::Executable {
+            offset: 0,
+            width: word,
+            expected: 0,
+        },
+        FactCheck::Executable {
+            offset: 4,
+            width: word,
+            expected: 0x410,
+        },
+        FactCheck::Executable {
+            offset: 8,
+            width: Width::Half,
+            expected: 2,
+        },
+        FactCheck::Executable {
+            offset: 644,
+            width: word,
+            expected: 0x1000,
+        },
+        FactCheck::Section {
+            number: 2,
+            answer: A_FAILED_CALL,
+        },
+        FactCheck::Section {
+            number: 0,
+            answer: 0,
+        },
+        FactCheck::SectionField {
+            offset: 0,
+            expected: 0x1000,
+        },
+        FactCheck::SectionField {
+            offset: 4,
+            expected: 0x1000,
+        },
+        FactCheck::SectionField {
+            offset: 8,
+            expected: 0x400,
+        },
+        FactCheck::SectionField {
+            offset: 12,
+            expected: 0x600,
+        },
+        FactCheck::SectionField {
+            offset: 16,
+            expected: 0x6000_0020,
+        },
+        FactCheck::SectionField {
+            offset: 20,
+            expected: 0x1000,
+        },
+        FactCheck::SectionField {
+            offset: 24,
+            expected: 0x234,
+        },
+        FactCheck::SectionField {
+            offset: 28,
+            expected: 0x400,
+        },
+        FactCheck::SectionField {
+            offset: 32,
+            expected: 0x500,
+        },
+        FactCheck::Section {
+            number: 1,
+            answer: 0,
+        },
+        FactCheck::SectionField {
+            offset: 16,
+            expected: 0xc000_0040,
+        },
+    ]
+    .into_iter()
+    .chain(a_failed_section_answer_leaving_the_record_as_it_was())
+    .collect();
+    let elsewhere = vec![
+        FactCheck::Executable {
+            offset: 4,
+            width: word,
+            expected: 0,
+        },
+        FactCheck::Executable {
+            offset: 8,
+            width: Width::Half,
+            expected: 0,
+        },
+        FactCheck::Executable {
+            offset: 644,
+            width: word,
+            expected: 0,
+        },
+        FactCheck::Section {
+            number: 0,
+            answer: A_FAILED_CALL,
+        },
+    ];
+    (on_a_windows_executable, elsewhere)
+}
+
+fn describe_executable_kinds(builder: &mut ImageBuilder) {
+    for (magic, kind, format_name) in [
+        (
+            &b"MZ"[..],
+            ObjectKind::WindowsExecutable,
+            "WindowsExecutable",
+        ),
+        (&b"\x7fELF"[..], ObjectKind::Elf, "Elf"),
+        (&b"\xce\xfa\xed\xfe"[..], ObjectKind::MachO, "MachO"),
+    ] {
+        builder.add_type_magic(MagicTable::Files, 0, magic, kind);
+        builder.describe_object_kind(
+            kind,
+            KindDescription {
+                format_name: format_name.to_owned(),
+                groups: vec![GENERIC],
+                recognition: RecognitionRank::default(),
+                own_bytes: OwnBytes::Matched {
+                    as_kind: None,
+                    recognising_types: false,
+                },
+                matched_again_as: None,
+                found_in_full_scan_retypes: Vec::new(),
+                found_at_an_offset: None,
+                executable: true,
+            },
+        );
+    }
+}
+
+fn executable_facts_image() -> Vec<u8> {
+    let mut builder = builder_with_kinds();
+    describe_executable_kinds(&mut builder);
+    builder.set_program_rules(rules_with_executable_facts());
+    let (on_a_windows_executable, elsewhere) = executable_fact_checks();
+    for (identifier, body, mark) in [
+        (
+            "elf-facts.cbc",
+            naming_when_its_executable_facts_are(ELF_FACTS_NAME, &elf_fact_checks()),
+            ELF_FACTS_MARK,
+        ),
+        (
+            "mach-o-facts.cbc",
+            naming_when_its_executable_facts_are(MACH_O_FACTS_NAME, &mach_o_fact_checks()),
+            MACH_O_FACTS_MARK,
+        ),
+        (
+            "pe-facts.cbc",
+            naming_when_its_executable_facts_are(PE_FACTS_NAME, &on_a_windows_executable),
+            PE_FACTS_MARK,
+        ),
+        (
+            "no-facts.cbc",
+            naming_when_its_executable_facts_are(NO_FACTS_NAME, &elsewhere),
+            NO_FACTS_MARK,
+        ),
+    ] {
+        let id = builder
+            .add_signature_program(SignatureProgram {
+                identifier: identifier.to_owned(),
+                kind: ProgramKind::Logical,
+                from_signed_container: true,
+                triggered: true,
+                proven_inert: false,
+                body: Some(body),
+            })
+            .unwrap();
+        add_trigger(&mut builder, LogicalOutcome::RunProgram(id), mark);
+    }
+    builder.set_part_memory(GENERIC, PartMemory::FirstAndLatestEnds { latest: 8 });
+    builder.finish().unwrap()
+}
+
+fn windows_executable_holding(marks: &[&[u8]], sections: u16) -> Vec<u8> {
+    let mut file = vec![0u8; 0xc00];
+    let put = |file: &mut Vec<u8>, at: usize, bytes: &[u8]| {
+        file[at..at + bytes.len()].copy_from_slice(bytes);
+    };
+    put(&mut file, 0, b"MZ");
+    put(&mut file, 0x3c, &0x40u32.to_le_bytes());
+    put(&mut file, 0x40, b"PE\0\0");
+    put(&mut file, 0x44, &0x14cu16.to_le_bytes());
+    put(&mut file, 0x46, &sections.to_le_bytes());
+    put(&mut file, 0x54, &0xe0u16.to_le_bytes());
+    put(&mut file, 0x56, &0x0102u16.to_le_bytes());
+    let optional = 0x58;
+    put(&mut file, optional, &0x10bu16.to_le_bytes());
+    put(&mut file, optional + 16, &0x1010u32.to_le_bytes());
+    put(&mut file, optional + 28, &0x40_0000u32.to_le_bytes());
+    put(&mut file, optional + 32, &0x1000u32.to_le_bytes());
+    put(&mut file, optional + 36, &0x200u32.to_le_bytes());
+    put(&mut file, optional + 56, &0x3000u32.to_le_bytes());
+    put(&mut file, optional + 60, &0x200u32.to_le_bytes());
+    put(&mut file, optional + 92, &16u32.to_le_bytes());
+    let table = optional + 0xe0;
+    for (index, (address, size, raw, raw_size, characteristics)) in [
+        (0x1000u32, 0x234u32, 0x400u32, 0x500u32, 0x6000_0020u32),
+        (0x2000, 0x100, 0xa00, 0x200, 0xc000_0040),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let at = table + 40 * index;
+        put(&mut file, at, b".sect\0\0\0");
+        for (offset, value) in [
+            (8, size),
+            (12, address),
+            (16, raw_size),
+            (20, raw),
+            (36, characteristics),
+        ] {
+            put(&mut file, at + offset, &value.to_le_bytes());
+        }
+    }
+    let mut at = 0x300;
+    for mark in marks {
+        put(&mut file, at, mark);
+        at += mark.len() + 1;
+    }
+    file
+}
+
+fn put_at(file: &mut [u8], at: usize, bytes: &[u8]) {
+    file[at..at + bytes.len()].copy_from_slice(bytes);
+}
+
+fn marked(mut file: Vec<u8>, marks: &[&[u8]]) -> Vec<u8> {
+    let mut at = 0x300;
+    for mark in marks {
+        put_at(&mut file, at, mark);
+        at += mark.len() + 1;
+    }
+    file
+}
+
+fn elf_holding(marks: &[&[u8]]) -> Vec<u8> {
+    let mut file = vec![0u8; 0xc00];
+    put_at(&mut file, 0, b"\x7fELF\x01\x01\x01");
+    put_at(&mut file, 24, &0x0804_8100u32.to_le_bytes());
+    put_at(&mut file, 28, &0x34u32.to_le_bytes());
+    put_at(&mut file, 32, &0x100u32.to_le_bytes());
+    put_at(&mut file, 42, &32u16.to_le_bytes());
+    put_at(&mut file, 44, &1u16.to_le_bytes());
+    put_at(&mut file, 46, &40u16.to_le_bytes());
+    put_at(&mut file, 48, &2u16.to_le_bytes());
+    put_at(&mut file, 0x34 + 8, &0x0804_8000u32.to_le_bytes());
+    put_at(&mut file, 0x34 + 20, &0x1000u32.to_le_bytes());
+    let section = 0x100 + 40;
+    put_at(&mut file, section + 12, &0x0804_8200u32.to_le_bytes());
+    put_at(&mut file, section + 16, &0x200u32.to_le_bytes());
+    put_at(&mut file, section + 20, &0x80u32.to_le_bytes());
+    marked(file, marks)
+}
+
+fn mach_o_holding(marks: &[&[u8]]) -> Vec<u8> {
+    let mut file = vec![0u8; 0xc00];
+    put_at(&mut file, 0, &[0xce, 0xfa, 0xed, 0xfe]);
+    put_at(&mut file, 4, &18u32.to_le_bytes());
+    put_at(&mut file, 16, &2u32.to_le_bytes());
+    put_at(&mut file, 28, &1u32.to_le_bytes());
+    put_at(&mut file, 32, &(56u32 + 68).to_le_bytes());
+    put_at(&mut file, 36 + 40, &1u32.to_le_bytes());
+    let section = 36 + 48;
+    put_at(&mut file, section + 32, &0x1000u32.to_le_bytes());
+    put_at(&mut file, section + 36, &0x123u32.to_le_bytes());
+    put_at(&mut file, section + 40, &0x200u32.to_le_bytes());
+    put_at(&mut file, section + 44, &4u32.to_le_bytes());
+    let thread = section + 68;
+    put_at(&mut file, thread, &5u32.to_le_bytes());
+    put_at(&mut file, thread + 4, &176u32.to_le_bytes());
+    put_at(&mut file, thread + 16, &0x1010u32.to_le_bytes());
+    marked(file, marks)
+}
+
+#[test]
+fn a_signature_program_reads_an_executables_entry_point_section_count_header_size_and_sections() {
+    let requirement = "A Signature Program Reads An Executable's Entry Point, Section Count, Header Size And Sections";
+    let image = executable_facts_image();
+    let image = Image::open(&image).unwrap();
+
+    let scanned = Scanned::of(&image, &windows_executable_holding(&[PE_FACTS_MARK], 2));
+    assert_eq!(
+        names_reported(&scanned),
+        json!([PE_FACTS_NAME]),
+        "{requirement}: {}",
+        scanned.native_line()
+    );
+
+    for (file, name) in [
+        (elf_holding(&[ELF_FACTS_MARK]), ELF_FACTS_NAME),
+        (mach_o_holding(&[MACH_O_FACTS_MARK]), MACH_O_FACTS_NAME),
+    ] {
+        let scanned = Scanned::of(&image, &file);
+        assert_eq!(
+            names_reported(&scanned),
+            json!([name]),
+            "{requirement}: {}",
+            scanned.native_line()
+        );
+    }
+
+    for elsewhere in [
+        file_holding(&[NO_FACTS_MARK]),
+        windows_executable_holding(&[NO_FACTS_MARK], 0),
+        elf_holding(&[NO_FACTS_MARK])
+            .into_iter()
+            .enumerate()
+            .map(|(at, byte)| if at == 46 { 0 } else { byte })
+            .collect(),
+    ] {
+        let scanned = Scanned::of(&image, &elsewhere);
+        assert_eq!(
+            names_reported(&scanned),
+            json!([NO_FACTS_NAME]),
+            "{requirement}: {}",
+            scanned.native_line()
+        );
+    }
 }

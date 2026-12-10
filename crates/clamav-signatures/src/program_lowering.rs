@@ -2,7 +2,7 @@ use debar_image::{
     Argument, ArgumentRange, Arithmetic, Comparison, DivisionOverflow, Fact, FactField, FactRegion,
     GlobalSpan, HostCall, MOST_OPERAND_OFFSET, Operand, PointerNumbering, ProgramBody,
     ProgramFunction, ProgramGlobals, ProgramInstruction as Lowered, ProgramKind, ProgramRules,
-    Shift, Width,
+    SectionRecord, Shift, Width,
 };
 
 use crate::name_classes::reported_name_classes;
@@ -12,6 +12,7 @@ use crate::parsed_program::{
 };
 use crate::program_interface::{
     FIRST_DEFINED_TYPE, INTERFACE_FUNCTIONS, INTERFACE_TYPES, InterfaceTypeKind,
+    is_an_interface_pointer,
 };
 use crate::program_text::ParsedProgram;
 
@@ -27,6 +28,7 @@ pub(crate) const LITTLE_ENDIAN_ANSWER: u32 = 0;
 const BYTE_ORDER_ANSWER_WIDTH: Width = Width::Byte;
 const QUIET_ANSWER: u32 = 0;
 const HOST_RESULT_WIDTH: Width = Width::Word;
+const HOST_POINTER_RESULT_WIDTH: Width = Width::Double;
 const MEMORY_COMPARISON_WIDTH: Width = Width::Word;
 
 const GLOBALS_REGION: i32 = 7;
@@ -42,12 +44,14 @@ const SUBSIGNATURE_SLOTS: u32 = 64;
 const NEVER_MATCHED: u64 = 0xffff_fffe;
 const MOST_ACTIVE_FRAMES: u32 = 10_001;
 const LARGEST_FRAME: u32 = 65_535;
+const LARGEST_BUFFER: u32 = 134_217_725;
+const EXECUTABLE_FACTS_BYTES: u32 = 648;
+const SECTION_RECORD_BYTES: u32 = 36;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ProgramNeed {
     HookPoint(ProgramKind),
     HostCall(&'static str),
-    ExecutableFacts,
     Operation(&'static str),
     LayoutBeyondForm,
 }
@@ -86,6 +90,19 @@ pub fn program_rules() -> ProgramRules {
                 fields: Vec::new(),
             },
             FactRegion {
+                number: EXECUTABLE_FACTS_REGION,
+                bytes: EXECUTABLE_FACTS_BYTES,
+                fields: [
+                    (Fact::ExecutableHeaderOffset, 0, Width::Word),
+                    (Fact::ExecutableEntryPoint, 4, Width::Word),
+                    (Fact::ExecutableSectionCount, 8, Width::Half),
+                    (Fact::ExecutableHeaderBytes, 644, Width::Word),
+                ]
+                .into_iter()
+                .map(|(fact, offset, width)| one_fact(fact, offset, width))
+                .collect(),
+            },
+            FactRegion {
                 number: OBJECT_SIZE_REGION,
                 bytes: 4,
                 fields: vec![FactField {
@@ -105,9 +122,42 @@ pub fn program_rules() -> ProgramRules {
                 )],
             },
         ],
+        section_record: section_record(),
+        largest_buffer: LARGEST_BUFFER,
         most_active_frames: MOST_ACTIVE_FRAMES,
         largest_frame: LARGEST_FRAME,
         name_classes: reported_name_classes(),
+    }
+}
+
+const fn one_fact(fact: Fact, offset: u32, width: Width) -> FactField {
+    FactField {
+        fact,
+        offset,
+        width,
+        count: 1,
+        absent: 0,
+    }
+}
+
+fn section_record() -> SectionRecord {
+    SectionRecord {
+        bytes: SECTION_RECORD_BYTES,
+        fields: [
+            Fact::SectionVirtualAddress,
+            Fact::SectionVirtualSize,
+            Fact::SectionStart,
+            Fact::SectionLength,
+            Fact::SectionCharacteristics,
+            Fact::SectionDeclaredVirtualAddress,
+            Fact::SectionDeclaredVirtualSize,
+            Fact::SectionDeclaredStart,
+            Fact::SectionDeclaredLength,
+        ]
+        .into_iter()
+        .zip((0u32..).step_by(4))
+        .map(|(fact, offset)| one_fact(fact, offset, Width::Word))
+        .collect(),
     }
 }
 
@@ -132,9 +182,6 @@ pub fn lower(program: &ParsedProgram<'_>, triggered: bool) -> Lowering {
         needs.push(ProgramNeed::LayoutBeyondForm);
         return Lowering::NotYetRunnable(needs);
     };
-    if GlobalLayout::reaches_region(&types, &program.globals, EXECUTABLE_FACTS_REGION) {
-        needs.push(ProgramNeed::ExecutableFacts);
-    }
     let lowered = lower_functions(&types, &globals, &program.functions);
     match lowered {
         Ok(functions) if needs.is_empty() => Lowering::Runnable(ProgramBody {
@@ -156,7 +203,7 @@ enum CallMapping {
     Answer(u32),
 }
 
-const HOST_CALLS: [(&str, CallMapping); 14] = [
+const HOST_CALLS: [(&str, CallMapping); 17] = [
     ("read", CallMapping::Host(HostCall::ReadObject)),
     ("seek", CallMapping::Host(HostCall::SeekObject)),
     ("file_find", CallMapping::Host(HostCall::FindInObject)),
@@ -186,6 +233,12 @@ const HOST_CALLS: [(&str, CallMapping); 14] = [
         CallMapping::Host(HostCall::CheckTextNotEmpty),
     ),
     ("debug_print_uint", CallMapping::Answer(QUIET_ANSWER)),
+    ("malloc", CallMapping::Host(HostCall::AllocateBuffer)),
+    ("memstr", CallMapping::Host(HostCall::FindInMemory)),
+    (
+        "get_pe_section",
+        CallMapping::Host(HostCall::ExecutableSection),
+    ),
 ];
 
 pub(crate) fn interface_function(api: u16) -> Option<(&'static str, u16)> {
@@ -572,17 +625,6 @@ impl GlobalLayout {
         }
         self.starting.spans.push(GlobalSpan { offset, bytes });
         Ok(())
-    }
-
-    fn reaches_region(types: &Types<'_>, globals: &[ProgramGlobal], region: i32) -> bool {
-        globals.iter().any(|global| {
-            types.is_pointer(global.type_id)
-                && global.initial.get(1).is_some_and(|target| {
-                    *target >= ENGINE_GLOBALS
-                        && i64::try_from(target.wrapping_sub(ENGINE_GLOBALS))
-                            .is_ok_and(|index| index.saturating_add(1) == i64::from(region))
-                })
-        })
     }
 
     fn operand(&self, index: u32) -> Result<Operand, ProgramNeed> {
@@ -1257,11 +1299,15 @@ impl FunctionLowering<'_> {
             }
             CallMapping::Host(call) => *call,
         };
-        let parameters = INTERFACE_TYPES
+        let signature = INTERFACE_TYPES
             .get(usize::from(prototype))
             .filter(|interface| interface.kind == InterfaceTypeKind::Function)
-            .map(|interface| interface.contained.get(1..).unwrap_or_default())
             .ok_or(ProgramNeed::LayoutBeyondForm)?;
+        let parameters = signature.contained.get(1..).unwrap_or_default();
+        let width = match signature.contained.first() {
+            Some(returned) if is_an_interface_pointer(*returned) => HOST_POINTER_RESULT_WIDTH,
+            Some(_) | None => width,
+        };
         if parameters.len() != instruction.operands.len() {
             return Err(ProgramNeed::Operation("a host call with other arguments"));
         }
@@ -1375,6 +1421,49 @@ mod tests {
     }
 
     #[test]
+    fn an_allocation_writes_its_whole_pointer_and_a_search_a_word() {
+        const POINTER: u16 = 65;
+        const MALLOC: u32 = 17;
+        const MEMSTR: u32 = 50;
+        let call = |callee, result_type, destination, operands| ProgramInstruction {
+            callee: Some(callee),
+            ..operation(
+                ProgramOperation::CallApi,
+                result_type,
+                destination,
+                operands,
+            )
+        };
+        let function = returning(
+            vec![value(POINTER, false), value(I32, false)],
+            vec![
+                call(MALLOC, POINTER, 0, vec![ProgramOperand::Constant(0)]),
+                call(
+                    MEMSTR,
+                    I32,
+                    1,
+                    vec![
+                        ProgramOperand::Value(0),
+                        ProgramOperand::Constant(0),
+                        ProgramOperand::Value(0),
+                        ProgramOperand::Constant(0),
+                    ],
+                ),
+            ],
+        );
+        let body = runnable(&program(Vec::new(), Vec::new(), vec![function]));
+        let widths: Vec<Width> = body.functions[0]
+            .instructions
+            .iter()
+            .filter_map(|instruction| match instruction {
+                Lowered::Host { width, .. } => Some(*width),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(widths, [Width::Double, Width::Word]);
+    }
+
+    #[test]
     fn a_program_with_no_function_to_enter_is_not_runnable() {
         let Lowering::NotYetRunnable(needs) =
             lower(&program(Vec::new(), Vec::new(), Vec::new()), true)
@@ -1398,7 +1487,8 @@ mod tests {
     }
 
     #[test]
-    fn an_integer_array_holding_a_region_number_keeps_its_program_runnable() {
+    fn a_global_holding_a_region_number_or_pointing_at_the_executable_facts_keeps_its_program_runnable()
+     {
         let integers = program(
             vec![ProgramType::Array {
                 length: 2,
@@ -1419,10 +1509,7 @@ mod tests {
             }],
             vec![returning(Vec::new(), Vec::new())],
         );
-        let Lowering::NotYetRunnable(needs) = lower(&pointer, true) else {
-            panic!("a pointer to the executable facts was lowered as runnable");
-        };
-        assert!(needs.contains(&ProgramNeed::ExecutableFacts));
+        assert!(matches!(lower(&pointer, true), Lowering::Runnable(_)));
     }
 
     #[test]

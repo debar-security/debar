@@ -222,7 +222,6 @@ fn need_name(need: ProgramNeed) -> String {
     match need {
         ProgramNeed::HookPoint(kind) => format!("hook point: {kind:?}"),
         ProgramNeed::HostCall(name) => format!("host call: {name}"),
-        ProgramNeed::ExecutableFacts => "executable facts".to_owned(),
         ProgramNeed::Operation(name) => format!("operation: {name}"),
         ProgramNeed::LayoutBeyondForm => "a layout the program form cannot hold".to_owned(),
     }
@@ -341,7 +340,7 @@ mod tests {
     use debar_clamav_signatures::{Account, ProgramAccount, ProgramNeed, ProgramReadiness};
     use debar_image::{
         Image, ImageBuilder, ImageError, Indicator, NameClasses, PointerNumbering, ProgramKind,
-        ProgramRules, SectionKind, SignatureProgram, SignatureProgramId,
+        ProgramRules, SectionKind, SectionRecord, SignatureProgram, SignatureProgramId,
     };
 
     fn rules() -> ProgramRules {
@@ -354,6 +353,8 @@ mod tests {
                 renumbered_on_return: true,
             },
             facts: Vec::new(),
+            section_record: SectionRecord::default(),
+            largest_buffer: 1 << 30,
             most_active_frames: 1,
             largest_frame: 8,
             name_classes: NameClasses {
@@ -461,7 +462,7 @@ mod tests {
             account(
                 "first.cvd",
                 0,
-                ProgramReadiness::NotYetRunnable(vec![ProgramNeed::ExecutableFacts]),
+                ProgramReadiness::NotYetRunnable(vec![ProgramNeed::HostCall("disasm_x86")]),
             ),
             account("second.cvd", 1, ProgramReadiness::Runnable),
         ];

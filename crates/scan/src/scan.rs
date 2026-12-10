@@ -1,10 +1,11 @@
 use debar_formats::{
     AfterTheEntry, ByteStore, ChargedRoom, ContainerEntry, ContextOfTheObject, DecoderHistoryHeld,
-    Fact, FormatModule, HeaderCheck, Limit, ModuleContext, ModuleError, ModuleOutput, Object, Part,
-    PartBytes, PartOutcome, PartRole, PartSource, ProducedBytesHeld, ProgramBounds, ProgramLimit,
-    Reached, RunEnd, ScanTimeCharge, SignatureTrust, SignatureTrustMemory, Stage, StoreError,
-    TrustJudged, TrustJudgement, executable_icons, holds_an_mbr_partition_table,
-    run_program_charged, starts_with_an_arj_main_header,
+    ExecutableFacts, Fact, FormatModule, HeaderCheck, Limit, ModuleContext, ModuleError,
+    ModuleOutput, Object, Part, PartBytes, PartOutcome, PartRole, PartSource, ProducedBytesHeld,
+    ProgramBounds, ProgramHost, ProgramLimit, Reached, RunEnd, RunFailure, ScanTimeCharge,
+    SignatureTrust, SignatureTrustMemory, Stage, StoreError, TrustJudged, TrustJudgement,
+    executable_icons, holds_an_mbr_partition_table, program_executable_facts, run_program_charged,
+    starts_with_an_arj_main_header,
 };
 use debar_image::{
     EngineAlert, EngineFeature, IconGroups, Image, ImageError, IndexedProgram, Indicator, KindView,
@@ -20,16 +21,16 @@ use debar_matching::{
     whole_object_digest_need, whole_object_trust, whole_object_trust_digest_need,
 };
 
+use std::rc::Rc;
 use std::sync::Arc;
 
 use debar_platform::clock;
 use debar_platform::input::InputError;
-use std::rc::Rc;
 
 use crate::byte_store::KeptBytes;
 use crate::evidence::{Alert, Alerting};
 use crate::format_modules::FormatModules;
-use crate::layers::{Arrival, Layer, Layers, OwnBytesPass};
+use crate::layers::{Arrival, Layer, Layers, OwnBytesPass, ProgramExecutable};
 use crate::ledger::{Ledger, RoomOfAModuleRun};
 use crate::not_scanned::{
     ContentNotScanned, FoundInside, LONGEST_START_TESTED, LeftUnscanned, NotScannedCause,
@@ -1560,6 +1561,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         );
         let facts = TriggerFactsHeld::of(&trigger.subsignatures);
         let object = self.current().bytes.clone();
+        let executable = self.program_executable(&object)?;
         let meter = self.ledger.shared_work();
         let run = run_program_charged(
             rules,
@@ -1578,12 +1580,37 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 meter: &meter,
                 program_work_in_a_unit: PROGRAM_WORK_IN_A_UNIT_OF_SCAN_TIME,
             },
-        )?;
+            ProgramHost {
+                executable: executable.as_deref(),
+                buffers: self.kept,
+            },
+        )
+        .map_err(|failure| match failure {
+            RunFailure::Input(error) => ScanFailure::Input(error),
+            RunFailure::Store(fault) => ScanFailure::Store(fault),
+        })?;
         let flow = self.program_run_ended(program, rules, run.end, allowance)?;
         if flow == Flow::Continue && self.ledger.scan_time_spent() {
             return self.limit_reached(Limit::ScanTime);
         }
         Ok(flow)
+    }
+
+    fn program_executable(
+        &mut self,
+        object: &Object<'o>,
+    ) -> Result<Option<Rc<ExecutableFacts>>, ScanFailure> {
+        if let ProgramExecutable::Read(facts) = &self.current().program_executable {
+            return Ok(facts.clone());
+        }
+        let facts = match self.current().kind {
+            Some(kind) => {
+                program_executable_facts(kind, object, &self.ledger.shared_work())?.map(Rc::new)
+            }
+            None => None,
+        };
+        self.current_mut().program_executable = ProgramExecutable::Read(facts.clone());
+        Ok(facts)
     }
 
     fn program_run_ended(
@@ -1618,6 +1645,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 self.limit_reached(allowance.ends_with)
             }
             RunEnd::LimitReached(ProgramLimit::State) => self.limit_reached(Limit::ProgramState),
+            RunEnd::LimitReached(ProgramLimit::Buffers(limit)) => {
+                Ok(self.limit_reached_silently(limit))
+            }
         }
     }
 
@@ -2351,7 +2381,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             | Limit::TypeFindsLeftOut
             | Limit::SignatureTrustMemory
             | Limit::ProgramWork
-            | Limit::ProgramState => flow,
+            | Limit::ProgramState
+            | Limit::ProgramBuffers => flow,
         })
     }
 
@@ -2631,7 +2662,8 @@ const fn exceeded(limit: Limit) -> Option<EngineAlert> {
         | Limit::TypeFindsLeftOut
         | Limit::SignatureTrustMemory
         | Limit::ProgramWork
-        | Limit::ProgramState => None,
+        | Limit::ProgramState
+        | Limit::ProgramBuffers => None,
     }
 }
 
@@ -2674,7 +2706,8 @@ const fn leaves_the_scan_short(limit: Limit) -> bool {
         | Limit::HeldTypeFinds
         | Limit::TypeFindsLeftOut
         | Limit::ProgramWork
-        | Limit::ProgramState => true,
+        | Limit::ProgramState
+        | Limit::ProgramBuffers => true,
     }
 }
 
@@ -2691,7 +2724,8 @@ const fn leaves_content_unread(limit: Limit) -> bool {
         | Limit::HeldTypeFinds
         | Limit::TypeFindsLeftOut
         | Limit::ProgramWork
-        | Limit::ProgramState => true,
+        | Limit::ProgramState
+        | Limit::ProgramBuffers => true,
         Limit::ScanTime
         | Limit::LargestFile
         | Limit::LargestScan
