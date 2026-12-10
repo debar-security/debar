@@ -94,8 +94,6 @@ pub trait FolderFrames {
     fn read_up_to(&self) -> u64;
 
     fn repaired(&self) -> bool;
-
-    fn history_outgrown(&self) -> bool;
 }
 
 pub struct DecodedFolder<F> {
@@ -104,6 +102,7 @@ pub struct DecodedFolder<F> {
     frame_from: usize,
     frame_end: usize,
     input_failed_in_frame_at: Option<u64>,
+    repaired_from: Option<u64>,
     no_more: bool,
 }
 
@@ -121,6 +120,7 @@ impl<F: FolderFrames> DecodedFolder<F> {
             frame_from: 0,
             frame_end: 0,
             input_failed_in_frame_at: None,
+            repaired_from: None,
             no_more: false,
         }
     }
@@ -137,8 +137,8 @@ impl<F: FolderFrames> DecodedFolder<F> {
         self.frames.repaired()
     }
 
-    pub fn history_outgrown(&self) -> bool {
-        self.frames.history_outgrown()
+    pub const fn repaired_from(&self) -> Option<u64> {
+        self.repaired_from
     }
 
     pub fn reached(&mut self, offset: u64) -> Result<bool, InputError> {
@@ -187,7 +187,11 @@ impl<F: FolderFrames> DecodedFolder<F> {
             if self.no_more || self.input_failed_in_frame_at.is_some() {
                 return Ok(false);
             }
-            match self.frames.next_frame()? {
+            let frame = self.frames.next_frame()?;
+            if self.repaired_from.is_none() && self.frames.repaired() {
+                self.repaired_from = Some(self.at);
+            }
+            match frame {
                 Frame::NoMore => {
                     self.no_more = true;
                     return Ok(false);

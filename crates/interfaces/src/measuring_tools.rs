@@ -61,12 +61,14 @@ const USAGE: &str = "usage: debar comparison-report --image IMAGE [--objects DIR
   the verdict, reported names and limits, and how the scan ended. Each SETTING is written as\n\
   debar settings takes it: memory.produced-bytes, the most produced bytes the scan holds at\n\
   once, a size such as 0B or 16MiB, or unbounded (default 16MiB); memory.decoder, the most\n\
-  history the CAB folders being decoded hold together at every depth, and that each PPMd or\n\
-  BCJ2 7z folder or xz block with more than one filter holds on its own, a size such as 1MiB\n\
-  (default 64MiB); limits.scan-time, the work one scan may do, a duration such as 1ms or 2s\n\
-  (0ms allows no work; unbounded switches the limit off; default 120000ms); limits.depth, a\n\
-  level such as 0; limits.reads-per-scanned-byte, a\n\
-  count such as 4; image.copy-directory and image.largest-copied, as debar settings describes\n\
+  history the MSZIP CAB folders being decoded hold together at every depth, and that each\n\
+  PPMd or BCJ2 7z folder or xz block with more than one filter holds on its own, a size such\n\
+  as 1MiB (default 64MiB); limits.scan-time, the work one scan may do, a duration such as 1ms\n\
+  or 2s (0ms allows no work; unbounded switches the limit off; default 120000ms);\n\
+  limits.depth, a level such as 0; limits.reads-per-scanned-byte, a count such as 4;\n\
+  limits.solid-blocks-kept, the most decoded bytes the solid blocks a scan keeps at once hold\n\
+  together, a size such as 1MiB, or unbounded (default 2GiB); image.copy-directory and\n\
+  image.largest-copied, as debar settings describes\n\
   them, which the environment may also give. It is for checking that what is held never changes what a signature sees,\n\
   and what a scan reports at a limit, not for users.";
 
@@ -270,7 +272,7 @@ fn request_from(arguments: &[OsString]) -> Option<Request> {
     }
 }
 
-const MATCHED_CONTENT_SETTINGS: [&str; 7] = [
+const MATCHED_CONTENT_SETTINGS: [&str; 8] = [
     "image.copy-directory",
     "image.largest-copied",
     "memory.produced-bytes",
@@ -278,6 +280,7 @@ const MATCHED_CONTENT_SETTINGS: [&str; 7] = [
     "limits.scan-time",
     "limits.depth",
     "limits.reads-per-scanned-byte",
+    "limits.solid-blocks-kept",
 ];
 
 fn matched_content_settings_from(

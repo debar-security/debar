@@ -86,10 +86,6 @@ impl FolderFrames for MszipFrames<'_> {
         self.repaired || self.input.data_taken_past_its_end()
     }
 
-    fn history_outgrown(&self) -> bool {
-        false
-    }
-
     fn decoded(&self, length: usize) -> Option<&[u8]> {
         self.window.bytes(0..length)
     }

@@ -62,6 +62,10 @@ impl DecoderHistory {
         })
     }
 
+    pub(crate) fn held_alone(length: usize) -> Result<Self, Limit> {
+        Self::within(&DecoderHistoryHeld::default(), u64::MAX, length)
+    }
+
     pub const fn len(&self) -> usize {
         self.length
     }
