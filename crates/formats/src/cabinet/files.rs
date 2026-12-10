@@ -1,3 +1,4 @@
+use debar_image::FoundBy;
 use debar_platform::input::ObjectBytes;
 
 use crate::cabinet::catalogue::{CabinetFile, Catalogue, Compression, Damage, catalogue};
@@ -203,7 +204,10 @@ impl<'o> Walking<'o> {
                 }
                 Step::Output(ModuleOutput::Part(Part {
                     bytes,
-                    role: PartRole::Child { kind: None },
+                    role: PartRole::Child {
+                        kind: None,
+                        found_by: FoundBy::TheReference,
+                    },
                 }))
             }
         })

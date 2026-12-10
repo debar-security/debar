@@ -423,6 +423,7 @@ fn finding_two_kinds_with_priorities(priorities: [u32; 2]) -> Result<Vec<u8>, Bu
         text_bytes: ByteSet::of(0x20..=0x7e),
         wide_text_retry: None,
         most_found_at_offsets: 10,
+        entries_beyond_the_reference: 0,
     });
     for (kind, priority) in [ObjectKind::Html, ObjectKind::Mail]
         .into_iter()

@@ -385,6 +385,7 @@ fn detections_reading(
         every_match,
         largest_object_for_regular_expressions: None,
         most_files: None,
+        most_extra_files: None,
     };
     let request = PatternRequest {
         selection: GroupSelection::ForKind(ObjectKind::BinaryData),
@@ -645,6 +646,7 @@ fn a_type_recognition_pattern_is_found_at_every_offset_it_matches() {
     builder.set_typing(TypingRules {
         prefix_length: 16,
         recognition_group: Some(RECOGNITION),
+        entries_beyond_the_reference: 0,
         text_bytes: ByteSet::of(0x20..=0x7e),
         wide_text_retry: None,
         most_found_at_offsets: 10,
@@ -677,6 +679,7 @@ fn a_type_recognition_pattern_is_found_at_every_offset_it_matches() {
             every_match: false,
             largest_object_for_regular_expressions: None,
             most_files: None,
+            most_extra_files: None,
         },
         object_length: object.len() as u64,
         context: ObjectContext::TOP_LEVEL,
@@ -753,6 +756,7 @@ fn types_found_at_one_offset_keep_their_order_whether_or_not_one_waits_beside_th
                     every_match: false,
                     largest_object_for_regular_expressions: None,
                     most_files: None,
+                    most_extra_files: None,
                 },
                 object_length: object.len() as u64,
                 context: ObjectContext::TOP_LEVEL,
@@ -783,6 +787,7 @@ fn recognising_types_in(builder: &mut ImageBuilder, recognition: SignatureGroup)
     builder.set_typing(TypingRules {
         prefix_length: 16,
         recognition_group: Some(recognition),
+        entries_beyond_the_reference: 0,
         text_bytes: ByteSet::of(0x20..=0x7e),
         wide_text_retry: None,
         most_found_at_offsets: 10,

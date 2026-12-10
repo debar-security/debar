@@ -1,4 +1,4 @@
-use debar_image::{EngineFeature, ObjectKind};
+use debar_image::{EngineFeature, FoundBy, ObjectKind};
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::context::{ModuleContext, PartOutcome};
@@ -96,7 +96,10 @@ impl<'o> PartSource<'o> for Slices<'o> {
             self.awaiting_the_slice = true;
             ModuleOutput::Part(Part {
                 bytes,
-                role: PartRole::Child { kind: None },
+                role: PartRole::Child {
+                    kind: None,
+                    found_by: FoundBy::TheReference,
+                },
             })
         }))
     }

@@ -54,7 +54,8 @@ pub use arj_main_header::starts_with_an_arj_main_header;
 pub use authenticode::HELD_CERTIFICATE_BYTES;
 pub use byte_store::{ByteStore, Production, StoreError, StoreFault};
 pub use context::{
-    ContextOfTheObject, LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext, PartOutcome, SignatureTrust,
+    ContentBeingScanned, ContextOfTheObject, LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext,
+    PartOutcome, SignatureTrust, UnprovedExtraContent, WorkBeyondTheReference,
 };
 pub use decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
 pub use decoder_history::DecoderHistoryHeld;
@@ -72,9 +73,9 @@ pub use lzma2_decoder::{Lzma2Decoded, Lzma2Decoder, Lzma2Stop};
 pub use mail::{DEEPEST_MIME_NESTING, MAIL_MESSAGES, MailMessages};
 pub use mbr_partition_table::holds_an_mbr_partition_table;
 pub use module::{
-    AfterTheEntry, ContainerEntry, FeatureSwitch, FormatModule, HeaderCheck, ModuleError,
-    ModuleOutput, Part, PartBytes, PartRole, PartSource, Stage, TrustJudged, TrustJudgement,
-    nothing_left_unopened,
+    AfterTheEntry, ContainerEntry, ExtentFound, FeatureSwitch, FormatModule, HeaderCheck,
+    ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource, Stage, TrustJudged,
+    TrustJudgement, nothing_left_unopened,
 };
 pub use object::Object;
 pub use scan_room::ScanRoom;

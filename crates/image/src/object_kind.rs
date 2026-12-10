@@ -89,10 +89,11 @@ pub enum ObjectKind {
     Alz,
     Other,
     Ignored,
+    Rar5SelfExtracting,
 }
 
 impl ObjectKind {
-    pub const ALL: [Self; 89] = [
+    pub const ALL: [Self; 90] = [
         Self::Untyped,
         Self::Text,
         Self::TextUtf8,
@@ -182,6 +183,7 @@ impl ObjectKind {
         Self::Alz,
         Self::Other,
         Self::Ignored,
+        Self::Rar5SelfExtracting,
     ];
 
     #[must_use]
@@ -193,5 +195,15 @@ impl ObjectKind {
     #[must_use]
     pub fn from_code(code: u16) -> Option<Self> {
         Self::ALL.get(usize::from(code.checked_sub(1)?)).copied()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_kinds_code_follows_its_declaration_order() {
+        assert!(ObjectKind::ALL.is_sorted());
     }
 }

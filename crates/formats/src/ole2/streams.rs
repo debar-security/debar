@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
 
-use debar_image::ObjectKind;
+use debar_image::{FoundBy, ObjectKind};
 use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
 
@@ -510,6 +510,9 @@ fn inflated_stream<'o>(
 const fn child(bytes: PartBytes<'_>) -> ModuleOutput<'_> {
     ModuleOutput::Part(Part {
         bytes,
-        role: PartRole::Child { kind: None },
+        role: PartRole::Child {
+            kind: None,
+            found_by: FoundBy::TheReference,
+        },
     })
 }

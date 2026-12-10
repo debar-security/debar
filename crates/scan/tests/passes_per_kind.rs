@@ -110,6 +110,7 @@ fn image(hashed: &[&[u8]]) -> Vec<u8> {
     builder.set_typing(TypingRules {
         prefix_length: TYPING_PREFIX_LENGTH,
         recognition_group: Some(RECOGNITION),
+        entries_beyond_the_reference: 0,
         text_bytes: ByteSet::of((0..=u8::MAX).filter(|byte| !BYTES_NEVER_IN_TEXT.contains(byte))),
         wide_text_retry: None,
         most_found_at_offsets: 10,

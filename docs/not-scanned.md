@@ -75,19 +75,33 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: Not built yet. Built in steps, each its own pull request after the header walk ([#286](https://github.com/debar-security/debar/issues/286)) and the RAR 5 decoder ([#374](https://github.com/debar-security/debar/issues/374)): the RAR 2.9 to 4.x decoder, then RAR 1.5, 2.x, 1.3 and 1.4.
 - **Status**: Not yet. Planned next, in that order.
 
-## RAR comments and files the reference scanner drops
+## RAR comments the reference scanner drops
 
-- **What**: A RAR archive comment whose data fails its checksum, one in an archive whose headers up to and including its first file header fail theirs, and one its own header refuses, such as a RAR 7 comment or a RAR 5 comment of a method above 5; the entries after a directory, an encrypted file or a file a size limit refuses that continues into a next volume, in an archive marked as a volume; an archive whose marker starts in the last 16 bytes of the first 2 MiB and lies wholly within them; and a file header before the archive's main header.
-- **What Debar does instead**: They are not scanned, as the reference scanner does not scan them, and the scan names `damaged-structure` (the comments, the archives and the file headers before the main header) or `missing-volume` (the entries after such a split one) among the limits reached, so it is not wholly scanned (`specs/rar-archives.lazyspec.md`, "A RAR's Comment Is Scanned Before Its Entries", "Each RAR Entry Is Tested Against Container Signatures By Its Name, Sizes, Encryption And Position", "A RAR Split Across Volumes Is Read As The One Volume Scanned" and "A RAR Is Read From Its Marker").
-- **Why**: Content the reference scanner does not scan must be scanned after everything it does scan, under limits of its own, so that it never takes room a detection the reference makes needs (Constitution §1). That ordering arrives with the RAR 5 self-extractors below.
-- **Status**: Not yet. Planned with the RAR 5 self-extractors, [#294](https://github.com/debar-security/debar/issues/294).
+- **What**: A RAR archive comment whose data fails its checksum, one in an archive whose headers up to and including its first file header fail theirs, and one its own header refuses, such as a RAR 7 comment or a RAR 5 comment of a method above 5.
+- **What Debar does instead**: The comment is not scanned, as the reference scanner does not scan it, whatever the settings, and the scan names `damaged-structure` among the limits reached, so it is not wholly scanned (`specs/extra-content.lazyspec.md`, "Extra Content No Comparison Has Proved Is Never Reported By A Scan"). Only a comparison report asked for it with `--unproved-extra-content` scans it.
+- **Why**: No independent extractor shows such a comment to be in the file, so no comparison can prove a detection in it beyond the reference's (Constitution §1).
+- **Status**: Not scanned until such a proof exists.
 
-## RAR 5 self-extracting archives
+## RAR content beyond the reference no comparison proves yet
 
-- **What**: A RAR 5 archive inside an executable, the form a RAR 5 self-extractor takes.
-- **What Debar does instead**: The executable is matched as its own bytes; the archive in it is not found, as the reference scanner does not find it either. Nothing is named, so with nothing else detected the verdict is clean and the scan reads as wholly scanned. A RAR 1.5 to 4.x self-extractor is found and scanned.
-- **Why**: A defect: content Debar does not scan passes silently. Finding the archive and scanning it is open work in [#296](https://github.com/debar-security/debar/pull/296), for [#294](https://github.com/debar-security/debar/issues/294).
-- **Status**: Not yet. [#296](https://github.com/debar-security/debar/pull/296).
+- **What**: A RAR 5 archive inside another file that other bytes follow, such as a self-extractor with data appended after its archive, or whose end block or headers cannot be read whole; and, in an archive marked as a volume, the entries after a file that continues into the next volume and that a size limit refuses; and, in RAR content Debar scans beyond the reference (`docs/beyond-the-reference.md`), a file whose size or CRC-32 differ from those its header lists, or whose header lists no CRC-32 or no size.
+- **What Debar does instead**: They are not scanned, whatever the settings, as the reference scanner does not scan them either. The scan names `not-built` for an archive that other bytes follow or a file whose header lists no CRC-32 or no size, `damaged-structure` for an archive whose end or headers cannot be read whole or a file whose size or CRC-32 differ, and `missing-volume` with the size limit for the entries after a refused split file, so it is not wholly scanned (`specs/extra-content.lazyspec.md`, "Extra Content No Comparison Has Proved Is Never Reported By A Scan"). Only a comparison report asked for it with `--unproved-extra-content` scans them; it scans such an archive from its marker to the end of its end block.
+- **Why**: Not built yet. A detection beyond the reference's must be one a comparison proves, and the comparison harness's independent extractor does not yet prove these forms: the comparison harness's issue 52.
+- **Status**: Not yet. the comparison harness's issue 52.
+
+## RAR files continued in another volume
+
+- **What**: A file in a RAR archive marked as a volume that continues into the next volume, or that continues from an earlier one.
+- **What Debar does instead**: Its header is tested against container signatures, its content is not scanned, and the scan names `missing-volume` among the limits reached, so it is not wholly scanned (`specs/rar-archives.lazyspec.md`, "A RAR Split Across Volumes Is Read As The One Volume Scanned"). The entries after it are scanned, as extra content where the reference scanner stops (`docs/beyond-the-reference.md`, "RAR entries after one that continues into a missing volume are scanned"), except after a file a size limit refuses ("RAR content beyond the reference no comparison proves yet").
+- **Why**: A scan sees one file; the other volumes are not in it.
+- **Status**: Not scanned; a scan of one file cannot hold the other volumes.
+
+## RAR file headers before the main header
+
+- **What**: A file header, comment or service data that comes before a RAR archive's main header.
+- **What Debar does instead**: It is neither tested nor scanned, as the reference scanner neither tests nor scans it, and the scan names `damaged-structure` among the limits reached, so it is not wholly scanned (`specs/rar-archives.lazyspec.md`, "Each RAR Entry Is Tested Against Container Signatures By Its Name, Sizes, Encryption And Position").
+- **Why**: Not built yet. Such content could be scanned as extra content, after everything the reference finds; no issue yet.
+- **Status**: Not yet.
 
 ## RAR 1.4 self-extracting archives
 
@@ -206,6 +220,13 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **What Debar does instead**: The executable is matched as its packed bytes; what it unpacks to is never looked at, and Debar recognises none of these packers, so nothing says so. The reference scanner unpacks no 64-bit executable either. An otherwise complete scan with nothing detected reports the file nothing found, not not wholly scanned: open work, [#314](https://github.com/debar-security/debar/issues/314).
 - **Why**: Not built yet. Roadmap piece 6 lists the unpackers; [#314](https://github.com/debar-security/debar/issues/314) builds them.
 - **Status**: Not yet. [#314](https://github.com/debar-security/debar/issues/314).
+
+## RAR 5 archives appended to archives not searched for embedded types
+
+- **What**: A RAR 5 archive inside a ZIP, gzip, tar, old CPIO, Office Open XML, Hangul, TNEF or partition object, outside the files that object holds, such as one appended after a ZIP's last record.
+- **What Debar does instead**: The object and the files it holds are scanned; its own bytes are matched but not searched for the types found inside them, and the reference scanner finds no archive appended to them either, so the RAR 5 archive is not found, not scanned and not named. A RAR 5 archive is never found by the reference scanner, so no detection it makes is lost.
+- **Why**: Not built yet. [#367](https://github.com/debar-security/debar/issues/367) builds it.
+- **Status**: Not yet. [#367](https://github.com/debar-security/debar/issues/367).
 
 ## Executables embedded in other files
 

@@ -3,12 +3,13 @@ use debar_scan::{
     DEFAULT_LARGEST_FILE, DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS,
     DEFAULT_LARGEST_PAGE_NORMALISED, DEFAULT_LARGEST_PAGE_WITHOUT_TAGS,
     DEFAULT_LARGEST_PROGRAM_STATE, DEFAULT_LARGEST_SCAN, DEFAULT_LARGEST_TEXT_NORMALISED,
-    DEFAULT_LARGEST_VBA_MODULE, DEFAULT_LONGEST_CERTIFICATE_TRUST, DEFAULT_LONGEST_SCAN,
-    DEFAULT_MOST_DECODED_SCRIPT_BYTES, DEFAULT_MOST_FILES, DEFAULT_MOST_ICON_GROUP_ENTRIES,
+    DEFAULT_LARGEST_VBA_MODULE, DEFAULT_LONGEST_ADDED_SCAN, DEFAULT_LONGEST_CERTIFICATE_TRUST,
+    DEFAULT_LONGEST_SCAN, DEFAULT_MOST_DECODED_SCRIPT_BYTES, DEFAULT_MOST_EXTRA_BYTES_HELD,
+    DEFAULT_MOST_EXTRA_FILES, DEFAULT_MOST_FILES, DEFAULT_MOST_ICON_GROUP_ENTRIES,
     DEFAULT_MOST_PRODUCED_BYTES_HELD, DEFAULT_MOST_PROGRAM_WORK,
     DEFAULT_MOST_SIGNATURE_TRUST_MEMORY, DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS,
     DEFAULT_READS_OF_EACH_COUNTED_BYTE, DEFAULT_SECTION_HASH_BYTES_PER_OBJECT_BYTE,
-    LARGEST_DECODER_HISTORY_TAKEN,
+    LARGEST_DECODER_HISTORY_TAKEN, MOST_EXTRA_BYTES_HELD_TAKEN,
 };
 
 use debar_matching::{
@@ -132,6 +133,9 @@ pub enum SettingId {
     ProducedBytes,
     SignatureTrust,
     Decoder,
+    ExtraSize,
+    ExtraFiles,
+    AddedScanTime,
     EveryMatch,
     PotentiallyUnwanted,
     HeuristicPrecedence,
@@ -254,7 +258,7 @@ const SCAN_SPEED_SIZING: &str = "processor time grows in proportion to the bytes
 
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn settings_table() -> [Setting; 61] {
+pub fn settings_table() -> [Setting; 64] {
     [
         Setting {
             id: SettingId::FileSize,
@@ -688,6 +692,53 @@ pub fn settings_table() -> [Setting; 61] {
                 sizing: "peak memory per scan grows by up to this amount for the CAB folders being decoded together, and by up to this amount for each xz block or 7z folder being decoded, RAR archive whose RAR 5 files are decoded or UPX-packed executable being unpacked, independent of `memory.produced-bytes`",
             },
             per_request: PerRequest::NotAllowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::ExtraSize,
+            scope: Scope::Limits,
+            setting: "extra-size",
+            kind: Kind::BoundedSize {
+                default: DEFAULT_MOST_EXTRA_BYTES_HELD,
+                largest: MOST_EXTRA_BYTES_HELD_TAKEN,
+            },
+            does: "The most bytes of extra content one scan holds in memory at once. Extra content is what Debar scans beyond what the signature format's reference scanner scans, such as a RAR 5 archive inside another file, and everything found inside it; `docs/beyond-the-reference.md` lists it. It is scanned after every other object of the file, so it never takes room, time or a place under a limit from them. An extra object that is not a span of the scanned file is held until then, and what modules produce from extra content is held while it is scanned; what a gzip, bzip2 or xz file, a 7z member or a CAB file inside extra content decompresses to is held in memory too, never spilled. An object or decompressed content that does not fit is not scanned, `extra-size` is named among the limits reached and the scan is not wholly scanned. It takes no `unbounded`.",
+            bound: Bound::Ceiling {
+                bounds: "the memory one scan holds for extra content",
+                sizing: "peak memory per scan grows by up to this amount, beside `memory.produced-bytes`; disk: none, as extra content never spills; processor: none beyond the work `limits.added-scan-time` bounds",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::ExtraFiles,
+            scope: Scope::Limits,
+            setting: "extra-files",
+            kind: Kind::BoundedCount {
+                unit: "objects",
+                default: DEFAULT_MOST_EXTRA_FILES,
+            },
+            does: "The most objects of extra content (see `limits.extra-size`) one scan covers; objects past it are not scanned, `extra-files` is named among the limits reached and the scan is not wholly scanned. At 0 no extra content is scanned. Extra objects count against this and `limits.depth`, never against `limits.files`. It takes no `unbounded`.",
+            bound: Bound::Ceiling {
+                bounds: "the objects of extra content one scan covers",
+                sizing: "processor time grows with the objects scanned, within `limits.added-scan-time`",
+            },
+            per_request: PerRequest::Allowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::AddedScanTime,
+            scope: Scope::Limits,
+            setting: "added-scan-time",
+            kind: Kind::BoundedDuration {
+                default: DEFAULT_LONGEST_ADDED_SCAN.milliseconds(),
+            },
+            does: "The work one scan may do on extra content (see `limits.extra-size`), measured as `limits.scan-time` measures it and counted apart from it: extra content's reading, decoding, digesting and matching never count against `limits.scan-time`, and required content's never against this. Extra content left when it is spent is not scanned, `added-scan-time` is named among the limits reached and the scan is not wholly scanned. It takes no `unbounded`.",
+            bound: Bound::Ceiling {
+                bounds: "the processor work one scan does on extra content",
+                sizing: "the work allowed is the same on every machine; a scan with extra content can take up to this much longer than `limits.scan-time` alone allows",
+            },
+            per_request: PerRequest::Allowed,
             applies: Applies::Live,
         },
         Setting {
