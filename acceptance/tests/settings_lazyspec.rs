@@ -497,3 +497,93 @@ fn debar_settings_names_what_is_wrong_with_an_option_it_cannot_read() {
         "{REQUIREMENT}"
     );
 }
+
+#[test]
+fn spill_mode_is_temp_file_and_memory_only_is_refused() {
+    const REQUIREMENT: &str = "spill.mode Is temp-file, And memory-only Is Refused";
+    let settings = listed(&[], &[]);
+    assert_eq!(
+        settings["spill.mode"].value, "\"temp-file\"",
+        "{REQUIREMENT}"
+    );
+    assert_eq!(settings["spill.mode"].source, "default", "{REQUIREMENT}");
+
+    let (code, listed_out, refused) = refusal(&["--spill.mode=memory-only"], &[]);
+    assert_eq!(code, Some(4), "{REQUIREMENT}");
+    assert!(listed_out.is_empty(), "{REQUIREMENT}: {listed_out}");
+    assert!(refused.contains("spill.mode"), "{REQUIREMENT}: {refused}");
+}
+
+const ONE_SPILL_STEP: u64 = 16_842_752;
+const LIMITS_NEEDING_SEVEN_STEPS: [&str; 4] = [
+    "--limits.scan-size=64MiB",
+    "--limits.file-size=16MiB",
+    "--limits.depth=4",
+    "--memory.produced-bytes=16MiB",
+];
+
+fn warned_by_settings(spill_space: &str, more: &[&str]) -> String {
+    let space = format!("--spill.space={spill_space}");
+    let mut arguments: Vec<&str> = LIMITS_NEEDING_SEVEN_STEPS.to_vec();
+    arguments.extend_from_slice(more);
+    arguments.push(&space);
+    let output = debar_settings(&arguments, &[]);
+    assert!(output.status.success());
+    let listed_out = String::from_utf8(output.stdout).unwrap();
+    assert!(listed_out.contains("spill.space = "));
+    String::from_utf8(output.stderr).unwrap()
+}
+
+#[test]
+fn debar_scan_and_debar_settings_warn_when_spill_space_is_below_one_scans_worst_case() {
+    const REQUIREMENT: &str =
+        "debar scan And debar settings Warn When spill.space Is Below One Scan's Worst Case";
+    let one_step = format!("{ONE_SPILL_STEP}B");
+    let warned = warned_by_settings(&one_step, &[]);
+    assert!(
+        warned.contains("warning")
+            && warned.contains("spill.space")
+            && warned.contains("keeps 1 spill steps")
+            && warned.contains("the 7 one scan"),
+        "{REQUIREMENT}: {warned}"
+    );
+
+    let seven_steps = format!("{}B", 7 * ONE_SPILL_STEP);
+    for (spill_space, more) in [
+        ("auto", &[][..]),
+        ("unbounded", &[][..]),
+        (seven_steps.as_str(), &[][..]),
+        (
+            one_step.as_str(),
+            &["--memory.produced-bytes=unbounded"][..],
+        ),
+        (one_step.as_str(), &["--limits.scan-size=unbounded"][..]),
+    ] {
+        let quiet = warned_by_settings(spill_space, more);
+        assert!(
+            quiet.is_empty(),
+            "{REQUIREMENT}: {spill_space} {more:?}: {quiet}"
+        );
+    }
+
+    let directory = scratch_directory("spill-space-warning").unwrap();
+    let missing_image = directory.join("no-image");
+    let scanned = directory.join("scanned");
+    write_file(&scanned, b"nothing to see").unwrap();
+    let space = format!("--spill.space={one_step}");
+    let output = Command::new(&release_binaries().unwrap().debar)
+        .env_clear()
+        .arg("scan")
+        .arg("--image")
+        .arg(&missing_image)
+        .args(LIMITS_NEEDING_SEVEN_STEPS)
+        .arg(&space)
+        .arg(&scanned)
+        .output()
+        .unwrap();
+    let warned = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        warned.contains("warning") && warned.contains("spill.space"),
+        "{REQUIREMENT}: {warned}"
+    );
+}

@@ -65,3 +65,14 @@ How each setting is named and set, and what `debar settings` shows.
 - Each setting is one line, `<scope>.<setting> = <value>`, followed by its source: the default, the command line, the variable's name or the settings file's path.
 - The output, with or without `--describe`, is itself a settings file, which read back gives the same values.
 - A settings file's path is shown with its control characters escaped, so a path holding a line break cannot add a setting.
+
+## spill.mode Is temp-file, And memory-only Is Refused
+
+- `spill.mode` is `temp-file` by default: produced content `memory.produced-bytes` cannot hold is sealed into the scan's spill.
+- `memory-only` is refused, naming `spill.mode`, and nothing is listed.
+
+## debar scan And debar settings Warn When spill.space Is Below One Scan's Worst Case
+
+- When `spill.space` keeps fewer spill steps than one scan's produced content can need beyond `memory.produced-bytes` at the effective limits, `debar settings` and `debar scan` print a warning on standard error naming `spill.space`, the steps it keeps and the steps needed.
+- `debar settings` still lists every setting and exits 0.
+- At `auto` or `unbounded`, at a value keeping the steps needed, or with `memory.produced-bytes` or `limits.scan-size` unbounded, nothing is warned.
