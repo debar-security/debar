@@ -6,12 +6,12 @@ use std::sync::OnceLock;
 
 use debar_clamav_signatures::{DatabaseFile, compile};
 use debar_image::{
-    AutomatonMalformed, Image, ImageBuilder, InPlaceAutomaton, ObjectKind, PlugInSubsignatures,
-    RecordedForm, SectionKind,
+    AutomatonMalformed, Image, ImageBuilder, ImageError, InPlaceAutomaton, ObjectKind,
+    PlugInSubsignatures, PlugInsMalformed, RecordedForm, SectionKind,
 };
 use debar_matching::{
-    GroupSelection, MatchingBounds, ObjectContext, PatternRequest, PatternSettings,
-    UnwantedCategories, scan_object,
+    GroupSelection, MatchingBounds, ObjectContext, PatternRequest, PatternScanError,
+    PatternSettings, UnwantedCategories, scan_object,
 };
 use debar_platform::input::ObjectBytes;
 
@@ -126,7 +126,7 @@ fn read_alike(
     );
 }
 
-fn detected(image: &Image<'_>, object: &[u8]) -> Option<Vec<String>> {
+fn detected(image: &Image<'_>, object: &[u8]) -> Result<Vec<String>, PatternScanError> {
     let request = PatternRequest {
         selection: GroupSelection::ForKind(ObjectKind::BinaryData),
         settings: PatternSettings {
@@ -141,15 +141,47 @@ fn detected(image: &Image<'_>, object: &[u8]) -> Option<Vec<String>> {
         context: ObjectContext::TOP_LEVEL,
         image_fuzzy_hash: None,
     };
-    scan_object(image, request, || Ok(None), object)
-        .ok()
-        .map(|scanned| {
-            scanned
-                .logical
-                .detections()
-                .map(|detection| detection.name.clone())
-                .collect()
-        })
+    scan_object(image, request, || Ok(None), object).map(|scanned| {
+        scanned
+            .logical
+            .detections()
+            .map(|detection| detection.name.clone())
+            .collect()
+    })
+}
+
+fn refused_as_malformed(failure: &PatternScanError) -> Option<&ImageError> {
+    if let PatternScanError::Image(
+        refusal @ ImageError::PlugInsMalformed {
+            reason: PlugInsMalformed::Expression,
+            ..
+        },
+    ) = failure
+    {
+        Some(refusal)
+    } else {
+        None
+    }
+}
+
+fn scanned_alike(
+    first: &Result<Vec<String>, PatternScanError>,
+    again: &Result<Vec<String>, PatternScanError>,
+    mutated: bool,
+) {
+    let alike = match (first, again) {
+        (Ok(first), Ok(again)) => first == again,
+        (Err(first), Err(again)) => {
+            mutated
+                && refused_as_malformed(first).is_some()
+                && refused_as_malformed(first) == refused_as_malformed(again)
+        }
+        (Ok(_), Err(_)) | (Err(_), Ok(_)) => false,
+    };
+    assert!(
+        alike,
+        "a scan reading the automata again must find what the first scan found, and only a mutated image may fail, as a malformed expression: {first:?} then {again:?}"
+    );
 }
 
 fn fuzzed(data: &[u8]) {
@@ -185,10 +217,7 @@ fn fuzzed(data: &[u8]) {
         read_alike(&first, &again);
     }
     let read_again = detected(&image, object);
-    assert_eq!(
-        before_any_read, read_again,
-        "a scan reading the automata again finds what the first scan found"
-    );
+    scanned_alike(&before_any_read, &read_again, !flips.is_empty());
 }
 
 #[allow(clippy::disallowed_types)]
