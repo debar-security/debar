@@ -48,10 +48,20 @@ fn grey_of(layout: PixelLayout, pixel: &[u8]) -> u8 {
             let level = narrow_grey(f32::from(u16::from_be_bytes([*high, *low])) * WIDE_STEP);
             luma(level, level, level)
         }
-        (PixelLayout::Rgb8 | PixelLayout::Rgba8, [red, green, blue, ..]) => luma(*red, *green, *blue),
+        (PixelLayout::Rgb8 | PixelLayout::Rgba8, [red, green, blue, ..]) => {
+            luma(*red, *green, *blue)
+        }
         (
             PixelLayout::Rgb16 | PixelLayout::Rgba16,
-            [red_high, red_low, green_high, green_low, blue_high, blue_low, ..],
+            [
+                red_high,
+                red_low,
+                green_high,
+                green_low,
+                blue_high,
+                blue_low,
+                ..,
+            ],
         ) => luma(
             narrow_wide([*red_high, *red_low]),
             narrow_wide([*green_high, *green_low]),
@@ -71,7 +81,8 @@ fn narrow_wide(big_endian: [u8; 2]) -> u8 {
 }
 
 fn luma(red: u8, green: u8, blue: u8) -> u8 {
-    let level = RED_SHARE * f32::from(red) + GREEN_SHARE * f32::from(green) + BLUE_SHARE * f32::from(blue);
+    let level =
+        RED_SHARE * f32::from(red) + GREEN_SHARE * f32::from(green) + BLUE_SHARE * f32::from(blue);
     saturated_byte(level.round())
 }
 
@@ -102,8 +113,17 @@ mod tests {
 
     #[test]
     fn a_sixteen_bit_colour_narrows_by_rounding_division() {
-        assert_eq!(grey_of_one(PixelLayout::Rgb16, &[0xff, 0xff, 0xff, 0xff, 0xff, 0xff]), 255);
-        assert_eq!(grey_of_one(PixelLayout::Rgb16, &[0, 128, 0, 128, 0, 128]), 0);
-        assert_eq!(grey_of_one(PixelLayout::Rgb16, &[0, 129, 0, 129, 0, 129]), 1);
+        assert_eq!(
+            grey_of_one(PixelLayout::Rgb16, &[0xff, 0xff, 0xff, 0xff, 0xff, 0xff]),
+            255
+        );
+        assert_eq!(
+            grey_of_one(PixelLayout::Rgb16, &[0, 128, 0, 128, 0, 128]),
+            0
+        );
+        assert_eq!(
+            grey_of_one(PixelLayout::Rgb16, &[0, 129, 0, 129, 0, 129]),
+            1
+        );
     }
 }

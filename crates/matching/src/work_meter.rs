@@ -128,8 +128,14 @@ impl PictureCounts {
             (self.picture_pixels, INSTRUCTIONS_FOR_A_PICTURE_PIXEL),
             (self.rows, INSTRUCTIONS_FOR_A_PICTURE_ROW),
             (self.shrinking_terms, INSTRUCTIONS_FOR_A_SHRINKING_TERM),
-            (self.kernel_evaluations, INSTRUCTIONS_FOR_A_KERNEL_EVALUATION),
-            (self.profile_bytes_inflated, INSTRUCTIONS_FOR_A_PROFILE_BYTE_INFLATED),
+            (
+                self.kernel_evaluations,
+                INSTRUCTIONS_FOR_A_KERNEL_EVALUATION,
+            ),
+            (
+                self.profile_bytes_inflated,
+                INSTRUCTIONS_FOR_A_PROFILE_BYTE_INFLATED,
+            ),
         ]
         .iter()
         .map(|(count, instructions)| count.saturating_mul(*instructions))

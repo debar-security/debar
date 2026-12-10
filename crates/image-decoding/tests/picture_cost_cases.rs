@@ -17,9 +17,15 @@ fn encoded_png(width: u32, height: u32, colour: png::ColorType, depth: png::BitD
         png::ColorType::Rgb => 3,
         png::ColorType::Rgba => 4,
     };
-    let bytes_per_sample = if depth == png::BitDepth::Sixteen { 2 } else { 1 };
+    let bytes_per_sample = if depth == png::BitDepth::Sixteen {
+        2
+    } else {
+        1
+    };
     let length = width as usize * height as usize * samples * bytes_per_sample;
-    let pixels: Vec<u8> = (0..length).map(|index| ((index * 2_654_435_761) >> 13) as u8).collect();
+    let pixels: Vec<u8> = (0..length)
+        .map(|index| ((index * 2_654_435_761) >> 13) as u8)
+        .collect();
     let mut out = Vec::new();
     let mut encoder = png::Encoder::new(&mut out, width, height);
     encoder.set_color(colour);
@@ -32,12 +38,16 @@ fn encoded_png(width: u32, height: u32, colour: png::ColorType, depth: png::BitD
 }
 
 fn encoded_gif(screen: (u16, u16), frame: (u16, u16), interlaced: bool) -> Vec<u8> {
-    let palette: Vec<u8> = (0..=255_u8).flat_map(|i| [i, i.wrapping_mul(3), i.wrapping_mul(7)]).collect();
+    let palette: Vec<u8> = (0..=255_u8)
+        .flat_map(|i| [i, i.wrapping_mul(3), i.wrapping_mul(7)])
+        .collect();
     let mut out = Vec::new();
     {
         let mut encoder = gif::Encoder::new(&mut out, screen.0, screen.1, &palette).unwrap();
         let length = usize::from(frame.0) * usize::from(frame.1);
-        let indices: Vec<u8> = (0..length).map(|index| ((index * 2_654_435_761) >> 13) as u8).collect();
+        let indices: Vec<u8> = (0..length)
+            .map(|index| ((index * 2_654_435_761) >> 13) as u8)
+            .collect();
         let mut picture = gif::Frame::from_indexed_pixels(frame.0, frame.1, indices, None);
         picture.interlaced = interlaced;
         encoder.write_frame(&picture).unwrap();
@@ -47,10 +57,16 @@ fn encoded_gif(screen: (u16, u16), frame: (u16, u16), interlaced: bool) -> Vec<u
 
 fn fingerprint_once(format: PictureFormat, bytes: &[u8]) -> PictureWork {
     let mut charged = None;
-    let _ = picture_fingerprint(format, Cursor::new(bytes), bytes.len() as u64, None, |work| -> Result<(), ()> {
-        charged = Some(work);
-        Ok(())
-    });
+    let _ = picture_fingerprint(
+        format,
+        Cursor::new(bytes),
+        bytes.len() as u64,
+        None,
+        |work| -> Result<(), ()> {
+            charged = Some(work);
+            Ok(())
+        },
+    );
     charged.unwrap()
 }
 
@@ -108,7 +124,11 @@ fn crc32(bytes: &[u8]) -> u32 {
     for byte in bytes {
         crc ^= u32::from(*byte);
         for _ in 0..8 {
-            crc = if crc & 1 == 1 { (crc >> 1) ^ 0xedb8_8320 } else { crc >> 1 };
+            crc = if crc & 1 == 1 {
+                (crc >> 1) ^ 0xedb8_8320
+            } else {
+                crc >> 1
+            };
         }
     }
     !crc
@@ -131,5 +151,9 @@ fn with_profile_chunk(png: &[u8], profile: &[u8]) -> Vec<u8> {
 fn cost_of_a_png_with_a_large_profile() {
     let small = encoded_png(4, 4, png::ColorType::Grayscale, png::BitDepth::Eight);
     let bytes = with_profile_chunk(&small, &vec![0_u8; 64 << 20]);
-    println!("{} bytes, {:?}", bytes.len(), fingerprint_once(PictureFormat::Png, &bytes));
+    println!(
+        "{} bytes, {:?}",
+        bytes.len(),
+        fingerprint_once(PictureFormat::Png, &bytes)
+    );
 }

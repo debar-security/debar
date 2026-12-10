@@ -1,6 +1,8 @@
 use std::io::{self, BufRead, Read, Seek, SeekFrom};
 
-use debar_image_decoding::{NoFingerprint, PictureFormat, PictureWork, Refusal, picture_fingerprint};
+use debar_image_decoding::{
+    NoFingerprint, PictureFormat, PictureWork, Refusal, picture_fingerprint,
+};
 use debar_matching::{ByteWork, PictureCounts, SetupWork};
 use debar_platform::input::{InputError, ObjectBytes};
 
@@ -31,7 +33,9 @@ pub enum WhyNoFingerprint {
 pub fn recognised_picture(object: &Object<'_>) -> Result<Option<PictureFormat>, InputError> {
     let length = object.length();
     let mut mark = [0_u8; MARK_LENGTH];
-    let readable = usize::try_from(length).unwrap_or(MARK_LENGTH).min(MARK_LENGTH);
+    let readable = usize::try_from(length)
+        .unwrap_or(MARK_LENGTH)
+        .min(MARK_LENGTH);
     let Some(mark) = mark.get_mut(..readable) else {
         return Ok(None);
     };
@@ -44,7 +48,10 @@ pub fn fingerprint_picture(
     format: PictureFormat,
     memory: Option<u64>,
 ) -> Result<PictureFingerprint, InputError> {
-    if matches!(format, PictureFormat::Jpeg | PictureFormat::Tiff | PictureFormat::Bmp) {
+    if matches!(
+        format,
+        PictureFormat::Jpeg | PictureFormat::Tiff | PictureFormat::Bmp
+    ) {
         return Ok(PictureFingerprint::NotMade(WhyNoFingerprint::NotBuilt));
     }
     let work = object.work();
@@ -57,16 +64,22 @@ pub fn fingerprint_picture(
         }
     }
     let mut reader = ObjectReader::new(object);
-    let outcome = picture_fingerprint(format, &mut reader, length, memory, |picture: PictureWork| {
-        work.charge_setup_within_the_budget(SetupWork::PictureFingerprint(PictureCounts {
-            decoded_pixels: picture.decoded_pixels,
-            picture_pixels: picture.picture_pixels,
-            rows: picture.rows,
-            shrinking_terms: picture.shrinking_terms,
-            kernel_evaluations: picture.kernel_evaluations,
-            profile_bytes_inflated: picture.inflated_bytes,
-        }))
-    });
+    let outcome = picture_fingerprint(
+        format,
+        &mut reader,
+        length,
+        memory,
+        |picture: PictureWork| {
+            work.charge_setup_within_the_budget(SetupWork::PictureFingerprint(PictureCounts {
+                decoded_pixels: picture.decoded_pixels,
+                picture_pixels: picture.picture_pixels,
+                rows: picture.rows,
+                shrinking_terms: picture.shrinking_terms,
+                kernel_evaluations: picture.kernel_evaluations,
+                profile_bytes_inflated: picture.inflated_bytes,
+            }))
+        },
+    );
     if let Some(error) = reader.first_error {
         return Err(error);
     }
@@ -74,7 +87,9 @@ pub fn fingerprint_picture(
         Ok(fingerprint) => Ok(PictureFingerprint::Made(fingerprint)),
         Err(NoFingerprint::Unpaid(error)) => Err(error),
         Err(NoFingerprint::Damaged) => Ok(PictureFingerprint::NotMade(WhyNoFingerprint::Damaged)),
-        Err(NoFingerprint::DecoderPanicked) => Ok(PictureFingerprint::NotMade(WhyNoFingerprint::DecoderPanicked)),
+        Err(NoFingerprint::DecoderPanicked) => Ok(PictureFingerprint::NotMade(
+            WhyNoFingerprint::DecoderPanicked,
+        )),
         Err(NoFingerprint::Refused(refusal)) => Ok(PictureFingerprint::NotMade(match refusal {
             Refusal::BeyondTheReferenceBound => WhyNoFingerprint::BeyondTheReferenceBound,
             Refusal::VariantNotRead => WhyNoFingerprint::VariantNotRead,
@@ -118,7 +133,9 @@ impl<'r, 'o> ObjectReader<'r, 'o> {
         let object = self.object;
         let position = self.position;
         let buffer = &mut self.buffer;
-        let read = object.work().uncharged_while(|| object.read_at(position, buffer));
+        let read = object
+            .work()
+            .uncharged_while(|| object.read_at(position, buffer));
         match read {
             Ok(()) => {
                 self.buffer_start = position;
@@ -153,7 +170,8 @@ impl BufRead for ObjectReader<'_, '_> {
             }
             self.refill()?;
         }
-        let from = usize::try_from(self.position.saturating_sub(self.buffer_start)).unwrap_or(usize::MAX);
+        let from =
+            usize::try_from(self.position.saturating_sub(self.buffer_start)).unwrap_or(usize::MAX);
         Ok(self.buffer.get(from..).unwrap_or_default())
     }
 

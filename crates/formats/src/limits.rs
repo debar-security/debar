@@ -37,6 +37,8 @@ pub enum Limit {
     TypeFindsLeftOut,
     ProgramWork,
     ProgramState,
+    PictureMemory,
+    PictureHashes,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

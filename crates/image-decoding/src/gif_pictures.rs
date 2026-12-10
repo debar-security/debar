@@ -46,7 +46,9 @@ pub(crate) fn gif_fingerprint<R: Read, E>(
 
     let mut options = DecodeOptions::new();
     options.set_color_output(ColorOutput::RGBA);
-    let mut decoder = options.read_info(reader).map_err(|_| NoFingerprint::Damaged)?;
+    let mut decoder = options
+        .read_info(reader)
+        .map_err(|_| NoFingerprint::Damaged)?;
     let screen = PictureSize {
         width: u32::from(decoder.width()),
         height: u32::from(decoder.height()),
@@ -140,7 +142,10 @@ pub(crate) fn gif_fingerprint<R: Read, E>(
     Ok(fingerprint_of(&shrinking.finish()))
 }
 
-fn fill_line<R: Read, E>(decoder: &mut Decoder<R>, line: &mut [u8]) -> Result<(), NoFingerprint<E>> {
+fn fill_line<R: Read, E>(
+    decoder: &mut Decoder<R>,
+    line: &mut [u8],
+) -> Result<(), NoFingerprint<E>> {
     line.fill(0);
     match decoder.fill_buffer(line) {
         Ok(true) => Ok(()),

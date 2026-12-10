@@ -134,7 +134,9 @@ fn most_open_at_once(spans: &[Span; SIDE]) -> (u64, u64) {
             .take(opening.saturating_add(1))
             .filter(|earlier| earlier.end > span.first);
         let rows = u64::try_from(open.clone().count()).unwrap_or(u64::MAX);
-        let weights = open.map(|earlier| earlier.length()).fold(0, u64::saturating_add);
+        let weights = open
+            .map(|earlier| earlier.length())
+            .fold(0, u64::saturating_add);
         most_rows = most_rows.max(rows);
         most_weights = most_weights.max(weights);
     }
@@ -227,7 +229,9 @@ impl ShrinkingPlan {
     pub(crate) fn weighted_terms(&self) -> u64 {
         total_length(&self.downward_spans)
             .saturating_mul(u64::from(self.size.width))
-            .saturating_add(total_length(&self.across_spans).saturating_mul(u64::from(SHRUNKEN_SIDE)))
+            .saturating_add(
+                total_length(&self.across_spans).saturating_mul(u64::from(SHRUNKEN_SIDE)),
+            )
     }
 
     pub(crate) fn kernel_evaluations(&self) -> u64 {
@@ -270,7 +274,10 @@ impl Shrinking {
         match self.plan.path {
             Path::Empty => {}
             Path::Copied => {
-                if let Some(target) = self.shrunken.get_mut(usize::try_from(row).unwrap_or(usize::MAX)) {
+                if let Some(target) = self
+                    .shrunken
+                    .get_mut(usize::try_from(row).unwrap_or(usize::MAX))
+                {
                     for (value, grey) in target.iter_mut().zip(grey) {
                         *value = *grey;
                     }
@@ -339,7 +346,9 @@ impl Shrinking {
         if self.plan.path == Path::Held {
             self.held = grey_picture;
         } else {
-            let width = usize::try_from(self.plan.size.width).unwrap_or(usize::MAX).max(1);
+            let width = usize::try_from(self.plan.size.width)
+                .unwrap_or(usize::MAX)
+                .max(1);
             for row in grey_picture.chunks_exact(width) {
                 self.take_row(row);
             }

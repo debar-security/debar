@@ -161,13 +161,48 @@ mod study_pictures {
     #[test]
     fn the_study_pattern_fingerprints_as_the_reference_does() {
         let cases = [
-            (96, 64, "5562bc796b835af2e63346f78ecad5dda958f72de5b50859174fa07d218c5512", 0xc2f9_d379_8329_8356_u64),
-            (1000, 700, "27e3dee6afb9ffad20b446a09063bc657810a9522b3f700783ea3aec65fdcd73", 0xc0ff_ea75_c400_d54d),
-            (32, 32, "275d27a8ab7d7d2aa7d2be82f3f0abfab629de9bbcf057d64a466bebd866e247", 0xc0b5_8537_ea62_ad5a),
-            (7, 5, "cb3609e57e2786306c26304aa6ecb6d36b6d3777c3f445ffec02809b68427bca", 0xc39f_bc41_9644_69ec),
-            (1, 1, "60864036ddf3136dc59ea0b425a9dea1d73ce6bca56a9d14e286a56b7f2b190c", 0x8000_0000_0000_0000),
-            (1, 200, "54cd7798fb4753839ab1abd6a29230e7e68b491bcf5f85186c90d182c59e2f85", 0x8080_8000_8000_8000),
-            (200, 1, "690c9a98fcbe29e03ea8989dac4a10c17262a51bc680c6b5db10ec14abb4d30d", 0xc000_0000_0000_0000),
+            (
+                96,
+                64,
+                "5562bc796b835af2e63346f78ecad5dda958f72de5b50859174fa07d218c5512",
+                0xc2f9_d379_8329_8356_u64,
+            ),
+            (
+                1000,
+                700,
+                "27e3dee6afb9ffad20b446a09063bc657810a9522b3f700783ea3aec65fdcd73",
+                0xc0ff_ea75_c400_d54d,
+            ),
+            (
+                32,
+                32,
+                "275d27a8ab7d7d2aa7d2be82f3f0abfab629de9bbcf057d64a466bebd866e247",
+                0xc0b5_8537_ea62_ad5a,
+            ),
+            (
+                7,
+                5,
+                "cb3609e57e2786306c26304aa6ecb6d36b6d3777c3f445ffec02809b68427bca",
+                0xc39f_bc41_9644_69ec,
+            ),
+            (
+                1,
+                1,
+                "60864036ddf3136dc59ea0b425a9dea1d73ce6bca56a9d14e286a56b7f2b190c",
+                0x8000_0000_0000_0000,
+            ),
+            (
+                1,
+                200,
+                "54cd7798fb4753839ab1abd6a29230e7e68b491bcf5f85186c90d182c59e2f85",
+                0x8080_8000_8000_8000,
+            ),
+            (
+                200,
+                1,
+                "690c9a98fcbe29e03ea8989dac4a10c17262a51bc680c6b5db10ec14abb4d30d",
+                0xc000_0000_0000_0000,
+            ),
         ];
         for (width, height, pattern_sha256, expected) in cases {
             for rows_arrive_in_order in [true, false] {

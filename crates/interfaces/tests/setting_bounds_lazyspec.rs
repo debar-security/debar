@@ -4944,7 +4944,7 @@ fn programs_named_unrun(report: &ScanReport) -> Vec<String> {
         .iter()
         .filter_map(|record| match &record.what {
             WhatWasNotScanned::SignatureProgram(program) => Some(program.clone()),
-            WhatWasNotScanned::Content(_) => None,
+            WhatWasNotScanned::Content(_) | WhatWasNotScanned::Fact(_) => None,
         })
         .collect()
 }

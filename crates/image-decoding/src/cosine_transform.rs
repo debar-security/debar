@@ -61,8 +61,10 @@ fn cosine_transform_32(samples: [f32; SIDE]) -> [f32; SIDE] {
         .zip(halves_high.iter_mut().rev())
         .zip(quarter_evens.iter_mut())
         .zip(quarter_odds.iter_mut().rev());
-    for (position, (((((bottom, top), half_bottom), half_top), twiddle), (((low, high), even), odd))) in
-        inputs.zip(outputs).enumerate()
+    for (
+        position,
+        (((((bottom, top), half_bottom), half_top), twiddle), (((low, high), even), odd)),
+    ) in inputs.zip(outputs).enumerate()
     {
         *low = top + bottom;
         *high = half_bottom + half_top;
@@ -256,7 +258,10 @@ mod tests {
         let transformed = doubled_cosine_transform(samples);
         let direct = direct_doubled_transform(samples);
         for (fast, slow) in transformed.iter().zip(direct.iter()) {
-            assert!((f64::from(*fast) - slow).abs() < 1e-4, "{fast} against {slow}");
+            assert!(
+                (f64::from(*fast) - slow).abs() < 1e-4,
+                "{fast} against {slow}"
+            );
         }
     }
 }

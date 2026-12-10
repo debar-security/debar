@@ -41,8 +41,9 @@ fn bits_above_the_median(low: &[f32; 64]) -> u64 {
     let mut sorted = *low;
     sorted.sort_by(f32::total_cmp);
     let median = (sorted[31] + sorted[32]) / 2.0;
-    low.iter()
-        .fold(0_u64, |bits, value| (bits << 1) | u64::from(*value > median))
+    low.iter().fold(0_u64, |bits, value| {
+        (bits << 1) | u64::from(*value > median)
+    })
 }
 
 #[cfg(test)]
@@ -61,8 +62,9 @@ mod tests {
 
     #[test]
     fn a_picture_varying_along_its_width_sets_bits_of_the_first_byte_only() {
-        let picture: ShrunkenPicture =
-            std::array::from_fn(|_| std::array::from_fn(|column| u8::try_from(column * 8).unwrap_or(0)));
+        let picture: ShrunkenPicture = std::array::from_fn(|_| {
+            std::array::from_fn(|column| u8::try_from(column * 8).unwrap_or(0))
+        });
         assert_eq!(fingerprint_of(&picture) & 0x00ff_ffff_ffff_ffff, 0);
     }
 }

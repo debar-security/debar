@@ -176,9 +176,15 @@ impl fmt::Display for DenyConfigurationNotToml {
 }
 
 enum Placement {
-    Layer { depth_from_top: usize },
-    Tool { may_use: &'static [&'static str] },
-    Part { may_use: &'static [&'static str] },
+    Layer {
+        depth_from_top: usize,
+    },
+    Tool {
+        may_use: &'static [&'static str],
+    },
+    Part {
+        may_use: &'static [&'static str],
+    },
     InsideALayer {
         used_only_by: &'static [&'static str],
         may_use: &'static [&'static str],

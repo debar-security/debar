@@ -4,6 +4,7 @@
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
     clippy::indexing_slicing,
+    clippy::too_many_lines,
     clippy::unwrap_used
 )]
 
@@ -22,7 +23,8 @@ fn pattern(width: u32, height: u32) -> Rows {
             (0..width)
                 .map(|x| {
                     let red = 127.5 + 127.5 * (f64::from(x) / f64::from(width.max(1)) * 6.0).sin();
-                    let green = 127.5 + 127.5 * (f64::from(y) / f64::from(height.max(1)) * 5.0).cos();
+                    let green =
+                        127.5 + 127.5 * (f64::from(y) / f64::from(height.max(1)) * 5.0).cos();
                     vec![red as u32, green as u32, (x * 7 + y * 13) % 256]
                 })
                 .collect()
@@ -35,7 +37,11 @@ fn crc32(bytes: &[u8]) -> u32 {
     for byte in bytes {
         crc ^= u32::from(*byte);
         for _ in 0..8 {
-            crc = if crc & 1 == 1 { (crc >> 1) ^ 0xedb8_8320 } else { crc >> 1 };
+            crc = if crc & 1 == 1 {
+                (crc >> 1) ^ 0xedb8_8320
+            } else {
+                crc >> 1
+            };
         }
     }
     !crc
@@ -61,7 +67,11 @@ fn chunk(kind: &[u8], data: &[u8]) -> Vec<u8> {
 
 fn stored_zlib(data: &[u8]) -> Vec<u8> {
     let mut out = vec![0x78, 0x01];
-    let blocks: Vec<&[u8]> = if data.is_empty() { vec![&[]] } else { data.chunks(65535).collect() };
+    let blocks: Vec<&[u8]> = if data.is_empty() {
+        vec![&[]]
+    } else {
+        data.chunks(65535).collect()
+    };
     for (index, block) in blocks.iter().enumerate() {
         out.push(u8::from(index == blocks.len() - 1));
         let length = block.len() as u16;
@@ -73,8 +83,15 @@ fn stored_zlib(data: &[u8]) -> Vec<u8> {
     out
 }
 
-const ADAM7: [(u32, u32, u32, u32); 7] =
-    [(8, 0, 8, 0), (8, 4, 8, 0), (4, 0, 8, 4), (4, 2, 4, 0), (2, 0, 4, 2), (2, 1, 2, 0), (1, 0, 2, 1)];
+const ADAM7: [(u32, u32, u32, u32); 7] = [
+    (8, 0, 8, 0),
+    (8, 4, 8, 0),
+    (4, 0, 8, 4),
+    (4, 2, 4, 0),
+    (2, 0, 4, 2),
+    (2, 1, 2, 0),
+    (1, 0, 2, 1),
+];
 
 fn pack_row(pixels: &[&Pixel], depth: u32) -> Vec<u8> {
     if depth >= 8 {
@@ -86,30 +103,48 @@ fn pack_row(pixels: &[&Pixel], depth: u32) -> Vec<u8> {
         }
         return out;
     }
-    let samples: Vec<u32> = pixels.iter().flat_map(|pixel| pixel.iter().copied()).collect();
+    let samples: Vec<u32> = pixels
+        .iter()
+        .flat_map(|pixel| pixel.iter().copied())
+        .collect();
     samples
         .chunks((8 / depth) as usize)
         .map(|group| {
             group
                 .iter()
                 .enumerate()
-                .fold(0_u8, |byte, (index, sample)| byte | (*sample << (8 - depth * (index as u32 + 1))) as u8)
+                .fold(0_u8, |byte, (index, sample)| {
+                    byte | (*sample << (8 - depth * (index as u32 + 1))) as u8
+                })
         })
         .collect()
 }
 
-fn png(width: u32, height: u32, colour: u8, depth: u32, rows: &Rows, interlaced: bool, before_data: &[u8]) -> Vec<u8> {
+fn png(
+    width: u32,
+    height: u32,
+    colour: u8,
+    depth: u32,
+    rows: &Rows,
+    interlaced: bool,
+    before_data: &[u8],
+) -> Vec<u8> {
     let mut raw = Vec::new();
     if interlaced {
         for (column_step, first_column, row_step, first_row) in ADAM7 {
-            let columns: Vec<u32> = (first_column..width).step_by(column_step as usize).collect();
+            let columns: Vec<u32> = (first_column..width)
+                .step_by(column_step as usize)
+                .collect();
             let lines: Vec<u32> = (first_row..height).step_by(row_step as usize).collect();
             if columns.is_empty() || lines.is_empty() {
                 continue;
             }
             for y in lines {
                 raw.push(0);
-                let pixels: Vec<&Pixel> = columns.iter().map(|x| &rows[y as usize][*x as usize]).collect();
+                let pixels: Vec<&Pixel> = columns
+                    .iter()
+                    .map(|x| &rows[y as usize][*x as usize])
+                    .collect();
                 raw.extend(pack_row(&pixels, depth));
             }
         }
@@ -207,14 +242,24 @@ fn gif_frame(out: &mut Vec<u8>, frame: &GifFrame<'_>, min_code_size: u32) {
     };
     let indices: Vec<u32> = order
         .iter()
-        .flat_map(|y| frame.rows[*y as usize][..usize::from(frame.width)].iter().copied())
+        .flat_map(|y| {
+            frame.rows[*y as usize][..usize::from(frame.width)]
+                .iter()
+                .copied()
+        })
         .collect();
     out.push(min_code_size as u8);
     out.extend(sub_blocks(&lzw(&indices, min_code_size)));
     out.push(0x3b);
 }
 
-fn gif(screen: (u16, u16), palette: &[[u8; 3]], frame: &GifFrame<'_>, version: &[u8], transparent: Option<u8>) -> Vec<u8> {
+fn gif(
+    screen: (u16, u16),
+    palette: &[[u8; 3]],
+    frame: &GifFrame<'_>,
+    version: &[u8],
+    transparent: Option<u8>,
+) -> Vec<u8> {
     let (mut out, size_bits) = gif_header(version, screen, palette);
     if let Some(index) = transparent {
         out.extend_from_slice(&[0x21, 0xf9, 0x04, 1, 0, 0, index, 0]);
@@ -224,28 +269,61 @@ fn gif(screen: (u16, u16), palette: &[[u8; 3]], frame: &GifFrame<'_>, version: &
 }
 
 fn grid(width: u32, height: u32, value: impl Fn(u32, u32) -> u32) -> Vec<Vec<u32>> {
-    (0..height).map(|y| (0..width).map(|x| value(x, y)).collect()).collect()
+    (0..height)
+        .map(|y| (0..width).map(|x| value(x, y)).collect())
+        .collect()
 }
 
 fn fixtures() -> BTreeMap<&'static str, Vec<u8>> {
     let rgb = pattern(96, 64);
     let mut files = BTreeMap::new();
     files.insert("png-rgb8-96x64.png", png(96, 64, 2, 8, &rgb, false, &[]));
-    files.insert("png-rgb8-interlaced-96x64.png", png(96, 64, 2, 8, &rgb, true, &[]));
-    files.insert("png-rgb8-interlaced-7x5.png", png(7, 5, 2, 8, &pattern(7, 5), true, &[]));
-    files.insert("png-rgb8-7x5.png", png(7, 5, 2, 8, &pattern(7, 5), false, &[]));
-    files.insert("png-rgb8-32x32.png", png(32, 32, 2, 8, &pattern(32, 32), false, &[]));
-    files.insert("png-rgb8-interlaced-32x32.png", png(32, 32, 2, 8, &pattern(32, 32), true, &[]));
+    files.insert(
+        "png-rgb8-interlaced-96x64.png",
+        png(96, 64, 2, 8, &rgb, true, &[]),
+    );
+    files.insert(
+        "png-rgb8-interlaced-7x5.png",
+        png(7, 5, 2, 8, &pattern(7, 5), true, &[]),
+    );
+    files.insert(
+        "png-rgb8-7x5.png",
+        png(7, 5, 2, 8, &pattern(7, 5), false, &[]),
+    );
+    files.insert(
+        "png-rgb8-32x32.png",
+        png(32, 32, 2, 8, &pattern(32, 32), false, &[]),
+    );
+    files.insert(
+        "png-rgb8-interlaced-32x32.png",
+        png(32, 32, 2, 8, &pattern(32, 32), true, &[]),
+    );
     let map = |change: &dyn Fn(u32, u32, &Pixel) -> Pixel| -> Rows {
         rgb.iter()
             .enumerate()
-            .map(|(y, row)| row.iter().enumerate().map(|(x, pixel)| change(x as u32, y as u32, pixel)).collect())
+            .map(|(y, row)| {
+                row.iter()
+                    .enumerate()
+                    .map(|(x, pixel)| change(x as u32, y as u32, pixel))
+                    .collect()
+            })
             .collect()
     };
-    files.insert("png-grey8-96x64.png", png(96, 64, 0, 8, &map(&|_, _, p| vec![p[0]]), false, &[]));
+    files.insert(
+        "png-grey8-96x64.png",
+        png(96, 64, 0, 8, &map(&|_, _, p| vec![p[0]]), false, &[]),
+    );
     files.insert(
         "png-grey16-96x64.png",
-        png(96, 64, 0, 16, &map(&|x, _, p| vec![(p[0] * 257 + (x * 97 % 251)).min(65535)]), false, &[]),
+        png(
+            96,
+            64,
+            0,
+            16,
+            &map(&|x, _, p| vec![(p[0] * 257 + (x * 97 % 251)).min(65535)]),
+            false,
+            &[],
+        ),
     );
     files.insert(
         "png-rgb16-96x64.png",
@@ -254,108 +332,333 @@ fn fixtures() -> BTreeMap<&'static str, Vec<u8>> {
             64,
             2,
             16,
-            &map(&|x, y, p| p.iter().map(|c| (c * 257 + (x * 31 + y * 17) % 257).min(65535)).collect()),
+            &map(&|x, y, p| {
+                p.iter()
+                    .map(|c| (c * 257 + (x * 31 + y * 17) % 257).min(65535))
+                    .collect()
+            }),
             false,
             &[],
         ),
     );
     files.insert(
         "png-rgba8-96x64.png",
-        png(96, 64, 6, 8, &map(&|x, y, p| vec![p[0], p[1], p[2], (x * y) % 256]), false, &[]),
+        png(
+            96,
+            64,
+            6,
+            8,
+            &map(&|x, y, p| vec![p[0], p[1], p[2], (x * y) % 256]),
+            false,
+            &[],
+        ),
     );
     files.insert(
         "png-grey-alpha16-96x64.png",
-        png(96, 64, 4, 16, &map(&|x, _, p| vec![p[1] * 257, (x * 1000) % 65536]), false, &[]),
+        png(
+            96,
+            64,
+            4,
+            16,
+            &map(&|x, _, p| vec![p[1] * 257, (x * 1000) % 65536]),
+            false,
+            &[],
+        ),
     );
-    let palette: Vec<u8> = (0..=255_u8).flat_map(|i| [i, 255 - i, i.wrapping_mul(7)]).collect();
+    let palette: Vec<u8> = (0..=255_u8)
+        .flat_map(|i| [i, 255 - i, i.wrapping_mul(7)])
+        .collect();
     let palette_chunk = chunk(b"PLTE", &palette);
-    let indexed: Rows = (0..64).map(|y| (0..96).map(|x| vec![(x * 3 + y * 5) % 256]).collect()).collect();
-    files.insert("png-palette-96x64.png", png(96, 64, 3, 8, &indexed, false, &palette_chunk));
+    let indexed: Rows = (0..64)
+        .map(|y| (0..96).map(|x| vec![(x * 3 + y * 5) % 256]).collect())
+        .collect();
+    files.insert(
+        "png-palette-96x64.png",
+        png(96, 64, 3, 8, &indexed, false, &palette_chunk),
+    );
     let mut with_transparency = palette_chunk.clone();
     with_transparency.extend(chunk(b"tRNS", &[0; 16]));
-    files.insert("png-palette-trns-96x64.png", png(96, 64, 3, 8, &indexed, false, &with_transparency));
-    let one_bit: Rows = (0..64).map(|y| (0..96).map(|x| vec![u32::from((x + y) % 3 == 0)]).collect()).collect();
-    files.insert("png-grey1-96x64.png", png(96, 64, 0, 1, &one_bit, false, &[]));
+    files.insert(
+        "png-palette-trns-96x64.png",
+        png(96, 64, 3, 8, &indexed, false, &with_transparency),
+    );
+    let one_bit: Rows = (0..64)
+        .map(|y| (0..96).map(|x| vec![u32::from((x + y) % 3 == 0)]).collect())
+        .collect();
+    files.insert(
+        "png-grey1-96x64.png",
+        png(96, 64, 0, 1, &one_bit, false, &[]),
+    );
     let mut profile_data = b"profile\x00\x00".to_vec();
     profile_data.extend(stored_zlib(&b"not a real profile".repeat(4)));
     let profile = chunk(b"iCCP", &profile_data);
-    files.insert("png-iccp-96x64.png", png(96, 64, 2, 8, &rgb, false, &profile));
-    files.insert("png-two-iccp-96x64.png", png(96, 64, 2, 8, &rgb, false, &[profile.clone(), profile].concat()));
+    files.insert(
+        "png-iccp-96x64.png",
+        png(96, 64, 2, 8, &rgb, false, &profile),
+    );
+    files.insert(
+        "png-two-iccp-96x64.png",
+        png(
+            96,
+            64,
+            2,
+            8,
+            &rgb,
+            false,
+            &[profile.clone(), profile].concat(),
+        ),
+    );
     let good = files["png-rgb8-96x64.png"].clone();
-    let idat = good.windows(4).position(|window| window == b"IDAT").unwrap();
+    let idat = good
+        .windows(4)
+        .position(|window| window == b"IDAT")
+        .unwrap();
     let idat_length = u32::from_be_bytes(good[idat - 4..idat].try_into().unwrap()) as usize;
-    files.insert("png-truncated-idat-96x64.png", good[..idat + 4 + idat_length / 2].to_vec());
-    let end = good.windows(4).position(|window| window == b"IEND").unwrap();
+    files.insert(
+        "png-truncated-idat-96x64.png",
+        good[..idat + 4 + idat_length / 2].to_vec(),
+    );
+    let end = good
+        .windows(4)
+        .position(|window| window == b"IEND")
+        .unwrap();
     files.insert("png-no-iend-96x64.png", good[..end - 4].to_vec());
 
-    let gif_palette: Vec<[u8; 3]> = (0..=255_u8).map(|i| [i, i.wrapping_mul(3), i.wrapping_mul(7)]).collect();
+    let gif_palette: Vec<[u8; 3]> = (0..=255_u8)
+        .map(|i| [i, i.wrapping_mul(3), i.wrapping_mul(7)])
+        .collect();
     let gif_rows = grid(96, 64, |x, y| (x * 5 + y * 3) % 256);
-    let whole = |interlaced| GifFrame { left: 0, top: 0, width: 96, height: 64, interlaced, rows: &gif_rows };
-    files.insert("gif-96x64.gif", gif((96, 64), &gif_palette, &whole(false), b"GIF89a", None));
-    files.insert("gif-interlaced-96x64.gif", gif((96, 64), &gif_palette, &whole(true), b"GIF89a", None));
-    files.insert("gif87a-96x64.gif", gif((96, 64), &gif_palette, &whole(false), b"GIF87a", None));
-    files.insert("gif-transparent-96x64.gif", gif((96, 64), &gif_palette, &whole(false), b"GIF89a", Some(5)));
+    let whole = |interlaced| GifFrame {
+        left: 0,
+        top: 0,
+        width: 96,
+        height: 64,
+        interlaced,
+        rows: &gif_rows,
+    };
+    files.insert(
+        "gif-96x64.gif",
+        gif((96, 64), &gif_palette, &whole(false), b"GIF89a", None),
+    );
+    files.insert(
+        "gif-interlaced-96x64.gif",
+        gif((96, 64), &gif_palette, &whole(true), b"GIF89a", None),
+    );
+    files.insert(
+        "gif87a-96x64.gif",
+        gif((96, 64), &gif_palette, &whole(false), b"GIF87a", None),
+    );
+    files.insert(
+        "gif-transparent-96x64.gif",
+        gif((96, 64), &gif_palette, &whole(false), b"GIF89a", Some(5)),
+    );
     let small = grid(40, 30, |x, y| (x * 11 + y * 7) % 256);
-    let small_frame = |interlaced| GifFrame { left: 10, top: 7, width: 40, height: 30, interlaced, rows: &small };
-    files.insert("gif-small-frame-96x64.gif", gif((96, 64), &gif_palette, &small_frame(false), b"GIF89a", None));
+    let small_frame = |interlaced| GifFrame {
+        left: 10,
+        top: 7,
+        width: 40,
+        height: 30,
+        interlaced,
+        rows: &small,
+    };
+    files.insert(
+        "gif-small-frame-96x64.gif",
+        gif((96, 64), &gif_palette, &small_frame(false), b"GIF89a", None),
+    );
     files.insert(
         "gif-small-frame-interlaced-96x64.gif",
         gif((96, 64), &gif_palette, &small_frame(true), b"GIF89a", None),
     );
     let past = grid(50, 40, |x, y| (x * 13 + y * 3) % 256);
-    let past_frame = GifFrame { left: 40, top: 30, width: 50, height: 40, interlaced: false, rows: &past };
-    files.insert("gif-frame-past-screen-64x48.gif", gif((64, 48), &gif_palette, &past_frame, b"GIF89a", None));
+    let past_frame = GifFrame {
+        left: 40,
+        top: 30,
+        width: 50,
+        height: 40,
+        interlaced: false,
+        rows: &past,
+    };
+    files.insert(
+        "gif-frame-past-screen-64x48.gif",
+        gif((64, 48), &gif_palette, &past_frame, b"GIF89a", None),
+    );
     let short_palette: Vec<[u8; 3]> = (0..16_u8).map(|i| [i * 16, 255 - i * 16, i * 8]).collect();
     let wide = grid(96, 64, |x, y| (x + y) % 32);
     let (mut outside, _) = gif_header(b"GIF89a", (96, 64), &short_palette);
     gif_frame(
         &mut outside,
-        &GifFrame { left: 0, top: 0, width: 96, height: 64, interlaced: false, rows: &wide },
+        &GifFrame {
+            left: 0,
+            top: 0,
+            width: 96,
+            height: 64,
+            interlaced: false,
+            rows: &wide,
+        },
         5,
     );
     files.insert("gif-outside-palette-96x64.gif", outside);
     let whole_gif = files["gif-96x64.gif"].clone();
-    files.insert("gif-truncated-96x64.gif", whole_gif[..whole_gif.len() * 2 / 3].to_vec());
+    files.insert(
+        "gif-truncated-96x64.gif",
+        whole_gif[..whole_gif.len() * 2 / 3].to_vec(),
+    );
     files
 }
 
 const REFERENCE: [(&str, &str, Option<u64>); 27] = [
-    ("gif-96x64.gif", "28ffc38817477800f37b6392eaf407f7fd77c6237c19dc9aaa8868761ad2f023", Some(0xf0a7_0eb8_0155_df55)),
-    ("gif-frame-past-screen-64x48.gif", "73e2b57b6768709262030f7350d5ac150f6fd1283027448c3598e6cec034f654", Some(0xb649_b6a5_4ab4_b44b)),
-    ("gif-interlaced-96x64.gif", "cea37a6d2b3f5d401b360e13ac8e53ea863ba97ba3c8b12bfbbca31aa124711a", Some(0xf0a7_0eb8_0155_df55)),
-    ("gif-outside-palette-96x64.gif", "4a3848034699042b97e0c210e98507cd5a7e3508c85527db8af28ec343e0c49c", Some(0xd523_7ca3_5654_7c54)),
-    ("gif-small-frame-96x64.gif", "4f1290d3c4313346f6a7df696cc581db8d4358bef8f26ad1c27bfb9678265b55", Some(0xc0c0_3b3f_363c_3b39)),
-    ("gif-small-frame-interlaced-96x64.gif", "862faf0999b2fe4125c058786243d94280213472b827835c89c1492987617215", Some(0xc0c0_3b3f_363c_3b39)),
-    ("gif-transparent-96x64.gif", "7fd34a4fbdf070023306a750704cf891dd135000e3ab0b5f7e838213368a3f7e", Some(0xf0a7_0eb8_0155_df55)),
-    ("gif-truncated-96x64.gif", "faf1b9b6897e8a6ff495e88cd170b4d3c45b3454790bd72b94c6fe6791ed5370", None),
-    ("gif87a-96x64.gif", "2dac0e07147729f5cd86e378b53937bcba67a9714f4a85ae3c503c232e8db05b", Some(0xf0a7_0eb8_0155_df55)),
-    ("png-grey-alpha16-96x64.png", "be473e1faf3918120f5f328472ac177d70206f77d0c5fe75dbc02557bd2bb1d0", Some(0x8080_8000_8000_8000)),
-    ("png-grey1-96x64.png", "df8ebc207b8a6f3cf56470452ea6ea0544fd0bf7748bfe076d657df46a11b3eb", Some(0xff00_ff00_ff00_ff00)),
-    ("png-grey16-96x64.png", "de6dd1fe26e9337d2b1950c325c0feea6c0095d1610b79d0f9f8614b516c492d", Some(0xc000_0000_0000_0000)),
-    ("png-grey8-96x64.png", "fcf11712ceae5afa105af1f19643f48eed907546bacead3b463702904c063b95", Some(0xc000_0000_0000_0000)),
-    ("png-iccp-96x64.png", "cefbc995a4c86b64077b844be9f604c8f8ec22e7184bc0b0c7dfd1738d1e8789", Some(0xc2f9_d379_8329_8356)),
-    ("png-no-iend-96x64.png", "8877f51074aa408e770ff3b3d1bfbd6fc346d80e51cad4214b96becd5e11ae85", None),
-    ("png-palette-96x64.png", "2a98d23126768d5d959369e0776d8937e3ba505b4dc6485ba060f161c1ebe99f", Some(0xedb4_e84a_0dd8_13ab)),
-    ("png-palette-trns-96x64.png", "e783057f088cf9bb4d2bb11564127397b03c92a797516c0713a758435ec5992e", Some(0xedb4_e84a_0dd8_13ab)),
-    ("png-rgb16-96x64.png", "af6ebd0859849c8ba4960edf7adf4b902ccd54cf20d5d2929663a9550b781f78", Some(0xc2f9_d379_8329_8356)),
-    ("png-rgb8-32x32.png", "8dd6d3515f39dd9d53e3dd856a68316e61fbd65b7628ae2ab71a6e0263604711", Some(0xc0b5_8537_ea62_ad5a)),
-    ("png-rgb8-7x5.png", "4c183b0a3d57a6a6b041a91f774c373cc5ad0093017f9de075af4509dc28c973", Some(0xc39f_bc41_9644_69ec)),
-    ("png-rgb8-96x64.png", "b0c38b74d8e918ae1f69b3cf7e1e4fa91a9ab2248d10656f7e9129ad4ce09c06", Some(0xc2f9_d379_8329_8356)),
-    ("png-rgb8-interlaced-32x32.png", "5dfbfb0e135104e4fcdc7b9504c0e77daf53dcf1c17cf549ca409d1d58f1fdf5", Some(0xc0b5_8537_ea62_ad5a)),
-    ("png-rgb8-interlaced-7x5.png", "5c4615180e44cb9410f62f7bb523b27fbf6d38779627cff360067f71154af731", Some(0xc39f_bc41_9644_69ec)),
-    ("png-rgb8-interlaced-96x64.png", "2871928ba698d5853eb53c6885fe3cc67c10fb6d8d0b0770213fafcce71f8c7f", Some(0xc2f9_d379_8329_8356)),
-    ("png-rgba8-96x64.png", "793624bdf035d6c8b4acd13579a66b8c14f19e0a321e1a2386b07c98b805a13c", Some(0xc2f9_d379_8329_8356)),
-    ("png-truncated-idat-96x64.png", "c643c8ffc8d6157a87d0d0ec7ff4770f294c9688fa958df19430fae23e9deaaa", None),
-    ("png-two-iccp-96x64.png", "9e3df12a93f8a0fadf969de0438b96ab3dec106a6ad62f42212e8856b2b60d75", Some(0xc2f9_d379_8329_8356)),
+    (
+        "gif-96x64.gif",
+        "28ffc38817477800f37b6392eaf407f7fd77c6237c19dc9aaa8868761ad2f023",
+        Some(0xf0a7_0eb8_0155_df55),
+    ),
+    (
+        "gif-frame-past-screen-64x48.gif",
+        "73e2b57b6768709262030f7350d5ac150f6fd1283027448c3598e6cec034f654",
+        Some(0xb649_b6a5_4ab4_b44b),
+    ),
+    (
+        "gif-interlaced-96x64.gif",
+        "cea37a6d2b3f5d401b360e13ac8e53ea863ba97ba3c8b12bfbbca31aa124711a",
+        Some(0xf0a7_0eb8_0155_df55),
+    ),
+    (
+        "gif-outside-palette-96x64.gif",
+        "4a3848034699042b97e0c210e98507cd5a7e3508c85527db8af28ec343e0c49c",
+        Some(0xd523_7ca3_5654_7c54),
+    ),
+    (
+        "gif-small-frame-96x64.gif",
+        "4f1290d3c4313346f6a7df696cc581db8d4358bef8f26ad1c27bfb9678265b55",
+        Some(0xc0c0_3b3f_363c_3b39),
+    ),
+    (
+        "gif-small-frame-interlaced-96x64.gif",
+        "862faf0999b2fe4125c058786243d94280213472b827835c89c1492987617215",
+        Some(0xc0c0_3b3f_363c_3b39),
+    ),
+    (
+        "gif-transparent-96x64.gif",
+        "7fd34a4fbdf070023306a750704cf891dd135000e3ab0b5f7e838213368a3f7e",
+        Some(0xf0a7_0eb8_0155_df55),
+    ),
+    (
+        "gif-truncated-96x64.gif",
+        "faf1b9b6897e8a6ff495e88cd170b4d3c45b3454790bd72b94c6fe6791ed5370",
+        None,
+    ),
+    (
+        "gif87a-96x64.gif",
+        "2dac0e07147729f5cd86e378b53937bcba67a9714f4a85ae3c503c232e8db05b",
+        Some(0xf0a7_0eb8_0155_df55),
+    ),
+    (
+        "png-grey-alpha16-96x64.png",
+        "be473e1faf3918120f5f328472ac177d70206f77d0c5fe75dbc02557bd2bb1d0",
+        Some(0x8080_8000_8000_8000),
+    ),
+    (
+        "png-grey1-96x64.png",
+        "df8ebc207b8a6f3cf56470452ea6ea0544fd0bf7748bfe076d657df46a11b3eb",
+        Some(0xff00_ff00_ff00_ff00),
+    ),
+    (
+        "png-grey16-96x64.png",
+        "de6dd1fe26e9337d2b1950c325c0feea6c0095d1610b79d0f9f8614b516c492d",
+        Some(0xc000_0000_0000_0000),
+    ),
+    (
+        "png-grey8-96x64.png",
+        "fcf11712ceae5afa105af1f19643f48eed907546bacead3b463702904c063b95",
+        Some(0xc000_0000_0000_0000),
+    ),
+    (
+        "png-iccp-96x64.png",
+        "cefbc995a4c86b64077b844be9f604c8f8ec22e7184bc0b0c7dfd1738d1e8789",
+        Some(0xc2f9_d379_8329_8356),
+    ),
+    (
+        "png-no-iend-96x64.png",
+        "8877f51074aa408e770ff3b3d1bfbd6fc346d80e51cad4214b96becd5e11ae85",
+        None,
+    ),
+    (
+        "png-palette-96x64.png",
+        "2a98d23126768d5d959369e0776d8937e3ba505b4dc6485ba060f161c1ebe99f",
+        Some(0xedb4_e84a_0dd8_13ab),
+    ),
+    (
+        "png-palette-trns-96x64.png",
+        "e783057f088cf9bb4d2bb11564127397b03c92a797516c0713a758435ec5992e",
+        Some(0xedb4_e84a_0dd8_13ab),
+    ),
+    (
+        "png-rgb16-96x64.png",
+        "af6ebd0859849c8ba4960edf7adf4b902ccd54cf20d5d2929663a9550b781f78",
+        Some(0xc2f9_d379_8329_8356),
+    ),
+    (
+        "png-rgb8-32x32.png",
+        "8dd6d3515f39dd9d53e3dd856a68316e61fbd65b7628ae2ab71a6e0263604711",
+        Some(0xc0b5_8537_ea62_ad5a),
+    ),
+    (
+        "png-rgb8-7x5.png",
+        "4c183b0a3d57a6a6b041a91f774c373cc5ad0093017f9de075af4509dc28c973",
+        Some(0xc39f_bc41_9644_69ec),
+    ),
+    (
+        "png-rgb8-96x64.png",
+        "b0c38b74d8e918ae1f69b3cf7e1e4fa91a9ab2248d10656f7e9129ad4ce09c06",
+        Some(0xc2f9_d379_8329_8356),
+    ),
+    (
+        "png-rgb8-interlaced-32x32.png",
+        "5dfbfb0e135104e4fcdc7b9504c0e77daf53dcf1c17cf549ca409d1d58f1fdf5",
+        Some(0xc0b5_8537_ea62_ad5a),
+    ),
+    (
+        "png-rgb8-interlaced-7x5.png",
+        "5c4615180e44cb9410f62f7bb523b27fbf6d38779627cff360067f71154af731",
+        Some(0xc39f_bc41_9644_69ec),
+    ),
+    (
+        "png-rgb8-interlaced-96x64.png",
+        "2871928ba698d5853eb53c6885fe3cc67c10fb6d8d0b0770213fafcce71f8c7f",
+        Some(0xc2f9_d379_8329_8356),
+    ),
+    (
+        "png-rgba8-96x64.png",
+        "793624bdf035d6c8b4acd13579a66b8c14f19e0a321e1a2386b07c98b805a13c",
+        Some(0xc2f9_d379_8329_8356),
+    ),
+    (
+        "png-truncated-idat-96x64.png",
+        "c643c8ffc8d6157a87d0d0ec7ff4770f294c9688fa958df19430fae23e9deaaa",
+        None,
+    ),
+    (
+        "png-two-iccp-96x64.png",
+        "9e3df12a93f8a0fadf969de0438b96ab3dec106a6ad62f42212e8856b2b60d75",
+        Some(0xc2f9_d379_8329_8356),
+    ),
 ];
 
 fn sha256_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes).iter().fold(String::new(), |hex, byte| hex + &format!("{byte:02x}"))
+    Sha256::digest(bytes)
+        .iter()
+        .fold(String::new(), |hex, byte| hex + &format!("{byte:02x}"))
 }
 
 fn fingerprint(bytes: &[u8], memory: Option<u64>) -> Result<u64, NoFingerprint<()>> {
     let format = PictureFormat::recognised(bytes.len() as u64, bytes).unwrap();
-    picture_fingerprint(format, Cursor::new(bytes), bytes.len() as u64, memory, |_: PictureWork| Ok(()))
+    picture_fingerprint(
+        format,
+        Cursor::new(bytes),
+        bytes.len() as u64,
+        memory,
+        |_: PictureWork| Ok(()),
+    )
 }
 
 #[test]
@@ -364,17 +667,33 @@ fn every_fixture_gives_the_reference_result() {
     assert_eq!(files.len(), REFERENCE.len());
     for (name, sha256, expected) in REFERENCE {
         let bytes = &files[name];
-        assert_eq!(sha256_hex(bytes), sha256, "{name} is not the study's fixture");
+        assert_eq!(
+            sha256_hex(bytes),
+            sha256,
+            "{name} is not the study's fixture"
+        );
         let found = fingerprint(bytes, Some(2 << 30)).ok();
-        assert_eq!(found.map(|hash| format!("{hash:016x}")), expected.map(|hash| format!("{hash:016x}")), "{name}");
+        assert_eq!(
+            found.map(|hash| format!("{hash:016x}")),
+            expected.map(|hash| format!("{hash:016x}")),
+            "{name}"
+        );
     }
 }
 
 #[test]
 fn a_damaged_picture_is_named_as_damage() {
     let files = fixtures();
-    for name in ["png-truncated-idat-96x64.png", "png-no-iend-96x64.png", "gif-truncated-96x64.gif"] {
-        assert_eq!(fingerprint(&files[name], None), Err(NoFingerprint::Damaged), "{name}");
+    for name in [
+        "png-truncated-idat-96x64.png",
+        "png-no-iend-96x64.png",
+        "gif-truncated-96x64.gif",
+    ] {
+        assert_eq!(
+            fingerprint(&files[name], None),
+            Err(NoFingerprint::Damaged),
+            "{name}"
+        );
     }
 }
 
@@ -393,7 +712,12 @@ fn a_picture_needing_more_memory_than_allowed_is_refused_before_decoding() {
             Ok(())
         },
     );
-    assert_eq!(refused, Err(NoFingerprint::Refused(debar_image_decoding::Refusal::MemoryLimit)));
+    assert_eq!(
+        refused,
+        Err(NoFingerprint::Refused(
+            debar_image_decoding::Refusal::MemoryLimit
+        ))
+    );
     assert!(!charged);
 }
 
@@ -401,6 +725,12 @@ fn a_picture_needing_more_memory_than_allowed_is_refused_before_decoding() {
 fn an_unpaid_picture_is_not_decoded() {
     let files = fixtures();
     let bytes = &files["gif-96x64.gif"];
-    let refused = picture_fingerprint(PictureFormat::Gif, Cursor::new(bytes), bytes.len() as u64, None, |_| Err("spent"));
+    let refused = picture_fingerprint(
+        PictureFormat::Gif,
+        Cursor::new(bytes),
+        bytes.len() as u64,
+        None,
+        |_| Err("spent"),
+    );
     assert_eq!(refused, Err(NoFingerprint::Unpaid("spent")));
 }

@@ -54,6 +54,7 @@ mod zip;
 pub use arj_main_header::starts_with_an_arj_main_header;
 pub use byte_store::{ByteStore, Production, StoreError, StoreFault};
 pub use context::{ContextOfTheObject, LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext, PartOutcome};
+pub use debar_image_decoding::PictureFormat;
 pub use decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
 pub use decoder_history::DecoderHistoryHeld;
 pub use deflate_decoder::{DeflateDecoded, DeflateDecoder, DeflateStop};
@@ -72,7 +73,6 @@ pub use module::{
     AfterTheEntry, ContainerEntry, FeatureSwitch, FormatModule, HeaderCheck, ModuleError,
     ModuleOutput, Part, PartBytes, PartRole, PartSource, Stage,
 };
-pub use debar_image_decoding::PictureFormat;
 pub use object::Object;
 pub use picture_fingerprint::{
     PictureFingerprint, WhyNoFingerprint, fingerprint_picture, recognised_picture,

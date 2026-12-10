@@ -44,6 +44,8 @@ pub enum NotScannedCause {
     Encrypted,
     Limit,
     ProgramFault,
+    Damage,
+    Unsupported,
 }
 
 impl NotScannedCause {
@@ -53,6 +55,8 @@ impl NotScannedCause {
             debar_scan::NotScannedCause::Encrypted => Self::Encrypted,
             debar_scan::NotScannedCause::Limit => Self::Limit,
             debar_scan::NotScannedCause::ProgramFault => Self::ProgramFault,
+            debar_scan::NotScannedCause::Damage => Self::Damage,
+            debar_scan::NotScannedCause::Unsupported => Self::Unsupported,
         }
     }
 
@@ -63,6 +67,8 @@ impl NotScannedCause {
             Self::Encrypted => "encrypted",
             Self::Limit => "limit",
             Self::ProgramFault => "program-fault",
+            Self::Damage => "damage",
+            Self::Unsupported => "unsupported",
         }
     }
 }
@@ -71,6 +77,7 @@ impl NotScannedCause {
 pub enum WhatWasNotScanned {
     Content(&'static str),
     SignatureProgram(String),
+    Fact(&'static str),
 }
 
 impl WhatWasNotScanned {
@@ -80,6 +87,7 @@ impl WhatWasNotScanned {
             debar_scan::WhatWasNotScanned::SignatureProgram(program) => {
                 Self::SignatureProgram(program.clone())
             }
+            debar_scan::WhatWasNotScanned::Fact(fact) => Self::Fact(fact),
         }
     }
 
@@ -88,6 +96,7 @@ impl WhatWasNotScanned {
         match self {
             Self::Content(what) => what,
             Self::SignatureProgram(_) => "signature-program",
+            Self::Fact(_) => "fact",
         }
     }
 }
@@ -452,6 +461,8 @@ fn setting_bounding(limit: Limit) -> Option<String> {
         Limit::HeldTypeFinds => SettingId::HeldTypeFinds,
         Limit::ProgramWork => SettingId::ProgramWork,
         Limit::ProgramState => SettingId::ProgramState,
+        Limit::PictureMemory => SettingId::PictureMemory,
+        Limit::PictureHashes => SettingId::PictureHashes,
         Limit::LargestDecodedFolder
         | Limit::UndecodedCompression
         | Limit::NotBuilt
@@ -714,7 +725,9 @@ fn write_not_scanned(line: &mut String, not_scanned: &[NotScanned]) {
                     setting.as_deref().unwrap_or(limit).to_owned()
                 }
                 NotScanned::Content { what, .. } => match what {
-                    WhatWasNotScanned::Content(content) => (*content).to_owned(),
+                    WhatWasNotScanned::Content(content) | WhatWasNotScanned::Fact(content) => {
+                        (*content).to_owned()
+                    }
                     WhatWasNotScanned::SignatureProgram(program) => {
                         format!("{} {}", what.name(), escaped_for_text(program))
                     }
@@ -745,6 +758,9 @@ fn finding_records(not_scanned: &[NotScanned]) -> Value {
                             WhatWasNotScanned::Content(_) => {}
                             WhatWasNotScanned::SignatureProgram(program) => {
                                 entry.insert("program".to_owned(), json!(program));
+                            }
+                            WhatWasNotScanned::Fact(fact) => {
+                                entry.insert("fact".to_owned(), json!(fact));
                             }
                         }
                         entry.insert("cause".to_owned(), json!(cause.name()));

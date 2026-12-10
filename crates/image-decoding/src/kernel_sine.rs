@@ -108,7 +108,10 @@ mod tests {
 
     #[test]
     fn a_sample_of_kernel_arguments_gives_the_reference_sine() {
-        assert_eq!(reference_ordered_hash(4099), (532_819, 0xd3fb_89a5_f894_0939));
+        assert_eq!(
+            reference_ordered_hash(4099),
+            (532_819, 0xd3fb_89a5_f894_0939)
+        );
     }
 
     #[test]

@@ -2916,6 +2916,20 @@ impl Selected<'_> {
     }
 }
 
+pub fn selection_tests_picture_fingerprints(
+    image: &Image<'_>,
+    selection: GroupSelection,
+) -> Result<bool, PatternScanError> {
+    Ok(selected_groups(image, selection)?
+        .groups
+        .iter()
+        .any(|(_, _, _, plug_ins)| {
+            plug_ins
+                .as_ref()
+                .is_some_and(|plug_ins| plug_ins.image_hash_count() > 0)
+        }))
+}
+
 fn selected_groups<'m>(
     image: &Image<'m>,
     selection: GroupSelection,
