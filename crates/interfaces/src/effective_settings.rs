@@ -11,8 +11,8 @@ use debar_platform::filesystem::{BoundedReadError, read_file_of_at_most};
 use debar_platform::mapped_file::{DeclaredLength, MappingRules};
 use debar_platform::threads::{ThreadCount, cores_available};
 use debar_scan::{
-    Facts, Limits, Matching, ObjectSteps, ScanSettings, ScanTime, SignaturePrograms, SpillSpace,
-    UnsignedPrograms,
+    Facts, Limits, Matching, ObjectSteps, ReadAhead, ScanSettings, ScanTime, SignaturePrograms,
+    SpillSpace, UnsignedPrograms,
 };
 use debar_updater::UpdateSettings;
 use sha2::{Digest as _, Sha256};
@@ -137,6 +137,7 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | SettingId::WaitingCandidates
             | SettingId::HeldTypeFinds
             | SettingId::ProducedBytes
+            | SettingId::ReadAhead
             | SettingId::Decoder
             | SettingId::EveryMatch
             | SettingId::PotentiallyUnwanted
@@ -243,6 +244,7 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
             | SettingId::WaitingCandidates
             | SettingId::HeldTypeFinds
             | SettingId::ProducedBytes
+            | SettingId::ReadAhead
             | SettingId::Decoder
             | SettingId::EveryMatch
             | SettingId::PotentiallyUnwanted
@@ -830,6 +832,11 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             limits.most_produced_bytes_held = amount.limit();
         }
         (SettingId::SpillSpace, Value::SpillSpace(space)) => limits.spill_space = space,
+        (SettingId::ReadAhead, Value::Amount(amount)) => {
+            if let Some(read_ahead) = amount.limit().and_then(ReadAhead::new) {
+                limits.read_ahead = read_ahead;
+            }
+        }
         (SettingId::Decoder, Value::Amount(amount)) => {
             if let Some(largest) = amount.limit() {
                 limits.largest_decoder_history = largest;
@@ -897,6 +904,7 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | SettingId::WaitingCandidates
             | SettingId::HeldTypeFinds
             | SettingId::ProducedBytes
+            | SettingId::ReadAhead
             | SettingId::Decoder
             | SettingId::EveryMatch
             | SettingId::PotentiallyUnwanted
@@ -949,7 +957,7 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::setting_values::Amount;
+    use crate::setting_values::{Amount, Kind};
 
     #[test]
     fn the_default_settings_are_the_scan_core_s_defaults() {
@@ -974,9 +982,12 @@ mod tests {
             let name = entry.setting.name();
             entry.value = match entry.value.clone() {
                 Value::Switch(on) => Value::Switch(!on),
-                Value::Amount(Amount::Bounded(amount)) => {
-                    Value::Amount(Amount::Bounded(amount.checked_sub(1).unwrap()))
-                }
+                Value::Amount(Amount::Bounded(amount)) => match entry.setting.kind {
+                    Kind::SizeOfAtLeast { .. } => {
+                        Value::Amount(Amount::Bounded(amount.checked_add(1).unwrap()))
+                    }
+                    _ => Value::Amount(Amount::Bounded(amount.checked_sub(1).unwrap())),
+                },
                 Value::Amount(Amount::Unbounded) => Value::Amount(Amount::Bounded(1)),
                 Value::Count(count) => Value::Count(count.checked_sub(1).unwrap()),
                 Value::Depth(level) => Value::Depth(crate::setting_values::Level::of(

@@ -2,8 +2,8 @@ use std::fmt;
 use std::sync::Arc;
 
 use debar_formats::{DEFAULT_DEEPEST_RTF_OBJECT_DATA, LARGEST_WRITE_PAST_A_LIMIT};
-use debar_matching::{HashSettings, MatchingBounds, UnwantedCategories};
-use debar_platform::spill::{SLOTS_PER_STEP, STEP_BYTES};
+use debar_matching::{HashSettings, MatchingBounds, TOUCH_MODEL_BYTES, UnwantedCategories};
+use debar_platform::spill::{PAGE_BYTES, SLOTS_PER_STEP, STEP_BYTES};
 
 use crate::byte_store::{CHUNK_LENGTH, KeptBytesSettings};
 use crate::process_spill::ProcessSpill;
@@ -47,6 +47,36 @@ impl DeepestLevel {
     #[must_use]
     pub const fn level(self) -> u32 {
         self.0
+    }
+}
+
+pub const DEFAULT_READ_AHEAD: ReadAhead = ReadAhead(TOUCH_MODEL_BYTES);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReadAhead(u64);
+
+impl ReadAhead {
+    pub const LEAST: u64 = TOUCH_MODEL_BYTES;
+
+    #[must_use]
+    pub const fn new(bytes: u64) -> Option<Self> {
+        if bytes < Self::LEAST {
+            return None;
+        }
+        Some(Self(bytes))
+    }
+
+    #[must_use]
+    pub const fn bytes(self) -> u64 {
+        self.0
+    }
+
+    pub(crate) fn pages(self) -> usize {
+        let pages = u64::try_from(PAGE_BYTES)
+            .ok()
+            .and_then(|page| self.0.checked_div(page))
+            .unwrap_or(0);
+        usize::try_from(pages).unwrap_or(usize::MAX)
     }
 }
 
@@ -112,6 +142,7 @@ pub struct Limits {
     pub largest_page_without_tags: Option<u64>,
     pub largest_text_normalised: Option<u64>,
     pub most_produced_bytes_held: Option<u64>,
+    pub read_ahead: ReadAhead,
     pub spill_space: SpillSpace,
     pub largest_decoder_history: u64,
     pub most_uncounted_module_outputs: u64,
@@ -138,6 +169,7 @@ impl Default for Limits {
             largest_page_without_tags: Some(DEFAULT_LARGEST_PAGE_WITHOUT_TAGS),
             largest_text_normalised: Some(DEFAULT_LARGEST_TEXT_NORMALISED),
             most_produced_bytes_held: Some(DEFAULT_MOST_PRODUCED_BYTES_HELD),
+            read_ahead: DEFAULT_READ_AHEAD,
             spill_space: SpillSpace::OneScansWorstCase,
             largest_decoder_history: DEFAULT_LARGEST_DECODER_HISTORY,
             most_uncounted_module_outputs: DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS,
@@ -206,6 +238,7 @@ impl<'s> ScanSettings<'s> {
             most_held: self.limits.most_produced_bytes_held,
             kept_bound: self.kept_bound(),
             refused_past: self.extent_the_spill_space_keeps(),
+            pages_kept_open: self.limits.read_ahead.pages(),
         }
     }
 

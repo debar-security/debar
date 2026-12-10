@@ -73,6 +73,13 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 - A scan that spills nothing is charged as if there were no spill.
 - 136 units take at least as long as opening a page from the spill took on the x86_64 and arm64 machines measured, so a scan made wholly of reads from the spill there reaches its time limit within twice the limit in wall-clock time.
 
+## memory.read-ahead Keeps Open Every Spilled Page The Touch Model Holds
+
+- `memory.read-ahead` is the most bytes of pages opened from the spill that a scan keeps open, the least recently used given up first.
+- Its default is the touch model's 1,024 pages of 4 KiB, 4 MiB; a smaller value, or `unbounded`, is refused.
+- A gzip file holding a ZIP whose stored member is 3 MiB, its decompressed content spilled at `memory.produced-bytes` `0B`, opens each spilled page from the spill once, though the scan reads it as the ZIP and again as the member.
+- At a larger value that scan gives the same detections and is charged the same work.
+
 ## memory.produced-bytes At 0B Lets A Scan's Observer Start Or Wait For Another Scan That Spills
 
 - A scan never waits for another scan to spill or to end.

@@ -13,6 +13,7 @@ use debar_matching::{UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL, WorkMeter};
 use debar_platform::threads::{ThreadCount, each_in_parallel};
 
 use crate::process_spill::ProcessSpill;
+use crate::settings::DEFAULT_READ_AHEAD;
 use debar_formats::{ByteStore, Limit, ProducedBytesHeld, StoreError, StoreFault};
 use debar_platform::input::ObjectBytes;
 use debar_platform::spill::{KeyPagesError, SpillSetupError};
@@ -41,6 +42,7 @@ fn kept_within(most_held: u64, spill: Arc<ProcessSpill>) -> (KeptBytes, Produced
             most_held: Some(most_held),
             kept_bound: None,
             refused_past: None,
+            pages_kept_open: DEFAULT_READ_AHEAD.pages(),
         },
         &held,
         WorkMeter::unlimited(),
@@ -145,6 +147,7 @@ fn each_page_read_back_from_the_spill_is_charged_once_while_it_stays_open() {
             most_held: Some(0),
             kept_bound: None,
             refused_past: None,
+            pages_kept_open: DEFAULT_READ_AHEAD.pages(),
         },
         &held,
         work.clone(),
@@ -184,6 +187,7 @@ fn a_spilled_chunk_reopened_to_write_into_is_charged_for_every_page_it_opens() {
             most_held: Some(0),
             kept_bound: None,
             refused_past: None,
+            pages_kept_open: DEFAULT_READ_AHEAD.pages(),
         },
         &held,
         work.clone(),
@@ -259,6 +263,7 @@ fn bytes_past_the_kept_bound_are_not_kept_and_fail_the_scan_once_finished() {
             most_held: None,
             kept_bound: Some(1000),
             refused_past: None,
+            pages_kept_open: DEFAULT_READ_AHEAD.pages(),
         },
         &held,
         WorkMeter::unlimited(),
@@ -285,6 +290,7 @@ fn bytes_past_what_the_spill_space_keeps_are_refused_and_free_their_room_when_dr
             most_held: Some(0),
             kept_bound: None,
             refused_past: Some(3 * CHUNK_LENGTH),
+            pages_kept_open: DEFAULT_READ_AHEAD.pages(),
         },
         &held,
         WorkMeter::unlimited(),
@@ -320,6 +326,7 @@ fn bytes_that_could_not_be_kept_fail_nothing_when_their_production_is_dropped_un
             most_held: None,
             kept_bound: Some(1000),
             refused_past: None,
+            pages_kept_open: DEFAULT_READ_AHEAD.pages(),
         },
         &held,
         WorkMeter::unlimited(),
