@@ -13,7 +13,7 @@ use std::time::Duration;
 use acceptance::xz_files::{Check, xz_file};
 use acceptance::zip_archive::{Member, zip_archive};
 use acceptance::{
-    CompiledImage, Outcome, compile, release_binaries, scratch_directory, workspace_root,
+    CompiledImage, Failure, Outcome, compile, release_binaries, scratch_directory, workspace_root,
     write_file,
 };
 use debar::directory::{Directory, EntryKind, FileIdentity, OpenFileError};
@@ -702,6 +702,11 @@ fn every_row_tightens_only(opened_image: &Image) -> Checked<()> {
                         "{REQUIREMENT}: {name}={on} was refused"
                     );
                 }
+            }
+            (PerRequest::Allowed, unchecked) => {
+                return Err(Failure(format!(
+                    "{REQUIREMENT}: {name} is set per request and bound as {unchecked:?}, which this test does not check"
+                )));
             }
         }
     }
