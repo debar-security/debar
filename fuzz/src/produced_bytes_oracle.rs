@@ -1,5 +1,5 @@
 use std::path::Path;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use debar_formats::{Fact, Limit};
 use debar_image::ObjectKind;
@@ -20,7 +20,7 @@ use crate::scan_time_stop::{
 
 const NONE_HELD: u64 = 0;
 const SCAN_TIME: &str = "ScanTime";
-const WIDER_SCAN_TIME_FOR_THE_TOTALS: u64 = 4;
+const WIDER_SCAN_TIMES_FOR_THE_TOTALS: [u64; 3] = [4, 16, 64];
 const SPILL_DIRECTORY: &str = "/tmp";
 
 fn spill_of_the_process() -> &'static Arc<ProcessSpill> {
@@ -28,10 +28,15 @@ fn spill_of_the_process() -> &'static Arc<ProcessSpill> {
     SPILL.get_or_init(|| ProcessSpill::in_directory(Path::new(SPILL_DIRECTORY), ThreadCount::ONE))
 }
 
+static ONE_RUN_AT_A_TIME_FOR_THE_SPILL_S_ONE_SCAN: Mutex<()> = Mutex::new(());
+
 pub fn seen_alike_however_many_produced_bytes_are_held(
     settings: &ScanSettings<'_>,
     scanning: impl Fn(&ScanSettings<'_>, &mut dyn ObjectObserver) -> ScanReport,
 ) {
+    let _spill_taken = ONE_RUN_AT_A_TIME_FOR_THE_SPILL_S_ONE_SCAN
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     let holding =
         |most_produced_bytes_held: Option<u64>, longest_scan: Option<ScanTime>| ScanSettings {
             matching: Matching::EveryMatch,
@@ -61,16 +66,20 @@ pub fn seen_alike_however_many_produced_bytes_are_held(
     };
     let work_spent_within_a_wider_scan_time = |room: u64| {
         let longest_scan = settings.limits.longest_scan?;
-        let wider = ScanTime::from_milliseconds(
-            longest_scan
-                .milliseconds()
-                .saturating_mul(WIDER_SCAN_TIME_FOR_THE_TOTALS),
-        );
-        Some((
-            longest_scan,
-            work_spent_within(None, wider)?,
-            work_spent_within(Some(room), wider)?,
-        ))
+        WIDER_SCAN_TIMES_FOR_THE_TOTALS
+            .iter()
+            .find_map(|widening| {
+                let wider = ScanTime::from_milliseconds(
+                    longest_scan.milliseconds().saturating_mul(*widening),
+                );
+                Some((
+                    work_spent_within(None, wider)?,
+                    work_spent_within(Some(room), wider)?,
+                ))
+            })
+            .map(|(held_work_spent, fewer_held_work_spent)| {
+                (longest_scan, held_work_spent, fewer_held_work_spent)
+            })
     };
     let the_stop_comes_from_producing_again = |room: u64, stopped: &MatchedContent| {
         work_spent_within_a_wider_scan_time(room).is_some_and(
@@ -2706,6 +2715,72 @@ mod a_container_trusted_by_its_signature {
                 )
             },
         );
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod a_text_too_long_to_finish_within_four_times_the_scan_time {
+    use debar_formats::FormatModule;
+    use debar_image::Image;
+    use debar_scan::{
+        DeepestLevel, Facts, FormatModules, Limits, Matching, ScanSettings, ScanTime,
+        scan_with_modules,
+    };
+
+    use crate::seen_alike_however_many_produced_bytes_are_held;
+    use crate::test_container::{
+        MAGIC, TEST_CONTAINER_MODULE, add_body, add_program_reading_every_byte,
+        test_container_image_builder,
+    };
+
+    const MODULES: &[&dyn FormatModule] = &[&TEST_CONTAINER_MODULE];
+    const CONTAINER_BODY: [u8; 15] = [
+        0x55, 0x55, 0x05, 0x06, 0x55, 0x00, 0x00, 0x63, 0x63, 0x63, 0x63, 0x63, 0x63, 0x63, 0x55,
+    ];
+    const LONGEST_SCAN_MILLISECONDS: u64 = 42;
+    const LARGEST_FILE: u64 = 32 * 1024 * 252;
+    const LARGEST_SCAN: u64 = 128 * 1024 * 51;
+    const MOST_FILES: u64 = 43;
+    const DEEPEST_LEVEL: u32 = 11;
+
+    type Outcome = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn both_runs_stopping_on_the_scan_time_the_bounded_one_sooner_after_spilling_are_seen_alike()
+    -> Outcome {
+        let mut builder = test_container_image_builder()?;
+        add_body(&mut builder, "Test.Body", b"BODY")?;
+        add_program_reading_every_byte(&mut builder, "Test.Program", b"PROG")?;
+        let image = builder.finish()?;
+        let image = Image::open(&image)?;
+        let mut container = MAGIC.to_vec();
+        container.extend_from_slice(&[0; 4]);
+        container.extend_from_slice(&CONTAINER_BODY);
+        let settings = ScanSettings {
+            matching: Matching::EveryMatch,
+            alert_on_limits: true,
+            facts: Facts::Gathered,
+            limits: Limits {
+                longest_scan: Some(ScanTime::from_milliseconds(LONGEST_SCAN_MILLISECONDS)),
+                largest_file: Some(LARGEST_FILE),
+                largest_scan: Some(LARGEST_SCAN),
+                most_files: Some(MOST_FILES),
+                deepest_level: DeepestLevel::new(DEEPEST_LEVEL).ok_or("no such deepest level")?,
+                ..Limits::default()
+            },
+            ..ScanSettings::default()
+        };
+
+        seen_alike_however_many_produced_bytes_are_held(&settings, |settings, observer| {
+            scan_with_modules(
+                &image,
+                &container.as_slice(),
+                settings,
+                FormatModules::new(MODULES),
+                observer,
+            )
+        });
         Ok(())
     }
 }
