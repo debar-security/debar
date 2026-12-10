@@ -4,7 +4,7 @@ How Debar computes the fact that image fuzzy hash subsignatures test (issue #325
 
 ## What exists, and what is missing
 
-The signature-format part already compiles every image fuzzy hash subsignature into the image (a sorted table per signature group), and matching already counts one, once per report window, when the scan hands it an object's hash (`debar-matching`, `PatternRequest::image_fuzzy_hash`). The scan core hands it the fingerprint of every PNG and GIF a loaded signature could test, and names every JPEG, TIFF and BMP it could test as not scanned with cause `not-built` (`docs/not-scanned.md`, "Image hashes").
+The signature-format part already compiles every image fuzzy hash subsignature into the image (a sorted table per signature group), and matching already counts one, once per report window, when the scan hands it an object's hash (`debar-matching`, `PatternRequest::image_fuzzy_hash`). The scan core hands it the fingerprint of every PNG and GIF a loaded signature could test, and names every JPEG, TIFF and BMP it could test as not scanned with cause `not-built` (`docs/not-scanned.md`, "JPEG, TIFF and BMP picture fingerprints").
 
 The pinned databases hold 109 such signatures, each a single subsignature with the expression `0`, half with the any-kind target and half with the graphics target. Their names point at lure images inside Office documents, so the images that matter arrive mostly as members of archives and documents, not as files on their own.
 
@@ -170,7 +170,7 @@ They are written, through `/lazyspec`, in `specs/picture-fingerprints.lazyspec.m
 - **Decoding A Picture Never Costs More Than It Is Charged**: the new format's adversarial fixtures (largest picture per byte, most progressive scans, most strips).
 - **A Picture Debar Does Not Fingerprint Leaves Its File Not Wholly Scanned**: the new format's causes, its `not-built` case leaving.
 
-`docs/not-scanned.md` "Image hashes" changes with each slice, and leaves the page when the last format lands; `docs/beyond-the-reference.md` gains an entry only if point 6 makes Debar detect more than one of the reference's builds.
+`docs/not-scanned.md` "JPEG, TIFF and BMP picture fingerprints" changes with each slice, and leaves the page when the last format lands; `docs/beyond-the-reference.md` gains an entry only if point 6 makes Debar detect more than one of the reference's builds.
 
 ## Evidence from the comparison harness
 

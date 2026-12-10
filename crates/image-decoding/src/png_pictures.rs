@@ -5,7 +5,9 @@ use png::{BitDepth, ColorType, Decoder, DecodingError, Limits, Transformations};
 use crate::fingerprint_bits::fingerprint_of;
 use crate::pixel_colours::{PixelLayout, grey_row};
 use crate::shrinking::{PictureSize, ShrinkingPlan};
-use crate::{NoFingerprint, PictureWork, REFERENCE_PICTURE_BOUND, Refusal, allowance_after};
+use crate::{
+    NoFingerprint, PictureWork, REFERENCE_PICTURE_BOUND, Refusal, TermShares, allowance_after, paid,
+};
 
 const SIGNATURE_LENGTH: u64 = 8;
 const CHUNK_HEAD_LENGTH: u64 = 8;
@@ -78,7 +80,7 @@ impl PassGeometry {
 pub(crate) fn png_fingerprint<R: BufRead + Seek, E>(
     mut reader: R,
     memory: Option<u64>,
-    pay: impl FnOnce(PictureWork) -> Result<(), E>,
+    mut pay: impl FnMut(PictureWork) -> Result<(), E>,
 ) -> Result<u64, NoFingerprint<E>> {
     let compressed_profile_bytes = compressed_profile_bytes(&mut reader)?;
     reader
@@ -118,20 +120,19 @@ pub(crate) fn png_fingerprint<R: BufRead + Seek, E>(
     decoder.set_limits(Limits {
         bytes: usize_of(decoder_limit),
     });
-    pay(PictureWork {
-        decoded_pixels: size.pixels(),
-        picture_pixels: size.pixels(),
-        rows: rows_decoded(size, interlaced).saturating_add(u64::from(size.height)),
-        shrinking_terms: plan.weighted_terms(),
-        kernel_evaluations: plan.kernel_evaluations(),
-        inflated_bytes: decoder_limit
-            .min(compressed_profile_bytes.saturating_mul(LARGEST_INFLATION)),
-    })
-    .map_err(NoFingerprint::Unpaid)?;
+    paid(
+        &mut pay,
+        PictureWork {
+            kernel_evaluations: plan.kernel_evaluations(),
+            inflated_bytes: decoder_limit
+                .min(compressed_profile_bytes.saturating_mul(LARGEST_INFLATION)),
+            ..PictureWork::NONE
+        },
+    )?;
 
     decoder.set_transformations(Transformations::EXPAND);
     let limited = decoder_limit < REFERENCE_PICTURE_BOUND;
-    let mut reader = decoder
+    let reader = decoder
         .read_info()
         .map_err(|error| refusal_within(&error, limited))?;
     let layout = layout_of(reader.output_color_type())?;
@@ -145,53 +146,113 @@ pub(crate) fn png_fingerprint<R: BufRead + Seek, E>(
     let line_bytes = reader
         .output_line_size(size.width)
         .ok_or(NoFingerprint::Refused(Refusal::BeyondTheReferenceBound))?;
-    let mut line = vec![0_u8; line_bytes];
-    let width = usize_of(u64::from(size.width));
-    let mut grey = vec![0_u8; width];
-    let mut shrinking = plan.start();
+    let mut rows = RowSource {
+        reader,
+        line: vec![0_u8; line_bytes],
+        grey: vec![0_u8; usize_of(u64::from(size.width))],
+        layout,
+        limited,
+    };
     if interlaced {
-        let mut plane = vec![0_u8; usize_of(size.pixels())];
-        for pass in &INTERLACE_PASSES {
-            let samples = PassGeometry::count(size.width, pass.first_column, pass.column_step);
-            let lines = PassGeometry::count(size.height, pass.first_row, pass.row_step);
-            if samples == 0 || lines == 0 {
-                continue;
-            }
-            for pass_line in 0..lines {
-                read_one_row(&mut reader, &mut line, limited)?;
-                grey_row(layout, &line, &mut grey);
-                let row = pass_line
-                    .saturating_mul(pass.row_step)
-                    .saturating_add(pass.first_row);
-                place_pass_row(&mut plane, width, row, pass, &grey, samples);
-            }
-        }
-        finish_rows(&mut reader, &mut line, limited)?;
-        return Ok(fingerprint_of(&shrinking.take_held_picture(plane)));
+        held_fingerprint(&mut rows, size, plan, &mut pay)
+    } else {
+        streamed_fingerprint(&mut rows, size, plan, &mut pay)
     }
+}
+
+struct RowSource<R: BufRead + Seek> {
+    reader: png::Reader<R>,
+    line: Vec<u8>,
+    grey: Vec<u8>,
+    layout: PixelLayout,
+    limited: bool,
+}
+
+impl<R: BufRead + Seek> RowSource<R> {
+    fn next_grey<E>(&mut self) -> Result<&[u8], NoFingerprint<E>> {
+        read_one_row(&mut self.reader, &mut self.line, self.limited)?;
+        grey_row(self.layout, &self.line, &mut self.grey);
+        Ok(&self.grey)
+    }
+
+    fn finish<E>(&mut self) -> Result<(), NoFingerprint<E>> {
+        finish_rows(&mut self.reader, &mut self.line, self.limited)
+    }
+}
+
+fn streamed_fingerprint<R: BufRead + Seek, E>(
+    rows: &mut RowSource<R>,
+    size: PictureSize,
+    plan: ShrinkingPlan,
+    pay: &mut impl FnMut(PictureWork) -> Result<(), E>,
+) -> Result<u64, NoFingerprint<E>> {
+    let mut terms = TermShares::over_rows(plan.weighted_terms(), size.height);
+    let mut shrinking = plan.start();
     for _ in 0..size.height {
-        read_one_row(&mut reader, &mut line, limited)?;
-        grey_row(layout, &line, &mut grey);
-        shrinking.take_row(&grey);
+        paid(
+            pay,
+            PictureWork {
+                decoded_pixels: u64::from(size.width),
+                picture_pixels: u64::from(size.width),
+                rows: 2,
+                shrinking_terms: terms.next_row(),
+                ..PictureWork::NONE
+            },
+        )?;
+        shrinking.take_row(rows.next_grey()?);
     }
-    finish_rows(&mut reader, &mut line, limited)?;
+    rows.finish()?;
+    paid(
+        pay,
+        PictureWork {
+            shrinking_terms: terms.rest(),
+            ..PictureWork::NONE
+        },
+    )?;
     Ok(fingerprint_of(&shrinking.finish()))
 }
 
-fn rows_decoded(size: PictureSize, interlaced: bool) -> u64 {
-    if !interlaced {
-        return u64::from(size.height);
+fn held_fingerprint<R: BufRead + Seek, E>(
+    rows: &mut RowSource<R>,
+    size: PictureSize,
+    plan: ShrinkingPlan,
+    pay: &mut impl FnMut(PictureWork) -> Result<(), E>,
+) -> Result<u64, NoFingerprint<E>> {
+    let width = usize_of(u64::from(size.width));
+    let mut plane = vec![0_u8; usize_of(size.pixels())];
+    for pass in &INTERLACE_PASSES {
+        let samples = PassGeometry::count(size.width, pass.first_column, pass.column_step);
+        let lines = PassGeometry::count(size.height, pass.first_row, pass.row_step);
+        if samples == 0 || lines == 0 {
+            continue;
+        }
+        for pass_line in 0..lines {
+            paid(
+                pay,
+                PictureWork {
+                    decoded_pixels: u64::from(samples),
+                    rows: 1,
+                    ..PictureWork::NONE
+                },
+            )?;
+            let grey = rows.next_grey()?;
+            let row = pass_line
+                .saturating_mul(pass.row_step)
+                .saturating_add(pass.first_row);
+            place_pass_row(&mut plane, width, row, pass, grey, samples);
+        }
     }
-    INTERLACE_PASSES
-        .iter()
-        .map(|pass| {
-            u64::from(PassGeometry::count(
-                size.height,
-                pass.first_row,
-                pass.row_step,
-            ))
-        })
-        .fold(0, u64::saturating_add)
+    rows.finish()?;
+    paid(
+        pay,
+        PictureWork {
+            picture_pixels: size.pixels(),
+            rows: u64::from(size.height),
+            shrinking_terms: plan.weighted_terms(),
+            ..PictureWork::NONE
+        },
+    )?;
+    Ok(fingerprint_of(&plan.start().take_held_picture(plane)))
 }
 
 fn read_one_row<R: BufRead + Seek, E>(

@@ -40,7 +40,7 @@ What a scan does with a picture that a loaded signature's picture fingerprint su
 
 - A file with no detection holding a picture that a loaded signature could test and that gets no fingerprint is `incomplete`, never `clean`.
 - Its result names the picture in a `not-scanned` finding with `what` `fact` and `fact` `picture-fingerprint`, and `cause`: `damage` for a damaged PNG or GIF, `unsupported` for a picture over 512 MiB decoded, and `not-built` for a JPEG, TIFF or BMP picture.
-- A picture over 512 MiB decoded is refused from its header, so the rest of a file holding it is still scanned and detected.
+- A picture over 512 MiB decoded is refused from its header, and a damaged picture is charged only for the rows it decodes, so the rest of a file holding several of either is still scanned and detected.
 
 ## A Picture Is Decoded Only When A Loaded Signature Tests Its Fingerprint
 

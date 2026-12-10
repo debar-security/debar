@@ -57,18 +57,23 @@ fn encoded_gif(screen: (u16, u16), frame: (u16, u16), interlaced: bool) -> Vec<u
 }
 
 fn fingerprint_once(format: PictureFormat, bytes: &[u8]) -> PictureWork {
-    let mut charged = None;
+    let mut charged = PictureWork::NONE;
     let _ = picture_fingerprint(
         format,
         Cursor::new(bytes),
         bytes.len() as u64,
         None,
         |work| -> Result<(), ()> {
-            charged = Some(work);
+            charged.decoded_pixels += work.decoded_pixels;
+            charged.picture_pixels += work.picture_pixels;
+            charged.rows += work.rows;
+            charged.shrinking_terms += work.shrinking_terms;
+            charged.kernel_evaluations += work.kernel_evaluations;
+            charged.inflated_bytes += work.inflated_bytes;
             Ok(())
         },
     );
-    charged.unwrap()
+    charged
 }
 
 #[test]

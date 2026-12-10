@@ -22,10 +22,11 @@ use acceptance::{
 };
 use pictures::{
     REFERENCE, Rows, STUDY_GIF, STUDY_GIF_FINGERPRINT, STUDY_PNG, STUDY_PNG_FINGERPRINT, bmp_marks,
-    expected_fingerprints, gif_after_comment_sub_blocks, gif_marked,
-    gif_of_clear_codes_in_one_byte_sub_blocks, jpeg_marks, other_png, png, png_after_empty_chunks,
-    png_after_text_chunks, png_beyond_the_reference_bound, sha256_hex, study_fixture,
-    study_fixtures, tiff_marks, with_bytes_appended,
+    damaged_png_just_under_the_reference_bound, expected_fingerprints,
+    gif_after_comment_sub_blocks, gif_marked, gif_of_clear_codes_in_one_byte_sub_blocks,
+    jpeg_marks, other_png, png, png_after_empty_chunks, png_after_text_chunks,
+    png_beyond_the_reference_bound, sha256_hex, study_fixture, study_fixtures, tiff_marks,
+    with_bytes_appended,
 };
 use serde_json::{Value, json};
 
@@ -312,29 +313,45 @@ fn a_picture_debar_does_not_fingerprint_leaves_its_file_not_wholly_scanned() {
             "{REQUIREMENT}: {name}: {record}"
         );
     }
-    let oversized = png_beyond_the_reference_bound();
-    let archive = zip_archive(&[
-        Member::stored("first.png", &oversized),
-        Member::stored("second.png", &oversized),
-        Member::stored("body.txt", BODY),
-    ]);
-    assert_eq!(
-        detected_in(&directory, &compiled.image, &archive),
-        ["Test.Body.UNOFFICIAL"],
-        "{REQUIREMENT}: oversized pictures beside a detected member"
-    );
-    let record = native(
-        &compiled.image,
-        &directory,
-        &archive,
-        &["--matching.every-match=true"],
-    );
-    assert_eq!(record["verdict"], "detected", "{REQUIREMENT}: {record}");
-    assert_eq!(
-        not_scanned(&record),
-        [picture_finding("unsupported")],
-        "{REQUIREMENT}: {record}"
-    );
+    for (name, picture, cause) in [
+        (
+            "pictures over 512 MiB",
+            png_beyond_the_reference_bound(),
+            "unsupported",
+        ),
+        (
+            "damaged pictures declared just under 512 MiB",
+            damaged_png_just_under_the_reference_bound(),
+            "damage",
+        ),
+    ] {
+        let archive = zip_archive(&[
+            Member::stored("first.png", &picture),
+            Member::stored("second.png", &picture),
+            Member::stored("third.png", &picture),
+            Member::stored("body.txt", BODY),
+        ]);
+        assert_eq!(
+            detected_in(&directory, &compiled.image, &archive),
+            ["Test.Body.UNOFFICIAL"],
+            "{REQUIREMENT}: {name} beside a detected member"
+        );
+        let record = native(
+            &compiled.image,
+            &directory,
+            &archive,
+            &["--matching.every-match=true"],
+        );
+        assert_eq!(
+            record["verdict"], "detected",
+            "{REQUIREMENT}: {name}: {record}"
+        );
+        assert_eq!(
+            not_scanned(&record),
+            [picture_finding(cause)],
+            "{REQUIREMENT}: {name}: {record}"
+        );
+    }
 }
 
 #[test]

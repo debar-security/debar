@@ -61,6 +61,48 @@ pub struct PictureWork {
     pub inflated_bytes: u64,
 }
 
+impl PictureWork {
+    pub const NONE: Self = Self {
+        decoded_pixels: 0,
+        picture_pixels: 0,
+        rows: 0,
+        shrinking_terms: 0,
+        kernel_evaluations: 0,
+        inflated_bytes: 0,
+    };
+}
+
+struct TermShares {
+    per_row: u64,
+    left: u64,
+}
+
+impl TermShares {
+    fn over_rows(terms: u64, rows: u32) -> Self {
+        Self {
+            per_row: terms.checked_div(u64::from(rows)).unwrap_or(0),
+            left: terms,
+        }
+    }
+
+    fn next_row(&mut self) -> u64 {
+        let share = self.per_row.min(self.left);
+        self.left = self.left.saturating_sub(share);
+        share
+    }
+
+    fn rest(&mut self) -> u64 {
+        std::mem::take(&mut self.left)
+    }
+}
+
+fn paid<E>(
+    pay: &mut impl FnMut(PictureWork) -> Result<(), E>,
+    work: PictureWork,
+) -> Result<(), NoFingerprint<E>> {
+    pay(work).map_err(NoFingerprint::Unpaid)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
     BeyondTheReferenceBound,
@@ -82,7 +124,7 @@ pub fn picture_fingerprint<R: BufRead + Seek, E>(
     reader: R,
     object_length: u64,
     memory: Option<u64>,
-    pay: impl FnOnce(PictureWork) -> Result<(), E>,
+    pay: impl FnMut(PictureWork) -> Result<(), E>,
 ) -> Result<u64, NoFingerprint<E>> {
     catch_unwind(AssertUnwindSafe(|| match format {
         PictureFormat::Png => png_pictures::png_fingerprint(reader, memory, pay),

@@ -732,10 +732,18 @@ pub fn other_png() -> Vec<u8> {
 }
 
 pub fn png_beyond_the_reference_bound() -> Vec<u8> {
+    declared_png(20_000, 2)
+}
+
+pub fn damaged_png_just_under_the_reference_bound() -> Vec<u8> {
+    declared_png(23_000, 0)
+}
+
+fn declared_png(side: u32, colour: u8) -> Vec<u8> {
     let mut header = Vec::new();
-    header.extend_from_slice(&20_000_u32.to_be_bytes());
-    header.extend_from_slice(&20_000_u32.to_be_bytes());
-    header.extend_from_slice(&[8, 2, 0, 0, 0]);
+    header.extend_from_slice(&side.to_be_bytes());
+    header.extend_from_slice(&side.to_be_bytes());
+    header.extend_from_slice(&[8, colour, 0, 0, 0]);
     let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
     out.extend(chunk(b"IHDR", &header));
     out.extend(chunk(b"IDAT", &stored_zlib(&[0; 64])));
