@@ -88,7 +88,9 @@ pub(crate) fn gif_fingerprint<R: Read, E>(
         .saturating_add(decoder_need);
     allowance_after(memory, own_need)?;
     pay(PictureWork {
-        decoded_pixels: screen.pixels().saturating_add(frame.pixels()),
+        decoded_pixels: frame.pixels(),
+        picture_pixels: screen.pixels(),
+        rows: u64::from(frame.height).saturating_add(u64::from(screen.height)),
         shrinking_terms: plan.weighted_terms(),
         kernel_evaluations: plan.kernel_evaluations(),
         inflated_bytes: 0,

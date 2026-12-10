@@ -35,6 +35,7 @@ mod module;
 mod object;
 mod ole2;
 mod pdf;
+mod picture_fingerprint;
 mod plain_text;
 mod prefix_codes;
 mod pulled;
@@ -71,7 +72,11 @@ pub use module::{
     AfterTheEntry, ContainerEntry, FeatureSwitch, FormatModule, HeaderCheck, ModuleError,
     ModuleOutput, Part, PartBytes, PartRole, PartSource, Stage,
 };
+pub use debar_image_decoding::PictureFormat;
 pub use object::Object;
+pub use picture_fingerprint::{
+    PictureFingerprint, WhyNoFingerprint, fingerprint_picture, recognised_picture,
+};
 pub use scan_room::ScanRoom;
 
 pub use bzip2::{BZIP2_FILES, Bzip2Files};

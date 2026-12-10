@@ -55,7 +55,8 @@ pub(crate) fn png_fingerprint<R: BufRead + Seek, E>(
         width: header.width,
         height: header.height,
     };
-    let plan = ShrinkingPlan::new(size, !header.interlaced);
+    let interlaced = header.interlaced;
+    let plan = ShrinkingPlan::new(size, !interlaced);
     let decoder_rows = u64::from(size.width)
         .saturating_mul(LARGEST_SAMPLE_BYTES)
         .saturating_add(1)
@@ -64,8 +65,18 @@ pub(crate) fn png_fingerprint<R: BufRead + Seek, E>(
     let decoder_allowance = allowance_after(memory, own_need)?;
     let decoder_limit = REFERENCE_PICTURE_BOUND.min(decoder_allowance / DECODER_GROWTH);
     decoder.set_limits(Limits { bytes: usize_of(decoder_limit) });
+    let rows_decoded = if interlaced {
+        INTERLACE_PASSES
+            .iter()
+            .map(|pass| u64::from(PassGeometry::count(size.height, pass.first_row, pass.row_step)))
+            .fold(0, u64::saturating_add)
+    } else {
+        u64::from(size.height)
+    };
     pay(PictureWork {
         decoded_pixels: size.pixels(),
+        picture_pixels: size.pixels(),
+        rows: rows_decoded.saturating_add(u64::from(size.height)),
         shrinking_terms: plan.weighted_terms(),
         kernel_evaluations: plan.kernel_evaluations(),
         inflated_bytes: decoder_limit.min(compressed_profile_bytes.saturating_mul(LARGEST_INFLATION)),

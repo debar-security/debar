@@ -54,6 +54,8 @@ impl PictureFormat {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PictureWork {
     pub decoded_pixels: u64,
+    pub picture_pixels: u64,
+    pub rows: u64,
     pub shrinking_terms: u64,
     pub kernel_evaluations: u64,
     pub inflated_bytes: u64,

@@ -57,4 +57,6 @@ pub use scan_stop::{ScanStop, StopReason};
 pub use second_pass_search::{DEFAULT_SECOND_PASS_PROGRAMS, largest_armed_search_bytes};
 pub use types_found::TypeFindsHeld;
 pub use whole_object::{ChargedObjectBytes, DEFAULT_WHOLE_OBJECT_BYTES};
-pub use work_meter::{ByteWork, SetupWork, UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL, WorkMeter};
+pub use work_meter::{
+    ByteWork, PictureCounts, SetupWork, UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL, WorkMeter,
+};

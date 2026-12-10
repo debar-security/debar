@@ -2,6 +2,7 @@
     clippy::arithmetic_side_effects,
     clippy::as_conversions,
     clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
     clippy::indexing_slicing,
     clippy::unwrap_used
 )]
@@ -178,7 +179,7 @@ struct GifFrame<'a> {
 }
 
 fn gif_header(version: &[u8], screen: (u16, u16), palette: &[[u8; 3]]) -> (Vec<u8>, u32) {
-    let size_bits = (usize::BITS - (palette.len() - 1).leading_zeros()).max(1);
+    let size_bits = (palette.len() - 1).bit_width().max(1);
     let mut out = version.to_vec();
     out.extend_from_slice(&screen.0.to_le_bytes());
     out.extend_from_slice(&screen.1.to_le_bytes());

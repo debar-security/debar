@@ -28,6 +28,12 @@ const INSTRUCTIONS_FOR_AN_LZMA2_CHUNK: u64 = 6_000;
 const INSTRUCTIONS_FOR_AN_LZMA2_DECODER: u64 = 770;
 const INSTRUCTIONS_FOR_AN_LZMA_MODEL: u64 = 3_900;
 const INSTRUCTIONS_FOR_AN_LZMA_LITERAL_CODER: u64 = 134;
+const INSTRUCTIONS_FOR_A_DECODED_PIXEL: u64 = 150;
+const INSTRUCTIONS_FOR_A_PICTURE_PIXEL: u64 = 8;
+const INSTRUCTIONS_FOR_A_PICTURE_ROW: u64 = 400;
+const INSTRUCTIONS_FOR_A_SHRINKING_TERM: u64 = 2;
+const INSTRUCTIONS_FOR_A_KERNEL_EVALUATION: u64 = 300;
+const INSTRUCTIONS_FOR_A_PROFILE_BYTE_INFLATED: u64 = 2;
 const WORK_REFUSED: u64 = 1 << 63;
 const WORK_BETWEEN_STOP_CHECKS: u64 = 4_096;
 const PARTS_BETWEEN_STOP_CHECKS: u64 = WORK_BETWEEN_STOP_CHECKS * PARTS_OF_A_UNIT;
@@ -102,6 +108,33 @@ pub enum SetupWork {
     Lzma2Chunk,
     Lzma2Decoder,
     LzmaModel { literal_coders: u64 },
+    PictureFingerprint(PictureCounts),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PictureCounts {
+    pub decoded_pixels: u64,
+    pub picture_pixels: u64,
+    pub rows: u64,
+    pub shrinking_terms: u64,
+    pub kernel_evaluations: u64,
+    pub profile_bytes_inflated: u64,
+}
+
+impl PictureCounts {
+    fn instructions(self) -> u64 {
+        [
+            (self.decoded_pixels, INSTRUCTIONS_FOR_A_DECODED_PIXEL),
+            (self.picture_pixels, INSTRUCTIONS_FOR_A_PICTURE_PIXEL),
+            (self.rows, INSTRUCTIONS_FOR_A_PICTURE_ROW),
+            (self.shrinking_terms, INSTRUCTIONS_FOR_A_SHRINKING_TERM),
+            (self.kernel_evaluations, INSTRUCTIONS_FOR_A_KERNEL_EVALUATION),
+            (self.profile_bytes_inflated, INSTRUCTIONS_FOR_A_PROFILE_BYTE_INFLATED),
+        ]
+        .iter()
+        .map(|(count, instructions)| count.saturating_mul(*instructions))
+        .fold(0, u64::saturating_add)
+    }
 }
 
 impl SetupWork {
@@ -127,6 +160,7 @@ impl SetupWork {
                     .saturating_mul(INSTRUCTIONS_FOR_AN_LZMA_LITERAL_CODER)
                     .saturating_add(INSTRUCTIONS_FOR_AN_LZMA_MODEL),
             ),
+            Self::PictureFingerprint(counts) => parts_for_instructions(counts.instructions()),
         }
     }
 }
