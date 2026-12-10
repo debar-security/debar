@@ -120,9 +120,9 @@ fn switch_while_a_scan_holds_the_older(
         has_started
             .recv()
             .map_err(|_| Failure("the holding scan never started".to_owned()))?;
-        scan_everything(&scanner, &contents)?;
-        scan_everything(&scanner, &contents)?;
         let mut reserved: Vec<u8> = Vec::with_capacity(run.touched_reserved_bytes);
+        scan_everything(&scanner, &contents)?;
+        scan_everything(&scanner, &contents)?;
         let one_image = held()?;
         publish(newer, served)?;
         if run.ending == Ending::BeforeTheOpen {
