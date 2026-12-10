@@ -1,7 +1,7 @@
 {
   "aarch64": {
     "instructions": 298800032,
-    "calls": 487200007,
+    "calls": 459631852,
     "object-bytes": 304800026,
     "search": 224000030
   },
