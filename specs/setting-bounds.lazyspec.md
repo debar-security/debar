@@ -64,7 +64,6 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 
 - An xz file, a 7z member and an MSZIP CAB file, each decoding to more than 1 MiB, give the same detections and verdict at `0B` as at the default while the spill holds their content; a spill that fails gives the error record of `scan-results`.
 - At `0B` each is decoded once: the scan reads no more of the file than at the default, and spends no more of its time limit than at the default but for the pages it opens from the spill.
-- An xz block that refers back beyond `memory.decoder` is decoded again from the block's start up to that point, at any value.
 - Content inside it that is produced again, such as a PDF stream through its filters, is charged to `limits.scan-time` each time it is produced, so it can spend more at `0B`.
 
 ## Each Page Opened From The Spill Counts Its Measured Cost Against The Scan Time Limit
@@ -160,9 +159,9 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 - An object stream not held is decoded again from the file to find its objects and to read those that fit the produced bytes held, however many objects and indirect lengths it holds, and none of its objects is left out.
 - Every decoding of it again, to find its objects or to read them, is charged to `limits.scan-time`, as its first decoding is; a scan that reaches the limit doing so names it.
 
-## memory.decoder Bounds The History An Xz Block Is Decoded With
+## memory.decoder Bounds The History A Branch-Filtered Xz Block Is Decoded With
 
-- A block keeps the history its content needs, up to the smaller of its declared dictionary and this setting, so a dictionary declared larger than this over less content than this decodes whole.
+- A block filtered by x86, PowerPC, IA-64, ARM, ARM-Thumb or SPARC, or by more than one filter, keeps the history its content needs, up to the smaller of its declared dictionary and this setting, so a dictionary declared larger than this over less content than this decodes whole.
 - Content that refers back further than this is decoded only up to that reference; `decoder` is named among the limits reached, and the scan is not wholly scanned.
 - It is independent of `memory.produced-bytes`.
 - It takes no `unbounded`, and a value over 1 GiB is refused.

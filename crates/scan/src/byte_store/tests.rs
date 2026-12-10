@@ -785,3 +785,60 @@ fn a_store_that_refuses_when_memory_is_full_keeps_within_memory_and_never_spills
     assert_eq!(held.bytes(), 0);
     assert!(kept.take_fault().is_none());
 }
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "the spill locks memory and reads /proc, which Miri cannot"
+)]
+fn a_unit_being_produced_is_read_back_as_written_wherever_its_bytes_lie() {
+    let held = ProducedBytesHeld::default();
+    let work = WorkMeter::allowing(u64::MAX);
+    let kept = KeptBytes::new(
+        WhenMemoryIsFull::Spill(a_spill()),
+        KeptBytesSettings {
+            most_held: Some(CHUNK_LENGTH),
+            kept_bound: None,
+            refused_past: None,
+            most_chunks_spilled: None,
+        },
+        &held,
+        work.clone(),
+    );
+    let mut below = kept.produce().unwrap();
+    below.write(&counting(1000)).unwrap();
+    let below = below.finished();
+    let bytes: Vec<u8> = counting(6 * 128 * 1024 + 77).into_iter().rev().collect();
+    let mut production = kept.produce().unwrap();
+    for piece in bytes.chunks(50_000) {
+        production.write(piece).unwrap();
+    }
+    assert!(kept.chunks_spilled() > 0);
+
+    let spilled_page_at = 2 * CHUNK_LENGTH + 4096 - 1000;
+    let before = work.spent();
+    let mut spilled_page = [0u8; 4096];
+    production
+        .read_back(spilled_page_at, &mut spilled_page)
+        .unwrap();
+    let opening_a_spilled_page = work.spent() - before;
+    for at in (0..bytes.len() - 300).step_by(9_973) {
+        let mut read = [0u8; 300];
+        production
+            .read_back(u64::try_from(at).unwrap(), &mut read)
+            .unwrap();
+        assert_eq!(read, bytes[at..at + 300], "at {at}");
+    }
+    let mut past_the_end = [0u8; 2];
+    let beyond = production.read_back(u64::try_from(bytes.len() - 1).unwrap(), &mut past_the_end);
+
+    let spilled_page_at = usize::try_from(spilled_page_at).unwrap();
+    assert_eq!(spilled_page, bytes[spilled_page_at..spilled_page_at + 4096]);
+    assert_eq!(
+        opening_a_spilled_page,
+        UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL
+    );
+    assert!(beyond.is_err());
+    assert_eq!(read_whole(&*production.finished()), bytes);
+    assert_eq!(read_whole(&*below), counting(1000));
+}

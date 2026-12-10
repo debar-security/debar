@@ -744,6 +744,22 @@ impl Production for UnitBeingProduced {
             .map_or(0, |place| place.length)
     }
 
+    fn read_back(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        let mut stack = self.stack.stack.borrow_mut();
+        let place = stack.units.get(self.unit.0).copied();
+        let wanted = u64::try_from(into.len()).unwrap_or(u64::MAX);
+        let length = place.map_or(0, |place| place.length);
+        let within = offset.checked_add(wanted).is_some_and(|end| end <= length);
+        let Some(place) = place.filter(|_| within && self.not_kept.is_none()) else {
+            return Err(InputError::BeyondTheEnd {
+                offset,
+                wanted,
+                length,
+            });
+        };
+        stack.read(place.start.saturating_add(offset), into)
+    }
+
     fn kept_whole(&self) -> Result<(), &StoreFault> {
         self.not_kept.as_ref().map_or(Ok(()), Err)
     }

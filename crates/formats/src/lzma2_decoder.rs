@@ -1,5 +1,6 @@
 use crate::lzma_decoder::{
-    HistoryNotAllocated, LONGEST_SYMBOL_INPUT, LzmaBounds, LzmaDecoder, LzmaProperties, LzmaStop,
+    EarlierOutput, HistoryNotAllocated, LONGEST_SYMBOL_INPUT, LzmaBounds, LzmaDecoder,
+    LzmaProperties, LzmaStop, NoEarlierOutput,
 };
 
 const END_OF_CHUNKS: u8 = 0x00;
@@ -120,6 +121,19 @@ impl Lzma2Decoder {
     }
 
     pub fn decode(&mut self, input: &[u8], output: &mut Vec<u8>, room: usize) -> Lzma2Decoded {
+        match self.decode_reading_back(input, output, room, &mut NoEarlierOutput) {
+            Ok(decoded) => decoded,
+            Err(never) => match never {},
+        }
+    }
+
+    pub fn decode_reading_back<E: EarlierOutput>(
+        &mut self,
+        input: &[u8],
+        output: &mut Vec<u8>,
+        room: usize,
+        earlier: &mut E,
+    ) -> Result<Lzma2Decoded, E::Error> {
         let mut call = Call {
             input,
             taken: 0,
@@ -137,17 +151,17 @@ impl Lzma2Decoder {
                 Expecting::Compressed {
                     unpacked_left,
                     packed_left,
-                } => self.compressed(&mut call, output, unpacked_left, packed_left),
+                } => self.compressed(&mut call, output, unpacked_left, packed_left, earlier)?,
             };
             if let Next::Stop(stop) = next {
                 break stop;
             }
         };
-        Lzma2Decoded {
+        Ok(Lzma2Decoded {
             consumed: call.taken,
             chunks_begun: call.chunks_begun,
             stop,
-        }
+        })
     }
 
     fn stopped(&mut self, stop: Lzma2Stop) -> Next {
@@ -307,19 +321,20 @@ impl Lzma2Decoder {
         Next::Going
     }
 
-    fn compressed(
+    fn compressed<E: EarlierOutput>(
         &mut self,
         call: &mut Call<'_>,
         output: &mut Vec<u8>,
         unpacked_left: u32,
         packed_left: u32,
-    ) -> Next {
+        earlier: &mut E,
+    ) -> Result<Next, E::Error> {
         if unpacked_left == 0 {
-            return self.chunk_ended(packed_left);
+            return Ok(self.chunk_ended(packed_left));
         }
         let room = call.limit.saturating_sub(output.len());
         if room == 0 {
-            return Next::Stop(Lzma2Stop::OutputFull);
+            return Ok(Next::Stop(Lzma2Stop::OutputFull));
         }
         let fresh = call.peek(usize::try_from(packed_left).unwrap_or(usize::MAX));
         let held = self.held.len();
@@ -337,7 +352,9 @@ impl Lzma2Decoder {
         };
         let room = room.min(usize::try_from(unpacked_left).unwrap_or(usize::MAX));
         let before = output.len();
-        let step = self.lzma.decode(window, output, room);
+        let step = self
+            .lzma
+            .decode_reading_back(window, output, room, earlier)?;
         let unread = window.get(step.consumed..).unwrap_or_default();
         let fresh_runs_past_the_window = window.len().saturating_sub(held) < fresh.len();
         let taken_from_fresh = match step.stop {
@@ -373,7 +390,7 @@ impl Lzma2Decoder {
             unpacked_left: unpacked_left.saturating_sub(produced),
             packed_left,
         };
-        match step.stop {
+        Ok(match step.stop {
             LzmaStop::OutputFull => Next::Going,
             LzmaStop::InputShort if packed_left == 0 => self.stopped(Lzma2Stop::Corrupt),
             LzmaStop::InputShort if call.has_more() => Next::Going,
@@ -382,7 +399,7 @@ impl Lzma2Decoder {
                 self.stopped(Lzma2Stop::Corrupt)
             }
             LzmaStop::HistoryOutgrown => self.stopped(Lzma2Stop::HistoryOutgrown),
-        }
+        })
     }
 
     fn chunk_ended(&mut self, packed_left: u32) -> Next {

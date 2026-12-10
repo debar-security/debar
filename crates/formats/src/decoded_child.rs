@@ -132,7 +132,7 @@ fn produce_into<'o, S: ByteStream<'o>>(
         let Some(into) = window.get_mut(..room) else {
             break;
         };
-        let made = stream.next_bytes(into)?;
+        let made = stream.next_bytes(into, &*production)?;
         let Some(fresh) = into.get(..made).filter(|fresh| !fresh.is_empty()) else {
             break;
         };

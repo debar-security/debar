@@ -1,5 +1,34 @@
+use debar_matching::{ByteWork, WorkMeter};
+use debar_platform::input::InputError;
+
+use crate::byte_store::Production;
+use crate::lzma_decoder::{EarlierOutput, EarlierRead};
+
 const SMALLEST_GROWTH: usize = 64 * 1024;
 const SHORTEST_BULK_COPY: usize = 17;
+pub const RECENT_OUTPUT_BYTES: u64 = 1024 * 1024;
+
+pub struct OutputKept<'p> {
+    pub kept_so_far: &'p dyn Production,
+    pub output_starts_at: u64,
+    pub work: &'p WorkMeter,
+}
+
+impl EarlierOutput for OutputKept<'_> {
+    type Error = InputError;
+
+    fn read(&mut self, position: u64, into: &mut [u8]) -> Result<EarlierRead, InputError> {
+        if self.kept_so_far.kept_whole().is_err() {
+            return Ok(EarlierRead::NotKept);
+        }
+        let wanted = u64::try_from(into.len()).unwrap_or(u64::MAX);
+        self.work
+            .charge_bytes_within_the_budget(ByteWork::Read, wanted)?;
+        self.kept_so_far
+            .read_back(self.output_starts_at.saturating_add(position), into)?;
+        Ok(EarlierRead::Read)
+    }
+}
 
 pub struct History {
     bytes: Vec<u8>,

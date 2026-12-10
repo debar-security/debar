@@ -6,13 +6,24 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
 
+#[path = "../../tests/builders/lzma_symbols.rs"]
+#[allow(
+    dead_code,
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
+mod lzma_symbols;
+
 use acceptance::ole2_document::{
     Layout, Node, directory_entry_offset, ole2_document_with_layout, sector_offset,
 };
+use acceptance::xz_files::{Check, lzma2_block, xz_stream};
 use acceptance::{Failure, Outcome, official_image, processor_model, release_binaries};
 use acceptance::{target_directory, workspace_root};
 use flate2::Compression;
 use flate2::write::GzEncoder;
+use lzma_symbols::{LARGEST_LZMA2_CHUNK, Lzma2Chunks, lcg};
 
 const STREAM_BYTES: usize = 6 * 1024 * 1024;
 const SECTOR_BYTES: usize = 512;
@@ -23,6 +34,17 @@ const STARTING_SECTOR_IN_ENTRY: usize = 116;
 const RUNS: usize = 7;
 const HELD: [&str; 2] = ["unbounded", "0B"];
 const FIRST_PICK: u64 = 0x9E37_79B9_7F4A_7C15;
+const DICTIONARY_BYTES: usize = 32 * 1024 * 1024;
+const MATCHES: usize = 200_000;
+const MATCH_LENGTH: usize = 16;
+const FAR_FROM: usize = 2 * 1024 * 1024;
+const NEAR_FROM: usize = 256 * 1024;
+const NEAR_SPAN: usize = 512 * 1024;
+const PACKED_PER_CHUNK: usize = 60_000;
+const XZ_64_MIB_DICTIONARY: u8 = 28;
+const NANOSECONDS_FOR_A_UNIT: f64 = 31.66;
+const UNITS_FOR_A_READ_OF_A_FEW_BYTES: f64 = 4.25;
+const UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL: f64 = 136.0;
 
 fn main() -> std::process::ExitCode {
     match measure() {
@@ -77,7 +99,125 @@ fn measure() -> Outcome<()> {
             (scattered - in_order) / f64::from(u32::try_from(hops)?) * 1e9
         );
     }
+    far_matches_over_a_spilled_dictionary(&debar, &image, &directory)
+}
+
+fn far_matches_over_a_spilled_dictionary(
+    debar: &Path,
+    image: &Path,
+    directory: &Path,
+) -> Outcome<()> {
+    let near = directory.join("near-matches.xz");
+    let far = directory.join("far-matches.xz");
+    fs::write(&near, xz_of_matches(Reach::Near))?;
+    fs::write(&far, xz_of_matches(Reach::Far))?;
+    println!(
+        "miss-cost on {} ({}): an xz block of {DICTIONARY_BYTES} stored bytes then {MATCHES} matches of {MATCH_LENGTH} bytes, near (within the decoder's recent output) or far (into the dictionary, read back from the store), median of {RUNS} runs of `debar scan`",
+        processor_model(),
+        std::env::consts::ARCH
+    );
+    println!(
+        "| matches | held without bound | held none (spilled) | pages opened from the spill |"
+    );
+    println!("| --- | ---: | ---: | ---: |");
+    let mut timings = Vec::new();
+    for (name, file) in [("near", &near), ("far", &far)] {
+        let [held, spilled] = HELD.map(|held| median_seconds(debar, image, file, held));
+        let (held, spilled) = (held?, spilled?);
+        let pages = pages_opened_from_the_spill(debar, image, file)?;
+        println!(
+            "| {name} | {:.1} ms | {:.1} ms | {pages} |",
+            held * 1e3,
+            spilled * 1e3
+        );
+        timings.push((held, spilled, pages));
+    }
+    let [
+        (near_held, near_spilled, near_pages),
+        (far_held, far_spilled, far_pages),
+    ] = timings.as_slice()
+    else {
+        return Err(Failure("two timings were not taken".to_owned()));
+    };
+    let matches = f64::from(u32::try_from(MATCHES)?);
+    let held_read = (far_held - near_held) / matches * 1e9;
+    let pages = f64::from(u32::try_from(far_pages.saturating_sub(*near_pages))?);
+    let spilled_page = ((far_spilled - near_spilled) - (far_held - near_held)) / pages * 1e9;
+    println!(
+        "a far match read back from held content costs {held_read:.0} ns more than a near one, against the {:.0} ns of its read's share; each page a far match opens from the spill costs {spilled_page:.0} ns more, against the {:.0} ns it is charged",
+        UNITS_FOR_A_READ_OF_A_FEW_BYTES * NANOSECONDS_FOR_A_UNIT,
+        UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL * NANOSECONDS_FOR_A_UNIT
+    );
     Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    Near,
+    Far,
+}
+
+fn xz_of_matches(reach: Reach) -> Vec<u8> {
+    let mut chunks = Lzma2Chunks::new();
+    chunks.stored(&lcg(DICTIONARY_BYTES, 11));
+    let mut state = FIRST_PICK;
+    for _ in 0..MATCHES {
+        if chunks.symbols.packed_so_far() > PACKED_PER_CHUNK
+            || chunks.unpacked_in_the_chunk().saturating_add(MATCH_LENGTH) > LARGEST_LZMA2_CHUNK
+        {
+            chunks.end_the_chunk();
+        }
+        state = next_pick(state);
+        let pick = usize::try_from(state >> 16).unwrap_or(0);
+        let distance = match reach {
+            Reach::Near => NEAR_FROM.saturating_add(pick.checked_rem(NEAR_SPAN).unwrap_or(0)),
+            Reach::Far => FAR_FROM.saturating_add(
+                pick.checked_rem(DICTIONARY_BYTES.saturating_sub(FAR_FROM))
+                    .unwrap_or(0),
+            ),
+        };
+        chunks.symbols.copied_match(distance, MATCH_LENGTH);
+    }
+    let (lzma2, contents) = chunks.finish();
+    xz_stream(
+        &[lzma2_block(
+            lzma2,
+            &contents,
+            Check::None,
+            XZ_64_MIB_DICTIONARY,
+        )],
+        Check::None,
+    )
+}
+
+const fn next_pick(mut state: u64) -> u64 {
+    state ^= state << 13;
+    state ^= state >> 7;
+    state ^= state << 17;
+    state
+}
+
+fn pages_opened_from_the_spill(debar: &Path, image: &Path, file: &Path) -> Outcome<u64> {
+    let output = Command::new(debar)
+        .env_clear()
+        .current_dir(workspace_root())
+        .arg("matched-content")
+        .arg("--image")
+        .arg(image)
+        .arg("--memory.produced-bytes=0B")
+        .arg(file)
+        .output()?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let ending: serde_json::Value = serde_json::from_str(text.lines().last().unwrap_or("{}"))?;
+    ending
+        .get("pages-opened-from-the-spill")
+        .and_then(serde_json::Value::as_u64)
+        .ok_or_else(|| {
+            Failure(format!(
+                "{} ended without counting its pages: {ending}",
+                file.display()
+            ))
+        })
 }
 
 fn stream_contents() -> Vec<u8> {
@@ -226,9 +366,7 @@ fn write_u32(document: &mut [u8], at: usize, value: u32) -> Outcome<()> {
 fn shuffle(sectors: &mut [u32]) {
     let mut state = FIRST_PICK;
     for last in (1..sectors.len()).rev() {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
+        state = next_pick(state);
         let pick = usize::try_from(
             state
                 .checked_rem(u64::try_from(last.saturating_add(1)).unwrap_or(1))

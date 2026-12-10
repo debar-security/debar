@@ -29,10 +29,10 @@ enum Body<'o> {
 }
 
 impl Body<'_> {
-    fn next_step(&mut self) -> Result<Step<'_>, ModuleError> {
+    fn next_step(&mut self, output: &ChildOutput) -> Result<Step<'_>, ModuleError> {
         Ok(match self {
             Self::Zlib(body) => body.next_step()?,
-            Self::Lzma(body) => body.next_step()?,
+            Self::Lzma(body) => body.next_step(output.kept_so_far(), output.body_starts_at())?,
             Self::HeaderAlone { file_length } => Step {
                 bytes: &[],
                 after: AfterTheStep::CutShort { at: *file_length },
@@ -95,26 +95,23 @@ impl<'o> CompressedChild<'o> {
         };
         let mut body = match header.compression {
             Compression::Zlib => Body::Zlib(Box::new(ZlibBody::new(self.file.clone()))),
-            Compression::Lzma => match lzma_body(
-                &self.file,
-                header.declared_length,
-                context.largest_decoder_history(),
-                context.room_to_decode(),
-            )? {
-                LzmaOpening::Body(body) => Body::Lzma(body),
-                LzmaOpening::HeaderAlone => Body::HeaderAlone {
-                    file_length: self.file.length(),
-                },
-                LzmaOpening::NoChild => return Ok(None),
-                LzmaOpening::HistoryRefused => {
-                    context.reached_silently(Limit::LargestDecoderHistory);
-                    return Ok(None);
+            Compression::Lzma => {
+                match lzma_body(&self.file, header.declared_length, context.room_to_decode())? {
+                    LzmaOpening::Body(body) => Body::Lzma(body),
+                    LzmaOpening::HeaderAlone => Body::HeaderAlone {
+                        file_length: self.file.length(),
+                    },
+                    LzmaOpening::NoChild => return Ok(None),
+                    LzmaOpening::HistoryRefused => {
+                        context.reached_silently(Limit::LargestDecoderHistory);
+                        return Ok(None);
+                    }
                 }
-            },
+            }
         };
         let mut output = ChildOutput::start(context, &header.uncompressed_header)?;
         let ending = loop {
-            let step = body.next_step()?;
+            let step = body.next_step(&output)?;
             if output.take(step.bytes, &self.file, context)? == Taken::RefusedByALimit {
                 break AfterTheStep::Ended;
             }
