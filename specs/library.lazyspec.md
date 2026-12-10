@@ -56,7 +56,7 @@ What a program linking the `debar` crate observes: a `Scanner` over an image and
 - A scanner admits at most `threads.scans` scans at once, whether they come in as paths, opened files or streams, in the order they arrived: no scan starts while one that arrived before it still waits.
 - A scanner reports how many scans wait to be admitted.
 - A stream waiting to be admitted has none of its bytes read.
-- A file a `scan_paths` call walks to is opened only once its scan is admitted.
+- A file a `scan_paths` call walks to is opened for reading only once its scan is admitted, and a walk with no file left ends without waiting to be admitted.
 
 ## A Library Scan Stops When Its Caller Asks, Waiting Or Running
 

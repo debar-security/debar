@@ -175,10 +175,9 @@ impl PerScanSettings<'_> {
         {
             Ok(admitted) => admitted,
             Err(reason) => {
-                let image = self.scanner.image_for_a_scan();
                 return (
                     stopped_before_its_scan(name, reason),
-                    self.provenance_of(image.digest()),
+                    self.provenance_of(&self.scanner.image.digest()),
                 );
             }
         };

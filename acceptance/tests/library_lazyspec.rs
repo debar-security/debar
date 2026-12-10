@@ -913,10 +913,23 @@ fn until_waiting(scanner: &Scanner, waiting: usize, requirement: &str) -> Checke
     Ok(())
 }
 
-fn opened_in_this_process(file: &Path) -> Checked<bool> {
+const PATH_ONLY: u32 = 0o10_000_000;
+
+fn opened_for_reading_in_this_process(file: &Path) -> Checked<bool> {
     let file = file.canonicalize()?;
     for descriptor in std::fs::read_dir("/proc/self/fd")? {
-        if std::fs::read_link(descriptor?.path()).is_ok_and(|target| target == file) {
+        let descriptor = descriptor?;
+        if !std::fs::read_link(descriptor.path()).is_ok_and(|target| target == file) {
+            continue;
+        }
+        let information =
+            std::fs::read_to_string(Path::new("/proc/self/fdinfo").join(descriptor.file_name()))?;
+        let flags = information
+            .lines()
+            .find_map(|line| line.strip_prefix("flags:"))
+            .and_then(|flags| u32::from_str_radix(flags.trim(), 8).ok())
+            .ok_or_else(|| Failure(format!("no flags for {}", file.display())))?;
+        if flags & PATH_ONLY == 0 {
             return Ok(true);
         }
     }
@@ -1020,7 +1033,7 @@ fn a_scanner_admits_every_way_in_in_arrival_order_holding_nothing_while_a_scan_w
             "{REQUIREMENT}: a stream was read while it waited to be admitted"
         );
         assert!(
-            !opened_in_this_process(&walked)?,
+            !opened_for_reading_in_this_process(&walked)?,
             "{REQUIREMENT}: scan_paths opened a file before its scan was admitted"
         );
 
@@ -1033,7 +1046,7 @@ fn a_scanner_admits_every_way_in_in_arrival_order_holding_nothing_while_a_scan_w
         );
         assert_eq!(scanner.scans_waiting(), 2, "{REQUIREMENT}");
         assert!(
-            !opened_in_this_process(&walked)? && last.reading.try_recv().is_err(),
+            !opened_for_reading_in_this_process(&walked)? && last.reading.try_recv().is_err(),
             "{REQUIREMENT}: a scan that arrived after the second stream was admitted before it"
         );
 
@@ -1047,7 +1060,71 @@ fn a_scanner_admits_every_way_in_in_arrival_order_holding_nothing_while_a_scan_w
         last.release.send(())?;
         assert_eq!(names_ended(&ends, 1)?, ["last"], "{REQUIREMENT}");
         Ok(())
-    })
+    })?;
+    a_walk_ends_while_its_callback_holds_the_permit(&scanner, &files, REQUIREMENT)
+}
+
+fn a_walk_ends_while_its_callback_holds_the_permit(
+    scanner: &Scanner,
+    files: &Path,
+    requirement: &str,
+) -> Checked<()> {
+    let one_file = files.join("one-file");
+    std::fs::create_dir(&one_file)?;
+    write_file(&one_file.join("only"), DETECTED)?;
+    let per_scan = scanner.per_scan_settings(&[])?;
+    let (walk_returned, returned) = mpsc::channel::<()>();
+    let (holding_ended, holding_ends) = mpsc::channel();
+    let ended_in_time = thread::scope(|scope| -> Checked<bool> {
+        let per_scan = &per_scan;
+        let (stream, gate) = gated_stream();
+        let mut first_result = Some((stream, returned));
+        let mut ended_in_time = None;
+        let walk_ended = per_scan.scan_paths(
+            vec![one_file],
+            |_, _| {
+                let Some((mut stream, returned)) = first_result.take() else {
+                    return Continue::Next;
+                };
+                let holding_ended = holding_ended.clone();
+                scope.spawn(move || {
+                    let result = per_scan.scan_stream(&mut stream, PathBuf::from("holding"));
+                    let _ = holding_ended.send(record(&result));
+                });
+                let _ = gate.reading.recv_timeout(LONGEST_WAIT);
+                let release = gate.release.clone();
+                ended_in_time = Some(scope.spawn(move || {
+                    let in_time = returned.recv_timeout(LONGEST_WAIT).is_ok();
+                    let _ = release.send(());
+                    in_time
+                }));
+                Continue::Next
+            },
+            |_, _| {},
+        );
+        let still_holding = scanner.scans_running();
+        walk_returned.send(())?;
+        walk_ended?;
+        assert_eq!(
+            still_holding, 1,
+            "{requirement}: the stream started from the walk's result did not hold the permit"
+        );
+        ended_in_time
+            .ok_or_else(|| Failure(format!("{requirement}: the walk gave no result")))?
+            .join()
+            .map_err(|_| Failure(format!("{requirement}: the watch panicked")))
+    })?;
+    assert!(
+        ended_in_time,
+        "{requirement}: a walk whose last file was scanned waited for a permit another scan held"
+    );
+    let held = holding_ends.recv_timeout(LONGEST_WAIT)??;
+    assert_eq!(
+        held.get("verdict").and_then(Json::as_str),
+        Some("detected"),
+        "{requirement}: {held}"
+    );
+    Ok(())
 }
 
 const STOPPED: [(StopReason, &str); 2] = [
@@ -1185,18 +1262,18 @@ fn a_waiting_scan_stopped(scanner: &Scanner, requirement: &str) -> Checked<()> {
         let (stream, held) = gated_stream();
         held_stream("held", stream);
         held.reading.recv_timeout(LONGEST_WAIT)?;
+        let (stream, before) = gated_stream();
+        held_stream("before", stream);
+        until_waiting(scanner, 1, requirement)?;
         let finished = ended.clone();
         let mut stream = WatchedStream::new(&stopped_read);
         scope.spawn(move || {
             let result = stoppable.scan_stream(&mut stream, PathBuf::from("waiting"));
             let _ = finished.send(("waiting", record(&result)));
         });
-        until_waiting(scanner, 1, requirement)?;
-        let (stream, first_behind) = gated_stream();
-        held_stream("first-behind", stream);
         until_waiting(scanner, 2, requirement)?;
-        let (stream, second_behind) = gated_stream();
-        held_stream("second-behind", stream);
+        let (stream, after) = gated_stream();
+        held_stream("after", stream);
         until_waiting(scanner, 3, requirement)?;
 
         stop.request(StopReason::ScanWallTime);
@@ -1222,18 +1299,18 @@ fn a_waiting_scan_stopped(scanner: &Scanner, requirement: &str) -> Checked<()> {
         until_waiting(scanner, 2, requirement)?;
 
         held.release.send(())?;
-        first_behind.reading.recv_timeout(LONGEST_WAIT)?;
+        before.reading.recv_timeout(LONGEST_WAIT)?;
         assert!(
-            second_behind.reading.try_recv().is_err(),
-            "{requirement}: the second scan behind the stopped one started before the first"
+            after.reading.try_recv().is_err(),
+            "{requirement}: the scan after the stopped one started before the scan before it"
         );
-        first_behind.release.send(())?;
-        second_behind.reading.recv_timeout(LONGEST_WAIT)?;
-        second_behind.release.send(())?;
+        before.release.send(())?;
+        after.reading.recv_timeout(LONGEST_WAIT)?;
+        after.release.send(())?;
         assert_eq!(
             names_ended(&ends, 3)?,
-            ["first-behind", "held", "second-behind"],
-            "{requirement}: the scans behind the stopped one did not finish"
+            ["after", "before", "held"],
+            "{requirement}: the scans around the stopped one did not finish"
         );
         Ok(())
     })

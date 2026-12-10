@@ -265,31 +265,40 @@ pub(crate) fn scan_paths<Finished: Send>(
             if !more_to_walk() {
                 return None;
             }
-            let admitted = paths_walk
-                .admission
-                .admit_unless_stopped(paths_walk.stop)
-                .ok()?;
-            let walked = paths.lock().unwrap_or_else(PoisonError::into_inner).next();
+            let walked = {
+                let mut walking = paths.lock().unwrap_or_else(PoisonError::into_inner);
+                if paths_walk.stop.and_then(ScanStop::requested).is_some() {
+                    return None;
+                }
+                walking.next()
+            };
             let Some(walked) = walked else {
                 walk_ended.store(true, Ordering::Release);
                 return None;
             };
             Some(match walked {
-                Walked::File(opened) => {
-                    let path = opened.path().to_path_buf();
-                    let scanned = scan_file(
-                        ScannedFile::from_walk(opened, settings.read_allowance()),
-                        path,
-                    );
-                    drop(admitted);
-                    scanned
+                Walked::File(located) => {
+                    let _admitted = paths_walk
+                        .admission
+                        .admit_unless_stopped(paths_walk.stop)
+                        .ok()?;
+                    match located.open_for_reading() {
+                        Ok(opened) => {
+                            let path = opened.path().to_path_buf();
+                            scan_file(
+                                ScannedFile::from_walk(opened, settings.read_allowance()),
+                                path,
+                            )
+                        }
+                        Err(unwalked) => {
+                            not_scanned(unwalked_result(unwalked.path, &unwalked.failure))
+                        }
+                    }
                 }
                 Walked::Skipped { path, reason } => {
-                    drop(admitted);
                     not_scanned(FileResult::Skipped { path, reason })
                 }
                 Walked::Unwalked(unwalked) => {
-                    drop(admitted);
                     not_scanned(unwalked_result(unwalked.path, &unwalked.failure))
                 }
             })
