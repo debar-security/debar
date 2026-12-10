@@ -834,3 +834,54 @@ fn charge_searched(
         .max(1);
     work.charge(u64::try_from(units).unwrap_or(u64::MAX));
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use regex_automata::dfa::{StartKind, dense};
+    use regex_automata::nfa::thompson;
+    use regex_automata::util::syntax;
+    use regex_automata::{Input, MatchKind};
+
+    use super::{ExpressionFailure, found_by_both_automata};
+
+    fn automaton(pattern: &str, reverse: bool) -> dense::DFA<Vec<u32>> {
+        let config = if reverse {
+            dense::Config::new()
+                .start_kind(StartKind::Anchored)
+                .match_kind(MatchKind::All)
+        } else {
+            dense::Config::new()
+                .start_kind(StartKind::Both)
+                .match_kind(MatchKind::LeftmostFirst)
+        };
+        dense::Builder::new()
+            .configure(config)
+            .syntax(syntax::Config::new().unicode(false).utf8(false))
+            .thompson(thompson::Config::new().utf8(false).reverse(reverse))
+            .build(pattern)
+            .unwrap()
+    }
+
+    #[test]
+    fn a_reverse_automaton_that_does_not_confirm_the_forward_match_is_malformed() {
+        let forward = automaton("ab", false);
+        let reverse = automaton("zz", true);
+        let input = Input::new(b"xxab");
+
+        let found = found_by_both_automata(&forward.as_ref(), &reverse.as_ref(), &input);
+
+        assert!(matches!(found, Err(ExpressionFailure::Malformed)));
+    }
+
+    #[test]
+    fn automata_that_agree_find_the_whole_match() {
+        let forward = automaton("ab", false);
+        let reverse = automaton("ab", true);
+        let input = Input::new(b"xxab");
+
+        let found = found_by_both_automata(&forward.as_ref(), &reverse.as_ref(), &input);
+
+        assert!(matches!(found, Ok(Some((2, 4)))));
+    }
+}

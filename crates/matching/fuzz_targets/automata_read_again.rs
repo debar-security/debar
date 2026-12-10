@@ -177,6 +177,10 @@ fn fuzzed(data: &[u8]) {
             continue;
         };
         let first = image.validated_automaton(automaton);
+        assert!(
+            !flips.is_empty() || first.is_ok(),
+            "an automaton of the image as compiled is refused, so the read made again goes unfuzzed"
+        );
         let again = image.validated_automaton(automaton);
         read_alike(&first, &again);
     }
