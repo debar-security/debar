@@ -2,8 +2,8 @@ use debar_formats::{
     AfterTheEntry, ByteStore, ChargedRoom, ContainerEntry, ContextOfTheObject, DecoderHistoryHeld,
     Fact, FormatModule, HeaderCheck, Limit, ModuleContext, ModuleError, ModuleOutput, Object, Part,
     PartBytes, PartOutcome, PartRole, ProducedBytesHeld, ProgramBounds, ProgramLimit, Reached,
-    RunEnd, Stage, StoreError, executable_icons, holds_an_mbr_partition_table, run_program,
-    starts_with_an_arj_main_header,
+    RunEnd, ScanTimeCharge, Stage, StoreError, executable_icons, holds_an_mbr_partition_table,
+    run_program_charged, starts_with_an_arj_main_header,
 };
 use debar_image::{
     EngineAlert, EngineFeature, IconGroups, Image, ImageError, IndexedProgram, Indicator, KindView,
@@ -35,13 +35,12 @@ use crate::not_scanned::{
 };
 use crate::object_bytes::ObjectBytes;
 use crate::own_bytes::match_own_bytes;
-use crate::program_runs::{
-    ReadThroughAWindow, RunAllowance, TriggerFactsHeld, run_allowance, scan_time_for,
-};
+use crate::program_runs::{ReadThroughAWindow, RunAllowance, TriggerFactsHeld, run_allowance};
 use crate::report::{
     Completion, LayerId, LimitEvent, ObjectFact, Reported, ScanFailure, ScanReport, Verdict,
 };
 use crate::scan_end::completion_of;
+use crate::scan_time::PROGRAM_WORK_IN_A_UNIT_OF_SCAN_TIME;
 use crate::section_digests::{SectionWindow, WindowsToHash};
 use crate::settings::{
     Facts, Matching, NotScannedRecords, ObjectSteps, ScanSettings, SignaturePrograms,
@@ -997,7 +996,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         );
         let facts = TriggerFactsHeld::of(&trigger.subsignatures);
         let object = self.current().bytes.clone();
-        let run = run_program(
+        let meter = self.ledger.shared_work();
+        let run = run_program_charged(
             rules,
             code,
             &ReadThroughAWindow::over(&object),
@@ -1010,8 +1010,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     .largest_program_state
                     .unwrap_or(u64::MAX),
             },
+            ScanTimeCharge {
+                meter: &meter,
+                program_work_in_a_unit: PROGRAM_WORK_IN_A_UNIT_OF_SCAN_TIME,
+            },
         )?;
-        self.ledger.work().charge(scan_time_for(run.work));
         let flow = self.program_run_ended(program, rules, run.end, allowance)?;
         if flow == Flow::Continue && self.ledger.scan_time_spent() {
             return self.limit_reached(Limit::ScanTime);

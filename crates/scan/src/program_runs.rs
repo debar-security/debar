@@ -40,10 +40,6 @@ pub(crate) fn run_allowance(
     }
 }
 
-pub(crate) const fn scan_time_for(program_work: u64) -> u64 {
-    program_work.div_ceil(PROGRAM_WORK_IN_A_UNIT_OF_SCAN_TIME)
-}
-
 pub(crate) struct TriggerFactsHeld {
     counts: Vec<u32>,
     first_offsets: Vec<Option<u32>>,

@@ -6,9 +6,12 @@ use std::sync::Arc;
 use debar::commands::file_result;
 use debar::{EffectiveSettings, GivenSettings, Provenance, json_line};
 use debar_image::{
-    ByteSet, Category, EngineAlert, Image, ImageBuilder, Indicator, KindDescription, MagicTable,
-    MaskedByte, ObjectKind, OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature,
-    Placement, RecognitionRank, SignatureGroup, TypingRules,
+    Argument, ArgumentRange, ByteSet, Category, ContentSubsignature, EngineAlert, Expression,
+    HostCall, Image, ImageBuilder, Indicator, KindDescription, LogicalConditions, LogicalOutcome,
+    LogicalSignature, MagicTable, MaskedByte, NameClasses, ObjectKind, Operand, OwnBytes, Pattern,
+    PatternElement, PatternOutcome, PatternSignature, Placement, PointerNumbering, ProgramBody,
+    ProgramFunction, ProgramGlobals, ProgramInstruction, ProgramKind, ProgramRules,
+    RecognitionRank, SignatureGroup, SignatureProgram, Subsignature, TypingRules, Width,
 };
 use debar_platform::input::InputError;
 use debar_platform::process::ConfinementInForce;
@@ -31,6 +34,7 @@ const RAW: SignatureGroup = SignatureGroup(0);
 const GZIP_MAGIC: &[u8] = &[0x1f, 0x8b, 0x08];
 const EARLY_MARK: &[u8] = b"EARLY-MARK\n";
 const END_MARK: &[u8] = b"MEMBER-END-MARK\n";
+const ENDLESS_PROGRAM_MARK: &[u8] = b"ENDLESS-PROGRAM-MARK\n";
 const LINES_OF_A_LARGE_FILE: u32 = 100_000;
 const LINES_OF_A_SMALL_FILE: u32 = 1_000;
 
@@ -77,6 +81,7 @@ pub fn image() -> Vec<u8> {
             })
             .unwrap();
     }
+    add_a_program_reading_its_first_byte_forever(&mut builder);
     builder
         .name_engine_alert(
             EngineAlert::ScanTimeLimitExceeded,
@@ -85,6 +90,77 @@ pub fn image() -> Vec<u8> {
         )
         .unwrap();
     builder.finish().unwrap()
+}
+
+fn add_a_program_reading_its_first_byte_forever(builder: &mut ImageBuilder) {
+    builder.set_program_rules(ProgramRules {
+        pointers: PointerNumbering {
+            globals: 7,
+            first_buffer: 8,
+            first_frame: -1,
+            frame_step: -1,
+            renumbered_on_return: true,
+        },
+        facts: Vec::new(),
+        most_active_frames: 10_001,
+        largest_frame: 65_535,
+        name_classes: NameClasses {
+            by_prefix: Vec::new(),
+            otherwise: Indicator::Strong,
+        },
+    });
+    let program = builder
+        .add_signature_program(SignatureProgram {
+            identifier: "endless.cbc".to_owned(),
+            kind: ProgramKind::Logical,
+            from_signed_container: true,
+            triggered: true,
+            proven_inert: false,
+            body: Some(ProgramBody {
+                globals: ProgramGlobals {
+                    length: 0,
+                    spans: Vec::new(),
+                },
+                functions: vec![ProgramFunction {
+                    frame_bytes: 24,
+                    constants_at: 16,
+                    constants: vec![0],
+                    instructions: vec![
+                        ProgramInstruction::Host {
+                            call: HostCall::ObjectByteAt,
+                            width: Width::Word,
+                            destination: 0,
+                            arguments: ArgumentRange { first: 0, count: 1 },
+                        },
+                        ProgramInstruction::Jump { to: 0 },
+                    ],
+                    arguments: vec![Argument {
+                        value: Operand::Frame(16),
+                        width: Width::Word,
+                        to: 0,
+                    }],
+                }],
+            }),
+        })
+        .unwrap();
+    builder
+        .add_logical_signature(&LogicalSignature {
+            outcome: LogicalOutcome::RunProgram(program),
+            group: RAW,
+            category: Category::Malware,
+            name: "Test.EndlessTrigger",
+            indicator: Indicator::Strong,
+            expression: &Expression::Subsignature {
+                index: 0,
+                count: None,
+            },
+            subsignatures: &[Subsignature::Content(ContentSubsignature {
+                placement: Placement::Anywhere,
+                patterns: vec![exact(ENDLESS_PROGRAM_MARK)],
+            })],
+            conditions: &LogicalConditions::default(),
+        })
+        .unwrap();
 }
 
 fn exact(text: &[u8]) -> Pattern {
@@ -112,6 +188,10 @@ pub fn clean_file() -> Vec<u8> {
 
 pub fn detected_file() -> Vec<u8> {
     [EARLY_MARK, &lines(LINES_OF_A_LARGE_FILE)[..], END_MARK].concat()
+}
+
+pub fn file_running_an_endless_program() -> Vec<u8> {
+    [&lines(LINES_OF_A_SMALL_FILE)[..], ENDLESS_PROGRAM_MARK].concat()
 }
 
 pub fn compressed_file() -> Vec<u8> {
