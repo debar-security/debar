@@ -20,6 +20,7 @@ pub mod lzx_compression;
 pub mod ole2_document;
 mod prefix_code_lengths;
 pub mod produced_bytes;
+pub mod program_cost;
 mod repeated_strings;
 pub mod rtf_document;
 pub mod scan_speed;

@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 #![no_main]
 
-use debar_image::{ProgramsMalformed, SignaturePrograms};
+use debar_image::{ArgumentRange, ProgramsMalformed, SignaturePrograms};
 
 fn every_part_of(bytes: &[u8]) -> Result<(), ProgramsMalformed> {
     let programs = SignaturePrograms::read(bytes)?;
@@ -20,8 +20,16 @@ fn every_part_of(bytes: &[u8]) -> Result<(), ProgramsMalformed> {
             let _ = function.constants().count();
             let count = u32::try_from(function.instruction_count()).unwrap_or(u32::MAX);
             for index in 0..count {
-                let _ = function.instruction(index);
+                if let Some(record) = function.record(index) {
+                    let _ = (record.instruction(), record.fits_its_frame());
+                }
                 let _ = function.argument(index);
+            }
+            if let Some(arguments) = function.arguments(ArgumentRange {
+                first: 0,
+                count: function.argument_count(),
+            }) {
+                let _ = arguments.each().count();
             }
         }
         let _ = body.function(body.function_count());
