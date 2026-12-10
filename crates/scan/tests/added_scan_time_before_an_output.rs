@@ -181,3 +181,47 @@ fn a_failure_pulled_past_the_added_scan_time_is_kept_beside_that_limit() {
         "{report:?}"
     );
 }
+
+#[test]
+fn every_object_waiting_when_the_added_scan_time_is_spent_is_named_under_its_own_parent() {
+    let failing_once_spent = ContainerWriter::new()
+        .failure_after_the_scan_time_is_spent(READ_PAST_ITS_END_AFTER_THE_SCAN_TIME)
+        .end()
+        .finish();
+    let waiting = ContainerWriter::new().end().finish();
+    let member = ContainerWriter::new()
+        .end()
+        .raw(&failing_once_spent)
+        .raw(&waiting)
+        .finish();
+    let carrier = ContainerWriter::new()
+        .stored(&member)
+        .end()
+        .raw(&waiting)
+        .finish();
+    let image = image();
+    let image = Image::open(&image).unwrap();
+    let mut settings = ScanSettings::default();
+    settings.limits.extra_content = ExtraContentLimits {
+        longest_added_scan: ScanTime::from_milliseconds(1),
+        ..ExtraContentLimits::default()
+    };
+
+    let report = scan_with_modules(
+        &image,
+        &Held(&carrier),
+        &settings,
+        FormatModules::new(MODULES),
+        &mut Unobserved,
+    );
+
+    let mut parents_named: Vec<_> = report
+        .limits
+        .iter()
+        .filter(|event| event.limit == Limit::AddedScanTime)
+        .map(|event| event.layer)
+        .collect();
+    parents_named.sort_unstable();
+    parents_named.dedup();
+    assert_eq!(parents_named.len(), 3, "{report:?}");
+}

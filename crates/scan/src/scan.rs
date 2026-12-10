@@ -529,12 +529,12 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn extra_content_left_for_the_spent_scan_time(&mut self) {
+        self.extra_content_left_waiting_named(Limit::ScanTime);
+    }
+
+    fn extra_content_left_waiting_named(&mut self, limit: Limit) {
         while let Some(waiting) = self.waiting.pop_front() {
-            self.omission_recorded_at(
-                Limit::ScanTime,
-                waiting.place.parent(),
-                OmittedContent::Extra,
-            );
+            self.omission_recorded_at(limit, waiting.place.parent(), OmittedContent::Extra);
         }
     }
 
@@ -555,6 +555,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
 
     fn each_waiting_object_scanned(&mut self) -> Result<Flow, ScanFailure> {
         while let Some(mut waiting) = self.waiting.pop_front() {
+            if self.ledger.scan_time_spent() {
+                self.waiting.push_front(waiting);
+                self.extra_content_left_waiting_named(Limit::AddedScanTime);
+                return Ok(Flow::Abort);
+            }
             let held_while_scanned = waiting.room.take();
             let parent = waiting.place.parent();
             let scanned = self.waiting_object_scanned(waiting);

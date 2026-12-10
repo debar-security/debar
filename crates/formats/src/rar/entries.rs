@@ -1,4 +1,5 @@
 use debar_image::FoundBy;
+use debar_matching::ByteWork;
 use std::collections::VecDeque;
 use std::rc::Rc;
 
@@ -634,6 +635,9 @@ impl<'o> Entries<'o> {
             | EntryOutcome::WalkEnded => return Ok(outcome),
         };
         let proof = proof_of(file, present.length, || {
+            self.object
+                .work()
+                .charge_bytes_within_the_budget(ByteWork::Digested, present.length)?;
             crc32_of_present(&self.object, present.offset, present.length)
         })?;
         Ok(proved_or_named(proof, EntryOutcome::Scanned(present)))
