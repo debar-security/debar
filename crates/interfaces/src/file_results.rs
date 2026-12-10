@@ -278,10 +278,16 @@ pub(crate) fn scan_paths<Finished: Send>(
             };
             Some(match walked {
                 Walked::File(located) => {
-                    let _admitted = paths_walk
-                        .admission
-                        .admit_unless_stopped(paths_walk.stop)
-                        .ok()?;
+                    let _admitted = match paths_walk.admission.admit_unless_stopped(paths_walk.stop)
+                    {
+                        Ok(admitted) => admitted,
+                        Err(reason) => {
+                            return Some(not_scanned(stopped_before_its_scan(
+                                located.path().to_path_buf(),
+                                reason,
+                            )));
+                        }
+                    };
                     match located.open_for_reading() {
                         Ok(opened) => {
                             let path = opened.path().to_path_buf();

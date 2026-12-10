@@ -1316,7 +1316,86 @@ fn a_waiting_scan_stopped(scanner: &Scanner, requirement: &str) -> Checked<()> {
     })
 }
 
+fn held_in_this_process(file: &Path) -> Checked<bool> {
+    let file = file.canonicalize()?;
+    for descriptor in std::fs::read_dir("/proc/self/fd")? {
+        if std::fs::read_link(descriptor?.path()).is_ok_and(|target| target == file) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn a_walked_file_stopped_while_it_waits(
+    scanner: &Scanner,
+    files: &Path,
+    requirement: &str,
+) -> Checked<()> {
+    let waiting_walk = files.join("waiting-walk");
+    std::fs::create_dir(&waiting_walk)?;
+    let walked = waiting_walk.join("walked");
+    write_file(&walked, DETECTED)?;
+    let plain = scanner.per_scan_settings(&[])?;
+    let stop = ScanStop::new();
+    let stoppable = scanner.per_scan_settings(&[])?.stopped_by(&stop);
+    let (records, walk_ended) = thread::scope(|scope| -> Checked<_> {
+        let (mut stream, holding) = gated_stream();
+        let plain = &plain;
+        let held =
+            scope.spawn(move || record(&plain.scan_stream(&mut stream, PathBuf::from("held"))));
+        holding.reading.recv_timeout(LONGEST_WAIT)?;
+        let walking = scope.spawn(|| {
+            let mut records = Vec::new();
+            let walk_ended = stoppable.scan_paths(
+                vec![waiting_walk.clone()],
+                |result, provenance| {
+                    records.push(record(&(result.clone(), provenance.clone())));
+                    Continue::Next
+                },
+                |_, _| {},
+            );
+            (records, walk_ended)
+        });
+        until_waiting(scanner, 1, requirement)?;
+        assert!(
+            held_in_this_process(&walked)? && !opened_for_reading_in_this_process(&walked)?,
+            "{requirement}: the walked file was not waiting, located and unopened"
+        );
+        stop.request(StopReason::ScanWallTime);
+        let walked_and_stopped = walking
+            .join()
+            .map_err(|_| Failure(format!("{requirement}: the walk panicked")))?;
+        holding.release.send(())?;
+        held.join()
+            .map_err(|_| Failure(format!("{requirement}: the held scan panicked")))??;
+        Ok(walked_and_stopped)
+    })?;
+    assert_eq!(
+        records.len(),
+        1,
+        "{requirement}: a walked file stopped while it waited was not reported once"
+    );
+    for stopped in records {
+        let stopped = stopped?;
+        assert_eq!(
+            stopped_kind(&stopped),
+            Some("scan-wall-time"),
+            "{requirement}: a walked file stopped while it waited: {stopped}"
+        );
+    }
+    assert!(
+        walk_ended.is_err(),
+        "{requirement}: a walk stopped while its file waited ended {walk_ended:?}"
+    );
+    assert!(
+        !held_in_this_process(&walked)?,
+        "{requirement}: a walked file stopped while it waited is still held"
+    );
+    Ok(())
+}
+
 fn walks_stopped(scanner: &Scanner, files: &Path, requirement: &str) -> Checked<()> {
+    a_walked_file_stopped_while_it_waits(scanner, files, requirement)?;
     let walked = files.join("stopped-walk");
     std::fs::create_dir(&walked)?;
     for index in 0..3 {

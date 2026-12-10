@@ -64,6 +64,7 @@ What a program linking the `debar` crate observes: a `Scanner` over an image and
 - A stream asked to stop while it is read is read no further.
 - A scan asked to stop while it waits to be admitted ends its wait at once with that record and no detections, and none of its stream is read; the scans behind it keep their order.
 - A `scan_paths` call asked to stop walks to no further file and ends with an error naming the stop, so a walk cut short never reads as a whole one.
+- A file a `scan_paths` call has walked to and that waits to be admitted when the stop comes gets that record, and nothing of it stays open.
 
 ## A Program Walks A Directory Through The Library's Directory Gate Without Following A Link
 
