@@ -6,9 +6,9 @@
     "search": 222831619
   },
   "x86_64": {
-    "instructions": 334800082,
-    "calls": 532000026,
-    "object-bytes": 324000082,
+    "instructions": 308736602,
+    "calls": 490436105,
+    "object-bytes": 310236382,
     "search": 209400012
   }
 }
