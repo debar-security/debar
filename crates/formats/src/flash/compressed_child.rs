@@ -119,7 +119,7 @@ impl<'o> CompressedChild<'o> {
                 break step.after;
             }
         };
-        if body.history_outgrown() {
+        if body.history_outgrown() && output.kept_so_far().kept_whole().is_ok() {
             context.reached_silently(Limit::LargestDecoderHistory);
         }
         match ending {

@@ -495,6 +495,7 @@ impl LzmaDecoder {
             if self.produced >= end {
                 return Ok(LzmaStop::OutputFull);
             }
+            self.fetch_a_far_match_byte(earlier)?;
             let unread = input.get(*consumed..).unwrap_or_default();
             let near_the_end = unread.len() < LONGEST_SYMBOL_INPUT;
             if near_the_end && !self.symbol_fits(unread) {
@@ -842,6 +843,28 @@ impl LzmaDecoder {
             byte: *byte,
         });
         Ok(self.history.extend(copied, output).is_ok())
+    }
+
+    fn fetch_a_far_match_byte<E: EarlierOutput>(
+        &mut self,
+        earlier: &mut E,
+    ) -> Result<(), E::Error> {
+        if self.state < STATES_AFTER_A_LITERAL || self.match_byte().is_some() {
+            return Ok(());
+        }
+        let Some(position) = self
+            .produced
+            .checked_sub(u64::from(self.reps[0]))
+            .and_then(|after| after.checked_sub(1))
+        else {
+            return Ok(());
+        };
+        let mut read = [0u8; 1];
+        if earlier.read(position, &mut read)? == EarlierRead::Read {
+            let [byte] = read;
+            self.byte_after_an_earlier_copy = Some(EarlierByte { position, byte });
+        }
+        Ok(())
     }
 
     fn match_byte(&self) -> Option<u8> {

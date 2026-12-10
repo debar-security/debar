@@ -98,7 +98,7 @@ impl<'o, S: DecodedStream<'o> + 'o> DecodedChild<'o, S> {
         )?;
         let length = production.length();
         let damaged_at = stream.damaged_at();
-        if stream.history_outgrown() {
+        if stream.history_outgrown() && production.kept_whole().is_ok() {
             context.reached_silently(Limit::LargestDecoderHistory);
         }
         let scanned = damaged_at.is_none()
