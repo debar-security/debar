@@ -121,6 +121,51 @@ impl ScanFailure {
                 | Self::Patterns(PatternScanError::Input(InputError::WorkSpent))
         )
     }
+
+    pub(crate) const fn reached_on_signature_trusts_ledger(&self) -> FailureOfTrustsWork {
+        match self {
+            Self::Input(_) | Self::ModuleOutputsBeyondBound { .. } => {
+                FailureOfTrustsWork::DeclinesTrust
+            }
+            Self::Patterns(error) | Self::Typing(TypingError::Patterns(error)) => {
+                pattern_failure_of_trusts_work(error)
+            }
+            Self::Image(_)
+            | Self::Typing(
+                TypingError::Image(_)
+                | TypingError::Kinds(_)
+                | TypingError::Magic(_)
+                | TypingError::NoKinds,
+            )
+            | Self::KindNotDescribed(_)
+            | Self::ContainerEntries(_)
+            | Self::PartOutsideItsObject { .. }
+            | Self::ProducedBeyondRoom { .. }
+            | Self::Store(_)
+            | Self::Stopped(_) => FailureOfTrustsWork::ReachesTheCaller,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FailureOfTrustsWork {
+    DeclinesTrust,
+    ReachesTheCaller,
+}
+
+const fn pattern_failure_of_trusts_work(error: &PatternScanError) -> FailureOfTrustsWork {
+    match error {
+        PatternScanError::Input(_) => FailureOfTrustsWork::DeclinesTrust,
+        PatternScanError::Image(_)
+        | PatternScanError::Group(_)
+        | PatternScanError::Kinds(_)
+        | PatternScanError::KindNotDescribed(_)
+        | PatternScanError::NoTypeRecognition
+        | PatternScanError::MoreBytesThanDeclared { .. }
+        | PatternScanError::FewerBytesThanDeclared { .. }
+        | PatternScanError::SecondPassNotRun
+        | PatternScanError::WholeObjectNotGiven => FailureOfTrustsWork::ReachesTheCaller,
+    }
 }
 
 impl From<InputError> for ScanFailure {

@@ -40,8 +40,8 @@ use crate::object_bytes::ObjectBytes;
 use crate::own_bytes::match_own_bytes;
 use crate::program_runs::{ReadThroughAWindow, RunAllowance, TriggerFactsHeld, run_allowance};
 use crate::report::{
-    Completion, LayerId, LimitEvent, MadeOrder, ObjectFact, Reported, ScanFailure, ScanReport,
-    Verdict,
+    Completion, FailureOfTrustsWork, LayerId, LimitEvent, MadeOrder, ObjectFact, Reported,
+    ScanFailure, ScanReport, Verdict,
 };
 use crate::scan_end::completion_of;
 use crate::scan_time::PROGRAM_WORK_IN_A_UNIT_OF_SCAN_TIME;
@@ -316,6 +316,26 @@ impl Child {
             Self::Refused(limit) => Some(PartOutcome::Refused(limit)),
             Self::Aborted => None,
         }
+    }
+}
+
+fn nothing_outlives_trusts_work<T>(_stepped: Stepped<T>) -> Stepped<T> {
+    Stepped::Ended(Flow::Continue)
+}
+
+fn ordinary_output_outlives_trusts_work(
+    stepped: Stepped<AfterTheOutput<'_>>,
+) -> Stepped<AfterTheOutput<'_>> {
+    match stepped {
+        Stepped::On(AfterTheOutput::OrdinaryWhileTrustIsCharged(output)) => {
+            Stepped::On(AfterTheOutput::OrdinaryWhileTrustIsCharged(output))
+        }
+        Stepped::On(
+            AfterTheOutput::Next
+            | AfterTheOutput::ListedWithNoneBlocked
+            | AfterTheOutput::ListedWithSomeBlocked,
+        )
+        | Stepped::Ended(_) => Stepped::Ended(Flow::Continue),
     }
 }
 
@@ -598,26 +618,21 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             }
             Charged::ToTrust(work) => self.current().bytes.read_again_on(work.clone()),
         };
-        let opened = self.charged_step(&charged, judged_on.as_ref(), |scan| {
-            let mut context = scan.module_context(None, trust.as_ref(), &room)?;
-            let opened = match scan
-                .returned_before_its_refusals(module.open(object, &mut context), context)?
-            {
-                Stepped::On(opened) => opened,
-                Stepped::Ended(flow) => return Ok(Stepped::Ended(flow)),
-            };
-            match opened {
-                Ok(parts) => Ok(Stepped::On(parts)),
-                Err(error) => {
-                    scan.listing_damage_recorded_while_trust_is_charged(
-                        &error,
-                        certificates,
-                        within_a_table_examination,
-                    );
-                    Ok(Stepped::Ended(scan.module_stopped(error)?))
-                }
-            }
-        })?;
+        let opened = self.charged_step(
+            &charged,
+            judged_on.as_ref(),
+            nothing_outlives_trusts_work,
+            |scan| {
+                let context = scan.module_context(None, trust.as_ref(), &room)?;
+                scan.module_opened(
+                    module,
+                    object,
+                    context,
+                    certificates,
+                    within_a_table_examination,
+                )
+            },
+        )?;
         let mut parts = match opened {
             Stepped::On(parts) => parts,
             Stepped::Ended(flow) => return Ok(flow),
@@ -636,16 +651,21 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         loop {
             let counted = matches!(charged, Charged::ToTheScan);
             let output = handed_back.take();
-            let stepped = self.charged_step(&charged, judged_on.as_ref(), |scan| {
-                scan.module_output_handled(
-                    &mut *parts,
-                    output,
-                    &mut run,
-                    trust.as_ref(),
-                    &room,
-                    counted,
-                )
-            })?;
+            let stepped = self.charged_step(
+                &charged,
+                judged_on.as_ref(),
+                ordinary_output_outlives_trusts_work,
+                |scan| {
+                    scan.module_output_handled(
+                        &mut *parts,
+                        output,
+                        &mut run,
+                        trust.as_ref(),
+                        &room,
+                        counted,
+                    )
+                },
+            )?;
             match stepped {
                 Stepped::Ended(flow) => return Ok(flow),
                 Stepped::On(AfterTheOutput::Next) => {}
@@ -669,15 +689,44 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
     }
 
+    fn module_opened(
+        &mut self,
+        module: &'r dyn FormatModule,
+        object: Object<'o>,
+        mut context: ModuleContext,
+        certificates: CertificatesListed,
+        within_a_table_examination: bool,
+    ) -> Result<Stepped<Box<dyn PartSource<'o> + 'o>>, ScanFailure> {
+        let opened =
+            match self.returned_before_its_refusals(module.open(object, &mut context), context)? {
+                Stepped::On(opened) => opened,
+                Stepped::Ended(flow) => return Ok(Stepped::Ended(flow)),
+            };
+        match opened {
+            Ok(parts) => Ok(Stepped::On(parts)),
+            Err(error) => {
+                self.listing_damage_recorded_while_trust_is_charged(
+                    &error,
+                    certificates,
+                    within_a_table_examination,
+                );
+                Ok(Stepped::Ended(self.module_stopped(error)?))
+            }
+        }
+    }
+
     fn charged_step<T>(
         &mut self,
         charged: &Charged,
         judged_on: Option<&WorkMeter>,
+        once_trusts_work_ended: fn(Stepped<T>) -> Stepped<T>,
         step: impl FnOnce(&mut Self) -> Result<Stepped<T>, ScanFailure>,
     ) -> Result<Stepped<T>, ScanFailure> {
         let stepped = match charged {
             Charged::ToTheScan => step(self),
-            Charged::ToTrust(work) => self.step_on_signature_trusts_ledger(work, step),
+            Charged::ToTrust(work) => {
+                self.step_on_signature_trusts_ledger(work, once_trusts_work_ended, step)
+            }
         };
         if let Some(trust_work) = judged_on {
             self.ledger.work().stopped_as(trust_work);
@@ -688,18 +737,21 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     fn step_on_signature_trusts_ledger<T>(
         &mut self,
         work: &WorkMeter,
+        once_trusts_work_ended: fn(Stepped<T>) -> Stepped<T>,
         step: impl FnOnce(&mut Self) -> Result<Stepped<T>, ScanFailure>,
     ) -> Result<Stepped<T>, ScanFailure> {
         let (stepped, ended_or_not) = match self.on_signature_trusts_ledger(work, step) {
             Ok(done) => done,
-            Err(ScanFailure::Store(fault)) => return Err(ScanFailure::Store(fault)),
-            Err(_) => {
-                self.layers.mark_each_from_the_current_up_not_to_be_cached();
-                return Ok(Stepped::Ended(Flow::Continue));
-            }
+            Err(failure) => match failure.reached_on_signature_trusts_ledger() {
+                FailureOfTrustsWork::DeclinesTrust => {
+                    self.layers.mark_each_from_the_current_up_not_to_be_cached();
+                    return Ok(Stepped::Ended(Flow::Continue));
+                }
+                FailureOfTrustsWork::ReachesTheCaller => return Err(failure),
+            },
         };
         Ok(match ended_or_not {
-            TrustsWork::Ended => Stepped::Ended(Flow::Continue),
+            TrustsWork::Ended => once_trusts_work_ended(stepped),
             TrustsWork::Continues => stepped,
         })
     }

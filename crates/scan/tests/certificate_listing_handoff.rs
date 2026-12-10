@@ -10,16 +10,19 @@ use debar_formats::{
     PartBytes, PartRole, PartSource, Stage, nothing_left_unopened,
 };
 use debar_image::{
-    CERTIFICATE_KEY_IDENTIFIER_LENGTH, CertificateRule, CertificateTrust as RuleTrust,
-    EngineFeature, Image, Indicator, ObjectKind,
+    CERTIFICATE_KEY_IDENTIFIER_LENGTH, Category, CertificateRule, CertificateTrust as RuleTrust,
+    EngineFeature, Image, ImageBuilder, Indicator, KindDescription, ObjectKind, OwnBytes,
+    PatternOutcome, PatternSignature, Placement, RecognitionRank, SectionKind, SignatureGroup,
 };
 use debar_matching::EmbeddedCertificate;
+use debar_platform::input::InputError;
 use debar_scan::{
-    CertificateTrust, Completion, FormatModules, Matching, ObjectBytes, ScanReport, ScanSettings,
-    Unobserved, Verdict, scan_with_modules,
+    CertificateTrust, Completion, FormatModules, Matching, ObjectBytes, ScanFailure, ScanReport,
+    ScanSettings, Unobserved, Verdict, scan_with_modules,
 };
+use std::io;
 use test_container::{
-    ContainerWriter, TEST_CONTAINER, TEST_CONTAINER_MODULE, add_body,
+    ContainerWriter, TEST_CONTAINER, TEST_CONTAINER_MODULE, add_body, exact,
     signed_test_container_image_builder,
 };
 
@@ -33,6 +36,9 @@ const LATER_BODY: &[u8] = b"DETECTEDINTHELATEREXECUTABLE";
 const LATER_DETECTION: &str = "Test.InTheLaterExecutable";
 const DECLINED_MARK: &[u8] = b"THIS EXECUTABLE DOES NOT FIT";
 const TRUSTED_MARK: &[u8] = b"THIS EXECUTABLE FITS";
+const TABLE_KIND: ObjectKind = ObjectKind::Png;
+const TABLE_GROUP: SignatureGroup = SignatureGroup(9);
+const UNREADABLE_TABLE_LENGTH: u64 = 64;
 
 #[derive(Clone, Copy)]
 enum Listing {
@@ -40,6 +46,9 @@ enum Listing {
     SpendingTheScanBudget,
     BlockedThenContent,
     NoneBlockedThenContent,
+    NoneBlockedThenContentAsTrustsWorkRunsOut,
+    NoneBlockedThenAnUnreadableTable,
+    NoneBlockedThenATableOfItsOwnKind,
     DecliningTrustAsItEnds,
     NothingListed,
 }
@@ -53,6 +62,12 @@ static SPENDING_THE_SCAN_BUDGET: ListingCertificates =
 static BLOCKED_THEN_CONTENT: ListingCertificates = ListingCertificates(Listing::BlockedThenContent);
 static NONE_BLOCKED_THEN_CONTENT: ListingCertificates =
     ListingCertificates(Listing::NoneBlockedThenContent);
+static NONE_BLOCKED_THEN_CONTENT_AS_TRUSTS_WORK_RUNS_OUT: ListingCertificates =
+    ListingCertificates(Listing::NoneBlockedThenContentAsTrustsWorkRunsOut);
+static NONE_BLOCKED_THEN_AN_UNREADABLE_TABLE: ListingCertificates =
+    ListingCertificates(Listing::NoneBlockedThenAnUnreadableTable);
+static NONE_BLOCKED_THEN_A_TABLE_OF_ITS_OWN_KIND: ListingCertificates =
+    ListingCertificates(Listing::NoneBlockedThenATableOfItsOwnKind);
 static DECLINING_TRUST_AS_IT_ENDS: ListingCertificates =
     ListingCertificates(Listing::DecliningTrustAsItEnds);
 
@@ -60,6 +75,12 @@ const ONLY_LEAVING_THE_SCAN_BUDGET: &[&dyn FormatModule] = &[&LEAVING_THE_SCAN_B
 const ONLY_SPENDING_THE_SCAN_BUDGET: &[&dyn FormatModule] = &[&SPENDING_THE_SCAN_BUDGET];
 const ONLY_BLOCKED_THEN_CONTENT: &[&dyn FormatModule] = &[&BLOCKED_THEN_CONTENT];
 const ONLY_NONE_BLOCKED_THEN_CONTENT: &[&dyn FormatModule] = &[&NONE_BLOCKED_THEN_CONTENT];
+const ONLY_NONE_BLOCKED_THEN_CONTENT_AS_TRUSTS_WORK_RUNS_OUT: &[&dyn FormatModule] =
+    &[&NONE_BLOCKED_THEN_CONTENT_AS_TRUSTS_WORK_RUNS_OUT];
+const ONLY_NONE_BLOCKED_THEN_AN_UNREADABLE_TABLE: &[&dyn FormatModule] =
+    &[&NONE_BLOCKED_THEN_AN_UNREADABLE_TABLE];
+const ONLY_NONE_BLOCKED_THEN_A_TABLE_OF_ITS_OWN_KIND: &[&dyn FormatModule] =
+    &[&NONE_BLOCKED_THEN_A_TABLE_OF_ITS_OWN_KIND];
 const ONLY_DECLINING_TRUST_AS_IT_ENDS: &[&dyn FormatModule] = &[&DECLINING_TRUST_AS_IT_ENDS];
 
 struct ListingByItsMark;
@@ -149,9 +170,35 @@ impl<'o> PartSource<'o> for Outputs {
                 }))
             }
             (Listing::BlockedThenContent, 2)
-            | (Listing::LeavingTheScanBudget | Listing::NoneBlockedThenContent, 1) => {
-                Some(ModuleOutput::EveryEmbeddedCertificateRead)
+            | (
+                Listing::LeavingTheScanBudget
+                | Listing::NoneBlockedThenContent
+                | Listing::NoneBlockedThenContentAsTrustsWorkRunsOut
+                | Listing::NoneBlockedThenAnUnreadableTable
+                | Listing::NoneBlockedThenATableOfItsOwnKind,
+                1,
+            ) => Some(ModuleOutput::EveryEmbeddedCertificateRead),
+            (Listing::NoneBlockedThenContentAsTrustsWorkRunsOut, 2) => {
+                context.work().charge(u64::MAX);
+                Some(ModuleOutput::Part(Part {
+                    bytes: PartBytes::Produced(DETECTED_BODY.to_vec()),
+                    role: PartRole::Child { kind: None },
+                }))
             }
+            (Listing::NoneBlockedThenAnUnreadableTable, 2) => Some(ModuleOutput::ObjectTrusted {
+                certificate_table: Part {
+                    bytes: PartBytes::Regenerable(Box::new(UnreadableTable)),
+                    role: PartRole::Child { kind: None },
+                },
+            }),
+            (Listing::NoneBlockedThenATableOfItsOwnKind, 2) => Some(ModuleOutput::ObjectTrusted {
+                certificate_table: Part {
+                    bytes: PartBytes::Produced(CLEAN_TABLE.to_vec()),
+                    role: PartRole::Child {
+                        kind: Some(TABLE_KIND),
+                    },
+                },
+            }),
             (Listing::BlockedThenContent, 3) | (Listing::NoneBlockedThenContent, 2) => {
                 Some(ModuleOutput::Part(Part {
                     bytes: PartBytes::Produced(DETECTED_BODY.to_vec()),
@@ -179,6 +226,21 @@ impl<'o> PartSource<'o> for Outputs {
                 },
             }),
             _ => None,
+        })
+    }
+}
+
+struct UnreadableTable;
+
+impl ObjectBytes for UnreadableTable {
+    fn length(&self) -> u64 {
+        UNREADABLE_TABLE_LENGTH
+    }
+
+    fn read_at(&self, offset: u64, _into: &mut [u8]) -> Result<(), InputError> {
+        Err(InputError::Unreadable {
+            offset,
+            reason: io::Error::other("the certificate table cannot be read"),
         })
     }
 }
@@ -224,14 +286,28 @@ fn scanned_file(
     blocking_rule: BlockingRule,
     file: &[u8],
 ) -> ScanReport {
+    let image = image_built(blocking_rule).finish().unwrap();
+    scanned_by_image(modules, certificate_trust, matching, &image, file)
+}
+
+fn image_built(blocking_rule: BlockingRule) -> ImageBuilder {
     let mut builder = signed_test_container_image_builder().unwrap();
     add_body(&mut builder, DETECTION, DETECTED_BODY).unwrap();
     add_body(&mut builder, LATER_DETECTION, LATER_BODY).unwrap();
     if matches!(blocking_rule, BlockingRule::InTheImage) {
         builder.add_certificate_rule(blocked_rule());
     }
-    let image = builder.finish().unwrap();
-    let image = Image::open(&image).unwrap();
+    builder
+}
+
+fn scanned_by_image(
+    modules: &'static [&'static dyn FormatModule],
+    certificate_trust: CertificateTrust,
+    matching: Matching,
+    image: &[u8],
+    file: &[u8],
+) -> ScanReport {
+    let image = Image::open(image).unwrap();
     let mut settings = ScanSettings {
         matching,
         certificate_trust,
@@ -402,4 +478,142 @@ fn an_executable_whose_trust_is_declined_leaves_the_next_one_in_the_file_trusted
             "{blocking_rule:?}: {names:?}"
         );
     }
+}
+
+#[test]
+fn a_child_handed_on_as_trusts_work_runs_out_is_scanned_as_when_work_remains() {
+    let pulls = [
+        ONLY_NONE_BLOCKED_THEN_CONTENT,
+        ONLY_NONE_BLOCKED_THEN_CONTENT_AS_TRUSTS_WORK_RUNS_OUT,
+    ];
+    for modules in pulls {
+        for blocking_rule in [BlockingRule::InTheImage, BlockingRule::NoneInTheImage] {
+            for matching in [Matching::FirstMatch, Matching::EveryMatch] {
+                let report = scanned_with(
+                    modules,
+                    CertificateTrust::ByTrustingRules,
+                    matching,
+                    blocking_rule,
+                );
+
+                assert_eq!(
+                    reported_names(&report),
+                    vec![DETECTION],
+                    "{blocking_rule:?}, {matching:?}"
+                );
+                assert_ne!(report.verdict, Verdict::Trusted);
+                assert!(
+                    matches!(report.completion, Completion::Complete),
+                    "{:?}",
+                    report.completion
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_certificate_table_that_cannot_be_read_declines_trust_and_the_scan_completes() {
+    for blocking_rule in [BlockingRule::InTheImage, BlockingRule::NoneInTheImage] {
+        let report = scanned_with(
+            ONLY_NONE_BLOCKED_THEN_AN_UNREADABLE_TABLE,
+            CertificateTrust::ByTrustingRules,
+            Matching::EveryMatch,
+            blocking_rule,
+        );
+
+        assert_ne!(report.verdict, Verdict::Trusted, "{blocking_rule:?}");
+        assert!(
+            matches!(report.completion, Completion::Complete),
+            "{blocking_rule:?}: {:?}",
+            report.completion
+        );
+    }
+}
+
+#[test]
+fn a_malformed_pattern_group_reached_only_through_the_certificate_table_reaches_the_caller() {
+    let sound = image_with_a_group_for_the_table();
+    let malformed = with_the_tables_group_malformed(&sound);
+    let file = ContainerWriter::new().end().finish();
+    let scanned = |image: &[u8], certificate_trust| {
+        scanned_by_image(
+            ONLY_NONE_BLOCKED_THEN_A_TABLE_OF_ITS_OWN_KIND,
+            certificate_trust,
+            Matching::EveryMatch,
+            image,
+            &file,
+        )
+    };
+
+    let trusted_while_sound = scanned(&sound, CertificateTrust::ByTrustingRules);
+    let untrusted_while_malformed = scanned(&malformed, CertificateTrust::Never);
+    let trusted_while_malformed = scanned(&malformed, CertificateTrust::ByTrustingRules);
+
+    assert_eq!(trusted_while_sound.verdict, Verdict::Trusted);
+    assert!(matches!(
+        untrusted_while_malformed.completion,
+        Completion::Complete
+    ));
+    assert!(
+        matches!(
+            trusted_while_malformed.completion,
+            Completion::Incomplete(ScanFailure::Image(_) | ScanFailure::Patterns(_))
+        ),
+        "{:?}",
+        trusted_while_malformed.completion
+    );
+}
+
+fn image_with_a_group_for_the_table() -> Vec<u8> {
+    let mut builder = image_built(BlockingRule::InTheImage);
+    builder.describe_object_kind(
+        TABLE_KIND,
+        KindDescription {
+            format_name: format!("{TABLE_KIND:?}"),
+            groups: vec![TABLE_GROUP],
+            recognition: RecognitionRank {
+                priority: u32::from(TABLE_KIND.code()),
+                ..RecognitionRank::default()
+            },
+            own_bytes: OwnBytes::Matched {
+                as_kind: None,
+                recognising_types: false,
+            },
+            matched_again_as: None,
+            found_in_full_scan_retypes: Vec::new(),
+            found_at_an_offset: None,
+            executable: false,
+        },
+    );
+    builder
+        .add_pattern_signature(&PatternSignature {
+            group: TABLE_GROUP,
+            category: Category::Malware,
+            placement: Placement::Anywhere,
+            report_rank: 0,
+            pattern: &exact(b"ONLY IN A CERTIFICATE TABLE"),
+            outcome: PatternOutcome::Detection {
+                name: "Test.InTheTable",
+                indicator: Indicator::Strong,
+            },
+        })
+        .unwrap();
+    builder.finish().unwrap()
+}
+
+fn with_the_tables_group_malformed(sound: &[u8]) -> Vec<u8> {
+    let range = Image::open(sound)
+        .unwrap()
+        .sections()
+        .iter()
+        .find(|section| {
+            section.kind == SectionKind::PatternGroup && section.qualifier == TABLE_GROUP.0
+        })
+        .unwrap()
+        .range
+        .clone();
+    let mut malformed = sound.to_vec();
+    malformed.get_mut(range).unwrap().fill(0xff);
+    malformed
 }
