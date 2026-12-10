@@ -11,6 +11,11 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use acceptance::picture_files::{
+    STUDY_GIF_FINGERPRINT, STUDY_PNG_FINGERPRINT, animated_gif, jpeg_marks, other_png,
+    png_beyond_the_reference_bound, png_ending_after_its_data, second_frame_alone_gif, study_gif,
+    study_pattern_png, truncated_gif, truncated_png, with_bytes_appended,
+};
 use acceptance::zip_archive::{Member, zip_archive};
 use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, release_binaries,
@@ -24,12 +29,10 @@ const FILE_TYPES: &str = "\
 0:0:ffd8ff:JPEG:CL_TYPE_ANY:CL_TYPE_JPEG
 0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP
 ";
-const PNG_HASH: &str = "c2f9d37983298356";
-const GIF_HASH: &str = "f0a70eb80155df55";
 const PICTURE_SIGNATURES: &str = "\
 Test.Picture.Png;Engine:150-255,Target:5;0;fuzzy_img#c2f9d37983298356
 Test.Picture.Gif;Engine:150-255,Target:5;0;fuzzy_img#f0a70eb80155df55
-Test.Picture.Other;Engine:150-255,Target:5;0;fuzzy_img#0123456789abcdef
+Test.Picture.SecondFrame;Engine:150-255,Target:5;0;fuzzy_img#d5de40dd40d544dd
 ";
 const BODY_SIGNATURE: &str = "Test.Body:0:*:6e6f7468696e6720686572652061742061646c\n";
 
@@ -44,176 +47,6 @@ fn databases(test: &str, with_picture_signatures: bool) -> (PathBuf, CompiledIma
     }
     let compiled = compile(&databases, &directory, "loose").unwrap();
     (directory, compiled)
-}
-
-fn crc32(bytes: &[u8]) -> u32 {
-    let mut crc = 0xffff_ffff_u32;
-    for byte in bytes {
-        crc ^= u32::from(*byte);
-        for _ in 0..8 {
-            crc = if crc & 1 == 1 {
-                (crc >> 1) ^ 0xedb8_8320
-            } else {
-                crc >> 1
-            };
-        }
-    }
-    !crc
-}
-
-fn adler32(bytes: &[u8]) -> u32 {
-    let (mut low, mut high) = (1_u32, 0_u32);
-    for byte in bytes {
-        low = (low + u32::from(*byte)) % 65521;
-        high = (high + low) % 65521;
-    }
-    (high << 16) | low
-}
-
-fn chunk(kind: &[u8], data: &[u8]) -> Vec<u8> {
-    let body = [kind, data].concat();
-    [
-        &(data.len() as u32).to_be_bytes()[..],
-        &body,
-        &crc32(&body).to_be_bytes(),
-    ]
-    .concat()
-}
-
-fn stored_zlib(data: &[u8]) -> Vec<u8> {
-    let mut out = vec![0x78, 0x01];
-    let blocks: Vec<&[u8]> = data.chunks(65535).collect();
-    for (index, block) in blocks.iter().enumerate() {
-        out.push(u8::from(index == blocks.len() - 1));
-        let length = block.len() as u16;
-        out.extend_from_slice(&length.to_le_bytes());
-        out.extend_from_slice(&(!length).to_le_bytes());
-        out.extend_from_slice(block);
-    }
-    out.extend_from_slice(&adler32(data).to_be_bytes());
-    out
-}
-
-fn png(width: u32, height: u32, rows: &[u8]) -> Vec<u8> {
-    let header = [
-        &width.to_be_bytes()[..],
-        &height.to_be_bytes(),
-        &[8, 2, 0, 0, 0],
-    ]
-    .concat();
-    [
-        &b"\x89PNG\r\n\x1a\n"[..],
-        &chunk(b"IHDR", &header),
-        &chunk(b"IDAT", &stored_zlib(rows)),
-        &chunk(b"IEND", &[]),
-    ]
-    .concat()
-}
-
-fn study_pattern_png() -> Vec<u8> {
-    let mut rows = Vec::new();
-    for y in 0..64_u32 {
-        rows.push(0);
-        for x in 0..96_u32 {
-            let red = 127.5 + 127.5 * (f64::from(x) / 96.0 * 6.0).sin();
-            let green = 127.5 + 127.5 * (f64::from(y) / 64.0 * 5.0).cos();
-            rows.extend([red as u8, green as u8, ((x * 7 + y * 13) % 256) as u8]);
-        }
-    }
-    png(96, 64, &rows)
-}
-
-fn lzw(indices: &[u32], min_code_size: u32) -> Vec<u8> {
-    let clear = 1 << min_code_size;
-    let run = (1 << min_code_size) - 2;
-    let mut codes = Vec::new();
-    for (index, value) in indices.iter().enumerate() {
-        if index % run == 0 {
-            codes.push(clear);
-        }
-        codes.push(*value);
-    }
-    codes.push(clear + 1);
-    let (mut out, mut gathered, mut bits) = (Vec::new(), 0_u64, 0_u32);
-    for code in codes {
-        gathered |= u64::from(code) << bits;
-        bits += min_code_size + 1;
-        while bits >= 8 {
-            out.push(gathered as u8);
-            gathered >>= 8;
-            bits -= 8;
-        }
-    }
-    if bits > 0 {
-        out.push(gathered as u8);
-    }
-    out
-}
-
-fn study_gif(mark: &[u8]) -> Vec<u8> {
-    let mut out = mark.to_vec();
-    out.extend_from_slice(&[96, 0, 64, 0, 0x87, 0, 0]);
-    for index in 0..=255_u8 {
-        out.extend_from_slice(&[index, index.wrapping_mul(3), index.wrapping_mul(7)]);
-    }
-    out.extend_from_slice(&[0x2c, 0, 0, 0, 0, 96, 0, 64, 0, 0, 8]);
-    let indices: Vec<u32> = (0..64)
-        .flat_map(|y| (0..96).map(move |x| (x * 5 + y * 3) % 256))
-        .collect();
-    for part in lzw(&indices, 8).chunks(255) {
-        out.push(part.len() as u8);
-        out.extend_from_slice(part);
-    }
-    out.extend_from_slice(&[0, 0x3b]);
-    out
-}
-
-fn truncated_png() -> Vec<u8> {
-    let whole = study_pattern_png();
-    let data = whole
-        .windows(4)
-        .position(|window| window == b"IDAT")
-        .unwrap();
-    whole[..data + 4 + 2000].to_vec()
-}
-
-fn png_ending_after_its_data() -> Vec<u8> {
-    let whole = study_pattern_png();
-    let end = whole
-        .windows(4)
-        .position(|window| window == b"IEND")
-        .unwrap();
-    whole[..end - 4].to_vec()
-}
-
-fn truncated_gif() -> Vec<u8> {
-    let whole = study_gif(b"GIF89a");
-    whole[..whole.len() * 2 / 3].to_vec()
-}
-
-fn png_beyond_the_reference_bound() -> Vec<u8> {
-    let header = [
-        &20_000_u32.to_be_bytes()[..],
-        &20_000_u32.to_be_bytes(),
-        &[8, 2, 0, 0, 0],
-    ]
-    .concat();
-    [
-        &b"\x89PNG\r\n\x1a\n"[..],
-        &chunk(b"IHDR", &header),
-        &chunk(b"IDAT", &stored_zlib(&[0; 64])),
-        &chunk(b"IEND", &[]),
-    ]
-    .concat()
-}
-
-fn jpeg() -> Vec<u8> {
-    [
-        &[0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10][..],
-        b"JFIF\0",
-        &[1, 1, 0, 0, 1, 0, 1, 0, 0, 0xff, 0xd9],
-    ]
-    .concat()
 }
 
 fn native(image: &Path, directory: &Path, file: &[u8], options: &[&str]) -> Value {
@@ -260,8 +93,6 @@ fn an_images_fuzzy_hash_is_matched_by_the_signatures_that_test_it() {
     const REQUIREMENT: &str = "An Image's Fuzzy Hash Is Matched By The Signatures That Test It";
     let (directory, compiled) = databases("picture-hash-matched", true);
     let detected = |file: &[u8]| detected_in(&directory, &compiled.image, file);
-    assert_eq!(PNG_HASH, "c2f9d37983298356");
-    assert_eq!(GIF_HASH, "f0a70eb80155df55");
     assert_eq!(
         detected(&study_pattern_png()),
         ["Test.Picture.Png.UNOFFICIAL"],
@@ -283,16 +114,8 @@ fn an_images_fuzzy_hash_is_matched_by_the_signatures_that_test_it() {
         ["Test.Picture.Png.UNOFFICIAL"],
         "{REQUIREMENT}"
     );
-    let mut other_rows = vec![0_u8; 64 * (1 + 96 * 3)];
-    for (index, byte) in other_rows.iter_mut().enumerate() {
-        *byte = if index % (1 + 96 * 3) == 0 {
-            0
-        } else {
-            (index % 251) as u8
-        };
-    }
     assert_eq!(
-        detected(&png(96, 64, &other_rows)),
+        detected(&other_png()),
         Vec::<String>::new(),
         "{REQUIREMENT}"
     );
@@ -342,7 +165,7 @@ fn an_image_debar_does_not_hash_leaves_its_file_not_wholly_scanned() {
         (truncated_png(), "damage"),
         (truncated_gif(), "damage"),
         (png_beyond_the_reference_bound(), "unsupported"),
-        (jpeg(), "not-built"),
+        (jpeg_marks(), "not-built"),
     ] {
         let record = native(&compiled.image, &directory, &file, &[]);
         assert_eq!(record["verdict"], "incomplete", "{REQUIREMENT}: {record}");
@@ -399,9 +222,63 @@ fn matching_picture_hashes_off_decodes_no_picture_and_names_each_one() {
     assert_eq!(record["verdict"], "incomplete", "{REQUIREMENT}: {record}");
     assert_eq!(
         not_scanned(&record),
-        [
-            json!({"kind": "not-scanned", "limit": "picture-hashes", "setting": "matching.picture-hashes"})
-        ],
+        [json!({
+            "kind": "not-scanned",
+            "what": "fact",
+            "fact": "picture-fingerprint",
+            "cause": "setting",
+            "setting": "matching.picture-hashes"
+        })],
         "{REQUIREMENT}: {record}"
+    );
+}
+
+#[test]
+fn an_image_is_hashed_from_its_first_picture_whatever_follows_it() {
+    const REQUIREMENT: &str = "An Image Is Hashed From Its First Picture Whatever Follows It";
+    let (directory, compiled) = databases("picture-hash-first-picture", true);
+    let detected = |file: &[u8]| detected_in(&directory, &compiled.image, file);
+    assert_eq!(
+        detected(&second_frame_alone_gif()),
+        ["Test.Picture.SecondFrame.UNOFFICIAL"],
+        "{REQUIREMENT}"
+    );
+    assert_eq!(
+        detected(&animated_gif()),
+        ["Test.Picture.Gif.UNOFFICIAL"],
+        "{REQUIREMENT}"
+    );
+    assert_eq!(
+        detected(&with_bytes_appended(&study_pattern_png())),
+        ["Test.Picture.Png.UNOFFICIAL"],
+        "{REQUIREMENT}"
+    );
+    assert_eq!(
+        detected(&with_bytes_appended(&study_gif(b"GIF89a"))),
+        ["Test.Picture.Gif.UNOFFICIAL"],
+        "{REQUIREMENT}"
+    );
+}
+
+#[test]
+fn an_images_hash_is_the_same_on_every_platform() {
+    const REQUIREMENT: &str = "An Image's Hash Is The Same On Every Platform";
+    let (directory, compiled) = databases("picture-hash-platform", true);
+    let detected = |file: &[u8]| detected_in(&directory, &compiled.image, file);
+    let architecture = std::env::consts::ARCH;
+    assert!(
+        PICTURE_SIGNATURES.contains(STUDY_PNG_FINGERPRINT)
+            && PICTURE_SIGNATURES.contains(STUDY_GIF_FINGERPRINT),
+        "{REQUIREMENT}"
+    );
+    assert_eq!(
+        detected(&study_pattern_png()),
+        ["Test.Picture.Png.UNOFFICIAL"],
+        "{REQUIREMENT}: {architecture}"
+    );
+    assert_eq!(
+        detected(&study_gif(b"GIF89a")),
+        ["Test.Picture.Gif.UNOFFICIAL"],
+        "{REQUIREMENT}: {architecture}"
     );
 }

@@ -765,7 +765,7 @@ pub fn settings_table() -> [Setting; 59] {
             scope: Scope::Matching,
             setting: "picture-hashes",
             kind: Kind::Switch { default: true },
-            does: "Decodes pictures (PNG and GIF) to compute the fingerprint that image fuzzy hash signatures test. Off, no picture is decoded, and each picture a loaded signature could test is named: `picture-hashes` is among the limits reached, so a file with nothing detected is not wholly scanned.",
+            does: "Decodes pictures (PNG and GIF) to compute the fingerprint that image fuzzy hash signatures test. Off, no picture is decoded, and each picture a loaded signature could test is named as not scanned with cause `setting`, naming this setting, so a file with nothing detected is not wholly scanned.",
             bound: Bound::NotABound,
             per_request: PerRequest::Allowed,
             applies: Applies::Live,

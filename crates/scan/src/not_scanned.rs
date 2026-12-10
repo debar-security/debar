@@ -11,6 +11,12 @@ pub enum NotScannedCause {
     ProgramFault,
     Damage,
     Unsupported,
+    SwitchedOff(SwitchedOff),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SwitchedOff {
+    PictureHashes,
 }
 
 impl NotScannedCause {
@@ -23,6 +29,7 @@ impl NotScannedCause {
             Self::ProgramFault => "program-fault",
             Self::Damage => "damage",
             Self::Unsupported => "unsupported",
+            Self::SwitchedOff(_) => "setting",
         }
     }
 }

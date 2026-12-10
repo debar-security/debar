@@ -319,7 +319,6 @@ pub(crate) const fn limit_name(limit: Limit) -> &'static str {
         Limit::ProgramWork => "program-work",
         Limit::ProgramState => "program-state",
         Limit::PictureMemory => "picture",
-        Limit::PictureHashes => "picture-hashes",
     }
 }
 

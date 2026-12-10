@@ -14,6 +14,15 @@ What a scan does with a picture that a loaded image fuzzy hash signature (`fuzzy
 - The same picture inside a ZIP archive is detected the same way.
 - A picture whose hash differs is not detected by it.
 
+## An Image Is Hashed From Its First Picture Whatever Follows It
+
+- An animated GIF gives the hash of its first frame, not of a later one.
+- A PNG or GIF followed by bytes that are not part of it gives the hash it gives alone.
+
+## An Image's Hash Is The Same On Every Platform
+
+- The PNG and GIF of these requirements give the same hashes, the reference scanner's, on x86_64 and on arm64.
+
 ## An Image Is Hashed Only When Its Bytes Are A Format It Is Typed As
 
 - A file typed as a GIF whose mark is neither `GIF87a` nor `GIF89a` gets no hash and no `not-scanned` finding.
@@ -37,4 +46,5 @@ What a scan does with a picture that a loaded image fuzzy hash signature (`fuzzy
 
 ## matching.picture-hashes Off Decodes No Picture And Names Each One
 
-- With `matching.picture-hashes` off, a picture a loaded signature could test gets no hash, and its file is `incomplete`, naming `matching.picture-hashes` among the limits reached.
+- With `matching.picture-hashes` off, a picture a loaded signature could test gets no hash, and its file is `incomplete`.
+- Its result names the picture in a `not-scanned` finding with `what` `fact`, `fact` `picture-fingerprint`, `cause` `setting` and `setting` `matching.picture-hashes`.

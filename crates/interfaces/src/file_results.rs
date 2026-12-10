@@ -11,7 +11,7 @@ use debar_platform::threads::{Continue, ThreadCount, ThreadsError, each_as_it_fi
 use debar_platform::walk::{SkipReason, WalkFailure, Walked, walk};
 use debar_scan::{
     Completion, LayerId, Limit, ScanFailure, ScanReport, ScanSettings, StopReason, StoreFault,
-    Unobserved, Verdict, scan,
+    SwitchedOff, Unobserved, Verdict, scan,
 };
 use serde_json::{Map, Value, json};
 
@@ -46,6 +46,7 @@ pub enum NotScannedCause {
     ProgramFault,
     Damage,
     Unsupported,
+    SwitchedOff(SettingId),
 }
 
 impl NotScannedCause {
@@ -57,6 +58,9 @@ impl NotScannedCause {
             debar_scan::NotScannedCause::ProgramFault => Self::ProgramFault,
             debar_scan::NotScannedCause::Damage => Self::Damage,
             debar_scan::NotScannedCause::Unsupported => Self::Unsupported,
+            debar_scan::NotScannedCause::SwitchedOff(switch) => {
+                Self::SwitchedOff(setting_switching_off(switch))
+            }
         }
     }
 
@@ -69,7 +73,26 @@ impl NotScannedCause {
             Self::ProgramFault => "program-fault",
             Self::Damage => "damage",
             Self::Unsupported => "unsupported",
+            Self::SwitchedOff(_) => "setting",
         }
+    }
+
+    fn setting(self) -> Option<String> {
+        match self {
+            Self::SwitchedOff(id) => setting_named(id),
+            Self::NotBuilt
+            | Self::Encrypted
+            | Self::Limit
+            | Self::ProgramFault
+            | Self::Damage
+            | Self::Unsupported => None,
+        }
+    }
+}
+
+const fn setting_switching_off(switch: SwitchedOff) -> SettingId {
+    match switch {
+        SwitchedOff::PictureHashes => SettingId::PictureHashes,
     }
 }
 
@@ -462,7 +485,6 @@ fn setting_bounding(limit: Limit) -> Option<String> {
         Limit::ProgramWork => SettingId::ProgramWork,
         Limit::ProgramState => SettingId::ProgramState,
         Limit::PictureMemory => SettingId::PictureMemory,
-        Limit::PictureHashes => SettingId::PictureHashes,
         Limit::LargestDecodedFolder
         | Limit::UndecodedCompression
         | Limit::NotBuilt
@@ -724,14 +746,20 @@ fn write_not_scanned(line: &mut String, not_scanned: &[NotScanned]) {
                 NotScanned::Limit { limit, setting, .. } => {
                     setting.as_deref().unwrap_or(limit).to_owned()
                 }
-                NotScanned::Content { what, .. } => match what {
-                    WhatWasNotScanned::Content(content) | WhatWasNotScanned::Fact(content) => {
-                        (*content).to_owned()
+                NotScanned::Content { what, cause } => {
+                    let named = match what {
+                        WhatWasNotScanned::Content(content) | WhatWasNotScanned::Fact(content) => {
+                            (*content).to_owned()
+                        }
+                        WhatWasNotScanned::SignatureProgram(program) => {
+                            format!("{} {}", what.name(), escaped_for_text(program))
+                        }
+                    };
+                    match cause.setting() {
+                        Some(setting) => format!("{named} by {setting}"),
+                        None => named,
                     }
-                    WhatWasNotScanned::SignatureProgram(program) => {
-                        format!("{} {}", what.name(), escaped_for_text(program))
-                    }
-                },
+                }
             })
             .collect();
         let _ = write!(line, " (not scanned: {})", parts.join(", "));
@@ -764,6 +792,9 @@ fn finding_records(not_scanned: &[NotScanned]) -> Value {
                             }
                         }
                         entry.insert("cause".to_owned(), json!(cause.name()));
+                        if let Some(setting) = cause.setting() {
+                            entry.insert("setting".to_owned(), json!(setting));
+                        }
                     }
                 }
                 Value::Object(entry)

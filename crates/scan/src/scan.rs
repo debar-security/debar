@@ -31,8 +31,8 @@ use crate::layers::{Arrival, Layer, Layers};
 use crate::ledger::{Ledger, RoomOfAModuleRun};
 use crate::not_scanned::{
     ContentNotScanned, FoundInside, LONGEST_START_TESTED, LeftUnscanned, NotScannedCause,
-    OBJECT_FOUND_PAST_THE_RECORDED_COUNT, Structure, WhatWasNotScanned, kind_left_unopened,
-    left_unscanned_by,
+    OBJECT_FOUND_PAST_THE_RECORDED_COUNT, Structure, SwitchedOff, WhatWasNotScanned,
+    kind_left_unopened, left_unscanned_by,
 };
 use crate::object_bytes::ObjectBytes;
 use crate::own_bytes::match_own_bytes;
@@ -1206,7 +1206,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             return Ok(Flow::Continue);
         }
         if self.settings.picture_hashes == PictureHashes::NotMade {
-            return self.limit_reached(Limit::PictureHashes);
+            self.record_a_picture_without_fingerprint(NotScannedCause::SwitchedOff(
+                SwitchedOff::PictureHashes,
+            ));
+            return Ok(Flow::Continue);
         }
         match fingerprint_picture(&object, format, self.settings.limits.largest_picture) {
             Ok(PictureFingerprint::Made(fingerprint)) => {
@@ -1805,8 +1808,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             | Limit::TypeFindsLeftOut
             | Limit::ProgramWork
             | Limit::ProgramState
-            | Limit::PictureMemory
-            | Limit::PictureHashes => flow,
+            | Limit::PictureMemory => flow,
         })
     }
 
@@ -2174,8 +2176,7 @@ const fn exceeded(limit: Limit) -> Option<EngineAlert> {
         | Limit::TypeFindsLeftOut
         | Limit::ProgramWork
         | Limit::ProgramState
-        | Limit::PictureMemory
-        | Limit::PictureHashes => None,
+        | Limit::PictureMemory => None,
     }
 }
 
@@ -2193,8 +2194,7 @@ const fn leaves_content_unread(limit: Limit) -> bool {
         | Limit::TypeFindsLeftOut
         | Limit::ProgramWork
         | Limit::ProgramState
-        | Limit::PictureMemory
-        | Limit::PictureHashes => true,
+        | Limit::PictureMemory => true,
         Limit::ScanTime
         | Limit::LargestFile
         | Limit::LargestScan

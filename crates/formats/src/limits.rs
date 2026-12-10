@@ -38,7 +38,6 @@ pub enum Limit {
     ProgramWork,
     ProgramState,
     PictureMemory,
-    PictureHashes,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
