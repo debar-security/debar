@@ -655,13 +655,17 @@ impl EffectiveSettings {
     }
 
     #[must_use]
+    pub fn confinement_required(&self) -> bool {
+        self.command_settings().confinement_required
+    }
+
+    #[must_use]
     pub fn image_path(&self) -> PathBuf {
         self.update_settings().image_path
     }
 
-    #[doc(hidden)]
     #[must_use]
-    pub fn update_settings(&self) -> UpdateSettings {
+    pub(crate) fn update_settings(&self) -> UpdateSettings {
         let mut update = UpdateSettings {
             image_path: PathBuf::from(DEFAULT_IMAGE_PATH),
             directory: PathBuf::from(DEFAULT_UPDATE_DIRECTORY),

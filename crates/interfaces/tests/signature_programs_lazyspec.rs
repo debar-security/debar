@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use debar::commands::file_result;
+use debar::for_the_crates_own_tests::file_result;
 use debar::{FileResult, Provenance, json_line, text_line};
 use debar_image::{
     ByteSet, Category, ContentSubsignature, Expression, Image, ImageBuilder, Indicator,

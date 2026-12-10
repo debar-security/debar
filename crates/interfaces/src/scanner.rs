@@ -67,7 +67,6 @@ impl Scanner {
         })
     }
 
-    #[doc(hidden)]
     pub fn make_the_private_spill_directory(
         &self,
     ) -> Result<PrivateSpillDirectory, SpillSetupError> {

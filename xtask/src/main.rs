@@ -21,6 +21,9 @@ use xtask::lint_tables::{
 };
 use xtask::reference_mentions::mentions;
 use xtask::requirements::{TextFile, is_married_test, is_specification, requirement_findings};
+use xtask::semantic_version::{
+    LibraryVersion, ReleaseCheck, Revisions, release_check, semantic_version_baseline,
+};
 use xtask::setting_defaults::SETTINGS_TABLE;
 use xtask::task_outcome::{TaskError, TaskReport};
 use xtask::unsafe_code::{
@@ -49,6 +52,9 @@ const FUZZ_PACKAGE: &str = "debar-fuzz";
 const FUZZ_SECONDS_PER_TARGET: u32 = 60;
 const FUZZ_CORPUS_DIRECTORY: &str = "corpus";
 const FUZZ_SEEDS_DIRECTORY: &str = "seeds";
+const THE_LIBRARY: &str = "debar";
+const THE_LIBRARY_MANIFEST: &str = "crates/interfaces/Cargo.toml";
+const MAIN_BRANCH: &str = "origin/main";
 const RELEASE_TARGETS: [&str; 2] = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"];
 
 #[derive(Clone, Copy)]
@@ -65,9 +71,10 @@ enum Check {
     UnsafeCode,
     Workflows,
     FuzzTargets,
+    SemanticVersion,
 }
 
-const EVERY_CHANGE: [Check; 12] = [
+const EVERY_CHANGE: [Check; 13] = [
     Check::Format,
     Check::Lints,
     Check::Tests,
@@ -80,6 +87,7 @@ const EVERY_CHANGE: [Check; 12] = [
     Check::UnsafeCode,
     Check::Workflows,
     Check::FuzzTargets,
+    Check::SemanticVersion,
 ];
 
 impl Check {
@@ -97,6 +105,7 @@ impl Check {
             Self::UnsafeCode => "unsafe-code",
             Self::Workflows => "workflows",
             Self::FuzzTargets => "fuzz-targets",
+            Self::SemanticVersion => "semantic-version",
         }
     }
 
@@ -154,6 +163,7 @@ impl Check {
             Self::Requirements => check_requirements(root),
             Self::UnsafeCode => check_unsafe_code(root),
             Self::Workflows => run_command(root, "zizmor", &[WORKFLOWS]),
+            Self::SemanticVersion => check_semantic_version(root),
             Self::FuzzTargets => {
                 let checked = check_lint_tables_of_the_fuzz_tree(root)?;
                 let fuzz = root.join(FUZZ_DIRECTORY);
@@ -747,6 +757,55 @@ fn read_text(root: &Path, relative: &str) -> Result<String, Failure> {
 fn read_file(path: &Path) -> Result<String, Failure> {
     std::fs::read_to_string(path)
         .map_err(|error| Failure(format!("cannot read {}: {error}", path.display())))
+}
+
+fn check_semantic_version(root: &Path) -> Result<(), Failure> {
+    let optional = |revision: &str| git_revision(root, revision).ok();
+    let baseline = semantic_version_baseline(Revisions {
+        head: git_revision(root, "HEAD")?,
+        main: optional(MAIN_BRANCH),
+        merge_base: command_output(root, "git", &["merge-base", "HEAD", MAIN_BRANCH])
+            .ok()
+            .map(|merge_base| merge_base.trim().to_owned()),
+        first_parent: optional("HEAD^1"),
+    })?;
+    let version_then = library_version(&command_output(
+        root,
+        "git",
+        &["show", &format!("{baseline}:{THE_LIBRARY_MANIFEST}")],
+    )?)?;
+    let version_now = library_version(&std::fs::read_to_string(root.join(THE_LIBRARY_MANIFEST))?)?;
+    println!(
+        "checking {THE_LIBRARY} {version_now}'s public interface against {version_then} at {baseline}"
+    );
+    let mut arguments = vec![
+        "semver-checks",
+        "check-release",
+        "--package",
+        THE_LIBRARY,
+        "--baseline-rev",
+        &baseline,
+    ];
+    match release_check(version_then, version_now)? {
+        ReleaseCheck::AsAPatch => arguments.extend(["--release-type", "patch"]),
+        ReleaseCheck::AsTheVersionChangeSays => {}
+    }
+    run_command(root, "cargo", &arguments)
+}
+
+fn library_version(manifest: &str) -> Result<LibraryVersion, Failure> {
+    let manifest: toml::Table = manifest.parse()?;
+    let written = manifest
+        .get("package")
+        .and_then(|package| package.get("version"))
+        .and_then(toml::Value::as_str)
+        .ok_or_else(|| Failure(format!("{THE_LIBRARY_MANIFEST} names no package version")))?;
+    Ok(LibraryVersion::parse(written)?)
+}
+
+fn git_revision(root: &Path, revision: &str) -> Result<String, Failure> {
+    command_output(root, "git", &["rev-parse", "--verify", revision])
+        .map(|found| found.trim().to_owned())
 }
 
 fn run_command(root: &Path, program: &str, arguments: &[&str]) -> Result<(), Failure> {
