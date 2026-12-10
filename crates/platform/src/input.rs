@@ -1,9 +1,10 @@
 use std::cell::Cell;
 use std::fmt;
 use std::fs::File;
+use std::fs::Metadata;
 use std::io::{self, Read};
 use std::os::fd::OwnedFd;
-use std::os::unix::fs::FileExt as _;
+use std::os::unix::fs::{FileExt as _, MetadataExt as _};
 use std::path::{Path, PathBuf};
 
 use crate::spill::SpillReadError;
@@ -29,9 +30,9 @@ pub enum InputError {
         offset: u64,
         reason: io::Error,
     },
-    ChangedWhileScanned {
-        length_when_opened: u64,
-        ended_at: u64,
+    ChangedWhileScanned(FileChange),
+    StateUnreadable {
+        reason: io::Error,
     },
     BeyondTheEnd {
         offset: u64,
@@ -73,12 +74,25 @@ impl fmt::Display for InputError {
                     "cannot read the scanned file at {offset}: {reason}"
                 )
             }
-            Self::ChangedWhileScanned {
+            Self::ChangedWhileScanned(FileChange::EndedBeforeItsLength {
                 length_when_opened,
                 ended_at,
-            } => write!(
+            }) => write!(
                 formatter,
                 "the scanned file changed while it was scanned: it was {length_when_opened} bytes when opened and ended at {ended_at}"
+            ),
+            Self::ChangedWhileScanned(FileChange::StateDiffers(part)) => write!(
+                formatter,
+                "the scanned file changed while it was scanned: its {} is not what it was when it was opened",
+                part.name()
+            ),
+            Self::ChangedWhileScanned(FileChange::ContentDiffers { offset, length }) => write!(
+                formatter,
+                "the scanned file changed while it was scanned: the {length} bytes at {offset} read again differ from when they were scanned"
+            ),
+            Self::StateUnreadable { reason } => write!(
+                formatter,
+                "cannot read the scanned file's state to check that it is unchanged: {reason}"
             ),
             Self::BeyondTheEnd {
                 offset,
@@ -106,6 +120,79 @@ impl fmt::Display for InputError {
 
 impl std::error::Error for InputError {}
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileChange {
+    EndedBeforeItsLength {
+        length_when_opened: u64,
+        ended_at: u64,
+    },
+    StateDiffers(PartOfTheFileState),
+    ContentDiffers {
+        offset: u64,
+        length: u64,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PartOfTheFileState {
+    Size,
+    ModificationTime,
+    ChangeTime,
+    Device,
+    Inode,
+}
+
+impl PartOfTheFileState {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Size => "size",
+            Self::ModificationTime => "modification time",
+            Self::ChangeTime => "change time",
+            Self::Device => "device",
+            Self::Inode => "inode",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileState {
+    size: u64,
+    modification_time: (i64, i64),
+    change_time: (i64, i64),
+    device: u64,
+    inode: u64,
+}
+
+impl FileState {
+    fn of(metadata: &Metadata) -> Self {
+        Self {
+            size: metadata.size(),
+            modification_time: (metadata.mtime(), metadata.mtime_nsec()),
+            change_time: (metadata.ctime(), metadata.ctime_nsec()),
+            device: metadata.dev(),
+            inode: metadata.ino(),
+        }
+    }
+
+    fn first_difference_from(&self, now: &Self) -> Option<PartOfTheFileState> {
+        [
+            (self.size != now.size, PartOfTheFileState::Size),
+            (
+                self.modification_time != now.modification_time,
+                PartOfTheFileState::ModificationTime,
+            ),
+            (
+                self.change_time != now.change_time,
+                PartOfTheFileState::ChangeTime,
+            ),
+            (self.device != now.device, PartOfTheFileState::Device),
+            (self.inode != now.inode, PartOfTheFileState::Inode),
+        ]
+        .into_iter()
+        .find_map(|(differs, part)| differs.then_some(part))
+    }
+}
+
 pub trait ObjectBytes {
     fn length(&self) -> u64;
 
@@ -119,6 +206,10 @@ pub trait ObjectBytes {
 
     fn bytes_in_memory(&self) -> Option<&[u8]> {
         None
+    }
+
+    fn unchanged_since_opened(&self) -> Result<(), InputError> {
+        Ok(())
     }
 }
 
@@ -166,6 +257,10 @@ impl<T: ObjectBytes + ?Sized> ObjectBytes for &T {
     fn bytes_in_memory(&self) -> Option<&[u8]> {
         T::bytes_in_memory(self)
     }
+
+    fn unchanged_since_opened(&self) -> Result<(), InputError> {
+        T::unchanged_since_opened(self)
+    }
 }
 
 impl ObjectBytes for ScannedFile {
@@ -180,12 +275,16 @@ impl ObjectBytes for ScannedFile {
     fn read_again_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
         ScannedFile::read_again_at(self, offset, into)
     }
+
+    fn unchanged_since_opened(&self) -> Result<(), InputError> {
+        ScannedFile::unchanged_since_opened(self)
+    }
 }
 
 pub const LARGEST_STREAM_HELD: u64 = 16 * 1024 * 1024;
 
 enum Content {
-    File(File),
+    File { file: File, opened_as: FileState },
     HeldStream(Vec<u8>),
 }
 
@@ -262,7 +361,8 @@ impl ScannedFile {
             });
         }
         let (content, length) = if metadata.is_file() {
-            (Content::File(file), metadata.len())
+            let opened_as = FileState::of(&metadata);
+            (Content::File { file, opened_as }, metadata.len())
         } else {
             let largest = allowance.min(LARGEST_STREAM_HELD);
             let held = held_stream(&mut file, largest, None, 0)?;
@@ -314,6 +414,21 @@ impl ScannedFile {
         self.bytes_read_again.get()
     }
 
+    pub fn unchanged_since_opened(&self) -> Result<(), InputError> {
+        let Content::File { file, opened_as } = &self.content else {
+            return Ok(());
+        };
+        let metadata = file
+            .metadata()
+            .map_err(|reason| InputError::StateUnreadable { reason })?;
+        match opened_as.first_difference_from(&FileState::of(&metadata)) {
+            None => Ok(()),
+            Some(part) => Err(InputError::ChangedWhileScanned(FileChange::StateDiffers(
+                part,
+            ))),
+        }
+    }
+
     fn within_the_length(&self, offset: u64, wanted: usize) -> Result<u64, InputError> {
         let wanted = u64::try_from(wanted).unwrap_or(u64::MAX);
         offset
@@ -330,7 +445,7 @@ impl ScannedFile {
     fn read_content(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
         let wanted = u64::try_from(into.len()).unwrap_or(u64::MAX);
         let file = match &self.content {
-            Content::File(file) => file,
+            Content::File { file, .. } => file,
             Content::HeldStream(held) => {
                 let start = usize::try_from(offset).unwrap_or(usize::MAX);
                 let held = held.get(start..start.saturating_add(into.len())).ok_or(
@@ -349,10 +464,12 @@ impl ScannedFile {
             let position = offset.saturating_add(u64::try_from(filled).unwrap_or(u64::MAX));
             match file.read_at(unfilled, position) {
                 Ok(0) => {
-                    return Err(InputError::ChangedWhileScanned {
-                        length_when_opened: self.length,
-                        ended_at: position,
-                    });
+                    return Err(InputError::ChangedWhileScanned(
+                        FileChange::EndedBeforeItsLength {
+                            length_when_opened: self.length,
+                            ended_at: position,
+                        },
+                    ));
                 }
                 Ok(read) => filled = filled.saturating_add(read),
                 Err(reason) if reason.kind() == io::ErrorKind::Interrupted => {}

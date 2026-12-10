@@ -420,7 +420,8 @@ fn input_bound_that_ended(error: &InputError) -> Option<(&'static str, SettingId
         | InputError::NotARegularFile { .. }
         | InputError::StreamTooLarge { .. }
         | InputError::Unreadable { .. }
-        | InputError::ChangedWhileScanned { .. }
+        | InputError::ChangedWhileScanned(_)
+        | InputError::StateUnreadable { .. }
         | InputError::BeyondTheEnd { .. }
         | InputError::SpillUnreadable(_) => None,
     }
@@ -488,10 +489,11 @@ fn failed_by_input(
     let kind = match error {
         InputError::Unopenable { .. } | InputError::Directory { .. } => FileErrorKind::Unopenable,
         InputError::NotARegularFile { .. } => FileErrorKind::NotAFile,
-        InputError::ChangedWhileScanned { .. } => FileErrorKind::ChangedWhileScanned,
+        InputError::ChangedWhileScanned(_) => FileErrorKind::ChangedWhileScanned,
         InputError::SpillUnreadable(_) => FileErrorKind::SpillUnreadable,
         InputError::StreamTooLarge { .. } => FileErrorKind::StreamTooLarge,
         InputError::Unreadable { .. }
+        | InputError::StateUnreadable { .. }
         | InputError::BeyondTheEnd { .. }
         | InputError::AllowanceSpent { .. }
         | InputError::WorkSpent => FileErrorKind::Unreadable,
@@ -500,7 +502,7 @@ fn failed_by_input(
         path,
         kind,
         message: error.to_string(),
-        retryable: false,
+        retryable: kind == FileErrorKind::ChangedWhileScanned && detections.is_empty(),
         detections,
         not_scanned,
     }
@@ -863,6 +865,7 @@ pub fn image_digest(image: &Image<'_>) -> String {
 
 #[cfg(test)]
 mod tests {
+    use debar_platform::input::{FileChange, PartOfTheFileState};
     use debar_platform::spill::{SpillSetupError, SpillWriteError};
 
     use super::*;
@@ -975,6 +978,39 @@ mod tests {
         let parsed: Value = serde_json::from_str(&json_line(&result, &provenance())).unwrap();
         assert_eq!(parsed["error"]["kind"], "spill-disk-full");
         assert_eq!(parsed["error"]["retryable"], true);
+    }
+
+    #[test]
+    fn a_file_changed_while_it_was_scanned_is_a_retryable_failure() {
+        let changed =
+            InputError::ChangedWhileScanned(FileChange::StateDiffers(PartOfTheFileState::Size));
+
+        let result = failed_by_input(PathBuf::from("p"), &changed, Vec::new(), Vec::new());
+
+        let parsed: Value = serde_json::from_str(&json_line(&result, &provenance())).unwrap();
+        assert_eq!(parsed["error"]["kind"], "changed-while-scanned");
+        assert_eq!(parsed["error"]["retryable"], true);
+    }
+
+    #[test]
+    fn a_file_detected_and_then_changed_is_detected_naming_the_change() {
+        let changed =
+            InputError::ChangedWhileScanned(FileChange::StateDiffers(PartOfTheFileState::Size));
+
+        let result = failed_by_input(
+            PathBuf::from("p"),
+            &changed,
+            vec!["Found".to_owned()],
+            Vec::new(),
+        );
+
+        assert_eq!(result.outcome(), Outcome::Detected);
+        assert_eq!(result.detections(), vec!["Found"]);
+        let parsed: Value = serde_json::from_str(&json_line(&result, &provenance())).unwrap();
+        assert_eq!(parsed["verdict"], "detected");
+        assert_eq!(parsed["detections"][0]["name"], "Found");
+        assert_eq!(parsed["error"]["kind"], "changed-while-scanned");
+        assert_eq!(parsed["error"]["retryable"], false);
     }
 
     const TOO_MANY_FILES_OPEN_IN_THE_SYSTEM: i32 = 23;

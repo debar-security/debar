@@ -122,6 +122,13 @@ impl ScanFailure {
         )
     }
 
+    pub(crate) const fn leaves_the_scanned_file_unconfirmed(&self) -> bool {
+        matches!(
+            self,
+            Self::Input(InputError::ChangedWhileScanned(_) | InputError::StateUnreadable { .. })
+        )
+    }
+
     pub(crate) const fn reached_examining_the_certificate_table(
         &self,
     ) -> FailureOfTheTableExamination {

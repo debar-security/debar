@@ -15,6 +15,7 @@ pub(crate) enum Reading {
     Again,
 }
 
+#[derive(Clone, Copy)]
 pub(crate) enum ReadThrough {
     ToTheEnd,
     StoppedAt(u64),
@@ -22,6 +23,15 @@ pub(crate) enum ReadThrough {
 
 pub(crate) fn read_in_chunks(
     bytes: &dyn ObjectBytes,
+    reading: Reading,
+    use_chunk: impl FnMut(&[u8]) -> ChunkUse,
+) -> Result<ReadThrough, InputError> {
+    read_in_chunks_from(bytes, 0, reading, use_chunk)
+}
+
+pub(crate) fn read_in_chunks_from(
+    bytes: &dyn ObjectBytes,
+    from: u64,
     reading: Reading,
     mut use_chunk: impl FnMut(&[u8]) -> ChunkUse,
 ) -> Result<ReadThrough, InputError> {
@@ -32,7 +42,7 @@ pub(crate) fn read_in_chunks(
             .unwrap_or(CHUNK_LENGTH)
             .min(CHUNK_LENGTH)
     ];
-    let mut offset = 0u64;
+    let mut offset = from;
     while offset < length {
         let wanted = length
             .saturating_sub(offset)

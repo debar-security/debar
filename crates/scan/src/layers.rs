@@ -95,7 +95,7 @@ impl<'o> Layers<'o> {
                 LayerId(0),
                 None,
                 Arrival::TopLevel,
-                Object::borrowed(bytes, work),
+                Object::of_the_scanned_file(bytes, work),
             ),
             nested: Vec::new(),
             pushed: 0,

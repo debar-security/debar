@@ -55,6 +55,13 @@ impl ObjectDigests {
     }
 
     #[must_use]
+    pub fn agree_with(&self, other: &Self, need: DigestNeed) -> bool {
+        (!need.md5 || self.md5 == other.md5)
+            && (!need.sha1 || self.sha1 == other.sha1)
+            && (!need.sha256 || self.sha256 == other.sha256)
+    }
+
+    #[must_use]
     pub fn joined_with(self, other: Self) -> Self {
         Self {
             md5: self.md5.or(other.md5),
@@ -96,6 +103,26 @@ impl DigestsInProgress {
             .charge_bytes_within_the_budget(ByteWork::Digested, digested)?;
         self.digest(bytes);
         Ok(())
+    }
+
+    pub fn keep_only(&mut self, need: DigestNeed) {
+        if !need.md5 {
+            self.md5 = None;
+        }
+        if !need.sha1 {
+            self.sha1 = None;
+        }
+        if !need.sha256 {
+            self.sha256 = None;
+        }
+        self.digests_taken = [
+            self.md5.is_some(),
+            self.sha1.is_some(),
+            self.sha256.is_some(),
+        ]
+        .into_iter()
+        .map(u64::from)
+        .sum();
     }
 
     fn digest(&mut self, bytes: &[u8]) {

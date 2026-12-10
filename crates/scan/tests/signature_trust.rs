@@ -27,7 +27,7 @@ use test_container::{
 };
 
 const LISTING_CERTIFICATES: &[&dyn FormatModule] =
-    &[&TEST_CONTAINER_MODULE, &SIGNED_TEST_CONTAINER_MODULE];
+    &[&SIGNED_TEST_CONTAINER_MODULE, &TEST_CONTAINER_MODULE];
 const LISTING_NO_CERTIFICATES: &[&dyn FormatModule] = &[&TEST_CONTAINER_MODULE];
 const DETECTED_BODY: &[u8] = b"DETECTEDBEFORETHESIGNATURE";
 const DETECTION: &str = "Test.BeforeTheSignature";
@@ -91,7 +91,7 @@ fn reported_names(report: &ScanReport) -> Vec<&str> {
 }
 
 #[test]
-fn an_object_trusted_by_its_signature_reports_none_of_its_own_earlier_detections() {
+fn an_object_trusted_by_its_signature_reports_none_of_its_own_detections() {
     let report = scanned_for_every_match(&signed_container_with_a_detected_part());
 
     assert_eq!(report.verdict, Verdict::Trusted);
@@ -155,8 +155,7 @@ fn matched_again_or_retyped(
     }
 }
 
-#[test]
-fn trust_gained_while_an_object_is_retyped_ends_its_scan() {
+fn scanned_retyped_as_a_signed_container(detected_before_its_signature: bool) -> ScanReport {
     let mut builder = signed_test_container_image_builder().unwrap();
     add_body(&mut builder, DETECTION, DETECTED_BODY).unwrap();
     builder.describe_object_kind(
@@ -186,11 +185,15 @@ fn trust_gained_while_an_object_is_retyped_ends_its_scan() {
         .trusted_by_its_signature(CLEAN_TABLE)
         .end()
         .finish();
-    file[..4].copy_from_slice(b"\x00\x01\x02\x03");
+    file.get_mut(..4)
+        .unwrap()
+        .copy_from_slice(b"\x00\x01\x02\x03");
     file.extend_from_slice(RETYPES_AS_THE_CONTAINER);
-    file.extend_from_slice(DETECTED_BODY);
+    if detected_before_its_signature {
+        file.extend_from_slice(DETECTED_BODY);
+    }
 
-    let report = scan_with_modules(
+    scan_with_modules(
         &image,
         &Held(&file),
         &ScanSettings {
@@ -199,10 +202,23 @@ fn trust_gained_while_an_object_is_retyped_ends_its_scan() {
         },
         FormatModules::new(LISTING_CERTIFICATES),
         &mut Unobserved,
-    );
+    )
+}
+
+#[test]
+fn trust_is_gained_while_an_object_is_retyped() {
+    let report = scanned_retyped_as_a_signed_container(false);
 
     assert_eq!(report.verdict, Verdict::Trusted, "{:?}", report.reported);
     assert_eq!(reported_names(&report), Vec::<&str>::new());
+}
+
+#[test]
+fn an_object_detected_before_it_is_retyped_is_never_trusted_by_its_signature() {
+    let report = scanned_retyped_as_a_signed_container(true);
+
+    assert_eq!(report.verdict, Verdict::StrongIndicator);
+    assert!(reported_names(&report).contains(&DETECTION));
 }
 
 #[test]
@@ -881,8 +897,8 @@ impl<'o> PartSource<'o> for SpendsTheWorkLeft {
 }
 
 const LISTING_CERTIFICATES_AND_SPENDING_THE_WORK_LEFT: &[&dyn FormatModule] = &[
-    &TEST_CONTAINER_MODULE,
     &SIGNED_TEST_CONTAINER_MODULE,
+    &TEST_CONTAINER_MODULE,
     &SPENDS_THE_WORK_LEFT_AFTER_ITS_OWN_BYTES,
 ];
 
@@ -967,8 +983,8 @@ impl<'o> PartSource<'o> for UnalertedFacts {
 }
 
 const LISTING_CERTIFICATES_AND_EMITTING_FACTS: &[&dyn FormatModule] = &[
-    &TEST_CONTAINER_MODULE,
     &SIGNED_TEST_CONTAINER_MODULE,
+    &TEST_CONTAINER_MODULE,
     &FACTS_BEYOND_ONE_PER_BYTE,
 ];
 
@@ -1061,8 +1077,8 @@ impl FormatModule for FactsByMark {
 }
 
 const LISTING_CERTIFICATES_AND_EMITTING_FACTS_BY_MARK: &[&dyn FormatModule] = &[
-    &TEST_CONTAINER_MODULE,
     &SIGNED_TEST_CONTAINER_MODULE,
+    &TEST_CONTAINER_MODULE,
     &FACTS_BY_MARK,
 ];
 
@@ -1264,8 +1280,8 @@ impl FormatModule for FailsOnItsMark {
 }
 
 const LISTING_CERTIFICATES_AND_FAILING_ON_A_MARK: &[&dyn FormatModule] = &[
-    &TEST_CONTAINER_MODULE,
     &SIGNED_TEST_CONTAINER_MODULE,
+    &TEST_CONTAINER_MODULE,
     &FAILS_ON_ITS_MARK,
 ];
 
