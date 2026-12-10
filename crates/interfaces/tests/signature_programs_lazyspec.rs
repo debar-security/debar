@@ -502,8 +502,13 @@ const CONFINED_NAME: &str = "Test.Program.Confined";
 const FAILING_PROGRAM: &str = "failing.cbc";
 const STATE_HELD_PAST_THE_DEFAULT: u32 = (1 << 20) + 1;
 const COPIES_COUNTED: usize = 1_000;
-const MEASURED_NANOSECONDS_FOR_A_UNIT_OF_THE_COSTLIEST_PROGRAM_WORK: [(&str, f64); 1] =
-    [("arm64, Apple M2 Max, calls", 5.241)];
+const SLOWEST_MEASURED_NANOSECONDS_FOR_A_UNIT_OF_THE_COSTLIEST_PROGRAM_WORK: [(&str, f64); 2] = [
+    (
+        "x86_64, GitHub ubuntu-24.04, Intel Xeon 6975P-C, calls",
+        6.024,
+    ),
+    ("arm64, GitHub ubuntu-24.04-arm, Neoverse-N2, calls", 8.294),
+];
 const NANOSECONDS_IN_A_UNIT_OF_SCAN_TIME: f64 = 1_000_000.0 / 31_590.0;
 
 fn frame_constant(index: u32) -> Operand {
@@ -1027,12 +1032,12 @@ fn memory_program_state_bounds_the_fixed_state_one_run_holds() {
 }
 
 #[test]
-fn signature_program_runs_count_one_unit_of_the_scan_time_limit_for_every_five_units_of_program_work()
+fn signature_program_runs_count_one_unit_of_the_scan_time_limit_for_every_three_units_of_program_work()
  {
-    let requirement = "Signature Program Runs Count One Unit Of The Scan Time Limit For Every Five Units Of Program Work";
+    let requirement = "Signature Program Runs Count One Unit Of The Scan Time Limit For Every Three Units Of Program Work";
     let image = running_image();
     let image = Image::open(&image).unwrap();
-    assert_eq!(PROGRAM_WORK_IN_A_UNIT_OF_SCAN_TIME, 5, "{requirement}");
+    assert_eq!(PROGRAM_WORK_IN_A_UNIT_OF_SCAN_TIME, 3, "{requirement}");
 
     let counted = file_holding(&[COUNTED_MARK]);
     let not_run = ScanSettings {
@@ -1047,7 +1052,7 @@ fn signature_program_runs_count_one_unit_of_the_scan_time_limit_for_every_five_u
     let program_work = fact_setup + frame_zeroed + u64::try_from(COPIES_COUNTED).unwrap() + 1;
     assert_eq!(
         with_the_run.work_spent - without.work_spent,
-        program_work.div_ceil(5),
+        program_work.div_ceil(3),
         "{requirement}: {program_work} units of program work, rounded up"
     );
 
@@ -1074,11 +1079,13 @@ fn signature_program_runs_count_one_unit_of_the_scan_time_limit_for_every_five_u
     );
     assert_eq!(report.verdict, Verdict::NotWhollyScanned, "{requirement}");
 
-    for (machine, nanoseconds) in MEASURED_NANOSECONDS_FOR_A_UNIT_OF_THE_COSTLIEST_PROGRAM_WORK {
-        let five_units = nanoseconds * 5.0;
+    for (machine, nanoseconds) in
+        SLOWEST_MEASURED_NANOSECONDS_FOR_A_UNIT_OF_THE_COSTLIEST_PROGRAM_WORK
+    {
+        let three_units = nanoseconds * 3.0;
         assert!(
-            five_units <= NANOSECONDS_IN_A_UNIT_OF_SCAN_TIME,
-            "{requirement}: five units take {five_units} ns on {machine}"
+            three_units <= NANOSECONDS_IN_A_UNIT_OF_SCAN_TIME,
+            "{requirement}: three units take {three_units} ns on {machine}"
         );
     }
 }

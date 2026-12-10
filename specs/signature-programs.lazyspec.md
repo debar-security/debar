@@ -50,11 +50,11 @@ What a scan reports for the signature programs its image holds: the code a signa
 - A file with no detection on which a run stops so is `incomplete`, never `clean`.
 - Its default is 1 MiB.
 
-## Signature Program Runs Count One Unit Of The Scan Time Limit For Every Five Units Of Program Work
+## Signature Program Runs Count One Unit Of The Scan Time Limit For Every Three Units Of Program Work
 
-- Each run counts its program work against `limits.scan-time`, one unit for every 5 units of program work, rounded up.
-- A run may do no more program work than 5 times what is left of the scan time limit; a run stopped by that ends the scan, and `scan-time`, not `program-work`, is named among the limits reached.
-- Five units of the costliest kind of program work took at most one unit of the scan time limit, 31.66 ns, on each machine measured.
+- Each run counts its program work against `limits.scan-time`, one unit for every 3 units of program work, rounded up.
+- A run may do no more program work than 3 times what is left of the scan time limit; a run stopped by that ends the scan, and `scan-time`, not `program-work`, is named among the limits reached.
+- Three units of the costliest kind of program work took at most one unit of the scan time limit, 31.66 ns, in every round measured on each machine measured.
 
 ## matching.programs Off Runs No Signature Program And Names None
 
