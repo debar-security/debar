@@ -7,6 +7,7 @@ use debar_scan::StopReason;
 use crate::scan_stop::ScanStop;
 
 pub(crate) struct Admission {
+    scans_at_once: usize,
     queue: Mutex<Queue>,
     turn_may_have_come: Condvar,
 }
@@ -24,6 +25,7 @@ pub(crate) struct Admitted<'admission> {
 impl Admission {
     pub(crate) fn for_scans_at_once(scans_at_once: ThreadCount) -> Arc<Self> {
         Arc::new(Self {
+            scans_at_once: scans_at_once.get(),
             queue: Mutex::new(Queue {
                 free_permits: scans_at_once.get(),
                 next_arrival: 0,
@@ -64,6 +66,11 @@ impl Admission {
 
     pub(crate) fn scans_waiting(&self) -> usize {
         self.locked().waiting.len()
+    }
+
+    pub(crate) fn scans_running(&self) -> usize {
+        self.scans_at_once
+            .saturating_sub(self.locked().free_permits)
     }
 
     pub(crate) fn wake_the_waiting(&self) {

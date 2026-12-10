@@ -58,9 +58,10 @@ What a program linking the `debar` crate observes: a `Scanner` over an image and
 
 ## A Library Scan Stops When Its Caller Asks, Waiting Or Running
 
-- A scan asked to stop while it runs gets the error record of a stopped scan (`scan-stop.lazyspec.md`), of kind `shutting-down` or `scan-wall-time` as asked.
+- A scan asked to stop while it runs, whether it came in as a stream, an opened file or a path, gets the error record of a stopped scan (`scan-stop.lazyspec.md`), of kind `shutting-down` or `scan-wall-time` as asked, and gives up its place to the next scan.
+- A stream asked to stop while it is read is read no further.
 - A scan asked to stop while it waits to be admitted ends its wait at once with that record and no detections, and none of its stream is read; the scans behind it keep their order.
-- A `scan_paths` call asked to stop walks to no further file.
+- A `scan_paths` call asked to stop walks to no further file and ends with an error naming the stop, so a walk cut short never reads as a whole one.
 
 ## A Program Walks A Directory Through The Library's Directory Gate Without Following A Link
 

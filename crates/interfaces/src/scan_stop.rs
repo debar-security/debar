@@ -1,6 +1,9 @@
+use std::error::Error;
 use std::fmt;
+use std::io::{self, Read};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
+use debar_platform::input::InputError;
 use debar_scan::StopReason;
 
 use crate::admission::Admission;
@@ -29,6 +32,13 @@ impl ScanStop {
     #[must_use]
     pub fn requested(&self) -> Option<StopReason> {
         self.scans.requested()
+    }
+
+    pub(crate) const fn checked_between_reads<'stream>(
+        &'stream self,
+        stream: &'stream mut dyn Read,
+    ) -> StreamStoppedBetweenReads<'stream> {
+        StreamStoppedBetweenReads { stream, stop: self }
     }
 
     pub(crate) const fn for_the_scan_core(&self) -> &debar_scan::ScanStop {
@@ -60,4 +70,43 @@ impl fmt::Debug for ScanStop {
             .field("requested", &self.requested())
             .finish_non_exhaustive()
     }
+}
+
+pub(crate) struct StreamStoppedBetweenReads<'stream> {
+    stream: &'stream mut dyn Read,
+    stop: &'stream ScanStop,
+}
+
+impl Read for StreamStoppedBetweenReads<'_> {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        match self.stop.requested() {
+            Some(reason) => Err(io::Error::other(StoppedWhileRead(reason))),
+            None => self.stream.read(into),
+        }
+    }
+}
+
+#[derive(Debug)]
+struct StoppedWhileRead(StopReason);
+
+impl fmt::Display for StoppedWhileRead {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "the stream's reading was stopped: {}",
+            self.0.name()
+        )
+    }
+}
+
+impl Error for StoppedWhileRead {}
+
+pub(crate) fn stop_that_ended_the_read(error: &InputError) -> Option<StopReason> {
+    let InputError::Unreadable { reason, .. } = error else {
+        return None;
+    };
+    reason
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<StoppedWhileRead>())
+        .map(|stopped| stopped.0)
 }

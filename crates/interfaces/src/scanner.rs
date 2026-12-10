@@ -7,13 +7,14 @@ use std::time::Duration;
 use debar_platform::input::{InputError, ScannedFile};
 use debar_platform::process::confinement_in_force;
 use debar_platform::spill::{PrivateSpillDirectory, SpillSetupError};
-use debar_platform::threads::{Continue, ThreadsError};
+use debar_platform::threads::Continue;
 use debar_scan::{ProcessSpill, ScanSettings, SpillOfTheProcess};
 
 use crate::admission::Admission;
 use crate::effective_settings::{EffectiveSettings, PerScanRefusal};
 use crate::file_results::{
-    FileResult, PathsWalk, Provenance, scan_one, scan_paths, stopped_before_its_scan,
+    FileResult, PathsScanError, PathsWalk, Provenance, scan_one, scan_paths,
+    stopped_before_its_scan,
 };
 use crate::held_image::HeldImage;
 use crate::image_handle::{Image, ImageError};
@@ -77,6 +78,11 @@ impl Scanner {
         self.admission.scans_waiting()
     }
 
+    #[must_use]
+    pub fn scans_running(&self) -> usize {
+        self.admission.scans_running()
+    }
+
     pub fn make_the_private_spill_directory(
         &self,
     ) -> Result<PrivateSpillDirectory, SpillSetupError> {
@@ -101,7 +107,7 @@ impl PerScanSettings<'_> {
         paths: Vec<PathBuf>,
         mut finished: impl FnMut(&FileResult, &Provenance) -> Continue,
         mut finished_after_the_stop: impl FnMut(&FileResult, &Provenance),
-    ) -> Result<(), ThreadsError> {
+    ) -> Result<(), PathsScanError> {
         let process = self.scanner.settings.command_settings();
         let paths_walk = PathsWalk {
             deepest_level: process.deepest_level,
@@ -145,7 +151,15 @@ impl PerScanSettings<'_> {
                 .limits
                 .largest_file
                 .map(|largest| largest.saturating_add(1));
-            ScannedFile::from_stream(stream, settings.read_allowance(), passes_the_file_size_at)
+            let allowance = settings.read_allowance();
+            match &self.stop {
+                Some(stop) => ScannedFile::from_stream(
+                    &mut stop.checked_between_reads(stream),
+                    allowance,
+                    passes_the_file_size_at,
+                ),
+                None => ScannedFile::from_stream(stream, allowance, passes_the_file_size_at),
+            }
         })
     }
 
@@ -161,10 +175,10 @@ impl PerScanSettings<'_> {
         {
             Ok(admitted) => admitted,
             Err(reason) => {
-                let image = self.scanner.image.digest();
+                let image = self.scanner.image_for_a_scan();
                 return (
                     stopped_before_its_scan(name, reason),
-                    self.provenance_of(&image),
+                    self.provenance_of(image.digest()),
                 );
             }
         };

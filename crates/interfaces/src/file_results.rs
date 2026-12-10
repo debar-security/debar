@@ -19,7 +19,7 @@ use serde_json::{Map, Value, json};
 
 use crate::admission::Admission;
 use crate::comparison_report::{limit_name, lowercase_hex};
-use crate::scan_stop::ScanStop;
+use crate::scan_stop::{ScanStop, stop_that_ended_the_read};
 use crate::settings_table::{Setting, SettingId, settings_table};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -220,6 +220,27 @@ pub(crate) struct PathsWalk<'scanner> {
     pub(crate) stop: Option<&'scanner ScanStop>,
 }
 
+#[derive(Debug)]
+pub enum PathsScanError {
+    ThreadsFailed(ThreadsError),
+    StoppedBeforeTheWalkEnded(StopReason),
+}
+
+impl std::fmt::Display for PathsScanError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ThreadsFailed(error) => write!(formatter, "{error}"),
+            Self::StoppedBeforeTheWalkEnded(reason) => write!(
+                formatter,
+                "the scan was stopped ({}) before every file under the paths named was scanned",
+                reason.name()
+            ),
+        }
+    }
+}
+
+impl std::error::Error for PathsScanError {}
+
 pub(crate) fn scan_paths<Finished: Send>(
     paths: Vec<PathBuf>,
     settings: &ScanSettings<'_>,
@@ -228,7 +249,7 @@ pub(crate) fn scan_paths<Finished: Send>(
     not_scanned: impl Fn(FileResult) -> Finished + Sync,
     mut finished: impl FnMut(Finished) -> Continue,
     mut finished_after_the_stop: impl FnMut(Finished),
-) -> Result<(), ThreadsError> {
+) -> Result<(), PathsScanError> {
     let paths = Mutex::new(walk(paths, paths_walk.deepest_level));
     let walk_ended = AtomicBool::new(false);
     let more_to_walk = || {
@@ -278,6 +299,13 @@ pub(crate) fn scan_paths<Finished: Send>(
             }
         },
     )
+    .map_err(PathsScanError::ThreadsFailed)?;
+    match paths_walk.stop.and_then(ScanStop::requested) {
+        Some(reason) if !walk_ended.load(Ordering::Acquire) => {
+            Err(PathsScanError::StoppedBeforeTheWalkEnded(reason))
+        }
+        Some(_) | None => Ok(()),
+    }
 }
 
 pub(crate) fn scan_one(
@@ -287,6 +315,9 @@ pub(crate) fn scan_one(
     settings: &ScanSettings<'_>,
     stop: Option<&ScanStop>,
 ) -> FileResult {
+    if let Some(reason) = file.as_ref().err().and_then(stop_that_ended_the_read) {
+        return stopped_before_its_scan(path, reason);
+    }
     match file {
         Ok(file) if over_the_file_size(&file, settings) => refused_for_its_size(path),
         Err(InputError::StreamTooLarge { length_read, .. })

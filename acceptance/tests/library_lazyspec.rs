@@ -19,9 +19,9 @@ use acceptance::{
 };
 use debar::directory::{Directory, EntryKind, FileIdentity, OpenFileError};
 use debar::{
-    Amount, Bound, Continue, EffectiveSettings, FileResult, GivenSettings, Image, Kind, PerRequest,
-    PerScanRefusal, PerScanSettings, Provenance, ScanStop, Scanner, Setting, StopReason, Value,
-    WrittenValue, json_line, settings_table,
+    Amount, Bound, Continue, EffectiveSettings, FileResult, GivenSettings, Image, Kind,
+    PathsScanError, PerRequest, PerScanRefusal, PerScanSettings, Provenance, ScanStop, Scanner,
+    Setting, StopReason, Value, WrittenValue, json_line, settings_table,
 };
 use serde_json::Value as Json;
 
@@ -790,7 +790,6 @@ impl std::io::Read for HeldStream {
 
 struct WatchedStream {
     read: Arc<AtomicBool>,
-    stop_on_first_read: Option<(ScanStop, StopReason)>,
     left: &'static [u8],
 }
 
@@ -798,7 +797,6 @@ impl WatchedStream {
     fn new(read: &Arc<AtomicBool>) -> Self {
         Self {
             read: Arc::clone(read),
-            stop_on_first_read: None,
             left: DETECTED,
         }
     }
@@ -807,10 +805,47 @@ impl WatchedStream {
 impl std::io::Read for WatchedStream {
     fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
         self.read.store(true, Ordering::Release);
-        if let Some((stop, reason)) = self.stop_on_first_read.take() {
-            stop.request(reason);
-        }
         self.left.read(into)
+    }
+}
+
+struct EndlessStreamStoppedOnItsSecondRead {
+    stop: ScanStop,
+    reason: StopReason,
+    reads: u32,
+}
+
+impl std::io::Read for EndlessStreamStoppedOnItsSecondRead {
+    fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+        self.reads = self.reads.saturating_add(1);
+        if self.reads == 2 {
+            self.stop.request(self.reason);
+        }
+        into.fill(b'.');
+        Ok(into.len())
+    }
+}
+
+struct StreamStoppedAsItEnds {
+    stop: ScanStop,
+    reason: StopReason,
+    left: Vec<u8>,
+    at: usize,
+}
+
+impl std::io::Read for StreamStoppedAsItEnds {
+    fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+        let left = self.left.get(self.at..).unwrap_or_default();
+        if left.is_empty() {
+            self.stop.request(self.reason);
+            return Ok(0);
+        }
+        let read = left.len().min(into.len());
+        into.iter_mut()
+            .zip(left)
+            .for_each(|(into, byte)| *into = *byte);
+        self.at = self.at.saturating_add(read);
+        Ok(read)
     }
 }
 
@@ -964,34 +999,119 @@ fn a_scanner_admits_every_way_in_in_arrival_order_holding_nothing_while_a_scan_w
     })
 }
 
+const STOPPED: [(StopReason, &str); 2] = [
+    (StopReason::ShuttingDown, "shutting-down"),
+    (StopReason::ScanWallTime, "scan-wall-time"),
+];
+const SCANNED_FOR_LONGER_THAN_ANY_TEST_WAITS: u64 = 64 << 30;
+const NOTHING_BOUNDS_ITS_SCAN: [(&str, &str); 4] = [
+    ("threads.scans", "1"),
+    ("limits.file-size", "unbounded"),
+    ("limits.scan-size", "unbounded"),
+    ("limits.scan-time", "unbounded"),
+];
+
+fn stopped_kind(record: &Json) -> Option<&str> {
+    record.pointer("/error/kind").and_then(Json::as_str)
+}
+
+fn a_file_scanned_for_longer_than_any_test_waits(path: &Path) -> Checked<()> {
+    File::create(path)?.set_len(SCANNED_FOR_LONGER_THAN_ANY_TEST_WAITS)?;
+    Ok(())
+}
+
+fn until_running(scanner: &Scanner, requirement: &str) -> Checked<()> {
+    let started = Instant::now();
+    while scanner.scans_running() != 1 {
+        if started.elapsed() > LONGEST_WAIT {
+            return Err(Failure(format!("{requirement}: the scan never started")));
+        }
+        thread::yield_now();
+    }
+    Ok(())
+}
+
 #[test]
 fn a_library_scan_stops_when_its_caller_asks_waiting_or_running() -> Checked<()> {
     const REQUIREMENT: &str = "A Library Scan Stops When Its Caller Asks, Waiting Or Running";
     let (files, compiled) = image("library-stop")?;
     let opened_image = Image::open(&compiled.image, &settings(&[])?)?;
-    let scanner = Scanner::new(&opened_image, settings(&[("threads.scans", "1")])?)?;
-    running_scans_stopped(&scanner, REQUIREMENT)?;
+    let scanner = Scanner::new(&opened_image, settings(&NOTHING_BOUNDS_ITS_SCAN)?)?;
+    streams_stopped_as_they_are_read_and_once_read(&scanner, REQUIREMENT)?;
+    an_opened_file_stopped_as_it_is_scanned(&scanner, &files, REQUIREMENT)?;
     a_waiting_scan_stopped(&scanner, REQUIREMENT)?;
-    a_walk_stopped(&scanner, &files, REQUIREMENT)
+    walks_stopped(&scanner, &files, REQUIREMENT)
 }
 
-fn running_scans_stopped(scanner: &Scanner, requirement: &str) -> Checked<()> {
-    for (reason, kind) in [
-        (StopReason::ShuttingDown, "shutting-down"),
-        (StopReason::ScanWallTime, "scan-wall-time"),
-    ] {
+fn streams_stopped_as_they_are_read_and_once_read(
+    scanner: &Scanner,
+    requirement: &str,
+) -> Checked<()> {
+    for (reason, kind) in STOPPED {
         let stop = ScanStop::new();
         let per_scan = scanner.per_scan_settings(&[])?.stopped_by(&stop);
-        let mut stream = WatchedStream {
-            read: Arc::new(AtomicBool::new(false)),
-            stop_on_first_read: Some((stop.clone(), reason)),
-            left: DETECTED,
+        let mut endless = EndlessStreamStoppedOnItsSecondRead {
+            stop: stop.clone(),
+            reason,
+            reads: 0,
         };
-        let running = record(&per_scan.scan_stream(&mut stream, PathBuf::from("running")))?;
+        let as_read = record(&per_scan.scan_stream(&mut endless, PathBuf::from("endless")))?;
         assert_eq!(
-            running.pointer("/error/kind").and_then(Json::as_str),
+            stopped_kind(&as_read),
             Some(kind),
-            "{requirement}: a running scan asked to stop: {running}"
+            "{requirement}: a stream asked to stop as it is read: {as_read}"
+        );
+        assert!(
+            endless.reads <= 3,
+            "{requirement}: a stream asked to stop was read {} times more",
+            endless.reads.saturating_sub(2)
+        );
+        assert_eq!(scanner.scans_running(), 0, "{requirement}");
+
+        let stop = ScanStop::new();
+        let per_scan = scanner.per_scan_settings(&[])?.stopped_by(&stop);
+        let mut contents = DETECTED.to_vec();
+        contents.resize(PAST_THE_STREAM_HOLD.min(8 << 20), b'.');
+        let mut ending = StreamStoppedAsItEnds {
+            stop: stop.clone(),
+            reason,
+            left: contents,
+            at: 0,
+        };
+        let once_read = record(&per_scan.scan_stream(&mut ending, PathBuf::from("read")))?;
+        assert_eq!(
+            stopped_kind(&once_read),
+            Some(kind),
+            "{requirement}: a stream asked to stop once it was read: {once_read}"
+        );
+    }
+    Ok(())
+}
+
+fn an_opened_file_stopped_as_it_is_scanned(
+    scanner: &Scanner,
+    files: &Path,
+    requirement: &str,
+) -> Checked<()> {
+    let long = files.join("long");
+    a_file_scanned_for_longer_than_any_test_waits(&long)?;
+    for (reason, kind) in STOPPED {
+        let stop = ScanStop::new();
+        let per_scan = scanner.per_scan_settings(&[])?.stopped_by(&stop);
+        let descriptor = opened(&long)?;
+        let stopped = thread::scope(|scope| -> Checked<Json> {
+            let scanning = scope
+                .spawn(|| record(&per_scan.scan_opened_file(descriptor, PathBuf::from("long"))));
+            until_running(scanner, requirement)?;
+            stop.request(reason);
+            scanning
+                .join()
+                .map_err(|_| Failure(format!("{requirement}: the scan panicked")))?
+        })?;
+        assert_eq!(
+            stopped_kind(&stopped),
+            Some(kind),
+            "{requirement}: an opened file asked to stop as it is scanned: {stopped}"
         );
     }
     Ok(())
@@ -1002,21 +1122,19 @@ fn a_waiting_scan_stopped(scanner: &Scanner, requirement: &str) -> Checked<()> {
     let stop = ScanStop::new();
     let stoppable = scanner.per_scan_settings(&[])?.stopped_by(&stop);
     let stopped_read = Arc::new(AtomicBool::new(false));
-    let behind_read = Arc::new(AtomicBool::new(false));
-    let (reading, holding) = mpsc::channel();
-    let (release, released) = mpsc::channel();
     let (ended, ends) = mpsc::channel::<Ended>();
     thread::scope(|scope| -> Checked<()> {
         let (plain, stoppable) = (&plain, &stoppable);
-        let finished = ended.clone();
-        scope.spawn(move || {
-            let held = plain.scan_stream(
-                &mut HeldStream::new(reading, released),
-                PathBuf::from("held"),
-            );
-            let _ = finished.send(("held", record(&held)));
-        });
-        holding.recv_timeout(LONGEST_WAIT)?;
+        let held_stream = |name: &'static str, mut stream: HeldStream| {
+            let finished = ended.clone();
+            scope.spawn(move || {
+                let result = plain.scan_stream(&mut stream, PathBuf::from(name));
+                let _ = finished.send((name, record(&result)));
+            });
+        };
+        let (stream, held) = gated_stream();
+        held_stream("held", stream);
+        held.reading.recv_timeout(LONGEST_WAIT)?;
         let finished = ended.clone();
         let mut stream = WatchedStream::new(&stopped_read);
         scope.spawn(move || {
@@ -1024,20 +1142,19 @@ fn a_waiting_scan_stopped(scanner: &Scanner, requirement: &str) -> Checked<()> {
             let _ = finished.send(("waiting", record(&result)));
         });
         until_waiting(scanner, 1, requirement)?;
-        let finished = ended.clone();
-        let mut stream = WatchedStream::new(&behind_read);
-        scope.spawn(move || {
-            let result = plain.scan_stream(&mut stream, PathBuf::from("behind"));
-            let _ = finished.send(("behind", record(&result)));
-        });
+        let (stream, first_behind) = gated_stream();
+        held_stream("first-behind", stream);
         until_waiting(scanner, 2, requirement)?;
+        let (stream, second_behind) = gated_stream();
+        held_stream("second-behind", stream);
+        until_waiting(scanner, 3, requirement)?;
 
         stop.request(StopReason::ScanWallTime);
         let (name, waiting) = ends.recv_timeout(LONGEST_WAIT)?;
         let waiting = waiting?;
         assert_eq!(name, "waiting", "{requirement}: {name} ended first");
         assert_eq!(
-            waiting.pointer("/error/kind").and_then(Json::as_str),
+            stopped_kind(&waiting),
             Some("scan-wall-time"),
             "{requirement}: a waiting scan asked to stop: {waiting}"
         );
@@ -1052,19 +1169,27 @@ fn a_waiting_scan_stopped(scanner: &Scanner, requirement: &str) -> Checked<()> {
             !stopped_read.load(Ordering::Acquire),
             "{requirement}: a scan stopped while waiting read its stream"
         );
-        until_waiting(scanner, 1, requirement)?;
-        release.send(())?;
-        assert_eq!(
-            names_ended(&ends, 2)?,
-            ["behind", "held"],
-            "{requirement}: the scan behind the stopped one did not finish"
+        until_waiting(scanner, 2, requirement)?;
+
+        held.release.send(())?;
+        first_behind.reading.recv_timeout(LONGEST_WAIT)?;
+        assert!(
+            second_behind.reading.try_recv().is_err(),
+            "{requirement}: the second scan behind the stopped one started before the first"
         );
-        assert!(behind_read.load(Ordering::Acquire), "{requirement}");
+        first_behind.release.send(())?;
+        second_behind.reading.recv_timeout(LONGEST_WAIT)?;
+        second_behind.release.send(())?;
+        assert_eq!(
+            names_ended(&ends, 3)?,
+            ["first-behind", "held", "second-behind"],
+            "{requirement}: the scans behind the stopped one did not finish"
+        );
         Ok(())
     })
 }
 
-fn a_walk_stopped(scanner: &Scanner, files: &Path, requirement: &str) -> Checked<()> {
+fn walks_stopped(scanner: &Scanner, files: &Path, requirement: &str) -> Checked<()> {
     let walked = files.join("stopped-walk");
     std::fs::create_dir(&walked)?;
     for index in 0..3 {
@@ -1074,7 +1199,7 @@ fn a_walk_stopped(scanner: &Scanner, files: &Path, requirement: &str) -> Checked
     let per_scan = scanner.per_scan_settings(&[])?.stopped_by(&stop);
     let mut results: u32 = 0;
     let mut after_the_stop: u32 = 0;
-    per_scan.scan_paths(
+    let walk_ended = per_scan.scan_paths(
         vec![walked],
         |_, _| {
             results = results.saturating_add(1);
@@ -1082,11 +1207,68 @@ fn a_walk_stopped(scanner: &Scanner, files: &Path, requirement: &str) -> Checked
             Continue::Next
         },
         |_, _| after_the_stop = after_the_stop.saturating_add(1),
-    )?;
+    );
     assert_eq!(
         (results, after_the_stop),
         (1, 0),
         "{requirement}: scan_paths walked on after it was asked to stop"
+    );
+    assert!(
+        matches!(
+            walk_ended,
+            Err(PathsScanError::StoppedBeforeTheWalkEnded(
+                StopReason::ShuttingDown
+            ))
+        ),
+        "{requirement}: a walk cut short by a stop ended {walk_ended:?}"
+    );
+
+    let long_walk = files.join("long-walk");
+    std::fs::create_dir(&long_walk)?;
+    for index in 0..2 {
+        a_file_scanned_for_longer_than_any_test_waits(&long_walk.join(format!("long-{index}")))?;
+    }
+    let stop = ScanStop::new();
+    let per_scan = scanner.per_scan_settings(&[])?.stopped_by(&stop);
+    let mut records = Vec::new();
+    let walk_ended = thread::scope(|scope| -> Checked<_> {
+        let walking = scope.spawn(|| {
+            per_scan.scan_paths(
+                vec![long_walk.clone()],
+                |result, provenance| {
+                    records.push(record(&(result.clone(), provenance.clone())));
+                    Continue::Next
+                },
+                |_, _| {},
+            )
+        });
+        until_running(scanner, requirement)?;
+        stop.request(StopReason::ScanWallTime);
+        walking
+            .join()
+            .map_err(|_| Failure(format!("{requirement}: the walk panicked")))
+    })?;
+    assert_eq!(
+        records.len(),
+        1,
+        "{requirement}: a walk stopped as its file is scanned reached another"
+    );
+    for stopped in records {
+        let stopped = stopped?;
+        assert_eq!(
+            stopped_kind(&stopped),
+            Some("scan-wall-time"),
+            "{requirement}: a walked file asked to stop as it is scanned: {stopped}"
+        );
+    }
+    assert!(
+        matches!(
+            walk_ended,
+            Err(PathsScanError::StoppedBeforeTheWalkEnded(
+                StopReason::ScanWallTime
+            ))
+        ),
+        "{requirement}: a walk stopped as its file is scanned ended {walk_ended:?}"
     );
     Ok(())
 }

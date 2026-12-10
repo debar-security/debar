@@ -42,7 +42,7 @@ pub use effective_settings::{
 };
 pub use file_results::{
     FileErrorKind, FileResult, FileVerdict, NotScanned, NotScannedCause, ObjectInTheScan, Outcome,
-    Provenance, WhatWasNotScanned, json_line, terminal_safe, text_line,
+    PathsScanError, Provenance, WhatWasNotScanned, json_line, terminal_safe, text_line,
 };
 pub use image_handle::{Image, ImageCheck, ImageError};
 pub use measuring_tools::run_measuring_tool;
