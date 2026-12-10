@@ -11,7 +11,9 @@ use std::thread;
 use acceptance::{Failure, Outcome};
 use debar::{EffectiveSettings, GivenSettings, Image, ImageCheck, Scanner};
 
-const USAGE: &str = "usage: swap-cost [--end-before-the-open|--end-after-the-open] [--retain-heap BYTES] [--retain-a-thread] [--touch-reserved BYTES] SERVED NEWER CORPUS_FILE...\n  Opens the image at SERVED and, while a scan holds that image, scans the corpus on it, publishes NEWER at SERVED,\n  opens it and scans the corpus on it. Prints, with one image and with both, the summed size of the private writable\n  mappings and the private pages committed in them, whether the heap region is present, the 64 MiB allocator arenas reserved and the threads. Under\n  callgrind, the endings around the open count its instructions by their difference. --retain-heap and\n  --retain-a-thread hold BYTES of heap, or a thread, from the newer image's scans on; --touch-reserved reserves BYTES\n  of heap before the first reading and writes to them before the second.";
+const USAGE: &str = "usage: swap-cost [--end-before-the-open|--end-after-the-open] [--retain-heap BYTES] [--retain-a-thread] [--touch-reserved BYTES] SERVED NEWER CORPUS_FILE...\n  Opens the image at SERVED and, while a scan holds that image, scans the corpus on it, publishes NEWER at SERVED,\n  opens it and scans the corpus on it. Prints, with one image and with both, the summed size of the private writable\n  mappings and the private pages committed in them, whether the heap region is present, the 64 MiB allocator arenas reserved and the threads. Under\n  callgrind, the endings around the open count its instructions by their difference. --retain-heap and\n  --retain-a-thread hold BYTES of heap, or a thread, from the newer image's scans on; --touch-reserved reserves BYTES\n  of heap in a mapping of their own, untouched before the first reading, and writes to them before the second.";
+
+const A_MAPPING_OF_ITS_OWN_BYTES: usize = 40 << 20;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Ending {
@@ -122,7 +124,7 @@ fn switch_while_a_scan_holds_the_older(
             .map_err(|_| Failure("the holding scan never started".to_owned()))?;
         scan_everything(&scanner, &contents)?;
         scan_everything(&scanner, &contents)?;
-        let mut reserved: Vec<u8> = Vec::with_capacity(run.touched_reserved_bytes);
+        let mut reserved = untouched_reservation(run.touched_reserved_bytes);
         let one_image = held()?;
         publish(newer, served)?;
         if run.ending == Ending::BeforeTheOpen {
@@ -162,6 +164,13 @@ fn switch_while_a_scan_holds_the_older(
     println!("{}", printed("one image", &one_image));
     println!("{}", printed("two images", &two_images));
     Ok(())
+}
+
+fn untouched_reservation(bytes: usize) -> Vec<u8> {
+    if bytes == 0 {
+        return Vec::new();
+    }
+    Vec::with_capacity(bytes.max(A_MAPPING_OF_ITS_OWN_BYTES))
 }
 
 fn printed(images: &str, held: &Held) -> String {
