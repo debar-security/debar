@@ -38,6 +38,7 @@ pub enum Limit {
     SignatureTrustMemory,
     ProgramWork,
     ProgramState,
+    PictureMemory,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

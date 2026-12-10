@@ -110,6 +110,15 @@ pub enum UnsignedPrograms {
     Run,
 }
 
+pub const DEFAULT_LARGEST_PICTURE: u64 = 2 << 30;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PictureHashes {
+    #[default]
+    Made,
+    NotMade,
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ObjectSteps {
     #[default]
@@ -141,6 +150,7 @@ pub struct Limits {
     pub deepest_rtf_object_data: u64,
     pub most_program_work: Option<u64>,
     pub largest_program_state: Option<u64>,
+    pub largest_picture: Option<u64>,
     pub matching: MatchingBounds,
 }
 
@@ -169,6 +179,7 @@ impl Default for Limits {
             deepest_rtf_object_data: DEFAULT_DEEPEST_RTF_OBJECT_DATA,
             most_program_work: Some(DEFAULT_MOST_PROGRAM_WORK),
             largest_program_state: Some(DEFAULT_LARGEST_PROGRAM_STATE),
+            largest_picture: Some(DEFAULT_LARGEST_PICTURE),
             matching: MatchingBounds::default(),
         }
     }
@@ -213,6 +224,7 @@ pub struct ScanSettings<'s> {
     pub certificate_trust: CertificateTrust,
     pub programs: SignaturePrograms,
     pub unsigned_programs: UnsignedPrograms,
+    pub picture_hashes: PictureHashes,
     pub spill: SpillOfTheProcess<'s>,
 }
 

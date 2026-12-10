@@ -1,5 +1,8 @@
 #![forbid(unsafe_code)]
 
+#[path = "builders/pictures.rs"]
+mod pictures;
+
 use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::io::{BufRead as _, BufReader};
@@ -21,6 +24,7 @@ use acceptance::{
     CompiledImage, Outcome, compile, lowercase_hex, release_binaries, scratch_directory, write_file,
 };
 use md5::{Digest as _, Md5};
+use pictures::{STUDY_PNG_FINGERPRINT, png_beyond_the_reference_bound, study_fixture};
 use serde_json::Value;
 
 type Checked<T> = Outcome<T>;
@@ -1841,6 +1845,56 @@ fn a_file_holding_content_debar_does_not_unpack_or_decode_is_incomplete_naming_t
     a_limit_leaves_the_encryption_named(REQUIREMENT, &compiled.image, &files)?;
     a_detection_leaves_unopened_content_named(REQUIREMENT, &compiled.image, &files)?;
     a_rar_self_extractor_read_in_part_is_never_clean(REQUIREMENT, &compiled.image, &files)?;
+    a_picture_without_a_hash_is_named(REQUIREMENT)?;
+    Ok(())
+}
+
+fn a_picture_without_a_hash_is_named(requirement: &str) -> Checked<()> {
+    let directory = scratch_directory("scan-results-pictures")?;
+    let databases = directory.join("databases");
+    std::fs::create_dir(&databases)?;
+    write_file(
+        &databases.join("types.ftm"),
+        b"0:0:89504e47:PNG:CL_TYPE_ANY:CL_TYPE_PNG\n",
+    )?;
+    write_file(
+        &databases.join("local.ldb"),
+        format!("Test.Picture;Engine:150-255,Target:5;0;fuzzy_img#{STUDY_PNG_FINGERPRINT}\n")
+            .as_bytes(),
+    )?;
+    let compiled = compile(&databases, &directory, "loose")?;
+    for (name, contents, cause) in [
+        (
+            "truncated-png",
+            study_fixture("png-truncated-idat-96x64.png"),
+            "damage",
+        ),
+        (
+            "png-beyond-the-reference-bound",
+            png_beyond_the_reference_bound(),
+            "unsupported",
+        ),
+    ] {
+        let path = directory.join(name);
+        write_file(&path, &contents)?;
+        let (_, records) = scanned(debar_scan(&compiled.image)?.arg(&path))?;
+        let record = record_for(&records, &path)?;
+        assert_eq!(
+            record["verdict"], "incomplete",
+            "{requirement}: {name}: {record}"
+        );
+        assert_eq!(
+            content_findings(record)?,
+            [("fact".to_owned(), cause.to_owned())],
+            "{requirement}: {name}"
+        );
+        let reference = acceptance::comparison_report(&compiled.image, &path, &directory)?;
+        assert_eq!(
+            reference.get("verdict").and_then(Value::as_str),
+            Some("nothing_found"),
+            "{requirement}: {name}: {reference}"
+        );
+    }
     Ok(())
 }
 

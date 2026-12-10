@@ -7,8 +7,8 @@ use debar_platform::command_line::environment_variables;
 use debar_platform::threads::ThreadCount;
 use debar_scan::{
     CertificateTrust, DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS, DeepestLevel, Facts, Limits,
-    Matching, NotScannedRecords, ObjectSteps, ScanSettings, ScanTime, SignaturePrograms,
-    SpillOfTheProcess, UnsignedPrograms, ValidityMoment,
+    Matching, NotScannedRecords, ObjectSteps, PictureHashes, ScanSettings, ScanTime,
+    SignaturePrograms, SpillOfTheProcess, UnsignedPrograms, ValidityMoment,
 };
 
 use crate::comparison_report::write_comparison_report;
@@ -104,6 +104,7 @@ impl Unwanted {
             validity_moment,
             certificate_trust: CertificateTrust::ByTrustingRules,
             programs: SignaturePrograms::default(),
+            picture_hashes: PictureHashes::default(),
             unsigned_programs: UnsignedPrograms::default(),
         }
     }

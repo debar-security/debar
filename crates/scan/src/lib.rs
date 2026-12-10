@@ -25,7 +25,7 @@ pub use debar_matching::{ScanStop, StopReason};
 pub use debar_platform::spill::Shortage;
 pub use format_modules::FormatModules;
 pub use matched_content::{MatchedContent, ScanEnding, matched_content};
-pub use not_scanned::{ContentNotScanned, NotScannedCause, WhatWasNotScanned};
+pub use not_scanned::{ContentNotScanned, NotScannedCause, SwitchedOff, WhatWasNotScanned};
 pub use object_bytes::ObjectBytes;
 pub use process_spill::{DEFAULT_SPILL_DIRECTORY, ProcessSpill};
 pub use report::{
@@ -43,14 +43,15 @@ pub use scan_time::{
 pub use settings::{
     CertificateTrust, DEFAULT_DEEPEST_LEVEL, DEFAULT_LARGEST_DECODER_HISTORY, DEFAULT_LARGEST_FILE,
     DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS, DEFAULT_LARGEST_PAGE_NORMALISED,
-    DEFAULT_LARGEST_PAGE_WITHOUT_TAGS, DEFAULT_LARGEST_PROGRAM_STATE, DEFAULT_LARGEST_SCAN,
-    DEFAULT_LARGEST_TEXT_NORMALISED, DEFAULT_LARGEST_VBA_MODULE, DEFAULT_MOST_DECODED_SCRIPT_BYTES,
-    DEFAULT_MOST_FILES, DEFAULT_MOST_ICON_GROUP_ENTRIES, DEFAULT_MOST_PRODUCED_BYTES_HELD,
-    DEFAULT_MOST_PROGRAM_WORK, DEFAULT_MOST_SIGNATURE_TRUST_MEMORY,
-    DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS, DEFAULT_READS_OF_EACH_COUNTED_BYTE,
-    DEFAULT_SECTION_HASH_BYTES_PER_OBJECT_BYTE, DeepestLevel, Facts, LARGEST_DECODER_HISTORY_TAKEN,
-    Limits, Matching, NotScannedRecords, ObjectSteps, ScanSettings, SignaturePrograms,
-    SpillOfTheProcess, SpillSpace, UnsignedPrograms, ValidityMoment,
+    DEFAULT_LARGEST_PAGE_WITHOUT_TAGS, DEFAULT_LARGEST_PICTURE, DEFAULT_LARGEST_PROGRAM_STATE,
+    DEFAULT_LARGEST_SCAN, DEFAULT_LARGEST_TEXT_NORMALISED, DEFAULT_LARGEST_VBA_MODULE,
+    DEFAULT_MOST_DECODED_SCRIPT_BYTES, DEFAULT_MOST_FILES, DEFAULT_MOST_ICON_GROUP_ENTRIES,
+    DEFAULT_MOST_PRODUCED_BYTES_HELD, DEFAULT_MOST_PROGRAM_WORK,
+    DEFAULT_MOST_SIGNATURE_TRUST_MEMORY, DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS,
+    DEFAULT_READS_OF_EACH_COUNTED_BYTE, DEFAULT_SECTION_HASH_BYTES_PER_OBJECT_BYTE, DeepestLevel,
+    Facts, LARGEST_DECODER_HISTORY_TAKEN, Limits, Matching, NotScannedRecords, ObjectSteps,
+    PictureHashes, ScanSettings, SignaturePrograms, SpillOfTheProcess, SpillSpace,
+    UnsignedPrograms, ValidityMoment,
 };
 pub use sightings::{AlertClass, ContentRead, EntrySeen, Sight, Sighting};
 pub use typing::{TypedFromFirstBytes, TypingError, kind_after_full_scan, kind_from_first_bytes};

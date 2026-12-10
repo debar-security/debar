@@ -37,6 +37,7 @@ pub(crate) struct Layer<'o> {
     pub(crate) do_not_cache: bool,
     pub(crate) digests: ObjectDigests,
     pub(crate) section_bytes_hashed: u64,
+    pub(crate) picture_fingerprint: Option<u64>,
 }
 
 impl<'o> Layer<'o> {
@@ -55,6 +56,7 @@ impl<'o> Layer<'o> {
             do_not_cache: false,
             digests: ObjectDigests::default(),
             section_bytes_hashed: 0,
+            picture_fingerprint: None,
         }
     }
 

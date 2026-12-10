@@ -11,7 +11,7 @@ use debar_platform::filesystem::{BoundedReadError, read_file_of_at_most};
 use debar_platform::mapped_file::{DeclaredLength, MappingRules};
 use debar_platform::threads::{ThreadCount, cores_available};
 use debar_scan::{
-    CertificateTrust, Facts, Limits, Matching, ObjectSteps, ScanSettings, ScanTime,
+    CertificateTrust, Facts, Limits, Matching, ObjectSteps, PictureHashes, ScanSettings, ScanTime,
     SignaturePrograms, SpillSpace, UnsignedPrograms,
 };
 use debar_updater::UpdateSettings;
@@ -151,6 +151,8 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | SettingId::ProgramState
             | SettingId::Programs
             | SettingId::UnsignedPrograms
+            | SettingId::PictureMemory
+            | SettingId::PictureHashes
             | SettingId::ImagePath
             | SettingId::UpdateDirectory
             | SettingId::OwnDatabases
@@ -262,6 +264,8 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
             | SettingId::ProgramState
             | SettingId::Programs
             | SettingId::UnsignedPrograms
+            | SettingId::PictureMemory
+            | SettingId::PictureHashes
             | SettingId::OutputFormat
             | SettingId::ScansAtOnce
             | SettingId::WalkDepth
@@ -881,6 +885,16 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
         (SettingId::ProgramState, Value::Amount(amount)) => {
             limits.largest_program_state = amount.limit();
         }
+        (SettingId::PictureMemory, Value::Amount(amount)) => {
+            limits.largest_picture = amount.limit();
+        }
+        (SettingId::PictureHashes, Value::Switch(on)) => {
+            scan.picture_hashes = if on {
+                PictureHashes::Made
+            } else {
+                PictureHashes::NotMade
+            };
+        }
         (SettingId::Programs, Value::Switch(on)) => {
             scan.programs = if on {
                 SignaturePrograms::Run
@@ -940,7 +954,9 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | SettingId::ProgramWork
             | SettingId::ProgramState
             | SettingId::Programs
-            | SettingId::UnsignedPrograms,
+            | SettingId::UnsignedPrograms
+            | SettingId::PictureMemory
+            | SettingId::PictureHashes,
             Value::Amount(_)
             | Value::Count(_)
             | Value::Depth(_)

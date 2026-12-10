@@ -41,6 +41,9 @@ multiple-versions = "deny"
 wildcards = "deny"
 allow-wildcard-paths = true
 highlight = "all"
+skip = [
+    { crate = "miniz_oxide@0.8.9", reason = "png's encoder, never called when decoding (png inflates with fdeflate); png 0.18.0, the version whose decoding the signatures observe, depends on 0.8 while flate2 uses 0.9" },
+]
 deny = [
     { crate = "libc", reason = "reaches outside the process; only the platform crate may (Constitution §9); cpufeatures only asks the kernel which processor features exist; cc and jobserver are the build tools of libfuzzer-sys, run at build time and never linked into a fuzz target", wrappers = ["debar-platform", "cc", "jobserver", "cpufeatures", "nix", "rustix", "linux-raw-sys", "errno", "memmap2", "getrandom", "rand", "rand_core", "fastrand", "socket2", "mio", "tokio", "io-uring", "polling", "signal-hook", "tempfile"] },
     { crate = "nix", reason = "reaches outside the process; only the platform crate may (Constitution §9)", wrappers = ["debar-platform", "libc", "rustix", "linux-raw-sys", "errno", "memmap2", "getrandom", "rand", "rand_core", "fastrand", "socket2", "mio", "tokio", "io-uring", "polling", "signal-hook", "tempfile"] },
@@ -69,6 +72,11 @@ deny = [
     { crate = "debar-formats", reason = "a layer is used only by the layers above it (Constitution §10)", wrappers = ["debar", "debar-scan", "debar-fuzz"] },
     { crate = "debar-matching", reason = "a layer is used only by the layers above it (Constitution §10)", wrappers = ["debar", "debar-scan", "debar-formats", "debar-fuzz"] },
     { crate = "debar-image", reason = "a layer is used only by the layers above it (Constitution §10)", wrappers = ["debar", "debar-scan", "debar-formats", "debar-matching", "debar-updater", "debar-compiler", "debar-clamav-signatures", "debar-fuzz"] },
+    { crate = "debar-image-decoding", reason = "the one crate that links the picture decoders, used only by the format modules (Constitution §10)", wrappers = ["debar-formats"] },
+    { crate = "png", reason = "decodes the pictures a picture fingerprint is computed from; only debar-image-decoding links it, at the version whose decoding the signatures observe (Constitution §2)", wrappers = ["debar-image-decoding"] },
+    { crate = "gif", reason = "decodes the pictures a picture fingerprint is computed from; only debar-image-decoding links it, at the version whose decoding the signatures observe (Constitution §2)", wrappers = ["debar-image-decoding"] },
+    { crate = "fdeflate", reason = "png's inflater, whose handling of damaged data decides which pictures are fingerprinted; debar-image-decoding names it only to hold it at the version the signatures observe (Constitution §2)", wrappers = ["png", "debar-image-decoding"] },
+    { crate = "weezl", reason = "gif's LZW decoder, whose handling of damaged data decides which pictures are fingerprinted; debar-image-decoding names it only to hold it at the version the signatures observe (Constitution §2)", wrappers = ["gif", "debar-image-decoding"] },
     { crate = "debar-platform", reason = "a layer is used only by the layers above it (Constitution §10)", wrappers = ["debar", "debar-scan", "debar-formats", "debar-matching", "debar-image", "debar-updater", "debar-compiler", "debar-fuzz"] },
     { crate = "debar-updater", reason = "a tool beside the layers is used only by the interfaces layer's update command, as xtask/src/layers.rs allows (Constitution §10)", wrappers = ["debar"] },
     { crate = "debar-clamav-signatures", reason = "a signature-format part is used only by the signature compiler (Constitution §10 and §11)", wrappers = ["debar-compiler", "debar-fuzz"] },

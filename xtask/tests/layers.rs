@@ -558,3 +558,26 @@ fn the_updater_verifies_by_the_update_rules_and_the_interfaces_never_link_the_co
         ]
     );
 }
+
+#[test]
+fn a_crate_inside_a_layer_is_used_only_by_the_crates_it_names() {
+    let workspace = workspace(vec![
+        member(
+            "debar-formats",
+            &[("debar-image-decoding", DependencyKind::Normal)],
+        ),
+        member(
+            "debar-scan",
+            &[("debar-image-decoding", DependencyKind::Normal)],
+        ),
+        member("debar-image-decoding", &[]),
+    ]);
+
+    assert_eq!(
+        layer_findings(&workspace),
+        vec![LayerFinding::ForbiddenDependency {
+            user: "debar-scan".to_owned(),
+            used: "debar-image-decoding".to_owned(),
+        }]
+    );
+}

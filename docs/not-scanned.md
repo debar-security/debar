@@ -59,6 +59,20 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: A window is held whole, so that every back-reference reads what the scanner whose signatures Debar supports reads; one larger than the setting allows would exceed the memory a scan is promised, so it fails loudly instead. The default fits the default dictionaries of the RAR 5 writers (4 MiB, and 32 MiB in the later ones). An archive made with a larger dictionary needs `memory.decoder` raised to at least its window, its declared dictionary held to at least 256 KiB and at most 1 GiB; then it is decoded. A solid file whose window is larger than the one held holds both while the window grows, so its archive needs the two together: 12 MiB to grow from 4 MiB to 8 MiB. A smaller window declared between them does not shrink the one held, so solid files declaring 8 MiB, then 4 MiB, then 16 MiB need 24 MiB.
 - **Status**: Not planned. The owner kept the 64 MiB default on 2026-12-10; a setting decides it.
 
+## PNG pictures whose decoder needs more than memory.picture leaves
+
+- **What**: A PNG picture whose decoder's own allocations, such as an inflated colour profile or text chunks, would exceed what `memory.picture` leaves after Debar's own working rows. The decoder is given half of what remains, never more than the reference's 512 MiB bound; this is reached only near a profile or text chunks of 1 GiB or more under the 2 GiB default.
+- **What Debar does instead**: The picture is not decoded and gets no hash, though the reference scanner might hash it. The file is not wholly scanned: a `not-scanned` finding with `limit` `picture` and `setting` `memory.picture` (`specs/picture-fingerprints.lazyspec.md`, "A Picture Larger Than memory.picture Allows Is Not Decoded, And The Setting Is Named"). Raising `memory.picture` decodes it.
+- **Why**: Not planned: every decoder allocation is held to the memory the setting promises, and a picture refused by it is named, never silently left unhashed.
+- **Status**: Not planned. The owner accepted it on 2026-12-11; a setting decides it.
+
+## Pictures left unhashed by matching.picture-hashes
+
+- **What**: Every PNG or GIF picture a loaded signature could test, when `matching.picture-hashes` is off.
+- **What Debar does instead**: No picture is decoded. The pictures left are named, at any depth, in a `not-scanned` finding with `what` `fact`, `fact` `picture-fingerprint`, `cause` `setting` and `setting` `matching.picture-hashes`, so its file is not wholly scanned (`specs/picture-fingerprints.lazyspec.md`, "matching.picture-hashes Off Decodes No Picture And Names The Pictures Left").
+- **Why**: Not planned: the setting exists to switch the decoders off, and what it leaves unchecked is reported.
+- **Status**: Not planned. The owner kept each picture named on 2026-12-11; a setting decides it.
+
 # Not yet
 
 ## OLE1 native data of other classes in RTF
@@ -214,11 +228,11 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: Not built yet. [#88](https://github.com/debar-security/debar/issues/88) builds it.
 - **Status**: Not yet. [#88](https://github.com/debar-security/debar/issues/88).
 
-## Image hashes
+## JPEG, TIFF and BMP picture fingerprints
 
-- **What**: Decoding an image to compute the fuzzy hash that some signatures test.
-- **What Debar does instead**: The image is matched as its encoded bytes; signatures that test an image hash cannot match. An otherwise complete scan with nothing detected reports the file nothing found, not not wholly scanned: open work, [#325](https://github.com/debar-security/debar/issues/325).
-- **Why**: Not built yet. Designed in `architecture-overview/image-fuzzy-hash.md`, built under [#325](https://github.com/debar-security/debar/issues/325).
+- **What**: Decoding a JPEG, TIFF or BMP picture to compute the picture fingerprint that signatures with a `fuzzy_img#` subsignature test. PNG and GIF pictures are decoded and fingerprinted (`specs/picture-fingerprints.lazyspec.md`).
+- **What Debar does instead**: The picture is matched as its encoded bytes, and a signature that tests its fingerprint cannot match it. When a loaded signature could test it, the file is not wholly scanned: a `not-scanned` finding with `what` `fact`, `fact` `picture-fingerprint` and `cause` `not-built` (`specs/picture-fingerprints.lazyspec.md`, "A Picture Debar Does Not Fingerprint Leaves Its File Not Wholly Scanned").
+- **Why**: Not built yet. Designed in `architecture-overview/image-fuzzy-hash.md`, whose build order puts JPEG, BMP and TIFF in the slices after PNG and GIF; [#325](https://github.com/debar-security/debar/issues/325) builds them.
 - **Status**: Not yet. [#325](https://github.com/debar-security/debar/issues/325).
 
 ## Signature programs

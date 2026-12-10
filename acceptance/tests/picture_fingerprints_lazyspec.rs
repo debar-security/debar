@@ -1,0 +1,518 @@
+#![forbid(unsafe_code)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss
+)]
+
+#[path = "builders/pictures.rs"]
+mod pictures;
+
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use acceptance::zip_archive::{Member, zip_archive};
+use acceptance::{
+    CompiledImage, comparison_report_objects, compile, detections, instructions_to_measure_scan,
+    release_binaries, run, scratch_directory, write_file,
+};
+use pictures::{
+    REFERENCE, Rows, STUDY_GIF, STUDY_GIF_FINGERPRINT, STUDY_PNG, STUDY_PNG_FINGERPRINT, bmp_marks,
+    damaged_png_just_under_the_reference_bound, expected_fingerprints,
+    gif_after_comment_sub_blocks, gif_marked, gif_of_clear_codes_in_one_byte_sub_blocks,
+    jpeg_marks, other_png, png, png_after_empty_chunks, png_after_text_chunks,
+    png_beyond_the_reference_bound, sha256_hex, study_fixture, study_fixtures, tiff_marks,
+    with_bytes_appended,
+};
+use serde_json::{Value, json};
+
+const FILE_TYPES: &str = "\
+0:0:89504e47:PNG:CL_TYPE_ANY:CL_TYPE_PNG
+0:0:474946:GIF:CL_TYPE_ANY:CL_TYPE_GIF
+0:0:ffd8ff:JPEG:CL_TYPE_ANY:CL_TYPE_JPEG
+0:0:49492a00:TIFF:CL_TYPE_ANY:CL_TYPE_TIFF
+0:0:424d:BMP:CL_TYPE_ANY:CL_TYPE_GRAPHICS
+0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP
+";
+const BODY_SIGNATURE: &str = "Test.Body:0:*:6e6f7468696e6720686572652061742061646c\n";
+const BODY: &[u8] = b"nothing here at adl";
+const INSTRUCTIONS_A_UNIT_STANDS_FOR: u64 = 35;
+const SECOND_FRAME_FINGERPRINT: &str = "d5de40dd40d544dd";
+
+fn fingerprint_signatures(target: u32) -> String {
+    expected_fingerprints()
+        .iter()
+        .fold(String::new(), |mut signatures, fingerprint| {
+            writeln!(
+                signatures,
+                "Test.Fingerprint.{fingerprint};Engine:150-255,Target:{target};0;fuzzy_img#{fingerprint}"
+            )
+            .unwrap();
+            signatures
+        })
+}
+
+fn signature_for(fingerprint: &str) -> String {
+    format!("Test.Fingerprint.{fingerprint}.UNOFFICIAL")
+}
+
+fn databases_with(test: &str, fingerprints: Option<&str>) -> (PathBuf, CompiledImage) {
+    let directory = scratch_directory(test).unwrap();
+    let databases = directory.join("databases");
+    std::fs::create_dir(&databases).unwrap();
+    write_file(&databases.join("types.ftm"), FILE_TYPES.as_bytes()).unwrap();
+    write_file(&databases.join("local.ndb"), BODY_SIGNATURE.as_bytes()).unwrap();
+    if let Some(fingerprints) = fingerprints {
+        write_file(&databases.join("local.ldb"), fingerprints.as_bytes()).unwrap();
+    }
+    let compiled = compile(&databases, &directory, "loose").unwrap();
+    (directory, compiled)
+}
+
+fn databases(test: &str) -> (PathBuf, CompiledImage) {
+    databases_with(test, Some(&fingerprint_signatures(5)))
+}
+
+fn native(image: &Path, directory: &Path, file: &[u8], options: &[&str]) -> Value {
+    let input = directory.join("input");
+    write_file(&input, file).unwrap();
+    let output = Command::new(&release_binaries().unwrap().debar)
+        .env_clear()
+        .arg("scan")
+        .args(options)
+        .arg("--image")
+        .arg(image)
+        .arg(&input)
+        .output()
+        .unwrap();
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+fn not_scanned(record: &Value) -> Vec<Value> {
+    record["findings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|finding| finding["kind"] == "not-scanned")
+        .cloned()
+        .collect()
+}
+
+fn picture_finding(cause: &str) -> Value {
+    json!({"kind": "not-scanned", "what": "fact", "fact": "picture-fingerprint", "cause": cause})
+}
+
+fn detected_in(directory: &Path, image: &Path, file: &[u8]) -> Vec<String> {
+    let input = directory.join("input");
+    write_file(&input, file).unwrap();
+    comparison_report_objects(image, &[], &input, directory)
+        .unwrap()
+        .iter()
+        .flat_map(detections)
+        .collect()
+}
+
+fn tall_grey_png(interlaced: bool) -> Vec<u8> {
+    let rows: Rows = (0..20_000_u32)
+        .map(|y| (0..64_u32).map(|x| vec![(x * 3 + y * 7) % 256]).collect())
+        .collect();
+    png(64, 20_000, 0, 8, &rows, interlaced, &[])
+}
+
+#[test]
+fn a_pictures_fingerprint_is_matched_by_the_signatures_that_test_it() {
+    const REQUIREMENT: &str = "A Picture's Fingerprint Is Matched By The Signatures That Test It";
+    let (directory, compiled) = databases("picture-fingerprint-matched");
+    let detected = |file: &[u8]| detected_in(&directory, &compiled.image, file);
+    let study_png = study_fixture(STUDY_PNG);
+    assert_eq!(
+        detected(&study_png),
+        [signature_for(STUDY_PNG_FINGERPRINT)],
+        "{REQUIREMENT}"
+    );
+    assert_eq!(
+        detected(&study_fixture(STUDY_GIF)),
+        [signature_for(STUDY_GIF_FINGERPRINT)],
+        "{REQUIREMENT}"
+    );
+    let archive = zip_archive(&[Member::stored("picture.png", &study_png)]);
+    assert_eq!(
+        detected(&archive),
+        [signature_for(STUDY_PNG_FINGERPRINT)],
+        "{REQUIREMENT}"
+    );
+    assert_eq!(
+        detected(&other_png()),
+        Vec::<String>::new(),
+        "{REQUIREMENT}"
+    );
+
+    let (any_directory, any_target) = databases_with(
+        "picture-fingerprint-any-target",
+        Some(&fingerprint_signatures(0)),
+    );
+    assert_eq!(
+        detected_in(&any_directory, &any_target.image, &study_png),
+        [signature_for(STUDY_PNG_FINGERPRINT)],
+        "{REQUIREMENT}: Target:0"
+    );
+}
+
+#[test]
+fn every_picture_the_reference_fingerprints_is_fingerprinted_at_the_default_settings() {
+    const REQUIREMENT: &str =
+        "Every Picture The Reference Fingerprints Is Fingerprinted At The Default Settings";
+    let (directory, compiled) = databases("picture-fingerprint-every-reference-case");
+    let files = study_fixtures();
+    assert_eq!(files.len(), REFERENCE.len(), "{REQUIREMENT}");
+    for (name, sha256, expected) in REFERENCE {
+        let file = &files[name];
+        assert_eq!(
+            sha256_hex(file),
+            sha256,
+            "{REQUIREMENT}: {name} is not the study's"
+        );
+        let found = detected_in(&directory, &compiled.image, file);
+        if let Some(fingerprint) = expected {
+            assert_eq!(
+                found,
+                [signature_for(&format!("{fingerprint:016x}"))],
+                "{REQUIREMENT}: {name}"
+            );
+        } else {
+            assert_eq!(found, Vec::<String>::new(), "{REQUIREMENT}: {name}");
+            let record = native(&compiled.image, &directory, file, &[]);
+            assert_eq!(
+                not_scanned(&record),
+                [picture_finding("damage")],
+                "{REQUIREMENT}: {name}: {record}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_picture_is_fingerprinted_from_its_first_frame_whatever_follows_it() {
+    const REQUIREMENT: &str = "A Picture Is Fingerprinted From Its First Frame Whatever Follows It";
+    let (directory, compiled) = databases("picture-fingerprint-first-frame");
+    let detected = |file: &[u8]| detected_in(&directory, &compiled.image, file);
+    assert_eq!(
+        detected(&study_fixture("gif-second-frame-alone-96x64.gif")),
+        [signature_for(SECOND_FRAME_FINGERPRINT)],
+        "{REQUIREMENT}"
+    );
+    assert_eq!(
+        detected(&study_fixture("gif-animated-96x64.gif")),
+        [signature_for(STUDY_GIF_FINGERPRINT)],
+        "{REQUIREMENT}"
+    );
+    assert_eq!(
+        detected(&with_bytes_appended(&study_fixture(STUDY_PNG))),
+        [signature_for(STUDY_PNG_FINGERPRINT)],
+        "{REQUIREMENT}"
+    );
+    assert_eq!(
+        detected(&with_bytes_appended(&study_fixture(STUDY_GIF))),
+        [signature_for(STUDY_GIF_FINGERPRINT)],
+        "{REQUIREMENT}"
+    );
+}
+
+#[test]
+fn a_pictures_fingerprint_is_the_same_on_every_platform() {
+    const REQUIREMENT: &str = "A Picture's Fingerprint Is The Same On Every Platform";
+    let (directory, compiled) = databases("picture-fingerprint-platform");
+    let architecture = std::env::consts::ARCH;
+    for (name, fingerprint) in [
+        (STUDY_PNG, STUDY_PNG_FINGERPRINT),
+        (STUDY_GIF, STUDY_GIF_FINGERPRINT),
+    ] {
+        assert_eq!(
+            detected_in(&directory, &compiled.image, &study_fixture(name)),
+            [signature_for(fingerprint)],
+            "{REQUIREMENT}: {name} on {architecture}"
+        );
+    }
+}
+
+#[test]
+fn a_picture_is_fingerprinted_only_when_its_bytes_are_a_format_it_is_typed_as() {
+    const REQUIREMENT: &str =
+        "A Picture Is Fingerprinted Only When Its Bytes Are A Format It Is Typed As";
+    let (directory, compiled) = databases("picture-fingerprint-format");
+    let record = native(&compiled.image, &directory, &gif_marked(*b"GIF90a"), &[]);
+    assert_eq!(record["verdict"], "clean", "{REQUIREMENT}: {record}");
+    assert_eq!(
+        not_scanned(&record),
+        Vec::<Value>::new(),
+        "{REQUIREMENT}: {record}"
+    );
+}
+
+#[test]
+fn a_damaged_picture_gives_the_fingerprint_of_what_decodes_or_none() {
+    const REQUIREMENT: &str = "A Damaged Picture Gives The Fingerprint Of What Decodes, Or None";
+    let (directory, compiled) = databases("picture-fingerprint-damaged");
+    for name in [
+        "png-truncated-idat-96x64.png",
+        "png-no-iend-96x64.png",
+        "gif-truncated-96x64.gif",
+    ] {
+        let damaged = study_fixture(name);
+        assert_eq!(
+            detected_in(&directory, &compiled.image, &damaged),
+            Vec::<String>::new(),
+            "{REQUIREMENT}: {name}"
+        );
+        let record = native(&compiled.image, &directory, &damaged, &[]);
+        assert_eq!(
+            not_scanned(&record),
+            [picture_finding("damage")],
+            "{REQUIREMENT}: {name}: {record}"
+        );
+    }
+}
+
+#[test]
+fn a_picture_debar_does_not_fingerprint_leaves_its_file_not_wholly_scanned() {
+    const REQUIREMENT: &str =
+        "A Picture Debar Does Not Fingerprint Leaves Its File Not Wholly Scanned";
+    let (directory, compiled) = databases("picture-fingerprint-incomplete");
+    for (name, file, cause) in [
+        (
+            "truncated png",
+            study_fixture("png-truncated-idat-96x64.png"),
+            "damage",
+        ),
+        (
+            "truncated gif",
+            study_fixture("gif-truncated-96x64.gif"),
+            "damage",
+        ),
+        (
+            "png over 512 MiB",
+            png_beyond_the_reference_bound(),
+            "unsupported",
+        ),
+        ("jpeg", jpeg_marks(), "not-built"),
+        ("tiff", tiff_marks(), "not-built"),
+        ("bmp", bmp_marks(), "not-built"),
+    ] {
+        let record = native(&compiled.image, &directory, &file, &[]);
+        assert_eq!(
+            record["verdict"], "incomplete",
+            "{REQUIREMENT}: {name}: {record}"
+        );
+        assert_eq!(
+            not_scanned(&record),
+            [picture_finding(cause)],
+            "{REQUIREMENT}: {name}: {record}"
+        );
+    }
+    for (name, picture, cause) in [
+        (
+            "pictures over 512 MiB",
+            png_beyond_the_reference_bound(),
+            "unsupported",
+        ),
+        (
+            "damaged pictures declared just under 512 MiB",
+            damaged_png_just_under_the_reference_bound(),
+            "damage",
+        ),
+    ] {
+        let archive = zip_archive(&[
+            Member::stored("first.png", &picture),
+            Member::stored("second.png", &picture),
+            Member::stored("third.png", &picture),
+            Member::stored("body.txt", BODY),
+        ]);
+        assert_eq!(
+            detected_in(&directory, &compiled.image, &archive),
+            ["Test.Body.UNOFFICIAL"],
+            "{REQUIREMENT}: {name} beside a detected member"
+        );
+        let record = native(
+            &compiled.image,
+            &directory,
+            &archive,
+            &["--matching.every-match=true"],
+        );
+        assert_eq!(
+            record["verdict"], "detected",
+            "{REQUIREMENT}: {name}: {record}"
+        );
+        assert_eq!(
+            not_scanned(&record),
+            [picture_finding(cause)],
+            "{REQUIREMENT}: {name}: {record}"
+        );
+    }
+}
+
+#[test]
+fn a_picture_is_decoded_only_when_a_loaded_signature_tests_its_fingerprint() {
+    const REQUIREMENT: &str =
+        "A Picture Is Decoded Only When A Loaded Signature Tests Its Fingerprint";
+    let (directory, compiled) = databases_with("picture-fingerprint-unloaded", None);
+    let record = native(
+        &compiled.image,
+        &directory,
+        &study_fixture("png-truncated-idat-96x64.png"),
+        &[],
+    );
+    assert_eq!(record["verdict"], "clean", "{REQUIREMENT}: {record}");
+    assert_eq!(
+        not_scanned(&record),
+        Vec::<Value>::new(),
+        "{REQUIREMENT}: {record}"
+    );
+}
+
+#[test]
+fn a_picture_larger_than_memory_picture_allows_is_not_decoded_and_the_setting_is_named() {
+    const REQUIREMENT: &str =
+        "A Picture Larger Than memory.picture Allows Is Not Decoded, And The Setting Is Named";
+    let (directory, compiled) = databases("picture-fingerprint-memory");
+    let record = native(
+        &compiled.image,
+        &directory,
+        &study_fixture(STUDY_PNG),
+        &["--memory.picture=1KiB"],
+    );
+    assert_eq!(record["verdict"], "incomplete", "{REQUIREMENT}: {record}");
+    assert_eq!(
+        not_scanned(&record),
+        [json!({"kind": "not-scanned", "limit": "picture", "setting": "memory.picture"})],
+        "{REQUIREMENT}: {record}"
+    );
+}
+
+#[test]
+fn a_streamed_picture_holds_memory_for_its_width_not_its_height() {
+    const REQUIREMENT: &str = "A Streamed Picture Holds Memory For Its Width, Not Its Height";
+    let (directory, compiled) = databases("picture-fingerprint-streamed");
+    let streamed = native(
+        &compiled.image,
+        &directory,
+        &tall_grey_png(false),
+        &["--memory.picture=256KiB"],
+    );
+    assert_eq!(streamed["verdict"], "clean", "{REQUIREMENT}: {streamed}");
+    assert_eq!(
+        not_scanned(&streamed),
+        Vec::<Value>::new(),
+        "{REQUIREMENT}: 64 x 20000 pixels within 256 KiB: {streamed}"
+    );
+    let held = native(
+        &compiled.image,
+        &directory,
+        &tall_grey_png(true),
+        &["--memory.picture=256KiB"],
+    );
+    assert_eq!(
+        not_scanned(&held),
+        [json!({"kind": "not-scanned", "limit": "picture", "setting": "memory.picture"})],
+        "{REQUIREMENT}: interlaced: {held}"
+    );
+}
+
+#[test]
+fn matching_picture_hashes_off_decodes_no_picture_and_names_the_pictures_left() {
+    const REQUIREMENT: &str =
+        "matching.picture-hashes Off Decodes No Picture And Names The Pictures Left";
+    let (directory, compiled) = databases("picture-fingerprint-off");
+    let inner = zip_archive(&[Member::stored("inner.gif", &study_fixture(STUDY_GIF))]);
+    let switched_off = json!({
+        "kind": "not-scanned",
+        "what": "fact",
+        "fact": "picture-fingerprint",
+        "cause": "setting",
+        "setting": "matching.picture-hashes"
+    });
+    for (name, file) in [
+        ("a png", study_fixture(STUDY_PNG)),
+        (
+            "a gif at depth 2",
+            zip_archive(&[Member::stored("inner.zip", &inner)]),
+        ),
+        (
+            "a png at depth 1 and a gif at depth 2",
+            zip_archive(&[
+                Member::stored("outer.png", &study_fixture(STUDY_PNG)),
+                Member::stored("inner.zip", &inner),
+            ]),
+        ),
+    ] {
+        let record = native(
+            &compiled.image,
+            &directory,
+            &file,
+            &["--matching.picture-hashes=false"],
+        );
+        assert_eq!(
+            record["verdict"], "incomplete",
+            "{REQUIREMENT}: {name}: {record}"
+        );
+        assert_eq!(
+            not_scanned(&record),
+            std::slice::from_ref(&switched_off),
+            "{REQUIREMENT}: {name}: {record}"
+        );
+    }
+}
+
+fn units_to_measure_scan(image: &Path, input: &Path) -> u64 {
+    let measured = run(Command::new(&release_binaries().unwrap().debar)
+        .arg("measure-scan")
+        .arg("--image")
+        .arg(image)
+        .arg(input))
+    .unwrap();
+    let measured: Value = serde_json::from_slice(&measured).unwrap();
+    assert_eq!(measured["cut_by_the_scan_time_limit"], 0, "{measured}");
+    measured["work_units"].as_u64().unwrap()
+}
+
+#[test]
+fn decoding_a_picture_never_costs_more_than_it_is_charged() {
+    const REQUIREMENT: &str = "Decoding A Picture Never Costs More Than It Is Charged";
+    let (directory, fingerprinting) = databases("picture-fingerprint-cost");
+    let (_, not_fingerprinting) = databases_with("picture-fingerprint-cost-unloaded", None);
+    let mut overspent = Vec::new();
+    for (name, file) in [
+        ("study png", study_fixture(STUDY_PNG)),
+        ("study gif", study_fixture(STUDY_GIF)),
+        (
+            "gif of clear codes in one-byte sub-blocks",
+            gif_of_clear_codes_in_one_byte_sub_blocks(1_000_000),
+        ),
+        (
+            "gif with a comment of one-byte sub-blocks",
+            gif_after_comment_sub_blocks(300_000),
+        ),
+        ("png after empty chunks", png_after_empty_chunks(100_000)),
+        ("png after text chunks", png_after_text_chunks(100_000)),
+    ] {
+        let input = directory.join("cost-input");
+        write_file(&input, &file).unwrap();
+        let instructions = |image: &Path| {
+            instructions_to_measure_scan(image, std::slice::from_ref(&input), &directory).unwrap()
+        };
+        let spent = instructions(&fingerprinting.image)
+            .saturating_sub(instructions(&not_fingerprinting.image));
+        let charged = units_to_measure_scan(&fingerprinting.image, &input)
+            .saturating_sub(units_to_measure_scan(&not_fingerprinting.image, &input));
+        if spent > charged * INSTRUCTIONS_A_UNIT_STANDS_FOR {
+            overspent.push(format!(
+                "{name}: {spent} instructions spent, {charged} units charged ({} bytes)",
+                file.len()
+            ));
+        }
+    }
+    assert_eq!(overspent, Vec::<String>::new(), "{REQUIREMENT}");
+}
