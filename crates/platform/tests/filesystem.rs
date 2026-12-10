@@ -4,8 +4,8 @@
 use std::path::PathBuf;
 
 use debar_platform::filesystem::{
-    BoundedReadError, FileNamedWhenWritten, Operation, PlainFileName, folders_in,
-    make_file_read_only_by_all, read_file_of_at_most, real_path_of,
+    BoundedReadError, FileNamedWhenWritten, Operation, PlainFileName, PrivateFileRefused,
+    folders_in, make_file_read_only_by_all, read_file_of_at_most, read_private_file, real_path_of,
 };
 
 fn empty_directory(test: &str) -> PathBuf {
@@ -189,4 +189,55 @@ fn the_real_path_of_a_path_through_a_link_names_the_folder_it_reaches() {
         real_path_of(&directory.join("folder")).unwrap()
     );
     assert!(real_path_of(&directory.join("absent")).is_err());
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Miri cannot open with O_NONBLOCK")]
+fn a_private_file_is_read_only_while_no_other_user_may_read_or_write_it() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let directory = empty_directory("private-file");
+    let secret = directory.join("secret");
+    std::fs::write(&secret, b"user:password\n").unwrap();
+    std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(
+        read_private_file(&secret, 64).unwrap().as_slice(),
+        b"user:password\n"
+    );
+    assert!(matches!(
+        read_private_file(&secret, 4),
+        Err(PrivateFileRefused::LargerThan { most_bytes: 4, .. })
+    ));
+
+    for mode in [0o640, 0o604, 0o620] {
+        std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(mode)).unwrap();
+        assert!(
+            matches!(
+                read_private_file(&secret, 64),
+                Err(PrivateFileRefused::OpenToOthers { .. })
+            ),
+            "{mode:o}"
+        );
+    }
+
+    let link = directory.join("link");
+    std::os::unix::fs::symlink(&secret, &link).unwrap();
+    assert!(matches!(
+        read_private_file(&link, 64),
+        Err(PrivateFileRefused::Unreadable(_))
+    ));
+
+    std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let second_name = directory.join("second-name");
+    std::fs::hard_link(&secret, &second_name).unwrap();
+    for name in [&secret, &second_name] {
+        assert!(
+            matches!(
+                read_private_file(name, 64),
+                Err(PrivateFileRefused::MoreThanOneName { links: 2, .. })
+            ),
+            "{}",
+            name.display()
+        );
+    }
 }

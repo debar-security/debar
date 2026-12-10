@@ -31,7 +31,13 @@ disallowed_types = "allow"
 
 [dependencies]
 aes-gcm.workspace = true
+base64ct.workspace = true
 libc.workspace = true
 memmap2.workspace = true
 regex-automata.workspace = true
+rustls.workspace = true
+rustls-pki-types.workspace = true
 zeroize.workspace = true
+
+[dev-dependencies]
+ring.workspace = true

@@ -14,6 +14,7 @@ pub mod listener;
 #[cfg(target_os = "linux")]
 pub mod local_client;
 pub mod mapped_file;
+pub mod network;
 pub mod process;
 pub mod randomness;
 pub mod spill;

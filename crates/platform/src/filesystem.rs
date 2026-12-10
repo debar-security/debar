@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 mod folders;
 mod free_space;
+mod private_file;
 
 pub use folders::{
     FileIdentity, FolderLock, FolderLockError, FolderRefusal, TimedReadError, folders_in,
@@ -16,6 +17,7 @@ pub use folders::{
     size_of, sync_folder, write_new_read_only_file,
 };
 pub use free_space::free_bytes_for_this_user;
+pub use private_file::{PrivateFileRefused, read_private_file};
 
 #[derive(Debug)]
 pub struct FilesystemError {
@@ -154,6 +156,41 @@ pub fn read_file_of_at_most(path: &Path, most_bytes: u64) -> Result<Vec<u8>, Bou
         })
     };
     let file = File::open(path).map_err(unreadable)?;
+    let mut contents = Vec::new();
+    file.take(most_bytes.saturating_add(1))
+        .read_to_end(&mut contents)
+        .map_err(unreadable)?;
+    if u64::try_from(contents.len()).map_or(true, |length| length > most_bytes) {
+        return Err(BoundedReadError::LargerThan {
+            path: path.to_path_buf(),
+            most_bytes,
+        });
+    }
+    Ok(contents)
+}
+
+pub fn read_regular_file_of_at_most(
+    path: &Path,
+    most_bytes: u64,
+) -> Result<Vec<u8>, BoundedReadError> {
+    let unreadable = |reason| {
+        BoundedReadError::Unreadable(FilesystemError {
+            operation: Operation::Read,
+            path: path.to_path_buf(),
+            reason,
+        })
+    };
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+        .map_err(unreadable)?;
+    if !file.metadata().map_err(unreadable)?.is_file() {
+        return Err(unreadable(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a regular file",
+        )));
+    }
     let mut contents = Vec::new();
     file.take(most_bytes.saturating_add(1))
         .read_to_end(&mut contents)
