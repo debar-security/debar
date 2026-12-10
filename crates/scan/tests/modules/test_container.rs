@@ -4,10 +4,14 @@ use debar_formats::{
     PartRole, PartSource, Stage,
 };
 use debar_image::{
-    BuildError, ByteSet, Category, EmbeddedObject, EngineAlert, FoundAtAnOffset, Hosts,
-    ImageBuilder, Indicator, KindDescription, MagicTable, MaskedByte, ObjectKind, OwnBytes,
-    Pattern, PatternElement, PatternOutcome, PatternSignature, Placement, RecognitionRank,
-    SignatureGroup, TypeFinding, TypingRules,
+    Argument, ArgumentRange, Arithmetic, BuildError, ByteSet, Category, Comparison,
+    ContentSubsignature, EmbeddedObject, EngineAlert, Expression, FoundAtAnOffset, GlobalSpan,
+    HostCall, Hosts, ImageBuilder, Indicator, KindDescription, LogicalConditions, LogicalOutcome,
+    LogicalSignature, MagicTable, MaskedByte, NameClasses, ObjectKind, Operand, OwnBytes, Pattern,
+    PatternElement, PatternOutcome, PatternSignature, Placement, PointerNumbering, ProgramBody,
+    ProgramFunction, ProgramGlobals, ProgramInstruction, ProgramKind, ProgramRules,
+    RecognitionRank, SignatureGroup, SignatureProgram, Subsignature, TypeFinding, TypingRules,
+    Width,
 };
 use debar_matching::{ByteWork, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
@@ -480,6 +484,143 @@ pub fn add_body(builder: &mut ImageBuilder, name: &str, body: &[u8]) -> Result<(
             name,
             indicator: Indicator::Strong,
         },
+    })
+}
+
+const PROGRAM_GLOBALS: i32 = 7;
+const PROGRAM_CONSTANTS_AT: u32 = 16;
+const PROGRAM_NAME_AT: u32 = 8;
+const A_READ_THAT_FAILS: u64 = 0xffff_ffff;
+
+fn program_constant(index: u32) -> Operand {
+    Operand::Frame(PROGRAM_CONSTANTS_AT.saturating_add(index.saturating_mul(8)))
+}
+
+fn reading_every_byte_then_naming(name: &str) -> ProgramBody {
+    let mut globals = vec![0u8; 8];
+    globals.extend_from_slice(name.as_bytes());
+    globals.push(0);
+    let length = |bytes: usize| u32::try_from(bytes).unwrap_or(u32::MAX);
+    let constants = vec![
+        A_READ_THAT_FAILS,
+        1,
+        (u64::from(PROGRAM_GLOBALS.cast_unsigned()) << 32) | u64::from(PROGRAM_NAME_AT),
+        u64::from(length(name.len())),
+    ];
+    let frame_bytes =
+        PROGRAM_CONSTANTS_AT.saturating_add(length(constants.len()).saturating_mul(8));
+    ProgramBody {
+        globals: ProgramGlobals {
+            length: length(globals.len()),
+            spans: vec![GlobalSpan {
+                offset: 0,
+                bytes: globals,
+            }],
+        },
+        functions: vec![ProgramFunction {
+            frame_bytes,
+            constants_at: PROGRAM_CONSTANTS_AT,
+            constants,
+            instructions: vec![
+                ProgramInstruction::Host {
+                    call: HostCall::ObjectByteAt,
+                    width: Width::Word,
+                    destination: 8,
+                    arguments: ArgumentRange { first: 0, count: 1 },
+                },
+                ProgramInstruction::Compare {
+                    comparison: Comparison::Equal,
+                    width: Width::Word,
+                    destination: 12,
+                    left: Operand::Frame(8),
+                    right: program_constant(0),
+                },
+                ProgramInstruction::Branch {
+                    condition: Operand::Frame(12),
+                    if_set: 5,
+                    if_clear: 3,
+                },
+                ProgramInstruction::Arithmetic {
+                    operation: Arithmetic::Add,
+                    width: Width::Word,
+                    destination: 0,
+                    left: Operand::Frame(0),
+                    right: program_constant(1),
+                },
+                ProgramInstruction::Jump { to: 0 },
+                ProgramInstruction::Host {
+                    call: HostCall::ReportDetection,
+                    width: Width::Word,
+                    destination: 8,
+                    arguments: ArgumentRange { first: 1, count: 2 },
+                },
+                ProgramInstruction::ReturnNothing,
+            ],
+            arguments: vec![
+                Argument {
+                    value: Operand::Frame(0),
+                    width: Width::Word,
+                    to: 0,
+                },
+                Argument {
+                    value: program_constant(2),
+                    width: Width::Double,
+                    to: 0,
+                },
+                Argument {
+                    value: program_constant(3),
+                    width: Width::Word,
+                    to: 0,
+                },
+            ],
+        }],
+    }
+}
+
+pub fn add_program_reading_every_byte(
+    builder: &mut ImageBuilder,
+    name: &str,
+    trigger: &[u8],
+) -> Result<(), BuildError> {
+    builder.set_program_rules(ProgramRules {
+        pointers: PointerNumbering {
+            globals: PROGRAM_GLOBALS,
+            first_buffer: 8,
+            first_frame: -1,
+            frame_step: -1,
+            renumbered_on_return: true,
+        },
+        facts: Vec::new(),
+        most_active_frames: 10_001,
+        largest_frame: 65_535,
+        name_classes: NameClasses {
+            by_prefix: Vec::new(),
+            otherwise: Indicator::Strong,
+        },
+    });
+    let program = builder.add_signature_program(SignatureProgram {
+        identifier: "reading-every-byte.cbc".to_owned(),
+        kind: ProgramKind::Logical,
+        from_signed_container: true,
+        triggered: true,
+        proven_inert: false,
+        body: Some(reading_every_byte_then_naming(name)),
+    })?;
+    builder.add_logical_signature(&LogicalSignature {
+        outcome: LogicalOutcome::RunProgram(program),
+        group: GENERIC,
+        category: Category::Malware,
+        name: "Test.Trigger",
+        indicator: Indicator::Strong,
+        expression: &Expression::Subsignature {
+            index: 0,
+            count: None,
+        },
+        subsignatures: &[Subsignature::Content(ContentSubsignature {
+            placement: Placement::Anywhere,
+            patterns: vec![exact(trigger)],
+        })],
+        conditions: &LogicalConditions::default(),
     })
 }
 

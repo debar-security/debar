@@ -24,3 +24,49 @@ What a scan reports for the signature programs its image holds: the code a signa
 - A program is inert when every path through it, with the fixed answers Debar gives a program folded in, ends without a detection name, new content, a flag change or a stop. An inert program is never named.
 - An object typed as the hook's kind counts as one even when its full scan retypes it.
 - A file holding no object of the program's kind leaves no such finding.
+
+## A Triggered Signature Program Runs Where Its Trigger Matches And Reports The Name It Chooses
+
+- A runnable program runs on the object its trigger matched in, at the trigger's place among that object's logical signatures.
+- The name it reports is a detection, classed by the image's rule for program names: strong, potentially unwanted or weak.
+- A strong name ends a scan that stops at the first detection, so a program whose trigger comes later does not run; with every detection asked for, each program's name is reported.
+- A weak name is never reported.
+- A run that reports no name leaves the file clean when nothing else is found.
+
+## A Signature Program Run That Fails Leaves The File Incomplete, Naming The Program
+
+- A run that fails, such as by dividing by zero or reaching outside its own memory, reports nothing, even a name it had chosen.
+- A file with no detection on which a run fails is `incomplete`, never `clean`, and its result names the program in a `not-scanned` finding with `what` `signature-program`, `program` the program's identifier and `cause` `program-fault`.
+
+## limits.program-work Bounds The Program Work Of One Run
+
+- A run that would do more program work than `limits.program-work` stops there and reports nothing, and `program-work` is named among the limits reached; the scan carries on.
+- A file with no detection on which a run stops so is `incomplete`, never `clean`.
+- Its default is 4,400,000,000 units.
+
+## memory.program-state Bounds The Fixed State One Run Holds
+
+- A run whose globals, facts and frames would hold more than `memory.program-state` stops there and reports nothing, and `program-state` is named among the limits reached; the scan carries on.
+- A file with no detection on which a run stops so is `incomplete`, never `clean`.
+- Its default is 1 MiB.
+
+## Signature Program Runs Count One Unit Of The Scan Time Limit For Every Five Units Of Program Work
+
+- Each run counts its program work against `limits.scan-time`, one unit for every 5 units of program work, rounded up.
+- A run may do no more program work than 5 times what is left of the scan time limit; a run stopped by that ends the scan, and `scan-time`, not `program-work`, is named among the limits reached.
+- Five units of the costliest kind of program work took at most one unit of the scan time limit, 31.66 ns, on each machine measured.
+
+## matching.programs Off Runs No Signature Program And Names None
+
+- With `matching.programs` off, no program runs, and no program is named in a `not-scanned` finding, whether or not it could run.
+- It is on by default.
+
+## A Signature Program From An Unsigned Database File Runs Only With matching.unsigned-programs
+
+- A program from a database file outside its publisher's signed containers does not run, and is not named in a `not-scanned` finding, unless `matching.unsigned-programs` is on.
+- It is off by default.
+
+## A Signature Program Reads Only The Object It Runs On And Reaches Nothing Else
+
+- A run reads the bytes of the object it runs on, and a read past that object's end fails.
+- What a run can do outside its own memory is to read that object and to report a name; it reaches no file, socket, clock, environment, process or other object.
