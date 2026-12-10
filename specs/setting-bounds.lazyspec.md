@@ -91,7 +91,7 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 
 - The produced bytes one scan keeps at once, held and spilled together, never pass its kept bound: `limits.scan-size`, plus `limits.file-size` for each of ⌊`limits.depth` ÷ 2⌋ + 1 levels, plus 1 MiB for each of `limits.depth` + 1 levels.
 - The bound is unbounded when `limits.scan-size` or `limits.file-size` is.
-- Over generated gzip and ZIP files nested deeper than `limits.depth` allows, holding text and other data past `limits.file-size` and `limits.scan-size`, at the default limits and lowered ones, with produced bytes held or spilled, no scan keeps more and none fails with `store-bound-exceeded`.
+- Over generated gzip, xz, ZIP and 7z files nested deeper than `limits.depth` allows, holding text and other data past `limits.file-size` and `limits.scan-size`, gzip files declaring one byte that decode to megabytes among them, at the default limits and lowered ones, with produced bytes held or spilled, no scan keeps more and none fails with `store-bound-exceeded`.
 
 ## limits.rtf-object-data-depth Bounds The Groups Open Inside RTF Object Data
 
