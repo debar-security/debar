@@ -74,16 +74,17 @@ What `debar update --from FOLDER` does with a folder the publisher's mirroring t
 - It leaves `image.path` as it was.
 - The refused compile leaves no unfinished file in `update.directory`.
 
+## An Update Rebuilds An Image This Scanner Cannot Read From The Databases It Holds
+
+- An image of another layout version, with nothing new to take, is replaced by one compiled from the same databases, and a scan through `image.path` detects the format's test object.
+- A damaged image, with nothing new to take, is replaced the same way.
+- The update says it replaced an image this scanner cannot read, and why.
+- An image this scanner reads, with nothing new to take, is left as it was, and the update says nothing is new.
+
 ## A Change To update.own-databases Alone Publishes A New Generation
 
 - The operator's own signatures are detected through the new image.
 - Own databases a generation already holds are compared whatever `update.download-size` is, so lowering it does not refuse the update.
-
-## An Image This Build Cannot Read Is Compiled Again Though Nothing Else Is New
-
-- An update whose databases and own databases are unchanged publishes a new generation when the current image is one `debar scan` of this build refuses, such as one written in another layout.
-- `debar scan` reads the image it publishes.
-- When the current image is one this build reads, such an update publishes nothing.
 
 ## A Folder Read That Does Not Return Fails The Update Within update.download-time
 

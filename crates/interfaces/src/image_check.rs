@@ -31,13 +31,3 @@ pub fn check_image_as_a_scanner_would(
         }
     }
 }
-
-pub fn check_image_opens_as_a_scanner_would(
-    image_path: &Path,
-    mapping_rules: &MappingRules<'_>,
-) -> Result<(), String> {
-    let mapped = MappedFile::open(image_path, mapping_rules).map_err(|error| error.to_string())?;
-    ready_image(&mapped)
-        .map(|_| ())
-        .map_err(|error| error.to_string())
-}

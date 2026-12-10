@@ -59,6 +59,7 @@ pub struct Publication {
     pub generation: String,
     pub databases: Vec<DatabaseRecord>,
     pub confinement: CompileConfinement,
+    pub replaced_unreadable_image: Option<String>,
 }
 
 #[derive(Debug)]
@@ -113,14 +114,6 @@ pub enum UpdateOutcome {
 
 pub type ImageCheck<'a> = &'a dyn Fn(&Path, &[u8]) -> Result<(), String>;
 
-pub type ImageOpenCheck<'a> = &'a dyn Fn(&Path) -> Result<(), String>;
-
-#[derive(Clone, Copy)]
-pub struct ImageChecks<'a> {
-    pub as_a_scanner_would: ImageCheck<'a>,
-    pub opened_as_a_scanner_would: ImageOpenCheck<'a>,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnaccountedImage {
     Refuse,
@@ -131,7 +124,7 @@ pub fn update_from_folder(
     settings: &UpdateSettings,
     source: &Path,
     unaccounted: UnaccountedImage,
-    checks: ImageChecks<'_>,
+    check_image_as_a_scanner_would: ImageCheck<'_>,
 ) -> Result<UpdateOutcome, UpdateError> {
     refuse_an_image_named_like_the_publishers_own_files(settings)?;
     let image_folder = refuse_unsafe_folders(settings)?;
@@ -168,7 +161,7 @@ pub fn update_from_folder(
         current.as_ref(),
         &staging,
         &mut binding,
-        checks,
+        check_image_as_a_scanner_would,
     );
     match (outcome, staging.discard()) {
         (outcome, Ok(())) => outcome,
@@ -208,7 +201,7 @@ fn update_through(
     current: Option<&generations::Generation>,
     staging: &Staging,
     binding: &mut ImagePathBinding,
-    checks: ImageChecks<'_>,
+    check_image_as_a_scanner_would: ImageCheck<'_>,
 ) -> Result<UpdateOutcome, UpdateError> {
     staging.receive(source, settings)?;
     let taken = staging.verify()?;
@@ -221,9 +214,9 @@ fn update_through(
     };
     let now = time_since_the_epoch().map_err(UpdateError::Clock)?;
     refuse_a_stale_set(&set, settings.max_age, now)?;
-    let current_image_opens = current
-        .is_some_and(|current| (checks.opened_as_a_scanner_would)(&current.image_path()).is_ok());
-    if !set.takes_anything() && own_unchanged && current_image_opens {
+    let unreadable = current
+        .and_then(|current| why_this_scanner_cannot_read(current, check_image_as_a_scanner_would));
+    if !set.takes_anything() && own_unchanged && unreadable.is_none() {
         return Ok(UpdateOutcome::NothingNew {
             databases: set.records(),
         });
@@ -236,7 +229,7 @@ fn update_through(
         &own_databases,
         settings,
         TEST_OBJECT,
-        checks.as_a_scanner_would,
+        check_image_as_a_scanner_would,
     )?;
     if let Err(error) = binding.record_as_pending() {
         return Err(finished.discard(UpdateError::Filesystem(error)));
@@ -282,6 +275,7 @@ fn update_through(
         generation: finished.name().to_owned(),
         databases: set.records(),
         confinement: finished.confinement().clone(),
+        replaced_unreadable_image: unreadable,
     };
     Ok(if warnings.is_empty() {
         UpdateOutcome::Published(publication)
@@ -291,6 +285,13 @@ fn update_through(
             warnings,
         }
     })
+}
+
+fn why_this_scanner_cannot_read(
+    current: &generations::Generation,
+    check_image_as_a_scanner_would: ImageCheck<'_>,
+) -> Option<String> {
+    check_image_as_a_scanner_would(&current.image_path(), TEST_OBJECT).err()
 }
 
 fn refuse_an_image_named_like_the_publishers_own_files(

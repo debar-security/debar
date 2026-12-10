@@ -873,53 +873,94 @@ fn a_change_to_update_own_databases_alone_publishes_a_new_generation() {
 }
 
 #[test]
-fn an_image_this_build_cannot_read_is_compiled_again_though_nothing_else_is_new() {
+fn an_update_rebuilds_an_image_this_scanner_cannot_read_from_the_databases_it_holds() {
     const REQUIREMENT: &str =
-        "An Image This Build Cannot Read Is Compiled Again Though Nothing Else Is New";
-    const LAYOUT_VERSION_AT: u64 = 8;
-    let deployment = Deployment::new("unreadable-layout", &EVERY_PINNED_FILE);
-    let first = deployment.update(&[]);
+        "An Update Rebuilds An Image This Scanner Cannot Read From The Databases It Holds";
+    let deployment = Deployment::new(
+        "unreadable-image",
+        &["bytecode.cvd", "bytecode-339.cvd.sign"],
+    );
+    let own = deployment.root.join("own");
+    fs::create_dir(&own).unwrap();
+    fs::set_permissions(&own, Permissions::from_mode(0o755)).unwrap();
+    fs::write(
+        own.join("own.hdb"),
+        "44d88612fea8a8f36de82e1278abb02f:68:Debar.Own.Eicar\n",
+    )
+    .unwrap();
+    let own_setting = format!("--update.own-databases={}", own.display());
+    let first = deployment.update(&[&own_setting]);
     assert_eq!(first.status.code(), Some(0), "{REQUIREMENT}: {first:?}");
-    let unchanged = deployment.update(&[]);
+
+    let current = deployment.update(&[&own_setting]);
+    assert_eq!(current.status.code(), Some(0), "{REQUIREMENT}: {current:?}");
     assert!(
-        text(&unchanged.stdout).contains("nothing new"),
-        "{REQUIREMENT}: {unchanged:?}"
+        text(&current.stdout).contains("nothing new"),
+        "{REQUIREMENT}: {current:?}"
     );
 
-    let image = deployment
-        .generation_of_the_published_image()
-        .unwrap()
-        .join("compiled")
-        .join("image");
-    let read_only = fs::metadata(&image).unwrap().permissions();
-    fs::set_permissions(&image, Permissions::from_mode(0o600)).unwrap();
-    let mut file = fs::OpenOptions::new().write(true).open(&image).unwrap();
-    std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(LAYOUT_VERSION_AT)).unwrap();
-    let mut version = [0u8; 4];
-    let mut reading = fs::File::open(&image).unwrap();
-    std::io::Seek::seek(&mut reading, std::io::SeekFrom::Start(LAYOUT_VERSION_AT)).unwrap();
-    std::io::Read::read_exact(&mut reading, &mut version).unwrap();
-    let older = u32::from_le_bytes(version) - 1;
-    std::io::Write::write_all(&mut file, &older.to_le_bytes()).unwrap();
-    drop(file);
-    fs::set_permissions(&image, read_only).unwrap();
-    let refused = deployment.scan(EICAR);
-    assert_ne!(refused.status.code(), Some(DETECTED), "{REQUIREMENT}");
-    let before = deployment.published();
+    let rewrites: [(&str, ImageRewrite, &str); 2] = [
+        (
+            "older layout",
+            with_an_older_layout_version,
+            "this build reads version",
+        ),
+        ("damaged", without_its_last_byte, "bytes long"),
+    ];
+    for (case, rewrite, reason) in rewrites {
+        let before = deployment.published();
+        rewrite_in_place(&deployment.image_path, rewrite);
+        let refused = deployment.scan(EICAR);
+        assert_ne!(
+            refused.status.code(),
+            Some(DETECTED),
+            "{REQUIREMENT}: {case}: {refused:?}"
+        );
 
-    let rebuilt = deployment.update(&[]);
+        let rebuilt = deployment.update(&[&own_setting]);
+        assert_eq!(
+            rebuilt.status.code(),
+            Some(0),
+            "{REQUIREMENT}: {case}: {rebuilt:?}"
+        );
+        let said = text(&rebuilt.stdout);
+        assert!(
+            said.contains("published generation")
+                && said.contains("replacing an image this scanner cannot read")
+                && said.contains(reason),
+            "{REQUIREMENT}: {case}: {rebuilt:?}"
+        );
+        assert_ne!(deployment.published(), before, "{REQUIREMENT}: {case}");
+        let scanned = deployment.scan_through_image_path(EICAR);
+        assert_eq!(
+            scanned.status.code(),
+            Some(DETECTED),
+            "{REQUIREMENT}: {case}: {scanned:?}"
+        );
+    }
+}
 
-    assert_eq!(rebuilt.status.code(), Some(0), "{REQUIREMENT}: {rebuilt:?}");
-    assert!(
-        text(&rebuilt.stdout).contains("published generation"),
-        "{REQUIREMENT}: {rebuilt:?}"
-    );
-    assert_ne!(deployment.published(), before, "{REQUIREMENT}");
-    assert_eq!(
-        deployment.scan(EICAR).status.code(),
-        Some(DETECTED),
-        "{REQUIREMENT}"
-    );
+const LAYOUT_VERSION_FIELD: std::ops::Range<usize> = 8..12;
+
+type ImageRewrite = fn(&[u8]) -> Vec<u8>;
+
+fn with_an_older_layout_version(image: &[u8]) -> Vec<u8> {
+    let mut rewritten = image.to_vec();
+    let found = u32::from_le_bytes(image[LAYOUT_VERSION_FIELD].try_into().unwrap());
+    rewritten[LAYOUT_VERSION_FIELD].copy_from_slice(&(found - 1).to_le_bytes());
+    rewritten
+}
+
+fn without_its_last_byte(image: &[u8]) -> Vec<u8> {
+    image[..image.len() - 1].to_vec()
+}
+
+fn rewrite_in_place(image_path: &Path, rewrite: ImageRewrite) {
+    let image = rewrite(&fs::read(image_path).unwrap());
+    let mode = fs::metadata(image_path).unwrap().permissions().mode();
+    fs::set_permissions(image_path, Permissions::from_mode(0o600)).unwrap();
+    fs::write(image_path, image).unwrap();
+    fs::set_permissions(image_path, Permissions::from_mode(mode)).unwrap();
 }
 
 #[test]
