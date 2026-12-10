@@ -167,6 +167,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "automata_read_again"
+path = "../crates/matching/fuzz_targets/automata_read_again.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "backtracking_search"
 path = "../crates/matching/fuzz_targets/backtracking_search.rs"
 test = false

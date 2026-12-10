@@ -10,7 +10,9 @@ use crate::certificate_rules::CertificateRules;
 use crate::container_signatures::ContainerSignatures;
 use crate::engine_alerts::{EngineAlert, EngineAlerts};
 use crate::engine_features::EngineFeatures;
-use crate::expression_automata::{AutomatonMalformed, InPlaceAutomaton, ValidatedAutomata};
+use debar_platform::checked_automata::CheckedAutomata;
+
+use crate::expression_automata::{AUTOMATON_ALIGNMENT, AutomatonMalformed, InPlaceAutomaton};
 use crate::hash_partition::{HashPartition, PartitionKey, PartitionMalformed};
 use crate::icon_signatures::{self, IconGroups};
 use crate::layout::{
@@ -201,7 +203,7 @@ pub struct Image<'m> {
     bytes: &'m [u8],
     digest: &'m [u8],
     sections: Vec<SectionExtent>,
-    automata: ValidatedAutomata<'m>,
+    automata: CheckedAutomata<'m>,
     programs: Option<ProgramIndex<'m>>,
     type_reaches: Vec<TypeReach>,
 }
@@ -258,11 +260,12 @@ impl<'m> Image<'m> {
             .ok_or(ImageError::TooShort)?
             .next_multiple_of(SECTION_ALIGNMENT);
         let sections = section_extents(directory, bytes.len(), directory_end)?;
+        let automata = CheckedAutomata::over(bytes, most_automata(&sections));
         let mut image = Self {
             bytes,
             digest: checksum,
             sections,
-            automata: ValidatedAutomata::default(),
+            automata,
             programs: None,
             type_reaches: Vec::new(),
         };
@@ -431,7 +434,9 @@ impl<'m> Image<'m> {
         &self,
         bytes: &'m [u8],
     ) -> Result<InPlaceAutomaton<'m>, AutomatonMalformed> {
-        self.automata.automaton(bytes)
+        self.automata
+            .automaton(bytes)
+            .map_err(|_| AutomatonMalformed)
     }
 
     pub fn plug_in_subsignatures(
@@ -581,6 +586,20 @@ impl<'m> Image<'m> {
         self.optional_section_bytes(kind, qualifier)
             .ok_or(ImageError::SectionMissing { kind, qualifier })
     }
+}
+
+const AUTOMATA_PER_EXPRESSION: u64 = 2;
+
+fn most_automata(sections: &[SectionExtent]) -> usize {
+    sections
+        .iter()
+        .filter(|section| section.kind == SectionKind::PlugInSubsignatures)
+        .map(|section| {
+            let by_count = section.item_count.saturating_mul(AUTOMATA_PER_EXPRESSION);
+            let by_room = section.range.len().div_ceil(AUTOMATON_ALIGNMENT);
+            usize::try_from(by_count).unwrap_or(usize::MAX).min(by_room)
+        })
+        .fold(0, usize::saturating_add)
 }
 
 fn section_extents(
