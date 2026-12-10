@@ -14,8 +14,8 @@ use std::process::Command;
 mod lzma_symbols;
 
 use acceptance::xz_files::{
-    Check, lzma2_block, stored_block, stored_block_with_dictionary, stored_block_with_filters,
-    xz_file, xz_stream,
+    Check, lzma2_block_with_filter_properties, stored_block, stored_block_with_dictionary,
+    stored_block_with_filters, xz_file, xz_stream,
 };
 use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, release_binaries,
@@ -103,9 +103,11 @@ const XZ_128_MIB_DICTIONARY: u8 = 30;
 const PLANTED_BRANCHES_BYTES: usize = 16;
 const PLANTED_BRANCHES_BEFORE_THE_MARK: usize = 64;
 
-struct BranchFilter {
+struct PreFilter {
     id: u8,
     decoding: fn(u32) -> FilterConfig,
+    argument: u32,
+    properties: Vec<u8>,
     planted: [u8; PLANTED_BRANCHES_BYTES],
 }
 
@@ -121,27 +123,46 @@ fn ia64_bundle_branching_in_its_last_slot() -> [u8; PLANTED_BRANCHES_BYTES] {
     bundle.to_le_bytes()
 }
 
-fn branch_filters() -> [BranchFilter; 4] {
-    [
-        BranchFilter {
-            id: 0x05,
-            decoding: FilterConfig::new_bcj_ppc,
-            planted: four_words([0x48, 0x12, 0x34, 0x55]),
-        },
-        BranchFilter {
-            id: 0x06,
-            decoding: FilterConfig::new_bcj_ia64,
-            planted: ia64_bundle_branching_in_its_last_slot(),
-        },
-        BranchFilter {
+const ARM_START_OFFSET: u32 = 0x1000;
+const DELTA_DISTANCE: u32 = 4;
+
+fn pre_filters() -> Vec<PreFilter> {
+    let branch = |id, decoding, planted| PreFilter {
+        id,
+        decoding,
+        argument: 0,
+        properties: Vec::new(),
+        planted,
+    };
+    vec![
+        branch(
+            0x05,
+            FilterConfig::new_bcj_ppc,
+            four_words([0x48, 0x12, 0x34, 0x55]),
+        ),
+        branch(
+            0x06,
+            FilterConfig::new_bcj_ia64,
+            ia64_bundle_branching_in_its_last_slot(),
+        ),
+        PreFilter {
             id: 0x07,
             decoding: FilterConfig::new_bcj_arm,
+            argument: ARM_START_OFFSET,
+            properties: ARM_START_OFFSET.to_le_bytes().to_vec(),
             planted: four_words([0x12, 0x34, 0x56, 0xEB]),
         },
-        BranchFilter {
-            id: 0x09,
-            decoding: FilterConfig::new_bcj_sparc,
-            planted: four_words([0x40, 0x12, 0x34, 0x56]),
+        branch(
+            0x09,
+            FilterConfig::new_bcj_sparc,
+            four_words([0x40, 0x12, 0x34, 0x56]),
+        ),
+        PreFilter {
+            id: 0x03,
+            decoding: FilterConfig::new_delta,
+            argument: DELTA_DISTANCE,
+            properties: vec![u8::try_from(DELTA_DISTANCE - 1).unwrap()],
+            planted: four_words([0x11, 0x22, 0x33, 0x44]),
         },
     ]
 }
@@ -439,7 +460,7 @@ fn an_xz_files_content_is_scanned_as_one_object() {
     assert!(detections(first_only).is_empty(), "{REQUIREMENT}");
 }
 
-fn xz_referring_back_beyond_64_mebibytes(filter: Option<&BranchFilter>) -> (Vec<u8>, Vec<u8>) {
+fn xz_referring_back_beyond_64_mebibytes(filter: Option<&PreFilter>) -> (Vec<u8>, Vec<u8>) {
     let mut chunks = Lzma2Chunks::new();
     let mut referred_to = lcg(REFERRED_TO_BYTES, 7);
     let mark_at = referred_to.len() - FAR_REFERENCE_MARK.len();
@@ -470,15 +491,15 @@ fn xz_referring_back_beyond_64_mebibytes(filter: Option<&BranchFilter>) -> (Vec<
         None => (lzma2_output, vec![]),
         Some(filter) => {
             let mut contents = lzma2_output.clone();
-            let mut decoding = StreamFilter::new(&(filter.decoding)(0)).unwrap();
+            let mut decoding = StreamFilter::new(&(filter.decoding)(filter.argument)).unwrap();
             decoding.decode(&mut contents);
             decoding.finish();
             assert_ne!(contents[planted.clone()], lzma2_output[planted]);
-            (contents, vec![filter.id])
+            (contents, vec![(filter.id, filter.properties.as_slice())])
         }
     };
     let file = xz_stream(
-        &[lzma2_block(
+        &[lzma2_block_with_filter_properties(
             lzma2,
             &contents,
             Check::Crc32,
@@ -514,7 +535,7 @@ fn an_xz_block_referring_back_further_than_64_mib_is_decoded_whole() {
         &["--memory.decoder=1KiB"],
     ];
     let filtered = [&["--memory.produced-bytes=0B", "--memory.decoder=1KiB"][..]];
-    let filters = branch_filters();
+    let filters = pre_filters();
     let cases = std::iter::once((None, &unfiltered[..]))
         .chain(filters.iter().map(|filter| (Some(filter), &filtered[..])));
     for (filter, settings_tried) in cases {
@@ -573,9 +594,18 @@ fn far_reference_decoded_whole(
         .filter_map(Value::as_str)
         .collect();
     reported.dedup();
+    let marked = [FAR_REFERENCE_MARK, FAR_REFERENCE_END].concat();
+    let expected: Vec<&str> = if contents
+        .windows(marked.len())
+        .any(|window| window == marked)
+    {
+        vec!["Test.FarReference.UNOFFICIAL"]
+    } else {
+        Vec::new()
+    };
     assert_eq!(
         (reported, &report["limits"]),
-        (vec!["Test.FarReference.UNOFFICIAL"], &serde_json::json!([])),
+        (expected, &serde_json::json!([])),
         "{requirement}: {settings_and_filter:?}"
     );
     assert_eq!(

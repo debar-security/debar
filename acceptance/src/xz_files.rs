@@ -95,8 +95,9 @@ pub fn stored_block_with_filters(
     property: u8,
     pre_filters: &[u8],
 ) -> XzBlock {
+    let pre_filters: Vec<(u8, &[u8])> = pre_filters.iter().map(|id| (*id, &[][..])).collect();
     block_holding(
-        header_with_filters(property, pre_filters),
+        header_with_filters(property, &pre_filters),
         contents,
         check,
         stored_lzma2(contents),
@@ -122,6 +123,18 @@ pub fn lzma2_block(
     property: u8,
     pre_filters: &[u8],
 ) -> XzBlock {
+    let pre_filters: Vec<(u8, &[u8])> = pre_filters.iter().map(|id| (*id, &[][..])).collect();
+    lzma2_block_with_filter_properties(lzma2, contents, check, property, &pre_filters)
+}
+
+#[must_use]
+pub fn lzma2_block_with_filter_properties(
+    lzma2: Vec<u8>,
+    contents: &[u8],
+    check: Check,
+    property: u8,
+    pre_filters: &[(u8, &[u8])],
+) -> XzBlock {
     block_holding(
         header_with_filters(property, pre_filters),
         contents,
@@ -130,11 +143,13 @@ pub fn lzma2_block(
     )
 }
 
-fn header_with_filters(property: u8, pre_filters: &[u8]) -> Vec<u8> {
+fn header_with_filters(property: u8, pre_filters: &[(u8, &[u8])]) -> Vec<u8> {
     let filters_less_one = u8::try_from(pre_filters.len()).unwrap_or(u8::MAX);
     let mut header = vec![0u8, filters_less_one];
-    for id in pre_filters {
-        header.extend_from_slice(&[*id, 0]);
+    for (id, properties) in pre_filters {
+        header.push(*id);
+        header.push(u8::try_from(properties.len()).unwrap_or(u8::MAX));
+        header.extend_from_slice(properties);
     }
     header.extend_from_slice(&[LZMA2_FILTER, 1, property]);
     while header.len() % 4 != 0 {
