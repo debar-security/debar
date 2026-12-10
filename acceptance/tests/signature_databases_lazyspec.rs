@@ -769,13 +769,14 @@ fn every_signature_program_in_the_pinned_databases_is_verified_and_compiled_into
 }
 
 #[test]
-fn the_compilers_account_names_every_compiled_signature_program_runnable_or_says_what_it_waits_for()
-{
-    const REQUIREMENT: &str = "The Compiler's Account Names Every Compiled Signature Program Runnable Or Says What It Waits For";
+fn the_compilers_account_names_every_compiled_signature_program_runnable_inert_or_says_what_it_waits_for()
+ {
+    const REQUIREMENT: &str = "The Compiler's Account Names Every Compiled Signature Program Runnable, Inert, Or Says What It Waits For";
     let compiled = official_image().unwrap();
     let report = &compiled.account["signature_programs"];
     assert_eq!(report["runnable"], 65, "{REQUIREMENT}");
-    assert_eq!(report["not_yet_runnable"], 17, "{REQUIREMENT}");
+    assert_eq!(report["not_yet_runnable"], 15, "{REQUIREMENT}");
+    assert_eq!(report["inert"], 2, "{REQUIREMENT}");
     let programs = report["programs"].as_array().unwrap();
     assert_eq!(programs.len(), 82, "{REQUIREMENT}");
     let state_of = |identifier: &str| {
@@ -789,6 +790,9 @@ fn the_compilers_account_names_every_compiled_signature_program_runnable_or_says
         "runnable",
         "{REQUIREMENT}"
     );
+    for pdf_hook in ["3986206.cbc", "3986212.cbc"] {
+        assert_eq!(state_of(pdf_hook)["state"], "inert", "{REQUIREMENT}");
+    }
     for program in programs {
         assert_eq!(
             program["code_in_image"].as_bool(),
@@ -796,7 +800,7 @@ fn the_compilers_account_names_every_compiled_signature_program_runnable_or_says
             "{REQUIREMENT}: the image carries the code of exactly the runnable programs, {}",
             program["identifier"]
         );
-        if program["state"] == "runnable" {
+        if program["state"] != "not yet runnable" {
             continue;
         }
         assert!(
@@ -814,16 +818,6 @@ fn the_compilers_account_names_every_compiled_signature_program_runnable_or_says
             .collect()
     };
     assert_eq!(
-        awaits("3986206.cbc"),
-        [
-            "hook point: Pdf",
-            "host call: engine_dconf_level",
-            "host call: pdf_get_flags",
-            "host call: pdf_get_phase"
-        ],
-        "{REQUIREMENT}"
-    );
-    assert_eq!(
         awaits("3986321.cbc"),
         ["host call: disasm_x86", "executable facts"],
         "{REQUIREMENT}"
@@ -833,6 +827,204 @@ fn the_compilers_account_names_every_compiled_signature_program_runnable_or_says
         ["host call: malloc", "host call: memstr"],
         "{REQUIREMENT}"
     );
+}
+
+fn program_number(value: u64) -> String {
+    let mut nibbles = String::new();
+    let mut rest = value;
+    while rest > 0 {
+        nibbles.push(char::from(b'`' | u8::try_from(rest & 0xf).unwrap()));
+        rest = rest.wrapping_shr(4);
+    }
+    format!(
+        "{}{nibbles}",
+        char::from(b'`' | u8::try_from(nibbles.len()).unwrap())
+    )
+}
+
+fn program_fixed(value: u64, width: u32) -> String {
+    (0..width)
+        .map(|index| {
+            char::from(
+                b'`' | u8::try_from(value.wrapping_shr(index.wrapping_mul(4)) & 0xf).unwrap(),
+            )
+        })
+        .collect()
+}
+
+fn program_constant(value: u64, bytes: u64) -> String {
+    let number = program_number(value);
+    let mut marked = number.into_bytes();
+    marked[0] &= !0x20;
+    format!(
+        "{}{}",
+        String::from_utf8(marked).unwrap(),
+        program_fixed(bytes, 1)
+    )
+}
+
+const PDF_HOOK_KIND: u64 = 258;
+const COPY: u64 = 34;
+const JUMP: u64 = 18;
+const RETURN: u64 = 19;
+const I32: u64 = 32;
+
+fn triggerless_pdf_hook_copying_into_one_more_value_in_each_of(blocks: u64) -> String {
+    let empty_string = format!("|{}", program_number(0));
+    let header = [
+        "ClamBC".to_owned(),
+        program_number(7),
+        program_number(0),
+        empty_string.clone(),
+        program_number(0),
+        program_number(PDF_HOOK_KIND),
+        program_number(51),
+        program_number(0),
+        program_number(0),
+        empty_string,
+        program_number(5),
+        program_number(1),
+        program_number(0x53e5_493e_9f3d_1c30),
+        program_fixed(42, 2),
+        ":4096".to_owned(),
+    ]
+    .concat();
+    let locals: String = (0..blocks)
+        .map(|_| [program_number(I32), program_fixed(0, 1)].concat())
+        .collect();
+    let function = format!(
+        "A{}{}L{}{locals}F{}{}",
+        program_fixed(0, 1),
+        program_number(I32),
+        program_number(blocks),
+        program_number(blocks.wrapping_mul(2).wrapping_add(1)),
+        program_number(blocks.wrapping_add(1))
+    );
+    let mut lines = vec![header, String::new()];
+    lines.push(format!("T{}", program_fixed(69, 2)));
+    lines.push(format!("E{}{}", program_number(0), program_number(0)));
+    lines.push(format!("G{}{}", program_number(0), program_number(0)));
+    lines.push(function);
+    for block in 0..blocks {
+        lines.push(format!(
+            "B{}{}{}{}{}T{}{}",
+            program_number(I32),
+            program_number(0),
+            program_fixed(COPY, 2),
+            program_constant(block.wrapping_add(1), 4),
+            program_number(block),
+            program_fixed(JUMP, 2),
+            program_number(block.wrapping_add(1))
+        ));
+    }
+    lines.push(format!(
+        "BT{}{}{}E",
+        program_fixed(RETURN, 2),
+        program_number(I32),
+        program_constant(0, 4)
+    ));
+    lines.push("S source".to_owned());
+    lines.join("\n") + "\n"
+}
+
+#[test]
+fn a_signature_program_whose_proof_of_inertness_would_pass_its_bound_is_not_proven_inert_and_is_named_as_a_program_left_unrun()
+ {
+    const REQUIREMENT: &str = "A Signature Program Whose Proof Of Inertness Would Pass Its Bound Is Not Proven Inert And Is Named As A Program Left Unrun";
+    const HOOK: &str = "local.cbc";
+    let settings = std::process::Command::new(&release_binaries().unwrap().debar)
+        .env_clear()
+        .arg("settings")
+        .output()
+        .unwrap();
+    let listing = String::from_utf8(settings.stdout).unwrap();
+    for (setting, default) in [
+        ("update.program-proof-values", "65536"),
+        ("update.program-proof-steps", "256"),
+        ("update.program-proof-database-steps", "67108864"),
+    ] {
+        assert!(
+            listing
+                .lines()
+                .any(|line| line.contains(setting) && line.contains(default)),
+            "{REQUIREMENT}: {setting} defaults to {default}: {listing}"
+        );
+    }
+    let directory = scratch_directory("proof-past-its-bound").unwrap();
+    for (case, blocks, options, inert) in [
+        ("within", 8, &[][..], true),
+        ("past the default", 400, &[][..], false),
+        (
+            "past a lowered bound",
+            8,
+            &["--program-proof-values", "4"][..],
+            false,
+        ),
+    ] {
+        let databases = directory.join(case);
+        std::fs::create_dir(&databases).unwrap();
+        write_file(
+            &databases.join("local.ftm"),
+            b"0:0:255044462d:PDF document:CL_TYPE_ANY:CL_TYPE_PDF:55\n",
+        )
+        .unwrap();
+        write_file(
+            &databases.join(HOOK),
+            triggerless_pdf_hook_copying_into_one_more_value_in_each_of(blocks).as_bytes(),
+        )
+        .unwrap();
+        let image = directory.join(format!("{case}.image"));
+        let account = directory.join(format!("{case}.account.json"));
+        let output = std::process::Command::new(&release_binaries().unwrap().compiler)
+            .arg("--databases")
+            .arg(&databases)
+            .arg("--image")
+            .arg(&image)
+            .arg("--account")
+            .arg(&account)
+            .args(options)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{REQUIREMENT}: {case}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let account: Value = serde_json::from_slice(&std::fs::read(&account).unwrap()).unwrap();
+        let programs = account["signature_programs"]["programs"]
+            .as_array()
+            .unwrap();
+        assert_eq!(programs.len(), 1, "{REQUIREMENT}: {case}");
+        assert_eq!(
+            programs[0]["state"] == "inert",
+            inert,
+            "{REQUIREMENT}: {case}: {}",
+            programs[0]
+        );
+
+        let pdf = directory.join(format!("{case}.pdf"));
+        write_file(&pdf, b"%PDF-1.4\nnothing any signature looks for\n%%EOF\n").unwrap();
+        let output = std::process::Command::new(&release_binaries().unwrap().debar)
+            .env_clear()
+            .arg("scan")
+            .arg("--image")
+            .arg(&image)
+            .arg(&pdf)
+            .output()
+            .unwrap();
+        let record: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let named = record["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|finding| finding["what"] == "signature-program" && finding["program"] == HOOK);
+        assert_eq!(named, !inert, "{REQUIREMENT}: {case}: {record}");
+        let verdict = if inert { "clean" } else { "incomplete" };
+        assert_eq!(
+            record["verdict"], verdict,
+            "{REQUIREMENT}: {case}: {record}"
+        );
+    }
 }
 
 #[test]

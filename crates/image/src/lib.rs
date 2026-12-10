@@ -101,12 +101,15 @@ pub use record_codec::RecordMalformed;
 pub use seconds_since_the_epoch::{CivilTime, SecondsSinceTheEpoch};
 pub use selection_filters::{FiltersMalformed, SelectionFilter};
 pub use signature_programs::{
-    Argument, ArgumentRange, Arithmetic, BodyView, Comparison, DivisionOverflow, Fact, FactField,
-    FactRegion, FunctionView, GlobalSpan, GlobalsView, HookObjects, HostCall, IndexedProgram,
+    Argument, ArgumentRange, Arithmetic, BodyView, Comparison,
+    DEFAULT_PROGRAM_PROOF_DATABASE_STEPS, DEFAULT_PROGRAM_PROOF_STEPS,
+    DEFAULT_PROGRAM_PROOF_VALUES, DivisionOverflow, Fact, FactField, FactRegion, FunctionView,
+    GlobalSpan, GlobalsView, HookObjects, HostCall, IndexedProgram,
     Instruction as ProgramInstruction, MOST_OPERAND_OFFSET, NameClasses, Operand, PointerNumbering,
     PrefixClass, ProgramBody, ProgramCode, ProgramFunction, ProgramGlobals, ProgramIndex,
-    ProgramKind, ProgramRecord, ProgramRules, ProgramsMalformed, ProgramsNotBuilt, Shift,
-    SignatureProgram, SignaturePrograms, Width, build as build_program_section,
+    ProgramKind, ProgramProofBounds, ProgramRecord, ProgramRules, ProgramsMalformed,
+    ProgramsNotBuilt, Shift, SignatureProgram, SignaturePrograms, Width,
+    build as build_program_section,
 };
 pub use type_magic::{MagicMalformed, MagicTable, TypeMagic};
 pub use unwanted_categories::CategoriesMalformed;

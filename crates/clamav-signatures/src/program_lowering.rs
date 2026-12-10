@@ -22,7 +22,9 @@ const CONSTANT_BYTES: u32 = 8;
 const FRAME_ALIGNMENT: u32 = 8;
 const ENGINE_GLOBALS: u64 = 0x8000;
 const FUNCTIONALITY_LEVEL_ANSWER: u32 = 234;
-const LITTLE_ENDIAN_ANSWER: u32 = 0;
+const DYNAMIC_CONFIGURATION_LEVEL_ANSWER: u32 = FUNCTIONALITY_LEVEL_ANSWER;
+pub(crate) const LITTLE_ENDIAN_ANSWER: u32 = 0;
+const BYTE_ORDER_ANSWER_WIDTH: Width = Width::Byte;
 const QUIET_ANSWER: u32 = 0;
 const HOST_RESULT_WIDTH: Width = Width::Word;
 const MEMORY_COMPARISON_WIDTH: Width = Width::Word;
@@ -154,7 +156,7 @@ enum CallMapping {
     Answer(u32),
 }
 
-const HOST_CALLS: [(&str, CallMapping); 13] = [
+const HOST_CALLS: [(&str, CallMapping); 14] = [
     ("read", CallMapping::Host(HostCall::ReadObject)),
     ("seek", CallMapping::Host(HostCall::SeekObject)),
     ("file_find", CallMapping::Host(HostCall::FindInObject)),
@@ -169,6 +171,10 @@ const HOST_CALLS: [(&str, CallMapping); 13] = [
         "engine_functionality_level",
         CallMapping::Answer(FUNCTIONALITY_LEVEL_ANSWER),
     ),
+    (
+        "engine_dconf_level",
+        CallMapping::Answer(DYNAMIC_CONFIGURATION_LEVEL_ANSWER),
+    ),
     ("bytecode_rt_error", CallMapping::Answer(QUIET_ANSWER)),
     ("debug_print_str", CallMapping::Host(HostCall::CheckText)),
     (
@@ -182,7 +188,7 @@ const HOST_CALLS: [(&str, CallMapping); 13] = [
     ("debug_print_uint", CallMapping::Answer(QUIET_ANSWER)),
 ];
 
-fn interface_function(api: u16) -> Option<(&'static str, u16)> {
+pub(crate) fn interface_function(api: u16) -> Option<(&'static str, u16)> {
     INTERFACE_FUNCTIONS
         .get(usize::from(api.checked_sub(1)?))
         .copied()
@@ -193,6 +199,13 @@ fn mapping_of(name: &str) -> Option<&'static CallMapping> {
         .iter()
         .find(|(known, _)| *known == name)
         .map(|(_, mapping)| mapping)
+}
+
+pub(crate) fn fixed_answer(name: &str) -> Option<u32> {
+    match mapping_of(name)? {
+        CallMapping::Answer(value) => Some(*value),
+        CallMapping::Host(_) => None,
+    }
 }
 
 fn missing_host_call(api: u16) -> Option<&'static str> {
@@ -247,14 +260,14 @@ enum Visit {
     Leave(usize),
 }
 
-struct Types<'t> {
+pub(crate) struct Types<'t> {
     defined: &'t [ProgramType],
     layouts: Vec<LayoutState>,
     member_offsets: Vec<Vec<u32>>,
 }
 
 impl<'t> Types<'t> {
-    fn new(defined: &'t [ProgramType]) -> Self {
+    pub(crate) fn new(defined: &'t [ProgramType]) -> Self {
         let mut types = Self {
             defined,
             layouts: vec![LayoutState::Unvisited; defined.len()],
@@ -387,7 +400,7 @@ impl<'t> Types<'t> {
         }
     }
 
-    fn size(&self, id: u16) -> Result<u32, ProgramNeed> {
+    pub(crate) fn size(&self, id: u16) -> Result<u32, ProgramNeed> {
         self.layout(id).map(|layout| layout.size)
     }
 
@@ -454,7 +467,7 @@ fn division_overflow(width: Width) -> DivisionOverflow {
     }
 }
 
-fn width_class(type_id: u16) -> Width {
+pub(crate) fn width_class(type_id: u16) -> Width {
     match type_id {
         2..=8 => Width::Byte,
         9..=16 => Width::Half,
@@ -591,7 +604,7 @@ fn within_form(offset: u32) -> Result<u32, ProgramNeed> {
     Ok(offset)
 }
 
-struct FrameLayout {
+pub(crate) struct FrameLayout {
     value_offsets: Vec<u32>,
     constant_count: usize,
     constants_at: u32,
@@ -599,7 +612,7 @@ struct FrameLayout {
 }
 
 impl FrameLayout {
-    fn of(types: &Types<'_>, function: &ParsedFunction) -> Result<Self, ProgramNeed> {
+    pub(crate) fn of(types: &Types<'_>, function: &ParsedFunction) -> Result<Self, ProgramNeed> {
         let mut value_offsets = Vec::new();
         let mut end = 0u32;
         for value in &function.values {
@@ -627,7 +640,7 @@ impl FrameLayout {
         })
     }
 
-    fn slot(&self, id: u32) -> Result<u32, ProgramNeed> {
+    pub(crate) fn slot(&self, id: u32) -> Result<u32, ProgramNeed> {
         let id = usize::try_from(id).map_err(|_| ProgramNeed::LayoutBeyondForm)?;
         if let Some(offset) = self.value_offsets.get(id) {
             return Ok(*offset);
@@ -1019,7 +1032,7 @@ impl FunctionLowering<'_> {
 
     fn byte_order_answer(&self, instruction: &ProgramInstruction) -> Result<Lowered, ProgramNeed> {
         Ok(Lowered::Constant {
-            width: width_class(instruction.result_type),
+            width: BYTE_ORDER_ANSWER_WIDTH,
             destination: self.destination(instruction)?,
             value: LITTLE_ENDIAN_ANSWER,
         })
@@ -1651,5 +1664,31 @@ mod tests {
                 ..
             } if offset == pointer_slot
         ));
+    }
+
+    #[test]
+    fn the_byte_order_answer_is_written_as_one_byte_whatever_the_instruction_type() {
+        let destination = 0;
+        let body = runnable(&program(
+            Vec::new(),
+            Vec::new(),
+            vec![returning(
+                vec![value(I32, false)],
+                vec![operation(
+                    ProgramOperation::IsBigEndian,
+                    I32,
+                    destination,
+                    Vec::new(),
+                )],
+            )],
+        ));
+        assert_eq!(
+            body.functions[0].instructions[0],
+            Lowered::Constant {
+                width: Width::Byte,
+                destination: 0,
+                value: 0,
+            }
+        );
     }
 }

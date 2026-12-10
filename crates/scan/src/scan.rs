@@ -6,8 +6,8 @@ use debar_formats::{
     starts_with_an_arj_main_header,
 };
 use debar_image::{
-    EngineAlert, EngineFeature, IconGroups, Image, ImageError, Indicator, KindView, LogicalOutcome,
-    ObjectKind, OffsetAction, OwnBytes, ProgramKind, SecondsSinceTheEpoch, SectionKind,
+    EngineAlert, EngineFeature, IconGroups, Image, ImageError, IndexedProgram, Indicator, KindView,
+    LogicalOutcome, ObjectKind, OffsetAction, OwnBytes, SecondsSinceTheEpoch, SectionKind,
     SignatureProgramId, TypingRules,
 };
 use debar_matching::{
@@ -334,7 +334,7 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     signature_trust_declined_in_this_run: bool,
 }
 
-impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
+impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     fn scan_top_level(&mut self) -> Result<Flow, ScanFailure> {
         let flow = self.top_level_steps();
         let flow = self.stopped_if_the_work_was_spent(flow);
@@ -495,7 +495,11 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         };
         self.current_mut().kind = Some(kind);
         if self.settings.object_steps == ObjectSteps::RawOnly {
-            return self.raw_only_pass();
+            let flow = self.raw_only_pass()?;
+            if flow == Flow::Continue {
+                self.record_triggerless_hooks_left_unrun(kind);
+            }
+            return Ok(flow);
         }
         self.note_a_kind_left_unopened(kind)?;
         if self.run_modules(kind, Stage::BeforeOwnBytes)? == Flow::Abort {
@@ -510,6 +514,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         if self.current().trusted_by_its_signature {
             return Ok(Flow::Continue);
         }
+        self.record_triggerless_hooks_left_unrun(kind);
         if self.extra_pass(kind, &matched_groups)? == Flow::Abort {
             return Ok(Flow::Abort);
         }
@@ -1537,29 +1542,44 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         if !self.content_left_unscanned_matters() {
             return Ok(());
         }
-        let (identifier, reached_here) = match trigger.outcome {
-            LogicalOutcome::RunProgram(program) => (self.indexed_program(program)?.0, true),
+        let (program, reached_here) = match trigger.outcome {
+            LogicalOutcome::RunProgram(program) => (self.indexed_program(program)?, true),
             LogicalOutcome::HookTriggered(program) => {
-                let (identifier, kind) = self.indexed_program(program)?;
-                (identifier, kind.hooks_into(self.current().kind))
+                let program = self.indexed_program(program)?;
+                (program, program.kind.hooks_into(self.current().kind))
             }
             LogicalOutcome::Detection => return Ok(()),
         };
-        if reached_here {
-            self.record_a_program_left_unrun(identifier);
+        if reached_here && !program.proven_inert {
+            self.record_a_program_left_unrun(program.identifier);
         }
         Ok(())
+    }
+
+    fn record_triggerless_hooks_left_unrun(&mut self, typed_as: ObjectKind) {
+        if self.settings.not_scanned == NotScannedRecords::Dropped {
+            return;
+        }
+        let image = self.image;
+        let Some(index) = image.program_index() else {
+            return;
+        };
+        let kind = self.current().kind;
+        for program in index.triggerless_hooks_not_proven_inert() {
+            if program.kind.hooks_into(Some(typed_as)) || program.kind.hooks_into(kind) {
+                self.record_a_program_left_unrun(program.identifier);
+            }
+        }
     }
 
     fn indexed_program(
         &self,
         program: SignatureProgramId,
-    ) -> Result<(&'m str, ProgramKind), ScanFailure> {
-        Ok(self
-            .image
+    ) -> Result<&'i IndexedProgram<'m>, ScanFailure> {
+        let image = self.image;
+        Ok(image
             .program_index()
             .and_then(|index| index.program(program))
-            .map(|indexed| (indexed.identifier, indexed.kind))
             .ok_or(ImageError::CarriedSectionMalformed(
                 SectionKind::SignaturePrograms,
             ))?)

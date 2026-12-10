@@ -89,6 +89,7 @@ fn add_carried_sections(builder: &mut ImageBuilder) {
         kind: ProgramKind::Logical,
         from_signed_container: false,
         triggered: true,
+        proven_inert: false,
         body: Some(ProgramBody {
             globals: ProgramGlobals {
                 length: 8,

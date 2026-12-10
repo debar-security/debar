@@ -80,11 +80,21 @@ What becomes of the databases a user loads: every line accounted for, and the im
 - A program's trigger compiles as a logical signature that triggers the program instead of reporting a detection.
 - Each program records whether it came from a signed container.
 
-## The Compiler's Account Names Every Compiled Signature Program Runnable Or Says What It Waits For
+## The Compiler's Account Names Every Compiled Signature Program Runnable, Inert, Or Says What It Waits For
 
 - 65 of the 82 compiled programs are runnable, `6327695.cbc` (`Eicar-Signature`) among them.
+- The two PDF hook programs, `3986206.cbc` and `3986212.cbc`, are inert.
 - The image carries the code of exactly the runnable programs.
-- The account names each of the other 17 with what it waits for: a hook point, a host call, executable facts or an operation.
+- The account names each of the other 15 with what it waits for: a hook point, a host call, executable facts or an operation.
+
+## A Signature Program Whose Proof Of Inertness Would Pass Its Bound Is Not Proven Inert And Is Named As A Program Left Unrun
+
+- The compiler's proof that a program is inert holds at most `update.program-proof-values` known values at once, 65,536 by default.
+- It takes at most `update.program-proof-steps` steps for each instruction of the program, 256 by default.
+- The proofs of all the programs of one database file take at most `update.program-proof-database-steps` steps together, 67,108,864 by default.
+- `debar-compiler` takes them as `--program-proof-values`, `--program-proof-steps` and `--program-proof-database-steps`, each the setting's default when not given.
+- A program whose proof would pass any of them is not proven inert, so the account does not list it as inert.
+- A hook program with no trigger that is not proven inert is named in a `not-scanned` finding when an object of its hook's kind is scanned, so a PDF on which nothing is detected is `incomplete`.
 
 ## Every Pinned Database Is Verified By Its Digital Signature
 
