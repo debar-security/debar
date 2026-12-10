@@ -11,6 +11,7 @@ use debar_image::{
     ObjectKind, OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
     RecognitionRank, SignatureGroup, TypingRules,
 };
+use debar_matching::UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL;
 use debar_platform::input::InputError;
 use debar_scan::{
     Completion, Limit, ObjectBytes, ProcessSpill, ScanFailure, ScanReport, ScanSettings,
@@ -476,14 +477,31 @@ fn a_dir_stream_larger_than_the_scan_size_left_still_gives_the_project_text() {
     );
 }
 
-fn long_module_document() -> Vec<u8> {
+const MODULE_PRODUCTIONS: u64 = 2;
+const STORE_CHUNK_BYTES: u64 = 128 * 1024;
+const CHUNKS_THE_STORE_KEEPS_IN_MEMORY: u64 = 2;
+const SPILL_PAGE_BYTES: u64 = 4096;
+
+fn pages_spilled_of_one_production() -> u64 {
+    u64::try_from(long_module_source().len())
+        .unwrap()
+        .div_ceil(STORE_CHUNK_BYTES)
+        .saturating_sub(CHUNKS_THE_STORE_KEEPS_IN_MEMORY)
+        * (STORE_CHUNK_BYTES / SPILL_PAGE_BYTES)
+}
+
+fn long_module_source() -> Vec<u8> {
     let mut source = MODULE_SOURCE.to_vec();
     source.extend_from_slice(b"' ");
     source.extend(std::iter::repeat_n(b'x', COMMENT_PAST_THE_CHUNKS_IN_MEMORY));
     source.extend_from_slice(b"\r\n");
+    source
+}
+
+fn long_module_document() -> Vec<u8> {
     word_macro_document_of_a_compressed_module(
         compressed(&dir_stream_of_one_module("Module1", b"")),
-        compressed_with_runs_copied(&source),
+        compressed_with_runs_copied(&long_module_source()),
     )
 }
 
@@ -517,7 +535,8 @@ fn scanned_long_module(
 }
 
 #[test]
-fn a_vba_project_costs_the_same_work_and_gives_the_same_result_at_any_produced_bytes() {
+fn a_vba_project_costs_the_same_work_but_for_the_pages_it_opens_from_the_spill_and_gives_the_same_result_at_any_produced_bytes()
+ {
     let held = scanned_long_module(None, None, None);
     let spilled = scanned_long_module(Some(PRODUCED_BYTES_UNDER_THE_MODULE), None, None);
     let unspillable = ProcessSpill::in_directory(
@@ -536,7 +555,19 @@ fn a_vba_project_costs_the_same_work_and_gives_the_same_result_at_any_produced_b
         held.reported,
         held.completion
     );
-    assert_eq!(held.work_spent, spilled.work_spent, "the work charged");
+    assert_eq!(held.pages_opened_from_the_spill, 0);
+    assert_eq!(
+        spilled.pages_opened_from_the_spill,
+        MODULE_PRODUCTIONS * pages_spilled_of_one_production(),
+        "each page the module's two productions spill is opened once"
+    );
+    assert_eq!(
+        spilled.work_spent - held.work_spent,
+        spilled.pages_opened_from_the_spill * UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL,
+        "the work charged, but for one opening of each page its two productions of the module spill: {} held, {} spilled",
+        held.work_spent,
+        spilled.work_spent
+    );
     assert_eq!(held.verdict, spilled.verdict, "the verdict");
     assert_eq!(detections(&held), detections(&spilled), "the detections");
     assert_eq!(

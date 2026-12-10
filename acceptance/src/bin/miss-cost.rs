@@ -1,0 +1,240 @@
+#![forbid(unsafe_code)]
+
+use std::fs;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Instant;
+
+use acceptance::ole2_document::{
+    Layout, Node, directory_entry_offset, ole2_document_with_layout, sector_offset,
+};
+use acceptance::{Failure, Outcome, official_image, processor_model, release_binaries};
+use acceptance::{target_directory, workspace_root};
+use flate2::Compression;
+use flate2::write::GzEncoder;
+
+const STREAM_BYTES: usize = 6 * 1024 * 1024;
+const SECTOR_BYTES: usize = 512;
+const FAT_ENTRIES_PER_SECTOR: usize = SECTOR_BYTES / 4;
+const END_OF_CHAIN: u32 = 0xffff_fffe;
+const FIRST_CHILD: usize = 1;
+const STARTING_SECTOR_IN_ENTRY: usize = 116;
+const RUNS: usize = 7;
+const HELD: [&str; 2] = ["unbounded", "0B"];
+const FIRST_PICK: u64 = 0x9E37_79B9_7F4A_7C15;
+
+fn main() -> std::process::ExitCode {
+    match measure() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(Failure(reason)) => {
+            eprintln!("miss-cost: {reason}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+fn measure() -> Outcome<()> {
+    let directory = target_directory().join("miss-cost");
+    if directory.exists() {
+        fs::remove_dir_all(&directory)?;
+    }
+    fs::create_dir_all(&directory)?;
+    let image = official_image()?.image;
+    let debar = release_binaries()?.debar.clone();
+    let contents = stream_contents();
+    let (document, layout) = ole2_document_with_layout(&[Node::stream("Data", &contents)]);
+    let mut scattered = document.clone();
+    let hops = scatter_the_first_child_s_chain(&mut scattered, layout)?;
+    let in_order = gzipped(&directory.join("in-order.gz"), &document)?;
+    let out_of_order = gzipped(&directory.join("scattered.gz"), &scattered)?;
+    for file in [&in_order, &out_of_order] {
+        stream_reaches_matching_spilled(&debar, &image, file)?;
+    }
+
+    println!(
+        "miss-cost on {} ({}): an OLE2 stream of {STREAM_BYTES} bytes in a gzip file, its {hops} sectors in order or scattered, median of {RUNS} runs of `debar scan`",
+        processor_model(),
+        std::env::consts::ARCH
+    );
+    println!("| chain | held without bound | held none (spilled) | spilled less held |");
+    println!("| --- | ---: | ---: | ---: |");
+    let mut extra = Vec::new();
+    for (name, file) in [("in order", &in_order), ("scattered", &out_of_order)] {
+        let [held, spilled] = HELD.map(|held| median_seconds(&debar, &image, file, held));
+        let (held, spilled) = (held?, spilled?);
+        println!(
+            "| {name} | {:.1} ms | {:.1} ms | {:.1} ms |",
+            held * 1e3,
+            spilled * 1e3,
+            (spilled - held) * 1e3
+        );
+        extra.push(spilled - held);
+    }
+    if let [in_order, scattered] = extra.as_slice() {
+        println!(
+            "scattering costs {:.0} ns a sector hop more spilled than held",
+            (scattered - in_order) / f64::from(u32::try_from(hops)?) * 1e9
+        );
+    }
+    Ok(())
+}
+
+fn stream_contents() -> Vec<u8> {
+    let mut contents = Vec::with_capacity(STREAM_BYTES);
+    let mut line = 0u64;
+    while contents.len() < STREAM_BYTES {
+        contents.extend_from_slice(
+            format!("sector line {line:012} of a scattered stream\n").as_bytes(),
+        );
+        line = line.saturating_add(1);
+    }
+    contents.truncate(STREAM_BYTES);
+    contents
+}
+
+fn gzipped(path: &Path, bytes: &[u8]) -> Outcome<PathBuf> {
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+    encoder.write_all(bytes)?;
+    fs::write(path, encoder.finish()?)?;
+    Ok(path.to_path_buf())
+}
+
+fn stream_reaches_matching_spilled(debar: &Path, image: &Path, file: &Path) -> Outcome<()> {
+    let output = Command::new(debar)
+        .env_clear()
+        .current_dir(workspace_root())
+        .arg("matched-content")
+        .arg("--image")
+        .arg(image)
+        .arg("--memory.produced-bytes=0B")
+        .arg(file)
+        .output()?;
+    let whole_stream = format!("\"length\":{STREAM_BYTES}");
+    if !output.status.success() || !String::from_utf8_lossy(&output.stdout).contains(&whole_stream)
+    {
+        return Err(Failure(format!(
+            "{} does not hand matching its OLE2 stream of {STREAM_BYTES} bytes, so its scans measure no sector hops",
+            file.display()
+        )));
+    }
+    Ok(())
+}
+
+fn median_seconds(debar: &Path, image: &Path, file: &Path, held: &str) -> Outcome<f64> {
+    let mut seconds = Vec::with_capacity(RUNS);
+    for _ in 0..RUNS {
+        let started = Instant::now();
+        let output = Command::new(debar)
+            .env_clear()
+            .current_dir(workspace_root())
+            .arg("scan")
+            .arg("--image")
+            .arg(image)
+            .arg(format!("--memory.produced-bytes={held}"))
+            .arg(file)
+            .output()?;
+        seconds.push(started.elapsed().as_secs_f64());
+        if !matches!(output.status.code(), Some(0 | 1)) {
+            return Err(Failure(format!(
+                "debar scan of {} holding {held} ended {:?}: {}",
+                file.display(),
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
+            )));
+        }
+    }
+    seconds.sort_by(f64::total_cmp);
+    Ok(seconds
+        .get(RUNS.checked_div(2).unwrap_or(0))
+        .copied()
+        .unwrap_or(0.0))
+}
+
+fn scatter_the_first_child_s_chain(document: &mut [u8], layout: Layout) -> Outcome<usize> {
+    let entry = directory_entry_offset(layout, FIRST_CHILD);
+    let start = read_u32(document, entry.saturating_add(STARTING_SECTOR_IN_ENTRY))?;
+    let mut chain = vec![start];
+    while let Some(&last) = chain.last() {
+        let next = read_u32(document, fat_entry_offset(last))?;
+        if next == END_OF_CHAIN {
+            break;
+        }
+        chain.push(next);
+    }
+    let sectors: Vec<Vec<u8>> = chain
+        .iter()
+        .map(|&sector| sector_bytes(document, sector).map(<[u8]>::to_vec))
+        .collect::<Outcome<_>>()?;
+    let mut placed = chain.clone();
+    shuffle(&mut placed);
+    for (logical, &physical) in placed.iter().enumerate() {
+        let bytes = sectors.get(logical).ok_or("a sector beyond the chain")?;
+        let at = sector_offset(physical);
+        document
+            .get_mut(at..at.saturating_add(SECTOR_BYTES))
+            .ok_or("a sector beyond the document")?
+            .copy_from_slice(bytes);
+        let next = placed
+            .get(logical.saturating_add(1))
+            .copied()
+            .unwrap_or(END_OF_CHAIN);
+        write_u32(document, fat_entry_offset(physical), next)?;
+    }
+    write_u32(
+        document,
+        entry.saturating_add(STARTING_SECTOR_IN_ENTRY),
+        *placed.first().ok_or("an empty chain")?,
+    )?;
+    Ok(chain.len())
+}
+
+fn fat_entry_offset(sector: u32) -> usize {
+    let sector = usize::try_from(sector).unwrap_or(usize::MAX);
+    let fat_sector = u32::try_from(
+        sector
+            .checked_div(FAT_ENTRIES_PER_SECTOR)
+            .unwrap_or(usize::MAX),
+    )
+    .unwrap_or(u32::MAX);
+    let within = sector.checked_rem(FAT_ENTRIES_PER_SECTOR).unwrap_or(0);
+    sector_offset(fat_sector).saturating_add(within.saturating_mul(4))
+}
+
+fn sector_bytes(document: &[u8], sector: u32) -> Outcome<&[u8]> {
+    let at = sector_offset(sector);
+    Ok(document
+        .get(at..at.saturating_add(SECTOR_BYTES))
+        .ok_or("a sector beyond the document")?)
+}
+
+fn read_u32(document: &[u8], at: usize) -> Outcome<u32> {
+    let bytes = document
+        .get(at..at.saturating_add(4))
+        .ok_or("a field beyond the document")?;
+    Ok(u32::from_le_bytes(bytes.try_into()?))
+}
+
+fn write_u32(document: &mut [u8], at: usize, value: u32) -> Outcome<()> {
+    document
+        .get_mut(at..at.saturating_add(4))
+        .ok_or("a field beyond the document")?
+        .copy_from_slice(&value.to_le_bytes());
+    Ok(())
+}
+
+fn shuffle(sectors: &mut [u32]) {
+    let mut state = FIRST_PICK;
+    for last in (1..sectors.len()).rev() {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        let pick = usize::try_from(
+            state
+                .checked_rem(u64::try_from(last.saturating_add(1)).unwrap_or(1))
+                .unwrap_or(0),
+        )
+        .unwrap_or(0);
+        sectors.swap(last, pick);
+    }
+}

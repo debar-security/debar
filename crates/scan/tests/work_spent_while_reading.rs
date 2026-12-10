@@ -348,3 +348,79 @@ fn a_first_match_scan_stopped_by_a_detection_found_before_the_work_ran_out_names
     );
     assert_eq!(reported_names(&report), ["Test.Part"]);
 }
+
+const WINDOWED_REGION: u64 = 256 * 1024;
+const SECOND_WINDOW: u64 = 128 * 1024;
+const FIRST_BYTES_AN_OBSERVER_READS: u64 = 64 * 1024;
+const KEPT_CONTAINER_LENGTH: usize = 1 << 20;
+const LONG_ENOUGH: u64 = 120_000;
+
+struct ReadsTheFirstBytesOfEachObject {
+    failures: Vec<String>,
+}
+
+impl ObjectObserver for ReadsTheFirstBytesOfEachObject {
+    fn object_finished(&mut self, object: &FinishedObject<'_>) {
+        let wanted = object.bytes.length().min(FIRST_BYTES_AN_OBSERVER_READS);
+        let mut first = vec![0u8; usize::try_from(wanted).unwrap()];
+        if let Err(failure) = object.bytes.read_again_at(0, &mut first) {
+            self.failures.push(failure.to_string());
+        }
+    }
+}
+
+fn a_kept_container_of_two_windows_over_one_region() -> Vec<u8> {
+    let records = ContainerWriter::new()
+        .window(0, 0)
+        .window(0, 0)
+        .end()
+        .length();
+    let mut kept = ContainerWriter::new()
+        .window(records, WINDOWED_REGION)
+        .window(records, SECOND_WINDOW)
+        .end()
+        .finish();
+    kept.resize(KEPT_CONTAINER_LENGTH, b'x');
+    ContainerWriter::new().kept(&kept).end().finish()
+}
+
+fn scanned_holding_nothing(container: &[u8], observer: &mut dyn ObjectObserver) -> ScanReport {
+    let image = test_container_image_builder().unwrap().finish().unwrap();
+    let image = Image::open(&image).unwrap();
+    scan_with_modules(
+        &image,
+        &Held(container),
+        &ScanSettings {
+            limits: Limits {
+                longest_scan: Some(ScanTime::from_milliseconds(LONG_ENOUGH)),
+                most_produced_bytes_held: Some(0),
+                ..Limits::default()
+            },
+            ..ScanSettings::default()
+        },
+        FormatModules::new(MODULES),
+        observer,
+    )
+}
+
+#[test]
+fn an_observer_reading_spilled_pages_changes_no_work_a_charged_read_of_them_spends() {
+    let container = a_kept_container_of_two_windows_over_one_region();
+    let mut observer = ReadsTheFirstBytesOfEachObject {
+        failures: Vec::new(),
+    };
+
+    let without_an_observer = scanned_holding_nothing(&container, &mut Unobserved);
+    let with_the_observer = scanned_holding_nothing(&container, &mut observer);
+
+    assert!(observer.failures.is_empty(), "{:?}", observer.failures);
+    assert!(
+        without_an_observer.pages_opened_from_the_spill > 0,
+        "the kept container spills"
+    );
+    assert_eq!(with_the_observer.work_spent, without_an_observer.work_spent);
+    assert_eq!(
+        with_the_observer.pages_opened_from_the_spill,
+        without_an_observer.pages_opened_from_the_spill
+    );
+}

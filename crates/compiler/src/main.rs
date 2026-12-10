@@ -6,6 +6,10 @@ use std::process::ExitCode;
 
 use debar_clamav_signatures::LineOutcome;
 use debar_compiler::{CONFINEMENT_LINE_PREFIX, Outputs, WhenUnfinished, compile_to_files};
+use debar_image::{
+    DEFAULT_PROGRAM_PROOF_DATABASE_STEPS, DEFAULT_PROGRAM_PROOF_STEPS,
+    DEFAULT_PROGRAM_PROOF_VALUES, ProgramProofBounds,
+};
 use debar_platform::command_line::arguments;
 use debar_platform::process::{
     Confinement, FileSizeLimit, MemoryLimit, MissingFilter, confine_this_process,
@@ -14,6 +18,7 @@ use debar_platform::process::{
 
 const USAGE: &str = "usage: debar-compiler --databases DIRECTORY [--databases DIRECTORY]... --image FILE --account FILE\n\
                      [--most-memory BYTES] [--most-file-bytes BYTES] [--confine [--confinement-required]]\n\
+                     [--program-proof-values COUNT] [--program-proof-steps COUNT] [--program-proof-database-steps COUNT]\n\
   Compiles every database in each DIRECTORY into the image FILE, and writes an account of every\n\
   database line (compiled, left out, or not yet compiled) to the account FILE as JSON.\n\
   --most-memory limits this process's memory to BYTES before it reads a byte. --most-file-bytes\n\
@@ -21,7 +26,10 @@ const USAGE: &str = "usage: debar-compiler --databases DIRECTORY [--databases DI
   --confine makes the image and account files first, then limits it, before it reads a byte, to\n\
   reading the DIRECTORYs and writing the files it made, creating none, with no socket and no\n\
   program started; where the system cannot, it compiles unconfined and says so,\n\
-  unless --confinement-required, when it ends without compiling.";
+  unless --confinement-required, when it ends without compiling.\n\
+  --program-proof-values, --program-proof-steps and --program-proof-database-steps bound the proof that\n\
+  a signature program is inert, as update.program-proof-values, update.program-proof-steps and\n\
+  update.program-proof-database-steps do; a program whose proof would pass one is not proven inert.";
 
 const USAGE_REFUSED: u8 = 2;
 const CURRENT_FOLDER: &str = ".";
@@ -34,6 +42,7 @@ struct Request {
     account: PathBuf,
     most_memory: Option<u64>,
     most_file_bytes: Option<u64>,
+    proof_bounds: ProgramProofBounds,
     confinement: ConfinementAsked,
 }
 
@@ -114,6 +123,7 @@ fn compile(request: &Request, outputs: Outputs, when_unfinished: WhenUnfinished)
     let (image, account) = (&request.image, &request.account);
     match compile_to_files(
         &request.reading(),
+        request.proof_bounds,
         outputs,
         request.most_file_bytes,
         when_unfinished,
@@ -233,6 +243,9 @@ fn request_from(arguments: Vec<OsString>) -> Option<Request> {
     let mut account = None;
     let mut most_memory = None;
     let mut most_file_bytes = None;
+    let mut proof_values = None;
+    let mut proof_steps = None;
+    let mut proof_database_steps = None;
     let mut confinement = ConfinementAsked::None;
     let mut arguments = arguments.into_iter();
     while let Some(flag) = arguments.next() {
@@ -258,6 +271,15 @@ fn request_from(arguments: Vec<OsString>) -> Option<Request> {
             "--most-file-bytes" if most_file_bytes.is_none() => {
                 most_file_bytes = Some(value.to_str()?.parse().ok()?);
             }
+            "--program-proof-values" if proof_values.is_none() => {
+                proof_values = Some(value.to_str()?.parse().ok()?);
+            }
+            "--program-proof-steps" if proof_steps.is_none() => {
+                proof_steps = Some(value.to_str()?.parse().ok()?);
+            }
+            "--program-proof-database-steps" if proof_database_steps.is_none() => {
+                proof_database_steps = Some(value.to_str()?.parse().ok()?);
+            }
             _ => return None,
         }
     }
@@ -270,6 +292,12 @@ fn request_from(arguments: Vec<OsString>) -> Option<Request> {
         account: account?,
         most_memory,
         most_file_bytes,
+        proof_bounds: ProgramProofBounds {
+            known_values: proof_values.unwrap_or(DEFAULT_PROGRAM_PROOF_VALUES),
+            steps_per_instruction: proof_steps.unwrap_or(DEFAULT_PROGRAM_PROOF_STEPS),
+            steps_per_database: proof_database_steps
+                .unwrap_or(DEFAULT_PROGRAM_PROOF_DATABASE_STEPS),
+        },
         confinement,
     })
 }

@@ -20,6 +20,18 @@ How soon Debar is ready to scan and how much memory it holds, with every pinned 
 - Private memory is anonymous plus privately dirtied memory, excluding the image mapping.
 - It is measured once ready, before the first object is read.
 
+## Opening A Newer Image Takes At Most 600,000 Instructions
+
+- It is measured while a scan holds the older image, as the user-space instructions the opening thread spends from the newer image's publication to its being in use.
+- It includes the checksum over the newer image's header and section directory, which is the digest each result names.
+- It holds for an image mapped in place and for one copied before it is mapped; the copy is the kernel's work.
+
+## Holding A Newer Image Beside The Older Adds At Most 256 KiB Of Private Memory
+
+- Private memory here is bounded two ways, over the process's private writable mappings excluding the image mappings: their total size, and the private pages committed in them.
+- Holding the newer image adds at most 256 KiB to each, and adds no thread.
+- It is measured once the newer image has scanned, while a scan still holds the older.
+
 ## Scanning One File Holds At Most 32 MiB Of Memory
 
 - It is measured as the peak heap while scanning a file of 100 MiB whose regular expressions are matched over the whole of it, less the peak heap when the file is too small to be scanned.
@@ -30,6 +42,8 @@ How soon Debar is ready to scan and how much memory it holds, with every pinned 
 - So is a Windows executable whose section of 40 MiB holds, at its end, a logical signature's subsignature placed anywhere in that section, and the logical signature is detected.
 - So is a Windows executable whose section of 40 MiB repeats, throughout, a logical signature's subsignature counted anywhere in that section, and the logical signature is detected.
 - So is a file of 4 MiB that repeats a signature's anchor throughout, with the rest of its body more than 10,000 bytes past the anchor; the signature is detected at the end and no limit is named.
+- So is a file of 40 MiB that repeats, throughout, the mark of a type looked for at every offset; a signature at its end is detected and no limit is named.
+- So is a file of 40 MiB that interleaves, throughout, the marks of three such types, one of them counted against the file count; a signature at its end is detected and no limit is named.
 
 ## A PDF's Object Streams Are Held Among The Produced Bytes
 
@@ -44,5 +58,6 @@ How soon Debar is ready to scan and how much memory it holds, with every pinned 
 - A file scanned holding no produced bytes and holding them without bound is seen alike by every signature, in the same order: the same objects and views handed to matching (every read matching makes of them, their depth, enclosing kinds and the kind they are matched as), the same digests tested against hash signatures, the same container entries, the same facts, the same signature matches and the same limits reached.
 - Both scans report the same verdict, detections and limits, and finish alike: complete, ended on a limit reached, or stopped by the same failure.
 - Both scans keep their time limit and limit on reading, so a scan that stops only because fewer produced bytes are held is seen differently.
+- Opening a page from the spill counts against the time limit (`setting-bounds`), so when the scan holding none spills, and only then, it can stop on that limit sooner, seeing alike up to the stop.
 - Known exception, a defect (#92): an OLE2 whose VBA `dir` stream cannot be held leaves out its VBA project text; it names the held-bytes limit, and the scan holding none may end on that limit where the other completes.
 - Known exception, a defect (#203): content produced again is decoded again, such as a PDF stream through its filters, and that work counts against the scan's time limit, so a scan holding fewer produced bytes can stop on that limit, seeing alike up to the stop.

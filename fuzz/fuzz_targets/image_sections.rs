@@ -89,6 +89,7 @@ fn add_carried_sections(builder: &mut ImageBuilder) {
         kind: ProgramKind::Logical,
         from_signed_container: false,
         triggered: true,
+        proven_inert: false,
         body: Some(ProgramBody {
             globals: ProgramGlobals {
                 length: 8,
@@ -331,6 +332,7 @@ fn fuzzed(data: &[u8]) {
         unwanted_categories: UnwantedCategories::Every,
         every_match: true,
         largest_object_for_regular_expressions: None,
+        most_files: None,
     };
     let request = PatternRequest {
         selection: GroupSelection::ForKindRecognisingTypes(ObjectKind::WindowsExecutable),

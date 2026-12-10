@@ -230,6 +230,7 @@ fn old_style_comment(object: &Object<'_>, at: u64) -> Result<OldStyleComment, Mo
         encrypted: false,
         check: CommentCheck::LowCrc16(header.u16_at(11)),
         refused_by_its_header: false,
+        opens_no_window: false,
     }))
 }
 
@@ -323,6 +324,7 @@ fn service_block(header: &Header, flags: u16, data_at: u64) -> BlockKind {
         refused_by_its_header: fields.method.saturating_sub(STORED) > LAST_SERVICE_METHOD
             || fields.version > LAST_VERSION
             || fields.data.size_passed() > LARGEST_COMMENT_READ,
+        opens_no_window: false,
     })
 }
 

@@ -314,6 +314,10 @@ impl fmt::Display for SpillSetupError {
                         formatter,
                         "may be written by other users and has no sticky bit, so they could rename or remove what Debar makes in it; set its sticky bit or choose another spill.directory"
                     ),
+                    NotTrustedBecause::WritableByOthers => write!(
+                        formatter,
+                        "may be written by other users; choose a directory only this user writes"
+                    ),
                     NotTrustedBecause::ALinkInItsPath(link) => write!(
                         formatter,
                         "is reached through the symbolic link {}, which could be pointed elsewhere; name the directory itself, with no link in its path",

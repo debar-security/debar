@@ -5,12 +5,13 @@ use acceptance::largest_file::{LARGEST_FILE, expressions_to_the_end, matched_onl
 use acceptance::produced_bytes::{
     NONE_HELD, UNBOUNDED, a_member_decoded_past_the_held_room, ended_complete, first_difference,
     hands_matching_a_part_whole, produced_bytes_corpus, seen_by_signatures,
-    seen_by_signatures_within, shortest_scan_time_seen_whole,
+    seen_by_signatures_within, shortest_scan_time_seen_whole, stopped_sooner_after_spilling,
 };
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
+use acceptance::image_swap_cost::{memory_held, served_from_the_temporary_directory, swap_cost};
 use acceptance::windows_executable::{WindowsExecutable, WindowsSection};
 use acceptance::{
     CompiledImage, compile, instructions_to_scan_one_small_file, lowercase_hex,
@@ -23,6 +24,8 @@ use flate2::write::ZlibEncoder;
 const READY_BUDGET_INSTRUCTIONS: u64 = 50_000_000;
 const IMAGE_RESIDENT_ONCE_READY_BYTES: u64 = 512 * 1024;
 const PRIVATE_MEMORY_BUDGET_BYTES: u64 = 64 * 1024 * 1024;
+const OPEN_A_NEWER_IMAGE_BUDGET_INSTRUCTIONS: u64 = 600_000;
+const SECOND_IMAGE_PRIVATE_MEMORY_BUDGET_BYTES: u64 = 256 * 1024;
 const SCAN_MEMORY_BUDGET_BYTES: u64 = 32 * 1024 * 1024;
 const MEBIBYTE: usize = 1024 * 1024;
 const OBJECT_STREAM_BYTES: usize = MEBIBYTE;
@@ -71,6 +74,148 @@ fn debar_holds_at_most_64_mib_of_private_memory_once_ready() {
         "{REQUIREMENT}: {} private bytes",
         memory.private_bytes
     );
+}
+
+#[test]
+fn opening_a_newer_image_takes_at_most_600_000_instructions() {
+    const REQUIREMENT: &str = "Opening A Newer Image Takes At Most 600,000 Instructions";
+    let official = official_image().unwrap();
+    let measured: Vec<(PathBuf, u64)> = served_from_each_placement("open-a-newer-image")
+        .into_iter()
+        .map(|served_from| {
+            let cost = swap_cost(&official.image, &served_from).unwrap();
+            println!(
+                "instructions to open a newer image served from {}: {}",
+                served_from.display(),
+                cost.instructions_to_open_the_newer
+            );
+            (served_from, cost.instructions_to_open_the_newer)
+        })
+        .collect();
+    for (served_from, instructions) in measured {
+        assert!(
+            instructions <= OPEN_A_NEWER_IMAGE_BUDGET_INSTRUCTIONS,
+            "{REQUIREMENT}: {instructions} instructions from {}",
+            served_from.display()
+        );
+    }
+}
+
+#[test]
+fn holding_a_newer_image_beside_the_older_adds_at_most_256_kib_of_private_memory() {
+    const REQUIREMENT: &str =
+        "Holding A Newer Image Beside The Older Adds At Most 256 KiB Of Private Memory";
+    let official = official_image().unwrap();
+    let measured: Vec<_> = served_from_each_placement("hold-a-newer-image")
+        .into_iter()
+        .map(|served_from| {
+            let memory = memory_held(&official.image, &served_from, &[]).unwrap();
+            println!(
+                "held served from {}: {:?} with one image, {:?} with two",
+                served_from.display(),
+                memory.with_one_image,
+                memory.with_two_images
+            );
+            (served_from, memory)
+        })
+        .collect();
+    for (served_from, memory) in measured {
+        let mapped = memory.mapped_bytes_the_second_image_adds().unwrap();
+        let committed = memory.committed_bytes_the_second_image_adds().unwrap();
+        assert!(
+            mapped <= SECOND_IMAGE_PRIVATE_MEMORY_BUDGET_BYTES,
+            "{REQUIREMENT}: {mapped} private writable bytes mapped beside the newer image from {}",
+            served_from.display()
+        );
+        assert!(
+            committed <= SECOND_IMAGE_PRIVATE_MEMORY_BUDGET_BYTES,
+            "{REQUIREMENT}: {committed} private bytes committed beside the newer image from {}",
+            served_from.display()
+        );
+        memory
+            .adds_no_thread()
+            .map_err(|failure| format!("{REQUIREMENT}: {failure:?}"))
+            .unwrap();
+    }
+}
+
+#[test]
+fn heap_held_beside_the_newer_image_is_counted_against_the_budget() {
+    const RETAINED: u64 = 2 * SECOND_IMAGE_PRIVATE_MEMORY_BUDGET_BYTES;
+    let official = official_image().unwrap();
+    let served_from = scratch_directory("hold-retained-heap").unwrap();
+    let retaining = memory_held(
+        &official.image,
+        &served_from,
+        &["--retain-heap", &RETAINED.to_string()],
+    )
+    .unwrap();
+    println!("held with retained heap: {retaining:?}");
+
+    assert!(
+        retaining.mapped_bytes_the_second_image_adds().unwrap() >= RETAINED,
+        "the retained heap is counted as mapped"
+    );
+    assert!(
+        retaining.committed_bytes_the_second_image_adds().unwrap() >= RETAINED,
+        "the retained heap, written, is counted as committed"
+    );
+}
+
+#[test]
+fn a_thread_started_beside_the_newer_image_is_caught() {
+    let official = official_image().unwrap();
+    let served_from = scratch_directory("hold-a-retained-thread").unwrap();
+    let retaining = memory_held(&official.image, &served_from, &["--retain-a-thread"]).unwrap();
+    println!("held with a retained thread: {retaining:?}");
+
+    assert!(
+        retaining.adds_no_thread().is_err(),
+        "a thread started beside the newer image is caught"
+    );
+    assert!(
+        retaining.mapped_bytes_the_second_image_adds().unwrap()
+            > SECOND_IMAGE_PRIVATE_MEMORY_BUDGET_BYTES,
+        "the retained thread's stack is counted beyond the budget"
+    );
+}
+
+#[test]
+fn pages_written_in_heap_reserved_before_the_first_reading_are_caught() {
+    const TOUCHED: u64 = 2 * SECOND_IMAGE_PRIVATE_MEMORY_BUDGET_BYTES;
+    let official = official_image().unwrap();
+    let served_from = scratch_directory("touch-reserved-heap").unwrap();
+    let touching = memory_held(
+        &official.image,
+        &served_from,
+        &["--touch-reserved", &TOUCHED.to_string()],
+    )
+    .unwrap();
+    println!("held with reserved heap written: {touching:?}");
+
+    assert!(
+        touching.mapped_bytes_the_second_image_adds().unwrap()
+            <= SECOND_IMAGE_PRIVATE_MEMORY_BUDGET_BYTES,
+        "writing to heap reserved before the first reading maps nothing new"
+    );
+    assert!(
+        touching.committed_bytes_the_second_image_adds().unwrap() >= TOUCHED,
+        "the pages written are counted as committed"
+    );
+    assert!(
+        touching.committed_bytes_the_second_image_adds().unwrap()
+            > SECOND_IMAGE_PRIVATE_MEMORY_BUDGET_BYTES,
+        "pages committed beyond the budget are caught"
+    );
+}
+
+fn served_from_each_placement(name: &str) -> [PathBuf; 2] {
+    let temporary = served_from_the_temporary_directory(&format!("debar-{name}"));
+    if temporary.exists() {
+        std::fs::remove_dir_all(&temporary).unwrap();
+    }
+    std::fs::create_dir_all(&temporary).unwrap();
+    [scratch_directory(name).unwrap(), temporary]
 }
 
 #[test]
@@ -206,6 +351,18 @@ fn waiting_far_ahead_stays_within_the_budget(
     );
     for (name, databases, file, detected) in [
         (
+            "a type mark repeated throughout 40 MiB",
+            repeated_type_mark_databases(),
+            file_repeating_a_type_mark(waiting),
+            AFTER_REPEATED_TYPE_MARKS,
+        ),
+        (
+            "marks of three kinds taken at offsets interleaved throughout 40 MiB",
+            interleaved_type_mark_databases(),
+            file_interleaving_type_marks(waiting),
+            AFTER_REPEATED_TYPE_MARKS,
+        ),
+        (
             "an anchor repeated throughout 4 MiB before a long gap",
             vec![("local.ndb", anchors_before_a_long_gap)],
             file_repeating_an_anchor_before_a_long_gap(waiting),
@@ -288,6 +445,68 @@ fn file_repeating_an_anchor_before_a_long_gap(directory: &Path) -> PathBuf {
         .collect();
     contents.extend_from_slice(AFTER_THE_GAP);
     let path = directory.join("anchor-repeated-before-a-long-gap");
+    write_file(&path, &contents).unwrap();
+    path
+}
+
+const AFTER_REPEATED_TYPE_MARKS: &str = "After.Repeated.Type.Marks";
+const REPEATED_TYPE_MARK: &[u8] = &[0x01, 0x4d, 0x4b, 0x02];
+const REPEATED_TYPE_MARK_TYPE: &str = "1:*:014d4b02:Repeated mark:CL_TYPE_ANY:CL_TYPE_CABSFX\n";
+const AFTER_THE_TYPE_MARKS: &[u8] = b"MARKSEND";
+
+fn repeated_type_mark_databases() -> Vec<(&'static str, String)> {
+    vec![
+        ("types.ftm", REPEATED_TYPE_MARK_TYPE.to_owned()),
+        (
+            "local.ndb",
+            format!(
+                "{AFTER_REPEATED_TYPE_MARKS}:0:*:{}\n",
+                lowercase_hex(AFTER_THE_TYPE_MARKS)
+            ),
+        ),
+    ]
+}
+
+const INTERLEAVED_TYPE_MARKS: &[u8] = &[
+    0x50, 0x4b, 0x03, 0x04, 0x4d, 0x53, 0x43, 0x46, 0x00, 0x00, 0x00, 0x00, 0x60, 0xea, 0x7a, 0x7a,
+    0x7a, 0x7a, 0x7a, 0x7a, 0x7a, 0x00, 0x02,
+];
+const INTERLEAVED_TYPE_MARK_TYPES: &str = "\
+1:*:504b0304:ZIP-SFX:CL_TYPE_ANY:CL_TYPE_ZIPSFX
+1:*:4d53434600000000:CAB-SFX:CL_TYPE_ANY:CL_TYPE_CABSFX
+1:*:60ea{7}0002:ARJ-SFX:CL_TYPE_ANY:CL_TYPE_ARJSFX
+";
+
+fn interleaved_type_mark_databases() -> Vec<(&'static str, String)> {
+    let mut databases = repeated_type_mark_databases();
+    if let Some(types) = databases.first_mut() {
+        INTERLEAVED_TYPE_MARK_TYPES.clone_into(&mut types.1);
+    }
+    databases
+}
+
+fn file_interleaving_type_marks(directory: &Path) -> PathBuf {
+    let mut contents: Vec<u8> = INTERLEAVED_TYPE_MARKS
+        .iter()
+        .copied()
+        .cycle()
+        .take(BEYOND_THE_BUDGET_BYTES.saturating_sub(AFTER_THE_TYPE_MARKS.len()))
+        .collect();
+    contents.extend_from_slice(AFTER_THE_TYPE_MARKS);
+    let path = directory.join("type-marks-interleaved");
+    write_file(&path, &contents).unwrap();
+    path
+}
+
+fn file_repeating_a_type_mark(directory: &Path) -> PathBuf {
+    let mut contents: Vec<u8> = REPEATED_TYPE_MARK
+        .iter()
+        .copied()
+        .cycle()
+        .take(BEYOND_THE_BUDGET_BYTES.saturating_sub(AFTER_THE_TYPE_MARKS.len()))
+        .collect();
+    contents.extend_from_slice(AFTER_THE_TYPE_MARKS);
+    let path = directory.join("type-mark-repeated");
     write_file(&path, &contents).unwrap();
     path
 }
@@ -609,18 +828,21 @@ fn what_a_signature_sees_does_not_depend_on_how_many_produced_bytes_are_held() {
     let spilled_within =
         seen_by_signatures_within(&official.image, &past_the_held_room, NONE_HELD, scan_time)
             .unwrap();
-    for (held, lines) in [(UNBOUNDED, &held_within), (NONE_HELD, &spilled_within)] {
-        if !ended_complete(lines) {
-            failures.push(format!(
-                "{} within {scan_time} ms, holding {held}, does not complete: {:?}",
-                past_the_held_room.display(),
-                lines.last()
-            ));
-        }
-    }
-    if let Some(difference) = first_difference(&held_within, &spilled_within) {
+    if !ended_complete(&held_within) {
         failures.push(format!(
-            "{} within {scan_time} ms, the shortest scan time it is seen whole in holding produced bytes without bound: {difference}",
+            "{} within {scan_time} ms, holding {UNBOUNDED}, does not complete: {:?}",
+            past_the_held_room.display(),
+            held_within.last()
+        ));
+    }
+    let compared = if ended_complete(&spilled_within) {
+        first_difference(&held_within, &spilled_within).map_or(Ok(()), Err)
+    } else {
+        stopped_sooner_after_spilling(&held_within, &spilled_within)
+    };
+    if let Err(difference) = compared {
+        failures.push(format!(
+            "{} within {scan_time} ms, the shortest scan time it is seen whole in holding produced bytes without bound, holding none neither completes seen alike nor spills and stops sooner on the scan time, seen alike up to the stop: {difference}",
             past_the_held_room.display()
         ));
     }

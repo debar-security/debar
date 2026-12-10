@@ -5,23 +5,24 @@ use debar_formats::{
     executable_icons, holds_an_mbr_partition_table, starts_with_an_arj_main_header,
 };
 use debar_image::{
-    EngineAlert, EngineFeature, IconGroups, Image, ImageError, Indicator, KindView, LogicalOutcome,
-    ObjectKind, OffsetAction, OwnBytes, SectionKind, SignatureProgramId, TypingRules,
+    EngineAlert, EngineFeature, IconGroups, Image, ImageError, IndexedProgram, Indicator, KindView,
+    LogicalOutcome, ObjectKind, OffsetAction, OwnBytes, SectionKind, SignatureProgramId,
+    TypingRules,
 };
 use debar_matching::{
     BacktrackingBound, BlockedCertificates, BlockingRules, ExecutableSection, GroupSelection,
     IconLikeness, LogicalEvent, MatchedGroups, MeasuredIcon, ObjectContext, PatternDetection,
-    PatternRequest, PatternSettings, ProgramTrigger, ScanStop, Trust, TypeFound,
-    container_entry_detections, executable_section_detections, executable_section_digest_need,
-    whole_object_detections, whole_object_digest_need, whole_object_trust,
-    whole_object_trust_digest_need,
+    PatternRequest, PatternSettings, ProgramTrigger, ScanStop, SignatureOutcome, Trust,
+    TypeFindsHeld, TypeFound, container_entry_detections, executable_section_detections,
+    executable_section_digest_need, whole_object_detections, whole_object_digest_need,
+    whole_object_trust, whole_object_trust_digest_need,
 };
 
 use std::sync::Arc;
 
 use debar_platform::input::InputError;
 
-use crate::byte_store::{KeptBytes, KeptBytesSettings};
+use crate::byte_store::KeptBytes;
 use crate::evidence::{Alert, Alerting};
 use crate::format_modules::FormatModules;
 use crate::layers::{Arrival, Layer, Layers};
@@ -137,11 +138,9 @@ fn scan_stopped_by(
     let held_by_modules = ProducedBytesHeld::default();
     let kept = KeptBytes::new(
         Arc::clone(settings.spill.0),
-        KeptBytesSettings {
-            most_held: settings.limits.most_produced_bytes_held,
-            kept_bound: settings.kept_bound(),
-        },
+        settings.kept_bytes_settings(),
         &held_by_modules,
+        ledger.shared_work(),
     );
     let mut scan = Scan {
         image,
@@ -230,7 +229,7 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     blocking_rules: Option<BlockingRules>,
 }
 
-impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
+impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     fn scan_top_level(&mut self) -> Result<Flow, ScanFailure> {
         let flow = self.top_level_steps();
         let flow = self.stopped_if_the_work_was_spent(flow);
@@ -377,7 +376,11 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         };
         self.current_mut().kind = Some(kind);
         if self.settings.object_steps == ObjectSteps::RawOnly {
-            return self.raw_only_pass();
+            let flow = self.raw_only_pass()?;
+            if flow == Flow::Continue {
+                self.record_triggerless_hooks_left_unrun(kind);
+            }
+            return Ok(flow);
         }
         self.note_a_kind_left_unopened(kind)?;
         if self.run_modules(kind, Stage::BeforeOwnBytes)? == Flow::Abort {
@@ -386,6 +389,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         let PassEnd::Finished { matched_groups, .. } = self.own_bytes(kind)? else {
             return Ok(Flow::Abort);
         };
+        self.record_triggerless_hooks_left_unrun(kind);
         if self.extra_pass(kind, &matched_groups)? == Flow::Abort {
             return Ok(Flow::Abort);
         }
@@ -928,32 +932,57 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn program_triggered(&mut self, trigger: &ProgramTrigger) -> Result<(), ScanFailure> {
-        match trigger.outcome {
-            LogicalOutcome::RunProgram(program) => self.record_a_program_left_unrun(program),
-            LogicalOutcome::HookTriggered(_) | LogicalOutcome::Detection => Ok(()),
-        }
-    }
-
-    fn record_a_program_left_unrun(
-        &mut self,
-        program: SignatureProgramId,
-    ) -> Result<(), ScanFailure> {
         if self.settings.not_scanned == NotScannedRecords::Dropped {
             return Ok(());
         }
-        let identifier = self
-            .image
+        let (program, reached_here) = match trigger.outcome {
+            LogicalOutcome::RunProgram(program) => (self.indexed_program(program)?, true),
+            LogicalOutcome::HookTriggered(program) => {
+                let program = self.indexed_program(program)?;
+                (program, program.kind.hooks_into(self.current().kind))
+            }
+            LogicalOutcome::Detection => return Ok(()),
+        };
+        if reached_here && !program.proven_inert {
+            self.record_a_program_left_unrun(program.identifier);
+        }
+        Ok(())
+    }
+
+    fn record_triggerless_hooks_left_unrun(&mut self, typed_as: ObjectKind) {
+        if self.settings.not_scanned == NotScannedRecords::Dropped {
+            return;
+        }
+        let image = self.image;
+        let Some(index) = image.program_index() else {
+            return;
+        };
+        let kind = self.current().kind;
+        for program in index.triggerless_hooks_not_proven_inert() {
+            if program.kind.hooks_into(Some(typed_as)) || program.kind.hooks_into(kind) {
+                self.record_a_program_left_unrun(program.identifier);
+            }
+        }
+    }
+
+    fn indexed_program(
+        &self,
+        program: SignatureProgramId,
+    ) -> Result<&'i IndexedProgram<'m>, ScanFailure> {
+        let image = self.image;
+        Ok(image
             .program_index()
             .and_then(|index| index.program(program))
-            .map(|indexed| indexed.identifier)
             .ok_or(ImageError::CarriedSectionMalformed(
                 SectionKind::SignaturePrograms,
-            ))?;
+            ))?)
+    }
+
+    fn record_a_program_left_unrun(&mut self, identifier: &str) {
         self.record_not_scanned(
             WhatWasNotScanned::SignatureProgram(identifier.to_owned()),
             NotScannedCause::NotBuilt,
         );
-        Ok(())
     }
 
     fn record_not_scanned(&mut self, what: WhatWasNotScanned, cause: NotScannedCause) {
@@ -966,14 +995,14 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             .iter_mut()
             .find(|record| record.what == what && record.cause == cause)
         {
-            record.count = record.count.saturating_add(1);
+            record.at_least = record.at_least.saturating_add(1);
             return;
         }
         self.not_scanned.push(ContentNotScanned {
             first: self.layers.nearest_object_and_its_parent().0,
             what,
             cause,
-            count: 1,
+            at_least: 1,
         });
     }
 
@@ -1185,6 +1214,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         if matched.outcomes.waiting_candidates_given_up {
             self.limit_reached_silently(Limit::WaitingCandidates);
         }
+        self.type_finds_limits_reached(matched.outcomes.type_finds);
         for bound in &matched.outcomes.backtracking_bounds_reached {
             self.limit_reached_silently(limit_of_the_bound(*bound));
         }
@@ -1232,6 +1262,9 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         let mut icons = None;
         let mut a_rescan_was_refused = false;
         for event in events {
+            if self.compares_icons_only_for_a_dropped_record(&event) {
+                continue;
+            }
             let event = match self.with_its_icons_compared(event, &mut icons, bytes)? {
                 IconsSettled::Event(event) => event,
                 IconsSettled::NotAlike => continue,
@@ -1267,6 +1300,17 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         })
     }
 
+    fn compares_icons_only_for_a_dropped_record(&self, event: &LogicalEvent) -> bool {
+        self.settings.not_scanned == NotScannedRecords::Dropped
+            && matches!(
+                event,
+                LogicalEvent::IfIconsMatch {
+                    then: SignatureOutcome::ProgramTrigger(_),
+                    ..
+                }
+            )
+    }
+
     fn with_its_icons_compared(
         &mut self,
         event: LogicalEvent,
@@ -1295,7 +1339,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             compared.set_icons(measured);
         }
         match compared.any_alike(named, &self.ledger.shared_work()) {
-            Ok(true) => Ok(IconsSettled::Event(LogicalEvent::Detection(then))),
+            Ok(true) => Ok(IconsSettled::Event(then.into_event())),
             Ok(false) => Ok(IconsSettled::NotAlike),
             Err(InputError::WorkSpent) => self.icons_out_of_time(),
             Err(failure) => Err(failure.into()),
@@ -1367,6 +1411,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
                 largest_object_for_regular_expressions: self
                     .settings
                     .largest_object_for_regular_expressions,
+                most_files: self.settings.limits.most_files,
             },
             object_length: length,
             context,
@@ -1532,6 +1577,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             | Limit::LargestVbaModule
             | Limit::MostDecodedScriptBytes
             | Limit::MostProducedBytesHeld
+            | Limit::SpillSpace
             | Limit::LargestDecoderHistory
             | Limit::LargestDecodedFolder
             | Limit::UndecodedCompression
@@ -1555,7 +1601,9 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             | Limit::RegularExpressionChoices
             | Limit::RegularExpressionStack
             | Limit::RegularExpressionInstructionsPerStep
-            | Limit::WaitingCandidates => flow,
+            | Limit::WaitingCandidates
+            | Limit::HeldTypeFinds
+            | Limit::TypeFindsLeftOut => flow,
         })
     }
 
@@ -1580,6 +1628,15 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         self.alert(name.text, name.indicator)
     }
 
+    fn type_finds_limits_reached(&mut self, type_finds: TypeFindsHeld) {
+        if type_finds.bound_reached {
+            self.limit_reached_silently(Limit::HeldTypeFinds);
+        }
+        if type_finds.left_out {
+            self.limit_reached_silently(Limit::TypeFindsLeftOut);
+        }
+    }
+
     fn typing_rules(&self) -> Result<TypingRules, ScanFailure> {
         let kinds = self.image.object_kinds()?.ok_or(TypingError::NoKinds)?;
         Ok(kinds.typing_rules())
@@ -1590,6 +1647,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
         for bound in typed.backtracking_bounds_reached {
             self.limit_reached_silently(limit_of_the_bound(bound));
         }
+        self.type_finds_limits_reached(typed.type_finds);
         let typed = typed.kind;
         let bytes = self.current().bytes.clone();
         let modules = self.modules;
@@ -1710,6 +1768,7 @@ impl<'m, 's, 'r, 'o, 'b> Scan<'_, 'm, 's, 'r, 'o, 'b> {
             facts: self.facts,
             not_scanned: self.not_scanned,
             work_spent: self.ledger.work_spent(),
+            pages_opened_from_the_spill: self.kept.pages_opened_from_the_spill(),
         }
     }
 
@@ -1780,6 +1839,7 @@ const fn exceeded(limit: Limit) -> Option<EngineAlert> {
         Limit::LargestVbaModule
         | Limit::MostDecodedScriptBytes
         | Limit::MostProducedBytesHeld
+        | Limit::SpillSpace
         | Limit::LargestDecoderHistory
         | Limit::LargestDecodedFolder
         | Limit::UndecodedCompression
@@ -1803,7 +1863,9 @@ const fn exceeded(limit: Limit) -> Option<EngineAlert> {
         | Limit::RegularExpressionChoices
         | Limit::RegularExpressionStack
         | Limit::RegularExpressionInstructionsPerStep
-        | Limit::WaitingCandidates => None,
+        | Limit::WaitingCandidates
+        | Limit::HeldTypeFinds
+        | Limit::TypeFindsLeftOut => None,
     }
 }
 
@@ -1815,7 +1877,10 @@ const fn leaves_content_unread(limit: Limit) -> bool {
         | Limit::MissingVolume
         | Limit::AlternateDataStream
         | Limit::ServiceData
-        | Limit::Encrypted => true,
+        | Limit::Encrypted
+        | Limit::SpillSpace
+        | Limit::HeldTypeFinds
+        | Limit::TypeFindsLeftOut => true,
         Limit::ScanTime
         | Limit::LargestFile
         | Limit::LargestScan

@@ -289,6 +289,7 @@ pub(crate) const fn limit_name(limit: Limit) -> &'static str {
         Limit::LargestVbaModule => "vba-module-size",
         Limit::MostDecodedScriptBytes => "decoded-script-size",
         Limit::MostProducedBytesHeld => "held-bytes",
+        Limit::SpillSpace => "spill-space",
         Limit::LargestDecoderHistory => "decoder",
         Limit::LargestDecodedFolder => "decoded-folder-size",
         Limit::UndecodedCompression => "undecoded-compression",
@@ -313,6 +314,8 @@ pub(crate) const fn limit_name(limit: Limit) -> &'static str {
         Limit::RegularExpressionStack => "regular-expression-stack",
         Limit::RegularExpressionInstructionsPerStep => "regular-expression-instructions-per-step",
         Limit::WaitingCandidates => "waiting-candidates",
+        Limit::HeldTypeFinds => "type-finds",
+        Limit::TypeFindsLeftOut => "type-finds-left-out",
     }
 }
 
