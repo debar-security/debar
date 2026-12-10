@@ -169,6 +169,7 @@ fn scan_stopped_by(
         blocking_rules: None,
         signature_trust: TrustingRulesLoaded::NotYet,
         signature_trust_declined_in_this_run: false,
+        examining_a_certificate_table: false,
     };
     let ended = scan.scan_top_level();
     let completion = completion_of(
@@ -335,6 +336,7 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     blocking_rules: Option<BlockingRules>,
     signature_trust: TrustingRulesLoaded,
     signature_trust_declined_in_this_run: bool,
+    examining_a_certificate_table: bool,
 }
 
 impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
@@ -922,7 +924,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let alerts_before = self.current().evidence.alerts_recorded();
         let reported_before = self.reported.len();
         self.layers.push(Arrival::Part, bytes);
+        let examining_around_this_table =
+            std::mem::replace(&mut self.examining_a_certificate_table, true);
         let flow = self.object_steps(kind);
+        self.examining_a_certificate_table = examining_around_this_table;
         let flow = self.stopped_if_the_work_was_spent(flow);
         self.finish_layer_after(&flow);
         let table = self.layers.pop();
@@ -1043,7 +1048,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 deepest_rtf_object_data: self.settings.limits.deepest_rtf_object_data,
                 found_inside_another: self.current().arrival == Arrival::Embedded,
                 facts_wanted: self.settings.facts == Facts::Gathered
-                    || self.ledger.charges_signature_trust(),
+                    || self.examining_a_certificate_table,
                 records_wanted: self.content_left_unscanned_matters(),
                 current_kind: self.current().kind.unwrap_or(ObjectKind::Untyped),
                 text_normalised_in_pieces_of,
