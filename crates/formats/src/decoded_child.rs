@@ -1,3 +1,4 @@
+use debar_image::FoundBy;
 use std::marker::PhantomData;
 
 use crate::byte_store::Production;
@@ -71,7 +72,10 @@ impl<'o, S: DecodedStream<'o> + 'o> PartSource<'o> for DecodedChild<'o, S> {
                 };
                 Ok(Some(ModuleOutput::Part(Part {
                     bytes,
-                    role: PartRole::Child { kind: None },
+                    role: PartRole::Child {
+                        kind: None,
+                        found_by: FoundBy::TheReference,
+                    },
                 })))
             }
         }

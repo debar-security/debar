@@ -1,0 +1,35 @@
+> **lazyspec.** Humans edit freely. Agents change this only through
+> `/lazyspec`, with its tests, in one edit.
+>
+> Each `##` heading is one requirement. Its test repeats that heading
+> as its own name — to find it, search the tests for that text.
+
+# Extra content
+
+What Debar scans beyond what the signature format's reference scanner scans, and how that is kept from changing what the reference's own objects give.
+
+## Content Found Beyond The Reference Never Takes A Limit's Room From The Reference's Objects
+
+- Extra content is an object only Debar finds, such as a RAR 5 archive inside another file or a RAR comment the reference drops, and every object found inside one.
+- It is scanned after every other object of the file, at whatever depth it is found, and counts against neither `limits.scan-size`, `limits.files` nor `limits.scan-time`, so no object the reference scanner finds is refused for its sake.
+- It is reported where it was found: its parent is the object it was found in.
+- When one detection is asked for, extra content is scanned only when the file's other objects gave no detection and no alert, a potentially unwanted one included.
+
+## limits.extra-files, limits.extra-size And limits.added-scan-time Leave Extra Content Out And Name Themselves
+
+- Extra content counts against `limits.depth`, `limits.extra-files`, `limits.extra-size` and `limits.added-scan-time`.
+- At `limits.extra-files` 0 no extra content is scanned; `extra-files` is named among the limits reached and the scan is not wholly scanned.
+- At most `limits.extra-files` objects wait to be scanned as extra content; one found while that many wait is left out, and `extra-files` is named.
+- An extra object that is not a span of the scanned file and does not fit `limits.extra-size` is not scanned, and `extra-size` is named.
+- Extra content left when `limits.added-scan-time` is spent is not scanned, and `added-scan-time` is named.
+- What a gzip, bzip2 or xz file, a 7z member or a CAB file inside extra content decompresses to is held in memory, never spilled, within `limits.extra-size`; what does not fit is not scanned, `extra-size` is named and the scan is not wholly scanned.
+- `limits.extra-size` takes no `unbounded`, and a value over 1 GiB is refused, since extra content is held in memory.
+- A file whose hash is listed as a false positive is `clean`, however much extra content they leave out.
+- None of them changes what the file's other objects give.
+
+## Extra Content No Comparison Has Proved Is Never Reported By A Scan
+
+- A RAR comment the reference drops is extra content no comparison has proved.
+- So are a RAR 5 archive inside another file that other bytes follow, or whose end block or headers cannot be read whole, and the entries after a file a size limit refuses that continues into a later volume (`specs/rar-archives.lazyspec.md`).
+- A scan does not scan it, whatever its settings: the limit its format names for it is named among the limits reached, and the scan is not wholly scanned.
+- `debar comparison-report --unproved-extra-content` scans it as extra content, under the extra-content limits, for that report alone.

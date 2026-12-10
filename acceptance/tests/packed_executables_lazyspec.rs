@@ -13,6 +13,7 @@ use std::process::Command;
 
 use serde_json::{Value, json};
 
+use acceptance::zip_archive::{Member, zip_archive};
 use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, native_verdict,
     peak_heap_bytes_to_scan, release_binaries, run, scratch_directory, write_file,
@@ -227,6 +228,7 @@ fn packed(stream: NrvStream, named: Decompressor, plain: &[u8]) -> UpxPacked {
         file_alignment: None,
         packed_bytes_in_the_file: None,
         entry_point_address: None,
+        image_base: None,
     }
 }
 
@@ -422,6 +424,14 @@ fn a_upx_packed_windows_executables_unpacked_image_is_scanned_as_one_object() {
     );
 }
 
+fn loaded_through_an_address_that_wraps() -> UpxPacked {
+    UpxPacked {
+        skew: 0x30,
+        image_base: Some(0xffff_f000),
+        ..rebuilt()
+    }
+}
+
 fn loaded_past_where_the_reference_tries() -> UpxPacked {
     UpxPacked {
         skew: 0x30,
@@ -433,15 +443,18 @@ fn loaded_past_where_the_reference_tries() -> UpxPacked {
     }
 }
 
-#[test]
-fn a_upx_packed_windows_executable_unpacks_to_the_bytes_the_reference_scanner_scans() {
-    const REQUIREMENT: &str =
-        "A UPX-Packed Windows Executable Unpacks To The Bytes The Reference Scanner Scans";
-    for (case, executable, length, sha256) in [
+fn unpacked_to_the_reference_bytes() -> Vec<(&'static str, UpxPacked, usize, &'static str)> {
+    vec![
         ("its own header", rebuilt(), 0x3000, REBUILT_IMAGE_SHA256),
         (
             "packed data 21 bytes in",
             skewed(),
+            0x3000,
+            REBUILT_IMAGE_SHA256,
+        ),
+        (
+            "packed data 48 bytes in, its address past the end of the 32-bit address space",
+            loaded_through_an_address_that_wraps(),
             0x3000,
             REBUILT_IMAGE_SHA256,
         ),
@@ -509,7 +522,14 @@ fn a_upx_packed_windows_executable_unpacks_to_the_bytes_the_reference_scanner_sc
             0x3000,
             LZMA_DECLARING_NO_OUTPUT_OVER_AN_NRV_IMAGE_SHA256,
         ),
-    ] {
+    ]
+}
+
+#[test]
+fn a_upx_packed_windows_executable_unpacks_to_the_bytes_the_reference_scanner_scans() {
+    const REQUIREMENT: &str =
+        "A UPX-Packed Windows Executable Unpacks To The Bytes The Reference Scanner Scans";
+    for (case, executable, length, sha256) in unpacked_to_the_reference_bytes() {
         let (directory, compiled) = databases(
             &format!("upx-unpacked-bytes-{}", case.replace(' ', "-")),
             Some((length, sha256)),
@@ -1273,4 +1293,168 @@ fn unpacking_holds_only_the_packed_data_and_its_working_image(requirement: &str)
         extra <= held + 1024 * 1024,
         "{requirement}: every try holds only the packed data and one working image: {extra} bytes over {held}"
     );
+}
+
+fn scanned_natively(directory: &Path, image: &Path, contents: &[u8], settings: &[&str]) -> Value {
+    let input = directory.join("scanned");
+    write_file(&input, contents).unwrap();
+    let output = Command::new(&release_binaries().unwrap().debar)
+        .env_clear()
+        .arg("scan")
+        .arg("--image")
+        .arg(image)
+        .arg("--matching.every-match=true")
+        .args(settings)
+        .arg(&input)
+        .output()
+        .unwrap();
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+fn named(record: &Value, field: &str, key: &str) -> Vec<String> {
+    record[field]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry[key].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn an_image_only_debar_unpacks_is_extra_content_and_one_the_reference_unpacks_is_not() {
+    let (directory, compiled) = databases("upx-image-beyond-the-reference", None, None);
+    let no_extra_content = ["--limits.extra-files=0"];
+    let unpacked_found = [REPORTED_IN_THE_UNPACKED_IMAGE.to_owned()];
+    for (case, executable) in [
+        ("LZMA, as UPX 3.94 and later write it", later_lzma()),
+        (
+            "loaded 48 bytes in, past where the reference tries",
+            loaded_past_where_the_reference_tries(),
+        ),
+    ] {
+        let contents = executable.bytes();
+        let scanned = scanned_natively(&directory, &compiled.image, &contents, &[]);
+        assert_eq!(
+            named(&scanned, "detections", "name"),
+            unpacked_found,
+            "{case}: {scanned}"
+        );
+        let left_out = scanned_natively(&directory, &compiled.image, &contents, &no_extra_content);
+        assert!(
+            named(&left_out, "detections", "name").is_empty(),
+            "{case}: {left_out}"
+        );
+        assert!(
+            named(&left_out, "findings", "limit").contains(&"extra-files".to_owned()),
+            "{case}: {left_out}"
+        );
+        let no_required_room = scanned_natively(
+            &directory,
+            &compiled.image,
+            &contents,
+            &["--memory.produced-bytes=0B", "--spill.space=0B"],
+        );
+        assert_eq!(
+            named(&no_required_room, "detections", "name"),
+            unpacked_found,
+            "{case}: {no_required_room}"
+        );
+        assert!(
+            named(&no_required_room, "findings", "limit").is_empty(),
+            "{case}: {no_required_room}"
+        );
+    }
+    let scanned = scanned_natively(
+        &directory,
+        &compiled.image,
+        &rebuilt().bytes(),
+        &no_extra_content,
+    );
+    assert_eq!(
+        named(&scanned, "detections", "name"),
+        unpacked_found,
+        "NRV2B, named: {scanned}"
+    );
+}
+
+fn databases_typing_zip(test: &str) -> (PathBuf, CompiledImage) {
+    let directory = scratch_directory(test).unwrap();
+    let databases = directory.join("databases");
+    std::fs::create_dir(&databases).unwrap();
+    let file_types = format!("{FILE_TYPES}0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP\n");
+    write_file(&databases.join("types.ftm"), file_types.as_bytes()).unwrap();
+    write_file(
+        &databases.join("local.ndb"),
+        format!(
+            "{IN_THE_UNPACKED_IMAGE}:0:*:{}\n",
+            lowercase_hex(UNPACKED_MARKER)
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    let compiled = compile(&databases, &directory, "loose").unwrap();
+    (directory, compiled)
+}
+
+#[test]
+fn spending_the_added_scan_time_on_an_image_only_debar_unpacks_leaves_later_members_scanned() {
+    let (directory, compiled) = databases_typing_zip("upx-added-scan-time-spent");
+    let archive = zip_archive(&[
+        Member::stored("packed.exe", &later_lzma().bytes()),
+        Member::deflated("later.txt", &marked_text()),
+    ]);
+
+    let scanned = scanned_natively(
+        &directory,
+        &compiled.image,
+        &archive,
+        &["--limits.added-scan-time=0ms"],
+    );
+
+    assert_eq!(
+        named(&scanned, "detections", "name"),
+        [REPORTED_IN_THE_UNPACKED_IMAGE.to_owned()],
+        "{scanned}"
+    );
+    let limits = named(&scanned, "findings", "limit");
+    assert!(limits.contains(&"added-scan-time".to_owned()), "{scanned}");
+    assert!(!limits.contains(&"scan-time".to_owned()), "{scanned}");
+}
+
+fn loading_its_data_one_byte_in(mut executable: Vec<u8>) -> Vec<u8> {
+    let entry = executable
+        .windows(6)
+        .position(|code| code[..2] == [0x60, 0xbe] && code[4..] == [0x40, 0x00])
+        .unwrap();
+    let address = u32::from_le_bytes(executable[entry + 2..entry + 6].try_into().unwrap());
+    executable[entry + 2..entry + 6].copy_from_slice(&(address + 1).to_le_bytes());
+    executable
+}
+
+#[test]
+fn the_reference_lzma_attempt_unpacks_whatever_the_added_scan_time_left() {
+    let (directory, compiled) = databases_typing_zip("upx-reference-lzma-with-no-added-time");
+    let archive = zip_archive(&[
+        Member::stored("spends-the-added-time.exe", &later_lzma().bytes()),
+        Member::stored(
+            "reference-lzma.exe",
+            &loading_its_data_one_byte_in(lzma_fixed_properties().bytes()),
+        ),
+    ]);
+
+    let scanned = scanned_natively(
+        &directory,
+        &compiled.image,
+        &archive,
+        &["--limits.added-scan-time=0ms"],
+    );
+
+    assert_eq!(
+        named(&scanned, "detections", "name"),
+        [REPORTED_IN_THE_UNPACKED_IMAGE.to_owned()],
+        "{scanned}"
+    );
+    let limits = named(&scanned, "findings", "limit");
+    assert!(limits.contains(&"added-scan-time".to_owned()), "{scanned}");
+    assert!(!limits.contains(&"scan-time".to_owned()), "{scanned}");
 }

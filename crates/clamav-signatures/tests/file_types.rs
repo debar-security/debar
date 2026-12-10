@@ -117,6 +117,14 @@ fn recognition_lines_compile_into_the_type_recognition_group() {
 }
 
 #[test]
+fn a_recognition_line_finding_any_type_compiles_beside_the_kinds_found_beyond_the_reference() {
+    let (bytes, outcomes) = compile_ftm("1:*:4142:Any:CL_TYPE_ANY:CL_TYPE_ANY\n").unwrap();
+
+    assert_eq!(outcomes, [LineOutcome::Compiled]);
+    assert!(Image::open(&bytes).is_ok());
+}
+
+#[test]
 fn levels_comments_and_other_modes_are_accounted_for() {
     let text = "\
 #comment

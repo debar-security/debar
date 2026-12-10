@@ -12,6 +12,7 @@ const ENDS_RECOGNITION: u8 = 4;
 const EXECUTABLE: u8 = 8;
 const OWN_BYTES_MATCHED: u8 = 16;
 const RECOGNISES_TYPES_IN_FULL_SCAN: u8 = 32;
+const FOUND_BY_DEBAR_ALONE: u8 = 64;
 const NO_KIND: u16 = 0;
 const NOT_NORMALISED: u32 = 0;
 
@@ -60,6 +61,16 @@ pub enum OffsetAction {
     Embedded(EmbeddedObject),
 }
 
+impl OffsetAction {
+    const fn kind(self) -> OffsetActionKind {
+        match self {
+            Self::Recorded => OffsetActionKind::Recorded,
+            Self::RetypesTheObject => OffsetActionKind::RetypesTheObject,
+            Self::Embedded(_) => OffsetActionKind::Embedded,
+        }
+    }
+}
+
 const NOT_RECORDED: u8 = 0;
 const RECORDED: u8 = 1;
 const RETYPES_THE_OBJECT: u8 = 2;
@@ -76,11 +87,22 @@ pub struct RecognitionRank {
     pub always_replaces: bool,
     pub left_for_the_full_scan: bool,
     pub ends_recognition: bool,
+    pub found_by: FoundBy,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FoundBy {
+    #[default]
+    TheReference,
+    DebarAlone,
 }
 
 impl RecognitionRank {
     #[must_use]
     pub fn replaces(self, winning_priority: Option<u32>) -> bool {
+        if self.found_by == FoundBy::DebarAlone {
+            return false;
+        }
         self.ends_recognition
             || self.always_replaces
             || winning_priority.is_none_or(|priority| self.priority > priority)
@@ -106,6 +128,7 @@ pub struct WideTextRetry {
 pub struct TypingRules {
     pub prefix_length: u32,
     pub recognition_group: Option<SignatureGroup>,
+    pub entries_beyond_the_reference: u32,
     pub text_bytes: ByteSet,
     pub wide_text_retry: Option<WideTextRetry>,
     pub most_found_at_offsets: u32,
@@ -119,12 +142,14 @@ pub struct TextNormalisation {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KindsNotBuilt {
     TooLarge,
+    FoundByDebarAloneButNotEmbedded(ObjectKind),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KindsMalformed {
     Layout,
     UnknownKind,
+    FoundByDebarAloneButNotEmbedded,
 }
 
 #[derive(FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
@@ -133,6 +158,7 @@ struct KindsHeader {
     prefix_length: U32,
     has_recognition_group: U32,
     recognition_group: U32,
+    entries_beyond_the_reference: U32,
     text_bytes: [u8; 32],
     wide_text_found: U16,
     wide_text_becomes: U16,
@@ -189,6 +215,7 @@ fn flags_of(description: &KindDescription) -> u8 {
         (rank.always_replaces, ALWAYS_REPLACES),
         (rank.left_for_the_full_scan, LEFT_FOR_THE_FULL_SCAN),
         (rank.ends_recognition, ENDS_RECOGNITION),
+        (rank.found_by == FoundBy::DebarAlone, FOUND_BY_DEBAR_ALONE),
         (description.executable, EXECUTABLE),
     ] {
         if set {
@@ -251,6 +278,7 @@ pub fn build(
     let mut retypes: Vec<U16> = Vec::new();
     let mut hosts: Vec<U16> = Vec::new();
     let mut names = Vec::new();
+    every_kind_found_by_debar_alone_is_embedded(kinds)?;
     for (kind, description) in kinds {
         let offset = EncodedOffsetFinding::of(description.found_at_an_offset.as_ref());
         let matched_as = match description.own_bytes {
@@ -313,6 +341,9 @@ pub fn build(
             typing
                 .and_then(|rules| rules.recognition_group)
                 .map_or(0, |group| group.0),
+        ),
+        entries_beyond_the_reference: U32::new(
+            typing.map_or(0, |rules| rules.entries_beyond_the_reference),
         ),
         text_bytes: typing.map_or([0; 32], |rules| rules.text_bytes.0),
         wide_text_found: U16::new(code_or_none(retry.map(|retry| retry.found))),
@@ -426,6 +457,7 @@ impl<'m> ObjectKinds<'m> {
             typing: TypingRules {
                 prefix_length: header.prefix_length.get(),
                 recognition_group,
+                entries_beyond_the_reference: header.entries_beyond_the_reference.get(),
                 text_bytes: ByteSet(header.text_bytes),
                 wide_text_retry,
                 most_found_at_offsets: header.most_found_at_offsets.get(),
@@ -501,6 +533,14 @@ impl<'m> ObjectKinds<'m> {
             _ => return Err(KindsMalformed::Layout),
         };
         let flag = |flag: u8| entry.flags & flag != 0;
+        let found_by = if flag(FOUND_BY_DEBAR_ALONE) {
+            FoundBy::DebarAlone
+        } else {
+            FoundBy::TheReference
+        };
+        if !acts_as_found_by(found_by, offset_action.map(OffsetAction::kind)) {
+            return Err(KindsMalformed::FoundByDebarAloneButNotEmbedded);
+        }
         let own_bytes = if flag(OWN_BYTES_MATCHED) {
             OwnBytes::Matched {
                 as_kind: kind_or_none(entry.matched_as.get())?,
@@ -516,6 +556,7 @@ impl<'m> ObjectKinds<'m> {
                 always_replaces: flag(ALWAYS_REPLACES),
                 left_for_the_full_scan: flag(LEFT_FOR_THE_FULL_SCAN),
                 ends_recognition: flag(ENDS_RECOGNITION),
+                found_by,
             },
             own_bytes,
             matched_again_as: kind_or_none(entry.matched_again_as.get())?,
@@ -531,5 +572,105 @@ impl<'m> ObjectKinds<'m> {
         self.entries
             .iter()
             .map(|entry| ObjectKind::from_code(entry.kind.get()).ok_or(KindsMalformed::UnknownKind))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OffsetActionKind {
+    Recorded,
+    RetypesTheObject,
+    Embedded,
+}
+
+fn every_kind_found_by_debar_alone_is_embedded(
+    kinds: &BTreeMap<ObjectKind, KindDescription>,
+) -> Result<(), KindsNotBuilt> {
+    for (kind, description) in kinds {
+        if !acts_as_found_by(
+            description.recognition.found_by,
+            description
+                .found_at_an_offset
+                .as_ref()
+                .map(offset_action_of),
+        ) {
+            return Err(KindsNotBuilt::FoundByDebarAloneButNotEmbedded(*kind));
+        }
+    }
+    Ok(())
+}
+
+const fn offset_action_of(found: &FoundAtAnOffset) -> OffsetActionKind {
+    match found {
+        FoundAtAnOffset::Recorded => OffsetActionKind::Recorded,
+        FoundAtAnOffset::RetypesTheObject { .. } => OffsetActionKind::RetypesTheObject,
+        FoundAtAnOffset::Embedded { .. } => OffsetActionKind::Embedded,
+    }
+}
+
+const fn acts_as_found_by(found_by: FoundBy, action: Option<OffsetActionKind>) -> bool {
+    match (found_by, action) {
+        (FoundBy::TheReference, _)
+        | (FoundBy::DebarAlone, None | Some(OffsetActionKind::Embedded)) => true,
+        (
+            FoundBy::DebarAlone,
+            Some(OffsetActionKind::Recorded | OffsetActionKind::RetypesTheObject),
+        ) => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::arithmetic_side_effects)]
+
+    use std::collections::BTreeMap;
+
+    use super::{
+        FOUND_BY_DEBAR_ALONE, FoundAtAnOffset, FoundBy, Hosts, KindDescription, KindsHeader,
+        KindsMalformed, KindsNotBuilt, ObjectKind, ObjectKinds, OwnBytes, RecognitionRank, build,
+    };
+
+    const FLAGS_IN_AN_ENTRY_AT: usize = 6;
+
+    fn retyping_kind(found_by: FoundBy) -> BTreeMap<ObjectKind, KindDescription> {
+        BTreeMap::from([(
+            ObjectKind::AppleDiskImage,
+            KindDescription {
+                format_name: "Retyping".to_owned(),
+                groups: Vec::new(),
+                recognition: RecognitionRank {
+                    found_by,
+                    ..RecognitionRank::default()
+                },
+                own_bytes: OwnBytes::NotMatched,
+                matched_again_as: None,
+                found_in_full_scan_retypes: Vec::new(),
+                found_at_an_offset: Some(FoundAtAnOffset::RetypesTheObject { hosts: Hosts::Any }),
+                executable: false,
+            },
+        )])
+    }
+
+    #[test]
+    fn a_kind_found_by_debar_alone_that_would_retype_its_host_is_not_built() {
+        assert_eq!(
+            build(&retyping_kind(FoundBy::DebarAlone), None, None),
+            Err(KindsNotBuilt::FoundByDebarAloneButNotEmbedded(
+                ObjectKind::AppleDiskImage
+            ))
+        );
+    }
+
+    #[test]
+    fn a_kind_found_by_debar_alone_that_would_retype_its_host_is_refused_when_read() {
+        let mut bytes = build(&retyping_kind(FoundBy::TheReference), None, None).unwrap();
+        let flags_at = std::mem::size_of::<KindsHeader>() + FLAGS_IN_AN_ENTRY_AT;
+        bytes[flags_at] |= FOUND_BY_DEBAR_ALONE;
+
+        let kinds = ObjectKinds::read(&bytes).unwrap();
+
+        assert!(matches!(
+            kinds.describe(ObjectKind::AppleDiskImage),
+            Err(KindsMalformed::FoundByDebarAloneButNotEmbedded)
+        ));
     }
 }

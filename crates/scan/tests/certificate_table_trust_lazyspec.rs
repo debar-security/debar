@@ -15,7 +15,7 @@ use debar_formats::{
     TrustJudgement, Unsupported, executable_icons, nothing_left_unopened,
 };
 use debar_image::{
-    Category, ContentSubsignature, EngineFeature, Expression, IconGroup, IconGroupNames,
+    Category, ContentSubsignature, EngineFeature, Expression, FoundBy, IconGroup, IconGroupNames,
     IconGroups, IconMetrics, IconPoint, IconSignature, Image, ImageBuilder, Indicator,
     KindDescription, LogicalConditions, LogicalOutcome, LogicalSignature, MagicTable, NameClasses,
     ObjectKind, OwnBytes, Placement, PointerNumbering, ProgramKind, ProgramRules, RecognitionRank,
@@ -270,7 +270,10 @@ impl<'o> TrustJudgement<'o> for JudgedTrustedWithACleanTable {
         Ok(TrustJudged::Trusted {
             certificate_table: Part {
                 bytes: PartBytes::Produced(CLEAN_TABLE.to_vec()),
-                role: PartRole::Child { kind: None },
+                role: PartRole::Child {
+                    kind: None,
+                    found_by: FoundBy::TheReference,
+                },
             },
         })
     }

@@ -10,13 +10,16 @@ use sha2::{Digest as _, Sha256};
 
 pub fn account_report(account: &Account, image: &[u8]) -> Result<Value, ImageError> {
     let opened = Image::open(image)?;
-    let recognition_group = opened
-        .object_kinds()?
-        .and_then(|kinds| kinds.typing_rules().recognition_group);
+    let typing = opened.object_kinds()?.map(|kinds| kinds.typing_rules());
+    let recognition = Recognition {
+        from_the_databases: typing.and_then(|typing| typing.recognition_group),
+        entries_beyond_the_reference: typing
+            .map_or(0, |typing| u64::from(typing.entries_beyond_the_reference)),
+    };
     let sections: Vec<Value> = opened
         .sections()
         .iter()
-        .map(|section| section_report(&opened, section, recognition_group))
+        .map(|section| section_report(&opened, section, recognition))
         .collect::<Result<_, _>>()?;
     let databases: Vec<Value> = opened
         .databases()?
@@ -61,13 +64,21 @@ pub fn account_report(account: &Account, image: &[u8]) -> Result<Value, ImageErr
     }))
 }
 
+#[derive(Clone, Copy)]
+struct Recognition {
+    from_the_databases: Option<SignatureGroup>,
+    entries_beyond_the_reference: u64,
+}
+
 fn section_report(
     opened: &Image<'_>,
     section: &SectionExtent,
-    recognition_group: Option<SignatureGroup>,
+    recognition: Recognition,
 ) -> Result<Value, ImageError> {
-    let recognises_types = section.kind == SectionKind::PatternGroup
-        && recognition_group.is_some_and(|group| group.0 == section.qualifier);
+    let is = |group: Option<SignatureGroup>| {
+        section.kind == SectionKind::PatternGroup
+            && group.is_some_and(|group| group.0 == section.qualifier)
+    };
     let window_overlap = if section.kind == SectionKind::PatternGroup {
         opened
             .pattern_group(SignatureGroup(section.qualifier))
@@ -102,6 +113,12 @@ fn section_report(
     } else {
         None
     };
+    let recognises_types = is(recognition.from_the_databases);
+    let beyond_the_reference = if recognises_types {
+        recognition.entries_beyond_the_reference
+    } else {
+        0
+    };
     Ok(json!({
         "triggered_programs": triggered_programs,
         "plug_in_subsignatures": plug_ins,
@@ -114,7 +131,8 @@ fn section_report(
         },
         "qualifier": format!("{:#08x}", section.qualifier),
         "bytes": section.range.len(),
-        "items": section.item_count,
+        "items": section.item_count.saturating_sub(beyond_the_reference),
+        "items_beyond_the_reference": recognises_types.then_some(beyond_the_reference),
     }))
 }
 

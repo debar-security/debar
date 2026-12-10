@@ -44,8 +44,8 @@ use debar_platform::threads::{ThreadCount, each_in_parallel};
 use debar_scan::{
     Completion, FinishedObject, FormatModules, Limit, NotScannedRecords, ObjectBytes,
     ObjectObserver, ProcessSpill, ScanFailure, ScanReport, ScanSettings, ScanTime, Shortage, Sight,
-    SpillOfTheProcess, StoreFault, Unobserved, Verdict, WhatWasNotScanned, matched_content, scan,
-    scan_with_modules,
+    SpillOfTheProcess, StoreFault, Unobserved, UnprovedExtraContent, Verdict, WhatWasNotScanned,
+    matched_content, scan, scan_with_modules,
 };
 use flate2::write::{DeflateEncoder, GzEncoder, ZlibEncoder};
 use flate2::{Compression, Crc};
@@ -116,6 +116,7 @@ fn builder_typing(magic: &[u8], kind: ObjectKind) -> ImageBuilder {
     builder.set_typing(TypingRules {
         prefix_length: 1024,
         recognition_group: None,
+        entries_beyond_the_reference: 0,
         text_bytes: ByteSet::of(0x09..=u8::MAX),
         wide_text_retry: None,
         most_found_at_offsets: 0,
@@ -1391,6 +1392,7 @@ fn a_comparison_report_spills_into_the_spill_its_caller_gives() {
             &report,
             None,
             &settings,
+            UnprovedExtraContent::LeftOut,
             &EffectiveSettings::defaults()
                 .command_settings()
                 .mapping_rules(),
@@ -2220,6 +2222,7 @@ fn recognising_image_typing_as(
     builder.set_typing(TypingRules {
         prefix_length: 1024,
         recognition_group: Some(RECOGNITION),
+        entries_beyond_the_reference: 0,
         text_bytes: ByteSet::of(0x09..=u8::MAX),
         wide_text_retry: None,
         most_found_at_offsets: 0,
@@ -3481,6 +3484,7 @@ fn second_pass_route(
             every_match: true,
             largest_object_for_regular_expressions: None,
             most_files: None,
+            most_extra_files: None,
         },
         object_length: u64::try_from(object.len()).unwrap(),
         context: ObjectContext::TOP_LEVEL,
@@ -5249,6 +5253,7 @@ fn rtf_image() -> Vec<u8> {
     builder.set_typing(TypingRules {
         prefix_length: 1024,
         recognition_group: None,
+        entries_beyond_the_reference: 0,
         text_bytes: ByteSet::of(0x20..=0x7e),
         wide_text_retry: None,
         most_found_at_offsets: 10,
@@ -5724,6 +5729,7 @@ fn marks_acted_on_at_offsets_builder() -> ImageBuilder {
         text_bytes: ByteSet::of(0x20..=0x7e),
         wide_text_retry: None,
         most_found_at_offsets: 1,
+        entries_beyond_the_reference: 0,
     });
     builder.add_type_magic(MagicTable::Files, 0, BINARY_MAGIC, ObjectKind::BinaryData);
     builder.describe_object_kind(
@@ -5826,6 +5832,7 @@ fn recognised_last_by_a_kind_that_always_replaces_image() -> Vec<u8> {
     builder.set_typing(TypingRules {
         prefix_length: 32,
         recognition_group: Some(TYPE_RECOGNITION),
+        entries_beyond_the_reference: 0,
         text_bytes: ByteSet::of(0x20..=0x7e),
         wide_text_retry: None,
         most_found_at_offsets: 1,

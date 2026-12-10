@@ -61,6 +61,22 @@ impl Ledger {
         }
     }
 
+    pub(crate) fn for_extra_content(&self, work: WorkMeter) -> Self {
+        let extra = self.limits.extra_content;
+        Self {
+            limits: Limits {
+                longest_scan: Some(extra.longest_added_scan),
+                largest_scan: None,
+                most_files: Some(extra.most_files),
+                ..self.limits
+            },
+            counts: Rc::new(Counts::default()),
+            work,
+            stop: self.stop.clone(),
+            charged: ChargedWork::TheScans,
+        }
+    }
+
     pub(crate) fn meter_stopped_with_the_scan(&self, longest: Option<ScanTime>) -> WorkMeter {
         work_meter_for(longest, self.stop.as_ref())
     }
@@ -140,6 +156,10 @@ impl Ledger {
 
     pub(crate) fn work_spent(&self) -> u64 {
         self.work.spent()
+    }
+
+    pub(crate) const fn most_files(&self) -> Option<u64> {
+        self.limits.most_files
     }
 
     pub(crate) fn room(&self) -> Room {
