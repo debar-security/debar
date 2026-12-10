@@ -1009,6 +1009,7 @@ fn a_signature_program_whose_proof_of_inertness_would_pass_its_bound_is_not_prov
             .arg("scan")
             .arg("--image")
             .arg(&image)
+            .arg("--matching.unsigned-programs=true")
             .arg(&pdf)
             .output()
             .unwrap();
