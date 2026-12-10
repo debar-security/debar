@@ -8,7 +8,7 @@ use crate::pdf::filters::{
 };
 use crate::pdf::object_streams::Decoding;
 use crate::pdf::objects::Filter;
-use crate::pulled::{Pull, PullFactory, Reading, WindowSource};
+use crate::pulled::{Pull, Reading, WindowSource};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Content {
@@ -116,12 +116,6 @@ impl<'o> StreamWindow<'o> {
             retry_points: retry_points.into(),
             ..self
         }
-    }
-
-    pub fn regenerating(&self, filters: &[Filter]) -> PullFactory<'o> {
-        let window = self.clone();
-        let filters = filters.to_vec();
-        Box::new(move || -> Box<dyn Pull + 'o> { window.decoding(&filters, Reading::Again) })
     }
 
     pub fn decoded_again(&self, filters: &[Filter]) -> Decoding<'o> {

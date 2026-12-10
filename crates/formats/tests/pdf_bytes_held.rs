@@ -3,15 +3,17 @@
 use std::alloc::System;
 use std::fmt::Write as _;
 use std::io::Write as _;
+use std::rc::Rc;
 
 use cap::Cap;
 use debar_formats::{
-    ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA, DecoderHistoryHeld, FormatModule,
-    ModuleContext, ModuleOutput, Object, PDF_DOCUMENTS, PartBytes, ProducedBytesHeld, Room,
+    ByteStore, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA, DecoderHistoryHeld,
+    FormatModule, ModuleContext, ModuleOutput, Object, PDF_DOCUMENTS, PartBytes, ProducedBytesHeld,
+    Production, Room, StoreError, StoreFault,
 };
 use debar_image::ObjectKind;
 use debar_matching::WorkMeter;
-use debar_platform::input::ObjectBytes as _;
+use debar_platform::input::{InputError, ObjectBytes};
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
 
@@ -92,6 +94,51 @@ impl std::fmt::Write for WriteBytes<'_> {
     }
 }
 
+struct InMemory;
+
+struct Kept(Vec<u8>);
+
+impl ByteStore for InMemory {
+    fn produce(&self) -> Result<Box<dyn Production>, StoreError> {
+        Ok(Box::new(Kept(Vec::new())))
+    }
+
+    fn memory_it_can_give_back(&self) -> u64 {
+        0
+    }
+
+    fn give_back_memory(&self, _bytes: u64) {}
+}
+
+impl Production for Kept {
+    fn write(&mut self, bytes: &[u8]) -> Result<(), StoreError> {
+        self.0.extend_from_slice(bytes);
+        Ok(())
+    }
+
+    fn length(&self) -> u64 {
+        self.0.as_slice().length()
+    }
+
+    fn kept_whole(&self) -> Result<(), &StoreFault> {
+        Ok(())
+    }
+
+    fn finished(self: Box<Self>) -> Rc<dyn ObjectBytes> {
+        Rc::new(*self)
+    }
+}
+
+impl ObjectBytes for Kept {
+    fn length(&self) -> u64 {
+        self.0.as_slice().length()
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.0.as_slice().read_at(offset, into)
+    }
+}
+
 fn context(room: u64, held: &ProducedBytesHeld) -> ModuleContext<'_> {
     ModuleContext::new(
         ContextOfTheObject {
@@ -122,6 +169,7 @@ fn context(room: u64, held: &ProducedBytesHeld) -> ModuleContext<'_> {
         held,
         &DecoderHistoryHeld::default(),
     )
+    .keeping_produced_bytes_in(&InMemory)
 }
 
 struct Walked {

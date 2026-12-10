@@ -249,7 +249,7 @@ The settings this design adds, each joining the settings table in the build step
 | `limits.added-scan-time` | the work on extra content | the default of `limits.scan-time` |
 | `limits.intermediate-size` | one decoder's state that is not output | the largest such state the format allows |
 | `memory.read-ahead` | the plain pages the store keeps open for a worker | the touch model's size, the least start accepts |
-| `memory.page-pool`, `memory.whole-object-search` | per worker, whole-object matching's page pool and the object it holds whole | 4 MiB each, the sizes fixed today |
+| `memory.whole-object-bytes` | per worker, the bytes of one object held whole for matching, and held back for a candidate waiting far ahead; an object already in memory is matched where it lies | 4 MiB |
 | `memory.budget` | the peak memory of all the scans one process runs at once | none |
 | `threads.scans` | the scans one process runs at once | the cores the process may use |
 | `daemon.scan-wall-time` | the watchdog on one scan's wall-clock time | off |
@@ -258,7 +258,7 @@ The settings this design adds, each joining the settings table in the build step
 
 Not settings: the kept bound, computed from the limits; the module constants `T` and `R`; the touch model's size and a miss's weight, constants of the charge like its rates; and a producer's fixed state, which the modules built decide and which bounds nothing.
 
-**Peak memory.** A running scan holds at most its fixed state; `memory.produced-bytes`, which holds the stack's units, auxiliary content and walk state among them, and under `memory-only` a regenerated chain's producers and histories; its chunk table, 16 bytes per kept or stream chunk; a stream's `stream.memory`; and, for its one worker, `memory.page-pool + memory.whole-object-search + memory.read-ahead`, the stack's two top chunks (below) and the worker's fixed state, which holds the one live producer under `temp-file`; and `limits.extra-size` of extra content, held apart from all of these. The byte store is built to keep every 32 MiB memory requirement (in `specs/start-and-memory.lazyspec.md`, `specs/container-parts.lazyspec.md` and `specs/scan-limits.lazyspec.md`) at the defaults, and measured against them.
+**Peak memory.** A running scan holds at most its fixed state; `memory.produced-bytes`, which holds the stack's units, auxiliary content and walk state among them, and under `memory-only` a regenerated chain's producers and histories; its chunk table, 16 bytes per kept or stream chunk; a stream's `stream.memory`; and, for its one worker, `memory.whole-object-bytes + memory.read-ahead`, the stack's two top chunks (below) and the worker's fixed state, which holds the one live producer under `temp-file`; and `limits.extra-size` of extra content, held apart from all of these. The byte store is built to keep every 32 MiB memory requirement (in `specs/start-and-memory.lazyspec.md`, `specs/container-parts.lazyspec.md` and `specs/scan-limits.lazyspec.md`) at the defaults, and measured against them.
 
 **When the spill directory is in memory,** the spill is memory, and `spill.space` is memory the operator sizes beside the peak. Debar never derives it from the machine, which would make a result depend on the container it runs in: start and `debar settings` warn that the spill directory is memory, and start is never refused for it.
 

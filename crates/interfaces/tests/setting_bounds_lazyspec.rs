@@ -3246,22 +3246,6 @@ fn bytes_in_memory_are_matched_where_they_are(requirement: &str) {
     let image = backreference_across_pages_image();
     let image = Image::open(&image).unwrap();
     let contents = backreference_across_pages_contents();
-    {
-        let test = "whole-object-bytes-held-pdf-stream";
-        let member = file_holding(test, &pdf_with_one_stream(&zlib(&contents), 1));
-        let held = scanned_whole(&image, &member, &[]);
-        let at_0b = scanned_whole(&image, &member, &whole_object_bytes(Some("0B")));
-        assert_eq!(
-            held.names,
-            [BACKREFERENCED, FOUND_EARLY],
-            "{requirement}: {test}"
-        );
-        assert_eq!(
-            (&at_0b.names, at_0b.work_spent),
-            (&held.names, held.work_spent),
-            "{requirement}: {test} held once decoded is matched where it is held"
-        );
-    }
     for (test, member) in [
         (
             "whole-object-bytes-kept-zip-member",
@@ -3271,6 +3255,10 @@ fn bytes_in_memory_are_matched_where_they_are(requirement: &str) {
         (
             "whole-object-bytes-kept-xz-member",
             xz_declaring_a_large_dictionary(&contents),
+        ),
+        (
+            "whole-object-bytes-kept-pdf-stream",
+            pdf_with_one_stream(&zlib(&contents), 1),
         ),
     ] {
         let member = file_holding(test, &member);

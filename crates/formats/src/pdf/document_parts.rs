@@ -6,7 +6,7 @@ use crate::module::{ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSo
 use crate::object::Object;
 use crate::pdf::document::DocumentBytes;
 use crate::pdf::encryption::ends_with_an_encrypt_key;
-use crate::pdf::extraction::{Extracted, Extraction, PageText, page_text_bytes};
+use crate::pdf::extraction::{Extracted, Extraction, PageText, PageTextBytes, page_text_bytes};
 use crate::pdf::names::DocumentSigns;
 use crate::pdf::object_dictionary::read_object;
 use crate::pdf::object_streams::ObjectStreams;
@@ -148,9 +148,13 @@ impl<'o> OpenDocument<'o> {
                 if refused(context) {
                     return Ok(Next::Stopped);
                 }
-                if let Some(bytes) = page_text_bytes(page_text, context.room_to_produce_a_part())? {
-                    self.waiting = Waiting::ForThePageText;
-                    return Ok(Next::Output(child(bytes)));
+                match page_text_bytes(page_text, context)? {
+                    PageTextBytes::Kept(bytes) => {
+                        self.waiting = Waiting::ForThePageText;
+                        return Ok(Next::Output(child(bytes)));
+                    }
+                    PageTextBytes::Refused => return Ok(Next::Stopped),
+                    PageTextBytes::NotWanted => {}
                 }
             }
             Waiting::ForThePageText => {
@@ -171,9 +175,13 @@ impl<'o> OpenDocument<'o> {
             }
             .extract(index, context);
             self.document.take_failure()?;
-            if let Extracted::Part { bytes, page_text } = extracted? {
-                self.waiting = Waiting::ForTheObject(page_text);
-                return Ok(Next::Output(child(bytes)));
+            match extracted? {
+                Extracted::Part { bytes, page_text } => {
+                    self.waiting = Waiting::ForTheObject(page_text);
+                    return Ok(Next::Output(child(bytes)));
+                }
+                Extracted::Refused => return Ok(Next::Stopped),
+                Extracted::Nothing => {}
             }
         }
         Ok(Next::Ended)
@@ -231,6 +239,7 @@ mod tests {
     use flate2::write::ZlibEncoder;
 
     use super::DocumentParts;
+    use crate::byte_store::StoreInMemory;
     use crate::context::{ContextOfTheObject, ModuleContext};
     use crate::held_bytes::ProducedBytesHeld;
     use crate::limits::Room;
@@ -280,6 +289,7 @@ mod tests {
             held,
             &crate::DecoderHistoryHeld::default(),
         )
+        .keeping_produced_bytes_in(&StoreInMemory)
     }
 
     fn script(number: usize) -> Vec<u8> {
@@ -386,8 +396,7 @@ mod tests {
     }
 
     #[test]
-    fn page_content_that_fits_the_room_for_a_part_but_not_twice_has_its_text_held_and_is_decoded_once()
-     {
+    fn page_content_is_decoded_once_and_its_page_text_read_from_the_kept_content() {
         const CONTENT_BYTES: usize = 80 * 1024;
         const ROOM_FOR_A_PART: u64 = 100 * 1024;
         const ROOM_TO_PRODUCE: u64 = 1024 * 1024;
@@ -405,7 +414,7 @@ mod tests {
         let held = ProducedBytesHeld::default();
         let mut parts =
             DocumentParts::Unopened(Object::held(page_of_content(&content), work.clone()));
-        let mut produced = 0usize;
+        let mut kept = 0usize;
 
         while let Some(output) = parts
             .next(&mut context_within(
@@ -417,9 +426,9 @@ mod tests {
             .unwrap()
         {
             if let ModuleOutput::Part(part) = output
-                && matches!(part.bytes, PartBytes::Produced(_))
+                && matches!(part.bytes, PartBytes::Kept(_))
             {
-                produced = produced.saturating_add(1);
+                kept = kept.saturating_add(1);
             }
         }
 
@@ -428,8 +437,8 @@ mod tests {
         let one_decoding = u64::try_from(CONTENT_BYTES).unwrap() / BYTES_DECODED_FOR_A_WORK_UNIT
             + one_block.spent();
         assert_eq!(
-            produced, 2,
-            "the content and its page text are both handed on"
+            kept, 2,
+            "the content and its page text are both kept and handed on"
         );
         assert!(
             work.spent() < 2 * one_decoding,
