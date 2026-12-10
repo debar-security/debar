@@ -98,7 +98,7 @@ impl<'o, S: DecodedStream<'o> + 'o> DecodedChild<'o, S> {
         )?;
         let length = production.length();
         let damaged_at = stream.damaged_at();
-        if stream.history_outgrown() {
+        if stream.history_outgrown() && production.kept_whole().is_ok() {
             context.reached_silently(Limit::LargestDecoderHistory);
         }
         let scanned = damaged_at.is_none()
@@ -132,7 +132,7 @@ fn produce_into<'o, S: ByteStream<'o>>(
         let Some(into) = window.get_mut(..room) else {
             break;
         };
-        let made = stream.next_bytes(into)?;
+        let made = stream.next_bytes(into, &*production)?;
         let Some(fresh) = into.get(..made).filter(|fresh| !fresh.is_empty()) else {
             break;
         };

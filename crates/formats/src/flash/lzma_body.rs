@@ -1,8 +1,10 @@
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::byte_store::Production;
 use crate::flash::header::HEADER_BYTES;
 use crate::flash::steps::{AfterTheStep, DECODING_STEP_BYTES, Step};
 use crate::lzma_decoder::{LzmaBounds, LzmaDecoder, LzmaProperties, LzmaStop};
+use crate::lzma_history::{OutputKept, RECENT_OUTPUT_BYTES};
 use crate::object::Object;
 
 const COMPRESSED_LENGTH_BYTES: u64 = 4;
@@ -37,7 +39,6 @@ pub struct LzmaBody<'o> {
 pub fn lzma_body<'o>(
     file: &Object<'o>,
     declared_length: u32,
-    largest_history: u64,
     room_to_decode: Option<u64>,
 ) -> Result<LzmaOpening<'o>, InputError> {
     let length = file.length();
@@ -78,7 +79,7 @@ pub fn lzma_body<'o>(
         most_output: body_length
             .unwrap_or(u64::MAX)
             .min(most_decoded_before_a_limit_refuses),
-        largest_history,
+        largest_history: RECENT_OUTPUT_BYTES,
     };
     let Ok(decoder) = LzmaDecoder::new(properties, bounds) else {
         return Ok(LzmaOpening::HistoryRefused);
@@ -102,7 +103,11 @@ impl LzmaBody<'_> {
         self.history_outgrown
     }
 
-    pub fn next_step(&mut self) -> Result<Step<'_>, InputError> {
+    pub fn next_step(
+        &mut self,
+        kept_so_far: &dyn Production,
+        body_starts_at: u64,
+    ) -> Result<Step<'_>, InputError> {
         self.decoded.clear();
         if self.body_left == Some(0) {
             return Ok(self.step(AfterTheStep::Ended));
@@ -118,7 +123,17 @@ impl LzmaBody<'_> {
             usize::try_from(left).map_or(DECODING_STEP_BYTES, |left| left.min(DECODING_STEP_BYTES))
         });
         let began_at = self.decoder.produced();
-        let result = self.decoder.decode(&self.in_hand, &mut self.decoded, room);
+        let work = self.file.work();
+        let result = self.decoder.decode_reading_back(
+            &self.in_hand,
+            &mut self.decoded,
+            room,
+            &mut OutputKept {
+                kept_so_far,
+                output_starts_at: body_starts_at,
+                work: &work,
+            },
+        )?;
         self.in_hand
             .drain(..result.consumed.min(self.in_hand.len()));
         let after = match result.stop {
@@ -211,9 +226,8 @@ mod tests {
     use debar_platform::input::{InputError, ObjectBytes};
 
     use super::{LzmaOpening, lzma_body};
+    use crate::byte_store::ProducedInMemory;
     use crate::object::Object;
-
-    const LARGEST_HISTORY: u64 = 1 << 20;
 
     struct FailingFrom {
         bytes: Vec<u8>,
@@ -251,9 +265,9 @@ mod tests {
 
     fn opened(source: &FailingFrom) -> Result<&'static str, InputError> {
         let file = Object::borrowed(source, WorkMeter::unlimited());
-        Ok(match lzma_body(&file, 1000, LARGEST_HISTORY, None)? {
+        Ok(match lzma_body(&file, 1000, None)? {
             LzmaOpening::Body(mut body) => {
-                body.next_step()?;
+                body.next_step(&ProducedInMemory::default(), 0)?;
                 "a body"
             }
             LzmaOpening::HeaderAlone => "the header alone",
@@ -291,7 +305,7 @@ mod tests {
     const HUGE_DICTIONARY_AND_BODY: &str = "5a5753ff0000000000ffff3030303030303433303200000000000000000000000000000000000000000000000000000000000000000000000000000000007676767676767676767676767676767676767676767676767676767676767676767676767676767676767600000000000000ff2f1200ff0000fe";
 
     #[test]
-    fn the_history_is_no_larger_than_what_the_limits_let_the_body_decode() {
+    fn the_recent_output_held_is_no_larger_than_what_the_limits_let_the_body_decode() {
         let bytes: Vec<u8> = HUGE_DICTIONARY_AND_BODY
             .as_bytes()
             .chunks(2)
@@ -299,13 +313,13 @@ mod tests {
             .collect();
         let file = Object::held(bytes, WorkMeter::unlimited());
         let room = 1 << 20;
-        let opened = lzma_body(&file, 0, 64 << 20, Some(room)).unwrap();
+        let opened = lzma_body(&file, 0, Some(room >> 2)).unwrap();
         let body = match opened {
             LzmaOpening::Body(body) => Some(body),
             LzmaOpening::HeaderAlone | LzmaOpening::NoChild | LzmaOpening::HistoryRefused => None,
         }
         .unwrap();
-        assert!(body.decoder.history_bytes() <= usize::try_from(room).unwrap() + 8192);
+        assert!(body.decoder.history_bytes() <= usize::try_from(room >> 2).unwrap() + 8192);
     }
 
     #[test]

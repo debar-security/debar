@@ -1,7 +1,7 @@
 use std::fmt;
 use std::rc::Rc;
 
-use debar_platform::input::ObjectBytes;
+use debar_platform::input::{InputError, ObjectBytes};
 use debar_platform::spill::{Shortage, SpillReadError, SpillSetupError, SpillWriteError};
 
 use crate::limits::Limit;
@@ -33,6 +33,8 @@ pub trait Production {
     fn write(&mut self, bytes: &[u8]) -> Result<(), StoreError>;
 
     fn length(&self) -> u64;
+
+    fn read_back(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError>;
 
     fn kept_whole(&self) -> Result<(), &StoreFault>;
 
@@ -126,6 +128,10 @@ impl Production for ProducedInMemory {
         u64::try_from(self.bytes.len()).unwrap_or(u64::MAX)
     }
 
+    fn read_back(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.bytes.as_slice().read_at(offset, into)
+    }
+
     fn kept_whole(&self) -> Result<(), &StoreFault> {
         Ok(())
     }
@@ -144,11 +150,7 @@ impl ObjectBytes for KeptInMemory {
         u64::try_from(self.0.len()).unwrap_or(u64::MAX)
     }
 
-    fn read_at(
-        &self,
-        offset: u64,
-        into: &mut [u8],
-    ) -> Result<(), debar_platform::input::InputError> {
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
         self.0.as_slice().read_at(offset, into)
     }
 }

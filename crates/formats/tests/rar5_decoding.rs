@@ -64,6 +64,10 @@ impl Production for Kept {
         self.0.as_slice().length()
     }
 
+    fn read_back(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.0.as_slice().read_at(offset, into)
+    }
+
     fn kept_whole(&self) -> Result<(), &StoreFault> {
         Ok(())
     }
@@ -1439,6 +1443,10 @@ impl Production for FaultedProduction {
         0
     }
 
+    fn read_back(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        [0u8; 0].as_slice().read_at(offset, into)
+    }
+
     fn kept_whole(&self) -> Result<(), &StoreFault> {
         if self.fault_pending {
             Err(&PENDING_FAULT)
@@ -1890,6 +1898,10 @@ impl Production for RefusedPast {
 
     fn length(&self) -> u64 {
         self.kept.as_slice().length()
+    }
+
+    fn read_back(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.kept.as_slice().read_at(offset, into)
     }
 
     fn finished(self: Box<Self>) -> Rc<dyn ObjectBytes> {

@@ -1,6 +1,7 @@
 use debar_matching::{ByteWork, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::byte_store::Production;
 use crate::byte_stream::ByteStream;
 use crate::bzip2_stream::{Bzip2, Event};
 use crate::decoded_child::DecodedStream;
@@ -55,7 +56,11 @@ impl<'o> ByteStream<'o> for WrittenOut<'o> {
         }
     }
 
-    fn next_bytes(&mut self, into: &mut [u8]) -> Result<usize, InputError> {
+    fn next_bytes(
+        &mut self,
+        into: &mut [u8],
+        _kept_so_far: &dyn Production,
+    ) -> Result<usize, InputError> {
         let mut copied = 0usize;
         while copied < into.len() {
             if !self.buffer_written && !self.write_the_next_buffer()? {

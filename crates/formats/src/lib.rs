@@ -67,7 +67,8 @@ pub use facts::{
 pub use held_bytes::{ChargedRoom, HeldBytes, ProducedBytesHeld, SignatureTrustMemory};
 pub use limits::{Limit, Reached, Room};
 pub use lzma_decoder::{
-    HistoryNotAllocated, LzmaBounds, LzmaDecoded, LzmaDecoder, LzmaProperties, LzmaStop,
+    EarlierOutput, EarlierRead, HistoryNotAllocated, LzmaBounds, LzmaDecoded, LzmaDecoder,
+    LzmaProperties, LzmaStop, NoEarlierOutput,
 };
 pub use lzma2_decoder::{Lzma2Decoded, Lzma2Decoder, Lzma2Stop};
 pub use mail::{DEEPEST_MIME_NESTING, MAIL_MESSAGES, MailMessages};

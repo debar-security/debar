@@ -48,8 +48,7 @@ What a scan finds inside a compressed Flash (SWF) file, as a user of the support
 - The object keeps the steps that leave it within the file-size limit and what remains of the scan-size limit; the step that would pass one is left out, with every step after it.
 - The limit is reported when limit alerts are asked for.
 
-## memory.decoder Bounds The History An LZMA-Compressed Flash File Is Decoded With
+## An LZMA-Compressed Flash File Is Decoded Whole However Far Back Its Matches Refer
 
-- A body whose matches reach back no further than `memory.decoder` allows is decoded whole.
-- A body with a match reaching back further keeps what was decoded before that match, is not named damaged, and the scan reports the `memory.decoder` limit reached.
-- At `0B` no match is allowed.
+- A body whose matches refer back no further than its declared dictionary, of at most 1 GiB, is decoded whole, with no limit reached.
+- Its history is read back from the content as the scan keeps it, so `memory.decoder` does not bound it, and it is decoded whole alike at any value of `memory.produced-bytes`, 0B among them.

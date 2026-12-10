@@ -3770,12 +3770,13 @@ fn marked_before_a_far_reference() -> Vec<u8> {
 }
 
 #[test]
-fn memory_decoder_bounds_the_history_an_xz_block_is_decoded_with() {
-    const REQUIREMENT: &str = "memory.decoder Bounds The History An Xz Block Is Decoded With";
+fn memory_decoder_bounds_the_history_a_branch_filtered_xz_block_is_decoded_with() {
+    const REQUIREMENT: &str =
+        "memory.decoder Bounds The History A Branch-Filtered Xz Block Is Decoded With";
     let image = xz_image();
     let image = Image::open(&image).unwrap();
-    let far = xz_declaring_a_large_dictionary(&repeated_far_apart(FAR_APART));
-    let near = xz_declaring_a_large_dictionary(&repeated_far_apart(NEAR_TOGETHER));
+    let far = xz_with_a_large_dictionary(&repeated_far_apart(FAR_APART), true);
+    let near = xz_with_a_large_dictionary(&repeated_far_apart(NEAR_TOGETHER), true);
     let scanned = |file: &[u8], given: &[(&str, String)]| {
         scan(&image, &Held(file), &settings(given), &mut Unobserved)
     };

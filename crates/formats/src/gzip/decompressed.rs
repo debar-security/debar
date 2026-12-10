@@ -2,6 +2,7 @@ use debar_matching::{ByteWork, SetupWork, WorkMeter};
 use debar_platform::input::InputError;
 use flate2::Crc;
 
+use crate::byte_store::Production;
 use crate::byte_stream::ByteStream;
 use crate::compressed_bits::CompressedBytes;
 use crate::decoded_child::DecodedStream;
@@ -43,7 +44,11 @@ impl<'o> ByteStream<'o> for Decompressed<'o> {
         }
     }
 
-    fn next_bytes(&mut self, into: &mut [u8]) -> Result<usize, InputError> {
+    fn next_bytes(
+        &mut self,
+        into: &mut [u8],
+        _kept_so_far: &dyn Production,
+    ) -> Result<usize, InputError> {
         let mut written = 0usize;
         while written < into.len() {
             match self.phase {
