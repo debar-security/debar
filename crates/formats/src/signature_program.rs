@@ -212,8 +212,10 @@ fn malformed() -> RunStop {
 
 impl<'r> Run<'r> {
     fn execute(&mut self, facts: TriggerFacts<'_>) -> Result<(), RunStop> {
-        self.admit_fixed_state()?;
+        let fixed_state = self.admitted_fixed_state()?;
         self.charge_work(self.fact_setup_work())?;
+        self.charge_bytes(ByteWork::Fill, fixed_state)?;
+        self.charge_bytes(ByteWork::Copy, self.starting_global_bytes()?)?;
         self.memory = Memory::new(
             self.rules.pointers,
             self.code.globals,
@@ -585,19 +587,22 @@ impl<'r> Run<'r> {
         self.charge_work(bytes.div_ceil(kind.bytes_per_unit()))
     }
 
-    fn admit_fixed_state(&self) -> Result<(), RunStop> {
-        let fixed_state = self
-            .rules
+    fn admitted_fixed_state(&self) -> Result<u64, RunStop> {
+        self.rules
             .facts
             .iter()
             .try_fold(u64::from(self.code.globals.length), |held, region| {
                 held.checked_add(u64::from(region.bytes))
-            });
-        if fixed_state.is_some_and(|held| held <= self.bounds.state_bytes) {
-            Ok(())
-        } else {
-            Err(RunStop::Limit(ProgramLimit::State))
-        }
+            })
+            .filter(|held| *held <= self.bounds.state_bytes)
+            .ok_or(RunStop::Limit(ProgramLimit::State))
+    }
+
+    fn starting_global_bytes(&self) -> Result<u64, RunStop> {
+        self.code.globals.spans().try_fold(0u64, |bytes, span| {
+            let (_, written) = span.map_err(|_| malformed())?;
+            Ok(bytes.saturating_add(u64::try_from(written.len()).unwrap_or(u64::MAX)))
+        })
     }
 
     fn fact_setup_work(&self) -> u64 {

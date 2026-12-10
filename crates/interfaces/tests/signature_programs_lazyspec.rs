@@ -799,6 +799,32 @@ fn running_image() -> Vec<u8> {
     builder.finish().unwrap()
 }
 
+const PROGRAMS_SETTING_UP_LARGE_STATE: usize = 100;
+const LARGE_GLOBALS: u32 = 1_000_000;
+
+fn setting_up_large_state() -> (Vec<u8>, Vec<Vec<u8>>) {
+    let mut builder = builder_with_kinds();
+    builder.set_program_rules(rules());
+    let mut marks = Vec::new();
+    for index in 0..PROGRAMS_SETTING_UP_LARGE_STATE {
+        let mark = format!("SETTING-UP-{index:03}-MARK").into_bytes();
+        let id = builder
+            .add_signature_program(SignatureProgram {
+                identifier: format!("setting-up-{index}.cbc"),
+                kind: ProgramKind::Logical,
+                from_signed_container: true,
+                triggered: true,
+                proven_inert: false,
+                body: Some(holding_globals_of(LARGE_GLOBALS)),
+            })
+            .unwrap();
+        add_trigger(&mut builder, LogicalOutcome::RunProgram(id), &mark);
+        marks.push(mark);
+    }
+    builder.set_part_memory(GENERIC, PartMemory::FirstAndLatestEnds { latest: 8 });
+    (builder.finish().unwrap(), marks)
+}
+
 fn report_under(image: &Image<'_>, file: &[u8], settings: &ScanSettings<'_>) -> ScanReport {
     scan(image, &file, settings, &mut Unobserved)
 }
@@ -1055,6 +1081,30 @@ fn signature_program_runs_count_one_unit_of_the_scan_time_limit_for_every_three_
         program_work.div_ceil(3),
         "{requirement}: {program_work} units of program work, rounded up"
     );
+
+    let (programs_setting_up, setting_up_marks) = setting_up_large_state();
+    let programs_setting_up = Image::open(&programs_setting_up).unwrap();
+    let marks: Vec<&[u8]> = setting_up_marks.iter().map(Vec::as_slice).collect();
+    let file = file_holding(&marks);
+    let tight = with_limits(&Limits {
+        longest_scan: Some(ScanTime::from_milliseconds(1)),
+        ..Limits::default()
+    });
+    let report = report_under(&programs_setting_up, &file, &tight);
+    assert_eq!(
+        limits_of(&report),
+        [Limit::ScanTime],
+        "{requirement}: runs that only set up their state reach the scan time limit"
+    );
+    let report = report_under(
+        &programs_setting_up,
+        &file,
+        &ScanSettings {
+            programs: SignaturePrograms::NotRun,
+            ..tight
+        },
+    );
+    assert!(limits_of(&report).is_empty(), "{requirement}");
 
     let short = with_limits(&Limits {
         longest_scan: Some(ScanTime::from_milliseconds(1)),

@@ -53,6 +53,7 @@ What a scan reports for the signature programs its image holds: the code a signa
 ## Signature Program Runs Count One Unit Of The Scan Time Limit For Every Three Units Of Program Work
 
 - Each run counts its program work against `limits.scan-time`, one unit for every 3 units of program work, rounded up.
+- A run's program work includes setting up its state, before any of it is made: one unit for every 293 bytes of globals and facts zeroed, and one for every 235 bytes of starting globals copied in.
 - A run may do no more program work than 3 times what is left of the scan time limit; a run stopped by that ends the scan, and `scan-time`, not `program-work`, is named among the limits reached.
 - Three units of the costliest kind of program work took at most one unit of the scan time limit, 31.66 ns, in every round measured on each machine measured.
 

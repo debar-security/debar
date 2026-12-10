@@ -15,7 +15,9 @@ use debar_image::{
 use debar_platform::input::{InputError, ObjectBytes};
 
 const GLOBALS: i32 = 7;
-const FACT_SETUP: u64 = 1;
+const SETUP: u64 = FACT_ENTRIES + STATE_ZEROED;
+const FACT_ENTRIES: u64 = 1;
+const STATE_ZEROED: u64 = 1;
 const NEEDLE_AT: u32 = 8;
 
 fn rules() -> ProgramRules {
@@ -240,7 +242,7 @@ fn a_search_is_charged_one_unit_for_every_93_bytes_it_searches_whatever_the_need
             needle.len()
         );
     }
-    let needle_copy = |length: u64| length.div_ceil(235);
+    let needle_copy = |length: u64| length.div_ceil(235) + setting_up_globals_holding(length);
     assert_eq!(
         least_for(8_192, &[b'a'; 1_024]) - least_for(8_192, b"a"),
         needle_copy(1_024) - needle_copy(1)
@@ -253,8 +255,19 @@ fn a_search_that_fails_before_searching_is_still_charged_for_copying_its_needle(
         |needle: &[u8]| least_work_to_finish(|work| find_within(0, b"short", needle, work));
     assert_eq!(
         least_for(&[b'a'; 1_024]) - least_for(b"longer"),
-        1_024_u64.div_ceil(235) - 6_u64.div_ceil(235)
+        1_024_u64.div_ceil(235) + setting_up_globals_holding(1_024)
+            - 6_u64.div_ceil(235)
+            - setting_up_globals_holding(6)
     );
+}
+
+fn setting_up_globals_holding(needle: u64) -> u64 {
+    let globals = u64::from(NEEDLE_AT).saturating_add(needle);
+    let fact_bytes = 4;
+    globals
+        .saturating_add(fact_bytes)
+        .div_ceil(293)
+        .saturating_add(globals.div_ceil(235))
 }
 
 fn object_with(at: usize, bytes: &[u8], length: usize) -> Vec<u8> {
@@ -1079,7 +1092,9 @@ fn a_memory_instruction_is_charged_for_its_bytes_at_the_rate_measured_for_its_ki
     for (instruction, touched) in cases {
         let program = one_memory_instruction(instruction);
         let entry_frame = 1;
-        let whole_run = FACT_SETUP + entry_frame + 1 + touched + 1;
+        let globals = 8_192_u64;
+        let state_setup = FACT_ENTRIES + (globals + 4).div_ceil(293) + globals.div_ceil(235);
+        let whole_run = state_setup + entry_frame + 1 + touched + 1;
         assert_eq!(
             program.run_over(b"", whole_run - 1),
             RunEnd::LimitReached(ProgramLimit::Work),
@@ -1121,7 +1136,7 @@ fn a_number_read_is_charged_one_unit_for_every_three_bytes_it_examines() {
     let arguments = 1;
     let window = 16_u64.div_ceil(3);
     let parsed = 3_u64.div_ceil(3);
-    let whole_run = FACT_SETUP + entry_frame + call + arguments + window + parsed + 1;
+    let whole_run = SETUP + entry_frame + call + arguments + window + parsed + 1;
     assert_eq!(returning(program.run_over(&object, whole_run)), 42);
     assert_eq!(
         program.run_over(&object, whole_run - 1),
@@ -1141,7 +1156,7 @@ fn a_read_from_the_object_is_charged_one_unit_for_every_123_bytes_it_moves() {
     );
     let entry_frame = 1;
     let (call, arguments, moved, return_) = (1, 2, 8_u64.div_ceil(123), 1);
-    let whole_run = FACT_SETUP + entry_frame + call + arguments + moved + return_;
+    let whole_run = SETUP + entry_frame + call + arguments + moved + return_;
     assert_eq!(returning(program.run_over(b"0123456789", whole_run)), 8);
     assert_eq!(
         program.run_over(b"0123456789", whole_run - 1),
@@ -1220,7 +1235,7 @@ fn a_call_is_charged_for_every_argument_it_passes() {
         arguments: Vec::new(),
     };
     let (passing_frame, call, arguments, receiving_frame, returns) = (1, 1, 3, 1, 2);
-    let whole_run = FACT_SETUP + passing_frame + call + arguments + receiving_frame + returns;
+    let whole_run = SETUP + passing_frame + call + arguments + receiving_frame + returns;
     let run = run_functions(
         vec![passing.clone(), receiving.clone()],
         Vec::new(),
@@ -1291,7 +1306,7 @@ fn filling_the_fact_regions_is_charged_one_unit_per_field_entry() {
             absent: 0,
         }],
     }];
-    let (setup, entry_frame, return_) = (64, 0, 1);
+    let (setup, entry_frame, return_) = (64 + STATE_ZEROED, 0, 1);
     let whole_run = setup + entry_frame + return_;
     let leaf = || vec![leaf_returning(Operand::Zero)];
     let run = run_functions_under(&rules, leaf(), Vec::new(), whole_run);
@@ -1310,7 +1325,7 @@ fn reading_one_byte_of_the_object_is_charged_one_unit_and_a_miss_nothing() {
         )
     };
     let (entry_frame, call, arguments, return_) = (1, 1, 1, 1);
-    let missing = FACT_SETUP + entry_frame + call + arguments + return_;
+    let missing = SETUP + entry_frame + call + arguments + return_;
     let read = missing + 1;
     assert_eq!(returning(reading(0).run_over(b"a", read)), u32::from(b'a'));
     assert_eq!(
@@ -1617,4 +1632,21 @@ fn the_byte_order_answer_rewrites_only_the_low_byte_of_its_destination() {
         arguments: Vec::new(),
     };
     assert_eq!(returning(program.run_over(b"", 100)), 0x1234_5600);
+}
+
+#[test]
+fn setting_up_a_runs_state_is_charged_as_zeroing_all_of_it_and_copying_its_starting_globals() {
+    let globals = 10_000u64;
+    let fact_bytes = 4;
+    let (fact_entries, entry_frame, return_) = (FACT_ENTRIES, 0, 1);
+    let zeroed = (globals + fact_bytes).div_ceil(293);
+    let copied = globals.div_ceil(235);
+    let whole_run = fact_entries + zeroed + copied + entry_frame + return_;
+    let leaf = || vec![leaf_returning(Operand::Zero)];
+    let starting = vec![7; usize::try_from(globals).unwrap()];
+    let run = run_functions(leaf(), starting.clone(), whole_run);
+    assert_eq!(returning(run.end), 0);
+    assert_eq!(run.work, whole_run);
+    let run = run_functions(leaf(), starting, whole_run - 1);
+    assert_eq!(run.end, RunEnd::LimitReached(ProgramLimit::Work));
 }
