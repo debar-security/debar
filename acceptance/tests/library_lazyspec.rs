@@ -704,6 +704,11 @@ fn every_row_tightens_only(opened_image: &Image) -> Checked<()> {
                     );
                 }
             }
+            (PerRequest::Allowed, unchecked) => {
+                return Err(Failure(format!(
+                    "{REQUIREMENT}: {name} is set per request and bound as {unchecked:?}, which this test does not check"
+                )));
+            }
         }
     }
 
