@@ -2,6 +2,13 @@
 
 mod scan_exit_codes;
 
+#[cfg(feature = "mimalloc")]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+#[cfg(feature = "rlsf")]
+#[global_allocator]
+static GLOBAL: rlsf::GlobalTlsf = rlsf::GlobalTlsf::new();
+
 use std::cell::Cell;
 use std::ffi::OsString;
 use std::io::{IsTerminal as _, Write as _};

@@ -12,6 +12,12 @@ path = "src/main.rs"
 
 [dependencies]
 debar.workspace = true
+mimalloc = { version = "=0.1.52", optional = true, default-features = false }
+rlsf = { version = "=0.2.3", optional = true }
+
+[features]
+mimalloc = ["dep:mimalloc"]
+rlsf = ["dep:rlsf"]
 
 [lints]
 workspace = true
