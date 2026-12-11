@@ -5,6 +5,7 @@ use sha2::{Digest as _, Sha256};
 use zerocopy::IntoBytes;
 use zerocopy::little_endian::{I64, U32, U64};
 
+use crate::anchor_steering::steer_long_anchors_off_runs;
 use crate::byte_rarity::{MatchedContent, rarity_of};
 use crate::certificate_rules::{self, CertificateRule};
 use crate::container_signatures::{self, ContainerSignaturesNotBuilt, PendingContainerSignature};
@@ -1139,7 +1140,7 @@ fn pattern_sections(
         if pending_group.patterns.is_empty() && pending_group.plug_ins.is_empty() {
             continue;
         }
-        let pending = pending_group
+        let mut pending = pending_group
             .patterns
             .into_iter()
             .map(|pattern| {
@@ -1161,6 +1162,7 @@ fn pattern_sections(
                 })
             })
             .collect::<Result<Vec<_>, BuildError>>()?;
+        steer_long_anchors_off_runs(&mut pending, content, &sharing_penalty);
         let built = pattern_group::build(
             &pending,
             pending_group.report_windows,
