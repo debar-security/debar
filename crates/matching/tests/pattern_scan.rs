@@ -1296,3 +1296,161 @@ fn a_part_whose_gap_reaches_past_the_end_is_matched_alike_read_again() {
         }
     }
 }
+
+fn anywhere(names_and_bytes: &[(&str, &[u8])]) -> Model {
+    Model {
+        names: names_and_bytes
+            .iter()
+            .map(|(name, _)| (*name).to_owned())
+            .collect(),
+        patterns: names_and_bytes
+            .iter()
+            .map(|(_, bytes)| Pattern {
+                before: None,
+                elements: exact_bytes(bytes).collect(),
+                after: None,
+            })
+            .collect(),
+        placements: vec![Placement::Anywhere; names_and_bytes.len()],
+    }
+}
+
+#[test]
+fn signatures_in_and_after_runs_of_one_byte_are_found_as_a_naive_matcher_finds_them_at_every_chunk_size()
+ {
+    let model = anywhere(&[
+        ("Test.Rar5", b"Rar!\x1a\x07\x01\x00"),
+        ("Test.Rar4", b"Rar!\x1a\x07\x00"),
+        ("Test.SpacesThenEnd", b"        end"),
+        ("Test.Zeros", &[0; 16]),
+        ("Test.SpacesThenMark", b"  \x1a\x07"),
+    ]);
+    let bytes = model.image();
+    let image = Image::open(&bytes).unwrap();
+    let mut random = Random(0x7275_6e73);
+    for _ in 0..200 {
+        let mut object = Vec::new();
+        for _ in 0..random.below(8) {
+            let run = if random.chance(50) { b' ' } else { 0 };
+            object.extend(std::iter::repeat_n(run, random.below(300) as usize));
+            match random.below(5) {
+                0 => object.extend_from_slice(b"Rar!\x1a\x07\x01\x00"),
+                1 => object.extend_from_slice(b"Rar!\x1a\x07\x00"),
+                2 => object.extend_from_slice(b"end"),
+                3 => object.extend_from_slice(b"\x1a\x07"),
+                _ => object.push(b'.'),
+            }
+        }
+        let expected = naive_detections(&model, &object);
+        for chunk in [1, 3, 64, 4096] {
+            let found: BTreeSet<String> = engine_detections(&image, &object, &[chunk], true)
+                .into_iter()
+                .collect();
+            assert_eq!(found, expected, "chunk {chunk}, object {object:02x?}");
+        }
+    }
+}
+
+#[test]
+fn rar_marks_between_runs_of_spaces_are_found_as_types_where_they_are_found_between_other_bytes() {
+    const RECOGNITION: SignatureGroup = SignatureGroup(15);
+    let mut builder = ImageBuilder::new();
+    for (mark, found) in [
+        (&b"Rar!\x1a\x07\x01\x00"[..], ObjectKind::Rar5SelfExtracting),
+        (&b"Rar!\x1a\x07\x00"[..], ObjectKind::Rar),
+    ] {
+        builder
+            .add_pattern_signature(&PatternSignature {
+                group: RECOGNITION,
+                category: Category::Malware,
+                placement: Placement::Anywhere,
+                report_rank: 0,
+                pattern: &Pattern {
+                    before: None,
+                    elements: exact_bytes(mark).collect(),
+                    after: None,
+                },
+                outcome: PatternOutcome::TypeFound(TypeFinding {
+                    found,
+                    required: None,
+                }),
+            })
+            .unwrap();
+    }
+    builder.set_typing(TypingRules {
+        prefix_length: 16,
+        recognition_group: Some(RECOGNITION),
+        entries_beyond_the_reference: 0,
+        text_bytes: ByteSet::of(0x20..=0x7e),
+        wide_text_retry: None,
+        most_found_at_offsets: 64,
+    });
+    builder.describe_object_kind(
+        ObjectKind::BinaryData,
+        KindDescription {
+            format_name: "binary data".to_owned(),
+            groups: vec![GENERIC],
+            recognition: RecognitionRank::default(),
+            own_bytes: OwnBytes::Matched {
+                as_kind: None,
+                recognising_types: true,
+            },
+            matched_again_as: None,
+            found_in_full_scan_retypes: Vec::new(),
+            found_at_an_offset: None,
+            executable: false,
+        },
+    );
+    let bytes = builder.finish().unwrap();
+    let image = Image::open(&bytes).unwrap();
+    let types_found_between = |filler: u8| {
+        let mut object = Vec::new();
+        for (spaces, mark) in [
+            (0, &b"Rar!\x1a\x07\x01\x00"[..]),
+            (1, b"Rar!\x1a\x07\x00"),
+            (4, b"Rar!\x1a\x07\x01\x00"),
+            (5, b"Rar!\x1a\x07\x01\x00"),
+            (63, b"Rar!\x1a\x07\x00"),
+            (300, b"Rar!\x1a\x07\x01\x00"),
+        ] {
+            object.extend(std::iter::repeat_n(filler, spaces));
+            object.extend_from_slice(mark);
+        }
+        object.extend(std::iter::repeat_n(filler, 40));
+        types_found_in(&image, &object)
+    };
+
+    let between_spaces = types_found_between(b' ');
+
+    assert_eq!(between_spaces, types_found_between(b'.'));
+    assert!(
+        between_spaces
+            .iter()
+            .any(|(_, kind)| *kind == ObjectKind::Rar5SelfExtracting)
+    );
+}
+
+fn types_found_in(image: &Image<'_>, object: &[u8]) -> Vec<(u64, ObjectKind)> {
+    let request = PatternRequest {
+        selection: GroupSelection::ForKindRecognisingTypes(ObjectKind::BinaryData),
+        settings: PatternSettings {
+            bounds: &MatchingBounds::DEFAULT,
+            potentially_unwanted: false,
+            unwanted_categories: UnwantedCategories::Every,
+            every_match: false,
+            largest_object_for_regular_expressions: None,
+            most_files: None,
+            most_extra_files: None,
+        },
+        object_length: object.len() as u64,
+        context: ObjectContext::TOP_LEVEL,
+        image_fuzzy_hash: None,
+    };
+
+    scan_object(image, request, || Ok(None), object)
+        .unwrap()
+        .types_found
+        .iter()
+        .map(|found| (found.offset, found.kind))
+        .collect()
+}

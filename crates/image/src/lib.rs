@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod anchor_steering;
 mod backtracking_program;
 mod builder;
 mod byte_rarity;
