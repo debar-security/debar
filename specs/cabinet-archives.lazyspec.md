@@ -48,18 +48,20 @@ What a scan finds inside a Microsoft Cabinet (CAB) archive, and how each entry i
 - An LZX folder whose last data block is first read after its last frame has begun decodes that frame as a whole 32 KiB, so the frame is lost however valid its data, and the file names `damaged-structure`; split so that the last block is read sooner, the same data decodes whole.
 - A file left shorter than it declares, or empty, or decoded at or after an MSZIP block that failed to decode, names `damaged-structure` among the limits reached.
 
-## A CAB File Whose LZX Folder Refers Back Beyond memory.decoder Keeps The Frames Before It
+## A CAB File's LZX Folder Is Decoded Whole However Far Back Its Matches Refer
 
-- An LZX folder whose window is larger than what remains of `memory.decoder` is decoded holding no more history than remains.
+- An LZX folder is decoded holding its whole window, whatever `memory.decoder` is.
 - How far a match refers back is measured in the window, from the byte it writes to the byte it copies, so an offset larger than the window that copies a recent byte refers back only that far.
-- A match that refers back further than that history ends the folder at the frame that holds it, and its files keep the whole 32 KiB frames decoded before it.
-- A file of that folder left short or empty by this names `decoder` among the limits reached, and the scan is not wholly scanned.
-- A later file of that folder cut short for another reason names that reason, such as `damaged-structure` for a file reaching past the largest file end.
 
-## The Decoder Histories Of A CAB's Folders Are Held Together Within memory.decoder
+## A CAB File's LZX Folders Are Kept Together Within limits.solid-blocks-kept
 
-- An MSZIP folder's 32 KiB history and an LZX folder's history count against `memory.decoder` while the folder is decoded, together with every other such history held at that moment, at every depth.
-- An LZX folder holds the largest power of two of at least 32 KiB and at most its window that fits what remains of `memory.decoder`.
+- An LZX folder is decoded once, to the end of the last of its files that can be scanned, and its files are read from what it decoded.
+- A folder whose decoded bytes, with those of the folders the scan keeps at that moment at every depth, would be more than `limits.solid-blocks-kept` has none of its files scanned; `solid-blocks-kept` is named among the limits reached, and the scan is not wholly scanned.
+- A file of an enclosing folder listed after a nested cabinet whose folder was refused still holds its own bytes.
+
+## The MSZIP Histories Of A CAB's Folders Are Held Together Within memory.decoder
+
+- An MSZIP folder's 32 KiB history counts against `memory.decoder` while the folder is decoded, together with every other such history held at that moment, at every depth; an LZX folder's history does not.
 - A folder whose history does not fit what remains has none of its files scanned; `decoder` is named among the limits reached, and the scan is not wholly scanned.
 - A file of an enclosing folder listed after a nested cabinet whose folder was refused still holds its own bytes.
 - `memory.produced-bytes` does not change which folders are decoded.

@@ -51,7 +51,6 @@ enum Halt {
     Input(InputError),
     InputFailed,
     Malformed,
-    HistoryOutgrown,
 }
 
 impl From<InputHalt> for Halt {
@@ -69,7 +68,6 @@ type Step<T> = Result<T, Halt>;
 enum Ending {
     Going,
     Failed,
-    HistoryOutgrown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,7 +100,6 @@ pub struct LzxFrames<'o> {
     translation_possible: bool,
     window: DecoderHistory,
     window_size: usize,
-    history: usize,
     window_position: usize,
     frame_start: usize,
     frames_decoded: u64,
@@ -130,10 +127,6 @@ impl FolderFrames for LzxFrames<'_> {
                 self.ending = Ending::Failed;
                 Ok(Frame::NoMore)
             }
-            Err(Halt::HistoryOutgrown) => {
-                self.ending = Ending::HistoryOutgrown;
-                Ok(Frame::NoMore)
-            }
         }
     }
 
@@ -148,10 +141,6 @@ impl FolderFrames for LzxFrames<'_> {
     fn repaired(&self) -> bool {
         self.input.data_taken_past_its_end()
     }
-
-    fn history_outgrown(&self) -> bool {
-        self.ending == Ending::HistoryOutgrown
-    }
 }
 
 impl<'o> LzxFrames<'o> {
@@ -159,7 +148,7 @@ impl<'o> LzxFrames<'o> {
         cabinet: Object<'o>,
         blocks: DataBlocks,
         window: LzxWindow,
-        history: DecoderHistory,
+        whole_window: DecoderHistory,
     ) -> Self {
         let main_symbols =
             LITERALS.saturating_add(window.position_slots().saturating_mul(LENGTH_HEADERS));
@@ -173,8 +162,7 @@ impl<'o> LzxFrames<'o> {
             translation_size: 0,
             translation_possible: false,
             window_size: window.bytes(),
-            history: history.len(),
-            window: history,
+            window: whole_window,
             window_position: 0,
             frame_start: 0,
             frames_decoded: 0,
@@ -202,9 +190,6 @@ impl<'o> LzxFrames<'o> {
         let frame_size = self.frame_size()?;
         if frame_size == 0 {
             return Ok(0);
-        }
-        if self.history < FRAME_BYTES {
-            return Err(Halt::HistoryOutgrown);
         }
         let frame_end = self.frame_start.saturating_add(frame_size);
         while self.window_position < frame_end {
@@ -508,9 +493,6 @@ impl<'o> LzxFrames<'o> {
         } else {
             self.window_position.saturating_sub(offset)
         };
-        if self.distance_back_to(from) > self.history {
-            return Err(Halt::HistoryOutgrown);
-        }
         let mut source = from;
         for _ in 0..length {
             let byte = self
@@ -526,20 +508,8 @@ impl<'o> LzxFrames<'o> {
         Ok(())
     }
 
-    fn distance_back_to(&self, from: usize) -> usize {
-        match self
-            .window_position
-            .saturating_add(self.window_size)
-            .saturating_sub(from)
-            .checked_rem(self.window_size)
-        {
-            Some(0) | None => self.window_size,
-            Some(distance) => distance,
-        }
-    }
-
     fn held_at(&self, position: usize) -> usize {
-        position & self.history.saturating_sub(1)
+        position & self.window_size.saturating_sub(1)
     }
 
     fn charge_a_tree(&self, symbols: usize) -> Step<()> {
@@ -632,17 +602,6 @@ fn less_by(previous: u8, delta: u16) -> Step<u8> {
         length = length.saturating_add(LENGTH_MODULUS);
     }
     u8::try_from(length.rem_euclid(LENGTH_BYTE_VALUES)).map_err(|_| Halt::Malformed)
-}
-
-pub fn lzx_history_bytes(window: LzxWindow, largest_history: u64) -> usize {
-    let largest = usize::try_from(largest_history).unwrap_or(usize::MAX);
-    if window.bytes() <= largest {
-        return window.bytes();
-    }
-    largest
-        .checked_ilog2()
-        .and_then(|bits| 1usize.checked_shl(bits))
-        .unwrap_or(0)
 }
 
 const MAIN_TREE_SLOTS: usize = (MAIN_TREE_SYMBOLS - LITERALS) / LENGTH_HEADERS;

@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use debar_image::FoundBy;
 use debar_platform::input::ObjectBytes;
 
@@ -6,14 +8,18 @@ use crate::cabinet::data_blocks::{BlockLayout, DataBlocks, Piece};
 use crate::cabinet::folder_bytes::{
     DecodedFolder, FRAME_BYTES, FolderFrames, StoredFolder, Wanted, cut_to,
 };
-use crate::cabinet::lzx::{LZX_STARTING_WORK, LzxFrames, lzx_history_bytes};
+use crate::cabinet::lzx::{LZX_STARTING_WORK, LzxFrames};
+use crate::cabinet::lzx_window::LzxWindow;
 use crate::cabinet::mszip::MszipFrames;
 use crate::context::{ModuleContext, PartOutcome};
+use crate::decoder_history::DecoderHistory;
+use crate::kept_window::KeptWindow;
 use crate::limits::Limit;
 use crate::module::{
     ContainerEntry, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource,
 };
 use crate::object::Object;
+use crate::solid_blocks::SolidBlockKept;
 
 const LARGEST_FILE_END: u64 = 32_768 * 65_535;
 
@@ -45,9 +51,16 @@ struct Active<'o> {
 enum Decoder<'o> {
     Stored(StoredFolder),
     Mszip(Box<DecodedFolder<MszipFrames<'o>>>),
-    Lzx(Box<DecodedFolder<LzxFrames<'o>>>),
+    Lzx(Box<KeptFolder>),
     NotYetDecoded,
-    HistoryRefused(Limit),
+    Refused(Limit),
+}
+
+struct KeptFolder {
+    unit: Rc<dyn ObjectBytes>,
+    _within_the_solid_blocks: SolidBlockKept,
+    repaired_from: Option<u64>,
+    read_up_to: u64,
 }
 
 enum Step<'o> {
@@ -268,7 +281,10 @@ impl<'o> Walking<'o> {
                 return Ok(Extraction::Empty);
             }
             cabinet.charge_decoded(starting_work(folder.compression))?;
-            let Some(decoder) = decoder_for(cabinet, folder.compression, blocks, context) else {
+            let kept_until = kept_until_of(&self.catalogue, file.folder, room);
+            let Some(decoder) =
+                decoder_for(cabinet, folder.compression, blocks, kept_until, context)?
+            else {
                 return Ok(Extraction::NoFile);
             };
             self.active = Some(Active {
@@ -285,9 +301,9 @@ impl<'o> Walking<'o> {
         Ok(match &mut active.decoder {
             Decoder::Stored(stored) => stored_file(cabinet, stored, offset, length, room, context)?,
             Decoder::Mszip(stream) => decoded_file(stream.as_mut(), offset, length, room, context)?,
-            Decoder::Lzx(stream) => decoded_file(stream.as_mut(), offset, length, room, context)?,
+            Decoder::Lzx(kept) => kept_file(kept, offset, length, room),
             Decoder::NotYetDecoded => Extraction::NotYetDecoded,
-            Decoder::HistoryRefused(limit) => Extraction::Lost(*limit),
+            Decoder::Refused(limit) => Extraction::Lost(*limit),
         })
     }
 
@@ -320,37 +336,85 @@ fn decoder_for<'o>(
     cabinet: &Object<'o>,
     compression: Compression,
     blocks: DataBlocks,
+    kept_until: u64,
     context: &ModuleContext,
-) -> Option<Decoder<'o>> {
-    let history_of = |bytes| context.history(bytes);
-    Some(match compression {
+) -> Result<Option<Decoder<'o>>, ModuleError> {
+    Ok(Some(match compression {
         Compression::Stored => Decoder::Stored(StoredFolder::new(blocks)),
-        Compression::Mszip => match history_of(FRAME_BYTES) {
+        Compression::Mszip => match context.history(FRAME_BYTES) {
             Ok(window) => Decoder::Mszip(Box::new(DecodedFolder::new(MszipFrames::new(
                 cabinet.clone(),
                 blocks,
                 window,
             )))),
-            Err(limit) => Decoder::HistoryRefused(limit),
+            Err(limit) => Decoder::Refused(limit),
         },
-        Compression::Lzx(window) => {
-            let history = lzx_history_bytes(window, context.decoder_history_left());
-            if history < FRAME_BYTES {
-                return Some(Decoder::HistoryRefused(Limit::LargestDecoderHistory));
-            }
-            match history_of(history) {
-                Ok(history) => Decoder::Lzx(Box::new(DecodedFolder::new(LzxFrames::new(
-                    cabinet.clone(),
-                    blocks,
-                    window,
-                    history,
-                )))),
-                Err(limit) => Decoder::HistoryRefused(limit),
+        Compression::Lzx(window) => lzx_folder_kept(cabinet, blocks, window, kept_until, context)?,
+        Compression::Quantum => Decoder::NotYetDecoded,
+        Compression::Unreadable => return Ok(None),
+    }))
+}
+
+fn lzx_folder_kept<'o>(
+    cabinet: &Object<'o>,
+    blocks: DataBlocks,
+    window: LzxWindow,
+    kept_until: u64,
+    context: &ModuleContext,
+) -> Result<Decoder<'o>, ModuleError> {
+    let whole_window = match DecoderHistory::held_alone(window.bytes()) {
+        Ok(whole_window) => whole_window,
+        Err(limit) => return Ok(Decoder::Refused(limit)),
+    };
+    let mut folder = DecodedFolder::new(LzxFrames::new(
+        cabinet.clone(),
+        blocks,
+        window,
+        whole_window,
+    ));
+    let mut solid_block = context.keep_a_solid_block();
+    let mut production = context.produce()?;
+    let mut not_kept = None;
+    folder.emitted(kept_until, &mut |bytes| {
+        if let Err(limit) = solid_block.grow(bytes.length()) {
+            not_kept = Some(Err(limit));
+            return Ok(Wanted::Enough);
+        }
+        match production.write(bytes) {
+            Ok(()) => Ok(Wanted::More),
+            Err(error) => {
+                not_kept = Some(Ok(error));
+                Ok(Wanted::Enough)
             }
         }
-        Compression::Quantum => Decoder::NotYetDecoded,
-        Compression::Unreadable => return None,
-    })
+    })?;
+    match not_kept {
+        Some(Ok(error)) => return Err(error.into()),
+        Some(Err(limit)) => return Ok(Decoder::Refused(limit)),
+        None => {}
+    }
+    Ok(Decoder::Lzx(Box::new(KeptFolder {
+        unit: production.finished(),
+        _within_the_solid_blocks: solid_block,
+        repaired_from: folder.repaired_from(),
+        read_up_to: folder.read_up_to(),
+    })))
+}
+
+fn kept_until_of(catalogue: &Catalogue, folder: u16, room: u64) -> u64 {
+    catalogue
+        .files
+        .iter()
+        .filter(|file| file.folder == folder && u64::from(file.offset) <= LARGEST_FILE_END)
+        .map(|file| {
+            let offset = u64::from(file.offset);
+            let scanned = u64::from(file.length)
+                .min(room)
+                .min(LARGEST_FILE_END.saturating_sub(offset));
+            offset.saturating_add(scanned)
+        })
+        .max()
+        .unwrap_or(0)
 }
 
 impl Decoder<'_> {
@@ -358,8 +422,7 @@ impl Decoder<'_> {
         match self {
             Self::Stored(stored) => stored.at(),
             Self::Mszip(stream) => stream.at(),
-            Self::Lzx(stream) => stream.at(),
-            Self::NotYetDecoded | Self::HistoryRefused(_) => 0,
+            Self::Lzx(_) | Self::NotYetDecoded | Self::Refused(_) => 0,
         }
     }
 
@@ -367,8 +430,8 @@ impl Decoder<'_> {
         match self {
             Self::Stored(stored) => stored.read_up_to(),
             Self::Mszip(stream) => stream.read_up_to(),
-            Self::Lzx(stream) => stream.read_up_to(),
-            Self::NotYetDecoded | Self::HistoryRefused(_) => 0,
+            Self::Lzx(kept) => kept.read_up_to,
+            Self::NotYetDecoded | Self::Refused(_) => 0,
         }
     }
 }
@@ -436,7 +499,7 @@ fn decoded_file<'o>(
     context: &ModuleContext,
 ) -> Result<Extraction<'o>, ModuleError> {
     if !stream.reached(offset)? {
-        return Ok(Extraction::Lost(folder_ended_by(stream)));
+        return Ok(Extraction::Lost(Limit::DamagedStructure));
     }
     let wanted = length.min(room.saturating_add(1));
     let mut production = context.produce()?;
@@ -470,20 +533,36 @@ fn decoded_file<'o>(
         cut: emitted > room,
     };
     if output.length == 0 {
-        return Ok(Extraction::Lost(folder_ended_by(stream)));
+        return Ok(Extraction::Lost(Limit::DamagedStructure));
     }
     Ok(Extraction::Bytes {
         bytes: PartBytes::Kept(production.finished()),
-        short_by: (!output.whole).then(|| folder_ended_by(stream)),
+        short_by: (!output.whole).then_some(Limit::DamagedStructure),
         cut: output.cut,
     })
 }
 
-fn folder_ended_by(stream: &DecodedFolder<impl FolderFrames>) -> Limit {
-    if stream.history_outgrown() {
-        Limit::LargestDecoderHistory
-    } else {
-        Limit::DamagedStructure
+fn kept_file<'o>(kept: &KeptFolder, offset: u64, length: u64, room: u64) -> Extraction<'o> {
+    let wanted = length.min(room.saturating_add(1));
+    let emitted = kept.unit.length().saturating_sub(offset).min(wanted);
+    let output = Output {
+        length: emitted.min(room),
+        whole: emitted >= wanted
+            && kept
+                .repaired_from
+                .is_none_or(|from| from >= offset.saturating_add(emitted)),
+        cut: emitted > room,
+    };
+    if output.length == 0 {
+        return Extraction::Lost(Limit::DamagedStructure);
+    }
+    match KeptWindow::of(&kept.unit, offset, output.length) {
+        Some(window) => Extraction::Bytes {
+            bytes: PartBytes::Kept(Rc::new(window)),
+            short_by: (!output.whole).then_some(Limit::DamagedStructure),
+            cut: output.cut,
+        },
+        None => Extraction::Lost(Limit::DamagedStructure),
     }
 }
 

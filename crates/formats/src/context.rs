@@ -467,12 +467,6 @@ impl<'s> ModuleContext<'s> {
         )
     }
 
-    #[must_use]
-    pub(crate) fn decoder_history_left(&self) -> u64 {
-        self.largest_decoder_history
-            .saturating_sub(self.decoder_history_held.bytes())
-    }
-
     pub fn hold(&self, bytes: Vec<u8>) -> Result<HeldBytes, Vec<u8>> {
         if !self.room_made_for(ObjectBytes::length(bytes.as_slice())) {
             return Err(bytes);
