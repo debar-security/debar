@@ -135,11 +135,11 @@ fn search_expressions<'m>(
         WholeObject::Held(_) => Vec::new(),
     };
     for (index, trigger) in plug_ins.expression_triggers().enumerate() {
-        if work.ran_out() {
-            return Ok(());
-        }
         if !armed_to_run(trigger, state) {
             continue;
+        }
+        if work.ran_out() {
+            return Ok(());
         }
         let Some(record) = expression_to_search(
             group,
