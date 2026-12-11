@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use crate::html::script_tokens::{NameId, ScopeId};
 
@@ -15,7 +15,7 @@ pub enum Declaring {
 }
 
 pub struct Scope {
-    names: HashMap<NameId, Option<u32>>,
+    names: BTreeMap<NameId, Option<u32>>,
     parent: Option<ScopeId>,
     pub declaring: Declaring,
     pub after_a_dot: bool,
@@ -26,7 +26,7 @@ pub struct Scope {
 impl Scope {
     fn new(parent: Option<ScopeId>, declaring: Declaring) -> Self {
         Self {
-            names: HashMap::new(),
+            names: BTreeMap::new(),
             parent,
             declaring,
             after_a_dot: false,
