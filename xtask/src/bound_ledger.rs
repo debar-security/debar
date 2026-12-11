@@ -586,7 +586,7 @@ pub const LEDGER: [RecordedBound; 114] = [
         },
     },
     RecordedBound {
-        path: "crates/formats/src/xz/unpacked.rs",
+        path: "crates/formats/src/filtered_history.rs",
         name: "LARGEST_DELTA_DISTANCE",
         basis: Basis::Format {
             fact: "an xz delta filter's distance is its one property byte plus one, so at most 256",

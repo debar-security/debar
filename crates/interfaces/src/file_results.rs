@@ -468,6 +468,7 @@ fn setting_bounding(limit: Limit) -> Option<String> {
         Limit::ExtraSize => SettingId::ExtraSize,
         Limit::ExtraFiles => SettingId::ExtraFiles,
         Limit::AddedScanTime => SettingId::AddedScanTime,
+        Limit::LargestSolidBlocks => SettingId::SolidBlocksKept,
         Limit::SectionHashBytesPerObjectByte => SettingId::SectionHashBytesPerObjectByte,
         Limit::IconGroupEntries => SettingId::IconGroupEntries,
         Limit::RtfObjectDataDepth => SettingId::RtfObjectDataDepth,

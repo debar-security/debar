@@ -1,8 +1,9 @@
 use debar_platform::input::InputError;
 
+use crate::byte_store::Production;
 use crate::object::Object;
 use crate::pulled::{Pull, Reading};
-use crate::seven_zip::coder_bytes::{CoderBytes, CoderSource};
+use crate::seven_zip::coder_bytes::{CoderBytes, CoderHistory, CoderSource};
 use crate::seven_zip::folder::{Decoding, Folder, FourStreamPlan, Plan};
 use crate::seven_zip::four_streams::{FourStreamBytes, FourStreamSource, SubStream};
 
@@ -73,6 +74,7 @@ impl FolderSource {
             packed: *packs.first()?,
             length,
             largest_history,
+            history: CoderHistory::ReadBackFromTheFolder,
         }))
     }
 
@@ -120,6 +122,7 @@ impl FolderSource {
             },
             length,
             largest_history: 0,
+            history: CoderHistory::HeldInMemory,
         })
     }
 
@@ -185,6 +188,19 @@ impl<'o> FolderBytes<'o> {
         match self {
             Self::OneCoder(bytes) => bytes.only_zeros_left(),
             Self::FourStreams(bytes) => bytes.only_zeros_left(),
+        }
+    }
+}
+
+impl FolderBytes<'_> {
+    pub fn pull_reading_back(
+        &mut self,
+        into: &mut Vec<u8>,
+        kept: &dyn Production,
+    ) -> Result<bool, InputError> {
+        match self {
+            Self::OneCoder(bytes) => bytes.pull_reading_back(into, Some(kept)),
+            Self::FourStreams(bytes) => bytes.pull(into),
         }
     }
 }

@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use acceptance::produced_bytes::seen_by_signatures;
+use acceptance::produced_bytes::{seen_by_signatures, seen_by_signatures_with};
 use acceptance::seven_zip_archive::{
     Archive, Branches, Entry, Folder, Kind, Method, PPMD_MEMORY, branch_filtered, crc32,
     seven_zip_archive, split_by_bcj2, stored_lzma2,
@@ -654,6 +654,72 @@ fn failed_streams_of_a_bcj2_folder(
     Ok(())
 }
 
+fn damage_after_the_last_listed_file(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+) -> Outcome<()> {
+    const UNLISTED_BYTES: usize = 256 * 1024;
+    const DECODED_OF_THE_UNLISTED: usize = 200 * 1024;
+    let [first, second, _] = x86_files();
+    let unlisted = random_bytes(UNLISTED_BYTES, 0x7a5e);
+    let cut_in_the_unlisted = first
+        .len()
+        .saturating_add(second.len())
+        .saturating_add(DECODED_OF_THE_UNLISTED);
+    let method = Method::Lzma2Stored {
+        cut_after: Some(cut_in_the_unlisted),
+    };
+    let listed_two = |folder: Folder| {
+        Archive::new(
+            &[folder],
+            vec![
+                Entry::file("a.txt", &first, 0),
+                Entry::file("b.txt", &second, 0),
+            ],
+        )
+        .with_unlisted_bytes_after(0, &unlisted)
+        .without_file_checks()
+    };
+    let unconverted = branch_filtered(
+        Branches::X86,
+        &[first.as_slice(), second.as_slice(), unlisted.as_slice()].concat(),
+    )?;
+    let second_unconverted = unconverted
+        .get(first.len()..first.len().saturating_add(second.len()))
+        .ok_or_else(|| missing("the second file as filtered"))?;
+    for (layout, folder, second_as_scanned) in [
+        (
+            "a folder damaged after its last listed file",
+            Folder::of(method),
+            second.as_slice(),
+        ),
+        (
+            "an x86-filtered folder damaged after its last listed file",
+            Folder::with_branches(method, Branches::X86),
+            second_unconverted,
+        ),
+    ] {
+        let found = objects(
+            directory,
+            image,
+            &seven_zip_archive(&listed_two(folder))?.bytes,
+            &[],
+        )?;
+        assert_eq!(
+            member_hashes(&found)?,
+            [sha256(second_as_scanned)],
+            "{requirement}: {layout}"
+        );
+        assert_eq!(
+            limits(archive_object(&found)?),
+            Some(&json!(["damaged-structure"])),
+            "{requirement}: {layout}"
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn a_7z_folder_that_fails_to_decode_has_its_first_file_unscanned_and_the_rest_cut_from_what_was_decoded()
 -> Outcome<()> {
@@ -743,6 +809,7 @@ fn a_7z_folder_that_fails_to_decode_has_its_first_file_unscanned_and_the_rest_cu
     a_failed_check_in_native_mode(REQUIREMENT, &directory, &compiled.image)?;
     a_ppmd_stream_with_bytes_after_it(REQUIREMENT, &directory, &compiled.image)?;
     failed_streams_of_a_bcj2_folder(REQUIREMENT, &directory, &compiled.image)?;
+    damage_after_the_last_listed_file(REQUIREMENT, &directory, &compiled.image)?;
     assert_eq!(
         stored_lzma2(b"x", None).last(),
         Some(&0),
@@ -1447,6 +1514,72 @@ fn a_7z_folder_compressed_with_ppmd_or_split_into_four_streams_by_bcj2_has_its_f
             ),
             layout,
         )?;
+    }
+    Ok(())
+}
+
+const FAR_REPEATED_BYTES: usize = 64 * 1024;
+const BETWEEN_THE_REPEATS: usize = 1536 * 1024;
+
+fn random_bytes(count: usize, seed: u64) -> Vec<u8> {
+    let mut state = seed;
+    (0..count)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state.to_le_bytes()[0]
+        })
+        .collect()
+}
+
+fn repeated_far_back() -> Vec<u8> {
+    let repeated = random_bytes(FAR_REPEATED_BYTES, 0x9E37_79B9_7F4A_7C15);
+    let mut contents = repeated.clone();
+    contents.extend(random_bytes(BETWEEN_THE_REPEATS, 0x2545_F491_4F6C_DD1D));
+    contents.extend_from_slice(&repeated);
+    contents.extend_from_slice(b"MEMBERBODY");
+    contents
+}
+
+#[test]
+fn a_7z_folder_compressed_with_lzma_or_lzma2_is_decoded_whole_however_far_back_its_matches_refer()
+-> Outcome<()> {
+    const REQUIREMENT: &str = "A 7z Folder Compressed With LZMA Or LZMA2 Is Decoded Whole However Far Back Its Matches Refer";
+    let (directory, compiled) = databases("seven-zip-far-back", "")?;
+    let contents = repeated_far_back();
+    for folder in [
+        Folder::of(Method::Lzma),
+        Folder::with_branches(Method::Lzma, Branches::X86),
+        Folder::with_branches(Method::Lzma, Branches::Arm),
+    ] {
+        let archive = Archive::new(&[folder], vec![Entry::file("far", &contents, 0)]);
+        let input = directory.join("far-back.7z");
+        write_file(&input, &seven_zip_archive(&archive)?.bytes)?;
+        for settings in [
+            &["--memory.decoder=1MiB"][..],
+            &["--memory.decoder=1MiB", "--memory.produced-bytes=0B"],
+        ] {
+            let seen = seen_by_signatures_with(&compiled.image, &input, settings)?;
+            let matched: Vec<(&Value, &Value)> = seen
+                .iter()
+                .filter(|line| line["depth"] == 1 && line["sight"] == "matched")
+                .map(|line| (&line["length"], &line["reads"][0]["sha256"]))
+                .collect();
+            assert_eq!(
+                matched.first().copied(),
+                Some((&json!(contents.len()), &json!(sha256(&contents)))),
+                "{REQUIREMENT}: {folder:?} {settings:?}"
+            );
+            let [.., report, ending] = seen.as_slice() else {
+                return Err(missing("report of the scan"));
+            };
+            assert_eq!(
+                (&report["limits"], &ending["ending"]),
+                (&json!([]), &json!("complete")),
+                "{REQUIREMENT}: {folder:?} {settings:?}"
+            );
+        }
     }
     Ok(())
 }

@@ -27,6 +27,7 @@ pub const DEFAULT_MOST_PRODUCED_BYTES_HELD: u64 = 16 * MEBIBYTE;
 pub const DEFAULT_MOST_SIGNATURE_TRUST_MEMORY: u64 = 256 * 1024;
 pub const DEFAULT_LARGEST_DECODER_HISTORY: u64 = 64 * MEBIBYTE;
 pub const LARGEST_DECODER_HISTORY_TAKEN: u64 = 1024 * MEBIBYTE;
+pub const DEFAULT_LARGEST_SOLID_BLOCKS: u64 = 2 * 1024 * MEBIBYTE;
 pub const DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS: u64 = 100_000;
 pub const DEFAULT_READS_OF_EACH_COUNTED_BYTE: u64 = 8;
 pub const DEFAULT_MOST_EXTRA_BYTES_HELD: u64 = 4 * MEBIBYTE;
@@ -137,6 +138,7 @@ pub struct Limits {
     pub most_signature_trust_memory: Option<u64>,
     pub spill_space: SpillSpace,
     pub largest_decoder_history: u64,
+    pub largest_solid_blocks: Option<u64>,
     pub most_uncounted_module_outputs: u64,
     pub reads_of_each_counted_byte: u64,
     pub largest_vba_module: Option<u64>,
@@ -183,6 +185,7 @@ impl Default for Limits {
             most_signature_trust_memory: Some(DEFAULT_MOST_SIGNATURE_TRUST_MEMORY),
             spill_space: SpillSpace::OneScansWorstCase,
             largest_decoder_history: DEFAULT_LARGEST_DECODER_HISTORY,
+            largest_solid_blocks: Some(DEFAULT_LARGEST_SOLID_BLOCKS),
             most_uncounted_module_outputs: DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS,
             reads_of_each_counted_byte: DEFAULT_READS_OF_EACH_COUNTED_BYTE,
             largest_vba_module: Some(DEFAULT_LARGEST_VBA_MODULE),
@@ -286,7 +289,8 @@ impl<'s> ScanSettings<'s> {
         limits
             .largest_scan?
             .checked_add(views)?
-            .checked_add(written_past_limits)
+            .checked_add(written_past_limits)?
+            .checked_add(limits.largest_solid_blocks?)
     }
 
     pub(crate) fn hashes(&self) -> HashSettings<'s> {

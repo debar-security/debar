@@ -3,8 +3,13 @@ use debar_platform::input::{InputError, ObjectBytes};
 use lzma_rust2::FilterConfig;
 use lzma_rust2::filter::StreamFilter;
 
+use crate::branch_checkpoints::{BranchCheckpoints, SequentialBranches, SequentialConversion};
+use crate::branch_conversion::{BranchesConverted, LocalBranches};
+use crate::byte_store::Production;
 use crate::filter_chain::FilterChain;
+use crate::filtered_history::{FilterUndone, FilteredOutputKept};
 use crate::lzma_decoder::{LzmaBounds, LzmaDecoder, LzmaProperties, LzmaStop};
+use crate::lzma_history::{OutputKept, RECENT_OUTPUT_BYTES};
 use crate::lzma2_decoder::{Lzma2Decoder, Lzma2Stop};
 use crate::object::Object;
 use crate::pulled::{Pull, Reading};
@@ -24,6 +29,13 @@ pub struct CoderSource {
     pub packed: PackedStream,
     pub length: u64,
     pub largest_history: u64,
+    pub history: CoderHistory,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CoderHistory {
+    ReadBackFromTheFolder,
+    HeldInMemory,
 }
 
 pub struct CoderBytes<'o> {
@@ -36,6 +48,7 @@ pub struct CoderBytes<'o> {
     input_taken: usize,
     coder: Coder<'o>,
     branches: Option<FilterChain>,
+    undone: Option<FilterUndone>,
     length: u64,
     decoded: u64,
     ending: Ending,
@@ -64,7 +77,35 @@ enum Decompressed {
 
 impl CoderSource {
     fn history_window(self) -> u64 {
-        self.length.min(self.largest_history).max(SMALLEST_HISTORY)
+        let held = match self.history {
+            CoderHistory::ReadBackFromTheFolder => RECENT_OUTPUT_BYTES,
+            CoderHistory::HeldInMemory => self.largest_history,
+        };
+        self.length.min(held).max(SMALLEST_HISTORY)
+    }
+
+    fn undone(self) -> Option<FilterUndone> {
+        if self.history != CoderHistory::ReadBackFromTheFolder {
+            return None;
+        }
+        let dictionary = match self.main? {
+            MainCoder::Lzma { dictionary, .. } | MainCoder::Lzma2 { dictionary } => dictionary,
+            MainCoder::Copy | MainCoder::Ppmd { .. } => return None,
+        };
+        Some(match self.branches {
+            None => FilterUndone::NoFilter,
+            Some(BranchFilter::X86) => FilterUndone::SequentialBranches(BranchCheckpoints::new(
+                SequentialConversion {
+                    branches: SequentialBranches::X86,
+                    start: 0,
+                },
+                dictionary,
+            )),
+            Some(BranchFilter::Arm) => FilterUndone::Branches(BranchesConverted {
+                branches: LocalBranches::Arm,
+                start: 0,
+            }),
+        })
     }
 }
 
@@ -105,6 +146,7 @@ impl<'o> CoderBytes<'o> {
             ending,
             coder,
             branches,
+            undone: source.undone(),
             length: source.length,
             decoded: 0,
             ended_short: false,
@@ -127,7 +169,11 @@ impl<'o> CoderBytes<'o> {
             .then(|| self.length.saturating_sub(self.decoded))
     }
 
-    fn next_decoded(&mut self, piece: &mut Vec<u8>) -> Result<(), InputError> {
+    fn next_decoded(
+        &mut self,
+        piece: &mut Vec<u8>,
+        kept: Option<&dyn Production>,
+    ) -> Result<(), InputError> {
         let wanted = usize::try_from(self.length.saturating_sub(self.decoded))
             .unwrap_or(usize::MAX)
             .min(PIECE_BYTES);
@@ -140,7 +186,7 @@ impl<'o> CoderBytes<'o> {
         }
         match self.coder {
             Coder::Copy => self.copied(piece, wanted)?,
-            Coder::Lzma(_) | Coder::Lzma2(_) => self.decompressed(piece, wanted)?,
+            Coder::Lzma(_) | Coder::Lzma2(_) => self.decompressed(piece, wanted, kept)?,
             Coder::PpmdUnstarted { .. } | Coder::Ppmd(_) => self.ppmd_decoded(piece, wanted)?,
             Coder::Done => self.ending = Ending::Failed,
         }
@@ -162,20 +208,42 @@ impl<'o> CoderBytes<'o> {
         Ok(())
     }
 
-    fn decompressed(&mut self, piece: &mut Vec<u8>, wanted: usize) -> Result<(), InputError> {
+    fn decompressed(
+        &mut self,
+        piece: &mut Vec<u8>,
+        wanted: usize,
+        kept: Option<&dyn Production>,
+    ) -> Result<(), InputError> {
         if self.input_taken >= self.input.len() || std::mem::take(&mut self.input_short) {
             self.refill()?;
         }
         let input = self.input.get(self.input_taken..).unwrap_or_default();
         let room = if wanted == 0 { 1 } else { wanted };
         piece.clear();
+        let work = self.archive.work();
+        let mut earlier = kept
+            .zip(self.undone.as_ref())
+            .map(|(kept, filter)| FilteredOutputKept {
+                kept: OutputKept {
+                    kept_so_far: kept,
+                    output_starts_at: 0,
+                    work: &work,
+                },
+                filter,
+            });
         let (consumed, decompressed) = match &mut self.coder {
             Coder::Lzma(decoder) => {
-                let step = decoder.decode(input, piece, room);
+                let step = match &mut earlier {
+                    Some(earlier) => decoder.decode_reading_back(input, piece, room, earlier)?,
+                    None => decoder.decode(input, piece, room),
+                };
                 (step.consumed, lzma_step(step.stop))
             }
             Coder::Lzma2(decoder) => {
-                let step = decoder.decode(input, piece, room);
+                let step = match &mut earlier {
+                    Some(earlier) => decoder.decode_reading_back(input, piece, room, earlier)?,
+                    None => decoder.decode(input, piece, room),
+                };
                 for _ in 0..step.chunks_begun {
                     self.archive
                         .work()
@@ -282,7 +350,7 @@ impl CoderBytes<'_> {
     fn settle_the_end(&mut self) -> Result<(), InputError> {
         if matches!(self.coder, Coder::Lzma2(_)) {
             let mut beyond_the_length = Vec::new();
-            return self.decompressed(&mut beyond_the_length, 0);
+            return self.decompressed(&mut beyond_the_length, 0, None);
         }
         if matches!(self.coder, Coder::PpmdUnstarted { .. } | Coder::Ppmd(_)) {
             let mut beyond_the_length = Vec::new();
@@ -357,12 +425,22 @@ const fn lzma2_step(stop: Lzma2Stop) -> Decompressed {
 
 impl Pull for CoderBytes<'_> {
     fn pull(&mut self, into: &mut Vec<u8>) -> Result<bool, InputError> {
+        self.pull_reading_back(into, None)
+    }
+}
+
+impl CoderBytes<'_> {
+    pub fn pull_reading_back(
+        &mut self,
+        into: &mut Vec<u8>,
+        kept: Option<&dyn Production>,
+    ) -> Result<bool, InputError> {
         if self.finished() {
             return Ok(false);
         }
         let mut piece = Vec::new();
         while piece.is_empty() && self.decoded < self.length && !self.finished() {
-            self.next_decoded(&mut piece)?;
+            self.next_decoded(&mut piece, kept)?;
         }
         self.decoded = self.decoded.saturating_add(piece.as_slice().length());
         while self.decoded >= self.length && self.ending == Ending::Going {
@@ -379,6 +457,9 @@ impl Pull for CoderBytes<'_> {
                 branches.finish(into);
             }
             self.filtered_to_the_end = true;
+        }
+        if let Some(FilterUndone::SequentialBranches(checkpoints)) = &mut self.undone {
+            checkpoints.observe(into.get(before..).unwrap_or_default());
         }
         let made = into.len().saturating_sub(before);
         Ok(made > 0 || !self.finished())

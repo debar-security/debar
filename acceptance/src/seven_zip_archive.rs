@@ -135,6 +135,7 @@ pub struct Archive {
     pub folder_checks: Vec<(usize, u32)>,
     pub header_declared_beyond: u64,
     pub packed_padding: Vec<(usize, usize)>,
+    pub unlisted: Vec<(usize, Vec<u8>)>,
 }
 
 impl Archive {
@@ -152,12 +153,19 @@ impl Archive {
             folder_checks: Vec::new(),
             header_declared_beyond: 0,
             packed_padding: Vec::new(),
+            unlisted: Vec::new(),
         }
     }
 
     #[must_use]
     pub fn padding_folder(mut self, folder: usize, bytes: usize) -> Self {
         self.packed_padding.push((folder, bytes));
+        self
+    }
+
+    #[must_use]
+    pub fn with_unlisted_bytes_after(mut self, folder: usize, bytes: &[u8]) -> Self {
+        self.unlisted.push((folder, bytes.to_vec()));
         self
     }
 
@@ -242,7 +250,16 @@ pub fn seven_zip_archive(archive: &Archive) -> io::Result<Written> {
     let mut streams = Vec::new();
     let mut coded = Vec::new();
     for (index, (folder, files)) in archive.folders.iter().zip(&folder_contents).enumerate() {
-        let mut coded_folder = coded_folder(*folder, &files.concat())?;
+        let unlisted = archive
+            .unlisted
+            .iter()
+            .find(|(holding, _)| *holding == index)
+            .map(|(_, bytes)| bytes.as_slice());
+        let mut coded_folder = coded_folder(
+            *folder,
+            &[files.concat().as_slice(), unlisted.unwrap_or_default()].concat(),
+        )?;
+        coded_folder.unused_stream = unlisted.is_some();
         if let Some((_, declared)) = archive
             .declared_unpacked
             .iter()

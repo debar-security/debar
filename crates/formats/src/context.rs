@@ -11,6 +11,7 @@ use crate::decoder_history::{DecoderHistory, DecoderHistoryHeld};
 use crate::held_bytes::{ChargedRoom, HeldBytes, ProducedBytesHeld, SignatureTrustMemory};
 use crate::limits::{Limit, Reached, Room};
 use crate::scan_room::ScanRoom;
+use crate::solid_blocks::{SolidBlockKept, SolidBlocksKept};
 
 pub const LARGEST_OBJECT_LEFT_UNSCANNED: u64 = 5;
 
@@ -41,6 +42,7 @@ pub struct ModuleContext<'s> {
     produced_bytes_held: ProducedBytesHeld,
     signature_trust: Option<Rc<SignatureTrust>>,
     decoder_history_held: DecoderHistoryHeld,
+    solid_blocks_kept: Option<&'s SolidBlocksKept>,
     store: Option<&'s dyn ByteStore>,
     store_beyond_the_reference: Option<&'s dyn ByteStore>,
     work_beyond_the_reference: Option<&'s dyn WorkBeyondTheReference>,
@@ -152,6 +154,7 @@ impl<'s> ModuleContext<'s> {
             produced_bytes_held: produced_bytes_held.clone(),
             signature_trust: None,
             decoder_history_held: decoder_history_held.clone(),
+            solid_blocks_kept: None,
             store: None,
             store_beyond_the_reference: None,
             work_beyond_the_reference: None,
@@ -213,6 +216,20 @@ impl<'s> ModuleContext<'s> {
     pub fn work_beyond_the_reference(&self) -> Option<WorkMeter> {
         self.work_beyond_the_reference
             .map(WorkBeyondTheReference::meter)
+    }
+
+    #[must_use]
+    pub const fn keeping_solid_blocks_within(
+        mut self,
+        solid_blocks_kept: &'s SolidBlocksKept,
+    ) -> Self {
+        self.solid_blocks_kept = Some(solid_blocks_kept);
+        self
+    }
+
+    pub(crate) fn keep_a_solid_block(&self) -> SolidBlockKept {
+        self.solid_blocks_kept
+            .map_or_else(|| SolidBlocksKept::default().keep(), SolidBlocksKept::keep)
     }
 
     #[must_use]

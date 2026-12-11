@@ -166,15 +166,20 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 - It is independent of `memory.produced-bytes`.
 - It takes no `unbounded`, and a value over 1 GiB is refused.
 
-## memory.decoder Bounds The History A 7z Folder Is Decoded With And The 7z Header Read
+## memory.decoder Bounds The 7z Header Read And The Memory A PPMd Or BCJ2 Folder Is Decoded With
 
-- A folder keeps the history its content needs, up to the smaller of its declared size and this setting.
-- Content that refers back further than this is decoded only up to that reference; files that end beyond it are not scanned, `decoder` is named among the limits reached, and the scan is not wholly scanned.
+- A BCJ2 folder whose main stream refers back further than this is decoded only up to that reference; files that end beyond it are not scanned, `decoder` is named among the limits reached, and the scan is not wholly scanned.
 - An archive whose header, stored or decoded, is larger than this has no entry tested or scanned; `decoder` is named among the limits reached, and the scan is not wholly scanned.
 - A PPMd folder declaring 1 GiB or less whose model needs more memory than this, and no more than 1 GiB, has none of its files scanned; `decoder` is named among the limits reached, and the scan is not wholly scanned.
 - A BCJ2 folder declaring 1 GiB or less whose PPMd models each need no more than 1 GiB, and together need more memory than this, has none of its files scanned; `decoder` is named among the limits reached, and the scan is not wholly scanned.
 - A BCJ2 folder whose conversion writes over more of its own main stream than this is decoded only up to that point; `decoder` is named among the limits reached, and the scan is not wholly scanned.
 - A BCJ2 folder whose conversion fails and whose main stream then refers back further than this is decoded only up to that reference, and its first file is not scanned; `damaged-structure` and `decoder` are both named among the limits reached.
+
+## limits.solid-blocks-kept Bounds The Decoded Solid Blocks A Scan Keeps Together
+
+- A 7z folder is decoded once, to its end, and kept in the content the scan keeps to the end of the last of its files that can be scanned.
+- A folder whose kept bytes, with those of the folders the scan keeps at that moment at every depth, would be more than this is not decoded; its files are not scanned, `solid-blocks-kept` is named among the limits reached, and the scan is not wholly scanned.
+- Its default is 2 GiB, and left at its default it is `unbounded` while `limits.scan-size` is; it takes `unbounded`.
 
 ## image.largest-copied Bounds The Image Copied Before It Is Mapped
 

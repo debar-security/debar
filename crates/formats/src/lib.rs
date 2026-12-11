@@ -2,6 +2,8 @@
 
 mod arj_main_header;
 mod authenticode;
+mod branch_checkpoints;
+mod branch_conversion;
 mod byte_store;
 mod byte_stream;
 mod bzip2;
@@ -17,11 +19,13 @@ mod deflate_decoder;
 mod executable_layout;
 mod facts;
 mod filter_chain;
+mod filtered_history;
 mod flash;
 mod gzip;
 mod held_bytes;
 mod html;
 mod inflater;
+mod kept_window;
 mod limits;
 mod little_endian;
 mod lzma2_decoder;
@@ -43,6 +47,7 @@ mod rtf;
 mod scan_room;
 mod seven_zip;
 mod signature_program;
+mod solid_blocks;
 mod tar;
 mod upx_packed_executables;
 mod windows_executable_sections;
@@ -98,6 +103,7 @@ pub use signature_program::{
     ProgramBounds, ProgramFault, ProgramLimit, ProgramRun, RunEnd, SUBSIGNATURE_FACTS,
     ScanTimeCharge, TriggerFacts, run_program, run_program_charged,
 };
+pub use solid_blocks::SolidBlocksKept;
 pub use tar::{TAR_ARCHIVES, TarArchives};
 pub use upx_packed_executables::{UPX_PACKED_EXECUTABLES, UpxPackedExecutables};
 pub use windows_executable_sections::{WINDOWS_EXECUTABLE_SECTIONS, WindowsExecutableSections};
