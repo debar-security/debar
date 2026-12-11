@@ -12,3 +12,7 @@ slow-timeout = { period = "120s" }
 [[profile.default.overrides]]
 filter = "package(acceptance) & binary(start_and_memory_lazyspec) & (test(opening_a_newer_image) | test(holding_a_newer_image))"
 success-output = "immediate"
+
+[[profile.default.overrides]]
+filter = "package(acceptance) & binary(scan_speed_lazyspec)"
+success-output = "immediate"

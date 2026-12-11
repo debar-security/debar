@@ -588,10 +588,15 @@ fn peak_heap_of(profile: &Path) -> Outcome<u64> {
 
 pub(crate) const STRING_ROUTINES_FIXED_ON_X86_64: &str = "glibc.cpu.hwcaps=-AVX,-AVX2,-AVX512F,-AVX512VL,-AVX512BW,-ERMS,-FSRM:glibc.cpu.x86_rep_movsb_threshold=0xffffffffffffffff:glibc.cpu.x86_rep_stosb_threshold=0xffffffffffffffff:glibc.cpu.x86_non_temporal_threshold=0xfffffffffffffff:glibc.cpu.x86_memset_non_temporal_threshold=0xffffffffffffffff:glibc.cpu.x86_data_cache_size=0x8000:glibc.cpu.x86_shared_cache_size=0x800000";
 
+pub(crate) const SEARCH_PATH_OF_A_COUNTED_RUN: &str = "/usr/bin:/bin";
+
 #[must_use]
 pub fn instruction_counter(tool: &str) -> Command {
     let mut valgrind = Command::new("valgrind");
-    valgrind.arg(format!("--tool={tool}"));
+    valgrind
+        .env_clear()
+        .env("PATH", SEARCH_PATH_OF_A_COUNTED_RUN)
+        .arg(format!("--tool={tool}"));
     if cfg!(target_arch = "x86_64") {
         valgrind.env("GLIBC_TUNABLES", STRING_ROUTINES_FIXED_ON_X86_64);
     }
