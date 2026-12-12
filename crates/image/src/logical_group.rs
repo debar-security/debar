@@ -566,6 +566,16 @@ impl<'m> LogicalGroup<'m> {
     }
 
     #[must_use]
+    pub fn program_trigger_subsignature_count(&self) -> u64 {
+        self.signatures
+            .iter()
+            .filter(|entry| entry.outcome == OUTCOME_RUN_PROGRAM)
+            .fold(0u64, |total, entry| {
+                total.saturating_add(u64::from(entry.subsignature_count.get()))
+            })
+    }
+
+    #[must_use]
     pub fn second_pass_subsignature_count(&self) -> u32 {
         self.header.second_pass_subsignature_count.get()
     }
@@ -597,6 +607,15 @@ impl<'m> LogicalGroup<'m> {
             OUTCOME_HOOK_TRIGGERED => LogicalOutcome::HookTriggered(program),
             _ => return Err(malformed),
         };
+        let within_the_section = entry
+            .first_subsignature
+            .get()
+            .checked_add(entry.subsignature_count.get())
+            .and_then(|end| usize::try_from(end).ok())
+            .is_some_and(|end| end <= self.subsignatures.len());
+        if !within_the_section {
+            return Err(LogicalGroupMalformed::Layout);
+        }
         Ok(LogicalSignatureRecord {
             name: NameId(entry.name.get()),
             outcome,
@@ -724,5 +743,73 @@ impl<'m> LogicalGroup<'m> {
         let start = usize::try_from(start).ok()?;
         let end = start.checked_add(usize::try_from(length).ok()?)?;
         self.text.get(start..end)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(
+        clippy::unwrap_used,
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects
+    )]
+
+    use super::*;
+
+    fn one_trigger() -> Vec<u8> {
+        build(&[PendingLogicalSignature {
+            name: NameId(0),
+            outcome: LogicalOutcome::RunProgram(SignatureProgramId(0)),
+            category: Category::Malware,
+            steps: vec![ExpressionStep::Subsignature {
+                index: 0,
+                count: None,
+            }],
+            subsignatures: vec![PendingSubsignature {
+                pattern: None,
+                pattern_count: 0,
+                ceiling: 1,
+                pass: MatchingPass::Main,
+            }],
+            conditions: LogicalConditions::default(),
+            holds_with_no_matches: false,
+        }])
+        .unwrap()
+        .bytes
+    }
+
+    fn declaring_subsignatures(count: u32) -> Vec<u8> {
+        let mut bytes = one_trigger();
+        let header = LogicalHeader::ref_from_prefix(&bytes).unwrap().0;
+        let signatures =
+            usize::try_from(header.parts[Part::Signatures.index()].offset.get()).unwrap();
+        let field = signatures + std::mem::offset_of!(LogicalEntry, subsignature_count);
+        bytes[field..field + 4].copy_from_slice(&count.to_le_bytes());
+        bytes
+    }
+
+    #[test]
+    fn a_signature_declaring_subsignatures_beyond_the_section_is_refused() {
+        for count in [2, u32::MAX] {
+            let bytes = declaring_subsignatures(count);
+            let group = LogicalGroup::read(&bytes).unwrap();
+            assert!(matches!(
+                group.signature(LogicalSignatureId(0)),
+                Err(LogicalGroupMalformed::Layout)
+            ));
+        }
+    }
+
+    #[test]
+    fn a_signature_whose_subsignatures_lie_within_the_section_is_read() {
+        let bytes = declaring_subsignatures(1);
+        let group = LogicalGroup::read(&bytes).unwrap();
+        assert_eq!(
+            group
+                .signature(LogicalSignatureId(0))
+                .unwrap()
+                .subsignature_count,
+            1
+        );
     }
 }

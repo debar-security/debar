@@ -1,5 +1,4 @@
-use std::cmp::Reverse;
-use std::collections::BinaryHeap;
+use crate::prefix_code_lengths::{canonical_codes, code_lengths};
 
 const STREAM_MAGIC: &[u8] = b"BZh1";
 const BLOCK_MAGIC: u64 = 0x3141_5926_5359;
@@ -100,8 +99,8 @@ fn write_block(out: &mut HighBitsFirst, block: &[u8], crc: u32) {
         .collect();
     let symbols = move_to_front_symbols(&last_column, &used);
     let alphabet = used.len().wrapping_add(2);
-    let lengths = code_lengths(&symbols, alphabet);
-    let codes = canonical_codes(&lengths);
+    let lengths = code_lengths(&symbols, alphabet, LONGEST_CODE);
+    let codes = canonical_codes(&lengths, LONGEST_CODE);
     out.bits(BLOCK_MAGIC, MAGIC_BITS);
     out.bits(u64::from(crc), 32);
     out.flag(false);
@@ -190,73 +189,6 @@ fn write_used_bytes(out: &mut HighBitsFirst, used: &[u8]) {
             out.flag(used.contains(&(range.wrapping_mul(16) | low)));
         }
     }
-}
-
-fn code_lengths(symbols: &[u16], alphabet: usize) -> Vec<u32> {
-    let mut frequencies = vec![1u64; alphabet];
-    for symbol in symbols {
-        if let Some(frequency) = frequencies.get_mut(usize::from(*symbol)) {
-            *frequency = frequency.wrapping_add(1);
-        }
-    }
-    loop {
-        let lengths = huffman_lengths(&frequencies);
-        if lengths.iter().all(|length| *length <= LONGEST_CODE) {
-            return lengths;
-        }
-        for frequency in &mut frequencies {
-            *frequency = (*frequency / 2).wrapping_add(1);
-        }
-    }
-}
-
-fn huffman_lengths(frequencies: &[u64]) -> Vec<u32> {
-    let mut parents: Vec<Option<usize>> = vec![None; frequencies.len()];
-    let mut heap: BinaryHeap<Reverse<(u64, usize)>> = frequencies
-        .iter()
-        .enumerate()
-        .map(|(node, frequency)| Reverse((*frequency, node)))
-        .collect();
-    while let (Some(Reverse((first_weight, first))), Some(Reverse((second_weight, second)))) =
-        (heap.pop(), heap.pop())
-    {
-        let joined = parents.len();
-        parents.push(None);
-        for child in [first, second] {
-            if let Some(parent) = parents.get_mut(child) {
-                *parent = Some(joined);
-            }
-        }
-        heap.push(Reverse((first_weight.wrapping_add(second_weight), joined)));
-    }
-    (0..frequencies.len())
-        .map(|leaf| {
-            let mut depth = 0u32;
-            let mut node = leaf;
-            while let Some(Some(parent)) = parents.get(node) {
-                depth = depth.wrapping_add(1);
-                node = *parent;
-            }
-            depth
-        })
-        .collect()
-}
-
-fn canonical_codes(lengths: &[u32]) -> Vec<(u64, u32)> {
-    let mut codes = vec![(0u64, 0u32); lengths.len()];
-    let mut next = 0u64;
-    for wanted in 1..=LONGEST_CODE {
-        for (symbol, length) in lengths.iter().enumerate() {
-            if *length == wanted
-                && let Some(code) = codes.get_mut(symbol)
-            {
-                *code = (next, wanted);
-                next = next.wrapping_add(1);
-            }
-        }
-        next = next.wrapping_shl(1);
-    }
-    codes
 }
 
 fn write_code_lengths(out: &mut HighBitsFirst, lengths: &[u32]) {

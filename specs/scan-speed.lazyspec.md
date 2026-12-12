@@ -25,3 +25,9 @@ How fast Debar scans, with every pinned database in its image and default settin
 - For each kind of content in the standard benchmark corpus, on each supported architecture, Debar spends at most its best recorded instructions per object plus 2 % scanning small objects of that kind: generated objects of 1 KiB, and for system files those of the toolchain image of at most 16 KiB.
 - The cost of an object is the instructions to scan a set of them, less those of a run that scans nothing, over the number of objects.
 - A kind measured more than 2 % below its record fails until the record is lowered to the new figure, so a record only ever tightens.
+
+## A Signature Program Never Spends More On A Unit Of Program Work Than Its Best Measured Cost
+
+- For each kind of program work (simple instructions, calls, reading the object's bytes one at a time, and searching the object), on each supported architecture, a run spends at most its best recorded instructions per unit of program work plus 2 %.
+- The cost of a kind is the instructions a run of a fixed program repeating that kind spends between 400,000 and 4,000,000 units, over the 3,600,000 units between them.
+- A kind measured more than 2 % below its record fails until the record is lowered to the new figure, so a record only ever tightens.

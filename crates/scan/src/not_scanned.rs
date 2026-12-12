@@ -8,6 +8,7 @@ pub enum NotScannedCause {
     NotBuilt,
     Encrypted,
     Limit,
+    ProgramFault,
 }
 
 impl NotScannedCause {
@@ -17,16 +18,33 @@ impl NotScannedCause {
             Self::NotBuilt => "not-built",
             Self::Encrypted => "encrypted",
             Self::Limit => "limit",
+            Self::ProgramFault => "program-fault",
         }
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WhatWasNotScanned {
+    Content(&'static str),
+    SignatureProgram(String),
+}
+
+impl WhatWasNotScanned {
+    #[must_use]
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Content(what) => what,
+            Self::SignatureProgram(_) => "signature-program",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContentNotScanned {
     pub first: LayerId,
-    pub what: &'static str,
+    pub what: WhatWasNotScanned,
     pub cause: NotScannedCause,
-    pub count: u64,
+    pub at_least: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -122,7 +140,9 @@ pub(crate) const fn kind_left_unopened(kind: ObjectKind) -> Option<KindLeftUnope
         ObjectKind::CpioOld | ObjectKind::CpioOdc | ObjectKind::CpioNewc | ObjectKind::CpioCrc => {
             Some(content("cpio-archive"))
         }
-        ObjectKind::Rar | ObjectKind::RarSelfExtracting => Some(content("rar-archive")),
+        ObjectKind::Rar | ObjectKind::RarSelfExtracting | ObjectKind::Rar5SelfExtracting => {
+            Some(content("rar-archive"))
+        }
         ObjectKind::Arj => Some(content("arj-archive")),
         ObjectKind::ArjSelfExtracting => Some(KindLeftUnopened {
             shown_by: Some(Structure::ArjMainHeader),
@@ -160,11 +180,11 @@ pub(crate) const fn kind_left_unopened(kind: ObjectKind) -> Option<KindLeftUnope
         ObjectKind::XmlHangul => Some(content("hwp-xml-document")),
         ObjectKind::HangulOle2 => Some(content("hwp-ole2-document")),
         ObjectKind::OneNote => Some(content("onenote-document")),
-        ObjectKind::RichText => Some(content("rtf-document")),
         ObjectKind::HtmlUtf16 => Some(content("utf-16-web-page")),
         ObjectKind::Uuencoded => Some(content("uuencoded-file")),
         ObjectKind::ScriptEncoded => Some(content("encoded-script")),
         ObjectKind::CryptFf => Some(content("cryptff-file")),
+        ObjectKind::RichText => Some(content("rtf-document")),
         ObjectKind::Flash => Some(KindLeftUnopened {
             only_when_it_starts_with: COMPRESSED_FLASH_STARTS,
             ..content("compressed-flash-file")
@@ -227,6 +247,26 @@ pub(crate) const fn left_unscanned_by(fact: Fact) -> Option<LeftUnscanned> {
         }),
         Fact::Unsupported(Unsupported::HangulDocument) => Some(LeftUnscanned {
             what: "hwp-ole2-document",
+            cause: NotScannedCause::NotBuilt,
+        }),
+        Fact::Unsupported(Unsupported::RtfDocument) => Some(LeftUnscanned {
+            what: "rtf-document",
+            cause: NotScannedCause::NotBuilt,
+        }),
+        Fact::Unsupported(Unsupported::CompressedFlashFile) => Some(LeftUnscanned {
+            what: "compressed-flash-file",
+            cause: NotScannedCause::NotBuilt,
+        }),
+        Fact::Unsupported(Unsupported::MachOUniversalBinary) => Some(LeftUnscanned {
+            what: "mach-o-universal-binary",
+            cause: NotScannedCause::NotBuilt,
+        }),
+        Fact::Unsupported(Unsupported::UpxPackedImage) => Some(LeftUnscanned {
+            what: "upx-packed-image",
+            cause: NotScannedCause::NotBuilt,
+        }),
+        Fact::Unsupported(Unsupported::RtfContentOutsideObjectData) => Some(LeftUnscanned {
+            what: "rtf-content-outside-object-data",
             cause: NotScannedCause::NotBuilt,
         }),
         Fact::Macros(MacroLanguage::SpreadsheetFormulas) => Some(LeftUnscanned {

@@ -8,12 +8,14 @@ use cap::Cap;
 use debar_formats::FormatModule;
 use debar_fuzz::seen_alike_however_many_produced_bytes_are_held;
 use debar_fuzz::test_container::{
-    MAGIC, TEST_CONTAINER_MODULE, add_body, test_container_image_builder,
+    MAGIC, SIGNED_TEST_CONTAINER_MODULE, TEST_CONTAINER_MODULE, add_body,
+    add_program_reading_every_byte, signed_test_container_image_builder,
+    test_container_image_builder,
 };
-use debar_image::Image;
+use debar_image::{FoundBy, Image};
 use debar_scan::{
-    DeepestLevel, Facts, FinishedObject, FormatModules, Limits, Matching, ObjectObserver,
-    ScanSettings, ScanTime, scan_with_modules,
+    DeepestLevel, Facts, FinishedObject, FormatModules, Limit, Limits, Matching, NotScannedRecords,
+    ObjectObserver, ScanSettings, ScanTime, Unobserved, Verdict, scan_with_modules,
 };
 
 #[global_allocator]
@@ -23,7 +25,9 @@ const MEMORY_BOUND_BYTES: usize = 32 * 1024 * 1024;
 const FILE_SIZE_STEP: u64 = 32 * 1024;
 const SCAN_SIZE_STEP: u64 = 128 * 1024;
 const MODULES: &[&dyn FormatModule] = &[&TEST_CONTAINER_MODULE];
+const LISTING_CERTIFICATES: &[&dyn FormatModule] = &[&SIGNED_TEST_CONTAINER_MODULE];
 const SETTINGS_BYTES: usize = 4;
+const COMPARED_SCAN_TIME: ScanTime = ScanTime::from_milliseconds(100);
 
 #[expect(clippy::unwrap_used)]
 fn compiled_image() -> &'static [u8] {
@@ -31,14 +35,89 @@ fn compiled_image() -> &'static [u8] {
     IMAGE.get_or_init(|| {
         let mut builder = test_container_image_builder().unwrap();
         add_body(&mut builder, "Test.Body", b"BODY").unwrap();
+        add_program_reading_every_byte(&mut builder, "Test.Program", b"PROG").unwrap();
         builder.finish().unwrap()
     })
 }
 
+#[expect(clippy::unwrap_used)]
+fn compiled_signed_image() -> &'static [u8] {
+    static IMAGE: OnceLock<Vec<u8>> = OnceLock::new();
+    IMAGE.get_or_init(|| {
+        let mut builder = signed_test_container_image_builder().unwrap();
+        add_body(&mut builder, "Test.Body", b"BODY").unwrap();
+        builder.finish().unwrap()
+    })
+}
+
+#[expect(clippy::unwrap_used)]
+fn opened_signed_image() -> Image<'static> {
+    Image::open(compiled_signed_image()).unwrap()
+}
+
+fn trusted_alike_whether_records_are_kept_or_dropped(settings: &ScanSettings<'_>, object: &[u8]) {
+    let image = opened_signed_image();
+    let trusted = |not_scanned| {
+        let settings = ScanSettings {
+            not_scanned,
+            limits: Limits {
+                longest_scan: Some(COMPARED_SCAN_TIME),
+                longest_certificate_trust: Some(COMPARED_SCAN_TIME),
+                ..settings.limits
+            },
+            ..*settings
+        };
+        let report = scan_with_modules(
+            &image,
+            &object,
+            &settings,
+            FormatModules::new(LISTING_CERTIFICATES),
+            &mut Unobserved,
+        );
+        let out_of_time = report
+            .limits
+            .iter()
+            .any(|event| event.limit == Limit::ScanTime);
+        (report.verdict == Verdict::Trusted, out_of_time)
+    };
+    let ((kept, kept_out_of_time), (dropped, dropped_out_of_time)) = (
+        trusted(NotScannedRecords::Kept),
+        trusted(NotScannedRecords::Dropped),
+    );
+    if kept_out_of_time || dropped_out_of_time {
+        return;
+    }
+    assert_eq!(
+        kept, dropped,
+        "trust depends on whether not-scanned records are kept: trusted {kept} with them kept, {dropped} with them dropped"
+    );
+}
+
 struct Bounds {
     deepest_level: u32,
-    most_files: u64,
+    required: Count,
+    extra: Count,
+}
+
+struct Count {
+    most: u64,
     finished: u64,
+}
+
+impl Count {
+    const fn allowing(most: u64) -> Self {
+        Self { most, finished: 0 }
+    }
+
+    fn one_more_finished(&mut self, content: &str) {
+        self.finished = self.finished.saturating_add(1);
+        assert!(
+            self.finished <= self.most,
+            "{} {content} objects finished where {} are allowed",
+            self.finished,
+            self.most
+        );
+    }
 }
 
 impl ObjectObserver for Bounds {
@@ -49,13 +128,10 @@ impl ObjectObserver for Bounds {
             object.depth,
             self.deepest_level
         );
-        self.finished = self.finished.saturating_add(1);
-        assert!(
-            self.finished <= self.most_files,
-            "{} objects finished where {} files are allowed",
-            self.finished,
-            self.most_files
-        );
+        match object.found_by {
+            FoundBy::TheReference => self.required.one_more_finished("required"),
+            FoundBy::DebarAlone => self.extra.one_more_finished("extra"),
+        }
     }
 }
 
@@ -110,8 +186,8 @@ fn fuzzed(input: &[u8]) {
     let image = opened_image();
     let mut bounds = Bounds {
         deepest_level: limits.deepest_level.level(),
-        most_files,
-        finished: 0,
+        required: Count::allowing(most_files),
+        extra: Count::allowing(limits.extra_content.most_files),
     };
 
     set_memory_limit(ALLOCATOR.allocated().saturating_add(MEMORY_BOUND_BYTES));
@@ -132,6 +208,7 @@ fn fuzzed(input: &[u8]) {
             observer,
         )
     });
+    trusted_alike_whether_records_are_kept_or_dropped(&settings, &object);
     set_memory_limit(usize::MAX);
 }
 

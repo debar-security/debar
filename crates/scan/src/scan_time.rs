@@ -1,7 +1,9 @@
-use debar_matching::WorkMeter;
+use debar_matching::{ScanStop, WorkMeter};
 
 const WORK_PER_MILLISECOND: u64 = 31_590;
+pub const PROGRAM_WORK_IN_A_UNIT_OF_SCAN_TIME: u64 = 3;
 pub const DEFAULT_LONGEST_SCAN: ScanTime = ScanTime::from_milliseconds(120_000);
+pub const DEFAULT_LONGEST_CERTIFICATE_TRUST: ScanTime = ScanTime::from_milliseconds(10_000);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScanTime {
@@ -25,9 +27,6 @@ impl ScanTime {
     }
 }
 
-pub(crate) fn work_meter_for(longest_scan: Option<ScanTime>) -> WorkMeter {
-    match longest_scan {
-        Some(longest) => WorkMeter::allowing(longest.work_allowed()),
-        None => WorkMeter::unlimited(),
-    }
+pub(crate) fn work_meter_for(longest_scan: Option<ScanTime>, stop: Option<&ScanStop>) -> WorkMeter {
+    WorkMeter::stopped_by(longest_scan.map(ScanTime::work_allowed), stop.cloned())
 }

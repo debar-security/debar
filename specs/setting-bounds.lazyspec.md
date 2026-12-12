@@ -49,7 +49,7 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 - An entry naming no icon still counts.
 - Measuring an entry's icons, in every language, is charged to `limits.scan-time` before it is done; a scan that reaches the limit while measuring names `scan-time` among the limits reached and spends at most one colour's measuring past it.
 - A logical signature whose named icon groups hold no icon signature has no icons measured for it and spends nothing of `limits.scan-time` on icons.
-- A logical signature that triggers a signature program has no icons measured for it.
+- A logical signature that triggers a signature program has its icons measured and compared as a detection's are, and its program counts as triggered only when they are alike; when records of content not scanned are not kept, it has no icons measured for it and spends nothing of `limits.scan-time` on them.
 - A logical signature whose icons cannot be compared within `limits.scan-time` is not detected, and the other detections of the same pass are still reported.
 - A rescan a logical signature asks for that a limit refuses names that limit, and the other detections of the same pass are still reported.
 - A likeness of icons found before `limits.scan-time` is reached still counts after it; only measuring or comparing anew is refused.
@@ -63,15 +63,34 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 ## memory.produced-bytes Leaves An Xz File, A 7z Member And A CAB File Decoded Once
 
 - An xz file, a 7z member and an MSZIP CAB file, each decoding to more than 1 MiB, give the same detections and verdict at `0B` as at the default while the spill holds their content; a spill that fails gives the error record of `scan-results`.
-- At `0B` each is decoded once: the scan reads no more of the file, and spends no more of its time limit decoding it, than at the default.
+- At `0B` each is decoded once: the scan reads no more of the file than at the default, and spends no more of its time limit than at the default but for the pages it opens from the spill.
 - An xz block that refers back beyond `memory.decoder` is decoded again from the block's start up to that point, at any value.
 - Content inside it that is produced again, such as a PDF stream through its filters, is charged to `limits.scan-time` each time it is produced, so it can spend more at `0B`.
+
+## Each Page Opened From The Spill Counts Its Measured Cost Against The Scan Time Limit
+
+- Each page of produced content opened from the spill, to read it or to write into it, counts 136 units against the scan time limit, on top of the read's own share; a page the store already has open counts nothing more.
+- A scan that spills nothing is charged as if there were no spill.
+- 136 units take at least as long as opening a page from the spill took on the x86_64 and arm64 machines measured, so a scan made wholly of reads from the spill there reaches its time limit within twice the limit in wall-clock time.
 
 ## memory.produced-bytes At 0B Lets A Scan's Observer Start Or Wait For Another Scan That Spills
 
 - A scan never waits for another scan to spill or to end.
 - An observer of a scan whose content is spilled at `0B` may start a scan on its own thread, or wait for a scan on another thread that spills, and each of those scans completes with the detections it gives on its own when a spill key is free for it and its spill can be made and written; when it runs short instead, its fault is a shortage the caller may retry, naming what ran short: spill keys (below), file descriptors, locked memory or the disk; any other spill fault, such as a `spill.directory` that does not exist, fails it as `scan-results` states.
 - A process's spill holds keys for a set number of scans at once, `threads.scans` for `debar scan`; a scan that spills while every key is taken fails at once, its fault a shortage of spill keys that the caller may retry.
+
+## spill.space Refuses Produced Content Past Its Steps At The Same Point On Every Run
+
+- `spill.space` holds whole steps of 16,842,752 bytes, each keeping 16 MiB of produced content past `memory.produced-bytes`.
+- Produced content that would take a scan's kept bytes past `memory.produced-bytes` and those steps together is not kept: its object is not scanned, `spill-space` is named among the limits reached and the scan is not complete.
+- The same file and settings refuse the same content on every run.
+- Content within those steps is scanned as with `spill.space` unbounded.
+- At the default, `auto`, a scan sees what it sees with `spill.space` unbounded.
+
+## limits.rtf-object-data-depth Bounds The Groups Open Inside RTF Object Data
+
+- An RTF document whose object data holds more groups open at once than this is read no further after the group past it; the embedded objects ended before it and those still open are scanned, and `rtf-object-data-depth` is named among the limits reached with no limit alert.
+- It is a count from 1, 65,536 by default; `unbounded` and 0 are refused.
 
 ## limits.regular-expression-steps Bounds The Steps A Backtracking Regular Expression Takes From One Position
 
@@ -104,6 +123,7 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 - Regular expressions, those matched by backtracking among them, byte comparisons and regular expressions placed from the object's end give the same detections at `0B`, at `256KiB` and at the default, in scans that reach no limit.
 - At a value below an object's size, an object larger than one 128 KiB page read whose bytes are not already in memory is not held whole while it is matched; where the default holds that object whole, the scan reads more of the file again than at the default.
 - An object held whole in memory, such as a PDF stream produced and held, is matched where it is at any value.
+- A signature candidate waiting for bytes far ahead, such as a subsignature placed anywhere in a section, is detected at `0B`, at `256KiB` and at the default; while the span it waits across is no larger than the value, its bytes are held, and past it they are read again when it is verified.
 - An object kept in the scan's byte store, such as a decompressed gzip or xz file or a ZIP member, is paged like a file at a value below its size: it gives the same detections, and its reads again are charged.
 - Reading part of an object again within one search, as a backreference to bytes far before it does, and producing an object's bytes again, such as decoding them, count against `limits.scan-time`, so a smaller setting can reach the scan time limit sooner.
 - A scan that reaches the scan time limit names `scan-time` among the limits reached; at no setting does it end with fewer detections without naming it.
@@ -113,6 +133,26 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 
 - The second pass over an object holds at most this many of the programs the first pass armed.
 - A logical signature whose subsignature is matched in the second pass is detected at `0`, `1`, the default and `unbounded`.
+
+## memory.type-finds Bounds The Type Finds Held At Offsets And Keeps Every Detection
+
+- One object's matching holds at most this many finds of types acted on at an offset beyond the earliest of each kind the scan may take; past it, further finds are not held, `type-finds` is named among the limits reached and the scan is not complete.
+- A detection found in that object, before or after the bound is reached, is still reported.
+- A file listed as a false positive that reaches the bound is trusted, like one that reaches any other limit leaving content unread.
+- The earliest finds of each kind that the scan may take never count against it.
+- The type an object is recognised as is the same whatever this bound holds.
+- Allowed more, the same file names no limit and the scan is complete.
+- It takes a whole number, or `unbounded`.
+
+## memory.waiting-candidates Bounds The Candidates Kept Waiting For Bytes Far Ahead
+
+- When more candidates than it wait for bytes far ahead, counting the later candidates of the same signatures held behind them, every one of them is given up and not detected through; `waiting-candidates` is named among the limits reached and the scan is not complete.
+- A logical signature whose subsignature lost a candidate given up is not evaluated, so one that holds when that subsignature is absent is not detected; a logical signature that lost nothing is.
+- At the default, an object whose signatures place more candidates than it waiting at once names it.
+- A signature whose anchor is followed by a gap of 10,000 bytes waits for bytes far ahead too: at `0` it is given up and the bound named, while a short anchored signature at `0` is detected and the scan complete.
+- The bound stays named when the object then takes a second pass.
+- Allowed more, the same signature is detected, no limit is named and the scan is complete.
+- It takes a whole number, or `unbounded`.
 
 ## memory.produced-bytes Leaves Detections Unchanged In A PDF's Object Streams
 

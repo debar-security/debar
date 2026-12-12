@@ -53,4 +53,9 @@ pub enum DocumentAction {
 pub enum Unsupported {
     CompressionMethod,
     HangulDocument,
+    RtfContentOutsideObjectData,
+    RtfDocument,
+    UpxPackedImage,
+    CompressedFlashFile,
+    MachOUniversalBinary,
 }

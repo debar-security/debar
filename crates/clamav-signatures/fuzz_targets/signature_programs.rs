@@ -1,8 +1,8 @@
 #![forbid(unsafe_code)]
 #![no_main]
 
-use debar_clamav_signatures::{DatabaseFile, compile};
-use debar_image::ImageBuilder;
+use debar_clamav_signatures::{Account, DatabaseFile, ProgramReadiness, compile};
+use debar_image::{Image, ImageBuilder};
 
 fn fuzzed(contents: &[u8]) {
     let files = [DatabaseFile {
@@ -10,8 +10,27 @@ fn fuzzed(contents: &[u8]) {
         contents,
     }];
     let mut builder = ImageBuilder::new();
-    if compile(&files, &mut builder).is_ok() {
-        let _ = builder.finish();
+    let Ok(account) = compile(&files, &mut builder) else {
+        return;
+    };
+    if let Ok(image) = builder.finish() {
+        the_image_carries_what_the_account_proved(&account, &image);
+    }
+}
+
+fn the_image_carries_what_the_account_proved(account: &Account, image: &[u8]) {
+    let Ok(opened) = Image::open(image) else {
+        return;
+    };
+    let Some(index) = opened.program_index() else {
+        assert_eq!(account.programs.len(), 0);
+        return;
+    };
+    for program in &account.programs {
+        let indexed = index.program(program.image_program);
+        assert!(indexed.is_some_and(|indexed| {
+            indexed.proven_inert == (program.readiness == ProgramReadiness::Inert)
+        }));
     }
 }
 

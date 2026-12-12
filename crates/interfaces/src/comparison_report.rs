@@ -9,7 +9,7 @@ use debar_platform::input::{InputError, ScannedFile};
 use debar_platform::mapped_file::{ExpectedAccess, MappedFile, MappingError, MappingRules};
 use debar_scan::{
     Completion, FinishedObject, LayerId, Limit, ObjectBytes, ObjectObserver, ScanFailure,
-    ScanReport, ScanSettings, Verdict, scan,
+    ScanReport, ScanSettings, UnprovedExtraContent, Verdict, scan_for_a_comparison_report,
 };
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -55,6 +55,7 @@ pub fn write_comparison_report(
     report: &Path,
     objects: Option<&Path>,
     settings: &ScanSettings<'_>,
+    unproved_extra_content: UnprovedExtraContent,
     mapping_rules: &MappingRules<'_>,
 ) -> Result<(), ComparisonReportError> {
     let mapped =
@@ -70,7 +71,13 @@ pub fn write_comparison_report(
         views: Vec::new(),
         objects_directory: objects,
     };
-    let scanned = scan(&image, &file, settings, &mut records);
+    let scanned = scan_for_a_comparison_report(
+        &image,
+        &file,
+        settings,
+        unproved_extra_content,
+        &mut records,
+    );
     if let Completion::Incomplete(failure) = scanned.completion {
         return Err(ComparisonReportError::Scan(failure));
     }
@@ -89,6 +96,15 @@ impl fmt::Display for ReadyImageError {
         match self {
             Self::Mapping(error) => write!(formatter, "{error}"),
             Self::Image(error) => write!(formatter, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for ReadyImageError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Mapping(error) => Some(error),
+            Self::Image(error) => Some(error),
         }
     }
 }
@@ -280,13 +296,26 @@ pub(crate) const fn limit_name(limit: Limit) -> &'static str {
         Limit::LargestVbaModule => "vba-module-size",
         Limit::MostDecodedScriptBytes => "decoded-script-size",
         Limit::MostProducedBytesHeld => "held-bytes",
+        Limit::SignatureTrustMemory => "signature-trust-memory",
+        Limit::SpillSpace => "spill-space",
         Limit::LargestDecoderHistory => "decoder",
         Limit::LargestDecodedFolder => "decoded-folder-size",
         Limit::UndecodedCompression => "undecoded-compression",
+        Limit::NotBuilt => "not-built",
         Limit::DamagedStructure => "damaged-structure",
+        Limit::MissingVolume => "missing-volume",
+        Limit::AlternateDataStream => "alternate-data-stream",
+        Limit::ServiceData => "service-data",
+        Limit::Encrypted | Limit::EncryptedExtraContent => "encrypted",
+        Limit::ExtraSize => "extra-size",
+        Limit::ExtraFiles => "extra-files",
+        Limit::AddedScanTime => "added-scan-time",
+        Limit::ExtraContentFailed => "extra-content-failed",
+        Limit::ExtraDepth => "extra-depth",
         Limit::SectionHashBytesPerObjectByte => "section-hash-bytes-per-object-byte",
         Limit::LargestHashedSection => "largest-hashed-section",
         Limit::IconGroupEntries => "icon-group-entries",
+        Limit::RtfObjectDataDepth => "rtf-object-data-depth",
         Limit::EmailLineFolds => "email-line-folds",
         Limit::EmailHeaderBytes => "email-header-bytes",
         Limit::EmailHeaders => "email-headers",
@@ -297,6 +326,11 @@ pub(crate) const fn limit_name(limit: Limit) -> &'static str {
         Limit::RegularExpressionChoices => "regular-expression-choices",
         Limit::RegularExpressionStack => "regular-expression-stack",
         Limit::RegularExpressionInstructionsPerStep => "regular-expression-instructions-per-step",
+        Limit::WaitingCandidates => "waiting-candidates",
+        Limit::HeldTypeFinds => "type-finds",
+        Limit::TypeFindsLeftOut => "type-finds-left-out",
+        Limit::ProgramWork => "program-work",
+        Limit::ProgramState => "program-state",
     }
 }
 

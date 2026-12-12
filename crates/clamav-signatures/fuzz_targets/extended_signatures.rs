@@ -23,7 +23,8 @@ fn scanned_in_chunks(
     layout: ExecutableLayout,
     object: &[u8],
 ) {
-    let mut scan = PatternScan::new(image, request, || Ok(Some(layout))).expect("the scan starts");
+    let mut scan =
+        PatternScan::new(image, request, object, || Ok(Some(layout))).expect("the scan starts");
     for chunk in object.chunks(7) {
         scan.feed(chunk).expect("a chunk is accepted");
     }
@@ -62,6 +63,8 @@ fn fuzzed(data: &[u8]) {
         unwanted_categories: UnwantedCategories::Every,
         every_match: true,
         largest_object_for_regular_expressions: None,
+        most_files: None,
+        most_extra_files: None,
     };
     let layout = ExecutableLayout {
         entry_point: 9,

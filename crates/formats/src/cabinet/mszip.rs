@@ -4,13 +4,12 @@ use debar_matching::{SetupWork, WorkMeter};
 use debar_platform::input::InputError;
 
 use crate::cabinet::data_blocks::DataBlocks;
+use crate::cabinet::decoder_input::{DecoderInput, InputHalt};
+use crate::cabinet::folder_bytes::{FRAME_BYTES, FolderFrames, Frame};
+use crate::decoder_history::DecoderHistory;
 use crate::object::Object;
 use crate::prefix_codes::{Decoded, PrefixCode, Shape};
 
-pub const FRAME_BYTES: usize = 32 * 1024;
-const INPUT_READ_BYTES: usize = 4096;
-const BYTES_AFTER_THE_INPUT: [u8; 2] = [0, 0];
-const INPUT_HELD_BYTES: usize = INPUT_READ_BYTES + BYTES_AFTER_THE_INPUT.len();
 const SYMBOL_LOOKAHEAD_BITS: u32 = 16;
 const CODE_LENGTH_LOOKAHEAD_BITS: u32 = 7;
 const LITERAL_SYMBOLS: usize = 288;
@@ -45,13 +44,6 @@ const REPEAT_PREVIOUS: u16 = 16;
 const REPEAT_ZERO_SHORT: u16 = 17;
 const REPEAT_ZERO_LONG: u16 = 18;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Frame {
-    Decoded { length: usize },
-    LastBeforeTheInputFailed,
-    NoMore,
-}
-
 enum Halt {
     Input(InputError),
     InputFailed,
@@ -72,55 +64,37 @@ struct Codes {
 }
 
 pub struct MszipFrames<'o> {
-    cabinet: Object<'o>,
-    blocks: DataBlocks,
-    input: Vec<u8>,
-    input_used: usize,
-    input_ended: bool,
+    input: DecoderInput<'o>,
     failed: bool,
     repaired: bool,
     bit_buffer: u64,
     bits_left: u32,
-    window: Vec<u8>,
+    bits_after_the_input: u32,
+    window: DecoderHistory,
     window_position: usize,
     flushed: usize,
     fixed: Option<Rc<Codes>>,
     work: WorkMeter,
 }
 
-impl<'o> MszipFrames<'o> {
-    pub fn new(cabinet: Object<'o>, blocks: DataBlocks) -> Self {
-        Self {
-            work: cabinet.work(),
-            fixed: None,
-            cabinet,
-            blocks,
-            input: Vec::with_capacity(INPUT_HELD_BYTES),
-            input_used: 0,
-            input_ended: false,
-            failed: false,
-            repaired: false,
-            bit_buffer: 0,
-            bits_left: 0,
-            window: vec![0u8; FRAME_BYTES],
-            window_position: 0,
-            flushed: 0,
-        }
+impl FolderFrames for MszipFrames<'_> {
+    fn read_up_to(&self) -> u64 {
+        self.input.read_up_to()
     }
 
-    pub const fn read_up_to(&self) -> u64 {
-        self.blocks.read_up_to()
+    fn repaired(&self) -> bool {
+        self.repaired || self.input.data_taken_past_its_end()
     }
 
-    pub const fn repaired(&self) -> bool {
-        self.repaired
+    fn history_outgrown(&self) -> bool {
+        false
     }
 
-    pub fn decoded(&self, length: usize) -> &[u8] {
-        self.window.get(..length).unwrap_or_default()
+    fn decoded(&self, length: usize) -> Option<&[u8]> {
+        self.window.bytes(0..length)
     }
 
-    pub fn next_frame(&mut self) -> Result<Frame, InputError> {
+    fn next_frame(&mut self) -> Result<Frame, InputError> {
         if self.failed {
             return Ok(Frame::NoMore);
         }
@@ -148,11 +122,29 @@ impl<'o> MszipFrames<'o> {
             }
         };
         if let Frame::Decoded { length } = frame {
-            self.cabinet.charge_decoded(length)?;
+            self.input.cabinet().charge_decoded(length)?;
         } else {
-            self.cabinet.charge_decoded(FRAME_BYTES)?;
+            self.input.cabinet().charge_decoded(FRAME_BYTES)?;
         }
         Ok(frame)
+    }
+}
+
+impl<'o> MszipFrames<'o> {
+    pub fn new(cabinet: Object<'o>, blocks: DataBlocks, window: DecoderHistory) -> Self {
+        Self {
+            work: cabinet.work(),
+            fixed: None,
+            input: DecoderInput::new(cabinet, blocks),
+            failed: false,
+            repaired: false,
+            bit_buffer: 0,
+            bits_left: 0,
+            bits_after_the_input: 0,
+            window,
+            window_position: 0,
+            flushed: 0,
+        }
     }
 
     fn repair(&mut self) {
@@ -160,14 +152,14 @@ impl<'o> MszipFrames<'o> {
         if self.flushed == 0 && self.window_position > 0 {
             self.flushed = self.window_position;
         }
-        if let Some(lost) = self.window.get_mut(self.flushed..) {
+        if let Some(lost) = self.window.bytes_mut(self.flushed..FRAME_BYTES) {
             lost.fill(0);
         }
         self.flushed = FRAME_BYTES;
     }
 
     fn frame_mark(&mut self) -> Step<()> {
-        self.remove(self.bits_left & 7);
+        self.skip(self.bits_left & 7);
         let mut after_c = false;
         loop {
             let byte = self.bits(8)?;
@@ -219,7 +211,7 @@ impl<'o> MszipFrames<'o> {
     }
 
     fn stored_block(&mut self) -> Step<()> {
-        self.remove(self.bits_left & 7);
+        self.skip(self.bits_left & 7);
         let mut sizes = [0u8; 4];
         let mut filled = 0usize;
         while self.bits_left >= 8 {
@@ -231,7 +223,7 @@ impl<'o> MszipFrames<'o> {
             filled = filled.saturating_add(1);
         }
         for slot in sizes.iter_mut().skip(filled) {
-            *slot = self.input_byte()?;
+            *slot = self.input_data_byte()?;
         }
         let length = u16::from_le_bytes([sizes[0], sizes[1]]);
         let complement = u16::from_le_bytes([sizes[2], sizes[3]]);
@@ -239,7 +231,7 @@ impl<'o> MszipFrames<'o> {
             return Err(Halt::Malformed);
         }
         for _ in 0..length {
-            let byte = self.input_byte()?;
+            let byte = self.input_data_byte()?;
             self.put(byte)?;
         }
         Ok(())
@@ -274,7 +266,7 @@ impl<'o> MszipFrames<'o> {
                 .wrapping_sub(distance)
                 % FRAME_BYTES;
             for _ in 0..length {
-                let byte = self.window.get(from).copied().unwrap_or(0);
+                let byte = self.window.byte(from).unwrap_or(0);
                 self.put(byte)?;
                 from = from.saturating_add(1) % FRAME_BYTES;
             }
@@ -332,7 +324,7 @@ impl<'o> MszipFrames<'o> {
     }
 
     fn put(&mut self, byte: u8) -> Step<()> {
-        if let Some(slot) = self.window.get_mut(self.window_position) {
+        if let Some(slot) = self.window.byte_mut(self.window_position) {
             *slot = byte;
         }
         self.window_position = self.window_position.saturating_add(1);
@@ -384,8 +376,16 @@ impl<'o> MszipFrames<'o> {
     }
 
     fn remove(&mut self, count: u32) {
+        if count > self.bits_left.saturating_sub(self.bits_after_the_input) {
+            self.input.note_data_taken_past_its_end();
+        }
+        self.skip(count);
+    }
+
+    fn skip(&mut self, count: u32) {
         self.bit_buffer = self.bit_buffer.checked_shr(count).unwrap_or(0);
         self.bits_left = self.bits_left.saturating_sub(count);
+        self.bits_after_the_input = self.bits_after_the_input.min(self.bits_left);
     }
 
     fn ensure(&mut self, count: u32) -> Step<()> {
@@ -393,40 +393,31 @@ impl<'o> MszipFrames<'o> {
             let byte = self.input_byte()?;
             self.bit_buffer |= u64::from(byte) << self.bits_left;
             self.bits_left = self.bits_left.saturating_add(8);
+            if self.input.handing_out_bytes_after_its_end() {
+                self.bits_after_the_input = self.bits_after_the_input.saturating_add(8);
+            }
         }
         Ok(())
     }
 
     fn input_byte(&mut self) -> Step<u8> {
-        if self.input_used >= self.input.len() {
-            self.read_input()?;
-        }
-        let byte = self.input.get(self.input_used).copied().unwrap_or(0);
-        self.input_used = self.input_used.saturating_add(1);
-        Ok(byte)
+        let byte = self.input.byte();
+        self.halted_by(byte)
     }
 
-    fn read_input(&mut self) -> Step<()> {
-        self.input.clear();
-        self.input_used = 0;
-        if !self.blocks.read_into(
-            &self.cabinet,
-            u64::try_from(INPUT_READ_BYTES).unwrap_or(u64::MAX),
-            &mut self.input,
-        )? {
-            self.input.clear();
-            self.failed = true;
-            return Err(Halt::InputFailed);
-        }
-        if self.input.is_empty() {
-            if self.input_ended {
+    fn input_data_byte(&mut self) -> Step<u8> {
+        let byte = self.input.data_byte();
+        self.halted_by(byte)
+    }
+
+    fn halted_by(&mut self, byte: Result<u8, InputHalt>) -> Step<u8> {
+        byte.map_err(|halt| match halt {
+            InputHalt::Input(error) => Halt::Input(error),
+            InputHalt::Failed => {
                 self.failed = true;
-                return Err(Halt::InputFailed);
+                Halt::InputFailed
             }
-            self.input_ended = true;
-            self.input.extend_from_slice(&BYTES_AFTER_THE_INPUT);
-        }
-        Ok(())
+        })
     }
 }
 

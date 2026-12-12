@@ -1,0 +1,17 @@
+[package]
+name = "debar-command-line"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "debar"
+path = "src/main.rs"
+
+[dependencies]
+debar.workspace = true
+
+[lints]
+workspace = true

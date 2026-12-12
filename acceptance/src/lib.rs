@@ -10,13 +10,22 @@ use std::sync::OnceLock;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
+pub mod authenticode_signing;
 pub mod bzip2_files;
 pub mod cabinet;
 pub mod coded_streams;
+pub mod database_container;
 mod held_bytes_losses;
+pub mod image_swap_cost;
 pub mod largest_file;
+pub mod lzx_compression;
 pub mod ole2_document;
+mod prefix_code_lengths;
 pub mod produced_bytes;
+pub mod program_cost;
+mod repeated_strings;
+pub mod root_trusted_executable;
+pub mod rtf_document;
 pub mod scan_speed;
 mod scan_time_stop;
 pub mod seven_zip_archive;
@@ -56,6 +65,8 @@ pub fn target_directory() -> PathBuf {
 pub struct Binaries {
     pub compiler: PathBuf,
     pub debar: PathBuf,
+    pub swap_cost: PathBuf,
+    pub process_gate_probe: PathBuf,
 }
 
 pub fn release_binaries() -> Outcome<&'static Binaries> {
@@ -71,6 +82,10 @@ pub fn release_binaries() -> Outcome<&'static Binaries> {
                     "debar",
                     "--bin",
                     "debar-compiler",
+                    "--bin",
+                    "swap-cost",
+                    "--bin",
+                    "process-gate-probe",
                 ])
                 .current_dir(workspace_root())
                 .status()
@@ -84,6 +99,8 @@ pub fn release_binaries() -> Outcome<&'static Binaries> {
             Ok(Binaries {
                 compiler: release.join("debar-compiler"),
                 debar: release.join("debar"),
+                swap_cost: release.join("swap-cost"),
+                process_gate_probe: release.join("process-gate-probe"),
             })
         })
         .as_ref()
@@ -411,18 +428,102 @@ pub fn median_seconds_to_scan_one_small_file(image: &Path, into: &Path) -> Outco
 }
 
 pub fn peak_heap_bytes_to_scan(image: &Path, input: &Path, into: &Path) -> Outcome<u64> {
+    peak_heap_bytes_to_scan_judged_at(image, None, input, into)
+}
+
+pub fn peak_heap_bytes_to_scan_judged_at(
+    image: &Path,
+    validity_moment: Option<&str>,
+    input: &Path,
+    into: &Path,
+) -> Outcome<u64> {
     let profile = into.join("massif.out");
-    run(Command::new("valgrind")
+    let mut command = Command::new("valgrind");
+    command
         .arg("--tool=massif")
         .arg(format!("--massif-out-file={}", profile.display()))
         .arg(&release_binaries()?.debar)
         .arg("comparison-report")
         .arg("--image")
-        .arg(image)
+        .arg(image);
+    if let Some(moment) = validity_moment {
+        command.arg("--certificate-validity-time").arg(moment);
+    }
+    run(command
         .arg("--every-match")
         .arg(input)
         .arg(into.join("report.jsonl")))?;
     peak_heap_of(&profile)
+}
+
+const UNCONFINED_UNDER_AN_INSTRUMENTING_MACHINE: &str = "--confinement.required=false";
+
+pub struct NativeScan {
+    pub peak_heap_bytes: u64,
+    pub result: Value,
+}
+
+pub fn native_scan_under_massif(
+    image: &Path,
+    settings: &[String],
+    input: &Path,
+    into: &Path,
+) -> Outcome<NativeScan> {
+    let profile = into.join("massif.out");
+    let output = Command::new("valgrind")
+        .arg("--tool=massif")
+        .arg(format!("--massif-out-file={}", profile.display()))
+        .arg(&release_binaries()?.debar)
+        .arg("scan")
+        .arg("--image")
+        .arg(image)
+        .arg(UNCONFINED_UNDER_AN_INSTRUMENTING_MACHINE)
+        .args(settings)
+        .arg(input)
+        .output()?;
+    if !matches!(output.status.code(), Some(0..=3)) || output.stdout.is_empty() {
+        return Err(Failure(format!(
+            "debar scan under massif gave no result: {}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        )));
+    }
+    Ok(NativeScan {
+        peak_heap_bytes: peak_heap_of(&profile)?,
+        result: serde_json::from_slice(&output.stdout)?,
+    })
+}
+
+pub struct NativeVerdict {
+    pub verdict: Value,
+    pub not_scanned: Vec<Value>,
+}
+
+pub fn native_verdict(image: &Path, input: &Path) -> Outcome<NativeVerdict> {
+    let output = Command::new(&release_binaries()?.debar)
+        .env_clear()
+        .arg("scan")
+        .arg("--image")
+        .arg(image)
+        .arg(input)
+        .output()?;
+    let record: Value = serde_json::from_slice(&output.stdout)?;
+    let not_scanned = record
+        .get("findings")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|finding| {
+            finding
+                .get("kind")
+                .is_some_and(|kind| kind == "not-scanned")
+        })
+        .filter_map(|finding| finding.get("what").cloned())
+        .collect();
+    Ok(NativeVerdict {
+        verdict: record.get("verdict").cloned().unwrap_or_default(),
+        not_scanned,
+    })
 }
 
 pub struct ScanHoldingProducedBytes {
@@ -487,10 +588,15 @@ fn peak_heap_of(profile: &Path) -> Outcome<u64> {
 
 pub(crate) const STRING_ROUTINES_FIXED_ON_X86_64: &str = "glibc.cpu.hwcaps=-AVX,-AVX2,-AVX512F,-AVX512VL,-AVX512BW,-ERMS,-FSRM:glibc.cpu.x86_rep_movsb_threshold=0xffffffffffffffff:glibc.cpu.x86_rep_stosb_threshold=0xffffffffffffffff:glibc.cpu.x86_non_temporal_threshold=0xfffffffffffffff:glibc.cpu.x86_memset_non_temporal_threshold=0xffffffffffffffff:glibc.cpu.x86_data_cache_size=0x8000:glibc.cpu.x86_shared_cache_size=0x800000";
 
+pub(crate) const SEARCH_PATH_OF_A_COUNTED_RUN: &str = "/usr/bin:/bin";
+
 #[must_use]
 pub fn instruction_counter(tool: &str) -> Command {
     let mut valgrind = Command::new("valgrind");
-    valgrind.arg(format!("--tool={tool}"));
+    valgrind
+        .env_clear()
+        .env("PATH", SEARCH_PATH_OF_A_COUNTED_RUN)
+        .arg(format!("--tool={tool}"));
     if cfg!(target_arch = "x86_64") {
         valgrind.env("GLIBC_TUNABLES", STRING_ROUTINES_FIXED_ON_X86_64);
     }

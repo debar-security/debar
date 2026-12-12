@@ -307,6 +307,8 @@ fn settings(potentially_unwanted: bool, categories: UnwantedCategories<'_>) -> P
         unwanted_categories: categories,
         every_match: true,
         largest_object_for_regular_expressions: None,
+        most_files: None,
+        most_extra_files: None,
     }
 }
 
@@ -406,7 +408,7 @@ fn every_split_of_an_object_into_chunks_gives_the_same_logical_detections() {
                 context: ObjectContext::TOP_LEVEL,
                 image_fuzzy_hash: None,
             };
-            let mut scan = PatternScan::new(&image, request, || Ok(None)).unwrap();
+            let mut scan = PatternScan::new(&image, request, &object[..], || Ok(None)).unwrap();
             let outcomes = loop {
                 for piece in object.chunks(chunk) {
                     scan.feed(piece).unwrap();

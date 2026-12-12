@@ -540,7 +540,7 @@ impl PlacedPrograms {
                 }),
             };
             predecessor_found_on_its_own = !segment.is_armed_by_predecessor(place.segment);
-            let placed_by_offset = place.segment == 0 && placement != PLACEMENT_ANYWHERE;
+            let placed_by_offset = placed_by_offset(signature.placement, place.segment);
             self.add_program(segment, &place, placed_by_offset, signature.pass)?;
         }
         Ok(())
@@ -616,6 +616,20 @@ impl PlacedPrograms {
         }
         Ok(())
     }
+}
+
+pub(crate) fn placed_by_offset(placement: Placement, segment_index: u32) -> bool {
+    segment_index == 0 && placement_fields(placement).code != PLACEMENT_ANYWHERE
+}
+
+pub(crate) fn in_long_anchor_tables(
+    placement: Placement,
+    segment_index: u32,
+    segment: &Segment,
+) -> bool {
+    matches!(segment.anchor, Anchor::Long { .. })
+        && !segment.is_armed_by_predecessor(segment_index)
+        && !placed_by_offset(placement, segment_index)
 }
 
 fn reach_before(segment: &Segment, displacement: Displacement) -> u32 {
@@ -776,11 +790,15 @@ fn long_geometry(anchors: &[LongAnchorEntry]) -> (u32, u32) {
         anchors.iter().map(|entry| entry.anchor).collect();
     distinct.sort_unstable();
     distinct.dedup();
-    let filter_bits = ceiling_log2(distinct.len())
-        .saturating_add(FILTER_SLOTS_PER_ANCHOR_LOG)
-        .clamp(SMALLEST_FILTER_BITS, LARGEST_FILTER_BITS);
+    let filter_bits = long_filter_bits(distinct.len());
     let bucket_bits = ceiling_log2(distinct.len()).clamp(SMALLEST_BUCKET_BITS, filter_bits);
     (filter_bits, bucket_bits)
+}
+
+pub(crate) fn long_filter_bits(distinct_anchors: usize) -> u32 {
+    ceiling_log2(distinct_anchors)
+        .saturating_add(FILTER_SLOTS_PER_ANCHOR_LOG)
+        .clamp(SMALLEST_FILTER_BITS, LARGEST_FILTER_BITS)
 }
 
 type LongTable = (Vec<u8>, Vec<U32>, Vec<LongAnchorEntry>);

@@ -40,6 +40,8 @@ pub const PPMD_MEMORY: u32 = 1 << 20;
 pub enum Method {
     Copy,
     Lzma,
+    LzmaEndingInAMarker,
+    LzmaRunningPastTheFolder { repeating_the_last_byte: usize },
     Lzma2,
     Lzma2Stored { cut_after: Option<usize> },
     Aes,
@@ -402,13 +404,23 @@ fn main_coded(method: Method, filtered: &[u8]) -> io::Result<(Vec<u8>, Vec<u8>)>
                 coder(&[0x21], &[LZMA2_DICTIONARY_PROPERTY]),
             )
         }
-        Method::Lzma => {
+        Method::Lzma | Method::LzmaEndingInAMarker => {
             let options = LzmaOptions::with_preset(LZMA_PRESET);
-            let mut writer = LzmaWriter::new_no_header(Vec::new(), &options, false)?;
+            let end_marker = method == Method::LzmaEndingInAMarker;
+            let mut writer = LzmaWriter::new_no_header(Vec::new(), &options, end_marker)?;
             let mut properties = vec![writer.props()];
             properties.extend_from_slice(&options.dict_size.to_le_bytes());
             writer.write_all(filtered)?;
             (writer.finish()?, coder(&[0x03, 0x01, 0x01], &properties))
+        }
+        Method::LzmaRunningPastTheFolder {
+            repeating_the_last_byte,
+        } => {
+            let mut running_past = filtered.to_vec();
+            if let Some(&last) = filtered.last() {
+                running_past.resize(filtered.len().saturating_add(repeating_the_last_byte), last);
+            }
+            main_coded(Method::Lzma, &running_past)?
         }
         Method::Lzma2Stored { cut_after } => (
             stored_lzma2(filtered, cut_after),
@@ -499,6 +511,8 @@ const fn whole(method: Method) -> Method {
         Method::Lzma2Stored { .. } => Method::Lzma2Stored { cut_after: None },
         Method::Copy
         | Method::Lzma
+        | Method::LzmaEndingInAMarker
+        | Method::LzmaRunningPastTheFolder { .. }
         | Method::Lzma2
         | Method::Aes
         | Method::Deflate

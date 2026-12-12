@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fmt;
 use std::ops::Range;
 
@@ -9,7 +10,9 @@ use crate::certificate_rules::CertificateRules;
 use crate::container_signatures::ContainerSignatures;
 use crate::engine_alerts::{EngineAlert, EngineAlerts};
 use crate::engine_features::EngineFeatures;
-use crate::expression_automata::{AutomatonMalformed, InPlaceAutomaton, ValidatedAutomata};
+use debar_platform::checked_automata::CheckedAutomata;
+
+use crate::expression_automata::{AUTOMATON_ALIGNMENT, AutomatonMalformed, InPlaceAutomaton};
 use crate::hash_partition::{HashPartition, PartitionKey, PartitionMalformed};
 use crate::icon_signatures::{self, IconGroups};
 use crate::layout::{
@@ -18,13 +21,18 @@ use crate::layout::{
 };
 use crate::logical_group::{LogicalGroup, LogicalGroupMalformed};
 use crate::model::UnwantedCategory;
-use crate::model::{DatabaseRecord, Provenance, SignatureGroup, SignatureName};
+use crate::model::{DatabaseRecord, Placement, Provenance, SignatureGroup, SignatureName};
 use crate::names::{NameId, NamesMalformed, NamesView};
+use crate::object_kind::ObjectKind;
 use crate::object_kinds::{KindsMalformed, ObjectKinds};
-use crate::pattern_group::{GroupMalformed, PatternGroup};
+use crate::pattern_group::{
+    GroupMalformed, PatternGroup, PatternSignatureId, PatternSignatureRecord, ProgramId,
+    RecordedOutcome,
+};
 use crate::plug_in_subsignatures::{PlugInSubsignatures, PlugInsMalformed};
+use crate::seconds_since_the_epoch::SecondsSinceTheEpoch;
 use crate::selection_filters::{self, FiltersMalformed, SelectionFilter};
-use crate::signature_programs::SignaturePrograms;
+use crate::signature_programs::{ProgramIndex, SignaturePrograms};
 use crate::type_magic::{MagicMalformed, TypeMagic};
 use crate::unwanted_categories::{CategoriesMalformed, UnwantedCategories};
 use crate::url_rules::UrlRules;
@@ -84,6 +92,11 @@ pub enum ImageError {
     },
     ContainerSignaturesMalformed,
     CarriedSectionMalformed(SectionKind),
+    RecognitionPriorityShared {
+        first: ObjectKind,
+        second: ObjectKind,
+        priority: u32,
+    },
 }
 
 impl fmt::Display for ImageError {
@@ -93,6 +106,14 @@ impl fmt::Display for ImageError {
                 formatter,
                 "the regular expressions, byte comparisons or image hashes of group {} are malformed: {reason:?}",
                 group.0
+            ),
+            Self::RecognitionPriorityShared {
+                first,
+                second,
+                priority,
+            } => write!(
+                formatter,
+                "the kinds {first:?} and {second:?}, both found by type signatures, share the recognition priority {priority}"
             ),
             Self::CarriedSectionMalformed(kind) => {
                 write!(formatter, "the {kind:?} section is malformed")
@@ -183,7 +204,35 @@ pub struct Image<'m> {
     bytes: &'m [u8],
     digest: &'m [u8],
     sections: Vec<SectionExtent>,
-    automata: ValidatedAutomata<'m>,
+    sections_by_kind: Vec<SectionFound>,
+    automata: CheckedAutomata<'m>,
+    programs: Option<ProgramIndex<'m>>,
+    type_reaches: Vec<TypeReach>,
+}
+
+struct SectionFound {
+    kind: SectionKind,
+    qualifier: u32,
+    range: Range<usize>,
+}
+
+fn sections_by_kind(sections: &[SectionExtent]) -> Vec<SectionFound> {
+    let mut found: Vec<SectionFound> = sections
+        .iter()
+        .map(|extent| SectionFound {
+            kind: extent.kind,
+            qualifier: extent.qualifier,
+            range: extent.range.clone(),
+        })
+        .collect();
+    found.sort_by_key(|section| (section.kind, section.qualifier));
+    found
+}
+
+#[derive(Debug, Clone, Copy)]
+struct TypeReach {
+    required: Option<ObjectKind>,
+    lag: u64,
 }
 
 pub const DECLARED_LENGTH_PREFIX_BYTES: usize = size_of::<Header>();
@@ -232,12 +281,98 @@ impl<'m> Image<'m> {
             .ok_or(ImageError::TooShort)?
             .next_multiple_of(SECTION_ALIGNMENT);
         let sections = section_extents(directory, bytes.len(), directory_end)?;
-        Ok(Self {
+        let automata = CheckedAutomata::over(bytes, most_automata(&sections));
+        let mut image = Self {
             bytes,
             digest: checksum,
+            sections_by_kind: sections_by_kind(&sections),
             sections,
-            automata: ValidatedAutomata::default(),
-        })
+            automata,
+            programs: None,
+            type_reaches: Vec::new(),
+        };
+        image.programs = image.indexed_programs()?;
+        image.type_reaches = image.checked_type_recognition()?;
+        Ok(image)
+    }
+
+    #[must_use]
+    pub fn type_reorder_reach(&self, matched_as: ObjectKind) -> u64 {
+        self.type_reaches
+            .iter()
+            .filter(|reach| reach.required.is_none_or(|required| required == matched_as))
+            .map(|reach| reach.lag)
+            .max()
+            .unwrap_or(0)
+            .saturating_mul(2)
+    }
+
+    fn checked_type_recognition(&self) -> Result<Vec<TypeReach>, ImageError> {
+        let Some(kinds) = self.object_kinds()? else {
+            return Ok(Vec::new());
+        };
+        let Some(group) = kinds.typing_rules().recognition_group else {
+            return Ok(Vec::new());
+        };
+        let Some(view) = self.pattern_group(group)? else {
+            return Ok(Vec::new());
+        };
+        let malformed = |reason| ImageError::PatternGroupMalformed { group, reason };
+        let mut found_with_priority: BTreeMap<u32, ObjectKind> = BTreeMap::new();
+        let mut reaches: Vec<TypeReach> = Vec::new();
+        for index in 0..view.all_signature_count() {
+            let id = PatternSignatureId(u32::try_from(index).unwrap_or(u32::MAX));
+            let record = view.signature(id).map_err(malformed)?;
+            let RecordedOutcome::TypeFound(finding) = record.outcome else {
+                continue;
+            };
+            let Some(description) = kinds
+                .describe(finding.found)
+                .map_err(ImageError::ObjectKindsMalformed)?
+            else {
+                continue;
+            };
+            let priority = description.recognition.priority;
+            match found_with_priority.insert(priority, finding.found) {
+                Some(first) if first != finding.found => {
+                    return Err(ImageError::RecognitionPriorityShared {
+                        first,
+                        second: finding.found,
+                        priority,
+                    });
+                }
+                Some(_) | None => {}
+            }
+            if description.offset_action.is_none() {
+                continue;
+            }
+            let Some(lag) = arrival_lag(&view, &record).map_err(malformed)? else {
+                continue;
+            };
+            match reaches
+                .iter_mut()
+                .find(|reach| reach.required == finding.required)
+            {
+                Some(reach) => reach.lag = reach.lag.max(lag),
+                None => reaches.push(TypeReach {
+                    required: finding.required,
+                    lag,
+                }),
+            }
+        }
+        Ok(reaches)
+    }
+
+    fn indexed_programs(&self) -> Result<Option<ProgramIndex<'m>>, ImageError> {
+        self.signature_programs()?
+            .map(|programs| programs.index())
+            .transpose()
+            .map_err(|_| ImageError::CarriedSectionMalformed(SectionKind::SignaturePrograms))
+    }
+
+    #[must_use]
+    pub fn program_index(&self) -> Option<&ProgramIndex<'m>> {
+        self.programs.as_ref()
     }
 
     #[must_use]
@@ -277,9 +412,21 @@ impl<'m> Image<'m> {
                     declared_signature_count: entry.declared_signature_count.get(),
                     functionality_level: entry.functionality_level.get(),
                     provenance,
+                    built: build_time(entry)?,
                 })
             })
             .collect()
+    }
+
+    pub fn newest_signed_database_build_time(
+        &self,
+    ) -> Result<Option<SecondsSinceTheEpoch>, ImageError> {
+        Ok(self
+            .databases()?
+            .into_iter()
+            .filter(|database| database.provenance.is_signed())
+            .filter_map(|database| database.built)
+            .max())
     }
 
     pub fn hash_partition(
@@ -321,7 +468,9 @@ impl<'m> Image<'m> {
         &self,
         bytes: &'m [u8],
     ) -> Result<InPlaceAutomaton<'m>, AutomatonMalformed> {
-        self.automata.automaton(bytes)
+        self.automata
+            .automaton(bytes)
+            .map_err(|_| AutomatonMalformed)
     }
 
     pub fn plug_in_subsignatures(
@@ -460,17 +609,42 @@ impl<'m> Image<'m> {
     }
 
     fn optional_section_bytes(&self, kind: SectionKind, qualifier: u32) -> Option<&'m [u8]> {
-        let extent = self
-            .sections
-            .iter()
-            .find(|extent| extent.kind == kind && extent.qualifier == qualifier)?;
-        self.bytes.get(extent.range.clone())
+        let first = self
+            .sections_by_kind
+            .partition_point(|section| (section.kind, section.qualifier) < (kind, qualifier));
+        let section = self
+            .sections_by_kind
+            .get(first)
+            .filter(|section| section.kind == kind && section.qualifier == qualifier)?;
+        self.bytes.get(section.range.clone())
     }
 
     fn section_bytes(&self, kind: SectionKind, qualifier: u32) -> Result<&'m [u8], ImageError> {
         self.optional_section_bytes(kind, qualifier)
             .ok_or(ImageError::SectionMissing { kind, qualifier })
     }
+}
+
+fn build_time(entry: &DatabaseEntry) -> Result<Option<SecondsSinceTheEpoch>, ImageError> {
+    match entry.built_recorded.get() {
+        0 => Ok(None),
+        1 => Ok(Some(SecondsSinceTheEpoch(entry.built.get()))),
+        _ => Err(ImageError::DatabasesMalformed),
+    }
+}
+
+const AUTOMATA_PER_EXPRESSION: u64 = 2;
+
+fn most_automata(sections: &[SectionExtent]) -> usize {
+    sections
+        .iter()
+        .filter(|section| section.kind == SectionKind::PlugInSubsignatures)
+        .map(|section| {
+            let by_count = section.item_count.saturating_mul(AUTOMATA_PER_EXPRESSION);
+            let by_room = section.range.len().div_ceil(AUTOMATON_ALIGNMENT);
+            usize::try_from(by_count).unwrap_or(usize::MAX).min(by_room)
+        })
+        .fold(0, usize::saturating_add)
 }
 
 fn section_extents(
@@ -505,4 +679,32 @@ fn section_extents(
         });
     }
     Ok(extents)
+}
+
+fn arrival_lag(
+    view: &PatternGroup<'_>,
+    record: &PatternSignatureRecord,
+) -> Result<Option<u64>, GroupMalformed> {
+    let window = match record.placement {
+        Placement::Anywhere => 0,
+        Placement::FromStart { shift, .. } => u64::from(shift),
+        Placement::BeforeEnd { distance, shift } => {
+            u64::from(distance).saturating_add(u64::from(shift))
+        }
+        Placement::InExecutable { .. } => return Ok(None),
+    };
+    let mut span = window;
+    for segment in 0..record.segment_count {
+        let program = ProgramId(record.first_program.0.saturating_add(segment));
+        let header = view.program_header(program)?;
+        span = span.saturating_add(u64::from(header.longest.get()));
+        if segment.saturating_add(1) < record.segment_count {
+            if header.successor_gap_unbounded() {
+                return Ok(None);
+            }
+            let successor = view.program_header(ProgramId(program.0.saturating_add(1)))?;
+            span = span.saturating_add(u64::from(successor.gap_most.get()));
+        }
+    }
+    Ok(Some(span))
 }

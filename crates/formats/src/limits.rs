@@ -8,13 +8,26 @@ pub enum Limit {
     LargestVbaModule,
     MostDecodedScriptBytes,
     MostProducedBytesHeld,
+    SpillSpace,
     LargestDecoderHistory,
     LargestDecodedFolder,
     UndecodedCompression,
+    NotBuilt,
     DamagedStructure,
+    MissingVolume,
+    AlternateDataStream,
+    ServiceData,
+    Encrypted,
+    ExtraSize,
+    ExtraFiles,
+    AddedScanTime,
+    ExtraContentFailed,
+    ExtraDepth,
+    EncryptedExtraContent,
     SectionHashBytesPerObjectByte,
     LargestHashedSection,
     IconGroupEntries,
+    RtfObjectDataDepth,
     EmailLineFolds,
     EmailHeaderBytes,
     EmailHeaders,
@@ -25,12 +38,72 @@ pub enum Limit {
     RegularExpressionChoices,
     RegularExpressionStack,
     RegularExpressionInstructionsPerStep,
+    WaitingCandidates,
+    HeldTypeFinds,
+    TypeFindsLeftOut,
+    SignatureTrustMemory,
+    ProgramWork,
+    ProgramState,
+}
+
+impl Limit {
+    #[must_use]
+    pub const fn bounds_only_extra_content(self) -> bool {
+        match self {
+            Self::ExtraSize
+            | Self::ExtraFiles
+            | Self::AddedScanTime
+            | Self::ExtraContentFailed
+            | Self::ExtraDepth
+            | Self::EncryptedExtraContent => true,
+            Self::ScanTime
+            | Self::LargestFile
+            | Self::LargestScan
+            | Self::MostFiles
+            | Self::DeepestLevel
+            | Self::LargestVbaModule
+            | Self::MostDecodedScriptBytes
+            | Self::MostProducedBytesHeld
+            | Self::SpillSpace
+            | Self::LargestDecoderHistory
+            | Self::LargestDecodedFolder
+            | Self::UndecodedCompression
+            | Self::DamagedStructure
+            | Self::MissingVolume
+            | Self::AlternateDataStream
+            | Self::ServiceData
+            | Self::Encrypted
+            | Self::SectionHashBytesPerObjectByte
+            | Self::LargestHashedSection
+            | Self::IconGroupEntries
+            | Self::EmailLineFolds
+            | Self::EmailHeaderBytes
+            | Self::EmailHeaders
+            | Self::EmailMimeArguments
+            | Self::EmailMimeParts
+            | Self::LargestRegularExpressionObject
+            | Self::RegularExpressionSteps
+            | Self::RegularExpressionChoices
+            | Self::RegularExpressionStack
+            | Self::RegularExpressionInstructionsPerStep
+            | Self::HeldTypeFinds
+            | Self::TypeFindsLeftOut
+            | Self::WaitingCandidates
+            | Self::NotBuilt
+            | Self::RtfObjectDataDepth
+            | Self::SignatureTrustMemory
+            | Self::ProgramWork
+            | Self::ProgramState => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reached {
     Alerting(Limit),
     Silently(Limit),
+    BeyondTheReference(Limit),
+    DecliningTrust(Limit),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,13 +116,20 @@ pub struct Room {
 
 impl Room {
     pub fn admit(&self, needed: u64) -> Result<(), Limit> {
+        self.admit_a_declared_size(Some(needed))
+    }
+
+    pub fn admit_a_declared_size(&self, declared: Option<u64>) -> Result<(), Limit> {
+        let exceeds = |limit: Option<u64>| {
+            limit.is_some_and(|limit| declared.is_none_or(|declared| declared > limit))
+        };
         if self.scan_time_spent {
             return Err(Limit::ScanTime);
         }
-        if self.scan_bytes_left.is_some_and(|left| needed > left) {
+        if exceeds(self.scan_bytes_left) {
             return Err(Limit::LargestScan);
         }
-        if self.largest_file.is_some_and(|largest| needed > largest) {
+        if exceeds(self.largest_file) {
             return Err(Limit::LargestFile);
         }
         if self.files_left == Some(0) {
@@ -71,4 +151,35 @@ impl Room {
 pub enum Extent {
     Whole,
     Cut { dropped_bytes_end_at: u64 },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Limit, Room};
+
+    fn room(largest_file: Option<u64>, scan_bytes_left: Option<u64>) -> Room {
+        Room {
+            scan_time_spent: false,
+            largest_file,
+            scan_bytes_left,
+            files_left: None,
+        }
+    }
+
+    #[test]
+    fn an_unknown_size_is_refused_by_any_size_limit_however_large() {
+        assert_eq!(
+            room(Some(u64::MAX), None).admit_a_declared_size(None),
+            Err(Limit::LargestFile)
+        );
+        assert_eq!(
+            room(None, Some(u64::MAX)).admit_a_declared_size(None),
+            Err(Limit::LargestScan)
+        );
+        assert_eq!(
+            room(Some(u64::MAX), None).admit_a_declared_size(Some(u64::MAX)),
+            Ok(())
+        );
+        assert_eq!(room(None, None).admit_a_declared_size(None), Ok(()));
+    }
 }

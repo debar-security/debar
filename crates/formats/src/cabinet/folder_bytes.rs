@@ -1,8 +1,9 @@
 use debar_platform::input::InputError;
 
 use crate::cabinet::data_blocks::{DataBlocks, Piece, joined};
-use crate::cabinet::mszip::{FRAME_BYTES, Frame, MszipFrames};
 use crate::object::Object;
+
+pub const FRAME_BYTES: usize = 32 * 1024;
 
 const STORED_RUN_BYTES: u64 = 4096;
 
@@ -78,8 +79,27 @@ pub fn cut_to(pieces: &mut Vec<Piece>, most: u64) {
     });
 }
 
-pub struct MszipStream<'o> {
-    frames: MszipFrames<'o>,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Frame {
+    Decoded { length: usize },
+    LastBeforeTheInputFailed,
+    NoMore,
+}
+
+pub trait FolderFrames {
+    fn next_frame(&mut self) -> Result<Frame, InputError>;
+
+    fn decoded(&self, length: usize) -> Option<&[u8]>;
+
+    fn read_up_to(&self) -> u64;
+
+    fn repaired(&self) -> bool;
+
+    fn history_outgrown(&self) -> bool;
+}
+
+pub struct DecodedFolder<F> {
+    frames: F,
     at: u64,
     frame_from: usize,
     frame_end: usize,
@@ -93,10 +113,10 @@ pub enum Wanted {
     Enough,
 }
 
-impl<'o> MszipStream<'o> {
-    pub fn new(cabinet: Object<'o>, blocks: DataBlocks) -> Self {
+impl<F: FolderFrames> DecodedFolder<F> {
+    pub const fn new(frames: F) -> Self {
         Self {
-            frames: MszipFrames::new(cabinet, blocks),
+            frames,
             at: 0,
             frame_from: 0,
             frame_end: 0,
@@ -109,12 +129,16 @@ impl<'o> MszipStream<'o> {
         self.at
     }
 
-    pub const fn read_up_to(&self) -> u64 {
+    pub fn read_up_to(&self) -> u64 {
         self.frames.read_up_to()
     }
 
-    pub const fn repaired(&self) -> bool {
+    pub fn repaired(&self) -> bool {
         self.frames.repaired()
+    }
+
+    pub fn history_outgrown(&self) -> bool {
+        self.frames.history_outgrown()
     }
 
     pub fn reached(&mut self, offset: u64) -> Result<bool, InputError> {
@@ -147,7 +171,11 @@ impl<'o> MszipStream<'o> {
             }
             let (from, to) = self.advance(left);
             left = left.saturating_sub(u64::try_from(to.saturating_sub(from)).unwrap_or(u64::MAX));
-            if take(self.frames.decoded(to).get(from..).unwrap_or_default())? == Wanted::Enough {
+            let Some(bytes) = self.frames.decoded(to).and_then(|frame| frame.get(from..)) else {
+                self.no_more = true;
+                return Ok(());
+            };
+            if take(bytes)? == Wanted::Enough {
                 return Ok(());
             }
         }

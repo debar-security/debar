@@ -5,12 +5,17 @@ use acceptance::largest_file::{LARGEST_FILE, expressions_to_the_end, matched_onl
 use acceptance::produced_bytes::{
     NONE_HELD, UNBOUNDED, a_member_decoded_past_the_held_room, ended_complete, first_difference,
     hands_matching_a_part_whole, produced_bytes_corpus, seen_by_signatures,
-    seen_by_signatures_within, shortest_scan_time_seen_whole,
+    seen_by_signatures_within, shortest_scan_time_seen_whole, stopped_sooner_after_spilling,
 };
+use acceptance::root_trusted_executable::RootTrustedExecutable;
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
+use acceptance::image_swap_cost::{
+    memory_held, memory_held_writing_a_reservation, served_from_the_temporary_directory, swap_cost,
+};
+use acceptance::windows_executable::{WindowsExecutable, WindowsSection};
 use acceptance::{
     CompiledImage, compile, instructions_to_scan_one_small_file, lowercase_hex,
     median_seconds_to_scan_one_small_file, memory_once_ready, official_image,
@@ -22,6 +27,8 @@ use flate2::write::ZlibEncoder;
 const READY_BUDGET_INSTRUCTIONS: u64 = 50_000_000;
 const IMAGE_RESIDENT_ONCE_READY_BYTES: u64 = 512 * 1024;
 const PRIVATE_MEMORY_BUDGET_BYTES: u64 = 64 * 1024 * 1024;
+const OPEN_A_NEWER_IMAGE_BUDGET_INSTRUCTIONS: u64 = 600_000;
+const SECOND_IMAGE_PRIVATE_MEMORY_BUDGET_BYTES: u64 = 256 * 1024;
 const SCAN_MEMORY_BUDGET_BYTES: u64 = 32 * 1024 * 1024;
 const MEBIBYTE: usize = 1024 * 1024;
 const OBJECT_STREAM_BYTES: usize = MEBIBYTE;
@@ -70,6 +77,170 @@ fn debar_holds_at_most_64_mib_of_private_memory_once_ready() {
         "{REQUIREMENT}: {} private bytes",
         memory.private_bytes
     );
+}
+
+#[test]
+fn opening_a_newer_image_takes_at_most_600_000_instructions() {
+    const REQUIREMENT: &str = "Opening A Newer Image Takes At Most 600,000 Instructions";
+    let official = official_image().unwrap();
+    let measured: Vec<(PathBuf, u64)> = served_from_each_placement("open-a-newer-image")
+        .into_iter()
+        .map(|served_from| {
+            let cost = swap_cost(&official.image, &served_from).unwrap();
+            println!(
+                "instructions to open a newer image served from {}: {}",
+                served_from.display(),
+                cost.instructions_to_open_the_newer
+            );
+            (served_from, cost.instructions_to_open_the_newer)
+        })
+        .collect();
+    for (served_from, instructions) in measured {
+        assert!(
+            instructions <= OPEN_A_NEWER_IMAGE_BUDGET_INSTRUCTIONS,
+            "{REQUIREMENT}: {instructions} instructions from {}",
+            served_from.display()
+        );
+    }
+}
+
+#[test]
+fn holding_a_newer_image_beside_the_older_adds_at_most_256_kib_of_private_memory() {
+    const REQUIREMENT: &str =
+        "Holding A Newer Image Beside The Older Adds At Most 256 KiB Of Private Memory";
+    let official = official_image().unwrap();
+    let measured: Vec<_> = served_from_each_placement("hold-a-newer-image")
+        .into_iter()
+        .map(|served_from| {
+            let memory = memory_held(&official.image, &served_from, &[]).unwrap();
+            println!(
+                "held served from {}: {:?} with one image, {:?} with two",
+                served_from.display(),
+                memory.with_one_image,
+                memory.with_two_images
+            );
+            (served_from, memory)
+        })
+        .collect();
+    for (served_from, memory) in measured {
+        let mapped = memory.mapped_bytes_the_second_image_adds().unwrap();
+        let committed = memory.committed_bytes_the_second_image_adds().unwrap();
+        assert!(
+            mapped <= SECOND_IMAGE_PRIVATE_MEMORY_BUDGET_BYTES,
+            "{REQUIREMENT}: {mapped} private writable bytes mapped beside the newer image from {}",
+            served_from.display()
+        );
+        assert!(
+            committed <= SECOND_IMAGE_PRIVATE_MEMORY_BUDGET_BYTES,
+            "{REQUIREMENT}: {committed} private bytes committed beside the newer image from {}",
+            served_from.display()
+        );
+        memory
+            .adds_no_thread()
+            .map_err(|failure| format!("{REQUIREMENT}: {failure:?}"))
+            .unwrap();
+    }
+}
+
+#[test]
+fn heap_held_beside_the_newer_image_is_counted_against_the_budget() {
+    const RETAINED: u64 = 2 * SECOND_IMAGE_PRIVATE_MEMORY_BUDGET_BYTES;
+    let official = official_image().unwrap();
+    let served_from = scratch_directory("hold-retained-heap").unwrap();
+    let retaining = memory_held(
+        &official.image,
+        &served_from,
+        &["--retain-heap", &RETAINED.to_string()],
+    )
+    .unwrap();
+    println!("held with retained heap: {retaining:?}");
+
+    assert!(
+        retaining.mapped_bytes_the_second_image_adds().unwrap() >= RETAINED,
+        "the retained heap is counted as mapped"
+    );
+    assert!(
+        retaining.committed_bytes_the_second_image_adds().unwrap() >= RETAINED,
+        "the retained heap, written, is counted as committed"
+    );
+}
+
+#[test]
+fn a_thread_started_beside_the_newer_image_is_caught() {
+    let official = official_image().unwrap();
+    let served_from = scratch_directory("hold-a-retained-thread").unwrap();
+    let retaining = memory_held(&official.image, &served_from, &["--retain-a-thread"]).unwrap();
+    println!("held with a retained thread: {retaining:?}");
+
+    assert!(
+        retaining.adds_no_thread().is_err(),
+        "a thread started beside the newer image is caught"
+    );
+    assert!(
+        retaining.mapped_bytes_the_second_image_adds().unwrap()
+            > SECOND_IMAGE_PRIVATE_MEMORY_BUDGET_BYTES,
+        "the retained thread's stack is counted beyond the budget"
+    );
+}
+
+const ALLOCATOR_HEADER_PAGES: u64 = 1;
+
+#[test]
+fn pages_written_in_heap_reserved_before_the_first_reading_are_caught() {
+    const TOUCHED: u64 = 2 * SECOND_IMAGE_PRIVATE_MEMORY_BUDGET_BYTES;
+    let official = official_image().unwrap();
+    let served_from = scratch_directory("touch-reserved-heap").unwrap();
+    let (touching, reservation) =
+        memory_held_writing_a_reservation(&official.image, &served_from, TOUCHED).unwrap();
+    println!("held with reserved heap written: {touching:?}, its own pages: {reservation:?}");
+
+    assert!(
+        touching.mapped_bytes_the_second_image_adds().unwrap()
+            <= SECOND_IMAGE_PRIVATE_MEMORY_BUDGET_BYTES,
+        "writing to heap reserved before the first reading maps nothing new"
+    );
+    let newly_committed_pages = reservation
+        .present_at_the_second_reading
+        .checked_sub(reservation.present_at_the_first_reading);
+    assert_eq!(
+        newly_committed_pages,
+        reservation
+            .spanned_by_the_write
+            .checked_sub(ALLOCATOR_HEADER_PAGES),
+        "the write newly commits every page it spans but the allocator's header page, and no other"
+    );
+    assert_eq!(
+        (
+            reservation.mapping_counted_at_the_first_reading,
+            reservation.mapping_counted_at_the_second_reading
+        ),
+        (
+            reservation.mapping_present_at_the_first_reading,
+            reservation.mapping_present_at_the_second_reading
+        ),
+        "the counter's own figure for the reservation's mapping is exactly the pages present in it, at both readings"
+    );
+    assert!(
+        touching.committed_bytes_the_second_image_adds().unwrap()
+            >= newly_committed_pages
+                .unwrap_or(u64::MAX)
+                .saturating_mul(reservation.page_bytes),
+        "the pages written are counted as committed"
+    );
+    assert!(
+        touching.committed_bytes_the_second_image_adds().unwrap()
+            > SECOND_IMAGE_PRIVATE_MEMORY_BUDGET_BYTES,
+        "pages committed beyond the budget are caught"
+    );
+}
+
+fn served_from_each_placement(name: &str) -> [PathBuf; 2] {
+    let temporary = served_from_the_temporary_directory(&format!("debar-{name}"));
+    if temporary.exists() {
+        std::fs::remove_dir_all(&temporary).unwrap();
+    }
+    std::fs::create_dir_all(&temporary).unwrap();
+    [scratch_directory(name).unwrap(), temporary]
 }
 
 #[test]
@@ -139,6 +310,324 @@ fn scanning_one_file_holds_at_most_32_mib_of_memory() {
         held_for_the_retry <= SCAN_MEMORY_BUDGET_BYTES,
         "{REQUIREMENT}: {held_for_the_retry} bytes for a PDF stream retried near its start"
     );
+
+    let waiting = directory.join("waiting");
+    std::fs::create_dir_all(&waiting).unwrap();
+    let waiting_databases = part_waiting_for_the_end_databases(&waiting);
+    let waits = file_whose_part_waits_for_the_end(&waiting);
+    let scanned =
+        scan_holding_produced_bytes(&waiting_databases.image, "16MiB", &waits, &waiting).unwrap();
+    let nothing_scanned =
+        scan_holding_produced_bytes(&waiting_databases.image, "16MiB", &unscanned, &waiting)
+            .unwrap();
+    let held_while_waiting = scanned
+        .peak_heap_bytes
+        .saturating_sub(nothing_scanned.peak_heap_bytes);
+    println!(
+        "peak heap bytes held for a signature waiting {WAITING_FILE_BYTES} bytes for the end: {held_while_waiting}"
+    );
+    let report = scanned
+        .seen
+        .iter()
+        .find(|line| line.get("verdict").is_some())
+        .unwrap();
+    assert!(
+        report["reported"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|name| *name == format!("{WAITS_FOR_THE_END}.UNOFFICIAL")),
+        "{REQUIREMENT}: the signature waiting for the end is not detected: {report}"
+    );
+    assert!(
+        held_while_waiting <= SCAN_MEMORY_BUDGET_BYTES,
+        "{REQUIREMENT}: {held_while_waiting} bytes while a signature waits for the end"
+    );
+
+    waiting_far_ahead_stays_within_the_budget(
+        &waiting,
+        nothing_scanned.peak_heap_bytes,
+        REQUIREMENT,
+    );
+}
+
+fn waiting_far_ahead_stays_within_the_budget(
+    waiting: &Path,
+    nothing_scanned_peak_heap_bytes: u64,
+    requirement: &str,
+) {
+    let range_to_the_end = format!(
+        "{WAITS_PAST_THE_BUDGET}:0:0,{BEYOND_THE_BUDGET_BYTES}:{}\n",
+        lowercase_hex(DETECTED_AT_THE_END)
+    );
+    let section_signature = format!(
+        "{IN_THE_WHOLE_SECTION};Engine:51-255,Target:1;0;SE0:{}\n",
+        lowercase_hex(AT_THE_SECTION_END)
+    );
+    let counted_signature = format!(
+        "{COUNTED_IN_THE_WHOLE_SECTION};Engine:51-255,Target:1;0>{COUNTED_MORE_THAN};SE0:{}\n",
+        lowercase_hex(REPEATED_IN_THE_SECTION)
+    );
+    let anchors_before_a_long_gap = format!(
+        "{BEFORE_A_LONG_GAP}:0:*:{}{}{}\n",
+        lowercase_hex(REPEATED_ANCHOR),
+        "{127}".repeat(GAPS_OF_127_BYTES),
+        lowercase_hex(AFTER_THE_GAP)
+    );
+    for (name, databases, file, detected) in [
+        (
+            "a type mark repeated throughout 40 MiB",
+            repeated_type_mark_databases(),
+            file_repeating_a_type_mark(waiting),
+            AFTER_REPEATED_TYPE_MARKS,
+        ),
+        (
+            "marks of three kinds taken at offsets interleaved throughout 40 MiB",
+            interleaved_type_mark_databases(),
+            file_interleaving_type_marks(waiting),
+            AFTER_REPEATED_TYPE_MARKS,
+        ),
+        (
+            "an anchor repeated throughout 4 MiB before a long gap",
+            vec![("local.ndb", anchors_before_a_long_gap)],
+            file_repeating_an_anchor_before_a_long_gap(waiting),
+            BEFORE_A_LONG_GAP,
+        ),
+        (
+            "a range from the start to the end of 40 MiB",
+            vec![("local.ndb", range_to_the_end)],
+            file_ending_in(waiting, "range-to-the-end", PLAIN_BYTE, DETECTED_AT_THE_END),
+            WAITS_PAST_THE_BUDGET,
+        ),
+        (
+            "a subsignature placed in a whole section of 40 MiB",
+            vec![
+                ("types.ftm", WINDOWS_EXECUTABLE_TYPE.to_owned()),
+                ("local.ldb", section_signature),
+            ],
+            executable_with_a_section_beyond_the_budget(
+                waiting,
+                "ending-in-the-subsignature",
+                &[PLAIN_BYTE],
+                AT_THE_SECTION_END,
+            ),
+            IN_THE_WHOLE_SECTION,
+        ),
+        (
+            "a subsignature counted in a whole section of 40 MiB that repeats it",
+            vec![
+                ("types.ftm", WINDOWS_EXECUTABLE_TYPE.to_owned()),
+                ("local.ldb", counted_signature),
+            ],
+            executable_with_a_section_beyond_the_budget(
+                waiting,
+                "repeating-the-subsignature",
+                REPEATED_IN_THE_SECTION,
+                &[],
+            ),
+            COUNTED_IN_THE_WHOLE_SECTION,
+        ),
+    ] {
+        let directory = waiting.join(name.replace(' ', "-"));
+        let image = compiled_from(&directory, &databases);
+        let scanned = scan_holding_produced_bytes(&image, "16MiB", &file, &directory).unwrap();
+        let held = scanned
+            .peak_heap_bytes
+            .saturating_sub(nothing_scanned_peak_heap_bytes);
+        println!("peak heap bytes held for {name}: {held}");
+        let report = verdict_of(&scanned.seen);
+        assert!(
+            report["reported"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|reported| *reported == format!("{detected}.UNOFFICIAL")),
+            "{requirement}: {name}: not detected: {report}"
+        );
+        assert_eq!(
+            report["limits"],
+            serde_json::json!([]),
+            "{requirement}: {name}: a limit named: {report}"
+        );
+        assert!(
+            held <= SCAN_MEMORY_BUDGET_BYTES,
+            "{requirement}: {held} bytes for {name}"
+        );
+    }
+}
+
+const BEFORE_A_LONG_GAP: &str = "Before.A.Long.Gap";
+const REPEATED_ANCHOR: &[u8] = b"ABCD";
+const AFTER_THE_GAP: &[u8] = b"Z";
+const GAPS_OF_127_BYTES: usize = 80;
+
+fn file_repeating_an_anchor_before_a_long_gap(directory: &Path) -> PathBuf {
+    let mut contents: Vec<u8> = REPEATED_ANCHOR
+        .iter()
+        .copied()
+        .cycle()
+        .take(WAITING_FILE_BYTES.saturating_sub(REPEATED_ANCHOR.len()))
+        .collect();
+    contents.extend_from_slice(AFTER_THE_GAP);
+    let path = directory.join("anchor-repeated-before-a-long-gap");
+    write_file(&path, &contents).unwrap();
+    path
+}
+
+const AFTER_REPEATED_TYPE_MARKS: &str = "After.Repeated.Type.Marks";
+const REPEATED_TYPE_MARK: &[u8] = &[0x01, 0x4d, 0x4b, 0x02];
+const REPEATED_TYPE_MARK_TYPE: &str = "1:*:014d4b02:Repeated mark:CL_TYPE_ANY:CL_TYPE_CABSFX\n";
+const AFTER_THE_TYPE_MARKS: &[u8] = b"MARKSEND";
+
+fn repeated_type_mark_databases() -> Vec<(&'static str, String)> {
+    vec![
+        ("types.ftm", REPEATED_TYPE_MARK_TYPE.to_owned()),
+        (
+            "local.ndb",
+            format!(
+                "{AFTER_REPEATED_TYPE_MARKS}:0:*:{}\n",
+                lowercase_hex(AFTER_THE_TYPE_MARKS)
+            ),
+        ),
+    ]
+}
+
+const INTERLEAVED_TYPE_MARKS: &[u8] = &[
+    0x50, 0x4b, 0x03, 0x04, 0x4d, 0x53, 0x43, 0x46, 0x00, 0x00, 0x00, 0x00, 0x60, 0xea, 0x7a, 0x7a,
+    0x7a, 0x7a, 0x7a, 0x7a, 0x7a, 0x00, 0x02,
+];
+const INTERLEAVED_TYPE_MARK_TYPES: &str = "\
+1:*:504b0304:ZIP-SFX:CL_TYPE_ANY:CL_TYPE_ZIPSFX
+1:*:4d53434600000000:CAB-SFX:CL_TYPE_ANY:CL_TYPE_CABSFX
+1:*:60ea{7}0002:ARJ-SFX:CL_TYPE_ANY:CL_TYPE_ARJSFX
+";
+
+fn interleaved_type_mark_databases() -> Vec<(&'static str, String)> {
+    let mut databases = repeated_type_mark_databases();
+    if let Some(types) = databases.first_mut() {
+        INTERLEAVED_TYPE_MARK_TYPES.clone_into(&mut types.1);
+    }
+    databases
+}
+
+fn file_interleaving_type_marks(directory: &Path) -> PathBuf {
+    let mut contents: Vec<u8> = INTERLEAVED_TYPE_MARKS
+        .iter()
+        .copied()
+        .cycle()
+        .take(BEYOND_THE_BUDGET_BYTES.saturating_sub(AFTER_THE_TYPE_MARKS.len()))
+        .collect();
+    contents.extend_from_slice(AFTER_THE_TYPE_MARKS);
+    let path = directory.join("type-marks-interleaved");
+    write_file(&path, &contents).unwrap();
+    path
+}
+
+fn file_repeating_a_type_mark(directory: &Path) -> PathBuf {
+    let mut contents: Vec<u8> = REPEATED_TYPE_MARK
+        .iter()
+        .copied()
+        .cycle()
+        .take(BEYOND_THE_BUDGET_BYTES.saturating_sub(AFTER_THE_TYPE_MARKS.len()))
+        .collect();
+    contents.extend_from_slice(AFTER_THE_TYPE_MARKS);
+    let path = directory.join("type-mark-repeated");
+    write_file(&path, &contents).unwrap();
+    path
+}
+
+const BEYOND_THE_BUDGET_BYTES: usize = 40 * MEBIBYTE;
+const WAITS_PAST_THE_BUDGET: &str = "Waits.Past.The.Budget";
+const IN_THE_WHOLE_SECTION: &str = "In.The.Whole.Section";
+const AT_THE_SECTION_END: &[u8] = b"SECTIONEND";
+const COUNTED_IN_THE_WHOLE_SECTION: &str = "Counted.In.The.Whole.Section";
+const COUNTED_MORE_THAN: u32 = 5;
+const REPEATED_IN_THE_SECTION: &[u8] = &[0x31, 0x04, 0x24];
+const PLAIN_BYTE: u8 = b'z';
+const WINDOWS_EXECUTABLE_TYPE: &str = "0:0:4d5a:DOS executable:CL_TYPE_ANY:CL_TYPE_MSEXE\n";
+const SECTION_STARTS_AT: usize = 0x400;
+
+fn compiled_from(directory: &Path, databases: &[(&str, String)]) -> PathBuf {
+    let signatures = directory.join("databases");
+    std::fs::create_dir_all(&signatures).unwrap();
+    for (name, contents) in databases {
+        write_file(&signatures.join(name), contents.as_bytes()).unwrap();
+    }
+    compile(&signatures, directory, "far-ahead").unwrap().image
+}
+
+fn verdict_of(seen: &[serde_json::Value]) -> &serde_json::Value {
+    seen.iter()
+        .find(|line| line.get("verdict").is_some())
+        .unwrap()
+}
+
+fn executable_with_a_section_beyond_the_budget(
+    directory: &Path,
+    name: &str,
+    repeated: &[u8],
+    ending: &[u8],
+) -> PathBuf {
+    let section_bytes = u32::try_from(BEYOND_THE_BUDGET_BYTES).unwrap();
+    let executable = WindowsExecutable {
+        entry_point_address: 0x1010,
+        section_alignment: 0x1000,
+        file_alignment: 0x200,
+        headers_size: u32::try_from(SECTION_STARTS_AT).unwrap(),
+        sections: vec![WindowsSection {
+            virtual_address: 0x1000,
+            virtual_size: section_bytes,
+            raw_pointer: u32::try_from(SECTION_STARTS_AT).unwrap(),
+            raw_size: section_bytes,
+        }],
+        length: SECTION_STARTS_AT.saturating_add(BEYOND_THE_BUDGET_BYTES),
+    };
+    let mut contents = executable.bytes();
+    let section_end = contents.len();
+    if let Some(section) = contents.get_mut(SECTION_STARTS_AT..section_end) {
+        for (byte, filler) in section.iter_mut().zip(repeated.iter().cycle()) {
+            *byte = *filler;
+        }
+    }
+    if let Some(end) = contents.get_mut(section_end.saturating_sub(ending.len())..section_end) {
+        end.copy_from_slice(ending);
+    }
+    let path = directory.join(name);
+    write_file(&path, &contents).unwrap();
+    path
+}
+
+fn file_ending_in(directory: &Path, name: &str, filler: u8, ending: &[u8]) -> PathBuf {
+    let mut contents = vec![filler; BEYOND_THE_BUDGET_BYTES.saturating_sub(ending.len())];
+    contents.extend_from_slice(ending);
+    let path = directory.join(name);
+    write_file(&path, &contents).unwrap();
+    path
+}
+
+const WAITING_FILE_BYTES: usize = 4 * MEBIBYTE;
+const WAITS_FOR_THE_END: &str = "Waits.For.The.End";
+const ANCHOR_AT_EVERY_BYTE: u8 = b'A';
+const DETECTED_AT_THE_END: &[u8] = b"AxB";
+
+fn part_waiting_for_the_end_databases(directory: &Path) -> CompiledImage {
+    let databases = directory.join("databases");
+    std::fs::create_dir_all(&databases).unwrap();
+    let signatures = format!(
+        "{WAITS_FOR_THE_END}:0:0,{WAITING_FILE_BYTES}:{}\nAnchor.At.Every.Byte:0:*:41414141??ff\n",
+        lowercase_hex(DETECTED_AT_THE_END)
+    );
+    write_file(&databases.join("local.ndb"), signatures.as_bytes()).unwrap();
+    compile(&databases, directory, "waiting").unwrap()
+}
+
+fn file_whose_part_waits_for_the_end(directory: &Path) -> PathBuf {
+    let mut contents =
+        vec![ANCHOR_AT_EVERY_BYTE; WAITING_FILE_BYTES.saturating_sub(DETECTED_AT_THE_END.len())];
+    contents.extend_from_slice(DETECTED_AT_THE_END);
+    let path = directory.join("waits-for-the-end");
+    write_file(&path, &contents).unwrap();
+    path
 }
 
 const RETRIED_AFTER_BYTES: usize = 15 * MEBIBYTE;
@@ -364,20 +853,43 @@ fn what_a_signature_sees_does_not_depend_on_how_many_produced_bytes_are_held() {
     let spilled_within =
         seen_by_signatures_within(&official.image, &past_the_held_room, NONE_HELD, scan_time)
             .unwrap();
-    for (held, lines) in [(UNBOUNDED, &held_within), (NONE_HELD, &spilled_within)] {
-        if !ended_complete(lines) {
-            failures.push(format!(
-                "{} within {scan_time} ms, holding {held}, does not complete: {:?}",
-                past_the_held_room.display(),
-                lines.last()
-            ));
-        }
-    }
-    if let Some(difference) = first_difference(&held_within, &spilled_within) {
+    if !ended_complete(&held_within) {
         failures.push(format!(
-            "{} within {scan_time} ms, the shortest scan time it is seen whole in holding produced bytes without bound: {difference}",
+            "{} within {scan_time} ms, holding {UNBOUNDED}, does not complete: {:?}",
+            past_the_held_room.display(),
+            held_within.last()
+        ));
+    }
+    let compared = if ended_complete(&spilled_within) {
+        first_difference(&held_within, &spilled_within).map_or(Ok(()), Err)
+    } else {
+        stopped_sooner_after_spilling(&held_within, &spilled_within)
+    };
+    if let Err(difference) = compared {
+        failures.push(format!(
+            "{} within {scan_time} ms, the shortest scan time it is seen whole in holding produced bytes without bound, holding none neither completes seen alike nor spills and stops sooner on the scan time, seen alike up to the stop: {difference}",
             past_the_held_room.display()
         ));
+    }
+
+    let signed = RootTrustedExecutable::written_into(&directory.join("root-trusted")).unwrap();
+    let trusted = signed.scanned_holding(UNBOUNDED).unwrap();
+    let trusted_holding_none = signed.scanned_holding(NONE_HELD).unwrap();
+    for scanned in [&trusted, &trusted_holding_none] {
+        if scanned["verdict"] != "clean"
+            || scanned["detections"]
+                .as_array()
+                .is_none_or(|found| !found.is_empty())
+            || scanned["findings"]
+                .as_array()
+                .is_none_or(|found| !found.is_empty())
+            || scanned.get("error").is_some()
+        {
+            failures.push(format!(
+                "a signed executable is not trusted alike holding {UNBOUNDED} and {NONE_HELD}: {trusted} and {trusted_holding_none}"
+            ));
+            break;
+        }
     }
 
     println!(

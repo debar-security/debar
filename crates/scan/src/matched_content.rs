@@ -11,6 +11,7 @@ pub struct MatchedContent {
     pub reported: Vec<String>,
     pub limits: Vec<Limit>,
     pub ending: ScanEnding,
+    pub pages_opened_from_the_spill: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,6 +42,7 @@ pub fn matched_content(
             Completion::LimitReached => ScanEnding::LimitReached,
             Completion::Incomplete(failure) => ScanEnding::Incomplete(failure.to_string()),
         },
+        pages_opened_from_the_spill: report.pages_opened_from_the_spill,
     }
 }
 

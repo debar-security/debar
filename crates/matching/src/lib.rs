@@ -7,6 +7,8 @@ mod container_entries;
 mod digests;
 mod executable_icons;
 mod executable_layout;
+mod far_reaching;
+mod first_part_starts;
 mod hash_lookup;
 mod logical_state;
 mod matching_bounds;
@@ -14,7 +16,10 @@ mod paged_expression_search;
 mod part_ends;
 mod pattern_scan;
 mod plug_in_matching;
+mod released_bytes;
+mod scan_stop;
 mod second_pass_search;
+mod types_found;
 
 mod verification;
 mod whole_object;
@@ -25,7 +30,8 @@ pub use backtracking_search::{
     DEFAULT_STACK_ENTRIES, DEFAULT_STEPS_PER_START, backtracking_search,
 };
 pub use certificate_rules::{
-    BlockedCertificates, BlockingRules, CertificateDetection, EmbeddedCertificate,
+    BlockedCertificates, BlockingRules, CertificateDetection, CertificateUses, EmbeddedCertificate,
+    TrustingRule, TrustingRules,
 };
 pub use container_entries::{ContainerEntry, ContainerEntryError, container_entry_detections};
 pub use debar_platform::input::ObjectBytes;
@@ -37,13 +43,19 @@ pub use hash_lookup::{
     executable_section_digest_need, whole_object_detections, whole_object_digest_need,
     whole_object_trust, whole_object_trust_digest_need,
 };
-pub use logical_state::{LogicalEvent, LogicalFindings, ObjectContext, UnwantedCategories};
-pub use matching_bounds::MatchingBounds;
+pub use logical_state::{
+    LogicalEvent, LogicalFindings, ObjectContext, ProgramTrigger, SignatureOutcome,
+    SubsignatureFacts, UnwantedCategories,
+};
+pub use matching_bounds::{DEFAULT_HELD_TYPE_FINDS, DEFAULT_WAITING_CANDIDATES, MatchingBounds};
 pub use pattern_scan::{
     GroupSelection, MatchedGroups, PatternDetection, PatternOutcomes, PatternRequest, PatternScan,
     PatternScanError, PatternSettings, ScanEnd, ScanProgress, SecondPassRoute, TypeFound,
     WholeObjectEnd, scan_object, scan_object_within,
 };
+pub use released_bytes::ObjectSource;
+pub use scan_stop::{ScanStop, StopReason};
 pub use second_pass_search::{DEFAULT_SECOND_PASS_PROGRAMS, largest_armed_search_bytes};
+pub use types_found::TypeFindsHeld;
 pub use whole_object::{ChargedObjectBytes, DEFAULT_WHOLE_OBJECT_BYTES};
-pub use work_meter::{ByteWork, SetupWork, WorkMeter};
+pub use work_meter::{ByteWork, SetupWork, UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL, WorkMeter};

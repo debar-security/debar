@@ -1,4 +1,4 @@
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
 use std::os::unix::fs::OpenOptionsExt as _;
@@ -29,6 +29,7 @@ const FIRST_VERSION_WITH_SCOPES: i64 = 6;
 
 const READING: u64 = READ_FILE | READ_DIR;
 const WRITING: u64 = READ_FILE | READ_DIR | WRITE_FILE | MAKE_REG | REMOVE_FILE | TRUNCATE;
+const SPILLING: u64 = READ_FILE | READ_DIR | WRITE_FILE | MAKE_REG | REMOVE_FILE;
 
 #[repr(C)]
 struct RulesetAttributes {
@@ -92,11 +93,40 @@ impl LandlockRuleset {
         self.allow_beneath(folder, WRITING)
     }
 
+    pub(super) fn allow_spilling_beneath_the_held(&mut self, folder: &File) -> io::Result<()> {
+        self.allow_on(folder, SPILLING)
+    }
+
+    pub(super) fn allow_reading_what_is_at(&mut self, path: &Path) -> io::Result<()> {
+        let Ok(opened) = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_PATH | libc::O_CLOEXEC)
+            .open(path)
+        else {
+            return Ok(());
+        };
+        let Ok(found) = opened.metadata() else {
+            return Ok(());
+        };
+        let kind = found.file_type();
+        if kind.is_dir() {
+            self.allow_on(&opened, READING)
+        } else if kind.is_file() {
+            self.allow_on(&opened, READ_FILE)
+        } else {
+            Ok(())
+        }
+    }
+
     fn allow_beneath(&mut self, folder: &Path, access: u64) -> io::Result<()> {
         let parent = OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC)
             .open(folder)?;
+        self.allow_on(&parent, access)
+    }
+
+    fn allow_on(&mut self, parent: &File, access: u64) -> io::Result<()> {
         let rule = PathBeneathAttributes {
             allowed_access: access & self.handled_filesystem_access,
             parent_fd: parent.as_raw_fd(),

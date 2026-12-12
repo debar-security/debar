@@ -32,7 +32,7 @@ impl std::error::Error for MatchedContentError {}
 pub fn matched_content_lines(
     image_path: &Path,
     input: &Path,
-    limits: Limits,
+    limits: &Limits,
     mapping_rules: &MappingRules<'_>,
 ) -> Result<String, MatchedContentError> {
     let mapped =
@@ -41,7 +41,7 @@ pub fn matched_content_lines(
     let settings = ScanSettings {
         matching: Matching::EveryMatch,
         facts: Facts::Gathered,
-        limits,
+        limits: *limits,
         ..ScanSettings::default()
     };
     let file =
@@ -64,15 +64,23 @@ pub fn matched_content_lines(
     });
     lines.push_str(&report.to_string());
     lines.push('\n');
-    let ending = match matched.ending {
+    let mut ending = match matched.ending {
         ScanEnding::Complete => json!({ "ending": "complete" }),
         ScanEnding::LimitReached => json!({ "ending": "limit-reached" }),
         ScanEnding::Incomplete(failure) => json!({ "ending": "incomplete", "failure": failure }),
     };
+    if let Some(fields) = ending.as_object_mut() {
+        fields.insert(
+            PAGES_OPENED_FROM_THE_SPILL.to_owned(),
+            json!(matched.pages_opened_from_the_spill),
+        );
+    }
     lines.push_str(&ending.to_string());
     lines.push('\n');
     Ok(lines)
 }
+
+const PAGES_OPENED_FROM_THE_SPILL: &str = "pages-opened-from-the-spill";
 
 fn sighting_line(sighting: &Sighting) -> Value {
     let ancestors: Vec<String> = sighting

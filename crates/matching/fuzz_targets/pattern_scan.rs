@@ -200,6 +200,8 @@ fn detections(image: &Image<'_>, object: &[u8], chunk: usize) -> Vec<String> {
         unwanted_categories: UnwantedCategories::Every,
         every_match: true,
         largest_object_for_regular_expressions: None,
+        most_files: None,
+        most_extra_files: None,
     };
     let request = PatternRequest {
         selection: GroupSelection::ForKind(ObjectKind::WindowsExecutable),
@@ -222,7 +224,8 @@ fn detections(image: &Image<'_>, object: &[u8], chunk: usize) -> Vec<String> {
         ],
         version_information: vec![2, 40],
     };
-    let mut scan = PatternScan::new(image, request, || Ok(Some(layout))).expect("the scan starts");
+    let mut scan =
+        PatternScan::new(image, request, object, || Ok(Some(layout))).expect("the scan starts");
     for piece in object.chunks(chunk.max(1)) {
         scan.feed(piece).expect("a chunk is accepted");
     }

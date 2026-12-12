@@ -127,12 +127,14 @@ fn detected(
             unwanted_categories: UnwantedCategories::Every,
             every_match: true,
             largest_object_for_regular_expressions: None,
+            most_files: None,
+            most_extra_files: None,
         },
         object_length: object.len() as u64,
         context: ObjectContext::TOP_LEVEL,
         image_fuzzy_hash: None,
     };
-    let mut scan = PatternScan::new(&image, request, || Ok(layout)).unwrap();
+    let mut scan = PatternScan::new(&image, request, object, || Ok(layout)).unwrap();
     scan.feed(object).unwrap();
     !scan
         .finish()
@@ -335,12 +337,14 @@ fn without_an_executable_layout_only_absolute_and_unplaced_signatures_match() {
                 unwanted_categories: UnwantedCategories::Every,
                 every_match: true,
                 largest_object_for_regular_expressions: None,
+                most_files: None,
+                most_extra_files: None,
             },
             object_length: object.len() as u64,
             context: ObjectContext::TOP_LEVEL,
             image_fuzzy_hash: None,
         };
-        let mut scan = PatternScan::new(&image, request, || Ok(layout)).unwrap();
+        let mut scan = PatternScan::new(&image, request, &object[..], || Ok(layout)).unwrap();
         scan.feed(&object).unwrap();
         let mut names: Vec<String> = scan
             .finish()
@@ -380,7 +384,7 @@ fn the_executable_layout_is_asked_for_only_for_an_executable_kind() {
             context: ObjectContext::TOP_LEVEL,
             image_fuzzy_hash: None,
         };
-        let scan = PatternScan::new(&image, request, || {
+        let scan = PatternScan::new(&image, request, &[0u8; 16][..], || {
             asked.set(asked.get() + 1);
             Ok(None)
         })
@@ -452,6 +456,8 @@ fn version_information_is_wanted_only_where_a_selected_signature_is_placed_in_it
                 unwanted_categories: UnwantedCategories::Every,
                 every_match: true,
                 largest_object_for_regular_expressions: None,
+                most_files: None,
+                most_extra_files: None,
             },
             object_length: 64,
             context: ObjectContext::TOP_LEVEL,
@@ -461,6 +467,7 @@ fn version_information_is_wanted_only_where_a_selected_signature_is_placed_in_it
         PatternScan::reusing_with_layout_for(
             &image,
             request,
+            &[0u8; 64][..],
             |need| {
                 asked = Some(need);
                 Ok(None)
@@ -512,6 +519,8 @@ fn placed_in_version_information_against_many_keys(work: &WorkMeter) -> bool {
             unwanted_categories: UnwantedCategories::Every,
             every_match: true,
             largest_object_for_regular_expressions: None,
+            most_files: None,
+            most_extra_files: None,
         },
         object_length: KEYS,
         context: ObjectContext::TOP_LEVEL,
@@ -524,6 +533,7 @@ fn placed_in_version_information_against_many_keys(work: &WorkMeter) -> bool {
     let mut scan = PatternScan::reusing_with_layout_for(
         &image,
         request,
+        &object[..],
         |_| Ok(Some(every_position_a_key)),
         &MatchedGroups::default(),
         work,
@@ -574,6 +584,8 @@ fn version_information_candidates_are_charged_to_the_meter_a_scan_in_memory_is_g
                 unwanted_categories: UnwantedCategories::Every,
                 every_match: true,
                 largest_object_for_regular_expressions: None,
+                most_files: None,
+                most_extra_files: None,
             },
             object_length: object.len() as u64,
             context: ObjectContext::TOP_LEVEL,
@@ -627,6 +639,8 @@ fn a_scan_in_memory_whose_placement_is_refused_finds_nothing_after_it() {
                 unwanted_categories: UnwantedCategories::Every,
                 every_match: true,
                 largest_object_for_regular_expressions: None,
+                most_files: None,
+                most_extra_files: None,
             },
             object_length: object.len() as u64,
             context: ObjectContext::TOP_LEVEL,

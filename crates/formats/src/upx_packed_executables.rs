@@ -6,15 +6,18 @@ mod nrv_streams;
 mod rebuilt_image;
 mod working_image;
 
-use debar_image::{EngineFeature, ObjectKind};
+use debar_image::{EngineFeature, FoundBy, ObjectKind};
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::byte_store::StoreError;
 use crate::context::ModuleContext;
 use crate::executable_layout::{PackingLayout, PackingSection, narrow_packing_layout};
+use crate::facts::Unsupported;
 use crate::limits::Limit;
 use crate::little_endian::read_within;
 use crate::module::{
-    FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource, Stage,
+    FeatureSwitch, FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource,
+    Stage,
 };
 use crate::object::Object;
 use crate::upx_packed_executables::attempts::{
@@ -41,8 +44,11 @@ impl FormatModule for UpxPackedExecutables {
         Stage::AfterOwnBytes
     }
 
-    fn engine_feature_needed(&self) -> Option<EngineFeature> {
-        Some(EngineFeature::UnpackUpx)
+    fn feature_switch(&self) -> Option<FeatureSwitch> {
+        Some(FeatureSwitch {
+            feature: EngineFeature::UnpackUpx,
+            left_unopened_when_off: upx_packed_image_left_unopened,
+        })
     }
 
     fn open<'o>(
@@ -68,20 +74,51 @@ impl<'o> PartSource<'o> for UnpackedChild<'o> {
         let Some(object) = self.object.take() else {
             return Ok(None);
         };
-        let Some((working_image, unpacked)) = unpacked_image(&object, context)? else {
+        let Some((working_image, unpacked, found_by)) = unpacked_image(&object, context)? else {
             return Ok(None);
         };
-        let mut production = context.produce()?;
+        let production = match found_by {
+            FoundBy::TheReference => context.produce(),
+            FoundBy::DebarAlone => context.produce_beyond_the_reference(),
+        };
+        let Some(mut production) = kept_where_found(found_by, production, context)? else {
+            return Ok(None);
+        };
         let written = unpacked.write_from(&working_image, &mut |bytes| production.write(bytes));
         drop(working_image);
         match written {
-            Some(written) => written?,
+            Some(written) => {
+                if kept_where_found(found_by, written, context)?.is_none() {
+                    return Ok(None);
+                }
+            }
             None => return Ok(None),
         }
         Ok(Some(ModuleOutput::Part(Part {
             bytes: PartBytes::Kept(production.finished()),
-            role: PartRole::Child { kind: None },
+            role: PartRole::Child {
+                kind: None,
+                found_by,
+            },
         })))
+    }
+}
+
+fn kept_where_found<T>(
+    found_by: FoundBy,
+    kept: Result<T, StoreError>,
+    context: &mut ModuleContext,
+) -> Result<Option<T>, ModuleError> {
+    match (found_by, kept) {
+        (_, Ok(kept)) => Ok(Some(kept)),
+        (FoundBy::DebarAlone, Err(StoreError::Refused(limit))) => {
+            context.reached_beyond_the_reference(limit);
+            Ok(None)
+        }
+        (FoundBy::TheReference, Err(refused @ StoreError::Refused(_)))
+        | (FoundBy::TheReference | FoundBy::DebarAlone, Err(refused @ StoreError::Fault(_))) => {
+            Err(ModuleError::Store(refused))
+        }
     }
 }
 
@@ -119,6 +156,25 @@ fn room_to_unpack(room: u64, packed_length: u32, largest_decoder_history: u64) -
     }
 }
 
+fn upx_packed_image_left_unopened(object: &Object<'_>) -> Result<Option<Unsupported>, InputError> {
+    let Some(layout) = narrow_packing_layout(object)? else {
+        return Ok(None);
+    };
+    if packed_pair(&layout).is_none() {
+        return Ok(None);
+    }
+    let names_upx = entry_code_of(object, &layout)?.is_some_and(|code| names_a_decompressor(&code));
+    Ok(names_upx.then_some(Unsupported::UpxPackedImage))
+}
+
+fn work_beyond_the_reference_ran_out(context: &mut ModuleContext) -> Result<(), ModuleError> {
+    if context.scan_stopped() {
+        return Err(ModuleError::Input(InputError::WorkSpent));
+    }
+    context.reached_beyond_the_reference(Limit::AddedScanTime);
+    Ok(())
+}
+
 fn entry_code_of(
     object: &Object<'_>,
     layout: &PackingLayout,
@@ -134,7 +190,7 @@ fn entry_code_of(
 fn unpacked_image(
     object: &Object<'_>,
     context: &mut ModuleContext,
-) -> Result<Option<(Vec<u8>, UnpackedImage)>, ModuleError> {
+) -> Result<Option<(Vec<u8>, UnpackedImage, FoundBy)>, ModuleError> {
     let Some(layout) = narrow_packing_layout(object)? else {
         return Ok(None);
     };
@@ -190,6 +246,7 @@ fn unpacked_image(
         .unwrap_or(u64::MAX)
         .saturating_add(u64::from(packed_length))
         .saturating_add(BYTES_READ_PAST_THE_PACKED_DATA);
+    let work_beyond_the_reference = context.work_beyond_the_reference();
     let mut image = WorkingImage::zeroed(working_image_bytes, object);
     let outcome = unpacked(
         &PackedExecutable {
@@ -202,16 +259,21 @@ fn unpacked_image(
             image_base: layout.image_base,
             unpacked_address: pair.unpacked.virtual_address,
             packed_address: pair.packed.virtual_address,
+            work_beyond_the_reference: work_beyond_the_reference.as_ref(),
+            no_place_beyond_the_reference: context.no_place_beyond_the_reference(),
         },
         &mut image,
     );
     drop(packed_and_what_follows);
+    if matches!(outcome, Outcome::WorkBeyondTheReferenceRanOut) {
+        return work_beyond_the_reference_ran_out(context).map(|()| None);
+    }
     let image = image.settled()?;
     match outcome {
-        Outcome::Unpacked(unpacked) => Ok(Some((image, unpacked))),
-        Outcome::UnpackedFromDataCutShort(unpacked) => {
-            context.reached_silently(Limit::DamagedStructure);
-            Ok(Some((image, unpacked)))
+        Outcome::Unpacked(unpacked, found_by) => Ok(Some((image, unpacked, found_by))),
+        Outcome::UnpackedFromDataCutShort(unpacked, found_by) => {
+            context.reached_silently_where_found(found_by, Limit::DamagedStructure);
+            Ok(Some((image, unpacked, found_by)))
         }
         Outcome::PastTheDecoderBound => {
             context.reached_silently(Limit::LargestDecoderHistory);
@@ -221,7 +283,11 @@ fn unpacked_image(
             context.reached_silently(Limit::DamagedStructure);
             Ok(None)
         }
-        Outcome::NothingNamedNorDecoded => Ok(None),
+        Outcome::LeftOutBeyondTheReference(limit) => {
+            context.reached_beyond_the_reference(limit);
+            Ok(None)
+        }
+        Outcome::NothingNamedNorDecoded | Outcome::WorkBeyondTheReferenceRanOut => Ok(None),
         Outcome::WorkRanOut => Err(ModuleError::Input(InputError::WorkSpent)),
     }
 }

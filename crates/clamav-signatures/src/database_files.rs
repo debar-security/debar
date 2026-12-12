@@ -5,9 +5,9 @@ use std::collections::BTreeMap;
 use debar_image::{
     BuildError, Category, CertificateRule, ContainerSignature, DatabaseRecord, HashEntryId,
     HashPurpose, HashSignature, IconGroups, ImageBuilder, LogicalOutcome, LogicalSignature,
-    MagicTable, PartMemory, Pattern, PatternOutcome, PatternSignature, Placement, ProgramKind,
-    ReportWindows, SignatureGroup, SignatureProgram, TextNormalisation, TypeFinding,
-    UnwantedCategory, UrlRule,
+    MagicTable, MaskedByte, PartMemory, Pattern, PatternElement, PatternOutcome, PatternSignature,
+    Placement, ProgramKind, ProgramProofBounds, ReportWindows, SecondsSinceTheEpoch,
+    SignatureGroup, SignatureProgram, TextNormalisation, TypeFinding, UnwantedCategory, UrlRule,
 };
 
 use crate::account::{Account, FileAccount, LineOutcome, ProgramAccount, ProgramReadiness};
@@ -28,13 +28,14 @@ use crate::icon_lines::{self, MalformedIconLine, ReadIconLine};
 use crate::ignore_list::IgnoreList;
 use crate::line_text::{lines, without_line_ending};
 use crate::logical_lines::{self, MalformedLogicalLine, ReadLogicalLine};
+use crate::program_inertness::{self, DatabaseProofSteps};
 use crate::program_lowering::{self, Lowering};
 use crate::program_text::{
     MalformedProgram, ParsedProgram, ProgramSkip, ReadProgram, read_program,
 };
 use crate::type_names::{
-    GENERIC_GROUP, GROUPS_MATCHED_AGAINST_NORMALISED_TEXT, TEXT_TARGET_GROUP,
-    TYPE_RECOGNITION_GROUP, describe_object_kinds,
+    GENERIC_GROUP, GROUPS_MATCHED_AGAINST_NORMALISED_TEXT, KINDS_FOUND_BEYOND_THE_REFERENCE,
+    TEXT_TARGET_GROUP, TYPE_RECOGNITION_GROUP, describe_object_kinds,
 };
 use crate::url_lines::{
     self, MalformedUrlLine, ReadUrlLine, UrlFile, shadowed_by_an_allowed_digest,
@@ -402,6 +403,14 @@ pub fn compile(
     files: &[DatabaseFile<'_>],
     image: &mut ImageBuilder,
 ) -> Result<Account, DatabaseError> {
+    compile_within(files, image, ProgramProofBounds::DEFAULT)
+}
+
+pub fn compile_within(
+    files: &[DatabaseFile<'_>],
+    image: &mut ImageBuilder,
+    proof_bounds: ProgramProofBounds,
+) -> Result<Account, DatabaseError> {
     for group in GROUPS_MATCHED_AGAINST_NORMALISED_TEXT {
         image.match_group_against_normalised_text(group);
     }
@@ -434,6 +443,8 @@ pub fn compile(
         icon_groups: None,
         url_rules: Vec::new(),
         startup_program_loaded: false,
+        proof_steps: BTreeMap::new(),
+        proof_bounds,
     };
     for (file, kind) in databases {
         match kind {
@@ -484,6 +495,8 @@ struct Loader<'i> {
     icon_groups: Option<IconGroups>,
     url_rules: Vec<UrlRule>,
     startup_program_loaded: bool,
+    proof_steps: BTreeMap<String, DatabaseProofSteps>,
+    proof_bounds: ProgramProofBounds,
 }
 
 #[derive(Clone, Copy)]
@@ -495,6 +508,7 @@ struct LinePlace {
 impl Loader<'_> {
     fn finish(mut self) -> Result<Account, DatabaseError> {
         self.withdraw_unreported_duplicates()?;
+        self.recognise_kinds_beyond_the_reference()?;
         for magic in self.magic.iter().rev() {
             let table = match magic.target {
                 MagicTarget::File => MagicTable::Files,
@@ -621,6 +635,9 @@ impl Loader<'_> {
                 declared_signature_count: container.header.signature_count,
                 functionality_level: container.header.functionality_level,
                 provenance: container.provenance,
+                built: container
+                    .authenticated_build_seconds()
+                    .map(SecondsSinceTheEpoch),
             })
             .map_err(DatabaseError::Image)?;
         for member in &container.members {
@@ -1190,9 +1207,20 @@ impl Loader<'_> {
         triggered: bool,
     ) -> Result<debar_image::SignatureProgramId, DatabaseError> {
         let identifier = source.member.unwrap_or(source.file).to_owned();
+        let database_steps = self
+            .proof_steps
+            .entry(source.file_name())
+            .or_insert_with(|| DatabaseProofSteps::for_one_database(&self.proof_bounds));
+        let proven_inert =
+            program_inertness::proven_inert(parsed, &self.proof_bounds, database_steps);
         let (body, readiness) = match program_lowering::lower(parsed, triggered) {
             Lowering::Runnable(body) => (Some(body), ProgramReadiness::Runnable),
             Lowering::NotYetRunnable(needs) => (None, ProgramReadiness::NotYetRunnable(needs)),
+        };
+        let readiness = if proven_inert {
+            ProgramReadiness::Inert
+        } else {
+            readiness
         };
         self.image
             .set_program_rules(program_lowering::program_rules());
@@ -1203,6 +1231,7 @@ impl Loader<'_> {
                 kind: parsed.kind,
                 from_signed_container: source.signed,
                 triggered,
+                proven_inert,
                 body,
             })
             .map_err(DatabaseError::Image)?;
@@ -1295,6 +1324,36 @@ impl Loader<'_> {
             .map_err(DatabaseError::Image)
     }
 
+    fn recognise_kinds_beyond_the_reference(&mut self) -> Result<(), DatabaseError> {
+        let enabled = self.switches.enabled_features();
+        for found in KINDS_FOUND_BEYOND_THE_REFERENCE
+            .iter()
+            .filter(|found| enabled.contains(&found.gate))
+        {
+            let pattern = Pattern {
+                before: None,
+                elements: found
+                    .mark
+                    .iter()
+                    .map(|byte| PatternElement::Byte(MaskedByte::exactly(*byte)))
+                    .collect(),
+                after: None,
+            };
+            self.add_pattern(
+                TYPE_RECOGNITION_GROUP,
+                Category::Malware,
+                Placement::Anywhere,
+                &pattern,
+                true,
+                PatternOutcome::TypeFound(TypeFinding {
+                    found: found.kind,
+                    required: None,
+                }),
+            )?;
+        }
+        Ok(())
+    }
+
     fn lengthen(&mut self, group: SignatureGroup, longest_part: u32) {
         let longest = self.longest_parts.entry(group).or_insert(0);
         *longest = (*longest).max(longest_part);
@@ -1349,4 +1408,35 @@ fn member_kind(member: &Member) -> Option<FileKind> {
         return None;
     }
     kind_of(&member.name)
+}
+
+#[cfg(test)]
+mod tests {
+    use debar_clamav_update_rules::DATABASE_EXTENSIONS;
+
+    use super::{FILE_KINDS, kind_of};
+
+    #[test]
+    fn the_update_rules_name_every_database_extension_this_part_compiles() {
+        let mut compiled: Vec<&str> = FILE_KINDS.iter().map(|(extension, _)| *extension).collect();
+        let mut named: Vec<&str> = DATABASE_EXTENSIONS
+            .iter()
+            .copied()
+            .filter(|extension| kind_of(&format!("a.{extension}")).is_some())
+            .collect();
+        compiled.sort_unstable();
+        named.sort_unstable();
+        let not_compiled: Vec<&&str> = DATABASE_EXTENSIONS
+            .iter()
+            .filter(|extension| kind_of(&format!("a.{extension}")).is_none())
+            .collect();
+        assert!(not_compiled.is_empty(), "{not_compiled:?}");
+        named.retain(|extension| compiled.contains(extension));
+        assert_eq!(
+            compiled.len().saturating_add(1),
+            DATABASE_EXTENSIONS.len(),
+            "every compiled extension and zmd"
+        );
+        assert_eq!(compiled, named);
+    }
 }

@@ -2,22 +2,38 @@ use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use debar_image::{DECLARED_LENGTH_PREFIX_BYTES, declared_image_length};
+use debar_image::{
+    DECLARED_LENGTH_PREFIX_BYTES, DEFAULT_PROGRAM_PROOF_DATABASE_STEPS,
+    DEFAULT_PROGRAM_PROOF_STEPS, DEFAULT_PROGRAM_PROOF_VALUES, declared_image_length,
+};
 use debar_matching::UnwantedCategories;
 use debar_platform::filesystem::{BoundedReadError, read_file_of_at_most};
 use debar_platform::mapped_file::{DeclaredLength, MappingRules, Overlay};
 use debar_platform::threads::{ThreadCount, cores_available};
-use debar_scan::{Facts, Limits, Matching, ObjectSteps, ScanSettings, ScanTime};
+use debar_scan::{
+    CertificateTrust, Facts, Limits, Matching, ObjectSteps, ScanSettings, ScanTime,
+    SignaturePrograms, SpillSpace, UnsignedPrograms,
+};
+use debar_updater::UpdateSettings;
 use sha2::{Digest as _, Sha256};
+use std::time::Duration;
 use toml::{Table, Value as TomlValue};
 
 use crate::comparison_report::lowercase_hex;
-use crate::setting_values::{MOST_SCANS_AT_ONCE, OutputFormat, Threads, Value, ValueNotTaken};
+use crate::setting_values::{
+    Amount, MOST_SCANS_AT_ONCE, OutputFormat, Threads, Value, ValueNotTaken, WrittenValue,
+};
 use crate::settings_table::{
-    DEFAULT_IMAGE_COPY_DIRECTORY, DEFAULT_LARGEST_IMAGE_COPIED, DEFAULT_SPILL_DIRECTORY,
-    DEFAULT_WALK_DEPTH, ENVIRONMENT_PREFIX, SCOPE_SEPARATOR, Setting, SettingId, settings_table,
+    Bound, DEFAULT_COMPILE_MEMORY, DEFAULT_COMPILE_TIME_MILLISECONDS, DEFAULT_DOWNLOAD_SIZE,
+    DEFAULT_DOWNLOAD_TIME_MILLISECONDS, DEFAULT_IMAGE_CHECK_INTERVAL_MILLISECONDS,
+    DEFAULT_IMAGE_COPY_DIRECTORY, DEFAULT_IMAGE_PATH, DEFAULT_IMAGE_SIZE, DEFAULT_KEEP_PREVIOUS,
+    DEFAULT_LARGEST_IMAGE_COPIED, DEFAULT_MAX_AGE_MILLISECONDS, DEFAULT_SPILL_DIRECTORY,
+    DEFAULT_UPDATE_DIRECTORY, DEFAULT_WALK_DEPTH, ENVIRONMENT_PREFIX, LARGEST_COMPILE_MEMORY,
+    LARGEST_DOWNLOAD_SIZE, LARGEST_IMAGE_SIZE, PerRequest, SCOPE_SEPARATOR, Setting, SettingId,
+    settings_table,
 };
 
+#[doc(hidden)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandSettings {
     pub output_format: OutputFormat,
@@ -27,13 +43,14 @@ pub struct CommandSettings {
     pub image_copy_directory: PathBuf,
     pub image_largest_copied: u64,
     pub image_map_overlay_in_place: bool,
+    pub image_check_interval: Option<Duration>,
+    pub confinement_required: bool,
 }
 
 impl CommandSettings {
-    #[must_use]
-    pub fn scans_at_once(&self) -> ThreadCount {
+    pub(crate) fn scans_at_once(&self) -> ThreadCount {
         match self.scans_at_once {
-            Threads::Count(count) => count,
+            Threads::Count(count) => ThreadCount::from(count),
             Threads::Auto => ThreadCount::new(cores_available().get().min(MOST_SCANS_AT_ONCE))
                 .unwrap_or(ThreadCount::ONE),
         }
@@ -54,18 +71,19 @@ impl CommandSettings {
     }
 }
 
-const IMAGE_DECLARED_LENGTH: DeclaredLength = DeclaredLength {
+pub(crate) const IMAGE_DECLARED_LENGTH: DeclaredLength = DeclaredLength {
     prefix_bytes: DECLARED_LENGTH_PREFIX_BYTES,
     of: declared_image_length,
 };
 
+#[allow(clippy::too_many_lines)]
 fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) {
     match (id, value) {
         (SettingId::OutputFormat, Value::OutputFormat(format)) => command.output_format = format,
         (SettingId::ScansAtOnce, Value::Threads(threads)) => command.scans_at_once = threads,
         (SettingId::WalkDepth, Value::Count(levels)) => command.deepest_level = levels,
-        (SettingId::SpillDirectory, Value::Directory(path)) => command.spill_directory = path,
-        (SettingId::ImageCopyDirectory, Value::Directory(path)) => {
+        (SettingId::SpillDirectory, Value::Path(path)) => command.spill_directory = path,
+        (SettingId::ImageCopyDirectory, Value::Path(path)) => {
             command.image_copy_directory = path;
         }
         (SettingId::ImageLargestCopied, Value::Amount(amount)) => {
@@ -76,21 +94,34 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
         (SettingId::ImageMapOverlayInPlace, Value::Switch(on)) => {
             command.image_map_overlay_in_place = on;
         }
+        (SettingId::ImageCheckInterval, Value::Amount(amount)) => {
+            command.image_check_interval = amount.limit().map(Duration::from_millis);
+        }
+        (SettingId::ConfinementRequired, Value::Switch(required)) => {
+            command.confinement_required = required;
+        }
         (
             SettingId::OutputFormat
             | SettingId::ScansAtOnce
             | SettingId::WalkDepth
             | SettingId::SpillDirectory
+            | SettingId::SpillSpace
             | SettingId::ImageCopyDirectory
             | SettingId::ImageLargestCopied
-            | SettingId::ImageMapOverlayInPlace,
+            | SettingId::ImageMapOverlayInPlace
+            | SettingId::ImageCheckInterval
+            | SettingId::ConfinementRequired,
             Value::Amount(_)
             | Value::Count(_)
             | Value::Depth(_)
             | Value::Switch(_)
             | Value::OutputFormat(_)
             | Value::Threads(_)
-            | Value::Directory(_),
+            | Value::SpillSpace(_)
+            | Value::Path(_)
+            | Value::Absent
+            | Value::Versions(_)
+            | Value::Moment(_),
         )
         | (
             SettingId::FileSize
@@ -98,6 +129,7 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | SettingId::Files
             | SettingId::Depth
             | SettingId::ScanTime
+            | SettingId::CertificateTrustTime
             | SettingId::DecodedScriptSize
             | SettingId::VbaModuleSize
             | SettingId::RegularExpressionObjectSize
@@ -108,18 +140,154 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | SettingId::ReadsPerScannedByte
             | SettingId::SectionHashBytesPerObjectByte
             | SettingId::IconGroupEntries
+            | SettingId::RtfObjectDataDepth
             | SettingId::RegularExpressionSteps
             | SettingId::RegularExpressionChoices
             | SettingId::RegularExpressionStack
             | SettingId::RegularExpressionInstructionsPerStep
             | SettingId::WholeObjectBytes
             | SettingId::SecondPassPrograms
+            | SettingId::WaitingCandidates
+            | SettingId::HeldTypeFinds
             | SettingId::ProducedBytes
+            | SettingId::SignatureTrust
             | SettingId::Decoder
+            | SettingId::ExtraSize
+            | SettingId::ExtraFiles
+            | SettingId::AddedScanTime
             | SettingId::EveryMatch
             | SettingId::PotentiallyUnwanted
             | SettingId::HeuristicPrecedence
-            | SettingId::RawOnly,
+            | SettingId::RawOnly
+            | SettingId::CertificateValidityTime
+            | SettingId::CertificateTrust
+            | SettingId::ProgramWork
+            | SettingId::ProgramState
+            | SettingId::Programs
+            | SettingId::UnsignedPrograms
+            | SettingId::ImagePath
+            | SettingId::UpdateDirectory
+            | SettingId::OwnDatabases
+            | SettingId::MinimumVersions
+            | SettingId::MaxAge
+            | SettingId::CompileMemory
+            | SettingId::CompileTime
+            | SettingId::DownloadSize
+            | SettingId::DownloadTime
+            | SettingId::ImageSize
+            | SettingId::KeepPrevious
+            | SettingId::ProgramProofValues
+            | SettingId::ProgramProofSteps
+            | SettingId::ProgramProofDatabaseSteps,
+            _,
+        ) => {}
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
+    let as_duration = |amount: Amount| amount.limit().map(Duration::from_millis);
+    match (id, value) {
+        (SettingId::ImagePath, Value::Path(path)) => update.image_path = path,
+        (SettingId::UpdateDirectory, Value::Path(path)) => update.directory = path,
+        (SettingId::OwnDatabases, Value::Path(path)) => update.own_databases = Some(path),
+        (SettingId::OwnDatabases, Value::Absent) => update.own_databases = None,
+        (SettingId::MinimumVersions, Value::Versions(versions)) => {
+            update.minimum_versions = versions;
+        }
+        (SettingId::MaxAge, Value::Amount(amount)) => update.max_age = as_duration(amount),
+        (SettingId::CompileMemory, Value::Amount(amount)) => {
+            update.compile_memory = amount.limit().unwrap_or(LARGEST_COMPILE_MEMORY);
+        }
+        (SettingId::CompileTime, Value::Amount(amount)) => {
+            update.compile_time = as_duration(amount).unwrap_or(Duration::MAX);
+        }
+        (SettingId::DownloadSize, Value::Amount(amount)) => {
+            update.download_size = amount.limit().unwrap_or(LARGEST_DOWNLOAD_SIZE);
+        }
+        (SettingId::KeepPrevious, Value::Count(count)) => update.keep_previous = count,
+        (SettingId::ProgramProofValues, Value::Count(count)) => {
+            update.program_proof_values = count;
+        }
+        (SettingId::ProgramProofSteps, Value::Count(count)) => update.program_proof_steps = count,
+        (SettingId::ProgramProofDatabaseSteps, Value::Count(count)) => {
+            update.program_proof_database_steps = count;
+        }
+        (SettingId::ImageSize, Value::Amount(amount)) => {
+            update.image_size = amount.limit().unwrap_or(LARGEST_IMAGE_SIZE);
+        }
+        (SettingId::DownloadTime, Value::Amount(amount)) => {
+            update.download_time = as_duration(amount).unwrap_or(Duration::MAX);
+        }
+        (SettingId::ConfinementRequired, Value::Switch(required)) => {
+            update.confinement_required = required;
+        }
+        (
+            SettingId::ImagePath
+            | SettingId::UpdateDirectory
+            | SettingId::OwnDatabases
+            | SettingId::MinimumVersions
+            | SettingId::MaxAge
+            | SettingId::CompileMemory
+            | SettingId::CompileTime
+            | SettingId::DownloadSize
+            | SettingId::DownloadTime
+            | SettingId::ImageSize
+            | SettingId::KeepPrevious
+            | SettingId::ProgramProofValues
+            | SettingId::ProgramProofSteps
+            | SettingId::ProgramProofDatabaseSteps
+            | SettingId::ConfinementRequired
+            | SettingId::FileSize
+            | SettingId::ScanSize
+            | SettingId::Files
+            | SettingId::Depth
+            | SettingId::ScanTime
+            | SettingId::CertificateTrustTime
+            | SettingId::DecodedScriptSize
+            | SettingId::VbaModuleSize
+            | SettingId::RegularExpressionObjectSize
+            | SettingId::NormalisedPageSize
+            | SettingId::PageWithoutTagsSize
+            | SettingId::NormalisedTextSize
+            | SettingId::ModuleOutputs
+            | SettingId::ReadsPerScannedByte
+            | SettingId::SectionHashBytesPerObjectByte
+            | SettingId::IconGroupEntries
+            | SettingId::RtfObjectDataDepth
+            | SettingId::RegularExpressionSteps
+            | SettingId::RegularExpressionChoices
+            | SettingId::RegularExpressionStack
+            | SettingId::RegularExpressionInstructionsPerStep
+            | SettingId::WholeObjectBytes
+            | SettingId::SecondPassPrograms
+            | SettingId::WaitingCandidates
+            | SettingId::HeldTypeFinds
+            | SettingId::ProducedBytes
+            | SettingId::SignatureTrust
+            | SettingId::Decoder
+            | SettingId::ExtraSize
+            | SettingId::ExtraFiles
+            | SettingId::AddedScanTime
+            | SettingId::EveryMatch
+            | SettingId::PotentiallyUnwanted
+            | SettingId::HeuristicPrecedence
+            | SettingId::RawOnly
+            | SettingId::CertificateValidityTime
+            | SettingId::CertificateTrust
+            | SettingId::ProgramWork
+            | SettingId::ProgramState
+            | SettingId::Programs
+            | SettingId::UnsignedPrograms
+            | SettingId::OutputFormat
+            | SettingId::ScansAtOnce
+            | SettingId::WalkDepth
+            | SettingId::SpillDirectory
+            | SettingId::SpillSpace
+            | SettingId::ImageCopyDirectory
+            | SettingId::ImageLargestCopied
+            | SettingId::ImageMapOverlayInPlace
+            | SettingId::ImageCheckInterval,
             _,
         ) => {}
     }
@@ -131,6 +299,7 @@ pub enum Source {
     SettingsFile(PathBuf),
     Environment(String),
     CommandLine,
+    OneScan,
 }
 
 pub const MOST_SETTINGS_FILE_BYTES: u64 = 1024 * 1024;
@@ -150,6 +319,7 @@ impl fmt::Display for Source {
                 control_characters_escaped(variable)
             ),
             Self::CommandLine => write!(formatter, "command line"),
+            Self::OneScan => write!(formatter, "settings for one scan"),
         }
     }
 }
@@ -168,14 +338,31 @@ fn control_characters_escaped(text: &str) -> String {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EffectiveSetting {
-    pub setting: Setting,
-    pub value: Value,
-    pub source: Source,
+    pub(crate) setting: Setting,
+    pub(crate) value: Value,
+    pub(crate) source: Source,
+}
+
+impl EffectiveSetting {
+    #[must_use]
+    pub const fn setting(&self) -> &Setting {
+        &self.setting
+    }
+
+    #[must_use]
+    pub const fn value(&self) -> &Value {
+        &self.value
+    }
+
+    #[must_use]
+    pub const fn source(&self) -> &Source {
+        &self.source
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EffectiveSettings {
-    pub settings: Vec<EffectiveSetting>,
+    settings: Vec<EffectiveSetting>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -264,6 +451,41 @@ impl fmt::Display for SettingsError {
 }
 
 impl std::error::Error for SettingsError {}
+
+#[derive(Debug)]
+pub enum PerScanRefusal {
+    NotSettablePerScan {
+        name: String,
+    },
+    LiftsABound {
+        name: String,
+        given: String,
+        process_value: WrittenValue,
+    },
+    NotTaken(SettingsError),
+}
+
+impl fmt::Display for PerScanRefusal {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotSettablePerScan { name } => write!(
+                formatter,
+                "{name} cannot be set for one scan; it is the process's alone"
+            ),
+            Self::LiftsABound {
+                name,
+                given,
+                process_value,
+            } => write!(
+                formatter,
+                "{name} cannot be {given} for one scan; one scan may only tighten it from the process's {process_value}"
+            ),
+            Self::NotTaken(error) => write!(formatter, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for PerScanRefusal {}
 
 impl EffectiveSettings {
     pub fn from_given(given: &GivenSettings) -> Result<Self, SettingsError> {
@@ -386,6 +608,61 @@ impl EffectiveSettings {
         set(entry, value, source)
     }
 
+    pub(crate) fn tightened_for_one_scan(
+        &self,
+        given: &[(String, String)],
+    ) -> Result<Self, PerScanRefusal> {
+        let mut tightened = self.clone();
+        for (name, value) in given {
+            let process = self
+                .settings
+                .iter()
+                .find(|entry| entry.setting.name() == *name);
+            if process.is_some_and(|entry| entry.setting.per_request == PerRequest::NotAllowed) {
+                return Err(PerScanRefusal::NotSettablePerScan { name: name.clone() });
+            }
+            tightened
+                .apply(name, value, Source::OneScan)
+                .map_err(PerScanRefusal::NotTaken)?;
+            let (Some(process), Some(taken)) = (
+                process,
+                tightened
+                    .settings
+                    .iter()
+                    .find(|entry| entry.setting.name() == *name),
+            ) else {
+                continue;
+            };
+            let lifts = match process.setting.bound {
+                Bound::Ceiling { .. } => !is_at_most(&taken.value, &process.value),
+                Bound::Grant { .. } => {
+                    matches!(taken.value, Value::Switch(true))
+                        && matches!(process.value, Value::Switch(false))
+                }
+                Bound::NotABound => false,
+            };
+            if lifts {
+                return Err(PerScanRefusal::LiftsABound {
+                    name: name.clone(),
+                    given: value.clone(),
+                    process_value: process.setting.kind.written(process.value.clone()),
+                });
+            }
+        }
+        Ok(tightened)
+    }
+
+    #[must_use]
+    pub fn settings(&self) -> &[EffectiveSetting] {
+        &self.settings
+    }
+
+    #[must_use]
+    pub fn output_format(&self) -> OutputFormat {
+        self.command_settings().output_format
+    }
+
+    #[doc(hidden)]
     #[must_use]
     pub fn scan_settings(&self) -> ScanSettings<'static> {
         let mut scan = ScanSettings {
@@ -399,6 +676,7 @@ impl EffectiveSettings {
         scan
     }
 
+    #[doc(hidden)]
     #[must_use]
     pub fn command_settings(&self) -> CommandSettings {
         let mut command = CommandSettings {
@@ -409,6 +687,10 @@ impl EffectiveSettings {
             image_copy_directory: PathBuf::from(DEFAULT_IMAGE_COPY_DIRECTORY),
             image_largest_copied: DEFAULT_LARGEST_IMAGE_COPIED,
             image_map_overlay_in_place: false,
+            image_check_interval: Some(Duration::from_millis(
+                DEFAULT_IMAGE_CHECK_INTERVAL_MILLISECONDS,
+            )),
+            confinement_required: true,
         };
         for entry in &self.settings {
             apply_to_command(entry.setting.id, entry.value.clone(), &mut command);
@@ -417,10 +699,45 @@ impl EffectiveSettings {
     }
 
     #[must_use]
+    pub fn confinement_required(&self) -> bool {
+        self.command_settings().confinement_required
+    }
+
+    #[must_use]
+    pub fn image_path(&self) -> PathBuf {
+        self.update_settings().image_path
+    }
+
+    #[must_use]
+    pub(crate) fn update_settings(&self) -> UpdateSettings {
+        let mut update = UpdateSettings {
+            image_path: PathBuf::from(DEFAULT_IMAGE_PATH),
+            directory: PathBuf::from(DEFAULT_UPDATE_DIRECTORY),
+            own_databases: None,
+            minimum_versions: Vec::new(),
+            max_age: Some(Duration::from_millis(DEFAULT_MAX_AGE_MILLISECONDS)),
+            compile_memory: DEFAULT_COMPILE_MEMORY,
+            compile_time: Duration::from_millis(DEFAULT_COMPILE_TIME_MILLISECONDS),
+            download_size: DEFAULT_DOWNLOAD_SIZE,
+            download_time: Duration::from_millis(DEFAULT_DOWNLOAD_TIME_MILLISECONDS),
+            image_size: DEFAULT_IMAGE_SIZE,
+            keep_previous: DEFAULT_KEEP_PREVIOUS,
+            confinement_required: true,
+            program_proof_values: DEFAULT_PROGRAM_PROOF_VALUES,
+            program_proof_steps: DEFAULT_PROGRAM_PROOF_STEPS,
+            program_proof_database_steps: DEFAULT_PROGRAM_PROOF_DATABASE_STEPS,
+        };
+        for entry in &self.settings {
+            apply_to_update(entry.setting.id, entry.value.clone(), &mut update);
+        }
+        update
+    }
+
+    #[must_use]
     pub fn digest_of_what_changes_results(&self) -> String {
         let mut hasher = Sha256::new();
         for entry in &self.settings {
-            if entry.setting.scope.changes_results() {
+            if entry.setting.changes_results() {
                 hasher.update(format!(
                     "{} = {}\n",
                     entry.setting.name(),
@@ -429,6 +746,32 @@ impl EffectiveSettings {
             }
         }
         lowercase_hex(&hasher.finalize())
+    }
+}
+
+fn is_at_most(value: &Value, bound: &Value) -> bool {
+    match (amount_bounded(value), amount_bounded(bound)) {
+        (Some(_), Some(Amount::Unbounded)) => true,
+        (Some(Amount::Bounded(amount)), Some(Amount::Bounded(largest))) => amount <= largest,
+        (Some(Amount::Unbounded), Some(Amount::Bounded(_))) | (None, _) | (_, None) => false,
+    }
+}
+
+fn amount_bounded(value: &Value) -> Option<Amount> {
+    match value {
+        Value::Amount(amount) => Some(*amount),
+        Value::Count(count) => Some(Amount::Bounded(*count)),
+        Value::Depth(level) => Some(Amount::Bounded(u64::from(level.get()))),
+        Value::SpillSpace(SpillSpace::Bounded(space)) => Some(Amount::Bounded(*space)),
+        Value::SpillSpace(SpillSpace::Unbounded) => Some(Amount::Unbounded),
+        Value::SpillSpace(SpillSpace::OneScansWorstCase)
+        | Value::Switch(_)
+        | Value::OutputFormat(_)
+        | Value::Threads(_)
+        | Value::Path(_)
+        | Value::Absent
+        | Value::Versions(_)
+        | Value::Moment(_) => None,
     }
 }
 
@@ -456,9 +799,12 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
         (SettingId::FileSize, Value::Amount(amount)) => limits.largest_file = amount.limit(),
         (SettingId::ScanSize, Value::Amount(amount)) => limits.largest_scan = amount.limit(),
         (SettingId::Files, Value::Amount(amount)) => limits.most_files = amount.limit(),
-        (SettingId::Depth, Value::Depth(level)) => limits.deepest_level = level,
+        (SettingId::Depth, Value::Depth(level)) => limits.deepest_level = level.deepest_level(),
         (SettingId::ScanTime, Value::Amount(amount)) => {
             limits.longest_scan = amount.limit().map(ScanTime::from_milliseconds);
+        }
+        (SettingId::CertificateTrustTime, Value::Amount(amount)) => {
+            limits.longest_certificate_trust = amount.limit().map(ScanTime::from_milliseconds);
         }
         (SettingId::DecodedScriptSize, Value::Amount(amount)) => {
             limits.most_decoded_script_bytes = amount.limit();
@@ -490,6 +836,9 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
         (SettingId::IconGroupEntries, Value::Count(count)) => {
             limits.most_icon_group_entries = count;
         }
+        (SettingId::RtfObjectDataDepth, Value::Count(count)) => {
+            limits.deepest_rtf_object_data = count;
+        }
         (SettingId::RegularExpressionSteps, Value::Amount(amount)) => {
             limits.matching.backtracking.steps_per_start = amount.limit();
         }
@@ -508,9 +857,32 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
         (SettingId::SecondPassPrograms, Value::Amount(amount)) => {
             limits.matching.second_pass_programs = amount.limit();
         }
+        (SettingId::WaitingCandidates, Value::Amount(amount)) => {
+            limits.matching.waiting_candidates = amount.limit();
+        }
+        (SettingId::HeldTypeFinds, Value::Amount(amount)) => {
+            limits.matching.held_type_finds = amount.limit();
+        }
         (SettingId::ProducedBytes, Value::Amount(amount)) => {
             limits.most_produced_bytes_held = amount.limit();
         }
+        (SettingId::ExtraSize, Value::Amount(amount)) => {
+            if let Some(most) = amount.limit() {
+                limits.extra_content.most_bytes_held = most;
+            }
+        }
+        (SettingId::ExtraFiles, Value::Count(count)) => {
+            limits.extra_content.most_files = count;
+        }
+        (SettingId::AddedScanTime, Value::Amount(amount)) => {
+            if let Some(milliseconds) = amount.limit() {
+                limits.extra_content.longest_added_scan = ScanTime::from_milliseconds(milliseconds);
+            }
+        }
+        (SettingId::SignatureTrust, Value::Amount(amount)) => {
+            limits.most_signature_trust_memory = amount.limit();
+        }
+        (SettingId::SpillSpace, Value::SpillSpace(space)) => limits.spill_space = space,
         (SettingId::Decoder, Value::Amount(amount)) => {
             if let Some(largest) = amount.limit() {
                 limits.largest_decoder_history = largest;
@@ -525,6 +897,36 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
         }
         (SettingId::PotentiallyUnwanted, Value::Switch(on)) => scan.potentially_unwanted = on,
         (SettingId::HeuristicPrecedence, Value::Switch(on)) => scan.heuristic_precedence = on,
+        (SettingId::CertificateValidityTime, Value::Moment(moment)) => {
+            scan.validity_moment = moment;
+        }
+        (SettingId::CertificateTrust, Value::Switch(on)) => {
+            scan.certificate_trust = if on {
+                CertificateTrust::ByTrustingRules
+            } else {
+                CertificateTrust::Never
+            };
+        }
+        (SettingId::ProgramWork, Value::Amount(amount)) => {
+            limits.most_program_work = amount.limit();
+        }
+        (SettingId::ProgramState, Value::Amount(amount)) => {
+            limits.largest_program_state = amount.limit();
+        }
+        (SettingId::Programs, Value::Switch(on)) => {
+            scan.programs = if on {
+                SignaturePrograms::Run
+            } else {
+                SignaturePrograms::NotRun
+            };
+        }
+        (SettingId::UnsignedPrograms, Value::Switch(on)) => {
+            scan.unsigned_programs = if on {
+                UnsignedPrograms::Run
+            } else {
+                UnsignedPrograms::NotRun
+            };
+        }
         (SettingId::RawOnly, Value::Switch(on)) => {
             scan.object_steps = if on {
                 ObjectSteps::RawOnly
@@ -538,6 +940,7 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | SettingId::Files
             | SettingId::Depth
             | SettingId::ScanTime
+            | SettingId::CertificateTrustTime
             | SettingId::DecodedScriptSize
             | SettingId::VbaModuleSize
             | SettingId::RegularExpressionObjectSize
@@ -548,34 +951,68 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | SettingId::ReadsPerScannedByte
             | SettingId::SectionHashBytesPerObjectByte
             | SettingId::IconGroupEntries
+            | SettingId::RtfObjectDataDepth
             | SettingId::RegularExpressionSteps
             | SettingId::RegularExpressionChoices
             | SettingId::RegularExpressionStack
             | SettingId::RegularExpressionInstructionsPerStep
             | SettingId::WholeObjectBytes
             | SettingId::SecondPassPrograms
+            | SettingId::WaitingCandidates
+            | SettingId::HeldTypeFinds
             | SettingId::ProducedBytes
+            | SettingId::SignatureTrust
             | SettingId::Decoder
+            | SettingId::ExtraSize
+            | SettingId::ExtraFiles
+            | SettingId::AddedScanTime
             | SettingId::EveryMatch
             | SettingId::PotentiallyUnwanted
             | SettingId::HeuristicPrecedence
-            | SettingId::RawOnly,
+            | SettingId::RawOnly
+            | SettingId::CertificateValidityTime
+            | SettingId::CertificateTrust
+            | SettingId::ProgramWork
+            | SettingId::ProgramState
+            | SettingId::Programs
+            | SettingId::UnsignedPrograms,
             Value::Amount(_)
             | Value::Count(_)
             | Value::Depth(_)
             | Value::Switch(_)
             | Value::OutputFormat(_)
             | Value::Threads(_)
-            | Value::Directory(_),
+            | Value::SpillSpace(_)
+            | Value::Path(_)
+            | Value::Absent
+            | Value::Versions(_)
+            | Value::Moment(_),
         )
         | (
             SettingId::OutputFormat
             | SettingId::ScansAtOnce
             | SettingId::WalkDepth
             | SettingId::SpillDirectory
+            | SettingId::SpillSpace
+            | SettingId::ImagePath
+            | SettingId::UpdateDirectory
+            | SettingId::OwnDatabases
+            | SettingId::MinimumVersions
+            | SettingId::MaxAge
+            | SettingId::CompileMemory
+            | SettingId::CompileTime
+            | SettingId::DownloadSize
+            | SettingId::DownloadTime
+            | SettingId::ImageSize
+            | SettingId::KeepPrevious
+            | SettingId::ProgramProofValues
+            | SettingId::ProgramProofSteps
+            | SettingId::ProgramProofDatabaseSteps
+            | SettingId::ConfinementRequired
             | SettingId::ImageCopyDirectory
             | SettingId::ImageLargestCopied
-            | SettingId::ImageMapOverlayInPlace,
+            | SettingId::ImageMapOverlayInPlace
+            | SettingId::ImageCheckInterval,
             _,
         ) => {}
     }
@@ -585,6 +1022,8 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
 mod tests {
     use super::*;
     use crate::setting_values::Amount;
+    use debar_image::SecondsSinceTheEpoch;
+    use debar_scan::ValidityMoment;
 
     #[test]
     fn the_default_settings_are_the_scan_core_s_defaults() {
@@ -603,7 +1042,7 @@ mod tests {
         for index in 0..defaults.settings.len() {
             let mut changed = defaults.clone();
             let entry = changed.settings.get_mut(index).unwrap();
-            if !entry.setting.scope.reaches_the_scan_core() {
+            if !entry.setting.reaches_the_scan_core() {
                 continue;
             }
             let name = entry.setting.name();
@@ -614,10 +1053,21 @@ mod tests {
                 }
                 Value::Amount(Amount::Unbounded) => Value::Amount(Amount::Bounded(1)),
                 Value::Count(count) => Value::Count(count.checked_sub(1).unwrap()),
-                Value::Depth(level) => Value::Depth(
-                    debar_scan::DeepestLevel::new(level.level().checked_sub(1).unwrap()).unwrap(),
-                ),
-                Value::OutputFormat(_) | Value::Threads(_) | Value::Directory(_) => continue,
+                Value::Depth(level) => Value::Depth(crate::setting_values::Level::of(
+                    debar_scan::DeepestLevel::new(level.get().checked_sub(1).unwrap()).unwrap(),
+                )),
+                Value::Moment(ValidityMoment::ScanTime) => {
+                    Value::Moment(ValidityMoment::Fixed(SecondsSinceTheEpoch(0)))
+                }
+                Value::Moment(ValidityMoment::DatabasesBuildTime | ValidityMoment::Fixed(_)) => {
+                    Value::Moment(ValidityMoment::ScanTime)
+                }
+                Value::SpillSpace(_) => Value::SpillSpace(SpillSpace::Unbounded),
+                Value::OutputFormat(_)
+                | Value::Threads(_)
+                | Value::Path(_)
+                | Value::Absent
+                | Value::Versions(_) => continue,
             };
             assert_ne!(changed.scan_settings(), defaults.scan_settings(), "{name}");
         }

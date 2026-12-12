@@ -1,10 +1,10 @@
 #![forbid(unsafe_code)]
 
+use debar::{EffectiveSettings, GivenSettings};
 use debar_image::{
     ByteSet, EngineFeature, Image, ImageBuilder, KindDescription, MagicTable, ObjectKind, OwnBytes,
     RecognitionRank, SignatureGroup, TypingRules,
 };
-use debar_interfaces::{EffectiveSettings, GivenSettings};
 use debar_platform::input::InputError;
 use debar_scan::{Completion, Limit, ObjectBytes, ScanReport, ScanSettings, Unobserved, scan};
 
@@ -157,6 +157,7 @@ fn image_typing(kinds: &[(&[u8], ObjectKind)]) -> Result<Vec<u8>, Box<dyn std::e
     builder.set_typing(TypingRules {
         prefix_length: 1024,
         recognition_group: None,
+        entries_beyond_the_reference: 0,
         text_bytes: ByteSet::of(0x09..=u8::MAX),
         wide_text_retry: None,
         most_found_at_offsets: 0,

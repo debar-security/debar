@@ -21,6 +21,7 @@ use crate::vba_project::{Module, compressed, dir_stream, minimal_vba_project_str
 use crate::zip_archive::{Member, zip_archive};
 use crate::{Outcome, pinned_databases, release_binaries, run, write_file};
 
+const PAGES_OPENED_FROM_THE_SPILL: &str = "pages-opened-from-the-spill";
 pub const UNBOUNDED: &str = "unbounded";
 pub const NONE_HELD: &str = "0B";
 
@@ -189,12 +190,26 @@ pub fn seen_by_signatures_within(
     held: &str,
     scan_time_milliseconds: u64,
 ) -> Outcome<Vec<Value>> {
+    seen_by_signatures_with(
+        image,
+        input,
+        &[
+            &format!("--memory.produced-bytes={held}"),
+            &format!("--limits.scan-time={scan_time_milliseconds}ms"),
+        ],
+    )
+}
+
+pub fn seen_by_signatures_with(
+    image: &Path,
+    input: &Path,
+    settings: &[&str],
+) -> Outcome<Vec<Value>> {
     let output = run(Command::new(&release_binaries()?.debar)
         .arg("matched-content")
         .arg("--image")
         .arg(image)
-        .arg(format!("--memory.produced-bytes={held}"))
-        .arg(format!("--limits.scan-time={scan_time_milliseconds}ms"))
+        .args(settings)
         .arg(input))?;
     Ok(trace_of(&String::from_utf8_lossy(&output))?)
 }
@@ -410,6 +425,25 @@ fn vba_project_text_alone(left_out: &LeftOut) -> Result<(), String> {
         )),
         None => Ok(()),
     }
+}
+
+pub fn stopped_sooner_after_spilling(
+    unbounded: &[Value],
+    none_held: &[Value],
+) -> Result<(), String> {
+    let pages_opened = pages_opened_from_the_spill(none_held);
+    if pages_opened == 0 {
+        return Err("the scan with none held opened no page from the spill".to_owned());
+    }
+    stopped_on_the_scan_time(unbounded, none_held)
+}
+
+#[must_use]
+pub fn pages_opened_from_the_spill(lines: &[Value]) -> u64 {
+    lines
+        .last()
+        .and_then(|ending| ending[PAGES_OPENED_FROM_THE_SPILL].as_u64())
+        .unwrap_or(0)
 }
 
 fn stopped_on_the_scan_time(unbounded: &[Value], none_held: &[Value]) -> Result<(), String> {
@@ -695,6 +729,7 @@ fn without_identity(line: &Value) -> Value {
     if let Some(fields) = line.as_object_mut() {
         fields.remove(OBJECT);
         fields.remove(PARENT);
+        fields.remove(PAGES_OPENED_FROM_THE_SPILL);
     }
     line
 }

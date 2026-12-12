@@ -30,6 +30,8 @@ pub struct DataBlocks {
     closed: bool,
     read_before_up_to: u64,
     read_up_to: u64,
+    declared_decoded: u64,
+    every_block_read: bool,
 }
 
 impl DataBlocks {
@@ -51,11 +53,21 @@ impl DataBlocks {
             closed: false,
             read_before_up_to,
             read_up_to: 0,
+            declared_decoded: 0,
+            every_block_read: false,
         })
     }
 
     pub const fn read_up_to(&self) -> u64 {
         self.read_up_to
+    }
+
+    pub const fn declared_decoded_length(&self) -> Option<u64> {
+        if self.every_block_read {
+            Some(self.declared_decoded)
+        } else {
+            None
+        }
     }
 
     pub const fn unread_in_the_block(&self) -> u64 {
@@ -191,9 +203,14 @@ impl DataBlocks {
             offset: start,
             length: compressed,
         };
-        if header.u16_at(UNCOMPRESSED_SIZE_AT) == 0 {
+        let decoded = header.u16_at(UNCOMPRESSED_SIZE_AT);
+        if decoded == 0 {
             self.closed = true;
             return Ok(false);
+        }
+        self.declared_decoded = self.declared_decoded.saturating_add(u64::from(decoded));
+        if self.blocks_left == 0 {
+            self.every_block_read = true;
         }
         Ok(true)
     }

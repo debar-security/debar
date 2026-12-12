@@ -17,33 +17,47 @@ impl RememberedEnds {
         }
     }
 
-    pub fn remember(&mut self, end: u64) {
+    pub fn remember(&mut self, end: u64) -> Option<usize> {
         let latest_kept = match self.memory {
             PartMemory::EarliestEnd => {
-                self.first = Some(self.first.map_or(end, |first| first.min(end)));
-                return;
+                if self.first.is_some_and(|first| first <= end) {
+                    return None;
+                }
+                self.first = Some(end);
+                return Some(0);
             }
             PartMemory::FirstAndLatestEnds { latest } => usize::try_from(latest).unwrap_or(0),
         };
         if self.first.is_none() {
             self.first = Some(end);
-            return;
+            return Some(0);
         }
         if latest_kept == 0 {
-            return;
+            return None;
         }
         if self.latest.len() < latest_kept {
             self.latest.push(end);
-            return;
+            return Some(self.latest.len());
         }
-        if let Some(slot) = self.latest.get_mut(self.next_overwritten) {
+        let written = self.next_overwritten;
+        if let Some(slot) = self.latest.get_mut(written) {
             *slot = end;
         }
-        self.next_overwritten = self
-            .next_overwritten
+        self.next_overwritten = written
             .saturating_add(1)
             .checked_rem(latest_kept)
             .unwrap_or(0);
+        Some(written.saturating_add(1))
+    }
+
+    pub fn put_first(&mut self, slot: usize) {
+        if let (Some(first), Some(later)) = (
+            self.first.as_mut(),
+            slot.checked_sub(1)
+                .and_then(|later| self.latest.get_mut(later)),
+        ) {
+            std::mem::swap(first, later);
+        }
     }
 
     pub const fn holds_an_end(&self) -> bool {

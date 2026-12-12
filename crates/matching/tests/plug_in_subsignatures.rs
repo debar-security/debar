@@ -137,6 +137,8 @@ fn detected_with(
             unwanted_categories: UnwantedCategories::Every,
             every_match: true,
             largest_object_for_regular_expressions: largest,
+            most_files: None,
+            most_extra_files: None,
         },
         object_length: object.len() as u64,
         context: ObjectContext::TOP_LEVEL,
@@ -313,6 +315,8 @@ fn regular_expressions_skipped(image: &[u8], object: &[u8], largest: u64) -> boo
             unwanted_categories: UnwantedCategories::Every,
             every_match: true,
             largest_object_for_regular_expressions: Some(largest),
+            most_files: None,
+            most_extra_files: None,
         },
         object_length: object.len() as u64,
         context: ObjectContext::TOP_LEVEL,
@@ -522,6 +526,8 @@ fn a_paged_byte_comparison_is_charged_for_every_byte_it_reads_beyond_one_read_of
             unwanted_categories: UnwantedCategories::Every,
             every_match: true,
             largest_object_for_regular_expressions: None,
+            most_files: None,
+            most_extra_files: None,
         },
         object_length: object.length(),
         context: ObjectContext::TOP_LEVEL,
@@ -531,6 +537,7 @@ fn a_paged_byte_comparison_is_charged_for_every_byte_it_reads_beyond_one_read_of
     let mut scan = PatternScan::reusing_with_layout_for(
         &image,
         request,
+        &object.bytes[..],
         |_| Ok(None),
         &MatchedGroups::default(),
         &work,
@@ -767,12 +774,15 @@ fn outcomes_reusing(
             unwanted_categories: UnwantedCategories::Every,
             every_match: true,
             largest_object_for_regular_expressions: None,
+            most_files: None,
+            most_extra_files: None,
         },
         object_length: object.len() as u64,
         context: ObjectContext::TOP_LEVEL,
         image_fuzzy_hash: None,
     };
-    let mut scan = PatternScan::reusing(image, request, || Ok(None), matched_before).unwrap();
+    let mut scan =
+        PatternScan::reusing(image, request, object, || Ok(None), matched_before).unwrap();
     loop {
         scan.feed(object).unwrap();
         match scan.finish().unwrap() {
@@ -917,6 +927,8 @@ fn a_logical_signature_that_triggers_a_program_reports_the_trigger_and_no_detect
             unwanted_categories: UnwantedCategories::Every,
             every_match: true,
             largest_object_for_regular_expressions: None,
+            most_files: None,
+            most_extra_files: None,
         },
         object_length: object.len() as u64,
         context: ObjectContext::TOP_LEVEL,
@@ -927,7 +939,10 @@ fn a_logical_signature_that_triggers_a_program_reports_the_trigger_and_no_detect
         .logical;
     assert_eq!(findings.detections().count(), 0);
     assert_eq!(
-        findings.program_triggers().collect::<Vec<_>>(),
+        findings
+            .program_triggers()
+            .map(|trigger| trigger.outcome)
+            .collect::<Vec<_>>(),
         [LogicalOutcome::RunProgram(SignatureProgramId(0))]
     );
 }
@@ -1064,6 +1079,8 @@ fn detected_inside(
             unwanted_categories: UnwantedCategories::Every,
             every_match: true,
             largest_object_for_regular_expressions: None,
+            most_files: None,
+            most_extra_files: None,
         },
         object_length: object.len() as u64,
         context: ObjectContext {
@@ -1140,6 +1157,8 @@ fn a_regular_expression_placed_in_the_version_information_searches_the_whole_exe
                 unwanted_categories: UnwantedCategories::Every,
                 every_match: true,
                 largest_object_for_regular_expressions: None,
+                most_files: None,
+                most_extra_files: None,
             },
             object_length: object.len() as u64,
             context: ObjectContext::TOP_LEVEL,
@@ -1189,6 +1208,8 @@ fn matched_in_memory_wanting(
             unwanted_categories: UnwantedCategories::Every,
             every_match,
             largest_object_for_regular_expressions: None,
+            most_files: None,
+            most_extra_files: None,
         },
         object_length: object.len() as u64,
         context: ObjectContext::TOP_LEVEL,

@@ -22,6 +22,7 @@ pub mod pull_request_size;
 pub mod reference_mentions;
 pub mod requirements;
 pub mod response_fields;
+pub mod semantic_version;
 pub mod setting_defaults;
 pub mod task_arguments;
 pub mod task_outcome;

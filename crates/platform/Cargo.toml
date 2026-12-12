@@ -33,4 +33,5 @@ disallowed_types = "allow"
 aes-gcm.workspace = true
 libc.workspace = true
 memmap2.workspace = true
+regex-automata.workspace = true
 zeroize.workspace = true

@@ -11,15 +11,39 @@ pub(super) fn keep_only_the_standard_streams(command: &mut Command) {
     unsafe { command.pre_exec(mark_every_other_descriptor_close_on_start) };
 }
 
-#[cfg(target_os = "linux")]
 fn mark_every_other_descriptor_close_on_start() -> io::Result<()> {
+    mark_close_on_start(FIRST_PAST_THE_STANDARD_STREAMS, libc::c_uint::MAX)
+}
+
+pub(super) fn mark_close_on_start_all_but(kept: &[libc::c_uint]) -> io::Result<()> {
+    let mut kept: Vec<libc::c_uint> = kept
+        .iter()
+        .copied()
+        .filter(|descriptor| *descriptor >= FIRST_PAST_THE_STANDARD_STREAMS)
+        .collect();
+    kept.sort_unstable();
+    kept.dedup();
+    let mut first = FIRST_PAST_THE_STANDARD_STREAMS;
+    for descriptor in kept {
+        if let Some(last) = descriptor.checked_sub(1)
+            && last >= first
+        {
+            mark_close_on_start(first, last)?;
+        }
+        first = descriptor.saturating_add(1);
+    }
+    mark_close_on_start(first, libc::c_uint::MAX)
+}
+
+#[cfg(target_os = "linux")]
+fn mark_close_on_start(first: libc::c_uint, last: libc::c_uint) -> io::Result<()> {
     // SAFETY: close_range with CLOSE_RANGE_CLOEXEC only sets the close-on-exec flag of
     // this process's own descriptors in the range; it reads and writes no memory.
     let marked = unsafe {
         libc::syscall(
             libc::SYS_close_range,
-            FIRST_PAST_THE_STANDARD_STREAMS,
-            libc::c_uint::MAX,
+            first,
+            last,
             libc::CLOSE_RANGE_CLOEXEC,
         )
     };
@@ -31,7 +55,7 @@ fn mark_every_other_descriptor_close_on_start() -> io::Result<()> {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn mark_every_other_descriptor_close_on_start() -> io::Result<()> {
+fn mark_close_on_start(_first: libc::c_uint, _last: libc::c_uint) -> io::Result<()> {
     Err(io::Error::from(io::ErrorKind::Unsupported))
 }
 

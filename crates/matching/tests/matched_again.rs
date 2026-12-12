@@ -78,7 +78,7 @@ fn random_image(random: &mut Random) -> Vec<u8> {
     for number in 0..=random.below(10) {
         let group = GROUPS[random.below(3) as usize];
         let name = format!("Test.Pattern-{number}");
-        let outcome = if group == RECOGNITION || random.chance(5) {
+        let outcome = if group == RECOGNITION {
             PatternOutcome::TypeFound(TypeFinding {
                 found: ObjectKind::Rar,
                 required: None,
@@ -151,6 +151,7 @@ fn random_image(random: &mut Random) -> Vec<u8> {
     builder.set_typing(TypingRules {
         prefix_length: 16,
         recognition_group: Some(RECOGNITION),
+        entries_beyond_the_reference: 0,
         text_bytes: ByteSet::of(0x20..=0x7e),
         wide_text_retry: None,
         most_found_at_offsets: 10,
@@ -195,6 +196,8 @@ fn request(selection: GroupSelection, every_match: bool, object: &[u8]) -> Patte
             unwanted_categories: UnwantedCategories::Every,
             every_match,
             largest_object_for_regular_expressions: None,
+            most_files: None,
+            most_extra_files: None,
         },
         object_length: object.len() as u64,
         context: ObjectContext::TOP_LEVEL,
@@ -251,7 +254,7 @@ fn matching_again_with_the_groups_an_earlier_pass_matched_gives_what_matching_th
             };
             let first_request = request(first_selection, every_match, &object);
             let first = matched(
-                PatternScan::new(&image, first_request, || Ok(None)).unwrap(),
+                PatternScan::new(&image, first_request, &object[..], || Ok(None)).unwrap(),
                 &object,
             );
             let again = request(
@@ -261,11 +264,18 @@ fn matching_again_with_the_groups_an_earlier_pass_matched_gives_what_matching_th
             );
 
             let alone = matched(
-                PatternScan::new(&image, again, || Ok(None)).unwrap(),
+                PatternScan::new(&image, again, &object[..], || Ok(None)).unwrap(),
                 &object,
             );
             let reusing = matched(
-                PatternScan::reusing(&image, again, || Ok(None), &first.matched_groups).unwrap(),
+                PatternScan::reusing(
+                    &image,
+                    again,
+                    &object[..],
+                    || Ok(None),
+                    &first.matched_groups,
+                )
+                .unwrap(),
                 &object,
             );
 
@@ -295,6 +305,7 @@ fn groups_matched_for_another_object_length_are_matched_again() {
                     true,
                     shorter,
                 ),
+                shorter,
                 || Ok(None),
             )
             .unwrap(),
@@ -303,11 +314,18 @@ fn groups_matched_for_another_object_length_are_matched_again() {
         let again = request(GroupSelection::ForKind(ObjectKind::Other), true, &object);
 
         let alone = matched(
-            PatternScan::new(&image, again, || Ok(None)).unwrap(),
+            PatternScan::new(&image, again, &object[..], || Ok(None)).unwrap(),
             &object,
         );
         let reusing = matched(
-            PatternScan::reusing(&image, again, || Ok(None), &first.matched_groups).unwrap(),
+            PatternScan::reusing(
+                &image,
+                again,
+                &object[..],
+                || Ok(None),
+                &first.matched_groups,
+            )
+            .unwrap(),
             &object,
         );
 
@@ -324,11 +342,18 @@ fn nothing_matched_before_reuses_nothing() {
     let again = request(GroupSelection::ForKind(ObjectKind::Other), true, &object);
 
     let alone = matched(
-        PatternScan::new(&image, again, || Ok(None)).unwrap(),
+        PatternScan::new(&image, again, &object[..], || Ok(None)).unwrap(),
         &object,
     );
     let reusing = matched(
-        PatternScan::reusing(&image, again, || Ok(None), &MatchedGroups::default()).unwrap(),
+        PatternScan::reusing(
+            &image,
+            again,
+            &object[..],
+            || Ok(None),
+            &MatchedGroups::default(),
+        )
+        .unwrap(),
         &object,
     );
 

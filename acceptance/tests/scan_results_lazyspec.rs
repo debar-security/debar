@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use acceptance::cabinet::{Compression, File as CabFile, Folder as CabFolder, cabinet};
 use acceptance::ole2_document::{Node, ole2_document};
+use acceptance::rtf_document::{ole1_object, package};
 use acceptance::seven_zip_archive::{
     Archive, Entry as SevenZipEntry, Folder, Method as SevenZipMethod, seven_zip_archive,
 };
@@ -1034,8 +1035,7 @@ fn a_file_whose_produced_bytes_cannot_be_spilled_gets_an_error_record_and_is_nev
     Ok(())
 }
 
-const UNOPENED_TYPES: [(&str, &str); 33] = [
-    ("CL_TYPE_RAR", "rar-archive"),
+const UNOPENED_TYPES: [(&str, &str); 31] = [
     ("CL_TYPE_ARJ", "arj-archive"),
     ("CL_TYPE_LHA_LZH", "lha-archive"),
     ("CL_TYPE_ALZ", "alz-archive"),
@@ -1063,7 +1063,6 @@ const UNOPENED_TYPES: [(&str, &str); 33] = [
     ("CL_TYPE_XML_HWP", "hwp-xml-document"),
     ("CL_TYPE_HWPOLE2", "hwp-ole2-document"),
     ("CL_TYPE_ONENOTE", "onenote-document"),
-    ("CL_TYPE_RTF", "rtf-document"),
     ("CL_TYPE_HTML_UTF16", "utf-16-web-page"),
     ("CL_TYPE_UUENCODED", "uuencoded-file"),
     ("CL_TYPE_SCRENC", "encoded-script"),
@@ -1082,6 +1081,7 @@ const CONTAINER_TYPES: &str = "\
 1:*:a3484bbe986c4aa9994c530a86d6487d4155332145413035:AUTOIT:CL_TYPE_ANY:CL_TYPE_AUTOIT
 1:*:4d53434600000000:CAB-SFX:CL_TYPE_ANY:CL_TYPE_CABSFX
 0:0:465753:SWF:CL_TYPE_ANY:CL_TYPE_SWF
+0:0:7b5c7274:RTF:CL_TYPE_ANY:CL_TYPE_RTF
 ";
 
 fn tag_of(index: usize) -> Vec<u8> {
@@ -1204,9 +1204,13 @@ fn content_found_by_modules_and_at_offsets() -> Vec<LeftUnopened> {
             "not-built",
         ),
         left(
-            "rar-self-extractor-in-an-executable",
-            executable_carrying(b"Rar!\x1a\x07\x00"),
-            "rar-archive",
+            "rtf-document-with-a-picture",
+            rtf_document(&format!(
+                "{{\\pict\\pngblip {}}}{}",
+                lowercase_hex(&clean_contents()),
+                rtf_object_data()
+            )),
+            "rtf-content-outside-object-data",
             "not-built",
         ),
         left(
@@ -1236,6 +1240,20 @@ fn content_found_by_modules_and_at_offsets() -> Vec<LeftUnopened> {
     ]
 }
 
+fn rtf_document(body: &str) -> Vec<u8> {
+    format!("{{\\rtf1\\ansi{{\\fonttbl{{\\f0 Arial;}}}}{body}\\par text}}").into_bytes()
+}
+
+fn rtf_object_data() -> String {
+    format!(
+        "{{\\object\\objemb{{\\*\\objclass Package}}{{\\*\\objdata {}}}}}",
+        lowercase_hex(&ole1_object(
+            b"Package\0",
+            &package("clean.txt", &clean_contents())
+        ))
+    )
+}
+
 fn content_left_unopened() -> Checked<Vec<LeftUnopened>> {
     let mut files = Vec::new();
     for (index, (type_name, what)) in UNOPENED_TYPES.iter().enumerate() {
@@ -1251,9 +1269,9 @@ fn content_left_unopened() -> Checked<Vec<LeftUnopened>> {
         Member::stored("inner", &tagged(0)),
     ]);
     files.push(left(
-        "rar-archive-inside-a-zip",
+        "arj-archive-inside-a-zip",
         inside,
-        "rar-archive",
+        "arj-archive",
         "not-built",
     ));
     files.push(left(
@@ -1386,6 +1404,49 @@ fn holding_marks(start: &[u8], mark: &[u8], count: usize) -> Vec<u8> {
     }
     contents.extend_from_slice(&[0x01, 0x02, 0x03, 0xfe, 0xff, 0x00]);
     contents
+}
+
+fn cab_marks_past_the_count_inside_zips_taken() -> Vec<u8> {
+    let mut host = b"\x00\x01binary host \xfe\xff".to_vec();
+    host.extend_from_slice(&zip_archive(&[
+        Member::stored(
+            "first",
+            &holding_marks(b"first", CAB_SELF_EXTRACTOR_MARK, 5),
+        ),
+        Member::stored(
+            "second",
+            &holding_marks(b"second", CAB_SELF_EXTRACTOR_MARK, 6),
+        ),
+    ]));
+    host.extend_from_slice(&zip_archive(&[Member::stored(
+        "last",
+        &holding_marks(b"last", CAB_SELF_EXTRACTOR_MARK, 1),
+    )]));
+    host.extend_from_slice(&[0x01, 0x02, 0x03, 0xfe, 0xff, 0x00]);
+    host
+}
+
+fn cab_mark_past_the_count_between_two_zips_taken() -> Vec<u8> {
+    let first_zip = zip_archive(&[
+        Member::stored(
+            "first",
+            &holding_marks(b"first", CAB_SELF_EXTRACTOR_MARK, 5),
+        ),
+        Member::stored(
+            "second",
+            &holding_marks(b"second", CAB_SELF_EXTRACTOR_MARK, 6),
+        ),
+    ]);
+    let second_zip = zip_archive(&[Member::stored(
+        "last",
+        &holding_marks(b"last", CAB_SELF_EXTRACTOR_MARK, 1),
+    )]);
+    let mut host = b"\x00\x01binary host \xfe\xff".to_vec();
+    host.extend_from_slice(&first_zip);
+    host.extend_from_slice(&holding_marks(b"\xfe\xff", CAB_SELF_EXTRACTOR_MARK, 1));
+    host.extend_from_slice(&second_zip);
+    host.extend_from_slice(&[0x01, 0x02, 0x03, 0xfe, 0xff, 0x00]);
+    host
 }
 
 fn cab_covering_ten_more_marks() -> Checked<Vec<u8>> {
@@ -1568,6 +1629,10 @@ fn files_that_stay_clean(requirement: &str, image: &Path, files: &Path) -> Check
     let clean = [
         ("uncompressed-flash-file", flash),
         (
+            "rtf-document-holding-only-object-data",
+            rtf_document(&rtf_object_data()),
+        ),
+        (
             "unencrypted-pdf",
             pdf_with_a_trailer(b"<< /Root 1 0 R /EncryptMetadata false >>"),
         ),
@@ -1604,7 +1669,7 @@ fn files_that_stay_clean(requirement: &str, image: &Path, files: &Path) -> Check
             holding_marks(b"\x00\x01binary", CAB_SELF_EXTRACTOR_MARK, 10),
         ),
         (
-            "rar-archive-listed-as-a-false-positive",
+            "arj-archive-listed-as-a-false-positive",
             listed_as_a_false_positive(),
         ),
     ];
@@ -1622,6 +1687,32 @@ fn files_that_stay_clean(requirement: &str, image: &Path, files: &Path) -> Check
             "{requirement}: {name}: {record}"
         );
     }
+    Ok(())
+}
+
+fn a_mark_past_the_count_between_objects_taken_is_named(
+    requirement: &str,
+    files: &Path,
+) -> Checked<()> {
+    let official = acceptance::official_image()?;
+    let covered = files.join("cab-marks-past-the-count-inside-zips-taken");
+    write_file(&covered, &cab_marks_past_the_count_inside_zips_taken())?;
+    let (_, records) = scanned(debar_scan(&official.image)?.arg(&covered))?;
+    let record = record_for(&records, &covered)?;
+    assert_eq!(record["verdict"], "clean", "{requirement}: {record}");
+    let between = files.join("cab-mark-past-the-count-between-two-zips-taken");
+    write_file(&between, &cab_mark_past_the_count_between_two_zips_taken())?;
+    let (_, records) = scanned(debar_scan(&official.image)?.arg(&between))?;
+    let record = record_for(&records, &between)?;
+    assert_eq!(record["verdict"], "incomplete", "{requirement}: {record}");
+    assert_eq!(
+        content_findings(record)?,
+        [(
+            "object-found-past-the-recorded-count".to_owned(),
+            "limit".to_owned()
+        )],
+        "{requirement}: {record}"
+    );
     Ok(())
 }
 
@@ -1664,7 +1755,7 @@ fn a_detection_leaves_unopened_content_named(
     image: &Path,
     files: &Path,
 ) -> Checked<()> {
-    let detected_with_unopened_content = files.join("detected-rar-archive");
+    let detected_with_unopened_content = files.join("detected-arj-archive");
     let mut contents = tagged(0);
     contents.extend_from_slice(ANYWHERE);
     write_file(&detected_with_unopened_content, &contents)?;
@@ -1681,7 +1772,7 @@ fn a_detection_leaves_unopened_content_named(
         );
         assert_eq!(
             content_findings(record)?,
-            [("rar-archive".to_owned(), "not-built".to_owned())],
+            [("arj-archive".to_owned(), "not-built".to_owned())],
             "{requirement}: every match {every_match}"
         );
     }
@@ -1746,7 +1837,28 @@ fn a_file_holding_content_debar_does_not_unpack_or_decode_is_incomplete_naming_t
     }
     files_that_stay_clean(REQUIREMENT, &compiled.image, &files)?;
     repeating_marks_cost_a_small_multiple_of_the_file(REQUIREMENT, &compiled.image, &files)?;
+    a_mark_past_the_count_between_objects_taken_is_named(REQUIREMENT, &files)?;
     a_limit_leaves_the_encryption_named(REQUIREMENT, &compiled.image, &files)?;
     a_detection_leaves_unopened_content_named(REQUIREMENT, &compiled.image, &files)?;
+    a_rar_self_extractor_read_in_part_is_never_clean(REQUIREMENT, &compiled.image, &files)?;
+    Ok(())
+}
+
+fn a_rar_self_extractor_read_in_part_is_never_clean(
+    requirement: &str,
+    image: &Path,
+    files: &Path,
+) -> Checked<()> {
+    let carrier = files.join("rar-self-extractor-in-an-executable");
+    write_file(&carrier, &executable_carrying(b"Rar!\x1a\x07\x00"))?;
+    let (_, records) = scanned(debar_scan(image)?.arg(&carrier))?;
+    let record = record_for(&records, &carrier)?;
+    assert_eq!(record["verdict"], "incomplete", "{requirement}: {record}");
+    assert!(
+        findings(record)?
+            .iter()
+            .any(|(limit, _)| limit == "damaged-structure"),
+        "{requirement}: {record}"
+    );
     Ok(())
 }

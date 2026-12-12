@@ -6,13 +6,16 @@ version = 4
 name = "acceptance"
 version = "0.0.0"
 dependencies = [
+ "debar",
  "flate2",
  "lzma-rust2",
  "md-5",
+ "num-bigint",
  "ppmd-rust",
  "serde_json",
  "sha1",
  "sha2",
+ "toml",
 ]
 
 [[package]]
@@ -187,21 +190,57 @@ dependencies = [
 ]
 
 [[package]]
+name = "debar"
+version = "0.5.0"
+dependencies = [
+ "debar-formats",
+ "debar-image",
+ "debar-matching",
+ "debar-platform",
+ "debar-scan",
+ "debar-updater",
+ "flate2",
+ "lzma-rust2",
+ "ppmd-rust",
+ "regex-syntax",
+ "self_cell",
+ "serde_json",
+ "sha2",
+ "toml",
+]
+
+[[package]]
 name = "debar-clamav-signatures"
+version = "0.0.0"
+dependencies = [
+ "debar-clamav-update-rules",
+ "debar-image",
+ "flate2",
+ "md-5",
+ "regex-syntax",
+ "sha2",
+]
+
+[[package]]
+name = "debar-clamav-update-rules"
 version = "0.0.0"
 dependencies = [
  "base64ct",
  "cms",
  "const-oid",
- "debar-image",
  "der",
  "flate2",
  "md-5",
  "num-bigint",
- "num-traits",
- "regex-syntax",
  "sha2",
  "x509-cert",
+]
+
+[[package]]
+name = "debar-command-line"
+version = "0.0.0"
+dependencies = [
+ "debar",
 ]
 
 [[package]]
@@ -225,8 +264,10 @@ dependencies = [
  "debar-platform",
  "flate2",
  "lzma-rust2",
+ "md-5",
  "memchr",
  "miniz_oxide",
+ "num-bigint",
  "ppmd-rust",
  "sha1",
  "sha2",
@@ -236,6 +277,7 @@ dependencies = [
 name = "debar-image"
 version = "0.0.0"
 dependencies = [
+ "debar-platform",
  "regex-automata",
  "regex-syntax",
  "sha2",
@@ -243,27 +285,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "debar-interfaces"
-version = "0.0.0"
-dependencies = [
- "debar-formats",
- "debar-image",
- "debar-matching",
- "debar-platform",
- "debar-scan",
- "flate2",
- "lzma-rust2",
- "ppmd-rust",
- "regex-syntax",
- "serde_json",
- "sha2",
- "toml",
-]
-
-[[package]]
 name = "debar-matching"
 version = "0.0.0"
 dependencies = [
+ "cap",
  "debar-image",
  "debar-platform",
  "md-5",
@@ -282,6 +307,7 @@ dependencies = [
  "aes-gcm",
  "libc",
  "memmap2",
+ "regex-automata",
  "zeroize",
 ]
 
@@ -293,6 +319,14 @@ dependencies = [
  "debar-formats",
  "debar-image",
  "debar-matching",
+ "debar-platform",
+]
+
+[[package]]
+name = "debar-updater"
+version = "0.0.0"
+dependencies = [
+ "debar-clamav-update-rules",
  "debar-platform",
 ]
 
@@ -538,6 +572,12 @@ name = "regex-syntax"
 version = "0.8.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
+
+[[package]]
+name = "self_cell"
+version = "1.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2ab42ca02749e120097e328d91d415325bdf43b1c72c4c8badf37375fe40a813"
 
 [[package]]
 name = "serde"

@@ -11,6 +11,7 @@ mod compressed_bits;
 mod context;
 mod cpio;
 mod decoded_child;
+mod decoder_history;
 mod decoding;
 mod deflate_decoder;
 mod executable_layout;
@@ -23,7 +24,7 @@ mod html;
 mod inflater;
 mod limits;
 mod little_endian;
-mod lzma2_chunks;
+mod lzma2_decoder;
 mod lzma_decoder;
 mod lzma_history;
 mod lzma_range_coder;
@@ -37,6 +38,9 @@ mod pdf;
 mod plain_text;
 mod prefix_codes;
 mod pulled;
+mod rar;
+mod rtf;
+mod scan_room;
 mod seven_zip;
 mod signature_program;
 mod tar;
@@ -47,26 +51,34 @@ mod xz;
 mod zip;
 
 pub use arj_main_header::starts_with_an_arj_main_header;
+pub use authenticode::HELD_CERTIFICATE_BYTES;
 pub use byte_store::{ByteStore, Production, StoreError, StoreFault};
-pub use context::{ContextOfTheObject, LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext, PartOutcome};
+pub use context::{
+    ContentBeingScanned, ContextOfTheObject, LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext,
+    PartOutcome, SignatureTrust, UnprovedExtraContent, WorkBeyondTheReference,
+};
 pub use decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
+pub use decoder_history::DecoderHistoryHeld;
 pub use deflate_decoder::{DeflateDecoded, DeflateDecoder, DeflateStop};
 pub use executable_layout::{ExecutableIcons, executable_icons, executable_layout};
 pub use facts::{
     DocumentAction, EncryptedContent, Fact, MacroLanguage, ScriptLanguage, Unsupported,
 };
-pub use held_bytes::{ChargedRoom, HeldBytes, ProducedBytesHeld};
+pub use held_bytes::{ChargedRoom, HeldBytes, ProducedBytesHeld, SignatureTrustMemory};
 pub use limits::{Limit, Reached, Room};
 pub use lzma_decoder::{
     HistoryNotAllocated, LzmaBounds, LzmaDecoded, LzmaDecoder, LzmaProperties, LzmaStop,
 };
+pub use lzma2_decoder::{Lzma2Decoded, Lzma2Decoder, Lzma2Stop};
 pub use mail::{DEEPEST_MIME_NESTING, MAIL_MESSAGES, MailMessages};
 pub use mbr_partition_table::holds_an_mbr_partition_table;
 pub use module::{
-    AfterTheEntry, ContainerEntry, FormatModule, HeaderCheck, ModuleError, ModuleOutput, Part,
-    PartBytes, PartRole, PartSource, Stage,
+    AfterTheEntry, ContainerEntry, ExtentFound, FeatureSwitch, FormatModule, HeaderCheck,
+    ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource, Stage, TrustJudged,
+    TrustJudgement, nothing_left_unopened,
 };
 pub use object::Object;
+pub use scan_room::ScanRoom;
 
 pub use bzip2::{BZIP2_FILES, Bzip2Files};
 pub use cabinet::{CABINET_ARCHIVES, CabinetArchives};
@@ -78,10 +90,12 @@ pub use mach_o_universal::{MACH_O_UNIVERSAL_BINARIES, MachOUniversalBinaries};
 pub use ole2::{OLE2_DOCUMENTS, Ole2Documents};
 pub use pdf::{PDF_DOCUMENTS, PdfDocuments};
 pub use plain_text::{PLAIN_TEXT, PlainText, SCRIPT_TEXT, ScriptText};
+pub use rar::{RAR_ARCHIVES, RarArchives};
+pub use rtf::{DEFAULT_DEEPEST_RTF_OBJECT_DATA, RTF_DOCUMENTS, RtfDocuments};
 pub use seven_zip::{SEVEN_ZIP_ARCHIVES, SevenZipArchives};
 pub use signature_program::{
     ProgramBounds, ProgramFault, ProgramLimit, ProgramRun, RunEnd, SUBSIGNATURE_FACTS,
-    TriggerFacts, run_program,
+    ScanTimeCharge, TriggerFacts, run_program, run_program_charged,
 };
 pub use tar::{TAR_ARCHIVES, TarArchives};
 pub use upx_packed_executables::{UPX_PACKED_EXECUTABLES, UpxPackedExecutables};
@@ -99,12 +113,14 @@ pub const BUILT_IN_MODULES: &[&dyn FormatModule] = &[
     &XZ_FILES,
     &SEVEN_ZIP_ARCHIVES,
     &CABINET_ARCHIVES,
+    &RAR_ARCHIVES,
     &TAR_ARCHIVES,
     &CPIO_ARCHIVES,
     &MACH_O_UNIVERSAL_BINARIES,
     &OLE2_DOCUMENTS,
     &PDF_DOCUMENTS,
     &FLASH_FILES,
+    &RTF_DOCUMENTS,
     &HTML_PAGES,
     &MAIL_MESSAGES,
     &PLAIN_TEXT,

@@ -41,7 +41,7 @@ What a scan finds at the places an extended signature names inside a Windows exe
 - A slice that starts inside a later entry of the slice table is still scanned.
 - A slice a limit refuses ends the walk: no later slice is scanned.
 - A slice whose own header does not parse ends nothing: the next slice is still scanned.
-- With a switch line turning Mach-O parsing off, no slice is scanned.
+- With a switch line turning Mach-O parsing off, no slice is scanned, and the file names `mach-o-universal-binary` as not scanned, so with nothing detected it is not wholly scanned.
 
 ## A Signature Placed In A Windows Executable's Version Information Is Detected Where The Reference Scanner Places It
 

@@ -4,8 +4,8 @@ use debar_image::{Category, ExecutableAnchor, Indicator, Pattern, Placement};
 
 use crate::FUNCTIONALITY_LEVEL;
 use crate::body_pattern::{MalformedBody, ReadBody, UnsupportedBody, read_body};
-use crate::hash_lines::indicator_named;
 use crate::ignore_list::IgnoreList;
+use crate::name_classes::indicator_named;
 
 const FIELD_SEPARATOR: u8 = b':';
 const FEWEST_FIELDS: usize = 4;

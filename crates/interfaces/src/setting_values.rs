@@ -1,8 +1,9 @@
 use std::fmt;
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 
-use debar_platform::threads::ThreadCount;
-use debar_scan::DeepestLevel;
+use debar_image::{CivilTime, SecondsSinceTheEpoch};
+use debar_scan::{DeepestLevel, SpillSpace, ValidityMoment};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Amount {
@@ -21,30 +22,58 @@ impl Amount {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Level(DeepestLevel);
+
+impl Level {
+    pub(crate) const fn of(deepest_level: DeepestLevel) -> Self {
+        Self(deepest_level)
+    }
+
+    #[must_use]
+    pub const fn get(self) -> u32 {
+        self.0.level()
+    }
+
+    pub(crate) const fn deepest_level(self) -> DeepestLevel {
+        self.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Size { default: Amount },
     Duration { default: Amount },
+    BoundedDuration { default: u64 },
     Count { unit: &'static str, default: Amount },
     BoundedCount { unit: &'static str, default: u64 },
     CountFromOne { unit: &'static str, default: Amount },
     BoundedCountFromOne { unit: &'static str, default: u64 },
     BoundedSize { default: u64, largest: u64 },
-    Depth { default: DeepestLevel },
+    SpillSpace,
+    Depth { default: Level },
     Switch { default: bool },
     OutputFormat { default: OutputFormat },
     Threads,
     Directory { default: &'static str },
+    File { default: &'static str },
+    OptionalDirectory,
+    Versions,
+    Moment,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Value {
     Amount(Amount),
     Count(u64),
-    Depth(DeepestLevel),
+    Depth(Level),
     Switch(bool),
     OutputFormat(OutputFormat),
     Threads(Threads),
-    Directory(PathBuf),
+    SpillSpace(SpillSpace),
+    Path(PathBuf),
+    Absent,
+    Versions(Vec<(String, u32)>),
+    Moment(ValidityMoment),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,12 +101,16 @@ pub const MOST_SCANS_AT_ONCE: usize = 4096;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Threads {
     Auto,
-    Count(ThreadCount),
+    Count(NonZeroUsize),
 }
 
 pub const AUTO: &str = "auto";
 
 pub const UNBOUNDED: &str = "unbounded";
+pub const DATABASES: &str = "databases";
+pub const SCAN_TIME: &str = "scan-time";
+
+pub const NONE: &str = "none";
 
 const SIZE_UNITS: [(&str, u64); 5] = [
     ("TiB", 1 << 40),
@@ -128,20 +161,28 @@ impl Kind {
             Self::BoundedCount { default, .. } | Self::BoundedCountFromOne { default, .. } => {
                 Value::Count(default)
             }
-            Self::BoundedSize { default, .. } => Value::Amount(Amount::Bounded(default)),
+            Self::BoundedSize { default, .. } | Self::BoundedDuration { default } => {
+                Value::Amount(Amount::Bounded(default))
+            }
             Self::Depth { default } => Value::Depth(default),
             Self::Switch { default } => Value::Switch(default),
             Self::OutputFormat { default } => Value::OutputFormat(default),
             Self::Threads => Value::Threads(Threads::Auto),
-            Self::Directory { default } => Value::Directory(PathBuf::from(default)),
+            Self::Directory { default } | Self::File { default } => {
+                Value::Path(PathBuf::from(default))
+            }
+            Self::OptionalDirectory => Value::Absent,
+            Self::SpillSpace => Value::SpillSpace(SpillSpace::OneScansWorstCase),
+            Self::Versions => Value::Versions(Vec::new()),
+            Self::Moment => Value::Moment(ValidityMoment::ScanTime),
         }
     }
 
     #[must_use]
     pub const fn type_name(self) -> &'static str {
         match self {
-            Self::Size { .. } | Self::BoundedSize { .. } => "size",
-            Self::Duration { .. } => "duration",
+            Self::Size { .. } | Self::BoundedSize { .. } | Self::SpillSpace => "size",
+            Self::Duration { .. } | Self::BoundedDuration { .. } => "duration",
             Self::Count { .. }
             | Self::BoundedCount { .. }
             | Self::CountFromOne { .. }
@@ -150,7 +191,10 @@ impl Kind {
             Self::Switch { .. } => "switch",
             Self::OutputFormat { .. } => "choice",
             Self::Threads => "thread count",
-            Self::Directory { .. } => "directory",
+            Self::Directory { .. } | Self::OptionalDirectory => "directory",
+            Self::File { .. } => "file",
+            Self::Versions => "versions",
+            Self::Moment => "moment",
         }
     }
 
@@ -160,7 +204,12 @@ impl Kind {
             Self::Size { .. } | Self::BoundedSize { .. } => {
                 "bytes, written with B, KiB, MiB, GiB or TiB"
             }
-            Self::Duration { .. } => "time, written with ms, s or min",
+            Self::SpillSpace => {
+                "bytes, written with B, KiB, MiB, GiB or TiB, or auto for one scan's worst case"
+            }
+            Self::Duration { .. } | Self::BoundedDuration { .. } => {
+                "time, written with ms, s or min"
+            }
             Self::Count { unit, .. }
             | Self::BoundedCount { unit, .. }
             | Self::CountFromOne { unit, .. }
@@ -169,7 +218,12 @@ impl Kind {
             Self::Switch { .. } => "none, true or false",
             Self::OutputFormat { .. } => "none, one of the choices",
             Self::Threads => "threads, or auto for the cores this process may use",
-            Self::Directory { .. } => "none, an absolute path",
+            Self::Directory { .. } | Self::File { .. } => "none, an absolute path",
+            Self::OptionalDirectory => "none, an absolute path or none",
+            Self::Versions => "none, database:version pairs separated by commas, or none",
+            Self::Moment => {
+                "scan-time for the moment each scan runs, databases for the newest build time the loaded signed databases record, or a moment in RFC 3339, such as 2026-12-06T00:00:00Z, or seconds since 1970-01-01T00:00:00Z"
+            }
         }
     }
 
@@ -189,6 +243,7 @@ impl Kind {
                     Number::Unreadable => Err(not_of_its_kind()),
                 }
             }
+            Self::SpillSpace => self.spill_space(text),
             Self::BoundedSize { largest, .. } => match number_with_units(text, &SIZE_UNITS) {
                 Number::Read(amount) if amount <= largest => {
                     Ok(Value::Amount(Amount::Bounded(amount)))
@@ -196,6 +251,11 @@ impl Kind {
                 Number::Read(_) | Number::TooLarge => Err(too_large(
                     self.written(Value::Amount(Amount::Bounded(largest))).bare(),
                 )),
+                Number::Unreadable => Err(not_of_its_kind()),
+            },
+            Self::BoundedDuration { .. } => match number_with_units(text, &DURATION_UNITS) {
+                Number::Read(amount) => Ok(Value::Amount(Amount::Bounded(amount))),
+                Number::TooLarge => Err(too_large(self.written(Value::Count(u64::MAX)).bare())),
                 Number::Unreadable => Err(not_of_its_kind()),
             },
             Self::BoundedCount { .. } => match number_with_units(text, &NO_UNIT) {
@@ -224,7 +284,7 @@ impl Kind {
                     Number::Read(level) => u32::try_from(level)
                         .ok()
                         .and_then(DeepestLevel::new)
-                        .map(Value::Depth)
+                        .map(|level| Value::Depth(Level::of(level)))
                         .ok_or_else(|| too_large(deepest.to_string())),
                     Number::TooLarge => Err(too_large(deepest.to_string())),
                     Number::Unreadable => Err(not_of_its_kind()),
@@ -240,38 +300,73 @@ impl Kind {
                 .find(|format| format.name() == text)
                 .map(Value::OutputFormat)
                 .ok_or_else(not_of_its_kind),
-            Self::Directory { .. } => {
-                if text.starts_with('/') && !text.contains('\0') {
-                    Ok(Value::Directory(PathBuf::from(text)))
-                } else {
-                    Err(not_of_its_kind())
+            Self::Directory { .. } | Self::File { .. } => absolute_path(text)
+                .map(Value::Path)
+                .ok_or_else(not_of_its_kind),
+            Self::OptionalDirectory => {
+                if text == NONE {
+                    return Ok(Value::Absent);
                 }
+                absolute_path(text)
+                    .map(Value::Path)
+                    .ok_or_else(not_of_its_kind)
             }
-            Self::Threads => {
-                if text == AUTO {
-                    return Ok(Value::Threads(Threads::Auto));
-                }
-                match number_with_units(text, &NO_UNIT) {
-                    Number::Read(count) => {
-                        let count = usize::try_from(count)
-                            .ok()
-                            .filter(|count| *count <= MOST_SCANS_AT_ONCE)
-                            .ok_or_else(|| too_large(MOST_SCANS_AT_ONCE.to_string()))?;
-                        ThreadCount::new(count)
-                            .map(|count| Value::Threads(Threads::Count(count)))
-                            .ok_or_else(not_of_its_kind)
-                    }
-                    Number::TooLarge => Err(too_large(MOST_SCANS_AT_ONCE.to_string())),
-                    Number::Unreadable => Err(not_of_its_kind()),
-                }
+            Self::Versions => versions(text)
+                .map(Value::Versions)
+                .ok_or_else(not_of_its_kind),
+            Self::Threads => self.threads_from(text),
+            Self::Moment => validity_moment(text)
+                .map(Value::Moment)
+                .ok_or_else(not_of_its_kind),
+        }
+    }
+
+    fn threads_from(self, text: &str) -> Result<Value, ValueNotTaken> {
+        if text == AUTO {
+            return Ok(Value::Threads(Threads::Auto));
+        }
+        let too_large = || ValueNotTaken::TooLarge {
+            largest: MOST_SCANS_AT_ONCE.to_string(),
+        };
+        let not_of_its_kind = || ValueNotTaken::NotOfItsKind {
+            expected: self.expected(),
+        };
+        match number_with_units(text, &NO_UNIT) {
+            Number::Read(count) => {
+                let count = usize::try_from(count)
+                    .ok()
+                    .filter(|count| *count <= MOST_SCANS_AT_ONCE)
+                    .ok_or_else(too_large)?;
+                NonZeroUsize::new(count)
+                    .map(|count| Value::Threads(Threads::Count(count)))
+                    .ok_or_else(not_of_its_kind)
             }
+            Number::TooLarge => Err(too_large()),
+            Number::Unreadable => Err(not_of_its_kind()),
+        }
+    }
+
+    fn spill_space(self, text: &str) -> Result<Value, ValueNotTaken> {
+        match text {
+            AUTO => return Ok(Value::SpillSpace(SpillSpace::OneScansWorstCase)),
+            UNBOUNDED => return Ok(Value::SpillSpace(SpillSpace::Unbounded)),
+            _ => {}
+        }
+        match number_with_units(text, &SIZE_UNITS) {
+            Number::Read(space) => Ok(Value::SpillSpace(SpillSpace::Bounded(space))),
+            Number::TooLarge => Err(ValueNotTaken::TooLarge {
+                largest: self.written(Value::Count(u64::MAX)).bare(),
+            }),
+            Number::Unreadable => Err(ValueNotTaken::NotOfItsKind {
+                expected: self.expected(),
+            }),
         }
     }
 
     const fn units(self) -> &'static [(&'static str, u64)] {
         match self {
-            Self::Size { .. } | Self::BoundedSize { .. } => &SIZE_UNITS,
-            Self::Duration { .. } => &DURATION_UNITS,
+            Self::Size { .. } | Self::BoundedSize { .. } | Self::SpillSpace => &SIZE_UNITS,
+            Self::Duration { .. } | Self::BoundedDuration { .. } => &DURATION_UNITS,
             Self::Count { .. }
             | Self::BoundedCount { .. }
             | Self::CountFromOne { .. }
@@ -280,7 +375,11 @@ impl Kind {
             | Self::Switch { .. }
             | Self::OutputFormat { .. }
             | Self::Threads
-            | Self::Directory { .. } => &NO_UNIT,
+            | Self::Directory { .. }
+            | Self::File { .. }
+            | Self::OptionalDirectory
+            | Self::Versions
+            | Self::Moment => &NO_UNIT,
         }
     }
 
@@ -292,12 +391,16 @@ impl Kind {
             Self::Duration { .. } => {
                 format!("a whole number followed by ms, s or min, or {UNBOUNDED}")
             }
+            Self::BoundedDuration { .. } => "a whole number followed by ms, s or min".to_owned(),
             Self::Count { .. } => format!("a whole number, or {UNBOUNDED}"),
             Self::BoundedCount { .. } => "a whole number".to_owned(),
             Self::CountFromOne { .. } => format!("a whole number of at least 1, or {UNBOUNDED}"),
             Self::BoundedCountFromOne { .. } => "a whole number of at least 1".to_owned(),
             Self::BoundedSize { .. } => {
                 "a whole number followed by B, KiB, MiB, GiB or TiB".to_owned()
+            }
+            Self::SpillSpace => {
+                format!("a whole number followed by B, KiB, MiB, GiB or TiB, {AUTO} or {UNBOUNDED}")
             }
             Self::Depth { .. } => format!(
                 "a whole number of at most {}",
@@ -311,7 +414,16 @@ impl Kind {
             Self::Threads => {
                 format!("a whole number from 1 to {MOST_SCANS_AT_ONCE}, or {AUTO}")
             }
-            Self::Directory { .. } => "an absolute path, starting with /".to_owned(),
+            Self::Directory { .. } | Self::File { .. } => {
+                "an absolute path, starting with /".to_owned()
+            }
+            Self::OptionalDirectory => format!("an absolute path, starting with /, or {NONE}"),
+            Self::Versions => format!(
+                "database:version pairs separated by commas, such as daily:28200,main:63, or {NONE}"
+            ),
+            Self::Moment => format!(
+                "{SCAN_TIME}, {DATABASES}, a moment in RFC 3339, or a whole number of seconds since 1970-01-01T00:00:00Z"
+            ),
         }
     }
 
@@ -320,15 +432,47 @@ impl Kind {
         let amount = match value {
             Value::Amount(Amount::Unbounded) => return WrittenValue::Text(UNBOUNDED.to_owned()),
             Value::Amount(Amount::Bounded(amount)) | Value::Count(amount) => amount,
-            Value::Depth(level) => u64::from(level.level()),
+            Value::Depth(level) => u64::from(level.get()),
             Value::Switch(on) => return WrittenValue::Switch(on),
             Value::OutputFormat(format) => return WrittenValue::Text(format.name().to_owned()),
             Value::Threads(Threads::Auto) => return WrittenValue::Text(AUTO.to_owned()),
             Value::Threads(Threads::Count(count)) => u64::try_from(count.get()).unwrap_or(u64::MAX),
-            Value::Directory(path) => return WrittenValue::Text(path.display().to_string()),
+            Value::SpillSpace(SpillSpace::OneScansWorstCase) => {
+                return WrittenValue::Text(AUTO.to_owned());
+            }
+            Value::SpillSpace(SpillSpace::Unbounded) => {
+                return WrittenValue::Text(UNBOUNDED.to_owned());
+            }
+            Value::SpillSpace(SpillSpace::Bounded(space)) => space,
+            Value::Path(path) => return WrittenValue::Text(path.display().to_string()),
+            Value::Absent => return WrittenValue::Text(NONE.to_owned()),
+            Value::Versions(versions) => {
+                return WrittenValue::Text(if versions.is_empty() {
+                    NONE.to_owned()
+                } else {
+                    versions
+                        .iter()
+                        .map(|(name, version)| format!("{name}:{version}"))
+                        .collect::<Vec<_>>()
+                        .join(",")
+                });
+            }
+            Value::Moment(ValidityMoment::ScanTime) => {
+                return WrittenValue::Text(SCAN_TIME.to_owned());
+            }
+            Value::Moment(ValidityMoment::DatabasesBuildTime) => {
+                return WrittenValue::Text(DATABASES.to_owned());
+            }
+            Value::Moment(ValidityMoment::Fixed(moment)) => {
+                return WrittenValue::Text(rfc_3339(moment));
+            }
         };
         match self {
-            Self::Size { .. } | Self::BoundedSize { .. } | Self::Duration { .. } => {
+            Self::Size { .. }
+            | Self::BoundedSize { .. }
+            | Self::SpillSpace
+            | Self::Duration { .. }
+            | Self::BoundedDuration { .. } => {
                 WrittenValue::Text(with_largest_whole_unit(amount, self.units()))
             }
             Self::Count { .. }
@@ -339,7 +483,11 @@ impl Kind {
             | Self::Switch { .. }
             | Self::OutputFormat { .. }
             | Self::Threads
-            | Self::Directory { .. } => WrittenValue::Number(amount),
+            | Self::Directory { .. }
+            | Self::File { .. }
+            | Self::OptionalDirectory
+            | Self::Versions
+            | Self::Moment => WrittenValue::Number(amount),
         }
     }
 }
@@ -369,6 +517,14 @@ impl fmt::Display for WrittenValue {
             Self::Number(number) => write!(formatter, "\"{number}\""),
             Self::Switch(on) => write!(formatter, "{on}"),
         }
+    }
+}
+
+fn validity_moment(text: &str) -> Option<ValidityMoment> {
+    match text {
+        SCAN_TIME => Some(ValidityMoment::ScanTime),
+        DATABASES => Some(ValidityMoment::DatabasesBuildTime),
+        _ => moment(text).map(ValidityMoment::Fixed),
     }
 }
 
@@ -419,6 +575,130 @@ fn with_largest_whole_unit(amount: u64, units: &[(&str, u64)]) -> String {
         .unwrap_or_else(|| amount.to_string())
 }
 
+const LATEST_FOUR_DIGIT_YEAR: i64 = 9999;
+
+fn moment(text: &str) -> Option<SecondsSinceTheEpoch> {
+    if let Ok(seconds) = text.parse::<i64>() {
+        return Some(SecondsSinceTheEpoch(seconds));
+    }
+    rfc_3339_moment(text.as_bytes())
+}
+
+fn rfc_3339_moment(text: &[u8]) -> Option<SecondsSinceTheEpoch> {
+    let field = |from: usize, digits: usize| -> Option<i64> {
+        let written = text.get(from..from.checked_add(digits)?)?;
+        if !written.iter().all(u8::is_ascii_digit) {
+            return None;
+        }
+        std::str::from_utf8(written).ok()?.parse().ok()
+    };
+    let separated = |at: usize, separators: &[u8]| {
+        text.get(at)
+            .is_some_and(|written| separators.contains(written))
+    };
+    if !(separated(4, b"-")
+        && separated(7, b"-")
+        && separated(10, b"Tt")
+        && separated(13, b":")
+        && separated(16, b":"))
+    {
+        return None;
+    }
+    let year = field(0, 4)?;
+    let month = field(5, 2).filter(|month| (1..=12).contains(month))?;
+    let day = field(8, 2).filter(|day| (1..=days_in_the_month(year, month)).contains(day))?;
+    let hour = field(11, 2).filter(|hour| (0..=23).contains(hour))?;
+    let minute = field(14, 2).filter(|minute| (0..=59).contains(minute))?;
+    let second = field(17, 2).filter(|second| (0..=60).contains(second))?;
+    let mut at = 19;
+    if separated(at, b".") {
+        let fraction_digits = text
+            .get(at.checked_add(1)?..)?
+            .iter()
+            .take_while(|byte| byte.is_ascii_digit())
+            .count();
+        if fraction_digits == 0 {
+            return None;
+        }
+        at = at.checked_add(1)?.checked_add(fraction_digits)?;
+    }
+    let east_of_utc = match text.get(at..)? {
+        b"Z" | b"z" => 0,
+        offset if offset.len() == 6 && separated(at.checked_add(3)?, b":") => {
+            let hours = field(at.checked_add(1)?, 2).filter(|hours| (0..=23).contains(hours))?;
+            let minutes =
+                field(at.checked_add(4)?, 2).filter(|minutes| (0..=59).contains(minutes))?;
+            let seconds = hours
+                .checked_mul(3600)?
+                .checked_add(minutes.checked_mul(60)?)?;
+            match offset.first()? {
+                b'+' => seconds,
+                b'-' => seconds.checked_neg()?,
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    let local = SecondsSinceTheEpoch::of_civil_time(CivilTime {
+        year,
+        month,
+        day,
+        hour,
+        minute,
+        second,
+    });
+    Some(SecondsSinceTheEpoch(local.0.checked_sub(east_of_utc)?))
+}
+
+const fn days_in_the_month(year: i64, month: i64) -> i64 {
+    match month {
+        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
+fn rfc_3339(moment: SecondsSinceTheEpoch) -> String {
+    let time = moment.civil_time();
+    if !(0..=LATEST_FOUR_DIGIT_YEAR).contains(&time.year) {
+        return moment.0.to_string();
+    }
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+        time.year, time.month, time.day, time.hour, time.minute, time.second
+    )
+}
+
+fn absolute_path(text: &str) -> Option<PathBuf> {
+    (text.starts_with('/') && !text.contains('\0')).then(|| PathBuf::from(text))
+}
+
+fn versions(text: &str) -> Option<Vec<(String, u32)>> {
+    if text == NONE {
+        return Some(Vec::new());
+    }
+    text.split(',')
+        .map(|pair| {
+            let (name, version) = pair.split_once(':')?;
+            let name_is_plain = !name.is_empty()
+                && name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'));
+            let version_is_digits =
+                !version.is_empty() && version.bytes().all(|byte| byte.is_ascii_digit());
+            (name_is_plain && version_is_digits)
+                .then(|| {
+                    version
+                        .parse()
+                        .ok()
+                        .map(|version| (name.to_owned(), version))
+                })
+                .flatten()
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -427,7 +707,7 @@ mod tests {
         default: Amount::Bounded(0),
     };
     const DEPTH: Kind = Kind::Depth {
-        default: debar_scan::DEFAULT_DEEPEST_LEVEL,
+        default: Level::of(debar_scan::DEFAULT_DEEPEST_LEVEL),
     };
     const OUTPUTS: Kind = Kind::BoundedCount {
         unit: "outputs",
@@ -436,6 +716,7 @@ mod tests {
     const DURATION: Kind = Kind::Duration {
         default: Amount::Bounded(0),
     };
+    const MOMENT: Kind = Kind::Moment;
 
     fn too_large(largest: &str) -> Result<Value, ValueNotTaken> {
         Err(ValueNotTaken::TooLarge {
@@ -486,7 +767,7 @@ mod tests {
     fn a_depth_above_the_deepest_the_call_stack_holds_or_unbounded_is_refused() {
         assert_eq!(
             DEPTH.parse("99"),
-            Ok(Value::Depth(DeepestLevel::new(99).unwrap()))
+            Ok(Value::Depth(Level::of(DeepestLevel::new(99).unwrap())))
         );
         assert_eq!(DEPTH.parse("100"), too_large("99"));
         assert_eq!(DEPTH.parse("99999999999999999999999"), too_large("99"));
@@ -555,6 +836,72 @@ mod tests {
             let shown = kind.written(value.clone()).to_string();
             assert_eq!(shown, written);
             assert_eq!(kind.parse(shown.trim_matches('"')), Ok(value));
+        }
+    }
+
+    #[test]
+    fn a_moment_is_read_in_rfc_3339_or_as_seconds_since_the_epoch() {
+        for (text, seconds) in [
+            ("2026-12-06T00:00:00Z", 1_796_515_200),
+            ("2026-12-06t00:00:00z", 1_796_515_200),
+            ("2026-12-06T02:00:00+02:00", 1_796_515_200),
+            ("2026-12-05T23:30:00.75-00:30", 1_796_515_200),
+            ("1796515200", 1_796_515_200),
+            ("-1", -1),
+        ] {
+            assert_eq!(
+                MOMENT.parse(text),
+                Ok(Value::Moment(ValidityMoment::Fixed(SecondsSinceTheEpoch(
+                    seconds
+                )))),
+                "{text}"
+            );
+        }
+        assert_eq!(
+            MOMENT.parse("databases"),
+            Ok(Value::Moment(ValidityMoment::DatabasesBuildTime))
+        );
+        assert_eq!(
+            MOMENT.parse("scan-time"),
+            Ok(Value::Moment(ValidityMoment::ScanTime))
+        );
+    }
+
+    #[test]
+    fn a_moment_that_is_not_one_is_refused() {
+        for text in [
+            "2026-02-29T00:00:00Z",
+            "2026-12-06T24:00:00Z",
+            "2026-12-06 00:00:00Z",
+            "2026-12-06T00:00:00",
+            "2026-12-06T00:00:00.Z",
+            "2026-12-06T00:00:00+0200",
+            "1.5",
+            "",
+            "now",
+        ] {
+            assert!(
+                matches!(MOMENT.parse(text), Err(ValueNotTaken::NotOfItsKind { .. })),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_moment_is_written_in_rfc_3339_and_reads_back() {
+        for (text, written) in [
+            ("1796515200", "\"2026-12-06T00:00:00Z\""),
+            ("2026-12-06T02:00:00+02:00", "\"2026-12-06T00:00:00Z\""),
+            ("databases", "\"databases\""),
+            ("scan-time", "\"scan-time\""),
+            ("253402300800", "\"253402300800\""),
+            ("-62167219201", "\"-62167219201\""),
+            ("253402300799", "\"9999-12-31T23:59:59Z\""),
+        ] {
+            let value = MOMENT.parse(text).unwrap();
+            let shown = MOMENT.written(value.clone()).to_string();
+            assert_eq!(shown, written);
+            assert_eq!(MOMENT.parse(shown.trim_matches('"')), Ok(value));
         }
     }
 }

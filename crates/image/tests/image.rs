@@ -2,10 +2,11 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use debar_image::{
-    Category, DatabaseRecord, Digest, DigestAlgorithm, HashPurpose, HashSignature, HashedSize,
-    Image, ImageBuilder, ImageError, Indicator, KindDescription, MaskedByte, ObjectKind, OwnBytes,
-    PartitionKey, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement, Provenance,
-    RecognitionRank, SignatureGroup,
+    BuildError, ByteSet, Category, DatabaseRecord, Digest, DigestAlgorithm, HashPurpose,
+    HashSignature, HashedSize, Image, ImageBuilder, ImageError, Indicator, KindDescription,
+    MaskedByte, ObjectKind, OwnBytes, PartitionKey, Pattern, PatternElement, PatternOutcome,
+    PatternSignature, Placement, Provenance, RecognitionRank, SecondsSinceTheEpoch, SignatureGroup,
+    TypeFinding, TypingRules,
 };
 
 fn md5(seed: u32) -> Digest {
@@ -44,6 +45,7 @@ fn image_of(signatures: &[HashSignature<'_>]) -> Vec<u8> {
             declared_signature_count: 3,
             functionality_level: 90,
             provenance: Provenance::DetachedSignatureVerified,
+            built: Some(SecondsSinceTheEpoch(1_700_000_000)),
         })
         .unwrap();
     for signature in signatures {
@@ -174,6 +176,54 @@ fn the_databases_are_recorded_in_the_image() {
         databases[0].provenance,
         Provenance::DetachedSignatureVerified
     );
+    assert_eq!(
+        databases[0].built,
+        Some(SecondsSinceTheEpoch(1_700_000_000))
+    );
+    assert_eq!(
+        image.newest_signed_database_build_time().unwrap(),
+        Some(SecondsSinceTheEpoch(1_700_000_000))
+    );
+}
+
+fn image_of_databases(databases: &[(Provenance, i64)]) -> Vec<u8> {
+    let mut builder = ImageBuilder::new();
+    for (index, (provenance, built)) in databases.iter().enumerate() {
+        builder
+            .add_database(DatabaseRecord {
+                name: format!("database-{index}"),
+                version: 1,
+                declared_signature_count: 0,
+                functionality_level: 90,
+                provenance: *provenance,
+                built: Some(SecondsSinceTheEpoch(*built)),
+            })
+            .unwrap();
+    }
+    builder.finish().unwrap()
+}
+
+#[test]
+fn only_a_signed_database_build_time_gives_the_newest_build_time() {
+    let signed_and_a_later_unsigned = image_of_databases(&[
+        (Provenance::HeaderSignatureVerified, 1_700_000_000),
+        (Provenance::UnsignedContainer, 1_700_000_001),
+    ]);
+    assert_eq!(
+        Image::open(&signed_and_a_later_unsigned)
+            .unwrap()
+            .newest_signed_database_build_time()
+            .unwrap(),
+        Some(SecondsSinceTheEpoch(1_700_000_000))
+    );
+    let unsigned_alone = image_of_databases(&[(Provenance::UnsignedContainer, 1_700_000_000)]);
+    assert_eq!(
+        Image::open(&unsigned_alone)
+            .unwrap()
+            .newest_signed_database_build_time()
+            .unwrap(),
+        None
+    );
 }
 
 #[test]
@@ -230,6 +280,22 @@ fn a_changed_byte_in_the_header_is_refused_at_opening() {
     assert_eq!(
         Image::open(&bytes).err(),
         Some(ImageError::HeaderChecksumMismatch)
+    );
+}
+
+const LAYOUT_BEFORE_DATABASE_BUILD_TIMES: u32 = 13;
+const LAYOUT_VERSION_AT: std::ops::Range<usize> = 8..12;
+
+#[test]
+fn an_image_of_the_layout_before_database_build_times_is_refused_at_opening() {
+    let mut bytes = image_of(&[]);
+    bytes[LAYOUT_VERSION_AT].copy_from_slice(&LAYOUT_BEFORE_DATABASE_BUILD_TIMES.to_le_bytes());
+
+    assert_eq!(
+        Image::open(&bytes).err(),
+        Some(ImageError::UnsupportedLayout {
+            found: LAYOUT_BEFORE_DATABASE_BUILD_TIMES
+        })
     );
 }
 
@@ -346,4 +412,85 @@ fn the_groups_a_kind_is_matched_again_with_beyond_its_own_have_a_selection_filte
     let image = Image::open(&bytes).unwrap();
 
     assert!(image.selection_filter(&[OTHER_DATA]).unwrap().is_some());
+}
+
+fn finding_two_kinds_with_priorities(priorities: [u32; 2]) -> Result<Vec<u8>, BuildError> {
+    let recognition = SignatureGroup(0);
+    let mut builder = ImageBuilder::new();
+    builder.set_typing(TypingRules {
+        prefix_length: 16,
+        recognition_group: Some(recognition),
+        text_bytes: ByteSet::of(0x20..=0x7e),
+        wide_text_retry: None,
+        most_found_at_offsets: 10,
+        entries_beyond_the_reference: 0,
+    });
+    for (kind, priority) in [ObjectKind::Html, ObjectKind::Mail]
+        .into_iter()
+        .zip(priorities)
+    {
+        builder.add_pattern_signature(&PatternSignature {
+            group: recognition,
+            category: Category::Malware,
+            placement: Placement::Anywhere,
+            report_rank: 0,
+            pattern: &Pattern {
+                before: None,
+                elements: vec![PatternElement::Byte(MaskedByte::exactly(b'M'))],
+                after: None,
+            },
+            outcome: PatternOutcome::TypeFound(TypeFinding {
+                found: kind,
+                required: None,
+            }),
+        })?;
+        builder.describe_object_kind(
+            kind,
+            KindDescription {
+                recognition: RecognitionRank {
+                    priority,
+                    ..RecognitionRank::default()
+                },
+                ..kind_matched_with(vec![SignatureGroup(0)], None)
+            },
+        );
+    }
+    builder.finish()
+}
+
+#[test]
+fn two_kinds_found_by_type_signatures_never_share_a_recognition_priority() {
+    let found_with_priority =
+        |priorities| finding_two_kinds_with_priorities(priorities).map(|_| ());
+
+    assert_eq!(found_with_priority([561, 562]), Ok(()));
+    assert_eq!(
+        found_with_priority([10, 10]),
+        Err(BuildError::RecognitionPriorityShared {
+            first: ObjectKind::Html,
+            second: ObjectKind::Mail,
+            priority: 10,
+        })
+    );
+}
+
+#[test]
+fn an_image_whose_found_kinds_share_a_recognition_priority_is_refused_at_opening() {
+    const FIRST: u32 = 0x5a5a_1234;
+    const SECOND: u32 = 0x5a5a_1235;
+    let mut bytes = finding_two_kinds_with_priorities([FIRST, SECOND]).unwrap();
+    let second = SECOND.to_le_bytes();
+    let at = bytes
+        .windows(second.len())
+        .position(|window| window == second)
+        .unwrap();
+    bytes[at..at + second.len()].copy_from_slice(&FIRST.to_le_bytes());
+
+    assert!(matches!(
+        Image::open(&bytes),
+        Err(ImageError::RecognitionPriorityShared {
+            priority: FIRST,
+            ..
+        })
+    ));
 }

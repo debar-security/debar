@@ -2,7 +2,7 @@ use std::fmt;
 
 use debar_formats::{Fact, Limit, StoreFault};
 use debar_image::{ImageError, ObjectKind};
-use debar_matching::{ContainerEntryError, PatternScanError};
+use debar_matching::{ContainerEntryError, PatternScanError, StopReason};
 use debar_platform::input::InputError;
 
 use crate::not_scanned::ContentNotScanned;
@@ -25,12 +25,24 @@ pub struct Reported {
     pub name: String,
     pub layer: LayerId,
     pub object: LayerId,
+    pub made: MadeOrder,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct MadeOrder(pub(crate) usize);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LimitEvent {
     pub limit: Limit,
     pub layer: LayerId,
+    pub declined_trust_only: bool,
+    pub omitted: OmittedContent,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OmittedContent {
+    Required,
+    Extra,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,6 +72,7 @@ pub enum ScanFailure {
         most: u64,
     },
     Store(StoreFault),
+    Stopped(StopReason),
 }
 
 impl fmt::Display for ScanFailure {
@@ -92,6 +105,15 @@ impl fmt::Display for ScanFailure {
                 "format modules gave more than {most} views, entries and facts in one scan"
             ),
             Self::Store(fault) => write!(formatter, "{fault}"),
+            Self::Stopped(StopReason::ShuttingDown) => {
+                write!(
+                    formatter,
+                    "the scan was stopped because Debar is shutting down"
+                )
+            }
+            Self::Stopped(StopReason::ScanWallTime) => {
+                write!(formatter, "the scan was stopped past its wall-clock time")
+            }
         }
     }
 }
@@ -99,12 +121,89 @@ impl fmt::Display for ScanFailure {
 impl std::error::Error for ScanFailure {}
 
 impl ScanFailure {
+    pub(crate) const fn ends_only_the_object_it_came_from(&self) -> bool {
+        match self {
+            Self::PartOutsideItsObject { .. }
+            | Self::ProducedBeyondRoom { .. }
+            | Self::ModuleOutputsBeyondBound { .. } => true,
+            Self::Input(error) | Self::Patterns(PatternScanError::Input(error)) => {
+                error.ends_only_the_object_read()
+            }
+            Self::Patterns(
+                PatternScanError::Image(_)
+                | PatternScanError::Group(_)
+                | PatternScanError::Kinds(_)
+                | PatternScanError::KindNotDescribed(_)
+                | PatternScanError::NoTypeRecognition
+                | PatternScanError::MoreBytesThanDeclared { .. }
+                | PatternScanError::FewerBytesThanDeclared { .. }
+                | PatternScanError::SecondPassNotRun
+                | PatternScanError::WholeObjectNotGiven,
+            )
+            | Self::Image(_)
+            | Self::Typing(_)
+            | Self::KindNotDescribed(_)
+            | Self::ContainerEntries(_)
+            | Self::Store(_)
+            | Self::Stopped(_) => false,
+        }
+    }
+
     pub(crate) const fn is_work_spent(&self) -> bool {
         matches!(
             self,
             Self::Input(InputError::WorkSpent)
                 | Self::Patterns(PatternScanError::Input(InputError::WorkSpent))
         )
+    }
+
+    pub(crate) const fn reached_examining_the_certificate_table(
+        &self,
+    ) -> FailureOfTheTableExamination {
+        match self {
+            Self::Input(_) | Self::ModuleOutputsBeyondBound { .. } => {
+                FailureOfTheTableExamination::DeclinesTrust
+            }
+            Self::Patterns(error) | Self::Typing(TypingError::Patterns(error)) => {
+                pattern_failure_of_the_table_examination(error)
+            }
+            Self::Image(_)
+            | Self::Typing(
+                TypingError::Image(_)
+                | TypingError::Kinds(_)
+                | TypingError::Magic(_)
+                | TypingError::NoKinds,
+            )
+            | Self::KindNotDescribed(_)
+            | Self::ContainerEntries(_)
+            | Self::PartOutsideItsObject { .. }
+            | Self::ProducedBeyondRoom { .. }
+            | Self::Store(_)
+            | Self::Stopped(_) => FailureOfTheTableExamination::ReachesTheCaller,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FailureOfTheTableExamination {
+    DeclinesTrust,
+    ReachesTheCaller,
+}
+
+const fn pattern_failure_of_the_table_examination(
+    error: &PatternScanError,
+) -> FailureOfTheTableExamination {
+    match error {
+        PatternScanError::Input(_) => FailureOfTheTableExamination::DeclinesTrust,
+        PatternScanError::Image(_)
+        | PatternScanError::Group(_)
+        | PatternScanError::Kinds(_)
+        | PatternScanError::KindNotDescribed(_)
+        | PatternScanError::NoTypeRecognition
+        | PatternScanError::MoreBytesThanDeclared { .. }
+        | PatternScanError::FewerBytesThanDeclared { .. }
+        | PatternScanError::SecondPassNotRun
+        | PatternScanError::WholeObjectNotGiven => FailureOfTheTableExamination::ReachesTheCaller,
     }
 }
 
@@ -157,4 +256,6 @@ pub struct ScanReport {
     pub facts: Vec<ObjectFact>,
     pub not_scanned: Vec<ContentNotScanned>,
     pub work_spent: u64,
+    pub pages_opened_from_the_spill: u64,
+    pub most_extra_bytes_held: u64,
 }

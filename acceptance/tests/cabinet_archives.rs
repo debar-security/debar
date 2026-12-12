@@ -1,10 +1,19 @@
 #![forbid(unsafe_code)]
-#![allow(clippy::unwrap_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
 
 use acceptance::cabinet::{BLOCK_BYTES, Compression, File, Folder, cabinet};
+use acceptance::lzx_compression::{
+    LzxBlocks, LzxSettings, lzx_coded, lzx_copying_from_a_loaded_offset,
+};
 use acceptance::produced_bytes::{NONE_HELD, UNBOUNDED, first_difference, seen_by_signatures};
 use acceptance::{comparison_report_objects, compile, scratch_directory, write_file};
 use serde_json::Value;
+use sha2::{Digest as _, Sha256};
 
 const FILE_TYPES: &str = "\
 0:0:4d53434600000000:MS CAB:CL_TYPE_ANY:CL_TYPE_MSCAB
@@ -139,6 +148,356 @@ fn a_cabinet_found_after_a_host_counts_as_one_file_against_the_file_limit() {
         assert_eq!(
             files, their_files,
             "with {most_files} files allowed, the cabinet's file: {found:?}"
+        );
+    }
+}
+
+fn lzx_databases(test: &str) -> (std::path::PathBuf, acceptance::CompiledImage) {
+    let directory = scratch_directory(test).unwrap();
+    let databases = directory.join("databases");
+    std::fs::create_dir(&databases).unwrap();
+    write_file(&databases.join("types.ftm"), FILE_TYPES.as_bytes()).unwrap();
+    write_file(&databases.join("local.ndb"), NO_MATCH.as_bytes()).unwrap();
+    let compiled = compile(&databases, &directory, "loose").unwrap();
+    (directory, compiled)
+}
+
+fn files_of(
+    directory: &std::path::Path,
+    compiled: &acceptance::CompiledImage,
+    archive: &[u8],
+    options: &[&str],
+) -> Vec<Value> {
+    let input = directory.join("input.cab");
+    write_file(&input, archive).unwrap();
+    let mut all = vec!["--every-match"];
+    all.extend_from_slice(options);
+    comparison_report_objects(&compiled.image, &all, &input, directory).unwrap()
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    acceptance::lowercase_hex(&Sha256::digest(bytes))
+}
+
+fn member_hashes(found: &[Value]) -> Vec<String> {
+    found
+        .iter()
+        .filter(|object| object["depth"] == 1)
+        .map(|object| object["sha256"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn records_and_phrases(length: usize) -> Vec<u8> {
+    const PHRASES: [&[u8]; 3] = [
+        b"the first phrase of the records",
+        b"a second, different phrase",
+        b"and a third that comes back",
+    ];
+    let mut contents = Vec::with_capacity(length);
+    let mut state = 17u32;
+    let mut record = 0u32;
+    while contents.len() < length {
+        state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        let chosen = usize::try_from(state >> 16)
+            .unwrap()
+            .checked_rem(PHRASES.len())
+            .unwrap();
+        contents.extend_from_slice(PHRASES.get(chosen).unwrap());
+        contents.extend_from_slice(&record.to_le_bytes());
+        contents.extend_from_slice(&[0x55, 0x8b, 0xec, 0x83, 0xe4, 0xf8]);
+        contents.push(u8::try_from(state >> 24).unwrap());
+        record = record.wrapping_add(1);
+    }
+    contents.truncate(length);
+    contents
+}
+
+#[test]
+fn lzx_repeated_offsets_tree_runs_and_an_uneven_aligned_tree_decode_to_their_file() {
+    let (directory, compiled) = lzx_databases("cab-lzx-coding");
+    let contents = records_and_phrases(150_000);
+    let settings = LzxSettings {
+        window_bits: 17,
+        blocks: LzxBlocks::Aligned,
+        translation_size: None,
+    };
+    let used = lzx_coded(&contents, settings).unwrap().used;
+    for (slot, count) in used.repeated_offset_slots.iter().enumerate() {
+        assert!(
+            *count > 0,
+            "the encoder sends repeated-offset slot {slot}: {used:?}"
+        );
+    }
+    assert!(
+        used.zero_runs_up_to_19 > 0,
+        "pretree code 17 is sent: {used:?}"
+    );
+    assert!(
+        used.zero_runs_up_to_51 > 0,
+        "pretree code 18 is sent: {used:?}"
+    );
+    assert!(
+        used.runs_of_one_length > 0,
+        "pretree code 19 is sent: {used:?}"
+    );
+    assert!(
+        used.uneven_aligned_trees > 0,
+        "an uneven aligned tree is sent: {used:?}"
+    );
+    let archive = cabinet(&[Folder::of(
+        Compression::Lzx(settings),
+        vec![File::new("records.bin", &contents)],
+    )])
+    .unwrap();
+
+    let found = files_of(&directory, &compiled, &archive, &[]);
+
+    assert_eq!(member_hashes(&found), [sha256(&contents)]);
+    assert_eq!(found[0]["limits"], serde_json::json!([]));
+}
+
+#[test]
+fn an_lzx_match_at_offset_zero_copies_what_the_window_already_held() {
+    let (directory, compiled) = lzx_databases("cab-lzx-offset-zero");
+    let raw = records_and_phrases(1_000);
+    let copied = 100;
+    let decoded = [raw.as_slice(), &vec![0; copied]].concat();
+    let archive = cabinet(&[Folder::of(
+        Compression::lzx(15, LzxBlocks::Verbatim),
+        vec![File::new("zero.bin", &decoded)],
+    )
+    .with_packed_frames(vec![
+        lzx_copying_from_a_loaded_offset(15, &raw, 0, copied).unwrap(),
+    ])])
+    .unwrap();
+
+    let found = files_of(&directory, &compiled, &archive, &[]);
+
+    assert_eq!(member_hashes(&found), [sha256(&decoded)]);
+    assert_eq!(found[0]["limits"], serde_json::json!([]));
+}
+
+#[test]
+fn the_cabinet_builder_refuses_an_lzx_window_lzx_does_not_have() {
+    let file = || vec![File::new("a.bin", b"a short file")];
+
+    let refused = cabinet(&[Folder::of(
+        Compression::lzx(271, LzxBlocks::Uncompressed),
+        file(),
+    )]);
+    let accepted = cabinet(&[Folder::of(
+        Compression::lzx(15, LzxBlocks::Uncompressed),
+        file(),
+    )]);
+
+    assert!(refused.is_err());
+    assert!(accepted.is_ok());
+}
+
+#[test]
+fn the_cabinet_builder_refuses_block_lengths_that_do_not_split_the_packed_stream_exactly() {
+    let contents = vec![b'x'; 100];
+    let folder = || {
+        Folder::of(
+            Compression::lzx(15, LzxBlocks::Uncompressed),
+            vec![File::new("a.bin", &contents)],
+        )
+    };
+    let packed = acceptance::lzx_compression::lzx_frames(
+        &contents,
+        LzxSettings {
+            window_bits: 15,
+            blocks: LzxBlocks::Uncompressed,
+            translation_size: None,
+        },
+    )
+    .unwrap()
+    .concat()
+    .len();
+
+    let short = cabinet(&[folder().with_packed_blocks_of(vec![80])]);
+    let over = cabinet(&[folder().with_packed_blocks_of(vec![80, packed])]);
+    let exact = cabinet(&[folder().with_packed_blocks_of(vec![80, packed - 80])]).unwrap();
+    let whole = cabinet(&[folder()]).unwrap();
+
+    assert!(short.is_err());
+    assert!(over.is_err());
+    assert_eq!(
+        exact.len(),
+        whole.len() + acceptance::cabinet::DATA_HEADER_BYTES
+    );
+    let payloads_of = |built: &[u8]| -> Vec<u8> {
+        let mut at = built.len()
+            - packed
+            - (built.len() - whole.len())
+            - acceptance::cabinet::DATA_HEADER_BYTES;
+        let mut payloads = Vec::new();
+        while at < built.len() {
+            let length = usize::from(u16::from_le_bytes([built[at + 4], built[at + 5]]));
+            at += acceptance::cabinet::DATA_HEADER_BYTES;
+            payloads.extend_from_slice(&built[at..at + length]);
+            at += length;
+        }
+        payloads
+    };
+    assert_eq!(payloads_of(&exact), payloads_of(&whole));
+}
+
+#[test]
+fn the_lzx_test_encoder_refuses_a_loaded_offset_copy_that_crosses_a_frame_end() {
+    assert!(lzx_copying_from_a_loaded_offset(16, &vec![0; 32_767], 1, 100).is_none());
+    assert!(lzx_copying_from_a_loaded_offset(16, &vec![0; 1_000], 1, 100).is_some());
+}
+
+#[test]
+fn the_lzx_test_encoder_refuses_a_copy_longer_than_one_match_or_a_raw_run_past_its_length_field() {
+    let (directory, compiled) = lzx_databases("cab-lzx-longest-copy");
+    let raw = records_and_phrases(1_000);
+    let longest = 257;
+
+    let too_long = lzx_copying_from_a_loaded_offset(15, &raw, 1, longest + 1);
+    let too_much_raw = lzx_copying_from_a_loaded_offset(15, &vec![0; 0x100_0000], 1, 100);
+    let stream = lzx_copying_from_a_loaded_offset(15, &raw, 1, longest).unwrap();
+    let mut expected = raw.clone();
+    expected.extend(std::iter::repeat_n(*raw.last().unwrap(), longest));
+    let archive = cabinet(&[Folder::of(
+        Compression::lzx(15, LzxBlocks::Verbatim),
+        vec![File::new("longest.bin", &expected)],
+    )
+    .with_packed_frames(vec![stream])])
+    .unwrap();
+    let found = files_of(&directory, &compiled, &archive, &[]);
+
+    assert!(too_long.is_none());
+    assert!(too_much_raw.is_none());
+    assert_eq!(member_hashes(&found), [sha256(&expected)]);
+}
+
+#[test]
+fn the_cabinet_builder_refuses_a_layout_whose_block_holds_more_than_a_cab_data_block() {
+    let contents = records_and_phrases(40_000);
+    let (folder, stream) = uncompressed_lzx_folder(&contents);
+    let with_blocks = |lengths: Vec<usize>| {
+        cabinet(&[folder
+            .clone()
+            .with_packed_frames(vec![stream.clone()])
+            .with_packed_blocks_of(lengths)])
+    };
+
+    let one_block_decoding_past_32_kib = with_blocks(vec![stream.len()]);
+    let packed_past_the_largest_block = with_blocks(vec![8, stream.len() - 8]);
+    let within_both = with_blocks(vec![BLOCK_BYTES + 16, stream.len() - BLOCK_BYTES - 16]);
+
+    assert!(one_block_decoding_past_32_kib.is_err());
+    assert!(packed_past_the_largest_block.is_err());
+    assert!(within_both.is_ok());
+}
+
+fn uncompressed_lzx_folder(contents: &[u8]) -> (Folder, Vec<u8>) {
+    let stream = acceptance::lzx_compression::lzx_frames(
+        contents,
+        LzxSettings {
+            window_bits: 15,
+            blocks: LzxBlocks::Uncompressed,
+            translation_size: None,
+        },
+    )
+    .unwrap()
+    .concat();
+    let folder = Folder::of(
+        Compression::lzx(15, LzxBlocks::Uncompressed),
+        vec![File::new("raw.bin", contents)],
+    );
+    (folder, stream)
+}
+
+#[test]
+fn an_lzx_uncompressed_run_continues_across_cfdata_block_boundaries() {
+    let (directory, compiled) = lzx_databases("cab-lzx-run-across-blocks");
+    let contents = records_and_phrases(70_000);
+    for split_at in [8, 5_000] {
+        let (folder, stream) = uncompressed_lzx_folder(&contents);
+        let archive = cabinet(&[folder
+            .with_packed_frames(vec![stream.clone()])
+            .with_packed_blocks_of(vec![split_at, 35_000, stream.len() - split_at - 35_000])])
+        .unwrap();
+
+        let found = files_of(&directory, &compiled, &archive, &[]);
+
+        assert_eq!(
+            member_hashes(&found),
+            [sha256(&contents)],
+            "a block boundary {split_at} bytes into the stream"
+        );
+        assert_eq!(found[0]["limits"], serde_json::json!([]));
+    }
+}
+
+#[test]
+fn an_lzx_uncompressed_run_cut_short_keeps_its_whole_frames_and_names_the_damage() {
+    let (directory, compiled) = lzx_databases("cab-lzx-run-cut-short");
+    let contents = records_and_phrases(70_000);
+    let (folder, stream) = uncompressed_lzx_folder(&contents);
+    let cut = stream[..50_000].to_vec();
+    let archive = cabinet(&[folder
+        .with_packed_frames(vec![cut])
+        .with_packed_blocks_of(vec![5_000, 25_000, 20_000])])
+    .unwrap();
+
+    let found = files_of(&directory, &compiled, &archive, &[]);
+    let input = directory.join("cut-short.cab");
+    write_file(&input, &archive).unwrap();
+    let seen = seen_by_signatures(&compiled.image, &input, "16MiB").unwrap();
+
+    assert_eq!(member_hashes(&found), [sha256(&contents[..BLOCK_BYTES])]);
+    assert_eq!(found[0]["limits"], serde_json::json!(["damaged-structure"]));
+    let [.., report, _ending] = seen.as_slice() else {
+        panic!("the scan printed no report");
+    };
+    assert_eq!(
+        (&report["verdict"], &report["limits"]),
+        (
+            &serde_json::json!("NotWhollyScanned"),
+            &serde_json::json!(["DamagedStructure"])
+        )
+    );
+}
+
+#[test]
+fn an_lzx_folder_whose_input_ends_inside_a_block_header_or_a_tree_names_the_damage() {
+    let (directory, compiled) = lzx_databases("cab-lzx-cut-in-trees");
+    let contents = records_and_phrases(20_000);
+    for (blocks, cut, inside) in [
+        (LzxBlocks::Verbatim, 2, "the block header"),
+        (LzxBlocks::Verbatim, 30, "the main tree"),
+        (LzxBlocks::Aligned, 6, "the aligned tree"),
+        (LzxBlocks::Aligned, 300, "the aligned block's codes"),
+    ] {
+        let settings = LzxSettings {
+            window_bits: 15,
+            blocks,
+            translation_size: None,
+        };
+        let stream = acceptance::lzx_compression::lzx_frames(&contents, settings)
+            .unwrap()
+            .concat();
+        let archive = cabinet(&[Folder::of(
+            Compression::Lzx(settings),
+            vec![File::new("cut.bin", &contents)],
+        )
+        .with_packed_frames(vec![stream[..cut].to_vec()])])
+        .unwrap();
+
+        let found = files_of(&directory, &compiled, &archive, &[]);
+
+        assert!(
+            member_hashes(&found).is_empty(),
+            "input ending inside {inside}"
+        );
+        assert_eq!(
+            found[0]["limits"],
+            serde_json::json!(["damaged-structure"]),
+            "input ending inside {inside}"
         );
     }
 }

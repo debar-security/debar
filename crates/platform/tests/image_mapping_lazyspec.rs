@@ -71,8 +71,7 @@ fn an_image(contents: &[u8], test: &str) -> PathBuf {
     image
 }
 
-const MAPPED_IN_PLACE_OR_COPIED: &str =
-    "An Image Is Mapped In Place Only From A Local Filesystem Or An Overlay The Administrator Vouches For, And Otherwise From A Private Copy";
+const MAPPED_IN_PLACE_OR_COPIED: &str = "An Image Is Mapped In Place Only From A Local Filesystem Or An Overlay The Administrator Vouches For, And Otherwise From A Private Copy";
 
 #[test]
 fn the_filesystem_decides_whether_an_image_is_mapped_in_place_or_copied() {

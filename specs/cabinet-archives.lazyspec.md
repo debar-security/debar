@@ -11,7 +11,7 @@ What a scan finds inside a Microsoft Cabinet (CAB) archive, and how each entry i
 ## A CAB's Files Are Scanned As Objects Of Their Own
 
 - Each listed file is an object one level below the cabinet, in the order of the cabinet's file list, holding the bytes at its offset and length within its folder.
-- Files stored, or compressed with MSZIP, are decoded, whether each has a folder of its own or many share one, and whatever order they are listed in.
+- Files stored, or compressed with MSZIP or LZX, are decoded, whether each has a folder of its own or many share one, and whatever order they are listed in.
 - A file of length zero is not an object.
 - A detection in a file is reported on the file.
 
@@ -41,7 +41,28 @@ What a scan finds inside a Microsoft Cabinet (CAB) archive, and how each entry i
 - An MSZIP file whose folder's data ends early holds what was decoded and zeros after it, up to 32 KiB of the block being decoded.
 - A file at a higher offset in that folder holds only bytes the folder still had when its data ended, and is empty when it had none.
 - A file listed after it at a lower offset in that folder holds the same bytes it holds when listed first.
+- An LZX file holds the whole 32 KiB frames its folder decoded before the damage, and nothing of the frame being decoded.
+- An LZX frame whose uncompressed data lacks only its last one or two bytes at the end of the folder's data is kept, with zeros in their place, and the file names `damaged-structure`.
+- An LZX frame whose coded data lacks its last one or two bytes at the end of the folder's data is never handed on whole: whether it is decoded from the zeros in their place or lost, the file names `damaged-structure`.
+- After an LZX folder fails to decode, a file at a higher offset in that folder is empty.
+- An LZX folder whose last data block is first read after its last frame has begun decodes that frame as a whole 32 KiB, so the frame is lost however valid its data, and the file names `damaged-structure`; split so that the last block is read sooner, the same data decodes whole.
 - A file left shorter than it declares, or empty, or decoded at or after an MSZIP block that failed to decode, names `damaged-structure` among the limits reached.
+
+## A CAB File Whose LZX Folder Refers Back Beyond memory.decoder Keeps The Frames Before It
+
+- An LZX folder whose window is larger than what remains of `memory.decoder` is decoded holding no more history than remains.
+- How far a match refers back is measured in the window, from the byte it writes to the byte it copies, so an offset larger than the window that copies a recent byte refers back only that far.
+- A match that refers back further than that history ends the folder at the frame that holds it, and its files keep the whole 32 KiB frames decoded before it.
+- A file of that folder left short or empty by this names `decoder` among the limits reached, and the scan is not wholly scanned.
+- A later file of that folder cut short for another reason names that reason, such as `damaged-structure` for a file reaching past the largest file end.
+
+## The Decoder Histories Of A CAB's Folders Are Held Together Within memory.decoder
+
+- An MSZIP folder's 32 KiB history and an LZX folder's history count against `memory.decoder` while the folder is decoded, together with every other such history held at that moment, at every depth.
+- An LZX folder holds the largest power of two of at least 32 KiB and at most its window that fits what remains of `memory.decoder`.
+- A folder whose history does not fit what remains has none of its files scanned; `decoder` is named among the limits reached, and the scan is not wholly scanned.
+- A file of an enclosing folder listed after a nested cabinet whose folder was refused still holds its own bytes.
+- `memory.produced-bytes` does not change which folders are decoded.
 
 ## A CAB File Over A Size Limit Is Cut To Fit
 
@@ -51,8 +72,22 @@ What a scan finds inside a Microsoft Cabinet (CAB) archive, and how each entry i
 - A file left unscanned because the scan-size limit is spent names `scan-size` among the limits reached, unless it is empty.
 - The file-count limit ends the cabinet, and is reported when limit alerts are asked for.
 
-## A CAB File Compressed With LZX Or Quantum Is Tested And Reported As Not Wholly Scanned
+## Calls In A CAB File's LZX Folder Are Translated Back To Relative Targets
+
+- In an LZX folder that declares a translation size, the translation size and the four bytes after each E8 byte, the call target, are read as signed 32-bit values.
+- A target from 0 and below the translation size becomes the target less the E8 byte's position in the folder.
+- A negative target no further below 0 than that position, and below the translation size, becomes the target plus the translation size.
+- Any other target is left as it is.
+- E8 bytes in the last 10 bytes of each 32 KiB frame are left as they are, and the four bytes after each E8 byte the search reaches are not searched for another, whether or not its target was turned.
+- A folder that declares no translation size is left as it decodes.
+
+## A CAB File Compressed With Quantum Is Tested And Reported As Not Wholly Scanned
+
+- Its entry is tested against container signatures, and its content is not scanned.
+- `undecoded-compression` is named among the limits reached, so a cabinet in which nothing is detected is not wholly scanned, never clean.
+
+## A CAB File Of A Folder Whose Compression Cannot Be Decoded Is Tested And Not Scanned
 
 - Its entry is tested against container signatures.
-- `undecoded-compression` is named among the limits reached, and the scan is not wholly scanned.
-- A file of a folder whose compression is none of stored, MSZIP, Quantum or LZX is tested and not scanned, and names `damaged-structure`.
+- It is not scanned, and names `damaged-structure`.
+- A compression none of stored, MSZIP, Quantum or LZX, an LZX window outside 2^15 to 2^21 bytes and a Quantum window outside 2^10 to 2^21 bytes cannot be decoded.

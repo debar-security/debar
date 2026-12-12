@@ -28,6 +28,7 @@ const DETACHED_FORMAT_LINE: &str = "#clamsign";
 const DETACHED_FORMAT_VERSION: &str = "1.0";
 const DETACHED_SIGNATURE_FORMAT: &str = "pkcs7-pem";
 const DEEPEST_CHAIN: usize = 8;
+const MOST_CERTIFICATES_IN_A_SIGNATURE: usize = 16;
 const TRUSTED_ROOT_FINGERPRINT: [u8; 32] = [
     0x6b, 0x3d, 0x4e, 0x1b, 0x5e, 0x26, 0x31, 0x8c, 0x0b, 0xb6, 0xa2, 0x2f, 0xb1, 0x20, 0x6d, 0x28,
     0x7f, 0xa3, 0xfb, 0x0c, 0x5f, 0xe3, 0x4e, 0xeb, 0xbf, 0x86, 0x13, 0x95, 0x4f, 0x8a, 0x64, 0xa7,
@@ -51,6 +52,9 @@ const SHA512_DIGEST_INFO: [u8; 19] = [
     0x00, 0x04, 0x40,
 ];
 const SHORTEST_PADDING: usize = 8;
+const LARGEST_KEY_MODULUS_BITS: u64 = 8192;
+const LARGEST_KEY_EXPONENT_BITS: u64 = 32;
+const SMALLEST_KEY_EXPONENT: u32 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DetachedVerification {
@@ -64,6 +68,14 @@ pub enum DetachedSignatureInvalid {
     DigestDiffers,
     SignatureDoesNotVerify,
     ChainDoesNotReachTheTrustedRoot,
+    MoreCertificatesThan {
+        most: usize,
+    },
+    KeyBeyondTheLimits {
+        largest_modulus_bits: u64,
+        largest_exponent_bits: u64,
+        smallest_exponent: u32,
+    },
 }
 
 #[must_use]
@@ -246,6 +258,12 @@ fn verify_signed_data(
     signed: &SignedData,
     container: &[u8],
 ) -> Result<(), DetachedSignatureInvalid> {
+    let carried: usize = signed.certificates.iter().map(|set| set.0.len()).sum();
+    if carried > MOST_CERTIFICATES_IN_A_SIGNATURE {
+        return Err(DetachedSignatureInvalid::MoreCertificatesThan {
+            most: MOST_CERTIFICATES_IN_A_SIGNATURE,
+        });
+    }
     let certificates: Vec<&Certificate> = signed
         .certificates
         .iter()
@@ -305,8 +323,14 @@ fn verify_signed_data(
     {
         return Err(DetachedSignatureInvalid::SignatureDoesNotVerify);
     }
-    let key =
-        rsa_key(signer_certificate).ok_or(DetachedSignatureInvalid::SignatureDoesNotVerify)?;
+    let key = rsa_key(signer_certificate).map_err(|refused| match refused {
+        KeyRefused::BeyondTheLimits => DetachedSignatureInvalid::KeyBeyondTheLimits {
+            largest_modulus_bits: LARGEST_KEY_MODULUS_BITS,
+            largest_exponent_bits: LARGEST_KEY_EXPONENT_BITS,
+            smallest_exponent: SMALLEST_KEY_EXPONENT,
+        },
+        KeyRefused::Unreadable => DetachedSignatureInvalid::SignatureDoesNotVerify,
+    })?;
     if !key.holds(
         signer_information.signature.as_bytes(),
         &SHA256_DIGEST_INFO,
@@ -363,7 +387,7 @@ fn certificate_signed_by(certificate: &Certificate, issuer: &Certificate) -> boo
     let Ok(signed) = certificate.tbs_certificate.to_der() else {
         return false;
     };
-    let Some(key) = rsa_key(issuer) else {
+    let Ok(key) = rsa_key(issuer) else {
         return false;
     };
     let Some(signature) = certificate.signature.as_bytes() else {
@@ -411,19 +435,43 @@ impl RsaKey {
     }
 }
 
-fn rsa_key(certificate: &Certificate) -> Option<RsaKey> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeyRefused {
+    Unreadable,
+    BeyondTheLimits,
+}
+
+fn rsa_key(certificate: &Certificate) -> Result<RsaKey, KeyRefused> {
     let public_key = &certificate.tbs_certificate.subject_public_key_info;
     if public_key.algorithm.oid != RSA_ENCRYPTION {
-        return None;
+        return Err(KeyRefused::Unreadable);
     }
-    let (modulus, exponent) = rsa_public_key(public_key.subject_public_key.as_bytes()?)?;
-    let modulus = BigUint::from_bytes_be(modulus);
-    let length = usize::try_from(modulus.bits().div_ceil(8)).ok()?;
-    Some(RsaKey {
-        exponent: BigUint::from_bytes_be(exponent),
-        modulus,
-        length,
-    })
+    let encoded = public_key
+        .subject_public_key
+        .as_bytes()
+        .ok_or(KeyRefused::Unreadable)?;
+    let (modulus, exponent) = rsa_public_key(encoded).ok_or(KeyRefused::Unreadable)?;
+    RsaKey::within_limits(modulus, exponent)
+}
+
+impl RsaKey {
+    fn within_limits(modulus: &[u8], exponent: &[u8]) -> Result<Self, KeyRefused> {
+        let modulus = BigUint::from_bytes_be(modulus);
+        let exponent = BigUint::from_bytes_be(exponent);
+        if modulus.bits() > LARGEST_KEY_MODULUS_BITS
+            || exponent.bits() > LARGEST_KEY_EXPONENT_BITS
+            || exponent < BigUint::from(SMALLEST_KEY_EXPONENT)
+        {
+            return Err(KeyRefused::BeyondTheLimits);
+        }
+        let length =
+            usize::try_from(modulus.bits().div_ceil(8)).map_err(|_| KeyRefused::Unreadable)?;
+        Ok(Self {
+            modulus,
+            exponent,
+            length,
+        })
+    }
 }
 
 fn der_element(bytes: &[u8], tag: u8) -> Option<(&[u8], &[u8])> {
@@ -453,4 +501,85 @@ fn rsa_public_key(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
     let (modulus, rest) = der_element(sequence, 0x02)?;
     let (exponent, _) = der_element(rest, 0x02)?;
     Some((modulus, exponent))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use cms::cert::OtherCertificateFormat;
+    use cms::content_info::CmsVersion;
+    use cms::signed_data::{CertificateSet, EncapsulatedContentInfo, SignerInfos};
+
+    fn signed_data_carrying(certificates: usize) -> SignedData {
+        let carried: Vec<CertificateChoices> = (1..=certificates)
+            .map(|number| {
+                CertificateChoices::Other(OtherCertificateFormat {
+                    other_cert_format: ObjectIdentifier::new_unwrap(&format!("1.2.3.{number}")),
+                    other_cert: der::Any::new(der::Tag::Null, Vec::<u8>::new()).unwrap(),
+                })
+            })
+            .collect();
+        let certificates = CertificateSet(der::asn1::SetOfVec::try_from(carried).unwrap());
+        SignedData {
+            version: CmsVersion::V1,
+            digest_algorithms: der::asn1::SetOfVec::new(),
+            encap_content_info: EncapsulatedContentInfo {
+                econtent_type: DATA_CONTENT,
+                econtent: None,
+            },
+            certificates: Some(certificates),
+            crls: None,
+            signer_infos: SignerInfos(der::asn1::SetOfVec::new()),
+        }
+    }
+
+    #[test]
+    fn a_signature_carrying_more_certificates_than_the_most_is_refused_before_any_is_checked() {
+        let most = MOST_CERTIFICATES_IN_A_SIGNATURE;
+        let refused = verify_signed_data(&signed_data_carrying(most.saturating_add(1)), b"");
+        assert_eq!(
+            refused,
+            Err(DetachedSignatureInvalid::MoreCertificatesThan { most })
+        );
+    }
+
+    #[test]
+    fn a_signature_carrying_the_most_certificates_goes_on_to_be_checked() {
+        let most = MOST_CERTIFICATES_IN_A_SIGNATURE;
+        let checked = verify_signed_data(&signed_data_carrying(most), b"");
+        assert_eq!(
+            checked,
+            Err(DetachedSignatureInvalid::SignatureDoesNotVerify)
+        );
+    }
+
+    const LARGEST_MODULUS: [u8; 1024] = [0xff; 1024];
+    const COMMON_EXPONENT: [u8; 3] = [0x01, 0x00, 0x01];
+
+    #[test]
+    fn a_key_as_large_as_the_signing_chain_s_is_used() {
+        assert!(RsaKey::within_limits(&LARGEST_MODULUS, &COMMON_EXPONENT).is_ok());
+    }
+
+    #[test]
+    fn a_key_beyond_the_limits_or_with_an_exponent_below_three_is_refused_before_any_verification()
+    {
+        let mut oversized_modulus = vec![0x01];
+        oversized_modulus.extend_from_slice(&LARGEST_MODULUS);
+        for (modulus, exponent) in [
+            (oversized_modulus.as_slice(), COMMON_EXPONENT.as_slice()),
+            (LARGEST_MODULUS.as_slice(), [0x01, 0, 0, 0, 0].as_slice()),
+            (LARGEST_MODULUS.as_slice(), [0x01].as_slice()),
+            (LARGEST_MODULUS.as_slice(), [0x02].as_slice()),
+            (LARGEST_MODULUS.as_slice(), [].as_slice()),
+        ] {
+            assert_eq!(
+                RsaKey::within_limits(modulus, exponent).err(),
+                Some(KeyRefused::BeyondTheLimits),
+                "{} modulus bytes, exponent {exponent:02x?}",
+                modulus.len()
+            );
+        }
+    }
 }

@@ -82,6 +82,20 @@ impl PrefixCode {
         self.longest
     }
 
+    pub fn space_used_in_codes_of(&self, bits: usize) -> u64 {
+        self.counts
+            .iter()
+            .enumerate()
+            .skip(1)
+            .take(bits)
+            .fold(0u64, |used, (length, count)| {
+                let units = u64::from(*count)
+                    .checked_shl(u32::try_from(bits.saturating_sub(length)).unwrap_or(u32::MAX))
+                    .unwrap_or(u64::MAX);
+                used.saturating_add(units)
+            })
+    }
+
     pub fn decode(
         &self,
         mut next_bit: impl FnMut() -> Result<Option<bool>, InputError>,

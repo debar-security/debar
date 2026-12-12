@@ -1,13 +1,13 @@
 use std::fmt;
 use std::rc::Rc;
 
-use debar_image::{EngineFeature, ObjectKind};
+use debar_image::{EngineFeature, FoundBy, ObjectKind};
 use debar_matching::{EmbeddedCertificate, ExecutableSection};
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::byte_store::StoreError;
+use crate::byte_store::{StoreError, StoreFault};
 use crate::context::ModuleContext;
-use crate::facts::Fact;
+use crate::facts::{Fact, Unsupported};
 use crate::held_bytes::HeldBytes;
 use crate::object::Object;
 
@@ -17,12 +17,24 @@ pub enum Stage {
     AfterOwnBytes,
 }
 
+#[derive(Clone, Copy)]
+pub struct FeatureSwitch {
+    pub feature: EngineFeature,
+    pub left_unopened_when_off: LeftUnopenedWhenOff,
+}
+
+pub type LeftUnopenedWhenOff = fn(&Object<'_>) -> Result<Option<Unsupported>, InputError>;
+
+pub const fn nothing_left_unopened(_: &Object<'_>) -> Result<Option<Unsupported>, InputError> {
+    Ok(None)
+}
+
 pub trait FormatModule: Sync {
     fn kinds(&self) -> &[ObjectKind];
 
     fn stage(&self) -> Stage;
 
-    fn engine_feature_needed(&self) -> Option<EngineFeature> {
+    fn feature_switch(&self) -> Option<FeatureSwitch> {
         None
     }
 
@@ -39,6 +51,14 @@ pub trait FormatModule: Sync {
     ) -> Result<HeaderCheck, ModuleError> {
         let _ = (from, entries);
         Ok(HeaderCheck::NotNeeded)
+    }
+
+    fn extent_found_beyond_the_reference(
+        &self,
+        from: &Object<'_>,
+    ) -> Result<ExtentFound, ModuleError> {
+        let _ = from;
+        Ok(ExtentFound::ToTheEnd)
     }
 
     fn kind_in_binary_data(&self, first_bytes: &[u8]) -> Option<ObjectKind> {
@@ -77,13 +97,31 @@ pub enum HeaderCheck {
     Fails,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExtentFound {
+    ToTheEnd,
+    EndsBefore { length: u64 },
+    Unestablished,
+}
+
 pub enum ModuleOutput<'o> {
     Part(Part<'o>),
     Entry(ContainerEntry),
     Fact(Fact),
     ExecutableSections(Vec<ExecutableSection>),
     EmbeddedCertificate(EmbeddedCertificate),
-    EveryEmbeddedCertificateRead,
+    EveryEmbeddedCertificateRead {
+        trust_judgement: Option<Box<dyn TrustJudgement<'o> + 'o>>,
+    },
+}
+
+pub trait TrustJudgement<'o> {
+    fn judged(self: Box<Self>, context: &mut ModuleContext) -> Result<TrustJudged<'o>, StoreFault>;
+}
+
+pub enum TrustJudged<'o> {
+    Trusted { certificate_table: Part<'o> },
+    NotTrusted,
 }
 
 pub struct Part<'o> {
@@ -108,8 +146,13 @@ pub enum PartBytes<'o> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PartRole {
-    Child { kind: Option<ObjectKind> },
-    View { matched_as: ObjectKind },
+    Child {
+        kind: Option<ObjectKind>,
+        found_by: FoundBy,
+    },
+    View {
+        matched_as: ObjectKind,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -143,6 +186,12 @@ impl std::error::Error for ModuleError {}
 impl From<StoreError> for ModuleError {
     fn from(error: StoreError) -> Self {
         Self::Store(error)
+    }
+}
+
+impl From<StoreFault> for ModuleError {
+    fn from(fault: StoreFault) -> Self {
+        Self::Store(StoreError::Fault(fault))
     }
 }
 

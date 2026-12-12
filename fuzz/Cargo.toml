@@ -11,6 +11,7 @@ cargo-fuzz = true
 [dependencies]
 cap = { version = "=0.1.2", default-features = false }
 debar-clamav-signatures = { path = "../crates/clamav-signatures" }
+debar-clamav-update-rules = { path = "../crates/clamav-update-rules" }
 debar-formats = { path = "../crates/formats" }
 debar-image = { path = "../crates/image" }
 debar-matching = { path = "../crates/matching" }
@@ -18,6 +19,7 @@ debar-platform = { path = "../crates/platform" }
 debar-scan = { path = "../crates/scan" }
 flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
 libfuzzer-sys = "=0.4.13"
+lzma-rust2 = { version = "=0.25.0", default-features = false, features = ["std", "encoder"] }
 md-5 = { version = "=0.11.0", default-features = false }
 
 [workspace]
@@ -49,6 +51,13 @@ disallowed_types = "deny"
 [[bin]]
 name = "database_files"
 path = "../crates/clamav-signatures/fuzz_targets/database_files.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "whole_databases"
+path = "../crates/clamav-update-rules/fuzz_targets/whole_databases.rs"
 test = false
 doc = false
 bench = false
@@ -159,6 +168,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "automata_read_again"
+path = "../crates/matching/fuzz_targets/automata_read_again.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "backtracking_search"
 path = "../crates/matching/fuzz_targets/backtracking_search.rs"
 test = false
@@ -229,6 +245,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "rtf_documents"
+path = "../crates/formats/fuzz_targets/rtf_documents.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "gzip_files"
 path = "../crates/formats/fuzz_targets/gzip_files.rs"
 test = false
@@ -259,6 +282,13 @@ bench = false
 [[bin]]
 name = "lzma_decoder"
 path = "../crates/formats/fuzz_targets/lzma_decoder.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "lzma2_decoder"
+path = "../crates/formats/fuzz_targets/lzma2_decoder.rs"
 test = false
 doc = false
 bench = false
@@ -336,6 +366,20 @@ bench = false
 [[bin]]
 name = "signature_program_runs"
 path = "../crates/formats/fuzz_targets/signature_program_runs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rar_archives"
+path = "../crates/formats/fuzz_targets/rar_archives.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rar5_compressed_files"
+path = "../crates/formats/fuzz_targets/rar5_compressed_files.rs"
 test = false
 doc = false
 bench = false

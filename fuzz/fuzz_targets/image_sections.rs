@@ -5,11 +5,11 @@ use debar_image::{
     ByteSet, Category, CertificateRule, CertificateTrust, Digest, DigestAlgorithm, EngineFeature,
     ExecutableAnchor, HashPurpose, HashSignature, HashedSize, IconGroups, IconMetrics,
     IconSignature, Image, ImageBuilder, Indicator, KindDescription, MagicTable, MaskedByte,
-    ObjectKind, OwnBytes, PartMemory, PartitionKey, Pattern, PatternElement, PatternOutcome,
-    PatternSignature, Placement, PointerNumbering, ProgramBody, ProgramFunction, ProgramGlobals,
-    ProgramInstruction, ProgramKind, ProgramRules, ProgramsMalformed, RecognitionRank,
-    SignatureGroup, SignatureProgram, SignaturePrograms, TypeFinding, TypingRules, UrlList,
-    UrlPattern, UrlRule, UrlVerdict, WideTextRetry, Width,
+    NameClasses, ObjectKind, OwnBytes, PartMemory, PartitionKey, Pattern, PatternElement,
+    PatternOutcome, PatternSignature, Placement, PointerNumbering, ProgramBody, ProgramFunction,
+    ProgramGlobals, ProgramInstruction, ProgramKind, ProgramRules, ProgramsMalformed,
+    RecognitionRank, SignatureGroup, SignatureProgram, SignaturePrograms, TypeFinding, TypingRules,
+    UrlList, UrlPattern, UrlRule, UrlVerdict, WideTextRetry, Width,
 };
 use debar_matching::{
     ExecutableLayout, ExecutableSection, GroupSelection, ObjectContext, PatternRequest,
@@ -79,12 +79,17 @@ fn add_carried_sections(builder: &mut ImageBuilder) {
         facts: Vec::new(),
         most_active_frames: 16,
         largest_frame: 1_024,
+        name_classes: NameClasses {
+            by_prefix: Vec::new(),
+            otherwise: Indicator::Strong,
+        },
     });
     let _ = builder.add_signature_program(SignatureProgram {
         identifier: "fuzz.cbc".to_owned(),
         kind: ProgramKind::Logical,
         from_signed_container: false,
         triggered: true,
+        proven_inert: false,
         body: Some(ProgramBody {
             globals: ProgramGlobals {
                 length: 8,
@@ -246,6 +251,7 @@ fn describe_executables(builder: &mut ImageBuilder) {
                 always_replaces: true,
                 left_for_the_full_scan: false,
                 ends_recognition: false,
+                ..RecognitionRank::default()
             },
             own_bytes: OwnBytes::Matched {
                 as_kind: None,
@@ -261,6 +267,7 @@ fn describe_executables(builder: &mut ImageBuilder) {
         prefix_length: 1024,
         most_found_at_offsets: 10,
         recognition_group: Some(RECOGNITION),
+        entries_beyond_the_reference: 0,
         text_bytes: ByteSet::of(0x20..=0x7e),
         wide_text_retry: Some(WideTextRetry {
             found: ObjectKind::Html,
@@ -327,6 +334,8 @@ fn fuzzed(data: &[u8]) {
         unwanted_categories: UnwantedCategories::Every,
         every_match: true,
         largest_object_for_regular_expressions: None,
+        most_files: None,
+        most_extra_files: None,
     };
     let request = PatternRequest {
         selection: GroupSelection::ForKindRecognisingTypes(ObjectKind::WindowsExecutable),
@@ -345,7 +354,7 @@ fn fuzzed(data: &[u8]) {
             version_information: Vec::new(),
         }))
     };
-    if let Ok(mut scan) = PatternScan::new(&image, request, layout) {
+    if let Ok(mut scan) = PatternScan::new(&image, request, OBJECT, layout) {
         for chunk in OBJECT.chunks(5) {
             if scan.feed(chunk).is_err() {
                 break;

@@ -4,6 +4,7 @@ use debar_image::{Category, Digest, HashPurpose, HashedSize, Indicator};
 
 use crate::FUNCTIONALITY_LEVEL;
 use crate::ignore_list::{IgnoreList, hex_value};
+use crate::name_classes::indicator_named;
 use crate::numbers::{leading_integer, whole_unsigned_decimal};
 
 const FIELD_SEPARATOR: u8 = b':';
@@ -13,8 +14,6 @@ const LOWEST_LEVEL_FOR_ANY_SIZE: i64 = 73;
 const LARGEST_SIZE_EXCLUSIVE: u64 = 4_294_967_295;
 const NAME_TRAILER: &[u8] = b" (Clam)";
 const COMMENT_MARK: u8 = b'#';
-const POTENTIALLY_UNWANTED_PREFIXES: [&str; 3] = ["PUA.", "Heuristics.", "BC.Heuristics."];
-const WEAK_PREFIX: &str = "Weak.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FieldOrder {
@@ -177,18 +176,4 @@ fn without_trailer(name: &[u8]) -> &[u8] {
         .position(|window| window == NAME_TRAILER)
         .and_then(|position| name.get(..position))
         .unwrap_or(name)
-}
-
-#[must_use]
-pub fn indicator_named(name: &str) -> Indicator {
-    if POTENTIALLY_UNWANTED_PREFIXES
-        .iter()
-        .any(|prefix| name.starts_with(prefix))
-    {
-        Indicator::PotentiallyUnwanted
-    } else if name.starts_with(WEAK_PREFIX) {
-        Indicator::Weak
-    } else {
-        Indicator::Strong
-    }
 }

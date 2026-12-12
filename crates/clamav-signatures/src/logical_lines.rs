@@ -12,9 +12,9 @@ use crate::body_pattern::{
 };
 use crate::byte_comparison_subsignatures::{MalformedByteComparison, read_byte_comparison};
 use crate::extended_lines::{MalformedExtendedLine, Offset, read_offset, without_trailer};
-use crate::hash_lines::indicator_named;
 use crate::ignore_list::IgnoreList;
 use crate::logical_expression::{MalformedExpression, parse_expression};
+use crate::name_classes::indicator_named;
 use crate::regular_expression_subsignatures::{
     MalformedRegularExpressionSubsignature, ReadRegularExpression, read_regular_expression,
 };

@@ -60,6 +60,20 @@ impl PositionSet {
         self.first.as_ref().map(|range| range.start)
     }
 
+    pub(crate) fn last(&self) -> Option<u64> {
+        self.ranges()
+            .last()
+            .and_then(|range| range.end.checked_sub(1))
+    }
+
+    pub(crate) fn within(&self, bounds: &Range<u64>) -> Self {
+        let mut within = Self::default();
+        for range in self.ranges() {
+            within.add(range.start.max(bounds.start)..range.end.min(bounds.end));
+        }
+        within
+    }
+
     pub(crate) fn positions(&self) -> impl Iterator<Item = u64> + '_ {
         self.ranges().flat_map(Clone::clone)
     }

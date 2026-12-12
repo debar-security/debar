@@ -13,8 +13,8 @@ use debar_clamav_signatures::{
     MalformedProgram, MalformedSwitchLine, MalformedUrlLine, compile,
 };
 use debar_image::{
-    CertificateTrust, EngineFeature, Image, ImageBuilder, ProgramKind, RecordedUrlPattern, UrlList,
-    UrlVerdict,
+    CertificateTrust, EngineFeature, Image, ImageBuilder, Indicator, ProgramKind,
+    RecordedUrlPattern, UrlList, UrlVerdict,
 };
 
 struct Compiled {
@@ -614,6 +614,26 @@ fn a_signature_program_compiles_with_its_trigger_as_a_logical_signature() {
         .unwrap()
         .unwrap();
     assert_eq!(logical.signature_count(), 1);
+}
+
+#[test]
+fn a_name_a_program_reports_is_classed_by_its_prefix_as_the_reference_classes_it() {
+    let text = program(256, (51, 0), TRIGGER, 19);
+    let compiled = compile_files(&[("test.cbc", text.as_bytes())]).unwrap();
+    let image = Image::open(&compiled.image).unwrap();
+    let programs = image.signature_programs().unwrap().unwrap();
+    let classes = &programs.rules().name_classes;
+    let expected: [(&[u8], Indicator); 6] = [
+        (b"BC.Heuristics.X", Indicator::PotentiallyUnwanted),
+        (b"PUA.X", Indicator::PotentiallyUnwanted),
+        (b"Heuristics.X", Indicator::PotentiallyUnwanted),
+        (b"Weak.X", Indicator::Weak),
+        (b"BC.Legacy.Exploit.X", Indicator::Strong),
+        (b"Win.Trojan.X", Indicator::Strong),
+    ];
+    for (name, indicator) in expected {
+        assert_eq!(classes.class_of(name), indicator);
+    }
 }
 
 #[test]

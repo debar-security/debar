@@ -1,0 +1,63 @@
+> **lazyspec.** Humans edit freely. Agents change this only through
+> `/lazyspec`, with its tests, in one edit.
+>
+> Each `##` heading is one requirement. Its test repeats that heading
+> as its own name — to find it, search the tests for that text.
+
+# The library
+
+What a program linking the `debar` crate observes: a `Scanner` over an image and the process's effective settings, the ways a file is handed in, the settings one scan may take, the results that come back, in the shape `debar scan` writes (`scan-results.lazyspec.md`), and the directory gate a program walks with.
+
+## Paths Handed To The Library Get The Records debar scan Writes For Them
+
+- Each file a path names, and each regular file under a directory it names, gets the record `debar scan` writes for it, image and settings digests included, but for its `confinement`, which names the confinement in force in the process that scanned it.
+- A link or an entry that is not a file met inside a directory gets the skipped record `debar scan` writes for it, and nothing it points to is read.
+
+## An Opened File Gets The Result Its Path Gets
+
+- A file handed in opened gets the verdict, detections and findings its path gets.
+- Its result names it by the name its caller gave.
+- Its image and settings digests are those `debar scan` writes for the same image and settings.
+
+## A Stream Gets The Result Its Bytes Get As A File, Held Whole Up To 16 MiB
+
+- A stream of at most 16 MiB gets the verdict, detections and findings its bytes get as a file, named by the name its caller gave.
+- Its image and settings digests are those `debar scan` writes for the same image and settings.
+- A stream longer than `limits.file-size` gets the result a file of that length gets.
+- A longer stream within `limits.file-size` gets an error record of kind `stream-too-large`, not retryable, with no verdict.
+- Past its 16 MiB, a stream is read no further than the scan's read allowance: one that spends it before passing `limits.file-size` is `incomplete`, naming `limits.reads-per-scanned-byte`, however long it runs.
+
+## An Opened File That Is Not A Regular File Gets An Error Record Before Any Read
+
+- An opened FIFO, directory or socket gets an error record of kind `not-a-file` at once, whether or not anything writes to it.
+
+## Settings Per Scan Tighten A Bound And Never Lift One Past The Process's Own
+
+- A setting `debar settings --describe` marks as settable per request may be set for one scan; any other is refused, naming it.
+- A bound set for one scan may be at most the process's own; a larger one, or `unbounded` where the process's is bounded, is refused, naming the setting and the process's value.
+- A tighter bound applies to that scan alone, and changes its settings digest.
+- `matching.certificate-trust` may be turned off for one scan, never on where the process's is off; that is refused, naming the setting and the process's value.
+- `matching.certificate-validity-time` is the process's alone; setting it for one scan is refused, naming it.
+- Settings for one scan are taken from one scanner and scan only through it, under its own image and settings.
+
+## The Library Reports Each Detection As Made, Beside The Set Of Names
+
+- A result's detections are each name once, in the order first made.
+- Asked for them, a result also gives every detection in the order the scan made it, a name repeated each time it was made again.
+
+## A Result Reaches Its Caller Only After Its File's Scan Has Ended
+
+- The code a caller gives `scan_paths` runs only on a finished result, never inside a running scan, at any `threads.scans`.
+- From a result, the caller may scan another file on its own thread, or wait on another thread's scan, even one that spills, and every scan finishes.
+- A scanner runs at most `threads.scans` scans at once, whichever way they come in, and a further scan waits for one to end, so scans that need its spill at the same time each finish.
+
+## A Program Walks A Directory Through The Library's Directory Gate Without Following A Link
+
+- Through `debar::directory`, a program opens a directory, lists each entry with its kind and file identity, and opens an entry relative to that directory.
+- An entry that is a link is listed as a link, and opening it as a file or as a directory is refused.
+- An entry that is not a regular file when it is opened, whatever it was listed as, is refused without being opened for reading.
+- A file opened through the gate gets the result its path gets when handed in opened.
+
+## Every debar Command Is Built On The Library Alone
+
+- The `debar` program depends on no crate but the `debar` library.

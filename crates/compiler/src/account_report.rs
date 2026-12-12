@@ -10,13 +10,16 @@ use sha2::{Digest as _, Sha256};
 
 pub fn account_report(account: &Account, image: &[u8]) -> Result<Value, ImageError> {
     let opened = Image::open(image)?;
-    let recognition_group = opened
-        .object_kinds()?
-        .and_then(|kinds| kinds.typing_rules().recognition_group);
+    let typing = opened.object_kinds()?.map(|kinds| kinds.typing_rules());
+    let recognition = Recognition {
+        from_the_databases: typing.and_then(|typing| typing.recognition_group),
+        entries_beyond_the_reference: typing
+            .map_or(0, |typing| u64::from(typing.entries_beyond_the_reference)),
+    };
     let sections: Vec<Value> = opened
         .sections()
         .iter()
-        .map(|section| section_report(&opened, section, recognition_group))
+        .map(|section| section_report(&opened, section, recognition))
         .collect::<Result<_, _>>()?;
     let databases: Vec<Value> = opened
         .databases()?
@@ -61,13 +64,21 @@ pub fn account_report(account: &Account, image: &[u8]) -> Result<Value, ImageErr
     }))
 }
 
+#[derive(Clone, Copy)]
+struct Recognition {
+    from_the_databases: Option<SignatureGroup>,
+    entries_beyond_the_reference: u64,
+}
+
 fn section_report(
     opened: &Image<'_>,
     section: &SectionExtent,
-    recognition_group: Option<SignatureGroup>,
+    recognition: Recognition,
 ) -> Result<Value, ImageError> {
-    let recognises_types = section.kind == SectionKind::PatternGroup
-        && recognition_group.is_some_and(|group| group.0 == section.qualifier);
+    let is = |group: Option<SignatureGroup>| {
+        section.kind == SectionKind::PatternGroup
+            && group.is_some_and(|group| group.0 == section.qualifier)
+    };
     let window_overlap = if section.kind == SectionKind::PatternGroup {
         opened
             .pattern_group(SignatureGroup(section.qualifier))
@@ -102,6 +113,12 @@ fn section_report(
     } else {
         None
     };
+    let recognises_types = is(recognition.from_the_databases);
+    let beyond_the_reference = if recognises_types {
+        recognition.entries_beyond_the_reference
+    } else {
+        0
+    };
     Ok(json!({
         "triggered_programs": triggered_programs,
         "plug_in_subsignatures": plug_ins,
@@ -114,7 +131,8 @@ fn section_report(
         },
         "qualifier": format!("{:#08x}", section.qualifier),
         "bytes": section.range.len(),
-        "items": section.item_count,
+        "items": section.item_count.saturating_sub(beyond_the_reference),
+        "items_beyond_the_reference": recognises_types.then_some(beyond_the_reference),
     }))
 }
 
@@ -176,10 +194,16 @@ fn programs_report(programs: &[ProgramAccount], carrying_code: &[bool]) -> Value
             .copied()
             .unwrap_or(false)
     };
-    let runnable = programs
-        .iter()
-        .filter(|program| program.readiness == ProgramReadiness::Runnable)
-        .count();
+    let in_state = |state: fn(&ProgramReadiness) -> bool| {
+        programs
+            .iter()
+            .filter(|program| state(&program.readiness))
+            .count()
+    };
+    let runnable = in_state(|readiness| *readiness == ProgramReadiness::Runnable);
+    let inert = in_state(|readiness| *readiness == ProgramReadiness::Inert);
+    let not_yet_runnable =
+        in_state(|readiness| matches!(readiness, ProgramReadiness::NotYetRunnable(_)));
     let listed: Vec<Value> = programs
         .iter()
         .map(|program| match &program.readiness {
@@ -196,11 +220,18 @@ fn programs_report(programs: &[ProgramAccount], carrying_code: &[bool]) -> Value
                 "awaits": needs.iter().map(|need| need_name(*need)).collect::<Vec<_>>(),
                 "code_in_image": code_in_image(program),
             }),
+            ProgramReadiness::Inert => json!({
+                "container": program.container,
+                "identifier": program.identifier,
+                "state": "inert",
+                "code_in_image": code_in_image(program),
+            }),
         })
         .collect();
     json!({
         "runnable": runnable,
-        "not_yet_runnable": programs.len().saturating_sub(runnable),
+        "not_yet_runnable": not_yet_runnable,
+        "inert": inert,
         "programs": listed,
     })
 }
@@ -327,8 +358,8 @@ mod tests {
     use super::{account_report, programs_report};
     use debar_clamav_signatures::{Account, ProgramAccount, ProgramNeed, ProgramReadiness};
     use debar_image::{
-        Image, ImageBuilder, ImageError, PointerNumbering, ProgramKind, ProgramRules, SectionKind,
-        SignatureProgram, SignatureProgramId,
+        Image, ImageBuilder, ImageError, Indicator, NameClasses, PointerNumbering, ProgramKind,
+        ProgramRules, SectionKind, SignatureProgram, SignatureProgramId,
     };
 
     fn rules() -> ProgramRules {
@@ -343,6 +374,10 @@ mod tests {
             facts: Vec::new(),
             most_active_frames: 1,
             largest_frame: 8,
+            name_classes: NameClasses {
+                by_prefix: Vec::new(),
+                otherwise: Indicator::Strong,
+            },
         }
     }
 
@@ -355,6 +390,7 @@ mod tests {
                 kind: ProgramKind::Logical,
                 from_signed_container: false,
                 triggered: true,
+                proven_inert: false,
                 body: None,
             })
             .unwrap();
@@ -453,5 +489,28 @@ mod tests {
         assert_eq!(listed[0]["code_in_image"], false);
         assert_eq!(listed[1]["container"], "second.cvd");
         assert_eq!(listed[1]["code_in_image"], true);
+    }
+
+    #[test]
+    fn a_program_proven_inert_is_counted_and_listed_as_inert() {
+        let account = |record, readiness| ProgramAccount {
+            container: "bytecode.cvd".to_owned(),
+            identifier: format!("{record}.cbc"),
+            image_program: SignatureProgramId(record),
+            readiness,
+        };
+        let programs = [
+            account(0, ProgramReadiness::Runnable),
+            account(
+                1,
+                ProgramReadiness::NotYetRunnable(vec![ProgramNeed::HookPoint(ProgramKind::Pdf)]),
+            ),
+            account(2, ProgramReadiness::Inert),
+        ];
+        let report = programs_report(&programs, &[true, false, false]);
+        assert_eq!(report["runnable"], 1);
+        assert_eq!(report["not_yet_runnable"], 1);
+        assert_eq!(report["inert"], 1);
+        assert_eq!(report["programs"][2]["state"], "inert");
     }
 }

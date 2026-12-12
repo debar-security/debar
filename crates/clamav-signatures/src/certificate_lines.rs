@@ -3,8 +3,8 @@ use std::fmt;
 use debar_image::{CERTIFICATE_KEY_IDENTIFIER_LENGTH, CertificateRule, CertificateTrust};
 
 use crate::FUNCTIONALITY_LEVEL;
-use crate::hash_lines::indicator_named;
 use crate::ignore_list::hex_value;
+use crate::name_classes::indicator_named;
 
 const COMMENT_MARK: u8 = b'#';
 const SEPARATOR: u8 = b';';

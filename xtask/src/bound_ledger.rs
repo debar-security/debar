@@ -10,7 +10,21 @@ pub struct RecordedBound {
     pub basis: Basis,
 }
 
-pub const LEDGER: [RecordedBound; 88] = [
+pub const LEDGER: [RecordedBound; 111] = [
+    RecordedBound {
+        path: "crates/formats/src/authenticode.rs",
+        name: "LONGEST_ALIGNMENT_AFTER_THE_SIGNATURE",
+        basis: Basis::Format {
+            fact: "the PE format aligns each attribute certificate to 8 bytes, so at most 7 bytes of padding follow one",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/authenticode/digests.rs",
+        name: "LONGEST_DIGEST",
+        basis: Basis::Format {
+            fact: "SHA-512, the longest digest Authenticode names that Debar supports, is 64 bytes",
+        },
+    },
     RecordedBound {
         path: "crates/formats/src/bzip2_stream.rs",
         name: "LARGEST_LEVEL",
@@ -243,7 +257,7 @@ pub const LEDGER: [RecordedBound; 88] = [
         },
     },
     RecordedBound {
-        path: "crates/formats/src/xz/unpacked.rs",
+        path: "crates/formats/src/lzma2_decoder.rs",
         name: "LARGEST_DICTIONARY_PROPERTY",
         basis: Basis::Observed {
             note: "knowledge/format-modules-archives.md",
@@ -387,6 +401,13 @@ pub const LEDGER: [RecordedBound; 88] = [
         name: "LONGEST_MODULUS",
         basis: Basis::Observed {
             note: "knowledge/authenticode.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/authenticode/rsa.rs",
+        name: "LONGEST_EXPONENT",
+        basis: Basis::Security {
+            risk: "the public exponent of a key read from a scanned file sets the work of one modular exponentiation, so a setting past 32 bits would let one signature in a scanned file spend the whole trust allowance in a single step",
         },
     },
     RecordedBound {
@@ -625,6 +646,146 @@ pub const LEDGER: [RecordedBound; 88] = [
         name: "LONGEST_START_TESTED",
         basis: Basis::Format {
             fact: "a compressed SWF file starts with the three bytes CWS or ZWS, the longest start any kind left unopened is told by",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/rar/comment_text.rs",
+        name: "LONGEST_COMMENT_TEXT",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-rar.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/rar/headers.rs",
+        name: "LARGEST_COMMENT_READ",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-rar.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/rar/names.rs",
+        name: "LONGEST_NAME_FIELD",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-rar.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/rar/names.rs",
+        name: "LONGEST_NAME_PASSED",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-rar.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/rar/names.rs",
+        name: "LONGEST_WIDE_NAME",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-rar.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/rar/rar5_headers.rs",
+        name: "LARGEST_HEADER",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-rar.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/rar/rar5_declared_fields.rs",
+        name: "LONGEST_NUMBER",
+        basis: Basis::Format {
+            fact: "a RAR 5 variable-length integer carries 7 bits per byte and holds at most 64 bits, so it is at most 10 bytes long",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/rar/rar5_blocks.rs",
+        name: "MOST_SIZE_BYTES",
+        basis: Basis::Format {
+            fact: "a RAR 5 compressed block states its size in one to three bytes",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/rar/rar5_codes.rs",
+        name: "LONGEST_CODE_BITS",
+        basis: Basis::Format {
+            fact: "RAR 5 code lengths are four-bit values, so at most 15 bits",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/rar/rar5_decoder.rs",
+        name: "LARGEST_FILTER_BLOCK",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-rar5-decoder.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/rar/rar5_output.rs",
+        name: "WRITTEN_AT_THE_LATEST_WITHIN",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-rar5-decoder.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/rar/rar5_window.rs",
+        name: "LARGEST_WINDOW",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-rar5-decoder.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/rar/rar5_window.rs",
+        name: "LARGEST_WRITE",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-rar5-decoder.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/rar/rar5_output.rs",
+        name: "MOST_FILTERS_WAITING",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-rar5-decoder.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/cabinet/lzx.rs",
+        name: "LONGEST_LENGTH_HEADER",
+        basis: Basis::Format {
+            fact: "an LZX main-tree symbol carries a length header of 0 to 7, and 7 means a length-tree symbol follows",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/cabinet/lzx.rs",
+        name: "LARGEST_EXTRA_BITS",
+        basis: Basis::Format {
+            fact: "an LZX position slot carries at most 17 extra bits",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/cabinet/lzx_codes.rs",
+        name: "LONGEST_CODE_BITS",
+        basis: Basis::Format {
+            fact: "LZX code lengths run from 0 to 16 bits",
+        },
+    },
+    RecordedBound {
+        path: "crates/scan/src/settings.rs",
+        name: "MOST_EXTRA_BYTES_HELD_TAKEN",
+        basis: Basis::Security {
+            risk: "extra content is held in memory and never spilled, so a `limits.extra-size` past this would let a setting make one scan hold memory without bound",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/rtf/embedded_objects.rs",
+        name: "LONGEST_CLASS_NAME",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-rtf.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/rtf/tokens.rs",
+        name: "LONGEST_CONTROL_WORD",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-rtf.md",
         },
     },
 ];

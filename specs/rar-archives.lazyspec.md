@@ -1,0 +1,139 @@
+> **lazyspec.** Humans edit freely. Agents change this only through
+> `/lazyspec`, with its tests, in one edit.
+>
+> Each `##` heading is one requirement. Its test repeats that heading
+> as its own name — to find it, search the tests for that text.
+
+# RAR archives
+
+What a scan finds inside a RAR archive (RAR 1.5 to 4.x and RAR 5), and how each entry is tested, as a user of the supported signature format observes it.
+
+## A RAR's Stored Files Are Scanned As Objects Of Their Own
+
+- Each file stored without compression is an object one level below the archive, in the order of the archive's headers.
+- The object holds the file's first bytes, as many as the smaller of its packed and its declared size, or as the archive still has.
+- Directories and links are not objects.
+- A file whose object would hold five bytes or fewer is not an object and names nothing; it is still tested against container signatures.
+- A file whose data fails its checksum is scanned all the same, unless it is extra content (`extra-content`).
+- A detection in a file is reported on the file.
+- A stored file the depth limit refuses ends the archive: no entry after it is tested or scanned.
+
+## Each RAR Entry Is Tested Against Container Signatures By Its Name, Sizes, Encryption And Position
+
+- Every file header after the archive's main header is tested, directories, links and files that are not scanned included.
+- A file header before the archive's main header is neither tested nor scanned, and `damaged-structure` is named among the limits reached.
+- In a RAR 1.5 to 4.x name, `\` becomes `/`; in a RAR 5 name, `\` becomes `_` when the archive was made on Windows and stays otherwise.
+- A RAR 5 name with a file version other than zero ends in `;` and that version.
+- A name ends before its first character outside ASCII, except a RAR 1.5 to 4.x name stored without Unicode, which keeps its bytes.
+- A name is cut to 1,023 bytes.
+- The compressed size tested is the packed size of this volume's part, and the real size is the declared size, 9223372034707292159 when the size is unknown.
+- The encrypted flag is the entry's, and the position counts every file header from 1, directories included.
+- The container tested is the archive, of kind RAR.
+
+## A RAR's Comment Is Scanned Before Its Entries
+
+- A stored comment is an object one level below the archive, holding its text up to its first zero byte, converted as the next bullet says and then cut to 65,535 bytes, followed by one zero byte.
+- A RAR 5 comment's text ends before its first character outside ASCII, as a name does, unless it holds U+FFFE anywhere before its first zero byte: then U+FFFE is dropped, U+E080 to U+E0FF become the bytes 0x80 to 0xFF, and every other character outside ASCII becomes `_`.
+- The comment is the one in a RAR 1.5 to 2.x main header, or else the first one before the archive's first file header.
+- It is the same object whatever `memory.produced-bytes` holds.
+- A comment of four characters or fewer is not an object.
+- A comment the depth or scan-size limit refuses ends the archive: no entry after it is tested or scanned.
+- A comment whose data fails its checksum, or one in an archive whose headers up to and including its first file header fail theirs or are refused as broken, is scanned as extra content (`extra-content`) only by `debar comparison-report --unproved-extra-content`, and `damaged-structure` is named among the limits reached either way.
+- A RAR 5 header there that the end of the file cuts short, or any header whose fields run out, names the damage and leaves the comment an object; a RAR 1.5 to 4.x header cut within its first 7 bytes has a header size of 0, so it is broken.
+
+## A RAR 5 Archive's Compressed Files Are Decoded And Scanned As Objects Of Their Own
+
+- A file compressed by RAR 5's method, whatever its method number, is decoded and is an object one level below the archive, in the order of the archive's headers.
+- The delta, x86 call, x86 call-and-jump and ARM filters are undone; the block of any other filter type is left out of the object, and `damaged-structure` is named.
+- A file that ends before a filter's block is whole, or holds a block longer than its window, holds only the bytes before that block, and `damaged-structure` is named.
+- A filter whose block starts at or past the end of the file that declares it leaves that file whole, its bytes plain, with nothing named, and is not applied to the next solid file.
+- The object holds no more unfiltered bytes than the declared size; a filtered block crossing the declared size is kept whole.
+- A file whose decoded object would hold five bytes or fewer, as cut to its declared size, is not an object and names nothing.
+- Decoding stops at the first scheduled release after which the object passes its declared size; packed data left unread there names `damaged-structure`. A release forced by the limit on waiting filters does not stop it.
+- A solid file is decoded from the state the last decoded file left; a file not decoded, such as one a size limit refuses, leaves that state unchanged.
+- Bytes a file decoded and did not release, held back for an incomplete filter block or decoded before a block header or tables failed, open the next solid file's object, plain, before its own bytes and counted within its declared size.
+- When that next solid file grows the window and those bytes run across a multiple of the smaller window, its object opens instead with zeros, then the last smaller window's worth of bytes decoded before it, then its own bytes, and `damaged-structure` is named.
+- A file whose decoded bytes `spill.space` refuses is not an object and `spill-space` is named; the files after it are tested and scanned.
+- A file that is not solid keeps the window bytes the files decoded before it left, so a match reaching before its own start reads them, unless it needs a larger window, which starts zeroed.
+- A file whose packed data ends inside a block is scanned as far as it decodes, and `damaged-structure` is named.
+- Decoded output reaches the object in releases: a stream's first at the first symbol boundary at or after the smaller of its window and 4 MiB, less 4,100 bytes, and each later one at most the smaller of its window and 4 MiB after the one before.
+- A file whose next block header or tables cannot be read loses what it decoded since its last release, so one that fails before its first release is not an object, and `damaged-structure` is named.
+- A file whose last block ends before its packed data, whose block's tables or symbols run past the block's declared end, or which declares a filter block longer than 4 MiB is decoded as its stream reads, and `damaged-structure` is named.
+- A file whose window, at least 256 KiB and at most 1 GiB, does not fit what remains of `memory.decoder` is tested and not scanned, the `memory.decoder` limit is named, and the solid files after it are not scanned, up to the next compressed file that is not solid; a stored file between them is scanned and does not end that run.
+- A compressed archive comment is decoded and scanned as a stored one is.
+- A compressed comment whose decoding meets damage has the text it decoded scanned, and `damaged-structure` is named; when its checksum fails it is not an object.
+- Only a compressed comment's text is held against the file-size and scan-size limits, not its decoded size: under limits its text fits, the comment and the entries after it are scanned.
+- An archive whose comment header carries the directory flag, data or a continuation into a later volume, algorithm version 0 and a method of 5 or below, and whose headers before it are whole, has no entry tested or scanned, and `damaged-structure` is named; with a method above 5 the comment is refused, `damaged-structure` is named, and the entries after it are scanned.
+
+## A RAR File Debar Does Not Decode Yet Is Tested And Reported As Not Wholly Scanned
+
+- A file compressed by RAR 1.5 to 4.x or by RAR 7's method is tested against container signatures and not scanned; such a compressed comment is not scanned.
+- `undecoded-compression` is named among the limits reached, and the scan is not wholly scanned.
+- The files after it are scanned.
+- An archive holding such a file, with nothing detected, is `clean` when its hash is listed as a false positive.
+
+## An Encrypted RAR File Is Tested And Not Scanned
+
+- An encrypted file is tested with the encrypted flag and is not an object, and the files after it are scanned.
+- In an archive marked as a volume, the files after an encrypted file that continues into a later volume are extra content, so `limits.extra-files=0` leaves them unscanned.
+- An archive whose headers are encrypted has no entry tested or scanned.
+- `encrypted` is named among the limits reached, and the scan is not wholly scanned.
+- A RAR 5 file whose encryption record has a version other than 0 is read as if it had no encryption record: it is tested with the encrypted flag clear, a stored one's bytes are scanned as they are, a compressed one is decoded, and the record names no `encrypted`; limits such as `decoder` still apply to it.
+
+## A RAR Split Across Volumes Is Read As The One Volume Scanned
+
+- No other file is opened to find another volume.
+- A file continued from an earlier volume or into a later one is tested and not scanned, and the files after it are scanned, but for the next bullets.
+- `missing-volume` is named among the limits reached, and the scan is not wholly scanned, for every such entry but a link, which holds nothing that is scanned.
+- In an archive marked as a volume, a directory, an encrypted file or a file a size limit refuses that continues into a later volume is the last entry the reference scanner tests; the entries after it are not tested against container signatures.
+- After such a directory or encrypted file, the files that follow are extra content (`extra-content`); after such a file a size limit refuses, they are scanned only by `debar comparison-report --unproved-extra-content`.
+- A file of such extra content is scanned only when its size and CRC-32 equal those its header lists; any other names `damaged-structure`, or `not-built` when its header lists no CRC-32 or no size, and is scanned only by `debar comparison-report --unproved-extra-content`.
+- Past such an entry, the walk ends at the first header whose checksum fails, whose fields run out or whose data runs past the archive's end, or at that entry when its own header is so damaged; `damaged-structure` is named.
+- Any other file that continues into a later volume, a link included, is tested and not scanned, and the entries after it are tested and scanned.
+- An encrypted file among the extra-content files after such a directory or encrypted file raises no alert; it is left out of the extra content, naming `encrypted`.
+
+## A RAR Ends At A Header It Cannot Read
+
+- The entries before that header are still scanned.
+- A header whose checksum fails is read all the same, and the damage is named.
+- A RAR 1.5 to 4.x main header declaring 7 to 12 bytes is read all the same, its missing fields taken as 0, and the damage is named; one declaring fewer than 7 bytes is not read, the walk ends there, and the damage is named.
+- `damaged-structure` is named among the limits reached, and the scan is not wholly scanned.
+- A file whose data the archive cuts short is scanned as far as it goes, and the damage is named.
+- A header whose data runs past the archive's end names the damage, whatever the header holds.
+- A packed or declared size with its top bit set is tested against container signatures as it is stored, is scanned as 0, and the damage is named.
+- An archive that ends after its marker, before its main header, names the damage, whether at the end of the file or at an end block.
+
+## A RAR File A Size Limit Refuses Is Skipped And The Files After It Are Scanned
+
+- A file whose declared size exceeds the file-size limit, or what is left of the scan-size limit, is tested and not scanned.
+- A file of unknown size is refused by either limit.
+- The limit is reported when limit alerts are asked for.
+
+## A RAR Ends At The File-Count Limit
+
+- The entry tested when the limit is reached is the last one tested.
+- The limit is reported when limit alerts are asked for.
+
+## A RAR's Alternate Data Streams And Other Service Data Are Named And Not Scanned
+
+- An NTFS alternate data stream stored in a RAR archive is not scanned, and `alternate-data-stream` is named among the limits reached.
+- Other service data holding bytes, such as access-control lists, owners and extended attributes, is not scanned, and `service-data` is named.
+- The archive comment, a quick-open record and a recovery record are not service data; every other comment is, such as one after a file header, one in a main header after the first, or a RAR 1.5 to 2.x comment block outside the main header; a comment that cannot be read names `damaged-structure` instead.
+- A block of a kind the format does not define, holding data, is service data too.
+- The scan is not wholly scanned, and the entries after them are scanned.
+
+## A RAR Is Read From Its Marker
+
+- An archive that starts with `Rar!` but not with a marker is read from the first marker found from its seventh byte on that starts at or before offset 2,097,136.
+- A marker found only past that offset, yet wholly within the first 2 MiB, opens an archive that is extra content (`extra-content`): its entries are not tested against container signatures, and its stored files are scanned as extra content.
+- A file of such extra content is scanned only when its size and CRC-32 equal those its header lists; any other names `damaged-structure`, or `not-built` when its header lists no CRC-32 or no size, and is scanned only by `debar comparison-report --unproved-extra-content`.
+- An archive of a RAR format later than RAR 5 is not read; `undecoded-compression` is named among the limits reached, and the scan is not wholly scanned.
+
+## A RAR Archive Inside Another File Is Scanned From Its Marker
+
+- An object that is not a RAR archive, whose own bytes are searched for the types found inside them, and that holds a RAR 1.5 to 4.x or RAR 5 marker has a RAR archive one level below it, from the marker to the object's end, and that archive's files are scanned.
+- ZIP, gzip, tar, old CPIO, Office Open XML, Hangul, TNEF and partition objects are not searched so; a RAR archive appended to one is not found (`docs/not-scanned.md`).
+- A RAR 5 archive is found so whether or not the databases name its marker, and finding it leaves the object's own type and every other type found in it as they would be without it.
+- A RAR 5 archive found so is extra content (`extra-content`) when its end block ends the object and every header up to it is whole.
+- A file of such extra content is scanned only when its size and CRC-32 equal those its header lists; any other names `damaged-structure`, or `not-built` when its header lists no CRC-32 or no size, and is scanned only by `debar comparison-report --unproved-extra-content`.
+- One that other bytes follow names `not-built`, and one whose end block or headers cannot be read whole names `damaged-structure`; either is scanned, up to the end of its end block, only by `debar comparison-report --unproved-extra-content`.

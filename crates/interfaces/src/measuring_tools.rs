@@ -1,50 +1,32 @@
-#![forbid(unsafe_code)]
-
-use std::cell::Cell;
 use std::ffi::OsString;
-use std::io::{IsTerminal as _, Write as _};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use debar_interfaces::{
-    EffectiveSettings, FileResult, GivenSettings, Listing, Outcome, OutputFormat, Provenance,
-    ScanEnd, image_digest, json_line, matched_content_lines, measure_scan, ready_image,
-    scan_exit_code, scan_paths, settings_listing, text_line, write_comparison_report,
-};
 use debar_matching::UnwantedCategories;
-use debar_platform::command_line::{arguments, environment_variables};
-use debar_platform::mapped_file::MappedFile;
-use debar_platform::threads::Continue;
+use debar_platform::command_line::environment_variables;
 use debar_platform::threads::ThreadCount;
 use debar_scan::{
-    DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS, DeepestLevel, Facts, Limits, Matching,
-    NotScannedRecords, ObjectSteps, ScanSettings, ScanTime, SpillOfTheProcess,
+    CertificateTrust, DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS, DeepestLevel, Facts, Limits,
+    Matching, NotScannedRecords, ObjectSteps, ScanSettings, ScanTime, SignaturePrograms,
+    SpillOfTheProcess, UnprovedExtraContent, UnsignedPrograms, ValidityMoment,
 };
+
+use crate::comparison_report::write_comparison_report;
+use crate::effective_settings::{EffectiveSettings, GivenSettings};
+use crate::matched_content_lines::matched_content_lines;
+use crate::scan_measurement::measure_scan;
+use crate::setting_values::{Kind, Value};
 
 const DEFAULT_RECURSION_LEVELS: u32 = 17;
 const MOST_RECURSION_LEVELS: u32 = 100;
 
-const SETTINGS_REFUSED: u8 = 4;
-const SETTINGS_USAGE: &str = "usage: debar settings [--settings-file FILE] [--describe] [--help] [--SCOPE.SETTING=VALUE]...\n\
-  Prints every setting's effective value and where it came from, as a settings file. A setting\n\
-  is taken from the command line, then the DEBAR_SCOPE__SETTING environment variable, then the\n\
-  settings file, then its default. --describe also prints what each setting does. --help prints\n\
-  this text.";
-
-const SCAN_USAGE: &str = "usage: debar scan --image IMAGE [--settings-file FILE] [--SCOPE.SETTING=VALUE]... [--] PATH...\n\
-  Scans each file named, and each regular file under each directory named, with the compiled\n\
-  IMAGE, and writes one result per file as that file finishes: as JSON Lines, or as text on a\n\
-  terminal (output.format). A symbolic link is followed only when it is named. Settings are\n\
-  given as debar settings takes them. A link or an entry that is not a file met inside a\n\
-  directory gets a skipped record. Exits 1 when any file is detected; otherwise 3 when any file\n\
-  could not be scanned; otherwise 2 when any is incomplete; otherwise 0. Exits 4 when the\n\
-  options, the settings or the image are refused, and 5 when the results cannot be written.";
-
-const USAGE: &str = "usage: debar comparison-report --image IMAGE [--objects DIRECTORY] [--every-match] [--heuristic-precedence] [LIMIT] [SCAN OPTION]... [UNWANTED] INPUT REPORT\n\
+const USAGE: &str = "usage: debar comparison-report --image IMAGE [--objects DIRECTORY] [--certificate-validity-time MOMENT] [--every-match] [--heuristic-precedence] [LIMIT] [SCAN OPTION]... [UNWANTED] INPUT REPORT\n\
   Scans INPUT as one top-level object with the compiled IMAGE and writes REPORT in the\n\
   comparison harness's report schema, version 1. It is for comparison runs, not for users.\n\
   --objects writes the content of every object in REPORT into DIRECTORY, which must exist, as\n\
   a file named by the object's SHA-256.\n\
+  --certificate-validity-time judges a Windows executable's signer at MOMENT, written as\n\
+  matching.certificate-validity-time takes it, instead of at the time of the scan.\n\
   The scan stops at its first strong detection unless --every-match is given.\n\
   --heuristic-precedence records a potentially unwanted detection as a strong one.\n\
   UNWANTED is --potentially-unwanted, which also reports potentially unwanted signatures,\n\
@@ -61,7 +43,9 @@ const USAGE: &str = "usage: debar comparison-report --image IMAGE [--objects DIR
   --max-recursion LEVELS (0 is the default of 17, at most 100), --max-iconspe COUNT (the icon\n\
   group entries measured for icon signatures, default 100, 0 measures the first), or\n\
   --alert-exceeds-max, which\n\
-  reports the first limit reached as a potentially unwanted detection.\n\
+  reports the first limit reached as a potentially unwanted detection, or\n\
+  --unproved-extra-content, which also scans extra content no comparison has proved yet, such\n\
+  as a RAR comment the reference drops; no scan setting does.\n\
        debar measure-scan --image IMAGE [--threads COUNT] [--every-match] PATH...\n\
   Scans every regular file under each PATH as a top-level object, COUNT files at once (default\n\
   1), each to its first strong detection unless --every-match is given, and prints how many bytes were scanned, how many were read and read again, how fast, how\n\
@@ -77,7 +61,8 @@ const USAGE: &str = "usage: debar comparison-report --image IMAGE [--objects DIR
   the verdict, reported names and limits, and how the scan ended. Each SETTING is written as\n\
   debar settings takes it: memory.produced-bytes, the most produced bytes the scan holds at\n\
   once, a size such as 0B or 16MiB, or unbounded (default 16MiB); memory.decoder, the most\n\
-  history one decoder keeps, a size such as 1MiB (default 64MiB); limits.scan-time, the work one\n\
+  history the CAB folders being decoded hold together at every depth, and that each xz block\n\
+  or 7z folder holds on its own, a size such as 1MiB (default 64MiB); limits.scan-time, the work one\n\
   scan may do, a duration such as 1ms or 2s (0ms allows no work; unbounded switches the limit\n\
   off; default 120000ms); limits.depth, a level such as 0; limits.reads-per-scanned-byte, a\n\
   count such as 4; image.copy-directory, image.largest-copied and image.map-overlay-in-place, as\n\
@@ -99,6 +84,7 @@ impl Unwanted {
         heuristic_precedence: bool,
         largest_object_for_regular_expressions: Option<u64>,
         scan_limits: &ScanLimits,
+        validity_moment: ValidityMoment,
     ) -> ScanSettings<'_> {
         let (potentially_unwanted, unwanted_categories) = match self {
             Self::Off => (false, UnwantedCategories::Every),
@@ -118,6 +104,10 @@ impl Unwanted {
             facts: Facts::NotGathered,
             not_scanned: NotScannedRecords::Dropped,
             object_steps: scan_limits.object_steps,
+            validity_moment,
+            certificate_trust: CertificateTrust::ByTrustingRules,
+            programs: SignaturePrograms::default(),
+            unsigned_programs: UnsignedPrograms::default(),
         }
     }
 }
@@ -127,12 +117,14 @@ struct ScanLimits {
     limits: Limits,
     alert_on_limits: bool,
     object_steps: ObjectSteps,
+    unproved_extra_content: UnprovedExtraContent,
 }
 
 enum Request {
     ComparisonReport {
         image: PathBuf,
         objects: Option<PathBuf>,
+        validity_moment: ValidityMoment,
         matching: Matching,
         heuristic_precedence: bool,
         largest_object_for_regular_expressions: Option<u64>,
@@ -154,19 +146,8 @@ enum Request {
     },
 }
 
-fn main() -> ExitCode {
-    let arguments = arguments();
-    if let Some((command, options)) = arguments.split_first()
-        && command == "settings"
-    {
-        return print_settings(options);
-    }
-    if let Some((command, options)) = arguments.split_first()
-        && command == "scan"
-    {
-        return scan_command(options);
-    }
-    let Some(request) = request_from(&arguments) else {
+pub fn run_measuring_tool(arguments: &[OsString]) -> ExitCode {
+    let Some(request) = request_from(arguments) else {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     };
@@ -174,6 +155,7 @@ fn main() -> ExitCode {
         Request::ComparisonReport {
             image,
             objects,
+            validity_moment,
             matching,
             heuristic_precedence,
             largest_object_for_regular_expressions,
@@ -192,7 +174,9 @@ fn main() -> ExitCode {
                     heuristic_precedence,
                     largest_object_for_regular_expressions,
                     &scan_limits,
+                    validity_moment,
                 ),
+                scan_limits.unproved_extra_content,
                 &effective.command_settings().mapping_rules(),
             )
             .map_err(|error| error.to_string())
@@ -223,7 +207,7 @@ fn main() -> ExitCode {
                 matched_content_lines(
                     &image,
                     &input,
-                    effective.scan_settings().limits,
+                    &effective.scan_settings().limits,
                     &effective.command_settings().mapping_rules(),
                 )
                 .map(|lines| print!("{lines}"))
@@ -239,244 +223,13 @@ fn main() -> ExitCode {
     }
 }
 
-fn print_settings(options: &[OsString]) -> ExitCode {
-    let (listing, given) = match settings_request_from(options) {
-        Ok(SettingsRequest::Help) => {
-            println!("{SETTINGS_USAGE}");
-            return ExitCode::SUCCESS;
-        }
-        Ok(SettingsRequest::List(listing, given)) => (listing, given),
-        Err(refusal) => {
-            eprintln!("debar: {refusal}\n{SETTINGS_USAGE}");
-            return ExitCode::from(SETTINGS_REFUSED);
-        }
-    };
-    match EffectiveSettings::from_given(&given) {
-        Ok(effective) => {
-            print!("{}", settings_listing(&effective, listing));
-            ExitCode::SUCCESS
-        }
-        Err(error) => {
-            eprintln!("debar: {error}");
-            ExitCode::from(SETTINGS_REFUSED)
-        }
-    }
-}
-
-enum ScanRequest {
-    Help,
-    Scan {
-        image: PathBuf,
-        given: GivenSettings,
-        paths: Vec<PathBuf>,
-    },
-}
-
-fn scan_request_from(mut options: &[OsString]) -> Result<ScanRequest, String> {
-    let mut image = None;
-    let mut given = given_from_the_environment();
-    let mut paths = Vec::new();
-    while let Some((option, rest)) = options.split_first() {
-        options = rest;
-        if option == "--" {
-            paths.extend(options.iter().map(PathBuf::from));
-            break;
-        }
-        if !option.as_encoded_bytes().starts_with(b"--") {
-            paths.push(PathBuf::from(option));
-            continue;
-        }
-        let option = option_text(option)?;
-        if option == "--help" {
-            return Ok(ScanRequest::Help);
-        } else if option == IMAGE_OPTION {
-            if image.is_some() {
-                return Err(format!("{IMAGE_OPTION} is given more than once"));
-            }
-            let Some((file, rest)) = options.split_first() else {
-                return Err(format!("{IMAGE_OPTION} has no image after it"));
-            };
-            image = Some(PathBuf::from(file));
-            options = rest;
-        } else if !read_setting_option(option, &mut options, &mut given)? {
-            return Err(format!("{option} is not an option of debar scan"));
-        }
-    }
-    let image = image.ok_or_else(|| format!("{IMAGE_OPTION} IMAGE is needed"))?;
-    if paths.is_empty() {
-        return Err("no path to scan is given".to_owned());
-    }
-    Ok(ScanRequest::Scan {
-        image,
-        given,
-        paths,
-    })
-}
-
-const IMAGE_OPTION: &str = "--image";
-
-fn scan_command(options: &[OsString]) -> ExitCode {
-    let (image_path, given, paths) = match scan_request_from(options) {
-        Ok(ScanRequest::Help) => {
-            println!("{SCAN_USAGE}");
-            return ExitCode::SUCCESS;
-        }
-        Ok(ScanRequest::Scan {
-            image,
-            given,
-            paths,
-        }) => (image, given, paths),
-        Err(refusal) => {
-            eprintln!("debar: {refusal}\n{SCAN_USAGE}");
-            return ExitCode::from(SETTINGS_REFUSED);
-        }
-    };
-    let effective = match EffectiveSettings::from_given(&given) {
-        Ok(effective) => effective,
-        Err(error) => {
-            eprintln!("debar: {error}");
-            return ExitCode::from(SETTINGS_REFUSED);
-        }
-    };
-    let mapped = match MappedFile::open(&image_path, &effective.command_settings().mapping_rules())
-    {
-        Ok(mapped) => mapped,
-        Err(error) => {
-            eprintln!("debar: cannot map the image: {error}");
-            return ExitCode::from(SETTINGS_REFUSED);
-        }
-    };
-    let image = match ready_image(&mapped) {
-        Ok(image) => image,
-        Err(error) => {
-            eprintln!(
-                "debar: cannot use the image {}: {error:?}",
-                image_path.display()
-            );
-            return ExitCode::from(SETTINGS_REFUSED);
-        }
-    };
-    let provenance = Provenance {
-        image: image_digest(&image),
-        settings: effective.digest_of_what_changes_results(),
-    };
-    let as_text = match effective.command_settings().output_format {
-        OutputFormat::Text => true,
-        OutputFormat::JsonLines => false,
-        OutputFormat::Auto => std::io::stdout().is_terminal(),
-    };
-    let worst = Cell::new(Outcome::Clean);
-    let fold = |result: &FileResult| worst.set(worst.get().max(result.outcome()));
-    let mut unwritable = None;
-    let mut output = std::io::stdout().lock();
-    let written = |result: &FileResult| {
-        fold(result);
-        let line = if as_text {
-            text_line(result, &provenance)
-        } else {
-            json_line(result, &provenance)
-        };
-        match writeln!(output, "{line}").and_then(|()| output.flush()) {
-            Ok(()) => Continue::Next,
-            Err(error) => {
-                unwritable = Some(error);
-                Continue::Stop
-            }
-        }
-    };
-    let scanned = scan_paths(&image, paths, &effective, written, &fold);
-    let end = match (scanned, unwritable) {
-        (_, Some(error)) => {
-            eprintln!("debar: cannot write the results: {error}");
-            ScanEnd::ResultsUnwritable
-        }
-        (Err(error), None) => {
-            eprintln!("debar: {error}");
-            ScanEnd::ScanFailed
-        }
-        (Ok(()), None) => ScanEnd::Finished,
-    };
-    ExitCode::from(scan_exit_code(worst.get(), end))
-}
-
-enum SettingsRequest {
-    Help,
-    List(Listing, GivenSettings),
-}
-
-const SETTINGS_FILE_OPTION: &str = "--settings-file";
-
-fn settings_request_from(mut options: &[OsString]) -> Result<SettingsRequest, String> {
-    let mut listing = Listing::Values;
-    let mut given = given_from_the_environment();
-    loop {
-        let Some((option, rest)) = options.split_first() else {
-            return Ok(SettingsRequest::List(listing, given));
-        };
-        let option = option_text(option)?;
-        options = rest;
-        if option == "--help" {
-            return Ok(SettingsRequest::Help);
-        } else if option == "--describe" {
-            listing = Listing::Described;
-        } else if !read_setting_option(option, &mut options, &mut given)? {
-            return Err(format!("{option} is not an option of debar settings"));
-        }
-    }
-}
-
-fn given_from_the_environment() -> GivenSettings {
-    GivenSettings {
-        settings_file: None,
-        environment: environment_variables(),
-        command_line: Vec::new(),
-    }
-}
-
-fn option_text(option: &OsString) -> Result<&str, String> {
-    option
-        .to_str()
-        .ok_or_else(|| format!("the option {} is not UTF-8 text", option.to_string_lossy()))
-}
-
-fn read_setting_option(
-    option: &str,
-    options: &mut &[OsString],
-    given: &mut GivenSettings,
-) -> Result<bool, String> {
-    if option == SETTINGS_FILE_OPTION {
-        if given.settings_file.is_some() {
-            return Err(format!("{SETTINGS_FILE_OPTION} is given more than once"));
-        }
-        let Some((file, rest)) = options.split_first() else {
-            return Err(format!("{SETTINGS_FILE_OPTION} has no file after it"));
-        };
-        given.settings_file = Some(PathBuf::from(file));
-        *options = rest;
-    } else if option.starts_with(&format!("{SETTINGS_FILE_OPTION}=")) {
-        return Err(format!(
-            "{SETTINGS_FILE_OPTION} takes its file as the next argument: {SETTINGS_FILE_OPTION} FILE"
-        ));
-    } else if let Some(setting) = option.strip_prefix("--") {
-        let Some((name, value)) = setting.split_once('=') else {
-            return Err(the_value_is_not_joined(
-                option,
-                options.first().and_then(|next| next.to_str()),
-            ));
-        };
-        given.command_line.push((name.to_owned(), value.to_owned()));
-    } else {
-        return Ok(false);
-    }
-    Ok(true)
-}
-
 fn request_from(arguments: &[OsString]) -> Option<Request> {
     match arguments {
         [command, flag, image, rest @ .., input, report]
             if command == "comparison-report" && flag == "--image" =>
         {
             let (objects, rest) = objects_from(rest);
+            let (validity_moment, rest) = validity_moment_from(rest)?;
             let (matching, rest) = matching_from(rest);
             let (heuristic_precedence, rest) = heuristic_precedence_from(rest);
             let (largest_object_for_regular_expressions, rest) = regular_expression_limit(rest)?;
@@ -484,6 +237,7 @@ fn request_from(arguments: &[OsString]) -> Option<Request> {
             Some(Request::ComparisonReport {
                 image: PathBuf::from(image),
                 objects,
+                validity_moment,
                 matching,
                 heuristic_precedence,
                 largest_object_for_regular_expressions,
@@ -585,6 +339,27 @@ fn objects_from(options: &[OsString]) -> (Option<PathBuf>, &[OsString]) {
     }
 }
 
+fn validity_moment_from(options: &[OsString]) -> Option<(ValidityMoment, &[OsString])> {
+    match options {
+        [flag, moment, rest @ ..] if flag == "--certificate-validity-time" => {
+            match Kind::Moment.parse(moment.to_str()?).ok()? {
+                Value::Moment(moment) => Some((moment, rest)),
+                Value::Amount(_)
+                | Value::Count(_)
+                | Value::Depth(_)
+                | Value::Switch(_)
+                | Value::OutputFormat(_)
+                | Value::Threads(_)
+                | Value::Path(_)
+                | Value::Absent
+                | Value::Versions(_)
+                | Value::SpillSpace(_) => None,
+            }
+        }
+        _ => Some((ValidityMoment::ScanTime, options)),
+    }
+}
+
 fn matching_from(options: &[OsString]) -> (Matching, &[OsString]) {
     match options {
         [flag, rest @ ..] if flag == "--every-match" => (Matching::EveryMatch, rest),
@@ -622,6 +397,10 @@ fn scan_limits_from(mut options: &[OsString]) -> Option<(ScanLimits, &[OsString]
             }
             [flag, rest @ ..] if flag == "--raw-only" => {
                 scan_limits.object_steps = ObjectSteps::RawOnly;
+                options = rest;
+            }
+            [flag, rest @ ..] if flag == "--unproved-extra-content" => {
+                scan_limits.unproved_extra_content = UnprovedExtraContent::Scanned;
                 options = rest;
             }
             [flag, value, rest @ ..] if flag.to_str()?.starts_with("--max-") => {

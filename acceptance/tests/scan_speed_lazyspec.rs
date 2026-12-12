@@ -1,6 +1,10 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used)]
 
+use acceptance::program_cost::{
+    BEST_PROGRAM_COST_RECORD, REFERENCE_NANOSECONDS_PER_UNIT, best_program_cost,
+    measured_program_cost,
+};
 use acceptance::scan_speed::{
     BEST_MEASURED_RECORD, BEST_MEASURED_TOLERANCE, Calibration, TIMES_THE_REFERENCE_REQUIRED,
     as_float, best_measured, measured_scan_speed, this_architecture,
@@ -92,6 +96,51 @@ fn debar_never_spends_more_on_a_small_object_than_its_best_measured_cost() {
         } else if per_object < floor {
             failures.push(format!(
                 "{kind} spends less per small object than its record: set {} {kind} to {per_object:.0} in {BEST_SMALL_OBJECT_RECORD}",
+                this_architecture()
+            ));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{REQUIREMENT}, on {}: {failures:?}",
+        processor_model()
+    );
+}
+
+#[test]
+fn a_signature_program_never_spends_more_on_a_unit_of_program_work_than_its_best_measured_cost() {
+    const REQUIREMENT: &str = "A Signature Program Never Spends More On A Unit Of Program Work Than Its Best Measured Cost";
+    let mut failures = Vec::new();
+    for measured in measured_program_cost().unwrap() {
+        let kind = measured.kind;
+        let instructions = as_float(measured.instructions);
+        println!(
+            "{kind}: {instructions:.0} instructions for {} units, {:.2} a unit; {:.3} ns a unit on {} (the reference's simple instruction: {REFERENCE_NANOSECONDS_PER_UNIT} ns)",
+            measured.units,
+            measured.instructions_per_unit(),
+            measured.nanoseconds_per_unit,
+            processor_model()
+        );
+        let best = match best_program_cost(kind) {
+            Ok(best) => as_float(best),
+            Err(missing) => {
+                failures.push(format!(
+                    "{}: set {} {kind} to {instructions:.0} in {BEST_PROGRAM_COST_RECORD}",
+                    missing.0,
+                    this_architecture()
+                ));
+                continue;
+            }
+        };
+        let ceiling = best * (1.0 + BEST_MEASURED_TOLERANCE);
+        let floor = best / (1.0 + BEST_MEASURED_TOLERANCE);
+        if instructions > ceiling {
+            failures.push(format!(
+                "{kind} spends more per unit of program work than its best: {instructions:.0} > {ceiling:.0}"
+            ));
+        } else if instructions < floor {
+            failures.push(format!(
+                "{kind} spends less per unit of program work than its record: set {} {kind} to {instructions:.0} in {BEST_PROGRAM_COST_RECORD}",
                 this_architecture()
             ));
         }

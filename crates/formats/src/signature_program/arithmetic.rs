@@ -1,5 +1,6 @@
 use debar_image::{Arithmetic, Comparison, DivisionOverflow, Shift, Width};
 
+use super::memory::value_mask;
 use super::{ProgramFault, RunStop};
 
 fn low<const N: usize>(value: u64) -> [u8; N] {
@@ -25,13 +26,7 @@ fn signed(value: u64, width: Width) -> i64 {
 }
 
 fn unsigned(value: u64, width: Width) -> u64 {
-    match width {
-        Width::Bit => value & 1,
-        Width::Byte => u64::from(u8::from_le_bytes(low(value))),
-        Width::Half => u64::from(u16::from_le_bytes(low(value))),
-        Width::Word => u64::from(u32::from_le_bytes(low(value))),
-        Width::Double => value,
-    }
+    value & value_mask(width)
 }
 
 fn least_signed(width: Width) -> i64 {
@@ -72,7 +67,7 @@ pub fn arithmetic(
     left: u64,
     right: u64,
 ) -> Result<u64, RunStop> {
-    let (a, b) = (unsigned(left, width), unsigned(right, width));
+    let (a, b) = (left, right);
     Ok(match operation {
         Arithmetic::Add => a.wrapping_add(b),
         Arithmetic::Subtract => a.wrapping_sub(b),
@@ -98,12 +93,11 @@ pub fn shift(
     value: u64,
     amount: u64,
 ) -> Result<u64, RunStop> {
-    let amount = unsigned(amount, width);
     if amount > u64::from(widest_amount) {
         return Err(RunStop::Fault(ProgramFault::ShiftTooFar));
     }
     let amount = u32::try_from(amount).unwrap_or(u32::MAX);
-    let value_bits = unsigned(value, width);
+    let value_bits = value;
     Ok(if width == Width::Double {
         match shift {
             Shift::Left => value_bits.wrapping_shl(amount),
@@ -123,8 +117,9 @@ pub fn shift(
 }
 
 pub fn compare(comparison: Comparison, width: Width, left: u64, right: u64) -> bool {
-    let (a, b) = (unsigned(left, width), unsigned(right, width));
-    let (x, y) = (signed(left, width), signed(right, width));
+    let (a, b) = (left, right);
+    let signed_left = || signed(left, width);
+    let signed_right = || signed(right, width);
     match comparison {
         Comparison::Equal => a == b,
         Comparison::NotEqual => a != b,
@@ -132,10 +127,10 @@ pub fn compare(comparison: Comparison, width: Width, left: u64, right: u64) -> b
         Comparison::UnsignedGreaterOrEqual => a >= b,
         Comparison::UnsignedLess => a < b,
         Comparison::UnsignedLessOrEqual => a <= b,
-        Comparison::SignedGreater => x > y,
-        Comparison::SignedGreaterOrEqual => x >= y,
-        Comparison::SignedLess => x < y,
-        Comparison::SignedLessOrEqual => x <= y,
+        Comparison::SignedGreater => signed_left() > signed_right(),
+        Comparison::SignedGreaterOrEqual => signed_left() >= signed_right(),
+        Comparison::SignedLess => signed_left() < signed_right(),
+        Comparison::SignedLessOrEqual => signed_left() <= signed_right(),
     }
 }
 

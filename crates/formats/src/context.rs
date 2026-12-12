@@ -1,12 +1,16 @@
 use std::fmt;
+use std::rc::Rc;
 
-use debar_image::ObjectKind;
-use debar_matching::WorkMeter;
+use debar_image::{FoundBy, ObjectKind, SecondsSinceTheEpoch};
+use debar_matching::{TrustingRules, WorkMeter};
 use debar_platform::input::ObjectBytes;
 
 use crate::byte_store::{ByteStore, Production, StoreError};
-use crate::held_bytes::{ChargedRoom, HeldBytes, ProducedBytesHeld};
+use crate::decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
+use crate::decoder_history::{DecoderHistory, DecoderHistoryHeld};
+use crate::held_bytes::{ChargedRoom, HeldBytes, ProducedBytesHeld, SignatureTrustMemory};
 use crate::limits::{Limit, Reached, Room};
+use crate::scan_room::ScanRoom;
 
 pub const LARGEST_OBJECT_LEFT_UNSCANNED: u64 = 5;
 
@@ -22,6 +26,7 @@ pub struct ModuleContext<'s> {
     largest_page_without_tags: Option<u64>,
     largest_text_normalised: Option<u64>,
     largest_vba_module: Option<u64>,
+    deepest_rtf_object_data: u64,
     found_inside_another: bool,
     facts_wanted: bool,
     records_wanted: bool,
@@ -30,8 +35,36 @@ pub struct ModuleContext<'s> {
     last_part: Option<PartOutcome>,
     work: WorkMeter,
     refusals: Vec<Reached>,
+    held_without_a_live_room: u64,
+    kept_beyond_without_a_live_room: u64,
+    live_room: Option<&'s dyn ScanRoom>,
     produced_bytes_held: ProducedBytesHeld,
+    signature_trust: Option<Rc<SignatureTrust>>,
+    decoder_history_held: DecoderHistoryHeld,
     store: Option<&'s dyn ByteStore>,
+    store_beyond_the_reference: Option<&'s dyn ByteStore>,
+    work_beyond_the_reference: Option<&'s dyn WorkBeyondTheReference>,
+    no_place_beyond_the_reference: Option<Limit>,
+    unproved_extra_content: UnprovedExtraContent,
+    content_being_scanned: ContentBeingScanned,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ContentBeingScanned {
+    #[default]
+    Required,
+    Extra,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum UnprovedExtraContent {
+    #[default]
+    LeftOut,
+    Scanned,
+}
+
+pub trait WorkBeyondTheReference {
+    fn meter(&self) -> WorkMeter;
 }
 
 impl fmt::Debug for ModuleContext<'_> {
@@ -42,8 +75,17 @@ impl fmt::Debug for ModuleContext<'_> {
             .field("current_kind", &self.current_kind)
             .field("refusals", &self.refusals)
             .field("keeps_produced_bytes", &self.store.is_some())
+            .field("signature_trust", &self.signature_trust)
             .finish_non_exhaustive()
     }
+}
+
+#[derive(Debug, Clone)]
+pub struct SignatureTrust {
+    pub rules: Rc<TrustingRules>,
+    pub moment: Option<SecondsSinceTheEpoch>,
+    pub work: WorkMeter,
+    pub memory: SignatureTrustMemory,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,6 +100,7 @@ pub struct ContextOfTheObject {
     pub largest_page_without_tags: Option<u64>,
     pub largest_text_normalised: Option<u64>,
     pub largest_vba_module: Option<u64>,
+    pub deepest_rtf_object_data: u64,
     pub found_inside_another: bool,
     pub facts_wanted: bool,
     pub records_wanted: bool,
@@ -70,6 +113,8 @@ pub enum PartOutcome {
     Scanned,
     Trusted,
     Refused(Limit),
+    Queued,
+    FailedOnItsOwn,
 }
 
 impl<'s> ModuleContext<'s> {
@@ -79,6 +124,7 @@ impl<'s> ModuleContext<'s> {
         last_part: Option<PartOutcome>,
         work: WorkMeter,
         produced_bytes_held: &ProducedBytesHeld,
+        decoder_history_held: &DecoderHistoryHeld,
     ) -> Self {
         Self {
             room: object.room,
@@ -91,6 +137,7 @@ impl<'s> ModuleContext<'s> {
             largest_page_without_tags: object.largest_page_without_tags,
             largest_text_normalised: object.largest_text_normalised,
             largest_vba_module: object.largest_vba_module,
+            deepest_rtf_object_data: object.deepest_rtf_object_data,
             found_inside_another: object.found_inside_another,
             facts_wanted: object.facts_wanted,
             records_wanted: object.records_wanted,
@@ -99,9 +146,73 @@ impl<'s> ModuleContext<'s> {
             last_part,
             work,
             refusals: Vec::new(),
+            held_without_a_live_room: 0,
+            kept_beyond_without_a_live_room: 0,
+            live_room: None,
             produced_bytes_held: produced_bytes_held.clone(),
+            signature_trust: None,
+            decoder_history_held: decoder_history_held.clone(),
             store: None,
+            store_beyond_the_reference: None,
+            work_beyond_the_reference: None,
+            no_place_beyond_the_reference: None,
+            unproved_extra_content: UnprovedExtraContent::LeftOut,
+            content_being_scanned: ContentBeingScanned::Required,
         }
+    }
+
+    #[must_use]
+    pub fn metering_work_beyond_the_reference_by(
+        mut self,
+        work: &'s dyn WorkBeyondTheReference,
+    ) -> Self {
+        self.work_beyond_the_reference = Some(work);
+        self
+    }
+
+    #[must_use]
+    pub fn watching_the_room_of(mut self, live_room: &'s dyn ScanRoom) -> Self {
+        self.live_room = Some(live_room);
+        self
+    }
+
+    #[must_use]
+    pub const fn treating_unproved_extra_content(
+        mut self,
+        unproved_extra_content: UnprovedExtraContent,
+    ) -> Self {
+        self.unproved_extra_content = unproved_extra_content;
+        self
+    }
+
+    #[must_use]
+    pub const fn unproved_extra_content(&self) -> UnprovedExtraContent {
+        self.unproved_extra_content
+    }
+
+    #[must_use]
+    pub const fn scanning(mut self, content_being_scanned: ContentBeingScanned) -> Self {
+        self.content_being_scanned = content_being_scanned;
+        self
+    }
+
+    #[must_use]
+    pub const fn content_being_scanned(&self) -> ContentBeingScanned {
+        self.content_being_scanned
+    }
+
+    #[must_use]
+    pub fn scan_stopped(&self) -> bool {
+        self.work.stopped_for().is_some()
+            || self
+                .work_beyond_the_reference()
+                .is_some_and(|work| work.stopped_for().is_some())
+    }
+
+    #[must_use]
+    pub fn work_beyond_the_reference(&self) -> Option<WorkMeter> {
+        self.work_beyond_the_reference
+            .map(WorkBeyondTheReference::meter)
     }
 
     #[must_use]
@@ -110,11 +221,57 @@ impl<'s> ModuleContext<'s> {
         self
     }
 
+    #[must_use]
+    pub fn keeping_bytes_beyond_the_reference_in(mut self, store: &'s dyn ByteStore) -> Self {
+        self.store_beyond_the_reference = Some(store);
+        self
+    }
+
+    #[must_use]
+    pub const fn leaving_no_place_beyond_the_reference(mut self, because: Option<Limit>) -> Self {
+        self.no_place_beyond_the_reference = because;
+        self
+    }
+
+    #[must_use]
+    pub const fn no_place_beyond_the_reference(&self) -> Option<Limit> {
+        self.no_place_beyond_the_reference
+    }
+
+    pub fn produce_beyond_the_reference(&self) -> Result<Box<dyn Production>, StoreError> {
+        match self.store_beyond_the_reference {
+            Some(store) => store.produce(),
+            None => Err(StoreError::Refused(Limit::ExtraSize)),
+        }
+    }
+
     pub fn produce(&self) -> Result<Box<dyn Production>, StoreError> {
         match self.store {
             Some(store) => store.produce(),
             None => Err(StoreError::Refused(Limit::MostProducedBytesHeld)),
         }
+    }
+
+    pub fn produce_out_of_memory(&self) -> Result<Box<dyn Production>, StoreError> {
+        match self.store {
+            Some(store) => store.produce_out_of_memory(),
+            None => Err(StoreError::Refused(Limit::MostProducedBytesHeld)),
+        }
+    }
+
+    #[must_use]
+    pub fn with_signature_trust(mut self, signature_trust: Option<SignatureTrust>) -> Self {
+        self.signature_trust = signature_trust.map(Rc::new);
+        self
+    }
+
+    pub fn judging_trust_with(&mut self, signature_trust: Rc<SignatureTrust>) {
+        self.signature_trust = Some(signature_trust);
+    }
+
+    #[must_use]
+    pub fn signature_trust(&self) -> Option<&SignatureTrust> {
+        self.signature_trust.as_deref()
     }
 
     #[must_use]
@@ -147,17 +304,43 @@ impl<'s> ModuleContext<'s> {
         self.largest_vba_module
     }
 
+    #[must_use]
+    pub const fn deepest_rtf_object_data(&self) -> u64 {
+        self.deepest_rtf_object_data
+    }
+
     pub fn reached(&mut self, limit: Limit) {
-        self.refusals.push(Reached::Alerting(limit));
+        self.record(Reached::Alerting(limit));
     }
 
     pub fn reached_silently(&mut self, limit: Limit) {
-        self.refusals.push(Reached::Silently(limit));
+        self.record(Reached::Silently(limit));
+    }
+
+    pub fn reached_beyond_the_reference(&mut self, limit: Limit) {
+        self.record(Reached::BeyondTheReference(limit));
+    }
+
+    pub fn reached_silently_where_found(&mut self, found_by: FoundBy, limit: Limit) {
+        match found_by {
+            FoundBy::TheReference => self.reached_silently(limit),
+            FoundBy::DebarAlone => self.reached_beyond_the_reference(limit),
+        }
+    }
+
+    pub fn trust_declined_for(&mut self, limit: Limit) {
+        self.record(Reached::DecliningTrust(limit));
+    }
+
+    fn record(&mut self, reached: Reached) {
+        if !self.refusals.contains(&reached) {
+            self.refusals.push(reached);
+        }
     }
 
     #[must_use]
-    pub const fn largest_file(&self) -> Option<u64> {
-        self.room.largest_file
+    pub fn largest_file(&self) -> Option<u64> {
+        self.room().largest_file
     }
 
     #[must_use]
@@ -171,13 +354,13 @@ impl<'s> ModuleContext<'s> {
     }
 
     #[must_use]
-    pub const fn scan_bytes_left(&self) -> Option<u64> {
-        self.room.scan_bytes_left
+    pub fn scan_bytes_left(&self) -> Option<u64> {
+        self.room().scan_bytes_left
     }
 
     #[must_use]
-    pub const fn files_left(&self) -> Option<u64> {
-        self.room.files_left
+    pub fn files_left(&self) -> Option<u64> {
+        self.room().files_left
     }
 
     #[must_use]
@@ -200,9 +383,13 @@ impl<'s> ModuleContext<'s> {
     }
 
     pub fn admit(&mut self, needed: u64) -> Result<(), Limit> {
-        let admitted = self.room.admit(needed);
+        self.admit_a_declared_size(Some(needed))
+    }
+
+    pub fn admit_a_declared_size(&mut self, declared: Option<u64>) -> Result<(), Limit> {
+        let admitted = self.room().admit_a_declared_size(declared);
         if let Err(limit) = admitted {
-            self.refusals.push(Reached::Alerting(limit));
+            self.record(Reached::Alerting(limit));
         }
         admitted
     }
@@ -215,7 +402,7 @@ impl<'s> ModuleContext<'s> {
 
     #[must_use]
     pub fn room_to_decode(&self) -> Option<u64> {
-        self.room.largest_admitted()
+        self.room().largest_admitted()
     }
 
     #[must_use]
@@ -255,6 +442,20 @@ impl<'s> ModuleContext<'s> {
             .then(|| ChargedRoom::charged_to(&self.produced_bytes_held, bytes))
     }
 
+    pub(crate) fn history(&self, length: usize) -> Result<DecoderHistory, Limit> {
+        DecoderHistory::within(
+            &self.decoder_history_held,
+            self.largest_decoder_history,
+            length,
+        )
+    }
+
+    #[must_use]
+    pub(crate) fn decoder_history_left(&self) -> u64 {
+        self.largest_decoder_history
+            .saturating_sub(self.decoder_history_held.bytes())
+    }
+
     pub fn hold(&self, bytes: Vec<u8>) -> Result<HeldBytes, Vec<u8>> {
         if !self.room_made_for(ObjectBytes::length(bytes.as_slice())) {
             return Err(bytes);
@@ -290,6 +491,40 @@ impl<'s> ModuleContext<'s> {
     #[must_use]
     pub const fn last_part(&self) -> Option<PartOutcome> {
         self.last_part
+    }
+
+    pub fn hold_scan_room(&mut self, bytes: u64) {
+        match self.live_room {
+            Some(live) => live.hold(bytes),
+            None => self.held_without_a_live_room = bytes,
+        }
+    }
+
+    pub fn keep_beyond_a_handed_on_part(&mut self, bytes: u64) {
+        match self.live_room {
+            Some(live) => live.keep_beyond_a_handed_on_part(bytes),
+            None => self.kept_beyond_without_a_live_room = bytes,
+        }
+    }
+
+    #[must_use]
+    pub fn room_to_hold(&self) -> Option<u64> {
+        match self.live_room {
+            Some(live) => live.room_to_hold(),
+            None => self.room.scan_bytes_left.map(|left| {
+                left.saturating_add(LARGEST_WRITE_PAST_A_LIMIT)
+                    .saturating_sub(self.held_without_a_live_room)
+                    .saturating_sub(self.kept_beyond_without_a_live_room)
+            }),
+        }
+    }
+
+    fn room(&self) -> Room {
+        let room = self.live_room.map_or(self.room, ScanRoom::room);
+        Room {
+            scan_time_spent: room.scan_time_spent || self.work.ran_out(),
+            ..room
+        }
     }
 
     #[must_use]
