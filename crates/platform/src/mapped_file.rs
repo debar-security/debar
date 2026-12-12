@@ -35,11 +35,8 @@ const MAPPED_IN_PLACE_FROM: [(FilesystemType, &str); 6] = [
 
 const OVERLAY: (FilesystemType, &str) = (FilesystemType(0x794C_7630), "overlay");
 
-const NETWORK_FILESYSTEMS: [(FilesystemType, &str); 6] = [
+const NETWORK_FILESYSTEMS: [(FilesystemType, &str); 3] = [
     (FilesystemType(0x6969), "NFS"),
-    (FilesystemType(0x517B), "SMB"),
-    (FilesystemType(0xFF53_4D42), "SMB"),
-    (FilesystemType(0xFE53_4D42), "SMB"),
     (FilesystemType(0x00C3_6400), "CephFS"),
     (FilesystemType(0x0BD0_0BD0), "Lustre"),
 ];
@@ -475,7 +472,7 @@ impl MappedFile {
         // unlinked, and used only once fstat counts zero links left. Or one of Constitution 18's
         // named exceptions, which rests on the operator's declaration: a regular file opened
         // read-only, whose mode gave no one write permission, on a filesystem in
-        // NETWORK_FILESYSTEMS, mapped in place only because the rules carry
+        // NETWORK_FILESYSTEMS, whose permission bits are the server's, mapped in place only because the rules carry
         // SharedFolder::WrittenOnlyByItsPublisher, and only when its folder has the file's owner
         // and gives no one else write permission. The operator declared that folder written only
         // by the updater, which never changes a file it has written and removes one only after

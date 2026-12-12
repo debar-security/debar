@@ -19,12 +19,12 @@ How Debar maps a compiled image so that no one but the operator can change or sh
 
 ## An Image In A Shared Folder Written Only By The Updater Is Mapped In Place From A Network Filesystem
 
-- With `image.shared-folder-written-only-by-updater` on, an image on NFS, SMB, CephFS or Lustre is mapped in place, not copied.
+- With `image.shared-folder-written-only-by-updater` on, an image on NFS, CephFS or Lustre is mapped in place, not copied.
 - Its owner need not be the user Debar runs as, but must own the image's folder, and that folder must give no other user or group write permission; otherwise it is refused, naming the folder's owner or permissions.
 - An image any user may write is still refused.
 - It is then said to be mapped in place from a shared folder.
 - An image mapped in place can be moved to a private copy in `image.copy-directory`, which keeps its bytes and the identity of the file it came from after that file is removed.
-- On any other filesystem the setting changes nothing: a local one is mapped in place, and overlay, FUSE, 9p, virtiofs or vboxsf are copied first.
+- On any other filesystem the setting changes nothing: a local one is mapped in place, and SMB, overlay, FUSE, 9p, virtiofs or vboxsf are copied first.
 - With it off, an image on a network filesystem is copied first.
 
 ## A Copied Image Is Only The Length Its Header Declares, Into A Directory With Room For It

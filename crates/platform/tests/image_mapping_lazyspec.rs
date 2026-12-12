@@ -235,16 +235,16 @@ fn a_copied_image_is_only_the_length_its_header_declares_into_a_directory_with_r
     assert_eq!(left_in_the_copy_directory, 0, "{requirement}");
 }
 
-const NETWORK_FILESYSTEMS: [(&str, i64); 6] = [
+const NETWORK_FILESYSTEMS: [(&str, i64); 3] = [
     ("NFS", 0x6969),
-    ("SMB", 0x517B),
-    ("CIFS", 0xFF53_4D42),
-    ("SMB2", 0xFE53_4D42),
     ("CephFS", 0x00C3_6400),
     ("Lustre", 0x0BD0_0BD0),
 ];
 
-const NEVER_MAPPED_IN_PLACE_FROM_A_SHARED_FOLDER: [(&str, i64); 5] = [
+const NEVER_MAPPED_IN_PLACE_FROM_A_SHARED_FOLDER: [(&str, i64); 8] = [
+    ("SMB", 0x517B),
+    ("CIFS", 0xFF53_4D42),
+    ("SMB2", 0xFE53_4D42),
     ("overlay", OVERLAY),
     ("FUSE", 0x6573_5546),
     ("9p", 0x0102_1997),
