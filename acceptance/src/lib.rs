@@ -537,6 +537,16 @@ pub fn scan_holding_produced_bytes(
     input: &Path,
     into: &Path,
 ) -> Outcome<ScanHoldingProducedBytes> {
+    scan_holding_produced_bytes_reading_ahead(image, held, None, input, into)
+}
+
+pub fn scan_holding_produced_bytes_reading_ahead(
+    image: &Path,
+    held: &str,
+    read_ahead: Option<&str>,
+    input: &Path,
+    into: &Path,
+) -> Outcome<ScanHoldingProducedBytes> {
     let profile = into.join("massif.out");
     let output = run(Command::new("valgrind")
         .arg("--tool=massif")
@@ -546,6 +556,7 @@ pub fn scan_holding_produced_bytes(
         .arg("--image")
         .arg(image)
         .arg(format!("--memory.produced-bytes={held}"))
+        .args(read_ahead.map(|bytes| format!("--memory.read-ahead={bytes}")))
         .arg(input))?;
     let seen = String::from_utf8_lossy(&output)
         .lines()

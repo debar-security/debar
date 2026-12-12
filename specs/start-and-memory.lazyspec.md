@@ -6,7 +6,7 @@
 
 # Start and memory
 
-How soon Debar is ready to scan and how much memory it holds, with every pinned database compiled into its image and default settings.
+How soon Debar is ready to scan and how much memory it holds, with every pinned database compiled into its image and default settings, unless a requirement names others.
 
 ## Debar Is Ready To Scan Within 50 ms Of Starting, With Every Pinned Database In Its Image
 
@@ -45,6 +45,13 @@ How soon Debar is ready to scan and how much memory it holds, with every pinned 
 - So is a file of 40 MiB that repeats, throughout, the mark of a type looked for at every offset; a signature at its end is detected and no limit is named.
 - So is a file of 40 MiB that interleaves, throughout, the marks of three such types, one of them counted against the file count; a signature at its end is detected and no limit is named.
 - So is a bzip2 file holding a tar file whose member of 22 MiB passes `memory.produced-bytes`, its spilled pages read again through a `memory.read-ahead` holding its whole 4 MiB; the member's signature at its end is detected.
+
+## memory.read-ahead Adds At Most Its Pages And Their Bookkeeping To A Scan's Memory
+
+- Beside `memory.produced-bytes`, a scan's byte store works in at most 384.5 KiB of its own and the pages `memory.read-ahead` keeps open, with at most 256 bytes of bookkeeping for each 4 KiB page.
+- That is at most 4.63 MiB at the default `memory.read-ahead` of 4 MiB, and at most 1,088.4 MiB at the largest it takes, 1 GiB.
+- `debar settings --describe` states this in the sizing of `memory.read-ahead` and of `memory.produced-bytes`.
+- A bzip2 file holding a tar file whose 22 MiB member spills past a `memory.produced-bytes` of 8 MiB, its spilled pages filling a `memory.read-ahead` of 12 MiB, peaks at most 8.5 MiB of heap above the same scan at the default `memory.read-ahead`, and at most 40.5 MiB above a scan of a file too small to be scanned; the member's signature is detected.
 
 ## A PDF's Object Streams Are Held Among The Produced Bytes
 

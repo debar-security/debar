@@ -69,6 +69,7 @@ impl OpenPages {
                 oldest
             }
             _ => {
+                self.room_for_one_more_page_within_the_most_kept();
                 self.pages.push(OpenPage {
                     key,
                     bytes: vec![0; PAGE_BYTES].into_boxed_slice(),
@@ -88,6 +89,16 @@ impl OpenPages {
         }
         self.where_open.insert(key, at);
         Ok(at)
+    }
+
+    fn room_for_one_more_page_within_the_most_kept(&mut self) {
+        let open = self.pages.len();
+        if open < self.pages.capacity() {
+            return;
+        }
+        let doubled = open.max(1);
+        let most_more = self.most_kept.saturating_sub(open).max(1);
+        self.pages.reserve_exact(doubled.min(most_more));
     }
 
     fn unlink(&mut self, at: usize) {
@@ -127,5 +138,33 @@ impl OpenPages {
             Some(previous_page) => previous_page.older = Some(at),
             None => self.most_recent = Some(at),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::mem::size_of;
+
+    use super::{OpenPage, PageKey};
+
+    const BOOKKEEPING_BYTES_PER_OPEN_PAGE_STATED: u64 = 256;
+    const HASH_MAP_BUCKETS_PER_ENTRY_AT_MOST: u64 = 3;
+    const HASH_MAP_CONTROL_BYTES_PER_BUCKET: u64 = 1;
+    const ALLOCATOR_OVERHEAD_OF_A_PAGE_AT_MOST: u64 = 32;
+
+    fn widened(bytes: usize) -> u64 {
+        u64::try_from(bytes).unwrap_or(u64::MAX)
+    }
+
+    #[test]
+    fn the_stated_bookkeeping_covers_a_page_entry_its_map_buckets_and_its_allocation() {
+        let map_buckets = HASH_MAP_BUCKETS_PER_ENTRY_AT_MOST
+            * (widened(size_of::<(PageKey, usize)>()) + HASH_MAP_CONTROL_BYTES_PER_BUCKET);
+        let needed =
+            widened(size_of::<OpenPage>()) + map_buckets + ALLOCATOR_OVERHEAD_OF_A_PAGE_AT_MOST;
+        assert!(
+            needed <= BOOKKEEPING_BYTES_PER_OPEN_PAGE_STATED,
+            "{needed} bytes of bookkeeping per open page, more than the {BOOKKEEPING_BYTES_PER_OPEN_PAGE_STATED} stated"
+        );
     }
 }
