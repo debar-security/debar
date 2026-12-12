@@ -346,6 +346,7 @@ impl Lzma2Decoder {
             }
             LzmaStop::InputShort => window.len().saturating_sub(held),
             LzmaStop::OutputFull
+            | LzmaStop::OutputFullInsideAMatch
             | LzmaStop::EndMarker
             | LzmaStop::EndMarkerUnfinished
             | LzmaStop::Corrupt
@@ -355,6 +356,7 @@ impl Lzma2Decoder {
             LzmaStop::InputShort if fresh_runs_past_the_window => Vec::new(),
             LzmaStop::InputShort => unread.to_vec(),
             LzmaStop::OutputFull
+            | LzmaStop::OutputFullInsideAMatch
             | LzmaStop::EndMarker
             | LzmaStop::EndMarkerUnfinished
             | LzmaStop::Corrupt
@@ -374,7 +376,7 @@ impl Lzma2Decoder {
             packed_left,
         };
         match step.stop {
-            LzmaStop::OutputFull => Next::Going,
+            LzmaStop::OutputFull | LzmaStop::OutputFullInsideAMatch => Next::Going,
             LzmaStop::InputShort if packed_left == 0 => self.stopped(Lzma2Stop::Corrupt),
             LzmaStop::InputShort if call.has_more() => Next::Going,
             LzmaStop::InputShort => Next::Stop(Lzma2Stop::InputShort),
@@ -439,7 +441,7 @@ impl<'i> Call<'i> {
 
 const fn lzma2_stop(stop: LzmaStop) -> Lzma2Stop {
     match stop {
-        LzmaStop::OutputFull => Lzma2Stop::OutputFull,
+        LzmaStop::OutputFull | LzmaStop::OutputFullInsideAMatch => Lzma2Stop::OutputFull,
         LzmaStop::InputShort => Lzma2Stop::InputShort,
         LzmaStop::EndMarker | LzmaStop::EndMarkerUnfinished | LzmaStop::Corrupt => {
             Lzma2Stop::Corrupt

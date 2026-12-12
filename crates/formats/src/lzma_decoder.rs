@@ -95,6 +95,7 @@ fn probability_bytes(literal_state_bits: u32) -> u64 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LzmaStop {
     OutputFull,
+    OutputFullInsideAMatch,
     InputShort,
     EndMarker,
     EndMarkerUnfinished,
@@ -736,7 +737,7 @@ impl LzmaDecoder {
             return None;
         }
         self.copy_left = Some((distance, left));
-        Some(LzmaStop::OutputFull)
+        Some(LzmaStop::OutputFullInsideAMatch)
     }
 
     fn emit(&mut self, byte: u8, output: &mut Vec<u8>) -> Option<LzmaStop> {
@@ -791,9 +792,11 @@ mod tests {
             let mut scratch = Vec::new();
             let step = decoder.decode(&stream[consumed..], &mut scratch, 4096);
             consumed += step.consumed;
-            if step.stop != LzmaStop::OutputFull
-                || decoder.produced() == u64::try_from(body.len()).unwrap()
-            {
+            let output_full = matches!(
+                step.stop,
+                LzmaStop::OutputFull | LzmaStop::OutputFullInsideAMatch
+            );
+            if !output_full || decoder.produced() == u64::try_from(body.len()).unwrap() {
                 break;
             }
         }
@@ -906,12 +909,32 @@ mod tests {
             let result = decoder.decode(&stream[consumed..], &mut output, 1000);
             consumed += result.consumed;
             match result.stop {
-                LzmaStop::OutputFull => assert_eq!(output.len() - before, 1000),
+                LzmaStop::OutputFull | LzmaStop::OutputFullInsideAMatch => {
+                    assert_eq!(output.len() - before, 1000);
+                }
                 LzmaStop::EndMarker => break,
                 stop => panic!("stopped {stop:?}"),
             }
         }
         assert_eq!(output, body);
+    }
+
+    #[test]
+    fn output_full_inside_a_match_is_told_apart_from_output_full_after_a_symbol() {
+        let run = vec![b'z'; 200];
+        let (properties, stream) = compressed(&run, false);
+        for (room, stop) in [
+            (1, LzmaStop::OutputFull),
+            (100, LzmaStop::OutputFullInsideAMatch),
+        ] {
+            let mut output = Vec::new();
+            let decoded =
+                LzmaDecoder::new(properties, BOUNDS)
+                    .unwrap()
+                    .decode(&stream, &mut output, room);
+            assert_eq!(decoded.stop, stop, "room {room}");
+            assert_eq!(output, run[..room], "room {room}");
+        }
     }
 
     #[test]

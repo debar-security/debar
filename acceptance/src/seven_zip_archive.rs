@@ -41,6 +41,7 @@ pub enum Method {
     Copy,
     Lzma,
     LzmaEndingInAMarker,
+    LzmaRunningPastTheFolder { repeating_the_last_byte: usize },
     Lzma2,
     Lzma2Stored { cut_after: Option<usize> },
     Aes,
@@ -412,6 +413,15 @@ fn main_coded(method: Method, filtered: &[u8]) -> io::Result<(Vec<u8>, Vec<u8>)>
             writer.write_all(filtered)?;
             (writer.finish()?, coder(&[0x03, 0x01, 0x01], &properties))
         }
+        Method::LzmaRunningPastTheFolder {
+            repeating_the_last_byte,
+        } => {
+            let mut running_past = filtered.to_vec();
+            if let Some(&last) = filtered.last() {
+                running_past.resize(filtered.len().saturating_add(repeating_the_last_byte), last);
+            }
+            main_coded(Method::Lzma, &running_past)?
+        }
         Method::Lzma2Stored { cut_after } => (
             stored_lzma2(filtered, cut_after),
             coder(&[0x21], &[LZMA2_DICTIONARY_PROPERTY]),
@@ -502,6 +512,7 @@ const fn whole(method: Method) -> Method {
         Method::Copy
         | Method::Lzma
         | Method::LzmaEndingInAMarker
+        | Method::LzmaRunningPastTheFolder { .. }
         | Method::Lzma2
         | Method::Aes
         | Method::Deflate
