@@ -2,6 +2,7 @@
 
 mod byte_store;
 mod evidence;
+mod extra_work;
 mod format_modules;
 mod layers;
 mod ledger;
@@ -20,7 +21,7 @@ mod settings;
 mod sightings;
 mod typing;
 
-pub use debar_formats::{DEFAULT_DEEPEST_RTF_OBJECT_DATA, Limit, StoreFault};
+pub use debar_formats::{DEFAULT_DEEPEST_RTF_OBJECT_DATA, Limit, StoreFault, UnprovedExtraContent};
 pub use debar_matching::{ScanStop, StopReason};
 pub use debar_platform::spill::Shortage;
 pub use format_modules::FormatModules;
@@ -29,12 +30,13 @@ pub use not_scanned::{ContentNotScanned, NotScannedCause, WhatWasNotScanned};
 pub use object_bytes::ObjectBytes;
 pub use process_spill::{DEFAULT_SPILL_DIRECTORY, ProcessSpill};
 pub use report::{
-    Completion, LayerId, LimitEvent, MadeOrder, ObjectFact, Reported, ScanFailure, ScanReport,
-    Verdict,
+    Completion, LayerId, LimitEvent, MadeOrder, ObjectFact, OmittedContent, Reported, ScanFailure,
+    ScanReport, Verdict,
 };
 pub use scan::{
     FinishedObject, LARGEST_OBJECT_LEFT_UNSCANNED, ObjectObserver, Unobserved, scan,
-    scan_unless_stopped, scan_with_modules, scan_with_modules_unless_stopped,
+    scan_for_a_comparison_report, scan_unless_stopped, scan_with_modules,
+    scan_with_modules_unless_stopped,
 };
 pub use scan_time::{
     DEFAULT_LONGEST_CERTIFICATE_TRUST, DEFAULT_LONGEST_SCAN, PROGRAM_WORK_IN_A_UNIT_OF_SCAN_TIME,
@@ -44,13 +46,15 @@ pub use settings::{
     CertificateTrust, DEFAULT_DEEPEST_LEVEL, DEFAULT_LARGEST_DECODER_HISTORY, DEFAULT_LARGEST_FILE,
     DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS, DEFAULT_LARGEST_PAGE_NORMALISED,
     DEFAULT_LARGEST_PAGE_WITHOUT_TAGS, DEFAULT_LARGEST_PROGRAM_STATE, DEFAULT_LARGEST_SCAN,
-    DEFAULT_LARGEST_TEXT_NORMALISED, DEFAULT_LARGEST_VBA_MODULE, DEFAULT_MOST_DECODED_SCRIPT_BYTES,
+    DEFAULT_LARGEST_TEXT_NORMALISED, DEFAULT_LARGEST_VBA_MODULE, DEFAULT_LONGEST_ADDED_SCAN,
+    DEFAULT_MOST_DECODED_SCRIPT_BYTES, DEFAULT_MOST_EXTRA_BYTES_HELD, DEFAULT_MOST_EXTRA_FILES,
     DEFAULT_MOST_FILES, DEFAULT_MOST_ICON_GROUP_ENTRIES, DEFAULT_MOST_PRODUCED_BYTES_HELD,
     DEFAULT_MOST_PROGRAM_WORK, DEFAULT_MOST_SIGNATURE_TRUST_MEMORY,
     DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS, DEFAULT_READS_OF_EACH_COUNTED_BYTE,
-    DEFAULT_SECTION_HASH_BYTES_PER_OBJECT_BYTE, DeepestLevel, Facts, LARGEST_DECODER_HISTORY_TAKEN,
-    Limits, Matching, NotScannedRecords, ObjectSteps, ScanSettings, SignaturePrograms,
-    SpillOfTheProcess, SpillSpace, UnsignedPrograms, ValidityMoment,
+    DEFAULT_SECTION_HASH_BYTES_PER_OBJECT_BYTE, DeepestLevel, ExtraContentLimits, Facts,
+    LARGEST_DECODER_HISTORY_TAKEN, Limits, MOST_EXTRA_BYTES_HELD_TAKEN, Matching,
+    NotScannedRecords, ObjectSteps, ScanSettings, SignaturePrograms, SpillOfTheProcess, SpillSpace,
+    UnsignedPrograms, ValidityMoment,
 };
 pub use sightings::{AlertClass, ContentRead, EntrySeen, Sight, Sighting};
 pub use typing::{TypedFromFirstBytes, TypingError, kind_after_full_scan, kind_from_first_bytes};

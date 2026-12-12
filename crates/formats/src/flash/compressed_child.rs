@@ -7,6 +7,7 @@ use crate::flash::zlib_body::ZlibBody;
 use crate::limits::Limit;
 use crate::module::{ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource};
 use crate::object::Object;
+use debar_image::FoundBy;
 use debar_platform::input::ObjectBytes;
 
 pub struct CompressedChild<'o> {
@@ -74,7 +75,10 @@ impl<'o> PartSource<'o> for CompressedChild<'o> {
                 };
                 Ok(Some(ModuleOutput::Part(Part {
                     bytes,
-                    role: PartRole::Child { kind: None },
+                    role: PartRole::Child {
+                        kind: None,
+                        found_by: FoundBy::TheReference,
+                    },
                 })))
             }
         }

@@ -45,6 +45,7 @@ pub enum Kind {
     Size { default: Amount },
     Duration { default: Amount },
     DurationFromOne { default: Amount },
+    BoundedDuration { default: u64 },
     Count { unit: &'static str, default: Amount },
     BoundedCount { unit: &'static str, default: u64 },
     CountFromOne { unit: &'static str, default: Amount },
@@ -176,7 +177,9 @@ impl Kind {
             Self::BoundedCount { default, .. } | Self::BoundedCountFromOne { default, .. } => {
                 Value::Count(default)
             }
-            Self::BoundedSize { default, .. } => Value::Amount(Amount::Bounded(default)),
+            Self::BoundedSize { default, .. } | Self::BoundedDuration { default } => {
+                Value::Amount(Amount::Bounded(default))
+            }
             Self::Depth { default } => Value::Depth(default),
             Self::Switch { default } => Value::Switch(default),
             Self::OutputFormat { default } => Value::OutputFormat(default),
@@ -199,7 +202,9 @@ impl Kind {
             Self::Size { .. } | Self::BoundedSize { .. } | Self::SpillSpace | Self::DiskSpace => {
                 "size"
             }
-            Self::Duration { .. } | Self::DurationFromOne { .. } => "duration",
+            Self::Duration { .. } | Self::DurationFromOne { .. } | Self::BoundedDuration { .. } => {
+                "duration"
+            }
             Self::Count { .. }
             | Self::BoundedCount { .. }
             | Self::CountFromOne { .. }
@@ -228,7 +233,7 @@ impl Kind {
             Self::DiskSpace => {
                 "bytes, written with B, KiB, MiB, GiB or TiB, or auto for the downloads' sizes plus one image"
             }
-            Self::Duration { .. } | Self::DurationFromOne { .. } => {
+            Self::Duration { .. } | Self::DurationFromOne { .. } | Self::BoundedDuration { .. } => {
                 "time, written with ms, s or min"
             }
             Self::Count { unit, .. }
@@ -287,6 +292,11 @@ impl Kind {
                 Number::Read(_) | Number::TooLarge => Err(too_large(
                     self.written(Value::Amount(Amount::Bounded(largest))).bare(),
                 )),
+                Number::Unreadable => Err(not_of_its_kind()),
+            },
+            Self::BoundedDuration { .. } => match number_with_units(text, &DURATION_UNITS) {
+                Number::Read(amount) => Ok(Value::Amount(Amount::Bounded(amount))),
+                Number::TooLarge => Err(too_large(self.written(Value::Count(u64::MAX)).bare())),
                 Number::Unreadable => Err(not_of_its_kind()),
             },
             Self::BoundedCount { .. } => match number_with_units(text, &NO_UNIT) {
@@ -428,7 +438,9 @@ impl Kind {
             Self::Size { .. } | Self::BoundedSize { .. } | Self::SpillSpace | Self::DiskSpace => {
                 &SIZE_UNITS
             }
-            Self::Duration { .. } | Self::DurationFromOne { .. } => &DURATION_UNITS,
+            Self::Duration { .. } | Self::DurationFromOne { .. } | Self::BoundedDuration { .. } => {
+                &DURATION_UNITS
+            }
             Self::Count { .. }
             | Self::BoundedCount { .. }
             | Self::CountFromOne { .. }
@@ -458,6 +470,7 @@ impl Kind {
             Self::DurationFromOne { .. } => {
                 format!("a whole number of at least 1 followed by ms, s or min, or {UNBOUNDED}")
             }
+            Self::BoundedDuration { .. } => "a whole number followed by ms, s or min".to_owned(),
             Self::Count { .. } => format!("a whole number, or {UNBOUNDED}"),
             Self::BoundedCount { .. } => "a whole number".to_owned(),
             Self::CountFromOne { .. } => format!("a whole number of at least 1, or {UNBOUNDED}"),
@@ -560,7 +573,8 @@ impl Kind {
             | Self::SpillSpace
             | Self::DiskSpace
             | Self::Duration { .. }
-            | Self::DurationFromOne { .. } => {
+            | Self::DurationFromOne { .. }
+            | Self::BoundedDuration { .. } => {
                 WrittenValue::Text(with_largest_whole_unit(amount, self.units()))
             }
             Self::Count { .. }

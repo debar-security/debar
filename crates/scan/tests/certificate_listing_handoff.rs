@@ -12,7 +12,7 @@ use debar_formats::{
 };
 use debar_image::{
     CERTIFICATE_KEY_IDENTIFIER_LENGTH, Category, CertificateRule, CertificateTrust as RuleTrust,
-    EngineFeature, Image, ImageBuilder, Indicator, KindDescription, ObjectKind, OwnBytes,
+    EngineFeature, FoundBy, Image, ImageBuilder, Indicator, KindDescription, ObjectKind, OwnBytes,
     PatternOutcome, PatternSignature, Placement, RecognitionRank, SectionKind, SignatureGroup,
 };
 use debar_matching::EmbeddedCertificate;
@@ -182,7 +182,10 @@ impl<'o> TrustJudgement<'o> for Judging {
         Ok(TrustJudged::Trusted {
             certificate_table: Part {
                 bytes,
-                role: PartRole::Child { kind },
+                role: PartRole::Child {
+                    kind,
+                    found_by: FoundBy::TheReference,
+                },
             },
         })
     }
@@ -197,7 +200,10 @@ fn every_one_read<'o>(judged: Judged) -> ModuleOutput<'o> {
 fn detected_child<'o>() -> ModuleOutput<'o> {
     ModuleOutput::Part(Part {
         bytes: PartBytes::Produced(DETECTED_BODY.to_vec()),
-        role: PartRole::Child { kind: None },
+        role: PartRole::Child {
+            kind: None,
+            found_by: FoundBy::TheReference,
+        },
     })
 }
 
