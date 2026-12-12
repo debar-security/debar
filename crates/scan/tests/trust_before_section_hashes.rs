@@ -56,6 +56,7 @@ fn image_trusting_the_root_with_an_unmatched_section_hash() -> Vec<u8> {
         text_bytes: ByteSet::of(0x20..=0x7e),
         wide_text_retry: None,
         most_found_at_offsets: 10,
+        entries_beyond_the_reference: 0,
     });
     builder.add_type_magic(MagicTable::Files, 0, b"MZ", ObjectKind::WindowsExecutable);
     for (kind, executable) in [

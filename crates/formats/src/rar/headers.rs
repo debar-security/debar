@@ -24,8 +24,48 @@ pub struct Block {
     pub kind: BlockKind,
     pub next_at: u64,
     pub cut_short: bool,
-    pub fields_missing: bool,
+    pub fields: FieldsHeld,
     pub crc_holds: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FieldsHeld {
+    All,
+    AllTheReferenceReads,
+    NotAll,
+}
+
+impl FieldsHeld {
+    pub const fn of(fields_missing: bool, unread_fields_run_out: bool) -> Self {
+        match (fields_missing, unread_fields_run_out) {
+            (true, _) => Self::NotAll,
+            (false, true) => Self::AllTheReferenceReads,
+            (false, false) => Self::All,
+        }
+    }
+}
+
+impl Block {
+    pub fn is_whole_within(&self, object_length: u64) -> bool {
+        let size_taken_as_nothing = match &self.kind {
+            BlockKind::File(file) => file.data.has_a_size_taken_as_nothing(),
+            BlockKind::Comment(comment) => comment.data.has_a_size_taken_as_nothing(),
+            BlockKind::Main(_)
+            | BlockKind::HeadersEncrypted
+            | BlockKind::End
+            | BlockKind::Other
+            | BlockKind::ServiceData(_) => false,
+        };
+        !self.cut_short
+            && self.fields != FieldsHeld::NotAll
+            && self.crc_holds
+            && self.next_at <= object_length
+            && !size_taken_as_nothing
+    }
+
+    pub fn is_proved_whole_within(&self, object_length: u64) -> bool {
+        self.fields == FieldsHeld::All && self.is_whole_within(object_length)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,6 +119,7 @@ pub struct FileHeader {
     pub entry: EntryKind,
     pub split_before: bool,
     pub split_after: bool,
+    pub listed_crc: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

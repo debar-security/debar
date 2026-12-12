@@ -36,6 +36,13 @@ pub struct LimitEvent {
     pub limit: Limit,
     pub layer: LayerId,
     pub declined_trust_only: bool,
+    pub omitted: OmittedContent,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OmittedContent {
+    Required,
+    Extra,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,6 +121,34 @@ impl fmt::Display for ScanFailure {
 impl std::error::Error for ScanFailure {}
 
 impl ScanFailure {
+    pub(crate) const fn ends_only_the_object_it_came_from(&self) -> bool {
+        match self {
+            Self::PartOutsideItsObject { .. }
+            | Self::ProducedBeyondRoom { .. }
+            | Self::ModuleOutputsBeyondBound { .. } => true,
+            Self::Input(error) | Self::Patterns(PatternScanError::Input(error)) => {
+                error.ends_only_the_object_read()
+            }
+            Self::Patterns(
+                PatternScanError::Image(_)
+                | PatternScanError::Group(_)
+                | PatternScanError::Kinds(_)
+                | PatternScanError::KindNotDescribed(_)
+                | PatternScanError::NoTypeRecognition
+                | PatternScanError::MoreBytesThanDeclared { .. }
+                | PatternScanError::FewerBytesThanDeclared { .. }
+                | PatternScanError::SecondPassNotRun
+                | PatternScanError::WholeObjectNotGiven,
+            )
+            | Self::Image(_)
+            | Self::Typing(_)
+            | Self::KindNotDescribed(_)
+            | Self::ContainerEntries(_)
+            | Self::Store(_)
+            | Self::Stopped(_) => false,
+        }
+    }
+
     pub(crate) const fn is_work_spent(&self) -> bool {
         matches!(
             self,
@@ -222,4 +257,5 @@ pub struct ScanReport {
     pub not_scanned: Vec<ContentNotScanned>,
     pub work_spent: u64,
     pub pages_opened_from_the_spill: u64,
+    pub most_extra_bytes_held: u64,
 }
