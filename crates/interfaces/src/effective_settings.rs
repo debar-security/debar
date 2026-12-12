@@ -11,8 +11,8 @@ use debar_platform::filesystem::{BoundedReadError, read_file_of_at_most};
 use debar_platform::mapped_file::{DeclaredLength, MappingRules};
 use debar_platform::threads::{ThreadCount, cores_available};
 use debar_scan::{
-    Facts, Limits, Matching, ObjectSteps, ReadAhead, ScanSettings, ScanTime, SignaturePrograms,
-    SpillSpace, UnsignedPrograms,
+    CertificateTrust, Facts, Limits, Matching, ObjectSteps, ReadAhead, ScanSettings, ScanTime,
+    SignaturePrograms, SpillSpace, UnsignedPrograms,
 };
 use debar_updater::UpdateSettings;
 use sha2::{Digest as _, Sha256};
@@ -70,6 +70,7 @@ pub(crate) const IMAGE_DECLARED_LENGTH: DeclaredLength = DeclaredLength {
     of: declared_image_length,
 };
 
+#[allow(clippy::too_many_lines)]
 fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) {
     match (id, value) {
         (SettingId::OutputFormat, Value::OutputFormat(format)) => command.output_format = format,
@@ -109,7 +110,8 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | Value::SpillSpace(_)
             | Value::Path(_)
             | Value::Absent
-            | Value::Versions(_),
+            | Value::Versions(_)
+            | Value::Moment(_),
         )
         | (
             SettingId::FileSize
@@ -117,6 +119,7 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | SettingId::Files
             | SettingId::Depth
             | SettingId::ScanTime
+            | SettingId::CertificateTrustTime
             | SettingId::DecodedScriptSize
             | SettingId::VbaModuleSize
             | SettingId::RegularExpressionObjectSize
@@ -138,11 +141,17 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | SettingId::HeldTypeFinds
             | SettingId::ProducedBytes
             | SettingId::ReadAhead
+            | SettingId::SignatureTrust
             | SettingId::Decoder
+            | SettingId::ExtraSize
+            | SettingId::ExtraFiles
+            | SettingId::AddedScanTime
             | SettingId::EveryMatch
             | SettingId::PotentiallyUnwanted
             | SettingId::HeuristicPrecedence
             | SettingId::RawOnly
+            | SettingId::CertificateValidityTime
+            | SettingId::CertificateTrust
             | SettingId::ProgramWork
             | SettingId::ProgramState
             | SettingId::Programs
@@ -166,6 +175,7 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
     }
 }
 
+#[allow(clippy::too_many_lines)]
 fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
     let as_duration = |amount: Amount| amount.limit().map(Duration::from_millis);
     match (id, value) {
@@ -224,6 +234,7 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
             | SettingId::Files
             | SettingId::Depth
             | SettingId::ScanTime
+            | SettingId::CertificateTrustTime
             | SettingId::DecodedScriptSize
             | SettingId::VbaModuleSize
             | SettingId::RegularExpressionObjectSize
@@ -245,11 +256,17 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
             | SettingId::HeldTypeFinds
             | SettingId::ProducedBytes
             | SettingId::ReadAhead
+            | SettingId::SignatureTrust
             | SettingId::Decoder
+            | SettingId::ExtraSize
+            | SettingId::ExtraFiles
+            | SettingId::AddedScanTime
             | SettingId::EveryMatch
             | SettingId::PotentiallyUnwanted
             | SettingId::HeuristicPrecedence
             | SettingId::RawOnly
+            | SettingId::CertificateValidityTime
+            | SettingId::CertificateTrust
             | SettingId::ProgramWork
             | SettingId::ProgramState
             | SettingId::Programs
@@ -609,6 +626,10 @@ impl EffectiveSettings {
             };
             let lifts = match process.setting.bound {
                 Bound::Ceiling { .. } => !is_at_most(&taken.value, &process.value),
+                Bound::Grant { .. } => {
+                    matches!(taken.value, Value::Switch(true))
+                        && matches!(process.value, Value::Switch(false))
+                }
                 Bound::NotABound => false,
             };
             if lifts {
@@ -739,7 +760,8 @@ fn amount_bounded(value: &Value) -> Option<Amount> {
         | Value::Threads(_)
         | Value::Path(_)
         | Value::Absent
-        | Value::Versions(_) => None,
+        | Value::Versions(_)
+        | Value::Moment(_) => None,
     }
 }
 
@@ -770,6 +792,9 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
         (SettingId::Depth, Value::Depth(level)) => limits.deepest_level = level.deepest_level(),
         (SettingId::ScanTime, Value::Amount(amount)) => {
             limits.longest_scan = amount.limit().map(ScanTime::from_milliseconds);
+        }
+        (SettingId::CertificateTrustTime, Value::Amount(amount)) => {
+            limits.longest_certificate_trust = amount.limit().map(ScanTime::from_milliseconds);
         }
         (SettingId::DecodedScriptSize, Value::Amount(amount)) => {
             limits.most_decoded_script_bytes = amount.limit();
@@ -831,6 +856,22 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
         (SettingId::ProducedBytes, Value::Amount(amount)) => {
             limits.most_produced_bytes_held = amount.limit();
         }
+        (SettingId::ExtraSize, Value::Amount(amount)) => {
+            if let Some(most) = amount.limit() {
+                limits.extra_content.most_bytes_held = most;
+            }
+        }
+        (SettingId::ExtraFiles, Value::Count(count)) => {
+            limits.extra_content.most_files = count;
+        }
+        (SettingId::AddedScanTime, Value::Amount(amount)) => {
+            if let Some(milliseconds) = amount.limit() {
+                limits.extra_content.longest_added_scan = ScanTime::from_milliseconds(milliseconds);
+            }
+        }
+        (SettingId::SignatureTrust, Value::Amount(amount)) => {
+            limits.most_signature_trust_memory = amount.limit();
+        }
         (SettingId::SpillSpace, Value::SpillSpace(space)) => limits.spill_space = space,
         (SettingId::ReadAhead, Value::Amount(amount)) => {
             limits.read_ahead = ReadAhead::within_its_bounds(amount.limit().unwrap_or(u64::MAX));
@@ -849,6 +890,16 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
         }
         (SettingId::PotentiallyUnwanted, Value::Switch(on)) => scan.potentially_unwanted = on,
         (SettingId::HeuristicPrecedence, Value::Switch(on)) => scan.heuristic_precedence = on,
+        (SettingId::CertificateValidityTime, Value::Moment(moment)) => {
+            scan.validity_moment = moment;
+        }
+        (SettingId::CertificateTrust, Value::Switch(on)) => {
+            scan.certificate_trust = if on {
+                CertificateTrust::ByTrustingRules
+            } else {
+                CertificateTrust::Never
+            };
+        }
         (SettingId::ProgramWork, Value::Amount(amount)) => {
             limits.most_program_work = amount.limit();
         }
@@ -882,6 +933,7 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | SettingId::Files
             | SettingId::Depth
             | SettingId::ScanTime
+            | SettingId::CertificateTrustTime
             | SettingId::DecodedScriptSize
             | SettingId::VbaModuleSize
             | SettingId::RegularExpressionObjectSize
@@ -903,11 +955,17 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | SettingId::HeldTypeFinds
             | SettingId::ProducedBytes
             | SettingId::ReadAhead
+            | SettingId::SignatureTrust
             | SettingId::Decoder
+            | SettingId::ExtraSize
+            | SettingId::ExtraFiles
+            | SettingId::AddedScanTime
             | SettingId::EveryMatch
             | SettingId::PotentiallyUnwanted
             | SettingId::HeuristicPrecedence
             | SettingId::RawOnly
+            | SettingId::CertificateValidityTime
+            | SettingId::CertificateTrust
             | SettingId::ProgramWork
             | SettingId::ProgramState
             | SettingId::Programs
@@ -921,7 +979,8 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | Value::SpillSpace(_)
             | Value::Path(_)
             | Value::Absent
-            | Value::Versions(_),
+            | Value::Versions(_)
+            | Value::Moment(_),
         )
         | (
             SettingId::OutputFormat
@@ -956,6 +1015,8 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
 mod tests {
     use super::*;
     use crate::setting_values::{Amount, Kind};
+    use debar_image::SecondsSinceTheEpoch;
+    use debar_scan::ValidityMoment;
 
     #[test]
     fn the_default_settings_are_the_scan_core_s_defaults() {
@@ -991,6 +1052,12 @@ mod tests {
                 Value::Depth(level) => Value::Depth(crate::setting_values::Level::of(
                     debar_scan::DeepestLevel::new(level.get().checked_sub(1).unwrap()).unwrap(),
                 )),
+                Value::Moment(ValidityMoment::ScanTime) => {
+                    Value::Moment(ValidityMoment::Fixed(SecondsSinceTheEpoch(0)))
+                }
+                Value::Moment(ValidityMoment::DatabasesBuildTime | ValidityMoment::Fixed(_)) => {
+                    Value::Moment(ValidityMoment::ScanTime)
+                }
                 Value::SpillSpace(_) => Value::SpillSpace(SpillSpace::Unbounded),
                 Value::OutputFormat(_)
                 | Value::Threads(_)

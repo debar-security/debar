@@ -1,6 +1,6 @@
 use debar_image::{
     CERTIFICATE_KEY_IDENTIFIER_LENGTH, CertificateRule, CertificateTrust, Image, ImageError,
-    Indicator, SectionKind,
+    Indicator, SecondsSinceTheEpoch, SectionKind,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,20 +22,9 @@ pub struct BlockingRules {
 
 impl BlockingRules {
     pub fn of(image: &Image<'_>) -> Result<Self, ImageError> {
-        let Some(rules) = image.certificate_rules()? else {
-            return Ok(Self {
-                newest_first: Vec::new(),
-            });
-        };
-        let newest_first = rules
-            .rules()
-            .filter(|rule| {
-                rule.as_ref()
-                    .map_or(true, |rule| rule.trust == CertificateTrust::Blocked)
-            })
-            .collect::<Result<_, _>>()
-            .map_err(|_| ImageError::CarriedSectionMalformed(SectionKind::CertificateRules))?;
-        Ok(Self { newest_first })
+        Ok(Self {
+            newest_first: rules_newest_first(image, CertificateTrust::Blocked)?,
+        })
     }
 
     #[must_use]
@@ -57,6 +46,11 @@ pub struct BlockedCertificates {
 }
 
 impl BlockedCertificates {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.rules_last_seen_first.is_empty()
+    }
+
     pub fn saw(&mut self, rules: &BlockingRules, certificate: &EmbeddedCertificate) {
         let Some(rule) = rules.blocked_by(certificate) else {
             return;
@@ -76,6 +70,91 @@ impl BlockedCertificates {
             })
             .collect()
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CertificateUses {
+    pub code_signing: bool,
+    pub time_stamping: bool,
+    pub certificate_signing: bool,
+}
+
+impl CertificateUses {
+    #[must_use]
+    pub const fn within(self, allowed: Self) -> bool {
+        (!self.code_signing || allowed.code_signing)
+            && (!self.time_stamping || allowed.time_stamping)
+            && (!self.certificate_signing || allowed.certificate_signing)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrustingRule {
+    pub subject: [u8; CERTIFICATE_KEY_IDENTIFIER_LENGTH],
+    pub serial: Option<[u8; CERTIFICATE_KEY_IDENTIFIER_LENGTH]>,
+    pub modulus: Vec<u8>,
+    pub exponent: u32,
+    pub uses: CertificateUses,
+    pub not_before: SecondsSinceTheEpoch,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TrustingRules {
+    newest_first: Vec<TrustingRule>,
+}
+
+impl TrustingRules {
+    pub fn of(image: &Image<'_>) -> Result<Self, ImageError> {
+        let newest_first = rules_newest_first(image, CertificateTrust::Trusted)?
+            .into_iter()
+            .map(|rule| TrustingRule {
+                subject: rule.subject,
+                serial: rule.compares_serial.then_some(rule.serial),
+                modulus: without_leading_zeros(&rule.modulus).to_vec(),
+                exponent: rule.exponent,
+                uses: CertificateUses {
+                    code_signing: rule.code_signing,
+                    time_stamping: rule.time_stamping,
+                    certificate_signing: rule.certificate_signing,
+                },
+                not_before: SecondsSinceTheEpoch(rule.not_before),
+            })
+            .collect();
+        Ok(Self { newest_first })
+    }
+
+    #[must_use]
+    pub const fn listed_newest_first(newest_first: Vec<TrustingRule>) -> Self {
+        Self { newest_first }
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.newest_first.is_empty()
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.newest_first.len()
+    }
+
+    pub fn newest_first(&self) -> impl Iterator<Item = &TrustingRule> {
+        self.newest_first.iter()
+    }
+}
+
+fn rules_newest_first(
+    image: &Image<'_>,
+    trust: CertificateTrust,
+) -> Result<Vec<CertificateRule>, ImageError> {
+    let Some(rules) = image.certificate_rules()? else {
+        return Ok(Vec::new());
+    };
+    rules
+        .rules()
+        .filter(|rule| rule.as_ref().map_or(true, |rule| rule.trust == trust))
+        .collect::<Result<_, _>>()
+        .map_err(|_| ImageError::CarriedSectionMalformed(SectionKind::CertificateRules))
 }
 
 fn blocks(rule: &CertificateRule, certificate: &EmbeddedCertificate) -> bool {

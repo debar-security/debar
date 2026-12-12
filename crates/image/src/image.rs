@@ -30,6 +30,7 @@ use crate::pattern_group::{
     RecordedOutcome,
 };
 use crate::plug_in_subsignatures::{PlugInSubsignatures, PlugInsMalformed};
+use crate::seconds_since_the_epoch::SecondsSinceTheEpoch;
 use crate::selection_filters::{self, FiltersMalformed, SelectionFilter};
 use crate::signature_programs::{ProgramIndex, SignaturePrograms};
 use crate::type_magic::{MagicMalformed, TypeMagic};
@@ -203,9 +204,29 @@ pub struct Image<'m> {
     bytes: &'m [u8],
     digest: &'m [u8],
     sections: Vec<SectionExtent>,
+    sections_by_kind: Vec<SectionFound>,
     automata: CheckedAutomata<'m>,
     programs: Option<ProgramIndex<'m>>,
     type_reaches: Vec<TypeReach>,
+}
+
+struct SectionFound {
+    kind: SectionKind,
+    qualifier: u32,
+    range: Range<usize>,
+}
+
+fn sections_by_kind(sections: &[SectionExtent]) -> Vec<SectionFound> {
+    let mut found: Vec<SectionFound> = sections
+        .iter()
+        .map(|extent| SectionFound {
+            kind: extent.kind,
+            qualifier: extent.qualifier,
+            range: extent.range.clone(),
+        })
+        .collect();
+    found.sort_by_key(|section| (section.kind, section.qualifier));
+    found
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -264,6 +285,7 @@ impl<'m> Image<'m> {
         let mut image = Self {
             bytes,
             digest: checksum,
+            sections_by_kind: sections_by_kind(&sections),
             sections,
             automata,
             programs: None,
@@ -390,9 +412,21 @@ impl<'m> Image<'m> {
                     declared_signature_count: entry.declared_signature_count.get(),
                     functionality_level: entry.functionality_level.get(),
                     provenance,
+                    built: build_time(entry)?,
                 })
             })
             .collect()
+    }
+
+    pub fn newest_signed_database_build_time(
+        &self,
+    ) -> Result<Option<SecondsSinceTheEpoch>, ImageError> {
+        Ok(self
+            .databases()?
+            .into_iter()
+            .filter(|database| database.provenance.is_signed())
+            .filter_map(|database| database.built)
+            .max())
     }
 
     pub fn hash_partition(
@@ -575,16 +609,27 @@ impl<'m> Image<'m> {
     }
 
     fn optional_section_bytes(&self, kind: SectionKind, qualifier: u32) -> Option<&'m [u8]> {
-        let extent = self
-            .sections
-            .iter()
-            .find(|extent| extent.kind == kind && extent.qualifier == qualifier)?;
-        self.bytes.get(extent.range.clone())
+        let first = self
+            .sections_by_kind
+            .partition_point(|section| (section.kind, section.qualifier) < (kind, qualifier));
+        let section = self
+            .sections_by_kind
+            .get(first)
+            .filter(|section| section.kind == kind && section.qualifier == qualifier)?;
+        self.bytes.get(section.range.clone())
     }
 
     fn section_bytes(&self, kind: SectionKind, qualifier: u32) -> Result<&'m [u8], ImageError> {
         self.optional_section_bytes(kind, qualifier)
             .ok_or(ImageError::SectionMissing { kind, qualifier })
+    }
+}
+
+fn build_time(entry: &DatabaseEntry) -> Result<Option<SecondsSinceTheEpoch>, ImageError> {
+    match entry.built_recorded.get() {
+        0 => Ok(None),
+        1 => Ok(Some(SecondsSinceTheEpoch(entry.built.get()))),
+        _ => Err(ImageError::DatabasesMalformed),
     }
 }
 

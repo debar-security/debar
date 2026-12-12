@@ -227,8 +227,10 @@ dependencies = [
  "debar-platform",
  "flate2",
  "lzma-rust2",
+ "md-5",
  "memchr",
  "miniz_oxide",
+ "num-bigint",
  "ppmd-rust",
  "sha1",
  "sha2",
@@ -248,6 +250,7 @@ dependencies = [
  "debar-scan",
  "flate2",
  "libfuzzer-sys",
+ "lzma-rust2",
  "md-5",
 ]
 
