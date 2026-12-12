@@ -64,6 +64,7 @@ fn fuzzed(data: &[u8]) {
         every_match: true,
         largest_object_for_regular_expressions: None,
         most_files: None,
+        most_extra_files: None,
     };
     let layout = ExecutableLayout {
         entry_point: 9,

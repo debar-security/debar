@@ -4,7 +4,7 @@ mod package;
 mod stored_native;
 mod tokens;
 
-use debar_image::{EngineFeature, ObjectKind};
+use debar_image::{EngineFeature, FoundBy, ObjectKind};
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::context::ModuleContext;
@@ -119,7 +119,10 @@ impl<'o> PartSource<'o> for EmbeddedObjectsOfAnRtf<'o> {
                     context.keep_beyond_a_handed_on_part(kept_beyond_the_window);
                     return Ok(Some(ModuleOutput::Part(Part {
                         bytes,
-                        role: PartRole::Child { kind: None },
+                        role: PartRole::Child {
+                            kind: None,
+                            found_by: FoundBy::TheReference,
+                        },
                     })));
                 }
                 ObjectOutcome::NothingInIt => {}

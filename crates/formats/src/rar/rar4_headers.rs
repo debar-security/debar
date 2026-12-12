@@ -4,8 +4,8 @@ use crate::module::ModuleError;
 use crate::object::Object;
 use crate::rar::headers::{
     Block, BlockKind, CommentCheck, CommentData, Content, Decoder, Encryption, EntryData,
-    EntryKind, FileHeader, LARGEST_COMMENT_READ, MainHeader, OldStyleComment, Read, Refusal,
-    ServiceData, service_block_named,
+    EntryKind, FieldsHeld, FileHeader, LARGEST_COMMENT_READ, MainHeader, OldStyleComment, Read,
+    Refusal, ServiceData, service_block_named,
 };
 use crate::rar::names::rar4_name;
 use crate::rar::present::bytes_present;
@@ -155,7 +155,7 @@ pub fn block_at(object: &Object<'_>, at: u64) -> Result<Read, ModuleError> {
         kind,
         next_at,
         cut_short: header.cut_short(),
-        fields_missing: header.fields_missing.get(),
+        fields: FieldsHeld::of(header.fields_missing.get(), false),
         crc_holds: header.crc_holds(),
     }))
 }
@@ -303,6 +303,7 @@ fn file_header(header: &Header, flags: u16, data_at: u64) -> FileHeader {
         entry,
         split_before: flags & SPLIT_BEFORE != 0,
         split_after: flags & SPLIT_AFTER != 0,
+        listed_crc: Some(fields.crc),
     }
 }
 
@@ -430,7 +431,7 @@ mod tests {
     #[test]
     fn a_file_header_too_short_for_its_fields_is_read_and_named() {
         let short = read(rar4_block(FILE, &[]));
-        assert!(short.fields_missing);
+        assert_eq!(short.fields, FieldsHeld::NotAll);
         assert!(short.crc_holds);
         assert_eq!(short.next_at, 7);
     }
@@ -441,7 +442,7 @@ mod tests {
         damaged[0] ^= 0xff;
         let read = read(damaged);
         assert!(!read.crc_holds);
-        assert!(!read.fields_missing);
+        assert_eq!(read.fields, FieldsHeld::All);
     }
 
     #[test]

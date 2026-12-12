@@ -300,6 +300,7 @@ pub struct UpxPacked {
     pub file_alignment: Option<u32>,
     pub packed_bytes_in_the_file: Option<u32>,
     pub entry_point_address: Option<u32>,
+    pub image_base: Option<u32>,
 }
 
 const NEW_HEADER_AT: usize = 0x80;
@@ -359,11 +360,18 @@ impl UpxPacked {
         file
     }
 
+    fn image_base(&self) -> u32 {
+        self.image_base.unwrap_or(IMAGE_BASE)
+    }
+
     fn entry_code(&self, packed_at: u32) -> Vec<u8> {
         let mut code = vec![0u8; ENTRY_CODE_BYTES];
         code[0] = 0x60;
         code[1] = 0xbe;
-        let packed_data_address = IMAGE_BASE + packed_at + u32::try_from(self.skew).unwrap();
+        let packed_data_address = self
+            .image_base()
+            .wrapping_add(packed_at)
+            .wrapping_add(u32::try_from(self.skew).unwrap());
         code[PACKED_DATA_ADDRESS_AT..PACKED_DATA_ADDRESS_AT + 4]
             .copy_from_slice(&packed_data_address.to_le_bytes());
         if let Some(pointer) = self.import_pointer {
@@ -432,11 +440,11 @@ impl UpxPacked {
         let image_end = packed_at.wrapping_add(packed_room);
         if self.wide {
             put(optional, &0x20bu16.to_le_bytes());
-            put(optional + 24, &u64::from(IMAGE_BASE).to_le_bytes());
+            put(optional + 24, &u64::from(self.image_base()).to_le_bytes());
             put(optional + 108, &16u32.to_le_bytes());
         } else {
             put(optional, &0x10bu16.to_le_bytes());
-            put(optional + 28, &IMAGE_BASE.to_le_bytes());
+            put(optional + 28, &self.image_base().to_le_bytes());
             put(optional + 92, &16u32.to_le_bytes());
         }
         put(optional + 16, &entry_point.to_le_bytes());
