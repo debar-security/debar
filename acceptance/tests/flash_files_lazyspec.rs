@@ -374,6 +374,19 @@ fn an_lzma_compressed_flash_files_body_ends_at_its_declared_length() {
         &uncompressed(8008, &body),
         REQUIREMENT,
     );
+    let mut unfinished = Lzma {
+        properties: marked.properties.clone(),
+        data: marked.data.clone(),
+    };
+    if let Some(last) = unfinished.data.last_mut() {
+        *last ^= 1;
+    }
+    unfinished.data.extend_from_slice(&[0; 100]);
+    assert_child_is(
+        &found(&zws(8008, &unfinished)),
+        &uncompressed(8008, &body),
+        REQUIREMENT,
+    );
 
     let mut wrong_compressed_length = zws(declared, &marked);
     wrong_compressed_length[8..12].copy_from_slice(&7u32.to_le_bytes());
