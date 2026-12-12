@@ -5,9 +5,9 @@ use debar_formats::{Fact, Limit};
 use debar_image::ObjectKind;
 use debar_platform::threads::ThreadCount;
 use debar_scan::{
-    AlertClass, Completion, DEFAULT_MOST_PRODUCED_BYTES_HELD, Facts, Limits, MatchedContent,
-    Matching, ObjectObserver, ProcessSpill, ScanEnding, ScanReport, ScanSettings, ScanTime, Sight,
-    Sighting, SpillOfTheProcess, Unobserved, Verdict, matched_content,
+    AlertClass, DEFAULT_MOST_PRODUCED_BYTES_HELD, Facts, Limits, MatchedContent, Matching,
+    ObjectObserver, ProcessSpill, ScanEnding, ScanReport, ScanSettings, ScanTime, Sight, Sighting,
+    SpillOfTheProcess, Verdict, matched_content,
 };
 
 use crate::held_bytes_losses::{
@@ -53,16 +53,15 @@ pub fn seen_alike_however_many_produced_bytes_are_held(
         let settings = holding(most_produced_bytes_held, settings.limits.longest_scan);
         matched_content(|observer| scanning(&settings, observer))
     };
-    let work_spent_within = |most_produced_bytes_held: Option<u64>, longest_scan: ScanTime| {
-        let report = scanning(
-            &holding(most_produced_bytes_held, Some(longest_scan)),
-            &mut Unobserved,
-        );
-        let reached_the_scan_time = report
-            .limits
-            .iter()
-            .any(|reached| reached.limit == Limit::ScanTime);
-        work_counted_from_a_probe(&report.completion, reached_the_scan_time, report.work_spent)
+    let probed_within = |most_produced_bytes_held: Option<u64>, longest_scan: ScanTime| {
+        let settings = holding(most_produced_bytes_held, Some(longest_scan));
+        let mut work_spent = 0;
+        let seen = matched_content(|observer| {
+            let report = scanning(&settings, observer);
+            work_spent = report.work_spent;
+            report
+        });
+        Probe { seen, work_spent }
     };
     let work_spent_within_a_wider_scan_time = |room: u64| {
         let longest_scan = settings.limits.longest_scan?;
@@ -72,10 +71,11 @@ pub fn seen_alike_however_many_produced_bytes_are_held(
                 let wider = ScanTime::from_milliseconds(
                     longest_scan.milliseconds().saturating_mul(*widening),
                 );
-                Some((
-                    work_spent_within(None, wider)?,
-                    work_spent_within(Some(room), wider)?,
-                ))
+                let held = probed_within(None, wider);
+                if !finished_within_the_scan_time(&held) {
+                    return None;
+                }
+                work_compared_by_probes(&held, &probed_within(Some(room), wider))
             })
             .map(|(held_work_spent, fewer_held_work_spent)| {
                 (longest_scan, held_work_spent, fewer_held_work_spent)
@@ -128,15 +128,27 @@ pub fn seen_alike_however_many_produced_bytes_are_held(
     }
 }
 
-fn work_counted_from_a_probe(
-    completion: &Completion,
-    reached_the_scan_time: bool,
+struct Probe {
+    seen: MatchedContent,
     work_spent: u64,
-) -> Option<u64> {
-    match completion {
-        Completion::Complete => (!reached_the_scan_time).then_some(work_spent),
-        Completion::LimitReached | Completion::Incomplete(_) => None,
-    }
+}
+
+fn work_compared_by_probes(held: &Probe, fewer_held: &Probe) -> Option<(u64, u64)> {
+    let the_same_job_done = match (&held.seen.ending, &fewer_held.seen.ending) {
+        (ScanEnding::Complete, ScanEnding::Complete) => true,
+        (ScanEnding::Incomplete(_), ScanEnding::Incomplete(_)) => {
+            first_difference(&held.seen, &fewer_held.seen).is_none()
+        }
+        (ScanEnding::Complete | ScanEnding::LimitReached | ScanEnding::Incomplete(_), _) => false,
+    };
+    (finished_within_the_scan_time(held)
+        && finished_within_the_scan_time(fewer_held)
+        && the_same_job_done)
+        .then_some((held.work_spent, fewer_held.work_spent))
+}
+
+fn finished_within_the_scan_time(probe: &Probe) -> bool {
+    !probe.seen.limits.contains(&Limit::ScanTime) && probe.seen.ending != ScanEnding::LimitReached
 }
 
 fn first_difference(held: &MatchedContent, none_held: &MatchedContent) -> Option<String> {
@@ -2797,48 +2809,203 @@ mod a_text_too_long_to_finish_within_four_times_the_scan_time {
 }
 
 #[cfg(test)]
-mod a_probe_counts_as_evidence_of_work_only_when_its_scan_finished {
-    use debar_image::ObjectKind;
-    use debar_scan::{Completion, ScanFailure};
+mod a_text_whose_wider_scans_end_on_a_kind_the_image_does_not_describe {
+    use debar_formats::FormatModule;
+    use debar_image::Image;
+    use debar_scan::{
+        DeepestLevel, Facts, FormatModules, Limits, Matching, ScanSettings, ScanTime,
+        scan_with_modules,
+    };
 
-    use super::work_counted_from_a_probe;
+    use crate::seen_alike_however_many_produced_bytes_are_held;
+    use crate::test_container::{
+        MAGIC, TEST_CONTAINER_MODULE, add_body, add_program_reading_every_byte,
+        test_container_image_builder,
+    };
 
-    const WORK_SPENT: u64 = 7;
+    const MODULES: &[&dyn FormatModule] = &[&TEST_CONTAINER_MODULE];
+    const CONTAINER_BODY: [u8; 24] = [
+        0x55, 0x55, 0x05, 0x06, 0x55, 0x00, 0x55, 0x05, 0x06, 0x55, 0x00, 0x00, 0x63, 0x63, 0x63,
+        0x63, 0x63, 0x63, 0x63, 0x55, 0x80, 0x00, 0x00, 0x00,
+    ];
+    const LONGEST_SCAN_MILLISECONDS: u64 = 42;
+    const LARGEST_FILE: u64 = 32 * 1024 * 252;
+    const LARGEST_SCAN: u64 = 128 * 1024 * 51;
+    const MOST_FILES: u64 = 43;
+    const DEEPEST_LEVEL: u32 = 11;
+
+    type Outcome = Result<(), Box<dyn std::error::Error>>;
 
     #[test]
-    fn a_complete_scan_within_the_scan_time_counts() {
+    fn both_runs_stopping_on_the_scan_time_the_bounded_one_sooner_after_spilling_are_seen_alike()
+    -> Outcome {
+        let mut builder = test_container_image_builder()?;
+        add_body(&mut builder, "Test.Body", b"BODY")?;
+        add_program_reading_every_byte(&mut builder, "Test.Program", b"PROG")?;
+        let image = builder.finish()?;
+        let image = Image::open(&image)?;
+        let mut container = MAGIC.to_vec();
+        container.extend_from_slice(&[0; 4]);
+        container.extend_from_slice(&CONTAINER_BODY);
+        let settings = ScanSettings {
+            matching: Matching::FirstMatch,
+            alert_on_limits: true,
+            facts: Facts::Gathered,
+            limits: Limits {
+                longest_scan: Some(ScanTime::from_milliseconds(LONGEST_SCAN_MILLISECONDS)),
+                largest_file: Some(LARGEST_FILE),
+                largest_scan: Some(LARGEST_SCAN),
+                most_files: Some(MOST_FILES),
+                deepest_level: DeepestLevel::new(DEEPEST_LEVEL).ok_or("no such deepest level")?,
+                ..Limits::default()
+            },
+            ..ScanSettings::default()
+        };
+
+        seen_alike_however_many_produced_bytes_are_held(&settings, |settings, observer| {
+            scan_with_modules(
+                &image,
+                &container.as_slice(),
+                settings,
+                FormatModules::new(MODULES),
+                observer,
+            )
+        });
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod probes_compare_work_only_when_both_scans_did_the_same_job {
+    use debar_formats::Limit;
+    use debar_scan::{MatchedContent, ScanEnding, Verdict};
+
+    use super::{Probe, work_compared_by_probes};
+
+    const HELD_WORK_SPENT: u64 = 7;
+    const FEWER_HELD_WORK_SPENT: u64 = 9;
+    const KIND_NOT_DESCRIBED: &str = "the image does not describe the kind Untyped";
+
+    fn probe(ending: ScanEnding, limits: Vec<Limit>, work_spent: u64) -> Probe {
+        Probe {
+            seen: MatchedContent {
+                seen: Vec::new(),
+                verdict: Verdict::NotWhollyScanned,
+                reported: Vec::new(),
+                limits,
+                ending,
+                pages_opened_from_the_spill: 0,
+            },
+            work_spent,
+        }
+    }
+
+    fn incomplete(failure: &str) -> ScanEnding {
+        ScanEnding::Incomplete(failure.to_owned())
+    }
+
+    #[test]
+    fn two_complete_scans_within_the_scan_time_compare() {
         assert_eq!(
-            work_counted_from_a_probe(&Completion::Complete, false, WORK_SPENT),
-            Some(WORK_SPENT)
+            work_compared_by_probes(
+                &probe(ScanEnding::Complete, Vec::new(), HELD_WORK_SPENT),
+                &probe(ScanEnding::Complete, Vec::new(), FEWER_HELD_WORK_SPENT),
+            ),
+            Some((HELD_WORK_SPENT, FEWER_HELD_WORK_SPENT))
         );
     }
 
     #[test]
-    fn a_scan_that_reached_the_scan_time_does_not_count() {
+    fn a_scan_that_reached_the_scan_time_does_not_compare() {
         assert_eq!(
-            work_counted_from_a_probe(&Completion::Complete, true, WORK_SPENT),
+            work_compared_by_probes(
+                &probe(ScanEnding::Complete, Vec::new(), HELD_WORK_SPENT),
+                &probe(
+                    ScanEnding::Complete,
+                    vec![Limit::ScanTime],
+                    FEWER_HELD_WORK_SPENT
+                ),
+            ),
             None
         );
         assert_eq!(
-            work_counted_from_a_probe(&Completion::LimitReached, true, WORK_SPENT),
+            work_compared_by_probes(
+                &probe(
+                    ScanEnding::LimitReached,
+                    vec![Limit::ScanTime],
+                    HELD_WORK_SPENT
+                ),
+                &probe(ScanEnding::Complete, Vec::new(), FEWER_HELD_WORK_SPENT),
+            ),
             None
         );
     }
 
     #[test]
-    fn a_scan_that_ended_incomplete_for_another_reason_does_not_count() {
-        let incomplete = Completion::Incomplete(ScanFailure::KindNotDescribed(ObjectKind::Untyped));
+    fn a_scan_that_reached_another_limit_does_not_compare() {
         assert_eq!(
-            work_counted_from_a_probe(&incomplete, false, WORK_SPENT),
+            work_compared_by_probes(
+                &probe(ScanEnding::LimitReached, Vec::new(), HELD_WORK_SPENT),
+                &probe(ScanEnding::LimitReached, Vec::new(), FEWER_HELD_WORK_SPENT),
+            ),
             None
         );
     }
 
     #[test]
-    fn a_scan_that_reached_another_limit_does_not_count() {
+    fn two_scans_ending_incomplete_alike_compare() {
         assert_eq!(
-            work_counted_from_a_probe(&Completion::LimitReached, false, WORK_SPENT),
+            work_compared_by_probes(
+                &probe(incomplete(KIND_NOT_DESCRIBED), Vec::new(), HELD_WORK_SPENT),
+                &probe(
+                    incomplete(KIND_NOT_DESCRIBED),
+                    Vec::new(),
+                    FEWER_HELD_WORK_SPENT
+                ),
+            ),
+            Some((HELD_WORK_SPENT, FEWER_HELD_WORK_SPENT))
+        );
+    }
+
+    #[test]
+    fn a_scan_ending_incomplete_against_a_complete_one_does_not_compare() {
+        assert_eq!(
+            work_compared_by_probes(
+                &probe(ScanEnding::Complete, Vec::new(), HELD_WORK_SPENT),
+                &probe(
+                    incomplete(KIND_NOT_DESCRIBED),
+                    Vec::new(),
+                    FEWER_HELD_WORK_SPENT
+                ),
+            ),
             None
         );
+    }
+
+    #[test]
+    fn two_scans_ending_incomplete_for_different_failures_do_not_compare() {
+        assert_eq!(
+            work_compared_by_probes(
+                &probe(incomplete(KIND_NOT_DESCRIBED), Vec::new(), HELD_WORK_SPENT),
+                &probe(
+                    incomplete("the spill could not be read"),
+                    Vec::new(),
+                    FEWER_HELD_WORK_SPENT
+                ),
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn two_scans_ending_incomplete_after_seeing_differently_do_not_compare() {
+        let held = probe(incomplete(KIND_NOT_DESCRIBED), Vec::new(), HELD_WORK_SPENT);
+        let mut fewer_held = probe(
+            incomplete(KIND_NOT_DESCRIBED),
+            Vec::new(),
+            FEWER_HELD_WORK_SPENT,
+        );
+        fewer_held.seen.reported = vec!["Test.Body".to_owned()];
+        assert_eq!(work_compared_by_probes(&held, &fewer_held), None);
     }
 }
