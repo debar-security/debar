@@ -1,3 +1,7 @@
+use debar_image::FoundBy;
+use debar_matching::WorkMeter;
+
+use crate::limits::Limit;
 use crate::upx_packed_executables::image_fields::u32_at;
 use crate::upx_packed_executables::lzma_streams::{
     LZMA_IMPORT_POINTER_PLACES, LzmaDecoding, LzmaStub, LzmaStubForm, lzma_decoded, lzma_skew,
@@ -19,15 +23,19 @@ pub struct PackedExecutable<'p> {
     pub image_base: u32,
     pub unpacked_address: u32,
     pub packed_address: u32,
+    pub work_beyond_the_reference: Option<&'p WorkMeter>,
+    pub no_place_beyond_the_reference: Option<Limit>,
 }
 
 pub enum Outcome {
-    Unpacked(UnpackedImage),
-    UnpackedFromDataCutShort(UnpackedImage),
+    Unpacked(UnpackedImage, FoundBy),
+    UnpackedFromDataCutShort(UnpackedImage, FoundBy),
     PastTheDecoderBound,
     NamedButNotDecoded,
     NothingNamedNorDecoded,
     WorkRanOut,
+    WorkBeyondTheReferenceRanOut,
+    LeftOutBeyondTheReference(Limit),
 }
 
 const NRV2B_DECOMPRESSOR: [u8; 24] = [
@@ -57,29 +65,120 @@ pub fn names_a_decompressor(entry_code: &[u8; ENTRY_CODE_BYTES]) -> bool {
 
 pub fn unpacked(executable: &PackedExecutable<'_>, image: &mut WorkingImage<'_, '_>) -> Outcome {
     let named = named_stream(executable.entry_code);
-    let mut unpacked = None;
-    for (stream, skew) in tries(executable, named) {
-        unpacked = decoded_from(executable, image, stream, skew);
-        if unpacked.is_some() || image.work_ran_out() {
-            break;
-        }
-    }
+    let tries = tries(executable, named);
+    let unpacked = first_decoded(executable, image, &tries.by_the_reference);
     if image.work_ran_out() {
         return Outcome::WorkRanOut;
     }
+    let stub = lzma_stub(executable.entry_code);
     let current_length = unpacked
         .as_ref()
         .map_or(executable.room, UnpackedImage::length);
-    if let Some(stub) = lzma_stub(executable.entry_code)
-        && stub.output_length <= current_length
-        && (stub.form == LzmaStubForm::TheReferenceRecognises || unpacked.is_none())
-    {
-        return lzma_unpacked(executable, image, &stub, unpacked.as_ref(), current_length);
+    match &stub {
+        Some(stub)
+            if stub.form == LzmaStubForm::TheReferenceRecognises
+                && stub.output_length <= current_length =>
+        {
+            let outcome = lzma_unpacked(
+                executable,
+                image,
+                stub,
+                unpacked.as_ref(),
+                current_length,
+                FoundBy::TheReference,
+            );
+            if unpacked.is_some() || !matches!(outcome, Outcome::NamedButNotDecoded) {
+                return outcome;
+            }
+        }
+        Some(_) | None => {
+            if let Some(made) = unpacked {
+                return Outcome::Unpacked(made, FoundBy::TheReference);
+            }
+        }
     }
-    match unpacked {
-        Some(made) => Outcome::Unpacked(made),
+    if let Some(limit) = executable.no_place_beyond_the_reference
+        && tries_beyond_the_reference(executable, &tries.by_debar_alone, stub.as_ref())
+    {
+        return Outcome::LeftOutBeyondTheReference(limit);
+    }
+    let outcome = match executable.work_beyond_the_reference {
+        Some(beyond) => image.charging_beyond_the_reference(beyond, |image| {
+            unpacked_beyond_the_reference(executable, image, &tries.by_debar_alone, stub.as_ref())
+        }),
+        None => {
+            unpacked_beyond_the_reference(executable, image, &tries.by_debar_alone, stub.as_ref())
+        }
+    };
+    if image.work_beyond_the_reference_ran_out() {
+        return Outcome::WorkBeyondTheReferenceRanOut;
+    }
+    outcome
+}
+
+fn tries_beyond_the_reference(
+    executable: &PackedExecutable<'_>,
+    tries: &[(NrvStream, u32)],
+    stub: Option<&LzmaStub>,
+) -> bool {
+    !tries.is_empty()
+        || stub.is_some_and(|stub| {
+            stub.form == LzmaStubForm::WrittenByLaterUpx && stub.output_length <= executable.room
+        })
+}
+
+fn unpacked_beyond_the_reference(
+    executable: &PackedExecutable<'_>,
+    image: &mut WorkingImage<'_, '_>,
+    tries: &[(NrvStream, u32)],
+    stub: Option<&LzmaStub>,
+) -> Outcome {
+    let unpacked = first_decoded(executable, image, tries);
+    if image.work_ran_out() {
+        return work_ran_out_of(image);
+    }
+    if let Some(made) = unpacked {
+        return Outcome::Unpacked(made, FoundBy::DebarAlone);
+    }
+    match stub {
+        Some(stub)
+            if stub.form == LzmaStubForm::WrittenByLaterUpx
+                && stub.output_length <= executable.room =>
+        {
+            lzma_unpacked(
+                executable,
+                image,
+                stub,
+                None,
+                executable.room,
+                FoundBy::DebarAlone,
+            )
+        }
+        Some(_) => Outcome::NamedButNotDecoded,
         None if names_a_decompressor(executable.entry_code) => Outcome::NamedButNotDecoded,
         None => Outcome::NothingNamedNorDecoded,
+    }
+}
+
+fn first_decoded(
+    executable: &PackedExecutable<'_>,
+    image: &mut WorkingImage<'_, '_>,
+    tries: &[(NrvStream, u32)],
+) -> Option<UnpackedImage> {
+    for (stream, skew) in tries {
+        let unpacked = decoded_from(executable, image, *stream, *skew);
+        if unpacked.is_some() || image.work_ran_out() {
+            return unpacked;
+        }
+    }
+    None
+}
+
+const fn work_ran_out_of(image: &WorkingImage<'_, '_>) -> Outcome {
+    if image.work_beyond_the_reference_ran_out() {
+        Outcome::WorkBeyondTheReferenceRanOut
+    } else {
+        Outcome::WorkRanOut
     }
 }
 
@@ -106,27 +205,35 @@ const fn decompressor_of(stream: NrvStream) -> &'static [u8; 24] {
     }
 }
 
-fn tries(executable: &PackedExecutable<'_>, named: Option<NrvStream>) -> Vec<(NrvStream, u32)> {
+fn tries(executable: &PackedExecutable<'_>, named: Option<NrvStream>) -> Tries {
     let loaded_at = loaded_displacement(executable);
-    let mut tries = Vec::new();
+    let mut by_the_reference = Vec::new();
     if let Some(named) = named {
-        tries.push((named, loaded_at));
+        by_the_reference.push((named, loaded_at));
         if loaded_at != 0 {
-            tries.push((named, 0));
+            by_the_reference.push((named, 0));
         }
     }
     for stream in EVERY_NRV_STREAM {
         if Some(stream) != named {
-            tries.push((stream, 0));
-            tries.push((stream, SKEW_OF_THE_SECOND_TRY));
+            by_the_reference.push((stream, 0));
+            by_the_reference.push((stream, SKEW_OF_THE_SECOND_TRY));
         }
     }
-    for stream in EVERY_NRV_STREAM {
-        if !tries.contains(&(stream, loaded_at)) {
-            tries.push((stream, loaded_at));
-        }
+    let by_debar_alone = EVERY_NRV_STREAM
+        .into_iter()
+        .map(|stream| (stream, loaded_at))
+        .filter(|tried| !by_the_reference.contains(tried))
+        .collect();
+    Tries {
+        by_the_reference,
+        by_debar_alone,
     }
-    tries
+}
+
+struct Tries {
+    by_the_reference: Vec<(NrvStream, u32)>,
+    by_debar_alone: Vec<(NrvStream, u32)>,
 }
 
 fn loaded_displacement(executable: &PackedExecutable<'_>) -> u32 {
@@ -136,19 +243,15 @@ fn loaded_displacement(executable: &PackedExecutable<'_>) -> u32 {
     let Some(address) = u32_at(executable.entry_code, PACKED_DATA_ADDRESS_AT) else {
         return 0;
     };
-    let displacement = i64::from(address)
-        .saturating_sub(i64::from(executable.image_base))
-        .saturating_sub(i64::from(executable.packed_address));
-    let packed_length = i64::try_from(executable.packed.len()).unwrap_or(i64::MAX);
-    match u32::try_from(displacement) {
-        Ok(displacement)
-            if displacement > 0
-                && displacement <= LARGEST_SKEW
-                && i64::from(displacement) <= packed_length =>
-        {
-            displacement
-        }
-        _ => 0,
+    let displacement = address
+        .wrapping_sub(executable.image_base)
+        .wrapping_sub(executable.packed_address);
+    let within_the_packed_data = usize::try_from(displacement)
+        .is_ok_and(|displacement| displacement <= executable.packed.len());
+    if (1..=LARGEST_SKEW).contains(&displacement) && within_the_packed_data {
+        displacement
+    } else {
+        0
     }
 }
 
@@ -178,13 +281,14 @@ fn lzma_unpacked(
     stub: &LzmaStub,
     unpacked: Option<&UnpackedImage>,
     current_length: u32,
+    tried_by: FoundBy,
 ) -> Outcome {
     let room_left_under_the_bound = executable.room_left_under_the_bound;
     if let Some(earlier) = unpacked {
         match copied_over_the_working_image(earlier, image, room_left_under_the_bound) {
             CopyOver::Copied => {}
             CopyOver::PastTheDecoderBound => return Outcome::PastTheDecoderBound,
-            CopyOver::NotCopied if image.work_ran_out() => return Outcome::WorkRanOut,
+            CopyOver::NotCopied if image.work_ran_out() => return work_ran_out_of(image),
             CopyOver::NotCopied => return Outcome::NamedButNotDecoded,
         }
     }
@@ -206,7 +310,7 @@ fn lzma_unpacked(
         LzmaDecoding::DecodedShort => true,
         LzmaDecoding::Failed => return Outcome::NamedButNotDecoded,
         LzmaDecoding::PastTheDecoderBound => return Outcome::PastTheDecoderBound,
-        LzmaDecoding::WorkRanOut => return Outcome::WorkRanOut,
+        LzmaDecoding::WorkRanOut => return work_ran_out_of(image),
     };
     let decoded = Decoded {
         packed: executable.packed.get(skew_at..).unwrap_or_default(),
@@ -218,15 +322,15 @@ fn lzma_unpacked(
     };
     let unpacked = match rebuilt(&decoded, image, stub.output_length) {
         Some(made) => made.over_the_working_image(current_length),
-        None if image.work_ran_out() => return Outcome::WorkRanOut,
+        None if image.work_ran_out() => return work_ran_out_of(image),
         None => UnpackedImage::InTheWorkingImage {
             length: current_length,
         },
     };
     if cut_short {
-        Outcome::UnpackedFromDataCutShort(unpacked)
+        Outcome::UnpackedFromDataCutShort(unpacked, tried_by)
     } else {
-        Outcome::Unpacked(unpacked)
+        Outcome::Unpacked(unpacked, tried_by)
     }
 }
 

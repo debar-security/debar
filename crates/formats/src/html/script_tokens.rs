@@ -1,11 +1,11 @@
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use crate::html::script_tokeniser::{Keyword, Operator};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScopeId(pub u32);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct NameId(pub u32);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,7 +37,7 @@ impl Token {
 
 pub struct ScriptText {
     bytes: Vec<u8>,
-    names: HashMap<Vec<u8>, NameId>,
+    names: BTreeMap<Vec<u8>, NameId>,
     name_texts: Vec<TextRef>,
 }
 
@@ -45,7 +45,7 @@ impl ScriptText {
     pub fn new() -> Self {
         Self {
             bytes: Vec::new(),
-            names: HashMap::new(),
+            names: BTreeMap::new(),
             name_texts: Vec::new(),
         }
     }

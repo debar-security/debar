@@ -57,6 +57,7 @@ fn measure(image_path: &Path, files: &[PathBuf]) -> Result<String, Box<dyn std::
         every_match: true,
         largest_object_for_regular_expressions: None,
         most_files: None,
+        most_extra_files: None,
     };
     let mut scanned_bytes: u64 = 0;
     let mut detections = 0usize;
