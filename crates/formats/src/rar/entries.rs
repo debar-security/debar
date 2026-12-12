@@ -1,10 +1,12 @@
+use debar_image::FoundBy;
+use debar_matching::ByteWork;
 use std::collections::VecDeque;
 use std::rc::Rc;
 
-use debar_platform::input::ObjectBytes;
+use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::byte_store::StoreError;
-use crate::context::{ModuleContext, PartOutcome};
+use crate::context::{ModuleContext, PartOutcome, UnprovedExtraContent};
 use crate::facts::{EncryptedContent, Fact};
 use crate::limits::Limit;
 use crate::module::{
@@ -12,11 +14,12 @@ use crate::module::{
 };
 use crate::object::Object;
 use crate::rar::comment_text::{RegeneratedCommentText, comment_text, conversion_of};
+use crate::rar::extraction_proof::{ExtractionProof, proof_is_wanted, proof_of};
 use crate::rar::headers::{
-    Block, BlockKind, CommentCheck, CommentData, Content, Decoder, EntryKind, FileHeader, Format,
+    BlockKind, CommentCheck, CommentData, Content, Decoder, EntryKind, FileHeader, Format,
     LARGEST_COMMENT_READ, MainHeader, OldStyleComment, Rar5Compression, Read, Refusal, ServiceData,
 };
-use crate::rar::marker::{Opening, opening};
+use crate::rar::marker::{Opening, Search, archive_opening, search};
 use crate::rar::present::crc32_of_present;
 use crate::rar::rar5_files::ArchiveDecoder;
 use crate::rar::{rar4_headers, rar5_headers};
@@ -44,6 +47,8 @@ struct Walk {
     comment: CommentState,
     position: u64,
     broken_while_opening: bool,
+    last_block_proved_whole: bool,
+    found_by: FoundBy,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -83,19 +88,23 @@ impl<'o> PartSource<'o> for Entries<'o> {
                 return Ok(Some(output));
             }
             if let Some(file) = self.tested.take() {
-                self.after_the_test(&file, context)?;
+                let read = self.after_the_test(&file, context);
+                self.ended_if_the_walk_beyond_the_reference_fails(read, context)?;
                 continue;
             }
             match self.state {
                 State::Finished => return Ok(None),
                 State::Unopened => self.open(context)?,
-                State::Walking(walk) => self.next_block(walk, context)?,
+                State::Walking(walk) => {
+                    let read = self.next_block(walk, context);
+                    self.ended_if_the_walk_beyond_the_reference_fails(read, context)?;
+                }
             }
         }
     }
 }
 
-impl Entries<'_> {
+impl<'o> Entries<'o> {
     fn finish(&mut self) {
         self.state = State::Finished;
         self.tested = None;
@@ -110,7 +119,18 @@ impl Entries<'_> {
 
     fn open(&mut self, context: &mut ModuleContext) -> Result<(), ModuleError> {
         self.state = State::Finished;
-        match opening(&self.object)? {
+        let (opened, found_by) = match search(&self.object)? {
+            Search::Opened(opened) => (opened, FoundBy::TheReference),
+            Search::PastTheReferenceSearch(marker) => {
+                self.read_beyond_the_reference(context);
+                let opened = archive_opening(&self.object, marker);
+                match contained_beyond_the_reference(FoundBy::DebarAlone, opened, context)? {
+                    Some(opened) => (opened, FoundBy::DebarAlone),
+                    None => return Ok(()),
+                }
+            }
+        };
+        match opened {
             Opening::Archive { format, blocks_at } => {
                 self.state = State::Walking(Walk {
                     format,
@@ -119,12 +139,18 @@ impl Entries<'_> {
                     comment: CommentState::StillLooking,
                     position: 0,
                     broken_while_opening: false,
+                    last_block_proved_whole: false,
+                    found_by,
                 });
             }
-            Opening::Rar14 => self.not_scanned(NotScanned::UndecodedCompression, context),
-            Opening::LaterFormat => self.not_scanned(NotScanned::LaterFormat, context),
-            Opening::CutShort | Opening::NotFound | Opening::MarkerStartsPastTheLastOpened => {
-                self.not_scanned(NotScanned::Damaged, context);
+            Opening::Rar14 => {
+                self.not_scanned_where_found(NotScanned::UndecodedCompression, found_by, context);
+            }
+            Opening::LaterFormat => {
+                self.not_scanned_where_found(NotScanned::LaterFormat, found_by, context);
+            }
+            Opening::CutShort | Opening::NotFound => {
+                self.not_scanned_where_found(NotScanned::Damaged, found_by, context);
             }
         }
         Ok(())
@@ -135,13 +161,7 @@ impl Entries<'_> {
             Format::Rar4 => rar4_headers::block_at(&self.object, walk.at)?,
             Format::Rar5 => rar5_headers::block_at(&self.object, walk.at)?,
         };
-        let Block {
-            kind,
-            next_at,
-            cut_short,
-            fields_missing,
-            crc_holds,
-        } = match read {
+        let block = match read {
             Read::Block(block) => block,
             Read::EndOfFile => {
                 if walk.main.is_none() {
@@ -162,25 +182,25 @@ impl Entries<'_> {
                 return Ok(());
             }
         };
-        let data_past_the_end = next_at > self.object.length();
-        let size_taken_as_nothing = match &kind {
-            BlockKind::File(file) => file.data.has_a_size_taken_as_nothing(),
-            BlockKind::Comment(comment) => comment.data.has_a_size_taken_as_nothing(),
-            BlockKind::Main(_)
-            | BlockKind::HeadersEncrypted
-            | BlockKind::End
-            | BlockKind::Other
-            | BlockKind::ServiceData(_) => false,
+        let proved_whole = block.is_proved_whole_within(self.object.length());
+        let whole = match walk.found_by {
+            FoundBy::TheReference => block.is_whole_within(self.object.length()),
+            FoundBy::DebarAlone => proved_whole,
         };
-        if cut_short || fields_missing || !crc_holds || data_past_the_end || size_taken_as_nothing {
+        if !whole {
             self.not_scanned(NotScanned::Damaged, context);
+            if walk.found_by == FoundBy::DebarAlone {
+                self.finish();
+                return Ok(());
+            }
         }
         let opening = walk.position == 0;
         if let Some(walking) = self.walk_mut() {
-            walking.at = next_at;
-            walking.broken_while_opening |= opening && !crc_holds;
+            walking.at = block.next_at;
+            walking.broken_while_opening |= opening && !block.crc_holds;
+            walking.last_block_proved_whole = proved_whole;
         }
-        match kind {
+        match block.kind {
             BlockKind::Main(main) => self.main_header(main, context),
             BlockKind::HeadersEncrypted => {
                 self.not_scanned(NotScanned::Encrypted, context);
@@ -272,14 +292,16 @@ impl Entries<'_> {
             return;
         };
         walk.position = walk.position.saturating_add(1);
-        let position = walk.position;
-        self.pending.push_back(ModuleOutput::Entry(ContainerEntry {
-            name: Some(file.name.clone()),
-            compressed_size: file.data.packed_size,
-            real_size: file.data.size_passed(),
-            encrypted: file.encrypted(),
-            position,
-        }));
+        let (position, found_by) = (walk.position, walk.found_by);
+        if found_by == FoundBy::TheReference {
+            self.pending.push_back(ModuleOutput::Entry(ContainerEntry {
+                name: Some(file.name.clone()),
+                compressed_size: file.data.packed_size,
+                real_size: file.data.size_passed(),
+                encrypted: file.encrypted(),
+                position,
+            }));
+        }
         self.tested = Some(file);
     }
 
@@ -299,42 +321,65 @@ impl Entries<'_> {
             self.not_scanned(NotScanned::Encrypted, context);
             return Ok(());
         }
-        let (text, regenerable) = match comment.data.content {
+        let (text, regenerable, found_by) = match comment.data.content {
             Content::Stored => {
-                if broken_while_opening
+                let found_by = if broken_while_opening
                     || comment.refused_by_its_header
                     || !self.check_holds(comment)?
                 {
                     self.not_scanned(NotScanned::Damaged, context);
-                    return Ok(());
-                }
-                let stored_length = self
-                    .object
-                    .length()
-                    .saturating_sub(comment.data.at)
-                    .min(comment.data.length_stored().min(LARGEST_COMMENT_READ));
-                let Some(stored) = self.object.window(comment.data.at, stored_length) else {
+                    if context.unproved_extra_content() == UnprovedExtraContent::LeftOut {
+                        return Ok(());
+                    }
+                    FoundBy::DebarAlone
+                } else {
+                    self.found_by()
+                };
+                let Some(stored) = self.stored_comment(comment, found_by, context) else {
                     return Ok(());
                 };
-                let conversion = conversion_of(format, &stored)?;
-                (
-                    comment_text(conversion, &stored)?,
-                    Some((stored, conversion)),
-                )
+                let text = conversion_of(format, &stored)
+                    .and_then(|conversion| Ok((comment_text(conversion, &stored)?, conversion)));
+                let Some((text, conversion)) = contained_beyond_the_reference(
+                    found_by,
+                    text.map_err(ModuleError::Input),
+                    context,
+                )?
+                else {
+                    return Ok(());
+                };
+                (text, Some((stored, conversion)), found_by)
             }
             Content::Compressed(Decoder::Rar50(window)) => {
-                if broken_while_opening || comment.refused_by_its_header {
+                let opened_damaged = broken_while_opening || comment.refused_by_its_header;
+                if opened_damaged {
                     self.not_scanned(NotScanned::Damaged, context);
-                    return Ok(());
+                    if context.unproved_extra_content() == UnprovedExtraContent::LeftOut {
+                        return Ok(());
+                    }
                 }
-                match self.decoded_comment_text(comment, window, context)? {
-                    Ok(text) => (text, None),
-                    Err(limits) => {
+                let found_by = if opened_damaged {
+                    FoundBy::DebarAlone
+                } else {
+                    self.found_by()
+                };
+                let decoded = self.decoded_comment_text(comment, window, found_by, context);
+                match contained_beyond_the_reference(found_by, decoded, context)? {
+                    Some(CommentDecoded::Whole(text)) => (text, None, found_by),
+                    Some(CommentDecoded::FailingItsCheck(text)) => {
+                        self.not_scanned(NotScanned::Damaged, context);
+                        if context.unproved_extra_content() == UnprovedExtraContent::LeftOut {
+                            return Ok(());
+                        }
+                        (text, None, FoundBy::DebarAlone)
+                    }
+                    Some(CommentDecoded::NotDecoded(limits)) => {
                         for limit in limits {
-                            context.reached_silently(limit);
+                            context.reached_silently_where_found(found_by, limit);
                         }
                         return Ok(());
                     }
+                    None => return Ok(()),
                 }
             }
             Content::Compressed(_) | Content::Refused => {
@@ -343,43 +388,79 @@ impl Entries<'_> {
             }
         };
         let length = u64::try_from(text.len()).unwrap_or(u64::MAX);
-        let bytes = match regenerable {
-            _ if length <= context.room_to_produce_a_part() => PartBytes::Produced(text),
-            Some((stored, conversion)) => PartBytes::Regenerable(Box::new(
-                RegeneratedCommentText::new(stored, conversion, length),
-            )),
-            None => match kept_in_the_store(&text, context)? {
-                Some(kept) => PartBytes::Kept(kept),
-                None => return Ok(()),
-            },
+        let bytes = match (found_by, regenerable) {
+            (FoundBy::TheReference, _) if length <= context.room_to_produce_a_part() => {
+                PartBytes::Produced(text)
+            }
+            (FoundBy::TheReference | FoundBy::DebarAlone, Some((stored, conversion))) => {
+                PartBytes::Regenerable(Box::new(RegeneratedCommentText::new(
+                    stored, conversion, length,
+                )))
+            }
+            (FoundBy::TheReference | FoundBy::DebarAlone, None) => {
+                match kept_in_the_store(&text, found_by, context)? {
+                    Some(kept) => PartBytes::Kept(kept),
+                    None => return Ok(()),
+                }
+            }
         };
         self.pending.push_back(ModuleOutput::Part(Part {
             bytes,
-            role: PartRole::Child { kind: None },
+            role: PartRole::Child {
+                kind: None,
+                found_by,
+            },
         }));
         Ok(())
+    }
+
+    fn stored_comment(
+        &self,
+        comment: &CommentData,
+        found_by: FoundBy,
+        context: &ModuleContext,
+    ) -> Option<Object<'o>> {
+        let stored_length = self
+            .object
+            .length()
+            .saturating_sub(comment.data.at)
+            .min(comment.data.length_stored().min(LARGEST_COMMENT_READ));
+        let stored = self.object.window(comment.data.at, stored_length)?;
+        Some(match (found_by, context.work_beyond_the_reference()) {
+            (FoundBy::DebarAlone, Some(work)) => stored.read_again_and_metered_by(work),
+            (FoundBy::DebarAlone, None) | (FoundBy::TheReference, _) => stored,
+        })
     }
 
     fn decoded_comment_text(
         &self,
         comment: &CommentData,
         window: Rar5Compression,
+        found_by: FoundBy,
         context: &mut ModuleContext,
-    ) -> Result<Result<Vec<u8>, Vec<Limit>>, ModuleError> {
+    ) -> Result<CommentDecoded, ModuleError> {
         let alone = Rar5Compression {
             solid: false,
             ..window
         };
         let checked = !matches!(comment.check, CommentCheck::Unchecked);
+        let archive = match (found_by, context.work_beyond_the_reference()) {
+            (FoundBy::DebarAlone, Some(work)) => {
+                self.object.clone().read_again_and_metered_by(work)
+            }
+            (FoundBy::DebarAlone, None) | (FoundBy::TheReference, _) => self.object.clone(),
+        };
         let decoded = ArchiveDecoder::new().decoded_comment(
-            &self.object,
+            &archive,
             &comment.data,
             alone,
             checked,
             context,
         )?;
         if decoded.limits.contains(&Limit::LargestDecoderHistory) {
-            return Ok(Err(vec![Limit::LargestDecoderHistory]));
+            return Ok(CommentDecoded::NotDecoded(vec![
+                Limit::LargestDecoderHistory,
+            ]));
         }
         let holds = match (comment.check, decoded.crc) {
             (CommentCheck::Unchecked, _) => true,
@@ -390,11 +471,12 @@ impl Entries<'_> {
         match decoded.text {
             Some(text) if holds => {
                 for limit in decoded.limits {
-                    context.reached_silently(limit);
+                    context.reached_silently_where_found(found_by, limit);
                 }
-                Ok(Ok(text))
+                Ok(CommentDecoded::Whole(text))
             }
-            Some(_) | None => Ok(Err(vec![Limit::DamagedStructure])),
+            Some(text) => Ok(CommentDecoded::FailingItsCheck(text)),
+            None => Ok(CommentDecoded::NotDecoded(vec![Limit::DamagedStructure])),
         }
     }
 
@@ -414,6 +496,9 @@ impl Entries<'_> {
         context: &mut ModuleContext,
     ) -> Result<(), ModuleError> {
         let outcome = self.outcome_of(file, context)?;
+        if names_a_missing_volume_beside(file, &outcome) {
+            self.not_scanned(NotScanned::MissingVolume, context);
+        }
         self.hand_on(outcome, context);
         Ok(())
     }
@@ -423,16 +508,19 @@ impl Entries<'_> {
         file: &FileHeader,
         context: &mut ModuleContext,
     ) -> Result<EntryOutcome, ModuleError> {
+        if self.found_by() == FoundBy::DebarAlone {
+            return self.outcome_beyond_the_reference(file, context);
+        }
         if context.admit(0).is_err() {
-            return Ok(EntryOutcome::WalkEnded(None));
+            return Ok(EntryOutcome::WalkEnded);
         }
         let in_a_volume = match &self.state {
             State::Walking(walk) => walk.main.is_some_and(|main| main.volume),
             State::Unopened | State::Finished => false,
         };
-        let walk_ends_or = |outcome| {
+        let walk_ends_or = |outcome: EntryOutcome| {
             if in_a_volume && file.split_after {
-                EntryOutcome::WalkEnded(Some(NotScanned::MissingVolume))
+                EntryOutcome::SkippedWhereTheRequiredWalkEnds(outcome.not_scanned_because())
             } else {
                 outcome
             }
@@ -449,12 +537,9 @@ impl Entries<'_> {
             )));
         }
         if file.encrypted() {
-            return Ok(
-                match walk_ends_or(EntryOutcome::NotScanned(NotScanned::Encrypted)) {
-                    EntryOutcome::WalkEnded(_) => EntryOutcome::EncryptedAndWalkEnded,
-                    other => other,
-                },
-            );
+            return Ok(walk_ends_or(EntryOutcome::NotScanned(
+                NotScanned::Encrypted,
+            )));
         }
         if file.entry == EntryKind::Link {
             return Ok(EntryOutcome::NothingToScan);
@@ -462,27 +547,104 @@ impl Entries<'_> {
         if file.split_before || file.split_after {
             return Ok(EntryOutcome::NotScanned(NotScanned::MissingVolume));
         }
-        Ok(match file.data.content {
+        self.content_outcome(file, context.room_to_decode(), context)
+    }
+
+    fn outcome_beyond_the_reference(
+        &mut self,
+        file: &FileHeader,
+        context: &mut ModuleContext,
+    ) -> Result<EntryOutcome, ModuleError> {
+        match file.entry {
+            EntryKind::File => {}
+            EntryKind::Directory | EntryKind::Link => return Ok(EntryOutcome::NothingToScan),
+        }
+        if file.encrypted() {
+            return Ok(EntryOutcome::NotScanned(NotScanned::Encrypted));
+        }
+        if file.split_before || file.split_after {
+            return Ok(EntryOutcome::NotScanned(NotScanned::MissingVolume));
+        }
+        self.content_outcome(file, context.largest_file(), context)
+    }
+
+    fn content_outcome(
+        &mut self,
+        file: &FileHeader,
+        most_kept: Option<u64>,
+        context: &mut ModuleContext,
+    ) -> Result<EntryOutcome, ModuleError> {
+        let header_proved =
+            !proof_is_wanted(self.found_by(), context) || self.last_block_proved_whole();
+        let outcome = match file.data.content {
+            Content::Stored if proof_is_wanted(self.found_by(), context) => {
+                self.stored_and_proved(file)?
+            }
             Content::Stored => self.stored(file),
             Content::Compressed(Decoder::Rar50(window)) => {
-                let decoded = self.rar5.decoded(
-                    &self.object,
-                    &file.data,
-                    window,
-                    context.room_to_decode(),
-                    context,
-                )?;
-                for limit in decoded.limits {
-                    context.reached_silently(limit);
-                }
-                decoded
-                    .bytes
-                    .map_or(EntryOutcome::NothingToScan, EntryOutcome::Decoded)
+                self.decoded_file(file, window, most_kept, context)?
             }
             Content::Compressed(_) | Content::Refused => {
                 EntryOutcome::NotScanned(NotScanned::UndecodedCompression)
             }
+        };
+        Ok(if header_proved {
+            outcome
+        } else {
+            unproved_by_its_header(outcome)
         })
+    }
+
+    fn decoded_file(
+        &mut self,
+        file: &FileHeader,
+        window: Rar5Compression,
+        most_kept: Option<u64>,
+        context: &mut ModuleContext,
+    ) -> Result<EntryOutcome, ModuleError> {
+        let decoded = self.rar5.decoded(
+            &self.object,
+            &file.data,
+            window,
+            most_kept,
+            self.found_by(),
+            context,
+        )?;
+        let whole = !decoded.limits.contains(&Limit::DamagedStructure);
+        for limit in decoded.limits {
+            context.reached_silently_where_found(self.found_by(), limit);
+        }
+        let Some(bytes) = decoded.bytes else {
+            return Ok(EntryOutcome::NothingToScan);
+        };
+        let outcome = EntryOutcome::Decoded(bytes);
+        Ok(match decoded.digest {
+            Some(digest) if whole => {
+                proved_or_named(proof_of(file, digest.produced, || Ok(digest.crc))?, outcome)
+            }
+            Some(_) => proved_or_named(ExtractionProof::FailsItsCheck, outcome),
+            None => outcome,
+        })
+    }
+
+    fn stored_and_proved(&self, file: &FileHeader) -> Result<EntryOutcome, ModuleError> {
+        let outcome = self.stored(file);
+        let present = match &outcome {
+            EntryOutcome::Scanned(bytes) | EntryOutcome::CutShort(bytes) => *bytes,
+            EntryOutcome::Decoded(_)
+            | EntryOutcome::NothingToScan
+            | EntryOutcome::NotScanned(_)
+            | EntryOutcome::Unproved(..)
+            | EntryOutcome::SkippedWhereTheRequiredWalkEnds(_)
+            | EntryOutcome::WalkEnded => return Ok(outcome),
+        };
+        let proof = proof_of(file, present.length, || {
+            self.object
+                .work()
+                .charge_bytes_within_the_budget(ByteWork::Digested, present.length)?;
+            crc32_of_present(&self.object, present.offset, present.length)
+        })?;
+        Ok(proved_or_named(proof, EntryOutcome::Scanned(present)))
     }
 
     fn stored(&self, file: &FileHeader) -> EntryOutcome {
@@ -512,42 +674,112 @@ impl Entries<'_> {
             }
             EntryOutcome::Decoded(bytes) => self.pending.push_back(ModuleOutput::Part(Part {
                 bytes: PartBytes::Kept(bytes),
-                role: PartRole::Child { kind: None },
+                role: PartRole::Child {
+                    kind: None,
+                    found_by: self.found_by(),
+                },
             })),
             EntryOutcome::NothingToScan => {}
             EntryOutcome::NotScanned(reason) => self.not_scanned(reason, context),
-            EntryOutcome::EncryptedAndWalkEnded => {
-                self.not_scanned(NotScanned::Encrypted, context);
-                self.not_scanned(NotScanned::MissingVolume, context);
-                self.finish();
+            EntryOutcome::Unproved(reason, outcome) => {
+                self.not_scanned(reason, context);
+                if context.unproved_extra_content() == UnprovedExtraContent::Scanned {
+                    self.hand_on(*outcome, context);
+                }
             }
-            EntryOutcome::WalkEnded(reason) => {
+            EntryOutcome::SkippedWhereTheRequiredWalkEnds(reason) => {
                 if let Some(reason) = reason {
                     self.not_scanned(reason, context);
                 }
-                self.finish();
+                if self.walk_past_the_split_entry_is_proved(reason, context) {
+                    self.walked_beyond_the_reference(context);
+                } else {
+                    if !self.last_block_proved_whole() {
+                        self.not_scanned(NotScanned::Damaged, context);
+                    }
+                    self.finish();
+                }
             }
+            EntryOutcome::WalkEnded => self.finish(),
         }
     }
 
     fn not_scanned(&mut self, reason: NotScanned, context: &mut ModuleContext) {
-        match reason {
-            NotScanned::RefusedByALimit => {}
+        self.not_scanned_where_found(reason, self.found_by(), context);
+    }
+
+    fn not_scanned_where_found(
+        &mut self,
+        reason: NotScanned,
+        found_by: FoundBy,
+        context: &mut ModuleContext,
+    ) {
+        let limit = match reason {
+            NotScanned::RefusedByALimit => return,
             NotScanned::Encrypted => {
-                context.reached_silently(Limit::Encrypted);
-                self.pending.push_back(encrypted_fact());
+                if found_by == FoundBy::TheReference {
+                    self.pending.push_back(encrypted_fact());
+                }
+                encrypted_limit(found_by)
             }
-            NotScanned::MissingVolume => context.reached_silently(Limit::MissingVolume),
+            NotScanned::MissingVolume => Limit::MissingVolume,
             NotScanned::UndecodedCompression | NotScanned::LaterFormat => {
-                context.reached_silently(Limit::UndecodedCompression);
+                Limit::UndecodedCompression
             }
-            NotScanned::Damaged => context.reached_silently(Limit::DamagedStructure),
-            NotScanned::ServiceData(ServiceData::AlternateDataStream) => {
-                context.reached_silently(Limit::AlternateDataStream);
-            }
-            NotScanned::ServiceData(ServiceData::Other) => {
-                context.reached_silently(Limit::ServiceData);
-            }
+            NotScanned::Damaged => Limit::DamagedStructure,
+            NotScanned::Unproved => Limit::NotBuilt,
+            NotScanned::ServiceData(ServiceData::AlternateDataStream) => Limit::AlternateDataStream,
+            NotScanned::ServiceData(ServiceData::Other) => Limit::ServiceData,
+        };
+        context.reached_silently_where_found(found_by, limit);
+    }
+
+    fn walk_past_the_split_entry_is_proved(
+        &self,
+        reason: Option<NotScanned>,
+        context: &ModuleContext,
+    ) -> bool {
+        let refused_by_a_size_limit = reason == Some(NotScanned::RefusedByALimit);
+        self.last_block_proved_whole()
+            && (!refused_by_a_size_limit
+                || context.unproved_extra_content() == UnprovedExtraContent::Scanned)
+    }
+
+    const fn last_block_proved_whole(&self) -> bool {
+        match &self.state {
+            State::Walking(walk) => walk.last_block_proved_whole,
+            State::Unopened | State::Finished => false,
+        }
+    }
+
+    fn walked_beyond_the_reference(&mut self, context: &ModuleContext) {
+        if let Some(walk) = self.walk_mut() {
+            walk.found_by = FoundBy::DebarAlone;
+        }
+        self.read_beyond_the_reference(context);
+    }
+
+    fn read_beyond_the_reference(&mut self, context: &ModuleContext) {
+        if let Some(work) = context.work_beyond_the_reference() {
+            self.object = self.object.clone().read_again_and_metered_by(work);
+        }
+    }
+
+    fn ended_if_the_walk_beyond_the_reference_fails(
+        &mut self,
+        read: Result<(), ModuleError>,
+        context: &mut ModuleContext,
+    ) -> Result<(), ModuleError> {
+        if contained_beyond_the_reference(self.found_by(), read, context)?.is_none() {
+            self.finish();
+        }
+        Ok(())
+    }
+
+    fn found_by(&self) -> FoundBy {
+        match &self.state {
+            State::Walking(walk) => walk.found_by,
+            State::Unopened | State::Finished => FoundBy::TheReference,
         }
     }
 
@@ -560,7 +792,10 @@ impl Entries<'_> {
                 offset: bytes.offset,
                 length: bytes.length,
             },
-            role: PartRole::Child { kind: None },
+            role: PartRole::Child {
+                kind: None,
+                found_by: self.found_by(),
+            },
         }));
     }
 }
@@ -578,8 +813,76 @@ enum EntryOutcome {
     CutShort(Stored),
     NothingToScan,
     NotScanned(NotScanned),
-    EncryptedAndWalkEnded,
-    WalkEnded(Option<NotScanned>),
+    Unproved(NotScanned, Box<EntryOutcome>),
+    SkippedWhereTheRequiredWalkEnds(Option<NotScanned>),
+    WalkEnded,
+}
+
+fn unproved_by_its_header(outcome: EntryOutcome) -> EntryOutcome {
+    match outcome {
+        EntryOutcome::Scanned(_) | EntryOutcome::CutShort(_) | EntryOutcome::Decoded(_) => {
+            EntryOutcome::Unproved(NotScanned::Damaged, Box::new(outcome))
+        }
+        EntryOutcome::Unproved(_, scannable) => {
+            EntryOutcome::Unproved(NotScanned::Damaged, scannable)
+        }
+        EntryOutcome::NothingToScan
+        | EntryOutcome::NotScanned(_)
+        | EntryOutcome::SkippedWhereTheRequiredWalkEnds(_)
+        | EntryOutcome::WalkEnded => outcome,
+    }
+}
+
+const fn encrypted_limit(found_by: FoundBy) -> Limit {
+    match found_by {
+        FoundBy::TheReference => Limit::Encrypted,
+        FoundBy::DebarAlone => Limit::EncryptedExtraContent,
+    }
+}
+
+fn proved_or_named(proof: ExtractionProof, outcome: EntryOutcome) -> EntryOutcome {
+    match proof {
+        ExtractionProof::Holds => outcome,
+        ExtractionProof::FailsItsCheck => {
+            EntryOutcome::Unproved(NotScanned::Damaged, Box::new(outcome))
+        }
+        ExtractionProof::HasNoCheck => {
+            EntryOutcome::Unproved(NotScanned::Unproved, Box::new(outcome))
+        }
+    }
+}
+
+fn names_a_missing_volume_beside(file: &FileHeader, outcome: &EntryOutcome) -> bool {
+    let split = file.split_before || file.split_after;
+    let not_a_link = match file.entry {
+        EntryKind::File | EntryKind::Directory => true,
+        EntryKind::Link => false,
+    };
+    let not_named_otherwise = match outcome {
+        EntryOutcome::NotScanned(reason) => *reason != NotScanned::MissingVolume,
+        EntryOutcome::WalkEnded => false,
+        EntryOutcome::Scanned(_)
+        | EntryOutcome::Decoded(_)
+        | EntryOutcome::CutShort(_)
+        | EntryOutcome::Unproved(..)
+        | EntryOutcome::NothingToScan
+        | EntryOutcome::SkippedWhereTheRequiredWalkEnds(_) => true,
+    };
+    split && not_a_link && not_named_otherwise
+}
+
+impl EntryOutcome {
+    const fn not_scanned_because(&self) -> Option<NotScanned> {
+        match self {
+            Self::NotScanned(reason) | Self::Unproved(reason, _) => Some(*reason),
+            Self::SkippedWhereTheRequiredWalkEnds(reason) => *reason,
+            Self::Scanned(_)
+            | Self::Decoded(_)
+            | Self::CutShort(_)
+            | Self::NothingToScan
+            | Self::WalkEnded => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -589,6 +892,7 @@ enum NotScanned {
     MissingVolume,
     UndecodedCompression,
     Damaged,
+    Unproved,
     LaterFormat,
     ServiceData(ServiceData),
 }
@@ -602,13 +906,21 @@ const fn encrypted_fact<'o>() -> ModuleOutput<'o> {
 
 fn kept_in_the_store(
     text: &[u8],
+    found_by: FoundBy,
     context: &mut ModuleContext,
 ) -> Result<Option<Rc<dyn ObjectBytes>>, ModuleError> {
     let refused = |limit, context: &mut ModuleContext| {
-        context.reached(limit);
+        match found_by {
+            FoundBy::TheReference => context.reached(limit),
+            FoundBy::DebarAlone => context.reached_beyond_the_reference(limit),
+        }
         Ok(None)
     };
-    let mut production = match context.produce() {
+    let produced = match found_by {
+        FoundBy::TheReference => context.produce(),
+        FoundBy::DebarAlone => context.produce_beyond_the_reference(),
+    };
+    let mut production = match produced {
         Ok(production) => production,
         Err(StoreError::Refused(limit)) => return refused(limit, context),
         Err(fault) => return Err(fault.into()),
@@ -619,5 +931,272 @@ fn kept_in_the_store(
         Ok(()) => Ok(Some(kept)),
         Err(StoreError::Refused(limit)) => refused(limit, context),
         Err(fault) => Err(fault.into()),
+    }
+}
+
+enum CommentDecoded {
+    Whole(Vec<u8>),
+    FailingItsCheck(Vec<u8>),
+    NotDecoded(Vec<Limit>),
+}
+
+fn contained_beyond_the_reference<T>(
+    found_by: FoundBy,
+    read: Result<T, ModuleError>,
+    context: &mut ModuleContext,
+) -> Result<Option<T>, ModuleError> {
+    match read {
+        Ok(read) => Ok(Some(read)),
+        Err(ModuleError::Input(InputError::WorkSpent))
+            if found_by == FoundBy::DebarAlone && !context.scan_stopped() =>
+        {
+            context.reached_beyond_the_reference(Limit::AddedScanTime);
+            Ok(None)
+        }
+        Err(ModuleError::Store(StoreError::Refused(limit))) if found_by == FoundBy::DebarAlone => {
+            context.reached_beyond_the_reference(limit);
+            Ok(None)
+        }
+        Err(ModuleError::Input(failure))
+            if found_by == FoundBy::DebarAlone && failure.ends_only_the_object_read() =>
+        {
+            context.reached_beyond_the_reference(Limit::ExtraContentFailed);
+            Ok(None)
+        }
+        Err(failure) => Err(failure),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+    use std::io;
+
+    use debar_image::{FoundBy, ObjectKind};
+    use debar_matching::{ScanStop, StopReason, WorkMeter};
+    use debar_platform::input::InputError;
+
+    use super::{CommentState, Entries, State, Walk, contained_beyond_the_reference};
+    use crate::context::{ContextOfTheObject, ModuleContext, WorkBeyondTheReference};
+    use crate::held_bytes::ProducedBytesHeld;
+    use crate::limits::{Limit, Reached, Room};
+    use crate::module::ModuleError;
+    use crate::object::Object;
+    use crate::rar::headers::Format;
+    use crate::rar::rar5_files::ArchiveDecoder;
+
+    fn context(held: &ProducedBytesHeld) -> ModuleContext<'_> {
+        ModuleContext::new(
+            ContextOfTheObject {
+                room: Room {
+                    scan_time_spent: false,
+                    largest_file: None,
+                    scan_bytes_left: None,
+                    files_left: None,
+                },
+                room_to_produce: 0,
+                most_files: None,
+                deepest_level: 16,
+                most_decoded_script_bytes: None,
+                largest_page_normalised: None,
+                largest_page_without_tags: None,
+                largest_text_normalised: None,
+                largest_vba_module: None,
+                deepest_rtf_object_data: crate::DEFAULT_DEEPEST_RTF_OBJECT_DATA,
+                largest_decoder_history: 0,
+                found_inside_another: false,
+                facts_wanted: false,
+                records_wanted: false,
+                current_kind: ObjectKind::Rar,
+                text_normalised_in_pieces_of: None,
+            },
+            None,
+            WorkMeter::unlimited(),
+            held,
+            &crate::DecoderHistoryHeld::default(),
+        )
+    }
+
+    fn walking(found_by: FoundBy) -> Entries<'static> {
+        Entries {
+            object: Object::held(Vec::new(), WorkMeter::unlimited()),
+            state: State::Walking(Walk {
+                format: Format::Rar5,
+                at: 0,
+                main: None,
+                comment: CommentState::StillLooking,
+                position: 0,
+                broken_while_opening: false,
+                last_block_proved_whole: false,
+                found_by,
+            }),
+            pending: VecDeque::new(),
+            tested: None,
+            awaiting_a_part: false,
+            rar5: ArchiveDecoder::new(),
+        }
+    }
+
+    fn read_past_the_end() -> Result<(), ModuleError> {
+        Err(ModuleError::Input(InputError::BeyondTheEnd {
+            offset: 8,
+            wanted: 4,
+            length: 10,
+        }))
+    }
+
+    fn unreadable() -> Result<(), ModuleError> {
+        Err(ModuleError::Input(InputError::Unreadable {
+            offset: 0,
+            reason: io::Error::other("the fault this test injects"),
+        }))
+    }
+
+    #[test]
+    fn a_read_past_the_object_s_end_on_the_walk_beyond_the_reference_ends_only_that_walk() {
+        let held = ProducedBytesHeld::default();
+        let mut context = context(&held);
+        let mut beyond = walking(FoundBy::DebarAlone);
+
+        let ended =
+            beyond.ended_if_the_walk_beyond_the_reference_fails(read_past_the_end(), &mut context);
+
+        assert!(ended.is_ok());
+        assert!(matches!(beyond.state, State::Finished));
+        assert_eq!(
+            context.into_refusals(),
+            [Reached::BeyondTheReference(Limit::ExtraContentFailed)]
+        );
+    }
+
+    #[test]
+    fn an_unreadable_file_on_the_walk_beyond_the_reference_fails_the_module() {
+        let held = ProducedBytesHeld::default();
+        let mut context = context(&held);
+        let mut beyond = walking(FoundBy::DebarAlone);
+
+        let ended = beyond.ended_if_the_walk_beyond_the_reference_fails(unreadable(), &mut context);
+
+        assert!(matches!(
+            ended,
+            Err(ModuleError::Input(InputError::Unreadable { .. }))
+        ));
+        assert_eq!(context.into_refusals(), Vec::<Reached>::new());
+    }
+
+    #[test]
+    fn a_read_failing_on_the_reference_walk_fails_the_module() {
+        let held = ProducedBytesHeld::default();
+        let mut context = context(&held);
+        let mut required = walking(FoundBy::TheReference);
+
+        let ended =
+            required.ended_if_the_walk_beyond_the_reference_fails(unreadable(), &mut context);
+
+        assert!(matches!(
+            ended,
+            Err(ModuleError::Input(InputError::Unreadable { .. }))
+        ));
+        assert_eq!(context.into_refusals(), Vec::<Reached>::new());
+    }
+
+    #[test]
+    fn each_item_is_contained_by_its_own_provenance() {
+        let held = ProducedBytesHeld::default();
+        let mut context = context(&held);
+
+        let comment_only_debar_finds =
+            contained_beyond_the_reference(FoundBy::DebarAlone, read_past_the_end(), &mut context);
+        let spent = contained_beyond_the_reference(
+            FoundBy::DebarAlone,
+            Err::<(), _>(ModuleError::Input(InputError::WorkSpent)),
+            &mut context,
+        );
+        let comment_the_reference_reads =
+            contained_beyond_the_reference(FoundBy::TheReference, unreadable(), &mut context);
+
+        assert!(matches!(comment_only_debar_finds, Ok(None)));
+        assert!(matches!(spent, Ok(None)));
+        assert!(matches!(
+            comment_the_reference_reads,
+            Err(ModuleError::Input(InputError::Unreadable { .. }))
+        ));
+        assert_eq!(
+            context.into_refusals(),
+            [
+                Reached::BeyondTheReference(Limit::ExtraContentFailed),
+                Reached::BeyondTheReference(Limit::AddedScanTime)
+            ]
+        );
+    }
+
+    struct ExtraWork(WorkMeter);
+
+    impl WorkBeyondTheReference for ExtraWork {
+        fn meter(&self) -> WorkMeter {
+            self.0.clone()
+        }
+    }
+
+    const MARKER_PAST_THE_REFERENCE_S_SEARCH: usize = 2 * 1024 * 1024 - 10;
+
+    fn carrier_with_a_late_rar5_marker(marker_kind: u8) -> Vec<u8> {
+        let mut bytes = vec![b'x'; MARKER_PAST_THE_REFERENCE_S_SEARCH];
+        bytes.extend_from_slice(b"Rar!\x1a\x07");
+        bytes.extend_from_slice(&[marker_kind, 0]);
+        bytes.resize(MARKER_PAST_THE_REFERENCE_S_SEARCH + 64, 0);
+        bytes
+    }
+
+    fn work_of_the_marker_search() -> u64 {
+        let held = ProducedBytesHeld::default();
+        let mut context = context(&held);
+        let meter = WorkMeter::unlimited();
+        let not_a_marker = carrier_with_a_late_rar5_marker(9);
+        let mut entries = Entries::new(Object::held(not_a_marker, meter.clone()));
+        entries.open(&mut context).unwrap();
+        meter.spent().saturating_add(1)
+    }
+
+    #[test]
+    fn a_rar5_marker_past_the_reference_s_search_is_checked_on_the_extra_meter() {
+        let held = ProducedBytesHeld::default();
+        let extra = ExtraWork(WorkMeter::unlimited());
+        let mut context = context(&held).metering_work_beyond_the_reference_by(&extra);
+        let required = WorkMeter::allowing(work_of_the_marker_search());
+        let mut entries = Entries::new(Object::held(carrier_with_a_late_rar5_marker(1), required));
+
+        let opened = entries.open(&mut context);
+
+        assert!(opened.is_ok(), "{opened:?}");
+        assert!(matches!(
+            entries.state,
+            State::Walking(Walk {
+                format: Format::Rar5,
+                found_by: FoundBy::DebarAlone,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn a_shutdown_seen_on_the_walk_beyond_the_reference_fails_the_module() {
+        let held = ProducedBytesHeld::default();
+        let stop = ScanStop::new();
+        stop.request(StopReason::ShuttingDown);
+        let extra = ExtraWork(WorkMeter::stopped_by(None, Some(stop)));
+        let mut context = context(&held).metering_work_beyond_the_reference_by(&extra);
+
+        let stopped = contained_beyond_the_reference(
+            FoundBy::DebarAlone,
+            Err::<(), _>(ModuleError::Input(InputError::WorkSpent)),
+            &mut context,
+        );
+
+        assert!(matches!(
+            stopped,
+            Err(ModuleError::Input(InputError::WorkSpent))
+        ));
+        assert_eq!(context.into_refusals(), Vec::<Reached>::new());
     }
 }

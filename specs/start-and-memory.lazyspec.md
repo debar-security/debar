@@ -61,3 +61,4 @@ How soon Debar is ready to scan and how much memory it holds, with every pinned 
 - Opening a page from the spill counts against the time limit (`setting-bounds`), so when the scan holding none spills, and only then, it can stop on that limit sooner, seeing alike up to the stop.
 - Known exception, a defect (#92): an OLE2 whose VBA `dir` stream cannot be held leaves out its VBA project text; it names the held-bytes limit, and the scan holding none may end on that limit where the other completes.
 - Known exception, a defect (#203): content produced again is decoded again, such as a PDF stream through its filters, and that work counts against the scan's time limit, so a scan holding fewer produced bytes can stop on that limit, seeing alike up to the stop.
+- A Windows executable its signature trusts holding produced bytes without bound is trusted holding none.

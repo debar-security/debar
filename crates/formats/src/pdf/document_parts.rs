@@ -1,3 +1,4 @@
+use debar_image::FoundBy;
 use debar_platform::input::ObjectBytes;
 
 use crate::context::{ModuleContext, PartOutcome};
@@ -215,7 +216,10 @@ fn refused(context: &ModuleContext) -> bool {
 fn child(bytes: PartBytes<'_>) -> ModuleOutput<'_> {
     ModuleOutput::Part(Part {
         bytes,
-        role: PartRole::Child { kind: None },
+        role: PartRole::Child {
+            kind: None,
+            found_by: FoundBy::TheReference,
+        },
     })
 }
 

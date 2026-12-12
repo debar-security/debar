@@ -97,6 +97,8 @@ An error travels to the layer that can report it. None is swallowed, replaced by
 
 The same file, databases and settings give the same result on every run and every supported platform. Time, randomness and thread scheduling never change a verdict.
 
+Except that, by default, a Windows executable's signing certificates are judged at the time of the scan, as the reference judges them, so a signer's expiry can change a verdict over time; setting `matching.certificate-validity-time` to a fixed moment makes the result reproducible.
+
 ## 17. State, Not Journey
 
 Code, tests, specifications and names say what the system is now, not how it got here.

@@ -44,8 +44,8 @@ use debar_platform::threads::{ThreadCount, each_in_parallel};
 use debar_scan::{
     Completion, FinishedObject, FormatModules, Limit, NotScannedRecords, ObjectBytes,
     ObjectObserver, ProcessSpill, ScanFailure, ScanReport, ScanSettings, ScanTime, Shortage, Sight,
-    SpillOfTheProcess, StoreFault, Unobserved, Verdict, WhatWasNotScanned, matched_content, scan,
-    scan_with_modules,
+    SpillOfTheProcess, StoreFault, Unobserved, UnprovedExtraContent, Verdict, WhatWasNotScanned,
+    matched_content, scan, scan_with_modules,
 };
 use flate2::write::{DeflateEncoder, GzEncoder, ZlibEncoder};
 use flate2::{Compression, Crc};
@@ -116,6 +116,7 @@ fn builder_typing(magic: &[u8], kind: ObjectKind) -> ImageBuilder {
     builder.set_typing(TypingRules {
         prefix_length: 1024,
         recognition_group: None,
+        entries_beyond_the_reference: 0,
         text_bytes: ByteSet::of(0x09..=u8::MAX),
         wide_text_retry: None,
         most_found_at_offsets: 0,
@@ -1391,6 +1392,7 @@ fn a_comparison_report_spills_into_the_spill_its_caller_gives() {
             &report,
             None,
             &settings,
+            UnprovedExtraContent::LeftOut,
             &EffectiveSettings::defaults()
                 .command_settings()
                 .mapping_rules(),
@@ -2220,6 +2222,7 @@ fn recognising_image_typing_as(
     builder.set_typing(TypingRules {
         prefix_length: 1024,
         recognition_group: Some(RECOGNITION),
+        entries_beyond_the_reference: 0,
         text_bytes: ByteSet::of(0x09..=u8::MAX),
         wide_text_retry: None,
         most_found_at_offsets: 0,
@@ -3481,6 +3484,7 @@ fn second_pass_route(
             every_match: true,
             largest_object_for_regular_expressions: None,
             most_files: None,
+            most_extra_files: None,
         },
         object_length: u64::try_from(object.len()).unwrap(),
         context: ObjectContext::TOP_LEVEL,
@@ -5249,6 +5253,7 @@ fn rtf_image() -> Vec<u8> {
     builder.set_typing(TypingRules {
         prefix_length: 1024,
         recognition_group: None,
+        entries_beyond_the_reference: 0,
         text_bytes: ByteSet::of(0x20..=0x7e),
         wide_text_retry: None,
         most_found_at_offsets: 10,
@@ -5650,6 +5655,62 @@ fn memory_waiting_candidates_bounds_the_candidates_kept_waiting_for_bytes_far_ah
     );
 }
 
+fn produced_and_spilling_nothing(memory: &str) -> ScanSettings<'static> {
+    settings(&[
+        ("memory.produced-bytes", memory.to_owned()),
+        ("spill.space", "0B".to_owned()),
+    ])
+}
+
+fn padded_to(length: usize, ending: &[u8]) -> Vec<u8> {
+    let mut contents = Vec::with_capacity(length);
+    let mut line = 0u32;
+    while contents.len() + ending.len() < length {
+        contents.extend_from_slice(format!("pad {line} of a member\n").as_bytes());
+        line += 1;
+    }
+    contents.extend_from_slice(ending);
+    contents
+}
+
+#[test]
+fn a_gzip_member_within_memory_produced_bytes_is_scanned_whole_with_no_spill_space() {
+    let image = compressed_image();
+    let image = Image::open(&image).unwrap();
+    let file = gzip_file(&padded_to(768 * 1024, b"MEMBER-END-MARK\n"));
+
+    let report = scan(
+        &image,
+        &Held(&file),
+        &produced_and_spilling_nothing("1MiB"),
+        &mut Unobserved,
+    );
+
+    assert_eq!(complete(report), [IN_A_MEMBER]);
+}
+
+#[test]
+fn a_page_in_a_zip_member_is_normalised_within_memory_produced_bytes_with_no_spill_space() {
+    let mut builder = compressed_image_builder();
+    builder.add_type_magic(MagicTable::Files, 0, b"<html>", ObjectKind::Html);
+    describe(&mut builder, ObjectKind::Html, vec![RAW]);
+    add_body(&mut builder, RAW, WITHOUT_TAGS, b"alpha beta");
+    let image = builder.finish().unwrap();
+    let image = Image::open(&image).unwrap();
+    let mut page = b"<html>".to_vec();
+    page.extend_from_slice(&padded_to(1536 * 1024, PAGE));
+    let file = zip_file_with_a_member_sized_only_in_its_central_directory("page.html", &page);
+
+    let report = scan(
+        &image,
+        &Held(&file),
+        &produced_and_spilling_nothing("2MiB"),
+        &mut Unobserved,
+    );
+
+    assert_eq!(complete(report), [WITHOUT_TAGS]);
+}
+
 const TYPE_RECOGNITION: SignatureGroup = SignatureGroup(7);
 const ACTED_ON_MARK: &[u8] = b"QSFXMARK";
 const BINARY_MAGIC: &[u8] = b"BIN!";
@@ -5668,6 +5729,7 @@ fn marks_acted_on_at_offsets_builder() -> ImageBuilder {
         text_bytes: ByteSet::of(0x20..=0x7e),
         wide_text_retry: None,
         most_found_at_offsets: 1,
+        entries_beyond_the_reference: 0,
     });
     builder.add_type_magic(MagicTable::Files, 0, BINARY_MAGIC, ObjectKind::BinaryData);
     builder.describe_object_kind(
@@ -5770,6 +5832,7 @@ fn recognised_last_by_a_kind_that_always_replaces_image() -> Vec<u8> {
     builder.set_typing(TypingRules {
         prefix_length: 32,
         recognition_group: Some(TYPE_RECOGNITION),
+        entries_beyond_the_reference: 0,
         text_bytes: ByteSet::of(0x20..=0x7e),
         wide_text_retry: None,
         most_found_at_offsets: 1,

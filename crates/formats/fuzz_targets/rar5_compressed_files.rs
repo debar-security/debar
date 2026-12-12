@@ -8,7 +8,7 @@ use cap::Cap;
 use debar_formats::{
     ByteStore, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA, DecoderHistoryHeld,
     FormatModule, ModuleContext, ModuleOutput, Object, PartBytes, ProducedBytesHeld, Production,
-    RAR_ARCHIVES, Room, StoreError,
+    RAR_ARCHIVES, Room, StoreError, StoreFault,
 };
 use debar_image::ObjectKind;
 use debar_matching::WorkMeter;
@@ -57,6 +57,10 @@ impl Production for Kept {
 
     fn length(&self) -> u64 {
         self.0.as_slice().length()
+    }
+
+    fn kept_whole(&self) -> Result<(), &StoreFault> {
+        Ok(())
     }
 
     fn finished(self: Box<Self>) -> Rc<dyn ObjectBytes> {

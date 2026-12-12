@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod anchor_steering;
 mod backtracking_program;
 mod builder;
 mod byte_rarity;
@@ -24,6 +25,7 @@ mod pattern_group;
 mod pattern_program;
 mod plug_in_subsignatures;
 mod record_codec;
+mod seconds_since_the_epoch;
 mod selection_filters;
 mod signature_programs;
 mod type_magic;
@@ -78,7 +80,7 @@ pub use model::{
 pub use names::NameId;
 pub use object_kind::ObjectKind;
 pub use object_kinds::{
-    EmbeddedObject, FoundAtAnOffset, Hosts, KindDescription, KindView, KindsMalformed,
+    EmbeddedObject, FoundAtAnOffset, FoundBy, Hosts, KindDescription, KindView, KindsMalformed,
     KindsNotBuilt, ObjectKinds, OffsetAction, OwnBytes, RecognitionRank, TextNormalisation,
     TypingRules, WideTextRetry,
 };
@@ -97,6 +99,7 @@ pub use plug_in_subsignatures::{
     PlugInsNotBuilt, RecordedForm,
 };
 pub use record_codec::RecordMalformed;
+pub use seconds_since_the_epoch::{CivilTime, SecondsSinceTheEpoch};
 pub use selection_filters::{FiltersMalformed, SelectionFilter};
 pub use signature_programs::{
     Argument, ArgumentRange, Arguments, Arithmetic, BodyView, Comparison,

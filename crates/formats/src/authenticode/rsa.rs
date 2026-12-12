@@ -1,0 +1,223 @@
+use debar_matching::{ByteWork, WorkMeter};
+use debar_platform::input::InputError;
+use num_bigint::BigUint;
+
+use crate::authenticode::algorithms::DigestAlgorithm;
+use crate::authenticode::certificates::LONGEST_MODULUS;
+
+const SHORTEST_PADDED_BLOCK: usize = 11;
+const LEAST_PADDING: usize = 8;
+const BLOCK_TYPE_ONE: u8 = 0x01;
+const PADDING: u8 = 0xff;
+const SEQUENCE: u8 = 0x30;
+const OCTET_STRING: u8 = 0x04;
+const MODULAR_STEPS_PER_EXPONENT_BIT: u64 = 2;
+const MODULUS_BYTES_PER_DIGESTED_BYTE: u64 = 32;
+const SMALLEST_EXPONENT: u8 = 3;
+const LONGEST_EXPONENT: usize = 4;
+
+const SHA1_IDENTIFIER: [u8; 9] = [0x06, 0x05, 0x2b, 0x0e, 0x03, 0x02, 0x1a, 0x05, 0x00];
+const MD5_IDENTIFIER: [u8; 12] = [
+    0x06, 0x08, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x02, 0x05, 0x05, 0x00,
+];
+const SHA256_IDENTIFIER: [u8; 13] = [
+    0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01, 0x05, 0x00,
+];
+const SHA384_IDENTIFIER: [u8; 13] = [
+    0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x02, 0x05, 0x00,
+];
+const SHA512_IDENTIFIER: [u8; 13] = [
+    0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x03, 0x05, 0x00,
+];
+
+pub struct PublicKey<'k> {
+    pub modulus: &'k [u8],
+    pub exponent: &'k [u8],
+}
+
+pub fn signature_verifies(
+    key: &PublicKey<'_>,
+    signature: &[u8],
+    algorithm: DigestAlgorithm,
+    digest: &[u8],
+    work: &WorkMeter,
+) -> Result<bool, InputError> {
+    let modulus = without_leading_zeros(key.modulus);
+    let signature = without_leading_zeros(signature);
+    let exponent = without_leading_zeros(key.exponent);
+    if !within_the_widest_key(modulus, exponent) {
+        return Ok(false);
+    }
+    if modulus.len().abs_diff(signature.len()) > 1 || modulus.is_empty() {
+        return Ok(false);
+    }
+    if exponent.len() < 2
+        && exponent
+            .first()
+            .is_none_or(|byte| *byte < SMALLEST_EXPONENT)
+    {
+        return Ok(false);
+    }
+    if signature.len() > modulus.len() || (signature.len() == modulus.len() && signature >= modulus)
+    {
+        return Ok(false);
+    }
+    work.charge_bytes_within_the_budget(
+        ByteWork::Digested,
+        exponentiation_cost(modulus.len(), exponent.len()),
+    )?;
+    let recovered = BigUint::from_bytes_be(signature).modpow(
+        &BigUint::from_bytes_be(exponent),
+        &BigUint::from_bytes_be(modulus),
+    );
+    let recovered = if recovered.bits() == 0 {
+        Vec::new()
+    } else {
+        recovered.to_bytes_be()
+    };
+    Ok(padded_payload(&recovered, modulus.len())
+        .is_some_and(|payload| digest_info_holds(payload, algorithm, digest)))
+}
+
+fn within_the_widest_key(modulus: &[u8], exponent: &[u8]) -> bool {
+    u64::try_from(modulus.len()).is_ok_and(|length| length < LONGEST_MODULUS)
+        && exponent.len() <= LONGEST_EXPONENT
+}
+
+fn exponentiation_cost(modulus_bytes: usize, exponent_bytes: usize) -> u64 {
+    let modulus_bytes = u64::try_from(modulus_bytes).unwrap_or(u64::MAX);
+    let exponent_bits = u64::try_from(exponent_bytes)
+        .unwrap_or(u64::MAX)
+        .saturating_mul(8);
+    exponent_bits
+        .saturating_mul(MODULAR_STEPS_PER_EXPONENT_BIT)
+        .saturating_mul(modulus_bytes)
+        .saturating_mul(modulus_bytes)
+        / MODULUS_BYTES_PER_DIGESTED_BYTE
+}
+
+fn padded_payload(recovered: &[u8], key_length: usize) -> Option<&[u8]> {
+    if key_length < SHORTEST_PADDED_BLOCK {
+        return None;
+    }
+    let block = if key_length == recovered.len() {
+        let (first, rest) = recovered.split_first()?;
+        if *first != 0 {
+            return None;
+        }
+        rest
+    } else {
+        recovered
+    };
+    if key_length != block.len().checked_add(1)? {
+        return None;
+    }
+    let (block_type, padded) = block.split_first()?;
+    if *block_type != BLOCK_TYPE_ONE {
+        return None;
+    }
+    let padding = padded.iter().position(|byte| *byte != PADDING)?;
+    if padded.get(padding) != Some(&0) || padding < LEAST_PADDING {
+        return None;
+    }
+    padded.get(padding.checked_add(1)?..)
+}
+
+fn digest_info_holds(payload: &[u8], algorithm: DigestAlgorithm, digest: &[u8]) -> bool {
+    let digest_length = algorithm.length();
+    if payload.len() <= digest_length {
+        return false;
+    }
+    let length_byte = |at: usize| payload.get(at).map(|byte| usize::from(*byte));
+    if payload.first() != Some(&SEQUENCE)
+        || length_byte(1) != payload.len().checked_sub(2)
+        || payload.get(2) != Some(&SEQUENCE)
+    {
+        return false;
+    }
+    let Some(identifier_length) = length_byte(3) else {
+        return false;
+    };
+    let Some(after_identifier) = 4usize.checked_add(identifier_length) else {
+        return false;
+    };
+    let Some(identifier) = payload.get(4..after_identifier) else {
+        return false;
+    };
+    let expected: &[u8] = match (identifier_length, algorithm) {
+        (9, DigestAlgorithm::Sha1) => &SHA1_IDENTIFIER,
+        (12, DigestAlgorithm::Md5) => &MD5_IDENTIFIER,
+        (13, DigestAlgorithm::Sha256) => &SHA256_IDENTIFIER,
+        (13, DigestAlgorithm::Sha384) => &SHA384_IDENTIFIER,
+        (13, DigestAlgorithm::Sha512) => &SHA512_IDENTIFIER,
+        _ => return false,
+    };
+    if identifier != expected {
+        return false;
+    }
+    payload.get(after_identifier) == Some(&OCTET_STRING)
+        && length_byte(after_identifier.saturating_add(1)) == Some(digest_length)
+        && payload.get(after_identifier.saturating_add(2)..) == Some(digest)
+}
+
+fn without_leading_zeros(number: &[u8]) -> &[u8] {
+    let first_significant = number
+        .iter()
+        .position(|byte| *byte != 0)
+        .unwrap_or(number.len());
+    number.get(first_significant..).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use debar_matching::WorkMeter;
+
+    use super::{PublicKey, signature_verifies};
+    use crate::authenticode::algorithms::DigestAlgorithm;
+
+    fn work_to_verify(modulus_bytes: usize, exponent: &[u8]) -> u64 {
+        let mut modulus = vec![0xff; modulus_bytes];
+        if let Some(last) = modulus.last_mut() {
+            *last = 0xfd;
+        }
+        let signature = vec![0x01; modulus_bytes];
+        let work = WorkMeter::unlimited();
+        let verified = signature_verifies(
+            &PublicKey {
+                modulus: &modulus,
+                exponent,
+            },
+            &signature,
+            DigestAlgorithm::Sha256,
+            &[0; 32],
+            &work,
+        )
+        .unwrap();
+        assert!(!verified);
+        work.spent()
+    }
+
+    #[test]
+    fn a_key_past_4096_bits_or_a_32_bit_exponent_is_refused_before_any_arithmetic() {
+        assert!(
+            work_to_verify(512, &[0x01, 0x00, 0x01]) > 0,
+            "a 4096-bit key is worked through"
+        );
+        assert!(
+            work_to_verify(512, &[0xff, 0xff, 0xff, 0xff]) > 0,
+            "a 32-bit exponent is worked through"
+        );
+        assert_eq!(
+            work_to_verify(513, &[0x01, 0x00, 0x01]),
+            0,
+            "a 4104-bit key"
+        );
+        assert_eq!(
+            work_to_verify(512, &[0x01, 0x00, 0x00, 0x00, 0x01]),
+            0,
+            "a 33-bit exponent"
+        );
+    }
+}

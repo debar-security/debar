@@ -29,6 +29,10 @@ impl Evidence {
         self.alerts.extend(child.alerts);
     }
 
+    pub(crate) fn alerts_recorded(&self) -> usize {
+        self.alerts.len()
+    }
+
     pub(crate) fn clear(&mut self) {
         self.alerts.clear();
     }
