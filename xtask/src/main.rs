@@ -22,7 +22,7 @@ use xtask::lint_tables::{
 use xtask::reference_mentions::mentions;
 use xtask::requirements::{TextFile, is_married_test, is_specification, requirement_findings};
 use xtask::semantic_version::{
-    LibraryVersion, ReleaseCheck, Revisions, release_check, semantic_version_baseline,
+    LibraryVersion, RELEASE_TAG_PREFIX, ReleaseCheck, last_release, release_check,
 };
 use xtask::setting_defaults::SETTINGS_TABLE;
 use xtask::task_outcome::{TaskError, TaskReport};
@@ -54,7 +54,6 @@ const FUZZ_CORPUS_DIRECTORY: &str = "corpus";
 const FUZZ_SEEDS_DIRECTORY: &str = "seeds";
 const THE_LIBRARY: &str = "debar";
 const THE_LIBRARY_MANIFEST: &str = "crates/interfaces/Cargo.toml";
-const MAIN_BRANCH: &str = "origin/main";
 const RELEASE_TARGETS: [&str; 2] = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"];
 
 #[derive(Clone, Copy)]
@@ -276,7 +275,7 @@ fn run_board_task(name: &str, task: BoardTask, arguments: &[String]) -> ExitCode
 fn usage() -> Failure {
     let checks: Vec<&str> = EVERY_CHANGE.iter().map(|check| check.name()).collect();
     Failure(format!(
-        "usage: cargo xtask <task>\n  check          run every check below\n  {}\n  miri           run the platform crate's tests, and the held image's, under Miri\n  fuzz [SECONDS] run every fuzz target for SECONDS each (default {FUZZ_SECONDS_PER_TARGET})\n  release-check  fail while architecture-overview/ROADMAP.md lists a borrowed piece\n{BOARD_TASK_USAGE}",
+        "usage: cargo xtask <task>\n  check          run every check below\n  {}\n  miri           run the platform crate's tests, and the held image's, under Miri\n  fuzz [SECONDS] run every fuzz target for SECONDS each (default {FUZZ_SECONDS_PER_TARGET})\n  release-check  fail while architecture-overview/ROADMAP.md lists a borrowed piece, or debar's version is wrong for what changed since the previous release\n{BOARD_TASK_USAGE}",
         checks.join("\n  ")
     ))
 }
@@ -401,7 +400,7 @@ fn run_fuzz_targets(root: &Path, seconds: u32) -> Result<(), Failure> {
 
 fn check_release(root: &Path) -> Result<(), Failure> {
     release_blockers(&read_text(root, ROADMAP)?)?;
-    Ok(())
+    check_semantic_version(root)
 }
 
 fn check_dependencies(root: &Path) -> Result<(), Failure> {
@@ -760,15 +759,28 @@ fn read_file(path: &Path) -> Result<String, Failure> {
 }
 
 fn check_semantic_version(root: &Path) -> Result<(), Failure> {
-    let optional = |revision: &str| git_revision(root, revision).ok();
-    let baseline = semantic_version_baseline(Revisions {
-        head: git_revision(root, "HEAD")?,
-        main: optional(MAIN_BRANCH),
-        merge_base: command_output(root, "git", &["merge-base", "HEAD", MAIN_BRANCH])
-            .ok()
-            .map(|merge_base| merge_base.trim().to_owned()),
-        first_parent: optional("HEAD^1"),
-    })?;
+    let release_tags = |selection: &str| {
+        command_output(
+            root,
+            "git",
+            &[
+                "tag",
+                "--list",
+                &format!("{RELEASE_TAG_PREFIX}*"),
+                selection,
+                "HEAD",
+            ],
+        )
+        .map(|listing| listing.lines().map(str::to_owned).collect::<Vec<_>>())
+    };
+    let Some(release) = last_release(&release_tags("--merged")?, &release_tags("--points-at")?)
+    else {
+        println!(
+            "no release of {THE_LIBRARY} published before HEAD; nothing to compare its public interface with"
+        );
+        return Ok(());
+    };
+    let baseline = git_revision(root, &format!("{}^{{commit}}", release.tag))?;
     let version_then = library_version(&command_output(
         root,
         "git",
@@ -776,7 +788,8 @@ fn check_semantic_version(root: &Path) -> Result<(), Failure> {
     )?)?;
     let version_now = library_version(&std::fs::read_to_string(root.join(THE_LIBRARY_MANIFEST))?)?;
     println!(
-        "checking {THE_LIBRARY} {version_now}'s public interface against {version_then} at {baseline}"
+        "checking {THE_LIBRARY} {version_now}'s public interface against {version_then}, released as {}",
+        release.tag
     );
     let mut arguments = vec![
         "semver-checks",
