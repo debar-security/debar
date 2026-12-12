@@ -24,7 +24,7 @@ mod html;
 mod inflater;
 mod limits;
 mod little_endian;
-mod lzma2_chunks;
+mod lzma2_decoder;
 mod lzma_decoder;
 mod lzma_history;
 mod lzma_range_coder;
@@ -69,6 +69,7 @@ pub use limits::{Limit, Reached, Room};
 pub use lzma_decoder::{
     HistoryNotAllocated, LzmaBounds, LzmaDecoded, LzmaDecoder, LzmaProperties, LzmaStop,
 };
+pub use lzma2_decoder::{Lzma2Decoded, Lzma2Decoder, Lzma2Stop};
 pub use mail::{DEEPEST_MIME_NESTING, MAIL_MESSAGES, MailMessages};
 pub use mbr_partition_table::holds_an_mbr_partition_table;
 pub use module::{
