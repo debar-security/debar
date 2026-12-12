@@ -5,7 +5,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use debar_platform::filesystem::FilesystemError;
-use debar_platform::mapped_file::{MappedFile, MappingError, MappingPlace, MappingRules};
+use debar_platform::mapped_file::{
+    MappedFile, MappingError, MappingPlace, MappingRules, SharedFolder,
+};
 use debar_platform::stopwatch::Stopwatch;
 use debar_platform::threads::start_thread;
 
@@ -22,6 +24,7 @@ struct Shared {
     place: MappingPlace,
     copy_directory: PathBuf,
     largest_copied: u64,
+    image_folder: SharedFolder,
     held: Mutex<Held>,
     one_check_at_a_time: Mutex<()>,
 }
@@ -127,6 +130,7 @@ impl Image {
                 place,
                 copy_directory: command.image_copy_directory,
                 largest_copied: command.image_largest_copied,
+                image_folder: command.shared_image_folder,
                 held: Mutex::new(Held {
                     image: ImageState {
                         current: Arc::new(first),
@@ -149,6 +153,15 @@ impl Image {
     #[must_use]
     pub fn digest(&self) -> String {
         self.shared.held().image.current.digest().to_owned()
+    }
+
+    #[must_use]
+    pub fn mapped_from_a_shared_folder(&self) -> bool {
+        self.shared
+            .held()
+            .image
+            .current
+            .mapped_from_a_shared_folder()
     }
 
     #[must_use]
@@ -229,6 +242,7 @@ impl Shared {
             copy_directory: &self.copy_directory,
             largest_copied: self.largest_copied,
             declared_length: IMAGE_DECLARED_LENGTH,
+            shared_folder: self.image_folder,
         };
         match held_image_in(&self.place, &rules) {
             Ok(newer) => Checked::Opened(newer),

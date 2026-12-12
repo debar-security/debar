@@ -48,6 +48,8 @@ pub struct UpdateSettings {
     pub download_time: Duration,
     pub image_size: u64,
     pub keep_previous: u64,
+    pub shared_image_folder: bool,
+    pub keep_replaced_images_for: Option<Duration>,
     pub confinement_required: bool,
     pub program_proof_values: u64,
     pub program_proof_steps: u64,
@@ -88,7 +90,7 @@ impl fmt::Display for AfterPublishing {
             ),
             Self::EarlierGenerationsNotRemoved(error) => write!(
                 formatter,
-                "the generations past update.keep-previous could not be removed: {error}"
+                "the generations update.keep-previous and update.keep-replaced-images-for no longer keep could not be removed: {error}"
             ),
             Self::StagingNotRemoved(error) => {
                 write!(
@@ -146,11 +148,8 @@ pub fn update_from_folder(
         generations.record_as_published(current.name())?;
         binding.record().map_err(UpdateError::Filesystem)?;
         sync_folder(&image_folder).map_err(UpdateError::Filesystem)?;
-        generations.keep_the_current_and_the_previous(
-            current.name(),
-            None,
-            settings.keep_previous,
-        )?;
+        let now = time_since_the_epoch().map_err(UpdateError::Clock)?;
+        generations.remove_those_no_longer_kept(current.name(), None, settings, now)?;
     }
     refuse_an_image_no_generation_accounts_for(settings, current.as_ref(), unaccounted)?;
     let staging = Staging::start(generations.root())?;
@@ -261,11 +260,17 @@ fn update_through(
         .iter()
         .any(|warning| matches!(warning, AfterPublishing::NotSyncedAfterTheRename(_)));
     if the_rename_is_durable
-        && let Err(error) = generations.keep_the_current_and_the_previous(
-            finished.name(),
-            current.map(generations::Generation::name),
-            settings.keep_previous,
-        )
+        && let Err(error) =
+            time_since_the_epoch()
+                .map_err(UpdateError::Clock)
+                .and_then(|replaced_at| {
+                    generations.remove_those_no_longer_kept(
+                        finished.name(),
+                        current.map(generations::Generation::name),
+                        settings,
+                        replaced_at,
+                    )
+                })
     {
         warnings.push(AfterPublishing::EarlierGenerationsNotRemoved(Box::new(
             error,

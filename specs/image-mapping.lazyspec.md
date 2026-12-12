@@ -8,14 +8,21 @@
 
 How Debar maps a compiled image so that no one but the operator can change or shorten the bytes it reads while it uses them.
 
-## An Image Is Mapped In Place Only From A Local Filesystem, And Otherwise From A Private Copy
+## An Image Is Mapped In Place From A Local Filesystem, And Otherwise From A Private Copy
 
 - An image on ext2, ext3 or ext4, XFS, Btrfs, F2FS, ZFS or tmpfs is mapped in place.
-- An image on any other filesystem, such as overlay, NFS, SMB, FUSE, 9p, virtiofs or vboxsf, is copied into an unnamed file in `image.copy-directory`, and the copy is mapped.
+- An image on any other filesystem, such as overlay, NFS, SMB, FUSE, 9p, virtiofs or vboxsf, is copied into an unnamed file in `image.copy-directory`, and the copy is mapped, unless it is in a shared folder written only by the updater, below.
 - `image.copy-directory` may be on any of the filesystems an image is mapped in place from, or on overlay.
 - `image.copy-directory` may be one other users can write, such as a sticky `/var/tmp`: the copy is created exclusively, unlinked, and used only once it has no links left.
 - Once copied, a change to the image or its shortening changes none of the bytes Debar reads.
 - The copy leaves no name in `image.copy-directory`.
+
+## An Image In A Shared Folder Written Only By The Updater Is Mapped In Place From A Network Filesystem
+
+- With `image.shared-folder-written-only-by-updater` on, an image on NFS, SMB, CephFS or Lustre is mapped in place, not copied, and its owner is not checked.
+- It is then said to be mapped in place from a shared folder.
+- On any other filesystem the setting changes nothing: a local one is mapped in place, and overlay, FUSE, 9p, virtiofs or vboxsf are copied first.
+- With it off, an image on a network filesystem is copied first.
 
 ## A Copied Image Is Only The Length Its Header Declares, Into A Directory With Room For It
 

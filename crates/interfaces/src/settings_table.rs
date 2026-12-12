@@ -39,6 +39,7 @@ pub const LARGEST_DOWNLOAD_SIZE: u64 = 64 << 30;
 pub const DEFAULT_DOWNLOAD_TIME_MILLISECONDS: u64 = 10 * 60 * 1000;
 pub const DEFAULT_IMAGE_SIZE: u64 = 2 << 30;
 pub const DEFAULT_KEEP_PREVIOUS: u64 = 1;
+pub const DEFAULT_KEEP_REPLACED_IMAGES_FOR_MILLISECONDS: u64 = 6 * 60 * 60 * 1000;
 pub const LARGEST_IMAGE_SIZE: u64 = 1 << 40;
 pub const DEFAULT_IMAGE_COPY_DIRECTORY: &str = debar_platform::mapped_file::DEFAULT_COPY_DIRECTORY;
 pub const DEFAULT_LARGEST_IMAGE_COPIED: u64 = debar_platform::mapped_file::DEFAULT_LARGEST_COPIED;
@@ -169,6 +170,8 @@ pub enum SettingId {
     ImageCopyDirectory,
     ImageLargestCopied,
     ImageCheckInterval,
+    SharedImageFolder,
+    KeepReplacedImagesFor,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -258,7 +261,7 @@ const SCAN_SPEED_SIZING: &str = "processor time grows in proportion to the bytes
 
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn settings_table() -> [Setting; 64] {
+pub fn settings_table() -> [Setting; 66] {
     [
         Setting {
             id: SettingId::FileSize,
@@ -1083,10 +1086,25 @@ pub fn settings_table() -> [Setting; 64] {
                 unit: "generations",
                 default: DEFAULT_KEEP_PREVIOUS,
             },
-            does: "How many earlier generations `debar update` keeps beside the current one, the newest first, as rollback targets; after each publish it removes every other generation in `update.directory`, an unpublished one left by a crash among them.",
+            does: "How many earlier generations `debar update` keeps beside the current one, the newest first, so the operator's own infrastructure can put one back at `image.path` to recover from a bad update; after each publish it removes every other generation in `update.directory`, an unpublished one left by a crash among them, unless `update.keep-replaced-images-for` still keeps it.",
             bound: Bound::Ceiling {
                 bounds: "the generations kept in `update.directory`",
                 sizing: "each generation holds its image, about 493MiB for the official databases, and the databases that changed",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::AtRestart,
+        },
+        Setting {
+            id: SettingId::KeepReplacedImagesFor,
+            scope: Scope::Update,
+            setting: "keep-replaced-images-for",
+            kind: Kind::Duration {
+                default: Amount::Bounded(DEFAULT_KEEP_REPLACED_IMAGES_FOR_MILLISECONDS),
+            },
+            does: "With `image.shared-folder-written-only-by-updater` on, how long `debar update` keeps a generation after a newer image replaced its image at `image.path`, whatever `update.keep-previous` says, so that a scanner on another host still using the replaced image is never left mapping a removed file. The default outlasts a scanner's next look for a newer image and its longest scan, and a warm serverless function that checks for a newer image as each invocation starts. `unbounded` removes nothing by time. With the setting off it has no effect, since a scanner on this host keeps a removed image whole until it lets it go.",
+            bound: Bound::Ceiling {
+                bounds: "how long a replaced image stays in a shared folder for the scanners still using it",
+                sizing: "disk: each generation kept holds its image, about 493MiB for the official databases, so at the default `update.interval` of 2 hours the default keeps about three more images; memory and processor: none",
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::AtRestart,
@@ -1192,6 +1210,16 @@ pub fn settings_table() -> [Setting; 64] {
                 bounds: "how long a running scanner goes on with an older image after a newer one is published",
                 sizing: "each look reads the identity of one file; taking a newer image holds two images until the scans on the older one end, and an image copied before it is mapped takes a second copy's room in `image.copy-directory` meanwhile",
             },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::AtRestart,
+        },
+        Setting {
+            id: SettingId::SharedImageFolder,
+            scope: Scope::Image,
+            setting: "shared-folder-written-only-by-updater",
+            kind: Kind::Switch { default: false },
+            does: "Declares that the folder holding `image.path`, and `update.directory` beside it, is a shared folder on a network filesystem (NFS, as Amazon EFS serves it, SMB, CephFS or Lustre) that only `debar update` writes, as one user, and that every other host only reads, best by mounting it read-only. On, a scanner maps an image there in place instead of copying it into `image.copy-directory`, and does not check the image's owner, since users differ between hosts; the image must still give no one write permission, and its checksums are verified as it is opened. Health and native results then say the image is mapped from a shared folder. `debar update` never changes a file it has written, and with this on it removes a replaced image only once `update.keep-replaced-images-for` has passed. Debar cannot check the declaration: another writer, or a host whose root can write the folder, could change or shorten the image while a scanner maps it. Off, an image on a network filesystem is copied before it is mapped.",
+            bound: Bound::NotABound,
             per_request: PerRequest::NotAllowed,
             applies: Applies::AtRestart,
         },

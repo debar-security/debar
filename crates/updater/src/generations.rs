@@ -1,6 +1,7 @@
 use std::fmt::Write as _;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use debar_platform::filesystem::{
     BoundedReadError, FileIdentity, folders_in, hard_link, identity_of, make_file_read_only_by_all,
@@ -26,6 +27,8 @@ const RECORD_FILE: &str = "databases.list";
 const UNKNOWN_TIME: &str = "unknown";
 const NAME_DIGITS: usize = 20;
 const PUBLISHED_SUFFIX: &str = ".published";
+const REPLACED_SUFFIX: &str = ".replaced";
+const MOST_REPLACED_MARKER_BYTES: u64 = 20;
 
 pub(crate) struct Generations {
     root: PathBuf,
@@ -114,11 +117,12 @@ impl Generations {
         sync_folder(&self.root).map_err(UpdateError::Filesystem)
     }
 
-    pub(crate) fn keep_the_current_and_the_previous(
+    pub(crate) fn remove_those_no_longer_kept(
         &self,
         current: &str,
         served_at_the_start: Option<&str>,
-        keep_previous: u64,
+        settings: &UpdateSettings,
+        now: Duration,
     ) -> Result<(), UpdateError> {
         let names = names_that_are_text_in(&self.root)?;
         let mut others: Vec<Generation> = self
@@ -128,11 +132,13 @@ impl Generations {
             .collect();
         others.sort_by(|newer, older| older.name.cmp(&newer.name));
         let was_published = |name: &str| {
-            names
-                .iter()
-                .any(|marker| marker.strip_suffix(PUBLISHED_SUFFIX) == Some(name))
+            Some(name) == served_at_the_start
+                || names
+                    .iter()
+                    .any(|marker| marker.strip_suffix(PUBLISHED_SUFFIX) == Some(name))
         };
-        let rollback_targets = served_at_the_start
+        self.forget_when_replaced(current)?;
+        let earlier_images_kept = served_at_the_start
             .filter(|served| *served != current)
             .into_iter()
             .chain(
@@ -141,25 +147,54 @@ impl Generations {
                     .map(|generation| generation.name.as_str())
                     .filter(|name| Some(*name) != served_at_the_start && was_published(name)),
             )
-            .take(usize::try_from(keep_previous).unwrap_or(usize::MAX))
+            .take(usize::try_from(settings.keep_previous).unwrap_or(usize::MAX))
             .map(str::to_owned)
             .collect::<Vec<String>>();
         for generation in others {
-            if !rollback_targets.contains(&generation.name) {
+            let still_kept = if was_published(&generation.name) {
+                let replaced_at = self.when_replaced(&generation.name, now)?;
+                earlier_images_kept.contains(&generation.name)
+                    || still_in_use_on_a_shared_folder(replaced_at, now, settings)
+            } else {
+                false
+            };
+            if !still_kept {
                 self.retire(&generation)?;
             }
         }
         Ok(())
     }
 
-    fn retire(&self, generation: &Generation) -> Result<(), UpdateError> {
-        let marker = self.published_marker(&generation.name);
-        if identity_of(&marker)
-            .map_err(UpdateError::Filesystem)?
-            .is_some()
-        {
-            remove_file(&marker).map_err(UpdateError::Filesystem)?;
+    fn when_replaced(&self, name: &str, now: Duration) -> Result<Duration, UpdateError> {
+        let marker = self.replaced_marker(name);
+        match read_file_of_at_most(&marker, MOST_REPLACED_MARKER_BYTES) {
+            Ok(text) => String::from_utf8(text)
+                .ok()
+                .and_then(|text| text.parse::<u64>().ok())
+                .map(Duration::from_secs)
+                .ok_or(UpdateError::GenerationRecordMalformed { path: marker }),
+            Err(BoundedReadError::LargerThan { .. }) => {
+                Err(UpdateError::GenerationRecordMalformed { path: marker })
+            }
+            Err(BoundedReadError::Unreadable(error))
+                if error.reason.kind() == io::ErrorKind::NotFound =>
+            {
+                write_new_read_only_file(&marker, now.as_secs().to_string().as_bytes())
+                    .map_err(UpdateError::Filesystem)?;
+                sync_folder(&self.root).map_err(UpdateError::Filesystem)?;
+                Ok(now)
+            }
+            Err(BoundedReadError::Unreadable(error)) => Err(UpdateError::Filesystem(error)),
         }
+    }
+
+    fn forget_when_replaced(&self, name: &str) -> Result<(), UpdateError> {
+        remove_if_present(&self.replaced_marker(name))
+    }
+
+    fn retire(&self, generation: &Generation) -> Result<(), UpdateError> {
+        remove_if_present(&self.published_marker(&generation.name))?;
+        remove_if_present(&self.replaced_marker(&generation.name))?;
         let retired = self.root.join(random_name(UNFINISHED_PREFIX)?);
         rename(&generation.folder, &retired).map_err(UpdateError::Filesystem)?;
         remove_folder_and_contents(&retired).map_err(UpdateError::Filesystem)
@@ -167,6 +202,10 @@ impl Generations {
 
     fn published_marker(&self, name: &str) -> PathBuf {
         self.root.join(format!("{name}{PUBLISHED_SUFFIX}"))
+    }
+
+    fn replaced_marker(&self, name: &str) -> PathBuf {
+        self.root.join(format!("{name}{REPLACED_SUFFIX}"))
     }
 
     fn next_name(&self) -> Result<String, UpdateError> {
@@ -238,6 +277,27 @@ impl Generation {
         }
         Ok(true)
     }
+}
+
+fn still_in_use_on_a_shared_folder(
+    replaced_at: Duration,
+    now: Duration,
+    settings: &UpdateSettings,
+) -> bool {
+    settings.shared_image_folder
+        && settings
+            .keep_replaced_images_for
+            .is_none_or(|kept_for| now.saturating_sub(replaced_at) < kept_for)
+}
+
+fn remove_if_present(path: &Path) -> Result<(), UpdateError> {
+    if identity_of(path)
+        .map_err(UpdateError::Filesystem)?
+        .is_some()
+    {
+        remove_file(path).map_err(UpdateError::Filesystem)?;
+    }
+    Ok(())
 }
 
 fn is_a_generation_name(name: &str) -> bool {

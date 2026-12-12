@@ -100,7 +100,10 @@ impl PerScanSettings<'_> {
                 self.scanned_on(&image, file, path, &settings)
             },
             |result| {
-                let provenance = self.provenance_of(&self.scanner.image.digest());
+                let provenance = self.provenance_of(
+                    &self.scanner.image.digest(),
+                    self.scanner.image.mapped_from_a_shared_folder(),
+                );
                 (result, provenance)
             },
             |(result, provenance)| finished(&result, &provenance),
@@ -139,12 +142,16 @@ impl PerScanSettings<'_> {
     ) -> (FileResult, Provenance) {
         let result = image
             .with_image(|opened| scan_one(opened, file, name, settings, &self.scanner.permits));
-        (result, self.provenance_of(image.digest()))
+        (
+            result,
+            self.provenance_of(image.digest(), image.mapped_from_a_shared_folder()),
+        )
     }
 
-    fn provenance_of(&self, image: &str) -> Provenance {
+    fn provenance_of(&self, image: &str, image_from_a_shared_folder: bool) -> Provenance {
         Provenance {
             image: image.to_owned(),
+            image_from_a_shared_folder,
             settings: self.settings_digest.clone(),
             confinement: confinement_in_force(),
             newer_image_refused: self.scanner.image.refusal(),
