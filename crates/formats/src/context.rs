@@ -1,13 +1,14 @@
 use std::fmt;
+use std::rc::Rc;
 
-use debar_image::ObjectKind;
-use debar_matching::WorkMeter;
+use debar_image::{FoundBy, ObjectKind, SecondsSinceTheEpoch};
+use debar_matching::{TrustingRules, WorkMeter};
 use debar_platform::input::ObjectBytes;
 
 use crate::byte_store::{ByteStore, Production, StoreError};
 use crate::decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
 use crate::decoder_history::{DecoderHistory, DecoderHistoryHeld};
-use crate::held_bytes::{ChargedRoom, HeldBytes, ProducedBytesHeld};
+use crate::held_bytes::{ChargedRoom, HeldBytes, ProducedBytesHeld, SignatureTrustMemory};
 use crate::limits::{Limit, Reached, Room};
 use crate::scan_room::ScanRoom;
 
@@ -38,8 +39,32 @@ pub struct ModuleContext<'s> {
     kept_beyond_without_a_live_room: u64,
     live_room: Option<&'s dyn ScanRoom>,
     produced_bytes_held: ProducedBytesHeld,
+    signature_trust: Option<Rc<SignatureTrust>>,
     decoder_history_held: DecoderHistoryHeld,
     store: Option<&'s dyn ByteStore>,
+    store_beyond_the_reference: Option<&'s dyn ByteStore>,
+    work_beyond_the_reference: Option<&'s dyn WorkBeyondTheReference>,
+    no_place_beyond_the_reference: Option<Limit>,
+    unproved_extra_content: UnprovedExtraContent,
+    content_being_scanned: ContentBeingScanned,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ContentBeingScanned {
+    #[default]
+    Required,
+    Extra,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum UnprovedExtraContent {
+    #[default]
+    LeftOut,
+    Scanned,
+}
+
+pub trait WorkBeyondTheReference {
+    fn meter(&self) -> WorkMeter;
 }
 
 impl fmt::Debug for ModuleContext<'_> {
@@ -50,8 +75,17 @@ impl fmt::Debug for ModuleContext<'_> {
             .field("current_kind", &self.current_kind)
             .field("refusals", &self.refusals)
             .field("keeps_produced_bytes", &self.store.is_some())
+            .field("signature_trust", &self.signature_trust)
             .finish_non_exhaustive()
     }
+}
+
+#[derive(Debug, Clone)]
+pub struct SignatureTrust {
+    pub rules: Rc<TrustingRules>,
+    pub moment: Option<SecondsSinceTheEpoch>,
+    pub work: WorkMeter,
+    pub memory: SignatureTrustMemory,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,6 +113,8 @@ pub enum PartOutcome {
     Scanned,
     Trusted,
     Refused(Limit),
+    Queued,
+    FailedOnItsOwn,
 }
 
 impl<'s> ModuleContext<'s> {
@@ -114,9 +150,24 @@ impl<'s> ModuleContext<'s> {
             kept_beyond_without_a_live_room: 0,
             live_room: None,
             produced_bytes_held: produced_bytes_held.clone(),
+            signature_trust: None,
             decoder_history_held: decoder_history_held.clone(),
             store: None,
+            store_beyond_the_reference: None,
+            work_beyond_the_reference: None,
+            no_place_beyond_the_reference: None,
+            unproved_extra_content: UnprovedExtraContent::LeftOut,
+            content_being_scanned: ContentBeingScanned::Required,
         }
+    }
+
+    #[must_use]
+    pub fn metering_work_beyond_the_reference_by(
+        mut self,
+        work: &'s dyn WorkBeyondTheReference,
+    ) -> Self {
+        self.work_beyond_the_reference = Some(work);
+        self
     }
 
     #[must_use]
@@ -126,9 +177,72 @@ impl<'s> ModuleContext<'s> {
     }
 
     #[must_use]
+    pub const fn treating_unproved_extra_content(
+        mut self,
+        unproved_extra_content: UnprovedExtraContent,
+    ) -> Self {
+        self.unproved_extra_content = unproved_extra_content;
+        self
+    }
+
+    #[must_use]
+    pub const fn unproved_extra_content(&self) -> UnprovedExtraContent {
+        self.unproved_extra_content
+    }
+
+    #[must_use]
+    pub const fn scanning(mut self, content_being_scanned: ContentBeingScanned) -> Self {
+        self.content_being_scanned = content_being_scanned;
+        self
+    }
+
+    #[must_use]
+    pub const fn content_being_scanned(&self) -> ContentBeingScanned {
+        self.content_being_scanned
+    }
+
+    #[must_use]
+    pub fn scan_stopped(&self) -> bool {
+        self.work.stopped_for().is_some()
+            || self
+                .work_beyond_the_reference()
+                .is_some_and(|work| work.stopped_for().is_some())
+    }
+
+    #[must_use]
+    pub fn work_beyond_the_reference(&self) -> Option<WorkMeter> {
+        self.work_beyond_the_reference
+            .map(WorkBeyondTheReference::meter)
+    }
+
+    #[must_use]
     pub fn keeping_produced_bytes_in(mut self, store: &'s dyn ByteStore) -> Self {
         self.store = Some(store);
         self
+    }
+
+    #[must_use]
+    pub fn keeping_bytes_beyond_the_reference_in(mut self, store: &'s dyn ByteStore) -> Self {
+        self.store_beyond_the_reference = Some(store);
+        self
+    }
+
+    #[must_use]
+    pub const fn leaving_no_place_beyond_the_reference(mut self, because: Option<Limit>) -> Self {
+        self.no_place_beyond_the_reference = because;
+        self
+    }
+
+    #[must_use]
+    pub const fn no_place_beyond_the_reference(&self) -> Option<Limit> {
+        self.no_place_beyond_the_reference
+    }
+
+    pub fn produce_beyond_the_reference(&self) -> Result<Box<dyn Production>, StoreError> {
+        match self.store_beyond_the_reference {
+            Some(store) => store.produce(),
+            None => Err(StoreError::Refused(Limit::ExtraSize)),
+        }
     }
 
     pub fn produce(&self) -> Result<Box<dyn Production>, StoreError> {
@@ -136,6 +250,28 @@ impl<'s> ModuleContext<'s> {
             Some(store) => store.produce(),
             None => Err(StoreError::Refused(Limit::MostProducedBytesHeld)),
         }
+    }
+
+    pub fn produce_out_of_memory(&self) -> Result<Box<dyn Production>, StoreError> {
+        match self.store {
+            Some(store) => store.produce_out_of_memory(),
+            None => Err(StoreError::Refused(Limit::MostProducedBytesHeld)),
+        }
+    }
+
+    #[must_use]
+    pub fn with_signature_trust(mut self, signature_trust: Option<SignatureTrust>) -> Self {
+        self.signature_trust = signature_trust.map(Rc::new);
+        self
+    }
+
+    pub fn judging_trust_with(&mut self, signature_trust: Rc<SignatureTrust>) {
+        self.signature_trust = Some(signature_trust);
+    }
+
+    #[must_use]
+    pub fn signature_trust(&self) -> Option<&SignatureTrust> {
+        self.signature_trust.as_deref()
     }
 
     #[must_use]
@@ -179,6 +315,21 @@ impl<'s> ModuleContext<'s> {
 
     pub fn reached_silently(&mut self, limit: Limit) {
         self.record(Reached::Silently(limit));
+    }
+
+    pub fn reached_beyond_the_reference(&mut self, limit: Limit) {
+        self.record(Reached::BeyondTheReference(limit));
+    }
+
+    pub fn reached_silently_where_found(&mut self, found_by: FoundBy, limit: Limit) {
+        match found_by {
+            FoundBy::TheReference => self.reached_silently(limit),
+            FoundBy::DebarAlone => self.reached_beyond_the_reference(limit),
+        }
+    }
+
+    pub fn trust_declined_for(&mut self, limit: Limit) {
+        self.record(Reached::DecliningTrust(limit));
     }
 
     fn record(&mut self, reached: Reached) {
@@ -369,7 +520,11 @@ impl<'s> ModuleContext<'s> {
     }
 
     fn room(&self) -> Room {
-        self.live_room.map_or(self.room, ScanRoom::room)
+        let room = self.live_room.map_or(self.room, ScanRoom::room);
+        Room {
+            scan_time_spent: room.scan_time_spent || self.work.ran_out(),
+            ..room
+        }
     }
 
     #[must_use]

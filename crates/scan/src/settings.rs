@@ -2,12 +2,13 @@ use std::fmt;
 use std::sync::Arc;
 
 use debar_formats::{DEFAULT_DEEPEST_RTF_OBJECT_DATA, LARGEST_WRITE_PAST_A_LIMIT};
+use debar_image::SecondsSinceTheEpoch;
 use debar_matching::{HashSettings, MatchingBounds, UnwantedCategories};
 use debar_platform::spill::{SLOTS_PER_STEP, STEP_BYTES};
 
 use crate::byte_store::{CHUNK_LENGTH, KeptBytesSettings};
 use crate::process_spill::ProcessSpill;
-use crate::scan_time::{DEFAULT_LONGEST_SCAN, ScanTime};
+use crate::scan_time::{DEFAULT_LONGEST_CERTIFICATE_TRUST, DEFAULT_LONGEST_SCAN, ScanTime};
 
 const MEBIBYTE: u64 = 1024 * 1024;
 pub const DEFAULT_LARGEST_FILE: u64 = 100 * MEBIBYTE;
@@ -23,10 +24,15 @@ pub const DEFAULT_LARGEST_PAGE_NORMALISED: u64 = 40 * MEBIBYTE;
 pub const DEFAULT_LARGEST_PAGE_WITHOUT_TAGS: u64 = 8 * MEBIBYTE;
 pub const DEFAULT_LARGEST_TEXT_NORMALISED: u64 = 20 * MEBIBYTE;
 pub const DEFAULT_MOST_PRODUCED_BYTES_HELD: u64 = 16 * MEBIBYTE;
+pub const DEFAULT_MOST_SIGNATURE_TRUST_MEMORY: u64 = 256 * 1024;
 pub const DEFAULT_LARGEST_DECODER_HISTORY: u64 = 64 * MEBIBYTE;
 pub const LARGEST_DECODER_HISTORY_TAKEN: u64 = 1024 * MEBIBYTE;
 pub const DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS: u64 = 100_000;
 pub const DEFAULT_READS_OF_EACH_COUNTED_BYTE: u64 = 8;
+pub const DEFAULT_MOST_EXTRA_BYTES_HELD: u64 = 4 * MEBIBYTE;
+pub const MOST_EXTRA_BYTES_HELD_TAKEN: u64 = 1024 * MEBIBYTE;
+pub const DEFAULT_MOST_EXTRA_FILES: u64 = DEFAULT_MOST_FILES;
+pub const DEFAULT_LONGEST_ADDED_SCAN: ScanTime = DEFAULT_LONGEST_SCAN;
 pub const DEFAULT_MOST_PROGRAM_WORK: u64 = 4_400_000_000;
 pub const DEFAULT_LARGEST_PROGRAM_STATE: u64 = MEBIBYTE;
 
@@ -73,6 +79,21 @@ pub enum Facts {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CertificateTrust {
+    #[default]
+    ByTrustingRules,
+    Never,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ValidityMoment {
+    #[default]
+    ScanTime,
+    DatabasesBuildTime,
+    Fixed(SecondsSinceTheEpoch),
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum NotScannedRecords {
     #[default]
     Kept,
@@ -103,6 +124,7 @@ pub enum ObjectSteps {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
     pub longest_scan: Option<ScanTime>,
+    pub longest_certificate_trust: Option<ScanTime>,
     pub largest_file: Option<u64>,
     pub largest_scan: Option<u64>,
     pub most_files: Option<u64>,
@@ -112,6 +134,7 @@ pub struct Limits {
     pub largest_page_without_tags: Option<u64>,
     pub largest_text_normalised: Option<u64>,
     pub most_produced_bytes_held: Option<u64>,
+    pub most_signature_trust_memory: Option<u64>,
     pub spill_space: SpillSpace,
     pub largest_decoder_history: u64,
     pub most_uncounted_module_outputs: u64,
@@ -119,16 +142,35 @@ pub struct Limits {
     pub largest_vba_module: Option<u64>,
     pub section_hash_bytes_per_object_byte: u64,
     pub most_icon_group_entries: u64,
+    pub extra_content: ExtraContentLimits,
     pub deepest_rtf_object_data: u64,
     pub most_program_work: Option<u64>,
     pub largest_program_state: Option<u64>,
     pub matching: MatchingBounds,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExtraContentLimits {
+    pub most_bytes_held: u64,
+    pub most_files: u64,
+    pub longest_added_scan: ScanTime,
+}
+
+impl Default for ExtraContentLimits {
+    fn default() -> Self {
+        Self {
+            most_bytes_held: DEFAULT_MOST_EXTRA_BYTES_HELD,
+            most_files: DEFAULT_MOST_EXTRA_FILES,
+            longest_added_scan: DEFAULT_LONGEST_ADDED_SCAN,
+        }
+    }
+}
+
 impl Default for Limits {
     fn default() -> Self {
         Self {
             longest_scan: Some(DEFAULT_LONGEST_SCAN),
+            longest_certificate_trust: Some(DEFAULT_LONGEST_CERTIFICATE_TRUST),
             largest_file: Some(DEFAULT_LARGEST_FILE),
             largest_scan: Some(DEFAULT_LARGEST_SCAN),
             most_files: Some(DEFAULT_MOST_FILES),
@@ -138,6 +180,7 @@ impl Default for Limits {
             largest_page_without_tags: Some(DEFAULT_LARGEST_PAGE_WITHOUT_TAGS),
             largest_text_normalised: Some(DEFAULT_LARGEST_TEXT_NORMALISED),
             most_produced_bytes_held: Some(DEFAULT_MOST_PRODUCED_BYTES_HELD),
+            most_signature_trust_memory: Some(DEFAULT_MOST_SIGNATURE_TRUST_MEMORY),
             spill_space: SpillSpace::OneScansWorstCase,
             largest_decoder_history: DEFAULT_LARGEST_DECODER_HISTORY,
             most_uncounted_module_outputs: DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS,
@@ -145,6 +188,7 @@ impl Default for Limits {
             largest_vba_module: Some(DEFAULT_LARGEST_VBA_MODULE),
             section_hash_bytes_per_object_byte: DEFAULT_SECTION_HASH_BYTES_PER_OBJECT_BYTE,
             most_icon_group_entries: DEFAULT_MOST_ICON_GROUP_ENTRIES,
+            extra_content: ExtraContentLimits::default(),
             deepest_rtf_object_data: DEFAULT_DEEPEST_RTF_OBJECT_DATA,
             most_program_work: Some(DEFAULT_MOST_PROGRAM_WORK),
             largest_program_state: Some(DEFAULT_LARGEST_PROGRAM_STATE),
@@ -188,6 +232,8 @@ pub struct ScanSettings<'s> {
     pub facts: Facts,
     pub not_scanned: NotScannedRecords,
     pub object_steps: ObjectSteps,
+    pub validity_moment: ValidityMoment,
+    pub certificate_trust: CertificateTrust,
     pub programs: SignaturePrograms,
     pub unsigned_programs: UnsignedPrograms,
     pub spill: SpillOfTheProcess<'s>,
@@ -206,6 +252,14 @@ impl<'s> ScanSettings<'s> {
             most_held: self.limits.most_produced_bytes_held,
             kept_bound: self.kept_bound(),
             refused_past: self.extent_the_spill_space_keeps(),
+            most_chunks_spilled: self.chunks_the_spill_space_keeps(),
+        }
+    }
+
+    fn chunks_the_spill_space_keeps(&self) -> Option<u64> {
+        match self.limits.spill_space {
+            SpillSpace::Bounded(space) => Some((space / STEP_BYTES).saturating_mul(SLOTS_PER_STEP)),
+            SpillSpace::OneScansWorstCase | SpillSpace::Unbounded => None,
         }
     }
 

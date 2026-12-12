@@ -46,7 +46,7 @@ pub(crate) fn match_own_bytes(
                 Fed::ReadThrough(_) | Fed::OutOfWork => {
                     return Ok(OwnBytesMatched {
                         outcomes: scan.cut_short()?,
-                        digests_while_read: None,
+                        digests_while_read,
                     });
                 }
             };

@@ -45,6 +45,24 @@ pub enum InputError {
     SpillUnreadable(SpillReadError),
 }
 
+impl InputError {
+    #[must_use]
+    pub const fn ends_only_the_object_read(&self) -> bool {
+        match self {
+            Self::BeyondTheEnd { .. } => true,
+            Self::Unopenable { .. }
+            | Self::Directory { .. }
+            | Self::NotARegularFile { .. }
+            | Self::StreamTooLarge { .. }
+            | Self::Unreadable { .. }
+            | Self::ChangedWhileScanned { .. }
+            | Self::AllowanceSpent { .. }
+            | Self::WorkSpent
+            | Self::SpillUnreadable(_) => false,
+        }
+    }
+}
+
 impl fmt::Display for InputError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

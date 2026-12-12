@@ -453,6 +453,22 @@ fn container_signed_with(
 }
 
 #[test]
+fn a_container_whose_build_time_no_signature_covers_records_none() {
+    let line = format!("{}:19:Official.Sample\n", md5_hex(SAMPLE)).into_bytes();
+    let cud = unsigned_container("daily", &[("daily.hdb", line)], true);
+    let compiled = compile_files(&[("daily.cud", &cud)]).unwrap();
+    let image = Image::open(&compiled.image).unwrap();
+
+    let databases = image.databases().unwrap();
+    assert_eq!(databases[0].provenance, Provenance::UnsignedContainer);
+    assert_eq!(
+        databases[0].built, None,
+        "a build time in the header and the index, with no signature over either, is not recorded"
+    );
+    assert_eq!(image.newest_signed_database_build_time().unwrap(), None);
+}
+
+#[test]
 fn an_unsigned_container_compiles_its_members_under_their_unofficial_names() {
     let line = format!("{}:19:Official.Sample\n", md5_hex(SAMPLE)).into_bytes();
     for compress in [true, false] {

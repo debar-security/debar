@@ -51,6 +51,7 @@ pub struct PatternSettings<'s> {
     pub every_match: bool,
     pub largest_object_for_regular_expressions: Option<u64>,
     pub most_files: Option<u64>,
+    pub most_extra_files: Option<u64>,
     pub bounds: &'s MatchingBounds,
 }
 
@@ -62,6 +63,7 @@ impl Default for PatternSettings<'_> {
             every_match: false,
             largest_object_for_regular_expressions: None,
             most_files: None,
+            most_extra_files: None,
             bounds: &MatchingBounds::DEFAULT,
         }
     }
@@ -1226,10 +1228,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             selection_filter,
             found,
             matched_before: logical_before,
-            types_found: TypesFound::new(
-                request.settings.most_files,
-                request.settings.bounds.held_type_finds,
-            ),
+            types_found: TypesFound::for_settings(&request.settings),
             types_found_at_every_offset: matches!(
                 request.selection,
                 GroupSelection::ForKindRecognisingTypes(_)
