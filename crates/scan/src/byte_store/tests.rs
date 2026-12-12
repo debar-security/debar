@@ -17,7 +17,7 @@ use debar_formats::{ByteStore, Limit, ProducedBytesHeld, StoreError, StoreFault}
 use debar_platform::input::ObjectBytes;
 use debar_platform::spill::{KeyPagesError, SpillSetupError};
 
-use super::{CHUNK_LENGTH, KeptBytes, KeptBytesSettings};
+use super::{CHUNK_LENGTH, KeptBytes, KeptBytesSettings, WhenMemoryIsFull};
 
 fn counting(length: usize) -> Vec<u8> {
     (0..length)
@@ -36,7 +36,7 @@ fn a_spill_for(scans_at_once: usize) -> Arc<ProcessSpill> {
 fn kept_within(most_held: u64, spill: Arc<ProcessSpill>) -> (KeptBytes, ProducedBytesHeld) {
     let held = ProducedBytesHeld::default();
     let kept = KeptBytes::new(
-        spill,
+        WhenMemoryIsFull::Spill(spill),
         KeptBytesSettings {
             most_held: Some(most_held),
             kept_bound: None,
@@ -188,7 +188,7 @@ fn each_page_read_back_from_the_spill_is_charged_once_while_it_stays_open() {
     let held = ProducedBytesHeld::default();
     let work = WorkMeter::allowing(u64::MAX);
     let kept = KeptBytes::new(
-        a_spill(),
+        WhenMemoryIsFull::Spill(a_spill()),
         KeptBytesSettings {
             most_held: Some(0),
             kept_bound: None,
@@ -229,7 +229,7 @@ fn a_page_read_back_while_another_meter_is_charged_spends_that_meter_and_not_the
     let the_scans = WorkMeter::allowing(u64::MAX);
     let signature_trusts = WorkMeter::allowing(u64::MAX);
     let kept = KeptBytes::new(
-        a_spill(),
+        WhenMemoryIsFull::Spill(a_spill()),
         KeptBytesSettings {
             most_held: Some(0),
             kept_bound: None,
@@ -268,7 +268,7 @@ fn a_spilled_chunk_reopened_to_write_into_is_charged_for_every_page_it_opens() {
     let held = ProducedBytesHeld::default();
     let work = WorkMeter::allowing(u64::MAX);
     let kept = KeptBytes::new(
-        a_spill(),
+        WhenMemoryIsFull::Spill(a_spill()),
         KeptBytesSettings {
             most_held: Some(0),
             kept_bound: None,
@@ -344,7 +344,7 @@ fn a_second_production_while_one_is_being_produced_is_a_defect() {
 fn bytes_past_the_kept_bound_are_not_kept_and_fail_the_scan_once_finished() {
     let held = ProducedBytesHeld::default();
     let kept = KeptBytes::new(
-        a_spill(),
+        WhenMemoryIsFull::Spill(a_spill()),
         KeptBytesSettings {
             most_held: None,
             kept_bound: Some(1000),
@@ -371,7 +371,7 @@ fn bytes_past_the_kept_bound_are_not_kept_and_fail_the_scan_once_finished() {
 fn bytes_past_what_the_spill_space_keeps_are_refused_and_free_their_room_when_dropped() {
     let held = ProducedBytesHeld::default();
     let kept = KeptBytes::new(
-        a_spill(),
+        WhenMemoryIsFull::Spill(a_spill()),
         KeptBytesSettings {
             most_held: Some(0),
             kept_bound: None,
@@ -407,7 +407,7 @@ fn bytes_past_what_the_spill_space_keeps_are_refused_and_free_their_room_when_dr
 fn bytes_that_could_not_be_kept_fail_nothing_when_their_production_is_dropped_unread() {
     let held = ProducedBytesHeld::default();
     let kept = KeptBytes::new(
-        a_spill(),
+        WhenMemoryIsFull::Spill(a_spill()),
         KeptBytesSettings {
             most_held: None,
             kept_bound: Some(1000),
@@ -671,7 +671,10 @@ fn kept_spilling_none(most_held: u64) -> (KeptBytes, ProducedBytesHeld) {
     let held = ProducedBytesHeld::default();
     let no_spill_directory = Path::new("/nonexistent/debar-no-spill");
     let kept = KeptBytes::new(
-        ProcessSpill::in_directory(no_spill_directory, ThreadCount::ONE),
+        WhenMemoryIsFull::Spill(ProcessSpill::in_directory(
+            no_spill_directory,
+            ThreadCount::ONE,
+        )),
         KeptBytesSettings {
             most_held: Some(most_held),
             kept_bound: None,
@@ -717,7 +720,7 @@ fn bytes_neither_memory_nor_the_spill_space_keeps_are_refused_by_the_spill_space
 fn a_spill_slot_whose_seal_failed_is_given_back_for_the_next_spill() {
     let held = ProducedBytesHeld::default();
     let kept = KeptBytes::new(
-        a_spill(),
+        WhenMemoryIsFull::Spill(a_spill()),
         KeptBytesSettings {
             most_held: Some(0),
             kept_bound: None,
@@ -742,5 +745,43 @@ fn a_spill_slot_whose_seal_failed_is_given_back_for_the_next_spill() {
         "the one slot is still there to spill into"
     );
     drop(production.finished());
+    assert!(kept.take_fault().is_none());
+}
+
+#[test]
+fn a_store_that_refuses_when_memory_is_full_keeps_within_memory_and_never_spills() {
+    let held = ProducedBytesHeld::default();
+    let most_held = 4 * CHUNK_LENGTH;
+    let kept = KeptBytes::new(
+        WhenMemoryIsFull::Refuse(debar_formats::Limit::ExtraSize),
+        KeptBytesSettings {
+            most_held: Some(most_held),
+            kept_bound: None,
+            refused_past: None,
+            most_chunks_spilled: None,
+        },
+        &held,
+        WorkMeter::allowing(u64::MAX),
+    );
+    let fits = counting(usize::try_from(4 * CHUNK_LENGTH).unwrap());
+
+    let mut production = kept.produce().unwrap();
+    production.write(&fits).unwrap();
+    let unit = production.finished();
+    assert_eq!(read_whole(&*unit), fits);
+    assert_eq!(held.bytes(), 4 * CHUNK_LENGTH);
+    assert_eq!(kept.memory_it_can_give_back(), 0);
+    drop(unit);
+    assert_eq!(held.bytes(), 0);
+
+    let too_much = counting(usize::try_from(5 * CHUNK_LENGTH).unwrap());
+    let mut production = kept.produce().unwrap();
+    assert!(matches!(
+        production.write(&too_much),
+        Err(StoreError::Refused(debar_formats::Limit::ExtraSize))
+    ));
+    drop(production);
+    assert_eq!(kept.chunks_spilled(), 0);
+    assert_eq!(held.bytes(), 0);
     assert!(kept.take_fault().is_none());
 }

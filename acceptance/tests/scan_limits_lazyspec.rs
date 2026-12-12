@@ -1239,6 +1239,9 @@ const GZIP_FILE_TYPES: &str = "0:0:1f8b:GZip:CL_TYPE_ANY:CL_TYPE_GZ\n";
 const PDF_FILE_TYPES: &str = "0:0:255044462d:PDF document:CL_TYPE_ANY:CL_TYPE_PDF\n";
 const READ_TO_DECODE_NOTHING: usize = 8 * 1024 * 1024;
 const DECODED_BEYOND_THE_HELD_ROOM: usize = 64 * 1024 * 1024;
+const SPILLED_AT_NO_HELD_ROOM: usize = 2 * 1024 * 1024;
+const FEWEST_DESCRIPTORS_TRIED: u32 = 4;
+const MOST_DESCRIPTORS_TRIED: u32 = 64;
 const BYTES_DECODED_FOR_A_WORK_UNIT: u64 = 256;
 const BYTES_DIGESTED_FOR_A_WORK_UNIT: u64 = 256;
 const BYTES_READ_FOR_A_WORK_UNIT: u64 = 1024;
@@ -1474,6 +1477,30 @@ fn native_report(image: &Path, input: &Path, setting: &str) -> (Value, Value) {
     (report, ending)
 }
 
+fn scan_record_short_of_descriptors(image: &Path, input: &Path) -> Option<Value> {
+    (FEWEST_DESCRIPTORS_TRIED..=MOST_DESCRIPTORS_TRIED).find_map(|descriptors| {
+        let output = Command::new("sh")
+            .env_clear()
+            .arg("-c")
+            .arg(r#"ulimit -n "$0" && exec "$@""#)
+            .arg(descriptors.to_string())
+            .arg(&release_binaries().unwrap().debar)
+            .arg("scan")
+            .arg("--image")
+            .arg(image)
+            .arg("--memory.produced-bytes=0B")
+            .arg("--threads.scans=1")
+            .arg(input)
+            .output()
+            .unwrap();
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .find(|record| record["error"]["kind"] == "spill-short")
+    })
+}
+
 #[test]
 fn a_scan_that_leaves_content_unscanned_is_never_reported_as_nothing_found() {
     const REQUIREMENT: &str =
@@ -1517,6 +1544,13 @@ fn a_scan_that_leaves_content_unscanned_is_never_reported_as_nothing_found() {
         native_report(&compiled.image, &input, "--limits.reads-per-scanned-byte=0");
     assert_eq!(failed["verdict"], "NotWhollyScanned", "{REQUIREMENT}");
     assert_eq!(failed_ending["ending"], "incomplete", "{REQUIREMENT}");
+
+    let spilled = directory.join("spilled-zeros");
+    write_file(&spilled, &gzip_of(&vec![0u8; SPILLED_AT_NO_HELD_ROOM])).unwrap();
+    let short = scan_record_short_of_descriptors(&compiled.image, &spilled)
+        .unwrap_or_else(|| panic!("{REQUIREMENT}: no descriptor limit left the spill short"));
+    assert_eq!(short.get("verdict"), None, "{REQUIREMENT}: {short}");
+    assert_eq!(short["error"]["retryable"], true, "{REQUIREMENT}: {short}");
 
     let reference = comparison_report_with(
         &compiled.image,

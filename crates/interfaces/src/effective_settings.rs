@@ -70,6 +70,7 @@ pub(crate) const IMAGE_DECLARED_LENGTH: DeclaredLength = DeclaredLength {
     of: declared_image_length,
 };
 
+#[allow(clippy::too_many_lines)]
 fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) {
     match (id, value) {
         (SettingId::OutputFormat, Value::OutputFormat(format)) => command.output_format = format,
@@ -141,6 +142,9 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | SettingId::ProducedBytes
             | SettingId::SignatureTrust
             | SettingId::Decoder
+            | SettingId::ExtraSize
+            | SettingId::ExtraFiles
+            | SettingId::AddedScanTime
             | SettingId::EveryMatch
             | SettingId::PotentiallyUnwanted
             | SettingId::HeuristicPrecedence
@@ -254,6 +258,9 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
             | SettingId::ProducedBytes
             | SettingId::SignatureTrust
             | SettingId::Decoder
+            | SettingId::ExtraSize
+            | SettingId::ExtraFiles
+            | SettingId::AddedScanTime
             | SettingId::EveryMatch
             | SettingId::PotentiallyUnwanted
             | SettingId::HeuristicPrecedence
@@ -851,6 +858,19 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
         (SettingId::ProducedBytes, Value::Amount(amount)) => {
             limits.most_produced_bytes_held = amount.limit();
         }
+        (SettingId::ExtraSize, Value::Amount(amount)) => {
+            if let Some(most) = amount.limit() {
+                limits.extra_content.most_bytes_held = most;
+            }
+        }
+        (SettingId::ExtraFiles, Value::Count(count)) => {
+            limits.extra_content.most_files = count;
+        }
+        (SettingId::AddedScanTime, Value::Amount(amount)) => {
+            if let Some(milliseconds) = amount.limit() {
+                limits.extra_content.longest_added_scan = ScanTime::from_milliseconds(milliseconds);
+            }
+        }
         (SettingId::SignatureTrust, Value::Amount(amount)) => {
             limits.most_signature_trust_memory = amount.limit();
         }
@@ -945,6 +965,9 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | SettingId::ProducedBytes
             | SettingId::SignatureTrust
             | SettingId::Decoder
+            | SettingId::ExtraSize
+            | SettingId::ExtraFiles
+            | SettingId::AddedScanTime
             | SettingId::EveryMatch
             | SettingId::PotentiallyUnwanted
             | SettingId::HeuristicPrecedence

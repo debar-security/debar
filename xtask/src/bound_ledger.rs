@@ -10,7 +10,7 @@ pub struct RecordedBound {
     pub basis: Basis,
 }
 
-pub const LEDGER: [RecordedBound; 109] = [
+pub const LEDGER: [RecordedBound; 111] = [
     RecordedBound {
         path: "crates/formats/src/authenticode.rs",
         name: "LONGEST_ALIGNMENT_AFTER_THE_SIGNATURE",
@@ -691,6 +691,13 @@ pub const LEDGER: [RecordedBound; 109] = [
         },
     },
     RecordedBound {
+        path: "crates/formats/src/rar/rar5_declared_fields.rs",
+        name: "LONGEST_NUMBER",
+        basis: Basis::Format {
+            fact: "a RAR 5 variable-length integer carries 7 bits per byte and holds at most 64 bits, so it is at most 10 bytes long",
+        },
+    },
+    RecordedBound {
         path: "crates/formats/src/rar/rar5_blocks.rs",
         name: "MOST_SIZE_BYTES",
         basis: Basis::Format {
@@ -758,6 +765,13 @@ pub const LEDGER: [RecordedBound; 109] = [
         name: "LONGEST_CODE_BITS",
         basis: Basis::Format {
             fact: "LZX code lengths run from 0 to 16 bits",
+        },
+    },
+    RecordedBound {
+        path: "crates/scan/src/settings.rs",
+        name: "MOST_EXTRA_BYTES_HELD_TAKEN",
+        basis: Basis::Security {
+            risk: "extra content is held in memory and never spilled, so a `limits.extra-size` past this would let a setting make one scan hold memory without bound",
         },
     },
     RecordedBound {

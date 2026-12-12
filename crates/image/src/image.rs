@@ -204,9 +204,29 @@ pub struct Image<'m> {
     bytes: &'m [u8],
     digest: &'m [u8],
     sections: Vec<SectionExtent>,
+    sections_by_kind: Vec<SectionFound>,
     automata: CheckedAutomata<'m>,
     programs: Option<ProgramIndex<'m>>,
     type_reaches: Vec<TypeReach>,
+}
+
+struct SectionFound {
+    kind: SectionKind,
+    qualifier: u32,
+    range: Range<usize>,
+}
+
+fn sections_by_kind(sections: &[SectionExtent]) -> Vec<SectionFound> {
+    let mut found: Vec<SectionFound> = sections
+        .iter()
+        .map(|extent| SectionFound {
+            kind: extent.kind,
+            qualifier: extent.qualifier,
+            range: extent.range.clone(),
+        })
+        .collect();
+    found.sort_by_key(|section| (section.kind, section.qualifier));
+    found
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -265,6 +285,7 @@ impl<'m> Image<'m> {
         let mut image = Self {
             bytes,
             digest: checksum,
+            sections_by_kind: sections_by_kind(&sections),
             sections,
             automata,
             programs: None,
@@ -588,11 +609,14 @@ impl<'m> Image<'m> {
     }
 
     fn optional_section_bytes(&self, kind: SectionKind, qualifier: u32) -> Option<&'m [u8]> {
-        let extent = self
-            .sections
-            .iter()
-            .find(|extent| extent.kind == kind && extent.qualifier == qualifier)?;
-        self.bytes.get(extent.range.clone())
+        let first = self
+            .sections_by_kind
+            .partition_point(|section| (section.kind, section.qualifier) < (kind, qualifier));
+        let section = self
+            .sections_by_kind
+            .get(first)
+            .filter(|section| section.kind == kind && section.qualifier == qualifier)?;
+        self.bytes.get(section.range.clone())
     }
 
     fn section_bytes(&self, kind: SectionKind, qualifier: u32) -> Result<&'m [u8], ImageError> {
