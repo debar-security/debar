@@ -1,8 +1,8 @@
-use zerocopy::little_endian::{U32, U64};
+use zerocopy::little_endian::{I64, U32, U64};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
 pub const MAGIC: [u8; 8] = *b"DEBARIMG";
-pub const LAYOUT_VERSION: u32 = 13;
+pub const LAYOUT_VERSION: u32 = 14;
 pub const BYTE_ORDER_MARK: u32 = 0x0403_0201;
 pub const SECTION_ALIGNMENT: usize = 4096;
 pub const CHECKSUM_LENGTH: usize = 32;
@@ -41,6 +41,8 @@ pub struct DatabaseEntry {
     pub declared_signature_count: U32,
     pub functionality_level: U32,
     pub provenance: U32,
+    pub built_recorded: U32,
+    pub built: I64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

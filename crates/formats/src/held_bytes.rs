@@ -4,20 +4,61 @@ use std::rc::Rc;
 use debar_platform::input::{InputError, ObjectBytes};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ProducedBytesHeld(Rc<Cell<u64>>);
+pub struct ProducedBytesHeld(Rc<HeldCounts>);
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct HeldCounts {
+    now: Cell<u64>,
+    most: Cell<u64>,
+}
 
 impl ProducedBytesHeld {
     #[must_use]
     pub fn bytes(&self) -> u64 {
-        self.0.get()
+        self.0.now.get()
+    }
+
+    #[must_use]
+    pub fn most_bytes(&self) -> u64 {
+        self.0.most.get()
     }
 
     fn charge(&self, bytes: u64) {
-        self.0.set(self.0.get().saturating_add(bytes));
+        let now = self.0.now.get().saturating_add(bytes);
+        self.0.now.set(now);
+        self.0.most.set(self.0.most.get().max(now));
     }
 
     fn release(&self, bytes: u64) {
-        self.0.set(self.0.get().saturating_sub(bytes));
+        self.0.now.set(self.0.now.get().saturating_sub(bytes));
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SignatureTrustMemory {
+    held: ProducedBytesHeld,
+    most: Option<u64>,
+}
+
+impl SignatureTrustMemory {
+    #[must_use]
+    pub fn bounded_by(most: Option<u64>) -> Self {
+        Self {
+            held: ProducedBytesHeld::default(),
+            most,
+        }
+    }
+
+    #[must_use]
+    pub fn held(&self) -> u64 {
+        self.held.bytes()
+    }
+
+    #[must_use]
+    pub fn room_for(&self, bytes: u64) -> Option<ChargedRoom> {
+        let held_with_it = self.held.bytes().checked_add(bytes)?;
+        let fits = self.most.is_none_or(|most| held_with_it <= most);
+        fits.then(|| ChargedRoom::charged_to(&self.held, bytes))
     }
 }
 
@@ -96,7 +137,7 @@ impl ObjectBytes for HeldBytes {
 
 #[cfg(test)]
 mod tests {
-    use super::{HeldBytes, ProducedBytesHeld};
+    use super::{HeldBytes, ProducedBytesHeld, SignatureTrustMemory};
 
     #[test]
     fn bytes_held_count_until_they_are_dropped_or_handed_on() {
@@ -113,5 +154,26 @@ mod tests {
         assert_eq!(charged_after_one_dropped, 5);
         assert_eq!(held.bytes(), 0);
         assert_eq!(handed_on.len(), 5);
+    }
+
+    #[test]
+    fn signature_trust_memory_fits_its_whole_bound_and_refuses_a_sum_it_cannot_count() {
+        let memory = SignatureTrustMemory::bounded_by(Some(u64::MAX));
+
+        let whole = memory.room_for(u64::MAX);
+        assert!(whole.is_some(), "the whole bound fits");
+        assert!(
+            memory.room_for(1).is_none(),
+            "a byte past a full u64 bound is refused"
+        );
+        drop(whole);
+        assert_eq!(memory.held(), 0);
+
+        let unbounded = SignatureTrustMemory::bounded_by(None);
+        let _everything = unbounded.room_for(u64::MAX).unwrap();
+        assert!(
+            unbounded.room_for(1).is_none(),
+            "a sum past u64 is refused even without a bound"
+        );
     }
 }

@@ -1,3 +1,6 @@
+use debar_image::{CivilTime, SecondsSinceTheEpoch};
+
+use crate::authenticode::certificates::ValidityReadings;
 use crate::authenticode::encoded_elements::{Cursor, Encoded, Reading, Unread};
 
 const UTC_TIME: u8 = 0x17;
@@ -6,26 +9,88 @@ const UTC_TIME_LENGTH: u64 = 13;
 const GENERALIZED_TIME_LENGTH: u64 = 15;
 const UTC_CENTURY_TURN: i64 = 50;
 const ZULU: u8 = b'Z';
-const SECONDS_IN_A_MINUTE: i64 = 60;
-const SECONDS_IN_AN_HOUR: i64 = 3600;
-const SECONDS_IN_A_DAY: i64 = 86_400;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TimeWindow {
+    TheReferencesFixedWidth,
+    OnlyAFieldWrittenInFull,
+}
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct SecondsSinceTheEpoch(pub i64);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ValidityTime {
+    pub as_the_reference_reads_it: SecondsSinceTheEpoch,
+    pub as_written: Option<SecondsSinceTheEpoch>,
+}
 
-pub fn validity_time(encoded: &Encoded<'_>, cursor: &mut Cursor) -> Reading<SecondsSinceTheEpoch> {
+pub fn validity_time(encoded: &Encoded<'_>, cursor: &mut Cursor) -> Reading<ValidityTime> {
+    let read = time_read(encoded, cursor, TimeWindow::TheReferencesFixedWidth)?;
+    Ok(ValidityTime {
+        as_the_reference_reads_it: read.moment,
+        as_written: read.moment_as_written.filter(|_| read.written_exactly()),
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SigningTime {
+    pub as_written: SecondsSinceTheEpoch,
+    pub as_the_reference_reads_it: SecondsSinceTheEpoch,
+}
+
+impl SigningTime {
+    pub fn falls_within(self, validity: ValidityReadings) -> bool {
+        validity.holds_at(self.as_written) && validity.holds_at(self.as_the_reference_reads_it)
+    }
+}
+
+pub fn signing_time(encoded: &Encoded<'_>, cursor: &mut Cursor) -> Reading<SigningTime> {
+    let read = time_read(encoded, cursor, TimeWindow::OnlyAFieldWrittenInFull)?;
+    match read.moment_as_written {
+        Some(as_written) if read.written_exactly() => Ok(SigningTime {
+            as_written,
+            as_the_reference_reads_it: read.moment,
+        }),
+        _ => Err(Unread::Structure),
+    }
+}
+
+struct TimeRead {
+    moment: SecondsSinceTheEpoch,
+    moment_as_written: Option<SecondsSinceTheEpoch>,
+    declared_length: u64,
+    parsed_length: u64,
+    length_written_in_full: u64,
+    every_reading_a_calendar_day: bool,
+}
+
+impl TimeRead {
+    const fn written_exactly(&self) -> bool {
+        self.declared_length == self.length_written_in_full
+            && self.parsed_length == self.length_written_in_full
+            && self.every_reading_a_calendar_day
+    }
+}
+
+fn time_read(encoded: &Encoded<'_>, cursor: &mut Cursor, window: TimeWindow) -> Reading<TimeRead> {
     let element = encoded.next(cursor)?;
-    let length = match element.tag {
+    let written_in_full = match element.tag {
         UTC_TIME => UTC_TIME_LENGTH,
         GENERALIZED_TIME => GENERALIZED_TIME_LENGTH,
         _ => return Err(Unread::Structure),
     };
-    let text = encoded.bytes(element.contents.at, length)?;
+    if window == TimeWindow::OnlyAFieldWrittenInFull && element.contents.length != written_in_full {
+        return Err(Unread::Structure);
+    }
+    let text = encoded.bytes(element.contents.at, written_in_full)?;
     let mut digits = Digits { text: &text, at: 0 };
-    let year = if element.tag == GENERALIZED_TIME {
-        let first_two = digits.pair_at(0)?;
+    let (year, year_as_written) = if element.tag == GENERALIZED_TIME {
+        let century = digits.pair_at(0)?;
+        let year_of_the_century = digits.pair_at(2).ok();
         digits.at = 4;
-        first_two.saturating_mul(100).saturating_add(first_two)
+        let in_century = |year_of_the_century: i64| {
+            century
+                .saturating_mul(100)
+                .saturating_add(year_of_the_century)
+        };
+        (in_century(century), year_of_the_century.map(in_century))
     } else {
         let short_year = digits.pair()?;
         let century = if short_year >= UTC_CENTURY_TURN {
@@ -33,7 +98,8 @@ pub fn validity_time(encoded: &Encoded<'_>, cursor: &mut Cursor) -> Reading<Seco
         } else {
             2000
         };
-        short_year.saturating_add(century)
+        let year = short_year.saturating_add(century);
+        (year, Some(year))
     };
     let month = digits.pair_within(1, 12)?;
     let day = digits.pair_within(1, 31)?;
@@ -48,13 +114,25 @@ pub fn validity_time(encoded: &Encoded<'_>, cursor: &mut Cursor) -> Reading<Seco
         }
         second
     };
-    let days = days_since_the_epoch(year, month).saturating_add(day.saturating_sub(1));
-    Ok(SecondsSinceTheEpoch(
-        days.saturating_mul(SECONDS_IN_A_DAY)
-            .saturating_add(hour.saturating_mul(SECONDS_IN_AN_HOUR))
-            .saturating_add(minute.saturating_mul(SECONDS_IN_A_MINUTE))
-            .saturating_add(second),
-    ))
+    let civil_time_in = |year: i64| CivilTime {
+        year,
+        month,
+        day,
+        hour,
+        minute,
+        second,
+    };
+    let moment_in = |year: i64| SecondsSinceTheEpoch::of_civil_time(civil_time_in(year));
+    let a_calendar_day_in = |year: i64| moment_in(year).civil_time() == civil_time_in(year);
+    Ok(TimeRead {
+        moment: moment_in(year),
+        moment_as_written: year_as_written.map(moment_in),
+        declared_length: element.contents.length,
+        parsed_length: u64::try_from(digits.at.saturating_add(1)).unwrap_or(u64::MAX),
+        length_written_in_full: written_in_full,
+        every_reading_a_calendar_day: a_calendar_day_in(year)
+            && year_as_written.is_none_or(a_calendar_day_in),
+    })
 }
 
 struct Digits<'t> {
@@ -92,27 +170,4 @@ impl Digits<'_> {
     fn next_is(&self, expected: u8) -> bool {
         self.text.get(self.at) == Some(&expected)
     }
-}
-
-fn days_since_the_epoch(year: i64, month: i64) -> i64 {
-    let year_from_march = if month <= 2 {
-        year.saturating_sub(1)
-    } else {
-        year
-    };
-    let era = year_from_march.div_euclid(400);
-    let year_of_era = year_from_march.rem_euclid(400);
-    let month_from_march = month.saturating_add(9).rem_euclid(12);
-    let day_of_year = month_from_march
-        .saturating_mul(153)
-        .saturating_add(2)
-        .div_euclid(5);
-    let day_of_era = year_of_era
-        .saturating_mul(365)
-        .saturating_add(year_of_era.div_euclid(4))
-        .saturating_sub(year_of_era.div_euclid(100))
-        .saturating_add(day_of_year);
-    era.saturating_mul(146_097)
-        .saturating_add(day_of_era)
-        .saturating_sub(719_468)
 }

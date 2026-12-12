@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![allow(clippy::unwrap_used)]
 
 use xtask::reference_mentions::{
     MAY_HOLD_THE_REFERENCE_SCANNERS_OWN_BYTES, REFERENCE_SCANNER_NAMES, mentions,
@@ -131,6 +132,41 @@ fn no_workflow_may_name_the_reference_scanner() {
         ".github/workflows/comparison.yml",
     ] {
         assert_eq!(mentions(workflow, line.as_bytes()).len(), 1, "{workflow}");
+    }
+}
+
+#[test]
+fn a_name_overlapping_the_allowed_bytes_is_still_reported() {
+    let named_after_the_library = REFERENCE_SCANNER_NAMES
+        .into_iter()
+        .find(|name| name.len() > 3 && name.starts_with("lib"))
+        .unwrap();
+    for allowed in MAY_HOLD_THE_REFERENCE_SCANNERS_OWN_BYTES {
+        let library_prefix = &named_after_the_library.as_bytes()[..3];
+        if !allowed
+            .bytes
+            .to_ascii_lowercase()
+            .starts_with(&named_after_the_library.as_bytes()[3..])
+        {
+            continue;
+        }
+        let mut overlapping = library_prefix.to_vec();
+        overlapping.extend_from_slice(allowed.bytes);
+        assert_eq!(
+            mentions(allowed.path, allowed.bytes),
+            vec![],
+            "{}",
+            allowed.path
+        );
+        assert_eq!(
+            mentions(allowed.path, &overlapping)
+                .iter()
+                .map(|mention| mention.name)
+                .collect::<Vec<_>>(),
+            vec![named_after_the_library],
+            "{}: a name reaching past the allowed bytes is still reported",
+            allowed.path
+        );
     }
 }
 

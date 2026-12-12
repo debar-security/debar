@@ -7,7 +7,7 @@
 )]
 
 use debar_image::{
-    ByteSet, Category, EmbeddedObject, FoundAtAnOffset, Hosts, Image, ImageBuilder,
+    ByteSet, Category, EmbeddedObject, FoundAtAnOffset, FoundBy, Hosts, Image, ImageBuilder,
     KindDescription, MaskedByte, ObjectKind, OwnBytes, Pattern, PatternElement, PatternOutcome,
     PatternSignature, Placement, RecognitionRank, SignatureGroup, TypeFinding, TypingRules,
 };
@@ -111,6 +111,7 @@ fn types_found(image: &Image<'_>, object: &[u8]) -> Vec<(ObjectKind, u64)> {
             every_match: false,
             largest_object_for_regular_expressions: None,
             most_files: Some(MOST_FILES),
+            most_extra_files: None,
         },
         object_length: object.len() as u64,
         context: ObjectContext::TOP_LEVEL,
@@ -154,6 +155,7 @@ fn image_finding(
         text_bytes: ByteSet::of(0x20..=0x7e),
         wide_text_retry: None,
         most_found_at_offsets,
+        entries_beyond_the_reference: 0,
     });
     builder.describe_object_kind(
         ObjectKind::BinaryData,
@@ -199,6 +201,7 @@ fn rank(priority: u32, always_replaces: bool) -> RecognitionRank {
         always_replaces,
         left_for_the_full_scan: false,
         ends_recognition: false,
+        found_by: FoundBy::TheReference,
     }
 }
 
