@@ -120,7 +120,7 @@ What `debar update --from FOLDER` does with a folder the publisher's mirroring t
 
 ## An Update Keeps The Current Generation And The Newest update.keep-previous Before It
 
-- After each publish, `update.directory` holds the current generation and at most `update.keep-previous` earlier ones: first the one `image.path` served when the update started, then the newest others that were published.
+- After each publish, `update.directory` holds the current generation and at most `update.keep-previous` earlier ones, beside those `update.keep-replaced-images-for` keeps in a shared folder: first the one `image.path` served when the update started, then the newest others that were published.
 - A generation that was never published, such as one a crash left, is removed, whatever its number.
 - A kept generation's image linked back at `image.path`, as the operator's own infrastructure does to recover from a bad update, makes that generation current, and the next update keeps it.
 

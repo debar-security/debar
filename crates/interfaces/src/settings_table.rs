@@ -40,6 +40,8 @@ pub const DEFAULT_DOWNLOAD_TIME_MILLISECONDS: u64 = 10 * 60 * 1000;
 pub const DEFAULT_IMAGE_SIZE: u64 = 2 << 30;
 pub const DEFAULT_KEEP_PREVIOUS: u64 = 1;
 pub const DEFAULT_KEEP_REPLACED_IMAGES_FOR_MILLISECONDS: u64 = 6 * 60 * 60 * 1000;
+pub const LEAST_KEEP_REPLACED_IMAGES_FOR_MILLISECONDS: u64 = 15 * 60 * 1000;
+pub const CHECKS_WITHIN_THE_KEEP_TIME: u32 = 10;
 pub const LARGEST_IMAGE_SIZE: u64 = 1 << 40;
 pub const DEFAULT_IMAGE_COPY_DIRECTORY: &str = debar_platform::mapped_file::DEFAULT_COPY_DIRECTORY;
 pub const DEFAULT_LARGEST_IMAGE_COPIED: u64 = debar_platform::mapped_file::DEFAULT_LARGEST_COPIED;
@@ -1098,10 +1100,11 @@ pub fn settings_table() -> [Setting; 66] {
             id: SettingId::KeepReplacedImagesFor,
             scope: Scope::Update,
             setting: "keep-replaced-images-for",
-            kind: Kind::Duration {
+            kind: Kind::DurationOfAtLeast {
                 default: Amount::Bounded(DEFAULT_KEEP_REPLACED_IMAGES_FOR_MILLISECONDS),
+                least: LEAST_KEEP_REPLACED_IMAGES_FOR_MILLISECONDS,
             },
-            does: "With `image.shared-folder-written-only-by-updater` on, how long `debar update` keeps a generation after a newer image replaced its image at `image.path`, whatever `update.keep-previous` says, so that a scanner on another host still using the replaced image is never left mapping a removed file. The default outlasts a scanner's next look for a newer image and its longest scan, and a warm serverless function that checks for a newer image as each invocation starts. `unbounded` removes nothing by time. With the setting off it has no effect, since a scanner on this host keeps a removed image whole until it lets it go.",
+            does: "With `image.shared-folder-written-only-by-updater` on, how long `debar update` keeps a generation after a newer image replaced its image at `image.path`, whatever `update.keep-previous` says, so that a scanner on another host still using the replaced image is never left mapping a removed file. The default outlasts a scanner's next look for a newer image and its longest scan, and a warm serverless function that checks for a newer image as each invocation starts. It takes no less than 15min, the longest a serverless invocation runs, and with the folder declared shared Debar refuses to start unless `image.check-interval` is at most a tenth of it. `unbounded` removes nothing by time. With the setting off it has no effect, since a scanner on this host keeps a removed image whole until it lets it go.",
             bound: Bound::Ceiling {
                 bounds: "how long a replaced image stays in a shared folder for the scanners still using it",
                 sizing: "disk: each generation kept holds its image, about 493MiB for the official databases, so at the default `update.interval` of 2 hours the default keeps about three more images; memory and processor: none",
@@ -1218,7 +1221,7 @@ pub fn settings_table() -> [Setting; 66] {
             scope: Scope::Image,
             setting: "shared-folder-written-only-by-updater",
             kind: Kind::Switch { default: false },
-            does: "Declares that the folder holding `image.path`, and `update.directory` beside it, is a shared folder on a network filesystem (NFS, as Amazon EFS serves it, SMB, CephFS or Lustre) that only `debar update` writes, as one user, and that every other host only reads, best by mounting it read-only. On, a scanner maps an image there in place instead of copying it into `image.copy-directory`, and does not check the image's owner, since users differ between hosts; the image must still give no one write permission, and its checksums are verified as it is opened. Health and native results then say the image is mapped from a shared folder. `debar update` never changes a file it has written, and with this on it removes a replaced image only once `update.keep-replaced-images-for` has passed. Debar cannot check the declaration: another writer, or a host whose root can write the folder, could change or shorten the image while a scanner maps it. Off, an image on a network filesystem is copied before it is mapped.",
+            does: "Declares that the folder holding `image.path`, and `update.directory` beside it, is a shared folder on a network filesystem (NFS, as Amazon EFS serves it, SMB, CephFS or Lustre) that only `debar update` writes, as one user, and that every other host only reads, best by mounting it read-only. On, a scanner maps an image there in place instead of copying it into `image.copy-directory`. Since users differ between hosts, the image's owner need not be the scanner's user, but must own the image's folder, which must give no other user or group write permission; the image must still give no one write permission, and its checksums are verified as it is opened. Debar refuses to start unless `image.check-interval` is at most a tenth of `update.keep-replaced-images-for`, and a scanner whose newer image is refused moves the image it uses to a private copy in `image.copy-directory`. While the network or its server is out, a scan reading the image waits, or on a soft mount ends with a bus error. Health and native results then say the image is mapped from a shared folder. `debar update` never changes a file it has written, and with this on it removes a replaced image only once `update.keep-replaced-images-for` has passed. Debar cannot check the declaration: another writer, or a host whose root can write the folder, could change or shorten the image while a scanner maps it. Off, an image on a network filesystem is copied before it is mapped.",
             bound: Bound::NotABound,
             per_request: PerRequest::NotAllowed,
             applies: Applies::AtRestart,

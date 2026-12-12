@@ -46,6 +46,10 @@ enum Checked {
     WaitingForScans,
     Refused(ImageError),
     Opened(HeldImage),
+    MovedToAPrivateCopy {
+        copy: HeldImage,
+        refused: ImageError,
+    },
 }
 
 type CheckTurn<'shared> = MutexGuard<'shared, ()>;
@@ -69,6 +73,10 @@ enum ImageFailure {
     Uninspectable(FilesystemError),
     Unmappable(MappingError),
     Unusable(ReadyImageError),
+    LeftInASharedFolder {
+        refused: Box<ImageError>,
+        not_copied: ReadyImageError,
+    },
 }
 
 impl ImageError {
@@ -103,6 +111,13 @@ impl fmt::Display for ImageError {
             ImageFailure::Unusable(error) => {
                 write!(formatter, "cannot use the image {path}: {error}")
             }
+            ImageFailure::LeftInASharedFolder {
+                refused,
+                not_copied,
+            } => write!(
+                formatter,
+                "{refused}; the image in use is mapped in place from a shared folder, which removes it once update.keep-replaced-images-for has passed, and it could not be moved to a private copy: {not_copied}"
+            ),
         }
     }
 }
@@ -113,6 +128,7 @@ impl std::error::Error for ImageError {
             ImageFailure::Uninspectable(error) => Some(error),
             ImageFailure::Unmappable(error) => Some(error),
             ImageFailure::Unusable(error) => Some(error),
+            ImageFailure::LeftInASharedFolder { not_copied, .. } => Some(not_copied),
         }
     }
 }
@@ -175,7 +191,28 @@ impl Image {
     }
 
     pub(crate) fn for_a_scan(&self, check_interval: Option<Duration>) -> Arc<HeldImage> {
-        let (current, due) = {
+        let (current, due) = self.current_and_whether_a_check_is_due(check_interval);
+        if !due {
+            return current;
+        }
+        if self.shared.image_folder == SharedFolder::WrittenOnlyByItsPublisher {
+            drop(current);
+            self.shared.background_check();
+            return Arc::clone(&self.shared.held().image.current);
+        }
+        let shared = Arc::clone(&self.shared);
+        let checking = start_thread(move || shared.background_check());
+        if checking.is_err() {
+            self.shared.background_check();
+        }
+        current
+    }
+
+    fn current_and_whether_a_check_is_due(
+        &self,
+        check_interval: Option<Duration>,
+    ) -> (Arc<HeldImage>, bool) {
+        {
             let mut held = self.shared.held();
             let due = !held.check_started
                 && check_interval
@@ -184,15 +221,7 @@ impl Image {
                 held.check_started = true;
             }
             (Arc::clone(&held.image.current), due)
-        };
-        if due {
-            let shared = Arc::clone(&self.shared);
-            let checking = start_thread(move || shared.background_check());
-            if checking.is_err() {
-                self.shared.background_check();
-            }
         }
-        current
     }
 }
 
@@ -216,13 +245,14 @@ impl Shared {
     }
 
     fn look_for_a_newer_image(&self, _turn: &CheckTurn<'_>) -> Checked {
-        let (opened_from, oldest_still_held) = {
+        let (current, oldest_still_held) = {
             let held = self.held();
             (
-                held.image.current.source_identity(),
+                Arc::clone(&held.image.current),
                 held.image.previous.strong_count() > 0,
             )
         };
+        let opened_from = current.source_identity();
         let published = match self.place.identity() {
             Ok(published) => published,
             Err(error) => {
@@ -246,7 +276,9 @@ impl Shared {
         };
         match held_image_in(&self.place, &rules) {
             Ok(newer) => Checked::Opened(newer),
-            Err(error) => Checked::Refused(error),
+            Err(refused) => after_a_refusal(&current, refused, |current| {
+                current.private_copy(self.place.path(), &rules)
+            }),
         }
     }
 
@@ -279,7 +311,36 @@ impl ImageState {
                 },
                 ImageCheck::Switched,
             ),
+            Checked::MovedToAPrivateCopy { copy, refused } => (
+                Self {
+                    current: Arc::new(copy),
+                    previous: Arc::downgrade(&self.current),
+                    since_the_last_check: Stopwatch::start(),
+                    refusal: Some(refused.to_string()),
+                },
+                ImageCheck::Refused(refused),
+            ),
         }
+    }
+}
+
+fn after_a_refusal(
+    current: &HeldImage,
+    refused: ImageError,
+    privately_copied: impl FnOnce(&HeldImage) -> Result<HeldImage, ReadyImageError>,
+) -> Checked {
+    if !current.mapped_from_a_shared_folder() {
+        return Checked::Refused(refused);
+    }
+    match privately_copied(current) {
+        Ok(copy) => Checked::MovedToAPrivateCopy { copy, refused },
+        Err(not_copied) => Checked::Refused(ImageError {
+            path: refused.path.clone(),
+            failure: ImageFailure::LeftInASharedFolder {
+                refused: Box::new(refused),
+                not_copied,
+            },
+        }),
     }
 }
 
@@ -292,4 +353,79 @@ fn held_image_in(place: &MappingPlace, rules: &MappingRules<'_>) -> Result<HeldI
     let mapped = MappedFile::open_in(place, rules)
         .map_err(|error| failed(ImageFailure::Unmappable(error)))?;
     HeldImage::opened_from(mapped, path).map_err(|error| failed(ImageFailure::Unusable(error)))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::panic)]
+
+    use debar_image::ImageBuilder;
+    use debar_platform::filesystem::identity_of;
+    use debar_platform::mapped_file::{FilesystemType, Placement};
+
+    use super::*;
+
+    const FROM_A_SHARED_FOLDER: Placement = Placement::InPlaceFromASharedFolder {
+        filesystem: FilesystemType(0x6969),
+    };
+
+    fn held(placement: Placement) -> HeldImage {
+        let source = identity_of(Path::new("/")).unwrap().unwrap();
+        HeldImage::built(ImageBuilder::new().finish().unwrap(), source, placement).unwrap()
+    }
+
+    fn refused() -> ImageError {
+        ImageError {
+            path: PathBuf::from("/shared/image"),
+            failure: ImageFailure::Unmappable(MappingError::NotARegularFile {
+                path: PathBuf::from("/shared/image"),
+            }),
+        }
+    }
+
+    #[test]
+    fn a_refused_newer_image_moves_an_image_from_a_shared_folder_to_a_private_copy() {
+        let state = ImageState {
+            current: Arc::new(held(FROM_A_SHARED_FOLDER)),
+            previous: Weak::new(),
+            since_the_last_check: Stopwatch::start(),
+            refusal: None,
+        };
+        let command = EffectiveSettings::defaults().command_settings();
+        let checked = after_a_refusal(&state.current, refused(), |current| {
+            current.private_copy(Path::new("/shared/image"), &command.mapping_rules())
+        });
+        assert!(matches!(checked, Checked::MovedToAPrivateCopy { .. }));
+        let (next, reported) = state.after(checked);
+        assert!(matches!(reported, ImageCheck::Refused(_)));
+        assert!(!next.current.mapped_from_a_shared_folder());
+        assert_eq!(next.current.digest(), state.current.digest());
+        assert!(
+            next.previous
+                .upgrade()
+                .is_some_and(|previous| Arc::ptr_eq(&previous, &state.current))
+        );
+        assert!(next.refusal.is_some());
+    }
+
+    #[test]
+    fn a_refused_newer_image_leaves_an_image_mapped_from_anywhere_else_uncopied() {
+        let current = held(Placement::InPlace);
+        let checked = after_a_refusal(&current, refused(), |_| panic!("copied"));
+        assert!(matches!(checked, Checked::Refused(_)));
+    }
+
+    #[test]
+    fn an_image_from_a_shared_folder_that_cannot_be_copied_says_so_in_the_refusal() {
+        let current = held(FROM_A_SHARED_FOLDER);
+        let checked = after_a_refusal(&current, refused(), |_| {
+            Err(ReadyImageError::Mapping(MappingError::NotARegularFile {
+                path: PathBuf::from("/var/tmp"),
+            }))
+        });
+        let Checked::Refused(error) = checked else {
+            panic!("not refused");
+        };
+        assert!(error.to_string().contains("shared folder"), "{error}");
+    }
 }

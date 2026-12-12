@@ -24,13 +24,14 @@ use crate::setting_values::{
     Amount, MOST_SCANS_AT_ONCE, OutputFormat, Threads, Value, ValueNotTaken, WrittenValue,
 };
 use crate::settings_table::{
-    Bound, DEFAULT_COMPILE_MEMORY, DEFAULT_COMPILE_TIME_MILLISECONDS, DEFAULT_DOWNLOAD_SIZE,
-    DEFAULT_DOWNLOAD_TIME_MILLISECONDS, DEFAULT_IMAGE_CHECK_INTERVAL_MILLISECONDS,
-    DEFAULT_IMAGE_COPY_DIRECTORY, DEFAULT_IMAGE_PATH, DEFAULT_IMAGE_SIZE, DEFAULT_KEEP_PREVIOUS,
-    DEFAULT_KEEP_REPLACED_IMAGES_FOR_MILLISECONDS, DEFAULT_LARGEST_IMAGE_COPIED,
-    DEFAULT_MAX_AGE_MILLISECONDS, DEFAULT_SPILL_DIRECTORY, DEFAULT_UPDATE_DIRECTORY,
-    DEFAULT_WALK_DEPTH, ENVIRONMENT_PREFIX, LARGEST_COMPILE_MEMORY, LARGEST_DOWNLOAD_SIZE,
-    LARGEST_IMAGE_SIZE, PerRequest, SCOPE_SEPARATOR, Setting, SettingId, settings_table,
+    Bound, CHECKS_WITHIN_THE_KEEP_TIME, DEFAULT_COMPILE_MEMORY, DEFAULT_COMPILE_TIME_MILLISECONDS,
+    DEFAULT_DOWNLOAD_SIZE, DEFAULT_DOWNLOAD_TIME_MILLISECONDS,
+    DEFAULT_IMAGE_CHECK_INTERVAL_MILLISECONDS, DEFAULT_IMAGE_COPY_DIRECTORY, DEFAULT_IMAGE_PATH,
+    DEFAULT_IMAGE_SIZE, DEFAULT_KEEP_PREVIOUS, DEFAULT_KEEP_REPLACED_IMAGES_FOR_MILLISECONDS,
+    DEFAULT_LARGEST_IMAGE_COPIED, DEFAULT_MAX_AGE_MILLISECONDS, DEFAULT_SPILL_DIRECTORY,
+    DEFAULT_UPDATE_DIRECTORY, DEFAULT_WALK_DEPTH, ENVIRONMENT_PREFIX, LARGEST_COMPILE_MEMORY,
+    LARGEST_DOWNLOAD_SIZE, LARGEST_IMAGE_SIZE, PerRequest, SCOPE_SEPARATOR, Setting, SettingId,
+    settings_table,
 };
 
 #[doc(hidden)]
@@ -411,6 +412,10 @@ pub enum SettingsError {
         scope: String,
         path: PathBuf,
     },
+    SharedFolderCheckedTooSeldom {
+        check_interval: String,
+        keep_replaced_images_for: String,
+    },
 }
 
 impl fmt::Display for SettingsError {
@@ -453,6 +458,13 @@ impl fmt::Display for SettingsError {
                 formatter,
                 "{scope} in the settings file {} is not a table of settings",
                 path.display()
+            ),
+            Self::SharedFolderCheckedTooSeldom {
+                check_interval,
+                keep_replaced_images_for,
+            } => write!(
+                formatter,
+                "image.shared-folder-written-only-by-updater is on, so image.check-interval, {check_interval}, must be bounded and at most a tenth of update.keep-replaced-images-for, {keep_replaced_images_for}: a scanner that looks for a newer image less often could still map a replaced image when the updater removes it"
             ),
         }
     }
@@ -505,7 +517,38 @@ impl EffectiveSettings {
         for (name, value) in &given.command_line {
             effective.apply(name, value, Source::CommandLine)?;
         }
+        effective.refuse_a_shared_folder_checked_too_seldom()?;
         Ok(effective)
+    }
+
+    fn refuse_a_shared_folder_checked_too_seldom(&self) -> Result<(), SettingsError> {
+        let update = self.update_settings();
+        if !update.shared_image_folder {
+            return Ok(());
+        }
+        let check_interval = self.command_settings().image_check_interval;
+        let checked_often_enough = match (check_interval, update.keep_replaced_images_for) {
+            (None, _) => false,
+            (Some(_), None) => true,
+            (Some(interval), Some(kept_for)) => interval
+                .checked_mul(CHECKS_WITHIN_THE_KEEP_TIME)
+                .is_some_and(|checks| checks <= kept_for),
+        };
+        if checked_often_enough {
+            return Ok(());
+        }
+        let written = |id: SettingId| {
+            self.settings
+                .iter()
+                .find(|entry| entry.setting.id == id)
+                .map_or_else(String::new, |entry| {
+                    entry.setting.kind.written(entry.value.clone()).to_string()
+                })
+        };
+        Err(SettingsError::SharedFolderCheckedTooSeldom {
+            check_interval: written(SettingId::ImageCheckInterval),
+            keep_replaced_images_for: written(SettingId::KeepReplacedImagesFor),
+        })
     }
 
     #[must_use]

@@ -11,7 +11,7 @@ use std::fs::{self, File, Permissions};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use acceptance::{pinned_databases, release_binaries, run, scratch_directory};
 use md5::{Digest as _, Md5};
@@ -1128,7 +1128,6 @@ fn in_a_shared_folder_an_update_removes_no_generation_until_update_keep_replaced
     const SHARED: &str = "--image.shared-folder-written-only-by-updater=true";
     const NONE_BY_COUNT: &str = "--update.keep-previous=0";
     const AN_HOUR: &str = "--update.keep-replaced-images-for=60min";
-    const PASSED_AT_ONCE: &str = "--update.keep-replaced-images-for=0ms";
     let deployment = Deployment::new("keep-replaced", &["main.cvd", "main-63.cvd.sign"]);
     let own = deployment.root.join("own");
     fs::create_dir(&own).unwrap();
@@ -1169,22 +1168,42 @@ fn in_a_shared_folder_an_update_removes_no_generation_until_update_keep_replaced
     let third = update(&[SHARED, AN_HOUR]);
     assert_eq!(
         generations(),
-        [first, second, third.clone()],
+        [first.clone(), second.clone(), third.clone()],
         "{REQUIREMENT}: replaced images within the time are kept, and the one never published goes"
     );
 
-    let fourth = update(&[SHARED, PASSED_AT_ONCE]);
+    let two_hours_ago = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        - 2 * 60 * 60;
+    for long_replaced in [&first, &second] {
+        let replaced_at = generations_folder.join(format!("{long_replaced}.replaced"));
+        fs::remove_file(&replaced_at).unwrap();
+        fs::write(&replaced_at, two_hours_ago.to_string()).unwrap();
+    }
+    let fourth = update(&[SHARED, AN_HOUR]);
     assert_eq!(
         generations(),
-        [fourth.clone()],
-        "{REQUIREMENT}: once the time has passed, update.keep-previous alone decides"
+        [third.clone(), fourth.clone()],
+        "{REQUIREMENT}: once the time has passed, update.keep-previous alone decides; {third}, replaced just now, stays"
     );
 
     let fifth = update(&[AN_HOUR]);
     assert_eq!(
         generations(),
         [fifth],
-        "{REQUIREMENT}: with the shared folder undeclared, {fourth} is not kept by time"
+        "{REQUIREMENT}: with the shared folder undeclared, {third} and {fourth} are not kept by time"
+    );
+    let times_replaced_left: Vec<String> = fs::read_dir(&generations_folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.ends_with(".replaced"))
+        .collect();
+    assert_eq!(
+        times_replaced_left,
+        Vec::<String>::new(),
+        "{REQUIREMENT}: nothing is recorded for the generations removed, or while the folder is undeclared"
     );
 }
 

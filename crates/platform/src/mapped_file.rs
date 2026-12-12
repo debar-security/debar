@@ -1,6 +1,6 @@
 use std::ffi::OsString;
 use std::fmt;
-use std::fs::{File, OpenOptions};
+use std::fs::{File, Metadata, OpenOptions};
 use std::io::{self, Read};
 use std::mem::MaybeUninit;
 use std::ops::Range;
@@ -18,6 +18,7 @@ use crate::process::{ConfinementInForce, confinement_in_force};
 use crate::randomness::{RandomnessUnavailable, random_name};
 
 const ANY_WRITE_PERMISSION: u32 = 0o222;
+const WRITE_PERMISSION_FOR_GROUP_OR_OTHERS: u32 = 0o022;
 const PERMISSION_BITS: u32 = 0o7777;
 const COPY_NAME_PREFIX: &str = "debar-image-copy-";
 const COPY_NAME_RANDOM_BYTES: usize = 16;
@@ -169,12 +170,30 @@ impl fmt::Display for FilesystemType {
 pub struct MappedFile {
     contents: Contents,
     placement: Placement,
-    source: Source,
+    source: File,
 }
 
-enum Source {
-    MappedInPlace(FileIdentity),
-    CopiedFrom(File),
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SharedFolderRefusal {
+    OwnedByAnotherUser { folder_owner: u32, image_owner: u32 },
+    WritableByOthers { mode: u32 },
+}
+
+pub fn vouch_for_a_shared_folder(
+    image_owner: u32,
+    folder: &Metadata,
+) -> Result<(), SharedFolderRefusal> {
+    if folder.uid() != image_owner {
+        return Err(SharedFolderRefusal::OwnedByAnotherUser {
+            folder_owner: folder.uid(),
+            image_owner,
+        });
+    }
+    let mode = folder.mode() & PERMISSION_BITS;
+    if mode & WRITE_PERMISSION_FOR_GROUP_OR_OTHERS != 0 {
+        return Err(SharedFolderRefusal::WritableByOthers { mode });
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -229,6 +248,10 @@ pub enum MappingError {
         path: PathBuf,
         copy_directory: PathBuf,
         refusal: CopyRefusal,
+    },
+    SharedFolderRefused {
+        path: PathBuf,
+        refusal: SharedFolderRefusal,
     },
     RangeOutsideTheFile {
         range: Range<usize>,
@@ -354,6 +377,21 @@ impl fmt::Display for MappingError {
                 copy_directory,
                 refusal,
             } => refusal.describe(path, copy_directory, formatter),
+            Self::SharedFolderRefused { path, refusal } => match refusal {
+                SharedFolderRefusal::OwnedByAnotherUser {
+                    folder_owner,
+                    image_owner,
+                } => write!(
+                    formatter,
+                    "{} is owned by user {image_owner} but its folder by user {folder_owner}; in a shared folder written only by the updater, the image and its folder must have one owner",
+                    path.display()
+                ),
+                SharedFolderRefusal::WritableByOthers { mode } => write!(
+                    formatter,
+                    "the folder of {} has permissions {mode:o}, so users other than its owner could change what is published there; a shared folder written only by the updater must be writable by its owner alone",
+                    path.display()
+                ),
+            },
             Self::RangeOutsideTheFile { range, length } => write!(
                 formatter,
                 "the range {range:?} is outside a mapped file of {length} bytes"
@@ -372,12 +410,31 @@ impl std::error::Error for MappingError {}
 
 impl MappedFile {
     pub fn open(path: &Path, rules: &MappingRules<'_>) -> Result<Self, MappingError> {
-        Self::map(Mappable::in_place_or_copied(path, rules)?, path)
+        let source = UnchangeableFile::open(path)?;
+        let folder = || DirectoryDescriptor::open(folder_of(path))?.metadata();
+        Self::map(Mappable::placed(source, path, rules, &folder)?, path)
     }
 
     pub fn open_in(place: &MappingPlace, rules: &MappingRules<'_>) -> Result<Self, MappingError> {
         let source = UnchangeableFile::open_in(place)?;
-        Self::map(Mappable::placed(source, &place.path, rules)?, &place.path)
+        let folder = || place.folder.metadata();
+        Self::map(
+            Mappable::placed(source, &place.path, rules, &folder)?,
+            &place.path,
+        )
+    }
+
+    pub fn private_copy(
+        &self,
+        path: &Path,
+        rules: &MappingRules<'_>,
+    ) -> Result<Self, MappingError> {
+        let source = UnchangeableFile::checked(self.source.try_clone(), path)?;
+        let filesystem = filesystem_holding(&source.file, path)?;
+        Self::map(
+            Mappable::copy(source, filesystem, path, rules, open_private_copy)?,
+            path,
+        )
     }
 
     pub fn open_copied(path: &Path, rules: &MappingRules<'_>) -> Result<Self, MappingError> {
@@ -390,16 +447,13 @@ impl MappedFile {
     }
 
     pub fn source_identity(&self, path: &Path) -> Result<FileIdentity, MappingError> {
-        match &self.source {
-            Source::MappedInPlace(identity) => Ok(*identity),
-            Source::CopiedFrom(held_open) => held_open
-                .metadata()
-                .map(|metadata| FileIdentity::of(&metadata))
-                .map_err(|reason| MappingError::SourceUninspectable {
-                    path: path.to_path_buf(),
-                    reason,
-                }),
-        }
+        self.source
+            .metadata()
+            .map(|metadata| FileIdentity::of(&metadata))
+            .map_err(|reason| MappingError::SourceUninspectable {
+                path: path.to_path_buf(),
+                reason,
+            })
     }
 
     fn map(mappable: Mappable, path: &Path) -> Result<Self, MappingError> {
@@ -408,7 +462,7 @@ impl MappedFile {
             return Ok(Self {
                 contents: Contents::Empty,
                 placement,
-                source: mappable.source,
+                source: mappable.file.into_source(),
             });
         }
         // SAFETY: a Mappable is one of three. A regular file opened read-only, whose mode gave no
@@ -418,21 +472,23 @@ impl MappedFile {
         // mapped. A copy only this process holds, on such a filesystem or in an overlay's own
         // upper layer: made unnamed with O_TMPFILE, or, where the directory refuses that with
         // EOPNOTSUPP, EISDIR or EINVAL, created exclusively with mode 0600 under a random name,
-        // unlinked, and used only once fstat counts zero links left. Or, the one case that rests
-        // on the operator's word and not on anything this code verifies, a regular file opened
+        // unlinked, and used only once fstat counts zero links left. Or one of Constitution 18's
+        // named exceptions, which rests on the operator's declaration: a regular file opened
         // read-only, whose mode gave no one write permission, on a filesystem in
         // NETWORK_FILESYSTEMS, mapped in place only because the rules carry
-        // SharedFolder::WrittenOnlyByItsPublisher: the operator declared that the folder is
-        // written only by its publisher, which never changes a file it has written and removes
-        // one only once its readers have had time to let it go, and only read by every other host.
-        let mapping = unsafe { Mmap::map(&mappable.file) }.map_err(|reason| MappingError::Map {
-            path: path.to_path_buf(),
-            reason,
-        })?;
+        // SharedFolder::WrittenOnlyByItsPublisher, and only when its folder has the file's owner
+        // and gives no one else write permission. The operator declared that folder written only
+        // by the updater, which never changes a file it has written and removes one only after
+        // update.keep-replaced-images-for, longer than any scanner here may hold it.
+        let mapping =
+            unsafe { Mmap::map(mappable.file.to_map()) }.map_err(|reason| MappingError::Map {
+                path: path.to_path_buf(),
+                reason,
+            })?;
         Ok(Self {
             contents: Contents::Mapped(mapping),
             placement,
-            source: mappable.source,
+            source: mappable.file.into_source(),
         })
     }
 
@@ -481,12 +537,8 @@ impl MappingPlace {
         let name = path
             .file_name()
             .ok_or_else(|| failed(io::Error::from(io::ErrorKind::InvalidInput)))?;
-        let folder = match path.parent() {
-            Some(parent) if !parent.as_os_str().is_empty() => parent,
-            _ => Path::new("."),
-        };
         Ok(Self {
-            folder: DirectoryDescriptor::open(folder).map_err(failed)?,
+            folder: DirectoryDescriptor::open(folder_of(path)).map_err(failed)?,
             name: name.to_os_string(),
             path: path.to_path_buf(),
         })
@@ -513,7 +565,6 @@ impl MappingPlace {
 struct UnchangeableFile {
     file: File,
     length: u64,
-    identity: FileIdentity,
     owner: u32,
 }
 
@@ -557,9 +608,26 @@ impl UnchangeableFile {
         Ok(Self {
             file,
             length: metadata.len(),
-            identity: FileIdentity::of(&metadata),
             owner: metadata.uid(),
         })
+    }
+
+    fn alone_in_its_folder(
+        self,
+        path: &Path,
+        folder: &dyn Fn() -> io::Result<Metadata>,
+    ) -> Result<Self, MappingError> {
+        let folder = folder().map_err(|reason| MappingError::Open {
+            path: folder_of(path).to_path_buf(),
+            reason,
+        })?;
+        match vouch_for_a_shared_folder(self.owner, &folder) {
+            Ok(()) => Ok(self),
+            Err(refusal) => Err(MappingError::SharedFolderRefused {
+                path: path.to_path_buf(),
+                refusal,
+            }),
+        }
     }
 
     fn owned_by_a_trusted_user(self, path: &Path) -> Result<Self, MappingError> {
@@ -575,21 +643,36 @@ impl UnchangeableFile {
 }
 
 struct Mappable {
-    file: File,
+    file: MappedFrom,
     length: u64,
     placement: Placement,
-    source: Source,
+}
+
+enum MappedFrom {
+    InPlace(File),
+    Copy { copy: File, source: File },
+}
+
+impl MappedFrom {
+    fn to_map(&self) -> &File {
+        match self {
+            Self::InPlace(file) | Self::Copy { copy: file, .. } => file,
+        }
+    }
+
+    fn into_source(self) -> File {
+        match self {
+            Self::InPlace(file) | Self::Copy { source: file, .. } => file,
+        }
+    }
 }
 
 impl Mappable {
-    fn in_place_or_copied(path: &Path, rules: &MappingRules<'_>) -> Result<Self, MappingError> {
-        Self::placed(UnchangeableFile::open(path)?, path, rules)
-    }
-
     fn placed(
         source: UnchangeableFile,
         path: &Path,
         rules: &MappingRules<'_>,
+        folder: &dyn Fn() -> io::Result<Metadata>,
     ) -> Result<Self, MappingError> {
         if source.length == 0 {
             let source = source.owned_by_a_trusted_user(path)?;
@@ -600,7 +683,7 @@ impl Mappable {
         let source = if how_mapped.checks_the_owner() {
             source.owned_by_a_trusted_user(path)?
         } else {
-            source
+            source.alone_in_its_folder(path, folder)?
         };
         match how_mapped {
             HowMapped::InPlace => Ok(Self::in_place(source, Placement::InPlace)),
@@ -614,10 +697,9 @@ impl Mappable {
 
     fn in_place(source: UnchangeableFile, placement: Placement) -> Self {
         Self {
-            file: source.file,
+            file: MappedFrom::InPlace(source.file),
             length: source.length,
             placement,
-            source: Source::MappedInPlace(source.identity),
         }
     }
 
@@ -643,10 +725,12 @@ impl Mappable {
                 }
             })?;
         Ok(Self {
-            file,
+            file: MappedFrom::Copy {
+                copy: file,
+                source: source.file,
+            },
             length,
             placement: Placement::PrivateCopy { copied_from },
-            source: Source::CopiedFrom(source.file),
         })
     }
 
@@ -770,6 +854,13 @@ fn declared_length_of(file: &File, declared_length: DeclaredLength) -> Result<u6
     }
 }
 
+fn folder_of(path: &Path) -> &Path {
+    match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    }
+}
+
 fn filesystem_holding(file: &File, path: &Path) -> Result<FilesystemType, MappingError> {
     FilesystemFacts::of(file)
         .map(|facts| facts.kind)
@@ -880,6 +971,58 @@ mod tests {
             report.contains("test result: ok. 1 passed;"),
             "the child ran exactly one test: {report}"
         );
+    }
+
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "Miri does not support fstatfs or file-backed memory mappings"
+    )]
+    fn an_image_mapped_from_a_shared_folder_moves_to_a_private_copy_that_outlives_its_removal() {
+        let scratch =
+            std::env::temp_dir().join(format!("debar-shared-to-private-{}", std::process::id()));
+        let copy_directory = scratch.join("copies");
+        std::fs::create_dir_all(&copy_directory).unwrap();
+        let image = scratch.join("image");
+        let contents = declaring_its_length(4096);
+        std::fs::write(&image, &contents).unwrap();
+        std::fs::set_permissions(&image, std::os::unix::fs::PermissionsExt::from_mode(0o444))
+            .unwrap();
+        let rules = MappingRules {
+            copy_directory: &copy_directory,
+            largest_copied: u64::MAX,
+            declared_length: EIGHT_BYTES,
+            shared_folder: SharedFolder::WrittenOnlyByItsPublisher,
+        };
+        let shared = MappedFile::map(
+            Mappable::in_place(
+                UnchangeableFile::open(&image).unwrap(),
+                Placement::InPlaceFromASharedFolder {
+                    filesystem: FilesystemType(0x6969),
+                },
+            ),
+            &image,
+        )
+        .unwrap();
+
+        let copied = shared.private_copy(&image, &rules).unwrap();
+        let identity_of_the_shared_image = shared.source_identity(&image).unwrap();
+        drop(shared);
+        std::fs::remove_file(&image).unwrap();
+        let bytes = copied.bytes().to_vec();
+        let placement = copied.placement();
+        let identity = copied.source_identity(&image).unwrap();
+        let names_left = std::fs::read_dir(&copy_directory).unwrap().count();
+        drop(copied);
+        std::fs::remove_dir_all(&scratch).unwrap();
+
+        assert_eq!(bytes, contents);
+        assert!(
+            matches!(placement, Placement::PrivateCopy { .. }),
+            "{placement:?}"
+        );
+        assert_eq!(identity, identity_of_the_shared_image);
+        assert_eq!(names_left, 0, "the copy leaves no name");
     }
 
     #[test]

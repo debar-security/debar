@@ -150,16 +150,33 @@ impl Generations {
             .take(usize::try_from(settings.keep_previous).unwrap_or(usize::MAX))
             .map(str::to_owned)
             .collect::<Vec<String>>();
-        for generation in others {
-            let still_kept = if was_published(&generation.name) {
-                let replaced_at = self.when_replaced(&generation.name, now)?;
-                earlier_images_kept.contains(&generation.name)
-                    || still_in_use_on_a_shared_folder(replaced_at, now, settings)
-            } else {
-                false
-            };
+        for generation in &others {
+            let still_kept = earlier_images_kept.contains(&generation.name)
+                || (settings.shared_image_folder
+                    && was_published(&generation.name)
+                    && still_in_use_on_a_shared_folder(
+                        self.when_replaced(&generation.name, now)?,
+                        now,
+                        settings,
+                    ));
             if !still_kept {
-                self.retire(&generation)?;
+                self.retire(generation)?;
+            }
+        }
+        self.forget_when_generations_gone_were_replaced(&names)
+    }
+
+    fn forget_when_generations_gone_were_replaced(
+        &self,
+        names: &[String],
+    ) -> Result<(), UpdateError> {
+        let finished = self.finished()?;
+        for name in names {
+            let Some(generation) = name.strip_suffix(REPLACED_SUFFIX) else {
+                continue;
+            };
+            if !finished.iter().any(|kept| kept.name == generation) {
+                remove_if_present(&self.root.join(name))?;
             }
         }
         Ok(())
@@ -284,10 +301,9 @@ fn still_in_use_on_a_shared_folder(
     now: Duration,
     settings: &UpdateSettings,
 ) -> bool {
-    settings.shared_image_folder
-        && settings
-            .keep_replaced_images_for
-            .is_none_or(|kept_for| now.saturating_sub(replaced_at) < kept_for)
+    settings
+        .keep_replaced_images_for
+        .is_none_or(|kept_for| now.saturating_sub(replaced_at) < kept_for)
 }
 
 fn remove_if_present(path: &Path) -> Result<(), UpdateError> {
