@@ -9,20 +9,33 @@ use crate::byte_store::{Production, StoreError, write_within};
 const PIECE_BYTES: usize = 128 * 1024;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ProducedBytesHeld(Rc<Cell<u64>>);
+pub struct ProducedBytesHeld(Rc<HeldCounts>);
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct HeldCounts {
+    now: Cell<u64>,
+    most: Cell<u64>,
+}
 
 impl ProducedBytesHeld {
     #[must_use]
     pub fn bytes(&self) -> u64 {
-        self.0.get()
+        self.0.now.get()
+    }
+
+    #[must_use]
+    pub fn most_bytes(&self) -> u64 {
+        self.0.most.get()
     }
 
     fn charge(&self, bytes: u64) {
-        self.0.set(self.0.get().saturating_add(bytes));
+        let now = self.0.now.get().saturating_add(bytes);
+        self.0.now.set(now);
+        self.0.most.set(self.0.most.get().max(now));
     }
 
     fn release(&self, bytes: u64) {
-        self.0.set(self.0.get().saturating_sub(bytes));
+        self.0.now.set(self.0.now.get().saturating_sub(bytes));
     }
 }
 

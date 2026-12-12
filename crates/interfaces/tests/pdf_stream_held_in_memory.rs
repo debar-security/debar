@@ -29,6 +29,7 @@ fn pdf_image() -> Result<Vec<u8>, Box<dyn std::error::Error>> {
         text_bytes: ByteSet::of(0x09..=u8::MAX),
         wide_text_retry: None,
         most_found_at_offsets: 0,
+        entries_beyond_the_reference: 0,
     });
     builder.add_type_magic(MagicTable::Files, 0, PDF_MAGIC, ObjectKind::Pdf);
     for kind in [ObjectKind::Pdf, ObjectKind::Text, ObjectKind::BinaryData] {

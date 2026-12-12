@@ -11,6 +11,7 @@ mod rar5_compression;
 #[path = "builders/rar_archive.rs"]
 mod rar_archive;
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use acceptance::produced_bytes::seen_by_signatures_with;
@@ -19,7 +20,9 @@ use acceptance::{
     scratch_directory, write_file,
 };
 use md5::Md5;
-use rar_archive::{Archive, Entry, Format, Host, block_of_an_unknown_kind, rar_archive};
+use rar_archive::{
+    Archive, Checksum, Entry, Format, Host, block_of_an_unknown_kind, rar_archive, vint,
+};
 use rar5_compression::{
     Block, FilterKind, Token, compressed, compressed_blocks, literals, tokens_for,
 };
@@ -28,6 +31,7 @@ use sha2::{Digest as _, Sha256};
 
 const FILE_TYPES: &str = "\
 0:0:52617221:RAR:CL_TYPE_ANY:CL_TYPE_RAR
+1:*:526172211a0700:RAR-SFX:CL_TYPE_ANY:CL_TYPE_RARSFX
 ";
 const BODIES: &str = "\
 Test.Member:0:*:4d454d424552424f4459
@@ -35,6 +39,7 @@ Test.Inner:0:*:494e4e4552424f445954455854
 ";
 const MAX_SCAN_SIZE: &str = "Heuristics.Limits.Exceeded.MaxScanSize";
 const MAX_FILES: &str = "Heuristics.Limits.Exceeded.MaxFiles";
+const MAX_FILE_SIZE: &str = "Heuristics.Limits.Exceeded.MaxFileSize";
 const AT_LEAST_THE_LARGEST_LINE_NUMBER: &str = "4294967295-0";
 const RAR4_MAIN_HEADER_RESERVED_AT: usize = 7 + 7;
 const SEARCH_WINDOW: usize = 2 * 1024 * 1024;
@@ -134,6 +139,13 @@ fn limits(object: &Value) -> Vec<String> {
             .map(|limit| limit.as_str().unwrap().to_owned())
             .collect()
     })
+}
+
+fn limit_set(object: &Value) -> BTreeSet<String> {
+    let reached = limits(object);
+    let set: BTreeSet<String> = reached.iter().cloned().collect();
+    assert_eq!(set.len(), reached.len(), "a limit named twice: {reached:?}");
+    set
 }
 
 fn debar_scan(directory: &Path, image: &Path, contents: &[u8], settings: &[&str]) -> Value {
@@ -459,6 +471,45 @@ fn a_comment_refused_for_depth_ends_the_walk(comment: &[u8], file: &[u8]) {
     }
 }
 
+fn a_dropped_comment_is_scanned_only_with_unproved_extra_content(comment: &[u8], file: &[u8]) {
+    const REQUIREMENT: &str = "A RAR's Comment Is Scanned Before Its Entries";
+    for format in Format::ALL {
+        let (directory, compiled) = databases("rar-comment-damaged", "");
+        let mut damaged = Archive::new(format, &[Entry::file("file.txt", file)])
+            .with_comment(comment)
+            .bytes();
+        let in_the_comment = position_of(&damaged, b"words past");
+        damaged[in_the_comment] = b'W';
+
+        let left_out = objects(&directory, &compiled.image, &damaged, &[]);
+        let found = objects(
+            &directory,
+            &compiled.image,
+            &damaged,
+            &["--unproved-extra-content"],
+        );
+
+        let damaged_text = b"a comment holding INNERBODYTEXT\0";
+        assert_eq!(
+            hashes(&members(&left_out)),
+            [sha256(file)],
+            "{REQUIREMENT} {format:?}"
+        );
+        assert_eq!(
+            hashes(&members(&found)),
+            [sha256(file), sha256(damaged_text)],
+            "{REQUIREMENT} {format:?}"
+        );
+        for reported in [&left_out, &found] {
+            assert_eq!(
+                limits(&reported[0]),
+                ["damaged-structure"],
+                "{REQUIREMENT} {format:?}"
+            );
+        }
+    }
+}
+
 fn a_comment_is_withheld_when_an_opening_header_is_broken(comment: &[u8]) {
     const REQUIREMENT: &str = "A RAR's Comment Is Scanned Before Its Entries";
     let text = b"a comment holding INNERBODYTEXT\0";
@@ -501,16 +552,22 @@ fn a_comment_is_withheld_when_an_opening_header_is_broken(comment: &[u8]) {
             .bytes();
         archive.extend(after_the_comment);
 
-        let found = objects(&directory, &compiled.image, &archive, &[]);
+        let found = objects(
+            &directory,
+            &compiled.image,
+            &archive,
+            &["--unproved-extra-content"],
+        );
+        let without_unproved_content = objects(&directory, &compiled.image, &archive, &[]);
 
-        let scanned = if withheld {
-            Vec::new()
-        } else {
-            vec![sha256(text)]
-        };
         assert_eq!(
             hashes(&members(&found)),
-            scanned,
+            [sha256(text)],
+            "{REQUIREMENT} {format:?} {case}"
+        );
+        let left_out_as_extra_content = members(&without_unproved_content).is_empty();
+        assert_eq!(
+            left_out_as_extra_content, withheld,
             "{REQUIREMENT} {format:?} {case}"
         );
         assert_eq!(
@@ -607,27 +664,7 @@ fn a_rars_comment_is_scanned_before_its_entries() {
         );
     }
 
-    for format in Format::ALL {
-        let (directory, compiled) = databases("rar-comment-damaged", "");
-        let mut damaged = Archive::new(format, &[Entry::file("file.txt", &file)])
-            .with_comment(comment)
-            .bytes();
-        let in_the_comment = position_of(&damaged, b"words past");
-        damaged[in_the_comment] = b'W';
-
-        let found = objects(&directory, &compiled.image, &damaged, &[]);
-
-        assert_eq!(
-            hashes(&members(&found)),
-            [sha256(&file)],
-            "{REQUIREMENT} {format:?}"
-        );
-        assert_eq!(
-            limits(&found[0]),
-            ["damaged-structure"],
-            "{REQUIREMENT} {format:?}"
-        );
-    }
+    a_dropped_comment_is_scanned_only_with_unproved_extra_content(comment, &file);
 
     let (directory, compiled) = databases("rar-comment-old-style", "");
     let old_style = Archive::new(Format::Rar4, &[Entry::file("file.txt", &file)])
@@ -645,6 +682,18 @@ fn a_rars_comment_is_scanned_before_its_entries() {
     broken_main_header[RAR4_MAIN_HEADER_RESERVED_AT] ^= 0xff;
     let found = objects(&directory, &compiled.image, &broken_main_header, &[]);
     assert_eq!(hashes(&members(&found)), [sha256(&file)], "{REQUIREMENT}");
+    assert_eq!(limits(&found[0]), ["damaged-structure"], "{REQUIREMENT}");
+    let found = objects(
+        &directory,
+        &compiled.image,
+        &broken_main_header,
+        &["--unproved-extra-content"],
+    );
+    assert_eq!(
+        hashes(&members(&found)),
+        [sha256(&file), sha256(b"a comment holding INNERBODYTEXT\0")],
+        "{REQUIREMENT}"
+    );
     assert_eq!(limits(&found[0]), ["damaged-structure"], "{REQUIREMENT}");
 
     rar5_comment_text_is_converted_as_names_are(&file);
@@ -1252,23 +1301,47 @@ fn a_damaged_compressed_comment_scans_what_it_decoded_unless_its_checksum_fails(
 
         let found = objects(&directory, &compiled.image, &archive, &[]);
 
-        let objects = members(&found);
-        let after = objects.last().unwrap();
+        let scanned = members(&found);
+        let after = scanned.last().unwrap();
         assert_eq!(after["sha256"], json!(sha256(&file)), "{RAR5_DECODED}");
         assert_eq!(
-            objects.len(),
+            scanned.len(),
             if checksummed { 1 } else { 2 },
             "{RAR5_DECODED} checksummed {checksummed}"
         );
         if !checksummed {
             assert_eq!(
-                distinct(objects[0]),
+                distinct(scanned[0]),
                 ["Test.Member.UNOFFICIAL"],
                 "{RAR5_DECODED}"
             );
         }
         assert_eq!(
             limits(&found[0]),
+            ["damaged-structure"],
+            "{RAR5_DECODED} checksummed {checksummed}"
+        );
+
+        let unproved = objects(
+            &directory,
+            &compiled.image,
+            &archive,
+            &["--unproved-extra-content"],
+        );
+        let unproved_objects = members(&unproved);
+        assert_eq!(
+            unproved_objects.len(),
+            2,
+            "{RAR5_DECODED} checksummed {checksummed}"
+        );
+        assert!(
+            unproved_objects
+                .iter()
+                .any(|object| distinct(object) == ["Test.Member.UNOFFICIAL"]),
+            "{RAR5_DECODED} checksummed {checksummed}"
+        );
+        assert_eq!(
+            limits(&unproved[0]),
             ["damaged-structure"],
             "{RAR5_DECODED} checksummed {checksummed}"
         );
@@ -1753,6 +1826,35 @@ fn an_encrypted_rar_file_is_tested_and_not_scanned() {
             "{REQUIREMENT} {format:?}"
         );
         assert_eq!(limits(&found[0]), ["encrypted"], "{REQUIREMENT} {format:?}");
+
+        let split_volume = Archive::new(
+            format,
+            &[
+                Entry::file("secret.txt", &secret)
+                    .encrypted()
+                    .continued_after(),
+                Entry::file("after.txt", &after),
+            ],
+        )
+        .marked_as_a_volume()
+        .bytes();
+        let left_out_for_extra_files = |settings: &[&str]| {
+            debar_scan(&directory, &compiled.image, &split_volume, settings)["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|finding| {
+                    finding["kind"] == "extra-not-scanned" && finding["limit"] == "extra-files"
+                })
+        };
+        assert!(
+            !left_out_for_extra_files(&[]),
+            "{REQUIREMENT} {format:?} split"
+        );
+        assert!(
+            left_out_for_extra_files(&["--limits.extra-files=0"]),
+            "{REQUIREMENT} {format:?} split, no extra files"
+        );
     }
 
     an_unknown_version_of_encryption_record_is_read_as_no_record(REQUIREMENT, &secret);
@@ -1842,6 +1944,387 @@ fn an_unknown_version_of_encryption_record_is_read_as_no_record(requirement: &st
     );
 }
 
+fn entries_past_a_split_entry_in_a_volume_are_extra_content() {
+    const REQUIREMENT: &str = "A RAR Split Across Volumes Is Read As The One Volume Scanned";
+    let after = text_holding(b"MEMBERBODY", "a file after a skipped split file", 4);
+    for format in Format::ALL {
+        for skipped in [
+            Entry::directory("folder").continued_after(),
+            Entry::file("big.bin", b"declared larger than allowed")
+                .declaring(1_000_000)
+                .continued_after(),
+            Entry::file("secret.bin", b"encrypted bytes")
+                .encrypted()
+                .continued_after(),
+        ] {
+            let (directory, compiled) = databases(
+                "rar-volume-skipped",
+                "Test.Split:CL_TYPE_RAR:*:^(folder|big\\.bin|secret\\.bin)$:*:*:*:1:*:\nTest.After:CL_TYPE_RAR:*:^(after\\.txt|later\\.bin|huge\\.bin)$:*:*:*:*:*:\n",
+            );
+            let volume = Archive::new(
+                format,
+                &[
+                    skipped.clone(),
+                    Entry::file("after.txt", &after),
+                    Entry::file("later.bin", b"encrypted bytes").encrypted(),
+                    Entry::file("huge.bin", b"declared larger").declaring(1_000_000),
+                ],
+            )
+            .marked_as_a_volume()
+            .bytes();
+            let refused_for_its_size = skipped.declared_size.is_some();
+            let named_by_the_skipped_entry = limits_named_by(&skipped);
+            let walked_past = !refused_for_its_size;
+            for (options, scanned_past_it) in [
+                (
+                    vec!["--max-file-size", "100000", "--alert-exceeds-max"],
+                    walked_past,
+                ),
+                (
+                    vec![
+                        "--max-file-size",
+                        "100000",
+                        "--alert-exceeds-max",
+                        "--unproved-extra-content",
+                    ],
+                    true,
+                ),
+            ] {
+                let found = objects(&directory, &compiled.image, &volume, &options);
+                let unproved = options.contains(&"--unproved-extra-content");
+
+                let member = (sha256(&after), vec!["Test.Member.UNOFFICIAL".to_owned()]);
+                let declared_larger = (sha256(b"declared larger"), Vec::new());
+                let expected_members = match (scanned_past_it, unproved) {
+                    (true, true) => vec![member, declared_larger],
+                    (true, false) => vec![member],
+                    (false, _) => Vec::new(),
+                };
+                let scanned_members: Vec<(String, Vec<String>)> = members(&found)
+                    .into_iter()
+                    .map(|object| {
+                        (
+                            object["sha256"].as_str().unwrap().to_owned(),
+                            distinct(object),
+                        )
+                    })
+                    .collect();
+                assert_eq!(
+                    scanned_members, expected_members,
+                    "{REQUIREMENT} {format:?} {skipped:?} {options:?}"
+                );
+                assert_eq!(
+                    distinct(&found[0]),
+                    split_volume_detections(refused_for_its_size),
+                    "{REQUIREMENT} {format:?} {skipped:?} {options:?}"
+                );
+                let named_by_the_extra_content: &[&str] = if scanned_past_it {
+                    &["damaged-structure", "encrypted"]
+                } else {
+                    &[]
+                };
+                assert_eq!(
+                    limit_set(&found[0]),
+                    named_by_the_skipped_entry
+                        .iter()
+                        .chain(named_by_the_extra_content)
+                        .map(|limit| (*limit).to_owned())
+                        .collect::<BTreeSet<_>>(),
+                    "{REQUIREMENT} {format:?} {skipped:?} {options:?}"
+                );
+            }
+
+            assert_eq!(
+                encrypted_extra_content_named(&directory, &compiled.image, &volume),
+                walked_past,
+                "{REQUIREMENT} {format:?}"
+            );
+        }
+    }
+    a_damaged_header_ends_the_walk_past_a_split_entry();
+    files_past_a_split_entry_are_scanned_only_when_their_extraction_proves_them();
+}
+
+fn files_past_a_split_entry_are_scanned_only_when_their_extraction_proves_them() {
+    const REQUIREMENT: &str = "A RAR Split Across Volumes Is Read As The One Volume Scanned";
+    a_split_entry_whose_name_runs_past_its_header_ends_the_walk();
+    a_limit_named_past_a_split_entry_is_named_as_extra_content();
+    for format in Format::ALL {
+        let volume = Archive::new(
+            format,
+            &[
+                vec![Entry::directory("folder").continued_after()],
+                files_to_prove(format),
+            ]
+            .concat(),
+        )
+        .marked_as_a_volume()
+        .bytes();
+        only_files_their_extraction_proves_are_scanned_unless_unproved(
+            "rar-extraction-proof-split",
+            REQUIREMENT,
+            format,
+            &failing_its_crc(volume),
+            FilesAre::OfTheObject,
+        );
+    }
+}
+
+fn a_limit_named_past_a_split_entry_is_named_as_extra_content() {
+    const REQUIREMENT: &str = "A RAR Split Across Volumes Is Read As The One Volume Scanned";
+    let volume = Archive::new(
+        Format::Rar4,
+        &[
+            Entry::file("secret.bin", b"encrypted bytes")
+                .encrypted()
+                .continued_after(),
+            Entry::file("packed.txt", PROVED_BODY).compressed(),
+        ],
+    )
+    .marked_as_a_volume()
+    .bytes();
+    let (directory, compiled) = databases("rar-volume-limit-past-a-split-entry", "");
+
+    let native = debar_scan(&directory, &compiled.image, &volume, &[]);
+
+    let kinds_naming = |limit: &str| -> Vec<Value> {
+        native["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|finding| finding["limit"] == limit)
+            .map(|finding| finding["kind"].clone())
+            .collect()
+    };
+    assert_eq!(
+        kinds_naming("undecoded-compression"),
+        ["extra-not-scanned"],
+        "{REQUIREMENT} {native}"
+    );
+    assert_eq!(
+        kinds_naming("encrypted"),
+        ["not-scanned"],
+        "{REQUIREMENT} {native}"
+    );
+}
+
+fn a_split_entry_whose_name_runs_past_its_header_ends_the_walk() {
+    const REQUIREMENT: &str = "A RAR Split Across Volumes Is Read As The One Volume Scanned";
+    const NAME_LENGTH: u64 = 9_000;
+    let name = "n".repeat(usize::try_from(NAME_LENGTH).unwrap());
+    let archive = Archive::new(
+        Format::Rar5,
+        &[
+            Entry::directory(&name).continued_after(),
+            Entry::file("after.txt", PROVED_BODY),
+        ],
+    )
+    .marked_as_a_volume();
+    let split_at = archive.entry_offsets()[0];
+    let held_whole = archive.bytes();
+    let mut running_past = held_whole.clone();
+    let declared = [vint(NAME_LENGTH), b"nnnn".to_vec()].concat();
+    let length_at = split_at + position_of(&running_past[split_at..], &declared);
+    let one_longer = vint(NAME_LENGTH + 1);
+    running_past.splice(length_at..length_at + one_longer.len(), one_longer);
+    with_its_header_checksum_written_again(&mut running_past, split_at);
+
+    let (directory, compiled) = databases("rar-volume-name-past-its-header", "");
+    for options in [&[][..], &["--unproved-extra-content"]] {
+        let found = objects(&directory, &compiled.image, &held_whole, options);
+        assert_eq!(
+            hashes(&members(&found)),
+            [sha256(PROVED_BODY)],
+            "{REQUIREMENT} {options:?}"
+        );
+        let found = objects(&directory, &compiled.image, &running_past, options);
+        assert!(members(&found).is_empty(), "{REQUIREMENT} {options:?}");
+        assert!(
+            limits(&found[0]).contains(&"damaged-structure".to_owned()),
+            "{REQUIREMENT} {options:?}"
+        );
+    }
+}
+
+fn with_its_header_checksum_written_again(archive: &mut [u8], block_at: usize) {
+    let sized_at = block_at + 4;
+    let mut header_size = 0usize;
+    let mut size_field_length = 0;
+    for (index, byte) in archive[sized_at..].iter().enumerate() {
+        header_size |= usize::from(byte & 0x7f) << (7 * index);
+        if byte & 0x80 == 0 {
+            size_field_length = index + 1;
+            break;
+        }
+    }
+    let mut crc = flate2::Crc::new();
+    crc.update(&archive[sized_at..sized_at + size_field_length + header_size]);
+    archive[block_at..sized_at].copy_from_slice(&crc.sum().to_le_bytes());
+}
+
+const PROVED_BODY: &[u8] = b"MEMBERBODY proved by its crc\n";
+const FAILING_BODY: &[u8] = b"MEMBERBODY failing its crc\n";
+const FAILED_BODY: &[u8] = b"MEMBERBODY failing its CRC\n";
+const UNCHECKED_BODY: &[u8] = b"MEMBERBODY listing no crc\n";
+
+fn files_to_prove(format: Format) -> Vec<Entry> {
+    let mut files = vec![
+        Entry::file("proved.txt", PROVED_BODY),
+        Entry::file("failing.txt", FAILING_BODY),
+    ];
+    if format == Format::Rar5 {
+        files.push(Entry {
+            checksum: Checksum::Absent,
+            ..Entry::file("unchecked.txt", UNCHECKED_BODY)
+        });
+    }
+    files
+}
+
+fn failing_its_crc(mut archive: Vec<u8>) -> Vec<u8> {
+    let at = position_of(&archive, FAILING_BODY);
+    archive.splice(at..at + FAILING_BODY.len(), FAILED_BODY.iter().copied());
+    archive
+}
+
+#[derive(Debug, Clone, Copy)]
+enum FilesAre {
+    OfTheObject,
+    OfAnArchiveInsideIt,
+}
+
+fn files_found(found: &[Value], files_are: FilesAre) -> Vec<&Value> {
+    match files_are {
+        FilesAre::OfTheObject => members(found),
+        FilesAre::OfAnArchiveInsideIt => {
+            let archive = &members(found)[0]["id"];
+            found
+                .iter()
+                .filter(|object| object["parent"] == *archive)
+                .collect()
+        }
+    }
+}
+
+fn only_files_their_extraction_proves_are_scanned_unless_unproved(
+    scratch: &str,
+    requirement: &str,
+    format: Format,
+    scanned: &[u8],
+    files_are: FilesAre,
+) {
+    let (directory, compiled) = databases(&format!("{scratch}-{format:?}"), "");
+    let found = objects(&directory, &compiled.image, scanned, &[]);
+    assert_eq!(
+        hashes(&files_found(&found, files_are)),
+        [sha256(PROVED_BODY)],
+        "{requirement} {format:?} {files_are:?}"
+    );
+    let mut named = vec!["damaged-structure"];
+    if format == Format::Rar5 {
+        named.push("not-built");
+    }
+    let native = debar_scan(&directory, &compiled.image, scanned, &[]);
+    for limit in &named {
+        assert!(
+            limits(&found[0]).contains(&(*limit).to_owned()),
+            "{requirement} {format:?} {files_are:?} {limit}"
+        );
+        assert!(
+            native["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|finding| finding["limit"] == *limit),
+            "{requirement} {format:?} {files_are:?} {limit} {native}"
+        );
+    }
+
+    let unproved = objects(
+        &directory,
+        &compiled.image,
+        scanned,
+        &["--unproved-extra-content"],
+    );
+    let mut every_file = vec![sha256(PROVED_BODY), sha256(FAILED_BODY)];
+    if format == Format::Rar5 {
+        every_file.push(sha256(UNCHECKED_BODY));
+    }
+    assert_eq!(
+        hashes(&files_found(&unproved, files_are)),
+        every_file,
+        "{requirement} {format:?} {files_are:?} unproved"
+    );
+}
+
+fn split_volume_detections(refused_for_its_size: bool) -> Vec<&'static str> {
+    [
+        refused_for_its_size.then_some(MAX_FILE_SIZE),
+        Some("Test.Member.UNOFFICIAL"),
+        Some("Test.Split.UNOFFICIAL"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+fn limits_named_by(skipped: &Entry) -> &'static [&'static str] {
+    if skipped.encrypted {
+        &["encrypted", "missing-volume"]
+    } else if skipped.declared_size.is_some() {
+        &["file-size", "missing-volume"]
+    } else {
+        &["missing-volume"]
+    }
+}
+
+fn encrypted_extra_content_named(directory: &Path, image: &Path, volume: &[u8]) -> bool {
+    let native = debar_scan(directory, image, volume, &["--limits.file-size=100KiB"]);
+    native["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|finding| finding["kind"] == "extra-not-scanned" && finding["limit"] == "encrypted")
+}
+
+fn a_damaged_header_ends_the_walk_past_a_split_entry() {
+    const REQUIREMENT: &str = "A RAR Split Across Volumes Is Read As The One Volume Scanned";
+    let after = text_holding(b"MEMBERBODY", "a file after a skipped split directory", 4);
+    let last = text_holding(b"INNERBODYTEXT", "a file after the damaged header", 4);
+    for format in Format::ALL {
+        let (directory, compiled) = databases("rar-volume-damaged-past-the-split", "");
+        let archive = Archive::new(
+            format,
+            &[
+                Entry::directory("folder").continued_after(),
+                Entry::file("after.txt", &after),
+                Entry::file("last.txt", &last),
+            ],
+        )
+        .marked_as_a_volume();
+        let offsets = archive.entry_offsets();
+        for (damaged, members_left) in [(None, 2), (Some(1), 0), (Some(0), 0)] {
+            let mut volume = archive.bytes();
+            if let Some(entry) = damaged {
+                volume[offsets[entry]] ^= 0xff;
+            }
+
+            let found = objects(&directory, &compiled.image, &volume, &[]);
+
+            assert_eq!(
+                members(&found).len(),
+                members_left,
+                "{REQUIREMENT} {format:?} {damaged:?}"
+            );
+            assert_eq!(
+                limit_set(&found[0]).contains("damaged-structure"),
+                damaged.is_some(),
+                "{REQUIREMENT} {format:?} {damaged:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn a_rar_split_across_volumes_is_read_as_the_one_volume_scanned() {
     const REQUIREMENT: &str = "A RAR Split Across Volumes Is Read As The One Volume Scanned";
@@ -1895,24 +2378,66 @@ fn a_rar_split_across_volumes_is_read_as_the_one_volume_scanned() {
         );
     }
 
-    let after = text_holding(b"nothing", "a file after the split entry", 4);
+    entries_past_a_split_entry_in_a_volume_are_extra_content();
+    entries_past_a_split_file_in_a_volume_are_tested_and_scanned();
+    every_entry_continued_from_an_earlier_volume_but_a_link_names_a_missing_volume();
+    a_link_a_size_limit_refuses_names_no_missing_volume();
+}
+
+fn a_link_a_size_limit_refuses_names_no_missing_volume() {
+    const REQUIREMENT: &str = "A RAR Split Across Volumes Is Read As The One Volume Scanned";
+    let (directory, compiled) = databases(
+        "rar-volume-refused-link",
+        "Test.Never:CL_TYPE_RAR:*:^never$:*:*:*:*:*:\n",
+    );
     for format in Format::ALL {
-        let (directory, compiled) = databases(
-            "rar-volume-walk-ends",
-            "Test.Split:CL_TYPE_RAR:*:^split$:*:*:*:1:*:\nTest.After:CL_TYPE_RAR:*:^after\\.txt$:*:*:*:*:*:\n",
+        let link = Entry::file("link", b"target.txt")
+            .from(Host::Unix)
+            .symbolic_link()
+            .declaring(1_000_000)
+            .continued_after();
+        let volume = Archive::new(format, std::slice::from_ref(&link))
+            .marked_as_a_volume()
+            .bytes();
+
+        let found = objects(
+            &directory,
+            &compiled.image,
+            &volume,
+            &["--max-file-size", "100000"],
         );
-        for split in [
-            Entry::directory("split").continued_after(),
-            Entry::file("split", b"declared larger than allowed")
-                .declaring(1_000_000)
-                .continued_after(),
-            Entry::file("split", b"an encrypted start")
-                .encrypted()
-                .continued_after(),
+
+        assert_eq!(
+            limit_set(&found[0]),
+            BTreeSet::from(["file-size".to_owned()]),
+            "{REQUIREMENT} {format:?} {link:?}"
+        );
+    }
+}
+
+fn every_entry_continued_from_an_earlier_volume_but_a_link_names_a_missing_volume() {
+    const REQUIREMENT: &str = "A RAR Split Across Volumes Is Read As The One Volume Scanned";
+    let (directory, compiled) = databases(
+        "rar-volume-continued",
+        "Test.Never:CL_TYPE_RAR:*:^never$:*:*:*:*:*:\n",
+    );
+    for format in Format::ALL {
+        for (continued, also_named) in [
+            (Entry::directory("folder").continued_from_before(), None),
+            (
+                Entry::file("secret.bin", b"encrypted bytes")
+                    .encrypted()
+                    .continued_from_before(),
+                Some("encrypted"),
+            ),
+            (
+                Entry::file("big.bin", b"declared larger than allowed")
+                    .declaring(1_000_000)
+                    .continued_from_before(),
+                Some("file-size"),
+            ),
         ] {
-            let archive = Archive::new(format, &[split.clone(), Entry::file("after.txt", &after)])
-                .marked_as_a_volume()
-                .bytes();
+            let archive = rar_archive(format, std::slice::from_ref(&continued));
 
             let found = objects(
                 &directory,
@@ -1922,69 +2447,59 @@ fn a_rar_split_across_volumes_is_read_as_the_one_volume_scanned() {
             );
 
             assert_eq!(
-                distinct(&found[0]),
-                ["Test.Split.UNOFFICIAL"],
-                "{REQUIREMENT} {format:?} {split:?}"
-            );
-            assert!(members(&found).is_empty(), "{REQUIREMENT} {format:?}");
-            let named: &[&str] = if split.encrypted {
-                &["encrypted", "missing-volume"]
-            } else if split.declared_size.is_some() {
-                &["file-size", "missing-volume"]
-            } else {
-                &["missing-volume"]
-            };
-            assert_eq!(
-                limits(&found[0]),
-                named,
-                "{REQUIREMENT} {format:?} {split:?}"
+                limit_set(&found[0]),
+                ["missing-volume"]
+                    .into_iter()
+                    .chain(also_named)
+                    .map(str::to_owned)
+                    .collect::<BTreeSet<_>>(),
+                "{REQUIREMENT} {format:?} {continued:?}"
             );
         }
     }
-
-    the_walk_goes_on_past_a_split_file_the_reference_extracts(&after);
 }
 
-fn the_walk_goes_on_past_a_split_file_the_reference_extracts(after: &[u8]) {
+fn entries_past_a_split_file_in_a_volume_are_tested_and_scanned() {
     const REQUIREMENT: &str = "A RAR Split Across Volumes Is Read As The One Volume Scanned";
+    let after = text_holding(b"MEMBERBODY", "a file after a split file", 4);
     for format in Format::ALL {
-        let (directory, compiled) = databases(
-            "rar-volume-walk-goes-on",
-            "Test.After:CL_TYPE_RAR:*:^after\\.txt$:*:*:*:2:*:\n",
-        );
         for (split, holds_content) in [
             (
-                Entry::file("split", b"the start of a file").continued_after(),
+                Entry::file("begun.txt", b"the start of a file").continued_after(),
                 true,
             ),
             (
-                Entry::file("split", b"the start of a packed file")
+                Entry::file("packed.bin", b"the start of a packed file")
                     .compressed()
                     .continued_after(),
                 true,
             ),
             (
-                Entry::file("split", b"target.txt")
+                Entry::file("link", b"target.txt")
                     .from(Host::Unix)
                     .symbolic_link()
                     .continued_after(),
                 false,
             ),
         ] {
-            let archive = Archive::new(format, &[split.clone(), Entry::file("after.txt", after)])
+            let (directory, compiled) = databases(
+                "rar-volume-extracted",
+                "Test.After:CL_TYPE_RAR:*:^after\\.txt$:*:*:*:2:*:\n",
+            );
+            let volume = Archive::new(format, &[split.clone(), Entry::file("after.txt", &after)])
                 .marked_as_a_volume()
                 .bytes();
 
-            let found = objects(&directory, &compiled.image, &archive, &[]);
+            let found = objects(&directory, &compiled.image, &volume, &[]);
 
             assert_eq!(
-                distinct(&found[0]),
-                ["Test.After.UNOFFICIAL"],
+                hashes(&members(&found)),
+                [sha256(&after)],
                 "{REQUIREMENT} {format:?} {split:?}"
             );
             assert_eq!(
-                hashes(&members(&found)),
-                [sha256(after)],
+                distinct(&found[0]),
+                ["Test.After.UNOFFICIAL", "Test.Member.UNOFFICIAL"],
                 "{REQUIREMENT} {format:?} {split:?}"
             );
             assert_eq!(
@@ -2450,8 +2965,9 @@ fn a_rar_is_read_from_its_marker() {
     let archive = rar_archive(Format::Rar4, &[Entry::file("file.txt", &file)]);
     for (marker_at, found_in_the_window) in [
         (THE_LAST_MARKER_START_READ, true),
-        (THE_LAST_MARKER_START_READ + 1, false),
-        (SEARCH_WINDOW - MARKER_LENGTH, false),
+        (THE_LAST_MARKER_START_READ + 1, true),
+        (SEARCH_WINDOW - MARKER_LENGTH, true),
+        (SEARCH_WINDOW - MARKER_LENGTH + 1, false),
     ] {
         let mut searched = b"Rar!".to_vec();
         searched.resize(marker_at, b'.');
@@ -2474,6 +2990,24 @@ fn a_rar_is_read_from_its_marker() {
         };
         assert_eq!(limits(&found[0]), named, "{REQUIREMENT} {marker_at}");
     }
+    let compressed_archive = rar_archive(
+        Format::Rar5,
+        &[Entry::file("file.txt", &file).packed_as(compressed(&file))],
+    );
+    for marker_at in [THE_LAST_MARKER_START_READ, THE_LAST_MARKER_START_READ + 1] {
+        let mut searched = b"Rar!".to_vec();
+        searched.resize(marker_at, b'.');
+        searched.extend_from_slice(&compressed_archive);
+        let found = objects(&directory, &compiled.image, &searched, &[]);
+        assert_eq!(
+            hashes(&members(&found)),
+            [sha256(&file)],
+            "{REQUIREMENT} a compressed file {marker_at}"
+        );
+    }
+
+    files_past_the_last_marker_read_are_scanned_only_when_their_extraction_proves_them();
+    a_marker_cut_short_is_named_by_where_it_was_found();
 
     let (directory, compiled) = databases("rar-marker-later-format", "");
     for later in [&b"Rar!\x1a\x07\x01\x01"[..], b"Rar!\x1a\x07\x02\x00"] {
@@ -2498,5 +3032,311 @@ fn a_rar_is_read_from_its_marker() {
 
         assert!(members(&found).is_empty(), "{REQUIREMENT}");
         assert_eq!(found[0]["type"], "CL_TYPE_RAR", "{REQUIREMENT}");
+    }
+}
+
+fn a_marker_cut_short_is_named_by_where_it_was_found() {
+    const REQUIREMENT: &str = "A RAR Is Read From Its Marker";
+    let (directory, compiled) = databases("rar-marker-cut-short", "");
+    let kinds_naming_damage = |scanned: &[u8]| -> Vec<Value> {
+        let native = debar_scan(&directory, &compiled.image, scanned, &[]);
+        native["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|finding| finding["limit"] == "damaged-structure")
+            .map(|finding| finding["kind"].clone())
+            .collect()
+    };
+    let mut past_the_reference = b"Rar!".to_vec();
+    past_the_reference.resize(THE_LAST_MARKER_START_READ + 1, b'.');
+    past_the_reference.extend_from_slice(b"Rar!\x1a\x07\x01");
+
+    assert_eq!(
+        kinds_naming_damage(&past_the_reference),
+        ["extra-not-scanned"],
+        "{REQUIREMENT}"
+    );
+    assert_eq!(
+        kinds_naming_damage(b"Rar!\x1a\x07\x01"),
+        ["not-scanned"],
+        "{REQUIREMENT}"
+    );
+}
+
+fn files_past_the_last_marker_read_are_scanned_only_when_their_extraction_proves_them() {
+    const REQUIREMENT: &str = "A RAR Is Read From Its Marker";
+    for format in Format::ALL {
+        let mut searched = b"Rar!".to_vec();
+        searched.resize(THE_LAST_MARKER_START_READ + 1, b'.');
+        searched.extend(failing_its_crc(
+            Archive::new(format, &files_to_prove(format)).bytes(),
+        ));
+        only_files_their_extraction_proves_are_scanned_unless_unproved(
+            "rar-extraction-proof-late-marker",
+            REQUIREMENT,
+            format,
+            &searched,
+            FilesAre::OfTheObject,
+        );
+    }
+}
+
+fn a_compressed_file_inside_a_self_extractor_is_decoded_as_in_any_archive(file: &[u8]) {
+    const REQUIREMENT: &str = "A RAR Archive Inside Another File Is Scanned From Its Marker";
+    let (directory, compiled) = databases("rar-self-extractor-compressed", "");
+    let archive = rar_archive(
+        Format::Rar5,
+        &[Entry::file("inside.txt", file).packed_as(compressed(file))],
+    );
+    let mut carrier = b"MZ\x90\x00\x03\x00\x00\x00\x04\x00".to_vec();
+    carrier.extend((0u8..=255).cycle().take(600));
+    carrier.extend_from_slice(&archive);
+
+    let found = objects(&directory, &compiled.image, &carrier, &[]);
+
+    let inner = members(&found);
+    assert_eq!(inner.len(), 1, "{REQUIREMENT} compressed");
+    let files: Vec<&Value> = found
+        .iter()
+        .filter(|object| object["parent"] == inner[0]["id"])
+        .collect();
+    assert_eq!(hashes(&files), [sha256(file)], "{REQUIREMENT} compressed");
+    assert_eq!(
+        distinct(files[0]),
+        ["Test.Inner.UNOFFICIAL"],
+        "{REQUIREMENT} compressed"
+    );
+}
+
+const MOST_TYPES_THE_REFERENCE_FINDS_AT_OFFSETS: usize = 10;
+const FOUND_ONLY_IN_THE_RAR5_ARCHIVE: &str = "Test.Inner.UNOFFICIAL";
+
+fn outside_the_archive_at(
+    found: &[Value],
+    archive_sha256: &str,
+) -> Vec<(String, String, Vec<String>)> {
+    let mut left_out: Vec<&Value> = found
+        .iter()
+        .filter(|object| object["sha256"] == archive_sha256)
+        .map(|object| &object["id"])
+        .collect();
+    while let Some(below) = found
+        .iter()
+        .find(|object| left_out.contains(&&object["parent"]) && !left_out.contains(&&object["id"]))
+    {
+        left_out.push(&below["id"]);
+    }
+    let mut kept: Vec<(String, String, Vec<String>)> = found
+        .iter()
+        .filter(|object| !left_out.contains(&&object["id"]))
+        .map(|object| {
+            let held = if object["parent"].is_null() {
+                "the carrier".to_owned()
+            } else {
+                object["sha256"].to_string()
+            };
+            let found_by_the_reference = distinct(object)
+                .into_iter()
+                .filter(|name| name != FOUND_ONLY_IN_THE_RAR5_ARCHIVE)
+                .collect();
+            (held, object["type"].to_string(), found_by_the_reference)
+        })
+        .collect();
+    kept.sort();
+    kept
+}
+
+fn a_rar5_archive_takes_no_place_among_the_types_found_in_its_carrier() {
+    const REQUIREMENT: &str = "A RAR Archive Inside Another File Is Scanned From Its Marker";
+    let (directory, compiled) = databases("rar-self-extractor-at-the-cap", "");
+    let mut carrier = b"MZ\x90\x00\x03\x00\x00\x00\x04\x00".to_vec();
+    carrier.extend((0u8..=255).cycle().take(600));
+    let rar5 = rar_archive(
+        Format::Rar5,
+        &[Entry::file(
+            "inside.txt",
+            &text_holding(b"INNERBODYTEXT", "a file only Debar finds", 3),
+        )],
+    );
+    let found_by_the_reference: Vec<u8> = (0..MOST_TYPES_THE_REFERENCE_FINDS_AT_OFFSETS)
+        .flat_map(|archive| {
+            let file = text_holding(b"MEMBERBODY", &format!("archive {archive}"), 3);
+            rar_archive(Format::Rar4, &[Entry::file("member.txt", &file)])
+        })
+        .collect();
+    let without = [carrier.as_slice(), &found_by_the_reference].concat();
+    let with = [carrier.as_slice(), &rar5, &found_by_the_reference].concat();
+    let rar5_sha256 = sha256(&rar5);
+    let followed_by_other_archives = ["--unproved-extra-content"];
+
+    let found_without = objects(
+        &directory,
+        &compiled.image,
+        &without,
+        &followed_by_other_archives,
+    );
+    let found_with = objects(
+        &directory,
+        &compiled.image,
+        &with,
+        &followed_by_other_archives,
+    );
+
+    assert_eq!(
+        members(&found_without).len(),
+        MOST_TYPES_THE_REFERENCE_FINDS_AT_OFFSETS,
+        "{REQUIREMENT}"
+    );
+    assert!(
+        members(&found_with)
+            .iter()
+            .any(|member| member["sha256"] == rar5_sha256.as_str()),
+        "{REQUIREMENT}"
+    );
+    assert_eq!(
+        found_with[0]["type"], found_without[0]["type"],
+        "{REQUIREMENT}"
+    );
+    assert_eq!(
+        outside_the_archive_at(&found_with, &rar5_sha256),
+        outside_the_archive_at(&found_without, &rar5_sha256),
+        "{REQUIREMENT}"
+    );
+}
+
+#[test]
+fn a_rar_archive_inside_another_file_is_scanned_from_its_marker() {
+    const REQUIREMENT: &str = "A RAR Archive Inside Another File Is Scanned From Its Marker";
+    let file = text_holding(b"INNERBODYTEXT", "a file inside a self-extractor", 5);
+    for format in Format::ALL {
+        let (directory, compiled) = databases("rar-self-extractor", "");
+        let archive = rar_archive(format, &[Entry::file("inside.txt", &file)]);
+        let mut carrier = b"MZ\x90\x00\x03\x00\x00\x00\x04\x00".to_vec();
+        carrier.extend((0u8..=255).cycle().take(600));
+        let marker_at = carrier.len();
+        carrier.extend_from_slice(&archive);
+
+        let found = objects(&directory, &compiled.image, &carrier, &[]);
+
+        assert_ne!(found[0]["type"], "CL_TYPE_RAR", "{REQUIREMENT} {format:?}");
+        let inner = members(&found);
+        assert_eq!(inner.len(), 1, "{REQUIREMENT} {format:?}");
+        assert_eq!(
+            inner[0]["sha256"],
+            sha256(&carrier[marker_at..]),
+            "{REQUIREMENT} {format:?}"
+        );
+        assert_eq!(inner[0]["type"], "CL_TYPE_RAR", "{REQUIREMENT} {format:?}");
+        let files: Vec<&Value> = found
+            .iter()
+            .filter(|object| object["parent"] == inner[0]["id"])
+            .collect();
+        assert_eq!(hashes(&files), [sha256(&file)], "{REQUIREMENT} {format:?}");
+        assert_eq!(
+            distinct(files[0]),
+            ["Test.Inner.UNOFFICIAL"],
+            "{REQUIREMENT} {format:?}"
+        );
+    }
+    a_compressed_file_inside_a_self_extractor_is_decoded_as_in_any_archive(&file);
+    a_rar5_archive_takes_no_place_among_the_types_found_in_its_carrier();
+    a_rar5_archive_not_ending_its_carrier_is_scanned_only_unproved(&file);
+    let mut carrier = b"MZ\x90\x00\x03\x00\x00\x00\x04\x00".to_vec();
+    carrier.extend((0u8..=255).cycle().take(600));
+    carrier.extend(failing_its_crc(
+        Archive::new(Format::Rar5, &files_to_prove(Format::Rar5)).bytes(),
+    ));
+    only_files_their_extraction_proves_are_scanned_unless_unproved(
+        "rar-extraction-proof-self-extractor",
+        REQUIREMENT,
+        Format::Rar5,
+        &carrier,
+        FilesAre::OfAnArchiveInsideIt,
+    );
+}
+
+fn a_rar5_archive_not_ending_its_carrier_is_scanned_only_unproved(file: &[u8]) {
+    const REQUIREMENT: &str = "A RAR Archive Inside Another File Is Scanned From Its Marker";
+    let (directory, compiled) = databases("rar-self-extractor-unproved", "");
+    let mut stub = b"MZ\x90\x00\x03\x00\x00\x00\x04\x00".to_vec();
+    stub.extend((0u8..=255).cycle().take(600));
+    let ending_its_carrier = [
+        stub.as_slice(),
+        &Archive::new(Format::Rar5, &[Entry::file("inside.txt", file)]).bytes(),
+    ]
+    .concat();
+    let unproved = objects(
+        &directory,
+        &compiled.image,
+        &ending_its_carrier,
+        &["--unproved-extra-content"],
+    );
+    assert!(
+        limits(&unproved[0]).is_empty(),
+        "{REQUIREMENT} ending its carrier"
+    );
+    let ended = Archive::new(Format::Rar5, &[Entry::file("inside.txt", file)]);
+    let unended = ended.clone().without_an_end().bytes();
+    let ended = ended.bytes();
+    let followed = [
+        stub.as_slice(),
+        &ended,
+        b"bytes of the carrier after its archive",
+    ]
+    .concat();
+    let without_an_end = [stub.as_slice(), &unended].concat();
+    for (carrier, archive, named) in [
+        (followed, ended, "not-built"),
+        (without_an_end, unended, "damaged-structure"),
+    ] {
+        let left_out = objects(&directory, &compiled.image, &carrier, &[]);
+        assert!(members(&left_out).is_empty(), "{REQUIREMENT} {named}");
+        let native = debar_scan(&directory, &compiled.image, &carrier, &[]);
+        let kinds_naming: Vec<&Value> = native["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|finding| finding["limit"] == named)
+            .map(|finding| &finding["kind"])
+            .collect();
+        assert_eq!(
+            kinds_naming,
+            ["extra-not-scanned"],
+            "{REQUIREMENT} {named} {native}"
+        );
+        assert!(
+            limits(&left_out[0]).contains(&named.to_owned()),
+            "{REQUIREMENT} {named}"
+        );
+        assert!(
+            left_out
+                .iter()
+                .all(|object| object["sha256"] != sha256(file).as_str()),
+            "{REQUIREMENT} {named}"
+        );
+
+        let unproved = objects(
+            &directory,
+            &compiled.image,
+            &carrier,
+            &["--unproved-extra-content"],
+        );
+        assert!(
+            limits(&unproved[0]).contains(&named.to_owned()),
+            "{REQUIREMENT} {named} unproved"
+        );
+        let inner = members(&unproved);
+        assert_eq!(hashes(&inner), [sha256(&archive)], "{REQUIREMENT} {named}");
+        let files: Vec<&Value> = unproved
+            .iter()
+            .filter(|object| object["parent"] == inner[0]["id"])
+            .collect();
+        assert_eq!(hashes(&files), [sha256(file)], "{REQUIREMENT} {named}");
+        assert_eq!(
+            distinct(files[0]),
+            ["Test.Inner.UNOFFICIAL"],
+            "{REQUIREMENT} {named}"
+        );
     }
 }
