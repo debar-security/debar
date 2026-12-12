@@ -1,7 +1,7 @@
 use std::fmt;
 
 use debar_image::{
-    ByteSet, Image, ImageError, KindsMalformed, MagicMalformed, MagicTable, ObjectKind,
+    ByteSet, FoundBy, Image, ImageError, KindsMalformed, MagicMalformed, MagicTable, ObjectKind,
     ObjectKinds, TypingRules,
 };
 use debar_matching::{
@@ -205,6 +205,7 @@ impl Recognition<'_, '_, '_> {
                 every_match: true,
                 largest_object_for_regular_expressions: None,
                 most_files: None,
+                most_extra_files: None,
             },
             object_length: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
             context: ObjectContext::TOP_LEVEL,
@@ -215,6 +216,7 @@ impl Recognition<'_, '_, '_> {
             .extend(outcomes.backtracking_bounds_reached);
         self.type_finds.bound_reached |= outcomes.type_finds.bound_reached;
         self.type_finds.left_out |= outcomes.type_finds.left_out;
+        self.type_finds.extra_files_reached |= outcomes.type_finds.extra_files_reached;
         Ok(outcomes.types_found)
     }
 }
@@ -305,6 +307,9 @@ fn winning_kind(
             continue;
         };
         let rank = description.recognition;
+        if rank.found_by == FoundBy::DebarAlone {
+            continue;
+        }
         if rank.ends_recognition {
             return Ok(Some(found.kind));
         }

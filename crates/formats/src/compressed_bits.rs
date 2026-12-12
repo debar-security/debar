@@ -21,15 +21,6 @@ impl<'o> CompressedBytes<'o> {
         }
     }
 
-    pub fn again_from(&self, offset: u64) -> Self {
-        Self {
-            compressed: self.compressed.clone(),
-            chunk: Vec::new(),
-            chunk_used: 0,
-            read_up_to: offset,
-        }
-    }
-
     pub fn next_byte(&mut self) -> Result<Option<u8>, InputError> {
         if self.chunk_used >= self.chunk.len() && !self.refill()? {
             return Ok(None);

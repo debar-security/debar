@@ -1,13 +1,13 @@
 use debar_formats::{
     AfterTheEntry, ContainerEntry, EncryptedContent, Fact, FeatureSwitch, FormatModule,
     HeaderCheck, Limit, MacroLanguage, ModuleContext, ModuleError, ModuleOutput, Object, Part,
-    PartBytes, PartOutcome, PartRole, PartSource, Stage, StoreFault, TrustJudged, TrustJudgement,
-    nothing_left_unopened,
+    PartBytes, PartOutcome, PartRole, PartSource, Stage, StoreError, StoreFault, TrustJudged,
+    TrustJudgement, nothing_left_unopened,
 };
 use debar_image::{
     Argument, ArgumentRange, Arithmetic, BuildError, ByteSet, CERTIFICATE_KEY_IDENTIFIER_LENGTH,
     Category, CertificateRule, CertificateTrust, Comparison, ContentSubsignature, EmbeddedObject,
-    EngineAlert, EngineFeature, Expression, FoundAtAnOffset, GlobalSpan, HostCall, Hosts,
+    EngineAlert, EngineFeature, Expression, FoundAtAnOffset, FoundBy, GlobalSpan, HostCall, Hosts,
     ImageBuilder, Indicator, KindDescription, LogicalConditions, LogicalOutcome, LogicalSignature,
     MagicTable, MaskedByte, NameClasses, ObjectKind, Operand, OwnBytes, Pattern, PatternElement,
     PatternOutcome, PatternSignature, Placement, PointerNumbering, ProgramBody, ProgramFunction,
@@ -40,17 +40,36 @@ pub const REPEATED: u8 = b'R';
 pub const REGENERATED: u8 = b'G';
 pub const CHARGED: u8 = b'C';
 pub const KEPT: u8 = b'K';
+pub const KEPT_BEYOND_THE_REFERENCE: u8 = b'L';
 pub const DECODED: u8 = b'D';
 pub const STORED: u8 = b'S';
+pub const BEYOND_THE_REFERENCE: u8 = b'O';
+pub const READ_BEYOND_THE_REFERENCE: u8 = b'X';
+pub const MOST_READS_BEYOND_THE_REFERENCE: u64 = 16;
 pub const VIEW: u8 = b'V';
 pub const ENTRY: u8 = b'E';
 pub const FACT: u8 = b'F';
 pub const ADMIT: u8 = b'A';
 pub const QUIET_LIMIT: u8 = b'Q';
+pub const ADDED_SCAN_TIME_SPENT: u8 = b'H';
+pub const ADDED_SCAN_TIME_SPENT_QUIETLY: u8 = b'I';
+pub const READ_PAST_ITS_END: u8 = b'Z';
+pub const WINDOW_PAST_ITS_OBJECT: u8 = b'Y';
+pub const MANY_ENTRIES: u8 = b'M';
+pub const MOST_ENTRIES_AT_ONCE: u64 = 1_024;
 pub const TRUSTED_BY_ITS_SIGNATURE: u8 = b'T';
+pub const TRUSTED_WITH_ITS_TABLE_HELD: u8 = b't';
 pub const KEPT_UNTIL_THE_END: u8 = b'U';
 pub const MOST_BYTES_KEPT_UNTIL_THE_END: u64 = 8 * 1024 * 1024;
 pub const ONE_BYTE_READS: u8 = b'B';
+pub const SCAN_TIME_SPENT_WHILE_THE_WALK_GOES_ON: u8 = b'J';
+pub const ENTRY_AFTER_THE_SCAN_TIME_IS_SPENT: u8 = b'j';
+pub const FAILURE_AFTER_THE_SCAN_TIME_IS_SPENT: u8 = b'k';
+const FAILURE_BESIDE_A_SCAN_TIME_REFUSAL: u8 = b'r';
+pub const DAMAGED_AFTER_THE_SCAN_TIME: u8 = 0;
+pub const READ_PAST_ITS_END_AFTER_THE_SCAN_TIME: u8 = 1;
+pub const UNREADABLE_AFTER_THE_SCAN_TIME: u8 = 2;
+pub const MOST_CHARGES_TO_SPEND_THE_SCAN_TIME: u32 = 1 << 20;
 pub const END: u8 = b'.';
 
 pub struct TestContainer {
@@ -115,6 +134,7 @@ impl FormatModule for TestContainer {
             object,
             at: HEADER_LENGTH,
             entries: 0,
+            entries_left: 0,
             lists_certificates: self.lists_certificates,
             kept_until_the_end: Vec::new(),
             one_byte_reads_counted_in: self.one_byte_reads_counted_in,
@@ -146,10 +166,26 @@ fn kept<'o>(bytes: &[u8], context: &mut ModuleContext) -> Result<ModuleOutput<'o
     Ok(PartBytes::Kept(production.finished()).into_part(None))
 }
 
+fn kept_beyond_the_reference<'o>(
+    bytes: &[u8],
+    context: &mut ModuleContext,
+) -> Result<ModuleOutput<'o>, ModuleError> {
+    let mut production = context.produce_beyond_the_reference()?;
+    production.write(bytes)?;
+    Ok(ModuleOutput::Part(Part {
+        bytes: PartBytes::Kept(production.finished()),
+        role: PartRole::Child {
+            kind: None,
+            found_by: FoundBy::DebarAlone,
+        },
+    }))
+}
+
 struct Records<'o> {
     object: Object<'o>,
     at: u64,
     entries: u64,
+    entries_left: u64,
     lists_certificates: bool,
     kept_until_the_end: Vec<std::rc::Rc<dyn ObjectBytes>>,
     one_byte_reads_counted_in: Option<&'static AtomicU64>,
@@ -176,9 +212,50 @@ impl<'o> TrustJudgement<'o> for JudgedTrustedWithItsTable<'o> {
         Ok(TrustJudged::Trusted {
             certificate_table: Part {
                 bytes: self.certificate_table,
-                role: PartRole::Child { kind: None },
+                role: PartRole::Child {
+                    kind: None,
+                    found_by: FoundBy::TheReference,
+                },
             },
         })
+    }
+}
+
+struct JudgedWithItsTableHeld {
+    certificate_table: Vec<u8>,
+}
+
+impl<'o> TrustJudgement<'o> for JudgedWithItsTableHeld {
+    fn judged(self: Box<Self>, context: &mut ModuleContext) -> Result<TrustJudged<'o>, StoreFault> {
+        let mut production = match context.produce_out_of_memory() {
+            Ok(production) => production,
+            Err(error) => return trust_declined_by_the_store(error, context),
+        };
+        if let Err(error) = production.write(&self.certificate_table) {
+            return trust_declined_by_the_store(error, context);
+        }
+        Ok(TrustJudged::Trusted {
+            certificate_table: Part {
+                bytes: PartBytes::Kept(production.finished()),
+                role: PartRole::Child {
+                    kind: None,
+                    found_by: FoundBy::TheReference,
+                },
+            },
+        })
+    }
+}
+
+fn trust_declined_by_the_store<'o>(
+    error: StoreError,
+    context: &mut ModuleContext,
+) -> Result<TrustJudged<'o>, StoreFault> {
+    match error {
+        StoreError::Refused(limit) => {
+            context.trust_declined_for(limit);
+            Ok(TrustJudged::NotTrusted)
+        }
+        StoreError::Fault(fault) => Err(fault),
     }
 }
 
@@ -190,6 +267,41 @@ fn is_about_certificates(output: &ModuleOutput<'_>) -> bool {
 }
 
 impl<'o> Records<'o> {
+    fn one_of_many_entries(&mut self) -> Option<ModuleOutput<'o>> {
+        if self.entries_left == 0 {
+            return None;
+        }
+        self.entries_left = self.entries_left.saturating_sub(1);
+        Some(ModuleOutput::Entry(ContainerEntry {
+            name: None,
+            compressed_size: 0,
+            real_size: 0,
+            encrypted: false,
+            position: self.entries,
+        }))
+    }
+
+    fn around_the_scan_time(
+        &mut self,
+        tag: u8,
+        record_at: u64,
+        context: &mut ModuleContext,
+    ) -> Result<ModuleOutput<'o>, ModuleError> {
+        if tag == FAILURE_AFTER_THE_SCAN_TIME_IS_SPENT {
+            let failure = self.byte()?;
+            self.scan_time_spent(context);
+            return Err(self.failure_after_the_scan_time(failure, record_at));
+        }
+        if tag == FAILURE_BESIDE_A_SCAN_TIME_REFUSAL {
+            let failure = self.byte()?;
+            context.reached_silently(Limit::ScanTime);
+            return Err(self.failure_after_the_scan_time(failure, record_at));
+        }
+        let size = self.number()?;
+        self.scan_time_spent(context);
+        Ok(self.entry_of_size(size))
+    }
+
     fn next_record(
         &mut self,
         context: &mut ModuleContext,
@@ -198,6 +310,9 @@ impl<'o> Records<'o> {
             return Ok(None);
         }
         loop {
+            if let Some(entry) = self.one_of_many_entries() {
+                return Ok(Some(entry));
+            }
             if self.at >= self.object.length() {
                 return Ok(None);
             }
@@ -211,6 +326,10 @@ impl<'o> Records<'o> {
                     let offset = self.number()?;
                     let length = self.number()?;
                     self.part(PartBytes::Window { offset, length }, None)
+                }
+                WINDOW_PAST_ITS_OBJECT => {
+                    let offset = self.object.length().saturating_add(1);
+                    PartBytes::Window { offset, length: 1 }.into_part(None)
                 }
                 PRODUCED => {
                     let length = self.short()?;
@@ -232,36 +351,30 @@ impl<'o> Records<'o> {
                         .ok_or(ModuleError::Damaged { at: record_at })?;
                     self.part(PartBytes::Window { offset, length }, None)
                 }
-                REGENERATED => {
-                    let bytes = self.counted_bytes()?;
-                    PartBytes::Regenerable(Box::new(ReadsCounted {
-                        bytes,
-                        furthest_read: Cell::new(0),
-                    }))
-                    .into_part(None)
+                BEYOND_THE_REFERENCE => self.found_beyond_the_reference(record_at)?,
+                READ_BEYOND_THE_REFERENCE => {
+                    self.read_beyond_the_reference(context)?;
+                    continue;
                 }
-                DECODED => {
-                    let filters = self.byte()?;
-                    PartBytes::Regenerable(Box::new(DecodedThroughFilters {
-                        filters: u64::from(filters),
-                        bytes: self.counted_bytes()?,
-                        work: context.work(),
-                    }))
-                    .into_part(None)
-                }
+                REGENERATED | DECODED | CHARGED => self.regenerated(tag, context)?.into_part(None),
                 KEPT => kept(&self.counted_bytes()?, context)?,
-                CHARGED => PartBytes::Regenerable(Box::new(ChargedOnEveryRead {
-                    bytes: self.counted_bytes()?,
-                    work: context.work(),
-                }))
-                .into_part(None),
+                KEPT_BEYOND_THE_REFERENCE => {
+                    kept_beyond_the_reference(&self.counted_bytes()?, context)?
+                }
                 VIEW => {
                     let offset = self.number()?;
                     let length = self.number()?;
                     self.part(PartBytes::Window { offset, length }, Some(VIEWED_AS))
                 }
                 ENTRY => self.entry()?,
-                TRUSTED_BY_ITS_SIGNATURE => self.trusted_by_its_signature(context)?,
+                FAILURE_AFTER_THE_SCAN_TIME_IS_SPENT
+                | FAILURE_BESIDE_A_SCAN_TIME_REFUSAL
+                | ENTRY_AFTER_THE_SCAN_TIME_IS_SPENT => {
+                    self.around_the_scan_time(tag, record_at, context)?
+                }
+                TRUSTED_BY_ITS_SIGNATURE | TRUSTED_WITH_ITS_TABLE_HELD => {
+                    self.trusted(tag, context)?
+                }
                 KEPT_UNTIL_THE_END if self.lists_certificates => {
                     self.byte()?;
                     self.number()?;
@@ -324,13 +437,83 @@ impl<'o> IntoPart<'o> for PartBytes<'o> {
     fn into_part(self, viewed_as: Option<ObjectKind>) -> ModuleOutput<'o> {
         let role = match viewed_as {
             Some(matched_as) => PartRole::View { matched_as },
-            None => PartRole::Child { kind: None },
+            None => PartRole::Child {
+                kind: None,
+                found_by: FoundBy::TheReference,
+            },
         };
         ModuleOutput::Part(Part { bytes: self, role })
     }
 }
 
 impl<'o> Records<'o> {
+    fn found_beyond_the_reference(
+        &mut self,
+        record_at: u64,
+    ) -> Result<ModuleOutput<'o>, ModuleError> {
+        let length = self.number()?;
+        let offset = self.at;
+        self.at = offset
+            .checked_add(length)
+            .ok_or(ModuleError::Damaged { at: record_at })?;
+        Ok(ModuleOutput::Part(Part {
+            bytes: PartBytes::Window { offset, length },
+            role: PartRole::Child {
+                kind: None,
+                found_by: FoundBy::DebarAlone,
+            },
+        }))
+    }
+
+    fn regenerated(
+        &mut self,
+        tag: u8,
+        context: &ModuleContext,
+    ) -> Result<PartBytes<'o>, ModuleError> {
+        let producer: Box<dyn ObjectBytes + 'o> = match tag {
+            DECODED => {
+                let filters = self.byte()?;
+                Box::new(DecodedThroughFilters {
+                    filters: u64::from(filters),
+                    bytes: self.counted_bytes()?,
+                    work: context.work(),
+                })
+            }
+            CHARGED => Box::new(ChargedOnEveryRead {
+                bytes: self.counted_bytes()?,
+                work: context.work(),
+            }),
+            _ => Box::new(ReadsCounted {
+                bytes: self.counted_bytes()?,
+                furthest_read: Cell::new(0),
+            }),
+        };
+        Ok(PartBytes::Regenerable(producer))
+    }
+
+    fn read_beyond_the_reference(
+        &mut self,
+        context: &mut ModuleContext,
+    ) -> Result<(), ModuleError> {
+        let times = self.number()?.min(MOST_READS_BEYOND_THE_REFERENCE);
+        let Some(work) = context.work_beyond_the_reference() else {
+            return Ok(());
+        };
+        let again = self.object.clone().read_again_and_metered_by(work);
+        let mut whole = vec![0; usize::try_from(again.length()).unwrap_or(0)];
+        for _ in 0..times {
+            match again.read_at(0, &mut whole) {
+                Ok(()) => {}
+                Err(InputError::WorkSpent) => {
+                    context.reached_silently(Limit::AddedScanTime);
+                    return Ok(());
+                }
+                Err(error) => return Err(ModuleError::Input(error)),
+            }
+        }
+        Ok(())
+    }
+
     fn part(&self, bytes: PartBytes<'o>, viewed_as: Option<ObjectKind>) -> ModuleOutput<'o> {
         if let PartBytes::Window { offset, length } = bytes
             && self.object.window(offset, length).is_none()
@@ -366,6 +549,52 @@ impl<'o> Records<'o> {
             encrypted: false,
             position,
         }))
+    }
+
+    fn failure_after_the_scan_time(&self, failure: u8, record_at: u64) -> ModuleError {
+        match failure {
+            READ_PAST_ITS_END_AFTER_THE_SCAN_TIME => ModuleError::Input(InputError::BeyondTheEnd {
+                offset: self.object.length(),
+                wanted: 1,
+                length: self.object.length(),
+            }),
+            UNREADABLE_AFTER_THE_SCAN_TIME => ModuleError::Input(InputError::Unreadable {
+                offset: record_at,
+                reason: std::io::Error::other("the fault this test container injects"),
+            }),
+            _ => ModuleError::Damaged { at: record_at },
+        }
+    }
+
+    fn entry_of_size(&mut self, size: u64) -> ModuleOutput<'o> {
+        let position = self.entries;
+        self.entries = self.entries.saturating_add(1);
+        ModuleOutput::Entry(ContainerEntry {
+            name: None,
+            compressed_size: size,
+            real_size: size,
+            encrypted: false,
+            position,
+        })
+    }
+
+    fn trusted(
+        &mut self,
+        tag: u8,
+        context: &ModuleContext,
+    ) -> Result<ModuleOutput<'o>, ModuleError> {
+        if tag == TRUSTED_WITH_ITS_TABLE_HELD {
+            self.trusted_with_its_table_held()
+        } else {
+            self.trusted_by_its_signature(context)
+        }
+    }
+
+    fn trusted_with_its_table_held(&mut self) -> Result<ModuleOutput<'o>, ModuleError> {
+        let certificate_table = self.counted_bytes()?;
+        Ok(ModuleOutput::EveryEmbeddedCertificateRead {
+            trust_judgement: Some(Box::new(JudgedWithItsTableHeld { certificate_table })),
+        })
     }
 
     fn trusted_by_its_signature(
@@ -437,10 +666,38 @@ impl<'o> Records<'o> {
     ) -> Result<bool, ModuleError> {
         match tag {
             QUIET_LIMIT => context.reached_silently(Limit::LargestVbaModule),
+            ADDED_SCAN_TIME_SPENT => context.reached(Limit::AddedScanTime),
+            ADDED_SCAN_TIME_SPENT_QUIETLY => context.reached_silently(Limit::AddedScanTime),
             ONE_BYTE_READS => self.read_one_byte_again_and_again()?,
+            SCAN_TIME_SPENT_WHILE_THE_WALK_GOES_ON => {
+                self.scan_time_spent_as_the_last_record(context);
+            }
+            MANY_ENTRIES => self.entries_left = self.number()?.min(MOST_ENTRIES_AT_ONCE),
+            READ_PAST_ITS_END => {
+                return Err(ModuleError::Input(InputError::BeyondTheEnd {
+                    offset: self.object.length(),
+                    wanted: 1,
+                    length: self.object.length(),
+                }));
+            }
             _ => return Ok(false),
         }
         Ok(true)
+    }
+
+    fn scan_time_spent_as_the_last_record(&mut self, context: &ModuleContext) {
+        self.scan_time_spent(context);
+        self.at = self.object.length();
+    }
+
+    fn scan_time_spent(&self, context: &ModuleContext) {
+        let work = context.work();
+        for _ in 0..MOST_CHARGES_TO_SPEND_THE_SCAN_TIME {
+            work.charge(self.object.length());
+            if work.ran_out() {
+                break;
+            }
+        }
     }
 
     fn read_one_byte_again_and_again(&mut self) -> Result<(), ModuleError> {
@@ -894,6 +1151,50 @@ pub fn describe(builder: &mut ImageBuilder, kind: ObjectKind, found: Option<Foun
     );
 }
 
+pub fn describe_a_test_container_found_by_debar_alone(
+    builder: &mut ImageBuilder,
+    kind: ObjectKind,
+) -> Result<(), BuildError> {
+    builder.describe_object_kind(
+        kind,
+        KindDescription {
+            format_name: format!("{kind:?}"),
+            groups: vec![GENERIC],
+            recognition: RecognitionRank {
+                left_for_the_full_scan: true,
+                found_by: FoundBy::DebarAlone,
+                ..RecognitionRank::default()
+            },
+            own_bytes: OwnBytes::Matched {
+                as_kind: None,
+                recognising_types: false,
+            },
+            matched_again_as: None,
+            found_in_full_scan_retypes: Vec::new(),
+            found_at_an_offset: Some(FoundAtAnOffset::Embedded {
+                object: EmbeddedObject {
+                    scanned_as: TEST_CONTAINER,
+                    starts_before_the_match: 0,
+                    recorded_up_to_the_file_count: false,
+                },
+                hosts: Hosts::Any,
+            }),
+            executable: false,
+        },
+    );
+    builder.add_pattern_signature(&PatternSignature {
+        group: RECOGNITION,
+        category: Category::Malware,
+        placement: Placement::Anywhere,
+        report_rank: 0,
+        pattern: &exact(MAGIC),
+        outcome: PatternOutcome::TypeFound(TypeFinding {
+            found: kind,
+            required: None,
+        }),
+    })
+}
+
 pub fn signed_test_container_image_builder() -> Result<ImageBuilder, BuildError> {
     let mut builder = test_container_image_builder()?;
     builder.set_engine_features(&[EngineFeature::ExecutableCertificates]);
@@ -919,6 +1220,7 @@ pub fn test_container_image_builder() -> Result<ImageBuilder, BuildError> {
     builder.set_typing(TypingRules {
         prefix_length: 16,
         recognition_group: Some(RECOGNITION),
+        entries_beyond_the_reference: 0,
         text_bytes: ByteSet::of(0x20..=0x7e),
         wide_text_retry: None,
         most_found_at_offsets: MOST_FOUND_AT_OFFSETS,
@@ -1030,6 +1332,13 @@ impl ContainerWriter {
     }
 
     #[must_use]
+    pub fn trusted_with_its_table_held(mut self, certificate_table: &[u8]) -> Self {
+        self.bytes.push(TRUSTED_WITH_ITS_TABLE_HELD);
+        self.number(certificate_table.length())
+            .raw(certificate_table)
+    }
+
+    #[must_use]
     pub fn kept_until_the_end(mut self, byte: u8, length: u64) -> Self {
         self.bytes.extend_from_slice(&[KEPT_UNTIL_THE_END, byte]);
         self.number(length)
@@ -1039,6 +1348,18 @@ impl ContainerWriter {
     pub fn stored(mut self, bytes: &[u8]) -> Self {
         self.bytes.push(STORED);
         self.number(bytes.length()).raw(bytes)
+    }
+
+    #[must_use]
+    pub fn beyond_the_reference(mut self, bytes: &[u8]) -> Self {
+        self.bytes.push(BEYOND_THE_REFERENCE);
+        self.number(bytes.length()).raw(bytes)
+    }
+
+    #[must_use]
+    pub fn read_beyond_the_reference(mut self, times: u32) -> Self {
+        self.bytes.push(READ_BEYOND_THE_REFERENCE);
+        self.number(u64::from(times))
     }
 
     #[must_use]
@@ -1057,6 +1378,12 @@ impl ContainerWriter {
     #[must_use]
     pub fn kept(mut self, bytes: &[u8]) -> Self {
         self.bytes.push(KEPT);
+        self.number(bytes.length()).raw(bytes)
+    }
+
+    #[must_use]
+    pub fn kept_beyond_the_reference(mut self, bytes: &[u8]) -> Self {
+        self.bytes.push(KEPT_BEYOND_THE_REFERENCE);
         self.number(bytes.length()).raw(bytes)
     }
 
@@ -1089,6 +1416,62 @@ impl ContainerWriter {
     pub fn quiet_limit(mut self) -> Self {
         self.bytes.push(QUIET_LIMIT);
         self
+    }
+
+    #[must_use]
+    pub fn added_scan_time_spent(mut self) -> Self {
+        self.bytes.push(ADDED_SCAN_TIME_SPENT);
+        self
+    }
+
+    #[must_use]
+    pub fn window_past_its_object(mut self) -> Self {
+        self.bytes.push(WINDOW_PAST_ITS_OBJECT);
+        self
+    }
+
+    #[must_use]
+    pub fn many_entries(mut self, entries: u64) -> Self {
+        self.bytes.push(MANY_ENTRIES);
+        self.number(entries)
+    }
+
+    #[must_use]
+    pub fn read_past_its_end(mut self) -> Self {
+        self.bytes.push(READ_PAST_ITS_END);
+        self
+    }
+
+    #[must_use]
+    pub fn added_scan_time_spent_quietly(mut self) -> Self {
+        self.bytes.push(ADDED_SCAN_TIME_SPENT_QUIETLY);
+        self
+    }
+
+    #[must_use]
+    pub fn scan_time_spent_while_the_walk_goes_on(mut self) -> Self {
+        self.bytes.push(SCAN_TIME_SPENT_WHILE_THE_WALK_GOES_ON);
+        self
+    }
+
+    #[must_use]
+    pub fn failure_beside_a_scan_time_refusal(mut self, failure: u8) -> Self {
+        self.bytes
+            .extend_from_slice(&[FAILURE_BESIDE_A_SCAN_TIME_REFUSAL, failure]);
+        self
+    }
+
+    #[must_use]
+    pub fn failure_after_the_scan_time_is_spent(mut self, failure: u8) -> Self {
+        self.bytes
+            .extend_from_slice(&[FAILURE_AFTER_THE_SCAN_TIME_IS_SPENT, failure]);
+        self
+    }
+
+    #[must_use]
+    pub fn entry_after_the_scan_time_is_spent(mut self, size: u32) -> Self {
+        self.bytes.push(ENTRY_AFTER_THE_SCAN_TIME_IS_SPENT);
+        self.number(u64::from(size))
     }
 
     #[must_use]
