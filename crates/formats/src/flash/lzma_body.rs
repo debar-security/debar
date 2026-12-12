@@ -122,7 +122,7 @@ impl LzmaBody<'_> {
         self.in_hand
             .drain(..result.consumed.min(self.in_hand.len()));
         let after = match result.stop {
-            LzmaStop::OutputFull => AfterTheStep::More,
+            LzmaStop::OutputFull | LzmaStop::OutputFullInsideAMatch => AfterTheStep::More,
             LzmaStop::InputShort => {
                 self.needs_a_read = true;
                 if self.next_read_at >= self.file.length() {
@@ -131,7 +131,7 @@ impl LzmaBody<'_> {
                     AfterTheStep::More
                 }
             }
-            LzmaStop::EndMarker => AfterTheStep::Ended,
+            LzmaStop::EndMarker | LzmaStop::EndMarkerUnfinished => AfterTheStep::Ended,
             LzmaStop::Corrupt => {
                 let kept = self.decoder.pass_began_at().saturating_sub(began_at);
                 self.decoded
