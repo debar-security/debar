@@ -1,6 +1,7 @@
 use debar_image::{
-    ByteSet, EmbeddedObject, EngineFeature, FoundAtAnOffset, Hosts, ImageBuilder, KindDescription,
-    ObjectKind, OwnBytes, RecognitionRank, SignatureGroup, TypingRules, WideTextRetry,
+    ByteSet, EmbeddedObject, EngineFeature, FoundAtAnOffset, FoundBy, Hosts, ImageBuilder,
+    KindDescription, ObjectKind, OwnBytes, RecognitionRank, SignatureGroup, TypingRules,
+    WideTextRetry,
 };
 
 pub const GENERIC_GROUP: SignatureGroup = SignatureGroup(0);
@@ -186,6 +187,25 @@ const RETYPED_WHEN_FOUND: [(ObjectKind, &[ObjectKind]); 2] = [
     (ObjectKind::Html, &[ObjectKind::Text, ObjectKind::Gif]),
     (ObjectKind::Mail, &[ObjectKind::Text]),
 ];
+
+pub struct KindFoundBeyondTheReference {
+    pub format_name: &'static str,
+    pub kind: ObjectKind,
+    pub scanned_as: ObjectKind,
+    pub gate: EngineFeature,
+    pub mark: &'static [u8],
+    pub priority: u32,
+}
+
+pub const KINDS_FOUND_BEYOND_THE_REFERENCE: [KindFoundBeyondTheReference; 1] =
+    [KindFoundBeyondTheReference {
+        format_name: "RAR5-SFX",
+        kind: ObjectKind::Rar5SelfExtracting,
+        scanned_as: ObjectKind::Rar,
+        gate: EngineFeature::ArchiveRar,
+        mark: b"Rar!\x1a\x07\x01\x00",
+        priority: 1_000,
+    }];
 
 const MASTER_BOOT_RECORD_NUMBER: u32 = 560;
 const LAST_NUMBER_RECORDED_AT_AN_OFFSET: u32 = 585;
@@ -379,9 +399,18 @@ pub fn describe_object_kinds(image: &mut ImageBuilder, enabled: &[EngineFeature]
     for (name, kind, number) in TYPE_NUMBERS {
         image.describe_object_kind(kind, description(name, kind, number, enabled));
     }
+    let mut entries_beyond_the_reference = 0u32;
+    for found in KINDS_FOUND_BEYOND_THE_REFERENCE
+        .iter()
+        .filter(|found| enabled.contains(&found.gate))
+    {
+        image.describe_object_kind(found.kind, beyond_the_reference(found));
+        entries_beyond_the_reference = entries_beyond_the_reference.saturating_add(1);
+    }
     image.set_typing(TypingRules {
         prefix_length: TYPING_PREFIX_LENGTH,
         recognition_group: Some(TYPE_RECOGNITION_GROUP),
+        entries_beyond_the_reference,
         text_bytes: ByteSet::of((0..=u8::MAX).filter(|byte| {
             !BYTES_NEVER_IN_TEXT
                 .iter()
@@ -393,6 +422,34 @@ pub fn describe_object_kinds(image: &mut ImageBuilder, enabled: &[EngineFeature]
         }),
         most_found_at_offsets: MOST_FOUND_AT_OFFSETS,
     });
+}
+
+fn beyond_the_reference(found: &KindFoundBeyondTheReference) -> KindDescription {
+    KindDescription {
+        format_name: found.format_name.to_owned(),
+        groups: vec![GENERIC_GROUP],
+        recognition: RecognitionRank {
+            priority: found.priority,
+            left_for_the_full_scan: true,
+            found_by: FoundBy::DebarAlone,
+            ..RecognitionRank::default()
+        },
+        own_bytes: OwnBytes::Matched {
+            as_kind: None,
+            recognising_types: false,
+        },
+        matched_again_as: None,
+        found_in_full_scan_retypes: Vec::new(),
+        found_at_an_offset: Some(FoundAtAnOffset::Embedded {
+            object: EmbeddedObject {
+                scanned_as: found.scanned_as,
+                starts_before_the_match: 0,
+                recorded_up_to_the_file_count: false,
+            },
+            hosts: Hosts::NotIn(vec![found.scanned_as]),
+        }),
+        executable: false,
+    }
 }
 
 fn description(
@@ -425,6 +482,7 @@ fn description(
                 || ALSO_ALWAYS_REPLACING.contains(&kind),
             left_for_the_full_scan: LEFT_FOR_THE_FULL_SCAN.contains(&kind),
             ends_recognition: ENDING_RECOGNITION.contains(&kind),
+            found_by: FoundBy::TheReference,
         },
         own_bytes,
         matched_again_as: MATCHED_AGAIN_AS

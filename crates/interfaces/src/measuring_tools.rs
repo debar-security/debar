@@ -8,7 +8,7 @@ use debar_platform::threads::ThreadCount;
 use debar_scan::{
     CertificateTrust, DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS, DeepestLevel, Facts, Limits,
     Matching, NotScannedRecords, ObjectSteps, ScanSettings, ScanTime, SignaturePrograms,
-    SpillOfTheProcess, UnsignedPrograms, ValidityMoment,
+    SpillOfTheProcess, UnprovedExtraContent, UnsignedPrograms, ValidityMoment,
 };
 
 use crate::comparison_report::write_comparison_report;
@@ -43,7 +43,9 @@ const USAGE: &str = "usage: debar comparison-report --image IMAGE [--objects DIR
   --max-recursion LEVELS (0 is the default of 17, at most 100), --max-iconspe COUNT (the icon\n\
   group entries measured for icon signatures, default 100, 0 measures the first), or\n\
   --alert-exceeds-max, which\n\
-  reports the first limit reached as a potentially unwanted detection.\n\
+  reports the first limit reached as a potentially unwanted detection, or\n\
+  --unproved-extra-content, which also scans extra content no comparison has proved yet, such\n\
+  as a RAR comment the reference drops; no scan setting does.\n\
        debar measure-scan --image IMAGE [--threads COUNT] [--every-match] PATH...\n\
   Scans every regular file under each PATH as a top-level object, COUNT files at once (default\n\
   1), each to its first strong detection unless --every-match is given, and prints how many bytes were scanned, how many were read and read again, how fast, how\n\
@@ -114,6 +116,7 @@ struct ScanLimits {
     limits: Limits,
     alert_on_limits: bool,
     object_steps: ObjectSteps,
+    unproved_extra_content: UnprovedExtraContent,
 }
 
 enum Request {
@@ -172,6 +175,7 @@ pub fn run_measuring_tool(arguments: &[OsString]) -> ExitCode {
                     &scan_limits,
                     validity_moment,
                 ),
+                scan_limits.unproved_extra_content,
                 &effective.command_settings().mapping_rules(),
             )
             .map_err(|error| error.to_string())
@@ -391,6 +395,10 @@ fn scan_limits_from(mut options: &[OsString]) -> Option<(ScanLimits, &[OsString]
             }
             [flag, rest @ ..] if flag == "--raw-only" => {
                 scan_limits.object_steps = ObjectSteps::RawOnly;
+                options = rest;
+            }
+            [flag, rest @ ..] if flag == "--unproved-extra-content" => {
+                scan_limits.unproved_extra_content = UnprovedExtraContent::Scanned;
                 options = rest;
             }
             [flag, value, rest @ ..] if flag.to_str()?.starts_with("--max-") => {

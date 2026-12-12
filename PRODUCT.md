@@ -89,7 +89,7 @@ Both are faces of one engine.
 
 ## Deployments
 
-The first release is built for four deployments. Each uses only native mode or a compatibility package over it, and each ships as a tested setup (`architecture-overview/native-interfaces.md`, "Deployment setups and confinement").
+Debar is built for four deployments. Each uses only native mode or a compatibility package over it, and each ships as a tested setup (`architecture-overview/native-interfaces.md`, "Deployment setups and confinement"). The first release serves serverless and any program that runs `debar scan` or links the library; uploads, mail gateways and containers need the daemon or the compatibility package, which come after it ("First release" below).
 
 - **Uploads and object storage in web applications.** An application streams each upload, or each stored object, to the daemon over HTTP and gets one result back: `POST /v1/scan` with the bytes, a JSON result in the result stream's shape, and a retry answer, never a queue without bound, when the daemon is saturated. The verdict is in the body; a detection or a file not wholly scanned is still a `200`, and which files to accept stays the application's rule.
 - **Serverless, one object per invocation.** A function runs `debar scan` on one streamed object per invocation, in a process of its own, with the image inside the function's container image. A cold start is the process's start and the image's mapping, within the readiness budget; one invocation never affects another, and a hostile object ends its own invocation not wholly scanned, within its bounds. A function configured with less memory or temporary space than one scan needs is refused at start, naming the recipe that sizes it.
@@ -295,7 +295,9 @@ Whatever a signature cannot observe is Debar's to do better: memory held, time t
 
 ## First release
 
-Linux on amd64 and arm64: the daemon, its client, the one-shot scanner, the updater and the signature tool.
+Linux on amd64 and arm64: the self-contained engine in native mode. That is the `debar` program, with `debar scan`, `debar update` and `debar settings`, the `debar-compiler` that `debar update` runs beside it, and the `debar` library. A scan maps the image and is ready within the 50 ms readiness budget, so the one-shot scanner and the library stand on their own and a serverless function needs no daemon.
+
+The daemon, its client and the first format's compatibility package come after the first release, separately or in that package.
 
 Later initiatives are listed in [DEFERRED.md](./DEFERRED.md).
 

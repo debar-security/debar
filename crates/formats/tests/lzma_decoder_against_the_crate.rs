@@ -6,9 +6,10 @@
 )]
 
 use std::io::{Read as _, Write as _};
+use std::num::NonZeroU64;
 
-use debar_formats::{LzmaBounds, LzmaDecoder, LzmaProperties, LzmaStop};
-use lzma_rust2::{LzmaOptions, LzmaReader, LzmaWriter};
+use debar_formats::{Lzma2Decoder, Lzma2Stop, LzmaBounds, LzmaDecoder, LzmaProperties, LzmaStop};
+use lzma_rust2::{Lzma2Options, Lzma2Reader, Lzma2Writer, LzmaOptions, LzmaReader, LzmaWriter};
 
 const STREAMS: u32 = 120;
 const BOUNDS: LzmaBounds = LzmaBounds {
@@ -125,5 +126,64 @@ fn the_decoder_gives_what_the_crate_gives_on_well_formed_streams() {
             );
             assert_eq!(output[..crate_output.len()], crate_output[..], "{case}");
         }
+    }
+}
+
+fn ours_in_chunks(
+    dictionary: u32,
+    stream: &[u8],
+    piece: usize,
+    room: usize,
+) -> (Vec<u8>, Lzma2Stop, usize) {
+    let mut decoder = Lzma2Decoder::new(dictionary, 1 << 24).unwrap();
+    let mut output = Vec::new();
+    let mut fed = 0;
+    loop {
+        let end = (fed + piece).min(stream.len());
+        let result = decoder.decode(&stream[fed..end], &mut output, room);
+        fed += result.consumed;
+        match result.stop {
+            Lzma2Stop::OutputFull => {}
+            Lzma2Stop::InputShort if fed < stream.len() => assert_eq!(fed, end),
+            ended => return (output, ended, fed),
+        }
+    }
+}
+
+#[test]
+fn the_chunk_decoder_gives_what_the_crate_gives_on_well_formed_streams() {
+    let mut sequence = Sequence(0x2545_f491_4f6c_dd1d);
+    for stream_number in 0..STREAMS {
+        let body = body(&mut sequence);
+        let mut options = Lzma2Options::with_preset(u32::try_from(sequence.below(10)).unwrap());
+        options.lzma_options.lc = u32::try_from(sequence.below(5)).unwrap();
+        options.lzma_options.lp =
+            u32::try_from(sequence.below(5 - u64::from(options.lzma_options.lc))).unwrap();
+        options.lzma_options.pb = u32::try_from(sequence.below(5)).unwrap();
+        let dictionary = DICTIONARIES[usize::try_from(sequence.below(3)).unwrap()];
+        options.lzma_options.dict_size = dictionary;
+        if sequence.below(2) == 0 {
+            options.set_chunk_size(NonZeroU64::new(sequence.below(20_000) + 1));
+        }
+        let mut writer = Lzma2Writer::new(Vec::new(), options);
+        writer.write_all(&body).unwrap();
+        let stream = writer.finish().unwrap();
+
+        let mut crate_output = Vec::new();
+        Lzma2Reader::new(&stream[..], dictionary, None)
+            .read_to_end(&mut crate_output)
+            .unwrap();
+        let piece = usize::try_from(sequence.below(9000)).unwrap() + 1;
+        let room = usize::try_from(sequence.below(70_000)).unwrap() + 1;
+        let (output, stop, consumed) = ours_in_chunks(dictionary, &stream, piece, room);
+
+        let case = format!(
+            "stream {stream_number}: {} bytes, pieces of {piece}, room {room}",
+            body.len()
+        );
+        assert_eq!(crate_output, body, "{case}: the crate");
+        assert_eq!(stop, Lzma2Stop::Ended, "{case}");
+        assert_eq!(consumed, stream.len(), "{case}");
+        assert_eq!(output, body, "{case}");
     }
 }

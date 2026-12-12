@@ -40,6 +40,7 @@ What a scan finds inside a 7z archive, and how each entry is tested, as a user o
 - The file that starts a folder's decoding is not scanned when the folder fails to decode, fails its own check, or uses a method Debar treats as a failed decode, such as Deflate.
 - Each later file of that folder is cut from what was decoded before the failure, followed by zeros, and is scanned when its own check holds or it has none.
 - A PPMd folder whose stream holds bytes after what it decodes fails to decode, and keeps all it decoded.
+- An LZMA folder whose declared size ends inside a match, the match running on past it, fails to decode, and keeps all it decoded.
 - A PPMd folder whose model needs more than 1 GiB fails to decode.
 - A BCJ2 folder whose call or jump stream fails to decode holds only zeros.
 - A BCJ2 folder whose main stream fails to decode holds zeros up to where its main stream ends the folder, then what its main stream decoded.
@@ -62,6 +63,11 @@ What a scan finds inside a 7z archive, and how each entry is tested, as a user o
 
 - Every file of a solid folder holding 1,000 files of 99 KiB each is scanned, at the default settings and with `memory.produced-bytes` at 64 KiB.
 - Neither scan reaches a limit.
+
+## A 7z Folder Whose LZMA Stream Leaves Its Range Coder Unfinished After Its End Marker Fails To Decode
+
+- An LZMA stream whose end marker comes before its folder's declared size, with its range coder ending at zero, has every file within what it decoded scanned.
+- The same stream with its range coder not ending at zero after the marker fails to decode: its first file is not scanned, and each later file is scanned when its own check holds.
 
 ## A 7z Archive Read Past Its Damage Names Damaged Structure
 
