@@ -136,7 +136,8 @@ struct Probe {
 fn work_compared_by_probes(held: &Probe, fewer_held: &Probe) -> Option<(u64, u64)> {
     let the_same_job_done = match (&held.seen.ending, &fewer_held.seen.ending) {
         (ScanEnding::Complete, ScanEnding::Complete) => true,
-        (ScanEnding::Incomplete(_), ScanEnding::Incomplete(_)) => {
+        (ScanEnding::LimitReached, ScanEnding::LimitReached)
+        | (ScanEnding::Incomplete(_), ScanEnding::Incomplete(_)) => {
             first_difference(&held.seen, &fewer_held.seen).is_none()
         }
         (ScanEnding::Complete | ScanEnding::LimitReached | ScanEnding::Incomplete(_), _) => false,
@@ -148,7 +149,7 @@ fn work_compared_by_probes(held: &Probe, fewer_held: &Probe) -> Option<(u64, u64
 }
 
 fn finished_within_the_scan_time(probe: &Probe) -> bool {
-    !probe.seen.limits.contains(&Limit::ScanTime) && probe.seen.ending != ScanEnding::LimitReached
+    !probe.seen.limits.contains(&Limit::ScanTime)
 }
 
 fn first_difference(held: &MatchedContent, none_held: &MatchedContent) -> Option<String> {
@@ -2942,11 +2943,53 @@ mod probes_compare_work_only_when_both_scans_did_the_same_job {
     }
 
     #[test]
-    fn a_scan_that_reached_another_limit_does_not_compare() {
+    fn two_scans_reaching_the_same_other_limit_after_seeing_alike_compare() {
         assert_eq!(
             work_compared_by_probes(
-                &probe(ScanEnding::LimitReached, Vec::new(), HELD_WORK_SPENT),
-                &probe(ScanEnding::LimitReached, Vec::new(), FEWER_HELD_WORK_SPENT),
+                &probe(
+                    ScanEnding::LimitReached,
+                    vec![Limit::LargestVbaModule],
+                    HELD_WORK_SPENT
+                ),
+                &probe(
+                    ScanEnding::LimitReached,
+                    vec![Limit::LargestVbaModule],
+                    FEWER_HELD_WORK_SPENT
+                ),
+            ),
+            Some((HELD_WORK_SPENT, FEWER_HELD_WORK_SPENT))
+        );
+    }
+
+    #[test]
+    fn two_scans_reaching_different_limits_do_not_compare() {
+        assert_eq!(
+            work_compared_by_probes(
+                &probe(
+                    ScanEnding::LimitReached,
+                    vec![Limit::LargestVbaModule],
+                    HELD_WORK_SPENT
+                ),
+                &probe(
+                    ScanEnding::LimitReached,
+                    vec![Limit::LargestVbaModule, Limit::MostProducedBytesHeld],
+                    FEWER_HELD_WORK_SPENT
+                ),
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn a_scan_reaching_another_limit_against_a_complete_one_does_not_compare() {
+        assert_eq!(
+            work_compared_by_probes(
+                &probe(ScanEnding::Complete, Vec::new(), HELD_WORK_SPENT),
+                &probe(
+                    ScanEnding::LimitReached,
+                    vec![Limit::LargestVbaModule],
+                    FEWER_HELD_WORK_SPENT
+                ),
             ),
             None
         );

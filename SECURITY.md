@@ -19,7 +19,7 @@ Please include what an attacker can do, the input or steps that show it, and the
 
 ## Fuzzing findings
 
-Debar's fuzz targets run in this repository's public CI. An input that crashes a target there is kept as a workflow artifact, which anyone signed in to GitHub can download. Until Debar's first release that is accepted, since no one runs Debar yet. Before it, crash inputs stop being published and those already published are removed (#99).
+Debar's fuzz targets run in this repository's public CI. An input that crashes a target there is kept as a workflow artifact, which anyone signed in to GitHub can download. Until Debar's first release that is accepted, since no one runs Debar yet. `cargo xtask release-check` refuses a release while any crash input artifact (`crashes-*`) is still downloadable, so each is reported privately, fixed and deleted first.
 
 ## Supported versions
 

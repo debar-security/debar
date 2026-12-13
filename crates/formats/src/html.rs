@@ -25,7 +25,7 @@ use crate::limits::Limit;
 use crate::module::{
     FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource, Stage,
 };
-use crate::object::Object;
+use crate::object::{Object, Regenerable};
 
 pub struct HtmlPages;
 
@@ -255,12 +255,12 @@ struct Regenerated<'o> {
     view: View,
     length: u64,
     decoding_allowance: Option<u64>,
-    reading: RefCell<Reading<'o>>,
+    reading: RefCell<Option<Reading<'o>>>,
 }
 
 impl<'o> Regenerated<'o> {
     fn new(page: Object<'o>, view: View, length: u64, decoding_allowance: Option<u64>) -> Self {
-        let reading = RefCell::new(Reading::from_the_start(&page, decoding_allowance));
+        let reading = RefCell::new(Some(Reading::from_the_start(&page, decoding_allowance)));
         Self {
             page,
             view,
@@ -277,7 +277,7 @@ impl ObjectBytes for Regenerated<'_> {
     }
 
     fn start_over(&self) {
-        *self.reading.borrow_mut() = Reading::from_the_start(&self.page, self.decoding_allowance);
+        *self.reading.borrow_mut() = Some(self.reading_from_the_start());
     }
 
     fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
@@ -293,10 +293,14 @@ impl ObjectBytes for Regenerated<'_> {
         {
             return Err(beyond_the_end(offset, wanted));
         }
-        let mut reading = self.reading.borrow_mut();
-        if offset < reading.window_start {
-            *reading = Reading::from_the_start(&self.page, self.decoding_allowance);
+        let mut held = self.reading.borrow_mut();
+        if held
+            .as_ref()
+            .is_some_and(|reading| offset < reading.window_start)
+        {
+            *held = None;
         }
+        let reading = held.get_or_insert_with(|| self.reading_from_the_start());
         let mut filled = 0usize;
         while let Some(rest) = into.get_mut(filled..).filter(|rest| !rest.is_empty()) {
             let at = offset.saturating_add(rest_offset(filled));
@@ -307,6 +311,18 @@ impl ObjectBytes for Regenerated<'_> {
             filled = filled.saturating_add(copied);
         }
         Ok(())
+    }
+}
+
+impl Regenerable for Regenerated<'_> {
+    fn release_reading_state(&self) {
+        *self.reading.borrow_mut() = None;
+    }
+}
+
+impl<'o> Regenerated<'o> {
+    fn reading_from_the_start(&self) -> Reading<'o> {
+        Reading::from_the_start(&self.page, self.decoding_allowance)
     }
 }
 

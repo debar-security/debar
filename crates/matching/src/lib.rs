@@ -39,9 +39,9 @@ pub use digests::{DigestNeed, DigestsInProgress, ObjectDigests};
 pub use executable_icons::{IconLikeness, IconSpread, MeasuredIcon, MeasuredPoint};
 pub use executable_layout::{ExecutableLayout, ExecutableSection, VersionInformationNeed};
 pub use hash_lookup::{
-    HashDetection, HashSettings, Trust, executable_section_detections,
+    HashDetection, HashSettings, Trust, WholeObjectDigestNeeds, executable_section_detections,
     executable_section_digest_need, whole_object_detections, whole_object_digest_need,
-    whole_object_trust, whole_object_trust_digest_need,
+    whole_object_digest_needs, whole_object_trust, whole_object_trust_digest_need,
 };
 pub use logical_state::{
     LogicalEvent, LogicalFindings, ObjectContext, ProgramTrigger, SignatureOutcome,
