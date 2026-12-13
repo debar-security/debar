@@ -2,7 +2,7 @@ use debar_formats::{
     AfterTheEntry, ByteStore, ChargedRoom, ContainerEntry, ContentBeingScanned, ContextOfTheObject,
     DecoderHistoryHeld, ExtentFound, Fact, FormatModule, HeaderCheck, Limit, ModuleContext,
     ModuleError, ModuleOutput, Object, Part, PartBytes, PartOutcome, PartRole, PartSource,
-    ProducedBytesHeld, ProgramBounds, ProgramLimit, Reached, RunEnd, ScanTimeCharge,
+    ProducedBytesHeld, ProgramBounds, ProgramLimit, Reached, Regenerable, RunEnd, ScanTimeCharge,
     SignatureTrust, SignatureTrustMemory, Stage, StoreError, TrustJudged, TrustJudgement,
     UnprovedExtraContent, executable_icons, holds_an_mbr_partition_table, run_program_charged,
     starts_with_an_arj_main_header,
@@ -3072,9 +3072,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let work = self.ledger.shared_work();
         for granted in &self.hash_trust_granted {
             let again = granted.bytes.read_again_on(work.clone());
-            let digests =
-                work.unstopped_while(|| digests_of(&again, granted.need, work.clone()))?;
-            if !digests.agree_with(&granted.digests, granted.need) {
+            let digests = work.unstopped_while(|| digests_of(&again, granted.need, work.clone()));
+            granted.bytes.release_reading_state();
+            if !digests?.agree_with(&granted.digests, granted.need) {
                 return Err(InputError::ChangedWhileScanned(
                     FileChange::ContentDiffers {
                         offset: granted.bytes.offset_in_the_scanned_file(),

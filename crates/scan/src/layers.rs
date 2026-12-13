@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use debar_formats::{ChargedRoom, Object};
+use debar_formats::{ChargedRoom, Object, Regenerable};
 use debar_image::ObjectKind;
 use debar_matching::{DigestNeed, ObjectDigests, WorkMeter};
 use debar_platform::input::InputError;
@@ -17,6 +17,15 @@ pub(crate) enum Arrival {
     View,
     Embedded,
     Retyped,
+}
+
+impl Arrival {
+    const fn gives_the_layer_bytes_of_its_own(self) -> bool {
+        match self {
+            Self::Part | Self::View => true,
+            Self::TopLevel | Self::Embedded | Self::Retyped => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -165,6 +174,9 @@ impl<'o> Layers<'o> {
         if !popped.trusted {
             let evidence = std::mem::take(&mut popped.evidence);
             self.current_mut().evidence.merge(evidence);
+        }
+        if popped.arrival.gives_the_layer_bytes_of_its_own() {
+            popped.bytes.release_reading_state();
         }
         Some(popped)
     }
