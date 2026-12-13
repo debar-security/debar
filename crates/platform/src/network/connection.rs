@@ -1,6 +1,7 @@
 use std::fmt;
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
@@ -14,6 +15,9 @@ use crate::threads::start_thread;
 
 const RECEIVE_CHUNK: usize = 16 * 1024;
 const SHORTEST_WAIT: Duration = Duration::from_millis(1);
+const MOST_UNANSWERED_LOOKUPS: usize = 4;
+
+static UNANSWERED_LOOKUPS: LookupSlots = LookupSlots::new(MOST_UNANSWERED_LOOKUPS);
 
 trait Transport: Read + Write + Send {}
 
@@ -307,13 +311,66 @@ fn connect(
     })
 }
 
+struct LookupSlots {
+    taken: AtomicUsize,
+    most: usize,
+}
+
+struct LookupSlot {
+    slots: &'static LookupSlots,
+}
+
+impl LookupSlots {
+    const fn new(most: usize) -> Self {
+        Self {
+            taken: AtomicUsize::new(0),
+            most,
+        }
+    }
+
+    fn take(&'static self) -> Option<LookupSlot> {
+        self.taken
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |taken| {
+                (taken < self.most).then(|| taken.saturating_add(1))
+            })
+            .ok()
+            .map(|_| LookupSlot { slots: self })
+    }
+
+    #[cfg(test)]
+    fn taken(&self) -> usize {
+        self.taken.load(Ordering::Acquire)
+    }
+}
+
+impl Drop for LookupSlot {
+    fn drop(&mut self) {
+        self.slots.taken.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 fn resolve(name: &str, port: u16, wait: Duration) -> Result<Vec<SocketAddr>, NetworkError> {
-    let (answer, answered) = mpsc::channel();
     let asked = name.to_owned();
-    start_thread(move || {
-        let addresses = (asked.as_str(), port)
+    resolve_with(&UNANSWERED_LOOKUPS, name, wait, move || {
+        (asked.as_str(), port)
             .to_socket_addrs()
-            .map(Iterator::collect::<Vec<_>>);
+            .map(Iterator::collect::<Vec<_>>)
+    })
+}
+
+fn resolve_with(
+    slots: &'static LookupSlots,
+    name: &str,
+    wait: Duration,
+    lookup: impl FnOnce() -> io::Result<Vec<SocketAddr>> + Send + 'static,
+) -> Result<Vec<SocketAddr>, NetworkError> {
+    let slot = slots
+        .take()
+        .ok_or(NetworkError::TooManyUnansweredLookups { most: slots.most })?;
+    let (answer, answered) = mpsc::channel();
+    start_thread(move || {
+        let addresses = lookup();
+        drop(slot);
         let _ = answer.send(addresses);
     })
     .map_err(NetworkError::CannotResolve)?;
@@ -333,6 +390,45 @@ fn resolve(name: &str, port: u16, wait: Duration) -> Result<Vec<SocketAddr>, Net
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri cannot wait with a timeout on a channel")]
+    fn a_lookup_that_timed_out_keeps_its_slot_until_it_is_answered() {
+        static SLOTS: LookupSlots = LookupSlots::new(2);
+        let (release, released) = mpsc::channel::<()>();
+        let released = Arc::new(Mutex::new(released));
+        let hanging = || {
+            let released = Arc::clone(&released);
+            move || {
+                let _ = released.lock().map(|released| released.recv());
+                Ok(Vec::new())
+            }
+        };
+        let gone = Duration::from_millis(1);
+        let patient = Duration::from_secs(10);
+
+        assert!(matches!(
+            resolve_with(&SLOTS, "hanging.example", gone, hanging()),
+            Err(NetworkError::ConnectTimedOut { .. })
+        ));
+        assert!(resolve_with(&SLOTS, "answered.example", patient, || Ok(Vec::new())).is_ok());
+        assert!(matches!(
+            resolve_with(&SLOTS, "hanging.example", gone, hanging()),
+            Err(NetworkError::ConnectTimedOut { .. })
+        ));
+        assert!(matches!(
+            resolve_with(&SLOTS, "refused.example", patient, || Ok(Vec::new())),
+            Err(NetworkError::TooManyUnansweredLookups { most: 2 })
+        ));
+
+        release.send(()).unwrap();
+        release.send(()).unwrap();
+        while SLOTS.taken() > 0 {
+            std::thread::yield_now();
+        }
+        assert!(resolve_with(&SLOTS, "answered.example", patient, || Ok(Vec::new())).is_ok());
+    }
 
     fn pace(receive_timeout_seconds: u64) -> Pace {
         Pace {

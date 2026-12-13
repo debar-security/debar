@@ -87,6 +87,9 @@ pub enum NetworkError {
         most_bytes: u64,
     },
     CannotResolve(ThreadsError),
+    TooManyUnansweredLookups {
+        most: usize,
+    },
     NotResolved {
         host: String,
         reason: io::Error,
@@ -401,6 +404,10 @@ impl fmt::Display for NetworkError {
             Self::CannotResolve(reason) => {
                 write!(formatter, "cannot start resolving a host name: {reason}")
             }
+            Self::TooManyUnansweredLookups { most } => write!(
+                formatter,
+                "{most} host name lookups are still unanswered, so no other is started until one is"
+            ),
             Self::NotResolved { host, reason } => {
                 write!(formatter, "cannot resolve {host}: {reason}")
             }
