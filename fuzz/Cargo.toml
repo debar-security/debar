@@ -19,6 +19,7 @@ debar-platform = { path = "../crates/platform" }
 debar-scan = { path = "../crates/scan" }
 flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
 libfuzzer-sys = "=0.4.13"
+lzma-rust2 = { version = "=0.25.0", default-features = false, features = ["std", "encoder"] }
 md-5 = { version = "=0.11.0", default-features = false }
 
 [workspace]
@@ -281,6 +282,13 @@ bench = false
 [[bin]]
 name = "lzma_decoder"
 path = "../crates/formats/fuzz_targets/lzma_decoder.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "lzma2_decoder"
+path = "../crates/formats/fuzz_targets/lzma2_decoder.rs"
 test = false
 doc = false
 bench = false

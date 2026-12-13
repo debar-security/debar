@@ -82,43 +82,29 @@ pub fn release_check(
     }
 }
 
-pub struct Revisions {
-    pub head: String,
-    pub main: Option<String>,
-    pub merge_base: Option<String>,
-    pub first_parent: Option<String>,
-}
+pub const RELEASE_TAG_PREFIX: &str = "v";
 
 #[derive(Debug, PartialEq, Eq)]
-pub enum NoBaseline {
-    MainMissing,
-    NoMergeBase,
-    FirstParentMissing,
+pub struct PublishedRelease {
+    pub tag: String,
+    pub version: LibraryVersion,
 }
 
-impl fmt::Display for NoBaseline {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::MainMissing => write!(
-                formatter,
-                "the semantic-version check compares debar with where this change left origin/main, and origin/main is not in this checkout; fetch it (git fetch origin main)"
-            ),
-            Self::NoMergeBase => write!(
-                formatter,
-                "the semantic-version check compares debar with where this change left origin/main, and this checkout holds no commit both share; fetch more history (git fetch --unshallow origin)"
-            ),
-            Self::FirstParentMissing => write!(
-                formatter,
-                "on origin/main the semantic-version check compares debar with HEAD's first parent, which is not in this checkout; fetch at least two commits"
-            ),
-        }
-    }
-}
-
-pub fn semantic_version_baseline(revisions: Revisions) -> Result<String, NoBaseline> {
-    let main = revisions.main.ok_or(NoBaseline::MainMissing)?;
-    if main == revisions.head {
-        return revisions.first_parent.ok_or(NoBaseline::FirstParentMissing);
-    }
-    revisions.merge_base.ok_or(NoBaseline::NoMergeBase)
+#[must_use]
+pub fn last_release(
+    tags_reaching_head: &[String],
+    tags_at_head: &[String],
+) -> Option<PublishedRelease> {
+    tags_reaching_head
+        .iter()
+        .filter(|tag| !tags_at_head.contains(tag))
+        .filter_map(|tag| {
+            let written = tag.strip_prefix(RELEASE_TAG_PREFIX)?;
+            let version = LibraryVersion::parse(written).ok()?;
+            Some(PublishedRelease {
+                tag: tag.clone(),
+                version,
+            })
+        })
+        .max_by_key(|release| release.version)
 }
