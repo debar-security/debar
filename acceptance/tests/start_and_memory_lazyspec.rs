@@ -10,6 +10,9 @@ use acceptance::produced_bytes::{
     hands_matching_a_part_whole, produced_bytes_corpus, seen_by_signatures,
     seen_by_signatures_within, shortest_scan_time_seen_whole, stopped_sooner_after_spilling,
 };
+use acceptance::read_ahead_memory::{
+    DEFAULT_READ_AHEAD_BYTES, PAGE_BYTES, pages_and_bookkeeping_kept_open,
+};
 use acceptance::root_trusted_executable::RootTrustedExecutable;
 use acceptance::tar_archive::{Entry, tar_archive};
 use std::fmt::Write as _;
@@ -462,9 +465,6 @@ fn a_spilled_member_read_again_through_a_full_read_ahead_stays_within_the_budget
 fn memory_read_ahead_adds_at_most_its_pages_and_their_bookkeeping_to_a_scans_memory() {
     const REQUIREMENT: &str =
         "memory.read-ahead Adds At Most Its Pages And Their Bookkeeping To A Scan's Memory";
-    const PAGE_BYTES: u64 = 4096;
-    const BOOKKEEPING_BYTES_PER_PAGE: u64 = 256;
-    const DEFAULT_READ_AHEAD_BYTES: u64 = 4 * 1024 * 1024;
     const LARGER_READ_AHEAD: &str = "12MiB";
     const LARGER_READ_AHEAD_BYTES: u64 = 12 * 1024 * 1024;
     const PRODUCED_BYTES_HELD: &str = "8MiB";
@@ -504,8 +504,8 @@ fn memory_read_ahead_adds_at_most_its_pages_and_their_bookkeeping_to_a_scans_mem
         opened >= pages_kept_open,
         "{REQUIREMENT}: only {opened} pages were opened from the spill, too few to fill {LARGER_READ_AHEAD}"
     );
-    let stated_growth = (LARGER_READ_AHEAD_BYTES - DEFAULT_READ_AHEAD_BYTES) / PAGE_BYTES
-        * (PAGE_BYTES + BOOKKEEPING_BYTES_PER_PAGE);
+    let stated_growth = pages_and_bookkeeping_kept_open(LARGER_READ_AHEAD_BYTES)
+        - pages_and_bookkeeping_kept_open(DEFAULT_READ_AHEAD_BYTES);
     let grown = larger
         .peak_heap_bytes
         .saturating_sub(at_the_default.peak_heap_bytes);

@@ -23,6 +23,7 @@ pub mod ole2_document;
 mod prefix_code_lengths;
 pub mod produced_bytes;
 pub mod program_cost;
+pub mod read_ahead_memory;
 mod repeated_strings;
 pub mod root_trusted_executable;
 pub mod rtf_document;
