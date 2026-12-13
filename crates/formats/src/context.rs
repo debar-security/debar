@@ -409,7 +409,9 @@ impl<'s> ModuleContext<'s> {
 
     #[must_use]
     pub(crate) fn most_written_before_admission(&self) -> u64 {
-        self.room_to_decode().unwrap_or(u64::MAX)
+        self.room_to_decode()
+            .unwrap_or(u64::MAX)
+            .max(LARGEST_OBJECT_LEFT_UNSCANNED)
     }
 
     #[must_use]

@@ -176,10 +176,8 @@ impl<'o> Extraction<'_, 'o> {
                 }
                 let decoding_again =
                     || -> Box<dyn Pull + 'o> { window.decoding(through_filters, Reading::Again) };
-                let part = match held {
-                    Some(pieces) => kept_from_pieces_or_a_pull(pieces, &decoding_again, context)?,
-                    None => kept_from_a_pull(decoding_again().as_mut(), context)?,
-                };
+                let part =
+                    kept_from_pieces_or_a_decoding_again(held, &decoding_again, length, context)?;
                 kept_part(part, wants_page_text, context)
             }
         })
@@ -390,7 +388,7 @@ impl<'o> Extraction<'_, 'o> {
                 if context.admit_a_part(length).is_err() {
                     return Ok(Extracted::Nothing);
                 }
-                kept_from_a_pull(decoding().as_mut(), context)?
+                kept_from_a_decoding_again(decoding().as_mut(), length, context)?
             }
         };
         Ok(kept_part(part, wants_page_text, context))
@@ -472,11 +470,15 @@ enum Kept {
     Refused,
 }
 
-fn kept_from_pieces_or_a_pull<'o>(
-    pieces: Pieces,
+fn kept_from_pieces_or_a_decoding_again<'o>(
+    pieces: Option<Pieces>,
     again: &dyn Fn() -> Box<dyn Pull + 'o>,
+    decoded_length: u64,
     context: &mut ModuleContext,
 ) -> Result<Kept, ModuleError> {
+    let Some(pieces) = pieces else {
+        return kept_from_a_decoding_again(again().as_mut(), decoded_length, context);
+    };
     match context.hold_pieces(pieces) {
         Ok(held) => {
             let length = held.length();
@@ -486,7 +488,7 @@ fn kept_from_pieces_or_a_pull<'o>(
         }
         Err(not_held) => {
             drop(not_held);
-            kept_from_a_pull(again().as_mut(), context)
+            kept_from_a_decoding_again(again().as_mut(), decoded_length, context)
         }
     }
 }
@@ -516,13 +518,37 @@ fn kept_from_a_pull(
     source: &mut dyn Pull,
     context: &mut ModuleContext,
 ) -> Result<Kept, ModuleError> {
+    let (part, length) = pulled_into_the_store(source, context)?;
+    Ok(admitted(part, length, context))
+}
+
+fn kept_from_a_decoding_again(
+    source: &mut dyn Pull,
+    decoded_length: u64,
+    context: &mut ModuleContext,
+) -> Result<Kept, ModuleError> {
+    let (part, length) = pulled_into_the_store(source, context)?;
+    if length < decoded_length {
+        return Err(ModuleError::Input(InputError::BeyondTheEnd {
+            offset: length,
+            wanted: decoded_length.saturating_sub(length),
+            length,
+        }));
+    }
+    Ok(admitted(part, length, context))
+}
+
+fn pulled_into_the_store(
+    source: &mut dyn Pull,
+    context: &mut ModuleContext,
+) -> Result<(Rc<dyn ObjectBytes>, u64), ModuleError> {
     let mut production = context.produce()?;
     let length = pull_into(
         source,
         production.as_mut(),
         context.most_written_before_admission(),
     )?;
-    Ok(admitted(production.finished(), length, context))
+    Ok((production.finished(), length))
 }
 
 fn admitted(part: Rc<dyn ObjectBytes>, length: u64, context: &mut ModuleContext) -> Kept {
