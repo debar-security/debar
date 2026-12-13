@@ -27,6 +27,7 @@ const EVERY_PINNED_FILE: [&str; 6] = [
     "main.cvd",
     "main-63.cvd.sign",
 ];
+const SMALLEST_SIGNED_SET: [&str; 2] = ["bytecode.cvd", "bytecode-339.cvd.sign"];
 const REFUSED: i32 = 1;
 const BASE64_DIGITS: &[u8; 64] =
     b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -44,10 +45,33 @@ struct Deployment {
     source: PathBuf,
     image_path: PathBuf,
     directory: PathBuf,
+    debar: PathBuf,
 }
 
 impl Deployment {
     fn new(test: &str, files: &[&str]) -> Self {
+        let mut deployment = Self::compiling_for_real(test, files);
+        let binaries = release_binaries().unwrap();
+        let programs = deployment.root.join("remembering-compile");
+        fs::create_dir(&programs).unwrap();
+        let debar = programs.join("debar");
+        fs::copy(&binaries.debar, &debar).unwrap();
+        let compiler = programs.join("debar-compiler");
+        let remembered = acceptance::target_directory()
+            .join("acceptance")
+            .join("remembered-compiles");
+        fs::create_dir_all(&remembered).unwrap();
+        fs::write(
+            &compiler,
+            compiler_that_remembers(&binaries.compiler, &remembered),
+        )
+        .unwrap();
+        fs::set_permissions(&compiler, Permissions::from_mode(0o755)).unwrap();
+        deployment.debar = debar;
+        deployment
+    }
+
+    fn compiling_for_real(test: &str, files: &[&str]) -> Self {
         let name = format!("updates-{test}");
         let _ = Command::new("chmod")
             .arg("-R")
@@ -75,11 +99,12 @@ impl Deployment {
             source,
             image_path: published.join("image"),
             directory,
+            debar: release_binaries().unwrap().debar.clone(),
         }
     }
 
     fn command(&self, settings: &[&str]) -> Command {
-        self.command_of(&release_binaries().unwrap().debar, settings)
+        self.command_of(&self.debar, settings)
     }
 
     fn command_of(&self, debar: &Path, settings: &[&str]) -> Command {
@@ -164,6 +189,53 @@ fn compiler_that_cannot_confine(compiler: &Path) -> String {
          for argument in \"$@\"; do shift; [ \"$argument\" = --confine ] || set -- \"$@\" \"$argument\"; done\n\
          exec '{}' \"$@\"\n",
         compiler.display()
+    )
+}
+
+fn compiler_that_remembers(compiler: &Path, remembered: &Path) -> String {
+    format!(
+        "#!/bin/sh\n\
+         set -u\n\
+         real='{compiler}'\n\
+         remembered='{remembered}'\n\
+         folders=''\n\
+         image=''\n\
+         account=''\n\
+         settings=''\n\
+         previous=''\n\
+         for argument in \"$@\"; do\n\
+         case \"$previous\" in\n\
+         --databases) folders=\"$folders $argument\" ;;\n\
+         --image) image=$argument ;;\n\
+         --account) account=$argument ;;\n\
+         --most-memory|--most-file-bytes|--program-proof-*) settings=\"$settings $previous=$argument\" ;;\n\
+         esac\n\
+         case \"$argument\" in --confinement-required) settings=\"$settings $argument\" ;; esac\n\
+         previous=$argument\n\
+         done\n\
+         key=$({{\n\
+         sha256sum \"$real\"\n\
+         echo \"$settings\"\n\
+         for folder in $folders; do (cd \"$folder\" && find . -type f | LC_ALL=C sort | xargs sha256sum); done\n\
+         }} | sha256sum | cut -d' ' -f1)\n\
+         found=\"$remembered/$key\"\n\
+         if [ -f \"$found/done\" ]; then\n\
+         cp \"$found/image\" \"$image\" && cp \"$found/account.json\" \"$account\" && cat \"$found/stderr\" >&2\n\
+         exit $?\n\
+         fi\n\
+         errors=$(mktemp)\n\
+         \"$real\" \"$@\" 2>\"$errors\"\n\
+         status=$?\n\
+         cat \"$errors\" >&2\n\
+         if [ \"$status\" -eq 0 ]; then\n\
+         staging=$(mktemp -d \"$remembered/staging.XXXXXX\")\n\
+         cp \"$image\" \"$staging/image\" && cp \"$account\" \"$staging/account.json\" && cp \"$errors\" \"$staging/stderr\" && : > \"$staging/done\" && mv \"$staging\" \"$found\" 2>/dev/null || rm -rf \"$staging\"\n\
+         fi\n\
+         rm -f \"$errors\"\n\
+         exit $status\n\
+",
+        compiler = compiler.display(),
+        remembered = remembered.display()
     )
 }
 
@@ -356,7 +428,7 @@ fn with_header_field_replaced(contents: &[u8], from: &str, to: &str) -> Vec<u8> 
 fn debar_update_publishes_a_folder_s_signed_databases_as_one_generation_at_image_path() {
     const REQUIREMENT: &str =
         "debar update Publishes A Folder's Signed Databases As One Generation At image.path";
-    let deployment = Deployment::new("publishes", &EVERY_PINNED_FILE);
+    let deployment = Deployment::compiling_for_real("publishes", &EVERY_PINNED_FILE);
     let output = deployment.update(&[]);
     assert_eq!(output.status.code(), Some(0), "{REQUIREMENT}: {output:?}");
     let printed = text(&output.stdout);
@@ -733,7 +805,7 @@ fn debar_scan_maps_the_image_at_image_path_unless_image_names_another() {
 fn the_compile_runs_in_its_own_process_within_update_compile_memory_and_update_compile_time() {
     const REQUIREMENT: &str =
         "The Compile Runs In Its Own Process Within update.compile-memory And update.compile-time";
-    let deployment = Deployment::new("compile-bounds", &EVERY_PINNED_FILE);
+    let deployment = Deployment::compiling_for_real("compile-bounds", &EVERY_PINNED_FILE);
     let output = deployment.update(&["--update.compile-memory=1GiB"]);
     assert_refused_and_unchanged(&deployment, &output, None, REQUIREMENT);
     let refusal = text(&output.stderr);
@@ -780,7 +852,7 @@ fn an_update_compiles_only_confined_unless_confinement_required_is_off() {
         "{REQUIREMENT}: {required}"
     );
 
-    let deployment = Deployment::new("confined-by-default", &EVERY_PINNED_FILE);
+    let deployment = Deployment::compiling_for_real("confined-by-default", &EVERY_PINNED_FILE);
     let output = deployment.update(&[]);
     assert_eq!(output.status.code(), Some(0), "{REQUIREMENT}: {output:?}");
     assert!(
@@ -821,7 +893,7 @@ fn an_update_compiles_only_confined_unless_confinement_required_is_off() {
 #[test]
 fn an_update_refuses_an_image_larger_than_update_image_size() {
     const REQUIREMENT: &str = "An Update Refuses An Image Larger Than update.image-size";
-    let deployment = Deployment::new("image-size", &EVERY_PINNED_FILE);
+    let deployment = Deployment::compiling_for_real("image-size", &EVERY_PINNED_FILE);
     let output = deployment.update(&["--update.image-size=100MiB"]);
     assert_refused_and_unchanged(&deployment, &output, None, REQUIREMENT);
     assert!(
@@ -842,7 +914,7 @@ fn an_update_refuses_an_image_larger_than_update_image_size() {
 #[test]
 fn a_change_to_update_own_databases_alone_publishes_a_new_generation() {
     const REQUIREMENT: &str = "A Change To update.own-databases Alone Publishes A New Generation";
-    let deployment = Deployment::new("own-databases", &EVERY_PINNED_FILE);
+    let deployment = Deployment::new("own-databases", &SMALLEST_SIGNED_SET);
     let own = deployment.root.join("own");
     fs::create_dir(&own).unwrap();
     fs::set_permissions(&own, Permissions::from_mode(0o755)).unwrap();
@@ -876,10 +948,7 @@ fn a_change_to_update_own_databases_alone_publishes_a_new_generation() {
 fn an_update_rebuilds_an_image_this_scanner_cannot_read_from_the_databases_it_holds() {
     const REQUIREMENT: &str =
         "An Update Rebuilds An Image This Scanner Cannot Read From The Databases It Holds";
-    let deployment = Deployment::new(
-        "unreadable-image",
-        &["bytecode.cvd", "bytecode-339.cvd.sign"],
-    );
+    let deployment = Deployment::new("unreadable-image", &SMALLEST_SIGNED_SET);
     let own = deployment.root.join("own");
     fs::create_dir(&own).unwrap();
     fs::set_permissions(&own, Permissions::from_mode(0o755)).unwrap();
@@ -1053,7 +1122,7 @@ fn an_update_refuses_folders_other_users_could_write_and_runs_only_once_at_a_tim
 fn an_update_keeps_the_current_generation_and_the_newest_update_keep_previous_before_it() {
     const REQUIREMENT: &str =
         "An Update Keeps The Current Generation And The Newest update.keep-previous Before It";
-    let deployment = Deployment::new("keep-previous", &["main.cvd", "main-63.cvd.sign"]);
+    let deployment = Deployment::new("keep-previous", &SMALLEST_SIGNED_SET);
     let own = deployment.root.join("own");
     fs::create_dir(&own).unwrap();
     fs::set_permissions(&own, Permissions::from_mode(0o755)).unwrap();
@@ -1211,7 +1280,11 @@ fn in_a_shared_folder_an_update_removes_no_generation_until_update_keep_replaced
 fn an_update_ended_at_any_moment_leaves_image_path_naming_one_whole_generation_s_image() {
     const REQUIREMENT: &str =
         "An Update Ended At Any Moment Leaves image.path Naming One Whole Generation's Image";
-    let (deployment, own, own_setting) = deployment_with_own_databases("ended-at-any-moment");
+    let (deployment, own, own_setting) = deployment_with_own_databases(
+        "ended-at-any-moment",
+        Deployment::compiling_for_real,
+        &EVERY_PINNED_FILE,
+    );
     for (round, delay) in [10u64, 200, 1_000, 4_000, 15_000, 45_000]
         .into_iter()
         .enumerate()
@@ -1255,7 +1328,8 @@ fn an_update_ended_at_any_moment_leaves_image_path_naming_one_whole_generation_s
 fn an_update_ended_at_a_compile_milestone_leaves_the_published_image() {
     const REQUIREMENT: &str =
         "An Update Ended At Any Moment Leaves image.path Naming One Whole Generation's Image";
-    let (deployment, own, own_setting) = deployment_with_own_databases("ended-at-a-milestone");
+    let (deployment, own, own_setting) =
+        deployment_with_own_databases("ended-at-a-milestone", Deployment::new, &EVERY_PINNED_FILE);
     let first = deployment.update(&[&own_setting]);
     assert_eq!(first.status.code(), Some(0), "{REQUIREMENT}: {first:?}");
 
@@ -1308,8 +1382,12 @@ fn an_update_ended_at_a_compile_milestone_leaves_the_published_image() {
     }
 }
 
-fn deployment_with_own_databases(test: &str) -> (Deployment, PathBuf, String) {
-    let deployment = Deployment::new(test, &EVERY_PINNED_FILE);
+fn deployment_with_own_databases(
+    test: &str,
+    deployment_of: fn(&str, &[&str]) -> Deployment,
+    files: &[&str],
+) -> (Deployment, PathBuf, String) {
+    let deployment = deployment_of(test, files);
     let own = deployment.root.join("own");
     fs::create_dir(&own).unwrap();
     fs::set_permissions(&own, Permissions::from_mode(0o755)).unwrap();
@@ -1466,7 +1544,7 @@ fn an_update_directory_serves_one_image_path() {
 
 #[test]
 fn a_generation_serving_without_its_published_record_stays_an_earlier_image_kept() {
-    let deployment = Deployment::new("serving-unrecorded", &["main.cvd", "main-63.cvd.sign"]);
+    let deployment = Deployment::new("serving-unrecorded", &SMALLEST_SIGNED_SET);
     let own = deployment.root.join("own");
     fs::create_dir(&own).unwrap();
     fs::set_permissions(&own, Permissions::from_mode(0o755)).unwrap();
@@ -1641,7 +1719,7 @@ fn a_publication_refused_before_its_rename_leaves_no_unpublished_generation() {
 fn a_publication_whose_partial_link_cannot_be_removed_keeps_its_generation_until_the_link_is_removed()
  {
     const REQUIREMENT: &str = "A Publication Whose Partial Link Cannot Be Removed Keeps Its Generation Until The Link Is Removed";
-    let deployment = Deployment::new("partial-link-left", &["main.cvd", "main-63.cvd.sign"]);
+    let deployment = Deployment::new("partial-link-left", &SMALLEST_SIGNED_SET);
     let own = deployment.root.join("own");
     fs::create_dir(&own).unwrap();
     fs::set_permissions(&own, Permissions::from_mode(0o755)).unwrap();

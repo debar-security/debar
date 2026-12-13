@@ -1,4 +1,7 @@
+use std::io::{self, Write as _};
+
 use flate2::Crc;
+use lzma_rust2::{Lzma2Options, Lzma2Writer};
 use sha2::{Digest as _, Sha256};
 
 const STREAM_MAGIC: &[u8] = b"\xfd7zXZ\0";
@@ -9,6 +12,9 @@ const STORED_CHUNK_RESETTING_THE_DICTIONARY: u8 = 0x01;
 const STORED_CHUNK: u8 = 0x02;
 const LARGEST_STORED_CHUNK: usize = 64 * 1024;
 const END_OF_LZMA2: u8 = 0x00;
+const COMPRESSION_PRESET: u32 = 6;
+const COMPRESSION_DICTIONARY: u32 = 1 << 20;
+const COMPRESSION_DICTIONARY_PROPERTY: u8 = 16;
 const CRC64_POLYNOMIAL: u64 = 0xc96c_5795_d787_0f42;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,7 +110,21 @@ pub fn stored_block_with_filters(
     }
     let header_crc = crc32(&header);
     header.extend_from_slice(&header_crc.to_le_bytes());
-    let data = stored_lzma2(contents);
+    block_holding(header, contents, check, stored_lzma2(contents))
+}
+
+pub fn compressed_xz_file(contents: &[u8], check: Check) -> io::Result<Vec<u8>> {
+    let mut options = Lzma2Options::with_preset(COMPRESSION_PRESET);
+    options.lzma_options.dict_size = COMPRESSION_DICTIONARY;
+    let mut writer = Lzma2Writer::new(Vec::new(), options);
+    writer.write_all(contents)?;
+    let data = writer.finish()?;
+    let stored = stored_block_with_dictionary(&[], check, COMPRESSION_DICTIONARY_PROPERTY);
+    let block = block_holding(stored.header, contents, check, data);
+    Ok(xz_stream(&[block], check))
+}
+
+fn block_holding(header: Vec<u8>, contents: &[u8], check: Check, data: Vec<u8>) -> XzBlock {
     let padding = vec![0u8; data.len().wrapping_neg() % 4];
     XzBlock {
         header,
