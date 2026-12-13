@@ -3318,6 +3318,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 .work_spent()
                 .saturating_add(self.extra_work.spent()),
             pages_opened_from_the_spill: self.kept.pages_opened_from_the_spill(),
+            most_bytes_kept: self.kept.most_bytes_kept(),
             most_extra_bytes_held: self.held_beyond_the_reference.most_bytes(),
         }
     }

@@ -89,6 +89,12 @@ impl KeptBytes {
         })
     }
 
+    pub fn most_bytes_kept(&self) -> u64 {
+        self.stack
+            .get()
+            .map_or(0, |stack| stack.stack.borrow().most_bytes_kept)
+    }
+
     pub fn pages_opened_from_the_spill(&self) -> u64 {
         self.stack.get().map_or(0, |stack| {
             stack.stack.borrow().pages_opened_from_the_spill.get()
@@ -113,6 +119,7 @@ impl KeptBytes {
                     spilled: None,
                     chunks: Vec::new(),
                     extent: 0,
+                    most_bytes_kept: 0,
                     units: Vec::new(),
                     producing: false,
                     residence: Residence::HeldWhileThereIsRoom,
@@ -241,6 +248,7 @@ struct Stack {
     spilled: Option<Box<Spilled>>,
     chunks: Vec<Chunk>,
     extent: u64,
+    most_bytes_kept: u64,
     units: Vec<UnitPlace>,
     producing: bool,
     residence: Residence,
@@ -336,6 +344,7 @@ impl Stack {
                 .extent
                 .saturating_add(u64::try_from(copied).unwrap_or(u64::MAX));
         }
+        self.most_bytes_kept = self.most_bytes_kept.max(self.extent);
         if let Some(place) = self.units.get_mut(unit.0) {
             place.length = place.length.saturating_add(written);
         }
