@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use crate::ole2::stream_bytes::StreamChain;
 use crate::ole2::walk::{FolderId, TOP_FOLDER};
@@ -19,7 +19,7 @@ enum Item {
 
 pub struct Folders {
     items: Vec<Vec<Item>>,
-    ordinals: HashMap<Option<String>, u32>,
+    ordinals: BTreeMap<Option<String>, u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,7 +38,7 @@ impl Folders {
     pub fn new() -> Self {
         Self {
             items: vec![Vec::new()],
-            ordinals: HashMap::new(),
+            ordinals: BTreeMap::new(),
         }
     }
 
