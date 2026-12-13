@@ -3,7 +3,10 @@
 
 use std::path::PathBuf;
 
-use debar_platform::input::{InputError, ScannedFile};
+use std::io::{Seek as _, SeekFrom, Write as _};
+use std::time::{Duration, UNIX_EPOCH};
+
+use debar_platform::input::{FileChange, InputError, PartOfTheFileState, ScannedFile};
 
 fn scanned_file(test: &str, contents: &[u8]) -> PathBuf {
     let directory = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(test);
@@ -100,11 +103,77 @@ fn a_file_cut_short_while_scanned_is_a_failure_not_a_shorter_object() {
 
     assert!(matches!(
         refused,
-        Err(InputError::ChangedWhileScanned {
-            length_when_opened: 10,
-            ended_at: 5
-        })
+        Err(InputError::ChangedWhileScanned(
+            FileChange::EndedBeforeItsLength {
+                length_when_opened: 10,
+                ended_at: 5
+            }
+        ))
     ));
+}
+
+fn rewritten_in_place_keeping_its_length(path: &std::path::Path, contents: &[u8]) {
+    let mut file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+    file.seek(SeekFrom::Start(0)).unwrap();
+    file.write_all(contents).unwrap();
+    file.set_modified(
+        UNIX_EPOCH
+            .checked_add(Duration::from_secs(1_000_000))
+            .unwrap(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_file_left_as_it_was_opened_is_unchanged() {
+    let path = scanned_file("unchanged", b"0123456789");
+    let file = ScannedFile::open(&path, u64::MAX).unwrap();
+    let mut read = [0u8; 10];
+    file.read_at(0, &mut read).unwrap();
+
+    assert!(file.unchanged_since_opened().is_ok());
+}
+
+#[test]
+fn a_file_rewritten_in_place_keeping_its_length_is_changed_while_scanned() {
+    let path = scanned_file("rewritten_in_place", b"0123456789");
+    let file = ScannedFile::open(&path, u64::MAX).unwrap();
+
+    rewritten_in_place_keeping_its_length(&path, b"9876543210");
+
+    assert!(matches!(
+        file.unchanged_since_opened(),
+        Err(InputError::ChangedWhileScanned(FileChange::StateDiffers(
+            PartOfTheFileState::ModificationTime
+        )))
+    ));
+}
+
+#[test]
+fn a_file_grown_after_it_was_opened_is_changed_while_scanned() {
+    let path = scanned_file("grown", b"0123456789");
+    let file = ScannedFile::open(&path, u64::MAX).unwrap();
+
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap()
+        .write_all(b"more")
+        .unwrap();
+
+    assert!(matches!(
+        file.unchanged_since_opened(),
+        Err(InputError::ChangedWhileScanned(FileChange::StateDiffers(
+            PartOfTheFileState::Size
+        )))
+    ));
+}
+
+#[test]
+fn a_stream_held_whole_is_never_changed() {
+    let file = ScannedFile::from_stream(&mut &b"0123456789"[..], u64::MAX, None).unwrap();
+
+    assert!(file.unchanged_since_opened().is_ok());
 }
 
 #[test]
