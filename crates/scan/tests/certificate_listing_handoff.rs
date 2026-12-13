@@ -7,8 +7,8 @@ mod test_container;
 
 use debar_formats::{
     Fact, FeatureSwitch, FormatModule, Limit, ModuleContext, ModuleError, ModuleOutput, Object,
-    Part, PartBytes, PartRole, PartSource, Stage, StoreFault, TrustJudged, TrustJudgement,
-    nothing_left_unopened,
+    Part, PartBytes, PartRole, PartSource, Regenerable, Stage, StoreFault, TrustJudged,
+    TrustJudgement, nothing_left_unopened,
 };
 use debar_image::{
     CERTIFICATE_KEY_IDENTIFIER_LENGTH, Category, CertificateRule, CertificateTrust as RuleTrust,
@@ -366,6 +366,10 @@ fn unreadable() -> InputError {
 }
 
 struct UnreadableTable;
+
+impl Regenerable for UnreadableTable {
+    fn release_reading_state(&self) {}
+}
 
 impl ObjectBytes for UnreadableTable {
     fn length(&self) -> u64 {
