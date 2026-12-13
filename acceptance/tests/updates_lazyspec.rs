@@ -465,7 +465,7 @@ fn debar_update_publishes_a_folder_s_signed_databases_as_one_generation_at_image
     );
     assert_eq!(deployment.published(), published, "{REQUIREMENT}");
 
-    let longest = Deployment::new("longest-name", &["main.cvd", "main-63.cvd.sign"]);
+    let longest = Deployment::new("longest-name", &SMALLEST_SIGNED_SET);
     let longest_image_path = longest.root.join("published").join("i".repeat(255));
     let named_longest = format!("--image.path={}", longest_image_path.display());
     let output = longest.update(&[&named_longest]);
@@ -496,12 +496,12 @@ fn an_update_takes_only_whole_databases_their_publisher_signed() {
     const REQUIREMENT: &str = "An Update Takes Only Whole Databases Their Publisher Signed";
     for keep_the_detached_signature in [true, false] {
         let files: &[&str] = if keep_the_detached_signature {
-            &["main.cvd", "main-63.cvd.sign"]
+            &SMALLEST_SIGNED_SET
         } else {
-            &["main.cvd"]
+            &["bytecode.cvd"]
         };
         let deployment = Deployment::new("tampered", files);
-        let database = deployment.source.join("main.cvd");
+        let database = deployment.source.join("bytecode.cvd");
         let mut contents = fs::read(&database).unwrap();
         let last = contents.len() - 1;
         contents[last] ^= 1;
@@ -510,11 +510,11 @@ fn an_update_takes_only_whole_databases_their_publisher_signed() {
         assert_refused_and_unchanged(&deployment, &output, None, REQUIREMENT);
     }
     for (name, from) in [
-        ("main.cld", "main.cvd"),
-        ("local.cud", "main.cvd"),
-        ("local.hdb", "main-63.cvd.sign"),
+        ("main.cld", "bytecode.cvd"),
+        ("local.cud", "bytecode.cvd"),
+        ("local.hdb", "bytecode-339.cvd.sign"),
     ] {
-        let deployment = Deployment::new("not-whole-and-signed", &["daily.cvd"]);
+        let deployment = Deployment::new("not-whole-and-signed", &["bytecode.cvd"]);
         fs::copy(
             pinned_databases().unwrap().join(from),
             deployment.source.join(name),
@@ -527,8 +527,8 @@ fn an_update_takes_only_whole_databases_their_publisher_signed() {
 
     let deployment = Deployment::new("symbolic-link", &[]);
     std::os::unix::fs::symlink(
-        pinned_databases().unwrap().join("daily.cvd"),
-        deployment.source.join("daily.cvd"),
+        pinned_databases().unwrap().join("bytecode.cvd"),
+        deployment.source.join("bytecode.cvd"),
     )
     .unwrap();
     let output = deployment.update(&[]);
@@ -540,7 +540,7 @@ fn an_update_takes_only_whole_databases_their_publisher_signed() {
 
     let deployment = Deployment::new("socket", &[]);
     let _listening =
-        std::os::unix::net::UnixListener::bind(deployment.source.join("daily.cvd")).unwrap();
+        std::os::unix::net::UnixListener::bind(deployment.source.join("bytecode.cvd")).unwrap();
     let output = deployment.update(&[]);
     assert_refused_and_unchanged(&deployment, &output, None, REQUIREMENT);
     assert!(
@@ -548,7 +548,7 @@ fn an_update_takes_only_whole_databases_their_publisher_signed() {
         "{REQUIREMENT}: {output:?}"
     );
 
-    let deployment = Deployment::new("control-characters", &["daily.cvd"]);
+    let deployment = Deployment::new("control-characters", &["bytecode.cvd"]);
     fs::write(
         deployment.source.join("local\u{1b}[2J\nforged.hdb"),
         b"forged",
@@ -567,12 +567,12 @@ fn an_update_takes_only_whole_databases_their_publisher_signed() {
 fn a_detached_signature_carrying_more_than_16_certificates_is_refused_before_any_key_is_used() {
     const REQUIREMENT: &str =
         "A Detached Signature Carrying More Than 16 Certificates Is Refused Before Any Key Is Used";
-    let deployment = Deployment::new("many-certificates", &["main.cvd", "main-63.cvd.sign"]);
+    let deployment = Deployment::new("many-certificates", &SMALLEST_SIGNED_SET);
     let first = deployment.update(&[]);
     assert_eq!(first.status.code(), Some(0), "{REQUIREMENT}: {first:?}");
     let before = deployment.published();
     fs::write(
-        deployment.source.join("main-63.cvd.sign"),
+        deployment.source.join("bytecode-339.cvd.sign"),
         detached_signature_carrying(17),
     )
     .unwrap();
@@ -588,11 +588,11 @@ fn a_detached_signature_carrying_more_than_16_certificates_is_refused_before_any
 fn a_signing_key_beyond_8192_bits_or_an_exponent_outside_3_to_32_bits_is_refused_before_use() {
     const REQUIREMENT: &str =
         "A Signing Key Beyond 8192 Bits Or An Exponent Outside 3 To 32 Bits Is Refused Before Use";
-    let deployment = Deployment::new("key-limits", &["main.cvd", "main-63.cvd.sign"]);
+    let deployment = Deployment::new("key-limits", &SMALLEST_SIGNED_SET);
     let first = deployment.update(&[]);
     assert_eq!(first.status.code(), Some(0), "{REQUIREMENT}: {first:?}");
     let before = deployment.published();
-    let database = fs::read(deployment.source.join("main.cvd")).unwrap();
+    let database = fs::read(deployment.source.join("bytecode.cvd")).unwrap();
     let largest = [0xffu8; 1024];
     let mut oversized = vec![0x01u8];
     oversized.extend_from_slice(&largest);
@@ -605,7 +605,7 @@ fn a_signing_key_beyond_8192_bits_or_an_exponent_outside_3_to_32_bits_is_refused
         ),
     ] {
         fs::write(
-            deployment.source.join("main-63.cvd.sign"),
+            deployment.source.join("bytecode-339.cvd.sign"),
             detached_signature_by_a_key(modulus, exponent, &database),
         )
         .unwrap();
@@ -623,13 +623,14 @@ fn a_database_s_name_and_version_are_read_only_from_what_its_signature_covers() 
     const REQUIREMENT: &str =
         "A Database's Name And Version Are Read Only From What Its Signature Covers";
     for with_its_signature_renamed in [true, false] {
-        let deployment = Deployment::new("relabelled", &["main.cvd", "main-63.cvd.sign"]);
-        let database = deployment.source.join("main.cvd");
-        let relabelled = with_header_field_replaced(&fs::read(&database).unwrap(), ":63:", ":64:");
+        let deployment = Deployment::new("relabelled", &SMALLEST_SIGNED_SET);
+        let database = deployment.source.join("bytecode.cvd");
+        let relabelled =
+            with_header_field_replaced(&fs::read(&database).unwrap(), ":339:", ":340:");
         fs::write(&database, relabelled).unwrap();
-        let signature = deployment.source.join("main-63.cvd.sign");
+        let signature = deployment.source.join("bytecode-339.cvd.sign");
         if with_its_signature_renamed {
-            fs::rename(&signature, deployment.source.join("main-64.cvd.sign")).unwrap();
+            fs::rename(&signature, deployment.source.join("bytecode-340.cvd.sign")).unwrap();
         } else {
             fs::remove_file(&signature).unwrap();
         }
@@ -637,7 +638,7 @@ fn a_database_s_name_and_version_are_read_only_from_what_its_signature_covers() 
         assert_refused_and_unchanged(&deployment, &output, None, REQUIREMENT);
     }
 
-    let deployment = Deployment::new("renamed", &["bytecode.cvd", "bytecode-339.cvd.sign"]);
+    let deployment = Deployment::new("renamed", &SMALLEST_SIGNED_SET);
     fs::rename(
         deployment.source.join("bytecode.cvd"),
         deployment.source.join("main.cvd"),
@@ -655,20 +656,11 @@ fn a_database_s_name_and_version_are_read_only_from_what_its_signature_covers() 
         "{REQUIREMENT}: {output:?}"
     );
 
-    let deployment = Deployment::new(
-        "header-signed",
-        &[
-            "main.cvd",
-            "daily.cvd",
-            "daily-28165.cvd.sign",
-            "bytecode.cvd",
-            "bytecode-339.cvd.sign",
-        ],
-    );
+    let deployment = Deployment::new("header-signed", &["bytecode.cvd"]);
     let output = deployment.update(&[]);
     assert_eq!(output.status.code(), Some(0), "{REQUIREMENT}: {output:?}");
     assert!(
-        text(&output.stdout).contains("main 63 (signed at "),
+        text(&output.stdout).contains("bytecode 339 (signed at "),
         "{REQUIREMENT}: {output:?}"
     );
 }
@@ -676,25 +668,25 @@ fn a_database_s_name_and_version_are_read_only_from_what_its_signature_covers() 
 #[test]
 fn an_update_refuses_a_database_below_its_floor() {
     const REQUIREMENT: &str = "An Update Refuses A Database Below Its Floor";
-    let deployment = Deployment::new("floor", &["main.cvd", "main-63.cvd.sign"]);
-    let output = deployment.update(&["--update.minimum-versions=main:64"]);
+    let deployment = Deployment::new("floor", &SMALLEST_SIGNED_SET);
+    let output = deployment.update(&["--update.minimum-versions=bytecode:340"]);
     assert_refused_and_unchanged(&deployment, &output, None, REQUIREMENT);
     assert!(
-        text(&output.stderr).contains("below its floor 64"),
+        text(&output.stderr).contains("below its floor 340"),
         "{REQUIREMENT}: {output:?}"
     );
 
-    let deployment = Deployment::new("kept-below-a-raised-floor", EVERY_PINNED_FILE.as_slice());
+    let deployment = Deployment::new("kept-below-a-raised-floor", &SMALLEST_SIGNED_SET);
     let output = deployment.update(&[]);
     assert_eq!(output.status.code(), Some(0), "{REQUIREMENT}: {output:?}");
     let published = deployment.published();
-    for file in ["main.cvd", "main-63.cvd.sign"] {
+    for file in SMALLEST_SIGNED_SET {
         fs::remove_file(deployment.source.join(file)).unwrap();
     }
-    let output = deployment.update(&["--update.minimum-versions=main:64"]);
+    let output = deployment.update(&["--update.minimum-versions=bytecode:340"]);
     assert_refused_and_unchanged(&deployment, &output, published, REQUIREMENT);
     assert!(
-        text(&output.stderr).contains("main version 63 is below its floor 64"),
+        text(&output.stderr).contains("bytecode version 339 is below its floor 340"),
         "{REQUIREMENT}: {output:?}"
     );
 }
@@ -703,7 +695,7 @@ fn an_update_refuses_a_database_below_its_floor() {
 fn an_update_refuses_a_set_whose_newest_signature_is_older_than_update_max_age() {
     const REQUIREMENT: &str =
         "An Update Refuses A Set Whose Newest Signature Is Older Than update.max-age";
-    let deployment = Deployment::new("max-age", &["main.cvd", "main-63.cvd.sign"]);
+    let deployment = Deployment::new("max-age", &SMALLEST_SIGNED_SET);
     let output = deployment.update(&["--update.max-age=1s"]);
     assert_refused_and_unchanged(&deployment, &output, None, REQUIREMENT);
     assert!(
@@ -732,7 +724,7 @@ fn an_update_refuses_a_set_whose_newest_signature_is_older_than_update_max_age()
         "{REQUIREMENT}: a stale daily beside a fresh database: {no_pinned_database_is_fresher_than_daily:?}"
     );
 
-    let unchanged = Deployment::new("max-age-nothing-new", &["main.cvd", "main-63.cvd.sign"]);
+    let unchanged = Deployment::new("max-age-nothing-new", &SMALLEST_SIGNED_SET);
     let first = unchanged.update(&[]);
     assert_eq!(first.status.code(), Some(0), "{REQUIREMENT}: {first:?}");
     let published = unchanged.published();
@@ -754,7 +746,16 @@ fn an_update_refuses_a_set_whose_newest_signature_is_older_than_update_max_age()
 fn debar_scan_maps_the_image_at_image_path_unless_image_names_another() {
     const REQUIREMENT: &str =
         "debar scan Maps The Image At image.path Unless --image Names Another";
-    let deployment = Deployment::new("scan-image-path", &EVERY_PINNED_FILE);
+    let deployment = Deployment::new("scan-image-path", &SMALLEST_SIGNED_SET);
+    let own = deployment.root.join("own");
+    fs::create_dir(&own).unwrap();
+    fs::set_permissions(&own, Permissions::from_mode(0o755)).unwrap();
+    fs::write(
+        own.join("own.hdb"),
+        "44d88612fea8a8f36de82e1278abb02f:68:Debar.Own.Eicar\n",
+    )
+    .unwrap();
+    let own_setting = format!("--update.own-databases={}", own.display());
     let none_yet = deployment.scan_through_image_path(EICAR);
     assert_eq!(
         none_yet.status.code(),
@@ -774,7 +775,7 @@ fn debar_scan_maps_the_image_at_image_path_unless_image_names_another() {
         "{REQUIREMENT}: {refusal}"
     );
 
-    let output = deployment.update(&[]);
+    let output = deployment.update(&[&own_setting]);
     assert_eq!(output.status.code(), Some(0), "{REQUIREMENT}: {output:?}");
     assert_eq!(
         deployment.scan_through_image_path(EICAR).status.code(),
@@ -852,7 +853,7 @@ fn an_update_compiles_only_confined_unless_confinement_required_is_off() {
         "{REQUIREMENT}: {required}"
     );
 
-    let deployment = Deployment::compiling_for_real("confined-by-default", &EVERY_PINNED_FILE);
+    let deployment = Deployment::compiling_for_real("confined-by-default", &SMALLEST_SIGNED_SET);
     let output = deployment.update(&[]);
     assert_eq!(output.status.code(), Some(0), "{REQUIREMENT}: {output:?}");
     assert!(
@@ -860,7 +861,7 @@ fn an_update_compiles_only_confined_unless_confinement_required_is_off() {
         "{REQUIREMENT}: {output:?}"
     );
 
-    let unconfinable = Deployment::new("unconfinable", &["main.cvd", "main-63.cvd.sign"]);
+    let unconfinable = Deployment::new("unconfinable", &SMALLEST_SIGNED_SET);
     let binaries = release_binaries().unwrap();
     let programs = unconfinable.root.join("programs");
     fs::create_dir(&programs).unwrap();
@@ -893,8 +894,8 @@ fn an_update_compiles_only_confined_unless_confinement_required_is_off() {
 #[test]
 fn an_update_refuses_an_image_larger_than_update_image_size() {
     const REQUIREMENT: &str = "An Update Refuses An Image Larger Than update.image-size";
-    let deployment = Deployment::compiling_for_real("image-size", &EVERY_PINNED_FILE);
-    let output = deployment.update(&["--update.image-size=100MiB"]);
+    let deployment = Deployment::compiling_for_real("image-size", &SMALLEST_SIGNED_SET);
+    let output = deployment.update(&["--update.image-size=100KiB"]);
     assert_refused_and_unchanged(&deployment, &output, None, REQUIREMENT);
     assert!(
         text(&output.stderr).contains("update.image-size"),
@@ -1085,7 +1086,7 @@ fn a_folder_read_that_does_not_return_fails_the_update_within_update_download_ti
         "{REQUIREMENT}: each read finishes within update.download-time, but not all of them: {output:?}"
     );
 
-    let deployment = Deployment::new("unread-files", EVERY_PINNED_FILE.as_slice());
+    let deployment = Deployment::new("unread-files", &SMALLEST_SIGNED_SET);
     for never_read in ["notes.txt", "daily-1.cdiff", "other-1.cvd.sign"] {
         run(Command::new("mkfifo").arg(deployment.source.join(never_read))).unwrap();
     }
@@ -1097,7 +1098,7 @@ fn a_folder_read_that_does_not_return_fails_the_update_within_update_download_ti
 fn an_update_refuses_folders_other_users_could_write_and_runs_only_once_at_a_time() {
     const REQUIREMENT: &str =
         "An Update Refuses Folders Other Users Could Write, And Runs Only Once At A Time";
-    let deployment = Deployment::new("folders-and-locks", &["main.cvd", "main-63.cvd.sign"]);
+    let deployment = Deployment::new("folders-and-locks", &SMALLEST_SIGNED_SET);
     fs::set_permissions(&deployment.directory, Permissions::from_mode(0o777)).unwrap();
     let output = deployment.update(&[]);
     assert_refused_and_unchanged(&deployment, &output, None, REQUIREMENT);
@@ -1192,12 +1193,9 @@ fn an_update_ended_at_any_moment_leaves_image_path_naming_one_whole_generation_s
     let (deployment, own, own_setting) = deployment_with_own_databases(
         "ended-at-any-moment",
         Deployment::compiling_for_real,
-        &EVERY_PINNED_FILE,
+        &SMALLEST_SIGNED_SET,
     );
-    for (round, delay) in [10u64, 200, 1_000, 4_000, 15_000, 45_000]
-        .into_iter()
-        .enumerate()
-    {
+    for (round, delay) in [5u64, 15, 30, 60, 120, 250].into_iter().enumerate() {
         fs::write(
             own.join("own.hdb"),
             format!("{round:032x}:1:Debar.Round.{round}\n"),
@@ -1217,7 +1215,7 @@ fn an_update_ended_at_any_moment_leaves_image_path_naming_one_whole_generation_s
     );
     assert!(names_one_whole_generation(&deployment), "{REQUIREMENT}");
 
-    for (round, delay) in [200u64, 1_000, 4_000, 15_000].into_iter().enumerate() {
+    for (round, delay) in [15u64, 30, 60, 120].into_iter().enumerate() {
         fs::write(
             own.join("own.hdb"),
             format!("{round:032x}:2:Debar.Replacing.{round}\n"),
@@ -1237,8 +1235,11 @@ fn an_update_ended_at_any_moment_leaves_image_path_naming_one_whole_generation_s
 fn an_update_ended_at_a_compile_milestone_leaves_the_published_image() {
     const REQUIREMENT: &str =
         "An Update Ended At Any Moment Leaves image.path Naming One Whole Generation's Image";
-    let (deployment, own, own_setting) =
-        deployment_with_own_databases("ended-at-a-milestone", Deployment::new, &EVERY_PINNED_FILE);
+    let (deployment, own, own_setting) = deployment_with_own_databases(
+        "ended-at-a-milestone",
+        Deployment::new,
+        &SMALLEST_SIGNED_SET,
+    );
     let first = deployment.update(&[&own_setting]);
     assert_eq!(first.status.code(), Some(0), "{REQUIREMENT}: {first:?}");
 
@@ -1310,7 +1311,7 @@ fn names_one_whole_generation(deployment: &Deployment) -> bool {
         Some(_) => deployment
             .generation_of_the_published_image()
             .is_some_and(|generation| {
-                generation.join("databases").join("main.cvd").is_file()
+                generation.join("databases").join("bytecode.cvd").is_file()
                     && generation.join("databases.list").is_file()
             }),
     }
@@ -1333,12 +1334,12 @@ fn end_an_update_after(deployment: &Deployment, own_setting: &str, delay: u64) {
 fn an_update_refuses_to_publish_over_an_image_no_generation_in_update_directory_accounts_for() {
     const REQUIREMENT: &str =
         "An Update Refuses To Publish Over An Image No Generation In update.directory Accounts For";
-    let first = Deployment::new("first-store", &EVERY_PINNED_FILE);
+    let first = Deployment::new("first-store", &SMALLEST_SIGNED_SET);
     let output = first.update(&[]);
     assert_eq!(output.status.code(), Some(0), "{REQUIREMENT}: {output:?}");
     let published = first.published();
 
-    let second = Deployment::new("second-store", &EVERY_PINNED_FILE);
+    let second = Deployment::new("second-store", &SMALLEST_SIGNED_SET);
     let shared_image_path = format!("--image.path={}", first.image_path.display());
     let refused = second.update(&[&shared_image_path]);
     assert_eq!(
@@ -1394,7 +1395,7 @@ fn an_update_directory_serves_one_image_path() {
         "{REQUIREMENT}: {refused_first:?}"
     );
     let pinned = pinned_databases().unwrap();
-    for file in EVERY_PINNED_FILE {
+    for file in SMALLEST_SIGNED_SET {
         fs::copy(pinned.join(file), deployment.source.join(file)).unwrap();
     }
     let output = deployment.update(&[]);
@@ -1442,7 +1443,7 @@ fn an_update_directory_serves_one_image_path() {
     assert!(!other_image_path.exists(), "{REQUIREMENT}");
     assert_eq!(fs::read(&record).unwrap(), recorded, "{REQUIREMENT}");
 
-    let never_published = Deployment::new("pending-unpublished", &["main.cvd", "main-63.cvd.sign"]);
+    let never_published = Deployment::new("pending-unpublished", &SMALLEST_SIGNED_SET);
     let elsewhere = never_published.root.join("published").join("elsewhere");
     let left_pending = never_published.directory.join("image-path.pending");
     fs::write(&left_pending, elsewhere.to_str().unwrap()).unwrap();
@@ -1495,10 +1496,7 @@ fn a_generation_serving_without_its_published_record_stays_a_rollback_target() {
 fn own_databases_held_beyond_a_lowered_update_download_size_do_not_refuse_the_next_update() {
     const REQUIREMENT: &str = "A Change To update.own-databases Alone Publishes A New Generation";
     const EICAR_HASH: &str = "44d88612fea8a8f36de82e1278abb02f:68:Debar.Own.Eicar";
-    let deployment = Deployment::new(
-        "own-beyond-download-size",
-        &["bytecode.cvd", "bytecode-339.cvd.sign"],
-    );
+    let deployment = Deployment::new("own-beyond-download-size", &SMALLEST_SIGNED_SET);
     let own = deployment.root.join("own");
     fs::create_dir(&own).unwrap();
     fs::set_permissions(&own, Permissions::from_mode(0o755)).unwrap();
@@ -1522,7 +1520,7 @@ fn own_databases_held_beyond_a_lowered_update_download_size_do_not_refuse_the_ne
 fn a_held_own_database_whose_name_is_not_text_refuses_the_update() {
     use std::os::unix::ffi::OsStrExt as _;
 
-    let deployment = Deployment::new("own-name-not-text", &["main.cvd", "main-63.cvd.sign"]);
+    let deployment = Deployment::new("own-name-not-text", &SMALLEST_SIGNED_SET);
     let own = deployment.root.join("own");
     fs::create_dir(&own).unwrap();
     fs::set_permissions(&own, Permissions::from_mode(0o755)).unwrap();
@@ -1554,7 +1552,7 @@ fn an_image_folder_too_long_for_the_partial_link_is_refused_and_the_next_update_
     const REQUIREMENT: &str =
         "debar update Publishes A Folder's Signed Databases As One Generation At image.path";
     const LONGEST_FOLDER_WITH_ROOM: usize = 4_060;
-    let deployment = Deployment::new("long-image-folder", &["main.cvd", "main-63.cvd.sign"]);
+    let deployment = Deployment::new("long-image-folder", &SMALLEST_SIGNED_SET);
     let root = fs::canonicalize(&deployment.root).unwrap();
     let too_long = folder_of_length(&root, 'a', LONGEST_FOLDER_WITH_ROOM + 1).join("image");
     let refused = deployment.update(&[&format!("--image.path={}", too_long.display())]);
@@ -1594,7 +1592,7 @@ fn folder_of_length(root: &Path, letter: char, length: usize) -> PathBuf {
 
 #[test]
 fn a_publication_refused_before_its_rename_leaves_no_unpublished_generation() {
-    let deployment = Deployment::new("publication-refused", &EVERY_PINNED_FILE);
+    let deployment = Deployment::new("publication-refused", &SMALLEST_SIGNED_SET);
     fs::create_dir(&deployment.image_path).unwrap();
     fs::write(deployment.image_path.join("in-the-way"), b"").unwrap();
     let before = deployment.published();
