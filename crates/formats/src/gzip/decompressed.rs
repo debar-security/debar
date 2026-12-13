@@ -23,6 +23,13 @@ pub struct Decompressed<'o> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AfterAMember {
+    Nothing,
+    AnotherMember,
+    PaddingThenOtherBytes,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Phase {
     Header,
     Inflating,
@@ -71,9 +78,18 @@ impl<'o> DecodedStream<'o> for Decompressed<'o> {
 impl Decompressed<'_> {
     fn member_header(&mut self) -> Result<(), InputError> {
         let at = self.input.taken();
-        if self.members_started > 0 && self.input.unused()?.is_empty() {
-            self.phase = Phase::Ended;
-            return Ok(());
+        if self.members_started > 0 {
+            match self.after_the_last_member()? {
+                AfterAMember::Nothing => {
+                    self.phase = Phase::Ended;
+                    return Ok(());
+                }
+                AfterAMember::PaddingThenOtherBytes => {
+                    self.damaged(at);
+                    return Ok(());
+                }
+                AfterAMember::AnotherMember => {}
+            }
         }
         match read_member_header(&mut self.input)? {
             MemberHeader::Read => {
@@ -87,6 +103,27 @@ impl Decompressed<'_> {
             MemberHeader::Damaged | MemberHeader::InputEnded => self.damaged(at),
         }
         Ok(())
+    }
+
+    fn after_the_last_member(&mut self) -> Result<AfterAMember, InputError> {
+        let mut padded = false;
+        loop {
+            let unused = self.input.unused()?;
+            if unused.is_empty() {
+                return Ok(AfterAMember::Nothing);
+            }
+            let zeros = unused.iter().take_while(|byte| **byte == 0).count();
+            if zeros < unused.len() {
+                self.input.consume(zeros);
+                return Ok(if padded || zeros > 0 {
+                    AfterAMember::PaddingThenOtherBytes
+                } else {
+                    AfterAMember::AnotherMember
+                });
+            }
+            self.input.consume(zeros);
+            padded = true;
+        }
     }
 
     fn inflate(&mut self, into: &mut [u8]) -> Result<usize, InputError> {

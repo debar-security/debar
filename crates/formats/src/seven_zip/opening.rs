@@ -15,6 +15,8 @@ pub const SIGNATURE: &[u8] = b"7z\xbc\xaf\x27\x1c";
 pub const START_HEADER_BYTES: u64 = 32;
 pub const LARGEST_ALLOCATION: u64 = 1 << 30;
 const MAJOR_VERSION: u8 = 0;
+const START_HEADER_CHECK_AT: usize = 8;
+const START_HEADER_CHECKED_FROM: usize = 12;
 const RECOVERY_SEARCH_BYTES: u64 = 500;
 const HELD_PER_HEADER_BYTE: u64 = 16;
 const HEADER_MARKS: [[u8; 2]; 2] = [[0x17, 0x06], [0x01, 0x04]];
@@ -102,6 +104,22 @@ pub fn opened(archive: &Object<'_>, largest_history: u64) -> Result<Opened, Inpu
         data_start,
         header_ended_short,
     })))
+}
+
+pub fn start_header_holds(archive: &Object<'_>) -> Result<bool, InputError> {
+    if archive.length() < START_HEADER_BYTES {
+        return Ok(false);
+    }
+    let mut start = [0u8; 32];
+    archive.read_at(0, &mut start)?;
+    let checked = start.get(START_HEADER_CHECKED_FROM..).unwrap_or_default();
+    let check = start
+        .get(START_HEADER_CHECK_AT..START_HEADER_CHECKED_FROM)
+        .and_then(|bytes| <[u8; 4]>::try_from(bytes).ok())
+        .map(u32::from_le_bytes);
+    Ok(start.starts_with(SIGNATURE)
+        && start.get(6) == Some(&MAJOR_VERSION)
+        && check == Some(crc32(checked)))
 }
 
 fn next_header(archive: &Object<'_>) -> Result<Option<NextHeader>, InputError> {

@@ -51,6 +51,9 @@ What `debar scan --image IMAGE PATH...` writes for each file it scans, and how i
 
 - A file with no detection holding an object whose structure is damaged where Debar reads it, whether Debar stops reading the object there or reads on past it, is `incomplete`, never `clean`, and names `damaged-structure` among the limits reached.
 - This holds for a 7z archive whose header fails its check, a gzip or bzip2 file cut short, an xz file whose block fails its check, a POSIX tar archive with a later header lacking its magic, an OLE2 document whose header is refused, and a compressed Flash file whose stream is damaged, whether the file is scanned alone or inside a ZIP.
+- So does a 7z archive found inside an executable or in text whose start header holds its check and whose header fails its check.
+- A 7z signature found inside another file whose start header does not hold its check is no 7z archive, and names nothing.
+- Zero bytes after a gzip file's last whole member are padding and name nothing; other bytes after that padding name `damaged-structure`.
 - The same files undamaged, with nothing detected, are `clean`.
 - The reference's report (`debar comparison-report`) gives each damaged file nothing found.
 

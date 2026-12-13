@@ -1886,6 +1886,8 @@ fn a_rar_self_extractor_read_in_part_is_never_clean(
 
 const OLE2_SECTOR_SHIFT_AT: usize = 30;
 const GZIP_LENGTH_BYTES: usize = 4;
+const GZIP_PADDING_BYTES: usize = 512;
+const SEVEN_ZIP_SIGNATURE_AND_VERSION: &[u8] = b"7z\xbc\xaf\x27\x1c\x00\x04";
 const BZIP2_END_BYTES: usize = 6;
 
 struct DamagedAndWhole {
@@ -1965,14 +1967,36 @@ fn damaged_and_whole_files() -> Checked<Vec<DamagedAndWhole>> {
         TarEntry::file("first.txt", &contents),
         TarEntry::file("second.txt", &contents).without_magic(),
     ]);
+    let mut text = b"plain text before ".to_vec();
+    text.extend_from_slice(&contents);
+    let damaged_seven_zip = with_its_last_byte_flipped(seven_zip.clone());
+    let mut padded_gzip = gzip.clone();
+    padded_gzip.extend_from_slice(&[0u8; GZIP_PADDING_BYTES]);
+    let mut padded_gzip_then_junk = padded_gzip.clone();
+    padded_gzip_then_junk.extend_from_slice(b"junk");
     let ole2 = ole2_document(&[Node::stream("Contents", &contents)]);
     let mut damaged_stream = vec![0x78, 0x9c, 0xff, 0xff, 0xff, 0xff];
     damaged_stream.extend_from_slice(&contents);
     Ok(vec![
         DamagedAndWhole {
             name: "7z-archive-whose-header-fails-its-check",
-            damaged: with_its_last_byte_flipped(seven_zip.clone()),
+            damaged: damaged_seven_zip.clone(),
             whole: seven_zip,
+        },
+        DamagedAndWhole {
+            name: "executable-carrying-a-7z-whose-header-fails-its-check",
+            damaged: executable_carrying(&damaged_seven_zip),
+            whole: executable_carrying(SEVEN_ZIP_SIGNATURE_AND_VERSION),
+        },
+        DamagedAndWhole {
+            name: "text-carrying-a-7z-whose-header-fails-its-check",
+            damaged: [text.as_slice(), &damaged_seven_zip, &contents].concat(),
+            whole: [text.as_slice(), SEVEN_ZIP_SIGNATURE_AND_VERSION, &contents].concat(),
+        },
+        DamagedAndWhole {
+            name: "gzip-file-padded-with-zeros-then-other-bytes",
+            damaged: padded_gzip_then_junk,
+            whole: padded_gzip,
         },
         DamagedAndWhole {
             name: "gzip-file-cut-short",

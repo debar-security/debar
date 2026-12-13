@@ -15,7 +15,7 @@ use crate::object::Object;
 use crate::pulled::{Pull, Reading};
 use crate::seven_zip::folder::Decoding;
 use crate::seven_zip::folder_bytes::{Ending, FolderBytes, FolderSource, packs_from};
-use crate::seven_zip::opening::{Archive, LARGEST_ALLOCATION, Opened, opened};
+use crate::seven_zip::opening::{Archive, LARGEST_ALLOCATION, Opened, opened, start_header_holds};
 use crate::seven_zip::walk::{Content, FileRecord, FolderPlace, Walk};
 
 const WALKED_RECORD_BYTES: usize = 32;
@@ -174,6 +174,8 @@ impl Entries<'_> {
                 }));
             }
             Opened::Nothing => {}
+            Opened::Damaged { .. }
+                if context.found_inside_another() && !start_header_holds(&self.object)? => {}
             Opened::Damaged { at } => return Err(ModuleError::Damaged { at }),
             Opened::Encrypted => self.pending.push_back(encrypted_fact()),
             Opened::HeaderBeyondTheDecoderLimit => {
