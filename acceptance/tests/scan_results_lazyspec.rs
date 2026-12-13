@@ -722,6 +722,37 @@ fn a_name_in_a_result_cannot_end_it_forge_another_or_reach_a_terminal() -> Check
         "{REQUIREMENT}"
     );
     assert!(not_text_record["path"].is_string(), "{REQUIREMENT}");
+    a_detection_s_name_is_written_escaped()
+}
+
+fn a_detection_s_name_is_written_escaped() -> Checked<()> {
+    const REQUIREMENT: &str = "A Name In A Result Cannot End It, Forge Another Or Reach A Terminal";
+    let directory = scratch_directory("scan-results-hostile-detection-name")?;
+    let databases = directory.join("databases");
+    std::fs::create_dir(&databases)?;
+    write_file(
+        &databases.join("local.ndb"),
+        "Test.Forged\x1b[31m\u{202e}\u{9b}:0:*:42434445\n".as_bytes(),
+    )?;
+    let compiled = compile(&databases, &directory, "hostile-names")?;
+    let detected = directory.join("detected");
+    write_file(&detected, &detected_contents())?;
+    for format in ["json-lines", "text"] {
+        let output = output_within(
+            debar_scan(&compiled.image)?
+                .arg(format!("--output.format={format}"))
+                .arg(&detected),
+        )?;
+        assert_eq!(output.status.code(), Some(1), "{REQUIREMENT}: {output:?}");
+        let text = String::from_utf8(output.stdout)?;
+        assert!(text.contains("Test.Forged"), "{REQUIREMENT}: {text}");
+        for forbidden in ['\x1b', '\u{202e}', '\u{9b}'] {
+            assert!(
+                !text.contains(forbidden),
+                "{REQUIREMENT}: {format}: {text:?}"
+            );
+        }
+    }
     Ok(())
 }
 

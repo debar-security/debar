@@ -93,7 +93,8 @@ fn print_settings(options: &[OsString]) -> ExitCode {
         }
         Ok(SettingsRequest::List(listing, given)) => (listing, given),
         Err(refusal) => {
-            eprintln!("debar: {refusal}\n{SETTINGS_USAGE}");
+            say(&refusal);
+            eprintln!("{SETTINGS_USAGE}");
             return ExitCode::from(SETTINGS_REFUSED);
         }
     };
@@ -103,7 +104,7 @@ fn print_settings(options: &[OsString]) -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(error) => {
-            eprintln!("debar: {error}");
+            say(&error.to_string());
             ExitCode::from(SETTINGS_REFUSED)
         }
     }
@@ -179,7 +180,8 @@ fn scan_asked_with_only_the_standard_streams(options: &[OsString]) -> Result<Sca
             paths,
         }) => (image, given, paths),
         Err(refusal) => {
-            eprintln!("debar: {refusal}\n{SCAN_USAGE}");
+            say(&refusal);
+            eprintln!("{SCAN_USAGE}");
             return Err(ExitCode::from(SETTINGS_REFUSED));
         }
     };
@@ -192,7 +194,7 @@ fn scan_asked_with_only_the_standard_streams(options: &[OsString]) -> Result<Sca
     match close_the_inherited_descriptors(&kept) {
         Ok(inherited) => Ok((image, given, paths, inherited)),
         Err(error) => {
-            eprintln!("debar: {}", terminal_safe(&error.to_string()));
+            say(&error.to_string());
             Err(ExitCode::from(SETTINGS_REFUSED))
         }
     }
@@ -207,7 +209,7 @@ fn scan_command(options: &[OsString]) -> ExitCode {
     let effective = match EffectiveSettings::from_given(&given) {
         Ok(effective) => effective,
         Err(error) => {
-            eprintln!("debar: {error}");
+            say(&error.to_string());
             return ExitCode::from(SETTINGS_REFUSED);
         }
     };
@@ -217,32 +219,34 @@ fn scan_command(options: &[OsString]) -> ExitCode {
     let image = match Image::open(&image_path, &effective) {
         Ok(image) => image,
         Err(error) if error.image_does_not_exist() => {
-            let path = terminal_safe(&error.path().display().to_string());
+            let path = error.path().display().to_string();
             if named_by_the_option {
-                eprintln!("debar: the image {path} that {IMAGE_OPTION} names does not exist");
+                say(&format!(
+                    "the image {path} that {IMAGE_OPTION} names does not exist"
+                ));
             } else {
-                eprintln!(
-                    "debar: there is no image at {path} (image.path); publish one with debar update --from FOLDER"
-                );
+                say(&format!(
+                    "there is no image at {path} (image.path); publish one with debar update --from FOLDER"
+                ));
             }
             return ExitCode::from(SETTINGS_REFUSED);
         }
         Err(error) => {
-            eprintln!("debar: {error}");
+            say(&error.to_string());
             return ExitCode::from(SETTINGS_REFUSED);
         }
     };
     let scanner = match Scanner::new(&image, effective) {
         Ok(scanner) => scanner,
         Err(error) => {
-            eprintln!("debar: {error}");
+            say(&error.to_string());
             return ExitCode::from(SETTINGS_REFUSED);
         }
     };
     let per_scan = match scanner.per_scan_settings(&[]) {
         Ok(per_scan) => per_scan,
         Err(error) => {
-            eprintln!("debar: {error}");
+            say(&error.to_string());
             return ExitCode::from(SETTINGS_REFUSED);
         }
     };
@@ -271,17 +275,17 @@ fn scan_command(options: &[OsString]) -> ExitCode {
         }
     };
     if let Err(refused) = confine_the_scan(&scanner, &paths, &inherited) {
-        eprintln!("debar: {}", terminal_safe(&refused));
+        say(&refused);
         return ExitCode::from(SETTINGS_REFUSED);
     }
     let walk_ended = per_scan.scan_paths(paths, written, |result, _| fold(result));
     let end = match (walk_ended, unwritable) {
         (_, Some(error)) => {
-            eprintln!("debar: cannot write the results: {error}");
+            say(&format!("cannot write the results: {error}"));
             ScanEnd::ResultsUnwritable
         }
         (Err(error), None) => {
-            eprintln!("debar: {error}");
+            say(&error.to_string());
             ScanEnd::ScanFailed
         }
         (Ok(()), None) => ScanEnd::Finished,
@@ -299,10 +303,9 @@ fn confine_the_scan(
     let private_spill_directory = match scanner.make_the_private_spill_directory() {
         Ok(private) => Some(private),
         Err(error) => {
-            eprintln!(
-                "debar: {}; a file whose scan needs the spill is not scanned whole",
-                terminal_safe(&error.to_string())
-            );
+            say(&format!(
+                "{error}; a file whose scan needs the spill is not scanned whole"
+            ));
             None
         }
     };
@@ -314,7 +317,7 @@ fn confine_the_scan(
         confinement_required,
     };
     if let InheritedDescriptors::LeftOpen { reason } = inherited {
-        eprintln!("debar: {}", terminal_safe(reason));
+        say(reason);
     }
     match confine_this_scanner(&reach) {
         Ok(Confinement::Whole { .. }) => Ok(()),
@@ -323,23 +326,26 @@ fn confine_the_scan(
             missing_filters(&missing)
         )),
         Ok(Confinement::Unconfined { missing }) => {
-            eprintln!(
-                "debar: scanning unconfined, as confinement.required is off: its confinement lacks {}",
+            say(&format!(
+                "scanning unconfined, as confinement.required is off: its confinement lacks {}",
                 missing_filters(&missing)
-            );
+            ));
             Ok(())
         }
         Err(error) if confinement_required => Err(format!(
             "refusing to scan unconfined: {error}; set confinement.required to false to scan unconfined"
         )),
         Err(error) => {
-            eprintln!(
-                "debar: scanning unconfined, as confinement.required is off: {}",
-                terminal_safe(&error.to_string())
-            );
+            say(&format!(
+                "scanning unconfined, as confinement.required is off: {error}"
+            ));
             Ok(())
         }
     }
+}
+
+fn say(message: &str) {
+    eprintln!("debar: {}", terminal_safe(message));
 }
 
 fn directory_holding(path: &Path) -> PathBuf {
@@ -417,14 +423,15 @@ fn update_command(options: &[OsString]) -> ExitCode {
             given,
         }) => (from, unaccounted, given),
         Err(refusal) => {
-            eprintln!("debar: {}\n{UPDATE_USAGE}", terminal_safe(&refusal));
+            say(&refusal);
+            eprintln!("{UPDATE_USAGE}");
             return ExitCode::from(SETTINGS_REFUSED);
         }
     };
     let effective = match EffectiveSettings::from_given(&given) {
         Ok(effective) => effective,
         Err(error) => {
-            eprintln!("debar: {}", terminal_safe(&error.to_string()));
+            say(&error.to_string());
             return ExitCode::from(SETTINGS_REFUSED);
         }
     };
@@ -433,7 +440,7 @@ fn update_command(options: &[OsString]) -> ExitCode {
             println!("{}", terminal_safe(&update_outcome_line(&outcome)));
             if let UpdateOutcome::PublishedWithWarnings { warnings, .. } = &outcome {
                 for warning in warnings {
-                    eprintln!("debar: warning: {}", terminal_safe(&warning.to_string()));
+                    say(&format!("warning: {warning}"));
                 }
                 ExitCode::from(UPDATE_PUBLISHED_WITH_WARNINGS)
             } else {
@@ -441,13 +448,10 @@ fn update_command(options: &[OsString]) -> ExitCode {
             }
         }
         Err(error) => {
-            eprintln!(
-                "{}",
-                terminal_safe(&format!(
-                    "debar: the update is refused, and {} is unchanged: {error}",
-                    effective.image_path().display()
-                ))
-            );
+            say(&format!(
+                "the update is refused, and {} is unchanged: {error}",
+                effective.image_path().display()
+            ));
             ExitCode::from(UPDATE_REFUSED)
         }
     }

@@ -167,6 +167,9 @@ fn confinement_probe(words: &[&str]) -> Result<ExitCode, ProbeError> {
             Path::new(outside),
         ),
         ["spill-after-confining", directory] => spill_after_confining(Path::new(directory)),
+        ["confined-as-a-scanner-after-a-compile", directory] => {
+            confined_as_a_scanner_after_a_compile(Path::new(directory))
+        }
         ["close-with-a-descriptor-open", file] => {
             report("started");
             let held = std::fs::File::open(file).map_err(setup("open a file"))?;
@@ -329,6 +332,11 @@ fn confined_scanner(
     attempt("read outside", std::fs::read(outside))?;
     attempt("write outside", written_into(outside))?;
     attempt(
+        "read where a link to outside points",
+        std::fs::read_link(beside(outside)),
+    )?;
+    attempt("inspect outside", std::fs::symlink_metadata(outside))?;
+    attempt(
         "make a file beside the path named",
         std::fs::File::create_new(beside(&named)),
     )?;
@@ -463,6 +471,28 @@ fn spill_after_confining(directory: &Path) -> Result<ExitCode, ProbeError> {
         Ok(_) => report("spill: made"),
         Err(error) => report(&format!("spill: {error}")),
     }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn confined_as_a_scanner_after_a_compile(directory: &Path) -> Result<ExitCode, ProbeError> {
+    let inherited =
+        close_the_inherited_descriptors(&[]).map_err(setup("close the inherited descriptors"))?;
+    let compile = confine_this_process(&[directory], &[directory])
+        .map_err(setup("confine this process as a compile"))?;
+    report(&format!("compile {compile:?}"));
+    report(&format!("in force {:?}", confinement_in_force()));
+    let scanner = confine_this_scanner(&ScannerReach {
+        image_directory: directory,
+        private_spill_directory: None,
+        named: &[],
+        inherited: &inherited,
+        confinement_required: false,
+    });
+    report(match scanner {
+        Ok(_) => "scanner: confined",
+        Err(_) => "scanner: failed",
+    });
+    report(&format!("in force {:?}", confinement_in_force()));
     Ok(ExitCode::SUCCESS)
 }
 
