@@ -73,7 +73,6 @@ pub(crate) const IMAGE_DECLARED_LENGTH: DeclaredLength = DeclaredLength {
     of: declared_image_length,
 };
 
-#[allow(clippy::too_many_lines)]
 fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) {
     match (id, value) {
         (SettingId::OutputFormat, Value::OutputFormat(format)) => command.output_format = format,
@@ -95,11 +94,7 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             command.confinement_required = required;
         }
         (SettingId::SharedImageFolder, Value::Switch(declared)) => {
-            command.shared_image_folder = if declared {
-                SharedFolder::WrittenOnlyByItsPublisher
-            } else {
-                SharedFolder::NotDeclared
-            };
+            command.shared_image_folder = shared_folder_as_declared(declared);
         }
         (
             SettingId::OutputFormat
@@ -111,21 +106,8 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | SettingId::ImageLargestCopied
             | SettingId::ImageCheckInterval
             | SettingId::SharedImageFolder
-            | SettingId::ConfinementRequired,
-            Value::Amount(_)
-            | Value::Count(_)
-            | Value::Depth(_)
-            | Value::Switch(_)
-            | Value::OutputFormat(_)
-            | Value::Threads(_)
-            | Value::SpillSpace(_)
-            | Value::Path(_)
-            | Value::Absent
-            | Value::Versions(_)
-            | Value::Moment(_),
-        )
-        | (
-            SettingId::FileSize
+            | SettingId::ConfinementRequired
+            | SettingId::FileSize
             | SettingId::ScanSize
             | SettingId::Files
             | SettingId::Depth
@@ -183,6 +165,14 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | SettingId::ProgramProofDatabaseSteps,
             _,
         ) => {}
+    }
+}
+
+fn shared_folder_as_declared(declared: bool) -> SharedFolder {
+    if declared {
+        SharedFolder::WrittenOnlyByItsPublisher
+    } else {
+        SharedFolder::NotDeclared
     }
 }
 

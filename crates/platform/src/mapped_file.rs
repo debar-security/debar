@@ -767,7 +767,12 @@ impl Mappable {
                 available: room.available_bytes,
             });
         }
-        let copied = io::copy(&mut (&source.file).take(declared), &mut copy).map_err(failed)?;
+        let mut from_the_start = ReadFromTheStart {
+            file: &source.file,
+            offset: 0,
+        };
+        let copied =
+            io::copy(&mut (&mut from_the_start).take(declared), &mut copy).map_err(failed)?;
         if copied != declared {
             return Err(CopyRefusal::ShortenedWhileCopied {
                 expected: declared,
@@ -775,6 +780,24 @@ impl Mappable {
             });
         }
         Ok((copy, copied))
+    }
+}
+
+struct ReadFromTheStart<'f> {
+    file: &'f File,
+    offset: u64,
+}
+
+impl Read for ReadFromTheStart<'_> {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        let read = self.file.read_at(into, self.offset)?;
+        self.offset = self
+            .offset
+            .checked_add(u64::try_from(read).map_err(io::Error::other)?)
+            .ok_or_else(|| {
+                io::Error::other("the copy passed the largest offset a file can have")
+            })?;
+        Ok(read)
     }
 }
 
@@ -1020,6 +1043,51 @@ mod tests {
         );
         assert_eq!(identity, identity_of_the_shared_image);
         assert_eq!(names_left, 0, "the copy leaves no name");
+    }
+
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "Miri does not support fstatfs or file-backed memory mappings"
+    )]
+    fn a_private_copy_takes_every_byte_whatever_was_read_from_the_mapped_file_before() {
+        let scratch =
+            std::env::temp_dir().join(format!("debar-copy-from-the-start-{}", std::process::id()));
+        let copy_directory = scratch.join("copies");
+        std::fs::create_dir_all(&copy_directory).unwrap();
+        let image = scratch.join("image");
+        let contents = declaring_its_length(4096);
+        std::fs::write(&image, &contents).unwrap();
+        std::fs::set_permissions(&image, std::os::unix::fs::PermissionsExt::from_mode(0o444))
+            .unwrap();
+        let rules = MappingRules {
+            copy_directory: &copy_directory,
+            largest_copied: u64::MAX,
+            declared_length: EIGHT_BYTES,
+            shared_folder: SharedFolder::WrittenOnlyByItsPublisher,
+        };
+        let shared = MappedFile::map(
+            Mappable::in_place(
+                UnchangeableFile::open(&image).unwrap(),
+                Placement::InPlaceFromASharedFolder {
+                    filesystem: FilesystemType(0x6969),
+                },
+            ),
+            &image,
+        )
+        .unwrap();
+        let mut read_by_an_earlier_attempt = [0; 1000];
+        (&shared.source)
+            .read_exact(&mut read_by_an_earlier_attempt)
+            .unwrap();
+
+        let copied = shared
+            .private_copy(&image, &rules)
+            .map(|copy| copy.bytes().to_vec());
+        drop(shared);
+        std::fs::remove_dir_all(&scratch).unwrap();
+
+        assert_eq!(copied.unwrap(), contents);
     }
 
     #[test]

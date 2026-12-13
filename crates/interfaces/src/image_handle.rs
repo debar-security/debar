@@ -168,16 +168,20 @@ impl Image {
 
     #[must_use]
     pub fn digest(&self) -> String {
-        self.shared.held().image.current.digest().to_owned()
+        self.current().digest().to_owned()
     }
 
     #[must_use]
     pub fn mapped_from_a_shared_folder(&self) -> bool {
-        self.shared
-            .held()
-            .image
-            .current
-            .mapped_from_a_shared_folder()
+        self.current().mapped_from_a_shared_folder()
+    }
+
+    pub(crate) fn current(&self) -> Arc<HeldImage> {
+        Arc::clone(&self.shared.held().image.current)
+    }
+
+    pub(crate) fn in_a_declared_shared_folder(&self) -> bool {
+        self.shared.image_folder == SharedFolder::WrittenOnlyByItsPublisher
     }
 
     #[must_use]
@@ -195,7 +199,7 @@ impl Image {
         if !due {
             return current;
         }
-        if self.shared.image_folder == SharedFolder::WrittenOnlyByItsPublisher {
+        if self.in_a_declared_shared_folder() {
             drop(current);
             self.shared.background_check();
             return Arc::clone(&self.shared.held().image.current);

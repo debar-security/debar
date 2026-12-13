@@ -100,10 +100,9 @@ impl PerScanSettings<'_> {
                 self.scanned_on(&image, file, path, &settings)
             },
             |result| {
-                let provenance = self.provenance_of(
-                    &self.scanner.image.digest(),
-                    self.scanner.image.mapped_from_a_shared_folder(),
-                );
+                let current = self.scanner.image.current();
+                let provenance =
+                    self.provenance_of(current.digest(), current.mapped_from_a_shared_folder());
                 (result, provenance)
             },
             |(result, provenance)| finished(&result, &provenance),
@@ -122,7 +121,8 @@ impl PerScanSettings<'_> {
 
     #[must_use]
     pub fn scan_stream(&self, stream: &mut dyn Read, name: PathBuf) -> (FileResult, Provenance) {
-        let image = self.scanner.image_for_a_scan();
+        let taken_before_the_stream_is_held = (!self.scanner.image.in_a_declared_shared_folder())
+            .then(|| self.scanner.image_for_a_scan());
         let settings = self.scan_settings();
         let passes_the_file_size_at = settings
             .limits
@@ -130,6 +130,8 @@ impl PerScanSettings<'_> {
             .map(|largest| largest.saturating_add(1));
         let file =
             ScannedFile::from_stream(stream, settings.read_allowance(), passes_the_file_size_at);
+        let image =
+            taken_before_the_stream_is_held.unwrap_or_else(|| self.scanner.image_for_a_scan());
         self.scanned_on(&image, file, name, &settings)
     }
 
