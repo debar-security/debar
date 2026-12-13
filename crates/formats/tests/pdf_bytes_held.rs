@@ -140,12 +140,20 @@ impl ObjectBytes for Kept {
 }
 
 fn context(room: u64, held: &ProducedBytesHeld) -> ModuleContext<'_> {
+    context_with_scan_bytes_left(None, room, held)
+}
+
+fn context_with_scan_bytes_left(
+    scan_bytes_left: Option<u64>,
+    room: u64,
+    held: &ProducedBytesHeld,
+) -> ModuleContext<'_> {
     ModuleContext::new(
         ContextOfTheObject {
             room: Room {
                 scan_time_spent: false,
                 largest_file: None,
-                scan_bytes_left: None,
+                scan_bytes_left,
                 files_left: None,
             },
             room_to_produce: room,
@@ -387,5 +395,103 @@ fn a_decoded_stream_moved_into_the_store_is_never_held_twice() -> Outcome {
         most <= DECODED_BYTES.saturating_add(MEBIBYTE),
         "{most} bytes allocated at once while moving a {DECODED_BYTES}-byte stream into the store"
     );
+    Ok(())
+}
+
+struct ChangedBeforeItIsReadAgain {
+    first: Vec<u8>,
+    again: Vec<u8>,
+}
+
+impl ObjectBytes for ChangedBeforeItIsReadAgain {
+    fn length(&self) -> u64 {
+        self.first.as_slice().length()
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.first.as_slice().read_at(offset, into)
+    }
+
+    fn read_again_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.again.as_slice().read_at(offset, into)
+    }
+}
+
+fn pdf_of_one_stored_flate_stream(decoded: &[u8]) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::none());
+    encoder.write_all(decoded)?;
+    let data = encoder.finish()?;
+    let mut document = b"%PDF-1.4\n".to_vec();
+    write!(
+        &mut WriteBytes(&mut document),
+        "1 0 obj\n<< /Filter /FlateDecode /Length {} >>\nstream\n",
+        data.len()
+    )?;
+    document.extend_from_slice(&data);
+    document.extend_from_slice(b"\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n");
+    Ok(document)
+}
+
+#[test]
+fn a_stream_decoding_shorter_when_read_again_fails_and_is_never_kept_cut_short() -> Outcome {
+    const DECODED_BYTES: usize = 256 * KIBIBYTE;
+    let decoded: Vec<u8> = (0..DECODED_BYTES)
+        .map(|at| u8::try_from(at % 251).unwrap_or(0))
+        .collect();
+    let first = pdf_of_one_stored_flate_stream(&decoded)?;
+    let mut again = first.clone();
+    let damaged = again
+        .get_mut(100 * KIBIBYTE..180 * KIBIBYTE)
+        .ok_or("the document reaches past the damage")?;
+    damaged.fill(0xFF);
+    let document = ChangedBeforeItIsReadAgain { first, again };
+    let held = ProducedBytesHeld::default();
+    let object = Object::borrowed(&document, WorkMeter::unlimited());
+    let mut parts = PDF_DOCUMENTS.open(object, &mut context(0, &held))?;
+    let mut failed = false;
+    loop {
+        let output = match parts.next(&mut context(0, &held)) {
+            Ok(Some(output)) => output,
+            Ok(None) => break,
+            Err(_) => {
+                failed = true;
+                break;
+            }
+        };
+        if let ModuleOutput::Part(part) = output
+            && let PartBytes::Kept(bytes) = part.bytes
+        {
+            assert_eq!(
+                bytes.length(),
+                u64::try_from(DECODED_BYTES)?,
+                "a kept stream is the whole decoded stream"
+            );
+        }
+    }
+    assert!(
+        failed,
+        "a stream that decodes shorter when read again fails the module"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_part_too_small_to_scan_is_kept_whole_when_less_scan_room_is_left() -> Outcome {
+    let document = pdf_of_one_flate_stream(b"12345")?;
+    let held = ProducedBytesHeld::default();
+    let object = Object::held(document, WorkMeter::unlimited());
+    let three_bytes_left = |held| context_with_scan_bytes_left(Some(3), 0, held);
+    let mut parts = PDF_DOCUMENTS.open(object, &mut three_bytes_left(&held))?;
+    let mut kept = Vec::new();
+    while let Some(output) = parts.next(&mut three_bytes_left(&held))? {
+        if let ModuleOutput::Part(part) = output
+            && let PartBytes::Kept(bytes) = part.bytes
+        {
+            let mut all = vec![0u8; usize::try_from(bytes.length())?];
+            bytes.read_at(0, &mut all)?;
+            kept.push(all);
+        }
+    }
+    assert_eq!(kept, vec![b"12345".to_vec()], "the part is kept whole");
     Ok(())
 }
