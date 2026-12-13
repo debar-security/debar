@@ -59,6 +59,13 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: A window is held whole, so that every back-reference reads what the scanner whose signatures Debar supports reads; one larger than the setting allows would exceed the memory a scan is promised, so it fails loudly instead. The default fits the default dictionaries of the RAR 5 writers (4 MiB, and 32 MiB in the later ones). An archive made with a larger dictionary needs `memory.decoder` raised to at least its window, its declared dictionary held to at least 256 KiB and at most 1 GiB; then it is decoded. A solid file whose window is larger than the one held holds both while the window grows, so its archive needs the two together: 12 MiB to grow from 4 MiB to 8 MiB. A smaller window declared between them does not shrink the one held, so solid files declaring 8 MiB, then 4 MiB, then 16 MiB need 24 MiB.
 - **Status**: Not planned. The owner kept the 64 MiB default on 2026-12-10; a setting decides it.
 
+## Content past damage Debar cannot read through
+
+- **What**: The rest of an object whose structure is damaged where Debar reads it: a 7z header that fails its check, a gzip, bzip2 or xz stream cut short or failing its check, a tar header lacking its magic, an OLE2 header Debar refuses, a damaged compressed Flash stream, a Mach-O universal binary's damaged slice table, a certificate list damaged where a certificate should start, and a loop in an OLE2 directory.
+- **What Debar does instead**: What was read before the damage is scanned as each format's specification states, and the object's own bytes are matched. The scan names `damaged-structure` among the limits reached, so with nothing detected the file is reported not wholly scanned (`specs/scan-results.lazyspec.md`, "A File Whose Structure Is Damaged Where Debar Reads It Is Incomplete, Naming Damaged Structure").
+- **Why**: Past the damage there is no structure to follow, and guessing one would hand signatures objects the scanner whose signatures Debar supports never builds (Constitution §2).
+- **Status**: Not planned. Decided 2026-12-13.
+
 # Not yet
 
 ## OLE1 native data of other classes in RTF

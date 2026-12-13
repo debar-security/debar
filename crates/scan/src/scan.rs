@@ -1666,14 +1666,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         match error {
             ModuleError::Input(InputError::WorkSpent) => self.limit_reached(Limit::ScanTime),
             ModuleError::Input(error) => Err(ScanFailure::Input(error)),
-            ModuleError::Damaged { at } => {
-                if self.ledger.charges_signature_trust() {
-                    self.end_signature_trusts_work();
-                    return Ok(Flow::Abort);
-                }
-                self.record_fact(Fact::BrokenStructure { at });
-                Ok(Flow::Continue)
-            }
+            ModuleError::Damaged { at } => self.module_fact(Fact::BrokenStructure { at }),
             ModuleError::Store(StoreError::Refused(limit)) => self.limit_reached(limit),
             ModuleError::Store(StoreError::Fault(fault)) => Err(ScanFailure::Store(fault)),
         }
@@ -2006,9 +1999,12 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
 
     fn module_fact(&mut self, fact: Fact) -> Result<Flow, ScanFailure> {
         self.record_fact(fact);
-        if self.ledger.charges_signature_trust() && matches!(fact, Fact::BrokenStructure { .. }) {
-            self.end_signature_trusts_work();
-            return Ok(Flow::Abort);
+        if matches!(fact, Fact::BrokenStructure { .. }) {
+            if self.ledger.charges_signature_trust() {
+                self.end_signature_trusts_work();
+                return Ok(Flow::Abort);
+            }
+            return Ok(self.limit_reached_silently(Limit::DamagedStructure));
         }
         if let Some(left) = left_unscanned_by(fact) {
             self.record_left_unscanned(left);
