@@ -289,6 +289,7 @@ pub struct LzmaDecoder {
     holding_input: bool,
     output_ends_at: Option<u64>,
     byte_after_an_earlier_copy: Option<EarlierByte>,
+    literal_lacking_its_match_byte: Option<u64>,
 }
 
 impl LzmaDecoder {
@@ -377,6 +378,7 @@ impl LzmaDecoder {
             holding_input: false,
             output_ends_at: None,
             byte_after_an_earlier_copy: None,
+            literal_lacking_its_match_byte: None,
         };
         decoder.next_pass_boundary = decoder.checked_dictionary();
         decoder
@@ -500,6 +502,9 @@ impl LzmaDecoder {
             let unread = input.get(*consumed..).unwrap_or_default();
             let near_the_end = unread.len() < LONGEST_SYMBOL_INPUT;
             if near_the_end && !self.symbol_fits(unread) {
+                if self.literal_lacking_its_match_byte.is_some() {
+                    return Ok(self.stop(LzmaStop::HistoryOutgrown));
+                }
                 self.holding_input = !unread.is_empty();
                 return Ok(LzmaStop::InputShort);
             }
@@ -529,6 +534,9 @@ impl LzmaDecoder {
         output: &mut Vec<u8>,
     ) -> Option<LzmaStop> {
         let Some(symbol) = self.normalised_symbol(coder) else {
+            if self.literal_lacking_its_match_byte.is_some() {
+                return Some(self.stop(LzmaStop::HistoryOutgrown));
+            }
             return Some(LzmaStop::InputShort);
         };
         if matches!(symbol, Symbol::EndMarker) && !coder.finished_cleanly() {
@@ -591,6 +599,7 @@ impl LzmaDecoder {
         &mut self,
         coder: &mut BitCoder<'_, LEARNING>,
     ) -> Option<Symbol> {
+        self.literal_lacking_its_match_byte = None;
         let symbol = self.read_symbol(coder)?;
         coder.normalised_after_the_symbol().then_some(symbol)
     }
@@ -662,7 +671,11 @@ impl LzmaDecoder {
             | previous.wrapping_shr(BYTE_BITS.wrapping_sub(context_bits));
         let base = literal_state.wrapping_mul(LITERAL_PROBABILITIES);
         let match_byte = if self.state >= STATES_AFTER_A_LITERAL {
-            Some(usize::from(self.match_byte()?))
+            let Some(byte) = self.match_byte() else {
+                self.literal_lacking_its_match_byte = Some(self.produced);
+                return None;
+            };
+            Some(usize::from(byte))
         } else {
             None
         };
