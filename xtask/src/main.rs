@@ -25,6 +25,7 @@ use xtask::semantic_version::{
     LibraryVersion, RELEASE_TAG_PREFIX, ReleaseCheck, last_release, release_check,
 };
 use xtask::setting_defaults::SETTINGS_TABLE;
+use xtask::shard::Shard;
 use xtask::task_outcome::{TaskError, TaskReport};
 use xtask::unsafe_code::{
     UNSAFE_BLOCKS, crate_roots, roots_without_the_promise, unsafe_inventory_findings, unsafe_uses,
@@ -89,6 +90,24 @@ const EVERY_CHANGE: [Check; 13] = [
     Check::SemanticVersion,
 ];
 
+const EVERY_CHANGE_BUT_TESTS: [Check; 12] = [
+    Check::Format,
+    Check::Lints,
+    Check::Dependencies,
+    Check::LintTables,
+    Check::Layers,
+    Check::Bounds,
+    Check::ReferenceMentions,
+    Check::Requirements,
+    Check::UnsafeCode,
+    Check::Workflows,
+    Check::FuzzTargets,
+    Check::SemanticVersion,
+];
+
+const WITHOUT_TESTS: &str = "--without-tests";
+const SHARD_OPTION: &str = "--shard";
+
 impl Check {
     fn name(self) -> &'static str {
         match self {
@@ -149,11 +168,7 @@ impl Check {
                     "warnings",
                 ],
             ),
-            Self::Tests => run_command(
-                root,
-                "cargo",
-                &["nextest", "run", "--workspace", "--locked"],
-            ),
+            Self::Tests => run_tests(root, None),
             Self::Dependencies => check_dependencies(root),
             Self::LintTables => check_lint_tables(root),
             Self::Layers => check_layers(root),
@@ -233,13 +248,29 @@ fn main() -> ExitCode {
         return run_board_task(task, *run, rest);
     }
     let outcome = repository_root().and_then(|root| match arguments.as_slice() {
-        [task] if task == "check" => run_every_change_check(&root),
+        [task] if task == "check" => run_every_change_check(&root, &EVERY_CHANGE),
+        [task, option] if task == "check" && option == WITHOUT_TESTS => {
+            run_every_change_check(&root, &EVERY_CHANGE_BUT_TESTS)
+        }
         [task] if task == "miri" => run_miri(&root),
-        [task] if task == "fuzz" => run_fuzz_targets(&root, FUZZ_SECONDS_PER_TARGET),
+        [task, option, shard] if task == "tests" && option == SHARD_OPTION => {
+            let shard = Shard::parse(shard)?;
+            run_tests(&root, Some(shard))
+        }
+        [task] if task == "fuzz" => run_fuzz_targets(&root, FUZZ_SECONDS_PER_TARGET, None),
         [task, seconds] if task == "fuzz" => seconds
             .parse()
             .map_err(|_| usage())
-            .and_then(|seconds| run_fuzz_targets(&root, seconds)),
+            .and_then(|seconds| run_fuzz_targets(&root, seconds, None)),
+        [task, option, shard] if task == "fuzz" && option == SHARD_OPTION => {
+            let shard = Shard::parse(shard)?;
+            run_fuzz_targets(&root, FUZZ_SECONDS_PER_TARGET, Some(shard))
+        }
+        [task, seconds, option, shard] if task == "fuzz" && option == SHARD_OPTION => {
+            let seconds = seconds.parse().map_err(|_| usage())?;
+            let shard = Shard::parse(shard)?;
+            run_fuzz_targets(&root, seconds, Some(shard))
+        }
         [task] if task == "release-check" => check_release(&root),
         [task] => match EVERY_CHANGE.iter().find(|check| check.name() == task) {
             Some(check) => check.run(&root),
@@ -275,7 +306,7 @@ fn run_board_task(name: &str, task: BoardTask, arguments: &[String]) -> ExitCode
 fn usage() -> Failure {
     let checks: Vec<&str> = EVERY_CHANGE.iter().map(|check| check.name()).collect();
     Failure(format!(
-        "usage: cargo xtask <task>\n  check          run every check below\n  {}\n  miri           run the platform crate's tests, and the held image's, under Miri\n  fuzz [SECONDS] run every fuzz target for SECONDS each (default {FUZZ_SECONDS_PER_TARGET})\n  release-check  fail while architecture-overview/ROADMAP.md lists a borrowed piece, or debar's version is wrong for what changed since the previous release\n{BOARD_TASK_USAGE}",
+        "usage: cargo xtask <task>\n  check          run every check below; `check --without-tests` runs all but tests\n  tests --shard NUMBER/COUNT  run one round-robin share of the tests, the share CI runs\n  {}\n  miri           run the platform crate's tests, and the held image's, under Miri\n  fuzz [SECONDS] [--shard NUMBER/COUNT]  run every fuzz target, or one round-robin share, for SECONDS each (default {FUZZ_SECONDS_PER_TARGET})\n  release-check  fail while architecture-overview/ROADMAP.md lists a borrowed piece, or debar's version is wrong for what changed since the previous release\n{BOARD_TASK_USAGE}",
         checks.join("\n  ")
     ))
 }
@@ -302,9 +333,18 @@ fn screen_the_fuzz_manifest(root: &Path) -> Result<(), Failure> {
     report_findings(&findings)
 }
 
-fn run_every_change_check(root: &Path) -> Result<(), Failure> {
+fn run_tests(root: &Path, shard: Option<Shard>) -> Result<(), Failure> {
+    let partition = shard.map(Shard::nextest_partition);
+    let mut arguments = vec!["nextest", "run", "--workspace", "--locked"];
+    if let Some(partition) = &partition {
+        arguments.extend(["--partition", partition]);
+    }
+    run_command(root, "cargo", &arguments)
+}
+
+fn run_every_change_check(root: &Path, checks: &[Check]) -> Result<(), Failure> {
     screen_the_fuzz_tree(root)?;
-    let failed: Vec<&str> = EVERY_CHANGE
+    let failed: Vec<&str> = checks
         .iter()
         .filter_map(|check| {
             eprintln!("==> {}", check.name());
@@ -348,7 +388,7 @@ fn run_miri(root: &Path) -> Result<(), Failure> {
     )
 }
 
-fn run_fuzz_targets(root: &Path, seconds: u32) -> Result<(), Failure> {
+fn run_fuzz_targets(root: &Path, seconds: u32, shard: Option<Shard>) -> Result<(), Failure> {
     let checked = check_lint_tables_of_the_fuzz_tree(root)?;
     screen_the_fuzz_manifest(root)?;
     let nightly = read_text(root, NIGHTLY_TOOLCHAIN_FILE)?;
@@ -373,6 +413,9 @@ fn run_fuzz_targets(root: &Path, seconds: u32) -> Result<(), Failure> {
         .lines()
         .map(str::trim)
         .filter(|target| !target.is_empty())
+        .enumerate()
+        .filter(|(position, _)| shard.is_none_or(|shard| shard.takes_position(*position)))
+        .map(|(_, target)| target)
         .filter(|target| {
             eprintln!("==> fuzz {target} for {seconds} s");
             let corpus = format!("{FUZZ_CORPUS_DIRECTORY}/{target}");
