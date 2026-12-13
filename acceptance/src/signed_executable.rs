@@ -208,6 +208,24 @@ impl Certificate {
     }
 }
 
+fn encoded_once_each(certificates: &[&Certificate]) -> Vec<Vec<u8>> {
+    let mut encoded: Vec<(&Certificate, Vec<u8>)> = Vec::new();
+    certificates
+        .iter()
+        .map(|certificate| {
+            if let Some((_, bytes)) = encoded
+                .iter()
+                .find(|(seen, _)| std::ptr::eq(*seen, *certificate))
+            {
+                return bytes.clone();
+            }
+            let bytes = certificate.bytes();
+            encoded.push((certificate, bytes.clone()));
+            bytes
+        })
+        .collect()
+}
+
 #[derive(Debug, Clone)]
 pub struct SignedData {
     pub version: u8,
@@ -229,10 +247,7 @@ impl SignedData {
             digest_algorithms: vec![algorithm(SHA256)],
             content_type: INDIRECT_DATA,
             certificates_tag: FIRST_CONTEXT,
-            certificates: certificates
-                .iter()
-                .map(|certificate| certificate.bytes())
-                .collect(),
+            certificates: encoded_once_each(certificates),
             file_digest: [0; 32],
             indirect_data: None,
             signer_info: None,
