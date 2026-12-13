@@ -6,12 +6,15 @@ version = 4
 name = "acceptance"
 version = "0.0.0"
 dependencies = [
+ "base64ct",
  "debar",
  "flate2",
  "lzma-rust2",
  "md-5",
  "num-bigint",
  "ppmd-rust",
+ "ring",
+ "rustls",
  "serde_json",
  "sha1",
  "sha2",
