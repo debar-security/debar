@@ -190,8 +190,11 @@ fn decoded_through(
             return LzmaDecoding::WorkRanOut;
         }
         match step.stop {
-            LzmaStop::OutputFull if !written.is_empty() => {}
-            LzmaStop::OutputFull | LzmaStop::InputShort | LzmaStop::EndMarker => {
+            LzmaStop::OutputFull | LzmaStop::OutputFullInsideAMatch if !written.is_empty() => {}
+            LzmaStop::OutputFull
+            | LzmaStop::OutputFullInsideAMatch
+            | LzmaStop::InputShort
+            | LzmaStop::EndMarker => {
                 return if decoder.produced() == u64::try_from(output_length).unwrap_or(u64::MAX) {
                     LzmaDecoding::Decoded
                 } else {

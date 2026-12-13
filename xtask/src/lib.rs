@@ -24,6 +24,7 @@ pub mod requirements;
 pub mod response_fields;
 pub mod semantic_version;
 pub mod setting_defaults;
+pub mod shard;
 pub mod task_arguments;
 pub mod task_outcome;
 pub mod test_only_code;

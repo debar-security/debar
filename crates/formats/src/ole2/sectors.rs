@@ -1,5 +1,5 @@
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use debar_platform::input::{InputError, ObjectBytes};
@@ -16,7 +16,7 @@ const PAST_THE_FAT: Sector = Sector(-10);
 const UNREADABLE: Sector = Sector(-1);
 const LARGEST_OFFSET: u64 = 0x7fff_ffff;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Sector(pub i32);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -48,9 +48,9 @@ pub struct Span {
 pub struct Sectors<'o> {
     document: Object<'o>,
     geometry: Box<Geometry>,
-    fat: RefCell<HashMap<i32, Option<Rc<[u8]>>>>,
-    tables: RefCell<HashMap<Sector, Option<Rc<[u8]>>>>,
-    chains: RefCell<HashMap<Sector, Vec<Sector>>>,
+    fat: RefCell<BTreeMap<i32, Option<Rc<[u8]>>>>,
+    tables: RefCell<BTreeMap<Sector, Option<Rc<[u8]>>>>,
+    chains: RefCell<BTreeMap<Sector, Vec<Sector>>>,
     difat: RefCell<Vec<Option<Sector>>>,
     mini_stream_start: Cell<Option<Sector>>,
 }
@@ -60,9 +60,9 @@ impl<'o> Sectors<'o> {
         Self {
             document,
             geometry,
-            fat: RefCell::new(HashMap::new()),
-            tables: RefCell::new(HashMap::new()),
-            chains: RefCell::new(HashMap::new()),
+            fat: RefCell::new(BTreeMap::new()),
+            tables: RefCell::new(BTreeMap::new()),
+            chains: RefCell::new(BTreeMap::new()),
             difat: RefCell::new(Vec::new()),
             mini_stream_start: Cell::new(None),
         }

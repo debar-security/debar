@@ -48,7 +48,7 @@ fn decoded(properties: LzmaProperties, stream: &[u8], piece: usize, room: usize)
         let more_room = output.len() < LARGEST_OUTPUT;
         match step.stop {
             LzmaStop::InputShort if more_input => {}
-            LzmaStop::OutputFull if more_room => {}
+            LzmaStop::OutputFull | LzmaStop::OutputFullInsideAMatch if more_room => {}
             ended => {
                 return Some(Run {
                     output,
