@@ -15,10 +15,12 @@ use xtask::fuzz_tree::{
     FuzzTreeReading, lies_under_a_symlink, list_directory, paths_changed_between,
     read_the_fuzz_tree, the_fuzz_tree_screen,
 };
+use xtask::github::{Repository, gh};
 use xtask::layers::{deny_wrapper_findings, fuzz_dependency_findings, layer_findings};
 use xtask::lint_tables::{
     MemberManifest, clippy_configurations_outside_the_root, lint_table_findings,
 };
+use xtask::published_crash_inputs::no_crash_inputs_published;
 use xtask::reference_mentions::mentions;
 use xtask::requirements::{TextFile, is_married_test, is_specification, requirement_findings};
 use xtask::semantic_version::{
@@ -306,7 +308,7 @@ fn run_board_task(name: &str, task: BoardTask, arguments: &[String]) -> ExitCode
 fn usage() -> Failure {
     let checks: Vec<&str> = EVERY_CHANGE.iter().map(|check| check.name()).collect();
     Failure(format!(
-        "usage: cargo xtask <task>\n  check          run every check below; `check --without-tests` runs all but tests\n  tests --shard NUMBER/COUNT  run one round-robin share of the tests, the share CI runs\n  {}\n  miri           run the platform crate's tests, and the held image's, under Miri\n  fuzz [SECONDS] [--shard NUMBER/COUNT]  run every fuzz target, or one round-robin share, for SECONDS each (default {FUZZ_SECONDS_PER_TARGET})\n  release-check  fail while architecture-overview/ROADMAP.md lists a borrowed piece, or debar's version is wrong for what changed since the previous release\n{BOARD_TASK_USAGE}",
+        "usage: cargo xtask <task>\n  check          run every check below; `check --without-tests` runs all but tests\n  tests --shard NUMBER/COUNT  run one round-robin share of the tests, the share CI runs\n  {}\n  miri           run the platform crate's tests, and the held image's, under Miri\n  fuzz [SECONDS] [--shard NUMBER/COUNT]  run every fuzz target, or one round-robin share, for SECONDS each (default {FUZZ_SECONDS_PER_TARGET})\n  release-check  fail while architecture-overview/ROADMAP.md lists a borrowed piece, a fuzzing crash input is still downloadable from the repository's workflow artifacts (needs GH_TOKEN), or debar's version is wrong for what changed since the previous release\n{BOARD_TASK_USAGE}",
         checks.join("\n  ")
     ))
 }
@@ -443,7 +445,29 @@ fn run_fuzz_targets(root: &Path, seconds: u32, shard: Option<Shard>) -> Result<(
 
 fn check_release(root: &Path) -> Result<(), Failure> {
     release_blockers(&read_text(root, ROADMAP)?)?;
+    check_no_crash_inputs_published()?;
     check_semantic_version(root)
+}
+
+fn check_no_crash_inputs_published() -> Result<(), Failure> {
+    let repository = Repository::current()?;
+    let listing = gh(
+        &[
+            "api",
+            "--method",
+            "GET",
+            "--paginate",
+            &format!("{}/actions/artifacts", repository.path()),
+            "-f",
+            "per_page=100",
+            "--jq",
+            "[.artifacts[] | {name, expired}]",
+        ],
+        None,
+    )
+    .map_err(TaskError::from)?;
+    no_crash_inputs_published(&listing)?;
+    Ok(())
 }
 
 fn check_dependencies(root: &Path) -> Result<(), Failure> {

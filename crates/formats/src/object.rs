@@ -1,14 +1,35 @@
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use debar_matching::{ByteWork, ChargedObjectBytes, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::held_bytes::HeldBytes;
 
+pub trait Regenerable: ObjectBytes {
+    fn release_reading_state(&self);
+}
+
+pub struct ReleasedLater<'o>(Weak<dyn Regenerable + 'o>);
+
+impl ReleasedLater<'_> {
+    #[must_use]
+    pub fn is_still_held(&self) -> bool {
+        self.0.strong_count() > 0
+    }
+
+    pub fn release_if_still_held(&self) {
+        if let Some(producer) = self.0.upgrade() {
+            producer.release_reading_state();
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Object<'o> {
     whole: Rc<dyn ObjectBytes + 'o>,
+    its_own_producer: Option<Rc<dyn Regenerable + 'o>>,
     source: Source,
+    read_from_the_scanned_file: bool,
     start: u64,
     length: u64,
     work: WorkMeter,
@@ -28,6 +49,13 @@ impl<'o> Object<'o> {
         Self::whole(Rc::new(bytes), Source::ScannedInput, work)
     }
 
+    pub fn of_the_scanned_file(bytes: &'o dyn ObjectBytes, work: WorkMeter) -> Self {
+        Self {
+            read_from_the_scanned_file: true,
+            ..Self::borrowed(bytes, work)
+        }
+    }
+
     #[must_use]
     pub fn held(bytes: Vec<u8>, work: WorkMeter) -> Self {
         Self::whole(Rc::new(Held(bytes)), Source::Positional, work)
@@ -44,20 +72,33 @@ impl<'o> Object<'o> {
     }
 
     #[must_use]
-    pub fn regenerable(producer: Box<dyn ObjectBytes + 'o>, work: WorkMeter) -> Self {
-        Self::whole(Rc::from(producer), Source::Regenerated, work)
+    pub fn regenerable(producer: Box<dyn Regenerable + 'o>, work: WorkMeter) -> Self {
+        let producer: Rc<dyn Regenerable + 'o> = Rc::from(producer);
+        Self {
+            its_own_producer: Some(Rc::clone(&producer)),
+            ..Self::whole(producer, Source::Regenerated, work)
+        }
     }
 
     fn whole(whole: Rc<dyn ObjectBytes + 'o>, source: Source, work: WorkMeter) -> Self {
         let length = whole.length();
         Self {
             whole,
+            its_own_producer: None,
             source,
+            read_from_the_scanned_file: false,
             start: 0,
             length,
             work,
             read_again_charging_instead_of: None,
         }
+    }
+
+    #[must_use]
+    pub fn released_later(&self) -> Option<ReleasedLater<'o>> {
+        self.its_own_producer
+            .as_ref()
+            .map(|producer| ReleasedLater(Rc::downgrade(producer)))
     }
 
     #[must_use]
@@ -77,6 +118,23 @@ impl<'o> Object<'o> {
             ByteWork::Decoded,
             u64::try_from(decoded).unwrap_or(u64::MAX),
         );
+    }
+
+    #[must_use]
+    pub const fn offset_in_the_scanned_file(&self) -> Option<u64> {
+        if self.read_from_the_scanned_file {
+            Some(self.start)
+        } else {
+            None
+        }
+    }
+
+    #[must_use]
+    pub fn is_held_by_debar(&self) -> bool {
+        match self.source {
+            Source::Positional | Source::Kept => true,
+            Source::ScannedInput | Source::Regenerated => false,
+        }
     }
 
     #[must_use]
@@ -114,7 +172,9 @@ impl<'o> Object<'o> {
         }
         Some(Self {
             whole: Rc::clone(&self.whole),
+            its_own_producer: None,
             source: self.source,
+            read_from_the_scanned_file: self.read_from_the_scanned_file,
             start: self.start.checked_add(offset)?,
             length,
             work: self.work.clone(),
@@ -126,7 +186,9 @@ impl<'o> Object<'o> {
     pub fn read_again_on(&self, work: WorkMeter) -> Self {
         Self {
             whole: Rc::new(ReadAgain(Rc::clone(&self.whole))),
+            its_own_producer: self.its_own_producer.clone(),
             source: self.source,
+            read_from_the_scanned_file: self.read_from_the_scanned_file,
             start: self.start,
             length: self.length,
             work,
@@ -173,6 +235,14 @@ impl ObjectBytes for Object<'_> {
         let start = usize::try_from(self.start).ok()?;
         let end = start.checked_add(usize::try_from(self.length).ok()?)?;
         self.whole.bytes_in_memory()?.get(start..end)
+    }
+}
+
+impl Regenerable for Object<'_> {
+    fn release_reading_state(&self) {
+        if let Some(producer) = &self.its_own_producer {
+            producer.release_reading_state();
+        }
     }
 }
 
@@ -316,6 +386,10 @@ mod tests {
         assert_eq!(captured.spent(), 0);
         assert_eq!(reader.spent(), 12);
         assert_eq!(whole, vec![7; 4096]);
+    }
+
+    impl Regenerable for ReadThrough<'_> {
+        fn release_reading_state(&self) {}
     }
 
     impl<'o> ReadThrough<'o> {

@@ -4,7 +4,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::byte_store::{Production, write_within};
 use crate::module::ModuleError;
-use crate::object::Object;
+use crate::object::{Object, Regenerable};
 
 const SOURCE_READ_BYTES: u64 = 64 * 1024;
 const HISTORY_KEPT_BYTES: u64 = 64 * 1024;
@@ -76,7 +76,7 @@ pub type PullFactory<'o> = Box<dyn Fn() -> Box<dyn Pull + 'o> + 'o>;
 pub struct Regenerated<'o> {
     factory: PullFactory<'o>,
     length: u64,
-    reading: RefCell<Window<'o>>,
+    reading: RefCell<Option<Window<'o>>>,
     reading_again: RefCell<Vec<Window<'o>>>,
 }
 
@@ -89,7 +89,7 @@ struct Window<'o> {
 
 impl<'o> Regenerated<'o> {
     pub fn new(factory: PullFactory<'o>, length: u64) -> Self {
-        let reading = RefCell::new(Window::from_the_start(&factory));
+        let reading = RefCell::new(Some(Window::from_the_start(&factory)));
         Self {
             factory,
             length,
@@ -146,13 +146,14 @@ impl ObjectBytes for Regenerated<'_> {
     }
 
     fn start_over(&self) {
-        *self.reading.borrow_mut() = Window::from_the_start(&self.factory);
+        *self.reading.borrow_mut() = Some(Window::from_the_start(&self.factory));
         self.reading_again.borrow_mut().clear();
     }
 
     fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
-        let mut window = self.reading.borrow_mut();
-        self.read_through(&mut window, offset, into)
+        let mut reading = self.reading.borrow_mut();
+        let window = reading.get_or_insert_with(|| Window::from_the_start(&self.factory));
+        self.read_through(window, offset, into)
     }
 
     fn read_again_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
@@ -170,6 +171,13 @@ impl ObjectBytes for Regenerated<'_> {
             });
         };
         self.read_through(window, offset, into)
+    }
+}
+
+impl Regenerable for Regenerated<'_> {
+    fn release_reading_state(&self) {
+        *self.reading.borrow_mut() = None;
+        self.reading_again.borrow_mut().clear();
     }
 }
 
@@ -234,7 +242,7 @@ mod tests {
 
     use debar_platform::input::{InputError, ObjectBytes};
 
-    use super::{Pull, PullFactory, Regenerated};
+    use super::{Pull, PullFactory, Regenerable, Regenerated};
 
     const PIECE: usize = 64 * 1024;
     const PIECES: usize = 512;
@@ -276,10 +284,10 @@ mod tests {
         let mut byte = [0u8];
 
         object.read_at(far, &mut byte).unwrap();
-        let after_the_far_read = object.reading.borrow().bytes.capacity();
+        let after_the_far_read = bytes_held_reading(&object);
         object.read_at(1, &mut byte).unwrap();
         object.read_at(far, &mut byte).unwrap();
-        let after_a_rewind = object.reading.borrow().bytes.capacity();
+        let after_a_rewind = bytes_held_reading(&object);
 
         assert_eq!(byte[0], u8::try_from(far % 256).unwrap());
         assert!(
@@ -287,5 +295,40 @@ mod tests {
             "held {after_the_far_read} bytes after a far read and {after_a_rewind} after a rewind, for {} bytes",
             PIECE * PIECES
         );
+    }
+
+    fn bytes_held_reading(object: &Regenerated<'_>) -> usize {
+        let reading = object
+            .reading
+            .borrow()
+            .as_ref()
+            .map_or(0, |window| window.bytes.capacity());
+        let reading_again: usize = object
+            .reading_again
+            .borrow()
+            .iter()
+            .map(|window| window.bytes.capacity())
+            .sum();
+        reading + reading_again
+    }
+
+    #[test]
+    fn a_released_object_holds_nothing_read_and_reads_the_same_bytes_again() {
+        let object = regenerated();
+        let far = u64::try_from(PIECE * PIECES - 1).unwrap();
+        let mut byte = [0u8];
+        object.read_at(far, &mut byte).unwrap();
+        object.read_again_at(far, &mut byte).unwrap();
+
+        object.release_reading_state();
+        let after_the_release = bytes_held_reading(&object);
+        let mut again = [0u8];
+        object.read_again_at(far, &mut again).unwrap();
+        let mut read = [0u8];
+        object.read_at(far, &mut read).unwrap();
+
+        assert_eq!(after_the_release, 0);
+        assert!(object.reading.borrow().is_some());
+        assert_eq!((again, read), (byte, byte));
     }
 }
