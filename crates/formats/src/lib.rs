@@ -77,7 +77,7 @@ pub use module::{
     ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource, Stage, TrustJudged,
     TrustJudgement, nothing_left_unopened,
 };
-pub use object::{Object, Regenerable};
+pub use object::{Object, Regenerable, ReleasedLater};
 pub use scan_room::ScanRoom;
 
 pub use bzip2::{BZIP2_FILES, Bzip2Files};

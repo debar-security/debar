@@ -3074,6 +3074,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             let again = granted.bytes.read_again_on(work.clone());
             let digests = work.unstopped_while(|| digests_of(&again, granted.need, work.clone()));
             granted.bytes.release_reading_state();
+            self.layers.release_every_popped_reading_state();
             if !digests?.agree_with(&granted.digests, granted.need) {
                 return Err(InputError::ChangedWhileScanned(
                     FileChange::ContentDiffers {

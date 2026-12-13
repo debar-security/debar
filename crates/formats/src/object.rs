@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use debar_matching::{ByteWork, ChargedObjectBytes, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
@@ -7,6 +7,21 @@ use crate::held_bytes::HeldBytes;
 
 pub trait Regenerable: ObjectBytes {
     fn release_reading_state(&self);
+}
+
+pub struct ReleasedLater<'o>(Weak<dyn Regenerable + 'o>);
+
+impl ReleasedLater<'_> {
+    #[must_use]
+    pub fn is_still_held(&self) -> bool {
+        self.0.strong_count() > 0
+    }
+
+    pub fn release_if_still_held(&self) {
+        if let Some(producer) = self.0.upgrade() {
+            producer.release_reading_state();
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -77,6 +92,13 @@ impl<'o> Object<'o> {
             work,
             read_again_charging_instead_of: None,
         }
+    }
+
+    #[must_use]
+    pub fn released_later(&self) -> Option<ReleasedLater<'o>> {
+        self.its_own_producer
+            .as_ref()
+            .map(|producer| ReleasedLater(Rc::downgrade(producer)))
     }
 
     #[must_use]
