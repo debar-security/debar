@@ -1,7 +1,10 @@
-use std::path::{Path, PathBuf};
+#[cfg(not(target_os = "linux"))]
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::ProcessError;
+use crate::mapped_file::MappingPlace;
 use crate::spill::PrivateSpillDirectory;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,7 +28,7 @@ pub enum ConfinementInForce {
 
 #[derive(Debug, Clone, Copy)]
 pub struct ScannerReach<'paths> {
-    pub image_directory: &'paths Path,
+    pub image_place: &'paths MappingPlace,
     pub private_spill_directory: Option<&'paths PrivateSpillDirectory>,
     pub named: &'paths [PathBuf],
     pub inherited: &'paths InheritedDescriptors,
@@ -100,6 +103,7 @@ mod inherited_closing {
     use std::ffi::{OsStr, OsString};
     use std::io;
     use std::os::unix::ffi::OsStrExt as _;
+    use std::os::unix::fs::MetadataExt as _;
     use std::os::unix::process::CommandExt as _;
     use std::path::PathBuf;
     use std::process::Command;
@@ -110,11 +114,13 @@ mod inherited_closing {
     const THIS_PROCESS_DESCRIPTORS: &str = "/proc/self/fd";
     const THIS_PROCESS_DESCRIPTOR_FLAGS: &str = "/proc/self/fdinfo";
     const THIS_PROGRAM: &str = "/proc/self/exe";
+    const THIS_PROCESS_MAPPINGS: &str = "/proc/self/maps";
+    static IN_THE_PROGRAM_RUNNING: [u8; 1] = [1];
     const FIRST_PAST_THE_STANDARD_STREAMS: libc::c_uint = 3;
-    const OPEN_FOR: u32 = 0o3;
-    const OPEN_FOR_READING_ONLY: u32 = 0o0;
-    const CLOSED_ON_START: u32 = 0o2_000_000;
-    const ONLY_A_PLACE: u32 = 0o10_000_000;
+    const OPEN_FOR: libc::c_int = libc::O_ACCMODE;
+    const OPEN_FOR_READING_ONLY: libc::c_int = libc::O_RDONLY;
+    const CLOSED_ON_START: libc::c_int = libc::O_CLOEXEC;
+    const ONLY_A_PLACE: libc::c_int = libc::O_PATH;
     const STARTED_AGAIN: &[u8] = b" (started again without inherited descriptors)";
 
     pub(super) fn closed_or_started_again(kept: &[libc::c_uint]) -> InheritedDescriptors {
@@ -130,6 +136,18 @@ mod inherited_closing {
             .collect();
         if others.is_empty() {
             return InheritedDescriptors::Closed(OnlyTheStandardStreams(()));
+        }
+        match this_program_is_the_one_running() {
+            Ok(true) => {}
+            Ok(false) => {
+                return left_open(
+                    "close the descriptors open at start",
+                    &io::Error::other(format!(
+                        "{THIS_PROGRAM} is not the program running, as when a dynamic loader started it, so starting it again would start another program"
+                    )),
+                );
+            }
+            Err(reason) => return left_open("tell which program is running", &reason),
         }
         let mut arguments = std::env::args_os();
         let name = arguments
@@ -227,14 +245,57 @@ mod inherited_closing {
             .collect())
     }
 
-    fn flags_of(descriptor: libc::c_uint) -> io::Result<u32> {
+    fn this_program_is_the_one_running() -> io::Result<bool> {
+        let program = std::fs::metadata(THIS_PROGRAM)?;
+        let running = std::ptr::from_ref(&IN_THE_PROGRAM_RUNNING);
+        let mappings = std::fs::read_to_string(THIS_PROCESS_MAPPINGS)?;
+        Ok(mappings
+            .lines()
+            .filter_map(Mapping::of)
+            .find(|mapping| mapping.covers(running.addr()))
+            .is_some_and(|mapping| {
+                mapping.device == (libc::major(program.dev()), libc::minor(program.dev()))
+                    && mapping.file == program.ino()
+            }))
+    }
+
+    struct Mapping {
+        first: usize,
+        past: usize,
+        device: (libc::c_uint, libc::c_uint),
+        file: u64,
+    }
+
+    impl Mapping {
+        fn of(line: &str) -> Option<Self> {
+            let mut fields = line.split_ascii_whitespace();
+            let (first, past) = fields.next()?.split_once('-')?;
+            let device = fields.nth(2)?.split_once(':')?;
+            let file = fields.next()?;
+            Some(Self {
+                first: usize::from_str_radix(first, 16).ok()?,
+                past: usize::from_str_radix(past, 16).ok()?,
+                device: (
+                    libc::c_uint::from_str_radix(device.0, 16).ok()?,
+                    libc::c_uint::from_str_radix(device.1, 16).ok()?,
+                ),
+                file: file.parse().ok()?,
+            })
+        }
+
+        fn covers(&self, address: usize) -> bool {
+            (self.first..self.past).contains(&address)
+        }
+    }
+
+    fn flags_of(descriptor: libc::c_uint) -> io::Result<libc::c_int> {
         let described = std::fs::read_to_string(
             PathBuf::from(THIS_PROCESS_DESCRIPTOR_FLAGS).join(descriptor.to_string()),
         )?;
         described
             .lines()
             .find_map(|line| line.strip_prefix("flags:"))
-            .and_then(|flags| u32::from_str_radix(flags.trim(), 8).ok())
+            .and_then(|flags| libc::c_int::from_str_radix(flags.trim(), 8).ok())
             .ok_or_else(|| io::Error::other(format!("descriptor {descriptor} names no flags")))
     }
 }
@@ -333,7 +394,8 @@ mod on_linux {
         recorded(
             confine(
                 |ruleset| {
-                    unless_absent(ruleset.allow_reading_beneath(reach.image_directory))
+                    ruleset
+                        .allow_reading_beneath_the_held(reach.image_place.held_folder())
                         .map_err(failed("allow reading the image's directory"))?;
                     if let Some(private) = reach.private_spill_directory {
                         ruleset
@@ -382,20 +444,6 @@ mod on_linux {
         filter
             .install_on_every_thread_of_this_process()
             .map_err(failed("hide the confinement filters"))
-    }
-
-    fn unless_absent(outcome: io::Result<()>) -> io::Result<()> {
-        match outcome {
-            Err(reason)
-                if matches!(
-                    reason.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
-                ) =>
-            {
-                Ok(())
-            }
-            outcome => outcome,
-        }
     }
 
     fn failed(step: &'static str) -> impl Fn(io::Error) -> ProcessError {

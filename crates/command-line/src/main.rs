@@ -5,7 +5,7 @@ mod scan_exit_codes;
 use std::cell::Cell;
 use std::ffi::OsString;
 use std::io::{IsTerminal as _, Write as _};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use debar::command_line::{arguments, environment_variables};
@@ -299,7 +299,6 @@ fn confine_the_scan(
     inherited: &InheritedDescriptors,
 ) -> Result<(), String> {
     let confinement_required = scanner.settings().confinement_required();
-    let image_directory = directory_holding(scanner.image().path());
     let private_spill_directory = match scanner.make_the_private_spill_directory() {
         Ok(private) => Some(private),
         Err(error) => {
@@ -310,7 +309,7 @@ fn confine_the_scan(
         }
     };
     let reach = ScannerReach {
-        image_directory: &image_directory,
+        image_place: scanner.image().place(),
         private_spill_directory: private_spill_directory.as_ref(),
         named: paths,
         inherited,
@@ -346,14 +345,6 @@ fn confine_the_scan(
 
 fn say(message: &str) {
     eprintln!("debar: {}", terminal_safe(message));
-}
-
-fn directory_holding(path: &Path) -> PathBuf {
-    match path.parent() {
-        Some(parent) if parent.as_os_str().is_empty() => PathBuf::from("."),
-        Some(parent) => parent.to_path_buf(),
-        None => path.to_path_buf(),
-    }
 }
 
 fn missing_filters(missing: &[MissingFilter]) -> String {
