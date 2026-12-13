@@ -720,6 +720,31 @@ fn damage_after_the_last_listed_file(
     Ok(())
 }
 
+fn an_lzma_folder_ending_inside_a_match_fails_to_decode(
+    requirement: &str,
+    scanned: &dyn Fn(&Archive) -> Outcome<Vec<String>>,
+) -> Outcome<()> {
+    let (_, [first, second, third]) = three_files(&[], true);
+    let mut ending_in_a_run = third;
+    ending_in_a_run.resize(ending_in_a_run.len().saturating_add(50), b'z');
+    let inside_a_match = Archive::new(
+        &[Folder::of(Method::LzmaRunningPastTheFolder {
+            repeating_the_last_byte: 100,
+        })],
+        vec![
+            Entry::file("a.txt", &first, 0),
+            Entry::file("b.txt", &second, 0),
+            Entry::file("c.txt", &ending_in_a_run, 0),
+        ],
+    );
+    assert_eq!(
+        scanned(&inside_a_match)?,
+        [sha256(&second), sha256(&ending_in_a_run)],
+        "{requirement}: an LZMA folder ending inside a match"
+    );
+    Ok(())
+}
+
 #[test]
 fn a_7z_folder_that_fails_to_decode_has_its_first_file_unscanned_and_the_rest_cut_from_what_was_decoded()
 -> Outcome<()> {
@@ -757,6 +782,8 @@ fn a_7z_folder_that_fails_to_decode_has_its_first_file_unscanned_and_the_rest_cu
         [sha256(second), sha256(&third_as_decoded)],
         "{REQUIREMENT}: without checks"
     );
+
+    an_lzma_folder_ending_inside_a_match_fails_to_decode(REQUIREMENT, &scanned)?;
 
     let (unsupported, _) = three_files(&[Folder::of(Method::Deflate)], true);
     assert_eq!(
