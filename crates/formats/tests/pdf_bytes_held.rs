@@ -495,3 +495,49 @@ fn a_part_too_small_to_scan_is_kept_whole_when_less_scan_room_is_left() -> Outco
     assert_eq!(kept, vec![b"12345".to_vec()], "the part is kept whole");
     Ok(())
 }
+
+#[test]
+fn scripts_gathered_shorter_when_read_again_fail_and_are_never_kept_cut_short() -> Outcome {
+    const SCRIPT_BYTES: usize = 64 * KIBIBYTE;
+    let script = script(0, SCRIPT_BYTES);
+    let mut first = b"%PDF-1.4\n1 0 obj\n<< /S /JavaScript /JS (".to_vec();
+    let cut_at = first.len().saturating_add(SCRIPT_BYTES / 2);
+    first.extend_from_slice(&script);
+    first.extend_from_slice(b") >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n");
+    let mut again = first.clone();
+    let cut = again
+        .get_mut(cut_at)
+        .ok_or("the script reaches past the cut")?;
+    *cut = b')';
+    let document = ChangedBeforeItIsReadAgain { first, again };
+    let held = ProducedBytesHeld::default();
+    let object = Object::borrowed(&document, WorkMeter::unlimited());
+    let mut parts = PDF_DOCUMENTS.open(object, &mut context(0, &held))?;
+    let mut failed = false;
+    let mut kept = Vec::new();
+    loop {
+        let output = match parts.next(&mut context(0, &held)) {
+            Ok(Some(output)) => output,
+            Ok(None) => break,
+            Err(_) => {
+                failed = true;
+                break;
+            }
+        };
+        if let ModuleOutput::Part(part) = output
+            && let PartBytes::Kept(bytes) = part.bytes
+        {
+            kept.push(bytes.length());
+        }
+    }
+    assert!(
+        kept.iter()
+            .all(|length| *length >= u64::try_from(SCRIPT_BYTES).unwrap_or(u64::MAX)),
+        "no script is kept cut short: {kept:?}"
+    );
+    assert!(
+        failed,
+        "scripts that gather shorter when read again fail the module"
+    );
+    Ok(())
+}
