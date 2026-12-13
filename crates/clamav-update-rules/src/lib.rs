@@ -2,6 +2,7 @@
 
 mod database_names;
 mod header;
+mod mirror_versions;
 mod signatures;
 mod signed_index;
 mod tar_header;
@@ -11,6 +12,9 @@ pub use database_names::DATABASE_EXTENSIONS;
 pub use header::{
     ContainerHeader, FUNCTIONALITY_LEVEL, HEADER_LENGTH, HeaderError, SignatureForm,
     SignatureRefused, read_header, verify_signature,
+};
+pub use mirror_versions::{
+    VERSION_ANSWER_LENGTH, mirrored_databases, version_answer, whole_database_file,
 };
 pub use signatures::{DetachedSignatureInvalid, index_signature_holds};
 pub use signed_index::{SignedIndexError, SignedIndexLine, signed_index_line};
