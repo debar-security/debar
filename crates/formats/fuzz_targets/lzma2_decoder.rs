@@ -214,7 +214,7 @@ fn lzma_decoded(
         held.drain(..step.consumed.min(held.len()));
         match step.stop {
             LzmaStop::InputShort if fed < stream.len() => {}
-            LzmaStop::OutputFull if output.len() < length => {}
+            LzmaStop::OutputFull | LzmaStop::OutputFullInsideAMatch if output.len() < length => {}
             ended => return Some((output, ended)),
         }
     }

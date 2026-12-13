@@ -780,6 +780,21 @@ fn lzma_named_but_not_unpacked_names_why(requirement: &str, directory: &Path, im
         (1, &json!(["damaged-structure"])),
         "{requirement}: LZMA named over an NRV2B stream, which LZMA then fails on: {found:?}"
     );
+    let mut unfinished_after_its_end_marker = lzma_ending_before_its_declared_length();
+    if let Some(last) = unfinished_after_its_end_marker.packed.last_mut() {
+        *last ^= 1;
+    }
+    let found = objects(
+        directory,
+        image,
+        &unfinished_after_its_end_marker.bytes(),
+        &[],
+    );
+    assert_eq!(
+        (found.len(), &found[0]["limits"]),
+        (1, &json!(["damaged-structure"])),
+        "{requirement}: LZMA whose end marker leaves its range coder unfinished: {found:?}"
+    );
     assert_eq!(
         matched_content_ending(image, &input, &[])["verdict"],
         "NotWhollyScanned",
