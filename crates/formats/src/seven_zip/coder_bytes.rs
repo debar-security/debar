@@ -56,6 +56,7 @@ enum Coder<'o> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Decompressed {
     Going,
+    GoingInsideAMatch,
     InputShort,
     StreamEnded,
     Failed,
@@ -204,9 +205,10 @@ impl<'o> CoderBytes<'o> {
             Decompressed::Going | Decompressed::InputShort if lzma_ends_with_its_length => {
                 self.ending = Ending::Whole;
             }
+            Decompressed::GoingInsideAMatch if at_the_end => self.ending = Ending::Failed,
             Decompressed::InputShort if packed_used_up => self.ending = Ending::Failed,
             Decompressed::InputShort => self.input_short = true,
-            Decompressed::Going => {}
+            Decompressed::Going | Decompressed::GoingInsideAMatch => {}
             Decompressed::Failed => self.ending = Ending::Failed,
             Decompressed::HistoryOutgrown => self.ending = Ending::HistoryOutgrown,
         }
@@ -338,6 +340,7 @@ fn main_coder<'o>(source: &CoderSource) -> Result<Coder<'o>, Ending> {
 const fn lzma_step(stop: LzmaStop) -> Decompressed {
     match stop {
         LzmaStop::OutputFull => Decompressed::Going,
+        LzmaStop::OutputFullInsideAMatch => Decompressed::GoingInsideAMatch,
         LzmaStop::InputShort => Decompressed::InputShort,
         LzmaStop::EndMarker => Decompressed::StreamEnded,
         LzmaStop::EndMarkerUnfinished | LzmaStop::Corrupt => Decompressed::Failed,

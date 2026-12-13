@@ -137,7 +137,7 @@ impl LzmaBody<'_> {
         self.in_hand
             .drain(..result.consumed.min(self.in_hand.len()));
         let after = match result.stop {
-            LzmaStop::OutputFull => AfterTheStep::More,
+            LzmaStop::OutputFull | LzmaStop::OutputFullInsideAMatch => AfterTheStep::More,
             LzmaStop::InputShort => {
                 self.needs_a_read = true;
                 if self.next_read_at >= self.file.length() {
