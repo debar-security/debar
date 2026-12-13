@@ -14,8 +14,8 @@ use debar::confinement::{
     close_the_inherited_descriptors, confine_this_scanner,
 };
 use debar::update::{
-    CompileConfinement, DatabaseRecord, Publication, SignedTime, UnaccountedImage, UpdateOutcome,
-    update_from_folder,
+    CompileConfinement, DatabaseRecord, MirrorWait, Publication, SignedTime, UnaccountedImage,
+    UpdateError, UpdateOutcome, update_from_folder, update_from_mirrors,
 };
 use debar::{
     Continue, EffectiveSettings, FileResult, GivenSettings, Image, Listing, Outcome, OutputFormat,
@@ -45,10 +45,11 @@ const SCAN_USAGE: &str = "usage: debar scan [--image IMAGE] [--settings-file FIL
   spill.directory. Where the system offers less, it refuses to start unless confinement.required\n\
   is off.";
 
-const UPDATE_USAGE: &str = "usage: debar update --from FOLDER [--replace-unaccounted-image] [--settings-file FILE]\n\
+const UPDATE_USAGE: &str = "usage: debar update [--from FOLDER] [--replace-unaccounted-image] [--settings-file FILE]\n\
                     [--SCOPE.SETTING=VALUE]...\n\
   Takes the whole databases their publisher signed from FOLDER, which the publisher's mirroring\n\
-  tool fills, verifies each before it is parsed, refuses one below its floor or a set older than\n\
+  tool fills, or without --from from the mirrors update.mirrors names, which serve that tool's\n\
+  output over HTTP or HTTPS, verifies each before it is parsed, refuses one below its floor or a set older than\n\
   update.max-age, compiles them in a separate process bounded by update.compile-memory and\n\
   update.compile-time and confined to its folders, checks the new image as a scanner opens it,\n\
   and publishes it at image.path by one rename, as a new generation in update.directory. It\n\
@@ -56,12 +57,15 @@ const UPDATE_USAGE: &str = "usage: debar update --from FOLDER [--replace-unaccou
   for, as one another update directory published, unless --replace-unaccounted-image is given.\n\
   Settings are given as debar settings takes them. Exits 0 when it publishes a new image or\n\
   finds nothing new, 1 when the update is refused or fails, leaving the current image as it\n\
-  was, 2 when it published the new image but a step after the publishing rename failed (the\n\
-  image is published; the warning says what may need attention), and 4 when the options or\n\
-  settings are refused.";
+  was, 2 when it finished with warnings: it published the new image but a step after the\n\
+  publishing rename failed, or a mirror failed and a later one served the update (the image is\n\
+  published or found current; each warning names what failed), 3 when every mirror asked to\n\
+  be retried later (nothing is taken and the current image stays; each mirror is left alone\n\
+  until the time it named), and 4 when the options or settings are refused.";
 
 const UPDATE_REFUSED: u8 = 1;
-const UPDATE_PUBLISHED_WITH_WARNINGS: u8 = 2;
+const UPDATE_FINISHED_WITH_WARNINGS: u8 = 2;
+const UPDATE_WAITING_FOR_MIRRORS: u8 = 3;
 const FROM_OPTION: &str = "--from";
 const REPLACE_UNACCOUNTED_IMAGE_OPTION: &str = "--replace-unaccounted-image";
 
@@ -367,7 +371,7 @@ fn missing_filters(missing: &[MissingFilter]) -> String {
 enum UpdateRequest {
     Help,
     Update {
-        from: PathBuf,
+        from: Option<PathBuf>,
         unaccounted: UnaccountedImage,
         given: GivenSettings,
     },
@@ -397,7 +401,6 @@ fn update_request_from(mut options: &[OsString]) -> Result<UpdateRequest, String
             return Err(format!("{option} is not an option of debar update"));
         }
     }
-    let from = from.ok_or_else(|| format!("{FROM_OPTION} FOLDER is needed"))?;
     Ok(UpdateRequest::Update {
         from,
         unaccounted,
@@ -428,17 +431,35 @@ fn update_command(options: &[OsString]) -> ExitCode {
             return ExitCode::from(SETTINGS_REFUSED);
         }
     };
-    match update_from_folder(&effective, &from, unaccounted) {
+    let updated = match &from {
+        Some(from) => update_from_folder(&effective, from, unaccounted),
+        None => update_from_mirrors(&effective, unaccounted),
+    };
+    match updated {
         Ok(outcome) => {
             println!("{}", terminal_safe(&update_outcome_line(&outcome)));
-            if let UpdateOutcome::PublishedWithWarnings { warnings, .. } = &outcome {
-                for warning in warnings {
-                    eprintln!("debar: warning: {}", terminal_safe(&warning.to_string()));
-                }
-                ExitCode::from(UPDATE_PUBLISHED_WITH_WARNINGS)
-            } else {
-                ExitCode::SUCCESS
+            let warnings = match &outcome {
+                UpdateOutcome::PublishedWithWarnings { warnings, .. }
+                | UpdateOutcome::NothingNew { warnings, .. } => warnings.as_slice(),
+                UpdateOutcome::Published(_) | UpdateOutcome::Waiting { .. } => &[],
+            };
+            for warning in warnings {
+                eprintln!("debar: warning: {}", terminal_safe(&warning.to_string()));
             }
+            match &outcome {
+                UpdateOutcome::Waiting { .. } => ExitCode::from(UPDATE_WAITING_FOR_MIRRORS),
+                _ if !warnings.is_empty() => ExitCode::from(UPDATE_FINISHED_WITH_WARNINGS),
+                UpdateOutcome::PublishedWithWarnings { .. }
+                | UpdateOutcome::Published(_)
+                | UpdateOutcome::NothingNew { .. } => ExitCode::SUCCESS,
+            }
+        }
+        Err(UpdateError::NoMirrors) => {
+            eprintln!(
+                "debar: {}\n{UPDATE_USAGE}",
+                terminal_safe(&UpdateError::NoMirrors.to_string())
+            );
+            ExitCode::from(SETTINGS_REFUSED)
         }
         Err(error) => {
             eprintln!(
@@ -499,8 +520,34 @@ fn update_outcome_line(outcome: &UpdateOutcome) -> String {
                 versions(databases)
             )
         }
-        UpdateOutcome::NothingNew { databases } => {
+        UpdateOutcome::NothingNew { databases, .. } => {
             format!("debar: nothing new: {}", versions(databases))
+        }
+        UpdateOutcome::Waiting {
+            waits,
+            databases,
+            newest_signature_age,
+        } => {
+            let waits: Vec<String> = waits
+                .iter()
+                .map(
+                    |MirrorWait {
+                         mirror,
+                         until_seconds_since_the_epoch,
+                     }| {
+                        format!("{mirror} until {until_seconds_since_the_epoch}")
+                    },
+                )
+                .collect();
+            let age = match newest_signature_age {
+                Some(age) => format!("signed {} s ago", age.as_secs()),
+                None => "of unknown age".to_owned(),
+            };
+            format!(
+                "debar: nothing taken, and image.path is unchanged: every mirror asked to be retried later (seconds since 1970): {}; the current signatures are {age}: {}",
+                waits.join(", "),
+                versions(databases)
+            )
         }
     }
 }
