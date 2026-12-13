@@ -1,6 +1,6 @@
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::object::Object;
+use crate::object::{Object, Regenerable};
 
 pub struct EndedWithZeros<'o> {
     held: Object<'o>,
@@ -41,6 +41,10 @@ impl<'o> EndedWithZeros<'o> {
         zeros.fill(0);
         Ok(())
     }
+}
+
+impl Regenerable for EndedWithZeros<'_> {
+    fn release_reading_state(&self) {}
 }
 
 impl ObjectBytes for EndedWithZeros<'_> {

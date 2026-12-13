@@ -65,8 +65,10 @@ A **generation** is one image together with every input it was built from: the v
      - each download's size is bounded by `update.download-size` and its time by `update.download-time`;
      - a download receiving less than one byte a second for `update.receive-timeout` is ended;
      - at most 3 redirects are followed, and never from HTTPS to HTTP;
-     - proxy credentials are sent only to a proxy reached over HTTPS or on loopback; a proxy configured otherwise with credentials is refused at start, naming `update.proxy`, so the password never crosses a network in clear;
-     - each mirror is tried at most `update.attempts` times before the next one in `update.mirrors`.
+     - proxy credentials are sent only to a proxy reached over HTTPS or at a literal loopback address (a name such as `localhost` does not count); a proxy configured otherwise with credentials is refused at start, naming `update.proxy`, so the password never crosses a network in clear;
+     - each mirror is tried at most `update.attempts` times before the next one in `update.mirrors`, each attempt with its own `update.download-size` and `update.download-time`.
+
+     A mirror whose files are refused is passed over for the next without another attempt: a database that fails verification, a version below the current generation's, a whole-file header that is not understood, or a database the current generation holds that the mirror does not serve. Each mirror's files are verified on their own, so one generation never mixes files from two mirrors. When a later mirror serves the update, it is published, or found current, with a warning naming each passed-over mirror and what was refused, and exit code 2; when every mirror fails, the update exits 1 naming each failure.
 
      When a mirror answers with a retry-later status, the updater keeps that time across runs. It stays away from that mirror until then, and reports the wait in its result and its exit status, never as an update made. The staging folder is bounded by `update.disk-space`. HTTP is allowed: integrity rests on the publisher's signature, not on the connection.
 3. **Verify, parsing only what verification needs.** The updater copies the folder's files into the private staging folder and verifies each database itself, in its own process, through the format part's update rules: a small library holding only the header and signature-field parse, the signature check and what a verified database tells the updater. The signature is the trust boundary that decides whether signatures from outside are installed, so it is checked where an exploited compiler cannot speak for it: the confined child (step 4) only decompresses and compiles input the updater has already verified, and reports nothing the updater trusts about it. The `debar` program links the updater and those rules, never the compiler or the format part that compiles. Before a database is verified, only these are parsed, each bounded and fuzzed:
@@ -198,7 +200,7 @@ By design, an attacker on the network or in control of a mirror can still withho
 | `update.directory` | the generations, locks, holds and staging | Debar's data folder |
 | `update.own-databases` | the operator's own unsigned files | none |
 | `update.mirrors` | the mirrors, in order, that the updater fetches from when not run with `--from` | none; `debar update` without `--from` refuses to run without one, naming the setting and the folder recipe |
-| `update.proxy`, `update.proxy-credentials-file` | the HTTP proxy, and a file holding its user and password | none |
+| `update.proxy` | the HTTP proxy; its user and password are read only from `proxy-credentials` in `update.directory`, a file no other user may read or write, never from a path a setting names, so no settings source can send another of this user's files to a proxy it chooses | none |
 | `update.minimum-versions` | a floor per database, beside the current generation's and the release's | none |
 | `update.max-age` | the oldest newest-signed-time a set may have to be taken; `unbounded` lets an operator run a frozen set on purpose, still reported stale | 3 days, below `image.stale-after`, so a set taken at the limit has days before it is stale |
 | `update.interval` | the time between updates under `--every` | 2 h |
@@ -268,11 +270,13 @@ Build step 1 is built, but for three of its parts: the free-space check has no t
      - the format part's reading of a mirror's versions;
      - the staging folder;
      - `debar update` from `update.mirrors`.
-   - **Settings:** `update.mirrors`, `update.proxy`, `update.proxy-credentials-file`, `update.attempts`, `update.connect-timeout`, `update.receive-timeout`, `update.disk-space`; `update.download-time` arrives in build step 1.
+   - **Settings:** `update.mirrors`, `update.proxy`, `update.attempts`, `update.connect-timeout`, `update.receive-timeout`, `update.disk-space`; `update.download-time` arrives in build step 1.
    - **Checked by:**
-     - a mirror served on loopback by the test that serves an older version, a tampered file, an unsigned file, a too-old set to an empty folder, an old database under a relabelled header and version answer, a body without end, a stall, an oversized head, a redirect from HTTPS to HTTP, and a retry-later answer, each leaving the current generation in use;
+     - a mirror served on loopback by the test that serves an older version, a tampered file, an unsigned file, a too-old set to an empty folder, an old database under a relabelled header and version answer, a body without end, a stall, an oversized head, a redirect from HTTPS to HTTP, and a retry-later answer, each leaving the current generation in use, and refused mirrors passed over for a later one that serves the update, with a warning naming each;
      - a proxy with credentials over plain HTTP to a remote address, refused at start;
      - a fuzz target over the part's reading of a mirror's version answer.
+
+   Built. HTTPS is verified against the system's certificate authority bundle, or the one `SSL_CERT_FILE` names. A retry-later answer without a time keeps the mirror away for an hour, and no wait is kept, or read back, longer than a day from now. A mirror that serves none of the listed databases has failed, so the next one is asked. The version answer only decides what to take: a mirror is asked for a whole database whenever the version it states differs from the current generation's, and the database is then verified as from a folder.
 5. **Incremental patches.**
    - **Before anything else,** confirm on a real official patch, recorded in the study folder, whether patches keep the signed index of a database's contents, so that a patched database can be verified before it is used.
      - **If they do:** the format part applies its format's patches and verifies the signed index before it reads anything else of the result. The index lies inside the compressed archive, so the archive is decompressed, and its member headers parsed, only as far as the index: bounded by `update.download-size` of output and `update.download-time`, fuzzed, and run in the confined compiler child once the process gate exists. The index's signature is checked, and only then is any other member read, each checked against the index before it is used. That decompression is the one exception to "verified before parsed", stated there in PRODUCT.md. The whole database is fetched when a patch is missing, fails or is too far behind.

@@ -24,18 +24,35 @@ pub enum Trust {
     NotTrusted,
 }
 
-#[inline(never)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WholeObjectDigestNeeds {
+    pub detection_and_trust: DigestNeed,
+    pub trust: DigestNeed,
+}
+
 pub fn whole_object_digest_need(
     image: &Image<'_>,
     size: u64,
     settings: HashSettings<'_>,
 ) -> Result<DigestNeed, ImageError> {
+    Ok(whole_object_digest_needs(image, size, settings)?.detection_and_trust)
+}
+
+#[inline(never)]
+pub fn whole_object_digest_needs(
+    image: &Image<'_>,
+    size: u64,
+    settings: HashSettings<'_>,
+) -> Result<WholeObjectDigestNeeds, ImageError> {
     let detection = partitions(image, HashPurpose::WholeObjectDetection, settings)?;
     if detection.is_empty() {
-        return Ok(DigestNeed::default());
+        return Ok(WholeObjectDigestNeeds::default());
     }
     let trust = partitions(image, HashPurpose::WholeObjectTrust, settings)?;
-    Ok(need_at(size, detection.iter().chain(&trust)))
+    Ok(WholeObjectDigestNeeds {
+        detection_and_trust: need_at(size, detection.iter().chain(&trust)),
+        trust: need_at(size, trust.iter()),
+    })
 }
 
 pub fn whole_object_trust_digest_need(

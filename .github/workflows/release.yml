@@ -16,6 +16,7 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+      actions: read # lists the workflow artifacts, to refuse a release while a fuzzing crash input is downloadable
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -41,6 +42,8 @@ jobs:
           require_tagged_version debar crates/interfaces/Cargo.toml "the debar library"
           exit "$mismatched"
       - run: ./in-toolchain cargo xtask release-check
+        env:
+          GH_TOKEN: ${{ github.token }}
 
   check:
     name: cargo xtask check (${{ matrix.runner }})
