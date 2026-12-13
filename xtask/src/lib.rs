@@ -18,6 +18,7 @@ pub mod github_responses;
 pub mod issue_brief;
 pub mod layers;
 pub mod lint_tables;
+pub mod published_crash_inputs;
 pub mod pull_request_size;
 pub mod reference_mentions;
 pub mod requirements;
