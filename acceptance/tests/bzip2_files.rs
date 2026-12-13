@@ -110,7 +110,14 @@ fn the_scan_speed_bzip2_slice_holds_a_file_decoding_past_the_room_a_scan_holds_f
 
 fn marked_text(length: usize, line: &[u8]) -> Vec<u8> {
     let mut text = b"MARK ".to_vec();
-    text.extend(line.iter().cycle().take(length - text.len() - 12));
+    let body_end = length - 12;
+    let mut number = 0u32;
+    while text.len() < body_end {
+        text.extend_from_slice(format!("{number} ").as_bytes());
+        text.extend_from_slice(line);
+        number += 1;
+    }
+    text.truncate(body_end);
     text.extend_from_slice(b"LAST1234BYTE");
     text
 }
