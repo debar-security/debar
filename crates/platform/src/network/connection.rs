@@ -161,6 +161,8 @@ impl Connection {
         match self.stream.read(&mut chunk) {
             Ok(0) => Ok(Received::Ended),
             Ok(count) => {
+                self.received.drain(..self.consumed);
+                self.consumed = 0;
                 self.received
                     .extend_from_slice(chunk.get(..count).unwrap_or_default());
                 Ok(Received::More)
@@ -428,6 +430,58 @@ mod tests {
             std::thread::yield_now();
         }
         assert!(resolve_with(&SLOTS, "answered.example", patient, || Ok(Vec::new())).is_ok());
+    }
+
+    struct ScriptedReads {
+        reads: std::vec::IntoIter<Vec<u8>>,
+    }
+
+    impl Read for ScriptedReads {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            let Some(next) = self.reads.next() else {
+                return Ok(0);
+            };
+            buffer[..next.len()].copy_from_slice(&next);
+            Ok(next.len())
+        }
+    }
+
+    impl Write for ScriptedReads {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn the_receive_buffer_holds_only_what_is_unread_and_one_receive_chunk() {
+        let chunk_count = 20_000;
+        let mut reads = vec![b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\na".to_vec()];
+        reads.extend((1..chunk_count).map(|_| b"\r\n0123456789\r\na".to_vec()));
+        reads.push(b"\r\n0123456789\r\n0\r\n\r\n".to_vec());
+        let mut connection = Connection {
+            stream: Box::new(ScriptedReads {
+                reads: reads.into_iter(),
+            }),
+            received: Vec::new(),
+            consumed: 0,
+        };
+        let mut budget = super::super::DownloadBudget::new(u64::MAX, Duration::from_secs(600));
+
+        let head = connection.receive_head().unwrap();
+        let body = super::super::body::receive_body(
+            &mut connection,
+            &head,
+            &super::super::body::Taken::Whole,
+            &mut budget,
+        )
+        .unwrap();
+
+        assert_eq!(body.len(), chunk_count * 10);
+        assert!(connection.received.capacity() <= 2 * (LARGEST_RESPONSE_HEAD + RECEIVE_CHUNK));
     }
 
     fn pace(receive_timeout_seconds: u64) -> Pace {
