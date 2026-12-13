@@ -2,24 +2,21 @@
 #![allow(clippy::unwrap_used)]
 
 use xtask::semantic_version::{
-    LibraryVersion, NoBaseline, ReleaseCheck, Revisions, VersionLowered, release_check,
-    semantic_version_baseline,
+    LibraryVersion, PublishedRelease, ReleaseCheck, VersionLowered, last_release, release_check,
 };
 
 fn version(written: &str) -> LibraryVersion {
     LibraryVersion::parse(written).unwrap()
 }
 
-fn revisions(
-    main: Option<&str>,
-    merge_base: Option<&str>,
-    first_parent: Option<&str>,
-) -> Revisions {
-    Revisions {
-        head: "head".to_owned(),
-        main: main.map(str::to_owned),
-        merge_base: merge_base.map(str::to_owned),
-        first_parent: first_parent.map(str::to_owned),
+fn tags(names: &[&str]) -> Vec<String> {
+    names.iter().map(|name| (*name).to_owned()).collect()
+}
+
+fn published(tag: &str, written: &str) -> PublishedRelease {
+    PublishedRelease {
+        tag: tag.to_owned(),
+        version: version(written),
     }
 }
 
@@ -74,33 +71,35 @@ fn a_version_that_is_not_plain_is_refused() {
 }
 
 #[test]
-fn a_branch_is_checked_against_where_it_left_main() {
+fn a_change_is_checked_against_the_newest_release_it_descends_from() {
     assert_eq!(
-        semantic_version_baseline(revisions(Some("main"), Some("base"), Some("parent"))),
-        Ok("base".to_owned())
+        last_release(&tags(&["v0.1.0", "v0.10.0", "v0.9.0"]), &[]),
+        Some(published("v0.10.0", "0.10.0"))
     );
 }
 
 #[test]
-fn main_itself_is_checked_against_its_first_parent() {
+fn before_anything_is_published_there_is_nothing_to_compare_with() {
+    assert_eq!(last_release(&[], &[]), None);
+}
+
+#[test]
+fn a_release_is_checked_against_the_release_before_it() {
     assert_eq!(
-        semantic_version_baseline(revisions(Some("head"), Some("head"), Some("parent"))),
-        Ok("parent".to_owned())
-    );
-    assert_eq!(
-        semantic_version_baseline(revisions(Some("head"), Some("head"), None)),
-        Err(NoBaseline::FirstParentMissing)
+        last_release(&tags(&["v0.1.0", "v0.2.0"]), &tags(&["v0.2.0"])),
+        Some(published("v0.1.0", "0.1.0"))
     );
 }
 
 #[test]
-fn without_main_or_a_merge_base_the_check_fails_instead_of_using_the_last_commit() {
+fn the_first_release_has_no_release_before_it() {
+    assert_eq!(last_release(&tags(&["v0.1.0"]), &tags(&["v0.1.0"])), None);
+}
+
+#[test]
+fn a_tag_that_names_no_plain_version_is_not_a_release() {
     assert_eq!(
-        semantic_version_baseline(revisions(None, None, Some("parent"))),
-        Err(NoBaseline::MainMissing)
-    );
-    assert_eq!(
-        semantic_version_baseline(revisions(Some("main"), None, Some("parent"))),
-        Err(NoBaseline::NoMergeBase)
+        last_release(&tags(&["v0.1.0", "v0.2.0-rc.1", "vendor", "v"]), &[]),
+        Some(published("v0.1.0", "0.1.0"))
     );
 }
