@@ -158,6 +158,13 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: Not built yet. [#263](https://github.com/debar-security/debar/issues/263) is where it is decided which of them to build.
 - **Status**: Not yet. [#263](https://github.com/debar-security/debar/issues/263).
 
+## Xz blocks with a filter Debar does not read
+
+- **What**: An xz block whose filters are not Delta or the x86, PowerPC, IA-64, ARM, ARM-Thumb and SPARC branch filters followed by LZMA2 as the last filter. That leaves out any other filter, such as the ARM64 and RISC-V branch filters, a chain whose last filter is not LZMA2, and properties a filter does not accept.
+- **What Debar does instead**: The block is damage at its header, and the stream stops there. What earlier blocks decoded is scanned only when the block before it ended in the same 262,144 bytes of the file. The scan names `damaged-structure` among the limits reached, and with nothing detected is reported not wholly scanned (`specs/compressed-files.lazyspec.md`).
+- **Why**: Not built yet.
+- **Status**: Not yet.
+
 ## PDF decryption
 
 - **What**: The strings and streams of an encrypted PDF, including one that opens with an empty user password.
@@ -239,8 +246,8 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 - **What**: Decoding an image to compute the fuzzy hash that some signatures test.
 - **What Debar does instead**: The image is matched as its encoded bytes; signatures that test an image hash cannot match. An otherwise complete scan with nothing detected reports the file nothing found, not not wholly scanned: open work, [#325](https://github.com/debar-security/debar/issues/325).
-- **Why**: Not built yet. No piece or issue builds it.
-- **Status**: Not yet. No issue.
+- **Why**: Not built yet. Designed in `architecture-overview/image-fuzzy-hash.md`, built under [#325](https://github.com/debar-security/debar/issues/325).
+- **Status**: Not yet. [#325](https://github.com/debar-security/debar/issues/325).
 
 ## Signature programs
 
