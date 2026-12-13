@@ -98,6 +98,14 @@ impl<'o> Object<'o> {
     }
 
     #[must_use]
+    pub fn is_held_by_debar(&self) -> bool {
+        match self.source {
+            Source::Positional | Source::Kept => true,
+            Source::ScannedInput | Source::Regenerated => false,
+        }
+    }
+
+    #[must_use]
     pub fn is_regenerated(&self) -> bool {
         self.source == Source::Regenerated
     }

@@ -105,9 +105,19 @@ impl fmt::Display for InputError {
                 "the scanned file changed while it was scanned: its {} is not what it was when it was opened",
                 part.name()
             ),
-            Self::ChangedWhileScanned(FileChange::ContentDiffers { offset, length }) => write!(
+            Self::ChangedWhileScanned(FileChange::ContentDiffers {
+                offset: Some(offset),
+                length,
+            }) => write!(
                 formatter,
                 "the scanned file changed while it was scanned: the {length} bytes at {offset} read again differ from when they were scanned"
+            ),
+            Self::ChangedWhileScanned(FileChange::ContentDiffers {
+                offset: None,
+                length,
+            }) => write!(
+                formatter,
+                "the scanned file changed while it was scanned: the {length} bytes of a part regenerated from it, read again, differ from when they were scanned"
             ),
             Self::StateUnreadable { reason } => write!(
                 formatter,
@@ -147,7 +157,7 @@ pub enum FileChange {
     },
     StateDiffers(PartOfTheFileState),
     ContentDiffers {
-        offset: u64,
+        offset: Option<u64>,
         length: u64,
     },
 }

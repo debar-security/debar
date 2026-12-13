@@ -43,6 +43,7 @@ pub const KEPT: u8 = b'K';
 pub const KEPT_BEYOND_THE_REFERENCE: u8 = b'L';
 pub const DECODED: u8 = b'D';
 pub const STORED: u8 = b'S';
+pub const STREAMED: u8 = b's';
 pub const BEYOND_THE_REFERENCE: u8 = b'O';
 pub const READ_BEYOND_THE_REFERENCE: u8 = b'X';
 pub const MOST_READS_BEYOND_THE_REFERENCE: u64 = 16;
@@ -344,13 +345,10 @@ impl<'o> Records<'o> {
                 }
                 REPEATED => self.repeated(record_at, context)?,
                 STORED => {
-                    let length = self.number()?;
-                    let offset = self.at;
-                    self.at = offset
-                        .checked_add(length)
-                        .ok_or(ModuleError::Damaged { at: record_at })?;
+                    let (offset, length) = self.stored_span(record_at)?;
                     self.part(PartBytes::Window { offset, length }, None)
                 }
+                STREAMED => self.streamed(record_at)?,
                 BEYOND_THE_REFERENCE => self.found_beyond_the_reference(record_at)?,
                 READ_BEYOND_THE_REFERENCE => {
                     self.read_beyond_the_reference(context)?;
@@ -463,6 +461,24 @@ impl<'o> Records<'o> {
                 found_by: FoundBy::DebarAlone,
             },
         }))
+    }
+
+    fn stored_span(&mut self, record_at: u64) -> Result<(u64, u64), ModuleError> {
+        let length = self.number()?;
+        let offset = self.at;
+        self.at = offset
+            .checked_add(length)
+            .ok_or(ModuleError::Damaged { at: record_at })?;
+        Ok((offset, length))
+    }
+
+    fn streamed(&mut self, record_at: u64) -> Result<ModuleOutput<'o>, ModuleError> {
+        let (offset, length) = self.stored_span(record_at)?;
+        let stream = self
+            .object
+            .window(offset, length)
+            .ok_or(ModuleError::Damaged { at: record_at })?;
+        Ok(PartBytes::Regenerable(Box::new(stream)).into_part(None))
     }
 
     fn regenerated(
@@ -1347,6 +1363,12 @@ impl ContainerWriter {
     #[must_use]
     pub fn stored(mut self, bytes: &[u8]) -> Self {
         self.bytes.push(STORED);
+        self.number(bytes.length()).raw(bytes)
+    }
+
+    #[must_use]
+    pub fn streamed(mut self, bytes: &[u8]) -> Self {
+        self.bytes.push(STREAMED);
         self.number(bytes.length()).raw(bytes)
     }
 

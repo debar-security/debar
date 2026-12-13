@@ -334,3 +334,161 @@ fn a_change_seen_after_another_failure_is_reported_when_nothing_was_detected() {
         );
     }
 }
+
+const LENGTH_OF_A_READ: usize = 128 * 1024;
+
+struct CutShortAfterItsFirstRead<'b> {
+    bytes: &'b [u8],
+    cut_short: Cell<bool>,
+}
+
+impl ObjectBytes for CutShortAfterItsFirstRead<'_> {
+    fn length(&self) -> u64 {
+        ObjectBytes::length(self.bytes)
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        let end = offset + u64::try_from(into.len()).unwrap();
+        if end > u64::try_from(LENGTH_OF_A_READ).unwrap() {
+            self.cut_short.set(true);
+            return Err(InputError::ChangedWhileScanned(
+                FileChange::EndedBeforeItsLength {
+                    length_when_opened: self.length(),
+                    ended_at: u64::try_from(LENGTH_OF_A_READ).unwrap(),
+                },
+            ));
+        }
+        self.bytes.read_at(offset, into)
+    }
+
+    fn unchanged_since_opened(&self) -> Result<(), InputError> {
+        if self.cut_short.get() {
+            return Err(InputError::ChangedWhileScanned(FileChange::StateDiffers(
+                PartOfTheFileState::Size,
+            )));
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn a_first_match_found_before_the_file_was_cut_short_is_still_reported() {
+    let mut bytes = DETECTED_BODY.to_vec();
+    bytes.resize(3 * LENGTH_OF_A_READ, b'x');
+    let mut builder = signed_test_container_image_builder().unwrap();
+    add_body(&mut builder, DETECTION, DETECTED_BODY).unwrap();
+    builder
+        .add_hash_signature(&HashSignature {
+            purpose: HashPurpose::WholeObjectTrust,
+            category: Category::Malware,
+            size: HashedSize::Exactly(u32::try_from(bytes.len()).unwrap()),
+            digest: sha256_of(b"a different object of the same size"),
+            name: "Test.Trusted",
+            indicator: Indicator::Strong,
+        })
+        .unwrap();
+    let image = builder.finish().unwrap();
+    let image = Image::open(&image).unwrap();
+
+    let report = scan_with_modules(
+        &image,
+        &CutShortAfterItsFirstRead {
+            bytes: &bytes,
+            cut_short: Cell::new(false),
+        },
+        &ScanSettings {
+            matching: Matching::FirstMatch,
+            ..ScanSettings::default()
+        },
+        FormatModules::new(MODULES),
+        &mut Unobserved,
+    );
+
+    assert!(
+        failed_as_changed(&report),
+        "{REQUIREMENT}: {:?}",
+        report.completion
+    );
+    assert_eq!(report.verdict, Verdict::StrongIndicator, "{REQUIREMENT}");
+    assert_eq!(reported_names(&report), vec![DETECTION], "{REQUIREMENT}");
+}
+
+fn scanned_detecting_and_trusting_by_hash(trusted: &[u8], file: &dyn ObjectBytes) -> ScanReport {
+    let mut builder = signed_test_container_image_builder().unwrap();
+    for (purpose, name) in [
+        (HashPurpose::WholeObjectDetection, DETECTION),
+        (HashPurpose::WholeObjectTrust, "Test.Trusted"),
+    ] {
+        builder
+            .add_hash_signature(&HashSignature {
+                purpose,
+                category: Category::Malware,
+                size: HashedSize::Exactly(u32::try_from(trusted.len()).unwrap()),
+                digest: sha256_of(trusted),
+                name,
+                indicator: Indicator::Strong,
+            })
+            .unwrap();
+    }
+    let image = builder.finish().unwrap();
+    let image = Image::open(&image).unwrap();
+    scan_with_modules(
+        &image,
+        file,
+        &ScanSettings {
+            matching: Matching::EveryMatch,
+            ..ScanSettings::default()
+        },
+        FormatModules::new(MODULES),
+        &mut Unobserved,
+    )
+}
+
+#[test]
+fn a_trusted_stream_regenerated_from_the_file_that_differs_when_read_again_fails_the_scan() {
+    let stream = b"\x00\x00\x00\x00a stream its hash detects and trusts".to_vec();
+    let bytes = ContainerWriter::new().streamed(&stream).end().finish();
+    let stream_at = bytes
+        .windows(stream.len())
+        .position(|window| window == stream.as_slice())
+        .unwrap();
+    let mut different = bytes.clone();
+    different[stream_at] ^= 0xff;
+
+    let same = scanned_detecting_and_trusting_by_hash(
+        &stream,
+        &ReadAgainDifferently {
+            bytes: &bytes,
+            read_again: &bytes,
+        },
+    );
+    let differing = scanned_detecting_and_trusting_by_hash(
+        &stream,
+        &ReadAgainDifferently {
+            bytes: &bytes,
+            read_again: &different,
+        },
+    );
+
+    assert_eq!(same.verdict, Verdict::NothingFound, "{REQUIREMENT}");
+    assert!(
+        matches!(same.completion, Completion::Complete),
+        "{REQUIREMENT}: {:?}",
+        same.completion
+    );
+    assert!(
+        matches!(
+            differing.completion,
+            Completion::Incomplete(ScanFailure::Input(InputError::ChangedWhileScanned(
+                FileChange::ContentDiffers { .. }
+            )))
+        ),
+        "{REQUIREMENT}: {:?}",
+        differing.completion
+    );
+    assert!(
+        !matches!(differing.verdict, Verdict::Trusted | Verdict::NothingFound),
+        "{REQUIREMENT}: {:?}",
+        differing.verdict
+    );
+}

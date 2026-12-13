@@ -20,6 +20,14 @@ pub(crate) struct DigestsWhileRead {
     pub(crate) past_the_patterns: DigestNeed,
 }
 
+pub(crate) enum OwnBytesEnd {
+    Matched(OwnBytesMatched),
+    ScannedFileUnconfirmed {
+        found_before: PatternOutcomes,
+        failure: ScanFailure,
+    },
+}
+
 pub(crate) struct OwnBytesMatched {
     pub(crate) outcomes: PatternOutcomes,
     pub(crate) digests_while_read: Option<ObjectDigests>,
@@ -32,7 +40,7 @@ pub(crate) fn match_own_bytes(
     digests: DigestsWhileRead,
     matched_before: &MatchedGroups,
     work: &mut WorkMeter,
-) -> Result<OwnBytesMatched, ScanFailure> {
+) -> Result<OwnBytesEnd, ScanFailure> {
     let kind = request.selection.kind();
     let layout_work = work.clone();
     let mut scan = PatternScan::reusing_with_layout_for(
@@ -58,9 +66,15 @@ pub(crate) fn match_own_bytes(
             let read_through = match fed {
                 Fed::ReadThrough(read_through) if !work.ran_out() => read_through,
                 Fed::ReadThrough(_) | Fed::OutOfWork => {
-                    return Ok(OwnBytesMatched {
+                    return Ok(OwnBytesEnd::Matched(OwnBytesMatched {
                         outcomes: scan.cut_short()?,
                         digests_while_read,
+                    }));
+                }
+                Fed::ScannedFileUnconfirmed(failure) => {
+                    return Ok(OwnBytesEnd::ScannedFileUnconfirmed {
+                        found_before: scan.cut_short()?,
+                        failure,
                     });
                 }
             };
@@ -72,10 +86,10 @@ pub(crate) fn match_own_bytes(
         }
         match scan.finish()? {
             ScanEnd::Complete(outcomes) => {
-                return Ok(OwnBytesMatched {
+                return Ok(OwnBytesEnd::Matched(OwnBytesMatched {
                     outcomes,
                     digests_while_read,
-                });
+                }));
             }
             ScanEnd::SecondPassNeeded(second) => scan = *second,
             ScanEnd::WholeObjectNeeded(waiting) => {
@@ -88,10 +102,10 @@ pub(crate) fn match_own_bytes(
                         outcomes
                     }
                 };
-                return Ok(OwnBytesMatched {
+                return Ok(OwnBytesEnd::Matched(OwnBytesMatched {
                     outcomes,
                     digests_while_read,
-                });
+                }));
             }
         }
     }
@@ -100,6 +114,16 @@ pub(crate) fn match_own_bytes(
 enum Fed {
     ReadThrough(ReadThrough),
     OutOfWork,
+    ScannedFileUnconfirmed(ScanFailure),
+}
+
+fn fed_until_the_read_failed(error: InputError) -> Result<Fed, ScanFailure> {
+    let failure = ScanFailure::from(error);
+    if failure.leaves_the_scanned_file_unconfirmed() {
+        Ok(Fed::ScannedFileUnconfirmed(failure))
+    } else {
+        Err(failure)
+    }
 }
 
 fn feed_the_object(
@@ -149,7 +173,7 @@ fn feed_the_object(
     let read_through = match read_through {
         Ok(read_through) => read_through,
         Err(InputError::WorkSpent) => return Ok(Fed::OutOfWork),
-        Err(error) => return Err(error.into()),
+        Err(error) => return fed_until_the_read_failed(error),
     };
     if let Some(error) = refused {
         return Err(error.into());
@@ -164,8 +188,10 @@ fn feed_the_object(
             && !digested_past_the_patterns.is_empty()
         {
             digesting.keep_only(digested_past_the_patterns);
-            if digested_to_the_end(bytes, offset, digesting, work)? {
-                return Ok(Fed::ReadThrough(ReadThrough::ToTheEnd));
+            match digested_to_the_end(bytes, offset, digesting, work) {
+                Ok(true) => return Ok(Fed::ReadThrough(ReadThrough::ToTheEnd)),
+                Ok(false) => {}
+                Err(error) => return fed_until_the_read_failed(error),
             }
         }
     }

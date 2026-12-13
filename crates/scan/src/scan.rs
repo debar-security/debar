@@ -41,7 +41,7 @@ use crate::not_scanned::{
     left_unscanned_by,
 };
 use crate::object_bytes::{ObjectBytes, digests_of};
-use crate::own_bytes::{DigestsWhileRead, match_own_bytes};
+use crate::own_bytes::{DigestsWhileRead, OwnBytesEnd, match_own_bytes};
 use crate::program_runs::{ReadThroughAWindow, RunAllowance, TriggerFactsHeld, run_allowance};
 use crate::report::{
     Completion, FailureOfTheTableExamination, LayerId, LimitEvent, MadeOrder, ObjectFact,
@@ -2654,7 +2654,13 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 reads,
             });
         }
-        let matched = matched?;
+        let matched = match matched? {
+            OwnBytesEnd::Matched(matched) => matched,
+            OwnBytesEnd::ScannedFileUnconfirmed {
+                found_before,
+                failure,
+            } => return self.unconfirmed_after_matching(found_before.detections, failure),
+        };
         if matched.outcomes.regular_expressions_skipped {
             self.limit_reached_silently(Limit::LargestRegularExpressionObject);
         }
@@ -2826,6 +2832,19 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             self.limit_reached_silently(Limit::IconGroupEntries);
         }
         Ok(measured.icons)
+    }
+
+    fn unconfirmed_after_matching(
+        &mut self,
+        found_before: Vec<PatternDetection>,
+        failure: ScanFailure,
+    ) -> Result<PassEnd, ScanFailure> {
+        for detection in found_before {
+            if self.alert(detection.name, detection.indicator)? == Flow::Abort {
+                break;
+            }
+        }
+        Err(failure)
     }
 
     fn stopped_by_the_scan_time_limit(
@@ -3030,7 +3049,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let Some(layer) = self.layers.each_from_the_current_up().nth(levels_up) else {
             return Ok(());
         };
-        if layer.bytes.offset_in_the_scanned_file().is_none()
+        if layer.bytes.is_held_by_debar()
             || self
                 .hash_trust_granted
                 .iter()
@@ -3058,7 +3077,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             if !digests.agree_with(&granted.digests, granted.need) {
                 return Err(InputError::ChangedWhileScanned(
                     FileChange::ContentDiffers {
-                        offset: granted.bytes.offset_in_the_scanned_file().unwrap_or(0),
+                        offset: granted.bytes.offset_in_the_scanned_file(),
                         length: granted.bytes.length(),
                     },
                 ));
