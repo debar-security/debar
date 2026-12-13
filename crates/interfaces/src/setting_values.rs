@@ -3,6 +3,7 @@ use std::num::NonZeroUsize;
 use std::path::PathBuf;
 
 use debar_image::{CivilTime, SecondsSinceTheEpoch};
+use debar_platform::network::WebAddress;
 use debar_scan::{DeepestLevel, SpillSpace, ValidityMoment};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,6 +44,7 @@ impl Level {
 pub enum Kind {
     Size { default: Amount },
     Duration { default: Amount },
+    DurationFromOne { default: Amount },
     BoundedDuration { default: u64 },
     DurationOfAtLeast { default: Amount, least: u64 },
     Count { unit: &'static str, default: Amount },
@@ -60,6 +62,16 @@ pub enum Kind {
     OptionalDirectory,
     Versions,
     Moment,
+    WebAddresses,
+    OptionalWebAddress,
+    DiskSpace,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiskSpace {
+    Reckoned,
+    Bounded(u64),
+    Unbounded,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,6 +87,9 @@ pub enum Value {
     Absent,
     Versions(Vec<(String, u32)>),
     Moment(ValidityMoment),
+    WebAddresses(Vec<WebAddress>),
+    WebAddress(WebAddress),
+    DiskSpace(DiskSpace),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -163,6 +178,7 @@ impl Kind {
             | Self::Count { default, .. }
             | Self::CountFromOne { default, .. }
             | Self::Duration { default }
+            | Self::DurationFromOne { default }
             | Self::DurationOfAtLeast { default, .. } => Value::Amount(default),
             Self::BoundedCount { default, .. } | Self::BoundedCountFromOne { default, .. } => {
                 Value::Count(default)
@@ -177,18 +193,23 @@ impl Kind {
             Self::Directory { default } | Self::File { default } => {
                 Value::Path(PathBuf::from(default))
             }
-            Self::OptionalDirectory => Value::Absent,
+            Self::OptionalDirectory | Self::OptionalWebAddress => Value::Absent,
             Self::SpillSpace => Value::SpillSpace(SpillSpace::OneScansWorstCase),
             Self::Versions => Value::Versions(Vec::new()),
             Self::Moment => Value::Moment(ValidityMoment::ScanTime),
+            Self::WebAddresses => Value::WebAddresses(Vec::new()),
+            Self::DiskSpace => Value::DiskSpace(DiskSpace::Reckoned),
         }
     }
 
     #[must_use]
     pub const fn type_name(self) -> &'static str {
         match self {
-            Self::Size { .. } | Self::BoundedSize { .. } | Self::SpillSpace => "size",
+            Self::Size { .. } | Self::BoundedSize { .. } | Self::SpillSpace | Self::DiskSpace => {
+                "size"
+            }
             Self::Duration { .. }
+            | Self::DurationFromOne { .. }
             | Self::BoundedDuration { .. }
             | Self::DurationOfAtLeast { .. } => "duration",
             Self::Count { .. }
@@ -203,6 +224,7 @@ impl Kind {
             Self::File { .. } => "file",
             Self::Versions => "versions",
             Self::Moment => "moment",
+            Self::WebAddresses | Self::OptionalWebAddress => "web address",
         }
     }
 
@@ -215,7 +237,11 @@ impl Kind {
             Self::SpillSpace => {
                 "bytes, written with B, KiB, MiB, GiB or TiB, or auto for one scan's worst case"
             }
+            Self::DiskSpace => {
+                "bytes, written with B, KiB, MiB, GiB or TiB, or auto for the downloads' sizes plus one image"
+            }
             Self::Duration { .. }
+            | Self::DurationFromOne { .. }
             | Self::BoundedDuration { .. }
             | Self::DurationOfAtLeast { .. } => "time, written with ms, s or min",
             Self::Count { unit, .. }
@@ -232,9 +258,14 @@ impl Kind {
             Self::Moment => {
                 "scan-time for the moment each scan runs, databases for the newest build time the loaded signed databases record, or a moment in RFC 3339, such as 2026-12-06T00:00:00Z, or seconds since 1970-01-01T00:00:00Z"
             }
+            Self::WebAddresses => {
+                "none, http:// or https:// addresses separated by commas, or none"
+            }
+            Self::OptionalWebAddress => "none, an http:// or https:// address, or none",
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     pub fn parse(self, text: &str) -> Result<Value, ValueNotTaken> {
         let not_of_its_kind = || ValueNotTaken::NotOfItsKind {
             expected: self.expected(),
@@ -249,6 +280,16 @@ impl Kind {
                     Number::Read(amount) => Ok(Value::Amount(Amount::Bounded(amount))),
                     Number::TooLarge => Err(too_large(self.written(Value::Count(u64::MAX)).bare())),
                     Number::Unreadable => Err(not_of_its_kind()),
+                }
+            }
+            Self::DurationFromOne { .. } => {
+                if text == UNBOUNDED {
+                    return Ok(Value::Amount(Amount::Unbounded));
+                }
+                match number_with_units(text, self.units()) {
+                    Number::Read(0) | Number::Unreadable => Err(not_of_its_kind()),
+                    Number::Read(amount) => Ok(Value::Amount(Amount::Bounded(amount))),
+                    Number::TooLarge => Err(too_large(self.written(Value::Count(u64::MAX)).bare())),
                 }
             }
             Self::SpillSpace => self.spill_space(text),
@@ -320,6 +361,18 @@ impl Kind {
                     .map(Value::Path)
                     .ok_or_else(not_of_its_kind)
             }
+            Self::WebAddresses => web_addresses(text)
+                .map(Value::WebAddresses)
+                .ok_or_else(not_of_its_kind),
+            Self::OptionalWebAddress => {
+                if text == NONE {
+                    return Ok(Value::Absent);
+                }
+                WebAddress::parse(text)
+                    .map(Value::WebAddress)
+                    .map_err(|_| not_of_its_kind())
+            }
+            Self::DiskSpace => self.disk_space(text),
             Self::Versions => versions(text)
                 .map(Value::Versions)
                 .ok_or_else(not_of_its_kind),
@@ -390,10 +443,30 @@ impl Kind {
         }
     }
 
+    fn disk_space(self, text: &str) -> Result<Value, ValueNotTaken> {
+        match text {
+            AUTO => return Ok(Value::DiskSpace(DiskSpace::Reckoned)),
+            UNBOUNDED => return Ok(Value::DiskSpace(DiskSpace::Unbounded)),
+            _ => {}
+        }
+        match number_with_units(text, &SIZE_UNITS) {
+            Number::Read(space) => Ok(Value::DiskSpace(DiskSpace::Bounded(space))),
+            Number::TooLarge => Err(ValueNotTaken::TooLarge {
+                largest: self.written(Value::Count(u64::MAX)).bare(),
+            }),
+            Number::Unreadable => Err(ValueNotTaken::NotOfItsKind {
+                expected: self.expected(),
+            }),
+        }
+    }
+
     const fn units(self) -> &'static [(&'static str, u64)] {
         match self {
-            Self::Size { .. } | Self::BoundedSize { .. } | Self::SpillSpace => &SIZE_UNITS,
+            Self::Size { .. } | Self::BoundedSize { .. } | Self::SpillSpace | Self::DiskSpace => {
+                &SIZE_UNITS
+            }
             Self::Duration { .. }
+            | Self::DurationFromOne { .. }
             | Self::BoundedDuration { .. }
             | Self::DurationOfAtLeast { .. } => &DURATION_UNITS,
             Self::Count { .. }
@@ -408,7 +481,9 @@ impl Kind {
             | Self::File { .. }
             | Self::OptionalDirectory
             | Self::Versions
-            | Self::Moment => &NO_UNIT,
+            | Self::Moment
+            | Self::WebAddresses
+            | Self::OptionalWebAddress => &NO_UNIT,
         }
     }
 
@@ -419,6 +494,9 @@ impl Kind {
             }
             Self::Duration { .. } => {
                 format!("a whole number followed by ms, s or min, or {UNBOUNDED}")
+            }
+            Self::DurationFromOne { .. } => {
+                format!("a whole number of at least 1 followed by ms, s or min, or {UNBOUNDED}")
             }
             Self::BoundedDuration { .. } => "a whole number followed by ms, s or min".to_owned(),
             Self::DurationOfAtLeast { least, .. } => format!(
@@ -432,7 +510,7 @@ impl Kind {
             Self::BoundedSize { .. } => {
                 "a whole number followed by B, KiB, MiB, GiB or TiB".to_owned()
             }
-            Self::SpillSpace => {
+            Self::SpillSpace | Self::DiskSpace => {
                 format!("a whole number followed by B, KiB, MiB, GiB or TiB, {AUTO} or {UNBOUNDED}")
             }
             Self::Depth { .. } => format!(
@@ -450,7 +528,16 @@ impl Kind {
             Self::Directory { .. } | Self::File { .. } => {
                 "an absolute path, starting with /".to_owned()
             }
-            Self::OptionalDirectory => format!("an absolute path, starting with /, or {NONE}"),
+            Self::OptionalDirectory => {
+                format!("an absolute path, starting with /, or {NONE}")
+            }
+            Self::WebAddresses => format!(
+                "http:// or https:// addresses separated by commas, naming no user or password, or {NONE}"
+            ),
+            Self::OptionalWebAddress => {
+                format!("an http:// or https:// address naming no user or password, or {NONE}")
+            }
+
             Self::Versions => format!(
                 "database:version pairs separated by commas, such as daily:28200,main:63, or {NONE}"
             ),
@@ -468,15 +555,27 @@ impl Kind {
             Value::Depth(level) => u64::from(level.get()),
             Value::Switch(on) => return WrittenValue::Switch(on),
             Value::OutputFormat(format) => return WrittenValue::Text(format.name().to_owned()),
-            Value::Threads(Threads::Auto) => return WrittenValue::Text(AUTO.to_owned()),
+            Value::Threads(Threads::Auto)
+            | Value::SpillSpace(SpillSpace::OneScansWorstCase)
+            | Value::DiskSpace(DiskSpace::Reckoned) => return WrittenValue::Text(AUTO.to_owned()),
             Value::Threads(Threads::Count(count)) => u64::try_from(count.get()).unwrap_or(u64::MAX),
-            Value::SpillSpace(SpillSpace::OneScansWorstCase) => {
-                return WrittenValue::Text(AUTO.to_owned());
-            }
-            Value::SpillSpace(SpillSpace::Unbounded) => {
+            Value::SpillSpace(SpillSpace::Unbounded) | Value::DiskSpace(DiskSpace::Unbounded) => {
                 return WrittenValue::Text(UNBOUNDED.to_owned());
             }
-            Value::SpillSpace(SpillSpace::Bounded(space)) => space,
+            Value::SpillSpace(SpillSpace::Bounded(space))
+            | Value::DiskSpace(DiskSpace::Bounded(space)) => space,
+            Value::WebAddress(address) => return WrittenValue::Text(address.to_string()),
+            Value::WebAddresses(addresses) => {
+                return WrittenValue::Text(if addresses.is_empty() {
+                    NONE.to_owned()
+                } else {
+                    addresses
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(",")
+                });
+            }
             Value::Path(path) => return WrittenValue::Text(path.display().to_string()),
             Value::Absent => return WrittenValue::Text(NONE.to_owned()),
             Value::Versions(versions) => {
@@ -504,7 +603,9 @@ impl Kind {
             Self::Size { .. }
             | Self::BoundedSize { .. }
             | Self::SpillSpace
+            | Self::DiskSpace
             | Self::Duration { .. }
+            | Self::DurationFromOne { .. }
             | Self::BoundedDuration { .. }
             | Self::DurationOfAtLeast { .. } => {
                 WrittenValue::Text(with_largest_whole_unit(amount, self.units()))
@@ -521,7 +622,9 @@ impl Kind {
             | Self::File { .. }
             | Self::OptionalDirectory
             | Self::Versions
-            | Self::Moment => WrittenValue::Number(amount),
+            | Self::Moment
+            | Self::WebAddresses
+            | Self::OptionalWebAddress => WrittenValue::Number(amount),
         }
     }
 }
@@ -708,6 +811,15 @@ fn absolute_path(text: &str) -> Option<PathBuf> {
     (text.starts_with('/') && !text.contains('\0')).then(|| PathBuf::from(text))
 }
 
+fn web_addresses(text: &str) -> Option<Vec<WebAddress>> {
+    if text == NONE {
+        return Some(Vec::new());
+    }
+    text.split(',')
+        .map(|address| WebAddress::parse(address.trim()).ok())
+        .collect()
+}
+
 fn versions(text: &str) -> Option<Vec<(String, u32)>> {
     if text == NONE {
         return Some(Vec::new());
@@ -756,6 +868,20 @@ mod tests {
         Err(ValueNotTaken::TooLarge {
             largest: largest.to_owned(),
         })
+    }
+
+    #[test]
+    fn a_duration_from_one_refuses_no_time_at_all() {
+        let kind = Kind::DurationFromOne {
+            default: Amount::Bounded(1),
+        };
+        for zero in ["0", "0ms", "0s", "0min"] {
+            assert!(
+                matches!(kind.parse(zero), Err(ValueNotTaken::NotOfItsKind { .. })),
+                "{zero}"
+            );
+        }
+        assert_eq!(kind.parse("1ms"), Ok(Value::Amount(Amount::Bounded(1))));
     }
 
     #[test]

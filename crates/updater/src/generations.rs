@@ -648,6 +648,7 @@ mod tests {
             compile_time: Duration::ZERO,
             download_size: 0,
             download_time: Duration::ZERO,
+            disk_space: 0,
             image_size: 0,
             keep_previous,
             shared_image_folder: true,
