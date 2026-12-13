@@ -1168,7 +1168,95 @@ fn a_library_scan_stops_when_its_caller_asks_waiting_or_running() -> Checked<()>
     streams_stopped_as_they_are_read_and_once_read(&scanner, REQUIREMENT)?;
     an_opened_file_stopped_as_it_is_scanned(&scanner, &files, REQUIREMENT)?;
     a_waiting_scan_stopped(&scanner, REQUIREMENT)?;
-    walks_stopped(&scanner, &files, REQUIREMENT)
+    walks_stopped(&scanner, &files, REQUIREMENT)?;
+    let mut two_at_once = NOTHING_BOUNDS_ITS_SCAN;
+    two_at_once[0] = ("threads.scans", "2");
+    let two_at_once = Scanner::new(&opened_image, settings(&two_at_once)?)?;
+    a_walk_that_ended_stopped_while_its_file_waits(&two_at_once, &files, REQUIREMENT)
+}
+
+fn a_walk_that_ended_stopped_while_its_file_waits(
+    scanner: &Scanner,
+    files: &Path,
+    requirement: &str,
+) -> Checked<()> {
+    let ended_walk = files.join("ended-walk");
+    std::fs::create_dir(&ended_walk)?;
+    let walked = ended_walk.join("walked");
+    write_file(&walked, DETECTED)?;
+    let plain = scanner.per_scan_settings(&[])?;
+    let stop = ScanStop::new();
+    let stoppable = scanner.per_scan_settings(&[])?.stopped_by(&stop);
+    let (records, walk_ended) = thread::scope(|scope| -> Checked<_> {
+        let plain = &plain;
+        let mut gates = Vec::new();
+        let mut held = Vec::new();
+        for name in ["held-first", "held-second"] {
+            let (mut stream, gate) = gated_stream();
+            held.push(
+                scope.spawn(move || record(&plain.scan_stream(&mut stream, PathBuf::from(name)))),
+            );
+            gate.reading.recv_timeout(LONGEST_WAIT)?;
+            gates.push(gate);
+        }
+        let walking = scope.spawn(|| {
+            let mut records = Vec::new();
+            let walk_ended = stoppable.scan_paths(
+                vec![ended_walk.clone()],
+                |result, provenance| {
+                    records.push(record(&(result.clone(), provenance.clone())));
+                    Continue::Next
+                },
+                |_, _| {},
+            );
+            (records, walk_ended)
+        });
+        until_waiting(scanner, 1, requirement)?;
+        let started = Instant::now();
+        while held_in_this_process(&ended_walk)? {
+            if started.elapsed() > LONGEST_WAIT {
+                return Err(Failure(format!(
+                    "{requirement}: the walk never ended while its file waited"
+                )));
+            }
+            thread::yield_now();
+        }
+        stop.request(StopReason::ScanWallTime);
+        let walked_and_stopped = walking
+            .join()
+            .map_err(|_| Failure(format!("{requirement}: the walk panicked")))?;
+        for gate in gates {
+            gate.release.send(())?;
+        }
+        for held in held {
+            held.join()
+                .map_err(|_| Failure(format!("{requirement}: a held scan panicked")))??;
+        }
+        Ok(walked_and_stopped)
+    })?;
+    assert_eq!(
+        records.len(),
+        1,
+        "{requirement}: a file stopped while it waited after its walk ended was not reported once"
+    );
+    for stopped in records {
+        let stopped = stopped?;
+        assert_eq!(
+            stopped_kind(&stopped),
+            Some("scan-wall-time"),
+            "{requirement}: a file stopped while it waited after its walk ended: {stopped}"
+        );
+    }
+    assert!(
+        matches!(
+            walk_ended,
+            Err(PathsScanError::StoppedBeforeEveryFileWasScanned(
+                StopReason::ScanWallTime
+            ))
+        ),
+        "{requirement}: a walk that ended before a stop left its file unscanned ended {walk_ended:?}"
+    );
+    Ok(())
 }
 
 fn streams_stopped_as_they_are_read_and_once_read(
@@ -1422,7 +1510,7 @@ fn walks_stopped(scanner: &Scanner, files: &Path, requirement: &str) -> Checked<
     assert!(
         matches!(
             walk_ended,
-            Err(PathsScanError::StoppedBeforeTheWalkEnded(
+            Err(PathsScanError::StoppedBeforeEveryFileWasScanned(
                 StopReason::ShuttingDown
             ))
         ),
@@ -1470,7 +1558,7 @@ fn walks_stopped(scanner: &Scanner, files: &Path, requirement: &str) -> Checked<
     assert!(
         matches!(
             walk_ended,
-            Err(PathsScanError::StoppedBeforeTheWalkEnded(
+            Err(PathsScanError::StoppedBeforeEveryFileWasScanned(
                 StopReason::ScanWallTime
             ))
         ),
