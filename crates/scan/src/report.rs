@@ -257,5 +257,6 @@ pub struct ScanReport {
     pub not_scanned: Vec<ContentNotScanned>,
     pub work_spent: u64,
     pub pages_opened_from_the_spill: u64,
+    pub most_bytes_kept: u64,
     pub most_extra_bytes_held: u64,
 }
