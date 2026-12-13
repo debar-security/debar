@@ -58,15 +58,6 @@ impl Body {
         self.most.is_some_and(|most| self.length() >= most)
     }
 
-    fn has_ended(&self, received: Received) -> Result<bool, NetworkError> {
-        match received {
-            Received::More => Ok(false),
-            Received::Ended => Ok(true),
-            Received::EndedWithoutCloseNotify if self.most.is_some() => Ok(true),
-            Received::EndedWithoutCloseNotify => Err(NetworkError::EndedWithoutCloseNotify),
-        }
-    }
-
     fn take(&mut self, bytes: &[u8], budget: &mut DownloadBudget) -> Result<(), NetworkError> {
         let room = self
             .most
@@ -156,11 +147,19 @@ fn receive_until_closed(
         if body.is_full() {
             return Ok(());
         }
-        if body.has_ended(connection.receive_more()?)? {
+        if has_ended(connection.receive_more()?)? {
             let rest = connection.unread().to_vec();
             connection.consume(rest.len());
             return body.take(&rest, budget);
         }
+    }
+}
+
+fn has_ended(received: Received) -> Result<bool, NetworkError> {
+    match received {
+        Received::More => Ok(false),
+        Received::Ended => Ok(true),
+        Received::EndedWithoutCloseNotify => Err(NetworkError::EndedWithoutCloseNotify),
     }
 }
 
@@ -212,6 +211,9 @@ fn receive_line(connection: &mut Connection, longest: usize) -> Result<String, N
     loop {
         let unread = connection.unread();
         if let Some(end) = unread.windows(2).position(|pair| pair == b"\r\n") {
+            if end > longest {
+                return Err(NetworkError::BodyFramingNotUnderstood);
+            }
             let line = std::str::from_utf8(unread.get(..end).unwrap_or_default())
                 .map_err(|_| NetworkError::BodyFramingNotUnderstood)?
                 .to_owned();

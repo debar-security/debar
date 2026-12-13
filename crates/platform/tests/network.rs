@@ -13,8 +13,8 @@ use std::thread;
 use std::time::Duration;
 
 use debar_platform::network::{
-    DownloadBudget, HeadRefused, NetworkBounds, NetworkError, Proxy, ProxyCredentials, TrustSource,
-    Wanted, WebAddress, WebAnswer, WebClient,
+    DownloadBudget, HeadRefused, NetworkBounds, NetworkError, Proxy, ProxyCredentials,
+    TrustRefused, TrustSource, Wanted, WebAddress, WebAnswer, WebClient,
 };
 use loopback_certificates::{LoopbackCertificates, loopback_certificates};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
@@ -614,26 +614,82 @@ fn a_trusted_certificate_for_another_host_is_refused() {
 
 #[test]
 #[cfg_attr(miri, ignore = "Miri cannot open a socket")]
-fn a_tls_body_ended_without_close_notify_is_refused_unless_only_its_first_bytes_were_wanted() {
+fn a_tls_body_ended_without_close_notify_is_refused_unless_every_byte_wanted_arrived() {
     let certificates = loopback_certificates("debar loopback authority", &["localhost"], true);
     let mirror = serve(
         Some(tls_server(&certificates)),
         vec![
             answering(b"HTTP/1.0 200 OK\r\n\r\nhello"),
             answering(b"HTTP/1.0 200 OK\r\n\r\nhello"),
+            answering(b"HTTP/1.0 200 OK\r\n\r\nhello"),
         ],
     );
     let address = mirror.address("https", "/daily.cvd");
     let client = https_client_for(&certificates, "close-notify");
-    let refused = client.get(&address, Wanted::Whole, &mut budget());
-    assert!(
-        matches!(refused, Err(NetworkError::EndedWithoutCloseNotify)),
-        "{refused:?}"
-    );
+    for wanted in [Wanted::Whole, Wanted::FirstBytes(100)] {
+        let refused = client.get(&address, wanted, &mut budget());
+        assert!(
+            matches!(refused, Err(NetworkError::EndedWithoutCloseNotify)),
+            "{wanted:?}: {refused:?}"
+        );
+    }
     let first_bytes = client
-        .get(&address, Wanted::FirstBytes(100), &mut budget())
+        .get(&address, Wanted::FirstBytes(5), &mut budget())
         .unwrap();
     assert_eq!(first_bytes, WebAnswer::Found(b"hello".to_vec()));
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Miri cannot open a socket")]
+fn a_chunk_size_line_longer_than_1_kib_is_refused_even_when_its_end_arrives_with_it() {
+    let chunked = |line_length: usize| {
+        let extension = "x".repeat(line_length - 2);
+        format!(
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5;{extension}\r\nhello\r\n0\r\n\r\n"
+        )
+        .into_bytes()
+    };
+    let mirror = serve(
+        None,
+        vec![answering(&chunked(1024)), answering(&chunked(1025))],
+    );
+    let address = mirror.address("http", "/daily.cvd");
+    let answer = plain_client()
+        .get(&address, Wanted::Whole, &mut budget())
+        .unwrap();
+    assert_eq!(answer, WebAnswer::Found(b"hello".to_vec()));
+    let refused = plain_client().get(&address, Wanted::Whole, &mut budget());
+    assert!(
+        matches!(refused, Err(NetworkError::BodyFramingNotUnderstood)),
+        "{refused:?}"
+    );
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Miri cannot open a socket")]
+fn a_trust_bundle_that_is_not_a_regular_file_is_refused_at_once() {
+    let directory = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("network-fifo-bundle");
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).unwrap();
+    let fifo = directory.join("authorities.pem");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let mirror = serve(None, vec![answering(b"")]);
+    let refused = client(TrustSource::Bundle(fifo)).get(
+        &mirror.address("https", "/daily.cvd"),
+        Wanted::Whole,
+        &mut budget(),
+    );
+    assert!(
+        matches!(
+            refused,
+            Err(NetworkError::Trust(TrustRefused::Unreadable(_)))
+        ),
+        "{refused:?}"
+    );
 }
 
 #[test]

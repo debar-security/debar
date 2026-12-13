@@ -63,7 +63,7 @@ The first release waits on:
 - **Nothing unscanned reported as nothing found:** the byte store's steps 2 to 6, its records step among them (#92, #95, #103, #444), and the content still matched or reported short of what PRODUCT.md promises (#144's findings beside the verdict, #170, #269, #323, #324, #325).
 - **`debar update`:** updater.md's build steps 3 to 6, fetching from a mirror among them (#436), but for step 6's daemon recipes, and the swap's follow-ups (#384).
 - **The library and `debar scan`:** native-interfaces.md's slices L, with the library's stable interface (#403, #410, #430), K (self-confinement, #408), W, S (streamed input, `debar scan -`) and F (the serverless deployment, #163), and native step 8, the documentation site for what the release contains.
-- **The release itself:** `cargo xtask release-check`, #99, no open `security` issue, a deep security review of every piece the release contains and a full audit, the cargo-vet audit set, and the builds checked reproducible ("Checks to build").
+- **The release itself:** `cargo xtask release-check`, #99, no open `security` issue, a deep security review of every piece the release contains and a full audit, the C and assembly `ring` compiles for the network gate's TLS among it (its entry in `unsafe-reviews.toml` reviews only the Rust side), the cargo-vet audit set, and the builds checked reproducible ("Checks to build").
 
 ## Three tracks
 
