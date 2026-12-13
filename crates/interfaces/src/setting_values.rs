@@ -210,9 +210,9 @@ impl Kind {
             | Self::SizeBetween { .. }
             | Self::SpillSpace
             | Self::DiskSpace => "size",
-            Self::Duration { .. }
-            | Self::DurationFromOne { .. }
-            | Self::BoundedDuration { .. } => "duration",
+            Self::Duration { .. } | Self::DurationFromOne { .. } | Self::BoundedDuration { .. } => {
+                "duration"
+            }
             Self::Count { .. }
             | Self::BoundedCount { .. }
             | Self::CountFromOne { .. }
@@ -465,9 +465,9 @@ impl Kind {
             | Self::SizeBetween { .. }
             | Self::SpillSpace
             | Self::DiskSpace => &SIZE_UNITS,
-            Self::Duration { .. }
-            | Self::DurationFromOne { .. }
-            | Self::BoundedDuration { .. } => &DURATION_UNITS,
+            Self::Duration { .. } | Self::DurationFromOne { .. } | Self::BoundedDuration { .. } => {
+                &DURATION_UNITS
+            }
             Self::Count { .. }
             | Self::BoundedCount { .. }
             | Self::CountFromOne { .. }

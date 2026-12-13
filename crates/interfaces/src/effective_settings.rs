@@ -226,6 +226,7 @@ fn apply_to_mirrors(id: SettingId, value: Value, mirrors: &mut MirrorSettings) {
             | SettingId::WaitingCandidates
             | SettingId::HeldTypeFinds
             | SettingId::ProducedBytes
+            | SettingId::ReadAhead
             | SettingId::Decoder
             | SettingId::ExtraSize
             | SettingId::ExtraFiles
