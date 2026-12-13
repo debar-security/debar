@@ -103,7 +103,6 @@ mod inherited_closing {
     use std::ffi::{OsStr, OsString};
     use std::io;
     use std::os::unix::ffi::OsStrExt as _;
-    use std::os::unix::fs::MetadataExt as _;
     use std::os::unix::process::CommandExt as _;
     use std::path::PathBuf;
     use std::process::Command;
@@ -115,6 +114,7 @@ mod inherited_closing {
     const THIS_PROCESS_DESCRIPTOR_FLAGS: &str = "/proc/self/fdinfo";
     const THIS_PROGRAM: &str = "/proc/self/exe";
     const THIS_PROCESS_MAPPINGS: &str = "/proc/self/maps";
+    const THIS_PROCESS_START_VALUES: &str = "/proc/self/auxv";
     static IN_THE_PROGRAM_RUNNING: [u8; 1] = [1];
     const FIRST_PAST_THE_STANDARD_STREAMS: libc::c_uint = 3;
     const OPEN_FOR: libc::c_int = libc::O_ACCMODE;
@@ -246,17 +246,36 @@ mod inherited_closing {
     }
 
     fn this_program_is_the_one_running() -> io::Result<bool> {
-        let program = std::fs::metadata(THIS_PROGRAM)?;
-        let running = std::ptr::from_ref(&IN_THE_PROGRAM_RUNNING);
+        let started = std::fs::read(THIS_PROCESS_START_VALUES)?;
         let mappings = std::fs::read_to_string(THIS_PROCESS_MAPPINGS)?;
-        Ok(mappings
-            .lines()
-            .filter_map(Mapping::of)
-            .find(|mapping| mapping.covers(running.addr()))
-            .is_some_and(|mapping| {
-                mapping.device == (libc::major(program.dev()), libc::minor(program.dev()))
-                    && mapping.file == program.ino()
-            }))
+        let running = std::ptr::from_ref(&IN_THE_PROGRAM_RUNNING).addr();
+        Ok(entry_point_in(&started)
+            .is_some_and(|entry| one_file_maps_both(&mappings, entry, running)))
+    }
+
+    fn entry_point_in(start_values: &[u8]) -> Option<usize> {
+        const WORD: usize = std::mem::size_of::<usize>();
+        let entry_point = usize::try_from(libc::AT_ENTRY).ok()?;
+        start_values
+            .chunks_exact(WORD.checked_mul(2)?)
+            .find_map(|pair| {
+                let (kind, value) = pair.split_at(WORD);
+                let kind = usize::from_ne_bytes(kind.try_into().ok()?);
+                let value = usize::from_ne_bytes(value.try_into().ok()?);
+                (kind == entry_point).then_some(value)
+            })
+    }
+
+    fn one_file_maps_both(mappings: &str, first: usize, second: usize) -> bool {
+        let file_at = |address: usize| {
+            mappings
+                .lines()
+                .filter_map(Mapping::of)
+                .find(|mapping| mapping.covers(address))
+                .filter(|mapping| mapping.file != 0)
+                .map(|mapping| (mapping.device, mapping.file))
+        };
+        matches!((file_at(first), file_at(second)), (Some(one), Some(other)) if one == other)
     }
 
     struct Mapping {
@@ -297,6 +316,79 @@ mod inherited_closing {
             .find_map(|line| line.strip_prefix("flags:"))
             .and_then(|flags| libc::c_int::from_str_radix(flags.trim(), 8).ok())
             .ok_or_else(|| io::Error::other(format!("descriptor {descriptor} names no flags")))
+    }
+    #[cfg(test)]
+    mod tests {
+        #![allow(clippy::unwrap_used)]
+
+        use super::{entry_point_in, one_file_maps_both};
+
+        const ON_BTRFS: &str = "\
+55d0c0a00000-55d0c0b00000 r--p 00000000 00:2f 2717183                    /usr/bin/debar
+55d0c0b00000-55d0c0f00000 r-xp 00100000 00:2f 2717183                    /usr/bin/debar
+55d0c0f00000-55d0c0f40000 rw-p 00000000 00:00 0                          [heap]
+7f1c2a000000-7f1c2a020000 r-xp 00000000 00:2f 2716001                    /usr/lib64/ld-linux-x86-64.so.2
+";
+        const ON_OVERLAY: &str = "\
+aaaab0400000-aaaab0500000 r--p 00000000 08:01 393220                     /usr/local/bin/debar
+aaaab0500000-aaaab0900000 r-xp 00100000 08:01 393220                     /usr/local/bin/debar
+ffff8a000000-ffff8a020000 r-xp 00000000 08:01 393001                     /lib/ld-linux-aarch64.so.1
+";
+
+        fn start_values(pairs: &[(usize, usize)]) -> Vec<u8> {
+            pairs
+                .iter()
+                .flat_map(|(kind, value)| [kind.to_ne_bytes(), value.to_ne_bytes()])
+                .flatten()
+                .collect()
+        }
+
+        #[test]
+        fn the_entry_point_is_read_from_the_start_values() {
+            let entry = usize::try_from(libc::AT_ENTRY).unwrap();
+            let page_size = usize::try_from(libc::AT_PAGESZ).unwrap();
+            let read = start_values(&[(page_size, 4096), (entry, 0x55d0_c0b0_1230), (0, 0)]);
+            assert_eq!(entry_point_in(&read), Some(0x55d0_c0b0_1230));
+            assert_eq!(entry_point_in(&start_values(&[(page_size, 4096)])), None);
+        }
+
+        #[test]
+        fn the_program_started_maps_this_code_on_btrfs_and_overlay() {
+            assert!(one_file_maps_both(
+                ON_BTRFS,
+                0x55d0_c0b0_1230,
+                0x55d0_c0a0_0040
+            ));
+            assert!(one_file_maps_both(
+                ON_OVERLAY,
+                0xaaaa_b050_0010,
+                0xaaaa_b040_0080
+            ));
+        }
+
+        #[test]
+        fn a_dynamic_loader_started_is_not_the_program_holding_this_code() {
+            assert!(!one_file_maps_both(
+                ON_BTRFS,
+                0x7f1c_2a00_0100,
+                0x55d0_c0a0_0040
+            ));
+            assert!(!one_file_maps_both(
+                ON_OVERLAY,
+                0xffff_8a00_0100,
+                0xaaaa_b040_0080
+            ));
+        }
+
+        #[test]
+        fn memory_mapped_from_no_file_is_no_program() {
+            assert!(!one_file_maps_both(
+                ON_BTRFS,
+                0x55d0_c0f0_0000,
+                0x55d0_c0f1_0000
+            ));
+            assert!(!one_file_maps_both(ON_BTRFS, 0x1000, 0x55d0_c0a0_0040));
+        }
     }
 }
 

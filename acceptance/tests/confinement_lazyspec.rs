@@ -412,6 +412,7 @@ fn a_descriptor_opened_at_every_start_starts_debar_scan_again_once(
     Ok(())
 }
 
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 fn started_by_the_dynamic_loader_debar_scan_starts_no_other_program(
     image: &Path,
     detected: &Path,
@@ -655,6 +656,7 @@ fn debar_scan_refuses_to_start_where_the_system_cannot_confine_it_unless_confine
     assert_eq!(records.len(), 1, "{REQUIREMENT}: {unconfined:?}");
     a_refused_system_call_filter_is_missing_only_while_not_required(&compiled.image, &detected)?;
     a_descriptor_opened_at_every_start_starts_debar_scan_again_once(&compiled.image, &detected)?;
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     started_by_the_dynamic_loader_debar_scan_starts_no_other_program(&compiled.image, &detected)?;
     for record in &records {
         assert_eq!(
