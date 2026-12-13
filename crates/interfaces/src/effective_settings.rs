@@ -243,6 +243,7 @@ fn apply_to_mirrors(id: SettingId, value: Value, mirrors: &mut MirrorSettings) {
             | SettingId::OutputFormat
             | SettingId::ScansAtOnce
             | SettingId::WalkDepth
+            | SettingId::SpillMode
             | SettingId::SpillDirectory
             | SettingId::SpillSpace
             | SettingId::ImagePath
