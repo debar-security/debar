@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use debar_formats::{ChargedRoom, Object};
+use debar_formats::{ChargedRoom, Object, Regenerable, ReleasedLater};
 use debar_image::ObjectKind;
 use debar_matching::{DigestNeed, ObjectDigests, WorkMeter};
 use debar_platform::input::InputError;
@@ -17,6 +17,15 @@ pub(crate) enum Arrival {
     View,
     Embedded,
     Retyped,
+}
+
+impl Arrival {
+    const fn gives_the_layer_bytes_of_its_own(self) -> bool {
+        match self {
+            Self::Part | Self::View => true,
+            Self::TopLevel | Self::Embedded | Self::Retyped => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,6 +121,7 @@ pub(crate) struct Layers<'o> {
     top_level: Layer<'o>,
     nested: Vec<Layer<'o>>,
     pushed: u64,
+    popped_producers: Vec<ReleasedLater<'o>>,
 }
 
 impl<'o> Layers<'o> {
@@ -121,10 +131,11 @@ impl<'o> Layers<'o> {
                 LayerId(0),
                 None,
                 Arrival::TopLevel,
-                Object::borrowed(bytes, work),
+                Object::of_the_scanned_file(bytes, work),
             ),
             nested: Vec::new(),
             pushed: 0,
+            popped_producers: Vec::new(),
         }
     }
 
@@ -166,7 +177,27 @@ impl<'o> Layers<'o> {
             let evidence = std::mem::take(&mut popped.evidence);
             self.current_mut().evidence.merge(evidence);
         }
+        if popped.arrival.gives_the_layer_bytes_of_its_own() {
+            popped.bytes.release_reading_state();
+            self.keep_to_release_later(&popped.bytes);
+        }
         Some(popped)
+    }
+
+    fn keep_to_release_later(&mut self, bytes: &Object<'o>) {
+        let Some(producer) = bytes.released_later() else {
+            return;
+        };
+        if self.popped_producers.len() == self.popped_producers.capacity() {
+            self.popped_producers.retain(ReleasedLater::is_still_held);
+        }
+        self.popped_producers.push(producer);
+    }
+
+    pub(crate) fn release_every_popped_reading_state(&self) {
+        for popped in &self.popped_producers {
+            popped.release_if_still_held();
+        }
     }
 
     pub(crate) fn place_of_a_child(&self) -> PlaceInTheTree {
