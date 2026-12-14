@@ -45,7 +45,7 @@ impl SolidBlocksKept {
 }
 
 impl SolidBlockKept {
-    pub(crate) fn grow(&mut self, bytes: u64) -> Result<(), Limit> {
+    pub(crate) fn reserve(&mut self, bytes: u64) -> Result<(), Limit> {
         let kept = self.together.bytes.get().saturating_add(bytes);
         if self.together.most.is_some_and(|most| kept > most) {
             return Err(Limit::LargestSolidBlocks);
@@ -53,6 +53,14 @@ impl SolidBlockKept {
         self.together.bytes.set(kept);
         self.bytes = self.bytes.saturating_add(bytes);
         Ok(())
+    }
+
+    pub(crate) fn give_back_beyond(&mut self, kept: u64) {
+        let unused = self.bytes.saturating_sub(kept);
+        self.together
+            .bytes
+            .set(self.together.bytes.get().saturating_sub(unused));
+        self.bytes = self.bytes.saturating_sub(unused);
     }
 }
 
@@ -72,18 +80,36 @@ mod tests {
     use crate::limits::Limit;
 
     #[test]
-    fn solid_blocks_grow_together_within_the_most_and_are_given_back_when_dropped() {
+    fn solid_blocks_are_reserved_together_within_the_most_and_given_back_when_dropped() {
         let blocks = SolidBlocksKept::within(Some(100));
         let mut first = blocks.keep();
-        first.grow(50).unwrap();
-        first.grow(10).unwrap();
+        first.reserve(50).unwrap();
+        first.reserve(10).unwrap();
         let mut second = blocks.keep();
-        assert_eq!(second.grow(41).unwrap_err(), Limit::LargestSolidBlocks);
-        second.grow(40).unwrap();
+        assert_eq!(second.reserve(41).unwrap_err(), Limit::LargestSolidBlocks);
+        second.reserve(40).unwrap();
         drop(first);
         let mut third = blocks.keep();
-        third.grow(60).unwrap();
+        third.reserve(60).unwrap();
         drop((second, third));
-        assert!(SolidBlocksKept::within(None).keep().grow(u64::MAX).is_ok());
+        assert!(
+            SolidBlocksKept::within(None)
+                .keep()
+                .reserve(u64::MAX)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn a_solid_block_that_keeps_less_than_it_reserved_gives_the_rest_back() {
+        let blocks = SolidBlocksKept::within(Some(100));
+        let mut short = blocks.keep();
+        short.reserve(80).unwrap();
+        short.give_back_beyond(30);
+        let mut beside = blocks.keep();
+        beside.reserve(70).unwrap();
+        assert_eq!(beside.reserve(1).unwrap_err(), Limit::LargestSolidBlocks);
+        drop(short);
+        beside.reserve(30).unwrap();
     }
 }

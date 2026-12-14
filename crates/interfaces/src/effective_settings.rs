@@ -996,16 +996,7 @@ impl EffectiveSettings {
         for entry in &self.settings {
             apply_to_scan(entry.setting.id, entry.value.clone(), &mut scan);
         }
-        if scan.limits.largest_scan.is_none() && self.solid_blocks_kept_is_default() {
-            scan.limits.largest_solid_blocks = None;
-        }
         scan
-    }
-
-    fn solid_blocks_kept_is_default(&self) -> bool {
-        self.settings.iter().any(|entry| {
-            entry.setting.id == SettingId::SolidBlocksKept && entry.source == Source::Default
-        })
     }
 
     #[doc(hidden)]

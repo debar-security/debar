@@ -376,7 +376,7 @@ fn lzx_folder_kept<'o>(
     let mut production = context.produce()?;
     let mut not_kept = None;
     folder.emitted(kept_until, &mut |bytes| {
-        if let Err(limit) = solid_block.grow(bytes.length()) {
+        if let Err(limit) = solid_block.reserve(bytes.length()) {
             not_kept = Some(Err(limit));
             return Ok(Wanted::Enough);
         }

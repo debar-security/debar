@@ -6270,8 +6270,8 @@ fn solid_blocks_kept_left_at_its_default(requirement: &str) {
     );
     assert_eq!(
         largest_solid_blocks(&[("limits.scan-size", "unbounded")]),
-        None,
-        "{requirement}: the default follows an unbounded scan size"
+        Some(DEFAULT_LARGEST_SOLID_BLOCKS),
+        "{requirement}: the default stands whatever the scan size"
     );
     assert_eq!(
         largest_solid_blocks(&[

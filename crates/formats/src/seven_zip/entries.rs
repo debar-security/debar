@@ -5,7 +5,7 @@ use std::rc::Rc;
 use debar_platform::input::{InputError, ObjectBytes};
 use flate2::Crc;
 
-use crate::byte_store::Production;
+use crate::byte_store::{Production, released_unfinished};
 use crate::context::{ModuleContext, PartOutcome};
 use crate::facts::{EncryptedContent, Fact};
 use crate::kept_window::KeptWindow;
@@ -15,6 +15,7 @@ use crate::module::{
 };
 use crate::object::Object;
 use crate::pulled::{Pull as _, Reading};
+use crate::seven_zip::coder_bytes::CoderHistory;
 use crate::seven_zip::folder::Decoding;
 use crate::seven_zip::folder_bytes::{Ending, FolderBytes, FolderSource, packs_from};
 use crate::seven_zip::opening::{
@@ -412,7 +413,15 @@ impl Walking {
         let source = pack_sizes
             .get(packs.first..)
             .and_then(|sizes| packs_from(packs.offset, sizes, folder.pack_streams.len()))
-            .and_then(|packs| FolderSource::of(&decoding, folder, &packs, largest_history));
+            .and_then(|packs| {
+                FolderSource::of(
+                    &decoding,
+                    folder,
+                    &packs,
+                    largest_history,
+                    CoderHistory::ReadBackFromTheFolder,
+                )
+            });
         let (source, opening) = match source {
             Some(source) if decoding != Decoding::Fails => (source, Opening::Decoded),
             Some(_) | None => (FolderSource::failing(length), Opening::Failed),
@@ -486,6 +495,7 @@ fn decoded_whole(
         solid_block,
     )?
     else {
+        released_unfinished(production);
         return Ok(None);
     };
     let pass = if pass.ending == Ending::HistoryOutgrown && !pass.cut_by_the_history {
@@ -509,7 +519,7 @@ fn decoded_whole(
         (Ending::HistoryOutgrown, _) => (production, pass, Opening::Decoded),
         (Ending::Going | Ending::Failed | Ending::Whole, _) => {
             if source.has_branches() {
-                drop(production);
+                released_unfinished(production);
                 *solid_block = context.keep_a_solid_block();
                 let mut unfiltered = context.produce()?;
                 let Some(pass) = whole_folder(
@@ -521,6 +531,7 @@ fn decoded_whole(
                     solid_block,
                 )?
                 else {
+                    released_unfinished(unfiltered);
                     return Ok(None);
                 };
                 (unfiltered, pass, Opening::Failed)
@@ -641,6 +652,9 @@ fn whole_folder(
     kept: &mut dyn Production,
     solid_block: &mut SolidBlockKept,
 ) -> Result<Option<Pass>, ModuleError> {
+    if solid_block.reserve(kept_until).is_err() {
+        return Ok(None);
+    }
     let mut bytes = FolderBytes::new(object.clone(), source, Reading::First)?;
     let mut crc = Crc::new();
     let mut member_crcs = MemberCrcs::new(members);
@@ -652,9 +666,6 @@ fn whole_folder(
         let to_keep = fresh
             .get(..usize::try_from(kept_until.saturating_sub(length)).unwrap_or(usize::MAX))
             .unwrap_or(&fresh);
-        if solid_block.grow(to_keep.length()).is_err() {
-            return Ok(None);
-        }
         kept.write(to_keep)?;
         length = length.saturating_add(fresh.as_slice().length());
         fresh.clear();
@@ -663,13 +674,11 @@ fn whole_folder(
             member_crcs.zeros(length, zeros);
             let to_keep = zeros.min(kept_until.saturating_sub(length));
             object.charge_decoded(usize::try_from(to_keep).unwrap_or(usize::MAX))?;
-            if solid_block.grow(to_keep).is_err() {
-                return Ok(None);
-            }
             write_zeros(kept, to_keep)?;
             break;
         }
     }
+    solid_block.give_back_beyond(kept.length());
     let outgrown = bytes.ending() == Ending::HistoryOutgrown;
     Ok(Some(Pass {
         ending: bytes.ending(),
@@ -758,4 +767,100 @@ fn crc_of_zeros(count: u64) -> Crc {
         left >>= 1;
     }
     zeros
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::rc::Rc;
+
+    use debar_matching::WorkMeter;
+    use debar_platform::input::{InputError, ObjectBytes};
+
+    use super::{Member, whole_folder};
+    use crate::byte_store::{Production, StoreError, StoreFault};
+    use crate::object::Object;
+    use crate::seven_zip::coder_bytes::{CoderHistory, CoderSource};
+    use crate::seven_zip::folder::MainCoder;
+    use crate::seven_zip::folder_bytes::{FolderSource, PackedStream};
+    use crate::solid_blocks::SolidBlocksKept;
+
+    const FOLDER_BYTES: u64 = 4096;
+
+    struct NeverRead;
+
+    impl ObjectBytes for NeverRead {
+        fn length(&self) -> u64 {
+            FOLDER_BYTES
+        }
+
+        fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+            Err(InputError::BeyondTheEnd {
+                offset,
+                wanted: u64::try_from(into.len()).unwrap(),
+                length: 0,
+            })
+        }
+    }
+
+    #[derive(Default)]
+    struct Written(Vec<u8>);
+
+    impl Production for Written {
+        fn write(&mut self, bytes: &[u8]) -> Result<(), StoreError> {
+            self.0.extend_from_slice(bytes);
+            Ok(())
+        }
+
+        fn length(&self) -> u64 {
+            self.0.as_slice().length()
+        }
+
+        fn read_back(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+            self.0.as_slice().read_at(offset, into)
+        }
+
+        fn kept_whole(&self) -> Result<(), &StoreFault> {
+            Ok(())
+        }
+
+        fn finished(self: Box<Self>) -> Rc<dyn ObjectBytes> {
+            let unread: &'static [u8] = &[];
+            Rc::new(unread)
+        }
+    }
+
+    #[test]
+    fn a_folder_past_the_solid_blocks_kept_is_refused_before_any_of_it_is_read() {
+        let object = Object::kept(Rc::new(NeverRead), WorkMeter::unlimited());
+        let source = FolderSource::OneCoder(CoderSource {
+            main: Some(MainCoder::Copy),
+            branches: None,
+            packed: PackedStream {
+                offset: 0,
+                length: FOLDER_BYTES,
+            },
+            length: FOLDER_BYTES,
+            largest_history: FOLDER_BYTES,
+            history: CoderHistory::ReadBackFromTheFolder,
+        });
+        let members = [Member {
+            offset: 0,
+            size: FOLDER_BYTES,
+        }];
+        let blocks = SolidBlocksKept::within(Some(FOLDER_BYTES - 1));
+
+        let pass = whole_folder(
+            &object,
+            source,
+            &members,
+            FOLDER_BYTES,
+            &mut Written::default(),
+            &mut blocks.keep(),
+        )
+        .unwrap();
+
+        assert!(pass.is_none());
+    }
 }

@@ -6,6 +6,7 @@ use crate::pulled::{Pull, Reading};
 use crate::seven_zip::archive_header::{
     ArchiveHeader, FirstProperty, archive_header, first_property, streams_info,
 };
+use crate::seven_zip::coder_bytes::CoderHistory;
 use crate::seven_zip::folder::Decoding;
 use crate::seven_zip::folder_bytes::{Ending, FolderBytes, FolderSource, packs_from};
 use crate::seven_zip::header_reader::{HeaderReader, Unread};
@@ -227,8 +228,16 @@ fn encoded_header(
         return Ok(Decoded::Refused(Opened::HeaderBeyondTheDecoderLimit));
     }
     let first_offset = streams.data_offset.wrapping_add(START_HEADER_BYTES);
-    let Some(source) = packs_from(first_offset, pack_sizes, folder.pack_streams.len())
-        .and_then(|packs| FolderSource::of(&decoding, folder, &packs, largest_history))
+    let Some(source) =
+        packs_from(first_offset, pack_sizes, folder.pack_streams.len()).and_then(|packs| {
+            FolderSource::of(
+                &decoding,
+                folder,
+                &packs,
+                largest_history,
+                CoderHistory::HeldInMemory,
+            )
+        })
     else {
         return Ok(damaged);
     };
