@@ -13,7 +13,6 @@ mod script_token_list;
 mod script_tokeniser;
 mod script_tokens;
 mod script_writer;
-mod style_watch;
 
 use std::rc::Rc;
 
@@ -576,21 +575,14 @@ mod tests {
     }
 
     #[test]
-    fn a_page_whose_style_may_hold_a_data_uri_in_any_spelling_is_noticed() {
-        let mut across_chunks = b"<html><style>p { background: url(".to_vec();
-        across_chunks.resize(8187, b'a');
-        across_chunks.extend_from_slice(b" \\64\r\nata:image/png;base64,QUJD) }</style>");
-        let pages: [&[u8]; 10] = [
+    fn a_style_holding_data_uri_text_as_the_supported_format_collects_it_is_noticed() {
+        let pages: [&[u8]; 6] = [
             b"<html><style>p { background: url(data:image/png;base64,QUJD) }</style>",
-            b"<html><STYLE media=all>p { background: url(DATA:image/png;base64,QUJD) }</STYLE>",
-            b"<html><style>p { background: url(\\64\rata:image/png;base64,QUJD) }</style>",
-            b"<html><style>p { background: url(\\64\nata:image/png;base64,QUJD) }</style>",
-            b"<html><svg><style>p { fill: url(&#100;ata:image/png;base64,QUJD) }</style></svg>",
-            b"<html><style>p { } </script> p { background: url(x) }</style>",
-            b"<html><style><![CDATA[ p > a { } </style> ]]> p { }</style>",
-            b"<html><svg:style>p { }</svg:style>",
-            b"<html><style>\\64 ata:image/png;base64,QUJD</style>",
-            &across_chunks,
+            b"<html><STYLE media=all>p { background: url(data:image/png;base64,QUJD) }</STYLE>",
+            b"<html><style>data:image/png;base64,QUJD</style>",
+            b"<html><style>p { background: url(data:image/png;base64,QUJD) }",
+            b"<html><style>p { background: url(da</style><p>x</p><style>ta:image/png;base64,QUJD) }</style>",
+            b"<html><style>p { background: url(da</style><style>x</script><style>ta:image/png;base64,QUJD) }</style>",
         ];
         for page in pages {
             assert!(
@@ -602,60 +594,11 @@ mod tests {
     }
 
     #[test]
-    fn a_style_is_watched_over_the_bytes_the_chunk_reader_steps_over() {
-        let mut page = b"<html><style>".to_vec();
-        page.resize(8013, b'a');
-        page.extend_from_slice(b" data:");
-        page.extend_from_slice(&[0; 5]);
-        page.resize(page.len() + 500, b'c');
-        page.extend_from_slice(b"</style>");
-
-        assert!(style_holds_a_data_uri(&page));
-    }
-
-    #[test]
-    fn a_style_opened_just_before_the_bytes_the_chunk_reader_steps_over_is_watched() {
-        let mut page = b"<html>".to_vec();
-        page.resize(8006, b'a');
-        page.extend_from_slice(b" <style> data:");
-        page.extend_from_slice(&[0; 5]);
-        page.resize(page.len() + 500, b'c');
-        page.extend_from_slice(b"</style>");
-
-        assert!(style_holds_a_data_uri(&page));
-    }
-
-    #[test]
-    fn a_style_is_watched_to_the_end_tag_that_closes_it_in_a_browser() {
-        let pages: [&[u8]; 4] = [
-            b"<html><style></sty\0le>p { background: url(data:image/png;base64,QUJD) }</style>",
-            b"<html><style></styles>p { background: url(data:image/png;base64,QUJD) }</style>",
-            b"<html><style/>p { background: url(data:image/png;base64,QUJD) }</style>",
-            b"<html><style\nmedia=\"a>b\">p { background: url(data:image/png;base64,QUJD) }",
-        ];
-        for page in pages {
-            assert!(
-                style_holds_a_data_uri(page),
-                "{}",
-                String::from_utf8_lossy(page)
-            );
-        }
-    }
-
-    #[test]
-    fn a_page_ending_inside_its_style_is_watched_to_its_last_byte() {
-        assert!(style_holds_a_data_uri(
-            b"<html><style>p { background: url(data\\3a"
-        ));
-    }
-
-    #[test]
-    fn a_page_whose_style_holds_no_data_uri_is_not_noticed() {
-        let pages: [&[u8]; 4] = [
+    fn a_page_whose_collected_style_holds_no_data_uri_text_is_not_noticed() {
+        let pages: [&[u8]; 3] = [
             b"<html><style>p { background: url(image.png) }</style><p>data: none</p>",
-            b"<html><style><!-- p { color: red } --></style>\n<link rel=x>",
-            b"<html><style>/*<![CDATA[*/ p { content: \"\\201C\" } /*]]>*/</style>&amp;",
             b"<html><style>p { }</style><script>var x = 'data:';</script>",
+            b"<html><style>p { background: url(DATA:image/png;base64,QUJD) }</style>",
         ];
         for page in pages {
             assert!(

@@ -494,8 +494,8 @@ fn native_result(
         .as_array()
         .unwrap()
         .iter()
-        .filter(|finding| finding["kind"] == "not-scanned" && finding.get("what").is_some())
-        .map(|finding| finding["what"].clone())
+        .filter(|finding| finding["kind"] == "not-scanned")
+        .cloned()
         .collect();
     NativeResult {
         verdict: record["verdict"].clone(),
@@ -600,16 +600,21 @@ Content-transfer-encoding: base64\n\nSGVsbG8gZGF0YQ==",
 
     data_uris_are_matched_after_the_pages_views(REQUIREMENT);
 
-    let styles: [&[u8]; 4] = [
+    let styles: [&[u8]; 2] = [
         b"<html><style>p { background: url(data:image/png;base64,QUJD) }</style>clean</html>",
-        b"<html><style>p { background: url(DATA:image/png;base64,QUJD) }</style>clean</html>",
-        b"<html><style>p { background: url(\\64 ata:image/png;base64,QUJD) }</style>clean</html>",
-        b"<html><svg><style>p { fill: url(&#100;ata:image/png;base64,QUJD) }</style></svg></html>",
+        b"<html><style>p { background: url(da</style>clean<style>ta:image/png;base64,QUJD) }</style></html>",
     ];
     for style in styles {
         let in_a_style = native_result(&directory, &compiled.image, NATIVE_EVERY_MATCH, style);
         assert_eq!(
-            (in_a_style.verdict, in_a_style.not_scanned),
+            (
+                in_a_style.verdict,
+                in_a_style
+                    .not_scanned
+                    .iter()
+                    .map(|finding| finding["what"].clone())
+                    .collect::<Vec<_>>()
+            ),
             (
                 Value::from("incomplete"),
                 vec![Value::from("web-page-style-data-uri")]

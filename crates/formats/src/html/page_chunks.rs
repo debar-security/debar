@@ -4,7 +4,6 @@ use crate::html::data_uri_files::DataUriFiles;
 use crate::html::output::Output;
 use crate::html::page_normaliser::{PageNormaliser, ScriptEdges, View, is_whitespace};
 use crate::html::script_normaliser::Script;
-use crate::html::style_watch::StyleWatch;
 use crate::object::Object;
 
 const LONGEST_CHUNK: usize = 8191;
@@ -21,8 +20,6 @@ pub struct PageInChunks<'o> {
     raw: Vec<u8>,
     chunk: Vec<u8>,
     normaliser: PageNormaliser,
-    style: StyleWatch,
-    style_read_to: u64,
     open_script: Option<OpenScript>,
     scripts: Output,
     decoding_allowance: Option<u64>,
@@ -49,8 +46,6 @@ impl<'o> PageInChunks<'o> {
             raw: Vec::new(),
             chunk: Vec::new(),
             normaliser: PageNormaliser::new(without_comments, without_tags),
-            style: StyleWatch::default(),
-            style_read_to: 0,
             open_script: None,
             scripts,
             decoding_allowance,
@@ -71,7 +66,7 @@ impl<'o> PageInChunks<'o> {
     }
 
     pub const fn style_holds_a_data_uri(&self) -> bool {
-        self.style.holds_a_data_uri()
+        self.normaliser.style_holds_a_data_uri()
     }
 
     pub const fn a_script_was_cut_by_the_decoding_allowance(&self) -> bool {
@@ -92,7 +87,6 @@ impl<'o> PageInChunks<'o> {
         }
         if !self.read_a_chunk(reread)? {
             self.normaliser.finish();
-            self.style.finish();
             self.finish_the_open_script();
             self.finished = true;
             return Ok(true);
@@ -109,10 +103,14 @@ impl<'o> PageInChunks<'o> {
             .count();
         let mut at = leading_whitespace;
         self.normaliser.start_a_chunk();
+        self.normaliser
+            .watch_the_style(self.chunk.get(..at).unwrap_or_default());
         while let Some(&byte) = self.chunk.get(at) {
             let rest = self.chunk.get(at..).unwrap_or_default();
             let plain_text = self.normaliser.normalise_plain_text(rest);
             if plain_text > 0 {
+                self.normaliser
+                    .watch_the_style(rest.get(..plain_text).unwrap_or_default());
                 let edges = self.normaliser.take_script_edges();
                 self.follow_script_edges(edges, at, &mut script_text_from);
                 at = at.saturating_add(plain_text);
@@ -127,6 +125,7 @@ impl<'o> PageInChunks<'o> {
                     _ => self.normaliser.normalise_byte(byte),
                 }
             }
+            self.normaliser.watch_the_style(&[byte]);
             let edges = self.normaliser.take_script_edges();
             self.follow_script_edges(edges, at, &mut script_text_from);
             at = at.saturating_add(1);
@@ -193,7 +192,6 @@ impl<'o> PageInChunks<'o> {
                 Reread::No => self.page.read_at(read_to, &mut self.raw)?,
                 Reread::Yes => self.page.read_again_at(read_to, &mut self.raw)?,
             }
-            self.watch_the_style_over_what_it_has_not_read(read_to);
             read_to = read_to.saturating_add(as_offset(take));
             self.chunk
                 .extend(self.raw.iter().copied().filter(|&byte| byte != 0));
@@ -211,16 +209,6 @@ impl<'o> PageInChunks<'o> {
         };
         self.next_chunk_at = read_to.saturating_sub(as_offset(cut_off));
         Ok(true)
-    }
-
-    fn watch_the_style_over_what_it_has_not_read(&mut self, raw_from: u64) {
-        let already_read =
-            usize::try_from(self.style_read_to.saturating_sub(raw_from)).unwrap_or(usize::MAX);
-        self.style
-            .read_all(self.raw.get(already_read..).unwrap_or_default());
-        self.style_read_to = self
-            .style_read_to
-            .max(raw_from.saturating_add(as_offset(self.raw.len())));
     }
 
     fn cut_back_to_the_last_whitespace(&mut self) -> usize {
