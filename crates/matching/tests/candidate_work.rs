@@ -12,11 +12,12 @@ use debar_image::{
     SignatureGroup,
 };
 use debar_matching::{
-    GroupSelection, ObjectContext, PatternRequest, PatternSettings, UnwantedCategories, WorkMeter,
-    scan_object_within,
+    GroupSelection, MatchedGroups, ObjectContext, PatternRequest, PatternScan, PatternSettings,
+    UnwantedCategories, WorkMeter, scan_object_within,
 };
 
 const GENERIC: SignatureGroup = SignatureGroup(0);
+const SMALL_ALLOWANCE: u64 = 100_000;
 const STARTS_ALLOWED: u32 = 60_000;
 const OBJECT_LENGTH: usize = 64 * 1024;
 const RUN_LENGTH: usize = 64;
@@ -38,8 +39,7 @@ fn high_nibble_run() -> Pattern {
     }
 }
 
-fn image_of_one_anchorless_signature_over_a_range() -> Vec<u8> {
-    let pattern = high_nibble_run();
+fn image_of_one_signature_over_a_range(pattern: &Pattern) -> Vec<u8> {
     let mut builder = ImageBuilder::new();
     builder
         .add_pattern_signature(&PatternSignature {
@@ -50,13 +50,18 @@ fn image_of_one_anchorless_signature_over_a_range() -> Vec<u8> {
                 shift: STARTS_ALLOWED,
             },
             report_rank: 0,
-            pattern: &pattern,
+            pattern,
             outcome: PatternOutcome::Detection {
                 name: "Test.Anchorless",
                 indicator: Indicator::Strong,
             },
         })
         .unwrap();
+    describe_binary_data(&mut builder);
+    builder.finish().unwrap()
+}
+
+fn describe_binary_data(builder: &mut ImageBuilder) {
     builder.describe_object_kind(
         ObjectKind::BinaryData,
         KindDescription {
@@ -73,11 +78,10 @@ fn image_of_one_anchorless_signature_over_a_range() -> Vec<u8> {
             executable: false,
         },
     );
-    builder.finish().unwrap()
 }
 
-fn scanned(image: &Image<'_>, object: &[u8]) -> (usize, u64) {
-    let request = PatternRequest {
+fn request(object_length: u64) -> PatternRequest<'static> {
+    PatternRequest {
         selection: GroupSelection::ForKind(ObjectKind::BinaryData),
         settings: PatternSettings {
             bounds: &debar_matching::MatchingBounds::DEFAULT,
@@ -88,21 +92,30 @@ fn scanned(image: &Image<'_>, object: &[u8]) -> (usize, u64) {
             most_files: None,
             most_extra_files: None,
         },
-        object_length: object.len() as u64,
+        object_length,
         context: ObjectContext::TOP_LEVEL,
         image_fuzzy_hash: None,
-    };
+    }
+}
+
+fn scanned(image: &Image<'_>, object: &[u8]) -> (usize, u64) {
     let mut work = WorkMeter::unlimited();
-    let detections = scan_object_within(image, request, || Ok(None), object, &mut work)
-        .unwrap()
-        .detections
-        .len();
+    let detections = scan_object_within(
+        image,
+        request(object.len() as u64),
+        || Ok(None),
+        object,
+        &mut work,
+    )
+    .unwrap()
+    .detections
+    .len();
     (detections, work.spent())
 }
 
 #[test]
 fn a_range_search_ended_by_a_match_at_its_first_start_charges_less_than_one_searched_to_its_end() {
-    let image = image_of_one_anchorless_signature_over_a_range();
+    let image = image_of_one_signature_over_a_range(&high_nibble_run());
     let image = Image::open(&image).unwrap();
 
     let (found_at_first, work_found_at_first) =
@@ -114,4 +127,71 @@ fn a_range_search_ended_by_a_match_at_its_first_start_charges_less_than_one_sear
         work_found_at_first < work_exhausted,
         "{work_found_at_first} units for a match at the first start, {work_exhausted} for a range searched to its end"
     );
+}
+
+const MARKER: &[u8] = b"MARK";
+
+fn image_of_a_marker_and_a_long_run_over_a_range() -> Vec<u8> {
+    let marker = Pattern {
+        before: None,
+        elements: MARKER
+            .iter()
+            .map(|byte| PatternElement::Byte(MaskedByte::exactly(*byte)))
+            .collect(),
+        after: None,
+    };
+    let long_run = high_nibble_run();
+    let mut builder = ImageBuilder::new();
+    for (name, placement, pattern) in [
+        ("Test.Marker", Placement::Anywhere, &marker),
+        (
+            "Test.Anchorless",
+            Placement::FromStart {
+                distance: 0,
+                shift: STARTS_ALLOWED,
+            },
+            &long_run,
+        ),
+    ] {
+        builder
+            .add_pattern_signature(&PatternSignature {
+                group: GENERIC,
+                category: Category::Malware,
+                placement,
+                report_rank: 0,
+                pattern,
+                outcome: PatternOutcome::Detection {
+                    name,
+                    indicator: Indicator::Strong,
+                },
+            })
+            .unwrap();
+    }
+    describe_binary_data(&mut builder);
+    builder.finish().unwrap()
+}
+
+#[test]
+fn a_detection_found_before_the_work_ran_out_is_kept_when_matching_finishes() {
+    let image = image_of_a_marker_and_a_long_run_over_a_range();
+    let image = Image::open(&image).unwrap();
+    let mut object = vec![REFUSED_BYTE; OBJECT_LENGTH];
+    object[..MARKER.len()].copy_from_slice(MARKER);
+    let work = WorkMeter::allowing(SMALL_ALLOWANCE);
+
+    let mut scan = PatternScan::reusing_with_layout_for(
+        &image,
+        request(object.len() as u64),
+        object.as_slice(),
+        |_| Ok(None),
+        &MatchedGroups::default(),
+        &work,
+    )
+    .unwrap();
+    scan.feed(&object).unwrap();
+    work.charge(SMALL_ALLOWANCE);
+    let outcomes = scan.finish().unwrap().into_outcomes().unwrap();
+
+    assert!(work.ran_out());
+    assert_eq!(outcomes.detections.len(), 1);
 }

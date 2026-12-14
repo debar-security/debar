@@ -211,7 +211,7 @@ fn logical_findings(image: &Image<'_>, object: &[u8], chunk: usize) -> LogicalFi
             scan.feed(piece).expect("a chunk is accepted");
         }
         match scan.finish().expect("the scan finishes") {
-            ScanEnd::Complete(outcomes) => break outcomes,
+            ScanEnd::Complete(outcomes) | ScanEnd::OutOfWork(outcomes) => break outcomes,
             ScanEnd::SecondPassNeeded(second) => scan = *second,
             ScanEnd::WholeObjectNeeded(waiting) => {
                 break waiting

@@ -211,7 +211,7 @@ fn matched(mut scan: PatternScan<'_, '_, '_>, object: &[u8]) -> PatternOutcomes 
             scan.feed(chunk).unwrap();
         }
         match scan.finish().unwrap() {
-            ScanEnd::Complete(outcomes) => return outcomes,
+            ScanEnd::Complete(outcomes) | ScanEnd::OutOfWork(outcomes) => return outcomes,
             ScanEnd::SecondPassNeeded(second) => scan = *second,
             ScanEnd::WholeObjectNeeded(waiting) => {
                 return waiting

@@ -239,6 +239,7 @@ pub enum ScanProgress {
 
 pub enum ScanEnd<'i, 'm, 'r> {
     Complete(PatternOutcomes),
+    OutOfWork(PatternOutcomes),
     SecondPassNeeded(Box<PatternScan<'i, 'm, 'r>>),
     WholeObjectNeeded(Box<PatternScan<'i, 'm, 'r>>),
 }
@@ -246,7 +247,7 @@ pub enum ScanEnd<'i, 'm, 'r> {
 impl ScanEnd<'_, '_, '_> {
     pub fn into_outcomes(self) -> Result<PatternOutcomes, PatternScanError> {
         match self {
-            Self::Complete(outcomes) => Ok(outcomes),
+            Self::Complete(outcomes) | Self::OutOfWork(outcomes) => Ok(outcomes),
             Self::SecondPassNeeded(_) => Err(PatternScanError::SecondPassNotRun),
             Self::WholeObjectNeeded(_) => Err(PatternScanError::WholeObjectNotGiven),
         }
@@ -314,7 +315,7 @@ pub fn scan_object_within(
             scan.skip(rest.len())?;
         }
         match scan.finish()? {
-            ScanEnd::Complete(outcomes) => return Ok(outcomes),
+            ScanEnd::Complete(outcomes) | ScanEnd::OutOfWork(outcomes) => return Ok(outcomes),
             ScanEnd::SecondPassNeeded(second) => scan = *second,
             ScanEnd::WholeObjectNeeded(waiting) => {
                 return match waiting.match_bytes_in_memory_within(object, work)? {
@@ -1214,7 +1215,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             version_information_work: (version_information == VersionInformationNeed::Wanted)
                 .then(|| Box::new(work.clone())),
             work: work.clone(),
-            examined: ExaminedBytes::default(),
+            examined: ExaminedBytes::charged_to(work.clone()),
             retained: Vec::new(),
             first_retained: 0,
             fed: 0,
@@ -1322,7 +1323,12 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             });
         }
         if !self.is_done() && !self.groups.is_empty() {
-            self.advance()?;
+            match self.advance() {
+                Err(PatternScanError::Input(InputError::WorkSpent)) => {
+                    return Ok(ScanEnd::OutOfWork(self.cut_short()?));
+                }
+                advanced => advanced?,
+            }
         }
         if self.pass == MatchingPass::Main && !self.stopped && self.needs_second_pass() {
             self.start_second_pass()?;
@@ -2394,9 +2400,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
     }
 
     fn pay_for_examined_bytes(&self) -> Result<(), PatternScanError> {
-        self.work
-            .charge_candidates_within_the_budget(CandidateWork::Examined(self.examined.taken()))
-            .map_err(PatternScanError::Input)
+        self.examined.pay().map_err(PatternScanError::Input)
     }
 
     fn verify_part(
@@ -2463,6 +2467,9 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                 &starts,
             )?
         };
+        if self.examined.refused() {
+            return Err(PatternScanError::Input(InputError::WorkSpent));
+        }
         let Some(earliest_end) = earliest else {
             return Ok(());
         };
