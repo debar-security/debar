@@ -1,7 +1,7 @@
 use std::ffi::OsString;
 use std::fmt;
 use std::fs::{File, Metadata, OpenOptions};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::mem::MaybeUninit;
 use std::ops::Range;
 use std::os::fd::AsRawFd;
@@ -429,7 +429,14 @@ impl MappedFile {
         let source = UnchangeableFile::checked(self.source.try_clone(), path)?;
         let filesystem = filesystem_holding(&source.file, path)?;
         Self::map(
-            Mappable::copy(source, filesystem, path, rules, open_private_copy)?,
+            Mappable::copy(
+                source,
+                CopiedBytes::Mapped(self.bytes()),
+                filesystem,
+                path,
+                rules,
+                open_private_copy,
+            )?,
             path,
         )
     }
@@ -688,7 +695,14 @@ impl Mappable {
                 source,
                 Placement::InPlaceFromASharedFolder { filesystem },
             )),
-            HowMapped::Copied => Self::copy(source, filesystem, path, rules, open_private_copy),
+            HowMapped::Copied => Self::copy(
+                source,
+                CopiedBytes::FreshlyOpenedFile,
+                filesystem,
+                path,
+                rules,
+                open_private_copy,
+            ),
         }
     }
 
@@ -703,18 +717,26 @@ impl Mappable {
     fn copied(path: &Path, rules: &MappingRules<'_>) -> Result<Self, MappingError> {
         let source = UnchangeableFile::open(path)?.owned_by_a_trusted_user(path)?;
         let filesystem = filesystem_holding(&source.file, path)?;
-        Self::copy(source, filesystem, path, rules, open_private_copy)
+        Self::copy(
+            source,
+            CopiedBytes::FreshlyOpenedFile,
+            filesystem,
+            path,
+            rules,
+            open_private_copy,
+        )
     }
 
     fn copy(
         source: UnchangeableFile,
+        bytes: CopiedBytes<'_>,
         copied_from: FilesystemType,
         path: &Path,
         rules: &MappingRules<'_>,
         open_copy: OpenCopy,
     ) -> Result<Self, MappingError> {
         let (file, length) =
-            Self::copy_or_refuse(&source, rules, open_copy).map_err(|refusal| {
+            Self::copy_or_refuse(&source, bytes, rules, open_copy).map_err(|refusal| {
                 MappingError::NotCopied {
                     path: path.to_path_buf(),
                     copy_directory: rules.copy_directory.to_path_buf(),
@@ -733,6 +755,7 @@ impl Mappable {
 
     fn copy_or_refuse(
         source: &UnchangeableFile,
+        bytes: CopiedBytes<'_>,
         rules: &MappingRules<'_>,
         open_copy: OpenCopy,
     ) -> Result<(File, u64), CopyRefusal> {
@@ -767,12 +790,19 @@ impl Mappable {
                 available: room.available_bytes,
             });
         }
-        let mut from_the_start = ReadFromTheStart {
-            file: &source.file,
-            offset: 0,
+        let copied = match bytes {
+            CopiedBytes::FreshlyOpenedFile => {
+                io::copy(&mut (&source.file).take(declared), &mut copy).map_err(failed)?
+            }
+            CopiedBytes::Mapped(mapped) => {
+                let held = usize::try_from(declared)
+                    .ok()
+                    .and_then(|declared| mapped.get(..declared))
+                    .unwrap_or(mapped);
+                copy.write_all(held).map_err(failed)?;
+                u64::try_from(held.len()).map_err(|reason| failed(io::Error::other(reason)))?
+            }
         };
-        let copied =
-            io::copy(&mut (&mut from_the_start).take(declared), &mut copy).map_err(failed)?;
         if copied != declared {
             return Err(CopyRefusal::ShortenedWhileCopied {
                 expected: declared,
@@ -783,22 +813,10 @@ impl Mappable {
     }
 }
 
-struct ReadFromTheStart<'f> {
-    file: &'f File,
-    offset: u64,
-}
-
-impl Read for ReadFromTheStart<'_> {
-    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
-        let read = self.file.read_at(into, self.offset)?;
-        self.offset = self
-            .offset
-            .checked_add(u64::try_from(read).map_err(io::Error::other)?)
-            .ok_or_else(|| {
-                io::Error::other("the copy passed the largest offset a file can have")
-            })?;
-        Ok(read)
-    }
+#[derive(Clone, Copy)]
+enum CopiedBytes<'m> {
+    FreshlyOpenedFile,
+    Mapped(&'m [u8]),
 }
 
 type OpenCopy = fn(&DirectoryDescriptor) -> Result<File, CopyRefusal>;
@@ -943,8 +961,15 @@ mod tests {
         let both_ways: [OpenCopy; 2] = [open_private_copy, open_unlinked_copy];
         for open_copy in both_ways {
             let source = UnchangeableFile::open(&image).unwrap();
-            let copied =
-                Mappable::copy(source, FilesystemType(0), &image, &rules, open_copy).unwrap();
+            let copied = Mappable::copy(
+                source,
+                CopiedBytes::FreshlyOpenedFile,
+                FilesystemType(0),
+                &image,
+                &rules,
+                open_copy,
+            )
+            .unwrap();
             let mapped = MappedFile::map(copied, &image).unwrap();
             assert_eq!(mapped.bytes(), declaring_its_length(4096).as_slice());
         }
@@ -1137,6 +1162,7 @@ mod tests {
         let source = UnchangeableFile::open(&image).unwrap();
         let copied = Mappable::copy(
             source,
+            CopiedBytes::FreshlyOpenedFile,
             FilesystemType(0),
             &image,
             &rules,
