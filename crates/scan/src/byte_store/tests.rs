@@ -13,6 +13,7 @@ use debar_matching::{UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL, WorkMeter};
 use debar_platform::threads::{ThreadCount, each_in_parallel};
 
 use crate::process_spill::ProcessSpill;
+use crate::settings::DEFAULT_READ_AHEAD;
 use debar_formats::{ByteStore, Limit, ProducedBytesHeld, StoreError, StoreFault};
 use debar_platform::input::ObjectBytes;
 use debar_platform::spill::{KeyPagesError, SpillSetupError};
@@ -42,6 +43,7 @@ fn kept_within(most_held: u64, spill: Arc<ProcessSpill>) -> (KeptBytes, Produced
             kept_bound: None,
             refused_past: None,
             most_chunks_spilled: None,
+            pages_kept_open: DEFAULT_READ_AHEAD.pages(),
         },
         &held,
         WorkMeter::unlimited(),
@@ -194,6 +196,7 @@ fn each_page_read_back_from_the_spill_is_charged_once_while_it_stays_open() {
             kept_bound: None,
             refused_past: None,
             most_chunks_spilled: None,
+            pages_kept_open: DEFAULT_READ_AHEAD.pages(),
         },
         &held,
         work.clone(),
@@ -235,6 +238,7 @@ fn a_page_read_back_while_another_meter_is_charged_spends_that_meter_and_not_the
             kept_bound: None,
             refused_past: None,
             most_chunks_spilled: None,
+            pages_kept_open: DEFAULT_READ_AHEAD.pages(),
         },
         &held,
         the_scans.clone(),
@@ -274,6 +278,7 @@ fn a_spilled_chunk_reopened_to_write_into_is_charged_for_every_page_it_opens() {
             kept_bound: None,
             refused_past: None,
             most_chunks_spilled: None,
+            pages_kept_open: DEFAULT_READ_AHEAD.pages(),
         },
         &held,
         work.clone(),
@@ -350,6 +355,7 @@ fn bytes_past_the_kept_bound_are_not_kept_and_fail_the_scan_once_finished() {
             kept_bound: Some(1000),
             refused_past: None,
             most_chunks_spilled: None,
+            pages_kept_open: DEFAULT_READ_AHEAD.pages(),
         },
         &held,
         WorkMeter::unlimited(),
@@ -377,6 +383,7 @@ fn bytes_past_what_the_spill_space_keeps_are_refused_and_free_their_room_when_dr
             kept_bound: None,
             refused_past: Some(3 * CHUNK_LENGTH),
             most_chunks_spilled: None,
+            pages_kept_open: DEFAULT_READ_AHEAD.pages(),
         },
         &held,
         WorkMeter::unlimited(),
@@ -413,6 +420,7 @@ fn bytes_that_could_not_be_kept_fail_nothing_when_their_production_is_dropped_un
             kept_bound: Some(1000),
             refused_past: None,
             most_chunks_spilled: None,
+            pages_kept_open: DEFAULT_READ_AHEAD.pages(),
         },
         &held,
         WorkMeter::unlimited(),
@@ -680,6 +688,7 @@ fn kept_spilling_none(most_held: u64) -> (KeptBytes, ProducedBytesHeld) {
             kept_bound: None,
             refused_past: None,
             most_chunks_spilled: Some(0),
+            pages_kept_open: DEFAULT_READ_AHEAD.pages(),
         },
         &held,
         WorkMeter::unlimited(),
@@ -726,6 +735,7 @@ fn a_spill_slot_whose_seal_failed_is_given_back_for_the_next_spill() {
             kept_bound: None,
             refused_past: None,
             most_chunks_spilled: Some(1),
+            pages_kept_open: DEFAULT_READ_AHEAD.pages(),
         },
         &held,
         WorkMeter::unlimited(),
@@ -759,6 +769,7 @@ fn a_store_that_refuses_when_memory_is_full_keeps_within_memory_and_never_spills
             kept_bound: None,
             refused_past: None,
             most_chunks_spilled: None,
+            pages_kept_open: DEFAULT_READ_AHEAD.pages(),
         },
         &held,
         WorkMeter::allowing(u64::MAX),
@@ -784,4 +795,62 @@ fn a_store_that_refuses_when_memory_is_full_keeps_within_memory_and_never_spills
     assert_eq!(kept.chunks_spilled(), 0);
     assert_eq!(held.bytes(), 0);
     assert!(kept.take_fault().is_none());
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "the spill locks memory and reads /proc, which Miri cannot"
+)]
+fn a_unit_being_produced_is_read_back_as_written_wherever_its_bytes_lie() {
+    let held = ProducedBytesHeld::default();
+    let work = WorkMeter::allowing(u64::MAX);
+    let kept = KeptBytes::new(
+        WhenMemoryIsFull::Spill(a_spill()),
+        KeptBytesSettings {
+            most_held: Some(CHUNK_LENGTH),
+            kept_bound: None,
+            refused_past: None,
+            most_chunks_spilled: None,
+            pages_kept_open: DEFAULT_READ_AHEAD.pages(),
+        },
+        &held,
+        work.clone(),
+    );
+    let mut below = kept.produce().unwrap();
+    below.write(&counting(1000)).unwrap();
+    let below = below.finished();
+    let bytes: Vec<u8> = counting(6 * 128 * 1024 + 77).into_iter().rev().collect();
+    let mut production = kept.produce().unwrap();
+    for piece in bytes.chunks(50_000) {
+        production.write(piece).unwrap();
+    }
+    assert!(kept.chunks_spilled() > 0);
+
+    let spilled_page_at = 2 * CHUNK_LENGTH + 4096 - 1000;
+    let before = work.spent();
+    let mut spilled_page = [0u8; 4096];
+    production
+        .read_back(spilled_page_at, &mut spilled_page)
+        .unwrap();
+    let opening_a_spilled_page = work.spent() - before;
+    for at in (0..bytes.len() - 300).step_by(9_973) {
+        let mut read = [0u8; 300];
+        production
+            .read_back(u64::try_from(at).unwrap(), &mut read)
+            .unwrap();
+        assert_eq!(read, bytes[at..at + 300], "at {at}");
+    }
+    let mut past_the_end = [0u8; 2];
+    let beyond = production.read_back(u64::try_from(bytes.len() - 1).unwrap(), &mut past_the_end);
+
+    let spilled_page_at = usize::try_from(spilled_page_at).unwrap();
+    assert_eq!(spilled_page, bytes[spilled_page_at..spilled_page_at + 4096]);
+    assert_eq!(
+        opening_a_spilled_page,
+        UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL
+    );
+    assert!(beyond.is_err());
+    assert_eq!(read_whole(&*production.finished()), bytes);
+    assert_eq!(read_whole(&*below), counting(1000));
 }

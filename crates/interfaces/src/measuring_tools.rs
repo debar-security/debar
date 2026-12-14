@@ -7,8 +7,8 @@ use debar_platform::command_line::environment_variables;
 use debar_platform::threads::ThreadCount;
 use debar_scan::{
     CertificateTrust, DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS, DeepestLevel, Facts, Limits,
-    Matching, NotScannedRecords, ObjectSteps, ScanSettings, ScanTime, SignaturePrograms,
-    SpillOfTheProcess, UnprovedExtraContent, UnsignedPrograms, ValidityMoment,
+    Matching, NotScannedRecords, ObjectSteps, PictureHashes, ScanSettings, ScanTime,
+    SignaturePrograms, SpillOfTheProcess, UnprovedExtraContent, UnsignedPrograms, ValidityMoment,
 };
 
 use crate::comparison_report::write_comparison_report;
@@ -60,9 +60,11 @@ const USAGE: &str = "usage: debar comparison-report --image IMAGE [--objects DIR
   tested with, container entry, fact, signature match and limit reached, each with its depth, the kinds holding it and its kind; then\n\
   the verdict, reported names and limits, and how the scan ended. Each SETTING is written as\n\
   debar settings takes it: memory.produced-bytes, the most produced bytes the scan holds at\n\
-  once, a size such as 0B or 16MiB, or unbounded (default 16MiB); memory.decoder, the most\n\
-  history the CAB folders being decoded hold together at every depth, and that each xz block\n\
-  or 7z folder holds on its own, a size such as 1MiB (default 64MiB); limits.scan-time, the work one\n\
+  once, a size such as 0B or 16MiB, or unbounded (default 16MiB); memory.read-ahead, the most\n\
+  bytes of pages opened from the spill the scan keeps open, from 4MiB to 1GiB (default 4MiB);\n\
+  memory.decoder, the most\n\
+  history the CAB folders being decoded hold together at every depth, and that each 7z folder\n\
+  or branch-filtered xz block holds on its own, a size such as 1MiB (default 64MiB); limits.scan-time, the work one\n\
   scan may do, a duration such as 1ms or 2s (0ms allows no work; unbounded switches the limit\n\
   off; default 120000ms); limits.depth, a level such as 0; limits.reads-per-scanned-byte, a\n\
   count such as 4; image.copy-directory and image.largest-copied, as debar settings describes\n\
@@ -106,6 +108,7 @@ impl Unwanted {
             validity_moment,
             certificate_trust: CertificateTrust::ByTrustingRules,
             programs: SignaturePrograms::default(),
+            picture_hashes: PictureHashes::default(),
             unsigned_programs: UnsignedPrograms::default(),
         }
     }
@@ -269,10 +272,11 @@ fn request_from(arguments: &[OsString]) -> Option<Request> {
     }
 }
 
-const MATCHED_CONTENT_SETTINGS: [&str; 7] = [
+const MATCHED_CONTENT_SETTINGS: [&str; 8] = [
     "image.copy-directory",
     "image.largest-copied",
     "memory.produced-bytes",
+    "memory.read-ahead",
     "memory.decoder",
     "limits.scan-time",
     "limits.depth",
@@ -352,6 +356,7 @@ fn validity_moment_from(options: &[OsString]) -> Option<(ValidityMoment, &[OsStr
                 | Value::Absent
                 | Value::Versions(_)
                 | Value::SpillSpace(_)
+                | Value::SpillMode(_)
                 | Value::WebAddresses(_)
                 | Value::WebAddress(_)
                 | Value::DiskSpace(_) => None,

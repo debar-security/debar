@@ -507,3 +507,176 @@ fn debar_settings_names_what_is_wrong_with_an_option_it_cannot_read() {
         "{REQUIREMENT}"
     );
 }
+
+#[test]
+fn spill_mode_is_temp_file_and_memory_only_is_refused() {
+    const REQUIREMENT: &str = "spill.mode Is temp-file, And memory-only Is Refused";
+    let settings = listed(&[], &[]);
+    assert_eq!(
+        settings["spill.mode"].value, "\"temp-file\"",
+        "{REQUIREMENT}"
+    );
+    assert_eq!(settings["spill.mode"].source, "default", "{REQUIREMENT}");
+
+    let (code, listed_out, refused) = refusal(&["--spill.mode=memory-only"], &[]);
+    assert_eq!(code, Some(4), "{REQUIREMENT}");
+    assert!(listed_out.is_empty(), "{REQUIREMENT}: {listed_out}");
+    assert!(refused.contains("spill.mode"), "{REQUIREMENT}: {refused}");
+}
+
+const ONE_SPILL_STEP: u64 = 16_842_752;
+const LIMITS_NEEDING_SEVEN_STEPS: [&str; 4] = [
+    "--limits.scan-size=64MiB",
+    "--limits.file-size=16MiB",
+    "--limits.depth=4",
+    "--memory.produced-bytes=16MiB",
+];
+
+fn warned_by_settings(spill_space: &str, more: &[&str]) -> String {
+    let space = format!("--spill.space={spill_space}");
+    let mut arguments: Vec<&str> = LIMITS_NEEDING_SEVEN_STEPS.to_vec();
+    arguments.extend_from_slice(more);
+    arguments.push(&space);
+    let output = debar_settings(&arguments, &[]);
+    assert!(output.status.success());
+    let listed_out = String::from_utf8(output.stdout).unwrap();
+    assert!(listed_out.contains("spill.space = "));
+    String::from_utf8(output.stderr).unwrap()
+}
+
+#[test]
+fn debar_scan_and_debar_settings_warn_when_spill_space_is_below_one_scans_worst_case() {
+    const REQUIREMENT: &str =
+        "debar scan And debar settings Warn When spill.space Is Below One Scan's Worst Case";
+    let one_step = format!("{ONE_SPILL_STEP}B");
+    let warned = warned_by_settings(&one_step, &[]);
+    assert!(
+        warned.contains("warning")
+            && warned.contains("spill.space")
+            && warned.contains("keeps 1 spill step ")
+            && warned.contains("the 7 one scan"),
+        "{REQUIREMENT}: {warned}"
+    );
+
+    let seven_steps = format!("{}B", 7 * ONE_SPILL_STEP);
+    for (spill_space, more) in [
+        ("auto", &[][..]),
+        ("unbounded", &[][..]),
+        (seven_steps.as_str(), &[][..]),
+        (
+            one_step.as_str(),
+            &["--memory.produced-bytes=unbounded"][..],
+        ),
+    ] {
+        let quiet = warned_by_settings(spill_space, more);
+        assert!(
+            quiet.is_empty(),
+            "{REQUIREMENT}: {spill_space} {more:?}: {quiet}"
+        );
+    }
+    for unbounded in [
+        "--limits.scan-size=unbounded",
+        "--limits.file-size=unbounded",
+    ] {
+        let warned = warned_by_settings(&seven_steps, &[unbounded]);
+        assert!(
+            warned.contains("warning") && warned.contains("unbounded"),
+            "{REQUIREMENT}: {unbounded}: {warned}"
+        );
+    }
+
+    let directory = scratch_directory("spill-space-warning").unwrap();
+    let missing_image = directory.join("no-image");
+    let scanned = directory.join("scanned");
+    write_file(&scanned, b"nothing to see").unwrap();
+    let space = format!("--spill.space={one_step}");
+    let output = Command::new(&release_binaries().unwrap().debar)
+        .env_clear()
+        .arg("scan")
+        .arg("--image")
+        .arg(&missing_image)
+        .args(LIMITS_NEEDING_SEVEN_STEPS)
+        .arg(&space)
+        .arg(&scanned)
+        .output()
+        .unwrap();
+    let warned = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        warned.contains("warning") && warned.contains("spill.space"),
+        "{REQUIREMENT}: {warned}"
+    );
+}
+
+const MORE_THAN_ANY_DISK: &str = "1048576TiB";
+const MORE_THAN_ANY_DISK_IN_BYTES: &str = "1152921504606846976";
+
+fn warned_by_default_limits(arguments: &[&str]) -> String {
+    let output = debar_settings(arguments, &[]);
+    assert!(output.status.success());
+    let listed_out = String::from_utf8(output.stdout).unwrap();
+    assert!(listed_out.contains("spill.space = "));
+    String::from_utf8(output.stderr).unwrap()
+}
+
+#[test]
+fn debar_scan_and_debar_settings_warn_when_spill_directory_has_less_free_space_than_spill_space() {
+    const REQUIREMENT: &str = "debar scan And debar settings Warn When spill.directory Has Less Free Space Than spill.space";
+    let space = format!("--spill.space={MORE_THAN_ANY_DISK}");
+    let warned = warned_by_default_limits(&[&space]);
+    assert!(
+        warned.contains("warning")
+            && warned.contains("spill.directory")
+            && warned.contains("bytes free")
+            && warned.contains(MORE_THAN_ANY_DISK_IN_BYTES),
+        "{REQUIREMENT}: {warned}"
+    );
+
+    let warned = warned_by_default_limits(&[&format!("--limits.scan-size={MORE_THAN_ANY_DISK}")]);
+    assert!(
+        warned.contains("spill.directory") && warned.contains("auto"),
+        "{REQUIREMENT}: auto: {warned}"
+    );
+
+    let directory = scratch_directory("spill-free-space-warning").unwrap();
+    let missing_spill = directory.join("no-spill-directory");
+    let missing_setting = format!("--spill.directory={}", missing_spill.display());
+    let warned = warned_by_default_limits(&[&missing_setting]);
+    assert!(
+        warned.contains("spill.directory") && warned.contains(path_text(&missing_spill)),
+        "{REQUIREMENT}: unreadable: {warned}"
+    );
+
+    for quiet_arguments in [
+        &["--spill.space=16842752B"][..],
+        &["--spill.space=unbounded"][..],
+        &["--limits.scan-size=unbounded"][..],
+        &[space.as_str(), "--memory.produced-bytes=unbounded"][..],
+        &["--spill.space=unbounded", missing_setting.as_str()][..],
+    ] {
+        let quiet = warned_by_default_limits(quiet_arguments);
+        assert!(
+            !quiet.contains("spill.directory"),
+            "{REQUIREMENT}: {quiet_arguments:?}: {quiet}"
+        );
+    }
+
+    let missing_image = directory.join("no-image");
+    let scanned = directory.join("scanned");
+    write_file(&scanned, b"nothing to see").unwrap();
+    let output = Command::new(&release_binaries().unwrap().debar)
+        .env_clear()
+        .arg("scan")
+        .arg("--image")
+        .arg(&missing_image)
+        .arg(&space)
+        .arg(&scanned)
+        .output()
+        .unwrap();
+    let warned = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        warned.contains("warning")
+            && warned.contains("spill.directory")
+            && warned.contains(MORE_THAN_ANY_DISK_IN_BYTES),
+        "{REQUIREMENT}: debar scan: {warned}"
+    );
+}

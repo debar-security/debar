@@ -115,7 +115,7 @@ impl<'o, S: DecodedStream<'o> + 'o> DecodedChild<'o, S> {
         if let Some(from) = stream.padding_from() {
             self.step = Step::Padding { from };
         }
-        if stream.history_outgrown() {
+        if stream.history_outgrown() && production.kept_whole().is_ok() {
             context.reached_silently(Limit::LargestDecoderHistory);
         }
         let scanned = damaged_at.is_none()
@@ -124,16 +124,23 @@ impl<'o, S: DecodedStream<'o> + 'o> DecodedChild<'o, S> {
             if let Some(at) = damaged_at {
                 self.step = Step::Damaged { at };
             }
-            return Ok(None);
+            return Ok(left_without_a_part(production));
         }
         if context.admit_a_part(length).is_err() {
-            return Ok(None);
+            return Ok(left_without_a_part(production));
         }
         if let Some(at) = damaged_at {
             self.step = Step::Damaged { at };
         }
         Ok(Some(PartBytes::Kept(production.finished())))
     }
+}
+
+fn left_without_a_part<'o>(production: Box<dyn Production>) -> Option<PartBytes<'o>> {
+    if production.kept_whole().is_err() {
+        drop(production.finished());
+    }
+    None
 }
 
 fn produce_into<'o, S: ByteStream<'o>>(
@@ -149,7 +156,7 @@ fn produce_into<'o, S: ByteStream<'o>>(
         let Some(into) = window.get_mut(..room) else {
             break;
         };
-        let made = stream.next_bytes(into)?;
+        let made = stream.next_bytes(into, &*production)?;
         let Some(fresh) = into.get(..made).filter(|fresh| !fresh.is_empty()) else {
             break;
         };

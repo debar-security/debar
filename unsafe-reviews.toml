@@ -370,6 +370,22 @@ reviewed = "Read every unsafe site in unsafe_self_cell.rs and every unsafe block
 reviewed-on = "2026-12-09"
 
 [[review]]
+crate = "bitflags"
+version = "2.13.2"
+reached-by = "the product (through png in debar-image-decoding)"
+unsafe-code = "Two unsafe impls, bytemuck::Pod and bytemuck::Zeroable, emitted by the __impl_external_bitflags_bytemuck macro in external.rs; the crate root is forbid(unsafe_code) outside its own tests."
+reviewed = "Read both. The macro arm that emits them exists only with the crate's bytemuck feature (the other arm, under cfg(not(feature = \"bytemuck\")), emits nothing), and no crate in Debar's build enables that feature: cargo tree -e features -i bitflags shows only png's default request. Were it enabled, each impl asserts what the generated type guarantees, a transparent wrapper over the flags' integer, which is Pod and Zeroable. No concern."
+reviewed-on = "2026-12-10"
+
+[[review]]
+crate = "zlib-rs"
+version = "0.6.9"
+reached-by = "nothing Debar builds: flate2's default feature runtime_detection names the weak feature zlib-rs?/std, which puts zlib-rs in Cargo.lock and in cargo metadata's resolve without compiling it; png depends on flate2 with its default features"
+unsafe-code = "About 460 unsafe blocks and items (a zlib implementation: raw-pointer window and stream state, SIMD checksums and the C interface)."
+reviewed = "Not read, because it is never compiled: cargo tree --locked --workspace --target all -e normal,build,dev -i zlib-rs prints nothing, and flate2's resolved features in cargo metadata are any_impl, default, miniz_oxide, runtime_detection and rust_backend, none of which activates it. A change that compiles it, such as enabling flate2's zlib-rs feature, needs a real review here first."
+reviewed-on = "2026-12-10"
+
+[[review]]
 crate = "ring"
 version = "0.17.14"
 reached-by = "the product: the debar binary's network gate (debar-platform), through rustls and rustls-webpki with rustls's ring crypto provider; also a dev-dependency of debar-platform's tests, which sign loopback test certificates with it"
