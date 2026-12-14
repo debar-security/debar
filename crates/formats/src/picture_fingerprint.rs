@@ -3,15 +3,13 @@ use std::io::{self, BufRead, Read, Seek, SeekFrom};
 use debar_image_decoding::{
     NoFingerprint, PictureFormat, PictureWork, Refusal, picture_fingerprint,
 };
-use debar_matching::{ByteWork, PictureCounts, SetupWork};
+use debar_matching::{PictureCounts, SetupWork};
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::object::Object;
 
 const MARK_LENGTH: usize = 8;
 const READ_SIZE: usize = 64 * 1024;
-const PASSES_OVER_THE_OBJECT: u64 = 2;
-const READ_SIZE_BYTES: u64 = 64 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PictureFingerprint {
@@ -56,13 +54,6 @@ pub fn fingerprint_picture(
     }
     let work = object.work();
     let length = object.length();
-    let reads = length.div_ceil(READ_SIZE_BYTES).saturating_add(1);
-    for _ in 0..PASSES_OVER_THE_OBJECT {
-        work.charge_bytes_within_the_budget(ByteWork::Read, length)?;
-        for _ in 0..reads.min(u64::from(u32::MAX)) {
-            work.charge_bytes_within_the_budget(ByteWork::Read, 0)?;
-        }
-    }
     let mut reader = ObjectReader::new(object, Parsing::of(format));
     let outcome = picture_fingerprint(
         format,
@@ -171,11 +162,7 @@ impl<'r, 'o> ObjectReader<'r, 'o> {
             .charge_setup_within_the_budget(SetupWork::PictureFingerprint(
                 self.parsing.counts_for(as_u64(wanted)),
             ))
-            .and_then(|()| {
-                object
-                    .work()
-                    .uncharged_while(|| object.read_at(position, buffer))
-            });
+            .and_then(|()| object.read_at(position, buffer));
         match read {
             Ok(()) => {
                 self.buffer_start = position;
