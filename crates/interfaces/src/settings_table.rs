@@ -6,7 +6,7 @@ use debar_scan::{
     DEFAULT_LARGEST_VBA_MODULE, DEFAULT_LONGEST_ADDED_SCAN, DEFAULT_LONGEST_CERTIFICATE_TRUST,
     DEFAULT_LONGEST_SCAN, DEFAULT_MOST_DECODED_SCRIPT_BYTES, DEFAULT_MOST_EXTRA_BYTES_HELD,
     DEFAULT_MOST_EXTRA_FILES, DEFAULT_MOST_FILES, DEFAULT_MOST_ICON_GROUP_ENTRIES,
-    DEFAULT_MOST_PRODUCED_BYTES_HELD, DEFAULT_MOST_PROGRAM_WORK,
+    DEFAULT_MOST_PRODUCED_BYTES_HELD, DEFAULT_MOST_PROGRAM_BUFFER_BYTES, DEFAULT_MOST_PROGRAM_WORK,
     DEFAULT_MOST_SIGNATURE_TRUST_MEMORY, DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS,
     DEFAULT_READS_OF_EACH_COUNTED_BYTE, DEFAULT_SECTION_HASH_BYTES_PER_OBJECT_BYTE,
     LARGEST_DECODER_HISTORY_TAKEN, MOST_EXTRA_BYTES_HELD_TAKEN, ReadAhead,
@@ -49,6 +49,7 @@ pub const LARGEST_IMAGE_SIZE: u64 = 1 << 40;
 pub const DEFAULT_IMAGE_COPY_DIRECTORY: &str = debar_platform::mapped_file::DEFAULT_COPY_DIRECTORY;
 pub const DEFAULT_LARGEST_IMAGE_COPIED: u64 = debar_platform::mapped_file::DEFAULT_LARGEST_COPIED;
 const LARGEST_IMAGE_COPIED_TAKEN: u64 = 1024 * 1024 * 1024 * 1024;
+const MOST_PROGRAM_BUFFER_BYTES_TAKEN: u64 = 1 << 40;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -153,6 +154,7 @@ pub enum SettingId {
     CertificateTrust,
     ProgramWork,
     ProgramState,
+    ProgramBuffers,
     Programs,
     UnsignedPrograms,
     PictureMemory,
@@ -276,11 +278,13 @@ const PROGRAM_WORK_SIZING: &str = "processor: a unit of program work took 3.12 t
 
 const PROGRAM_STATE_SIZING: &str = "memory: a scan's peak heap grows by at most this amount while a run holds it, and by nothing once the run ends; massif's peak heap for `debar comparison-report` on a file whose program held all of the default 1 MiB was 918,848 bytes above the same scan with no program run; processor: setting up a run's state is charged as program work before it is made, one unit for every 293 bytes zeroed and every 235 bytes of starting globals copied, so `limits.program-work` and `limits.scan-time` bound it; disk: none";
 
+const PROGRAM_BUFFERS_SIZING: &str = "memory: buffer pages are held within `memory.produced-bytes`, beside a working set of 16 pages (64 KiB) while a run uses buffers it cannot hold, and a page table of about 32 bytes for each page allocated, at most 1 MiB at the default; disk: under `spill.mode` `temp-file` the pages that do not fit are sealed into the scan's spill, so this amount, in whole 128 KiB chunks, is a term of the kept bound and of `spill.space` `auto`; processor: making a buffer is charged as program work, one unit for every 293 bytes zeroed, and every page opened from the spill is charged to `limits.scan-time` at its measured cost";
+
 const SCAN_SPEED_SIZING: &str = "processor time grows in proportion to the bytes scanned; `debar measure-scan` measures it on this machine";
 
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn settings_table() -> [Setting; 77] {
+pub fn settings_table() -> [Setting; 78] {
     [
         Setting {
             id: SettingId::FileSize,
@@ -724,10 +728,10 @@ pub fn settings_table() -> [Setting; 77] {
                 default: DEFAULT_LARGEST_DECODER_HISTORY,
                 largest: LARGEST_DECODER_HISTORY_TAKEN,
             },
-            does: "The most history a decoder holds, in one of two scopes: the CAB folders being decoded, at every depth, hold their histories within it together, while each 7z folder, and each xz block filtered by x86, ARM-Thumb or more than one filter, holds its history, such as its LZMA2 dictionary, within it on its own, beside any CAB folders' histories. Any other xz block, and the body of an LZMA-compressed Flash file, reads its history back from the content the scan keeps, held within `memory.produced-bytes` and spilled beyond it, so this does not bound it. A decoder keeps only the history the content it has produced needs, never more than its stream declares. A CAB folder whose history does not fit what remains is not scanned, and content that refers back further than the history held is decoded only up to that point; either way `decoder` is named among the limits reached and the scan is not wholly scanned. A UPX-packed executable is unpacked into one working image of its room in memory plus 8,192 bytes, which, with its packed data, and with its LZMA decoder's probability tables or, before its LZMA data is decoded over an image already rebuilt, a copy of that image, must fit within this on its own; an executable laid out as a UPX-packed one that does not fit is not unpacked, whatever its entry point holds, `decoder` is named and the scan is not wholly scanned. A RAR archive's RAR 5 decoder holds its whole window within it on its own, the archive's declared dictionary held to at least 256 KiB and at most 1 GiB; a file whose window does not fit what remains is not scanned, nor the solid files after it, `decoder` is named and the scan is not wholly scanned, so an archive made with a larger dictionary needs this raised to at least its window, and one whose solid files grow the window needs the window held and the larger one together while it grows, so 12 MiB to grow from 4 MiB to 8 MiB; a smaller window declared between them does not shrink the one held. It takes no `unbounded`. The default holds the dictionary of every standard xz preset and the default dictionaries of the RAR 5 writers.",
+            does: "The most history a decoder holds, in one of two scopes: the CAB folders being decoded, at every depth, hold their histories within it together, while each 7z folder, and each xz block with more than one filter, holds its history, such as its LZMA2 dictionary, within it on its own, beside any CAB folders' histories. Any other xz block, and the body of an LZMA-compressed Flash file, reads its history back from the content the scan keeps, held within `memory.produced-bytes` and spilled beyond it, so this does not bound it. A decoder keeps only the history the content it has produced needs, never more than its stream declares. A CAB folder whose history does not fit what remains is not scanned, and content that refers back further than the history held is decoded only up to that point; either way `decoder` is named among the limits reached and the scan is not wholly scanned. A UPX-packed executable is unpacked into one working image of its room in memory plus 8,192 bytes, which, with its packed data, and with its LZMA decoder's probability tables or, before its LZMA data is decoded over an image already rebuilt, a copy of that image, must fit within this on its own; an executable laid out as a UPX-packed one that does not fit is not unpacked, whatever its entry point holds, `decoder` is named and the scan is not wholly scanned. A RAR archive's RAR 5 decoder holds its whole window within it on its own, the archive's declared dictionary held to at least 256 KiB and at most 1 GiB; a file whose window does not fit what remains is not scanned, nor the solid files after it, `decoder` is named and the scan is not wholly scanned, so an archive made with a larger dictionary needs this raised to at least its window, and one whose solid files grow the window needs the window held and the larger one together while it grows, so 12 MiB to grow from 4 MiB to 8 MiB; a smaller window declared between them does not shrink the one held. It takes no `unbounded`. The default holds the dictionary of every standard xz preset and the default dictionaries of the RAR 5 writers.",
             bound: Bound::Ceiling {
-                bounds: "the decoder history the CAB folders being decoded hold together, the history each 7z folder, or xz block filtered by x86, ARM-Thumb or more than one filter, holds on its own, the window a RAR archive's RAR 5 decoder holds, and the working image a UPX-packed executable is unpacked into, with its LZMA probability tables",
-                sizing: "peak memory per scan grows by up to this amount for the CAB folders being decoded together, and by up to this amount for each 7z folder, or xz block filtered by x86, ARM-Thumb or more than one filter, being decoded, RAR archive whose RAR 5 files are decoded or UPX-packed executable being unpacked, independent of `memory.produced-bytes`",
+                bounds: "the decoder history the CAB folders being decoded hold together, the history each 7z folder, or xz block with more than one filter, holds on its own, the window a RAR archive's RAR 5 decoder holds, and the working image a UPX-packed executable is unpacked into, with its LZMA probability tables",
+                sizing: "peak memory per scan grows by up to this amount for the CAB folders being decoded together, and by up to this amount for each 7z folder, or xz block with more than one filter, being decoded, RAR archive whose RAR 5 files are decoded or UPX-packed executable being unpacked, independent of `memory.produced-bytes`",
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::Live,
@@ -868,6 +872,22 @@ pub fn settings_table() -> [Setting; 77] {
             bound: Bound::Ceiling {
                 bounds: "the memory of one signature program's run",
                 sizing: PROGRAM_STATE_SIZING,
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::ProgramBuffers,
+            scope: Scope::Limits,
+            setting: "program-buffers",
+            kind: Kind::BoundedSize {
+                default: DEFAULT_MOST_PROGRAM_BUFFER_BYTES,
+                largest: MOST_PROGRAM_BUFFER_BYTES_TAKEN,
+            },
+            does: "The most memory the buffers that signature programs allocate may hold at once in one scan, each buffer counted in whole 4 KiB pages. A buffer larger than `limits.file-size`, or one that would take the scan's buffers past this, is never handed to the program: the run reports nothing, the limit is named among the limits reached, and a file with nothing detected was not wholly scanned. A buffer is freed when the run that made it ends. It takes no `unbounded`. The default holds what the official databases' programs allocate on an object as large as the default `limits.file-size`, one object's length and 5,000 bytes, with room to spare.",
+            bound: Bound::Ceiling {
+                bounds: "the memory signature programs' buffers hold in one scan",
+                sizing: PROGRAM_BUFFERS_SIZING,
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::Live,

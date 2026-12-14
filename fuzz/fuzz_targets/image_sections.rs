@@ -8,8 +8,8 @@ use debar_image::{
     NameClasses, ObjectKind, OwnBytes, PartMemory, PartitionKey, Pattern, PatternElement,
     PatternOutcome, PatternSignature, Placement, PointerNumbering, ProgramBody, ProgramFunction,
     ProgramGlobals, ProgramInstruction, ProgramKind, ProgramRules, ProgramsMalformed,
-    RecognitionRank, SignatureGroup, SignatureProgram, SignaturePrograms, TypeFinding, TypingRules,
-    UrlList, UrlPattern, UrlRule, UrlVerdict, WideTextRetry, Width,
+    RecognitionRank, SectionRecord, SignatureGroup, SignatureProgram, SignaturePrograms,
+    TypeFinding, TypingRules, UrlList, UrlPattern, UrlRule, UrlVerdict, WideTextRetry, Width,
 };
 use debar_matching::{
     ExecutableLayout, ExecutableSection, GroupSelection, ObjectContext, PatternRequest,
@@ -77,6 +77,8 @@ fn add_carried_sections(builder: &mut ImageBuilder) {
             renumbered_on_return: true,
         },
         facts: Vec::new(),
+        section_record: SectionRecord::default(),
+        largest_buffer: 1 << 30,
         most_active_frames: 16,
         largest_frame: 1_024,
         name_classes: NameClasses {

@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use debar_formats::{ChargedRoom, Object, Regenerable, ReleasedLater};
+use debar_formats::{ChargedRoom, ExecutableFacts, Object, Regenerable, ReleasedLater};
 use debar_image::ObjectKind;
 use debar_matching::{DigestNeed, ObjectDigests, WorkMeter};
 use debar_platform::input::InputError;
@@ -52,6 +52,7 @@ pub(crate) struct Layer<'o> {
     pub(crate) section_bytes_hashed: u64,
     pub(crate) picture_fingerprint: Option<u64>,
     place: Option<Rc<PlaceInTheTree>>,
+    pub(crate) program_executable: ProgramExecutable,
 }
 
 pub(crate) struct PlaceInTheTree {
@@ -65,6 +66,12 @@ impl PlaceInTheTree {
     pub(crate) const fn parent(&self) -> LayerId {
         self.parent
     }
+}
+
+#[derive(Clone)]
+pub(crate) enum ProgramExecutable {
+    NotRead,
+    Read(Option<Rc<ExecutableFacts>>),
 }
 
 pub(crate) struct FoundChild<'o> {
@@ -93,6 +100,7 @@ impl<'o> Layer<'o> {
             section_bytes_hashed: 0,
             picture_fingerprint: None,
             place: None,
+            program_executable: ProgramExecutable::NotRead,
         }
     }
 
