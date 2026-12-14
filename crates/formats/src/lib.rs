@@ -79,7 +79,7 @@ pub use module::{
     ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource, Stage, TrustJudged,
     TrustJudgement, nothing_left_unopened,
 };
-pub use object::Object;
+pub use object::{Object, Regenerable, ReleasedLater};
 pub use picture_fingerprint::{
     PictureFingerprint, WhyNoFingerprint, fingerprint_picture, recognised_picture,
 };

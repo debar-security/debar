@@ -3,6 +3,7 @@ use std::rc::Rc;
 
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::object::Regenerable;
 use crate::ole2::sectors::{MiniSector, Sector, Sectors, Span};
 use crate::ole2::visited::Visited;
 use crate::pulled::Reading;
@@ -48,6 +49,12 @@ impl ObjectBytes for ChainedStream<'_> {
 
     fn read_again_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
         self.read(offset, into, Reading::Again)
+    }
+}
+
+impl Regenerable for ChainedStream<'_> {
+    fn release_reading_state(&self) {
+        *self.cursor.borrow_mut() = Cursor::at_the_start(&self.sectors, self.chain);
     }
 }
 
@@ -191,5 +198,89 @@ impl Cursor {
     const fn ended(&mut self) -> Option<Unit> {
         self.current = -1;
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
+
+    use debar_matching::WorkMeter;
+
+    use super::*;
+    use crate::object::Object;
+    use crate::ole2::header::{Geometry, HEADER_FAT_SECTORS};
+
+    const SECTOR_BYTES: usize = 512;
+    const STREAM_SECTORS: usize = 8;
+    const DOCUMENT_BYTES: usize = 4 * 1024 * 1024;
+    const FAT_SECTOR: u32 = 0xffff_fffd;
+    const END_OF_CHAIN: u32 = 0xffff_fffe;
+    const FREE: u32 = 0xffff_ffff;
+
+    fn document() -> Vec<u8> {
+        let mut document = vec![0u8; DOCUMENT_BYTES];
+        let fat_at = SECTOR_BYTES;
+        let mut entries = vec![FREE; SECTOR_BYTES / 4];
+        for (sector, entry) in entries.iter_mut().enumerate().take(STREAM_SECTORS) {
+            *entry = u32::try_from(sector + 1).unwrap();
+        }
+        entries[0] = FAT_SECTOR;
+        entries[STREAM_SECTORS] = END_OF_CHAIN;
+        for (slot, entry) in entries.iter().enumerate() {
+            let at = fat_at + slot * 4;
+            document[at..at + 4].copy_from_slice(&entry.to_le_bytes());
+        }
+        for sector in 1..=STREAM_SECTORS {
+            let at = SECTOR_BYTES * (sector + 1);
+            document[at..at + SECTOR_BYTES].fill(u8::try_from(sector).unwrap());
+        }
+        document
+    }
+
+    fn geometry() -> Box<Geometry> {
+        let mut header_fat_sectors = [Sector(-1); HEADER_FAT_SECTORS];
+        header_fat_sectors[0] = Sector(0);
+        Box::new(Geometry {
+            sector_shift: 9,
+            mini_sector_shift: 6,
+            mini_stream_cutoff: 4096,
+            fat_sector_count: 1,
+            first_directory_sector: Sector(-2),
+            first_mini_fat_sector: Sector(-2),
+            first_difat_sector: Sector(-2),
+            header_fat_sectors,
+            document_length: u64::try_from(DOCUMENT_BYTES).unwrap(),
+            highest_unit_number: i64::try_from((DOCUMENT_BYTES - SECTOR_BYTES) >> 6).unwrap(),
+        })
+    }
+
+    fn whole(stream: &ChainedStream<'_>) -> Vec<u8> {
+        let mut bytes = vec![0u8; usize::try_from(stream.length()).unwrap()];
+        stream.read_at(0, &mut bytes).unwrap();
+        bytes
+    }
+
+    #[test]
+    fn a_released_stream_holds_no_traversal_bitmap_and_reads_the_same_bytes_again() {
+        let document = Object::held(document(), WorkMeter::unlimited());
+        let sectors = Rc::new(Sectors::new(document, geometry()));
+        let chain = StreamChain {
+            start: 1,
+            declared_size: u32::try_from(STREAM_SECTORS * SECTOR_BYTES).unwrap(),
+        };
+        let stream = ChainedStream::measured(sectors, chain).unwrap();
+
+        let first = whole(&stream);
+        let held_while_read = stream.cursor.borrow().visited.bytes_held();
+        stream.release_reading_state();
+        let held_once_released = stream.cursor.borrow().visited.bytes_held();
+        let again = whole(&stream);
+
+        assert!(held_while_read >= DOCUMENT_BYTES / 64 / 8);
+        assert_eq!(held_once_released, 0);
+        assert_eq!(first.len(), STREAM_SECTORS * SECTOR_BYTES);
+        assert_eq!(first[..SECTOR_BYTES], [1u8; SECTOR_BYTES]);
+        assert_eq!(again, first);
     }
 }
