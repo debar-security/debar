@@ -10,7 +10,7 @@ pub struct RecordedBound {
     pub basis: Basis,
 }
 
-pub const LEDGER: [RecordedBound; 115] = [
+pub const LEDGER: [RecordedBound; 116] = [
     RecordedBound {
         path: "crates/formats/src/authenticode.rs",
         name: "LONGEST_ALIGNMENT_AFTER_THE_SIGNATURE",
