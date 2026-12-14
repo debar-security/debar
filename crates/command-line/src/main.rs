@@ -5,7 +5,7 @@ mod scan_exit_codes;
 use std::cell::Cell;
 use std::ffi::OsString;
 use std::io::{IsTerminal as _, Write as _};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use debar::command_line::{arguments, environment_variables};
@@ -14,8 +14,8 @@ use debar::confinement::{
     close_the_inherited_descriptors, confine_this_scanner,
 };
 use debar::update::{
-    CompileConfinement, DatabaseRecord, Publication, SignedTime, UnaccountedImage, UpdateOutcome,
-    update_from_folder,
+    CompileConfinement, DatabaseRecord, MirrorWait, Publication, SignedTime, UnaccountedImage,
+    UpdateError, UpdateOutcome, update_from_folder, update_from_mirrors,
 };
 use debar::{
     Continue, EffectiveSettings, FileResult, GivenSettings, Image, Listing, Outcome, OutputFormat,
@@ -45,10 +45,11 @@ const SCAN_USAGE: &str = "usage: debar scan [--image IMAGE] [--settings-file FIL
   spill.directory. Where the system offers less, it refuses to start unless confinement.required\n\
   is off.";
 
-const UPDATE_USAGE: &str = "usage: debar update --from FOLDER [--replace-unaccounted-image] [--settings-file FILE]\n\
+const UPDATE_USAGE: &str = "usage: debar update [--from FOLDER] [--replace-unaccounted-image] [--settings-file FILE]\n\
                     [--SCOPE.SETTING=VALUE]...\n\
   Takes the whole databases their publisher signed from FOLDER, which the publisher's mirroring\n\
-  tool fills, verifies each before it is parsed, refuses one below its floor or a set older than\n\
+  tool fills, or without --from from the mirrors update.mirrors names, which serve that tool's\n\
+  output over HTTP or HTTPS, verifies each before it is parsed, refuses one below its floor or a set older than\n\
   update.max-age, compiles them in a separate process bounded by update.compile-memory and\n\
   update.compile-time and confined to its folders, checks the new image as a scanner opens it,\n\
   and publishes it at image.path by one rename, as a new generation in update.directory. It\n\
@@ -56,12 +57,15 @@ const UPDATE_USAGE: &str = "usage: debar update --from FOLDER [--replace-unaccou
   for, as one another update directory published, unless --replace-unaccounted-image is given.\n\
   Settings are given as debar settings takes them. Exits 0 when it publishes a new image or\n\
   finds nothing new, 1 when the update is refused or fails, leaving the current image as it\n\
-  was, 2 when it published the new image but a step after the publishing rename failed (the\n\
-  image is published; the warning says what may need attention), and 4 when the options or\n\
-  settings are refused.";
+  was, 2 when it finished with warnings: it published the new image but a step after the\n\
+  publishing rename failed, or a mirror failed and a later one served the update (the image is\n\
+  published or found current; each warning names what failed), 3 when every mirror asked to\n\
+  be retried later (nothing is taken and the current image stays; each mirror is left alone\n\
+  until the time it named), and 4 when the options or settings are refused.";
 
 const UPDATE_REFUSED: u8 = 1;
-const UPDATE_PUBLISHED_WITH_WARNINGS: u8 = 2;
+const UPDATE_FINISHED_WITH_WARNINGS: u8 = 2;
+const UPDATE_WAITING_FOR_MIRRORS: u8 = 3;
 const FROM_OPTION: &str = "--from";
 const REPLACE_UNACCOUNTED_IMAGE_OPTION: &str = "--replace-unaccounted-image";
 
@@ -93,19 +97,27 @@ fn print_settings(options: &[OsString]) -> ExitCode {
         }
         Ok(SettingsRequest::List(listing, given)) => (listing, given),
         Err(refusal) => {
-            eprintln!("debar: {refusal}\n{SETTINGS_USAGE}");
+            say(&refusal);
+            eprintln!("{SETTINGS_USAGE}");
             return ExitCode::from(SETTINGS_REFUSED);
         }
     };
     match EffectiveSettings::from_given(&given) {
         Ok(effective) => {
+            warn_of(&effective);
             print!("{}", settings_listing(&effective, listing));
             ExitCode::SUCCESS
         }
         Err(error) => {
-            eprintln!("debar: {error}");
+            say(&error.to_string());
             ExitCode::from(SETTINGS_REFUSED)
         }
+    }
+}
+
+fn warn_of(effective: &EffectiveSettings) {
+    for warning in effective.warnings() {
+        eprintln!("debar: warning: {warning}");
     }
 }
 
@@ -179,7 +191,8 @@ fn scan_asked_with_only_the_standard_streams(options: &[OsString]) -> Result<Sca
             paths,
         }) => (image, given, paths),
         Err(refusal) => {
-            eprintln!("debar: {refusal}\n{SCAN_USAGE}");
+            say(&refusal);
+            eprintln!("{SCAN_USAGE}");
             return Err(ExitCode::from(SETTINGS_REFUSED));
         }
     };
@@ -192,7 +205,7 @@ fn scan_asked_with_only_the_standard_streams(options: &[OsString]) -> Result<Sca
     match close_the_inherited_descriptors(&kept) {
         Ok(inherited) => Ok((image, given, paths, inherited)),
         Err(error) => {
-            eprintln!("debar: {}", terminal_safe(&error.to_string()));
+            say(&error.to_string());
             Err(ExitCode::from(SETTINGS_REFUSED))
         }
     }
@@ -207,42 +220,45 @@ fn scan_command(options: &[OsString]) -> ExitCode {
     let effective = match EffectiveSettings::from_given(&given) {
         Ok(effective) => effective,
         Err(error) => {
-            eprintln!("debar: {error}");
+            say(&error.to_string());
             return ExitCode::from(SETTINGS_REFUSED);
         }
     };
+    warn_of(&effective);
     let output_format = effective.output_format();
     let named_by_the_option = image_path.is_some();
     let image_path = image_path.unwrap_or_else(|| effective.image_path());
     let image = match Image::open(&image_path, &effective) {
         Ok(image) => image,
         Err(error) if error.image_does_not_exist() => {
-            let path = terminal_safe(&error.path().display().to_string());
+            let path = error.path().display().to_string();
             if named_by_the_option {
-                eprintln!("debar: the image {path} that {IMAGE_OPTION} names does not exist");
+                say(&format!(
+                    "the image {path} that {IMAGE_OPTION} names does not exist"
+                ));
             } else {
-                eprintln!(
-                    "debar: there is no image at {path} (image.path); publish one with debar update --from FOLDER"
-                );
+                say(&format!(
+                    "there is no image at {path} (image.path); publish one with debar update --from FOLDER"
+                ));
             }
             return ExitCode::from(SETTINGS_REFUSED);
         }
         Err(error) => {
-            eprintln!("debar: {error}");
+            say(&error.to_string());
             return ExitCode::from(SETTINGS_REFUSED);
         }
     };
     let scanner = match Scanner::new(&image, effective) {
         Ok(scanner) => scanner,
         Err(error) => {
-            eprintln!("debar: {error}");
+            say(&error.to_string());
             return ExitCode::from(SETTINGS_REFUSED);
         }
     };
     let per_scan = match scanner.per_scan_settings(&[]) {
         Ok(per_scan) => per_scan,
         Err(error) => {
-            eprintln!("debar: {error}");
+            say(&error.to_string());
             return ExitCode::from(SETTINGS_REFUSED);
         }
     };
@@ -271,17 +287,17 @@ fn scan_command(options: &[OsString]) -> ExitCode {
         }
     };
     if let Err(refused) = confine_the_scan(&scanner, &paths, &inherited) {
-        eprintln!("debar: {}", terminal_safe(&refused));
+        say(&refused);
         return ExitCode::from(SETTINGS_REFUSED);
     }
     let walk_ended = per_scan.scan_paths(paths, written, |result, _| fold(result));
     let end = match (walk_ended, unwritable) {
         (_, Some(error)) => {
-            eprintln!("debar: cannot write the results: {error}");
+            say(&format!("cannot write the results: {error}"));
             ScanEnd::ResultsUnwritable
         }
         (Err(error), None) => {
-            eprintln!("debar: {error}");
+            say(&error.to_string());
             ScanEnd::ScanFailed
         }
         (Ok(()), None) => ScanEnd::Finished,
@@ -295,26 +311,24 @@ fn confine_the_scan(
     inherited: &InheritedDescriptors,
 ) -> Result<(), String> {
     let confinement_required = scanner.settings().confinement_required();
-    let image_directory = directory_holding(scanner.image().path());
     let private_spill_directory = match scanner.make_the_private_spill_directory() {
         Ok(private) => Some(private),
         Err(error) => {
-            eprintln!(
-                "debar: {}; a file whose scan needs the spill is not scanned whole",
-                terminal_safe(&error.to_string())
-            );
+            say(&format!(
+                "{error}; a file whose scan needs the spill is not scanned whole"
+            ));
             None
         }
     };
     let reach = ScannerReach {
-        image_directory: &image_directory,
+        image_place: scanner.image().place(),
         private_spill_directory: private_spill_directory.as_ref(),
         named: paths,
         inherited,
         confinement_required,
     };
     if let InheritedDescriptors::LeftOpen { reason } = inherited {
-        eprintln!("debar: {}", terminal_safe(reason));
+        say(reason);
     }
     match confine_this_scanner(&reach) {
         Ok(Confinement::Whole { .. }) => Ok(()),
@@ -323,31 +337,26 @@ fn confine_the_scan(
             missing_filters(&missing)
         )),
         Ok(Confinement::Unconfined { missing }) => {
-            eprintln!(
-                "debar: scanning unconfined, as confinement.required is off: its confinement lacks {}",
+            say(&format!(
+                "scanning unconfined, as confinement.required is off: its confinement lacks {}",
                 missing_filters(&missing)
-            );
+            ));
             Ok(())
         }
         Err(error) if confinement_required => Err(format!(
             "refusing to scan unconfined: {error}; set confinement.required to false to scan unconfined"
         )),
         Err(error) => {
-            eprintln!(
-                "debar: scanning unconfined, as confinement.required is off: {}",
-                terminal_safe(&error.to_string())
-            );
+            say(&format!(
+                "scanning unconfined, as confinement.required is off: {error}"
+            ));
             Ok(())
         }
     }
 }
 
-fn directory_holding(path: &Path) -> PathBuf {
-    match path.parent() {
-        Some(parent) if parent.as_os_str().is_empty() => PathBuf::from("."),
-        Some(parent) => parent.to_path_buf(),
-        None => path.to_path_buf(),
-    }
+fn say(message: &str) {
+    eprintln!("debar: {}", terminal_safe(message));
 }
 
 fn missing_filters(missing: &[MissingFilter]) -> String {
@@ -367,7 +376,7 @@ fn missing_filters(missing: &[MissingFilter]) -> String {
 enum UpdateRequest {
     Help,
     Update {
-        from: PathBuf,
+        from: Option<PathBuf>,
         unaccounted: UnaccountedImage,
         given: GivenSettings,
     },
@@ -397,7 +406,6 @@ fn update_request_from(mut options: &[OsString]) -> Result<UpdateRequest, String
             return Err(format!("{option} is not an option of debar update"));
         }
     }
-    let from = from.ok_or_else(|| format!("{FROM_OPTION} FOLDER is needed"))?;
     Ok(UpdateRequest::Update {
         from,
         unaccounted,
@@ -417,37 +425,53 @@ fn update_command(options: &[OsString]) -> ExitCode {
             given,
         }) => (from, unaccounted, given),
         Err(refusal) => {
-            eprintln!("debar: {}\n{UPDATE_USAGE}", terminal_safe(&refusal));
+            say(&refusal);
+            eprintln!("{UPDATE_USAGE}");
             return ExitCode::from(SETTINGS_REFUSED);
         }
     };
     let effective = match EffectiveSettings::from_given(&given) {
         Ok(effective) => effective,
         Err(error) => {
-            eprintln!("debar: {}", terminal_safe(&error.to_string()));
+            say(&error.to_string());
             return ExitCode::from(SETTINGS_REFUSED);
         }
     };
-    match update_from_folder(&effective, &from, unaccounted) {
+    let updated = match &from {
+        Some(from) => update_from_folder(&effective, from, unaccounted),
+        None => update_from_mirrors(&effective, unaccounted),
+    };
+    match updated {
         Ok(outcome) => {
             println!("{}", terminal_safe(&update_outcome_line(&outcome)));
-            if let UpdateOutcome::PublishedWithWarnings { warnings, .. } = &outcome {
-                for warning in warnings {
-                    eprintln!("debar: warning: {}", terminal_safe(&warning.to_string()));
-                }
-                ExitCode::from(UPDATE_PUBLISHED_WITH_WARNINGS)
-            } else {
-                ExitCode::SUCCESS
+            let warnings = match &outcome {
+                UpdateOutcome::PublishedWithWarnings { warnings, .. }
+                | UpdateOutcome::NothingNew { warnings, .. } => warnings.as_slice(),
+                UpdateOutcome::Published(_) | UpdateOutcome::Waiting { .. } => &[],
+            };
+            for warning in warnings {
+                eprintln!("debar: warning: {}", terminal_safe(&warning.to_string()));
+            }
+            match &outcome {
+                UpdateOutcome::Waiting { .. } => ExitCode::from(UPDATE_WAITING_FOR_MIRRORS),
+                _ if !warnings.is_empty() => ExitCode::from(UPDATE_FINISHED_WITH_WARNINGS),
+                UpdateOutcome::PublishedWithWarnings { .. }
+                | UpdateOutcome::Published(_)
+                | UpdateOutcome::NothingNew { .. } => ExitCode::SUCCESS,
             }
         }
-        Err(error) => {
+        Err(UpdateError::NoMirrors) => {
             eprintln!(
-                "{}",
-                terminal_safe(&format!(
-                    "debar: the update is refused, and {} is unchanged: {error}",
-                    effective.image_path().display()
-                ))
+                "debar: {}\n{UPDATE_USAGE}",
+                terminal_safe(&UpdateError::NoMirrors.to_string())
             );
+            ExitCode::from(SETTINGS_REFUSED)
+        }
+        Err(error) => {
+            say(&format!(
+                "the update is refused, and {} is unchanged: {error}",
+                effective.image_path().display()
+            ));
             ExitCode::from(UPDATE_REFUSED)
         }
     }
@@ -499,8 +523,34 @@ fn update_outcome_line(outcome: &UpdateOutcome) -> String {
                 versions(databases)
             )
         }
-        UpdateOutcome::NothingNew { databases } => {
+        UpdateOutcome::NothingNew { databases, .. } => {
             format!("debar: nothing new: {}", versions(databases))
+        }
+        UpdateOutcome::Waiting {
+            waits,
+            databases,
+            newest_signature_age,
+        } => {
+            let waits: Vec<String> = waits
+                .iter()
+                .map(
+                    |MirrorWait {
+                         mirror,
+                         until_seconds_since_the_epoch,
+                     }| {
+                        format!("{mirror} until {until_seconds_since_the_epoch}")
+                    },
+                )
+                .collect();
+            let age = match newest_signature_age {
+                Some(age) => format!("signed {} s ago", age.as_secs()),
+                None => "of unknown age".to_owned(),
+            };
+            format!(
+                "debar: nothing taken, and image.path is unchanged: every mirror asked to be retried later (seconds since 1970): {}; the current signatures are {age}: {}",
+                waits.join(", "),
+                versions(databases)
+            )
         }
     }
 }

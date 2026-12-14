@@ -1,5 +1,6 @@
 use std::time::{Duration, Instant};
 
+#[derive(Debug, Clone, Copy)]
 pub struct Stopwatch {
     started: Instant,
 }

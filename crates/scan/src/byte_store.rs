@@ -36,6 +36,7 @@ pub struct KeptBytesSettings {
     pub most_held: Option<u64>,
     pub kept_bound: Option<u64>,
     pub refused_past: Option<u64>,
+    pub pages_kept_open: usize,
     pub most_chunks_spilled: Option<u64>,
 }
 
@@ -514,7 +515,7 @@ impl Stack {
         self.spilled = Some(Box::new(Spilled {
             file,
             slots: Slots::default(),
-            open_pages: OpenPages::default(),
+            open_pages: OpenPages::keeping(self.settings.pages_kept_open),
         }));
         Ok(())
     }

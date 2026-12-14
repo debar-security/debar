@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use debar_formats::{DEFAULT_DEEPEST_RTF_OBJECT_DATA, LARGEST_WRITE_PAST_A_LIMIT};
 use debar_image::SecondsSinceTheEpoch;
-use debar_matching::{HashSettings, MatchingBounds, UnwantedCategories};
-use debar_platform::spill::{SLOTS_PER_STEP, STEP_BYTES};
+use debar_matching::{HashSettings, MatchingBounds, TOUCH_MODEL_BYTES, UnwantedCategories};
+use debar_platform::spill::{PAGE_BYTES, SLOTS_PER_STEP, STEP_BYTES};
 
 use crate::byte_store::{CHUNK_LENGTH, KeptBytesSettings};
 use crate::process_spill::ProcessSpill;
@@ -57,10 +57,56 @@ impl DeepestLevel {
     }
 }
 
+pub const DEFAULT_READ_AHEAD: ReadAhead = ReadAhead(TOUCH_MODEL_BYTES);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReadAhead(u64);
+
+impl ReadAhead {
+    pub const LEAST: u64 = TOUCH_MODEL_BYTES;
+    pub const LARGEST: u64 = 1024 * MEBIBYTE;
+
+    #[must_use]
+    pub const fn within_its_bounds(bytes: u64) -> Self {
+        if bytes < Self::LEAST {
+            return Self(Self::LEAST);
+        }
+        if bytes > Self::LARGEST {
+            return Self(Self::LARGEST);
+        }
+        Self(bytes)
+    }
+
+    #[must_use]
+    pub const fn bytes(self) -> u64 {
+        self.0
+    }
+
+    pub(crate) fn pages(self) -> usize {
+        let pages = u64::try_from(PAGE_BYTES)
+            .ok()
+            .and_then(|page| self.0.checked_div(page))
+            .unwrap_or(0);
+        usize::try_from(pages).unwrap_or(usize::MAX)
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum SpillSpace {
     #[default]
     OneScansWorstCase,
+    Bounded(u64),
+    Unbounded,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SpillSpaceShortfall {
+    pub steps_kept: u64,
+    pub steps_one_scan_needs: StepsNeeded,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepsNeeded {
     Bounded(u64),
     Unbounded,
 }
@@ -115,6 +161,15 @@ pub enum UnsignedPrograms {
     Run,
 }
 
+pub const DEFAULT_LARGEST_PICTURE: u64 = 2 << 30;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PictureHashes {
+    #[default]
+    Made,
+    NotMade,
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ObjectSteps {
     #[default]
@@ -135,6 +190,7 @@ pub struct Limits {
     pub largest_page_without_tags: Option<u64>,
     pub largest_text_normalised: Option<u64>,
     pub most_produced_bytes_held: Option<u64>,
+    pub read_ahead: ReadAhead,
     pub most_signature_trust_memory: Option<u64>,
     pub spill_space: SpillSpace,
     pub largest_decoder_history: u64,
@@ -148,6 +204,7 @@ pub struct Limits {
     pub deepest_rtf_object_data: u64,
     pub most_program_work: Option<u64>,
     pub largest_program_state: Option<u64>,
+    pub largest_picture: Option<u64>,
     pub matching: MatchingBounds,
 }
 
@@ -182,6 +239,7 @@ impl Default for Limits {
             largest_page_without_tags: Some(DEFAULT_LARGEST_PAGE_WITHOUT_TAGS),
             largest_text_normalised: Some(DEFAULT_LARGEST_TEXT_NORMALISED),
             most_produced_bytes_held: Some(DEFAULT_MOST_PRODUCED_BYTES_HELD),
+            read_ahead: DEFAULT_READ_AHEAD,
             most_signature_trust_memory: Some(DEFAULT_MOST_SIGNATURE_TRUST_MEMORY),
             spill_space: SpillSpace::OneScansWorstCase,
             largest_decoder_history: DEFAULT_LARGEST_DECODER_HISTORY,
@@ -195,6 +253,7 @@ impl Default for Limits {
             deepest_rtf_object_data: DEFAULT_DEEPEST_RTF_OBJECT_DATA,
             most_program_work: Some(DEFAULT_MOST_PROGRAM_WORK),
             largest_program_state: Some(DEFAULT_LARGEST_PROGRAM_STATE),
+            largest_picture: Some(DEFAULT_LARGEST_PICTURE),
             matching: MatchingBounds::default(),
         }
     }
@@ -239,6 +298,7 @@ pub struct ScanSettings<'s> {
     pub certificate_trust: CertificateTrust,
     pub programs: SignaturePrograms,
     pub unsigned_programs: UnsignedPrograms,
+    pub picture_hashes: PictureHashes,
     pub spill: SpillOfTheProcess<'s>,
 }
 
@@ -255,6 +315,7 @@ impl<'s> ScanSettings<'s> {
             most_held: self.limits.most_produced_bytes_held,
             kept_bound: self.kept_bound(),
             refused_past: self.extent_the_spill_space_keeps(),
+            pages_kept_open: self.limits.read_ahead.pages(),
             most_chunks_spilled: self.chunks_the_spill_space_keeps(),
         }
     }
@@ -264,6 +325,56 @@ impl<'s> ScanSettings<'s> {
             SpillSpace::Bounded(space) => Some((space / STEP_BYTES).saturating_mul(SLOTS_PER_STEP)),
             SpillSpace::OneScansWorstCase | SpillSpace::Unbounded => None,
         }
+    }
+
+    #[must_use]
+    pub fn spill_space_shortfall(&self) -> Option<SpillSpaceShortfall> {
+        let SpillSpace::Bounded(space) = self.limits.spill_space else {
+            return None;
+        };
+        let steps_one_scan_needs = self.steps_one_scan_needs()?;
+        let steps_kept = space.checked_div(STEP_BYTES)?;
+        match steps_one_scan_needs {
+            StepsNeeded::Unbounded => Some(SpillSpaceShortfall {
+                steps_kept,
+                steps_one_scan_needs,
+            }),
+            StepsNeeded::Bounded(needed) => (steps_kept < needed).then_some(SpillSpaceShortfall {
+                steps_kept,
+                steps_one_scan_needs,
+            }),
+        }
+    }
+
+    #[must_use]
+    pub fn disk_the_spill_space_lets_one_scan_take(&self) -> Option<u64> {
+        let Some(steps_one_scan_needs) = self.steps_one_scan_needs() else {
+            return Some(0);
+        };
+        match (self.limits.spill_space, steps_one_scan_needs) {
+            (SpillSpace::Bounded(space), _) => Some(space),
+            (SpillSpace::OneScansWorstCase, StepsNeeded::Bounded(needed)) => {
+                needed.checked_mul(STEP_BYTES)
+            }
+            (SpillSpace::OneScansWorstCase, StepsNeeded::Unbounded)
+            | (SpillSpace::Unbounded, _) => None,
+        }
+    }
+
+    fn steps_one_scan_needs(&self) -> Option<StepsNeeded> {
+        let chunks_held = self
+            .limits
+            .most_produced_bytes_held?
+            .checked_div(CHUNK_LENGTH)?;
+        let Some(kept_bound) = self.kept_bound() else {
+            return Some(StepsNeeded::Unbounded);
+        };
+        Some(StepsNeeded::Bounded(
+            kept_bound
+                .div_ceil(CHUNK_LENGTH)
+                .saturating_sub(chunks_held)
+                .div_ceil(SLOTS_PER_STEP),
+        ))
     }
 
     fn extent_the_spill_space_keeps(&self) -> Option<u64> {
