@@ -22,6 +22,7 @@ static ALLOCATOR: Cap<System> = Cap::new(System, usize::MAX);
 const MEMORY_BOUND_BYTES: usize = 32 * 1024 * 1024;
 const SETTINGS_BYTES: usize = 2;
 const PAGE_START: &[u8] = b"<html>";
+const DATA_URI_MESSAGE_START: &[u8] = b"From ";
 const GENERIC: SignatureGroup = SignatureGroup(0);
 const WEB_PAGES: SignatureGroup = SignatureGroup(3);
 
@@ -73,7 +74,9 @@ fn compiled_image() -> &'static [u8] {
             most_found_at_offsets: 10,
         });
         builder.add_type_magic(MagicTable::Files, 0, PAGE_START, ObjectKind::Html);
+        builder.add_type_magic(MagicTable::Files, 0, DATA_URI_MESSAGE_START, ObjectKind::Mail);
         describe(&mut builder, ObjectKind::Html, vec![GENERIC, WEB_PAGES]);
+        describe(&mut builder, ObjectKind::Mail, vec![GENERIC]);
         describe(&mut builder, ObjectKind::Untyped, vec![GENERIC]);
         describe(&mut builder, ObjectKind::BinaryData, vec![GENERIC]);
         for (group, body, name) in [

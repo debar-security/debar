@@ -1121,6 +1121,7 @@ const CONTAINER_TYPES: &str = "\
 1:*:4d53434600000000:CAB-SFX:CL_TYPE_ANY:CL_TYPE_CABSFX
 0:0:465753:SWF:CL_TYPE_ANY:CL_TYPE_SWF
 0:0:7b5c7274:RTF:CL_TYPE_ANY:CL_TYPE_RTF
+0:0:3c68746d6c3e:HTML data:CL_TYPE_ANY:CL_TYPE_HTML
 ";
 
 fn tag_of(index: usize) -> Vec<u8> {
@@ -1250,6 +1251,13 @@ fn content_found_by_modules_and_at_offsets() -> Vec<LeftUnopened> {
                 rtf_object_data()
             )),
             "rtf-content-outside-object-data",
+            "not-built",
+        ),
+        left(
+            "web-page-with-a-data-uri-in-its-style",
+            b"<html><style>p { background: url(data:image/png;base64,QUJD) }</style>clean</html>"
+                .to_vec(),
+            "web-page-style-data-uri",
             "not-built",
         ),
         left(

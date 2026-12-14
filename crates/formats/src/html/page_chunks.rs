@@ -1,5 +1,6 @@
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::html::data_uri_files::DataUriFiles;
 use crate::html::output::Output;
 use crate::html::page_normaliser::{PageNormaliser, ScriptEdges, View, is_whitespace};
 use crate::html::script_normaliser::Script;
@@ -60,6 +61,14 @@ impl<'o> PageInChunks<'o> {
         }
     }
 
+    pub const fn data_uri_files(&mut self) -> &mut DataUriFiles {
+        self.normaliser.data_uri_files()
+    }
+
+    pub const fn style_holds_a_data_uri(&self) -> bool {
+        self.normaliser.style_holds_a_data_uri()
+    }
+
     pub const fn a_script_was_cut_by_the_decoding_allowance(&self) -> bool {
         self.a_script_was_cut_by_the_decoding_allowance
     }
@@ -93,6 +102,7 @@ impl<'o> PageInChunks<'o> {
             .take_while(|&&byte| is_whitespace(byte))
             .count();
         let mut at = leading_whitespace;
+        self.normaliser.start_a_chunk();
         while let Some(&byte) = self.chunk.get(at) {
             let rest = self.chunk.get(at..).unwrap_or_default();
             let plain_text = self.normaliser.normalise_plain_text(rest);

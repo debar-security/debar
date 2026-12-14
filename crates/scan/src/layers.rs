@@ -14,6 +14,7 @@ use crate::sightings::{Sight, Sighting};
 pub(crate) enum Arrival {
     TopLevel,
     Part,
+    NormalisedPart,
     View,
     Embedded,
     Retyped,
@@ -22,7 +23,7 @@ pub(crate) enum Arrival {
 impl Arrival {
     const fn gives_the_layer_bytes_of_its_own(self) -> bool {
         match self {
-            Self::Part | Self::View => true,
+            Self::Part | Self::NormalisedPart | Self::View => true,
             Self::TopLevel | Self::Embedded | Self::Retyped => false,
         }
     }
@@ -319,7 +320,7 @@ impl<'a, 'o> Chain<'a, 'o> {
             .iter()
             .rev()
             .chain(top_level)
-            .filter(|layer| layer.arrival != Arrival::View)
+            .filter(|layer| !matches!(layer.arrival, Arrival::View | Arrival::NormalisedPart))
     }
 
     fn placed_at(&self) -> Option<usize> {

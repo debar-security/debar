@@ -6,9 +6,10 @@
 )]
 
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use acceptance::{
-    CompiledImage, comparison_report_objects, compile, detections, lowercase_hex,
+    CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, release_binaries,
     scratch_directory, write_file,
 };
 use serde_json::Value;
@@ -444,4 +445,136 @@ fn decoding_adds_at_most_the_decoded_script_limit_to_a_pages_script() {
         "{REQUIREMENT}"
     );
     assert_eq!(scanned_with(Some("0")), both, "{REQUIREMENT}");
+}
+
+const NATIVE_EVERY_MATCH: &[&str] = &["--matching.every-match=true"];
+const TYPED_WITH_MAIL: &str = "0:0:3c68746d6c3e:HTML data:CL_TYPE_ANY:CL_TYPE_HTML\n\
+0:0:46726f6d20:MBox:CL_TYPE_ANY:CL_TYPE_MAIL\n";
+const PAGE_WITH_DATA_URIS: &[u8] = b"<html><IMG SRC=\"data:Text/Plain;base64,SGVsbG8gZGF0YQ==\">\
+<a href=data:,Hello%20World%4%zz&amp;x>l</a> visible</html>";
+
+struct NativeResult {
+    verdict: Value,
+    detections: Vec<String>,
+    not_scanned: Vec<Value>,
+}
+
+fn native_result(
+    directory: &Path,
+    image: &Path,
+    options: &[&str],
+    contents: &[u8],
+) -> NativeResult {
+    let input = directory.join("native-input");
+    write_file(&input, contents).unwrap();
+    let output = Command::new(&release_binaries().unwrap().debar)
+        .env_clear()
+        .arg("scan")
+        .arg("--image")
+        .arg(image)
+        .args(options)
+        .arg(&input)
+        .output()
+        .unwrap();
+    let record: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let mut detections: Vec<String> = record["detections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|detection| detection["name"].as_str().unwrap().to_owned())
+        .collect();
+    detections.sort();
+    detections.dedup();
+    let not_scanned = record["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|finding| finding["kind"] == "not-scanned" && finding.get("what").is_some())
+        .map(|finding| finding["what"].clone())
+        .collect();
+    NativeResult {
+        verdict: record["verdict"].clone(),
+        detections,
+        not_scanned,
+    }
+}
+
+#[test]
+fn a_data_uri_in_a_web_page_is_matched_as_an_object_of_its_own() {
+    const REQUIREMENT: &str = "A Data URI In A Web Page Is Matched As An Object Of Its Own";
+    let (directory, compiled) = pattern_databases(
+        "web-pages-data-uris",
+        TYPED_WITH_MAIL,
+        &[
+            signature(
+                "Test.MessageStart",
+                4,
+                "0",
+                b"From html-normalise\nContent-type: text/plain;base64\n\
+Content-transfer-encoding: base64\n\nSGVsbG8gZGF0YQ==",
+            ),
+            signature("Test.DecodedData", 0, "*", b"Hello data"),
+            signature(
+                "Test.EscapesDecoded",
+                0,
+                "*",
+                b"From html-normalise\nContent-type: \n\nHello World@zzx",
+            ),
+            signature("Test.ReferenceInTheData", 0, "*", b"World@zz&"),
+        ],
+    );
+
+    let every = native_result(
+        &directory,
+        &compiled.image,
+        NATIVE_EVERY_MATCH,
+        PAGE_WITH_DATA_URIS,
+    );
+
+    assert_eq!(every.verdict, "detected", "{REQUIREMENT}");
+    assert_eq!(
+        every.detections,
+        unofficial(&[
+            "Test.MessageStart",
+            "Test.DecodedData",
+            "Test.EscapesDecoded"
+        ]),
+        "{REQUIREMENT}"
+    );
+    assert!(every.not_scanned.is_empty(), "{REQUIREMENT}");
+
+    let (directory, compiled) = pattern_databases(
+        "web-pages-data-uris-after-a-view",
+        TYPED_WITH_MAIL,
+        &[
+            signature("Test.InTheView", 3, "*", b"visible"),
+            signature("Test.DecodedData", 0, "*", b"Hello data"),
+        ],
+    );
+    let first = native_result(
+        &directory,
+        &compiled.image,
+        FIRST_MATCH,
+        PAGE_WITH_DATA_URIS,
+    );
+    assert_eq!(
+        first.detections,
+        unofficial(&["Test.InTheView"]),
+        "{REQUIREMENT}"
+    );
+
+    let in_a_style = native_result(
+        &directory,
+        &compiled.image,
+        NATIVE_EVERY_MATCH,
+        b"<html><style>p { background: url(data:image/png;base64,QUJD) }</style>clean</html>",
+    );
+    assert_eq!(
+        (in_a_style.verdict, in_a_style.not_scanned),
+        (
+            Value::from("incomplete"),
+            vec![Value::from("web-page-style-data-uri")]
+        ),
+        "{REQUIREMENT}"
+    );
 }

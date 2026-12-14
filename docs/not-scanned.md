@@ -214,12 +214,12 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: Not built yet. Roadmap piece 6 (format modules).
 - **Status**: Not yet. Roadmap piece 6.
 
-## `data:` URIs in web pages
+## Images in a web page's style
 
-- **What**: The content of a `data:` URI in a web page.
-- **What Debar does instead**: The page is matched as Debar's views of it (the page, without comments, without tags, and its normalised scripts); the URI's content is not decoded and matched as an object of its own. An otherwise complete scan with nothing detected reports the file nothing found, not not wholly scanned: open work, [#323](https://github.com/debar-security/debar/issues/323).
-- **Why**: Not built yet. Roadmap piece 6 lists it.
-- **Status**: Not yet. Roadmap piece 6.
+- **What**: A base64 image in a `url(data:…)` inside a web page's `<style>`. A `data:` URI starting a tag's argument value is matched as an object of its own (`specs/web-pages.lazyspec.md`, "A Data URI In A Web Page Is Matched As An Object Of Its Own").
+- **What Debar does instead**: The style is matched as part of the page's views; its images are not decoded. A page whose `<style>` holds `data:` is reported not wholly scanned, naming `web-page-style-data-uri` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
+- **Why**: Not built yet. [#521](https://github.com/debar-security/debar/issues/521) builds it.
+- **Status**: Not yet. [#521](https://github.com/debar-security/debar/issues/521).
 
 ## UTF-16 web pages
 

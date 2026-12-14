@@ -1,3 +1,5 @@
+mod data_uri_files;
+mod data_uris;
 mod entities;
 mod output;
 mod page_chunks;
@@ -19,7 +21,9 @@ use debar_platform::input::{FileChange, InputError, ObjectBytes};
 
 use crate::byte_store::{Production, write_within};
 use crate::context::{ModuleContext, PartOutcome};
+use crate::facts::{Fact, Unsupported};
 use crate::held_bytes::{ChargedRoom, HeldPieces, Pieces};
+use crate::html::data_uris::DataUrisOfAPage;
 use crate::html::output::{Output, Ready};
 use crate::html::page_chunks::{PageInChunks, Reread};
 use crate::html::page_normaliser::View;
@@ -62,15 +66,34 @@ fn exceeds(length: u64, largest: Option<u64>) -> bool {
 
 enum PageViews<'o> {
     WithoutCommentsNext(Object<'o>),
+    WithoutCommentsKept(Object<'o>, Rc<dyn ObjectBytes>, LaterViews),
     WithoutTagsNext(Object<'o>, LaterViews),
-    ScriptsAsAPageNext(Object<'o>, LaterView),
-    ScriptsAsTextNext(Rc<dyn ObjectBytes>),
+    ScriptsAsAPageNext(Object<'o>, LaterView, DataUrisFound),
+    ScriptsAsTextNext(Object<'o>, Rc<dyn ObjectBytes>, DataUrisFound),
+    DataUrisNext(Box<DataUrisOfAPage<'o>>),
     Finished,
 }
 
 struct LaterViews {
     without_tags: LaterView,
     scripts: LaterView,
+    data_uris: DataUrisFound,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DataUrisFound {
+    None,
+    Some,
+}
+
+impl DataUrisFound {
+    const fn counted(data_uris: u64) -> Self {
+        if data_uris == 0 {
+            Self::None
+        } else {
+            Self::Some
+        }
+    }
 }
 
 struct LaterView {
@@ -85,10 +108,20 @@ impl<'o> PartSource<'o> for PageViews<'o> {
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
         match std::mem::replace(self, PageViews::Finished) {
             PageViews::WithoutCommentsNext(page) => {
-                let (kept, later) = kept_first_view(&page, context)?;
+                let FirstView { kept, later, style } = kept_first_view(&page, context)?;
                 let Some(kept) = kept else {
                     return Ok(None);
                 };
+                if style == StyleDataUris::Held {
+                    *self = PageViews::WithoutCommentsKept(page, kept, later);
+                    return Ok(Some(ModuleOutput::Fact(Fact::Unsupported(
+                        Unsupported::WebPageStyleDataUri,
+                    ))));
+                }
+                *self = PageViews::WithoutTagsNext(page, later);
+                Ok(Some(view_part(kept, ObjectKind::Html)))
+            }
+            PageViews::WithoutCommentsKept(page, kept, later) => {
                 *self = PageViews::WithoutTagsNext(page, later);
                 Ok(Some(view_part(kept, ObjectKind::Html)))
             }
@@ -99,9 +132,10 @@ impl<'o> PartSource<'o> for PageViews<'o> {
                 let LaterViews {
                     without_tags,
                     scripts,
+                    data_uris,
                 } = later;
                 if exceeds(page.length(), context.largest_page_without_tags()) {
-                    *self = PageViews::ScriptsAsAPageNext(page, scripts);
+                    *self = PageViews::ScriptsAsAPageNext(page, scripts, data_uris);
                     return self.next(context);
                 }
                 let scripts = if without_tags.held.is_none() {
@@ -116,28 +150,60 @@ impl<'o> PartSource<'o> for PageViews<'o> {
                 else {
                     return Ok(None);
                 };
-                *self = PageViews::ScriptsAsAPageNext(page, scripts);
+                *self = PageViews::ScriptsAsAPageNext(page, scripts, data_uris);
                 Ok(Some(view_part(kept, ObjectKind::Html)))
             }
-            PageViews::ScriptsAsAPageNext(page, scripts) => {
-                if context.last_part() != Some(PartOutcome::Scanned) || scripts.length == 0 {
+            PageViews::ScriptsAsAPageNext(page, scripts, data_uris) => {
+                if context.last_part() != Some(PartOutcome::Scanned) {
                     return Ok(None);
+                }
+                if scripts.length == 0 {
+                    *self = data_uris_next(page, data_uris, context);
+                    return self.next(context);
                 }
                 let Some(kept) = kept_later_view(&page, View::Scripts, scripts, context)? else {
                     return Ok(None);
                 };
-                *self = PageViews::ScriptsAsTextNext(Rc::clone(&kept));
+                *self = PageViews::ScriptsAsTextNext(page, Rc::clone(&kept), data_uris);
                 Ok(Some(view_part(kept, ObjectKind::Html)))
             }
-            PageViews::ScriptsAsTextNext(kept) => {
+            PageViews::ScriptsAsTextNext(page, kept, data_uris) => {
                 if context.last_part() != Some(PartOutcome::Scanned) {
                     return Ok(None);
                 }
+                *self = data_uris_next(page, data_uris, context);
                 Ok(Some(view_part(kept, ObjectKind::Text)))
+            }
+            PageViews::DataUrisNext(mut data_uris) => {
+                let file = data_uris.next_file(context)?;
+                if file.is_some() {
+                    *self = PageViews::DataUrisNext(data_uris);
+                }
+                Ok(file.map(ModuleOutput::Part))
             }
             PageViews::Finished => Ok(None),
         }
     }
+}
+
+fn data_uris_next<'o>(
+    page: Object<'o>,
+    data_uris: DataUrisFound,
+    context: &ModuleContext,
+) -> PageViews<'o> {
+    match data_uris {
+        DataUrisFound::None => PageViews::Finished,
+        DataUrisFound::Some => PageViews::DataUrisNext(Box::new(DataUrisOfAPage::new(
+            page,
+            context.most_decoded_script_bytes(),
+        ))),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StyleDataUris {
+    Held,
+    NotHeld,
 }
 
 fn view_part<'o>(kept: Rc<dyn ObjectBytes>, matched_as: ObjectKind) -> ModuleOutput<'o> {
@@ -147,10 +213,16 @@ fn view_part<'o>(kept: Rc<dyn ObjectBytes>, matched_as: ObjectKind) -> ModuleOut
     })
 }
 
+struct FirstView {
+    kept: Option<Rc<dyn ObjectBytes>>,
+    later: LaterViews,
+    style: StyleDataUris,
+}
+
 fn kept_first_view(
     page: &Object<'_>,
     context: &mut ModuleContext,
-) -> Result<(Option<Rc<dyn ObjectBytes>>, LaterViews), ModuleError> {
+) -> Result<FirstView, ModuleError> {
     let mut production = context.produce()?;
     let without_tags_matched = !exceeds(page.length(), context.largest_page_without_tags());
     let produced = produce_a_view(
@@ -179,13 +251,20 @@ fn kept_first_view(
             .held
             .and_then(|growing| context.hold_pieces(growing.into_pieces()).ok()),
     });
-    Ok((
+    let style = if produced.style_holds_a_data_uri {
+        StyleDataUris::Held
+    } else {
+        StyleDataUris::NotHeld
+    };
+    Ok(FirstView {
         kept,
-        LaterViews {
+        later: LaterViews {
             without_tags,
             scripts,
+            data_uris: DataUrisFound::counted(produced.data_uris),
         },
-    ))
+        style,
+    })
 }
 
 fn kept_later_view(
@@ -245,6 +324,8 @@ const LATER_VIEWS: [View; 2] = [View::WithoutTags, View::Scripts];
 struct ProducedView {
     length: u64,
     a_script_was_cut_by_the_decoding_allowance: bool,
+    data_uris: u64,
+    style_holds_a_data_uri: bool,
     later: [MeasuredView; 2],
 }
 
@@ -341,12 +422,15 @@ fn produce_a_view(
         for every in View::ALL {
             chunks.output(every).let_go_of(ready);
         }
+        chunks.data_uri_files().let_go();
     }
     let [without_tags, scripts] = held;
     Ok(ProducedView {
         length: chunks.output(view).length(),
         a_script_was_cut_by_the_decoding_allowance: chunks
             .a_script_was_cut_by_the_decoding_allowance(),
+        data_uris: chunks.data_uri_files().opened(),
+        style_holds_a_data_uri: chunks.style_holds_a_data_uri(),
         later: [
             MeasuredView {
                 length: chunks.output(View::WithoutTags).length(),
@@ -450,6 +534,70 @@ mod tests {
     fn taken(view: MeasuredView) -> Option<Vec<u8>> {
         view.held
             .map(|growing| growing.into_pieces().into_contiguous())
+    }
+
+    fn data_uri_files_of(page: &[u8]) -> Vec<Vec<u8>> {
+        let mut chunks = PageInChunks::new(
+            Object::held(page.to_vec(), WorkMeter::unlimited()),
+            Output::new(),
+            Output::new(),
+            Output::new(),
+            None,
+        );
+        let mut files = vec![Vec::new()];
+        while chunks.normalise_a_chunk(Reread::No).unwrap() {
+            for bytes in chunks.data_uri_files().written() {
+                let (bytes, ends) = match bytes {
+                    data_uri_files::FileBytes::Ending(bytes) => (bytes, true),
+                    data_uri_files::FileBytes::Continuing(bytes) => (bytes, false),
+                };
+                files.last_mut().unwrap().extend_from_slice(bytes);
+                if ends {
+                    files.push(Vec::new());
+                }
+            }
+            chunks.data_uri_files().let_go();
+        }
+        files.pop();
+        files
+    }
+
+    #[test]
+    fn data_uris_are_written_as_the_supported_format_writes_them() {
+        let page = b"<html><img src=\"data:Text/Plain;base64,SGVsbG8gZGF0YQ==\">\
+<a href=data:,Hello%20World%4%zz&amp;x>l</a><img src='data:;base64,QUJD'>\
+<p x='data:a b,c\" d'>";
+
+        assert_eq!(
+            data_uri_files_of(page),
+            [
+                b"From html-normalise\nContent-type: text/plain;base64\n\
+Content-transfer-encoding: base64\n\nSGVsbG8gZGF0YQ=="
+                    .to_vec(),
+                b"From html-normalise\nContent-type: \n\nHello World@zzx".to_vec(),
+                b"From html-normalise\nContent-type: ;base64\n\
+Content-transfer-encoding: base64\n\nQUJD"
+                    .to_vec(),
+                b"From html-normalise\nContent-type: a b\n\nc\"".to_vec(),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_percent_without_a_hex_digit_is_written_with_a_zero_and_escapes_a_quote_after_a_backslash()
+    {
+        assert_eq!(
+            data_uri_files_of(b"<html><a x=\"data:,%z%\\\"y\" b>"),
+            [b"From html-normalise\nContent-type: \n\n%0%0\"y".to_vec()]
+        );
+    }
+
+    #[test]
+    fn a_data_uri_open_at_the_end_of_the_page_is_written_up_to_the_end() {
+        assert_eq!(
+            data_uri_files_of(b"<html><a x=\"data:,abc"),
+            [b"From html-normalise\nContent-type: \n\nabc".to_vec()]
+        );
     }
 
     #[test]
