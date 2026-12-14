@@ -7,14 +7,16 @@
 )]
 
 use debar_image::{
-    Category, Image, ImageBuilder, Indicator, KindDescription, MaskedByte, ObjectKind, OwnBytes,
-    Pattern, PatternElement, PatternOutcome, PatternSignature, Placement, RecognitionRank,
-    SignatureGroup,
+    Category, ContentSubsignature, Expression, Image, ImageBuilder, Indicator, KindDescription,
+    LogicalConditions, LogicalOutcome, LogicalSignature, MaskedByte, ObjectKind, OwnBytes,
+    PartMemory, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
+    RecognitionRank, SignatureGroup, SignatureProgramId, Subsignature,
 };
 use debar_matching::{
-    GroupSelection, MatchedGroups, ObjectContext, PatternRequest, PatternScan, PatternSettings,
-    UnwantedCategories, WorkMeter, scan_object_within,
+    GroupSelection, MatchedGroups, ObjectContext, PatternOutcomes, PatternRequest, PatternScan,
+    PatternScanError, PatternSettings, UnwantedCategories, WorkMeter, scan_object_within,
 };
+use debar_platform::input::InputError;
 
 const GENERIC: SignatureGroup = SignatureGroup(0);
 const SMALL_ALLOWANCE: u64 = 100_000;
@@ -194,4 +196,155 @@ fn a_detection_found_before_the_work_ran_out_is_kept_when_matching_finishes() {
 
     assert!(work.ran_out());
     assert_eq!(outcomes.detections.len(), 1);
+}
+
+const LONGER_RUN_LENGTH: usize = 30_000;
+const SHORTER_RUN_LENGTH: usize = 10_000;
+const BYTE_IN_THE_GAP: u8 = b'.';
+const SECOND_PART: u8 = b'Z';
+const ALLOWANCES_TRIED: u64 = 40;
+
+fn unrepeating_bytes(count: usize, seed: u32) -> Vec<u8> {
+    let mut state = seed;
+    (0..count)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            (state >> 24) as u8
+        })
+        .collect()
+}
+
+fn longer_run() -> Vec<u8> {
+    unrepeating_bytes(LONGER_RUN_LENGTH, 0x9e37_79b9)
+}
+
+fn shorter_run() -> Vec<u8> {
+    unrepeating_bytes(SHORTER_RUN_LENGTH, 0x85eb_ca6b)
+}
+
+fn exactly(bytes: &[u8]) -> Vec<PatternElement> {
+    bytes
+        .iter()
+        .map(|byte| PatternElement::Byte(MaskedByte::exactly(*byte)))
+        .collect()
+}
+
+fn variable_width_first_part_then_a_second() -> Pattern {
+    let mut elements = exactly(&longer_run());
+    elements.push(PatternElement::Gap {
+        minimum: 0,
+        maximum: Some(2),
+    });
+    elements.extend(exactly(&shorter_run()));
+    elements.push(PatternElement::PartBreak {
+        minimum: 0,
+        maximum: Some(4),
+    });
+    elements.extend(exactly(&[SECOND_PART]));
+    Pattern {
+        before: None,
+        elements,
+        after: None,
+    }
+}
+
+fn image_of_a_marker_and_a_trigger_with_a_variable_width_first_part() -> Vec<u8> {
+    let marker = Pattern {
+        before: None,
+        elements: MARKER
+            .iter()
+            .map(|byte| PatternElement::Byte(MaskedByte::exactly(*byte)))
+            .collect(),
+        after: None,
+    };
+    let mut builder = ImageBuilder::new();
+    builder
+        .add_pattern_signature(&PatternSignature {
+            group: GENERIC,
+            category: Category::Malware,
+            placement: Placement::Anywhere,
+            report_rank: 0,
+            pattern: &marker,
+            outcome: PatternOutcome::Detection {
+                name: "Test.Marker",
+                indicator: Indicator::Strong,
+            },
+        })
+        .unwrap();
+    builder
+        .add_logical_signature(&LogicalSignature {
+            group: GENERIC,
+            category: Category::Malware,
+            name: "Test.Trigger",
+            indicator: Indicator::Strong,
+            outcome: LogicalOutcome::RunProgram(SignatureProgramId(0)),
+            expression: &Expression::Subsignature {
+                index: 0,
+                count: None,
+            },
+            subsignatures: &[Subsignature::Content(ContentSubsignature {
+                placement: Placement::Anywhere,
+                patterns: vec![variable_width_first_part_then_a_second()],
+            })],
+            conditions: &LogicalConditions::default(),
+        })
+        .unwrap();
+    builder.set_part_memory(GENERIC, PartMemory::FirstAndLatestEnds { latest: 8 });
+    describe_binary_data(&mut builder);
+    builder.finish().unwrap()
+}
+
+fn marker_then_a_trigger() -> Vec<u8> {
+    let mut object = MARKER.to_vec();
+    object.extend(longer_run());
+    object.push(BYTE_IN_THE_GAP);
+    object.extend(shorter_run());
+    object.push(SECOND_PART);
+    object
+}
+
+fn matched_until_the_work_runs_out(
+    image: &Image<'_>,
+    object: &[u8],
+    work: &WorkMeter,
+) -> Result<PatternOutcomes, PatternScanError> {
+    let mut scan = PatternScan::reusing_with_layout_for(
+        image,
+        request(object.len() as u64),
+        object,
+        |_| Ok(None),
+        &MatchedGroups::default(),
+        work,
+    )?;
+    let (marker, rest) = object.split_at(MARKER.len());
+    for chunk in std::iter::once(marker).chain(rest.chunks(SHORTER_RUN_LENGTH)) {
+        match scan.feed(chunk) {
+            Ok(_) => {}
+            Err(PatternScanError::Input(InputError::WorkSpent)) => return scan.cut_short(),
+            Err(error) => return Err(error),
+        }
+    }
+    scan.finish()?.into_outcomes()
+}
+
+#[test]
+fn work_running_out_while_finding_where_a_trigger_part_started_keeps_the_earlier_detection() {
+    let image = image_of_a_marker_and_a_trigger_with_a_variable_width_first_part();
+    let image = Image::open(&image).unwrap();
+    let object = marker_then_a_trigger();
+    let (_, work_for_the_whole_scan) = scanned(&image, &object);
+    let mut ran_out = 0;
+
+    for tried in 1..ALLOWANCES_TRIED {
+        let allowance = work_for_the_whole_scan * tried / ALLOWANCES_TRIED;
+        let work = WorkMeter::allowing(allowance);
+        let outcomes = matched_until_the_work_runs_out(&image, &object, &work)
+            .unwrap_or_else(|error| panic!("allowance {allowance}: {error}"));
+        assert_eq!(outcomes.detections.len(), 1, "allowance {allowance}");
+        ran_out += usize::from(work.ran_out());
+    }
+
+    assert!(ran_out > 0, "no allowance ran out");
 }

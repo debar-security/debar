@@ -34,7 +34,7 @@ use crate::released_bytes::{
 use crate::second_pass_search::{ArmedGroup, SecondPassSearch};
 use crate::types_found::{TypeFindsHeld, TypesFound};
 use crate::verification::{
-    Examined, ExaminedBytes, PositionSet, RetainedBytes, StartsFound, anchor_rules_out,
+    Examined, ExaminedBytes, PositionSet, RetainedBytes, StartsFound, Unverified, anchor_rules_out,
     each_run_start, earliest_end,
 };
 use crate::whole_object::{ChargedObjectBytes, WholeObject};
@@ -2557,7 +2557,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         };
         let earliest = if starts_held(&bytes, u64::from(self.lookback), &starts) {
             earliest_end(&program, &bytes, &starts)
-                .map_err(|_| GroupMalformed::Program(candidate.program))?
+                .map_err(|reason| unverified(candidate.program, reason))?
         } else {
             earliest_end_read_again(
                 &program,
@@ -2568,9 +2568,6 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                 &starts,
             )?
         };
-        if self.examined.refused() {
-            return Err(PatternScanError::Input(InputError::WorkSpent));
-        }
         let Some(earliest_end) = earliest else {
             return Ok(());
         };
@@ -3245,23 +3242,33 @@ fn earliest_end_read_again(
     starts: &PositionSet,
 ) -> Result<Option<u64>, PatternScanError> {
     let mut earliest: Option<u64> = None;
-    let mut malformed = false;
+    let mut stopped = None;
     each_window_of_starts(retained, object, reach, starts, |window, starts| {
         if earliest.is_some_and(|end| starts.first().is_some_and(|first| first >= end)) {
             return ControlFlow::Break(());
         }
-        if let Ok(found) = earliest_end(program, window, starts) {
-            earliest = earliest.into_iter().chain(found).min();
-            ControlFlow::Continue(())
-        } else {
-            malformed = true;
-            ControlFlow::Break(())
+        match earliest_end(program, window, starts) {
+            Ok(found) => {
+                earliest = earliest.into_iter().chain(found).min();
+                ControlFlow::Continue(())
+            }
+            Err(reason) => {
+                stopped = Some(reason);
+                ControlFlow::Break(())
+            }
         }
     })?;
-    if malformed {
-        return Err(GroupMalformed::Program(program_id).into());
+    if let Some(reason) = stopped {
+        return Err(unverified(program_id, reason));
     }
     Ok(earliest)
+}
+
+fn unverified(program: ProgramId, reason: Unverified) -> PatternScanError {
+    match reason {
+        Unverified::ProgramMalformed => GroupMalformed::Program(program).into(),
+        Unverified::WorkSpent => PatternScanError::Input(InputError::WorkSpent),
+    }
 }
 
 fn unarmed_in_the_second_pass(
@@ -3290,13 +3297,13 @@ fn starts_counted(
     left: &StartsLeftToCount<'_>,
 ) -> Result<Vec<u64>, PatternScanError> {
     let mut counted = Vec::new();
-    let mut malformed = false;
+    let mut stopped = None;
     each_window_of_starts(retained, object, reach, starts, |window, starts| {
         match earliest_end(program, window, starts) {
             Ok(None) => return ControlFlow::Continue(()),
             Ok(Some(_)) => {}
-            Err(_) => {
-                malformed = true;
+            Err(reason) => {
+                stopped = Some(reason);
                 return ControlFlow::Break(());
             }
         }
@@ -3309,12 +3316,14 @@ fn starts_counted(
             }
             ControlFlow::Continue(())
         });
-        if matches!(searched, StartsFound::Searched) {
-            return if counted.len() >= left.left {
-                ControlFlow::Break(())
-            } else {
-                ControlFlow::Continue(())
-            };
+        match searched {
+            StartsFound::Searched if counted.len() >= left.left => return ControlFlow::Break(()),
+            StartsFound::Searched => return ControlFlow::Continue(()),
+            StartsFound::WorkSpent => {
+                stopped = Some(Unverified::WorkSpent);
+                return ControlFlow::Break(());
+            }
+            StartsFound::NotOneRun => {}
         }
         for start in starts.positions() {
             if counted.len() >= left.left {
@@ -3323,16 +3332,16 @@ fn starts_counted(
             match earliest_end(program, window, &PositionSet::between(start, start)) {
                 Ok(Some(_)) if !left.already_recorded(start) => counted.push(start),
                 Ok(_) => {}
-                Err(_) => {
-                    malformed = true;
+                Err(reason) => {
+                    stopped = Some(reason);
                     return ControlFlow::Break(());
                 }
             }
         }
         ControlFlow::Continue(())
     })?;
-    if malformed {
-        return Err(GroupMalformed::Program(program_id).into());
+    if let Some(reason) = stopped {
+        return Err(unverified(program_id, reason));
     }
     Ok(counted)
 }
@@ -3353,7 +3362,7 @@ fn match_start(
     }
     let ending_here = starts.within(&(end.saturating_sub(longest)..end.saturating_add(1)));
     let mut found = None;
-    let mut malformed = false;
+    let mut stopped = None;
     each_window_of_starts(retained, object, reach, &ending_here, |window, starts| {
         for start in starts.positions() {
             match earliest_end(program, window, &PositionSet::between(start, start)) {
@@ -3362,16 +3371,16 @@ fn match_start(
                     return ControlFlow::Break(());
                 }
                 Ok(_) => {}
-                Err(_) => {
-                    malformed = true;
+                Err(reason) => {
+                    stopped = Some(reason);
                     return ControlFlow::Break(());
                 }
             }
         }
         ControlFlow::Continue(())
     })?;
-    if malformed {
-        return Err(GroupMalformed::Program(program_id).into());
+    if let Some(reason) = stopped {
+        return Err(unverified(program_id, reason));
     }
     Ok(found)
 }

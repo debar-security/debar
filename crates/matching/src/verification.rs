@@ -250,20 +250,37 @@ pub fn anchor_rules_out(
     })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unverified {
+    ProgramMalformed,
+    WorkSpent,
+}
+
+impl From<ProgramMalformed> for Unverified {
+    fn from(_: ProgramMalformed) -> Self {
+        Self::ProgramMalformed
+    }
+}
+
 pub fn earliest_end(
     program: &ProgramView<'_>,
     bytes: &RetainedBytes<'_>,
     starts: &PositionSet,
-) -> Result<Option<u64>, ProgramMalformed> {
-    match program.only_run() {
-        Some(run) => earliest_run_end(run, bytes, starts),
-        None => Ok(match_ends(program, bytes, starts)?.first()),
+) -> Result<Option<u64>, Unverified> {
+    let earliest = match program.only_run() {
+        Some(run) => earliest_run_end(run, bytes, starts)?,
+        None => match_ends(program, bytes, starts)?.first(),
+    };
+    if bytes.examined.refused() {
+        return Err(Unverified::WorkSpent);
     }
+    Ok(earliest)
 }
 
 pub enum StartsFound {
     Searched,
     NotOneRun,
+    WorkSpent,
 }
 
 pub fn each_run_start(
@@ -284,6 +301,9 @@ pub fn each_run_start(
         if searched == Search::Stop {
             break;
         }
+    }
+    if bytes.examined.refused() {
+        return StartsFound::WorkSpent;
     }
     StartsFound::Searched
 }
