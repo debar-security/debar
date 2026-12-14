@@ -3,6 +3,7 @@ mod coder_bytes;
 mod entries;
 mod folder;
 mod folder_bytes;
+mod folder_on_demand;
 mod four_streams;
 mod header_reader;
 mod opening;

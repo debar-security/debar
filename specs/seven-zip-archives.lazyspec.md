@@ -37,7 +37,8 @@ What a scan finds inside a 7z archive, and how each entry is tested, as a user o
 
 ## A 7z Folder That Fails To Decode Has Its First File Unscanned And The Rest Cut From What Was Decoded
 
-- The file that starts a folder's decoding is not scanned when the folder fails to decode, fails its own check, or uses a method Debar treats as a failed decode, such as Deflate.
+- The file that starts a folder's decoding is not scanned when, by the time that file is decoded, the folder has failed to decode, has been decoded whole and fails its own check, or uses a method Debar treats as a failed decode, such as Deflate.
+- A failure or a failed folder check found only after that file is scanned leaves it scanned, and names `damaged-structure`.
 - Each later file of that folder is cut from what was decoded before the failure, followed by zeros, and is scanned when its own check holds or it has none.
 - A PPMd folder whose stream holds bytes after what it decodes fails to decode, and keeps all it decoded.
 - An LZMA folder whose declared size ends inside a match, the match running on past it, fails to decode, and keeps all it decoded.
@@ -98,3 +99,9 @@ What a scan finds inside a 7z archive, and how each entry is tested, as a user o
 - A folder compressed with LZMA or LZMA2, alone or after an x86 or ARM branch filter, reads its history back from its decoded content as the scan keeps it, so `memory.decoder` does not bound its files.
 - Its files are decoded and scanned alike at any value of `memory.produced-bytes`, 0B among them, with no limit reached.
 - Bytes after its last file that refer back further than `memory.decoder` name `decoder` among the limits reached, and its files are still scanned; within `memory.decoder` they reach no limit.
+
+## A 7z File Is Scanned Before Its Folder Is Decoded Far Past It
+
+- A folder is decoded as far as each of its files needs when the walk reaches that file, and at most 64 KiB further, before that file is scanned.
+- A later file of the folder too large to decode within `limits.scan-time` leaves an earlier file's detection reported, and `scan-time` is named among the limits reached.
+- What a folder decoded is kept and its files are read from it, so a later file whose matches refer back more than `memory.decoder` into an earlier file is decoded and scanned whole, with no limit reached, at any value of `memory.produced-bytes`.

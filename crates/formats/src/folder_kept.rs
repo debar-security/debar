@@ -32,6 +32,39 @@ impl FolderKept {
         self.end = self.end.saturating_add(length);
     }
 
+    pub fn read(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        let wanted = into.length();
+        if offset.checked_add(wanted).is_none_or(|end| end > self.end) {
+            return Err(InputError::BeyondTheEnd {
+                offset,
+                wanted,
+                length: self.end,
+            });
+        }
+        let first = self
+            .stretches
+            .partition_point(|stretch| stretch.end() <= offset);
+        let mut at = offset;
+        let mut filled = 0usize;
+        for stretch in self.stretches.get(first..).unwrap_or_default() {
+            if filled == into.len() {
+                break;
+            }
+            let taken = usize::try_from(stretch.end().saturating_sub(at))
+                .unwrap_or(usize::MAX)
+                .min(into.len().saturating_sub(filled));
+            let part = into
+                .get_mut(filled..filled.saturating_add(taken))
+                .unwrap_or_default();
+            stretch
+                .unit
+                .read_at(at.saturating_sub(stretch.start), part)?;
+            filled = filled.saturating_add(taken);
+            at = at.saturating_add(u64::try_from(taken).unwrap_or(u64::MAX));
+        }
+        Ok(())
+    }
+
     pub fn window(&self, offset: u64, length: u64) -> Option<Rc<dyn ObjectBytes>> {
         let end = offset.checked_add(length).filter(|end| *end <= self.end)?;
         let first = self
@@ -196,6 +229,11 @@ mod tests {
         within.read_at(0, &mut last).unwrap();
         assert_eq!(&last, b"6789");
         assert!(kept.window(8, 3).is_none());
+
+        let mut read = [0u8; 6];
+        kept.read(3, &mut read).unwrap();
+        assert_eq!(&read, b"345678");
+        assert!(kept.read(5, &mut read).is_err());
     }
 
     #[test]

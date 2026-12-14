@@ -5,11 +5,10 @@ use lzma_rust2::filter::StreamFilter;
 
 use crate::branch_checkpoints::{BranchCheckpoints, SequentialBranches, SequentialConversion};
 use crate::branch_conversion::{BranchesConverted, LocalBranches};
-use crate::byte_store::Production;
 use crate::filter_chain::FilterChain;
 use crate::filtered_history::{FilterUndone, FilteredOutputKept};
 use crate::lzma_decoder::{LzmaBounds, LzmaDecoder, LzmaProperties, LzmaStop};
-use crate::lzma_history::{OutputKept, RECENT_OUTPUT_BYTES};
+use crate::lzma_history::{OutputKept, OutputSoFar, RECENT_OUTPUT_BYTES};
 use crate::lzma2_decoder::{Lzma2Decoder, Lzma2Stop};
 use crate::object::Object;
 use crate::pulled::{Pull, Reading};
@@ -173,7 +172,7 @@ impl<'o> CoderBytes<'o> {
     fn next_decoded(
         &mut self,
         piece: &mut Vec<u8>,
-        kept: Option<&dyn Production>,
+        kept: Option<&dyn OutputSoFar>,
     ) -> Result<(), InputError> {
         let wanted = usize::try_from(self.length.saturating_sub(self.decoded))
             .unwrap_or(usize::MAX)
@@ -213,7 +212,7 @@ impl<'o> CoderBytes<'o> {
         &mut self,
         piece: &mut Vec<u8>,
         wanted: usize,
-        kept: Option<&dyn Production>,
+        kept: Option<&dyn OutputSoFar>,
     ) -> Result<(), InputError> {
         if self.input_taken >= self.input.len() || std::mem::take(&mut self.input_short) {
             self.refill()?;
@@ -436,7 +435,7 @@ impl CoderBytes<'_> {
     pub fn pull_reading_back(
         &mut self,
         into: &mut Vec<u8>,
-        kept: Option<&dyn Production>,
+        kept: Option<&dyn OutputSoFar>,
     ) -> Result<bool, InputError> {
         if self.finished() {
             return Ok(false);

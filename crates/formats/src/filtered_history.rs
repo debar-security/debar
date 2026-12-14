@@ -4,7 +4,7 @@ use debar_platform::input::InputError;
 use crate::branch_checkpoints::{BranchCheckpoints, CHECKPOINT_SPACING, X86_BRANCH_BYTES};
 use crate::branch_conversion::{BUNDLE_BYTES, BranchesConverted};
 use crate::lzma_decoder::{EarlierOutput, EarlierRead, LONGEST_EARLIER_READ};
-use crate::lzma_history::OutputKept;
+use crate::lzma_history::{OutputKept, OutputSoFar};
 
 pub const LARGEST_DELTA_DISTANCE: usize = 256;
 
@@ -16,12 +16,12 @@ pub enum FilterUndone {
     SequentialBranches(BranchCheckpoints),
 }
 
-pub struct FilteredOutputKept<'p> {
-    pub kept: OutputKept<'p>,
+pub struct FilteredOutputKept<'p, K: OutputSoFar + ?Sized> {
+    pub kept: OutputKept<'p, K>,
     pub filter: &'p FilterUndone,
 }
 
-impl EarlierOutput for FilteredOutputKept<'_> {
+impl<K: OutputSoFar + ?Sized> EarlierOutput for FilteredOutputKept<'_, K> {
     type Error = InputError;
 
     fn read(&mut self, position: u64, into: &mut [u8]) -> Result<EarlierRead, InputError> {
@@ -38,7 +38,7 @@ impl EarlierOutput for FilteredOutputKept<'_> {
     }
 }
 
-impl FilteredOutputKept<'_> {
+impl<K: OutputSoFar + ?Sized> FilteredOutputKept<'_, K> {
     fn read_converting_back_from_a_checkpoint(
         &mut self,
         position: u64,

@@ -1,5 +1,5 @@
-use crate::seven_zip::entries::held_for_each_folder_member;
 use crate::seven_zip::folder::{Coder, Folder};
+use crate::seven_zip::folder_on_demand::held_for_each_folder_member;
 use crate::seven_zip::header_reader::{Bits, Checks, Flags, HeaderReader, Unread};
 
 const END: u64 = 0x00;

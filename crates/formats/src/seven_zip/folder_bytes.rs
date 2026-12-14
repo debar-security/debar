@@ -1,6 +1,6 @@
 use debar_platform::input::InputError;
 
-use crate::byte_store::Production;
+use crate::lzma_history::OutputSoFar;
 use crate::object::Object;
 use crate::pulled::{Pull, Reading};
 use crate::seven_zip::coder_bytes::{CoderBytes, CoderHistory, CoderSource};
@@ -198,7 +198,7 @@ impl FolderBytes<'_> {
     pub fn pull_reading_back(
         &mut self,
         into: &mut Vec<u8>,
-        kept: &dyn Production,
+        kept: &dyn OutputSoFar,
     ) -> Result<bool, InputError> {
         match self {
             Self::OneCoder(bytes) => bytes.pull_reading_back(into, Some(kept)),

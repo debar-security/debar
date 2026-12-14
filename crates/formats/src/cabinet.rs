@@ -3,7 +3,6 @@ mod data_blocks;
 mod decoder_input;
 mod files;
 mod folder_bytes;
-mod folder_kept;
 mod lzx;
 mod lzx_calls;
 mod lzx_codes;

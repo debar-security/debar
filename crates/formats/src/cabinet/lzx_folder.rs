@@ -4,11 +4,11 @@ use debar_platform::input::ObjectBytes;
 
 use crate::cabinet::data_blocks::{BlockLayout, DataBlocks};
 use crate::cabinet::folder_bytes::{DecodedFolder, Wanted};
-use crate::cabinet::folder_kept::FolderKept;
 use crate::cabinet::lzx::{LZX_STARTING_WORK, LzxFrames};
 use crate::cabinet::lzx_window::LzxWindow;
 use crate::context::ModuleContext;
 use crate::decoder_history::DecoderHistory;
+use crate::folder_kept::FolderKept;
 use crate::limits::Limit;
 use crate::module::ModuleError;
 use crate::object::Object;
