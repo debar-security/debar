@@ -60,6 +60,10 @@ impl Production for Producing {
         as_length(self.bytes.len())
     }
 
+    fn read_back(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.bytes.as_slice().read_at(offset, into)
+    }
+
     fn kept_whole(&self) -> Result<(), &StoreFault> {
         Ok(())
     }

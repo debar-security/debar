@@ -3,10 +3,13 @@ use debar_platform::input::{InputError, ObjectBytes as _};
 use lzma_rust2::FilterConfig;
 use lzma_rust2::filter::StreamFilter;
 
+use crate::byte_store::Production;
 use crate::byte_stream::ByteStream;
 use crate::compressed_bits::CompressedBytes;
 use crate::decoded_child::{DamagedContent, DecodedStream};
 use crate::filter_chain::FilterChain;
+use crate::lzma_decoder::{EarlierOutput, EarlierRead, LONGEST_EARLIER_READ};
+use crate::lzma_history::{OutputKept, RECENT_OUTPUT_BYTES};
 use crate::lzma2_decoder::{Lzma2Decoder, Lzma2Stop, lzma2_dictionary};
 use crate::object::Object;
 use crate::xz::block_check::{BlockCheck, CheckKind};
@@ -20,6 +23,7 @@ const INPUT_CALL_BYTES: u64 = 256 * 1024;
 const LARGEST_DICTIONARY: u64 = 1024 * MEBIBYTE;
 const LZMA2_FILTER_ID: u64 = 0x21;
 const STREAM_PADDING_BYTES: usize = 4;
+const LARGEST_DELTA_DISTANCE: usize = 256;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PreFilter {
@@ -50,6 +54,7 @@ pub struct Unpacked<'o> {
     last_block_ended_in_call: Option<u64>,
     ending: Ending,
     decoded: Vec<u8>,
+    handed_out: u64,
     work: WorkMeter,
 }
 
@@ -77,6 +82,8 @@ struct Stream {
 
 struct Block {
     header_length: u64,
+    starts_at: u64,
+    history: BlockHistory,
     decoder: Lzma2Decoder,
     compressed: u64,
     filters: FilterChain,
@@ -86,6 +93,17 @@ struct Block {
     uncompressed: u64,
     lzma2_ended: bool,
     history_outgrown: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BlockHistory {
+    ReadBackFromTheKeptContent { delta_distance: Option<usize> },
+    HeldInMemory,
+}
+
+struct BlockContentKept<'p> {
+    kept: OutputKept<'p>,
+    delta_distance: Option<usize>,
 }
 
 enum Made {
@@ -104,15 +122,20 @@ impl<'o> ByteStream<'o> for Unpacked<'o> {
             last_block_ended_in_call: None,
             ending: Ending::Going,
             decoded: Vec::new(),
+            handed_out: 0,
             work: source.work(),
         }
     }
 
-    fn next_bytes(&mut self, into: &mut [u8]) -> Result<usize, InputError> {
+    fn next_bytes(
+        &mut self,
+        into: &mut [u8],
+        kept_so_far: &dyn Production,
+    ) -> Result<usize, InputError> {
         let mut written = 0usize;
         while written < into.len() {
             let rest = into.get_mut(written..).unwrap_or_default();
-            match self.step(rest)? {
+            match self.step(rest, kept_so_far)? {
                 Made::Bytes(made) => written = written.saturating_add(made),
                 Made::Nothing => {}
                 Made::Ended => break,
@@ -147,7 +170,7 @@ impl<'o> DecodedStream<'o> for Unpacked<'o> {
 }
 
 impl Unpacked<'_> {
-    fn step(&mut self, into: &mut [u8]) -> Result<Made, InputError> {
+    fn step(&mut self, into: &mut [u8], kept_so_far: &dyn Production) -> Result<Made, InputError> {
         let at = self.input.taken();
         let phase = std::mem::replace(&mut self.phase, Phase::Ended);
         self.phase = match phase {
@@ -162,7 +185,7 @@ impl Unpacked<'_> {
             },
             Phase::BlockOrIndex(stream) => self.block_or_index(stream)?,
             Phase::BlockData(stream, block) => {
-                let (made, phase) = self.decode(stream, block, into)?;
+                let (made, phase) = self.decode(stream, block, into, kept_so_far)?;
                 self.phase = phase;
                 return Ok(made);
             }
@@ -187,7 +210,12 @@ impl Unpacked<'_> {
             Read::Found(NextInStream::Block(header)) => {
                 self.work
                     .charge_setup_within_the_budget(SetupWork::XzBlock)?;
-                match block(&header, stream.flags.check, self.largest_history) {
+                match block(
+                    &header,
+                    stream.flags.check,
+                    self.largest_history,
+                    self.handed_out,
+                ) {
                     Ok(block) => {
                         self.last_block_ended_in_call = None;
                         Phase::BlockData(stream, Box::new(block))
@@ -210,13 +238,15 @@ impl Unpacked<'_> {
         stream: Stream,
         mut block: Box<Block>,
         into: &mut [u8],
+        kept_so_far: &dyn Production,
     ) -> Result<(Made, Phase), InputError> {
         if block.handed_out < block.settled.len() {
             let handed = block.hand_out(into);
-            self.work.charge_bytes_within_the_budget(
-                ByteWork::Decoded,
-                u64::try_from(handed).unwrap_or(u64::MAX),
-            )?;
+            let handed = u64::try_from(handed).unwrap_or(u64::MAX);
+            self.work
+                .charge_bytes_within_the_budget(ByteWork::Decoded, handed)?;
+            self.handed_out = self.handed_out.saturating_add(handed);
+            let handed = usize::try_from(handed).unwrap_or(usize::MAX);
             return Ok((Made::Bytes(handed), Phase::BlockData(stream, block)));
         }
         block.settled.clear();
@@ -234,7 +264,26 @@ impl Unpacked<'_> {
             return Ok((Made::Nothing, self.input_ended(at)));
         }
         self.decoded.clear();
-        let step = block.decoder.decode(input, &mut self.decoded, into.len());
+        let step = match block.history {
+            BlockHistory::ReadBackFromTheKeptContent { delta_distance } => {
+                block.decoder.decode_reading_back(
+                    input,
+                    &mut self.decoded,
+                    into.len(),
+                    &mut BlockContentKept {
+                        kept: OutputKept {
+                            kept_so_far,
+                            output_starts_at: block.starts_at,
+                            work: &self.work,
+                        },
+                        delta_distance,
+                    },
+                )?
+            }
+            BlockHistory::HeldInMemory => {
+                block.decoder.decode(input, &mut self.decoded, into.len())
+            }
+        };
         for _ in 0..step.chunks_begun {
             self.work
                 .charge_setup_within_the_budget(SetupWork::Lzma2Chunk)?;
@@ -403,11 +452,18 @@ fn block(
     header: &BlockHeader,
     check: CheckKind,
     largest_history: u64,
+    starts_at: u64,
 ) -> Result<Block, BlockRefused> {
-    let (dictionary, filters) = block_settings(header).ok_or(BlockRefused::Unreadable)?;
+    let (dictionary, filters, history) = block_settings(header).ok_or(BlockRefused::Unreadable)?;
+    let history_held = match history {
+        BlockHistory::ReadBackFromTheKeptContent { .. } => RECENT_OUTPUT_BYTES,
+        BlockHistory::HeldInMemory => largest_history,
+    };
     Ok(Block {
         header_length: header.length,
-        decoder: Lzma2Decoder::new(dictionary, largest_history)
+        starts_at,
+        history,
+        decoder: Lzma2Decoder::new(dictionary, history_held)
             .map_err(|_| BlockRefused::HistoryNotAllocated)?,
         compressed: 0,
         filters: FilterChain::decoding_in_order(filters),
@@ -420,7 +476,7 @@ fn block(
     })
 }
 
-fn block_settings(header: &BlockHeader) -> Option<(u32, Vec<StreamFilter>)> {
+fn block_settings(header: &BlockHeader) -> Option<(u32, Vec<StreamFilter>, BlockHistory)> {
     let (lzma2, pre_filters) = header.filters.split_last()?;
     if lzma2.id != LZMA2_FILTER_ID {
         return None;
@@ -434,7 +490,81 @@ fn block_settings(header: &BlockHeader) -> Option<(u32, Vec<StreamFilter>)> {
         .rev()
         .map(|flags| pre_filter(flags).and_then(|config| StreamFilter::new(&config).ok()))
         .collect::<Option<Vec<StreamFilter>>>()?;
-    Some((dictionary, filters))
+    Some((dictionary, filters, history_of(pre_filters)?))
+}
+
+fn history_of(pre_filters: &[FilterFlags]) -> Option<BlockHistory> {
+    Some(match pre_filters {
+        [] => BlockHistory::ReadBackFromTheKeptContent {
+            delta_distance: None,
+        },
+        [only] if kind_of(only) == Some(PreFilter::Delta) => {
+            BlockHistory::ReadBackFromTheKeptContent {
+                delta_distance: Some(delta_distance(only)?),
+            }
+        }
+        _ => BlockHistory::HeldInMemory,
+    })
+}
+
+fn kind_of(flags: &FilterFlags) -> Option<PreFilter> {
+    PRE_FILTERS
+        .iter()
+        .find(|(id, _)| *id == flags.id)
+        .map(|(_, kind)| *kind)
+}
+
+fn delta_distance(flags: &FilterFlags) -> Option<usize> {
+    let [distance_less_one] = flags.properties.as_slice() else {
+        return None;
+    };
+    usize::from(*distance_less_one).checked_add(1)
+}
+
+impl EarlierOutput for BlockContentKept<'_> {
+    type Error = InputError;
+
+    fn read(&mut self, position: u64, into: &mut [u8]) -> Result<EarlierRead, InputError> {
+        match self.delta_distance {
+            None => self.kept.read(position, into),
+            Some(distance) => self.read_undoing_the_delta(position, distance, into),
+        }
+    }
+}
+
+impl BlockContentKept<'_> {
+    fn read_undoing_the_delta(
+        &mut self,
+        position: u64,
+        distance: usize,
+        into: &mut [u8],
+    ) -> Result<EarlierRead, InputError> {
+        let before = usize::try_from(position)
+            .unwrap_or(usize::MAX)
+            .min(distance);
+        let mut kept = [0u8; LARGEST_DELTA_DISTANCE + LONGEST_EARLIER_READ];
+        let Some(kept) = before
+            .checked_add(into.len())
+            .and_then(|length| kept.get_mut(..length))
+        else {
+            return Ok(EarlierRead::NotKept);
+        };
+        let from = position.saturating_sub(u64::try_from(before).unwrap_or(u64::MAX));
+        if self.kept.read(from, kept)? == EarlierRead::NotKept {
+            return Ok(EarlierRead::NotKept);
+        }
+        for (index, slot) in into.iter_mut().enumerate() {
+            let at_in_kept = before.saturating_add(index);
+            let content = kept.get(at_in_kept).copied().unwrap_or(0);
+            let added = at_in_kept
+                .checked_sub(distance)
+                .and_then(|earlier| kept.get(earlier))
+                .copied()
+                .unwrap_or(0);
+            *slot = content.wrapping_sub(added);
+        }
+        Ok(EarlierRead::Read)
+    }
 }
 
 fn dictionary_size(property: u8) -> Option<u32> {
@@ -442,7 +572,7 @@ fn dictionary_size(property: u8) -> Option<u32> {
 }
 
 fn pre_filter(flags: &FilterFlags) -> Option<FilterConfig> {
-    let (_, kind) = PRE_FILTERS.iter().find(|(id, _)| *id == flags.id)?;
+    let kind = kind_of(flags)?;
     let (branches, alignment): (fn(u32) -> FilterConfig, u32) = match kind {
         PreFilter::Delta => return delta(flags),
         PreFilter::X86 => (FilterConfig::new_bcj_x86, 1),
@@ -461,10 +591,60 @@ fn pre_filter(flags: &FilterFlags) -> Option<FilterConfig> {
 }
 
 fn delta(flags: &FilterFlags) -> Option<FilterConfig> {
-    let [distance_less_one] = flags.properties.as_slice() else {
-        return None;
-    };
-    Some(FilterConfig::new_delta(
-        u32::from(*distance_less_one).saturating_add(1),
-    ))
+    let distance = u32::try_from(delta_distance(flags)?).ok()?;
+    Some(FilterConfig::new_delta(distance))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(
+        clippy::unwrap_used,
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects
+    )]
+
+    use debar_matching::WorkMeter;
+
+    use super::BlockContentKept;
+    use crate::byte_store::{ProducedInMemory, Production as _};
+    use crate::lzma_decoder::{EarlierOutput as _, EarlierRead};
+    use crate::lzma_history::OutputKept;
+
+    #[test]
+    fn delta_filtered_content_is_read_back_as_the_lzma2_output_it_was_filtered_from() {
+        let distance = 7;
+        let before_the_block = b"an earlier block".to_vec();
+        let lzma2_output: Vec<u8> = (0..5000u32)
+            .map(|at| u8::try_from(at * 31 % 251).unwrap())
+            .collect();
+        let mut filtered = lzma2_output.clone();
+        for at in distance..filtered.len() {
+            filtered[at] = filtered[at].wrapping_add(filtered[at - distance]);
+        }
+        let mut kept_so_far = ProducedInMemory::default();
+        kept_so_far.write(&before_the_block).unwrap();
+        kept_so_far.write(&filtered).unwrap();
+        let work = WorkMeter::unlimited();
+        let mut kept = BlockContentKept {
+            kept: OutputKept {
+                kept_so_far: &kept_so_far,
+                output_starts_at: u64::try_from(before_the_block.len()).unwrap(),
+                work: &work,
+            },
+            delta_distance: Some(distance),
+        };
+        for (position, length) in [(0, 3), (0, 20), (4, 10), (7, 1), (1000, 274), (4726, 274)] {
+            let mut read = vec![0; length];
+            assert_eq!(
+                kept.read(u64::try_from(position).unwrap(), &mut read)
+                    .unwrap(),
+                EarlierRead::Read
+            );
+            assert_eq!(
+                read,
+                lzma2_output[position..position + length],
+                "at {position}"
+            );
+        }
+    }
 }
