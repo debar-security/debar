@@ -228,13 +228,6 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: Not built yet. Roadmap piece 6 lists it.
 - **Status**: Not yet. Roadmap piece 6.
 
-## Mail bounces found by typing lines
-
-- **What**: A bounced message inside a mail's body that is found by typing the body's lines, not by the message's encoding line.
-- **What Debar does instead**: The body is matched as the part of the message it is; the bounced message is not found and scanned as an object of its own. An otherwise complete scan with nothing detected reports the file nothing found, not not wholly scanned: open work, [#324](https://github.com/debar-security/debar/issues/324).
-- **Why**: Not built yet. Roadmap piece 6 lists it.
-- **Status**: Not yet. Roadmap piece 6.
-
 ## ZIP members compressed by a method Debar does not read
 
 - **What**: ZIP members compressed by a method other than stored, Deflate, Deflate64, bzip2 or Implode, such as LZMA, PPMd, Shrink and Reduce.

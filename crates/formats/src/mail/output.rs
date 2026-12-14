@@ -5,12 +5,13 @@ use crate::mail::headers::TransferEncoding;
 use crate::mail::line_decoding::{
     Base64Carry, as_written, base64, base64_flush, is_yenc_end, quoted_printable, yenc,
 };
-use crate::mail::lines::{LineReader, Reading, up_to_the_first_nul};
+use crate::mail::lines::{LineReader, Reading};
 use crate::mail::stored::{Mark, Span, StoredLines, next_uudecoded_line};
+use crate::mail::text_lines::{TextLines, TextPosition};
 use crate::module::ModuleError;
 use crate::object::Object;
 
-const BOUNCE_HEADER: &[u8] = b"Received: by clamd (bounce)\n";
+pub const BOUNCE_HEADER: &[u8] = b"Received: by clamd (bounce)\n";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Decoding {
@@ -40,10 +41,24 @@ pub enum TextSegment {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Output {
-    Lines { lines: Span, decoding: Decoding },
-    Bounce { lines: Span },
-    TextPart { segments: Vec<TextSegment> },
-    Uudecoded { from: u64 },
+    Lines {
+        lines: Span,
+        decoding: Decoding,
+    },
+    Bounce {
+        lines: Span,
+    },
+    TypedBounce {
+        text: Vec<TextSegment>,
+        from: TextPosition,
+        lines: u64,
+    },
+    TextPart {
+        segments: Vec<TextSegment>,
+    },
+    Uudecoded {
+        from: u64,
+    },
 }
 
 pub fn produce(
@@ -72,28 +87,25 @@ struct OutputStream<'o> {
 
 enum Source {
     Fixed(&'static [u8]),
-    Lines(Span, LineRule),
+    Lines(Span, Decoding),
+    Text {
+        segments: Vec<TextSegment>,
+        from: Option<TextPosition>,
+        lines: Option<u64>,
+    },
     Uudecoded(u64),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LineRule {
-    Exported(Decoding),
-    AsText(TextRule),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TextRule {
-    Copied,
-    Decoded(Decoding),
 }
 
 enum Running<'o> {
     Lines {
         lines: StoredLines<'o>,
-        rule: LineRule,
+        decoding: Decoding,
         carry: Base64Carry,
         finished: bool,
+    },
+    Text {
+        lines: Box<TextLines<'o>>,
+        left: Option<u64>,
     },
     Uudecoded {
         reader: LineReader<'o>,
@@ -106,20 +118,25 @@ impl<'o> OutputStream<'o> {
         let mut pending = Vec::new();
         match output {
             Output::Lines { lines, decoding } => {
-                pending.push(Source::Lines(lines, LineRule::Exported(decoding)));
+                pending.push(Source::Lines(lines, decoding));
             }
             Output::Bounce { lines } => {
                 pending.push(Source::Fixed(BOUNCE_HEADER));
-                pending.push(Source::Lines(
-                    lines,
-                    LineRule::Exported(Decoding::AsWritten),
-                ));
+                pending.push(Source::Lines(lines, Decoding::AsWritten));
             }
-            Output::TextPart { segments } => {
-                for segment in segments {
-                    push_text_segment(&mut pending, segment);
-                }
+            Output::TypedBounce { text, from, lines } => {
+                pending.push(Source::Fixed(BOUNCE_HEADER));
+                pending.push(Source::Text {
+                    segments: text,
+                    from: Some(from),
+                    lines: Some(lines),
+                });
             }
+            Output::TextPart { segments } => pending.push(Source::Text {
+                segments,
+                from: None,
+                lines: None,
+            }),
             Output::Uudecoded { from } => pending.push(Source::Uudecoded(from)),
         }
         pending.reverse();
@@ -147,12 +164,28 @@ impl<'o> OutputStream<'o> {
                     piece.extend_from_slice(bytes);
                     return Ok(true);
                 }
-                Source::Lines(span, rule) => {
+                Source::Lines(span, decoding) => {
                     self.current = Some(Running::Lines {
                         lines: StoredLines::new(&self.object, span, self.reading),
-                        rule,
+                        decoding,
                         carry: Base64Carry::default(),
                         finished: false,
+                    });
+                }
+                Source::Text {
+                    segments,
+                    from,
+                    lines,
+                } => {
+                    let text = match from {
+                        Some(from) => {
+                            TextLines::resumed_at(&self.object, &segments, from, self.reading)
+                        }
+                        None => TextLines::new(&self.object, &segments, self.reading),
+                    };
+                    self.current = Some(Running::Text {
+                        lines: Box::new(text),
+                        left: lines,
                     });
                 }
                 Source::Uudecoded(from) => {
@@ -168,56 +201,12 @@ impl<'o> OutputStream<'o> {
     }
 }
 
-fn push_text_segment(pending: &mut Vec<Source>, segment: TextSegment) {
-    match segment {
-        TextSegment::AsWritten { lines } => {
-            pending.push(Source::Lines(lines, LineRule::AsText(TextRule::Copied)));
-        }
-        TextSegment::Decoded {
-            lines,
-            encodings,
-            yenc_from,
-        } => {
-            if encodings.contains(&TransferEncoding::Uuencode) {
-                return;
-            }
-            if encodings.contains(&TransferEncoding::Yencode) && yenc_from.is_none() {
-                return;
-            }
-            for encoding in encodings {
-                let rule = match encoding {
-                    TransferEncoding::AsWritten
-                    | TransferEncoding::Binary
-                    | TransferEncoding::EightBit => TextRule::Copied,
-                    TransferEncoding::QuotedPrintable => {
-                        TextRule::Decoded(Decoding::QuotedPrintable)
-                    }
-                    TransferEncoding::Base64 => TextRule::Decoded(Decoding::Base64),
-                    TransferEncoding::Binhex | TransferEncoding::Uuencode => {
-                        TextRule::Decoded(Decoding::AsWritten)
-                    }
-                    TransferEncoding::Yencode => TextRule::Decoded(Decoding::YEnc),
-                };
-                let from = match (encoding, yenc_from) {
-                    (TransferEncoding::Yencode, Some(YencStart::At(from))) => from,
-                    (TransferEncoding::Yencode, _) => continue,
-                    _ => lines.from,
-                };
-                pending.push(Source::Lines(
-                    Span { from, to: lines.to },
-                    LineRule::AsText(rule),
-                ));
-            }
-        }
-    }
-}
-
 impl Running<'_> {
     fn next_piece(&mut self, piece: &mut Vec<u8>) -> Result<bool, InputError> {
         match self {
             Running::Lines {
                 lines,
-                rule,
+                decoding,
                 carry,
                 finished,
             } => loop {
@@ -226,18 +215,32 @@ impl Running<'_> {
                 }
                 let Some(line) = lines.next_line()? else {
                     *finished = true;
-                    finish(*rule, carry, piece);
+                    finish(*decoding, carry, piece);
                     return Ok(!piece.is_empty());
                 };
-                if line_piece(*rule, line.text.as_deref(), carry, piece) == Flow::Stop {
+                if line_piece(*decoding, line.text.as_deref(), carry, piece) == Flow::Stop {
                     *finished = true;
-                    finish(*rule, carry, piece);
+                    finish(*decoding, carry, piece);
                     return Ok(!piece.is_empty());
                 }
                 if !piece.is_empty() {
                     return Ok(true);
                 }
             },
+            Running::Text { lines, left } => {
+                if *left == Some(0) {
+                    return Ok(false);
+                }
+                let Some(line) = lines.next_line()? else {
+                    return Ok(false);
+                };
+                *left = left.map(|left| left.saturating_sub(1));
+                if let Some(text) = line.text {
+                    piece.extend_from_slice(&text);
+                }
+                piece.push(b'\n');
+                Ok(true)
+            }
             Running::Uudecoded { reader, finished } => {
                 if *finished {
                     return Ok(false);
@@ -259,18 +262,16 @@ enum Flow {
 }
 
 fn line_piece(
-    rule: LineRule,
+    decoding: Decoding,
     line: Option<&[u8]>,
     carry: &mut Base64Carry,
     piece: &mut Vec<u8>,
 ) -> Flow {
-    match rule {
-        LineRule::Exported(Decoding::AsWritten) | LineRule::AsText(TextRule::Copied) => {
-            as_written(line, piece);
-        }
-        LineRule::Exported(Decoding::QuotedPrintable) => quoted_printable(line, piece),
-        LineRule::Exported(Decoding::Base64) => base64(line, carry, piece),
-        LineRule::Exported(Decoding::YEnc) => {
+    match decoding {
+        Decoding::AsWritten => as_written(line, piece),
+        Decoding::QuotedPrintable => quoted_printable(line, piece),
+        Decoding::Base64 => base64(line, carry, piece),
+        Decoding::YEnc => {
             if line.is_none() {
                 return Flow::Going;
             }
@@ -279,62 +280,13 @@ fn line_piece(
             }
             yenc(line, piece);
         }
-        LineRule::AsText(TextRule::Decoded(decoding)) => {
-            return text_line(decoding, line, carry, piece);
-        }
     }
     Flow::Going
 }
 
-fn text_line(
-    decoding: Decoding,
-    line: Option<&[u8]>,
-    carry: &mut Base64Carry,
-    piece: &mut Vec<u8>,
-) -> Flow {
-    if decoding == Decoding::Base64 && line.is_none() {
-        return Flow::Going;
-    }
-    let mut decoded = Vec::new();
-    match decoding {
-        Decoding::AsWritten => as_written(line, &mut decoded),
-        Decoding::QuotedPrintable => quoted_printable(line, &mut decoded),
-        Decoding::Base64 => base64(line, carry, &mut decoded),
-        Decoding::YEnc => {
-            if !is_yenc_end(line) {
-                yenc(line, &mut decoded);
-            }
-        }
-    }
-    let decoded = up_to_the_first_nul(&decoded);
-    match (decoded.first(), line) {
-        (None | Some(b'\n'), _) => {}
-        (_, Some(original)) if decoded.starts_with(original) => piece.extend_from_slice(original),
-        _ => piece.extend_from_slice(decoded),
-    }
-    piece.push(b'\n');
-    let ends_the_text =
-        decoding == Decoding::Base64 && line.is_some_and(|original| original.contains(&b'='));
-    if ends_the_text {
-        Flow::Stop
-    } else {
-        Flow::Going
-    }
-}
-
-fn finish(rule: LineRule, carry: &mut Base64Carry, piece: &mut Vec<u8>) {
-    match rule {
-        LineRule::Exported(Decoding::Base64) => base64_flush(carry, piece),
-        LineRule::AsText(TextRule::Decoded(Decoding::Base64)) => {
-            let mut flushed = Vec::new();
-            base64_flush(carry, &mut flushed);
-            let flushed = up_to_the_first_nul(&flushed);
-            if !flushed.is_empty() {
-                piece.extend_from_slice(flushed);
-                piece.push(b'\n');
-            }
-        }
-        LineRule::Exported(_) | LineRule::AsText(_) => {}
+fn finish(decoding: Decoding, carry: &mut Base64Carry, piece: &mut Vec<u8>) {
+    if decoding == Decoding::Base64 {
+        base64_flush(carry, piece);
     }
 }
 

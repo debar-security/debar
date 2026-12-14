@@ -25,6 +25,7 @@ const SCAN_SIZE_STEP: u64 = 16 * 1024;
 const SETTINGS_BYTES: usize = 4;
 const MAIL_HEADER: &[u8] = b"From: ";
 const MAILBOX_SEPARATOR: &[u8] = b"From ";
+const BOUNCE_START: &[u8] = b"To: ";
 const A_MAIL_START: &[u8] = b"From: a\nContent-Type: multipart/mixed; boundary=b\n\n--b\n";
 const GENERIC: SignatureGroup = SignatureGroup(0);
 const RECOGNITION: SignatureGroup = SignatureGroup(15);
@@ -77,6 +78,7 @@ fn compiled_image() -> &'static [u8] {
         });
         builder.add_type_magic(MagicTable::Files, 0, MAIL_HEADER, ObjectKind::Mail);
         builder.add_type_magic(MagicTable::Files, 0, MAILBOX_SEPARATOR, ObjectKind::Mail);
+        builder.add_type_magic(MagicTable::Files, 0, BOUNCE_START, ObjectKind::Mail);
         for kind in [ObjectKind::Text, ObjectKind::BinaryData, ObjectKind::Mail] {
             describe(&mut builder, kind);
         }
