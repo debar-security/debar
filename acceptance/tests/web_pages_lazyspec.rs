@@ -6,9 +6,10 @@
 )]
 
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use acceptance::{
-    CompiledImage, comparison_report_objects, compile, detections, lowercase_hex,
+    CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, release_binaries,
     scratch_directory, write_file,
 };
 use serde_json::Value;
@@ -444,4 +445,182 @@ fn decoding_adds_at_most_the_decoded_script_limit_to_a_pages_script() {
         "{REQUIREMENT}"
     );
     assert_eq!(scanned_with(Some("0")), both, "{REQUIREMENT}");
+}
+
+const NATIVE_EVERY_MATCH: &[&str] = &["--matching.every-match=true"];
+const TYPED_WITH_MAIL: &str = "0:0:3c68746d6c3e:HTML data:CL_TYPE_ANY:CL_TYPE_HTML\n\
+0:0:46726f6d20:MBox:CL_TYPE_ANY:CL_TYPE_MAIL\n";
+const PAGE_WITH_DATA_URIS: &[u8] = b"<html><IMG SRC=\"data:Text/Plain;base64,SGVsbG8gZGF0YQ==\">\
+<a href=data:,Hello%20World%4%zz&amp;x>l</a> visible</html>";
+
+struct NativeResult {
+    verdict: Value,
+    detections: Vec<String>,
+    not_scanned: Vec<Value>,
+}
+
+fn native_result(
+    directory: &Path,
+    image: &Path,
+    options: &[&str],
+    contents: &[u8],
+) -> NativeResult {
+    let input = directory.join("native-input");
+    write_file(&input, contents).unwrap();
+    let output = Command::new(&release_binaries().unwrap().debar)
+        .env_clear()
+        .arg("scan")
+        .arg("--image")
+        .arg(image)
+        .args(options)
+        .arg(&input)
+        .output()
+        .unwrap();
+    let record: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(
+        record.get("error").is_none(),
+        "the scan failed: {}",
+        record["error"]
+    );
+    let mut detections: Vec<String> = record["detections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|detection| detection["name"].as_str().unwrap().to_owned())
+        .collect();
+    detections.sort();
+    detections.dedup();
+    let not_scanned = record["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|finding| finding["kind"] == "not-scanned")
+        .cloned()
+        .collect();
+    NativeResult {
+        verdict: record["verdict"].clone(),
+        detections,
+        not_scanned,
+    }
+}
+
+fn data_uris_are_matched_after_the_pages_views(requirement: &str) {
+    let (directory, compiled) = pattern_databases(
+        "web-pages-data-uris-after-a-view",
+        TYPED_WITH_MAIL,
+        &[
+            signature("Test.InTheView", 3, "*", b"visible"),
+            signature("Test.DecodedData", 0, "*", b"Hello data"),
+        ],
+    );
+    let first = native_result(
+        &directory,
+        &compiled.image,
+        FIRST_MATCH,
+        PAGE_WITH_DATA_URIS,
+    );
+    assert_eq!(
+        first.detections,
+        unofficial(&["Test.InTheView"]),
+        "{requirement}"
+    );
+
+    let (directory, compiled) = pattern_databases(
+        "web-pages-data-uris-after-the-scripts",
+        TYPED_WITH_MAIL,
+        &[
+            signature("Test.InTheScripts", 3, "*", b"var n000=1;"),
+            signature("Test.DecodedData", 0, "*", b"Hello data"),
+        ],
+    );
+    let page_with_a_script = b"<html><IMG SRC=\"data:Text/Plain;base64,SGVsbG8gZGF0YQ==\">\
+<script>var only = 1;</script></html>";
+    let every = native_result(
+        &directory,
+        &compiled.image,
+        NATIVE_EVERY_MATCH,
+        page_with_a_script,
+    );
+    assert_eq!(
+        every.detections,
+        unofficial(&["Test.DecodedData", "Test.InTheScripts"]),
+        "{requirement}"
+    );
+    let first = native_result(&directory, &compiled.image, FIRST_MATCH, page_with_a_script);
+    assert_eq!(
+        first.detections,
+        unofficial(&["Test.InTheScripts"]),
+        "{requirement}"
+    );
+}
+
+#[test]
+fn a_data_uri_in_a_web_page_is_matched_as_an_object_of_its_own() {
+    const REQUIREMENT: &str = "A Data URI In A Web Page Is Matched As An Object Of Its Own";
+    let (directory, compiled) = pattern_databases(
+        "web-pages-data-uris",
+        TYPED_WITH_MAIL,
+        &[
+            signature(
+                "Test.MessageStart",
+                4,
+                "0",
+                b"From html-normalise\nContent-type: text/plain;base64\n\
+Content-transfer-encoding: base64\n\nSGVsbG8gZGF0YQ==",
+            ),
+            signature("Test.DecodedData", 0, "*", b"Hello data"),
+            signature(
+                "Test.EscapesDecoded",
+                0,
+                "*",
+                b"From html-normalise\nContent-type: \n\nHello World@zzx",
+            ),
+            signature("Test.ReferenceInTheData", 0, "*", b"World@zz&"),
+        ],
+    );
+
+    let every = native_result(
+        &directory,
+        &compiled.image,
+        NATIVE_EVERY_MATCH,
+        PAGE_WITH_DATA_URIS,
+    );
+
+    assert_eq!(every.verdict, "detected", "{REQUIREMENT}");
+    assert_eq!(
+        every.detections,
+        unofficial(&[
+            "Test.MessageStart",
+            "Test.DecodedData",
+            "Test.EscapesDecoded"
+        ]),
+        "{REQUIREMENT}"
+    );
+    assert!(every.not_scanned.is_empty(), "{REQUIREMENT}");
+
+    data_uris_are_matched_after_the_pages_views(REQUIREMENT);
+
+    let styles: [&[u8]; 2] = [
+        b"<html><style>p { background: url(data:image/png;base64,QUJD) }</style>clean</html>",
+        b"<html><style>p { background: url(da</style>clean<style>ta:image/png;base64,QUJD) }</style></html>",
+    ];
+    for style in styles {
+        let in_a_style = native_result(&directory, &compiled.image, NATIVE_EVERY_MATCH, style);
+        assert_eq!(
+            (
+                in_a_style.verdict,
+                in_a_style
+                    .not_scanned
+                    .iter()
+                    .map(|finding| finding["what"].clone())
+                    .collect::<Vec<_>>()
+            ),
+            (
+                Value::from("incomplete"),
+                vec![Value::from("web-page-style-data-uri")]
+            ),
+            "{REQUIREMENT}: {}",
+            String::from_utf8_lossy(style)
+        );
+    }
 }

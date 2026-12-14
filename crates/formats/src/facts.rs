@@ -58,4 +58,5 @@ pub enum Unsupported {
     UpxPackedImage,
     CompressedFlashFile,
     MachOUniversalBinary,
+    WebPageStyleDataUri,
 }

@@ -1133,8 +1133,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             Ok(None) => return Ok(Stepped::Ended(Flow::Continue)),
             Err(error) => return Ok(Stepped::Ended(self.module_stopped(error)?)),
             Ok(Some(ModuleOutput::Part(part))) => {
-                let child = if matches!(part.role, PartRole::Child { .. })
-                    && self.nested_in_a_certificate_table()
+                let child = if matches!(
+                    part.role,
+                    PartRole::Child { .. } | PartRole::NormalisedChild
+                ) && self.nested_in_a_certificate_table()
                 {
                     Child::Aborted
                 } else {
@@ -1481,7 +1483,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
 
     fn count_uncounted(&mut self, output: &ModuleOutput<'_>) -> Result<(), ScanFailure> {
         if let ModuleOutput::Part(Part {
-            role: PartRole::Child { .. },
+            role: PartRole::Child { .. } | PartRole::NormalisedChild,
             ..
         }) = output
         {
@@ -1747,6 +1749,15 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 FoundChild {
                     arrival: Arrival::Part,
                     kind,
+                    bytes,
+                    held,
+                },
+            ),
+            PartRole::NormalisedChild => self.found_child(
+                FoundBy::TheReference,
+                FoundChild {
+                    arrival: Arrival::NormalisedPart,
+                    kind: None,
                     bytes,
                     held,
                 },
