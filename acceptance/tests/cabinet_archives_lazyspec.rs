@@ -1058,18 +1058,92 @@ fn a_cab_files_lzx_folders_are_kept_together_within_limits_solid_blocks_kept() {
     assert_holds_its_own_bytes(&together, &sibling, REQUIREMENT);
 
     let one_byte_short = seen(outer_folder - 1);
+    let [.., one_byte_short_report, _ending] = one_byte_short.as_slice() else {
+        panic!("{REQUIREMENT}: the scan printed no report");
+    };
     assert_eq!(
-        report_of(&one_byte_short),
-        (json!("NotWhollyScanned"), json!(["LargestSolidBlocks"])),
+        (
+            &one_byte_short_report["verdict"],
+            limits_of(one_byte_short_report)
+        ),
+        (&json!("NotWhollyScanned"), names(&["LargestSolidBlocks"])),
         "{REQUIREMENT}: a folder one byte larger than the setting"
     );
     assert!(
-        !one_byte_short
-            .iter()
-            .any(|line| line["sight"] == "matched" && line["depth"] == 1),
-        "{REQUIREMENT}: no file of a refused folder is scanned"
+        scanned_of_length(&one_byte_short, inner.len())
+            && !scanned_of_length(&one_byte_short, sibling.len())
+            && !inner_scanned(&one_byte_short),
+        "{REQUIREMENT}: the file kept whole is scanned, and neither the file past the setting \
+         nor the nested folder that no longer fits beside it"
     );
     a_far_declared_file_reserves_only_what_is_decoded(&directory, &compiled, REQUIREMENT);
+    a_file_kept_whole_before_the_setting_is_scanned(&directory, &compiled, REQUIREMENT);
+}
+
+fn scanned_of_length(lines: &[Value], length: usize) -> bool {
+    lines
+        .iter()
+        .any(|line| line["sight"] == "matched" && line["length"] == json!(length))
+}
+
+fn a_file_kept_whole_before_the_setting_is_scanned(
+    directory: &Path,
+    compiled: &CompiledImage,
+    requirement: &str,
+) {
+    const DECLARED_FAR: u32 = 1 << 20;
+    let first = text_holding(b"MEMBERBODY", "the file that fits", 3);
+    let second = noise(53, 1000);
+    let folders = [Folder::of(
+        Compression::lzx(17, LzxBlocks::Verbatim),
+        vec![File::new("a.txt", &first), File::new("b.bin", &second)],
+    )];
+    let built = cabinet_listing(&folders, &[(0, 0), (0, 1)]).unwrap();
+    let mut declared_far = built.bytes.clone();
+    let offset_at = built.layout.file_entries_at[1] + 4;
+    declared_far[offset_at..offset_at + 4].copy_from_slice(&DECLARED_FAR.to_le_bytes());
+    let setting = format!("--limits.solid-blocks-kept={}B", first.len());
+    for (case, archive, settings, limit) in [
+        (
+            "listed next",
+            &built.bytes,
+            vec![setting.clone()],
+            "LargestSolidBlocks",
+        ),
+        (
+            "at a far declared offset",
+            &declared_far,
+            vec![setting.clone()],
+            "LargestSolidBlocks",
+        ),
+        (
+            "with one file left to scan",
+            &built.bytes,
+            vec![setting.clone(), "--limits.files=2".to_owned()],
+            "MostFiles",
+        ),
+    ] {
+        let input = directory.join("kept-before-the-setting.cab");
+        write_file(&input, archive).unwrap();
+        let settings: Vec<&str> = settings.iter().map(String::as_str).collect();
+        let lines = seen_by_signatures_with(&compiled.image, &input, &settings).unwrap();
+        let [.., report, _ending] = lines.as_slice() else {
+            panic!("{requirement}: the scan printed no report");
+        };
+        assert!(
+            report["reported"]
+                .as_array()
+                .is_some_and(|reported| reported.contains(&json!(MEMBER))),
+            "{requirement}: a file kept whole before the setting, the next file {case}, \
+             is scanned and its detection reported: {report}"
+        );
+        assert!(
+            report["limits"]
+                .as_array()
+                .is_some_and(|limits| limits.contains(&json!(limit))),
+            "{requirement}: the file past what was kept, {case}, names {limit}: {report}"
+        );
+    }
 }
 
 fn a_far_declared_file_reserves_only_what_is_decoded(

@@ -69,7 +69,8 @@ const USAGE: &str = "usage: debar comparison-report --image IMAGE [--objects DIR
   or 2s (0ms allows no work; unbounded switches the limit off; default 120000ms);\n\
   limits.depth, a level such as 0; limits.reads-per-scanned-byte, a count such as 4;\n\
   limits.solid-blocks-kept, the most decoded bytes the solid blocks a scan keeps at once hold\n\
-  together, a size such as 1MiB, or unbounded (default 2GiB); image.copy-directory,\n\
+  together, a size such as 1MiB, or unbounded (default 2GiB); limits.files, the most objects\n\
+  one scan covers, a count such as 2; image.copy-directory,\n\
   image.largest-copied and image.map-overlay-in-place, as debar settings describes\n\
   them, which the environment may also give. It is for checking that what is held never changes what a signature sees,\n\
   and what a scan reports at a limit, not for users.";
@@ -275,7 +276,7 @@ fn request_from(arguments: &[OsString]) -> Option<Request> {
     }
 }
 
-const MATCHED_CONTENT_SETTINGS: [&str; 10] = [
+const MATCHED_CONTENT_SETTINGS: [&str; 11] = [
     "image.copy-directory",
     "image.largest-copied",
     "image.map-overlay-in-place",
@@ -286,6 +287,7 @@ const MATCHED_CONTENT_SETTINGS: [&str; 10] = [
     "limits.depth",
     "limits.reads-per-scanned-byte",
     "limits.solid-blocks-kept",
+    "limits.files",
 ];
 
 fn matched_content_settings_from(

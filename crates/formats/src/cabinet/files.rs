@@ -3,7 +3,6 @@ use std::rc::Rc;
 use debar_image::FoundBy;
 use debar_platform::input::ObjectBytes;
 
-use crate::byte_store::released_unfinished;
 use crate::cabinet::catalogue::{CabinetFile, Catalogue, Compression, Damage, catalogue};
 use crate::cabinet::data_blocks::{BlockLayout, DataBlocks, Piece};
 use crate::cabinet::folder_bytes::{
@@ -64,6 +63,12 @@ struct KeptFolder {
     _within_the_solid_blocks: SolidBlockKept,
     repaired_from: Option<u64>,
     read_up_to: u64,
+    stopped_by: Option<FolderStop>,
+}
+
+enum FolderStop {
+    Refused(Limit),
+    Failed(ModuleError),
 }
 
 enum Step<'o> {
@@ -315,7 +320,7 @@ impl<'o> Walking<'o> {
         Ok(match &mut active.decoder {
             Decoder::Stored(stored) => stored_file(cabinet, stored, offset, length, room, context)?,
             Decoder::Mszip(stream) => decoded_file(stream.as_mut(), offset, length, room, context)?,
-            Decoder::Lzx(kept) => kept_file(kept, offset, length, room),
+            Decoder::Lzx(kept) => kept_file(kept, offset, length, room)?,
             Decoder::NotYetDecoded => Extraction::NotYetDecoded,
             Decoder::Refused(limit) => Extraction::Lost(*limit),
         })
@@ -390,40 +395,33 @@ fn lzx_folder_kept<'o>(
     ));
     let mut solid_block = context.keep_a_solid_block();
     let mut production = context.produce()?;
-    let mut not_kept = None;
+    let mut stopped_by = None;
     let decoded = folder.emitted(kept_until, &mut |bytes| {
-        if let Err(limit) = solid_block.reserve(bytes.length()) {
-            not_kept = Some(Err(limit));
+        let decoded = bytes.length();
+        let fits = solid_block.reserve_what_fits(decoded);
+        let kept = bytes
+            .get(..usize::try_from(fits).unwrap_or(usize::MAX))
+            .unwrap_or_default();
+        if let Err(error) = production.write(kept) {
+            stopped_by = Some(FolderStop::Failed(error.into()));
             return Ok(Wanted::Enough);
         }
-        match production.write(bytes) {
-            Ok(()) => Ok(Wanted::More),
-            Err(error) => {
-                not_kept = Some(Ok(error));
-                Ok(Wanted::Enough)
-            }
+        if fits < decoded {
+            stopped_by = Some(FolderStop::Refused(Limit::LargestSolidBlocks));
+            return Ok(Wanted::Enough);
         }
+        Ok(Wanted::More)
     });
-    match (decoded, not_kept) {
-        (Err(error), _) => {
-            released_unfinished(production);
-            return Err(error.into());
-        }
-        (Ok(()), Some(Ok(error))) => {
-            released_unfinished(production);
-            return Err(error.into());
-        }
-        (Ok(()), Some(Err(limit))) => {
-            released_unfinished(production);
-            return Ok(Decoder::Refused(limit));
-        }
-        (Ok(()), None) => {}
+    if let Err(error) = decoded {
+        stopped_by = Some(FolderStop::Failed(error.into()));
     }
+    solid_block.give_back_beyond(production.length());
     Ok(Decoder::Lzx(Box::new(KeptFolder {
         unit: production.finished(),
         _within_the_solid_blocks: solid_block,
         repaired_from: folder.repaired_from(),
         read_up_to: folder.read_up_to(),
+        stopped_by,
     })))
 }
 
@@ -552,28 +550,37 @@ fn decoded_file<'o>(
     })
 }
 
-fn kept_file<'o>(kept: &KeptFolder, offset: u64, length: u64, room: u64) -> Extraction<'o> {
-    let wanted = length.min(room.saturating_add(1));
-    let emitted = kept.unit.length().saturating_sub(offset).min(wanted);
-    let output = Output {
-        length: emitted.min(room),
-        whole: emitted >= wanted
-            && kept
-                .repaired_from
-                .is_none_or(|from| from >= offset.saturating_add(emitted)),
-        cut: emitted > room,
-    };
-    if output.length == 0 {
-        return Extraction::Lost(Limit::DamagedStructure);
+fn kept_file<'o>(
+    kept: &mut KeptFolder,
+    offset: u64,
+    length: u64,
+    room: u64,
+) -> Result<Extraction<'o>, ModuleError> {
+    let scanned = length.min(room);
+    let emitted = kept.unit.length().saturating_sub(offset).min(scanned);
+    if emitted < scanned {
+        if let Some(FolderStop::Refused(limit)) = kept.stopped_by {
+            return Ok(Extraction::Lost(limit));
+        }
+        if let Some(FolderStop::Failed(error)) = kept.stopped_by.take() {
+            return Err(error);
+        }
     }
-    match KeptWindow::of(&kept.unit, offset, output.length) {
+    let whole = emitted == scanned
+        && kept
+            .repaired_from
+            .is_none_or(|from| from >= offset.saturating_add(emitted));
+    if emitted == 0 {
+        return Ok(Extraction::Lost(Limit::DamagedStructure));
+    }
+    Ok(match KeptWindow::of(&kept.unit, offset, emitted) {
         Some(window) => Extraction::Bytes {
             bytes: PartBytes::Kept(Rc::new(window)),
-            short_by: (!output.whole).then_some(Limit::DamagedStructure),
-            cut: output.cut,
+            short_by: (!whole).then_some(Limit::DamagedStructure),
+            cut: emitted == scanned && length > room,
         },
         None => Extraction::Lost(Limit::DamagedStructure),
-    }
+    })
 }
 
 fn cut_by(context: &ModuleContext) -> Limit {

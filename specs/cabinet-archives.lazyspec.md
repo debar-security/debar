@@ -56,7 +56,8 @@ What a scan finds inside a Microsoft Cabinet (CAB) archive, and how each entry i
 ## A CAB File's LZX Folders Are Kept Together Within limits.solid-blocks-kept
 
 - An LZX folder is decoded once, to the end of the last of its files that can be scanned, and its files are read from what it decoded.
-- A folder whose decoded bytes, with those of the folders the scan keeps at that moment at every depth, would be more than `limits.solid-blocks-kept` has none of its files scanned; `solid-blocks-kept` is named among the limits reached, and the scan is not wholly scanned.
+- A folder is kept only as far as its decoded bytes, with those of the folders the scan keeps at that moment at every depth, fit within `limits.solid-blocks-kept`.
+- Its files kept whole are scanned; a file past what was kept is not, `solid-blocks-kept` is named among the limits reached, and the scan is not wholly scanned.
 - A file of an enclosing folder listed after a nested cabinet whose folder was refused still holds its own bytes.
 
 ## The MSZIP Histories Of A CAB's Folders Are Held Together Within memory.decoder

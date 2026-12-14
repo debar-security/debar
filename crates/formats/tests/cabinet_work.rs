@@ -1168,3 +1168,90 @@ fn a_store_fault_in_an_lzx_folder_the_solid_blocks_limit_then_refuses_is_publish
     );
     Ok(())
 }
+
+#[test]
+fn a_file_decoded_whole_before_a_later_block_of_its_lzx_folder_fails_to_read_is_handed_on_before_the_error()
+-> Outcome {
+    let _measured_alone = MEASURING_THE_ALLOCATOR
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let contents = incompressible(LZX_FRAME_BYTES * 2, 9);
+    let stream = raw_lzx_blocks(&contents, 2)?;
+    let (first, second) = stream.split_at(LZX_FIRST_FRAME_HEADER_BYTES + LZX_FRAME_BYTES);
+    let first_member = u32::try_from(LZX_FRAME_BYTES)?;
+    let cabinet = one_folder_cabinet(
+        LZX_WINDOW_OF_32_KIB,
+        &[
+            Block {
+                payload: first.to_vec(),
+                decoded_length: LZX_FRAME_BYTES,
+            },
+            Block {
+                payload: second.to_vec(),
+                decoded_length: LZX_FRAME_BYTES,
+            },
+        ],
+        &[
+            Member {
+                offset: 0,
+                length: first_member,
+            },
+            Member {
+                offset: first_member,
+                length: first_member,
+            },
+        ],
+    )?;
+    let second_block_at = cabinet
+        .len()
+        .saturating_sub(second.len())
+        .saturating_sub(BLOCK_HEADER_BYTES);
+    let bytes = BlocksUnreadablePast {
+        bytes: &cabinet,
+        blocks_from: u64::try_from(second_block_at)?,
+        readable_up_to: u64::try_from(
+            second_block_at
+                .saturating_add(BLOCK_HEADER_BYTES)
+                .saturating_add(REQUESTS_READ_BEFORE_THE_FAILURE * INPUT_REQUEST_BYTES),
+        )?,
+    };
+    let held = ProducedBytesHeld::default();
+    let mut files = CABINET_ARCHIVES.open(
+        Object::borrowed(&bytes, WorkMeter::unlimited()),
+        &mut context(&held),
+    )?;
+
+    let mut handed_on = Vec::new();
+    let ended = loop {
+        match files.next(&mut context(&held)) {
+            Ok(Some(ModuleOutput::Part(part))) => {
+                let PartBytes::Kept(kept) = part.bytes else {
+                    return Err("a decoded file is kept".into());
+                };
+                let mut read = vec![0; usize::try_from(kept.length())?];
+                kept.read_at(0, &mut read)?;
+                handed_on.push(read);
+            }
+            Ok(Some(_)) => {}
+            Ok(None) => break None,
+            Err(error) => break Some(error),
+        }
+    };
+
+    assert_eq!(
+        handed_on,
+        [contents
+            .get(..LZX_FRAME_BYTES)
+            .ok_or("no first frame")?
+            .to_vec()],
+        "the first file, decoded whole before the failing block, is handed on: {ended:?}"
+    );
+    assert!(
+        matches!(
+            ended,
+            Some(ModuleError::Input(InputError::Unreadable { .. }))
+        ),
+        "the input error is handed on for the second file: {ended:?}"
+    );
+    Ok(())
+}

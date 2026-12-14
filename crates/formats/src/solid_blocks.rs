@@ -55,6 +55,17 @@ impl SolidBlockKept {
         Ok(())
     }
 
+    pub(crate) fn reserve_what_fits(&mut self, bytes: u64) -> u64 {
+        let kept = self.together.bytes.get();
+        let fits = self
+            .together
+            .most
+            .map_or(bytes, |most| most.saturating_sub(kept).min(bytes));
+        self.together.bytes.set(kept.saturating_add(fits));
+        self.bytes = self.bytes.saturating_add(fits);
+        fits
+    }
+
     pub(crate) fn give_back_beyond(&mut self, kept: u64) {
         let unused = self.bytes.saturating_sub(kept);
         self.together
@@ -111,5 +122,23 @@ mod tests {
         assert_eq!(beside.reserve(1).unwrap_err(), Limit::LargestSolidBlocks);
         drop(short);
         beside.reserve(30).unwrap();
+    }
+
+    #[test]
+    fn a_solid_block_kept_as_far_as_fits_reserves_only_what_remains() {
+        let blocks = SolidBlocksKept::within(Some(100));
+        let mut first = blocks.keep();
+        assert_eq!(first.reserve_what_fits(70), 70);
+        let mut second = blocks.keep();
+        assert_eq!(second.reserve_what_fits(50), 30);
+        assert_eq!(second.reserve_what_fits(1), 0);
+        drop(first);
+        assert_eq!(second.reserve_what_fits(80), 70);
+        assert_eq!(
+            SolidBlocksKept::within(None)
+                .keep()
+                .reserve_what_fits(u64::MAX),
+            u64::MAX
+        );
     }
 }
