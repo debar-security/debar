@@ -239,11 +239,29 @@ impl ShrinkingPlan {
     }
 
     pub(crate) fn start(self) -> Shrinking {
-        let across_weights = self.across_spans.map(|span| self.across.weights(span));
         let held = match self.path {
             Path::Held => Vec::with_capacity(usize::try_from(self.size.pixels()).unwrap_or(0)),
             Path::Empty | Path::Copied | Path::Streamed => Vec::new(),
         };
+        self.start_holding(held)
+    }
+
+    pub(crate) fn shrink_held_picture(self, grey_picture: Vec<u8>) -> ShrunkenPicture {
+        if self.path == Path::Held {
+            return self.start_holding(grey_picture).finish();
+        }
+        let width = usize::try_from(self.size.width)
+            .unwrap_or(usize::MAX)
+            .max(1);
+        let mut shrinking = self.start();
+        for row in grey_picture.chunks_exact(width) {
+            shrinking.take_row(row);
+        }
+        shrinking.finish()
+    }
+
+    fn start_holding(self, held: Vec<u8>) -> Shrinking {
+        let across_weights = self.across_spans.map(|span| self.across.weights(span));
         Shrinking {
             plan: self,
             across_weights,
@@ -346,20 +364,6 @@ impl Shrinking {
         self.next_output = self.next_output.saturating_add(1);
     }
 
-    pub(crate) fn take_held_picture(mut self, grey_picture: Vec<u8>) -> ShrunkenPicture {
-        if self.plan.path == Path::Held {
-            self.held = grey_picture;
-        } else {
-            let width = usize::try_from(self.plan.size.width)
-                .unwrap_or(usize::MAX)
-                .max(1);
-            for row in grey_picture.chunks_exact(width) {
-                self.take_row(row);
-            }
-        }
-        self.finish()
-    }
-
     pub(crate) fn finish(mut self) -> ShrunkenPicture {
         if self.plan.path == Path::Held {
             let width = usize::try_from(self.plan.size.width).unwrap_or(usize::MAX);
@@ -379,5 +383,23 @@ impl Shrinking {
             }
         }
         self.shrunken
+    }
+}
+
+#[cfg(test)]
+mod held_pictures {
+    use super::{PictureSize, ShrinkingPlan};
+
+    #[test]
+    fn a_held_picture_is_shrunk_in_the_plane_it_arrives_in_without_reserving_another() {
+        let size = PictureSize {
+            width: 300,
+            height: 200,
+        };
+        let plane = vec![7_u8; 300 * 200];
+        let plane_address = plane.as_ptr();
+        let shrinking = ShrinkingPlan::new(size, false).start_holding(plane);
+        assert_eq!(shrinking.held.as_ptr(), plane_address);
+        assert_eq!(shrinking.held.capacity(), 300 * 200);
     }
 }

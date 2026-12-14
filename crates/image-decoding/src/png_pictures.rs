@@ -252,7 +252,7 @@ fn held_fingerprint<R: BufRead + Seek, E>(
             ..PictureWork::NONE
         },
     )?;
-    Ok(fingerprint_of(&plan.start().take_held_picture(plane)))
+    Ok(fingerprint_of(&plan.shrink_held_picture(plane)))
 }
 
 fn read_one_row<R: BufRead + Seek, E>(

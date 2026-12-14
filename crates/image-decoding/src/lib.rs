@@ -190,9 +190,18 @@ mod study_pictures {
             .fold(String::new(), |hex, byte| hex + &format!("{byte:02x}"));
         assert_eq!(digest, pattern_sha256);
         let size = PictureSize { width, height };
-        let mut shrinking = ShrinkingPlan::new(size, rows_arrive_in_order).start();
+        let plan = ShrinkingPlan::new(size, rows_arrive_in_order);
         let row_bytes = usize::try_from(width).unwrap_or(0).wrapping_mul(3);
         let mut grey = vec![0; usize::try_from(width).unwrap_or(0)];
+        if !rows_arrive_in_order {
+            let mut plane = Vec::new();
+            for row in pixels.chunks_exact(row_bytes) {
+                grey_row(PixelLayout::Rgb8, row, &mut grey);
+                plane.extend_from_slice(&grey);
+            }
+            return fingerprint_of(&plan.shrink_held_picture(plane));
+        }
+        let mut shrinking = plan.start();
         for row in pixels.chunks_exact(row_bytes) {
             grey_row(PixelLayout::Rgb8, row, &mut grey);
             shrinking.take_row(&grey);
