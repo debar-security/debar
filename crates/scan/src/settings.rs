@@ -64,6 +64,18 @@ pub enum SpillSpace {
     Unbounded,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SpillSpaceShortfall {
+    pub steps_kept: u64,
+    pub steps_one_scan_needs: StepsNeeded,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepsNeeded {
+    Bounded(u64),
+    Unbounded,
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Matching {
     #[default]
@@ -273,6 +285,32 @@ impl<'s> ScanSettings<'s> {
             SpillSpace::Bounded(space) => Some((space / STEP_BYTES).saturating_mul(SLOTS_PER_STEP)),
             SpillSpace::OneScansWorstCase | SpillSpace::Unbounded => None,
         }
+    }
+
+    #[must_use]
+    pub fn spill_space_shortfall(&self) -> Option<SpillSpaceShortfall> {
+        let SpillSpace::Bounded(space) = self.limits.spill_space else {
+            return None;
+        };
+        let chunks_held = self
+            .limits
+            .most_produced_bytes_held?
+            .checked_div(CHUNK_LENGTH)?;
+        let steps_kept = space.checked_div(STEP_BYTES)?;
+        let Some(kept_bound) = self.kept_bound() else {
+            return Some(SpillSpaceShortfall {
+                steps_kept,
+                steps_one_scan_needs: StepsNeeded::Unbounded,
+            });
+        };
+        let steps_one_scan_needs = kept_bound
+            .div_ceil(CHUNK_LENGTH)
+            .saturating_sub(chunks_held)
+            .div_ceil(SLOTS_PER_STEP);
+        (steps_kept < steps_one_scan_needs).then_some(SpillSpaceShortfall {
+            steps_kept,
+            steps_one_scan_needs: StepsNeeded::Bounded(steps_one_scan_needs),
+        })
     }
 
     fn extent_the_spill_space_keeps(&self) -> Option<u64> {
