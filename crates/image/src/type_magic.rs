@@ -117,6 +117,11 @@ impl<'m> TypeMagic<'m> {
         Ok(Self { entries, bytes })
     }
 
+    #[must_use]
+    pub const fn rule_count(&self) -> usize {
+        self.entries.len()
+    }
+
     pub fn check_every_rule(&self) -> Result<(), MagicMalformed> {
         for entry in self.entries {
             rule_of(entry, self.bytes)?;

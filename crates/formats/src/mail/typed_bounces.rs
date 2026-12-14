@@ -1,4 +1,4 @@
-use debar_image::{MagicRule, MagicTable, ObjectKind, TypeMagic};
+use debar_image::{MagicTable, ObjectKind, TypeMagic};
 use debar_platform::input::InputError;
 
 use crate::mail::header_text::{contains, contains_ignoring_case, starts_with_ignoring_case};
@@ -19,29 +19,21 @@ const PLAIN_TEXT: &[u8] = b"text/plain";
 const MULTIPART: &[u8] = b"multipart/";
 const ATTACHED_MESSAGE: &[u8] = b"message/rfc822";
 
+#[derive(Clone, Copy)]
 pub struct LineTyping<'m> {
-    rules: Vec<MagicRule<'m>>,
+    magic: TypeMagic<'m>,
 }
 
 impl<'m> LineTyping<'m> {
-    pub fn new(magic: TypeMagic<'m>) -> Self {
-        Self {
-            rules: magic
-                .rules(MagicTable::Files)
-                .filter(|rule| {
-                    rule.offset
-                        .checked_add(rule.bytes.len())
-                        .is_some_and(|end| end <= LONGEST_BOUNCE_START)
-                })
-                .collect(),
-        }
+    pub const fn new(magic: TypeMagic<'m>) -> Self {
+        Self { magic }
     }
 
     fn types_as_mail(&self, object: &Object<'_>, line: &[u8]) -> Result<bool, InputError> {
-        object.charge_decoded(self.rules.len())?;
+        object.charge_decoded(self.magic.rule_count())?;
         Ok(self
-            .rules
-            .iter()
+            .magic
+            .rules(MagicTable::Files)
             .find(|rule| rule.holds(line))
             .is_some_and(|rule| rule.found == ObjectKind::Mail))
     }
@@ -329,25 +321,23 @@ mod tests {
     use crate::mail::message::{Opened, open_message_file};
     use crate::mail::output::{BOUNCE_HEADER, Output, produce};
     use crate::mail::walk::Walker;
+    use debar_image::{Image, ImageBuilder};
 
     const TYPED_AS_MAIL: [&[u8]; 4] = [b"To: ", b"Date: ", b"Received: ", b"Subject: "];
 
     fn bounces_in(message: &[u8]) -> Vec<Vec<u8>> {
         let object = Object::held(message.to_vec(), debar_matching::WorkMeter::unlimited());
-        let typing = LineTyping {
-            rules: TYPED_AS_MAIL
-                .iter()
-                .map(|bytes| MagicRule {
-                    offset: 0,
-                    bytes,
-                    found: ObjectKind::Mail,
-                })
-                .collect(),
-        };
+        let mut builder = ImageBuilder::new();
+        for bytes in TYPED_AS_MAIL {
+            builder.add_type_magic(MagicTable::Files, 0, bytes, ObjectKind::Mail);
+        }
+        let compiled = builder.finish().unwrap();
+        let image = Image::open(&compiled).unwrap();
+        let typing = LineTyping::new(image.type_magic().unwrap().unwrap());
         let Opened::Message(message) = open_message_file(&object).unwrap() else {
             panic!("not a message");
         };
-        let plan = Walker::new(&object, Some(&typing), None, 64)
+        let plan = Walker::new(&object, Some(typing), None, 64)
             .walk(message, Vec::new())
             .unwrap();
         plan.at_once
@@ -455,6 +445,26 @@ Hello\nTo: q=40p\nContent-Type: application/x\n\nbody =3D g07\n"
 Content-Type: multipart/y\n\nlast g08\n"
             ),
             [bounce(b"To: someone\ncontent-type: Multipart/x\n\nbody\n")]
+        );
+    }
+
+    #[test]
+    fn a_soft_break_splits_a_decoded_line_as_it_splits_the_encoded_one() {
+        assert_eq!(
+            bounces_in(
+                b"From: a@b.c\nContent-Type: text/plain\nContent-Transfer-Encoding: quoted-printable\n\n\
+Hello\nTo: someone\nContent-=\nType: application/x\n\nbody g09\n"
+            ),
+            Vec::<Vec<u8>>::new()
+        );
+        assert_eq!(
+            bounces_in(
+                b"From: a@b.c\nContent-Type: text/plain\nContent-Transfer-Encoding: quoted-printable\n\n\
+Hello\nTo: someone\nContent-Type: application/x\n\nbody =\nsplit g10\n"
+            ),
+            [bounce(
+                b"To: someone\nContent-Type: application/x\n\nbody \nsplit g10\n"
+            )]
         );
     }
 }

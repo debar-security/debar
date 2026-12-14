@@ -126,7 +126,7 @@ fn plan_outputs(plan: Option<Plan>) -> State {
 impl<'o> MessageParts<'o> {
     fn planned(&self, context: &ModuleContext) -> Result<Option<Plan>, ModuleError> {
         let line_typing = context.type_magic().map(LineTyping::new);
-        let walker = self.walker(context, line_typing.as_ref());
+        let walker = self.walker(context, line_typing);
         let mut message = match open_message_file(&self.object)? {
             Opened::Nothing => return Ok(None),
             Opened::Mailbox(separators) => {
@@ -149,7 +149,7 @@ impl<'o> MessageParts<'o> {
     fn walker<'w>(
         &'w self,
         context: &ModuleContext,
-        line_typing: Option<&'w LineTyping<'w>>,
+        line_typing: Option<LineTyping<'w>>,
     ) -> Walker<'w, 'o> {
         let deepest = match context.deepest_level() {
             0 => DEEPEST_MIME_NESTING,

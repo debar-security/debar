@@ -135,7 +135,7 @@ impl Part {
 
 pub struct Walker<'r, 'o> {
     object: &'r Object<'o>,
-    line_typing: Option<&'r LineTyping<'r>>,
+    line_typing: Option<LineTyping<'r>>,
     most_files: Option<u64>,
     deepest_level: u32,
     files: u64,
@@ -147,7 +147,7 @@ pub struct Walker<'r, 'o> {
 impl<'r, 'o> Walker<'r, 'o> {
     pub const fn new(
         object: &'r Object<'o>,
-        line_typing: Option<&'r LineTyping<'r>>,
+        line_typing: Option<LineTyping<'r>>,
         most_files: Option<u64>,
         deepest_level: u32,
     ) -> Self {
@@ -361,7 +361,7 @@ impl<'r, 'o> Walker<'r, 'o> {
     }
 
     fn typed_bounces(&mut self, text: &[TextSegment]) -> Result<(), InputError> {
-        for bounce in typed_bounces(self.object, text, self.line_typing)? {
+        for bounce in typed_bounces(self.object, text, self.line_typing.as_ref())? {
             self.at_once.push(Output::TypedBounce {
                 text: text.to_vec(),
                 from: bounce.from,
