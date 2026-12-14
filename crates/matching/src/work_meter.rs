@@ -30,8 +30,9 @@ const INSTRUCTIONS_FOR_AN_LZMA2_DECODER: u64 = 770;
 const INSTRUCTIONS_FOR_AN_LZMA_MODEL: u64 = 3_900;
 const INSTRUCTIONS_FOR_AN_LZMA_LITERAL_CODER: u64 = 134;
 const INSTRUCTIONS_FOR_A_SIGNATURE_CANDIDATE: u64 = 350;
-const INSTRUCTIONS_FOR_A_CANDIDATE_VERIFIED: u64 = 450;
-const INSTRUCTIONS_FOR_A_BYTE_SEARCHED: u64 = 2;
+const INSTRUCTIONS_FOR_A_CANDIDATE_VERIFIED: u64 = 550;
+const INSTRUCTIONS_FOR_A_WORD_SEARCHED: u64 = 10;
+const BYTES_IN_A_SEARCHED_WORD: u64 = 8;
 const INSTRUCTIONS_FOR_A_BYTE_COMPARED: u64 = 10;
 const INSTRUCTIONS_FOR_AN_ANCHOR_SEARCH_STEP: u64 = 16;
 const INSTRUCTIONS_FOR_A_HIT_TESTED: u64 = 60;
@@ -229,7 +230,8 @@ impl CandidateWork {
                 verified,
             }) => parts_for_instructions(
                 searched
-                    .saturating_mul(INSTRUCTIONS_FOR_A_BYTE_SEARCHED)
+                    .saturating_mul(INSTRUCTIONS_FOR_A_WORD_SEARCHED)
+                    .div_ceil(BYTES_IN_A_SEARCHED_WORD)
                     .saturating_add(compared.saturating_mul(INSTRUCTIONS_FOR_A_BYTE_COMPARED))
                     .saturating_add(verified.saturating_mul(INSTRUCTIONS_FOR_A_CANDIDATE_VERIFIED)),
             ),

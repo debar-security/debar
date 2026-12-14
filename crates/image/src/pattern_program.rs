@@ -1,7 +1,7 @@
 use zerocopy::little_endian::{U16, U32};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
-use crate::byte_rarity::{MatchedContent, rarity_of, spread_penalty};
+use crate::byte_rarity::{MatchedContent, rarity_of, rarity_of_any_byte, spread_penalty};
 use crate::model::{ByteSet, ContextTest, MaskedByte, Pattern, PatternElement};
 
 pub const LONG_ANCHOR_LENGTH: usize = 4;
@@ -779,6 +779,8 @@ fn encode_step(bytes: &mut Vec<u8>, step: &Step) -> Result<(), PatternNotCompile
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProgramMalformed;
 
+const BYTES_WEIGHED_FOR_THE_RAREST: usize = 16;
+
 #[derive(Debug, Clone, Copy)]
 pub struct MaskedRun<'m> {
     pub values: &'m [u8],
@@ -794,6 +796,21 @@ impl MaskedRun<'_> {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.values.is_empty()
+    }
+
+    #[must_use]
+    pub fn rarest_exact_byte(&self) -> Option<usize> {
+        let weighed = self
+            .masks
+            .iter()
+            .zip(self.values)
+            .take(BYTES_WEIGHED_FOR_THE_RAREST);
+        let (at, _) = weighed
+            .enumerate()
+            .filter(|(_, (mask, _))| **mask == u8::MAX)
+            .map(|(at, (_, value))| (at, rarity_of_any_byte(*value)))
+            .reduce(|rarest, next| if next.1 > rarest.1 { next } else { rarest })?;
+        Some(at)
     }
 
     #[must_use]
