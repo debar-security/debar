@@ -51,7 +51,7 @@ pub use matching_bounds::{DEFAULT_HELD_TYPE_FINDS, DEFAULT_WAITING_CANDIDATES, M
 pub use pattern_scan::{
     GroupSelection, MatchedGroups, PatternDetection, PatternOutcomes, PatternRequest, PatternScan,
     PatternScanError, PatternSettings, ScanEnd, ScanProgress, SecondPassRoute, TypeFound,
-    WholeObjectEnd, scan_object, scan_object_within,
+    WholeObjectEnd, scan_object, scan_object_within, selection_tests_picture_fingerprints,
 };
 pub use released_bytes::ObjectSource;
 pub use scan_stop::{ScanStop, StopReason};
@@ -59,5 +59,6 @@ pub use second_pass_search::{DEFAULT_SECOND_PASS_PROGRAMS, largest_armed_search_
 pub use types_found::TypeFindsHeld;
 pub use whole_object::{ChargedObjectBytes, DEFAULT_WHOLE_OBJECT_BYTES};
 pub use work_meter::{
-    ByteWork, SetupWork, TOUCH_MODEL_BYTES, UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL, WorkMeter,
+    ByteWork, PictureCounts, SetupWork, TOUCH_MODEL_BYTES, UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL,
+    WorkMeter,
 };

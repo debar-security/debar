@@ -49,6 +49,7 @@ pub(crate) struct Layer<'o> {
     pub(crate) digests: ObjectDigests,
     pub(crate) digests_paid_beyond_the_reference: ObjectDigests,
     pub(crate) section_bytes_hashed: u64,
+    pub(crate) picture_fingerprint: Option<u64>,
     place: Option<Rc<PlaceInTheTree>>,
 }
 
@@ -89,6 +90,7 @@ impl<'o> Layer<'o> {
             digests: ObjectDigests::default(),
             digests_paid_beyond_the_reference: ObjectDigests::default(),
             section_bytes_hashed: 0,
+            picture_fingerprint: None,
             place: None,
         }
     }
