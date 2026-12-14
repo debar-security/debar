@@ -812,6 +812,7 @@ fn a_unit_being_produced_is_read_back_as_written_wherever_its_bytes_lie() {
             kept_bound: None,
             refused_past: None,
             most_chunks_spilled: None,
+            pages_kept_open: DEFAULT_READ_AHEAD.pages(),
         },
         &held,
         work.clone(),
