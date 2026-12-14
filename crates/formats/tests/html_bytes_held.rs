@@ -8,12 +8,12 @@ use std::sync::{Mutex, PoisonError};
 use cap::Cap;
 use debar_formats::{
     ByteStore, ChargedRoom, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA,
-    DecoderHistoryHeld, FormatModule, HTML_PAGES, ModuleContext, ModuleOutput, Object, PartBytes,
-    PartOutcome, ProducedBytesHeld, Production, Room, StoreError, StoreFault,
+    DecoderHistoryHeld, FormatModule, HTML_PAGES, ModuleContext, ModuleError, ModuleOutput, Object,
+    PartBytes, PartOutcome, ProducedBytesHeld, Production, Room, StoreError, StoreFault,
 };
 use debar_image::ObjectKind;
 use debar_matching::WorkMeter;
-use debar_platform::input::{InputError, ObjectBytes};
+use debar_platform::input::{FileChange, InputError, ObjectBytes};
 
 #[global_allocator]
 static ALLOCATOR: Cap<System> = Cap::new(System, usize::MAX);
@@ -231,6 +231,93 @@ fn a_view_held_beside_the_first_moved_into_the_store_is_never_held_twice() -> Ou
     assert!(
         most <= MEBIBYTE,
         "{most} bytes allocated at once beyond the held view while moving a {without_tags}-byte view into the store"
+    );
+    Ok(())
+}
+
+struct ChangedBeforeItIsReadAgain {
+    first: Vec<u8>,
+    again: Vec<u8>,
+}
+
+impl ObjectBytes for ChangedBeforeItIsReadAgain {
+    fn length(&self) -> u64 {
+        self.first.as_slice().length()
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.first.as_slice().read_at(offset, into)
+    }
+
+    fn read_again_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.again.as_slice().read_at(offset, into)
+    }
+}
+
+fn page_of_text_after(opening: &[u8]) -> Vec<u8> {
+    let mut page = b"<html>".to_vec();
+    page.extend_from_slice(opening);
+    page.extend(std::iter::repeat_n(
+        b'a',
+        4096usize.saturating_sub(opening.len()),
+    ));
+    page
+}
+
+fn failure_of_a_page_without_tags_produced_again(
+    first: Vec<u8>,
+    again: Vec<u8>,
+) -> Result<Option<FileChange>, Box<dyn std::error::Error>> {
+    let document = ChangedBeforeItIsReadAgain { first, again };
+    let held = ProducedBytesHeld::default();
+    let store = ChargedLikeTheStore(held.clone());
+    let page = Object::borrowed(&document, WorkMeter::unlimited());
+    let mut views = HTML_PAGES.open(page, &mut context(0, &held, &store, None))?;
+    let mut last_part = None;
+    loop {
+        match views.next(&mut context(0, &held, &store, last_part)) {
+            Ok(Some(_)) => last_part = Some(PartOutcome::Scanned),
+            Ok(None) => return Ok(None),
+            Err(ModuleError::Input(InputError::ChangedWhileScanned(change))) => {
+                return Ok(Some(change));
+            }
+            Err(other) => return Err(other.into()),
+        }
+    }
+}
+
+#[test]
+fn a_page_without_tags_produced_again_shorter_fails_as_a_length_change() -> Outcome {
+    let change = failure_of_a_page_without_tags_produced_again(
+        page_of_text_after(b"aaaaaaa"),
+        page_of_text_after(b"<b></b>"),
+    )?;
+
+    assert!(
+        matches!(
+            change,
+            Some(FileChange::ProducedAgainAtAnotherLength { measured, produced_again })
+                if produced_again < measured
+        ),
+        "{change:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_page_without_tags_produced_again_longer_fails_as_a_length_change() -> Outcome {
+    let change = failure_of_a_page_without_tags_produced_again(
+        page_of_text_after(b"<b></b>"),
+        page_of_text_after(b"aaaaaaa"),
+    )?;
+
+    assert!(
+        matches!(
+            change,
+            Some(FileChange::ProducedAgainAtAnotherLength { measured, produced_again })
+                if produced_again > measured
+        ),
+        "{change:?}"
     );
     Ok(())
 }

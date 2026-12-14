@@ -1,3 +1,5 @@
+const CAPACITY_KEPT_BETWEEN_CHUNKS: usize = 64 * 1024;
+
 pub struct Output {
     bytes: Vec<u8>,
     let_go: u64,
@@ -57,8 +59,29 @@ impl Output {
     pub fn let_go_of(&mut self, ready: Ready) {
         let let_go = self.ready(ready).len();
         self.bytes.drain(..let_go);
+        if self.bytes.capacity() > CAPACITY_KEPT_BETWEEN_CHUNKS {
+            self.bytes.shrink_to(CAPACITY_KEPT_BETWEEN_CHUNKS);
+        }
         self.let_go = self
             .let_go
             .saturating_add(u64::try_from(let_go).unwrap_or(u64::MAX));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CAPACITY_KEPT_BETWEEN_CHUNKS, Output, Ready};
+
+    #[test]
+    fn a_large_output_let_go_of_keeps_no_more_than_a_chunks_capacity() {
+        let mut output = Output::new();
+        output.write_all(&vec![b'a'; 4 * 1024 * 1024]);
+        output.write(b'z');
+
+        output.let_go_of(Ready::Settled);
+
+        assert!(output.bytes.capacity() <= CAPACITY_KEPT_BETWEEN_CHUNKS);
+        assert_eq!(output.ready(Ready::Every), b"z");
+        assert_eq!(output.length(), 4 * 1024 * 1024 + 1);
     }
 }

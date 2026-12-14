@@ -15,7 +15,7 @@ mod script_writer;
 use std::rc::Rc;
 
 use debar_image::ObjectKind;
-use debar_platform::input::ObjectBytes;
+use debar_platform::input::{FileChange, InputError, ObjectBytes};
 
 use crate::byte_store::{Production, write_within};
 use crate::context::{ModuleContext, PartOutcome};
@@ -200,7 +200,7 @@ fn kept_later_view(
         Some(held) => held.moved_into(production.as_mut(), most_written)?,
         None if later.length == 0 => {}
         None => {
-            produce_a_view(
+            let produced_again = produce_a_view(
                 page,
                 view,
                 Normalising::Again,
@@ -208,7 +208,16 @@ fn kept_later_view(
                 production.as_mut(),
                 most_written,
                 &|_| None,
-            )?;
+            )?
+            .length;
+            if produced_again != later.length {
+                return Err(ModuleError::Input(InputError::ChangedWhileScanned(
+                    FileChange::ProducedAgainAtAnotherLength {
+                        measured: later.length,
+                        produced_again,
+                    },
+                )));
+            }
         }
     }
     Ok(admitted(production.finished(), later.length, context))
@@ -271,19 +280,21 @@ impl GrowingView {
         left_to_read: u64,
         charge: &dyn Fn(Growth) -> Option<ChargedRoom>,
     ) -> bool {
-        self.pieces.extend_from_slice(bytes);
-        let growth = self.pieces.capacity().saturating_sub(self.charged_bytes);
-        if growth == 0 {
-            return true;
+        let growth = self
+            .pieces
+            .capacity_with(bytes.length())
+            .saturating_sub(self.charged_bytes);
+        if growth > 0 {
+            let Some(room) = charge(Growth {
+                bytes: growth,
+                left_to_read,
+            }) else {
+                return false;
+            };
+            self.charged.push(room);
+            self.charged_bytes = self.charged_bytes.saturating_add(growth);
         }
-        let Some(room) = charge(Growth {
-            bytes: growth,
-            left_to_read,
-        }) else {
-            return false;
-        };
-        self.charged.push(room);
-        self.charged_bytes = self.charged_bytes.saturating_add(growth);
+        self.pieces.extend_from_slice(bytes);
         true
     }
 
@@ -360,7 +371,7 @@ fn hold_within(
     let without_tags_fits = without_tags.as_mut().is_none_or(|growing| {
         let bytes = chunks.output(View::WithoutTags).ready(ready);
         growing.grown_within(bytes, left_to_read, charge)
-            || (scripts.take().is_some() && growing.grown_within(&[], left_to_read, charge))
+            || (scripts.take().is_some() && growing.grown_within(bytes, left_to_read, charge))
     });
     if !without_tags_fits {
         *without_tags = None;
@@ -380,7 +391,6 @@ mod tests {
 
     use super::*;
     use debar_matching::WorkMeter;
-    use debar_platform::input::InputError;
 
     use crate::byte_store::ProducedInMemory;
     use crate::held_bytes::ProducedBytesHeld;
@@ -586,6 +596,16 @@ mod tests {
 
         assert!(charged_for_the_first > 0);
         assert_eq!(charged_for_the_second, charged_for_the_first);
+    }
+
+    #[test]
+    fn a_later_view_refused_its_room_copies_none_of_its_bytes() {
+        let mut growing = GrowingView::new();
+
+        let grown = growing.grown_within(&vec![b'a'; 1024 * 1024], 0, &no_room);
+
+        assert!(!grown);
+        assert_eq!(growing.pieces.capacity(), 0);
     }
 
     #[test]
