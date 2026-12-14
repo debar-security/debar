@@ -54,6 +54,7 @@ pub struct CoderBytes<'o> {
     ended_short: bool,
     input_short: bool,
     filtered_to_the_end: bool,
+    failed_at: Option<u64>,
 }
 
 enum Coder<'o> {
@@ -152,6 +153,7 @@ impl<'o> CoderBytes<'o> {
             ended_short: false,
             input_short: false,
             filtered_to_the_end: false,
+            failed_at: None,
         })
     }
 
@@ -161,6 +163,10 @@ impl<'o> CoderBytes<'o> {
 
     pub const fn ended_short(&self) -> bool {
         self.ended_short
+    }
+
+    pub const fn failed_at(&self) -> Option<u64> {
+        self.failed_at
     }
 
     pub fn only_zeros_left(&self) -> Option<u64> {
@@ -189,6 +195,9 @@ impl<'o> CoderBytes<'o> {
             Coder::Lzma(_) | Coder::Lzma2(_) => self.decompressed(piece, wanted, kept)?,
             Coder::PpmdUnstarted { .. } | Coder::Ppmd(_) => self.ppmd_decoded(piece, wanted)?,
             Coder::Done => self.ending = Ending::Failed,
+        }
+        if self.ending == Ending::Failed {
+            self.failed_at = Some(self.decoded.saturating_add(piece.as_slice().length()));
         }
         self.archive.charge_decoded(piece.len())
     }

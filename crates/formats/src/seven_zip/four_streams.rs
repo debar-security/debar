@@ -70,6 +70,10 @@ enum Stage<'o> {
     Unchecked,
     Zeros,
     Converting(Box<Conversion<'o>>),
+    Unsettled {
+        converted: Converted,
+        failed_at: u64,
+    },
     AfterTheConversion(Box<AfterTheConversion<'o>>),
     Ended,
 }
@@ -93,17 +97,28 @@ struct Conversion<'o> {
     largest_history: u64,
 }
 
+enum Settled<'o> {
+    SubStreamFailed(Stage<'o>),
+    Converted(Stage<'o>),
+}
+
 struct AfterTheConversion<'o> {
     tail_start: u64,
     main: SubStreamBytes<'o>,
 }
 
 struct SubStreamBytes<'o> {
-    bytes: Box<dyn Pull + 'o>,
+    bytes: SubStreamSource<'o>,
+    pulled: u64,
     held: Vec<u8>,
     taken: usize,
     left: u64,
     outgrown: bool,
+}
+
+enum SubStreamSource<'o> {
+    Decoded(Box<CoderBytes<'o>>),
+    Packed(Box<dyn Pull + 'o>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,6 +127,7 @@ enum Filled {
     MainOutgrown,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Converted {
     Going,
     Whole,
@@ -149,28 +165,12 @@ impl<'o> FourStreamBytes<'o> {
         matches!(self.stage, Stage::Zeros).then(|| self.source.length.saturating_sub(self.produced))
     }
 
-    fn check(&mut self) -> Result<(), InputError> {
-        self.stage = self.checked()?;
-        self.ending = match self.stage {
-            Stage::Zeros | Stage::AfterTheConversion(_) => Ending::Failed,
-            Stage::Ended if self.ending == Ending::Going => Ending::Whole,
-            Stage::Unchecked | Stage::Converting(_) | Stage::Ended => self.ending,
-        };
+    fn start(&mut self) -> Result<(), InputError> {
+        self.stage = self.started()?;
         Ok(())
     }
 
-    fn checked(&mut self) -> Result<Stage<'o>, InputError> {
-        for sub_stream in [self.source.jumps, self.source.calls] {
-            match self.decoded_through(sub_stream)? {
-                Ending::Whole => {}
-                Ending::Going | Ending::Failed => return Ok(Stage::Zeros),
-                Ending::HistoryOutgrown => return Ok(self.outgrown()),
-            }
-        }
-        match self.decoded_through(self.source.main)? {
-            Ending::Whole | Ending::HistoryOutgrown => {}
-            Ending::Going | Ending::Failed => return self.after_the_conversion(0),
-        }
+    fn started(&mut self) -> Result<Stage<'o>, InputError> {
         let range = self.source.range;
         let range_held = range.length <= LARGEST_ALLOCATION
             && range
@@ -178,19 +178,19 @@ impl<'o> FourStreamBytes<'o> {
                 .checked_add(range.length)
                 .is_some_and(|end| end <= self.archive.length());
         if !range_held {
-            return self.after_the_conversion(0);
+            return Ok(self.unsettled(Converted::Failed, 0));
         }
         let mut conversion = Box::new(Conversion {
-            main: self.sub_stream_bytes(self.source.main)?,
-            calls: self.sub_stream_bytes(self.source.calls)?,
-            jumps: self.sub_stream_bytes(self.source.jumps)?,
+            main: self.sub_stream_bytes(self.source.main, self.reading)?,
+            calls: self.sub_stream_bytes(self.source.calls, self.reading)?,
+            jumps: self.sub_stream_bytes(self.source.jumps, self.reading)?,
             range_coded: SubStreamBytes::new(
-                Box::new(WindowSource::new(
+                SubStreamSource::Packed(Box::new(WindowSource::new(
                     self.archive.clone(),
                     range.offset,
                     range.length,
                     self.reading,
-                )),
+                ))),
                 range.length,
             ),
             probabilities: [FIRST_PROBABILITY; PROBABILITIES],
@@ -208,15 +208,75 @@ impl<'o> FourStreamBytes<'o> {
         });
         for _ in 0..RANGE_CODER_START_BYTES {
             let Some(byte) = conversion.range_coded.next_byte()? else {
-                drop(conversion);
-                return self.after_the_conversion(0);
+                return Ok(self.unsettled(Converted::Failed, 0));
             };
             conversion.code = conversion.code << 8 | u32::from(byte);
         }
         if self.source.length == 0 {
-            return Ok(Stage::Ended);
+            return Ok(self.unsettled(Converted::Whole, 0));
         }
         Ok(Stage::Converting(conversion))
+    }
+
+    fn unsettled(&mut self, converted: Converted, failed_at: u64) -> Stage<'o> {
+        match converted {
+            Converted::Failed => self.ending = Ending::Failed,
+            Converted::HistoryOutgrown => self.ending = Ending::HistoryOutgrown,
+            Converted::Going | Converted::Whole => {}
+        }
+        Stage::Unsettled {
+            converted,
+            failed_at,
+        }
+    }
+
+    fn settle(&mut self, converted: Converted, failed_at: u64) -> Result<(), InputError> {
+        let settled = self.settled(converted, failed_at, self.produced)?;
+        self.settled_into(settled);
+        Ok(())
+    }
+
+    fn settled_into(&mut self, settled: Settled<'o>) {
+        let (Settled::SubStreamFailed(stage) | Settled::Converted(stage)) = settled;
+        if matches!(stage, Stage::Zeros | Stage::AfterTheConversion(_)) {
+            self.ending = Ending::Failed;
+        }
+        self.stage = stage;
+    }
+
+    fn settled(
+        &mut self,
+        converted: Converted,
+        failed_at: u64,
+        output_from: u64,
+    ) -> Result<Settled<'o>, InputError> {
+        for sub_stream in [self.source.jumps, self.source.calls] {
+            match self.decoded_through(sub_stream)? {
+                Ending::Whole => {}
+                Ending::Going | Ending::Failed => {
+                    return Ok(Settled::SubStreamFailed(Stage::Zeros));
+                }
+                Ending::HistoryOutgrown => return Ok(Settled::SubStreamFailed(self.outgrown())),
+            }
+        }
+        match self.decoded_through(self.source.main)? {
+            Ending::Whole | Ending::HistoryOutgrown => {}
+            Ending::Going | Ending::Failed => {
+                return Ok(Settled::SubStreamFailed(
+                    self.after_the_conversion(output_from)?,
+                ));
+            }
+        }
+        Ok(Settled::Converted(match converted {
+            Converted::Whole | Converted::Going => {
+                if self.ending == Ending::Going {
+                    self.ending = Ending::Whole;
+                }
+                Stage::Ended
+            }
+            Converted::Failed => self.after_the_conversion(failed_at)?,
+            Converted::HistoryOutgrown => self.outgrown(),
+        }))
     }
 
     fn outgrown(&mut self) -> Stage<'o> {
@@ -232,7 +292,7 @@ impl<'o> FourStreamBytes<'o> {
         let mut bytes = CoderBytes::new(
             self.archive.clone(),
             self.coder_source(sub_stream),
-            self.reading,
+            Reading::Again,
         )?;
         let mut fresh = Vec::new();
         while bytes.pull(&mut fresh)? {
@@ -249,20 +309,24 @@ impl<'o> FourStreamBytes<'o> {
         self.source.coder_source(sub_stream)
     }
 
-    fn sub_stream_bytes(&self, sub_stream: SubStream) -> Result<SubStreamBytes<'o>, InputError> {
+    fn sub_stream_bytes(
+        &self,
+        sub_stream: SubStream,
+        reading: Reading,
+    ) -> Result<SubStreamBytes<'o>, InputError> {
         Ok(SubStreamBytes::new(
-            Box::new(CoderBytes::new(
+            SubStreamSource::Decoded(Box::new(CoderBytes::new(
                 self.archive.clone(),
                 self.coder_source(sub_stream),
-                Reading::Again,
-            )?),
+                reading,
+            )?)),
             sub_stream.length,
         ))
     }
 
     fn after_the_conversion(&self, failed_at: u64) -> Result<Stage<'o>, InputError> {
         let tail_start = self.tail_start();
-        let mut main = self.sub_stream_bytes(self.source.main)?;
+        let mut main = self.sub_stream_bytes(self.source.main, Reading::Again)?;
         main.skip(failed_at.saturating_sub(tail_start))?;
         Ok(Stage::AfterTheConversion(Box::new(AfterTheConversion {
             tail_start,
@@ -273,7 +337,7 @@ impl<'o> FourStreamBytes<'o> {
     fn next_piece(&mut self, piece: &mut Vec<u8>, wanted: u64) -> Result<(), InputError> {
         let at = self.produced;
         let converted = match &mut self.stage {
-            Stage::Unchecked | Stage::Ended => return Ok(()),
+            Stage::Unchecked | Stage::Unsettled { .. } | Stage::Ended => return Ok(()),
             Stage::Zeros => {
                 piece.resize(usize::try_from(wanted).unwrap_or(0), 0);
                 return Ok(());
@@ -287,35 +351,47 @@ impl<'o> FourStreamBytes<'o> {
             }
             Stage::Converting(conversion) => conversion.convert(piece, at, wanted)?,
         };
-        match converted {
-            Converted::Going => {}
-            Converted::Whole => {
-                self.ending = Ending::Whole;
-                self.stage = Stage::Ended;
-            }
-            Converted::Failed => {
-                self.ending = Ending::Failed;
-                let failed_at = at.saturating_add(piece.as_slice().length());
-                self.stage = Stage::Ended;
-                self.stage = self.after_the_conversion(failed_at)?;
-            }
-            Converted::HistoryOutgrown => {
-                self.ending = Ending::HistoryOutgrown;
-                self.stage = Stage::Ended;
-            }
+        if converted == Converted::Going {
+            return Ok(());
+        }
+        let failed_at = at.saturating_add(piece.as_slice().length());
+        let found_in_the_first_piece = at == 0 && converted != Converted::Whole;
+        if !found_in_the_first_piece {
+            self.stage = self.unsettled(converted, failed_at);
+            return Ok(());
+        }
+        let settled = self.settled(converted, failed_at, at)?;
+        let output_replaced = matches!(settled, Settled::SubStreamFailed(_));
+        self.settled_into(settled);
+        if output_replaced {
+            piece.clear();
+            return self.next_piece(piece, wanted);
         }
         Ok(())
     }
 
     fn finished(&self) -> bool {
-        self.produced >= self.source.length || matches!(self.stage, Stage::Ended)
+        match self.stage {
+            Stage::Unchecked | Stage::Unsettled { .. } => false,
+            Stage::Ended => true,
+            Stage::Zeros | Stage::Converting(_) | Stage::AfterTheConversion(_) => {
+                self.produced >= self.source.length
+            }
+        }
     }
 }
 
 impl Pull for FourStreamBytes<'_> {
     fn pull(&mut self, into: &mut Vec<u8>) -> Result<bool, InputError> {
         if matches!(self.stage, Stage::Unchecked) {
-            self.check()?;
+            self.start()?;
+        }
+        if let Stage::Unsettled {
+            converted,
+            failed_at,
+        } = self.stage
+        {
+            self.settle(converted, failed_at)?;
         }
         if self.finished() {
             return Ok(false);
@@ -523,9 +599,10 @@ impl AfterTheConversion<'_> {
 }
 
 impl<'o> SubStreamBytes<'o> {
-    fn new(bytes: Box<dyn Pull + 'o>, length: u64) -> Self {
+    fn new(bytes: SubStreamSource<'o>, length: u64) -> Self {
         Self {
             bytes,
+            pulled: 0,
             held: Vec::new(),
             taken: 0,
             left: length,
@@ -540,7 +617,23 @@ impl<'o> SubStreamBytes<'o> {
         while self.taken >= self.held.len() {
             self.held.clear();
             self.taken = 0;
-            if !self.bytes.pull(&mut self.held)? {
+            let pulled = match &mut self.bytes {
+                SubStreamSource::Decoded(coder) if coder.ending() == Ending::Failed => {
+                    return Ok(None);
+                }
+                SubStreamSource::Decoded(coder) => {
+                    let pulled = coder.pull(&mut self.held)?;
+                    if let Some(failed_at) = coder.failed_at() {
+                        let real = usize::try_from(failed_at.saturating_sub(self.pulled))
+                            .unwrap_or(usize::MAX);
+                        self.held.truncate(real);
+                    }
+                    self.pulled = self.pulled.saturating_add(self.held.as_slice().length());
+                    pulled
+                }
+                SubStreamSource::Packed(packed) => packed.pull(&mut self.held)?,
+            };
+            if !pulled {
                 self.outgrown = true;
                 return Ok(None);
             }

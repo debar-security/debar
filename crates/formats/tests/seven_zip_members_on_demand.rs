@@ -309,3 +309,39 @@ fn every_file_of_a_7z_folder_decoded_on_demand_is_handed_on_whole() -> Outcome {
     assert_eq!(handed_on, files);
     Ok(())
 }
+
+#[test]
+fn many_small_files_of_a_7z_folder_are_handed_on_in_order_from_one_decoded_piece() -> Outcome {
+    const SMALL_FILES: usize = 20_000;
+    let files: Vec<Vec<u8>> = (0..SMALL_FILES)
+        .map(|index| {
+            let [low, high, ..] = index.to_le_bytes();
+            vec![low, high, 0x7a]
+        })
+        .collect();
+    let listed: Vec<&[u8]> = files.iter().map(Vec::as_slice).collect();
+    let archive = copy_folder_of(&listed)?;
+    let store = SpillFailingPast {
+        kept_up_to: u64::MAX,
+        written: Rc::new(Cell::new(0)),
+        fault_published: Rc::new(Cell::new(false)),
+    };
+    let held = ProducedBytesHeld::default();
+    let history = DecoderHistoryHeld::default();
+    let mut members = SEVEN_ZIP_ARCHIVES.open(
+        Object::held(archive, WorkMeter::unlimited()),
+        &mut context(&held, &history, &store),
+    )?;
+    let mut handed_on = Vec::new();
+    while let Some(output) = members.next(&mut context(&held, &history, &store))? {
+        if let ModuleOutput::Part(part) = output {
+            handed_on.push(read_whole(&part.bytes)?);
+        }
+    }
+
+    assert!(
+        handed_on == files,
+        "every small file is handed on whole and in order"
+    );
+    Ok(())
+}

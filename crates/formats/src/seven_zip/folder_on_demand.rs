@@ -59,6 +59,7 @@ pub struct FolderOnDemand<'o> {
     bytes: Option<FolderBytes<'o>>,
     kept: FolderKept,
     carried: Vec<u8>,
+    carried_from: usize,
     pulled: u64,
     pulled_so_far: PulledSoFar,
     crc: Crc,
@@ -135,6 +136,7 @@ impl<'o> FolderOnDemand<'o> {
             bytes: Some(bytes),
             kept: FolderKept::default(),
             carried: Vec::new(),
+            carried_from: 0,
             pulled: 0,
             pulled_so_far: PulledSoFar::Going,
             crc: Crc::new(),
@@ -193,6 +195,9 @@ impl<'o> FolderOnDemand<'o> {
             }
             (again.ending, again.ended_short, again.check)
         } else {
+            if bytes.failed_then_cut_by_the_history() && !self.cut_by_the_history {
+                context.reached_silently(Limit::LargestDecoderHistory);
+            }
             (ending, bytes.ended_short(), self.crc.sum())
         };
         let checked = self.folder.check.is_none_or(|expected| expected == check);
@@ -298,6 +303,8 @@ impl<'o> FolderOnDemand<'o> {
         });
         if cut_by_the_history && !self.cut_by_the_history {
             self.cut_by_the_history = true;
+            self.within_the_solid_blocks
+                .give_back_beyond(self.kept.end());
             context.reached_silently(Limit::LargestDecoderHistory);
         }
         Ok(())
@@ -312,6 +319,7 @@ impl<'o> FolderOnDemand<'o> {
         )?);
         self.kept = FolderKept::default();
         self.carried.clear();
+        self.carried_from = 0;
         self.pulled = 0;
         self.pulled_so_far = PulledSoFar::Going;
         self.crc = Crc::new();
@@ -406,6 +414,9 @@ impl<'o> FolderOnDemand<'o> {
             .unwrap_or(usize::MAX)
             .min(fresh.len());
         self.carried
+            .drain(..self.carried_from.min(self.carried.len()));
+        self.carried_from = 0;
+        self.carried
             .extend_from_slice(fresh.get(..kept_from).unwrap_or_default());
         self.pulled = self.pulled.saturating_add(length);
     }
@@ -464,14 +475,19 @@ impl<'o> FolderOnDemand<'o> {
         target: u64,
     ) -> Result<(), ModuleError> {
         let written = self.kept.end().saturating_add(production.length());
+        let unwritten = self.carried.get(self.carried_from..).unwrap_or_default();
         let now = usize::try_from(target.saturating_sub(written))
             .unwrap_or(usize::MAX)
-            .min(self.carried.len());
+            .min(unwritten.len());
         if now == 0 {
             return Ok(());
         }
-        production.write(self.carried.get(..now).unwrap_or_default())?;
-        self.carried.drain(..now);
+        production.write(unwritten.get(..now).unwrap_or_default())?;
+        self.carried_from = self.carried_from.saturating_add(now);
+        if self.carried_from >= self.carried.len() {
+            self.carried.clear();
+            self.carried_from = 0;
+        }
         Ok(())
     }
 

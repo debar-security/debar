@@ -1171,6 +1171,48 @@ fn a_7z_folder_whose_lzma_stream_leaves_its_range_coder_unfinished_after_its_end
         [sha256(second), sha256(third)],
         "{REQUIREMENT}: the range coder does not end at zero"
     );
+    a_marker_far_past_the_first_file(REQUIREMENT, &directory, &compiled.image)
+}
+
+fn a_marker_far_past_the_first_file(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+) -> Outcome<()> {
+    const FAR_SECOND_FILE_BYTES: usize = 200 * 1024;
+    const DECLARED_BEYOND_THE_MARKER: u64 = 5000;
+    let first = text_holding(b"MEMBERBODY", "the file before a far marker", 60);
+    let second = random_bytes(FAR_SECOND_FILE_BYTES, 0x3c6e_f372);
+    let archive = Archive::new(
+        &[Folder::of(Method::LzmaEndingInAMarker)],
+        vec![
+            Entry::file("a.txt", &first, 0),
+            Entry::file("b.bin", &second, 0),
+        ],
+    )
+    .declaring_for_folder(
+        0,
+        u64::try_from(first.len().saturating_add(second.len()))?
+            .saturating_add(DECLARED_BEYOND_THE_MARKER),
+    );
+    let written = seven_zip_archive(&archive)?;
+    let last_packed = written
+        .packed
+        .first()
+        .ok_or_else(|| missing("packed folder"))?
+        .end
+        .checked_sub(1)
+        .ok_or_else(|| missing("packed byte"))?;
+    let unfinished = with_byte(&written.bytes, last_packed, |byte| *byte ^= 1)?;
+    let found = objects(directory, image, &unfinished, &[])?;
+    assert_eq!(
+        (member_hashes(&found)?, limits(archive_object(&found)?)),
+        (
+            vec![sha256(&first), sha256(&second)],
+            Some(&json!(["damaged-structure"]))
+        ),
+        "{requirement}: the marker lies more than 64 KiB past the first file"
+    );
     Ok(())
 }
 
@@ -1713,29 +1755,34 @@ fn a_later_file_spending_the_scan_time(
     const LATER_FILE_BYTES: usize = 32 * 1024 * 1024;
     let first = text_holding(b"MEMBERBODY", "the file scanned first", 3);
     let later = vec![0u8; LATER_FILE_BYTES];
-    let archive = Archive::new(
-        &[Folder::of(Method::Copy)],
-        vec![
-            Entry::file("a.txt", &first, 0),
-            Entry::file("b.bin", &later, 0),
-        ],
-    );
-    let input = directory.join("scanned-before-decoded-past.7z");
-    write_file(&input, &seven_zip_archive(&archive)?.bytes)?;
-    let seen = seen_by_signatures_with(image, &input, &["--limits.scan-time=1ms"])?;
-    let [.., report, _ending] = seen.as_slice() else {
-        return Err(missing("report of the scan"));
-    };
-    assert!(
-        report["reported"]
-            .as_array()
-            .is_some_and(|reported| reported.contains(&json!(MEMBER)))
-            && report["limits"]
+    for folder in [
+        Folder::of(Method::Copy),
+        Folder::with_branches(Method::Copy, Branches::X86InFourStreams),
+    ] {
+        let archive = Archive::new(
+            &[folder],
+            vec![
+                Entry::file("a.txt", &first, 0),
+                Entry::file("b.bin", &later, 0),
+            ],
+        );
+        let input = directory.join("scanned-before-decoded-past.7z");
+        write_file(&input, &seven_zip_archive(&archive)?.bytes)?;
+        let seen = seen_by_signatures_with(image, &input, &["--limits.scan-time=1ms"])?;
+        let [.., report, _ending] = seen.as_slice() else {
+            return Err(missing("report of the scan"));
+        };
+        assert!(
+            report["reported"]
                 .as_array()
-                .is_some_and(|limits| limits.contains(&json!("ScanTime"))),
-        "{requirement}: a file is scanned, and its detection reported, before the later file \
-         spends the scan time: {report}"
-    );
+                .is_some_and(|reported| reported.contains(&json!(MEMBER)))
+                && report["limits"]
+                    .as_array()
+                    .is_some_and(|limits| limits.contains(&json!("ScanTime"))),
+            "{requirement}: a file is scanned, and its detection reported, before the later file \
+             spends the scan time, {folder:?}: {report}"
+        );
+    }
     Ok(())
 }
 
