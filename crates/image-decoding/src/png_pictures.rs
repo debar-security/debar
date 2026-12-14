@@ -18,6 +18,8 @@ const LARGEST_INFLATION: u64 = 1032;
 const DECODER_ROWS_HELD: u64 = 3;
 const DECODER_GROWTH: u64 = 2;
 const LARGEST_SAMPLE_BYTES: u64 = 8;
+const PALETTE_ENTRY_BYTES: usize = 3;
+const MOST_PALETTE_ENTRIES: usize = 256;
 
 struct PassGeometry {
     column_step: u32,
@@ -135,6 +137,7 @@ pub(crate) fn png_fingerprint<R: BufRead + Seek, E>(
     let reader = decoder
         .read_info()
         .map_err(|error| refusal_within(&error, limited))?;
+    refuse_a_palette_the_decoder_cannot_expand(reader.info())?;
     let layout = layout_of(reader.output_color_type())?;
     let picture_bytes = size
         .pixels()
@@ -324,6 +327,20 @@ fn compressed_profile_bytes<R: Read + Seek, E>(reader: &mut R) -> Result<u64, No
             .saturating_add(CHUNK_HEAD_LENGTH)
             .saturating_add(length)
             .saturating_add(CHUNK_TAIL_LENGTH);
+    }
+}
+
+fn refuse_a_palette_the_decoder_cannot_expand<E>(
+    info: &png::Info<'_>,
+) -> Result<(), NoFingerprint<E>> {
+    let cannot_expand = info.palette.as_deref().is_some_and(|palette| {
+        palette.len() % PALETTE_ENTRY_BYTES != 0
+            || palette.len() / PALETTE_ENTRY_BYTES > MOST_PALETTE_ENTRIES
+    });
+    if info.color_type == ColorType::Indexed && cannot_expand {
+        Err(NoFingerprint::Damaged)
+    } else {
+        Ok(())
     }
 }
 
