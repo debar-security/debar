@@ -95,5 +95,6 @@ What a scan finds inside a 7z archive, and how each entry is tested, as a user o
 
 ## A 7z Folder Compressed With LZMA Or LZMA2 Is Decoded Whole However Far Back Its Matches Refer
 
-- A folder compressed with LZMA or LZMA2, alone or after an x86 or ARM branch filter, reads its history back from its decoded content as the scan keeps it, so `memory.decoder` does not bound it.
+- A folder compressed with LZMA or LZMA2, alone or after an x86 or ARM branch filter, reads its history back from its decoded content as the scan keeps it, so `memory.decoder` does not bound its files.
 - Its files are decoded and scanned alike at any value of `memory.produced-bytes`, 0B among them, with no limit reached.
+- Bytes after its last file that refer back further than `memory.decoder` name `decoder` among the limits reached, and its files are still scanned; within `memory.decoder` they reach no limit.

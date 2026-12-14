@@ -191,9 +191,9 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 
 ## limits.solid-blocks-kept Bounds The Decoded Solid Blocks A Scan Keeps Together
 
-- A 7z folder is decoded once, to its end, and kept in the content the scan keeps to the end of the last of its files that can be scanned.
-- A folder whose kept bytes, with those of the folders the scan keeps at that moment at every depth, would be more than this is not decoded; its files are not scanned, `solid-blocks-kept` is named among the limits reached, and the scan is not wholly scanned.
-- Its default is 2 GiB, and left at its default it is `unbounded` while `limits.scan-size` is; it takes `unbounded`.
+- A 7z folder is decoded to its end, and kept in the content the scan keeps to the end of the last of its files that can be scanned.
+- A folder whose declared bytes to the end of that file, with those of the folders the scan keeps at that moment at every depth, would be more than this is not decoded; its files are not scanned, `solid-blocks-kept` is named among the limits reached, and the scan is not wholly scanned.
+- Its default is 2 GiB, whatever `limits.scan-size` is; it takes `unbounded`.
 
 ## image.largest-copied Bounds The Image Copied Before It Is Mapped
 
