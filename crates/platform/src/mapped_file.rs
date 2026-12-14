@@ -58,7 +58,14 @@ pub struct MappingRules<'d> {
     pub copy_directory: &'d Path,
     pub largest_copied: u64,
     pub declared_length: DeclaredLength,
+    pub overlay: Overlay,
     pub shared_folder: SharedFolder,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Overlay {
+    Copied,
+    MappedInPlace,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,6 +77,7 @@ pub enum SharedFolder {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HowMapped {
     InPlace,
+    InPlaceFromAVouchedOverlay,
     InPlaceFromASharedFolder,
     Copied,
 }
@@ -78,7 +86,7 @@ impl HowMapped {
     #[must_use]
     pub fn checks_the_owner(self) -> bool {
         match self {
-            Self::InPlace | Self::Copied => true,
+            Self::InPlace | Self::InPlaceFromAVouchedOverlay | Self::Copied => true,
             Self::InPlaceFromASharedFolder => false,
         }
     }
@@ -122,9 +130,15 @@ impl FilesystemType {
     }
 
     #[must_use]
-    pub fn how_mapped(self, shared_folder: SharedFolder) -> HowMapped {
+    pub fn how_mapped(self, overlay: Overlay, shared_folder: SharedFolder) -> HowMapped {
         if self.is_mapped_in_place() {
             return HowMapped::InPlace;
+        }
+        if self == OVERLAY.0 {
+            return match overlay {
+                Overlay::MappedInPlace => HowMapped::InPlaceFromAVouchedOverlay,
+                Overlay::Copied => HowMapped::Copied,
+            };
         }
         match shared_folder {
             SharedFolder::WrittenOnlyByItsPublisher if self.is_a_network_filesystem() => {
@@ -469,7 +483,7 @@ impl MappedFile {
                 source: mappable.file.into_source(),
             });
         }
-        // SAFETY: a Mappable is one of three. A regular file opened read-only, whose mode gave no
+        // SAFETY: a Mappable is one of four. A regular file opened read-only, whose mode gave no
         // one write permission when it was opened and whose owner is this process's user or
         // root, on a filesystem whose type is on MAPPED_IN_PLACE_FROM: only that owner or root,
         // the operator Debar trusts, can make it writable and change or shorten it while it is
@@ -477,13 +491,17 @@ impl MappedFile {
         // upper layer: made unnamed with O_TMPFILE, or, where the directory refuses that with
         // EOPNOTSUPP, EISDIR or EINVAL, created exclusively with mode 0600 under a random name,
         // unlinked, and used only once fstat counts zero links left. Or one of Constitution 18's
-        // named exceptions, which rests on the operator's declaration: a regular file opened
-        // read-only, whose mode gave no one write permission, on a filesystem in
-        // NETWORK_FILESYSTEMS, whose permission bits are the server's, mapped in place only because the rules carry
-        // SharedFolder::WrittenOnlyByItsPublisher, and only when its folder has the file's owner
-        // and gives no one else write permission. The operator declared that folder written only
-        // by the updater, which never changes a file it has written and removes one only after
-        // update.keep-replaced-images-for, longer than any scanner here may hold it.
+        // two named exceptions, each resting on the operator's declaration. First, a file opened
+        // and checked as the first, but on overlay, mapped in place only because the rules carry
+        // Overlay::MappedInPlace: the operator vouched that every lower layer holding it is on
+        // local storage, which cannot be seen from inside the overlay. Second, a regular file
+        // opened read-only, whose mode gave no one write permission, on a filesystem in
+        // NETWORK_FILESYSTEMS, whose permission bits are the server's, mapped in place only
+        // because the rules carry SharedFolder::WrittenOnlyByItsPublisher, and only when its
+        // folder has the file's owner and gives no one else write permission. The operator
+        // declared that folder written only by the updater, which never changes a file it has
+        // written and removes one only after update.keep-replaced-images-for, longer than any
+        // scanner here may hold it.
         let mapping =
             unsafe { Mmap::map(mappable.file.to_map()) }.map_err(|reason| MappingError::Map {
                 path: path.to_path_buf(),
@@ -696,14 +714,16 @@ impl Mappable {
             return Ok(Self::in_place(source, Placement::InPlace));
         }
         let filesystem = filesystem_holding(&source.file, path)?;
-        let how_mapped = filesystem.how_mapped(rules.shared_folder);
+        let how_mapped = filesystem.how_mapped(rules.overlay, rules.shared_folder);
         let source = if how_mapped.checks_the_owner() {
             source.owned_by_a_trusted_user(path)?
         } else {
             source.alone_in_its_folder(path, folder)?
         };
         match how_mapped {
-            HowMapped::InPlace => Ok(Self::in_place(source, Placement::InPlace)),
+            HowMapped::InPlace | HowMapped::InPlaceFromAVouchedOverlay => {
+                Ok(Self::in_place(source, Placement::InPlace))
+            }
             HowMapped::InPlaceFromASharedFolder => Ok(Self::in_place(
                 source,
                 Placement::InPlaceFromASharedFolder { filesystem },
@@ -969,6 +989,7 @@ mod tests {
             copy_directory: &copy_directory,
             largest_copied: u64::MAX,
             declared_length: EIGHT_BYTES,
+            overlay: Overlay::Copied,
             shared_folder: SharedFolder::NotDeclared,
         };
         let both_ways: [OpenCopy; 2] = [open_private_copy, open_unlinked_copy];
@@ -1050,6 +1071,7 @@ mod tests {
             copy_directory: &copy_directory,
             largest_copied: u64::MAX,
             declared_length: EIGHT_BYTES,
+            overlay: Overlay::Copied,
             shared_folder: SharedFolder::WrittenOnlyByItsPublisher,
         };
         let shared = MappedFile::map(
@@ -1102,6 +1124,7 @@ mod tests {
             copy_directory: &copy_directory,
             largest_copied: u64::MAX,
             declared_length: EIGHT_BYTES,
+            overlay: Overlay::Copied,
             shared_folder: SharedFolder::WrittenOnlyByItsPublisher,
         };
         let shared = MappedFile::map(
@@ -1169,6 +1192,7 @@ mod tests {
             copy_directory: &copy_directory,
             largest_copied: u64::MAX,
             declared_length: EIGHT_BYTES,
+            overlay: Overlay::Copied,
             shared_folder: SharedFolder::NotDeclared,
         };
 

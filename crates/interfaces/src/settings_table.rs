@@ -186,6 +186,7 @@ pub enum SettingId {
     ConfinementRequired,
     ImageCopyDirectory,
     ImageLargestCopied,
+    ImageMapOverlayInPlace,
     ImageCheckInterval,
     SharedImageFolder,
     KeepReplacedImagesFor,
@@ -279,7 +280,7 @@ const SCAN_SPEED_SIZING: &str = "processor time grows in proportion to the bytes
 
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn settings_table() -> [Setting; 74] {
+pub fn settings_table() -> [Setting; 77] {
     [
         Setting {
             id: SettingId::FileSize,
@@ -1332,7 +1333,7 @@ pub fn settings_table() -> [Setting; 74] {
             kind: Kind::Directory {
                 default: DEFAULT_IMAGE_COPY_DIRECTORY,
             },
-            does: "The directory into which Debar copies the image before mapping it, when the image is not on a local filesystem it maps in place from (ext2, ext3 or ext4, XFS, Btrfs, F2FS, ZFS or tmpfs): on overlay, whose lower layers may sit on a shared filesystem, and on NFS, SMB, FUSE, 9p, virtiofs or any other filesystem, another party could change or shorten the image while it is in use. A container that wants the image mapped in place bind-mounts the image's directory from a local host filesystem. The copy has no name, so no other process can reach it, and it is gone when Debar ends. It must be on one of the filesystems listed or on overlay, or the image is refused, naming it.",
+            does: "The directory into which Debar copies the image before mapping it, when the image is not on a local filesystem it maps in place from (ext2, ext3 or ext4, XFS, Btrfs, F2FS, ZFS or tmpfs): on overlay, whose lower layers may sit on a shared filesystem, and on NFS, SMB, FUSE, 9p, virtiofs or any other filesystem, another party could change or shorten the image while it is in use. A container that wants the image mapped in place bind-mounts the image's directory from a local host filesystem. The copy has no name, so no other process can reach it, and it is gone when Debar ends. It must be on one of the filesystems listed or on overlay, or the image is refused, naming it. Two settings map an image in place instead, each on the operator's word: `image.map-overlay-in-place` for an image on overlay, and `image.shared-folder-written-only-by-updater` for one on NFS, CephFS or Lustre.",
             bound: Bound::Ceiling {
                 bounds: "the filesystem that holds the copy of an image Debar does not map in place",
                 sizing: "that filesystem needs room for one copy of the image for each Debar process using one; an image on a listed filesystem is never copied",
@@ -1353,6 +1354,16 @@ pub fn settings_table() -> [Setting; 74] {
                 bounds: "the bytes one copy of the image takes in `image.copy-directory`, and the time copying them takes at each start",
                 sizing: "each Debar process that copies the image takes up to this much space in `image.copy-directory`, and copying takes time in proportion to the image's size",
             },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::AtRestart,
+        },
+        Setting {
+            id: SettingId::ImageMapOverlayInPlace,
+            scope: Scope::Image,
+            setting: "map-overlay-in-place",
+            kind: Kind::Switch { default: false },
+            does: "Maps an image on overlay in place instead of copying it into `image.copy-directory` first. From inside an overlay Debar cannot see which filesystem its lower layers sit on, so turning this on is the operator vouching that every lower layer holding the image is on local storage: a lower layer on a network or userspace filesystem could change or shorten the image while it is in use. It suits an image baked into a container image on local storage, where the image's directory cannot be bind-mounted from the host. Off, an image on overlay is copied at each start, which costs one copy of the image in time and in `image.copy-directory` space.",
+            bound: Bound::NotABound,
             per_request: PerRequest::NotAllowed,
             applies: Applies::AtRestart,
         },

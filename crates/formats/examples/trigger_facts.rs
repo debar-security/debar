@@ -17,7 +17,7 @@ use debar_platform::command_line::{arguments, environment_variables};
 use debar_platform::filesystem::{read_file, regular_files_in};
 use debar_platform::mapped_file::{
     DEFAULT_COPY_DIRECTORY, DEFAULT_LARGEST_COPIED, DeclaredLength, MappedFile, MappingRules,
-    SharedFolder,
+    Overlay, SharedFolder,
 };
 
 fn main() -> ExitCode {
@@ -290,6 +290,7 @@ fn mapped_image(image: &Path) -> Result<MappedFile, Box<dyn std::error::Error>> 
                 prefix_bytes: DECLARED_LENGTH_PREFIX_BYTES,
                 of: declared_image_length,
             },
+            overlay: Overlay::Copied,
             shared_folder: SharedFolder::NotDeclared,
         },
     )?)
