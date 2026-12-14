@@ -19,6 +19,35 @@ impl OpenedFile {
     }
 }
 
+pub struct LocatedFile {
+    located: File,
+    path: PathBuf,
+}
+
+impl LocatedFile {
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn open_for_reading(self) -> Result<OpenedFile, Unwalked> {
+        let opened = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(handle_path(&self.located));
+        match opened {
+            Ok(file) => Ok(OpenedFile {
+                file,
+                path: self.path,
+            }),
+            Err(reason) => Err(Unwalked {
+                path: self.path,
+                failure: WalkFailure::Unopenable(reason),
+            }),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum WalkFailure {
     Unopenable(io::Error),
@@ -59,7 +88,7 @@ pub enum SkipReason {
 }
 
 pub enum Walked {
-    File(OpenedFile),
+    File(LocatedFile),
     Skipped { path: PathBuf, reason: SkipReason },
     Unwalked(Unwalked),
 }
@@ -149,7 +178,7 @@ impl Iterator for Walk {
                 });
             }
             if kind.is_file() {
-                return Some(opened_for_reading(&located, path));
+                return Some(Walked::File(LocatedFile { located, path }));
             }
             if !kind.is_dir() {
                 return Some(Walked::Skipped {
@@ -189,7 +218,7 @@ impl Walk {
                 .map(Walked::Unwalked);
         }
         if metadata.is_file() {
-            return Some(opened_for_reading(&located, path));
+            return Some(Walked::File(LocatedFile { located, path }));
         }
         Some(unwalked(path, WalkFailure::NotAFile))
     }
@@ -232,17 +261,6 @@ fn located_with(path: &Path, flags: libc::c_int) -> io::Result<(File, Metadata)>
         .open(path)?;
     let metadata = located.metadata()?;
     Ok((located, metadata))
-}
-
-fn opened_for_reading(located: &File, path: PathBuf) -> Walked {
-    let opened = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(handle_path(located));
-    match opened {
-        Ok(file) => Walked::File(OpenedFile { file, path }),
-        Err(reason) => unwalked(path, WalkFailure::Unopenable(reason)),
-    }
 }
 
 #[cfg(test)]

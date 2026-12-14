@@ -9,10 +9,11 @@ use debar_image::{
 use debar_matching::UnwantedCategories;
 use debar_platform::filesystem::{BoundedReadError, read_file_of_at_most};
 use debar_platform::mapped_file::{DeclaredLength, MappingRules};
+use debar_platform::spill::STEP_BYTES;
 use debar_platform::threads::{ThreadCount, cores_available};
 use debar_scan::{
     CertificateTrust, Facts, Limits, Matching, ObjectSteps, ScanSettings, ScanTime,
-    SignaturePrograms, SpillSpace, UnsignedPrograms,
+    SignaturePrograms, SpillSpace, SpillSpaceShortfall, StepsNeeded, UnsignedPrograms,
 };
 use debar_updater::{MirrorSettings, UpdateSettings};
 use sha2::{Digest as _, Sha256};
@@ -99,6 +100,7 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | SettingId::WalkDepth
             | SettingId::SpillDirectory
             | SettingId::SpillSpace
+            | SettingId::SpillMode
             | SettingId::ImageCopyDirectory
             | SettingId::ImageLargestCopied
             | SettingId::ImageCheckInterval
@@ -108,6 +110,7 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | Value::Depth(_)
             | Value::Switch(_)
             | Value::OutputFormat(_)
+            | Value::SpillMode(_)
             | Value::Threads(_)
             | Value::SpillSpace(_)
             | Value::Path(_)
@@ -240,6 +243,7 @@ fn apply_to_mirrors(id: SettingId, value: Value, mirrors: &mut MirrorSettings) {
             | SettingId::OutputFormat
             | SettingId::ScansAtOnce
             | SettingId::WalkDepth
+            | SettingId::SpillMode
             | SettingId::SpillDirectory
             | SettingId::SpillSpace
             | SettingId::ImagePath
@@ -382,6 +386,7 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
             | SettingId::WalkDepth
             | SettingId::SpillDirectory
             | SettingId::SpillSpace
+            | SettingId::SpillMode
             | SettingId::ImageCopyDirectory
             | SettingId::ImageLargestCopied
             | SettingId::ImageCheckInterval
@@ -393,6 +398,35 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
             | SettingId::DiskSpace,
             _,
         ) => {}
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsWarning {
+    SpillSpaceBelowOneScansWorstCase(SpillSpaceShortfall),
+}
+
+impl fmt::Display for SettingsWarning {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::SpillSpaceBelowOneScansWorstCase(shortfall) => {
+                let kept = match shortfall.steps_kept {
+                    1 => "1 spill step".to_owned(),
+                    steps => format!("{steps} spill steps"),
+                };
+                match shortfall.steps_one_scan_needs {
+                    StepsNeeded::Bounded(needed) => write!(
+                        formatter,
+                        "spill.space keeps {kept} beyond memory.produced-bytes, fewer than the {needed} one scan's produced content can need at these limits, so a scan can reach spill-space and leave content unscanned; spill.space at auto, or at least {} bytes, keeps it",
+                        needed.saturating_mul(STEP_BYTES)
+                    ),
+                    StepsNeeded::Unbounded => write!(
+                        formatter,
+                        "spill.space keeps {kept} beyond memory.produced-bytes, but with limits.scan-size or limits.file-size unbounded one scan's produced content can need any number, so a scan can reach spill-space and leave content unscanned; spill.space at auto keeps it"
+                    ),
+                }
+            }
+        }
     }
 }
 
@@ -761,6 +795,15 @@ impl EffectiveSettings {
     }
 
     #[must_use]
+    pub fn warnings(&self) -> Vec<SettingsWarning> {
+        self.scan_settings()
+            .spill_space_shortfall()
+            .map(SettingsWarning::SpillSpaceBelowOneScansWorstCase)
+            .into_iter()
+            .collect()
+    }
+
+    #[must_use]
     pub fn output_format(&self) -> OutputFormat {
         self.command_settings().output_format
     }
@@ -899,6 +942,7 @@ fn amount_bounded(value: &Value) -> Option<Amount> {
         | Value::WebAddress(_)
         | Value::Switch(_)
         | Value::OutputFormat(_)
+        | Value::SpillMode(_)
         | Value::Threads(_)
         | Value::Path(_)
         | Value::Absent
@@ -1113,6 +1157,7 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | Value::Depth(_)
             | Value::Switch(_)
             | Value::OutputFormat(_)
+            | Value::SpillMode(_)
             | Value::Threads(_)
             | Value::SpillSpace(_)
             | Value::Path(_)
@@ -1129,6 +1174,7 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | SettingId::WalkDepth
             | SettingId::SpillDirectory
             | SettingId::SpillSpace
+            | SettingId::SpillMode
             | SettingId::ImagePath
             | SettingId::UpdateDirectory
             | SettingId::OwnDatabases
@@ -1205,6 +1251,7 @@ mod tests {
                 Value::SpillSpace(_) => Value::SpillSpace(SpillSpace::Unbounded),
                 Value::DiskSpace(_) => Value::DiskSpace(DiskSpace::Unbounded),
                 Value::OutputFormat(_)
+                | Value::SpillMode(_)
                 | Value::Threads(_)
                 | Value::Path(_)
                 | Value::Absent

@@ -48,6 +48,7 @@ pub const DEFAULT_LARGEST_IMAGE_COPIED: u64 = debar_platform::mapped_file::DEFAU
 const LARGEST_IMAGE_COPIED_TAKEN: u64 = 1024 * 1024 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Scope {
     Image,
     Limits,
@@ -107,6 +108,7 @@ impl Scope {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SettingId {
     FileSize,
     ScanSize,
@@ -154,6 +156,7 @@ pub enum SettingId {
     WalkDepth,
     SpillDirectory,
     SpillSpace,
+    SpillMode,
     ImagePath,
     UpdateDirectory,
     OwnDatabases,
@@ -181,6 +184,7 @@ pub enum SettingId {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Bound {
     Ceiling {
         bounds: &'static str,
@@ -267,7 +271,7 @@ const SCAN_SPEED_SIZING: &str = "processor time grows in proportion to the bytes
 
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn settings_table() -> [Setting; 70] {
+pub fn settings_table() -> [Setting; 71] {
     [
         Setting {
             id: SettingId::FileSize,
@@ -934,6 +938,19 @@ pub fn settings_table() -> [Setting; 70] {
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::SpillMode,
+            scope: Scope::Spill,
+            setting: "mode",
+            kind: Kind::SpillMode,
+            does: "Where a scan keeps the produced content `memory.produced-bytes` cannot hold: `temp-file` seals it into the scan's spill in `spill.directory`, within `spill.space`, so it is produced once. It takes only `temp-file`.",
+            bound: Bound::Ceiling {
+                bounds: "where a scan keeps the produced content `memory.produced-bytes` cannot hold",
+                sizing: "at `temp-file`, that content takes disk in `spill.directory`, at most `spill.space` for one scan, and memory stays within `memory.produced-bytes`",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::AtRestart,
         },
         Setting {
             id: SettingId::ImagePath,

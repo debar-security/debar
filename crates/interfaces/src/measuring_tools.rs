@@ -352,6 +352,7 @@ fn validity_moment_from(options: &[OsString]) -> Option<(ValidityMoment, &[OsStr
                 | Value::Absent
                 | Value::Versions(_)
                 | Value::SpillSpace(_)
+                | Value::SpillMode(_)
                 | Value::WebAddresses(_)
                 | Value::WebAddress(_)
                 | Value::DiskSpace(_) => None,
