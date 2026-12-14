@@ -170,6 +170,7 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | SettingId::ExtraSize
             | SettingId::ExtraFiles
             | SettingId::AddedScanTime
+            | SettingId::SolidBlocksKept
             | SettingId::EveryMatch
             | SettingId::PotentiallyUnwanted
             | SettingId::HeuristicPrecedence
@@ -270,6 +271,7 @@ fn apply_to_mirrors(id: SettingId, value: Value, mirrors: &mut MirrorSettings) {
             | SettingId::ExtraSize
             | SettingId::ExtraFiles
             | SettingId::AddedScanTime
+            | SettingId::SolidBlocksKept
             | SettingId::EveryMatch
             | SettingId::PotentiallyUnwanted
             | SettingId::HeuristicPrecedence
@@ -424,6 +426,7 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
             | SettingId::ExtraSize
             | SettingId::ExtraFiles
             | SettingId::AddedScanTime
+            | SettingId::SolidBlocksKept
             | SettingId::EveryMatch
             | SettingId::PotentiallyUnwanted
             | SettingId::HeuristicPrecedence
@@ -1247,6 +1250,9 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
                 limits.largest_decoder_history = largest;
             }
         }
+        (SettingId::SolidBlocksKept, Value::Amount(amount)) => {
+            limits.largest_solid_blocks = amount.limit();
+        }
         (SettingId::EveryMatch, Value::Switch(on)) => {
             scan.matching = if on {
                 Matching::EveryMatch
@@ -1341,6 +1347,7 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | SettingId::ExtraSize
             | SettingId::ExtraFiles
             | SettingId::AddedScanTime
+            | SettingId::SolidBlocksKept
             | SettingId::EveryMatch
             | SettingId::PotentiallyUnwanted
             | SettingId::HeuristicPrecedence

@@ -29,6 +29,12 @@ pub fn write_within(
     production.write(bytes.get(..room).unwrap_or_default())
 }
 
+pub fn released_unfinished(production: Box<dyn Production>) {
+    if production.kept_whole().is_err() {
+        drop(production.finished());
+    }
+}
+
 pub trait Production {
     fn write(&mut self, bytes: &[u8]) -> Result<(), StoreError>;
 

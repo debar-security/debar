@@ -2,7 +2,7 @@ use debar_image::FoundBy;
 use debar_platform::input::{InputError, ObjectBytes};
 use std::marker::PhantomData;
 
-use crate::byte_store::Production;
+use crate::byte_store::{Production, released_unfinished};
 use crate::byte_stream::ByteStream;
 use crate::context::ModuleContext;
 use crate::limits::Limit;
@@ -137,9 +137,7 @@ impl<'o, S: DecodedStream<'o> + 'o> DecodedChild<'o, S> {
 }
 
 fn left_without_a_part<'o>(production: Box<dyn Production>) -> Option<PartBytes<'o>> {
-    if production.kept_whole().is_err() {
-        drop(production.finished());
-    }
+    released_unfinished(production);
     None
 }
 

@@ -18,14 +18,17 @@ impl EarlierOutput for OutputKept<'_> {
     type Error = InputError;
 
     fn read(&mut self, position: u64, into: &mut [u8]) -> Result<EarlierRead, InputError> {
-        if self.kept_so_far.kept_whole().is_err() {
+        let wanted = u64::try_from(into.len()).unwrap_or(u64::MAX);
+        let from = self.output_starts_at.saturating_add(position);
+        let written = from
+            .checked_add(wanted)
+            .is_some_and(|end| end <= self.kept_so_far.length());
+        if self.kept_so_far.kept_whole().is_err() || !written {
             return Ok(EarlierRead::NotKept);
         }
-        let wanted = u64::try_from(into.len()).unwrap_or(u64::MAX);
         self.work
             .charge_bytes_within_the_budget(ByteWork::Read, wanted)?;
-        self.kept_so_far
-            .read_back(self.output_starts_at.saturating_add(position), into)?;
+        self.kept_so_far.read_back(from, into)?;
         Ok(EarlierRead::Read)
     }
 }

@@ -4,9 +4,10 @@ use debar_formats::{
     ModuleContext, ModuleError, ModuleOutput, Object, Part, PartBytes, PartOutcome, PartRole,
     PartSource, PictureFingerprint, ProducedBytesHeld, ProgramBounds, ProgramHost, ProgramLimit,
     Reached, Regenerable, RunEnd, RunFailure, ScanTimeCharge, SignatureTrust, SignatureTrustMemory,
-    Stage, StoreError, TrustJudged, TrustJudgement, UnprovedExtraContent, WhyNoFingerprint,
-    executable_icons, fingerprint_picture, holds_an_mbr_partition_table, program_executable_facts,
-    recognised_picture, run_program_charged, starts_with_an_arj_main_header,
+    SolidBlocksKept, Stage, StoreError, TrustJudged, TrustJudgement, UnprovedExtraContent,
+    WhyNoFingerprint, executable_icons, fingerprint_picture, holds_an_mbr_partition_table,
+    program_executable_facts, recognised_picture, run_program_charged,
+    starts_with_an_arj_main_header,
 };
 use debar_image::{
     EngineAlert, EngineFeature, FoundBy, IconGroups, Image, ImageError, IndexedProgram, Indicator,
@@ -196,6 +197,7 @@ fn scan_stopped_by(
     let layers = Layers::with_top_level(object, ledger.shared_work());
     let held_by_modules = ProducedBytesHeld::default();
     let held_beyond_the_reference = ProducedBytesHeld::default();
+    let solid_blocks_kept = SolidBlocksKept::within(settings.limits.largest_solid_blocks);
     let kept = KeptBytes::new(
         WhenMemoryIsFull::Spill(Arc::clone(settings.spill.0)),
         settings.kept_bytes_settings(),
@@ -242,6 +244,7 @@ fn scan_stopped_by(
         held_by_modules,
         held_beyond_the_reference,
         decoder_history_held: DecoderHistoryHeld::default(),
+        solid_blocks_kept: &solid_blocks_kept,
         kept: &kept,
         extra_kept: &extra_kept,
         required_outputs: UncountedOutputs::allowing(settings.limits.most_uncounted_module_outputs),
@@ -411,6 +414,7 @@ const fn ends_the_scan(content: Content, limit: Limit) -> bool {
         | Limit::SpillSpace
         | Limit::LargestDecoderHistory
         | Limit::LargestDecodedFolder
+        | Limit::LargestSolidBlocks
         | Limit::UndecodedCompression
         | Limit::NotBuilt
         | Limit::DamagedStructure
@@ -502,6 +506,7 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     held_by_modules: ProducedBytesHeld,
     held_beyond_the_reference: ProducedBytesHeld,
     decoder_history_held: DecoderHistoryHeld,
+    solid_blocks_kept: &'b SolidBlocksKept,
     kept: &'b KeptBytes,
     extra_kept: &'b KeptBytes,
     required_outputs: UncountedOutputs,
@@ -1572,6 +1577,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 Content::Required => ContentBeingScanned::Required,
                 Content::Extra => ContentBeingScanned::Extra,
             })
+            .keeping_solid_blocks_within(self.solid_blocks_kept)
             .watching_the_room_of(room)
             .typing_by(self.image.type_magic()?);
         if let Some(trust) = trust {
@@ -3745,6 +3751,7 @@ const fn exceeded(limit: Limit) -> Option<EngineAlert> {
         | Limit::SpillSpace
         | Limit::LargestDecoderHistory
         | Limit::LargestDecodedFolder
+        | Limit::LargestSolidBlocks
         | Limit::UndecodedCompression
         | Limit::NotBuilt
         | Limit::DamagedStructure
@@ -3796,6 +3803,7 @@ const fn leaves_the_scan_short(limit: Limit) -> bool {
         | Limit::MostProducedBytesHeld
         | Limit::LargestDecoderHistory
         | Limit::LargestDecodedFolder
+        | Limit::LargestSolidBlocks
         | Limit::SectionHashBytesPerObjectByte
         | Limit::LargestHashedSection
         | Limit::IconGroupEntries
@@ -3866,6 +3874,7 @@ const fn leaves_content_unread(limit: Limit) -> bool {
         | Limit::MostProducedBytesHeld
         | Limit::LargestDecoderHistory
         | Limit::LargestDecodedFolder
+        | Limit::LargestSolidBlocks
         | Limit::SectionHashBytesPerObjectByte
         | Limit::LargestHashedSection
         | Limit::IconGroupEntries

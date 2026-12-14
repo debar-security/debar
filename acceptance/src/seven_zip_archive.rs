@@ -27,6 +27,9 @@ const EMPTY_FILE: u8 = 0x0f;
 const NAME: u8 = 0x11;
 const ENCODED_HEADER: u8 = 0x17;
 const LZMA2_DICTIONARY_PROPERTY: u8 = 16;
+const LZMA2_DICTIONARY_BYTES: u32 = 1 << 20;
+const LARGE_LZMA2_DICTIONARY_PROPERTY: u8 = 22;
+const LARGE_LZMA2_DICTIONARY_BYTES: u32 = 8 << 20;
 const LZMA_PRESET: u32 = 6;
 const COMPLEX_CODER: u8 = 0x10;
 const CODER_PROPERTIES: u8 = 0x20;
@@ -43,6 +46,7 @@ pub enum Method {
     LzmaEndingInAMarker,
     LzmaRunningPastTheFolder { repeating_the_last_byte: usize },
     Lzma2,
+    Lzma2WithALargeDictionary,
     Lzma2Stored { cut_after: Option<usize> },
     Aes,
     Deflate,
@@ -136,6 +140,7 @@ pub struct Archive {
     pub folder_checks: Vec<(usize, u32)>,
     pub header_declared_beyond: u64,
     pub packed_padding: Vec<(usize, usize)>,
+    pub unlisted: Vec<(usize, Vec<u8>)>,
 }
 
 impl Archive {
@@ -153,12 +158,19 @@ impl Archive {
             folder_checks: Vec::new(),
             header_declared_beyond: 0,
             packed_padding: Vec::new(),
+            unlisted: Vec::new(),
         }
     }
 
     #[must_use]
     pub fn padding_folder(mut self, folder: usize, bytes: usize) -> Self {
         self.packed_padding.push((folder, bytes));
+        self
+    }
+
+    #[must_use]
+    pub fn with_unlisted_bytes_after(mut self, folder: usize, bytes: &[u8]) -> Self {
+        self.unlisted.push((folder, bytes.to_vec()));
         self
     }
 
@@ -243,7 +255,16 @@ pub fn seven_zip_archive(archive: &Archive) -> io::Result<Written> {
     let mut streams = Vec::new();
     let mut coded = Vec::new();
     for (index, (folder, files)) in archive.folders.iter().zip(&folder_contents).enumerate() {
-        let mut coded_folder = coded_folder(*folder, &files.concat())?;
+        let unlisted = archive
+            .unlisted
+            .iter()
+            .find(|(holding, _)| *holding == index)
+            .map(|(_, bytes)| bytes.as_slice());
+        let mut coded_folder = coded_folder(
+            *folder,
+            &[files.concat().as_slice(), unlisted.unwrap_or_default()].concat(),
+        )?;
+        coded_folder.unused_stream = unlisted.is_some();
         if let Some((_, declared)) = archive
             .declared_unpacked
             .iter()
@@ -391,19 +412,25 @@ fn coded_folder(folder: Folder, unpacked: &[u8]) -> io::Result<CodedFolder> {
     })
 }
 
+fn lzma2_coded(filtered: &[u8], dictionary: u32) -> io::Result<Vec<u8>> {
+    let mut options = Lzma2Options::with_preset(LZMA_PRESET);
+    options.lzma_options.dict_size = dictionary;
+    let mut writer = Lzma2Writer::new(Vec::new(), options);
+    writer.write_all(filtered)?;
+    writer.finish()
+}
+
 fn main_coded(method: Method, filtered: &[u8]) -> io::Result<(Vec<u8>, Vec<u8>)> {
     Ok(match method {
         Method::Copy => (filtered.to_vec(), coder(&[0x00], &[])),
-        Method::Lzma2 => {
-            let mut options = Lzma2Options::with_preset(LZMA_PRESET);
-            options.lzma_options.dict_size = 1 << 20;
-            let mut writer = Lzma2Writer::new(Vec::new(), options);
-            writer.write_all(filtered)?;
-            (
-                writer.finish()?,
-                coder(&[0x21], &[LZMA2_DICTIONARY_PROPERTY]),
-            )
-        }
+        Method::Lzma2 => (
+            lzma2_coded(filtered, LZMA2_DICTIONARY_BYTES)?,
+            coder(&[0x21], &[LZMA2_DICTIONARY_PROPERTY]),
+        ),
+        Method::Lzma2WithALargeDictionary => (
+            lzma2_coded(filtered, LARGE_LZMA2_DICTIONARY_BYTES)?,
+            coder(&[0x21], &[LARGE_LZMA2_DICTIONARY_PROPERTY]),
+        ),
         Method::Lzma | Method::LzmaEndingInAMarker => {
             let options = LzmaOptions::with_preset(LZMA_PRESET);
             let end_marker = method == Method::LzmaEndingInAMarker;
@@ -514,6 +541,7 @@ const fn whole(method: Method) -> Method {
         | Method::LzmaEndingInAMarker
         | Method::LzmaRunningPastTheFolder { .. }
         | Method::Lzma2
+        | Method::Lzma2WithALargeDictionary
         | Method::Aes
         | Method::Deflate
         | Method::Ppmd { .. }
