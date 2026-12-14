@@ -9,7 +9,7 @@ use crate::byte_store::{StoreError, StoreFault};
 use crate::context::ModuleContext;
 use crate::facts::{Fact, Unsupported};
 use crate::held_bytes::HeldBytes;
-use crate::object::Object;
+use crate::object::{Object, Regenerable};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
@@ -140,7 +140,7 @@ pub enum PartBytes<'o> {
         offset: u64,
         length: u64,
     },
-    Regenerable(Box<dyn ObjectBytes + 'o>),
+    Regenerable(Box<dyn Regenerable + 'o>),
     Kept(Rc<dyn ObjectBytes>),
 }
 

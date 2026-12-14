@@ -147,6 +147,11 @@ impl Image {
     }
 
     #[must_use]
+    pub fn place(&self) -> &MappingPlace {
+        &self.shared.place
+    }
+
+    #[must_use]
     pub fn digest(&self) -> String {
         self.shared.held().image.current.digest().to_owned()
     }
