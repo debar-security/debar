@@ -93,7 +93,7 @@ mod tests {
             })
     }
 
-    fn reference_ordered_hash(stride: usize) -> (u64, u64) {
+    fn fold_of_sines_over_kernel_arguments(stride: usize) -> (u64, u64) {
         let mut hash = FNV_OFFSET;
         let mut count = 0_u64;
         for bits in (0..=u32::MAX).step_by(stride) {
@@ -107,18 +107,18 @@ mod tests {
     }
 
     #[test]
-    fn a_sample_of_kernel_arguments_gives_the_reference_sine() {
+    fn a_sample_of_kernel_arguments_gives_the_expected_sine() {
         assert_eq!(
-            reference_ordered_hash(4099),
+            fold_of_sines_over_kernel_arguments(4099),
             (532_819, 0xd3fb_89a5_f894_0939)
         );
     }
 
     #[test]
     #[ignore = "walks every single-precision value; run on its own with --ignored"]
-    fn every_kernel_argument_gives_the_reference_sine() {
+    fn every_kernel_argument_gives_the_expected_sine() {
         assert_eq!(
-            reference_ordered_hash(1),
+            fold_of_sines_over_kernel_arguments(1),
             (2_184_026_056, 0xff32_7432_4bb6_edf3)
         );
     }

@@ -458,13 +458,9 @@ fn most_storage_levels(context: &ModuleContext) -> u32 {
 fn ended(end: WalkEnd, context: &mut ModuleContext, pending: &mut VecDeque<ModuleOutput<'_>>) {
     match end {
         WalkEnd::TooDeep => context.reached(Limit::DeepestLevel),
-        WalkEnd::Loop { at } => {
-            if context.facts_wanted() {
-                pending.push_back(ModuleOutput::Fact(Fact::BrokenStructure {
-                    at: u64::try_from(at.0).unwrap_or(0),
-                }));
-            }
-        }
+        WalkEnd::Loop { at } => pending.push_back(ModuleOutput::Fact(Fact::BrokenStructure {
+            at: u64::try_from(at.0).unwrap_or(0),
+        })),
     }
 }
 

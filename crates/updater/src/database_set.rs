@@ -251,6 +251,8 @@ mod tests {
             download_time: std::time::Duration::ZERO,
             image_size: 0,
             keep_previous: 0,
+            shared_image_folder: false,
+            keep_replaced_images_for: None,
             confinement_required: false,
             program_proof_values: 1,
             program_proof_steps: 1,
