@@ -12,6 +12,7 @@ use crate::work_meter::{CandidateWork, WorkMeter};
 
 const BYTES_EXAMINED_BETWEEN_CHARGES: usize = 65_536;
 const CANDIDATES_VERIFIED_BETWEEN_CHARGES: u64 = 256;
+const STARTS_WORTH_WEIGHING_THE_RAREST_BYTE: usize = 128;
 
 #[derive(Debug)]
 pub struct ExaminedBytes {
@@ -349,7 +350,10 @@ impl<'m> SoughtRun<'m> {
         }
     }
 
-    fn rarest_exact_byte(&self) -> Option<usize> {
+    fn exact_byte_to_search_for(&self, starts: usize) -> Option<usize> {
+        if starts < STARTS_WORTH_WEIGHING_THE_RAREST_BYTE {
+            return self.first_exact_byte;
+        }
         *self
             .rarest_exact_byte
             .get_or_init(|| self.run.rarest_exact_byte())
@@ -413,7 +417,7 @@ fn find_run_starts(
         let block = fitting.saturating_sub(block_start).min(starts_per_block);
         let visited = each_possible_start(
             run,
-            sought.rarest_exact_byte(),
+            sought.exact_byte_to_search_for(block),
             retained.get(block_start..).unwrap_or_default(),
             block,
             |offset| report(block_start.saturating_add(offset)),
@@ -534,10 +538,19 @@ fn each_possible_start(
 }
 
 const BYTES_PER_WORD: usize = 8;
+const BYTES_WORTH_SEARCHING_BY_WORD: usize = 32;
 const EVERY_BYTE_LOW_BIT: u64 = 0x0101_0101_0101_0101;
 const EVERY_BYTE_HIGH_BIT: u64 = 0x8080_8080_8080_8080;
 
 fn each_offset_of(value: u8, haystack: &[u8], mut found: impl FnMut(usize) -> Search) -> Visited {
+    if haystack.len() < BYTES_WORTH_SEARCHING_BY_WORD {
+        for (offset, byte) in haystack.iter().enumerate() {
+            if *byte == value && found(offset) == Search::Stop {
+                return Visited::stopped_at(offset);
+            }
+        }
+        return Visited::to_the_end(haystack.len());
+    }
     let repeated = EVERY_BYTE_LOW_BIT.wrapping_mul(u64::from(value));
     let (words, rest) = haystack.as_chunks::<BYTES_PER_WORD>();
     let mut next_word = 0usize;

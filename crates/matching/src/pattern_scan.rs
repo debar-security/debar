@@ -604,13 +604,6 @@ struct ProbeWork {
     hits_tested: u64,
 }
 
-impl ProbeWork {
-    const ONE_HIT_TESTED: Self = Self {
-        anchor_search_steps: 0,
-        hits_tested: 1,
-    };
-}
-
 struct ProbedWindow<'b, 'm> {
     bytes: &'b [u8],
     retained: &'b [u8],
@@ -852,19 +845,16 @@ fn neighbours_differ(program: &ProgramHeader, bytes: &[u8], anchor_at: usize) ->
     false
 }
 
-fn long_hit_admitted(
+fn neighbours_admit(
     probe: &GroupProbe<'_, '_>,
     hit: &AnchoredProgram,
-    window: &ProbedWindow<'_, '_>,
+    bytes: &[u8],
     offset: usize,
 ) -> bool {
-    window.count(ProbeWork::ONE_HIT_TESTED);
     probe
         .view
         .program_header(hit.program)
-        .map_or(true, |program| {
-            !neighbours_differ(program, window.bytes, offset)
-        })
+        .map_or(true, |program| !neighbours_differ(program, bytes, offset))
 }
 
 #[inline(never)]
@@ -882,26 +872,32 @@ fn long_hits(
         long
     };
     let position = window.position(offset);
+    let mut hits_tested: u64 = 0;
     for probe in probes {
         if probe.exact_filter.may_hold(long) {
-            hits.extend(
-                probe
-                    .exact
-                    .anchored(long.to_le_bytes())
-                    .filter(|hit| long_hit_admitted(probe, hit, window, offset))
-                    .map(|hit| (position, probe.group, hit)),
-            );
+            for hit in probe.exact.anchored(long.to_le_bytes()) {
+                hits_tested = hits_tested.saturating_add(1);
+                if neighbours_admit(probe, &hit, window.bytes, offset) {
+                    hits.push((position, probe.group, hit));
+                }
+            }
         }
         if let Some((folded, filter)) = &probe.folded
             && filter.may_hold(lowered)
         {
-            hits.extend(
-                folded
-                    .anchored(lowered.to_le_bytes())
-                    .filter(|hit| long_hit_admitted(probe, hit, window, offset))
-                    .map(|hit| (position, probe.group, hit)),
-            );
+            for hit in folded.anchored(lowered.to_le_bytes()) {
+                hits_tested = hits_tested.saturating_add(1);
+                if neighbours_admit(probe, &hit, window.bytes, offset) {
+                    hits.push((position, probe.group, hit));
+                }
+            }
         }
+    }
+    if hits_tested > 0 {
+        window.count(ProbeWork {
+            anchor_search_steps: 0,
+            hits_tested,
+        });
     }
 }
 
@@ -3299,14 +3295,6 @@ fn starts_counted(
     let mut counted = Vec::new();
     let mut stopped = None;
     each_window_of_starts(retained, object, reach, starts, |window, starts| {
-        match earliest_end(program, window, starts) {
-            Ok(None) => return ControlFlow::Continue(()),
-            Ok(Some(_)) => {}
-            Err(reason) => {
-                stopped = Some(reason);
-                return ControlFlow::Break(());
-            }
-        }
         let searched = each_run_start(program, window, starts, |start| {
             if counted.len() >= left.left {
                 return ControlFlow::Break(());
@@ -3324,6 +3312,14 @@ fn starts_counted(
                 return ControlFlow::Break(());
             }
             StartsFound::NotOneRun => {}
+        }
+        match earliest_end(program, window, starts) {
+            Ok(None) => return ControlFlow::Continue(()),
+            Ok(Some(_)) => {}
+            Err(reason) => {
+                stopped = Some(reason);
+                return ControlFlow::Break(());
+            }
         }
         for start in starts.positions() {
             if counted.len() >= left.left {
