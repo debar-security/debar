@@ -64,6 +64,10 @@ impl<'o> PageInChunks<'o> {
         self.a_script_was_cut_by_the_decoding_allowance
     }
 
+    pub fn left_to_read(&self) -> u64 {
+        self.page.length().saturating_sub(self.next_chunk_at)
+    }
+
     pub const fn is_finished(&self) -> bool {
         self.finished
     }
