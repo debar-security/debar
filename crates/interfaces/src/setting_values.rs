@@ -41,6 +41,7 @@ impl Level {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Kind {
     Size { default: Amount },
     Duration { default: Amount },
@@ -51,6 +52,7 @@ pub enum Kind {
     CountFromOne { unit: &'static str, default: Amount },
     BoundedCountFromOne { unit: &'static str, default: u64 },
     BoundedSize { default: u64, largest: u64 },
+    SizeBetween { least: u64, largest: u64 },
     SpillSpace,
     Depth { default: Level },
     Switch { default: bool },
@@ -75,6 +77,7 @@ pub enum DiskSpace {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Value {
     Amount(Amount),
     Count(u64),
@@ -161,6 +164,7 @@ const NO_UNIT: [(&str, u64); 1] = [("", 1)];
 pub enum ValueNotTaken {
     NotOfItsKind { expected: String },
     TooLarge { largest: String },
+    TooSmall { least: String },
 }
 
 impl fmt::Display for ValueNotTaken {
@@ -172,6 +176,9 @@ impl fmt::Display for ValueNotTaken {
                     formatter,
                     "it is too large: the largest it takes is {largest}"
                 )
+            }
+            Self::TooSmall { least } => {
+                write!(formatter, "it is too small: the least it takes is {least}")
             }
         }
     }
@@ -198,6 +205,7 @@ impl Kind {
             Self::BoundedSize { default, .. } | Self::BoundedDuration { default } => {
                 Value::Amount(Amount::Bounded(default))
             }
+            Self::SizeBetween { least, .. } => Value::Amount(Amount::Bounded(least)),
             Self::Depth { default } => Value::Depth(default),
             Self::Switch { default } => Value::Switch(default),
             Self::OutputFormat { default } => Value::OutputFormat(default),
@@ -218,9 +226,11 @@ impl Kind {
     #[must_use]
     pub const fn type_name(self) -> &'static str {
         match self {
-            Self::Size { .. } | Self::BoundedSize { .. } | Self::SpillSpace | Self::DiskSpace => {
-                "size"
-            }
+            Self::Size { .. }
+            | Self::BoundedSize { .. }
+            | Self::SizeBetween { .. }
+            | Self::SpillSpace
+            | Self::DiskSpace => "size",
             Self::Duration { .. } | Self::DurationFromOne { .. } | Self::BoundedDuration { .. } => {
                 "duration"
             }
@@ -243,7 +253,7 @@ impl Kind {
     #[must_use]
     pub const fn unit(self) -> &'static str {
         match self {
-            Self::Size { .. } | Self::BoundedSize { .. } => {
+            Self::Size { .. } | Self::BoundedSize { .. } | Self::SizeBetween { .. } => {
                 "bytes, written with B, KiB, MiB, GiB or TiB"
             }
             Self::SpillSpace => {
@@ -313,6 +323,7 @@ impl Kind {
                 )),
                 Number::Unreadable => Err(not_of_its_kind()),
             },
+            Self::SizeBetween { least, largest } => self.size_between(text, least, largest),
             Self::BoundedDuration { .. } => match number_with_units(text, &DURATION_UNITS) {
                 Number::Read(amount) => Ok(Value::Amount(Amount::Bounded(amount))),
                 Number::TooLarge => Err(too_large(self.written(Value::Count(u64::MAX)).bare())),
@@ -423,6 +434,22 @@ impl Kind {
         }
     }
 
+    fn size_between(self, text: &str, least: u64, largest: u64) -> Result<Value, ValueNotTaken> {
+        let written = |bytes: u64| self.written(Value::Amount(Amount::Bounded(bytes))).bare();
+        match number_with_units(text, &SIZE_UNITS) {
+            Number::Read(amount) if amount < least => Err(ValueNotTaken::TooSmall {
+                least: written(least),
+            }),
+            Number::Read(amount) if amount <= largest => Ok(Value::Amount(Amount::Bounded(amount))),
+            Number::Read(_) | Number::TooLarge => Err(ValueNotTaken::TooLarge {
+                largest: written(largest),
+            }),
+            Number::Unreadable => Err(ValueNotTaken::NotOfItsKind {
+                expected: self.expected(),
+            }),
+        }
+    }
+
     fn spill_space(self, text: &str) -> Result<Value, ValueNotTaken> {
         match text {
             AUTO => return Ok(Value::SpillSpace(SpillSpace::OneScansWorstCase)),
@@ -459,9 +486,11 @@ impl Kind {
 
     const fn units(self) -> &'static [(&'static str, u64)] {
         match self {
-            Self::Size { .. } | Self::BoundedSize { .. } | Self::SpillSpace | Self::DiskSpace => {
-                &SIZE_UNITS
-            }
+            Self::Size { .. }
+            | Self::BoundedSize { .. }
+            | Self::SizeBetween { .. }
+            | Self::SpillSpace
+            | Self::DiskSpace => &SIZE_UNITS,
             Self::Duration { .. } | Self::DurationFromOne { .. } | Self::BoundedDuration { .. } => {
                 &DURATION_UNITS
             }
@@ -503,6 +532,11 @@ impl Kind {
             Self::BoundedSize { .. } => {
                 "a whole number followed by B, KiB, MiB, GiB or TiB".to_owned()
             }
+            Self::SizeBetween { least, largest } => format!(
+                "a whole number followed by B, KiB, MiB, GiB or TiB, from {} to {}",
+                with_largest_whole_unit(least, &SIZE_UNITS),
+                with_largest_whole_unit(largest, &SIZE_UNITS)
+            ),
             Self::SpillSpace | Self::DiskSpace => {
                 format!("a whole number followed by B, KiB, MiB, GiB or TiB, {AUTO} or {UNBOUNDED}")
             }
@@ -600,6 +634,7 @@ impl Kind {
         match self {
             Self::Size { .. }
             | Self::BoundedSize { .. }
+            | Self::SizeBetween { .. }
             | Self::SpillSpace
             | Self::DiskSpace
             | Self::Duration { .. }

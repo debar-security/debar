@@ -16,9 +16,13 @@ What `debar scan` can still do once it has mapped its image, and what it does wh
 - A path `/dev/fd/N` is scanned only when its descriptor is a regular file opened only for reading; any other, a pipe among them, is refused, naming the path.
 - A newer image that would need a copy into `image.copy-directory` is not taken, and the image in use stays in use.
 - Reads reach only the image's directory, the paths named and everything beneath them, including a spill or copy directory that lies beneath a path named.
+- The image's directory is the one the image was mapped from; a directory put at its path afterwards is not reached.
 - Writing, making and removing files reach only the scan's own private directory in `spill.directory`; truncating and renaming are refused everywhere.
 - Anything else in `spill.directory`, and anything in `image.copy-directory`, is never written, made, renamed or removed, and is read only where it lies beneath a path named.
 - Reading or writing any other file is refused.
+- Reading where a symbolic link points is refused.
+- A path's metadata (whether it exists, its kind, size, owner, permissions and times) stays readable anywhere, as no filter the system offers governs it; it holds none of a file's content, so no detection depends on it, and nothing beyond it is reached.
+- Standard output and standard error stay writable, as the results and messages go there; nothing `debar scan` writes to them carries a character a terminal acts on.
 - A thread the scan starts is confined the same way.
 - This holds on Linux on amd64 and arm64, with every version of the filesystem rules the kernel offers.
 
@@ -33,4 +37,10 @@ What `debar scan` can still do once it has mapped its image, and what it does wh
 - With it on, `debar scan` exits 4 without scanning, naming what the system lacks and `confinement.required`.
 - A system that cannot close the descriptors `debar scan` inherited is one that cannot confine it.
 - `debar scan` starts itself again at most once to close them; a descriptor still open after that, such as one a preloaded library opens at every start, is one it cannot close.
+- It starts itself again only as the program running; where another program started it, such as a dynamic loader, it starts nothing and the descriptors are ones it cannot close.
 - With it off, `debar scan` scans, writes a log line naming what the system lacks, and each result's `confinement` is `unconfined`.
+
+## A Result's confinement Is The Outcome Of Its Process's Latest Confinement
+
+- A confinement attempted after an earlier one in the same process, such as a scanner confining after a compile, sets what each later result reports.
+- An attempt that fails, even part-way with some of its filters in force, is reported `unconfined`.
