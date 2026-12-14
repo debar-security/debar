@@ -35,6 +35,7 @@ mod module;
 mod object;
 mod ole2;
 mod pdf;
+mod picture_fingerprint;
 mod plain_text;
 mod prefix_codes;
 mod pulled;
@@ -57,6 +58,7 @@ pub use context::{
     ContentBeingScanned, ContextOfTheObject, LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext,
     PartOutcome, SignatureTrust, UnprovedExtraContent, WorkBeyondTheReference,
 };
+pub use debar_image_decoding::PictureFormat;
 pub use decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
 pub use decoder_history::DecoderHistoryHeld;
 pub use deflate_decoder::{DeflateDecoded, DeflateDecoder, DeflateStop};
@@ -69,7 +71,8 @@ pub use held_bytes::{
 };
 pub use limits::{Limit, Reached, Room};
 pub use lzma_decoder::{
-    HistoryNotAllocated, LzmaBounds, LzmaDecoded, LzmaDecoder, LzmaProperties, LzmaStop,
+    EarlierOutput, EarlierRead, HistoryNotAllocated, LzmaBounds, LzmaDecoded, LzmaDecoder,
+    LzmaProperties, LzmaStop, NoEarlierOutput,
 };
 pub use lzma2_decoder::{Lzma2Decoded, Lzma2Decoder, Lzma2Stop};
 pub use mail::{DEEPEST_MIME_NESTING, MAIL_MESSAGES, MailMessages};
@@ -80,6 +83,9 @@ pub use module::{
     TrustJudgement, nothing_left_unopened,
 };
 pub use object::{Object, Regenerable, ReleasedLater};
+pub use picture_fingerprint::{
+    PictureFingerprint, WhyNoFingerprint, fingerprint_picture, recognised_picture,
+};
 pub use scan_room::ScanRoom;
 
 pub use bzip2::{BZIP2_FILES, Bzip2Files};

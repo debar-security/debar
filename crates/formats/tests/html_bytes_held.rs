@@ -84,6 +84,10 @@ impl Production for ChargedPieces {
             .sum()
     }
 
+    fn read_back(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.pieces.concat().as_slice().read_at(offset, into)
+    }
+
     fn kept_whole(&self) -> Result<(), &StoreFault> {
         Ok(())
     }

@@ -1,7 +1,7 @@
 use debar_scan::{
     DEFAULT_DEEPEST_LEVEL, DEFAULT_DEEPEST_RTF_OBJECT_DATA, DEFAULT_LARGEST_DECODER_HISTORY,
     DEFAULT_LARGEST_FILE, DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS,
-    DEFAULT_LARGEST_PAGE_NORMALISED, DEFAULT_LARGEST_PAGE_WITHOUT_TAGS,
+    DEFAULT_LARGEST_PAGE_NORMALISED, DEFAULT_LARGEST_PAGE_WITHOUT_TAGS, DEFAULT_LARGEST_PICTURE,
     DEFAULT_LARGEST_PROGRAM_STATE, DEFAULT_LARGEST_SCAN, DEFAULT_LARGEST_TEXT_NORMALISED,
     DEFAULT_LARGEST_VBA_MODULE, DEFAULT_LONGEST_ADDED_SCAN, DEFAULT_LONGEST_CERTIFICATE_TRUST,
     DEFAULT_LONGEST_SCAN, DEFAULT_MOST_DECODED_SCRIPT_BYTES, DEFAULT_MOST_EXTRA_BYTES_HELD,
@@ -152,6 +152,8 @@ pub enum SettingId {
     ProgramState,
     Programs,
     UnsignedPrograms,
+    PictureMemory,
+    PictureHashes,
     OutputFormat,
     ScansAtOnce,
     WalkDepth,
@@ -272,7 +274,7 @@ const SCAN_SPEED_SIZING: &str = "processor time grows in proportion to the bytes
 
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn settings_table() -> [Setting; 72] {
+pub fn settings_table() -> [Setting; 74] {
     [
         Setting {
             id: SettingId::FileSize,
@@ -716,10 +718,10 @@ pub fn settings_table() -> [Setting; 72] {
                 default: DEFAULT_LARGEST_DECODER_HISTORY,
                 largest: LARGEST_DECODER_HISTORY_TAKEN,
             },
-            does: "The most history a decoder holds, in one of two scopes: the CAB folders being decoded, at every depth, hold their histories within it together, while each xz block or 7z folder holds its history, such as its LZMA2 dictionary, within it on its own, beside any CAB folders' histories. A decoder keeps only the history the content it has produced needs, never more than its stream declares. A CAB folder whose history does not fit what remains is not scanned, and content that refers back further than the history held is decoded only up to that point; either way `decoder` is named among the limits reached and the scan is not wholly scanned. A UPX-packed executable is unpacked into one working image of its room in memory plus 8,192 bytes, which, with its packed data, and with its LZMA decoder's probability tables or, before its LZMA data is decoded over an image already rebuilt, a copy of that image, must fit within this on its own; an executable laid out as a UPX-packed one that does not fit is not unpacked, whatever its entry point holds, `decoder` is named and the scan is not wholly scanned. A RAR archive's RAR 5 decoder holds its whole window within it on its own, the archive's declared dictionary held to at least 256 KiB and at most 1 GiB; a file whose window does not fit what remains is not scanned, nor the solid files after it, `decoder` is named and the scan is not wholly scanned, so an archive made with a larger dictionary needs this raised to at least its window, and one whose solid files grow the window needs the window held and the larger one together while it grows, so 12 MiB to grow from 4 MiB to 8 MiB; a smaller window declared between them does not shrink the one held. It takes no `unbounded`. The default holds the dictionary of every standard xz preset and the default dictionaries of the RAR 5 writers.",
+            does: "The most history a decoder holds, in one of two scopes: the CAB folders being decoded, at every depth, hold their histories within it together, while each 7z folder, and each xz block filtered by x86, PowerPC, IA-64, ARM, ARM-Thumb or SPARC or by more than one filter, holds its history, such as its LZMA2 dictionary, within it on its own, beside any CAB folders' histories. Any other xz block, and the body of an LZMA-compressed Flash file, reads its history back from the content the scan keeps, held within `memory.produced-bytes` and spilled beyond it, so this does not bound it. A decoder keeps only the history the content it has produced needs, never more than its stream declares. A CAB folder whose history does not fit what remains is not scanned, and content that refers back further than the history held is decoded only up to that point; either way `decoder` is named among the limits reached and the scan is not wholly scanned. A UPX-packed executable is unpacked into one working image of its room in memory plus 8,192 bytes, which, with its packed data, and with its LZMA decoder's probability tables or, before its LZMA data is decoded over an image already rebuilt, a copy of that image, must fit within this on its own; an executable laid out as a UPX-packed one that does not fit is not unpacked, whatever its entry point holds, `decoder` is named and the scan is not wholly scanned. A RAR archive's RAR 5 decoder holds its whole window within it on its own, the archive's declared dictionary held to at least 256 KiB and at most 1 GiB; a file whose window does not fit what remains is not scanned, nor the solid files after it, `decoder` is named and the scan is not wholly scanned, so an archive made with a larger dictionary needs this raised to at least its window, and one whose solid files grow the window needs the window held and the larger one together while it grows, so 12 MiB to grow from 4 MiB to 8 MiB; a smaller window declared between them does not shrink the one held. It takes no `unbounded`. The default holds the dictionary of every standard xz preset and the default dictionaries of the RAR 5 writers.",
             bound: Bound::Ceiling {
-                bounds: "the decoder history the CAB folders being decoded hold together, the history each xz block or 7z folder holds on its own, the window a RAR archive's RAR 5 decoder holds, and the working image a UPX-packed executable is unpacked into, with its LZMA probability tables",
-                sizing: "peak memory per scan grows by up to this amount for the CAB folders being decoded together, and by up to this amount for each xz block or 7z folder being decoded, RAR archive whose RAR 5 files are decoded or UPX-packed executable being unpacked, independent of `memory.produced-bytes`",
+                bounds: "the decoder history the CAB folders being decoded hold together, the history each 7z folder or branch-filtered xz block holds on its own, the window a RAR archive's RAR 5 decoder holds, and the working image a UPX-packed executable is unpacked into, with its LZMA probability tables",
+                sizing: "peak memory per scan grows by up to this amount for the CAB folders being decoded together, and by up to this amount for each 7z folder or branch-filtered xz block being decoded, RAR archive whose RAR 5 files are decoded or UPX-packed executable being unpacked, independent of `memory.produced-bytes`",
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::Live,
@@ -869,7 +871,7 @@ pub fn settings_table() -> [Setting; 72] {
             scope: Scope::Matching,
             setting: "programs",
             kind: Kind::Switch { default: true },
-            does: "Runs the signature programs whose triggers match. Off, no program runs and none is named as not scanned, as with any family of signatures switched off.",
+            does: "Runs the signature programs whose triggers match. Off, no program runs, and each program that would have run or been named as not built is named as not scanned with cause `setting`, naming this setting, so a file with nothing detected is not wholly scanned; a file trusted by a false-positive hash stays trusted.",
             bound: Bound::NotABound,
             per_request: PerRequest::Allowed,
             applies: Applies::Live,
@@ -879,7 +881,32 @@ pub fn settings_table() -> [Setting; 72] {
             scope: Scope::Matching,
             setting: "unsigned-programs",
             kind: Kind::Switch { default: false },
-            does: "Also runs signature programs from database files outside their publisher's signed containers, such as a program file loaded on its own. Off, such a program does not run and is not named as not scanned.",
+            does: "Also runs signature programs from database files outside their publisher's signed containers, such as a program file loaded on its own. Off, such a program does not run and is named as not scanned with cause `setting`, naming this setting, as `matching.programs` off names the programs it skips.",
+            bound: Bound::NotABound,
+            per_request: PerRequest::Allowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::PictureMemory,
+            scope: Scope::Memory,
+            setting: "picture",
+            kind: Kind::Size {
+                default: Amount::Bounded(DEFAULT_LARGEST_PICTURE),
+            },
+            does: "The most memory decoding one picture to compute its fingerprint may hold at once: the band of rows being shrunk, or the whole picture where its rows arrive out of order (an interlaced PNG or GIF, or one under 32 rows), with what its decoder holds beside it. It is computed from the picture's header before anything is decoded; a picture that needs more is not decoded and has no fingerprint, and `picture` is named among the limits reached, so a file with nothing detected is not wholly scanned. The rest of the scan goes on.",
+            bound: Bound::Ceiling {
+                bounds: "the memory one picture's decoding holds",
+                sizing: "peak memory per scan grows by up to this amount while a picture is decoded, and by nothing once its fingerprint is made: a streamed picture holds about 60 bytes per pixel of its width (a 13,000 by 13,000 PNG under 1 MiB), a picture held whole one byte per pixel, and its decoder at most what is left of this amount; processor: a picture is charged to `limits.scan-time` before it is decoded, per pixel, per row and per term of its shrinking",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::PictureHashes,
+            scope: Scope::Matching,
+            setting: "picture-hashes",
+            kind: Kind::Switch { default: true },
+            does: "Decodes pictures (PNG and GIF) to compute the fingerprint that image fuzzy hash signatures test. Off, no picture is decoded, and the pictures a loaded signature could test are named as not scanned with cause `setting`, naming this setting, so a file with nothing detected is not wholly scanned.",
             bound: Bound::NotABound,
             per_request: PerRequest::Allowed,
             applies: Applies::Live,

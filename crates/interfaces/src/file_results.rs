@@ -13,7 +13,7 @@ use debar_platform::threads::{Continue, ThreadCount, ThreadsError, each_as_it_fi
 use debar_platform::walk::{SkipReason, WalkFailure, Walked, walk};
 use debar_scan::{
     Completion, LayerId, Limit, OmittedContent, ScanFailure, ScanReport, ScanSettings, StopReason,
-    StoreFault, Unobserved, Verdict, scan, scan_unless_stopped,
+    StoreFault, SwitchedOff, Unobserved, Verdict, scan, scan_unless_stopped,
 };
 use serde_json::{Map, Value, json};
 
@@ -47,6 +47,9 @@ pub enum NotScannedCause {
     Encrypted,
     Limit,
     ProgramFault,
+    Damage,
+    Unsupported,
+    SwitchedOff(SettingId),
 }
 
 impl NotScannedCause {
@@ -56,6 +59,11 @@ impl NotScannedCause {
             debar_scan::NotScannedCause::Encrypted => Self::Encrypted,
             debar_scan::NotScannedCause::Limit => Self::Limit,
             debar_scan::NotScannedCause::ProgramFault => Self::ProgramFault,
+            debar_scan::NotScannedCause::Damage => Self::Damage,
+            debar_scan::NotScannedCause::Unsupported => Self::Unsupported,
+            debar_scan::NotScannedCause::SwitchedOff(switch) => {
+                Self::SwitchedOff(setting_switching_off(switch))
+            }
         }
     }
 
@@ -66,7 +74,30 @@ impl NotScannedCause {
             Self::Encrypted => "encrypted",
             Self::Limit => "limit",
             Self::ProgramFault => "program-fault",
+            Self::Damage => "damage",
+            Self::Unsupported => "unsupported",
+            Self::SwitchedOff(_) => "setting",
         }
+    }
+
+    fn setting(self) -> Option<String> {
+        match self {
+            Self::SwitchedOff(id) => setting_named(id),
+            Self::NotBuilt
+            | Self::Encrypted
+            | Self::Limit
+            | Self::ProgramFault
+            | Self::Damage
+            | Self::Unsupported => None,
+        }
+    }
+}
+
+const fn setting_switching_off(switch: SwitchedOff) -> SettingId {
+    match switch {
+        SwitchedOff::PictureHashes => SettingId::PictureHashes,
+        SwitchedOff::SignaturePrograms => SettingId::Programs,
+        SwitchedOff::UnsignedPrograms => SettingId::UnsignedPrograms,
     }
 }
 
@@ -74,6 +105,7 @@ impl NotScannedCause {
 pub enum WhatWasNotScanned {
     Content(&'static str),
     SignatureProgram(String),
+    Fact(&'static str),
 }
 
 impl WhatWasNotScanned {
@@ -83,6 +115,7 @@ impl WhatWasNotScanned {
             debar_scan::WhatWasNotScanned::SignatureProgram(program) => {
                 Self::SignatureProgram(program.clone())
             }
+            debar_scan::WhatWasNotScanned::Fact(fact) => Self::Fact(fact),
         }
     }
 
@@ -91,6 +124,7 @@ impl WhatWasNotScanned {
         match self {
             Self::Content(what) => what,
             Self::SignatureProgram(_) => "signature-program",
+            Self::Fact(_) => "fact",
         }
     }
 }
@@ -586,6 +620,7 @@ fn setting_bounding(limit: Limit) -> Option<String> {
         Limit::HeldTypeFinds => SettingId::HeldTypeFinds,
         Limit::ProgramWork => SettingId::ProgramWork,
         Limit::ProgramState => SettingId::ProgramState,
+        Limit::PictureMemory => SettingId::PictureMemory,
         Limit::LargestDecodedFolder
         | Limit::UndecodedCompression
         | Limit::NotBuilt
@@ -854,12 +889,20 @@ fn write_not_scanned(line: &mut String, not_scanned: &[NotScanned]) {
                 NotScanned::Limit { limit, setting, .. } => {
                     setting.as_deref().unwrap_or(limit).to_owned()
                 }
-                NotScanned::Content { what, .. } => match what {
-                    WhatWasNotScanned::Content(content) => (*content).to_owned(),
-                    WhatWasNotScanned::SignatureProgram(program) => {
-                        format!("{} {}", what.name(), escaped_for_text(program))
+                NotScanned::Content { what, cause } => {
+                    let named = match what {
+                        WhatWasNotScanned::Content(content) | WhatWasNotScanned::Fact(content) => {
+                            (*content).to_owned()
+                        }
+                        WhatWasNotScanned::SignatureProgram(program) => {
+                            format!("{} {}", what.name(), escaped_for_text(program))
+                        }
+                    };
+                    match cause.setting() {
+                        Some(setting) => format!("{named} by {setting}"),
+                        None => named,
                     }
-                },
+                }
             })
             .collect();
         let _ = write!(line, " (not scanned: {})", parts.join(", "));
@@ -893,8 +936,14 @@ fn finding_records(not_scanned: &[NotScanned]) -> Value {
                             WhatWasNotScanned::SignatureProgram(program) => {
                                 entry.insert("program".to_owned(), json!(program));
                             }
+                            WhatWasNotScanned::Fact(fact) => {
+                                entry.insert("fact".to_owned(), json!(fact));
+                            }
                         }
                         entry.insert("cause".to_owned(), json!(cause.name()));
+                        if let Some(setting) = cause.setting() {
+                            entry.insert("setting".to_owned(), json!(setting));
+                        }
                     }
                 }
                 Value::Object(entry)

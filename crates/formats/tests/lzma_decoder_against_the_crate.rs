@@ -8,7 +8,12 @@
 use std::io::{Read as _, Write as _};
 use std::num::NonZeroU64;
 
-use debar_formats::{Lzma2Decoder, Lzma2Stop, LzmaBounds, LzmaDecoder, LzmaProperties, LzmaStop};
+use std::convert::Infallible;
+
+use debar_formats::{
+    EarlierOutput, EarlierRead, Lzma2Decoder, Lzma2Stop, LzmaBounds, LzmaDecoder, LzmaProperties,
+    LzmaStop,
+};
 use lzma_rust2::{Lzma2Options, Lzma2Reader, Lzma2Writer, LzmaOptions, LzmaReader, LzmaWriter};
 
 const STREAMS: u32 = 120;
@@ -186,4 +191,155 @@ fn the_chunk_decoder_gives_what_the_crate_gives_on_well_formed_streams() {
         assert_eq!(consumed, stream.len(), "{case}");
         assert_eq!(output, body, "{case}");
     }
+}
+
+struct KeptSoFar {
+    kept: Vec<u8>,
+    reads: usize,
+}
+
+impl EarlierOutput for KeptSoFar {
+    type Error = Infallible;
+
+    fn read(&mut self, position: u64, into: &mut [u8]) -> Result<EarlierRead, Infallible> {
+        let from = usize::try_from(position).unwrap();
+        let Some(kept) = self.kept.get(from..from + into.len()) else {
+            return Ok(EarlierRead::NotKept);
+        };
+        into.copy_from_slice(kept);
+        self.reads += 1;
+        Ok(EarlierRead::Read)
+    }
+}
+
+fn uncompressed_chunk(control: u8, bytes: &[u8]) -> Vec<u8> {
+    let mut chunk = vec![control];
+    chunk.extend_from_slice(&u16::try_from(bytes.len() - 1).unwrap().to_be_bytes());
+    chunk.extend_from_slice(bytes);
+    chunk
+}
+
+fn lzma_chunk(control: u8, unpacked: usize, packed: &[u8], properties: Option<u8>) -> Vec<u8> {
+    let unpacked = unpacked - 1;
+    let packed_length = packed.len() - 1;
+    let mut chunk = vec![
+        control | u8::try_from(unpacked >> 16).unwrap(),
+        u8::try_from((unpacked >> 8) & 0xff).unwrap(),
+        u8::try_from(unpacked & 0xff).unwrap(),
+        u8::try_from(packed_length >> 8).unwrap(),
+        u8::try_from(packed_length & 0xff).unwrap(),
+    ];
+    chunk.extend(properties);
+    chunk.extend_from_slice(packed);
+    chunk
+}
+
+const FAR_STORED: usize = 2 << 20;
+const FAR_MATCHED: usize = 273 * 15;
+const FAR_DICTIONARY: u32 = 4 << 20;
+const FAR_HELD: u64 = 1 << 20;
+
+fn a_literal_after_a_far_match_and_an_uncompressed_chunk() -> Vec<u8> {
+    const STORED: usize = FAR_STORED;
+    const MATCHED_FROM: usize = 512 * 1024;
+    const MATCHED: usize = FAR_MATCHED;
+    const DICTIONARY: u32 = FAR_DICTIONARY;
+    let mut sequence = Sequence(0x2545_f491_4f6c_dd1d);
+    let stored: Vec<u8> = (0..STORED)
+        .map(|_| u8::try_from(sequence.below(256)).unwrap())
+        .collect();
+    let mut stream = Vec::new();
+    for (index, piece) in stored.chunks(64 * 1024).enumerate() {
+        stream.extend(uncompressed_chunk(
+            if index == 0 { 0x01 } else { 0x02 },
+            piece,
+        ));
+    }
+    let mut options = LzmaOptions::with_preset(6);
+    options.dict_size = DICTIONARY;
+    options.preset_dict = Some(stored.clone());
+    let mut writer = LzmaWriter::new_no_header(Vec::new(), &options, false).unwrap();
+    let properties = writer.props();
+    writer
+        .write_all(&stored[MATCHED_FROM..MATCHED_FROM + MATCHED])
+        .unwrap();
+    let packed = writer.finish().unwrap();
+    stream.extend(lzma_chunk(0xc0, MATCHED, &packed, Some(properties)));
+    stream.extend(uncompressed_chunk(0x02, b"X"));
+    stream.extend(lzma_chunk(0x80, 1, &[0, 0, 0, 0, 0, 0], None));
+    stream.push(0x00);
+    stream
+}
+
+#[test]
+fn a_literal_after_a_far_match_and_an_uncompressed_chunk_reads_its_match_byte_back() {
+    let stream = a_literal_after_a_far_match_and_an_uncompressed_chunk();
+    let mut expected = Vec::new();
+    Lzma2Reader::new(&stream[..], FAR_DICTIONARY, None)
+        .read_to_end(&mut expected)
+        .unwrap();
+    assert_eq!(expected.len(), FAR_STORED + FAR_MATCHED + 2);
+
+    let mut decoder = Lzma2Decoder::new(FAR_DICTIONARY, FAR_HELD).unwrap();
+    let mut earlier = KeptSoFar {
+        kept: Vec::new(),
+        reads: 0,
+    };
+    let mut fed = 0;
+    let stop = loop {
+        let mut output = Vec::new();
+        let result = decoder
+            .decode_reading_back(&stream[fed..], &mut output, 64 * 1024, &mut earlier)
+            .unwrap();
+        fed += result.consumed;
+        earlier.kept.extend_from_slice(&output);
+        match result.stop {
+            Lzma2Stop::OutputFull => {}
+            ended => break ended,
+        }
+    };
+    assert_eq!(stop, Lzma2Stop::Ended);
+    assert_eq!(earlier.kept, expected);
+    assert!(earlier.reads > 0, "the match was beyond the history held");
+}
+
+struct MatchesKeptButNotSingleBytes(KeptSoFar);
+
+impl EarlierOutput for MatchesKeptButNotSingleBytes {
+    type Error = Infallible;
+
+    fn read(&mut self, position: u64, into: &mut [u8]) -> Result<EarlierRead, Infallible> {
+        if into.len() == 1 {
+            return Ok(EarlierRead::NotKept);
+        }
+        self.0.read(position, into)
+    }
+}
+
+#[test]
+fn a_literal_whose_match_byte_the_earlier_output_no_longer_keeps_outgrows_the_history() {
+    let stream = a_literal_after_a_far_match_and_an_uncompressed_chunk();
+    let mut decoder = Lzma2Decoder::new(FAR_DICTIONARY, FAR_HELD).unwrap();
+    let mut earlier = MatchesKeptButNotSingleBytes(KeptSoFar {
+        kept: Vec::new(),
+        reads: 0,
+    });
+    let mut fed = 0;
+    let stop = loop {
+        let mut output = Vec::new();
+        let result = decoder
+            .decode_reading_back(&stream[fed..], &mut output, 64 * 1024, &mut earlier)
+            .unwrap();
+        fed += result.consumed;
+        earlier.0.kept.extend_from_slice(&output);
+        match result.stop {
+            Lzma2Stop::OutputFull => {}
+            ended => break ended,
+        }
+    };
+    assert!(
+        earlier.0.reads > 0,
+        "the match was read from the earlier output"
+    );
+    assert_eq!(stop, Lzma2Stop::HistoryOutgrown);
 }
