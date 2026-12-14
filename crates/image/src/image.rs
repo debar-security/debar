@@ -208,6 +208,7 @@ pub struct Image<'m> {
     automata: CheckedAutomata<'m>,
     programs: Option<ProgramIndex<'m>>,
     type_reaches: Vec<TypeReach>,
+    type_magic: Option<TypeMagic<'m>>,
 }
 
 struct SectionFound {
@@ -290,9 +291,11 @@ impl<'m> Image<'m> {
             automata,
             programs: None,
             type_reaches: Vec::new(),
+            type_magic: None,
         };
         image.programs = image.indexed_programs()?;
         image.type_reaches = image.checked_type_recognition()?;
+        image.type_magic = image.checked_type_magic()?;
         Ok(image)
     }
 
@@ -537,11 +540,23 @@ impl<'m> Image<'m> {
             .map_err(ImageError::ObjectKindsMalformed)
     }
 
-    pub fn type_magic(&self) -> Result<Option<TypeMagic<'m>>, ImageError> {
-        self.optional_section_bytes(SectionKind::TypeMagic, 0)
+    pub const fn type_magic(&self) -> Result<Option<TypeMagic<'m>>, ImageError> {
+        Ok(self.type_magic)
+    }
+
+    fn checked_type_magic(&self) -> Result<Option<TypeMagic<'m>>, ImageError> {
+        let Some(magic) = self
+            .optional_section_bytes(SectionKind::TypeMagic, 0)
             .map(TypeMagic::read)
             .transpose()
-            .map_err(ImageError::TypeMagicMalformed)
+            .map_err(ImageError::TypeMagicMalformed)?
+        else {
+            return Ok(None);
+        };
+        magic
+            .check_every_rule()
+            .map_err(ImageError::TypeMagicMalformed)?;
+        Ok(Some(magic))
     }
 
     pub fn selection_filter(

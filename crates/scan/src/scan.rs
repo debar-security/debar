@@ -1530,6 +1530,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     ) -> Result<ModuleContext<'c>, ScanFailure>
     where
         'b: 'c,
+        'm: 'c,
     {
         let text_normalised_in_pieces_of = self
             .image
@@ -1577,7 +1578,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 Content::Extra => ContentBeingScanned::Extra,
             })
             .keeping_solid_blocks_within(self.solid_blocks_kept)
-            .watching_the_room_of(room);
+            .watching_the_room_of(room)
+            .typing_by(self.image.type_magic()?);
         if let Some(trust) = trust {
             context.judging_trust_with(Rc::clone(trust));
         }

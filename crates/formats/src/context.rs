@@ -1,7 +1,7 @@
 use std::fmt;
 use std::rc::Rc;
 
-use debar_image::{FoundBy, ObjectKind, SecondsSinceTheEpoch};
+use debar_image::{FoundBy, ObjectKind, SecondsSinceTheEpoch, TypeMagic};
 use debar_matching::{TrustingRules, WorkMeter};
 use debar_platform::input::ObjectBytes;
 
@@ -51,6 +51,7 @@ pub struct ModuleContext<'s> {
     no_place_beyond_the_reference: Option<Limit>,
     unproved_extra_content: UnprovedExtraContent,
     content_being_scanned: ContentBeingScanned,
+    type_magic: Option<TypeMagic<'s>>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -163,7 +164,19 @@ impl<'s> ModuleContext<'s> {
             no_place_beyond_the_reference: None,
             unproved_extra_content: UnprovedExtraContent::LeftOut,
             content_being_scanned: ContentBeingScanned::Required,
+            type_magic: None,
         }
+    }
+
+    #[must_use]
+    pub const fn typing_by(mut self, type_magic: Option<TypeMagic<'s>>) -> Self {
+        self.type_magic = type_magic;
+        self
+    }
+
+    #[must_use]
+    pub const fn type_magic(&self) -> Option<TypeMagic<'s>> {
+        self.type_magic
     }
 
     #[must_use]
