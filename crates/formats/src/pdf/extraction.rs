@@ -439,6 +439,15 @@ fn decoded_within_the_room(
     let mut decoding = window.decoding(filters, Reading::Again);
     let mut bytes = Vec::with_capacity(usize::try_from(length).unwrap_or(0));
     while decoding.pull(&mut bytes)? {}
+    let produced_again = ObjectBytes::length(bytes.as_slice());
+    if produced_again != length {
+        return Err(InputError::ChangedWhileScanned(
+            FileChange::ProducedAgainAtAnotherLength {
+                measured: length,
+                produced_again,
+            },
+        ));
+    }
     Ok(Some(bytes))
 }
 

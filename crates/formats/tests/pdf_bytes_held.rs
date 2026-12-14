@@ -685,3 +685,65 @@ fn pdf_of_one_object_stream_built_in_pieces(
     document.extend_from_slice(b"\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n");
     Ok(document)
 }
+
+fn object_stream_of_one_script(script_bytes: usize) -> (Vec<u8>, usize) {
+    let header = b"1000 0 ".to_vec();
+    let mut decoded = header.clone();
+    decoded.extend_from_slice(b"<< /S /JavaScript /JS (");
+    decoded.extend_from_slice(&script(0, script_bytes));
+    decoded.extend_from_slice(b") >>\n");
+    (decoded, header.len())
+}
+
+fn pdf_of_one_stored_object_stream_in_a_window_of(
+    script_bytes: usize,
+    window: usize,
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let (decoded, first) = object_stream_of_one_script(script_bytes);
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::none());
+    encoder.write_all(&decoded)?;
+    let mut data = encoder.finish()?;
+    if data.len() > window {
+        return Err("the stream fits its window".into());
+    }
+    data.resize(window, b' ');
+    let mut document = b"%PDF-1.5\n".to_vec();
+    write!(
+        &mut WriteBytes(&mut document),
+        "1 0 obj\n<< /Type/ObjStm /N 1 /First {first} /Filter [/FlateDecode] /Length {window:08}>>\nstream\n"
+    )?;
+    document.extend_from_slice(&data);
+    document.extend_from_slice(b"\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n");
+    Ok(document)
+}
+
+#[test]
+fn an_object_stream_decoded_shorter_when_held_fails_as_a_length_change() -> Outcome {
+    const MEASURED: usize = 64 * KIBIBYTE;
+    const DECODED_AGAIN: usize = 48 * KIBIBYTE;
+    let window = MEASURED.saturating_add(KIBIBYTE);
+    let first = pdf_of_one_stored_object_stream_in_a_window_of(MEASURED, window)?;
+    let again = pdf_of_one_stored_object_stream_in_a_window_of(DECODED_AGAIN, window)?;
+    let document = ChangedBeforeItIsReadAgain { first, again };
+    let held = ProducedBytesHeld::default();
+    let room = u64::try_from(96 * KIBIBYTE)?;
+    let object = Object::borrowed(&document, WorkMeter::unlimited());
+    let mut parts = PDF_DOCUMENTS.open(object, &mut context(room, &held))?;
+    let failure = loop {
+        match parts.next(&mut context(room, &held)) {
+            Ok(Some(_)) => {}
+            Ok(None) => break None,
+            Err(failure) => break Some(failure),
+        }
+    };
+
+    assert!(
+        matches!(
+            file_change(failure.as_ref()),
+            Some(FileChange::ProducedAgainAtAnotherLength { measured, produced_again })
+                if produced_again < measured
+        ),
+        "{failure:?}"
+    );
+    Ok(())
+}
