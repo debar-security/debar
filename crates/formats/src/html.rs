@@ -13,6 +13,7 @@ mod script_token_list;
 mod script_tokeniser;
 mod script_tokens;
 mod script_writer;
+mod style_watch;
 
 use std::rc::Rc;
 
@@ -560,6 +561,61 @@ mod tests {
         }
         files.pop();
         files
+    }
+
+    fn style_holds_a_data_uri(page: &[u8]) -> bool {
+        let mut chunks = PageInChunks::new(
+            Object::held(page.to_vec(), WorkMeter::unlimited()),
+            Output::new(),
+            Output::new(),
+            Output::new(),
+            None,
+        );
+        while chunks.normalise_a_chunk(Reread::No).unwrap() {}
+        chunks.style_holds_a_data_uri()
+    }
+
+    #[test]
+    fn a_page_whose_style_may_hold_a_data_uri_in_any_spelling_is_noticed() {
+        let mut across_chunks = b"<html><style>p { background: url(".to_vec();
+        across_chunks.resize(8187, b'a');
+        across_chunks.extend_from_slice(b" \\64\r\nata:image/png;base64,QUJD) }</style>");
+        let pages: [&[u8]; 10] = [
+            b"<html><style>p { background: url(data:image/png;base64,QUJD) }</style>",
+            b"<html><STYLE media=all>p { background: url(DATA:image/png;base64,QUJD) }</STYLE>",
+            b"<html><style>p { background: url(\\64\rata:image/png;base64,QUJD) }</style>",
+            b"<html><style>p { background: url(\\64\nata:image/png;base64,QUJD) }</style>",
+            b"<html><svg><style>p { fill: url(&#100;ata:image/png;base64,QUJD) }</style></svg>",
+            b"<html><style>p { } </script> p { background: url(x) }</style>",
+            b"<html><style><![CDATA[ p > a { } </style> ]]> p { }</style>",
+            b"<html><svg:style>p { }</svg:style>",
+            b"<html><style>\\64 ata:image/png;base64,QUJD</style>",
+            &across_chunks,
+        ];
+        for page in pages {
+            assert!(
+                style_holds_a_data_uri(page),
+                "{}",
+                String::from_utf8_lossy(page)
+            );
+        }
+    }
+
+    #[test]
+    fn a_page_whose_style_holds_no_data_uri_is_not_noticed() {
+        let pages: [&[u8]; 4] = [
+            b"<html><style>p { background: url(image.png) }</style><p>data: none</p>",
+            b"<html><style><!-- p { color: red } --></style>\n<link rel=x>",
+            b"<html><style>/*<![CDATA[*/ p { content: \"\\201C\" } /*]]>*/</style>&amp;",
+            b"<html><style>p { }</style><script>var x = 'data:';</script>",
+        ];
+        for page in pages {
+            assert!(
+                !style_holds_a_data_uri(page),
+                "{}",
+                String::from_utf8_lossy(page)
+            );
+        }
     }
 
     #[test]

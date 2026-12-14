@@ -1,6 +1,7 @@
 use crate::html::data_uri_files::DataUriFiles;
 use crate::html::entities::named_entity_value;
 use crate::html::output::Output;
+use crate::html::style_watch::StyleWatch;
 
 const MOST_NAME_BYTES: usize = 1024;
 const MOST_VALUE_BYTES: usize = 1024;
@@ -16,7 +17,7 @@ const ENTITY_VALUE_MASK: u64 = 0xffff;
 const DATA_URI_START: &[u8] = b"data:";
 const QUOTED_DATA_URI_START: &[u8] = b"\"data:";
 const MOST_MEDIA_TYPE_BYTES: usize = 1024;
-const STYLE_DATA_URI_MARK: &[u8] = b"data:";
+const PREFIXED_STYLE_ELEMENT_NAME: &[u8] = b":style";
 const ENCODED_SCRIPT_LANGUAGES: [(&[u8], &[u8]); 2] = [
     (b"jscript.encode", b"javascript"),
     (b"vbscript.encode", b"vbscript"),
@@ -208,26 +209,6 @@ enum PlaceInTheChunk {
     Within,
 }
 
-#[derive(Default)]
-struct StyleWatch {
-    mark_matched: usize,
-    holds_a_data_uri: bool,
-}
-
-impl StyleWatch {
-    fn watch(&mut self, byte: u8) {
-        self.mark_matched = if STYLE_DATA_URI_MARK.get(self.mark_matched) == Some(&byte) {
-            self.mark_matched.saturating_add(1)
-        } else {
-            usize::from(STYLE_DATA_URI_MARK.first() == Some(&byte))
-        };
-        if self.mark_matched == STYLE_DATA_URI_MARK.len() {
-            self.holds_a_data_uri = true;
-            self.mark_matched = 0;
-        }
-    }
-}
-
 impl PageNormaliser {
     pub fn new(without_comments: Output, without_tags: Output) -> Self {
         Self {
@@ -256,7 +237,7 @@ impl PageNormaliser {
     }
 
     pub const fn style_holds_a_data_uri(&self) -> bool {
-        self.style.holds_a_data_uri
+        self.style.holds_a_data_uri()
     }
 
     pub const fn start_a_chunk(&mut self) {
@@ -294,11 +275,11 @@ impl PageNormaliser {
         )
     }
 
-    fn watch_the_style(&mut self, byte: u8) {
+    pub fn watch_the_style(&mut self, bytes: &[u8]) {
         if self.element == Element::Style {
-            self.style.watch(byte);
-        } else {
-            self.style.mark_matched = 0;
+            for &byte in bytes {
+                self.style.watch(byte);
+            }
         }
     }
 
@@ -360,14 +341,12 @@ impl PageNormaliser {
             } else if !is_whitespace(byte) {
                 break;
             }
-            self.watch_the_style(byte);
             consumed = consumed.saturating_add(1);
         }
         consumed
     }
 
     pub fn normalise_byte(&mut self, byte: u8) {
-        self.watch_the_style(byte);
         while let Step::Again = self.step(byte) {}
         self.place_in_the_chunk = PlaceInTheChunk::Within;
     }
@@ -744,19 +723,31 @@ impl PageNormaliser {
 
     fn act_on_the_tag(&mut self) {
         match self.tag.name.as_slice() {
-            b"/script" => self.element = Element::None,
-            b"/style" if self.element == Element::Style => self.element = Element::None,
+            b"/script" => self.leave_the_element_for(Element::None),
+            b"/style" if self.element == Element::Style => {
+                self.style.leave();
+                self.element = Element::None;
+            }
             b"script" => {
-                self.element = Element::Script;
+                self.leave_the_element_for(Element::Script);
                 self.script_text_awaited = true;
                 self.script_edges.opened = true;
                 self.rewrite_an_encoded_script_tag();
             }
             b"style" => self.element = Element::Style,
+            name if name.ends_with(PREFIXED_STYLE_ELEMENT_NAME) => self.style.hold(),
             b"a" => self.write_link_without_tags(b"href"),
             b"img" => self.write_link_without_tags(b"src"),
             _ => {}
         }
+    }
+
+    fn leave_the_element_for(&mut self, next: Element) {
+        if self.element == Element::Style {
+            self.style.hold();
+            self.style.leave();
+        }
+        self.element = next;
     }
 
     fn write_link_without_tags(&mut self, argument: &[u8]) {

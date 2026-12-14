@@ -563,18 +563,22 @@ Content-transfer-encoding: base64\n\nSGVsbG8gZGF0YQ==",
         "{REQUIREMENT}"
     );
 
-    let in_a_style = native_result(
-        &directory,
-        &compiled.image,
-        NATIVE_EVERY_MATCH,
+    let styles: [&[u8]; 4] = [
         b"<html><style>p { background: url(data:image/png;base64,QUJD) }</style>clean</html>",
-    );
-    assert_eq!(
-        (in_a_style.verdict, in_a_style.not_scanned),
-        (
-            Value::from("incomplete"),
-            vec![Value::from("web-page-style-data-uri")]
-        ),
-        "{REQUIREMENT}"
-    );
+        b"<html><style>p { background: url(DATA:image/png;base64,QUJD) }</style>clean</html>",
+        b"<html><style>p { background: url(\\64 ata:image/png;base64,QUJD) }</style>clean</html>",
+        b"<html><svg><style>p { fill: url(&#100;ata:image/png;base64,QUJD) }</style></svg></html>",
+    ];
+    for style in styles {
+        let in_a_style = native_result(&directory, &compiled.image, NATIVE_EVERY_MATCH, style);
+        assert_eq!(
+            (in_a_style.verdict, in_a_style.not_scanned),
+            (
+                Value::from("incomplete"),
+                vec![Value::from("web-page-style-data-uri")]
+            ),
+            "{REQUIREMENT}: {}",
+            String::from_utf8_lossy(style)
+        );
+    }
 }

@@ -102,11 +102,15 @@ impl<'o> PageInChunks<'o> {
             .take_while(|&&byte| is_whitespace(byte))
             .count();
         let mut at = leading_whitespace;
+        self.normaliser
+            .watch_the_style(self.chunk.get(..at).unwrap_or_default());
         self.normaliser.start_a_chunk();
         while let Some(&byte) = self.chunk.get(at) {
             let rest = self.chunk.get(at..).unwrap_or_default();
             let plain_text = self.normaliser.normalise_plain_text(rest);
             if plain_text > 0 {
+                self.normaliser
+                    .watch_the_style(rest.get(..plain_text).unwrap_or_default());
                 let edges = self.normaliser.take_script_edges();
                 self.follow_script_edges(edges, at, &mut script_text_from);
                 at = at.saturating_add(plain_text);
@@ -121,6 +125,7 @@ impl<'o> PageInChunks<'o> {
                     _ => self.normaliser.normalise_byte(byte),
                 }
             }
+            self.normaliser.watch_the_style(&[byte]);
             let edges = self.normaliser.take_script_edges();
             self.follow_script_edges(edges, at, &mut script_text_from);
             at = at.saturating_add(1);
