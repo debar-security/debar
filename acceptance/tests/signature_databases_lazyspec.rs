@@ -780,8 +780,8 @@ fn the_compilers_account_names_every_compiled_signature_program_runnable_inert_o
     const REQUIREMENT: &str = "The Compiler's Account Names Every Compiled Signature Program Runnable, Inert, Or Says What It Waits For";
     let compiled = official_image().unwrap();
     let report = &compiled.account["signature_programs"];
-    assert_eq!(report["runnable"], 65, "{REQUIREMENT}");
-    assert_eq!(report["not_yet_runnable"], 15, "{REQUIREMENT}");
+    assert_eq!(report["runnable"], 68, "{REQUIREMENT}");
+    assert_eq!(report["not_yet_runnable"], 12, "{REQUIREMENT}");
     assert_eq!(report["inert"], 2, "{REQUIREMENT}");
     let programs = report["programs"].as_array().unwrap();
     assert_eq!(programs.len(), 82, "{REQUIREMENT}");
@@ -825,14 +825,16 @@ fn the_compilers_account_names_every_compiled_signature_program_runnable_inert_o
     };
     assert_eq!(
         awaits("3986321.cbc"),
-        ["host call: disasm_x86", "executable facts"],
+        ["host call: disasm_x86"],
         "{REQUIREMENT}"
     );
-    assert_eq!(
-        awaits("5999936.cbc"),
-        ["host call: malloc", "host call: memstr"],
-        "{REQUIREMENT}"
-    );
+    for runnable in ["4306157.cbc", "5999914.cbc", "5999936.cbc"] {
+        assert_eq!(
+            state_of(runnable)["state"],
+            "runnable",
+            "{REQUIREMENT}: {runnable}"
+        );
+    }
 }
 
 fn program_number(value: u64) -> String {

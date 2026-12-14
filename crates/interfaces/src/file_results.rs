@@ -621,6 +621,7 @@ fn setting_bounding(limit: Limit) -> Option<String> {
         Limit::HeldTypeFinds => SettingId::HeldTypeFinds,
         Limit::ProgramWork => SettingId::ProgramWork,
         Limit::ProgramState => SettingId::ProgramState,
+        Limit::ProgramBuffers => SettingId::ProgramBuffers,
         Limit::PictureMemory => SettingId::PictureMemory,
         Limit::LargestDecodedFolder
         | Limit::UndecodedCompression
@@ -694,7 +695,9 @@ fn failed_in_the_store(
         }
         (None, StoreFault::SpillUnreadable(_)) => FileErrorKind::SpillUnreadable,
         (None, StoreFault::BoundExceeded { .. }) => FileErrorKind::StoreBoundExceeded,
-        (None, StoreFault::ProducedWhileProducing) => FileErrorKind::ScanFailed,
+        (None, StoreFault::ProducedWhileProducing | StoreFault::BufferNotHeld) => {
+            FileErrorKind::ScanFailed
+        }
     };
     FileResult::Failed {
         path,

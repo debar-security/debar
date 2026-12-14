@@ -7,8 +7,8 @@ use std::path::PathBuf;
 
 use debar_platform::spill::{
     CHUNK_BYTES, ChunkPlace, KeyPages, KeyPagesError, OpeningError, PAGE_BYTES, PAGES_PER_CHUNK,
-    PageInChunk, SLOT_BYTES, SLOTS_PER_STEP, STEP_BYTES, SealedSlot, SealingError, Shortage,
-    SpillSetupError, SpilledContent,
+    PageInChunk, SLOT_BYTES, SLOTS_PER_STEP, STEP_BYTES, SealedSlot, SealingError, Shortage, Slot,
+    Spill, SpillReadError, SpillSetupError, SpilledContent,
 };
 
 const PLACE: ChunkPlace = ChunkPlace {
@@ -131,4 +131,52 @@ fn a_spill_refused_for_want_of_locked_memory_descriptors_or_keys_is_a_shortage_a
         .shortage(),
         Some(Shortage::SpillKeys)
     );
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Miri cannot lock memory or read /proc")]
+fn a_page_sealed_again_in_its_place_opens_only_under_its_last_seal_and_leaves_its_neighbours_whole()
+{
+    let directory = std::env::temp_dir()
+        .join(format!("debar-spill-page-tests-{}", std::process::id()))
+        .join("sealed-again");
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).unwrap();
+    let spill = Spill::in_directory(&directory, NonZeroUsize::MIN);
+    spill.set_up().unwrap();
+    let mut file = spill.file_for_a_scan().unwrap();
+    let place = ChunkPlace {
+        content: SpilledContent::ProgramBuffers,
+        chunk: 3,
+    };
+    let (first, second) = (PageInChunk::new(0).unwrap(), PageInChunk::new(5).unwrap());
+    let first_seal = file
+        .seal_page(Slot(0), place, first, &[1; PAGE_BYTES])
+        .unwrap();
+    let neighbour_seal = file
+        .seal_page(Slot(0), place, second, &[2; PAGE_BYTES])
+        .unwrap();
+    let sealed_again = file
+        .seal_page(Slot(0), place, first, &[3; PAGE_BYTES])
+        .unwrap();
+
+    let mut opened = [0; PAGE_BYTES];
+    file.open_page(Slot(0), place, sealed_again, first, &mut opened)
+        .unwrap();
+    assert_eq!(opened, [3; PAGE_BYTES]);
+    assert!(matches!(
+        file.open_page(Slot(0), place, first_seal, first, &mut opened),
+        Err(SpillReadError::NotOpened(OpeningError::DoesNotOpen { .. }))
+    ));
+    file.open_page(Slot(0), place, neighbour_seal, second, &mut opened)
+        .unwrap();
+    assert_eq!(opened, [2; PAGE_BYTES]);
+    let stack = ChunkPlace {
+        content: SpilledContent::Stack,
+        chunk: 3,
+    };
+    assert!(matches!(
+        file.open_page(Slot(0), stack, neighbour_seal, second, &mut opened),
+        Err(SpillReadError::NotOpened(OpeningError::DoesNotOpen { .. }))
+    ));
 }
