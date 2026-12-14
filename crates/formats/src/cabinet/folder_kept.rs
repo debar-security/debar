@@ -54,7 +54,7 @@ impl FolderKept {
             let only = windows.pop()?;
             return Some(Rc::new(only));
         }
-        Some(Rc::new(JoinedWindows { windows, length }))
+        Some(Rc::new(JoinedWindows::of(windows)))
     }
 }
 
@@ -66,10 +66,27 @@ impl Stretch {
 
 struct JoinedWindows {
     windows: Vec<KeptWindow>,
+    ends: Vec<u64>,
     length: u64,
 }
 
 impl JoinedWindows {
+    fn of(windows: Vec<KeptWindow>) -> Self {
+        let ends: Vec<u64> = windows
+            .iter()
+            .scan(0u64, |end, window| {
+                *end = end.saturating_add(window.length());
+                Some(*end)
+            })
+            .collect();
+        let length = ends.last().copied().unwrap_or(0);
+        Self {
+            windows,
+            ends,
+            length,
+        }
+    }
+
     fn each_part(
         &self,
         offset: u64,
@@ -87,27 +104,33 @@ impl JoinedWindows {
                 length: self.length,
             });
         }
-        let mut window_start = 0u64;
+        let first = self.ends.partition_point(|end| *end <= offset);
+        let mut window_start = first
+            .checked_sub(1)
+            .and_then(|before| self.ends.get(before))
+            .copied()
+            .unwrap_or(0);
         let mut at = offset;
         let mut filled = 0usize;
-        for window in &self.windows {
-            let window_end = window_start.saturating_add(window.length());
+        let windows = self.windows.get(first..).unwrap_or_default();
+        for (window, window_end) in windows
+            .iter()
+            .zip(self.ends.get(first..).unwrap_or_default())
+        {
             if filled == into.len() {
                 break;
             }
-            if at < window_end {
-                let within = at.saturating_sub(window_start);
-                let taken = usize::try_from(window_end.saturating_sub(at))
-                    .unwrap_or(usize::MAX)
-                    .min(into.len().saturating_sub(filled));
-                let part = into
-                    .get_mut(filled..filled.saturating_add(taken))
-                    .unwrap_or_default();
-                read(window, within, part)?;
-                filled = filled.saturating_add(taken);
-                at = at.saturating_add(u64::try_from(taken).unwrap_or(u64::MAX));
-            }
-            window_start = window_end;
+            let within = at.saturating_sub(window_start);
+            let taken = usize::try_from(window_end.saturating_sub(at))
+                .unwrap_or(usize::MAX)
+                .min(into.len().saturating_sub(filled));
+            let part = into
+                .get_mut(filled..filled.saturating_add(taken))
+                .unwrap_or_default();
+            read(window, within, part)?;
+            filled = filled.saturating_add(taken);
+            at = at.saturating_add(u64::try_from(taken).unwrap_or(u64::MAX));
+            window_start = *window_end;
         }
         Ok(())
     }
@@ -173,5 +196,26 @@ mod tests {
         within.read_at(0, &mut last).unwrap();
         assert_eq!(&last, b"6789");
         assert!(kept.window(8, 3).is_none());
+    }
+
+    #[test]
+    fn a_read_far_into_many_kept_units_starts_at_the_unit_holding_it() {
+        const UNITS: u8 = 200;
+        let mut kept = FolderKept::default();
+        for unit_number in 0..UNITS {
+            kept.extended_by(unit(&[unit_number, unit_number]));
+        }
+        let across = kept.window(1, u64::from(UNITS) * 2 - 1).unwrap();
+
+        let mut last_three = [0u8; 3];
+        across.read_at(394, &mut last_three).unwrap();
+        assert_eq!(last_three, [197, 198, 198]);
+        let mut spanning = [0u8; 4];
+        across.read_again_at(200, &mut spanning).unwrap();
+        assert_eq!(spanning, [100, 101, 101, 102]);
+        let mut first = [0u8; 1];
+        across.read_at(0, &mut first).unwrap();
+        assert_eq!(first, [0]);
+        assert!(across.read_at(397, &mut last_three).is_err());
     }
 }
