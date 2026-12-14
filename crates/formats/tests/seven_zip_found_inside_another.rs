@@ -84,10 +84,10 @@ fn a_zeroed_start_header_whose_header_recovered_from_the_end_is_past_the_decoder
     Ok(())
 }
 
-#[test]
-fn a_start_header_failing_its_check_before_a_next_header_past_the_decoder_history_names_nothing()
--> Result<(), ModuleError> {
-    let next_header_length = LARGEST_DECODER_HISTORY.saturating_add(1);
+fn bare_signature_with_a_start_header_failing_its_check(
+    next_header_length: u64,
+    bytes_after_the_start_header: u64,
+) -> Vec<u8> {
     let mut archive = SIGNATURE_AND_VERSION.to_vec();
     archive.extend_from_slice(&[0xff; 4]);
     archive.extend_from_slice(&0u64.to_le_bytes());
@@ -96,11 +96,35 @@ fn a_start_header_failing_its_check_before_a_next_header_past_the_decoder_histor
     archive.resize(
         archive
             .len()
-            .saturating_add(usize::try_from(next_header_length).unwrap_or(0)),
+            .saturating_add(usize::try_from(bytes_after_the_start_header).unwrap_or(0)),
         0xaa,
     );
+    archive
+}
 
-    let reached = limits_reached_opening(archive)?;
+#[test]
+fn a_start_header_failing_its_check_before_a_next_header_within_it_past_the_decoder_history_names_the_decoder_limit()
+-> Result<(), ModuleError> {
+    let next_header_length = LARGEST_DECODER_HISTORY.saturating_add(1);
+
+    let reached = limits_reached_opening(bare_signature_with_a_start_header_failing_its_check(
+        next_header_length,
+        next_header_length,
+    ))?;
+
+    assert_eq!(reached, [Reached::Silently(Limit::LargestDecoderHistory)]);
+    Ok(())
+}
+
+#[test]
+fn a_start_header_failing_its_check_before_a_next_header_past_the_end_names_nothing()
+-> Result<(), ModuleError> {
+    let next_header_length = LARGEST_DECODER_HISTORY.saturating_add(1);
+
+    let reached = limits_reached_opening(bare_signature_with_a_start_header_failing_its_check(
+        next_header_length,
+        next_header_length.saturating_sub(1),
+    ))?;
 
     assert_eq!(reached, []);
     Ok(())

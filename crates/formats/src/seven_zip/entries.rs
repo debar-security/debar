@@ -174,11 +174,11 @@ impl Entries<'_> {
                 }));
             }
             Opened::Nothing => {}
-            Opened::Damaged { .. } | Opened::UncheckedHeaderBeyondTheDecoderLimit
+            Opened::Damaged { .. }
                 if context.found_inside_another() && !start_header_holds(&self.object)? => {}
             Opened::Damaged { at } => return Err(ModuleError::Damaged { at }),
             Opened::Encrypted => self.pending.push_back(encrypted_fact()),
-            Opened::UncheckedHeaderBeyondTheDecoderLimit | Opened::HeaderBeyondTheDecoderLimit => {
+            Opened::HeaderBeyondTheDecoderLimit => {
                 context.reached_silently(Limit::LargestDecoderHistory);
             }
         }

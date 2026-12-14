@@ -26,7 +26,6 @@ pub enum Opened {
     Nothing,
     Damaged { at: u64 },
     Encrypted,
-    UncheckedHeaderBeyondTheDecoderLimit,
     HeaderBeyondTheDecoderLimit,
 }
 
@@ -40,13 +39,6 @@ struct NextHeader {
     offset: u64,
     length: u64,
     check: u32,
-    named_by: NamedBy,
-}
-
-#[derive(Clone, Copy)]
-enum NamedBy {
-    TheStartHeader,
-    RecoveryFromTheEnd,
 }
 
 pub fn opened(archive: &Object<'_>, largest_history: u64) -> Result<Opened, InputError> {
@@ -66,10 +58,7 @@ pub fn opened(archive: &Object<'_>, largest_history: u64) -> Result<Opened, Inpu
         return Ok(Opened::Damaged { at: header_at });
     }
     if next.length > largest_history {
-        return Ok(match next.named_by {
-            NamedBy::TheStartHeader => Opened::UncheckedHeaderBeyondTheDecoderLimit,
-            NamedBy::RecoveryFromTheEnd => Opened::HeaderBeyondTheDecoderLimit,
-        });
+        return Ok(Opened::HeaderBeyondTheDecoderLimit);
     }
     let mut header = vec![0u8; usize::try_from(next.length).unwrap_or(0)];
     archive.read_at(header_at, &mut header)?;
@@ -154,7 +143,6 @@ fn next_header(archive: &Object<'_>) -> Result<Option<NextHeader>, InputError> {
         offset: field(12, 8),
         length: field(20, 8),
         check: u32::try_from(field(28, 4)).unwrap_or(0),
-        named_by: NamedBy::TheStartHeader,
     };
     if field(8, 4) == 0 && next.offset == 0 && next.length == 0 && next.check == 0 {
         return recovered_from_the_end(archive);
@@ -183,7 +171,6 @@ fn recovered_from_the_end(archive: &Object<'_>) -> Result<Option<NextHeader>, In
             .saturating_sub(START_HEADER_BYTES),
         length: header.length(),
         check: crc32(header),
-        named_by: NamedBy::RecoveryFromTheEnd,
     }))
 }
 

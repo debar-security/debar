@@ -1891,6 +1891,7 @@ const SEVEN_ZIP_SIGNATURE_AND_VERSION: &[u8] = b"7z\xbc\xaf\x27\x1c\x00\x04";
 const BZIP2_END_BYTES: usize = 6;
 const NEXT_HEADER_PAST_THE_DECODER_HISTORY: u64 = (64 << 20) + 1;
 const START_HEADER_CHECK_THAT_FAILS: [u8; 4] = [0; 4];
+const TEXT_SHORT_OF_THE_NEXT_HEADER_BYTES: usize = 1024;
 
 struct DamagedAndWhole {
     name: &'static str,
@@ -2033,18 +2034,24 @@ fn damaged_and_whole_files() -> Checked<Vec<DamagedAndWhole>> {
     ])
 }
 
-fn text_carrying_a_7z_signature_whose_start_header_fails_its_check_before_a_next_header_past_the_decoder_history()
--> Checked<Vec<u8>> {
-    let next_header_length = usize::try_from(NEXT_HEADER_PAST_THE_DECODER_HISTORY)?;
+fn text_carrying_a_7z_signature_whose_start_header_fails_its_check(
+    next_header_length: u64,
+    bytes_after_the_start_header: usize,
+) -> Vec<u8> {
     let mut text = b"plain text before ".to_vec();
     text.extend_from_slice(SEVEN_ZIP_SIGNATURE_AND_VERSION);
     text.extend_from_slice(&START_HEADER_CHECK_THAT_FAILS);
     text.extend_from_slice(&0u64.to_le_bytes());
-    text.extend_from_slice(&NEXT_HEADER_PAST_THE_DECODER_HISTORY.to_le_bytes());
+    text.extend_from_slice(&next_header_length.to_le_bytes());
     text.extend_from_slice(&[0u8; 4]);
-    text.extend(b"plain text ".iter().cycle().take(next_header_length));
+    text.extend(
+        b"plain text "
+            .iter()
+            .cycle()
+            .take(bytes_after_the_start_header),
+    );
     text.extend_from_slice(&clean_contents());
-    Ok(text)
+    text
 }
 
 fn alone_and_inside_a_zip(name: &str, contents: &[u8]) -> [(String, Vec<u8>); 2] {
@@ -2073,11 +2080,25 @@ fn a_file_whose_structure_is_damaged_where_debar_reads_it_is_incomplete_naming_d
         ));
     }
     whole.push((
-        "text-carrying-a-7z-signature-whose-start-header-fails-its-check-before-a-next-header-past-the-decoder-history".to_owned(),
-        text_carrying_a_7z_signature_whose_start_header_fails_its_check_before_a_next_header_past_the_decoder_history()?,
+        "text-carrying-a-7z-signature-whose-start-header-fails-its-check-before-a-next-header-past-the-end".to_owned(),
+        text_carrying_a_7z_signature_whose_start_header_fails_its_check(
+            NEXT_HEADER_PAST_THE_DECODER_HISTORY,
+            TEXT_SHORT_OF_THE_NEXT_HEADER_BYTES,
+        ),
     ));
+    let past_the_decoder_history = (
+        "text-carrying-a-7z-signature-whose-start-header-fails-its-check-before-a-next-header-past-the-decoder-history".to_owned(),
+        text_carrying_a_7z_signature_whose_start_header_fails_its_check(
+            NEXT_HEADER_PAST_THE_DECODER_HISTORY,
+            usize::try_from(NEXT_HEADER_PAST_THE_DECODER_HISTORY)?,
+        ),
+    );
     let mut command = debar_scan(&official.image)?;
-    for (name, contents) in damaged.iter().chain(&whole) {
+    for (name, contents) in damaged
+        .iter()
+        .chain(&whole)
+        .chain([&past_the_decoder_history])
+    {
         let path = files.join(name);
         write_file(&path, contents)?;
         command.arg(&path);
@@ -2110,5 +2131,17 @@ fn a_file_whose_structure_is_damaged_where_debar_reads_it_is_incomplete_naming_d
             "{REQUIREMENT}: {name}: {record}"
         );
     }
+    let (name, _) = &past_the_decoder_history;
+    let record = record_for(&records, &files.join(name))?;
+    assert_eq!(
+        record["verdict"], "incomplete",
+        "{REQUIREMENT}: {name}: {record}"
+    );
+    assert!(
+        findings(record)?
+            .iter()
+            .any(|(limit, _)| limit == "decoder"),
+        "{REQUIREMENT}: {name}: {record}"
+    );
     Ok(())
 }
