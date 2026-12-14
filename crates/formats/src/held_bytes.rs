@@ -143,6 +143,16 @@ impl Pieces {
     }
 
     #[must_use]
+    pub fn capacity_with(&self, more: u64) -> u64 {
+        let piece = widened(PIECE_BYTES);
+        self.length
+            .saturating_add(more)
+            .div_ceil(piece)
+            .saturating_mul(piece)
+            .max(self.capacity())
+    }
+
+    #[must_use]
     pub fn into_contiguous(mut self) -> Vec<u8> {
         let mut whole = Vec::with_capacity(usize::try_from(self.length).unwrap_or(0));
         while let Some(piece) = self.pieces.pop_front() {
