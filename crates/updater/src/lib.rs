@@ -5,8 +5,10 @@ mod database_set;
 mod generations;
 mod image_path_binding;
 mod image_path_refusal;
+mod mirror_intake;
 mod publication;
 mod random_names;
+mod retry_later;
 mod staging;
 mod update_error;
 
@@ -25,11 +27,14 @@ use debar_platform::filesystem::{
 pub use compiler_child::{CompileConfinement, CompileFailure};
 pub use database_set::{DatabaseRecord, SignedTime};
 pub use image_path_refusal::ImagePathRefusal;
+pub use mirror_intake::{MirrorFailure, MirrorSettings};
+pub use retry_later::MirrorWait;
 pub use update_error::UpdateError;
 
 use crate::database_set::{DatabaseSet, MinimumVersions, refuse_a_stale_set};
 use crate::generations::{BuildingGeneration, Generations};
 use crate::image_path_binding::ImagePathBinding;
+use crate::mirror_intake::{MirrorIntake, PreparedMirrors};
 use crate::publication::{IMAGE_LOCK_NAME, PUBLISHERS_OWN_PREFIX, PublicationRefused};
 use crate::staging::Staging;
 
@@ -46,8 +51,11 @@ pub struct UpdateSettings {
     pub compile_time: Duration,
     pub download_size: u64,
     pub download_time: Duration,
+    pub disk_space: u64,
     pub image_size: u64,
     pub keep_previous: u64,
+    pub shared_image_folder: bool,
+    pub keep_replaced_images_for: Option<Duration>,
     pub confinement_required: bool,
     pub program_proof_values: u64,
     pub program_proof_steps: u64,
@@ -69,6 +77,7 @@ pub enum AfterPublishing {
     NotRecordedAsPublished(Box<UpdateError>),
     EarlierGenerationsNotRemoved(Box<UpdateError>),
     ImagePathNotRecorded(Box<UpdateError>),
+    MirrorPassedOver(MirrorFailure),
 }
 
 impl fmt::Display for AfterPublishing {
@@ -88,7 +97,11 @@ impl fmt::Display for AfterPublishing {
             ),
             Self::EarlierGenerationsNotRemoved(error) => write!(
                 formatter,
-                "the generations past update.keep-previous could not be removed: {error}"
+                "the generations update.keep-previous and update.keep-replaced-images-for no longer keep could not be removed: {error}"
+            ),
+            Self::MirrorPassedOver(failure) => write!(
+                formatter,
+                "a mirror failed and was passed over for the next: {failure}"
             ),
             Self::StagingNotRemoved(error) => {
                 write!(
@@ -109,6 +122,12 @@ pub enum UpdateOutcome {
     },
     NothingNew {
         databases: Vec<DatabaseRecord>,
+        warnings: Vec<AfterPublishing>,
+    },
+    Waiting {
+        waits: Vec<MirrorWait>,
+        databases: Vec<DatabaseRecord>,
+        newest_signature_age: Option<Duration>,
     },
 }
 
@@ -120,14 +139,31 @@ pub enum UnaccountedImage {
     Replace,
 }
 
-pub fn update_from_folder(
+#[derive(Debug, Clone, Copy)]
+pub enum Source<'a> {
+    Folder(&'a Path),
+    Mirrors(&'a MirrorSettings),
+}
+
+enum PreparedSource<'a> {
+    Folder(&'a Path),
+    Mirrors(PreparedMirrors<'a>),
+}
+
+pub fn update_from(
     settings: &UpdateSettings,
-    source: &Path,
+    source: Source<'_>,
     unaccounted: UnaccountedImage,
     check_image_as_a_scanner_would: ImageCheck<'_>,
 ) -> Result<UpdateOutcome, UpdateError> {
     refuse_an_image_named_like_the_publishers_own_files(settings)?;
     let image_folder = refuse_unsafe_folders(settings)?;
+    let source = match source {
+        Source::Folder(folder) => PreparedSource::Folder(folder),
+        Source::Mirrors(mirrors) => {
+            PreparedSource::Mirrors(PreparedMirrors::prepare(mirrors, &settings.directory)?)
+        }
+    };
     publication::refuse_a_folder_too_long_to_record(
         &settings.image_path,
         &real_path_of(&image_folder).map_err(UpdateError::Filesystem)?,
@@ -146,17 +182,14 @@ pub fn update_from_folder(
         generations.record_as_published(current.name())?;
         binding.record().map_err(UpdateError::Filesystem)?;
         sync_folder(&image_folder).map_err(UpdateError::Filesystem)?;
-        generations.keep_the_current_and_the_previous(
-            current.name(),
-            None,
-            settings.keep_previous,
-        )?;
+        let now = time_since_the_epoch().map_err(UpdateError::Clock)?;
+        generations.remove_those_no_longer_kept(current.name(), None, settings, now)?;
     }
     refuse_an_image_no_generation_accounts_for(settings, current.as_ref(), unaccounted)?;
     let staging = Staging::start(generations.root())?;
     let outcome = update_through(
         settings,
-        source,
+        &source,
         &generations,
         current.as_ref(),
         &staging,
@@ -169,7 +202,7 @@ pub fn update_from_folder(
             error: Box::new(error),
             removal,
         }),
-        (Ok(UpdateOutcome::NothingNew { .. }), Err(removal)) => {
+        (Ok(UpdateOutcome::NothingNew { .. } | UpdateOutcome::Waiting { .. }), Err(removal)) => {
             Err(UpdateError::Filesystem(removal))
         }
         (Ok(UpdateOutcome::Published(publication)), Err(removal)) => {
@@ -196,29 +229,34 @@ pub fn update_from_folder(
 
 fn update_through(
     settings: &UpdateSettings,
-    source: &Path,
+    source: &PreparedSource<'_>,
     generations: &Generations,
     current: Option<&generations::Generation>,
     staging: &Staging,
     binding: &mut ImagePathBinding,
     check_image_as_a_scanner_would: ImageCheck<'_>,
 ) -> Result<UpdateOutcome, UpdateError> {
-    staging.receive(source, settings)?;
-    let taken = staging.verify()?;
+    let (set, passed_over) = match take_from(source, settings, current, staging)? {
+        MirrorIntake::Accepted {
+            accepted,
+            passed_over,
+        } => (accepted, passed_over),
+        MirrorIntake::Waiting(waiting) => return waiting_outcome(waiting, settings, current),
+    };
     let own_databases = generations::OwnDatabases::read(settings)?;
-    let minimum_versions = MinimumVersions::from_settings(&settings.minimum_versions);
-    let set = DatabaseSet::from_current_and_taken(current, taken, &minimum_versions, settings)?;
     let own_unchanged = match current {
         Some(current) => current.own_databases_match(&own_databases)?,
         None => false,
     };
-    let now = time_since_the_epoch().map_err(UpdateError::Clock)?;
-    refuse_a_stale_set(&set, settings.max_age, now)?;
     let unreadable = current
         .and_then(|current| why_this_scanner_cannot_read(current, check_image_as_a_scanner_would));
     if !set.takes_anything() && own_unchanged && unreadable.is_none() {
         return Ok(UpdateOutcome::NothingNew {
             databases: set.records(),
+            warnings: passed_over
+                .into_iter()
+                .map(AfterPublishing::MirrorPassedOver)
+                .collect(),
         });
     }
     refuse_without_room_to_compile(settings, own_databases.bytes())?;
@@ -234,8 +272,12 @@ fn update_through(
     if let Err(error) = binding.record_as_pending() {
         return Err(finished.discard(UpdateError::Filesystem(error)));
     }
-    let mut warnings = match publication::publish(generations, &finished, &settings.image_path) {
-        Ok(warnings) => warnings,
+    let mut warnings: Vec<AfterPublishing> = passed_over
+        .into_iter()
+        .map(AfterPublishing::MirrorPassedOver)
+        .collect();
+    match publication::publish(generations, &finished, &settings.image_path) {
+        Ok(after) => warnings.extend(after),
         Err(PublicationRefused::LinkRemoved(error)) => return Err(finished.discard(error)),
         Err(PublicationRefused::LinkLeft {
             error,
@@ -248,7 +290,7 @@ fn update_through(
                 removal,
             });
         }
-    };
+    }
     if let Err(error) = binding.complete_the_pending_record() {
         warnings.push(AfterPublishing::ImagePathNotRecorded(Box::new(
             UpdateError::Filesystem(error),
@@ -261,11 +303,17 @@ fn update_through(
         .iter()
         .any(|warning| matches!(warning, AfterPublishing::NotSyncedAfterTheRename(_)));
     if the_rename_is_durable
-        && let Err(error) = generations.keep_the_current_and_the_previous(
-            finished.name(),
-            current.map(generations::Generation::name),
-            settings.keep_previous,
-        )
+        && let Err(error) =
+            time_since_the_epoch()
+                .map_err(UpdateError::Clock)
+                .and_then(|replaced_at| {
+                    generations.remove_those_no_longer_kept(
+                        finished.name(),
+                        current.map(generations::Generation::name),
+                        settings,
+                        replaced_at,
+                    )
+                })
     {
         warnings.push(AfterPublishing::EarlierGenerationsNotRemoved(Box::new(
             error,
@@ -284,6 +332,77 @@ fn update_through(
             publication,
             warnings,
         }
+    })
+}
+
+fn take_from(
+    source: &PreparedSource<'_>,
+    settings: &UpdateSettings,
+    current: Option<&generations::Generation>,
+    staging: &Staging,
+) -> Result<MirrorIntake<DatabaseSet>, UpdateError> {
+    match source {
+        PreparedSource::Folder(folder) => {
+            staging.receive(folder, settings)?;
+            Ok(MirrorIntake::Accepted {
+                accepted: accepted_set(staging, current, settings)?,
+                passed_over: Vec::new(),
+            })
+        }
+        PreparedSource::Mirrors(mirrors) => take_from_mirrors(mirrors, settings, current, staging),
+    }
+}
+
+fn accepted_set(
+    staging: &Staging,
+    current: Option<&generations::Generation>,
+    settings: &UpdateSettings,
+) -> Result<DatabaseSet, UpdateError> {
+    let taken = staging.verify()?;
+    let minimum_versions = MinimumVersions::from_settings(&settings.minimum_versions);
+    let set = DatabaseSet::from_current_and_taken(current, taken, &minimum_versions, settings)?;
+    let now = time_since_the_epoch().map_err(UpdateError::Clock)?;
+    refuse_a_stale_set(&set, settings.max_age, now)?;
+    Ok(set)
+}
+
+fn take_from_mirrors(
+    mirrors: &PreparedMirrors<'_>,
+    settings: &UpdateSettings,
+    current: Option<&generations::Generation>,
+    staging: &Staging,
+) -> Result<MirrorIntake<DatabaseSet>, UpdateError> {
+    let held = match current {
+        Some(current) => current.records(settings)?,
+        None => Vec::new(),
+    };
+    mirrors.take_into(staging, settings, &held, |staging| {
+        accepted_set(staging, current, settings)
+    })
+}
+
+fn waiting_outcome(
+    waits: Vec<MirrorWait>,
+    settings: &UpdateSettings,
+    current: Option<&generations::Generation>,
+) -> Result<UpdateOutcome, UpdateError> {
+    let held = match current {
+        Some(current) => current.records(settings)?,
+        None => Vec::new(),
+    };
+    let now = time_since_the_epoch().map_err(UpdateError::Clock)?;
+    let newest_signature_age = held
+        .iter()
+        .filter_map(|record| match record.signed_time {
+            SignedTime::SecondsSinceTheEpoch(seconds) => Some(seconds),
+            SignedTime::Unknown => None,
+        })
+        .max()
+        .map(|newest| now.saturating_sub(Duration::from_secs(newest)));
+    Ok(UpdateOutcome::Waiting {
+        waits,
+        databases: held,
+        newest_signature_age,
     })
 }
 

@@ -48,6 +48,12 @@ How each setting is named and set, and what `debar settings` shows.
 - `limits.depth` takes at most 99 and is never unbounded.
 - A number too large to hold is refused as too large, naming the largest value the setting takes.
 
+## In A Shared Folder, A Scanner Looks For A Newer Image Well Within update.keep-replaced-images-for
+
+- `update.keep-replaced-images-for` takes no less than 15min, and a smaller value is refused, naming the least it takes.
+- With `image.shared-folder-written-only-by-updater` on, an `image.check-interval` of `unbounded`, or of more than a tenth of `update.keep-replaced-images-for`, is refused, naming both, and `debar settings` exits 4 printing no settings.
+- An `image.check-interval` of a tenth of it or less is taken.
+
 ## A Settings File Larger Than 1 MiB Is Refused
 
 - The refusal names the file, and `debar settings` exits 4 printing no settings.
@@ -65,3 +71,22 @@ How each setting is named and set, and what `debar settings` shows.
 - Each setting is one line, `<scope>.<setting> = <value>`, followed by its source: the default, the command line, the variable's name or the settings file's path.
 - The output, with or without `--describe`, is itself a settings file, which read back gives the same values.
 - A settings file's path is shown with its control characters escaped, so a path holding a line break cannot add a setting.
+
+## spill.mode Is temp-file, And memory-only Is Refused
+
+- `spill.mode` is `temp-file` by default: produced content `memory.produced-bytes` cannot hold is sealed into the scan's spill.
+- `memory-only` is refused, naming `spill.mode`, and nothing is listed.
+
+## debar scan And debar settings Warn When spill.space Is Below One Scan's Worst Case
+
+- When `spill.space` keeps fewer spill steps than one scan's produced content can need beyond `memory.produced-bytes` at the effective limits, `debar settings` and `debar scan` print a warning on standard error naming `spill.space`, the steps it keeps and the steps needed.
+- `debar settings` still lists every setting and exits 0.
+- With `limits.scan-size` or `limits.file-size` unbounded, one scan's worst case is unbounded, so every bounded `spill.space` is warned of.
+- At `auto` or `unbounded`, at a value keeping the steps needed, or with `memory.produced-bytes` unbounded, nothing is warned.
+
+## debar scan And debar settings Warn When spill.directory Has Less Free Space Than spill.space
+
+- When the free space `spill.directory` offers this user is below `spill.space`, `debar settings` and `debar scan` print a warning on standard error naming `spill.directory`, its free bytes and `spill.space` in bytes.
+- At `auto`, `spill.space` is one scan's worst case in whole steps.
+- When the free space of `spill.directory` cannot be read, the warning names `spill.directory` and why.
+- At `unbounded`, at `auto` with one scan's worst case unbounded, or with `memory.produced-bytes` unbounded, nothing is spilled past a bound, so nothing is compared and nothing is warned.

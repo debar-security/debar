@@ -1,5 +1,6 @@
 use std::ffi::OsString;
 use std::fmt;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use debar_image::{
@@ -7,27 +8,33 @@ use debar_image::{
     DEFAULT_PROGRAM_PROOF_STEPS, DEFAULT_PROGRAM_PROOF_VALUES, declared_image_length,
 };
 use debar_matching::UnwantedCategories;
-use debar_platform::filesystem::{BoundedReadError, read_file_of_at_most};
-use debar_platform::mapped_file::{DeclaredLength, MappingRules, Overlay};
+use debar_platform::filesystem::{
+    BoundedReadError, free_bytes_for_this_user, read_file_of_at_most,
+};
+use debar_platform::mapped_file::{DeclaredLength, MappingRules, Overlay, SharedFolder};
+use debar_platform::spill::STEP_BYTES;
 use debar_platform::threads::{ThreadCount, cores_available};
 use debar_scan::{
-    CertificateTrust, Facts, Limits, Matching, ObjectSteps, ScanSettings, ScanTime,
-    SignaturePrograms, SpillSpace, UnsignedPrograms,
+    CertificateTrust, Facts, Limits, Matching, ObjectSteps, PictureHashes, ReadAhead, ScanSettings,
+    ScanTime, SignaturePrograms, SpillSpace, SpillSpaceShortfall, StepsNeeded, UnsignedPrograms,
 };
-use debar_updater::UpdateSettings;
+use debar_updater::{MirrorSettings, UpdateSettings};
 use sha2::{Digest as _, Sha256};
 use std::time::Duration;
 use toml::{Table, Value as TomlValue};
 
 use crate::comparison_report::lowercase_hex;
 use crate::setting_values::{
-    Amount, MOST_SCANS_AT_ONCE, OutputFormat, Threads, Value, ValueNotTaken, WrittenValue,
+    Amount, DiskSpace, MOST_SCANS_AT_ONCE, OutputFormat, Threads, Value, ValueNotTaken,
+    WrittenValue,
 };
 use crate::settings_table::{
-    Bound, DEFAULT_COMPILE_MEMORY, DEFAULT_COMPILE_TIME_MILLISECONDS, DEFAULT_DOWNLOAD_SIZE,
+    Bound, CHECKS_WITHIN_THE_KEEP_TIME, DEFAULT_ATTEMPTS, DEFAULT_COMPILE_MEMORY,
+    DEFAULT_COMPILE_TIME_MILLISECONDS, DEFAULT_CONNECT_TIMEOUT_MILLISECONDS, DEFAULT_DOWNLOAD_SIZE,
     DEFAULT_DOWNLOAD_TIME_MILLISECONDS, DEFAULT_IMAGE_CHECK_INTERVAL_MILLISECONDS,
     DEFAULT_IMAGE_COPY_DIRECTORY, DEFAULT_IMAGE_PATH, DEFAULT_IMAGE_SIZE, DEFAULT_KEEP_PREVIOUS,
-    DEFAULT_LARGEST_IMAGE_COPIED, DEFAULT_MAX_AGE_MILLISECONDS, DEFAULT_SPILL_DIRECTORY,
+    DEFAULT_KEEP_REPLACED_IMAGES_FOR_MILLISECONDS, DEFAULT_LARGEST_IMAGE_COPIED,
+    DEFAULT_MAX_AGE_MILLISECONDS, DEFAULT_RECEIVE_TIMEOUT_MILLISECONDS, DEFAULT_SPILL_DIRECTORY,
     DEFAULT_UPDATE_DIRECTORY, DEFAULT_WALK_DEPTH, ENVIRONMENT_PREFIX, LARGEST_COMPILE_MEMORY,
     LARGEST_DOWNLOAD_SIZE, LARGEST_IMAGE_SIZE, PerRequest, SCOPE_SEPARATOR, Setting, SettingId,
     settings_table,
@@ -42,8 +49,9 @@ pub struct CommandSettings {
     pub spill_directory: PathBuf,
     pub image_copy_directory: PathBuf,
     pub image_largest_copied: u64,
-    pub image_map_overlay_in_place: bool,
+    pub image_overlay: Overlay,
     pub image_check_interval: Option<Duration>,
+    pub shared_image_folder: SharedFolder,
     pub confinement_required: bool,
 }
 
@@ -62,11 +70,8 @@ impl CommandSettings {
             copy_directory: &self.image_copy_directory,
             largest_copied: self.image_largest_copied,
             declared_length: IMAGE_DECLARED_LENGTH,
-            overlay: if self.image_map_overlay_in_place {
-                Overlay::MappedInPlace
-            } else {
-                Overlay::Copied
-            },
+            overlay: self.image_overlay,
+            shared_folder: self.shared_image_folder,
         }
     }
 }
@@ -92,7 +97,7 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             }
         }
         (SettingId::ImageMapOverlayInPlace, Value::Switch(on)) => {
-            command.image_map_overlay_in_place = on;
+            command.image_overlay = overlay_as_vouched(on);
         }
         (SettingId::ImageCheckInterval, Value::Amount(amount)) => {
             command.image_check_interval = amount.limit().map(Duration::from_millis);
@@ -100,28 +105,37 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
         (SettingId::ConfinementRequired, Value::Switch(required)) => {
             command.confinement_required = required;
         }
+        (SettingId::SharedImageFolder, Value::Switch(declared)) => {
+            command.shared_image_folder = shared_folder_as_declared(declared);
+        }
         (
             SettingId::OutputFormat
             | SettingId::ScansAtOnce
             | SettingId::WalkDepth
             | SettingId::SpillDirectory
             | SettingId::SpillSpace
+            | SettingId::SpillMode
             | SettingId::ImageCopyDirectory
             | SettingId::ImageLargestCopied
             | SettingId::ImageMapOverlayInPlace
             | SettingId::ImageCheckInterval
+            | SettingId::SharedImageFolder
             | SettingId::ConfinementRequired,
             Value::Amount(_)
             | Value::Count(_)
             | Value::Depth(_)
             | Value::Switch(_)
             | Value::OutputFormat(_)
+            | Value::SpillMode(_)
             | Value::Threads(_)
             | Value::SpillSpace(_)
             | Value::Path(_)
             | Value::Absent
             | Value::Versions(_)
-            | Value::Moment(_),
+            | Value::Moment(_)
+            | Value::WebAddresses(_)
+            | Value::WebAddress(_)
+            | Value::DiskSpace(_),
         )
         | (
             SettingId::FileSize
@@ -150,6 +164,7 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | SettingId::WaitingCandidates
             | SettingId::HeldTypeFinds
             | SettingId::ProducedBytes
+            | SettingId::ReadAhead
             | SettingId::SignatureTrust
             | SettingId::Decoder
             | SettingId::ExtraSize
@@ -165,6 +180,8 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | SettingId::ProgramState
             | SettingId::Programs
             | SettingId::UnsignedPrograms
+            | SettingId::PictureMemory
+            | SettingId::PictureHashes
             | SettingId::ImagePath
             | SettingId::UpdateDirectory
             | SettingId::OwnDatabases
@@ -174,11 +191,131 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | SettingId::CompileTime
             | SettingId::DownloadSize
             | SettingId::DownloadTime
+            | SettingId::Mirrors
+            | SettingId::Proxy
+            | SettingId::Attempts
+            | SettingId::ConnectTimeout
+            | SettingId::ReceiveTimeout
+            | SettingId::DiskSpace
             | SettingId::ImageSize
             | SettingId::KeepPrevious
+            | SettingId::KeepReplacedImagesFor
             | SettingId::ProgramProofValues
             | SettingId::ProgramProofSteps
             | SettingId::ProgramProofDatabaseSteps,
+            _,
+        ) => {}
+    }
+}
+
+fn overlay_as_vouched(vouched: bool) -> Overlay {
+    if vouched {
+        Overlay::MappedInPlace
+    } else {
+        Overlay::Copied
+    }
+}
+
+fn shared_folder_as_declared(declared: bool) -> SharedFolder {
+    if declared {
+        SharedFolder::WrittenOnlyByItsPublisher
+    } else {
+        SharedFolder::NotDeclared
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+fn apply_to_mirrors(id: SettingId, value: Value, mirrors: &mut MirrorSettings) {
+    let as_duration = |amount: Amount| amount.limit().map_or(Duration::MAX, Duration::from_millis);
+    match (id, value) {
+        (SettingId::Mirrors, Value::WebAddresses(addresses)) => mirrors.mirrors = addresses,
+        (SettingId::Proxy, Value::WebAddress(address)) => mirrors.proxy = Some(address),
+        (SettingId::Proxy, Value::Absent) => mirrors.proxy = None,
+        (SettingId::Attempts, Value::Count(attempts)) => mirrors.attempts = attempts,
+        (SettingId::ConnectTimeout, Value::Amount(amount)) => {
+            mirrors.connect_timeout = as_duration(amount);
+        }
+        (SettingId::ReceiveTimeout, Value::Amount(amount)) => {
+            mirrors.receive_timeout = as_duration(amount);
+        }
+        (
+            SettingId::FileSize
+            | SettingId::ScanSize
+            | SettingId::Files
+            | SettingId::Depth
+            | SettingId::ScanTime
+            | SettingId::DecodedScriptSize
+            | SettingId::VbaModuleSize
+            | SettingId::RegularExpressionObjectSize
+            | SettingId::NormalisedPageSize
+            | SettingId::PageWithoutTagsSize
+            | SettingId::NormalisedTextSize
+            | SettingId::ModuleOutputs
+            | SettingId::ReadsPerScannedByte
+            | SettingId::SectionHashBytesPerObjectByte
+            | SettingId::IconGroupEntries
+            | SettingId::RtfObjectDataDepth
+            | SettingId::RegularExpressionSteps
+            | SettingId::RegularExpressionChoices
+            | SettingId::RegularExpressionStack
+            | SettingId::RegularExpressionInstructionsPerStep
+            | SettingId::WholeObjectBytes
+            | SettingId::SecondPassPrograms
+            | SettingId::WaitingCandidates
+            | SettingId::HeldTypeFinds
+            | SettingId::ProducedBytes
+            | SettingId::ReadAhead
+            | SettingId::Decoder
+            | SettingId::ExtraSize
+            | SettingId::ExtraFiles
+            | SettingId::AddedScanTime
+            | SettingId::EveryMatch
+            | SettingId::PotentiallyUnwanted
+            | SettingId::HeuristicPrecedence
+            | SettingId::RawOnly
+            | SettingId::ProgramWork
+            | SettingId::ProgramState
+            | SettingId::Programs
+            | SettingId::UnsignedPrograms
+            | SettingId::PictureMemory
+            | SettingId::PictureHashes
+            | SettingId::OutputFormat
+            | SettingId::ScansAtOnce
+            | SettingId::WalkDepth
+            | SettingId::SpillMode
+            | SettingId::SpillDirectory
+            | SettingId::SpillSpace
+            | SettingId::ImagePath
+            | SettingId::UpdateDirectory
+            | SettingId::OwnDatabases
+            | SettingId::MinimumVersions
+            | SettingId::MaxAge
+            | SettingId::CompileMemory
+            | SettingId::CompileTime
+            | SettingId::DownloadSize
+            | SettingId::DownloadTime
+            | SettingId::Mirrors
+            | SettingId::Proxy
+            | SettingId::Attempts
+            | SettingId::ConnectTimeout
+            | SettingId::ReceiveTimeout
+            | SettingId::DiskSpace
+            | SettingId::ImageSize
+            | SettingId::KeepPrevious
+            | SettingId::KeepReplacedImagesFor
+            | SettingId::SharedImageFolder
+            | SettingId::ProgramProofValues
+            | SettingId::ProgramProofSteps
+            | SettingId::ProgramProofDatabaseSteps
+            | SettingId::ConfinementRequired
+            | SettingId::ImageCopyDirectory
+            | SettingId::ImageLargestCopied
+            | SettingId::ImageMapOverlayInPlace
+            | SettingId::CertificateTrustTime
+            | SettingId::SignatureTrust
+            | SettingId::CertificateValidityTime
+            | SettingId::CertificateTrust
+            | SettingId::ImageCheckInterval,
             _,
         ) => {}
     }
@@ -206,6 +343,12 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
             update.download_size = amount.limit().unwrap_or(LARGEST_DOWNLOAD_SIZE);
         }
         (SettingId::KeepPrevious, Value::Count(count)) => update.keep_previous = count,
+        (SettingId::KeepReplacedImagesFor, Value::Amount(amount)) => {
+            update.keep_replaced_images_for = as_duration(amount);
+        }
+        (SettingId::SharedImageFolder, Value::Switch(declared)) => {
+            update.shared_image_folder = declared;
+        }
         (SettingId::ProgramProofValues, Value::Count(count)) => {
             update.program_proof_values = count;
         }
@@ -222,6 +365,13 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
         (SettingId::ConfinementRequired, Value::Switch(required)) => {
             update.confinement_required = required;
         }
+        (SettingId::DiskSpace, Value::DiskSpace(space)) => {
+            update.disk_space = match space {
+                DiskSpace::Reckoned => update.download_size.saturating_add(update.image_size),
+                DiskSpace::Bounded(space) => space,
+                DiskSpace::Unbounded => u64::MAX,
+            };
+        }
         (
             SettingId::ImagePath
             | SettingId::UpdateDirectory
@@ -234,6 +384,8 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
             | SettingId::DownloadTime
             | SettingId::ImageSize
             | SettingId::KeepPrevious
+            | SettingId::KeepReplacedImagesFor
+            | SettingId::SharedImageFolder
             | SettingId::ProgramProofValues
             | SettingId::ProgramProofSteps
             | SettingId::ProgramProofDatabaseSteps
@@ -264,6 +416,7 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
             | SettingId::WaitingCandidates
             | SettingId::HeldTypeFinds
             | SettingId::ProducedBytes
+            | SettingId::ReadAhead
             | SettingId::SignatureTrust
             | SettingId::Decoder
             | SettingId::ExtraSize
@@ -279,17 +432,95 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
             | SettingId::ProgramState
             | SettingId::Programs
             | SettingId::UnsignedPrograms
+            | SettingId::PictureMemory
+            | SettingId::PictureHashes
             | SettingId::OutputFormat
             | SettingId::ScansAtOnce
             | SettingId::WalkDepth
             | SettingId::SpillDirectory
             | SettingId::SpillSpace
+            | SettingId::SpillMode
             | SettingId::ImageCopyDirectory
             | SettingId::ImageLargestCopied
             | SettingId::ImageMapOverlayInPlace
-            | SettingId::ImageCheckInterval,
+            | SettingId::ImageCheckInterval
+            | SettingId::Mirrors
+            | SettingId::Proxy
+            | SettingId::Attempts
+            | SettingId::ConnectTimeout
+            | SettingId::ReceiveTimeout
+            | SettingId::DiskSpace,
             _,
         ) => {}
+    }
+}
+
+#[derive(Debug)]
+pub enum SettingsWarning {
+    SpillSpaceBelowOneScansWorstCase(SpillSpaceShortfall),
+    SpillDirectoryFreeSpaceBelowSpillSpace(SpillDirectoryShortOfSpace),
+    SpillDirectoryFreeSpaceUnread {
+        spill_directory: PathBuf,
+        reason: io::Error,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpillDirectoryShortOfSpace {
+    pub spill_directory: PathBuf,
+    pub free_bytes: u64,
+    pub spill_space_bytes: u64,
+    pub spill_space_written: SpillSpaceWritten,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpillSpaceWritten {
+    Auto,
+    Bounded,
+}
+
+impl fmt::Display for SettingsWarning {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::SpillSpaceBelowOneScansWorstCase(shortfall) => {
+                let kept = match shortfall.steps_kept {
+                    1 => "1 spill step".to_owned(),
+                    steps => format!("{steps} spill steps"),
+                };
+                match shortfall.steps_one_scan_needs {
+                    StepsNeeded::Bounded(needed) => write!(
+                        formatter,
+                        "spill.space keeps {kept} beyond memory.produced-bytes, fewer than the {needed} one scan's produced content can need at these limits, so a scan can reach spill-space and leave content unscanned; spill.space at auto, or at least {} bytes, keeps it",
+                        needed.saturating_mul(STEP_BYTES)
+                    ),
+                    StepsNeeded::Unbounded => write!(
+                        formatter,
+                        "spill.space keeps {kept} beyond memory.produced-bytes, but with limits.scan-size or limits.file-size unbounded one scan's produced content can need any number, so a scan can reach spill-space and leave content unscanned; spill.space at auto keeps it"
+                    ),
+                }
+            }
+            Self::SpillDirectoryFreeSpaceBelowSpillSpace(short) => {
+                let spill_space = match short.spill_space_written {
+                    SpillSpaceWritten::Auto => "spill.space at auto, one scan's worst case,",
+                    SpillSpaceWritten::Bounded => "spill.space",
+                };
+                write!(
+                    formatter,
+                    "spill.directory {} has {} bytes free for this user, less than the {} bytes {spill_space} lets one scan's spill take, so a scan can fail with spill-disk-full",
+                    short.spill_directory.display(),
+                    short.free_bytes,
+                    short.spill_space_bytes
+                )
+            }
+            Self::SpillDirectoryFreeSpaceUnread {
+                spill_directory,
+                reason,
+            } => write!(
+                formatter,
+                "the free space of spill.directory {} cannot be read, so it is not compared with spill.space: {reason}",
+                spill_directory.display()
+            ),
+        }
     }
 }
 
@@ -403,6 +634,10 @@ pub enum SettingsError {
         scope: String,
         path: PathBuf,
     },
+    SharedFolderCheckedTooSeldom {
+        check_interval: String,
+        keep_replaced_images_for: String,
+    },
 }
 
 impl fmt::Display for SettingsError {
@@ -445,6 +680,13 @@ impl fmt::Display for SettingsError {
                 formatter,
                 "{scope} in the settings file {} is not a table of settings",
                 path.display()
+            ),
+            Self::SharedFolderCheckedTooSeldom {
+                check_interval,
+                keep_replaced_images_for,
+            } => write!(
+                formatter,
+                "image.shared-folder-written-only-by-updater is on, so image.check-interval, {check_interval}, must be bounded and at most a tenth of update.keep-replaced-images-for, {keep_replaced_images_for}: a scanner that looks for a newer image less often could still map a replaced image when the updater removes it"
             ),
         }
     }
@@ -497,7 +739,38 @@ impl EffectiveSettings {
         for (name, value) in &given.command_line {
             effective.apply(name, value, Source::CommandLine)?;
         }
+        effective.refuse_a_shared_folder_checked_too_seldom()?;
         Ok(effective)
+    }
+
+    pub(crate) fn refuse_a_shared_folder_checked_too_seldom(&self) -> Result<(), SettingsError> {
+        let update = self.update_settings();
+        if !update.shared_image_folder {
+            return Ok(());
+        }
+        let check_interval = self.command_settings().image_check_interval;
+        let checked_often_enough = match (check_interval, update.keep_replaced_images_for) {
+            (None, _) => false,
+            (Some(_), None) => true,
+            (Some(interval), Some(kept_for)) => interval
+                .checked_mul(CHECKS_WITHIN_THE_KEEP_TIME)
+                .is_some_and(|checks| checks <= kept_for),
+        };
+        if checked_often_enough {
+            return Ok(());
+        }
+        let written = |id: SettingId| {
+            self.settings
+                .iter()
+                .find(|entry| entry.setting.id == id)
+                .map_or_else(String::new, |entry| {
+                    entry.setting.kind.written(entry.value.clone()).to_string()
+                })
+        };
+        Err(SettingsError::SharedFolderCheckedTooSeldom {
+            check_interval: written(SettingId::ImageCheckInterval),
+            keep_replaced_images_for: written(SettingId::KeepReplacedImagesFor),
+        })
     }
 
     #[must_use]
@@ -596,6 +869,13 @@ impl EffectiveSettings {
         Ok(())
     }
 
+    #[cfg(test)]
+    #[allow(clippy::unwrap_used)]
+    pub(crate) fn with_setting(mut self, name: &str, value: &str) -> Self {
+        self.apply(name, value, Source::CommandLine).unwrap();
+        self
+    }
+
     fn apply(&mut self, name: &str, value: &str, source: Source) -> Result<(), SettingsError> {
         let entry = self
             .settings
@@ -658,6 +938,43 @@ impl EffectiveSettings {
     }
 
     #[must_use]
+    pub fn warnings(&self) -> Vec<SettingsWarning> {
+        let scan = self.scan_settings();
+        scan.spill_space_shortfall()
+            .map(SettingsWarning::SpillSpaceBelowOneScansWorstCase)
+            .into_iter()
+            .chain(self.spill_directory_short_of_space(&scan))
+            .collect()
+    }
+
+    fn spill_directory_short_of_space(&self, scan: &ScanSettings<'_>) -> Option<SettingsWarning> {
+        let spill_space_bytes = scan
+            .disk_the_spill_space_lets_one_scan_take()
+            .filter(|bytes| *bytes > 0)?;
+        let spill_space_written = match scan.limits.spill_space {
+            SpillSpace::OneScansWorstCase => SpillSpaceWritten::Auto,
+            SpillSpace::Bounded(_) | SpillSpace::Unbounded => SpillSpaceWritten::Bounded,
+        };
+        let spill_directory = self.command_settings().spill_directory;
+        match free_bytes_for_this_user(&spill_directory) {
+            Ok(free_bytes) => (free_bytes < spill_space_bytes).then_some({
+                SettingsWarning::SpillDirectoryFreeSpaceBelowSpillSpace(
+                    SpillDirectoryShortOfSpace {
+                        spill_directory,
+                        free_bytes,
+                        spill_space_bytes,
+                        spill_space_written,
+                    },
+                )
+            }),
+            Err(unread) => Some(SettingsWarning::SpillDirectoryFreeSpaceUnread {
+                spill_directory,
+                reason: unread.reason,
+            }),
+        }
+    }
+
+    #[must_use]
     pub fn output_format(&self) -> OutputFormat {
         self.command_settings().output_format
     }
@@ -686,10 +1003,11 @@ impl EffectiveSettings {
             spill_directory: PathBuf::from(DEFAULT_SPILL_DIRECTORY),
             image_copy_directory: PathBuf::from(DEFAULT_IMAGE_COPY_DIRECTORY),
             image_largest_copied: DEFAULT_LARGEST_IMAGE_COPIED,
-            image_map_overlay_in_place: false,
+            image_overlay: Overlay::Copied,
             image_check_interval: Some(Duration::from_millis(
                 DEFAULT_IMAGE_CHECK_INTERVAL_MILLISECONDS,
             )),
+            shared_image_folder: SharedFolder::NotDeclared,
             confinement_required: true,
         };
         for entry in &self.settings {
@@ -709,6 +1027,22 @@ impl EffectiveSettings {
     }
 
     #[must_use]
+    pub(crate) fn mirror_settings(&self) -> MirrorSettings {
+        let mut mirrors = MirrorSettings {
+            mirrors: Vec::new(),
+            proxy: None,
+            attempts: DEFAULT_ATTEMPTS,
+            connect_timeout: Duration::from_millis(DEFAULT_CONNECT_TIMEOUT_MILLISECONDS),
+            receive_timeout: Duration::from_millis(DEFAULT_RECEIVE_TIMEOUT_MILLISECONDS),
+            user_agent: format!("Debar/{}", env!("CARGO_PKG_VERSION")),
+        };
+        for entry in &self.settings {
+            apply_to_mirrors(entry.setting.id, entry.value.clone(), &mut mirrors);
+        }
+        mirrors
+    }
+
+    #[must_use]
     pub(crate) fn update_settings(&self) -> UpdateSettings {
         let mut update = UpdateSettings {
             image_path: PathBuf::from(DEFAULT_IMAGE_PATH),
@@ -720,15 +1054,27 @@ impl EffectiveSettings {
             compile_time: Duration::from_millis(DEFAULT_COMPILE_TIME_MILLISECONDS),
             download_size: DEFAULT_DOWNLOAD_SIZE,
             download_time: Duration::from_millis(DEFAULT_DOWNLOAD_TIME_MILLISECONDS),
+            disk_space: DEFAULT_DOWNLOAD_SIZE.saturating_add(DEFAULT_IMAGE_SIZE),
             image_size: DEFAULT_IMAGE_SIZE,
             keep_previous: DEFAULT_KEEP_PREVIOUS,
+            shared_image_folder: false,
+            keep_replaced_images_for: Some(Duration::from_millis(
+                DEFAULT_KEEP_REPLACED_IMAGES_FOR_MILLISECONDS,
+            )),
             confinement_required: true,
             program_proof_values: DEFAULT_PROGRAM_PROOF_VALUES,
             program_proof_steps: DEFAULT_PROGRAM_PROOF_STEPS,
             program_proof_database_steps: DEFAULT_PROGRAM_PROOF_DATABASE_STEPS,
         };
         for entry in &self.settings {
-            apply_to_update(entry.setting.id, entry.value.clone(), &mut update);
+            if entry.setting.id != SettingId::DiskSpace {
+                apply_to_update(entry.setting.id, entry.value.clone(), &mut update);
+            }
+        }
+        for entry in &self.settings {
+            if entry.setting.id == SettingId::DiskSpace {
+                apply_to_update(entry.setting.id, entry.value.clone(), &mut update);
+            }
         }
         update
     }
@@ -762,11 +1108,18 @@ fn amount_bounded(value: &Value) -> Option<Amount> {
         Value::Amount(amount) => Some(*amount),
         Value::Count(count) => Some(Amount::Bounded(*count)),
         Value::Depth(level) => Some(Amount::Bounded(u64::from(level.get()))),
-        Value::SpillSpace(SpillSpace::Bounded(space)) => Some(Amount::Bounded(*space)),
-        Value::SpillSpace(SpillSpace::Unbounded) => Some(Amount::Unbounded),
+        Value::SpillSpace(SpillSpace::Bounded(space))
+        | Value::DiskSpace(DiskSpace::Bounded(space)) => Some(Amount::Bounded(*space)),
+        Value::SpillSpace(SpillSpace::Unbounded) | Value::DiskSpace(DiskSpace::Unbounded) => {
+            Some(Amount::Unbounded)
+        }
         Value::SpillSpace(SpillSpace::OneScansWorstCase)
+        | Value::DiskSpace(DiskSpace::Reckoned)
+        | Value::WebAddresses(_)
+        | Value::WebAddress(_)
         | Value::Switch(_)
         | Value::OutputFormat(_)
+        | Value::SpillMode(_)
         | Value::Threads(_)
         | Value::Path(_)
         | Value::Absent
@@ -883,6 +1236,9 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             limits.most_signature_trust_memory = amount.limit();
         }
         (SettingId::SpillSpace, Value::SpillSpace(space)) => limits.spill_space = space,
+        (SettingId::ReadAhead, Value::Amount(amount)) => {
+            limits.read_ahead = ReadAhead::within_its_bounds(amount.limit().unwrap_or(u64::MAX));
+        }
         (SettingId::Decoder, Value::Amount(amount)) => {
             if let Some(largest) = amount.limit() {
                 limits.largest_decoder_history = largest;
@@ -912,6 +1268,16 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
         }
         (SettingId::ProgramState, Value::Amount(amount)) => {
             limits.largest_program_state = amount.limit();
+        }
+        (SettingId::PictureMemory, Value::Amount(amount)) => {
+            limits.largest_picture = amount.limit();
+        }
+        (SettingId::PictureHashes, Value::Switch(on)) => {
+            scan.picture_hashes = if on {
+                PictureHashes::Made
+            } else {
+                PictureHashes::NotMade
+            };
         }
         (SettingId::Programs, Value::Switch(on)) => {
             scan.programs = if on {
@@ -961,6 +1327,7 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | SettingId::WaitingCandidates
             | SettingId::HeldTypeFinds
             | SettingId::ProducedBytes
+            | SettingId::ReadAhead
             | SettingId::SignatureTrust
             | SettingId::Decoder
             | SettingId::ExtraSize
@@ -975,18 +1342,24 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | SettingId::ProgramWork
             | SettingId::ProgramState
             | SettingId::Programs
-            | SettingId::UnsignedPrograms,
+            | SettingId::UnsignedPrograms
+            | SettingId::PictureMemory
+            | SettingId::PictureHashes,
             Value::Amount(_)
             | Value::Count(_)
             | Value::Depth(_)
             | Value::Switch(_)
             | Value::OutputFormat(_)
+            | Value::SpillMode(_)
             | Value::Threads(_)
             | Value::SpillSpace(_)
             | Value::Path(_)
             | Value::Absent
             | Value::Versions(_)
-            | Value::Moment(_),
+            | Value::Moment(_)
+            | Value::WebAddresses(_)
+            | Value::WebAddress(_)
+            | Value::DiskSpace(_),
         )
         | (
             SettingId::OutputFormat
@@ -994,6 +1367,7 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | SettingId::WalkDepth
             | SettingId::SpillDirectory
             | SettingId::SpillSpace
+            | SettingId::SpillMode
             | SettingId::ImagePath
             | SettingId::UpdateDirectory
             | SettingId::OwnDatabases
@@ -1003,8 +1377,15 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | SettingId::CompileTime
             | SettingId::DownloadSize
             | SettingId::DownloadTime
+            | SettingId::Mirrors
+            | SettingId::Proxy
+            | SettingId::Attempts
+            | SettingId::ConnectTimeout
+            | SettingId::ReceiveTimeout
+            | SettingId::DiskSpace
             | SettingId::ImageSize
             | SettingId::KeepPrevious
+            | SettingId::KeepReplacedImagesFor
             | SettingId::ProgramProofValues
             | SettingId::ProgramProofSteps
             | SettingId::ProgramProofDatabaseSteps
@@ -1012,7 +1393,8 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | SettingId::ImageCopyDirectory
             | SettingId::ImageLargestCopied
             | SettingId::ImageMapOverlayInPlace
-            | SettingId::ImageCheckInterval,
+            | SettingId::ImageCheckInterval
+            | SettingId::SharedImageFolder,
             _,
         ) => {}
     }
@@ -1021,7 +1403,7 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::setting_values::Amount;
+    use crate::setting_values::{Amount, Kind};
     use debar_image::SecondsSinceTheEpoch;
     use debar_scan::ValidityMoment;
 
@@ -1048,9 +1430,12 @@ mod tests {
             let name = entry.setting.name();
             entry.value = match entry.value.clone() {
                 Value::Switch(on) => Value::Switch(!on),
-                Value::Amount(Amount::Bounded(amount)) => {
-                    Value::Amount(Amount::Bounded(amount.checked_sub(1).unwrap()))
-                }
+                Value::Amount(Amount::Bounded(amount)) => match entry.setting.kind {
+                    Kind::SizeBetween { .. } => {
+                        Value::Amount(Amount::Bounded(amount.checked_add(1).unwrap()))
+                    }
+                    _ => Value::Amount(Amount::Bounded(amount.checked_sub(1).unwrap())),
+                },
                 Value::Amount(Amount::Unbounded) => Value::Amount(Amount::Bounded(1)),
                 Value::Count(count) => Value::Count(count.checked_sub(1).unwrap()),
                 Value::Depth(level) => Value::Depth(crate::setting_values::Level::of(
@@ -1063,11 +1448,15 @@ mod tests {
                     Value::Moment(ValidityMoment::ScanTime)
                 }
                 Value::SpillSpace(_) => Value::SpillSpace(SpillSpace::Unbounded),
+                Value::DiskSpace(_) => Value::DiskSpace(DiskSpace::Unbounded),
                 Value::OutputFormat(_)
+                | Value::SpillMode(_)
                 | Value::Threads(_)
                 | Value::Path(_)
                 | Value::Absent
-                | Value::Versions(_) => continue,
+                | Value::Versions(_)
+                | Value::WebAddresses(_)
+                | Value::WebAddress(_) => continue,
             };
             assert_ne!(changed.scan_settings(), defaults.scan_settings(), "{name}");
         }

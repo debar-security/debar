@@ -1,8 +1,8 @@
 use debar_formats::{
     AfterTheEntry, ContainerEntry, EncryptedContent, Fact, FeatureSwitch, FormatModule,
     HeaderCheck, Limit, MacroLanguage, ModuleContext, ModuleError, ModuleOutput, Object, Part,
-    PartBytes, PartOutcome, PartRole, PartSource, Stage, StoreError, StoreFault, TrustJudged,
-    TrustJudgement, nothing_left_unopened,
+    PartBytes, PartOutcome, PartRole, PartSource, Regenerable, Stage, StoreError, StoreFault,
+    TrustJudged, TrustJudgement, nothing_left_unopened,
 };
 use debar_image::{
     Argument, ArgumentRange, Arithmetic, BuildError, ByteSet, CERTIFICATE_KEY_IDENTIFIER_LENGTH,
@@ -16,11 +16,15 @@ use debar_image::{
 };
 use debar_matching::{ByteWork, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub static READS_GOING_BACK: AtomicU64 = AtomicU64::new(0);
 pub static READS_OF_REGENERATED_PARTS: AtomicU64 = AtomicU64::new(0);
+pub static READING_STATE_BYTES_HELD: AtomicU64 = AtomicU64::new(0);
+pub static MOST_READING_STATE_BYTES_HELD: AtomicU64 = AtomicU64::new(0);
+pub static READING_STATES_MADE: AtomicU64 = AtomicU64::new(0);
+pub const READING_STATE_LENGTH: u64 = 64 * 1024;
 
 pub const TEST_CONTAINER: ObjectKind = ObjectKind::Xar;
 pub const FOUND_TEST_CONTAINER: ObjectKind = ObjectKind::SelfExtracting;
@@ -43,6 +47,8 @@ pub const KEPT: u8 = b'K';
 pub const KEPT_BEYOND_THE_REFERENCE: u8 = b'L';
 pub const DECODED: u8 = b'D';
 pub const STORED: u8 = b'S';
+pub const STREAMED: u8 = b's';
+pub const STREAMED_WITH_A_READING_STATE: u8 = b'h';
 pub const BEYOND_THE_REFERENCE: u8 = b'O';
 pub const READ_BEYOND_THE_REFERENCE: u8 = b'X';
 pub const MOST_READS_BEYOND_THE_REFERENCE: u64 = 16;
@@ -344,13 +350,11 @@ impl<'o> Records<'o> {
                 }
                 REPEATED => self.repeated(record_at, context)?,
                 STORED => {
-                    let length = self.number()?;
-                    let offset = self.at;
-                    self.at = offset
-                        .checked_add(length)
-                        .ok_or(ModuleError::Damaged { at: record_at })?;
+                    let (offset, length) = self.stored_span(record_at)?;
                     self.part(PartBytes::Window { offset, length }, None)
                 }
+                STREAMED => self.streamed(record_at)?,
+                STREAMED_WITH_A_READING_STATE => self.streamed_with_a_reading_state(record_at)?,
                 BEYOND_THE_REFERENCE => self.found_beyond_the_reference(record_at)?,
                 READ_BEYOND_THE_REFERENCE => {
                     self.read_beyond_the_reference(context)?;
@@ -419,6 +423,10 @@ fn within_the_room<'o>(produced: Vec<u8>, context: &ModuleContext) -> PartBytes<
 
 struct KeptBytes(Vec<u8>);
 
+impl Regenerable for KeptBytes {
+    fn release_reading_state(&self) {}
+}
+
 impl ObjectBytes for KeptBytes {
     fn length(&self) -> u64 {
         self.0.as_slice().length()
@@ -465,12 +473,46 @@ impl<'o> Records<'o> {
         }))
     }
 
+    fn stored_span(&mut self, record_at: u64) -> Result<(u64, u64), ModuleError> {
+        let length = self.number()?;
+        let offset = self.at;
+        self.at = offset
+            .checked_add(length)
+            .ok_or(ModuleError::Damaged { at: record_at })?;
+        Ok((offset, length))
+    }
+
+    fn streamed(&mut self, record_at: u64) -> Result<ModuleOutput<'o>, ModuleError> {
+        let (offset, length) = self.stored_span(record_at)?;
+        let stream = self
+            .object
+            .window(offset, length)
+            .ok_or(ModuleError::Damaged { at: record_at })?;
+        Ok(PartBytes::Regenerable(Box::new(stream)).into_part(None))
+    }
+
+    fn streamed_with_a_reading_state(
+        &mut self,
+        record_at: u64,
+    ) -> Result<ModuleOutput<'o>, ModuleError> {
+        let (offset, length) = self.stored_span(record_at)?;
+        let stream = self
+            .object
+            .window(offset, length)
+            .ok_or(ModuleError::Damaged { at: record_at })?;
+        let producer = ReadWithAReadingState {
+            stream,
+            reading_state: RefCell::new(None),
+        };
+        Ok(PartBytes::Regenerable(Box::new(producer)).into_part(None))
+    }
+
     fn regenerated(
         &mut self,
         tag: u8,
         context: &ModuleContext,
     ) -> Result<PartBytes<'o>, ModuleError> {
-        let producer: Box<dyn ObjectBytes + 'o> = match tag {
+        let producer: Box<dyn Regenerable + 'o> = match tag {
             DECODED => {
                 let filters = self.byte()?;
                 Box::new(DecodedThroughFilters {
@@ -762,6 +804,10 @@ impl Repeated {
     }
 }
 
+impl Regenerable for Repeated {
+    fn release_reading_state(&self) {}
+}
+
 impl ObjectBytes for Repeated {
     fn length(&self) -> u64 {
         self.length
@@ -799,9 +845,62 @@ impl ObjectBytes for Repeated {
     }
 }
 
+struct ReadWithAReadingState<'o> {
+    stream: Object<'o>,
+    reading_state: RefCell<Option<Vec<u8>>>,
+}
+
+impl ReadWithAReadingState<'_> {
+    fn hold_a_reading_state(&self) {
+        let mut state = self.reading_state.borrow_mut();
+        if state.is_none() {
+            *state = Some(vec![0; usize::try_from(READING_STATE_LENGTH).unwrap_or(0)]);
+            READING_STATES_MADE.fetch_add(1, Ordering::Relaxed);
+            let held = READING_STATE_BYTES_HELD
+                .fetch_add(READING_STATE_LENGTH, Ordering::Relaxed)
+                .saturating_add(READING_STATE_LENGTH);
+            MOST_READING_STATE_BYTES_HELD.fetch_max(held, Ordering::Relaxed);
+        }
+    }
+}
+
+impl Regenerable for ReadWithAReadingState<'_> {
+    fn release_reading_state(&self) {
+        if self.reading_state.borrow_mut().take().is_some() {
+            READING_STATE_BYTES_HELD.fetch_sub(READING_STATE_LENGTH, Ordering::Relaxed);
+        }
+    }
+}
+
+impl Drop for ReadWithAReadingState<'_> {
+    fn drop(&mut self) {
+        self.release_reading_state();
+    }
+}
+
+impl ObjectBytes for ReadWithAReadingState<'_> {
+    fn length(&self) -> u64 {
+        self.stream.length()
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.hold_a_reading_state();
+        self.stream.read_at(offset, into)
+    }
+
+    fn read_again_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.hold_a_reading_state();
+        self.stream.read_again_at(offset, into)
+    }
+}
+
 struct ReadsCounted {
     bytes: Vec<u8>,
     furthest_read: Cell<u64>,
+}
+
+impl Regenerable for ReadsCounted {
+    fn release_reading_state(&self) {}
 }
 
 impl ObjectBytes for ReadsCounted {
@@ -826,6 +925,10 @@ struct ChargedOnEveryRead {
     work: WorkMeter,
 }
 
+impl Regenerable for ChargedOnEveryRead {
+    fn release_reading_state(&self) {}
+}
+
 impl ObjectBytes for ChargedOnEveryRead {
     fn length(&self) -> u64 {
         self.bytes.as_slice().length()
@@ -844,6 +947,10 @@ struct DecodedThroughFilters {
     filters: u64,
     bytes: Vec<u8>,
     work: WorkMeter,
+}
+
+impl Regenerable for DecodedThroughFilters {
+    fn release_reading_state(&self) {}
 }
 
 impl ObjectBytes for DecodedThroughFilters {
@@ -1347,6 +1454,18 @@ impl ContainerWriter {
     #[must_use]
     pub fn stored(mut self, bytes: &[u8]) -> Self {
         self.bytes.push(STORED);
+        self.number(bytes.length()).raw(bytes)
+    }
+
+    #[must_use]
+    pub fn streamed(mut self, bytes: &[u8]) -> Self {
+        self.bytes.push(STREAMED);
+        self.number(bytes.length()).raw(bytes)
+    }
+
+    #[must_use]
+    pub fn streamed_with_a_reading_state(mut self, bytes: &[u8]) -> Self {
+        self.bytes.push(STREAMED_WITH_A_READING_STATE);
         self.number(bytes.length()).raw(bytes)
     }
 

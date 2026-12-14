@@ -11,7 +11,7 @@ use debar_matching::{
 use debar_platform::command_line::{arguments, environment_variables};
 use debar_platform::mapped_file::{
     DEFAULT_COPY_DIRECTORY, DEFAULT_LARGEST_COPIED, DeclaredLength, MappedFile, MappingRules,
-    Overlay,
+    Overlay, SharedFolder,
 };
 
 use debar_platform::stopwatch::Stopwatch;
@@ -47,6 +47,7 @@ fn measure(path: &std::path::Path) -> Result<String, Box<dyn std::error::Error>>
                 of: declared_image_length,
             },
             overlay: Overlay::Copied,
+            shared_folder: SharedFolder::NotDeclared,
         },
     )?;
     let image = Image::open(mapped.bytes())?;

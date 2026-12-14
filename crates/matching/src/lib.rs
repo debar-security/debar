@@ -39,9 +39,9 @@ pub use digests::{DigestNeed, DigestsInProgress, ObjectDigests};
 pub use executable_icons::{IconLikeness, IconSpread, MeasuredIcon, MeasuredPoint};
 pub use executable_layout::{ExecutableLayout, ExecutableSection, VersionInformationNeed};
 pub use hash_lookup::{
-    HashDetection, HashSettings, Trust, executable_section_detections,
+    HashDetection, HashSettings, Trust, WholeObjectDigestNeeds, executable_section_detections,
     executable_section_digest_need, whole_object_detections, whole_object_digest_need,
-    whole_object_trust, whole_object_trust_digest_need,
+    whole_object_digest_needs, whole_object_trust, whole_object_trust_digest_need,
 };
 pub use logical_state::{
     LogicalEvent, LogicalFindings, ObjectContext, ProgramTrigger, SignatureOutcome,
@@ -51,11 +51,14 @@ pub use matching_bounds::{DEFAULT_HELD_TYPE_FINDS, DEFAULT_WAITING_CANDIDATES, M
 pub use pattern_scan::{
     GroupSelection, MatchedGroups, PatternDetection, PatternOutcomes, PatternRequest, PatternScan,
     PatternScanError, PatternSettings, ScanEnd, ScanProgress, SecondPassRoute, TypeFound,
-    WholeObjectEnd, scan_object, scan_object_within,
+    WholeObjectEnd, scan_object, scan_object_within, selection_tests_picture_fingerprints,
 };
 pub use released_bytes::ObjectSource;
 pub use scan_stop::{ScanStop, StopReason};
 pub use second_pass_search::{DEFAULT_SECOND_PASS_PROGRAMS, largest_armed_search_bytes};
 pub use types_found::TypeFindsHeld;
 pub use whole_object::{ChargedObjectBytes, DEFAULT_WHOLE_OBJECT_BYTES};
-pub use work_meter::{ByteWork, SetupWork, UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL, WorkMeter};
+pub use work_meter::{
+    ByteWork, PictureCounts, SetupWork, TOUCH_MODEL_BYTES, UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL,
+    WorkMeter,
+};

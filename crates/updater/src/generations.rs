@@ -1,11 +1,13 @@
 use std::fmt::Write as _;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use debar_platform::filesystem::{
     BoundedReadError, FileIdentity, folders_in, hard_link, identity_of, make_file_read_only_by_all,
-    make_folder_read_only, make_private_folder, read_file_of_at_most, read_file_or_pipe_within,
-    remove_file, remove_folder_and_contents, rename, sync_folder, write_new_read_only_file,
+    make_folder_read_only, make_private_folder, publish_read_only_file, read_file_of_at_most,
+    read_file_or_pipe_within, remove_file, remove_folder_and_contents, rename, sync_folder,
+    write_new_read_only_file,
 };
 
 use crate::compiler_child::{CompileConfinement, CompileFailure, compile_in_a_child};
@@ -26,6 +28,8 @@ const RECORD_FILE: &str = "databases.list";
 const UNKNOWN_TIME: &str = "unknown";
 const NAME_DIGITS: usize = 20;
 const PUBLISHED_SUFFIX: &str = ".published";
+const REPLACED_SUFFIX: &str = ".replaced";
+const MOST_REPLACED_MARKER_BYTES: u64 = 20;
 
 pub(crate) struct Generations {
     root: PathBuf,
@@ -114,11 +118,12 @@ impl Generations {
         sync_folder(&self.root).map_err(UpdateError::Filesystem)
     }
 
-    pub(crate) fn keep_the_current_and_the_previous(
+    pub(crate) fn remove_those_no_longer_kept(
         &self,
         current: &str,
         served_at_the_start: Option<&str>,
-        keep_previous: u64,
+        settings: &UpdateSettings,
+        now: Duration,
     ) -> Result<(), UpdateError> {
         let names = names_that_are_text_in(&self.root)?;
         let mut others: Vec<Generation> = self
@@ -128,11 +133,15 @@ impl Generations {
             .collect();
         others.sort_by(|newer, older| older.name.cmp(&newer.name));
         let was_published = |name: &str| {
-            names
-                .iter()
-                .any(|marker| marker.strip_suffix(PUBLISHED_SUFFIX) == Some(name))
+            Some(name) == served_at_the_start
+                || names
+                    .iter()
+                    .any(|marker| marker.strip_suffix(PUBLISHED_SUFFIX) == Some(name))
         };
-        let rollback_targets = served_at_the_start
+        self.forget_when_replaced(current)?;
+        let replaced_within_the_keep_time =
+            self.replaced_within_the_keep_time(&others, &was_published, settings, now)?;
+        let earlier_images_kept = served_at_the_start
             .filter(|served| *served != current)
             .into_iter()
             .chain(
@@ -141,25 +150,87 @@ impl Generations {
                     .map(|generation| generation.name.as_str())
                     .filter(|name| Some(*name) != served_at_the_start && was_published(name)),
             )
-            .take(usize::try_from(keep_previous).unwrap_or(usize::MAX))
+            .take(usize::try_from(settings.keep_previous).unwrap_or(usize::MAX))
             .map(str::to_owned)
             .collect::<Vec<String>>();
-        for generation in others {
-            if !rollback_targets.contains(&generation.name) {
-                self.retire(&generation)?;
+        for generation in &others {
+            let still_kept = earlier_images_kept.contains(&generation.name)
+                || replaced_within_the_keep_time.contains(&generation.name);
+            if !still_kept {
+                self.retire(generation)?;
+            }
+        }
+        self.forget_when_generations_gone_were_replaced(&names)
+    }
+
+    fn replaced_within_the_keep_time(
+        &self,
+        others: &[Generation],
+        was_published: &dyn Fn(&str) -> bool,
+        settings: &UpdateSettings,
+        now: Duration,
+    ) -> Result<Vec<String>, UpdateError> {
+        let mut kept = Vec::new();
+        if !settings.shared_image_folder {
+            return Ok(kept);
+        }
+        for generation in others.iter().filter(|other| was_published(&other.name)) {
+            let replaced_at = self.when_replaced(&generation.name, now)?;
+            if still_in_use_on_a_shared_folder(replaced_at, now, settings) {
+                kept.push(generation.name.clone());
+            }
+        }
+        Ok(kept)
+    }
+
+    fn forget_when_generations_gone_were_replaced(
+        &self,
+        names: &[String],
+    ) -> Result<(), UpdateError> {
+        let finished = self.finished()?;
+        for name in names {
+            let Some((generation, after_the_marker_name)) = name.split_once(REPLACED_SUFFIX) else {
+                continue;
+            };
+            let left_by_an_interrupted_write = !after_the_marker_name.is_empty();
+            if left_by_an_interrupted_write || !finished.iter().any(|kept| kept.name == generation)
+            {
+                remove_if_present(&self.root.join(name))?;
             }
         }
         Ok(())
     }
 
-    fn retire(&self, generation: &Generation) -> Result<(), UpdateError> {
-        let marker = self.published_marker(&generation.name);
-        if identity_of(&marker)
-            .map_err(UpdateError::Filesystem)?
-            .is_some()
-        {
-            remove_file(&marker).map_err(UpdateError::Filesystem)?;
+    fn when_replaced(&self, name: &str, now: Duration) -> Result<Duration, UpdateError> {
+        let marker = self.replaced_marker(name);
+        match read_file_of_at_most(&marker, MOST_REPLACED_MARKER_BYTES) {
+            Ok(text) => String::from_utf8(text)
+                .ok()
+                .and_then(|text| text.parse::<u64>().ok())
+                .map(Duration::from_secs)
+                .ok_or(UpdateError::GenerationRecordMalformed { path: marker }),
+            Err(BoundedReadError::LargerThan { .. }) => {
+                Err(UpdateError::GenerationRecordMalformed { path: marker })
+            }
+            Err(BoundedReadError::Unreadable(error))
+                if error.reason.kind() == io::ErrorKind::NotFound =>
+            {
+                let replaced_at = whole_seconds_no_earlier_than(now);
+                publish_read_only_file(&marker, replaced_at.as_secs().to_string().as_bytes())
+                    .map_err(UpdateError::Filesystem)?;
+                Ok(replaced_at)
+            }
+            Err(BoundedReadError::Unreadable(error)) => Err(UpdateError::Filesystem(error)),
         }
+    }
+
+    fn forget_when_replaced(&self, name: &str) -> Result<(), UpdateError> {
+        remove_if_present(&self.replaced_marker(name))
+    }
+
+    fn retire(&self, generation: &Generation) -> Result<(), UpdateError> {
+        remove_if_present(&self.published_marker(&generation.name))?;
+        remove_if_present(&self.replaced_marker(&generation.name))?;
         let retired = self.root.join(random_name(UNFINISHED_PREFIX)?);
         rename(&generation.folder, &retired).map_err(UpdateError::Filesystem)?;
         remove_folder_and_contents(&retired).map_err(UpdateError::Filesystem)
@@ -167,6 +238,10 @@ impl Generations {
 
     fn published_marker(&self, name: &str) -> PathBuf {
         self.root.join(format!("{name}{PUBLISHED_SUFFIX}"))
+    }
+
+    fn replaced_marker(&self, name: &str) -> PathBuf {
+        self.root.join(format!("{name}{REPLACED_SUFFIX}"))
     }
 
     fn next_name(&self) -> Result<String, UpdateError> {
@@ -238,6 +313,31 @@ impl Generation {
         }
         Ok(true)
     }
+}
+
+fn still_in_use_on_a_shared_folder(
+    replaced_at: Duration,
+    now: Duration,
+    settings: &UpdateSettings,
+) -> bool {
+    settings
+        .keep_replaced_images_for
+        .is_none_or(|kept_for| now.saturating_sub(replaced_at) < kept_for)
+}
+
+fn whole_seconds_no_earlier_than(moment: Duration) -> Duration {
+    let part_of_a_second = moment.subsec_nanos() > 0;
+    Duration::from_secs(moment.as_secs().saturating_add(u64::from(part_of_a_second)))
+}
+
+fn remove_if_present(path: &Path) -> Result<(), UpdateError> {
+    if identity_of(path)
+        .map_err(UpdateError::Filesystem)?
+        .is_some()
+    {
+        remove_file(path).map_err(UpdateError::Filesystem)?;
+    }
+    Ok(())
 }
 
 fn is_a_generation_name(name: &str) -> bool {
@@ -487,4 +587,155 @@ fn write_own_databases(own_databases: &OwnDatabases, into: &Path) -> Result<(), 
         write_new_read_only_file(&into.join(name), contents).map_err(UpdateError::Filesystem)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(
+        clippy::unwrap_used,
+        clippy::arithmetic_side_effects,
+        clippy::unchecked_time_subtraction
+    )]
+
+    use std::path::{Path, PathBuf};
+    use std::time::Duration;
+
+    use debar_platform::filesystem::{
+        make_private_folder, names_in, remove_folder_and_contents, write_new_read_only_file,
+    };
+
+    use super::Generations;
+    use crate::UpdateSettings;
+
+    const A: &str = "00000000000000000001";
+    const B: &str = "00000000000000000002";
+    const C: &str = "00000000000000000003";
+    const PUBLISHED_AT: Duration = Duration::from_secs(1_800_000_007);
+    const AN_HOUR: Duration = Duration::from_hours(1);
+
+    struct Scratch(PathBuf);
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = remove_folder_and_contents(&self.0);
+        }
+    }
+
+    fn published(test: &str, names: &[&str]) -> (Scratch, Generations) {
+        let directory =
+            Path::new("/tmp").join(format!("debar-generations-{test}-{}", std::process::id()));
+        let _ = remove_folder_and_contents(&directory);
+        make_private_folder(&directory).unwrap();
+        let generations = Generations::in_directory(&directory).unwrap();
+        for name in names {
+            make_private_folder(&generations.root.join(name)).unwrap();
+            generations.record_as_published(name).unwrap();
+        }
+        (Scratch(directory), generations)
+    }
+
+    fn in_a_shared_folder(
+        keep_previous: u64,
+        keep_replaced_images_for: Duration,
+    ) -> UpdateSettings {
+        UpdateSettings {
+            image_path: "/nowhere/image".into(),
+            directory: "/nowhere".into(),
+            own_databases: None,
+            minimum_versions: Vec::new(),
+            max_age: None,
+            compile_memory: 0,
+            compile_time: Duration::ZERO,
+            download_size: 0,
+            download_time: Duration::ZERO,
+            disk_space: 0,
+            image_size: 0,
+            keep_previous,
+            shared_image_folder: true,
+            keep_replaced_images_for: Some(keep_replaced_images_for),
+            confinement_required: false,
+            program_proof_values: 1,
+            program_proof_steps: 1,
+            program_proof_database_steps: 1,
+        }
+    }
+
+    fn generations_left(generations: &Generations) -> Vec<String> {
+        let mut names: Vec<String> = generations
+            .finished()
+            .unwrap()
+            .into_iter()
+            .map(|generation| generation.name)
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn other_names_left(generations: &Generations) -> Vec<String> {
+        let mut names: Vec<String> = names_in(&generations.root)
+            .unwrap()
+            .into_iter()
+            .map(|name| name.into_string().unwrap())
+            .filter(|name| !name.ends_with(".published") && name.len() != 20)
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_generation_kept_by_count_is_kept_by_time_only_from_when_it_was_replaced() {
+        let (_scratch, generations) = published("kept-by-count", &[A, B, C]);
+        let settings = in_a_shared_folder(1, 6 * AN_HOUR);
+
+        generations
+            .remove_those_no_longer_kept(B, Some(A), &settings, PUBLISHED_AT)
+            .unwrap();
+        generations
+            .remove_those_no_longer_kept(C, Some(B), &settings, PUBLISHED_AT + 7 * AN_HOUR)
+            .unwrap();
+
+        assert_eq!(generations_left(&generations), [B, C]);
+    }
+
+    #[test]
+    fn the_time_an_image_was_replaced_is_never_recorded_as_earlier_than_it_was() {
+        let (_scratch, generations) = published("never-earlier", &[A, B]);
+        let keep_for = Duration::from_mins(15);
+        let settings = in_a_shared_folder(0, keep_for);
+        let replaced_at = PUBLISHED_AT + Duration::from_millis(900);
+
+        generations
+            .remove_those_no_longer_kept(B, Some(A), &settings, replaced_at)
+            .unwrap();
+        let just_inside_the_keep_time = replaced_at + keep_for - Duration::from_millis(400);
+        generations
+            .remove_those_no_longer_kept(B, None, &settings, just_inside_the_keep_time)
+            .unwrap();
+
+        assert_eq!(generations_left(&generations), [A, B]);
+    }
+
+    #[test]
+    fn a_replacement_time_whose_writing_was_interrupted_leaves_no_record_and_is_written_again() {
+        let (_scratch, generations) = published("interrupted", &[A, B]);
+        let settings = in_a_shared_folder(0, AN_HOUR);
+        let left_by_the_interrupted_write = format!("{A}.replaced.partial-1");
+        write_new_read_only_file(&generations.root.join(&left_by_the_interrupted_write), b"")
+            .unwrap();
+
+        generations
+            .remove_those_no_longer_kept(B, Some(A), &settings, PUBLISHED_AT)
+            .unwrap();
+        generations
+            .remove_those_no_longer_kept(B, None, &settings, PUBLISHED_AT + AN_HOUR / 2)
+            .unwrap();
+
+        assert_eq!(generations_left(&generations), [A, B]);
+        assert_eq!(other_names_left(&generations), [format!("{A}.replaced")]);
+        generations
+            .remove_those_no_longer_kept(B, None, &settings, PUBLISHED_AT + AN_HOUR)
+            .unwrap();
+        assert_eq!(generations_left(&generations), [B]);
+        assert_eq!(other_names_left(&generations), Vec::<String>::new());
+    }
 }

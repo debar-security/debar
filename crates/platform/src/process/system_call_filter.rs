@@ -106,7 +106,7 @@ const NEEDED_TO_COMPILE_ON_THIS_ARCHITECTURE: [(libc::c_long, Need, Only); 1] =
 #[cfg(not(target_arch = "x86_64"))]
 const NEEDED_TO_COMPILE_ON_THIS_ARCHITECTURE: [(libc::c_long, Need, Only); 0] = [];
 
-const NEEDED_TO_SCAN_ON_EVERY_ARCHITECTURE: [(libc::c_long, Need, Only); 54] = [
+const NEEDED_TO_SCAN_ON_EVERY_ARCHITECTURE: [(libc::c_long, Need, Only); 53] = [
     (libc::SYS_brk, Need::Memory, Only::Always),
     (libc::SYS_mmap, Need::Memory, Only::Always),
     (libc::SYS_munmap, Need::Memory, Only::Always),
@@ -133,7 +133,6 @@ const NEEDED_TO_SCAN_ON_EVERY_ARCHITECTURE: [(libc::c_long, Need, Only); 54] = [
     (libc::SYS_fstat, Need::Inspecting, Only::Always),
     (libc::SYS_newfstatat, Need::Inspecting, Only::Always),
     (libc::SYS_fstatfs, Need::Inspecting, Only::Always),
-    (libc::SYS_statfs, Need::Inspecting, Only::Always),
     (libc::SYS_getdents64, Need::Listing, Only::Always),
     (libc::SYS_fsync, Need::Syncing, Only::Always),
     (libc::SYS_fdatasync, Need::Syncing, Only::Always),
@@ -842,6 +841,8 @@ mod tests {
             (number(libc::SYS_mount), [0, 0, 0]),
             (number(libc::SYS_bpf), [0, 0, 0]),
             (number(libc::SYS_memfd_create), [0, 0, 0]),
+            (number(libc::SYS_statfs), [0, 0, 0]),
+            (number(libc::SYS_readlinkat), [0, 0, 0]),
             (number(libc::SYS_landlock_create_ruleset), [0, 0, 0]),
             (number(libc::SYS_seccomp), [0, 0, 0]),
         ];
@@ -858,6 +859,7 @@ mod tests {
         );
         let allowed = [
             (number(libc::SYS_read), [0, 0, 0]),
+            (number(libc::SYS_fstatfs), [0, 0, 0]),
             (number(libc::SYS_openat), [0, 0, 0o2_020_302]),
             (
                 number(libc::SYS_clone),

@@ -1,7 +1,7 @@
 use std::ffi::OsString;
 use std::fmt;
-use std::fs::{File, OpenOptions};
-use std::io::{self, Read};
+use std::fs::{File, Metadata, OpenOptions};
+use std::io::{self, Read, Write};
 use std::mem::MaybeUninit;
 use std::ops::Range;
 use std::os::fd::AsRawFd;
@@ -18,6 +18,7 @@ use crate::process::{ConfinementInForce, confinement_in_force};
 use crate::randomness::{RandomnessUnavailable, random_name};
 
 const ANY_WRITE_PERMISSION: u32 = 0o222;
+const WRITE_PERMISSION_FOR_GROUP_OR_OTHERS: u32 = 0o022;
 const PERMISSION_BITS: u32 = 0o7777;
 const COPY_NAME_PREFIX: &str = "debar-image-copy-";
 const COPY_NAME_RANDOM_BYTES: usize = 16;
@@ -33,6 +34,12 @@ const MAPPED_IN_PLACE_FROM: [(FilesystemType, &str); 6] = [
 ];
 
 const OVERLAY: (FilesystemType, &str) = (FilesystemType(0x794C_7630), "overlay");
+
+const NETWORK_FILESYSTEMS: [(FilesystemType, &str); 3] = [
+    (FilesystemType(0x6969), "NFS"),
+    (FilesystemType(0x00C3_6400), "CephFS"),
+    (FilesystemType(0x0BD0_0BD0), "Lustre"),
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FilesystemType(pub i64);
@@ -52,12 +59,37 @@ pub struct MappingRules<'d> {
     pub largest_copied: u64,
     pub declared_length: DeclaredLength,
     pub overlay: Overlay,
+    pub shared_folder: SharedFolder,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Overlay {
     Copied,
     MappedInPlace,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SharedFolder {
+    NotDeclared,
+    WrittenOnlyByItsPublisher,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HowMapped {
+    InPlace,
+    InPlaceFromAVouchedOverlay,
+    InPlaceFromASharedFolder,
+    Copied,
+}
+
+impl HowMapped {
+    #[must_use]
+    pub fn checks_the_owner(self) -> bool {
+        match self {
+            Self::InPlace | Self::InPlaceFromAVouchedOverlay | Self::Copied => true,
+            Self::InPlaceFromASharedFolder => false,
+        }
+    }
 }
 
 struct FilesystemFacts {
@@ -98,8 +130,30 @@ impl FilesystemType {
     }
 
     #[must_use]
-    pub fn is_mapped_in_place_with(self, overlay: Overlay) -> bool {
-        self.is_mapped_in_place() || (overlay == Overlay::MappedInPlace && self == OVERLAY.0)
+    pub fn how_mapped(self, overlay: Overlay, shared_folder: SharedFolder) -> HowMapped {
+        if self.is_mapped_in_place() {
+            return HowMapped::InPlace;
+        }
+        if self == OVERLAY.0 {
+            return match overlay {
+                Overlay::MappedInPlace => HowMapped::InPlaceFromAVouchedOverlay,
+                Overlay::Copied => HowMapped::Copied,
+            };
+        }
+        match shared_folder {
+            SharedFolder::WrittenOnlyByItsPublisher if self.is_a_network_filesystem() => {
+                HowMapped::InPlaceFromASharedFolder
+            }
+            SharedFolder::WrittenOnlyByItsPublisher | SharedFolder::NotDeclared => {
+                HowMapped::Copied
+            }
+        }
+    }
+
+    fn is_a_network_filesystem(self) -> bool {
+        NETWORK_FILESYSTEMS
+            .iter()
+            .any(|(listed, _)| *listed == self)
     }
 
     #[must_use]
@@ -114,7 +168,10 @@ fn able_to_hold_a_private_copy() -> impl Iterator<Item = &'static (FilesystemTyp
 
 impl fmt::Display for FilesystemType {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match able_to_hold_a_private_copy().find(|(listed, _)| listed == self) {
+        match able_to_hold_a_private_copy()
+            .chain(NETWORK_FILESYSTEMS.iter())
+            .find(|(listed, _)| listed == self)
+        {
             Some((_, name)) => write!(formatter, "{name}"),
             None => write!(formatter, "a filesystem of type {:#x}", self.0),
         }
@@ -124,17 +181,36 @@ impl fmt::Display for FilesystemType {
 pub struct MappedFile {
     contents: Contents,
     placement: Placement,
-    source: Source,
+    source: File,
 }
 
-enum Source {
-    MappedInPlace(FileIdentity),
-    CopiedFrom(File),
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SharedFolderRefusal {
+    OwnedByAnotherUser { folder_owner: u32, image_owner: u32 },
+    WritableByOthers { mode: u32 },
+}
+
+pub fn vouch_for_a_shared_folder(
+    image_owner: u32,
+    folder: &Metadata,
+) -> Result<(), SharedFolderRefusal> {
+    if folder.uid() != image_owner {
+        return Err(SharedFolderRefusal::OwnedByAnotherUser {
+            folder_owner: folder.uid(),
+            image_owner,
+        });
+    }
+    let mode = folder.mode() & PERMISSION_BITS;
+    if mode & WRITE_PERMISSION_FOR_GROUP_OR_OTHERS != 0 {
+        return Err(SharedFolderRefusal::WritableByOthers { mode });
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Placement {
     InPlace,
+    InPlaceFromASharedFolder { filesystem: FilesystemType },
     PrivateCopy { copied_from: FilesystemType },
 }
 
@@ -183,6 +259,10 @@ pub enum MappingError {
         path: PathBuf,
         copy_directory: PathBuf,
         refusal: CopyRefusal,
+    },
+    SharedFolderRefused {
+        path: PathBuf,
+        refusal: SharedFolderRefusal,
     },
     RangeOutsideTheFile {
         range: Range<usize>,
@@ -308,6 +388,21 @@ impl fmt::Display for MappingError {
                 copy_directory,
                 refusal,
             } => refusal.describe(path, copy_directory, formatter),
+            Self::SharedFolderRefused { path, refusal } => match refusal {
+                SharedFolderRefusal::OwnedByAnotherUser {
+                    folder_owner,
+                    image_owner,
+                } => write!(
+                    formatter,
+                    "{} is owned by user {image_owner} but its folder by user {folder_owner}; in a shared folder written only by the updater, the image and its folder must have one owner",
+                    path.display()
+                ),
+                SharedFolderRefusal::WritableByOthers { mode } => write!(
+                    formatter,
+                    "the folder of {} has permissions {mode:o}, so users other than its owner could change what is published there; a shared folder written only by the updater must be writable by its owner alone",
+                    path.display()
+                ),
+            },
             Self::RangeOutsideTheFile { range, length } => write!(
                 formatter,
                 "the range {range:?} is outside a mapped file of {length} bytes"
@@ -326,12 +421,38 @@ impl std::error::Error for MappingError {}
 
 impl MappedFile {
     pub fn open(path: &Path, rules: &MappingRules<'_>) -> Result<Self, MappingError> {
-        Self::map(Mappable::in_place_or_copied(path, rules)?, path)
+        let source = UnchangeableFile::open(path)?;
+        let folder = || DirectoryDescriptor::open(folder_of(path))?.metadata();
+        Self::map(Mappable::placed(source, path, rules, &folder)?, path)
     }
 
     pub fn open_in(place: &MappingPlace, rules: &MappingRules<'_>) -> Result<Self, MappingError> {
         let source = UnchangeableFile::open_in(place)?;
-        Self::map(Mappable::placed(source, &place.path, rules)?, &place.path)
+        let folder = || place.folder.metadata();
+        Self::map(
+            Mappable::placed(source, &place.path, rules, &folder)?,
+            &place.path,
+        )
+    }
+
+    pub fn private_copy(
+        &self,
+        path: &Path,
+        rules: &MappingRules<'_>,
+    ) -> Result<Self, MappingError> {
+        let source = UnchangeableFile::checked(self.source.try_clone(), path)?;
+        let filesystem = filesystem_holding(&source.file, path)?;
+        Self::map(
+            Mappable::copy(
+                source,
+                CopiedBytes::Mapped(self.bytes()),
+                filesystem,
+                path,
+                rules,
+                open_private_copy,
+            )?,
+            path,
+        )
     }
 
     pub fn open_copied(path: &Path, rules: &MappingRules<'_>) -> Result<Self, MappingError> {
@@ -344,16 +465,13 @@ impl MappedFile {
     }
 
     pub fn source_identity(&self, path: &Path) -> Result<FileIdentity, MappingError> {
-        match &self.source {
-            Source::MappedInPlace(identity) => Ok(*identity),
-            Source::CopiedFrom(held_open) => held_open
-                .metadata()
-                .map(|metadata| FileIdentity::of(&metadata))
-                .map_err(|reason| MappingError::SourceUninspectable {
-                    path: path.to_path_buf(),
-                    reason,
-                }),
-        }
+        self.source
+            .metadata()
+            .map(|metadata| FileIdentity::of(&metadata))
+            .map_err(|reason| MappingError::SourceUninspectable {
+                path: path.to_path_buf(),
+                reason,
+            })
     }
 
     fn map(mappable: Mappable, path: &Path) -> Result<Self, MappingError> {
@@ -362,29 +480,37 @@ impl MappedFile {
             return Ok(Self {
                 contents: Contents::Empty,
                 placement,
-                source: mappable.source,
+                source: mappable.file.into_source(),
             });
         }
-        // SAFETY: a Mappable is one of three. A regular file opened read-only, whose mode gave no
-        // one write permission when it was opened and whose owner is this process's user or root,
-        // on a filesystem whose type is on MAPPED_IN_PLACE_FROM. A copy only this process holds,
-        // on such a filesystem or in an overlay's own upper layer: made unnamed with O_TMPFILE,
-        // or, where the directory refuses that with EOPNOTSUPP, EISDIR or EINVAL, created
-        // exclusively with mode 0600 under a random name, unlinked, and used only once fstat
-        // counts zero links left. Or, the one case that rests on trust and not on anything this
-        // code verifies, a file opened and checked as the first but on overlay, mapped in place
-        // only because the administrator set image.map-overlay-in-place, attesting that the
-        // overlay's lower layers are local; nothing here checks those layers, which cannot be seen
-        // from inside the container. In every case only the file's owner or root, the operator
-        // Debar trusts, can make it writable and change or shorten it while it is mapped.
-        let mapping = unsafe { Mmap::map(&mappable.file) }.map_err(|reason| MappingError::Map {
-            path: path.to_path_buf(),
-            reason,
-        })?;
+        // SAFETY: a Mappable is one of four. A regular file opened read-only, whose mode gave no
+        // one write permission when it was opened and whose owner is this process's user or
+        // root, on a filesystem whose type is on MAPPED_IN_PLACE_FROM: only that owner or root,
+        // the operator Debar trusts, can make it writable and change or shorten it while it is
+        // mapped. A copy only this process holds, on such a filesystem or in an overlay's own
+        // upper layer: made unnamed with O_TMPFILE, or, where the directory refuses that with
+        // EOPNOTSUPP, EISDIR or EINVAL, created exclusively with mode 0600 under a random name,
+        // unlinked, and used only once fstat counts zero links left. Or one of Constitution 18's
+        // two named exceptions, each resting on the operator's declaration. First, a file opened
+        // and checked as the first, but on overlay, mapped in place only because the rules carry
+        // Overlay::MappedInPlace: the operator vouched that every lower layer holding it is on
+        // local storage, which cannot be seen from inside the overlay. Second, a regular file
+        // opened read-only, whose mode gave no one write permission, on a filesystem in
+        // NETWORK_FILESYSTEMS, whose permission bits are the server's, mapped in place only
+        // because the rules carry SharedFolder::WrittenOnlyByItsPublisher, and only when its
+        // folder has the file's owner and gives no one else write permission. The operator
+        // declared that folder written only by the updater, which never changes a file it has
+        // written and removes one only after update.keep-replaced-images-for, longer than any
+        // scanner here may hold it.
+        let mapping =
+            unsafe { Mmap::map(mappable.file.to_map()) }.map_err(|reason| MappingError::Map {
+                path: path.to_path_buf(),
+                reason,
+            })?;
         Ok(Self {
             contents: Contents::Mapped(mapping),
             placement,
-            source: mappable.source,
+            source: mappable.file.into_source(),
         })
     }
 
@@ -424,6 +550,15 @@ pub struct MappingPlace {
     path: PathBuf,
 }
 
+impl fmt::Debug for MappingPlace {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("MappingPlace")
+            .field("path", &self.path)
+            .finish_non_exhaustive()
+    }
+}
+
 impl MappingPlace {
     pub fn hold(path: &Path) -> Result<Self, MappingError> {
         let failed = |reason| MappingError::Open {
@@ -433,12 +568,8 @@ impl MappingPlace {
         let name = path
             .file_name()
             .ok_or_else(|| failed(io::Error::from(io::ErrorKind::InvalidInput)))?;
-        let folder = match path.parent() {
-            Some(parent) if !parent.as_os_str().is_empty() => parent,
-            _ => Path::new("."),
-        };
         Ok(Self {
-            folder: DirectoryDescriptor::open(folder).map_err(failed)?,
+            folder: DirectoryDescriptor::open(folder_of(path)).map_err(failed)?,
             name: name.to_os_string(),
             path: path.to_path_buf(),
         })
@@ -447,6 +578,10 @@ impl MappingPlace {
     #[must_use]
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    pub(crate) fn held_folder(&self) -> &File {
+        self.folder.held()
     }
 
     pub fn identity(&self) -> Result<Option<FileIdentity>, FilesystemError> {
@@ -465,7 +600,7 @@ impl MappingPlace {
 struct UnchangeableFile {
     file: File,
     length: u64,
-    identity: FileIdentity,
+    owner: u32,
 }
 
 impl UnchangeableFile {
@@ -505,72 +640,136 @@ impl UnchangeableFile {
                 mode,
             });
         }
-        if !EffectiveUser::of_this_process().trusts_files_owned_by(metadata.uid()) {
-            return Err(MappingError::OwnedByAnotherUser {
-                path: path.to_path_buf(),
-                owner: metadata.uid(),
-            });
-        }
         Ok(Self {
             file,
             length: metadata.len(),
-            identity: FileIdentity::of(&metadata),
+            owner: metadata.uid(),
         })
+    }
+
+    fn alone_in_its_folder(
+        self,
+        path: &Path,
+        folder: &dyn Fn() -> io::Result<Metadata>,
+    ) -> Result<Self, MappingError> {
+        let folder = folder().map_err(|reason| MappingError::Open {
+            path: folder_of(path).to_path_buf(),
+            reason,
+        })?;
+        match vouch_for_a_shared_folder(self.owner, &folder) {
+            Ok(()) => Ok(self),
+            Err(refusal) => Err(MappingError::SharedFolderRefused {
+                path: path.to_path_buf(),
+                refusal,
+            }),
+        }
+    }
+
+    fn owned_by_a_trusted_user(self, path: &Path) -> Result<Self, MappingError> {
+        if EffectiveUser::of_this_process().trusts_files_owned_by(self.owner) {
+            Ok(self)
+        } else {
+            Err(MappingError::OwnedByAnotherUser {
+                path: path.to_path_buf(),
+                owner: self.owner,
+            })
+        }
     }
 }
 
 struct Mappable {
-    file: File,
+    file: MappedFrom,
     length: u64,
     placement: Placement,
-    source: Source,
+}
+
+enum MappedFrom {
+    InPlace(File),
+    Copy { copy: File, source: File },
+}
+
+impl MappedFrom {
+    fn to_map(&self) -> &File {
+        match self {
+            Self::InPlace(file) | Self::Copy { copy: file, .. } => file,
+        }
+    }
+
+    fn into_source(self) -> File {
+        match self {
+            Self::InPlace(file) | Self::Copy { source: file, .. } => file,
+        }
+    }
 }
 
 impl Mappable {
-    fn in_place_or_copied(path: &Path, rules: &MappingRules<'_>) -> Result<Self, MappingError> {
-        Self::placed(UnchangeableFile::open(path)?, path, rules)
-    }
-
     fn placed(
         source: UnchangeableFile,
         path: &Path,
         rules: &MappingRules<'_>,
+        folder: &dyn Fn() -> io::Result<Metadata>,
     ) -> Result<Self, MappingError> {
         if source.length == 0 {
-            return Ok(Self::in_place(source));
+            let source = source.owned_by_a_trusted_user(path)?;
+            return Ok(Self::in_place(source, Placement::InPlace));
         }
         let filesystem = filesystem_holding(&source.file, path)?;
-        if filesystem.is_mapped_in_place_with(rules.overlay) {
-            Ok(Self::in_place(source))
+        let how_mapped = filesystem.how_mapped(rules.overlay, rules.shared_folder);
+        let source = if how_mapped.checks_the_owner() {
+            source.owned_by_a_trusted_user(path)?
         } else {
-            Self::copy(source, filesystem, path, rules, open_private_copy)
+            source.alone_in_its_folder(path, folder)?
+        };
+        match how_mapped {
+            HowMapped::InPlace | HowMapped::InPlaceFromAVouchedOverlay => {
+                Ok(Self::in_place(source, Placement::InPlace))
+            }
+            HowMapped::InPlaceFromASharedFolder => Ok(Self::in_place(
+                source,
+                Placement::InPlaceFromASharedFolder { filesystem },
+            )),
+            HowMapped::Copied => Self::copy(
+                source,
+                CopiedBytes::FreshlyOpenedFile,
+                filesystem,
+                path,
+                rules,
+                open_private_copy,
+            ),
         }
     }
 
-    fn in_place(source: UnchangeableFile) -> Self {
+    fn in_place(source: UnchangeableFile, placement: Placement) -> Self {
         Self {
-            file: source.file,
+            file: MappedFrom::InPlace(source.file),
             length: source.length,
-            placement: Placement::InPlace,
-            source: Source::MappedInPlace(source.identity),
+            placement,
         }
     }
 
     fn copied(path: &Path, rules: &MappingRules<'_>) -> Result<Self, MappingError> {
-        let source = UnchangeableFile::open(path)?;
+        let source = UnchangeableFile::open(path)?.owned_by_a_trusted_user(path)?;
         let filesystem = filesystem_holding(&source.file, path)?;
-        Self::copy(source, filesystem, path, rules, open_private_copy)
+        Self::copy(
+            source,
+            CopiedBytes::FreshlyOpenedFile,
+            filesystem,
+            path,
+            rules,
+            open_private_copy,
+        )
     }
 
     fn copy(
         source: UnchangeableFile,
+        bytes: CopiedBytes<'_>,
         copied_from: FilesystemType,
         path: &Path,
         rules: &MappingRules<'_>,
         open_copy: OpenCopy,
     ) -> Result<Self, MappingError> {
         let (file, length) =
-            Self::copy_or_refuse(&source, rules, open_copy).map_err(|refusal| {
+            Self::copy_or_refuse(&source, bytes, rules, open_copy).map_err(|refusal| {
                 MappingError::NotCopied {
                     path: path.to_path_buf(),
                     copy_directory: rules.copy_directory.to_path_buf(),
@@ -578,15 +777,18 @@ impl Mappable {
                 }
             })?;
         Ok(Self {
-            file,
+            file: MappedFrom::Copy {
+                copy: file,
+                source: source.file,
+            },
             length,
             placement: Placement::PrivateCopy { copied_from },
-            source: Source::CopiedFrom(source.file),
         })
     }
 
     fn copy_or_refuse(
         source: &UnchangeableFile,
+        bytes: CopiedBytes<'_>,
         rules: &MappingRules<'_>,
         open_copy: OpenCopy,
     ) -> Result<(File, u64), CopyRefusal> {
@@ -621,7 +823,19 @@ impl Mappable {
                 available: room.available_bytes,
             });
         }
-        let copied = io::copy(&mut (&source.file).take(declared), &mut copy).map_err(failed)?;
+        let copied = match bytes {
+            CopiedBytes::FreshlyOpenedFile => {
+                io::copy(&mut (&source.file).take(declared), &mut copy).map_err(failed)?
+            }
+            CopiedBytes::Mapped(mapped) => {
+                let held = usize::try_from(declared)
+                    .ok()
+                    .and_then(|declared| mapped.get(..declared))
+                    .unwrap_or(mapped);
+                copy.write_all(held).map_err(failed)?;
+                u64::try_from(held.len()).map_err(|reason| failed(io::Error::other(reason)))?
+            }
+        };
         if copied != declared {
             return Err(CopyRefusal::ShortenedWhileCopied {
                 expected: declared,
@@ -630,6 +844,12 @@ impl Mappable {
         }
         Ok((copy, copied))
     }
+}
+
+#[derive(Clone, Copy)]
+enum CopiedBytes<'m> {
+    FreshlyOpenedFile,
+    Mapped(&'m [u8]),
 }
 
 type OpenCopy = fn(&DirectoryDescriptor) -> Result<File, CopyRefusal>;
@@ -705,6 +925,13 @@ fn declared_length_of(file: &File, declared_length: DeclaredLength) -> Result<u6
     }
 }
 
+fn folder_of(path: &Path) -> &Path {
+    match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    }
+}
+
 fn filesystem_holding(file: &File, path: &Path) -> Result<FilesystemType, MappingError> {
     FilesystemFacts::of(file)
         .map(|facts| facts.kind)
@@ -763,12 +990,20 @@ mod tests {
             largest_copied: u64::MAX,
             declared_length: EIGHT_BYTES,
             overlay: Overlay::Copied,
+            shared_folder: SharedFolder::NotDeclared,
         };
         let both_ways: [OpenCopy; 2] = [open_private_copy, open_unlinked_copy];
         for open_copy in both_ways {
             let source = UnchangeableFile::open(&image).unwrap();
-            let copied =
-                Mappable::copy(source, FilesystemType(0), &image, &rules, open_copy).unwrap();
+            let copied = Mappable::copy(
+                source,
+                CopiedBytes::FreshlyOpenedFile,
+                FilesystemType(0),
+                &image,
+                &rules,
+                open_copy,
+            )
+            .unwrap();
             let mapped = MappedFile::map(copied, &image).unwrap();
             assert_eq!(mapped.bytes(), declaring_its_length(4096).as_slice());
         }
@@ -818,6 +1053,105 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "Miri does not support fstatfs or file-backed memory mappings"
+    )]
+    fn an_image_mapped_from_a_shared_folder_moves_to_a_private_copy_that_outlives_its_removal() {
+        let scratch =
+            std::env::temp_dir().join(format!("debar-shared-to-private-{}", std::process::id()));
+        let copy_directory = scratch.join("copies");
+        std::fs::create_dir_all(&copy_directory).unwrap();
+        let image = scratch.join("image");
+        let contents = declaring_its_length(4096);
+        std::fs::write(&image, &contents).unwrap();
+        std::fs::set_permissions(&image, std::os::unix::fs::PermissionsExt::from_mode(0o444))
+            .unwrap();
+        let rules = MappingRules {
+            copy_directory: &copy_directory,
+            largest_copied: u64::MAX,
+            declared_length: EIGHT_BYTES,
+            overlay: Overlay::Copied,
+            shared_folder: SharedFolder::WrittenOnlyByItsPublisher,
+        };
+        let shared = MappedFile::map(
+            Mappable::in_place(
+                UnchangeableFile::open(&image).unwrap(),
+                Placement::InPlaceFromASharedFolder {
+                    filesystem: FilesystemType(0x6969),
+                },
+            ),
+            &image,
+        )
+        .unwrap();
+
+        let copied = shared.private_copy(&image, &rules).unwrap();
+        let identity_of_the_shared_image = shared.source_identity(&image).unwrap();
+        drop(shared);
+        std::fs::remove_file(&image).unwrap();
+        let bytes = copied.bytes().to_vec();
+        let placement = copied.placement();
+        let identity = copied.source_identity(&image).unwrap();
+        let names_left = std::fs::read_dir(&copy_directory).unwrap().count();
+        drop(copied);
+        std::fs::remove_dir_all(&scratch).unwrap();
+
+        assert_eq!(bytes, contents);
+        assert!(
+            matches!(placement, Placement::PrivateCopy { .. }),
+            "{placement:?}"
+        );
+        assert_eq!(identity, identity_of_the_shared_image);
+        assert_eq!(names_left, 0, "the copy leaves no name");
+    }
+
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "Miri does not support fstatfs or file-backed memory mappings"
+    )]
+    fn a_private_copy_takes_every_byte_whatever_was_read_from_the_mapped_file_before() {
+        let scratch =
+            std::env::temp_dir().join(format!("debar-copy-from-the-start-{}", std::process::id()));
+        let copy_directory = scratch.join("copies");
+        std::fs::create_dir_all(&copy_directory).unwrap();
+        let image = scratch.join("image");
+        let contents = declaring_its_length(4096);
+        std::fs::write(&image, &contents).unwrap();
+        std::fs::set_permissions(&image, std::os::unix::fs::PermissionsExt::from_mode(0o444))
+            .unwrap();
+        let rules = MappingRules {
+            copy_directory: &copy_directory,
+            largest_copied: u64::MAX,
+            declared_length: EIGHT_BYTES,
+            overlay: Overlay::Copied,
+            shared_folder: SharedFolder::WrittenOnlyByItsPublisher,
+        };
+        let shared = MappedFile::map(
+            Mappable::in_place(
+                UnchangeableFile::open(&image).unwrap(),
+                Placement::InPlaceFromASharedFolder {
+                    filesystem: FilesystemType(0x6969),
+                },
+            ),
+            &image,
+        )
+        .unwrap();
+        let mut read_by_an_earlier_attempt = [0; 1000];
+        (&shared.source)
+            .read_exact(&mut read_by_an_earlier_attempt)
+            .unwrap();
+
+        let copied = shared
+            .private_copy(&image, &rules)
+            .map(|copy| copy.bytes().to_vec());
+        drop(shared);
+        std::fs::remove_dir_all(&scratch).unwrap();
+
+        assert_eq!(copied.unwrap(), contents);
+    }
+
+    #[test]
     #[cfg_attr(miri, ignore = "Miri cannot open a directory as a file")]
     fn a_header_that_cannot_be_read_is_reported_with_its_reason() {
         let directory = std::env::temp_dir();
@@ -859,11 +1193,13 @@ mod tests {
             largest_copied: u64::MAX,
             declared_length: EIGHT_BYTES,
             overlay: Overlay::Copied,
+            shared_folder: SharedFolder::NotDeclared,
         };
 
         let source = UnchangeableFile::open(&image).unwrap();
         let copied = Mappable::copy(
             source,
+            CopiedBytes::FreshlyOpenedFile,
             FilesystemType(0),
             &image,
             &rules,
