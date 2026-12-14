@@ -258,12 +258,25 @@ fn find_run_starts(
         bytes.examined.compared(run.len());
         return report(0);
     }
-    let (searched, most_reported) = each_possible_start(run, exact_byte, retained, fitting, report);
-    bytes.examined.searched(fitting);
+    let (searched, visited) = each_possible_start(run, exact_byte, retained, fitting, report);
+    bytes.examined.searched(visited.starts);
     bytes
         .examined
-        .compared(most_reported.saturating_mul(run.len()));
+        .compared(visited.most_reported.saturating_mul(run.len()));
     searched
+}
+
+#[derive(Clone, Copy)]
+struct Visited {
+    starts: usize,
+    most_reported: usize,
+}
+
+impl Visited {
+    const NONE: Self = Self {
+        starts: 0,
+        most_reported: 0,
+    };
 }
 
 fn each_possible_start(
@@ -272,34 +285,58 @@ fn each_possible_start(
     retained: &[u8],
     fitting: usize,
     mut report: impl FnMut(usize) -> Search,
-) -> (Search, usize) {
+) -> (Search, Visited) {
     match (exact_byte, run.values.first(), run.masks.first()) {
         (Some(at), _, _) => {
             let (Some(value), Some(searched)) = (
                 run.values.get(at),
                 retained.get(at..at.saturating_add(fitting)),
             ) else {
-                return (Search::Continue, 0);
+                return (Search::Continue, Visited::NONE);
             };
             each_offset_of(*value, searched, report)
         }
         (None, Some(&value), Some(&mask)) => {
             let searched = retained.get(..fitting).unwrap_or_default();
+            let mut reported = 0usize;
             for (offset, byte) in searched.iter().enumerate() {
-                if byte & mask == value && report(offset) == Search::Stop {
-                    return (Search::Stop, fitting);
+                if byte & mask == value {
+                    reported = reported.saturating_add(1);
+                    if report(offset) == Search::Stop {
+                        return (Search::Stop, visited_to(offset, reported));
+                    }
                 }
             }
-            (Search::Continue, fitting)
+            (
+                Search::Continue,
+                Visited {
+                    starts: searched.len(),
+                    most_reported: reported,
+                },
+            )
         }
         (None, _, _) => {
             for offset in 0..fitting {
                 if report(offset) == Search::Stop {
-                    return (Search::Stop, fitting);
+                    let reported = offset.saturating_add(1);
+                    return (Search::Stop, visited_to(offset, reported));
                 }
             }
-            (Search::Continue, fitting)
+            (
+                Search::Continue,
+                Visited {
+                    starts: fitting,
+                    most_reported: fitting,
+                },
+            )
         }
+    }
+}
+
+fn visited_to(offset: usize, most_reported: usize) -> Visited {
+    Visited {
+        starts: offset.saturating_add(1),
+        most_reported,
     }
 }
 
@@ -311,34 +348,45 @@ fn each_offset_of(
     value: u8,
     haystack: &[u8],
     mut found: impl FnMut(usize) -> Search,
-) -> (Search, usize) {
+) -> (Search, Visited) {
     let repeated = EVERY_BYTE_LOW_BIT.wrapping_mul(u64::from(value));
     let (words, rest) = haystack.as_chunks::<BYTES_PER_WORD>();
     let mut word_start = 0usize;
-    let mut words_holding = 0usize;
+    let mut reported = 0usize;
     for word in words {
         let differences = u64::from_le_bytes(*word) ^ repeated;
         let may_hold =
             differences.wrapping_sub(EVERY_BYTE_LOW_BIT) & !differences & EVERY_BYTE_HIGH_BIT;
         if may_hold != 0 {
-            words_holding = words_holding.saturating_add(1);
+            reported = reported.saturating_add(BYTES_PER_WORD);
             for (index, byte) in word.iter().enumerate() {
                 if *byte == value && found(word_start.saturating_add(index)) == Search::Stop {
-                    return (Search::Stop, words_holding.saturating_mul(BYTES_PER_WORD));
+                    let offset = word_start.saturating_add(index);
+                    return (
+                        Search::Stop,
+                        visited_to(offset, reported.min(offset.saturating_add(1))),
+                    );
                 }
             }
         }
         word_start = word_start.saturating_add(BYTES_PER_WORD);
     }
-    let most_found = words_holding
-        .saturating_mul(BYTES_PER_WORD)
-        .saturating_add(rest.len());
     for (index, byte) in rest.iter().enumerate() {
-        if *byte == value && found(word_start.saturating_add(index)) == Search::Stop {
-            return (Search::Stop, most_found);
+        if *byte == value {
+            reported = reported.saturating_add(1);
+            if found(word_start.saturating_add(index)) == Search::Stop {
+                let offset = word_start.saturating_add(index);
+                return (Search::Stop, visited_to(offset, reported));
+            }
         }
     }
-    (Search::Continue, most_found)
+    (
+        Search::Continue,
+        Visited {
+            starts: haystack.len(),
+            most_reported: reported,
+        },
+    )
 }
 
 pub fn match_ends(
