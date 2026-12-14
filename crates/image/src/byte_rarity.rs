@@ -63,6 +63,14 @@ pub fn rarity_of(window: &[u8], content: MatchedContent) -> u32 {
 }
 
 #[must_use]
+pub fn rarity_of_any_byte(byte: u8) -> u8 {
+    ANY_BYTES_COST_SIXTEENTHS_OF_A_BIT
+        .get(usize::from(byte))
+        .copied()
+        .unwrap_or(0)
+}
+
+#[must_use]
 pub fn spread_penalty(possible_displacements: u32) -> u32 {
     SIXTEENTHS_PER_BIT
         .saturating_mul(u32::BITS.saturating_sub(possible_displacements.leading_zeros()))

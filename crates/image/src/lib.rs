@@ -86,7 +86,8 @@ pub use object_kinds::{
 };
 pub use pattern_group::{
     AnchorTables, AnchoredProgram, GroupMalformed, LongAnchorFilter, LongAnchorTable, PatternGroup,
-    PatternSignatureId, PatternSignatureRecord, ProgramId, RecordedOutcome, ShortAnchorFilter,
+    PatternSignatureId, PatternSignatureRecord, ProgramId, RecordedOutcome, ShortAnchorBucket,
+    ShortAnchorFilter, ShortAnchorSearch,
 };
 pub use pattern_program::{
     AnchorBytes, AnchorCase, AnchorNeighbours, ArmedAnchor, ContextView, Displacement,

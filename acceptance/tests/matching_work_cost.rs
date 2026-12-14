@@ -1,0 +1,222 @@
+#![forbid(unsafe_code)]
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+
+use acceptance::{
+    compile, instruction_counter, release_binaries, run, scratch_directory, write_file,
+};
+use serde_json::Value;
+
+const RUN_LENGTH: usize = 2048;
+const STARTS_ALLOWED: usize = 200_000;
+const OBJECT_LENGTH: usize = 256 * 1024;
+const SCAN_TIME_MILLISECONDS: u64 = 100;
+const WORK_IN_A_MILLISECOND: u64 = 31_590;
+const LEAST_INSTRUCTIONS_FOR_A_UNIT_OF_WORK: u64 = 28;
+const MOST_INSTRUCTIONS_FOR_A_UNIT_OF_WORK: u64 = 42;
+const SMALL_CLEAN_FILE: &[u8] = b"a small clean file to scan\n";
+
+struct WorkShape {
+    name: &'static str,
+    signatures: fn() -> String,
+    object: fn() -> Vec<u8>,
+}
+
+const SHAPES: [WorkShape; 5] = [
+    WorkShape {
+        name: "candidates checked in full",
+        signatures: signatures_sharing_every_byte,
+        object: || vec![b'A'; 2 * 1024],
+    },
+    WorkShape {
+        name: "bytes compared",
+        signatures: long_run_over_a_range,
+        object: || vec![b'A'; 32 * 1024],
+    },
+    WorkShape {
+        name: "bytes searched",
+        signatures: absent_bytes_over_a_range,
+        object: || vec![b'A'; OBJECT_LENGTH],
+    },
+    WorkShape {
+        name: "anchors searched by a byte beside them",
+        signatures: calls_anchored_by_zeros,
+        object: || vec![0; OBJECT_LENGTH],
+    },
+    WorkShape {
+        name: "hits tested beside their anchor",
+        signatures: long_anchors_failing_beside_them,
+        object: || vec![b'A'; 16 * 1024],
+    },
+];
+
+fn signatures_sharing_every_byte() -> String {
+    let mut signatures = String::new();
+    for gap in 1..=400 {
+        writeln!(
+            signatures,
+            "Test.Shared{gap}:0:*:{}{}42",
+            "41".repeat(16),
+            "??".repeat(gap)
+        )
+        .unwrap();
+    }
+    signatures
+}
+
+fn long_run_over_a_range() -> String {
+    format!(
+        "Test.LongRun:0:0,{STARTS_ALLOWED}:{}42\n",
+        "41".repeat(RUN_LENGTH - 1)
+    )
+}
+
+fn absent_bytes_over_a_range() -> String {
+    let mut signatures = String::new();
+    for index in 0..400u32 {
+        writeln!(
+            signatures,
+            "Test.Searched{index}:0:0,{STARTS_ALLOWED}:42{index:04x}"
+        )
+        .unwrap();
+    }
+    signatures
+}
+
+fn calls_anchored_by_zeros() -> String {
+    let mut signatures = String::new();
+    for index in 0..300u32 {
+        let opcode = if index.is_multiple_of(2) { "0f" } else { "e8" };
+        let last = (index % 255).saturating_add(1);
+        writeln!(
+            signatures,
+            "Test.Call{index}:0:*:{opcode}??0000??{last:02x}"
+        )
+        .unwrap();
+    }
+    signatures
+}
+
+fn long_anchors_failing_beside_them() -> String {
+    let mut signatures = String::new();
+    for index in 0..400u32 {
+        writeln!(signatures, "Test.Tested{index}:0:*:41414141??42{index:04x}").unwrap();
+    }
+    signatures
+}
+
+fn compiled(directory: &Path, signatures: &str) -> PathBuf {
+    let databases = directory.join("databases");
+    std::fs::create_dir_all(&databases).unwrap();
+    write_file(&databases.join("local.ndb"), signatures.as_bytes()).unwrap();
+    compile(&databases, directory, "matching-work")
+        .unwrap()
+        .image
+}
+
+fn instructions_in(profile: &Path) -> u64 {
+    std::fs::read_to_string(profile)
+        .unwrap()
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix("summary:")
+                .or_else(|| line.strip_prefix("totals:"))
+        })
+        .and_then(|count| count.trim().parse().ok())
+        .unwrap()
+}
+
+fn measured(image: &Path, input: &Path, into: &Path) -> (u64, Value) {
+    let profile = into.join("callgrind.out");
+    let output = run(instruction_counter("callgrind")
+        .arg(format!("--callgrind-out-file={}", profile.display()))
+        .arg(&release_binaries().unwrap().debar)
+        .arg("measure-scan")
+        .arg("--image")
+        .arg(image)
+        .arg(input))
+    .unwrap();
+    (
+        instructions_in(&profile),
+        serde_json::from_slice(&output).unwrap(),
+    )
+}
+
+fn instructions_and_limits(image: &Path, input: &Path, into: &Path) -> (u64, Value) {
+    let profile = into.join("callgrind.out");
+    let report = into.join("report.jsonl");
+    run(instruction_counter("callgrind")
+        .arg(format!("--callgrind-out-file={}", profile.display()))
+        .arg(&release_binaries().unwrap().debar)
+        .arg("comparison-report")
+        .arg("--image")
+        .arg(image)
+        .arg("--max-scan-time")
+        .arg(SCAN_TIME_MILLISECONDS.to_string())
+        .arg(input)
+        .arg(&report))
+    .unwrap();
+    let first_object: Value = serde_json::from_str(
+        std::fs::read_to_string(&report)
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap(),
+    )
+    .unwrap();
+    (instructions_in(&profile), first_object["limits"].clone())
+}
+
+#[test]
+fn each_kind_of_matching_work_is_charged_what_it_costs() {
+    let calibrated = LEAST_INSTRUCTIONS_FOR_A_UNIT_OF_WORK..=MOST_INSTRUCTIONS_FOR_A_UNIT_OF_WORK;
+    let mut mischarged = Vec::new();
+    for (index, shape) in SHAPES.iter().enumerate() {
+        let directory = scratch_directory(&format!("matching-work-{index}")).unwrap();
+        let image = compiled(&directory, &(shape.signatures)());
+        let object = directory.join("object");
+        write_file(&object, &(shape.object)()).unwrap();
+        let small = directory.join("small");
+        write_file(&small, SMALL_CLEAN_FILE).unwrap();
+
+        let (scanning, report) = measured(&image, &object, &directory);
+        let (scanning_small, small_report) = measured(&image, &small, &directory);
+
+        assert_eq!(report["cut_by_the_scan_time_limit"], 0, "{}", shape.name);
+        let units =
+            report["work_units"].as_u64().unwrap() - small_report["work_units"].as_u64().unwrap();
+        let per_unit = scanning.saturating_sub(scanning_small) / units.max(1);
+        println!("{}: {per_unit} instructions a unit of work", shape.name);
+        if !calibrated.contains(&per_unit) {
+            mischarged.push(format!("{}: {per_unit}", shape.name));
+        }
+    }
+    assert!(
+        mischarged.is_empty(),
+        "instructions a unit of work outside {calibrated:?}: {mischarged:?}"
+    );
+}
+
+#[test]
+fn comparing_a_long_run_at_every_start_of_a_range_stops_within_its_scan_time() {
+    let directory = scratch_directory("compared-bytes-work").unwrap();
+    let image = compiled(&directory, &long_run_over_a_range());
+    let compared = directory.join("compared");
+    write_file(&compared, &vec![b'A'; OBJECT_LENGTH]).unwrap();
+    let small = directory.join("small");
+    write_file(&small, SMALL_CLEAN_FILE).unwrap();
+
+    let (scanning, limits) = instructions_and_limits(&image, &compared, &directory);
+    let (scanning_small, _) = instructions_and_limits(&image, &small, &directory);
+
+    assert_eq!(limits, serde_json::json!(["scan-time"]));
+    let allowed =
+        SCAN_TIME_MILLISECONDS * WORK_IN_A_MILLISECOND * MOST_INSTRUCTIONS_FOR_A_UNIT_OF_WORK;
+    let spent = scanning.saturating_sub(scanning_small);
+    assert!(
+        spent <= allowed,
+        "{spent} instructions past a small file's {scanning_small}, at most {allowed}"
+    );
+}
