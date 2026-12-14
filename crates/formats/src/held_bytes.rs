@@ -249,7 +249,7 @@ mod tests {
     use std::cell::Cell;
     use std::rc::Rc;
 
-    use debar_platform::input::ObjectBytes;
+    use debar_platform::input::{InputError, ObjectBytes};
 
     use super::{
         HeldBytes, HeldPieces, PIECE_BYTES, Pieces, ProducedBytesHeld, SignatureTrustMemory,
@@ -273,6 +273,10 @@ mod tests {
 
         fn length(&self) -> u64 {
             self.written.as_slice().length()
+        }
+
+        fn read_back(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+            self.written.as_slice().read_at(offset, into)
         }
 
         fn kept_whole(&self) -> Result<(), &StoreFault> {

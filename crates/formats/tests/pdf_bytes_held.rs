@@ -120,6 +120,10 @@ impl Production for Kept {
         self.0.as_slice().length()
     }
 
+    fn read_back(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.0.as_slice().read_at(offset, into)
+    }
+
     fn kept_whole(&self) -> Result<(), &StoreFault> {
         Ok(())
     }
@@ -333,6 +337,10 @@ impl Production for SampledPieces {
 
     fn length(&self) -> u64 {
         self.0.iter().map(|piece| piece.as_slice().length()).sum()
+    }
+
+    fn read_back(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.0.concat().as_slice().read_at(offset, into)
     }
 
     fn kept_whole(&self) -> Result<(), &StoreFault> {
@@ -607,6 +615,14 @@ impl Production for CountedBytes {
 
     fn length(&self) -> u64 {
         self.0
+    }
+
+    fn read_back(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        Err(InputError::BeyondTheEnd {
+            offset,
+            wanted: into.length(),
+            length: 0,
+        })
     }
 
     fn kept_whole(&self) -> Result<(), &StoreFault> {

@@ -9,11 +9,14 @@ pub enum NotScannedCause {
     Encrypted,
     Limit,
     ProgramFault,
+    Damage,
+    Unsupported,
     SwitchedOff(SwitchedOff),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SwitchedOff {
+    PictureHashes,
     SignaturePrograms,
     UnsignedPrograms,
 }
@@ -26,6 +29,8 @@ impl NotScannedCause {
             Self::Encrypted => "encrypted",
             Self::Limit => "limit",
             Self::ProgramFault => "program-fault",
+            Self::Damage => "damage",
+            Self::Unsupported => "unsupported",
             Self::SwitchedOff(_) => "setting",
         }
     }
@@ -35,6 +40,7 @@ impl NotScannedCause {
 pub enum WhatWasNotScanned {
     Content(&'static str),
     SignatureProgram(String),
+    Fact(&'static str),
 }
 
 impl WhatWasNotScanned {
@@ -43,6 +49,7 @@ impl WhatWasNotScanned {
         match self {
             Self::Content(what) => what,
             Self::SignatureProgram(_) => "signature-program",
+            Self::Fact(_) => "fact",
         }
     }
 }
