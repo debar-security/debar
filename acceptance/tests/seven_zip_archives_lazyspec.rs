@@ -1840,6 +1840,7 @@ fn a_later_file_referring_back_into_an_earlier_one(
     for folder in [
         Folder::of(Method::Lzma2WithALargeDictionary),
         Folder::with_branches(Method::Lzma, Branches::X86),
+        Folder::with_branches(Method::Lzma2WithALargeDictionary, Branches::Arm),
     ] {
         let archive = Archive::new(
             &[folder],
