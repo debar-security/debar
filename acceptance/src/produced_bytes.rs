@@ -33,8 +33,6 @@ const OBJECT_NUMBERS_IN_STREAMS: usize = 1000;
 const TRAILER: &[u8] = b"trailer\n<</Root 1 0 R>>\n%%EOF\n";
 const MODULE_SOURCE: &[u8] = b"Attribute VB_Name = \"Module1\"\r\nSub AutoOpen()\r\n    MsgBox \"Hello World\"\r\nEnd Sub\r\n";
 const PRODUCERS_ONLY: &str = "https://github.com/debar-security/debar/issues/92";
-const DECODING_AGAIN_SPENDS_THE_SCAN_TIME: &str =
-    "https://github.com/debar-security/debar/issues/459";
 const SCAN_TIME_LIMIT: &str = "ScanTime";
 const DEFAULT_SCAN_TIME_MILLISECONDS: u64 = 120_000;
 const DECODED_PAST_THE_HELD_ROOM_BYTES: usize = 24 * MEBIBYTE;
@@ -46,7 +44,6 @@ const PARENT: &str = "parent";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KnownDifference {
     VbaProjectTextLeftOut,
-    ScanTimeSpentProducingAgain,
 }
 
 impl KnownDifference {
@@ -56,9 +53,6 @@ impl KnownDifference {
             Self::VbaProjectTextLeftOut => {
                 "audit A1 and A6: VBA project text whose dir stream cannot be held is left out, and the OLE2 names the held-bytes limit"
             }
-            Self::ScanTimeSpentProducingAgain => {
-                "content produced again is decoded again, and that work spends the scan time, so the scan holding none stops early"
-            }
         }
     }
 
@@ -66,7 +60,6 @@ impl KnownDifference {
     pub const fn issue(self) -> &'static str {
         match self {
             Self::VbaProjectTextLeftOut => PRODUCERS_ONLY,
-            Self::ScanTimeSpentProducingAgain => DECODING_AGAIN_SPENDS_THE_SCAN_TIME,
         }
     }
 
@@ -75,9 +68,6 @@ impl KnownDifference {
         match self {
             Self::VbaProjectTextLeftOut => {
                 "remove its mark from acceptance/src/produced_bytes.rs and its producer's rule from is_left_out_of in acceptance/src/held_bytes_losses.rs, which the fuzz oracle shares"
-            }
-            Self::ScanTimeSpentProducingAgain => {
-                "remove its case from the married test and the_scan_time_limit_reached_sooner_explains from the fuzz oracle"
             }
         }
     }
@@ -88,7 +78,6 @@ impl KnownDifference {
                 let left_out = left_out_and_named(unbounded, none_held)?;
                 vba_project_text_alone(&left_out)
             }
-            Self::ScanTimeSpentProducingAgain => stopped_on_the_scan_time(unbounded, none_held),
         }
     }
 }
@@ -819,7 +808,7 @@ mod tests {
 
     use super::{
         KnownDifference, first_difference, hands_matching_a_part_whole, report_differs_only_by,
-        trace_of,
+        stopped_on_the_scan_time, trace_of,
     };
 
     #[derive(Clone)]
@@ -1065,7 +1054,6 @@ mod tests {
     }
 
     const VBA: KnownDifference = KnownDifference::VbaProjectTextLeftOut;
-    const SCAN_TIME: KnownDifference = KnownDifference::ScanTimeSpentProducingAgain;
 
     fn scan_time_named(object: &Object) -> Value {
         sighted(
@@ -1086,13 +1074,13 @@ mod tests {
     }
 
     #[test]
-    fn a_stop_on_the_scan_time_that_sees_the_same_up_to_it_is_the_known_scan_time_difference() {
+    fn a_stop_on_the_scan_time_that_sees_the_same_up_to_it_is_seen_alike_up_to_the_stop() {
         let archive = top_level(0, "Bzip2");
         let member = part_of(&archive, 1, "BinaryData");
         let held = complete(vec![matched(&member, 9), matched(&archive, 7)]);
         let none_held = scan_time_reached(&archive, vec![matched(&member, 9)]);
 
-        assert_eq!(shows(SCAN_TIME, &held, &none_held), Ok(()));
+        assert_eq!(stopped_on_the_scan_time(&held, &none_held), Ok(()));
     }
 
     fn a_member_then_a_stop(report: Value) -> (Vec<Value>, Vec<Value>) {
@@ -1118,50 +1106,51 @@ mod tests {
     }
 
     #[test]
-    fn a_scan_time_stop_reporting_what_its_sightings_up_to_the_stop_leave_is_the_known_difference()
-    {
+    fn a_scan_time_stop_reporting_what_its_sightings_up_to_the_stop_leave_is_seen_alike_up_to_the_stop()
+     {
         let (held, none_held) = a_member_then_a_stop(
             json!({ "verdict": "NotWhollyScanned", "reported": [], "limits": ["ScanTime"] }),
         );
 
-        assert_eq!(shows(SCAN_TIME, &held, &none_held), Ok(()));
+        assert_eq!(stopped_on_the_scan_time(&held, &none_held), Ok(()));
     }
 
     #[test]
-    fn a_name_the_held_scan_drops_from_its_own_report_is_not_the_known_scan_time_difference() {
+    fn a_name_the_held_scan_drops_from_its_own_report_is_not_seen_alike_up_to_the_stop() {
         let (held, none_held) = a_member_then_a_stop(
             json!({ "verdict": "NotWhollyScanned", "reported": [], "limits": ["ScanTime"] }),
         );
         let held = with_report(held, "StrongIndicator", &[]);
 
-        assert!(shows(SCAN_TIME, &held, &none_held).is_err());
+        assert!(stopped_on_the_scan_time(&held, &none_held).is_err());
     }
 
     #[test]
-    fn a_scan_time_stop_reporting_nothing_found_is_not_the_known_scan_time_difference() {
+    fn a_scan_time_stop_reporting_nothing_found_is_not_seen_alike_up_to_the_stop() {
         let (held, none_held) = a_member_then_a_stop(
             json!({ "verdict": "NothingFound", "reported": [], "limits": ["ScanTime"] }),
         );
 
-        assert!(shows(SCAN_TIME, &held, &none_held).is_err());
+        assert!(stopped_on_the_scan_time(&held, &none_held).is_err());
     }
 
     #[test]
-    fn a_scan_time_stop_leaving_the_scan_time_out_of_its_report_is_not_the_known_difference() {
+    fn a_scan_time_stop_leaving_the_scan_time_out_of_its_report_is_not_seen_alike_up_to_the_stop() {
         let (held, none_held) = a_member_then_a_stop(
             json!({ "verdict": "NotWhollyScanned", "reported": [], "limits": [] }),
         );
 
-        assert!(shows(SCAN_TIME, &held, &none_held).is_err());
+        assert!(stopped_on_the_scan_time(&held, &none_held).is_err());
     }
 
     #[test]
-    fn a_scan_time_stop_reporting_a_name_found_only_after_the_stop_is_not_the_known_difference() {
+    fn a_scan_time_stop_reporting_a_name_found_only_after_the_stop_is_not_seen_alike_up_to_the_stop()
+     {
         let (held, none_held) = a_member_then_a_stop(
             json!({ "verdict": "StrongIndicator", "reported": ["Test.Later"], "limits": ["ScanTime"] }),
         );
 
-        assert!(shows(SCAN_TIME, &held, &none_held).is_err());
+        assert!(stopped_on_the_scan_time(&held, &none_held).is_err());
     }
 
     fn matched_in_runs(object: &Object, runs: &[(u64, u64, &str)]) -> Value {
@@ -1189,46 +1178,46 @@ mod tests {
     }
 
     #[test]
-    fn a_pass_cut_short_by_the_scan_time_stop_after_reads_the_held_scan_makes_is_the_known_difference()
+    fn a_pass_cut_short_by_the_scan_time_stop_after_reads_the_held_scan_makes_is_seen_alike_up_to_the_stop()
      {
         let (held, none_held) = a_pass_cut_short_to(&[(0, 4, "a")]);
 
-        assert_eq!(shows(SCAN_TIME, &held, &none_held), Ok(()));
+        assert_eq!(stopped_on_the_scan_time(&held, &none_held), Ok(()));
     }
 
     #[test]
-    fn a_pass_whose_last_read_the_scan_time_stop_cut_shorter_is_the_known_difference() {
+    fn a_pass_whose_last_read_the_scan_time_stop_cut_shorter_is_seen_alike_up_to_the_stop() {
         let (held, none_held) = a_pass_cut_short_to(&[(0, 4, "a"), (4, 3, "d")]);
 
-        assert_eq!(shows(SCAN_TIME, &held, &none_held), Ok(()));
+        assert_eq!(stopped_on_the_scan_time(&held, &none_held), Ok(()));
     }
 
     #[test]
-    fn a_pass_cut_short_by_the_scan_time_stop_with_a_read_the_held_scan_does_not_make_is_not_the_known_difference()
+    fn a_pass_cut_short_by_the_scan_time_stop_with_a_read_the_held_scan_does_not_make_is_not_seen_alike_up_to_the_stop()
      {
         let (held, none_held) = a_pass_cut_short_to(&[(0, 4, "c")]);
 
-        assert!(shows(SCAN_TIME, &held, &none_held).is_err());
+        assert!(stopped_on_the_scan_time(&held, &none_held).is_err());
     }
 
     #[test]
-    fn a_scan_time_reached_by_both_scans_is_not_the_known_scan_time_difference() {
+    fn a_scan_time_reached_by_both_scans_is_not_seen_alike_up_to_the_stop() {
         let archive = top_level(0, "Bzip2");
         let member = part_of(&archive, 1, "BinaryData");
         let held = scan_time_reached(&archive, vec![matched(&member, 9)]);
         let none_held = scan_time_reached(&archive, vec![matched(&member, 9)]);
 
-        assert!(shows(SCAN_TIME, &held, &none_held).is_err());
+        assert!(stopped_on_the_scan_time(&held, &none_held).is_err());
     }
 
     #[test]
-    fn a_scan_time_sighting_in_a_scan_that_completed_is_not_the_known_scan_time_difference() {
+    fn a_scan_time_sighting_in_a_scan_that_completed_is_not_seen_alike_up_to_the_stop() {
         let archive = top_level(0, "Bzip2");
         let member = part_of(&archive, 1, "BinaryData");
         let held = complete(vec![matched(&member, 9), matched(&archive, 7)]);
         let none_held = complete(vec![matched(&member, 9), scan_time_named(&archive)]);
 
-        assert!(shows(SCAN_TIME, &held, &none_held).is_err());
+        assert!(stopped_on_the_scan_time(&held, &none_held).is_err());
     }
 
     #[test]
