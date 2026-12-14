@@ -217,3 +217,37 @@ fn a_7z_scanned_on_its_own_with_a_next_header_past_the_largest_allocation_is_dam
         "{reached:?}"
     );
 }
+
+fn zeroed_start_header_then(tail: &[u8]) -> Vec<u8> {
+    let mut archive = SIGNATURE_AND_VERSION.to_vec();
+    archive.resize(
+        archive
+            .len()
+            .saturating_add(START_HEADER_AFTER_THE_VERSION_BYTES),
+        0,
+    );
+    archive.extend_from_slice(tail);
+    archive
+}
+
+#[test]
+fn a_zeroed_start_header_whose_header_recovered_from_the_end_is_invalid_is_damaged() {
+    let archive = zeroed_start_header_then(&[0x01, 0x04, 0xaa, 0xaa, 0xaa, 0xaa]);
+
+    let reached = limits_reached_opening(archive);
+
+    assert!(
+        matches!(reached, Err(ModuleError::Damaged { .. })),
+        "{reached:?}"
+    );
+}
+
+#[test]
+fn a_zeroed_start_header_with_no_header_to_recover_names_nothing() -> Result<(), ModuleError> {
+    let archive = zeroed_start_header_then(&[0xaa; 64]);
+
+    let reached = limits_reached_opening(archive)?;
+
+    assert_eq!(reached, []);
+    Ok(())
+}

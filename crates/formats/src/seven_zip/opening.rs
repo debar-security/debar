@@ -24,6 +24,7 @@ const HEADER_MARKS: [[u8; 2]; 2] = [[0x17, 0x06], [0x01, 0x04]];
 pub enum Opened {
     Archive(Box<Archive>),
     Nothing,
+    NoNextHeader,
     Damaged { at: u64 },
     Encrypted,
     HeaderBeyondTheDecoderLimit,
@@ -44,7 +45,7 @@ struct NextHeader {
 
 pub fn opened(archive: &Object<'_>, largest_history: u64) -> Result<Opened, InputError> {
     let Some(next) = next_header(archive)? else {
-        return Ok(Opened::Damaged { at: 0 });
+        return Ok(Opened::NoNextHeader);
     };
     if next.length == 0 {
         return Ok(Opened::Nothing);
@@ -107,9 +108,16 @@ pub fn opened(archive: &Object<'_>, largest_history: u64) -> Result<Opened, Inpu
     })))
 }
 
-pub fn start_header_holds(archive: &Object<'_>) -> Result<bool, InputError> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartHeader {
+    Holds,
+    Zeroed,
+    Fails,
+}
+
+pub fn start_header(archive: &Object<'_>) -> Result<StartHeader, InputError> {
     if archive.length() < START_HEADER_BYTES {
-        return Ok(false);
+        return Ok(StartHeader::Fails);
     }
     let mut start = [0u8; 32];
     archive.read_at(0, &mut start)?;
@@ -118,9 +126,18 @@ pub fn start_header_holds(archive: &Object<'_>) -> Result<bool, InputError> {
         .get(START_HEADER_CHECK_AT..START_HEADER_CHECKED_FROM)
         .and_then(|bytes| <[u8; 4]>::try_from(bytes).ok())
         .map(u32::from_le_bytes);
-    Ok(start.starts_with(SIGNATURE)
-        && start.get(6) == Some(&MAJOR_VERSION)
-        && check == Some(crc32(checked)))
+    let after_the_version = start.get(START_HEADER_CHECK_AT..).unwrap_or_default();
+    Ok(
+        if !start.starts_with(SIGNATURE) || start.get(6) != Some(&MAJOR_VERSION) {
+            StartHeader::Fails
+        } else if check == Some(crc32(checked)) {
+            StartHeader::Holds
+        } else if after_the_version.iter().all(|byte| *byte == 0) {
+            StartHeader::Zeroed
+        } else {
+            StartHeader::Fails
+        },
+    )
 }
 
 fn next_header(archive: &Object<'_>) -> Result<Option<NextHeader>, InputError> {
