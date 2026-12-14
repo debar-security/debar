@@ -1,12 +1,12 @@
 use debar_formats::{
     AfterTheEntry, ByteStore, ChargedRoom, ContainerEntry, ContentBeingScanned, ContextOfTheObject,
-    DecoderHistoryHeld, ExtentFound, Fact, FormatModule, HeaderCheck, Limit, ModuleContext,
-    ModuleError, ModuleOutput, Object, Part, PartBytes, PartOutcome, PartRole, PartSource,
-    PictureFingerprint, ProducedBytesHeld, ProgramBounds, ProgramLimit, Reached, Regenerable,
-    RunEnd, ScanTimeCharge, SignatureTrust, SignatureTrustMemory, Stage, StoreError, TrustJudged,
-    TrustJudgement, UnprovedExtraContent, WhyNoFingerprint, executable_icons, fingerprint_picture,
-    holds_an_mbr_partition_table, recognised_picture, run_program_charged,
-    starts_with_an_arj_main_header,
+    DecoderHistoryHeld, ExecutableFacts, ExtentFound, Fact, FormatModule, HeaderCheck, Limit,
+    ModuleContext, ModuleError, ModuleOutput, Object, Part, PartBytes, PartOutcome, PartRole,
+    PartSource, PictureFingerprint, ProducedBytesHeld, ProgramBounds, ProgramHost, ProgramLimit,
+    Reached, Regenerable, RunEnd, RunFailure, ScanTimeCharge, SignatureTrust, SignatureTrustMemory,
+    Stage, StoreError, TrustJudged, TrustJudgement, UnprovedExtraContent, WhyNoFingerprint,
+    executable_icons, fingerprint_picture, holds_an_mbr_partition_table, program_executable_facts,
+    recognised_picture, run_program_charged, starts_with_an_arj_main_header,
 };
 use debar_image::{
     EngineAlert, EngineFeature, FoundBy, IconGroups, Image, ImageError, IndexedProgram, Indicator,
@@ -34,7 +34,9 @@ use crate::byte_store::{KeptBytes, KeptBytesSettings, WhenMemoryIsFull};
 use crate::evidence::{Alert, Alerting};
 use crate::extra_work::ExtraWork;
 use crate::format_modules::FormatModules;
-use crate::layers::{Arrival, FoundChild, Layer, Layers, OwnBytesPass, PlaceInTheTree};
+use crate::layers::{
+    Arrival, FoundChild, Layer, Layers, OwnBytesPass, PlaceInTheTree, ProgramExecutable,
+};
 use crate::ledger::{Ledger, RoomOfAModuleRun};
 use crate::not_scanned::{
     ContentNotScanned, FoundInside, LONGEST_START_TESTED, LeftUnscanned, NotScannedCause,
@@ -211,6 +213,8 @@ fn scan_stopped_by(
             kept_bound: None,
             refused_past: None,
             most_chunks_spilled: None,
+            most_buffer_bytes: Some(0),
+            largest_buffer: Some(0),
             pages_kept_open: settings.limits.read_ahead.pages(),
         },
         &held_beyond_the_reference,
@@ -439,6 +443,7 @@ const fn ends_the_scan(content: Content, limit: Limit) -> bool {
         | Limit::SignatureTrustMemory
         | Limit::ProgramWork
         | Limit::ProgramState
+        | Limit::ProgramBuffers
         | Limit::PictureMemory => false,
     }
 }
@@ -2217,6 +2222,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         );
         let facts = TriggerFactsHeld::of(&trigger.subsignatures);
         let object = self.current().bytes.clone();
+        let executable = self.program_executable(&object)?;
         let meter = self.ledger.shared_work();
         let run = run_program_charged(
             rules,
@@ -2235,12 +2241,37 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 meter: &meter,
                 program_work_in_a_unit: PROGRAM_WORK_IN_A_UNIT_OF_SCAN_TIME,
             },
-        )?;
+            ProgramHost {
+                executable: executable.as_deref(),
+                buffers: self.kept,
+            },
+        )
+        .map_err(|failure| match failure {
+            RunFailure::Input(error) => ScanFailure::Input(error),
+            RunFailure::Store(fault) => ScanFailure::Store(fault),
+        })?;
         let flow = self.program_run_ended(program, rules, run.end, allowance)?;
         if flow == Flow::Continue && self.ledger.scan_time_spent() {
             return self.limit_reached(Limit::ScanTime);
         }
         Ok(flow)
+    }
+
+    fn program_executable(
+        &mut self,
+        object: &Object<'o>,
+    ) -> Result<Option<Rc<ExecutableFacts>>, ScanFailure> {
+        if let ProgramExecutable::Read(facts) = &self.current().program_executable {
+            return Ok(facts.clone());
+        }
+        let facts = match self.current().kind {
+            Some(kind) => {
+                program_executable_facts(kind, object, &self.ledger.shared_work())?.map(Rc::new)
+            }
+            None => None,
+        };
+        self.current_mut().program_executable = ProgramExecutable::Read(facts.clone());
+        Ok(facts)
     }
 
     fn program_run_ended(
@@ -2275,6 +2306,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 self.limit_reached(allowance.ends_with)
             }
             RunEnd::LimitReached(ProgramLimit::State) => self.limit_reached(Limit::ProgramState),
+            RunEnd::LimitReached(ProgramLimit::Buffers(limit)) => {
+                Ok(self.limit_reached_silently(limit))
+            }
         }
     }
 
@@ -3742,6 +3776,7 @@ const fn exceeded(limit: Limit) -> Option<EngineAlert> {
         | Limit::SignatureTrustMemory
         | Limit::ProgramWork
         | Limit::ProgramState
+        | Limit::ProgramBuffers
         | Limit::PictureMemory => None,
     }
 }
@@ -3792,6 +3827,7 @@ const fn leaves_the_scan_short(limit: Limit) -> bool {
         | Limit::TypeFindsLeftOut
         | Limit::ProgramWork
         | Limit::ProgramState
+        | Limit::ProgramBuffers
         | Limit::PictureMemory => true,
     }
 }
@@ -3816,6 +3852,7 @@ const fn leaves_content_unread(limit: Limit) -> bool {
         | Limit::TypeFindsLeftOut
         | Limit::ProgramWork
         | Limit::ProgramState
+        | Limit::ProgramBuffers
         | Limit::PictureMemory => true,
         Limit::ScanTime
         | Limit::LargestFile

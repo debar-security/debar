@@ -13,8 +13,43 @@ pub(crate) use windows_executable::{
 pub use windows_executable_icons::{ExecutableIcons, executable_icons};
 
 use debar_image::ObjectKind;
-use debar_matching::{ExecutableLayout, VersionInformationNeed, WorkMeter};
+use debar_matching::{ByteWork, ExecutableLayout, VersionInformationNeed, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
+
+use crate::signature_program::ExecutableFacts;
+
+pub fn program_executable_facts(
+    kind: ObjectKind,
+    object: &dyn ObjectBytes,
+    work: &WorkMeter,
+) -> Result<Option<ExecutableFacts>, InputError> {
+    let charged = EveryReadCharged { object, work };
+    match kind {
+        ObjectKind::WindowsExecutable => windows_executable::program_facts(&charged),
+        ObjectKind::Elf => elf::program_facts(&charged),
+        ObjectKind::MachO => mach_o::program_facts(&charged),
+        _ => Ok(None),
+    }
+}
+
+struct EveryReadCharged<'c> {
+    object: &'c dyn ObjectBytes,
+    work: &'c WorkMeter,
+}
+
+impl ObjectBytes for EveryReadCharged<'_> {
+    fn length(&self) -> u64 {
+        self.object.length()
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.work.charge_bytes_within_the_budget(
+            ByteWork::Read,
+            u64::try_from(into.len()).unwrap_or(u64::MAX),
+        )?;
+        self.object.read_at(offset, into)
+    }
+}
 
 pub fn executable_layout(
     kind: ObjectKind,

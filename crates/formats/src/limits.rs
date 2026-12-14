@@ -44,6 +44,7 @@ pub enum Limit {
     SignatureTrustMemory,
     ProgramWork,
     ProgramState,
+    ProgramBuffers,
     PictureMemory,
 }
 
@@ -95,7 +96,8 @@ impl Limit {
             | Self::SignatureTrustMemory
             | Self::ProgramWork
             | Self::ProgramState
-            | Self::PictureMemory => false,
+            | Self::PictureMemory
+            | Self::ProgramBuffers => false,
         }
     }
 }

@@ -178,6 +178,7 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | SettingId::CertificateTrust
             | SettingId::ProgramWork
             | SettingId::ProgramState
+            | SettingId::ProgramBuffers
             | SettingId::Programs
             | SettingId::UnsignedPrograms
             | SettingId::PictureMemory
@@ -275,6 +276,7 @@ fn apply_to_mirrors(id: SettingId, value: Value, mirrors: &mut MirrorSettings) {
             | SettingId::RawOnly
             | SettingId::ProgramWork
             | SettingId::ProgramState
+            | SettingId::ProgramBuffers
             | SettingId::Programs
             | SettingId::UnsignedPrograms
             | SettingId::PictureMemory
@@ -430,6 +432,7 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
             | SettingId::CertificateTrust
             | SettingId::ProgramWork
             | SettingId::ProgramState
+            | SettingId::ProgramBuffers
             | SettingId::Programs
             | SettingId::UnsignedPrograms
             | SettingId::PictureMemory
@@ -1269,6 +1272,11 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
         (SettingId::ProgramState, Value::Amount(amount)) => {
             limits.largest_program_state = amount.limit();
         }
+        (SettingId::ProgramBuffers, Value::Amount(amount)) => {
+            if let Some(most) = amount.limit() {
+                limits.most_program_buffer_bytes = most;
+            }
+        }
         (SettingId::PictureMemory, Value::Amount(amount)) => {
             limits.largest_picture = amount.limit();
         }
@@ -1341,6 +1349,7 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | SettingId::CertificateTrust
             | SettingId::ProgramWork
             | SettingId::ProgramState
+            | SettingId::ProgramBuffers
             | SettingId::Programs
             | SettingId::UnsignedPrograms
             | SettingId::PictureMemory

@@ -20,6 +20,7 @@ const PAGE_BINDING_BYTES: usize = 25;
 pub enum SpilledContent {
     Stack,
     StreamBytes,
+    ProgramBuffers,
 }
 
 impl SpilledContent {
@@ -27,6 +28,7 @@ impl SpilledContent {
         match self {
             Self::Stack => 1,
             Self::StreamBytes => 2,
+            Self::ProgramBuffers => 3,
         }
     }
 }
@@ -112,6 +114,10 @@ impl SealedSlot {
 
     pub(super) fn tags_mut(&mut self) -> &mut [u8] {
         self.tags.as_flattened_mut()
+    }
+
+    pub(super) fn page(&self, page: PageInChunk) -> Option<(&[u8; PAGE_BYTES], &[u8; TAG_BYTES])> {
+        Some((self.pages.get(page.index())?, self.tags.get(page.index())?))
     }
 
     pub(super) fn page_mut(
@@ -242,6 +248,28 @@ impl ScanKey {
                 tag.fill(0);
             }
         }
+        Ok(seal)
+    }
+
+    pub fn seal_page(
+        &mut self,
+        place: ChunkPlace,
+        page: PageInChunk,
+        plain: &[u8; PAGE_BYTES],
+        into: &mut SealedSlot,
+    ) -> Result<Seal, SealingError> {
+        let seal = self.take_the_next_seal()?;
+        let cipher = self.cipher().ok_or(SealingError::KeyNotOnItsPage)?;
+        let (ciphertext, tag) = into.page_mut(page).ok_or(SealingError::CipherRefused)?;
+        ciphertext.copy_from_slice(plain);
+        let made = cipher
+            .encrypt_inout_detached(
+                &nonce(seal, page),
+                &page_binding(place, page, PAGE_BYTES, seal),
+                ciphertext.as_mut_slice().into(),
+            )
+            .map_err(|_| SealingError::CipherRefused)?;
+        tag.copy_from_slice(&made);
         Ok(seal)
     }
 

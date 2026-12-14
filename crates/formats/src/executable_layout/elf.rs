@@ -3,6 +3,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::executable_layout::header_fields::{ByteOrder, HeaderFields, low_32_bits};
 use crate::little_endian::read_within;
+use crate::signature_program::{ExecutableFacts, ExecutableSectionFacts};
 
 const MAGIC: &[u8] = b"\x7fELF";
 const CLASS_AT: usize = 4;
@@ -81,6 +82,52 @@ struct FileHeader {
 }
 
 pub fn layout(object: &dyn ObjectBytes) -> Result<Option<ExecutableLayout>, InputError> {
+    Ok(placed(object)?.map(|placed| ExecutableLayout {
+        entry_point: placed.entry_point,
+        sections: placed
+            .sections
+            .iter()
+            .map(|section| ExecutableSection {
+                start: section.start,
+                length: section.length,
+            })
+            .collect(),
+        version_information: Vec::new(),
+    }))
+}
+
+pub fn program_facts(object: &dyn ObjectBytes) -> Result<Option<ExecutableFacts>, InputError> {
+    Ok(placed(object)?.map(|placed| ExecutableFacts {
+        entry_point: placed.entry_point,
+        section_count: placed.section_count,
+        header_bytes: 0,
+        header_offset: 0,
+        sections: placed
+            .sections
+            .iter()
+            .map(|section| ExecutableSectionFacts {
+                virtual_address: section.address,
+                start: section.start,
+                length: section.length,
+                ..ExecutableSectionFacts::default()
+            })
+            .collect(),
+    }))
+}
+
+struct Placed {
+    entry_point: u32,
+    section_count: u16,
+    sections: Vec<SectionHeader>,
+}
+
+struct SectionHeader {
+    address: u32,
+    start: u32,
+    length: u32,
+}
+
+fn placed(object: &dyn ObjectBytes) -> Result<Option<Placed>, InputError> {
     let Some(header) = file_header(object)? else {
         return Ok(None);
     };
@@ -90,10 +137,10 @@ pub fn layout(object: &dyn ObjectBytes) -> Result<Option<ExecutableLayout>, Inpu
     let Some(sections) = sections(object, &header)? else {
         return Ok(None);
     };
-    Ok(Some(ExecutableLayout {
+    Ok(Some(Placed {
         entry_point,
+        section_count: header.section_count,
         sections,
-        version_information: Vec::new(),
     }))
 }
 
@@ -208,7 +255,7 @@ fn segment(fields: &HeaderFields<'_>, class: Class) -> Option<Segment> {
 fn sections(
     object: &dyn ObjectBytes,
     header: &FileHeader,
-) -> Result<Option<Vec<ExecutableSection>>, InputError> {
+) -> Result<Option<Vec<SectionHeader>>, InputError> {
     if header.section_count > MOST_SECTIONS {
         return Ok(None);
     }
@@ -228,10 +275,11 @@ fn sections(
             return Ok(None);
         };
         let fields = HeaderFields::of(&entry, header.order);
-        let Some((offset, size)) = section_extent(&fields, header.class) else {
+        let Some((address, offset, size)) = section_extent(&fields, header.class) else {
             return Ok(None);
         };
-        sections.push(ExecutableSection {
+        sections.push(SectionHeader {
+            address: low_32_bits(address),
             start: low_32_bits(offset),
             length: low_32_bits(size),
         });
@@ -239,10 +287,14 @@ fn sections(
     Ok(Some(sections))
 }
 
-fn section_extent(fields: &HeaderFields<'_>, class: Class) -> Option<(u64, u64)> {
+fn section_extent(fields: &HeaderFields<'_>, class: Class) -> Option<(u64, u64, u64)> {
     match class {
-        Class::Bits32 => Some((u64::from(fields.u32_at(16)?), u64::from(fields.u32_at(20)?))),
-        Class::Bits64 => Some((fields.u64_at(24)?, fields.u64_at(32)?)),
+        Class::Bits32 => Some((
+            u64::from(fields.u32_at(12)?),
+            u64::from(fields.u32_at(16)?),
+            u64::from(fields.u32_at(20)?),
+        )),
+        Class::Bits64 => Some((fields.u64_at(16)?, fields.u64_at(24)?, fields.u64_at(32)?)),
     }
 }
 
