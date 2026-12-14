@@ -1,3 +1,4 @@
+use crate::html::data_uri_files::DataUriFiles;
 use crate::html::entities::named_entity_value;
 use crate::html::output::Output;
 
@@ -14,6 +15,8 @@ const LARGEST_SINGLE_BYTE_ENTITY: u64 = 0xfe;
 const ENTITY_VALUE_MASK: u64 = 0xffff;
 const DATA_URI_START: &[u8] = b"data:";
 const QUOTED_DATA_URI_START: &[u8] = b"\"data:";
+const MOST_MEDIA_TYPE_BYTES: usize = 1024;
+const STYLE_DATA_URI_MARK: &[u8] = b"data:";
 const ENCODED_SCRIPT_LANGUAGES: [(&[u8], &[u8]); 2] = [
     (b"jscript.encode", b"javascript"),
     (b"vbscript.encode", b"vbscript"),
@@ -70,6 +73,7 @@ enum State {
     NumericEntityOpening(EntityEnteredFrom),
     NumericEntity(EntityEnteredFrom, Radix),
     DataUriMediaType,
+    WhitespaceInDataUriMediaType,
     DataUriData,
     DataUriEscape(Option<u8>),
 }
@@ -185,6 +189,83 @@ pub struct PageNormaliser {
     script_edges: ScriptEdges,
     without_comments: Output,
     without_tags: Output,
+    media_type: Vec<u8>,
+    data_uri_files: DataUriFiles,
+    next_data_uri_quote: DataUriQuote,
+    place_in_the_chunk: PlaceInTheChunk,
+    style: StyleWatch,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DataUriQuote {
+    EndsTheData,
+    IsData,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PlaceInTheChunk {
+    Start,
+    Within,
+}
+
+#[derive(Default)]
+struct StyleWatch {
+    possible: MarkProgress,
+    at_the_last_append: MarkProgress,
+    at_the_last_tag_opening: MarkProgress,
+    holds_a_data_uri: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct MarkProgress([bool; STYLE_DATA_URI_MARK.len()]);
+
+impl MarkProgress {
+    fn after(self, byte: u8) -> (Self, bool) {
+        let mut next = [false; STYLE_DATA_URI_MARK.len()];
+        let mut completed = false;
+        for (matched, (&expected, &reached)) in
+            STYLE_DATA_URI_MARK.iter().zip(self.0.iter()).enumerate()
+        {
+            if (matched == 0 || reached) && byte == expected {
+                match next.get_mut(matched.saturating_add(1)) {
+                    Some(progress) => *progress = true,
+                    None => completed = true,
+                }
+            }
+        }
+        (Self(next), completed)
+    }
+
+    fn or(self, other: Self) -> Self {
+        let mut either = self.0;
+        for (progress, &other_progress) in either.iter_mut().zip(other.0.iter()) {
+            *progress |= other_progress;
+        }
+        Self(either)
+    }
+}
+
+impl StyleWatch {
+    fn watch(&mut self, byte: u8) {
+        if byte == b'<' {
+            self.at_the_last_tag_opening = self.possible;
+        }
+        let (possible, completed) = self.possible.after(byte);
+        self.possible = possible;
+        self.holds_a_data_uri |= completed;
+    }
+
+    fn begin(&mut self) {
+        self.at_the_last_append = self.possible;
+    }
+
+    fn drop_since_the_last_append(&mut self) {
+        self.possible = self.possible.or(self.at_the_last_append);
+    }
+
+    fn end_at_the_end_tag(&mut self) {
+        self.possible = self.possible.or(self.at_the_last_tag_opening);
+    }
 }
 
 impl PageNormaliser {
@@ -202,6 +283,26 @@ impl PageNormaliser {
             script_edges: ScriptEdges::default(),
             without_comments,
             without_tags,
+            media_type: Vec::new(),
+            data_uri_files: DataUriFiles::default(),
+            next_data_uri_quote: DataUriQuote::EndsTheData,
+            place_in_the_chunk: PlaceInTheChunk::Within,
+            style: StyleWatch::default(),
+        }
+    }
+
+    pub const fn data_uri_files(&mut self) -> &mut DataUriFiles {
+        &mut self.data_uri_files
+    }
+
+    pub const fn style_holds_a_data_uri(&self) -> bool {
+        self.style.holds_a_data_uri
+    }
+
+    pub fn start_a_chunk(&mut self) {
+        self.place_in_the_chunk = PlaceInTheChunk::Start;
+        if self.element == Element::Style {
+            self.style.begin();
         }
     }
 
@@ -230,13 +331,25 @@ impl PageNormaliser {
             State::DataUriData
                 | State::DataUriEscape(_)
                 | State::EntityOpening(EntityEnteredFrom::DataUriData)
+                | State::NamedEntity(EntityEnteredFrom::DataUriData)
+                | State::NumericEntityOpening(EntityEnteredFrom::DataUriData)
+                | State::NumericEntity(EntityEnteredFrom::DataUriData, _)
         )
+    }
+
+    pub fn watch_the_style(&mut self, bytes: &[u8]) {
+        if self.element == Element::Style {
+            for &byte in bytes {
+                self.style.watch(byte);
+            }
+        }
     }
 
     pub fn normalise_plain_text(&mut self, bytes: &[u8]) -> usize {
         if self.state != State::Text {
             return 0;
         }
+        self.place_in_the_chunk = PlaceInTheChunk::Within;
         self.mark_script_text_start();
         if self.outside_elements() {
             self.normalise_plain_text_outside_elements(bytes)
@@ -297,6 +410,7 @@ impl PageNormaliser {
 
     pub fn normalise_byte(&mut self, byte: u8) {
         while let Step::Again = self.step(byte) {}
+        self.place_in_the_chunk = PlaceInTheChunk::Within;
     }
 
     pub fn finish(&mut self) {
@@ -310,6 +424,7 @@ impl PageNormaliser {
                 None => self.write_undecoded_entity(from),
             }
         }
+        self.data_uri_files.close();
     }
 
     fn step(&mut self, byte: u8) -> Step {
@@ -331,6 +446,7 @@ impl PageNormaliser {
             State::NumericEntityOpening(from) => self.numeric_entity_opening(from, byte),
             State::NumericEntity(from, radix) => self.numeric_entity(from, radix, byte),
             State::DataUriMediaType => self.data_uri_media_type(byte),
+            State::WhitespaceInDataUriMediaType => self.whitespace_in_data_uri_media_type(byte),
             State::DataUriData => self.data_uri_data(byte),
             State::DataUriEscape(first_digit) => self.data_uri_escape(first_digit, byte),
         }
@@ -639,6 +755,7 @@ impl PageNormaliser {
             if self.tag.quote.is_some() {
                 self.without_comments.write(b'"');
             }
+            self.media_type.clear();
             self.state = State::DataUriMediaType;
         }
         Step::Consumed
@@ -668,19 +785,35 @@ impl PageNormaliser {
 
     fn act_on_the_tag(&mut self) {
         match self.tag.name.as_slice() {
-            b"/script" => self.element = Element::None,
-            b"/style" if self.element == Element::Style => self.element = Element::None,
+            b"/script" => self.leave_the_style_for(Element::None),
+            b"/style" if self.element == Element::Style => {
+                self.style.end_at_the_end_tag();
+                self.element = Element::None;
+            }
             b"script" => {
-                self.element = Element::Script;
+                self.leave_the_style_for(Element::Script);
                 self.script_text_awaited = true;
                 self.script_edges.opened = true;
                 self.rewrite_an_encoded_script_tag();
             }
-            b"style" => self.element = Element::Style,
+            b"style" => {
+                if self.element == Element::Style {
+                    self.style.drop_since_the_last_append();
+                }
+                self.style.begin();
+                self.element = Element::Style;
+            }
             b"a" => self.write_link_without_tags(b"href"),
             b"img" => self.write_link_without_tags(b"src"),
             _ => {}
         }
+    }
+
+    fn leave_the_style_for(&mut self, next: Element) {
+        if self.element == Element::Style {
+            self.style.drop_since_the_last_append();
+        }
+        self.element = next;
     }
 
     fn write_link_without_tags(&mut self, argument: &[u8]) {
@@ -844,18 +977,46 @@ impl PageNormaliser {
     }
 
     fn data_uri_media_type(&mut self, byte: u8) -> Step {
-        if self.tag.quote == Some(byte) {
-            self.abandon_data_uri();
+        if is_quote(byte) {
+            if self.tag.quote == Some(byte) {
+                self.abandon_data_uri();
+            } else {
+                self.add_to_the_media_type(b'"');
+            }
             return Step::Consumed;
         }
-        if self.tag.quote.is_none() && (is_whitespace(byte) || byte == b'>') {
-            self.abandon_data_uri();
-            return Step::Again;
+        if is_whitespace(byte) || byte == b'>' {
+            if self.tag.quote.is_none() {
+                self.abandon_data_uri();
+                return Step::Again;
+            }
+            self.add_to_the_media_type(if byte == b'>' { b'>' } else { b' ' });
+            self.tag.quote = None;
+            self.state = State::WhitespaceInDataUriMediaType;
+            return Step::Consumed;
         }
         if byte == b',' {
+            self.data_uri_files.open(&self.media_type);
+            self.next_data_uri_quote = DataUriQuote::EndsTheData;
             self.state = State::DataUriData;
+            return Step::Consumed;
         }
+        self.add_to_the_media_type(byte.to_ascii_lowercase());
         Step::Consumed
+    }
+
+    fn add_to_the_media_type(&mut self, byte: u8) {
+        if self.media_type.len() < MOST_MEDIA_TYPE_BYTES {
+            self.media_type.push(byte);
+        }
+    }
+
+    fn whitespace_in_data_uri_media_type(&mut self, byte: u8) -> Step {
+        if is_whitespace(byte) {
+            return Step::Consumed;
+        }
+        self.state = State::DataUriMediaType;
+        Step::Again
     }
 
     fn abandon_data_uri(&mut self) {
@@ -865,28 +1026,44 @@ impl PageNormaliser {
     }
 
     fn data_uri_data(&mut self, byte: u8) -> Step {
+        let quote = std::mem::replace(&mut self.next_data_uri_quote, DataUriQuote::EndsTheData);
         let ends = match self.tag.quote {
-            Some(quote) => byte == quote,
+            Some(opening) => byte == opening && quote == DataUriQuote::EndsTheData,
             None => is_whitespace(byte) || byte == b'>',
         };
         if ends {
+            self.data_uri_files.close();
             self.abandon_data_uri();
             return Step::Consumed;
         }
         match byte {
             b'%' => self.state = State::DataUriEscape(None),
             b'&' => self.state = State::EntityOpening(EntityEnteredFrom::DataUriData),
-            _ => {}
+            _ => self.data_uri_files.write(byte),
         }
         Step::Consumed
     }
 
     fn data_uri_escape(&mut self, first_digit: Option<u8>, byte: u8) -> Step {
-        let is_digit = Radix::Hexadecimal.digit(byte).is_some();
-        self.state = match (first_digit, is_digit) {
-            (None, true) => State::DataUriEscape(Some(byte)),
-            _ => State::DataUriData,
-        };
+        let digit = Radix::Hexadecimal.digit(byte);
+        match (first_digit, digit) {
+            (None, Some(first)) => {
+                self.state = State::DataUriEscape(Some(first));
+                return Step::Consumed;
+            }
+            (None, None) => {
+                self.data_uri_files.write(b'%');
+                self.data_uri_files.write(b'0');
+                if byte == b'\\' && self.place_in_the_chunk == PlaceInTheChunk::Within {
+                    self.next_data_uri_quote = DataUriQuote::IsData;
+                }
+            }
+            (Some(first), second) => {
+                let value = first.saturating_mul(16).saturating_add(second.unwrap_or(0));
+                self.data_uri_files.write(value);
+            }
+        }
+        self.state = State::DataUriData;
         Step::Consumed
     }
 }

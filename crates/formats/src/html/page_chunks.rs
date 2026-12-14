@@ -1,5 +1,6 @@
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::html::data_uri_files::DataUriFiles;
 use crate::html::output::Output;
 use crate::html::page_normaliser::{PageNormaliser, ScriptEdges, View, is_whitespace};
 use crate::html::script_normaliser::Script;
@@ -60,6 +61,14 @@ impl<'o> PageInChunks<'o> {
         }
     }
 
+    pub const fn data_uri_files(&mut self) -> &mut DataUriFiles {
+        self.normaliser.data_uri_files()
+    }
+
+    pub const fn style_holds_a_data_uri(&self) -> bool {
+        self.normaliser.style_holds_a_data_uri()
+    }
+
     pub const fn a_script_was_cut_by_the_decoding_allowance(&self) -> bool {
         self.a_script_was_cut_by_the_decoding_allowance
     }
@@ -93,10 +102,15 @@ impl<'o> PageInChunks<'o> {
             .take_while(|&&byte| is_whitespace(byte))
             .count();
         let mut at = leading_whitespace;
+        self.normaliser.start_a_chunk();
+        self.normaliser
+            .watch_the_style(self.chunk.get(..at).unwrap_or_default());
         while let Some(&byte) = self.chunk.get(at) {
             let rest = self.chunk.get(at..).unwrap_or_default();
             let plain_text = self.normaliser.normalise_plain_text(rest);
             if plain_text > 0 {
+                self.normaliser
+                    .watch_the_style(rest.get(..plain_text).unwrap_or_default());
                 let edges = self.normaliser.take_script_edges();
                 self.follow_script_edges(edges, at, &mut script_text_from);
                 at = at.saturating_add(plain_text);
@@ -111,6 +125,7 @@ impl<'o> PageInChunks<'o> {
                     _ => self.normaliser.normalise_byte(byte),
                 }
             }
+            self.normaliser.watch_the_style(&[byte]);
             let edges = self.normaliser.take_script_edges();
             self.follow_script_edges(edges, at, &mut script_text_from);
             at = at.saturating_add(1);
