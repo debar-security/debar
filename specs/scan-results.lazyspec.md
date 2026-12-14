@@ -72,7 +72,7 @@ What `debar scan --image IMAGE PATH...` writes for each file it scans, and how i
 
 ## A Name In A Result Cannot End It, Forge Another Or Reach A Terminal
 
-- A line break, a line or paragraph separator, a control character or a character that reorders text, in a path or an error message, is written escaped, in both output formats.
+- A line break, a line or paragraph separator, a control character or a character that reorders text, in a path, an error message, a detection's name or any other field of a result, is written escaped, in both output formats.
 - In text, the path is written in double quotes, with quotes and backslashes escaped.
 - A path that is not UTF-8 text is written with its bytes as `path_bytes`, in hexadecimal, beside the readable `path`.
 
