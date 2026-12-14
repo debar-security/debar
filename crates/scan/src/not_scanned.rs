@@ -17,6 +17,8 @@ pub enum NotScannedCause {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SwitchedOff {
     PictureHashes,
+    SignaturePrograms,
+    UnsignedPrograms,
 }
 
 impl NotScannedCause {

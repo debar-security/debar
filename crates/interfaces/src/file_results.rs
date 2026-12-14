@@ -96,6 +96,8 @@ impl NotScannedCause {
 const fn setting_switching_off(switch: SwitchedOff) -> SettingId {
     match switch {
         SwitchedOff::PictureHashes => SettingId::PictureHashes,
+        SwitchedOff::SignaturePrograms => SettingId::Programs,
+        SwitchedOff::UnsignedPrograms => SettingId::UnsignedPrograms,
     }
 }
 
