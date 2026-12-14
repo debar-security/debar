@@ -15,7 +15,7 @@ use debar_platform::mapped_file::{DeclaredLength, MappingRules};
 use debar_platform::spill::STEP_BYTES;
 use debar_platform::threads::{ThreadCount, cores_available};
 use debar_scan::{
-    CertificateTrust, Facts, Limits, Matching, ObjectSteps, ScanSettings, ScanTime,
+    CertificateTrust, Facts, Limits, Matching, ObjectSteps, ReadAhead, ScanSettings, ScanTime,
     SignaturePrograms, SpillSpace, SpillSpaceShortfall, StepsNeeded, UnsignedPrograms,
 };
 use debar_updater::{MirrorSettings, UpdateSettings};
@@ -151,6 +151,7 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | SettingId::WaitingCandidates
             | SettingId::HeldTypeFinds
             | SettingId::ProducedBytes
+            | SettingId::ReadAhead
             | SettingId::SignatureTrust
             | SettingId::Decoder
             | SettingId::ExtraSize
@@ -231,6 +232,7 @@ fn apply_to_mirrors(id: SettingId, value: Value, mirrors: &mut MirrorSettings) {
             | SettingId::WaitingCandidates
             | SettingId::HeldTypeFinds
             | SettingId::ProducedBytes
+            | SettingId::ReadAhead
             | SettingId::Decoder
             | SettingId::ExtraSize
             | SettingId::ExtraFiles
@@ -369,6 +371,7 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
             | SettingId::WaitingCandidates
             | SettingId::HeldTypeFinds
             | SettingId::ProducedBytes
+            | SettingId::ReadAhead
             | SettingId::SignatureTrust
             | SettingId::Decoder
             | SettingId::ExtraSize
@@ -1130,6 +1133,9 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             limits.most_signature_trust_memory = amount.limit();
         }
         (SettingId::SpillSpace, Value::SpillSpace(space)) => limits.spill_space = space,
+        (SettingId::ReadAhead, Value::Amount(amount)) => {
+            limits.read_ahead = ReadAhead::within_its_bounds(amount.limit().unwrap_or(u64::MAX));
+        }
         (SettingId::Decoder, Value::Amount(amount)) => {
             if let Some(largest) = amount.limit() {
                 limits.largest_decoder_history = largest;
@@ -1208,6 +1214,7 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | SettingId::WaitingCandidates
             | SettingId::HeldTypeFinds
             | SettingId::ProducedBytes
+            | SettingId::ReadAhead
             | SettingId::SignatureTrust
             | SettingId::Decoder
             | SettingId::ExtraSize
@@ -1278,7 +1285,7 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::setting_values::Amount;
+    use crate::setting_values::{Amount, Kind};
     use debar_image::SecondsSinceTheEpoch;
     use debar_scan::ValidityMoment;
 
@@ -1305,9 +1312,12 @@ mod tests {
             let name = entry.setting.name();
             entry.value = match entry.value.clone() {
                 Value::Switch(on) => Value::Switch(!on),
-                Value::Amount(Amount::Bounded(amount)) => {
-                    Value::Amount(Amount::Bounded(amount.checked_sub(1).unwrap()))
-                }
+                Value::Amount(Amount::Bounded(amount)) => match entry.setting.kind {
+                    Kind::SizeBetween { .. } => {
+                        Value::Amount(Amount::Bounded(amount.checked_add(1).unwrap()))
+                    }
+                    _ => Value::Amount(Amount::Bounded(amount.checked_sub(1).unwrap())),
+                },
                 Value::Amount(Amount::Unbounded) => Value::Amount(Amount::Bounded(1)),
                 Value::Count(count) => Value::Count(count.checked_sub(1).unwrap()),
                 Value::Depth(level) => Value::Depth(crate::setting_values::Level::of(
