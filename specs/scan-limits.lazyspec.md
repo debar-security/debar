@@ -92,6 +92,17 @@ What a scan leaves unscanned because of a size, and what it reports for it.
 - Each read of scanned content, and each block, member or chunk a decoder sets up, counts at least a fixed share of the limit however few bytes it moves, so a file of many tiny steps reaches the limit.
 - A gzip file whose decoding alone needs more than the scan time limit stops where the limit is reached and names `scan-time` among the limits reached; with the limit switched off, its decoded content is scanned to its end.
 
+## Matching Counts Every Signature Candidate It Checks Against The Scan Time Limit
+
+- Each place a signature's pattern may start that matching finds, and each byte it compares or searches while checking that place, counts against the scan time limit, however many signatures share the bytes there.
+- A file of 256 KiB whose every byte starts a candidate for each of 400 signatures stops at the default scan time limit and names `scan-time`.
+- With a scan time limit of 1 second, scanning a file of 16 KiB of the same kind runs between 24 and 42 instructions for each unit of that limit's work more than scanning a small clean file.
+
+## An Ordinary Windows Program Of 15 MB Is Scanned To Its End Within A Fifth Of The Default Scan Time Limit
+
+- A Windows program of 15 MB whose sections hold machine code, small integers and zero padding as ordinary programs do is scanned to its end under the default scan time limit, names no limit reached, and takes at most a fifth of that limit's work.
+- Each file of the standard benchmark corpus's web page and Windows program slices is scanned to its end under the default scan time limit and takes at most a fifth of that limit's work.
+
 ## A Scan That Leaves Content Unscanned Is Never Reported As Nothing Found
 
 - A scan that reaches the scan time limit, or another limit that leaves content unscanned such as `limits.depth`, with nothing detected reports the verdict that the file was not wholly scanned, names each limit reached, and ends limit-reached.

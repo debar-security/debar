@@ -128,7 +128,7 @@ fn outcomes_described(
     loop {
         fed_in_chunks(&mut scan, object, chunks);
         let outcomes = match scan.finish().unwrap() {
-            ScanEnd::Complete(outcomes) => outcomes,
+            ScanEnd::Complete(outcomes) | ScanEnd::OutOfWork(outcomes) => outcomes,
             ScanEnd::SecondPassNeeded(second) => {
                 scan = *second;
                 continue;

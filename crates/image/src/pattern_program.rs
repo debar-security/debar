@@ -1,7 +1,7 @@
 use zerocopy::little_endian::{U16, U32};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
-use crate::byte_rarity::{MatchedContent, rarity_of, spread_penalty};
+use crate::byte_rarity::{MatchedContent, rarity_of, rarity_of_any_byte, spread_penalty};
 use crate::model::{ByteSet, ContextTest, MaskedByte, Pattern, PatternElement};
 
 pub const LONG_ANCHOR_LENGTH: usize = 4;
@@ -62,6 +62,12 @@ pub enum Anchor {
 }
 
 pub const MOST_NEIGHBOURS: usize = 4;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AnchorCheck {
+    pub offset: i8,
+    pub value: u8,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct AnchorNeighbours {
@@ -170,6 +176,39 @@ impl Segment {
         if matches!(self.anchor, Anchor::Long { .. }) {
             self.anchor = anchor_of(&self.steps, content, sharing_penalty);
         }
+    }
+
+    #[must_use]
+    pub fn first_run_check(&self, displacement: Displacement) -> Option<AnchorCheck> {
+        if displacement.nearest != displacement.farthest {
+            return None;
+        }
+        let Some(Step::Bytes(run)) = self.steps.first() else {
+            return None;
+        };
+        let anchor_at = usize::try_from(displacement.nearest).ok()?;
+        let anchor_bytes = anchor_at..anchor_at.saturating_add(SHORT_ANCHOR_LENGTH);
+        run.iter()
+            .enumerate()
+            .filter(|(at, byte)| byte.mask == u8::MAX && !anchor_bytes.contains(at))
+            .filter_map(|(at, byte)| {
+                let offset = i8::try_from(
+                    isize::try_from(at)
+                        .ok()?
+                        .checked_sub(isize::try_from(anchor_at).ok()?)?,
+                )
+                .ok()?;
+                Some(AnchorCheck {
+                    offset,
+                    value: byte.value,
+                })
+            })
+            .max_by_key(|check| {
+                (
+                    rarity_of(&[check.value], MatchedContent::AnyBytes),
+                    std::cmp::Reverse(check.offset.unsigned_abs()),
+                )
+            })
     }
 
     #[must_use]
@@ -740,6 +779,8 @@ fn encode_step(bytes: &mut Vec<u8>, step: &Step) -> Result<(), PatternNotCompile
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProgramMalformed;
 
+const BYTES_WEIGHED_FOR_THE_RAREST: usize = 16;
+
 #[derive(Debug, Clone, Copy)]
 pub struct MaskedRun<'m> {
     pub values: &'m [u8],
@@ -755,6 +796,21 @@ impl MaskedRun<'_> {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.values.is_empty()
+    }
+
+    #[must_use]
+    pub fn rarest_exact_byte(&self) -> Option<usize> {
+        let weighed = self
+            .masks
+            .iter()
+            .zip(self.values)
+            .take(BYTES_WEIGHED_FOR_THE_RAREST);
+        let (at, _) = weighed
+            .enumerate()
+            .filter(|(_, (mask, _))| **mask == u8::MAX)
+            .map(|(at, (_, value))| (at, rarity_of_any_byte(*value)))
+            .reduce(|rarest, next| if next.1 > rarest.1 { next } else { rarest })?;
+        Some(at)
     }
 
     #[must_use]

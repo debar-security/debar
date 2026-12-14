@@ -1,14 +1,121 @@
-use std::ops::Range;
+use std::cell::{Cell, OnceCell};
+use std::ops::{ControlFlow, Range};
+
+use debar_platform::input::InputError;
 
 use debar_image::{
     AnchorBytes, AnchorCase, ContextView, MaskedRun, ProgramHeader, ProgramMalformed, ProgramView,
     StepView, set_in_sequence_contains,
 };
 
+use crate::work_meter::{CandidateWork, WorkMeter};
+
+const BYTES_EXAMINED_BETWEEN_CHARGES: usize = 65_536;
+const CANDIDATES_VERIFIED_BETWEEN_CHARGES: u64 = 256;
+const STARTS_WORTH_WEIGHING_THE_RAREST_BYTE: usize = 128;
+
+#[derive(Debug)]
+pub struct ExaminedBytes {
+    work: WorkMeter,
+    unpaid: Cell<Examined>,
+    unpaid_verified: Cell<u64>,
+    refused: Cell<bool>,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Examined {
+    pub searched: u64,
+    pub compared: u64,
+    pub verified: u64,
+}
+
+impl ExaminedBytes {
+    pub fn charged_to(work: WorkMeter) -> Self {
+        Self {
+            work,
+            unpaid: Cell::new(Examined::default()),
+            unpaid_verified: Cell::new(0),
+            refused: Cell::new(false),
+        }
+    }
+
+    #[inline]
+    fn searched(&self, bytes: usize) -> bool {
+        self.examined(Examined {
+            searched: as_count(bytes),
+            ..Examined::default()
+        })
+    }
+
+    #[inline]
+    fn compared(&self, bytes: usize) -> bool {
+        self.examined(Examined {
+            compared: as_count(bytes),
+            ..Examined::default()
+        })
+    }
+
+    #[inline]
+    pub fn verified(&self) -> bool {
+        let verified = self.unpaid_verified.get().wrapping_add(1);
+        self.unpaid_verified.set(verified);
+        if verified < CANDIDATES_VERIFIED_BETWEEN_CHARGES {
+            return true;
+        }
+        self.pay_at_a_check()
+    }
+
+    #[inline]
+    fn examined(&self, more: Examined) -> bool {
+        let unpaid = self.unpaid.get();
+        let unpaid = Examined {
+            searched: unpaid.searched.saturating_add(more.searched),
+            compared: unpaid.compared.saturating_add(more.compared),
+            verified: unpaid.verified.saturating_add(more.verified),
+        };
+        self.unpaid.set(unpaid);
+        if unpaid.searched.saturating_add(unpaid.compared)
+            < as_count(BYTES_EXAMINED_BETWEEN_CHARGES)
+        {
+            return !self.refused.get();
+        }
+        self.pay_at_a_check()
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn pay_at_a_check(&self) -> bool {
+        self.pay().is_ok()
+    }
+
+    pub fn pay(&self) -> Result<(), InputError> {
+        if self.refused.get() {
+            return Err(InputError::WorkSpent);
+        }
+        let mut unpaid = self.unpaid.take();
+        unpaid.verified = unpaid.verified.saturating_add(self.unpaid_verified.take());
+        if unpaid == Examined::default() {
+            return Ok(());
+        }
+        self.work
+            .charge_candidates_within_the_budget(CandidateWork::Examined(unpaid))
+            .inspect_err(|_| self.refused.set(true))
+    }
+
+    pub fn refused(&self) -> bool {
+        self.refused.get()
+    }
+}
+
+fn as_count(bytes: usize) -> u64 {
+    u64::try_from(bytes).unwrap_or(u64::MAX)
+}
+
 pub struct RetainedBytes<'b> {
     pub bytes: &'b [u8],
     pub first_position: u64,
     pub object_length: u64,
+    pub examined: &'b ExaminedBytes,
 }
 
 impl RetainedBytes<'_> {
@@ -144,15 +251,62 @@ pub fn anchor_rules_out(
     })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unverified {
+    ProgramMalformed,
+    WorkSpent,
+}
+
+impl From<ProgramMalformed> for Unverified {
+    fn from(_: ProgramMalformed) -> Self {
+        Self::ProgramMalformed
+    }
+}
+
 pub fn earliest_end(
     program: &ProgramView<'_>,
     bytes: &RetainedBytes<'_>,
     starts: &PositionSet,
-) -> Result<Option<u64>, ProgramMalformed> {
-    match program.only_run() {
-        Some(run) => earliest_run_end(run, bytes, starts),
-        None => Ok(match_ends(program, bytes, starts)?.first()),
+) -> Result<Option<u64>, Unverified> {
+    let earliest = match program.only_run() {
+        Some(run) => earliest_run_end(run, bytes, starts)?,
+        None => match_ends(program, bytes, starts)?.first(),
+    };
+    if bytes.examined.refused() {
+        return Err(Unverified::WorkSpent);
     }
+    Ok(earliest)
+}
+
+pub enum StartsFound {
+    Searched,
+    NotOneRun,
+    WorkSpent,
+}
+
+pub fn each_run_start(
+    program: &ProgramView<'_>,
+    bytes: &RetainedBytes<'_>,
+    starts: &PositionSet,
+    mut found: impl FnMut(u64) -> ControlFlow<()>,
+) -> StartsFound {
+    let Some(run) = program.only_run() else {
+        return StartsFound::NotOneRun;
+    };
+    let run = SoughtRun::of(run);
+    for range in starts.ranges() {
+        let searched = find_run_starts(&run, bytes, range, |start| match found(start) {
+            ControlFlow::Continue(()) => Search::Continue,
+            ControlFlow::Break(()) => Search::Stop,
+        });
+        if searched == Search::Stop {
+            break;
+        }
+    }
+    if bytes.examined.refused() {
+        return StartsFound::WorkSpent;
+    }
+    StartsFound::Searched
 }
 
 fn earliest_run_end(
@@ -162,8 +316,9 @@ fn earliest_run_end(
 ) -> Result<Option<u64>, ProgramMalformed> {
     let length = u64::try_from(run.len()).map_err(|_| ProgramMalformed)?;
     let mut earliest = None;
+    let run = SoughtRun::of(run);
     for range in starts.ranges() {
-        let found = find_run_starts(run, bytes, range, |start| {
+        let found = find_run_starts(&run, bytes, range, |start| {
             earliest = Some(start);
             Search::Stop
         });
@@ -180,12 +335,38 @@ enum Search {
     Stop,
 }
 
+struct SoughtRun<'m> {
+    run: MaskedRun<'m>,
+    first_exact_byte: Option<usize>,
+    rarest_exact_byte: OnceCell<Option<usize>>,
+}
+
+impl<'m> SoughtRun<'m> {
+    fn of(run: MaskedRun<'m>) -> Self {
+        Self {
+            run,
+            first_exact_byte: run.masks.iter().position(|mask| *mask == u8::MAX),
+            rarest_exact_byte: OnceCell::new(),
+        }
+    }
+
+    fn exact_byte_to_search_for(&self, starts: usize) -> Option<usize> {
+        if starts < STARTS_WORTH_WEIGHING_THE_RAREST_BYTE {
+            return self.first_exact_byte;
+        }
+        *self
+            .rarest_exact_byte
+            .get_or_init(|| self.run.rarest_exact_byte())
+    }
+}
+
 fn find_run_starts(
-    run: MaskedRun<'_>,
+    sought: &SoughtRun<'_>,
     bytes: &RetainedBytes<'_>,
     starts: &Range<u64>,
     mut found: impl FnMut(u64) -> Search,
 ) -> Search {
+    let run = sought.run;
     let first = starts.start.max(bytes.first_position);
     let Some(retained) = first
         .checked_sub(bytes.first_position)
@@ -199,10 +380,10 @@ fn find_run_starts(
     };
     let count = usize::try_from(starts.end.saturating_sub(first)).unwrap_or(usize::MAX);
     let fitting = fitting.saturating_add(1).min(count);
+    let examined = bytes.examined;
+    let compared = Cell::new(0usize);
     let mut report = |offset: usize| {
-        let matched = retained
-            .get(offset..offset.saturating_add(run.len()))
-            .is_some_and(|window| run.matches(window));
+        let matched = run_matches_at(run, retained, offset, &compared);
         match u64::try_from(offset)
             .ok()
             .and_then(|offset| first.checked_add(offset))
@@ -211,63 +392,197 @@ fn find_run_starts(
             _ => Search::Continue,
         }
     };
-    let exact_byte = run.masks.iter().position(|mask| *mask == u8::MAX);
+    if fitting == 1 {
+        let exact_byte_differs = sought
+            .first_exact_byte
+            .is_some_and(|at| retained.get(at) != run.values.get(at));
+        if exact_byte_differs {
+            return Search::Continue;
+        }
+        let comparison = compare_run(run, retained);
+        if !examined.compared(comparison.bytes_compared) {
+            return Search::Stop;
+        }
+        if !comparison.matched {
+            return Search::Continue;
+        }
+        return found(first);
+    }
+    let starts_per_block = BYTES_EXAMINED_BETWEEN_CHARGES
+        .checked_div(run.len())
+        .unwrap_or(BYTES_EXAMINED_BETWEEN_CHARGES)
+        .max(1);
+    let mut block_start = 0;
+    while block_start < fitting {
+        let block = fitting.saturating_sub(block_start).min(starts_per_block);
+        let visited = each_possible_start(
+            run,
+            sought.exact_byte_to_search_for(block),
+            retained.get(block_start..).unwrap_or_default(),
+            block,
+            |offset| report(block_start.saturating_add(offset)),
+        );
+        let paid = examined.searched(visited.starts) && examined.compared(compared.take());
+        if visited.stopped || !paid {
+            return Search::Stop;
+        }
+        block_start = block_start.saturating_add(block);
+    }
+    Search::Continue
+}
+
+struct RunComparison {
+    matched: bool,
+    bytes_compared: usize,
+}
+
+impl RunComparison {
+    const NOTHING_COMPARED: Self = Self {
+        matched: false,
+        bytes_compared: 0,
+    };
+}
+
+#[inline(never)]
+fn run_matches_at(
+    run: MaskedRun<'_>,
+    retained: &[u8],
+    offset: usize,
+    compared: &Cell<usize>,
+) -> bool {
+    let comparison = retained
+        .get(offset..)
+        .map_or(RunComparison::NOTHING_COMPARED, |rest| {
+            compare_run(run, rest)
+        });
+    compared.set(compared.get().wrapping_add(comparison.bytes_compared));
+    comparison.matched
+}
+
+#[inline]
+fn compare_run(run: MaskedRun<'_>, bytes: &[u8]) -> RunComparison {
+    let length = run.len();
+    let (Some(window), Some(masks)) = (bytes.get(..length), run.masks.get(..length)) else {
+        return RunComparison::NOTHING_COMPARED;
+    };
+    for (at, ((byte, value), mask)) in window.iter().zip(run.values).zip(masks).enumerate() {
+        if byte & mask != *value {
+            return RunComparison {
+                matched: false,
+                bytes_compared: at.wrapping_add(1),
+            };
+        }
+    }
+    RunComparison {
+        matched: true,
+        bytes_compared: length,
+    }
+}
+
+struct Visited {
+    starts: usize,
+    stopped: bool,
+}
+
+impl Visited {
+    const fn to_the_end(starts: usize) -> Self {
+        Self {
+            starts,
+            stopped: false,
+        }
+    }
+
+    const fn stopped_at(offset: usize) -> Self {
+        Self {
+            starts: offset.saturating_add(1),
+            stopped: true,
+        }
+    }
+}
+
+fn each_possible_start(
+    run: MaskedRun<'_>,
+    exact_byte: Option<usize>,
+    retained: &[u8],
+    fitting: usize,
+    mut report: impl FnMut(usize) -> Search,
+) -> Visited {
     match (exact_byte, run.values.first(), run.masks.first()) {
         (Some(at), _, _) => {
             let (Some(value), Some(searched)) = (
                 run.values.get(at),
                 retained.get(at..at.saturating_add(fitting)),
             ) else {
-                return Search::Continue;
+                return Visited::to_the_end(0);
             };
-            return each_offset_of(*value, searched, report);
+            each_offset_of(*value, searched, report)
         }
         (None, Some(&value), Some(&mask)) => {
             let searched = retained.get(..fitting).unwrap_or_default();
             for (offset, byte) in searched.iter().enumerate() {
                 if byte & mask == value && report(offset) == Search::Stop {
-                    return Search::Stop;
+                    return Visited::stopped_at(offset);
                 }
             }
+            Visited::to_the_end(searched.len())
         }
         (None, _, _) => {
             for offset in 0..fitting {
                 if report(offset) == Search::Stop {
-                    return Search::Stop;
+                    return Visited::stopped_at(offset);
                 }
             }
+            Visited::to_the_end(fitting)
         }
     }
-    Search::Continue
 }
 
 const BYTES_PER_WORD: usize = 8;
+const BYTES_WORTH_SEARCHING_BY_WORD: usize = 32;
 const EVERY_BYTE_LOW_BIT: u64 = 0x0101_0101_0101_0101;
 const EVERY_BYTE_HIGH_BIT: u64 = 0x8080_8080_8080_8080;
 
-fn each_offset_of(value: u8, haystack: &[u8], mut found: impl FnMut(usize) -> Search) -> Search {
-    let repeated = EVERY_BYTE_LOW_BIT.wrapping_mul(u64::from(value));
-    let (words, rest) = haystack.as_chunks::<BYTES_PER_WORD>();
-    let mut word_start = 0usize;
-    for word in words {
-        let differences = u64::from_le_bytes(*word) ^ repeated;
-        let may_hold =
-            differences.wrapping_sub(EVERY_BYTE_LOW_BIT) & !differences & EVERY_BYTE_HIGH_BIT;
-        if may_hold != 0 {
-            for (index, byte) in word.iter().enumerate() {
-                if *byte == value && found(word_start.saturating_add(index)) == Search::Stop {
-                    return Search::Stop;
-                }
+fn each_offset_of(value: u8, haystack: &[u8], mut found: impl FnMut(usize) -> Search) -> Visited {
+    if haystack.len() < BYTES_WORTH_SEARCHING_BY_WORD {
+        for (offset, byte) in haystack.iter().enumerate() {
+            if *byte == value && found(offset) == Search::Stop {
+                return Visited::stopped_at(offset);
             }
         }
-        word_start = word_start.saturating_add(BYTES_PER_WORD);
+        return Visited::to_the_end(haystack.len());
     }
+    let repeated = EVERY_BYTE_LOW_BIT.wrapping_mul(u64::from(value));
+    let (words, rest) = haystack.as_chunks::<BYTES_PER_WORD>();
+    let mut next_word = 0usize;
+    while let Some(word_index) = words
+        .get(next_word..)
+        .and_then(|unsearched| first_word_that_may_hold(unsearched, repeated))
+        .map(|found_at| found_at.saturating_add(next_word))
+    {
+        let word_start = word_index.saturating_mul(BYTES_PER_WORD);
+        let word = words.get(word_index).map_or(&[][..], |word| &word[..]);
+        for (index, byte) in word.iter().enumerate() {
+            if *byte == value && found(word_start.saturating_add(index)) == Search::Stop {
+                return Visited::stopped_at(word_start.saturating_add(index));
+            }
+        }
+        next_word = word_index.saturating_add(1);
+    }
+    let rest_start = words.len().saturating_mul(BYTES_PER_WORD);
     for (index, byte) in rest.iter().enumerate() {
-        if *byte == value && found(word_start.saturating_add(index)) == Search::Stop {
-            return Search::Stop;
+        if *byte == value && found(rest_start.saturating_add(index)) == Search::Stop {
+            return Visited::stopped_at(rest_start.saturating_add(index));
         }
     }
-    Search::Continue
+    Visited::to_the_end(haystack.len())
+}
+
+#[inline(never)]
+fn first_word_that_may_hold(words: &[[u8; BYTES_PER_WORD]], repeated: u64) -> Option<usize> {
+    words.iter().position(|word| {
+        let differences = u64::from_le_bytes(*word) ^ repeated;
+        differences.wrapping_sub(EVERY_BYTE_LOW_BIT) & !differences & EVERY_BYTE_HIGH_BIT != 0
+    })
 }
 
 pub fn match_ends(
@@ -311,8 +626,9 @@ fn run_ends(
 ) -> Result<PositionSet, ProgramMalformed> {
     let length = u64::try_from(run.len()).map_err(|_| ProgramMalformed)?;
     let mut ends = PositionSet::default();
+    let run = SoughtRun::of(run);
     for range in starts.ranges() {
-        find_run_starts(run, bytes, range, |start| {
+        find_run_starts(&run, bytes, range, |start| {
             if let Some(end) = start.checked_add(length) {
                 ends.add_position(end);
             }
@@ -332,6 +648,9 @@ fn apply_step(
         StepView::OneOf(set) => {
             let mut next = PositionSet::default();
             for position in positions.positions() {
+                if !bytes.examined.compared(1) {
+                    break;
+                }
                 let accepted = bytes
                     .byte(position)
                     .is_some_and(|byte| set_in_sequence_contains(set, 0, byte));
@@ -372,6 +691,9 @@ fn apply_step(
                 };
                 let mut is_excluded = false;
                 for alternative in excluded.iter() {
+                    if !bytes.examined.compared(width_in_bytes) {
+                        return Ok(next);
+                    }
                     if alternative?.matches(window) {
                         is_excluded = true;
                     }
@@ -420,6 +742,9 @@ fn context_holds(
         let Some(window) = first.and_then(|first| bytes.slice(first, length)) else {
             continue;
         };
+        if !bytes.examined.compared(length) {
+            return Ok(false);
+        }
         if window
             .iter()
             .enumerate()

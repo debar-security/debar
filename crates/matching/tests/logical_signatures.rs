@@ -414,7 +414,7 @@ fn every_split_of_an_object_into_chunks_gives_the_same_logical_detections() {
                     scan.feed(piece).unwrap();
                 }
                 match scan.finish().unwrap() {
-                    ScanEnd::Complete(outcomes) => break outcomes,
+                    ScanEnd::Complete(outcomes) | ScanEnd::OutOfWork(outcomes) => break outcomes,
                     ScanEnd::SecondPassNeeded(second) => scan = *second,
                     ScanEnd::WholeObjectNeeded(waiting) => {
                         break waiting
