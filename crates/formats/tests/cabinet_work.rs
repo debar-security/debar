@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 use std::alloc::System;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::io::Write as _;
 use std::rc::Rc;
 
@@ -9,7 +9,8 @@ use cap::Cap;
 use debar_formats::{
     ByteStore, CABINET_ARCHIVES, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA,
     DecoderHistoryHeld, FormatModule, Limit, ModuleContext, ModuleError, ModuleOutput, Object,
-    PartBytes, ProducedBytesHeld, Production, Reached, Room, StoreError, StoreFault,
+    PartBytes, ProducedBytesHeld, Production, Reached, Room, SolidBlocksKept, StoreError,
+    StoreFault,
 };
 use debar_image::ObjectKind;
 use debar_matching::WorkMeter;
@@ -1041,4 +1042,129 @@ fn a_context_given_a_spent_scan_time_admits_nothing() {
     );
 
     assert_eq!(context.admit(1024), Err(Limit::ScanTime));
+}
+
+const LZX_FRAME_BYTES: usize = 32 * 1024;
+const LZX_FIRST_FRAME_HEADER_BYTES: usize = 16;
+
+struct SpillFailingOnTheFirstWrite {
+    fault_published: Rc<Cell<bool>>,
+}
+
+impl ByteStore for SpillFailingOnTheFirstWrite {
+    fn produce(&self) -> Result<Box<dyn Production>, StoreError> {
+        Ok(Box::new(FaultLatchedOnWrite {
+            fault: None,
+            fault_published: Rc::clone(&self.fault_published),
+        }))
+    }
+
+    fn memory_it_can_give_back(&self) -> u64 {
+        0
+    }
+
+    fn give_back_memory(&self, _bytes: u64) {}
+}
+
+struct FaultLatchedOnWrite {
+    fault: Option<StoreFault>,
+    fault_published: Rc<Cell<bool>>,
+}
+
+impl Production for FaultLatchedOnWrite {
+    fn write(&mut self, _bytes: &[u8]) -> Result<(), StoreError> {
+        self.fault
+            .get_or_insert(StoreFault::BoundExceeded { kept_bound: 0 });
+        Ok(())
+    }
+
+    fn length(&self) -> u64 {
+        0
+    }
+
+    fn read_back(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        Err(InputError::BeyondTheEnd {
+            offset,
+            wanted: u64::try_from(into.len()).unwrap_or(u64::MAX),
+            length: 0,
+        })
+    }
+
+    fn kept_whole(&self) -> Result<(), &StoreFault> {
+        self.fault.as_ref().map_or(Ok(()), Err)
+    }
+
+    fn finished(self: Box<Self>) -> Rc<dyn ObjectBytes> {
+        if self.fault.is_some() {
+            self.fault_published.set(true);
+        }
+        let nothing: &'static [u8] = &[];
+        Rc::new(nothing)
+    }
+}
+
+fn lzx_folder_of_two_frames() -> Built {
+    let contents = incompressible(LZX_FRAME_BYTES * 2, 5);
+    let stream = raw_lzx_blocks(&contents, 2)?;
+    let (first, second) = stream.split_at(LZX_FIRST_FRAME_HEADER_BYTES + LZX_FRAME_BYTES);
+    one_folder_cabinet(
+        LZX_WINDOW_OF_32_KIB,
+        &[
+            Block {
+                payload: first.to_vec(),
+                decoded_length: LZX_FRAME_BYTES,
+            },
+            Block {
+                payload: second.to_vec(),
+                decoded_length: LZX_FRAME_BYTES,
+            },
+        ],
+        &[Member {
+            offset: 0,
+            length: u32::try_from(contents.len())?,
+        }],
+    )
+}
+
+#[test]
+fn a_store_fault_in_an_lzx_folder_the_solid_blocks_limit_then_refuses_is_published_not_lost()
+-> Outcome {
+    let _measured_alone = MEASURING_THE_ALLOCATOR
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let cabinet = lzx_folder_of_two_frames()?;
+    let fault_published = Rc::new(Cell::new(false));
+    let store = SpillFailingOnTheFirstWrite {
+        fault_published: Rc::clone(&fault_published),
+    };
+    let solid_blocks = SolidBlocksKept::within(Some(u64::try_from(LZX_FRAME_BYTES)?));
+    let held = ProducedBytesHeld::default();
+    let within = |held| {
+        context(held)
+            .keeping_produced_bytes_in(&store)
+            .keeping_solid_blocks_within(&solid_blocks)
+    };
+    let mut files = CABINET_ARCHIVES.open(
+        Object::held(cabinet, WorkMeter::unlimited()),
+        &mut within(&held),
+    )?;
+    let mut reached = Vec::new();
+    loop {
+        let mut walking = within(&held);
+        let output = files.next(&mut walking)?;
+        reached.extend(walking.into_refusals());
+        if output.is_none() {
+            break;
+        }
+    }
+
+    assert!(
+        reached.contains(&Reached::Silently(Limit::LargestSolidBlocks)),
+        "the second frame is refused by the solid blocks limit: {reached:?}"
+    );
+    assert!(
+        fault_published.get(),
+        "the store's fault on the first frame reaches the scan, not only the limit"
+    );
+    Ok(())
 }

@@ -3,11 +3,13 @@ use std::rc::Rc;
 use debar_image::FoundBy;
 use debar_platform::input::ObjectBytes;
 
+use crate::byte_store::released_unfinished;
 use crate::cabinet::catalogue::{CabinetFile, Catalogue, Compression, Damage, catalogue};
 use crate::cabinet::data_blocks::{BlockLayout, DataBlocks, Piece};
 use crate::cabinet::folder_bytes::{
     DecodedFolder, FRAME_BYTES, FolderFrames, StoredFolder, Wanted, cut_to,
 };
+use crate::cabinet::kept_until::KeptUntil;
 use crate::cabinet::lzx::{LZX_STARTING_WORK, LzxFrames};
 use crate::cabinet::lzx_window::LzxWindow;
 use crate::cabinet::mszip::MszipFrames;
@@ -41,6 +43,7 @@ struct Walking<'o> {
     tested: Option<CabinetFile>,
     active: Option<Active<'o>>,
     read_before_up_to: Vec<u64>,
+    lzx_folders_kept_until: Option<KeptUntil>,
 }
 
 struct Active<'o> {
@@ -126,6 +129,7 @@ impl<'o> PartSource<'o> for CabinetFiles<'o> {
                 tested: None,
                 active: None,
                 read_before_up_to,
+                lzx_folders_kept_until: None,
             }));
         }
         loop {
@@ -281,7 +285,17 @@ impl<'o> Walking<'o> {
                 return Ok(Extraction::Empty);
             }
             cabinet.charge_decoded(starting_work(folder.compression))?;
-            let kept_until = kept_until_of(&self.catalogue, file.folder, room);
+            let kept_until = || {
+                self.lzx_folders_kept_until
+                    .get_or_insert_with(|| {
+                        KeptUntil::of(
+                            &self.catalogue.files,
+                            self.catalogue.folders.len(),
+                            LARGEST_FILE_END,
+                        )
+                    })
+                    .in_folder(file.folder, room)
+            };
             let Some(decoder) =
                 decoder_for(cabinet, folder.compression, blocks, kept_until, context)?
             else {
@@ -336,7 +350,7 @@ fn decoder_for<'o>(
     cabinet: &Object<'o>,
     compression: Compression,
     blocks: DataBlocks,
-    kept_until: u64,
+    kept_until: impl FnOnce() -> u64,
     context: &ModuleContext,
 ) -> Result<Option<Decoder<'o>>, ModuleError> {
     Ok(Some(match compression {
@@ -349,7 +363,9 @@ fn decoder_for<'o>(
             )))),
             Err(limit) => Decoder::Refused(limit),
         },
-        Compression::Lzx(window) => lzx_folder_kept(cabinet, blocks, window, kept_until, context)?,
+        Compression::Lzx(window) => {
+            lzx_folder_kept(cabinet, blocks, window, kept_until(), context)?
+        }
         Compression::Quantum => Decoder::NotYetDecoded,
         Compression::Unreadable => return Ok(None),
     }))
@@ -375,7 +391,7 @@ fn lzx_folder_kept<'o>(
     let mut solid_block = context.keep_a_solid_block();
     let mut production = context.produce()?;
     let mut not_kept = None;
-    folder.emitted(kept_until, &mut |bytes| {
+    let decoded = folder.emitted(kept_until, &mut |bytes| {
         if let Err(limit) = solid_block.reserve(bytes.length()) {
             not_kept = Some(Err(limit));
             return Ok(Wanted::Enough);
@@ -387,11 +403,21 @@ fn lzx_folder_kept<'o>(
                 Ok(Wanted::Enough)
             }
         }
-    })?;
-    match not_kept {
-        Some(Ok(error)) => return Err(error.into()),
-        Some(Err(limit)) => return Ok(Decoder::Refused(limit)),
-        None => {}
+    });
+    match (decoded, not_kept) {
+        (Err(error), _) => {
+            released_unfinished(production);
+            return Err(error.into());
+        }
+        (Ok(()), Some(Ok(error))) => {
+            released_unfinished(production);
+            return Err(error.into());
+        }
+        (Ok(()), Some(Err(limit))) => {
+            released_unfinished(production);
+            return Ok(Decoder::Refused(limit));
+        }
+        (Ok(()), None) => {}
     }
     Ok(Decoder::Lzx(Box::new(KeptFolder {
         unit: production.finished(),
@@ -399,22 +425,6 @@ fn lzx_folder_kept<'o>(
         repaired_from: folder.repaired_from(),
         read_up_to: folder.read_up_to(),
     })))
-}
-
-fn kept_until_of(catalogue: &Catalogue, folder: u16, room: u64) -> u64 {
-    catalogue
-        .files
-        .iter()
-        .filter(|file| file.folder == folder && u64::from(file.offset) <= LARGEST_FILE_END)
-        .map(|file| {
-            let offset = u64::from(file.offset);
-            let scanned = u64::from(file.length)
-                .min(room)
-                .min(LARGEST_FILE_END.saturating_sub(offset));
-            offset.saturating_add(scanned)
-        })
-        .max()
-        .unwrap_or(0)
 }
 
 impl Decoder<'_> {
