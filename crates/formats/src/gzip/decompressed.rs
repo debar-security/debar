@@ -19,14 +19,8 @@ pub struct Decompressed<'o> {
     members_started: u64,
     phase: Phase,
     damaged_at: Option<u64>,
+    padding_from: Option<u64>,
     work: WorkMeter,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AfterAMember {
-    Nothing,
-    AnotherMember,
-    PaddingThenOtherBytes,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,6 +40,7 @@ impl<'o> ByteStream<'o> for Decompressed<'o> {
             members_started: 0,
             phase: Phase::Header,
             damaged_at: None,
+            padding_from: None,
             work: source.work(),
         }
     }
@@ -73,22 +68,27 @@ impl<'o> DecodedStream<'o> for Decompressed<'o> {
     fn damaged_at(&self) -> Option<u64> {
         self.damaged_at
     }
+
+    fn padding_from(&self) -> Option<u64> {
+        self.padding_from
+    }
 }
 
 impl Decompressed<'_> {
     fn member_header(&mut self) -> Result<(), InputError> {
         let at = self.input.taken();
         if self.members_started > 0 {
-            match self.after_the_last_member()? {
-                AfterAMember::Nothing => {
+            match self.input.unused()?.first() {
+                None => {
                     self.phase = Phase::Ended;
                     return Ok(());
                 }
-                AfterAMember::PaddingThenOtherBytes => {
-                    self.damaged(at);
+                Some(0) => {
+                    self.padding_from = Some(at);
+                    self.phase = Phase::Ended;
                     return Ok(());
                 }
-                AfterAMember::AnotherMember => {}
+                Some(_) => {}
             }
         }
         match read_member_header(&mut self.input)? {
@@ -103,27 +103,6 @@ impl Decompressed<'_> {
             MemberHeader::Damaged | MemberHeader::InputEnded => self.damaged(at),
         }
         Ok(())
-    }
-
-    fn after_the_last_member(&mut self) -> Result<AfterAMember, InputError> {
-        let mut padded = false;
-        loop {
-            let unused = self.input.unused()?;
-            if unused.is_empty() {
-                return Ok(AfterAMember::Nothing);
-            }
-            let zeros = unused.iter().take_while(|byte| **byte == 0).count();
-            if zeros < unused.len() {
-                self.input.consume(zeros);
-                return Ok(if padded || zeros > 0 {
-                    AfterAMember::PaddingThenOtherBytes
-                } else {
-                    AfterAMember::AnotherMember
-                });
-            }
-            self.input.consume(zeros);
-            padded = true;
-        }
     }
 
     fn inflate(&mut self, into: &mut [u8]) -> Result<usize, InputError> {
