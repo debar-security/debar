@@ -9,6 +9,13 @@ pub enum NotScannedCause {
     Encrypted,
     Limit,
     ProgramFault,
+    SwitchedOff(SwitchedOff),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SwitchedOff {
+    SignaturePrograms,
+    UnsignedPrograms,
 }
 
 impl NotScannedCause {
@@ -19,6 +26,7 @@ impl NotScannedCause {
             Self::Encrypted => "encrypted",
             Self::Limit => "limit",
             Self::ProgramFault => "program-fault",
+            Self::SwitchedOff(_) => "setting",
         }
     }
 }
