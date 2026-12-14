@@ -25,6 +25,10 @@ const SOMETHING_DETECTED: i32 = 1;
 const ONLY_A_PLACE: i32 = 0o10_000_000;
 const OPENS_A_DESCRIPTOR_AT_EVERY_START: &str = "#include <fcntl.h>\n\
 __attribute__((constructor)) static void open_at_every_start(void) { open(\"/dev/null\", O_RDONLY); }\n";
+#[cfg(target_arch = "x86_64")]
+const DYNAMIC_LOADER: &str = "/lib64/ld-linux-x86-64.so.2";
+#[cfg(target_arch = "aarch64")]
+const DYNAMIC_LOADER: &str = "/lib/ld-linux-aarch64.so.1";
 
 fn image(test: &str) -> Outcome<(PathBuf, CompiledImage)> {
     let directory = scratch_directory(test)?;
@@ -169,6 +173,7 @@ fn a_confined_scan_starts_no_program_opens_no_socket_and_reaches_no_file_but_tho
     );
     assert_eq!(fs::read(&named)?, DETECTED, "{REQUIREMENT}");
     named_descriptors_are_scanned_only_when_read_only_regular_files()?;
+    the_image_s_directory_is_the_one_its_image_was_mapped_from()?;
     a_tree_holding_the_spill_is_read_and_never_written()?;
     nothing_written_to_the_standard_streams_reaches_a_terminal_unescaped()?;
     assert_eq!(
@@ -201,6 +206,41 @@ fn nothing_written_to_the_standard_streams_reaches_a_terminal_unescaped() -> Out
             }
         }
     }
+    Ok(())
+}
+
+fn the_image_s_directory_is_the_one_its_image_was_mapped_from() -> Outcome<()> {
+    const REQUIREMENT: &str = "A Confined Scan Starts No Program, Opens No Socket And Reaches No File But Those It Was Given";
+    let directory = scratch_directory("confinement-image-directory-moved")?;
+    let image = directory.join("image-directory");
+    let moved = directory.join("moved");
+    fs::create_dir(&image)?;
+    write_file(&image.join("image"), b"an image")?;
+
+    let output = Command::new(&release_binaries()?.process_gate_probe)
+        .env_clear()
+        .arg("confined-scanner-after-its-image-directory-moved")
+        .args([&image, &moved])
+        .output()?;
+
+    assert_eq!(output.status.code(), Some(0), "{REQUIREMENT}: {output:?}");
+    let reported = text(&output.stderr);
+    let lines: Vec<&str> = reported.lines().collect();
+    let [confinement, attempts @ ..] = lines.as_slice() else {
+        return Err(format!("{REQUIREMENT}: too little reported: {output:?}").into());
+    };
+    assert!(
+        confinement.starts_with("confinement Whole"),
+        "{REQUIREMENT}: {reported}"
+    );
+    assert_eq!(
+        attempts,
+        [
+            "read the image where its directory moved: done",
+            "read what was put in its directory's place: refused",
+        ],
+        "{REQUIREMENT}: {reported}"
+    );
     Ok(())
 }
 
@@ -357,6 +397,53 @@ fn a_descriptor_opened_at_every_start_starts_debar_scan_again_once(
         "{REQUIREMENT}: {refusal}"
     );
     let unconfined = preloaded(&["--confinement.required=false"])?;
+    assert_eq!(
+        unconfined.status.code(),
+        Some(SOMETHING_DETECTED),
+        "{REQUIREMENT}: {unconfined:?}"
+    );
+    for record in results(&unconfined)? {
+        assert_eq!(
+            record.get("confinement").and_then(Value::as_str),
+            Some("unconfined"),
+            "{REQUIREMENT}: {record}"
+        );
+    }
+    Ok(())
+}
+
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+fn started_by_the_dynamic_loader_debar_scan_starts_no_other_program(
+    image: &Path,
+    detected: &Path,
+) -> Outcome<()> {
+    const REQUIREMENT: &str = "debar scan Refuses To Start Where The System Cannot Confine It, Unless confinement.required Is Off";
+    let by_the_loader = |settings: &[&str]| -> Outcome<Output> {
+        let scan = debar_scan(image, settings, &[detected])?;
+        Ok(Command::new("/bin/sh")
+            .env_clear()
+            .arg("-c")
+            .arg("exec 7<\"$1\"; shift; exec \"$@\"")
+            .arg("sh")
+            .arg(detected)
+            .arg(DYNAMIC_LOADER)
+            .arg(scan.get_program())
+            .args(scan.get_args())
+            .output()?)
+    };
+
+    let refused = by_the_loader(&[])?;
+    assert_eq!(
+        refused.status.code(),
+        Some(REFUSED_TO_START),
+        "{REQUIREMENT}: {refused:?}"
+    );
+    let refusal = text(&refused.stderr);
+    assert!(
+        refusal.contains("would start another program") && refusal.contains("confinement.required"),
+        "{REQUIREMENT}: {refusal}"
+    );
+    let unconfined = by_the_loader(&["--confinement.required=false"])?;
     assert_eq!(
         unconfined.status.code(),
         Some(SOMETHING_DETECTED),
@@ -569,6 +656,8 @@ fn debar_scan_refuses_to_start_where_the_system_cannot_confine_it_unless_confine
     assert_eq!(records.len(), 1, "{REQUIREMENT}: {unconfined:?}");
     a_refused_system_call_filter_is_missing_only_while_not_required(&compiled.image, &detected)?;
     a_descriptor_opened_at_every_start_starts_debar_scan_again_once(&compiled.image, &detected)?;
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    started_by_the_dynamic_loader_debar_scan_starts_no_other_program(&compiled.image, &detected)?;
     for record in &records {
         assert_eq!(
             record["confinement"], "unconfined",

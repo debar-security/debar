@@ -1,7 +1,10 @@
-use std::path::{Path, PathBuf};
+#[cfg(not(target_os = "linux"))]
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::ProcessError;
+use crate::mapped_file::MappingPlace;
 use crate::spill::PrivateSpillDirectory;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,7 +28,7 @@ pub enum ConfinementInForce {
 
 #[derive(Debug, Clone, Copy)]
 pub struct ScannerReach<'paths> {
-    pub image_directory: &'paths Path,
+    pub image_place: &'paths MappingPlace,
     pub private_spill_directory: Option<&'paths PrivateSpillDirectory>,
     pub named: &'paths [PathBuf],
     pub inherited: &'paths InheritedDescriptors,
@@ -110,11 +113,14 @@ mod inherited_closing {
     const THIS_PROCESS_DESCRIPTORS: &str = "/proc/self/fd";
     const THIS_PROCESS_DESCRIPTOR_FLAGS: &str = "/proc/self/fdinfo";
     const THIS_PROGRAM: &str = "/proc/self/exe";
+    const THIS_PROCESS_MAPPINGS: &str = "/proc/self/maps";
+    const THIS_PROCESS_START_VALUES: &str = "/proc/self/auxv";
+    static IN_THE_PROGRAM_RUNNING: [u8; 1] = [1];
     const FIRST_PAST_THE_STANDARD_STREAMS: libc::c_uint = 3;
-    const OPEN_FOR: u32 = 0o3;
-    const OPEN_FOR_READING_ONLY: u32 = 0o0;
-    const CLOSED_ON_START: u32 = 0o2_000_000;
-    const ONLY_A_PLACE: u32 = 0o10_000_000;
+    const OPEN_FOR: libc::c_int = libc::O_ACCMODE;
+    const OPEN_FOR_READING_ONLY: libc::c_int = libc::O_RDONLY;
+    const CLOSED_ON_START: libc::c_int = libc::O_CLOEXEC;
+    const ONLY_A_PLACE: libc::c_int = libc::O_PATH;
     const STARTED_AGAIN: &[u8] = b" (started again without inherited descriptors)";
 
     pub(super) fn closed_or_started_again(kept: &[libc::c_uint]) -> InheritedDescriptors {
@@ -130,6 +136,18 @@ mod inherited_closing {
             .collect();
         if others.is_empty() {
             return InheritedDescriptors::Closed(OnlyTheStandardStreams(()));
+        }
+        match this_program_is_the_one_running() {
+            Ok(true) => {}
+            Ok(false) => {
+                return left_open(
+                    "close the descriptors open at start",
+                    &io::Error::other(format!(
+                        "{THIS_PROGRAM} is not the program running, as when a dynamic loader started it, so starting it again would start another program"
+                    )),
+                );
+            }
+            Err(reason) => return left_open("tell which program is running", &reason),
         }
         let mut arguments = std::env::args_os();
         let name = arguments
@@ -227,15 +245,150 @@ mod inherited_closing {
             .collect())
     }
 
-    fn flags_of(descriptor: libc::c_uint) -> io::Result<u32> {
+    fn this_program_is_the_one_running() -> io::Result<bool> {
+        let started = std::fs::read(THIS_PROCESS_START_VALUES)?;
+        let mappings = std::fs::read_to_string(THIS_PROCESS_MAPPINGS)?;
+        let running = std::ptr::from_ref(&IN_THE_PROGRAM_RUNNING).addr();
+        Ok(entry_point_in(&started)
+            .is_some_and(|entry| one_file_maps_both(&mappings, entry, running)))
+    }
+
+    fn entry_point_in(start_values: &[u8]) -> Option<usize> {
+        const WORD: usize = std::mem::size_of::<usize>();
+        let entry_point = usize::try_from(libc::AT_ENTRY).ok()?;
+        start_values
+            .chunks_exact(WORD.checked_mul(2)?)
+            .find_map(|pair| {
+                let (kind, value) = pair.split_at(WORD);
+                let kind = usize::from_ne_bytes(kind.try_into().ok()?);
+                let value = usize::from_ne_bytes(value.try_into().ok()?);
+                (kind == entry_point).then_some(value)
+            })
+    }
+
+    fn one_file_maps_both(mappings: &str, first: usize, second: usize) -> bool {
+        let file_at = |address: usize| {
+            mappings
+                .lines()
+                .filter_map(Mapping::of)
+                .find(|mapping| mapping.covers(address))
+                .filter(|mapping| mapping.file != 0)
+                .map(|mapping| (mapping.device, mapping.file))
+        };
+        matches!((file_at(first), file_at(second)), (Some(one), Some(other)) if one == other)
+    }
+
+    struct Mapping {
+        first: usize,
+        past: usize,
+        device: (libc::c_uint, libc::c_uint),
+        file: u64,
+    }
+
+    impl Mapping {
+        fn of(line: &str) -> Option<Self> {
+            let mut fields = line.split_ascii_whitespace();
+            let (first, past) = fields.next()?.split_once('-')?;
+            let device = fields.nth(2)?.split_once(':')?;
+            let file = fields.next()?;
+            Some(Self {
+                first: usize::from_str_radix(first, 16).ok()?,
+                past: usize::from_str_radix(past, 16).ok()?,
+                device: (
+                    libc::c_uint::from_str_radix(device.0, 16).ok()?,
+                    libc::c_uint::from_str_radix(device.1, 16).ok()?,
+                ),
+                file: file.parse().ok()?,
+            })
+        }
+
+        fn covers(&self, address: usize) -> bool {
+            (self.first..self.past).contains(&address)
+        }
+    }
+
+    fn flags_of(descriptor: libc::c_uint) -> io::Result<libc::c_int> {
         let described = std::fs::read_to_string(
             PathBuf::from(THIS_PROCESS_DESCRIPTOR_FLAGS).join(descriptor.to_string()),
         )?;
         described
             .lines()
             .find_map(|line| line.strip_prefix("flags:"))
-            .and_then(|flags| u32::from_str_radix(flags.trim(), 8).ok())
+            .and_then(|flags| libc::c_int::from_str_radix(flags.trim(), 8).ok())
             .ok_or_else(|| io::Error::other(format!("descriptor {descriptor} names no flags")))
+    }
+    #[cfg(test)]
+    mod tests {
+        #![allow(clippy::unwrap_used)]
+
+        use super::{entry_point_in, one_file_maps_both};
+
+        const ON_BTRFS: &str = "\
+55d0c0a00000-55d0c0b00000 r--p 00000000 00:2f 2717183                    /usr/bin/debar
+55d0c0b00000-55d0c0f00000 r-xp 00100000 00:2f 2717183                    /usr/bin/debar
+55d0c0f00000-55d0c0f40000 rw-p 00000000 00:00 0                          [heap]
+7f1c2a000000-7f1c2a020000 r-xp 00000000 00:2f 2716001                    /usr/lib64/ld-linux-x86-64.so.2
+";
+        const ON_OVERLAY: &str = "\
+aaaab0400000-aaaab0500000 r--p 00000000 08:01 393220                     /usr/local/bin/debar
+aaaab0500000-aaaab0900000 r-xp 00100000 08:01 393220                     /usr/local/bin/debar
+ffff8a000000-ffff8a020000 r-xp 00000000 08:01 393001                     /lib/ld-linux-aarch64.so.1
+";
+
+        fn start_values(pairs: &[(usize, usize)]) -> Vec<u8> {
+            pairs
+                .iter()
+                .flat_map(|(kind, value)| [kind.to_ne_bytes(), value.to_ne_bytes()])
+                .flatten()
+                .collect()
+        }
+
+        #[test]
+        fn the_entry_point_is_read_from_the_start_values() {
+            let entry = usize::try_from(libc::AT_ENTRY).unwrap();
+            let page_size = usize::try_from(libc::AT_PAGESZ).unwrap();
+            let read = start_values(&[(page_size, 4096), (entry, 0x55d0_c0b0_1230), (0, 0)]);
+            assert_eq!(entry_point_in(&read), Some(0x55d0_c0b0_1230));
+            assert_eq!(entry_point_in(&start_values(&[(page_size, 4096)])), None);
+        }
+
+        #[test]
+        fn the_program_started_maps_this_code_on_btrfs_and_overlay() {
+            assert!(one_file_maps_both(
+                ON_BTRFS,
+                0x55d0_c0b0_1230,
+                0x55d0_c0a0_0040
+            ));
+            assert!(one_file_maps_both(
+                ON_OVERLAY,
+                0xaaaa_b050_0010,
+                0xaaaa_b040_0080
+            ));
+        }
+
+        #[test]
+        fn a_dynamic_loader_started_is_not_the_program_holding_this_code() {
+            assert!(!one_file_maps_both(
+                ON_BTRFS,
+                0x7f1c_2a00_0100,
+                0x55d0_c0a0_0040
+            ));
+            assert!(!one_file_maps_both(
+                ON_OVERLAY,
+                0xffff_8a00_0100,
+                0xaaaa_b040_0080
+            ));
+        }
+
+        #[test]
+        fn memory_mapped_from_no_file_is_no_program() {
+            assert!(!one_file_maps_both(
+                ON_BTRFS,
+                0x55d0_c0f0_0000,
+                0x55d0_c0f1_0000
+            ));
+            assert!(!one_file_maps_both(ON_BTRFS, 0x1000, 0x55d0_c0a0_0040));
+        }
     }
 }
 
@@ -333,7 +486,8 @@ mod on_linux {
         recorded(
             confine(
                 |ruleset| {
-                    unless_absent(ruleset.allow_reading_beneath(reach.image_directory))
+                    ruleset
+                        .allow_reading_beneath_the_held(reach.image_place.held_folder())
                         .map_err(failed("allow reading the image's directory"))?;
                     if let Some(private) = reach.private_spill_directory {
                         ruleset
@@ -382,20 +536,6 @@ mod on_linux {
         filter
             .install_on_every_thread_of_this_process()
             .map_err(failed("hide the confinement filters"))
-    }
-
-    fn unless_absent(outcome: io::Result<()>) -> io::Result<()> {
-        match outcome {
-            Err(reason)
-                if matches!(
-                    reason.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
-                ) =>
-            {
-                Ok(())
-            }
-            outcome => outcome,
-        }
     }
 
     fn failed(step: &'static str) -> impl Fn(io::Error) -> ProcessError {
