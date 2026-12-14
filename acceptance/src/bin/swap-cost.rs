@@ -11,7 +11,7 @@ use std::thread;
 use acceptance::{Failure, Outcome};
 use debar::{EffectiveSettings, GivenSettings, Image, ImageCheck, Scanner};
 
-const USAGE: &str = "usage: swap-cost [--end-before-the-open|--end-after-the-open] [--retain-heap BYTES] [--retain-a-thread] [--touch-reserved BYTES] SERVED NEWER CORPUS_FILE...\n  Opens the image at SERVED and, while a scan holds that image, scans the corpus on it, publishes NEWER at SERVED,\n  opens it and scans the corpus on it. Prints, with one image and with both, the summed size of the private writable\n  mappings and the private pages committed in them, whether the heap region is present, the 64 MiB allocator arenas reserved and the threads. Under\n  callgrind, the endings around the open count its instructions by their difference. --retain-heap and\n  --retain-a-thread hold BYTES of heap, or a thread, from the newer image's scans on; --touch-reserved reserves BYTES\n  of heap in a mapping of their own, untouched before the first reading, and writes to them before the second.";
+const USAGE: &str = "usage: swap-cost [--end-before-the-open|--end-after-the-open] [--retain-heap BYTES] [--retain-a-thread] [--touch-reserved BYTES] SERVED NEWER CORPUS_FILE...\n  Opens the image at SERVED and, while a scan holds that image, scans the corpus on it, publishes NEWER at SERVED,\n  opens it and scans the corpus on it. Prints, with one image and with both, the summed size of the private writable\n  mappings and the private pages committed in them, whether the heap region is present, the 64 MiB allocator arenas reserved and the threads. Under\n  callgrind, the endings around the open count its instructions by their difference. --retain-heap and\n  --retain-a-thread hold BYTES of heap, written in a mapping of their own, or a thread, from the newer image's scans on; --touch-reserved reserves BYTES\n  of heap in a mapping of their own, untouched before the first reading, and writes to them before the second.";
 
 const A_MAPPING_OF_ITS_OWN_BYTES: usize = 40 << 20;
 
@@ -141,7 +141,8 @@ fn switch_while_a_scan_holds_the_older(
         }
         reserved.resize(run.touched_reserved_bytes, 1);
         std::hint::black_box(&reserved);
-        let retained_heap = std::hint::black_box(vec![1_u8; run.retained_heap_bytes]);
+        let retained_heap =
+            std::hint::black_box(written_in_a_mapping_of_its_own(run.retained_heap_bytes));
         let (stop_the_retained_thread, stopped) = mpsc::channel::<()>();
         let retained_thread = run
             .retains_a_thread
@@ -179,6 +180,15 @@ fn untouched_reservation(bytes: usize) -> Vec<u8> {
         return Vec::new();
     }
     Vec::with_capacity(bytes.max(A_MAPPING_OF_ITS_OWN_BYTES))
+}
+
+fn written_in_a_mapping_of_its_own(bytes: usize) -> Vec<u8> {
+    if bytes == 0 {
+        return Vec::new();
+    }
+    let mut written = Vec::with_capacity(bytes.max(A_MAPPING_OF_ITS_OWN_BYTES));
+    written.resize(bytes, 1);
+    written
 }
 
 #[derive(Clone, Copy)]

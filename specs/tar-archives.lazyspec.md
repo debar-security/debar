@@ -23,6 +23,7 @@ What a scan finds inside a TAR archive, and how each entry is tested, as a user 
 ## A TAR Header Whose Checksum Is Wrong Is Passed Over
 
 - The block after it is read as the next header.
+- `damaged-structure` is named among the limits reached, so a TAR holding one with nothing detected is not wholly scanned.
 
 ## A Standard TAR Stops At A Header Without Its Magic
 
