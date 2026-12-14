@@ -136,6 +136,16 @@ impl FolderSource {
         )
     }
 
+    pub const fn held_in_memory(self) -> Self {
+        match self {
+            Self::OneCoder(source) => Self::OneCoder(CoderSource {
+                history: CoderHistory::HeldInMemory,
+                ..source
+            }),
+            Self::FourStreams(_) => self,
+        }
+    }
+
     pub const fn unfiltered(self) -> Self {
         match self {
             Self::OneCoder(source) => Self::OneCoder(CoderSource {
