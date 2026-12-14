@@ -525,10 +525,11 @@ fn spill_mode_is_temp_file_and_memory_only_is_refused() {
 }
 
 const ONE_SPILL_STEP: u64 = 16_842_752;
-const LIMITS_NEEDING_SEVEN_STEPS: [&str; 4] = [
+const LIMITS_NEEDING_SEVEN_STEPS: [&str; 5] = [
     "--limits.scan-size=64MiB",
     "--limits.file-size=16MiB",
     "--limits.depth=4",
+    "--limits.solid-blocks-kept=0B",
     "--memory.produced-bytes=16MiB",
 ];
 
