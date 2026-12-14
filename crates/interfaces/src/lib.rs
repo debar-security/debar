@@ -38,7 +38,7 @@ pub use debar_platform::threads::{Continue, ThreadsError};
 pub use debar_platform::walk::SkipReason;
 pub use effective_settings::{
     EffectiveSetting, EffectiveSettings, GivenSettings, PerScanRefusal, SettingsError,
-    SettingsWarning, Source,
+    SettingsWarning, Source, SpillDirectoryShortOfSpace, SpillSpaceWritten,
 };
 pub use file_results::{
     Content, FileErrorKind, FileResult, FileVerdict, NotScanned, NotScannedCause, ObjectInTheScan,
