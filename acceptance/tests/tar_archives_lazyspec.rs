@@ -176,6 +176,21 @@ fn a_tar_header_whose_checksum_is_wrong_is_passed_over() {
         [sha256(b"the first file, read as usual\n"), sha256(&after)],
         "{REQUIREMENT}"
     );
+    assert_eq!(
+        found[0]["limits"],
+        serde_json::json!(["damaged-structure"]),
+        "{REQUIREMENT}: damaged-structure is named among the limits reached"
+    );
+    let whole = tar_archive(&[
+        Entry::file("first.txt", b"the first file, read as usual\n"),
+        Entry::file("after.txt", &after),
+    ]);
+    let found = objects(&directory, &compiled.image, &whole, &[]);
+    assert_eq!(
+        found[0]["limits"],
+        serde_json::json!([]),
+        "{REQUIREMENT}: a TAR whose checksums hold names no limit"
+    );
 }
 
 #[test]

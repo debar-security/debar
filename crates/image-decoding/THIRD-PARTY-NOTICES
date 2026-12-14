@@ -3,9 +3,8 @@ Third-party notices for debar-image-decoding
 src/kernel_sine.rs reproduces the single-precision sine of Arm Optimized
 Routines (math/sinf.c, math/sincosf.h and math/sincosf_data.c): its
 argument reduction, its polynomial coefficients and the order of its
-operations, so that the picture fingerprint's filter gives the same bits as
-the C library the signatures were written against. That work is offered
-under MIT OR Apache-2.0 WITH LLVM-exception; it is used here under the MIT
+operations, so that the picture fingerprint's filter gives the expected bits. That
+work is offered under MIT OR Apache-2.0 WITH LLVM-exception; it is used here under the MIT
 licence, whose notice follows.
 
 --------------------------------------------------------------------------

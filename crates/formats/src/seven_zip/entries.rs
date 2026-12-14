@@ -15,7 +15,9 @@ use crate::object::Object;
 use crate::pulled::{Pull, Reading};
 use crate::seven_zip::folder::Decoding;
 use crate::seven_zip::folder_bytes::{Ending, FolderBytes, FolderSource, packs_from};
-use crate::seven_zip::opening::{Archive, LARGEST_ALLOCATION, Opened, opened};
+use crate::seven_zip::opening::{
+    Archive, LARGEST_ALLOCATION, Opened, StartHeader, opened, start_header,
+};
 use crate::seven_zip::walk::{Content, FileRecord, FolderPlace, Walk};
 
 const WALKED_RECORD_BYTES: usize = 32;
@@ -174,8 +176,19 @@ impl Entries<'_> {
                 }));
             }
             Opened::Nothing => {}
+            Opened::NoNextHeader if context.found_inside_another() => {}
+            Opened::NoNextHeader => return Err(ModuleError::Damaged { at: 0 }),
+            Opened::Damaged { .. }
+                if context.found_inside_another()
+                    && start_header(&self.object)? == StartHeader::Fails => {}
             Opened::Damaged { at } => return Err(ModuleError::Damaged { at }),
             Opened::Encrypted => self.pending.push_back(encrypted_fact()),
+            Opened::HeaderBeyondTheLargestAllocation { .. } if context.found_inside_another() => {
+                context.reached_silently(Limit::LargestDecoderHistory);
+            }
+            Opened::HeaderBeyondTheLargestAllocation { at } => {
+                return Err(ModuleError::Damaged { at });
+            }
             Opened::HeaderBeyondTheDecoderLimit => {
                 context.reached_silently(Limit::LargestDecoderHistory);
             }
