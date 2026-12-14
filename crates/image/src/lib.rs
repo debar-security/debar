@@ -112,7 +112,7 @@ pub use signature_programs::{
     ProgramsMalformed, ProgramsNotBuilt, Shift, SignatureProgram, SignaturePrograms, Width,
     build as build_program_section,
 };
-pub use type_magic::{MagicMalformed, MagicTable, TypeMagic};
+pub use type_magic::{MagicMalformed, MagicRule, MagicTable, TypeMagic};
 pub use unwanted_categories::CategoriesMalformed;
 pub use url_rules::{
     RecordedUrlPattern, UrlList, UrlPattern, UrlRule, UrlRuleRecord, UrlRules, UrlRulesNotBuilt,

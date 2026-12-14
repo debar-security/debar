@@ -36,6 +36,12 @@ What a scan finds inside a mail message (a file typed as mail or as MHTML, or a 
 
 - A body line `begin` followed by a three-digit mode and a name starts a uuencoded block, which is an object of its decoded bytes, and is left out of the body's own object.
 
+## A Bounced Message In A Message's Text Is Scanned As An Object Of Its Own
+
+- In the text of a message with no content type, or of type text/plain, a line of 6 to 71 bytes typed as mail starts a bounced message when the header below it names a content type other than plain text and a later content-type line names one other than multipart, attached message or plain text.
+- The bounced message runs to the next line typed as mail after its own header, or to the end of the text.
+- It is an object typed from its bytes: the line `Received: by clamd (bounce)`, then its lines, each ended by one line feed.
+
 ## Text Found To Be Mail Is Matched As Mail
 
 - Text retyped as mail while its own bytes are matched has its parts scanned, and its bytes are matched against signatures for mail.

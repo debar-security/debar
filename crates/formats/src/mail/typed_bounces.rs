@@ -1,0 +1,460 @@
+use debar_image::{MagicRule, MagicTable, ObjectKind, TypeMagic};
+use debar_platform::input::InputError;
+
+use crate::mail::header_text::{contains, contains_ignoring_case, starts_with_ignoring_case};
+use crate::mail::lines::Reading;
+use crate::mail::output::TextSegment;
+use crate::mail::text_lines::{TextLine, TextLines, TextPosition};
+use crate::object::Object;
+
+const SHORTEST_BOUNCE_START: usize = 6;
+const LONGEST_BOUNCE_START: usize = 71;
+const MAILBOX_SEPARATOR: &[u8] = b"From ";
+const QUOTED_MAILBOX_SEPARATOR: &[u8] = b">From ";
+const SEPARATOR_COUNTED_FROM: usize = 4;
+const FEWEST_SEPARATOR_SPACES: usize = 6;
+const FEWEST_SEPARATOR_DIGITS: usize = 11;
+const CONTENT_TYPE: &[u8] = b"Content-Type:";
+const PLAIN_TEXT: &[u8] = b"text/plain";
+const MULTIPART: &[u8] = b"multipart/";
+const ATTACHED_MESSAGE: &[u8] = b"message/rfc822";
+
+pub struct LineTyping<'m> {
+    rules: Vec<MagicRule<'m>>,
+}
+
+impl<'m> LineTyping<'m> {
+    pub fn new(magic: TypeMagic<'m>) -> Self {
+        Self {
+            rules: magic
+                .rules(MagicTable::Files)
+                .filter(|rule| {
+                    rule.offset
+                        .checked_add(rule.bytes.len())
+                        .is_some_and(|end| end <= LONGEST_BOUNCE_START)
+                })
+                .collect(),
+        }
+    }
+
+    fn types_as_mail(&self, object: &Object<'_>, line: &[u8]) -> Result<bool, InputError> {
+        object.charge_decoded(self.rules.len())?;
+        Ok(self
+            .rules
+            .iter()
+            .find(|rule| rule.holds(line))
+            .is_some_and(|rule| rule.found == ObjectKind::Mail))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TypedBounce {
+    pub from: TextPosition,
+    pub lines: u64,
+}
+
+pub fn typed_bounces(
+    object: &Object<'_>,
+    text: &[TextSegment],
+    typing: Option<&LineTyping<'_>>,
+) -> Result<Vec<TypedBounce>, InputError> {
+    let mut search = Search {
+        object,
+        typing,
+        outer: Outer::new(object, text),
+        starts: Ahead::new(object, text),
+        decoded_content: Ahead::new(object, text),
+        found: Vec::new(),
+    };
+    search.run()?;
+    Ok(search.found)
+}
+
+struct Search<'s, 'o, 't> {
+    object: &'s Object<'o>,
+    typing: Option<&'s LineTyping<'t>>,
+    outer: Outer<'o>,
+    starts: Ahead<'o>,
+    decoded_content: Ahead<'o>,
+    found: Vec<TypedBounce>,
+}
+
+enum Header {
+    EndsWithoutNamingContent { blank_line: u64 },
+    RunsOut,
+    NamesContent { at: u64, blank_line: Option<u64> },
+}
+
+impl Search<'_, '_, '_> {
+    fn run(&mut self) -> Result<(), InputError> {
+        let mut scan_from = 0u64;
+        let mut start_known = false;
+        loop {
+            let start = if start_known {
+                self.outer.first_text_line_from(scan_from)?
+            } else {
+                match self.first_start_from(scan_from)? {
+                    Some(index) => self.outer.line_at(index)?,
+                    None => None,
+                }
+            };
+            start_known = false;
+            let Some(start) = start else {
+                return Ok(());
+            };
+            let after = start.position.index.saturating_add(1);
+            let Some(next) = self.outer.next()? else {
+                return Ok(());
+            };
+            if next.text.is_some() && self.first_start_from(after)? == Some(after) {
+                self.outer.put_back(next);
+                scan_from = after;
+                start_known = true;
+                continue;
+            }
+            match self.header(next)? {
+                Header::EndsWithoutNamingContent { blank_line } => {
+                    scan_from = blank_line.saturating_add(1);
+                }
+                Header::RunsOut => return Ok(()),
+                Header::NamesContent { at, blank_line } => {
+                    if !self.decoded_content_from(at)? {
+                        return Ok(());
+                    }
+                    let Some(blank_line) = blank_line else {
+                        self.save(start.position, self.outer.lines_read());
+                        return Ok(());
+                    };
+                    let body_from = blank_line.saturating_add(1);
+                    let end = match self.first_start_from(body_from)? {
+                        Some(next_start) => {
+                            start_known = true;
+                            next_start
+                        }
+                        None => self.starts.lines.lines_read(),
+                    };
+                    self.save(start.position, end);
+                    scan_from = body_from;
+                }
+            }
+        }
+    }
+
+    fn header(&mut self, first: TextLine) -> Result<Header, InputError> {
+        let mut content_type = None;
+        let mut line = first;
+        loop {
+            let Some(text) = &line.text else {
+                let blank_line = line.position.index;
+                return Ok(match content_type {
+                    None => Header::EndsWithoutNamingContent { blank_line },
+                    Some(at) => Header::NamesContent {
+                        at,
+                        blank_line: Some(blank_line),
+                    },
+                });
+            };
+            if content_type.is_none() && names_a_content_other_than_plain_text(text) {
+                content_type = Some(line.position.index);
+            }
+            let Some(next) = self.outer.next()? else {
+                return Ok(match content_type {
+                    None => Header::RunsOut,
+                    Some(at) => Header::NamesContent {
+                        at,
+                        blank_line: None,
+                    },
+                });
+            };
+            line = next;
+        }
+    }
+
+    fn save(&mut self, from: TextPosition, end: u64) {
+        self.found.push(TypedBounce {
+            from,
+            lines: end.saturating_sub(from.index),
+        });
+    }
+
+    fn first_start_from(&mut self, index: u64) -> Result<Option<u64>, InputError> {
+        let object = self.object;
+        let typing = self.typing;
+        self.starts
+            .first_from(index, |text| is_bounce_start(object, typing, text))
+    }
+
+    fn decoded_content_from(&mut self, index: u64) -> Result<bool, InputError> {
+        Ok(self
+            .decoded_content
+            .first_from(index, |text| Ok(names_content_to_decode(text)))?
+            .is_some())
+    }
+}
+
+fn is_bounce_start(
+    object: &Object<'_>,
+    typing: Option<&LineTyping<'_>>,
+    line: &[u8],
+) -> Result<bool, InputError> {
+    if !(SHORTEST_BOUNCE_START..=LONGEST_BOUNCE_START).contains(&line.len()) {
+        return Ok(false);
+    }
+    if line.starts_with(MAILBOX_SEPARATOR) || line.starts_with(QUOTED_MAILBOX_SEPARATOR) {
+        let counted = line.get(SEPARATOR_COUNTED_FROM..).unwrap_or_default();
+        let (spaces, digits) = counted
+            .iter()
+            .fold((0usize, 0usize), |(spaces, digits), byte| match byte {
+                b' ' => (spaces.saturating_add(1), digits),
+                b'0'..=b'9' => (spaces, digits.saturating_add(1)),
+                _ => (spaces, digits),
+            });
+        return Ok(spaces >= FEWEST_SEPARATOR_SPACES && digits >= FEWEST_SEPARATOR_DIGITS);
+    }
+    match typing {
+        Some(typing) => typing.types_as_mail(object, line),
+        None => Ok(false),
+    }
+}
+
+fn names_a_content_other_than_plain_text(line: &[u8]) -> bool {
+    starts_with_ignoring_case(line, CONTENT_TYPE) && !contains_ignoring_case(line, PLAIN_TEXT)
+}
+
+fn names_content_to_decode(line: &[u8]) -> bool {
+    starts_with_ignoring_case(line, CONTENT_TYPE)
+        && !contains(line, MULTIPART)
+        && !contains(line, ATTACHED_MESSAGE)
+        && !contains(line, PLAIN_TEXT)
+}
+
+struct Outer<'o> {
+    lines: TextLines<'o>,
+    put_back: Option<TextLine>,
+}
+
+impl<'o> Outer<'o> {
+    fn new(object: &Object<'o>, text: &[TextSegment]) -> Self {
+        Self {
+            lines: TextLines::new(object, text, Reading::Again),
+            put_back: None,
+        }
+    }
+
+    fn next(&mut self) -> Result<Option<TextLine>, InputError> {
+        if let Some(line) = self.put_back.take() {
+            return Ok(Some(line));
+        }
+        self.lines.next_line()
+    }
+
+    fn put_back(&mut self, line: TextLine) {
+        self.put_back = Some(line);
+    }
+
+    fn line_at(&mut self, index: u64) -> Result<Option<TextLine>, InputError> {
+        while let Some(line) = self.next()? {
+            if line.position.index >= index {
+                return Ok(Some(line));
+            }
+        }
+        Ok(None)
+    }
+
+    fn first_text_line_from(&mut self, index: u64) -> Result<Option<TextLine>, InputError> {
+        while let Some(line) = self.line_at(index)? {
+            if line.text.is_some() {
+                return Ok(Some(line));
+            }
+        }
+        Ok(None)
+    }
+
+    fn lines_read(&self) -> u64 {
+        self.lines.lines_read()
+    }
+}
+
+struct Ahead<'o> {
+    lines: TextLines<'o>,
+    found: Option<u64>,
+    ran_out: bool,
+}
+
+impl<'o> Ahead<'o> {
+    fn new(object: &Object<'o>, text: &[TextSegment]) -> Self {
+        Self {
+            lines: TextLines::new(object, text, Reading::Again),
+            found: None,
+            ran_out: false,
+        }
+    }
+
+    fn first_from(
+        &mut self,
+        index: u64,
+        mut wanted: impl FnMut(&[u8]) -> Result<bool, InputError>,
+    ) -> Result<Option<u64>, InputError> {
+        if let Some(found) = self.found
+            && found >= index
+        {
+            return Ok(Some(found));
+        }
+        self.found = None;
+        if self.ran_out {
+            return Ok(None);
+        }
+        while let Some(line) = self.lines.next_line()? {
+            if line.position.index < index {
+                continue;
+            }
+            if let Some(text) = &line.text
+                && wanted(text)?
+            {
+                self.found = Some(line.position.index);
+                return Ok(self.found);
+            }
+        }
+        self.ran_out = true;
+        Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::panic)]
+
+    use super::*;
+    use crate::byte_store::ProducedInMemory;
+    use crate::mail::message::{Opened, open_message_file};
+    use crate::mail::output::{BOUNCE_HEADER, Output, produce};
+    use crate::mail::walk::Walker;
+
+    const TYPED_AS_MAIL: [&[u8]; 4] = [b"To: ", b"Date: ", b"Received: ", b"Subject: "];
+
+    fn bounces_in(message: &[u8]) -> Vec<Vec<u8>> {
+        let object = Object::held(message.to_vec(), debar_matching::WorkMeter::unlimited());
+        let typing = LineTyping {
+            rules: TYPED_AS_MAIL
+                .iter()
+                .map(|bytes| MagicRule {
+                    offset: 0,
+                    bytes,
+                    found: ObjectKind::Mail,
+                })
+                .collect(),
+        };
+        let Opened::Message(message) = open_message_file(&object).unwrap() else {
+            panic!("not a message");
+        };
+        let plan = Walker::new(&object, Some(&typing), None, 64)
+            .walk(message, Vec::new())
+            .unwrap();
+        plan.at_once
+            .iter()
+            .filter(|output| matches!(output, Output::TypedBounce { .. }))
+            .map(|output| {
+                let mut production = ProducedInMemory::default();
+                produce(&object, output, &mut production, u64::MAX).unwrap();
+                production.bytes
+            })
+            .collect()
+    }
+
+    fn bounce(lines: &[u8]) -> Vec<u8> {
+        [BOUNCE_HEADER, lines].concat()
+    }
+
+    #[test]
+    fn a_line_typed_as_mail_whose_header_names_content_to_decode_starts_a_bounce() {
+        assert_eq!(
+            bounces_in(
+                b"From: a@b.c\nSubject: g01\n\nHello\nReceived: from x by y\n\
+Content-Type: application/octet-stream\n\nPAYLOAD g01 line\n"
+            ),
+            [bounce(
+                b"Received: from x by y\nContent-Type: application/octet-stream\n\nPAYLOAD g01 line\n"
+            )]
+        );
+    }
+
+    #[test]
+    fn a_header_naming_only_plain_text_or_multipart_starts_no_bounce() {
+        assert_eq!(
+            bounces_in(
+                b"From: a@b.c\nSubject: g02\n\nHello\nReceived: from x by y\n\
+Content-Type: text/plain\n\nPAYLOAD g02 line\n"
+            ),
+            Vec::<Vec<u8>>::new()
+        );
+        assert_eq!(
+            bounces_in(
+                b"From: a@b.c\nSubject: g05\n\nTo: someone\nContent-Type: multipart/mixed\n\nbody g05\n"
+            ),
+            Vec::<Vec<u8>>::new()
+        );
+    }
+
+    #[test]
+    fn a_bounce_ends_at_the_next_start_and_the_first_line_after_its_header_starts_the_next() {
+        assert_eq!(
+            bounces_in(
+                b"From: a@b.c\nSubject: g03\n\nintro\nTo: someone\nContent-Type: application/x-a\n\n\
+body one\nmore body\nSubject: second\nContent-Type: application/x-b\n\nbody two\n"
+            ),
+            [
+                bounce(b"To: someone\nContent-Type: application/x-a\n\nbody one\nmore body\n"),
+                bounce(
+                    b"body one\nmore body\nSubject: second\nContent-Type: application/x-b\n\nbody two\n"
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn of_consecutive_starts_the_last_starts_the_bounce() {
+        assert_eq!(
+            bounces_in(
+                b"From: a@b.c\nSubject: g04\n\nTo: someone\nDate: b\nContent-Type: application/x\n\nbody g04\n"
+            ),
+            [bounce(b"Date: b\nContent-Type: application/x\n\nbody g04\n")]
+        );
+    }
+
+    #[test]
+    fn a_mailbox_separator_with_six_spaces_and_eleven_digits_starts_a_bounce() {
+        assert_eq!(
+            bounces_in(
+                b"From: a@b.c\nSubject: g06\n\nFrom someone Mon Jan  1 00:00:00 2024 12\n\
+Content-Type: application/x\n\nbody g06\n"
+            ),
+            [bounce(
+                b"From someone Mon Jan  1 00:00:00 2024 12\nContent-Type: application/x\n\nbody g06\n"
+            )]
+        );
+    }
+
+    #[test]
+    fn a_bounce_in_decoded_text_is_cut_from_the_decoded_lines() {
+        assert_eq!(
+            bounces_in(
+                b"From: a@b.c\nContent-Type: text/plain\nContent-Transfer-Encoding: quoted-printable\n\n\
+Hello\nTo: q=40p\nContent-Type: application/x\n\nbody =3D g07\n"
+            ),
+            [bounce(
+                b"To: q@p\n\nContent-Type: application/x\n\nbody = g07\n\n"
+            )]
+        );
+    }
+
+    #[test]
+    fn content_names_are_tested_for_multipart_with_their_case() {
+        assert_eq!(
+            bounces_in(
+                b"From: a@b.c\nSubject: g08\n\nTo: someone\ncontent-type: Multipart/x\n\nbody\nTo: other\n\
+Content-Type: multipart/y\n\nlast g08\n"
+            ),
+            [bounce(b"To: someone\ncontent-type: Multipart/x\n\nbody\n")]
+        );
+    }
+}

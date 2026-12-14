@@ -7,6 +7,8 @@ mod message;
 mod output;
 mod similarity;
 mod stored;
+mod text_lines;
+mod typed_bounces;
 mod walk;
 
 use std::collections::VecDeque;
@@ -19,6 +21,7 @@ use crate::mail::lines::Reading;
 use crate::mail::message::{Opened, open_message_file};
 use crate::mail::output::{Output, produce};
 use crate::mail::stored::StoredLines;
+use crate::mail::typed_bounces::LineTyping;
 use crate::mail::walk::{Plan, Walker};
 use crate::module::{
     FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource, Stage,
@@ -122,10 +125,12 @@ fn plan_outputs(plan: Option<Plan>) -> State {
 
 impl<'o> MessageParts<'o> {
     fn planned(&self, context: &ModuleContext) -> Result<Option<Plan>, ModuleError> {
+        let line_typing = context.type_magic().map(LineTyping::new);
+        let walker = self.walker(context, line_typing.as_ref());
         let mut message = match open_message_file(&self.object)? {
             Opened::Nothing => return Ok(None),
             Opened::Mailbox(separators) => {
-                return Ok(Some(self.walker(context).walk_mailbox(&separators)?));
+                return Ok(Some(walker.walk_mailbox(&separators)?));
             }
             Opened::Message(message) => message,
         };
@@ -138,15 +143,19 @@ impl<'o> MessageParts<'o> {
             }
             uuencoded = lines.take_uuencoded_blocks();
         }
-        Ok(Some(self.walker(context).walk(message, uuencoded)?))
+        Ok(Some(walker.walk(message, uuencoded)?))
     }
 
-    fn walker<'w>(&'w self, context: &ModuleContext) -> Walker<'w, 'o> {
+    fn walker<'w>(
+        &'w self,
+        context: &ModuleContext,
+        line_typing: Option<&'w LineTyping<'w>>,
+    ) -> Walker<'w, 'o> {
         let deepest = match context.deepest_level() {
             0 => DEEPEST_MIME_NESTING,
             deepest => deepest.min(DEEPEST_MIME_NESTING),
         };
-        Walker::new(&self.object, context.most_files(), deepest)
+        Walker::new(&self.object, line_typing, context.most_files(), deepest)
     }
 
     fn bytes_of(
