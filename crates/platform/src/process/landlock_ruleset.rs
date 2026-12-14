@@ -89,6 +89,10 @@ impl LandlockRuleset {
         self.allow_beneath(folder, READING)
     }
 
+    pub(super) fn allow_reading_beneath_the_held(&mut self, folder: &File) -> io::Result<()> {
+        self.allow_on(folder, READING)
+    }
+
     pub(super) fn allow_writing_beneath(&mut self, folder: &Path) -> io::Result<()> {
         self.allow_beneath(folder, WRITING)
     }

@@ -35,6 +35,7 @@ mod module;
 mod object;
 mod ole2;
 mod pdf;
+mod picture_fingerprint;
 mod plain_text;
 mod prefix_codes;
 mod pulled;
@@ -57,6 +58,7 @@ pub use context::{
     ContentBeingScanned, ContextOfTheObject, LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext,
     PartOutcome, SignatureTrust, UnprovedExtraContent, WorkBeyondTheReference,
 };
+pub use debar_image_decoding::PictureFormat;
 pub use decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
 pub use decoder_history::DecoderHistoryHeld;
 pub use deflate_decoder::{DeflateDecoded, DeflateDecoder, DeflateStop};
@@ -78,7 +80,10 @@ pub use module::{
     ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource, Stage, TrustJudged,
     TrustJudgement, nothing_left_unopened,
 };
-pub use object::Object;
+pub use object::{Object, Regenerable, ReleasedLater};
+pub use picture_fingerprint::{
+    PictureFingerprint, WhyNoFingerprint, fingerprint_picture, recognised_picture,
+};
 pub use scan_room::ScanRoom;
 
 pub use bzip2::{BZIP2_FILES, Bzip2Files};

@@ -1138,6 +1138,148 @@ fn each_page_opened_from_the_spill_counts_its_measured_cost_against_the_scan_tim
     }
 }
 
+fn scanned_spilled_with_a_read_ahead(
+    image: &Image<'_>,
+    test: &str,
+    contents: &[u8],
+    read_ahead: Option<&str>,
+) -> ScannedFromTheFile {
+    let path = file_holding(test, contents);
+    let mut given = vec![("memory.produced-bytes", "0B".to_owned())];
+    given.extend(read_ahead.map(|value| ("memory.read-ahead", value.to_owned())));
+    let settings = settings(&given);
+    let file = ScannedFile::open(&path, settings.read_allowance()).unwrap();
+    let report = scan(image, &file, &settings, &mut Unobserved);
+    ScannedFromTheFile {
+        work_spent: report.work_spent,
+        pages_opened_from_the_spill: report.pages_opened_from_the_spill,
+        verdict: report.verdict,
+        limits_reached: report.limits.len(),
+        detections: complete(report),
+        bytes_read: file.bytes_read(),
+        bytes_read_again: file.bytes_read_again(),
+    }
+}
+
+fn zip_file_with_a_stored_member(name: &str, contents: &[u8]) -> Vec<u8> {
+    const STORED: u16 = 0;
+    const VERSION: u16 = 20;
+    let mut crc = Crc::new();
+    crc.update(contents);
+    let length = u32::try_from(contents.len()).unwrap();
+    let header = |into: &mut Vec<u8>| {
+        into.extend_from_slice(&VERSION.to_le_bytes());
+        into.extend_from_slice(&0u16.to_le_bytes());
+        into.extend_from_slice(&STORED.to_le_bytes());
+        into.extend_from_slice(&0u32.to_le_bytes());
+        into.extend_from_slice(&crc.sum().to_le_bytes());
+        into.extend_from_slice(&length.to_le_bytes());
+        into.extend_from_slice(&length.to_le_bytes());
+        into.extend_from_slice(&u16::try_from(name.len()).unwrap().to_le_bytes());
+        into.extend_from_slice(&0u16.to_le_bytes());
+    };
+
+    let mut file = b"PK\x03\x04".to_vec();
+    header(&mut file);
+    file.extend_from_slice(name.as_bytes());
+    file.extend_from_slice(contents);
+
+    let central_directory_at = u32::try_from(file.len()).unwrap();
+    file.extend_from_slice(b"PK\x01\x02");
+    file.extend_from_slice(&VERSION.to_le_bytes());
+    header(&mut file);
+    file.extend_from_slice(&[0; 14]);
+    file.extend_from_slice(name.as_bytes());
+    let central_directory_size = u32::try_from(file.len()).unwrap() - central_directory_at;
+
+    file.extend_from_slice(b"PK\x05\x06");
+    file.extend_from_slice(&[0, 0, 0, 0, 1, 0, 1, 0]);
+    file.extend_from_slice(&central_directory_size.to_le_bytes());
+    file.extend_from_slice(&central_directory_at.to_le_bytes());
+    file.extend_from_slice(&0u16.to_le_bytes());
+    file
+}
+
+fn read_ahead_given(value: &str) -> Result<EffectiveSettings, impl std::fmt::Debug> {
+    EffectiveSettings::from_given(&GivenSettings {
+        settings_file: None,
+        environment: Vec::new(),
+        command_line: vec![("memory.read-ahead".to_owned(), value.to_owned())],
+    })
+}
+
+#[test]
+fn memory_read_ahead_keeps_open_every_spilled_page_the_touch_model_holds() {
+    const REQUIREMENT: &str =
+        "memory.read-ahead Keeps Open Every Spilled Page The Touch Model Holds";
+    const MEBIBYTE: usize = 1024 * 1024;
+    let image = compressed_image();
+    let image = Image::open(&image).unwrap();
+    let gzip_holding_a_stored_member = |length: usize| {
+        let mut contents = Vec::with_capacity(length + 64);
+        let mut line = 0u32;
+        while contents.len() < length {
+            contents.extend_from_slice(format!("line {line} of a member\n").as_bytes());
+            line += 1;
+        }
+        contents.extend_from_slice(b"MEMBER-END-MARK\n");
+        let archive = zip_file_with_a_stored_member("member.txt", &contents);
+        (
+            gzip_file(&archive),
+            pages_spilled_holding_none(archive.len()),
+        )
+    };
+
+    let (file, spilled) = gzip_holding_a_stored_member(3 * MEBIBYTE);
+    let test = "read-ahead-keeps-the-model";
+    let at_the_default = scanned_spilled_with_a_read_ahead(&image, test, &file, None);
+    let larger = scanned_spilled_with_a_read_ahead(&image, test, &file, Some("64MiB"));
+    assert_eq!(at_the_default.detections, [IN_A_MEMBER], "{REQUIREMENT}");
+    assert_eq!(
+        at_the_default.pages_opened_from_the_spill, spilled,
+        "{REQUIREMENT}: each spilled page is opened once"
+    );
+    assert_eq!(
+        larger.detections, at_the_default.detections,
+        "{REQUIREMENT}"
+    );
+    assert_eq!(larger.verdict, at_the_default.verdict, "{REQUIREMENT}");
+    assert_eq!(
+        larger.work_spent, at_the_default.work_spent,
+        "{REQUIREMENT}"
+    );
+    assert_eq!(
+        larger.pages_opened_from_the_spill, at_the_default.pages_opened_from_the_spill,
+        "{REQUIREMENT}"
+    );
+
+    let (file, spilled) = gzip_holding_a_stored_member(6 * MEBIBYTE);
+    let test = "read-ahead-gives-up-the-least-recent";
+    let at_the_default = scanned_spilled_with_a_read_ahead(&image, test, &file, None);
+    let holding_it_all = scanned_spilled_with_a_read_ahead(&image, test, &file, Some("8MiB"));
+    assert_eq!(at_the_default.detections, [IN_A_MEMBER], "{REQUIREMENT}");
+    assert_eq!(holding_it_all.detections, [IN_A_MEMBER], "{REQUIREMENT}");
+    assert_eq!(
+        at_the_default.pages_opened_from_the_spill,
+        2 * spilled,
+        "{REQUIREMENT}: past the model each spilled page is given up before it is read again"
+    );
+    assert_eq!(
+        holding_it_all.pages_opened_from_the_spill, spilled,
+        "{REQUIREMENT}: each spilled page is opened once at 8 MiB"
+    );
+
+    assert!(read_ahead_given("4MiB").is_ok(), "{REQUIREMENT}");
+    assert!(read_ahead_given("1GiB").is_ok(), "{REQUIREMENT}");
+    for refused in ["4095KiB", "0B", "unbounded", "1025MiB"] {
+        let refusal = format!("{:?}", read_ahead_given(refused).unwrap_err());
+        assert!(
+            refusal.contains("MiB") || refusal.contains("GiB"),
+            "{REQUIREMENT}: {refused} is refused naming the size it takes: {refusal}"
+        );
+    }
+}
+
 #[test]
 fn a_library_scan_with_the_default_settings_spills_a_large_7z_member_and_reaches_the_file_after_it()
 {
@@ -5025,7 +5167,7 @@ fn programs_named_unrun(report: &ScanReport) -> Vec<String> {
         .iter()
         .filter_map(|record| match &record.what {
             WhatWasNotScanned::SignatureProgram(program) => Some(program.clone()),
-            WhatWasNotScanned::Content(_) => None,
+            WhatWasNotScanned::Content(_) | WhatWasNotScanned::Fact(_) => None,
         })
         .collect()
 }

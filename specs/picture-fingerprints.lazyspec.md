@@ -1,0 +1,66 @@
+> **lazyspec.** Humans edit freely. Agents change this only through
+> `/lazyspec`, with its tests, in one edit.
+>
+> Each `##` heading is one requirement. Its test repeats that heading
+> as its own name — to find it, search the tests for that text.
+
+# Picture fingerprints
+
+What a scan does with a picture that a loaded signature's picture fingerprint subsignature (`fuzzy_img#`) could test, as a user of the supported signature format observes it. PNG and GIF pictures are fingerprinted; JPEG, TIFF and BMP pictures are not yet.
+
+## A Picture's Fingerprint Is Matched By The Signatures That Test It
+
+- A PNG or GIF file is detected by a logical signature whose picture fingerprint subsignature carries the fingerprint the reference scanner computes for it.
+- The same picture inside a ZIP archive is detected the same way.
+- A signature for any target (`Target:0`) detects it as one for pictures (`Target:5`) does.
+- A picture whose fingerprint differs is not detected by it.
+
+## Every Picture The Reference Fingerprints Is Fingerprinted At The Default Settings
+
+- At the default settings, each PNG and GIF the reference scanner fingerprints gets the same fingerprint, and each it does not fingerprint gets none: every PNG colour type and depth, interlaced or not, with a palette with or without transparency, with one or two colour profiles, cut short or ending after its data; and every GIF87a and GIF89a, interlaced or not, with a transparent colour, a frame smaller than or past its screen, indices past its palette, cut short, animated or followed by other bytes.
+
+## A Picture Is Fingerprinted From Its First Frame Whatever Follows It
+
+- An animated GIF gives the fingerprint of its first frame, not of a later one.
+- A PNG or GIF followed by bytes that are not part of it gives the fingerprint it gives alone.
+
+## A Picture's Fingerprint Is The Same On Every Platform
+
+- The PNG and GIF of these requirements give the same fingerprints, the reference scanner's, on x86_64 and on arm64.
+
+## A Picture Is Fingerprinted Only When Its Bytes Are A Format It Is Typed As
+
+- A file typed as a GIF whose mark is neither `GIF87a` nor `GIF89a` gets no fingerprint and no `not-scanned` finding.
+
+## A Damaged Picture Gives The Fingerprint Of What Decodes, Or None
+
+- A PNG cut short inside its picture data, a PNG ending right after its picture data, and a GIF cut short inside its first frame get no fingerprint.
+
+## A Picture Debar Does Not Fingerprint Leaves Its File Not Wholly Scanned
+
+- A file with no detection holding a picture that a loaded signature could test and that gets no fingerprint is `incomplete`, never `clean`.
+- Its result names the picture in a `not-scanned` finding with `what` `fact` and `fact` `picture-fingerprint`, and `cause`: `damage` for a damaged PNG or GIF, `unsupported` for a picture over 512 MiB decoded, and `not-built` for a JPEG, TIFF or BMP picture.
+- A picture over 512 MiB decoded is refused from its header, and a damaged picture is charged only for the rows it decodes, so the rest of a file holding several of either is still scanned and detected.
+
+## A Picture Is Decoded Only When A Loaded Signature Tests Its Fingerprint
+
+- With no picture fingerprint subsignature loaded, a damaged PNG leaves its file `clean`, with no `not-scanned` finding.
+
+## A Picture Larger Than memory.picture Allows Is Not Decoded, And The Setting Is Named
+
+- A picture whose decoding needs more memory than `memory.picture` allows gets no fingerprint, and its file is `incomplete`, naming `memory.picture` among the limits reached.
+
+## A Streamed Picture Holds Memory For Its Width, Not Its Height
+
+- A PNG that is not interlaced is fingerprinted within a `memory.picture` far smaller than its decoded picture, however many rows it has.
+- An interlaced PNG of the same size is not, since all its rows are held.
+
+## matching.picture-hashes Off Decodes No Picture And Names The Pictures Left
+
+- With `matching.picture-hashes` off, a picture a loaded signature could test gets no fingerprint, and its file is `incomplete`.
+- Its result names the pictures left, whether the file is one or holds them at any depth, in a `not-scanned` finding with `what` `fact`, `fact` `picture-fingerprint`, `cause` `setting` and `setting` `matching.picture-hashes`.
+
+## Decoding A Picture Never Costs More Than It Is Charged
+
+- The instructions spent fingerprinting a picture are at most the work units it is charged to `limits.scan-time`, at the instructions a unit stands for.
+- This holds for pictures whose bytes do work without giving pixels: a GIF whose first frame is clear codes in one-byte sub-blocks, a GIF with a comment of one-byte sub-blocks before its first frame, and a PNG with many empty chunks or text chunks before its picture data.

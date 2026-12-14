@@ -1,13 +1,20 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used)]
 
-use acceptance::largest_file::{LARGEST_FILE, expressions_to_the_end, matched_only_to_the_end};
+use acceptance::bzip2_files::bzip2_file;
+use acceptance::largest_file::{
+    EXPRESSIONS_TO_THE_END, LARGEST_FILE, expressions_to_the_end, matched_only_to_the_end,
+};
 use acceptance::produced_bytes::{
     NONE_HELD, UNBOUNDED, a_member_decoded_past_the_held_room, ended_complete, first_difference,
     hands_matching_a_part_whole, produced_bytes_corpus, seen_by_signatures,
     seen_by_signatures_within, shortest_scan_time_seen_whole, stopped_sooner_after_spilling,
 };
+use acceptance::read_ahead_memory::{
+    DEFAULT_READ_AHEAD_BYTES, PAGE_BYTES, pages_and_bookkeeping_kept_open,
+};
 use acceptance::root_trusted_executable::RootTrustedExecutable;
+use acceptance::tar_archive::{Entry, tar_archive};
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -17,9 +24,10 @@ use acceptance::image_swap_cost::{
 };
 use acceptance::windows_executable::{WindowsExecutable, WindowsSection};
 use acceptance::{
-    CompiledImage, compile, instructions_to_scan_one_small_file, lowercase_hex,
-    median_seconds_to_scan_one_small_file, memory_once_ready, official_image,
-    peak_heap_bytes_to_scan, scan_holding_produced_bytes, scratch_directory, write_file,
+    CompiledImage, ScanHoldingProducedBytes, compile, instructions_to_scan_one_small_file,
+    lowercase_hex, median_seconds_to_scan_one_small_file, memory_once_ready, official_image,
+    peak_heap_bytes_to_scan, scan_holding_produced_bytes,
+    scan_holding_produced_bytes_reading_ahead, scratch_directory, write_file,
 };
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
@@ -349,6 +357,203 @@ fn scanning_one_file_holds_at_most_32_mib_of_memory() {
         nothing_scanned.peak_heap_bytes,
         REQUIREMENT,
     );
+
+    a_spilled_member_read_again_through_a_full_read_ahead_stays_within_the_budget(REQUIREMENT);
+}
+
+struct SpilledMember {
+    image: PathBuf,
+    input: PathBuf,
+    unscanned: PathBuf,
+    directory: PathBuf,
+}
+
+fn a_bzip2_tar_member_of_22_mib(scratch: &str) -> SpilledMember {
+    const ARCHIVE_FILE_TYPES: &str = "\
+0:0:425a68:BZip:CL_TYPE_ANY:CL_TYPE_BZ
+0:257:7573746172:TAR-POSIX:CL_TYPE_ANY:CL_TYPE_POSIX_TAR
+";
+    let directory = scratch_directory(scratch).unwrap();
+    let databases = directory.join("databases");
+    std::fs::create_dir_all(&databases).unwrap();
+    write_file(&databases.join("types.ftm"), ARCHIVE_FILE_TYPES.as_bytes()).unwrap();
+    write_file(
+        &databases.join("local.ldb"),
+        EXPRESSIONS_TO_THE_END.as_bytes(),
+    )
+    .unwrap();
+    let compiled = compile(&databases, &directory, "read-ahead").unwrap();
+    let mut member = b"MARK\n".to_vec();
+    let mut line = 0u32;
+    while member.len() < 22 * MEBIBYTE {
+        member.extend_from_slice(format!("member line {line} of filler words\n").as_bytes());
+        line = line.wrapping_add(1);
+    }
+    member.extend_from_slice(b"TAIL1234END\n");
+    let input = directory.join("member.tar.bz2");
+    write_file(
+        &input,
+        &bzip2_file(&tar_archive(&[Entry::file("member", &member)])),
+    )
+    .unwrap();
+    let unscanned = directory.join("unscanned");
+    write_file(&unscanned, b"MARK").unwrap();
+    SpilledMember {
+        image: compiled.image,
+        input,
+        unscanned,
+        directory,
+    }
+}
+
+fn the_member_is_detected(scanned: &ScanHoldingProducedBytes, requirement: &str) {
+    let report = scanned
+        .seen
+        .iter()
+        .find(|line| line.get("verdict").is_some())
+        .unwrap();
+    assert!(
+        report["reported"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|name| *name == "Test.Tail.UNOFFICIAL"),
+        "{requirement}: the member's signature is not detected: {report}"
+    );
+}
+
+fn pages_opened_from_the_spill(scanned: &ScanHoldingProducedBytes) -> u64 {
+    scanned
+        .seen
+        .iter()
+        .find_map(|line| line.get("pages-opened-from-the-spill"))
+        .and_then(serde_json::Value::as_u64)
+        .unwrap()
+}
+
+fn a_spilled_member_read_again_through_a_full_read_ahead_stays_within_the_budget(
+    requirement: &str,
+) {
+    const PAGES_THE_READ_AHEAD_HOLDS: u64 = 1024;
+    let member = a_bzip2_tar_member_of_22_mib("memory-per-scan-read-ahead");
+
+    let scanned =
+        scan_holding_produced_bytes(&member.image, "16MiB", &member.input, &member.directory)
+            .unwrap();
+    let nothing_scanned =
+        scan_holding_produced_bytes(&member.image, "16MiB", &member.unscanned, &member.directory)
+            .unwrap();
+    let held = scanned
+        .peak_heap_bytes
+        .saturating_sub(nothing_scanned.peak_heap_bytes);
+    println!(
+        "peak heap bytes held reading a spilled member again through memory.read-ahead: {held}"
+    );
+    the_member_is_detected(&scanned, requirement);
+    let opened = pages_opened_from_the_spill(&scanned);
+    assert!(
+        opened > PAGES_THE_READ_AHEAD_HOLDS,
+        "{requirement}: only {opened} pages were opened from the spill, too few to fill memory.read-ahead"
+    );
+    assert!(
+        held <= SCAN_MEMORY_BUDGET_BYTES,
+        "{requirement}: {held} bytes reading a spilled member again through memory.read-ahead"
+    );
+}
+
+#[test]
+fn memory_read_ahead_adds_at_most_its_pages_and_their_bookkeeping_to_a_scans_memory() {
+    const REQUIREMENT: &str =
+        "memory.read-ahead Adds At Most Its Pages And Their Bookkeeping To A Scan's Memory";
+    const LARGER_READ_AHEAD: &str = "12MiB";
+    const LARGER_READ_AHEAD_BYTES: u64 = 12 * 1024 * 1024;
+    const PRODUCED_BYTES_HELD: &str = "8MiB";
+
+    the_sizing_states_the_store_beside_the_produced_bytes(REQUIREMENT);
+
+    let member = a_bzip2_tar_member_of_22_mib("memory-read-ahead-bounded");
+    let at_the_default = scan_holding_produced_bytes_reading_ahead(
+        &member.image,
+        PRODUCED_BYTES_HELD,
+        None,
+        &member.input,
+        &member.directory,
+    )
+    .unwrap();
+    let larger = scan_holding_produced_bytes_reading_ahead(
+        &member.image,
+        PRODUCED_BYTES_HELD,
+        Some(LARGER_READ_AHEAD),
+        &member.input,
+        &member.directory,
+    )
+    .unwrap();
+    let nothing_scanned = scan_holding_produced_bytes_reading_ahead(
+        &member.image,
+        PRODUCED_BYTES_HELD,
+        Some(LARGER_READ_AHEAD),
+        &member.unscanned,
+        &member.directory,
+    )
+    .unwrap();
+
+    the_member_is_detected(&larger, REQUIREMENT);
+    let opened = pages_opened_from_the_spill(&larger);
+    let pages_kept_open = LARGER_READ_AHEAD_BYTES / PAGE_BYTES;
+    assert!(
+        opened >= pages_kept_open,
+        "{REQUIREMENT}: only {opened} pages were opened from the spill, too few to fill {LARGER_READ_AHEAD}"
+    );
+    let stated_growth = pages_and_bookkeeping_kept_open(LARGER_READ_AHEAD_BYTES)
+        - pages_and_bookkeeping_kept_open(DEFAULT_READ_AHEAD_BYTES);
+    let grown = larger
+        .peak_heap_bytes
+        .saturating_sub(at_the_default.peak_heap_bytes);
+    let held = larger
+        .peak_heap_bytes
+        .saturating_sub(nothing_scanned.peak_heap_bytes);
+    println!(
+        "peak heap bytes added by memory.read-ahead of {LARGER_READ_AHEAD} over the default: {grown}, stated at most {stated_growth}; held in all: {held}"
+    );
+    assert!(
+        grown <= stated_growth,
+        "{REQUIREMENT}: {grown} bytes added by {LARGER_READ_AHEAD}, more than the {stated_growth} stated"
+    );
+    assert!(
+        held <= SCAN_MEMORY_BUDGET_BYTES + stated_growth,
+        "{REQUIREMENT}: {held} bytes held at memory.read-ahead {LARGER_READ_AHEAD}"
+    );
+}
+
+fn the_sizing_states_the_store_beside_the_produced_bytes(requirement: &str) {
+    const STATED: [&str; 4] = [
+        "384.5KiB",
+        "256 bytes of bookkeeping for each 4KiB page",
+        "4.63MiB at the default",
+        "1,088.4MiB at 1GiB",
+    ];
+    let described = String::from_utf8(
+        acceptance::run(
+            std::process::Command::new(&acceptance::release_binaries().unwrap().debar)
+                .env_clear()
+                .args(["settings", "--describe"]),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    for setting in ["memory.read-ahead", "memory.produced-bytes"] {
+        let sizing = described
+            .split(&format!("# {setting}\n"))
+            .nth(1)
+            .and_then(|entry| entry.lines().find(|line| line.starts_with("#   sizing: ")))
+            .unwrap_or_default();
+        for figure in STATED {
+            assert!(
+                sizing.contains(figure),
+                "{requirement}: the sizing of {setting} does not state {figure}: {sizing}"
+            );
+        }
+    }
 }
 
 fn waiting_far_ahead_stays_within_the_budget(

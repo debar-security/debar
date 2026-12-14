@@ -409,6 +409,15 @@ pub struct MappingPlace {
     path: PathBuf,
 }
 
+impl fmt::Debug for MappingPlace {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("MappingPlace")
+            .field("path", &self.path)
+            .finish_non_exhaustive()
+    }
+}
+
 impl MappingPlace {
     pub fn hold(path: &Path) -> Result<Self, MappingError> {
         let failed = |reason| MappingError::Open {
@@ -432,6 +441,10 @@ impl MappingPlace {
     #[must_use]
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    pub(crate) fn held_folder(&self) -> &File {
+        self.folder.held()
     }
 
     pub fn identity(&self) -> Result<Option<FileIdentity>, FilesystemError> {

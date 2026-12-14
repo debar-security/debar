@@ -7,7 +7,7 @@ use crate::header::{
 };
 use crate::signed_index::{SignedIndexError, SignedIndexLine, signed_index_line};
 
-const WHOLE_DATABASE_SUFFIX: &str = ".cvd";
+pub(crate) const WHOLE_DATABASE_SUFFIX: &str = ".cvd";
 const DETACHED_SIGNATURE_SUFFIX: &str = ".cvd.sign";
 const PATCH_SUFFIX: &str = ".cdiff";
 const PATCH_SIGNATURE_SUFFIX: &str = ".cdiff.sign";

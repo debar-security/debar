@@ -2,9 +2,10 @@ use debar_formats::{
     AfterTheEntry, ByteStore, ChargedRoom, ContainerEntry, ContentBeingScanned, ContextOfTheObject,
     DecoderHistoryHeld, ExtentFound, Fact, FormatModule, HeaderCheck, Limit, ModuleContext,
     ModuleError, ModuleOutput, Object, Part, PartBytes, PartOutcome, PartRole, PartSource,
-    ProducedBytesHeld, ProgramBounds, ProgramLimit, Reached, RunEnd, ScanTimeCharge,
-    SignatureTrust, SignatureTrustMemory, Stage, StoreError, TrustJudged, TrustJudgement,
-    UnprovedExtraContent, executable_icons, holds_an_mbr_partition_table, run_program_charged,
+    PictureFingerprint, ProducedBytesHeld, ProgramBounds, ProgramLimit, Reached, Regenerable,
+    RunEnd, ScanTimeCharge, SignatureTrust, SignatureTrustMemory, Stage, StoreError, TrustJudged,
+    TrustJudgement, UnprovedExtraContent, WhyNoFingerprint, executable_icons, fingerprint_picture,
+    holds_an_mbr_partition_table, recognised_picture, run_program_charged,
     starts_with_an_arj_main_header,
 };
 use debar_image::{
@@ -13,12 +14,13 @@ use debar_image::{
     ProgramRules, SecondsSinceTheEpoch, SectionKind, SignatureProgramId, TypingRules,
 };
 use debar_matching::{
-    BacktrackingBound, BlockedCertificates, BlockingRules, ExecutableSection, GroupSelection,
-    IconLikeness, LogicalEvent, MatchedGroups, MeasuredIcon, ObjectContext, PatternDetection,
-    PatternRequest, PatternSettings, ProgramTrigger, ScanStop, SignatureOutcome, StopReason, Trust,
-    TrustingRules, TypeFindsHeld, TypeFound, WorkMeter, container_entry_detections,
-    executable_section_detections, executable_section_digest_need, whole_object_detections,
-    whole_object_digest_need, whole_object_trust, whole_object_trust_digest_need,
+    BacktrackingBound, BlockedCertificates, BlockingRules, DigestNeed, ExecutableSection,
+    GroupSelection, IconLikeness, LogicalEvent, MatchedGroups, MeasuredIcon, ObjectContext,
+    ObjectDigests, PatternDetection, PatternRequest, PatternSettings, ProgramTrigger, ScanStop,
+    SignatureOutcome, StopReason, Trust, TrustingRules, TypeFindsHeld, TypeFound, WorkMeter,
+    container_entry_detections, executable_section_detections, executable_section_digest_need,
+    selection_tests_picture_fingerprints, whole_object_detections, whole_object_digest_needs,
+    whole_object_trust, whole_object_trust_digest_need,
 };
 
 use std::collections::VecDeque;
@@ -26,7 +28,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use debar_platform::clock;
-use debar_platform::input::InputError;
+use debar_platform::input::{FileChange, InputError};
 
 use crate::byte_store::{KeptBytes, KeptBytesSettings, WhenMemoryIsFull};
 use crate::evidence::{Alert, Alerting};
@@ -36,11 +38,11 @@ use crate::layers::{Arrival, FoundChild, Layer, Layers, OwnBytesPass, PlaceInThe
 use crate::ledger::{Ledger, RoomOfAModuleRun};
 use crate::not_scanned::{
     ContentNotScanned, FoundInside, LONGEST_START_TESTED, LeftUnscanned, NotScannedCause,
-    OBJECT_FOUND_PAST_THE_RECORDED_COUNT, Structure, WhatWasNotScanned, kind_left_unopened,
-    left_unscanned_by,
+    OBJECT_FOUND_PAST_THE_RECORDED_COUNT, Structure, SwitchedOff, WhatWasNotScanned,
+    kind_left_unopened, left_unscanned_by,
 };
 use crate::object_bytes::{ObjectBytes, digests_of};
-use crate::own_bytes::match_own_bytes;
+use crate::own_bytes::{DigestsWhileRead, OwnBytesEnd, match_own_bytes};
 use crate::program_runs::{ReadThroughAWindow, RunAllowance, TriggerFactsHeld, run_allowance};
 use crate::report::{
     Completion, FailureOfTheTableExamination, LayerId, LimitEvent, MadeOrder, ObjectFact,
@@ -50,7 +52,7 @@ use crate::scan_end::completion_of;
 use crate::scan_time::PROGRAM_WORK_IN_A_UNIT_OF_SCAN_TIME;
 use crate::section_digests::{SectionWindow, WindowsToHash};
 use crate::settings::{
-    CertificateTrust, Facts, Matching, NotScannedRecords, ObjectSteps, ScanSettings,
+    CertificateTrust, Facts, Matching, NotScannedRecords, ObjectSteps, PictureHashes, ScanSettings,
     SignaturePrograms, UnsignedPrograms, ValidityMoment,
 };
 use crate::sightings::{AlertClass, EntrySeen, ReadsWatched, Sight, Sighting};
@@ -209,6 +211,7 @@ fn scan_stopped_by(
             kept_bound: None,
             refused_past: None,
             most_chunks_spilled: None,
+            pages_kept_open: settings.limits.read_ahead.pages(),
         },
         &held_beyond_the_reference,
         extra_work.meter(),
@@ -224,6 +227,8 @@ fn scan_stopped_by(
         content: Content::Required,
         waiting: VecDeque::new(),
         layers,
+        scanned: object,
+        hash_trust_granted: Vec::new(),
         reported: Vec::new(),
         detections_made: 0,
         limits: Vec::new(),
@@ -244,6 +249,7 @@ fn scan_stopped_by(
         examining_a_certificate_table: false,
     };
     let ended = scan.scan_top_level();
+    let ended = scan.ended_unless_the_scanned_file_changed(ended);
     let completion = completion_of(
         ended.map(|_| ()),
         scan.stop_seen(),
@@ -252,6 +258,13 @@ fn scan_stopped_by(
             .any(|event| !event.declined_trust_only && leaves_the_scan_short(event.limit)),
     );
     scan.report(completion)
+}
+
+struct HashTrustGranted<'o> {
+    layer: LayerId,
+    bytes: Object<'o>,
+    need: DigestNeed,
+    digests: ObjectDigests,
 }
 
 struct UncountedOutputs {
@@ -425,7 +438,8 @@ const fn ends_the_scan(content: Content, limit: Limit) -> bool {
         | Limit::TypeFindsLeftOut
         | Limit::SignatureTrustMemory
         | Limit::ProgramWork
-        | Limit::ProgramState => false,
+        | Limit::ProgramState
+        | Limit::PictureMemory => false,
     }
 }
 
@@ -472,6 +486,8 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     content: Content,
     waiting: VecDeque<WaitingObject<'o>>,
     layers: Layers<'o>,
+    scanned: &'o dyn ObjectBytes,
+    hash_trust_granted: Vec<HashTrustGranted<'o>>,
     reported: Vec<Reported>,
     detections_made: usize,
     limits: Vec<LimitEvent>,
@@ -1331,7 +1347,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 if !self.ledger.signature_trusts_work_ended()
                     && self.signature_trust_still_offered() =>
             {
-                self.trust_the_current_by_its_signature();
+                self.trust_the_current_by_its_signature()?;
                 Flow::Continue
             }
             TableExamination::WholeAndClean | TableExamination::NotWholeOrNotClean => {
@@ -1435,10 +1451,22 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
     }
 
-    fn trust_the_current_by_its_signature(&mut self) {
-        let trusted = self.current().id;
-        self.reported.retain(|reported| reported.layer < trusted);
+    fn trust_the_current_by_its_signature(&mut self) -> Result<(), ScanFailure> {
+        if self.detected_in_the_current() {
+            return Ok(());
+        }
+        self.scanned.unchanged_since_opened()?;
         self.layers.trust_the_current_by_its_signature();
+        Ok(())
+    }
+
+    fn detected_in_the_current(&self) -> bool {
+        let current = self.current();
+        current.evidence.alerts_recorded() > 0
+            || self
+                .reported
+                .iter()
+                .any(|reported| reported.layer >= current.id)
     }
 
     fn count_uncounted(&mut self, output: &ModuleOutput<'_>) -> Result<(), ScanFailure> {
@@ -2132,8 +2160,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     fn program_triggered(&mut self, trigger: &ProgramTrigger) -> Result<Flow, ScanFailure> {
         match self.what_a_trigger_asks(trigger.outcome)? {
             TriggerAsks::Run(program, code) => self.run_a_triggered_program(program, code, trigger),
-            TriggerAsks::RecordLeftUnrun(program) => {
-                self.record_a_program_left_unrun(program.identifier);
+            TriggerAsks::RecordNotRun(program, cause) => {
+                self.record_a_program_not_run(program.identifier, cause);
                 Ok(Flow::Continue)
             }
             TriggerAsks::Nothing => Ok(Flow::Continue),
@@ -2155,21 +2183,28 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             }
             LogicalOutcome::Detection => return Ok(TriggerAsks::Nothing),
         };
-        if program.proven_inert || !self.programs_switched_on_for(program) {
+        if program.proven_inert {
             return Ok(TriggerAsks::Nothing);
         }
-        Ok(match &program.code {
-            Some(code) if runs_here => TriggerAsks::Run(program, code),
-            Some(_) | None if !self.content_left_unscanned_matters() => TriggerAsks::Nothing,
-            Some(_) | None => TriggerAsks::RecordLeftUnrun(program),
+        Ok(match (self.switch_holding_off(program), &program.code) {
+            (None, Some(code)) if runs_here => TriggerAsks::Run(program, code),
+            _ if !self.content_left_unscanned_matters() => TriggerAsks::Nothing,
+            (Some(switch), _) => {
+                TriggerAsks::RecordNotRun(program, NotScannedCause::SwitchedOff(switch))
+            }
+            (None, Some(_) | None) => TriggerAsks::RecordNotRun(program, NotScannedCause::NotBuilt),
         })
     }
 
-    fn programs_switched_on_for(&self, program: &IndexedProgram<'_>) -> bool {
+    fn switch_holding_off(&self, program: &IndexedProgram<'_>) -> Option<SwitchedOff> {
         match (self.settings.programs, self.settings.unsigned_programs) {
-            (SignaturePrograms::NotRun, _) => false,
-            (SignaturePrograms::Run, UnsignedPrograms::Run) => true,
-            (SignaturePrograms::Run, UnsignedPrograms::NotRun) => program.from_signed_container,
+            (SignaturePrograms::NotRun, _) => Some(SwitchedOff::SignaturePrograms),
+            (SignaturePrograms::Run, UnsignedPrograms::NotRun)
+                if !program.from_signed_container =>
+            {
+                Some(SwitchedOff::UnsignedPrograms)
+            }
+            (SignaturePrograms::Run, UnsignedPrograms::Run | UnsignedPrograms::NotRun) => None,
         }
     }
 
@@ -2264,10 +2299,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         };
         let kind = self.current().kind;
         for program in index.triggerless_hooks_not_proven_inert() {
-            if (program.kind.hooks_into(Some(typed_as)) || program.kind.hooks_into(kind))
-                && self.programs_switched_on_for(program)
-            {
-                self.record_a_program_left_unrun(program.identifier);
+            if program.kind.hooks_into(Some(typed_as)) || program.kind.hooks_into(kind) {
+                let cause = self
+                    .switch_holding_off(program)
+                    .map_or(NotScannedCause::NotBuilt, NotScannedCause::SwitchedOff);
+                self.record_a_program_not_run(program.identifier, cause);
             }
         }
     }
@@ -2285,10 +2321,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             ))?)
     }
 
-    fn record_a_program_left_unrun(&mut self, identifier: &str) {
+    fn record_a_program_not_run(&mut self, identifier: &str, cause: NotScannedCause) {
         self.record_not_scanned(
             WhatWasNotScanned::SignatureProgram(identifier.to_owned()),
-            NotScannedCause::NotBuilt,
+            cause,
         );
     }
 
@@ -2354,10 +2390,15 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         } else {
             GroupSelection::ForKind(matched_as)
         };
+        if self.fingerprint_the_picture(selection)? == Flow::Abort {
+            return Ok(PassEnd::Aborted);
+        }
+        let passed = self.pass(selection, &MatchedGroups::default())?;
+        self.current_mut().picture_fingerprint = None;
         let PassEnd::Finished {
             types_found,
             matched_groups,
-        } = self.pass(selection, &MatchedGroups::default())?
+        } = passed
         else {
             return Ok(PassEnd::Aborted);
         };
@@ -2379,6 +2420,71 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             types_found,
             matched_groups,
         })
+    }
+
+    fn fingerprint_the_picture(&mut self, selection: GroupSelection) -> Result<Flow, ScanFailure> {
+        let Some(kind_switch) = picture_kind_switch(selection.kind()) else {
+            return Ok(Flow::Continue);
+        };
+        if !selection_tests_picture_fingerprints(self.image, selection)? {
+            return Ok(Flow::Continue);
+        }
+        let object = self.current().bytes.clone();
+        let format = match recognised_picture(&object) {
+            Ok(Some(format)) => format,
+            Ok(None) => return Ok(Flow::Continue),
+            Err(InputError::WorkSpent) => return self.limit_reached(Limit::ScanTime),
+            Err(failure) => return Err(failure.into()),
+        };
+        let switched_off = !self.feature_switched_on(EngineFeature::OtherImageFuzzyHash)?
+            || match kind_switch {
+                PictureSwitch::AndTheKind(feature) => !self.feature_switched_on(feature)?,
+                PictureSwitch::FingerprintsOnly => false,
+            };
+        if switched_off {
+            self.record_a_picture_without_fingerprint(NotScannedCause::NotBuilt);
+            return Ok(Flow::Continue);
+        }
+        if self.settings.picture_hashes == PictureHashes::NotMade {
+            self.record_a_picture_without_fingerprint(NotScannedCause::SwitchedOff(
+                SwitchedOff::PictureHashes,
+            ));
+            return Ok(Flow::Continue);
+        }
+        match fingerprint_picture(&object, format, self.settings.limits.largest_picture) {
+            Ok(PictureFingerprint::Made(fingerprint)) => {
+                self.current_mut().picture_fingerprint = Some(fingerprint);
+                Ok(Flow::Continue)
+            }
+            Ok(PictureFingerprint::NotAPicture) => Ok(Flow::Continue),
+            Ok(PictureFingerprint::NotMade(why)) => self.picture_left_without_fingerprint(why),
+            Err(InputError::WorkSpent) => self.limit_reached(Limit::ScanTime),
+            Err(failure) => Err(failure.into()),
+        }
+    }
+
+    fn picture_left_without_fingerprint(
+        &mut self,
+        why: WhyNoFingerprint,
+    ) -> Result<Flow, ScanFailure> {
+        match why {
+            WhyNoFingerprint::NotBuilt => {
+                self.record_a_picture_without_fingerprint(NotScannedCause::NotBuilt);
+            }
+            WhyNoFingerprint::Damaged | WhyNoFingerprint::DecoderPanicked => {
+                self.record_fact(Fact::BrokenStructure { at: 0 });
+                self.record_a_picture_without_fingerprint(NotScannedCause::Damage);
+            }
+            WhyNoFingerprint::BeyondTheReferenceBound | WhyNoFingerprint::VariantNotRead => {
+                self.record_a_picture_without_fingerprint(NotScannedCause::Unsupported);
+            }
+            WhyNoFingerprint::MemoryLimit => return self.limit_reached(Limit::PictureMemory),
+        }
+        Ok(Flow::Continue)
+    }
+
+    fn record_a_picture_without_fingerprint(&mut self, cause: NotScannedCause) {
+        self.record_not_scanned(WhatWasNotScanned::Fact(PICTURE_FINGERPRINT), cause);
     }
 
     const fn most_finds_acted_on(&self, action: OffsetAction, most_recorded: u64) -> Option<u64> {
@@ -2602,7 +2708,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let bytes = self.current().bytes.clone();
         let length = bytes.length();
         let hashes = self.settings.hashes();
-        let digest_need = whole_object_digest_need(self.image, length, hashes)?;
+        let needs = whole_object_digest_needs(self.image, length, hashes)?;
+        let digest_need = needs.detection_and_trust;
         let ancestors = self.layers.ancestor_kinds();
         let context = ObjectContext {
             ancestors: &ancestors,
@@ -2614,7 +2721,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             self.image,
             &watched,
             self.pattern_request(selection, length, context),
-            missing_digests,
+            DigestsWhileRead {
+                needed: missing_digests,
+                past_the_patterns: self.current().digests.missing_from(needs.trust),
+            },
             matched_before,
             self.ledger.work(),
         );
@@ -2625,7 +2735,13 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 reads,
             });
         }
-        let matched = matched?;
+        let matched = match matched? {
+            OwnBytesEnd::Matched(matched) => matched,
+            OwnBytesEnd::ScannedFileUnconfirmed {
+                found_before,
+                failure,
+            } => return self.unconfirmed_after_matching(found_before.detections, failure),
+        };
         if matched.outcomes.regular_expressions_skipped {
             self.limit_reached_silently(Limit::LargestRegularExpressionObject);
         }
@@ -2799,6 +2915,19 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         Ok(measured.icons)
     }
 
+    fn unconfirmed_after_matching(
+        &mut self,
+        found_before: Vec<PatternDetection>,
+        failure: ScanFailure,
+    ) -> Result<PassEnd, ScanFailure> {
+        for detection in found_before {
+            if self.alert(detection.name, detection.indicator)? == Flow::Abort {
+                break;
+            }
+        }
+        Err(failure)
+    }
+
     fn stopped_by_the_scan_time_limit(
         &mut self,
         found_before: Vec<PatternDetection>,
@@ -2837,7 +2966,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             },
             object_length: length,
             context,
-            image_fuzzy_hash: None,
+            image_fuzzy_hash: if picture_kind_switch(selection.kind()).is_some() {
+                self.current().picture_fingerprint
+            } else {
+                None
+            },
         }
     }
 
@@ -2882,6 +3015,12 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             Err(failure) if self.content == Content::Extra && failure.is_work_spent() => {
                 return self.limit_reached(Limit::ScanTime);
             }
+            Err(failure) if failure.leaves_the_scanned_file_unconfirmed() => {
+                if let Some(alerting) = alerting {
+                    self.record_the_alert(name, alerting);
+                }
+                return Err(failure);
+            }
             checked => checked?,
         };
         let Some(alerting) = alerting else {
@@ -2890,6 +3029,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if trusted == Some(true) {
             return Ok(Flow::Continue);
         }
+        Ok(self.record_the_alert(name, alerting))
+    }
+
+    fn record_the_alert(&mut self, name: String, alerting: Alerting) -> Flow {
         let layer = self.current().id;
         let object = self.layers.nearest_object();
         let made = MadeOrder(self.detections_made);
@@ -2911,11 +3054,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         });
         let ends_the_scan =
             alerting == Alerting::Strong && self.settings.matching == Matching::FirstMatch;
-        Ok(if ends_the_scan {
+        if ends_the_scan {
             Flow::Abort
         } else {
             Flow::Continue
-        })
+        }
     }
 
     fn trust_resolved_before_the_verdict(&mut self) -> Result<(), ScanFailure> {
@@ -2979,9 +3122,79 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             levels_up = levels_up.saturating_add(1);
         }
         if let Some(highest) = trusted_from {
+            self.scanned.unchanged_since_opened()?;
+            self.remember_the_hash_trust_granted_at(levels_up)?;
             self.layers.trust_each_from_the_current_up_to(highest);
         }
         Ok(trusted_from.is_some())
+    }
+
+    fn remember_the_hash_trust_granted_at(&mut self, levels_up: usize) -> Result<(), ScanFailure> {
+        let image = self.image;
+        let Some(layer) = self.layers.each_from_the_current_up().nth(levels_up) else {
+            return Ok(());
+        };
+        if layer.bytes.is_held_by_debar()
+            || self
+                .hash_trust_granted
+                .iter()
+                .any(|granted| granted.layer == layer.id)
+        {
+            return Ok(());
+        }
+        let need = whole_object_trust_digest_need(image, layer.bytes.length())?;
+        let granted = HashTrustGranted {
+            layer: layer.id,
+            bytes: layer.bytes.clone(),
+            need,
+            digests: layer.digests,
+        };
+        self.hash_trust_granted.push(granted);
+        Ok(())
+    }
+
+    fn the_hash_trust_granted_still_holds(&self) -> Result<(), InputError> {
+        let work = self.ledger.shared_work();
+        for granted in &self.hash_trust_granted {
+            let again = granted.bytes.read_again_on(work.clone());
+            let digests = work.unstopped_while(|| digests_of(&again, granted.need, work.clone()));
+            granted.bytes.release_reading_state();
+            self.layers.release_every_popped_reading_state();
+            if !digests?.agree_with(&granted.digests, granted.need) {
+                return Err(InputError::ChangedWhileScanned(
+                    FileChange::ContentDiffers {
+                        offset: granted.bytes.offset_in_the_scanned_file(),
+                        length: granted.bytes.length(),
+                    },
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn ended_unless_the_scanned_file_changed(
+        &self,
+        ended: Result<Flow, ScanFailure>,
+    ) -> Result<Flow, ScanFailure> {
+        let checked = self
+            .the_hash_trust_granted_still_holds()
+            .and_then(|()| self.scanned.unchanged_since_opened());
+        match (ended, checked) {
+            (ended, Ok(())) => ended,
+            (Err(failure), Err(_))
+                if !failure.is_work_spent() && !self.verdict_would_be_trusted_or_clean() =>
+            {
+                Err(failure)
+            }
+            (_, Err(changed)) => Err(changed.into()),
+        }
+    }
+
+    fn verdict_would_be_trusted_or_clean(&self) -> bool {
+        matches!(
+            self.layers.top_level().verdict(),
+            Verdict::Trusted | Verdict::NothingFound
+        )
     }
 
     fn limit_reached_silently(&mut self, limit: Limit) -> Flow {
@@ -3282,6 +3495,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             (Verdict::NothingFound, Completion::LimitReached | Completion::Incomplete(_)) => {
                 Verdict::NotWhollyScanned
             }
+            (Verdict::Trusted, Completion::Incomplete(failure))
+                if failure.leaves_the_scanned_file_unconfirmed() =>
+            {
+                Verdict::NotWhollyScanned
+            }
             (Verdict::NothingFound, Completion::Complete) if !self.not_scanned.is_empty() => {
                 Verdict::NotWhollyScanned
             }
@@ -3379,6 +3597,109 @@ const fn alerted_for(fact: Fact) -> Option<EngineAlert> {
     }
 }
 
+const PICTURE_FINGERPRINT: &str = "picture-fingerprint";
+
+#[derive(Clone, Copy)]
+enum PictureSwitch {
+    FingerprintsOnly,
+    AndTheKind(EngineFeature),
+}
+
+const fn picture_kind_switch(kind: ObjectKind) -> Option<PictureSwitch> {
+    match kind {
+        ObjectKind::Graphics => Some(PictureSwitch::FingerprintsOnly),
+        ObjectKind::Png => Some(PictureSwitch::AndTheKind(EngineFeature::OtherPng)),
+        ObjectKind::Gif => Some(PictureSwitch::AndTheKind(EngineFeature::OtherGif)),
+        ObjectKind::Jpeg => Some(PictureSwitch::AndTheKind(EngineFeature::OtherJpeg)),
+        ObjectKind::Tiff => Some(PictureSwitch::AndTheKind(EngineFeature::OtherTiff)),
+        ObjectKind::Untyped
+        | ObjectKind::Text
+        | ObjectKind::TextUtf8
+        | ObjectKind::TextUtf16LittleEndian
+        | ObjectKind::TextUtf16BigEndian
+        | ObjectKind::BinaryData
+        | ObjectKind::Unreadable
+        | ObjectKind::WindowsExecutable
+        | ObjectKind::Elf
+        | ObjectKind::MachO
+        | ObjectKind::MachOUniversal
+        | ObjectKind::PosixTar
+        | ObjectKind::OldTar
+        | ObjectKind::CpioOld
+        | ObjectKind::CpioOdc
+        | ObjectKind::CpioNewc
+        | ObjectKind::CpioCrc
+        | ObjectKind::Gzip
+        | ObjectKind::Zip
+        | ObjectKind::Bzip2
+        | ObjectKind::Rar
+        | ObjectKind::Arj
+        | ObjectKind::MicrosoftSzdd
+        | ObjectKind::Ole2
+        | ObjectKind::MicrosoftCabinet
+        | ObjectKind::MicrosoftHelp
+        | ObjectKind::SymbianInstaller
+        | ObjectKind::ScriptEncoded
+        | ObjectKind::Riff
+        | ObjectKind::BinHex
+        | ObjectKind::Tnef
+        | ObjectKind::CryptFf
+        | ObjectKind::Pdf
+        | ObjectKind::Uuencoded
+        | ObjectKind::Script
+        | ObjectKind::HtmlUtf16
+        | ObjectKind::RichText
+        | ObjectKind::SevenZip
+        | ObjectKind::Flash
+        | ObjectKind::JavaClass
+        | ObjectKind::Xar
+        | ObjectKind::Xz
+        | ObjectKind::OfficeOpenWord
+        | ObjectKind::OfficeOpenPresentation
+        | ObjectKind::OfficeOpenSpreadsheet
+        | ObjectKind::ScannerMetadata
+        | ObjectKind::Hangul3
+        | ObjectKind::HangulOpen
+        | ObjectKind::PostScript
+        | ObjectKind::Egg
+        | ObjectKind::OneNote
+        | ObjectKind::PythonCompiled
+        | ObjectKind::Lha
+        | ObjectKind::AiModel
+        | ObjectKind::AnyPartition
+        | ObjectKind::HfsPlusPartition
+        | ObjectKind::MasterBootRecord
+        | ObjectKind::Html
+        | ObjectKind::Mail
+        | ObjectKind::SelfExtracting
+        | ObjectKind::ZipSelfExtracting
+        | ObjectKind::RarSelfExtracting
+        | ObjectKind::Rar5SelfExtracting
+        | ObjectKind::SevenZipSelfExtracting
+        | ObjectKind::CabinetSelfExtracting
+        | ObjectKind::ArjSelfExtracting
+        | ObjectKind::EggSelfExtracting
+        | ObjectKind::NullsoftInstaller
+        | ObjectKind::AutoIt
+        | ObjectKind::InstallShieldMsi
+        | ObjectKind::Iso9660
+        | ObjectKind::AppleDiskImage
+        | ObjectKind::GuidPartitionTable
+        | ObjectKind::ApplePartitionMap
+        | ObjectKind::XmlDataPackage
+        | ObjectKind::XmlWord
+        | ObjectKind::XmlSpreadsheet
+        | ObjectKind::XmlHangul
+        | ObjectKind::HangulOle2
+        | ObjectKind::Mhtml
+        | ObjectKind::WindowsShortcut
+        | ObjectKind::Udf
+        | ObjectKind::Alz
+        | ObjectKind::Other
+        | ObjectKind::Ignored => None,
+    }
+}
+
 const fn exceeded(limit: Limit) -> Option<EngineAlert> {
     match limit {
         Limit::ScanTime => Some(EngineAlert::ScanTimeLimitExceeded),
@@ -3424,7 +3745,8 @@ const fn exceeded(limit: Limit) -> Option<EngineAlert> {
         | Limit::TypeFindsLeftOut
         | Limit::SignatureTrustMemory
         | Limit::ProgramWork
-        | Limit::ProgramState => None,
+        | Limit::ProgramState
+        | Limit::PictureMemory => None,
     }
 }
 
@@ -3473,7 +3795,8 @@ const fn leaves_the_scan_short(limit: Limit) -> bool {
         | Limit::HeldTypeFinds
         | Limit::TypeFindsLeftOut
         | Limit::ProgramWork
-        | Limit::ProgramState => true,
+        | Limit::ProgramState
+        | Limit::PictureMemory => true,
     }
 }
 
@@ -3496,7 +3819,8 @@ const fn leaves_content_unread(limit: Limit) -> bool {
         | Limit::HeldTypeFinds
         | Limit::TypeFindsLeftOut
         | Limit::ProgramWork
-        | Limit::ProgramState => true,
+        | Limit::ProgramState
+        | Limit::PictureMemory => true,
         Limit::ScanTime
         | Limit::LargestFile
         | Limit::LargestScan
@@ -3537,7 +3861,7 @@ const fn limit_of_the_bound(bound: BacktrackingBound) -> Limit {
 
 enum TriggerAsks<'i, 'm> {
     Run(&'i IndexedProgram<'m>, &'i ProgramCode<'m>),
-    RecordLeftUnrun(&'i IndexedProgram<'m>),
+    RecordNotRun(&'i IndexedProgram<'m>, NotScannedCause),
     Nothing,
 }
 
