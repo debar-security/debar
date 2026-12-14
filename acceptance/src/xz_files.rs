@@ -124,6 +124,14 @@ pub fn compressed_xz_file(contents: &[u8], check: Check) -> io::Result<Vec<u8>> 
     Ok(xz_stream(&[block], check))
 }
 
+#[must_use]
+pub fn lzma2_block(lzma2: Vec<u8>, contents: &[u8], check: Check, property: u8) -> XzBlock {
+    let mut header = vec![2u8, 0, LZMA2_FILTER, 1, property, 0, 0, 0];
+    let header_crc = crc32(&header);
+    header.extend_from_slice(&header_crc.to_le_bytes());
+    block_holding(header, contents, check, lzma2)
+}
+
 fn block_holding(header: Vec<u8>, contents: &[u8], check: Check, data: Vec<u8>) -> XzBlock {
     let padding = vec![0u8; data.len().wrapping_neg() % 4];
     XzBlock {

@@ -7,17 +7,23 @@
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::process::Command;
+
+#[path = "builders/lzma_symbols.rs"]
+#[allow(dead_code)]
+mod lzma_symbols;
 
 use acceptance::xz_files::{
-    Check, stored_block, stored_block_with_dictionary, stored_block_with_filters, xz_file,
-    xz_stream,
+    Check, lzma2_block, stored_block, stored_block_with_dictionary, stored_block_with_filters,
+    xz_file, xz_stream,
 };
 use acceptance::{
-    CompiledImage, comparison_report_objects, compile, detections, lowercase_hex,
-    scratch_directory, write_file,
+    CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, release_binaries,
+    run, scratch_directory, write_file,
 };
 use flate2::Compression;
 use flate2::write::GzEncoder;
+use lzma_symbols::{LARGEST_LZMA2_CHUNK, Lzma2Chunks, lcg};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
@@ -29,6 +35,7 @@ const FILE_TYPES: &str = "\
 const BODIES: &str = "\
 Test.Member:0:*:4d454d424552424f4459
 Test.Inner:0:*:494e4e4552424f445954455854
+Test.FarReference:0:*:585a2d4641522d5245464552454e43452d454e44
 ";
 const BZIP2_TEXT: &[u8] = b"plain text of a bzip2 file .... MEMBERBODY ....\n";
 const BZIP2_STREAM: &str = "425a6839314159265359e242556e000016df80401040011000160290203325c45020002229e2834699ea9ea1fa9a141a346832034745add85e87ea269d21110c2376687fd56a5c09b6136532e6722ee48a70a121c484aadc";
@@ -84,6 +91,13 @@ const XZ_BRANCH_MOTIF: &str =
 const XZ_MOTIF_LENGTH: usize = 64;
 const XZ_MOTIF_REPEATS: usize = 16;
 const MAX_FILE_SIZE: &str = "Heuristics.Limits.Exceeded.MaxFileSize";
+const FAR_REFERENCE_MARK: &[u8] = b"XZ-FAR-REFERENCE";
+const FAR_REFERENCE_END: &[u8] = b"-END";
+const REFERRED_TO_BYTES: usize = 1024 * 1024;
+const BETWEEN_THE_REFERENCE_AND_WHAT_IT_REFERS_TO: usize = 64 * 1024 * 1024 + 4096;
+const REFERENCE_LENGTH: usize = 200;
+const LONGEST_MATCH: usize = 273;
+const XZ_128_MIB_DICTIONARY: u8 = 30;
 
 fn databases(test: &str) -> (PathBuf, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
@@ -376,6 +390,98 @@ fn an_xz_files_content_is_scanned_as_one_object() {
         "{REQUIREMENT}: the first stream, at offset 0, is decoded; a later one at a piece boundary is not"
     );
     assert!(detections(first_only).is_empty(), "{REQUIREMENT}");
+}
+
+fn xz_referring_back_beyond_64_mebibytes() -> (Vec<u8>, Vec<u8>) {
+    let mut chunks = Lzma2Chunks::new();
+    let mut referred_to = lcg(REFERRED_TO_BYTES, 7);
+    let mark_at = referred_to.len() - FAR_REFERENCE_MARK.len();
+    referred_to[mark_at..].copy_from_slice(FAR_REFERENCE_MARK);
+    chunks.stored(&referred_to);
+    chunks.symbols.literal(0);
+    while chunks.symbols.decoded().len()
+        < referred_to.len() + BETWEEN_THE_REFERENCE_AND_WHAT_IT_REFERS_TO
+    {
+        if chunks.unpacked_in_the_chunk() + LONGEST_MATCH > LARGEST_LZMA2_CHUNK {
+            chunks.end_the_chunk();
+        }
+        chunks.symbols.copied_match(0, LONGEST_MATCH);
+    }
+    chunks.end_the_chunk();
+    let distance = chunks.symbols.decoded().len() - (referred_to.len() - REFERENCE_LENGTH) - 1;
+    assert!(distance > 64 * 1024 * 1024);
+    chunks.symbols.copied_match(distance, REFERENCE_LENGTH);
+    chunks.symbols.literals(FAR_REFERENCE_END);
+    let (lzma2, contents) = chunks.finish();
+    let file = xz_stream(
+        &[lzma2_block(
+            lzma2,
+            &contents,
+            Check::Crc32,
+            XZ_128_MIB_DICTIONARY,
+        )],
+        Check::Crc32,
+    );
+    (file, contents)
+}
+
+fn matched_content(image: &Path, input: &Path, settings: &[&str]) -> Vec<Value> {
+    let output = run(Command::new(&release_binaries().unwrap().debar)
+        .arg("matched-content")
+        .arg("--image")
+        .arg(image)
+        .args(settings)
+        .arg(input))
+    .unwrap();
+    String::from_utf8_lossy(&output)
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+#[test]
+fn an_xz_block_referring_back_further_than_64_mib_is_decoded_whole() {
+    const REQUIREMENT: &str = "An Xz Block Referring Back Further Than 64 MiB Is Decoded Whole";
+    let (directory, compiled) = databases("xz-far-reference");
+    let (file, contents) = xz_referring_back_beyond_64_mebibytes();
+    let input = directory.join("far-reference.xz");
+    write_file(&input, &file).unwrap();
+
+    for settings in [
+        &[][..],
+        &["--memory.produced-bytes=0B"],
+        &["--memory.decoder=1KiB"],
+    ] {
+        let seen = matched_content(&compiled.image, &input, settings);
+        let matched = seen
+            .iter()
+            .find(|line| line["depth"] == 1 && line["sight"] == "matched")
+            .unwrap_or_else(|| panic!("{REQUIREMENT}: {settings:?} matched no content"));
+        assert_eq!(
+            (&matched["length"], &matched["reads"][0]["sha256"]),
+            (
+                &serde_json::json!(contents.len()),
+                &serde_json::json!(sha256(&contents))
+            ),
+            "{REQUIREMENT}: {settings:?}"
+        );
+        let [.., report, ending] = seen.as_slice() else {
+            panic!("{REQUIREMENT}: {settings:?} printed no report");
+        };
+        let mut reported: Vec<&str> = report["reported"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        reported.dedup();
+        assert_eq!(
+            (reported, &report["limits"]),
+            (vec!["Test.FarReference.UNOFFICIAL"], &serde_json::json!([])),
+            "{REQUIREMENT}: {settings:?}"
+        );
+        assert_eq!(ending["ending"], "complete", "{REQUIREMENT}: {settings:?}");
+    }
 }
 
 #[test]

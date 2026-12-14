@@ -2,9 +2,10 @@ use debar_formats::{
     AfterTheEntry, ByteStore, ChargedRoom, ContainerEntry, ContentBeingScanned, ContextOfTheObject,
     DecoderHistoryHeld, ExtentFound, Fact, FormatModule, HeaderCheck, Limit, ModuleContext,
     ModuleError, ModuleOutput, Object, Part, PartBytes, PartOutcome, PartRole, PartSource,
-    ProducedBytesHeld, ProgramBounds, ProgramLimit, Reached, Regenerable, RunEnd, ScanTimeCharge,
-    SignatureTrust, SignatureTrustMemory, Stage, StoreError, TrustJudged, TrustJudgement,
-    UnprovedExtraContent, executable_icons, holds_an_mbr_partition_table, run_program_charged,
+    PictureFingerprint, ProducedBytesHeld, ProgramBounds, ProgramLimit, Reached, Regenerable,
+    RunEnd, ScanTimeCharge, SignatureTrust, SignatureTrustMemory, Stage, StoreError, TrustJudged,
+    TrustJudgement, UnprovedExtraContent, WhyNoFingerprint, executable_icons, fingerprint_picture,
+    holds_an_mbr_partition_table, recognised_picture, run_program_charged,
     starts_with_an_arj_main_header,
 };
 use debar_image::{
@@ -18,8 +19,8 @@ use debar_matching::{
     ObjectDigests, PatternDetection, PatternRequest, PatternSettings, ProgramTrigger, ScanStop,
     SignatureOutcome, StopReason, Trust, TrustingRules, TypeFindsHeld, TypeFound, WorkMeter,
     container_entry_detections, executable_section_detections, executable_section_digest_need,
-    whole_object_detections, whole_object_digest_needs, whole_object_trust,
-    whole_object_trust_digest_need,
+    selection_tests_picture_fingerprints, whole_object_detections, whole_object_digest_needs,
+    whole_object_trust, whole_object_trust_digest_need,
 };
 
 use std::collections::VecDeque;
@@ -51,7 +52,7 @@ use crate::scan_end::completion_of;
 use crate::scan_time::PROGRAM_WORK_IN_A_UNIT_OF_SCAN_TIME;
 use crate::section_digests::{SectionWindow, WindowsToHash};
 use crate::settings::{
-    CertificateTrust, Facts, Matching, NotScannedRecords, ObjectSteps, ScanSettings,
+    CertificateTrust, Facts, Matching, NotScannedRecords, ObjectSteps, PictureHashes, ScanSettings,
     SignaturePrograms, UnsignedPrograms, ValidityMoment,
 };
 use crate::sightings::{AlertClass, EntrySeen, ReadsWatched, Sight, Sighting};
@@ -437,7 +438,8 @@ const fn ends_the_scan(content: Content, limit: Limit) -> bool {
         | Limit::TypeFindsLeftOut
         | Limit::SignatureTrustMemory
         | Limit::ProgramWork
-        | Limit::ProgramState => false,
+        | Limit::ProgramState
+        | Limit::PictureMemory => false,
     }
 }
 
@@ -2388,10 +2390,15 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         } else {
             GroupSelection::ForKind(matched_as)
         };
+        if self.fingerprint_the_picture(selection)? == Flow::Abort {
+            return Ok(PassEnd::Aborted);
+        }
+        let passed = self.pass(selection, &MatchedGroups::default())?;
+        self.current_mut().picture_fingerprint = None;
         let PassEnd::Finished {
             types_found,
             matched_groups,
-        } = self.pass(selection, &MatchedGroups::default())?
+        } = passed
         else {
             return Ok(PassEnd::Aborted);
         };
@@ -2413,6 +2420,71 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             types_found,
             matched_groups,
         })
+    }
+
+    fn fingerprint_the_picture(&mut self, selection: GroupSelection) -> Result<Flow, ScanFailure> {
+        let Some(kind_switch) = picture_kind_switch(selection.kind()) else {
+            return Ok(Flow::Continue);
+        };
+        if !selection_tests_picture_fingerprints(self.image, selection)? {
+            return Ok(Flow::Continue);
+        }
+        let object = self.current().bytes.clone();
+        let format = match recognised_picture(&object) {
+            Ok(Some(format)) => format,
+            Ok(None) => return Ok(Flow::Continue),
+            Err(InputError::WorkSpent) => return self.limit_reached(Limit::ScanTime),
+            Err(failure) => return Err(failure.into()),
+        };
+        let switched_off = !self.feature_switched_on(EngineFeature::OtherImageFuzzyHash)?
+            || match kind_switch {
+                PictureSwitch::AndTheKind(feature) => !self.feature_switched_on(feature)?,
+                PictureSwitch::FingerprintsOnly => false,
+            };
+        if switched_off {
+            self.record_a_picture_without_fingerprint(NotScannedCause::NotBuilt);
+            return Ok(Flow::Continue);
+        }
+        if self.settings.picture_hashes == PictureHashes::NotMade {
+            self.record_a_picture_without_fingerprint(NotScannedCause::SwitchedOff(
+                SwitchedOff::PictureHashes,
+            ));
+            return Ok(Flow::Continue);
+        }
+        match fingerprint_picture(&object, format, self.settings.limits.largest_picture) {
+            Ok(PictureFingerprint::Made(fingerprint)) => {
+                self.current_mut().picture_fingerprint = Some(fingerprint);
+                Ok(Flow::Continue)
+            }
+            Ok(PictureFingerprint::NotAPicture) => Ok(Flow::Continue),
+            Ok(PictureFingerprint::NotMade(why)) => self.picture_left_without_fingerprint(why),
+            Err(InputError::WorkSpent) => self.limit_reached(Limit::ScanTime),
+            Err(failure) => Err(failure.into()),
+        }
+    }
+
+    fn picture_left_without_fingerprint(
+        &mut self,
+        why: WhyNoFingerprint,
+    ) -> Result<Flow, ScanFailure> {
+        match why {
+            WhyNoFingerprint::NotBuilt => {
+                self.record_a_picture_without_fingerprint(NotScannedCause::NotBuilt);
+            }
+            WhyNoFingerprint::Damaged | WhyNoFingerprint::DecoderPanicked => {
+                self.record_fact(Fact::BrokenStructure { at: 0 });
+                self.record_a_picture_without_fingerprint(NotScannedCause::Damage);
+            }
+            WhyNoFingerprint::BeyondTheReferenceBound | WhyNoFingerprint::VariantNotRead => {
+                self.record_a_picture_without_fingerprint(NotScannedCause::Unsupported);
+            }
+            WhyNoFingerprint::MemoryLimit => return self.limit_reached(Limit::PictureMemory),
+        }
+        Ok(Flow::Continue)
+    }
+
+    fn record_a_picture_without_fingerprint(&mut self, cause: NotScannedCause) {
+        self.record_not_scanned(WhatWasNotScanned::Fact(PICTURE_FINGERPRINT), cause);
     }
 
     const fn most_finds_acted_on(&self, action: OffsetAction, most_recorded: u64) -> Option<u64> {
@@ -2894,7 +2966,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             },
             object_length: length,
             context,
-            image_fuzzy_hash: None,
+            image_fuzzy_hash: if picture_kind_switch(selection.kind()).is_some() {
+                self.current().picture_fingerprint
+            } else {
+                None
+            },
         }
     }
 
@@ -3521,6 +3597,109 @@ const fn alerted_for(fact: Fact) -> Option<EngineAlert> {
     }
 }
 
+const PICTURE_FINGERPRINT: &str = "picture-fingerprint";
+
+#[derive(Clone, Copy)]
+enum PictureSwitch {
+    FingerprintsOnly,
+    AndTheKind(EngineFeature),
+}
+
+const fn picture_kind_switch(kind: ObjectKind) -> Option<PictureSwitch> {
+    match kind {
+        ObjectKind::Graphics => Some(PictureSwitch::FingerprintsOnly),
+        ObjectKind::Png => Some(PictureSwitch::AndTheKind(EngineFeature::OtherPng)),
+        ObjectKind::Gif => Some(PictureSwitch::AndTheKind(EngineFeature::OtherGif)),
+        ObjectKind::Jpeg => Some(PictureSwitch::AndTheKind(EngineFeature::OtherJpeg)),
+        ObjectKind::Tiff => Some(PictureSwitch::AndTheKind(EngineFeature::OtherTiff)),
+        ObjectKind::Untyped
+        | ObjectKind::Text
+        | ObjectKind::TextUtf8
+        | ObjectKind::TextUtf16LittleEndian
+        | ObjectKind::TextUtf16BigEndian
+        | ObjectKind::BinaryData
+        | ObjectKind::Unreadable
+        | ObjectKind::WindowsExecutable
+        | ObjectKind::Elf
+        | ObjectKind::MachO
+        | ObjectKind::MachOUniversal
+        | ObjectKind::PosixTar
+        | ObjectKind::OldTar
+        | ObjectKind::CpioOld
+        | ObjectKind::CpioOdc
+        | ObjectKind::CpioNewc
+        | ObjectKind::CpioCrc
+        | ObjectKind::Gzip
+        | ObjectKind::Zip
+        | ObjectKind::Bzip2
+        | ObjectKind::Rar
+        | ObjectKind::Arj
+        | ObjectKind::MicrosoftSzdd
+        | ObjectKind::Ole2
+        | ObjectKind::MicrosoftCabinet
+        | ObjectKind::MicrosoftHelp
+        | ObjectKind::SymbianInstaller
+        | ObjectKind::ScriptEncoded
+        | ObjectKind::Riff
+        | ObjectKind::BinHex
+        | ObjectKind::Tnef
+        | ObjectKind::CryptFf
+        | ObjectKind::Pdf
+        | ObjectKind::Uuencoded
+        | ObjectKind::Script
+        | ObjectKind::HtmlUtf16
+        | ObjectKind::RichText
+        | ObjectKind::SevenZip
+        | ObjectKind::Flash
+        | ObjectKind::JavaClass
+        | ObjectKind::Xar
+        | ObjectKind::Xz
+        | ObjectKind::OfficeOpenWord
+        | ObjectKind::OfficeOpenPresentation
+        | ObjectKind::OfficeOpenSpreadsheet
+        | ObjectKind::ScannerMetadata
+        | ObjectKind::Hangul3
+        | ObjectKind::HangulOpen
+        | ObjectKind::PostScript
+        | ObjectKind::Egg
+        | ObjectKind::OneNote
+        | ObjectKind::PythonCompiled
+        | ObjectKind::Lha
+        | ObjectKind::AiModel
+        | ObjectKind::AnyPartition
+        | ObjectKind::HfsPlusPartition
+        | ObjectKind::MasterBootRecord
+        | ObjectKind::Html
+        | ObjectKind::Mail
+        | ObjectKind::SelfExtracting
+        | ObjectKind::ZipSelfExtracting
+        | ObjectKind::RarSelfExtracting
+        | ObjectKind::Rar5SelfExtracting
+        | ObjectKind::SevenZipSelfExtracting
+        | ObjectKind::CabinetSelfExtracting
+        | ObjectKind::ArjSelfExtracting
+        | ObjectKind::EggSelfExtracting
+        | ObjectKind::NullsoftInstaller
+        | ObjectKind::AutoIt
+        | ObjectKind::InstallShieldMsi
+        | ObjectKind::Iso9660
+        | ObjectKind::AppleDiskImage
+        | ObjectKind::GuidPartitionTable
+        | ObjectKind::ApplePartitionMap
+        | ObjectKind::XmlDataPackage
+        | ObjectKind::XmlWord
+        | ObjectKind::XmlSpreadsheet
+        | ObjectKind::XmlHangul
+        | ObjectKind::HangulOle2
+        | ObjectKind::Mhtml
+        | ObjectKind::WindowsShortcut
+        | ObjectKind::Udf
+        | ObjectKind::Alz
+        | ObjectKind::Other
+        | ObjectKind::Ignored => None,
+    }
+}
+
 const fn exceeded(limit: Limit) -> Option<EngineAlert> {
     match limit {
         Limit::ScanTime => Some(EngineAlert::ScanTimeLimitExceeded),
@@ -3566,7 +3745,8 @@ const fn exceeded(limit: Limit) -> Option<EngineAlert> {
         | Limit::TypeFindsLeftOut
         | Limit::SignatureTrustMemory
         | Limit::ProgramWork
-        | Limit::ProgramState => None,
+        | Limit::ProgramState
+        | Limit::PictureMemory => None,
     }
 }
 
@@ -3615,7 +3795,8 @@ const fn leaves_the_scan_short(limit: Limit) -> bool {
         | Limit::HeldTypeFinds
         | Limit::TypeFindsLeftOut
         | Limit::ProgramWork
-        | Limit::ProgramState => true,
+        | Limit::ProgramState
+        | Limit::PictureMemory => true,
     }
 }
 
@@ -3638,7 +3819,8 @@ const fn leaves_content_unread(limit: Limit) -> bool {
         | Limit::HeldTypeFinds
         | Limit::TypeFindsLeftOut
         | Limit::ProgramWork
-        | Limit::ProgramState => true,
+        | Limit::ProgramState
+        | Limit::PictureMemory => true,
         Limit::ScanTime
         | Limit::LargestFile
         | Limit::LargestScan
