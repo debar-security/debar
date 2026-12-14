@@ -9,6 +9,7 @@ use crate::mail::message::{Markers, Message, Separator, is_folded_into, read_inn
 use crate::mail::output::{Decoding, Output, TextSegment, YencStart};
 use crate::mail::similarity::similarity;
 use crate::mail::stored::{Mark, Span, StoredLine, StoredLines, Storing, is_c_space};
+use crate::mail::typed_bounces::{LineTyping, typed_bounces};
 use crate::object::Object;
 
 const MOST_PARTS_KEPT: usize = 1024;
@@ -134,6 +135,7 @@ impl Part {
 
 pub struct Walker<'r, 'o> {
     object: &'r Object<'o>,
+    line_typing: Option<LineTyping<'r>>,
     most_files: Option<u64>,
     deepest_level: u32,
     files: u64,
@@ -143,9 +145,15 @@ pub struct Walker<'r, 'o> {
 }
 
 impl<'r, 'o> Walker<'r, 'o> {
-    pub const fn new(object: &'r Object<'o>, most_files: Option<u64>, deepest_level: u32) -> Self {
+    pub const fn new(
+        object: &'r Object<'o>,
+        line_typing: Option<LineTyping<'r>>,
+        most_files: Option<u64>,
+        deepest_level: u32,
+    ) -> Self {
         Self {
             object,
+            line_typing,
             most_files,
             deepest_level,
             files: 0,
@@ -322,6 +330,9 @@ impl<'r, 'o> Walker<'r, 'o> {
             }
             MediaType::Audio | MediaType::Image | MediaType::Video => {}
         }
+        if !text_given && let Some(text) = &own_text {
+            self.typed_bounces(text)?;
+        }
         status = self.tail(main, status)?;
         Ok(status)
     }
@@ -347,6 +358,18 @@ impl<'r, 'o> Walker<'r, 'o> {
             self.save_text_part(&mut main)?;
         }
         Ok(status)
+    }
+
+    fn typed_bounces(&mut self, text: &[TextSegment]) -> Result<(), InputError> {
+        for bounce in typed_bounces(self.object, text, self.line_typing.as_ref())? {
+            self.at_once.push(Output::TypedBounce {
+                text: text.to_vec(),
+                from: bounce.from,
+                lines: bounce.lines,
+            });
+            self.files = self.files.saturating_add(1);
+        }
+        Ok(())
     }
 
     fn save_text_part(&mut self, part: &mut Part) -> Result<(), InputError> {
