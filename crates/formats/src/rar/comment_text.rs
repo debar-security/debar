@@ -2,7 +2,7 @@ use std::ops::ControlFlow;
 
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::object::Object;
+use crate::object::{Object, Regenerable};
 use crate::rar::headers::Format;
 use crate::rar::names::{LAST_ASCII, MAPPED_NAME_MARK, mapped_byte};
 
@@ -279,6 +279,10 @@ impl<'o> RegeneratedCommentText<'o> {
             length,
         }
     }
+}
+
+impl Regenerable for RegeneratedCommentText<'_> {
+    fn release_reading_state(&self) {}
 }
 
 impl ObjectBytes for RegeneratedCommentText<'_> {

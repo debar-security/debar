@@ -526,6 +526,12 @@ fn an_lzma_compressed_flash_file_is_decoded_whole_however_far_back_its_matches_r
                 serde_json::json!(Vec::<&str>::new()),
                 "{REQUIREMENT}: {case}"
             );
+            assert!(
+                !seen
+                    .iter()
+                    .any(|line| line.to_string().contains("BrokenStructure")),
+                "{REQUIREMENT}: {case} reports no damage: {seen:?}"
+            );
         }
     }
 }

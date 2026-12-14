@@ -234,13 +234,16 @@ fn lzma_chunk(control: u8, unpacked: usize, packed: &[u8], properties: Option<u8
     chunk
 }
 
-#[test]
-fn a_literal_after_a_far_match_and_an_uncompressed_chunk_reads_its_match_byte_back() {
-    const STORED: usize = 2 << 20;
+const FAR_STORED: usize = 2 << 20;
+const FAR_MATCHED: usize = 273 * 15;
+const FAR_DICTIONARY: u32 = 4 << 20;
+const FAR_HELD: u64 = 1 << 20;
+
+fn a_literal_after_a_far_match_and_an_uncompressed_chunk() -> Vec<u8> {
+    const STORED: usize = FAR_STORED;
     const MATCHED_FROM: usize = 512 * 1024;
-    const MATCHED: usize = 273 * 15;
-    const DICTIONARY: u32 = 4 << 20;
-    const HELD: u64 = 1 << 20;
+    const MATCHED: usize = FAR_MATCHED;
+    const DICTIONARY: u32 = FAR_DICTIONARY;
     let mut sequence = Sequence(0x2545_f491_4f6c_dd1d);
     let stored: Vec<u8> = (0..STORED)
         .map(|_| u8::try_from(sequence.below(256)).unwrap())
@@ -265,14 +268,19 @@ fn a_literal_after_a_far_match_and_an_uncompressed_chunk_reads_its_match_byte_ba
     stream.extend(uncompressed_chunk(0x02, b"X"));
     stream.extend(lzma_chunk(0x80, 1, &[0, 0, 0, 0, 0, 0], None));
     stream.push(0x00);
+    stream
+}
 
+#[test]
+fn a_literal_after_a_far_match_and_an_uncompressed_chunk_reads_its_match_byte_back() {
+    let stream = a_literal_after_a_far_match_and_an_uncompressed_chunk();
     let mut expected = Vec::new();
-    Lzma2Reader::new(&stream[..], DICTIONARY, None)
+    Lzma2Reader::new(&stream[..], FAR_DICTIONARY, None)
         .read_to_end(&mut expected)
         .unwrap();
-    assert_eq!(expected.len(), STORED + MATCHED + 2);
+    assert_eq!(expected.len(), FAR_STORED + FAR_MATCHED + 2);
 
-    let mut decoder = Lzma2Decoder::new(DICTIONARY, HELD).unwrap();
+    let mut decoder = Lzma2Decoder::new(FAR_DICTIONARY, FAR_HELD).unwrap();
     let mut earlier = KeptSoFar {
         kept: Vec::new(),
         reads: 0,
@@ -293,4 +301,45 @@ fn a_literal_after_a_far_match_and_an_uncompressed_chunk_reads_its_match_byte_ba
     assert_eq!(stop, Lzma2Stop::Ended);
     assert_eq!(earlier.kept, expected);
     assert!(earlier.reads > 0, "the match was beyond the history held");
+}
+
+struct MatchesKeptButNotSingleBytes(KeptSoFar);
+
+impl EarlierOutput for MatchesKeptButNotSingleBytes {
+    type Error = Infallible;
+
+    fn read(&mut self, position: u64, into: &mut [u8]) -> Result<EarlierRead, Infallible> {
+        if into.len() == 1 {
+            return Ok(EarlierRead::NotKept);
+        }
+        self.0.read(position, into)
+    }
+}
+
+#[test]
+fn a_literal_whose_match_byte_the_earlier_output_no_longer_keeps_outgrows_the_history() {
+    let stream = a_literal_after_a_far_match_and_an_uncompressed_chunk();
+    let mut decoder = Lzma2Decoder::new(FAR_DICTIONARY, FAR_HELD).unwrap();
+    let mut earlier = MatchesKeptButNotSingleBytes(KeptSoFar {
+        kept: Vec::new(),
+        reads: 0,
+    });
+    let mut fed = 0;
+    let stop = loop {
+        let mut output = Vec::new();
+        let result = decoder
+            .decode_reading_back(&stream[fed..], &mut output, 64 * 1024, &mut earlier)
+            .unwrap();
+        fed += result.consumed;
+        earlier.0.kept.extend_from_slice(&output);
+        match result.stop {
+            Lzma2Stop::OutputFull => {}
+            ended => break ended,
+        }
+    };
+    assert!(
+        earlier.0.reads > 0,
+        "the match was read from the earlier output"
+    );
+    assert_eq!(stop, Lzma2Stop::HistoryOutgrown);
 }

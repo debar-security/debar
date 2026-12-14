@@ -43,6 +43,10 @@ impl DirectoryDescriptor {
             .is_ok_and(|found| found.file_type().is_symlink())
     }
 
+    pub(crate) fn held(&self) -> &File {
+        &self.opened
+    }
+
     pub(crate) fn held_again(&self) -> io::Result<File> {
         self.opened.try_clone()
     }

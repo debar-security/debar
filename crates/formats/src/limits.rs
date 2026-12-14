@@ -45,6 +45,7 @@ pub enum Limit {
     SignatureTrustMemory,
     ProgramWork,
     ProgramState,
+    PictureMemory,
 }
 
 impl Limit {
@@ -95,7 +96,8 @@ impl Limit {
             | Self::RtfObjectDataDepth
             | Self::SignatureTrustMemory
             | Self::ProgramWork
-            | Self::ProgramState => false,
+            | Self::ProgramState
+            | Self::PictureMemory => false,
         }
     }
 }
