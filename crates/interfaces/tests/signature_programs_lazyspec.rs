@@ -269,6 +269,7 @@ impl Scanned {
 fn provenance() -> Provenance {
     Provenance {
         image: String::new(),
+        image_from_a_shared_folder: false,
         settings: String::new(),
         confinement: debar_platform::process::ConfinementInForce::Unconfined,
         newer_image_refused: None,

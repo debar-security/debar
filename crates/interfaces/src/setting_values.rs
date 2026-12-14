@@ -47,6 +47,7 @@ pub enum Kind {
     Duration { default: Amount },
     DurationFromOne { default: Amount },
     BoundedDuration { default: u64 },
+    DurationOfAtLeast { default: Amount, least: u64 },
     Count { unit: &'static str, default: Amount },
     BoundedCount { unit: &'static str, default: u64 },
     CountFromOne { unit: &'static str, default: Amount },
@@ -198,7 +199,8 @@ impl Kind {
             | Self::Count { default, .. }
             | Self::CountFromOne { default, .. }
             | Self::Duration { default }
-            | Self::DurationFromOne { default } => Value::Amount(default),
+            | Self::DurationFromOne { default }
+            | Self::DurationOfAtLeast { default, .. } => Value::Amount(default),
             Self::BoundedCount { default, .. } | Self::BoundedCountFromOne { default, .. } => {
                 Value::Count(default)
             }
@@ -231,9 +233,10 @@ impl Kind {
             | Self::SizeBetween { .. }
             | Self::SpillSpace
             | Self::DiskSpace => "size",
-            Self::Duration { .. } | Self::DurationFromOne { .. } | Self::BoundedDuration { .. } => {
-                "duration"
-            }
+            Self::Duration { .. }
+            | Self::DurationFromOne { .. }
+            | Self::BoundedDuration { .. }
+            | Self::DurationOfAtLeast { .. } => "duration",
             Self::Count { .. }
             | Self::BoundedCount { .. }
             | Self::CountFromOne { .. }
@@ -262,9 +265,10 @@ impl Kind {
             Self::DiskSpace => {
                 "bytes, written with B, KiB, MiB, GiB or TiB, or auto for the downloads' sizes plus one image"
             }
-            Self::Duration { .. } | Self::DurationFromOne { .. } | Self::BoundedDuration { .. } => {
-                "time, written with ms, s or min"
-            }
+            Self::Duration { .. }
+            | Self::DurationFromOne { .. }
+            | Self::BoundedDuration { .. }
+            | Self::DurationOfAtLeast { .. } => "time, written with ms, s or min",
             Self::Count { unit, .. }
             | Self::BoundedCount { unit, .. }
             | Self::CountFromOne { unit, .. }
@@ -323,6 +327,7 @@ impl Kind {
                 )),
                 Number::Unreadable => Err(not_of_its_kind()),
             },
+            Self::DurationOfAtLeast { least, .. } => self.duration_of_at_least(text, least),
             Self::SizeBetween { least, largest } => self.size_between(text, least, largest),
             Self::BoundedDuration { .. } => match number_with_units(text, &DURATION_UNITS) {
                 Number::Read(amount) => Ok(Value::Amount(Amount::Bounded(amount))),
@@ -409,6 +414,24 @@ impl Kind {
         }
     }
 
+    fn duration_of_at_least(self, text: &str, least: u64) -> Result<Value, ValueNotTaken> {
+        if text == UNBOUNDED {
+            return Ok(Value::Amount(Amount::Unbounded));
+        }
+        match number_with_units(text, &DURATION_UNITS) {
+            Number::Read(amount) if amount >= least => Ok(Value::Amount(Amount::Bounded(amount))),
+            Number::Read(_) => Err(ValueNotTaken::TooSmall {
+                least: self.written(Value::Amount(Amount::Bounded(least))).bare(),
+            }),
+            Number::TooLarge => Err(ValueNotTaken::TooLarge {
+                largest: self.written(Value::Count(u64::MAX)).bare(),
+            }),
+            Number::Unreadable => Err(ValueNotTaken::NotOfItsKind {
+                expected: self.expected(),
+            }),
+        }
+    }
+
     fn threads_from(self, text: &str) -> Result<Value, ValueNotTaken> {
         if text == AUTO {
             return Ok(Value::Threads(Threads::Auto));
@@ -491,9 +514,10 @@ impl Kind {
             | Self::SizeBetween { .. }
             | Self::SpillSpace
             | Self::DiskSpace => &SIZE_UNITS,
-            Self::Duration { .. } | Self::DurationFromOne { .. } | Self::BoundedDuration { .. } => {
-                &DURATION_UNITS
-            }
+            Self::Duration { .. }
+            | Self::DurationFromOne { .. }
+            | Self::BoundedDuration { .. }
+            | Self::DurationOfAtLeast { .. } => &DURATION_UNITS,
             Self::Count { .. }
             | Self::BoundedCount { .. }
             | Self::CountFromOne { .. }
@@ -525,6 +549,10 @@ impl Kind {
                 format!("a whole number of at least 1 followed by ms, s or min, or {UNBOUNDED}")
             }
             Self::BoundedDuration { .. } => "a whole number followed by ms, s or min".to_owned(),
+            Self::DurationOfAtLeast { least, .. } => format!(
+                "a whole number followed by ms, s or min, of at least {}, or {UNBOUNDED}",
+                with_largest_whole_unit(least, &DURATION_UNITS)
+            ),
             Self::Count { .. } => format!("a whole number, or {UNBOUNDED}"),
             Self::BoundedCount { .. } => "a whole number".to_owned(),
             Self::CountFromOne { .. } => format!("a whole number of at least 1, or {UNBOUNDED}"),
@@ -639,7 +667,8 @@ impl Kind {
             | Self::DiskSpace
             | Self::Duration { .. }
             | Self::DurationFromOne { .. }
-            | Self::BoundedDuration { .. } => {
+            | Self::BoundedDuration { .. }
+            | Self::DurationOfAtLeast { .. } => {
                 WrittenValue::Text(with_largest_whole_unit(amount, self.units()))
             }
             Self::Count { .. }

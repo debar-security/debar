@@ -1,12 +1,13 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use debar_platform::filesystem::publish_read_only_file;
 use debar_platform::mapped_file::{
-    CopyRefusal, DeclaredLength, FilesystemType, MappedFile, MappingError, MappingRules, Placement,
+    CopyRefusal, DeclaredLength, FilesystemType, HowMapped, MappedFile, MappingError, MappingRules,
+    Placement, SharedFolder, SharedFolderRefusal, vouch_for_a_shared_folder,
 };
 
 const MAPPED_IN_PLACE: [(&str, i64); 6] = [
@@ -53,6 +54,7 @@ fn rules(copy_directory: &Path) -> MappingRules<'_> {
             prefix_bytes: 8,
             of: length_in_its_first_eight_bytes,
         },
+        shared_folder: SharedFolder::NotDeclared,
     }
 }
 
@@ -73,8 +75,9 @@ fn an_image(contents: &[u8], test: &str) -> PathBuf {
     miri,
     ignore = "Miri does not support file-backed memory mappings or fstatfs"
 )]
-fn an_image_is_mapped_in_place_only_from_a_local_filesystem_and_otherwise_from_a_private_copy() {
-    let requirement = "An Image Is Mapped In Place Only From A Local Filesystem, And Otherwise From A Private Copy";
+fn an_image_is_mapped_in_place_from_a_local_filesystem_and_otherwise_from_a_private_copy() {
+    let requirement =
+        "An Image Is Mapped In Place From A Local Filesystem, And Otherwise From A Private Copy";
     for (name, filesystem) in MAPPED_IN_PLACE {
         assert!(
             FilesystemType(filesystem).is_mapped_in_place(),
@@ -230,4 +233,169 @@ fn a_copied_image_is_only_the_length_its_header_declares_into_a_directory_with_r
         "{requirement}: {message}"
     );
     assert_eq!(left_in_the_copy_directory, 0, "{requirement}");
+}
+
+const NETWORK_FILESYSTEMS: [(&str, i64); 3] = [
+    ("NFS", 0x6969),
+    ("CephFS", 0x00C3_6400),
+    ("Lustre", 0x0BD0_0BD0),
+];
+
+const NEVER_MAPPED_IN_PLACE_FROM_A_SHARED_FOLDER: [(&str, i64); 8] = [
+    ("SMB", 0x517B),
+    ("CIFS", 0xFF53_4D42),
+    ("SMB2", 0xFE53_4D42),
+    ("overlay", OVERLAY),
+    ("FUSE", 0x6573_5546),
+    ("9p", 0x0102_1997),
+    ("virtiofs", 0x6A65_6A63),
+    ("vboxsf", 0x786F_4256),
+];
+
+#[test]
+fn an_image_in_a_shared_folder_written_only_by_the_updater_is_mapped_in_place_from_a_network_filesystem()
+ {
+    let requirement = "An Image In A Shared Folder Written Only By The Updater Is Mapped In Place From A Network Filesystem";
+    let declared = SharedFolder::WrittenOnlyByItsPublisher;
+    for (name, filesystem) in NETWORK_FILESYSTEMS {
+        let how = FilesystemType(filesystem).how_mapped(declared);
+        assert_eq!(
+            how,
+            HowMapped::InPlaceFromASharedFolder,
+            "{requirement}: {name}"
+        );
+        assert!(
+            !how.checks_the_owner(),
+            "{requirement}: {name}'s owner is not checked"
+        );
+        assert_eq!(
+            FilesystemType(filesystem).how_mapped(SharedFolder::NotDeclared),
+            HowMapped::Copied,
+            "{requirement}: {name} with the setting off"
+        );
+    }
+    for (name, filesystem) in MAPPED_IN_PLACE {
+        let how = FilesystemType(filesystem).how_mapped(declared);
+        assert_eq!(how, HowMapped::InPlace, "{requirement}: {name}");
+        assert!(how.checks_the_owner(), "{requirement}: {name}");
+    }
+    for (name, filesystem) in NEVER_MAPPED_IN_PLACE_FROM_A_SHARED_FOLDER {
+        let how = FilesystemType(filesystem).how_mapped(declared);
+        assert_eq!(how, HowMapped::Copied, "{requirement}: {name}");
+        assert!(how.checks_the_owner(), "{requirement}: {name}");
+    }
+
+    let folder = scratch_directory(&std::env::temp_dir(), "shared-folder");
+    let owner = std::fs::metadata(&folder).unwrap().uid();
+    for (mode, vouched) in [
+        (0o755, Ok(())),
+        (0o700, Ok(())),
+        (
+            0o775,
+            Err(SharedFolderRefusal::WritableByOthers { mode: 0o775 }),
+        ),
+        (
+            0o757,
+            Err(SharedFolderRefusal::WritableByOthers { mode: 0o757 }),
+        ),
+        (
+            0o1777,
+            Err(SharedFolderRefusal::WritableByOthers { mode: 0o1777 }),
+        ),
+    ] {
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).unwrap();
+        assert_eq!(
+            vouch_for_a_shared_folder(owner, &std::fs::metadata(&folder).unwrap()),
+            vouched,
+            "{requirement}: a folder of mode {mode:o}"
+        );
+    }
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let another_owner = owner.wrapping_add(54_321);
+    assert_eq!(
+        vouch_for_a_shared_folder(another_owner, &std::fs::metadata(&folder).unwrap()),
+        Err(SharedFolderRefusal::OwnedByAnotherUser {
+            folder_owner: owner,
+            image_owner: another_owner,
+        }),
+        "{requirement}: an image whose owner does not own its folder"
+    );
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "Miri does not support file-backed memory mappings or fstatfs"
+)]
+fn an_image_in_a_shared_folder_written_only_by_the_updater_is_still_refused_when_anyone_may_write_it()
+ {
+    let requirement = "An Image In A Shared Folder Written Only By The Updater Is Mapped In Place From A Network Filesystem";
+    let writable = an_image(&declaring(4096, 4096), "writable-shared");
+    std::fs::set_permissions(&writable, std::fs::Permissions::from_mode(0o666)).unwrap();
+    let temporary = std::env::temp_dir();
+    let declared = MappingRules {
+        shared_folder: SharedFolder::WrittenOnlyByItsPublisher,
+        ..rules(&temporary)
+    };
+    let refused = MappedFile::open(&writable, &declared);
+    std::fs::remove_dir_all(writable.parent().unwrap()).unwrap();
+    assert!(
+        matches!(refused, Err(MappingError::Writable { .. })),
+        "{requirement}"
+    );
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "Miri does not support file-backed memory mappings or fstatfs"
+)]
+fn an_image_mapped_in_place_moves_to_a_private_copy_that_outlives_the_file_it_came_from() {
+    let requirement = "An Image In A Shared Folder Written Only By The Updater Is Mapped In Place From A Network Filesystem";
+    let contents = declaring(3 * 4096 + 17, 3 * 4096 + 17);
+    let on_tmpfs_directory = scratch_directory(Path::new(TMPFS), "moved-to-a-copy");
+    let on_tmpfs = on_tmpfs_directory.join("image");
+    publish_read_only_file(&on_tmpfs, &contents).unwrap();
+    let copy_directory = scratch_directory(&std::env::temp_dir(), "moved-copies");
+    let in_place = MappedFile::open(&on_tmpfs, &rules(&copy_directory)).unwrap();
+    let identity = in_place.source_identity(&on_tmpfs).unwrap();
+    let copied = in_place
+        .private_copy(&on_tmpfs, &rules(&copy_directory))
+        .unwrap();
+    drop(in_place);
+    std::fs::remove_dir_all(&on_tmpfs_directory).unwrap();
+    let names_left = std::fs::read_dir(&copy_directory).unwrap().count();
+    std::fs::remove_dir_all(&copy_directory).unwrap();
+    assert!(
+        matches!(copied.placement(), Placement::PrivateCopy { .. }),
+        "{requirement}"
+    );
+    assert_eq!(copied.bytes(), contents.as_slice(), "{requirement}");
+    assert_eq!(
+        copied.source_identity(&on_tmpfs).unwrap(),
+        identity,
+        "{requirement}"
+    );
+    assert_eq!(names_left, 0, "{requirement}: the copy leaves no name");
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "Miri does not support file-backed memory mappings or fstatfs"
+)]
+fn a_shared_folder_declaration_changes_nothing_for_an_image_on_a_local_filesystem() {
+    let contents = declaring(4096, 4096);
+    let on_tmpfs_directory = scratch_directory(Path::new(TMPFS), "declared-shared");
+    let on_tmpfs = on_tmpfs_directory.join("image");
+    publish_read_only_file(&on_tmpfs, &contents).unwrap();
+    let temporary = std::env::temp_dir();
+    let declared = MappingRules {
+        shared_folder: SharedFolder::WrittenOnlyByItsPublisher,
+        ..rules(&temporary)
+    };
+    let placement = MappedFile::open(&on_tmpfs, &declared).unwrap().placement();
+    std::fs::remove_dir_all(&on_tmpfs_directory).unwrap();
+    assert_eq!(placement, Placement::InPlace);
 }

@@ -12,7 +12,7 @@ use std::fs::{self, File, Permissions};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use acceptance::{pinned_databases, release_binaries, run, scratch_directory};
 use loopback_certificates::loopback_certificates;
@@ -1180,18 +1180,109 @@ fn an_update_keeps_the_current_generation_and_the_newest_update_keep_previous_be
         "{REQUIREMENT}"
     );
 
-    let rolled_back_to = generations_folder
+    let put_back = generations_folder
         .join(&second)
         .join("compiled")
         .join("image");
-    let link = deployment.root.join("rollback-link");
-    fs::hard_link(&rolled_back_to, &link).unwrap();
+    let link = deployment.root.join("put-back-link");
+    fs::hard_link(&put_back, &link).unwrap();
     fs::rename(&link, &deployment.image_path).unwrap();
+    assert_eq!(
+        deployment.generation_of_the_published_image(),
+        Some(generations_folder.join(&second)),
+        "{REQUIREMENT}: a kept generation's image linked back at image.path makes it current"
+    );
     let fourth = update();
     assert_eq!(
         generations(),
         [second, fourth],
-        "{REQUIREMENT}: the generation rolled back to by hand stays, the newer {third} goes"
+        "{REQUIREMENT}: the generation the operator's infrastructure put back stays, the newer {third} goes"
+    );
+}
+
+#[test]
+fn in_a_shared_folder_an_update_removes_no_generation_until_update_keep_replaced_images_for_has_passed_since_its_image_was_replaced()
+ {
+    const REQUIREMENT: &str = "In A Shared Folder, An Update Removes No Generation Until update.keep-replaced-images-for Has Passed Since Its Image Was Replaced";
+    const SHARED: &str = "--image.shared-folder-written-only-by-updater=true";
+    const NONE_BY_COUNT: &str = "--update.keep-previous=0";
+    const AN_HOUR: &str = "--update.keep-replaced-images-for=60min";
+    let deployment = Deployment::new("keep-replaced", &["main.cvd", "main-63.cvd.sign"]);
+    let own = deployment.root.join("own");
+    fs::create_dir(&own).unwrap();
+    fs::set_permissions(&own, Permissions::from_mode(0o755)).unwrap();
+    let own_setting = format!("--update.own-databases={}", own.display());
+    let generations_folder = deployment.directory.join("generations");
+    let generations = || {
+        let mut names: Vec<String> = fs::read_dir(&generations_folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.len() == 20)
+            .collect();
+        names.sort();
+        names
+    };
+    let mut round = 0_u32;
+    let mut update = |settings: &[&str]| {
+        round += 1;
+        fs::write(
+            own.join("own.hdb"),
+            format!("{}:{round}:{OWN_SIGNATURE_NAME}.{round}\n", "0".repeat(32)),
+        )
+        .unwrap();
+        let mut all = vec![own_setting.as_str(), NONE_BY_COUNT];
+        all.extend_from_slice(settings);
+        let output = deployment.update(&all);
+        assert_eq!(output.status.code(), Some(0), "{REQUIREMENT}: {output:?}");
+        let current = deployment
+            .generation_of_the_published_image()
+            .expect(REQUIREMENT);
+        current.file_name().unwrap().to_str().unwrap().to_owned()
+    };
+
+    let first = update(&[SHARED, AN_HOUR]);
+    let second = update(&[SHARED, AN_HOUR]);
+    let never_published = "00000000000000000009";
+    fs::create_dir(generations_folder.join(never_published)).unwrap();
+    let third = update(&[SHARED, AN_HOUR]);
+    assert_eq!(
+        generations(),
+        [first.clone(), second.clone(), third.clone()],
+        "{REQUIREMENT}: replaced images within the time are kept, and the one never published goes"
+    );
+
+    let two_hours_ago = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        - 2 * 60 * 60;
+    for long_replaced in [&first, &second] {
+        let replaced_at = generations_folder.join(format!("{long_replaced}.replaced"));
+        fs::remove_file(&replaced_at).unwrap();
+        fs::write(&replaced_at, two_hours_ago.to_string()).unwrap();
+    }
+    let fourth = update(&[SHARED, AN_HOUR]);
+    assert_eq!(
+        generations(),
+        [third.clone(), fourth.clone()],
+        "{REQUIREMENT}: once the time has passed, update.keep-previous alone decides; {third}, replaced just now, stays"
+    );
+
+    let fifth = update(&[AN_HOUR]);
+    assert_eq!(
+        generations(),
+        [fifth],
+        "{REQUIREMENT}: with the shared folder undeclared, {third} and {fourth} are not kept by time"
+    );
+    let times_replaced_left: Vec<String> = fs::read_dir(&generations_folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.ends_with(".replaced"))
+        .collect();
+    assert_eq!(
+        times_replaced_left,
+        Vec::<String>::new(),
+        "{REQUIREMENT}: nothing is recorded for the generations removed, or while the folder is undeclared"
     );
 }
 
@@ -1462,7 +1553,7 @@ fn an_update_directory_serves_one_image_path() {
 }
 
 #[test]
-fn a_generation_serving_without_its_published_record_stays_a_rollback_target() {
+fn a_generation_serving_without_its_published_record_stays_an_earlier_image_kept() {
     let deployment = Deployment::new("serving-unrecorded", &SMALLEST_SIGNED_SET);
     let own = deployment.root.join("own");
     fs::create_dir(&own).unwrap();
