@@ -2,13 +2,14 @@ use std::rc::Rc;
 
 use debar_platform::input::InputError;
 
+use crate::held_bytes::Pieces;
 use crate::object::Object;
 use crate::pdf::filters::{
-    Decoded, HeldRoom, Resume, SourceFactory, StageOutcome, StageReport, pipeline, room_made_for,
+    Decoded, HeldRoom, Resume, SourceFactory, StageOutcome, StageReport, pipeline,
 };
 use crate::pdf::object_streams::Decoding;
 use crate::pdf::objects::Filter;
-use crate::pulled::{Pull, PullFactory, Reading, WindowSource};
+use crate::pulled::{Pull, Reading, WindowSource};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Content {
@@ -118,12 +119,6 @@ impl<'o> StreamWindow<'o> {
         }
     }
 
-    pub fn regenerating(&self, filters: &[Filter]) -> PullFactory<'o> {
-        let window = self.clone();
-        let filters = filters.to_vec();
-        Box::new(move || -> Box<dyn Pull + 'o> { window.decoding(&filters, Reading::Again) })
-    }
-
     pub fn decoded_again(&self, filters: &[Filter]) -> Decoding<'o> {
         let window = self.clone();
         let filters = filters.to_vec();
@@ -133,7 +128,7 @@ impl<'o> StreamWindow<'o> {
 
 pub struct Measured {
     pub verdict: ChainVerdict,
-    pub held: Option<Vec<u8>>,
+    pub held: Option<Pieces>,
     pub retry_points: Vec<Option<u64>>,
 }
 
@@ -176,24 +171,17 @@ pub fn measure(
     })
 }
 
-fn pulled_within(
-    source: &mut dyn Pull,
-    room: &Rc<HeldRoom>,
-) -> Result<Option<Vec<u8>>, InputError> {
-    let mut held = Some((Vec::new(), room.nothing_taken()));
+fn pulled_within(source: &mut dyn Pull, room: &Rc<HeldRoom>) -> Result<Option<Pieces>, InputError> {
+    let mut held = Some((Pieces::default(), room.nothing_taken()));
     let mut fresh = Vec::new();
     while source.pull(&mut fresh)? {
-        if let Some((bytes, taken)) = &mut held {
-            if room_made_for(bytes, taken, fresh.len()) {
-                bytes.append(&mut fresh);
-            } else {
+        if let Some((pieces, taken)) = &mut held {
+            pieces.extend_from_slice(&fresh);
+            if !taken.covers_capacity(pieces.capacity()) {
                 held = None;
             }
         }
         fresh.clear();
     }
-    Ok(held.map(|(mut bytes, _)| {
-        bytes.shrink_to_fit();
-        bytes
-    }))
+    Ok(held.map(|(pieces, _)| pieces))
 }

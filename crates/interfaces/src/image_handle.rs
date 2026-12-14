@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use debar_platform::filesystem::FilesystemError;
 use debar_platform::mapped_file::{
-    MappedFile, MappingError, MappingPlace, MappingRules, SharedFolder,
+    MappedFile, MappingError, MappingPlace, MappingRules, Overlay, SharedFolder,
 };
 use debar_platform::stopwatch::Stopwatch;
 use debar_platform::threads::start_thread;
@@ -24,6 +24,7 @@ struct Shared {
     place: MappingPlace,
     copy_directory: PathBuf,
     largest_copied: u64,
+    overlay: Overlay,
     image_folder: SharedFolder,
     longest_between_checks: Option<Duration>,
     held: Mutex<Held>,
@@ -162,6 +163,7 @@ impl Image {
                 place,
                 copy_directory: command.image_copy_directory,
                 largest_copied: command.image_largest_copied,
+                overlay: command.image_overlay,
                 image_folder: command.shared_image_folder,
                 longest_between_checks,
                 held: Mutex::new(Held {
@@ -308,6 +310,7 @@ impl Shared {
             copy_directory: &self.copy_directory,
             largest_copied: self.largest_copied,
             declared_length: IMAGE_DECLARED_LENGTH,
+            overlay: self.overlay,
             shared_folder: self.image_folder,
         };
         match held_image_in(&self.place, &rules) {

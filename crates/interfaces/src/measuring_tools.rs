@@ -51,8 +51,8 @@ const USAGE: &str = "usage: debar comparison-report --image IMAGE [--objects DIR
   1), each to its first strong detection unless --every-match is given, and prints how many bytes were scanned, how many were read and read again, how fast, how\n\
   much of the scan time limit's work they took, and the verdict and detections of every file\n\
   with any, as JSON. It is for measuring throughput, not for users.\n\
-  comparison-report and measure-scan take image.copy-directory and image.largest-copied from\n\
-  the environment, as debar settings does.\n\
+  comparison-report and measure-scan take image.copy-directory, image.largest-copied and\n\
+  image.map-overlay-in-place from the environment, as debar settings does.\n\
        debar matched-content --image IMAGE [--SETTING=VALUE]... INPUT\n\
   Scans INPUT for every detection, gathering facts, under the default limits, and prints as one\n\
   JSON line each everything a signature sees, in order: each object and view handed to matching\n\
@@ -69,8 +69,8 @@ const USAGE: &str = "usage: debar comparison-report --image IMAGE [--objects DIR
   or 2s (0ms allows no work; unbounded switches the limit off; default 120000ms);\n\
   limits.depth, a level such as 0; limits.reads-per-scanned-byte, a count such as 4;\n\
   limits.solid-blocks-kept, the most decoded bytes the solid blocks a scan keeps at once hold\n\
-  together, a size such as 1MiB, or unbounded (default 2GiB); image.copy-directory and\n\
-  image.largest-copied, as debar settings describes\n\
+  together, a size such as 1MiB, or unbounded (default 2GiB); image.copy-directory,\n\
+  image.largest-copied and image.map-overlay-in-place, as debar settings describes\n\
   them, which the environment may also give. It is for checking that what is held never changes what a signature sees,\n\
   and what a scan reports at a limit, not for users.";
 
@@ -275,9 +275,10 @@ fn request_from(arguments: &[OsString]) -> Option<Request> {
     }
 }
 
-const MATCHED_CONTENT_SETTINGS: [&str; 9] = [
+const MATCHED_CONTENT_SETTINGS: [&str; 10] = [
     "image.copy-directory",
     "image.largest-copied",
+    "image.map-overlay-in-place",
     "memory.produced-bytes",
     "memory.read-ahead",
     "memory.decoder",
