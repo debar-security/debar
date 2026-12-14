@@ -68,7 +68,7 @@ What a scan finds inside a 7z archive, and how each entry is tested, as a user o
 ## A 7z Folder Whose LZMA Stream Leaves Its Range Coder Unfinished After Its End Marker Fails To Decode
 
 - An LZMA stream whose end marker comes before its folder's declared size, with its range coder ending at zero, has every file within what it decoded scanned.
-- The same stream with its range coder not ending at zero after the marker fails to decode: its first file is not scanned when the marker lies within 64 KiB past that file's end, and is scanned with `damaged-structure` named when it lies further; each later file is scanned when its own check holds.
+- The same stream with its range coder not ending at zero after the marker fails to decode: its first file is not scanned when the decoding that completes that file, at most 64 KiB past its end, reaches the marker, and is scanned with `damaged-structure` named when only later decoding reaches it; each later file is scanned when its own check holds.
 
 ## A 7z Archive Read Past Its Damage Names Damaged Structure
 

@@ -1211,7 +1211,7 @@ fn a_marker_far_past_the_first_file(
             vec![sha256(&first), sha256(&second)],
             Some(&json!(["damaged-structure"]))
         ),
-        "{requirement}: the marker lies more than 64 KiB past the first file"
+        "{requirement}: the marker lies beyond the decoding that completes the first file"
     );
     Ok(())
 }

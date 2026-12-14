@@ -304,10 +304,17 @@ impl<'o> FolderOnDemand<'o> {
         if cut_by_the_history && !self.cut_by_the_history {
             self.cut_by_the_history = true;
             self.within_the_solid_blocks
-                .give_back_beyond(self.kept.end());
+                .give_back_beyond(self.most_still_kept());
             context.reached_silently(Limit::LargestDecoderHistory);
         }
         Ok(())
+    }
+
+    fn most_still_kept(&self) -> u64 {
+        let carried_unwritten = self.carried.len().saturating_sub(self.carried_from);
+        self.kept
+            .end()
+            .saturating_add(u64::try_from(carried_unwritten).unwrap_or(u64::MAX))
     }
 
     fn decode_again_unfiltered(&mut self) -> Result<(), ModuleError> {
@@ -558,4 +565,173 @@ fn crc_of_zeros(count: u64) -> Crc {
         left >>= 1;
     }
     zeros
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
+
+    use std::io::Write as _;
+
+    use debar_image::ObjectKind;
+    use debar_matching::WorkMeter;
+    use lzma_rust2::filter::bcj2::{Bcj2Options, Bcj2Writer};
+
+    use super::{FolderOnDemand, FolderToDecode, Member, end_of_the_last};
+    use crate::byte_store::StoreInMemory;
+    use crate::context::{ContextOfTheObject, ModuleContext};
+    use crate::held_bytes::ProducedBytesHeld;
+    use crate::limits::Room;
+    use crate::object::Object;
+    use crate::seven_zip::folder::MainCoder;
+    use crate::seven_zip::folder_bytes::{FolderSource, PackedStream};
+    use crate::seven_zip::four_streams::{FourStreamSource, SubStream};
+    use crate::seven_zip::walk::{Content, FileRecord, FolderPlace};
+    use crate::solid_blocks::SolidBlocksKept;
+
+    const CALLS: usize = 40_000;
+    const LARGEST_HISTORY: u64 = 8 * 1024;
+    const FIRST_FILE_BYTES: u64 = 100;
+
+    fn stored(offset: usize, bytes: &[u8]) -> SubStream {
+        let length = u64::try_from(bytes.len()).unwrap();
+        SubStream {
+            coder: MainCoder::Copy,
+            packed: PackedStream {
+                offset: u64::try_from(offset).unwrap(),
+                length,
+            },
+            length,
+        }
+    }
+
+    fn writing_over_its_main_stream() -> (Vec<u8>, FourStreamSource) {
+        let contents = [0xe8; 5].repeat(CALLS);
+        let options = Bcj2Options {
+            uncompressed_size: None,
+            relative_limit: Bcj2Options::RELATIVE_LIMIT_MAX,
+        };
+        let mut writer = Bcj2Writer::new(std::array::from_fn(|_| Vec::new()), &options).unwrap();
+        writer.write_all(&contents).unwrap();
+        let [main, call_targets, jump_targets, range_coded] = writer.finish().unwrap();
+        let range_at = main.len();
+        let calls_at = range_at + range_coded.len();
+        let jumps_at = calls_at + call_targets.len();
+        let source = FourStreamSource {
+            jumps: stored(jumps_at, &jump_targets),
+            calls: stored(calls_at, &call_targets),
+            main: stored(0, &main),
+            range: PackedStream {
+                offset: u64::try_from(range_at).unwrap(),
+                length: u64::try_from(range_coded.len()).unwrap(),
+            },
+            length: u64::try_from(main.len()).unwrap(),
+            largest_history: LARGEST_HISTORY,
+        };
+        let archive = [main, range_coded, call_targets, jump_targets].concat();
+        (archive, source)
+    }
+
+    fn context(held: &ProducedBytesHeld) -> ModuleContext<'_> {
+        ModuleContext::new(
+            ContextOfTheObject {
+                room: Room {
+                    scan_time_spent: false,
+                    largest_file: None,
+                    scan_bytes_left: None,
+                    files_left: None,
+                },
+                room_to_produce: u64::MAX,
+                most_files: None,
+                deepest_level: 16,
+                most_decoded_script_bytes: None,
+                largest_page_normalised: None,
+                largest_page_without_tags: None,
+                largest_text_normalised: None,
+                largest_vba_module: None,
+                deepest_rtf_object_data: crate::DEFAULT_DEEPEST_RTF_OBJECT_DATA,
+                largest_decoder_history: LARGEST_HISTORY,
+                found_inside_another: false,
+                facts_wanted: false,
+                records_wanted: false,
+                current_kind: ObjectKind::SevenZip,
+                text_normalised_in_pieces_of: None,
+            },
+            None,
+            WorkMeter::unlimited(),
+            held,
+            &crate::DecoderHistoryHeld::default(),
+        )
+        .keeping_produced_bytes_in(&StoreInMemory)
+    }
+
+    fn record(offset: u64, size: u64) -> (FolderPlace, FileRecord) {
+        let place = FolderPlace { folder: 0, offset };
+        let record = FileRecord {
+            index: 0,
+            content: Content::Stream {
+                size,
+                size_recorded: true,
+                check: None,
+            },
+            place: Some(place),
+        };
+        (place, record)
+    }
+
+    #[test]
+    fn a_folder_cut_by_its_history_keeps_no_more_than_it_still_holds_reserved() {
+        let (archive, source) = writing_over_its_main_stream();
+        let length = source.length;
+        let members = vec![
+            Member {
+                offset: 0,
+                size: FIRST_FILE_BYTES,
+            },
+            Member {
+                offset: FIRST_FILE_BYTES,
+                size: length - FIRST_FILE_BYTES,
+            },
+        ];
+        let most = end_of_the_last(&members);
+        let blocks = SolidBlocksKept::within(Some(most));
+        let mut reserved = blocks.keep();
+        reserved.reserve(most).unwrap();
+        let object = Object::held(archive, WorkMeter::unlimited());
+        let mut folder = FolderOnDemand::opened(
+            &object,
+            FolderToDecode {
+                source: FolderSource::FourStreams(source),
+                length,
+                check: None,
+                members: members.clone(),
+                starts_failed: false,
+            },
+            reserved,
+        )
+        .unwrap();
+        let held = ProducedBytesHeld::default();
+        let still_reserved = || most - blocks.keep().reserve_what_fits(u64::MAX);
+
+        for member in &members {
+            let (place, record) = record(member.offset, member.size);
+            folder
+                .member(place, &record, member.offset == 0, &mut context(&held))
+                .unwrap();
+            assert!(
+                folder.kept.end() <= still_reserved(),
+                "kept {} beyond the {} still reserved",
+                folder.kept.end(),
+                still_reserved()
+            );
+        }
+        assert!(
+            folder.cut_by_the_history,
+            "the folder is cut by its history"
+        );
+        assert!(
+            folder.kept.end() > FIRST_FILE_BYTES,
+            "bytes carried past the first file are kept for the later one"
+        );
+    }
 }
