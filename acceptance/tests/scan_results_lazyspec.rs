@@ -1889,6 +1889,8 @@ const GZIP_LENGTH_BYTES: usize = 4;
 const GZIP_PADDING_BYTES: usize = 512;
 const SEVEN_ZIP_SIGNATURE_AND_VERSION: &[u8] = b"7z\xbc\xaf\x27\x1c\x00\x04";
 const BZIP2_END_BYTES: usize = 6;
+const NEXT_HEADER_PAST_THE_DECODER_HISTORY: u64 = (64 << 20) + 1;
+const START_HEADER_CHECK_THAT_FAILS: [u8; 4] = [0; 4];
 
 struct DamagedAndWhole {
     name: &'static str,
@@ -2031,6 +2033,20 @@ fn damaged_and_whole_files() -> Checked<Vec<DamagedAndWhole>> {
     ])
 }
 
+fn text_carrying_a_7z_signature_whose_start_header_fails_its_check_before_a_next_header_past_the_decoder_history()
+-> Checked<Vec<u8>> {
+    let next_header_length = usize::try_from(NEXT_HEADER_PAST_THE_DECODER_HISTORY)?;
+    let mut text = b"plain text before ".to_vec();
+    text.extend_from_slice(SEVEN_ZIP_SIGNATURE_AND_VERSION);
+    text.extend_from_slice(&START_HEADER_CHECK_THAT_FAILS);
+    text.extend_from_slice(&0u64.to_le_bytes());
+    text.extend_from_slice(&NEXT_HEADER_PAST_THE_DECODER_HISTORY.to_le_bytes());
+    text.extend_from_slice(&[0u8; 4]);
+    text.extend(b"plain text ".iter().cycle().take(next_header_length));
+    text.extend_from_slice(&clean_contents());
+    Ok(text)
+}
+
 fn alone_and_inside_a_zip(name: &str, contents: &[u8]) -> [(String, Vec<u8>); 2] {
     [
         (name.to_owned(), contents.to_vec()),
@@ -2056,6 +2072,10 @@ fn a_file_whose_structure_is_damaged_where_debar_reads_it_is_incomplete_naming_d
             &file.whole,
         ));
     }
+    whole.push((
+        "text-carrying-a-7z-signature-whose-start-header-fails-its-check-before-a-next-header-past-the-decoder-history".to_owned(),
+        text_carrying_a_7z_signature_whose_start_header_fails_its_check_before_a_next_header_past_the_decoder_history()?,
+    ));
     let mut command = debar_scan(&official.image)?;
     for (name, contents) in damaged.iter().chain(&whole) {
         let path = files.join(name);

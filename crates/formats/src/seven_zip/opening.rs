@@ -26,6 +26,7 @@ pub enum Opened {
     Nothing,
     Damaged { at: u64 },
     Encrypted,
+    UncheckedHeaderBeyondTheDecoderLimit,
     HeaderBeyondTheDecoderLimit,
 }
 
@@ -58,7 +59,7 @@ pub fn opened(archive: &Object<'_>, largest_history: u64) -> Result<Opened, Inpu
         return Ok(Opened::Damaged { at: header_at });
     }
     if next.length > largest_history {
-        return Ok(Opened::HeaderBeyondTheDecoderLimit);
+        return Ok(Opened::UncheckedHeaderBeyondTheDecoderLimit);
     }
     let mut header = vec![0u8; usize::try_from(next.length).unwrap_or(0)];
     archive.read_at(header_at, &mut header)?;
