@@ -3976,6 +3976,37 @@ fn marked_before_a_far_reference() -> Vec<u8> {
     [random, &near, b"MEMBER-END-MARK", random].concat()
 }
 
+fn an_arm_thumb_block_is_cut_at_1_mib_and_decoded_whole_at_2_mib(requirement: &str, image: &Image) {
+    let scanned = |file: &[u8], given: &[(&str, String)]| {
+        scan(image, &Held(file), &settings(given), &mut Unobserved)
+    };
+    let far_thumb =
+        xz_with_a_large_dictionary(&repeated_far_apart(FAR_APART), Some(XZ_ARM_THUMB_FILTER));
+    let cut_thumb = scanned(&far_thumb, &[("memory.decoder", "1MiB".to_owned())]);
+    assert!(
+        cut_thumb
+            .limits
+            .iter()
+            .any(|reached| reached.limit == Limit::LargestDecoderHistory),
+        "{requirement}: ARM-Thumb {:?}",
+        cut_thumb.limits
+    );
+    assert_eq!(
+        cut_thumb.verdict,
+        Verdict::NotWhollyScanned,
+        "{requirement}: ARM-Thumb {:?}",
+        cut_thumb.completion
+    );
+    assert_eq!(
+        complete(scanned(
+            &far_thumb,
+            &[("memory.decoder", "2MiB".to_owned())]
+        )),
+        [IN_A_MEMBER],
+        "{requirement}: ARM-Thumb"
+    );
+}
+
 #[test]
 fn memory_decoder_bounds_the_history_an_xz_block_filtered_by_x86_or_arm_thumb_is_decoded_with() {
     const REQUIREMENT: &str = "memory.decoder Bounds The History An Xz Block Filtered By x86 Or ARM-Thumb Is Decoded With";
@@ -4013,18 +4044,7 @@ fn memory_decoder_bounds_the_history_an_xz_block_filtered_by_x86_or_arm_thumb_is
         cut.completion
     );
     assert_eq!(cut_holding_none.verdict, cut.verdict, "{REQUIREMENT}");
-    let cut_thumb = scanned(
-        &xz_with_a_large_dictionary(&repeated_far_apart(FAR_APART), Some(XZ_ARM_THUMB_FILTER)),
-        &one_mebibyte,
-    );
-    assert!(
-        cut_thumb
-            .limits
-            .iter()
-            .any(|reached| reached.limit == Limit::LargestDecoderHistory),
-        "{REQUIREMENT}: ARM-Thumb {:?}",
-        cut_thumb.limits
-    );
+    an_arm_thumb_block_is_cut_at_1_mib_and_decoded_whole_at_2_mib(REQUIREMENT, &image);
     let marked_then_cut = scanned(
         &xz_with_a_large_dictionary(&marked_before_a_far_reference(), Some(XZ_X86_FILTER)),
         &one_mebibyte,
