@@ -55,6 +55,7 @@ pub enum Kind {
     Depth { default: Level },
     Switch { default: bool },
     OutputFormat { default: OutputFormat },
+    SpillMode,
     Threads,
     Directory { default: &'static str },
     File { default: &'static str },
@@ -80,6 +81,7 @@ pub enum Value {
     Depth(Level),
     Switch(bool),
     OutputFormat(OutputFormat),
+    SpillMode(SpillMode),
     Threads(Threads),
     SpillSpace(SpillSpace),
     Path(PathBuf),
@@ -107,6 +109,22 @@ impl OutputFormat {
             Self::Auto => "auto",
             Self::JsonLines => "json-lines",
             Self::Text => "text",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpillMode {
+    TempFile,
+}
+
+impl SpillMode {
+    const EVERY: [Self; 1] = [Self::TempFile];
+
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::TempFile => "temp-file",
         }
     }
 }
@@ -183,6 +201,7 @@ impl Kind {
             Self::Depth { default } => Value::Depth(default),
             Self::Switch { default } => Value::Switch(default),
             Self::OutputFormat { default } => Value::OutputFormat(default),
+            Self::SpillMode => Value::SpillMode(SpillMode::TempFile),
             Self::Threads => Value::Threads(Threads::Auto),
             Self::Directory { default } | Self::File { default } => {
                 Value::Path(PathBuf::from(default))
@@ -211,7 +230,7 @@ impl Kind {
             | Self::BoundedCountFromOne { .. }
             | Self::Depth { .. } => "count",
             Self::Switch { .. } => "switch",
-            Self::OutputFormat { .. } => "choice",
+            Self::OutputFormat { .. } | Self::SpillMode => "choice",
             Self::Threads => "thread count",
             Self::Directory { .. } | Self::OptionalDirectory => "directory",
             Self::File { .. } => "file",
@@ -242,7 +261,7 @@ impl Kind {
             | Self::BoundedCountFromOne { unit, .. } => unit,
             Self::Depth { .. } => "levels",
             Self::Switch { .. } => "none, true or false",
-            Self::OutputFormat { .. } => "none, one of the choices",
+            Self::OutputFormat { .. } | Self::SpillMode => "none, one of the choices",
             Self::Threads => "threads, or auto for the cores this process may use",
             Self::Directory { .. } | Self::File { .. } => "none, an absolute path",
             Self::OptionalDirectory => "none, an absolute path or none",
@@ -336,6 +355,11 @@ impl Kind {
                 "false" => Ok(Value::Switch(false)),
                 _ => Err(not_of_its_kind()),
             },
+            Self::SpillMode => SpillMode::EVERY
+                .into_iter()
+                .find(|mode| mode.name() == text)
+                .map(Value::SpillMode)
+                .ok_or_else(not_of_its_kind),
             Self::OutputFormat { .. } => OutputFormat::EVERY
                 .into_iter()
                 .find(|format| format.name() == text)
@@ -448,6 +472,7 @@ impl Kind {
             | Self::Depth { .. }
             | Self::Switch { .. }
             | Self::OutputFormat { .. }
+            | Self::SpillMode
             | Self::Threads
             | Self::Directory { .. }
             | Self::File { .. }
@@ -490,6 +515,10 @@ impl Kind {
                 "one of {}",
                 OutputFormat::EVERY.map(OutputFormat::name).join(", ")
             ),
+            Self::SpillMode => format!(
+                "one of {}",
+                SpillMode::EVERY.map(SpillMode::name).join(", ")
+            ),
             Self::Threads => {
                 format!("a whole number from 1 to {MOST_SCANS_AT_ONCE}, or {AUTO}")
             }
@@ -523,6 +552,7 @@ impl Kind {
             Value::Depth(level) => u64::from(level.get()),
             Value::Switch(on) => return WrittenValue::Switch(on),
             Value::OutputFormat(format) => return WrittenValue::Text(format.name().to_owned()),
+            Value::SpillMode(mode) => return WrittenValue::Text(mode.name().to_owned()),
             Value::Threads(Threads::Auto)
             | Value::SpillSpace(SpillSpace::OneScansWorstCase)
             | Value::DiskSpace(DiskSpace::Reckoned) => return WrittenValue::Text(AUTO.to_owned()),
@@ -584,6 +614,7 @@ impl Kind {
             | Self::Depth { .. }
             | Self::Switch { .. }
             | Self::OutputFormat { .. }
+            | Self::SpillMode
             | Self::Threads
             | Self::Directory { .. }
             | Self::File { .. }
