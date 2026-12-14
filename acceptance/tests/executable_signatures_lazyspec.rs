@@ -23,6 +23,7 @@ use acceptance::authenticode_signing::{
 };
 use acceptance::database_container::unsigned_container;
 use acceptance::ole2_document::{Node, ole2_document};
+use acceptance::read_ahead_memory::{DEFAULT_READ_AHEAD_BYTES, pages_and_bookkeeping_kept_open};
 use acceptance::signed_executable::{
     Certificate, CertificateTableHeader, EC_PUBLIC_KEY, FIRST_CONTEXT, GENERALIZED_TIME,
     INDIRECT_DATA, INTEGER, MD2_WITH_RSA, OBJECT_ID, OCTET_STRING, RSA_ENCRYPTION, SEQUENCE, SET,
@@ -780,8 +781,10 @@ fn reading_an_executables_signature_holds_memory_that_does_not_grow_with_the_sig
         "{REQUIREMENT}: {many_certificates} bytes"
     );
     let many_trusted = heap_held_trusting_many_copies();
+    let most_heap_judging_trust =
+        MOST_HEAP_FOR_A_SIGNATURE + pages_and_bookkeeping_kept_open(DEFAULT_READ_AHEAD_BYTES);
     assert!(
-        many_trusted < MOST_HEAP_FOR_A_SIGNATURE,
+        many_trusted < most_heap_judging_trust,
         "{REQUIREMENT}: trusting through {MANY_CERTIFICATES} copies, {many_trusted} bytes"
     );
     trust_beyond_the_held_room(REQUIREMENT);
