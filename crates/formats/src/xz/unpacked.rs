@@ -13,6 +13,7 @@ use crate::lzma_history::{OutputKept, RECENT_OUTPUT_BYTES};
 use crate::lzma2_decoder::{Lzma2Decoder, Lzma2Stop, lzma2_dictionary};
 use crate::object::Object;
 use crate::xz::block_check::{BlockCheck, CheckKind};
+use crate::xz::branch_conversion::{BUNDLE_BYTES, BranchesConverted, LocalBranches};
 use crate::xz::headers::{
     BlockHeader, BlocksSummary, FilterFlags, FoundAt, IndexRecord, NextInStream, Read, StreamFlags,
     read_block_header_or_index, read_index, read_stream_footer, read_stream_header,
@@ -97,13 +98,20 @@ struct Block {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BlockHistory {
-    ReadBackFromTheKeptContent { delta_distance: Option<usize> },
+    ReadBackFromTheKeptContent(FilterUndone),
     HeldInMemory,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FilterUndone {
+    NoFilter,
+    Delta(usize),
+    Branches(BranchesConverted),
 }
 
 struct BlockContentKept<'p> {
     kept: OutputKept<'p>,
-    delta_distance: Option<usize>,
+    filter: FilterUndone,
 }
 
 enum Made {
@@ -265,21 +273,19 @@ impl Unpacked<'_> {
         }
         self.decoded.clear();
         let step = match block.history {
-            BlockHistory::ReadBackFromTheKeptContent { delta_distance } => {
-                block.decoder.decode_reading_back(
-                    input,
-                    &mut self.decoded,
-                    into.len(),
-                    &mut BlockContentKept {
-                        kept: OutputKept {
-                            kept_so_far,
-                            output_starts_at: block.starts_at,
-                            work: &self.work,
-                        },
-                        delta_distance,
+            BlockHistory::ReadBackFromTheKeptContent(filter) => block.decoder.decode_reading_back(
+                input,
+                &mut self.decoded,
+                into.len(),
+                &mut BlockContentKept {
+                    kept: OutputKept {
+                        kept_so_far,
+                        output_starts_at: block.starts_at,
+                        work: &self.work,
                     },
-                )?
-            }
+                    filter,
+                },
+            )?,
             BlockHistory::HeldInMemory => {
                 block.decoder.decode(input, &mut self.decoded, into.len())
             }
@@ -456,7 +462,7 @@ fn block(
 ) -> Result<Block, BlockRefused> {
     let (dictionary, filters, history) = block_settings(header).ok_or(BlockRefused::Unreadable)?;
     let history_held = match history {
-        BlockHistory::ReadBackFromTheKeptContent { .. } => RECENT_OUTPUT_BYTES,
+        BlockHistory::ReadBackFromTheKeptContent(_) => RECENT_OUTPUT_BYTES,
         BlockHistory::HeldInMemory => largest_history,
     };
     Ok(Block {
@@ -494,17 +500,38 @@ fn block_settings(header: &BlockHeader) -> Option<(u32, Vec<StreamFilter>, Block
 }
 
 fn history_of(pre_filters: &[FilterFlags]) -> Option<BlockHistory> {
-    Some(match pre_filters {
-        [] => BlockHistory::ReadBackFromTheKeptContent {
-            delta_distance: None,
-        },
-        [only] if kind_of(only) == Some(PreFilter::Delta) => {
-            BlockHistory::ReadBackFromTheKeptContent {
-                delta_distance: Some(delta_distance(only)?),
-            }
+    let [only] = pre_filters else {
+        return Some(match pre_filters {
+            [] => BlockHistory::ReadBackFromTheKeptContent(FilterUndone::NoFilter),
+            _ => BlockHistory::HeldInMemory,
+        });
+    };
+    let local_branches = match kind_of(only)? {
+        PreFilter::Delta => {
+            return Some(BlockHistory::ReadBackFromTheKeptContent(
+                FilterUndone::Delta(delta_distance(only)?),
+            ));
         }
-        _ => BlockHistory::HeldInMemory,
-    })
+        PreFilter::X86 | PreFilter::ArmThumb => return Some(BlockHistory::HeldInMemory),
+        PreFilter::PowerPc => LocalBranches::PowerPc,
+        PreFilter::Arm => LocalBranches::Arm,
+        PreFilter::Sparc => LocalBranches::Sparc,
+        PreFilter::Ia64 => LocalBranches::Ia64,
+    };
+    Some(BlockHistory::ReadBackFromTheKeptContent(
+        FilterUndone::Branches(BranchesConverted {
+            branches: local_branches,
+            start: branches_start(only)?,
+        }),
+    ))
+}
+
+fn branches_start(flags: &FilterFlags) -> Option<u32> {
+    match flags.properties.as_slice() {
+        [] => Some(0),
+        [a, b, c, d] => Some(u32::from_le_bytes([*a, *b, *c, *d])),
+        _ => None,
+    }
 }
 
 fn kind_of(flags: &FilterFlags) -> Option<PreFilter> {
@@ -525,14 +552,58 @@ impl EarlierOutput for BlockContentKept<'_> {
     type Error = InputError;
 
     fn read(&mut self, position: u64, into: &mut [u8]) -> Result<EarlierRead, InputError> {
-        match self.delta_distance {
-            None => self.kept.read(position, into),
-            Some(distance) => self.read_undoing_the_delta(position, distance, into),
+        match self.filter {
+            FilterUndone::NoFilter => self.kept.read(position, into),
+            FilterUndone::Delta(distance) => self.read_undoing_the_delta(position, distance, into),
+            FilterUndone::Branches(converted) => {
+                self.read_converting_the_branches_back(position, converted, into)
+            }
         }
     }
 }
 
 impl BlockContentKept<'_> {
+    fn read_converting_the_branches_back(
+        &mut self,
+        position: u64,
+        converted: BranchesConverted,
+        into: &mut [u8],
+    ) -> Result<EarlierRead, InputError> {
+        let unit = u64::try_from(converted.branches.unit_bytes()).unwrap_or(u64::MAX);
+        let first_unit_at = position
+            .checked_div(unit)
+            .and_then(|units| units.checked_mul(unit))
+            .unwrap_or(position);
+        let end = u64::try_from(into.len())
+            .ok()
+            .and_then(|length| position.checked_add(length))
+            .and_then(|end| end.checked_next_multiple_of(unit));
+        let mut kept = [0u8; LONGEST_EARLIER_READ + 2 * BUNDLE_BYTES];
+        let Some(kept) = end
+            .and_then(|end| end.checked_sub(first_unit_at))
+            .and_then(|length| usize::try_from(length).ok())
+            .and_then(|length| kept.get_mut(..length))
+        else {
+            return Ok(EarlierRead::NotKept);
+        };
+        if self.kept.read(first_unit_at, kept)? == EarlierRead::NotKept {
+            return Ok(EarlierRead::NotKept);
+        }
+        converted.convert_back(first_unit_at, kept);
+        let Some(wanted) = usize::try_from(position.saturating_sub(first_unit_at))
+            .ok()
+            .and_then(|skipped| {
+                skipped
+                    .checked_add(into.len())
+                    .and_then(|end| kept.get(skipped..end))
+            })
+        else {
+            return Ok(EarlierRead::NotKept);
+        };
+        into.copy_from_slice(wanted);
+        Ok(EarlierRead::Read)
+    }
+
     fn read_undoing_the_delta(
         &mut self,
         position: u64,
@@ -582,11 +653,7 @@ fn pre_filter(flags: &FilterFlags) -> Option<FilterConfig> {
         PreFilter::Sparc => (FilterConfig::new_bcj_sparc, 4),
         PreFilter::Ia64 => (FilterConfig::new_bcj_ia64, 16),
     };
-    let start = match flags.properties.as_slice() {
-        [] => 0,
-        [a, b, c, d] => u32::from_le_bytes([*a, *b, *c, *d]),
-        _ => return None,
-    };
+    let start = branches_start(flags)?;
     start.is_multiple_of(alignment).then(|| branches(start))
 }
 
@@ -604,11 +671,14 @@ mod tests {
     )]
 
     use debar_matching::WorkMeter;
+    use lzma_rust2::FilterConfig;
+    use lzma_rust2::filter::StreamFilter;
 
-    use super::BlockContentKept;
+    use super::{BlockContentKept, FilterUndone};
     use crate::byte_store::{ProducedInMemory, Production as _};
     use crate::lzma_decoder::{EarlierOutput as _, EarlierRead};
     use crate::lzma_history::OutputKept;
+    use crate::xz::branch_conversion::{BranchesConverted, LocalBranches};
 
     #[test]
     fn delta_filtered_content_is_read_back_as_the_lzma2_output_it_was_filtered_from() {
@@ -631,9 +701,56 @@ mod tests {
                 output_starts_at: u64::try_from(before_the_block.len()).unwrap(),
                 work: &work,
             },
-            delta_distance: Some(distance),
+            filter: FilterUndone::Delta(distance),
         };
         for (position, length) in [(0, 3), (0, 20), (4, 10), (7, 1), (1000, 274), (4726, 274)] {
+            let mut read = vec![0; length];
+            assert_eq!(
+                kept.read(u64::try_from(position).unwrap(), &mut read)
+                    .unwrap(),
+                EarlierRead::Read
+            );
+            assert_eq!(
+                read,
+                lzma2_output[position..position + length],
+                "at {position}"
+            );
+        }
+    }
+
+    #[test]
+    fn branch_converted_content_is_read_back_as_the_lzma2_output_it_was_converted_from() {
+        let start = 0x0004_0000;
+        let before_the_block = b"an earlier block".to_vec();
+        let lzma2_output: Vec<u8> = (0..5003u32)
+            .map(|at| {
+                if at % 4 == 3 && at % 12 != 3 {
+                    0xEB
+                } else {
+                    u8::try_from(at * 37 % 251).unwrap()
+                }
+            })
+            .collect();
+        let mut kept_content = lzma2_output.clone();
+        let mut filter = StreamFilter::new(&FilterConfig::new_bcj_arm(start)).unwrap();
+        filter.decode(&mut kept_content);
+        assert_ne!(kept_content, lzma2_output);
+        let mut kept_so_far = ProducedInMemory::default();
+        kept_so_far.write(&before_the_block).unwrap();
+        kept_so_far.write(&kept_content).unwrap();
+        let work = WorkMeter::unlimited();
+        let mut kept = BlockContentKept {
+            kept: OutputKept {
+                kept_so_far: &kept_so_far,
+                output_starts_at: u64::try_from(before_the_block.len()).unwrap(),
+                work: &work,
+            },
+            filter: FilterUndone::Branches(BranchesConverted {
+                branches: LocalBranches::Arm,
+                start,
+            }),
+        };
+        for (position, length) in [(0, 3), (1, 20), (6, 274), (1001, 274), (4725, 274)] {
             let mut read = vec![0; length];
             assert_eq!(
                 kept.read(u64::try_from(position).unwrap(), &mut read)

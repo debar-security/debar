@@ -185,6 +185,7 @@ fn xz_of_matches(reach: Reach) -> Vec<u8> {
             &contents,
             Check::None,
             XZ_64_MIB_DICTIONARY,
+            &[],
         )],
         Check::None,
     )
