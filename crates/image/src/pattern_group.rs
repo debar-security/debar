@@ -6,8 +6,9 @@ use crate::model::{Category, ExecutableAnchor, PartMemory, Placement, ReportWind
 use crate::names::NameId;
 use crate::object_kind::ObjectKind;
 use crate::pattern_program::{
-    Anchor, AnchorCase, Displacement, LONG_ANCHOR_LENGTH, PatternNotCompiled, ProgramHeader,
-    ProgramMalformed, ProgramPlace, ProgramView, SHORT_ANCHOR_LENGTH, Segment, encode,
+    Anchor, AnchorCase, AnchorCheck, Displacement, LONG_ANCHOR_LENGTH, PatternNotCompiled,
+    ProgramHeader, ProgramMalformed, ProgramPlace, ProgramView, SHORT_ANCHOR_LENGTH, Segment,
+    encode,
 };
 use crate::selection_filters::GroupAnchors;
 
@@ -111,9 +112,57 @@ struct LongAnchorEntry {
 #[repr(C)]
 struct ShortAnchorEntry {
     anchor: [u8; SHORT_ANCHOR_LENGTH],
+    checked: u8,
+    check_offset: i8,
+    check_value: u8,
     program: U32,
     nearest: U32,
     farthest: U32,
+}
+
+impl ShortAnchorEntry {
+    fn check(&self) -> Option<AnchorCheck> {
+        (self.checked != 0).then_some(AnchorCheck {
+            offset: self.check_offset,
+            value: self.check_value,
+        })
+    }
+
+    fn anchored(&self) -> AnchoredProgram {
+        AnchoredProgram {
+            program: ProgramId(self.program.get()),
+            displacement: Displacement {
+                nearest: self.nearest.get(),
+                farthest: self.farthest.get(),
+            },
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ShortAnchorSearch {
+    pub steps: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShortAnchorBucket {
+    first: usize,
+    first_checked: usize,
+    end: usize,
+}
+
+impl ShortAnchorSearch {
+    fn partition(
+        &mut self,
+        entries: &[ShortAnchorEntry],
+        before: impl FnMut(&ShortAnchorEntry) -> bool,
+    ) -> usize {
+        let halvings = usize::BITS.saturating_sub(entries.len().leading_zeros());
+        self.steps = self
+            .steps
+            .saturating_add(u64::from(halvings).saturating_add(1));
+        entries.partition_point(before)
+    }
 }
 
 #[derive(FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned, Clone, Copy)]
@@ -313,7 +362,13 @@ impl PendingTables {
         let (folded_filter_bits, folded_bucket_bits) = long_geometry(&folded_anchors);
         let (folded_filter, folded_buckets, folded_anchors) =
             long_anchor_table(folded_anchors, folded_filter_bits, folded_bucket_bits)?;
-        short_anchors.sort_by_key(|entry| (entry.anchor, entry.program.get()));
+        short_anchors.sort_by_key(|entry| {
+            (
+                entry.anchor,
+                entry.check().map(|check| (check.offset, check.value)),
+                entry.program.get(),
+            )
+        });
         let short_filter = short_anchor_filter(&short_anchors);
         Ok(BuiltTables {
             filter_bits: [long_filter_bits, folded_filter_bits],
@@ -603,9 +658,13 @@ impl PlacedPrograms {
                     AnchorCase::Exact => vec![bytes],
                     AnchorCase::Folded => case_variants(bytes),
                 };
+                let check = segment.first_run_check(displacement);
                 for anchor in variants {
                     tables.short_anchors.push(ShortAnchorEntry {
                         anchor,
+                        checked: u8::from(check.is_some()),
+                        check_offset: check.map_or(0, |check| check.offset),
+                        check_value: check.map_or(0, |check| check.value),
                         program,
                         nearest: U32::new(displacement.nearest),
                         farthest: U32::new(displacement.farthest),
@@ -1055,25 +1114,58 @@ impl<'m> AnchorTables<'m> {
         !self.short_anchors.is_empty()
     }
 
-    pub fn short_anchored(
+    pub fn short_bucket(
         &self,
         window: [u8; SHORT_ANCHOR_LENGTH],
-    ) -> impl Iterator<Item = AnchoredProgram> + 'm {
-        let first = self
+        search: &mut ShortAnchorSearch,
+    ) -> ShortAnchorBucket {
+        let first = search.partition(self.short_anchors, |entry| entry.anchor < window);
+        let after_first = self.short_anchors.get(first..).unwrap_or_default();
+        let length = search.partition(after_first, |entry| entry.anchor == window);
+        let bucket = after_first.get(..length).unwrap_or_default();
+        let unchecked = search.partition(bucket, |entry| entry.check().is_none());
+        ShortAnchorBucket {
+            first,
+            first_checked: first.saturating_add(unchecked),
+            end: first.saturating_add(length),
+        }
+    }
+
+    pub fn each_short_anchored_in(
+        &self,
+        bucket: ShortAnchorBucket,
+        byte_at: impl Fn(i8) -> Option<u8>,
+        search: &mut ShortAnchorSearch,
+        mut found: impl FnMut(AnchoredProgram),
+    ) {
+        let always = self
             .short_anchors
-            .partition_point(|entry| entry.anchor < window);
-        self.short_anchors
-            .get(first..)
-            .unwrap_or_default()
-            .iter()
-            .take_while(move |entry| entry.anchor == window)
-            .map(|entry| AnchoredProgram {
-                program: ProgramId(entry.program.get()),
-                displacement: Displacement {
-                    nearest: entry.nearest.get(),
-                    farthest: entry.farthest.get(),
-                },
-            })
+            .get(bucket.first..bucket.first_checked)
+            .unwrap_or_default();
+        for entry in always {
+            found(entry.anchored());
+        }
+        let mut checked = self
+            .short_anchors
+            .get(bucket.first_checked..bucket.end)
+            .unwrap_or_default();
+        while let Some(offset) = checked.first().map(|entry| entry.check_offset) {
+            let group_length = search.partition(checked, |entry| entry.check_offset <= offset);
+            let (group, rest) = checked.split_at(group_length);
+            checked = rest;
+            let accepted = match byte_at(offset) {
+                Some(byte) => {
+                    let from = search.partition(group, |entry| entry.check_value < byte);
+                    let after = group.get(from..).unwrap_or_default();
+                    let equal = search.partition(after, |entry| entry.check_value == byte);
+                    after.get(..equal).unwrap_or_default()
+                }
+                None => group,
+            };
+            for entry in accepted {
+                found(entry.anchored());
+            }
+        }
     }
 
     pub fn everywhere(&self) -> impl Iterator<Item = ProgramId> + 'm {

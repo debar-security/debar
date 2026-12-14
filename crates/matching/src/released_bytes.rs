@@ -38,6 +38,7 @@ pub(crate) fn each_window_of_starts(
             bytes: whole,
             first_position: 0,
             object_length: retained.object_length,
+            examined: retained.examined,
         };
         let _ = visit(&whole, starts);
         return Ok(());
@@ -63,6 +64,7 @@ pub(crate) fn each_window_of_starts(
                 bytes,
                 first_position: window_start.saturating_sub(reach.before),
                 object_length: retained.object_length,
+                examined: retained.examined,
             };
             if visit(&window, &starts_in_window).is_break() {
                 return Ok(());

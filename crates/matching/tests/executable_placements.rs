@@ -667,7 +667,7 @@ fn a_scan_in_memory_whose_placement_is_refused_finds_nothing_after_it() {
     let mut placed_work = WorkMeter::unlimited();
     assert_eq!(scanned(&mut plain_work, Vec::new()), 1);
     assert_eq!(scanned(&mut placed_work, every_position()), 1);
-    let allowed = plain_work.spent();
+    let allowed = plain_work.spent() + 1;
     assert!(
         placed_work.spent() >= allowed + 256,
         "placement charges {} units beyond the plain scan's {allowed}",

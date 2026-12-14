@@ -85,7 +85,7 @@ pub(crate) fn match_own_bytes(
             scan.skip(usize::try_from(bytes.length()).unwrap_or(usize::MAX))?;
         }
         match scan.finish()? {
-            ScanEnd::Complete(outcomes) => {
+            ScanEnd::Complete(outcomes) | ScanEnd::OutOfWork(outcomes) => {
                 return Ok(OwnBytesEnd::Matched(OwnBytesMatched {
                     outcomes,
                     digests_while_read,

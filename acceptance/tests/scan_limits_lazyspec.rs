@@ -1566,3 +1566,208 @@ fn a_scan_that_leaves_content_unscanned_is_never_reported_as_nothing_found() {
         "{REQUIREMENT}"
     );
 }
+
+const SIGNATURES_SHARING_EVERY_BYTE: usize = 400;
+const SHARED_BYTE: u8 = b'A';
+const SHARED_BYTES_FILE: usize = 256 * 1024;
+const COUNTED_SHARED_BYTES_FILE: usize = 16 * 1024;
+const COUNTED_SCAN_TIME_MILLISECONDS: u64 = 1_000;
+const WORK_IN_A_MILLISECOND: u64 = 31_590;
+const MOST_INSTRUCTIONS_FOR_A_UNIT_OF_WORK: u64 = 42;
+const LEAST_INSTRUCTIONS_FOR_A_UNIT_OF_WORK: u64 = 24;
+
+fn signatures_sharing_every_byte(directory: &Path) -> CompiledImage {
+    let databases = directory.join("databases");
+    std::fs::create_dir_all(&databases).unwrap();
+    let mut signatures = String::new();
+    for gap in 1..=SIGNATURES_SHARING_EVERY_BYTE {
+        writeln!(
+            signatures,
+            "Test.Shared{gap}:0:*:{}{}42",
+            "41".repeat(16),
+            "??".repeat(gap)
+        )
+        .unwrap();
+    }
+    write_file(&databases.join("local.ndb"), signatures.as_bytes()).unwrap();
+    compile(&databases, directory, "signatures-sharing-every-byte").unwrap()
+}
+
+fn instructions_to_report(image: &Path, options: &[&str], input: &Path, into: &Path) -> u64 {
+    let profile = into.join("callgrind.out");
+    run(acceptance::instruction_counter("callgrind")
+        .arg(format!("--callgrind-out-file={}", profile.display()))
+        .arg(&release_binaries().unwrap().debar)
+        .arg("comparison-report")
+        .arg("--image")
+        .arg(image)
+        .args(options)
+        .arg(input)
+        .arg(into.join("counted-report.jsonl")))
+    .unwrap();
+    std::fs::read_to_string(&profile)
+        .unwrap()
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix("summary:")
+                .or_else(|| line.strip_prefix("totals:"))
+        })
+        .and_then(|count| count.trim().parse().ok())
+        .unwrap()
+}
+
+#[test]
+fn matching_counts_every_signature_candidate_it_checks_against_the_scan_time_limit() {
+    const REQUIREMENT: &str =
+        "Matching Counts Every Signature Candidate It Checks Against The Scan Time Limit";
+    let directory = scratch_directory("signatures-sharing-every-byte").unwrap();
+    let compiled = signatures_sharing_every_byte(&directory);
+    let shared = directory.join("shared");
+    write_file(&shared, &vec![SHARED_BYTE; SHARED_BYTES_FILE]).unwrap();
+    let counted = directory.join("counted");
+    write_file(&counted, &vec![SHARED_BYTE; COUNTED_SHARED_BYTES_FILE]).unwrap();
+    let small = directory.join("small");
+    write_file(&small, b"a small clean file to scan\n").unwrap();
+    let limit = COUNTED_SCAN_TIME_MILLISECONDS.to_string();
+    let limited = ["--max-scan-time", limit.as_str()];
+
+    let at_the_default = comparison_report_with(&compiled.image, &[], &shared, &directory).unwrap();
+    let counted_report =
+        comparison_report_with(&compiled.image, &limited, &counted, &directory).unwrap();
+    let scanning = instructions_to_report(&compiled.image, &limited, &counted, &directory);
+    let scanning_small = instructions_to_report(&compiled.image, &limited, &small, &directory);
+
+    assert_eq!(
+        at_the_default["limits"],
+        serde_json::json!(["scan-time"]),
+        "{REQUIREMENT}"
+    );
+    assert_eq!(
+        counted_report["limits"],
+        serde_json::json!(["scan-time"]),
+        "{REQUIREMENT}"
+    );
+    let limit_work = COUNTED_SCAN_TIME_MILLISECONDS * WORK_IN_A_MILLISECOND;
+    let allowed = limit_work * LEAST_INSTRUCTIONS_FOR_A_UNIT_OF_WORK
+        ..=limit_work * MOST_INSTRUCTIONS_FOR_A_UNIT_OF_WORK;
+    let spent = scanning.saturating_sub(scanning_small);
+    assert!(
+        allowed.contains(&spent),
+        "{REQUIREMENT}: {spent} instructions past a small file's {scanning_small}, between {allowed:?}"
+    );
+}
+
+const ORDINARY_PROGRAM_LENGTH: u32 = 15 * 1024 * 1024;
+const ORDINARY_PROGRAM_HEADERS: u32 = 0x400;
+const ORDINARY_PROGRAM_FILE_ALIGNMENT: u32 = 0x200;
+const ORDINARY_PROGRAM_SECTION_ALIGNMENT: u32 = 0x1000;
+const ORDINARY_PROGRAM_SEED: u64 = 0x6f72_6469_6e61_7279;
+const CALL_OPCODE: u8 = 0xe8;
+const MOVE_IMMEDIATE_OPCODES: [u8; 8] = [0xb8, 0xb9, 0xba, 0xbb, 0xbc, 0xbd, 0xbe, 0xbf];
+const MOVE_FROM_FRAME: [u8; 2] = [0x8b, 0x45];
+const SHORTEST_PADDING: u64 = 64;
+const PADDING_LENGTHS: u64 = 448;
+const PADDING_ONE_IN: u64 = 64;
+const DEFAULT_SCAN_TIME_WORK_SHARE: u64 = 5;
+
+struct ProgramContent(u64);
+
+impl ProgramContent {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn instructions(&mut self, length: usize) -> Vec<u8> {
+        let mut code = Vec::with_capacity(length);
+        while code.len() < length {
+            let drawn = self.next();
+            let [_, low, high, ..] = drawn.to_le_bytes();
+            let move_immediate = MOVE_IMMEDIATE_OPCODES[usize::from(high % 8)];
+            match drawn % 16 {
+                0..=2 => code.extend([CALL_OPCODE, low, high, 0, 0]),
+                3 | 4 => code.extend([move_immediate, low, 0, 0, 0]),
+                5 => code.extend([MOVE_FROM_FRAME[0], MOVE_FROM_FRAME[1], low]),
+                6 if (drawn >> 20).is_multiple_of(PADDING_ONE_IN) => {
+                    let padding = SHORTEST_PADDING.saturating_add((drawn >> 8) % PADDING_LENGTHS);
+                    code.extend(std::iter::repeat_n(0, usize::try_from(padding).unwrap()));
+                }
+                _ => code.extend(&drawn.to_le_bytes()[1..5]),
+            }
+        }
+        code.truncate(length);
+        code
+    }
+}
+
+fn ordinary_windows_program() -> Vec<u8> {
+    let raw_size = ORDINARY_PROGRAM_LENGTH
+        .saturating_sub(ORDINARY_PROGRAM_HEADERS)
+        .next_multiple_of(ORDINARY_PROGRAM_FILE_ALIGNMENT);
+    let mut program = WindowsExecutable {
+        entry_point_address: ORDINARY_PROGRAM_SECTION_ALIGNMENT,
+        section_alignment: ORDINARY_PROGRAM_SECTION_ALIGNMENT,
+        file_alignment: ORDINARY_PROGRAM_FILE_ALIGNMENT,
+        headers_size: ORDINARY_PROGRAM_HEADERS,
+        sections: vec![WindowsSection {
+            virtual_address: ORDINARY_PROGRAM_SECTION_ALIGNMENT,
+            virtual_size: raw_size,
+            raw_pointer: ORDINARY_PROGRAM_HEADERS,
+            raw_size,
+        }],
+        length: usize::try_from(ORDINARY_PROGRAM_LENGTH).unwrap(),
+    }
+    .bytes();
+    let headers = usize::try_from(ORDINARY_PROGRAM_HEADERS).unwrap();
+    let contents =
+        ProgramContent(ORDINARY_PROGRAM_SEED).instructions(program.len().saturating_sub(headers));
+    program[headers..].copy_from_slice(&contents);
+    program
+}
+
+fn measured_scan(image: &Path, input: &Path) -> Value {
+    let measured = run(Command::new(&release_binaries().unwrap().debar)
+        .arg("measure-scan")
+        .arg("--image")
+        .arg(image)
+        .arg(input))
+    .unwrap();
+    serde_json::from_slice(&measured).unwrap()
+}
+
+#[test]
+fn an_ordinary_windows_program_of_15_mb_is_scanned_to_its_end_within_a_fifth_of_the_default_scan_time_limit()
+ {
+    const REQUIREMENT: &str = "An Ordinary Windows Program Of 15 MB Is Scanned To Its End Within A Fifth Of The Default Scan Time Limit";
+    let directory = scratch_directory("ordinary-windows-program").unwrap();
+    let official = acceptance::official_image().unwrap();
+    let program = directory.join("ordinary.exe");
+    write_file(&program, &ordinary_windows_program()).unwrap();
+    let slices = acceptance::scan_speed::benchmark_slices(&directory.join("slices")).unwrap();
+    let corpus_files = slices
+        .into_iter()
+        .filter(|(kind, _)| kind == "html" || kind == "pe")
+        .flat_map(|(_, files)| files);
+    let most_work = DEFAULT_SCAN_TIME_WORK / DEFAULT_SCAN_TIME_WORK_SHARE;
+
+    let report = comparison_report(&official.image, &program, &directory).unwrap();
+    assert_eq!(report["type"], "CL_TYPE_MSEXE", "{REQUIREMENT}");
+    assert_eq!(report["limits"], serde_json::json!([]), "{REQUIREMENT}");
+    for input in std::iter::once(program).chain(corpus_files) {
+        let measured = measured_scan(&official.image, &input);
+        assert_eq!(
+            measured["cut_by_the_scan_time_limit"],
+            0,
+            "{REQUIREMENT}: {}",
+            input.display()
+        );
+        let work = measured["work_units"].as_u64().unwrap();
+        assert!(
+            work <= most_work,
+            "{REQUIREMENT}: {} took {work} units of work, at most {most_work}",
+            input.display()
+        );
+    }
+}
