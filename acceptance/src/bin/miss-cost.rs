@@ -42,6 +42,10 @@ const NEAR_FROM: usize = 256 * 1024;
 const NEAR_SPAN: usize = 512 * 1024;
 const PACKED_PER_CHUNK: usize = 60_000;
 const XZ_64_MIB_DICTIONARY: u8 = 28;
+const SEQUENTIAL_FILTERS: [(&str, u8); 2] = [("x86", 0x04), ("ARM-Thumb", 0x08)];
+const CHECKPOINT_SPACING: usize = 4096;
+const BRANCH_LOOKAHEAD: usize = 4;
+const BYTES_CONVERTED_AGAIN_FOR_A_UNIT: f64 = 2.0;
 const NANOSECONDS_FOR_A_UNIT: f64 = 31.66;
 const UNITS_FOR_A_READ_OF_A_FEW_BYTES: f64 = 4.25;
 const UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL: f64 = 136.0;
@@ -109,8 +113,8 @@ fn far_matches_over_a_spilled_dictionary(
 ) -> Outcome<()> {
     let near = directory.join("near-matches.xz");
     let far = directory.join("far-matches.xz");
-    fs::write(&near, xz_of_matches(Reach::Near))?;
-    fs::write(&far, xz_of_matches(Reach::Far))?;
+    fs::write(&near, xz_of_matches(Reach::Near, &[]))?;
+    fs::write(&far, xz_of_matches(Reach::Far, &[]))?;
     println!(
         "miss-cost on {} ({}): an xz block of {DICTIONARY_BYTES} stored bytes then {MATCHES} matches of {MATCH_LENGTH} bytes, near (within the decoder's recent output) or far (into the dictionary, read back from the store), median of {RUNS} runs of `debar scan`",
         processor_model(),
@@ -148,6 +152,32 @@ fn far_matches_over_a_spilled_dictionary(
         UNITS_FOR_A_READ_OF_A_FEW_BYTES * NANOSECONDS_FOR_A_UNIT,
         UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL * NANOSECONDS_FOR_A_UNIT
     );
+    let average_converted = f64::from(u32::try_from(
+        CHECKPOINT_SPACING / 2 + MATCH_LENGTH + BRANCH_LOOKAHEAD,
+    )?);
+    for ((filter_name, filter), content) in SEQUENTIAL_FILTERS.into_iter().flat_map(|filter| {
+        [
+            (filter, Content::Random),
+            (filter, Content::DenseWithBranches),
+        ]
+    }) {
+        let mut held = Vec::new();
+        for reach in [Reach::Near, Reach::Far] {
+            let file = directory.join(format!("{reach:?}-matches-{filter_name}-{content:?}.xz"));
+            fs::write(&file, xz_of_matches_over(reach, &[filter], content))?;
+            held.push(median_seconds(debar, image, &file, HELD[0])?);
+        }
+        let [filtered_near, filtered_far] = held.as_slice() else {
+            return Err(Failure("two filtered timings were not taken".to_owned()));
+        };
+        let converted_again =
+            ((filtered_far - filtered_near) - (far_held - near_held)) / matches * 1e9;
+        println!(
+            "a far match in a block filtered by {filter_name} over {content:?} content, converted again from its checkpoint, costs {converted_again:.0} ns more than an unfiltered one, {:.2} ns for each of the {average_converted:.0} bytes it converts again on average, against the {:.0} ns charged for them",
+            converted_again / average_converted,
+            average_converted / BYTES_CONVERTED_AGAIN_FOR_A_UNIT * NANOSECONDS_FOR_A_UNIT
+        );
+    }
     Ok(())
 }
 
@@ -157,9 +187,39 @@ enum Reach {
     Far,
 }
 
-fn xz_of_matches(reach: Reach) -> Vec<u8> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Content {
+    Random,
+    DenseWithBranches,
+}
+
+fn xz_of_matches(reach: Reach, pre_filters: &[u8]) -> Vec<u8> {
+    xz_of_matches_over(reach, pre_filters, Content::Random)
+}
+
+fn dense_with_branches(pre_filters: &[u8]) -> Vec<u8> {
+    let mut content = lcg(DICTIONARY_BYTES, 11);
+    let thumb = pre_filters.contains(&SEQUENTIAL_FILTERS[1].1);
+    let width = if thumb { 4 } else { 5 };
+    for branch in content.chunks_exact_mut(width) {
+        if let [first, second, _, fourth, ..] = branch {
+            if thumb {
+                *second = 0xF0 | (*second & 0x07);
+                *fourth = 0xF8 | (*fourth & 0x07);
+            } else {
+                *first = 0xE8;
+            }
+        }
+    }
+    content
+}
+
+fn xz_of_matches_over(reach: Reach, pre_filters: &[u8], content: Content) -> Vec<u8> {
     let mut chunks = Lzma2Chunks::new();
-    chunks.stored(&lcg(DICTIONARY_BYTES, 11));
+    chunks.stored(&match content {
+        Content::Random => lcg(DICTIONARY_BYTES, 11),
+        Content::DenseWithBranches => dense_with_branches(pre_filters),
+    });
     let mut state = FIRST_PICK;
     for _ in 0..MATCHES {
         if chunks.symbols.packed_so_far() > PACKED_PER_CHUNK
@@ -185,7 +245,7 @@ fn xz_of_matches(reach: Reach) -> Vec<u8> {
             &contents,
             Check::None,
             XZ_64_MIB_DICTIONARY,
-            &[],
+            pre_filters,
         )],
         Check::None,
     )

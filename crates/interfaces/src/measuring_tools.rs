@@ -64,7 +64,7 @@ const USAGE: &str = "usage: debar comparison-report --image IMAGE [--objects DIR
   bytes of pages opened from the spill the scan keeps open, from 4MiB to 1GiB (default 4MiB);\n\
   memory.decoder, the most\n\
   history the CAB folders being decoded hold together at every depth, and that each 7z folder\n\
-  or xz block filtered by x86, ARM-Thumb or more than one filter holds on its own, a size such as 1MiB (default 64MiB); limits.scan-time, the work one\n\
+  or xz block with more than one filter holds on its own, a size such as 1MiB (default 64MiB); limits.scan-time, the work one\n\
   scan may do, a duration such as 1ms or 2s (0ms allows no work; unbounded switches the limit\n\
   off; default 120000ms); limits.depth, a level such as 0; limits.reads-per-scanned-byte, a\n\
   count such as 4; image.copy-directory, image.largest-copied and image.map-overlay-in-place, as\n\
