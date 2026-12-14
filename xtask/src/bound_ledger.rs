@@ -10,7 +10,7 @@ pub struct RecordedBound {
     pub basis: Basis,
 }
 
-pub const LEDGER: [RecordedBound; 114] = [
+pub const LEDGER: [RecordedBound; 115] = [
     RecordedBound {
         path: "crates/formats/src/authenticode.rs",
         name: "LONGEST_ALIGNMENT_AFTER_THE_SIGNATURE",
@@ -142,6 +142,13 @@ pub const LEDGER: [RecordedBound; 114] = [
         name: "MOST_HEADERS",
         basis: Basis::Observed {
             note: "knowledge/limit-alerts.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/mail/typed_bounces.rs",
+        name: "LONGEST_BOUNCE_START",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-text-and-mail.md",
         },
     },
     RecordedBound {

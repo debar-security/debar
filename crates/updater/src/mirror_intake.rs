@@ -18,7 +18,7 @@ use crate::UpdateSettings;
 use crate::database_set::DatabaseRecord;
 use crate::retry_later::{MirrorWait, RetryLaterTimes};
 use crate::staging::Staging;
-use crate::update_error::UpdateError;
+use crate::update_error::{REFUSAL_REMEDY, UpdateError};
 
 const LARGEST_CREDENTIALS_FILE: u64 = 4096;
 pub(crate) const PROXY_CREDENTIALS_FILE: &str = "proxy-credentials";
@@ -32,6 +32,9 @@ pub struct MirrorSettings {
     pub receive_timeout: Duration,
     pub user_agent: String,
 }
+
+const HTTP_UNAUTHORIZED: u16 = 401;
+const HTTP_FORBIDDEN: u16 = 403;
 
 #[derive(Debug)]
 pub enum MirrorFailure {
@@ -80,6 +83,10 @@ impl fmt::Display for MirrorFailure {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Network { address, error } => write!(formatter, "{address}: {error}"),
+            Self::Refused { address, status } if status_refuses_this_client(*status) => write!(
+                formatter,
+                "{address} refuses Debar (status {status}); {REFUSAL_REMEDY}"
+            ),
             Self::Refused { address, status } => {
                 write!(formatter, "{address} answered with status {status}")
             }
@@ -126,6 +133,10 @@ impl fmt::Display for MirrorFailure {
             ),
         }
     }
+}
+
+fn status_refuses_this_client(status: u16) -> bool {
+    status == HTTP_UNAUTHORIZED || status == HTTP_FORBIDDEN
 }
 
 pub(crate) struct PreparedMirrors<'a> {
