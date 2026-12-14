@@ -5,6 +5,8 @@ use std::time::Duration;
 use debar_clamav_update_rules::VerificationError;
 
 use crate::compiler_child::CompileFailure;
+
+pub(crate) const REFUSAL_REMEDY: &str = "Debar needs a database source the operator provides: a folder of the publisher's databases (debar update --from FOLDER) or the address of a server that serves them (update.mirrors)";
 use debar_platform::clock::ClockBeforeTheEpoch;
 use debar_platform::filesystem::{
     BoundedReadError, FilesystemError, FolderLockError, FolderRefusal, InvalidFileName,
@@ -242,7 +244,7 @@ impl fmt::Display for UpdateError {
             ),
             Self::NoMirrors => write!(
                 formatter,
-                "update.mirrors names no mirror; name one, or take the databases from the folder the publisher's mirroring tool fills with debar update --from FOLDER"
+                "update.mirrors names no mirror and no --from FOLDER was given, and Debar has no default source; {REFUSAL_REMEDY}"
             ),
             Self::ProxyRefused(refusal) => write!(formatter, "update.proxy is refused: {refusal}"),
             Self::ProxyCredentialsFile(refusal) => write!(

@@ -17,6 +17,7 @@ pub enum Served {
     Stall,
     Endless { version_answer: Vec<u8> },
     RetryLater { seconds: u64 },
+    Forbidden,
     Redirect { to: String },
     HeadOf { bytes: usize },
 }
@@ -142,6 +143,7 @@ fn answer(
             "HTTP/1.1 429 Too Many Requests\r\nRetry-After: {seconds}\r\nContent-Length: 0\r\n\r\n"
         )
         .into_bytes(),
+        Some(Served::Forbidden) => b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n".to_vec(),
         Some(Served::Redirect { to }) => {
             format!("HTTP/1.1 301 Moved Permanently\r\nLocation: {to}\r\nContent-Length: 0\r\n\r\n")
                 .into_bytes()
