@@ -10,7 +10,7 @@ pub struct RecordedBound {
     pub basis: Basis,
 }
 
-pub const LEDGER: [RecordedBound; 114] = [
+pub const LEDGER: [RecordedBound; 115] = [
     RecordedBound {
         path: "crates/formats/src/authenticode.rs",
         name: "LONGEST_ALIGNMENT_AFTER_THE_SIGNATURE",
@@ -128,6 +128,13 @@ pub const LEDGER: [RecordedBound; 114] = [
         name: "LONGEST_UUENCODED_LINE",
         basis: Basis::Format {
             fact: "a uuencoded line holds at most 45 bytes, which is 60 characters and a length character",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/html/page_normaliser.rs",
+        name: "MOST_MEDIA_TYPE_BYTES",
+        basis: Basis::Observed {
+            note: "knowledge/normaliser-html.md",
         },
     },
     RecordedBound {

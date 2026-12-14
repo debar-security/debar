@@ -74,7 +74,12 @@ fn compiled_image() -> &'static [u8] {
             most_found_at_offsets: 10,
         });
         builder.add_type_magic(MagicTable::Files, 0, PAGE_START, ObjectKind::Html);
-        builder.add_type_magic(MagicTable::Files, 0, DATA_URI_MESSAGE_START, ObjectKind::Mail);
+        builder.add_type_magic(
+            MagicTable::Files,
+            0,
+            DATA_URI_MESSAGE_START,
+            ObjectKind::Mail,
+        );
         describe(&mut builder, ObjectKind::Html, vec![GENERIC, WEB_PAGES]);
         describe(&mut builder, ObjectKind::Mail, vec![GENERIC]);
         describe(&mut builder, ObjectKind::Untyped, vec![GENERIC]);
