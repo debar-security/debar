@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use debar_platform::filesystem::publish_read_only_file;
 use debar_platform::mapped_file::{
     CopyRefusal, DeclaredLength, FilesystemType, HowMapped, MappedFile, MappingError, MappingRules,
-    Placement, SharedFolder, SharedFolderRefusal, vouch_for_a_shared_folder,
+    Overlay, Placement, SharedFolder, SharedFolderRefusal, vouch_for_a_shared_folder,
 };
 
 const MAPPED_IN_PLACE: [(&str, i64); 6] = [
@@ -33,6 +33,7 @@ const COPIED_FIRST: [(&str, i64); 8] = [
 ];
 
 const TMPFS: &str = "/dev/shm";
+const ON_THE_CONTAINERS_OWN_OVERLAY: &str = "/var/tmp";
 const TEBIBYTE: u64 = 1024 * 1024 * 1024 * 1024;
 
 fn scratch_directory(under: &Path, test: &str) -> PathBuf {
@@ -54,6 +55,7 @@ fn rules(copy_directory: &Path) -> MappingRules<'_> {
             prefix_bytes: 8,
             of: length_in_its_first_eight_bytes,
         },
+        overlay: Overlay::Copied,
         shared_folder: SharedFolder::NotDeclared,
     }
 }
@@ -167,6 +169,94 @@ fn an_image_is_mapped_in_place_from_a_local_filesystem_and_otherwise_from_a_priv
     );
 }
 
+const VOUCHED_OVERLAY: &str =
+    "An Image On Overlay Whose Lower Layers The Operator Vouches For Is Mapped In Place";
+
+#[test]
+fn only_overlay_is_mapped_in_place_when_the_operator_vouches_for_its_lower_layers() {
+    let requirement = VOUCHED_OVERLAY;
+    for shared_folder in [
+        SharedFolder::NotDeclared,
+        SharedFolder::WrittenOnlyByItsPublisher,
+    ] {
+        let vouched = FilesystemType(OVERLAY).how_mapped(Overlay::MappedInPlace, shared_folder);
+        assert_eq!(
+            vouched,
+            HowMapped::InPlaceFromAVouchedOverlay,
+            "{requirement}: overlay with image.map-overlay-in-place on"
+        );
+        assert!(
+            vouched.checks_the_owner(),
+            "{requirement}: its owner is still checked"
+        );
+        assert_eq!(
+            FilesystemType(OVERLAY).how_mapped(Overlay::Copied, shared_folder),
+            HowMapped::Copied,
+            "{requirement}: overlay with image.map-overlay-in-place off"
+        );
+        for (name, filesystem) in MAPPED_IN_PLACE {
+            assert_eq!(
+                FilesystemType(filesystem).how_mapped(Overlay::MappedInPlace, shared_folder),
+                HowMapped::InPlace,
+                "{requirement}: {name} with image.map-overlay-in-place on"
+            );
+        }
+        for (name, filesystem) in COPIED_FIRST.iter().skip(1) {
+            assert_eq!(
+                FilesystemType(*filesystem).how_mapped(Overlay::MappedInPlace, shared_folder),
+                FilesystemType(*filesystem).how_mapped(Overlay::Copied, shared_folder),
+                "{requirement}: {name} with image.map-overlay-in-place on"
+            );
+        }
+    }
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "Miri does not support file-backed memory mappings or fstatfs"
+)]
+fn an_image_on_overlay_is_copied_unless_the_operator_vouches_for_its_lower_layers() {
+    let requirement = VOUCHED_OVERLAY;
+    let contents = declaring(3 * 4096 + 17, 3 * 4096 + 17);
+    let on_overlay_directory =
+        scratch_directory(Path::new(ON_THE_CONTAINERS_OWN_OVERLAY), "overlay");
+    let on_overlay = on_overlay_directory.join("image");
+    publish_read_only_file(&on_overlay, &contents).unwrap();
+    let temporary = std::env::temp_dir();
+    let copied_by_default = MappedFile::open(&on_overlay, &rules(&temporary))
+        .unwrap()
+        .placement();
+    let vouched = MappingRules {
+        overlay: Overlay::MappedInPlace,
+        ..rules(&temporary)
+    };
+    let mapped_when_vouched = MappedFile::open(&on_overlay, &vouched).unwrap();
+    let vouched_bytes = mapped_when_vouched.bytes().to_vec();
+    let vouched_placement = mapped_when_vouched.placement();
+    drop(mapped_when_vouched);
+    std::fs::set_permissions(&on_overlay, std::fs::Permissions::from_mode(0o666)).unwrap();
+    let writable_refused = MappedFile::open(&on_overlay, &vouched);
+    std::fs::remove_dir_all(&on_overlay_directory).unwrap();
+    assert!(
+        matches!(writable_refused, Err(MappingError::Writable { .. })),
+        "{requirement}: an image anyone may write is still refused"
+    );
+    assert_eq!(
+        copied_by_default,
+        Placement::PrivateCopy {
+            copied_from: FilesystemType(OVERLAY)
+        },
+        "{requirement}: an image on the container's own overlay is copied with the setting off"
+    );
+    assert_eq!(
+        vouched_placement,
+        Placement::InPlace,
+        "{requirement}: and mapped in place with image.map-overlay-in-place on"
+    );
+    assert_eq!(vouched_bytes, contents, "{requirement}");
+}
+
 #[test]
 #[cfg_attr(
     miri,
@@ -258,7 +348,7 @@ fn an_image_in_a_shared_folder_written_only_by_the_updater_is_mapped_in_place_fr
     let requirement = "An Image In A Shared Folder Written Only By The Updater Is Mapped In Place From A Network Filesystem";
     let declared = SharedFolder::WrittenOnlyByItsPublisher;
     for (name, filesystem) in NETWORK_FILESYSTEMS {
-        let how = FilesystemType(filesystem).how_mapped(declared);
+        let how = FilesystemType(filesystem).how_mapped(Overlay::Copied, declared);
         assert_eq!(
             how,
             HowMapped::InPlaceFromASharedFolder,
@@ -269,18 +359,18 @@ fn an_image_in_a_shared_folder_written_only_by_the_updater_is_mapped_in_place_fr
             "{requirement}: {name}'s owner is not checked"
         );
         assert_eq!(
-            FilesystemType(filesystem).how_mapped(SharedFolder::NotDeclared),
+            FilesystemType(filesystem).how_mapped(Overlay::Copied, SharedFolder::NotDeclared),
             HowMapped::Copied,
             "{requirement}: {name} with the setting off"
         );
     }
     for (name, filesystem) in MAPPED_IN_PLACE {
-        let how = FilesystemType(filesystem).how_mapped(declared);
+        let how = FilesystemType(filesystem).how_mapped(Overlay::Copied, declared);
         assert_eq!(how, HowMapped::InPlace, "{requirement}: {name}");
         assert!(how.checks_the_owner(), "{requirement}: {name}");
     }
     for (name, filesystem) in NEVER_MAPPED_IN_PLACE_FROM_A_SHARED_FOLDER {
-        let how = FilesystemType(filesystem).how_mapped(declared);
+        let how = FilesystemType(filesystem).how_mapped(Overlay::Copied, declared);
         assert_eq!(how, HowMapped::Copied, "{requirement}: {name}");
         assert!(how.checks_the_owner(), "{requirement}: {name}");
     }
@@ -378,6 +468,48 @@ fn an_image_mapped_in_place_moves_to_a_private_copy_that_outlives_the_file_it_ca
         "{requirement}"
     );
     assert_eq!(names_left, 0, "{requirement}: the copy leaves no name");
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "Miri does not support file-backed memory mappings or fstatfs"
+)]
+fn a_shared_folder_declaration_leaves_an_image_on_overlay_to_image_map_overlay_in_place() {
+    let requirement = "An Image In A Shared Folder Written Only By The Updater Is Mapped In Place From A Network Filesystem";
+    let contents = declaring(4096, 4096);
+    let on_overlay_directory = scratch_directory(
+        Path::new(ON_THE_CONTAINERS_OWN_OVERLAY),
+        "declared-on-overlay",
+    );
+    let on_overlay = on_overlay_directory.join("image");
+    publish_read_only_file(&on_overlay, &contents).unwrap();
+    let temporary = std::env::temp_dir();
+    let declared_only = MappingRules {
+        shared_folder: SharedFolder::WrittenOnlyByItsPublisher,
+        ..rules(&temporary)
+    };
+    let both_on = MappingRules {
+        overlay: Overlay::MappedInPlace,
+        ..declared_only
+    };
+    let placed_when_declared_only = MappedFile::open(&on_overlay, &declared_only)
+        .unwrap()
+        .placement();
+    let placed_with_both_on = MappedFile::open(&on_overlay, &both_on).unwrap().placement();
+    std::fs::remove_dir_all(&on_overlay_directory).unwrap();
+    assert_eq!(
+        placed_when_declared_only,
+        Placement::PrivateCopy {
+            copied_from: FilesystemType(OVERLAY)
+        },
+        "{requirement}: overlay is copied first with image.map-overlay-in-place off"
+    );
+    assert_eq!(
+        placed_with_both_on,
+        Placement::InPlace,
+        "{requirement}: overlay is mapped in place with image.map-overlay-in-place on"
+    );
 }
 
 #[test]

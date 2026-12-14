@@ -8,7 +8,8 @@ use std::process::{Command, ExitCode};
 use std::time::Duration;
 
 use debar_platform::mapped_file::{
-    CopyRefusal, DeclaredLength, MappedFile, MappingError, MappingPlace, MappingRules, SharedFolder,
+    CopyRefusal, DeclaredLength, MappedFile, MappingError, MappingPlace, MappingRules, Overlay,
+    SharedFolder,
 };
 use debar_platform::process::{
     ScannerReach, close_the_inherited_descriptors, confine_this_process, confine_this_scanner,
@@ -550,6 +551,7 @@ fn copied_while_confined(image: &Path, copies: &Path) -> String {
             prefix_bytes: 0,
             of: |_| None,
         },
+        overlay: Overlay::Copied,
         shared_folder: SharedFolder::NotDeclared,
     };
     match MappedFile::open_copied(image, &rules) {
