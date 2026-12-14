@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use debar_matching::WorkMeter;
-use debar_platform::input::{InputError, ObjectBytes};
+use debar_platform::input::{FileChange, InputError, ObjectBytes};
 
 use crate::context::ModuleContext;
 use crate::held_bytes::{HeldBytes, Pieces};
@@ -145,11 +145,8 @@ impl<'o> Extraction<'_, 'o> {
                 let mut kept = None;
                 if let Some(layout) = layout {
                     let whole = match held.take() {
-                        Some(pieces) => Some(pieces.into_contiguous()),
-                        None if length <= context.room_to_produce() => {
-                            Some(held_decoding(&window, through_filters)?)
-                        }
-                        None => None,
+                        Some(pieces) => contiguous_within_the_room(pieces, context),
+                        None => decoded_within_the_room(&window, through_filters, length, context)?,
                     };
                     kept = whole
                         .and_then(|bytes| context.hold(bytes).ok())
@@ -424,14 +421,25 @@ fn dumped(object: &PdfObject) -> bool {
     !marks.has(Mark::Image) || marks.has(Mark::Dct)
 }
 
-fn held_decoding(
+fn contiguous_within_the_room(pieces: Pieces, context: &ModuleContext) -> Option<Vec<u8>> {
+    let pieces_and_their_copy = pieces.capacity().saturating_add(pieces.length());
+    let _charged_while_copied = context.charge(pieces_and_their_copy)?;
+    Some(pieces.into_contiguous())
+}
+
+fn decoded_within_the_room(
     window: &StreamWindow<'_>,
     filters: &[crate::pdf::objects::Filter],
-) -> Result<Vec<u8>, InputError> {
+    length: u64,
+    context: &ModuleContext,
+) -> Result<Option<Vec<u8>>, InputError> {
+    let Some(_charged_while_decoded) = context.charge(length) else {
+        return Ok(None);
+    };
     let mut decoding = window.decoding(filters, Reading::Again);
-    let mut bytes = Vec::new();
+    let mut bytes = Vec::with_capacity(usize::try_from(length).unwrap_or(0));
     while decoding.pull(&mut bytes)? {}
-    Ok(bytes)
+    Ok(Some(bytes))
 }
 
 fn page_text_read_again(text: Object<'_>, offset: u64, length: u64) -> PageText<'_> {
@@ -531,12 +539,13 @@ fn kept_from_a_reading_again(
     context: &mut ModuleContext,
 ) -> Result<Kept, ModuleError> {
     let (part, length) = pulled_into_the_store(source, context)?;
-    if length < measured_length {
-        return Err(ModuleError::Input(InputError::BeyondTheEnd {
-            offset: length,
-            wanted: measured_length.saturating_sub(length),
-            length,
-        }));
+    if length != measured_length {
+        return Err(ModuleError::Input(InputError::ChangedWhileScanned(
+            FileChange::ProducedAgainAtAnotherLength {
+                measured: measured_length,
+                produced_again: length,
+            },
+        )));
     }
     Ok(admitted(part, length, context))
 }

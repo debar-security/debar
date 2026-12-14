@@ -119,6 +119,13 @@ impl fmt::Display for InputError {
                 formatter,
                 "the scanned file changed while it was scanned: the {length} bytes of a part regenerated from it, read again, differ from when they were scanned"
             ),
+            Self::ChangedWhileScanned(FileChange::ProducedAgainAtAnotherLength {
+                measured,
+                produced_again,
+            }) => write!(
+                formatter,
+                "the scanned file changed while it was scanned: a part produced from it was {measured} bytes when first read and {produced_again} bytes when produced again"
+            ),
             Self::StateUnreadable { reason } => write!(
                 formatter,
                 "cannot read the scanned file's state to check that it is unchanged: {reason}"
@@ -159,6 +166,10 @@ pub enum FileChange {
     ContentDiffers {
         offset: Option<u64>,
         length: u64,
+    },
+    ProducedAgainAtAnotherLength {
+        measured: u64,
+        produced_again: u64,
     },
 }
 

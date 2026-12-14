@@ -8,12 +8,12 @@ use std::rc::Rc;
 use cap::Cap;
 use debar_formats::{
     ByteStore, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA, DecoderHistoryHeld,
-    FormatModule, ModuleContext, ModuleOutput, Object, PDF_DOCUMENTS, PartBytes, ProducedBytesHeld,
-    Production, Room, StoreError, StoreFault,
+    FormatModule, ModuleContext, ModuleError, ModuleOutput, Object, PDF_DOCUMENTS, PartBytes,
+    ProducedBytesHeld, Production, Room, StoreError, StoreFault,
 };
 use debar_image::ObjectKind;
 use debar_matching::WorkMeter;
-use debar_platform::input::{InputError, ObjectBytes};
+use debar_platform::input::{FileChange, InputError, ObjectBytes};
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
 
@@ -417,60 +417,97 @@ impl ObjectBytes for ChangedBeforeItIsReadAgain {
     }
 }
 
-fn pdf_of_one_stored_flate_stream(decoded: &[u8]) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+fn pdf_of_one_stored_flate_stream_in_a_window_of(
+    decoded_bytes: usize,
+    window: usize,
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let decoded: Vec<u8> = (0..decoded_bytes)
+        .map(|at| u8::try_from(at % 251).unwrap_or(0))
+        .collect();
     let mut encoder = ZlibEncoder::new(Vec::new(), Compression::none());
-    encoder.write_all(decoded)?;
-    let data = encoder.finish()?;
+    encoder.write_all(&decoded)?;
+    let mut data = encoder.finish()?;
+    if data.len() > window {
+        return Err("the stream fits its window".into());
+    }
+    data.resize(window, b' ');
     let mut document = b"%PDF-1.4\n".to_vec();
     write!(
         &mut WriteBytes(&mut document),
-        "1 0 obj\n<< /Filter /FlateDecode /Length {} >>\nstream\n",
-        data.len()
+        "1 0 obj\n<< /Filter /FlateDecode /Length {window:08} >>\nstream\n"
     )?;
     document.extend_from_slice(&data);
     document.extend_from_slice(b"\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n");
     Ok(document)
 }
 
-#[test]
-fn a_stream_decoding_shorter_when_read_again_fails_and_is_never_kept_cut_short() -> Outcome {
-    const DECODED_BYTES: usize = 256 * KIBIBYTE;
-    let decoded: Vec<u8> = (0..DECODED_BYTES)
-        .map(|at| u8::try_from(at % 251).unwrap_or(0))
-        .collect();
-    let first = pdf_of_one_stored_flate_stream(&decoded)?;
-    let mut again = first.clone();
-    let damaged = again
-        .get_mut(100 * KIBIBYTE..180 * KIBIBYTE)
-        .ok_or("the document reaches past the damage")?;
-    damaged.fill(0xFF);
+fn failure_of_a_stream_produced_again_at_another_length(
+    first_bytes: usize,
+    again_bytes: usize,
+) -> Result<Option<ModuleError>, Box<dyn std::error::Error>> {
+    let window = first_bytes.max(again_bytes).saturating_add(KIBIBYTE);
+    let first = pdf_of_one_stored_flate_stream_in_a_window_of(first_bytes, window)?;
+    let again = pdf_of_one_stored_flate_stream_in_a_window_of(again_bytes, window)?;
     let document = ChangedBeforeItIsReadAgain { first, again };
     let held = ProducedBytesHeld::default();
     let object = Object::borrowed(&document, WorkMeter::unlimited());
     let mut parts = PDF_DOCUMENTS.open(object, &mut context(0, &held))?;
-    let mut failed = false;
     loop {
         let output = match parts.next(&mut context(0, &held)) {
             Ok(Some(output)) => output,
-            Ok(None) => break,
-            Err(_) => {
-                failed = true;
-                break;
-            }
+            Ok(None) => return Ok(None),
+            Err(failure) => return Ok(Some(failure)),
         };
         if let ModuleOutput::Part(part) = output
             && let PartBytes::Kept(bytes) = part.bytes
         {
             assert_eq!(
                 bytes.length(),
-                u64::try_from(DECODED_BYTES)?,
-                "a kept stream is the whole decoded stream"
+                u64::try_from(first_bytes)?,
+                "a kept stream is the stream as first measured"
             );
         }
     }
-    assert!(
-        failed,
-        "a stream that decodes shorter when read again fails the module"
+}
+
+fn produced_again_at_another_length(measured: usize, produced_again: usize) -> Option<FileChange> {
+    Some(FileChange::ProducedAgainAtAnotherLength {
+        measured: u64::try_from(measured).ok()?,
+        produced_again: u64::try_from(produced_again).ok()?,
+    })
+}
+
+fn file_change(failure: Option<&ModuleError>) -> Option<FileChange> {
+    match failure {
+        Some(ModuleError::Input(InputError::ChangedWhileScanned(change))) => Some(*change),
+        _ => None,
+    }
+}
+
+#[test]
+fn a_stream_decoding_shorter_when_read_again_fails_as_a_length_change() -> Outcome {
+    const MEASURED: usize = 256 * KIBIBYTE;
+    const PRODUCED_AGAIN: usize = 192 * KIBIBYTE;
+
+    let failure = failure_of_a_stream_produced_again_at_another_length(MEASURED, PRODUCED_AGAIN)?;
+
+    assert_eq!(
+        file_change(failure.as_ref()),
+        produced_again_at_another_length(MEASURED, PRODUCED_AGAIN)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_stream_decoding_longer_when_read_again_fails_as_a_length_change() -> Outcome {
+    const MEASURED: usize = 192 * KIBIBYTE;
+    const PRODUCED_AGAIN: usize = 256 * KIBIBYTE;
+
+    let failure = failure_of_a_stream_produced_again_at_another_length(MEASURED, PRODUCED_AGAIN)?;
+
+    assert_eq!(
+        file_change(failure.as_ref()),
+        produced_again_at_another_length(MEASURED, PRODUCED_AGAIN)
     );
     Ok(())
 }
@@ -513,14 +550,14 @@ fn scripts_gathered_shorter_when_read_again_fail_and_are_never_kept_cut_short() 
     let held = ProducedBytesHeld::default();
     let object = Object::borrowed(&document, WorkMeter::unlimited());
     let mut parts = PDF_DOCUMENTS.open(object, &mut context(0, &held))?;
-    let mut failed = false;
+    let mut failure = None;
     let mut kept = Vec::new();
     loop {
         let output = match parts.next(&mut context(0, &held)) {
             Ok(Some(output)) => output,
             Ok(None) => break,
-            Err(_) => {
-                failed = true;
+            Err(stopped) => {
+                failure = Some(stopped);
                 break;
             }
         };
@@ -536,8 +573,99 @@ fn scripts_gathered_shorter_when_read_again_fail_and_are_never_kept_cut_short() 
         "no script is kept cut short: {kept:?}"
     );
     assert!(
-        failed,
-        "scripts that gather shorter when read again fail the module"
+        matches!(
+            file_change(failure.as_ref()),
+            Some(FileChange::ProducedAgainAtAnotherLength { measured, produced_again })
+                if produced_again < measured
+        ),
+        "scripts that gather shorter when read again fail as a length change"
     );
     Ok(())
+}
+
+struct Counted;
+
+struct CountedBytes(u64);
+
+impl ByteStore for Counted {
+    fn produce(&self) -> Result<Box<dyn Production>, StoreError> {
+        Ok(Box::new(CountedBytes(0)))
+    }
+
+    fn memory_it_can_give_back(&self) -> u64 {
+        0
+    }
+
+    fn give_back_memory(&self, _bytes: u64) {}
+}
+
+impl Production for CountedBytes {
+    fn write(&mut self, bytes: &[u8]) -> Result<(), StoreError> {
+        self.0 = self.0.saturating_add(bytes.length());
+        Ok(())
+    }
+
+    fn length(&self) -> u64 {
+        self.0
+    }
+
+    fn kept_whole(&self) -> Result<(), &StoreFault> {
+        Ok(())
+    }
+
+    fn finished(self: Box<Self>) -> Rc<dyn ObjectBytes> {
+        Rc::new(Kept(Vec::new()))
+    }
+}
+
+#[test]
+fn an_object_stream_held_whole_never_takes_more_than_the_produced_bytes_room() -> Outcome {
+    let room = MEBIBYTE + MEBIBYTE / 2;
+    let document = pdf_of_one_object_stream_built_in_pieces(MEBIBYTE)?;
+    let held = ProducedBytesHeld::default();
+    let counted = |held| {
+        context(u64::try_from(room).unwrap_or(u64::MAX), held).keeping_produced_bytes_in(&Counted)
+    };
+    let object = Object::held(document, WorkMeter::unlimited());
+    let before = ALLOCATOR.allocated();
+    let mut parts = PDF_DOCUMENTS.open(object, &mut counted(&held))?;
+    while parts.next(&mut counted(&held))?.is_some() {}
+    drop(parts);
+
+    let most = ALLOCATOR.max_allocated().saturating_sub(before);
+    assert!(
+        most <= room.saturating_add(WORKING_STATE_BYTES),
+        "{most} bytes allocated at once holding an object stream in a room of {room}"
+    );
+    Ok(())
+}
+
+fn pdf_of_one_object_stream_built_in_pieces(
+    script_bytes: usize,
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let header = "1000 0 ";
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
+    encoder.write_all(header.as_bytes())?;
+    encoder.write_all(b"<< /S /JavaScript /JS (")?;
+    let opening = b"var script0000 = '";
+    encoder.write_all(opening)?;
+    let blanks = [b' '; KIBIBYTE];
+    let mut left = script_bytes.saturating_sub(opening.len());
+    while left > 0 {
+        let now = left.min(blanks.len());
+        encoder.write_all(blanks.get(..now).unwrap_or_default())?;
+        left = left.saturating_sub(now);
+    }
+    encoder.write_all(b"';) >>\n")?;
+    let data = encoder.finish()?;
+    let mut document = b"%PDF-1.5\n".to_vec();
+    write!(
+        &mut WriteBytes(&mut document),
+        "1 0 obj\n<< /Type/ObjStm /N 1 /First {} /Filter [/FlateDecode] /Length {}>>\nstream\n",
+        header.len(),
+        data.len()
+    )?;
+    document.extend_from_slice(&data);
+    document.extend_from_slice(b"\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n");
+    Ok(document)
 }
