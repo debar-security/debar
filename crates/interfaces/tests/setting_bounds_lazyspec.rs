@@ -6202,6 +6202,50 @@ fn seven_zip_with_one_x86_filtered_file(contents: &[u8]) -> Vec<u8> {
     seven_zip_of(&packed, &header)
 }
 
+#[test]
+fn a_7z_folder_whose_history_reaches_past_its_last_file_is_still_checked_against_its_crc() {
+    let image = archives_image();
+    let image = Image::open(&image).unwrap();
+    let contents = member_contents();
+    let near_tail: Vec<u8> = (0..4096)
+        .flat_map(|line| format!("line {line} after the last file\n").into_bytes())
+        .collect();
+    let far_tail = repeated_far_apart(FAR_APART);
+    let outcome = |tail: &[u8], damaged: bool| {
+        let whole = [contents.as_slice(), tail].concat();
+        let mut check = crc32(&whole);
+        if damaged {
+            check[0] ^= 0xff;
+        }
+        let archive = seven_zip_with_one_file_of_a_checked_folder(
+            &lzma2_packed(&whole),
+            &[0x21, 0x21, 0x01, SEVEN_ZIP_LZMA2_DICTIONARY_PROPERTY],
+            &CheckedFolder {
+                declared: whole.len(),
+                check,
+                listed: contents.len(),
+            },
+        );
+        let report = scan(&image, &Held(&archive), &settings(&[]), &mut Unobserved);
+        let mut limits: Vec<Limit> = report.limits.iter().map(|reached| reached.limit).collect();
+        limits.sort_unstable_by_key(|limit| format!("{limit:?}"));
+        limits.dedup();
+        let names: Vec<String> = report
+            .reported
+            .into_iter()
+            .map(|reported| reported.name)
+            .collect();
+        (report.verdict, names, limits)
+    };
+    for damaged in [false, true] {
+        assert_eq!(
+            outcome(&far_tail, damaged),
+            outcome(&near_tail, damaged),
+            "damaged {damaged}: a tail referring back past the last file is checked as a near one is"
+        );
+    }
+}
+
 fn checked_folders_ending_past(contents: &[u8]) -> [Vec<u8>; 2] {
     const UNLISTED_TAIL_LINES: usize = 4096;
     const DECLARED_BY_THE_UNSUPPORTED_FOLDER: usize = 512 * 1024 * 1024;

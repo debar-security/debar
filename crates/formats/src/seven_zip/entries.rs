@@ -14,7 +14,7 @@ use crate::module::{
     ContainerEntry, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource,
 };
 use crate::object::Object;
-use crate::pulled::Reading;
+use crate::pulled::{Pull as _, Reading};
 use crate::seven_zip::folder::Decoding;
 use crate::seven_zip::folder_bytes::{Ending, FolderBytes, FolderSource, packs_from};
 use crate::seven_zip::opening::{Archive, LARGEST_ALLOCATION, Opened, opened};
@@ -475,6 +475,11 @@ fn decoded_whole(
     else {
         return Ok(None);
     };
+    let pass = if pass.ending == Ending::HistoryOutgrown && !pass.cut_by_the_history {
+        checked_with_its_history_in_memory(object, source, pass)?
+    } else {
+        pass
+    };
     let settled = match (pass.ending, opening) {
         (Ending::Whole, Opening::Decoded) => {
             if pass.ended_short {
@@ -512,6 +517,32 @@ fn decoded_whole(
         }
     };
     Ok(Some(settled))
+}
+
+fn checked_with_its_history_in_memory(
+    object: &Object<'_>,
+    source: FolderSource,
+    kept_pass: Pass,
+) -> Result<Pass, ModuleError> {
+    let mut bytes = FolderBytes::new(object.clone(), source.held_in_memory(), Reading::Again)?;
+    let mut crc = Crc::new();
+    let mut fresh = Vec::new();
+    while bytes.pull(&mut fresh)? {
+        crc.update(&fresh);
+        fresh.clear();
+        if let Some(zeros) = bytes.only_zeros_left() {
+            crc.combine(&crc_of_zeros(zeros));
+            break;
+        }
+    }
+    Ok(Pass {
+        ending: bytes.ending(),
+        cut_by_the_history: bytes.ending() == Ending::HistoryOutgrown
+            || bytes.failed_then_cut_by_the_history(),
+        ended_short: bytes.ended_short(),
+        check: crc.sum(),
+        ..kept_pass
+    })
 }
 
 fn end_of_the_last(members: &[Member]) -> u64 {
