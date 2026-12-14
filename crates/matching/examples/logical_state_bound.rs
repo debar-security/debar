@@ -10,7 +10,7 @@ use debar_matching::{DEFAULT_SECOND_PASS_PROGRAMS, largest_armed_search_bytes};
 use debar_platform::command_line::{arguments, environment_variables};
 use debar_platform::mapped_file::{
     DEFAULT_COPY_DIRECTORY, DEFAULT_LARGEST_COPIED, DeclaredLength, MappedFile, MappingRules,
-    SharedFolder,
+    Overlay, SharedFolder,
 };
 
 const BITS_PER_BYTE: u64 = 8;
@@ -73,6 +73,7 @@ fn bound(path: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
                 prefix_bytes: DECLARED_LENGTH_PREFIX_BYTES,
                 of: declared_image_length,
             },
+            overlay: Overlay::Copied,
             shared_folder: SharedFolder::NotDeclared,
         },
     )?;

@@ -11,7 +11,7 @@ use debar_matching::UnwantedCategories;
 use debar_platform::filesystem::{
     BoundedReadError, free_bytes_for_this_user, read_file_of_at_most,
 };
-use debar_platform::mapped_file::{DeclaredLength, MappingRules, SharedFolder};
+use debar_platform::mapped_file::{DeclaredLength, MappingRules, Overlay, SharedFolder};
 use debar_platform::spill::STEP_BYTES;
 use debar_platform::threads::{ThreadCount, cores_available};
 use debar_scan::{
@@ -49,6 +49,7 @@ pub struct CommandSettings {
     pub spill_directory: PathBuf,
     pub image_copy_directory: PathBuf,
     pub image_largest_copied: u64,
+    pub image_overlay: Overlay,
     pub image_check_interval: Option<Duration>,
     pub shared_image_folder: SharedFolder,
     pub confinement_required: bool,
@@ -69,6 +70,7 @@ impl CommandSettings {
             copy_directory: &self.image_copy_directory,
             largest_copied: self.image_largest_copied,
             declared_length: IMAGE_DECLARED_LENGTH,
+            overlay: self.image_overlay,
             shared_folder: self.shared_image_folder,
         }
     }
@@ -94,6 +96,9 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
                 command.image_largest_copied = largest;
             }
         }
+        (SettingId::ImageMapOverlayInPlace, Value::Switch(on)) => {
+            command.image_overlay = overlay_as_vouched(on);
+        }
         (SettingId::ImageCheckInterval, Value::Amount(amount)) => {
             command.image_check_interval = amount.limit().map(Duration::from_millis);
         }
@@ -112,6 +117,7 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | SettingId::SpillMode
             | SettingId::ImageCopyDirectory
             | SettingId::ImageLargestCopied
+            | SettingId::ImageMapOverlayInPlace
             | SettingId::ImageCheckInterval
             | SettingId::SharedImageFolder
             | SettingId::ConfinementRequired,
@@ -199,6 +205,14 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | SettingId::ProgramProofDatabaseSteps,
             _,
         ) => {}
+    }
+}
+
+fn overlay_as_vouched(vouched: bool) -> Overlay {
+    if vouched {
+        Overlay::MappedInPlace
+    } else {
+        Overlay::Copied
     }
 }
 
@@ -296,6 +310,7 @@ fn apply_to_mirrors(id: SettingId, value: Value, mirrors: &mut MirrorSettings) {
             | SettingId::ConfinementRequired
             | SettingId::ImageCopyDirectory
             | SettingId::ImageLargestCopied
+            | SettingId::ImageMapOverlayInPlace
             | SettingId::CertificateTrustTime
             | SettingId::SignatureTrust
             | SettingId::CertificateValidityTime
@@ -427,6 +442,7 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
             | SettingId::SpillMode
             | SettingId::ImageCopyDirectory
             | SettingId::ImageLargestCopied
+            | SettingId::ImageMapOverlayInPlace
             | SettingId::ImageCheckInterval
             | SettingId::Mirrors
             | SettingId::Proxy
@@ -987,6 +1003,7 @@ impl EffectiveSettings {
             spill_directory: PathBuf::from(DEFAULT_SPILL_DIRECTORY),
             image_copy_directory: PathBuf::from(DEFAULT_IMAGE_COPY_DIRECTORY),
             image_largest_copied: DEFAULT_LARGEST_IMAGE_COPIED,
+            image_overlay: Overlay::Copied,
             image_check_interval: Some(Duration::from_millis(
                 DEFAULT_IMAGE_CHECK_INTERVAL_MILLISECONDS,
             )),
@@ -1375,6 +1392,7 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | SettingId::ConfinementRequired
             | SettingId::ImageCopyDirectory
             | SettingId::ImageLargestCopied
+            | SettingId::ImageMapOverlayInPlace
             | SettingId::ImageCheckInterval
             | SettingId::SharedImageFolder,
             _,
