@@ -66,6 +66,33 @@ impl DecoderHistory {
         Self::within(&DecoderHistoryHeld::default(), u64::MAX, length)
     }
 
+    pub(crate) fn counted_within(
+        &mut self,
+        held: &DecoderHistoryHeld,
+        largest: u64,
+    ) -> Result<(), Limit> {
+        let wanted = u64::try_from(self.length).map_err(|_| Limit::LargestDecoderHistory)?;
+        if held.bytes().saturating_add(wanted) > largest {
+            return Err(Limit::LargestDecoderHistory);
+        }
+        self.charged_to(held.charged(wanted));
+        Ok(())
+    }
+
+    pub(crate) fn counted_alone(&mut self) {
+        let wanted = u64::try_from(self.length).unwrap_or(u64::MAX);
+        self.charged_to(DecoderHistoryHeld::default().charged(wanted));
+    }
+
+    fn charged_to(&mut self, charged: HistoryCharged) {
+        let written = std::mem::take(&mut self.written);
+        *self = Self {
+            written,
+            length: self.length,
+            _charged: charged,
+        };
+    }
+
     pub const fn len(&self) -> usize {
         self.length
     }

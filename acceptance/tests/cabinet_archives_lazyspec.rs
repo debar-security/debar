@@ -1003,7 +1003,7 @@ fn a_cab_files_lzx_folders_are_kept_together_within_limits_solid_blocks_kept() {
         "A CAB File's LZX Folders Are Kept Together Within limits.solid-blocks-kept";
     let (directory, compiled) = databases("cab-solid-blocks", "");
     let inner_file = text_of_length("a file of the nested cabinet", 3000);
-    let sibling = noise(41, 40 * 1024);
+    let sibling = noise(41, 1000);
     let inner = cabinet(&[Folder::of(
         Compression::lzx(17, LzxBlocks::Verbatim),
         vec![File::new("inner.txt", &inner_file)],
@@ -1036,11 +1036,12 @@ fn a_cab_files_lzx_folders_are_kept_together_within_limits_solid_blocks_kept() {
             .any(|line| line["sight"] == "matched" && line["length"] == json!(inner_file.len()))
     };
 
-    let not_beside_the_enclosing_folder = seen(outer_folder);
+    let kept_beside_the_nested_folder = inner.len() + inner_file.len();
+    let not_beside_the_enclosing_folder = seen(kept_beside_the_nested_folder - 1);
     assert_eq!(
         report_of(&not_beside_the_enclosing_folder),
         (json!("NotWhollyScanned"), json!(["LargestSolidBlocks"])),
-        "{REQUIREMENT}: the nested folder fits alone but not beside the enclosing one"
+        "{REQUIREMENT}: the nested folder fits alone but not beside what the enclosing one kept"
     );
     assert!(
         !inner_scanned(&not_beside_the_enclosing_folder),
@@ -1048,7 +1049,7 @@ fn a_cab_files_lzx_folders_are_kept_together_within_limits_solid_blocks_kept() {
     );
     assert_holds_its_own_bytes(&not_beside_the_enclosing_folder, &sibling, REQUIREMENT);
 
-    let together = seen(outer_folder + inner_file.len());
+    let together = seen(kept_beside_the_nested_folder);
     assert_eq!(
         report_of(&together),
         (json!("NothingFound"), json!([])),
@@ -1078,6 +1079,76 @@ fn a_cab_files_lzx_folders_are_kept_together_within_limits_solid_blocks_kept() {
     );
     a_far_declared_file_reserves_only_what_is_decoded(&directory, &compiled, REQUIREMENT);
     a_file_kept_whole_before_the_setting_is_scanned(&directory, &compiled, REQUIREMENT);
+    a_file_is_scanned_before_its_folder_is_decoded_past_it(&directory, &compiled, REQUIREMENT);
+    a_folder_whose_history_is_not_held_between_its_files_is_decoded_again(
+        &directory,
+        &compiled,
+        REQUIREMENT,
+    );
+}
+
+fn a_folder_whose_history_is_not_held_between_its_files_is_decoded_again(
+    directory: &Path,
+    compiled: &CompiledImage,
+    requirement: &str,
+) {
+    let first = noise(59, 40_000);
+    let second = [
+        &first[..2_000],
+        b"MEMBERBODY".as_slice(),
+        &first[20_000..22_000],
+    ]
+    .concat();
+    let archive = cabinet(&[Folder::of(
+        Compression::lzx(17, LzxBlocks::Verbatim),
+        vec![File::new("a.txt", &first), File::new("b.txt", &second)],
+    )])
+    .unwrap();
+    let input = directory.join("history-not-held.cab");
+    write_file(&input, &archive).unwrap();
+    let lines = seen_by_signatures_with(&compiled.image, &input, &["--memory.decoder=0B"]).unwrap();
+    let [.., report, _ending] = lines.as_slice() else {
+        panic!("{requirement}: the scan printed no report");
+    };
+    assert_eq!(
+        (&report["verdict"], &report["limits"]),
+        (&json!("StrongIndicator"), &json!([])),
+        "{requirement}: with no history held between its files: {report}"
+    );
+    assert_holds_its_own_bytes(&lines, &second, requirement);
+    assert_holds_its_own_bytes(&lines, &first, requirement);
+}
+
+fn a_file_is_scanned_before_its_folder_is_decoded_past_it(
+    directory: &Path,
+    compiled: &CompiledImage,
+    requirement: &str,
+) {
+    const LATER_FILE_BYTES: usize = 32 * 1024 * 1024;
+    let first = text_holding(b"MEMBERBODY", "the file scanned first", 3);
+    let later = vec![0u8; LATER_FILE_BYTES];
+    let archive = cabinet(&[Folder::of(
+        Compression::lzx(21, LzxBlocks::Uncompressed),
+        vec![File::new("a.txt", &first), File::new("b.bin", &later)],
+    )])
+    .unwrap();
+    let input = directory.join("scanned-before-decoded-past.cab");
+    write_file(&input, &archive).unwrap();
+    let lines =
+        seen_by_signatures_with(&compiled.image, &input, &["--limits.scan-time=1ms"]).unwrap();
+    let [.., report, _ending] = lines.as_slice() else {
+        panic!("{requirement}: the scan printed no report");
+    };
+    assert!(
+        report["reported"]
+            .as_array()
+            .is_some_and(|reported| reported.contains(&json!(MEMBER)))
+            && report["limits"]
+                .as_array()
+                .is_some_and(|limits| limits.contains(&json!("ScanTime"))),
+        "{requirement}: a file is scanned, and its detection reported, before the later file \
+         whose decoding spends the scan time: {report}"
+    );
 }
 
 fn scanned_of_length(lines: &[Value], length: usize) -> bool {

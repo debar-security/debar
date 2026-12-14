@@ -484,6 +484,10 @@ impl<'s> ModuleContext<'s> {
         )
     }
 
+    pub(crate) fn count_history(&self, history: &mut DecoderHistory) -> Result<(), Limit> {
+        history.counted_within(&self.decoder_history_held, self.largest_decoder_history)
+    }
+
     pub fn hold(&self, bytes: Vec<u8>) -> Result<HeldBytes, Vec<u8>> {
         if !self.room_made_for(ObjectBytes::length(bytes.as_slice())) {
             return Err(bytes);

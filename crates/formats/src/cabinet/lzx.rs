@@ -178,6 +178,10 @@ impl<'o> LzxFrames<'o> {
         }
     }
 
+    pub const fn history_mut(&mut self) -> &mut DecoderHistory {
+        &mut self.window
+    }
+
     fn decoded_frame(&mut self) -> Step<usize> {
         if !self.header_read {
             if self.bits(1)? == 1 {

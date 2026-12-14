@@ -55,14 +55,16 @@ What a scan finds inside a Microsoft Cabinet (CAB) archive, and how each entry i
 
 ## A CAB File's LZX Folders Are Kept Together Within limits.solid-blocks-kept
 
-- An LZX folder is decoded once, to the end of the last of its files that can be scanned, and its files are read from what it decoded.
+- An LZX folder is decoded as far as each of its files needs when the walk reaches that file, so a file is scanned before anything after it in its folder is decoded.
+- What a folder decoded is kept, and its files are read from it, so each byte is decoded once while the folder's history is held between its files.
+- An LZX folder whose history does not fit `memory.decoder` between its files is decoded again from its start, as far as it had reached, when its next file needs more.
 - A folder is kept only as far as its decoded bytes, with those of the folders the scan keeps at that moment at every depth, fit within `limits.solid-blocks-kept`.
 - Its files kept whole are scanned; a file past what was kept is not, `solid-blocks-kept` is named among the limits reached, and the scan is not wholly scanned.
 - A file of an enclosing folder listed after a nested cabinet whose folder was refused still holds its own bytes.
 
 ## The MSZIP Histories Of A CAB's Folders Are Held Together Within memory.decoder
 
-- An MSZIP folder's 32 KiB history counts against `memory.decoder` while the folder is decoded, together with every other such history held at that moment, at every depth; an LZX folder's history does not.
+- An MSZIP folder's 32 KiB history counts against `memory.decoder` while the folder is decoded, together with every other such history held at that moment, at every depth; an LZX folder's history counts only while the walk is between its files.
 - A folder whose history does not fit what remains has none of its files scanned; `decoder` is named among the limits reached, and the scan is not wholly scanned.
 - A file of an enclosing folder listed after a nested cabinet whose folder was refused still holds its own bytes.
 - `memory.produced-bytes` does not change which folders are decoded.

@@ -133,6 +133,10 @@ impl<F: FolderFrames> DecodedFolder<F> {
         self.frames.read_up_to()
     }
 
+    pub const fn frames_mut(&mut self) -> &mut F {
+        &mut self.frames
+    }
+
     pub fn repaired(&self) -> bool {
         self.frames.repaired()
     }
