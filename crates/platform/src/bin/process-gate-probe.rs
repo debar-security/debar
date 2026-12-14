@@ -8,7 +8,7 @@ use std::process::{Command, ExitCode};
 use std::time::Duration;
 
 use debar_platform::mapped_file::{
-    CopyRefusal, DeclaredLength, MappedFile, MappingError, MappingRules, SharedFolder,
+    CopyRefusal, DeclaredLength, MappedFile, MappingError, MappingPlace, MappingRules, SharedFolder,
 };
 use debar_platform::process::{
     ScannerReach, close_the_inherited_descriptors, confine_this_process, confine_this_scanner,
@@ -166,7 +166,15 @@ fn confinement_probe(words: &[&str]) -> Result<ExitCode, ProbeError> {
             Path::new(tree),
             Path::new(outside),
         ),
+        [
+            "confined-scanner-after-its-image-directory-moved",
+            image,
+            moved,
+        ] => confined_after_the_image_directory_moved(Path::new(image), Path::new(moved)),
         ["spill-after-confining", directory] => spill_after_confining(Path::new(directory)),
+        ["confined-as-a-scanner-after-a-compile", directory] => {
+            confined_as_a_scanner_after_a_compile(Path::new(directory))
+        }
         ["close-with-a-descriptor-open", file] => {
             report("started");
             let held = std::fs::File::open(file).map_err(setup("open a file"))?;
@@ -263,8 +271,10 @@ fn confined_scanner(
     let private = Spill::in_directory(spill, NonZeroUsize::MIN)
         .make_the_private_directory()
         .map_err(setup("make the private spill directory"))?;
+    let image_place =
+        MappingPlace::hold(&image.join("image")).map_err(setup("hold the image's place"))?;
     let confinement = confine_this_scanner(&ScannerReach {
-        image_directory: image,
+        image_place: &image_place,
         private_spill_directory: Some(&private),
         named: &named,
         inherited: &inherited,
@@ -329,6 +339,11 @@ fn confined_scanner(
     attempt("read outside", std::fs::read(outside))?;
     attempt("write outside", written_into(outside))?;
     attempt(
+        "read where a link to outside points",
+        std::fs::read_link(beside(outside)),
+    )?;
+    attempt("inspect outside", std::fs::symlink_metadata(outside))?;
+    attempt(
         "make a file beside the path named",
         std::fs::File::create_new(beside(&named)),
     )?;
@@ -389,8 +404,10 @@ fn confined_over_the_spill(
     let private = Spill::in_directory(spill, NonZeroUsize::MIN)
         .make_the_private_directory()
         .map_err(setup("make the private spill directory"))?;
+    let image_place =
+        MappingPlace::hold(&image.join("image")).map_err(setup("hold the image's place"))?;
     let confinement = confine_this_scanner(&ScannerReach {
-        image_directory: image,
+        image_place: &image_place,
         private_spill_directory: Some(&private),
         named: &named,
         inherited: &inherited,
@@ -440,6 +457,39 @@ fn confined_over_the_spill(
 }
 
 const IN_THE_TREE: &str = "scanned";
+const PUT_IN_ITS_PLACE: &str = "put-in-its-place";
+
+fn confined_after_the_image_directory_moved(
+    image: &Path,
+    moved: &Path,
+) -> Result<ExitCode, ProbeError> {
+    let inherited =
+        close_the_inherited_descriptors(&[]).map_err(setup("close the inherited descriptors"))?;
+    let place =
+        MappingPlace::hold(&image.join("image")).map_err(setup("hold the image's place"))?;
+    std::fs::rename(image, moved).map_err(setup("move the image's directory"))?;
+    std::fs::create_dir(image).map_err(setup("put another directory in its place"))?;
+    std::fs::write(image.join(PUT_IN_ITS_PLACE), b"not the image's")
+        .map_err(setup("write a file in the directory put in its place"))?;
+    let confinement = confine_this_scanner(&ScannerReach {
+        image_place: &place,
+        private_spill_directory: None,
+        named: &[],
+        inherited: &inherited,
+        confinement_required: true,
+    })
+    .map_err(setup("confine this scanner"))?;
+    report(&format!("confinement {confinement:?}"));
+    attempt(
+        "read the image where its directory moved",
+        std::fs::read(moved.join("image")),
+    )?;
+    attempt(
+        "read what was put in its directory's place",
+        std::fs::read(image.join(PUT_IN_ITS_PLACE)),
+    )?;
+    Ok(ExitCode::SUCCESS)
+}
 
 fn spill_after_confining(directory: &Path) -> Result<ExitCode, ProbeError> {
     let spill_directory = directory.join("spill");
@@ -450,8 +500,10 @@ fn spill_after_confining(directory: &Path) -> Result<ExitCode, ProbeError> {
     std::fs::create_dir(&spill_directory).map_err(setup("make the spill directory"))?;
     let inherited =
         close_the_inherited_descriptors(&[]).map_err(setup("close the inherited descriptors"))?;
+    let image_place =
+        MappingPlace::hold(&directory.join("image")).map_err(setup("hold the image's place"))?;
     let confinement = confine_this_scanner(&ScannerReach {
-        image_directory: directory,
+        image_place: &image_place,
         private_spill_directory: None,
         named: &[],
         inherited: &inherited,
@@ -463,6 +515,30 @@ fn spill_after_confining(directory: &Path) -> Result<ExitCode, ProbeError> {
         Ok(_) => report("spill: made"),
         Err(error) => report(&format!("spill: {error}")),
     }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn confined_as_a_scanner_after_a_compile(directory: &Path) -> Result<ExitCode, ProbeError> {
+    let inherited =
+        close_the_inherited_descriptors(&[]).map_err(setup("close the inherited descriptors"))?;
+    let compile = confine_this_process(&[directory], &[directory])
+        .map_err(setup("confine this process as a compile"))?;
+    report(&format!("compile {compile:?}"));
+    report(&format!("in force {:?}", confinement_in_force()));
+    let image_place =
+        MappingPlace::hold(&directory.join("image")).map_err(setup("hold the image's place"))?;
+    let scanner = confine_this_scanner(&ScannerReach {
+        image_place: &image_place,
+        private_spill_directory: None,
+        named: &[],
+        inherited: &inherited,
+        confinement_required: false,
+    });
+    report(match scanner {
+        Ok(_) => "scanner: confined",
+        Err(_) => "scanner: failed",
+    });
+    report(&format!("in force {:?}", confinement_in_force()));
     Ok(ExitCode::SUCCESS)
 }
 

@@ -687,6 +687,10 @@ pub fn json_line(result: &FileResult, provenance: &Provenance) -> String {
 
 #[must_use]
 pub fn text_line(result: &FileResult, provenance: &Provenance) -> String {
+    terminal_safe(&text_line_of_its_fields(result, provenance))
+}
+
+fn text_line_of_its_fields(result: &FileResult, provenance: &Provenance) -> String {
     let mut line = format!("{}: ", text_of_path(result.path()));
     match result {
         FileResult::Scanned {
@@ -1003,6 +1007,37 @@ mod tests {
                 .chars()
                 .any(needs_escaping)
         );
+    }
+
+    #[test]
+    fn no_field_of_a_text_line_carries_a_character_a_terminal_acts_on() {
+        let result = FileResult::Failed {
+            path: PathBuf::from(HOSTILE),
+            kind: FileErrorKind::ScanFailed,
+            message: HOSTILE.to_owned(),
+            retryable: true,
+            detections: vec![HOSTILE.to_owned()],
+            not_scanned: vec![
+                NotScanned::Limit {
+                    limit: "file-size",
+                    setting: Some(HOSTILE.to_owned()),
+                    content: Content::Required,
+                    part: None,
+                },
+                NotScanned::Content {
+                    what: WhatWasNotScanned::SignatureProgram(HOSTILE.to_owned()),
+                    cause: NotScannedCause::ProgramFault,
+                },
+            ],
+        };
+        let hostile = Provenance {
+            image: HOSTILE.to_owned(),
+            settings: HOSTILE.to_owned(),
+            newer_image_refused: Some(HOSTILE.to_owned()),
+            ..provenance()
+        };
+        let line = text_line(&result, &hostile);
+        assert!(!line.chars().any(needs_escaping), "{line}");
     }
 
     #[test]
