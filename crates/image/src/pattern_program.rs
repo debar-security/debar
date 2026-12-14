@@ -63,6 +63,12 @@ pub enum Anchor {
 
 pub const MOST_NEIGHBOURS: usize = 4;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AnchorCheck {
+    pub offset: i8,
+    pub value: u8,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct AnchorNeighbours {
     pub before: [u8; MOST_NEIGHBOURS],
@@ -170,6 +176,39 @@ impl Segment {
         if matches!(self.anchor, Anchor::Long { .. }) {
             self.anchor = anchor_of(&self.steps, content, sharing_penalty);
         }
+    }
+
+    #[must_use]
+    pub fn first_run_check(&self, displacement: Displacement) -> Option<AnchorCheck> {
+        if displacement.nearest != displacement.farthest {
+            return None;
+        }
+        let Some(Step::Bytes(run)) = self.steps.first() else {
+            return None;
+        };
+        let anchor_at = usize::try_from(displacement.nearest).ok()?;
+        let anchor_bytes = anchor_at..anchor_at.saturating_add(SHORT_ANCHOR_LENGTH);
+        run.iter()
+            .enumerate()
+            .filter(|(at, byte)| byte.mask == u8::MAX && !anchor_bytes.contains(at))
+            .filter_map(|(at, byte)| {
+                let offset = i8::try_from(
+                    isize::try_from(at)
+                        .ok()?
+                        .checked_sub(isize::try_from(anchor_at).ok()?)?,
+                )
+                .ok()?;
+                Some(AnchorCheck {
+                    offset,
+                    value: byte.value,
+                })
+            })
+            .max_by_key(|check| {
+                (
+                    rarity_of(&[check.value], MatchedContent::AnyBytes),
+                    std::cmp::Reverse(check.offset.unsigned_abs()),
+                )
+            })
     }
 
     #[must_use]

@@ -29,9 +29,12 @@ const INSTRUCTIONS_FOR_AN_LZMA2_CHUNK: u64 = 6_000;
 const INSTRUCTIONS_FOR_AN_LZMA2_DECODER: u64 = 770;
 const INSTRUCTIONS_FOR_AN_LZMA_MODEL: u64 = 3_900;
 const INSTRUCTIONS_FOR_AN_LZMA_LITERAL_CODER: u64 = 134;
-const INSTRUCTIONS_FOR_A_SIGNATURE_CANDIDATE: u64 = 830;
+const INSTRUCTIONS_FOR_A_SIGNATURE_CANDIDATE: u64 = 350;
+const INSTRUCTIONS_FOR_A_CANDIDATE_VERIFIED: u64 = 450;
 const INSTRUCTIONS_FOR_A_BYTE_SEARCHED: u64 = 2;
 const INSTRUCTIONS_FOR_A_BYTE_COMPARED: u64 = 10;
+const INSTRUCTIONS_FOR_AN_ANCHOR_SEARCH_STEP: u64 = 16;
+const INSTRUCTIONS_FOR_A_HIT_TESTED: u64 = 60;
 const INSTRUCTIONS_FOR_A_DECODED_PIXEL: u64 = 150;
 const INSTRUCTIONS_FOR_A_PICTURE_PIXEL: u64 = 8;
 const INSTRUCTIONS_FOR_A_PICTURE_ROW: u64 = 400;
@@ -196,7 +199,13 @@ impl SetupWork {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CandidateWork {
-    Found { candidates: u64 },
+    Found {
+        candidates: u64,
+    },
+    Probed {
+        anchor_search_steps: u64,
+        hits_tested: u64,
+    },
     Examined(Examined),
 }
 
@@ -206,10 +215,23 @@ impl CandidateWork {
             Self::Found { candidates } => parts_for_instructions(
                 candidates.saturating_mul(INSTRUCTIONS_FOR_A_SIGNATURE_CANDIDATE),
             ),
-            Self::Examined(Examined { searched, compared }) => parts_for_instructions(
+            Self::Probed {
+                anchor_search_steps,
+                hits_tested,
+            } => parts_for_instructions(
+                anchor_search_steps
+                    .saturating_mul(INSTRUCTIONS_FOR_AN_ANCHOR_SEARCH_STEP)
+                    .saturating_add(hits_tested.saturating_mul(INSTRUCTIONS_FOR_A_HIT_TESTED)),
+            ),
+            Self::Examined(Examined {
+                searched,
+                compared,
+                verified,
+            }) => parts_for_instructions(
                 searched
                     .saturating_mul(INSTRUCTIONS_FOR_A_BYTE_SEARCHED)
-                    .saturating_add(compared.saturating_mul(INSTRUCTIONS_FOR_A_BYTE_COMPARED)),
+                    .saturating_add(compared.saturating_mul(INSTRUCTIONS_FOR_A_BYTE_COMPARED))
+                    .saturating_add(verified.saturating_mul(INSTRUCTIONS_FOR_A_CANDIDATE_VERIFIED)),
             ),
         }
     }
