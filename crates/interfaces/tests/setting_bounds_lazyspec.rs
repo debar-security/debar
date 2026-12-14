@@ -49,6 +49,7 @@ use debar_scan::{
 };
 use flate2::write::{DeflateEncoder, GzEncoder, ZlibEncoder};
 use flate2::{Compression, Crc};
+use lzma_rust2::filter::bcj::BcjWriter;
 use lzma_rust2::filter::bcj2::{Bcj2Options, Bcj2Writer};
 use lzma_rust2::{Lzma2Options, Lzma2Writer};
 use ppmd_rust::Ppmd7Encoder;
@@ -6151,6 +6152,54 @@ fn an_x86_filtered_xz_block_is_charged_for_every_byte_its_checkpoints_observe() 
         filtered >= unfiltered + observed / BYTES_OBSERVED_FOR_A_UNIT,
         "{filtered} spent filtered, {unfiltered} unfiltered, {observed} bytes observed"
     );
+}
+
+#[test]
+fn an_x86_filtered_7z_folder_is_charged_for_every_byte_its_checkpoints_observe() {
+    const BYTES_OBSERVED_FOR_A_UNIT: u64 = 16;
+    let image = seven_zip_image();
+    let image = Image::open(&image).unwrap();
+    let contents = repeated_far_apart(NEAR_TOGETHER);
+    let spent =
+        |archive: &[u8]| scan(&image, &Held(archive), &settings(&[]), &mut Unobserved).work_spent;
+    let unfiltered = spent(&seven_zip_with_one_file(&contents, 1));
+    let filtered = spent(&seven_zip_with_one_x86_filtered_file(&contents));
+    let observed = u64::try_from(contents.len()).unwrap();
+    assert!(
+        filtered >= unfiltered + observed / BYTES_OBSERVED_FOR_A_UNIT,
+        "{filtered} spent filtered, {unfiltered} unfiltered, {observed} bytes observed"
+    );
+}
+
+fn seven_zip_with_one_x86_filtered_file(contents: &[u8]) -> Vec<u8> {
+    const X86_CODER: [u8; 5] = [0x04, 0x03, 0x03, 0x01, 0x03];
+    let mut filter = BcjWriter::new_x86(Vec::new(), 0);
+    filter.write_all(contents).unwrap();
+    let packed = lzma2_packed(&filter.finish().unwrap());
+    let mut header = vec![0x01, 0x04, 0x06, 0x00, 0x01, 0x09];
+    seven_zip_number(&mut header, packed.len());
+    header.extend_from_slice(&[
+        0x00,
+        0x07,
+        0x0b,
+        0x01,
+        0x00,
+        0x02,
+        0x21,
+        0x21,
+        0x01,
+        SEVEN_ZIP_LZMA2_DICTIONARY_PROPERTY,
+    ]);
+    header.extend_from_slice(&X86_CODER);
+    header.extend_from_slice(&[0x01, 0x00, 0x0c]);
+    seven_zip_number(&mut header, contents.len());
+    seven_zip_number(&mut header, contents.len());
+    header.extend_from_slice(&[0x00, 0x08, 0x00, 0x00, 0x05, 0x01, 0x11]);
+    let names = [0u8, b'n', 0, 0, 0];
+    seven_zip_number(&mut header, names.len());
+    header.extend_from_slice(&names);
+    header.extend_from_slice(&[0x00, 0x00]);
+    seven_zip_of(&packed, &header)
 }
 
 fn checked_folders_ending_past(contents: &[u8]) -> [Vec<u8>; 2] {
