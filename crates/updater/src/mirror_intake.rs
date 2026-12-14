@@ -85,7 +85,7 @@ impl fmt::Display for MirrorFailure {
             Self::Network { address, error } => write!(formatter, "{address}: {error}"),
             Self::Refused { address, status } if status_refuses_this_client(*status) => write!(
                 formatter,
-                "{address} refuses Debar (status {status}); it serves only its publisher's own tools, so {REFUSAL_REMEDY}"
+                "{address} refuses Debar (status {status}); {REFUSAL_REMEDY}"
             ),
             Self::Refused { address, status } => {
                 write!(formatter, "{address} answered with status {status}")
