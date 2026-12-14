@@ -275,7 +275,7 @@ fn request_from(arguments: &[OsString]) -> Option<Request> {
     }
 }
 
-const MATCHED_CONTENT_SETTINGS: [&str; 8] = [
+const MATCHED_CONTENT_SETTINGS: [&str; 9] = [
     "image.copy-directory",
     "image.largest-copied",
     "memory.produced-bytes",
