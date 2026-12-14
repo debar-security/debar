@@ -48,6 +48,12 @@ How each setting is named and set, and what `debar settings` shows.
 - `limits.depth` takes at most 99 and is never unbounded.
 - A number too large to hold is refused as too large, naming the largest value the setting takes.
 
+## In A Shared Folder, A Scanner Looks For A Newer Image Well Within update.keep-replaced-images-for
+
+- `update.keep-replaced-images-for` takes no less than 15min, and a smaller value is refused, naming the least it takes.
+- With `image.shared-folder-written-only-by-updater` on, an `image.check-interval` of `unbounded`, or of more than a tenth of `update.keep-replaced-images-for`, is refused, naming both, and `debar settings` exits 4 printing no settings.
+- An `image.check-interval` of a tenth of it or less is taken.
+
 ## A Settings File Larger Than 1 MiB Is Refused
 
 - The refusal names the file, and `debar settings` exits 4 printing no settings.
