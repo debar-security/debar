@@ -94,6 +94,7 @@ fn a_confined_scan_starts_no_program_opens_no_socket_and_reaches_no_file_but_tho
     write_file(&named, DETECTED)?;
     let outside = directory.join("outside");
     write_file(&outside, b"not given to the scan")?;
+    std::os::unix::fs::symlink(&outside, directory.join("outside.beside"))?;
     write_file(&spill.join("sibling"), b"another process's spill")?;
 
     let output = Command::new("/bin/sh")
@@ -147,6 +148,8 @@ fn a_confined_scan_starts_no_program_opens_no_socket_and_reaches_no_file_but_tho
             "remove a file beside the private directory: refused",
             "read outside: refused",
             "write outside: refused",
+            "read where a link to outside points: refused",
+            "inspect outside: done",
             "make a file beside the path named: refused",
             "start a thread: done",
             "read outside from a thread: refused",
@@ -167,11 +170,37 @@ fn a_confined_scan_starts_no_program_opens_no_socket_and_reaches_no_file_but_tho
     assert_eq!(fs::read(&named)?, DETECTED, "{REQUIREMENT}");
     named_descriptors_are_scanned_only_when_read_only_regular_files()?;
     a_tree_holding_the_spill_is_read_and_never_written()?;
+    nothing_written_to_the_standard_streams_reaches_a_terminal_unescaped()?;
     assert_eq!(
         fs::read(&outside)?,
         b"not given to the scan",
         "{REQUIREMENT}"
     );
+    Ok(())
+}
+
+fn nothing_written_to_the_standard_streams_reaches_a_terminal_unescaped() -> Outcome<()> {
+    const REQUIREMENT: &str = "A Confined Scan Starts No Program, Opens No Socket And Reaches No File But Those It Was Given";
+    let (files, compiled) = image("confinement-standard-streams")?;
+    let hostile = files.join("a\nforged\x1b[31m\u{202e}\u{9b}");
+    write_file(&hostile, DETECTED)?;
+    for asked in [
+        vec!["--output.format=text".to_owned(), "--\x1b[31m".to_owned()],
+        vec!["--output.format=text".to_owned()],
+        vec!["--output.format=json-lines".to_owned()],
+    ] {
+        let asked: Vec<&str> = asked.iter().map(String::as_str).collect();
+        let output = debar_scan(&compiled.image, &asked, &[&hostile])?.output()?;
+        for written in [&output.stdout, &output.stderr] {
+            let written = text(written);
+            for forbidden in ['\x1b', '\u{202e}', '\u{9b}'] {
+                assert!(
+                    !written.contains(forbidden),
+                    "{REQUIREMENT}: {asked:?}: {written:?}"
+                );
+            }
+        }
+    }
     Ok(())
 }
 
@@ -550,5 +579,37 @@ fn debar_scan_refuses_to_start_where_the_system_cannot_confine_it_unless_confine
             "{REQUIREMENT}: {record}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn a_result_s_confinement_is_the_outcome_of_its_process_s_latest_confinement() -> Outcome<()> {
+    const REQUIREMENT: &str =
+        "A Result's confinement Is The Outcome Of Its Process's Latest Confinement";
+    let directory = scratch_directory("confinement-latest")?;
+    let probed = Command::new(&release_binaries()?.process_gate_probe)
+        .env_clear()
+        .arg("confined-as-a-scanner-after-a-compile")
+        .arg(&directory)
+        .output()?;
+    assert_eq!(probed.status.code(), Some(0), "{REQUIREMENT}: {probed:?}");
+    let reported = text(&probed.stderr);
+    let lines: Vec<&str> = reported.lines().collect();
+    let [compile, attempts @ ..] = lines.as_slice() else {
+        return Err(format!("{REQUIREMENT}: too little reported: {probed:?}").into());
+    };
+    assert!(
+        compile.starts_with("compile Whole"),
+        "{REQUIREMENT}: {reported}"
+    );
+    assert_eq!(
+        attempts,
+        [
+            "in force Confined",
+            "scanner: failed",
+            "in force Unconfined"
+        ],
+        "{REQUIREMENT}: {reported}"
+    );
     Ok(())
 }

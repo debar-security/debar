@@ -1,5 +1,4 @@
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::ProcessError;
@@ -48,7 +47,7 @@ pub enum InheritedDescriptors {
     LeftOpen { reason: String },
 }
 
-static IN_FORCE: OnceLock<ConfinementInForce> = OnceLock::new();
+static LATEST_CONFINEMENT_WHOLE: AtomicBool = AtomicBool::new(false);
 static ANY_RESTRICTION_INSTALLED: AtomicBool = AtomicBool::new(false);
 
 #[must_use]
@@ -277,19 +276,17 @@ fn with_the_descriptors(confinement: Confinement, inherited: &InheritedDescripto
 
 #[must_use]
 pub fn confinement_in_force() -> ConfinementInForce {
-    IN_FORCE
-        .get()
-        .copied()
-        .unwrap_or(ConfinementInForce::Unconfined)
+    if LATEST_CONFINEMENT_WHOLE.load(Ordering::SeqCst) {
+        ConfinementInForce::Confined
+    } else {
+        ConfinementInForce::Unconfined
+    }
 }
 
-fn recorded(confinement: Confinement) -> Confinement {
-    let in_force = match confinement {
-        Confinement::Whole { .. } => ConfinementInForce::Confined,
-        Confinement::Unconfined { .. } => ConfinementInForce::Unconfined,
-    };
-    let _ = IN_FORCE.set(in_force);
-    confinement
+fn recorded(attempt: Result<Confinement, ProcessError>) -> Result<Confinement, ProcessError> {
+    let whole = matches!(attempt, Ok(Confinement::Whole { .. }));
+    LATEST_CONFINEMENT_WHOLE.store(whole, Ordering::SeqCst);
+    attempt
 }
 
 #[cfg(target_os = "linux")]
@@ -312,7 +309,7 @@ mod on_linux {
         reading: &[&Path],
         writing: &[&Path],
     ) -> Result<Confinement, ProcessError> {
-        confine(
+        recorded(confine(
             |ruleset| {
                 for folder in reading {
                     ruleset
@@ -328,36 +325,37 @@ mod on_linux {
             },
             SystemCallFilter::confining_a_compile(std::process::id()),
             WhenTheFilterIsRefused::Fail,
-        )
-        .map(recorded)
+        ))
     }
 
     pub fn confine_this_scanner(reach: &ScannerReach<'_>) -> Result<Confinement, ProcessError> {
         let _ = crate::threads::cores_available();
-        confine(
-            |ruleset| {
-                unless_absent(ruleset.allow_reading_beneath(reach.image_directory))
-                    .map_err(failed("allow reading the image's directory"))?;
-                if let Some(private) = reach.private_spill_directory {
-                    ruleset
-                        .allow_spilling_beneath_the_held(private.held())
-                        .map_err(failed("allow spilling into the private spill directory"))?;
-                }
-                for path in reach.named {
-                    ruleset
-                        .allow_reading_what_is_at(path)
-                        .map_err(failed("allow reading a path named"))?;
-                }
-                Ok(())
-            },
-            SystemCallFilter::confining_a_scan(std::process::id()),
-            if reach.confinement_required {
-                WhenTheFilterIsRefused::Fail
-            } else {
-                WhenTheFilterIsRefused::CountItMissing
-            },
+        recorded(
+            confine(
+                |ruleset| {
+                    unless_absent(ruleset.allow_reading_beneath(reach.image_directory))
+                        .map_err(failed("allow reading the image's directory"))?;
+                    if let Some(private) = reach.private_spill_directory {
+                        ruleset
+                            .allow_spilling_beneath_the_held(private.held())
+                            .map_err(failed("allow spilling into the private spill directory"))?;
+                    }
+                    for path in reach.named {
+                        ruleset
+                            .allow_reading_what_is_at(path)
+                            .map_err(failed("allow reading a path named"))?;
+                    }
+                    Ok(())
+                },
+                SystemCallFilter::confining_a_scan(std::process::id()),
+                if reach.confinement_required {
+                    WhenTheFilterIsRefused::Fail
+                } else {
+                    WhenTheFilterIsRefused::CountItMissing
+                },
+            )
+            .map(|confinement| with_the_descriptors(confinement, reach.inherited)),
         )
-        .map(|confinement| recorded(with_the_descriptors(confinement, reach.inherited)))
     }
 
     pub fn refuse_the_system_call_filter_to_this_process() -> Result<(), ProcessError> {
@@ -479,12 +477,12 @@ pub fn confine_this_process(
     _reading: &[&Path],
     _writing: &[&Path],
 ) -> Result<Confinement, ProcessError> {
-    Ok(recorded(nothing_to_confine_with()))
+    recorded(Ok(nothing_to_confine_with()))
 }
 
 #[cfg(not(target_os = "linux"))]
 pub fn confine_this_scanner(reach: &ScannerReach<'_>) -> Result<Confinement, ProcessError> {
-    Ok(recorded(with_the_descriptors(
+    recorded(Ok(with_the_descriptors(
         nothing_to_confine_with(),
         reach.inherited,
     )))
