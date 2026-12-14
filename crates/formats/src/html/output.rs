@@ -1,20 +1,22 @@
+const CAPACITY_KEPT_BETWEEN_CHUNKS: usize = 64 * 1024;
+
 pub struct Output {
     bytes: Vec<u8>,
-    keeping: bool,
     let_go: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ready {
+    Settled,
+    Every,
+}
+
 impl Output {
-    pub const fn kept() -> Self {
+    pub const fn new() -> Self {
         Self {
             bytes: Vec::new(),
-            keeping: true,
             let_go: 0,
         }
-    }
-
-    pub fn reserve(&mut self, length: usize) {
-        self.bytes.reserve(length);
     }
 
     #[inline]
@@ -44,36 +46,42 @@ impl Output {
             .saturating_add(u64::try_from(self.bytes.len()).unwrap_or(u64::MAX))
     }
 
-    pub const fn is_kept(&self) -> bool {
-        self.keeping
-    }
-
-    pub fn held_length(&self) -> usize {
-        self.bytes.len()
-    }
-
-    pub fn stop_keeping(&mut self) {
-        self.keeping = false;
-        self.let_go_of_settled_bytes();
-    }
-
-    pub fn let_go_of_settled_bytes(&mut self) {
-        if !self.keeping {
-            let settled = self.take_settled();
-            self.let_go = self
-                .let_go
-                .saturating_add(u64::try_from(settled.len()).unwrap_or(u64::MAX));
+    pub fn ready(&self, ready: Ready) -> &[u8] {
+        match ready {
+            Ready::Every => &self.bytes,
+            Ready::Settled => self
+                .bytes
+                .split_last()
+                .map_or(&[][..], |(_, settled)| settled),
         }
     }
 
-    pub fn take_settled(&mut self) -> Vec<u8> {
-        let Some(last) = self.bytes.pop() else {
-            return Vec::new();
-        };
-        std::mem::replace(&mut self.bytes, vec![last])
+    pub fn let_go_of(&mut self, ready: Ready) {
+        let let_go = self.ready(ready).len();
+        self.bytes.drain(..let_go);
+        if self.bytes.capacity() > CAPACITY_KEPT_BETWEEN_CHUNKS {
+            self.bytes.shrink_to(CAPACITY_KEPT_BETWEEN_CHUNKS);
+        }
+        self.let_go = self
+            .let_go
+            .saturating_add(u64::try_from(let_go).unwrap_or(u64::MAX));
     }
+}
 
-    pub fn take_all(&mut self) -> Vec<u8> {
-        std::mem::take(&mut self.bytes)
+#[cfg(test)]
+mod tests {
+    use super::{CAPACITY_KEPT_BETWEEN_CHUNKS, Output, Ready};
+
+    #[test]
+    fn a_large_output_let_go_of_keeps_no_more_than_a_chunks_capacity() {
+        let mut output = Output::new();
+        output.write_all(&vec![b'a'; 4 * 1024 * 1024]);
+        output.write(b'z');
+
+        output.let_go_of(Ready::Settled);
+
+        assert!(output.bytes.capacity() <= CAPACITY_KEPT_BETWEEN_CHUNKS);
+        assert_eq!(output.ready(Ready::Every), b"z");
+        assert_eq!(output.length(), 4 * 1024 * 1024 + 1);
     }
 }
