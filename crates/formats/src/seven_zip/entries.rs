@@ -178,6 +178,12 @@ impl Entries<'_> {
                 if context.found_inside_another() && !start_header_holds(&self.object)? => {}
             Opened::Damaged { at } => return Err(ModuleError::Damaged { at }),
             Opened::Encrypted => self.pending.push_back(encrypted_fact()),
+            Opened::HeaderBeyondTheLargestAllocation { .. } if context.found_inside_another() => {
+                context.reached_silently(Limit::LargestDecoderHistory);
+            }
+            Opened::HeaderBeyondTheLargestAllocation { at } => {
+                return Err(ModuleError::Damaged { at });
+            }
             Opened::HeaderBeyondTheDecoderLimit => {
                 context.reached_silently(Limit::LargestDecoderHistory);
             }

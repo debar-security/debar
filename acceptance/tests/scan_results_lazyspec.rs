@@ -1984,17 +1984,17 @@ fn damaged_and_whole_files() -> Checked<Vec<DamagedAndWhole>> {
         DamagedAndWhole {
             name: "7z-archive-whose-header-fails-its-check",
             damaged: damaged_seven_zip.clone(),
-            whole: seven_zip,
+            whole: seven_zip.clone(),
         },
         DamagedAndWhole {
             name: "executable-carrying-a-7z-whose-header-fails-its-check",
             damaged: executable_carrying(&damaged_seven_zip),
-            whole: executable_carrying(SEVEN_ZIP_SIGNATURE_AND_VERSION),
+            whole: executable_carrying(&seven_zip),
         },
         DamagedAndWhole {
             name: "text-carrying-a-7z-whose-header-fails-its-check",
             damaged: [text.as_slice(), &damaged_seven_zip, &contents].concat(),
-            whole: [text.as_slice(), SEVEN_ZIP_SIGNATURE_AND_VERSION, &contents].concat(),
+            whole: [text.as_slice(), &seven_zip, &contents].concat(),
         },
         DamagedAndWhole {
             name: "gzip-file-padded-with-zeros-then-other-bytes",
@@ -2054,6 +2054,22 @@ fn text_carrying_a_7z_signature_whose_start_header_fails_its_check(
     text
 }
 
+fn files_carrying_a_bare_7z_signature() -> [(&'static str, Vec<u8>); 2] {
+    let contents = clean_contents();
+    let mut text = b"plain text before ".to_vec();
+    text.extend_from_slice(&contents);
+    [
+        (
+            "executable-carrying-a-bare-7z-signature",
+            executable_carrying(SEVEN_ZIP_SIGNATURE_AND_VERSION),
+        ),
+        (
+            "text-carrying-a-bare-7z-signature",
+            [text.as_slice(), SEVEN_ZIP_SIGNATURE_AND_VERSION, &contents].concat(),
+        ),
+    ]
+}
+
 fn alone_and_inside_a_zip(name: &str, contents: &[u8]) -> [(String, Vec<u8>); 2] {
     [
         (name.to_owned(), contents.to_vec()),
@@ -2078,6 +2094,9 @@ fn a_file_whose_structure_is_damaged_where_debar_reads_it_is_incomplete_naming_d
             &format!("{}-undamaged", file.name),
             &file.whole,
         ));
+    }
+    for (name, contents) in files_carrying_a_bare_7z_signature() {
+        whole.extend(alone_and_inside_a_zip(name, &contents));
     }
     whole.push((
         "text-carrying-a-7z-signature-whose-start-header-fails-its-check-before-a-next-header-past-the-end".to_owned(),

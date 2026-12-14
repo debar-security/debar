@@ -27,6 +27,7 @@ pub enum Opened {
     Damaged { at: u64 },
     Encrypted,
     HeaderBeyondTheDecoderLimit,
+    HeaderBeyondTheLargestAllocation { at: u64 },
 }
 
 pub struct Archive {
@@ -55,7 +56,7 @@ pub fn opened(archive: &Object<'_>, largest_history: u64) -> Result<Opened, Inpu
         return Ok(Opened::Damaged { at: 0 });
     };
     if next.length > LARGEST_ALLOCATION {
-        return Ok(Opened::Damaged { at: header_at });
+        return Ok(Opened::HeaderBeyondTheLargestAllocation { at: header_at });
     }
     if next.length > largest_history {
         return Ok(Opened::HeaderBeyondTheDecoderLimit);
