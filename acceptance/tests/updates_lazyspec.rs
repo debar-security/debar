@@ -2297,6 +2297,69 @@ fn a_redirect_from_https_to_http_is_never_followed_and_the_current_generation_st
 }
 
 #[test]
+fn a_folder_with_patches_signatures_and_a_text_file_beside_its_databases_is_published_from_its_databases_alone()
+ {
+    const REQUIREMENT: &str = "A Folder With Patches, Signatures And A Text File Beside Its Databases Is Published From Its Databases Alone";
+    let deployment = Deployment::compiling_for_real("mirror-folder-layout", &EVERY_PINNED_FILE);
+    for (name, contents) in [
+        ("daily-28164.cdiff", &b"stand-in patch"[..]),
+        ("daily-28165.cdiff", b"stand-in patch"),
+        ("main-62.cdiff", b"stand-in patch"),
+        ("dns.txt", b"stand-in dns record\n"),
+    ] {
+        fs::write(deployment.source.join(name), contents).unwrap();
+    }
+    let output = deployment.update(&[]);
+    assert_eq!(output.status.code(), Some(0), "{REQUIREMENT}: {output:?}");
+    let printed = text(&output.stdout);
+    for version in ["main 63", "daily 28165", "bytecode 339"] {
+        assert!(printed.contains(version), "{REQUIREMENT}: {printed}");
+    }
+    assert_eq!(
+        deployment.scan_through_image_path(EICAR).status.code(),
+        Some(DETECTED),
+        "{REQUIREMENT}"
+    );
+
+    fs::write(deployment.source.join("local.cld"), b"locally patched").unwrap();
+    let refused = deployment.update(&[]);
+    assert_eq!(refused.status.code(), Some(1), "{REQUIREMENT}: {refused:?}");
+}
+
+#[test]
+fn a_source_that_refuses_debar_or_is_not_configured_is_named_with_what_the_operator_provides() {
+    const REQUIREMENT: &str =
+        "A Source That Refuses Debar Or Is Not Configured Is Named With What The Operator Provides";
+    let (deployment, published) = deployment_holding_main("mirror-setup-named");
+
+    let none = deployment.update_from_mirrors(&["none"], &[]);
+    assert_eq!(
+        none.status.code(),
+        Some(SETTINGS_REFUSED),
+        "{REQUIREMENT}: {none:?}"
+    );
+    let said = text(&none.stderr);
+    assert!(
+        said.contains("no default source")
+            && said.contains("--from FOLDER")
+            && said.contains("update.mirrors"),
+        "{REQUIREMENT}: {none:?}"
+    );
+
+    let forbidding = mirror_serving(vec![("daily.cvd", Served::Forbidden)]);
+    let refused = deployment.update_from_mirrors(&[&forbidding.address], &[]);
+    assert_refused_and_unchanged(&deployment, &refused, published, REQUIREMENT);
+    let said = text(&refused.stderr);
+    assert!(
+        said.contains(&forbidding.address)
+            && said.contains("refuses Debar")
+            && said.contains("403")
+            && said.contains("--from FOLDER"),
+        "{REQUIREMENT}: {refused:?}"
+    );
+}
+
+#[test]
 fn a_mirror_asking_to_retry_later_is_left_alone_until_then_and_the_wait_is_reported() {
     const REQUIREMENT: &str =
         "A Mirror Asking To Retry Later Is Left Alone Until Then, And The Wait Is Reported";
