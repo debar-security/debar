@@ -24,7 +24,7 @@ mod html;
 mod inflater;
 mod limits;
 mod little_endian;
-mod lzma2_chunks;
+mod lzma2_decoder;
 mod lzma_decoder;
 mod lzma_history;
 mod lzma_range_coder;
@@ -35,6 +35,7 @@ mod module;
 mod object;
 mod ole2;
 mod pdf;
+mod picture_fingerprint;
 mod plain_text;
 mod prefix_codes;
 mod program_buffers;
@@ -55,8 +56,10 @@ pub use arj_main_header::starts_with_an_arj_main_header;
 pub use authenticode::HELD_CERTIFICATE_BYTES;
 pub use byte_store::{ByteStore, Production, StoreError, StoreFault};
 pub use context::{
-    ContextOfTheObject, LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext, PartOutcome, SignatureTrust,
+    ContentBeingScanned, ContextOfTheObject, LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext,
+    PartOutcome, SignatureTrust, UnprovedExtraContent, WorkBeyondTheReference,
 };
+pub use debar_image_decoding::PictureFormat;
 pub use decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
 pub use decoder_history::DecoderHistoryHeld;
 pub use deflate_decoder::{DeflateDecoded, DeflateDecoder, DeflateStop};
@@ -66,19 +69,26 @@ pub use executable_layout::{
 pub use facts::{
     DocumentAction, EncryptedContent, Fact, MacroLanguage, ScriptLanguage, Unsupported,
 };
-pub use held_bytes::{ChargedRoom, HeldBytes, ProducedBytesHeld, SignatureTrustMemory};
+pub use held_bytes::{
+    ChargedRoom, HeldBytes, HeldPieces, Pieces, ProducedBytesHeld, SignatureTrustMemory,
+};
 pub use limits::{Limit, Reached, Room};
 pub use lzma_decoder::{
-    HistoryNotAllocated, LzmaBounds, LzmaDecoded, LzmaDecoder, LzmaProperties, LzmaStop,
+    EarlierOutput, EarlierRead, HistoryNotAllocated, LzmaBounds, LzmaDecoded, LzmaDecoder,
+    LzmaProperties, LzmaStop, NoEarlierOutput,
 };
+pub use lzma2_decoder::{Lzma2Decoded, Lzma2Decoder, Lzma2Stop};
 pub use mail::{DEEPEST_MIME_NESTING, MAIL_MESSAGES, MailMessages};
 pub use mbr_partition_table::holds_an_mbr_partition_table;
 pub use module::{
-    AfterTheEntry, ContainerEntry, FeatureSwitch, FormatModule, HeaderCheck, ModuleError,
-    ModuleOutput, Part, PartBytes, PartRole, PartSource, Stage, TrustJudged, TrustJudgement,
-    nothing_left_unopened,
+    AfterTheEntry, ContainerEntry, ExtentFound, FeatureSwitch, FormatModule, HeaderCheck,
+    ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource, Stage, TrustJudged,
+    TrustJudgement, nothing_left_unopened,
 };
-pub use object::Object;
+pub use object::{Object, Regenerable, ReleasedLater};
+pub use picture_fingerprint::{
+    PictureFingerprint, WhyNoFingerprint, fingerprint_picture, recognised_picture,
+};
 pub use scan_room::ScanRoom;
 
 pub use bzip2::{BZIP2_FILES, Bzip2Files};

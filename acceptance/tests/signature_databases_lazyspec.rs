@@ -1273,7 +1273,24 @@ fn an_image_someone_else_could_change_while_debar_uses_it_is_refused() {
     std::fs::set_permissions(&foreign, std::fs::Permissions::from_mode(0o444)).unwrap();
     std::os::unix::fs::chown(&foreign, Some(ANOTHER_USER), None).unwrap();
     let refused = comparison_report(&foreign, &input, &directory);
+    let refused_though_declared_shared =
+        std::process::Command::new(&acceptance::release_binaries().unwrap().debar)
+            .env_clear()
+            .env("DEBAR_IMAGE__SHARED_FOLDER_WRITTEN_ONLY_BY_UPDATER", "true")
+            .arg("comparison-report")
+            .arg("--image")
+            .arg(&foreign)
+            .arg(&input)
+            .arg(directory.join("report.jsonl"))
+            .output()
+            .unwrap();
     std::fs::remove_dir_all(&foreign_directory).unwrap();
+    assert!(
+        !refused_though_declared_shared.status.success()
+            && String::from_utf8_lossy(&refused_though_declared_shared.stderr)
+                .contains("foreign.image"),
+        "{REQUIREMENT}: an image on a local filesystem is refused with a shared folder declared: {refused_though_declared_shared:?}"
+    );
     assert!(
         refused
             .as_ref()

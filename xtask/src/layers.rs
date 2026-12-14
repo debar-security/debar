@@ -49,7 +49,8 @@ pub const TOOLS_BESIDE_THE_LAYERS: [ToolBesideTheLayers; 3] = [
     },
 ];
 
-pub const FUZZ_MAY_ALSO_USE_FROM_CRATES_IO: [&str; 4] = ["cap", "flate2", "libfuzzer-sys", "md-5"];
+pub const FUZZ_MAY_ALSO_USE_FROM_CRATES_IO: [&str; 5] =
+    ["cap", "flate2", "libfuzzer-sys", "lzma-rust2", "md-5"];
 
 pub struct SignatureFormatPart {
     pub name: &'static str,
@@ -66,6 +67,18 @@ pub const SIGNATURE_FORMAT_PARTS: [SignatureFormatPart; 2] = [
         may_use: &[],
     },
 ];
+
+pub struct CrateInsideALayer {
+    pub name: &'static str,
+    pub used_only_by: &'static [&'static str],
+    pub may_use: &'static [&'static str],
+}
+
+pub const CRATES_INSIDE_A_LAYER: [CrateInsideALayer; 1] = [CrateInsideALayer {
+    name: "debar-image-decoding",
+    used_only_by: &["debar-formats"],
+    may_use: &[],
+}];
 
 pub const OUTSIDE_THE_PRODUCT: [&str; 2] = ["xtask", "acceptance"];
 
@@ -164,9 +177,19 @@ impl fmt::Display for DenyConfigurationNotToml {
 }
 
 enum Placement {
-    Layer { depth_from_top: usize },
-    Tool { may_use: &'static [&'static str] },
-    Part { may_use: &'static [&'static str] },
+    Layer {
+        depth_from_top: usize,
+    },
+    Tool {
+        may_use: &'static [&'static str],
+    },
+    Part {
+        may_use: &'static [&'static str],
+    },
+    InsideALayer {
+        used_only_by: &'static [&'static str],
+        may_use: &'static [&'static str],
+    },
     ProgramOnTheLibrary,
     OutsideTheProduct,
 }
@@ -292,6 +315,7 @@ fn product_crates() -> impl Iterator<Item = &'static str> {
         .into_iter()
         .chain(TOOLS_BESIDE_THE_LAYERS.iter().map(|tool| tool.name))
         .chain(SIGNATURE_FORMAT_PARTS.iter().map(|part| part.name))
+        .chain(CRATES_INSIDE_A_LAYER.iter().map(|inside| inside.name))
 }
 
 fn permitted_dependents(crate_name: &str) -> Vec<String> {
@@ -339,6 +363,9 @@ fn may_use(dependent: &str, dependency: &str) -> bool {
     let (Some(from), Some(to)) = (placement(dependent), placement(dependency)) else {
         return false;
     };
+    if let Placement::InsideALayer { used_only_by, .. } = to {
+        return used_only_by.contains(&dependent);
+    }
     match from {
         Placement::Layer { depth_from_top } => {
             let below = matches!(
@@ -349,7 +376,9 @@ fn may_use(dependent: &str, dependency: &str) -> bool {
                 dependent == INTERFACES_LAYER && TOOLS_THE_INTERFACES_RUN.contains(&dependency);
             below || a_tool_the_interfaces_run
         }
-        Placement::Tool { may_use } | Placement::Part { may_use } => may_use.contains(&dependency),
+        Placement::Tool { may_use }
+        | Placement::Part { may_use }
+        | Placement::InsideALayer { may_use, .. } => may_use.contains(&dependency),
         Placement::ProgramOnTheLibrary | Placement::OutsideTheProduct => {
             dependency == THE_LIBRARY_ANY_PROGRAM_LINKS
         }
@@ -377,6 +406,15 @@ fn placement(crate_name: &str) -> Option<Placement> {
     {
         return Some(Placement::Part {
             may_use: part.may_use,
+        });
+    }
+    if let Some(inside) = CRATES_INSIDE_A_LAYER
+        .iter()
+        .find(|inside| inside.name == crate_name)
+    {
+        return Some(Placement::InsideALayer {
+            used_only_by: inside.used_only_by,
+            may_use: inside.may_use,
         });
     }
     if PROGRAMS_ON_THE_LIBRARY.contains(&crate_name) {

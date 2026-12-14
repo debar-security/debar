@@ -122,4 +122,4 @@ What becomes of the databases a user loads: every line accounted for, and the im
 ## An Image Someone Else Could Change While Debar Uses It Is Refused
 
 - Debar refuses an image that any user may write, naming the image, and scans nothing.
-- Debar refuses an image owned by a user other than the one it runs as or the administrator, naming the image, and scans nothing.
+- Debar refuses an image owned by a user other than the one it runs as or the administrator, naming the image, and scans nothing, unless it maps the image in place from a shared folder written only by the updater, where the image's owner must own its folder instead; on a local filesystem the declaration of such a folder changes nothing.

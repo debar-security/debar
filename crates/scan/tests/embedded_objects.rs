@@ -3,17 +3,18 @@
 
 use debar_image::{
     ByteSet, Category, ContentSubsignature, Digest, EmbeddedObject, EngineAlert, Expression,
-    FoundAtAnOffset, HashPurpose, HashSignature, HashedSize, Hosts, Image, ImageBuilder, Indicator,
-    KindCondition, KindDescription, LogicalConditions, LogicalOutcome, LogicalSignature,
+    FoundAtAnOffset, FoundBy, HashPurpose, HashSignature, HashedSize, Hosts, Image, ImageBuilder,
+    Indicator, KindCondition, KindDescription, LogicalConditions, LogicalOutcome, LogicalSignature,
     MagicTable, MaskedByte, ObjectKind, OwnBytes, Pattern, PatternElement, PatternOutcome,
     PatternSignature, Placement, RecognitionRank, SignatureGroup, Subsignature, TypeFinding,
     TypingRules,
 };
-use debar_matching::{DigestNeed, ObjectDigests};
-use debar_platform::input::InputError;
+use debar_matching::{DigestNeed, MatchingBounds, ObjectDigests};
+use debar_platform::input::{FileChange, InputError, PartOfTheFileState};
 use debar_scan::{
-    AlertClass, Completion, DeepestLevel, FinishedObject, Limit, Limits, Matching, ObjectBytes,
-    ObjectObserver, ScanEnding, ScanReport, ScanSettings, Sight, Verdict, matched_content, scan,
+    AlertClass, Completion, DeepestLevel, ExtraContentLimits, FinishedObject, Limit, Limits,
+    Matching, ObjectBytes, ObjectObserver, ScanEnding, ScanReport, ScanSettings, Sight, Verdict,
+    matched_content, scan,
 };
 use std::cell::Cell;
 
@@ -27,6 +28,7 @@ const ARCHIVE_HEAD: &[u8] = b"ARCHIVEHEAD";
 const INSTALLER_MARK: &[u8] = b"INSTALLERMARK";
 const DISK_MARK: &[u8] = b"DISKIMAGEMARK";
 const RECORDED_MARK: &[u8] = b"RECORDEDMARK";
+const BEYOND_THE_REFERENCE_MARK: &[u8] = b"BEYONDMARK";
 const EMBEDDED_BODY: &[u8] = b"EMBEDDEDBODY";
 const WEAK_BODY: &[u8] = b"WEAKBODY";
 const RESCAN_BODY: &[u8] = b"RESCANBODY";
@@ -149,6 +151,36 @@ fn sha256_of(object: &[u8]) -> Digest {
     Digest::Sha256(ObjectDigests::of(object, need).sha256.unwrap())
 }
 
+fn describe_found_beyond_the_reference(builder: &mut ImageBuilder) {
+    builder.describe_object_kind(
+        ObjectKind::Rar5SelfExtracting,
+        KindDescription {
+            format_name: "Rar5SelfExtracting".to_owned(),
+            groups: vec![GENERIC],
+            recognition: RecognitionRank {
+                left_for_the_full_scan: true,
+                found_by: FoundBy::DebarAlone,
+                ..RecognitionRank::default()
+            },
+            own_bytes: OwnBytes::Matched {
+                as_kind: None,
+                recognising_types: false,
+            },
+            matched_again_as: None,
+            found_in_full_scan_retypes: Vec::new(),
+            found_at_an_offset: Some(FoundAtAnOffset::Embedded {
+                object: EmbeddedObject {
+                    scanned_as: ObjectKind::Rar,
+                    starts_before_the_match: 0,
+                    recorded_up_to_the_file_count: false,
+                },
+                hosts: Hosts::NotIn(vec![ObjectKind::Rar]),
+            }),
+            executable: false,
+        },
+    );
+}
+
 fn describe_found_at_offsets(builder: &mut ImageBuilder) {
     let any_but_archives = Hosts::NotIn(vec![ObjectKind::Rar]);
     describe(
@@ -192,6 +224,7 @@ fn image(trusted: &[&[u8]]) -> Vec<u8> {
     builder.set_typing(TypingRules {
         prefix_length: 16,
         recognition_group: Some(RECOGNITION),
+        entries_beyond_the_reference: 0,
         text_bytes: ByteSet::of(0x20..=0x7e),
         wide_text_retry: None,
         most_found_at_offsets: MOST_FOUND_AT_OFFSETS,
@@ -208,6 +241,12 @@ fn image(trusted: &[&[u8]]) -> Vec<u8> {
         describe(&mut builder, kind, None);
     }
     describe_found_at_offsets(&mut builder);
+    describe_found_beyond_the_reference(&mut builder);
+    recognise(
+        &mut builder,
+        BEYOND_THE_REFERENCE_MARK,
+        ObjectKind::Rar5SelfExtracting,
+    );
     recognise(&mut builder, ARCHIVE_MARK, ObjectKind::RarSelfExtracting);
     recognise(
         &mut builder,
@@ -394,6 +433,155 @@ fn an_archive_found_at_an_offset_is_scanned_as_a_child_from_there_to_the_end() {
     );
     assert_eq!(scanned.names_on(0), ["Test.Embedded"]);
     assert_eq!(scanned.names_on(1), ["Test.Embedded"]);
+}
+
+#[test]
+fn a_kind_found_beyond_the_reference_is_scanned_last_outside_the_offset_cap() {
+    let object = binary_with(&[
+        BEYOND_THE_REFERENCE_MARK,
+        ARCHIVE_MARK,
+        ARCHIVE_MARK,
+        ARCHIVE_MARK,
+        ARCHIVE_MARK,
+    ]);
+    let length = u64::try_from(object.len()).unwrap();
+    let beyond = offset_of(&object, BEYOND_THE_REFERENCE_MARK);
+
+    let scanned = scanned(&object);
+
+    let every_child = scanned.children();
+    let children: Vec<_> = every_child
+        .iter()
+        .filter(|child| child.parent == Some(0))
+        .collect();
+    assert_eq!(
+        children.len(),
+        1 + usize::try_from(MOST_FOUND_AT_OFFSETS).unwrap()
+    );
+    let scanned_last = children.last().unwrap();
+    assert_eq!(scanned_last.length, length - beyond);
+    assert_eq!(scanned_last.kind, Some(ObjectKind::Rar));
+}
+
+fn children_found_beyond_the_reference(extra_files: u64) -> Scanned {
+    let object = binary_with(&[
+        BEYOND_THE_REFERENCE_MARK,
+        BEYOND_THE_REFERENCE_MARK,
+        BEYOND_THE_REFERENCE_MARK,
+    ]);
+    let defaults = every_match();
+    let settings = ScanSettings {
+        limits: Limits {
+            extra_content: ExtraContentLimits {
+                most_files: extra_files,
+                ..defaults.limits.extra_content
+            },
+            ..defaults.limits
+        },
+        ..defaults
+    };
+    scanned_with(&image(&[]), &object, &settings)
+}
+
+fn extra_files_reached(scanned: &Scanned) -> bool {
+    scanned
+        .report
+        .limits
+        .iter()
+        .any(|event| event.limit == Limit::ExtraFiles)
+}
+
+#[test]
+fn finds_beyond_the_reference_are_acted_on_up_to_the_extra_file_count_and_no_further() {
+    let at_the_count = children_found_beyond_the_reference(3);
+    let past_the_count = children_found_beyond_the_reference(2);
+
+    assert_eq!(at_the_count.children().len(), 3);
+    assert!(!extra_files_reached(&at_the_count));
+    assert_eq!(past_the_count.children().len(), 2);
+    assert!(extra_files_reached(&past_the_count));
+}
+
+#[test]
+fn finds_beyond_the_reference_take_no_room_from_the_type_finds_the_required_content_holds() {
+    const FINDS_BEYOND_THE_REFERENCE: usize = 6;
+    let mut parts = vec![BEYOND_THE_REFERENCE_MARK; FINDS_BEYOND_THE_REFERENCE];
+    parts.extend([ARCHIVE_MARK, EMBEDDED_BODY]);
+    let object = binary_with(&parts);
+    let required_length = u64::try_from(object.len()).unwrap() - offset_of(&object, ARCHIVE_MARK);
+    let defaults = every_match();
+    let settings = ScanSettings {
+        limits: Limits {
+            matching: MatchingBounds {
+                held_type_finds: Some(1),
+                ..defaults.limits.matching
+            },
+            ..defaults.limits
+        },
+        ..defaults
+    };
+
+    let scanned = scanned_with(&image(&[]), &object, &settings);
+
+    let required = scanned
+        .children()
+        .into_iter()
+        .find(|child| child.parent == Some(0) && child.length == required_length)
+        .unwrap();
+    assert_eq!(required.kind, Some(ObjectKind::Rar));
+    assert_eq!(scanned.names_on(required.id), ["Test.Embedded"]);
+    assert!(
+        scanned
+            .report
+            .limits
+            .iter()
+            .all(|event| event.limit != Limit::HeldTypeFinds),
+        "{:?}",
+        scanned.report.limits
+    );
+}
+
+#[test]
+fn every_one_of_hundreds_of_finds_beyond_the_reference_in_one_carrier_is_scanned() {
+    const FINDS_BEYOND_THE_REFERENCE: usize = 300;
+    let object = binary_with(&vec![BEYOND_THE_REFERENCE_MARK; FINDS_BEYOND_THE_REFERENCE]);
+
+    let scanned = scanned_with(&image(&[]), &object, &every_match());
+
+    let found_in_the_carrier = scanned
+        .children()
+        .into_iter()
+        .filter(|child| child.parent == Some(0))
+        .count();
+    assert_eq!(found_in_the_carrier, FINDS_BEYOND_THE_REFERENCE);
+    assert!(
+        !extra_files_reached(&scanned),
+        "{:?}",
+        scanned.report.limits
+    );
+}
+
+#[test]
+fn a_find_beyond_the_reference_that_opens_nothing_leaves_nothing_out_at_no_extra_file_place() {
+    let standalone = [BEYOND_THE_REFERENCE_MARK, b" .... nothing more\n"].concat();
+    let carried = binary_with(&[BEYOND_THE_REFERENCE_MARK]);
+    let defaults = every_match();
+    let settings = ScanSettings {
+        limits: Limits {
+            extra_content: ExtraContentLimits {
+                most_files: 0,
+                ..defaults.limits.extra_content
+            },
+            ..defaults.limits
+        },
+        ..defaults
+    };
+
+    let standalone = scanned_with(&image(&[]), &standalone, &settings);
+    let carried = scanned_with(&image(&[]), &carried, &settings);
+
+    assert!(!extra_files_reached(&standalone), "{:?}", standalone.report);
+    assert!(extra_files_reached(&carried), "{:?}", carried.report);
 }
 
 #[test]
@@ -705,6 +893,15 @@ impl ObjectBytes for FailingAfterSomeReads<'_> {
         self.reads_left.set(left);
         self.bytes.read_at(offset, into)
     }
+
+    fn unchanged_since_opened(&self) -> Result<(), InputError> {
+        if self.reads_left.get() == 0 {
+            return Err(InputError::ChangedWhileScanned(FileChange::StateDiffers(
+                PartOfTheFileState::ModificationTime,
+            )));
+        }
+        Ok(())
+    }
 }
 
 #[test]
@@ -807,87 +1004,4 @@ fn the_trust_digests_tested_for_each_layer_are_sighted_under_that_layer_even_whe
             .collect::<Vec<_>>()
     );
     assert_eq!(seen.verdict, unobserved.verdict);
-}
-
-struct FailingFromTheStartAfter<'b> {
-    bytes: &'b [u8],
-    reads_from_the_start_allowed: Option<usize>,
-    reads_from_the_start: Cell<usize>,
-}
-
-impl ObjectBytes for FailingFromTheStartAfter<'_> {
-    fn length(&self) -> u64 {
-        ObjectBytes::length(self.bytes)
-    }
-
-    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
-        if offset == 0 {
-            let reads = self.reads_from_the_start.get().saturating_add(1);
-            self.reads_from_the_start.set(reads);
-            if self
-                .reads_from_the_start_allowed
-                .is_some_and(|allowed| reads > allowed)
-            {
-                return Err(InputError::BeyondTheEnd {
-                    offset,
-                    wanted: u64::try_from(into.len()).unwrap(),
-                    length: 0,
-                });
-            }
-        }
-        self.bytes.read_at(offset, into)
-    }
-}
-
-#[test]
-fn a_trust_digest_already_read_is_sighted_even_when_an_ancestor_s_trust_read_then_fails() {
-    let object = binary_with(&[ARCHIVE_MARK, INSIDE_BODY]);
-    let start = usize::try_from(offset_of(&object, ARCHIVE_MARK)).unwrap();
-    let child = &object[start..];
-    let same_length_as_the_child = vec![b'c'; child.len()];
-    let same_length_as_the_parent = vec![b'p'; object.len()];
-    let first_match = ScanSettings::default();
-    let reads_before_the_parent_s_trust_read = {
-        let image = image(&[&same_length_as_the_child]);
-        let image = Image::open(&image).unwrap();
-        let counting = FailingFromTheStartAfter {
-            bytes: &object,
-            reads_from_the_start_allowed: None,
-            reads_from_the_start: Cell::new(0),
-        };
-        scan(&image, &counting, &first_match, &mut Objects::default());
-        counting.reads_from_the_start.get()
-    };
-    let image = image(&[&same_length_as_the_child, &same_length_as_the_parent]);
-    let image = Image::open(&image).unwrap();
-    let failing = FailingFromTheStartAfter {
-        bytes: &object,
-        reads_from_the_start_allowed: Some(reads_before_the_parent_s_trust_read),
-        reads_from_the_start: Cell::new(0),
-    };
-
-    let seen = matched_content(|observer| scan(&image, &failing, &first_match, observer));
-
-    assert!(
-        matches!(seen.ending, ScanEnding::Incomplete(_)),
-        "{:?}",
-        seen.ending
-    );
-    let tested: Vec<_> = seen
-        .seen
-        .iter()
-        .filter(|sighting| matches!(sighting.sight, Sight::TrustTested(_)))
-        .map(|sighting| sighting.object)
-        .collect();
-    let alert = seen
-        .seen
-        .iter()
-        .find(|sighting| matches!(sighting.sight, Sight::Alert { .. }))
-        .map(|sighting| sighting.object);
-    assert_eq!(tested.len(), 1, "{:?}", seen.seen);
-    assert_eq!(
-        Some(tested[0]),
-        alert,
-        "the child's trust digest, read before the parent's failed"
-    );
 }

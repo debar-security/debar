@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use debar_formats::{ExecutableFacts, Object};
+use debar_formats::{ChargedRoom, ExecutableFacts, Object, Regenerable, ReleasedLater};
 use debar_image::ObjectKind;
 use debar_matching::{DigestNeed, ObjectDigests, WorkMeter};
 use debar_platform::input::InputError;
@@ -17,6 +17,15 @@ pub(crate) enum Arrival {
     View,
     Embedded,
     Retyped,
+}
+
+impl Arrival {
+    const fn gives_the_layer_bytes_of_its_own(self) -> bool {
+        match self {
+            Self::Part | Self::View => true,
+            Self::TopLevel | Self::Embedded | Self::Retyped => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,14 +47,37 @@ pub(crate) struct Layer<'o> {
     pub(crate) own_bytes_pass: OwnBytesPass,
     pub(crate) do_not_cache: bool,
     pub(crate) digests: ObjectDigests,
+    pub(crate) digests_paid_beyond_the_reference: ObjectDigests,
     pub(crate) section_bytes_hashed: u64,
+    pub(crate) picture_fingerprint: Option<u64>,
+    place: Option<Rc<PlaceInTheTree>>,
     pub(crate) program_executable: ProgramExecutable,
+}
+
+pub(crate) struct PlaceInTheTree {
+    parent: LayerId,
+    pub(crate) parent_depth: u32,
+    nearest_object: LayerId,
+    kinds_above: Vec<ObjectKind>,
+}
+
+impl PlaceInTheTree {
+    pub(crate) const fn parent(&self) -> LayerId {
+        self.parent
+    }
 }
 
 #[derive(Clone)]
 pub(crate) enum ProgramExecutable {
     NotRead,
     Read(Option<Rc<ExecutableFacts>>),
+}
+
+pub(crate) struct FoundChild<'o> {
+    pub(crate) arrival: Arrival,
+    pub(crate) kind: Option<ObjectKind>,
+    pub(crate) bytes: Object<'o>,
+    pub(crate) held: Option<ChargedRoom>,
 }
 
 impl<'o> Layer<'o> {
@@ -63,7 +95,10 @@ impl<'o> Layer<'o> {
             own_bytes_pass: OwnBytesPass::NotRun,
             do_not_cache: false,
             digests: ObjectDigests::default(),
+            digests_paid_beyond_the_reference: ObjectDigests::default(),
             section_bytes_hashed: 0,
+            picture_fingerprint: None,
+            place: None,
             program_executable: ProgramExecutable::NotRead,
         }
     }
@@ -96,6 +131,7 @@ pub(crate) struct Layers<'o> {
     top_level: Layer<'o>,
     nested: Vec<Layer<'o>>,
     pushed: u64,
+    popped_producers: Vec<ReleasedLater<'o>>,
 }
 
 impl<'o> Layers<'o> {
@@ -105,10 +141,11 @@ impl<'o> Layers<'o> {
                 LayerId(0),
                 None,
                 Arrival::TopLevel,
-                Object::borrowed(bytes, work),
+                Object::of_the_scanned_file(bytes, work),
             ),
             nested: Vec::new(),
             pushed: 0,
+            popped_producers: Vec::new(),
         }
     }
 
@@ -130,13 +167,58 @@ impl<'o> Layers<'o> {
         self.nested.push(child);
     }
 
+    pub(crate) fn push_in_its_place(
+        &mut self,
+        arrival: Arrival,
+        bytes: Object<'o>,
+        place: Rc<PlaceInTheTree>,
+    ) {
+        self.pushed = self.pushed.saturating_add(1);
+        let mut child = Layer::new(LayerId(self.pushed), None, arrival, bytes);
+        child.parent = Some(place.parent);
+        child.depth = place.parent_depth.saturating_add(1);
+        child.place = Some(place);
+        self.nested.push(child);
+    }
+
     pub(crate) fn pop(&mut self) -> Option<Layer<'o>> {
         let mut popped = self.nested.pop()?;
         if !popped.trusted {
             let evidence = std::mem::take(&mut popped.evidence);
             self.current_mut().evidence.merge(evidence);
         }
+        if popped.arrival.gives_the_layer_bytes_of_its_own() {
+            popped.bytes.release_reading_state();
+            self.keep_to_release_later(&popped.bytes);
+        }
         Some(popped)
+    }
+
+    fn keep_to_release_later(&mut self, bytes: &Object<'o>) {
+        let Some(producer) = bytes.released_later() else {
+            return;
+        };
+        if self.popped_producers.len() == self.popped_producers.capacity() {
+            self.popped_producers.retain(ReleasedLater::is_still_held);
+        }
+        self.popped_producers.push(producer);
+    }
+
+    pub(crate) fn release_every_popped_reading_state(&self) {
+        for popped in &self.popped_producers {
+            popped.release_if_still_held();
+        }
+    }
+
+    pub(crate) fn place_of_a_child(&self) -> PlaceInTheTree {
+        let current = self.current();
+        let chain = self.chain();
+        PlaceInTheTree {
+            parent: current.id,
+            parent_depth: current.depth,
+            nearest_object: self.nearest_object(),
+            kinds_above: chain.object_kinds_up().collect(),
+        }
     }
 
     pub(crate) fn nearest_object(&self) -> LayerId {
@@ -146,62 +228,49 @@ impl<'o> Layers<'o> {
 
     pub(crate) fn sighting_from(&self, levels_up: usize, sight: Sight) -> Sighting {
         let kept = self.nested.len().saturating_sub(levels_up);
-        let nested = self.nested.get(..kept).unwrap_or(&[]);
-        let here = nested.last().unwrap_or(&self.top_level);
-        let mut objects = nested
-            .iter()
-            .rev()
-            .chain(std::iter::once(&self.top_level))
-            .filter(|layer| layer.arrival != Arrival::View);
-        let nearest = objects.next().unwrap_or(&self.top_level);
-        let parent = objects.next().map(|layer| layer.id);
-        let ancestors = nested
-            .iter()
-            .rev()
-            .chain(std::iter::once(&self.top_level))
-            .filter(|layer| layer.arrival != Arrival::View)
-            .skip(1)
-            .map(|layer| layer.kind.unwrap_or(ObjectKind::Untyped))
-            .collect();
+        let chain = Chain {
+            top_level: &self.top_level,
+            nested: self.nested.get(..kept).unwrap_or(&[]),
+        };
+        let here = chain.nested.last().unwrap_or(&self.top_level);
+        let (object, parent) = chain.nearest_object_and_its_parent();
+        let mut kinds = chain.object_kinds_up();
+        let within = kinds.next().unwrap_or(ObjectKind::Untyped);
         Sighting {
-            object: nearest.id,
+            object,
             parent,
             depth: here.depth,
-            ancestors,
-            within: nearest.kind.unwrap_or(ObjectKind::Untyped),
+            ancestors: kinds.collect(),
+            within,
             kind: here.kind.unwrap_or(ObjectKind::Untyped),
             sight,
         }
     }
 
     pub(crate) fn nearest_object_and_its_parent(&self) -> (LayerId, Option<LayerId>) {
-        let mut objects = self
-            .nested
-            .iter()
-            .rev()
-            .filter(|layer| layer.arrival != Arrival::View)
-            .map(|layer| layer.id)
-            .chain(std::iter::once(self.top_level.id));
-        let nearest = objects.next().unwrap_or(self.top_level.id);
-        (nearest, objects.next())
+        self.chain().nearest_object_and_its_parent()
     }
 
     pub(crate) fn ancestor_kinds(&self) -> Vec<ObjectKind> {
-        self.nested
-            .iter()
-            .rev()
-            .chain(std::iter::once(&self.top_level))
-            .filter(|layer| layer.arrival != Arrival::View)
-            .skip(1)
-            .map(|layer| layer.kind.unwrap_or(ObjectKind::Untyped))
-            .collect()
+        self.chain().object_kinds_up().skip(1).collect()
     }
 
     pub(crate) fn each_from_the_current_up(&mut self) -> impl Iterator<Item = &mut Layer<'o>> {
+        let placed_at = self.chain().placed_at();
+        let top_level = placed_at.is_none().then_some(&mut self.top_level);
         self.nested
+            .get_mut(placed_at.unwrap_or(0)..)
+            .unwrap_or_default()
             .iter_mut()
             .rev()
-            .chain(std::iter::once(&mut self.top_level))
+            .chain(top_level)
+    }
+
+    fn chain(&self) -> Chain<'_, 'o> {
+        Chain {
+            top_level: &self.top_level,
+            nested: &self.nested,
+        }
     }
 
     pub(crate) fn trust_the_current_by_its_signature(&mut self) {
@@ -223,5 +292,51 @@ impl<'o> Layers<'o> {
         for layer in self.each_from_the_current_up() {
             layer.do_not_cache = true;
         }
+    }
+}
+
+struct Chain<'a, 'o> {
+    top_level: &'a Layer<'o>,
+    nested: &'a [Layer<'o>],
+}
+
+impl<'a, 'o> Chain<'a, 'o> {
+    fn nearest_object_and_its_parent(&self) -> (LayerId, Option<LayerId>) {
+        let above = self.place().map(|place| place.nearest_object);
+        let mut objects = self.objects_up().map(|layer| layer.id).chain(above);
+        let nearest = objects.next().unwrap_or(self.top_level.id);
+        (nearest, objects.next())
+    }
+
+    fn object_kinds_up(&self) -> impl Iterator<Item = ObjectKind> + use<'a, 'o> {
+        let above = self
+            .place()
+            .into_iter()
+            .flat_map(|place| place.kinds_above.iter().copied());
+        self.objects_up()
+            .map(|layer| layer.kind.unwrap_or(ObjectKind::Untyped))
+            .chain(above)
+    }
+
+    fn objects_up(&self) -> impl Iterator<Item = &'a Layer<'o>> + use<'a, 'o> {
+        let placed_at = self.placed_at();
+        let top_level = placed_at.is_none().then_some(self.top_level);
+        self.nested
+            .get(placed_at.unwrap_or(0)..)
+            .unwrap_or_default()
+            .iter()
+            .rev()
+            .chain(top_level)
+            .filter(|layer| layer.arrival != Arrival::View)
+    }
+
+    fn placed_at(&self) -> Option<usize> {
+        self.nested.iter().rposition(|layer| layer.place.is_some())
+    }
+
+    fn place(&self) -> Option<&'a PlaceInTheTree> {
+        self.placed_at()
+            .and_then(|at| self.nested.get(at))
+            .and_then(|layer| layer.place.as_deref())
     }
 }

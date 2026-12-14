@@ -14,8 +14,9 @@ use debar_matching::WorkMeter;
 use debar_platform::threads::ThreadCount;
 
 use super::BUFFER_PAGES_KEPT_OPEN;
-use crate::byte_store::{CHUNK_LENGTH, KeptBytes, KeptBytesSettings};
+use crate::byte_store::{CHUNK_LENGTH, KeptBytes, KeptBytesSettings, WhenMemoryIsFull};
 use crate::process_spill::ProcessSpill;
+use crate::settings::DEFAULT_READ_AHEAD;
 
 const PAGE: u32 = 4096;
 
@@ -31,12 +32,18 @@ fn settings(most_held: u64) -> KeptBytesSettings {
         most_buffer_bytes: None,
         largest_buffer: None,
         most_chunks_spilled: None,
+        pages_kept_open: DEFAULT_READ_AHEAD.pages(),
     }
 }
 
 fn kept_with(settings: KeptBytesSettings) -> (KeptBytes, ProducedBytesHeld) {
     let held = ProducedBytesHeld::default();
-    let kept = KeptBytes::new(a_spill(), settings, &held, WorkMeter::unlimited());
+    let kept = KeptBytes::new(
+        WhenMemoryIsFull::Spill(a_spill()),
+        settings,
+        &held,
+        WorkMeter::unlimited(),
+    );
     (kept, held)
 }
 

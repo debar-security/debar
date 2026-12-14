@@ -19,6 +19,7 @@ debar-platform = { path = "../crates/platform" }
 debar-scan = { path = "../crates/scan" }
 flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
 libfuzzer-sys = "=0.4.13"
+lzma-rust2 = { version = "=0.25.0", default-features = false, features = ["std", "encoder"] }
 md-5 = { version = "=0.11.0", default-features = false }
 
 [workspace]
@@ -50,6 +51,13 @@ disallowed_types = "deny"
 [[bin]]
 name = "database_files"
 path = "../crates/clamav-signatures/fuzz_targets/database_files.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mirror_version_answer"
+path = "../crates/clamav-update-rules/fuzz_targets/mirror_version_answer.rs"
 test = false
 doc = false
 bench = false
@@ -286,6 +294,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "lzma2_decoder"
+path = "../crates/formats/fuzz_targets/lzma2_decoder.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "xz_files"
 path = "../crates/formats/fuzz_targets/xz_files.rs"
 test = false
@@ -372,6 +387,20 @@ bench = false
 [[bin]]
 name = "rar5_compressed_files"
 path = "../crates/formats/fuzz_targets/rar5_compressed_files.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "picture_png"
+path = "../crates/formats/fuzz_targets/picture_png.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "picture_gif"
+path = "../crates/formats/fuzz_targets/picture_gif.rs"
 test = false
 doc = false
 bench = false

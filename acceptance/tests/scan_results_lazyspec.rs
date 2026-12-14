@@ -1,26 +1,34 @@
 #![forbid(unsafe_code)]
 
+#[path = "builders/pictures.rs"]
+mod pictures;
+
 use std::ffi::OsStr;
 use std::fmt::Write as _;
-use std::io::{BufRead as _, BufReader};
+use std::io::{BufRead as _, BufReader, Write as _};
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
+use acceptance::bzip2_files::bzip2_file;
 use acceptance::cabinet::{Compression, File as CabFile, Folder as CabFolder, cabinet};
 use acceptance::ole2_document::{Node, ole2_document};
 use acceptance::rtf_document::{ole1_object, package};
 use acceptance::seven_zip_archive::{
     Archive, Entry as SevenZipEntry, Folder, Method as SevenZipMethod, seven_zip_archive,
 };
-use acceptance::xz_files::{Check, xz_file};
+use acceptance::tar_archive::{Entry as TarEntry, tar_archive};
+use acceptance::xz_files::{Check, crc32, xz_file};
 use acceptance::zip_archive::{Member, zip_archive};
 use acceptance::{
     CompiledImage, Outcome, compile, lowercase_hex, release_binaries, scratch_directory, write_file,
 };
+use flate2::Compression as GzipCompression;
+use flate2::write::GzEncoder;
 use md5::{Digest as _, Md5};
+use pictures::{STUDY_PNG_FINGERPRINT, png_beyond_the_reference_bound, study_fixture};
 use serde_json::Value;
 
 type Checked<T> = Outcome<T>;
@@ -722,6 +730,37 @@ fn a_name_in_a_result_cannot_end_it_forge_another_or_reach_a_terminal() -> Check
         "{REQUIREMENT}"
     );
     assert!(not_text_record["path"].is_string(), "{REQUIREMENT}");
+    a_detection_s_name_is_written_escaped()
+}
+
+fn a_detection_s_name_is_written_escaped() -> Checked<()> {
+    const REQUIREMENT: &str = "A Name In A Result Cannot End It, Forge Another Or Reach A Terminal";
+    let directory = scratch_directory("scan-results-hostile-detection-name")?;
+    let databases = directory.join("databases");
+    std::fs::create_dir(&databases)?;
+    write_file(
+        &databases.join("local.ndb"),
+        "Test.Forged\x1b[31m\u{202e}\u{9b}:0:*:42434445\n".as_bytes(),
+    )?;
+    let compiled = compile(&databases, &directory, "hostile-names")?;
+    let detected = directory.join("detected");
+    write_file(&detected, &detected_contents())?;
+    for format in ["json-lines", "text"] {
+        let output = output_within(
+            debar_scan(&compiled.image)?
+                .arg(format!("--output.format={format}"))
+                .arg(&detected),
+        )?;
+        assert_eq!(output.status.code(), Some(1), "{REQUIREMENT}: {output:?}");
+        let text = String::from_utf8(output.stdout)?;
+        assert!(text.contains("Test.Forged"), "{REQUIREMENT}: {text}");
+        for forbidden in ['\x1b', '\u{202e}', '\u{9b}'] {
+            assert!(
+                !text.contains(forbidden),
+                "{REQUIREMENT}: {format}: {text:?}"
+            );
+        }
+    }
     Ok(())
 }
 
@@ -1292,6 +1331,12 @@ fn content_left_unopened() -> Checked<Vec<LeftUnopened>> {
         "zip-member-compression-method",
         "not-built",
     ));
+    files.push(left(
+        "encrypted-deflated-zip-member",
+        zip_archive(&[Member::deflated("secret", &clean_contents()).flagged_encrypted()]),
+        "encrypted-archive-member",
+        "encrypted",
+    ));
     let encrypted_folder = Archive::new(
         &[Folder::of(SevenZipMethod::Aes)],
         vec![SevenZipEntry::file("secret.txt", &clean_contents(), 0)],
@@ -1299,6 +1344,17 @@ fn content_left_unopened() -> Checked<Vec<LeftUnopened>> {
     files.push(left(
         "encrypted-7z-folder",
         seven_zip_archive(&encrypted_folder)?.bytes,
+        "encrypted-archive-member",
+        "encrypted",
+    ));
+    let encrypted_header = Archive::new(
+        &[Folder::of(SevenZipMethod::Copy)],
+        vec![SevenZipEntry::file("plain.txt", &clean_contents(), 0)],
+    )
+    .with_an_encoded_header(SevenZipMethod::Aes);
+    files.push(left(
+        "7z-archive-whose-header-is-encrypted",
+        seven_zip_archive(&encrypted_header)?.bytes,
         "encrypted-archive-member",
         "encrypted",
     ));
@@ -1841,6 +1897,56 @@ fn a_file_holding_content_debar_does_not_unpack_or_decode_is_incomplete_naming_t
     a_limit_leaves_the_encryption_named(REQUIREMENT, &compiled.image, &files)?;
     a_detection_leaves_unopened_content_named(REQUIREMENT, &compiled.image, &files)?;
     a_rar_self_extractor_read_in_part_is_never_clean(REQUIREMENT, &compiled.image, &files)?;
+    a_picture_without_a_hash_is_named(REQUIREMENT)?;
+    Ok(())
+}
+
+fn a_picture_without_a_hash_is_named(requirement: &str) -> Checked<()> {
+    let directory = scratch_directory("scan-results-pictures")?;
+    let databases = directory.join("databases");
+    std::fs::create_dir(&databases)?;
+    write_file(
+        &databases.join("types.ftm"),
+        b"0:0:89504e47:PNG:CL_TYPE_ANY:CL_TYPE_PNG\n",
+    )?;
+    write_file(
+        &databases.join("local.ldb"),
+        format!("Test.Picture;Engine:150-255,Target:5;0;fuzzy_img#{STUDY_PNG_FINGERPRINT}\n")
+            .as_bytes(),
+    )?;
+    let compiled = compile(&databases, &directory, "loose")?;
+    for (name, contents, cause) in [
+        (
+            "truncated-png",
+            study_fixture("png-truncated-idat-96x64.png"),
+            "damage",
+        ),
+        (
+            "png-beyond-the-reference-bound",
+            png_beyond_the_reference_bound(),
+            "unsupported",
+        ),
+    ] {
+        let path = directory.join(name);
+        write_file(&path, &contents)?;
+        let (_, records) = scanned(debar_scan(&compiled.image)?.arg(&path))?;
+        let record = record_for(&records, &path)?;
+        assert_eq!(
+            record["verdict"], "incomplete",
+            "{requirement}: {name}: {record}"
+        );
+        assert_eq!(
+            content_findings(record)?,
+            [("fact".to_owned(), cause.to_owned())],
+            "{requirement}: {name}"
+        );
+        let reference = acceptance::comparison_report(&compiled.image, &path, &directory)?;
+        assert_eq!(
+            reference.get("verdict").and_then(Value::as_str),
+            Some("nothing_found"),
+            "{requirement}: {name}: {reference}"
+        );
+    }
     Ok(())
 }
 
@@ -1859,6 +1965,287 @@ fn a_rar_self_extractor_read_in_part_is_never_clean(
             .iter()
             .any(|(limit, _)| limit == "damaged-structure"),
         "{requirement}: {record}"
+    );
+    Ok(())
+}
+
+const OLE2_SECTOR_SHIFT_AT: usize = 30;
+const GZIP_LENGTH_BYTES: usize = 4;
+const GZIP_PADDING_BYTES: usize = 512;
+const SEVEN_ZIP_SIGNATURE_AND_VERSION: &[u8] = b"7z\xbc\xaf\x27\x1c\x00\x04";
+const BZIP2_END_BYTES: usize = 6;
+const NEXT_HEADER_PAST_THE_DECODER_HISTORY: u64 = (64 << 20) + 1;
+const START_HEADER_CHECK_THAT_FAILS: [u8; 4] = [0; 4];
+const TEXT_SHORT_OF_THE_NEXT_HEADER_BYTES: usize = 1024;
+
+struct DamagedAndWhole {
+    name: &'static str,
+    damaged: Vec<u8>,
+    whole: Vec<u8>,
+}
+
+fn with_its_last_byte_flipped(mut bytes: Vec<u8>) -> Vec<u8> {
+    if let Some(last) = bytes.last_mut() {
+        *last ^= 0xff;
+    }
+    bytes
+}
+
+fn cut_short_by(mut bytes: Vec<u8>, cut: usize) -> Vec<u8> {
+    bytes.truncate(bytes.len().saturating_sub(cut));
+    bytes
+}
+
+fn gzip_file(contents: &[u8]) -> Checked<Vec<u8>> {
+    let mut encoder = GzEncoder::new(Vec::new(), GzipCompression::best());
+    encoder.write_all(contents)?;
+    Ok(encoder.finish()?)
+}
+
+fn xz_file_whose_block_fails_its_check(contents: &[u8]) -> Checked<Vec<u8>> {
+    let mut file = xz_file(contents, Check::Crc32);
+    let check = crc32(contents).to_le_bytes();
+    let at = file
+        .windows(check.len())
+        .position(|window| window == check)
+        .ok_or("no block check in the xz file")?;
+    let byte = file.get_mut(at).ok_or("no block check in the xz file")?;
+    *byte ^= 0xff;
+    Ok(file)
+}
+
+fn ole2_document_whose_header_is_refused(whole: &[u8]) -> Vec<u8> {
+    let mut refused = whole.to_vec();
+    if let Some(shift) =
+        refused.get_mut(OLE2_SECTOR_SHIFT_AT..OLE2_SECTOR_SHIFT_AT.saturating_add(2))
+    {
+        shift.copy_from_slice(&[0xff, 0xff]);
+    }
+    refused
+}
+
+fn compressed_flash_file(stream: &[u8]) -> Checked<Vec<u8>> {
+    let declared = u32::try_from(clean_contents().len().saturating_add(8))?;
+    let mut file = b"CWS\x0a".to_vec();
+    file.extend_from_slice(&declared.to_le_bytes());
+    file.extend_from_slice(stream);
+    Ok(file)
+}
+
+fn zlib_stream(contents: &[u8]) -> Checked<Vec<u8>> {
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), GzipCompression::best());
+    encoder.write_all(contents)?;
+    Ok(encoder.finish()?)
+}
+
+fn damaged_and_whole_files() -> Checked<Vec<DamagedAndWhole>> {
+    let contents = clean_contents();
+    let seven_zip = seven_zip_archive(&Archive::new(
+        &[Folder::of(SevenZipMethod::Copy)],
+        vec![SevenZipEntry::file("plain.txt", &contents, 0)],
+    ))?
+    .bytes;
+    let gzip = gzip_file(&contents)?;
+    let bzip2 = bzip2_file(&contents);
+    let whole_tar = tar_archive(&[
+        TarEntry::file("first.txt", &contents),
+        TarEntry::file("second.txt", &contents),
+    ]);
+    let damaged_tar = tar_archive(&[
+        TarEntry::file("first.txt", &contents),
+        TarEntry::file("second.txt", &contents).without_magic(),
+    ]);
+    let mut text = b"plain text before ".to_vec();
+    text.extend_from_slice(&contents);
+    let damaged_seven_zip = with_its_last_byte_flipped(seven_zip.clone());
+    let mut padded_gzip = gzip.clone();
+    padded_gzip.extend_from_slice(&[0u8; GZIP_PADDING_BYTES]);
+    let mut padded_gzip_then_junk = padded_gzip.clone();
+    padded_gzip_then_junk.extend_from_slice(b"junk");
+    let ole2 = ole2_document(&[Node::stream("Contents", &contents)]);
+    let mut damaged_stream = vec![0x78, 0x9c, 0xff, 0xff, 0xff, 0xff];
+    damaged_stream.extend_from_slice(&contents);
+    Ok(vec![
+        DamagedAndWhole {
+            name: "7z-archive-whose-header-fails-its-check",
+            damaged: damaged_seven_zip.clone(),
+            whole: seven_zip.clone(),
+        },
+        DamagedAndWhole {
+            name: "executable-carrying-a-7z-whose-header-fails-its-check",
+            damaged: executable_carrying(&damaged_seven_zip),
+            whole: executable_carrying(&seven_zip),
+        },
+        DamagedAndWhole {
+            name: "text-carrying-a-7z-whose-header-fails-its-check",
+            damaged: [text.as_slice(), &damaged_seven_zip, &contents].concat(),
+            whole: [text.as_slice(), &seven_zip, &contents].concat(),
+        },
+        DamagedAndWhole {
+            name: "gzip-file-padded-with-zeros-then-other-bytes",
+            damaged: padded_gzip_then_junk,
+            whole: padded_gzip,
+        },
+        DamagedAndWhole {
+            name: "gzip-file-cut-short",
+            damaged: cut_short_by(gzip.clone(), GZIP_LENGTH_BYTES),
+            whole: gzip,
+        },
+        DamagedAndWhole {
+            name: "bzip2-file-cut-short",
+            damaged: cut_short_by(bzip2.clone(), BZIP2_END_BYTES),
+            whole: bzip2,
+        },
+        DamagedAndWhole {
+            name: "xz-file-whose-block-fails-its-check",
+            damaged: xz_file_whose_block_fails_its_check(&contents)?,
+            whole: xz_file(&contents, Check::Crc32),
+        },
+        DamagedAndWhole {
+            name: "posix-tar-archive-with-a-later-header-lacking-its-magic",
+            damaged: damaged_tar,
+            whole: whole_tar,
+        },
+        DamagedAndWhole {
+            name: "ole2-document-whose-header-is-refused",
+            damaged: ole2_document_whose_header_is_refused(&ole2),
+            whole: ole2,
+        },
+        DamagedAndWhole {
+            name: "compressed-flash-file-whose-stream-is-damaged",
+            damaged: compressed_flash_file(&damaged_stream)?,
+            whole: compressed_flash_file(&zlib_stream(&contents)?)?,
+        },
+    ])
+}
+
+fn text_carrying_a_7z_signature_whose_start_header_fails_its_check(
+    next_header_length: u64,
+    bytes_after_the_start_header: usize,
+) -> Vec<u8> {
+    let mut text = b"plain text before ".to_vec();
+    text.extend_from_slice(SEVEN_ZIP_SIGNATURE_AND_VERSION);
+    text.extend_from_slice(&START_HEADER_CHECK_THAT_FAILS);
+    text.extend_from_slice(&0u64.to_le_bytes());
+    text.extend_from_slice(&next_header_length.to_le_bytes());
+    text.extend_from_slice(&[0u8; 4]);
+    text.extend(
+        b"plain text "
+            .iter()
+            .cycle()
+            .take(bytes_after_the_start_header),
+    );
+    text.extend_from_slice(&clean_contents());
+    text
+}
+
+fn files_carrying_a_bare_7z_signature() -> [(&'static str, Vec<u8>); 2] {
+    let contents = clean_contents();
+    let mut text = b"plain text before ".to_vec();
+    text.extend_from_slice(&contents);
+    [
+        (
+            "executable-carrying-a-bare-7z-signature",
+            executable_carrying(SEVEN_ZIP_SIGNATURE_AND_VERSION),
+        ),
+        (
+            "text-carrying-a-bare-7z-signature",
+            [text.as_slice(), SEVEN_ZIP_SIGNATURE_AND_VERSION, &contents].concat(),
+        ),
+    ]
+}
+
+fn alone_and_inside_a_zip(name: &str, contents: &[u8]) -> [(String, Vec<u8>); 2] {
+    [
+        (name.to_owned(), contents.to_vec()),
+        (
+            format!("{name}-inside-a-zip"),
+            zip_archive(&[Member::stored(name, contents)]),
+        ),
+    ]
+}
+
+#[test]
+fn a_file_whose_structure_is_damaged_where_debar_reads_it_is_incomplete_naming_damaged_structure()
+-> Checked<()> {
+    const REQUIREMENT: &str = "A File Whose Structure Is Damaged Where Debar Reads It Is Incomplete, Naming Damaged Structure";
+    let official = acceptance::official_image()?;
+    let files = scratch_directory("scan-results-damaged-structure")?;
+    let mut damaged = Vec::new();
+    let mut whole = Vec::new();
+    for file in damaged_and_whole_files()? {
+        damaged.extend(alone_and_inside_a_zip(file.name, &file.damaged));
+        whole.extend(alone_and_inside_a_zip(
+            &format!("{}-undamaged", file.name),
+            &file.whole,
+        ));
+    }
+    for (name, contents) in files_carrying_a_bare_7z_signature() {
+        whole.extend(alone_and_inside_a_zip(name, &contents));
+    }
+    whole.push((
+        "text-carrying-a-7z-signature-whose-start-header-fails-its-check-before-a-next-header-past-the-end".to_owned(),
+        text_carrying_a_7z_signature_whose_start_header_fails_its_check(
+            NEXT_HEADER_PAST_THE_DECODER_HISTORY,
+            TEXT_SHORT_OF_THE_NEXT_HEADER_BYTES,
+        ),
+    ));
+    let past_the_decoder_history = (
+        "text-carrying-a-7z-signature-whose-start-header-fails-its-check-before-a-next-header-past-the-decoder-history".to_owned(),
+        text_carrying_a_7z_signature_whose_start_header_fails_its_check(
+            NEXT_HEADER_PAST_THE_DECODER_HISTORY,
+            usize::try_from(NEXT_HEADER_PAST_THE_DECODER_HISTORY)?,
+        ),
+    );
+    let mut command = debar_scan(&official.image)?;
+    for (name, contents) in damaged
+        .iter()
+        .chain(&whole)
+        .chain([&past_the_decoder_history])
+    {
+        let path = files.join(name);
+        write_file(&path, contents)?;
+        command.arg(&path);
+    }
+    let (_, records) = scanned(&mut command)?;
+
+    for (name, _) in &damaged {
+        let path = files.join(name);
+        let record = record_for(&records, &path)?;
+        assert_eq!(
+            record["verdict"], "incomplete",
+            "{REQUIREMENT}: {name}: {record}"
+        );
+        assert!(
+            findings(record)?
+                .iter()
+                .any(|(limit, _)| limit == "damaged-structure"),
+            "{REQUIREMENT}: {name}: {record}"
+        );
+        let reference = acceptance::comparison_report(&official.image, &path, &files)?;
+        assert_eq!(
+            reference["verdict"], "nothing_found",
+            "{REQUIREMENT}: {name}: {reference}"
+        );
+    }
+    for (name, _) in &whole {
+        let record = record_for(&records, &files.join(name))?;
+        assert_eq!(
+            record["verdict"], "clean",
+            "{REQUIREMENT}: {name}: {record}"
+        );
+    }
+    let (name, _) = &past_the_decoder_history;
+    let record = record_for(&records, &files.join(name))?;
+    assert_eq!(
+        record["verdict"], "incomplete",
+        "{REQUIREMENT}: {name}: {record}"
+    );
+    assert!(
+        findings(record)?
+            .iter()
+            .any(|(limit, _)| limit == "decoder"),
+        "{REQUIREMENT}: {name}: {record}"
     );
     Ok(())
 }

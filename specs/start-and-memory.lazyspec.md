@@ -6,7 +6,7 @@
 
 # Start and memory
 
-How soon Debar is ready to scan and how much memory it holds, with every pinned database compiled into its image and default settings.
+How soon Debar is ready to scan and how much memory it holds, with every pinned database compiled into its image and default settings, unless a requirement names others.
 
 ## Debar Is Ready To Scan Within 50 ms Of Starting, With Every Pinned Database In Its Image
 
@@ -44,6 +44,14 @@ How soon Debar is ready to scan and how much memory it holds, with every pinned 
 - So is a file of 4 MiB that repeats a signature's anchor throughout, with the rest of its body more than 10,000 bytes past the anchor; the signature is detected at the end and no limit is named.
 - So is a file of 40 MiB that repeats, throughout, the mark of a type looked for at every offset; a signature at its end is detected and no limit is named.
 - So is a file of 40 MiB that interleaves, throughout, the marks of three such types, one of them counted against the file count; a signature at its end is detected and no limit is named.
+- So is a bzip2 file holding a tar file whose member of 22 MiB passes `memory.produced-bytes`, its spilled pages read again through a `memory.read-ahead` holding its whole 4 MiB; the member's signature at its end is detected.
+
+## memory.read-ahead Adds At Most Its Pages And Their Bookkeeping To A Scan's Memory
+
+- Beside `memory.produced-bytes`, a scan's byte store works in at most 384.5 KiB of its own and the pages `memory.read-ahead` keeps open, with at most 256 bytes of bookkeeping for each 4 KiB page.
+- That is at most 4.63 MiB at the default `memory.read-ahead` of 4 MiB, and at most 1,088.4 MiB at the largest it takes, 1 GiB.
+- `debar settings --describe` states this in the sizing of `memory.read-ahead` and of `memory.produced-bytes`.
+- A bzip2 file holding a tar file whose 22 MiB member spills past a `memory.produced-bytes` of 8 MiB, its spilled pages filling a `memory.read-ahead` of 12 MiB, peaks at most 8.5 MiB of heap above the same scan at the default `memory.read-ahead`, and at most 40.5 MiB above a scan of a file too small to be scanned; the member's signature is detected.
 
 ## A PDF's Object Streams Are Held Among The Produced Bytes
 
@@ -54,11 +62,12 @@ How soon Debar is ready to scan and how much memory it holds, with every pinned 
 ## What A Signature Sees Does Not Depend On How Many Produced Bytes Are Held
 
 - Produced bytes are content Debar decompresses, decodes or normalises. A scan holds at most a set number of them in memory at once (16 MiB by default).
-- A decompressed gzip, bzip2 or xz file, a 7z, CAB or ZIP member, a mail part, a document's normalised text, an OLE2 stream's inflated content and a VBA project's text are produced once and kept for as long as they are scanned, their bytes past that number sealed in the scan's spill; a VBA project's module streams are decompressed twice, once to check them and once to write the text, whatever number is held; other content past it, a web page's views and a PDF's streams, is produced again each time it is read.
+- A decompressed gzip, bzip2 or xz file, a 7z, CAB or ZIP member, a mail part, a PDF's decoded streams, scripts and page text, a web page's views, a document's normalised text, an OLE2 stream's inflated content and a VBA project's text are produced once and kept for as long as they are scanned, their bytes past that number sealed in the scan's spill; a VBA project's module streams are decompressed twice, once to check them and once to write the text, whatever number is held; a PDF's object streams past it are produced again each time they are read.
 - A file scanned holding no produced bytes and holding them without bound is seen alike by every signature, in the same order: the same objects and views handed to matching (every read matching makes of them, their depth, enclosing kinds and the kind they are matched as), the same digests tested against hash signatures, the same container entries, the same facts, the same signature matches and the same limits reached.
 - Both scans report the same verdict, detections and limits, and finish alike: complete, ended on a limit reached, or stopped by the same failure.
 - Both scans keep their time limit and limit on reading, so a scan that stops only because fewer produced bytes are held is seen differently.
 - Opening a page from the spill counts against the time limit (`setting-bounds`), so when the scan holding none spills, and only then, it can stop on that limit sooner, seeing alike up to the stop.
+- A web page's views are each produced once; the page is normalised up to three times, once for its first view and once more for each later view that does not fit beside it, and each normalising counts against the time limit, so a scan holding fewer produced bytes can stop on that limit sooner, seeing alike up to the stop.
 - Known exception, a defect (#92): an OLE2 whose VBA `dir` stream cannot be held leaves out its VBA project text; it names the held-bytes limit, and the scan holding none may end on that limit where the other completes.
-- Known exception, a defect (#203): content produced again is decoded again, such as a PDF stream through its filters, and that work counts against the scan's time limit, so a scan holding fewer produced bytes can stop on that limit, seeing alike up to the stop.
+- Known exception, a defect (#460): a PDF's object streams past that number are decoded again each time they are read, and that work counts against the scan's time limit, so a scan holding fewer produced bytes can stop on that limit, seeing alike up to the stop.
 - A Windows executable its signature trusts holding produced bytes without bound is trusted holding none.

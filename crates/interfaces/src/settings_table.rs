@@ -1,14 +1,15 @@
 use debar_scan::{
     DEFAULT_DEEPEST_LEVEL, DEFAULT_DEEPEST_RTF_OBJECT_DATA, DEFAULT_LARGEST_DECODER_HISTORY,
     DEFAULT_LARGEST_FILE, DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS,
-    DEFAULT_LARGEST_PAGE_NORMALISED, DEFAULT_LARGEST_PAGE_WITHOUT_TAGS,
+    DEFAULT_LARGEST_PAGE_NORMALISED, DEFAULT_LARGEST_PAGE_WITHOUT_TAGS, DEFAULT_LARGEST_PICTURE,
     DEFAULT_LARGEST_PROGRAM_STATE, DEFAULT_LARGEST_SCAN, DEFAULT_LARGEST_TEXT_NORMALISED,
-    DEFAULT_LARGEST_VBA_MODULE, DEFAULT_LONGEST_CERTIFICATE_TRUST, DEFAULT_LONGEST_SCAN,
-    DEFAULT_MOST_DECODED_SCRIPT_BYTES, DEFAULT_MOST_FILES, DEFAULT_MOST_ICON_GROUP_ENTRIES,
+    DEFAULT_LARGEST_VBA_MODULE, DEFAULT_LONGEST_ADDED_SCAN, DEFAULT_LONGEST_CERTIFICATE_TRUST,
+    DEFAULT_LONGEST_SCAN, DEFAULT_MOST_DECODED_SCRIPT_BYTES, DEFAULT_MOST_EXTRA_BYTES_HELD,
+    DEFAULT_MOST_EXTRA_FILES, DEFAULT_MOST_FILES, DEFAULT_MOST_ICON_GROUP_ENTRIES,
     DEFAULT_MOST_PRODUCED_BYTES_HELD, DEFAULT_MOST_PROGRAM_BUFFER_BYTES, DEFAULT_MOST_PROGRAM_WORK,
     DEFAULT_MOST_SIGNATURE_TRUST_MEMORY, DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS,
     DEFAULT_READS_OF_EACH_COUNTED_BYTE, DEFAULT_SECTION_HASH_BYTES_PER_OBJECT_BYTE,
-    LARGEST_DECODER_HISTORY_TAKEN,
+    LARGEST_DECODER_HISTORY_TAKEN, MOST_EXTRA_BYTES_HELD_TAKEN, ReadAhead,
 };
 
 use debar_matching::{
@@ -36,8 +37,14 @@ pub const DEFAULT_IMAGE_CHECK_INTERVAL_MILLISECONDS: u64 = 5 * 1000;
 pub const DEFAULT_DOWNLOAD_SIZE: u64 = 512 << 20;
 pub const LARGEST_DOWNLOAD_SIZE: u64 = 64 << 30;
 pub const DEFAULT_DOWNLOAD_TIME_MILLISECONDS: u64 = 10 * 60 * 1000;
+pub const DEFAULT_ATTEMPTS: u64 = 3;
+pub const DEFAULT_CONNECT_TIMEOUT_MILLISECONDS: u64 = 30 * 1000;
+pub const DEFAULT_RECEIVE_TIMEOUT_MILLISECONDS: u64 = 60 * 1000;
 pub const DEFAULT_IMAGE_SIZE: u64 = 2 << 30;
 pub const DEFAULT_KEEP_PREVIOUS: u64 = 1;
+pub const DEFAULT_KEEP_REPLACED_IMAGES_FOR_MILLISECONDS: u64 = 6 * 60 * 60 * 1000;
+pub const LEAST_KEEP_REPLACED_IMAGES_FOR_MILLISECONDS: u64 = 15 * 60 * 1000;
+pub const CHECKS_WITHIN_THE_KEEP_TIME: u32 = 10;
 pub const LARGEST_IMAGE_SIZE: u64 = 1 << 40;
 pub const DEFAULT_IMAGE_COPY_DIRECTORY: &str = debar_platform::mapped_file::DEFAULT_COPY_DIRECTORY;
 pub const DEFAULT_LARGEST_IMAGE_COPIED: u64 = debar_platform::mapped_file::DEFAULT_LARGEST_COPIED;
@@ -45,6 +52,7 @@ const LARGEST_IMAGE_COPIED_TAKEN: u64 = 1024 * 1024 * 1024 * 1024;
 const MOST_PROGRAM_BUFFER_BYTES_TAKEN: u64 = 1 << 40;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Scope {
     Image,
     Limits,
@@ -104,6 +112,7 @@ impl Scope {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SettingId {
     FileSize,
     ScanSize,
@@ -131,8 +140,12 @@ pub enum SettingId {
     WaitingCandidates,
     HeldTypeFinds,
     ProducedBytes,
+    ReadAhead,
     SignatureTrust,
     Decoder,
+    ExtraSize,
+    ExtraFiles,
+    AddedScanTime,
     EveryMatch,
     PotentiallyUnwanted,
     HeuristicPrecedence,
@@ -144,11 +157,14 @@ pub enum SettingId {
     ProgramBuffers,
     Programs,
     UnsignedPrograms,
+    PictureMemory,
+    PictureHashes,
     OutputFormat,
     ScansAtOnce,
     WalkDepth,
     SpillDirectory,
     SpillSpace,
+    SpillMode,
     ImagePath,
     UpdateDirectory,
     OwnDatabases,
@@ -158,6 +174,12 @@ pub enum SettingId {
     CompileTime,
     DownloadSize,
     DownloadTime,
+    Mirrors,
+    Proxy,
+    Attempts,
+    ConnectTimeout,
+    ReceiveTimeout,
+    DiskSpace,
     ImageSize,
     KeepPrevious,
     ProgramProofValues,
@@ -166,10 +188,14 @@ pub enum SettingId {
     ConfinementRequired,
     ImageCopyDirectory,
     ImageLargestCopied,
+    ImageMapOverlayInPlace,
     ImageCheckInterval,
+    SharedImageFolder,
+    KeepReplacedImagesFor,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Bound {
     Ceiling {
         bounds: &'static str,
@@ -258,7 +284,7 @@ const SCAN_SPEED_SIZING: &str = "processor time grows in proportion to the bytes
 
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn settings_table() -> [Setting; 62] {
+pub fn settings_table() -> [Setting; 78] {
     [
         Setting {
             id: SettingId::FileSize,
@@ -655,10 +681,26 @@ pub fn settings_table() -> [Setting; 62] {
             kind: Kind::Size {
                 default: Amount::Bounded(DEFAULT_MOST_PRODUCED_BYTES_HELD),
             },
-            does: "The most bytes format modules produce (decoded, decompressed or normalised content) that one scan holds in memory at once; beyond it, the decompressed content of bzip2, gzip and xz files, 7z, CAB and ZIP members, mail parts, normalised text, OLE2 streams' inflated content and VBA project text is produced once and sealed into the scan's spill in `spill.directory`, which costs no detections, but each page opened from the spill counts 136 units against `limits.scan-time`, so a scan that spills can reach that limit sooner (a VBA project's module streams are decompressed twice, to check them and to write the text, at any value), and other content, a web page's views and a PDF's streams, is produced again when read, which costs time, not detections, unless a limit on that time stops the scan first. A PDF's streams produced again, whose filters are rebuilt for a retry, are decoded again from their start, and decoding them again is charged to `limits.scan-time` each time, reading the scanned file again outside `limits.reads-per-scanned-byte`. A lower value can therefore make the scan time limit arrive sooner, before a later match, and the scan says so, never silently: it ends with a limit reached, naming `scan-time`. Normalised views are produced again from bytes read outside that allowance. One known exception leaves content out and names `held-bytes` among the limits reached: a VBA project whose `dir` stream does not fit.",
+            does: "The most bytes format modules produce (decoded, decompressed or normalised content) that one scan holds in memory at once; beyond it, the decompressed content of bzip2, gzip and xz files, 7z, CAB and ZIP members, mail parts, a PDF's decoded streams, scripts and page text, a web page's views, normalised text, OLE2 streams' inflated content and VBA project text is produced once and sealed into the scan's spill in `spill.directory`, which costs no detections, but each page opened from the spill counts 136 units against `limits.scan-time`, so a scan that spills can reach that limit sooner (a VBA project's module streams are decompressed twice, to check them and to write the text, at any value), and a PDF's object streams are produced again when read, which costs time, not detections, unless a limit on that time stops the scan first. A PDF's object streams produced again are decoded again from their start, and decoding them again is charged to `limits.scan-time` each time, reading the scanned file again outside `limits.reads-per-scanned-byte`. A lower value can therefore make the scan time limit arrive sooner, before a later match, and the scan says so, never silently: it ends with a limit reached, naming `scan-time`. A web page's later views that do not fit are each normalised again from the page, once, read outside that allowance and charged to `limits.scan-time` like the page's first normalising. One known exception leaves content out and names `held-bytes` among the limits reached: a VBA project whose `dir` stream does not fit.",
             bound: Bound::Ceiling {
                 bounds: "the memory one scan holds for produced content",
-                sizing: "peak memory per scan grows by up to this amount, a PDF's object streams held for the rest of their document included, plus up to 512.5KiB the scan's byte store works in once a module first produces into it (its top two 128KiB chunks, 128KiB of opened spill pages and one sealed chunk), at any value of this setting; a lower value costs processor time to produce content again: a PDF of 40 object streams of 1MiB each takes 1.6 times the processor instructions at 16MiB and 1.9 times at 2MiB or 0B that it takes at `unbounded`, and one object stream of 32 scripts of 64KiB takes 1.4 times at 2MiB, 2.5 times at 128KiB, where what the stream's decoding keeps between scripts no longer fits beside each script and each is decoded from the stream's start, and 4.1 times at 0B, where each script larger than the room is decoded from its stream's start, and one object stream of 100 objects of 320KiB, wider than what is read of the stream at once to find them, takes 15 times at 16MiB, 2MiB or 128KiB and 16 times at 0B, where the stream is decoded again from its start to find each object, as counted by `valgrind --tool=cachegrind` over `debar matched-content`. At `unbounded`, a window of a regenerated object can be held whole, as large as `limits.file-size` and `limits.scan-size` let an object be, and without bound when both are `unbounded`",
+                sizing: "peak memory per scan grows by up to this amount, a PDF's object streams held for the rest of their document included, plus up to 384.5KiB the scan's byte store works in once a module first produces into it (its top two 128KiB chunks and one sealed chunk), and, once it reads back from its spill, the pages `memory.read-ahead` keeps open with up to 256 bytes of bookkeeping for each 4KiB page: beside this setting, at any value of it, the store works in at most 4.63MiB at the default `memory.read-ahead` and 1,088.4MiB at 1GiB, the largest it takes; a lower value costs processor time to produce content again: a PDF of 40 object streams of 1MiB each takes 1.6 times the processor instructions at 16MiB and 1.9 times at 2MiB or 0B that it takes at `unbounded`, and one object stream of 32 scripts of 64KiB takes 1.4 times at 2MiB, 2.5 times at 128KiB, where what the stream's decoding keeps between scripts no longer fits beside each script and each is decoded from the stream's start, and 4.1 times at 0B, where each script larger than the room is decoded from its stream's start, and one object stream of 100 objects of 320KiB, wider than what is read of the stream at once to find them, takes 15 times at 16MiB, 2MiB or 128KiB and 16 times at 0B, where the stream is decoded again from its start to find each object, as counted by `valgrind --tool=cachegrind` over `debar matched-content`. At `unbounded`, a window of a regenerated object can be held whole, as large as `limits.file-size` and `limits.scan-size` let an object be, and without bound when both are `unbounded`",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::ReadAhead,
+            scope: Scope::Memory,
+            setting: "read-ahead",
+            kind: Kind::SizeBetween {
+                least: ReadAhead::LEAST,
+                largest: ReadAhead::LARGEST,
+            },
+            does: "The most bytes of pages opened from the scan's spill that one scan keeps open, the least recently read given up first, so a page read again while it is kept is not opened again. It takes no less than 4MiB, the 1,024 pages of 4KiB that a read out of order is charged by against `limits.scan-time`, so a page kept open is never charged its opening twice while the charge counts it as touched, and at most 1GiB. It never changes what a scan sees; a larger value opens fewer pages again, and each page opened counts against `limits.scan-time` as `memory.produced-bytes` says.",
+            bound: Bound::Ceiling {
+                bounds: "the memory one scan holds for pages opened from its spill",
+                sizing: "peak memory per scan grows by up to this amount, and by up to 256 bytes of bookkeeping for each 4KiB page, once the scan reads back from its spill, and by nothing for a scan that spills nothing, beside `memory.produced-bytes` and the 384.5KiB the byte store works in: the store works in at most 4.63MiB at the default and 1,088.4MiB at 1GiB, beside `memory.produced-bytes`; a smaller value opens a page read again from the spill once more, 136 units of `limits.scan-time` each",
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::Live,
@@ -686,12 +728,59 @@ pub fn settings_table() -> [Setting; 62] {
                 default: DEFAULT_LARGEST_DECODER_HISTORY,
                 largest: LARGEST_DECODER_HISTORY_TAKEN,
             },
-            does: "The most history a decoder holds, in one of two scopes: the CAB folders being decoded, at every depth, hold their histories within it together, while each xz block or 7z folder holds its history, such as its LZMA2 dictionary, within it on its own, beside any CAB folders' histories. A decoder keeps only the history the content it has produced needs, never more than its stream declares. A CAB folder whose history does not fit what remains is not scanned, and content that refers back further than the history held is decoded only up to that point; either way `decoder` is named among the limits reached and the scan is not wholly scanned. A UPX-packed executable is unpacked into one working image of its room in memory plus 8,192 bytes, which, with its packed data, and with its LZMA decoder's probability tables or, before its LZMA data is decoded over an image already rebuilt, a copy of that image, must fit within this on its own; an executable laid out as a UPX-packed one that does not fit is not unpacked, whatever its entry point holds, `decoder` is named and the scan is not wholly scanned. A RAR archive's RAR 5 decoder holds its whole window within it on its own, the archive's declared dictionary held to at least 256 KiB and at most 1 GiB; a file whose window does not fit what remains is not scanned, nor the solid files after it, `decoder` is named and the scan is not wholly scanned, so an archive made with a larger dictionary needs this raised to at least its window, and one whose solid files grow the window needs the window held and the larger one together while it grows, so 12 MiB to grow from 4 MiB to 8 MiB; a smaller window declared between them does not shrink the one held. It takes no `unbounded`. The default holds the dictionary of every standard xz preset and the default dictionaries of the RAR 5 writers.",
+            does: "The most history a decoder holds, in one of two scopes: the CAB folders being decoded, at every depth, hold their histories within it together, while each 7z folder, and each xz block filtered by x86, PowerPC, IA-64, ARM, ARM-Thumb or SPARC or by more than one filter, holds its history, such as its LZMA2 dictionary, within it on its own, beside any CAB folders' histories. Any other xz block, and the body of an LZMA-compressed Flash file, reads its history back from the content the scan keeps, held within `memory.produced-bytes` and spilled beyond it, so this does not bound it. A decoder keeps only the history the content it has produced needs, never more than its stream declares. A CAB folder whose history does not fit what remains is not scanned, and content that refers back further than the history held is decoded only up to that point; either way `decoder` is named among the limits reached and the scan is not wholly scanned. A UPX-packed executable is unpacked into one working image of its room in memory plus 8,192 bytes, which, with its packed data, and with its LZMA decoder's probability tables or, before its LZMA data is decoded over an image already rebuilt, a copy of that image, must fit within this on its own; an executable laid out as a UPX-packed one that does not fit is not unpacked, whatever its entry point holds, `decoder` is named and the scan is not wholly scanned. A RAR archive's RAR 5 decoder holds its whole window within it on its own, the archive's declared dictionary held to at least 256 KiB and at most 1 GiB; a file whose window does not fit what remains is not scanned, nor the solid files after it, `decoder` is named and the scan is not wholly scanned, so an archive made with a larger dictionary needs this raised to at least its window, and one whose solid files grow the window needs the window held and the larger one together while it grows, so 12 MiB to grow from 4 MiB to 8 MiB; a smaller window declared between them does not shrink the one held. It takes no `unbounded`. The default holds the dictionary of every standard xz preset and the default dictionaries of the RAR 5 writers.",
             bound: Bound::Ceiling {
-                bounds: "the decoder history the CAB folders being decoded hold together, the history each xz block or 7z folder holds on its own, the window a RAR archive's RAR 5 decoder holds, and the working image a UPX-packed executable is unpacked into, with its LZMA probability tables",
-                sizing: "peak memory per scan grows by up to this amount for the CAB folders being decoded together, and by up to this amount for each xz block or 7z folder being decoded, RAR archive whose RAR 5 files are decoded or UPX-packed executable being unpacked, independent of `memory.produced-bytes`",
+                bounds: "the decoder history the CAB folders being decoded hold together, the history each 7z folder or branch-filtered xz block holds on its own, the window a RAR archive's RAR 5 decoder holds, and the working image a UPX-packed executable is unpacked into, with its LZMA probability tables",
+                sizing: "peak memory per scan grows by up to this amount for the CAB folders being decoded together, and by up to this amount for each 7z folder or branch-filtered xz block being decoded, RAR archive whose RAR 5 files are decoded or UPX-packed executable being unpacked, independent of `memory.produced-bytes`",
             },
             per_request: PerRequest::NotAllowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::ExtraSize,
+            scope: Scope::Limits,
+            setting: "extra-size",
+            kind: Kind::BoundedSize {
+                default: DEFAULT_MOST_EXTRA_BYTES_HELD,
+                largest: MOST_EXTRA_BYTES_HELD_TAKEN,
+            },
+            does: "The most bytes of extra content one scan holds in memory at once. Extra content is what Debar scans beyond what the signature format's reference scanner scans, such as a RAR 5 archive inside another file, and everything found inside it; `docs/beyond-the-reference.md` lists it. It is scanned after every other object of the file, so it never takes room, time or a place under a limit from them. An extra object that is not a span of the scanned file is held until then, and what modules produce from extra content is held while it is scanned; what a gzip, bzip2 or xz file, a 7z member or a CAB file inside extra content decompresses to is held in memory too, never spilled. An object or decompressed content that does not fit is not scanned, `extra-size` is named among the limits reached and the scan is not wholly scanned. It takes no `unbounded`.",
+            bound: Bound::Ceiling {
+                bounds: "the memory one scan holds for extra content",
+                sizing: "peak memory per scan grows by up to this amount, beside `memory.produced-bytes`; disk: none, as extra content never spills; processor: none beyond the work `limits.added-scan-time` bounds",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::ExtraFiles,
+            scope: Scope::Limits,
+            setting: "extra-files",
+            kind: Kind::BoundedCount {
+                unit: "objects",
+                default: DEFAULT_MOST_EXTRA_FILES,
+            },
+            does: "The most objects of extra content (see `limits.extra-size`) one scan covers; objects past it are not scanned, `extra-files` is named among the limits reached and the scan is not wholly scanned. At 0 no extra content is scanned. Extra objects count against this and `limits.depth`, never against `limits.files`. It takes no `unbounded`.",
+            bound: Bound::Ceiling {
+                bounds: "the objects of extra content one scan covers",
+                sizing: "processor time grows with the objects scanned, within `limits.added-scan-time`",
+            },
+            per_request: PerRequest::Allowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::AddedScanTime,
+            scope: Scope::Limits,
+            setting: "added-scan-time",
+            kind: Kind::BoundedDuration {
+                default: DEFAULT_LONGEST_ADDED_SCAN.milliseconds(),
+            },
+            does: "The work one scan may do on extra content (see `limits.extra-size`), measured as `limits.scan-time` measures it and counted apart from it: extra content's reading, decoding, digesting and matching never count against `limits.scan-time`, and required content's never against this. Extra content left when it is spent is not scanned, `added-scan-time` is named among the limits reached and the scan is not wholly scanned. It takes no `unbounded`.",
+            bound: Bound::Ceiling {
+                bounds: "the processor work one scan does on extra content",
+                sizing: "the work allowed is the same on every machine; a scan with extra content can take up to this much longer than `limits.scan-time` alone allows",
+            },
+            per_request: PerRequest::Allowed,
             applies: Applies::Live,
         },
         Setting {
@@ -808,7 +897,7 @@ pub fn settings_table() -> [Setting; 62] {
             scope: Scope::Matching,
             setting: "programs",
             kind: Kind::Switch { default: true },
-            does: "Runs the signature programs whose triggers match. Off, no program runs and none is named as not scanned, as with any family of signatures switched off.",
+            does: "Runs the signature programs whose triggers match. Off, no program runs, and each program that would have run or been named as not built is named as not scanned with cause `setting`, naming this setting, so a file with nothing detected is not wholly scanned; a file trusted by a false-positive hash stays trusted.",
             bound: Bound::NotABound,
             per_request: PerRequest::Allowed,
             applies: Applies::Live,
@@ -818,7 +907,32 @@ pub fn settings_table() -> [Setting; 62] {
             scope: Scope::Matching,
             setting: "unsigned-programs",
             kind: Kind::Switch { default: false },
-            does: "Also runs signature programs from database files outside their publisher's signed containers, such as a program file loaded on its own. Off, such a program does not run and is not named as not scanned.",
+            does: "Also runs signature programs from database files outside their publisher's signed containers, such as a program file loaded on its own. Off, such a program does not run and is named as not scanned with cause `setting`, naming this setting, as `matching.programs` off names the programs it skips.",
+            bound: Bound::NotABound,
+            per_request: PerRequest::Allowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::PictureMemory,
+            scope: Scope::Memory,
+            setting: "picture",
+            kind: Kind::Size {
+                default: Amount::Bounded(DEFAULT_LARGEST_PICTURE),
+            },
+            does: "The most memory decoding one picture to compute its fingerprint may hold at once: the band of rows being shrunk, or the whole picture where its rows arrive out of order (an interlaced PNG or GIF, or one under 32 rows), with what its decoder holds beside it. It is computed from the picture's header before anything is decoded; a picture that needs more is not decoded and has no fingerprint, and `picture` is named among the limits reached, so a file with nothing detected is not wholly scanned. The rest of the scan goes on.",
+            bound: Bound::Ceiling {
+                bounds: "the memory one picture's decoding holds",
+                sizing: "peak memory per scan grows by up to this amount while a picture is decoded, and by nothing once its fingerprint is made: a streamed picture holds about 60 bytes per pixel of its width (a 13,000 by 13,000 PNG under 1 MiB), a picture held whole one byte per pixel, and its decoder at most what is left of this amount; processor: a picture is charged to `limits.scan-time` before it is decoded, per pixel, per row and per term of its shrinking",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::PictureHashes,
+            scope: Scope::Matching,
+            setting: "picture-hashes",
+            kind: Kind::Switch { default: true },
+            does: "Decodes pictures (PNG and GIF) to compute the fingerprint that image fuzzy hash signatures test. Off, no picture is decoded, and the pictures a loaded signature could test are named as not scanned with cause `setting`, naming this setting, so a file with nothing detected is not wholly scanned.",
             bound: Bound::NotABound,
             per_request: PerRequest::Allowed,
             applies: Applies::Live,
@@ -894,6 +1008,19 @@ pub fn settings_table() -> [Setting; 62] {
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::SpillMode,
+            scope: Scope::Spill,
+            setting: "mode",
+            kind: Kind::SpillMode,
+            does: "Where a scan keeps the produced content `memory.produced-bytes` cannot hold: `temp-file` seals it into the scan's spill in `spill.directory`, within `spill.space`, so it is produced once. It takes only `temp-file`.",
+            bound: Bound::Ceiling {
+                bounds: "where a scan keeps the produced content `memory.produced-bytes` cannot hold",
+                sizing: "at `temp-file`, that content takes disk in `spill.directory`, at most `spill.space` for one scan, and memory stays within `memory.produced-bytes`",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::AtRestart,
         },
         Setting {
             id: SettingId::ImagePath,
@@ -1005,7 +1132,7 @@ pub fn settings_table() -> [Setting; 62] {
                 default: DEFAULT_DOWNLOAD_SIZE,
                 largest: LARGEST_DOWNLOAD_SIZE,
             },
-            does: "The most bytes `debar update` reads from one source folder, every file it takes together; more fails the update.",
+            does: "The most bytes `debar update` reads from one source folder or mirror, every file it takes together; more fails the update.",
             bound: Bound::Ceiling {
                 bounds: "the bytes taken in from one source folder",
                 sizing: "each file taken is held in memory while it is verified",
@@ -1017,13 +1144,98 @@ pub fn settings_table() -> [Setting; 62] {
             id: SettingId::DownloadTime,
             scope: Scope::Update,
             setting: "download-time",
-            kind: Kind::Duration {
+            kind: Kind::DurationFromOne {
                 default: Amount::Bounded(DEFAULT_DOWNLOAD_TIME_MILLISECONDS),
             },
-            does: "How long `debar update` may take to list and read one source folder, every file together; a listing or read still blocked then, as on a stalled shared filesystem, fails the update and releases its locks.",
+            does: "How long `debar update` may take to list and read one source folder, or to download from one mirror, every file together; a listing, read or download still blocked then, as on a stalled shared filesystem or mirror, fails the update and releases its locks.",
             bound: Bound::Ceiling {
                 bounds: "the time one source folder is taken in for",
                 sizing: "a read left blocked holds one thread until it returns",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::AtRestart,
+        },
+        Setting {
+            id: SettingId::Mirrors,
+            scope: Scope::Update,
+            setting: "mirrors",
+            kind: Kind::WebAddresses,
+            does: "The mirrors, in order, that `debar update` fetches whole databases from when it is not given `--from`: each serves the output of the publisher's mirroring tool over HTTP or HTTPS. A mirror that fails is tried `update.attempts` times before the next; one that asks to be retried later is left alone until the time it names, at most a day. Every database is verified by its publisher's signature, so HTTP is allowed. With none, `debar update` needs `--from FOLDER`.",
+            bound: Bound::Ceiling {
+                bounds: "the places `debar update` fetches databases from, tried in order",
+                sizing: "each mirror's downloads take at most `update.download-size` and `update.download-time`, `update.attempts` times",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::AtRestart,
+        },
+        Setting {
+            id: SettingId::Proxy,
+            scope: Scope::Update,
+            setting: "proxy",
+            kind: Kind::OptionalWebAddress,
+            does: "The HTTP proxy `debar update` reaches every mirror through, by a CONNECT tunnel, named by its scheme, host and port. Its user and password are read only from the file `proxy-credentials` in `update.directory`, one line of user:password that no other user may read or write; with it, the proxy must be reached over https:// or on this machine, or the update is refused at start, so the password never crosses a network in clear.",
+            bound: Bound::Ceiling {
+                bounds: "the one host every request to a mirror goes through",
+                sizing: "it costs nothing beyond the downloads it carries",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::AtRestart,
+        },
+        Setting {
+            id: SettingId::Attempts,
+            scope: Scope::Update,
+            setting: "attempts",
+            kind: Kind::BoundedCountFromOne {
+                unit: "attempts",
+                default: DEFAULT_ATTEMPTS,
+            },
+            does: "How many times `debar update` tries one mirror that fails before it goes to the next in `update.mirrors`.",
+            bound: Bound::Ceiling {
+                bounds: "the attempts on one mirror",
+                sizing: "each attempt takes at most `update.download-time` and `update.download-size`",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::AtRestart,
+        },
+        Setting {
+            id: SettingId::ConnectTimeout,
+            scope: Scope::Update,
+            setting: "connect-timeout",
+            kind: Kind::DurationFromOne {
+                default: Amount::Bounded(DEFAULT_CONNECT_TIMEOUT_MILLISECONDS),
+            },
+            does: "How long `debar update` may take to resolve a mirror's or proxy's name and connect to it.",
+            bound: Bound::Ceiling {
+                bounds: "the time one connection takes to set up",
+                sizing: "a name still resolving then holds one thread until it returns",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::AtRestart,
+        },
+        Setting {
+            id: SettingId::ReceiveTimeout,
+            scope: Scope::Update,
+            setting: "receive-timeout",
+            kind: Kind::DurationFromOne {
+                default: Amount::Bounded(DEFAULT_RECEIVE_TIMEOUT_MILLISECONDS),
+            },
+            does: "How long a download from a mirror may receive less than one byte a second before `debar update` ends it, as a mirror that stalls; the attempt fails and the next is made.",
+            bound: Bound::Ceiling {
+                bounds: "the time a download may stall",
+                sizing: "it costs nothing; it only ends a stalled download",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::AtRestart,
+        },
+        Setting {
+            id: SettingId::DiskSpace,
+            scope: Scope::Update,
+            setting: "disk-space",
+            kind: Kind::DiskSpace,
+            does: "The most bytes `debar update` writes to its private staging folder, every file it takes from one source together; more fails the update. `auto` is `update.download-size` plus `update.image-size`, the downloads' sizes plus one image.",
+            bound: Bound::Ceiling {
+                bounds: "the bytes in the staging folder",
+                sizing: "the staging folder is removed when the update ends",
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::AtRestart,
@@ -1052,10 +1264,26 @@ pub fn settings_table() -> [Setting; 62] {
                 unit: "generations",
                 default: DEFAULT_KEEP_PREVIOUS,
             },
-            does: "How many earlier generations `debar update` keeps beside the current one, the newest first, as rollback targets; after each publish it removes every other generation in `update.directory`, an unpublished one left by a crash among them.",
+            does: "How many earlier generations `debar update` keeps beside the current one, the newest first, so the operator's own infrastructure can put one back at `image.path` to recover from a bad update; after each publish it removes every other generation in `update.directory`, an unpublished one left by a crash among them, unless `update.keep-replaced-images-for` still keeps it.",
             bound: Bound::Ceiling {
                 bounds: "the generations kept in `update.directory`",
                 sizing: "each generation holds its image, about 493MiB for the official databases, and the databases that changed",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::AtRestart,
+        },
+        Setting {
+            id: SettingId::KeepReplacedImagesFor,
+            scope: Scope::Update,
+            setting: "keep-replaced-images-for",
+            kind: Kind::DurationOfAtLeast {
+                default: Amount::Bounded(DEFAULT_KEEP_REPLACED_IMAGES_FOR_MILLISECONDS),
+                least: LEAST_KEEP_REPLACED_IMAGES_FOR_MILLISECONDS,
+            },
+            does: "With `image.shared-folder-written-only-by-updater` on, how long `debar update` keeps a generation after a newer image replaced its image at `image.path`, whatever `update.keep-previous` says, so that a scanner on another host still using the replaced image is never left mapping a removed file. The default outlasts a scanner's next look for a newer image and its longest scan, and a warm serverless function that checks for a newer image as each invocation starts. It takes no less than 15min, the longest a serverless invocation runs, and with the folder declared shared Debar refuses to start unless `image.check-interval` is at most a tenth of it. `unbounded` removes nothing by time. With the setting off it has no effect, since a scanner on this host keeps a removed image whole until it lets it go.",
+            bound: Bound::Ceiling {
+                bounds: "how long a replaced image stays in a shared folder for the scanners still using it",
+                sizing: "disk: each generation kept holds its image, about 493MiB for the official databases, so at the default `update.interval` of 2 hours the default keeps about three more images; memory and processor: none",
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::AtRestart,
@@ -1125,7 +1353,7 @@ pub fn settings_table() -> [Setting; 62] {
             kind: Kind::Directory {
                 default: DEFAULT_IMAGE_COPY_DIRECTORY,
             },
-            does: "The directory into which Debar copies the image before mapping it, when the image is not on a local filesystem it maps in place from (ext2, ext3 or ext4, XFS, Btrfs, F2FS, ZFS or tmpfs): on overlay, whose lower layers may sit on a shared filesystem, and on NFS, SMB, FUSE, 9p, virtiofs or any other filesystem, another party could change or shorten the image while it is in use. A container that wants the image mapped in place bind-mounts the image's directory from a local host filesystem. The copy has no name, so no other process can reach it, and it is gone when Debar ends. It must be on one of the filesystems listed or on overlay, or the image is refused, naming it.",
+            does: "The directory into which Debar copies the image before mapping it, when the image is not on a local filesystem it maps in place from (ext2, ext3 or ext4, XFS, Btrfs, F2FS, ZFS or tmpfs): on overlay, whose lower layers may sit on a shared filesystem, and on NFS, SMB, FUSE, 9p, virtiofs or any other filesystem, another party could change or shorten the image while it is in use. A container that wants the image mapped in place bind-mounts the image's directory from a local host filesystem. The copy has no name, so no other process can reach it, and it is gone when Debar ends. It must be on one of the filesystems listed or on overlay, or the image is refused, naming it. Two settings map an image in place instead, each on the operator's word: `image.map-overlay-in-place` for an image on overlay, and `image.shared-folder-written-only-by-updater` for one on NFS, CephFS or Lustre.",
             bound: Bound::Ceiling {
                 bounds: "the filesystem that holds the copy of an image Debar does not map in place",
                 sizing: "that filesystem needs room for one copy of the image for each Debar process using one; an image on a listed filesystem is never copied",
@@ -1150,6 +1378,16 @@ pub fn settings_table() -> [Setting; 62] {
             applies: Applies::AtRestart,
         },
         Setting {
+            id: SettingId::ImageMapOverlayInPlace,
+            scope: Scope::Image,
+            setting: "map-overlay-in-place",
+            kind: Kind::Switch { default: false },
+            does: "Maps an image on overlay in place instead of copying it into `image.copy-directory` first. From inside an overlay Debar cannot see which filesystem its lower layers sit on, so turning this on is the operator vouching that every lower layer holding the image is on local storage: a lower layer on a network or userspace filesystem could change or shorten the image while it is in use. It suits an image baked into a container image on local storage, where the image's directory cannot be bind-mounted from the host. Off, an image on overlay is copied at each start, which costs one copy of the image in time and in `image.copy-directory` space.",
+            bound: Bound::NotABound,
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::AtRestart,
+        },
+        Setting {
             id: SettingId::ImageCheckInterval,
             scope: Scope::Image,
             setting: "check-interval",
@@ -1161,6 +1399,16 @@ pub fn settings_table() -> [Setting; 62] {
                 bounds: "how long a running scanner goes on with an older image after a newer one is published",
                 sizing: "each look reads the identity of one file; taking a newer image holds two images until the scans on the older one end, and an image copied before it is mapped takes a second copy's room in `image.copy-directory` meanwhile",
             },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::AtRestart,
+        },
+        Setting {
+            id: SettingId::SharedImageFolder,
+            scope: Scope::Image,
+            setting: "shared-folder-written-only-by-updater",
+            kind: Kind::Switch { default: false },
+            does: "Declares that the folder holding `image.path`, and `update.directory` beside it, is a shared folder on a network filesystem (NFS, as Amazon EFS serves it, CephFS or Lustre; an image on SMB is still copied, since its permission bits may come from the mount's options and not the server) that only `debar update` writes, as one user, and that every other host only reads, best by mounting it read-only. On, a scanner maps an image there in place instead of copying it into `image.copy-directory`. Since users differ between hosts, the image's owner need not be the scanner's user, but must own the image's folder, which must give no other user or group write permission; the image must still give no one write permission. As on any filesystem, its header and section directory are checked against their checksum as it is opened, and every section was checked against its own by `debar update` before it was published. Debar refuses to start unless `image.check-interval` is at most a tenth of `update.keep-replaced-images-for`, and a scanner whose newer image is refused moves the image it uses to a private copy in `image.copy-directory`. While the network or its server is out, a scan reading the image waits, or on a soft mount ends with a bus error. Health and native results then say the image is mapped from a shared folder. `debar update` never changes a file it has written, and with this on it removes a replaced image only once `update.keep-replaced-images-for` has passed. Debar cannot check the declaration: another writer, or a host whose root can write the folder, could change or shorten the image while a scanner maps it. Off, an image on a network filesystem is copied before it is mapped.",
+            bound: Bound::NotABound,
             per_request: PerRequest::NotAllowed,
             applies: Applies::AtRestart,
         },

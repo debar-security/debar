@@ -44,6 +44,7 @@ pub fn image() -> Vec<u8> {
     builder.set_typing(TypingRules {
         prefix_length: 1024,
         recognition_group: None,
+        entries_beyond_the_reference: 0,
         text_bytes: ByteSet::of(0x09..=u8::MAX),
         wide_text_retry: None,
         most_found_at_offsets: 0,
@@ -415,6 +416,7 @@ impl Scanned {
         let result = file_result(PathBuf::from("scanned"), self.report);
         let provenance = Provenance {
             image: String::new(),
+            image_from_a_shared_folder: false,
             settings: String::new(),
             confinement: ConfinementInForce::Unconfined,
             newer_image_refused: None,

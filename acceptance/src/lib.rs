@@ -23,6 +23,7 @@ pub mod ole2_document;
 mod prefix_code_lengths;
 pub mod produced_bytes;
 pub mod program_cost;
+pub mod read_ahead_memory;
 mod repeated_strings;
 pub mod root_trusted_executable;
 pub mod rtf_document;
@@ -537,6 +538,16 @@ pub fn scan_holding_produced_bytes(
     input: &Path,
     into: &Path,
 ) -> Outcome<ScanHoldingProducedBytes> {
+    scan_holding_produced_bytes_reading_ahead(image, held, None, input, into)
+}
+
+pub fn scan_holding_produced_bytes_reading_ahead(
+    image: &Path,
+    held: &str,
+    read_ahead: Option<&str>,
+    input: &Path,
+    into: &Path,
+) -> Outcome<ScanHoldingProducedBytes> {
     let profile = into.join("massif.out");
     let output = run(Command::new("valgrind")
         .arg("--tool=massif")
@@ -546,6 +557,7 @@ pub fn scan_holding_produced_bytes(
         .arg("--image")
         .arg(image)
         .arg(format!("--memory.produced-bytes={held}"))
+        .args(read_ahead.map(|bytes| format!("--memory.read-ahead={bytes}")))
         .arg(input))?;
     let seen = String::from_utf8_lossy(&output)
         .lines()
@@ -588,10 +600,15 @@ fn peak_heap_of(profile: &Path) -> Outcome<u64> {
 
 pub(crate) const STRING_ROUTINES_FIXED_ON_X86_64: &str = "glibc.cpu.hwcaps=-AVX,-AVX2,-AVX512F,-AVX512VL,-AVX512BW,-ERMS,-FSRM:glibc.cpu.x86_rep_movsb_threshold=0xffffffffffffffff:glibc.cpu.x86_rep_stosb_threshold=0xffffffffffffffff:glibc.cpu.x86_non_temporal_threshold=0xfffffffffffffff:glibc.cpu.x86_memset_non_temporal_threshold=0xffffffffffffffff:glibc.cpu.x86_data_cache_size=0x8000:glibc.cpu.x86_shared_cache_size=0x800000";
 
+pub(crate) const SEARCH_PATH_OF_A_COUNTED_RUN: &str = "/usr/bin:/bin";
+
 #[must_use]
 pub fn instruction_counter(tool: &str) -> Command {
     let mut valgrind = Command::new("valgrind");
-    valgrind.arg(format!("--tool={tool}"));
+    valgrind
+        .env_clear()
+        .env("PATH", SEARCH_PATH_OF_A_COUNTED_RUN)
+        .arg(format!("--tool={tool}"));
     if cfg!(target_arch = "x86_64") {
         valgrind.env("GLIBC_TUNABLES", STRING_ROUTINES_FIXED_ON_X86_64);
     }

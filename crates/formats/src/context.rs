@@ -1,14 +1,16 @@
 use std::fmt;
 use std::rc::Rc;
 
-use debar_image::{ObjectKind, SecondsSinceTheEpoch};
+use debar_image::{FoundBy, ObjectKind, SecondsSinceTheEpoch};
 use debar_matching::{TrustingRules, WorkMeter};
 use debar_platform::input::ObjectBytes;
 
 use crate::byte_store::{ByteStore, Production, StoreError};
 use crate::decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
 use crate::decoder_history::{DecoderHistory, DecoderHistoryHeld};
-use crate::held_bytes::{ChargedRoom, HeldBytes, ProducedBytesHeld, SignatureTrustMemory};
+use crate::held_bytes::{
+    ChargedRoom, HeldBytes, HeldPieces, Pieces, ProducedBytesHeld, SignatureTrustMemory,
+};
 use crate::limits::{Limit, Reached, Room};
 use crate::scan_room::ScanRoom;
 
@@ -42,6 +44,29 @@ pub struct ModuleContext<'s> {
     signature_trust: Option<Rc<SignatureTrust>>,
     decoder_history_held: DecoderHistoryHeld,
     store: Option<&'s dyn ByteStore>,
+    store_beyond_the_reference: Option<&'s dyn ByteStore>,
+    work_beyond_the_reference: Option<&'s dyn WorkBeyondTheReference>,
+    no_place_beyond_the_reference: Option<Limit>,
+    unproved_extra_content: UnprovedExtraContent,
+    content_being_scanned: ContentBeingScanned,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ContentBeingScanned {
+    #[default]
+    Required,
+    Extra,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum UnprovedExtraContent {
+    #[default]
+    LeftOut,
+    Scanned,
+}
+
+pub trait WorkBeyondTheReference {
+    fn meter(&self) -> WorkMeter;
 }
 
 impl fmt::Debug for ModuleContext<'_> {
@@ -90,6 +115,8 @@ pub enum PartOutcome {
     Scanned,
     Trusted,
     Refused(Limit),
+    Queued,
+    FailedOnItsOwn,
 }
 
 impl<'s> ModuleContext<'s> {
@@ -128,7 +155,21 @@ impl<'s> ModuleContext<'s> {
             signature_trust: None,
             decoder_history_held: decoder_history_held.clone(),
             store: None,
+            store_beyond_the_reference: None,
+            work_beyond_the_reference: None,
+            no_place_beyond_the_reference: None,
+            unproved_extra_content: UnprovedExtraContent::LeftOut,
+            content_being_scanned: ContentBeingScanned::Required,
         }
+    }
+
+    #[must_use]
+    pub fn metering_work_beyond_the_reference_by(
+        mut self,
+        work: &'s dyn WorkBeyondTheReference,
+    ) -> Self {
+        self.work_beyond_the_reference = Some(work);
+        self
     }
 
     #[must_use]
@@ -138,9 +179,72 @@ impl<'s> ModuleContext<'s> {
     }
 
     #[must_use]
+    pub const fn treating_unproved_extra_content(
+        mut self,
+        unproved_extra_content: UnprovedExtraContent,
+    ) -> Self {
+        self.unproved_extra_content = unproved_extra_content;
+        self
+    }
+
+    #[must_use]
+    pub const fn unproved_extra_content(&self) -> UnprovedExtraContent {
+        self.unproved_extra_content
+    }
+
+    #[must_use]
+    pub const fn scanning(mut self, content_being_scanned: ContentBeingScanned) -> Self {
+        self.content_being_scanned = content_being_scanned;
+        self
+    }
+
+    #[must_use]
+    pub const fn content_being_scanned(&self) -> ContentBeingScanned {
+        self.content_being_scanned
+    }
+
+    #[must_use]
+    pub fn scan_stopped(&self) -> bool {
+        self.work.stopped_for().is_some()
+            || self
+                .work_beyond_the_reference()
+                .is_some_and(|work| work.stopped_for().is_some())
+    }
+
+    #[must_use]
+    pub fn work_beyond_the_reference(&self) -> Option<WorkMeter> {
+        self.work_beyond_the_reference
+            .map(WorkBeyondTheReference::meter)
+    }
+
+    #[must_use]
     pub fn keeping_produced_bytes_in(mut self, store: &'s dyn ByteStore) -> Self {
         self.store = Some(store);
         self
+    }
+
+    #[must_use]
+    pub fn keeping_bytes_beyond_the_reference_in(mut self, store: &'s dyn ByteStore) -> Self {
+        self.store_beyond_the_reference = Some(store);
+        self
+    }
+
+    #[must_use]
+    pub const fn leaving_no_place_beyond_the_reference(mut self, because: Option<Limit>) -> Self {
+        self.no_place_beyond_the_reference = because;
+        self
+    }
+
+    #[must_use]
+    pub const fn no_place_beyond_the_reference(&self) -> Option<Limit> {
+        self.no_place_beyond_the_reference
+    }
+
+    pub fn produce_beyond_the_reference(&self) -> Result<Box<dyn Production>, StoreError> {
+        match self.store_beyond_the_reference {
+            Some(store) => store.produce(),
+            None => Err(StoreError::Refused(Limit::ExtraSize)),
+        }
     }
 
     pub fn produce(&self) -> Result<Box<dyn Production>, StoreError> {
@@ -213,6 +317,17 @@ impl<'s> ModuleContext<'s> {
 
     pub fn reached_silently(&mut self, limit: Limit) {
         self.record(Reached::Silently(limit));
+    }
+
+    pub fn reached_beyond_the_reference(&mut self, limit: Limit) {
+        self.record(Reached::BeyondTheReference(limit));
+    }
+
+    pub fn reached_silently_where_found(&mut self, found_by: FoundBy, limit: Limit) {
+        match found_by {
+            FoundBy::TheReference => self.reached_silently(limit),
+            FoundBy::DebarAlone => self.reached_beyond_the_reference(limit),
+        }
     }
 
     pub fn trust_declined_for(&mut self, limit: Limit) {
@@ -294,7 +409,9 @@ impl<'s> ModuleContext<'s> {
 
     #[must_use]
     pub(crate) fn most_written_before_admission(&self) -> u64 {
-        self.room_to_decode().unwrap_or(u64::MAX)
+        self.room_to_decode()
+            .unwrap_or(u64::MAX)
+            .max(LARGEST_OBJECT_LEFT_UNSCANNED)
     }
 
     #[must_use]
@@ -348,6 +465,13 @@ impl<'s> ModuleContext<'s> {
             return Err(bytes);
         }
         Ok(HeldBytes::charged_to(&self.produced_bytes_held, bytes))
+    }
+
+    pub fn hold_pieces(&self, pieces: Pieces) -> Result<HeldPieces, Pieces> {
+        if !self.room_made_for(pieces.capacity()) {
+            return Err(pieces);
+        }
+        Ok(HeldPieces::charged_to(&self.produced_bytes_held, pieces))
     }
 
     #[must_use]

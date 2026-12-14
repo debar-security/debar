@@ -64,14 +64,21 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 
 - An xz file, a 7z member and an MSZIP CAB file, each decoding to more than 1 MiB, give the same detections and verdict at `0B` as at the default while the spill holds their content; a spill that fails gives the error record of `scan-results`.
 - At `0B` each is decoded once: the scan reads no more of the file than at the default, and spends no more of its time limit than at the default but for the pages it opens from the spill.
-- An xz block that refers back beyond `memory.decoder` is decoded again from the block's start up to that point, at any value.
-- Content inside it that is produced again, such as a PDF stream through its filters, is charged to `limits.scan-time` each time it is produced, so it can spend more at `0B`.
+- Content inside it that is produced again, such as a PDF's object streams or a web page's views that do not fit, is charged to `limits.scan-time` each time it is produced, so it can spend more at `0B`.
 
 ## Each Page Opened From The Spill Counts Its Measured Cost Against The Scan Time Limit
 
 - Each page of produced content opened from the spill, to read it or to write into it, counts 136 units against the scan time limit, on top of the read's own share; a page the store already has open counts nothing more.
 - A scan that spills nothing is charged as if there were no spill.
 - 136 units take at least as long as opening a page from the spill took on the x86_64 and arm64 machines measured, so a scan made wholly of reads from the spill there reaches its time limit within twice the limit in wall-clock time.
+
+## memory.read-ahead Keeps Open Every Spilled Page The Touch Model Holds
+
+- `memory.read-ahead` is the most bytes of pages opened from the spill that a scan keeps open, the least recently used given up first.
+- Its default is the touch model's 1,024 pages of 4 KiB, 4 MiB; a smaller value, a value above 1 GiB, or `unbounded`, is refused, naming the size it takes.
+- A gzip file holding a ZIP whose stored member is 3 MiB, its decompressed content spilled at `memory.produced-bytes` `0B`, opens each spilled page from the spill once, though the scan reads it as the ZIP and again as the member.
+- At a larger value that scan gives the same detections and is charged the same work.
+- A member of 6 MiB read the same way opens each spilled page twice at 4 MiB, the pages read least recently given up first, and once at 8 MiB.
 
 ## memory.produced-bytes At 0B Lets A Scan's Observer Start Or Wait For Another Scan That Spills
 
@@ -86,6 +93,12 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 - The same file and settings refuse the same content on every run.
 - Content within those steps is scanned as with `spill.space` unbounded.
 - At the default, `auto`, a scan sees what it sees with `spill.space` unbounded.
+
+## A Scan Never Keeps More Produced Bytes Than Its Limits Bound
+
+- The produced bytes one scan keeps at once, held and spilled together, never pass its kept bound: `limits.scan-size`, plus `limits.file-size` for each of ⌊`limits.depth` ÷ 2⌋ + 1 levels, plus 1 MiB for each of `limits.depth` + 1 levels.
+- The bound is unbounded when `limits.scan-size` or `limits.file-size` is.
+- Over generated gzip, bzip2, xz, ZIP, 7z, CAB (MSZIP and LZX), mail and OLE2 files nested deeper than `limits.depth` allows, holding text and other data past `limits.file-size` and `limits.scan-size`, with gzip files declaring one byte, bzip2 files and OLE2 compressed streams that decode to megabytes among them, at the default limits and lowered ones, with produced bytes held or spilled, no scan keeps more and none fails with `store-bound-exceeded`.
 
 ## limits.rtf-object-data-depth Bounds The Groups Open Inside RTF Object Data
 
@@ -122,9 +135,9 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 
 - Regular expressions, those matched by backtracking among them, byte comparisons and regular expressions placed from the object's end give the same detections at `0B`, at `256KiB` and at the default, in scans that reach no limit.
 - At a value below an object's size, an object larger than one 128 KiB page read whose bytes are not already in memory is not held whole while it is matched; where the default holds that object whole, the scan reads more of the file again than at the default.
-- An object held whole in memory, such as a PDF stream produced and held, is matched where it is at any value.
+- An object whose bytes are already in memory, such as a file a scan is handed in memory, is matched where it is at any value.
 - A signature candidate waiting for bytes far ahead, such as a subsignature placed anywhere in a section, is detected at `0B`, at `256KiB` and at the default; while the span it waits across is no larger than the value, its bytes are held, and past it they are read again when it is verified.
-- An object kept in the scan's byte store, such as a decompressed gzip or xz file or a ZIP member, is paged like a file at a value below its size: it gives the same detections, and its reads again are charged.
+- An object kept in the scan's byte store, such as a decompressed gzip or xz file, a ZIP member or a decoded PDF stream, is paged like a file at a value below its size: it gives the same detections, and its reads again are charged.
 - Reading part of an object again within one search, as a backreference to bytes far before it does, and producing an object's bytes again, such as decoding them, count against `limits.scan-time`, so a smaller setting can reach the scan time limit sooner.
 - A scan that reaches the scan time limit names `scan-time` among the limits reached; at no setting does it end with fewer detections without naming it.
 - A plain file, or an object held once produced, whose searches read no part of it twice reaches the scan time limit with the same detections and limits named at `0B` as at the default.
@@ -160,9 +173,9 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 - An object stream not held is decoded again from the file to find its objects and to read those that fit the produced bytes held, however many objects and indirect lengths it holds, and none of its objects is left out.
 - Every decoding of it again, to find its objects or to read them, is charged to `limits.scan-time`, as its first decoding is; a scan that reaches the limit doing so names it.
 
-## memory.decoder Bounds The History An Xz Block Is Decoded With
+## memory.decoder Bounds The History A Branch-Filtered Xz Block Is Decoded With
 
-- A block keeps the history its content needs, up to the smaller of its declared dictionary and this setting, so a dictionary declared larger than this over less content than this decodes whole.
+- A block filtered by x86, PowerPC, IA-64, ARM, ARM-Thumb or SPARC, or by more than one filter, keeps the history its content needs, up to the smaller of its declared dictionary and this setting, so a dictionary declared larger than this over less content than this decodes whole.
 - Content that refers back further than this is decoded only up to that reference; `decoder` is named among the limits reached, and the scan is not wholly scanned.
 - It is independent of `memory.produced-bytes`.
 - It takes no `unbounded`, and a value over 1 GiB is refused.

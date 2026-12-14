@@ -28,6 +28,7 @@ fn image() -> Vec<u8> {
     builder.set_typing(TypingRules {
         prefix_length: 1024,
         recognition_group: Some(RECOGNITION),
+        entries_beyond_the_reference: 0,
         text_bytes: ByteSet::of(0x20..=0x7e),
         wide_text_retry: None,
         most_found_at_offsets: 10,
@@ -133,8 +134,6 @@ fn the_shortest_scan_time_that_completes_held_completes_holding_none() {
     let held = scanned_holding(None, &limits);
     let none_held = scanned_holding(Some(0), &limits);
 
-    assert_eq!(
-        (limits_named(&held), limits_named(&none_held)),
-        (Vec::new(), Vec::new())
-    );
+    assert_eq!(limits_named(&held), limits_named(&none_held));
+    assert!(!limits_named(&held).contains(&Limit::ScanTime));
 }

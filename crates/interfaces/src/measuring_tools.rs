@@ -7,8 +7,8 @@ use debar_platform::command_line::environment_variables;
 use debar_platform::threads::ThreadCount;
 use debar_scan::{
     CertificateTrust, DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS, DeepestLevel, Facts, Limits,
-    Matching, NotScannedRecords, ObjectSteps, ScanSettings, ScanTime, SignaturePrograms,
-    SpillOfTheProcess, UnsignedPrograms, ValidityMoment,
+    Matching, NotScannedRecords, ObjectSteps, PictureHashes, ScanSettings, ScanTime,
+    SignaturePrograms, SpillOfTheProcess, UnprovedExtraContent, UnsignedPrograms, ValidityMoment,
 };
 
 use crate::comparison_report::write_comparison_report;
@@ -43,14 +43,16 @@ const USAGE: &str = "usage: debar comparison-report --image IMAGE [--objects DIR
   --max-recursion LEVELS (0 is the default of 17, at most 100), --max-iconspe COUNT (the icon\n\
   group entries measured for icon signatures, default 100, 0 measures the first), or\n\
   --alert-exceeds-max, which\n\
-  reports the first limit reached as a potentially unwanted detection.\n\
+  reports the first limit reached as a potentially unwanted detection, or\n\
+  --unproved-extra-content, which also scans extra content no comparison has proved yet, such\n\
+  as a RAR comment the reference drops; no scan setting does.\n\
        debar measure-scan --image IMAGE [--threads COUNT] [--every-match] PATH...\n\
   Scans every regular file under each PATH as a top-level object, COUNT files at once (default\n\
   1), each to its first strong detection unless --every-match is given, and prints how many bytes were scanned, how many were read and read again, how fast, how\n\
   much of the scan time limit's work they took, and the verdict and detections of every file\n\
   with any, as JSON. It is for measuring throughput, not for users.\n\
-  comparison-report and measure-scan take image.copy-directory and image.largest-copied from\n\
-  the environment, as debar settings does.\n\
+  comparison-report and measure-scan take image.copy-directory, image.largest-copied and\n\
+  image.map-overlay-in-place from the environment, as debar settings does.\n\
        debar matched-content --image IMAGE [--SETTING=VALUE]... INPUT\n\
   Scans INPUT for every detection, gathering facts, under the default limits, and prints as one\n\
   JSON line each everything a signature sees, in order: each object and view handed to matching\n\
@@ -58,12 +60,15 @@ const USAGE: &str = "usage: debar comparison-report --image IMAGE [--objects DIR
   tested with, container entry, fact, signature match and limit reached, each with its depth, the kinds holding it and its kind; then\n\
   the verdict, reported names and limits, and how the scan ended. Each SETTING is written as\n\
   debar settings takes it: memory.produced-bytes, the most produced bytes the scan holds at\n\
-  once, a size such as 0B or 16MiB, or unbounded (default 16MiB); memory.decoder, the most\n\
-  history the CAB folders being decoded hold together at every depth, and that each xz block\n\
-  or 7z folder holds on its own, a size such as 1MiB (default 64MiB); limits.scan-time, the work one\n\
+  once, a size such as 0B or 16MiB, or unbounded (default 16MiB); memory.read-ahead, the most\n\
+  bytes of pages opened from the spill the scan keeps open, from 4MiB to 1GiB (default 4MiB);\n\
+  memory.decoder, the most\n\
+  history the CAB folders being decoded hold together at every depth, and that each 7z folder\n\
+  or branch-filtered xz block holds on its own, a size such as 1MiB (default 64MiB); limits.scan-time, the work one\n\
   scan may do, a duration such as 1ms or 2s (0ms allows no work; unbounded switches the limit\n\
   off; default 120000ms); limits.depth, a level such as 0; limits.reads-per-scanned-byte, a\n\
-  count such as 4; image.copy-directory and image.largest-copied, as debar settings describes\n\
+  count such as 4; image.copy-directory, image.largest-copied and image.map-overlay-in-place, as\n\
+  debar settings describes\n\
   them, which the environment may also give. It is for checking that what is held never changes what a signature sees,\n\
   and what a scan reports at a limit, not for users.";
 
@@ -104,6 +109,7 @@ impl Unwanted {
             validity_moment,
             certificate_trust: CertificateTrust::ByTrustingRules,
             programs: SignaturePrograms::default(),
+            picture_hashes: PictureHashes::default(),
             unsigned_programs: UnsignedPrograms::default(),
         }
     }
@@ -114,6 +120,7 @@ struct ScanLimits {
     limits: Limits,
     alert_on_limits: bool,
     object_steps: ObjectSteps,
+    unproved_extra_content: UnprovedExtraContent,
 }
 
 enum Request {
@@ -172,6 +179,7 @@ pub fn run_measuring_tool(arguments: &[OsString]) -> ExitCode {
                     &scan_limits,
                     validity_moment,
                 ),
+                scan_limits.unproved_extra_content,
                 &effective.command_settings().mapping_rules(),
             )
             .map_err(|error| error.to_string())
@@ -265,10 +273,12 @@ fn request_from(arguments: &[OsString]) -> Option<Request> {
     }
 }
 
-const MATCHED_CONTENT_SETTINGS: [&str; 7] = [
+const MATCHED_CONTENT_SETTINGS: [&str; 9] = [
     "image.copy-directory",
     "image.largest-copied",
+    "image.map-overlay-in-place",
     "memory.produced-bytes",
+    "memory.read-ahead",
     "memory.decoder",
     "limits.scan-time",
     "limits.depth",
@@ -347,7 +357,11 @@ fn validity_moment_from(options: &[OsString]) -> Option<(ValidityMoment, &[OsStr
                 | Value::Path(_)
                 | Value::Absent
                 | Value::Versions(_)
-                | Value::SpillSpace(_) => None,
+                | Value::SpillSpace(_)
+                | Value::SpillMode(_)
+                | Value::WebAddresses(_)
+                | Value::WebAddress(_)
+                | Value::DiskSpace(_) => None,
             }
         }
         _ => Some((ValidityMoment::ScanTime, options)),
@@ -391,6 +405,10 @@ fn scan_limits_from(mut options: &[OsString]) -> Option<(ScanLimits, &[OsString]
             }
             [flag, rest @ ..] if flag == "--raw-only" => {
                 scan_limits.object_steps = ObjectSteps::RawOnly;
+                options = rest;
+            }
+            [flag, rest @ ..] if flag == "--unproved-extra-content" => {
+                scan_limits.unproved_extra_content = UnprovedExtraContent::Scanned;
                 options = rest;
             }
             [flag, value, rest @ ..] if flag.to_str()?.starts_with("--max-") => {

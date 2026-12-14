@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
 
-use debar_image::ObjectKind;
+use debar_image::{FoundBy, ObjectKind};
 use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
 
@@ -458,13 +458,9 @@ fn most_storage_levels(context: &ModuleContext) -> u32 {
 fn ended(end: WalkEnd, context: &mut ModuleContext, pending: &mut VecDeque<ModuleOutput<'_>>) {
     match end {
         WalkEnd::TooDeep => context.reached(Limit::DeepestLevel),
-        WalkEnd::Loop { at } => {
-            if context.facts_wanted() {
-                pending.push_back(ModuleOutput::Fact(Fact::BrokenStructure {
-                    at: u64::try_from(at.0).unwrap_or(0),
-                }));
-            }
-        }
+        WalkEnd::Loop { at } => pending.push_back(ModuleOutput::Fact(Fact::BrokenStructure {
+            at: u64::try_from(at.0).unwrap_or(0),
+        })),
     }
 }
 
@@ -510,6 +506,9 @@ fn inflated_stream<'o>(
 const fn child(bytes: PartBytes<'_>) -> ModuleOutput<'_> {
     ModuleOutput::Part(Part {
         bytes,
-        role: PartRole::Child { kind: None },
+        role: PartRole::Child {
+            kind: None,
+            found_by: FoundBy::TheReference,
+        },
     })
 }

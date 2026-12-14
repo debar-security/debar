@@ -10,7 +10,7 @@ pub struct RecordedBound {
     pub basis: Basis,
 }
 
-pub const LEDGER: [RecordedBound; 109] = [
+pub const LEDGER: [RecordedBound; 114] = [
     RecordedBound {
         path: "crates/formats/src/authenticode.rs",
         name: "LONGEST_ALIGNMENT_AFTER_THE_SIGNATURE",
@@ -257,7 +257,7 @@ pub const LEDGER: [RecordedBound; 109] = [
         },
     },
     RecordedBound {
-        path: "crates/formats/src/xz/unpacked.rs",
+        path: "crates/formats/src/lzma2_decoder.rs",
         name: "LARGEST_DICTIONARY_PROPERTY",
         basis: Basis::Observed {
             note: "knowledge/format-modules-archives.md",
@@ -568,7 +568,28 @@ pub const LEDGER: [RecordedBound; 109] = [
         path: "crates/formats/src/lzma_decoder.rs",
         name: "LARGEST_LITERAL_STATE_BITS",
         basis: Basis::Format {
-            fact: "LZMA literal context bits are at most 8 and literal position bits at most 4, so literal states take at most 12 bits and the probability tables at most 0x300 << 12 two-byte literal probabilities plus the fixed ones, about 6.3 MB, reserved fallibly; a SWF file's memory.decoder bounds its history alone",
+            fact: "LZMA literal context bits are at most 8 and literal position bits at most 4, so literal states take at most 12 bits and the probability tables at most 0x300 << 12 two-byte literal probabilities plus the fixed ones, about 6.3 MB, reserved fallibly",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/lzma_decoder.rs",
+        name: "LONGEST_MATCH",
+        basis: Basis::Format {
+            fact: "an LZMA match or repeated match copies at most 2 + 8 + 8 + 255 = 273 bytes",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/lzma_decoder.rs",
+        name: "LONGEST_EARLIER_READ",
+        basis: Basis::Format {
+            fact: "a read of earlier LZMA output is one match of at most 273 bytes and the byte after it, which the literal that may follow the match is coded against",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/xz/unpacked.rs",
+        name: "LARGEST_DELTA_DISTANCE",
+        basis: Basis::Format {
+            fact: "an xz delta filter's distance is its one property byte plus one, so at most 256",
         },
     },
     RecordedBound {
@@ -691,6 +712,13 @@ pub const LEDGER: [RecordedBound; 109] = [
         },
     },
     RecordedBound {
+        path: "crates/formats/src/rar/rar5_declared_fields.rs",
+        name: "LONGEST_NUMBER",
+        basis: Basis::Format {
+            fact: "a RAR 5 variable-length integer carries 7 bits per byte and holds at most 64 bits, so it is at most 10 bytes long",
+        },
+    },
+    RecordedBound {
         path: "crates/formats/src/rar/rar5_blocks.rs",
         name: "MOST_SIZE_BYTES",
         basis: Basis::Format {
@@ -758,6 +786,13 @@ pub const LEDGER: [RecordedBound; 109] = [
         name: "LONGEST_CODE_BITS",
         basis: Basis::Format {
             fact: "LZX code lengths run from 0 to 16 bits",
+        },
+    },
+    RecordedBound {
+        path: "crates/scan/src/settings.rs",
+        name: "MOST_EXTRA_BYTES_HELD_TAKEN",
+        basis: Basis::Security {
+            risk: "extra content is held in memory and never spilled, so a `limits.extra-size` past this would let a setting make one scan hold memory without bound",
         },
     },
     RecordedBound {

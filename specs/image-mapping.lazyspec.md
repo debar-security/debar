@@ -8,14 +8,31 @@
 
 How Debar maps a compiled image so that no one but the operator can change or shorten the bytes it reads while it uses them.
 
-## An Image Is Mapped In Place Only From A Local Filesystem, And Otherwise From A Private Copy
+## An Image Is Mapped In Place From A Local Filesystem, And Otherwise From A Private Copy
 
 - An image on ext2, ext3 or ext4, XFS, Btrfs, F2FS, ZFS or tmpfs is mapped in place.
-- An image on any other filesystem, such as overlay, NFS, SMB, FUSE, 9p, virtiofs or vboxsf, is copied into an unnamed file in `image.copy-directory`, and the copy is mapped.
+- An image on any other filesystem, such as overlay, NFS, SMB, FUSE, 9p, virtiofs or vboxsf, is copied into an unnamed file in `image.copy-directory`, and the copy is mapped, unless it is on overlay whose lower layers the operator vouches for, or in a shared folder written only by the updater, below.
 - `image.copy-directory` may be on any of the filesystems an image is mapped in place from, or on overlay.
 - `image.copy-directory` may be one other users can write, such as a sticky `/var/tmp`: the copy is created exclusively, unlinked, and used only once it has no links left.
 - Once copied, a change to the image or its shortening changes none of the bytes Debar reads.
 - The copy leaves no name in `image.copy-directory`.
+
+## An Image On Overlay Whose Lower Layers The Operator Vouches For Is Mapped In Place
+
+- With `image.map-overlay-in-place` on, an image on overlay is mapped in place, not copied.
+- Its owner must still be the user Debar runs as or root, and an image anyone may write is still refused.
+- On any other filesystem the setting changes nothing.
+- With it off, an image on overlay is copied first.
+
+## An Image In A Shared Folder Written Only By The Updater Is Mapped In Place From A Network Filesystem
+
+- With `image.shared-folder-written-only-by-updater` on, an image on NFS, CephFS or Lustre is mapped in place, not copied.
+- Its owner need not be the user Debar runs as, but must own the image's folder, and that folder must give no other user or group write permission; otherwise it is refused, naming the folder's owner or permissions.
+- An image any user may write is still refused.
+- It is then said to be mapped in place from a shared folder.
+- An image mapped in place can be moved to a private copy in `image.copy-directory`, which keeps its bytes and the identity of the file it came from after that file is removed.
+- On any other filesystem the setting changes nothing: a local one is mapped in place, overlay is mapped in place only when `image.map-overlay-in-place` is on and copied first otherwise, and SMB, FUSE, 9p, virtiofs or vboxsf are copied first.
+- With it off, an image on a network filesystem is copied first.
 
 ## A Copied Image Is Only The Length Its Header Declares, Into A Directory With Room For It
 

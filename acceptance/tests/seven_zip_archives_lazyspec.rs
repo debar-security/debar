@@ -654,6 +654,31 @@ fn failed_streams_of_a_bcj2_folder(
     Ok(())
 }
 
+fn an_lzma_folder_ending_inside_a_match_fails_to_decode(
+    requirement: &str,
+    scanned: &dyn Fn(&Archive) -> Outcome<Vec<String>>,
+) -> Outcome<()> {
+    let (_, [first, second, third]) = three_files(&[], true);
+    let mut ending_in_a_run = third;
+    ending_in_a_run.resize(ending_in_a_run.len().saturating_add(50), b'z');
+    let inside_a_match = Archive::new(
+        &[Folder::of(Method::LzmaRunningPastTheFolder {
+            repeating_the_last_byte: 100,
+        })],
+        vec![
+            Entry::file("a.txt", &first, 0),
+            Entry::file("b.txt", &second, 0),
+            Entry::file("c.txt", &ending_in_a_run, 0),
+        ],
+    );
+    assert_eq!(
+        scanned(&inside_a_match)?,
+        [sha256(&second), sha256(&ending_in_a_run)],
+        "{requirement}: an LZMA folder ending inside a match"
+    );
+    Ok(())
+}
+
 #[test]
 fn a_7z_folder_that_fails_to_decode_has_its_first_file_unscanned_and_the_rest_cut_from_what_was_decoded()
 -> Outcome<()> {
@@ -691,6 +716,8 @@ fn a_7z_folder_that_fails_to_decode_has_its_first_file_unscanned_and_the_rest_cu
         [sha256(second), sha256(&third_as_decoded)],
         "{REQUIREMENT}: without checks"
     );
+
+    an_lzma_folder_ending_inside_a_match_fails_to_decode(REQUIREMENT, &scanned)?;
 
     let (unsupported, _) = three_files(&[Folder::of(Method::Deflate)], true);
     assert_eq!(
@@ -998,6 +1025,43 @@ fn sizes_of_folders_without_a_size_record(requirement: &str) -> Outcome<()> {
         limits(archive),
         Some(&json!(["damaged-structure"])),
         "{requirement}: {layout}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_7z_folder_whose_lzma_stream_leaves_its_range_coder_unfinished_after_its_end_marker_fails_to_decode()
+-> Outcome<()> {
+    const REQUIREMENT: &str = "A 7z Folder Whose LZMA Stream Leaves Its Range Coder Unfinished After Its End Marker Fails To Decode";
+    const DECLARED_BEYOND_THE_MARKER: u64 = 5000;
+    let (directory, compiled) = databases("7z-lzma-end-marker", "")?;
+    let (archive, contents) = three_files(&[Folder::of(Method::LzmaEndingInAMarker)], true);
+    let [first, second, third] = &contents;
+    let decoded = first.len() + second.len() + third.len();
+    let archive = archive.declaring_for_folder(
+        0,
+        u64::try_from(decoded)?.saturating_add(DECLARED_BEYOND_THE_MARKER),
+    );
+    let written = seven_zip_archive(&archive)?;
+    let found = objects(&directory, &compiled.image, &written.bytes, &[])?;
+    assert_eq!(
+        member_hashes(&found)?,
+        [sha256(first), sha256(second), sha256(third)],
+        "{REQUIREMENT}: the range coder ends at zero"
+    );
+    let last_packed = written
+        .packed
+        .first()
+        .ok_or_else(|| missing("packed folder"))?
+        .end
+        .checked_sub(1)
+        .ok_or_else(|| missing("packed byte"))?;
+    let unfinished = with_byte(&written.bytes, last_packed, |byte| *byte ^= 1)?;
+    let found = objects(&directory, &compiled.image, &unfinished, &[])?;
+    assert_eq!(
+        member_hashes(&found)?,
+        [sha256(second), sha256(third)],
+        "{REQUIREMENT}: the range coder does not end at zero"
     );
     Ok(())
 }

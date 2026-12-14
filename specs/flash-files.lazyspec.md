@@ -30,7 +30,7 @@ What a scan finds inside a compressed Flash (SWF) file, as a user of the support
 - The 5 property bytes are at offset 12, after a 4-byte compressed length that is not used, and the data follows them.
 - Properties the decoder refuses, or a dictionary over 1 GiB, give no object, whether or not data follows them.
 - A file of 12 bytes or fewer gives no object; one with fewer than 5 property bytes, or with valid properties and no data, gives the 8 header bytes alone.
-- The body ends at the declared length, at the end marker, or where the data ends, whichever comes first.
+- The body ends at the declared length, at the end marker, or where the data ends, whichever comes first; an end marker the range coder does not end at zero after still keeps everything decoded before it.
 - Where the data ends, a symbol is decoded only when every byte its decoding reads is present, together with the byte the range coder reads after its last bit when it needs one.
 - A declared length of zero takes the body's length from the 8 bytes after the properties, and the data follows them.
 
@@ -48,8 +48,7 @@ What a scan finds inside a compressed Flash (SWF) file, as a user of the support
 - The object keeps the steps that leave it within the file-size limit and what remains of the scan-size limit; the step that would pass one is left out, with every step after it.
 - The limit is reported when limit alerts are asked for.
 
-## memory.decoder Bounds The History An LZMA-Compressed Flash File Is Decoded With
+## An LZMA-Compressed Flash File Is Decoded Whole However Far Back Its Matches Refer
 
-- A body whose matches reach back no further than `memory.decoder` allows is decoded whole.
-- A body with a match reaching back further keeps what was decoded before that match, is not named damaged, and the scan reports the `memory.decoder` limit reached.
-- At `0B` no match is allowed.
+- A body whose matches refer back no further than its declared dictionary, of at most 1 GiB, is decoded whole, with no limit reached.
+- Its history is read back from the content as the scan keeps it, so `memory.decoder` does not bound it, and it is decoded whole alike at any value of `memory.produced-bytes`, 0B among them.

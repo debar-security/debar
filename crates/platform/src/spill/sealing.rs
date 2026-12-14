@@ -39,7 +39,7 @@ pub struct ChunkPlace {
     pub chunk: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PageInChunk(u8);
 
 impl PageInChunk {
@@ -62,7 +62,7 @@ impl PageInChunk {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Seal(u64);
 
 pub struct SealedSlot {

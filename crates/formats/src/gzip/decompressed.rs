@@ -2,6 +2,7 @@ use debar_matching::{ByteWork, SetupWork, WorkMeter};
 use debar_platform::input::InputError;
 use flate2::Crc;
 
+use crate::byte_store::Production;
 use crate::byte_stream::ByteStream;
 use crate::compressed_bits::CompressedBytes;
 use crate::decoded_child::DecodedStream;
@@ -19,6 +20,7 @@ pub struct Decompressed<'o> {
     members_started: u64,
     phase: Phase,
     damaged_at: Option<u64>,
+    padding_from: Option<u64>,
     work: WorkMeter,
 }
 
@@ -39,11 +41,16 @@ impl<'o> ByteStream<'o> for Decompressed<'o> {
             members_started: 0,
             phase: Phase::Header,
             damaged_at: None,
+            padding_from: None,
             work: source.work(),
         }
     }
 
-    fn next_bytes(&mut self, into: &mut [u8]) -> Result<usize, InputError> {
+    fn next_bytes(
+        &mut self,
+        into: &mut [u8],
+        _kept_so_far: &dyn Production,
+    ) -> Result<usize, InputError> {
         let mut written = 0usize;
         while written < into.len() {
             match self.phase {
@@ -66,14 +73,28 @@ impl<'o> DecodedStream<'o> for Decompressed<'o> {
     fn damaged_at(&self) -> Option<u64> {
         self.damaged_at
     }
+
+    fn padding_from(&self) -> Option<u64> {
+        self.padding_from
+    }
 }
 
 impl Decompressed<'_> {
     fn member_header(&mut self) -> Result<(), InputError> {
         let at = self.input.taken();
-        if self.members_started > 0 && self.input.unused()?.is_empty() {
-            self.phase = Phase::Ended;
-            return Ok(());
+        if self.members_started > 0 {
+            match self.input.unused()?.first() {
+                None => {
+                    self.phase = Phase::Ended;
+                    return Ok(());
+                }
+                Some(0) => {
+                    self.padding_from = Some(at);
+                    self.phase = Phase::Ended;
+                    return Ok(());
+                }
+                Some(_) => {}
+            }
         }
         match read_member_header(&mut self.input)? {
             MemberHeader::Read => {

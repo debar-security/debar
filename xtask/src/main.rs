@@ -15,16 +15,19 @@ use xtask::fuzz_tree::{
     FuzzTreeReading, lies_under_a_symlink, list_directory, paths_changed_between,
     read_the_fuzz_tree, the_fuzz_tree_screen,
 };
+use xtask::github::{Repository, gh};
 use xtask::layers::{deny_wrapper_findings, fuzz_dependency_findings, layer_findings};
 use xtask::lint_tables::{
     MemberManifest, clippy_configurations_outside_the_root, lint_table_findings,
 };
+use xtask::published_crash_inputs::no_crash_inputs_published;
 use xtask::reference_mentions::mentions;
 use xtask::requirements::{TextFile, is_married_test, is_specification, requirement_findings};
 use xtask::semantic_version::{
-    LibraryVersion, ReleaseCheck, Revisions, release_check, semantic_version_baseline,
+    LibraryVersion, RELEASE_TAG_PREFIX, ReleaseCheck, last_release, release_check,
 };
 use xtask::setting_defaults::SETTINGS_TABLE;
+use xtask::shard::Shard;
 use xtask::task_outcome::{TaskError, TaskReport};
 use xtask::unsafe_code::{
     UNSAFE_BLOCKS, crate_roots, roots_without_the_promise, unsafe_inventory_findings, unsafe_uses,
@@ -54,7 +57,6 @@ const FUZZ_CORPUS_DIRECTORY: &str = "corpus";
 const FUZZ_SEEDS_DIRECTORY: &str = "seeds";
 const THE_LIBRARY: &str = "debar";
 const THE_LIBRARY_MANIFEST: &str = "crates/interfaces/Cargo.toml";
-const MAIN_BRANCH: &str = "origin/main";
 const RELEASE_TARGETS: [&str; 2] = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"];
 
 #[derive(Clone, Copy)]
@@ -89,6 +91,24 @@ const EVERY_CHANGE: [Check; 13] = [
     Check::FuzzTargets,
     Check::SemanticVersion,
 ];
+
+const EVERY_CHANGE_BUT_TESTS: [Check; 12] = [
+    Check::Format,
+    Check::Lints,
+    Check::Dependencies,
+    Check::LintTables,
+    Check::Layers,
+    Check::Bounds,
+    Check::ReferenceMentions,
+    Check::Requirements,
+    Check::UnsafeCode,
+    Check::Workflows,
+    Check::FuzzTargets,
+    Check::SemanticVersion,
+];
+
+const WITHOUT_TESTS: &str = "--without-tests";
+const SHARD_OPTION: &str = "--shard";
 
 impl Check {
     fn name(self) -> &'static str {
@@ -150,11 +170,7 @@ impl Check {
                     "warnings",
                 ],
             ),
-            Self::Tests => run_command(
-                root,
-                "cargo",
-                &["nextest", "run", "--workspace", "--locked"],
-            ),
+            Self::Tests => run_tests(root, None),
             Self::Dependencies => check_dependencies(root),
             Self::LintTables => check_lint_tables(root),
             Self::Layers => check_layers(root),
@@ -234,13 +250,29 @@ fn main() -> ExitCode {
         return run_board_task(task, *run, rest);
     }
     let outcome = repository_root().and_then(|root| match arguments.as_slice() {
-        [task] if task == "check" => run_every_change_check(&root),
+        [task] if task == "check" => run_every_change_check(&root, &EVERY_CHANGE),
+        [task, option] if task == "check" && option == WITHOUT_TESTS => {
+            run_every_change_check(&root, &EVERY_CHANGE_BUT_TESTS)
+        }
         [task] if task == "miri" => run_miri(&root),
-        [task] if task == "fuzz" => run_fuzz_targets(&root, FUZZ_SECONDS_PER_TARGET),
+        [task, option, shard] if task == "tests" && option == SHARD_OPTION => {
+            let shard = Shard::parse(shard)?;
+            run_tests(&root, Some(shard))
+        }
+        [task] if task == "fuzz" => run_fuzz_targets(&root, FUZZ_SECONDS_PER_TARGET, None),
         [task, seconds] if task == "fuzz" => seconds
             .parse()
             .map_err(|_| usage())
-            .and_then(|seconds| run_fuzz_targets(&root, seconds)),
+            .and_then(|seconds| run_fuzz_targets(&root, seconds, None)),
+        [task, option, shard] if task == "fuzz" && option == SHARD_OPTION => {
+            let shard = Shard::parse(shard)?;
+            run_fuzz_targets(&root, FUZZ_SECONDS_PER_TARGET, Some(shard))
+        }
+        [task, seconds, option, shard] if task == "fuzz" && option == SHARD_OPTION => {
+            let seconds = seconds.parse().map_err(|_| usage())?;
+            let shard = Shard::parse(shard)?;
+            run_fuzz_targets(&root, seconds, Some(shard))
+        }
         [task] if task == "release-check" => check_release(&root),
         [task] => match EVERY_CHANGE.iter().find(|check| check.name() == task) {
             Some(check) => check.run(&root),
@@ -276,7 +308,7 @@ fn run_board_task(name: &str, task: BoardTask, arguments: &[String]) -> ExitCode
 fn usage() -> Failure {
     let checks: Vec<&str> = EVERY_CHANGE.iter().map(|check| check.name()).collect();
     Failure(format!(
-        "usage: cargo xtask <task>\n  check          run every check below\n  {}\n  miri           run the platform crate's tests, and the held image's, under Miri\n  fuzz [SECONDS] run every fuzz target for SECONDS each (default {FUZZ_SECONDS_PER_TARGET})\n  release-check  fail while architecture-overview/ROADMAP.md lists a borrowed piece\n{BOARD_TASK_USAGE}",
+        "usage: cargo xtask <task>\n  check          run every check below; `check --without-tests` runs all but tests\n  tests --shard NUMBER/COUNT  run one round-robin share of the tests, the share CI runs\n  {}\n  miri           run the platform crate's tests, and the held image's, under Miri\n  fuzz [SECONDS] [--shard NUMBER/COUNT]  run every fuzz target, or one round-robin share, for SECONDS each (default {FUZZ_SECONDS_PER_TARGET})\n  release-check  fail while architecture-overview/ROADMAP.md lists a borrowed piece, a fuzzing crash input is still downloadable from the repository's workflow artifacts (needs GH_TOKEN), or debar's version is wrong for what changed since the previous release\n{BOARD_TASK_USAGE}",
         checks.join("\n  ")
     ))
 }
@@ -303,9 +335,18 @@ fn screen_the_fuzz_manifest(root: &Path) -> Result<(), Failure> {
     report_findings(&findings)
 }
 
-fn run_every_change_check(root: &Path) -> Result<(), Failure> {
+fn run_tests(root: &Path, shard: Option<Shard>) -> Result<(), Failure> {
+    let partition = shard.map(Shard::nextest_partition);
+    let mut arguments = vec!["nextest", "run", "--workspace", "--locked"];
+    if let Some(partition) = &partition {
+        arguments.extend(["--partition", partition]);
+    }
+    run_command(root, "cargo", &arguments)
+}
+
+fn run_every_change_check(root: &Path, checks: &[Check]) -> Result<(), Failure> {
     screen_the_fuzz_tree(root)?;
-    let failed: Vec<&str> = EVERY_CHANGE
+    let failed: Vec<&str> = checks
         .iter()
         .filter_map(|check| {
             eprintln!("==> {}", check.name());
@@ -349,7 +390,7 @@ fn run_miri(root: &Path) -> Result<(), Failure> {
     )
 }
 
-fn run_fuzz_targets(root: &Path, seconds: u32) -> Result<(), Failure> {
+fn run_fuzz_targets(root: &Path, seconds: u32, shard: Option<Shard>) -> Result<(), Failure> {
     let checked = check_lint_tables_of_the_fuzz_tree(root)?;
     screen_the_fuzz_manifest(root)?;
     let nightly = read_text(root, NIGHTLY_TOOLCHAIN_FILE)?;
@@ -374,6 +415,9 @@ fn run_fuzz_targets(root: &Path, seconds: u32) -> Result<(), Failure> {
         .lines()
         .map(str::trim)
         .filter(|target| !target.is_empty())
+        .enumerate()
+        .filter(|(position, _)| shard.is_none_or(|shard| shard.takes_position(*position)))
+        .map(|(_, target)| target)
         .filter(|target| {
             eprintln!("==> fuzz {target} for {seconds} s");
             let corpus = format!("{FUZZ_CORPUS_DIRECTORY}/{target}");
@@ -401,6 +445,28 @@ fn run_fuzz_targets(root: &Path, seconds: u32) -> Result<(), Failure> {
 
 fn check_release(root: &Path) -> Result<(), Failure> {
     release_blockers(&read_text(root, ROADMAP)?)?;
+    check_no_crash_inputs_published()?;
+    check_semantic_version(root)
+}
+
+fn check_no_crash_inputs_published() -> Result<(), Failure> {
+    let repository = Repository::current()?;
+    let listing = gh(
+        &[
+            "api",
+            "--method",
+            "GET",
+            "--paginate",
+            &format!("{}/actions/artifacts", repository.path()),
+            "-f",
+            "per_page=100",
+            "--jq",
+            "[.artifacts[] | {name, expired}]",
+        ],
+        None,
+    )
+    .map_err(TaskError::from)?;
+    no_crash_inputs_published(&listing)?;
     Ok(())
 }
 
@@ -760,15 +826,28 @@ fn read_file(path: &Path) -> Result<String, Failure> {
 }
 
 fn check_semantic_version(root: &Path) -> Result<(), Failure> {
-    let optional = |revision: &str| git_revision(root, revision).ok();
-    let baseline = semantic_version_baseline(Revisions {
-        head: git_revision(root, "HEAD")?,
-        main: optional(MAIN_BRANCH),
-        merge_base: command_output(root, "git", &["merge-base", "HEAD", MAIN_BRANCH])
-            .ok()
-            .map(|merge_base| merge_base.trim().to_owned()),
-        first_parent: optional("HEAD^1"),
-    })?;
+    let release_tags = |selection: &str| {
+        command_output(
+            root,
+            "git",
+            &[
+                "tag",
+                "--list",
+                &format!("{RELEASE_TAG_PREFIX}*"),
+                selection,
+                "HEAD",
+            ],
+        )
+        .map(|listing| listing.lines().map(str::to_owned).collect::<Vec<_>>())
+    };
+    let Some(release) = last_release(&release_tags("--merged")?, &release_tags("--points-at")?)
+    else {
+        println!(
+            "no release of {THE_LIBRARY} published before HEAD; nothing to compare its public interface with"
+        );
+        return Ok(());
+    };
+    let baseline = git_revision(root, &format!("{}^{{commit}}", release.tag))?;
     let version_then = library_version(&command_output(
         root,
         "git",
@@ -776,7 +855,8 @@ fn check_semantic_version(root: &Path) -> Result<(), Failure> {
     )?)?;
     let version_now = library_version(&std::fs::read_to_string(root.join(THE_LIBRARY_MANIFEST))?)?;
     println!(
-        "checking {THE_LIBRARY} {version_now}'s public interface against {version_then} at {baseline}"
+        "checking {THE_LIBRARY} {version_now}'s public interface against {version_then}, released as {}",
+        release.tag
     );
     let mut arguments = vec![
         "semver-checks",
