@@ -210,6 +210,7 @@ fn scan_stopped_by(
             kept_bound: None,
             refused_past: None,
             most_chunks_spilled: None,
+            pages_kept_open: settings.limits.read_ahead.pages(),
         },
         &held_beyond_the_reference,
         extra_work.meter(),
