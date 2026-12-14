@@ -609,15 +609,15 @@ fn debar_scan_and_debar_settings_warn_when_spill_space_is_below_one_scans_worst_
         warned.contains("warning")
             && warned.contains("spill.space")
             && warned.contains("keeps 1 spill step ")
-            && warned.contains("the 7 one scan"),
+            && warned.contains("the 15 one scan"),
         "{REQUIREMENT}: {warned}"
     );
 
-    let seven_steps = format!("{}B", 7 * ONE_SPILL_STEP);
+    let worst_case_steps = format!("{}B", 15 * ONE_SPILL_STEP);
     for (spill_space, more) in [
         ("auto", &[][..]),
         ("unbounded", &[][..]),
-        (seven_steps.as_str(), &[][..]),
+        (worst_case_steps.as_str(), &[][..]),
         (
             one_step.as_str(),
             &["--memory.produced-bytes=unbounded"][..],
@@ -633,7 +633,7 @@ fn debar_scan_and_debar_settings_warn_when_spill_space_is_below_one_scans_worst_
         "--limits.scan-size=unbounded",
         "--limits.file-size=unbounded",
     ] {
-        let warned = warned_by_settings(&seven_steps, &[unbounded]);
+        let warned = warned_by_settings(&worst_case_steps, &[unbounded]);
         assert!(
             warned.contains("warning") && warned.contains("unbounded"),
             "{REQUIREMENT}: {unbounded}: {warned}"
