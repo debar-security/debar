@@ -1,7 +1,6 @@
 use crate::html::data_uri_files::DataUriFiles;
 use crate::html::entities::named_entity_value;
 use crate::html::output::Output;
-use crate::html::style_watch::StyleWatch;
 
 const MOST_NAME_BYTES: usize = 1024;
 const MOST_VALUE_BYTES: usize = 1024;
@@ -17,7 +16,6 @@ const ENTITY_VALUE_MASK: u64 = 0xffff;
 const DATA_URI_START: &[u8] = b"data:";
 const QUOTED_DATA_URI_START: &[u8] = b"\"data:";
 const MOST_MEDIA_TYPE_BYTES: usize = 1024;
-const PREFIXED_STYLE_ELEMENT_NAME: &[u8] = b":style";
 const ENCODED_SCRIPT_LANGUAGES: [(&[u8], &[u8]); 2] = [
     (b"jscript.encode", b"javascript"),
     (b"vbscript.encode", b"vbscript"),
@@ -194,7 +192,6 @@ pub struct PageNormaliser {
     data_uri_files: DataUriFiles,
     next_data_uri_quote: DataUriQuote,
     place_in_the_chunk: PlaceInTheChunk,
-    style: StyleWatch,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -228,16 +225,11 @@ impl PageNormaliser {
             data_uri_files: DataUriFiles::default(),
             next_data_uri_quote: DataUriQuote::EndsTheData,
             place_in_the_chunk: PlaceInTheChunk::Within,
-            style: StyleWatch::default(),
         }
     }
 
     pub const fn data_uri_files(&mut self) -> &mut DataUriFiles {
         &mut self.data_uri_files
-    }
-
-    pub const fn style_holds_a_data_uri(&self) -> bool {
-        self.style.holds_a_data_uri()
     }
 
     pub const fn start_a_chunk(&mut self) {
@@ -273,14 +265,6 @@ impl PageNormaliser {
                 | State::NumericEntityOpening(EntityEnteredFrom::DataUriData)
                 | State::NumericEntity(EntityEnteredFrom::DataUriData, _)
         )
-    }
-
-    pub fn watch_the_style(&mut self, bytes: &[u8]) {
-        if self.element == Element::Style {
-            for &byte in bytes {
-                self.style.watch(byte);
-            }
-        }
     }
 
     pub fn normalise_plain_text(&mut self, bytes: &[u8]) -> usize {
@@ -363,9 +347,6 @@ impl PageNormaliser {
             }
         }
         self.data_uri_files.close();
-        if self.element == Element::Style {
-            self.style.finish();
-        }
     }
 
     fn step(&mut self, byte: u8) -> Step {
@@ -726,31 +707,19 @@ impl PageNormaliser {
 
     fn act_on_the_tag(&mut self) {
         match self.tag.name.as_slice() {
-            b"/script" => self.leave_the_element_for(Element::None),
-            b"/style" if self.element == Element::Style => {
-                self.style.leave();
-                self.element = Element::None;
-            }
+            b"/script" => self.element = Element::None,
+            b"/style" if self.element == Element::Style => self.element = Element::None,
             b"script" => {
-                self.leave_the_element_for(Element::Script);
+                self.element = Element::Script;
                 self.script_text_awaited = true;
                 self.script_edges.opened = true;
                 self.rewrite_an_encoded_script_tag();
             }
             b"style" => self.element = Element::Style,
-            name if name.ends_with(PREFIXED_STYLE_ELEMENT_NAME) => self.style.hold(),
             b"a" => self.write_link_without_tags(b"href"),
             b"img" => self.write_link_without_tags(b"src"),
             _ => {}
         }
-    }
-
-    fn leave_the_element_for(&mut self, next: Element) {
-        if self.element == Element::Style {
-            self.style.hold();
-            self.style.leave();
-        }
-        self.element = next;
     }
 
     fn write_link_without_tags(&mut self, argument: &[u8]) {

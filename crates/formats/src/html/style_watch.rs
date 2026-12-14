@@ -5,65 +5,192 @@ const CSS_ESCAPE: u32 = 0x5c;
 const MOST_CSS_ESCAPE_DIGITS: u8 = 6;
 const CDATA_SECTION_OPENING: &[u8] = b"[CDATA[";
 const STYLE_ELEMENT_NAME: &[u8] = b"style";
+const PREFIXED_STYLE_ELEMENT_NAME: [u8; 6] = *b":style";
+const STYLE_END_TAG: &[u8] = b"</style";
 const LONGEST_REFERENCE_NAME: usize = longest_entity_name();
 const DECIMAL: u32 = 10;
 const HEXADECIMAL: u32 = 16;
 const ENDS_EVERY_TOKEN: u8 = b' ';
 const WHITESPACE_REFERENCES: [(&[u8], u32); 2] = [(b"Tab", 0x09), (b"NewLine", 0x0a)];
 
+#[derive(Default)]
 pub struct StyleWatch {
-    as_written: SchemeSearch,
-    as_css: CssText,
-    as_xml: MarkupText,
-    as_foreign_content: MarkupText,
+    place: Place,
+    text: StyleText,
     held: bool,
 }
 
-impl Default for StyleWatch {
-    fn default() -> Self {
-        Self {
-            as_written: SchemeSearch::default(),
-            as_css: CssText::default(),
-            as_xml: MarkupText::new(Dialect::Xml),
-            as_foreign_content: MarkupText::new(Dialect::ForeignContent),
-            held: false,
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Place {
+    #[default]
+    Outside,
+    TagOpened,
+    TagName(TagNameEnd),
+    StyleTag,
+    Style {
+        end_matched: usize,
+    },
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct TagNameEnd {
+    last_bytes: [u8; PREFIXED_STYLE_ELEMENT_NAME.len()],
+    length: usize,
+}
+
+impl TagNameEnd {
+    fn after(self, byte: u8) -> Self {
+        let mut last_bytes = self.last_bytes;
+        last_bytes.rotate_left(1);
+        if let Some(last) = last_bytes.last_mut() {
+            *last = byte.to_ascii_lowercase();
         }
+        Self {
+            last_bytes,
+            length: self.length.saturating_add(1),
+        }
+    }
+
+    fn names_a_style(self) -> bool {
+        self.length == STYLE_ELEMENT_NAME.len() && self.last_bytes.ends_with(STYLE_ELEMENT_NAME)
+    }
+
+    fn names_a_prefixed_style(self) -> bool {
+        self.length > PREFIXED_STYLE_ELEMENT_NAME.len()
+            && self.last_bytes == PREFIXED_STYLE_ELEMENT_NAME
     }
 }
 
 impl StyleWatch {
-    pub fn watch(&mut self, byte: u8) {
-        let character = u32::from(byte);
-        self.as_written.take(character);
-        self.as_css.take(character);
-        self.as_xml.take(byte);
-        self.as_foreign_content.take(byte);
+    pub fn read_all(&mut self, bytes: &[u8]) {
+        let mut rest = bytes;
+        while !rest.is_empty() {
+            if self.place == Place::Outside {
+                let Some(tag) = memchr::memchr(b'<', rest) else {
+                    return;
+                };
+                rest = rest.get(tag..).unwrap_or_default();
+            }
+            if let Some((&byte, after)) = rest.split_first() {
+                self.read(byte);
+                rest = after;
+            }
+        }
     }
 
-    pub fn finish(&mut self) {
-        self.watch(ENDS_EVERY_TOKEN);
-        self.leave();
-    }
-
-    pub fn hold(&mut self) {
-        self.held = true;
-    }
-
-    pub fn leave(&mut self) {
-        let left_inside_markup =
-            self.as_xml.is_inside_markup() || self.as_foreign_content.is_inside_markup();
-        *self = Self {
-            held: self.holds_a_data_uri() || left_inside_markup,
-            ..Self::default()
+    fn read(&mut self, byte: u8) {
+        self.place = match self.place {
+            Place::TagOpened if byte.is_ascii_alphabetic() => {
+                Place::TagName(TagNameEnd::default().after(byte))
+            }
+            Place::Outside | Place::TagOpened => Self::outside(byte),
+            Place::TagName(name) => self.tag_name(name, byte),
+            Place::StyleTag if byte == b'>' => Place::Style { end_matched: 0 },
+            Place::StyleTag => Place::StyleTag,
+            Place::Style { end_matched } => self.style(end_matched, byte),
         };
     }
 
+    pub fn finish(&mut self) {
+        if matches!(self.place, Place::Style { .. }) {
+            self.text.read(ENDS_EVERY_TOKEN);
+        }
+        self.leave_the_style();
+    }
+
     pub const fn holds_a_data_uri(&self) -> bool {
-        self.held
-            || self.as_written.found
-            || self.as_css.scheme.found
-            || self.as_xml.holds_a_data_uri()
-            || self.as_foreign_content.holds_a_data_uri()
+        self.held || self.text.holds_a_data_uri()
+    }
+
+    const fn outside(byte: u8) -> Place {
+        if byte == b'<' {
+            Place::TagOpened
+        } else {
+            Place::Outside
+        }
+    }
+
+    fn tag_name(&mut self, name: TagNameEnd, byte: u8) -> Place {
+        if !ends_a_tag_name(byte) {
+            return if byte == b'<' {
+                Place::TagOpened
+            } else {
+                Place::TagName(name.after(byte))
+            };
+        }
+        if name.names_a_prefixed_style() {
+            self.held = true;
+        }
+        match (name.names_a_style(), byte) {
+            (true, b'>') => Place::Style { end_matched: 0 },
+            (true, _) => Place::StyleTag,
+            (false, _) => Place::Outside,
+        }
+    }
+
+    fn style(&mut self, end_matched: usize, byte: u8) -> Place {
+        if byte != 0 {
+            self.text.read(byte);
+        }
+        if end_matched == STYLE_END_TAG.len() && ends_a_tag_name(byte) {
+            self.leave_the_style();
+            return Place::Outside;
+        }
+        let end_matched = match STYLE_END_TAG.get(end_matched) {
+            Some(expected) if byte.to_ascii_lowercase() == *expected => {
+                end_matched.saturating_add(1)
+            }
+            _ => usize::from(STYLE_END_TAG.first() == Some(&byte)),
+        };
+        Place::Style { end_matched }
+    }
+
+    fn leave_the_style(&mut self) {
+        self.held = self.holds_a_data_uri() || self.text.is_inside_markup();
+        self.text = StyleText::default();
+    }
+}
+
+const fn ends_a_tag_name(byte: u8) -> bool {
+    byte.is_ascii_whitespace() || byte == b'/' || byte == b'>'
+}
+
+struct StyleText {
+    written: SchemeSearch,
+    css: CssText,
+    xml: MarkupText,
+    foreign_content: MarkupText,
+}
+
+impl Default for StyleText {
+    fn default() -> Self {
+        Self {
+            written: SchemeSearch::default(),
+            css: CssText::default(),
+            xml: MarkupText::new(Dialect::Xml),
+            foreign_content: MarkupText::new(Dialect::ForeignContent),
+        }
+    }
+}
+
+impl StyleText {
+    fn read(&mut self, byte: u8) {
+        let character = u32::from(byte);
+        self.written.take(character);
+        self.css.take(character);
+        self.xml.take(byte);
+        self.foreign_content.take(byte);
+    }
+
+    const fn is_inside_markup(&self) -> bool {
+        self.xml.is_inside_markup() || self.foreign_content.is_inside_markup()
+    }
+
+    const fn holds_a_data_uri(&self) -> bool {
+        self.written.found
+            || self.css.scheme.found
+            || self.xml.holds_a_data_uri()
+            || self.foreign_content.holds_a_data_uri()
     }
 }
 
@@ -509,10 +636,9 @@ mod tests {
 
     fn holds_a_data_uri(style: &[u8]) -> bool {
         let mut watch = StyleWatch::default();
-        for &byte in style {
-            watch.watch(byte);
-        }
-        watch.leave();
+        watch.read_all(b"<style>");
+        watch.read_all(style);
+        watch.finish();
         watch.holds_a_data_uri()
     }
 

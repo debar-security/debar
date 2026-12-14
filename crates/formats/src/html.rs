@@ -614,6 +614,35 @@ mod tests {
     }
 
     #[test]
+    fn a_style_opened_just_before_the_bytes_the_chunk_reader_steps_over_is_watched() {
+        let mut page = b"<html>".to_vec();
+        page.resize(8006, b'a');
+        page.extend_from_slice(b" <style> data:");
+        page.extend_from_slice(&[0; 5]);
+        page.resize(page.len() + 500, b'c');
+        page.extend_from_slice(b"</style>");
+
+        assert!(style_holds_a_data_uri(&page));
+    }
+
+    #[test]
+    fn a_style_is_watched_to_the_end_tag_that_closes_it_in_a_browser() {
+        let pages: [&[u8]; 4] = [
+            b"<html><style></sty\0le>p { background: url(data:image/png;base64,QUJD) }</style>",
+            b"<html><style></styles>p { background: url(data:image/png;base64,QUJD) }</style>",
+            b"<html><style/>p { background: url(data:image/png;base64,QUJD) }</style>",
+            b"<html><style\nmedia=\"a>b\">p { background: url(data:image/png;base64,QUJD) }",
+        ];
+        for page in pages {
+            assert!(
+                style_holds_a_data_uri(page),
+                "{}",
+                String::from_utf8_lossy(page)
+            );
+        }
+    }
+
+    #[test]
     fn a_page_ending_inside_its_style_is_watched_to_its_last_byte() {
         assert!(style_holds_a_data_uri(
             b"<html><style>p { background: url(data\\3a"

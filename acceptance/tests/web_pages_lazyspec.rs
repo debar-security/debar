@@ -504,6 +504,56 @@ fn native_result(
     }
 }
 
+fn data_uris_are_matched_after_the_pages_views(requirement: &str) {
+    let (directory, compiled) = pattern_databases(
+        "web-pages-data-uris-after-a-view",
+        TYPED_WITH_MAIL,
+        &[
+            signature("Test.InTheView", 3, "*", b"visible"),
+            signature("Test.DecodedData", 0, "*", b"Hello data"),
+        ],
+    );
+    let first = native_result(
+        &directory,
+        &compiled.image,
+        FIRST_MATCH,
+        PAGE_WITH_DATA_URIS,
+    );
+    assert_eq!(
+        first.detections,
+        unofficial(&["Test.InTheView"]),
+        "{requirement}"
+    );
+
+    let (directory, compiled) = pattern_databases(
+        "web-pages-data-uris-after-the-scripts",
+        TYPED_WITH_MAIL,
+        &[
+            signature("Test.InTheScripts", 3, "*", b"var n000=1;"),
+            signature("Test.DecodedData", 0, "*", b"Hello data"),
+        ],
+    );
+    let page_with_a_script = b"<html><IMG SRC=\"data:Text/Plain;base64,SGVsbG8gZGF0YQ==\">\
+<script>var only = 1;</script></html>";
+    let every = native_result(
+        &directory,
+        &compiled.image,
+        NATIVE_EVERY_MATCH,
+        page_with_a_script,
+    );
+    assert_eq!(
+        every.detections,
+        unofficial(&["Test.DecodedData", "Test.InTheScripts"]),
+        "{requirement}"
+    );
+    let first = native_result(&directory, &compiled.image, FIRST_MATCH, page_with_a_script);
+    assert_eq!(
+        first.detections,
+        unofficial(&["Test.InTheScripts"]),
+        "{requirement}"
+    );
+}
+
 #[test]
 fn a_data_uri_in_a_web_page_is_matched_as_an_object_of_its_own() {
     const REQUIREMENT: &str = "A Data URI In A Web Page Is Matched As An Object Of Its Own";
@@ -548,25 +598,7 @@ Content-transfer-encoding: base64\n\nSGVsbG8gZGF0YQ==",
     );
     assert!(every.not_scanned.is_empty(), "{REQUIREMENT}");
 
-    let (directory, compiled) = pattern_databases(
-        "web-pages-data-uris-after-a-view",
-        TYPED_WITH_MAIL,
-        &[
-            signature("Test.InTheView", 3, "*", b"visible"),
-            signature("Test.DecodedData", 0, "*", b"Hello data"),
-        ],
-    );
-    let first = native_result(
-        &directory,
-        &compiled.image,
-        FIRST_MATCH,
-        PAGE_WITH_DATA_URIS,
-    );
-    assert_eq!(
-        first.detections,
-        unofficial(&["Test.InTheView"]),
-        "{REQUIREMENT}"
-    );
+    data_uris_are_matched_after_the_pages_views(REQUIREMENT);
 
     let styles: [&[u8]; 4] = [
         b"<html><style>p { background: url(data:image/png;base64,QUJD) }</style>clean</html>",
