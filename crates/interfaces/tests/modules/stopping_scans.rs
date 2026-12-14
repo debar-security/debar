@@ -413,6 +413,7 @@ impl Scanned {
         let result = file_result(PathBuf::from("scanned"), self.report);
         let provenance = Provenance {
             image: String::new(),
+            image_from_a_shared_folder: false,
             settings: String::new(),
             confinement: ConfinementInForce::Unconfined,
             newer_image_refused: None,

@@ -11,7 +11,7 @@ use debar_matching::UnwantedCategories;
 use debar_platform::filesystem::{
     BoundedReadError, free_bytes_for_this_user, read_file_of_at_most,
 };
-use debar_platform::mapped_file::{DeclaredLength, MappingRules};
+use debar_platform::mapped_file::{DeclaredLength, MappingRules, SharedFolder};
 use debar_platform::spill::STEP_BYTES;
 use debar_platform::threads::{ThreadCount, cores_available};
 use debar_scan::{
@@ -29,14 +29,15 @@ use crate::setting_values::{
     WrittenValue,
 };
 use crate::settings_table::{
-    Bound, DEFAULT_ATTEMPTS, DEFAULT_COMPILE_MEMORY, DEFAULT_COMPILE_TIME_MILLISECONDS,
-    DEFAULT_CONNECT_TIMEOUT_MILLISECONDS, DEFAULT_DOWNLOAD_SIZE,
+    Bound, CHECKS_WITHIN_THE_KEEP_TIME, DEFAULT_ATTEMPTS, DEFAULT_COMPILE_MEMORY,
+    DEFAULT_COMPILE_TIME_MILLISECONDS, DEFAULT_CONNECT_TIMEOUT_MILLISECONDS, DEFAULT_DOWNLOAD_SIZE,
     DEFAULT_DOWNLOAD_TIME_MILLISECONDS, DEFAULT_IMAGE_CHECK_INTERVAL_MILLISECONDS,
     DEFAULT_IMAGE_COPY_DIRECTORY, DEFAULT_IMAGE_PATH, DEFAULT_IMAGE_SIZE, DEFAULT_KEEP_PREVIOUS,
-    DEFAULT_LARGEST_IMAGE_COPIED, DEFAULT_MAX_AGE_MILLISECONDS,
-    DEFAULT_RECEIVE_TIMEOUT_MILLISECONDS, DEFAULT_SPILL_DIRECTORY, DEFAULT_UPDATE_DIRECTORY,
-    DEFAULT_WALK_DEPTH, ENVIRONMENT_PREFIX, LARGEST_COMPILE_MEMORY, LARGEST_DOWNLOAD_SIZE,
-    LARGEST_IMAGE_SIZE, PerRequest, SCOPE_SEPARATOR, Setting, SettingId, settings_table,
+    DEFAULT_KEEP_REPLACED_IMAGES_FOR_MILLISECONDS, DEFAULT_LARGEST_IMAGE_COPIED,
+    DEFAULT_MAX_AGE_MILLISECONDS, DEFAULT_RECEIVE_TIMEOUT_MILLISECONDS, DEFAULT_SPILL_DIRECTORY,
+    DEFAULT_UPDATE_DIRECTORY, DEFAULT_WALK_DEPTH, ENVIRONMENT_PREFIX, LARGEST_COMPILE_MEMORY,
+    LARGEST_DOWNLOAD_SIZE, LARGEST_IMAGE_SIZE, PerRequest, SCOPE_SEPARATOR, Setting, SettingId,
+    settings_table,
 };
 
 #[doc(hidden)]
@@ -49,6 +50,7 @@ pub struct CommandSettings {
     pub image_copy_directory: PathBuf,
     pub image_largest_copied: u64,
     pub image_check_interval: Option<Duration>,
+    pub shared_image_folder: SharedFolder,
     pub confinement_required: bool,
 }
 
@@ -67,6 +69,7 @@ impl CommandSettings {
             copy_directory: &self.image_copy_directory,
             largest_copied: self.image_largest_copied,
             declared_length: IMAGE_DECLARED_LENGTH,
+            shared_folder: self.shared_image_folder,
         }
     }
 }
@@ -97,6 +100,9 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
         (SettingId::ConfinementRequired, Value::Switch(required)) => {
             command.confinement_required = required;
         }
+        (SettingId::SharedImageFolder, Value::Switch(declared)) => {
+            command.shared_image_folder = shared_folder_as_declared(declared);
+        }
         (
             SettingId::OutputFormat
             | SettingId::ScansAtOnce
@@ -107,6 +113,7 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | SettingId::ImageCopyDirectory
             | SettingId::ImageLargestCopied
             | SettingId::ImageCheckInterval
+            | SettingId::SharedImageFolder
             | SettingId::ConfinementRequired,
             Value::Amount(_)
             | Value::Count(_)
@@ -186,11 +193,20 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | SettingId::DiskSpace
             | SettingId::ImageSize
             | SettingId::KeepPrevious
+            | SettingId::KeepReplacedImagesFor
             | SettingId::ProgramProofValues
             | SettingId::ProgramProofSteps
             | SettingId::ProgramProofDatabaseSteps,
             _,
         ) => {}
+    }
+}
+
+fn shared_folder_as_declared(declared: bool) -> SharedFolder {
+    if declared {
+        SharedFolder::WrittenOnlyByItsPublisher
+    } else {
+        SharedFolder::NotDeclared
     }
 }
 
@@ -272,6 +288,8 @@ fn apply_to_mirrors(id: SettingId, value: Value, mirrors: &mut MirrorSettings) {
             | SettingId::DiskSpace
             | SettingId::ImageSize
             | SettingId::KeepPrevious
+            | SettingId::KeepReplacedImagesFor
+            | SettingId::SharedImageFolder
             | SettingId::ProgramProofValues
             | SettingId::ProgramProofSteps
             | SettingId::ProgramProofDatabaseSteps
@@ -310,6 +328,12 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
             update.download_size = amount.limit().unwrap_or(LARGEST_DOWNLOAD_SIZE);
         }
         (SettingId::KeepPrevious, Value::Count(count)) => update.keep_previous = count,
+        (SettingId::KeepReplacedImagesFor, Value::Amount(amount)) => {
+            update.keep_replaced_images_for = as_duration(amount);
+        }
+        (SettingId::SharedImageFolder, Value::Switch(declared)) => {
+            update.shared_image_folder = declared;
+        }
         (SettingId::ProgramProofValues, Value::Count(count)) => {
             update.program_proof_values = count;
         }
@@ -345,6 +369,8 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
             | SettingId::DownloadTime
             | SettingId::ImageSize
             | SettingId::KeepPrevious
+            | SettingId::KeepReplacedImagesFor
+            | SettingId::SharedImageFolder
             | SettingId::ProgramProofValues
             | SettingId::ProgramProofSteps
             | SettingId::ProgramProofDatabaseSteps
@@ -592,6 +618,10 @@ pub enum SettingsError {
         scope: String,
         path: PathBuf,
     },
+    SharedFolderCheckedTooSeldom {
+        check_interval: String,
+        keep_replaced_images_for: String,
+    },
 }
 
 impl fmt::Display for SettingsError {
@@ -634,6 +664,13 @@ impl fmt::Display for SettingsError {
                 formatter,
                 "{scope} in the settings file {} is not a table of settings",
                 path.display()
+            ),
+            Self::SharedFolderCheckedTooSeldom {
+                check_interval,
+                keep_replaced_images_for,
+            } => write!(
+                formatter,
+                "image.shared-folder-written-only-by-updater is on, so image.check-interval, {check_interval}, must be bounded and at most a tenth of update.keep-replaced-images-for, {keep_replaced_images_for}: a scanner that looks for a newer image less often could still map a replaced image when the updater removes it"
             ),
         }
     }
@@ -686,7 +723,38 @@ impl EffectiveSettings {
         for (name, value) in &given.command_line {
             effective.apply(name, value, Source::CommandLine)?;
         }
+        effective.refuse_a_shared_folder_checked_too_seldom()?;
         Ok(effective)
+    }
+
+    pub(crate) fn refuse_a_shared_folder_checked_too_seldom(&self) -> Result<(), SettingsError> {
+        let update = self.update_settings();
+        if !update.shared_image_folder {
+            return Ok(());
+        }
+        let check_interval = self.command_settings().image_check_interval;
+        let checked_often_enough = match (check_interval, update.keep_replaced_images_for) {
+            (None, _) => false,
+            (Some(_), None) => true,
+            (Some(interval), Some(kept_for)) => interval
+                .checked_mul(CHECKS_WITHIN_THE_KEEP_TIME)
+                .is_some_and(|checks| checks <= kept_for),
+        };
+        if checked_often_enough {
+            return Ok(());
+        }
+        let written = |id: SettingId| {
+            self.settings
+                .iter()
+                .find(|entry| entry.setting.id == id)
+                .map_or_else(String::new, |entry| {
+                    entry.setting.kind.written(entry.value.clone()).to_string()
+                })
+        };
+        Err(SettingsError::SharedFolderCheckedTooSeldom {
+            check_interval: written(SettingId::ImageCheckInterval),
+            keep_replaced_images_for: written(SettingId::KeepReplacedImagesFor),
+        })
     }
 
     #[must_use]
@@ -783,6 +851,13 @@ impl EffectiveSettings {
             set(entry, value, source)?;
         }
         Ok(())
+    }
+
+    #[cfg(test)]
+    #[allow(clippy::unwrap_used)]
+    pub(crate) fn with_setting(mut self, name: &str, value: &str) -> Self {
+        self.apply(name, value, Source::CommandLine).unwrap();
+        self
     }
 
     fn apply(&mut self, name: &str, value: &str, source: Source) -> Result<(), SettingsError> {
@@ -915,6 +990,7 @@ impl EffectiveSettings {
             image_check_interval: Some(Duration::from_millis(
                 DEFAULT_IMAGE_CHECK_INTERVAL_MILLISECONDS,
             )),
+            shared_image_folder: SharedFolder::NotDeclared,
             confinement_required: true,
         };
         for entry in &self.settings {
@@ -964,6 +1040,10 @@ impl EffectiveSettings {
             disk_space: DEFAULT_DOWNLOAD_SIZE.saturating_add(DEFAULT_IMAGE_SIZE),
             image_size: DEFAULT_IMAGE_SIZE,
             keep_previous: DEFAULT_KEEP_PREVIOUS,
+            shared_image_folder: false,
+            keep_replaced_images_for: Some(Duration::from_millis(
+                DEFAULT_KEEP_REPLACED_IMAGES_FOR_MILLISECONDS,
+            )),
             confinement_required: true,
             program_proof_values: DEFAULT_PROGRAM_PROOF_VALUES,
             program_proof_steps: DEFAULT_PROGRAM_PROOF_STEPS,
@@ -1288,13 +1368,15 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | SettingId::DiskSpace
             | SettingId::ImageSize
             | SettingId::KeepPrevious
+            | SettingId::KeepReplacedImagesFor
             | SettingId::ProgramProofValues
             | SettingId::ProgramProofSteps
             | SettingId::ProgramProofDatabaseSteps
             | SettingId::ConfinementRequired
             | SettingId::ImageCopyDirectory
             | SettingId::ImageLargestCopied
-            | SettingId::ImageCheckInterval,
+            | SettingId::ImageCheckInterval
+            | SettingId::SharedImageFolder,
             _,
         ) => {}
     }

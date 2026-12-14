@@ -2,7 +2,7 @@ use std::path::Path;
 
 use debar_image::Image as OpenedImage;
 use debar_platform::filesystem::FileIdentity;
-use debar_platform::mapped_file::MappedFile;
+use debar_platform::mapped_file::{MappedFile, MappingRules, Placement};
 use self_cell::self_cell;
 
 use crate::comparison_report::{ReadyImageError, ready_image};
@@ -34,6 +34,7 @@ pub(crate) struct HeldImage {
     parsed: ParsedImage,
     digest: String,
     source: FileIdentity,
+    placement: Placement,
 }
 
 impl HeldImage {
@@ -41,17 +42,59 @@ impl HeldImage {
         let source = mapped
             .source_identity(path)
             .map_err(ReadyImageError::Mapping)?;
+        let placement = mapped.placement();
         let parsed = ParsedImage::try_new(ImageBytes::Mapped(mapped), opened)?;
         let digest = parsed.with_dependent(|_, image| image_digest(image));
         Ok(Self {
             parsed,
             digest,
             source,
+            placement,
         })
     }
 
     pub(crate) fn source_identity(&self) -> FileIdentity {
         self.source
+    }
+
+    pub(crate) fn private_copy(
+        &self,
+        path: &Path,
+        rules: &MappingRules<'_>,
+    ) -> Result<Self, ReadyImageError> {
+        match self.parsed.borrow_owner() {
+            ImageBytes::Mapped(mapped) => {
+                let copy = mapped
+                    .private_copy(path, rules)
+                    .map_err(ReadyImageError::Mapping)?;
+                Self::opened_from(copy, path)
+            }
+            #[cfg(test)]
+            ImageBytes::Built(built) => Self::built(built.clone(), self.source, Placement::InPlace),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn built(
+        bytes: Vec<u8>,
+        source: FileIdentity,
+        placement: Placement,
+    ) -> Result<Self, ReadyImageError> {
+        let parsed = ParsedImage::try_new(ImageBytes::Built(bytes), opened)?;
+        let digest = parsed.with_dependent(|_, image| image_digest(image));
+        Ok(Self {
+            parsed,
+            digest,
+            source,
+            placement,
+        })
+    }
+
+    pub(crate) fn mapped_from_a_shared_folder(&self) -> bool {
+        match self.placement {
+            Placement::InPlaceFromASharedFolder { .. } => true,
+            Placement::InPlace | Placement::PrivateCopy { .. } => false,
+        }
     }
 
     pub(crate) fn digest(&self) -> &str {

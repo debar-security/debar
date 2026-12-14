@@ -125,7 +125,9 @@ impl PerScanSettings<'_> {
                 self.scanned_on(&image, file, path, &settings)
             },
             |result| {
-                let provenance = self.provenance_of(&self.scanner.image.digest());
+                let current = self.scanner.image.current();
+                let provenance =
+                    self.provenance_of(current.digest(), current.mapped_from_a_shared_folder());
                 (result, provenance)
             },
             |(result, provenance)| finished(&result, &provenance),
@@ -175,15 +177,19 @@ impl PerScanSettings<'_> {
         {
             Ok(admitted) => admitted,
             Err(reason) => {
+                let current = self.scanner.image.current();
                 return (
                     stopped_before_its_scan(name, reason),
-                    self.provenance_of(&self.scanner.image.digest()),
+                    self.provenance_of(current.digest(), current.mapped_from_a_shared_folder()),
                 );
             }
         };
-        let image = self.scanner.image_for_a_scan();
+        let taken_before_the_file_is_held = (!self.scanner.image.in_a_declared_shared_folder())
+            .then(|| self.scanner.image_for_a_scan());
         let settings = self.scan_settings();
         let file = file(&settings);
+        let image =
+            taken_before_the_file_is_held.unwrap_or_else(|| self.scanner.image_for_a_scan());
         self.scanned_on(&image, file, name, &settings)
     }
 
@@ -196,12 +202,16 @@ impl PerScanSettings<'_> {
     ) -> (FileResult, Provenance) {
         let result =
             image.with_image(|opened| scan_one(opened, file, name, settings, self.stop.as_ref()));
-        (result, self.provenance_of(image.digest()))
+        (
+            result,
+            self.provenance_of(image.digest(), image.mapped_from_a_shared_folder()),
+        )
     }
 
-    fn provenance_of(&self, image: &str) -> Provenance {
+    fn provenance_of(&self, image: &str, image_from_a_shared_folder: bool) -> Provenance {
         Provenance {
             image: image.to_owned(),
+            image_from_a_shared_folder,
             settings: self.settings_digest.clone(),
             confinement: confinement_in_force(),
             newer_image_refused: self.scanner.image.refusal(),
