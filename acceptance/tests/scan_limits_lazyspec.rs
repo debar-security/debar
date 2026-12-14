@@ -1566,3 +1566,92 @@ fn a_scan_that_leaves_content_unscanned_is_never_reported_as_nothing_found() {
         "{REQUIREMENT}"
     );
 }
+
+const SIGNATURES_SHARING_EVERY_BYTE: usize = 400;
+const SHARED_BYTE: u8 = b'A';
+const SHARED_BYTES_FILE: usize = 256 * 1024;
+const COUNTED_SHARED_BYTES_FILE: usize = 16 * 1024;
+const COUNTED_SCAN_TIME_MILLISECONDS: u64 = 1_000;
+const WORK_IN_A_MILLISECOND: u64 = 31_590;
+const MOST_INSTRUCTIONS_FOR_A_UNIT_OF_WORK: u64 = 70;
+
+fn signatures_sharing_every_byte(directory: &Path) -> CompiledImage {
+    let databases = directory.join("databases");
+    std::fs::create_dir_all(&databases).unwrap();
+    let mut signatures = String::new();
+    for gap in 1..=SIGNATURES_SHARING_EVERY_BYTE {
+        writeln!(
+            signatures,
+            "Test.Shared{gap}:0:*:{}{}42",
+            "41".repeat(16),
+            "??".repeat(gap)
+        )
+        .unwrap();
+    }
+    write_file(&databases.join("local.ndb"), signatures.as_bytes()).unwrap();
+    compile(&databases, directory, "signatures-sharing-every-byte").unwrap()
+}
+
+fn instructions_to_report(image: &Path, options: &[&str], input: &Path, into: &Path) -> u64 {
+    let profile = into.join("callgrind.out");
+    run(acceptance::instruction_counter("callgrind")
+        .arg(format!("--callgrind-out-file={}", profile.display()))
+        .arg(&release_binaries().unwrap().debar)
+        .arg("comparison-report")
+        .arg("--image")
+        .arg(image)
+        .args(options)
+        .arg(input)
+        .arg(into.join("counted-report.jsonl")))
+    .unwrap();
+    std::fs::read_to_string(&profile)
+        .unwrap()
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix("summary:")
+                .or_else(|| line.strip_prefix("totals:"))
+        })
+        .and_then(|count| count.trim().parse().ok())
+        .unwrap()
+}
+
+#[test]
+fn matching_counts_every_signature_candidate_it_checks_against_the_scan_time_limit() {
+    const REQUIREMENT: &str =
+        "Matching Counts Every Signature Candidate It Checks Against The Scan Time Limit";
+    let directory = scratch_directory("signatures-sharing-every-byte").unwrap();
+    let compiled = signatures_sharing_every_byte(&directory);
+    let shared = directory.join("shared");
+    write_file(&shared, &vec![SHARED_BYTE; SHARED_BYTES_FILE]).unwrap();
+    let counted = directory.join("counted");
+    write_file(&counted, &vec![SHARED_BYTE; COUNTED_SHARED_BYTES_FILE]).unwrap();
+    let small = directory.join("small");
+    write_file(&small, b"a small clean file to scan\n").unwrap();
+    let limit = COUNTED_SCAN_TIME_MILLISECONDS.to_string();
+    let limited = ["--max-scan-time", limit.as_str()];
+
+    let at_the_default = comparison_report_with(&compiled.image, &[], &shared, &directory).unwrap();
+    let counted_report =
+        comparison_report_with(&compiled.image, &limited, &counted, &directory).unwrap();
+    let scanning = instructions_to_report(&compiled.image, &limited, &counted, &directory);
+    let scanning_small = instructions_to_report(&compiled.image, &limited, &small, &directory);
+
+    assert_eq!(
+        at_the_default["limits"],
+        serde_json::json!(["scan-time"]),
+        "{REQUIREMENT}"
+    );
+    assert_eq!(
+        counted_report["limits"],
+        serde_json::json!(["scan-time"]),
+        "{REQUIREMENT}"
+    );
+    let allowed = COUNTED_SCAN_TIME_MILLISECONDS
+        * WORK_IN_A_MILLISECOND
+        * MOST_INSTRUCTIONS_FOR_A_UNIT_OF_WORK;
+    let spent = scanning.saturating_sub(scanning_small);
+    assert!(
+        spent <= allowed,
+        "{REQUIREMENT}: {spent} instructions past a small file's {scanning_small}, at most {allowed}"
+    );
+}

@@ -5,6 +5,7 @@ use debar_platform::input::InputError;
 use debar_platform::spill::PAGE_BYTES;
 
 use crate::scan_stop::{ScanStop, StopReason};
+use crate::verification::Examined;
 
 const PARTS_OF_A_UNIT: u64 = 1024;
 const BYTES_READ_FOR_A_UNIT: u64 = 1024;
@@ -28,6 +29,9 @@ const INSTRUCTIONS_FOR_AN_LZMA2_CHUNK: u64 = 6_000;
 const INSTRUCTIONS_FOR_AN_LZMA2_DECODER: u64 = 770;
 const INSTRUCTIONS_FOR_AN_LZMA_MODEL: u64 = 3_900;
 const INSTRUCTIONS_FOR_AN_LZMA_LITERAL_CODER: u64 = 134;
+const INSTRUCTIONS_FOR_A_SIGNATURE_CANDIDATE: u64 = 830;
+const INSTRUCTIONS_FOR_A_BYTE_SEARCHED: u64 = 2;
+const INSTRUCTIONS_FOR_A_BYTE_COMPARED: u64 = 10;
 const WORK_REFUSED: u64 = 1 << 63;
 const WORK_BETWEEN_STOP_CHECKS: u64 = 4_096;
 const PARTS_BETWEEN_STOP_CHECKS: u64 = WORK_BETWEEN_STOP_CHECKS * PARTS_OF_A_UNIT;
@@ -128,6 +132,27 @@ impl SetupWork {
                 literal_coders
                     .saturating_mul(INSTRUCTIONS_FOR_AN_LZMA_LITERAL_CODER)
                     .saturating_add(INSTRUCTIONS_FOR_AN_LZMA_MODEL),
+            ),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CandidateWork {
+    Found { candidates: u64 },
+    Examined(Examined),
+}
+
+impl CandidateWork {
+    fn parts(self) -> u64 {
+        match self {
+            Self::Found { candidates } => parts_for_instructions(
+                candidates.saturating_mul(INSTRUCTIONS_FOR_A_SIGNATURE_CANDIDATE),
+            ),
+            Self::Examined(Examined { searched, compared }) => parts_for_instructions(
+                searched
+                    .saturating_mul(INSTRUCTIONS_FOR_A_BYTE_SEARCHED)
+                    .saturating_add(compared.saturating_mul(INSTRUCTIONS_FOR_A_BYTE_COMPARED)),
             ),
         }
     }
@@ -390,6 +415,13 @@ impl WorkMeter {
 
     pub fn charge_setup_within_the_budget(&self, setup: SetupWork) -> Result<(), InputError> {
         self.charge_parts_within_the_budget(setup.parts())
+    }
+
+    pub(crate) fn charge_candidates_within_the_budget(
+        &self,
+        candidates: CandidateWork,
+    ) -> Result<(), InputError> {
+        self.charge_parts_within_the_budget(candidates.parts())
     }
 
     #[inline]

@@ -32,9 +32,11 @@ use crate::released_bytes::{
 };
 use crate::second_pass_search::{ArmedGroup, SecondPassSearch};
 use crate::types_found::{TypeFindsHeld, TypesFound};
-use crate::verification::{PositionSet, RetainedBytes, anchor_rules_out, earliest_end};
+use crate::verification::{
+    ExaminedBytes, PositionSet, RetainedBytes, anchor_rules_out, earliest_end,
+};
 use crate::whole_object::{ChargedObjectBytes, WholeObject};
-use crate::work_meter::{ByteWork, WorkMeter};
+use crate::work_meter::{ByteWork, CandidateWork, WorkMeter};
 
 const POSITIONS_PER_PASS: u64 = 4096;
 pub(crate) const DEFAULT_QUEUED_REACH: u64 = POSITIONS_PER_PASS;
@@ -1036,6 +1038,8 @@ pub struct PatternScan<'i, 'm, 'r> {
     executable_layout: Option<ExecutableLayout>,
     layout_need: LayoutNeed,
     version_information_work: Option<Box<WorkMeter>>,
+    work: WorkMeter,
+    examined: ExaminedBytes,
     retained: Vec<u8>,
     first_retained: u64,
     fed: u64,
@@ -1209,6 +1213,8 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             layout_need: selected.layout,
             version_information_work: (version_information == VersionInformationNeed::Wanted)
                 .then(|| Box::new(work.clone())),
+            work: work.clone(),
+            examined: ExaminedBytes::default(),
             retained: Vec::new(),
             first_retained: 0,
             fed: 0,
@@ -1685,6 +1691,11 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                 }
             }
         }
+        self.work
+            .charge_candidates_within_the_budget(CandidateWork::Found {
+                candidates: as_count(placed.len()),
+            })
+            .map_err(PatternScanError::Input)?;
         for candidate in &placed {
             if let Some(group) = self.groups.get_mut(candidate.group) {
                 let program = group.view.program_header(candidate.program)?;
@@ -1721,6 +1732,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                 .min(probe_limit);
             self.probe(pass_end)?;
             self.verify_ready()?;
+            self.pay_for_examined_bytes()?;
             self.give_up_waiting_beyond_their_bound()?;
         }
         if complete {
@@ -1731,7 +1743,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         self.verify_ready()?;
         self.give_up_waiting_beyond_their_bound()?;
         self.release_unneeded();
-        Ok(())
+        self.pay_for_examined_bytes()
     }
 
     fn give_up_waiting_beyond_their_bound(&mut self) -> Result<(), PatternScanError> {
@@ -1773,6 +1785,11 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         armed_hits.clear();
         self.search_armed_signatures(pass_end, &mut hits);
         self.probe_positions(pass_end, &mut hits, &mut armed_hits);
+        self.work
+            .charge_candidates_within_the_budget(CandidateWork::Found {
+                candidates: as_count(hits.len().saturating_add(armed_hits.len())),
+            })
+            .map_err(PatternScanError::Input)?;
         hits.sort_by_key(|(position, group, _)| (*position, *group));
         self.probed_to = pass_end;
         for &(position, group_index, hit) in &hits {
@@ -2376,6 +2393,12 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         self.verify_part(candidate, Deferral::Allowed)
     }
 
+    fn pay_for_examined_bytes(&self) -> Result<(), PatternScanError> {
+        self.work
+            .charge_candidates_within_the_budget(CandidateWork::Examined(self.examined.taken()))
+            .map_err(PatternScanError::Input)
+    }
+
     fn verify_part(
         &mut self,
         candidate: &Candidate,
@@ -2484,6 +2507,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             bytes: &self.retained,
             first_position: self.first_retained,
             object_length: self.object_length,
+            examined: &self.examined,
         }
     }
 
@@ -3212,6 +3236,10 @@ fn match_start(
         return Err(GroupMalformed::Program(program_id).into());
     }
     Ok(found)
+}
+
+fn as_count(count: usize) -> u64 {
+    u64::try_from(count).unwrap_or(u64::MAX)
 }
 
 fn ready_at(program: &ProgramHeader, last_start: u64) -> u64 {
