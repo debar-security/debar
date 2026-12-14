@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 use std::alloc::System;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::io::Write as _;
 use std::rc::Rc;
 
@@ -9,7 +9,8 @@ use cap::Cap;
 use debar_formats::{
     ByteStore, CABINET_ARCHIVES, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA,
     DecoderHistoryHeld, FormatModule, Limit, ModuleContext, ModuleError, ModuleOutput, Object,
-    PartBytes, ProducedBytesHeld, Production, Reached, Room, StoreError, StoreFault,
+    PartBytes, ProducedBytesHeld, Production, Reached, Room, SolidBlocksKept, StoreError,
+    StoreFault,
 };
 use debar_image::ObjectKind;
 use debar_matching::WorkMeter;
@@ -167,6 +168,14 @@ fn context(held: &ProducedBytesHeld) -> ModuleContext<'_> {
 }
 
 fn context_within(held: &ProducedBytesHeld, room: Room) -> ModuleContext<'_> {
+    context_holding_history(held, room, DEFAULT_DECODER_HISTORY)
+}
+
+fn context_holding_history(
+    held: &ProducedBytesHeld,
+    room: Room,
+    largest_decoder_history: u64,
+) -> ModuleContext<'_> {
     ModuleContext::new(
         ContextOfTheObject {
             room,
@@ -179,7 +188,7 @@ fn context_within(held: &ProducedBytesHeld, room: Room) -> ModuleContext<'_> {
             largest_text_normalised: None,
             largest_vba_module: None,
             deepest_rtf_object_data: DEFAULT_DEEPEST_RTF_OBJECT_DATA,
-            largest_decoder_history: DEFAULT_DECODER_HISTORY,
+            largest_decoder_history,
             found_inside_another: false,
             facts_wanted: false,
             records_wanted: false,
@@ -1041,4 +1050,447 @@ fn a_context_given_a_spent_scan_time_admits_nothing() {
     );
 
     assert_eq!(context.admit(1024), Err(Limit::ScanTime));
+}
+
+const LZX_FRAME_BYTES: usize = 32 * 1024;
+const LZX_FIRST_FRAME_HEADER_BYTES: usize = 16;
+
+struct SpillFailingOnTheFirstWrite {
+    fault_published: Rc<Cell<bool>>,
+}
+
+impl ByteStore for SpillFailingOnTheFirstWrite {
+    fn produce(&self) -> Result<Box<dyn Production>, StoreError> {
+        Ok(Box::new(FaultLatchedOnWrite {
+            fault: None,
+            fault_published: Rc::clone(&self.fault_published),
+        }))
+    }
+
+    fn memory_it_can_give_back(&self) -> u64 {
+        0
+    }
+
+    fn give_back_memory(&self, _bytes: u64) {}
+}
+
+struct FaultLatchedOnWrite {
+    fault: Option<StoreFault>,
+    fault_published: Rc<Cell<bool>>,
+}
+
+impl Production for FaultLatchedOnWrite {
+    fn write(&mut self, _bytes: &[u8]) -> Result<(), StoreError> {
+        self.fault
+            .get_or_insert(StoreFault::BoundExceeded { kept_bound: 0 });
+        Ok(())
+    }
+
+    fn length(&self) -> u64 {
+        0
+    }
+
+    fn read_back(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        Err(InputError::BeyondTheEnd {
+            offset,
+            wanted: u64::try_from(into.len()).unwrap_or(u64::MAX),
+            length: 0,
+        })
+    }
+
+    fn kept_whole(&self) -> Result<(), &StoreFault> {
+        self.fault.as_ref().map_or(Ok(()), Err)
+    }
+
+    fn finished(self: Box<Self>) -> Rc<dyn ObjectBytes> {
+        if self.fault.is_some() {
+            self.fault_published.set(true);
+        }
+        let nothing: &'static [u8] = &[];
+        Rc::new(nothing)
+    }
+}
+
+fn lzx_folder_of_two_frames() -> Built {
+    let contents = incompressible(LZX_FRAME_BYTES * 2, 5);
+    let stream = raw_lzx_blocks(&contents, 2)?;
+    let (first, second) = stream.split_at(LZX_FIRST_FRAME_HEADER_BYTES + LZX_FRAME_BYTES);
+    one_folder_cabinet(
+        LZX_WINDOW_OF_32_KIB,
+        &[
+            Block {
+                payload: first.to_vec(),
+                decoded_length: LZX_FRAME_BYTES,
+            },
+            Block {
+                payload: second.to_vec(),
+                decoded_length: LZX_FRAME_BYTES,
+            },
+        ],
+        &[Member {
+            offset: 0,
+            length: u32::try_from(contents.len())?,
+        }],
+    )
+}
+
+#[test]
+fn a_store_fault_in_an_lzx_folder_the_solid_blocks_limit_then_refuses_is_published_not_lost()
+-> Outcome {
+    let _measured_alone = MEASURING_THE_ALLOCATOR
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let cabinet = lzx_folder_of_two_frames()?;
+    let fault_published = Rc::new(Cell::new(false));
+    let store = SpillFailingOnTheFirstWrite {
+        fault_published: Rc::clone(&fault_published),
+    };
+    let solid_blocks = SolidBlocksKept::within(Some(u64::try_from(LZX_FRAME_BYTES)?));
+    let held = ProducedBytesHeld::default();
+    let within = |held| {
+        context(held)
+            .keeping_produced_bytes_in(&store)
+            .keeping_solid_blocks_within(&solid_blocks)
+    };
+    let mut files = CABINET_ARCHIVES.open(
+        Object::held(cabinet, WorkMeter::unlimited()),
+        &mut within(&held),
+    )?;
+    let mut reached = Vec::new();
+    loop {
+        let mut walking = within(&held);
+        let output = files.next(&mut walking)?;
+        reached.extend(walking.into_refusals());
+        if output.is_none() {
+            break;
+        }
+    }
+
+    assert!(
+        reached.contains(&Reached::Silently(Limit::LargestSolidBlocks)),
+        "the second frame is refused by the solid blocks limit: {reached:?}"
+    );
+    assert!(
+        fault_published.get(),
+        "the store's fault on the first frame reaches the scan, not only the limit"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_file_decoded_whole_before_a_later_block_of_its_lzx_folder_fails_to_read_is_handed_on_before_the_error()
+-> Outcome {
+    let _measured_alone = MEASURING_THE_ALLOCATOR
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let contents = incompressible(LZX_FRAME_BYTES * 2, 9);
+    let stream = raw_lzx_blocks(&contents, 2)?;
+    let (first, second) = stream.split_at(LZX_FIRST_FRAME_HEADER_BYTES + LZX_FRAME_BYTES);
+    let first_member = u32::try_from(LZX_FRAME_BYTES)?;
+    let cabinet = one_folder_cabinet(
+        LZX_WINDOW_OF_32_KIB,
+        &[
+            Block {
+                payload: first.to_vec(),
+                decoded_length: LZX_FRAME_BYTES,
+            },
+            Block {
+                payload: second.to_vec(),
+                decoded_length: LZX_FRAME_BYTES,
+            },
+        ],
+        &[
+            Member {
+                offset: 0,
+                length: first_member,
+            },
+            Member {
+                offset: first_member,
+                length: first_member,
+            },
+        ],
+    )?;
+    let second_block_at = cabinet
+        .len()
+        .saturating_sub(second.len())
+        .saturating_sub(BLOCK_HEADER_BYTES);
+    let bytes = BlocksUnreadablePast {
+        bytes: &cabinet,
+        blocks_from: u64::try_from(second_block_at)?,
+        readable_up_to: u64::try_from(
+            second_block_at
+                .saturating_add(BLOCK_HEADER_BYTES)
+                .saturating_add(REQUESTS_READ_BEFORE_THE_FAILURE * INPUT_REQUEST_BYTES),
+        )?,
+    };
+    let held = ProducedBytesHeld::default();
+    let mut files = CABINET_ARCHIVES.open(
+        Object::borrowed(&bytes, WorkMeter::unlimited()),
+        &mut context(&held),
+    )?;
+
+    let mut handed_on = Vec::new();
+    let ended = loop {
+        match files.next(&mut context(&held)) {
+            Ok(Some(ModuleOutput::Part(part))) => {
+                let PartBytes::Kept(kept) = part.bytes else {
+                    return Err("a decoded file is kept".into());
+                };
+                let mut read = vec![0; usize::try_from(kept.length())?];
+                kept.read_at(0, &mut read)?;
+                handed_on.push(read);
+            }
+            Ok(Some(_)) => {}
+            Ok(None) => break None,
+            Err(error) => break Some(error),
+        }
+    };
+
+    assert_eq!(
+        handed_on,
+        [contents
+            .get(..LZX_FRAME_BYTES)
+            .ok_or("no first frame")?
+            .to_vec()],
+        "the first file, decoded whole before the failing block, is handed on: {ended:?}"
+    );
+    assert!(
+        matches!(
+            ended,
+            Some(ModuleError::Input(InputError::Unreadable { .. }))
+        ),
+        "the input error is handed on for the second file: {ended:?}"
+    );
+    Ok(())
+}
+
+struct SpillFailingPast {
+    kept_up_to: u64,
+    written: Rc<Cell<u64>>,
+    fault_published: Rc<Cell<bool>>,
+}
+
+impl ByteStore for SpillFailingPast {
+    fn produce(&self) -> Result<Box<dyn Production>, StoreError> {
+        Ok(Box::new(FaultLatchedPast {
+            kept: Vec::new(),
+            kept_up_to: self.kept_up_to,
+            written: Rc::clone(&self.written),
+            fault: None,
+            fault_published: Rc::clone(&self.fault_published),
+        }))
+    }
+
+    fn memory_it_can_give_back(&self) -> u64 {
+        0
+    }
+
+    fn give_back_memory(&self, _bytes: u64) {}
+}
+
+struct FaultLatchedPast {
+    kept: Vec<u8>,
+    kept_up_to: u64,
+    written: Rc<Cell<u64>>,
+    fault: Option<StoreFault>,
+    fault_published: Rc<Cell<bool>>,
+}
+
+impl Production for FaultLatchedPast {
+    fn write(&mut self, bytes: &[u8]) -> Result<(), StoreError> {
+        let written = self
+            .written
+            .get()
+            .saturating_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
+        self.written.set(written);
+        if written > self.kept_up_to {
+            self.fault
+                .get_or_insert(StoreFault::BoundExceeded { kept_bound: 0 });
+        } else {
+            self.kept.extend_from_slice(bytes);
+        }
+        Ok(())
+    }
+
+    fn length(&self) -> u64 {
+        self.kept.as_slice().length()
+    }
+
+    fn read_back(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.kept.as_slice().read_at(offset, into)
+    }
+
+    fn kept_whole(&self) -> Result<(), &StoreFault> {
+        self.fault.as_ref().map_or(Ok(()), Err)
+    }
+
+    fn finished(self: Box<Self>) -> Rc<dyn ObjectBytes> {
+        if self.fault.is_some() {
+            self.fault_published.set(true);
+        }
+        Rc::new(Kept(self.kept))
+    }
+}
+
+#[test]
+fn a_store_fault_writing_a_later_file_of_an_lzx_folder_comes_after_the_earlier_file_is_handed_on()
+-> Outcome {
+    let _measured_alone = MEASURING_THE_ALLOCATOR
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let contents = incompressible(LZX_FRAME_BYTES * 2, 13);
+    let stream = raw_lzx_blocks(&contents, 2)?;
+    let (first, second) = stream.split_at(LZX_FIRST_FRAME_HEADER_BYTES + LZX_FRAME_BYTES);
+    let first_member = u32::try_from(LZX_FRAME_BYTES)?;
+    let cabinet = one_folder_cabinet(
+        LZX_WINDOW_OF_32_KIB,
+        &[
+            Block {
+                payload: first.to_vec(),
+                decoded_length: LZX_FRAME_BYTES,
+            },
+            Block {
+                payload: second.to_vec(),
+                decoded_length: LZX_FRAME_BYTES,
+            },
+        ],
+        &[
+            Member {
+                offset: 0,
+                length: first_member,
+            },
+            Member {
+                offset: first_member,
+                length: first_member,
+            },
+        ],
+    )?;
+    let fault_published = Rc::new(Cell::new(false));
+    let store = SpillFailingPast {
+        kept_up_to: u64::try_from(LZX_FRAME_BYTES)?,
+        written: Rc::new(Cell::new(0)),
+        fault_published: Rc::clone(&fault_published),
+    };
+    let held = ProducedBytesHeld::default();
+    let within = |held| context(held).keeping_produced_bytes_in(&store);
+    let mut files = CABINET_ARCHIVES.open(
+        Object::held(cabinet, WorkMeter::unlimited()),
+        &mut within(&held),
+    )?;
+
+    let mut first_file = None;
+    while let Some(output) = files.next(&mut within(&held))? {
+        if let ModuleOutput::Part(part) = output {
+            let PartBytes::Kept(kept) = part.bytes else {
+                return Err("a decoded file is kept".into());
+            };
+            let mut read = vec![0; usize::try_from(kept.length())?];
+            kept.read_at(0, &mut read)?;
+            first_file = Some((read, fault_published.get()));
+            break;
+        }
+    }
+    while files.next(&mut within(&held))?.is_some() {}
+
+    assert_eq!(
+        first_file,
+        Some((
+            contents
+                .get(..LZX_FRAME_BYTES)
+                .ok_or("no first frame")?
+                .to_vec(),
+            false
+        )),
+        "the first file is handed on whole before anything after it is written"
+    );
+    assert!(
+        fault_published.get(),
+        "the fault writing the later file still reaches the scan"
+    );
+    Ok(())
+}
+
+fn two_files_over_two_lzx_frames(
+    seed: u64,
+) -> Result<(Vec<u8>, Vec<u8>), Box<dyn std::error::Error>> {
+    let contents = incompressible(LZX_FRAME_BYTES * 2, seed);
+    let stream = raw_lzx_blocks(&contents, 2)?;
+    let (first, second) = stream.split_at(LZX_FIRST_FRAME_HEADER_BYTES + LZX_FRAME_BYTES);
+    let first_member = u32::try_from(LZX_FRAME_BYTES)?;
+    let cabinet = one_folder_cabinet(
+        LZX_WINDOW_OF_32_KIB,
+        &[
+            Block {
+                payload: first.to_vec(),
+                decoded_length: LZX_FRAME_BYTES,
+            },
+            Block {
+                payload: second.to_vec(),
+                decoded_length: LZX_FRAME_BYTES,
+            },
+        ],
+        &[
+            Member {
+                offset: 0,
+                length: first_member,
+            },
+            Member {
+                offset: first_member,
+                length: first_member,
+            },
+        ],
+    )?;
+    Ok((cabinet, contents))
+}
+
+fn files_read_holding_history(cabinet: Vec<u8>, largest_decoder_history: u64) -> KeptPartsAndWork {
+    let held = ProducedBytesHeld::default();
+    let work = WorkMeter::unlimited();
+    let within = |held| context_holding_history(held, UNBOUNDED, largest_decoder_history);
+    let mut files =
+        CABINET_ARCHIVES.open(Object::held(cabinet, work.clone()), &mut within(&held))?;
+    let mut parts = Vec::new();
+    while let Some(output) = files.next(&mut within(&held))? {
+        if let ModuleOutput::Part(part) = output {
+            let PartBytes::Kept(bytes) = part.bytes else {
+                return Err("a decoded file is kept".into());
+            };
+            let mut read = vec![0; usize::try_from(bytes.length())?];
+            bytes.read_at(0, &mut read)?;
+            parts.push(read);
+        }
+    }
+    Ok((parts, work.spent()))
+}
+
+#[test]
+fn an_lzx_folder_whose_history_cannot_be_held_between_its_files_is_decoded_again_to_where_it_stopped()
+-> Outcome {
+    let _measured_alone = MEASURING_THE_ALLOCATOR
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (cabinet, contents) = two_files_over_two_lzx_frames(17)?;
+    let expected: Vec<Vec<u8>> = contents
+        .chunks(LZX_FRAME_BYTES)
+        .map(<[u8]>::to_vec)
+        .collect();
+
+    let (held_between, held_work) =
+        files_read_holding_history(cabinet.clone(), DEFAULT_DECODER_HISTORY)?;
+    let (decoded_again, again_work) = files_read_holding_history(cabinet, 0)?;
+
+    assert_eq!(
+        held_between, expected,
+        "both files, the history held between them"
+    );
+    assert_eq!(
+        decoded_again, expected,
+        "both files, the folder decoded again for the second"
+    );
+    let first_frame_charged = u64::try_from(LZX_FRAME_BYTES / BYTES_DECODED_FOR_A_UNIT)?;
+    assert!(
+        again_work.saturating_sub(held_work) >= first_frame_charged,
+        "decoding the first frame again is charged: {again_work} units against {held_work}"
+    );
+    Ok(())
 }

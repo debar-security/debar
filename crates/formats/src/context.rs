@@ -484,10 +484,8 @@ impl<'s> ModuleContext<'s> {
         )
     }
 
-    #[must_use]
-    pub(crate) fn decoder_history_left(&self) -> u64 {
-        self.largest_decoder_history
-            .saturating_sub(self.decoder_history_held.bytes())
+    pub(crate) fn count_history(&self, history: &mut DecoderHistory) -> Result<(), Limit> {
+        history.counted_within(&self.decoder_history_held, self.largest_decoder_history)
     }
 
     pub fn hold(&self, bytes: Vec<u8>) -> Result<HeldBytes, Vec<u8>> {

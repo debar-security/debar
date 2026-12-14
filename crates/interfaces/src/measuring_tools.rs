@@ -63,13 +63,15 @@ const USAGE: &str = "usage: debar comparison-report --image IMAGE [--objects DIR
   once, a size such as 0B or 16MiB, or unbounded (default 16MiB); memory.read-ahead, the most\n\
   bytes of pages opened from the spill the scan keeps open, from 4MiB to 1GiB (default 4MiB);\n\
   memory.decoder, the most\n\
-  history the CAB folders being decoded hold together at every depth, and that each PPMd or\n\
-  BCJ2 7z folder or xz block with more than one filter holds on its own, a size such as 1MiB\n\
-  (default 64MiB); limits.scan-time, the work one\n\
-  scan may do, a duration such as 1ms or 2s (0ms allows no work; unbounded switches the limit\n\
-  off; default 120000ms); limits.depth, a level such as 0; limits.reads-per-scanned-byte, a\n\
-  count such as 4; image.copy-directory, image.largest-copied and image.map-overlay-in-place, as\n\
-  debar settings describes\n\
+  history the MSZIP CAB folders being decoded hold together at every depth, and that each\n\
+  PPMd or BCJ2 7z folder or xz block with more than one filter holds on its own, a size such\n\
+  as 1MiB (default 64MiB); limits.scan-time, the work one scan may do, a duration such as 1ms\n\
+  or 2s (0ms allows no work; unbounded switches the limit off; default 120000ms);\n\
+  limits.depth, a level such as 0; limits.reads-per-scanned-byte, a count such as 4;\n\
+  limits.solid-blocks-kept, the most decoded bytes the solid blocks a scan keeps at once hold\n\
+  together, a size such as 1MiB, or unbounded (default 2GiB); limits.files, the most objects\n\
+  one scan covers, a count such as 2; image.copy-directory,\n\
+  image.largest-copied and image.map-overlay-in-place, as debar settings describes\n\
   them, which the environment may also give. It is for checking that what is held never changes what a signature sees,\n\
   and what a scan reports at a limit, not for users.";
 
@@ -274,7 +276,7 @@ fn request_from(arguments: &[OsString]) -> Option<Request> {
     }
 }
 
-const MATCHED_CONTENT_SETTINGS: [&str; 9] = [
+const MATCHED_CONTENT_SETTINGS: [&str; 11] = [
     "image.copy-directory",
     "image.largest-copied",
     "image.map-overlay-in-place",
@@ -284,6 +286,8 @@ const MATCHED_CONTENT_SETTINGS: [&str; 9] = [
     "limits.scan-time",
     "limits.depth",
     "limits.reads-per-scanned-byte",
+    "limits.solid-blocks-kept",
+    "limits.files",
 ];
 
 fn matched_content_settings_from(

@@ -6,7 +6,8 @@ use crate::cabinet::data_blocks::{BlockLayout, DataBlocks, Piece};
 use crate::cabinet::folder_bytes::{
     DecodedFolder, FRAME_BYTES, FolderFrames, StoredFolder, Wanted, cut_to,
 };
-use crate::cabinet::lzx::{LZX_STARTING_WORK, LzxFrames, lzx_history_bytes};
+use crate::cabinet::lzx::LZX_STARTING_WORK;
+use crate::cabinet::lzx_folder::{FileKept, LzxFolder};
 use crate::cabinet::mszip::MszipFrames;
 use crate::context::{ModuleContext, PartOutcome};
 use crate::limits::Limit;
@@ -45,9 +46,9 @@ struct Active<'o> {
 enum Decoder<'o> {
     Stored(StoredFolder),
     Mszip(Box<DecodedFolder<MszipFrames<'o>>>),
-    Lzx(Box<DecodedFolder<LzxFrames<'o>>>),
+    Lzx(Box<LzxFolder<'o>>),
     NotYetDecoded,
-    HistoryRefused(Limit),
+    Refused(Limit),
 }
 
 enum Step<'o> {
@@ -268,7 +269,8 @@ impl<'o> Walking<'o> {
                 return Ok(Extraction::Empty);
             }
             cabinet.charge_decoded(starting_work(folder.compression))?;
-            let Some(decoder) = decoder_for(cabinet, folder.compression, blocks, context) else {
+            let Some(decoder) = decoder_for(cabinet, folder.compression, layout, blocks, context)
+            else {
                 return Ok(Extraction::NoFile);
             };
             self.active = Some(Active {
@@ -285,9 +287,9 @@ impl<'o> Walking<'o> {
         Ok(match &mut active.decoder {
             Decoder::Stored(stored) => stored_file(cabinet, stored, offset, length, room, context)?,
             Decoder::Mszip(stream) => decoded_file(stream.as_mut(), offset, length, room, context)?,
-            Decoder::Lzx(stream) => decoded_file(stream.as_mut(), offset, length, room, context)?,
+            Decoder::Lzx(folder) => kept_file(folder.file(offset, length, room, context)?),
             Decoder::NotYetDecoded => Extraction::NotYetDecoded,
-            Decoder::HistoryRefused(limit) => Extraction::Lost(*limit),
+            Decoder::Refused(limit) => Extraction::Lost(*limit),
         })
     }
 
@@ -319,33 +321,24 @@ const fn starting_work(compression: Compression) -> usize {
 fn decoder_for<'o>(
     cabinet: &Object<'o>,
     compression: Compression,
+    layout: BlockLayout,
     blocks: DataBlocks,
     context: &ModuleContext,
 ) -> Option<Decoder<'o>> {
-    let history_of = |bytes| context.history(bytes);
     Some(match compression {
         Compression::Stored => Decoder::Stored(StoredFolder::new(blocks)),
-        Compression::Mszip => match history_of(FRAME_BYTES) {
+        Compression::Mszip => match context.history(FRAME_BYTES) {
             Ok(window) => Decoder::Mszip(Box::new(DecodedFolder::new(MszipFrames::new(
                 cabinet.clone(),
                 blocks,
                 window,
             )))),
-            Err(limit) => Decoder::HistoryRefused(limit),
+            Err(limit) => Decoder::Refused(limit),
         },
         Compression::Lzx(window) => {
-            let history = lzx_history_bytes(window, context.decoder_history_left());
-            if history < FRAME_BYTES {
-                return Some(Decoder::HistoryRefused(Limit::LargestDecoderHistory));
-            }
-            match history_of(history) {
-                Ok(history) => Decoder::Lzx(Box::new(DecodedFolder::new(LzxFrames::new(
-                    cabinet.clone(),
-                    blocks,
-                    window,
-                    history,
-                )))),
-                Err(limit) => Decoder::HistoryRefused(limit),
+            match LzxFolder::opened(cabinet, layout, blocks, window, context) {
+                Ok(folder) => Decoder::Lzx(Box::new(folder)),
+                Err(limit) => Decoder::Refused(limit),
             }
         }
         Compression::Quantum => Decoder::NotYetDecoded,
@@ -358,8 +351,7 @@ impl Decoder<'_> {
         match self {
             Self::Stored(stored) => stored.at(),
             Self::Mszip(stream) => stream.at(),
-            Self::Lzx(stream) => stream.at(),
-            Self::NotYetDecoded | Self::HistoryRefused(_) => 0,
+            Self::Lzx(_) | Self::NotYetDecoded | Self::Refused(_) => 0,
         }
     }
 
@@ -367,8 +359,8 @@ impl Decoder<'_> {
         match self {
             Self::Stored(stored) => stored.read_up_to(),
             Self::Mszip(stream) => stream.read_up_to(),
-            Self::Lzx(stream) => stream.read_up_to(),
-            Self::NotYetDecoded | Self::HistoryRefused(_) => 0,
+            Self::Lzx(folder) => folder.read_up_to(),
+            Self::NotYetDecoded | Self::Refused(_) => 0,
         }
     }
 }
@@ -436,7 +428,7 @@ fn decoded_file<'o>(
     context: &ModuleContext,
 ) -> Result<Extraction<'o>, ModuleError> {
     if !stream.reached(offset)? {
-        return Ok(Extraction::Lost(folder_ended_by(stream)));
+        return Ok(Extraction::Lost(Limit::DamagedStructure));
     }
     let wanted = length.min(room.saturating_add(1));
     let mut production = context.produce()?;
@@ -470,20 +462,23 @@ fn decoded_file<'o>(
         cut: emitted > room,
     };
     if output.length == 0 {
-        return Ok(Extraction::Lost(folder_ended_by(stream)));
+        return Ok(Extraction::Lost(Limit::DamagedStructure));
     }
     Ok(Extraction::Bytes {
         bytes: PartBytes::Kept(production.finished()),
-        short_by: (!output.whole).then(|| folder_ended_by(stream)),
+        short_by: (!output.whole).then_some(Limit::DamagedStructure),
         cut: output.cut,
     })
 }
 
-fn folder_ended_by(stream: &DecodedFolder<impl FolderFrames>) -> Limit {
-    if stream.history_outgrown() {
-        Limit::LargestDecoderHistory
-    } else {
-        Limit::DamagedStructure
+fn kept_file<'o>(kept: FileKept) -> Extraction<'o> {
+    match kept {
+        FileKept::Kept { bytes, whole, cut } => Extraction::Bytes {
+            bytes: PartBytes::Kept(bytes),
+            short_by: (!whole).then_some(Limit::DamagedStructure),
+            cut,
+        },
+        FileKept::Lost(limit) => Extraction::Lost(limit),
     }
 }
 
