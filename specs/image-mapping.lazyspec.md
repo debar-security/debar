@@ -31,7 +31,7 @@ How Debar maps a compiled image so that no one but the operator can change or sh
 - An image any user may write is still refused.
 - It is then said to be mapped in place from a shared folder.
 - An image mapped in place can be moved to a private copy in `image.copy-directory`, which keeps its bytes and the identity of the file it came from after that file is removed.
-- On any other filesystem the setting changes nothing: a local one is mapped in place, and SMB, overlay, FUSE, 9p, virtiofs or vboxsf are copied first.
+- On any other filesystem the setting changes nothing: a local one is mapped in place, overlay is mapped in place only when `image.map-overlay-in-place` is on and copied first otherwise, and SMB, FUSE, 9p, virtiofs or vboxsf are copied first.
 - With it off, an image on a network filesystem is copied first.
 
 ## A Copied Image Is Only The Length Its Header Declares, Into A Directory With Room For It

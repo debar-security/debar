@@ -475,6 +475,48 @@ fn an_image_mapped_in_place_moves_to_a_private_copy_that_outlives_the_file_it_ca
     miri,
     ignore = "Miri does not support file-backed memory mappings or fstatfs"
 )]
+fn a_shared_folder_declaration_leaves_an_image_on_overlay_to_image_map_overlay_in_place() {
+    let requirement = "An Image In A Shared Folder Written Only By The Updater Is Mapped In Place From A Network Filesystem";
+    let contents = declaring(4096, 4096);
+    let on_overlay_directory = scratch_directory(
+        Path::new(ON_THE_CONTAINERS_OWN_OVERLAY),
+        "declared-on-overlay",
+    );
+    let on_overlay = on_overlay_directory.join("image");
+    publish_read_only_file(&on_overlay, &contents).unwrap();
+    let temporary = std::env::temp_dir();
+    let declared_only = MappingRules {
+        shared_folder: SharedFolder::WrittenOnlyByItsPublisher,
+        ..rules(&temporary)
+    };
+    let both_on = MappingRules {
+        overlay: Overlay::MappedInPlace,
+        ..declared_only
+    };
+    let placed_when_declared_only = MappedFile::open(&on_overlay, &declared_only)
+        .unwrap()
+        .placement();
+    let placed_with_both_on = MappedFile::open(&on_overlay, &both_on).unwrap().placement();
+    std::fs::remove_dir_all(&on_overlay_directory).unwrap();
+    assert_eq!(
+        placed_when_declared_only,
+        Placement::PrivateCopy {
+            copied_from: FilesystemType(OVERLAY)
+        },
+        "{requirement}: overlay is copied first with image.map-overlay-in-place off"
+    );
+    assert_eq!(
+        placed_with_both_on,
+        Placement::InPlace,
+        "{requirement}: overlay is mapped in place with image.map-overlay-in-place on"
+    );
+}
+
+#[test]
+#[cfg_attr(
+    miri,
+    ignore = "Miri does not support file-backed memory mappings or fstatfs"
+)]
 fn a_shared_folder_declaration_changes_nothing_for_an_image_on_a_local_filesystem() {
     let contents = declaring(4096, 4096);
     let on_tmpfs_directory = scratch_directory(Path::new(TMPFS), "declared-shared");
