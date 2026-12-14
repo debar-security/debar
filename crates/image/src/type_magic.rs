@@ -114,10 +114,14 @@ impl<'m> TypeMagic<'m> {
         if usize::try_from(header.byte_count.get()).ok() != Some(bytes.len()) {
             return Err(MagicMalformed::Layout);
         }
-        for entry in entries {
-            rule_of(entry, bytes)?;
-        }
         Ok(Self { entries, bytes })
+    }
+
+    pub fn check_every_rule(&self) -> Result<(), MagicMalformed> {
+        for entry in self.entries {
+            rule_of(entry, self.bytes)?;
+        }
+        Ok(())
     }
 
     pub fn first_match(
@@ -125,10 +129,29 @@ impl<'m> TypeMagic<'m> {
         table: MagicTable,
         prefix: &[u8],
     ) -> Result<Option<ObjectKind>, MagicMalformed> {
-        Ok(self
-            .rules(table)
-            .find(|rule| rule.holds(prefix))
-            .map(|rule| rule.found))
+        for entry in self
+            .entries
+            .iter()
+            .filter(|entry| entry.table == table.code())
+        {
+            let start =
+                usize::try_from(entry.bytes_start.get()).map_err(|_| MagicMalformed::Layout)?;
+            let length =
+                usize::try_from(entry.bytes_length.get()).map_err(|_| MagicMalformed::Layout)?;
+            let magic = start
+                .checked_add(length)
+                .and_then(|end| self.bytes.get(start..end))
+                .ok_or(MagicMalformed::Layout)?;
+            let held = usize::try_from(entry.offset.get())
+                .ok()
+                .and_then(|offset| prefix.get(offset..offset.checked_add(length)?));
+            if held == Some(magic) {
+                return ObjectKind::from_code(entry.found.get())
+                    .map(Some)
+                    .ok_or(MagicMalformed::UnknownKind);
+            }
+        }
+        Ok(None)
     }
 
     pub fn rules(&self, table: MagicTable) -> impl Iterator<Item = MagicRule<'m>> + use<'m> {
