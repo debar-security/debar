@@ -11,6 +11,7 @@ pub enum Taken {
 
 pub struct ChildOutput {
     production: Box<dyn Production>,
+    body_starts_at: u64,
     body_length: u64,
 }
 
@@ -19,9 +20,18 @@ impl ChildOutput {
         let mut production = context.produce()?;
         production.write(header)?;
         Ok(Self {
+            body_starts_at: production.length(),
             production,
             body_length: 0,
         })
+    }
+
+    pub fn kept_so_far(&self) -> &dyn Production {
+        self.production.as_ref()
+    }
+
+    pub const fn body_starts_at(&self) -> u64 {
+        self.body_starts_at
     }
 
     pub fn take(
