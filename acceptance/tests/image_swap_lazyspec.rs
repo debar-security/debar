@@ -381,6 +381,40 @@ fn a_scanner_holds_at_most_two_images() -> Checked<()> {
 }
 
 #[test]
+fn in_a_declared_shared_folder_a_stream_scan_takes_its_image_once_the_stream_is_held() -> Checked<()>
+{
+    const DECLARED: [(&str, &str); 2] = [
+        ("image.shared-folder-written-only-by-updater", "true"),
+        ("image.check-interval", "30min"),
+    ];
+    let images = images("image-swap-shared-stream")?;
+    let at = images.directory.join("served.image");
+    publish(&images.alpha, &at)?;
+    let beta = digest_of(&images.beta)?;
+    let image = Image::open(&at, &settings(&DECLARED)?)?;
+    let scanner = Scanner::new(&image, settings(&DECLARED)?)?;
+
+    let per_scan = scanner.per_scan_settings(&[])?;
+    let per_scan = &per_scan;
+    thread::scope(|scope| -> Checked<()> {
+        let (mut held, has_started, release) = held_open();
+        let streaming =
+            scope.spawn(move || per_scan.scan_stream(&mut held, PathBuf::from("still streaming")));
+        has_started.recv_timeout(LONGEST_WAIT)?;
+        publish(&images.beta, &at)?;
+        assert!(matches!(image.check_now(), ImageCheck::Switched));
+        release.release()?;
+        let (result, provenance) = streaming.join().map_err(|_| "the scan panicked")?;
+        assert_eq!(
+            (detections(&result), provenance.image),
+            (vec![BETA.to_owned()], beta),
+            "an image published while the stream was read is the one its scan takes"
+        );
+        Ok(())
+    })
+}
+
+#[test]
 fn a_newer_image_that_will_not_open_leaves_the_current_one_in_use() -> Checked<()> {
     const REQUIREMENT: &str = "A Newer Image That Will Not Open Leaves The Current One In Use";
     let images = images("image-swap-refused")?;
