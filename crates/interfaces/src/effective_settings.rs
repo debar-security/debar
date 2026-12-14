@@ -675,7 +675,7 @@ impl EffectiveSettings {
         Ok(effective)
     }
 
-    fn refuse_a_shared_folder_checked_too_seldom(&self) -> Result<(), SettingsError> {
+    pub(crate) fn refuse_a_shared_folder_checked_too_seldom(&self) -> Result<(), SettingsError> {
         let update = self.update_settings();
         if !update.shared_image_folder {
             return Ok(());
@@ -799,6 +799,13 @@ impl EffectiveSettings {
             set(entry, value, source)?;
         }
         Ok(())
+    }
+
+    #[cfg(test)]
+    #[allow(clippy::unwrap_used)]
+    pub(crate) fn with_setting(mut self, name: &str, value: &str) -> Self {
+        self.apply(name, value, Source::CommandLine).unwrap();
+        self
     }
 
     fn apply(&mut self, name: &str, value: &str, source: Source) -> Result<(), SettingsError> {

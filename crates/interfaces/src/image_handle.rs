@@ -12,7 +12,7 @@ use debar_platform::stopwatch::Stopwatch;
 use debar_platform::threads::start_thread;
 
 use crate::comparison_report::ReadyImageError;
-use crate::effective_settings::{EffectiveSettings, IMAGE_DECLARED_LENGTH};
+use crate::effective_settings::{EffectiveSettings, IMAGE_DECLARED_LENGTH, SettingsError};
 use crate::held_image::HeldImage;
 
 #[derive(Clone)]
@@ -25,6 +25,7 @@ struct Shared {
     copy_directory: PathBuf,
     largest_copied: u64,
     image_folder: SharedFolder,
+    longest_between_checks: Option<Duration>,
     held: Mutex<Held>,
     one_check_at_a_time: Mutex<()>,
 }
@@ -77,6 +78,7 @@ enum ImageFailure {
         refused: Box<ImageError>,
         not_copied: ReadyImageError,
     },
+    CheckedTooSeldom(Box<SettingsError>),
 }
 
 impl ImageError {
@@ -118,6 +120,9 @@ impl fmt::Display for ImageError {
                 formatter,
                 "{refused}; the image in use is mapped in place from a shared folder, which removes it once update.keep-replaced-images-for has passed, and it could not be moved to a private copy: {not_copied}"
             ),
+            ImageFailure::CheckedTooSeldom(error) => {
+                write!(formatter, "cannot open the image {path}: {error}")
+            }
         }
     }
 }
@@ -129,13 +134,24 @@ impl std::error::Error for ImageError {
             ImageFailure::Unmappable(error) => Some(error),
             ImageFailure::Unusable(error) => Some(error),
             ImageFailure::LeftInASharedFolder { not_copied, .. } => Some(not_copied),
+            ImageFailure::CheckedTooSeldom(error) => Some(error.as_ref()),
         }
     }
 }
 
 impl Image {
     pub fn open(path: &Path, settings: &EffectiveSettings) -> Result<Self, ImageError> {
+        settings
+            .refuse_a_shared_folder_checked_too_seldom()
+            .map_err(|error| ImageError {
+                path: path.to_path_buf(),
+                failure: ImageFailure::CheckedTooSeldom(Box::new(error)),
+            })?;
         let command = settings.command_settings();
+        let longest_between_checks = match command.shared_image_folder {
+            SharedFolder::WrittenOnlyByItsPublisher => command.image_check_interval,
+            SharedFolder::NotDeclared => None,
+        };
         let place = MappingPlace::hold(path).map_err(|error| ImageError {
             path: path.to_path_buf(),
             failure: ImageFailure::Unmappable(error),
@@ -147,6 +163,7 @@ impl Image {
                 copy_directory: command.image_copy_directory,
                 largest_copied: command.image_largest_copied,
                 image_folder: command.shared_image_folder,
+                longest_between_checks,
                 held: Mutex::new(Held {
                     image: ImageState {
                         current: Arc::new(first),
@@ -199,7 +216,9 @@ impl Image {
         self.shared.check()
     }
 
-    pub(crate) fn for_a_scan(&self, check_interval: Option<Duration>) -> Arc<HeldImage> {
+    pub(crate) fn for_a_scan(&self, scanner_check_interval: Option<Duration>) -> Arc<HeldImage> {
+        let check_interval =
+            at_least_as_often(scanner_check_interval, self.shared.longest_between_checks);
         let (current, due) = self.current_and_whether_a_check_is_due(check_interval);
         if !due {
             return current;
@@ -231,6 +250,14 @@ impl Image {
             }
             (Arc::clone(&held.image.current), due)
         }
+    }
+}
+
+fn at_least_as_often(asked: Option<Duration>, longest: Option<Duration>) -> Option<Duration> {
+    match (asked, longest) {
+        (Some(asked), Some(longest)) => Some(asked.min(longest)),
+        (Some(interval), None) | (None, Some(interval)) => Some(interval),
+        (None, None) => None,
     }
 }
 
@@ -415,6 +442,42 @@ mod tests {
                 .is_some_and(|previous| Arc::ptr_eq(&previous, &state.current))
         );
         assert!(next.refusal.is_some());
+    }
+
+    #[test]
+    fn an_image_in_a_shared_folder_is_not_opened_with_settings_that_check_too_seldom() {
+        let settings = EffectiveSettings::defaults()
+            .with_setting("image.shared-folder-written-only-by-updater", "true")
+            .with_setting("image.check-interval", "unbounded");
+
+        let refused = Image::open(Path::new("/nowhere/image"), &settings)
+            .err()
+            .unwrap();
+
+        assert!(
+            matches!(refused.failure, ImageFailure::CheckedTooSeldom(_)),
+            "{refused}"
+        );
+    }
+
+    #[test]
+    fn a_scanner_that_never_checks_still_checks_a_shared_image_as_often_as_the_image_requires() {
+        let image_requires = Some(Duration::from_secs(60));
+
+        assert_eq!(at_least_as_often(None, image_requires), image_requires);
+        assert_eq!(
+            at_least_as_often(Some(Duration::from_secs(600)), image_requires),
+            image_requires
+        );
+        assert_eq!(
+            at_least_as_often(Some(Duration::from_secs(5)), image_requires),
+            Some(Duration::from_secs(5))
+        );
+        assert_eq!(
+            at_least_as_often(Some(Duration::from_secs(5)), None),
+            Some(Duration::from_secs(5))
+        );
+        assert_eq!(at_least_as_often(None, None), None);
     }
 
     #[test]
