@@ -477,6 +477,11 @@ fn native_result(
         .output()
         .unwrap();
     let record: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(
+        record.get("error").is_none(),
+        "the scan failed: {}",
+        record["error"]
+    );
     let mut detections: Vec<String> = record["detections"]
         .as_array()
         .unwrap()

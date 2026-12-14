@@ -1,13 +1,14 @@
-use crate::html::entities::named_entity_value;
+use crate::html::entities::{longest_entity_name, named_entity_value};
 
 const DATA_URI_SCHEME: &[u8] = b"data:";
 const CSS_ESCAPE: u32 = 0x5c;
 const MOST_CSS_ESCAPE_DIGITS: u8 = 6;
 const CDATA_SECTION_OPENING: &[u8] = b"[CDATA[";
 const STYLE_ELEMENT_NAME: &[u8] = b"style";
-const LONGEST_REFERENCE_NAME: usize = 32;
+const LONGEST_REFERENCE_NAME: usize = longest_entity_name();
 const DECIMAL: u32 = 10;
 const HEXADECIMAL: u32 = 16;
+const ENDS_EVERY_TOKEN: u8 = b' ';
 const WHITESPACE_REFERENCES: [(&[u8], u32); 2] = [(b"Tab", 0x09), (b"NewLine", 0x0a)];
 
 pub struct StyleWatch {
@@ -37,6 +38,11 @@ impl StyleWatch {
         self.as_css.take(character);
         self.as_xml.take(byte);
         self.as_foreign_content.take(byte);
+    }
+
+    pub fn finish(&mut self) {
+        self.watch(ENDS_EVERY_TOKEN);
+        self.leave();
     }
 
     pub fn hold(&mut self) {

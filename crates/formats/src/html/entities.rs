@@ -6,6 +6,18 @@ pub fn named_entity_value(name: &[u8]) -> Option<u64> {
         .map(|(_, value)| u64::from(*value))
 }
 
+pub const fn longest_entity_name() -> usize {
+    let mut longest = 0;
+    let mut rest = NAMED_ENTITIES;
+    while let [(name, _), after @ ..] = rest {
+        if name.len() > longest {
+            longest = name.len();
+        }
+        rest = after;
+    }
+    longest
+}
+
 const NAMED_ENTITIES: &[(&[u8], u16)] = &[
     (b"AElig", 198),
     (b"Aacgr", 902),

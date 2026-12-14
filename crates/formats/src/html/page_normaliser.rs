@@ -363,6 +363,9 @@ impl PageNormaliser {
             }
         }
         self.data_uri_files.close();
+        if self.element == Element::Style {
+            self.style.finish();
+        }
     }
 
     fn step(&mut self, byte: u8) -> Step {

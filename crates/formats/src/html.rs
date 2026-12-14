@@ -602,6 +602,25 @@ mod tests {
     }
 
     #[test]
+    fn a_style_is_watched_over_the_bytes_the_chunk_reader_steps_over() {
+        let mut page = b"<html><style>".to_vec();
+        page.resize(8013, b'a');
+        page.extend_from_slice(b" data:");
+        page.extend_from_slice(&[0; 5]);
+        page.resize(page.len() + 500, b'c');
+        page.extend_from_slice(b"</style>");
+
+        assert!(style_holds_a_data_uri(&page));
+    }
+
+    #[test]
+    fn a_page_ending_inside_its_style_is_watched_to_its_last_byte() {
+        assert!(style_holds_a_data_uri(
+            b"<html><style>p { background: url(data\\3a"
+        ));
+    }
+
+    #[test]
     fn a_page_whose_style_holds_no_data_uri_is_not_noticed() {
         let pages: [&[u8]; 4] = [
             b"<html><style>p { background: url(image.png) }</style><p>data: none</p>",

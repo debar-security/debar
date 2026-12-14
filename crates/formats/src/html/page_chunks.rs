@@ -18,6 +18,8 @@ pub struct PageInChunks<'o> {
     page: Object<'o>,
     next_chunk_at: u64,
     raw: Vec<u8>,
+    raw_ending_the_chunk: Vec<u8>,
+    stepped_over: Vec<u8>,
     chunk: Vec<u8>,
     normaliser: PageNormaliser,
     open_script: Option<OpenScript>,
@@ -44,6 +46,8 @@ impl<'o> PageInChunks<'o> {
             page,
             next_chunk_at: 0,
             raw: Vec::new(),
+            raw_ending_the_chunk: Vec::new(),
+            stepped_over: Vec::new(),
             chunk: Vec::new(),
             normaliser: PageNormaliser::new(without_comments, without_tags),
             open_script: None,
@@ -130,6 +134,7 @@ impl<'o> PageInChunks<'o> {
             self.follow_script_edges(edges, at, &mut script_text_from);
             at = at.saturating_add(1);
         }
+        self.normaliser.watch_the_style(&self.stepped_over);
         if let (Some(from), Some(open)) = (script_text_from, self.open_script.as_mut()) {
             open.script.read(self.chunk.get(from..).unwrap_or_default());
         }
@@ -181,6 +186,8 @@ impl<'o> PageInChunks<'o> {
             return Ok(false);
         }
         self.chunk.clear();
+        self.raw_ending_the_chunk.clear();
+        self.stepped_over.clear();
         let mut read_to = at;
         while self.chunk.len() < LONGEST_CHUNK && read_to < self.page.length() {
             let wanted = LONGEST_CHUNK.saturating_sub(self.chunk.len());
@@ -195,6 +202,7 @@ impl<'o> PageInChunks<'o> {
             read_to = read_to.saturating_add(as_offset(take));
             self.chunk
                 .extend(self.raw.iter().copied().filter(|&byte| byte != 0));
+            self.keep_the_raw_end_of_the_chunk();
         }
         let cut_off = if read_to < self.page.length() {
             let mut next = [0u8; 1];
@@ -211,6 +219,26 @@ impl<'o> PageInChunks<'o> {
         Ok(true)
     }
 
+    fn keep_the_raw_end_of_the_chunk(&mut self) {
+        self.raw_ending_the_chunk.extend_from_slice(&self.raw);
+        let beyond = self
+            .raw_ending_the_chunk
+            .len()
+            .saturating_sub(LONGEST_CHUNK);
+        self.raw_ending_the_chunk.drain(..beyond);
+    }
+
+    fn nuls_the_next_chunk_steps_over(&self, cut_off: usize) -> usize {
+        let raw_rewound_over = self.raw_ending_the_chunk.len().saturating_sub(cut_off);
+        self.raw_ending_the_chunk
+            .get(raw_rewound_over..)
+            .unwrap_or_default()
+            .iter()
+            .fold(0, |nuls: usize, &byte| {
+                nuls.saturating_add(usize::from(byte == 0))
+            })
+    }
+
     fn cut_back_to_the_last_whitespace(&mut self) -> usize {
         let last_whitespace = self
             .chunk
@@ -224,6 +252,10 @@ impl<'o> PageInChunks<'o> {
             return 0;
         };
         let cut_off = self.chunk.len().saturating_sub(kept);
+        let stepped_over = self.nuls_the_next_chunk_steps_over(cut_off);
+        let cut = self.chunk.get(kept..).unwrap_or_default();
+        self.stepped_over
+            .extend_from_slice(cut.get(..stepped_over).unwrap_or(cut));
         self.chunk.truncate(kept);
         cut_off
     }

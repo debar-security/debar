@@ -10,7 +10,7 @@ pub struct RecordedBound {
     pub basis: Basis,
 }
 
-pub const LEDGER: [RecordedBound; 115] = [
+pub const LEDGER: [RecordedBound; 117] = [
     RecordedBound {
         path: "crates/formats/src/authenticode.rs",
         name: "LONGEST_ALIGNMENT_AFTER_THE_SIGNATURE",
@@ -814,6 +814,20 @@ pub const LEDGER: [RecordedBound; 115] = [
         name: "LONGEST_CONTROL_WORD",
         basis: Basis::Observed {
             note: "knowledge/format-modules-rtf.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/html/style_watch.rs",
+        name: "MOST_CSS_ESCAPE_DIGITS",
+        basis: Basis::Format {
+            fact: "CSS Syntax ends an escape's code point at six hex digits; a seventh is the next character",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/html/style_watch.rs",
+        name: "LONGEST_REFERENCE_NAME",
+        basis: Basis::Format {
+            fact: "it is the longest name in the named character reference table the page normaliser decodes, so no longer name is a reference",
         },
     },
 ];
