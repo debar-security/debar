@@ -1085,6 +1085,45 @@ fn a_cab_files_lzx_folders_are_kept_together_within_limits_solid_blocks_kept() {
         &compiled,
         REQUIREMENT,
     );
+    a_later_file_cut_short_for_another_reason_names_it(&directory, &compiled, REQUIREMENT);
+}
+
+fn a_later_file_cut_short_for_another_reason_names_it(
+    directory: &Path,
+    compiled: &CompiledImage,
+    requirement: &str,
+) {
+    const LARGEST_FILE_END: u32 = 32_768 * 65_535;
+    let first = noise(61, 3000);
+    let later = noise(67, 100);
+    let folders = [Folder::of(
+        Compression::lzx(17, LzxBlocks::Verbatim),
+        vec![File::new("a.bin", &first), File::new("later.bin", &later)],
+    )];
+    let built = cabinet_listing(&folders, &[(0, 0), (0, 1)]).unwrap();
+    let mut archive = built.bytes;
+    let offset_at = built.layout.file_entries_at[1] + 4;
+    archive[offset_at..offset_at + 4].copy_from_slice(&LARGEST_FILE_END.to_le_bytes());
+    let input = directory.join("later-past-the-largest-file-end.cab");
+    write_file(&input, &archive).unwrap();
+    for settings in [
+        Vec::new(),
+        vec![format!("--limits.solid-blocks-kept={}B", first.len())],
+        vec!["--memory.decoder=0B".to_owned()],
+    ] {
+        let given: Vec<&str> = settings.iter().map(String::as_str).collect();
+        let lines = seen_by_signatures_with(&compiled.image, &input, &given).unwrap();
+        let [.., report, _ending] = lines.as_slice() else {
+            panic!("{requirement}: the scan printed no report");
+        };
+        assert_eq!(
+            (&report["verdict"], &report["limits"]),
+            (&json!("NotWhollyScanned"), &json!(["DamagedStructure"])),
+            "{requirement}: a later file reaching past the largest file end names \
+             damaged-structure, with {settings:?}: {report}"
+        );
+        assert_holds_its_own_bytes(&lines, &first, requirement);
+    }
 }
 
 fn a_folder_whose_history_is_not_held_between_its_files_is_decoded_again(
