@@ -299,6 +299,7 @@ pub(crate) const fn limit_name(limit: Limit) -> &'static str {
         Limit::SignatureTrustMemory => "signature-trust-memory",
         Limit::SpillSpace => "spill-space",
         Limit::LargestDecoderHistory => "decoder",
+        Limit::LargestSolidBlocks => "solid-blocks-kept",
         Limit::LargestDecodedFolder => "decoded-folder-size",
         Limit::UndecodedCompression => "undecoded-compression",
         Limit::NotBuilt => "not-built",
@@ -331,6 +332,7 @@ pub(crate) const fn limit_name(limit: Limit) -> &'static str {
         Limit::TypeFindsLeftOut => "type-finds-left-out",
         Limit::ProgramWork => "program-work",
         Limit::ProgramState => "program-state",
+        Limit::ProgramBuffers => "program-buffers",
         Limit::PictureMemory => "picture",
     }
 }

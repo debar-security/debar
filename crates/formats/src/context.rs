@@ -1,16 +1,19 @@
 use std::fmt;
 use std::rc::Rc;
 
-use debar_image::{FoundBy, ObjectKind, SecondsSinceTheEpoch};
+use debar_image::{FoundBy, ObjectKind, SecondsSinceTheEpoch, TypeMagic};
 use debar_matching::{TrustingRules, WorkMeter};
 use debar_platform::input::ObjectBytes;
 
 use crate::byte_store::{ByteStore, Production, StoreError};
 use crate::decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
 use crate::decoder_history::{DecoderHistory, DecoderHistoryHeld};
-use crate::held_bytes::{ChargedRoom, HeldBytes, ProducedBytesHeld, SignatureTrustMemory};
+use crate::held_bytes::{
+    ChargedRoom, HeldBytes, HeldPieces, Pieces, ProducedBytesHeld, SignatureTrustMemory,
+};
 use crate::limits::{Limit, Reached, Room};
 use crate::scan_room::ScanRoom;
+use crate::solid_blocks::{SolidBlockKept, SolidBlocksKept};
 
 pub const LARGEST_OBJECT_LEFT_UNSCANNED: u64 = 5;
 
@@ -41,12 +44,14 @@ pub struct ModuleContext<'s> {
     produced_bytes_held: ProducedBytesHeld,
     signature_trust: Option<Rc<SignatureTrust>>,
     decoder_history_held: DecoderHistoryHeld,
+    solid_blocks_kept: Option<&'s SolidBlocksKept>,
     store: Option<&'s dyn ByteStore>,
     store_beyond_the_reference: Option<&'s dyn ByteStore>,
     work_beyond_the_reference: Option<&'s dyn WorkBeyondTheReference>,
     no_place_beyond_the_reference: Option<Limit>,
     unproved_extra_content: UnprovedExtraContent,
     content_being_scanned: ContentBeingScanned,
+    type_magic: Option<TypeMagic<'s>>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -152,13 +157,26 @@ impl<'s> ModuleContext<'s> {
             produced_bytes_held: produced_bytes_held.clone(),
             signature_trust: None,
             decoder_history_held: decoder_history_held.clone(),
+            solid_blocks_kept: None,
             store: None,
             store_beyond_the_reference: None,
             work_beyond_the_reference: None,
             no_place_beyond_the_reference: None,
             unproved_extra_content: UnprovedExtraContent::LeftOut,
             content_being_scanned: ContentBeingScanned::Required,
+            type_magic: None,
         }
+    }
+
+    #[must_use]
+    pub const fn typing_by(mut self, type_magic: Option<TypeMagic<'s>>) -> Self {
+        self.type_magic = type_magic;
+        self
+    }
+
+    #[must_use]
+    pub const fn type_magic(&self) -> Option<TypeMagic<'s>> {
+        self.type_magic
     }
 
     #[must_use]
@@ -213,6 +231,20 @@ impl<'s> ModuleContext<'s> {
     pub fn work_beyond_the_reference(&self) -> Option<WorkMeter> {
         self.work_beyond_the_reference
             .map(WorkBeyondTheReference::meter)
+    }
+
+    #[must_use]
+    pub const fn keeping_solid_blocks_within(
+        mut self,
+        solid_blocks_kept: &'s SolidBlocksKept,
+    ) -> Self {
+        self.solid_blocks_kept = Some(solid_blocks_kept);
+        self
+    }
+
+    pub(crate) fn keep_a_solid_block(&self) -> SolidBlockKept {
+        self.solid_blocks_kept
+            .map_or_else(|| SolidBlocksKept::default().keep(), SolidBlocksKept::keep)
     }
 
     #[must_use]
@@ -407,7 +439,9 @@ impl<'s> ModuleContext<'s> {
 
     #[must_use]
     pub(crate) fn most_written_before_admission(&self) -> u64 {
-        self.room_to_decode().unwrap_or(u64::MAX)
+        self.room_to_decode()
+            .unwrap_or(u64::MAX)
+            .max(LARGEST_OBJECT_LEFT_UNSCANNED)
     }
 
     #[must_use]
@@ -461,6 +495,13 @@ impl<'s> ModuleContext<'s> {
             return Err(bytes);
         }
         Ok(HeldBytes::charged_to(&self.produced_bytes_held, bytes))
+    }
+
+    pub fn hold_pieces(&self, pieces: Pieces) -> Result<HeldPieces, Pieces> {
+        if !self.room_made_for(pieces.capacity()) {
+            return Err(pieces);
+        }
+        Ok(HeldPieces::charged_to(&self.produced_bytes_held, pieces))
     }
 
     #[must_use]

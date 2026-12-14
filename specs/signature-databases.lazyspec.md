@@ -82,10 +82,10 @@ What becomes of the databases a user loads: every line accounted for, and the im
 
 ## The Compiler's Account Names Every Compiled Signature Program Runnable, Inert, Or Says What It Waits For
 
-- 65 of the 82 compiled programs are runnable, `6327695.cbc` (`Eicar-Signature`) among them.
+- 68 of the 82 compiled programs are runnable, `6327695.cbc` (`Eicar-Signature`) among them.
 - The two PDF hook programs, `3986206.cbc` and `3986212.cbc`, are inert.
 - The image carries the code of exactly the runnable programs.
-- The account names each of the other 15 with what it waits for: a hook point, a host call, executable facts or an operation.
+- The account names each of the other 12 with what it waits for: a hook point, a host call or an operation.
 
 ## A Signature Program Whose Proof Of Inertness Would Pass Its Bound Is Not Proven Inert And Is Named As A Program Left Unrun
 
@@ -122,4 +122,4 @@ What becomes of the databases a user loads: every line accounted for, and the im
 ## An Image Someone Else Could Change While Debar Uses It Is Refused
 
 - Debar refuses an image that any user may write, naming the image, and scans nothing.
-- Debar refuses an image owned by a user other than the one it runs as or the administrator, naming the image, and scans nothing.
+- Debar refuses an image owned by a user other than the one it runs as or the administrator, naming the image, and scans nothing, unless it maps the image in place from a shared folder written only by the updater, where the image's owner must own its folder instead; on a local filesystem the declaration of such a folder changes nothing.

@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use debar_formats::{ChargedRoom, Object, Regenerable, ReleasedLater};
+use debar_formats::{ChargedRoom, ExecutableFacts, Object, Regenerable, ReleasedLater};
 use debar_image::ObjectKind;
 use debar_matching::{DigestNeed, ObjectDigests, WorkMeter};
 use debar_platform::input::InputError;
@@ -14,6 +14,7 @@ use crate::sightings::{Sight, Sighting};
 pub(crate) enum Arrival {
     TopLevel,
     Part,
+    NormalisedPart,
     View,
     Embedded,
     Retyped,
@@ -22,7 +23,7 @@ pub(crate) enum Arrival {
 impl Arrival {
     const fn gives_the_layer_bytes_of_its_own(self) -> bool {
         match self {
-            Self::Part | Self::View => true,
+            Self::Part | Self::NormalisedPart | Self::View => true,
             Self::TopLevel | Self::Embedded | Self::Retyped => false,
         }
     }
@@ -51,6 +52,7 @@ pub(crate) struct Layer<'o> {
     pub(crate) section_bytes_hashed: u64,
     pub(crate) picture_fingerprint: Option<u64>,
     place: Option<Rc<PlaceInTheTree>>,
+    pub(crate) program_executable: ProgramExecutable,
 }
 
 pub(crate) struct PlaceInTheTree {
@@ -64,6 +66,12 @@ impl PlaceInTheTree {
     pub(crate) const fn parent(&self) -> LayerId {
         self.parent
     }
+}
+
+#[derive(Clone)]
+pub(crate) enum ProgramExecutable {
+    NotRead,
+    Read(Option<Rc<ExecutableFacts>>),
 }
 
 pub(crate) struct FoundChild<'o> {
@@ -92,6 +100,7 @@ impl<'o> Layer<'o> {
             section_bytes_hashed: 0,
             picture_fingerprint: None,
             place: None,
+            program_executable: ProgramExecutable::NotRead,
         }
     }
 
@@ -319,7 +328,7 @@ impl<'a, 'o> Chain<'a, 'o> {
             .iter()
             .rev()
             .chain(top_level)
-            .filter(|layer| layer.arrival != Arrival::View)
+            .filter(|layer| !matches!(layer.arrival, Arrival::View | Arrival::NormalisedPart))
     }
 
     fn placed_at(&self) -> Option<usize> {

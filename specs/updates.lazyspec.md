@@ -19,6 +19,12 @@ What `debar update` does with a folder the publisher's mirroring tool fills (`--
 - An `image.path` whose file name starts `.debar-publishing`, the updater's own names beside the image, is refused.
 - An `image.path` in a folder whose path leaves no room for the updater's partial link within 4095 bytes is refused before anything is written, and the next update proceeds.
 
+## A Folder With Patches, Signatures And A Text File Beside Its Databases Is Published From Its Databases Alone
+
+- The folder, laid out as the publisher's mirroring tool lays it out, holds `.cvd` databases, `.cdiff` patches, detached `.sign` files and `dns.txt`.
+- `debar update --from` takes the databases and their detached signatures, reads nothing else, and publishes one generation that detects the format's test object.
+- A database file the format does not take whole and signed, in the same folder, still refuses the folder.
+
 ## An Update Takes Only Whole Databases Their Publisher Signed
 
 - A database changed by one byte is refused, with its detached signature and without it.
@@ -120,8 +126,16 @@ What `debar update` does with a folder the publisher's mirroring tool fills (`--
 
 ## An Update Keeps The Current Generation And The Newest update.keep-previous Before It
 
-- After each publish, `update.directory` holds the current generation and at most `update.keep-previous` earlier ones: first the one `image.path` served when the update started, then the newest others that were published.
+- After each publish, `update.directory` holds the current generation and at most `update.keep-previous` earlier ones, beside those `update.keep-replaced-images-for` keeps in a shared folder: first the one `image.path` served when the update started, then the newest others that were published.
 - A generation that was never published, such as one a crash left, is removed, whatever its number.
+- A kept generation's image linked back at `image.path`, as the operator's own infrastructure does to recover from a bad update, makes that generation current, and the next update keeps it.
+
+## In A Shared Folder, An Update Removes No Generation Until update.keep-replaced-images-for Has Passed Since Its Image Was Replaced
+
+- With `image.shared-folder-written-only-by-updater` on, a generation whose image was replaced at `image.path` less than `update.keep-replaced-images-for` ago is kept, whatever `update.keep-previous` says.
+- Once that time has passed, `update.keep-previous` alone decides whether it is kept.
+- With `image.shared-folder-written-only-by-updater` off, `update.keep-replaced-images-for` keeps nothing.
+- A generation that was never published is removed whatever the time.
 
 ## An Update Ended At Any Moment Leaves image.path Naming One Whole Generation's Image
 
@@ -187,6 +201,11 @@ What `debar update` does with a folder the publisher's mirroring tool fills (`--
 
 - The update exits 3, takes nothing, names the mirror and the time it named, says how long ago the current databases were signed, and leaves `image.path` as it was.
 - The next update makes no request to that mirror before that time.
+
+## A Source That Refuses Debar Or Is Not Configured Is Named With What The Operator Provides
+
+- With no mirror and no `--from`, `debar update` exits 4 saying there is no default source and that the operator provides one, a folder with `--from FOLDER` or a server's address in `update.mirrors`.
+- A mirror that answers 403 is named as refusing Debar, with the same statement of what the operator provides, and `image.path` is left as it was.
 
 ## A Proxy Given Credentials Over Plain HTTP To Another Host Is Refused At Start
 

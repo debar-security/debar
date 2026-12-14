@@ -112,6 +112,7 @@ impl<'o> Entries<'o> {
             return Ok(Header::Ended);
         }
         if !checksum_holds(&block) {
+            context.reached_silently(Limit::DamagedStructure);
             return Ok(Header::Skipped);
         }
         if self.posix && !has_posix_magic(&block) {

@@ -86,6 +86,23 @@ pub struct TypeMagic<'m> {
     bytes: &'m [u8],
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MagicRule<'m> {
+    pub offset: usize,
+    pub bytes: &'m [u8],
+    pub found: ObjectKind,
+}
+
+impl MagicRule<'_> {
+    #[must_use]
+    pub fn holds(&self, prefix: &[u8]) -> bool {
+        self.offset
+            .checked_add(self.bytes.len())
+            .and_then(|end| prefix.get(self.offset..end))
+            == Some(self.bytes)
+    }
+}
+
 impl<'m> TypeMagic<'m> {
     pub fn read(section: &'m [u8]) -> Result<Self, MagicMalformed> {
         let (header, rest) =
@@ -98,6 +115,18 @@ impl<'m> TypeMagic<'m> {
             return Err(MagicMalformed::Layout);
         }
         Ok(Self { entries, bytes })
+    }
+
+    #[must_use]
+    pub const fn rule_count(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn check_every_rule(&self) -> Result<(), MagicMalformed> {
+        for entry in self.entries {
+            rule_of(entry, self.bytes)?;
+        }
+        Ok(())
     }
 
     pub fn first_match(
@@ -129,4 +158,28 @@ impl<'m> TypeMagic<'m> {
         }
         Ok(None)
     }
+
+    pub fn rules(&self, table: MagicTable) -> impl Iterator<Item = MagicRule<'m>> + use<'m> {
+        let bytes = self.bytes;
+        self.entries
+            .iter()
+            .filter(move |entry| entry.table == table.code())
+            .filter_map(move |entry| rule_of(entry, bytes).ok())
+    }
+}
+
+fn rule_of<'m>(entry: &MagicEntry, bytes: &'m [u8]) -> Result<MagicRule<'m>, MagicMalformed> {
+    let start = usize::try_from(entry.bytes_start.get()).map_err(|_| MagicMalformed::Layout)?;
+    let length = usize::try_from(entry.bytes_length.get()).map_err(|_| MagicMalformed::Layout)?;
+    let magic = start
+        .checked_add(length)
+        .and_then(|end| bytes.get(start..end))
+        .ok_or(MagicMalformed::Layout)?;
+    let offset = usize::try_from(entry.offset.get()).map_err(|_| MagicMalformed::Layout)?;
+    let found = ObjectKind::from_code(entry.found.get()).ok_or(MagicMalformed::UnknownKind)?;
+    Ok(MagicRule {
+        offset,
+        bytes: magic,
+        found,
+    })
 }

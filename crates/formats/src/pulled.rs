@@ -71,32 +71,6 @@ pub fn pull_into(
     Ok(length)
 }
 
-pub fn pull_all(source: &mut dyn Pull, most_held: u64) -> Result<PulledWhole, InputError> {
-    let mut held = Some(Vec::new());
-    let mut length = 0u64;
-    let mut fresh = Vec::new();
-    while source.pull(&mut fresh)? {
-        length = length.saturating_add(u64::try_from(fresh.len()).unwrap_or(u64::MAX));
-        if let Some(bytes) = &mut held {
-            if length > most_held {
-                held = None;
-            } else {
-                bytes.append(&mut fresh);
-            }
-        }
-        fresh.clear();
-    }
-    Ok(match held {
-        Some(bytes) => PulledWhole::Held(bytes),
-        None => PulledWhole::Measured(length),
-    })
-}
-
-pub enum PulledWhole {
-    Held(Vec<u8>),
-    Measured(u64),
-}
-
 pub type PullFactory<'o> = Box<dyn Fn() -> Box<dyn Pull + 'o> + 'o>;
 
 pub struct Regenerated<'o> {

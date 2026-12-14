@@ -64,7 +64,7 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 
 - An xz file, a 7z member and an MSZIP CAB file, each decoding to more than 1 MiB, give the same detections and verdict at `0B` as at the default while the spill holds their content; a spill that fails gives the error record of `scan-results`.
 - At `0B` each is decoded once: the scan reads no more of the file than at the default, and spends no more of its time limit than at the default but for the pages it opens from the spill.
-- Content inside it that is produced again, such as a PDF stream through its filters, is charged to `limits.scan-time` each time it is produced, so it can spend more at `0B`.
+- Content inside it that is produced again, such as a PDF's object streams or a web page's views that do not fit, is charged to `limits.scan-time` each time it is produced, so it can spend more at `0B`.
 
 ## Each Page Opened From The Spill Counts Its Measured Cost Against The Scan Time Limit
 
@@ -135,9 +135,9 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 
 - Regular expressions, those matched by backtracking among them, byte comparisons and regular expressions placed from the object's end give the same detections at `0B`, at `256KiB` and at the default, in scans that reach no limit.
 - At a value below an object's size, an object larger than one 128 KiB page read whose bytes are not already in memory is not held whole while it is matched; where the default holds that object whole, the scan reads more of the file again than at the default.
-- An object held whole in memory, such as a PDF stream produced and held, is matched where it is at any value.
+- An object whose bytes are already in memory, such as a file a scan is handed in memory, is matched where it is at any value.
 - A signature candidate waiting for bytes far ahead, such as a subsignature placed anywhere in a section, is detected at `0B`, at `256KiB` and at the default; while the span it waits across is no larger than the value, its bytes are held, and past it they are read again when it is verified.
-- An object kept in the scan's byte store, such as a decompressed gzip or xz file or a ZIP member, is paged like a file at a value below its size: it gives the same detections, and its reads again are charged.
+- An object kept in the scan's byte store, such as a decompressed gzip or xz file, a ZIP member or a decoded PDF stream, is paged like a file at a value below its size: it gives the same detections, and its reads again are charged.
 - Reading part of an object again within one search, as a backreference to bytes far before it does, and producing an object's bytes again, such as decoding them, count against `limits.scan-time`, so a smaller setting can reach the scan time limit sooner.
 - A scan that reaches the scan time limit names `scan-time` among the limits reached; at no setting does it end with fewer detections without naming it.
 - A plain file, or an object held once produced, whose searches read no part of it twice reaches the scan time limit with the same detections and limits named at `0B` as at the default.
@@ -173,22 +173,27 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 - An object stream not held is decoded again from the file to find its objects and to read those that fit the produced bytes held, however many objects and indirect lengths it holds, and none of its objects is left out.
 - Every decoding of it again, to find its objects or to read them, is charged to `limits.scan-time`, as its first decoding is; a scan that reaches the limit doing so names it.
 
-## memory.decoder Bounds The History A Branch-Filtered Xz Block Is Decoded With
+## memory.decoder Bounds The History An Xz Block With More Than One Filter Is Decoded With
 
-- A block filtered by x86, PowerPC, IA-64, ARM, ARM-Thumb or SPARC, or by more than one filter, keeps the history its content needs, up to the smaller of its declared dictionary and this setting, so a dictionary declared larger than this over less content than this decodes whole.
+- A block with more than one filter before LZMA2 keeps the history its content needs, up to the smaller of its declared dictionary and this setting, so a dictionary declared larger than this over less content than this decodes whole.
 - Content that refers back further than this is decoded only up to that reference; `decoder` is named among the limits reached, and the scan is not wholly scanned.
 - It is independent of `memory.produced-bytes`.
 - It takes no `unbounded`, and a value over 1 GiB is refused.
 
-## memory.decoder Bounds The History A 7z Folder Is Decoded With And The 7z Header Read
+## memory.decoder Bounds The 7z Header Read And The Memory A PPMd Or BCJ2 Folder Is Decoded With
 
-- A folder keeps the history its content needs, up to the smaller of its declared size and this setting.
-- Content that refers back further than this is decoded only up to that reference; files that end beyond it are not scanned, `decoder` is named among the limits reached, and the scan is not wholly scanned.
+- A BCJ2 folder whose main stream refers back further than this is decoded only up to that reference; files that end beyond it are not scanned, `decoder` is named among the limits reached, and the scan is not wholly scanned.
 - An archive whose header, stored or decoded, is larger than this has no entry tested or scanned; `decoder` is named among the limits reached, and the scan is not wholly scanned.
 - A PPMd folder declaring 1 GiB or less whose model needs more memory than this, and no more than 1 GiB, has none of its files scanned; `decoder` is named among the limits reached, and the scan is not wholly scanned.
 - A BCJ2 folder declaring 1 GiB or less whose PPMd models each need no more than 1 GiB, and together need more memory than this, has none of its files scanned; `decoder` is named among the limits reached, and the scan is not wholly scanned.
 - A BCJ2 folder whose conversion writes over more of its own main stream than this is decoded only up to that point; `decoder` is named among the limits reached, and the scan is not wholly scanned.
 - A BCJ2 folder whose conversion fails and whose main stream then refers back further than this is decoded only up to that reference, and its first file is not scanned; `damaged-structure` and `decoder` are both named among the limits reached.
+
+## limits.solid-blocks-kept Bounds The Decoded Solid Blocks A Scan Keeps Together
+
+- A 7z folder is decoded to its end, and kept in the content the scan keeps to the end of the last of its files that can be scanned.
+- A folder whose declared bytes to the end of that file, with those of the folders the scan keeps at that moment at every depth, would be more than this is not decoded; its files are not scanned, `solid-blocks-kept` is named among the limits reached, and the scan is not wholly scanned.
+- Its default is 2 GiB, whatever `limits.scan-size` is; it takes `unbounded`.
 
 ## image.largest-copied Bounds The Image Copied Before It Is Mapped
 

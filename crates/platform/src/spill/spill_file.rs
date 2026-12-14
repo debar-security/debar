@@ -7,8 +7,8 @@ use std::os::unix::fs::FileExt;
 use super::SpillSetupError;
 use super::private_directory::{PrivateDirectory, random_name};
 use super::sealing::{
-    CHUNK_BYTES, ChunkPlace, OpeningError, PageInChunk, SLOT_BYTES, ScanKey, Seal, SealedSlot,
-    SealingError, ciphertext_offset_in_slot, tag_offset_in_slot,
+    CHUNK_BYTES, ChunkPlace, OpeningError, PAGE_BYTES, PageInChunk, SLOT_BYTES, ScanKey, Seal,
+    SealedSlot, SealingError, ciphertext_offset_in_slot, tag_offset_in_slot,
 };
 use crate::directory_descriptor::PrivateFileFault;
 
@@ -112,6 +112,33 @@ impl SpillFile {
         self.file
             .write_all_at(self.sealed.ciphertext(), start)
             .and_then(|()| self.file.write_all_at(self.sealed.tags(), tags_start))
+            .map_err(SpillWriteError::from_io)?;
+        Ok(seal)
+    }
+
+    pub fn seal_page(
+        &mut self,
+        slot: Slot,
+        place: ChunkPlace,
+        page: PageInChunk,
+        plain: &[u8; PAGE_BYTES],
+    ) -> Result<Seal, SpillWriteError> {
+        let start = slot_start(slot).ok_or(SpillWriteError::SlotBeyondReach { slot })?;
+        let ciphertext_at = offset_in_slot(start, ciphertext_offset_in_slot(page))
+            .ok_or(SpillWriteError::SlotBeyondReach { slot })?;
+        let tag_at = offset_in_slot(start, tag_offset_in_slot(page))
+            .ok_or(SpillWriteError::SlotBeyondReach { slot })?;
+        let seal = self
+            .key
+            .seal_page(place, page, plain, &mut self.sealed)
+            .map_err(SpillWriteError::NotSealed)?;
+        let (ciphertext, tag) = self
+            .sealed
+            .page(page)
+            .ok_or(SpillWriteError::NotSealed(SealingError::CipherRefused))?;
+        self.file
+            .write_all_at(ciphertext, ciphertext_at)
+            .and_then(|()| self.file.write_all_at(tag, tag_at))
             .map_err(SpillWriteError::from_io)?;
         Ok(seal)
     }

@@ -2,6 +2,8 @@
 
 mod arj_main_header;
 mod authenticode;
+mod branch_checkpoints;
+mod branch_conversion;
 mod byte_store;
 mod byte_stream;
 mod bzip2;
@@ -17,11 +19,13 @@ mod deflate_decoder;
 mod executable_layout;
 mod facts;
 mod filter_chain;
+mod filtered_history;
 mod flash;
 mod gzip;
 mod held_bytes;
 mod html;
 mod inflater;
+mod kept_window;
 mod limits;
 mod little_endian;
 mod lzma2_decoder;
@@ -38,12 +42,14 @@ mod pdf;
 mod picture_fingerprint;
 mod plain_text;
 mod prefix_codes;
+mod program_buffers;
 mod pulled;
 mod rar;
 mod rtf;
 mod scan_room;
 mod seven_zip;
 mod signature_program;
+mod solid_blocks;
 mod tar;
 mod upx_packed_executables;
 mod windows_executable_sections;
@@ -62,11 +68,15 @@ pub use debar_image_decoding::PictureFormat;
 pub use decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
 pub use decoder_history::DecoderHistoryHeld;
 pub use deflate_decoder::{DeflateDecoded, DeflateDecoder, DeflateStop};
-pub use executable_layout::{ExecutableIcons, executable_icons, executable_layout};
+pub use executable_layout::{
+    ExecutableIcons, executable_icons, executable_layout, program_executable_facts,
+};
 pub use facts::{
     DocumentAction, EncryptedContent, Fact, MacroLanguage, ScriptLanguage, Unsupported,
 };
-pub use held_bytes::{ChargedRoom, HeldBytes, ProducedBytesHeld, SignatureTrustMemory};
+pub use held_bytes::{
+    ChargedRoom, HeldBytes, HeldPieces, Pieces, ProducedBytesHeld, SignatureTrustMemory,
+};
 pub use limits::{Limit, Reached, Room};
 pub use lzma_decoder::{
     EarlierOutput, EarlierRead, HistoryNotAllocated, LzmaBounds, LzmaDecoded, LzmaDecoder,
@@ -96,13 +106,18 @@ pub use mach_o_universal::{MACH_O_UNIVERSAL_BINARIES, MachOUniversalBinaries};
 pub use ole2::{OLE2_DOCUMENTS, Ole2Documents};
 pub use pdf::{PDF_DOCUMENTS, PdfDocuments};
 pub use plain_text::{PLAIN_TEXT, PlainText, SCRIPT_TEXT, ScriptText};
+pub use program_buffers::{
+    BUFFER_PAGE_BYTES, ProgramBuffer, ProgramBuffers, ProgramBuffersInMemory, bytes_in_whole_pages,
+};
 pub use rar::{RAR_ARCHIVES, RarArchives};
 pub use rtf::{DEFAULT_DEEPEST_RTF_OBJECT_DATA, RTF_DOCUMENTS, RtfDocuments};
 pub use seven_zip::{SEVEN_ZIP_ARCHIVES, SevenZipArchives};
 pub use signature_program::{
-    ProgramBounds, ProgramFault, ProgramLimit, ProgramRun, RunEnd, SUBSIGNATURE_FACTS,
-    ScanTimeCharge, TriggerFacts, run_program, run_program_charged,
+    ExecutableFacts, ExecutableSectionFacts, ProgramBounds, ProgramFault, ProgramHost,
+    ProgramLimit, ProgramRun, RunEnd, RunFailure, SUBSIGNATURE_FACTS, ScanTimeCharge, TriggerFacts,
+    run_program, run_program_charged,
 };
+pub use solid_blocks::SolidBlocksKept;
 pub use tar::{TAR_ARCHIVES, TarArchives};
 pub use upx_packed_executables::{UPX_PACKED_EXECUTABLES, UpxPackedExecutables};
 pub use windows_executable_sections::{WINDOWS_EXECUTABLE_SECTIONS, WindowsExecutableSections};

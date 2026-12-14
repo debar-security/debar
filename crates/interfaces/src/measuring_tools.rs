@@ -51,8 +51,8 @@ const USAGE: &str = "usage: debar comparison-report --image IMAGE [--objects DIR
   1), each to its first strong detection unless --every-match is given, and prints how many bytes were scanned, how many were read and read again, how fast, how\n\
   much of the scan time limit's work they took, and the verdict and detections of every file\n\
   with any, as JSON. It is for measuring throughput, not for users.\n\
-  comparison-report and measure-scan take image.copy-directory and image.largest-copied from\n\
-  the environment, as debar settings does.\n\
+  comparison-report and measure-scan take image.copy-directory, image.largest-copied and\n\
+  image.map-overlay-in-place from the environment, as debar settings does.\n\
        debar matched-content --image IMAGE [--SETTING=VALUE]... INPUT\n\
   Scans INPUT for every detection, gathering facts, under the default limits, and prints as one\n\
   JSON line each everything a signature sees, in order: each object and view handed to matching\n\
@@ -63,11 +63,13 @@ const USAGE: &str = "usage: debar comparison-report --image IMAGE [--objects DIR
   once, a size such as 0B or 16MiB, or unbounded (default 16MiB); memory.read-ahead, the most\n\
   bytes of pages opened from the spill the scan keeps open, from 4MiB to 1GiB (default 4MiB);\n\
   memory.decoder, the most\n\
-  history the CAB folders being decoded hold together at every depth, and that each 7z folder\n\
-  or branch-filtered xz block holds on its own, a size such as 1MiB (default 64MiB); limits.scan-time, the work one\n\
+  history the CAB folders being decoded hold together at every depth, and that each PPMd or\n\
+  BCJ2 7z folder or xz block with more than one filter holds on its own, a size such as 1MiB\n\
+  (default 64MiB); limits.scan-time, the work one\n\
   scan may do, a duration such as 1ms or 2s (0ms allows no work; unbounded switches the limit\n\
   off; default 120000ms); limits.depth, a level such as 0; limits.reads-per-scanned-byte, a\n\
-  count such as 4; image.copy-directory and image.largest-copied, as debar settings describes\n\
+  count such as 4; image.copy-directory, image.largest-copied and image.map-overlay-in-place, as\n\
+  debar settings describes\n\
   them, which the environment may also give. It is for checking that what is held never changes what a signature sees,\n\
   and what a scan reports at a limit, not for users.";
 
@@ -272,9 +274,10 @@ fn request_from(arguments: &[OsString]) -> Option<Request> {
     }
 }
 
-const MATCHED_CONTENT_SETTINGS: [&str; 8] = [
+const MATCHED_CONTENT_SETTINGS: [&str; 9] = [
     "image.copy-directory",
     "image.largest-copied",
+    "image.map-overlay-in-place",
     "memory.produced-bytes",
     "memory.read-ahead",
     "memory.decoder",

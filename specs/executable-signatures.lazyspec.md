@@ -62,7 +62,8 @@ What the certificate rules do to a Windows executable that carries an Authentico
 - Once `limits.certificate-trust-time` is spent, including when a regular expression in a certificate table cannot reserve the work it needs, no later executable in the same scan is trusted by its signature.
 - The scan's own work, file-count and scan-size allowances are the same with `matching.certificate-trust` on and off, so blocking and every detection outside an executable trusted by its signature come out alike.
 - A file holding no executable trusted by its signature gives the same verdict, detections, limits reached and completion with `matching.certificate-trust` on and off, but for `memory.signature-trust`, named with it on when a judgement did not fit, and `spill-space`, named with it on when the spill could not keep the copy of a certificate table the judgement reads.
-- An executable whose bytes would have to be produced again to be read once more, such as one in a PDF stream that `memory.produced-bytes` leaves no room to hold, is never judged for trust and is scanned as with `matching.certificate-trust` off.
+- An executable whose bytes would have to be produced again to be read once more, such as one in an OLE2 stream, is never judged for trust and is scanned as with `matching.certificate-trust` off.
+- An executable in a PDF stream is judged for trust whether `memory.produced-bytes` holds the stream or the spill keeps it.
 - Signatures are RSA with PKCS#1 v1.5 padding over MD5, SHA-1, SHA-256, SHA-384 or SHA-512; a signature, countersignature or certificate naming any other digest or signature algorithm does not trust the executable.
 - A signature written with leading zero bytes verifies when, without them, it is at most one byte shorter than the key's modulus.
 - No signature verifies whose value is not below the key's modulus.

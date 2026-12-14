@@ -1,7 +1,8 @@
 use debar_image::FoundBy;
+use debar_platform::input::{InputError, ObjectBytes};
 use std::marker::PhantomData;
 
-use crate::byte_store::Production;
+use crate::byte_store::{Production, released_unfinished};
 use crate::byte_stream::ByteStream;
 use crate::context::ModuleContext;
 use crate::limits::Limit;
@@ -29,6 +30,10 @@ pub trait DecodedStream<'o>: ByteStream<'o> {
     fn history_outgrown(&self) -> bool {
         false
     }
+
+    fn padding_from(&self) -> Option<u64> {
+        None
+    }
 }
 
 pub struct DecodedChild<'o, S> {
@@ -41,6 +46,7 @@ pub struct DecodedChild<'o, S> {
 enum Step {
     Decoding,
     Damaged { at: u64 },
+    Padding { from: u64 },
     Finished,
 }
 
@@ -64,6 +70,14 @@ impl<'o, S: DecodedStream<'o> + 'o> PartSource<'o> for DecodedChild<'o, S> {
             Step::Damaged { at } => {
                 self.step = Step::Finished;
                 Err(ModuleError::Damaged { at })
+            }
+            Step::Padding { from } => {
+                self.step = Step::Finished;
+                if zeros_to_the_end(&self.source, from)? {
+                    Ok(None)
+                } else {
+                    Err(ModuleError::Damaged { at: from })
+                }
             }
             Step::Decoding => {
                 self.step = Step::Finished;
@@ -98,6 +112,9 @@ impl<'o, S: DecodedStream<'o> + 'o> DecodedChild<'o, S> {
         )?;
         let length = production.length();
         let damaged_at = stream.damaged_at();
+        if let Some(from) = stream.padding_from() {
+            self.step = Step::Padding { from };
+        }
         if stream.history_outgrown() && production.kept_whole().is_ok() {
             context.reached_silently(Limit::LargestDecoderHistory);
         }
@@ -120,9 +137,7 @@ impl<'o, S: DecodedStream<'o> + 'o> DecodedChild<'o, S> {
 }
 
 fn left_without_a_part<'o>(production: Box<dyn Production>) -> Option<PartBytes<'o>> {
-    if production.kept_whole().is_err() {
-        drop(production.finished());
-    }
+    released_unfinished(production);
     None
 }
 
@@ -146,6 +161,25 @@ fn produce_into<'o, S: ByteStream<'o>>(
         production.write(fresh)?;
     }
     Ok(())
+}
+
+fn zeros_to_the_end(source: &Object<'_>, from: u64) -> Result<bool, InputError> {
+    let mut window = vec![0u8; DECODED_WINDOW_BYTES];
+    let mut at = from;
+    while at < source.length() {
+        let take = usize::try_from(source.length().saturating_sub(at))
+            .unwrap_or(usize::MAX)
+            .min(window.len());
+        let Some(read) = window.get_mut(..take) else {
+            break;
+        };
+        source.read_at(at, read)?;
+        if read.iter().any(|byte| *byte != 0) {
+            return Ok(false);
+        }
+        at = at.saturating_add(u64::try_from(take).unwrap_or(u64::MAX));
+    }
+    Ok(true)
 }
 
 fn first_check_past(room: Option<u64>, checked_every: u64) -> u64 {

@@ -71,3 +71,11 @@ What signatures see of a file typed as HTML, as a user of the supported signatur
 - Text decoded from `eval`, `dF` and unpacking is taken into one script up to `--max-decoded-script-size` bytes, 16 MiB by default.
 - Decoded text beyond the limit is left out of the page's scripts.
 - A limit of 0 takes in all of it.
+
+## A Data URI In A Web Page Is Matched As An Object Of Its Own
+
+- A `data:` URI starting a tag's argument value is written as a mail message: `From html-normalise`, `Content-type: ` and the URI's media type lowercased, `Content-transfer-encoding: base64` when that media type holds `;base64`, an empty line, then the URI's data.
+- In that data, a `%` and two hex digits are written as the byte they name, and character references are left out.
+- Each message is matched as an object of its own after the page's scripts, so its base64 data is decoded and matched as the message's part.
+- Without every match, a detection in one of the page's views leaves its `data:` URIs unmatched.
+- A page whose `<style>` holds a `data:` URI is not wholly scanned, naming `web-page-style-data-uri`.

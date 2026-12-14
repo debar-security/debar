@@ -284,6 +284,10 @@ pub(crate) const fn left_unscanned_by(fact: Fact) -> Option<LeftUnscanned> {
             what: "rtf-content-outside-object-data",
             cause: NotScannedCause::NotBuilt,
         }),
+        Fact::Unsupported(Unsupported::WebPageStyleDataUri) => Some(LeftUnscanned {
+            what: "web-page-style-data-uri",
+            cause: NotScannedCause::NotBuilt,
+        }),
         Fact::Macros(MacroLanguage::SpreadsheetFormulas) => Some(LeftUnscanned {
             what: "excel-4-macro-sheet",
             cause: NotScannedCause::NotBuilt,

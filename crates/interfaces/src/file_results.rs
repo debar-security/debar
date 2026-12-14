@@ -606,6 +606,7 @@ fn setting_bounding(limit: Limit) -> Option<String> {
         Limit::ExtraSize => SettingId::ExtraSize,
         Limit::ExtraFiles => SettingId::ExtraFiles,
         Limit::AddedScanTime => SettingId::AddedScanTime,
+        Limit::LargestSolidBlocks => SettingId::SolidBlocksKept,
         Limit::SectionHashBytesPerObjectByte => SettingId::SectionHashBytesPerObjectByte,
         Limit::IconGroupEntries => SettingId::IconGroupEntries,
         Limit::RtfObjectDataDepth => SettingId::RtfObjectDataDepth,
@@ -620,6 +621,7 @@ fn setting_bounding(limit: Limit) -> Option<String> {
         Limit::HeldTypeFinds => SettingId::HeldTypeFinds,
         Limit::ProgramWork => SettingId::ProgramWork,
         Limit::ProgramState => SettingId::ProgramState,
+        Limit::ProgramBuffers => SettingId::ProgramBuffers,
         Limit::PictureMemory => SettingId::PictureMemory,
         Limit::LargestDecodedFolder
         | Limit::UndecodedCompression
@@ -693,7 +695,9 @@ fn failed_in_the_store(
         }
         (None, StoreFault::SpillUnreadable(_)) => FileErrorKind::SpillUnreadable,
         (None, StoreFault::BoundExceeded { .. }) => FileErrorKind::StoreBoundExceeded,
-        (None, StoreFault::ProducedWhileProducing) => FileErrorKind::ScanFailed,
+        (None, StoreFault::ProducedWhileProducing | StoreFault::BufferNotHeld) => {
+            FileErrorKind::ScanFailed
+        }
     };
     FileResult::Failed {
         path,
@@ -730,6 +734,7 @@ fn unwalked_result(path: PathBuf, failure: &WalkFailure) -> FileResult {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Provenance {
     pub image: String,
+    pub image_from_a_shared_folder: bool,
     pub settings: String,
     pub confinement: ConfinementInForce,
     pub newer_image_refused: Option<String>,
@@ -795,6 +800,9 @@ pub fn json_line(result: &FileResult, provenance: &Provenance) -> String {
         }
     }
     record.insert("image".to_owned(), json!(provenance.image));
+    if provenance.image_from_a_shared_folder {
+        record.insert("image_from_a_shared_folder".to_owned(), json!(true));
+    }
     record.insert("settings".to_owned(), json!(provenance.settings));
     record.insert(
         "confinement".to_owned(),
@@ -871,6 +879,9 @@ fn text_line_of_its_fields(result: &FileResult, provenance: &Provenance) -> Stri
         escaped_for_text(&provenance.settings),
         confinement_word(provenance.confinement)
     );
+    if provenance.image_from_a_shared_folder {
+        line.push_str(" [image mapped in place from a shared folder]");
+    }
     if let Some(refused) = &provenance.newer_image_refused {
         let _ = write!(
             line,
@@ -1068,6 +1079,7 @@ mod tests {
     fn provenance() -> Provenance {
         Provenance {
             image: String::new(),
+            image_from_a_shared_folder: false,
             settings: String::new(),
             confinement: ConfinementInForce::Confined,
             newer_image_refused: None,
@@ -1094,6 +1106,26 @@ mod tests {
         assert!(!text.contains('\u{1b}'), "{text}");
         let unrefused: Value = serde_json::from_str(&json_line(&result, &provenance())).unwrap();
         assert!(unrefused.get("newer_image_refused").is_none());
+    }
+
+    #[test]
+    fn a_result_says_when_its_image_is_mapped_in_place_from_a_shared_folder() {
+        let result = FileResult::Skipped {
+            path: PathBuf::from("p"),
+            reason: SkipReason::Link,
+        };
+        let shared = Provenance {
+            image_from_a_shared_folder: true,
+            ..provenance()
+        };
+        let parsed: Value = serde_json::from_str(&json_line(&result, &shared)).unwrap();
+        assert_eq!(parsed["image_from_a_shared_folder"], true);
+        assert!(
+            text_line(&result, &shared).contains("[image mapped in place from a shared folder]")
+        );
+        let local: Value = serde_json::from_str(&json_line(&result, &provenance())).unwrap();
+        assert!(local.get("image_from_a_shared_folder").is_none());
+        assert!(!text_line(&result, &provenance()).contains("shared folder"));
     }
 
     #[test]

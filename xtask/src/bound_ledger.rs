@@ -10,7 +10,7 @@ pub struct RecordedBound {
     pub basis: Basis,
 }
 
-pub const LEDGER: [RecordedBound; 114] = [
+pub const LEDGER: [RecordedBound; 116] = [
     RecordedBound {
         path: "crates/formats/src/authenticode.rs",
         name: "LONGEST_ALIGNMENT_AFTER_THE_SIGNATURE",
@@ -131,6 +131,13 @@ pub const LEDGER: [RecordedBound; 114] = [
         },
     },
     RecordedBound {
+        path: "crates/formats/src/html/page_normaliser.rs",
+        name: "MOST_MEDIA_TYPE_BYTES",
+        basis: Basis::Observed {
+            note: "knowledge/normaliser-html.md",
+        },
+    },
+    RecordedBound {
         path: "crates/formats/src/mail/message.rs",
         name: "MOST_HEADER_BYTES",
         basis: Basis::Observed {
@@ -142,6 +149,13 @@ pub const LEDGER: [RecordedBound; 114] = [
         name: "MOST_HEADERS",
         basis: Basis::Observed {
             note: "knowledge/limit-alerts.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/mail/typed_bounces.rs",
+        name: "LONGEST_BOUNCE_START",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-text-and-mail.md",
         },
     },
     RecordedBound {
@@ -586,7 +600,7 @@ pub const LEDGER: [RecordedBound; 114] = [
         },
     },
     RecordedBound {
-        path: "crates/formats/src/xz/unpacked.rs",
+        path: "crates/formats/src/filtered_history.rs",
         name: "LARGEST_DELTA_DISTANCE",
         basis: Basis::Format {
             fact: "an xz delta filter's distance is its one property byte plus one, so at most 256",

@@ -1,11 +1,12 @@
 use debar_formats::{
     AfterTheEntry, ByteStore, ChargedRoom, ContainerEntry, ContentBeingScanned, ContextOfTheObject,
-    DecoderHistoryHeld, ExtentFound, Fact, FormatModule, HeaderCheck, Limit, ModuleContext,
-    ModuleError, ModuleOutput, Object, Part, PartBytes, PartOutcome, PartRole, PartSource,
-    PictureFingerprint, ProducedBytesHeld, ProgramBounds, ProgramLimit, Reached, Regenerable,
-    RunEnd, ScanTimeCharge, SignatureTrust, SignatureTrustMemory, Stage, StoreError, TrustJudged,
-    TrustJudgement, UnprovedExtraContent, WhyNoFingerprint, executable_icons, fingerprint_picture,
-    holds_an_mbr_partition_table, recognised_picture, run_program_charged,
+    DecoderHistoryHeld, ExecutableFacts, ExtentFound, Fact, FormatModule, HeaderCheck, Limit,
+    ModuleContext, ModuleError, ModuleOutput, Object, Part, PartBytes, PartOutcome, PartRole,
+    PartSource, PictureFingerprint, ProducedBytesHeld, ProgramBounds, ProgramHost, ProgramLimit,
+    Reached, Regenerable, RunEnd, RunFailure, ScanTimeCharge, SignatureTrust, SignatureTrustMemory,
+    SolidBlocksKept, Stage, StoreError, TrustJudged, TrustJudgement, UnprovedExtraContent,
+    WhyNoFingerprint, executable_icons, fingerprint_picture, holds_an_mbr_partition_table,
+    program_executable_facts, recognised_picture, run_program_charged,
     starts_with_an_arj_main_header,
 };
 use debar_image::{
@@ -34,7 +35,9 @@ use crate::byte_store::{KeptBytes, KeptBytesSettings, WhenMemoryIsFull};
 use crate::evidence::{Alert, Alerting};
 use crate::extra_work::ExtraWork;
 use crate::format_modules::FormatModules;
-use crate::layers::{Arrival, FoundChild, Layer, Layers, OwnBytesPass, PlaceInTheTree};
+use crate::layers::{
+    Arrival, FoundChild, Layer, Layers, OwnBytesPass, PlaceInTheTree, ProgramExecutable,
+};
 use crate::ledger::{Ledger, RoomOfAModuleRun};
 use crate::not_scanned::{
     ContentNotScanned, FoundInside, LONGEST_START_TESTED, LeftUnscanned, NotScannedCause,
@@ -194,6 +197,7 @@ fn scan_stopped_by(
     let layers = Layers::with_top_level(object, ledger.shared_work());
     let held_by_modules = ProducedBytesHeld::default();
     let held_beyond_the_reference = ProducedBytesHeld::default();
+    let solid_blocks_kept = SolidBlocksKept::within(settings.limits.largest_solid_blocks);
     let kept = KeptBytes::new(
         WhenMemoryIsFull::Spill(Arc::clone(settings.spill.0)),
         settings.kept_bytes_settings(),
@@ -211,6 +215,8 @@ fn scan_stopped_by(
             kept_bound: None,
             refused_past: None,
             most_chunks_spilled: None,
+            most_buffer_bytes: Some(0),
+            largest_buffer: Some(0),
             pages_kept_open: settings.limits.read_ahead.pages(),
         },
         &held_beyond_the_reference,
@@ -238,6 +244,7 @@ fn scan_stopped_by(
         held_by_modules,
         held_beyond_the_reference,
         decoder_history_held: DecoderHistoryHeld::default(),
+        solid_blocks_kept: &solid_blocks_kept,
         kept: &kept,
         extra_kept: &extra_kept,
         required_outputs: UncountedOutputs::allowing(settings.limits.most_uncounted_module_outputs),
@@ -407,6 +414,7 @@ const fn ends_the_scan(content: Content, limit: Limit) -> bool {
         | Limit::SpillSpace
         | Limit::LargestDecoderHistory
         | Limit::LargestDecodedFolder
+        | Limit::LargestSolidBlocks
         | Limit::UndecodedCompression
         | Limit::NotBuilt
         | Limit::DamagedStructure
@@ -439,6 +447,7 @@ const fn ends_the_scan(content: Content, limit: Limit) -> bool {
         | Limit::SignatureTrustMemory
         | Limit::ProgramWork
         | Limit::ProgramState
+        | Limit::ProgramBuffers
         | Limit::PictureMemory => false,
     }
 }
@@ -497,6 +506,7 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     held_by_modules: ProducedBytesHeld,
     held_beyond_the_reference: ProducedBytesHeld,
     decoder_history_held: DecoderHistoryHeld,
+    solid_blocks_kept: &'b SolidBlocksKept,
     kept: &'b KeptBytes,
     extra_kept: &'b KeptBytes,
     required_outputs: UncountedOutputs,
@@ -1123,8 +1133,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             Ok(None) => return Ok(Stepped::Ended(Flow::Continue)),
             Err(error) => return Ok(Stepped::Ended(self.module_stopped(error)?)),
             Ok(Some(ModuleOutput::Part(part))) => {
-                let child = if matches!(part.role, PartRole::Child { .. })
-                    && self.nested_in_a_certificate_table()
+                let child = if matches!(
+                    part.role,
+                    PartRole::Child { .. } | PartRole::NormalisedChild
+                ) && self.nested_in_a_certificate_table()
                 {
                     Child::Aborted
                 } else {
@@ -1471,7 +1483,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
 
     fn count_uncounted(&mut self, output: &ModuleOutput<'_>) -> Result<(), ScanFailure> {
         if let ModuleOutput::Part(Part {
-            role: PartRole::Child { .. },
+            role: PartRole::Child { .. } | PartRole::NormalisedChild,
             ..
         }) = output
         {
@@ -1520,6 +1532,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     ) -> Result<ModuleContext<'c>, ScanFailure>
     where
         'b: 'c,
+        'm: 'c,
     {
         let text_normalised_in_pieces_of = self
             .image
@@ -1566,7 +1579,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 Content::Required => ContentBeingScanned::Required,
                 Content::Extra => ContentBeingScanned::Extra,
             })
-            .watching_the_room_of(room);
+            .keeping_solid_blocks_within(self.solid_blocks_kept)
+            .watching_the_room_of(room)
+            .typing_by(self.image.type_magic()?);
         if let Some(trust) = trust {
             context.judging_trust_with(Rc::clone(trust));
         }
@@ -1694,14 +1709,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         match error {
             ModuleError::Input(InputError::WorkSpent) => self.limit_reached(Limit::ScanTime),
             ModuleError::Input(error) => Err(ScanFailure::Input(error)),
-            ModuleError::Damaged { at } => {
-                if self.ledger.charges_signature_trust() {
-                    self.end_signature_trusts_work();
-                    return Ok(Flow::Abort);
-                }
-                self.record_fact(Fact::BrokenStructure { at });
-                Ok(Flow::Continue)
-            }
+            ModuleError::Damaged { at } => self.module_fact(Fact::BrokenStructure { at }),
             ModuleError::Store(StoreError::Refused(limit)) => self.limit_reached(limit),
             ModuleError::Store(StoreError::Fault(fault)) => Err(ScanFailure::Store(fault)),
         }
@@ -1741,6 +1749,15 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 FoundChild {
                     arrival: Arrival::Part,
                     kind,
+                    bytes,
+                    held,
+                },
+            ),
+            PartRole::NormalisedChild => self.found_child(
+                FoundBy::TheReference,
+                FoundChild {
+                    arrival: Arrival::NormalisedPart,
+                    kind: None,
                     bytes,
                     held,
                 },
@@ -2034,9 +2051,12 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
 
     fn module_fact(&mut self, fact: Fact) -> Result<Flow, ScanFailure> {
         self.record_fact(fact);
-        if self.ledger.charges_signature_trust() && matches!(fact, Fact::BrokenStructure { .. }) {
-            self.end_signature_trusts_work();
-            return Ok(Flow::Abort);
+        if matches!(fact, Fact::BrokenStructure { .. }) {
+            if self.ledger.charges_signature_trust() {
+                self.end_signature_trusts_work();
+                return Ok(Flow::Abort);
+            }
+            return Ok(self.limit_reached_silently(Limit::DamagedStructure));
         }
         if let Some(left) = left_unscanned_by(fact) {
             self.record_left_unscanned(left);
@@ -2221,6 +2241,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         );
         let facts = TriggerFactsHeld::of(&trigger.subsignatures);
         let object = self.current().bytes.clone();
+        let executable = self.program_executable(&object)?;
         let meter = self.ledger.shared_work();
         let run = run_program_charged(
             rules,
@@ -2239,12 +2260,37 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 meter: &meter,
                 program_work_in_a_unit: PROGRAM_WORK_IN_A_UNIT_OF_SCAN_TIME,
             },
-        )?;
+            ProgramHost {
+                executable: executable.as_deref(),
+                buffers: self.kept,
+            },
+        )
+        .map_err(|failure| match failure {
+            RunFailure::Input(error) => ScanFailure::Input(error),
+            RunFailure::Store(fault) => ScanFailure::Store(fault),
+        })?;
         let flow = self.program_run_ended(program, rules, run.end, allowance)?;
         if flow == Flow::Continue && self.ledger.scan_time_spent() {
             return self.limit_reached(Limit::ScanTime);
         }
         Ok(flow)
+    }
+
+    fn program_executable(
+        &mut self,
+        object: &Object<'o>,
+    ) -> Result<Option<Rc<ExecutableFacts>>, ScanFailure> {
+        if let ProgramExecutable::Read(facts) = &self.current().program_executable {
+            return Ok(facts.clone());
+        }
+        let facts = match self.current().kind {
+            Some(kind) => {
+                program_executable_facts(kind, object, &self.ledger.shared_work())?.map(Rc::new)
+            }
+            None => None,
+        };
+        self.current_mut().program_executable = ProgramExecutable::Read(facts.clone());
+        Ok(facts)
     }
 
     fn program_run_ended(
@@ -2279,6 +2325,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 self.limit_reached(allowance.ends_with)
             }
             RunEnd::LimitReached(ProgramLimit::State) => self.limit_reached(Limit::ProgramState),
+            RunEnd::LimitReached(ProgramLimit::Buffers(limit)) => {
+                Ok(self.limit_reached_silently(limit))
+            }
         }
     }
 
@@ -3713,6 +3762,7 @@ const fn exceeded(limit: Limit) -> Option<EngineAlert> {
         | Limit::SpillSpace
         | Limit::LargestDecoderHistory
         | Limit::LargestDecodedFolder
+        | Limit::LargestSolidBlocks
         | Limit::UndecodedCompression
         | Limit::NotBuilt
         | Limit::DamagedStructure
@@ -3746,6 +3796,7 @@ const fn exceeded(limit: Limit) -> Option<EngineAlert> {
         | Limit::SignatureTrustMemory
         | Limit::ProgramWork
         | Limit::ProgramState
+        | Limit::ProgramBuffers
         | Limit::PictureMemory => None,
     }
 }
@@ -3763,6 +3814,7 @@ const fn leaves_the_scan_short(limit: Limit) -> bool {
         | Limit::MostProducedBytesHeld
         | Limit::LargestDecoderHistory
         | Limit::LargestDecodedFolder
+        | Limit::LargestSolidBlocks
         | Limit::SectionHashBytesPerObjectByte
         | Limit::LargestHashedSection
         | Limit::IconGroupEntries
@@ -3796,6 +3848,7 @@ const fn leaves_the_scan_short(limit: Limit) -> bool {
         | Limit::TypeFindsLeftOut
         | Limit::ProgramWork
         | Limit::ProgramState
+        | Limit::ProgramBuffers
         | Limit::PictureMemory => true,
     }
 }
@@ -3820,6 +3873,7 @@ const fn leaves_content_unread(limit: Limit) -> bool {
         | Limit::TypeFindsLeftOut
         | Limit::ProgramWork
         | Limit::ProgramState
+        | Limit::ProgramBuffers
         | Limit::PictureMemory => true,
         Limit::ScanTime
         | Limit::LargestFile
@@ -3831,6 +3885,7 @@ const fn leaves_content_unread(limit: Limit) -> bool {
         | Limit::MostProducedBytesHeld
         | Limit::LargestDecoderHistory
         | Limit::LargestDecodedFolder
+        | Limit::LargestSolidBlocks
         | Limit::SectionHashBytesPerObjectByte
         | Limit::LargestHashedSection
         | Limit::IconGroupEntries

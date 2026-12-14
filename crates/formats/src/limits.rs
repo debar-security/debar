@@ -11,6 +11,7 @@ pub enum Limit {
     SpillSpace,
     LargestDecoderHistory,
     LargestDecodedFolder,
+    LargestSolidBlocks,
     UndecodedCompression,
     NotBuilt,
     DamagedStructure,
@@ -44,6 +45,7 @@ pub enum Limit {
     SignatureTrustMemory,
     ProgramWork,
     ProgramState,
+    ProgramBuffers,
     PictureMemory,
 }
 
@@ -68,6 +70,7 @@ impl Limit {
             | Self::SpillSpace
             | Self::LargestDecoderHistory
             | Self::LargestDecodedFolder
+            | Self::LargestSolidBlocks
             | Self::UndecodedCompression
             | Self::DamagedStructure
             | Self::MissingVolume
@@ -95,7 +98,8 @@ impl Limit {
             | Self::SignatureTrustMemory
             | Self::ProgramWork
             | Self::ProgramState
-            | Self::PictureMemory => false,
+            | Self::PictureMemory
+            | Self::ProgramBuffers => false,
         }
     }
 }

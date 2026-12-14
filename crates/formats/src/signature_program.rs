@@ -3,13 +3,16 @@ mod host_calls;
 mod memory;
 
 use debar_image::{
-    ArgumentRange, Fact, FunctionView, InstructionKind, InstructionRecord, Operand, ProgramCode,
-    ProgramRules, Width,
+    ArgumentRange, Fact, FactField, FunctionView, InstructionKind, InstructionRecord, Operand,
+    ProgramCode, ProgramRules, Width,
 };
 use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
 
-use memory::{Memory, Pointer, value_of, write_value};
+use crate::byte_store::{StoreError, StoreFault};
+use crate::limits::Limit;
+use crate::program_buffers::{ProgramBuffers, ProgramBuffersInMemory};
+use memory::{Memory, Pointer, TextPiece, value_of, write_value};
 
 pub const SUBSIGNATURE_FACTS: usize = 64;
 
@@ -31,6 +34,7 @@ pub enum ProgramFault {
 pub enum ProgramLimit {
     Work,
     State,
+    Buffers(Limit),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,11 +74,71 @@ pub struct ScanTimeCharge<'m> {
     pub program_work_in_a_unit: u64,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExecutableFacts {
+    pub entry_point: u32,
+    pub section_count: u16,
+    pub header_bytes: u32,
+    pub header_offset: u32,
+    pub sections: Vec<ExecutableSectionFacts>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ExecutableSectionFacts {
+    pub virtual_address: u32,
+    pub virtual_size: u32,
+    pub start: u32,
+    pub length: u32,
+    pub characteristics: u32,
+    pub declared_virtual_address: u32,
+    pub declared_virtual_size: u32,
+    pub declared_start: u32,
+    pub declared_length: u32,
+}
+
+#[derive(Clone, Copy)]
+pub struct ProgramHost<'h> {
+    pub executable: Option<&'h ExecutableFacts>,
+    pub buffers: &'h dyn ProgramBuffers,
+}
+
+#[derive(Debug)]
+pub enum RunFailure {
+    Input(InputError),
+    Store(StoreFault),
+}
+
+impl std::fmt::Display for RunFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Input(error) => write!(formatter, "{error}"),
+            Self::Store(fault) => write!(formatter, "{fault}"),
+        }
+    }
+}
+
+impl std::error::Error for RunFailure {}
+
+impl From<InputError> for RunFailure {
+    fn from(error: InputError) -> Self {
+        Self::Input(error)
+    }
+}
+
 #[derive(Debug)]
 pub enum RunStop {
     Fault(ProgramFault),
     Limit(ProgramLimit),
     Input(Box<InputError>),
+    Store(Box<StoreFault>),
+}
+
+pub(crate) fn stopped_by_the_store(error: StoreError) -> RunStop {
+    match error {
+        StoreError::Refused(Limit::ScanTime) => RunStop::Input(Box::new(InputError::WorkSpent)),
+        StoreError::Refused(limit) => RunStop::Limit(ProgramLimit::Buffers(limit)),
+        StoreError::Fault(fault) => RunStop::Store(Box::new(fault)),
+    }
 }
 
 impl From<InputError> for RunStop {
@@ -85,6 +149,7 @@ impl From<InputError> for RunStop {
 
 const ENTRY_FUNCTION: u32 = 0;
 const PROGRAM_WORK_BETWEEN_CHARGES: u64 = 8_192;
+const NAME_PIECE_BYTES: usize = 4_096;
 const OUTSIDE_REGION: RunStop = RunStop::Fault(ProgramFault::OutsideRegion);
 
 #[derive(Debug, Clone, Copy)]
@@ -116,8 +181,9 @@ pub fn run_program(
     object: &dyn ObjectBytes,
     facts: TriggerFacts<'_>,
     bounds: ProgramBounds,
-) -> Result<ProgramRun, InputError> {
+) -> Result<ProgramRun, RunFailure> {
     let uncharged = WorkMeter::unlimited();
+    let buffers = ProgramBuffersInMemory::bounded_by(None);
     run_program_charged(
         rules,
         code,
@@ -127,6 +193,10 @@ pub fn run_program(
         ScanTimeCharge {
             meter: &uncharged,
             program_work_in_a_unit: 1,
+        },
+        ProgramHost {
+            executable: None,
+            buffers: &buffers,
         },
     )
 }
@@ -138,15 +208,18 @@ pub fn run_program_charged(
     facts: TriggerFacts<'_>,
     bounds: ProgramBounds,
     charge: ScanTimeCharge<'_>,
-) -> Result<ProgramRun, InputError> {
+    host: ProgramHost<'_>,
+) -> Result<ProgramRun, RunFailure> {
     let first_segment = bounds.work.min(PROGRAM_WORK_BETWEEN_CHARGES);
     let mut run = Run {
         rules,
         code,
         object,
         object_length: object.length(),
-        memory: Memory::unheld(rules.pointers),
+        executable: host.executable,
+        memory: Memory::unheld(rules.pointers, host.buffers),
         search_chunk: Vec::new(),
+        search_needle: Vec::new(),
         position: 0,
         detection: None,
         result: 0,
@@ -165,10 +238,14 @@ pub fn run_program_charged(
         }),
         Err(stop) => Err(stop),
     };
+    if let Some(first) = run.memory.first_buffer() {
+        host.buffers.free_from(first);
+    }
     let settled = run.charge_what_is_left();
     let end = match (ended, settled) {
-        (Err(RunStop::Input(error)), _) => return Err(*error),
-        (_, Err(error)) => return Err(error),
+        (Err(RunStop::Input(error)), _) => return Err(RunFailure::Input(*error)),
+        (Err(RunStop::Store(fault)), _) => return Err(RunFailure::Store(*fault)),
+        (_, Err(error)) => return Err(RunFailure::Input(error)),
         (Ok(end), Ok(())) => end,
         (Err(stop), Ok(())) => end_of(stop)?,
     };
@@ -181,11 +258,12 @@ pub fn run_program_charged(
     })
 }
 
-fn end_of(stop: RunStop) -> Result<RunEnd, InputError> {
+fn end_of(stop: RunStop) -> Result<RunEnd, RunFailure> {
     match stop {
         RunStop::Fault(fault) => Ok(RunEnd::Fault(fault)),
         RunStop::Limit(limit) => Ok(RunEnd::LimitReached(limit)),
-        RunStop::Input(error) => Err(*error),
+        RunStop::Input(error) => Err(RunFailure::Input(*error)),
+        RunStop::Store(fault) => Err(RunFailure::Store(*fault)),
     }
 }
 
@@ -194,8 +272,10 @@ struct Run<'r> {
     code: &'r ProgramCode<'r>,
     object: &'r dyn ObjectBytes,
     object_length: u64,
-    memory: Memory,
+    executable: Option<&'r ExecutableFacts>,
+    memory: Memory<'r>,
     search_chunk: Vec<u8>,
+    search_needle: Vec<u8>,
     position: u64,
     detection: Option<Pointer>,
     result: u32,
@@ -223,6 +303,7 @@ impl<'r> Run<'r> {
             self.code.globals,
             &self.rules.facts,
             self.bounds.state_bytes,
+            self.memory.store(),
         )?;
         self.fill_fact_regions(facts);
         self.most_state_held = self.memory.held_bytes();
@@ -414,7 +495,10 @@ impl<'r> Run<'r> {
     fn load(&mut self, record: InstructionRecord<'_>) -> Result<(), RunStop> {
         let width = record.width().ok_or_else(malformed)?;
         let pointer = self.pointer(record.first())?;
-        let value = value_of(self.memory.bytes_at(pointer, width.bytes())?, width);
+        let mut held = [0u8; 8];
+        let wanted = held.get_mut(..width_bytes(width)).ok_or_else(malformed)?;
+        self.memory.read(pointer, wanted)?;
+        let value = value_of(wanted, width);
         self.write(record.destination(), width, value)
     }
 
@@ -422,8 +506,10 @@ impl<'r> Run<'r> {
         let width = record.width().ok_or_else(malformed)?;
         let value = self.value(record.first(), width)?;
         let pointer = self.pointer(record.second())?;
-        write_value(self.memory.bytes_at_mut(pointer, width.bytes())?, value);
-        Ok(())
+        let mut held = [0u8; 8];
+        let written = held.get_mut(..width_bytes(width)).ok_or_else(malformed)?;
+        write_value(written, value);
+        self.memory.write(pointer, written)
     }
 
     fn fill_memory(&mut self, record: InstructionRecord<'_>) -> Result<(), RunStop> {
@@ -433,8 +519,7 @@ impl<'r> Run<'r> {
         let pointer = self.pointer(record.first())?;
         self.memory.check(pointer, length)?;
         self.charge_bytes(ByteWork::Fill, u64::from(length))?;
-        self.memory.bytes_at_mut(pointer, length)?.fill(fill);
-        Ok(())
+        self.memory.fill(pointer, length, fill)
     }
 
     fn copy_memory(&mut self, record: InstructionRecord<'_>) -> Result<(), RunStop> {
@@ -461,10 +546,7 @@ impl<'r> Run<'r> {
         self.memory.check(left, length)?;
         self.memory.check(right, length)?;
         self.charge_bytes(ByteWork::Compare, u64::from(length))?;
-        let memory = &self.memory;
-        let order = memory
-            .bytes_at(left, length)?
-            .cmp(memory.bytes_at(right, length)?);
+        let order = self.memory.compare(left, right, length)?;
         let sign: i32 = match order {
             std::cmp::Ordering::Less => -1,
             std::cmp::Ordering::Equal => 0,
@@ -494,7 +576,7 @@ impl<'r> Run<'r> {
         let call = record.host_call().ok_or_else(malformed)?;
         let width = record.width().ok_or_else(malformed)?;
         let result = self.host_call(function, call, record.arguments())?;
-        self.write(record.destination(), width, u64::from(result))
+        self.write(record.destination(), width, result)
     }
 
     #[inline]
@@ -618,27 +700,15 @@ impl<'r> Run<'r> {
     }
 
     fn fill_fact_regions(&mut self, facts: TriggerFacts<'_>) {
-        let object_length = self.object_length;
+        let sources = FactSources {
+            trigger: facts,
+            object_length: self.object_length,
+            executable: self.executable,
+            section: None,
+        };
         for (region_index, region) in self.rules.facts.iter().enumerate() {
-            let Some(bytes) = self.memory.fact_bytes_mut(region_index) else {
-                continue;
-            };
-            for field in &region.fields {
-                for index in 0..field.count {
-                    let value =
-                        fact_value(facts, object_length, field.fact, index).unwrap_or(field.absent);
-                    let at = index
-                        .checked_mul(field.width.bytes())
-                        .and_then(|at| at.checked_add(field.offset));
-                    let span = at.and_then(|at| {
-                        let start = usize::try_from(at).ok()?;
-                        let end = start.checked_add(usize::try_from(field.width.bytes()).ok()?)?;
-                        bytes.get_mut(start..end)
-                    });
-                    if let Some(span) = span {
-                        write_value(span, value);
-                    }
-                }
+            if let Some(bytes) = self.memory.fact_bytes_mut(region_index) {
+                fill_fields(bytes, &region.fields, &sources);
             }
         }
     }
@@ -668,10 +738,30 @@ impl<'r> Run<'r> {
         Ok(())
     }
 
-    fn detection_name(&self) -> Result<Option<Vec<u8>>, RunStop> {
-        self.detection
-            .map(|pointer| self.memory.text_at(pointer))
-            .transpose()
+    fn detection_name(&mut self) -> Result<Option<Vec<u8>>, RunStop> {
+        let Some(pointer) = self.detection else {
+            return Ok(None);
+        };
+        let mut name = Vec::new();
+        let mut piece = [0u8; NAME_PIECE_BYTES];
+        loop {
+            let at = u32::try_from(name.len())
+                .map_err(|_| RunStop::Fault(ProgramFault::NameUnreadable))?
+                .cast_signed();
+            let read = self
+                .memory
+                .text_piece(pointer.moved_within_region(at), &mut piece)?;
+            let (read, text, ended) = match read {
+                TextPiece::Ended { read, text } => (read, text, true),
+                TextPiece::Continues { read } => (read, read, false),
+            };
+            self.charge_bytes(ByteWork::Copy, bytes_in(read))?;
+            self.memory.hold(bytes_in(text))?;
+            name.extend_from_slice(piece.get(..text).ok_or_else(malformed)?);
+            if ended {
+                return Ok(Some(name));
+            }
+        }
     }
 
     #[inline]
@@ -790,24 +880,89 @@ impl<'r> Run<'r> {
         function: &'r FunctionView<'r>,
         call: debar_image::HostCall,
         arguments: ArgumentRange,
-    ) -> Result<u32, RunStop> {
+    ) -> Result<u64, RunStop> {
         self.charge_work(u64::from(arguments.count))?;
         let given = function.arguments(arguments).ok_or_else(malformed)?;
         host_calls::call(self, call, given)
     }
 }
 
-fn fact_value(facts: TriggerFacts<'_>, object_length: u64, fact: Fact, index: u32) -> Option<u64> {
-    let index = usize::try_from(index).ok()?;
-    match fact {
-        Fact::SubsignatureCount => facts.counts.get(index).copied().map(u64::from),
-        Fact::SubsignatureFirstOffset => facts
-            .first_offsets
-            .get(index)
-            .copied()
-            .flatten()
-            .map(u64::from),
-        Fact::ObjectLength => (index == 0).then_some(object_length & u64::from(u32::MAX)),
+struct FactSources<'f> {
+    trigger: TriggerFacts<'f>,
+    object_length: u64,
+    executable: Option<&'f ExecutableFacts>,
+    section: Option<&'f ExecutableSectionFacts>,
+}
+
+fn fill_fields(bytes: &mut [u8], fields: &[FactField], sources: &FactSources<'_>) {
+    for field in fields {
+        for index in 0..field.count {
+            let value = sources.value(field.fact, index).unwrap_or(field.absent);
+            let at = index
+                .checked_mul(field.width.bytes())
+                .and_then(|at| at.checked_add(field.offset));
+            let span = at.and_then(|at| {
+                let start = usize::try_from(at).ok()?;
+                let end = start.checked_add(usize::try_from(field.width.bytes()).ok()?)?;
+                bytes.get_mut(start..end)
+            });
+            if let Some(span) = span {
+                write_value(span, value);
+            }
+        }
+    }
+}
+
+impl<'f> FactSources<'f> {
+    fn of_a_section(object_length: u64, section: &'f ExecutableSectionFacts) -> Self {
+        Self {
+            trigger: TriggerFacts {
+                counts: &[],
+                first_offsets: &[],
+            },
+            object_length,
+            executable: None,
+            section: Some(section),
+        }
+    }
+
+    fn value(&self, fact: Fact, index: u32) -> Option<u64> {
+        let index = usize::try_from(index).ok()?;
+        let first = (index == 0).then_some(());
+        let executable = || first.and(self.executable);
+        let section = || first.and(self.section);
+        match fact {
+            Fact::SubsignatureCount => self.trigger.counts.get(index).copied().map(u64::from),
+            Fact::SubsignatureFirstOffset => self
+                .trigger
+                .first_offsets
+                .get(index)
+                .copied()
+                .flatten()
+                .map(u64::from),
+            Fact::ObjectLength => first.map(|()| self.object_length & u64::from(u32::MAX)),
+            Fact::ExecutableEntryPoint => executable().map(|facts| u64::from(facts.entry_point)),
+            Fact::ExecutableSectionCount => {
+                executable().map(|facts| u64::from(facts.section_count))
+            }
+            Fact::ExecutableHeaderBytes => executable().map(|facts| u64::from(facts.header_bytes)),
+            Fact::ExecutableHeaderOffset => {
+                executable().map(|facts| u64::from(facts.header_offset))
+            }
+            Fact::SectionVirtualAddress => section().map(|held| u64::from(held.virtual_address)),
+            Fact::SectionVirtualSize => section().map(|held| u64::from(held.virtual_size)),
+            Fact::SectionStart => section().map(|held| u64::from(held.start)),
+            Fact::SectionLength => section().map(|held| u64::from(held.length)),
+            Fact::SectionCharacteristics => section().map(|held| u64::from(held.characteristics)),
+            Fact::SectionDeclaredVirtualAddress => {
+                section().map(|held| u64::from(held.declared_virtual_address))
+            }
+            Fact::SectionDeclaredVirtualSize => {
+                section().map(|held| u64::from(held.declared_virtual_size))
+            }
+            Fact::SectionDeclaredStart => section().map(|held| u64::from(held.declared_start)),
+            Fact::SectionDeclaredLength => section().map(|held| u64::from(held.declared_length)),
+        }
     }
 }
 
@@ -815,6 +970,14 @@ enum Next {
     At(u32),
     Enter(u32),
     Returned,
+}
+
+fn bytes_in(length: usize) -> u64 {
+    u64::try_from(length).unwrap_or(u64::MAX)
+}
+
+fn width_bytes(width: Width) -> usize {
+    usize::try_from(width.bytes()).unwrap_or(8).min(8)
 }
 
 fn low_word(value: u64) -> u32 {

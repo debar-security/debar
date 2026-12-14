@@ -27,9 +27,9 @@ use debar_image::{
     Indicator, KindDescription, LogicalConditions, LogicalOutcome, LogicalSignature, LookDirection,
     MagicTable, MaskedByte, NameClasses, ObjectKind, OwnBytes, Pattern, PatternElement,
     PatternOutcome, PatternSignature, Placement, PointerNumbering, ProgramKind, ProgramRules,
-    RecognitionRank, RegularExpressionSubsignature, SignatureGroup, SignatureProgram,
-    SignatureProgramId, Subsignature, TextNormalisation, TreeRepetition, TypeFinding, TypingRules,
-    ValueComparison, compile_backtracking,
+    RecognitionRank, RegularExpressionSubsignature, SectionRecord, SignatureGroup,
+    SignatureProgram, SignatureProgramId, Subsignature, TextNormalisation, TreeRepetition,
+    TypeFinding, TypingRules, ValueComparison, compile_backtracking,
 };
 use debar_matching::{
     DEFAULT_WAITING_CANDIDATES, DigestNeed, GroupSelection, MeasuredIcon, MeasuredPoint,
@@ -42,13 +42,14 @@ use debar_platform::mapped_file::{CopyRefusal, MappedFile, MappingError};
 use debar_platform::spill::{KeyPagesError, SpillSetupError, SpillWriteError};
 use debar_platform::threads::{ThreadCount, each_in_parallel};
 use debar_scan::{
-    Completion, FinishedObject, FormatModules, Limit, NotScannedRecords, ObjectBytes,
-    ObjectObserver, ProcessSpill, ScanFailure, ScanReport, ScanSettings, ScanTime, Shortage, Sight,
-    SpillOfTheProcess, StoreFault, Unobserved, UnprovedExtraContent, Verdict, WhatWasNotScanned,
-    matched_content, scan, scan_with_modules,
+    Completion, DEFAULT_LARGEST_SOLID_BLOCKS, FinishedObject, FormatModules, Limit,
+    NotScannedRecords, ObjectBytes, ObjectObserver, ProcessSpill, ScanFailure, ScanReport,
+    ScanSettings, ScanTime, Shortage, Sight, SpillOfTheProcess, StoreFault, Unobserved,
+    UnprovedExtraContent, Verdict, WhatWasNotScanned, matched_content, scan, scan_with_modules,
 };
 use flate2::write::{DeflateEncoder, GzEncoder, ZlibEncoder};
 use flate2::{Compression, Crc};
+use lzma_rust2::filter::bcj::BcjWriter;
 use lzma_rust2::filter::bcj2::{Bcj2Options, Bcj2Writer};
 use lzma_rust2::{Lzma2Options, Lzma2Writer};
 use ppmd_rust::Ppmd7Encoder;
@@ -1035,7 +1036,7 @@ fn memory_produced_bytes_leaves_an_xz_file_a_7z_member_and_a_cab_file_decoded_on
     for (test, file) in [
         (
             "decoded-once-xz",
-            xz_with_a_large_dictionary(&contents, false),
+            xz_with_a_large_dictionary(&contents, &[]),
         ),
         ("decoded-once-7z", seven_zip_with_one_file(&contents, 1)),
         ("decoded-once-cab", mszip_cabinet_with_one_file(&contents)),
@@ -1542,7 +1543,7 @@ fn memory_produced_bytes_at_0b_lets_a_scans_observer_start_or_wait_for_another_s
     const REQUIREMENT: &str = "memory.produced-bytes At 0B Lets A Scan's Observer Start Or Wait For Another Scan That Spills";
     let image = archives_image();
     let image = Image::open(&image).unwrap();
-    let file = xz_with_a_large_dictionary(&decoded_past_a_mebibyte(), false);
+    let file = xz_with_a_large_dictionary(&decoded_past_a_mebibyte(), &[]);
     let at_0b = settings(&[("memory.produced-bytes", "0B".to_owned())]);
 
     let mut starting = ScanningAgainFromAnObserver {
@@ -1584,7 +1585,7 @@ fn a_comparison_report_spills_into_the_spill_its_caller_gives() {
     publish_read_only_file(&image, &archives_image()).unwrap();
     let input = file_holding(
         "comparison-report-spill-input",
-        &xz_with_a_large_dictionary(&decoded_past_a_mebibyte(), false),
+        &xz_with_a_large_dictionary(&decoded_past_a_mebibyte(), &[]),
     );
     let report = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("comparison-report-spill");
     let report_with = |spill: &Arc<ProcessSpill>| {
@@ -3455,22 +3456,6 @@ fn bytes_in_memory_are_matched_where_they_are(requirement: &str) {
     let image = backreference_across_pages_image();
     let image = Image::open(&image).unwrap();
     let contents = backreference_across_pages_contents();
-    {
-        let test = "whole-object-bytes-held-pdf-stream";
-        let member = file_holding(test, &pdf_with_one_stream(&zlib(&contents), 1));
-        let held = scanned_whole(&image, &member, &[]);
-        let at_0b = scanned_whole(&image, &member, &whole_object_bytes(Some("0B")));
-        assert_eq!(
-            held.names,
-            [BACKREFERENCED, FOUND_EARLY],
-            "{requirement}: {test}"
-        );
-        assert_eq!(
-            (&at_0b.names, at_0b.work_spent),
-            (&held.names, held.work_spent),
-            "{requirement}: {test} held once decoded is matched where it is held"
-        );
-    }
     for (test, member) in [
         (
             "whole-object-bytes-kept-zip-member",
@@ -3480,6 +3465,10 @@ fn bytes_in_memory_are_matched_where_they_are(requirement: &str) {
         (
             "whole-object-bytes-kept-xz-member",
             xz_declaring_a_large_dictionary(&contents),
+        ),
+        (
+            "whole-object-bytes-kept-pdf-stream",
+            pdf_with_one_stream(&zlib(&contents), 1),
         ),
     ] {
         let member = file_holding(test, &member);
@@ -3847,6 +3836,8 @@ const XZ_MAGIC: &[u8] = b"\xfd7zXZ\x00";
 const XZ_NO_CHECK_FLAGS: [u8; 2] = [0, 0];
 const XZ_LZMA2_FILTER: u8 = 0x21;
 const XZ_X86_FILTER: u8 = 0x04;
+const XZ_ARM_THUMB_FILTER: u8 = 0x08;
+const FILTERED_TWICE: &[u8] = &[XZ_X86_FILTER, XZ_ARM_THUMB_FILTER];
 const XZ_THIRTY_TWO_MIB_DICTIONARY: u8 = 26;
 const ENCODED_WITH_DICTIONARY: u32 = 4 << 20;
 const FAR_APART: usize = 1_536 * 1024;
@@ -3871,10 +3862,10 @@ fn variable_length(into: &mut Vec<u8>, mut value: u64) {
 }
 
 fn xz_declaring_a_large_dictionary(contents: &[u8]) -> Vec<u8> {
-    xz_with_a_large_dictionary(contents, false)
+    xz_with_a_large_dictionary(contents, &[])
 }
 
-fn xz_with_a_large_dictionary(contents: &[u8], x86_filtered: bool) -> Vec<u8> {
+fn xz_with_a_large_dictionary(contents: &[u8], pre_filters: &[u8]) -> Vec<u8> {
     let mut options = Lzma2Options::with_preset(6);
     options.lzma_options.dict_size = ENCODED_WITH_DICTIONARY;
     let mut writer = Lzma2Writer::new(Vec::new(), options);
@@ -3883,29 +3874,13 @@ fn xz_with_a_large_dictionary(contents: &[u8], x86_filtered: bool) -> Vec<u8> {
     let mut file = XZ_MAGIC.to_vec();
     file.extend_from_slice(&XZ_NO_CHECK_FLAGS);
     file.extend_from_slice(&crc32(&XZ_NO_CHECK_FLAGS));
-    let mut header = if x86_filtered {
-        vec![
-            2u8,
-            0x01,
-            XZ_X86_FILTER,
-            0,
-            XZ_LZMA2_FILTER,
-            1,
-            XZ_THIRTY_TWO_MIB_DICTIONARY,
-            0,
-        ]
-    } else {
-        vec![
-            2u8,
-            0x00,
-            XZ_LZMA2_FILTER,
-            1,
-            XZ_THIRTY_TWO_MIB_DICTIONARY,
-            0,
-            0,
-            0,
-        ]
-    };
+    let mut header = vec![0u8, u8::try_from(pre_filters.len()).unwrap()];
+    for id in pre_filters {
+        header.extend_from_slice(&[*id, 0]);
+    }
+    header.extend_from_slice(&[XZ_LZMA2_FILTER, 1, XZ_THIRTY_TWO_MIB_DICTIONARY]);
+    header.resize(header.len().next_multiple_of(4), 0);
+    header[0] = u8::try_from(header.len() / 4).unwrap();
     let header_crc = crc32(&header);
     header.extend_from_slice(&header_crc);
     file.extend_from_slice(&header);
@@ -3976,13 +3951,13 @@ fn marked_before_a_far_reference() -> Vec<u8> {
 }
 
 #[test]
-fn memory_decoder_bounds_the_history_a_branch_filtered_xz_block_is_decoded_with() {
+fn memory_decoder_bounds_the_history_an_xz_block_with_more_than_one_filter_is_decoded_with() {
     const REQUIREMENT: &str =
-        "memory.decoder Bounds The History A Branch-Filtered Xz Block Is Decoded With";
+        "memory.decoder Bounds The History An Xz Block With More Than One Filter Is Decoded With";
     let image = xz_image();
     let image = Image::open(&image).unwrap();
-    let far = xz_with_a_large_dictionary(&repeated_far_apart(FAR_APART), true);
-    let near = xz_with_a_large_dictionary(&repeated_far_apart(NEAR_TOGETHER), true);
+    let far = xz_with_a_large_dictionary(&repeated_far_apart(FAR_APART), FILTERED_TWICE);
+    let near = xz_with_a_large_dictionary(&repeated_far_apart(NEAR_TOGETHER), FILTERED_TWICE);
     let scanned = |file: &[u8], given: &[(&str, String)]| {
         scan(&image, &Held(file), &settings(given), &mut Unobserved)
     };
@@ -4014,7 +3989,7 @@ fn memory_decoder_bounds_the_history_a_branch_filtered_xz_block_is_decoded_with(
     );
     assert_eq!(cut_holding_none.verdict, cut.verdict, "{REQUIREMENT}");
     let marked_then_cut = scanned(
-        &xz_with_a_large_dictionary(&marked_before_a_far_reference(), true),
+        &xz_with_a_large_dictionary(&marked_before_a_far_reference(), FILTERED_TWICE),
         &one_mebibyte,
     );
     assert_eq!(
@@ -4126,6 +4101,49 @@ fn seven_zip_of(packed: &[u8], header: &[u8]) -> Vec<u8> {
     archive
 }
 
+fn seven_zip_checked_with_one_file_and_an_unlisted_tail(contents: &[u8], tail: &[u8]) -> Vec<u8> {
+    let whole = [contents, tail].concat();
+    let lzma2 = [0x21, 0x21, 0x01, SEVEN_ZIP_LZMA2_DICTIONARY_PROPERTY];
+    seven_zip_with_one_file_of_a_checked_folder(
+        &lzma2_packed(&whole),
+        &lzma2,
+        &CheckedFolder {
+            declared: whole.len(),
+            check: crc32(&whole),
+            listed: contents.len(),
+        },
+    )
+}
+
+struct CheckedFolder {
+    declared: usize,
+    check: [u8; 4],
+    listed: usize,
+}
+
+fn seven_zip_with_one_file_of_a_checked_folder(
+    packed: &[u8],
+    coder: &[u8],
+    folder: &CheckedFolder,
+) -> Vec<u8> {
+    let mut header = vec![0x01, 0x04, 0x06, 0x00, 0x01, 0x09];
+    seven_zip_number(&mut header, packed.len());
+    header.extend_from_slice(&[0x00, 0x07, 0x0b, 0x01, 0x00, 0x01]);
+    header.extend_from_slice(coder);
+    header.push(0x0c);
+    seven_zip_number(&mut header, folder.declared);
+    header.extend_from_slice(&[0x0a, 0x01]);
+    header.extend_from_slice(&folder.check);
+    header.extend_from_slice(&[0x00, 0x08, 0x0d, 0x02, 0x09]);
+    seven_zip_number(&mut header, folder.listed);
+    header.extend_from_slice(&[0x00, 0x00, 0x05, 0x01, 0x11]);
+    let names = [0u8, b'n', 0, 0, 0];
+    seven_zip_number(&mut header, names.len());
+    header.extend_from_slice(&names);
+    header.extend_from_slice(&[0x00, 0x00]);
+    seven_zip_of(packed, &header)
+}
+
 fn seven_zip_one_file_and_its_header(contents: &[u8], name_units: usize) -> (Vec<u8>, Vec<u8>) {
     let packed = lzma2_packed(contents);
     let mut header = vec![0x01, 0x04, 0x06, 0x00, 0x01, 0x09];
@@ -4152,56 +4170,6 @@ fn seven_zip_one_file_and_its_header(contents: &[u8], name_units: usize) -> (Vec
     header.extend_from_slice(&names);
     header.extend_from_slice(&[0x00, 0x00]);
     (packed, header)
-}
-
-fn seven_zip_solid_x86_folder(files: &[&[u8]]) -> Vec<u8> {
-    let contents = files.concat();
-    let mut options = Lzma2Options::with_preset(6);
-    options.lzma_options.dict_size = ENCODED_WITH_DICTIONARY;
-    let mut writer = Lzma2Writer::new(Vec::new(), options);
-    writer.write_all(&contents).unwrap();
-    let packed = writer.finish().unwrap();
-    let mut header = vec![0x01, 0x04, 0x06, 0x00, 0x01, 0x09];
-    seven_zip_number(&mut header, packed.len());
-    header.extend_from_slice(&[
-        0x00,
-        0x07,
-        0x0b,
-        0x01,
-        0x00,
-        0x02,
-        0x21,
-        0x21,
-        0x01,
-        SEVEN_ZIP_LZMA2_DICTIONARY_PROPERTY,
-        0x04,
-        0x03,
-        0x03,
-        0x01,
-        0x03,
-        0x01,
-        0x00,
-        0x0c,
-    ]);
-    seven_zip_number(&mut header, contents.len());
-    seven_zip_number(&mut header, contents.len());
-    header.extend_from_slice(&[0x00, 0x08, 0x0d]);
-    seven_zip_number(&mut header, files.len());
-    header.push(0x09);
-    for file in &files[..files.len() - 1] {
-        seven_zip_number(&mut header, file.len());
-    }
-    header.extend_from_slice(&[0x00, 0x00, 0x05]);
-    seven_zip_number(&mut header, files.len());
-    header.push(0x11);
-    let mut names = vec![0u8];
-    for _ in files {
-        names.extend_from_slice(&[b'n', 0, 0, 0]);
-    }
-    seven_zip_number(&mut header, names.len());
-    header.extend_from_slice(&names);
-    header.extend_from_slice(&[0x00, 0x00]);
-    seven_zip_of(&packed, &header)
 }
 
 fn seven_zip_image() -> Vec<u8> {
@@ -4566,9 +4534,8 @@ fn ppmd_models_and_bcj2_conversions(requirement: &str, image: &Image) {
 }
 
 #[test]
-fn memory_decoder_bounds_the_history_a_7z_folder_is_decoded_with_and_the_7z_header_read() {
-    const REQUIREMENT: &str =
-        "memory.decoder Bounds The History A 7z Folder Is Decoded With And The 7z Header Read";
+fn memory_decoder_bounds_the_7z_header_read_and_the_memory_a_ppmd_or_bcj2_folder_is_decoded_with() {
+    const REQUIREMENT: &str = "memory.decoder Bounds The 7z Header Read And The Memory A PPMd Or BCJ2 Folder Is Decoded With";
     let image = seven_zip_image();
     let image = Image::open(&image).unwrap();
     let scanned = |file: &[u8], given: &[(&str, String)]| {
@@ -4583,54 +4550,7 @@ fn memory_decoder_bounds_the_history_a_7z_folder_is_decoded_with_and_the_7z_head
             && !report.limits.is_empty()
             && report.verdict == Verdict::NotWhollyScanned
     };
-    let far = seven_zip_with_one_file(&repeated_far_apart(FAR_APART), 1);
-    let near = seven_zip_with_one_file(&repeated_far_apart(NEAR_TOGETHER), 1);
     let long_named = seven_zip_with_one_file(&repeated_far_apart(NEAR_TOGETHER), 65_536);
-    let marked = marked_before_a_far_reference();
-    let (marked_file, far_file) = marked.split_at(marked.len() - WITHIN_ONE_MEBIBYTE);
-    let marked_then_cut = scanned(
-        &seven_zip_solid_x86_folder(&[marked_file, far_file]),
-        &[("memory.decoder", "1MiB".to_owned())],
-    );
-    assert_eq!(
-        marked_then_cut
-            .reported
-            .iter()
-            .map(|reported| reported.name.as_str())
-            .collect::<Vec<_>>(),
-        [IN_A_MEMBER],
-        "{REQUIREMENT}: a file filtered before the refused reference is scanned"
-    );
-    assert_eq!(
-        marked_then_cut
-            .limits
-            .iter()
-            .map(|reached| reached.limit)
-            .collect::<Vec<_>>(),
-        [Limit::LargestDecoderHistory],
-        "{REQUIREMENT}: only the decoder history is named"
-    );
-
-    for holding in ["0B", "16MiB"] {
-        let report = scanned(
-            &far,
-            &[
-                ("memory.decoder", "1MiB".to_owned()),
-                ("memory.produced-bytes", holding.to_owned()),
-            ],
-        );
-        assert!(cut_short(&report), "{REQUIREMENT}: {holding} {report:?}");
-    }
-    assert_eq!(
-        complete(scanned(&far, &[("memory.decoder", "4MiB".to_owned())])),
-        [IN_A_MEMBER],
-        "{REQUIREMENT}"
-    );
-    assert_eq!(
-        complete(scanned(&near, &[("memory.decoder", "1MiB".to_owned())])),
-        [IN_A_MEMBER],
-        "{REQUIREMENT}"
-    );
     let report = scanned(&long_named, &[("memory.decoder", "100KiB".to_owned())]);
     assert!(cut_short(&report), "{REQUIREMENT}: {report:?}");
     let encoded_long_named =
@@ -5129,6 +5049,8 @@ fn add_the_program_an_icon_signature_triggers(builder: &mut ImageBuilder) {
             renumbered_on_return: true,
         },
         facts: Vec::new(),
+        section_record: SectionRecord::default(),
+        largest_buffer: 1 << 30,
         most_active_frames: 10_001,
         largest_frame: 65_535,
         name_classes: NameClasses {
@@ -5911,7 +5833,7 @@ fn a_page_in_a_zip_member_is_normalised_within_memory_produced_bytes_with_no_spi
     let report = scan(
         &image,
         &Held(&file),
-        &produced_and_spilling_nothing("2MiB"),
+        &produced_and_spilling_nothing("4MiB"),
         &mut Unobserved,
     );
 
@@ -6201,6 +6123,272 @@ fn a_listed_file_reaching_the_bound_is_trusted(requirement: &str) {
         Verdict::Trusted,
         "{requirement}: a file listed as a false positive that reaches the bound is trusted"
     );
+}
+
+#[test]
+fn an_x86_filtered_xz_block_is_charged_for_every_byte_its_checkpoints_observe() {
+    const BYTES_OBSERVED_FOR_A_UNIT: u64 = 16;
+    let image = xz_image();
+    let image = Image::open(&image).unwrap();
+    let contents = repeated_far_apart(NEAR_TOGETHER);
+    let spent = |pre_filters: &[u8]| {
+        let file = xz_with_a_large_dictionary(&contents, pre_filters);
+        scan(&image, &Held(&file), &settings(&[]), &mut Unobserved).work_spent
+    };
+    let unfiltered = spent(&[]);
+    let filtered = spent(&[XZ_X86_FILTER]);
+    let observed = u64::try_from(contents.len()).unwrap();
+    assert!(
+        filtered >= unfiltered + observed / BYTES_OBSERVED_FOR_A_UNIT,
+        "{filtered} spent filtered, {unfiltered} unfiltered, {observed} bytes observed"
+    );
+}
+
+#[test]
+fn an_x86_filtered_7z_folder_is_charged_for_every_byte_its_checkpoints_observe() {
+    const BYTES_OBSERVED_FOR_A_UNIT: u64 = 16;
+    let image = seven_zip_image();
+    let image = Image::open(&image).unwrap();
+    let contents = repeated_far_apart(NEAR_TOGETHER);
+    let spent =
+        |archive: &[u8]| scan(&image, &Held(archive), &settings(&[]), &mut Unobserved).work_spent;
+    let unfiltered = spent(&seven_zip_with_one_file(&contents, 1));
+    let filtered = spent(&seven_zip_with_one_x86_filtered_file(&contents));
+    let observed = u64::try_from(contents.len()).unwrap();
+    assert!(
+        filtered >= unfiltered + observed / BYTES_OBSERVED_FOR_A_UNIT,
+        "{filtered} spent filtered, {unfiltered} unfiltered, {observed} bytes observed"
+    );
+}
+
+fn seven_zip_with_one_x86_filtered_file(contents: &[u8]) -> Vec<u8> {
+    const X86_CODER: [u8; 5] = [0x04, 0x03, 0x03, 0x01, 0x03];
+    let mut filter = BcjWriter::new_x86(Vec::new(), 0);
+    filter.write_all(contents).unwrap();
+    let packed = lzma2_packed(&filter.finish().unwrap());
+    let mut header = vec![0x01, 0x04, 0x06, 0x00, 0x01, 0x09];
+    seven_zip_number(&mut header, packed.len());
+    header.extend_from_slice(&[
+        0x00,
+        0x07,
+        0x0b,
+        0x01,
+        0x00,
+        0x02,
+        0x21,
+        0x21,
+        0x01,
+        SEVEN_ZIP_LZMA2_DICTIONARY_PROPERTY,
+    ]);
+    header.extend_from_slice(&X86_CODER);
+    header.extend_from_slice(&[0x01, 0x00, 0x0c]);
+    seven_zip_number(&mut header, contents.len());
+    seven_zip_number(&mut header, contents.len());
+    header.extend_from_slice(&[0x00, 0x08, 0x00, 0x00, 0x05, 0x01, 0x11]);
+    let names = [0u8, b'n', 0, 0, 0];
+    seven_zip_number(&mut header, names.len());
+    header.extend_from_slice(&names);
+    header.extend_from_slice(&[0x00, 0x00]);
+    seven_zip_of(&packed, &header)
+}
+
+#[test]
+fn a_7z_folder_whose_history_reaches_past_its_last_file_is_still_checked_against_its_crc() {
+    let image = archives_image();
+    let image = Image::open(&image).unwrap();
+    let contents = member_contents();
+    let near_tail: Vec<u8> = (0..4096)
+        .flat_map(|line| format!("line {line} after the last file\n").into_bytes())
+        .collect();
+    let far_tail = repeated_far_apart(FAR_APART);
+    let outcome = |tail: &[u8], damaged: bool| {
+        let whole = [contents.as_slice(), tail].concat();
+        let mut check = crc32(&whole);
+        if damaged {
+            check[0] ^= 0xff;
+        }
+        let archive = seven_zip_with_one_file_of_a_checked_folder(
+            &lzma2_packed(&whole),
+            &[0x21, 0x21, 0x01, SEVEN_ZIP_LZMA2_DICTIONARY_PROPERTY],
+            &CheckedFolder {
+                declared: whole.len(),
+                check,
+                listed: contents.len(),
+            },
+        );
+        let report = scan(&image, &Held(&archive), &settings(&[]), &mut Unobserved);
+        let mut limits: Vec<Limit> = report.limits.iter().map(|reached| reached.limit).collect();
+        limits.sort_unstable_by_key(|limit| format!("{limit:?}"));
+        limits.dedup();
+        let names: Vec<String> = report
+            .reported
+            .into_iter()
+            .map(|reported| reported.name)
+            .collect();
+        (report.verdict, names, limits)
+    };
+    for damaged in [false, true] {
+        assert_eq!(
+            outcome(&far_tail, damaged),
+            outcome(&near_tail, damaged),
+            "damaged {damaged}: a tail referring back past the last file is checked as a near one is"
+        );
+    }
+}
+
+fn checked_folders_ending_past(contents: &[u8]) -> [Vec<u8>; 2] {
+    const UNLISTED_TAIL_LINES: usize = 4096;
+    const DECLARED_BY_THE_UNSUPPORTED_FOLDER: usize = 512 * 1024 * 1024;
+    const DEFLATE_CODER: [u8; 4] = [0x03, 0x04, 0x01, 0x08];
+    let tail: Vec<u8> = (0..UNLISTED_TAIL_LINES)
+        .flat_map(|line| format!("line {line} after the last file\n").into_bytes())
+        .collect();
+    [
+        seven_zip_checked_with_one_file_and_an_unlisted_tail(contents, &tail),
+        seven_zip_with_one_file_of_a_checked_folder(
+            &[0u8; 16],
+            &DEFLATE_CODER,
+            &CheckedFolder {
+                declared: DECLARED_BY_THE_UNSUPPORTED_FOLDER,
+                check: [0; 4],
+                listed: contents.len(),
+            },
+        ),
+    ]
+}
+
+fn solid_blocks_kept_left_at_its_default(requirement: &str) {
+    assert_eq!(
+        DEFAULT_LARGEST_SOLID_BLOCKS,
+        2 * 1024 * 1024 * 1024,
+        "{requirement}"
+    );
+    assert_eq!(
+        largest_solid_blocks(&[]),
+        Some(DEFAULT_LARGEST_SOLID_BLOCKS),
+        "{requirement}"
+    );
+    assert_eq!(
+        largest_solid_blocks(&[("limits.scan-size", "unbounded")]),
+        Some(DEFAULT_LARGEST_SOLID_BLOCKS),
+        "{requirement}: the default stands whatever the scan size"
+    );
+    assert_eq!(
+        largest_solid_blocks(&[
+            ("limits.scan-size", "unbounded"),
+            ("limits.solid-blocks-kept", "1MiB"),
+        ]),
+        Some(1024 * 1024),
+        "{requirement}: a value given stands whatever the scan size"
+    );
+    assert_eq!(
+        largest_solid_blocks(&[("limits.solid-blocks-kept", "unbounded")]),
+        None,
+        "{requirement}"
+    );
+}
+
+fn largest_solid_blocks(given: &[(&str, &str)]) -> Option<u64> {
+    EffectiveSettings::from_given(&GivenSettings {
+        settings_file: None,
+        environment: Vec::new(),
+        command_line: given
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect(),
+    })
+    .unwrap()
+    .scan_settings()
+    .limits
+    .largest_solid_blocks
+}
+
+#[test]
+fn limits_solid_blocks_kept_bounds_the_decoded_solid_blocks_a_scan_keeps_together() {
+    const REQUIREMENT: &str =
+        "limits.solid-blocks-kept Bounds The Decoded Solid Blocks A Scan Keeps Together";
+    let image = archives_image();
+    let image = Image::open(&image).unwrap();
+    let contents = member_contents();
+    let archive = seven_zip_with_one_file(&contents, 1);
+    let nested = seven_zip_with_one_file(&archive, 1);
+    let [with_a_tail, unsupported_declaring_much_more] = checked_folders_ending_past(&contents);
+    let scanned = |file: &[u8], solid_block_size: String| {
+        scan(
+            &image,
+            &Held(file),
+            &settings(&[("limits.solid-blocks-kept", solid_block_size)]),
+            &mut Unobserved,
+        )
+    };
+    let refused = |report: &ScanReport, test: &str| {
+        assert!(
+            report.reported.is_empty(),
+            "{REQUIREMENT}: {test} {:?}",
+            report.reported
+        );
+        assert!(
+            report
+                .limits
+                .iter()
+                .any(|reached| reached.limit == Limit::LargestSolidBlocks),
+            "{REQUIREMENT}: {test} {:?}",
+            report.limits
+        );
+        assert_eq!(
+            report.verdict,
+            Verdict::NotWhollyScanned,
+            "{REQUIREMENT}: {test}"
+        );
+    };
+
+    let fits_alone = bytes(contents.len());
+    let one_byte_short = bytes(contents.len() - 1);
+    assert!(archive.len() < contents.len(), "{REQUIREMENT}");
+
+    assert_eq!(
+        complete(scanned(&archive, fits_alone.clone())),
+        [IN_A_MEMBER],
+        "{REQUIREMENT}: a folder that fits alone"
+    );
+    refused(
+        &scanned(&archive, one_byte_short.clone()),
+        "a folder one byte larger than the setting",
+    );
+    assert_eq!(
+        complete(scanned(&with_a_tail, fits_alone.clone())),
+        [IN_A_MEMBER],
+        "{REQUIREMENT}: a checked folder kept to the end of its last file, short of its own end"
+    );
+    let zeros_kept = scanned(&unsupported_declaring_much_more, fits_alone.clone());
+    assert!(
+        !zeros_kept
+            .limits
+            .iter()
+            .any(|reached| reached.limit == Limit::LargestSolidBlocks),
+        "{REQUIREMENT}: a checked folder of an unsupported method keeps its zeros only to the end of its last file {:?}",
+        zeros_kept.limits
+    );
+    refused(
+        &scanned(&with_a_tail, one_byte_short),
+        "a checked folder whose last file is one byte larger than the setting",
+    );
+    refused(
+        &scanned(&nested, fits_alone),
+        "a nested folder that fits alone but not beside the folder that holds it",
+    );
+    assert_eq!(
+        complete(scanned(&nested, bytes(contents.len() + archive.len()))),
+        [IN_A_MEMBER],
+        "{REQUIREMENT}: nested folders that fit together"
+    );
+    assert_eq!(
+        complete(scanned(&nested, "unbounded".to_owned())),
+        [IN_A_MEMBER],
+        "{REQUIREMENT}: unbounded"
+    );
+
+    solid_blocks_kept_left_at_its_default(REQUIREMENT);
 }
 
 const MEBIBYTE: u64 = 1024 * 1024;

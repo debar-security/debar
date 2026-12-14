@@ -147,14 +147,14 @@ fn allowance_after<E>(memory: Option<u64>, need: u64) -> Result<u64, NoFingerpri
 }
 
 #[cfg(test)]
-mod study_pictures {
+mod test_pictures {
     use sha2::{Digest, Sha256};
 
     use crate::fingerprint_bits::fingerprint_of;
     use crate::pixel_colours::{PixelLayout, grey_row};
     use crate::shrinking::{PictureSize, ShrinkingPlan};
 
-    fn study_pattern(width: u32, height: u32) -> Vec<u8> {
+    fn test_pattern(width: u32, height: u32) -> Vec<u8> {
         let mut pixels = Vec::new();
         for y in 0..height {
             for x in 0..width {
@@ -184,7 +184,7 @@ mod study_pictures {
         pattern_sha256: &str,
         rows_arrive_in_order: bool,
     ) -> u64 {
-        let pixels = study_pattern(width, height);
+        let pixels = test_pattern(width, height);
         let digest = Sha256::digest(&pixels)
             .iter()
             .fold(String::new(), |hex, byte| hex + &format!("{byte:02x}"));
@@ -210,7 +210,7 @@ mod study_pictures {
     }
 
     #[test]
-    fn the_study_pattern_fingerprints_as_the_reference_does() {
+    fn the_test_pattern_has_the_expected_fingerprint() {
         let cases = [
             (
                 96,

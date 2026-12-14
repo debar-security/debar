@@ -29,6 +29,12 @@ pub fn write_within(
     production.write(bytes.get(..room).unwrap_or_default())
 }
 
+pub fn released_unfinished(production: Box<dyn Production>) {
+    if production.kept_whole().is_err() {
+        drop(production.finished());
+    }
+}
+
 pub trait Production {
     fn write(&mut self, bytes: &[u8]) -> Result<(), StoreError>;
 
@@ -54,6 +60,7 @@ pub enum StoreFault {
     SpillUnreadable(SpillReadError),
     BoundExceeded { kept_bound: u64 },
     ProducedWhileProducing,
+    BufferNotHeld,
 }
 
 impl fmt::Display for StoreError {
@@ -81,7 +88,8 @@ impl StoreFault {
             )
             | Self::SpillUnreadable(_)
             | Self::BoundExceeded { .. }
-            | Self::ProducedWhileProducing => None,
+            | Self::ProducedWhileProducing
+            | Self::BufferNotHeld => None,
         }
     }
 }
@@ -103,6 +111,10 @@ impl fmt::Display for StoreFault {
                 formatter,
                 "a format module began producing an object while another was being produced, a defect in Debar"
             ),
+            Self::BufferNotHeld => write!(
+                formatter,
+                "a signature program reached a buffer the scan's byte store does not hold, a defect in Debar"
+            ),
         }
     }
 }
@@ -110,6 +122,22 @@ impl fmt::Display for StoreFault {
 impl std::error::Error for StoreError {}
 
 impl std::error::Error for StoreFault {}
+
+#[cfg(test)]
+pub struct StoreInMemory;
+
+#[cfg(test)]
+impl ByteStore for StoreInMemory {
+    fn produce(&self) -> Result<Box<dyn Production>, StoreError> {
+        Ok(Box::new(ProducedInMemory::default()))
+    }
+
+    fn memory_it_can_give_back(&self) -> u64 {
+        0
+    }
+
+    fn give_back_memory(&self, _bytes: u64) {}
+}
 
 #[cfg(test)]
 #[derive(Default)]

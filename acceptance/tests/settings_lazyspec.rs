@@ -453,6 +453,61 @@ fn a_value_too_large_for_its_setting_is_refused_with_the_largest_it_takes() {
 }
 
 #[test]
+fn in_a_shared_folder_a_scanner_looks_for_a_newer_image_well_within_update_keep_replaced_images_for()
+ {
+    const REQUIREMENT: &str = "In A Shared Folder, A Scanner Looks For A Newer Image Well Within update.keep-replaced-images-for";
+    const SHARED: &str = "--image.shared-folder-written-only-by-updater=true";
+    let (code, printed, error) = refusal(&["--update.keep-replaced-images-for=0ms"], &[]);
+    assert_eq!(code, Some(4), "{REQUIREMENT}");
+    assert!(printed.is_empty(), "{REQUIREMENT}");
+    assert!(
+        error.contains("too small") && error.contains("15min"),
+        "{REQUIREMENT}: {error}"
+    );
+    assert_eq!(
+        listed(&["--update.keep-replaced-images-for=15min"], &[])
+            ["update.keep-replaced-images-for"]
+            .value,
+        "\"15min\"",
+        "{REQUIREMENT}"
+    );
+
+    for too_seldom in [
+        vec![SHARED, "--image.check-interval=unbounded"],
+        vec![
+            SHARED,
+            "--update.keep-replaced-images-for=20min",
+            "--image.check-interval=121s",
+        ],
+    ] {
+        let (code, printed, error) = refusal(&too_seldom, &[]);
+        assert_eq!(code, Some(4), "{REQUIREMENT}: {too_seldom:?}");
+        assert!(printed.is_empty(), "{REQUIREMENT}");
+        assert!(
+            error.contains("image.check-interval")
+                && error.contains("update.keep-replaced-images-for"),
+            "{REQUIREMENT}: {error}"
+        );
+    }
+    let taken = listed(
+        &[
+            SHARED,
+            "--update.keep-replaced-images-for=20min",
+            "--image.check-interval=120s",
+        ],
+        &[],
+    );
+    assert_eq!(
+        taken["image.check-interval"].value, "\"2min\"",
+        "{REQUIREMENT}"
+    );
+    assert!(
+        listed(&["--image.check-interval=unbounded"], &[]).contains_key("image.check-interval"),
+        "{REQUIREMENT}: undeclared, an unbounded image.check-interval is taken"
+    );
+}
+
+#[test]
 fn a_settings_file_larger_than_1_mib_is_refused() {
     const REQUIREMENT: &str = "A Settings File Larger Than 1 MiB Is Refused";
     const MEBIBYTE: usize = 1024 * 1024;
@@ -525,10 +580,11 @@ fn spill_mode_is_temp_file_and_memory_only_is_refused() {
 }
 
 const ONE_SPILL_STEP: u64 = 16_842_752;
-const LIMITS_NEEDING_SEVEN_STEPS: [&str; 4] = [
+const LIMITS_NEEDING_SEVEN_STEPS: [&str; 5] = [
     "--limits.scan-size=64MiB",
     "--limits.file-size=16MiB",
     "--limits.depth=4",
+    "--limits.solid-blocks-kept=0B",
     "--memory.produced-bytes=16MiB",
 ];
 
@@ -554,15 +610,15 @@ fn debar_scan_and_debar_settings_warn_when_spill_space_is_below_one_scans_worst_
         warned.contains("warning")
             && warned.contains("spill.space")
             && warned.contains("keeps 1 spill step ")
-            && warned.contains("the 7 one scan"),
+            && warned.contains("the 15 one scan"),
         "{REQUIREMENT}: {warned}"
     );
 
-    let seven_steps = format!("{}B", 7 * ONE_SPILL_STEP);
+    let worst_case_steps = format!("{}B", 15 * ONE_SPILL_STEP);
     for (spill_space, more) in [
         ("auto", &[][..]),
         ("unbounded", &[][..]),
-        (seven_steps.as_str(), &[][..]),
+        (worst_case_steps.as_str(), &[][..]),
         (
             one_step.as_str(),
             &["--memory.produced-bytes=unbounded"][..],
@@ -578,7 +634,7 @@ fn debar_scan_and_debar_settings_warn_when_spill_space_is_below_one_scans_worst_
         "--limits.scan-size=unbounded",
         "--limits.file-size=unbounded",
     ] {
-        let warned = warned_by_settings(&seven_steps, &[unbounded]);
+        let warned = warned_by_settings(&worst_case_steps, &[unbounded]);
         assert!(
             warned.contains("warning") && warned.contains("unbounded"),
             "{REQUIREMENT}: {unbounded}: {warned}"

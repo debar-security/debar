@@ -6,6 +6,7 @@ use crate::pulled::{Pull, Reading};
 use crate::seven_zip::archive_header::{
     ArchiveHeader, FirstProperty, archive_header, first_property, streams_info,
 };
+use crate::seven_zip::coder_bytes::CoderHistory;
 use crate::seven_zip::folder::Decoding;
 use crate::seven_zip::folder_bytes::{Ending, FolderBytes, FolderSource, packs_from};
 use crate::seven_zip::header_reader::{HeaderReader, Unread};
@@ -15,6 +16,8 @@ pub const SIGNATURE: &[u8] = b"7z\xbc\xaf\x27\x1c";
 pub const START_HEADER_BYTES: u64 = 32;
 pub const LARGEST_ALLOCATION: u64 = 1 << 30;
 const MAJOR_VERSION: u8 = 0;
+const START_HEADER_CHECK_AT: usize = 8;
+const START_HEADER_CHECKED_FROM: usize = 12;
 const RECOVERY_SEARCH_BYTES: u64 = 500;
 const HELD_PER_HEADER_BYTE: u64 = 16;
 const HEADER_MARKS: [[u8; 2]; 2] = [[0x17, 0x06], [0x01, 0x04]];
@@ -22,9 +25,11 @@ const HEADER_MARKS: [[u8; 2]; 2] = [[0x17, 0x06], [0x01, 0x04]];
 pub enum Opened {
     Archive(Box<Archive>),
     Nothing,
+    NoNextHeader,
     Damaged { at: u64 },
     Encrypted,
     HeaderBeyondTheDecoderLimit,
+    HeaderBeyondTheLargestAllocation { at: u64 },
 }
 
 pub struct Archive {
@@ -41,7 +46,7 @@ struct NextHeader {
 
 pub fn opened(archive: &Object<'_>, largest_history: u64) -> Result<Opened, InputError> {
     let Some(next) = next_header(archive)? else {
-        return Ok(Opened::Damaged { at: 0 });
+        return Ok(Opened::NoNextHeader);
     };
     if next.length == 0 {
         return Ok(Opened::Nothing);
@@ -53,7 +58,7 @@ pub fn opened(archive: &Object<'_>, largest_history: u64) -> Result<Opened, Inpu
         return Ok(Opened::Damaged { at: 0 });
     };
     if next.length > LARGEST_ALLOCATION {
-        return Ok(Opened::Damaged { at: header_at });
+        return Ok(Opened::HeaderBeyondTheLargestAllocation { at: header_at });
     }
     if next.length > largest_history {
         return Ok(Opened::HeaderBeyondTheDecoderLimit);
@@ -102,6 +107,38 @@ pub fn opened(archive: &Object<'_>, largest_history: u64) -> Result<Opened, Inpu
         data_start,
         header_ended_short,
     })))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartHeader {
+    Holds,
+    Zeroed,
+    Fails,
+}
+
+pub fn start_header(archive: &Object<'_>) -> Result<StartHeader, InputError> {
+    if archive.length() < START_HEADER_BYTES {
+        return Ok(StartHeader::Fails);
+    }
+    let mut start = [0u8; 32];
+    archive.read_at(0, &mut start)?;
+    let checked = start.get(START_HEADER_CHECKED_FROM..).unwrap_or_default();
+    let check = start
+        .get(START_HEADER_CHECK_AT..START_HEADER_CHECKED_FROM)
+        .and_then(|bytes| <[u8; 4]>::try_from(bytes).ok())
+        .map(u32::from_le_bytes);
+    let after_the_version = start.get(START_HEADER_CHECK_AT..).unwrap_or_default();
+    Ok(
+        if !start.starts_with(SIGNATURE) || start.get(6) != Some(&MAJOR_VERSION) {
+            StartHeader::Fails
+        } else if check == Some(crc32(checked)) {
+            StartHeader::Holds
+        } else if after_the_version.iter().all(|byte| *byte == 0) {
+            StartHeader::Zeroed
+        } else {
+            StartHeader::Fails
+        },
+    )
 }
 
 fn next_header(archive: &Object<'_>) -> Result<Option<NextHeader>, InputError> {
@@ -191,8 +228,16 @@ fn encoded_header(
         return Ok(Decoded::Refused(Opened::HeaderBeyondTheDecoderLimit));
     }
     let first_offset = streams.data_offset.wrapping_add(START_HEADER_BYTES);
-    let Some(source) = packs_from(first_offset, pack_sizes, folder.pack_streams.len())
-        .and_then(|packs| FolderSource::of(&decoding, folder, &packs, largest_history))
+    let Some(source) =
+        packs_from(first_offset, pack_sizes, folder.pack_streams.len()).and_then(|packs| {
+            FolderSource::of(
+                &decoding,
+                folder,
+                &packs,
+                largest_history,
+                CoderHistory::HeldInMemory,
+            )
+        })
     else {
         return Ok(damaged);
     };

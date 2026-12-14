@@ -27,6 +27,7 @@ pub const DEFAULT_MOST_PRODUCED_BYTES_HELD: u64 = 16 * MEBIBYTE;
 pub const DEFAULT_MOST_SIGNATURE_TRUST_MEMORY: u64 = 256 * 1024;
 pub const DEFAULT_LARGEST_DECODER_HISTORY: u64 = 64 * MEBIBYTE;
 pub const LARGEST_DECODER_HISTORY_TAKEN: u64 = 1024 * MEBIBYTE;
+pub const DEFAULT_LARGEST_SOLID_BLOCKS: u64 = 2 * 1024 * MEBIBYTE;
 pub const DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS: u64 = 100_000;
 pub const DEFAULT_READS_OF_EACH_COUNTED_BYTE: u64 = 8;
 pub const DEFAULT_MOST_EXTRA_BYTES_HELD: u64 = 4 * MEBIBYTE;
@@ -35,6 +36,7 @@ pub const DEFAULT_MOST_EXTRA_FILES: u64 = DEFAULT_MOST_FILES;
 pub const DEFAULT_LONGEST_ADDED_SCAN: ScanTime = DEFAULT_LONGEST_SCAN;
 pub const DEFAULT_MOST_PROGRAM_WORK: u64 = 4_400_000_000;
 pub const DEFAULT_LARGEST_PROGRAM_STATE: u64 = MEBIBYTE;
+pub const DEFAULT_MOST_PROGRAM_BUFFER_BYTES: u64 = 128 * MEBIBYTE;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DeepestLevel(u32);
@@ -193,6 +195,7 @@ pub struct Limits {
     pub most_signature_trust_memory: Option<u64>,
     pub spill_space: SpillSpace,
     pub largest_decoder_history: u64,
+    pub largest_solid_blocks: Option<u64>,
     pub most_uncounted_module_outputs: u64,
     pub reads_of_each_counted_byte: u64,
     pub largest_vba_module: Option<u64>,
@@ -202,6 +205,7 @@ pub struct Limits {
     pub deepest_rtf_object_data: u64,
     pub most_program_work: Option<u64>,
     pub largest_program_state: Option<u64>,
+    pub most_program_buffer_bytes: u64,
     pub largest_picture: Option<u64>,
     pub matching: MatchingBounds,
 }
@@ -241,6 +245,7 @@ impl Default for Limits {
             most_signature_trust_memory: Some(DEFAULT_MOST_SIGNATURE_TRUST_MEMORY),
             spill_space: SpillSpace::OneScansWorstCase,
             largest_decoder_history: DEFAULT_LARGEST_DECODER_HISTORY,
+            largest_solid_blocks: Some(DEFAULT_LARGEST_SOLID_BLOCKS),
             most_uncounted_module_outputs: DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS,
             reads_of_each_counted_byte: DEFAULT_READS_OF_EACH_COUNTED_BYTE,
             largest_vba_module: Some(DEFAULT_LARGEST_VBA_MODULE),
@@ -250,6 +255,7 @@ impl Default for Limits {
             deepest_rtf_object_data: DEFAULT_DEEPEST_RTF_OBJECT_DATA,
             most_program_work: Some(DEFAULT_MOST_PROGRAM_WORK),
             largest_program_state: Some(DEFAULT_LARGEST_PROGRAM_STATE),
+            most_program_buffer_bytes: DEFAULT_MOST_PROGRAM_BUFFER_BYTES,
             largest_picture: Some(DEFAULT_LARGEST_PICTURE),
             matching: MatchingBounds::default(),
         }
@@ -312,6 +318,8 @@ impl<'s> ScanSettings<'s> {
             most_held: self.limits.most_produced_bytes_held,
             kept_bound: self.kept_bound(),
             refused_past: self.extent_the_spill_space_keeps(),
+            most_buffer_bytes: Some(self.limits.most_program_buffer_bytes),
+            largest_buffer: self.limits.largest_file,
             pages_kept_open: self.limits.read_ahead.pages(),
             most_chunks_spilled: self.chunks_the_spill_space_keeps(),
         }
@@ -394,10 +402,15 @@ impl<'s> ScanSettings<'s> {
             .checked_add(1)?;
         let views = views_alive_at_once.checked_mul(limits.largest_file?)?;
         let written_past_limits = levels.checked_mul(LARGEST_WRITE_PAST_A_LIMIT)?;
+        let program_buffers = limits
+            .most_program_buffer_bytes
+            .checked_next_multiple_of(CHUNK_LENGTH)?;
         limits
             .largest_scan?
             .checked_add(views)?
-            .checked_add(written_past_limits)
+            .checked_add(program_buffers)?
+            .checked_add(written_past_limits)?
+            .checked_add(limits.largest_solid_blocks?)
     }
 
     pub(crate) fn hashes(&self) -> HashSettings<'s> {

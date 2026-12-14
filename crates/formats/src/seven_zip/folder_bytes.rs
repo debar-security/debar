@@ -1,9 +1,10 @@
 use debar_platform::input::InputError;
 
+use crate::byte_store::Production;
 use crate::object::Object;
 use crate::pulled::{Pull, Reading};
-use crate::seven_zip::coder_bytes::{CoderBytes, CoderSource};
-use crate::seven_zip::folder::{Decoding, Folder, FourStreamPlan, Plan};
+use crate::seven_zip::coder_bytes::{CoderBytes, CoderHistory, CoderSource};
+use crate::seven_zip::folder::{Decoding, Folder, FourStreamPlan};
 use crate::seven_zip::four_streams::{FourStreamBytes, FourStreamSource, SubStream};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,30 +51,23 @@ impl FolderSource {
         folder: &Folder,
         packs: &[PackedStream],
         largest_history: u64,
+        history: CoderHistory,
     ) -> Option<Self> {
         let length = folder.unpack_size();
         match decoding {
-            Decoding::Decoded(plan) => Self::one_coder(*plan, packs, length, largest_history),
+            Decoding::Decoded(plan) => Some(Self::OneCoder(CoderSource {
+                main: Some(plan.main),
+                branches: plan.branches,
+                packed: *packs.first()?,
+                length,
+                largest_history,
+                history,
+            })),
             Decoding::DecodedInFourStreams(plan) => {
                 Self::four_streams(*plan, folder, packs, largest_history)
             }
             Decoding::Fails | Decoding::Encrypted => Some(Self::failing(length)),
         }
-    }
-
-    fn one_coder(
-        plan: Plan,
-        packs: &[PackedStream],
-        length: u64,
-        largest_history: u64,
-    ) -> Option<Self> {
-        Some(Self::OneCoder(CoderSource {
-            main: Some(plan.main),
-            branches: plan.branches,
-            packed: *packs.first()?,
-            length,
-            largest_history,
-        }))
     }
 
     fn four_streams(
@@ -120,6 +114,7 @@ impl FolderSource {
             },
             length,
             largest_history: 0,
+            history: CoderHistory::HeldInMemory,
         })
     }
 
@@ -131,6 +126,16 @@ impl FolderSource {
                 ..
             })
         )
+    }
+
+    pub const fn held_in_memory(self) -> Self {
+        match self {
+            Self::OneCoder(source) => Self::OneCoder(CoderSource {
+                history: CoderHistory::HeldInMemory,
+                ..source
+            }),
+            Self::FourStreams(_) => self,
+        }
     }
 
     pub const fn unfiltered(self) -> Self {
@@ -185,6 +190,19 @@ impl<'o> FolderBytes<'o> {
         match self {
             Self::OneCoder(bytes) => bytes.only_zeros_left(),
             Self::FourStreams(bytes) => bytes.only_zeros_left(),
+        }
+    }
+}
+
+impl FolderBytes<'_> {
+    pub fn pull_reading_back(
+        &mut self,
+        into: &mut Vec<u8>,
+        kept: &dyn Production,
+    ) -> Result<bool, InputError> {
+        match self {
+            Self::OneCoder(bytes) => bytes.pull_reading_back(into, Some(kept)),
+            Self::FourStreams(bytes) => bytes.pull(into),
         }
     }
 }

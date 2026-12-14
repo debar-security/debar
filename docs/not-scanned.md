@@ -59,6 +59,13 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: A window is held whole, so that every back-reference reads what the scanner whose signatures Debar supports reads; one larger than the setting allows would exceed the memory a scan is promised, so it fails loudly instead. The default fits the default dictionaries of the RAR 5 writers (4 MiB, and 32 MiB in the later ones). An archive made with a larger dictionary needs `memory.decoder` raised to at least its window, its declared dictionary held to at least 256 KiB and at most 1 GiB; then it is decoded. A solid file whose window is larger than the one held holds both while the window grows, so its archive needs the two together: 12 MiB to grow from 4 MiB to 8 MiB. A smaller window declared between them does not shrink the one held, so solid files declaring 8 MiB, then 4 MiB, then 16 MiB need 24 MiB.
 - **Status**: Not planned. The owner kept the 64 MiB default on 2026-12-10; a setting decides it.
 
+## Content past damage Debar cannot read through
+
+- **What**: The rest of an object whose structure is damaged where Debar reads it: a 7z header that fails its check, a gzip, bzip2 or xz stream cut short or failing its check, a tar header lacking its magic, an OLE2 header Debar refuses, a damaged compressed Flash stream, a Mach-O universal binary's damaged slice table, a certificate list damaged where a certificate should start, and a loop in an OLE2 directory.
+- **What Debar does instead**: What was read before the damage is scanned as each format's specification states, and the object's own bytes are matched. A 7z signature found inside another file whose start header fails its check is not an archive, unless its next header lies within the file and is too large to read, which names `decoder`; zero bytes after a gzip file's last whole member are padding; neither is damage. Damage a module handles on its own without reporting it, such as a damaged VBA `dir` stream or a ZIP member cut short or failing to inflate, is not named yet ([#95](https://github.com/debar-security/debar/issues/95)). For reported damage, the scan names `damaged-structure` among the limits reached, so with nothing detected the file is reported not wholly scanned (`specs/scan-results.lazyspec.md`, "A File Whose Structure Is Damaged Where Debar Reads It Is Incomplete, Naming Damaged Structure").
+- **Why**: Past the damage there is no structure to follow, and guessing one would hand signatures objects the scanner whose signatures Debar supports never builds (Constitution §2).
+- **Status**: Not planned. Decided 2026-12-13.
+
 ## PNG pictures whose decoder needs more than memory.picture leaves
 
 - **What**: A PNG picture whose decoder's own allocations, such as an inflated colour profile or text chunks, would exceed what `memory.picture` leaves after Debar's own working rows. The decoder is given half of what remains, never more than the reference's 512 MiB bound; this is reached only near a profile or text chunks of 1 GiB or more under the 2 GiB default.
@@ -207,24 +214,17 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: Not built yet. Roadmap piece 6 (format modules).
 - **Status**: Not yet. Roadmap piece 6.
 
-## `data:` URIs in web pages
+## Images in a web page's style
 
-- **What**: The content of a `data:` URI in a web page.
-- **What Debar does instead**: The page is matched as Debar's views of it (the page, without comments, without tags, and its normalised scripts); the URI's content is not decoded and matched as an object of its own. An otherwise complete scan with nothing detected reports the file nothing found, not not wholly scanned: open work, [#323](https://github.com/debar-security/debar/issues/323).
-- **Why**: Not built yet. Roadmap piece 6 lists it.
-- **Status**: Not yet. Roadmap piece 6.
+- **What**: A base64 image in a `url(data:…)` inside a web page's `<style>`. A `data:` URI starting a tag's argument value is matched as an object of its own (`specs/web-pages.lazyspec.md`, "A Data URI In A Web Page Is Matched As An Object Of Its Own").
+- **What Debar does instead**: The style is matched as part of the page's views; its images are not decoded. A page whose `<style>` holds `data:` is reported not wholly scanned, naming `web-page-style-data-uri` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
+- **Why**: Not built yet. [#521](https://github.com/debar-security/debar/issues/521) builds it.
+- **Status**: Not yet. [#521](https://github.com/debar-security/debar/issues/521).
 
 ## UTF-16 web pages
 
 - **What**: Web pages encoded as UTF-16.
 - **What Debar does instead**: The page is matched as its own bytes; Debar does not decode it to text, so no view is made from what the page says. With nothing detected, the file is reported not wholly scanned, naming `utf-16-web-page` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
-- **Why**: Not built yet. Roadmap piece 6 lists it.
-- **Status**: Not yet. Roadmap piece 6.
-
-## Mail bounces found by typing lines
-
-- **What**: A bounced message inside a mail's body that is found by typing the body's lines, not by the message's encoding line.
-- **What Debar does instead**: The body is matched as the part of the message it is; the bounced message is not found and scanned as an object of its own. An otherwise complete scan with nothing detected reports the file nothing found, not not wholly scanned: open work, [#324](https://github.com/debar-security/debar/issues/324).
 - **Why**: Not built yet. Roadmap piece 6 lists it.
 - **Status**: Not yet. Roadmap piece 6.
 
