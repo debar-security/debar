@@ -1,0 +1,107 @@
+#![forbid(unsafe_code)]
+
+use debar_formats::{
+    ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA, DecoderHistoryHeld, FormatModule, Limit,
+    ModuleContext, ModuleError, Object, ProducedBytesHeld, Reached, Room, SEVEN_ZIP_ARCHIVES,
+};
+use debar_image::ObjectKind;
+use debar_matching::WorkMeter;
+
+const SIGNATURE_AND_VERSION: &[u8] = b"7z\xbc\xaf\x27\x1c\x00\x04";
+const START_HEADER_AFTER_THE_VERSION_BYTES: usize = 24;
+const LARGEST_DECODER_HISTORY: u64 = 16;
+const HEADER_MARK: [u8; 2] = [0x01, 0x04];
+const HEADER_AFTER_ITS_MARK_BYTES: usize = 40;
+const UNBOUNDED: Room = Room {
+    scan_time_spent: false,
+    largest_file: None,
+    scan_bytes_left: None,
+    files_left: None,
+};
+
+fn context(held: &ProducedBytesHeld) -> ModuleContext<'_> {
+    ModuleContext::new(
+        ContextOfTheObject {
+            room: UNBOUNDED,
+            room_to_produce: u64::MAX,
+            most_files: None,
+            deepest_level: 16,
+            most_decoded_script_bytes: None,
+            largest_page_normalised: None,
+            largest_page_without_tags: None,
+            largest_text_normalised: None,
+            largest_vba_module: None,
+            deepest_rtf_object_data: DEFAULT_DEEPEST_RTF_OBJECT_DATA,
+            largest_decoder_history: LARGEST_DECODER_HISTORY,
+            found_inside_another: true,
+            facts_wanted: false,
+            records_wanted: false,
+            current_kind: ObjectKind::SevenZip,
+            text_normalised_in_pieces_of: None,
+        },
+        None,
+        WorkMeter::unlimited(),
+        held,
+        &DecoderHistoryHeld::default(),
+    )
+}
+
+fn limits_reached_opening(archive: Vec<u8>) -> Result<Vec<Reached>, ModuleError> {
+    let held = ProducedBytesHeld::default();
+    let mut opening = context(&held);
+    let mut entries =
+        SEVEN_ZIP_ARCHIVES.open(Object::held(archive, WorkMeter::unlimited()), &mut opening)?;
+    let mut reached = opening.into_refusals();
+    loop {
+        let mut reading = context(&held);
+        let output = entries.next(&mut reading);
+        reached.extend(reading.into_refusals());
+        if output?.is_none() {
+            return Ok(reached);
+        }
+    }
+}
+
+#[test]
+fn a_zeroed_start_header_whose_header_recovered_from_the_end_is_past_the_decoder_history_names_the_decoder_limit()
+-> Result<(), ModuleError> {
+    let mut archive = SIGNATURE_AND_VERSION.to_vec();
+    archive.resize(
+        archive
+            .len()
+            .saturating_add(START_HEADER_AFTER_THE_VERSION_BYTES),
+        0,
+    );
+    archive.extend_from_slice(&HEADER_MARK);
+    archive.resize(
+        archive.len().saturating_add(HEADER_AFTER_ITS_MARK_BYTES),
+        0xaa,
+    );
+
+    let reached = limits_reached_opening(archive)?;
+
+    assert_eq!(reached, [Reached::Silently(Limit::LargestDecoderHistory)]);
+    Ok(())
+}
+
+#[test]
+fn a_start_header_failing_its_check_before_a_next_header_past_the_decoder_history_names_nothing()
+-> Result<(), ModuleError> {
+    let next_header_length = LARGEST_DECODER_HISTORY.saturating_add(1);
+    let mut archive = SIGNATURE_AND_VERSION.to_vec();
+    archive.extend_from_slice(&[0xff; 4]);
+    archive.extend_from_slice(&0u64.to_le_bytes());
+    archive.extend_from_slice(&next_header_length.to_le_bytes());
+    archive.extend_from_slice(&[0u8; 4]);
+    archive.resize(
+        archive
+            .len()
+            .saturating_add(usize::try_from(next_header_length).unwrap_or(0)),
+        0xaa,
+    );
+
+    let reached = limits_reached_opening(archive)?;
+
+    assert_eq!(reached, []);
+    Ok(())
+}
