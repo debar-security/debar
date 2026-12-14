@@ -8,7 +8,7 @@
   "x86_64": {
     "instructions": 308736602,
     "calls": 490436105,
-    "object-bytes": 310236382,
+    "object-bytes": 310624336,
     "search": 209400012
   }
 }
