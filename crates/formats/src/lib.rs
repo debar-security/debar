@@ -39,6 +39,7 @@ mod mbr_partition_table;
 mod module;
 mod object;
 mod ole2;
+mod packed_executables;
 mod pdf;
 mod picture_fingerprint;
 mod plain_text;
@@ -52,6 +53,7 @@ mod seven_zip;
 mod signature_program;
 mod solid_blocks;
 mod tar;
+mod upack_packed_executables;
 mod upx_packed_executables;
 mod windows_executable_sections;
 mod windows_executable_signatures;
@@ -63,7 +65,8 @@ pub use authenticode::HELD_CERTIFICATE_BYTES;
 pub use byte_store::{ByteStore, Production, StoreError, StoreFault};
 pub use context::{
     ContentBeingScanned, ContextOfTheObject, LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext,
-    PartOutcome, SignatureTrust, UnprovedExtraContent, WorkBeyondTheReference,
+    PartOutcome, SignatureTrust, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent,
+    WorkBeyondTheReference,
 };
 pub use debar_image_decoding::PictureFormat;
 pub use decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
@@ -105,6 +108,7 @@ pub use gzip::{GZIP_FILES, GzipFiles};
 pub use html::{HTML_PAGES, HtmlPages};
 pub use mach_o_universal::{MACH_O_UNIVERSAL_BINARIES, MachOUniversalBinaries};
 pub use ole2::{OLE2_DOCUMENTS, Ole2Documents};
+pub use packed_executables::{PACKED_EXECUTABLES, PackedExecutables};
 pub use pdf::{PDF_DOCUMENTS, PdfDocuments};
 pub use plain_text::{PLAIN_TEXT, PlainText, SCRIPT_TEXT, ScriptText};
 pub use program_buffers::{
@@ -120,7 +124,6 @@ pub use signature_program::{
 };
 pub use solid_blocks::SolidBlocksKept;
 pub use tar::{TAR_ARCHIVES, TarArchives};
-pub use upx_packed_executables::{UPX_PACKED_EXECUTABLES, UpxPackedExecutables};
 pub use windows_executable_sections::{WINDOWS_EXECUTABLE_SECTIONS, WindowsExecutableSections};
 pub use windows_executable_signatures::{
     WINDOWS_EXECUTABLE_SIGNATURES, WindowsExecutableSignatures,
@@ -149,5 +152,5 @@ pub const BUILT_IN_MODULES: &[&dyn FormatModule] = &[
     &SCRIPT_TEXT,
     &WINDOWS_EXECUTABLE_SECTIONS,
     &WINDOWS_EXECUTABLE_SIGNATURES,
-    &UPX_PACKED_EXECUTABLES,
+    &PACKED_EXECUTABLES,
 ];

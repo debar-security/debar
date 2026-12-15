@@ -2,6 +2,7 @@ use debar_image::FoundBy;
 use debar_matching::WorkMeter;
 
 use crate::limits::Limit;
+use crate::packed_executables::working_image::WorkingImage;
 use crate::upx_packed_executables::image_fields::u32_at;
 use crate::upx_packed_executables::lzma_streams::{
     LZMA_IMPORT_POINTER_PLACES, LzmaDecoding, LzmaStub, LzmaStubForm, lzma_decoded, lzma_skew,
@@ -9,7 +10,6 @@ use crate::upx_packed_executables::lzma_streams::{
 };
 use crate::upx_packed_executables::nrv_streams::{EVERY_NRV_STREAM, NrvStream, decoded_length};
 use crate::upx_packed_executables::rebuilt_image::{Decoded, UnpackedImage, rebuilt};
-use crate::upx_packed_executables::working_image::WorkingImage;
 
 pub const ENTRY_CODE_BYTES: usize = 168;
 

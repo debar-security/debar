@@ -1,10 +1,7 @@
 use debar_formats::{
     AfterTheEntry, ByteStore, ChargedRoom, ContainerEntry, ContentBeingScanned, ContextOfTheObject,
     DecoderHistoryHeld, ExecutableFacts, ExtentFound, Fact, FormatModule, HeaderCheck, Limit,
-    ModuleContext, ModuleError, ModuleOutput, Object, ObjectWindow, Part, PartBytes, PartOutcome,
-    PartRole, PartSource, PictureFingerprint, ProducedBytesHeld, ProgramBounds, ProgramHost,
-    ProgramLimit, Reached, Regenerable, RunEnd, RunFailure, ScanTimeCharge, SignatureTrust,
-    SignatureTrustMemory, SolidBlocksKept, Stage, StoreError, TrustJudged, TrustJudgement,
+    ModuleContext, ModuleError, ModuleOutput, Object, ObjectWindow, Part, PartBytes, PartOutcome, PartRole, PartSource, PictureFingerprint, ProducedBytesHeld, ProgramBounds, ProgramHost, ProgramLimit, Reached, Regenerable, RunEnd, RunFailure, ScanTimeCharge, SignatureTrust, SignatureTrustMemory, SolidBlocksKept, Stage, StoreError, TrustJudged, TrustJudgement, Unpacker, UnpackersSwitchedOn,
     UnprovedExtraContent, WhyNoFingerprint, executable_icons, fingerprint_picture,
     holds_an_mbr_partition_table, program_executable_facts, recognised_picture,
     run_program_charged, starts_with_an_arj_main_header,
@@ -1638,7 +1635,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             })
             .keeping_solid_blocks_within(self.solid_blocks_kept)
             .watching_the_room_of(room)
-            .typing_by(self.image.type_magic()?);
+            .typing_by(self.image.type_magic()?)
+            .unpacking_with(self.unpackers_switched_on()?);
         if let Some(trust) = trust {
             context.judging_trust_with(Rc::clone(trust));
         }
@@ -2127,6 +2125,22 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             self.record_left_unscanned(left);
         }
         Ok(())
+    }
+
+    fn unpackers_switched_on(&self) -> Result<UnpackersSwitchedOn, ScanFailure> {
+        if self.current().kind != Some(ObjectKind::WindowsExecutable) {
+            return Ok(UnpackersSwitchedOn::EVERY_ONE);
+        }
+        let mut switched_on = UnpackersSwitchedOn::EVERY_ONE;
+        for (unpacker, feature) in [
+            (Unpacker::Upx, EngineFeature::UnpackUpx),
+            (Unpacker::Upack, EngineFeature::UnpackUpack),
+            (Unpacker::Fsg, EngineFeature::UnpackFsg),
+            (Unpacker::Mew, EngineFeature::UnpackMew),
+        ] {
+            switched_on = switched_on.with(unpacker, self.feature_switched_on(feature)?);
+        }
+        Ok(switched_on)
     }
 
     fn feature_switched_on(&self, needed: EngineFeature) -> Result<bool, ScanFailure> {

@@ -35,7 +35,7 @@ pub struct AllowedBytes {
 }
 
 pub const MAY_HOLD_THE_REFERENCE_SCANNERS_OWN_BYTES: [AllowedBytes; 2] = [AllowedBytes {
-    path: "crates/formats/src/upx_packed_executables/fixed_headers.rs",
+    path: "crates/formats/src/packed_executables/fixed_dos_header.rs",
     bytes: br"This file was created by ClamAV for internal use and should not be run.\r\nClamAV - A GPL virus scanner - http://www.clamav.net\r\n$",
 }, AllowedBytes {
     path: "acceptance/src/database_container.rs",
