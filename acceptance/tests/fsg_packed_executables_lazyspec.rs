@@ -7,6 +7,9 @@
 
 #[path = "builders/fsg_packed.rs"]
 mod fsg_packed;
+#[allow(dead_code)]
+#[path = "builders/upx_packed.rs"]
+mod upx_packed;
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -22,6 +25,7 @@ use fsg_packed::{
     Fsg20, Fsg131, Fsg133, IMAGE_BASE, MARKER, Token, encoded, far_matches, literal_stream,
     marked_text, parts, stream, support_two_bytes_before_the_second_section,
 };
+use upx_packed::{Decompressor, NrvStream, UpxPacked, nrv_compressed};
 
 const FILE_TYPES: &str = "0:0:4d5a:DOS executable:CL_TYPE_ANY:CL_TYPE_MSEXE\n";
 const IN_THE_UNPACKED_IMAGE: &str = "Test.InTheUnpackedImage";
@@ -546,6 +550,8 @@ fn an_fsg_packed_executable_that_does_not_unpack_is_scanned_as_its_packed_bytes_
         );
     }
 
+    its_unpacking_ends_before_upx(REQUIREMENT);
+
     let (directory, compiled) = databases("fsg-switched-off", &[], Some(FSG_UNPACKING_OFF));
     let input = directory.join("input");
     for (case, contents) in every_form() {
@@ -558,8 +564,6 @@ fn an_fsg_packed_executable_that_does_not_unpack_is_scanned_as_its_packed_bytes_
         );
     }
 }
-
-const SECOND_SECTION_AT: usize = 0x400;
 
 fn decoder_held_to(image: &Path, input: &Path, bytes: usize) -> Value {
     matched_content_ending(image, input, &[&format!("--memory.decoder={bytes}B")])
@@ -575,6 +579,65 @@ fn second_held_too() -> Vec<u8> {
         packed.stream = literal_stream(&payload);
         packed.first_memory = 0x3000;
     })
+}
+
+const HEADERS_BYTES: usize = 0x400;
+const UPX_ROOM_IN_MEMORY: u32 = 0x1000;
+
+fn upx_packed_behind_fsg_entry_bytes() -> Vec<u8> {
+    let mut state = 0x2545_f491_u32;
+    let mut plain: Vec<u8> = (0..0xc00)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state.to_le_bytes()[0]
+        })
+        .collect();
+    plain.extend_from_slice(MARKER);
+    let packed = nrv_compressed(NrvStream::TwoB, &plain);
+    let entry_at = HEADERS_BYTES + packed.len().next_multiple_of(16);
+    let mut file = UpxPacked {
+        packed,
+        decompressor: Decompressor::Named(NrvStream::TwoB),
+        room_in_memory: UPX_ROOM_IN_MEMORY,
+        packed_room_in_memory: None,
+        wide: false,
+        bytes_after_the_entry_point: None,
+        skew: 0,
+        import_pointer: None,
+        packed_address: None,
+        file_alignment: None,
+        packed_bytes_in_the_file: None,
+        entry_point_address: None,
+        image_base: None,
+    }
+    .bytes();
+    file[entry_at..entry_at + 2].copy_from_slice(&[0x87, 0x25]);
+    file
+}
+
+fn its_unpacking_ends_before_upx(requirement: &str) {
+    let contents = upx_packed_behind_fsg_entry_bytes();
+    let second_section_bytes = contents.len() - HEADERS_BYTES;
+    assert!(
+        second_section_bytes >= usize::try_from(UPX_ROOM_IN_MEMORY).unwrap(),
+        "{requirement}: the first section's room is no larger than the second's bytes"
+    );
+    let (directory, compiled) = databases("fsg-ends-before-upx-off", &[], Some(FSG_UNPACKING_OFF));
+    let found = objects(&directory, &compiled.image, &contents, &[]);
+    assert_eq!(
+        detections(&the_unpacked_image(requirement, "UPX alone", &found)),
+        [REPORTED_IN_THE_UNPACKED_IMAGE],
+        "{requirement}: with FSG unpacking off, UPX unpacks the file"
+    );
+    let (directory, compiled) = databases("fsg-ends-before-upx", &[], None);
+    let found = objects(&directory, &compiled.image, &contents, &[]);
+    assert_eq!(
+        (found.len(), &found[0]["limits"]),
+        (1, &json!(["damaged-structure"])),
+        "{requirement}: FSG refuses its sizes and UPX is not tried: {found:?}"
+    );
 }
 
 const LONG_RUN: u32 = 0x1e0_0000;
@@ -641,7 +704,7 @@ fn an_fsg_packed_executable_past_a_limit_is_not_unpacked_and_names_the_limit() {
     let input = directory.join("input");
     let held = second_held_too();
     write_file(&input, &held).unwrap();
-    let (room, second_bytes) = (0x3000, held.len() - SECOND_SECTION_AT);
+    let (room, second_bytes) = (0x3000, held.len() - HEADERS_BYTES);
     assert_eq!(
         decoder_held_to(&compiled.image, &input, room + second_bytes - 1)["limits"],
         json!(["LargestDecoderHistory"]),
