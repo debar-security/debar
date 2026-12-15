@@ -195,8 +195,8 @@ impl<'o> Entries<'o> {
                     walking.broken_while_opening |=
                         walk.position == 0 && refusal == Refusal::Broken;
                 }
-                self.settle_the_comment(context)?;
                 self.not_scanned(NotScanned::Damaged, context);
+                self.settle_the_comment(context)?;
                 self.finish();
                 return Ok(());
             }
@@ -393,6 +393,9 @@ impl<'o> Entries<'o> {
             }
             Content::Compressed(Decoder::NothingDecoded)
             | Content::Refused(Decoder::NothingDecoded) => {
+                if broken_while_opening || comment.refused_by_its_header {
+                    self.not_scanned(NotScanned::Damaged, context);
+                }
                 self.not_scanned(NotScanned::UndecodedCompression, context);
                 return Ok(());
             }
@@ -613,6 +616,9 @@ impl<'o> Entries<'o> {
             .admit_a_declared_size(file.data.declared_size)
             .is_err()
         {
+            if file.encrypted() && file.entry == EntryKind::File {
+                context.reached_silently(Limit::Encrypted);
+            }
             return Ok(walk_ends_or(EntryOutcome::NotScanned(
                 NotScanned::RefusedByALimit,
             )));
