@@ -1,3 +1,4 @@
+use debar_image::FoundBy;
 use debar_platform::input::ObjectBytes;
 
 use crate::module::ModuleError;
@@ -5,7 +6,7 @@ use crate::object::Object;
 use crate::rar::headers::{
     Block, BlockKind, CommentCheck, CommentData, Content, Decoder, Encryption, EntryData,
     EntryKind, FieldsHeld, FileHeader, LARGEST_COMMENT_READ, MainHeader, Obscured, Rar5Compression,
-    Read, Refusal, ServiceData, service_block_named,
+    Rar5Distances, Read, Refusal, ServiceData, service_block_named,
 };
 use crate::rar::names::{LONGEST_NAME_FIELD, Rar5Host, rar5_name};
 use crate::rar::present::bytes_present;
@@ -53,6 +54,11 @@ const METHOD_SHIFT: u32 = 7;
 const METHOD_BITS: u64 = 0x07;
 const RAR5_COMPRESSION: u64 = 0;
 const RAR7_COMPRESSION: u64 = 1;
+const RAR7_DICTIONARY_BITS: u64 = 0x1f;
+const DICTIONARY_FRACTION_SHIFT: u32 = 15;
+const DICTIONARY_FRACTION_BITS: u64 = 0x1f;
+const DICTIONARY_FRACTIONS: u64 = 32;
+const RAR5_ALGORITHM: u64 = 0x10_0000;
 const LAST_SERVICE_METHOD: u64 = 5;
 
 const COMMENT_NAME: &[u8] = b"CMT";
@@ -294,7 +300,7 @@ fn parsed(block: &[u8], extent: BlockExtent) -> Option<Parsed> {
                         .crc
                         .map_or(CommentCheck::Unchecked, CommentCheck::Crc32),
                     refused_by_its_header: entry.method > LAST_SERVICE_METHOD
-                        || entry.version != RAR5_COMPRESSION
+                        || !matches!(entry.version, RAR5_COMPRESSION | RAR7_COMPRESSION)
                         || entry.header.data.size_passed() > LARGEST_COMMENT_READ,
                     opens_no_window: entry.header.entry == EntryKind::Directory
                         && entry.method <= LAST_SERVICE_METHOD
@@ -388,7 +394,7 @@ fn file_fields<'h>(
                 at: data_at,
                 packed_size: data_size,
                 declared_size: (file_flags & SIZE_UNKNOWN == 0).then_some(unpacked_size),
-                content: content_of(version, method, window_of(compression)),
+                content: content_of(version, method, compression),
             },
             encryption: records.encryption,
             entry,
@@ -404,23 +410,41 @@ fn file_fields<'h>(
     }
 }
 
-fn content_of(version: u64, method: u64, window: Rar5Compression) -> Content {
+fn content_of(version: u64, method: u64, compression: u64) -> Content {
     if method == 0 {
-        Content::Stored
-    } else if version == RAR5_COMPRESSION {
-        Content::Compressed(Decoder::Rar50(window))
-    } else if version == RAR7_COMPRESSION {
-        Content::Compressed(Decoder::Rar70)
-    } else {
-        Content::Refused
+        return Content::Stored;
+    }
+    match version {
+        RAR5_COMPRESSION => Content::Compressed(Decoder::Rar5(rar5_compression_of(compression))),
+        RAR7_COMPRESSION => Content::Refused(Decoder::Rar5(rar7_compression_of(compression))),
+        _ => Content::Refused(Decoder::NothingDecoded),
     }
 }
 
-fn window_of(compression: u64) -> Rar5Compression {
+fn rar5_compression_of(compression: u64) -> Rar5Compression {
     let shift = u32::try_from((compression >> DICTIONARY_SHIFT) & DICTIONARY_BITS).unwrap_or(0);
     Rar5Compression {
         dictionary: SMALLEST_DICTIONARY.checked_shl(shift).unwrap_or(u64::MAX),
         solid: compression & SOLID != 0,
+        distances: Rar5Distances::Base,
+        decoded_by: FoundBy::TheReference,
+    }
+}
+
+fn rar7_compression_of(compression: u64) -> Rar5Compression {
+    let shift =
+        u32::try_from((compression >> DICTIONARY_SHIFT) & RAR7_DICTIONARY_BITS).unwrap_or(0);
+    let whole = SMALLEST_DICTIONARY.checked_shl(shift).unwrap_or(u64::MAX);
+    let fraction = (compression >> DICTIONARY_FRACTION_SHIFT) & DICTIONARY_FRACTION_BITS;
+    Rar5Compression {
+        dictionary: whole.saturating_add((whole / DICTIONARY_FRACTIONS).saturating_mul(fraction)),
+        solid: compression & SOLID != 0,
+        distances: if compression & RAR5_ALGORITHM != 0 {
+            Rar5Distances::Base
+        } else {
+            Rar5Distances::Extended
+        },
+        decoded_by: FoundBy::DebarAlone,
     }
 }
 
@@ -512,6 +536,42 @@ mod tests {
     use debar_matching::WorkMeter;
 
     use super::*;
+
+    #[test]
+    fn rar_7s_algorithm_is_decoded_by_debar_alone_with_its_dictionary_fraction_and_distances() {
+        let rar7 = |compression: u64| match content_of(RAR7_COMPRESSION, 1, compression) {
+            Content::Refused(Decoder::Rar5(compression)) => compression,
+            other => panic!("RAR 7's algorithm is refused by the reference: {other:?}"),
+        };
+        let one_mebibyte_and_seven_thirty_seconds = rar7((3 << 10) | (7 << 15));
+        assert_eq!(
+            one_mebibyte_and_seven_thirty_seconds.dictionary,
+            (1 << 20) + (1 << 15) * 7
+        );
+        assert_eq!(
+            one_mebibyte_and_seven_thirty_seconds.distances,
+            Rar5Distances::Extended
+        );
+        assert_eq!(
+            one_mebibyte_and_seven_thirty_seconds.decoded_by,
+            FoundBy::DebarAlone
+        );
+        assert_eq!(rar7(20 << 10).dictionary, (128 * 1024) << 20);
+        assert_eq!(rar7(RAR5_ALGORITHM).distances, Rar5Distances::Base);
+        assert_eq!(
+            content_of(RAR5_COMPRESSION, 1, 20 << 10),
+            Content::Compressed(Decoder::Rar5(Rar5Compression {
+                dictionary: (128 * 1024) << 4,
+                solid: false,
+                distances: Rar5Distances::Base,
+                decoded_by: FoundBy::TheReference,
+            }))
+        );
+        assert_eq!(
+            content_of(2, 1, 0),
+            Content::Refused(Decoder::NothingDecoded)
+        );
+    }
 
     fn block(header: &[u8]) -> Vec<u8> {
         let mut sized = vec![u8::try_from(header.len()).unwrap()];

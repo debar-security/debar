@@ -1,6 +1,7 @@
 use debar_platform::input::InputError;
 
 use crate::object::Object;
+use crate::rar::headers::Rar5Distances;
 use crate::rar::rar_bits::{PEEKED_BITS, PackedBits};
 use crate::rar::rar_codes::RarCode;
 
@@ -15,10 +16,13 @@ const HEADER_CHECK_SEED: u32 = 0x5a;
 const BYTE_BITS: u64 = 8;
 
 pub const MAIN_SYMBOLS: usize = 306;
-pub const DISTANCE_SYMBOLS: usize = 64;
+const DISTANCE_SYMBOLS: usize = 64;
+const EXTENDED_DISTANCE_SYMBOLS: usize = 80;
 pub const LOW_DISTANCE_SYMBOLS: usize = 16;
 pub const LENGTH_SYMBOLS: usize = 44;
-const ALL_LENGTHS: usize = MAIN_SYMBOLS + DISTANCE_SYMBOLS + LOW_DISTANCE_SYMBOLS + LENGTH_SYMBOLS;
+const BASE_LENGTHS: usize = MAIN_SYMBOLS + DISTANCE_SYMBOLS + LOW_DISTANCE_SYMBOLS + LENGTH_SYMBOLS;
+const EXTENDED_LENGTHS: usize =
+    MAIN_SYMBOLS + EXTENDED_DISTANCE_SYMBOLS + LOW_DISTANCE_SYMBOLS + LENGTH_SYMBOLS;
 const LENGTH_CODE_SYMBOLS: usize = 20;
 const LENGTH_CODE_LENGTH_BITS: u32 = 4;
 const ZEROS_ESCAPE: u32 = 15;
@@ -82,14 +86,18 @@ pub struct Tables {
 }
 
 impl Tables {
-    pub fn empty(packed: &Object<'_>) -> Result<Self, InputError> {
-        Self::of(&[0; ALL_LENGTHS], packed)
+    pub fn empty(distances: Rar5Distances, packed: &Object<'_>) -> Result<Self, InputError> {
+        Self::of(&[0; EXTENDED_LENGTHS], distances, packed)
     }
 
-    fn of(lengths: &[u8; ALL_LENGTHS], packed: &Object<'_>) -> Result<Self, InputError> {
-        let (main, rest) = lengths.split_at(MAIN_SYMBOLS);
-        let (distance, rest) = rest.split_at(DISTANCE_SYMBOLS);
-        let (low_distance, length) = rest.split_at(LOW_DISTANCE_SYMBOLS);
+    fn of(
+        lengths: &[u8],
+        distances: Rar5Distances,
+        packed: &Object<'_>,
+    ) -> Result<Self, InputError> {
+        let (main, rest) = lengths.split_at(MAIN_SYMBOLS.min(lengths.len()));
+        let (distance, rest) = rest.split_at(distance_symbols(distances).min(rest.len()));
+        let (low_distance, length) = rest.split_at(LOW_DISTANCE_SYMBOLS.min(rest.len()));
         Ok(Self {
             main: RarCode::of(main, packed)?,
             distance: RarCode::of(distance, packed)?,
@@ -105,7 +113,25 @@ pub enum TablesRead {
     Refused,
 }
 
-pub fn tables(bits: &mut PackedBits<'_>, packed: &Object<'_>) -> Result<TablesRead, InputError> {
+const fn distance_symbols(distances: Rar5Distances) -> usize {
+    match distances {
+        Rar5Distances::Base => DISTANCE_SYMBOLS,
+        Rar5Distances::Extended => EXTENDED_DISTANCE_SYMBOLS,
+    }
+}
+
+const fn all_lengths(distances: Rar5Distances) -> usize {
+    match distances {
+        Rar5Distances::Base => BASE_LENGTHS,
+        Rar5Distances::Extended => EXTENDED_LENGTHS,
+    }
+}
+
+pub fn tables(
+    bits: &mut PackedBits<'_>,
+    distances: Rar5Distances,
+    packed: &Object<'_>,
+) -> Result<TablesRead, InputError> {
     if bits.beyond_the_data() {
         return Ok(TablesRead::Refused);
     }
@@ -128,9 +154,10 @@ pub fn tables(bits: &mut PackedBits<'_>, packed: &Object<'_>) -> Result<TablesRe
         at = at.saturating_add(1);
     }
     let length_code = RarCode::of(&length_code_lengths, packed)?;
-    let mut lengths = [0u8; ALL_LENGTHS];
+    let all = all_lengths(distances);
+    let mut lengths = [0u8; EXTENDED_LENGTHS];
     let mut at = 0usize;
-    while at < ALL_LENGTHS {
+    while at < all {
         if bits.beyond_the_data() {
             return Ok(TablesRead::Refused);
         }
@@ -147,7 +174,7 @@ pub fn tables(bits: &mut PackedBits<'_>, packed: &Object<'_>) -> Result<TablesRe
             }
             zeros => (0, run_of(bits, zeros == SHORT_ZEROS)?),
         };
-        let end = at.saturating_add(run).min(ALL_LENGTHS);
+        let end = at.saturating_add(run).min(all);
         if let Some(filled) = lengths.get_mut(at..end) {
             filled.fill(value);
         }
@@ -156,7 +183,10 @@ pub fn tables(bits: &mut PackedBits<'_>, packed: &Object<'_>) -> Result<TablesRe
     if bits.beyond_the_data() {
         return Ok(TablesRead::ReadPastTheData);
     }
-    Ok(TablesRead::Read(Box::new(Tables::of(&lengths, packed)?)))
+    let lengths = lengths.get(..all).unwrap_or_default();
+    Ok(TablesRead::Read(Box::new(Tables::of(
+        lengths, distances, packed,
+    )?)))
 }
 
 fn run_of(bits: &mut PackedBits<'_>, short: bool) -> Result<usize, InputError> {

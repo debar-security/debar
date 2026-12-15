@@ -2,6 +2,7 @@ use debar_matching::SetupWork;
 
 use crate::module::ModuleError;
 use crate::object::Object;
+use crate::rar::headers::Rar5Distances;
 use crate::rar::rar_bits::{PEEKED_BITS, PackedBits};
 use crate::rar::rar_codes::RarCode;
 use crate::rar::rar_window::RarWindow;
@@ -19,7 +20,8 @@ const SHORTEST_MATCH: u32 = 2;
 const DIRECT_LENGTH_SLOTS: u32 = 8;
 const DIRECT_DISTANCE_SLOTS: u32 = 4;
 const LOW_DISTANCE_BITS: u32 = 4;
-const LONGER_FROM_DISTANCES: [u32; 3] = [0x100, 0x2000, 0x4_0000];
+const LONGER_FROM_DISTANCES: [u64; 3] = [0x100, 0x2000, 0x4_0000];
+const BASE_DISTANCE_MASK: u64 = 0xffff_ffff;
 const FILTER_NUMBER_BYTES_BITS: u32 = 2;
 const FILTER_KIND_BITS: u32 = 3;
 const DELTA_CHANNELS_BITS: u32 = 5;
@@ -47,7 +49,8 @@ pub struct Rar5Decoder {
     read_otherwise_than_declared: bool,
     tables: Tables,
     tables_read: bool,
-    old_distances: [u32; OLD_DISTANCES],
+    distances: Rar5Distances,
+    old_distances: [u64; OLD_DISTANCES],
     last_length: u32,
 }
 
@@ -64,8 +67,9 @@ impl Rar5Decoder {
             decoded_in_the_stream: 0,
             releases: Releases::new(),
             read_otherwise_than_declared: false,
-            tables: Tables::empty(packed)?,
+            tables: Tables::empty(Rar5Distances::Base, packed)?,
             tables_read: false,
+            distances: Rar5Distances::Base,
             old_distances: [0; OLD_DISTANCES],
             last_length: 0,
         })
@@ -91,8 +95,10 @@ impl Rar5Decoder {
         &mut self,
         packed: &Object<'_>,
         solid: bool,
+        distances: Rar5Distances,
         output: &mut EntryOutput<'_>,
     ) -> Result<EntryEnd, ModuleError> {
+        self.distances = distances;
         let end = self.decoded_entry(packed, solid, output)?;
         Ok(self.ended(end, output))
     }
@@ -177,7 +183,7 @@ impl Rar5Decoder {
         if !solid {
             self.old_distances = [0; OLD_DISTANCES];
             self.last_length = 0;
-            self.tables = Tables::empty(packed)?;
+            self.tables = Tables::empty(self.distances, packed)?;
             self.tables_read = false;
             self.position = 0;
             self.decoded_in_the_stream = 0;
@@ -201,7 +207,7 @@ impl Rar5Decoder {
         if !header.tables_present {
             return Ok(Some(header));
         }
-        match tables(bits, packed)? {
+        match tables(bits, self.distances, packed)? {
             TablesRead::Read(read) => {
                 self.tables = *read;
                 self.tables_read = true;
@@ -249,7 +255,7 @@ impl Rar5Decoder {
             }
             slot => {
                 let mut length = length_of(bits, slot.saturating_sub(FIRST_LENGTH_SYMBOL))?;
-                let distance = distance_of(bits, &self.tables)?;
+                let distance = distance_of(bits, &self.tables, self.distances)?;
                 for longer_from in LONGER_FROM_DISTANCES {
                     if distance > longer_from {
                         length = length.saturating_add(1);
@@ -266,7 +272,7 @@ impl Rar5Decoder {
         packed.charge_decoded(usize::try_from(length).unwrap_or(usize::MAX))?;
         let mask = self.window.mask();
         for _ in 0..length {
-            let from = self.position.wrapping_sub(u64::from(distance)) & mask;
+            let from = self.position.wrapping_sub(distance) & mask;
             let byte = self.window.byte(from);
             self.put(byte);
         }
@@ -329,25 +335,33 @@ fn length_of(bits: &mut PackedBits<'_>, slot: u16) -> Result<u32, ModuleError> {
     Ok(SHORTEST_MATCH.wrapping_add(base).wrapping_add(extra))
 }
 
-fn distance_of(bits: &mut PackedBits<'_>, tables: &Tables) -> Result<u32, ModuleError> {
+fn distance_of(
+    bits: &mut PackedBits<'_>,
+    tables: &Tables,
+    distances: Rar5Distances,
+) -> Result<u64, ModuleError> {
     let slot = u32::from(decoded(bits, &tables.distance)?);
     if slot < DIRECT_DISTANCE_SLOTS {
-        return Ok(slot.wrapping_add(1));
+        return Ok(u64::from(slot).wrapping_add(1));
     }
     let extra_bits = (slot / 2).saturating_sub(1);
-    let base = (2 | (slot & 1)).checked_shl(extra_bits).unwrap_or(0);
-    let extra = if extra_bits >= LOW_DISTANCE_BITS {
-        let high = u32::try_from(
-            bits.wide_bits(extra_bits.saturating_sub(LOW_DISTANCE_BITS))? & 0xffff_ffff,
-        )
-        .unwrap_or(0)
-        .checked_shl(LOW_DISTANCE_BITS)
+    let base = u64::from(2 | (slot & 1))
+        .checked_shl(extra_bits)
         .unwrap_or(0);
-        high.wrapping_add(u32::from(decoded(bits, &tables.low_distance)?))
+    let extra = if extra_bits >= LOW_DISTANCE_BITS {
+        let high = bits
+            .wide_bits(extra_bits.saturating_sub(LOW_DISTANCE_BITS))?
+            .checked_shl(LOW_DISTANCE_BITS)
+            .unwrap_or(0);
+        high.wrapping_add(u64::from(decoded(bits, &tables.low_distance)?))
     } else {
-        bits.bits(extra_bits)?
+        u64::from(bits.bits(extra_bits)?)
     };
-    Ok(base.wrapping_add(extra).wrapping_add(1))
+    let distance = base.wrapping_add(extra).wrapping_add(1);
+    Ok(match distances {
+        Rar5Distances::Base => distance & BASE_DISTANCE_MASK,
+        Rar5Distances::Extended => distance,
+    })
 }
 
 fn filter_number(bits: &mut PackedBits<'_>) -> Result<u32, ModuleError> {

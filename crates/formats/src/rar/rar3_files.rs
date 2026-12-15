@@ -271,7 +271,7 @@ impl Rar3ArchiveDecoder {
         packed: &Object<'_>,
         context: &ModuleContext,
     ) -> Result<Result<(), Limit>, ModuleError> {
-        let wanted = window_bytes_for(compression.dictionary);
+        let wanted = window_bytes_for(compression.dictionary, compression.decoded_by);
         let held = self
             .decoder
             .as_ref()

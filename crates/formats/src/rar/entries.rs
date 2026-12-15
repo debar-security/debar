@@ -14,7 +14,7 @@ use crate::module::{
 };
 use crate::object::Object;
 use crate::rar::comment_text::{RegeneratedCommentText, comment_text, conversion_of};
-use crate::rar::entry_production::larger_than_the_room;
+use crate::rar::entry_production::{Decoded, larger_than_the_room};
 use crate::rar::extraction_proof::{ExtractionProof, proof_is_wanted, proof_of};
 use crate::rar::headers::{
     BlockKind, CommentCheck, CommentData, Content, Decoder, EntryData, EntryKind, FileHeader,
@@ -33,8 +33,23 @@ pub struct Entries<'o> {
     pending: VecDeque<ModuleOutput<'o>>,
     tested: Option<FileHeader>,
     awaiting_a_part: bool,
+    by_the_reference: Decoders,
+    beyond_the_reference: Decoders,
+    last_decoded_by: Option<FoundBy>,
+}
+
+struct Decoders {
     rar5: ArchiveDecoder,
     rar3: Rar3ArchiveDecoder,
+}
+
+impl Decoders {
+    const fn new(decoded_by: FoundBy) -> Self {
+        Self {
+            rar5: ArchiveDecoder::new(decoded_by),
+            rar3: Rar3ArchiveDecoder::new(),
+        }
+    }
 }
 
 enum State {
@@ -70,8 +85,9 @@ impl<'o> Entries<'o> {
             pending: VecDeque::new(),
             tested: None,
             awaiting_a_part: false,
-            rar5: ArchiveDecoder::new(),
-            rar3: Rar3ArchiveDecoder::new(),
+            by_the_reference: Decoders::new(FoundBy::TheReference),
+            beyond_the_reference: Decoders::new(FoundBy::DebarAlone),
+            last_decoded_by: None,
         }
     }
 }
@@ -346,18 +362,16 @@ impl<'o> Entries<'o> {
                 };
                 (text, Some((stored, conversion)), found_by)
             }
-            Content::Compressed(compressed_by) if compressed_by.is_decoded() => {
-                let opened_damaged = broken_while_opening || comment.refused_by_its_header;
-                if opened_damaged {
-                    self.not_scanned(NotScanned::Damaged, context);
-                    if context.unproved_extra_content() == UnprovedExtraContent::LeftOut {
-                        return Ok(());
-                    }
-                }
-                let found_by = if opened_damaged {
-                    FoundBy::DebarAlone
-                } else {
-                    self.found_by()
+            Content::Compressed(compressed_by) | Content::Refused(compressed_by)
+                if compressed_by.is_decoded() =>
+            {
+                let Some(found_by) = self.compressed_comment_found_by(
+                    comment,
+                    compressed_by,
+                    broken_while_opening,
+                    context,
+                ) else {
+                    return Ok(());
                 };
                 let decoded = self.decoded_comment_text(comment, compressed_by, found_by, context);
                 match contained_beyond_the_reference(found_by, decoded, context)? {
@@ -378,7 +392,7 @@ impl<'o> Entries<'o> {
                     None => return Ok(()),
                 }
             }
-            Content::Compressed(_) | Content::Refused => {
+            Content::Compressed(_) | Content::Refused(_) => {
                 self.not_scanned(NotScanned::UndecodedCompression, context);
                 return Ok(());
             }
@@ -408,6 +422,25 @@ impl<'o> Entries<'o> {
             },
         }));
         Ok(())
+    }
+
+    fn compressed_comment_found_by(
+        &mut self,
+        comment: &CommentData,
+        compressed_by: Decoder,
+        broken_while_opening: bool,
+        context: &mut ModuleContext,
+    ) -> Option<FoundBy> {
+        let unproved = if broken_while_opening || comment.refused_by_its_header {
+            NotScanned::Damaged
+        } else if compressed_by.decoded_by() == FoundBy::DebarAlone {
+            NotScanned::Unproved
+        } else {
+            return Some(self.found_by());
+        };
+        self.not_scanned(unproved, context);
+        (context.unproved_extra_content() != UnprovedExtraContent::LeftOut)
+            .then_some(FoundBy::DebarAlone)
     }
 
     fn stored_comment_found_by(
@@ -484,7 +517,7 @@ impl<'o> Entries<'o> {
                 checked,
                 context,
             )?,
-            Decoder::Rar50(window) => ArchiveDecoder::new().decoded_comment(
+            Decoder::Rar5(window) => ArchiveDecoder::new(found_by).decoded_comment(
                 &archive,
                 &comment.data,
                 Rar5Compression {
@@ -494,7 +527,7 @@ impl<'o> Entries<'o> {
                 checked,
                 context,
             )?,
-            Decoder::Rar70 | Decoder::NothingDecoded => {
+            Decoder::NothingDecoded => {
                 return Ok(CommentDecoded::NotDecoded(vec![
                     Limit::UndecodedCompression,
                 ]));
@@ -636,15 +669,20 @@ impl<'o> Entries<'o> {
                 self.stored_and_proved(file)?
             }
             Content::Stored => self.stored(file),
-            Content::Compressed(compressed_by) if compressed_by.is_decoded() => {
+            Content::Compressed(compressed_by) | Content::Refused(compressed_by)
+                if compressed_by.is_decoded() =>
+            {
                 self.decoded_file(file, compressed_by, most_kept, context)?
             }
-            Content::Compressed(_) | Content::Refused => {
+            Content::Compressed(_) | Content::Refused(_) => {
                 EntryOutcome::NotScanned(NotScanned::UndecodedCompression)
             }
         };
         if matches!(file.data.content, Content::Stored | Content::Compressed(_)) {
-            self.rar3.entry_extracted();
+            self.by_the_reference.rar3.entry_extracted();
+        }
+        if file.data.content == Content::Stored {
+            self.beyond_the_reference.rar3.entry_extracted();
         }
         Ok(if header_proved {
             outcome
@@ -660,35 +698,24 @@ impl<'o> Entries<'o> {
         most_kept: Option<u64>,
         context: &mut ModuleContext,
     ) -> Result<EntryOutcome, ModuleError> {
+        if compressed_by.decoded_by() == FoundBy::DebarAlone {
+            return self.decoded_beyond_the_reference(file, compressed_by, context);
+        }
+        self.last_decoded_by = Some(FoundBy::TheReference);
+        self.beyond_the_reference = Decoders::new(FoundBy::DebarAlone);
         let found_by = self.found_by();
-        let decoded = match compressed_by {
-            Decoder::Rar4(compression) => self.rar3.decoded(
-                &self.object,
-                &file.data,
-                Rar4Compression {
-                    solid: match compression.method {
-                        Rar4Method::Rar15 => {
-                            self.main_header_solid() && self.rar3.an_entry_was_extracted()
-                        }
-                        Rar4Method::Rar20 | Rar4Method::Rar29 => compression.solid,
-                    },
-                    ..compression
-                },
-                most_kept,
-                found_by,
-                context,
-            )?,
-            Decoder::Rar50(window) => self.rar5.decoded(
-                &self.object,
-                &file.data,
-                window,
-                most_kept,
-                found_by,
-                context,
-            )?,
-            Decoder::Rar70 | Decoder::NothingDecoded => {
-                return Ok(EntryOutcome::NotScanned(NotScanned::UndecodedCompression));
-            }
+        let archive = self.object.clone();
+        let Some(decoded) = self.decoded_by(
+            FoundBy::TheReference,
+            &archive,
+            file,
+            compressed_by,
+            most_kept,
+            found_by,
+            context,
+        )?
+        else {
+            return Ok(EntryOutcome::NotScanned(NotScanned::UndecodedCompression));
         };
         if let Some(length) = decoded.larger_than_its_room {
             for limit in decoded.limits {
@@ -705,31 +732,129 @@ impl<'o> Entries<'o> {
                 }
             });
         }
-        let whole = !decoded
-            .limits
-            .iter()
-            .any(|limit| matches!(limit, Limit::DamagedStructure | Limit::UndecodedCompression));
-        for limit in decoded.limits {
-            context.reached_silently_where_found(self.found_by(), limit);
+        outcome_of_decoded(file, decoded, found_by, context)
+    }
+
+    fn decoded_beyond_the_reference(
+        &mut self,
+        file: &FileHeader,
+        compressed_by: Decoder,
+        context: &mut ModuleContext,
+    ) -> Result<EntryOutcome, ModuleError> {
+        if context.unproved_extra_content() == UnprovedExtraContent::LeftOut
+            || (self.continues_a_stream(compressed_by)
+                && self.last_decoded_by == Some(FoundBy::TheReference))
+        {
+            return Ok(EntryOutcome::NotScanned(NotScanned::Unproved));
         }
-        let Some(bytes) = decoded.bytes else {
+        self.last_decoded_by = Some(FoundBy::DebarAlone);
+        let archive = match context.work_beyond_the_reference() {
+            Some(work) => self.object.clone().read_again_and_metered_by(work),
+            None => self.object.clone(),
+        };
+        let decoded = self.decoded_by(
+            FoundBy::DebarAlone,
+            &archive,
+            file,
+            compressed_by,
+            context.largest_file(),
+            FoundBy::DebarAlone,
+            context,
+        );
+        self.beyond_the_reference.rar3.entry_extracted();
+        let Some(decoded) = contained_beyond_the_reference(FoundBy::DebarAlone, decoded, context)?
+        else {
+            self.not_scanned(NotScanned::Unproved, context);
             return Ok(EntryOutcome::NothingToScan);
         };
-        let outcome = EntryOutcome::Decoded(bytes);
-        Ok(match decoded.digest {
-            Some(digest) if whole => {
-                proved_or_named(proof_of(file, digest.produced, || Ok(digest.crc))?, outcome)
+        let Some(decoded) = decoded else {
+            return Ok(EntryOutcome::NotScanned(NotScanned::UndecodedCompression));
+        };
+        if decoded.larger_than_its_room.is_some() {
+            for limit in decoded.limits {
+                context.reached_silently_where_found(FoundBy::DebarAlone, limit);
             }
-            Some(_) => proved_or_named(ExtractionProof::FailsItsCheck, outcome),
-            None => outcome,
-        })
+            context.reached_beyond_the_reference(larger_than_the_room(context));
+            self.not_scanned(NotScanned::Unproved, context);
+            return Ok(EntryOutcome::NothingToScan);
+        }
+        Ok(
+            match outcome_of_decoded(file, decoded, FoundBy::DebarAlone, context)? {
+                scannable @ EntryOutcome::Decoded(..) => {
+                    EntryOutcome::Unproved(NotScanned::Unproved, Box::new(scannable))
+                }
+                outcome => {
+                    self.not_scanned(NotScanned::Unproved, context);
+                    outcome
+                }
+            },
+        )
+    }
+
+    fn continues_a_stream(&self, compressed_by: Decoder) -> bool {
+        match compressed_by {
+            Decoder::Rar4(Rar4Compression {
+                method: Rar4Method::Rar15,
+                ..
+            }) => {
+                self.main_header_solid()
+                    && (self.by_the_reference.rar3.an_entry_was_extracted()
+                        || self.beyond_the_reference.rar3.an_entry_was_extracted())
+            }
+            Decoder::Rar4(Rar4Compression { solid, .. })
+            | Decoder::Rar5(Rar5Compression { solid, .. }) => solid,
+            Decoder::NothingDecoded => false,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn decoded_by(
+        &mut self,
+        chain: FoundBy,
+        archive: &Object<'o>,
+        file: &FileHeader,
+        compressed_by: Decoder,
+        most_kept: Option<u64>,
+        found_by: FoundBy,
+        context: &mut ModuleContext,
+    ) -> Result<Option<Decoded>, ModuleError> {
+        let main_header_solid = self.main_header_solid();
+        let decoders = match chain {
+            FoundBy::TheReference => &mut self.by_the_reference,
+            FoundBy::DebarAlone => &mut self.beyond_the_reference,
+        };
+        Ok(Some(match compressed_by {
+            Decoder::Rar4(compression) => {
+                let solid = match compression.method {
+                    Rar4Method::Rar15 => {
+                        main_header_solid && decoders.rar3.an_entry_was_extracted()
+                    }
+                    Rar4Method::Rar20 | Rar4Method::Rar29 => compression.solid,
+                };
+                decoders.rar3.decoded(
+                    archive,
+                    &file.data,
+                    Rar4Compression {
+                        solid,
+                        ..compression
+                    },
+                    most_kept,
+                    found_by,
+                    context,
+                )?
+            }
+            Decoder::Rar5(window) => decoders
+                .rar5
+                .decoded(archive, &file.data, window, most_kept, found_by, context)?,
+            Decoder::NothingDecoded => return Ok(None),
+        }))
     }
 
     fn stored_and_proved(&self, file: &FileHeader) -> Result<EntryOutcome, ModuleError> {
         let outcome = self.stored(file);
         let present = match &outcome {
             EntryOutcome::Scanned(bytes) | EntryOutcome::CutShort(bytes) => *bytes,
-            EntryOutcome::Decoded(_)
+            EntryOutcome::Decoded(..)
             | EntryOutcome::NothingToScan
             | EntryOutcome::NotScanned(_)
             | EntryOutcome::Unproved(..)
@@ -770,13 +895,15 @@ impl<'o> Entries<'o> {
                 self.not_scanned(NotScanned::Damaged, context);
                 self.part(bytes);
             }
-            EntryOutcome::Decoded(bytes) => self.pending.push_back(ModuleOutput::Part(Part {
-                bytes: PartBytes::Kept(bytes),
-                role: PartRole::Child {
-                    kind: None,
-                    found_by: self.found_by(),
-                },
-            })),
+            EntryOutcome::Decoded(bytes, found_by) => {
+                self.pending.push_back(ModuleOutput::Part(Part {
+                    bytes: PartBytes::Kept(bytes),
+                    role: PartRole::Child {
+                        kind: None,
+                        found_by,
+                    },
+                }));
+            }
             EntryOutcome::NothingToScan => {}
             EntryOutcome::NotScanned(reason) => self.not_scanned(reason, context),
             EntryOutcome::Unproved(reason, outcome) => {
@@ -907,7 +1034,7 @@ struct Stored {
 #[must_use]
 enum EntryOutcome {
     Scanned(Stored),
-    Decoded(Rc<dyn ObjectBytes>),
+    Decoded(Rc<dyn ObjectBytes>, FoundBy),
     CutShort(Stored),
     NothingToScan,
     NotScanned(NotScanned),
@@ -935,9 +1062,35 @@ fn deobscured<'o>(
     ))
 }
 
+fn outcome_of_decoded(
+    file: &FileHeader,
+    decoded: Decoded,
+    found_by: FoundBy,
+    context: &mut ModuleContext,
+) -> Result<EntryOutcome, ModuleError> {
+    let whole = !decoded
+        .limits
+        .iter()
+        .any(|limit| matches!(limit, Limit::DamagedStructure | Limit::UndecodedCompression));
+    for limit in decoded.limits {
+        context.reached_silently_where_found(found_by, limit);
+    }
+    let Some(bytes) = decoded.bytes else {
+        return Ok(EntryOutcome::NothingToScan);
+    };
+    let outcome = EntryOutcome::Decoded(bytes, found_by);
+    Ok(match decoded.digest {
+        Some(digest) if whole => {
+            proved_or_named(proof_of(file, digest.produced, || Ok(digest.crc))?, outcome)
+        }
+        Some(_) => proved_or_named(ExtractionProof::FailsItsCheck, outcome),
+        None => outcome,
+    })
+}
+
 fn unproved_by_its_header(outcome: EntryOutcome) -> EntryOutcome {
     match outcome {
-        EntryOutcome::Scanned(_) | EntryOutcome::CutShort(_) | EntryOutcome::Decoded(_) => {
+        EntryOutcome::Scanned(_) | EntryOutcome::CutShort(_) | EntryOutcome::Decoded(..) => {
             EntryOutcome::Unproved(NotScanned::Damaged, Box::new(outcome))
         }
         EntryOutcome::Unproved(_, scannable) => {
@@ -979,7 +1132,7 @@ fn names_a_missing_volume_beside(file: &FileHeader, outcome: &EntryOutcome) -> b
         EntryOutcome::NotScanned(reason) => *reason != NotScanned::MissingVolume,
         EntryOutcome::WalkEnded => false,
         EntryOutcome::Scanned(_)
-        | EntryOutcome::Decoded(_)
+        | EntryOutcome::Decoded(..)
         | EntryOutcome::CutShort(_)
         | EntryOutcome::Unproved(..)
         | EntryOutcome::NothingToScan
@@ -994,7 +1147,7 @@ impl EntryOutcome {
             Self::NotScanned(reason) | Self::Unproved(reason, _) => Some(*reason),
             Self::SkippedWhereTheRequiredWalkEnds(reason) => *reason,
             Self::Scanned(_)
-            | Self::Decoded(_)
+            | Self::Decoded(..)
             | Self::CutShort(_)
             | Self::NothingToScan
             | Self::WalkEnded => None,
@@ -1093,6 +1246,7 @@ mod tests {
     use debar_matching::{ScanStop, StopReason, WorkMeter};
     use debar_platform::input::InputError;
 
+    use super::Decoders;
     use super::{CommentState, Entries, State, Walk, contained_beyond_the_reference};
     use crate::context::{ContextOfTheObject, ModuleContext, WorkBeyondTheReference};
     use crate::held_bytes::ProducedBytesHeld;
@@ -1100,7 +1254,6 @@ mod tests {
     use crate::module::ModuleError;
     use crate::object::Object;
     use crate::rar::headers::Format;
-    use crate::rar::rar5_files::ArchiveDecoder;
 
     fn context(held: &ProducedBytesHeld) -> ModuleContext<'_> {
         ModuleContext::new(
@@ -1150,8 +1303,9 @@ mod tests {
             pending: VecDeque::new(),
             tested: None,
             awaiting_a_part: false,
-            rar5: ArchiveDecoder::new(),
-            rar3: crate::rar::rar3_files::Rar3ArchiveDecoder::new(),
+            by_the_reference: Decoders::new(FoundBy::TheReference),
+            beyond_the_reference: Decoders::new(FoundBy::DebarAlone),
+            last_decoded_by: None,
         }
     }
 

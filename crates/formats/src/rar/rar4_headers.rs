@@ -1,3 +1,4 @@
+use debar_image::FoundBy;
 use debar_platform::input::ObjectBytes;
 
 use crate::module::ModuleError;
@@ -43,6 +44,7 @@ const OLD_STYLE_COMMENT_COMPRESSION: Rar4Compression = Rar4Compression {
     method: Rar4Method::Rar29,
     dictionary: SMALLEST_DICTIONARY,
     solid: false,
+    decoded_by: FoundBy::TheReference,
 };
 const LARGE: u16 = 0x0100;
 const UNICODE_NAME: u16 = 0x0200;
@@ -56,6 +58,7 @@ const UNIX_SYMBOLIC_LINK: u32 = 0o120_000;
 const STORED: u8 = 0x30;
 const BEST_METHOD: u8 = 0x35;
 const LAST_VERSION: u8 = 29;
+const LAST_DECODED_VERSION: u8 = 40;
 const UNKNOWN_SIZE_PART: u32 = 0xffff_ffff;
 const LAST_SERVICE_METHOD: u8 = 5;
 
@@ -222,6 +225,8 @@ fn old_style_comment(object: &Object<'_>, at: u64) -> Result<OldStyleComment, Mo
         Content::Stored
     } else if (15..=LAST_VERSION).contains(&version) && method <= BEST_METHOD {
         Content::Compressed(decoder_of(version, OLD_STYLE_COMMENT_COMPRESSION))
+    } else if version <= LAST_DECODED_VERSION && method <= BEST_METHOD {
+        Content::Refused(decoder_of(version, OLD_STYLE_COMMENT_COMPRESSION).beyond_the_reference())
     } else {
         return Ok(OldStyleComment::Refused);
     };
@@ -334,7 +339,7 @@ fn service_block(header: &Header, flags: u16, data_at: u64) -> BlockKind {
         encrypted: fields.encrypted,
         check: CommentCheck::Crc32(fields.crc),
         refused_by_its_header: fields.method.saturating_sub(STORED) > LAST_SERVICE_METHOD
-            || fields.version > LAST_VERSION
+            || fields.version > LAST_DECODED_VERSION
             || fields.data.size_passed() > LARGEST_COMMENT_READ,
         opens_no_window: false,
         obscured: Obscured::Plain,
@@ -354,25 +359,25 @@ const fn compression_of(flags: u16) -> Rar4Compression {
         method: Rar4Method::Rar29,
         dictionary: SMALLEST_DICTIONARY << ((flags & DIRECTORY_WINDOW) >> WINDOW_SHIFT),
         solid: flags & SOLID != 0,
+        decoded_by: FoundBy::TheReference,
     }
 }
 
 const fn decoder_of(version: u8, compression: Rar4Compression) -> Decoder {
-    match version {
-        13..=15 => Decoder::Rar4(Rar4Compression {
-            method: Rar4Method::Rar15,
-            ..compression
-        }),
-        20 | 26 => Decoder::Rar4(Rar4Compression {
-            method: Rar4Method::Rar20,
-            ..compression
-        }),
-        29 => Decoder::Rar4(Rar4Compression {
-            method: Rar4Method::Rar29,
-            ..compression
-        }),
-        _ => Decoder::NothingDecoded,
-    }
+    let (method, decoded_by) = match version {
+        13..=15 => (Rar4Method::Rar15, FoundBy::TheReference),
+        20 | 26 => (Rar4Method::Rar20, FoundBy::TheReference),
+        29 => (Rar4Method::Rar29, FoundBy::TheReference),
+        0..=12 | 16..=19 => (Rar4Method::Rar15, FoundBy::DebarAlone),
+        21..=25 | 27 | 28 => (Rar4Method::Rar20, FoundBy::DebarAlone),
+        30..=LAST_DECODED_VERSION => (Rar4Method::Rar29, FoundBy::DebarAlone),
+        _ => return Decoder::NothingDecoded,
+    };
+    Decoder::Rar4(Rar4Compression {
+        method,
+        decoded_by,
+        ..compression
+    })
 }
 
 const fn content_of(version: u8, method: u8, compression: Rar4Compression) -> Content {
@@ -381,7 +386,7 @@ const fn content_of(version: u8, method: u8, compression: Rar4Compression) -> Co
     } else if 13 <= version && version <= LAST_VERSION {
         Content::Compressed(decoder_of(version, compression))
     } else {
-        Content::Refused
+        Content::Refused(decoder_of(version, compression))
     }
 }
 
@@ -396,6 +401,46 @@ mod tests {
     use debar_matching::WorkMeter;
 
     use super::*;
+
+    #[test]
+    fn a_version_the_reference_does_not_decode_is_decoded_by_debar_alone_as_its_neighbours_are() {
+        let decoded = |version: u8| match content_of(version, 0x33, compression_of(0)) {
+            Content::Compressed(Decoder::Rar4(compression))
+            | Content::Refused(Decoder::Rar4(compression)) => {
+                Some((compression.method, compression.decoded_by))
+            }
+            Content::Stored | Content::Compressed(_) | Content::Refused(_) => None,
+        };
+        for (versions, method, decoded_by) in [
+            (
+                &[13u8, 14, 15][..],
+                Rar4Method::Rar15,
+                FoundBy::TheReference,
+            ),
+            (&[20, 26], Rar4Method::Rar20, FoundBy::TheReference),
+            (&[29], Rar4Method::Rar29, FoundBy::TheReference),
+            (&[0, 12, 16, 19], Rar4Method::Rar15, FoundBy::DebarAlone),
+            (&[21, 25, 27, 28], Rar4Method::Rar20, FoundBy::DebarAlone),
+            (&[30, 36, 40], Rar4Method::Rar29, FoundBy::DebarAlone),
+        ] {
+            for version in versions {
+                assert_eq!(
+                    decoded(*version),
+                    Some((method, decoded_by)),
+                    "version {version}"
+                );
+            }
+        }
+        assert_eq!(decoded(41), None);
+        assert_eq!(
+            content_of(12, 0x33, compression_of(0)),
+            Content::Refused(Decoder::Rar4(Rar4Compression {
+                method: Rar4Method::Rar15,
+                decoded_by: FoundBy::DebarAlone,
+                ..compression_of(0)
+            }))
+        );
+    }
 
     fn rar4_block(kind: u8, fields: &[u8]) -> Vec<u8> {
         let mut header = vec![kind, 0, 0];
