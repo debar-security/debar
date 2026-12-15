@@ -1342,7 +1342,7 @@ impl Loader<'_> {
             self.add_pattern(
                 TYPE_RECOGNITION_GROUP,
                 Category::Malware,
-                Placement::Anywhere,
+                found.mark_at,
                 &pattern,
                 true,
                 PatternOutcome::TypeFound(TypeFinding {

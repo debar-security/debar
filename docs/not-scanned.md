@@ -133,10 +133,10 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 ## RAR 1.4 self-extracting archives
 
-- **What**: A RAR 1.4 archive inside an executable, the form a RAR 1.4 self-extractor takes.
-- **What Debar does instead**: The executable is matched as its own bytes; the archive in it is not found, as the reference scanner does not find it either. Nothing is named, so the verdict is clean and the scan reads as wholly scanned. A RAR 1.4 archive found inside a file typed RAR, behind `Rar!`, is walked and scanned as the reference walks it (`specs/rar-archives.lazyspec.md`, "A RAR 1.3 Or 1.4 Archive's Files And Comment Are Scanned As The Reference Reads Them").
-- **Why**: A defect: content Debar does not scan passes silently. [#326](https://github.com/debar-security/debar/issues/326) tracks finding the archive and naming it.
-- **Status**: Not yet. [#326](https://github.com/debar-security/debar/issues/326).
+- **What**: A RAR 1.4 archive inside an executable marked `RSFX` at offset 28, the form a RAR 1.4 self-extractor takes.
+- **What Debar does instead**: The executable is matched as its own bytes, and its archive is found, from the first `RE~^` after that mark to the executable's end, though the reference scanner does not find it. A scan does not scan the archive, names `not-built` among the limits reached and is not wholly scanned; `debar comparison-report --unproved-extra-content` scans it as extra content (`specs/rar-archives.lazyspec.md`, "A RAR Archive Inside Another File Is Scanned From Its Marker"; `specs/extra-content.lazyspec.md`, "Extra Content No Comparison Has Proved Is Never Reported By A Scan"). A RAR 1.4 archive inside a file typed RAR, behind `Rar!`, is walked and scanned as the reference walks it (`specs/rar-archives.lazyspec.md`, "A RAR 1.3 Or 1.4 Archive's Files And Comment Are Scanned As The Reference Reads Them").
+- **Why**: A detection beyond the reference's must be one a comparison proves, and no extractor independent of Debar opens a RAR 1.4 archive: 7-Zip, the comparison harness's, does not.
+- **Status**: Not yet; scanned once an independent extractor that opens RAR 1.4 lets the comparison harness prove it.
 
 ## CAB folders compressed with Quantum
 

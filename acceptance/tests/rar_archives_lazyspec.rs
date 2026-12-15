@@ -4566,6 +4566,7 @@ fn a_rar_archive_inside_another_file_is_scanned_from_its_marker() {
     a_compressed_file_inside_a_self_extractor_is_decoded_as_in_any_archive(&file);
     a_rar5_archive_takes_no_place_among_the_types_found_in_its_carrier();
     a_rar5_archive_not_ending_its_carrier_is_scanned_only_unproved(&file);
+    a_rar14_self_extractor_s_archive_is_scanned_only_unproved(&file);
     let mut carrier = b"MZ\x90\x00\x03\x00\x00\x00\x04\x00".to_vec();
     carrier.extend((0u8..=255).cycle().take(600));
     carrier.extend(failing_its_crc(
@@ -4663,4 +4664,78 @@ fn a_rar5_archive_not_ending_its_carrier_is_scanned_only_unproved(file: &[u8]) {
             "{REQUIREMENT} {named}"
         );
     }
+}
+
+fn rar14_self_extractor_stub(marked: bool) -> Vec<u8> {
+    let mut stub = b"MZ\x90\x00\x03\x00\x00\x00\x04\x00".to_vec();
+    stub.resize(28, 0);
+    stub.extend_from_slice(if marked { b"RSFX" } else { b"XXXX" });
+    stub.extend((0u8..=255).cycle().take(600));
+    stub
+}
+
+fn a_rar14_self_extractor_s_archive_is_scanned_only_unproved(file: &[u8]) {
+    const REQUIREMENT: &str = "A RAR Archive Inside Another File Is Scanned From Its Marker";
+    let (directory, compiled) = databases("rar14-self-extractor", "");
+    let archive =
+        rar14_archive::Archive14::new(&[rar14_archive::Entry14::stored("inside.txt", file)])
+            .behind(&[])
+            .bytes();
+    let carrier = [rar14_self_extractor_stub(true).as_slice(), &archive].concat();
+
+    let left_out = objects(&directory, &compiled.image, &carrier, &[]);
+    assert!(members(&left_out).is_empty(), "{REQUIREMENT} RAR 1.4");
+    assert!(
+        limits(&left_out[0]).contains(&"not-built".to_owned()),
+        "{REQUIREMENT} RAR 1.4 {left_out:?}"
+    );
+    let native = debar_scan(&directory, &compiled.image, &carrier, &[]);
+    let kinds_naming: Vec<&Value> = native["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|finding| finding["limit"] == "not-built")
+        .map(|finding| &finding["kind"])
+        .collect();
+    assert_eq!(
+        kinds_naming,
+        ["extra-not-scanned"],
+        "{REQUIREMENT} RAR 1.4 {native}"
+    );
+
+    let unproved = objects(
+        &directory,
+        &compiled.image,
+        &carrier,
+        &["--unproved-extra-content"],
+    );
+    let inner = members(&unproved);
+    assert_eq!(hashes(&inner), [sha256(&archive)], "{REQUIREMENT} RAR 1.4");
+    assert_eq!(inner[0]["type"], "CL_TYPE_RAR", "{REQUIREMENT} RAR 1.4");
+    let files: Vec<&Value> = unproved
+        .iter()
+        .filter(|object| object["parent"] == inner[0]["id"])
+        .collect();
+    assert_eq!(hashes(&files), [sha256(file)], "{REQUIREMENT} RAR 1.4");
+    assert_eq!(
+        distinct(files[0]),
+        ["Test.Inner.UNOFFICIAL"],
+        "{REQUIREMENT} RAR 1.4"
+    );
+
+    let unmarked = [rar14_self_extractor_stub(false).as_slice(), &archive].concat();
+    let not_a_self_extractor = objects(
+        &directory,
+        &compiled.image,
+        &unmarked,
+        &["--unproved-extra-content"],
+    );
+    assert!(
+        members(&not_a_self_extractor).is_empty(),
+        "{REQUIREMENT} RAR 1.4 without RSFX"
+    );
+    assert!(
+        limits(&not_a_self_extractor[0]).is_empty(),
+        "{REQUIREMENT} RAR 1.4 without RSFX"
+    );
 }

@@ -102,6 +102,8 @@ pub enum ExtentFound {
     ToTheEnd,
     EndsBefore { length: u64 },
     Unestablished,
+    OpenedByNoOtherExtractor { starts_at: u64 },
+    NoArchive,
 }
 
 pub enum ModuleOutput<'o> {

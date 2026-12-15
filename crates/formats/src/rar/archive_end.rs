@@ -3,10 +3,25 @@ use debar_platform::input::ObjectBytes;
 use crate::module::{ExtentFound, ModuleError};
 use crate::object::Object;
 use crate::rar::headers::{Block, BlockKind, FieldsHeld, Format, Read};
-use crate::rar::marker::{Opening, Search, search};
+use crate::rar::marker::{
+    Opening, Search, begins_with_a_rar14_self_extractor_mark,
+    rar14_marker_after_a_self_extractor_mark, search,
+};
 use crate::rar::rar5_headers;
 
-pub fn rar5_archive_extent(object: &Object<'_>) -> Result<ExtentFound, ModuleError> {
+pub fn archive_extent_found_beyond_the_reference(
+    object: &Object<'_>,
+) -> Result<ExtentFound, ModuleError> {
+    if begins_with_a_rar14_self_extractor_mark(object)? {
+        return Ok(match rar14_marker_after_a_self_extractor_mark(object)? {
+            Some(starts_at) => ExtentFound::OpenedByNoOtherExtractor { starts_at },
+            None => ExtentFound::NoArchive,
+        });
+    }
+    rar5_archive_extent(object)
+}
+
+fn rar5_archive_extent(object: &Object<'_>) -> Result<ExtentFound, ModuleError> {
     let blocks_at = match search(object)? {
         Search::Opened(Opening::Archive {
             format: Format::Rar5,
@@ -61,7 +76,7 @@ pub fn rar5_archive_extent(object: &Object<'_>) -> Result<ExtentFound, ModuleErr
 mod tests {
     use debar_matching::WorkMeter;
 
-    use super::rar5_archive_extent;
+    use super::{archive_extent_found_beyond_the_reference, rar5_archive_extent};
     use crate::module::ExtentFound;
     use crate::object::Object;
 
@@ -114,6 +129,22 @@ mod tests {
 
     fn extent_of(bytes: Vec<u8>) -> ExtentFound {
         rar5_archive_extent(&Object::held(bytes, WorkMeter::unlimited())).unwrap()
+    }
+
+    #[test]
+    fn a_rar14_self_extractor_s_archive_starts_at_its_marker_and_no_other_extractor_opens_it() {
+        let found = |bytes: &[u8]| {
+            archive_extent_found_beyond_the_reference(&Object::held(
+                bytes.to_vec(),
+                WorkMeter::unlimited(),
+            ))
+            .unwrap()
+        };
+        assert_eq!(
+            found(b"RSFX stub code RE~^\x07\x00"),
+            ExtentFound::OpenedByNoOtherExtractor { starts_at: 15 }
+        );
+        assert_eq!(found(b"RSFX stub code only"), ExtentFound::NoArchive);
     }
 
     #[test]
