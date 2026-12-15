@@ -41,7 +41,7 @@ What a scan finds inside a RAR archive (RAR 1.3 and 1.4, RAR 1.5 to 4.x and RAR 
 - A comment the depth or scan-size limit refuses ends the archive: no entry after it is tested or scanned.
 - A comment whose data fails its checksum, or one in an archive whose headers up to and including its first file header fail theirs or are refused as broken, is scanned as extra content (`extra-content`) only by `debar comparison-report --unproved-extra-content`, and `damaged-structure` is named among the limits reached either way.
 - A RAR 1.5 to 4.x comment in a service header whose method byte is outside 0x30 to 0x35 is scanned only by `debar comparison-report --unproved-extra-content`, and `damaged-structure` is named either way.
-- A RAR 5 header there that the end of the file cuts short, or any header whose fields run out, names the damage and leaves the comment an object; a RAR 1.5 to 4.x header cut within its first 7 bytes has a header size of 0, so it is broken.
+- A RAR 5 header there that the end of the file cuts short, one whose size field ends within the first 7 bytes and whose size runs past the end of the file included, or any header whose fields run out, names the damage and leaves the comment an object; a RAR 5 header whose size field does not end within the 7 bytes read is broken, and so is a RAR 1.5 to 4.x header cut within its first 7 bytes, whose header size is 0.
 
 ## A RAR 5 Archive's Compressed Files Are Decoded And Scanned As Objects Of Their Own
 
@@ -124,6 +124,7 @@ What a scan finds inside a RAR archive (RAR 1.3 and 1.4, RAR 1.5 to 4.x and RAR 
 
 - A file compressed by a RAR 5 algorithm version above 1, by a RAR 1.5 to 4.x version above 40, or in a RAR 1.4 archive with a version byte other than 2, is tested against container signatures and not scanned; such a compressed comment is not scanned.
 - `undecoded-compression` is named among the limits reached, and the scan is not wholly scanned.
+- A compressed comment whose header the reference refuses also names `damaged-structure`.
 - The files after it are scanned.
 - An archive holding such a file, with nothing detected, is `clean` when its hash is listed as a false positive.
 
@@ -133,6 +134,7 @@ What a scan finds inside a RAR archive (RAR 1.3 and 1.4, RAR 1.5 to 4.x and RAR 
 - In an archive marked as a volume, the files after an encrypted file that continues into a later volume are extra content, so `limits.extra-files=0` leaves them unscanned.
 - An archive whose headers are encrypted has no entry tested or scanned.
 - `encrypted` is named among the limits reached, and the scan is not wholly scanned.
+- An encrypted file a size limit refuses names `encrypted` as well as that limit.
 - A RAR 5 file whose encryption record has a version other than 0 is read as if it had no encryption record: it is tested with the encrypted flag clear, a stored one's bytes are scanned as they are, a compressed one is decoded, and the record names no `encrypted`; limits such as `decoder` still apply to it.
 
 ## A RAR Split Across Volumes Is Read As The One Volume Scanned
@@ -140,6 +142,7 @@ What a scan finds inside a RAR archive (RAR 1.3 and 1.4, RAR 1.5 to 4.x and RAR 
 - No other file is opened to find another volume.
 - A file continued from an earlier volume or into a later one is tested and not scanned, and the files after it are scanned, but for the next bullets.
 - `missing-volume` is named among the limits reached, and the scan is not wholly scanned, for every such entry but a link, which holds nothing that is scanned.
+- Such an entry that a size limit refuses names `missing-volume` as well as that limit.
 - In an archive marked as a volume, a directory, an encrypted file or a file a size limit refuses that continues into a later volume is the last entry the reference scanner tests; the entries after it are not tested against container signatures.
 - After such a directory or encrypted file, the files that follow are extra content (`extra-content`); after such a file a size limit refuses, they are scanned only by `debar comparison-report --unproved-extra-content`.
 - A file of such extra content is scanned only when its size and CRC-32 equal those its header lists; any other names `damaged-structure`, or `not-built` when its header lists no CRC-32 or no size, and is scanned only by `debar comparison-report --unproved-extra-content`.
@@ -153,6 +156,7 @@ What a scan finds inside a RAR archive (RAR 1.3 and 1.4, RAR 1.5 to 4.x and RAR 
 - A header whose checksum fails is read all the same, and the damage is named.
 - A RAR 1.5 to 4.x main header declaring 7 to 12 bytes is read all the same, its missing fields taken as 0, and the damage is named; one declaring fewer than 7 bytes is not read, the walk ends there, and the damage is named.
 - `damaged-structure` is named among the limits reached, and the scan is not wholly scanned.
+- It is named together with `scan-time` when the scan-time limit is also reached.
 - A file whose data the archive cuts short is scanned as far as it goes, and the damage is named.
 - A header whose data runs past the archive's end names the damage, whatever the header holds.
 - A packed or declared size with its top bit set is tested against container signatures as it is stored, is scanned as 0, and the damage is named.

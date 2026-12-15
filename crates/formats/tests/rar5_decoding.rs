@@ -2505,3 +2505,52 @@ fn a_block_with_no_symbols_that_reuses_the_tables_decodes_nothing() {
     assert_eq!(walked.parts, [contents]);
     assert!(walked.reached.is_empty(), "{:?}", walked.reached);
 }
+
+fn limits_reached_with_work_allowed(archive: &[u8], allowed: u64) -> (bool, Vec<Limit>) {
+    let held = ProducedBytesHeld::default();
+    let history = DecoderHistoryHeld::default();
+    let object = Object::held(archive.to_vec(), WorkMeter::allowing(allowed));
+    let mut opening = context(&held, &history, DEFAULT_DECODER_HISTORY);
+    let Ok(mut entries) = RAR_ARCHIVES.open(object, &mut opening) else {
+        return (true, refusals(opening));
+    };
+    let mut reached = refusals(opening);
+    loop {
+        let mut walking = context(&held, &history, DEFAULT_DECODER_HISTORY);
+        let output = entries.next(&mut walking);
+        reached.extend(refusals(walking));
+        match output {
+            Ok(Some(_)) => {}
+            Ok(None) => return (false, reached),
+            Err(_) => return (true, reached),
+        }
+    }
+}
+
+#[test]
+fn a_header_the_end_of_the_file_cuts_short_is_named_when_the_work_runs_out_reading_the_comment_before_it()
+ {
+    let mut archive = Archive::new(Format::Rar5, &[])
+        .with_comment(&vec![b'a'; 100_000])
+        .without_an_end()
+        .bytes();
+    archive.extend([0; 3]);
+    let whole = WorkMeter::unlimited();
+    let object = Object::held(archive.clone(), whole.clone());
+    let held = ProducedBytesHeld::default();
+    let history = DecoderHistoryHeld::default();
+    let mut opening = context(&held, &history, DEFAULT_DECODER_HISTORY);
+    let mut entries = RAR_ARCHIVES.open(object, &mut opening).unwrap();
+    while entries
+        .next(&mut context(&held, &history, DEFAULT_DECODER_HISTORY))
+        .unwrap()
+        .is_some()
+    {}
+
+    let ran_out_naming_the_damage = (0..=whole.spent()).any(|allowed| {
+        let (ran_out, reached) = limits_reached_with_work_allowed(&archive, allowed);
+        ran_out && reached.contains(&Limit::DamagedStructure)
+    });
+
+    assert!(ran_out_naming_the_damage);
+}

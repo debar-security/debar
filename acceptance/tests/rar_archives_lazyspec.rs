@@ -571,6 +571,18 @@ fn a_comment_is_withheld_when_an_opening_header_is_broken(comment: &[u8]) {
             false,
         ),
         (
+            Format::Rar5,
+            "size field not ended within the 7 bytes read",
+            vec![0, 0, 0, 0, 0x80, 0x80, 0x80],
+            true,
+        ),
+        (
+            Format::Rar5,
+            "valid size running past the end of the file",
+            vec![0, 0, 0, 0, 0x7f, 0, 0],
+            false,
+        ),
+        (
             Format::Rar4,
             "cut by the end of the file within its first 7 bytes",
             vec![0, 0, 0x74],
@@ -3143,6 +3155,31 @@ fn a_rar_file_of_a_method_no_extractor_decodes_is_tested_and_reported_as_not_who
         "{REQUIREMENT} RAR 1.4"
     );
     a_trusted_rar_holding_a_compressed_file_is_clean();
+    a_compressed_comment_its_header_refuses_names_damaged_structure_too();
+}
+
+fn a_compressed_comment_its_header_refuses_names_damaged_structure_too() {
+    const REQUIREMENT: &str =
+        "A RAR File Of A Method No Extractor Decodes Is Tested And Reported As Not Wholly Scanned";
+    let (directory, compiled) = databases("rar-undecoded-comment", "");
+    for format in Format::ALL {
+        let archive = rar_archive(
+            format,
+            &[Entry::service("CMT", b"a comment holding INNERBODYTEXT")
+                .compressed()
+                .of_algorithm_version(2)
+                .of_rar4_version(41)],
+        );
+
+        let found = objects(&directory, &compiled.image, &archive, &[]);
+
+        assert!(members(&found).is_empty(), "{REQUIREMENT} {format:?}");
+        assert_eq!(
+            limits(&found[0]),
+            ["damaged-structure", "undecoded-compression"],
+            "{REQUIREMENT} {format:?}"
+        );
+    }
 }
 
 fn a_trusted_rar_holding_a_compressed_file_is_clean() {
@@ -3243,6 +3280,58 @@ fn an_encrypted_rar_file_is_tested_and_not_scanned() {
     }
 
     an_unknown_version_of_encryption_record_is_read_as_no_record(REQUIREMENT, &secret);
+    an_encrypted_file_a_size_limit_refuses_names_both_causes(REQUIREMENT);
+}
+
+fn an_encrypted_file_a_size_limit_refuses_names_both_causes(requirement: &str) {
+    let (directory, compiled) = databases(
+        "rar-encrypted-refused",
+        "Test.Never:CL_TYPE_RAR:*:^never$:*:*:*:*:*:\n",
+    );
+    for format in Format::ALL {
+        let large = || {
+            Entry::file("secret.bin", b"encrypted bytes")
+                .encrypted()
+                .declaring(1_000_000)
+        };
+        for (entry, volume, named) in [
+            (large(), false, vec!["encrypted", "file-size"]),
+            (
+                large().continued_from_before(),
+                false,
+                vec!["encrypted", "file-size", "missing-volume"],
+            ),
+            (
+                large().continued_after(),
+                true,
+                vec!["encrypted", "file-size", "missing-volume"],
+            ),
+        ] {
+            let archive = Archive::new(format, std::slice::from_ref(&entry));
+            let archive = if volume {
+                archive.marked_as_a_volume()
+            } else {
+                archive
+            }
+            .bytes();
+
+            let found = objects(
+                &directory,
+                &compiled.image,
+                &archive,
+                &["--max-file-size", "100000"],
+            );
+
+            assert_eq!(
+                limit_set(&found[0]),
+                named
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect::<BTreeSet<_>>(),
+                "{requirement} {format:?} {entry:?}"
+            );
+        }
+    }
 }
 
 fn an_unknown_version_of_encryption_record_is_read_as_no_record(requirement: &str, secret: &[u8]) {
@@ -3962,6 +4051,13 @@ fn a_rar_ends_at_a_header_it_cannot_read() {
 
         an_archive_that_ends_before_its_main_header_names_the_damage(format, &directory, &compiled);
 
+        if format == Format::Rar5 {
+            damage_is_named_with_the_scan_time_limit_when_it_is_also_reached(
+                &directory,
+                &compiled.image,
+            );
+        }
+
         let mut failing = rar_archive(
             format,
             &[
@@ -4024,6 +4120,28 @@ fn a_main_header_shorter_than_its_fixed_fields_names_the_damage(
             "{REQUIREMENT} main header of {declared_size} bytes"
         );
     }
+}
+
+fn damage_is_named_with_the_scan_time_limit_when_it_is_also_reached(
+    directory: &Path,
+    image: &Path,
+) {
+    const REQUIREMENT: &str = "A RAR Ends At A Header It Cannot Read";
+    let mut archive = Archive::new(Format::Rar5, &[])
+        .with_comment(&vec![b'a'; 100_000])
+        .without_an_end()
+        .bytes();
+    archive.extend([0; 3]);
+    let found = objects(directory, image, &archive, &["--max-scan-time", "1"]);
+
+    assert_eq!(
+        limit_set(&found[0]),
+        ["damaged-structure", "scan-time"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<BTreeSet<_>>(),
+        "{REQUIREMENT}"
+    );
 }
 
 fn an_archive_that_ends_before_its_main_header_names_the_damage(
