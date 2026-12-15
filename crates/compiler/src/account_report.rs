@@ -15,6 +15,7 @@ pub fn account_report(account: &Account, image: &[u8]) -> Result<Value, ImageErr
         from_the_databases: typing.and_then(|typing| typing.recognition_group),
         entries_beyond_the_reference: typing
             .map_or(0, |typing| u64::from(typing.entries_beyond_the_reference)),
+        beyond_the_reference: typing.and_then(|typing| typing.recognition_beyond_the_reference),
     };
     let sections: Vec<Value> = opened
         .sections()
@@ -68,6 +69,7 @@ pub fn account_report(account: &Account, image: &[u8]) -> Result<Value, ImageErr
 struct Recognition {
     from_the_databases: Option<SignatureGroup>,
     entries_beyond_the_reference: u64,
+    beyond_the_reference: Option<SignatureGroup>,
 }
 
 fn section_report(
@@ -114,7 +116,8 @@ fn section_report(
         None
     };
     let recognises_types = is(recognition.from_the_databases);
-    let beyond_the_reference = if recognises_types {
+    let holds_kinds_beyond_the_reference = recognises_types || is(recognition.beyond_the_reference);
+    let beyond_the_reference = if holds_kinds_beyond_the_reference {
         recognition.entries_beyond_the_reference
     } else {
         0
@@ -132,7 +135,8 @@ fn section_report(
         "qualifier": format!("{:#08x}", section.qualifier),
         "bytes": section.range.len(),
         "items": section.item_count.saturating_sub(beyond_the_reference),
-        "items_beyond_the_reference": recognises_types.then_some(beyond_the_reference),
+        "items_beyond_the_reference": holds_kinds_beyond_the_reference
+            .then_some(beyond_the_reference),
     }))
 }
 

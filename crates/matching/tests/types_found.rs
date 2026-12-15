@@ -156,6 +156,7 @@ fn image_finding(
         wide_text_retry: None,
         most_found_at_offsets,
         entries_beyond_the_reference: 0,
+        recognition_beyond_the_reference: None,
     });
     builder.describe_object_kind(
         ObjectKind::BinaryData,

@@ -49,6 +49,7 @@ fn recognising_types() -> ImageBuilder {
         prefix_length: 16,
         recognition_group: Some(RECOGNITION),
         entries_beyond_the_reference: 0,
+        recognition_beyond_the_reference: None,
         text_bytes: ByteSet::of(0x20..=0x7e),
         wide_text_retry: None,
         most_found_at_offsets: 10,

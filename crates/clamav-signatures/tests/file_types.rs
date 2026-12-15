@@ -113,7 +113,19 @@ fn recognition_lines_compile_into_the_type_recognition_group() {
             .segment_count,
         2
     );
-    assert!(image.pattern_group(SignatureGroup(0)).unwrap().is_none());
+    let generic = image.pattern_group(SignatureGroup(0)).unwrap().unwrap();
+    assert!((0..generic.signature_count()).all(|index| {
+        matches!(
+            generic
+                .signature(PatternSignatureId(u32::try_from(index).unwrap()))
+                .unwrap()
+                .outcome,
+            RecordedOutcome::TypeFound(TypeFinding {
+                found: ObjectKind::Rar5SelfExtracting | ObjectKind::Rar14SelfExtracting,
+                required: None,
+            })
+        )
+    }));
 }
 
 #[test]

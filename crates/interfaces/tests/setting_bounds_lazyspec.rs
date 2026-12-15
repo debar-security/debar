@@ -118,6 +118,7 @@ fn builder_typing(magic: &[u8], kind: ObjectKind) -> ImageBuilder {
         prefix_length: 1024,
         recognition_group: None,
         entries_beyond_the_reference: 0,
+        recognition_beyond_the_reference: None,
         text_bytes: ByteSet::of(0x09..=u8::MAX),
         wide_text_retry: None,
         most_found_at_offsets: 0,
@@ -2430,6 +2431,7 @@ fn recognising_image_typing_as(
         prefix_length: 1024,
         recognition_group: Some(RECOGNITION),
         entries_beyond_the_reference: 0,
+        recognition_beyond_the_reference: None,
         text_bytes: ByteSet::of(0x09..=u8::MAX),
         wide_text_retry: None,
         most_found_at_offsets: 0,
@@ -5383,6 +5385,7 @@ fn rtf_image() -> Vec<u8> {
         prefix_length: 1024,
         recognition_group: None,
         entries_beyond_the_reference: 0,
+        recognition_beyond_the_reference: None,
         text_bytes: ByteSet::of(0x20..=0x7e),
         wide_text_retry: None,
         most_found_at_offsets: 10,
@@ -5859,6 +5862,7 @@ fn marks_acted_on_at_offsets_builder() -> ImageBuilder {
         wide_text_retry: None,
         most_found_at_offsets: 1,
         entries_beyond_the_reference: 0,
+        recognition_beyond_the_reference: None,
     });
     builder.add_type_magic(MagicTable::Files, 0, BINARY_MAGIC, ObjectKind::BinaryData);
     builder.describe_object_kind(
@@ -5962,6 +5966,7 @@ fn recognised_last_by_a_kind_that_always_replaces_image() -> Vec<u8> {
         prefix_length: 32,
         recognition_group: Some(TYPE_RECOGNITION),
         entries_beyond_the_reference: 0,
+        recognition_beyond_the_reference: None,
         text_bytes: ByteSet::of(0x20..=0x7e),
         wide_text_retry: None,
         most_found_at_offsets: 1,

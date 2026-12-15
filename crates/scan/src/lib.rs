@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod archives_ending_the_object;
 mod byte_store;
 mod evidence;
 mod extra_work;

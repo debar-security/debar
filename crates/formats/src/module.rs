@@ -61,6 +61,14 @@ pub trait FormatModule: Sync {
         Ok(ExtentFound::ToTheEnd)
     }
 
+    fn ends_with_an_archive_found_beyond_the_reference(
+        &self,
+        object: &Object<'_>,
+    ) -> Result<bool, ModuleError> {
+        let _ = object;
+        Ok(false)
+    }
+
     fn kind_in_binary_data(&self, first_bytes: &[u8]) -> Option<ObjectKind> {
         let _ = first_bytes;
         None
