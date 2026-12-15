@@ -1114,6 +1114,7 @@ fn a_rar_5_archives_compressed_files_are_decoded_and_scanned_as_objects_of_their
     a_rar_5_file_whose_stream_passes_its_declared_size_stops_at_a_release_and_names_unread_data();
     a_non_solid_rar_5_file_reads_the_window_bytes_the_files_before_it_left();
     a_release_forced_by_waiting_filters_does_not_stop_a_file_past_its_declared_size();
+    releases_fall_where_the_stream_schedules_them();
     a_rar_5_file_decoding_to_five_bytes_or_fewer_is_not_an_object();
     bytes_a_rar_5_file_held_back_open_the_next_solid_file();
     bytes_held_across_the_smaller_window_open_a_grown_solid_window_with_zeros();
@@ -1328,6 +1329,165 @@ fn a_rar_5_file_whose_next_block_header_fails_after_its_first_release_keeps_what
         "{RAR5_DECODED}"
     );
     assert_eq!(limits(&found[0]), ["damaged-structure"], "{RAR5_DECODED}");
+}
+
+const PERIOD: &[u8; 23] = b"a period of the stream ";
+
+fn periodic(from: usize, to: usize) -> Vec<u8> {
+    (from..to).map(|at| PERIOD[at % PERIOD.len()]).collect()
+}
+
+fn periodic_tokens(from: usize, to: usize) -> Vec<Token> {
+    let literal_end = to.min(from.max(PERIOD.len()));
+    let mut tokens = literals(&periodic(from, literal_end));
+    let mut at = literal_end;
+    while at < to {
+        let length = (to - at).min(4000);
+        if length < 2 {
+            tokens.extend(literals(&periodic(at, to)));
+            break;
+        }
+        tokens.push(Token::Match {
+            length,
+            distance: 23,
+        });
+        at += length;
+    }
+    tokens
+}
+
+fn delta_filter_of(start: usize, length: u32) -> Token {
+    Token::Filter {
+        start: u32::try_from(start).unwrap(),
+        length,
+        kind: FilterKind::Delta { channels: 1 },
+    }
+}
+
+fn delta_applied(bytes: &[u8], blocks: &[std::ops::Range<usize>]) -> Vec<u8> {
+    let mut applied = bytes.to_vec();
+    for block in blocks {
+        applied.splice(block.clone(), delta_of_one_channel(&bytes[block.clone()]));
+    }
+    applied
+}
+
+fn releases_fall_where_the_stream_schedules_them() {
+    a_stream_a_solid_file_starts_first_releases_a_whole_window_on();
+    a_grown_solid_window_releases_a_whole_larger_window_past_the_last_release();
+    a_release_due_at_a_block_end_waits_for_the_next_block_header_and_tables();
+}
+
+fn a_stream_a_solid_file_starts_first_releases_a_whole_window_on() {
+    let four_mib = 0x40_0000;
+    let contents = periodic(0, four_mib + 0x200);
+    let mut tokens = vec![delta_filter_of(four_mib + 100, 16)];
+    tokens.extend(literals(&contents[..10]));
+    tokens.push(delta_filter_of(0, 16));
+    tokens.extend(periodic_tokens(10, contents.len()));
+    let later_block = four_mib + 100..four_mib + 116;
+    let (directory, compiled) = databases("rar5-first-decoded-solid-border", "");
+    for (solid, blocks) in [
+        (true, vec![later_block.clone()]),
+        (false, vec![10..26, later_block.clone()]),
+    ] {
+        let expected = delta_applied(&contents, &blocks);
+        let entry = Entry::file("first.bin", &expected)
+            .packed_as(compressed_blocks(&[Block::of(tokens.clone())]))
+            .with_a_dictionary_of(6);
+        let archive = rar5(&[if solid { entry.solid() } else { entry }]);
+
+        let found = objects(&directory, &compiled.image, &archive, &[]);
+
+        assert_eq!(
+            hashes(&members(&found)),
+            [sha256(&expected)],
+            "{RAR5_DECODED} solid {solid}"
+        );
+        assert!(
+            limits(&found[0]).is_empty(),
+            "{RAR5_DECODED} {:?}",
+            limits(&found[0])
+        );
+    }
+}
+
+fn a_grown_solid_window_releases_a_whole_larger_window_past_the_last_release() {
+    let smaller = SMALLEST_WINDOW;
+    let contents = periodic(0, 100 + smaller + 0x200);
+    let mut tokens = vec![delta_filter_of(smaller + 0x100, 16), delta_filter_of(5, 16)];
+    tokens.extend(periodic_tokens(100, contents.len()));
+    let block = 100 + smaller + 0x100..100 + smaller + 0x110;
+    let grown = delta_applied(&contents, std::slice::from_ref(&block));
+    let (directory, compiled) = databases("rar5-grown-window-release", "");
+    let archive = rar5(&[
+        Entry::file("first.bin", &contents[..100]).packed_as(compressed(&contents[..100])),
+        Entry::file("grown.bin", &grown[100..])
+            .packed_as(compressed_blocks(&[Block::of(tokens)]))
+            .with_a_dictionary_of(2)
+            .solid(),
+    ]);
+
+    let found = objects(&directory, &compiled.image, &archive, &[]);
+
+    assert_eq!(
+        hashes(&members(&found)),
+        [sha256(&contents[..100]), sha256(&grown[100..])],
+        "{RAR5_DECODED}"
+    );
+    assert!(
+        limits(&found[0]).is_empty(),
+        "{RAR5_DECODED} {:?}",
+        limits(&found[0])
+    );
+}
+
+fn a_release_due_at_a_block_end_waits_for_the_next_block_header_and_tables() {
+    const OWN_BYTES: &[u8] = b"the second file's own bytes";
+    let due_at = SMALLEST_WINDOW - 4;
+    let mut first_tokens = periodic_tokens(0, SMALLEST_WINDOW - WRITTEN_AT_THE_LATEST_WITHIN - 1);
+    first_tokens.push(Token::Match {
+        length: WRITTEN_AT_THE_LATEST_WITHIN - 3,
+        distance: 23,
+    });
+    let first_block = Block::of(first_tokens).not_last();
+    let whole = compressed_blocks(&[
+        first_block.clone(),
+        Block::of(literals(&periodic(due_at, SMALLEST_WINDOW))),
+    ]);
+    let second_header = compressed_blocks(&[first_block]).len();
+    let mut damaged = whole.clone();
+    damaged[second_header + 1] ^= 0xff;
+    let contents = periodic(0, SMALLEST_WINDOW);
+    let (directory, compiled) = databases("rar5-release-due-at-a-block-end", "");
+    for (case, packed, expected) in [
+        (
+            "a damaged next block header",
+            damaged,
+            vec![[periodic(0, due_at).as_slice(), OWN_BYTES].concat()],
+        ),
+        (
+            "a whole next block header",
+            whole,
+            vec![contents.clone(), OWN_BYTES.to_vec()],
+        ),
+    ] {
+        let archive = rar5(&[
+            Entry::file("first.bin", &contents).packed_as(packed),
+            Entry::file("second.bin", expected.last().unwrap())
+                .packed_as(compressed_blocks(&[Block::of(literals(OWN_BYTES))]))
+                .solid(),
+        ]);
+
+        let found = objects(&directory, &compiled.image, &archive, &[]);
+
+        let expected_hashes: Vec<String> = expected.iter().map(|bytes| sha256(bytes)).collect();
+        assert_eq!(
+            hashes(&members(&found)),
+            expected_hashes,
+            "{RAR5_DECODED} {case}"
+        );
+    }
 }
 
 fn a_rar_5_file_read_otherwise_than_its_blocks_and_filters_declare_is_named() {
