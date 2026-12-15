@@ -16,7 +16,7 @@ use debar_platform::spill::STEP_BYTES;
 use debar_platform::threads::{ThreadCount, cores_available};
 use debar_scan::{
     CertificateTrust, Facts, Limits, Matching, ObjectSteps, PictureHashes, ReadAhead, ScanSettings,
-    ScanTime, SignaturePrograms, SpillSpace, SpillSpaceShortfall, StepsNeeded, UnsignedPrograms,
+    ScanTime, SignaturePrograms, UnsignedPrograms,
 };
 use debar_updater::{MirrorSettings, UpdateSettings};
 use sha2::{Digest as _, Sha256};
@@ -25,8 +25,8 @@ use toml::{Table, Value as TomlValue};
 
 use crate::comparison_report::lowercase_hex;
 use crate::setting_values::{
-    Amount, DiskSpace, MOST_SCANS_AT_ONCE, OutputFormat, Threads, Value, ValueNotTaken,
-    WrittenValue,
+    Amount, DiskSpace, MOST_SCANS_AT_ONCE, OutputFormat, SpillSpace, Threads, Value, ValueNotTaken,
+    WebAddress, WrittenValue,
 };
 use crate::settings_table::{
     Bound, CHECKS_WITHIN_THE_KEEP_TIME, DEFAULT_ATTEMPTS, DEFAULT_COMPILE_MEMORY,
@@ -230,8 +230,15 @@ fn shared_folder_as_declared(declared: bool) -> SharedFolder {
 fn apply_to_mirrors(id: SettingId, value: Value, mirrors: &mut MirrorSettings) {
     let as_duration = |amount: Amount| amount.limit().map_or(Duration::MAX, Duration::from_millis);
     match (id, value) {
-        (SettingId::Mirrors, Value::WebAddresses(addresses)) => mirrors.mirrors = addresses,
-        (SettingId::Proxy, Value::WebAddress(address)) => mirrors.proxy = Some(address),
+        (SettingId::Mirrors, Value::WebAddresses(addresses)) => {
+            mirrors.mirrors = addresses
+                .into_iter()
+                .map(WebAddress::for_the_network)
+                .collect();
+        }
+        (SettingId::Proxy, Value::WebAddress(address)) => {
+            mirrors.proxy = Some(address.for_the_network());
+        }
         (SettingId::Proxy, Value::Absent) => mirrors.proxy = None,
         (SettingId::Attempts, Value::Count(attempts)) => mirrors.attempts = attempts,
         (SettingId::ConnectTimeout, Value::Amount(amount)) => {
@@ -461,6 +468,41 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SpillSpaceShortfall {
+    pub steps_kept: u64,
+    pub steps_one_scan_needs: StepsNeeded,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepsNeeded {
+    Bounded(u64),
+    Unbounded,
+}
+
+#[derive(Debug)]
+pub struct UnreadableSettingsFile(BoundedReadError);
+
+impl fmt::Display for UnreadableSettingsFile {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(formatter)
+    }
+}
+
+impl std::error::Error for UnreadableSettingsFile {}
+
+impl SpillSpaceShortfall {
+    const fn from_the_scan(shortfall: debar_scan::SpillSpaceShortfall) -> Self {
+        Self {
+            steps_kept: shortfall.steps_kept,
+            steps_one_scan_needs: match shortfall.steps_one_scan_needs {
+                debar_scan::StepsNeeded::Bounded(needed) => StepsNeeded::Bounded(needed),
+                debar_scan::StepsNeeded::Unbounded => StepsNeeded::Unbounded,
+            },
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum SettingsWarning {
     SpillSpaceBelowOneScansWorstCase(SpillSpaceShortfall),
@@ -631,7 +673,7 @@ pub enum SettingsError {
     EnvironmentValueNotText {
         variable: String,
     },
-    SettingsFileUnreadable(BoundedReadError),
+    SettingsFileUnreadable(UnreadableSettingsFile),
     SettingsFileNotToml {
         path: PathBuf,
         reason: String,
@@ -794,8 +836,9 @@ impl EffectiveSettings {
     }
 
     fn apply_settings_file(&mut self, path: &Path) -> Result<(), SettingsError> {
-        let contents = read_file_of_at_most(path, MOST_SETTINGS_FILE_BYTES)
-            .map_err(SettingsError::SettingsFileUnreadable)?;
+        let contents = read_file_of_at_most(path, MOST_SETTINGS_FILE_BYTES).map_err(|error| {
+            SettingsError::SettingsFileUnreadable(UnreadableSettingsFile(error))
+        })?;
         let not_toml = |reason: String| SettingsError::SettingsFileNotToml {
             path: path.to_path_buf(),
             reason,
@@ -947,7 +990,11 @@ impl EffectiveSettings {
     pub fn warnings(&self) -> Vec<SettingsWarning> {
         let scan = self.scan_settings();
         scan.spill_space_shortfall()
-            .map(SettingsWarning::SpillSpaceBelowOneScansWorstCase)
+            .map(|shortfall| {
+                SettingsWarning::SpillSpaceBelowOneScansWorstCase(
+                    SpillSpaceShortfall::from_the_scan(shortfall),
+                )
+            })
             .into_iter()
             .chain(self.spill_directory_short_of_space(&scan))
             .collect()
@@ -958,8 +1005,10 @@ impl EffectiveSettings {
             .disk_the_spill_space_lets_one_scan_take()
             .filter(|bytes| *bytes > 0)?;
         let spill_space_written = match scan.limits.spill_space {
-            SpillSpace::OneScansWorstCase => SpillSpaceWritten::Auto,
-            SpillSpace::Bounded(_) | SpillSpace::Unbounded => SpillSpaceWritten::Bounded,
+            debar_scan::SpillSpace::OneScansWorstCase => SpillSpaceWritten::Auto,
+            debar_scan::SpillSpace::Bounded(_) | debar_scan::SpillSpace::Unbounded => {
+                SpillSpaceWritten::Bounded
+            }
         };
         let spill_directory = self.command_settings().spill_directory;
         match free_bytes_for_this_user(&spill_directory) {
@@ -1241,7 +1290,9 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
         (SettingId::SignatureTrust, Value::Amount(amount)) => {
             limits.most_signature_trust_memory = amount.limit();
         }
-        (SettingId::SpillSpace, Value::SpillSpace(space)) => limits.spill_space = space,
+        (SettingId::SpillSpace, Value::SpillSpace(space)) => {
+            limits.spill_space = space.for_the_scan();
+        }
         (SettingId::ReadAhead, Value::Amount(amount)) => {
             limits.read_ahead = ReadAhead::within_its_bounds(amount.limit().unwrap_or(u64::MAX));
         }
@@ -1263,7 +1314,7 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
         (SettingId::PotentiallyUnwanted, Value::Switch(on)) => scan.potentially_unwanted = on,
         (SettingId::HeuristicPrecedence, Value::Switch(on)) => scan.heuristic_precedence = on,
         (SettingId::CertificateValidityTime, Value::Moment(moment)) => {
-            scan.validity_moment = moment;
+            scan.validity_moment = moment.for_the_scan();
         }
         (SettingId::CertificateTrust, Value::Switch(on)) => {
             scan.certificate_trust = if on {
@@ -1420,8 +1471,7 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
 mod tests {
     use super::*;
     use crate::setting_values::{Amount, Kind};
-    use debar_image::SecondsSinceTheEpoch;
-    use debar_scan::ValidityMoment;
+    use crate::setting_values::{SecondsSinceTheEpoch, SpillSpace, ValidityMoment};
 
     #[test]
     fn the_default_settings_are_the_scan_core_s_defaults() {

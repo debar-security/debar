@@ -5,12 +5,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use debar_platform::input::{InputError, ScannedFile};
-use debar_platform::process::confinement_in_force;
-use debar_platform::spill::{PrivateSpillDirectory, SpillSetupError};
-use debar_platform::threads::Continue;
 use debar_scan::{ProcessSpill, ScanSettings, SpillOfTheProcess};
 
 use crate::admission::Admission;
+use crate::confinement::{ConfinementInForce, PrivateSpillDirectory, SpillSetupError};
 use crate::effective_settings::{EffectiveSettings, PerScanRefusal};
 use crate::file_results::{
     FileResult, PathsScanError, PathsWalk, Provenance, scan_one, scan_paths,
@@ -19,6 +17,7 @@ use crate::file_results::{
 use crate::held_image::HeldImage;
 use crate::image_handle::{Image, ImageError};
 use crate::scan_stop::ScanStop;
+use crate::walking::Continue;
 
 pub struct Scanner {
     image: Image,
@@ -86,7 +85,10 @@ impl Scanner {
     pub fn make_the_private_spill_directory(
         &self,
     ) -> Result<PrivateSpillDirectory, SpillSetupError> {
-        self.spill.make_the_private_directory()
+        self.spill
+            .make_the_private_directory()
+            .map(PrivateSpillDirectory::from_the_gate)
+            .map_err(SpillSetupError::from_the_gate)
     }
 
     fn image_for_a_scan(&self) -> Arc<HeldImage> {
@@ -213,7 +215,7 @@ impl PerScanSettings<'_> {
             image: image.to_owned(),
             image_from_a_shared_folder,
             settings: self.settings_digest.clone(),
-            confinement: confinement_in_force(),
+            confinement: ConfinementInForce::of_this_process(),
             newer_image_refused: self.scanner.image.refusal(),
         }
     }

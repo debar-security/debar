@@ -17,6 +17,9 @@ use xtask::fuzz_tree::{
 };
 use xtask::github::{Repository, gh};
 use xtask::layers::{deny_wrapper_findings, fuzz_dependency_findings, layer_findings};
+use xtask::library_interface::{
+    HIDDEN_FOR_THE_CRATES_OWN_TESTS, foreign_items, interface_findings,
+};
 use xtask::lint_tables::{
     MemberManifest, clippy_configurations_outside_the_root, lint_table_findings,
 };
@@ -57,6 +60,7 @@ const FUZZ_CORPUS_DIRECTORY: &str = "corpus";
 const FUZZ_SEEDS_DIRECTORY: &str = "seeds";
 const THE_LIBRARY: &str = "debar";
 const THE_LIBRARY_MANIFEST: &str = "crates/interfaces/Cargo.toml";
+const THE_LIBRARYS_DOCUMENTATION: &str = "target/doc/debar.json";
 const RELEASE_TARGETS: [&str; 2] = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"];
 
 #[derive(Clone, Copy)]
@@ -826,6 +830,7 @@ fn read_file(path: &Path) -> Result<String, Failure> {
 }
 
 fn check_semantic_version(root: &Path) -> Result<(), Failure> {
+    check_the_library_names_only_its_own_items(root)?;
     let release_tags = |selection: &str| {
         command_output(
             root,
@@ -871,6 +876,35 @@ fn check_semantic_version(root: &Path) -> Result<(), Failure> {
         ReleaseCheck::AsTheVersionChangeSays => {}
     }
     run_command(root, "cargo", &arguments)
+}
+
+fn check_the_library_names_only_its_own_items(root: &Path) -> Result<(), Failure> {
+    run_command_with_environment(
+        root,
+        "cargo",
+        &[
+            "rustdoc",
+            "--package",
+            THE_LIBRARY,
+            "--lib",
+            "--locked",
+            "--",
+            "-Z",
+            "unstable-options",
+            "--document-hidden-items",
+            "--output-format",
+            "json",
+        ],
+        &[("RUSTC_BOOTSTRAP", "1")],
+    )?;
+    let documentation: serde_json::Value =
+        serde_json::from_str(&read_file(&root.join(THE_LIBRARYS_DOCUMENTATION))?)
+            .map_err(|error| Failure(format!("{THE_LIBRARYS_DOCUMENTATION}: {error}")))?;
+    let found = foreign_items(&documentation).map_err(|error| Failure(error.to_string()))?;
+    report_findings(&interface_findings(
+        &found,
+        &HIDDEN_FOR_THE_CRATES_OWN_TESTS,
+    ))
 }
 
 fn library_version(manifest: &str) -> Result<LibraryVersion, Failure> {

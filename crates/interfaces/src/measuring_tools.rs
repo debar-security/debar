@@ -352,7 +352,7 @@ fn validity_moment_from(options: &[OsString]) -> Option<(ValidityMoment, &[OsStr
     match options {
         [flag, moment, rest @ ..] if flag == "--certificate-validity-time" => {
             match Kind::Moment.parse(moment.to_str()?).ok()? {
-                Value::Moment(moment) => Some((moment, rest)),
+                Value::Moment(moment) => Some((moment.for_the_scan(), rest)),
                 Value::Amount(_)
                 | Value::Count(_)
                 | Value::Depth(_)

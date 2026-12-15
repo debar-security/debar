@@ -2,9 +2,9 @@ use std::fmt;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 
-use debar_image::{CivilTime, SecondsSinceTheEpoch};
-use debar_platform::network::WebAddress;
-use debar_scan::{DeepestLevel, SpillSpace, ValidityMoment};
+use debar_image::CivilTime;
+use debar_platform::network;
+use debar_scan::DeepestLevel;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Amount {
@@ -75,6 +75,64 @@ pub enum DiskSpace {
     Reckoned,
     Bounded(u64),
     Unbounded,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpillSpace {
+    OneScansWorstCase,
+    Bounded(u64),
+    Unbounded,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ValidityMoment {
+    ScanTime,
+    DatabasesBuildTime,
+    Fixed(SecondsSinceTheEpoch),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SecondsSinceTheEpoch(pub i64);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebAddress(network::WebAddress);
+
+impl SpillSpace {
+    pub(crate) const fn for_the_scan(self) -> debar_scan::SpillSpace {
+        match self {
+            Self::OneScansWorstCase => debar_scan::SpillSpace::OneScansWorstCase,
+            Self::Bounded(space) => debar_scan::SpillSpace::Bounded(space),
+            Self::Unbounded => debar_scan::SpillSpace::Unbounded,
+        }
+    }
+}
+
+impl ValidityMoment {
+    pub(crate) const fn for_the_scan(self) -> debar_scan::ValidityMoment {
+        match self {
+            Self::ScanTime => debar_scan::ValidityMoment::ScanTime,
+            Self::DatabasesBuildTime => debar_scan::ValidityMoment::DatabasesBuildTime,
+            Self::Fixed(moment) => {
+                debar_scan::ValidityMoment::Fixed(debar_image::SecondsSinceTheEpoch(moment.0))
+            }
+        }
+    }
+}
+
+impl WebAddress {
+    fn parse(text: &str) -> Option<Self> {
+        network::WebAddress::parse(text).ok().map(Self)
+    }
+
+    pub(crate) fn for_the_network(self) -> network::WebAddress {
+        self.0
+    }
+}
+
+impl fmt::Display for WebAddress {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(formatter)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -401,7 +459,7 @@ impl Kind {
                 }
                 WebAddress::parse(text)
                     .map(Value::WebAddress)
-                    .map_err(|_| not_of_its_kind())
+                    .ok_or_else(not_of_its_kind)
             }
             Self::DiskSpace => self.disk_space(text),
             Self::Versions => versions(text)
@@ -838,7 +896,7 @@ fn rfc_3339_moment(text: &[u8]) -> Option<SecondsSinceTheEpoch> {
         }
         _ => return None,
     };
-    let local = SecondsSinceTheEpoch::of_civil_time(CivilTime {
+    let local = debar_image::SecondsSinceTheEpoch::of_civil_time(CivilTime {
         year,
         month,
         day,
@@ -859,7 +917,7 @@ const fn days_in_the_month(year: i64, month: i64) -> i64 {
 }
 
 fn rfc_3339(moment: SecondsSinceTheEpoch) -> String {
-    let time = moment.civil_time();
+    let time = debar_image::SecondsSinceTheEpoch(moment.0).civil_time();
     if !(0..=LATEST_FOUR_DIGIT_YEAR).contains(&time.year) {
         return moment.0.to_string();
     }
@@ -878,7 +936,7 @@ fn web_addresses(text: &str) -> Option<Vec<WebAddress>> {
         return Some(Vec::new());
     }
     text.split(',')
-        .map(|address| WebAddress::parse(address.trim()).ok())
+        .map(|address| WebAddress::parse(address.trim()))
         .collect()
 }
 

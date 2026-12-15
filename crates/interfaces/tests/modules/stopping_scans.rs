@@ -3,6 +3,7 @@ use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use debar::confinement::ConfinementInForce;
 use debar::for_the_crates_own_tests::file_result;
 use debar::{EffectiveSettings, GivenSettings, Provenance, json_line};
 use debar_image::{
@@ -15,7 +16,6 @@ use debar_image::{
     Width,
 };
 use debar_platform::input::InputError;
-use debar_platform::process::ConfinementInForce;
 use debar_platform::threads::ThreadCount;
 use debar_scan::{
     FinishedObject, Limit, ObjectBytes, ObjectObserver, ProcessSpill, ScanReport, ScanSettings,
