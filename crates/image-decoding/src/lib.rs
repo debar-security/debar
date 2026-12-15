@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod bmp_pictures;
 mod cosine_transform;
 mod fingerprint_bits;
 mod float_conversions;
@@ -139,7 +140,8 @@ pub fn picture_fingerprint<R: BufRead + Seek, E>(
         }))
         .unwrap_or(Err(NoFingerprint::DecoderPanicked)),
         PictureFormat::Jpeg => jpeg_pictures::jpeg_fingerprint(reader, object_length, memory, pay),
-        PictureFormat::Tiff | PictureFormat::Bmp => Err(NoFingerprint::Refused(Refusal::NotBuilt)),
+        PictureFormat::Bmp => bmp_pictures::bmp_fingerprint(reader, object_length, memory, pay),
+        PictureFormat::Tiff => Err(NoFingerprint::Refused(Refusal::NotBuilt)),
     }
 }
 

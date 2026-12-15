@@ -6,18 +6,18 @@
 
 # Picture fingerprints
 
-What a scan does with a picture that a loaded signature's picture fingerprint subsignature (`fuzzy_img#`) could test, as a user of the supported signature format observes it. PNG, GIF and JPEG pictures are fingerprinted; TIFF and BMP pictures are not yet.
+What a scan does with a picture that a loaded signature's picture fingerprint subsignature (`fuzzy_img#`) could test, as a user of the supported signature format observes it. PNG, GIF, JPEG and BMP pictures are fingerprinted; TIFF pictures are not yet.
 
 ## A Picture's Fingerprint Is Matched By The Signatures That Test It
 
-- A PNG, GIF or JPEG file is detected by a logical signature whose picture fingerprint subsignature carries the fingerprint the reference scanner computes for it.
+- A PNG, GIF, JPEG or BMP file is detected by a logical signature whose picture fingerprint subsignature carries the fingerprint the reference scanner computes for it.
 - The same picture inside a ZIP archive is detected the same way.
 - A signature for any target (`Target:0`) detects it as one for pictures (`Target:5`) does.
 - A picture whose fingerprint differs is not detected by it.
 
 ## Every Picture The Reference Fingerprints Is Fingerprinted At The Default Settings
 
-- At the default settings, each PNG and GIF the reference scanner fingerprints gets the same fingerprint, and each it does not fingerprint gets none: every PNG colour type and depth, interlaced or not, with a palette with or without transparency, with one or two colour profiles, cut short or ending after its data; and every GIF87a and GIF89a, interlaced or not, with a transparent colour, a frame smaller than or past its screen, indices past its palette, cut short, animated or followed by other bytes; and every JPEG, baseline or progressive, grey, colour at each sampling of its components, or of four components with or without an Adobe colour transform, with restart markers, with its components in separate scans, of 100 scans, cut short, without its end marker, with corrupt entropy data or followed by other bytes.
+- At the default settings, each PNG and GIF the reference scanner fingerprints gets the same fingerprint, and each it does not fingerprint gets none: every PNG colour type and depth, interlaced or not, with a palette with or without transparency, with one or two colour profiles, cut short or ending after its data; and every GIF87a and GIF89a, interlaced or not, with a transparent colour, a frame smaller than or past its screen, indices past its palette, cut short, animated or followed by other bytes; and every JPEG, baseline or progressive, grey, colour at each sampling of its components, or of four components with or without an Adobe colour transform, with restart markers, with its components in separate scans, of 100 scans, cut short, without its end marker, with corrupt entropy data or followed by other bytes; and every BMP of each header, bit count and compression, with a palette of any size or indices past it, with bit fields of any width, stored top row first, coded in runs with deltas, literals and runs past a row's end, with its pixels at any offset, cut short, or followed by other bytes.
 
 ## A Picture Is Fingerprinted From Its First Frame Whatever Follows It
 
@@ -26,7 +26,7 @@ What a scan does with a picture that a loaded signature's picture fingerprint su
 
 ## A Picture's Fingerprint Is The Same On Every Platform
 
-- The PNG, GIF and JPEG of these requirements give the same fingerprints, the reference scanner's, on x86_64 and on arm64.
+- The PNG, GIF, JPEG and BMP of these requirements give the same fingerprints, the reference scanner's, on x86_64 and on arm64.
 
 ## A Picture Is Fingerprinted Only When Its Bytes Are A Format It Is Typed As
 
@@ -38,11 +38,12 @@ What a scan does with a picture that a loaded signature's picture fingerprint su
 - A JPEG cut short, without its end marker or with corrupt entropy data gets the fingerprint of what decodes, the rows it lacks grey.
 - A progressive JPEG of 100 scans gets a fingerprint, and one of 101 none.
 - A JPEG whose decoder fails, or panics, gets none.
+- A BMP cut short in its headers, palette or pixels, or whose runs or deltas leave its picture, gets none; one whose runs end early gets the fingerprint of its picture with the pixels left black.
 
 ## A Picture Debar Does Not Fingerprint Leaves Its File Not Wholly Scanned
 
 - A file with no detection holding a picture that a loaded signature could test and that gets no fingerprint is `incomplete`, never `clean`.
-- Its result names the picture in a `not-scanned` finding with `what` `fact` and `fact` `picture-fingerprint`, and `cause`: `damage` for a damaged PNG, GIF or JPEG, `unsupported` for a picture over 512 MiB decoded or a 12-bit, arithmetic-coded or lossless JPEG, and `not-built` for a TIFF or BMP picture.
+- Its result names the picture in a `not-scanned` finding with `what` `fact` and `fact` `picture-fingerprint`, and `cause`: `damage` for a damaged PNG, GIF, JPEG or BMP, `unsupported` for a picture over 512 MiB decoded, a 12-bit, arithmetic-coded or lossless JPEG, or a BMP wider than 65,535 pixels, taller than 65,535 pixels unless stored top row first, compressed as JPEG, PNG or CMYK or with a header of a size the reference does not read, and `not-built` for a TIFF picture.
 - A picture over 512 MiB decoded is refused from its header, and a damaged PNG or GIF is charged only for the rows it decodes, so the rest of a file holding several of either is still scanned and detected.
 - A JPEG is charged before it is decoded for all the work its header and length allow, so one whose charge passes what is left of the scan time leaves its file `incomplete` with a `not-scanned` finding naming `limits.scan-time`, even where it would decode in less.
 
@@ -56,8 +57,8 @@ What a scan does with a picture that a loaded signature's picture fingerprint su
 
 ## A Streamed Picture Holds Memory For Its Width, Not Its Height
 
-- A PNG that is not interlaced is fingerprinted within a `memory.picture` far smaller than its decoded picture, however many rows it has.
-- An interlaced PNG of the same size is not, since all its rows are held.
+- A PNG that is not interlaced, or a BMP not coded in runs, is fingerprinted within a `memory.picture` far smaller than its decoded picture, however many rows it has.
+- An interlaced PNG, or a BMP coded in runs, of the same size is not, since all its rows are held.
 
 ## matching.picture-hashes Off Decodes No Picture And Names The Pictures Left
 
@@ -69,3 +70,4 @@ What a scan does with a picture that a loaded signature's picture fingerprint su
 - The instructions spent fingerprinting a picture are at most the work units it is charged to `limits.scan-time`, at the instructions a unit stands for.
 - This holds for pictures whose bytes do work without giving pixels: a GIF whose first frame is clear codes in one-byte sub-blocks, a GIF with a comment of one-byte sub-blocks before its first frame, and a PNG with many empty chunks or text chunks before its picture data.
 - This holds for JPEGs declaring a large picture in a few bytes, of 100 progressive scans, of many scans each a few bytes, or with a restart marker after every block.
+- This holds for BMPs declaring a large picture in a few bytes, stored bottom row first, and coded in runs of many deltas or literals.

@@ -48,6 +48,7 @@ const INSTRUCTIONS_FOR_A_PNG_BYTE_PARSED: u64 = 160;
 const INSTRUCTIONS_FOR_A_GIF_BYTE_PARSED: u64 = 1_100;
 const INSTRUCTIONS_FOR_A_JPEG_BYTE_PARSED: u64 = 100;
 const INSTRUCTIONS_FOR_A_JPEG_BLOCK_SCANNED: u64 = 300;
+const INSTRUCTIONS_FOR_A_BMP_BYTE_PARSED: u64 = 100;
 const WORK_REFUSED: u64 = 1 << 63;
 const WORK_BETWEEN_STOP_CHECKS: u64 = 4_096;
 const PARTS_BETWEEN_STOP_CHECKS: u64 = WORK_BETWEEN_STOP_CHECKS * PARTS_OF_A_UNIT;
@@ -143,6 +144,7 @@ pub struct PictureCounts {
     pub gif_bytes_parsed: u64,
     pub jpeg_bytes_parsed: u64,
     pub jpeg_blocks_scanned: u64,
+    pub bmp_bytes_parsed: u64,
 }
 
 impl PictureCounts {
@@ -157,6 +159,7 @@ impl PictureCounts {
         gif_bytes_parsed: 0,
         jpeg_bytes_parsed: 0,
         jpeg_blocks_scanned: 0,
+        bmp_bytes_parsed: 0,
     };
 
     fn instructions(self) -> u64 {
@@ -180,6 +183,7 @@ impl PictureCounts {
                 self.jpeg_blocks_scanned,
                 INSTRUCTIONS_FOR_A_JPEG_BLOCK_SCANNED,
             ),
+            (self.bmp_bytes_parsed, INSTRUCTIONS_FOR_A_BMP_BYTE_PARSED),
         ]
         .iter()
         .map(|(count, instructions)| count.saturating_mul(*instructions))
