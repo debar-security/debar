@@ -682,23 +682,14 @@ fn damage_after_the_last_listed_file(
         .with_unlisted_bytes_after(0, &unlisted)
         .without_file_checks()
     };
-    let unconverted = branch_filtered(
-        Branches::X86,
-        &[first.as_slice(), second.as_slice(), unlisted.as_slice()].concat(),
-    )?;
-    let second_unconverted = unconverted
-        .get(first.len()..first.len().saturating_add(second.len()))
-        .ok_or_else(|| missing("the second file as filtered"))?;
-    for (layout, folder, second_as_scanned) in [
+    for (layout, folder) in [
         (
             "a folder damaged after its last listed file",
             Folder::of(method),
-            second.as_slice(),
         ),
         (
             "an x86-filtered folder damaged after its last listed file",
             Folder::with_branches(method, Branches::X86),
-            second_unconverted,
         ),
     ] {
         let found = objects(
@@ -709,7 +700,7 @@ fn damage_after_the_last_listed_file(
         )?;
         assert_eq!(
             member_hashes(&found)?,
-            [sha256(second_as_scanned)],
+            [sha256(&first), sha256(&second)],
             "{requirement}: {layout}"
         );
         assert_eq!(
@@ -1179,6 +1170,48 @@ fn a_7z_folder_whose_lzma_stream_leaves_its_range_coder_unfinished_after_its_end
         member_hashes(&found)?,
         [sha256(second), sha256(third)],
         "{REQUIREMENT}: the range coder does not end at zero"
+    );
+    a_marker_far_past_the_first_file(REQUIREMENT, &directory, &compiled.image)
+}
+
+fn a_marker_far_past_the_first_file(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+) -> Outcome<()> {
+    const FAR_SECOND_FILE_BYTES: usize = 200 * 1024;
+    const DECLARED_BEYOND_THE_MARKER: u64 = 5000;
+    let first = text_holding(b"MEMBERBODY", "the file before a far marker", 60);
+    let second = random_bytes(FAR_SECOND_FILE_BYTES, 0x3c6e_f372);
+    let archive = Archive::new(
+        &[Folder::of(Method::LzmaEndingInAMarker)],
+        vec![
+            Entry::file("a.txt", &first, 0),
+            Entry::file("b.bin", &second, 0),
+        ],
+    )
+    .declaring_for_folder(
+        0,
+        u64::try_from(first.len().saturating_add(second.len()))?
+            .saturating_add(DECLARED_BEYOND_THE_MARKER),
+    );
+    let written = seven_zip_archive(&archive)?;
+    let last_packed = written
+        .packed
+        .first()
+        .ok_or_else(|| missing("packed folder"))?
+        .end
+        .checked_sub(1)
+        .ok_or_else(|| missing("packed byte"))?;
+    let unfinished = with_byte(&written.bytes, last_packed, |byte| *byte ^= 1)?;
+    let found = objects(directory, image, &unfinished, &[])?;
+    assert_eq!(
+        (member_hashes(&found)?, limits(archive_object(&found)?)),
+        (
+            vec![sha256(&first), sha256(&second)],
+            Some(&json!(["damaged-structure"]))
+        ),
+        "{requirement}: the marker lies beyond the decoding that completes the first file"
     );
     Ok(())
 }
@@ -1699,6 +1732,147 @@ fn a_tail_referring_back_far(requirement: &str, image: &Path, input: &Path) -> O
                 (&report["limits"], &last["ending"]),
                 (&limits, &json!(ending)),
                 "{requirement}: a tail referring back far {folder:?} {settings:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_7z_file_is_scanned_before_its_folder_is_decoded_far_past_it() -> Outcome<()> {
+    const REQUIREMENT: &str = "A 7z File Is Scanned Before Its Folder Is Decoded Far Past It";
+    let (directory, compiled) = databases("seven-zip-scanned-before-decoded-past", "")?;
+    a_later_file_spending_the_scan_time(REQUIREMENT, &directory, &compiled.image)?;
+    a_failure_found_only_past_what_is_decoded_ahead(REQUIREMENT, &directory, &compiled.image)?;
+    a_later_file_referring_back_into_an_earlier_one(REQUIREMENT, &directory, &compiled.image)
+}
+
+fn a_later_file_spending_the_scan_time(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+) -> Outcome<()> {
+    const LATER_FILE_BYTES: usize = 32 * 1024 * 1024;
+    let first = text_holding(b"MEMBERBODY", "the file scanned first", 3);
+    let later = vec![0u8; LATER_FILE_BYTES];
+    for folder in [
+        Folder::of(Method::Copy),
+        Folder::with_branches(Method::Copy, Branches::X86InFourStreams),
+    ] {
+        let archive = Archive::new(
+            &[folder],
+            vec![
+                Entry::file("a.txt", &first, 0),
+                Entry::file("b.bin", &later, 0),
+            ],
+        );
+        let input = directory.join("scanned-before-decoded-past.7z");
+        write_file(&input, &seven_zip_archive(&archive)?.bytes)?;
+        let seen = seen_by_signatures_with(image, &input, &["--limits.scan-time=1ms"])?;
+        let [.., report, _ending] = seen.as_slice() else {
+            return Err(missing("report of the scan"));
+        };
+        assert!(
+            report["reported"]
+                .as_array()
+                .is_some_and(|reported| reported.contains(&json!(MEMBER)))
+                && report["limits"]
+                    .as_array()
+                    .is_some_and(|limits| limits.contains(&json!("ScanTime"))),
+            "{requirement}: a file is scanned, and its detection reported, before the later file \
+             spends the scan time, {folder:?}: {report}"
+        );
+    }
+    Ok(())
+}
+
+fn a_failure_found_only_past_what_is_decoded_ahead(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+) -> Outcome<()> {
+    const LATER_FILE_BYTES: usize = 256 * 1024;
+    const DECODED_AHEAD: usize = 64 * 1024;
+    let first = text_holding(b"MEMBERBODY", "the file decoded before the damage", 3);
+    let later = random_bytes(LATER_FILE_BYTES, 0x51de);
+    let cut_after = |decoded_of_the_later: usize| {
+        Archive::new(
+            &[Folder::of(Method::Lzma2Stored {
+                cut_after: Some(first.len().saturating_add(decoded_of_the_later)),
+            })],
+            vec![
+                Entry::file("a.txt", &first, 0),
+                Entry::file("b.bin", &later, 0),
+            ],
+        )
+    };
+    for (decoded_of_the_later, first_scanned) in [
+        (DECODED_AHEAD / 4, false),
+        (DECODED_AHEAD.saturating_mul(2), true),
+    ] {
+        let found = objects(
+            directory,
+            image,
+            &seven_zip_archive(&cut_after(decoded_of_the_later))?.bytes,
+            &[],
+        )?;
+        let scanned = member_hashes(&found)?;
+        assert_eq!(
+            (
+                scanned.contains(&sha256(&first)),
+                limits(archive_object(&found)?)
+            ),
+            (first_scanned, Some(&json!(["damaged-structure"]))),
+            "{requirement}: damage {decoded_of_the_later} bytes into the later file"
+        );
+    }
+    Ok(())
+}
+
+fn a_later_file_referring_back_into_an_earlier_one(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+) -> Outcome<()> {
+    let contents = repeated_far_back();
+    let (earlier, later) = contents.split_at(FAR_REPEATED_BYTES);
+    let input = directory.join("referring-back-across-files.7z");
+    for folder in [
+        Folder::of(Method::Lzma2WithALargeDictionary),
+        Folder::with_branches(Method::Lzma, Branches::X86),
+        Folder::with_branches(Method::Lzma2WithALargeDictionary, Branches::Arm),
+    ] {
+        let archive = Archive::new(
+            &[folder],
+            vec![
+                Entry::file("earlier", earlier, 0),
+                Entry::file("later", later, 0),
+            ],
+        );
+        write_file(&input, &seven_zip_archive(&archive)?.bytes)?;
+        for settings in [
+            &["--memory.decoder=1MiB"][..],
+            &["--memory.decoder=1MiB", "--memory.produced-bytes=0B"],
+        ] {
+            let seen = seen_by_signatures_with(image, &input, settings)?;
+            let mut matched: Vec<Option<&Value>> = seen
+                .iter()
+                .filter(|line| line["depth"] == 1 && line["sight"] == "matched")
+                .map(|line| line.pointer("/reads/0/sha256"))
+                .collect();
+            matched.dedup();
+            assert_eq!(
+                matched,
+                [Some(&json!(sha256(earlier))), Some(&json!(sha256(later)))],
+                "{requirement}: {folder:?} {settings:?}"
+            );
+            let [.., report, ending] = seen.as_slice() else {
+                return Err(missing("report of the scan"));
+            };
+            assert_eq!(
+                (&report["limits"], &ending["ending"]),
+                (&json!([]), &json!("complete")),
+                "{requirement}: {folder:?} {settings:?}"
             );
         }
     }

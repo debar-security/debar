@@ -8,13 +8,35 @@ const SMALLEST_GROWTH: usize = 64 * 1024;
 const SHORTEST_BULK_COPY: usize = 17;
 pub const RECENT_OUTPUT_BYTES: u64 = 1024 * 1024;
 
-pub struct OutputKept<'p> {
-    pub kept_so_far: &'p dyn Production,
+pub trait OutputSoFar {
+    fn length(&self) -> u64;
+
+    fn kept_whole(&self) -> bool;
+
+    fn read_back(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError>;
+}
+
+impl<P: Production + ?Sized> OutputSoFar for P {
+    fn length(&self) -> u64 {
+        Production::length(self)
+    }
+
+    fn kept_whole(&self) -> bool {
+        Production::kept_whole(self).is_ok()
+    }
+
+    fn read_back(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        Production::read_back(self, offset, into)
+    }
+}
+
+pub struct OutputKept<'p, K: OutputSoFar + ?Sized> {
+    pub kept_so_far: &'p K,
     pub output_starts_at: u64,
     pub work: &'p WorkMeter,
 }
 
-impl EarlierOutput for OutputKept<'_> {
+impl<K: OutputSoFar + ?Sized> EarlierOutput for OutputKept<'_, K> {
     type Error = InputError;
 
     fn read(&mut self, position: u64, into: &mut [u8]) -> Result<EarlierRead, InputError> {
@@ -23,7 +45,7 @@ impl EarlierOutput for OutputKept<'_> {
         let written = from
             .checked_add(wanted)
             .is_some_and(|end| end <= self.kept_so_far.length());
-        if self.kept_so_far.kept_whole().is_err() || !written {
+        if !self.kept_so_far.kept_whole() || !written {
             return Ok(EarlierRead::NotKept);
         }
         self.work

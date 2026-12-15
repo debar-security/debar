@@ -210,3 +210,11 @@ Each case is one `##` section with the same fields, in this order:
 # Gaps
 
 Entries 2 to 6 have no requirement of their own yet. [#155](https://github.com/debar-security/debar/issues/155) lists what each needs.
+
+## A 7z file decoded before a later failure in its folder is found is scanned
+
+- **Debar reports**: the file as an object one level below the archive, and any detection in it, together with `damaged-structure` among the limits reached. This covers the first file the walk reaches in a 7z folder, when the folder fails to decode, or fails its own check, more than 64 KiB past that file's end, and a file of a folder after the x86 or ARM branch filter decoded before such a failure, which holds its filtered bytes.
+- **The reference scanner reports**: the first file not scanned, and, after a branch filter's failure, the later files with their branches not converted back, which fail their own checks where they have them.
+- **Settings that matter**: none.
+- **Proved by**: `specs/seven-zip-archives.lazyspec.md`, "A 7z File Is Scanned Before Its Folder Is Decoded Far Past It" and "A 7z Folder That Fails To Decode Has Its First File Unscanned And The Rest Cut From What Was Decoded".
+- **Never a false positive because**: the bytes scanned all come before the damage, and they are the bytes the reference scanner scans for that file in the same archive without the later damage.

@@ -5,11 +5,10 @@ use lzma_rust2::filter::StreamFilter;
 
 use crate::branch_checkpoints::{BranchCheckpoints, SequentialBranches, SequentialConversion};
 use crate::branch_conversion::{BranchesConverted, LocalBranches};
-use crate::byte_store::Production;
 use crate::filter_chain::FilterChain;
 use crate::filtered_history::{FilterUndone, FilteredOutputKept};
 use crate::lzma_decoder::{LzmaBounds, LzmaDecoder, LzmaProperties, LzmaStop};
-use crate::lzma_history::{OutputKept, RECENT_OUTPUT_BYTES};
+use crate::lzma_history::{OutputKept, OutputSoFar, RECENT_OUTPUT_BYTES};
 use crate::lzma2_decoder::{Lzma2Decoder, Lzma2Stop};
 use crate::object::Object;
 use crate::pulled::{Pull, Reading};
@@ -55,6 +54,7 @@ pub struct CoderBytes<'o> {
     ended_short: bool,
     input_short: bool,
     filtered_to_the_end: bool,
+    failed_at: Option<u64>,
 }
 
 enum Coder<'o> {
@@ -153,6 +153,7 @@ impl<'o> CoderBytes<'o> {
             ended_short: false,
             input_short: false,
             filtered_to_the_end: false,
+            failed_at: None,
         })
     }
 
@@ -164,6 +165,10 @@ impl<'o> CoderBytes<'o> {
         self.ended_short
     }
 
+    pub const fn failed_at(&self) -> Option<u64> {
+        self.failed_at
+    }
+
     pub fn only_zeros_left(&self) -> Option<u64> {
         let decoder_ended = matches!(self.ending, Ending::Whole | Ending::Failed);
         (decoder_ended && self.branches.is_none() && !self.finished())
@@ -173,7 +178,7 @@ impl<'o> CoderBytes<'o> {
     fn next_decoded(
         &mut self,
         piece: &mut Vec<u8>,
-        kept: Option<&dyn Production>,
+        kept: Option<&dyn OutputSoFar>,
     ) -> Result<(), InputError> {
         let wanted = usize::try_from(self.length.saturating_sub(self.decoded))
             .unwrap_or(usize::MAX)
@@ -190,6 +195,9 @@ impl<'o> CoderBytes<'o> {
             Coder::Lzma(_) | Coder::Lzma2(_) => self.decompressed(piece, wanted, kept)?,
             Coder::PpmdUnstarted { .. } | Coder::Ppmd(_) => self.ppmd_decoded(piece, wanted)?,
             Coder::Done => self.ending = Ending::Failed,
+        }
+        if self.ending == Ending::Failed {
+            self.failed_at = Some(self.decoded.saturating_add(piece.as_slice().length()));
         }
         self.archive.charge_decoded(piece.len())
     }
@@ -213,7 +221,7 @@ impl<'o> CoderBytes<'o> {
         &mut self,
         piece: &mut Vec<u8>,
         wanted: usize,
-        kept: Option<&dyn Production>,
+        kept: Option<&dyn OutputSoFar>,
     ) -> Result<(), InputError> {
         if self.input_taken >= self.input.len() || std::mem::take(&mut self.input_short) {
             self.refill()?;
@@ -436,7 +444,7 @@ impl CoderBytes<'_> {
     pub fn pull_reading_back(
         &mut self,
         into: &mut Vec<u8>,
-        kept: Option<&dyn Production>,
+        kept: Option<&dyn OutputSoFar>,
     ) -> Result<bool, InputError> {
         if self.finished() {
             return Ok(false);
