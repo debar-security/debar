@@ -378,6 +378,33 @@ enum Child {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TypesSought {
+    Every,
+    BeyondTheReferenceEndingTheObject,
+    NotAny,
+}
+
+impl TypesSought {
+    const fn of(recognising_types: bool, arrival: Arrival) -> Self {
+        match (recognising_types, arrival) {
+            (_, Arrival::Embedded) => Self::NotAny,
+            (true, _) => Self::Every,
+            (false, _) => Self::BeyondTheReferenceEndingTheObject,
+        }
+    }
+
+    const fn selection(self, kind: ObjectKind) -> GroupSelection {
+        match self {
+            Self::Every => GroupSelection::ForKindRecognisingTypes(kind),
+            Self::BeyondTheReferenceEndingTheObject => {
+                GroupSelection::ForKindRecognisingKindsBeyondTheReference(kind)
+            }
+            Self::NotAny => GroupSelection::ForKind(kind),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TableExamination {
     WholeAndClean,
     NotWholeOrNotClean,
@@ -2434,11 +2461,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             });
         };
         let matched_as = as_kind.unwrap_or(kind);
-        let selection = if recognising_types && self.current().arrival != Arrival::Embedded {
-            GroupSelection::ForKindRecognisingTypes(matched_as)
-        } else {
-            GroupSelection::ForKind(matched_as)
-        };
+        let sought = TypesSought::of(recognising_types, self.current().arrival);
+        let selection = sought.selection(matched_as);
         if self.fingerprint_the_picture(selection)? == Flow::Abort {
             return Ok(PassEnd::Aborted);
         }
@@ -2452,7 +2476,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             return Ok(PassEnd::Aborted);
         };
         self.current_mut().own_bytes_pass = OwnBytesPass::Finished;
-        if self.found_at_offsets(kind, &types_found)? == Flow::Abort {
+        if self.found_at_offsets(kind, sought, &types_found)? == Flow::Abort {
             return Ok(PassEnd::Aborted);
         }
         if self.current().trusted_by_its_signature {
@@ -2550,6 +2574,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     fn found_at_offsets(
         &mut self,
         passed_as: ObjectKind,
+        sought: TypesSought,
         types_found: &[TypeFound],
     ) -> Result<Flow, ScanFailure> {
         let most_recorded = u64::from(self.typing_rules()?.most_found_at_offsets);
@@ -2603,7 +2628,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     else {
                         continue;
                     };
-                    if beyond_the_reference && self.left_out_for_want_of_a_place() {
+                    if beyond_the_reference
+                        && sought == TypesSought::Every
+                        && self.left_out_for_want_of_a_place()
+                    {
                         continue;
                     }
                     let host_kind = self.current_kind();
@@ -2636,7 +2664,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                         }
                     };
                     let found_by = description.recognition.found_by;
-                    if self.embedded_find_scanned(found_by, embedded.scanned_as, bytes)?
+                    if self.embedded_find_scanned(found_by, sought, embedded.scanned_as, bytes)?
                         == Child::Aborted
                     {
                         return Ok(Flow::Abort);
@@ -2650,6 +2678,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     fn embedded_find_scanned(
         &mut self,
         found_by: FoundBy,
+        sought: TypesSought,
         kind: ObjectKind,
         bytes: Object<'o>,
     ) -> Result<Child, ScanFailure> {
@@ -2657,9 +2686,17 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             return Ok(Child::Aborted);
         }
         let beyond_the_reference = found_by == FoundBy::DebarAlone;
-        let Some(bytes) = self.within_its_proved_extent(beyond_the_reference, kind, bytes)? else {
+        let Some(bytes) =
+            self.within_its_proved_extent(beyond_the_reference, sought, kind, bytes)?
+        else {
             return Ok(Child::Scanned);
         };
+        if beyond_the_reference
+            && sought == TypesSought::BeyondTheReferenceEndingTheObject
+            && self.left_out_for_want_of_a_place()
+        {
+            return Ok(Child::Scanned);
+        }
         let child = FoundChild {
             arrival: Arrival::Embedded,
             kind: Some(kind),
@@ -2672,6 +2709,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     fn within_its_proved_extent(
         &mut self,
         beyond_the_reference: bool,
+        sought: TypesSought,
         kind: ObjectKind,
         from: Object<'o>,
     ) -> Result<Option<Object<'o>>, ScanFailure> {
@@ -2701,6 +2739,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 return Err(ScanFailure::Store(fault));
             }
         };
+        if sought == TypesSought::BeyondTheReferenceEndingTheObject
+            && extent != ExtentFound::ToTheEnd
+        {
+            return Ok(None);
+        }
         let (unproved, named) = match extent {
             ExtentFound::ToTheEnd => return Ok(Some(from)),
             ExtentFound::EndsBefore { length } => (checked_extent(from, length), Limit::NotBuilt),

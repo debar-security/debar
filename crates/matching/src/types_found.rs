@@ -17,7 +17,7 @@ pub(crate) struct TypesFound {
     past_the_count: BTreeMap<Place, ObjectKind>,
     furthest_of_several: BTreeSet<Place>,
     reorder_reach: Option<u64>,
-    recognition_group: RecognitionGroup,
+    recognition_groups: RecognitionGroups,
     furthest_offset: u64,
     settled_below: u64,
     settled_finds_changed: bool,
@@ -53,9 +53,22 @@ impl HeldBeyondTheReference {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RecognitionGroup {
+enum RecognitionGroups {
     NotYetRead,
-    Read(Option<SignatureGroup>),
+    Read {
+        recognition: Option<SignatureGroup>,
+        beyond_the_reference: Option<SignatureGroup>,
+    },
+}
+
+impl RecognitionGroups {
+    fn read_from(image: &Image<'_>) -> Result<Self, PatternScanError> {
+        let typing = image.object_kinds()?.map(|kinds| kinds.typing_rules());
+        Ok(Self::Read {
+            recognition: typing.and_then(|typing| typing.recognition_group),
+            beyond_the_reference: typing.and_then(|typing| typing.recognition_beyond_the_reference),
+        })
+    }
 }
 
 struct FoundOfOneKind {
@@ -120,7 +133,7 @@ impl TypesFound {
             past_the_count: BTreeMap::new(),
             furthest_of_several: BTreeSet::new(),
             reorder_reach: None,
-            recognition_group: RecognitionGroup::NotYetRead,
+            recognition_groups: RecognitionGroups::NotYetRead,
             furthest_offset: 0,
             settled_below: 0,
             settled_finds_changed: false,
@@ -157,17 +170,17 @@ impl TypesFound {
         offset: u64,
         reorder_reach: impl Fn() -> u64,
     ) -> Result<(), PatternScanError> {
-        let recognition = match self.recognition_group {
-            RecognitionGroup::Read(recognition) => recognition,
-            RecognitionGroup::NotYetRead => {
-                let recognition = image
-                    .object_kinds()?
-                    .and_then(|kinds| kinds.typing_rules().recognition_group);
-                self.recognition_group = RecognitionGroup::Read(recognition);
-                recognition
-            }
+        if self.recognition_groups == RecognitionGroups::NotYetRead {
+            self.recognition_groups = RecognitionGroups::read_from(image)?;
+        }
+        let RecognitionGroups::Read {
+            recognition,
+            beyond_the_reference,
+        } = self.recognition_groups
+        else {
+            return Ok(());
         };
-        if recognition != Some(group) {
+        if recognition != Some(group) && beyond_the_reference != Some(group) {
             self.left_out = true;
             return Ok(());
         }
@@ -849,6 +862,7 @@ mod tests {
             wide_text_retry: None,
             most_found_at_offsets: 1,
             entries_beyond_the_reference: 0,
+            recognition_beyond_the_reference: None,
         });
         for (kind, recorded_up_to_the_file_count) in [
             (TAKEN_AT_MOST_ONCE, false),

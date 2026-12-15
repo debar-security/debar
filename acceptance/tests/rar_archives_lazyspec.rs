@@ -28,6 +28,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use acceptance::produced_bytes::seen_by_signatures_with;
+use acceptance::zip_archive::{Member, zip_archive};
 use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, release_binaries,
     scratch_directory, write_file,
@@ -4567,6 +4568,7 @@ fn a_rar_archive_inside_another_file_is_scanned_from_its_marker() {
     a_rar5_archive_takes_no_place_among_the_types_found_in_its_carrier();
     a_rar5_archive_not_ending_its_carrier_is_scanned_only_unproved(&file);
     a_rar14_self_extractor_s_archive_is_scanned_only_unproved(&file);
+    a_rar5_archive_appended_to_a_zip_is_scanned_as_extra_content(&file);
     let mut carrier = b"MZ\x90\x00\x03\x00\x00\x00\x04\x00".to_vec();
     carrier.extend((0u8..=255).cycle().take(600));
     carrier.extend(failing_its_crc(
@@ -4737,5 +4739,71 @@ fn a_rar14_self_extractor_s_archive_is_scanned_only_unproved(file: &[u8]) {
     assert!(
         limits(&not_a_self_extractor[0]).is_empty(),
         "{REQUIREMENT} RAR 1.4 without RSFX"
+    );
+}
+
+const ZIP_TYPE: &str = "0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP\n";
+
+fn a_rar5_archive_appended_to_a_zip_is_scanned_as_extra_content(file: &[u8]) {
+    const REQUIREMENT: &str = "A RAR Archive Inside Another File Is Scanned From Its Marker";
+    let file_types = [FILE_TYPES, ZIP_TYPE].concat();
+    let (directory, compiled) =
+        databases_holding("rar5-appended-to-a-zip", "", &[("types.ftm", &file_types)]);
+    let zip = zip_archive(&[Member::stored(
+        "member.txt",
+        &text_holding(b"MEMBERBODY", "a member of the zip", 3),
+    )]);
+    let rar5 = rar_archive(Format::Rar5, &[Entry::file("inside.txt", file)]);
+    let rar5_sha256 = sha256(&rar5);
+    let appended = [zip.as_slice(), &rar5].concat();
+
+    let found_without = objects(&directory, &compiled.image, &zip, &[]);
+    let found_with = objects(&directory, &compiled.image, &appended, &[]);
+
+    assert_eq!(found_with[0]["type"], "CL_TYPE_ZIP", "{REQUIREMENT} zip");
+    assert!(limits(&found_with[0]).is_empty(), "{REQUIREMENT} zip");
+    let archive: Vec<&Value> = members(&found_with)
+        .into_iter()
+        .filter(|member| member["sha256"] == rar5_sha256.as_str())
+        .collect();
+    assert_eq!(archive.len(), 1, "{REQUIREMENT} zip");
+    let files: Vec<&Value> = found_with
+        .iter()
+        .filter(|object| object["parent"] == archive[0]["id"])
+        .collect();
+    assert_eq!(hashes(&files), [sha256(file)], "{REQUIREMENT} zip");
+    assert_eq!(
+        distinct(files[0]),
+        ["Test.Inner.UNOFFICIAL"],
+        "{REQUIREMENT} zip"
+    );
+    assert_eq!(
+        outside_the_archive_at(&found_with, &rar5_sha256),
+        outside_the_archive_at(&found_without, &rar5_sha256),
+        "{REQUIREMENT} zip"
+    );
+
+    let followed = [appended.as_slice(), b"bytes of the zip after its archive"].concat();
+    for options in [&[][..], &["--unproved-extra-content"]] {
+        let found = objects(&directory, &compiled.image, &followed, options);
+        assert!(limits(&found[0]).is_empty(), "{REQUIREMENT} followed");
+        assert!(
+            found
+                .iter()
+                .all(|object| object["sha256"] != sha256(file).as_str()),
+            "{REQUIREMENT} followed {options:?}"
+        );
+    }
+
+    let holding = zip_archive(&[Member::stored("inner.rar", &rar5)]);
+    let found = objects(&directory, &compiled.image, &holding, &[]);
+    assert!(limits(&found[0]).is_empty(), "{REQUIREMENT} held");
+    assert_eq!(
+        found
+            .iter()
+            .filter(|object| object["sha256"] == sha256(file).as_str())
+            .count(),
+        1,
+        "{REQUIREMENT} held"
     );
 }

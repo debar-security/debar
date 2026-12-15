@@ -94,6 +94,13 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: No published method or extractor exists to decode them to. The scanner whose signatures Debar supports refuses them, and so does 7-Zip, the comparison harness's independent extractor; no RAR release writes them, and RAR 1.3's own method is not described anywhere public. They are never silent: each names `undecoded-compression`. The methods Debar decodes were built in steps: the header walk ([#286](https://github.com/debar-security/debar/issues/286)), RAR 5 ([#374](https://github.com/debar-security/debar/issues/374)), RAR 2.9 to 4.x's LZ method ([#536](https://github.com/debar-security/debar/issues/536)) and PPMd blocks ([#540](https://github.com/debar-security/debar/issues/540)), RAR 1.5 and 2.x ([#544](https://github.com/debar-security/debar/issues/544)), RAR 1.3 and 1.4 archives ([#546](https://github.com/debar-security/debar/issues/546)), and the methods only Debar decodes ([#548](https://github.com/debar-security/debar/issues/548)).
 - **Status**: Not planned, decided 2026-12-16 ([#550](https://github.com/debar-security/debar/issues/550)); reopened if a method or an extractor for one of them appears.
 
+## RAR 5 archives that do not end an archive not searched for embedded types
+
+- **What**: A RAR 5 archive inside a ZIP, gzip, tar, old CPIO, Office Open XML, Hangul, TNEF or partition object, outside the files that object holds, that other bytes of the object follow or whose end block or headers cannot be read whole; and any RAR 5 archive inside such an object that was itself found at an offset in another object's bytes.
+- **What Debar does instead**: The object and the files it holds are scanned; the RAR 5 archive is not scanned and not named. A RAR 5 archive whose end block ends such an object, such as one appended after a ZIP's last record, is scanned as extra content (`specs/rar-archives.lazyspec.md`, "A RAR Archive Inside Another File Is Scanned From Its Marker"). The reference scanner never finds a RAR 5 archive, so no detection it makes is lost.
+- **Why**: Not planned. These objects' own bytes hold the files they contain, so a RAR 5 archive that does not end the object may be one of those files, already scanned as an object of its own; naming each would report every tar or ZIP holding a RAR 5 file as not wholly scanned. An object found at an offset is searched for RAR 5 archives as part of the object it was found in.
+- **Status**: Not planned. Decided 2026-12-16 ([#367](https://github.com/debar-security/debar/issues/367)).
+
 # Not yet
 
 ## OLE1 native data of other classes in RTF
@@ -248,13 +255,6 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **What Debar does instead**: The executable is matched as its packed bytes; what it unpacks to is never looked at, and Debar recognises none of these packers, so nothing says so. The reference scanner unpacks no 64-bit executable either. An otherwise complete scan with nothing detected reports the file nothing found, not not wholly scanned: open work, [#314](https://github.com/debar-security/debar/issues/314).
 - **Why**: Not built yet. Roadmap piece 6 lists the unpackers; [#314](https://github.com/debar-security/debar/issues/314) builds them.
 - **Status**: Not yet. [#314](https://github.com/debar-security/debar/issues/314).
-
-## RAR 5 archives appended to archives not searched for embedded types
-
-- **What**: A RAR 5 archive inside a ZIP, gzip, tar, old CPIO, Office Open XML, Hangul, TNEF or partition object, outside the files that object holds, such as one appended after a ZIP's last record.
-- **What Debar does instead**: The object and the files it holds are scanned; its own bytes are matched but not searched for the types found inside them, and the reference scanner finds no archive appended to them either, so the RAR 5 archive is not found, not scanned and not named. A RAR 5 archive is never found by the reference scanner, so no detection it makes is lost.
-- **Why**: Not built yet. [#367](https://github.com/debar-security/debar/issues/367) builds it.
-- **Status**: Not yet. [#367](https://github.com/debar-security/debar/issues/367).
 
 ## Executables embedded in other files
 

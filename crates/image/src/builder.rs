@@ -33,7 +33,9 @@ use crate::model::{
 };
 use crate::names::{self, NameId};
 use crate::object_kind::ObjectKind;
-use crate::object_kinds::{self, KindDescription, KindsNotBuilt, TextNormalisation, TypingRules};
+use crate::object_kinds::{
+    self, FoundBy, KindDescription, KindsNotBuilt, TextNormalisation, TypingRules,
+};
 use crate::pattern_group::{
     self, GroupNotBuilt, PatternSignatureId, PendingPatternSignature, RecordedOutcome,
 };
@@ -181,7 +183,7 @@ impl fmt::Display for BuildError {
             Self::TooManySections => write!(formatter, "more sections than an image can number"),
             Self::TypeFoundOutsideRecognition { group } => write!(
                 formatter,
-                "group {} holds a type signature but is not the type recognition group",
+                "group {} holds a type signature that only a type recognition group may hold",
                 group.0
             ),
             Self::RecognitionPriorityShared {
@@ -764,7 +766,7 @@ impl ImageBuilder {
             normalised_text_groups,
         } = self;
         kinds_found_have_distinct_priorities(&kinds, &groups)?;
-        types_found_only_in_recognition(typing.and_then(|rules| rules.recognition_group), &groups)?;
+        types_found_only_in_recognition(typing, &kinds, &groups)?;
         let (sorted_names, name_ids) = distinct_sorted_names(&name_text, &name_spans)?;
         let categories_section = categories_section(&unwanted_categories, &sorted_names)?;
         let hash_sections = hash_sections(partitions, &withdrawn_hashes, &name_ids)?;
@@ -1515,16 +1517,27 @@ fn kinds_found_have_distinct_priorities(
 }
 
 fn types_found_only_in_recognition(
-    recognition: Option<SignatureGroup>,
+    typing: Option<TypingRules>,
+    kinds: &BTreeMap<ObjectKind, KindDescription>,
     groups: &BTreeMap<SignatureGroup, PendingGroup>,
 ) -> Result<(), BuildError> {
+    let recognition = typing.and_then(|rules| rules.recognition_group);
+    let beyond_the_reference = typing.and_then(|rules| rules.recognition_beyond_the_reference);
+    let found_by_debar_alone = |kind: ObjectKind| {
+        kinds
+            .get(&kind)
+            .is_some_and(|description| description.recognition.found_by == FoundBy::DebarAlone)
+    };
     for (group, pending) in groups {
-        let finds_a_type = pending
-            .patterns
-            .iter()
-            .any(|pattern| matches!(pattern.outcome, PendingOutcome::TypeFound(_)));
-        if finds_a_type && recognition != Some(*group) {
-            return Err(BuildError::TypeFoundOutsideRecognition { group: *group });
+        for pattern in &pending.patterns {
+            let PendingOutcome::TypeFound(finding) = pattern.outcome else {
+                continue;
+            };
+            let held_where_it_may_be = recognition == Some(*group)
+                || (beyond_the_reference == Some(*group) && found_by_debar_alone(finding.found));
+            if !held_where_it_may_be {
+                return Err(BuildError::TypeFoundOutsideRecognition { group: *group });
+            }
         }
     }
     Ok(())

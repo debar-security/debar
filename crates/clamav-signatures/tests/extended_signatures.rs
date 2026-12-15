@@ -48,9 +48,25 @@ fn placements_in(text: &str, group: SignatureGroup) -> Vec<Placement> {
             group
                 .signature(PatternSignatureId(u32::try_from(index).unwrap()))
                 .unwrap()
-                .placement
         })
+        .filter(|record| matches!(record.outcome, RecordedOutcome::Detection(_)))
+        .map(|record| record.placement)
         .collect()
+}
+
+fn detections_in(image: &Image<'_>, group: SignatureGroup) -> usize {
+    let group = image.pattern_group(group).unwrap().unwrap();
+    (0..group.signature_count())
+        .filter(|index| {
+            matches!(
+                group
+                    .signature(PatternSignatureId(u32::try_from(*index).unwrap()))
+                    .unwrap()
+                    .outcome,
+                RecordedOutcome::Detection(_)
+            )
+        })
+        .count()
 }
 
 #[test]
@@ -310,11 +326,7 @@ Test.Other:14:*:4142434445
     );
     for target in [0, 1, 6, 7, 14] {
         assert_eq!(
-            image
-                .pattern_group(SignatureGroup(target))
-                .unwrap()
-                .unwrap()
-                .signature_count(),
+            detections_in(&image, SignatureGroup(target)),
             1,
             "target {target}"
         );

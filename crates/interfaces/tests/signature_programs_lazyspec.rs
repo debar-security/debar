@@ -201,6 +201,7 @@ fn builder_with_kinds() -> ImageBuilder {
         wide_text_retry: None,
         most_found_at_offsets: 0,
         entries_beyond_the_reference: 0,
+        recognition_beyond_the_reference: None,
     });
     builder.add_type_magic(MagicTable::Files, 0, PDF_MAGIC, ObjectKind::Pdf);
     builder
