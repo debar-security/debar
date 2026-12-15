@@ -2420,12 +2420,6 @@ fn a_compressed_comment_of_method_six_or_seven_is_refused_as_damage_though_a_fil
     }
 }
 
-fn work_spent_walking(archive: Vec<u8>) -> u64 {
-    let work = WorkMeter::unlimited();
-    walked_with_work(archive, &work).unwrap();
-    work.spent()
-}
-
 #[test]
 fn a_compressed_comments_checksum_is_charged_as_digest_work_over_its_decoded_body() {
     let body = noise(256 * 1024, 7);
