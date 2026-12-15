@@ -60,7 +60,7 @@ const BEST_METHOD: u8 = 0x35;
 const LAST_VERSION: u8 = 29;
 const LAST_DECODED_VERSION: u8 = 40;
 const UNKNOWN_SIZE_PART: u32 = 0xffff_ffff;
-const LAST_SERVICE_METHOD: u8 = 5;
+const SERVICE_METHODS: std::ops::RangeInclusive<u8> = STORED..=BEST_METHOD;
 
 const COMMENT_NAME: &[u8] = b"CMT";
 const OLD_STREAM_SUBTYPE: u16 = 0x0105;
@@ -338,7 +338,7 @@ fn service_block(header: &Header, flags: u16, data_at: u64) -> BlockKind {
         data: fields.data,
         encrypted: fields.encrypted,
         check: CommentCheck::Crc32(fields.crc),
-        refused_by_its_header: fields.method.saturating_sub(STORED) > LAST_SERVICE_METHOD
+        refused_by_its_header: !SERVICE_METHODS.contains(&fields.method)
             || fields.version > LAST_DECODED_VERSION
             || fields.data.size_passed() > LARGEST_COMMENT_READ,
         opens_no_window: false,
@@ -500,6 +500,30 @@ mod tests {
             read(rar4_block(OLD_COMMENT, fields.get(..6).unwrap())).kind,
             BlockKind::Other
         );
+    }
+
+    fn comment_refused_by_its_header(method_byte: u8) -> bool {
+        let mut fields = 5u32.to_le_bytes().to_vec();
+        fields.extend(5u32.to_le_bytes());
+        fields.extend([0; 9]);
+        fields.extend([LAST_VERSION, method_byte]);
+        fields.extend(u16::try_from(COMMENT_NAME.len()).unwrap().to_le_bytes());
+        fields.extend([0; 4]);
+        fields.extend(COMMENT_NAME);
+        match read(rar4_block(SERVICE, &fields)).kind {
+            BlockKind::Comment(comment) => comment.refused_by_its_header,
+            other => panic!("not a comment: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_comment_method_byte_is_read_as_a_byte_wrapping_below_stored() {
+        for accepted in STORED..=BEST_METHOD {
+            assert!(!comment_refused_by_its_header(accepted), "{accepted:#x}");
+        }
+        for refused in [0x00, STORED - 1, BEST_METHOD + 1, 0xff] {
+            assert!(comment_refused_by_its_header(refused), "{refused:#x}");
+        }
     }
 
     #[test]
