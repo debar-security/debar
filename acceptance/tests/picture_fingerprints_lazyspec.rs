@@ -46,6 +46,8 @@ const FILE_TYPES: &str = "\
 ";
 const BODY_SIGNATURE: &str = "Test.Body:0:*:6e6f7468696e6720686572652061742061646c\n";
 const BODY: &[u8] = b"nothing here at adl";
+const SCANNED_DETECTED: i32 = 1;
+const JPEG_THAT_PANICS_THE_DECODER: &str = "jpeg-luma-upsampled-h2v2-96x64.jpg";
 const INSTRUCTIONS_A_UNIT_STANDS_FOR: u64 = 35;
 const SECOND_FRAME_FINGERPRINT: &str = "d5de40dd40d544dd";
 
@@ -365,6 +367,42 @@ fn a_damaged_picture_gives_the_fingerprint_of_what_decodes_or_none() {
         };
         assert_eq!(found, [signature_for(fingerprint)], "{REQUIREMENT}: {name}");
     }
+
+    let archive = zip_archive(&[
+        Member::stored(
+            "panics-the-decoder.jpg",
+            &jpeg_fixture(JPEG_THAT_PANICS_THE_DECODER),
+        ),
+        Member::stored("body.txt", BODY),
+    ]);
+    let input = directory.join("panicking-picture-in-an-archive");
+    write_file(&input, &archive).unwrap();
+    let scanned = Command::new(&release_binaries().unwrap().debar)
+        .env_clear()
+        .arg("scan")
+        .arg("--matching.every-match=true")
+        .arg("--image")
+        .arg(&compiled.image)
+        .arg(&input)
+        .output()
+        .unwrap();
+    assert_eq!(
+        scanned.status.code(),
+        Some(SCANNED_DETECTED),
+        "{REQUIREMENT}: a decoder panic ends the scan normally: {scanned:?}"
+    );
+    let record: Value = serde_json::from_slice(&scanned.stdout).unwrap();
+    assert_eq!(record["verdict"], "detected", "{REQUIREMENT}: {record}");
+    assert_eq!(
+        not_scanned(&record),
+        [picture_finding("damage")],
+        "{REQUIREMENT}: {record}"
+    );
+    assert_eq!(
+        detected_in(&directory, &compiled.image, &archive),
+        ["Test.Body.UNOFFICIAL"],
+        "{REQUIREMENT}: the member after a picture that panics the decoder"
+    );
 }
 
 #[test]
