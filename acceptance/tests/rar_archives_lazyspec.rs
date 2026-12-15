@@ -3305,70 +3305,17 @@ fn a_rar_file_decoded_past_what_a_size_limit_allows_ends_the_walk() {
         "rar-decoded-past-the-room",
         "Test.After:CL_TYPE_RAR:*:^after\\.txt$:*:*:0:*:*:\n",
     );
-    let rar5_archive = rar5(&[
-        rar5_filtered_block_past_its_declared_size(),
-        Entry::file("after.txt", &after),
-    ]);
-    let archive_and_100_bytes = (rar5_archive.len() + 100).to_string();
-    for (format, archive, options, limit) in [
-        (
-            "RAR 5, a filtered block crossing the declared size",
-            rar5_archive.clone(),
-            ["--max-file-size", "100"],
-            "file-size",
-        ),
-        (
-            "RAR 5, past what is left of the scan size",
-            rar5_archive,
-            ["--max-scan-size", archive_and_100_bytes.as_str()],
-            "scan-size",
-        ),
-        (
-            "RAR 2.9, a filtered block crossing the declared size",
-            Archive::new(
-                Format::Rar4,
-                &[
-                    rar29_filtered_block_past_its_declared_size(),
-                    Entry::file("after.txt", &after),
-                ],
-            )
-            .bytes(),
-            ["--max-file-size", "100"],
-            "file-size",
-        ),
-        (
-            "RAR 2.0, a match past the declared size",
-            Archive::new(
-                Format::Rar4,
-                &[
-                    rar20_match_past_its_declared_size(),
-                    Entry::file("after.txt", &after),
-                ],
-            )
-            .bytes(),
-            ["--max-file-size", "100"],
-            "file-size",
-        ),
-        (
-            "RAR 1.5, a match past the declared size",
-            Archive::new(
-                Format::Rar4,
-                &[
-                    rar15_match_past_its_declared_size(),
-                    Entry::file("after.txt", &after),
-                ],
-            )
-            .bytes(),
-            ["--max-file-size", "100"],
-            "file-size",
-        ),
-        (
-            "RAR 1.4, a match past the declared size",
-            rar14_match_past_its_declared_size(&after),
-            ["--max-file-size", "100"],
-            "file-size",
-        ),
-    ] {
+    for (format, archive, limit) in archives_decoded_past_a_size_limit(&after) {
+        let largest_file = LARGEST_FILE_BELOW_WHAT_IS_DECODED.to_string();
+        let left_of_the_scan_size = (archive.len() + 100).to_string();
+        let options = match limit {
+            "file-size" => ["--max-file-size", largest_file.as_str()],
+            _ => ["--max-scan-size", left_of_the_scan_size.as_str()],
+        };
+        assert!(
+            archive.len() < LARGEST_FILE_BELOW_WHAT_IS_DECODED,
+            "{REQUIREMENT}: {format}: the archive itself is within the file size limit"
+        );
         let unlimited = objects(&directory, &compiled.image, &archive, &[]);
         let scanned = hashes(&members(&unlimited));
         assert!(
@@ -3391,19 +3338,86 @@ fn a_rar_file_decoded_past_what_a_size_limit_allows_ends_the_walk() {
             "{REQUIREMENT}: {format}: {:?}",
             limits(&found[0])
         );
+
+        let mut unproved_options = options.to_vec();
+        unproved_options.push("--unproved-extra-content");
+        let unproved = objects(&directory, &compiled.image, &archive, &unproved_options);
+
+        assert_eq!(
+            hashes(&members(&unproved)),
+            [sha256(&after)],
+            "{REQUIREMENT}: {format}: the file after it is extra content: {unproved:?}"
+        );
+        assert!(
+            !distinct(&unproved[0]).contains(&"Test.After.UNOFFICIAL".to_owned()),
+            "{REQUIREMENT}: {format}: the file after it is still not tested"
+        );
+        assert!(
+            limits(&unproved[0]).contains(&limit.to_owned()),
+            "{REQUIREMENT}: {format}: {:?}",
+            limits(&unproved[0])
+        );
     }
+}
+
+fn archives_decoded_past_a_size_limit(after: &[u8]) -> Vec<(&'static str, Vec<u8>, &'static str)> {
+    let rar5_archive = rar5(&[
+        rar5_filtered_block_past_its_declared_size(),
+        Entry::file("after.txt", after),
+    ]);
+    let rar4_archive =
+        |over: Entry| Archive::new(Format::Rar4, &[over, Entry::file("after.txt", after)]).bytes();
+    vec![
+        (
+            "RAR 5, a filtered block crossing the declared size",
+            rar5_archive.clone(),
+            "file-size",
+        ),
+        (
+            "RAR 5, past what is left of the scan size",
+            rar5_archive,
+            "scan-size",
+        ),
+        (
+            "RAR 2.9, a filtered block crossing the declared size",
+            rar4_archive(rar29_filtered_block_past_its_declared_size()),
+            "file-size",
+        ),
+        (
+            "RAR 2.0, a match past the declared size",
+            rar4_archive(rar20_match_past_its_declared_size()),
+            "file-size",
+        ),
+        (
+            "RAR 1.5, a match past the declared size",
+            rar4_archive(rar15_match_past_its_declared_size()),
+            "file-size",
+        ),
+        (
+            "RAR 1.4, a match past the declared size",
+            rar14_match_past_its_declared_size(after),
+            "file-size",
+        ),
+    ]
 }
 
 fn rar5_filtered_block_past_its_declared_size() -> Entry {
     let stored = noise_bytes(208);
     let mut tokens = vec![Token::Filter {
         start: 8,
-        length: 200,
+        length: u32::try_from(200 + PAST_THE_ARCHIVE_MATCHES * PAST_THE_ARCHIVE_MATCH_LENGTH)
+            .unwrap(),
         kind: FilterKind::Delta { channels: 1 },
     }];
     tokens.extend(literals(&stored));
+    tokens.extend((0..PAST_THE_ARCHIVE_MATCHES).map(|_| Token::Match {
+        length: PAST_THE_ARCHIVE_MATCH_LENGTH,
+        distance: 1,
+    }));
+    let mut filtered = stored[8..].to_vec();
+    filtered.extend(past_the_archive(stored[207]));
     let mut decoded = stored[..8].to_vec();
-    decoded.extend(delta_of_one_channel(&stored[8..]));
+    decoded.extend(delta_of_one_channel(&filtered));
     Entry::file("over.bin", &decoded)
         .packed_as(compressed_blocks(&[Block::of(tokens)]))
         .declaring(10)
@@ -3416,14 +3430,22 @@ fn rar29_filtered_block_past_its_declared_size() -> Entry {
         rar3_compression::FilterRecord::new_program(
             rar3_compression::StandardFilter::Delta.program(),
             0,
-            200,
+            u32::try_from(200 + PAST_THE_ARCHIVE_MATCHES * PAST_THE_ARCHIVE_MATCH_LENGTH).unwrap(),
         )
         .with_registers(&[(0, 1)]),
     ));
     tokens.extend(rar3_compression::literals(&stored));
+    tokens.extend(
+        (0..PAST_THE_ARCHIVE_MATCHES).map(|_| rar3_compression::Token::Match {
+            length: PAST_THE_ARCHIVE_MATCH_LENGTH,
+            distance: 1,
+        }),
+    );
     tokens.push(rar3_compression::Token::EndOfFile { new_tables: false });
+    let mut filtered = stored.clone();
+    filtered.extend(past_the_archive(stored[199]));
     let mut decoded = b"leading8".to_vec();
-    decoded.extend(delta_of_one_channel(&stored));
+    decoded.extend(delta_of_one_channel(&filtered));
     let mut stream = rar3_compression::Stream::new();
     stream.block(&rar3_compression::Block::of(tokens));
     Entry::file("over.bin", &decoded)
@@ -3436,24 +3458,32 @@ fn rar20_match_past_its_declared_size() -> Entry {
         .iter()
         .map(|byte| rar20_compression::Token::Literal(*byte))
         .collect();
-    tokens.push(rar20_compression::Token::Match {
-        length: 100,
-        distance: 14,
-    });
+    tokens.extend(
+        (0..PAST_THE_ARCHIVE_MATCHES).map(|_| rar20_compression::Token::Match {
+            length: u64::try_from(PAST_THE_ARCHIVE_MATCH_LENGTH).unwrap(),
+            distance: 14,
+        }),
+    );
     let mut stream = rar20_compression::Stream::new();
     stream.block(&rar20_compression::Block::Lz(tokens));
-    Entry::file("over.txt", &b"fourteen bytes".repeat(9)[..114])
-        .packed_as(stream.take_bytes())
-        .of_rar4_version(20)
-        .declaring(15)
+    let decoded_length = 14 + PAST_THE_ARCHIVE_MATCHES * PAST_THE_ARCHIVE_MATCH_LENGTH;
+    Entry::file(
+        "over.txt",
+        &b"fourteen bytes".repeat(decoded_length / 14 + 1)[..decoded_length],
+    )
+    .packed_as(stream.take_bytes())
+    .of_rar4_version(20)
+    .declaring(DECLARED_WITHIN_THE_LARGEST_FILE)
 }
 
 fn rar15_ops_past_their_declared_size() -> (Vec<rar15_compression::Op>, Vec<u8>) {
     let mut ops = rar15_compression::literals(b"fourteen bytes");
-    ops.push(rar15_compression::Op::LongMatch {
-        length: 100,
-        distance: 14,
-    });
+    ops.extend(
+        (0..PAST_THE_ARCHIVE_MATCHES).map(|_| rar15_compression::Op::LongMatch {
+            length: u32::try_from(PAST_THE_ARCHIVE_MATCH_LENGTH).unwrap(),
+            distance: 14,
+        }),
+    );
     let decoded = rar15_compression::Writer::output_of(&ops, &[]);
     (ops, decoded)
 }
@@ -3463,7 +3493,7 @@ fn rar15_match_past_its_declared_size() -> Entry {
     Entry::file("over.txt", &decoded)
         .packed_as(rar15_compression::Writer::new().entry(&ops))
         .of_rar4_version(15)
-        .declaring(15)
+        .declaring(DECLARED_WITHIN_THE_LARGEST_FILE)
 }
 
 fn rar14_match_past_its_declared_size(after: &[u8]) -> Vec<u8> {
@@ -3471,10 +3501,19 @@ fn rar14_match_past_its_declared_size(after: &[u8]) -> Vec<u8> {
     rar14_archive::Archive14::new(&[
         rar14_archive::Entry14::stored("over.txt", &decoded)
             .packed_as(rar15_compression::Writer::new().entry(&ops))
-            .declaring(15),
+            .declaring(u32::try_from(DECLARED_WITHIN_THE_LARGEST_FILE).unwrap()),
         rar14_archive::Entry14::stored("after.txt", after),
     ])
     .bytes()
+}
+
+const PAST_THE_ARCHIVE_MATCHES: usize = 20;
+const PAST_THE_ARCHIVE_MATCH_LENGTH: usize = 100;
+const LARGEST_FILE_BELOW_WHAT_IS_DECODED: usize = 1990;
+const DECLARED_WITHIN_THE_LARGEST_FILE: u64 = 1964;
+
+fn past_the_archive(repeated: u8) -> Vec<u8> {
+    vec![repeated; PAST_THE_ARCHIVE_MATCHES * PAST_THE_ARCHIVE_MATCH_LENGTH]
 }
 
 fn noise_bytes(length: usize) -> Vec<u8> {

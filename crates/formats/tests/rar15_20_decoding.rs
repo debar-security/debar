@@ -20,6 +20,7 @@ use debar_formats::{
     ByteStore, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA, DecoderHistoryHeld,
     FormatModule, Limit, ModuleContext, ModuleError, ModuleOutput, Object, PartBytes,
     ProducedBytesHeld, Production, RAR_ARCHIVES, Reached, Room, StoreError, StoreFault,
+    UnprovedExtraContent,
 };
 
 use debar_image::ObjectKind;
@@ -29,6 +30,7 @@ use rar_archive::{Archive, Entry, Format};
 use rar15_compression::{Op, Writer, literals};
 use rar20_compression::{Block, Stream, Token};
 const DEFAULT_DECODER_HISTORY: u64 = 64 * 1024 * 1024;
+const RAR4_FIRST_FILE_HEADER_AT: usize = 7 + 13;
 
 const UNBOUNDED: Room = Room {
     scan_time_spent: false,
@@ -125,21 +127,35 @@ struct Walked {
 }
 
 fn walked_within(archive: Vec<u8>, largest_decoder_history: u64) -> Walked {
-    walked_in_room(archive, largest_decoder_history, UNBOUNDED)
+    walked_in_room(
+        archive,
+        largest_decoder_history,
+        UNBOUNDED,
+        UnprovedExtraContent::LeftOut,
+    )
 }
 
-fn walked_in_room(archive: Vec<u8>, largest_decoder_history: u64, room: Room) -> Walked {
+fn walked_in_room(
+    archive: Vec<u8>,
+    largest_decoder_history: u64,
+    room: Room,
+    unproved: UnprovedExtraContent,
+) -> Walked {
     let held = ProducedBytesHeld::default();
     let history = DecoderHistoryHeld::default();
-    let mut opening = context(&held, &history, largest_decoder_history, room)
-        .keeping_produced_bytes_in(&InMemory);
+    let walking_context = || {
+        context(&held, &history, largest_decoder_history, room)
+            .keeping_produced_bytes_in(&InMemory)
+            .keeping_bytes_beyond_the_reference_in(&InMemory)
+            .treating_unproved_extra_content(unproved)
+    };
+    let mut opening = walking_context();
     let object = Object::held(archive, WorkMeter::unlimited());
     let mut entries = RAR_ARCHIVES.open(object.clone(), &mut opening).unwrap();
     let mut reached = refusals(opening);
     let mut parts = Vec::new();
     loop {
-        let mut walking = context(&held, &history, largest_decoder_history, room)
-            .keeping_produced_bytes_in(&InMemory);
+        let mut walking = walking_context();
         let output = entries.next(&mut walking).unwrap();
         reached.extend(refusals(walking));
         match output {
@@ -398,16 +414,40 @@ fn a_rar_1_5_file_decoded_past_the_file_size_limit_is_not_scanned_and_ends_the_w
             Limit::LargestScan,
         ),
     ] {
+        let refused_then_stored = archive(&[
+            of_version(15, "a.txt", &decoded, Writer::new().entry(&ops)).declaring(15),
+            Entry::file("b.txt", b"the stored file after it"),
+        ]);
         let walked = walked_in_room(
-            archive(&[
-                of_version(15, "a.txt", &decoded, Writer::new().entry(&ops)).declaring(15),
-                Entry::file("b.txt", b"the stored file after it"),
-            ]),
+            refused_then_stored.clone(),
             DEFAULT_DECODER_HISTORY,
             room,
+            UnprovedExtraContent::LeftOut,
         );
         assert_eq!(walked.parts, Vec::<Vec<u8>>::new(), "{limit:?}");
         assert_eq!(walked.reached, [limit]);
+        let beyond = walked_in_room(
+            refused_then_stored.clone(),
+            DEFAULT_DECODER_HISTORY,
+            room,
+            UnprovedExtraContent::Scanned,
+        );
+        assert_eq!(
+            beyond.parts,
+            [b"the stored file after it".to_vec()],
+            "{limit:?}"
+        );
+        assert_eq!(beyond.reached, [limit]);
+        let mut refused_with_a_broken_header = refused_then_stored.clone();
+        refused_with_a_broken_header[RAR4_FIRST_FILE_HEADER_AT] ^= 1;
+        let not_beyond = walked_in_room(
+            refused_with_a_broken_header,
+            DEFAULT_DECODER_HISTORY,
+            room,
+            UnprovedExtraContent::Scanned,
+        );
+        assert_eq!(not_beyond.parts, Vec::<Vec<u8>>::new(), "{limit:?}");
+        assert!(not_beyond.reached.contains(&limit), "{limit:?}");
     }
 }
 

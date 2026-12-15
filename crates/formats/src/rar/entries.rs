@@ -694,13 +694,16 @@ impl<'o> Entries<'o> {
             for limit in decoded.limits {
                 context.reached_silently_where_found(found_by, limit);
             }
-            match found_by {
-                FoundBy::TheReference => context.charge_noting_any_refusal(length),
+            return Ok(match found_by {
+                FoundBy::TheReference => {
+                    context.charge_noting_any_refusal(length);
+                    EntryOutcome::SkippedWhereTheRequiredWalkEnds(Some(NotScanned::RefusedByALimit))
+                }
                 FoundBy::DebarAlone => {
                     context.reached_beyond_the_reference(larger_than_the_room(context));
+                    EntryOutcome::WalkEnded
                 }
-            }
-            return Ok(EntryOutcome::WalkEnded);
+            });
         }
         let whole = !decoded
             .limits
@@ -786,7 +789,7 @@ impl<'o> Entries<'o> {
                 if let Some(reason) = reason {
                     self.not_scanned(reason, context);
                 }
-                if self.walk_past_the_split_entry_is_proved(reason, context) {
+                if self.walk_past_the_skipped_entry_is_proved(reason, context) {
                     self.walked_beyond_the_reference(context);
                 } else {
                     if !self.last_block_proved_whole() {
@@ -829,7 +832,7 @@ impl<'o> Entries<'o> {
         context.reached_silently_where_found(found_by, limit);
     }
 
-    fn walk_past_the_split_entry_is_proved(
+    fn walk_past_the_skipped_entry_is_proved(
         &self,
         reason: Option<NotScanned>,
         context: &ModuleContext,
