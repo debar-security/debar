@@ -95,7 +95,7 @@ What a scan finds inside a RAR archive (RAR 1.3 and 1.4, RAR 1.5 to 4.x and RAR 
 
 ## A RAR 1.3 Or 1.4 Archive's Files And Comment Are Scanned As The Reference Reads Them
 
-- A RAR 1.4 archive is read only behind `Rar!`: at offset 7, or at a later offset when `RSFX` is at offset 28.
+- In an object that starts with `Rar!`, a RAR 1.4 archive is read only at offset 7, or at a later offset when `RSFX` is at offset 28.
 - Each file header is tested against container signatures with its name to its first NUL, `\` read as `/`, its sizes, its encryption and its position.
 - A stored file, and a compressed file whose version byte is 2, decoded as RAR 1.5 in a 256 KiB window, is an object one level below the archive, whether or not its checksum holds.
 - A compressed file is solid when the main header is marked solid and a file before it was decoded or stored.
@@ -189,3 +189,5 @@ What a scan finds inside a RAR archive (RAR 1.3 and 1.4, RAR 1.5 to 4.x and RAR 
 - A RAR 5 archive found so is extra content (`extra-content`) when its end block ends the object and every header up to it is whole.
 - A file of such extra content is scanned only when its size and CRC-32 equal those its header lists; any other names `damaged-structure`, or `not-built` when its header lists no CRC-32 or no size, and is scanned only by `debar comparison-report --unproved-extra-content`.
 - One that other bytes follow names `not-built`, and one whose end block or headers cannot be read whole names `damaged-structure`; either is scanned, up to the end of its end block, only by `debar comparison-report --unproved-extra-content`.
+- An object that is not a RAR archive and holds `RSFX` at offset 28, as a RAR 1.4 self-extractor does, has a RAR 1.4 archive one level below it, from the first `RE~^` after that mark to the object's end.
+- Such a RAR 1.4 archive is extra content no comparison has proved: a scan does not scan it and names `not-built`, and `debar comparison-report --unproved-extra-content` scans it.

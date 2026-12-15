@@ -128,6 +128,35 @@ fn marked_as_a_rar14_self_extractor(object: &Object<'_>) -> Result<bool, ModuleE
     Ok(mark == RAR14_SELF_EXTRACTOR_MARK)
 }
 
+pub fn begins_with_a_rar14_self_extractor_mark(object: &Object<'_>) -> Result<bool, ModuleError> {
+    let mark = bytes_present(object, 0, ObjectBytes::length(RAR14_SELF_EXTRACTOR_MARK))?;
+    Ok(mark == RAR14_SELF_EXTRACTOR_MARK)
+}
+
+pub fn rar14_marker_after_a_self_extractor_mark(
+    object: &Object<'_>,
+) -> Result<Option<u64>, ModuleError> {
+    let marker_length = ObjectBytes::length(RAR14_MARKER);
+    let mut piece_at = ObjectBytes::length(RAR14_SELF_EXTRACTOR_MARK);
+    while piece_at < object.length() {
+        let piece = bytes_present(
+            object,
+            piece_at,
+            SEARCH_PIECE.saturating_add(marker_length.saturating_sub(1)),
+        )?;
+        if let Some(found) = piece
+            .windows(RAR14_MARKER.len())
+            .position(|window| window == RAR14_MARKER)
+        {
+            return Ok(Some(
+                piece_at.saturating_add(u64::try_from(found).unwrap_or(u64::MAX)),
+            ));
+        }
+        piece_at = piece_at.saturating_add(SEARCH_PIECE);
+    }
+    Ok(None)
+}
+
 fn finished(object: &Object<'_>, marker: Marker, at: u64) -> Result<Search, ModuleError> {
     Ok(match marker {
         Marker::Archive(format) if at > LAST_REQUIRED_MARKER_START => {
@@ -222,6 +251,30 @@ mod tests {
         bytes.extend_from_slice(last_bytes);
         bytes.extend_from_slice(&[0; 16]);
         search(&Object::held(bytes, WorkMeter::unlimited())).unwrap()
+    }
+
+    #[test]
+    fn a_rar14_marker_after_a_self_extractor_mark_is_found_across_pieces() {
+        for at in [4, SEARCH_PIECE + 2, SEARCH_PIECE + 4, 3 * SEARCH_PIECE] {
+            let mut bytes = RAR14_SELF_EXTRACTOR_MARK.to_vec();
+            bytes.resize(usize::try_from(at).unwrap(), b'x');
+            bytes.extend_from_slice(RAR14_MARKER);
+            bytes.extend_from_slice(&[0; 16]);
+            let object = Object::held(bytes, WorkMeter::unlimited());
+            assert!(begins_with_a_rar14_self_extractor_mark(&object).unwrap());
+            assert_eq!(
+                rar14_marker_after_a_self_extractor_mark(&object).unwrap(),
+                Some(at),
+                "{at}"
+            );
+        }
+        let mut cut = RAR14_SELF_EXTRACTOR_MARK.to_vec();
+        cut.extend_from_slice(&RAR14_MARKER[..3]);
+        let object = Object::held(cut, WorkMeter::unlimited());
+        assert_eq!(
+            rar14_marker_after_a_self_extractor_mark(&object).unwrap(),
+            None
+        );
     }
 
     #[test]
