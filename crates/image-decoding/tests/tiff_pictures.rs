@@ -82,3 +82,40 @@ fn a_jpeg_chunk_wider_than_the_decoders_limit_is_refused_by_its_frame_before_its
         Err(NoFingerprint::Refused(Refusal::BeyondTheReferenceBound))
     );
 }
+
+fn decoded_pixels_charged(bytes: &[u8]) -> u64 {
+    let mut charged = 0;
+    let _outcome = picture_fingerprint(
+        PictureFormat::Tiff,
+        Cursor::new(bytes),
+        bytes.len() as u64,
+        None,
+        |work| {
+            charged = u64::saturating_add(charged, work.decoded_pixels);
+            Ok::<(), ()>(())
+        },
+    );
+    charged
+}
+
+#[test]
+fn a_jpeg_chunk_is_bounded_by_the_largest_frame_any_of_its_frame_marks_declares() {
+    for first_width in [16_385, 16] {
+        let tiff = tiffs::tiff_of_a_jpeg_strip_declaring_a_second_frame(first_width, 4_096);
+        assert!(
+            decoded_pixels_charged(&tiff) >= 4_096 * 4_096,
+            "{first_width}"
+        );
+        assert_eq!(
+            picture_fingerprint(
+                PictureFormat::Tiff,
+                Cursor::new(tiff.as_slice()),
+                tiff.len() as u64,
+                Some(8 << 20),
+                |_| Ok::<(), ()>(()),
+            ),
+            Err(NoFingerprint::Refused(Refusal::MemoryLimit)),
+            "{first_width}"
+        );
+    }
+}

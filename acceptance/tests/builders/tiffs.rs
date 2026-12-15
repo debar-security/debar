@@ -2846,6 +2846,18 @@ pub fn tiff_of_one_jpeg_strip(side: u16) -> Vec<u8> {
     jpeg_picture(BLACK_IS_ZERO, 1, &jpegs::grey(side, side)).encoded()
 }
 
+pub fn tiff_of_a_jpeg_strip_declaring_a_second_frame(
+    first_width: u16,
+    second_side: u16,
+) -> Vec<u8> {
+    let mut chunk = headers_only_jpeg(first_width, 16);
+    let [high, low] = second_side.to_be_bytes();
+    chunk.extend_from_slice(&[
+        0xff, 0xc0, 0x00, 0x0b, 0x08, high, low, high, low, 0x01, 0x01, 0x11, 0x00,
+    ]);
+    strips_sharing_one_chunk(16, 1, JPEG, &chunk).encoded()
+}
+
 pub fn tiff_after_lzw_clear_codes(count: usize) -> Vec<u8> {
     let tiff = rgb8(96, 64).compressed(LZW);
     let strip = lzw(&tiff.raw_chunks()[0]);

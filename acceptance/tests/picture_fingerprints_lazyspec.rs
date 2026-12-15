@@ -949,6 +949,10 @@ fn tiff_cost_cases() -> Vec<(&'static str, Vec<u8>)> {
             tiffs::tiff_of_many_directory_entries(65_000),
         ),
         ("tiff rgb8", tiffs::rgb8(96, 64).encoded()),
+        (
+            "tiff of a jpeg strip declaring a second, larger frame",
+            tiffs::tiff_of_a_jpeg_strip_declaring_a_second_frame(16_385, 2_048),
+        ),
     ]
 }
 

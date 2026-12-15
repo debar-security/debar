@@ -9,7 +9,7 @@ use tiff::{ColorType, TiffError, TiffFormatError};
 
 use crate::fingerprint_bits::fingerprint_of;
 use crate::float_conversions::{saturated_byte, saturated_wide};
-use crate::jpeg_pictures::{declared_jpeg, names_a_side_past_the_decoders_limit};
+use crate::jpeg_pictures::{largest_frame_declared, names_a_side_past_the_decoders_limit};
 use crate::lzw_table_restarts::clear_codes_in;
 use crate::pixel_colours::{
     grey_of_grey, grey_of_rgb, grey_of_wide_grey, level_of_unit_float, narrowed,
@@ -39,7 +39,7 @@ const READS_OF_THE_DIRECTORY: u64 = 2;
 const DECODER_FIXED_BYTES: u64 = 256 * 1024;
 const GROUP_4_BYTES_PER_COLUMN: u64 = 8;
 const JPEG_DECODER_FIXED_BYTES: u64 = 256 * 1024;
-const LARGEST_JPEG_SIDE: usize = 16_384;
+const LARGEST_JPEG_SIDE: u32 = 16_384;
 const LARGEST_GROUP_4_SIDE: u32 = 65_535;
 const READS_PREPAID: u64 = 64;
 const BYTES_PREPAID: u64 = 4 * 1024;
@@ -972,20 +972,18 @@ impl<R: Read + Seek, P: FnMut(PictureWork) -> Result<(), E>, E> Streaming<'_, R,
             .read_to_end(&mut merged);
         self.payer.borrow_mut().refused_meanwhile()?;
         read.map_err(|_| NoFingerprint::Damaged)?;
-        let declared = match declared_jpeg::<()>(&merged, LARGEST_JPEG_SIDE) {
-            Ok(declared) => declared,
-            Err(NoFingerprint::Refused(Refusal::BeyondTheReferenceBound)) => return Ok(()),
-            Err(_) => return Err(NoFingerprint::Damaged),
-        };
+        let largest = largest_frame_declared(&merged, LARGEST_JPEG_SIDE);
         drop(merged);
+        let Some(largest) = largest else {
+            return Ok(());
+        };
         let need = merged_length
-            .saturating_add(declared.size.pixels().saturating_mul(declared.components))
-            .saturating_add(declared.decoder_bytes)
+            .saturating_add(largest.held_bytes)
             .saturating_add(JPEG_DECODER_FIXED_BYTES);
         allowance_after(Some(left), need)?;
         self.payer.borrow_mut().pay(PictureWork {
-            decoded_pixels: declared.size.pixels(),
-            blocks_scanned: declared.blocks_scanned,
+            decoded_pixels: largest.decoded_pixels,
+            blocks_scanned: largest.blocks_scanned,
             ..PictureWork::NONE
         })
     }
