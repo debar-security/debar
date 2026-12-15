@@ -10,7 +10,7 @@ pub struct RecordedBound {
     pub basis: Basis,
 }
 
-pub const LEDGER: [RecordedBound; 130] = [
+pub const LEDGER: [RecordedBound; 134] = [
     RecordedBound {
         path: "crates/formats/src/authenticode.rs",
         name: "LONGEST_ALIGNMENT_AFTER_THE_SIGNATURE",
@@ -660,6 +660,34 @@ pub const LEDGER: [RecordedBound; 130] = [
         name: "LARGEST_OFFSET_HIGH_PART",
         basis: Basis::Observed {
             note: "knowledge/upx.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/packed_executables/rebuilt_executable.rs",
+        name: "LARGEST_REBUILT_SECTION",
+        basis: Basis::Observed {
+            note: "knowledge/upack.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/upack_packed_executables/decoder.rs",
+        name: "LONGEST_LENGTH_STATE",
+        basis: Basis::Observed {
+            note: "knowledge/upack.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/upack_packed_executables/decoder.rs",
+        name: "MOST_SPECIAL_DISTANCE_BITS",
+        basis: Basis::Observed {
+            note: "knowledge/upack.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/upack_packed_executables/entry_walk.rs",
+        name: "MOST_CONTEXT_SHIFT",
+        basis: Basis::Observed {
+            note: "knowledge/upack.md",
         },
     },
     RecordedBound {
