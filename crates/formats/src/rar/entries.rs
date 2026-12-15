@@ -17,15 +17,15 @@ use crate::rar::comment_text::{RegeneratedCommentText, comment_text, conversion_
 use crate::rar::entry_production::larger_than_the_room;
 use crate::rar::extraction_proof::{ExtractionProof, proof_is_wanted, proof_of};
 use crate::rar::headers::{
-    BlockKind, CommentCheck, CommentData, Content, Decoder, EntryKind, FileHeader, Format,
-    LARGEST_COMMENT_READ, MainHeader, OldStyleComment, Rar4Compression, Rar4Method,
-    Rar5Compression, Read, Refusal, ServiceData,
+    BlockKind, CommentCheck, CommentData, Content, Decoder, EntryData, EntryKind, FileHeader,
+    Format, LARGEST_COMMENT_READ, MainHeader, Obscured, OldStyleComment, Rar4Compression,
+    Rar4Method, Rar5Compression, Read, Refusal, ServiceData,
 };
 use crate::rar::marker::{Opening, Search, archive_opening, search};
-use crate::rar::present::crc32_of_present;
+use crate::rar::present::{bytes_present, crc32_of_present};
 use crate::rar::rar3_files::{CommentKept, Rar3ArchiveDecoder};
 use crate::rar::rar5_files::ArchiveDecoder;
-use crate::rar::{rar4_headers, rar5_headers};
+use crate::rar::{rar4_headers, rar5_headers, rar14_headers};
 
 pub struct Entries<'o> {
     object: Object<'o>,
@@ -148,9 +148,6 @@ impl<'o> Entries<'o> {
                     found_by,
                 });
             }
-            Opening::Rar14 => {
-                self.not_scanned_where_found(NotScanned::UndecodedCompression, found_by, context);
-            }
             Opening::LaterFormat => {
                 self.not_scanned_where_found(NotScanned::LaterFormat, found_by, context);
             }
@@ -163,6 +160,7 @@ impl<'o> Entries<'o> {
 
     fn next_block(&mut self, walk: Walk, context: &mut ModuleContext) -> Result<(), ModuleError> {
         let read = match walk.format {
+            Format::Rar14 => rar14_headers::block_at(&self.object, walk.at, walk.main.is_none())?,
             Format::Rar4 => rar4_headers::block_at(&self.object, walk.at)?,
             Format::Rar5 => rar5_headers::block_at(&self.object, walk.at)?,
         };
@@ -451,15 +449,22 @@ impl<'o> Entries<'o> {
             }
             (FoundBy::DebarAlone, None) | (FoundBy::TheReference, _) => self.object.clone(),
         };
+        let (archive, data) = if comment.obscured == Obscured::ByTheCommentKey {
+            deobscured(&archive, &comment.data)?
+        } else {
+            (archive, comment.data)
+        };
         let decoded = match compressed_by {
             Decoder::Rar4(compression) => Rar3ArchiveDecoder::new().decoded_comment(
                 &archive,
-                &comment.data,
+                &data,
                 Rar4Compression {
                     solid: false,
                     ..compression
                 },
-                if matches!(comment.check, CommentCheck::LowCrc16(_)) {
+                if matches!(comment.check, CommentCheck::LowCrc16(_))
+                    || comment.obscured == Obscured::ByTheCommentKey
+                {
                     CommentKept::LastWrite
                 } else {
                     CommentKept::EveryWrite
@@ -894,6 +899,25 @@ enum EntryOutcome {
     Unproved(NotScanned, Box<EntryOutcome>),
     SkippedWhereTheRequiredWalkEnds(Option<NotScanned>),
     WalkEnded,
+}
+
+fn deobscured<'o>(
+    archive: &Object<'o>,
+    data: &EntryData,
+) -> Result<(Object<'o>, EntryData), ModuleError> {
+    let length = data.packed_size.min(LARGEST_COMMENT_READ);
+    archive.charge_decoded(usize::try_from(length).unwrap_or(usize::MAX))?;
+    let packed = bytes_present(archive, data.at, length)?;
+    let plain = rar14_headers::deobscured_comment(&packed);
+    let packed_size = plain.as_slice().length();
+    Ok((
+        Object::held(plain, archive.work()),
+        EntryData {
+            at: 0,
+            packed_size,
+            ..*data
+        },
+    ))
 }
 
 fn unproved_by_its_header(outcome: EntryOutcome) -> EntryOutcome {

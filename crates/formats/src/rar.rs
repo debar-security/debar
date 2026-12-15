@@ -10,6 +10,7 @@ mod names;
 mod ppmd_model;
 mod ppmd_units;
 mod present;
+mod rar14_headers;
 mod rar15_decoder;
 mod rar20_decoder;
 mod rar20_tables;

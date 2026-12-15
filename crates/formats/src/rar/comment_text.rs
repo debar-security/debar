@@ -18,7 +18,7 @@ pub enum Conversion {
 }
 
 pub fn conversion_of(format: Format, stored: &dyn ObjectBytes) -> Result<Conversion, InputError> {
-    if format == Format::Rar4 {
+    if matches!(format, Format::Rar4 | Format::Rar14) {
         return Ok(Conversion::BytesAsStored);
     }
     let mut found = ConversionFound::default();

@@ -6,6 +6,9 @@
     clippy::panic
 )]
 
+#[path = "builders/rar14_archive.rs"]
+#[allow(dead_code)]
+mod rar14_archive;
 #[path = "builders/rar15_compression.rs"]
 #[allow(dead_code)]
 mod rar15_compression;
@@ -2199,6 +2202,86 @@ fn a_rar_1_5_window_that_does_not_fit_memory_decoder_is_named(requirement: &str)
 }
 
 #[test]
+fn a_rar_1_3_or_1_4_archives_files_and_comment_are_scanned_as_the_reference_reads_them() {
+    const REQUIREMENT: &str =
+        "A RAR 1.3 Or 1.4 Archive's Files And Comment Are Scanned As The Reference Reads Them";
+    let stored = text_holding(b"MEMBERBODY", "a stored RAR 1.4 file", 3);
+    let first_ops = rar15_compression::literals(b"a compressed RAR 1.4 file, ");
+    let first = rar15_compression::Writer::output_of(&first_ops, &[]);
+    let solid_ops = [rar15_compression::Op::LongMatch {
+        length: 30,
+        distance: 27,
+    }];
+    let solid = rar15_compression::Writer::output_of(&solid_ops, &first);
+    let mut writer = rar15_compression::Writer::new();
+    let first_packed = writer.entry(&first_ops);
+    let solid_packed = writer.entry(&solid_ops);
+    let comment_ops = rar15_compression::literals(b"a RAR 1.4 comment holding INNERBODYTEXT");
+    let comment = rar15_compression::Writer::output_of(&comment_ops, &[]);
+    let archive = rar14_archive::Archive14::new(&[
+        rar14_archive::Entry14::stored("dir\\stored.txt", &stored).with_checksum(0x1234),
+        rar14_archive::Entry14::stored("first.txt", &first).packed_as(first_packed),
+        rar14_archive::Entry14::stored("secret.txt", b"encrypted bytes").encrypted(),
+        rar14_archive::Entry14::stored("solid.txt", &solid).packed_as(solid_packed),
+    ])
+    .marked_as_solid()
+    .with_comment(rar14_archive::Comment14::Packed {
+        declared: u16::try_from(comment.len()).unwrap(),
+        packed: rar15_compression::Writer::new().entry(&comment_ops),
+    });
+    let (directory, compiled) = databases(
+        "rar14-scanned",
+        "Test.Stored:CL_TYPE_RAR:*:^dir/stored\\.txt$:*:*:0:1:*:\nTest.Secret:CL_TYPE_RAR:*:^secret\\.txt$:*:*:1:3:*:\n",
+    );
+
+    let found = objects(&directory, &compiled.image, &archive.bytes(), &[]);
+
+    let mut comment_object = comment.clone();
+    comment_object.push(0);
+    assert_eq!(
+        hashes(&members(&found)),
+        [
+            sha256(&comment_object),
+            sha256(&stored),
+            sha256(&first),
+            sha256(&solid)
+        ],
+        "{REQUIREMENT}"
+    );
+    for detection in ["Test.Stored.UNOFFICIAL", "Test.Secret.UNOFFICIAL"] {
+        assert!(
+            distinct(&found[0]).contains(&detection.to_owned()),
+            "{REQUIREMENT} {detection}"
+        );
+    }
+
+    let mut prefix = b"Rar!\0\0\0".to_vec();
+    prefix.resize(40, b'x');
+    let (directory, compiled) = databases("rar14-behind-rsfx", "");
+    let unread = rar14_archive::Archive14::new(&[rar14_archive::Entry14::stored("a.txt", &stored)])
+        .behind(&prefix)
+        .bytes();
+    let found = objects(&directory, &compiled.image, &unread, &[]);
+    assert!(members(&found).is_empty(), "{REQUIREMENT}: {found:?}");
+    prefix[28..32].copy_from_slice(b"RSFX");
+    let read = rar14_archive::Archive14::new(&[rar14_archive::Entry14::stored("a.txt", &stored)])
+        .behind(&prefix)
+        .bytes();
+    let found = objects(&directory, &compiled.image, &read, &[]);
+    assert_eq!(hashes(&members(&found)), [sha256(&stored)], "{REQUIREMENT}");
+
+    let mut damaged =
+        rar14_archive::Archive14::new(&[rar14_archive::Entry14::stored("a.txt", &stored)])
+            .marked_as_solid()
+            .bytes();
+    damaged[11..13].copy_from_slice(&5u16.to_le_bytes());
+    damaged.extend([0u8; 30]);
+    let found = objects(&directory, &compiled.image, &damaged, &[]);
+    assert_eq!(hashes(&members(&found)), [sha256(&stored)], "{REQUIREMENT}");
+    assert_eq!(limits(&found[0]), ["damaged-structure"], "{REQUIREMENT}");
+}
+
+#[test]
 fn a_rar_file_debar_does_not_decode_yet_is_tested_and_reported_as_not_wholly_scanned() {
     const REQUIREMENT: &str =
         "A RAR File Debar Does Not Decode Yet Is Tested And Reported As Not Wholly Scanned";
@@ -2237,6 +2320,32 @@ fn a_rar_file_debar_does_not_decode_yet_is_tested_and_reported_as_not_wholly_sca
             "{REQUIREMENT} {format:?}"
         );
     }
+    let (directory, compiled) = databases(
+        "rar14-undecoded",
+        "Test.Packed:CL_TYPE_RAR:*:^packed\\.bin$:*:*:0:1:*:\n",
+    );
+    let rar14 = rar14_archive::Archive14::new(&[
+        rar14_archive::Entry14::stored("packed.bin", b"a file packed by RAR 1.3")
+            .packed_as(b"bytes that stand for compressed data".to_vec())
+            .of_version_byte(1),
+        rar14_archive::Entry14::stored("after.txt", &after),
+    ])
+    .bytes();
+    let found = objects(&directory, &compiled.image, &rar14, &[]);
+    assert_eq!(
+        hashes(&members(&found)),
+        [sha256(&after)],
+        "{REQUIREMENT} RAR 1.4"
+    );
+    assert!(
+        distinct(&found[0]).contains(&"Test.Packed.UNOFFICIAL".to_owned()),
+        "{REQUIREMENT} RAR 1.4"
+    );
+    assert_eq!(
+        limits(&found[0]),
+        ["undecoded-compression"],
+        "{REQUIREMENT} RAR 1.4"
+    );
     a_trusted_rar_holding_a_compressed_file_is_clean();
 }
 

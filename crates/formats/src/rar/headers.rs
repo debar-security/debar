@@ -2,6 +2,7 @@ pub const UNKNOWN_SIZE_PASSED: u64 = 0x7fff_ffff_7fff_ffff;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
+    Rar14,
     Rar4,
     Rar5,
 }
@@ -179,6 +180,13 @@ pub struct CommentData {
     pub check: CommentCheck,
     pub refused_by_its_header: bool,
     pub opens_no_window: bool,
+    pub obscured: Obscured,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Obscured {
+    Plain,
+    ByTheCommentKey,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -4,7 +4,7 @@ use crate::module::ModuleError;
 use crate::object::Object;
 use crate::rar::headers::{
     Block, BlockKind, CommentCheck, CommentData, Content, Decoder, Encryption, EntryData,
-    EntryKind, FieldsHeld, FileHeader, LARGEST_COMMENT_READ, MainHeader, OldStyleComment,
+    EntryKind, FieldsHeld, FileHeader, LARGEST_COMMENT_READ, MainHeader, Obscured, OldStyleComment,
     Rar4Compression, Rar4Method, Read, Refusal, ServiceData, service_block_named,
 };
 use crate::rar::names::rar4_name;
@@ -241,6 +241,7 @@ fn old_style_comment(object: &Object<'_>, at: u64) -> Result<OldStyleComment, Mo
         check: CommentCheck::LowCrc16(header.u16_at(11)),
         refused_by_its_header: false,
         opens_no_window: false,
+        obscured: Obscured::Plain,
     }))
 }
 
@@ -336,6 +337,7 @@ fn service_block(header: &Header, flags: u16, data_at: u64) -> BlockKind {
             || fields.version > LAST_VERSION
             || fields.data.size_passed() > LARGEST_COMMENT_READ,
         opens_no_window: false,
+        obscured: Obscured::Plain,
     })
 }
 

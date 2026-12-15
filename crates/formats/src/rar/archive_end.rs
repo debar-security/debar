@@ -15,10 +15,9 @@ pub fn rar5_archive_extent(object: &Object<'_>) -> Result<ExtentFound, ModuleErr
         Search::Opened(Opening::CutShort) => return Ok(ExtentFound::Unestablished),
         Search::Opened(
             Opening::Archive {
-                format: Format::Rar4,
+                format: Format::Rar4 | Format::Rar14,
                 ..
             }
-            | Opening::Rar14
             | Opening::LaterFormat
             | Opening::NotFound,
         )
