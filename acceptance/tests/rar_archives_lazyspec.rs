@@ -1506,6 +1506,7 @@ fn releases_fall_where_the_stream_schedules_them() {
     a_stream_a_solid_file_starts_first_releases_a_whole_window_on();
     a_grown_solid_window_releases_a_whole_larger_window_past_the_last_release();
     a_grown_window_above_4_mib_releases_4_mib_past_the_last_release();
+    a_window_grown_over_held_bytes_moves_a_border_lying_across_a_smaller_window();
     a_release_due_at_a_block_end_waits_for_the_next_block_header_and_tables();
 }
 
@@ -1549,6 +1550,38 @@ fn a_grown_solid_window_releases_a_whole_larger_window_past_the_last_release() {
 
 fn a_grown_window_above_4_mib_releases_4_mib_past_the_last_release() {
     grown_solid_window_releases(0x80_0000, 6, 7, true);
+}
+
+fn a_window_grown_over_held_bytes_moves_a_border_lying_across_a_smaller_window() {
+    let smaller = SMALLEST_WINDOW;
+    let end = smaller + 0x200;
+    let contents = periodic(0, end);
+    let mut first_tokens = vec![delta_filter_of(100, 1000)];
+    first_tokens.extend(literals(&contents[..200]));
+    let mut grown_tokens = vec![
+        delta_filter_of(smaller + 0x100 - 200, 16),
+        delta_filter_of(5, 16),
+    ];
+    grown_tokens.extend(periodic_tokens(200, end));
+    let block = smaller + 0x100..smaller + 0x110;
+    let grown = delta_applied(&contents, std::slice::from_ref(&block));
+    let (directory, compiled) = databases("rar5-window-grown-over-held-bytes", "");
+    let archive = rar5(&[
+        Entry::file("first.bin", &contents[..200])
+            .packed_as(compressed_blocks(&[Block::of(first_tokens)])),
+        Entry::file("grown.bin", &grown[100..])
+            .packed_as(compressed_blocks(&[Block::of(grown_tokens)]))
+            .with_a_dictionary_of(2)
+            .solid(),
+    ]);
+
+    let found = objects(&directory, &compiled.image, &archive, &[]);
+
+    assert_eq!(
+        hashes(&members(&found)),
+        [sha256(&contents[..100]), sha256(&grown[100..])],
+        "{RAR5_DECODED}"
+    );
 }
 
 fn grown_solid_window_releases(
