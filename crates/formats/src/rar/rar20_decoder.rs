@@ -196,10 +196,10 @@ impl Rar20State {
         &mut self,
         bits: &mut PackedBits<'_>,
         packed: &Object<'_>,
-    ) -> Result<(), ModuleError> {
+    ) -> Result<Rar20Step, ModuleError> {
         let byte_read_at = bits.consumed() >> 3;
         if packed.length() < byte_read_at.saturating_add(BYTES_LEFT_FOR_THE_LAST_TABLES) {
-            return Ok(());
+            return Ok(Rar20Step::Going);
         }
         let header_follows = if self.audio {
             self.audio_symbol(bits, packed)? == AUDIO_TABLE_HEADER_SYMBOL
@@ -207,9 +207,9 @@ impl Rar20State {
             decoded_by(bits, &self.codes_in_force(packed)?.lz.main)? == TABLE_HEADER_SYMBOL
         };
         if header_follows {
-            self.tables_read(bits, packed)?;
+            return self.tables_read(bits, packed);
         }
-        Ok(())
+        Ok(Rar20Step::Going)
     }
 
     fn codes_in_force(&mut self, packed: &Object<'_>) -> Result<&mut Rar20Codes, ModuleError> {

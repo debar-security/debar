@@ -206,6 +206,25 @@ fn walked_with_work(archive: Vec<u8>, work: &WorkMeter) -> Result<(), ModuleErro
     }
 }
 
+fn least_allowance_completing(archive: &[u8]) -> u64 {
+    let completes =
+        |allowance| walked_with_work(archive.to_vec(), &WorkMeter::allowing(allowance)).is_ok();
+    let mut enough = 1024;
+    while !completes(enough) {
+        enough *= 2;
+    }
+    let mut too_little = 0;
+    while enough - too_little > 1 {
+        let between = too_little + (enough - too_little) / 2;
+        if completes(between) {
+            enough = between;
+        } else {
+            too_little = between;
+        }
+    }
+    enough
+}
+
 fn archive(entries: &[Entry]) -> Vec<u8> {
     Archive::new(Format::Rar4, entries).bytes()
 }
@@ -362,19 +381,34 @@ fn a_rar_1_5_file_decoded_past_the_file_size_limit_is_not_scanned_and_ends_the_w
         distance: 14,
     });
     let decoded = Writer::output_of(&ops, &[]);
-    let walked = walked_in_room(
-        archive(&[
-            of_version(15, "a.txt", &decoded, Writer::new().entry(&ops)).declaring(15),
-            Entry::file("b.txt", b"the stored file after it"),
-        ]),
-        DEFAULT_DECODER_HISTORY,
-        Room {
-            largest_file: Some(100),
-            ..UNBOUNDED
-        },
-    );
-    assert_eq!(walked.parts, Vec::<Vec<u8>>::new());
-    assert_eq!(walked.reached, [Limit::LargestFile]);
+    for (room, limit) in [
+        (
+            Room {
+                largest_file: Some(100),
+                ..UNBOUNDED
+            },
+            Limit::LargestFile,
+        ),
+        (
+            Room {
+                largest_file: Some(1000),
+                scan_bytes_left: Some(100),
+                ..UNBOUNDED
+            },
+            Limit::LargestScan,
+        ),
+    ] {
+        let walked = walked_in_room(
+            archive(&[
+                of_version(15, "a.txt", &decoded, Writer::new().entry(&ops)).declaring(15),
+                Entry::file("b.txt", b"the stored file after it"),
+            ]),
+            DEFAULT_DECODER_HISTORY,
+            room,
+        );
+        assert_eq!(walked.parts, Vec::<Vec<u8>>::new(), "{limit:?}");
+        assert_eq!(walked.reached, [limit]);
+    }
 }
 
 #[test]
@@ -551,6 +585,33 @@ fn a_solid_rar_2_0_file_continues_the_tables_window_and_audio_state_the_file_bef
 }
 
 #[test]
+fn a_solid_rar_2_0_lz_file_s_first_match_copies_the_bytes_of_the_file_before() {
+    let first_tokens: Vec<Token> = b"0123456789 written by the first file"
+        .iter()
+        .map(|b| Token::Literal(*b))
+        .collect();
+    let first = lz20_output(&first_tokens, &[]);
+    let second_tokens = [
+        Token::Match {
+            length: 10,
+            distance: 36,
+        },
+        Token::Literal(b'!'),
+    ];
+    let second = lz20_output(&second_tokens, &first);
+    let mut stream = Stream::new();
+    stream.block(&Block::Lz(first_tokens));
+    let first_packed = stream.take_bytes();
+    stream.tokens(&second_tokens);
+    let walked = walked(archive(&[
+        of_version(20, "a.txt", &first, first_packed),
+        of_version(20, "b.txt", &second, stream.take_bytes()).solid(),
+    ]));
+    assert_eq!(second, b"0123456789!");
+    assert_eq!(walked.parts, [first, second]);
+}
+
+#[test]
 fn a_table_header_after_a_rar_2_0_file_s_last_byte_is_read_for_the_solid_file_after_it() {
     let first = b"literals before the audio header".to_vec();
     let audio = wave(64, 1);
@@ -616,6 +677,32 @@ fn a_rar_2_0_file_whose_first_table_header_fails_writes_nothing_and_names_damage
 }
 
 #[test]
+fn a_rar_2_0_table_header_failing_after_a_file_s_last_byte_names_damage_and_its_solid_successor_decodes_on()
+ {
+    let first = b"literals before a failing table header".to_vec();
+    let mut stream = Stream::new();
+    stream.block(&Block::Lz(
+        first.iter().map(|b| Token::Literal(*b)).collect(),
+    ));
+    let table_header_symbol_of_nine_bit_codes = 269;
+    stream.raw_bits(table_header_symbol_of_nine_bit_codes, 9);
+    stream.raw_bits(0b10, 2);
+    stream.raw_bits(0, 2);
+    for symbol in 0..19 {
+        stream.raw_bits(u64::from(symbol == 16), 4);
+    }
+    stream.raw_bits(0, 1);
+    let mut first_packed = stream.take_bytes();
+    first_packed.extend([0u8; 8]);
+    let walked = walked(archive(&[
+        of_version(20, "a.txt", &first, first_packed),
+        of_version(20, "b.wav", &[0; 20], vec![0; 60]).solid(),
+    ]));
+    assert_eq!(walked.parts, [first, vec![0; 20]]);
+    assert_eq!(walked.reached, [Limit::DamagedStructure]);
+}
+
+#[test]
 fn rar_1_5_and_rar_2_0_old_style_comments_are_decoded_and_scanned() {
     let ops = literals(b"a comment packed by the version 15 decoder");
     let comment = Writer::output_of(&ops, &[]);
@@ -657,6 +744,12 @@ fn rar_1_5_and_rar_2_0_decoding_is_charged_until_the_scan_runs_out() {
         &contents,
         Writer::new().entry(&ops),
     )]);
+    let rar15_control = archive(&[of_version(
+        15,
+        "a.bin",
+        b"x",
+        Writer::new().entry(&literals(b"x")),
+    )]);
     let mut stream = Stream::new();
     stream.block(&Block::Lz(vec![Token::Literal(b'x')]));
     for _ in 0..20_000 {
@@ -664,21 +757,28 @@ fn rar_1_5_and_rar_2_0_decoding_is_charged_until_the_scan_runs_out() {
     }
     let matched = vec![b'x'; 1 + 2 * 20_000];
     let rar20 = archive(&[of_version(20, "a.bin", &matched, stream.take_bytes())]);
-    let mut stream = Stream::new();
-    for _ in 0..3000 {
-        stream.block(&Block::Lz(Vec::new()));
-    }
-    stream.tokens(&[Token::Literal(b'x')]);
-    let rar20_headers = archive(&[of_version(20, "a.bin", b"x", stream.take_bytes())]);
-    for (name, heavy, whole) in [
-        ("1.5", rar15, contents),
-        ("2.0", rar20, matched),
-        ("2.0 headers", rar20_headers, b"x".to_vec()),
+    let rar20_control = archive(&[of_version(
+        20,
+        "a.bin",
+        b"x",
+        stream_bytes(&[Block::Lz(vec![Token::Literal(b'x')])]),
+    )]);
+    let headers = |count: usize| {
+        let mut stream = Stream::new();
+        for _ in 0..count {
+            stream.block(&Block::Lz(Vec::new()));
+        }
+        stream.tokens(&[Token::Literal(b'x')]);
+        archive(&[of_version(20, "a.bin", b"x", stream.take_bytes())])
+    };
+    for (name, control, heavy, whole) in [
+        ("1.5", rar15_control, rar15, contents),
+        ("2.0", rar20_control, rar20, matched),
+        ("2.0 headers", headers(1), headers(3000), b"x".to_vec()),
     ] {
         assert_eq!(walked(heavy.clone()).parts, [whole], "{name} unrestricted");
-        let budget = WorkMeter::unlimited();
-        budget.charge_bytes(debar_matching::ByteWork::Decoded, 32 * 1024);
-        let walked = walked_with_work(heavy, &WorkMeter::allowing(budget.spent()));
+        let allowance = least_allowance_completing(&control);
+        let walked = walked_with_work(heavy, &WorkMeter::allowing(allowance));
         assert!(
             matches!(walked, Err(ModuleError::Input(InputError::WorkSpent))),
             "{name}: {walked:?}"

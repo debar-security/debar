@@ -30,7 +30,6 @@ pub enum Search {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Opening {
     Archive { format: Format, blocks_at: u64 },
-    Rar14,
     LaterFormat,
     CutShort,
     NotFound,
@@ -53,7 +52,9 @@ impl Marker {
     const fn length(self) -> u64 {
         match self {
             Self::Archive(Format::Rar5) => RAR5_MARKER_LENGTH,
-            Self::Archive(Format::Rar4) | Self::LaterFormat | Self::Rar14 => MARKER_LENGTH,
+            Self::Archive(Format::Rar4 | Format::Rar14) | Self::LaterFormat | Self::Rar14 => {
+                MARKER_LENGTH
+            }
         }
     }
 }
@@ -85,7 +86,10 @@ pub fn search(object: &Object<'_>) -> Result<Search, ModuleError> {
             if rest.starts_with(RAR14_MARKER)
                 && (found_at == SEARCH_STARTS_AT || marked_as_a_self_extractor)
             {
-                return Ok(Search::Opened(Opening::Rar14));
+                return Ok(Search::Opened(Opening::Archive {
+                    format: Format::Rar14,
+                    blocks_at: found_at,
+                }));
             }
         }
         if piece.len() < usize::try_from(read).unwrap_or(usize::MAX) {
@@ -133,7 +137,10 @@ fn finished(object: &Object<'_>, marker: Marker, at: u64) -> Result<Search, Modu
             Search::Opened(archive_opening(object, ArchiveMarker { format, at })?)
         }
         Marker::LaterFormat => Search::Opened(Opening::LaterFormat),
-        Marker::Rar14 => Search::Opened(Opening::Rar14),
+        Marker::Rar14 => Search::Opened(Opening::Archive {
+            format: Format::Rar14,
+            blocks_at: at,
+        }),
     })
 }
 
@@ -141,6 +148,10 @@ pub fn archive_opening(object: &Object<'_>, marker: ArchiveMarker) -> Result<Ope
     let ArchiveMarker { format, at } = marker;
     let after_the_marker = at.saturating_add(MARKER_LENGTH);
     Ok(match format {
+        Format::Rar14 => Opening::Archive {
+            format,
+            blocks_at: at,
+        },
         Format::Rar4 => Opening::Archive {
             format,
             blocks_at: after_the_marker,

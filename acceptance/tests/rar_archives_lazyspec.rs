@@ -6,6 +6,9 @@
     clippy::panic
 )]
 
+#[path = "builders/rar14_archive.rs"]
+#[allow(dead_code)]
+mod rar14_archive;
 #[path = "builders/rar15_compression.rs"]
 #[allow(dead_code)]
 mod rar15_compression;
@@ -2094,49 +2097,6 @@ fn a_rar_1_5_to_2_x_archives_compressed_files_are_decoded_and_scanned_as_objects
 
     a_rar_2_0_file_whose_first_table_header_fails_is_not_an_object(REQUIREMENT);
     a_rar_1_5_window_that_does_not_fit_memory_decoder_is_named(REQUIREMENT);
-    a_rar_1_5_file_decoded_past_the_file_size_limit_ends_the_walk(REQUIREMENT);
-}
-
-fn a_rar_1_5_file_decoded_past_the_file_size_limit_ends_the_walk(requirement: &str) {
-    let mut ops = rar15_compression::literals(b"fourteen bytes");
-    ops.push(rar15_compression::Op::LongMatch {
-        length: 100,
-        distance: 14,
-    });
-    let decoded = rar15_compression::Writer::output_of(&ops, &[]);
-    let (directory, compiled) = databases(
-        "rar15-past-the-file-size",
-        "Test.After:CL_TYPE_RAR:*:^after\\.txt$:*:*:0:*:*:\n",
-    );
-    let archive = Archive::new(
-        Format::Rar4,
-        &[
-            Entry::file("over.txt", &decoded)
-                .packed_as(rar15_compression::Writer::new().entry(&ops))
-                .of_rar4_version(15)
-                .declaring(15),
-            Entry::file("after.txt", &text_holding(b"MEMBERBODY", "after it", 3)),
-        ],
-    )
-    .bytes();
-
-    let found = objects(
-        &directory,
-        &compiled.image,
-        &archive,
-        &["--max-file-size", "100"],
-    );
-
-    assert!(members(&found).is_empty(), "{requirement}: {found:?}");
-    assert!(
-        !distinct(&found[0]).contains(&"Test.After.UNOFFICIAL".to_owned()),
-        "{requirement}"
-    );
-    assert!(
-        limits(&found[0]).contains(&"file-size".to_owned()),
-        "{requirement}: {:?}",
-        limits(&found[0])
-    );
 }
 
 fn a_rar_2_0_file_whose_first_table_header_fails_is_not_an_object(requirement: &str) {
@@ -2169,6 +2129,7 @@ fn a_rar_2_0_file_whose_first_table_header_fails_is_not_an_object(requirement: &
 
 fn a_rar_1_5_window_that_does_not_fit_memory_decoder_is_named(requirement: &str) {
     let large = b"a version 15 file with a four megabyte window".to_vec();
+    let between = text_holding(b"MEMBERBODY", "a stored file after the window", 3);
     let ops = rar15_compression::literals(&large);
     let archive = Archive::new(
         Format::Rar4,
@@ -2177,11 +2138,14 @@ fn a_rar_1_5_window_that_does_not_fit_memory_decoder_is_named(requirement: &str)
                 .packed_as(rar15_compression::Writer::new().entry(&ops))
                 .of_rar4_version(15)
                 .with_a_rar4_window_of(6),
-            Entry::file("between.txt", b"a stored file after the window"),
+            Entry::file("between.txt", &between),
         ],
     )
     .bytes();
-    let (directory, compiled) = databases("rar15-window-not-held", "");
+    let (directory, compiled) = databases(
+        "rar15-window-not-held",
+        "Test.Large:CL_TYPE_RAR:*:^large\\.txt$:*:*:*:*:*:\n",
+    );
     let input = directory.join("rar15-window-not-held.rar");
     write_file(&input, &archive).unwrap();
 
@@ -2196,6 +2160,106 @@ fn a_rar_1_5_window_that_does_not_fit_memory_decoder_is_named(requirement: &str)
         json!(["LargestDecoderHistory"]),
         "{requirement}"
     );
+    assert!(
+        lines
+            .iter()
+            .any(|line| line["sight"] == "alert" && line["name"] == "Test.Large.UNOFFICIAL"),
+        "{requirement}: the refused entry is tested"
+    );
+    let files: Vec<u64> = lines
+        .iter()
+        .filter(|line| line["sight"] == "matched" && line["depth"] == 1)
+        .map(|line| line["length"].as_u64().unwrap())
+        .collect();
+    assert_eq!(
+        files,
+        [u64::try_from(between.len()).unwrap()],
+        "{requirement}: large.txt is absent and between.txt is scanned"
+    );
+}
+
+#[test]
+fn a_rar_1_3_or_1_4_archives_files_and_comment_are_scanned_as_the_reference_reads_them() {
+    const REQUIREMENT: &str =
+        "A RAR 1.3 Or 1.4 Archive's Files And Comment Are Scanned As The Reference Reads Them";
+    let stored = text_holding(b"MEMBERBODY", "a stored RAR 1.4 file", 3);
+    let first_ops = rar15_compression::literals(b"a compressed RAR 1.4 file, ");
+    let first = rar15_compression::Writer::output_of(&first_ops, &[]);
+    let solid_ops = [rar15_compression::Op::LongMatch {
+        length: 30,
+        distance: 27,
+    }];
+    let solid = rar15_compression::Writer::output_of(&solid_ops, &first);
+    let mut writer = rar15_compression::Writer::new();
+    let first_packed = writer.entry(&first_ops);
+    let solid_packed = writer.entry(&solid_ops);
+    let comment_ops = rar15_compression::literals(b"a RAR 1.4 comment holding INNERBODYTEXT");
+    let comment = rar15_compression::Writer::output_of(&comment_ops, &[]);
+    let archive = rar14_archive::Archive14::new(&[
+        rar14_archive::Entry14::stored("dir\\stored.txt", &stored).with_checksum(0x1234),
+        rar14_archive::Entry14::stored("first.txt", &first).packed_as(first_packed),
+        rar14_archive::Entry14::stored("secret.txt", b"encrypted bytes").encrypted(),
+        rar14_archive::Entry14::stored("solid.txt", &solid).packed_as(solid_packed),
+    ])
+    .marked_as_solid()
+    .with_comment(rar14_archive::Comment14::Packed {
+        declared: u16::try_from(comment.len()).unwrap(),
+        packed: rar15_compression::Writer::new().entry(&comment_ops),
+    });
+    let (directory, compiled) = databases(
+        "rar14-scanned",
+        "Test.Stored:CL_TYPE_RAR:*:^dir/stored\\.txt$:*:*:0:1:*:\nTest.Secret:CL_TYPE_RAR:*:^secret\\.txt$:*:*:1:3:*:\n",
+    );
+
+    let found = objects(&directory, &compiled.image, &archive.bytes(), &[]);
+
+    let mut comment_object = comment.clone();
+    comment_object.push(0);
+    assert_eq!(
+        hashes(&members(&found)),
+        [
+            sha256(&comment_object),
+            sha256(&stored),
+            sha256(&first),
+            sha256(&solid)
+        ],
+        "{REQUIREMENT}"
+    );
+    for detection in ["Test.Stored.UNOFFICIAL", "Test.Secret.UNOFFICIAL"] {
+        assert!(
+            distinct(&found[0]).contains(&detection.to_owned()),
+            "{REQUIREMENT} {detection}"
+        );
+    }
+    assert!(
+        distinct(members(&found)[0]).contains(&"Test.Inner.UNOFFICIAL".to_owned()),
+        "{REQUIREMENT}: the comment's bytes are matched"
+    );
+
+    let mut prefix = b"Rar!\0\0\0".to_vec();
+    prefix.resize(40, b'x');
+    let (directory, compiled) = databases("rar14-behind-rsfx", "");
+    let unread = rar14_archive::Archive14::new(&[rar14_archive::Entry14::stored("a.txt", &stored)])
+        .behind(&prefix)
+        .bytes();
+    let found = objects(&directory, &compiled.image, &unread, &[]);
+    assert!(members(&found).is_empty(), "{REQUIREMENT}: {found:?}");
+    prefix[28..32].copy_from_slice(b"RSFX");
+    let read = rar14_archive::Archive14::new(&[rar14_archive::Entry14::stored("a.txt", &stored)])
+        .behind(&prefix)
+        .bytes();
+    let found = objects(&directory, &compiled.image, &read, &[]);
+    assert_eq!(hashes(&members(&found)), [sha256(&stored)], "{REQUIREMENT}");
+
+    let mut damaged =
+        rar14_archive::Archive14::new(&[rar14_archive::Entry14::stored("a.txt", &stored)])
+            .marked_as_solid()
+            .bytes();
+    damaged[11..13].copy_from_slice(&5u16.to_le_bytes());
+    damaged.extend([0u8; 30]);
+    let found = objects(&directory, &compiled.image, &damaged, &[]);
+    assert_eq!(hashes(&members(&found)), [sha256(&stored)], "{REQUIREMENT}");
+    assert_eq!(limits(&found[0]), ["damaged-structure"], "{REQUIREMENT}");
 }
 
 #[test]
@@ -2237,6 +2301,32 @@ fn a_rar_file_debar_does_not_decode_yet_is_tested_and_reported_as_not_wholly_sca
             "{REQUIREMENT} {format:?}"
         );
     }
+    let (directory, compiled) = databases(
+        "rar14-undecoded",
+        "Test.Packed:CL_TYPE_RAR:*:^packed\\.bin$:*:*:0:1:*:\n",
+    );
+    let rar14 = rar14_archive::Archive14::new(&[
+        rar14_archive::Entry14::stored("packed.bin", b"a file packed by RAR 1.3")
+            .packed_as(b"bytes that stand for compressed data".to_vec())
+            .of_version_byte(1),
+        rar14_archive::Entry14::stored("after.txt", &after),
+    ])
+    .bytes();
+    let found = objects(&directory, &compiled.image, &rar14, &[]);
+    assert_eq!(
+        hashes(&members(&found)),
+        [sha256(&after)],
+        "{REQUIREMENT} RAR 1.4"
+    );
+    assert!(
+        distinct(&found[0]).contains(&"Test.Packed.UNOFFICIAL".to_owned()),
+        "{REQUIREMENT} RAR 1.4"
+    );
+    assert_eq!(
+        limits(&found[0]),
+        ["undecoded-compression"],
+        "{REQUIREMENT} RAR 1.4"
+    );
     a_trusted_rar_holding_a_compressed_file_is_clean();
 }
 
@@ -3205,6 +3295,196 @@ fn a_size_with_its_top_bit_set_is_tested_as_stored_and_scanned_as_0(format: Form
         !hashes(&members(&found)).contains(&sha256(&body)),
         "{REQUIREMENT} {format:?} top bit"
     );
+}
+
+#[test]
+fn a_rar_file_decoded_past_what_a_size_limit_allows_ends_the_walk() {
+    const REQUIREMENT: &str = "A RAR File Decoded Past What A Size Limit Allows Ends The Walk";
+    let after = text_holding(b"MEMBERBODY", "the stored file after it", 3);
+    let (directory, compiled) = databases(
+        "rar-decoded-past-the-room",
+        "Test.After:CL_TYPE_RAR:*:^after\\.txt$:*:*:0:*:*:\n",
+    );
+    let rar5_archive = rar5(&[
+        rar5_filtered_block_past_its_declared_size(),
+        Entry::file("after.txt", &after),
+    ]);
+    let archive_and_100_bytes = (rar5_archive.len() + 100).to_string();
+    for (format, archive, options, limit) in [
+        (
+            "RAR 5, a filtered block crossing the declared size",
+            rar5_archive.clone(),
+            ["--max-file-size", "100"],
+            "file-size",
+        ),
+        (
+            "RAR 5, past what is left of the scan size",
+            rar5_archive,
+            ["--max-scan-size", archive_and_100_bytes.as_str()],
+            "scan-size",
+        ),
+        (
+            "RAR 2.9, a filtered block crossing the declared size",
+            Archive::new(
+                Format::Rar4,
+                &[
+                    rar29_filtered_block_past_its_declared_size(),
+                    Entry::file("after.txt", &after),
+                ],
+            )
+            .bytes(),
+            ["--max-file-size", "100"],
+            "file-size",
+        ),
+        (
+            "RAR 2.0, a match past the declared size",
+            Archive::new(
+                Format::Rar4,
+                &[
+                    rar20_match_past_its_declared_size(),
+                    Entry::file("after.txt", &after),
+                ],
+            )
+            .bytes(),
+            ["--max-file-size", "100"],
+            "file-size",
+        ),
+        (
+            "RAR 1.5, a match past the declared size",
+            Archive::new(
+                Format::Rar4,
+                &[
+                    rar15_match_past_its_declared_size(),
+                    Entry::file("after.txt", &after),
+                ],
+            )
+            .bytes(),
+            ["--max-file-size", "100"],
+            "file-size",
+        ),
+        (
+            "RAR 1.4, a match past the declared size",
+            rar14_match_past_its_declared_size(&after),
+            ["--max-file-size", "100"],
+            "file-size",
+        ),
+    ] {
+        let unlimited = objects(&directory, &compiled.image, &archive, &[]);
+        let scanned = hashes(&members(&unlimited));
+        assert!(
+            scanned.len() == 2 && scanned[1] == sha256(&after),
+            "{REQUIREMENT}: {format}: both files are scanned within no limit: {unlimited:?}"
+        );
+
+        let found = objects(&directory, &compiled.image, &archive, &options);
+
+        assert!(
+            members(&found).is_empty(),
+            "{REQUIREMENT}: {format}: {found:?}"
+        );
+        assert!(
+            !distinct(&found[0]).contains(&"Test.After.UNOFFICIAL".to_owned()),
+            "{REQUIREMENT}: {format}: the file after it is not tested"
+        );
+        assert!(
+            limits(&found[0]).contains(&limit.to_owned()),
+            "{REQUIREMENT}: {format}: {:?}",
+            limits(&found[0])
+        );
+    }
+}
+
+fn rar5_filtered_block_past_its_declared_size() -> Entry {
+    let stored = noise_bytes(208);
+    let mut tokens = vec![Token::Filter {
+        start: 8,
+        length: 200,
+        kind: FilterKind::Delta { channels: 1 },
+    }];
+    tokens.extend(literals(&stored));
+    let mut decoded = stored[..8].to_vec();
+    decoded.extend(delta_of_one_channel(&stored[8..]));
+    Entry::file("over.bin", &decoded)
+        .packed_as(compressed_blocks(&[Block::of(tokens)]))
+        .declaring(10)
+}
+
+fn rar29_filtered_block_past_its_declared_size() -> Entry {
+    let stored = noise_bytes(200);
+    let mut tokens = rar3_compression::literals(b"leading8");
+    tokens.push(rar3_compression::Token::Filter(
+        rar3_compression::FilterRecord::new_program(
+            rar3_compression::StandardFilter::Delta.program(),
+            0,
+            200,
+        )
+        .with_registers(&[(0, 1)]),
+    ));
+    tokens.extend(rar3_compression::literals(&stored));
+    tokens.push(rar3_compression::Token::EndOfFile { new_tables: false });
+    let mut decoded = b"leading8".to_vec();
+    decoded.extend(delta_of_one_channel(&stored));
+    let mut stream = rar3_compression::Stream::new();
+    stream.block(&rar3_compression::Block::of(tokens));
+    Entry::file("over.bin", &decoded)
+        .packed_as(stream.take_bytes())
+        .declaring(10)
+}
+
+fn rar20_match_past_its_declared_size() -> Entry {
+    let mut tokens: Vec<rar20_compression::Token> = b"fourteen bytes"
+        .iter()
+        .map(|byte| rar20_compression::Token::Literal(*byte))
+        .collect();
+    tokens.push(rar20_compression::Token::Match {
+        length: 100,
+        distance: 14,
+    });
+    let mut stream = rar20_compression::Stream::new();
+    stream.block(&rar20_compression::Block::Lz(tokens));
+    Entry::file("over.txt", &b"fourteen bytes".repeat(9)[..114])
+        .packed_as(stream.take_bytes())
+        .of_rar4_version(20)
+        .declaring(15)
+}
+
+fn rar15_ops_past_their_declared_size() -> (Vec<rar15_compression::Op>, Vec<u8>) {
+    let mut ops = rar15_compression::literals(b"fourteen bytes");
+    ops.push(rar15_compression::Op::LongMatch {
+        length: 100,
+        distance: 14,
+    });
+    let decoded = rar15_compression::Writer::output_of(&ops, &[]);
+    (ops, decoded)
+}
+
+fn rar15_match_past_its_declared_size() -> Entry {
+    let (ops, decoded) = rar15_ops_past_their_declared_size();
+    Entry::file("over.txt", &decoded)
+        .packed_as(rar15_compression::Writer::new().entry(&ops))
+        .of_rar4_version(15)
+        .declaring(15)
+}
+
+fn rar14_match_past_its_declared_size(after: &[u8]) -> Vec<u8> {
+    let (ops, decoded) = rar15_ops_past_their_declared_size();
+    rar14_archive::Archive14::new(&[
+        rar14_archive::Entry14::stored("over.txt", &decoded)
+            .packed_as(rar15_compression::Writer::new().entry(&ops))
+            .declaring(15),
+        rar14_archive::Entry14::stored("after.txt", after),
+    ])
+    .bytes()
+}
+
+fn noise_bytes(length: usize) -> Vec<u8> {
+    let mut state = 0x2545_f491_u32;
+    (0..length)
+        .map(|_| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            state.to_be_bytes()[0]
+        })
+        .collect()
 }
 
 #[test]

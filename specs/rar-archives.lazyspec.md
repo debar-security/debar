@@ -6,7 +6,7 @@
 
 # RAR archives
 
-What a scan finds inside a RAR archive (RAR 1.5 to 4.x and RAR 5), and how each entry is tested, as a user of the supported signature format observes it.
+What a scan finds inside a RAR archive (RAR 1.3 and 1.4, RAR 1.5 to 4.x and RAR 5), and how each entry is tested, as a user of the supported signature format observes it.
 
 ## A RAR's Stored Files Are Scanned As Objects Of Their Own
 
@@ -87,16 +87,24 @@ What a scan finds inside a RAR archive (RAR 1.5 to 4.x and RAR 5), and how each 
 - A RAR 1.5 to 4.x file whose version is 13 to 15, 20 or 26 and whose method is not stored is decoded and is an object one level below the archive, in the order of the archive's headers.
 - Audio blocks of one to four channels are undone, and a file moves between LZ and audio blocks as its stream says.
 - The object holds every byte decoded, past the declared size too.
-- A file whose decoded bytes are more than the file-size limit, or what is left of the scan-size limit, allows is not scanned, the limit is named, and the files after it are not tested.
 - A file of version 20 or 26 is solid when its own header says so; one of version 13 to 15 when the archive's main header is marked solid and a file before it was decoded or stored, whatever its own header says.
 - Solid files of versions 13 to 29 continue one window.
 - A file of version 20 or 26 whose first table header fails is not an object, and `damaged-structure` is named.
 - A file whose window, at least 256 KiB and at most 4 MiB, does not fit what remains of `memory.decoder` is tested and not scanned, and the `memory.decoder` limit is named.
 - A compressed archive comment of version 15, 20 or 26 is decoded and scanned as a stored one is.
 
+## A RAR 1.3 Or 1.4 Archive's Files And Comment Are Scanned As The Reference Reads Them
+
+- A RAR 1.4 archive is read only behind `Rar!`: at offset 7, or at a later offset when `RSFX` is at offset 28.
+- Each file header is tested against container signatures with its name to its first NUL, `\` read as `/`, its sizes, its encryption and its position.
+- A stored file, and a compressed file whose version byte is 2, decoded as RAR 1.5 in a 256 KiB window, is an object one level below the archive, whether or not its checksum holds.
+- A compressed file is solid when the main header is marked solid and a file before it was decoded or stored.
+- The archive comment, stored or packed with RAR 1.3's comment key, is scanned before the files as its text up to its first NUL, and a NUL.
+- A file header smaller than 21 bytes, or cut before its size, ends the walk; a main header smaller than 7 bytes is read with no flags, its files from its eighth byte on; either names `damaged-structure`.
+
 ## A RAR File Debar Does Not Decode Yet Is Tested And Reported As Not Wholly Scanned
 
-- A file compressed by RAR 7's method, or by a RAR 1.5 to 4.x version other than 13 to 15, 20, 26 and 29, is tested against container signatures and not scanned; such a compressed comment is not scanned.
+- A file compressed by RAR 7's method, by a RAR 1.5 to 4.x version other than 13 to 15, 20, 26 and 29, or in a RAR 1.4 archive with a version byte other than 2, is tested against container signatures and not scanned; such a compressed comment is not scanned.
 - `undecoded-compression` is named among the limits reached, and the scan is not wholly scanned.
 - The files after it are scanned.
 - An archive holding such a file, with nothing detected, is `clean` when its hash is listed as a false positive.
@@ -137,6 +145,11 @@ What a scan finds inside a RAR archive (RAR 1.5 to 4.x and RAR 5), and how each 
 - A file whose declared size exceeds the file-size limit, or what is left of the scan-size limit, is tested and not scanned.
 - A file of unknown size is refused by either limit.
 - The limit is reported when limit alerts are asked for.
+
+## A RAR File Decoded Past What A Size Limit Allows Ends The Walk
+
+- A compressed file of RAR 1.4, 1.5 to 2.x, 2.9 to 4.x or RAR 5 whose decoded bytes are more than the file-size limit, or what is left of the scan-size limit, allows is tested and not scanned, the limit is named, and the files after it are not tested.
+- Every byte decoded counts, past the declared size too: a filtered block crossing it, and RAR 1.4 to 2.x decoding to the first step at or past it.
 
 ## A RAR Ends At The File-Count Limit
 
