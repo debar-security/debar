@@ -1119,13 +1119,25 @@ fn a_rar_5_archives_compressed_files_are_decoded_and_scanned_as_objects_of_their
     a_rar_5_file_is_decoded_whatever_its_method_number();
     a_rar_5_file_spill_space_refuses_is_skipped_and_the_files_after_it_are_scanned();
     a_filter_starting_at_or_past_a_files_end_leaves_it_whole();
+    a_rar_5_window_beyond_memory_decoder_is_not_scanned_nor_the_solid_chain_it_starts();
+    compressed_rar_5_comments_are_decoded_scanned_and_refused();
+}
+
+fn compressed_rar_5_comments_are_decoded_scanned_and_refused() {
+    a_compressed_rar_5_comment_is_scanned();
     a_damaged_compressed_comment_scans_what_it_decoded_unless_its_checksum_fails();
     a_large_compressed_comment_is_held_as_its_text();
-    a_rar_5_window_beyond_memory_decoder_is_not_scanned_nor_the_solid_chain_it_starts();
-    a_compressed_rar_5_comment_is_scanned();
+    an_empty_compressed_comment_is_not_an_object();
+    a_cut_compressed_comment_is_checked_over_what_its_decoder_writes();
+    a_compressed_comment_beyond_memory_decoder_is_not_scanned();
+    a_compressed_comment_of_a_method_above_5_is_refused();
     a_comment_flagged_as_a_directory_leaves_the_archive_unopened();
     a_comment_flagged_as_a_directory_opens_the_archive_when_it_opens_no_window();
     a_comment_flagged_as_a_directory_stops_the_archive_only_for_a_method_it_would_decode();
+}
+
+fn length_of(bytes: &[u8]) -> u64 {
+    u64::try_from(bytes.len()).unwrap()
 }
 
 fn a_solid_file_after_one_a_size_limit_refuses_is_decoded_from_the_state_before_it() {
@@ -1662,6 +1674,39 @@ fn a_large_compressed_comment_is_held_as_its_text() {
         [sha256(&text), sha256(&file)],
         "{RAR5_DECODED}"
     );
+
+    let (lengths, named) = matched_at_depth_one(
+        &directory,
+        &compiled.image,
+        &archive,
+        "--memory.produced-bytes=64KiB",
+    );
+    assert_eq!(
+        lengths,
+        [length_of(&text), length_of(&file)],
+        "{RAR5_DECODED} holding 64 KiB"
+    );
+    assert_eq!(named, json!([]), "{RAR5_DECODED} holding 64 KiB");
+}
+
+fn matched_at_depth_one(
+    directory: &Path,
+    image: &Path,
+    archive: &[u8],
+    setting: &str,
+) -> (Vec<u64>, Value) {
+    let input = directory.join("matched.rar");
+    write_file(&input, archive).unwrap();
+    let lines = seen_by_signatures_with(image, &input, &[setting]).unwrap();
+    let lengths = lines
+        .iter()
+        .filter(|line| line["sight"] == "matched" && line["depth"] == 1)
+        .map(|line| line["length"].as_u64().unwrap())
+        .collect();
+    let [.., report, _ending] = lines.as_slice() else {
+        panic!("{RAR5_DECODED}: the scan printed no report");
+    };
+    (lengths, report["limits"].clone())
 }
 
 fn a_rar_5_file_decoding_to_five_bytes_or_fewer_is_not_an_object() {
@@ -1978,11 +2023,27 @@ fn a_comment_flagged_as_a_directory_opens_the_archive_when_it_opens_no_window() 
         .with_comment_flagged_as_a_directory(b"a stored comment flagged as a directory")
         .bytes();
     broken_main_header[RAR5_MARKER_LENGTH] ^= 0xff;
+    let flagged = b"a stored comment flagged as a directory";
+    let mut broken_first_file_header =
+        Archive::new(Format::Rar5, &[Entry::file("file.txt", &file)])
+            .with_comment_flagged_as_a_directory(flagged)
+            .bytes();
+    let first_file_header_at = Archive::new(Format::Rar5, &[])
+        .with_comment_flagged_as_a_directory(flagged)
+        .without_an_end()
+        .bytes()
+        .len();
+    broken_first_file_header[first_file_header_at] ^= 0xff;
     for (case, archive, named) in [
         ("with no data", empty, Vec::<String>::new()),
         (
             "after a broken main header",
             broken_main_header,
+            vec!["damaged-structure".to_owned()],
+        ),
+        (
+            "before a broken first file header",
+            broken_first_file_header,
             vec!["damaged-structure".to_owned()],
         ),
     ] {
@@ -1998,6 +2059,159 @@ fn a_comment_flagged_as_a_directory_opens_the_archive_when_it_opens_no_window() 
             "{RAR5_DECODED} {case}"
         );
         assert_eq!(limits(&found[0]), named, "{RAR5_DECODED} {case}");
+    }
+}
+
+fn an_empty_compressed_comment_is_not_an_object() {
+    let file = text_holding(b"INNERBODYTEXT", "the file", 2);
+    let (directory, compiled) = databases("rar5-empty-compressed-comment", "");
+    for (case, checked, named) in [
+        ("checked over nothing", b"".as_slice(), Vec::<String>::new()),
+        (
+            "checked over text it does not write",
+            b"MEMBERBODY a comment declared empty".as_slice(),
+            vec!["damaged-structure".to_owned()],
+        ),
+    ] {
+        let archive = Archive::new(Format::Rar5, &[Entry::file("file.txt", &file)])
+            .with_comment_header(
+                Entry::named(b"CMT", checked)
+                    .declaring(0)
+                    .packed_as(compressed(checked)),
+            )
+            .bytes();
+
+        let found = objects(&directory, &compiled.image, &archive, &[]);
+
+        assert_eq!(
+            hashes(&members(&found)),
+            [sha256(&file)],
+            "{RAR5_DECODED} {case}"
+        );
+        assert_eq!(limits(&found[0]), named, "{RAR5_DECODED} {case}");
+    }
+}
+
+fn a_cut_compressed_comment_is_checked_over_what_its_decoder_writes() {
+    const COMMENT: &[u8] = b"MEMBERBODY comment text that runs on to its end";
+    const LITERALS_BEFORE_THE_CUT: usize = 18;
+    let packed = compressed_blocks(&[Block::of(literals(COMMENT))]);
+    assert!(
+        packed.ends_with(COMMENT),
+        "each literal's code is the byte it stands for"
+    );
+    let cut = packed[..packed.len() - (COMMENT.len() - LITERALS_BEFORE_THE_CUT)].to_vec();
+    let spelled = &COMMENT[..LITERALS_BEFORE_THE_CUT];
+    let mut written = spelled.to_vec();
+    written.push(0);
+    let file = text_holding(b"INNERBODYTEXT", "the file after the comment", 2);
+    let (directory, compiled) = databases("rar5-cut-compressed-comment-checked", "");
+    for (checked, declared, scanned) in [
+        (written.as_slice(), COMMENT.len(), true),
+        (spelled, COMMENT.len(), false),
+        (spelled, LITERALS_BEFORE_THE_CUT, true),
+        (written.as_slice(), LITERALS_BEFORE_THE_CUT + 1, true),
+    ] {
+        let archive = Archive::new(Format::Rar5, &[Entry::file("file.txt", &file)])
+            .with_comment_header(
+                Entry::named(b"CMT", checked)
+                    .declaring(u64::try_from(declared).unwrap())
+                    .packed_as(cut.clone()),
+            )
+            .bytes();
+
+        let found = objects(&directory, &compiled.image, &archive, &[]);
+
+        let case = format!("checked over {} bytes, declaring {declared}", checked.len());
+        let expected = if scanned {
+            vec![sha256(&written), sha256(&file)]
+        } else {
+            vec![sha256(&file)]
+        };
+        assert_eq!(hashes(&members(&found)), expected, "{RAR5_DECODED} {case}");
+        assert_eq!(
+            limits(&found[0]),
+            ["damaged-structure"],
+            "{RAR5_DECODED} {case}"
+        );
+    }
+}
+
+fn a_compressed_comment_beyond_memory_decoder_is_not_scanned() {
+    let comment = text_holding(b"MEMBERBODY", "a compressed comment", 2);
+    let file = text_holding(b"INNERBODYTEXT", "the file", 2);
+    let (directory, compiled) = databases("rar5-compressed-comment-beyond-memory-decoder", "");
+    let archive = Archive::new(Format::Rar5, &[Entry::file("file.txt", &file)])
+        .with_packed_comment(&comment, compressed(&comment))
+        .bytes();
+
+    let (lengths, named) = matched_at_depth_one(
+        &directory,
+        &compiled.image,
+        &archive,
+        "--memory.decoder=128KiB",
+    );
+
+    assert_eq!(lengths, [length_of(&file)], "{RAR5_DECODED}");
+    assert_eq!(named, json!(["LargestDecoderHistory"]), "{RAR5_DECODED}");
+
+    let (lengths, named) = matched_at_depth_one(
+        &directory,
+        &compiled.image,
+        &archive,
+        "--memory.decoder=256KiB",
+    );
+
+    assert_eq!(
+        lengths,
+        [length_of(&comment) + 1, length_of(&file)],
+        "{RAR5_DECODED}"
+    );
+    assert_eq!(named, json!([]), "{RAR5_DECODED}");
+}
+
+fn a_compressed_comment_of_a_method_above_5_is_refused() {
+    let comment = text_holding(b"MEMBERBODY", "a compressed comment", 2);
+    let mut comment_object = comment.clone();
+    comment_object.push(0);
+    let file = text_holding(b"INNERBODYTEXT", "the file", 2);
+    let (directory, compiled) = databases("rar5-compressed-comment-of-method-6-or-7", "");
+    for method in [6, 7] {
+        let archive = Archive::new(Format::Rar5, &[Entry::file("file.txt", &file)])
+            .with_comment_header(
+                Entry::named(b"CMT", &comment)
+                    .packed_as(compressed(&comment))
+                    .by_method(method),
+            )
+            .bytes();
+
+        let found = objects(&directory, &compiled.image, &archive, &[]);
+
+        assert_eq!(
+            hashes(&members(&found)),
+            [sha256(&file)],
+            "{RAR5_DECODED} method {method}"
+        );
+        assert_eq!(
+            limits(&found[0]),
+            ["damaged-structure"],
+            "{RAR5_DECODED} method {method}"
+        );
+
+        let unproved = objects(
+            &directory,
+            &compiled.image,
+            &archive,
+            &["--unproved-extra-content"],
+        );
+
+        assert_eq!(
+            hashes(&members(&unproved))
+                .into_iter()
+                .collect::<BTreeSet<_>>(),
+            BTreeSet::from([sha256(&comment_object), sha256(&file)]),
+            "{RAR5_DECODED} method {method}"
+        );
     }
 }
 

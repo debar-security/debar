@@ -373,6 +373,14 @@ impl Archive {
     }
 
     #[must_use]
+    pub fn with_comment_header(self, header: Entry) -> Self {
+        Self {
+            comment: Some(Comment::Header(Box::new(header))),
+            ..self
+        }
+    }
+
+    #[must_use]
     pub fn with_comment_flagged_as_a_directory(self, text: &[u8]) -> Self {
         self.with_comment_flagged_as_a_directory_by_method(text, 0)
     }
@@ -558,6 +566,9 @@ impl Archive {
                         };
                         head.extend(rar5_record(RAR5_SERVICE, &flagged));
                     }
+                    Some(Comment::Header(header)) => {
+                        head.extend(rar5_record(RAR5_SERVICE, header));
+                    }
                     Some(Comment::PackedInAServiceHeader {
                         text,
                         packed,
@@ -617,7 +628,8 @@ impl Archive {
                 Comment::PackedInAServiceHeader {
                     checksummed: false, ..
                 }
-                | Comment::FlaggedAsADirectory { .. },
+                | Comment::FlaggedAsADirectory { .. }
+                | Comment::Header(_),
             ) => panic!("the builder writes these comments only in RAR 5"),
             Some(Comment::InTheMainHeader(comment)) => {
                 head.extend(rar4_main_with_old_style_comment(
@@ -701,6 +713,7 @@ pub enum Comment {
         method: u64,
         continued_after: bool,
     },
+    Header(Box<Entry>),
 }
 
 const RAR4_HAS_OLD_STYLE_COMMENT: u16 = 0x0002;
