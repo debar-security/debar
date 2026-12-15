@@ -150,6 +150,7 @@ What a scan finds inside a RAR archive (RAR 1.3 and 1.4, RAR 1.5 to 4.x and RAR 
 
 - A compressed file of RAR 1.4, 1.5 to 2.x, 2.9 to 4.x or RAR 5 whose decoded bytes are more than the file-size limit, or what is left of the scan-size limit, allows is tested and not scanned, the limit is named, and the files after it are not tested.
 - Every byte decoded counts, past the declared size too: a filtered block crossing it, and RAR 1.4 to 2.x decoding to the first step at or past it.
+- The files after it are scanned as extra content only by `debar comparison-report --unproved-extra-content`, and only when the refused file's header holds.
 
 ## A RAR Ends At The File-Count Limit
 
