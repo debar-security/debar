@@ -124,6 +124,13 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: A scan sees one file; the other volumes are not in it.
 - **Status**: Not scanned; a scan of one file cannot hold the other volumes.
 
+## RAR files after one decoded past a size limit
+
+- **What**: In a RAR archive of any version, the files after a compressed file whose decoded bytes are more than `limits.file-size`, or what is left of `limits.scan-size`, allows, though its declared size fits: its bytes pass the declared size through a filtered block crossing it, or through RAR 1.4 to 2.x decoding to the first step at or past it.
+- **What Debar does instead**: That file is tested against container signatures and not scanned, and the files after it are neither tested nor scanned, as the reference scanner ends the archive there. The scan names the limit, so it is not wholly scanned (`specs/rar-archives.lazyspec.md`, "A RAR File Decoded Past What A Size Limit Allows Ends The Walk").
+- **Why**: Not built yet. The files after it could be scanned as extra content beyond the reference, named until a comparison proves them: [#549](https://github.com/debar-security/debar/issues/549).
+- **Status**: Not yet. [#549](https://github.com/debar-security/debar/issues/549).
+
 ## RAR file headers before the main header
 
 - **What**: A file header, comment or service data that comes before a RAR archive's main header.

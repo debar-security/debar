@@ -167,7 +167,11 @@ impl Rar3ArchiveDecoder {
         };
         let memory = context.decoder_memory();
         let ending = self.decoded_into(&packed, data, compression, &mut sink, kept, &memory)?;
-        limits.extend(ending.named_for_a_comment());
+        limits.extend(if digested {
+            ending.named_for_a_comment()
+        } else {
+            ending.named_for_a_file()
+        });
         let dropped_by_the_reference = ending.last_write.empty && ending.last_write.bytes.is_some();
         let text = match ending.last_write.bytes {
             Some(last) => {

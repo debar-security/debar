@@ -87,7 +87,6 @@ What a scan finds inside a RAR archive (RAR 1.3 and 1.4, RAR 1.5 to 4.x and RAR 
 - A RAR 1.5 to 4.x file whose version is 13 to 15, 20 or 26 and whose method is not stored is decoded and is an object one level below the archive, in the order of the archive's headers.
 - Audio blocks of one to four channels are undone, and a file moves between LZ and audio blocks as its stream says.
 - The object holds every byte decoded, past the declared size too.
-- A file whose decoded bytes are more than the file-size limit, or what is left of the scan-size limit, allows is not scanned, the limit is named, and the files after it are not tested.
 - A file of version 20 or 26 is solid when its own header says so; one of version 13 to 15 when the archive's main header is marked solid and a file before it was decoded or stored, whatever its own header says.
 - Solid files of versions 13 to 29 continue one window.
 - A file of version 20 or 26 whose first table header fails is not an object, and `damaged-structure` is named.
@@ -146,6 +145,11 @@ What a scan finds inside a RAR archive (RAR 1.3 and 1.4, RAR 1.5 to 4.x and RAR 
 - A file whose declared size exceeds the file-size limit, or what is left of the scan-size limit, is tested and not scanned.
 - A file of unknown size is refused by either limit.
 - The limit is reported when limit alerts are asked for.
+
+## A RAR File Decoded Past What A Size Limit Allows Ends The Walk
+
+- A compressed file of RAR 1.4, 1.5 to 2.x, 2.9 to 4.x or RAR 5 whose decoded bytes are more than the file-size limit, or what is left of the scan-size limit, allows is tested and not scanned, the limit is named, and the files after it are not tested.
+- Every byte decoded counts, past the declared size too: a filtered block crossing it, and RAR 1.4 to 2.x decoding to the first step at or past it.
 
 ## A RAR Ends At The File-Count Limit
 

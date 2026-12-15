@@ -326,17 +326,10 @@ impl<'o> Entries<'o> {
         }
         let (text, regenerable, found_by) = match comment.data.content {
             Content::Stored => {
-                let found_by = if broken_while_opening
-                    || comment.refused_by_its_header
-                    || !self.check_holds(comment)?
-                {
-                    self.not_scanned(NotScanned::Damaged, context);
-                    if context.unproved_extra_content() == UnprovedExtraContent::LeftOut {
-                        return Ok(());
-                    }
-                    FoundBy::DebarAlone
-                } else {
-                    self.found_by()
+                let Some(found_by) =
+                    self.stored_comment_found_by(comment, broken_while_opening, context)?
+                else {
+                    return Ok(());
                 };
                 let Some(stored) = self.stored_comment(comment, found_by, context) else {
                     return Ok(());
@@ -415,6 +408,25 @@ impl<'o> Entries<'o> {
             },
         }));
         Ok(())
+    }
+
+    fn stored_comment_found_by(
+        &mut self,
+        comment: &CommentData,
+        broken_while_opening: bool,
+        context: &mut ModuleContext,
+    ) -> Result<Option<FoundBy>, ModuleError> {
+        if broken_while_opening || comment.refused_by_its_header || !self.check_holds(comment)? {
+            self.not_scanned(NotScanned::Damaged, context);
+            return Ok(
+                (context.unproved_extra_content() != UnprovedExtraContent::LeftOut)
+                    .then_some(FoundBy::DebarAlone),
+            );
+        }
+        if self.object.length().saturating_sub(comment.data.at) < comment.data.length_stored() {
+            self.not_scanned(NotScanned::Damaged, context);
+        }
+        Ok(Some(self.found_by()))
     }
 
     fn stored_comment(

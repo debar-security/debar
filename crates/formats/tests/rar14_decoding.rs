@@ -379,3 +379,58 @@ fn a_rar_1_4_file_cut_short_is_scanned_as_far_as_it_goes() {
         walked.reached
     );
 }
+
+#[test]
+fn a_rar_1_4_packed_comment_decoding_short_of_its_declared_size_is_scanned_and_names_the_damage() {
+    let after = b"the file after the comment".to_vec();
+    let ops = literals(b"a packed comment that stops short");
+    let decoded = Writer::output_of(&ops, &[]);
+    let walked = walked(
+        Archive14::new(&[Entry14::stored("a.txt", &after)])
+            .with_comment(Comment14::Packed {
+                declared: 200,
+                packed: compressed(&ops),
+            })
+            .bytes(),
+    );
+    let mut object = decoded;
+    object.push(0);
+    assert_eq!(walked.parts, [object, after]);
+    assert_eq!(walked.reached, [Limit::DamagedStructure]);
+}
+
+#[test]
+fn a_rar_1_4_comment_whose_length_or_size_field_the_object_cuts_names_the_damage() {
+    let stored = Archive14::new(&[])
+        .with_comment(Comment14::Stored(b"a stored comment".to_vec()))
+        .bytes();
+    let packed = Archive14::new(&[])
+        .with_comment(Comment14::Packed {
+            declared: 20,
+            packed: compressed(&literals(b"a packed comment")),
+        })
+        .bytes();
+    let marker_and_main_header = 7 + 7;
+    for cut in [
+        stored[..=marker_and_main_header].to_vec(),
+        packed[..marker_and_main_header + 3].to_vec(),
+    ] {
+        let walked = walked(cut);
+        assert!(walked.parts.is_empty(), "{:?}", walked.parts);
+        assert_eq!(walked.reached, [Limit::DamagedStructure]);
+    }
+}
+
+#[test]
+fn a_rar_1_4_stored_comment_the_object_cuts_is_scanned_as_far_as_it_goes_and_names_the_damage() {
+    let text = b"a stored comment the end of the object cuts short".to_vec();
+    let mut archive = Archive14::new(&[])
+        .with_comment(Comment14::Stored(text.clone()))
+        .bytes();
+    archive.truncate(archive.len() - 20);
+    let walked = walked(archive);
+    let mut object = text[..text.len() - 20].to_vec();
+    object.push(0);
+    assert_eq!(walked.parts, [object]);
+    assert_eq!(walked.reached, [Limit::DamagedStructure]);
+}

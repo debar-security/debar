@@ -114,8 +114,7 @@ fn main_header_at(object: &Object<'_>, at: u64) -> Result<Read, ModuleError> {
                 headers_encrypted: false,
                 volume: flags & VOLUME != 0,
                 solid: flags & SOLID_ARCHIVE != 0,
-                old_style_comment: comment(object, after_the_fixed_fields, flags)?
-                    .map(OldStyleComment::Readable),
+                old_style_comment: comment(object, after_the_fixed_fields, flags)?,
             },
             at.saturating_add(u64::from(size)),
         )
@@ -129,46 +128,60 @@ fn main_header_at(object: &Object<'_>, at: u64) -> Result<Read, ModuleError> {
     }))
 }
 
-fn comment(object: &Object<'_>, at: u64, flags: u8) -> Result<Option<CommentData>, ModuleError> {
+fn comment(
+    object: &Object<'_>,
+    at: u64,
+    flags: u8,
+) -> Result<Option<OldStyleComment>, ModuleError> {
     if flags & HAS_COMMENT == 0 {
         return Ok(None);
     }
     let mut length_field = fields_at(object, at, 2)?;
     let length = u64::from(length_field.u16_at(0));
+    if length_field.missing {
+        return Ok(Some(OldStyleComment::Refused));
+    }
     let text_at = at.saturating_add(COMMENT_LENGTH_FIELD);
     if flags & PACKED_COMMENT == 0 {
-        return Ok((length != 0).then_some(CommentData {
-            data: EntryData {
-                at: text_at,
-                packed_size: length,
-                declared_size: Some(length),
-                content: Content::Stored,
-            },
-            encrypted: false,
-            check: CommentCheck::Unchecked,
-            refused_by_its_header: false,
-            opens_no_window: false,
-            obscured: Obscured::Plain,
-        }));
+        return Ok(
+            (length != 0).then_some(OldStyleComment::Readable(CommentData {
+                data: EntryData {
+                    at: text_at,
+                    packed_size: length,
+                    declared_size: Some(length),
+                    content: Content::Stored,
+                },
+                encrypted: false,
+                check: CommentCheck::Unchecked,
+                refused_by_its_header: false,
+                opens_no_window: false,
+                obscured: Obscured::Plain,
+            })),
+        );
     }
     let Some(packed_size) = length.checked_sub(PACKED_COMMENT_SIZE_FIELD) else {
         return Ok(None);
     };
     let mut size_field = fields_at(object, text_at, 2)?;
     let declared = u64::from(size_field.u16_at(0));
-    Ok((declared != 0).then_some(CommentData {
-        data: EntryData {
-            at: text_at.saturating_add(PACKED_COMMENT_SIZE_FIELD),
-            packed_size,
-            declared_size: Some(declared),
-            content: Content::Compressed(Decoder::Rar4(RAR15_COMPRESSION)),
-        },
-        encrypted: false,
-        check: CommentCheck::Unchecked,
-        refused_by_its_header: false,
-        opens_no_window: false,
-        obscured: Obscured::ByTheCommentKey,
-    }))
+    if size_field.missing {
+        return Ok(Some(OldStyleComment::Refused));
+    }
+    Ok(
+        (declared != 0).then_some(OldStyleComment::Readable(CommentData {
+            data: EntryData {
+                at: text_at.saturating_add(PACKED_COMMENT_SIZE_FIELD),
+                packed_size,
+                declared_size: Some(declared),
+                content: Content::Compressed(Decoder::Rar4(RAR15_COMPRESSION)),
+            },
+            encrypted: false,
+            check: CommentCheck::Unchecked,
+            refused_by_its_header: false,
+            opens_no_window: false,
+            obscured: Obscured::ByTheCommentKey,
+        })),
+    )
 }
 
 fn file_header_at(object: &Object<'_>, at: u64) -> Result<Read, ModuleError> {

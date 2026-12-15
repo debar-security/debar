@@ -250,7 +250,10 @@ impl Rar3Decoder {
                 break EntryEnd::Damaged;
             }
         };
-        self.rar20.last_tables_read(&mut bits, packed)?;
+        let end = match self.rar20.last_tables_read(&mut bits, packed)? {
+            Rar20Step::TablesFailed => EntryEnd::Damaged,
+            Rar20Step::Going => end,
+        };
         self.lz
             .releases
             .released_whole(&self.lz.window, self.lz.position, output)?;
