@@ -76,8 +76,8 @@ What a scan finds inside a RAR archive (RAR 1.5 to 4.x and RAR 5), and how each 
 - A file that is not solid keeps the window bytes the files decoded before it left, unless it needs a larger window, which starts zeroed.
 - A file whose tables fail at its start is not an object; tables failing later, a filter record that cannot be read and a filter beyond the 8,193 waiting end the file with what it decoded; either names `damaged-structure`.
 - A file whose object holds fewer bytes than its declared size names `damaged-structure`.
-- A file that reaches a PPMd block is scanned as far as it decoded, `undecoded-compression` is named, and the solid files after it are not scanned, up to the next file that is not solid.
-- A file whose window, at least 256 KiB and at most 4 MiB, does not fit what remains of `memory.decoder` is tested and not scanned, the `memory.decoder` limit is named, and the solid files after it are not scanned, up to the next file that is not solid.
+- A file that reaches a PPMd block is scanned as far as it decoded, `undecoded-compression` is named, and the solid files after it are not scanned, up to the next compressed file that is not solid; a stored file between them is scanned and does not end that run.
+- A file whose window, at least 256 KiB and at most 4 MiB, does not fit what remains of `memory.decoder` is tested and not scanned, the `memory.decoder` limit is named, and the solid files after it are not scanned, up to the next compressed file that is not solid; a stored file between them is scanned and does not end that run.
 - A compressed archive comment is decoded and scanned as a stored one is; a RAR 1.5 to 2.x comment in the main header holds only the bytes of the decoder's last write.
 
 ## A RAR File Debar Does Not Decode Yet Is Tested And Reported As Not Wholly Scanned

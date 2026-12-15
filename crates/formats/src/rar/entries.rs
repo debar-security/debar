@@ -499,7 +499,7 @@ impl<'o> Entries<'o> {
             (CommentCheck::Crc32(_) | CommentCheck::LowCrc16(_), None) => false,
         };
         match decoded.text {
-            Some(text) if holds => {
+            Some(text) if holds && !decoded.dropped_by_the_reference => {
                 for limit in decoded.limits {
                     context.reached_silently_where_found(found_by, limit);
                 }

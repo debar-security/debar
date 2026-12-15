@@ -400,6 +400,23 @@ impl Archive {
     }
 
     #[must_use]
+    pub fn with_packed_old_style_comment(
+        self,
+        text: &[u8],
+        packed: Vec<u8>,
+        declared: u16,
+    ) -> Self {
+        Self {
+            comment: Some(Comment::PackedInTheMainHeader {
+                text: text.to_vec(),
+                packed,
+                declared,
+            }),
+            ..self
+        }
+    }
+
+    #[must_use]
     pub fn with_old_style_comment(self, comment: &[u8]) -> Self {
         Self {
             comment: Some(Comment::InTheMainHeader(comment.to_vec())),
@@ -490,6 +507,9 @@ impl Archive {
                     ) => {
                         head.extend(rar5_service(b"CMT", comment));
                     }
+                    Some(Comment::PackedInTheMainHeader { .. }) => {
+                        panic!("the builder writes a packed main-header comment only in RAR 4")
+                    }
                     Some(Comment::FlaggedAsADirectory {
                         text,
                         method,
@@ -568,7 +588,32 @@ impl Archive {
                 | Comment::FlaggedAsADirectory { .. },
             ) => panic!("the builder writes these comments only in RAR 5"),
             Some(Comment::InTheMainHeader(comment)) => {
-                head.extend(rar4_main_with_old_style_comment(flags, comment));
+                head.extend(rar4_main_with_old_style_comment(
+                    flags,
+                    &OldStyleComment {
+                        stored: comment,
+                        declared: u16::try_from(comment.len()).unwrap(),
+                        version: RAR4_COMMENT_VERSION,
+                        method: RAR4_STORED,
+                        text: comment,
+                    },
+                ));
+            }
+            Some(Comment::PackedInTheMainHeader {
+                text,
+                packed,
+                declared,
+            }) => {
+                head.extend(rar4_main_with_old_style_comment(
+                    flags,
+                    &OldStyleComment {
+                        stored: packed,
+                        declared: *declared,
+                        version: RAR4_VERSION,
+                        method: RAR4_BEST,
+                        text,
+                    },
+                ));
             }
         }
         head
@@ -607,6 +652,11 @@ pub enum Checksum {
 pub enum Comment {
     InAServiceHeader(Vec<u8>),
     InTheMainHeader(Vec<u8>),
+    PackedInTheMainHeader {
+        text: Vec<u8>,
+        packed: Vec<u8>,
+        declared: u16,
+    },
     PackedInAServiceHeader {
         text: Vec<u8>,
         packed: Vec<u8>,
@@ -627,15 +677,23 @@ fn low_crc16(bytes: &[u8]) -> [u8; 2] {
     u16::try_from(crc32(bytes) & 0xffff).unwrap().to_le_bytes()
 }
 
-fn rar4_main_with_old_style_comment(flags: u16, comment: &[u8]) -> Vec<u8> {
-    let length = u16::try_from(comment.len()).unwrap();
+struct OldStyleComment<'c> {
+    stored: &'c [u8],
+    declared: u16,
+    version: u8,
+    method: u8,
+    text: &'c [u8],
+}
+
+fn rar4_main_with_old_style_comment(flags: u16, comment: &OldStyleComment<'_>) -> Vec<u8> {
+    let length = u16::try_from(comment.stored.len()).unwrap();
     let mut comment_header = vec![RAR4_OLD_STYLE_COMMENT];
     comment_header.extend(0u16.to_le_bytes());
     comment_header.extend((13 + length).to_le_bytes());
-    comment_header.extend(length.to_le_bytes());
-    comment_header.push(RAR4_COMMENT_VERSION);
-    comment_header.push(RAR4_STORED);
-    comment_header.extend(low_crc16(comment));
+    comment_header.extend(comment.declared.to_le_bytes());
+    comment_header.push(comment.version);
+    comment_header.push(comment.method);
+    comment_header.extend(low_crc16(comment.text));
     let mut main = vec![RAR4_MAIN];
     main.extend((flags | RAR4_HAS_OLD_STYLE_COMMENT).to_le_bytes());
     main.extend((13 + 13 + length).to_le_bytes());
@@ -644,7 +702,7 @@ fn rar4_main_with_old_style_comment(flags: u16, comment: &[u8]) -> Vec<u8> {
     block.extend(main);
     block.extend(low_crc16(&comment_header));
     block.extend(comment_header);
-    block.extend_from_slice(comment);
+    block.extend_from_slice(comment.stored);
     block
 }
 

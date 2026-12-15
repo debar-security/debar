@@ -127,7 +127,14 @@ fn archive_from(settings: [u8; SETTINGS_BYTES], packed: &[u8]) -> Vec<u8> {
     let piece = packed.len().checked_div(usize::from(entries)).unwrap_or(0);
     let mut archive = RAR4_MARKER.to_vec();
     archive.extend(header_block(MAIN, 0, &[0; 6]));
-    for (index, piece_of) in (0..entries).zip(packed.chunks(piece.max(1))) {
+    for index in 0..entries {
+        let from = piece.saturating_mul(usize::from(index));
+        let to = if index.saturating_add(1) == entries {
+            packed.len()
+        } else {
+            from.saturating_add(piece)
+        };
+        let piece_of = packed.get(from..to).unwrap_or_default();
         let shape = shapes
             .get(usize::from(index) % SHAPES)
             .copied()

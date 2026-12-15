@@ -22,6 +22,7 @@ pub struct DecodedComment {
     pub text: Option<Vec<u8>>,
     pub crc: Option<u32>,
     pub limits: Vec<Limit>,
+    pub dropped_by_the_reference: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

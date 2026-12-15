@@ -24,7 +24,6 @@ const SHORT_DISTANCE_BASES: [u64; 8] = [0, 4, 8, 16, 32, 64, 128, 192];
 const SHORT_DISTANCE_EXTRA_BITS: [u32; 8] = [2, 2, 3, 4, 5, 6, 6, 6];
 const DISTANCE_SLOTS_OF_EACH_WIDTH: [usize; 19] =
     [4, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 14, 0, 12];
-const LOW_DISTANCE_REPEAT_SYMBOL: usize = 16;
 pub const PPMD_BLOCK_START: [u8; 6] = [0xa7, 0x0f, 0x00, 0x00, 0x00, 0x00];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,7 +33,6 @@ pub enum Token {
     ShortMatch { distance: u64 },
     RepeatLast,
     RepeatOld { index: usize, length: usize },
-    LowDistanceRepeated,
     Filter(FilterRecord),
     EndOfFile { new_tables: bool },
     PpmdBlockNext,
@@ -216,9 +214,6 @@ impl Stream {
                 self.old_distances.copy_within(0..*index, 1);
                 self.old_distances[0] = distance;
             }
-            Token::LowDistanceRepeated => {
-                codes.low_distance.write(bits, LOW_DISTANCE_REPEAT_SYMBOL);
-            }
             Token::Filter(record) => {
                 codes.main.write(bits, FILTER_SYMBOL);
                 for byte in record.bytes() {
@@ -245,8 +240,10 @@ impl Stream {
 
 #[must_use]
 pub fn compressed(contents: &[u8]) -> Vec<u8> {
+    let mut tokens = tokens_for(contents);
+    tokens.push(Token::EndOfFile { new_tables: false });
     let mut stream = Stream::new();
-    stream.block(&Block::of(tokens_for(contents)));
+    stream.block(&Block::of(tokens));
     stream.take_bytes()
 }
 

@@ -16,8 +16,8 @@ use std::rc::Rc;
 
 use debar_formats::{
     ByteStore, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA, DecoderHistoryHeld,
-    FormatModule, Limit, ModuleContext, ModuleOutput, Object, PartBytes, ProducedBytesHeld,
-    Production, RAR_ARCHIVES, Reached, Room, StoreError, StoreFault,
+    FormatModule, Limit, ModuleContext, ModuleError, ModuleOutput, Object, PartBytes,
+    ProducedBytesHeld, Production, RAR_ARCHIVES, Reached, Room, StoreError, StoreFault,
 };
 
 use debar_image::ObjectKind;
@@ -497,17 +497,92 @@ fn a_ppmd_block_names_undecoded_compression_and_the_bytes_before_it_are_scanned(
 }
 
 #[test]
-fn a_file_whose_window_does_not_fit_the_decoder_memory_is_not_scanned_and_names_it() {
-    let contents = b"a file with a four megabyte window".to_vec();
+fn a_file_whose_window_does_not_fit_the_decoder_memory_ends_the_solid_run_until_the_next_compressed_file_that_is_not_solid()
+ {
+    let large = b"a file with a four megabyte window".to_vec();
+    let stored = b"a stored file between them".to_vec();
+    let solid = b"a solid file after them".to_vec();
+    let restart = b"the next file that is not solid".to_vec();
     let walked = walked_within(
         archive(&[
-            packed("a.txt", &contents, one_block(literals(&contents))).with_a_rar4_window_of(6),
-            packed("b.txt", &contents, one_block(literals(&contents))),
+            packed("a.txt", &large, one_block(literals(&large))).with_a_rar4_window_of(6),
+            Entry::file("b.txt", &stored),
+            packed("c.txt", &solid, one_block(literals(&solid))).solid(),
+            packed("d.txt", &restart, one_block(literals(&restart))),
         ]),
         1024 * 1024,
     );
-    assert_eq!(walked.parts, [contents]);
-    assert_eq!(walked.reached, [Limit::LargestDecoderHistory]);
+    assert_eq!(walked.parts, [stored, restart]);
+    assert_eq!(
+        walked.reached,
+        [Limit::LargestDecoderHistory, Limit::LargestDecoderHistory]
+    );
+}
+
+#[test]
+fn filters_run_over_their_whole_register_size_are_charged_until_the_scan_runs_out() {
+    let mut tokens = vec![Token::Filter(
+        FilterRecord::new_program(StandardFilter::X86Calls.program(), 0, 0)
+            .with_registers(&[(4, 0x4_0000)]),
+    )];
+    for _ in 0..200 {
+        tokens.push(Token::Filter(FilterRecord {
+            start: 0,
+            length: Some(0),
+            registers: vec![(4, 0x4_0000)],
+            ..FilterRecord::default()
+        }));
+    }
+    tokens.extend(literals(b"after the filters"));
+    let heavy = archive(&[packed("f.bin", b"after the filters", one_block(tokens))]);
+    let budget = WorkMeter::unlimited();
+    budget.charge_bytes(debar_matching::ByteWork::Decoded, 16 * 1024 * 1024);
+    let walked = walked_with_work(heavy, &WorkMeter::allowing(budget.spent()));
+    assert!(
+        matches!(walked, Err(ModuleError::Input(InputError::WorkSpent))),
+        "{walked:?}"
+    );
+}
+
+fn walked_with_work(archive: Vec<u8>, work: &WorkMeter) -> Result<(), ModuleError> {
+    let held = ProducedBytesHeld::default();
+    let history = DecoderHistoryHeld::default();
+    let mut opening = context(&held, &history, DEFAULT_DECODER_HISTORY);
+    let object = Object::held(archive, work.clone());
+    let mut entries = RAR_ARCHIVES.open(object, &mut opening)?;
+    loop {
+        let mut walking = context(&held, &history, DEFAULT_DECODER_HISTORY);
+        if entries.next(&mut walking)?.is_none() {
+            return Ok(());
+        }
+    }
+}
+
+#[test]
+fn an_old_style_comment_whose_last_write_is_empty_names_damage_and_is_not_scanned() {
+    let head = b"MARK-START head ".to_vec();
+    let differences = [1u8, 2, 3, 4, 5, 6, 7, 8];
+    let mut tokens = literals(&head);
+    tokens.push(Token::Filter(
+        FilterRecord::new_program(StandardFilter::Delta.program(), 0, 8).with_registers(&[(0, 1)]),
+    ));
+    tokens.extend(literals(&differences));
+    tokens.push(Token::EndOfFile { new_tables: false });
+    let mut decoded = head.clone();
+    let mut previous = 0u8;
+    decoded.extend(differences.iter().map(|byte| {
+        previous = previous.wrapping_sub(*byte);
+        previous
+    }));
+    let declared = u16::try_from(decoded.len() + 1).unwrap();
+    let after = b"the file after the comment".to_vec();
+    let walked = walked(
+        Archive::new(Format::Rar4, &[Entry::file("after.txt", &after)])
+            .with_packed_old_style_comment(&decoded, one_block(tokens), declared)
+            .bytes(),
+    );
+    assert_eq!(walked.parts, [after]);
+    assert_eq!(walked.reached, [Limit::DamagedStructure]);
 }
 
 #[test]

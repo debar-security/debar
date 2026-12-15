@@ -12,7 +12,7 @@ use crate::rar::entry_production::{Decoded, DecodedComment, not_negative, produc
 use crate::rar::headers::{EntryData, Rar3Compression};
 use crate::rar::rar_window::{RarWindow, window_bytes_for};
 use crate::rar::rar3_decoder::{EntryEnd, Rar3Decoder};
-use crate::rar::rar3_releases::EntryOutput;
+use crate::rar::rar3_releases::{EntryOutput, LastWrite};
 use crate::rar::rar3_transforms::FILTER_MEMORY_BYTES;
 use crate::rar::rar5_filters::Emit;
 
@@ -21,7 +21,7 @@ type ReadyToDecode<'o> = Result<(Object<'o>, Vec<Limit>), Vec<Limit>>;
 struct Ending {
     end: Option<EntryEnd>,
     incomplete: bool,
-    last_write: Option<Vec<u8>>,
+    last_write: LastWrite,
 }
 
 impl Ending {
@@ -112,6 +112,7 @@ impl Rar3ArchiveDecoder {
                         text: None,
                         crc: None,
                         limits,
+                        dropped_by_the_reference: false,
                     });
                 }
             };
@@ -134,7 +135,8 @@ impl Rar3ArchiveDecoder {
         };
         let ending = self.decoded_into(&packed, data, compression, &mut sink, kept)?;
         limits.extend(ending.named_for_a_comment());
-        let text = match ending.last_write {
+        let dropped_by_the_reference = ending.last_write.empty && ending.last_write.bytes.is_some();
+        let text = match ending.last_write.bytes {
             Some(last) => {
                 let mut text = CommentTextOfAStream::new();
                 text.take(&last);
@@ -146,6 +148,7 @@ impl Rar3ArchiveDecoder {
             text,
             crc: digested.then(|| crc.sum()),
             limits,
+            dropped_by_the_reference,
         })
     }
 
@@ -190,7 +193,10 @@ impl Rar3ArchiveDecoder {
             return Ok(Ending {
                 end: None,
                 incomplete: false,
-                last_write: None,
+                last_write: LastWrite {
+                    bytes: None,
+                    empty: false,
+                },
             });
         };
         let output = EntryOutput::new(DeclaredSize::of(data), sink);

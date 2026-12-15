@@ -75,6 +75,7 @@ impl ArchiveDecoder {
                         text: None,
                         crc: None,
                         limits,
+                        dropped_by_the_reference: false,
                     });
                 }
             };
@@ -99,6 +100,7 @@ impl ArchiveDecoder {
             text: Some(text.text()),
             crc: digested.then(|| crc.sum()),
             limits,
+            dropped_by_the_reference: false,
         })
     }
 

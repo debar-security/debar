@@ -13,6 +13,12 @@ const RELEASED_WITHIN: u64 = 260;
 const FIRST_REGISTER: usize = 0;
 const SECOND_REGISTER: usize = 1;
 const SIZE_REGISTER: usize = 4;
+const WALK_STEP_BYTES: usize = 1;
+
+pub struct LastWrite {
+    pub bytes: Option<Vec<u8>>,
+    pub empty: bool,
+}
 
 struct WaitingFilter {
     program: Program,
@@ -33,6 +39,7 @@ pub struct EntryOutput<'s> {
     written: u64,
     bytes_left_out: bool,
     last_write: Option<Vec<u8>>,
+    last_write_empty: bool,
     sink: &'s mut Emit<'s>,
 }
 
@@ -91,6 +98,7 @@ impl Releases {
         let mask = window.mask();
         let mut index = 0usize;
         while let Some(filter) = self.waiting.get_mut(index) {
+            packed.charge_decoded(WALK_STEP_BYTES)?;
             if filter.passed_over_once {
                 filter.passed_over_once = false;
                 index = index.saturating_add(1);
@@ -136,10 +144,12 @@ impl Releases {
         }
         let first = self.waiting.remove(index);
         let Some(memory) = self.memory.bytes_mut(0..FILTER_MEMORY_BYTES) else {
+            output.bytes_left_out = true;
             return Ok(());
         };
         let copied = first.length.min(FILTERED_BLOCK_BYTES);
         packed.charge_decoded(usize::try_from(copied).unwrap_or(usize::MAX))?;
+        charge_the_transform(packed, &first.registers)?;
         for (offset, byte) in (0..u64::from(copied)).zip(memory.iter_mut()) {
             *byte = window.byte(first.position.wrapping_add(offset));
         }
@@ -159,6 +169,7 @@ impl Releases {
             }
             let next = self.waiting.remove(index);
             packed.charge_decoded(range.len())?;
+            charge_the_transform(packed, &next.registers)?;
             memory.copy_within(range, 0);
             result = filtered(
                 next.program,
@@ -178,6 +189,16 @@ impl Releases {
     }
 }
 
+fn charge_the_transform(packed: &Object<'_>, registers: &[u32; 7]) -> Result<(), ModuleError> {
+    let size = registers
+        .get(SIZE_REGISTER)
+        .copied()
+        .unwrap_or(0)
+        .min(FILTERED_BLOCK_BYTES);
+    packed.charge_decoded(usize::try_from(size).unwrap_or(usize::MAX))?;
+    Ok(())
+}
+
 fn registers_of(registers: &[u32; 7], written: u64) -> Registers {
     Registers {
         first: registers.get(FIRST_REGISTER).copied().unwrap_or(0),
@@ -194,6 +215,7 @@ impl<'s> EntryOutput<'s> {
             written: 0,
             bytes_left_out: false,
             last_write: None,
+            last_write_empty: false,
             sink,
         }
     }
@@ -220,8 +242,11 @@ impl<'s> EntryOutput<'s> {
         self.bytes_left_out
     }
 
-    pub fn last_write(self) -> Option<Vec<u8>> {
-        self.last_write
+    pub fn last_write(self) -> LastWrite {
+        LastWrite {
+            bytes: self.last_write,
+            empty: self.last_write_empty,
+        }
     }
 
     fn plain(&mut self, window: &RarWindow, from: u64, length: u64) -> Result<(), ModuleError> {
@@ -248,6 +273,10 @@ impl<'s> EntryOutput<'s> {
                 .saturating_sub(self.written),
         );
         self.written = self.written.saturating_add(length);
+        self.last_write_empty = kept == 0;
+        if kept == 0 {
+            return Ok(());
+        }
         if let Some(last) = self.last_write.as_mut() {
             last.clear();
         }
@@ -268,6 +297,7 @@ impl<'s> EntryOutput<'s> {
         self.written = self
             .written
             .saturating_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
+        self.last_write_empty = false;
         if let Some(last) = self.last_write.as_mut() {
             last.clear();
             last.extend_from_slice(bytes);

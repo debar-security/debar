@@ -451,6 +451,32 @@ mod tests {
     }
 
     #[test]
+    fn x86_addresses_are_converted_on_each_branch_of_the_rule() {
+        let mut input = vec![0x90u8; 32];
+        let mut put = |at: usize, opcode: u8, address: u32| {
+            input[at] = opcode;
+            input[at + 1..at + 5].copy_from_slice(&address.to_le_bytes());
+        };
+        put(2, 0xe8, 0x10);
+        put(8, 0xe8, 0xffff_fff0);
+        put(14, 0xe9, 0x20);
+        put(20, 0xe8, 0x8000_0000);
+        let field = |output: &[u8], at: usize| {
+            u32::from_le_bytes(output[at + 1..at + 5].try_into().unwrap())
+        };
+
+        let calls = run(Program::X86Calls, &input, 0, 0, 100);
+        assert_eq!(field(&calls, 2), 0x10u32.wrapping_sub(103));
+        assert_eq!(field(&calls, 8), 0x00ff_fff0);
+        assert_eq!(field(&calls, 14), 0x20);
+        assert_eq!(field(&calls, 20), 0x8000_0000);
+
+        let jumps = run(Program::X86CallsAndJumps, &input, 0, 0, 100);
+        assert_eq!(field(&jumps, 2), 0x10u32.wrapping_sub(103));
+        assert_eq!(field(&jumps, 14), 0x20u32.wrapping_sub(115));
+    }
+
+    #[test]
     fn itanium_branches_are_made_relative_bundle_by_bundle() {
         assert_eq!(
             run(Program::Itanium, &noise(200, 7), 0, 0, 0x1234),
