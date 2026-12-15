@@ -27,6 +27,10 @@ What Debar scans beyond what the signature format's reference scanner scans, and
 - A file whose hash is listed as a false positive is `clean`, however much extra content they leave out.
 - None of them changes what the file's other objects give.
 
+## limits.scan-time And limits.added-scan-time Each Say A Scan With Extra Content Can Do The Work Of Both
+
+- What `debar settings --describe` says `limits.scan-time` does and what it says `limits.added-scan-time` does each say that a scan with extra content can do the work of `limits.scan-time` and `limits.added-scan-time` together.
+
 ## Extra Content No Comparison Has Proved Is Never Reported By A Scan
 
 - A RAR comment the reference drops is extra content no comparison has proved.
