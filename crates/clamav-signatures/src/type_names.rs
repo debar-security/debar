@@ -1,6 +1,6 @@
 use debar_image::{
     ByteSet, EmbeddedObject, EngineFeature, FoundAtAnOffset, FoundBy, Hosts, ImageBuilder,
-    KindDescription, ObjectKind, OwnBytes, RecognitionRank, SignatureGroup, TypingRules,
+    KindDescription, ObjectKind, OwnBytes, Placement, RecognitionRank, SignatureGroup, TypingRules,
     WideTextRetry,
 };
 
@@ -194,18 +194,35 @@ pub struct KindFoundBeyondTheReference {
     pub scanned_as: ObjectKind,
     pub gate: EngineFeature,
     pub mark: &'static [u8],
+    pub mark_at: Placement,
     pub priority: u32,
 }
 
-pub const KINDS_FOUND_BEYOND_THE_REFERENCE: [KindFoundBeyondTheReference; 1] =
-    [KindFoundBeyondTheReference {
+const RAR14_SELF_EXTRACTOR_MARK_AT: u32 = 28;
+
+pub const KINDS_FOUND_BEYOND_THE_REFERENCE: [KindFoundBeyondTheReference; 2] = [
+    KindFoundBeyondTheReference {
         format_name: "RAR5-SFX",
         kind: ObjectKind::Rar5SelfExtracting,
         scanned_as: ObjectKind::Rar,
         gate: EngineFeature::ArchiveRar,
         mark: b"Rar!\x1a\x07\x01\x00",
+        mark_at: Placement::Anywhere,
         priority: 1_000,
-    }];
+    },
+    KindFoundBeyondTheReference {
+        format_name: "RAR14-SFX",
+        kind: ObjectKind::Rar14SelfExtracting,
+        scanned_as: ObjectKind::Rar,
+        gate: EngineFeature::ArchiveRar,
+        mark: b"RSFX",
+        mark_at: Placement::FromStart {
+            distance: RAR14_SELF_EXTRACTOR_MARK_AT,
+            shift: 0,
+        },
+        priority: 1_001,
+    },
+];
 
 const MASTER_BOOT_RECORD_NUMBER: u32 = 560;
 const LAST_NUMBER_RECORDED_AT_AN_OFFSET: u32 = 585;
