@@ -14,6 +14,8 @@ mod bmps;
 mod jpegs;
 #[path = "builders/pictures.rs"]
 mod pictures;
+#[path = "builders/tiffs.rs"]
+mod tiffs;
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -40,15 +42,20 @@ use pictures::{
     damaged_png_just_under_the_reference_bound, expected_fingerprints,
     gif_after_comment_sub_blocks, gif_marked, gif_of_clear_codes_in_one_byte_sub_blocks, other_png,
     png, png_after_empty_chunks, png_after_text_chunks, png_beyond_the_reference_bound, sha256_hex,
-    study_fixture, study_fixtures, tiff_marks, with_bytes_appended,
+    study_fixture, study_fixtures, with_bytes_appended,
 };
 use serde_json::{Value, json};
+use tiffs::{
+    DEFLATE_TABLE_THE_INFLATER_REFUSES, STUDY_TIFF, STUDY_TIFF_FINGERPRINT, TIFF_REFERENCE,
+    tall_tiff, tiff_expected_fingerprints, tiff_fixtures,
+};
 
 const FILE_TYPES: &str = "\
 0:0:89504e47:PNG:CL_TYPE_ANY:CL_TYPE_PNG
 0:0:474946:GIF:CL_TYPE_ANY:CL_TYPE_GIF
 0:0:ffd8ff:JPEG:CL_TYPE_ANY:CL_TYPE_JPEG
 0:0:49492a00:TIFF:CL_TYPE_ANY:CL_TYPE_TIFF
+0:0:4d4d002a:TIFF:CL_TYPE_ANY:CL_TYPE_TIFF
 0:0:424d:BMP:CL_TYPE_ANY:CL_TYPE_GRAPHICS
 0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP
 ";
@@ -63,6 +70,7 @@ fn fingerprint_signatures(target: u32) -> String {
     let mut fingerprints = expected_fingerprints();
     fingerprints.extend(jpeg_expected_fingerprints());
     fingerprints.extend(bmp_expected_fingerprints());
+    fingerprints.extend(tiff_expected_fingerprints());
     fingerprints.sort();
     fingerprints.dedup();
     fingerprints
@@ -179,6 +187,18 @@ fn a_pictures_fingerprint_is_matched_by_the_signatures_that_test_it() {
         [signature_for(STUDY_BMP_FINGERPRINT)],
         "{REQUIREMENT}"
     );
+    let study_tiff = tiff_fixtures()[STUDY_TIFF].clone();
+    assert_eq!(
+        detected(&study_tiff),
+        [signature_for(STUDY_TIFF_FINGERPRINT)],
+        "{REQUIREMENT}"
+    );
+    let archive = zip_archive(&[Member::stored("picture.tif", &study_tiff)]);
+    assert_eq!(
+        detected(&archive),
+        [signature_for(STUDY_TIFF_FINGERPRINT)],
+        "{REQUIREMENT}"
+    );
     let archive = zip_archive(&[Member::stored("picture.png", &study_png)]);
     assert_eq!(
         detected(&archive),
@@ -243,8 +263,17 @@ fn every_picture_the_reference_fingerprints_is_fingerprinted_at_the_default_sett
     assert_eq!(jpegs.len(), JPEG_REFERENCE.len(), "{REQUIREMENT}");
     let bmps = bmp_fixtures();
     assert_eq!(bmps.len(), BMP_REFERENCE.len(), "{REQUIREMENT}");
-    for (files, reference) in [(&jpegs, &JPEG_REFERENCE[..]), (&bmps, &BMP_REFERENCE[..])] {
+    let tiffs = tiff_fixtures();
+    assert_eq!(tiffs.len(), TIFF_REFERENCE.len(), "{REQUIREMENT}");
+    for (files, reference) in [
+        (&jpegs, &JPEG_REFERENCE[..]),
+        (&bmps, &BMP_REFERENCE[..]),
+        (&tiffs, &TIFF_REFERENCE[..]),
+    ] {
         for (name, sha256, expected) in reference {
+            if *name == DEFLATE_TABLE_THE_INFLATER_REFUSES {
+                continue;
+            }
             let file = &files[name];
             assert_eq!(
                 sha256_hex(file),
@@ -316,8 +345,16 @@ fn a_pictures_fingerprint_is_the_same_on_every_platform() {
         );
     }
     let bmps = bmp_fixtures();
-    for (files, reference) in [(&jpegs, &JPEG_REFERENCE[..]), (&bmps, &BMP_REFERENCE[..])] {
+    let tiffs = tiff_fixtures();
+    for (files, reference) in [
+        (&jpegs, &JPEG_REFERENCE[..]),
+        (&bmps, &BMP_REFERENCE[..]),
+        (&tiffs, &TIFF_REFERENCE[..]),
+    ] {
         for (name, _, expected) in reference {
+            if *name == DEFLATE_TABLE_THE_INFLATER_REFUSES {
+                continue;
+            }
             if let Expected::Fingerprint(fingerprint) = expected {
                 assert_eq!(
                     detected_in(&directory, &compiled.image, &files[name].clone()),
@@ -343,31 +380,11 @@ fn a_picture_is_fingerprinted_only_when_its_bytes_are_a_format_it_is_typed_as() 
     );
 }
 
-#[test]
-fn a_damaged_picture_gives_the_fingerprint_of_what_decodes_or_none() {
-    const REQUIREMENT: &str = "A Damaged Picture Gives The Fingerprint Of What Decodes, Or None";
+fn damaged_jpegs_bmps_and_tiffs() -> Vec<(&'static str, Vec<u8>, Option<&'static str>)> {
     let jpegs = jpeg_fixtures();
     let bmps = bmp_fixtures();
-    let (directory, compiled) = databases("picture-fingerprint-damaged");
-    for name in [
-        "png-truncated-idat-96x64.png",
-        "png-no-iend-96x64.png",
-        "gif-truncated-96x64.gif",
-    ] {
-        let damaged = study_fixture(name);
-        assert_eq!(
-            detected_in(&directory, &compiled.image, &damaged),
-            Vec::<String>::new(),
-            "{REQUIREMENT}: {name}"
-        );
-        let record = native(&compiled.image, &directory, &damaged, &[]);
-        assert_eq!(
-            not_scanned(&record),
-            [picture_finding("damage")],
-            "{REQUIREMENT}: {name}: {record}"
-        );
-    }
-    for (name, expected) in [
+    let tiffs = tiff_fixtures();
+    [
         ("jpeg-truncated-half-1000x700.jpg", Some("d5f3aaa255b5aa80")),
         ("jpeg-no-eoi-1000x700.jpg", Some("abd1b7a28531c5d4")),
         ("jpeg-corrupt-scan-1000x700.jpg", Some("f1f3d7a2a2b15580")),
@@ -395,8 +412,55 @@ fn a_damaged_picture_gives_the_fingerprint_of_what_decodes_or_none() {
             "bmp-rle8-end-of-bitmap-early-96x64.bmp",
             Some("e718e718e718e718"),
         ),
+        ("tiff-header-cut.tif", None),
+        ("tiff-directory-cut-in-entries.tif", None),
+        ("tiff-strip-cut.tif", None),
+        ("tiff-lzw-cut.tif", None),
+        ("tiff-lzw-corrupt.tif", None),
+        ("tiff-packbits-cut.tif", None),
+        ("tiff-deflate-cut.tif", None),
+        ("tiff-deflate-adler-mismatch.tif", None),
+        ("tiff-group-4-cut.tif", None),
+        ("tiff-group-4-corrupt.tif", None),
+        ("tiff-jpeg-not-jpeg.tif", None),
+        (DEFLATE_TABLE_THE_INFLATER_REFUSES, None),
+    ]
+    .into_iter()
+    .map(|(name, expected)| {
+        let picture = [&jpegs, &bmps, &tiffs]
+            .into_iter()
+            .find_map(|files| files.get(name))
+            .unwrap()
+            .clone();
+        (name, picture, expected)
+    })
+    .collect()
+}
+
+#[test]
+fn a_damaged_picture_gives_the_fingerprint_of_what_decodes_or_none() {
+    const REQUIREMENT: &str = "A Damaged Picture Gives The Fingerprint Of What Decodes, Or None";
+    let jpegs = jpeg_fixtures();
+    let (directory, compiled) = databases("picture-fingerprint-damaged");
+    for name in [
+        "png-truncated-idat-96x64.png",
+        "png-no-iend-96x64.png",
+        "gif-truncated-96x64.gif",
     ] {
-        let picture = jpegs.get(name).or_else(|| bmps.get(name)).unwrap().clone();
+        let damaged = study_fixture(name);
+        assert_eq!(
+            detected_in(&directory, &compiled.image, &damaged),
+            Vec::<String>::new(),
+            "{REQUIREMENT}: {name}"
+        );
+        let record = native(&compiled.image, &directory, &damaged, &[]);
+        assert_eq!(
+            not_scanned(&record),
+            [picture_finding("damage")],
+            "{REQUIREMENT}: {name}: {record}"
+        );
+    }
+    for (name, picture, expected) in damaged_jpegs_bmps_and_tiffs() {
         let found = detected_in(&directory, &compiled.image, &picture);
         let Some(fingerprint) = expected else {
             assert_eq!(found, Vec::<String>::new(), "{REQUIREMENT}: {name}");
@@ -448,10 +512,72 @@ fn a_damaged_picture_gives_the_fingerprint_of_what_decodes_or_none() {
     );
 }
 
+fn tiffs_not_fingerprinted() -> Vec<(&'static str, Vec<u8>, &'static str)> {
+    let tiffs = tiff_fixtures();
+    vec![
+        (
+            "tiff cut short",
+            tiffs["tiff-strip-cut.tif"].clone(),
+            "damage",
+        ),
+        (
+            "tiff over 512 MiB",
+            tiffs["tiff-bound-rgb8-past-the-reserve.tif"].clone(),
+            "unsupported",
+        ),
+        (
+            "tiff of strips longer than the reference holds",
+            tiffs["tiff-bound-byte-count-past.tif"].clone(),
+            "unsupported",
+        ),
+        (
+            "tiff of a value list longer than the reference reads",
+            tiffs["tiff-bound-value-list-past.tif"].clone(),
+            "unsupported",
+        ),
+        (
+            "tiff of planes stored apart",
+            tiffs["tiff-planar-2-rgb.tif"].clone(),
+            "unsupported",
+        ),
+        (
+            "palette tiff",
+            tiffs["tiff-palette.tif"].clone(),
+            "unsupported",
+        ),
+        ("ycbcr tiff", tiffs["tiff-ycbcr.tif"].clone(), "unsupported"),
+        (
+            "tiff of 64-bit floats",
+            tiffs["tiff-rgb-float64.tif"].clone(),
+            "unsupported",
+        ),
+        (
+            "tiff compressed as group 3",
+            tiffs["tiff-compression-group-3.tif"].clone(),
+            "unsupported",
+        ),
+        (
+            "tiff compressed as zstd",
+            tiffs["tiff-compression-zstd.tif"].clone(),
+            "unsupported",
+        ),
+        (
+            "group 4 tiff of strips taller than 65,535 rows",
+            tiffs["tiff-group-4-rows-per-strip-65536.tif"].clone(),
+            "unsupported",
+        ),
+        (
+            "tiff of a jpeg wider than 16,384 pixels",
+            tiffs["tiff-jpeg-headers-only-16385-wide.tif"].clone(),
+            "unsupported",
+        ),
+    ]
+}
+
 fn pictures_not_fingerprinted() -> Vec<(&'static str, Vec<u8>, &'static str)> {
     let jpegs = jpeg_fixtures();
     let bmps = bmp_fixtures();
-    vec![
+    let mut pictures = vec![
         (
             "truncated png",
             study_fixture("png-truncated-idat-96x64.png"),
@@ -487,7 +613,6 @@ fn pictures_not_fingerprinted() -> Vec<(&'static str, Vec<u8>, &'static str)> {
             jpegs["jpeg-lossless-96x64.jpg"].clone(),
             "unsupported",
         ),
-        ("tiff", tiff_marks(), "not-built"),
         (
             "bmp cut short",
             bmps["bmp-rgb24-cut-in-half-96x64.bmp"].clone(),
@@ -519,7 +644,9 @@ fn pictures_not_fingerprinted() -> Vec<(&'static str, Vec<u8>, &'static str)> {
             bmps["bmp-header-64-bytes.bmp"].clone(),
             "unsupported",
         ),
-    ]
+    ];
+    pictures.extend(tiffs_not_fingerprinted());
+    pictures
 }
 
 #[test]
@@ -686,6 +813,28 @@ fn a_streamed_picture_holds_memory_for_its_width_not_its_height() {
         [json!({"kind": "not-scanned", "limit": "picture", "setting": "memory.picture"})],
         "{REQUIREMENT}: coded in runs: {held}"
     );
+    let streamed = native(
+        &compiled.image,
+        &directory,
+        &tall_tiff(false),
+        &["--memory.picture=1MiB"],
+    );
+    assert_eq!(
+        not_scanned(&streamed),
+        Vec::<Value>::new(),
+        "{REQUIREMENT}: a 256 x 20000 TIFF of many strips within 1 MiB: {streamed}"
+    );
+    let held = native(
+        &compiled.image,
+        &directory,
+        &tall_tiff(true),
+        &["--memory.picture=1MiB"],
+    );
+    assert_eq!(
+        not_scanned(&held),
+        [json!({"kind": "not-scanned", "limit": "picture", "setting": "memory.picture"})],
+        "{REQUIREMENT}: in one strip: {held}"
+    );
 }
 
 #[test]
@@ -745,15 +894,68 @@ fn units_to_measure_scan(image: &Path, input: &Path) -> u64 {
     measured["work_units"].as_u64().unwrap()
 }
 
-#[test]
-fn decoding_a_picture_never_costs_more_than_it_is_charged() {
-    const REQUIREMENT: &str = "Decoding A Picture Never Costs More Than It Is Charged";
+fn tiff_cost_cases() -> Vec<(&'static str, Vec<u8>)> {
+    vec![
+        (
+            "tiff declaring a large picture",
+            tiffs::tiff_declaring_a_large_picture(),
+        ),
+        (
+            "tiff of one-row strips",
+            tiffs::tiff_of_one_row_strips(100_000, tiffs::NONE),
+        ),
+        (
+            "tiff of one-row lzw strips",
+            tiffs::tiff_of_one_row_strips(100_000, tiffs::LZW),
+        ),
+        (
+            "tiff of one-row deflate strips",
+            tiffs::tiff_of_one_row_strips(20_000, tiffs::DEFLATE),
+        ),
+        (
+            "tiff of strips sharing one deflate stream",
+            tiffs::tiff_of_strips_sharing_one_deflate_stream(2_000),
+        ),
+        (
+            "tiff of deflate strips ahead of their rows",
+            tiffs::tiff_of_deflate_strips_ahead_of_their_rows(2_000),
+        ),
+        (
+            "tiff of jpeg strips sharing one jpeg",
+            tiffs::tiff_of_jpeg_strips_sharing_one_jpeg(4, 2_048),
+        ),
+        (
+            "tiff of one-row jpeg strips",
+            tiffs::tiff_of_one_row_jpeg_strips(20_000),
+        ),
+        (
+            "tiff of one jpeg strip",
+            tiffs::tiff_of_one_jpeg_strip(1_024),
+        ),
+        (
+            "tiff after lzw clear codes",
+            tiffs::tiff_after_lzw_clear_codes(1_000_000),
+        ),
+        (
+            "tiff after packbits no-ops",
+            tiffs::tiff_after_packbits_no_ops(1_000_000),
+        ),
+        (
+            "tiff of a long value list",
+            tiffs::tiff_of_a_long_value_list(1_000_000),
+        ),
+        (
+            "tiff of many directory entries",
+            tiffs::tiff_of_many_directory_entries(65_000),
+        ),
+        ("tiff rgb8", tiffs::rgb8(96, 64).encoded()),
+    ]
+}
+
+fn cost_cases() -> Vec<(&'static str, Vec<u8>)> {
     let jpegs = jpeg_fixtures();
     let bmps = bmp_fixtures();
-    let (directory, fingerprinting) = databases("picture-fingerprint-cost");
-    let (_, not_fingerprinting) = databases_with("picture-fingerprint-cost-unloaded", None);
-    let mut overspent = Vec::new();
-    for (name, file) in [
+    let mut cases = vec![
         ("study png", study_fixture(STUDY_PNG)),
         ("study gif", study_fixture(STUDY_GIF)),
         (
@@ -807,7 +1009,18 @@ fn decoding_a_picture_never_costs_more_than_it_is_charged() {
             "bmp of runs past a full row",
             bmp_of_runs_past_a_full_row(200_000),
         ),
-    ] {
+    ];
+    cases.extend(tiff_cost_cases());
+    cases
+}
+
+#[test]
+fn decoding_a_picture_never_costs_more_than_it_is_charged() {
+    const REQUIREMENT: &str = "Decoding A Picture Never Costs More Than It Is Charged";
+    let (directory, fingerprinting) = databases("picture-fingerprint-cost");
+    let (_, not_fingerprinting) = databases_with("picture-fingerprint-cost-unloaded", None);
+    let mut overspent = Vec::new();
+    for (name, file) in cost_cases() {
         let input = directory.join("cost-input");
         write_file(&input, &file).unwrap();
         let instructions = |image: &Path| {

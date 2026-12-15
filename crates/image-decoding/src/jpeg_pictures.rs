@@ -30,6 +30,8 @@ const MOST_BLOCKS_OF_A_COMPONENT_IN_A_UNIT: u64 = 16;
 const MOST_BLOCKS_DECODED_FROM_A_BYTE: u64 = 4;
 const PRECISION_READ: u8 = 8;
 const SEGMENT_HEAD_LENGTH: usize = 4;
+const SIDE_PAST_THE_DECODERS_LIMIT: [&str; 2] =
+    ["greater than width limit", "greater than height limit"];
 
 pub(crate) fn jpeg_fingerprint<R: Read, E>(
     mut reader: R,
@@ -44,7 +46,7 @@ pub(crate) fn jpeg_fingerprint<R: Read, E>(
         .read_to_end(&mut object)
         .map_err(|_| NoFingerprint::Damaged)?;
 
-    let header = Header::read(&object)?;
+    let header = Header::read(&object, usize::MAX)?;
     let picture_bytes = header
         .size
         .pixels()
@@ -76,6 +78,26 @@ pub(crate) fn jpeg_fingerprint<R: Read, E>(
     Ok(fingerprint_of(&plan.shrink_held_picture(plane)))
 }
 
+pub(crate) struct DeclaredJpeg {
+    pub(crate) size: PictureSize,
+    pub(crate) components: u64,
+    pub(crate) decoder_bytes: u64,
+    pub(crate) blocks_scanned: u64,
+}
+
+pub(crate) fn declared_jpeg<E>(
+    object: &[u8],
+    largest_side: usize,
+) -> Result<DeclaredJpeg, NoFingerprint<E>> {
+    let header = Header::read(object, largest_side)?;
+    Ok(DeclaredJpeg {
+        size: header.size,
+        components: header.components,
+        decoder_bytes: header.decoder_bytes(),
+        blocks_scanned: header.blocks_scanned(&ScansDeclared::of(object)),
+    })
+}
+
 struct Header {
     size: PictureSize,
     components: u64,
@@ -84,10 +106,12 @@ struct Header {
 }
 
 impl Header {
-    fn read<E>(object: &[u8]) -> Result<Self, NoFingerprint<E>> {
+    fn read<E>(object: &[u8], largest_side: usize) -> Result<Self, NoFingerprint<E>> {
+        let options = decoder_options()
+            .set_max_width(largest_side)
+            .set_max_height(largest_side);
         let declared = within_the_decoder(|| {
-            let mut decoder =
-                JpegDecoder::new_with_options(ZCursor::new(object), decoder_options());
+            let mut decoder = JpegDecoder::new_with_options(ZCursor::new(object), options);
             decoder.decode_headers().map(|()| {
                 (
                     decoder.dimensions(),
@@ -262,8 +286,17 @@ impl ScansDeclared {
     }
 }
 
+pub(crate) fn names_a_side_past_the_decoders_limit(message: &str) -> bool {
+    SIDE_PAST_THE_DECODERS_LIMIT
+        .iter()
+        .any(|limit| message.contains(limit))
+}
+
 fn refusal_of<E>(error: &DecodeErrors, object: &[u8]) -> NoFingerprint<E> {
     match (error, first_frame_declared(object)) {
+        (DecodeErrors::Format(message), _) if names_a_side_past_the_decoders_limit(message) => {
+            NoFingerprint::Refused(Refusal::BeyondTheReferenceBound)
+        }
         (DecodeErrors::Unsupported(_), _) => NoFingerprint::Refused(Refusal::VariantNotRead),
         (_, Some(frame)) if frame.is_a_variant_not_read() => {
             NoFingerprint::Refused(Refusal::VariantNotRead)

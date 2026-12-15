@@ -2585,9 +2585,6 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         why: WhyNoFingerprint,
     ) -> Result<Flow, ScanFailure> {
         match why {
-            WhyNoFingerprint::NotBuilt => {
-                self.record_a_picture_without_fingerprint(NotScannedCause::NotBuilt);
-            }
             WhyNoFingerprint::Damaged | WhyNoFingerprint::DecoderPanicked => {
                 self.record_fact(Fact::BrokenStructure { at: 0 });
                 self.record_a_picture_without_fingerprint(NotScannedCause::Damage);

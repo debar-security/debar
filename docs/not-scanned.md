@@ -263,13 +263,6 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: Not built yet. [#88](https://github.com/debar-security/debar/issues/88) builds it.
 - **Status**: Not yet. [#88](https://github.com/debar-security/debar/issues/88).
 
-## TIFF picture fingerprints
-
-- **What**: Decoding a TIFF picture to compute the picture fingerprint that signatures with a `fuzzy_img#` subsignature test. PNG, GIF, JPEG and BMP pictures are decoded and fingerprinted (`specs/picture-fingerprints.lazyspec.md`).
-- **What Debar does instead**: The picture is matched as its encoded bytes, and a signature that tests its fingerprint cannot match it. When a loaded signature could test it, the file is not wholly scanned: a `not-scanned` finding with `what` `fact`, `fact` `picture-fingerprint` and `cause` `not-built` (`specs/picture-fingerprints.lazyspec.md`, "A Picture Debar Does Not Fingerprint Leaves Its File Not Wholly Scanned").
-- **Why**: Not built yet. Designed in `architecture-overview/image-fuzzy-hash.md`, whose build order puts TIFF in the slice after BMP; [#325](https://github.com/debar-security/debar/issues/325) builds it.
-- **Status**: Not yet. [#325](https://github.com/debar-security/debar/issues/325).
-
 ## Signature programs
 
 - **What**: Signature programs that are not yet runnable: those whose calls Debar does not provide yet (executable facts, buffers, new content handed back, disassembly, icons), and every hook program. The 65 triggered programs whose calls Debar provides run in the scan and report what they detect.
