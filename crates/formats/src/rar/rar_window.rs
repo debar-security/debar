@@ -1,3 +1,5 @@
+use debar_image::FoundBy;
+
 use crate::decoder_history::DecoderHistory;
 use crate::module::ModuleError;
 use crate::rar::rar5_filters::Emit;
@@ -12,11 +14,17 @@ pub struct RarWindow {
     mask: u64,
 }
 
-pub fn window_bytes_for(dictionary: u64) -> u64 {
-    dictionary
-        .clamp(SMALLEST_WINDOW, LARGEST_WINDOW)
-        .checked_next_power_of_two()
-        .unwrap_or(LARGEST_WINDOW)
+pub fn window_bytes_for(dictionary: u64, decoded_by: FoundBy) -> u64 {
+    match decoded_by {
+        FoundBy::TheReference => dictionary
+            .clamp(SMALLEST_WINDOW, LARGEST_WINDOW)
+            .checked_next_power_of_two()
+            .unwrap_or(LARGEST_WINDOW),
+        FoundBy::DebarAlone => dictionary
+            .max(SMALLEST_WINDOW)
+            .checked_next_power_of_two()
+            .unwrap_or(u64::MAX),
+    }
 }
 
 impl RarWindow {

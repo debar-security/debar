@@ -18,6 +18,7 @@ use crate::rar::rar5_output::EntryOutput;
 pub struct ArchiveDecoder {
     decoder: Option<Rar5Decoder>,
     solid_chain_lost: bool,
+    decoded_by: FoundBy,
 }
 
 struct Packed<'o> {
@@ -26,10 +27,11 @@ struct Packed<'o> {
 }
 
 impl ArchiveDecoder {
-    pub const fn new() -> Self {
+    pub const fn new(decoded_by: FoundBy) -> Self {
         Self {
             decoder: None,
             solid_chain_lost: false,
+            decoded_by,
         }
     }
 
@@ -163,7 +165,7 @@ impl ArchiveDecoder {
         packed: &Object<'_>,
         context: &ModuleContext,
     ) -> Result<Result<(), Limit>, ModuleError> {
-        let wanted = window_bytes_for(compression.dictionary);
+        let wanted = window_bytes_for(compression.dictionary, self.decoded_by);
         let held = self
             .decoder
             .as_ref()

@@ -2330,6 +2330,33 @@ fn a_rar_file_of_a_method_only_debar_decodes_is_scanned_as_unproved_extra_conten
         &directory,
         &compiled.image,
     );
+    the_history_of_a_file_only_debar_decodes_never_refuses_one_the_reference_decodes(
+        &directory,
+        &compiled.image,
+    );
+    a_file_only_debar_decodes_past_the_file_size_limit_names_not_built(&directory, &compiled.image);
+    a_rar_7_dictionary_beyond_memory_decoder_names_the_limit(&directory, &compiled.image);
+}
+
+fn a_rar_7_dictionary_beyond_memory_decoder_names_the_limit(directory: &Path, image: &Path) {
+    const REQUIREMENT: &str =
+        "A RAR File Of A Method Only Debar Decodes Is Scanned As Unproved Extra Content";
+    let contents = text_holding(b"MEMBERBODY", "a RAR 7 file of a large dictionary", 4);
+    let archive = rar5(&[Entry::file("large.bin", &contents)
+        .packed_as(rar5_compression::compressed_with_extended_distances(
+            &contents,
+        ))
+        .with_a_dictionary_of(WHOLE_DEFAULT_MEMORY_DECODER_DICTIONARY + 1)
+        .of_algorithm_version(1)]);
+
+    let unproved = objects(directory, image, &archive, &["--unproved-extra-content"]);
+
+    assert!(members(&unproved).is_empty(), "{REQUIREMENT}: {unproved:?}");
+    assert!(
+        limits(&unproved[0]).contains(&"decoder".to_owned()),
+        "{REQUIREMENT}: {:?}",
+        limits(&unproved[0])
+    );
 }
 
 fn rar7_with_rar5_distances(contents: &[u8]) -> Entry {
@@ -2426,40 +2453,122 @@ fn a_rar_comment_only_debar_decodes_is_scanned_as_unproved_extra_content(
 ) {
     const REQUIREMENT: &str =
         "A RAR File Of A Method Only Debar Decodes Is Scanned As Unproved Extra Content";
-    let comment = text_holding(b"INNERBODYTEXT", "a version 21 comment", 2);
-    let mut stream = rar20_compression::Stream::new();
-    stream.block(&rar20_compression::Block::Lz(
-        comment
-            .iter()
-            .map(|byte| rar20_compression::Token::Literal(*byte))
-            .collect(),
-    ));
-    let after = text_holding(b"MEMBERBODY", "the file after the comment", 2);
-    let archive = Archive::new(Format::Rar4, &[Entry::file("after.txt", &after)])
-        .with_packed_old_style_comment_of_version(
-            &comment,
-            stream.take_bytes(),
-            u16::try_from(comment.len()).unwrap(),
-            21,
-        )
-        .bytes();
+    for version in [13, 14, 21] {
+        let comment = text_holding(b"INNERBODYTEXT", &format!("a version {version} comment"), 2);
+        let packed = if version == 21 {
+            let mut stream = rar20_compression::Stream::new();
+            stream.block(&rar20_compression::Block::Lz(
+                comment
+                    .iter()
+                    .map(|byte| rar20_compression::Token::Literal(*byte))
+                    .collect(),
+            ));
+            stream.take_bytes()
+        } else {
+            rar15_compression::Writer::new().entry(&rar15_compression::literals(&comment))
+        };
+        let after = text_holding(b"MEMBERBODY", "the file after the comment", 2);
+        let archive = Archive::new(Format::Rar4, &[Entry::file("after.txt", &after)])
+            .with_packed_old_style_comment_of_version(
+                &comment,
+                packed,
+                u16::try_from(comment.len()).unwrap(),
+                version,
+            )
+            .bytes();
+
+        let scanned = objects(directory, image, &archive, &[]);
+        let unproved = objects(directory, image, &archive, &["--unproved-extra-content"]);
+
+        assert_eq!(
+            hashes(&members(&scanned)),
+            [sha256(&after)],
+            "{REQUIREMENT} version {version}"
+        );
+        assert_eq!(
+            limits(&scanned[0]),
+            ["not-built"],
+            "{REQUIREMENT} version {version}"
+        );
+        let mut comment_object = comment.clone();
+        comment_object.push(0);
+        let mut expected = vec![sha256(&comment_object), sha256(&after)];
+        expected.sort();
+        let mut found = hashes(&members(&unproved));
+        found.sort();
+        assert_eq!(found, expected, "{REQUIREMENT} version {version}");
+    }
+}
+
+const WHOLE_DEFAULT_MEMORY_DECODER_DICTIONARY: u64 = 9;
+
+fn the_history_of_a_file_only_debar_decodes_never_refuses_one_the_reference_decodes(
+    directory: &Path,
+    image: &Path,
+) {
+    const REQUIREMENT: &str =
+        "A RAR File Of A Method Only Debar Decodes Is Scanned As Unproved Extra Content";
+    let first = text_holding(b"MEMBERBODY", "a RAR 7 file first", 4);
+    let second = text_holding(b"MEMBERBODY", "a RAR 5 file the reference decodes", 4);
+    let archive = rar5(&[
+        Entry::file("first.bin", &first)
+            .packed_as(rar5_compression::compressed_with_extended_distances(&first))
+            .with_a_dictionary_of(WHOLE_DEFAULT_MEMORY_DECODER_DICTIONARY)
+            .of_algorithm_version(1),
+        Entry::file("second.txt", &second)
+            .packed_as(rar5_compression::compressed(&second))
+            .with_a_dictionary_of(WHOLE_DEFAULT_MEMORY_DECODER_DICTIONARY),
+    ]);
 
     let scanned = objects(directory, image, &archive, &[]);
     let unproved = objects(directory, image, &archive, &["--unproved-extra-content"]);
 
     assert_eq!(
         hashes(&members(&scanned)),
-        [sha256(&after)],
+        [sha256(&second)],
         "{REQUIREMENT}"
     );
-    assert_eq!(limits(&scanned[0]), ["not-built"], "{REQUIREMENT}");
-    let mut comment_object = comment.clone();
-    comment_object.push(0);
-    let mut expected = vec![sha256(&comment_object), sha256(&after)];
-    expected.sort();
-    let mut found = hashes(&members(&unproved));
-    found.sort();
-    assert_eq!(found, expected, "{REQUIREMENT}");
+    assert!(
+        hashes(&members(&unproved)).contains(&sha256(&second)),
+        "{REQUIREMENT}: {unproved:?}"
+    );
+}
+
+fn a_file_only_debar_decodes_past_the_file_size_limit_names_not_built(
+    directory: &Path,
+    image: &Path,
+) {
+    const REQUIREMENT: &str =
+        "A RAR File Of A Method Only Debar Decodes Is Scanned As Unproved Extra Content";
+    let mut ops = rar15_compression::literals(b"fourteen bytes");
+    ops.extend((0..20).map(|_| rar15_compression::Op::LongMatch {
+        length: 100,
+        distance: 14,
+    }));
+    let decoded = rar15_compression::Writer::output_of(&ops, &[]);
+    let archive = Archive::new(
+        Format::Rar4,
+        &[Entry::file("over.txt", &decoded)
+            .packed_as(rar15_compression::Writer::new().entry(&ops))
+            .of_rar4_version(0)
+            .declaring(1964)],
+    )
+    .bytes();
+    assert!(archive.len() < 1990, "{REQUIREMENT}");
+
+    let unproved = objects(
+        directory,
+        image,
+        &archive,
+        &["--max-file-size", "1990", "--unproved-extra-content"],
+    );
+
+    assert!(members(&unproved).is_empty(), "{REQUIREMENT}: {unproved:?}");
+    assert!(
+        limits(&unproved[0]).contains(&"not-built".to_owned()),
+        "{REQUIREMENT}: {:?}",
+        limits(&unproved[0])
+    );
 }
 
 #[test]

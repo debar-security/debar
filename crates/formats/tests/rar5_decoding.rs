@@ -160,10 +160,18 @@ fn walked(archive: Vec<u8>) -> Walked {
 }
 
 fn walked_scanning_unproved_extra_content(archive: Vec<u8>, extra_kept: bool) -> Walked {
+    walked_scanning_unproved_extra_content_within(archive, extra_kept, DEFAULT_DECODER_HISTORY)
+}
+
+fn walked_scanning_unproved_extra_content_within(
+    archive: Vec<u8>,
+    extra_kept: bool,
+    largest_decoder_history: u64,
+) -> Walked {
     let held = ProducedBytesHeld::default();
     let history = DecoderHistoryHeld::default();
     let walking = || {
-        let scanning = context(&held, &history, DEFAULT_DECODER_HISTORY)
+        let scanning = context(&held, &history, largest_decoder_history)
             .treating_unproved_extra_content(UnprovedExtraContent::Scanned);
         if extra_kept {
             scanning.keeping_bytes_beyond_the_reference_in(&InMemory)
@@ -2087,4 +2095,25 @@ fn a_rar_7_distance_past_slot_63_reads_its_extra_bits_and_wraps_within_the_windo
     let without_room = walked_scanning_unproved_extra_content(archive, false);
     assert!(without_room.parts.is_empty(), "{:?}", without_room.parts);
     assert_eq!(without_room.reached, [Limit::ExtraSize, Limit::NotBuilt]);
+}
+
+#[test]
+fn a_rar_7_dictionary_above_a_gibibyte_is_held_whole_or_names_the_limit() {
+    let contents = text(20, "a RAR 7 file with a two gibibyte dictionary");
+    let archive = one_file(
+        Entry::file("a.txt", &contents)
+            .packed_as(compressed_blocks(&[
+                Block::of(literals(&contents)).with_extended_distances()
+            ]))
+            .with_a_dictionary_of(14)
+            .of_algorithm_version(1),
+    );
+    let one_gibibyte = 0x4000_0000;
+    let refused = walked_scanning_unproved_extra_content_within(archive, true, one_gibibyte);
+    assert!(refused.parts.is_empty(), "{:?}", refused.parts);
+    assert!(
+        refused.reached.contains(&Limit::LargestDecoderHistory),
+        "{:?}",
+        refused.reached
+    );
 }

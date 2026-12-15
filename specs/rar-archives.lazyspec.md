@@ -104,11 +104,12 @@ What a scan finds inside a RAR archive (RAR 1.3 and 1.4, RAR 1.5 to 4.x and RAR 
 
 ## A RAR File Of A Method Only Debar Decodes Is Scanned As Unproved Extra Content
 
-- A file or compressed comment of RAR 5's algorithm version 1, RAR 7's, is decoded with 80 distance codes and a dictionary of 128 KiB doubled up to 31 times plus thirty-seconds of it; with compression-information bit 20 set it is decoded with RAR 5's 64.
-- A RAR 1.5 to 4.x file or old-style comment whose version is 0 to 12 or 16 to 19 is decoded as version 15, 21 to 25, 27 or 28 as version 20, and 30 to 40 as version 29.
+- These are a RAR 5 file or compressed comment of algorithm version 1, RAR 7's; a RAR 1.5 to 4.x file of version 0 to 12, 16 to 19, 21 to 25, 27, 28 or 30 to 40; and an old-style comment of version 0 to 14, 16 to 19, 21 to 25, 27, 28 or 30 to 40.
 - Such a file is tested against container signatures as the reference tests it; a scan does not scan it and names `not-built`, as it does such a comment.
 - `debar comparison-report --unproved-extra-content` scans it as extra content; one whose size or CRC-32 differ from its header's also names `damaged-structure`.
-- Decoding it never changes the objects of the files the reference decodes; a solid one that continues a stream the reference decoded is not decoded, and names `not-built`.
+- One whose whole dictionary does not fit what remains of `memory.decoder` is not scanned, and the `memory.decoder` limit is named.
+- One decoded past what the file-size limit allows is not scanned, and names `not-built` with that limit.
+- Decoding it never changes the objects of the files the reference decodes, whatever `memory.decoder` holds; a solid one that continues a stream the reference decoded is not decoded, and names `not-built`.
 
 ## A RAR File Of A Method No Extractor Decodes Is Tested And Reported As Not Wholly Scanned
 

@@ -44,9 +44,9 @@ struct Decoders {
 }
 
 impl Decoders {
-    const fn new() -> Self {
+    const fn new(decoded_by: FoundBy) -> Self {
         Self {
-            rar5: ArchiveDecoder::new(),
+            rar5: ArchiveDecoder::new(decoded_by),
             rar3: Rar3ArchiveDecoder::new(),
         }
     }
@@ -85,8 +85,8 @@ impl<'o> Entries<'o> {
             pending: VecDeque::new(),
             tested: None,
             awaiting_a_part: false,
-            by_the_reference: Decoders::new(),
-            beyond_the_reference: Decoders::new(),
+            by_the_reference: Decoders::new(FoundBy::TheReference),
+            beyond_the_reference: Decoders::new(FoundBy::DebarAlone),
             last_decoded_by: None,
         }
     }
@@ -517,7 +517,7 @@ impl<'o> Entries<'o> {
                 checked,
                 context,
             )?,
-            Decoder::Rar5(window) => ArchiveDecoder::new().decoded_comment(
+            Decoder::Rar5(window) => ArchiveDecoder::new(found_by).decoded_comment(
                 &archive,
                 &comment.data,
                 Rar5Compression {
@@ -702,6 +702,7 @@ impl<'o> Entries<'o> {
             return self.decoded_beyond_the_reference(file, compressed_by, context);
         }
         self.last_decoded_by = Some(FoundBy::TheReference);
+        self.beyond_the_reference = Decoders::new(FoundBy::DebarAlone);
         let found_by = self.found_by();
         let archive = self.object.clone();
         let Some(decoded) = self.decoded_by(
@@ -774,6 +775,7 @@ impl<'o> Entries<'o> {
                 context.reached_silently_where_found(FoundBy::DebarAlone, limit);
             }
             context.reached_beyond_the_reference(larger_than_the_room(context));
+            self.not_scanned(NotScanned::Unproved, context);
             return Ok(EntryOutcome::NothingToScan);
         }
         Ok(
@@ -1301,8 +1303,8 @@ mod tests {
             pending: VecDeque::new(),
             tested: None,
             awaiting_a_part: false,
-            by_the_reference: Decoders::new(),
-            beyond_the_reference: Decoders::new(),
+            by_the_reference: Decoders::new(FoundBy::TheReference),
+            beyond_the_reference: Decoders::new(FoundBy::DebarAlone),
             last_decoded_by: None,
         }
     }
