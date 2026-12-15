@@ -495,7 +495,7 @@ impl PpmdModel {
     fn updated<S: Steps>(&mut self, heap: &mut [u8], steps: &mut S) -> Result<(), S::Stop> {
         let found_symbol = u8_at(heap, self.found_state)?;
         if frequency(heap, self.found_state)? < LARGEST_FREQUENCY / 4 {
-            self.suffix_raised(heap, found_symbol)?;
+            self.suffix_raised(heap, found_symbol, steps)?;
         }
         if self.order_fall == 0 {
             let Some(context) = self.successors_created(heap, steps)? else {
@@ -538,7 +538,12 @@ impl PpmdModel {
         self.symbol_added_above(heap, lowest, highest, max_successor, steps)
     }
 
-    fn suffix_raised(&mut self, heap: &mut [u8], found_symbol: u8) -> Result<(), Broken> {
+    fn suffix_raised<S: Steps>(
+        &mut self,
+        heap: &mut [u8],
+        found_symbol: u8,
+        steps: &mut S,
+    ) -> Result<(), S::Stop> {
         let context = suffix(heap, self.min_context)?;
         if context == 0 {
             return Ok(());
@@ -553,7 +558,7 @@ impl PpmdModel {
         }
         let mut state = stats(heap, context)?;
         if u8_at(heap, state)? != found_symbol {
-            state = state_of(heap, context, found_symbol)?;
+            state = state_of(heap, context, found_symbol, steps)?;
             let before = state.wrapping_sub(STATE_BYTES);
             if frequency(heap, state)? >= frequency(heap, before)? {
                 swapped(heap, state, before)?;
@@ -708,7 +713,7 @@ impl PpmdModel {
             let state = if num_stats(heap, context)? == 1 {
                 one_state(context)
             } else {
-                state_of(heap, context, found_symbol)?
+                state_of(heap, context, found_symbol, steps)?
             };
             let its_successor = successor(heap, state)?;
             if its_successor != up_branch {
@@ -723,7 +728,7 @@ impl PpmdModel {
         }
         let new_symbol = u8_at(heap, up_branch)?;
         let next_up = up_branch.wrapping_add(1);
-        let new_frequency = Self::frequency_in_a_new_context(heap, context, new_symbol)?;
+        let new_frequency = Self::frequency_in_a_new_context(heap, context, new_symbol, steps)?;
         while let Some(last) = count.checked_sub(1) {
             steps.take(1)?;
             let Some(created) = self.units.context_unit(heap, steps)? else {
@@ -742,11 +747,16 @@ impl PpmdModel {
         Ok(Some(context))
     }
 
-    fn frequency_in_a_new_context(heap: &[u8], context: u32, symbol: u8) -> Result<u32, Broken> {
+    fn frequency_in_a_new_context<S: Steps>(
+        heap: &[u8],
+        context: u32,
+        symbol: u8,
+        steps: &mut S,
+    ) -> Result<u32, S::Stop> {
         if num_stats(heap, context)? == 1 {
-            return frequency(heap, one_state(context));
+            return Ok(frequency(heap, one_state(context))?);
         }
-        let state = state_of(heap, context, symbol)?;
+        let state = state_of(heap, context, symbol, steps)?;
         let share = frequency(heap, state)?.wrapping_sub(1);
         let rest = summed_frequency(heap, context)?
             .wrapping_sub(num_stats(heap, context)?)
@@ -940,16 +950,22 @@ fn states(heap: &[u8], first_state: u32, count: u32) -> Result<&[u8], Broken> {
         .ok_or(Broken)
 }
 
-fn state_of(heap: &[u8], context: u32, symbol: u8) -> Result<u32, Broken> {
+fn state_of<S: Steps>(
+    heap: &[u8],
+    context: u32,
+    symbol: u8,
+    steps: &mut S,
+) -> Result<u32, S::Stop> {
     let first_state = stats(heap, context)?;
     let count = num_stats(heap, context)?;
-    states(heap, first_state, count)?
+    steps.take(count)?;
+    Ok(states(heap, first_state, count)?
         .as_chunks::<STATE_SIZE>()
         .0
         .iter()
         .position(|state| state.first() == Some(&symbol))
         .ok_or(Broken)
-        .and_then(|index| state_at(first_state, index))
+        .and_then(|index| state_at(first_state, index))?)
 }
 
 fn num_stats(heap: &[u8], context: u32) -> Result<u32, Broken> {
@@ -1012,4 +1028,41 @@ fn swapped(heap: &mut [u8], first: u32, second: u32) -> Result<(), Broken> {
     let second_bytes = state_bytes(heap, second)?;
     set_state_bytes(heap, first, second_bytes)?;
     set_state_bytes(heap, second, first_bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Funded(u32);
+
+    impl Steps for Funded {
+        type Stop = Broken;
+
+        fn take(&mut self, steps: u32) -> Result<(), Broken> {
+            self.0 = self.0.checked_sub(steps).ok_or(Broken)?;
+            Ok(())
+        }
+    }
+
+    fn started_model() -> (PpmdModel, Vec<u8>) {
+        let size = 1 << 20;
+        let mut heap = vec![0u8; 1 << 20];
+        let mut model = PpmdModel::new(size);
+        let Ok(()) = model.started(&mut heap, 6, &mut Funded(u32::MAX)) else {
+            panic!("the model starts");
+        };
+        (model, heap)
+    }
+
+    #[test]
+    fn a_search_for_a_symbol_among_a_contexts_states_is_charged_for_every_state_before_it_starts() {
+        let (model, heap) = started_model();
+        let root = model.min_context;
+        assert_eq!(num_stats(&heap, root), Ok(256));
+        assert_eq!(state_of(&heap, root, 255, &mut Funded(255)), Err(Broken));
+        let mut funded = Funded(256);
+        assert!(state_of(&heap, root, 255, &mut funded).is_ok());
+        assert_eq!(funded.0, 0);
+    }
 }

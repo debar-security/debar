@@ -255,9 +255,13 @@ impl Rar3Decoder {
                     BlockStart::NotHeld(limit) => Ok(TablesRead::ModelNotHeld(limit)),
                 }
             }
-            TableHeader::RepeatAtTheStart => Ok(TablesRead::Failed),
+            TableHeader::RepeatAtTheStart => {
+                self.ppmd_block = false;
+                Ok(TablesRead::Failed)
+            }
             TableHeader::ReadPastTheData => {
                 self.tables_in_force = true;
+                self.ppmd_block = false;
                 Ok(TablesRead::Failed)
             }
         }

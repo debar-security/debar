@@ -542,6 +542,35 @@ fn a_file_moves_from_lz_to_ppmd_and_back_to_lz_and_ppmd_sets_its_own_escape_byte
 }
 
 #[test]
+fn lz_tables_that_run_past_the_data_after_ppmd_end_the_file_and_the_next_solid_file_continues_in_lz()
+ {
+    let mut encoder = PpmdEncoder::new();
+    let mut symbols = encoder.text(b"in PPMd");
+    symbols.extend(encoder.back_to_lz());
+    let ppmd = encoder.block(PpmdHeader::reset(5, 0), &symbols);
+    let mut lz = literals(b"first in LZ, ");
+    lz.push(Token::NewTablesNext);
+    let mut stream = Stream::new();
+    stream.block(&Block::of(lz));
+    stream.table_header_bytes(&ppmd);
+    let mut other_tables = Stream::new();
+    other_tables.block(&Block::of(literals(b"tables cut short")));
+    stream.table_header_bytes(&other_tables.take_bytes()[..6]);
+    let first_packed = stream.take_bytes();
+    let mut second_tokens = literals(b"the solid file after it");
+    second_tokens.push(Token::EndOfFile { new_tables: false });
+    stream.tokens(&second_tokens);
+    let first = b"first in LZ, in PPMd".to_vec();
+    let second = b"the solid file after it".to_vec();
+    let walked = walked(archive(&[
+        packed("a.txt", &first, first_packed).declaring(100),
+        packed("b.txt", &second, stream.take_bytes()).solid(),
+    ]));
+    assert_eq!(walked.parts, [first, second]);
+    assert_eq!(walked.reached, [Limit::DamagedStructure]);
+}
+
+#[test]
 fn the_ppmd_model_carries_to_the_next_file_whether_it_is_solid_or_not() {
     let mut encoder = PpmdEncoder::new();
     let first = text(20, "the first file");
@@ -611,6 +640,33 @@ fn a_ppmd_model_that_does_not_fit_the_decoder_memory_names_it_for_each_file_that
     );
     assert_eq!(walked.parts, [restarted]);
     assert_eq!(walked.reached, [Limit::LargestDecoderHistory; 2]);
+}
+
+#[test]
+fn a_solid_window_that_grows_beside_a_ppmd_model_needs_the_model_and_both_windows_within_the_decoder_memory()
+ {
+    let mut encoder = PpmdEncoder::new();
+    let first = text(10, "a model of 64 megabytes in a window of two");
+    let second = text(10, "a solid file whose window grows to four");
+    let mut symbols = encoder.text(&first);
+    symbols.extend(encoder.end_of_file());
+    let first_packed = encoder.block(PpmdHeader::reset(6, 63), &symbols);
+    let mut symbols = encoder.text(&second);
+    symbols.extend(encoder.end_of_file());
+    let second_packed = encoder.block(PpmdHeader::continuing(), &symbols);
+    let growing = archive(&[
+        packed("a.txt", &first, first_packed).with_a_rar4_window_of(5),
+        packed("b.txt", &second, second_packed)
+            .with_a_rar4_window_of(6)
+            .solid(),
+    ]);
+    let mebibytes = 1024 * 1024;
+    let short = walked_within(growing.clone(), 69 * mebibytes);
+    assert_eq!(short.parts, std::slice::from_ref(&first));
+    assert_eq!(short.reached, [Limit::LargestDecoderHistory]);
+    let enough = walked_within(growing, 71 * mebibytes);
+    assert_eq!(enough.parts, [first, second]);
+    assert!(enough.reached.is_empty(), "{:?}", enough.reached);
 }
 
 #[test]
