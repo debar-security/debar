@@ -186,7 +186,7 @@ impl Image {
     }
 
     #[must_use]
-    pub fn place(&self) -> &MappingPlace {
+    pub(crate) fn place(&self) -> &MappingPlace {
         &self.shared.place
     }
 

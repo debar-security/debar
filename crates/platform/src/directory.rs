@@ -1,5 +1,4 @@
 use std::ffi::{OsStr, OsString};
-use std::fmt;
 use std::fs::{File, Metadata, OpenOptions, ReadDir};
 use std::io;
 use std::os::fd::{AsRawFd as _, OwnedFd};
@@ -15,9 +14,26 @@ pub struct Directory {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
-    pub name: OsString,
-    pub kind: EntryKind,
-    pub identity: FileIdentity,
+    name: OsString,
+    kind: EntryKind,
+    identity: FileIdentity,
+}
+
+impl Entry {
+    #[must_use]
+    pub fn name(&self) -> &OsStr {
+        &self.name
+    }
+
+    #[must_use]
+    pub const fn kind(&self) -> EntryKind {
+        self.kind
+    }
+
+    #[must_use]
+    pub const fn identity(&self) -> FileIdentity {
+        self.identity
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,42 +45,10 @@ pub enum EntryKind {
 }
 
 #[derive(Debug)]
-pub enum OpenFileError {
+pub enum OpenEntryError {
     Unopenable(io::Error),
     NotARegularFile { kind: EntryKind },
-}
-
-impl fmt::Display for OpenFileError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Unopenable(reason) => write!(formatter, "cannot open it: {reason}"),
-            Self::NotARegularFile { kind } => write!(
-                formatter,
-                "it is not a regular file but {}, so it is not opened for reading",
-                kind.described()
-            ),
-        }
-    }
-}
-
-impl std::error::Error for OpenFileError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Unopenable(reason) => Some(reason),
-            Self::NotARegularFile { .. } => None,
-        }
-    }
-}
-
-impl EntryKind {
-    const fn described(self) -> &'static str {
-        match self {
-            Self::File => "a regular file",
-            Self::Directory => "a directory",
-            Self::Link => "a link",
-            Self::Other => "a device, a pipe or a socket",
-        }
-    }
+    NotTheEntryListed,
 }
 
 pub struct Entries<'directory> {
@@ -92,25 +76,35 @@ impl Directory {
         })
     }
 
-    pub fn open_directory(&self, name: &OsStr) -> io::Result<Self> {
-        let descriptor = self.descriptor.open_child_directory(name)?;
+    pub fn open_directory(&self, listed: &Entry) -> Result<Self, OpenEntryError> {
+        let descriptor = self
+            .descriptor
+            .open_child_directory(&listed.name)
+            .map_err(OpenEntryError::Unopenable)?;
+        let metadata = descriptor.metadata().map_err(OpenEntryError::Unopenable)?;
+        if FileIdentity::of(&metadata) != listed.identity {
+            return Err(OpenEntryError::NotTheEntryListed);
+        }
         Ok(Self { descriptor })
     }
 
-    pub fn open_file(&self, name: &OsStr) -> Result<OwnedFd, OpenFileError> {
+    pub fn open_file(&self, listed: &Entry) -> Result<OwnedFd, OpenEntryError> {
         let place = self
             .descriptor
-            .open_child_node(name)
-            .map_err(OpenFileError::Unopenable)?;
-        let metadata = place.metadata().map_err(OpenFileError::Unopenable)?;
+            .open_child_node(&listed.name)
+            .map_err(OpenEntryError::Unopenable)?;
+        let metadata = place.metadata().map_err(OpenEntryError::Unopenable)?;
+        if FileIdentity::of(&metadata) != listed.identity {
+            return Err(OpenEntryError::NotTheEntryListed);
+        }
         if !metadata.is_file() {
-            return Err(OpenFileError::NotARegularFile {
+            return Err(OpenEntryError::NotARegularFile {
                 kind: kind_of(&metadata),
             });
         }
         reopened_for_reading(&place)
             .map(OwnedFd::from)
-            .map_err(OpenFileError::Unopenable)
+            .map_err(OpenEntryError::Unopenable)
     }
 
     fn entry_named(&self, name: OsString) -> io::Result<Entry> {

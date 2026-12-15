@@ -7,10 +7,9 @@ use std::sync::{Mutex, PoisonError};
 
 use debar_image::Image;
 use debar_platform::input::{InputError, ScannedFile};
-use debar_platform::process::ConfinementInForce;
 use debar_platform::spill::Shortage;
-use debar_platform::threads::{Continue, ThreadCount, ThreadsError, each_as_it_finishes};
-use debar_platform::walk::{SkipReason, WalkFailure, Walked, walk};
+use debar_platform::threads::{self, ThreadCount, each_as_it_finishes};
+use debar_platform::walk::{WalkFailure, Walked, walk};
 use debar_scan::{
     Completion, LayerId, Limit, OmittedContent, ScanFailure, ScanReport, ScanSettings, StopReason,
     StoreFault, SwitchedOff, Unobserved, Verdict, scan, scan_unless_stopped,
@@ -19,8 +18,10 @@ use serde_json::{Map, Value, json};
 
 use crate::admission::Admission;
 use crate::comparison_report::{limit_name, lowercase_hex};
+use crate::confinement::ConfinementInForce;
 use crate::scan_stop::{ScanStop, StopReason as LibraryStopReason, stop_that_ended_the_read};
 use crate::settings_table::{Setting, SettingId, settings_table};
+use crate::walking::{Continue, SkipReason, ThreadsError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Outcome {
@@ -355,22 +356,27 @@ pub(crate) fn scan_paths<Finished: Send>(
                     }
                     scanned
                 }
-                Walked::Skipped { path, reason } => {
-                    not_scanned(FileResult::Skipped { path, reason })
-                }
+                Walked::Skipped { path, reason } => not_scanned(FileResult::Skipped {
+                    path,
+                    reason: SkipReason::from_the_walk(reason),
+                }),
                 Walked::Unwalked(unwalked) => {
                     not_scanned(unwalked_result(unwalked.path, &unwalked.failure))
                 }
             })
         },
-        |result| result.map_or(Continue::Next, &mut finished),
+        |result| {
+            result.map_or(threads::Continue::Next, |result| {
+                finished(result).for_the_walk()
+            })
+        },
         |result| {
             if let Some(result) = result {
                 finished_after_the_stop(result);
             }
         },
     )
-    .map_err(PathsScanError::ThreadsFailed)?;
+    .map_err(|error| PathsScanError::ThreadsFailed(ThreadsError::from_the_gate(error)))?;
     match stop_requested() {
         Some(reason)
             if !walk_ended.load(Ordering::Acquire)

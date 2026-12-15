@@ -274,7 +274,7 @@ fn provenance() -> Provenance {
         image: String::new(),
         image_from_a_shared_folder: false,
         settings: String::new(),
-        confinement: debar_platform::process::ConfinementInForce::Unconfined,
+        confinement: debar::confinement::ConfinementInForce::Unconfined,
         newer_image_refused: None,
     }
 }

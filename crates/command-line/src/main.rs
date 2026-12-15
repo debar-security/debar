@@ -13,13 +13,14 @@ use debar::confinement::{
     Confinement, InheritedDescriptors, MissingFilter, ScannerReach,
     close_the_inherited_descriptors, confine_this_scanner,
 };
+use debar::for_the_debar_program::run_measuring_tool;
 use debar::update::{
     CompileConfinement, DatabaseRecord, MirrorWait, Publication, SignedTime, UnaccountedImage,
-    UpdateError, UpdateOutcome, update_from_folder, update_from_mirrors,
+    UpdateOutcome, update_from_folder, update_from_mirrors,
 };
 use debar::{
     Continue, EffectiveSettings, FileResult, GivenSettings, Image, Listing, Outcome, OutputFormat,
-    Provenance, Scanner, json_line, run_measuring_tool, settings_listing, terminal_safe, text_line,
+    Provenance, Scanner, json_line, settings_listing, terminal_safe, text_line,
 };
 use scan_exit_codes::{ScanEnd, scan_exit_code};
 
@@ -321,13 +322,13 @@ fn confine_the_scan(
         }
     };
     let reach = ScannerReach {
-        image_place: scanner.image().place(),
+        image: scanner.image(),
         private_spill_directory: private_spill_directory.as_ref(),
         named: paths,
         inherited,
         confinement_required,
     };
-    if let InheritedDescriptors::LeftOpen { reason } = inherited {
+    if let Some(reason) = inherited.left_open_because() {
         say(reason);
     }
     match confine_this_scanner(&reach) {
@@ -460,10 +461,10 @@ fn update_command(options: &[OsString]) -> ExitCode {
                 | UpdateOutcome::NothingNew { .. } => ExitCode::SUCCESS,
             }
         }
-        Err(UpdateError::NoMirrors) => {
+        Err(error) if error.names_no_mirror_to_update_from() => {
             eprintln!(
                 "debar: {}\n{UPDATE_USAGE}",
-                terminal_safe(&UpdateError::NoMirrors.to_string())
+                terminal_safe(&error.to_string())
             );
             ExitCode::from(SETTINGS_REFUSED)
         }

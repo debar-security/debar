@@ -3,6 +3,7 @@
 use std::ffi::OsStr;
 use std::fs::File;
 use std::os::fd::OwnedFd;
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -17,7 +18,7 @@ use acceptance::{
     CompiledImage, Failure, Outcome, compile, release_binaries, scratch_directory, workspace_root,
     write_file,
 };
-use debar::directory::{Directory, EntryKind, FileIdentity, OpenFileError};
+use debar::directory::{Directory, EntryKind, FileIdentity, OpenEntryError};
 use debar::{
     Amount, Bound, Continue, EffectiveSettings, FileResult, GivenSettings, Image, Kind,
     PathsScanError, PerRequest, PerScanRefusal, PerScanSettings, Provenance, ScanStop, Scanner,
@@ -192,6 +193,64 @@ fn paths_handed_to_the_library_get_the_records_debar_scan_writes_for_them() -> C
             .iter()
             .any(|written| written["skipped"]["reason"] == "link"),
         "{REQUIREMENT}: {by_the_library:?}"
+    );
+    nothing_a_link_met_in_a_walk_points_to_is_read(&per_scan, &files, REQUIREMENT)
+}
+
+const NOT_WAITING: i32 = 0o4000;
+
+fn nothing_a_link_met_in_a_walk_points_to_is_read(
+    per_scan: &PerScanSettings<'_>,
+    files: &Path,
+    requirement: &str,
+) -> Checked<()> {
+    let pointed_to = files.join("pointed-to");
+    std::fs::create_dir(&pointed_to)?;
+    write_file(&pointed_to.join("detected"), DETECTED)?;
+    let pipe = pointed_to.join("pipe");
+    run(Command::new("mkfifo").arg(&pipe))?;
+    let mut pipe_held_here = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(NOT_WAITING)
+        .open(&pipe)?;
+    std::io::Write::write_all(&mut pipe_held_here, DETECTED)?;
+
+    let links = files.join("links");
+    std::fs::create_dir(&links)?;
+    for (link, target) in [
+        ("to-a-pipe", pipe),
+        ("to-a-file", pointed_to.join("detected")),
+        ("to-a-directory", pointed_to),
+    ] {
+        std::os::unix::fs::symlink(target, links.join(link))?;
+    }
+    let records = results_of_paths(per_scan, vec![links])?
+        .iter()
+        .map(record)
+        .collect::<Checked<Vec<Json>>>()?;
+    assert_eq!(records.len(), 3, "{requirement}: {records:?}");
+    assert!(
+        records
+            .iter()
+            .all(|written| written.pointer("/skipped/reason") == Some(&Json::from("link"))),
+        "{requirement}: a link met in a walk got a record other than skipped: {records:?}"
+    );
+
+    let mut left_in_the_pipe: Vec<u8> = Vec::new();
+    let mut piece = [0_u8; 64];
+    loop {
+        match std::io::Read::read(&mut pipe_held_here, &mut piece) {
+            Ok(0) => break,
+            Ok(read) => left_in_the_pipe.extend(piece.iter().take(read)),
+            Err(empty) if empty.kind() == std::io::ErrorKind::WouldBlock => break,
+            Err(failed) => return Err(failed.into()),
+        }
+    }
+    assert_eq!(
+        left_in_the_pipe.as_slice(),
+        DETECTED,
+        "{requirement}: the walk read from a pipe a link met in it points to"
     );
     Ok(())
 }
@@ -1583,12 +1642,12 @@ fn a_program_walks_a_directory_through_the_librarys_directory_gate_without_follo
     let directory = Directory::open(&walked)?;
     let mut entries = directory
         .entries()?
-        .map(|entry| entry.map(|entry| (entry.name.to_string_lossy().into_owned(), entry)))
+        .map(|entry| entry.map(|entry| (entry.name().to_string_lossy().into_owned(), entry)))
         .collect::<Result<Vec<_>, _>>()?;
     entries.sort_by(|one, other| one.0.cmp(&other.0));
     let kinds: Vec<(&str, EntryKind)> = entries
         .iter()
-        .map(|(name, entry)| (name.as_str(), entry.kind))
+        .map(|(name, entry)| (name.as_str(), entry.kind()))
         .collect();
     assert_eq!(
         kinds,
@@ -1600,7 +1659,7 @@ fn a_program_walks_a_directory_through_the_librarys_directory_gate_without_follo
         ],
         "{REQUIREMENT}"
     );
-    let identities: Vec<FileIdentity> = entries.iter().map(|(_, entry)| entry.identity).collect();
+    let identities: Vec<FileIdentity> = entries.iter().map(|(_, entry)| entry.identity()).collect();
     assert!(
         identities
             .iter()
@@ -1611,19 +1670,30 @@ fn a_program_walks_a_directory_through_the_librarys_directory_gate_without_follo
                 .any(|other| other == identity)),
         "{REQUIREMENT}: each entry has its own identity: {identities:?}"
     );
+    let listed = |name: &str| {
+        entries
+            .iter()
+            .find(|(listed_name, _)| listed_name == name)
+            .map(|(_, entry)| entry)
+            .ok_or_else(|| Failure(format!("{REQUIREMENT}: {name} was not listed")))
+    };
+    let file_link = directory.open_file(listed("file-link")?);
     assert!(
-        directory.open_file(OsStr::new("file-link")).is_err(),
-        "{REQUIREMENT}: a link to a file was opened"
+        matches!(
+            file_link,
+            Err(OpenEntryError::NotARegularFile {
+                kind: EntryKind::Link
+            })
+        ),
+        "{REQUIREMENT}: a link to a file was opened: {file_link:?}"
     );
     assert!(
-        directory
-            .open_directory(OsStr::new("directory-link"))
-            .is_err(),
+        directory.open_directory(listed("directory-link")?).is_err(),
         "{REQUIREMENT}: a link to a directory was opened"
     );
     assert!(
         directory
-            .open_directory(OsStr::new("inner"))?
+            .open_directory(listed("inner")?)?
             .entries()?
             .next()
             .is_none(),
@@ -1634,7 +1704,7 @@ fn a_program_walks_a_directory_through_the_librarys_directory_gate_without_follo
     let scanner = Scanner::new(&opened_image, settings(&[])?)?;
     let per_scan = scanner.per_scan_settings(&[])?;
     let through_the_gate = record(&per_scan.scan_opened_file(
-        directory.open_file(OsStr::new("detected"))?,
+        directory.open_file(listed("detected")?)?,
         PathBuf::from("detected"),
     ))?;
     let handed_in = record(
@@ -1642,45 +1712,61 @@ fn a_program_walks_a_directory_through_the_librarys_directory_gate_without_follo
     )?;
     assert_eq!(through_the_gate["verdict"], "detected", "{REQUIREMENT}");
     assert_eq!(through_the_gate, handed_in, "{REQUIREMENT}");
-    refuses_what_stands_in_for_a_listed_file(REQUIREMENT)?;
+    refuses_what_stands_in_for_a_listed_entry(REQUIREMENT)?;
     Ok(())
 }
 
-fn refuses_what_stands_in_for_a_listed_file(requirement: &str) -> Checked<()> {
+fn refuses_what_stands_in_for_a_listed_entry(requirement: &str) -> Checked<()> {
     let swapped = std::env::temp_dir().join(format!("debar-gate-swap-{}", std::process::id()));
     if swapped.exists() {
         std::fs::remove_dir_all(&swapped)?;
     }
     std::fs::create_dir(&swapped)?;
-    for name in ["becomes-a-pipe", "becomes-a-device"] {
+    let files_swapped = ["becomes-a-pipe", "becomes-a-device", "becomes-another-file"];
+    for name in files_swapped {
         write_file(&swapped.join(name), DETECTED)?;
     }
+    std::fs::create_dir(swapped.join("becomes-another-directory"))?;
+    std::fs::create_dir(swapped.join("another-directory"))?;
     let directory = Directory::open(&swapped)?;
-    let listed = directory
-        .entries()?
-        .map(|entry| entry.map(|entry| entry.kind))
-        .collect::<Result<Vec<_>, _>>()?;
-    assert_eq!(listed, vec![EntryKind::File; 2], "{requirement}");
+    let listed = directory.entries()?.collect::<Result<Vec<_>, _>>()?;
+    let entry = |name: &str| {
+        listed
+            .iter()
+            .find(|entry| entry.name() == OsStr::new(name))
+            .ok_or_else(|| Failure(format!("{requirement}: {name} was not listed")))
+    };
+    for name in files_swapped {
+        assert_eq!(entry(name)?.kind(), EntryKind::File, "{requirement}");
+    }
 
-    std::fs::remove_file(swapped.join("becomes-a-pipe"))?;
-    run(Command::new("mkfifo").arg(swapped.join("becomes-a-pipe")))?;
-    std::fs::remove_file(swapped.join("becomes-a-device"))?;
+    let replacement = swapped.join("replacement");
+    run(Command::new("mkfifo").arg(&replacement))?;
+    std::fs::rename(&replacement, swapped.join("becomes-a-pipe"))?;
     run(Command::new("mknod")
-        .arg(swapped.join("becomes-a-device"))
+        .arg(&replacement)
         .args(["c", "1", "3"]))?;
+    std::fs::rename(&replacement, swapped.join("becomes-a-device"))?;
+    write_file(&replacement, OTHER)?;
+    std::fs::rename(&replacement, swapped.join("becomes-another-file"))?;
+    std::fs::remove_dir(swapped.join("becomes-another-directory"))?;
+    std::fs::rename(
+        swapped.join("another-directory"),
+        swapped.join("becomes-another-directory"),
+    )?;
 
-    for name in ["becomes-a-pipe", "becomes-a-device"] {
-        let refused = directory.open_file(OsStr::new(name));
+    for name in files_swapped {
+        let refused = directory.open_file(entry(name)?);
         assert!(
-            matches!(
-                refused,
-                Err(OpenFileError::NotARegularFile {
-                    kind: EntryKind::Other
-                })
-            ),
-            "{requirement}: {name} was opened for reading: {refused:?}"
+            matches!(refused, Err(OpenEntryError::NotTheEntryListed)),
+            "{requirement}: {name} was opened though it is not the entry listed: {refused:?}"
         );
     }
+    let refused = directory.open_directory(entry("becomes-another-directory")?);
+    assert!(
+        matches!(refused, Err(OpenEntryError::NotTheEntryListed)),
+        "{requirement}: a directory put in place of the one listed was opened"
+    );
     std::fs::remove_dir_all(&swapped)?;
     Ok(())
 }

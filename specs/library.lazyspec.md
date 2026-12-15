@@ -68,9 +68,9 @@ What a program linking the `debar` crate observes: a `Scanner` over an image and
 
 ## A Program Walks A Directory Through The Library's Directory Gate Without Following A Link
 
-- Through `debar::directory`, a program opens a directory, lists each entry with its kind and file identity, and opens an entry relative to that directory.
+- Through `debar::directory`, a program opens a directory, lists each entry with its kind and file identity, and opens a listed entry relative to that directory.
 - An entry that is a link is listed as a link, and opening it as a file or as a directory is refused.
-- An entry that is not a regular file when it is opened, whatever it was listed as, is refused without being opened for reading.
+- A listed entry is opened only while what has its name has the file identity it was listed with; a file, directory, pipe or device put in its place since is refused without being opened for reading.
 - A file opened through the gate gets the result its path gets when handed in opened.
 
 ## Every debar Command Is Built On The Library Alone

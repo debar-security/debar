@@ -2,6 +2,8 @@
 
 mod admission;
 mod comparison_report;
+pub mod confinement;
+pub mod directory;
 mod effective_settings;
 mod file_results;
 mod held_image;
@@ -16,46 +18,50 @@ mod setting_values;
 mod settings_listing;
 mod settings_table;
 pub mod update;
+mod walking;
 
 pub mod command_line {
-    pub use debar_platform::command_line::{arguments, environment_variables};
+    use std::ffi::OsString;
+
+    #[must_use]
+    pub fn arguments() -> Vec<OsString> {
+        debar_platform::command_line::arguments()
+    }
+
+    #[must_use]
+    pub fn environment_variables() -> Vec<(OsString, OsString)> {
+        debar_platform::command_line::environment_variables()
+    }
 }
 
-pub mod confinement {
-    pub use debar_platform::process::{
-        Confinement, InheritedDescriptors, MissingFilter, OnlyTheStandardStreams, ProcessError,
-        ScannerReach, close_the_inherited_descriptors, confine_this_scanner,
-    };
-    pub use debar_platform::spill::{PrivateSpillDirectory, SpillSetupError};
-}
-
-pub mod directory {
-    pub use debar_platform::directory::{Directory, Entries, Entry, EntryKind, OpenFileError};
-    pub use debar_platform::filesystem::FileIdentity;
-}
-
-pub use debar_platform::threads::{Continue, ThreadsError};
-pub use debar_platform::walk::SkipReason;
 pub use effective_settings::{
     EffectiveSetting, EffectiveSettings, GivenSettings, PerScanRefusal, SettingsError,
-    SettingsWarning, Source, SpillDirectoryShortOfSpace, SpillSpaceWritten,
+    SettingsWarning, Source, SpillDirectoryShortOfSpace, SpillSpaceShortfall, SpillSpaceWritten,
+    StepsNeeded, UnreadableSettingsFile,
 };
 pub use file_results::{
     Content, FileErrorKind, FileResult, FileVerdict, NotScanned, NotScannedCause, ObjectInTheScan,
     Outcome, PathsScanError, Provenance, WhatWasNotScanned, json_line, terminal_safe, text_line,
 };
 pub use image_handle::{Image, ImageCheck, ImageError};
-pub use measuring_tools::run_measuring_tool;
 pub use scan_stop::{ScanStop, StopReason};
 pub use scanner::{PerScanSettings, Scanner};
 pub use setting_values::{
-    Amount, Kind, Level, OutputFormat, SpillMode, Threads, Value, ValueNotTaken, WrittenValue,
+    Amount, Kind, Level, OutputFormat, SecondsSinceTheEpoch, SpillMode, SpillSpace, Threads,
+    ValidityMoment, Value, ValueNotTaken, WebAddress, WrittenValue,
 };
 pub use settings_listing::{Listing, settings_listing};
 pub use settings_table::{
     Applies, Bound, DEFAULT_IMAGE_COPY_DIRECTORY, PerRequest, Scope, Setting, SettingId,
     settings_table,
 };
+
+pub use walking::{Continue, SkipReason, ThreadsError};
+
+#[doc(hidden)]
+pub mod for_the_debar_program {
+    pub use crate::measuring_tools::run_measuring_tool;
+}
 
 #[doc(hidden)]
 pub mod for_the_crates_own_tests {
