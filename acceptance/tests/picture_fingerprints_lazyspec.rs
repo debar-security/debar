@@ -8,6 +8,8 @@
     clippy::cast_sign_loss
 )]
 
+#[path = "builders/jpegs.rs"]
+mod jpegs;
 #[path = "builders/pictures.rs"]
 mod pictures;
 
@@ -20,13 +22,17 @@ use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, instructions_to_measure_scan,
     release_binaries, run, scratch_directory, write_file,
 };
+use jpegs::{
+    Expected, JPEG_REFERENCE, STUDY_JPEG, STUDY_JPEG_FINGERPRINT, jpeg_declaring_a_large_picture,
+    jpeg_expected_fingerprints, jpeg_fixture, jpeg_fixtures, jpeg_of_empty_scans,
+    jpeg_of_progressive_scans, jpeg_restarting_after_every_block,
+};
 use pictures::{
     REFERENCE, Rows, STUDY_GIF, STUDY_GIF_FINGERPRINT, STUDY_PNG, STUDY_PNG_FINGERPRINT, bmp_marks,
     damaged_png_just_under_the_reference_bound, expected_fingerprints,
-    gif_after_comment_sub_blocks, gif_marked, gif_of_clear_codes_in_one_byte_sub_blocks,
-    jpeg_marks, other_png, png, png_after_empty_chunks, png_after_text_chunks,
-    png_beyond_the_reference_bound, sha256_hex, study_fixture, study_fixtures, tiff_marks,
-    with_bytes_appended,
+    gif_after_comment_sub_blocks, gif_marked, gif_of_clear_codes_in_one_byte_sub_blocks, other_png,
+    png, png_after_empty_chunks, png_after_text_chunks, png_beyond_the_reference_bound, sha256_hex,
+    study_fixture, study_fixtures, tiff_marks, with_bytes_appended,
 };
 use serde_json::{Value, json};
 
@@ -44,7 +50,11 @@ const INSTRUCTIONS_A_UNIT_STANDS_FOR: u64 = 35;
 const SECOND_FRAME_FINGERPRINT: &str = "d5de40dd40d544dd";
 
 fn fingerprint_signatures(target: u32) -> String {
-    expected_fingerprints()
+    let mut fingerprints = expected_fingerprints();
+    fingerprints.extend(jpeg_expected_fingerprints());
+    fingerprints.sort();
+    fingerprints.dedup();
+    fingerprints
         .iter()
         .fold(String::new(), |mut signatures, fingerprint| {
             writeln!(
@@ -139,10 +149,22 @@ fn a_pictures_fingerprint_is_matched_by_the_signatures_that_test_it() {
         [signature_for(STUDY_GIF_FINGERPRINT)],
         "{REQUIREMENT}"
     );
+    let study_jpeg = jpeg_fixture(STUDY_JPEG);
+    assert_eq!(
+        detected(&study_jpeg),
+        [signature_for(STUDY_JPEG_FINGERPRINT)],
+        "{REQUIREMENT}"
+    );
     let archive = zip_archive(&[Member::stored("picture.png", &study_png)]);
     assert_eq!(
         detected(&archive),
         [signature_for(STUDY_PNG_FINGERPRINT)],
+        "{REQUIREMENT}"
+    );
+    let archive = zip_archive(&[Member::stored("picture.jpg", &study_jpeg)]);
+    assert_eq!(
+        detected(&archive),
+        [signature_for(STUDY_JPEG_FINGERPRINT)],
         "{REQUIREMENT}"
     );
     assert_eq!(
@@ -193,6 +215,33 @@ fn every_picture_the_reference_fingerprints_is_fingerprinted_at_the_default_sett
             );
         }
     }
+    let jpegs = jpeg_fixtures();
+    assert_eq!(jpegs.len(), JPEG_REFERENCE.len(), "{REQUIREMENT}");
+    for (name, sha256, expected) in JPEG_REFERENCE {
+        let file = &jpegs[name];
+        assert_eq!(
+            sha256_hex(file),
+            sha256,
+            "{REQUIREMENT}: {name} is not the one the reference was measured on"
+        );
+        let found = detected_in(&directory, &compiled.image, file);
+        match expected {
+            Expected::Fingerprint(fingerprint) => assert_eq!(
+                found,
+                [signature_for(&format!("{fingerprint:016x}"))],
+                "{REQUIREMENT}: {name}"
+            ),
+            Expected::NoFingerprint(cause) => {
+                assert_eq!(found, Vec::<String>::new(), "{REQUIREMENT}: {name}");
+                let record = native(&compiled.image, &directory, file, &[]);
+                assert_eq!(
+                    not_scanned(&record),
+                    [picture_finding(cause)],
+                    "{REQUIREMENT}: {name}: {record}"
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -237,6 +286,15 @@ fn a_pictures_fingerprint_is_the_same_on_every_platform() {
             "{REQUIREMENT}: {name} on {architecture}"
         );
     }
+    for (name, _, expected) in JPEG_REFERENCE {
+        if let Expected::Fingerprint(fingerprint) = expected {
+            assert_eq!(
+                detected_in(&directory, &compiled.image, &jpeg_fixture(name)),
+                [signature_for(&format!("{fingerprint:016x}"))],
+                "{REQUIREMENT}: {name} on {architecture}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -275,6 +333,38 @@ fn a_damaged_picture_gives_the_fingerprint_of_what_decodes_or_none() {
             "{REQUIREMENT}: {name}: {record}"
         );
     }
+    for (name, expected) in [
+        ("jpeg-truncated-half-1000x700.jpg", Some("d5f3aaa255b5aa80")),
+        ("jpeg-no-eoi-1000x700.jpg", Some("abd1b7a28531c5d4")),
+        ("jpeg-corrupt-scan-1000x700.jpg", Some("f1f3d7a2a2b15580")),
+        ("jpeg-headers-only-1000x700.jpg", Some("8000000000000000")),
+        (
+            "jpeg-progressive-truncated-1000x700.jpg",
+            Some("abd1b7a28531c5d4"),
+        ),
+        (
+            "jpeg-progressive-100-scans-64x64.jpg",
+            Some("a10b182356bed73b"),
+        ),
+        ("jpeg-progressive-101-scans-64x64.jpg", None),
+        ("jpeg-no-frame.jpg", None),
+        ("jpeg-luma-upsampled-h2v2-96x64.jpg", None),
+        ("jpeg-progressive-luma-upsampled-h2v2-96x64.jpg", None),
+    ] {
+        let picture = jpeg_fixture(name);
+        let found = detected_in(&directory, &compiled.image, &picture);
+        let Some(fingerprint) = expected else {
+            assert_eq!(found, Vec::<String>::new(), "{REQUIREMENT}: {name}");
+            let record = native(&compiled.image, &directory, &picture, &[]);
+            assert_eq!(
+                not_scanned(&record),
+                [picture_finding("damage")],
+                "{REQUIREMENT}: {name}: {record}"
+            );
+            continue;
+        };
+        assert_eq!(found, [signature_for(fingerprint)], "{REQUIREMENT}: {name}");
+    }
 }
 
 #[test]
@@ -298,7 +388,26 @@ fn a_picture_debar_does_not_fingerprint_leaves_its_file_not_wholly_scanned() {
             png_beyond_the_reference_bound(),
             "unsupported",
         ),
-        ("jpeg", jpeg_marks(), "not-built"),
+        (
+            "jpeg without a frame",
+            jpeg_fixture("jpeg-no-frame.jpg"),
+            "damage",
+        ),
+        (
+            "12-bit jpeg",
+            jpeg_fixture("jpeg-12bit-96x64.jpg"),
+            "unsupported",
+        ),
+        (
+            "arithmetic-coded jpeg",
+            jpeg_fixture("jpeg-arithmetic-96x64.jpg"),
+            "unsupported",
+        ),
+        (
+            "lossless jpeg",
+            jpeg_fixture("jpeg-lossless-96x64.jpg"),
+            "unsupported",
+        ),
         ("tiff", tiff_marks(), "not-built"),
         ("bmp", bmp_marks(), "not-built"),
     ] {
@@ -497,6 +606,20 @@ fn decoding_a_picture_never_costs_more_than_it_is_charged() {
         ),
         ("png after empty chunks", png_after_empty_chunks(100_000)),
         ("png after text chunks", png_after_text_chunks(100_000)),
+        ("study jpeg", jpeg_fixture(STUDY_JPEG)),
+        (
+            "jpeg declaring a large picture",
+            jpeg_declaring_a_large_picture(),
+        ),
+        (
+            "jpeg of 100 progressive scans",
+            jpeg_of_progressive_scans(100),
+        ),
+        ("jpeg of many empty scans", jpeg_of_empty_scans(100_000)),
+        (
+            "jpeg restarting after every block",
+            jpeg_restarting_after_every_block(),
+        ),
     ] {
         let input = directory.join("cost-input");
         write_file(&input, &file).unwrap();

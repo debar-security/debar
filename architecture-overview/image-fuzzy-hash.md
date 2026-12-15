@@ -1,10 +1,10 @@
 # Image fuzzy hash
 
-How Debar computes the fact that image fuzzy hash subsignatures test (issue #325, roadmap piece 6). PNG and GIF are built; JPEG, TIFF and BMP are not yet. What it promises is written as requirements in `specs/picture-fingerprints.lazyspec.md` by the slices that build it (below). This file says only what Debar does and why; the evidence for what the signatures observe is in the study folder (Constitution §4, §5).
+How Debar computes the fact that image fuzzy hash subsignatures test (issue #325, roadmap piece 6). PNG, GIF and JPEG are built; TIFF and BMP are not yet. What it promises is written as requirements in `specs/picture-fingerprints.lazyspec.md` by the slices that build it (below). This file says only what Debar does and why; the evidence for what the signatures observe is in the study folder (Constitution §4, §5).
 
 ## What exists, and what is missing
 
-The signature-format part already compiles every image fuzzy hash subsignature into the image (a sorted table per signature group), and matching already counts one, once per report window, when the scan hands it an object's hash (`debar-matching`, `PatternRequest::image_fuzzy_hash`). The scan core hands it the fingerprint of every PNG and GIF a loaded signature could test, and names every JPEG, TIFF and BMP it could test as not scanned with cause `not-built` (`docs/not-scanned.md`, "JPEG, TIFF and BMP picture fingerprints").
+The signature-format part already compiles every image fuzzy hash subsignature into the image (a sorted table per signature group), and matching already counts one, once per report window, when the scan hands it an object's hash (`debar-matching`, `PatternRequest::image_fuzzy_hash`). The scan core hands it the fingerprint of every PNG, GIF and JPEG a loaded signature could test, and names every TIFF and BMP it could test as not scanned with cause `not-built` (`docs/not-scanned.md`, "TIFF and BMP picture fingerprints").
 
 The pinned databases hold 109 such signatures, each a single subsignature with the expression `0`, half with the any-kind target and half with the graphics target. Their names point at lure images inside Office documents, so the images that matter arrive mostly as members of archives and documents, not as files on their own.
 
@@ -46,7 +46,7 @@ Each step is proved by the study's fixtures through the comparison harness, and 
 - **Second versions.** Two shared crates would be linked twice, which `deny.toml` forbids today: `miniz_oxide` 0.8 (the PNG crate's encoder, never called on this path) and `zune-jpeg` 0.4 with `zune-core` 0.4 (JPEG inside TIFF). `deny.toml` gains a `skip` for exactly those versions, with the reason. TIFF's Deflate goes through `flate2`, which resolves to the version Debar already pins; a conforming inflater gives the same bytes and a damaged strip fails either way, and the TIFF slice's damaged Deflate fixtures check it.
 - **Who may link it.** One new crate, `debar-image-decoding`, in the format-modules layer, is the only crate that depends on the image crate; `deny.toml` bans the image crate and each format crate with that crate as their only wrapper, and `xtask/src/layers.rs` places it in the format-modules layer, used only by `debar-formats`. No platform gate is involved: the crates decode from a reader and a buffer Debar gives them and reach nothing outside the process, which the existing bans (no `libc`, no `rand`, no threads) already prove.
 - **Unsafe code.** Each crate with `unsafe` gets its review in `unsafe-reviews.toml` before it merges (Constitution §18; `cargo xtask dependencies` fails without one). The JPEG crates' vector paths are the largest part; `fdeflate`, `weezl`, `bytemuck` and the image crate's own buffer casts are the rest.
-- **Panics.** Debar's code never panics, but a dependency may on hostile input. The one call into the decoder runs inside `std::panic::catch_unwind` (Debar's release profile unwinds, and keeps doing so while this catch exists), in `debar-image-decoding` and nowhere else, and a caught panic is a decode that failed (point 4): no hash, and a record (below). Debar's own steps after decoding cannot panic. Every panic a fuzz target finds is still a defect, filed upstream and worked around: the fuzz targets run the decoders without the catch, so the fuzzer sees it.
+- **Panics.** Debar's code never panics, but a dependency may on hostile input. The one call into the decoder runs inside `std::panic::catch_unwind` (Debar's release profile unwinds, and keeps doing so while this catch exists), in `debar-image-decoding` and nowhere else, and a caught panic is a decode that failed (point 4): no hash, and a record (below). Debar's own steps after decoding cannot panic. Every panic a PNG or GIF fuzz target finds is still a defect, filed upstream and worked around: those targets run the decoders without the catch, so the fuzzer sees it. The JPEG decoder panics on pictures that occur (a luma component sampled below its colour components panics in the signatures' decoder too), so a caught JPEG decoder panic is the signatures' own outcome, no hash, and the JPEG fuzz target keeps the catch; a panic anywhere else is still a finding.
 
 ## Bounded and charged
 
@@ -77,7 +77,7 @@ What each decoder gives, and what Debar holds:
 | BMP | no rows: the image crate's BMP decoder offers only the whole picture, and most BMPs store their bottom row first | with Debar's own BMP row reader (the "Depend with care" exception: the crate's decoder breaks the memory bound): uncompressed rows read by their position, top row first, so the band only; RLE, the grey picture | a differential fuzz target compares Debar's rows with the image crate's picture on every input |
 | JPEG | no rows: the decoder refuses an output buffer smaller than the whole picture and has no row or MCU-row output | the decoded picture, converted to grey in place (1 byte a pixel for grey JPEGs, 3 for colour), and, for a progressive JPEG or a baseline one whose components arrive in separate scans, every component's coefficients, 2 bytes a sample; a single-scan baseline JPEG holds one MCU row of coefficients | the same decoder, called as the image crate calls it |
 
-The JPEG decoder's input: the image crate copies the whole object into memory first, while the decoder can read from any seekable reader. Debar feeds it the object through a reader if the damaged-JPEG fixtures give identical pictures that way, and otherwise holds the object, counted in the need.
+The JPEG decoder's input: Debar holds the whole object, as the image crate does, so the decoder reads exactly the bytes it reads there, damaged ends included; the object, and the decoder's copies of its metadata segments, are counted in the need. The need counts every JPEG's coefficients, 2 bytes a sample for each component over its picture padded to whole blocks, whether or not the decoder keeps them: the decoder does not say before decoding whether it will, and the signatures' bound of 512 MiB of picture keeps that need under the 2 GiB default.
 
 All other input reaches the decoders through a reader over the object (the input gate for a file, the byte store for a produced object), so an image inside an archive is not copied for the decoder's sake; each read is a logical read, charged and counted like any other.
 
@@ -105,7 +105,7 @@ A test proves the bound: over every fixture and the fuzz corpus, the peak heap o
 Decoding is charged like every other decode ("Every Stage That Works On Scanned Content Counts Against The Scan Time Limit"), but before it runs, because the decoder is called once and returns once. The charge is a formula per format over what the header and the object's length give:
 
 - every format: a share per byte of the object read, and a share per decoded pixel, covering decoding, conversion, resampling and the DCT; a picture of fewer than 32 rows, whose vertical sums are formed as the horizontal pass asks for them, is charged for each time it forms one;
-- JPEG: a share per block per scan, since each scan of a progressive picture walks its blocks again, and a scan can be a few bytes. A JPEG of more than 100 scans has no fingerprint; Debar counts them first by walking the JPEG's markers itself, a walk bounded by the object's length and charged per byte, so a baseline picture is not charged as if it had 100;
+- JPEG: a share per block per scan, since each scan of a progressive picture walks its blocks again, and a scan can be a few bytes. A JPEG of more than 100 scans has no fingerprint; the decoder walks at most 101 scans' blocks, and a baseline scan after the first walks at most its bytes and one row of blocks. Debar counts the scan marks (`FF DA`) in the object, which is at least the scans the decoder can find, and charges a walk over every block for each of the first 101 and a row of blocks for each, so a baseline picture is not charged as if it had 100;
 - any other loop whose count the input controls, found while building each format (strips in a TIFF, extension blocks in a GIF, compressed text and profile chunks a PNG decoder inflates), with its own share;
 - every format: a share per encoded byte handed to its decoder, charged as each block is handed over, for the work bytes do without giving pixels (for PNG, text chunks are the dearest; for GIF, an LZW clear code).
 
@@ -119,7 +119,7 @@ An object is decoded only when the image holds an image fuzzy hash subsignature 
 
 ### Fuzz targets
 
-One per decoder path, in `fuzz/` beside the others: `image_png`, `image_gif`, `image_jpeg`, `image_tiff` (which reaches the second JPEG decoder and the fax decoder), `image_bmp`, each running the whole fact from bytes to hash under small limits and asserting the bounds (no allocation past step 2, charge never exceeded), with seeds from the study's fixtures, and `jpeg_marker_walk` for Debar's own walk. They run the decoders without the panic catch, so a panic is a finding.
+One per decoder path, in `fuzz/` beside the others: `image_png`, `image_gif`, `image_jpeg`, `image_tiff` (which reaches the second JPEG decoder and the fax decoder), `image_bmp`, each running the whole fact from bytes to hash under small limits and asserting the bounds (no allocation past step 2, charge never exceeded), with seeds from the study's fixtures. The PNG and GIF targets run the decoders without the panic catch, so a panic is a finding; the JPEG target keeps it ("Panics" above).
 
 ## Settings
 
@@ -170,7 +170,7 @@ They are written, through `/lazyspec`, in `specs/picture-fingerprints.lazyspec.m
 - **Decoding A Picture Never Costs More Than It Is Charged**: the new format's adversarial fixtures (largest picture per byte, most progressive scans, most strips).
 - **A Picture Debar Does Not Fingerprint Leaves Its File Not Wholly Scanned**: the new format's causes, its `not-built` case leaving.
 
-`docs/not-scanned.md` "JPEG, TIFF and BMP picture fingerprints" changes with each slice, and leaves the page when the last format lands; `docs/beyond-the-reference.md` gains an entry only if point 6 makes Debar detect more than one of the reference's builds.
+`docs/not-scanned.md` "TIFF and BMP picture fingerprints" changes with each slice, and leaves the page when the last format lands; `docs/beyond-the-reference.md` gains an entry only if point 6 makes Debar detect more than one of the reference's builds.
 
 ## Evidence from the comparison harness
 
@@ -191,7 +191,7 @@ Each slice is one pull request a reviewer can check end to end, after this desig
 
 1. **The record** (built). With no decoding yet, every image object, when a loaded signature could observe its hash, gets the `not-built` record, so files stop reading as nothing found. It closes the reporting half of #325 at once and is small.
 2. **The steps after decoding, PNG and GIF** (built). The `debar-image-decoding` crate with the dependency, its bans, its layer and its unsafe reviews; Debar's grey, resampling, DCT and bits proved bit for bit against the pinned crates; PNG decoded row by row through the reader into the streamed resampling (and interlaced PNG into the grey picture), bounded by `memory.picture` and charged, with its fuzz target and fixtures; the hash handed to matching. PNG first because it is the most common lure format and its decoder the simplest to bound; GIF beside it, since its decoder gives rows the same way.
-3. **JPEG**, with the marker walk, the per-scan charge, the AVX2 measurement of point 6 and its fuzz targets.
+3. **JPEG** (built), with the per-scan charge, the AVX2 measurement of point 6 and its fuzz target.
 4. **BMP**, with Debar's own row reader and its differential fuzz target against the image crate's decoder.
 5. **TIFF**, with its compressions (the second JPEG decoder and the fax decoder among them) and the damaged-Deflate check of the `miniz_oxide` difference.
 

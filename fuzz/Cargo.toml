@@ -432,3 +432,10 @@ path = "../crates/formats/fuzz_targets/picture_gif.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "picture_jpeg"
+path = "../crates/formats/fuzz_targets/picture_jpeg.rs"
+test = false
+doc = false
+bench = false
