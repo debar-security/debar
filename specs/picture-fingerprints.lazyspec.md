@@ -43,7 +43,7 @@ What a scan does with a picture that a loaded signature's picture fingerprint su
 ## A Picture Debar Does Not Fingerprint Leaves Its File Not Wholly Scanned
 
 - A file with no detection holding a picture that a loaded signature could test and that gets no fingerprint is `incomplete`, never `clean`.
-- Its result names the picture in a `not-scanned` finding with `what` `fact` and `fact` `picture-fingerprint`, and `cause`: `damage` for a damaged PNG, GIF, JPEG or BMP, `unsupported` for a picture over 512 MiB decoded, a 12-bit, arithmetic-coded or lossless JPEG, or a BMP wider than 65,535 pixels, compressed as JPEG, PNG or CMYK or with a header of a size the reference does not read, and `not-built` for a TIFF picture.
+- Its result names the picture in a `not-scanned` finding with `what` `fact` and `fact` `picture-fingerprint`, and `cause`: `damage` for a damaged PNG, GIF, JPEG or BMP, `unsupported` for a picture over 512 MiB decoded, a 12-bit, arithmetic-coded or lossless JPEG, or a BMP wider than 65,535 pixels, taller than 65,535 pixels unless stored top row first, compressed as JPEG, PNG or CMYK or with a header of a size the reference does not read, and `not-built` for a TIFF picture.
 - A picture over 512 MiB decoded is refused from its header, and a damaged PNG or GIF is charged only for the rows it decodes, so the rest of a file holding several of either is still scanned and detected.
 - A JPEG is charged before it is decoded for all the work its header and length allow, so one whose charge passes what is left of the scan time leaves its file `incomplete` with a `not-scanned` finding naming `limits.scan-time`, even where it would decode in less.
 

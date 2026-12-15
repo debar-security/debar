@@ -9,6 +9,7 @@ use debar_formats::{
     Object, PictureFingerprint, PictureFormat, WhyNoFingerprint, fingerprint_picture,
 };
 use debar_matching::WorkMeter;
+use debar_platform::input::InputError;
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
 use image::{ImageError, ImageFormat, ImageReader, Limits, RgbImage};
@@ -24,10 +25,12 @@ const MARK: &[u8] = b"BM";
 const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
 const RGB_COLOUR_TYPE: u8 = 2;
 const EIGHT_BITS: u8 = 8;
+const SIDE_PAST_THE_BOUND: &str = "Image too large";
+const EMPTY_PICTURE: &str = "Image dimensions";
 
 enum ReferenceOutcome {
     Picture(RgbImage),
-    NoPicture,
+    NoPicture(WhyNoFingerprint),
     OverItsMemory,
 }
 
@@ -50,6 +53,15 @@ fn fuzzed(input: &[u8]) {
         "the meter's total spent passed the work allowed"
     );
     match (debar, reference) {
+        (
+            Err(InputError::WorkSpent)
+            | Ok(PictureFingerprint::NotMade(WhyNoFingerprint::MemoryLimit)),
+            _,
+        )
+        | (_, ReferenceOutcome::OverItsMemory) => {}
+        (Err(error), _) => {
+            report_a_difference(&format!("Debar failed with {error:?}, not the scan time"));
+        }
         (Ok(PictureFingerprint::Made(fingerprint)), ReferenceOutcome::Picture(picture)) => {
             assert_eq!(
                 fingerprint,
@@ -57,17 +69,14 @@ fn fuzzed(input: &[u8]) {
                 "Debar's picture differs from the reference decoder's"
             );
         }
-        (Ok(PictureFingerprint::Made(_)), ReferenceOutcome::NoPicture) => {
-            report_a_difference("Debar fingerprinted a BMP the reference decoder refuses");
+        (Ok(PictureFingerprint::NotMade(why)), ReferenceOutcome::NoPicture(cause)) => {
+            assert_eq!(why, cause, "Debar refused the BMP for another cause");
         }
-        (Ok(PictureFingerprint::NotMade(why)), ReferenceOutcome::Picture(_))
-            if why != WhyNoFingerprint::MemoryLimit =>
-        {
+        (Ok(outcome), ReferenceOutcome::Picture(_) | ReferenceOutcome::NoPicture(_)) => {
             report_a_difference(&format!(
-                "Debar refused ({why:?}) a BMP the reference decoder decodes"
+                "Debar's outcome {outcome:?} differs from the reference decoder's"
             ));
         }
-        _ => {}
     }
     ALLOCATOR.set_limit(usize::MAX).unwrap_or_default();
 }
@@ -85,7 +94,18 @@ fn reference_outcome(bytes: &[u8]) -> ReferenceOutcome {
     match reader.decode() {
         Ok(picture) => ReferenceOutcome::Picture(picture.to_rgb8()),
         Err(ImageError::Limits(_)) => ReferenceOutcome::OverItsMemory,
-        Err(_) => ReferenceOutcome::NoPicture,
+        Err(error) => ReferenceOutcome::NoPicture(cause_of(&error)),
+    }
+}
+
+fn cause_of(error: &ImageError) -> WhyNoFingerprint {
+    let message = error.to_string();
+    if message.contains(SIDE_PAST_THE_BOUND) {
+        WhyNoFingerprint::BeyondTheReferenceBound
+    } else if matches!(error, ImageError::Unsupported(_)) && !message.contains(EMPTY_PICTURE) {
+        WhyNoFingerprint::VariantNotRead
+    } else {
+        WhyNoFingerprint::Damaged
     }
 }
 

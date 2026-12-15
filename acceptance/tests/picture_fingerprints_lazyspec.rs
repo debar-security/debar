@@ -499,6 +499,11 @@ fn pictures_not_fingerprinted() -> Vec<(&'static str, Vec<u8>, &'static str)> {
             "unsupported",
         ),
         (
+            "bmp taller than 65,535 pixels stored bottom row first",
+            bmps["bmp-bottom-up-taller-than-65535.bmp"].clone(),
+            "unsupported",
+        ),
+        (
             "bmp compressed as jpeg",
             bmps["bmp-jpeg-compressed.bmp"].clone(),
             "unsupported",

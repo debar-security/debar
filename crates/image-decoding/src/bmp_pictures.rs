@@ -23,7 +23,7 @@ const FIVE_BIT_FIELDS: [u32; 3] = [0x7c00, 0x03e0, 0x001f];
 const RGB_BYTES: u64 = 3;
 const RGBA_BYTES: u64 = 4;
 const ROW_BLOCK_BYTES: u64 = 64 * 1024;
-const READER_FIXED_BYTES: u64 = 16 * 1024;
+const PALETTE_AND_LITERAL_BYTES: u64 = 2 * 1024;
 const LARGEST_CHANNEL_BITS: u32 = 8;
 
 pub(crate) fn bmp_fingerprint<R: BufRead + Seek, E>(
@@ -441,7 +441,7 @@ fn streamed_fingerprint<R: BufRead + Seek, E>(
         plan.working_bytes()
             .saturating_add(block_bytes)
             .saturating_add(u64::from(size.width))
-            .saturating_add(READER_FIXED_BYTES),
+            .saturating_add(PALETTE_AND_LITERAL_BYTES),
     )?;
     paid(
         pay,
@@ -552,7 +552,8 @@ fn held_fingerprint<R: Read + Seek, E>(
     let plan = ShrinkingPlan::new(size, false);
     allowance_after(
         memory,
-        plan.working_bytes().saturating_add(READER_FIXED_BYTES),
+        plan.working_bytes()
+            .saturating_add(PALETTE_AND_LITERAL_BYTES),
     )?;
     paid(
         pay,

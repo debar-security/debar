@@ -56,7 +56,7 @@ pub fn fingerprint_picture(
         format,
         &mut reader,
         length,
-        memory,
+        memory.map(|memory| memory.saturating_sub(as_u64(READ_SIZE))),
         |picture: PictureWork| {
             work.charge_setup_within_the_budget(SetupWork::PictureFingerprint(PictureCounts {
                 decoded_pixels: picture.decoded_pixels,

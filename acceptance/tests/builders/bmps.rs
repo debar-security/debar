@@ -814,6 +814,10 @@ pub fn bmp_fixtures() -> std::collections::BTreeMap<&'static str, Vec<u8>> {
             headers_declaring(INFO_HEADER, 65_535, 2_731, 24, UNCOMPRESSED),
         ),
         (
+            "bmp-bottom-up-taller-than-65535.bmp",
+            headers_declaring(INFO_HEADER, 1, 70_000, 24, UNCOMPRESSED),
+        ),
+        (
             "bmp-top-down-taller-than-65535.bmp",
             true_colour(INFO_HEADER, 1, 70_000, 24).top_down().encoded(),
         ),
@@ -827,7 +831,12 @@ pub use super::jpegs::Expected;
 pub const STUDY_BMP: &str = "bmp-rgb24-96x64.bmp";
 pub const STUDY_BMP_FINGERPRINT: &str = "c2f9d37983298356";
 
-pub const BMP_REFERENCE: [(&str, &str, Expected); 76] = [
+pub const BMP_REFERENCE: [(&str, &str, Expected); 77] = [
+    (
+        "bmp-bottom-up-taller-than-65535.bmp",
+        "7cda9f8e384a6ea9b9c754b13c14e9c2469a79496a8d7c807275047fae513b6c",
+        Expected::NoFingerprint("unsupported"),
+    ),
     (
         "bmp-64-bits.bmp",
         "f58cee1e755d4dd424a8cf483a149312b265fa794b9d4400db9a4f2d18b44f15",
