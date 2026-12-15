@@ -333,6 +333,49 @@ fn filtered_blocks_are_turned_back_into_the_bytes_they_stood_for() {
     assert_eq!(walked.parts, [expected]);
 }
 
+#[test]
+fn a_plain_run_that_begins_past_the_declared_size_is_not_counted_in_a_later_filters_file_offset() {
+    let lead = b"lead".to_vec();
+    let delta_block = noise(8, 61);
+    let past_the_declared_size = b"not kept".to_vec();
+    let e8_block = [0xe8, 0x40, 0x00, 0x00, 0x00, 0x90, 0x90, 0x90];
+    let mut tokens = vec![
+        delta_filter(4, 8),
+        Token::Filter {
+            start: 20,
+            length: 8,
+            kind: FilterKind::E8,
+        },
+    ];
+    let stored = [
+        lead.as_slice(),
+        &delta_block,
+        &past_the_declared_size,
+        &e8_block,
+    ]
+    .concat();
+    tokens.extend(literals(&stored));
+    let mut expected = lead.clone();
+    expected.extend(&delta_one_channel(&stored, 4..12)[4..12]);
+    let offset_counting_the_delta_block_only = 4 + 8;
+    expected.extend([
+        0xe8,
+        0x40 - (1 + offset_counting_the_delta_block_only),
+        0x00,
+        0x00,
+        0x00,
+        0x90,
+        0x90,
+        0x90,
+    ]);
+    let walked = walked(one_file(
+        Entry::file("filtered.bin", &stored)
+            .packed_as(compressed_blocks(&[Block::of(tokens)]))
+            .declaring(4),
+    ));
+    assert_eq!(walked.parts, [expected]);
+}
+
 fn filtered_file(stored: &[u8], filter: Token) -> Walked {
     let mut tokens = vec![filter];
     tokens.extend(literals(stored));
