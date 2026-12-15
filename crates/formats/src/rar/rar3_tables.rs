@@ -54,10 +54,7 @@ impl Tables {
 }
 
 pub enum TableHeader {
-    Lz {
-        tables: Box<Tables>,
-        lengths: Box<[u8; ALL_LENGTHS]>,
-    },
+    Lz(Box<Tables>),
     PpmdBlock,
     RepeatAtTheStart,
     ReadPastTheData,
@@ -65,7 +62,7 @@ pub enum TableHeader {
 
 pub fn table_header(
     bits: &mut PackedBits<'_>,
-    previous_lengths: &[u8; ALL_LENGTHS],
+    lengths_in_force: &mut [u8; ALL_LENGTHS],
     packed: &Object<'_>,
 ) -> Result<TableHeader, InputError> {
     packed
@@ -77,11 +74,10 @@ pub fn table_header(
         return Ok(TableHeader::PpmdBlock);
     }
     bits.skip(HEADER_BITS);
-    let added_to = if header & KEEP_THE_LENGTHS_BIT == 0 {
-        [0; ALL_LENGTHS]
-    } else {
-        *previous_lengths
-    };
+    if header & KEEP_THE_LENGTHS_BIT == 0 {
+        lengths_in_force.fill(0);
+    }
+    let added_to = *lengths_in_force;
     let length_code = RarCode::of(&length_code_lengths(bits)?, packed)?;
     let mut lengths = [0u8; ALL_LENGTHS];
     let mut at = 0usize;
@@ -112,10 +108,9 @@ pub fn table_header(
     if bits.beyond_the_data() {
         return Ok(TableHeader::ReadPastTheData);
     }
-    Ok(TableHeader::Lz {
-        tables: Box::new(Tables::of(&lengths, packed)?),
-        lengths: Box::new(lengths),
-    })
+    let tables = Tables::of(&lengths, packed)?;
+    *lengths_in_force = lengths;
+    Ok(TableHeader::Lz(Box::new(tables)))
 }
 
 fn length_code_lengths(bits: &mut PackedBits<'_>) -> Result<[u8; LENGTH_CODE_SYMBOLS], InputError> {

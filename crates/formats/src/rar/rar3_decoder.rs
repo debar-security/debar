@@ -229,14 +229,16 @@ impl Rar3Decoder {
         packed: &Object<'_>,
         ppmd: &mut Ppmd<'_>,
     ) -> Result<TablesRead, ModuleError> {
-        match table_header(bits, &self.lengths, packed)? {
-            TableHeader::Lz { tables, lengths } => {
+        let header = table_header(bits, &mut self.lengths, packed)?;
+        if !matches!(header, TableHeader::PpmdBlock) {
+            self.ppmd_block = false;
+            self.previous_low_distance = 0;
+            self.low_distance_repeats = 0;
+        }
+        match header {
+            TableHeader::Lz(tables) => {
                 self.tables = *tables;
-                self.lengths = *lengths;
                 self.tables_in_force = true;
-                self.ppmd_block = false;
-                self.previous_low_distance = 0;
-                self.low_distance_repeats = 0;
                 Ok(TablesRead::Read)
             }
             TableHeader::PpmdBlock => {
@@ -255,13 +257,9 @@ impl Rar3Decoder {
                     BlockStart::NotHeld(limit) => Ok(TablesRead::ModelNotHeld(limit)),
                 }
             }
-            TableHeader::RepeatAtTheStart => {
-                self.ppmd_block = false;
-                Ok(TablesRead::Failed)
-            }
+            TableHeader::RepeatAtTheStart => Ok(TablesRead::Failed),
             TableHeader::ReadPastTheData => {
                 self.tables_in_force = true;
-                self.ppmd_block = false;
                 Ok(TablesRead::Failed)
             }
         }

@@ -305,14 +305,37 @@ impl<'s> EntryOutput<'s> {
         from: u64,
         to: u64,
     ) -> Result<(), ModuleError> {
+        let start = at.position_of(from);
         let length = to.saturating_sub(from);
+        let to_the_end = window.size().saturating_sub(start & window.mask());
+        let first = length.min(to_the_end);
+        self.plain_run(window, start, first)?;
+        if length > first {
+            self.plain_run(
+                window,
+                start.wrapping_add(first),
+                length.saturating_sub(first),
+            )?;
+        }
+        Ok(())
+    }
+
+    fn plain_run(
+        &mut self,
+        window: &RarWindow,
+        start: u64,
+        length: u64,
+    ) -> Result<(), ModuleError> {
+        if !self.declared.plain_bytes_counted_after(self.written) {
+            return Ok(());
+        }
         let kept = length.min(
             self.declared
                 .plain_bytes_written()
                 .saturating_sub(self.written),
         );
         if kept > 0 {
-            window.emit(at.position_of(from), kept, &mut *self.sink)?;
+            window.emit(start, kept, &mut *self.sink)?;
         }
         self.counted(length);
         Ok(())

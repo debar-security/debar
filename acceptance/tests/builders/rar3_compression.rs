@@ -35,6 +35,17 @@ pub enum Token {
     Filter(FilterRecord),
     EndOfFile { new_tables: bool },
     NewTablesNext,
+    LowDistanceRepeatedNext,
+}
+
+const LOW_DISTANCE_REPEATED: usize = 16;
+const LOW_DISTANCE_REPEATS: usize = 15;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LowDistanceCode {
+    Written,
+    Repeated,
+    Skipped,
 }
 
 #[derive(Debug, Clone)]
@@ -119,6 +130,8 @@ pub struct Stream {
     codes: Option<Codes>,
     old_distances: [u64; 4],
     last_low_distance: u64,
+    low_distance_repeated_next: bool,
+    low_distance_repeats: usize,
 }
 
 impl Stream {
@@ -138,7 +151,7 @@ impl Stream {
         write_lengths(&mut self.bits, &block.lengths.all, &old);
         self.old_lengths = Some(block.lengths.all.clone());
         self.codes = Some(Codes::of(&block.lengths));
-        self.last_low_distance = 0;
+        self.low_distance_state_reset();
         for token in &block.tokens {
             self.token(token);
         }
@@ -156,6 +169,17 @@ impl Stream {
             self.token(token);
         }
         self
+    }
+
+    pub fn failed_lz_table_header_bytes(&mut self, bytes: &[u8]) -> &mut Self {
+        self.low_distance_state_reset();
+        self.table_header_bytes(bytes)
+    }
+
+    fn low_distance_state_reset(&mut self) {
+        self.last_low_distance = 0;
+        self.low_distance_repeated_next = false;
+        self.low_distance_repeats = 0;
     }
 
     pub fn table_header_bytes(&mut self, bytes: &[u8]) -> &mut Self {
@@ -189,7 +213,27 @@ impl Stream {
                     u64::try_from(encoded - LENGTH_BASES[slot]).unwrap(),
                     LENGTH_EXTRA_BITS[slot],
                 );
-                self.last_low_distance = write_distance(bits, &codes, *distance);
+                let code = if self.low_distance_repeats > 0 {
+                    LowDistanceCode::Skipped
+                } else if self.low_distance_repeated_next {
+                    LowDistanceCode::Repeated
+                } else {
+                    LowDistanceCode::Written
+                };
+                if let Some(low) = write_distance(bits, &codes, *distance, code) {
+                    match code {
+                        LowDistanceCode::Written => self.last_low_distance = low,
+                        LowDistanceCode::Repeated => {
+                            assert_eq!(low, self.last_low_distance);
+                            self.low_distance_repeated_next = false;
+                            self.low_distance_repeats = LOW_DISTANCE_REPEATS;
+                        }
+                        LowDistanceCode::Skipped => {
+                            assert_eq!(low, self.last_low_distance);
+                            self.low_distance_repeats -= 1;
+                        }
+                    }
+                }
                 self.old_distances.rotate_right(1);
                 self.old_distances[0] = *distance;
             }
@@ -231,6 +275,7 @@ impl Stream {
                 codes.main.write(bits, END_OF_BLOCK_SYMBOL);
                 bits.put(1, 1);
             }
+            Token::LowDistanceRepeatedNext => self.low_distance_repeated_next = true,
             Token::EndOfFile { new_tables } => {
                 codes.main.write(bits, END_OF_BLOCK_SYMBOL);
                 bits.put(0, 1);
@@ -369,7 +414,12 @@ fn distance_slots() -> Vec<(u64, u32)> {
     slots
 }
 
-fn write_distance(bits: &mut Bits, codes: &Codes, distance: u64) -> u64 {
+fn write_distance(
+    bits: &mut Bits,
+    codes: &Codes,
+    distance: u64,
+    low: LowDistanceCode,
+) -> Option<u64> {
     let value = distance - 1;
     let slots = distance_slots();
     let slot = slots.iter().rposition(|(base, _)| *base <= value).unwrap();
@@ -380,13 +430,17 @@ fn write_distance(bits: &mut Bits, codes: &Codes, distance: u64) -> u64 {
         if extra_bits > 4 {
             bits.put(extra >> 4, extra_bits - 4);
         }
-        codes
-            .low_distance
-            .write(bits, usize::try_from(extra & 15).unwrap());
-        extra & 15
+        match low {
+            LowDistanceCode::Written => codes
+                .low_distance
+                .write(bits, usize::try_from(extra & 15).unwrap()),
+            LowDistanceCode::Repeated => codes.low_distance.write(bits, LOW_DISTANCE_REPEATED),
+            LowDistanceCode::Skipped => {}
+        }
+        Some(extra & 15)
     } else {
         bits.put(extra, extra_bits);
-        0
+        None
     }
 }
 

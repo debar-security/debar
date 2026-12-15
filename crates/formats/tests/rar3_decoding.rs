@@ -336,7 +336,7 @@ fn new_tables_within_a_file_and_lengths_added_to_the_tables_before_decode_the_sa
 }
 
 fn tables_repeating_before_the_first_length() -> Vec<u8> {
-    vec![0x0f, 0x0f, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00]
+    vec![0x07, 0xf4, 0x7c, 0x60]
 }
 
 #[test]
@@ -361,6 +361,71 @@ fn tables_that_fail_end_the_file_keeping_what_was_decoded_before_them_and_name_d
     ]));
     assert_eq!(failing_within.parts, [before]);
     assert_eq!(failing_within.reached, [Limit::DamagedStructure]);
+}
+
+#[test]
+fn tables_that_fail_after_clearing_the_old_lengths_leave_them_cleared_for_the_next_solid_file() {
+    let first = b"decoded before the tables fail".to_vec();
+    let mut stream = Stream::new();
+    stream.block(&Block::of(literals(&first)).followed_by_new_tables());
+    stream.table_header_bytes(&tables_repeating_before_the_first_length());
+    let second = b"lengths added to the cleared ones".to_vec();
+    let mut tokens = literals(&second);
+    tokens.push(Token::EndOfFile { new_tables: false });
+    let mut added_to_cleared = Stream::new();
+    added_to_cleared.block(&Block::of(tokens).keeping_the_old_lengths());
+    let walked = walked(archive(&[
+        packed("a.txt", &first, stream.take_bytes()),
+        packed("b.txt", &second, added_to_cleared.take_bytes()).solid(),
+    ]));
+    assert_eq!(walked.parts, [first, second]);
+    assert_eq!(walked.reached, [Limit::DamagedStructure]);
+}
+
+#[test]
+fn tables_that_fail_past_the_data_reset_the_low_distance_repeats_for_the_next_solid_file() {
+    let mut first: Vec<u8> = (0..=255u8).cycle().take(1200).collect();
+    let mut tokens = literals(&first);
+    tokens.extend([
+        Token::Match {
+            length: 4,
+            distance: 300,
+        },
+        Token::LowDistanceRepeatedNext,
+        Token::Match {
+            length: 4,
+            distance: 316,
+        },
+    ]);
+    let copy = |contents: &mut Vec<u8>, length: usize, distance: usize| {
+        for _ in 0..length {
+            contents.push(contents[contents.len() - distance]);
+        }
+    };
+    copy(&mut first, 4, 300);
+    copy(&mut first, 4, 316);
+    let mut stream = Stream::new();
+    stream.block(&Block::of(tokens).followed_by_new_tables());
+    let mut cut_short = Stream::new();
+    cut_short.block(&Block::of(literals(b"tables cut short")));
+    stream.failed_lz_table_header_bytes(&cut_short.take_bytes()[..6]);
+    let first_packed = stream.take_bytes();
+    stream.tokens(&[
+        Token::Match {
+            length: 5,
+            distance: 333,
+        },
+        Token::EndOfFile { new_tables: false },
+    ]);
+    let mut both = first.clone();
+    copy(&mut both, 5, 333);
+    let second = both[first.len()..].to_vec();
+    let walked = walked(archive(&[
+        packed("a.bin", &first, first_packed),
+        packed("b.bin", &second, stream.take_bytes()).solid(),
+    ]));
+    assert_eq!(walked.parts, [first, second]);
+    assert_eq!(walked.reached, [Limit::DamagedStructure]);
 }
 
 #[test]
