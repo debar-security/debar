@@ -10,8 +10,8 @@ use debar_formats::{
     ModuleError, Object, PartSource, Stage, ZIP_ARCHIVES,
 };
 use debar_image::{
-    Category, Digest, HashPurpose, HashSignature, HashedSize, Image, Indicator, KindDescription,
-    MagicTable, ObjectKind, OwnBytes, RecognitionRank,
+    Category, Digest, FoundBy, HashPurpose, HashSignature, HashedSize, Image, Indicator,
+    KindDescription, MagicTable, ObjectKind, OwnBytes, RecognitionRank,
 };
 use debar_matching::{DigestNeed, ObjectDigests};
 use debar_platform::input::InputError;
@@ -627,7 +627,7 @@ fn image_trusting_another_file_of_the_trusted_length() -> Vec<u8> {
 fn container_of_a_member_of_the_trusted_length(objects_beyond_the_reference: usize) -> Vec<u8> {
     let mut member = ContainerWriter::new();
     for _ in 0..objects_beyond_the_reference {
-        member = member.beyond_the_reference(b"bytes only Debar finds");
+        member = member.beyond_the_reference(BEYOND_BODY);
     }
     let mut member = member.end().finish();
     member.resize(usize::try_from(TRUSTED_LENGTH).unwrap(), b'.');
@@ -692,41 +692,83 @@ impl ObjectBytes for CountedReads<'_> {
     }
 }
 
-fn bytes_read_with_objects_beyond_the_reference(objects_beyond_the_reference: usize) -> u64 {
+struct FoundBeyondTheReferenceCounted(usize);
+
+impl ObjectObserver for FoundBeyondTheReferenceCounted {
+    fn object_finished(&mut self, object: &FinishedObject<'_>) {
+        if object.found_by == FoundBy::DebarAlone {
+            self.0 = self.0.saturating_add(1);
+        }
+    }
+}
+
+struct ReadAndScanned {
+    bytes_read: u64,
+    objects_beyond_the_reference_scanned: usize,
+}
+
+fn read_and_scanned_with_objects_beyond_the_reference(
+    objects_beyond_the_reference: usize,
+    most_extra_files: u64,
+) -> ReadAndScanned {
     let container = container_of_a_member_of_the_trusted_length(objects_beyond_the_reference);
     let image = image_trusting_another_file_of_the_trusted_length();
     let image = Image::open(&image).unwrap();
+    let defaults = ScanSettings::default();
+    let settings = ScanSettings {
+        limits: Limits {
+            extra_content: ExtraContentLimits {
+                most_files: most_extra_files,
+                ..defaults.limits.extra_content
+            },
+            ..defaults.limits
+        },
+        ..defaults
+    };
     let modules: &[&dyn FormatModule] = &[&TEST_CONTAINER_MODULE];
+    let mut found_beyond_the_reference = FoundBeyondTheReferenceCounted(0);
     let file = CountedReads {
         bytes: &container,
         read: AtomicU64::new(0),
     };
-    let report = scan_with_modules(
+    scan_with_modules(
         &image,
         &file,
-        &ScanSettings::default(),
+        &settings,
         FormatModules::new(modules),
-        &mut Unobserved,
+        &mut found_beyond_the_reference,
+    );
+    ReadAndScanned {
+        bytes_read: file.read.load(Ordering::Relaxed),
+        objects_beyond_the_reference_scanned: found_beyond_the_reference.0,
+    }
+}
+
+fn ancestor_read_once_for_objects_beyond_the_reference(most_extra_files: u64) {
+    const OBJECTS_BEYOND_THE_REFERENCE: usize = 8;
+    let with_one = read_and_scanned_with_objects_beyond_the_reference(1, most_extra_files);
+    let with_many = read_and_scanned_with_objects_beyond_the_reference(
+        OBJECTS_BEYOND_THE_REFERENCE,
+        most_extra_files,
+    );
+
+    assert_eq!(with_one.objects_beyond_the_reference_scanned, 1);
+    assert_eq!(
+        with_many.objects_beyond_the_reference_scanned,
+        OBJECTS_BEYOND_THE_REFERENCE
     );
     assert!(
-        report
-            .limits
-            .iter()
-            .all(|event| event.limit != Limit::ExtraFiles),
-        "{report:?}"
+        with_many.bytes_read.saturating_sub(with_one.bytes_read) < u64::from(TRUSTED_LENGTH),
+        "the member is read for its trust digests once: {} bytes read against {}",
+        with_many.bytes_read,
+        with_one.bytes_read
     );
-    file.read.load(Ordering::Relaxed)
 }
 
 #[test]
 fn an_ancestor_s_trust_digests_are_read_once_however_many_objects_beyond_the_reference_it_holds() {
-    const OBJECTS_BEYOND_THE_REFERENCE: usize = 8;
-    let with_one = bytes_read_with_objects_beyond_the_reference(1);
-    let with_many = bytes_read_with_objects_beyond_the_reference(OBJECTS_BEYOND_THE_REFERENCE);
-
-    assert!(
-        with_many.saturating_sub(with_one) < u64::from(TRUSTED_LENGTH),
-        "the member is read for its trust digests once: {with_many} bytes read against {with_one}"
+    ancestor_read_once_for_objects_beyond_the_reference(
+        ScanSettings::default().limits.extra_content.most_files,
     );
 }
 
