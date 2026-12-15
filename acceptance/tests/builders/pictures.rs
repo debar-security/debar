@@ -755,14 +755,6 @@ pub fn tiff_marks() -> Vec<u8> {
     [&b"II*\0"[..], &[8, 0, 0, 0, 0, 0, 0, 0, 0, 0]].concat()
 }
 
-pub fn bmp_marks() -> Vec<u8> {
-    [
-        &b"BM"[..],
-        &[62, 0, 0, 0, 0, 0, 0, 0, 26, 0, 0, 0, 12, 0, 0, 0],
-    ]
-    .concat()
-}
-
 fn small_png_after(before_data: &[u8]) -> Vec<u8> {
     png(1, 1, 0, 8, &vec![vec![vec![7]]], false, before_data)
 }

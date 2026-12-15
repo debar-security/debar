@@ -46,7 +46,7 @@ pub fn fingerprint_picture(
     format: PictureFormat,
     memory: Option<u64>,
 ) -> Result<PictureFingerprint, InputError> {
-    if matches!(format, PictureFormat::Tiff | PictureFormat::Bmp) {
+    if format == PictureFormat::Tiff {
         return Ok(PictureFingerprint::NotMade(WhyNoFingerprint::NotBuilt));
     }
     let work = object.work();
@@ -94,6 +94,7 @@ enum Parsing {
     Png,
     Gif,
     Jpeg,
+    Bmp,
 }
 
 impl Parsing {
@@ -101,7 +102,8 @@ impl Parsing {
         match format {
             PictureFormat::Gif => Self::Gif,
             PictureFormat::Jpeg => Self::Jpeg,
-            PictureFormat::Png | PictureFormat::Tiff | PictureFormat::Bmp => Self::Png,
+            PictureFormat::Bmp => Self::Bmp,
+            PictureFormat::Png | PictureFormat::Tiff => Self::Png,
         }
     }
 
@@ -117,6 +119,10 @@ impl Parsing {
             },
             Self::Jpeg => PictureCounts {
                 jpeg_bytes_parsed: bytes,
+                ..PictureCounts::NONE
+            },
+            Self::Bmp => PictureCounts {
+                bmp_bytes_parsed: bytes,
                 ..PictureCounts::NONE
             },
         }
