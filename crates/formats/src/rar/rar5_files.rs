@@ -149,7 +149,12 @@ impl ArchiveDecoder {
             return Ok(false);
         };
         let mut output = EntryOutput::new(DeclaredSize::of(data), packed.work(), sink);
-        Ok(stream.entry(packed, compression.solid, &mut output)? == EntryEnd::Whole)
+        Ok(stream.entry(
+            packed,
+            compression.solid,
+            compression.distances,
+            &mut output,
+        )? == EntryEnd::Whole)
     }
 
     fn window_for(

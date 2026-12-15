@@ -2,10 +2,10 @@
 
 const MAIN_SYMBOLS: usize = 306;
 const DISTANCE_SYMBOLS: usize = 64;
+const EXTENDED_DISTANCE_SYMBOLS: usize = 80;
 const LOW_DISTANCE_SYMBOLS: usize = 16;
 const LENGTH_SYMBOLS: usize = 44;
 const LENGTH_CODE_SYMBOLS: usize = 20;
-const ALL_LENGTHS: usize = MAIN_SYMBOLS + DISTANCE_SYMBOLS + LOW_DISTANCE_SYMBOLS + LENGTH_SYMBOLS;
 const FILTER_SYMBOL: usize = 256;
 const REPEAT_LAST_SYMBOL: usize = 257;
 const OLD_DISTANCE_SYMBOL: usize = 258;
@@ -47,19 +47,35 @@ pub enum Token {
 #[derive(Debug, Clone)]
 pub struct Lengths {
     pub all: Vec<u8>,
+    pub distance_symbols: usize,
 }
 
 impl Lengths {
     #[must_use]
     pub fn complete() -> Self {
-        let mut all = Vec::with_capacity(ALL_LENGTHS);
+        Self::with_distances(std::iter::repeat_n(6, DISTANCE_SYMBOLS).collect())
+    }
+
+    #[must_use]
+    pub fn extended() -> Self {
+        let mut distances: Vec<u8> = std::iter::repeat_n(6, 48).collect();
+        distances.extend(std::iter::repeat_n(7, EXTENDED_DISTANCE_SYMBOLS - 48));
+        Self::with_distances(distances)
+    }
+
+    fn with_distances(distances: Vec<u8>) -> Self {
+        let mut all = Vec::new();
         all.extend(std::iter::repeat_n(8, 206));
         all.extend(std::iter::repeat_n(9, 100));
-        all.extend(std::iter::repeat_n(6, DISTANCE_SYMBOLS));
+        let distance_symbols = distances.len();
+        all.extend(distances);
         all.extend(std::iter::repeat_n(4, LOW_DISTANCE_SYMBOLS));
         all.extend(std::iter::repeat_n(5, 20));
         all.extend(std::iter::repeat_n(6, 24));
-        Self { all }
+        Self {
+            all,
+            distance_symbols,
+        }
     }
 
     fn main(&self) -> &[u8] {
@@ -67,16 +83,16 @@ impl Lengths {
     }
 
     fn distance(&self) -> &[u8] {
-        &self.all[MAIN_SYMBOLS..MAIN_SYMBOLS + DISTANCE_SYMBOLS]
+        &self.all[MAIN_SYMBOLS..MAIN_SYMBOLS + self.distance_symbols]
     }
 
     fn low_distance(&self) -> &[u8] {
-        let at = MAIN_SYMBOLS + DISTANCE_SYMBOLS;
+        let at = MAIN_SYMBOLS + self.distance_symbols;
         &self.all[at..at + LOW_DISTANCE_SYMBOLS]
     }
 
     fn length(&self) -> &[u8] {
-        &self.all[MAIN_SYMBOLS + DISTANCE_SYMBOLS + LOW_DISTANCE_SYMBOLS..]
+        &self.all[MAIN_SYMBOLS + self.distance_symbols + LOW_DISTANCE_SYMBOLS..]
     }
 }
 
@@ -101,6 +117,14 @@ impl Block {
             tables: Some((Lengths::complete(), LengthsWritten::OneByOne)),
             last: true,
         }
+    }
+
+    #[must_use]
+    pub fn with_extended_distances(self) -> Self {
+        let tables = self
+            .tables
+            .map(|(_, written)| (Lengths::extended(), written));
+        Self { tables, ..self }
     }
 
     #[must_use]
@@ -129,6 +153,11 @@ impl Block {
 #[must_use]
 pub fn compressed(contents: &[u8]) -> Vec<u8> {
     compressed_blocks(&[Block::of(tokens_for(contents))])
+}
+
+#[must_use]
+pub fn compressed_with_extended_distances(contents: &[u8]) -> Vec<u8> {
+    compressed_blocks(&[Block::of(tokens_for(contents)).with_extended_distances()])
 }
 
 const LARGEST_BLOCK_BODY: usize = 0xff_ffff;

@@ -55,6 +55,7 @@ const MAX_FILES: &str = "Heuristics.Limits.Exceeded.MaxFiles";
 const MAX_FILE_SIZE: &str = "Heuristics.Limits.Exceeded.MaxFileSize";
 const AT_LEAST_THE_LARGEST_LINE_NUMBER: &str = "4294967295-0";
 const RAR4_MAIN_HEADER_RESERVED_AT: usize = 7 + 7;
+const RAR7_HEADER_WITH_RAR5_DISTANCES: u64 = 0x10_0000;
 const SEARCH_WINDOW: usize = 2 * 1024 * 1024;
 const MARKER_LENGTH: usize = 7;
 const THE_LAST_MARKER_START_READ: usize = 2_097_136;
@@ -2263,9 +2264,208 @@ fn a_rar_1_3_or_1_4_archives_files_and_comment_are_scanned_as_the_reference_read
 }
 
 #[test]
-fn a_rar_file_debar_does_not_decode_yet_is_tested_and_reported_as_not_wholly_scanned() {
+fn a_rar_file_of_a_method_only_debar_decodes_is_scanned_as_unproved_extra_content() {
     const REQUIREMENT: &str =
-        "A RAR File Debar Does Not Decode Yet Is Tested And Reported As Not Wholly Scanned";
+        "A RAR File Of A Method Only Debar Decodes Is Scanned As Unproved Extra Content";
+    let contents = text_holding(b"MEMBERBODY", "a file only Debar decodes", 20);
+    let after = text_holding(b"MEMBERBODY", "the stored file after it", 3);
+    let (directory, compiled) = databases(
+        "rar-only-debar-decodes",
+        "Test.Packed:CL_TYPE_RAR:*:^packed\\.bin$:*:*:0:1:*:\n",
+    );
+    for (kind, packed) in [
+        (
+            "RAR 7",
+            rar5(&[
+                Entry::file("packed.bin", &contents)
+                    .packed_as(rar5_compression::compressed_with_extended_distances(
+                        &contents,
+                    ))
+                    .of_algorithm_version(1),
+                Entry::file("after.txt", &after),
+            ]),
+        ),
+        (
+            "RAR 7 with RAR 5's distances",
+            rar5(&[
+                rar7_with_rar5_distances(&contents),
+                Entry::file("after.txt", &after),
+            ]),
+        ),
+        ("version 0", rar4_of_version(0, &contents, &after)),
+        ("version 16", rar4_of_version(16, &contents, &after)),
+        ("version 21", rar4_of_version(21, &contents, &after)),
+        ("version 35", rar4_of_version(35, &contents, &after)),
+    ] {
+        let scanned = objects(&directory, &compiled.image, &packed, &[]);
+        let unproved = objects(
+            &directory,
+            &compiled.image,
+            &packed,
+            &["--unproved-extra-content"],
+        );
+
+        assert_eq!(
+            hashes(&members(&scanned)),
+            [sha256(&after)],
+            "{REQUIREMENT} {kind}"
+        );
+        assert!(
+            distinct(&scanned[0]).contains(&"Test.Packed.UNOFFICIAL".to_owned()),
+            "{REQUIREMENT} {kind}"
+        );
+        assert_eq!(limits(&scanned[0]), ["not-built"], "{REQUIREMENT} {kind}");
+        let mut unproved_hashes = hashes(&members(&unproved));
+        unproved_hashes.sort();
+        let mut both = vec![sha256(&contents), sha256(&after)];
+        both.sort();
+        assert_eq!(unproved_hashes, both, "{REQUIREMENT} {kind}");
+    }
+    a_rar_file_only_debar_decodes_failing_its_crc_names_damage(&directory, &compiled.image);
+    a_solid_rar_file_only_debar_decodes_after_the_references_stream_is_not_decoded(
+        &directory,
+        &compiled.image,
+    );
+    a_rar_comment_only_debar_decodes_is_scanned_as_unproved_extra_content(
+        &directory,
+        &compiled.image,
+    );
+}
+
+fn rar7_with_rar5_distances(contents: &[u8]) -> Entry {
+    let mut entry = Entry::file("packed.bin", contents)
+        .packed_as(rar5_compression::compressed(contents))
+        .of_algorithm_version(1);
+    entry.compression_information |= RAR7_HEADER_WITH_RAR5_DISTANCES;
+    entry
+}
+
+fn rar4_of_version(version: u8, contents: &[u8], after: &[u8]) -> Vec<u8> {
+    let packed = match version {
+        0..=19 => rar15_compression::Writer::new().entry(&rar15_compression::literals(contents)),
+        20..=28 => {
+            let mut stream = rar20_compression::Stream::new();
+            stream.block(&rar20_compression::Block::Lz(
+                contents
+                    .iter()
+                    .map(|byte| rar20_compression::Token::Literal(*byte))
+                    .collect(),
+            ));
+            stream.take_bytes()
+        }
+        _ => rar3_compression::compressed(contents),
+    };
+    Archive::new(
+        Format::Rar4,
+        &[
+            Entry::file("packed.bin", contents)
+                .packed_as(packed)
+                .of_rar4_version(version),
+            Entry::file("after.txt", after),
+        ],
+    )
+    .bytes()
+}
+
+fn a_rar_file_only_debar_decodes_failing_its_crc_names_damage(directory: &Path, image: &Path) {
+    const REQUIREMENT: &str =
+        "A RAR File Of A Method Only Debar Decodes Is Scanned As Unproved Extra Content";
+    let decoded = text_holding(b"MEMBERBODY", "what the stream decodes to", 4);
+    let listed = vec![b'x'; decoded.len()];
+    let archive = rar5(&[Entry::file("packed.bin", &listed)
+        .packed_as(rar5_compression::compressed_with_extended_distances(
+            &decoded,
+        ))
+        .of_algorithm_version(1)]);
+
+    let scanned = objects(directory, image, &archive, &[]);
+    let unproved = objects(directory, image, &archive, &["--unproved-extra-content"]);
+
+    assert_eq!(limits(&scanned[0]), ["not-built"], "{REQUIREMENT}");
+    assert_eq!(
+        hashes(&members(&unproved)),
+        [sha256(&decoded)],
+        "{REQUIREMENT}"
+    );
+    assert_eq!(
+        limit_set(&unproved[0]),
+        BTreeSet::from(["not-built".to_owned(), "damaged-structure".to_owned()]),
+        "{REQUIREMENT}"
+    );
+}
+
+fn a_solid_rar_file_only_debar_decodes_after_the_references_stream_is_not_decoded(
+    directory: &Path,
+    image: &Path,
+) {
+    const REQUIREMENT: &str =
+        "A RAR File Of A Method Only Debar Decodes Is Scanned As Unproved Extra Content";
+    let first = text_holding(b"MEMBERBODY", "decoded by the reference", 4);
+    let solid = text_holding(b"MEMBERBODY", "a solid RAR 7 file after it", 4);
+    let archive = rar5(&[
+        Entry::file("first.txt", &first).packed_as(rar5_compression::compressed(&first)),
+        Entry::file("solid.bin", &solid)
+            .packed_as(rar5_compression::compressed_with_extended_distances(&solid))
+            .of_algorithm_version(1)
+            .solid(),
+    ]);
+
+    let unproved = objects(directory, image, &archive, &["--unproved-extra-content"]);
+
+    assert_eq!(
+        hashes(&members(&unproved)),
+        [sha256(&first)],
+        "{REQUIREMENT}"
+    );
+    assert_eq!(limits(&unproved[0]), ["not-built"], "{REQUIREMENT}");
+}
+
+fn a_rar_comment_only_debar_decodes_is_scanned_as_unproved_extra_content(
+    directory: &Path,
+    image: &Path,
+) {
+    const REQUIREMENT: &str =
+        "A RAR File Of A Method Only Debar Decodes Is Scanned As Unproved Extra Content";
+    let comment = text_holding(b"INNERBODYTEXT", "a version 21 comment", 2);
+    let mut stream = rar20_compression::Stream::new();
+    stream.block(&rar20_compression::Block::Lz(
+        comment
+            .iter()
+            .map(|byte| rar20_compression::Token::Literal(*byte))
+            .collect(),
+    ));
+    let after = text_holding(b"MEMBERBODY", "the file after the comment", 2);
+    let archive = Archive::new(Format::Rar4, &[Entry::file("after.txt", &after)])
+        .with_packed_old_style_comment_of_version(
+            &comment,
+            stream.take_bytes(),
+            u16::try_from(comment.len()).unwrap(),
+            21,
+        )
+        .bytes();
+
+    let scanned = objects(directory, image, &archive, &[]);
+    let unproved = objects(directory, image, &archive, &["--unproved-extra-content"]);
+
+    assert_eq!(
+        hashes(&members(&scanned)),
+        [sha256(&after)],
+        "{REQUIREMENT}"
+    );
+    assert_eq!(limits(&scanned[0]), ["not-built"], "{REQUIREMENT}");
+    let mut comment_object = comment.clone();
+    comment_object.push(0);
+    let mut expected = vec![sha256(&comment_object), sha256(&after)];
+    expected.sort();
+    let mut found = hashes(&members(&unproved));
+    found.sort();
+    assert_eq!(found, expected, "{REQUIREMENT}");
+}
+
+#[test]
+fn a_rar_file_of_a_method_no_extractor_decodes_is_tested_and_reported_as_not_wholly_scanned() {
+    const REQUIREMENT: &str =
+        "A RAR File Of A Method No Extractor Decodes Is Tested And Reported As Not Wholly Scanned";
     let after = text_holding(b"MEMBERBODY", "the stored file after it", 5);
     for format in Format::ALL {
         let (directory, compiled) = databases(
@@ -2277,8 +2477,8 @@ fn a_rar_file_debar_does_not_decode_yet_is_tested_and_reported_as_not_wholly_sca
             &[
                 Entry::file("packed.bin", b"bytes that stand for compressed data")
                     .compressed()
-                    .of_algorithm_version(1)
-                    .of_rar4_version(21)
+                    .of_algorithm_version(2)
+                    .of_rar4_version(41)
                     .declaring(4_000),
                 Entry::file("after.txt", &after),
             ],
@@ -2332,15 +2532,15 @@ fn a_rar_file_debar_does_not_decode_yet_is_tested_and_reported_as_not_wholly_sca
 
 fn a_trusted_rar_holding_a_compressed_file_is_clean() {
     const REQUIREMENT: &str =
-        "A RAR File Debar Does Not Decode Yet Is Tested And Reported As Not Wholly Scanned";
+        "A RAR File Of A Method No Extractor Decodes Is Tested And Reported As Not Wholly Scanned";
     for format in Format::ALL {
         let archive = rar_archive(
             format,
             &[
                 Entry::file("packed.bin", b"bytes that stand for compressed data")
                     .compressed()
-                    .of_algorithm_version(1)
-                    .of_rar4_version(21),
+                    .of_algorithm_version(2)
+                    .of_rar4_version(41),
             ],
         );
         let (directory, compiled) = databases("rar-untrusted-undecoded", "");
@@ -2650,7 +2850,7 @@ fn a_limit_named_past_a_split_entry_is_named_as_extra_content() {
                 .continued_after(),
             Entry::file("packed.txt", PROVED_BODY)
                 .compressed()
-                .of_rar4_version(21),
+                .of_rar4_version(41),
         ],
     )
     .marked_as_a_volume()

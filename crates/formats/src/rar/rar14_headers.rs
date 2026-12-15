@@ -1,3 +1,4 @@
+use debar_image::FoundBy;
 use debar_platform::input::ObjectBytes;
 
 use crate::module::ModuleError;
@@ -42,6 +43,7 @@ const RAR15_COMPRESSION: Rar4Compression = Rar4Compression {
     method: Rar4Method::Rar15,
     dictionary: WINDOW,
     solid: false,
+    decoded_by: FoundBy::TheReference,
 };
 
 struct Fields {
@@ -209,7 +211,7 @@ fn file_header_at(object: &Object<'_>, at: u64) -> Result<Read, ModuleError> {
     let content = match (method, version) {
         (STORED, _) => Content::Stored,
         (_, VERSION_13) => Content::Compressed(Decoder::Rar4(RAR15_COMPRESSION)),
-        _ => Content::Refused,
+        _ => Content::Refused(Decoder::NothingDecoded),
     };
     let file = FileHeader {
         name: rar4_name(&name_field, false),

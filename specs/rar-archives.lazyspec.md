@@ -102,9 +102,17 @@ What a scan finds inside a RAR archive (RAR 1.3 and 1.4, RAR 1.5 to 4.x and RAR 
 - The archive comment, stored or packed with RAR 1.3's comment key, is scanned before the files as its text up to its first NUL, and a NUL.
 - A file header smaller than 21 bytes, or cut before its size, ends the walk; a main header smaller than 7 bytes is read with no flags, its files from its eighth byte on; either names `damaged-structure`.
 
-## A RAR File Debar Does Not Decode Yet Is Tested And Reported As Not Wholly Scanned
+## A RAR File Of A Method Only Debar Decodes Is Scanned As Unproved Extra Content
 
-- A file compressed by RAR 7's method, by a RAR 1.5 to 4.x version other than 13 to 15, 20, 26 and 29, or in a RAR 1.4 archive with a version byte other than 2, is tested against container signatures and not scanned; such a compressed comment is not scanned.
+- A file or compressed comment of RAR 5's algorithm version 1, RAR 7's, is decoded with 80 distance codes and a dictionary of 128 KiB doubled up to 31 times plus thirty-seconds of it; with compression-information bit 20 set it is decoded with RAR 5's 64.
+- A RAR 1.5 to 4.x file or old-style comment whose version is 0 to 12 or 16 to 19 is decoded as version 15, 21 to 25, 27 or 28 as version 20, and 30 to 40 as version 29.
+- Such a file is tested against container signatures as the reference tests it; a scan does not scan it and names `not-built`, as it does such a comment.
+- `debar comparison-report --unproved-extra-content` scans it as extra content; one whose size or CRC-32 differ from its header's also names `damaged-structure`.
+- Decoding it never changes the objects of the files the reference decodes; a solid one that continues a stream the reference decoded is not decoded, and names `not-built`.
+
+## A RAR File Of A Method No Extractor Decodes Is Tested And Reported As Not Wholly Scanned
+
+- A file compressed by a RAR 5 algorithm version above 1, by a RAR 1.5 to 4.x version above 40, or in a RAR 1.4 archive with a version byte other than 2, is tested against container signatures and not scanned; such a compressed comment is not scanned.
 - `undecoded-compression` is named among the limits reached, and the scan is not wholly scanned.
 - The files after it are scanned.
 - An archive holding such a file, with nothing detected, is `clean` when its hash is listed as a false positive.

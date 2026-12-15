@@ -13,7 +13,10 @@ pub struct RarWindow {
 }
 
 pub fn window_bytes_for(dictionary: u64) -> u64 {
-    dictionary.clamp(SMALLEST_WINDOW, LARGEST_WINDOW)
+    dictionary
+        .clamp(SMALLEST_WINDOW, LARGEST_WINDOW)
+        .checked_next_power_of_two()
+        .unwrap_or(LARGEST_WINDOW)
 }
 
 impl RarWindow {

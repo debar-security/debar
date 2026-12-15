@@ -18,6 +18,7 @@ use debar_formats::{
     ByteStore, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA, DecoderHistoryHeld,
     FormatModule, Limit, ModuleContext, ModuleError, ModuleOutput, Object, PartBytes,
     ProducedBytesHeld, Production, RAR_ARCHIVES, Reached, Room, StoreError, StoreFault,
+    UnprovedExtraContent,
 };
 
 const PENDING_FAULT: StoreFault = StoreFault::BoundExceeded { kept_bound: 0 };
@@ -156,6 +157,35 @@ fn walked_keeping_in(
 
 fn walked(archive: Vec<u8>) -> Walked {
     walked_within(archive, DEFAULT_DECODER_HISTORY)
+}
+
+fn walked_scanning_unproved_extra_content(archive: Vec<u8>, extra_kept: bool) -> Walked {
+    let held = ProducedBytesHeld::default();
+    let history = DecoderHistoryHeld::default();
+    let walking = || {
+        let scanning = context(&held, &history, DEFAULT_DECODER_HISTORY)
+            .treating_unproved_extra_content(UnprovedExtraContent::Scanned);
+        if extra_kept {
+            scanning.keeping_bytes_beyond_the_reference_in(&InMemory)
+        } else {
+            scanning
+        }
+    };
+    let object = Object::held(archive, WorkMeter::unlimited());
+    let mut opening = walking();
+    let mut entries = RAR_ARCHIVES.open(object.clone(), &mut opening).unwrap();
+    let mut reached = refusals(opening);
+    let mut parts = Vec::new();
+    loop {
+        let mut next = walking();
+        let output = entries.next(&mut next).unwrap();
+        reached.extend(refusals(next));
+        match output {
+            Some(ModuleOutput::Part(part)) => parts.push(bytes_of(&object, part.bytes)),
+            Some(_) => {}
+            None => return Walked { parts, reached },
+        }
+    }
 }
 
 fn refusals(context: ModuleContext<'_>) -> Vec<Limit> {
@@ -2028,4 +2058,33 @@ fn a_store_refusal_is_named_though_the_work_then_runs_out_within_the_same_file()
         "{walk:?}"
     );
     assert!(reached.contains(&Limit::SpillSpace), "{reached:?}");
+}
+
+#[test]
+fn a_rar_7_distance_past_slot_63_reads_its_extra_bits_and_wraps_within_the_window() {
+    let tokens = vec![
+        Token::Literal(b'a'),
+        Token::Literal(b'b'),
+        Token::Literal(b'c'),
+        Token::Match {
+            length: 6,
+            distance: (1 << 33) + 1,
+        },
+        Token::Literal(b'x'),
+        Token::Literal(b'y'),
+    ];
+    let contents = b"abcccccccxy".to_vec();
+    let archive = one_file(
+        Entry::file("a.txt", &contents)
+            .packed_as(compressed_blocks(&[
+                Block::of(tokens).with_extended_distances()
+            ]))
+            .of_algorithm_version(1),
+    );
+    let walked = walked_scanning_unproved_extra_content(archive.clone(), true);
+    assert_eq!(walked.parts, [contents]);
+    assert_eq!(walked.reached, [Limit::NotBuilt]);
+    let without_room = walked_scanning_unproved_extra_content(archive, false);
+    assert!(without_room.parts.is_empty(), "{:?}", without_room.parts);
+    assert_eq!(without_room.reached, [Limit::ExtraSize, Limit::NotBuilt]);
 }

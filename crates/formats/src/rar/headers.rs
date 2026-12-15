@@ -1,3 +1,5 @@
+use debar_image::FoundBy;
+
 pub const UNKNOWN_SIZE_PASSED: u64 = 0x7fff_ffff_7fff_ffff;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -209,22 +211,43 @@ pub enum EntryKind {
 pub enum Content {
     Stored,
     Compressed(Decoder),
-    Refused,
+    Refused(Decoder),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Decoder {
     Rar4(Rar4Compression),
-    Rar50(Rar5Compression),
-    Rar70,
+    Rar5(Rar5Compression),
     NothingDecoded,
 }
 
 impl Decoder {
     pub const fn is_decoded(self) -> bool {
         match self {
-            Self::Rar4(_) | Self::Rar50(_) => true,
-            Self::Rar70 | Self::NothingDecoded => false,
+            Self::Rar4(_) | Self::Rar5(_) => true,
+            Self::NothingDecoded => false,
+        }
+    }
+
+    pub const fn beyond_the_reference(self) -> Self {
+        match self {
+            Self::Rar4(compression) => Self::Rar4(Rar4Compression {
+                decoded_by: FoundBy::DebarAlone,
+                ..compression
+            }),
+            Self::Rar5(compression) => Self::Rar5(Rar5Compression {
+                decoded_by: FoundBy::DebarAlone,
+                ..compression
+            }),
+            Self::NothingDecoded => Self::NothingDecoded,
+        }
+    }
+
+    pub const fn decoded_by(self) -> FoundBy {
+        match self {
+            Self::Rar4(Rar4Compression { decoded_by, .. })
+            | Self::Rar5(Rar5Compression { decoded_by, .. }) => decoded_by,
+            Self::NothingDecoded => FoundBy::TheReference,
         }
     }
 }
@@ -241,12 +264,21 @@ pub struct Rar4Compression {
     pub method: Rar4Method,
     pub dictionary: u64,
     pub solid: bool,
+    pub decoded_by: FoundBy,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rar5Compression {
     pub dictionary: u64,
     pub solid: bool,
+    pub distances: Rar5Distances,
+    pub decoded_by: FoundBy,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rar5Distances {
+    Base,
+    Extended,
 }
 
 fn not_negative(size: u64) -> u64 {
