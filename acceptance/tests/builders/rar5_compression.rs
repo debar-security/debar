@@ -160,6 +160,35 @@ pub fn compressed_with_extended_distances(contents: &[u8]) -> Vec<u8> {
     compressed_blocks(&[Block::of(tokens_for(contents)).with_extended_distances()])
 }
 
+#[must_use]
+pub fn compressed_blocks_failing_the_header_check_of(blocks: &[Block], index: usize) -> Vec<u8> {
+    let mut packed = compressed_blocks(blocks);
+    let header_at = compressed_blocks(&blocks[..index]).len();
+    packed[header_at + 1] ^= 0xff;
+    packed
+}
+
+#[must_use]
+pub fn with_one_valid_bit_fewer(mut packed: Vec<u8>) -> Vec<u8> {
+    let flags = packed[0];
+    let size_bytes = usize::from((flags >> 3) & 3) + 1;
+    let size = packed[2..2 + size_bytes]
+        .iter()
+        .rev()
+        .fold(0usize, |size, byte| (size << 8) | usize::from(*byte));
+    let valid_bits = (size - 1) * 8 + usize::from(flags & 7);
+    let new_size = valid_bits.div_ceil(8);
+    let new_flags = (flags & !7) | u8::try_from(valid_bits - (new_size - 1) * 8 - 1).unwrap();
+    packed[0] = new_flags;
+    for (index, slot) in packed[2..2 + size_bytes].iter_mut().enumerate() {
+        *slot = u8::try_from((new_size >> (8 * index)) & 0xff).unwrap();
+    }
+    packed[1] = packed[2..2 + size_bytes]
+        .iter()
+        .fold(HEADER_CHECK_SEED ^ new_flags, |check, byte| check ^ byte);
+    packed
+}
+
 const LARGEST_BLOCK_BODY: usize = 0xff_ffff;
 
 #[must_use]
@@ -239,7 +268,7 @@ impl Bits {
 
     fn finished(self) -> (Vec<u8>, u32) {
         if self.bytes.is_empty() {
-            return (vec![0], 1);
+            return (Vec::new(), 1);
         }
         (self.bytes, self.used_in_last)
     }

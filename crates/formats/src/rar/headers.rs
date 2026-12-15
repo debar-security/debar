@@ -222,13 +222,6 @@ pub enum Decoder {
 }
 
 impl Decoder {
-    pub const fn is_decoded(self) -> bool {
-        match self {
-            Self::Rar4(_) | Self::Rar5(_) => true,
-            Self::NothingDecoded => false,
-        }
-    }
-
     pub const fn beyond_the_reference(self) -> Self {
         match self {
             Self::Rar4(compression) => Self::Rar4(Rar4Compression {
