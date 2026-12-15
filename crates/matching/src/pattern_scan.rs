@@ -32,7 +32,7 @@ use crate::released_bytes::{
     ObjectSource, Reach, each_window_of_released, each_window_of_starts, starts_held,
 };
 use crate::second_pass_search::{ArmedGroup, SecondPassSearch};
-use crate::types_found::{TypeFindsHeld, TypesFound};
+use crate::types_found::{AdmitsBeyondTheReference, TypeFindsHeld, TypesFound};
 use crate::verification::{
     Examined, ExaminedBytes, PositionSet, RetainedBytes, StartsFound, Unverified, anchor_rules_out,
     each_run_start, earliest_end,
@@ -77,16 +77,27 @@ impl Default for PatternSettings<'_> {
 pub enum GroupSelection {
     ForKind(ObjectKind),
     ForKindRecognisingTypes(ObjectKind),
+    ForKindRecognisingKindsBeyondTheReference(ObjectKind),
     TypeRecognitionOnly(ObjectKind),
     TypeRecognitionAtEveryOffset(ObjectKind),
 }
 
 impl GroupSelection {
+    const fn finds_types_at_every_offset(self) -> bool {
+        match self {
+            Self::ForKindRecognisingTypes(_)
+            | Self::ForKindRecognisingKindsBeyondTheReference(_)
+            | Self::TypeRecognitionAtEveryOffset(_) => true,
+            Self::ForKind(_) | Self::TypeRecognitionOnly(_) => false,
+        }
+    }
+
     #[must_use]
     pub const fn kind(self) -> ObjectKind {
         match self {
             Self::ForKind(kind)
             | Self::ForKindRecognisingTypes(kind)
+            | Self::ForKindRecognisingKindsBeyondTheReference(kind)
             | Self::TypeRecognitionOnly(kind)
             | Self::TypeRecognitionAtEveryOffset(kind) => kind,
         }
@@ -1051,6 +1062,7 @@ fn index_bit(index: u32) -> (usize, usize, u64) {
 struct SelectedGroup<'m> {
     id: SignatureGroup,
     position: usize,
+    finds_types: bool,
     found_types: bool,
     reached_a_backtracking_bound: bool,
     plug_ins: Option<PlugInSubsignatures<'m>>,
@@ -1090,6 +1102,7 @@ enum Deferral {
 }
 
 pub struct PatternScan<'i, 'm, 'r> {
+    admits_beyond_the_reference: Option<Box<AdmitsBeyondTheReference<'r>>>,
     image: &'i Image<'m>,
     object: ObjectSource<'r>,
     groups: Vec<SelectedGroup<'m>>,
@@ -1147,6 +1160,7 @@ impl TypeWeighing {
             },
             GroupSelection::ForKind(_)
             | GroupSelection::ForKindRecognisingTypes(_)
+            | GroupSelection::ForKindRecognisingKindsBeyondTheReference(_)
             | GroupSelection::TypeRecognitionOnly(_) => Self::NotWeighed,
         }
     }
@@ -1239,6 +1253,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             groups.push(SelectedGroup {
                 id: group,
                 position,
+                finds_types: selected.types_found_in == Some(group),
                 found_types: false,
                 reached_a_backtracking_bound: false,
                 plug_ins,
@@ -1264,6 +1279,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             LayoutNeed::NotExecutable | LayoutNeed::NeverResolved => None,
         };
         Ok(Self {
+            admits_beyond_the_reference: None,
             image,
             object: object.into(),
             groups,
@@ -1300,17 +1316,22 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             found,
             matched_before: logical_before,
             types_found: TypesFound::for_settings(&request.settings),
-            types_found_at_every_offset: matches!(
-                request.selection,
-                GroupSelection::ForKindRecognisingTypes(_)
-                    | GroupSelection::TypeRecognitionAtEveryOffset(_)
-            ),
+            types_found_at_every_offset: request.selection.finds_types_at_every_offset(),
             type_weighing: TypeWeighing::for_selection(request.selection),
             stop_once_past: None,
             stopped: false,
             regular_expressions: RegularExpressions::default(),
             image_fuzzy_hash: request.image_fuzzy_hash,
         })
+    }
+
+    #[must_use]
+    pub fn holding_finds_beyond_the_reference_only_where(
+        mut self,
+        admits: Box<AdmitsBeyondTheReference<'r>>,
+    ) -> Self {
+        self.admits_beyond_the_reference = Some(admits);
+        self
     }
 
     #[must_use]
@@ -2856,7 +2877,11 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         order: ReportOrder,
         match_end: u64,
     ) -> Result<(), PatternScanError> {
-        let type_found = matches!(record.outcome, RecordedOutcome::TypeFound(_));
+        let type_found = matches!(record.outcome, RecordedOutcome::TypeFound(_))
+            && self
+                .groups
+                .get(candidate.group)
+                .is_some_and(|group| group.finds_types);
         let found_at_every_offset = self.types_found_at_every_offset && type_found;
         if let Some(group) = self.groups.get_mut(candidate.group) {
             group.found_types |= type_found;
@@ -2889,21 +2914,23 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                 });
             }
             RecordedOutcome::TypeFound(finding) => {
-                if finding
-                    .required
-                    .is_none_or(|required| required == self.kind)
+                if type_found
+                    && finding
+                        .required
+                        .is_none_or(|required| required == self.kind)
                 {
                     let group = self
                         .groups
                         .get(candidate.group)
                         .map_or(SignatureGroup(u32::MAX), |group| group.id);
                     let (image, matched_as) = (self.image, self.kind);
-                    self.types_found.found(
+                    self.types_found.found_where_admitted(
                         image,
                         group,
                         finding.found,
                         candidate.first_start,
                         || image.type_reorder_reach(matched_as),
+                        self.admits_beyond_the_reference.as_deref_mut(),
                     )?;
                     self.weigh_type_found(candidate.group, signature, finding.found)?;
                 }
@@ -3023,6 +3050,7 @@ type SelectedViews<'m> = Vec<(
 struct Selected<'m> {
     groups: SelectedViews<'m>,
     layout: LayoutNeed,
+    types_found_in: Option<SignatureGroup>,
 }
 
 impl Selected<'_> {
@@ -3064,14 +3092,25 @@ fn selected_groups<'m>(
             .and_then(|kinds| kinds.typing_rules().recognition_group)
             .ok_or(PatternScanError::NoTypeRecognition)
     };
+    let types_found_in = match selection {
+        GroupSelection::ForKindRecognisingTypes(_)
+        | GroupSelection::TypeRecognitionOnly(_)
+        | GroupSelection::TypeRecognitionAtEveryOffset(_) => Some(recognition_group()?),
+        GroupSelection::ForKindRecognisingKindsBeyondTheReference(_) => {
+            kinds.and_then(|kinds| kinds.typing_rules().recognition_beyond_the_reference)
+        }
+        GroupSelection::ForKind(_) => None,
+    };
     let mut wanted: Vec<SignatureGroup> = Vec::new();
     let layout = match selection {
         GroupSelection::TypeRecognitionOnly(_)
         | GroupSelection::TypeRecognitionAtEveryOffset(_) => {
-            wanted.push(recognition_group()?);
+            wanted.extend(types_found_in);
             LayoutNeed::NeverResolved
         }
-        GroupSelection::ForKind(kind) | GroupSelection::ForKindRecognisingTypes(kind) => {
+        GroupSelection::ForKind(kind)
+        | GroupSelection::ForKindRecognisingTypes(kind)
+        | GroupSelection::ForKindRecognisingKindsBeyondTheReference(kind) => {
             let description = kinds
                 .map(|kinds| kinds.describe(kind))
                 .transpose()
@@ -3079,8 +3118,8 @@ fn selected_groups<'m>(
                 .flatten()
                 .ok_or(PatternScanError::KindNotDescribed(kind))?;
             wanted.extend(description.groups());
-            if matches!(selection, GroupSelection::ForKindRecognisingTypes(_)) {
-                wanted.push(recognition_group()?);
+            if let Some(group) = types_found_in.filter(|group| !wanted.contains(group)) {
+                wanted.push(group);
             }
             if description.executable {
                 LayoutNeed::Executable
@@ -3100,7 +3139,11 @@ fn selected_groups<'m>(
             ));
         }
     }
-    Ok(Selected { groups, layout })
+    Ok(Selected {
+        groups,
+        layout,
+        types_found_in,
+    })
 }
 
 fn combined_report_windows(

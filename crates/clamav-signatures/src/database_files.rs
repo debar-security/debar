@@ -1339,17 +1339,19 @@ impl Loader<'_> {
                     .collect(),
                 after: None,
             };
-            self.add_pattern(
-                TYPE_RECOGNITION_GROUP,
-                Category::Malware,
-                found.mark_at,
-                &pattern,
-                true,
-                PatternOutcome::TypeFound(TypeFinding {
-                    found: found.kind,
-                    required: None,
-                }),
-            )?;
+            for group in [TYPE_RECOGNITION_GROUP, GENERIC_GROUP] {
+                self.add_pattern(
+                    group,
+                    Category::Malware,
+                    found.mark_at,
+                    &pattern,
+                    true,
+                    PatternOutcome::TypeFound(TypeFinding {
+                        found: found.kind,
+                        required: None,
+                    }),
+                )?;
+            }
         }
         Ok(())
     }

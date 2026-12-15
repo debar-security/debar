@@ -55,6 +55,7 @@ fn image() -> Vec<u8> {
         prefix_length: 1024,
         recognition_group: None,
         entries_beyond_the_reference: 0,
+        recognition_beyond_the_reference: None,
         text_bytes: ByteSet::of(0x09..=u8::MAX),
         wide_text_retry: None,
         most_found_at_offsets: 0,

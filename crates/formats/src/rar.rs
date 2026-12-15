@@ -39,7 +39,9 @@ use debar_image::ObjectKind;
 use crate::context::ModuleContext;
 use crate::module::{ExtentFound, FormatModule, ModuleError, PartSource, Stage};
 use crate::object::Object;
-use crate::rar::archive_end::archive_extent_found_beyond_the_reference;
+use crate::rar::archive_end::{
+    archive_extent_found_beyond_the_reference, ends_with_a_rar5_end_block,
+};
 use crate::rar::entries::Entries;
 
 pub struct RarArchives;
@@ -70,5 +72,12 @@ impl FormatModule for RarArchives {
         from: &Object<'_>,
     ) -> Result<ExtentFound, ModuleError> {
         archive_extent_found_beyond_the_reference(from)
+    }
+
+    fn ends_with_an_archive_found_beyond_the_reference(
+        &self,
+        object: &Object<'_>,
+    ) -> Result<bool, ModuleError> {
+        ends_with_a_rar5_end_block(object)
     }
 }

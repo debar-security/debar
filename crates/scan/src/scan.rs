@@ -15,13 +15,13 @@ use debar_image::{
     ProgramRules, SecondsSinceTheEpoch, SectionKind, SignatureProgramId, TypingRules,
 };
 use debar_matching::{
-    BacktrackingBound, BlockedCertificates, BlockingRules, DigestNeed, ExecutableSection,
-    GroupSelection, IconLikeness, LogicalEvent, MatchedGroups, MeasuredIcon, ObjectContext,
-    ObjectDigests, PatternDetection, PatternRequest, PatternSettings, ProgramTrigger, ScanStop,
-    SignatureOutcome, StopReason, Trust, TrustingRules, TypeFindsHeld, TypeFound, WorkMeter,
-    container_entry_detections, executable_section_detections, executable_section_digest_need,
-    selection_tests_picture_fingerprints, whole_object_detections, whole_object_digest_needs,
-    whole_object_trust, whole_object_trust_digest_need,
+    AdmitsBeyondTheReference, BacktrackingBound, BlockedCertificates, BlockingRules, DigestNeed,
+    ExecutableSection, GroupSelection, IconLikeness, LogicalEvent, MatchedGroups, MeasuredIcon,
+    ObjectContext, ObjectDigests, PatternDetection, PatternRequest, PatternSettings,
+    ProgramTrigger, ScanStop, SignatureOutcome, StopReason, Trust, TrustingRules, TypeFindsHeld,
+    TypeFound, WorkMeter, container_entry_detections, executable_section_detections,
+    executable_section_digest_need, selection_tests_picture_fingerprints, whole_object_detections,
+    whole_object_digest_needs, whole_object_trust, whole_object_trust_digest_need,
 };
 
 use std::collections::VecDeque;
@@ -31,6 +31,7 @@ use std::sync::Arc;
 use debar_platform::clock;
 use debar_platform::input::{FileChange, InputError};
 
+use crate::archives_ending_the_object::{EndingArchiveSearch, admitting_only_archives_ending};
 use crate::byte_store::{KeptBytes, KeptBytesSettings, WhenMemoryIsFull};
 use crate::evidence::{Alert, Alerting};
 use crate::extra_work::ExtraWork;
@@ -378,6 +379,33 @@ enum Child {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TypesSought {
+    Every,
+    BeyondTheReferenceEndingTheObject,
+    NotAny,
+}
+
+impl TypesSought {
+    const fn of(recognising_types: bool, arrival: Arrival) -> Self {
+        match (recognising_types, arrival) {
+            (_, Arrival::Embedded) => Self::NotAny,
+            (true, _) => Self::Every,
+            (false, _) => Self::BeyondTheReferenceEndingTheObject,
+        }
+    }
+
+    const fn selection(self, kind: ObjectKind) -> GroupSelection {
+        match self {
+            Self::Every => GroupSelection::ForKindRecognisingTypes(kind),
+            Self::BeyondTheReferenceEndingTheObject => {
+                GroupSelection::ForKindRecognisingKindsBeyondTheReference(kind)
+            }
+            Self::NotAny => GroupSelection::ForKind(kind),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TableExamination {
     WholeAndClean,
     NotWholeOrNotClean,
@@ -460,7 +488,18 @@ enum QueueCopy<'o> {
     LeftOut(Limit),
 }
 
-fn extra_content_left_out_by(failure: ScanFailure) -> Result<Limit, ScanFailure> {
+pub(crate) fn kind_described<'m>(
+    image: &Image<'m>,
+    kind: ObjectKind,
+) -> Result<KindView<'m>, ScanFailure> {
+    let kinds = image.object_kinds()?.ok_or(TypingError::NoKinds)?;
+    kinds
+        .describe(kind)
+        .map_err(TypingError::Kinds)?
+        .ok_or(ScanFailure::KindNotDescribed(kind))
+}
+
+pub(crate) fn extra_content_left_out_by(failure: ScanFailure) -> Result<Limit, ScanFailure> {
     if failure.is_work_spent() {
         Ok(Limit::AddedScanTime)
     } else if failure.ends_only_the_object_it_came_from() {
@@ -2434,11 +2473,13 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             });
         };
         let matched_as = as_kind.unwrap_or(kind);
-        let selection = if recognising_types && self.current().arrival != Arrival::Embedded {
-            GroupSelection::ForKindRecognisingTypes(matched_as)
-        } else {
-            GroupSelection::ForKind(matched_as)
+        let sought = match TypesSought::of(recognising_types, self.current().arrival) {
+            TypesSought::BeyondTheReferenceEndingTheObject => {
+                self.sought_where_types_are_not_searched()?
+            }
+            sought @ (TypesSought::Every | TypesSought::NotAny) => sought,
         };
+        let selection = sought.selection(matched_as);
         if self.fingerprint_the_picture(selection)? == Flow::Abort {
             return Ok(PassEnd::Aborted);
         }
@@ -2452,7 +2493,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             return Ok(PassEnd::Aborted);
         };
         self.current_mut().own_bytes_pass = OwnBytesPass::Finished;
-        if self.found_at_offsets(kind, &types_found)? == Flow::Abort {
+        if self.found_at_offsets(kind, sought, &types_found)? == Flow::Abort {
             return Ok(PassEnd::Aborted);
         }
         if self.current().trusted_by_its_signature {
@@ -2468,6 +2509,33 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         Ok(PassEnd::Finished {
             types_found,
             matched_groups,
+        })
+    }
+
+    fn sought_where_types_are_not_searched(&mut self) -> Result<TypesSought, ScanFailure> {
+        let read_apart = self
+            .current()
+            .bytes
+            .clone()
+            .read_again_and_metered_by(self.work_beyond_the_reference());
+        let ends = match self
+            .modules
+            .end_with_an_archive_found_beyond_the_reference(&read_apart)
+        {
+            Ok(ends) => ends,
+            Err(
+                ModuleError::Damaged { .. }
+                | ModuleError::Input(_)
+                | ModuleError::Store(StoreError::Refused(_)),
+            ) => false,
+            Err(ModuleError::Store(StoreError::Fault(fault))) => {
+                return Err(ScanFailure::Store(fault));
+            }
+        };
+        Ok(if ends {
+            TypesSought::BeyondTheReferenceEndingTheObject
+        } else {
+            TypesSought::NotAny
         })
     }
 
@@ -2550,6 +2618,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     fn found_at_offsets(
         &mut self,
         passed_as: ObjectKind,
+        sought: TypesSought,
         types_found: &[TypeFound],
     ) -> Result<Flow, ScanFailure> {
         let most_recorded = u64::from(self.typing_rules()?.most_found_at_offsets);
@@ -2603,7 +2672,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     else {
                         continue;
                     };
-                    if beyond_the_reference && self.left_out_for_want_of_a_place() {
+                    if beyond_the_reference
+                        && sought == TypesSought::Every
+                        && self.left_out_for_want_of_a_place()
+                    {
                         continue;
                     }
                     let host_kind = self.current_kind();
@@ -2636,7 +2708,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                         }
                     };
                     let found_by = description.recognition.found_by;
-                    if self.embedded_find_scanned(found_by, embedded.scanned_as, bytes)?
+                    if self.embedded_find_scanned(found_by, sought, embedded.scanned_as, bytes)?
                         == Child::Aborted
                     {
                         return Ok(Flow::Abort);
@@ -2650,6 +2722,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     fn embedded_find_scanned(
         &mut self,
         found_by: FoundBy,
+        sought: TypesSought,
         kind: ObjectKind,
         bytes: Object<'o>,
     ) -> Result<Child, ScanFailure> {
@@ -2657,9 +2730,17 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             return Ok(Child::Aborted);
         }
         let beyond_the_reference = found_by == FoundBy::DebarAlone;
-        let Some(bytes) = self.within_its_proved_extent(beyond_the_reference, kind, bytes)? else {
+        let Some(bytes) =
+            self.within_its_proved_extent(beyond_the_reference, sought, kind, bytes)?
+        else {
             return Ok(Child::Scanned);
         };
+        if beyond_the_reference
+            && sought == TypesSought::BeyondTheReferenceEndingTheObject
+            && self.left_out_for_want_of_a_place()
+        {
+            return Ok(Child::Scanned);
+        }
         let child = FoundChild {
             arrival: Arrival::Embedded,
             kind: Some(kind),
@@ -2672,6 +2753,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     fn within_its_proved_extent(
         &mut self,
         beyond_the_reference: bool,
+        sought: TypesSought,
         kind: ObjectKind,
         from: Object<'o>,
     ) -> Result<Option<Object<'o>>, ScanFailure> {
@@ -2701,6 +2783,17 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 return Err(ScanFailure::Store(fault));
             }
         };
+        if sought == TypesSought::BeyondTheReferenceEndingTheObject {
+            if extent != ExtentFound::ToTheEnd {
+                return Ok(None);
+            }
+            self.omission_recorded_at(Limit::NotBuilt, parent, OmittedContent::Extra);
+            self.layers.mark_each_from_the_current_up_not_to_be_cached();
+            return Ok(match self.unproved_extra_content {
+                UnprovedExtraContent::Scanned => Some(from),
+                UnprovedExtraContent::LeftOut => None,
+            });
+        }
         let (unproved, named) = match extent {
             ExtentFound::ToTheEnd => return Ok(Some(from)),
             ExtentFound::EndsBefore { length } => (checked_extent(from, length), Limit::NotBuilt),
@@ -2756,6 +2849,50 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         )
     }
 
+    fn admitting_beyond_the_reference<'a>(
+        &mut self,
+        selection: GroupSelection,
+        bytes: &Object<'o>,
+        search: &'a EndingArchiveSearch,
+    ) -> Option<Box<AdmitsBeyondTheReference<'a>>>
+    where
+        'i: 'a,
+        'm: 'a,
+        'o: 'a,
+        'r: 'a,
+    {
+        match selection {
+            GroupSelection::ForKindRecognisingKindsBeyondTheReference(host_kind) => {
+                let read_apart = bytes
+                    .clone()
+                    .read_again_and_metered_by(self.work_beyond_the_reference());
+                Some(admitting_only_archives_ending(
+                    self.image,
+                    self.modules,
+                    host_kind,
+                    read_apart,
+                    search,
+                ))
+            }
+            GroupSelection::ForKind(_)
+            | GroupSelection::ForKindRecognisingTypes(_)
+            | GroupSelection::TypeRecognitionOnly(_)
+            | GroupSelection::TypeRecognitionAtEveryOffset(_) => None,
+        }
+    }
+
+    fn ending_archive_left_unproved(
+        &mut self,
+        search: EndingArchiveSearch,
+    ) -> Result<(), ScanFailure> {
+        if let Some(limit) = search.left_unproved_by()? {
+            let parent = self.current().id;
+            self.omission_recorded_at(limit, parent, OmittedContent::Extra);
+            self.layers.mark_each_from_the_current_up_not_to_be_cached();
+        }
+        Ok(())
+    }
+
     fn pass(
         &mut self,
         selection: GroupSelection,
@@ -2773,6 +2910,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         };
         let missing_digests = self.current().digests.missing_from(digest_need);
         let watched = ReadsWatched::new(&bytes, self.observer.records_sightings());
+        let ending_archive_search = EndingArchiveSearch::default();
+        let admits_beyond_the_reference =
+            self.admitting_beyond_the_reference(selection, &bytes, &ending_archive_search);
         let matched = match_own_bytes(
             self.image,
             &watched,
@@ -2782,8 +2922,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 past_the_patterns: self.current().digests.missing_from(needs.trust),
             },
             matched_before,
+            admits_beyond_the_reference,
             self.ledger.work(),
         );
+        self.ending_archive_left_unproved(ending_archive_search)?;
         if let Some(reads) = watched.finish() {
             self.sighted(Sight::Matched {
                 matched_as: selection.kind(),
@@ -3503,11 +3645,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn description(&self, kind: ObjectKind) -> Result<KindView<'m>, ScanFailure> {
-        let kinds = self.image.object_kinds()?.ok_or(TypingError::NoKinds)?;
-        kinds
-            .describe(kind)
-            .map_err(TypingError::Kinds)?
-            .ok_or(ScanFailure::KindNotDescribed(kind))
+        kind_described(self.image, kind)
     }
 
     fn end_signature_trusts_work(&mut self) {
