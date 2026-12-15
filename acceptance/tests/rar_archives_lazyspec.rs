@@ -5388,8 +5388,10 @@ fn no_other_rar5_marker_in_such_a_carrier_names_a_limit(
 const CONTAINERS_SEARCHED_FOR_TYPES: &str = "\
 0:0:377abcaf271c:7zip:CL_TYPE_ANY:CL_TYPE_7Z
 0:0:4d53434600000000:MS CAB:CL_TYPE_ANY:CL_TYPE_MSCAB
+0:0:3c68746d6c3e:HTML data:CL_TYPE_ANY:CL_TYPE_HTML
 ";
 const TAR_BLOCK: usize = 512;
+const LARGEST_OBJECT_LEFT_UNSCANNED: usize = 5;
 
 type Container = fn(&[(&str, &[u8])]) -> Vec<u8>;
 
@@ -5558,6 +5560,31 @@ fn a_rar5_archive_outside_the_files_of_a_7z_or_cab_is_still_found(
             "{REQUIREMENT} {container} ended"
         );
     }
+    let split_in_its_marker = 6;
+    let tail = text_holding(b"", "a file after the archive", 2);
+    for (container, build) in SEVEN_ZIP_AND_CAB {
+        let first = [other.as_slice(), &rar5[..split_in_its_marker]].concat();
+        named.push((
+            format!("{container} with the archive across two files"),
+            build(&[
+                ("first.bin", first.as_slice()),
+                ("second.bin", &rar5[split_in_its_marker..]),
+                ("third.txt", &tail),
+            ]),
+        ));
+    }
+    named.push((
+        "7z with the archive starting in a file too small to scan".to_owned(),
+        stored_in_a_7z(&[
+            ("tiny.bin", &rar5[..LARGEST_OBJECT_LEFT_UNSCANNED]),
+            ("rest.bin", &rar5[LARGEST_OBJECT_LEFT_UNSCANNED..]),
+        ]),
+    ));
+    let page = [b"<html><body>".as_slice(), &rar5, b"</body></html>"].concat();
+    named.push((
+        "7z with the archive inside a stored page".to_owned(),
+        stored_in_a_7z(&[("page.html", page.as_slice())]),
+    ));
     named.push((
         "7z with the archive in bytes no file covers".to_owned(),
         stored_in_a_7z_before(

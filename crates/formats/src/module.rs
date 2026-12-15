@@ -109,7 +109,7 @@ pub enum HeaderCheck {
 pub enum ExtentFound {
     ToTheEnd,
     EndsBefore { length: u64 },
-    Unestablished,
+    Unestablished { marker_ends_at: Option<u64> },
     OpenedByNoOtherExtractor { starts_at: u64 },
     NoArchive,
 }
