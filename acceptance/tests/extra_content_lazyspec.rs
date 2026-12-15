@@ -626,3 +626,34 @@ fn limits_file_size_bounds_an_object_decompressed_from_extra_content_as_from_req
         );
     }
 }
+
+fn what_the_setting_does(described: &str, name: &str) -> String {
+    let block = described
+        .split("\n\n")
+        .find(|block| block.lines().next() == Some(&format!("# {name}")))
+        .unwrap();
+    block
+        .lines()
+        .find_map(|line| line.strip_prefix("#   does: "))
+        .unwrap()
+        .to_owned()
+}
+
+#[test]
+fn limits_scan_time_and_limits_added_scan_time_each_say_a_scan_with_extra_content_can_do_the_work_of_both()
+ {
+    const REQUIREMENT: &str = "limits.scan-time And limits.added-scan-time Each Say A Scan With Extra Content Can Do The Work Of Both";
+    const SUM: &str = "a scan with extra content can do the work of `limits.scan-time` and `limits.added-scan-time` together";
+    let output = Command::new(&release_binaries().unwrap().debar)
+        .env_clear()
+        .args(["settings", "--describe"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{REQUIREMENT}");
+    let described = String::from_utf8(output.stdout).unwrap();
+
+    for name in ["limits.scan-time", "limits.added-scan-time"] {
+        let does = what_the_setting_does(&described, name);
+        assert!(does.contains(SUM), "{REQUIREMENT}: {name} does {does}");
+    }
+}
