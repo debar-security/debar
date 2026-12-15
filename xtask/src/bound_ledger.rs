@@ -10,7 +10,7 @@ pub struct RecordedBound {
     pub basis: Basis,
 }
 
-pub const LEDGER: [RecordedBound; 123] = [
+pub const LEDGER: [RecordedBound; 127] = [
     RecordedBound {
         path: "crates/formats/src/authenticode.rs",
         name: "LONGEST_ALIGNMENT_AFTER_THE_SIGNATURE",
@@ -737,6 +737,34 @@ pub const LEDGER: [RecordedBound; 123] = [
         name: "MOST_SIZE_BYTES",
         basis: Basis::Format {
             fact: "a RAR 5 compressed block states its size in one to three bytes",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/rar/ppmd_model.rs",
+        name: "LARGEST_FREQUENCY",
+        basis: Basis::Format {
+            fact: "PPMd variant H rescales a context once a symbol's frequency passes 124",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/rar/ppmd_model.rs",
+        name: "LONGEST_SUFFIX_CHAIN",
+        basis: Basis::Format {
+            fact: "PPMd variant H models orders up to 64, so a context has at most 64 suffixes above the root",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/rar/ppmd_units.rs",
+        name: "LARGEST_BLOCK_UNITS",
+        basis: Basis::Format {
+            fact: "PPMd variant H's memory allocator hands out blocks of 1 to 128 units of 12 bytes",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/rar/ppmd_units.rs",
+        name: "LARGEST_INDEX",
+        basis: Basis::Format {
+            fact: "PPMd variant H's memory allocator keeps 38 sizes of free block",
         },
     },
     RecordedBound {

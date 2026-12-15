@@ -24,7 +24,6 @@ const SHORT_DISTANCE_BASES: [u64; 8] = [0, 4, 8, 16, 32, 64, 128, 192];
 const SHORT_DISTANCE_EXTRA_BITS: [u32; 8] = [2, 2, 3, 4, 5, 6, 6, 6];
 const DISTANCE_SLOTS_OF_EACH_WIDTH: [usize; 19] =
     [4, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 14, 0, 12];
-pub const PPMD_BLOCK_START: [u8; 6] = [0xa7, 0x0f, 0x00, 0x00, 0x00, 0x00];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Token {
@@ -35,7 +34,7 @@ pub enum Token {
     RepeatOld { index: usize, length: usize },
     Filter(FilterRecord),
     EndOfFile { new_tables: bool },
-    PpmdBlockNext,
+    NewTablesNext,
 }
 
 #[derive(Debug, Clone)]
@@ -159,6 +158,14 @@ impl Stream {
         self
     }
 
+    pub fn table_header_bytes(&mut self, bytes: &[u8]) -> &mut Self {
+        self.bits.align();
+        for byte in bytes {
+            self.bits.put(u64::from(*byte), 8);
+        }
+        self
+    }
+
     #[must_use]
     pub fn bytes(&self) -> Vec<u8> {
         self.bits.bytes.clone()
@@ -220,13 +227,9 @@ impl Stream {
                     bits.put(u64::from(byte), 8);
                 }
             }
-            Token::PpmdBlockNext => {
+            Token::NewTablesNext => {
                 codes.main.write(bits, END_OF_BLOCK_SYMBOL);
                 bits.put(1, 1);
-                bits.align();
-                for byte in PPMD_BLOCK_START {
-                    bits.put(u64::from(byte), 8);
-                }
             }
             Token::EndOfFile { new_tables } => {
                 codes.main.write(bits, END_OF_BLOCK_SYMBOL);
@@ -559,7 +562,8 @@ impl FilterRecord {
         }
     }
 
-    fn bytes(&self) -> Vec<u8> {
+    #[must_use]
+    pub fn bytes(&self) -> Vec<u8> {
         let mut flags = 0u8;
         let mut body = Bits::default();
         if let Some(number) = self.number {

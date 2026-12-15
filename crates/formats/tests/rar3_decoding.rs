@@ -8,10 +8,13 @@
 
 #[path = "../../../acceptance/tests/builders/rar3_compression.rs"]
 mod rar3_compression;
+#[path = "../../../acceptance/tests/builders/rar3_ppmd_encoding.rs"]
+mod rar3_ppmd_encoding;
 #[path = "../../../acceptance/tests/builders/rar_archive.rs"]
 #[allow(dead_code)]
 mod rar_archive;
 
+use std::io::Write;
 use std::rc::Rc;
 
 use debar_formats::{
@@ -25,9 +28,9 @@ use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
 use rar_archive::{Archive, Entry, Format};
 use rar3_compression::{
-    Block, FilterRecord, Lengths, PPMD_BLOCK_START, StandardFilter, Stream, Token, compressed,
-    literals, program_of,
+    Block, FilterRecord, Lengths, StandardFilter, Stream, Token, compressed, literals, program_of,
 };
+use rar3_ppmd_encoding::{PpmdEncoder, PpmdHeader, PpmdSymbol};
 
 const DEFAULT_DECODER_HISTORY: u64 = 64 * 1024 * 1024;
 
@@ -476,23 +479,253 @@ fn a_filter_block_the_file_never_completes_opens_the_next_solid_file() {
 }
 
 #[test]
-fn a_ppmd_block_names_undecoded_compression_and_the_bytes_before_it_are_scanned() {
-    let before = b"decoded before the PPMd block".to_vec();
-    let mut tokens = literals(&before);
-    tokens.push(Token::PpmdBlockNext);
+fn the_test_encoder_writes_what_the_rar_coder_of_ppmd_rust_writes() {
+    let data = text(300, "both encoders");
+    let mut encoder = PpmdEncoder::new();
+    encoder.model_restarted(6, 0);
+    let ours = encoder.coded(
+        &data
+            .iter()
+            .map(|byte| PpmdSymbol::Byte(*byte))
+            .collect::<Vec<_>>(),
+    );
+    let mut theirs = Vec::new();
+    let mut reference = ppmd_rust::Ppmd7aEncoder::new(&mut theirs, 6, 1 << 20).unwrap();
+    reference.write_all(&data).unwrap();
+    reference.finish(false).unwrap();
+    assert_eq!(ours, theirs);
+}
+
+#[test]
+fn a_ppmd_block_is_decoded_with_its_escapes_for_runs_matches_and_the_escape_byte_itself() {
+    let mut encoder = PpmdEncoder::new();
+    encoder.model_restarted(8, 0);
+    let mut expected = b"the escape \x02 sits inside the text ".to_vec();
+    let mut symbols = encoder.text(&expected);
+    symbols.extend(encoder.run(10));
+    expected.extend([b' '; 10]);
+    symbols.extend(encoder.matched(40, 20));
+    for _ in 0..40 {
+        expected.push(expected[expected.len() - 20]);
+    }
+    symbols.extend(encoder.escaped(&[9]));
+    expected.push(2);
+    symbols.extend(encoder.end_of_file());
+    let mut encoder = PpmdEncoder::new();
+    let stream = encoder.block(PpmdHeader::reset(8, 0), &symbols);
+    let walked = walked(archive(&[packed("a.txt", &expected, stream)]));
+    assert_eq!(walked.parts, [expected]);
+    assert!(walked.reached.is_empty(), "{:?}", walked.reached);
+}
+
+#[test]
+fn a_file_moves_from_lz_to_ppmd_and_back_to_lz_and_ppmd_sets_its_own_escape_byte() {
+    let mut encoder = PpmdEncoder::new();
+    let header = PpmdHeader::reset(5, 0).with_escape(0x7e);
+    encoder.escape = 0x7e;
+    let mut symbols = encoder.text(b"the middle, in PPMd ~ with its tilde escaped");
+    symbols.extend(encoder.back_to_lz());
+    let ppmd = encoder.block(header, &symbols);
+    let mut first = literals(b"first in LZ, ");
+    first.push(Token::NewTablesNext);
+    let mut last = literals(b", and last in LZ");
+    last.push(Token::EndOfFile { new_tables: false });
+    let mut stream = Stream::new();
+    stream.block(&Block::of(first));
+    stream.table_header_bytes(&ppmd);
+    stream.block(&Block::of(last));
+    let expected =
+        b"first in LZ, the middle, in PPMd ~ with its tilde escaped, and last in LZ".to_vec();
+    let walked = walked(archive(&[packed("a.txt", &expected, stream.take_bytes())]));
+    assert_eq!(walked.parts, [expected]);
+    assert!(walked.reached.is_empty(), "{:?}", walked.reached);
+}
+
+#[test]
+fn lz_tables_that_run_past_the_data_after_ppmd_end_the_file_and_the_next_solid_file_continues_in_lz()
+ {
+    let mut encoder = PpmdEncoder::new();
+    let mut symbols = encoder.text(b"in PPMd");
+    symbols.extend(encoder.back_to_lz());
+    let ppmd = encoder.block(PpmdHeader::reset(5, 0), &symbols);
+    let mut lz = literals(b"first in LZ, ");
+    lz.push(Token::NewTablesNext);
+    let mut stream = Stream::new();
+    stream.block(&Block::of(lz));
+    stream.table_header_bytes(&ppmd);
+    let mut other_tables = Stream::new();
+    other_tables.block(&Block::of(literals(b"tables cut short")));
+    stream.table_header_bytes(&other_tables.take_bytes()[..6]);
+    let first_packed = stream.take_bytes();
+    let mut second_tokens = literals(b"the solid file after it");
+    second_tokens.push(Token::EndOfFile { new_tables: false });
+    stream.tokens(&second_tokens);
+    let first = b"first in LZ, in PPMd".to_vec();
+    let second = b"the solid file after it".to_vec();
     let walked = walked(archive(&[
-        packed("a.txt", &before, one_block(tokens)).declaring(1000),
-        packed("b.txt", b"never", PPMD_BLOCK_START.to_vec()),
-        packed(
-            "c.txt",
-            b"literal again",
-            one_block(literals(b"literal again")),
-        ),
+        packed("a.txt", &first, first_packed).declaring(100),
+        packed("b.txt", &second, stream.take_bytes()).solid(),
     ]));
-    assert_eq!(walked.parts, [before, b"literal again".to_vec()]);
-    assert_eq!(
-        walked.reached,
-        [Limit::UndecodedCompression, Limit::UndecodedCompression]
+    assert_eq!(walked.parts, [first, second]);
+    assert_eq!(walked.reached, [Limit::DamagedStructure]);
+}
+
+#[test]
+fn the_ppmd_model_carries_to_the_next_file_whether_it_is_solid_or_not() {
+    let mut encoder = PpmdEncoder::new();
+    let first = text(20, "the first file");
+    let second = text(20, "the second file, not solid");
+    let third = text(20, "the third file, solid");
+    let mut blocks = Vec::new();
+    for (contents, header) in [
+        (&first, PpmdHeader::reset(6, 1)),
+        (&second, PpmdHeader::continuing()),
+        (&third, PpmdHeader::continuing()),
+    ] {
+        let mut symbols = encoder.text(contents);
+        symbols.extend(encoder.end_of_file());
+        blocks.push(encoder.block(header, &symbols));
+    }
+    let walked = walked(archive(&[
+        packed("a.txt", &first, blocks[0].clone()),
+        packed("b.txt", &second, blocks[1].clone()),
+        packed("c.txt", &third, blocks[2].clone()).solid(),
+    ]));
+    assert_eq!(walked.parts, [first, second, third]);
+    assert!(walked.reached.is_empty(), "{:?}", walked.reached);
+}
+
+#[test]
+fn a_ppmd_block_with_no_model_to_continue_or_of_order_one_writes_nothing_and_names_damage() {
+    let mut encoder = PpmdEncoder::new();
+    let restart = text(10, "a model of order one is refused");
+    let mut order_one = PpmdHeader::reset(1, 0).bytes();
+    order_one.extend([0, 0, 0, 0]);
+    encoder.model_restarted(4, 0);
+    let mut symbols = encoder.text(&restart);
+    symbols.extend(encoder.end_of_file());
+    let continuing = encoder.block(PpmdHeader::continuing(), &symbols);
+    let walked = walked(archive(&[
+        packed("a.txt", b"never written", continuing.clone()),
+        packed("b.txt", b"never written", order_one),
+        packed("c.txt", b"never written", continuing),
+    ]));
+    assert!(walked.parts.is_empty(), "{:?}", walked.parts);
+    assert_eq!(walked.reached, [Limit::DamagedStructure; 3]);
+}
+
+#[test]
+fn a_ppmd_model_that_does_not_fit_the_decoder_memory_names_it_for_each_file_that_continues_it() {
+    let mut encoder = PpmdEncoder::new();
+    let large = text(10, "a model of four megabytes");
+    let continued = text(10, "continuing the model that was not held");
+    let restarted = text(10, "a model of one megabyte, held");
+    let mut blocks = Vec::new();
+    for (contents, header) in [
+        (&large, PpmdHeader::reset(6, 3)),
+        (&continued, PpmdHeader::continuing()),
+        (&restarted, PpmdHeader::reset(6, 0)),
+    ] {
+        let mut symbols = encoder.text(contents);
+        symbols.extend(encoder.end_of_file());
+        blocks.push(encoder.block(header, &symbols));
+    }
+    let walked = walked_within(
+        archive(&[
+            packed("a.txt", &large, blocks[0].clone()),
+            packed("b.txt", &continued, blocks[1].clone()),
+            packed("c.txt", &restarted, blocks[2].clone()),
+        ]),
+        2 * 1024 * 1024,
+    );
+    assert_eq!(walked.parts, [restarted]);
+    assert_eq!(walked.reached, [Limit::LargestDecoderHistory; 2]);
+}
+
+#[test]
+fn a_solid_window_that_grows_beside_a_ppmd_model_needs_the_model_and_both_windows_within_the_decoder_memory()
+ {
+    let mut encoder = PpmdEncoder::new();
+    let first = text(10, "a model of 64 megabytes in a window of two");
+    let second = text(10, "a solid file whose window grows to four");
+    let mut symbols = encoder.text(&first);
+    symbols.extend(encoder.end_of_file());
+    let first_packed = encoder.block(PpmdHeader::reset(6, 63), &symbols);
+    let mut symbols = encoder.text(&second);
+    symbols.extend(encoder.end_of_file());
+    let second_packed = encoder.block(PpmdHeader::continuing(), &symbols);
+    let growing = archive(&[
+        packed("a.txt", &first, first_packed).with_a_rar4_window_of(5),
+        packed("b.txt", &second, second_packed)
+            .with_a_rar4_window_of(6)
+            .solid(),
+    ]);
+    let mebibytes = 1024 * 1024;
+    let short = walked_within(growing.clone(), 69 * mebibytes);
+    assert_eq!(short.parts, std::slice::from_ref(&first));
+    assert_eq!(short.reached, [Limit::LargestDecoderHistory]);
+    let enough = walked_within(growing, 71 * mebibytes);
+    assert_eq!(enough.parts, [first, second]);
+    assert!(enough.reached.is_empty(), "{:?}", enough.reached);
+}
+
+#[test]
+fn a_ppmd_error_ends_the_file_and_the_next_file_continues_a_fresh_model_of_order_two() {
+    let mut encoder = PpmdEncoder::new();
+    let before = text(10, "decoded before the fault");
+    let after = text(10, "continuing the model the fault left");
+    let mut symbols = encoder.text(&before);
+    symbols.push(PpmdSymbol::EscapePastTheRoot);
+    let faulty = encoder.block(PpmdHeader::reset(8, 2), &symbols);
+    encoder.model_restarted(2, 0);
+    let mut symbols = encoder.text(&after);
+    symbols.extend(encoder.end_of_file());
+    let continuing = encoder.block(PpmdHeader::continuing(), &symbols);
+    let walked = walked(archive(&[
+        packed("a.txt", &before, faulty).declaring(10_000),
+        packed("b.txt", &after, continuing),
+    ]));
+    assert_eq!(walked.parts, [before, after]);
+    assert_eq!(walked.reached, [Limit::DamagedStructure]);
+}
+
+#[test]
+fn a_filter_record_read_from_ppmd_filters_its_block() {
+    let mut encoder = PpmdEncoder::new();
+    let stored = [3u8, 1, 4, 1, 5, 9, 2, 6, 5, 3, 5, 8];
+    let record =
+        FilterRecord::new_program(StandardFilter::Delta.program(), 0, 12).with_registers(&[(0, 1)]);
+    let mut symbols = encoder.filter(&record.bytes());
+    symbols.extend(encoder.text(&stored));
+    symbols.extend(encoder.end_of_file());
+    let stream = encoder.block(PpmdHeader::reset(6, 0), &symbols);
+    let mut previous = 0u8;
+    let expected: Vec<u8> = stored
+        .iter()
+        .map(|difference| {
+            previous = previous.wrapping_sub(*difference);
+            previous
+        })
+        .collect();
+    let walked = walked(archive(&[packed("f.bin", &expected, stream)]));
+    assert_eq!(walked.parts, [expected]);
+    assert!(walked.reached.is_empty(), "{:?}", walked.reached);
+}
+
+#[test]
+fn ppmd_decoding_is_charged_until_the_scan_runs_out() {
+    let mut encoder = PpmdEncoder::new();
+    let contents = noise(200_000, 3);
+    let mut symbols = encoder.text(&contents);
+    symbols.extend(encoder.end_of_file());
+    let stream = encoder.block(PpmdHeader::reset(16, 0), &symbols);
+    let heavy = archive(&[packed("p.bin", &contents, stream)]);
+    let budget = WorkMeter::unlimited();
+    budget.charge_bytes(debar_matching::ByteWork::Decoded, 2 * 1024 * 1024);
+    let walked = walked_with_work(heavy, &WorkMeter::allowing(budget.spent()));
+    assert!(
+        matches!(walked, Err(ModuleError::Input(InputError::WorkSpent))),
+        "{walked:?}"
     );
 }
 

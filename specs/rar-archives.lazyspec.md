@@ -76,7 +76,9 @@ What a scan finds inside a RAR archive (RAR 1.5 to 4.x and RAR 5), and how each 
 - A file that is not solid keeps the window bytes the files decoded before it left, unless it needs a larger window, which starts zeroed.
 - A file whose tables fail at its start is not an object; tables failing later, a filter record that cannot be read and a filter beyond the 8,193 waiting end the file with what it decoded; either names `damaged-structure`.
 - A file whose object holds fewer bytes than its declared size names `damaged-structure`.
-- A file that reaches a PPMd block is scanned as far as it decoded, `undecoded-compression` is named, and the solid files after it are not scanned, up to the next compressed file that is not solid; a stored file between them is scanned and does not end that run.
+- PPMd blocks are decoded with their escapes: the escape byte itself, matches, runs, filter records, a return to LZ tables and the end of the file.
+- The PPMd model carries from file to file, solid or not; a block that continues no model, or that starts one of order 1, ends its file, and a PPMd error ends the file with what it decoded, names `damaged-structure`, and leaves a fresh model of order 2 in 1 MiB for the next block to continue.
+- A PPMd model holds the memory its block declares, 1 MiB to 256 MiB, within `memory.decoder`; one that does not fit ends its file with what it decoded and names the `memory.decoder` limit, as does each later file whose block continues that model, and the solid files after it are not scanned, up to the next compressed file that is not solid; a stored file between them is scanned and does not end that run.
 - A file whose window, at least 256 KiB and at most 4 MiB, does not fit what remains of `memory.decoder` is tested and not scanned, the `memory.decoder` limit is named, and the solid files after it are not scanned, up to the next compressed file that is not solid; a stored file between them is scanned and does not end that run.
 - A compressed archive comment is decoded and scanned as a stored one is; a RAR 1.5 to 2.x comment in the main header holds only the bytes of the decoder's last write.
 
