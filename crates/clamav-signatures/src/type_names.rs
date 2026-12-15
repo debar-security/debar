@@ -428,6 +428,8 @@ pub fn describe_object_kinds(image: &mut ImageBuilder, enabled: &[EngineFeature]
         prefix_length: TYPING_PREFIX_LENGTH,
         recognition_group: Some(TYPE_RECOGNITION_GROUP),
         entries_beyond_the_reference,
+        recognition_beyond_the_reference: (entries_beyond_the_reference > 0)
+            .then_some(GENERIC_GROUP),
         text_bytes: ByteSet::of((0..=u8::MAX).filter(|byte| {
             !BYTES_NEVER_IN_TEXT
                 .iter()

@@ -28,6 +28,8 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use acceptance::produced_bytes::seen_by_signatures_with;
+use acceptance::tar_archive::{Entry as TarEntry, tar_archive};
+use acceptance::zip_archive::{Member, zip_archive};
 use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, release_binaries,
     scratch_directory, write_file,
@@ -4799,6 +4801,7 @@ fn a_rar_archive_inside_another_file_is_scanned_from_its_marker() {
     a_rar5_archive_takes_no_place_among_the_types_found_in_its_carrier();
     a_rar5_archive_not_ending_its_carrier_is_scanned_only_unproved(&file);
     a_rar14_self_extractor_s_archive_is_scanned_only_unproved(&file);
+    a_rar5_archive_appended_to_a_zip_is_scanned_only_unproved(&file);
     let mut carrier = b"MZ\x90\x00\x03\x00\x00\x00\x04\x00".to_vec();
     carrier.extend((0u8..=255).cycle().take(600));
     carrier.extend(failing_its_crc(
@@ -4970,4 +4973,196 @@ fn a_rar14_self_extractor_s_archive_is_scanned_only_unproved(file: &[u8]) {
         limits(&not_a_self_extractor[0]).is_empty(),
         "{REQUIREMENT} RAR 1.4 without RSFX"
     );
+}
+
+const CARRIER_TYPES: &str = "\
+0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP
+0:257:7573746172:TAR-POSIX:CL_TYPE_ANY:CL_TYPE_POSIX_TAR
+";
+
+fn a_rar5_archive_appended_to_a_zip_is_scanned_only_unproved(file: &[u8]) {
+    const REQUIREMENT: &str = "A RAR Archive Inside Another File Is Scanned From Its Marker";
+    let file_types = [FILE_TYPES, CARRIER_TYPES].concat();
+    let (directory, compiled) =
+        databases_holding("rar5-appended-to-a-zip", "", &[("types.ftm", &file_types)]);
+    let zip = zip_archive(&[Member::stored(
+        "member.txt",
+        &text_holding(b"MEMBERBODY", "a member of the zip", 3),
+    )]);
+    let rar5 = rar_archive(Format::Rar5, &[Entry::file("inside.txt", file)]);
+    let rar5_sha256 = sha256(&rar5);
+    let appended = [zip.as_slice(), &rar5].concat();
+    let not_built = BTreeSet::from(["not-built".to_owned()]);
+    let found_without = objects(&directory, &compiled.image, &zip, &[]);
+
+    let left_out = objects(&directory, &compiled.image, &appended, &[]);
+    assert_eq!(left_out[0]["type"], "CL_TYPE_ZIP", "{REQUIREMENT} zip");
+    assert_eq!(limit_set(&left_out[0]), not_built, "{REQUIREMENT} zip");
+    assert!(
+        left_out
+            .iter()
+            .all(|object| object["sha256"] != rar5_sha256.as_str()
+                && object["sha256"] != sha256(file).as_str()),
+        "{REQUIREMENT} zip"
+    );
+    assert_eq!(
+        outside_the_archive_at(&left_out, &rar5_sha256),
+        outside_the_archive_at(&found_without, &rar5_sha256),
+        "{REQUIREMENT} zip"
+    );
+    let native = debar_scan(&directory, &compiled.image, &appended, &[]);
+    let kinds_naming: Vec<&Value> = native["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|finding| finding["limit"] == "not-built")
+        .map(|finding| &finding["kind"])
+        .collect();
+    assert_eq!(
+        kinds_naming,
+        ["extra-not-scanned"],
+        "{REQUIREMENT} {native}"
+    );
+
+    let unproved = objects(
+        &directory,
+        &compiled.image,
+        &appended,
+        &["--unproved-extra-content"],
+    );
+    assert_eq!(unproved[0]["type"], "CL_TYPE_ZIP", "{REQUIREMENT} unproved");
+    assert_eq!(limit_set(&unproved[0]), not_built, "{REQUIREMENT} unproved");
+    let archive: Vec<&Value> = members(&unproved)
+        .into_iter()
+        .filter(|member| member["sha256"] == rar5_sha256.as_str())
+        .collect();
+    assert_eq!(archive.len(), 1, "{REQUIREMENT} unproved");
+    let files: Vec<&Value> = unproved
+        .iter()
+        .filter(|object| object["parent"] == archive[0]["id"])
+        .collect();
+    assert_eq!(hashes(&files), [sha256(file)], "{REQUIREMENT} unproved");
+    assert_eq!(
+        distinct(files[0]),
+        ["Test.Inner.UNOFFICIAL"],
+        "{REQUIREMENT} unproved"
+    );
+    assert_eq!(
+        outside_the_archive_at(&unproved, &rar5_sha256),
+        outside_the_archive_at(&found_without, &rar5_sha256),
+        "{REQUIREMENT} unproved"
+    );
+    no_other_rar5_marker_in_such_a_carrier_names_a_limit(
+        &directory,
+        &compiled.image,
+        &appended,
+        &rar5,
+        file,
+    );
+    a_member_rar5_archive_never_takes_the_place_of_one_ending_its_carrier(
+        &directory,
+        &compiled.image,
+        &rar5,
+    );
+}
+
+fn a_member_rar5_archive_never_takes_the_place_of_one_ending_its_carrier(
+    directory: &Path,
+    image: &Path,
+    rar5: &[u8],
+) {
+    const REQUIREMENT: &str = "A RAR Archive Inside Another File Is Scanned From Its Marker";
+    let zip = zip_archive(&[Member::stored("member.rar", rar5)]);
+    let tar = tar_archive(&[TarEntry::file("member.rar", rar5)]);
+    for (carrier, what) in [(zip, "zip"), (tar, "tar")] {
+        let appended = [carrier.as_slice(), rar5].concat();
+        let only_the_member = debar_scan(directory, image, &carrier, &["--limits.extra-files=1"]);
+        let native = debar_scan(directory, image, &appended, &["--limits.extra-files=1"]);
+        let limits_named: Vec<&Value> = native["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|finding| !finding["limit"].is_null())
+            .map(|finding| &finding["limit"])
+            .collect();
+        assert_eq!(limits_named, ["not-built"], "{REQUIREMENT} {what} {native}");
+        assert_eq!(
+            native["detections"], only_the_member["detections"],
+            "{REQUIREMENT} {what} {native}"
+        );
+    }
+}
+
+fn no_other_rar5_marker_in_such_a_carrier_names_a_limit(
+    directory: &Path,
+    image: &Path,
+    appended: &[u8],
+    rar5: &[u8],
+    file: &[u8],
+) {
+    const REQUIREMENT: &str = "A RAR Archive Inside Another File Is Scanned From Its Marker";
+    let followed = [appended, b"bytes of the zip after its archive"].concat();
+    let zip_length = appended.len() - rar5.len();
+    let without_a_marker = [&appended[..zip_length], &rar5[RAR5_MARKER_LENGTH..]].concat();
+    let mut with_a_damaged_main_header = appended.to_vec();
+    with_a_damaged_main_header[zip_length + RAR5_MARKER_LENGTH] ^= 1;
+    let held_in_a_zip = zip_archive(&[Member::stored("inner.rar", rar5)]);
+    let held_too_many = zip_archive(&[
+        Member::stored("first.rar", rar5),
+        Member::stored("second.rar", rar5),
+        Member::stored("third.rar", rar5),
+    ]);
+    let held_in_a_tar = tar_archive(&[
+        TarEntry::file("first.rar", rar5),
+        TarEntry::file("second.rar", rar5),
+        TarEntry::file("third.rar", rar5),
+    ]);
+    for (carrier, held, what) in [
+        (&followed, 0, "followed"),
+        (&without_a_marker, 0, "an end block without a marker"),
+        (
+            &with_a_damaged_main_header,
+            0,
+            "an end block after a damaged main header",
+        ),
+        (&held_in_a_zip, 1, "held"),
+        (&held_too_many, 3, "held past extra-files"),
+        (&held_in_a_tar, 3, "held in a tar"),
+    ] {
+        for options in [&[][..], &["--unproved-extra-content"]] {
+            let found = objects(directory, image, carrier, options);
+            assert!(
+                limits(&found[0]).is_empty(),
+                "{REQUIREMENT} {what} {options:?} {:?}",
+                limits(&found[0])
+            );
+            assert_eq!(
+                found
+                    .iter()
+                    .filter(|object| object["sha256"] == sha256(file).as_str())
+                    .count(),
+                held,
+                "{REQUIREMENT} {what} {options:?}"
+            );
+        }
+        for setting in [
+            "--limits.extra-files=0",
+            "--limits.extra-files=2",
+            "--limits.added-scan-time=0ms",
+        ] {
+            let native = debar_scan(directory, image, carrier, &[setting]);
+            assert_ne!(
+                native["verdict"], "incomplete",
+                "{REQUIREMENT} {what} {setting}"
+            );
+            assert!(
+                native["findings"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|finding| finding["limit"].is_null()),
+                "{REQUIREMENT} {what} {setting} {native}"
+            );
+        }
+    }
 }

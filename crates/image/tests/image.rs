@@ -2,11 +2,11 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use debar_image::{
-    BuildError, ByteSet, Category, DatabaseRecord, Digest, DigestAlgorithm, HashPurpose,
-    HashSignature, HashedSize, Image, ImageBuilder, ImageError, Indicator, KindDescription,
-    MaskedByte, ObjectKind, OwnBytes, PartitionKey, Pattern, PatternElement, PatternOutcome,
-    PatternSignature, Placement, Provenance, RecognitionRank, SecondsSinceTheEpoch, SignatureGroup,
-    TypeFinding, TypingRules,
+    BuildError, ByteSet, Category, DatabaseRecord, Digest, DigestAlgorithm, EmbeddedObject,
+    FoundAtAnOffset, FoundBy, HashPurpose, HashSignature, HashedSize, Hosts, Image, ImageBuilder,
+    ImageError, Indicator, KindDescription, MaskedByte, ObjectKind, OwnBytes, PartitionKey,
+    Pattern, PatternElement, PatternOutcome, PatternSignature, Placement, Provenance,
+    RecognitionRank, SecondsSinceTheEpoch, SignatureGroup, TypeFinding, TypingRules,
 };
 
 fn md5(seed: u32) -> Digest {
@@ -424,6 +424,7 @@ fn finding_two_kinds_with_priorities(priorities: [u32; 2]) -> Result<Vec<u8>, Bu
         wide_text_retry: None,
         most_found_at_offsets: 10,
         entries_beyond_the_reference: 0,
+        recognition_beyond_the_reference: None,
     });
     for (kind, priority) in [ObjectKind::Html, ObjectKind::Mail]
         .into_iter()
@@ -493,4 +494,69 @@ fn an_image_whose_found_kinds_share_a_recognition_priority_is_refused_at_opening
             ..
         })
     ));
+}
+
+fn found_in_the_recognition_beyond_the_reference(found_by: FoundBy) -> Result<(), BuildError> {
+    let beyond_the_reference = SignatureGroup(1);
+    let mut builder = ImageBuilder::new();
+    builder.set_typing(TypingRules {
+        prefix_length: 16,
+        recognition_group: Some(SignatureGroup(0)),
+        text_bytes: ByteSet::of(0x20..=0x7e),
+        wide_text_retry: None,
+        most_found_at_offsets: 10,
+        entries_beyond_the_reference: 1,
+        recognition_beyond_the_reference: Some(beyond_the_reference),
+    });
+    builder.add_pattern_signature(&PatternSignature {
+        group: beyond_the_reference,
+        category: Category::Malware,
+        placement: Placement::Anywhere,
+        report_rank: 0,
+        pattern: &Pattern {
+            before: None,
+            elements: b"MARK"
+                .iter()
+                .map(|byte| PatternElement::Byte(MaskedByte::exactly(*byte)))
+                .collect(),
+            after: None,
+        },
+        outcome: PatternOutcome::TypeFound(TypeFinding {
+            found: ObjectKind::Rar5SelfExtracting,
+            required: None,
+        }),
+    })?;
+    builder.describe_object_kind(
+        ObjectKind::Rar5SelfExtracting,
+        KindDescription {
+            recognition: RecognitionRank {
+                found_by,
+                ..RecognitionRank::default()
+            },
+            found_at_an_offset: Some(FoundAtAnOffset::Embedded {
+                object: EmbeddedObject {
+                    scanned_as: ObjectKind::Rar,
+                    starts_before_the_match: 0,
+                    recorded_up_to_the_file_count: false,
+                },
+                hosts: Hosts::NotIn(vec![ObjectKind::Rar]),
+            }),
+            ..kind_matched_with(vec![SignatureGroup(0)], None)
+        },
+    );
+    builder.finish().map(|_| ())
+}
+
+#[test]
+fn the_recognition_beyond_the_reference_finds_only_kinds_debar_alone_finds() {
+    assert_eq!(
+        found_in_the_recognition_beyond_the_reference(FoundBy::DebarAlone),
+        Ok(())
+    );
+    assert_eq!(
+        found_in_the_recognition_beyond_the_reference(FoundBy::TheReference),
+        Err(BuildError::TypeFoundOutsideRecognition {
+            group: SignatureGroup(1)
+        })
+    );
 }
