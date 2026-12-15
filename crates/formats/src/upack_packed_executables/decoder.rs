@@ -26,9 +26,9 @@ const STATE_WORDS: usize = 6;
 const DISTANCE_SLOTS: u32 = 0x40;
 const LITERAL_SYMBOLS: u32 = 0x100;
 const DIRECT_DISTANCE_SLOT: u32 = 4;
-const MOST_SPECIAL_DISTANCE_BITS: u32 = 5;
+const LAST_SPECIAL_DISTANCE_BITS: u32 = 5;
 const ALIGNMENT_BITS: u32 = 4;
-const LONGEST_LENGTH_STATE: u32 = 3;
+const LAST_LENGTH_STATE: u32 = 3;
 const LITERAL_STATES_BEFORE_SHORT: u32 = 4;
 const LITERAL_STATES_BEFORE_LONG: u32 = 10;
 const FIRST_STATE_AFTER_A_LITERAL: u32 = 7;
@@ -137,7 +137,7 @@ impl RangeDecoder {
         probabilities: Location,
         length: u32,
     ) -> Option<u32> {
-        let length_state = length.wrapping_sub(1).min(LONGEST_LENGTH_STATE);
+        let length_state = length.wrapping_sub(1).min(LAST_LENGTH_STATE);
         let slots_at = probabilities
             .wrapping_add(DISTANCE_SLOTS_AT)
             .wrapping_add(widened(length_state.wrapping_mul(0x100)));
@@ -150,7 +150,7 @@ impl RangeDecoder {
         let mut nodes_at = probabilities
             .wrapping_add(widened(distance.wrapping_mul(4)))
             .wrapping_add(DISTANCE_SPECIAL_AT);
-        if bits > MOST_SPECIAL_DISTANCE_BITS {
+        if bits > LAST_SPECIAL_DISTANCE_BITS {
             let mut direct: u32 = 0;
             for _ in 0..bits.wrapping_sub(ALIGNMENT_BITS) {
                 direct = direct.wrapping_shl(1) | self.direct_bit(image)?;

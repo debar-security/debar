@@ -1,3 +1,5 @@
+use std::ops::RangeInclusive;
+
 use crate::upack_packed_executables::decoder::{DecoderStart, decoded};
 use crate::upack_packed_executables::locations::{
     Location, UpackImage, before_in_memory, cut_to_32_bits, widened, widened_signed,
@@ -40,8 +42,8 @@ const SHIFT_RIGHT: [u8; 2] = [0xc1, 0xed];
 const LOADS_THE_SOURCE: u8 = 0xbe;
 const LOADS_THE_DESTINATION: u8 = 0xbf;
 const COUNT_UNIT: u32 = 0x100;
-const FEWEST_CONTEXT_SHIFT: u32 = 2;
-const MOST_CONTEXT_SHIFT: u32 = 8;
+const BYTE_BITS: u32 = 8;
+const ACCEPTED_CONTEXT_SHIFTS: RangeInclusive<u32> = 2..=BYTE_BITS;
 const INITIAL_RANGE: u32 = u32::MAX;
 const INITIAL_REPEAT: u32 = 1;
 const INITIAL_PROBABILITY: u32 = 0x400;
@@ -425,16 +427,12 @@ fn context_shift(image: &mut UpackImage<'_, '_>, at: Location) -> Option<u32> {
         return None;
     }
     let shift = u32::from(image.byte(at.wrapping_add(2))?);
-    (FEWEST_CONTEXT_SHIFT..=MOST_CONTEXT_SHIFT)
-        .contains(&shift)
-        .then_some(shift)
+    ACCEPTED_CONTEXT_SHIFTS.contains(&shift).then_some(shift)
 }
 
 fn shift_left_by(literal_context_bits: u8) -> Option<u32> {
-    let shift = MOST_CONTEXT_SHIFT.wrapping_sub(u32::from(literal_context_bits));
-    (FEWEST_CONTEXT_SHIFT..=MOST_CONTEXT_SHIFT)
-        .contains(&shift)
-        .then_some(shift)
+    let shift = BYTE_BITS.wrapping_sub(u32::from(literal_context_bits));
+    ACCEPTED_CONTEXT_SHIFTS.contains(&shift).then_some(shift)
 }
 
 const fn jump_displacement(byte: u8) -> i8 {
