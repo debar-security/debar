@@ -17,10 +17,12 @@ use crate::rar::comment_text::{RegeneratedCommentText, comment_text, conversion_
 use crate::rar::extraction_proof::{ExtractionProof, proof_is_wanted, proof_of};
 use crate::rar::headers::{
     BlockKind, CommentCheck, CommentData, Content, Decoder, EntryKind, FileHeader, Format,
-    LARGEST_COMMENT_READ, MainHeader, OldStyleComment, Rar5Compression, Read, Refusal, ServiceData,
+    LARGEST_COMMENT_READ, MainHeader, OldStyleComment, Rar3Compression, Rar5Compression, Read,
+    Refusal, ServiceData,
 };
 use crate::rar::marker::{Opening, Search, archive_opening, search};
 use crate::rar::present::crc32_of_present;
+use crate::rar::rar3_files::{CommentKept, Rar3ArchiveDecoder};
 use crate::rar::rar5_files::ArchiveDecoder;
 use crate::rar::{rar4_headers, rar5_headers};
 
@@ -31,6 +33,7 @@ pub struct Entries<'o> {
     tested: Option<FileHeader>,
     awaiting_a_part: bool,
     rar5: ArchiveDecoder,
+    rar3: Rar3ArchiveDecoder,
 }
 
 enum State {
@@ -67,6 +70,7 @@ impl<'o> Entries<'o> {
             tested: None,
             awaiting_a_part: false,
             rar5: ArchiveDecoder::new(),
+            rar3: Rar3ArchiveDecoder::new(),
         }
     }
 }
@@ -350,7 +354,7 @@ impl<'o> Entries<'o> {
                 };
                 (text, Some((stored, conversion)), found_by)
             }
-            Content::Compressed(Decoder::Rar50(window)) => {
+            Content::Compressed(compressed_by @ (Decoder::Rar29(_) | Decoder::Rar50(_))) => {
                 let opened_damaged = broken_while_opening || comment.refused_by_its_header;
                 if opened_damaged {
                     self.not_scanned(NotScanned::Damaged, context);
@@ -363,7 +367,7 @@ impl<'o> Entries<'o> {
                 } else {
                     self.found_by()
                 };
-                let decoded = self.decoded_comment_text(comment, window, found_by, context);
+                let decoded = self.decoded_comment_text(comment, compressed_by, found_by, context);
                 match contained_beyond_the_reference(found_by, decoded, context)? {
                     Some(CommentDecoded::Whole(text)) => (text, None, found_by),
                     Some(CommentDecoded::FailingItsCheck(text)) => {
@@ -435,14 +439,10 @@ impl<'o> Entries<'o> {
     fn decoded_comment_text(
         &self,
         comment: &CommentData,
-        window: Rar5Compression,
+        compressed_by: Decoder,
         found_by: FoundBy,
         context: &mut ModuleContext,
     ) -> Result<CommentDecoded, ModuleError> {
-        let alone = Rar5Compression {
-            solid: false,
-            ..window
-        };
         let checked = !matches!(comment.check, CommentCheck::Unchecked);
         let archive = match (found_by, context.work_beyond_the_reference()) {
             (FoundBy::DebarAlone, Some(work)) => {
@@ -450,13 +450,43 @@ impl<'o> Entries<'o> {
             }
             (FoundBy::DebarAlone, None) | (FoundBy::TheReference, _) => self.object.clone(),
         };
-        let decoded = ArchiveDecoder::new().decoded_comment(
-            &archive,
-            &comment.data,
-            alone,
-            checked,
-            context,
-        )?;
+        let decoded = match compressed_by {
+            Decoder::Rar29(compression) => Rar3ArchiveDecoder::new().decoded_comment(
+                &archive,
+                &comment.data,
+                Rar3Compression {
+                    solid: false,
+                    ..compression
+                },
+                if matches!(comment.check, CommentCheck::LowCrc16(_)) {
+                    CommentKept::LastWrite
+                } else {
+                    CommentKept::EveryWrite
+                },
+                checked,
+                context,
+            )?,
+            Decoder::Rar50(window) => ArchiveDecoder::new().decoded_comment(
+                &archive,
+                &comment.data,
+                Rar5Compression {
+                    solid: false,
+                    ..window
+                },
+                checked,
+                context,
+            )?,
+            Decoder::Rar15 | Decoder::Rar20 | Decoder::Rar70 | Decoder::NothingDecoded => {
+                return Ok(CommentDecoded::NotDecoded(vec![
+                    Limit::UndecodedCompression,
+                ]));
+            }
+        };
+        if decoded.limits.contains(&Limit::UndecodedCompression) {
+            return Ok(CommentDecoded::NotDecoded(vec![
+                Limit::UndecodedCompression,
+            ]));
+        }
         if decoded.limits.contains(&Limit::LargestDecoderHistory) {
             return Ok(CommentDecoded::NotDecoded(vec![
                 Limit::LargestDecoderHistory,
@@ -581,8 +611,8 @@ impl<'o> Entries<'o> {
                 self.stored_and_proved(file)?
             }
             Content::Stored => self.stored(file),
-            Content::Compressed(Decoder::Rar50(window)) => {
-                self.decoded_file(file, window, most_kept, context)?
+            Content::Compressed(compressed_by @ (Decoder::Rar29(_) | Decoder::Rar50(_))) => {
+                self.decoded_file(file, compressed_by, most_kept, context)?
             }
             Content::Compressed(_) | Content::Refused => {
                 EntryOutcome::NotScanned(NotScanned::UndecodedCompression)
@@ -598,19 +628,36 @@ impl<'o> Entries<'o> {
     fn decoded_file(
         &mut self,
         file: &FileHeader,
-        window: Rar5Compression,
+        compressed_by: Decoder,
         most_kept: Option<u64>,
         context: &mut ModuleContext,
     ) -> Result<EntryOutcome, ModuleError> {
-        let decoded = self.rar5.decoded(
-            &self.object,
-            &file.data,
-            window,
-            most_kept,
-            self.found_by(),
-            context,
-        )?;
-        let whole = !decoded.limits.contains(&Limit::DamagedStructure);
+        let found_by = self.found_by();
+        let decoded = match compressed_by {
+            Decoder::Rar29(compression) => self.rar3.decoded(
+                &self.object,
+                &file.data,
+                compression,
+                most_kept,
+                found_by,
+                context,
+            )?,
+            Decoder::Rar50(window) => self.rar5.decoded(
+                &self.object,
+                &file.data,
+                window,
+                most_kept,
+                found_by,
+                context,
+            )?,
+            Decoder::Rar15 | Decoder::Rar20 | Decoder::Rar70 | Decoder::NothingDecoded => {
+                return Ok(EntryOutcome::NotScanned(NotScanned::UndecodedCompression));
+            }
+        };
+        let whole = !decoded
+            .limits
+            .iter()
+            .any(|limit| matches!(limit, Limit::DamagedStructure | Limit::UndecodedCompression));
         for limit in decoded.limits {
             context.reached_silently_where_found(self.found_by(), limit);
         }
@@ -1034,6 +1081,7 @@ mod tests {
             tested: None,
             awaiting_a_part: false,
             rar5: ArchiveDecoder::new(),
+            rar3: crate::rar::rar3_files::Rar3ArchiveDecoder::new(),
         }
     }
 

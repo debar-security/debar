@@ -1,22 +1,30 @@
 mod archive_end;
 mod comment_text;
+mod declared_size;
 mod entries;
+mod entry_production;
 mod extraction_proof;
 mod headers;
 mod marker;
 mod names;
 mod present;
+mod rar3_decoder;
+mod rar3_files;
+mod rar3_filter_records;
+mod rar3_releases;
+mod rar3_tables;
+mod rar3_transforms;
 mod rar4_headers;
-mod rar5_bits;
 mod rar5_blocks;
-mod rar5_codes;
 mod rar5_declared_fields;
 mod rar5_decoder;
 mod rar5_files;
 mod rar5_filters;
 mod rar5_headers;
 mod rar5_output;
-mod rar5_window;
+mod rar_bits;
+mod rar_codes;
+mod rar_window;
 
 use debar_image::ObjectKind;
 

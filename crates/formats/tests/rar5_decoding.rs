@@ -1775,16 +1775,6 @@ fn the_last_dictionary_and_version_set_on_an_entry_win() {
 }
 
 #[test]
-#[should_panic(expected = "the RAR 4 writer stores entries only")]
-fn the_rar_4_writer_refuses_rar_5_packed_data() {
-    let _ = Archive::new(
-        Format::Rar4,
-        &[Entry::file("x", b"x").packed_as(compressed(b"x"))],
-    )
-    .bytes();
-}
-
-#[test]
 fn the_rar_4_writer_keeps_a_compressed_placeholder() {
     let archive = Archive::new(
         Format::Rar4,
@@ -1820,7 +1810,7 @@ fn work_spent_on_empty_blocks_reusing_the_tables(empty_blocks: usize) -> u64 {
 #[test]
 fn every_block_is_charged_a_fixed_share_of_work_though_it_reuses_the_tables_and_writes_nothing() {
     let one_block = WorkMeter::unlimited();
-    one_block.charge_setup(debar_matching::SetupWork::Rar5Block);
+    one_block.charge_setup(debar_matching::SetupWork::RarBlock);
     let few = work_spent_on_empty_blocks_reusing_the_tables(0);
     let many = work_spent_on_empty_blocks_reusing_the_tables(100);
     assert!(

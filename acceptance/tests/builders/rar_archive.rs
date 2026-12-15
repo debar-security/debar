@@ -19,6 +19,8 @@ const RAR4_VOLUME: u16 = 0x0001;
 const RAR4_STORED: u8 = 0x30;
 const RAR4_BEST: u8 = 0x35;
 const RAR4_VERSION: u8 = 29;
+const RAR4_SOLID: u16 = 0x0010;
+const RAR4_WINDOW_SHIFT: u16 = 5;
 const RAR4_HOST_WINDOWS: u8 = 2;
 const RAR4_HOST_UNIX: u8 = 3;
 const UNIX_SYMBOLIC_LINK: u32 = 0o120_777;
@@ -94,6 +96,8 @@ pub struct Entry {
     pub compression_information: u64,
     pub method: u64,
     pub checksum: Checksum,
+    pub rar4_version: u8,
+    pub rar4_window: u16,
 }
 
 impl Entry {
@@ -121,6 +125,8 @@ impl Entry {
             compression_information: 0,
             method: RAR5_BEST_METHOD,
             checksum: Checksum::Stored,
+            rar4_version: RAR4_VERSION,
+            rar4_window: 0,
         }
     }
 
@@ -218,6 +224,23 @@ impl Entry {
         );
         Self {
             compression_information: (self.compression_information & !RAR5_VERSION_MASK) | version,
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub fn of_rar4_version(self, rar4_version: u8) -> Self {
+        Self {
+            rar4_version,
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub fn with_a_rar4_window_of(self, shift: u16) -> Self {
+        assert!(shift < 7, "a RAR 4 window shift is 0 to 6");
+        Self {
+            rar4_window: shift,
             ..self
         }
     }
@@ -440,35 +463,7 @@ impl Archive {
 
     fn head(&self) -> Vec<u8> {
         match self.format {
-            Format::Rar4 => {
-                let mut head = RAR4_MARKER.to_vec();
-                let mut flags = if self.headers_encrypted {
-                    RAR4_HEADERS_ENCRYPTED
-                } else {
-                    0
-                };
-                if self.volume {
-                    flags |= RAR4_VOLUME;
-                }
-                for entry in &self.before_the_main_header {
-                    head.extend(rar4_file(entry));
-                }
-                match &self.comment {
-                    None => head.extend(rar4_block(RAR4_MAIN, flags, &[0; 6])),
-                    Some(Comment::InAServiceHeader(comment)) => {
-                        head.extend(rar4_block(RAR4_MAIN, flags, &[0; 6]));
-                        head.extend(rar4_service(b"CMT", comment));
-                    }
-                    Some(
-                        Comment::PackedInAServiceHeader { .. }
-                        | Comment::FlaggedAsADirectory { .. },
-                    ) => panic!("the builder writes these comments only in RAR 5"),
-                    Some(Comment::InTheMainHeader(comment)) => {
-                        head.extend(rar4_main_with_old_style_comment(flags, comment));
-                    }
-                }
-                head
-            }
+            Format::Rar4 => self.rar4_head(),
             Format::Rar5 => {
                 let mut head = RAR5_MARKER.to_vec();
                 if self.headers_encrypted {
@@ -533,6 +528,50 @@ impl Archive {
                 head
             }
         }
+    }
+
+    fn rar4_head(&self) -> Vec<u8> {
+        let mut head = RAR4_MARKER.to_vec();
+        let mut flags = if self.headers_encrypted {
+            RAR4_HEADERS_ENCRYPTED
+        } else {
+            0
+        };
+        if self.volume {
+            flags |= RAR4_VOLUME;
+        }
+        for entry in &self.before_the_main_header {
+            head.extend(rar4_file(entry));
+        }
+        match &self.comment {
+            None => head.extend(rar4_block(RAR4_MAIN, flags, &[0; 6])),
+            Some(Comment::InAServiceHeader(comment)) => {
+                head.extend(rar4_block(RAR4_MAIN, flags, &[0; 6]));
+                head.extend(rar4_service(b"CMT", comment));
+            }
+            Some(Comment::PackedInAServiceHeader {
+                text,
+                packed,
+                checksummed: true,
+            }) => {
+                head.extend(rar4_block(RAR4_MAIN, flags, &[0; 6]));
+                head.extend(rar4_record(
+                    RAR4_SERVICE,
+                    &Entry::named(b"CMT", text).packed_as(packed.clone()),
+                    0,
+                ));
+            }
+            Some(
+                Comment::PackedInAServiceHeader {
+                    checksummed: false, ..
+                }
+                | Comment::FlaggedAsADirectory { .. },
+            ) => panic!("the builder writes these comments only in RAR 5"),
+            Some(Comment::InTheMainHeader(comment)) => {
+                head.extend(rar4_main_with_old_style_comment(flags, comment));
+            }
+        }
+        head
     }
 
     fn rar4(&self) -> Vec<u8> {
@@ -672,12 +711,18 @@ fn rar4_record(kind: u8, entry: &Entry, extra_flags: u16) -> Vec<u8> {
     if entry.encrypted {
         flags |= RAR4_ENCRYPTED;
     }
+    if entry.kind != EntryKind::Directory {
+        flags |= entry.rar4_window << RAR4_WINDOW_SHIFT;
+    }
+    if entry.compression_information & RAR5_SOLID != 0 {
+        flags |= RAR4_SOLID;
+    }
     flags |= match entry.split {
         Split::Whole => 0,
         Split::ContinuedFromBefore => RAR4_SPLIT_BEFORE,
         Split::ContinuedAfter => RAR4_SPLIT_AFTER,
     };
-    let packed = u64::try_from(entry.data.len()).unwrap();
+    let packed = u64::try_from(entry.stored().len()).unwrap();
     let declared = if entry.size_unknown {
         u64::MAX
     } else {
@@ -705,7 +750,7 @@ fn rar4_record(kind: u8, entry: &Entry, extra_flags: u16) -> Vec<u8> {
     fields.push(host);
     fields.extend(crc32(&entry.data).to_le_bytes());
     fields.extend(0x5a21_0000u32.to_le_bytes());
-    fields.push(RAR4_VERSION);
+    fields.push(entry.rar4_version);
     fields.push(if entry.compressed {
         RAR4_BEST
     } else {
@@ -719,7 +764,7 @@ fn rar4_record(kind: u8, entry: &Entry, extra_flags: u16) -> Vec<u8> {
     }
     fields.extend(name);
     let mut record = rar4_block(kind, flags, &fields);
-    record.extend_from_slice(&entry.data);
+    record.extend_from_slice(entry.stored());
     record
 }
 
@@ -729,10 +774,6 @@ const RAR5_VERSION_MASK: u64 = 0x3f;
 const RAR5_METHOD_MASK: u64 = 0x07;
 
 fn rar4_file(entry: &Entry) -> Vec<u8> {
-    assert!(
-        entry.packed.is_none(),
-        "packed data is RAR 5 compressed data; the RAR 4 writer stores entries only"
-    );
     let kind = if entry.kind == EntryKind::Service {
         RAR4_SERVICE
     } else {

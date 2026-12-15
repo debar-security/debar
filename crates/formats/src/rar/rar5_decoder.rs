@@ -2,12 +2,12 @@ use debar_matching::SetupWork;
 
 use crate::module::ModuleError;
 use crate::object::Object;
-use crate::rar::rar5_bits::{PEEKED_BITS, PackedBits};
+use crate::rar::rar_bits::{PEEKED_BITS, PackedBits};
+use crate::rar::rar_codes::RarCode;
+use crate::rar::rar_window::RarWindow;
 use crate::rar::rar5_blocks::{BlockHeader, Tables, TablesRead, block_header, tables};
-use crate::rar::rar5_codes::Rar5Code;
 use crate::rar::rar5_filters::FilterKind;
 use crate::rar::rar5_output::{EntryOutput, FilteredBlock, Releases, StreamPoint};
-use crate::rar::rar5_window::Rar5Window;
 
 const LITERALS: u16 = 256;
 const FILTER_SYMBOL: u16 = 256;
@@ -40,7 +40,7 @@ pub enum EntryEnd {
 }
 
 pub struct Rar5Decoder {
-    window: Rar5Window,
+    window: RarWindow,
     position: u64,
     decoded_in_the_stream: u64,
     releases: Releases,
@@ -57,7 +57,7 @@ enum Step {
 }
 
 impl Rar5Decoder {
-    pub fn new(window: Rar5Window, packed: &Object<'_>) -> Result<Self, ModuleError> {
+    pub fn new(window: RarWindow, packed: &Object<'_>) -> Result<Self, ModuleError> {
         Ok(Self {
             window,
             position: 0,
@@ -71,13 +71,13 @@ impl Rar5Decoder {
         })
     }
 
-    pub fn window(&self) -> &Rar5Window {
+    pub fn window(&self) -> &RarWindow {
         &self.window
     }
 
     pub fn grow_the_window(
         &mut self,
-        larger: Rar5Window,
+        larger: RarWindow,
         packed: &Object<'_>,
     ) -> Result<(), ModuleError> {
         packed.charge_decoded(usize::try_from(larger.size()).unwrap_or(usize::MAX))?;
@@ -194,7 +194,7 @@ impl Rar5Decoder {
     ) -> Result<Option<BlockHeader>, ModuleError> {
         packed
             .work()
-            .charge_setup_within_the_budget(SetupWork::Rar5Block)?;
+            .charge_setup_within_the_budget(SetupWork::RarBlock)?;
         let Some(header) = block_header(bits)? else {
             return Ok(None);
         };
@@ -312,7 +312,7 @@ impl Rar5Decoder {
     }
 }
 
-fn decoded(bits: &mut PackedBits<'_>, code: &Rar5Code) -> Result<u16, ModuleError> {
+fn decoded(bits: &mut PackedBits<'_>, code: &RarCode) -> Result<u16, ModuleError> {
     let decoded = code.decoded(bits.peek(PEEKED_BITS)?);
     bits.skip(decoded.bits);
     Ok(decoded.symbol)

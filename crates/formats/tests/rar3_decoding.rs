@@ -1,0 +1,516 @@
+#![forbid(unsafe_code)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::panic
+)]
+
+#[path = "../../../acceptance/tests/builders/rar3_compression.rs"]
+mod rar3_compression;
+#[path = "../../../acceptance/tests/builders/rar_archive.rs"]
+#[allow(dead_code)]
+mod rar_archive;
+
+use std::rc::Rc;
+
+use debar_formats::{
+    ByteStore, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA, DecoderHistoryHeld,
+    FormatModule, Limit, ModuleContext, ModuleOutput, Object, PartBytes, ProducedBytesHeld,
+    Production, RAR_ARCHIVES, Reached, Room, StoreError, StoreFault,
+};
+
+use debar_image::ObjectKind;
+use debar_matching::WorkMeter;
+use debar_platform::input::{InputError, ObjectBytes};
+use rar_archive::{Archive, Entry, Format};
+use rar3_compression::{
+    Block, FilterRecord, Lengths, PPMD_BLOCK_START, StandardFilter, Stream, Token, compressed,
+    literals, program_of,
+};
+
+const DEFAULT_DECODER_HISTORY: u64 = 64 * 1024 * 1024;
+
+const UNBOUNDED: Room = Room {
+    scan_time_spent: false,
+    largest_file: None,
+    scan_bytes_left: None,
+    files_left: None,
+};
+
+struct InMemory;
+
+struct Kept(Vec<u8>);
+
+impl ByteStore for InMemory {
+    fn produce(&self) -> Result<Box<dyn Production>, StoreError> {
+        Ok(Box::new(Kept(Vec::new())))
+    }
+
+    fn memory_it_can_give_back(&self) -> u64 {
+        0
+    }
+
+    fn give_back_memory(&self, _bytes: u64) {}
+}
+
+impl Production for Kept {
+    fn write(&mut self, bytes: &[u8]) -> Result<(), StoreError> {
+        self.0.extend_from_slice(bytes);
+        Ok(())
+    }
+
+    fn length(&self) -> u64 {
+        self.0.as_slice().length()
+    }
+
+    fn read_back(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.0.as_slice().read_at(offset, into)
+    }
+
+    fn kept_whole(&self) -> Result<(), &StoreFault> {
+        Ok(())
+    }
+
+    fn finished(self: Box<Self>) -> Rc<dyn ObjectBytes> {
+        Rc::new(*self)
+    }
+}
+
+impl ObjectBytes for Kept {
+    fn length(&self) -> u64 {
+        self.0.as_slice().length()
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.0.as_slice().read_at(offset, into)
+    }
+}
+
+fn context<'h>(
+    held: &'h ProducedBytesHeld,
+    history: &'h DecoderHistoryHeld,
+    largest_decoder_history: u64,
+) -> ModuleContext<'h> {
+    ModuleContext::new(
+        ContextOfTheObject {
+            room: UNBOUNDED,
+            room_to_produce: u64::MAX,
+            most_files: None,
+            deepest_level: 16,
+            most_decoded_script_bytes: None,
+            largest_page_normalised: None,
+            largest_page_without_tags: None,
+            largest_text_normalised: None,
+            largest_vba_module: None,
+            deepest_rtf_object_data: DEFAULT_DEEPEST_RTF_OBJECT_DATA,
+            largest_decoder_history,
+            found_inside_another: false,
+            facts_wanted: false,
+            records_wanted: false,
+            current_kind: ObjectKind::Rar,
+            text_normalised_in_pieces_of: None,
+        },
+        None,
+        WorkMeter::unlimited(),
+        held,
+        history,
+    )
+    .keeping_produced_bytes_in(&InMemory)
+}
+
+struct Walked {
+    parts: Vec<Vec<u8>>,
+    reached: Vec<Limit>,
+}
+
+fn walked_within(archive: Vec<u8>, largest_decoder_history: u64) -> Walked {
+    walked_keeping_in(archive, largest_decoder_history, &InMemory)
+}
+
+fn walked_keeping_in(
+    archive: Vec<u8>,
+    largest_decoder_history: u64,
+    store: &dyn ByteStore,
+) -> Walked {
+    let held = ProducedBytesHeld::default();
+    let history = DecoderHistoryHeld::default();
+    let mut opening =
+        context(&held, &history, largest_decoder_history).keeping_produced_bytes_in(store);
+    let object = Object::held(archive, WorkMeter::unlimited());
+    let mut entries = RAR_ARCHIVES.open(object.clone(), &mut opening).unwrap();
+    let mut reached = refusals(opening);
+    let mut parts = Vec::new();
+    loop {
+        let mut walking =
+            context(&held, &history, largest_decoder_history).keeping_produced_bytes_in(store);
+        let output = entries.next(&mut walking).unwrap();
+        reached.extend(refusals(walking));
+        match output {
+            Some(ModuleOutput::Part(part)) => parts.push(bytes_of(&object, part.bytes)),
+            Some(_) => {}
+            None => return Walked { parts, reached },
+        }
+    }
+}
+
+fn walked(archive: Vec<u8>) -> Walked {
+    walked_within(archive, DEFAULT_DECODER_HISTORY)
+}
+
+fn refusals(context: ModuleContext<'_>) -> Vec<Limit> {
+    context
+        .into_refusals()
+        .into_iter()
+        .map(|reached| match reached {
+            Reached::Alerting(limit)
+            | Reached::Silently(limit)
+            | Reached::BeyondTheReference(limit)
+            | Reached::DecliningTrust(limit) => limit,
+        })
+        .collect()
+}
+
+fn bytes_of(archive: &Object<'_>, bytes: PartBytes<'_>) -> Vec<u8> {
+    let read = |source: &dyn ObjectBytes| {
+        let mut all = vec![0u8; usize::try_from(source.length()).unwrap()];
+        source.read_at(0, &mut all).unwrap();
+        all
+    };
+    match bytes {
+        PartBytes::Kept(kept) => read(kept.as_ref()),
+        PartBytes::Produced(produced) => produced,
+        PartBytes::Window { offset, length } => read(&archive.window(offset, length).unwrap()),
+        _ => panic!("a RAR part is kept, produced or a window"),
+    }
+}
+
+fn archive(entries: &[Entry]) -> Vec<u8> {
+    Archive::new(Format::Rar4, entries).bytes()
+}
+
+fn packed(name: &str, contents: &[u8], stream: Vec<u8>) -> Entry {
+    Entry::file(name, contents).packed_as(stream)
+}
+
+fn one_block(tokens: Vec<Token>) -> Vec<u8> {
+    let mut stream = Stream::new();
+    stream.block(&Block::of(tokens));
+    stream.take_bytes()
+}
+
+fn text(lines: usize, tag: &str) -> Vec<u8> {
+    let mut text = Vec::new();
+    for line in 0..lines {
+        text.extend_from_slice(format!("line {line} of {tag}, words and words\n").as_bytes());
+    }
+    text
+}
+
+fn noise(length: usize, seed: u64) -> Vec<u8> {
+    let mut state = seed | 1;
+    (0..length)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            u8::try_from(state & 0xff).unwrap()
+        })
+        .collect()
+}
+
+fn filtered_by(filter: StandardFilter, registers: &[(usize, u32)], stored: &[u8]) -> Walked {
+    let mut tokens = vec![Token::Filter(
+        FilterRecord::new_program(filter.program(), 0, u32::try_from(stored.len()).unwrap())
+            .with_registers(registers),
+    )];
+    tokens.extend(literals(stored));
+    walked(archive(&[
+        packed("f.bin", stored, one_block(tokens)).declaring(u64::try_from(stored.len()).unwrap())
+    ]))
+}
+
+#[test]
+fn a_file_of_literals_is_decoded_to_its_bytes() {
+    let contents = b"plain literal bytes, nothing repeated".to_vec();
+    let walked = walked(archive(&[packed(
+        "a.txt",
+        &contents,
+        one_block(literals(&contents)),
+    )]));
+    assert_eq!(walked.parts, [contents]);
+    assert!(walked.reached.is_empty(), "{:?}", walked.reached);
+}
+
+#[test]
+fn a_file_of_matches_is_decoded_to_its_bytes() {
+    let contents = text(400, "a file of matches");
+    let walked = walked(archive(&[packed(
+        "a.txt",
+        &contents,
+        compressed(&contents),
+    )]));
+    assert_eq!(walked.parts, [contents]);
+    assert!(walked.reached.is_empty(), "{:?}", walked.reached);
+}
+
+#[test]
+fn short_matches_repeats_and_low_distance_repeats_take_the_distances_before() {
+    let mut contents: Vec<u8> = (0..=255u8).cycle().take(1200).collect();
+    let tokens = {
+        let mut tokens = literals(&contents);
+        tokens.extend([
+            Token::ShortMatch { distance: 4 },
+            Token::RepeatLast,
+            Token::Match {
+                length: 5,
+                distance: 1029,
+            },
+            Token::Match {
+                length: 3,
+                distance: 260,
+            },
+            Token::RepeatOld {
+                index: 1,
+                length: 4,
+            },
+            Token::RepeatOld {
+                index: 0,
+                length: 2,
+            },
+            Token::Match {
+                length: 6,
+                distance: 517,
+            },
+        ]);
+        tokens
+    };
+    let expected = {
+        let mut copy = |length: usize, distance: usize| {
+            for _ in 0..length {
+                contents.push(contents[contents.len() - distance]);
+            }
+        };
+        copy(2, 4);
+        copy(2, 4);
+        copy(5, 1029);
+        copy(3, 260);
+        copy(4, 1029);
+        copy(2, 1029);
+        copy(6, 517);
+        contents.clone()
+    };
+    let walked = walked(archive(&[packed("a.bin", &expected, one_block(tokens))]));
+    assert_eq!(walked.parts, [expected]);
+    assert!(walked.reached.is_empty(), "{:?}", walked.reached);
+}
+
+#[test]
+fn a_far_match_is_one_byte_longer_from_distance_0x2000_and_again_from_0x40000() {
+    let start = noise(0x2000, 3);
+    let mut tokens = literals(&start);
+    tokens.push(Token::Match {
+        length: 4,
+        distance: 0x2000,
+    });
+    let mut expected = start.clone();
+    expected.extend_from_slice(&start[..4]);
+    let walked = walked(archive(&[packed("a.bin", &expected, one_block(tokens))]));
+    assert_eq!(walked.parts, [expected]);
+}
+
+#[test]
+fn new_tables_within_a_file_and_lengths_added_to_the_tables_before_decode_the_same() {
+    let first = b"before the new tables ".to_vec();
+    let second = b"after them, with lengths kept".to_vec();
+    let mut stream = Stream::new();
+    stream.block(&Block::of(literals(&first)).followed_by_new_tables());
+    stream.block(&Block::of(literals(&second)).keeping_the_old_lengths());
+    let expected = [first, second].concat();
+    let walked = walked(archive(&[packed("a.txt", &expected, stream.take_bytes())]));
+    assert_eq!(walked.parts, [expected]);
+    assert!(walked.reached.is_empty(), "{:?}", walked.reached);
+}
+
+fn tables_repeating_before_the_first_length() -> Vec<u8> {
+    vec![0x0f, 0x0f, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00]
+}
+
+#[test]
+fn tables_that_fail_end_the_file_keeping_what_was_decoded_before_them_and_name_damage() {
+    let failing_at_the_start = walked(archive(&[packed(
+        "a.txt",
+        b"never decoded",
+        vec![
+            0x3f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        ],
+    )]));
+    assert_eq!(failing_at_the_start.parts, Vec::<Vec<u8>>::new());
+    assert_eq!(failing_at_the_start.reached, [Limit::DamagedStructure]);
+
+    let before = b"decoded before the tables fail".to_vec();
+    let mut stream = Stream::new();
+    stream.block(&Block::of(literals(&before)).followed_by_new_tables());
+    let mut bytes = stream.take_bytes();
+    bytes.extend(tables_repeating_before_the_first_length());
+    let failing_within = walked(archive(&[
+        packed("a.txt", &before, bytes).declaring(u64::try_from(before.len()).unwrap() + 10)
+    ]));
+    assert_eq!(failing_within.parts, [before]);
+    assert_eq!(failing_within.reached, [Limit::DamagedStructure]);
+}
+
+#[test]
+fn a_solid_file_continues_with_the_tables_and_window_the_file_before_left() {
+    let first = b"0123456789 the first file".to_vec();
+    let mut stream = Stream::new();
+    stream.block(&Block::of(literals(&first)));
+    stream.tokens(&[Token::EndOfFile { new_tables: false }]);
+    let first_packed = stream.take_bytes();
+    stream.tokens(&[Token::Match {
+        length: 10,
+        distance: 25,
+    }]);
+    stream.tokens(&literals(b" again"));
+    let second = b"0123456789 again".to_vec();
+    let walked = walked(archive(&[
+        packed("a.txt", &first, first_packed),
+        packed("b.txt", &second, stream.take_bytes()).solid(),
+    ]));
+    assert_eq!(walked.parts, [first, second]);
+    assert!(walked.reached.is_empty(), "{:?}", walked.reached);
+}
+
+#[test]
+fn a_short_file_is_decoded_past_its_declared_size_and_the_next_solid_file_reads_those_bytes() {
+    let decoded = b"declared part, then more".to_vec();
+    let mut stream = Stream::new();
+    stream.block(&Block::of(literals(&decoded)));
+    stream.tokens(&[Token::EndOfFile { new_tables: false }]);
+    let first_packed = stream.take_bytes();
+    stream.tokens(&[Token::Match {
+        length: 9,
+        distance: 9,
+    }]);
+    let walked = walked(archive(&[
+        packed("a.txt", b"declared part", first_packed).declaring(13),
+        packed("b.txt", b"then more", stream.take_bytes()).solid(),
+    ]));
+    assert_eq!(
+        walked.parts,
+        [b"declared part".to_vec(), b"then more".to_vec()]
+    );
+}
+
+#[test]
+fn standard_filters_turn_their_blocks_back_into_the_bytes_they_stood_for() {
+    let stored = [1u8, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233];
+    let delta = filtered_by(StandardFilter::Delta, &[(0, 1)], &stored);
+    let mut previous = 0u8;
+    let expected: Vec<u8> = stored
+        .iter()
+        .map(|byte| {
+            previous = previous.wrapping_sub(*byte);
+            previous
+        })
+        .collect();
+    assert_eq!(delta.parts, [expected]);
+    assert!(delta.reached.is_empty(), "{:?}", delta.reached);
+
+    let mut call = vec![0x90u8; 32];
+    call[4] = 0xe8;
+    call[5..9].copy_from_slice(&105u32.to_le_bytes());
+    let calls = filtered_by(StandardFilter::X86Calls, &[], &call);
+    let mut expected = call.clone();
+    expected[5..9].copy_from_slice(&100u32.to_le_bytes());
+    assert_eq!(calls.parts, [expected]);
+}
+
+#[test]
+fn an_unknown_filter_program_s_block_is_left_out_and_named_as_damage() {
+    let stored = b"left out block, then the rest".to_vec();
+    let mut tokens = vec![Token::Filter(FilterRecord::new_program(
+        program_of(8, 0x1234_5678),
+        0,
+        16,
+    ))];
+    tokens.extend(literals(&stored));
+    let walked = walked(archive(&[
+        packed("f.bin", &stored, one_block(tokens)).declaring(13)
+    ]));
+    assert_eq!(walked.parts, [b"then the rest".to_vec()]);
+    assert_eq!(walked.reached, [Limit::DamagedStructure]);
+}
+
+#[test]
+fn a_filter_block_the_file_never_completes_opens_the_next_solid_file() {
+    let held = b"held behind the block".to_vec();
+    let mut tokens = literals(b"written ");
+    tokens.push(Token::Filter(
+        FilterRecord::new_program(StandardFilter::Delta.program(), 0, 100)
+            .with_registers(&[(0, 1)]),
+    ));
+    tokens.extend(literals(&held));
+    tokens.push(Token::EndOfFile { new_tables: false });
+    let mut stream = Stream::new();
+    stream.block(&Block::of(tokens));
+    let first = stream.take_bytes();
+    stream.tokens(&literals(b" and its own"));
+    let walked = walked(archive(&[
+        packed("a.txt", b"written held behind the block", first),
+        packed(
+            "b.txt",
+            b"held behind the block and its own",
+            stream.take_bytes(),
+        )
+        .solid(),
+    ]));
+    assert_eq!(
+        walked.parts,
+        [
+            b"written ".to_vec(),
+            [held, b" and its own".to_vec()].concat()
+        ]
+    );
+    assert!(walked.reached.contains(&Limit::DamagedStructure));
+}
+
+#[test]
+fn a_ppmd_block_names_undecoded_compression_and_the_bytes_before_it_are_scanned() {
+    let before = b"decoded before the PPMd block".to_vec();
+    let mut tokens = literals(&before);
+    tokens.push(Token::PpmdBlockNext);
+    let walked = walked(archive(&[
+        packed("a.txt", &before, one_block(tokens)).declaring(1000),
+        packed("b.txt", b"never", PPMD_BLOCK_START.to_vec()),
+        packed(
+            "c.txt",
+            b"literal again",
+            one_block(literals(b"literal again")),
+        ),
+    ]));
+    assert_eq!(walked.parts, [before, b"literal again".to_vec()]);
+    assert_eq!(
+        walked.reached,
+        [Limit::UndecodedCompression, Limit::UndecodedCompression]
+    );
+}
+
+#[test]
+fn a_file_whose_window_does_not_fit_the_decoder_memory_is_not_scanned_and_names_it() {
+    let contents = b"a file with a four megabyte window".to_vec();
+    let walked = walked_within(
+        archive(&[
+            packed("a.txt", &contents, one_block(literals(&contents))).with_a_rar4_window_of(6),
+            packed("b.txt", &contents, one_block(literals(&contents))),
+        ]),
+        1024 * 1024,
+    );
+    assert_eq!(walked.parts, [contents]);
+    assert_eq!(walked.reached, [Limit::LargestDecoderHistory]);
+}
+
+#[test]
+fn every_table_length_written_as_a_change_from_zero_gives_a_complete_code() {
+    assert_eq!(Lengths::complete().all.len(), 404);
+}

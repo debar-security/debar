@@ -1,0 +1,277 @@
+use crate::decoder_history::DecoderHistory;
+use crate::module::ModuleError;
+use crate::object::Object;
+use crate::rar::declared_size::DeclaredSize;
+use crate::rar::rar_window::RarWindow;
+use crate::rar::rar3_filter_records::FilterRecord;
+use crate::rar::rar3_transforms::{
+    FILTER_MEMORY_BYTES, FILTERED_BLOCK_BYTES, Program, Registers, filtered,
+};
+use crate::rar::rar5_filters::Emit;
+
+const RELEASED_WITHIN: u64 = 260;
+const FIRST_REGISTER: usize = 0;
+const SECOND_REGISTER: usize = 1;
+const SIZE_REGISTER: usize = 4;
+
+struct WaitingFilter {
+    program: Program,
+    position: u64,
+    length: u32,
+    registers: [u32; 7],
+    passed_over_once: bool,
+}
+
+pub struct Releases {
+    released: u64,
+    waiting: Vec<WaitingFilter>,
+    memory: DecoderHistory,
+}
+
+pub struct EntryOutput<'s> {
+    declared: DeclaredSize,
+    written: u64,
+    bytes_left_out: bool,
+    last_write: Option<Vec<u8>>,
+    sink: &'s mut Emit<'s>,
+}
+
+impl Releases {
+    pub const fn new(memory: DecoderHistory) -> Self {
+        Self {
+            released: 0,
+            waiting: Vec::new(),
+            memory,
+        }
+    }
+
+    pub fn start_a_stream(&mut self) {
+        self.released = 0;
+    }
+
+    pub fn start_an_entry(&mut self) {
+        self.waiting.clear();
+    }
+
+    pub fn filters_waiting(&self) -> usize {
+        self.waiting.len()
+    }
+
+    pub const fn unreleased(&self, window: &RarWindow, position: u64) -> u64 {
+        position.wrapping_sub(self.released) & window.mask()
+    }
+
+    pub const fn due(&self, window: &RarWindow, position: u64) -> bool {
+        let ahead = self.released.wrapping_sub(position) & window.mask();
+        1 <= ahead && ahead <= RELEASED_WITHIN
+    }
+
+    pub fn add(&mut self, record: &FilterRecord, window: &RarWindow, position: u64) {
+        if record.discards_the_waiting_filters {
+            self.waiting.clear();
+        }
+        let mask = window.mask();
+        let behind = self.released.wrapping_sub(position) & mask;
+        self.waiting.push(WaitingFilter {
+            program: record.program,
+            position: position.wrapping_add(u64::from(record.start)) & mask,
+            length: record.length,
+            registers: record.registers,
+            passed_over_once: self.released != position && behind <= u64::from(record.start),
+        });
+    }
+
+    pub fn release(
+        &mut self,
+        window: &RarWindow,
+        position: u64,
+        packed: &Object<'_>,
+        output: &mut EntryOutput<'_>,
+    ) -> Result<(), ModuleError> {
+        let mask = window.mask();
+        let mut index = 0usize;
+        while let Some(filter) = self.waiting.get_mut(index) {
+            if filter.passed_over_once {
+                filter.passed_over_once = false;
+                index = index.saturating_add(1);
+                continue;
+            }
+            let span = position.wrapping_sub(self.released) & mask;
+            let to_the_block = filter.position.wrapping_sub(self.released) & mask;
+            if to_the_block >= span {
+                index = index.saturating_add(1);
+                continue;
+            }
+            let block_at = filter.position;
+            let length = u64::from(filter.length);
+            output.plain(window, self.released, to_the_block)?;
+            self.released = block_at;
+            if length > position.wrapping_sub(block_at) & mask {
+                for later in self.waiting.iter_mut().skip(index.saturating_add(1)) {
+                    later.passed_over_once = false;
+                }
+                return Ok(());
+            }
+            self.applied(index, window, packed, output)?;
+            self.released = block_at.wrapping_add(length) & mask;
+        }
+        output.plain(
+            window,
+            self.released,
+            position.wrapping_sub(self.released) & mask,
+        )?;
+        self.released = position;
+        Ok(())
+    }
+
+    fn applied(
+        &mut self,
+        index: usize,
+        window: &RarWindow,
+        packed: &Object<'_>,
+        output: &mut EntryOutput<'_>,
+    ) -> Result<(), ModuleError> {
+        if index >= self.waiting.len() {
+            return Ok(());
+        }
+        let first = self.waiting.remove(index);
+        let Some(memory) = self.memory.bytes_mut(0..FILTER_MEMORY_BYTES) else {
+            return Ok(());
+        };
+        let copied = first.length.min(FILTERED_BLOCK_BYTES);
+        packed.charge_decoded(usize::try_from(copied).unwrap_or(usize::MAX))?;
+        for (offset, byte) in (0..u64::from(copied)).zip(memory.iter_mut()) {
+            *byte = window.byte(first.position.wrapping_add(offset));
+        }
+        let mut result = filtered(
+            first.program,
+            &registers_of(&first.registers, output.written),
+            memory,
+        );
+        while let Some(range) = result.clone() {
+            let chained = self.waiting.get(index).is_some_and(|next| {
+                next.position == first.position
+                    && !next.passed_over_once
+                    && usize::try_from(next.length).ok() == Some(range.len())
+            });
+            if !chained {
+                break;
+            }
+            let next = self.waiting.remove(index);
+            packed.charge_decoded(range.len())?;
+            memory.copy_within(range, 0);
+            result = filtered(
+                next.program,
+                &registers_of(&next.registers, output.written),
+                memory,
+            );
+        }
+        let written = result
+            .and_then(|range| memory.get(range))
+            .unwrap_or_default();
+        if first.program == Program::Unknown
+            || u64::try_from(written.len()).ok() != Some(u64::from(first.length))
+        {
+            output.bytes_left_out = true;
+        }
+        output.filtered(written)
+    }
+}
+
+fn registers_of(registers: &[u32; 7], written: u64) -> Registers {
+    Registers {
+        first: registers.get(FIRST_REGISTER).copied().unwrap_or(0),
+        second: registers.get(SECOND_REGISTER).copied().unwrap_or(0),
+        size: registers.get(SIZE_REGISTER).copied().unwrap_or(0),
+        written_count: u32::try_from(written & u64::from(u32::MAX)).unwrap_or(0),
+    }
+}
+
+impl<'s> EntryOutput<'s> {
+    pub fn new(declared: DeclaredSize, sink: &'s mut Emit<'s>) -> Self {
+        Self {
+            declared,
+            written: 0,
+            bytes_left_out: false,
+            last_write: None,
+            sink,
+        }
+    }
+
+    pub fn keeping_the_last_write(self) -> Self {
+        Self {
+            last_write: Some(Vec::new()),
+            ..self
+        }
+    }
+
+    pub const fn past_the_declared_size(&self) -> bool {
+        self.declared.passed_by(self.written)
+    }
+
+    pub const fn short_of_the_declared_size(&self) -> bool {
+        match self.declared {
+            DeclaredSize::Stated(size) => self.written < size,
+            DeclaredSize::Unknown | DeclaredSize::ReadAsNegative => false,
+        }
+    }
+
+    pub const fn bytes_left_out(&self) -> bool {
+        self.bytes_left_out
+    }
+
+    pub fn last_write(self) -> Option<Vec<u8>> {
+        self.last_write
+    }
+
+    fn plain(&mut self, window: &RarWindow, from: u64, length: u64) -> Result<(), ModuleError> {
+        let to_the_end = window.size().saturating_sub(from & window.mask());
+        let first = length.min(to_the_end);
+        self.plain_run(window, from, first)?;
+        if length > first {
+            self.plain_run(
+                window,
+                from.wrapping_add(first),
+                length.saturating_sub(first),
+            )?;
+        }
+        Ok(())
+    }
+
+    fn plain_run(&mut self, window: &RarWindow, from: u64, length: u64) -> Result<(), ModuleError> {
+        if !self.declared.plain_bytes_counted_after(self.written) {
+            return Ok(());
+        }
+        let kept = length.min(
+            self.declared
+                .plain_bytes_written()
+                .saturating_sub(self.written),
+        );
+        self.written = self.written.saturating_add(length);
+        if let Some(last) = self.last_write.as_mut() {
+            last.clear();
+        }
+        let sink = &mut *self.sink;
+        let last_write = &mut self.last_write;
+        window.emit(from, kept, &mut |bytes: &[u8]| {
+            if let Some(last) = last_write.as_mut() {
+                last.extend_from_slice(bytes);
+            }
+            sink(bytes)
+        })
+    }
+
+    fn filtered(&mut self, bytes: &[u8]) -> Result<(), ModuleError> {
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        self.written = self
+            .written
+            .saturating_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
+        if let Some(last) = self.last_write.as_mut() {
+            last.clear();
+            last.extend_from_slice(bytes);
+        }
+        (self.sink)(bytes)
+    }
+}

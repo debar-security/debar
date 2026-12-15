@@ -16,14 +16,14 @@ pub struct Decoded {
     pub bits: u32,
 }
 
-pub struct Rar5Code {
+pub struct RarCode {
     code: PrefixCode,
     alphabet: usize,
     first_canonical: u16,
     cached: Vec<Option<Decoded>>,
 }
 
-impl Rar5Code {
+impl RarCode {
     pub fn of(lengths: &[u8], packed: &Object<'_>) -> Result<Self, InputError> {
         let work = packed.work();
         work.charge_setup_within_the_budget(SetupWork::CanonicalCodeTable {
@@ -113,8 +113,8 @@ mod tests {
 
     use super::*;
 
-    fn code(lengths: &[u8]) -> Rar5Code {
-        Rar5Code::of(lengths, &Object::held(Vec::new(), WorkMeter::unlimited())).unwrap()
+    fn code(lengths: &[u8]) -> RarCode {
+        RarCode::of(lengths, &Object::held(Vec::new(), WorkMeter::unlimited())).unwrap()
     }
 
     const fn found(symbol: u16, bits: u32) -> Decoded {
