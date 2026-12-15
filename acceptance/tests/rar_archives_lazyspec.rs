@@ -8,6 +8,8 @@
 
 #[path = "builders/rar3_compression.rs"]
 mod rar3_compression;
+#[path = "builders/rar3_ppmd_encoding.rs"]
+mod rar3_ppmd_encoding;
 #[path = "builders/rar5_compression.rs"]
 mod rar5_compression;
 #[path = "builders/rar_archive.rs"]
@@ -769,63 +771,191 @@ fn a_rar_2_9_to_4_x_archives_compressed_files_are_decoded_and_scanned_as_objects
     }]);
     let solid = [b"lead".as_slice(), &stored].concat();
     let solid_packed = stream.take_bytes();
-    let mut ppmd_tokens = rar3_compression::literals(b"before PPMd");
-    ppmd_tokens.push(rar3_compression::Token::PpmdBlockNext);
-    let mut stream = rar3_compression::Stream::new();
-    stream.block(&rar3_compression::Block::of(ppmd_tokens));
     let comment = text_holding(b"INNERBODYTEXT", "a packed comment", 3);
     let (directory, compiled) = databases(
         "rar3-decoded",
         "Test.Packed:CL_TYPE_RAR:*:^first\\.txt$:*:*:0:1:*:\n",
     );
-    let archive = Archive::new(
-        Format::Rar4,
-        &[
-            Entry::file("first.txt", &first)
-                .packed_as(rar3_compression::compressed(&first))
-                .with_a_rar4_window_of(6),
-            Entry::file("filtered.bin", &filtered).packed_as(filtered_packed),
-            Entry::file("solid.bin", &solid)
-                .packed_as(solid_packed)
-                .solid(),
-            Entry::file("ppmd.txt", b"before PPMd and after it").packed_as(stream.take_bytes()),
-            Entry::file("between.txt", b"a stored file between them"),
-            Entry::file("successor.txt", b"a solid successor")
-                .packed_as(rar3_compression::compressed(b"a solid successor"))
-                .solid(),
-            Entry::file("restart.txt", b"the next file that is not solid").packed_as(
-                rar3_compression::compressed(b"the next file that is not solid"),
-            ),
-        ],
-    )
-    .with_packed_comment(&comment, rar3_compression::compressed(&comment))
-    .bytes();
+    let mut entries = vec![
+        Entry::file("first.txt", &first)
+            .packed_as(rar3_compression::compressed(&first))
+            .with_a_rar4_window_of(6),
+        Entry::file("filtered.bin", &filtered).packed_as(filtered_packed),
+        Entry::file("solid.bin", &solid)
+            .packed_as(solid_packed)
+            .solid(),
+    ];
+    let (ppmd_entries, ppmd_members) = ppmd_files();
+    entries.extend(ppmd_entries);
+    let archive = Archive::new(Format::Rar4, &entries)
+        .with_packed_comment(&comment, rar3_compression::compressed(&comment))
+        .bytes();
 
     let found = objects(&directory, &compiled.image, &archive, &[]);
 
     let mut comment_object = comment.clone();
     comment_object.push(0);
-    assert_eq!(
-        hashes(&members(&found)),
-        [
-            sha256(&comment_object),
-            sha256(&first),
-            sha256(&filtered),
-            sha256(&solid),
-            sha256(b"before PPMd"),
-            sha256(b"a stored file between them"),
-            sha256(b"the next file that is not solid"),
-        ],
-        "{REQUIREMENT}"
-    );
+    let mut expected = vec![
+        sha256(&comment_object),
+        sha256(&first),
+        sha256(&filtered),
+        sha256(&solid),
+    ];
+    expected.extend(ppmd_members.iter().map(|member| sha256(member)));
+    assert_eq!(hashes(&members(&found)), expected, "{REQUIREMENT}");
     assert!(
         distinct(&found[0]).contains(&"Test.Packed.UNOFFICIAL".to_owned()),
         "{REQUIREMENT}"
     );
+    assert_eq!(limits(&found[0]), ["damaged-structure"], "{REQUIREMENT}");
+
+    a_ppmd_model_that_does_not_fit_memory_decoder_is_named_for_each_file_that_continues_it(
+        REQUIREMENT,
+    );
+}
+
+fn ppmd_files() -> (Vec<Entry>, Vec<Vec<u8>>) {
+    let mut encoder = rar3_ppmd_encoding::PpmdEncoder::new();
+    let (ppmd_packed, ppmd) = lz_then_ppmd(&mut encoder);
+    let between = b"a stored file between them".to_vec();
+    let successor = b"the solid file after it continues the PPMd model".to_vec();
+    let mut symbols = encoder.text(&successor);
+    symbols.extend(encoder.end_of_file());
+    let successor_packed = encoder.block(rar3_ppmd_encoding::PpmdHeader::continuing(), &symbols);
+    let restart = b"a file that is not solid continues the PPMd model too".to_vec();
+    let mut symbols = encoder.text(&restart);
+    symbols.extend(encoder.end_of_file());
+    let restart_packed = encoder.block(rar3_ppmd_encoding::PpmdHeader::continuing(), &symbols);
+    let before_the_fault = b"decoded before a PPMd error".to_vec();
+    let mut symbols = encoder.text(&before_the_fault);
+    symbols.push(rar3_ppmd_encoding::PpmdSymbol::EscapePastTheRoot);
+    let faulty_packed = encoder.block(rar3_ppmd_encoding::PpmdHeader::continuing(), &symbols);
+    encoder.model_restarted(2, 0);
+    let after_the_fault = b"continuing the fresh model the error left".to_vec();
+    let mut symbols = encoder.text(&after_the_fault);
+    symbols.extend(encoder.end_of_file());
+    let after_packed = encoder.block(rar3_ppmd_encoding::PpmdHeader::continuing(), &symbols);
+    let mut order_one = rar3_ppmd_encoding::PpmdHeader::reset(1, 0).bytes();
+    order_one.extend([0; 4]);
+    let entries = vec![
+        Entry::file("ppmd.txt", &ppmd).packed_as(ppmd_packed),
+        Entry::file("between.txt", &between),
+        Entry::file("successor.txt", &successor)
+            .packed_as(successor_packed)
+            .solid(),
+        Entry::file("restart.txt", &restart).packed_as(restart_packed),
+        Entry::file("faulty.txt", &before_the_fault)
+            .packed_as(faulty_packed)
+            .declaring(1000),
+        Entry::file("after.txt", &after_the_fault).packed_as(after_packed),
+        Entry::file("order-one.txt", b"never decoded").packed_as(order_one),
+    ];
+    let members = vec![
+        ppmd,
+        between,
+        successor,
+        restart,
+        before_the_fault,
+        after_the_fault,
+    ];
+    (entries, members)
+}
+
+fn lz_then_ppmd(encoder: &mut rar3_ppmd_encoding::PpmdEncoder) -> (Vec<u8>, Vec<u8>) {
+    let mut expected = b"before PPMd, ".to_vec();
+    let mut tokens = rar3_compression::literals(&expected);
+    tokens.push(rar3_compression::Token::NewTablesNext);
+    encoder.model_restarted(6, 0);
+    let inside = b"inside PPMd: MEMBERBODY repeated, ";
+    let mut symbols = encoder.text(inside);
+    expected.extend_from_slice(inside);
+    symbols.extend(encoder.run(8));
+    expected.extend([b' '; 8]);
+    symbols.extend(encoder.matched(40, 12));
+    for _ in 0..40 {
+        expected.push(expected[expected.len() - 12]);
+    }
+    symbols.extend(encoder.text(b"\x02"));
+    symbols.extend(encoder.escaped(&[9]));
+    expected.extend([2, 2]);
+    let differences = [3u8, 1, 4, 1, 5, 9, 2, 6];
+    let record = rar3_compression::FilterRecord::new_program(
+        rar3_compression::StandardFilter::Delta.program(),
+        0,
+        8,
+    )
+    .with_registers(&[(0, 1)]);
+    symbols.extend(encoder.filter(&record.bytes()));
+    symbols.extend(encoder.text(&differences));
+    expected.extend(delta_of_one_channel(&differences));
+    symbols.extend(encoder.back_to_lz());
+    let mut last = rar3_compression::literals(b", after PPMd");
+    expected.extend_from_slice(b", after PPMd");
+    last.push(rar3_compression::Token::EndOfFile { new_tables: true });
+    let mut stream = rar3_compression::Stream::new();
+    stream.block(&rar3_compression::Block::of(tokens));
+    stream
+        .table_header_bytes(&encoder.block(rar3_ppmd_encoding::PpmdHeader::reset(6, 0), &symbols));
+    stream.block(&rar3_compression::Block::of(last));
+    (stream.take_bytes(), expected)
+}
+
+fn a_ppmd_model_that_does_not_fit_memory_decoder_is_named_for_each_file_that_continues_it(
+    requirement: &str,
+) {
+    let mut encoder = rar3_ppmd_encoding::PpmdEncoder::new();
+    let mut blocks = Vec::new();
+    let large = b"a model of eight megabytes, more than memory.decoder holds".to_vec();
+    let continued = b"a file that is not solid continuing the model not held".to_vec();
+    let fresh = b"a file that starts a model of one megabyte afresh".to_vec();
+    for (contents, header) in [
+        (&large, rar3_ppmd_encoding::PpmdHeader::reset(6, 7)),
+        (&continued, rar3_ppmd_encoding::PpmdHeader::continuing()),
+        (&fresh, rar3_ppmd_encoding::PpmdHeader::reset(6, 0)),
+    ] {
+        let mut symbols = encoder.text(contents);
+        symbols.extend(encoder.end_of_file());
+        blocks.push(encoder.block(header, &symbols));
+    }
+    let solid = b"a solid file after the model not held".to_vec();
+    let archive = Archive::new(
+        Format::Rar4,
+        &[
+            Entry::file("large.txt", &large).packed_as(blocks[0].clone()),
+            Entry::file("solid.txt", &solid)
+                .packed_as(rar3_compression::compressed(&solid))
+                .solid(),
+            Entry::file("between.txt", b"a stored file between them"),
+            Entry::file("continued.txt", &continued).packed_as(blocks[1].clone()),
+            Entry::file("fresh.txt", &fresh).packed_as(blocks[2].clone()),
+        ],
+    )
+    .bytes();
+    let (directory, compiled) = databases("rar3-ppmd-model-not-held", "");
+    let input = directory.join("ppmd-model-not-held.rar");
+    write_file(&input, &archive).unwrap();
+
+    let lines =
+        seen_by_signatures_with(&compiled.image, &input, &["--memory.decoder=4MiB"]).unwrap();
+
+    let [.., report, _ending] = lines.as_slice() else {
+        panic!("{requirement}: the scan printed no report");
+    };
     assert_eq!(
-        limits(&found[0]),
-        ["undecoded-compression"],
-        "{REQUIREMENT}"
+        report["limits"],
+        json!(["LargestDecoderHistory"]),
+        "{requirement}"
+    );
+    let matched: BTreeSet<u64> = lines
+        .iter()
+        .filter(|line| line["sight"] == "matched" && line["depth"] == json!(1))
+        .filter_map(|line| line["length"].as_u64())
+        .collect();
+    let length_of = |bytes: &[u8]| u64::try_from(bytes.len()).unwrap();
+    assert_eq!(
+        matched,
+        BTreeSet::from([length_of(b"a stored file between them"), length_of(&fresh)]),
+        "{requirement}: {lines:?}"
     );
 }
 

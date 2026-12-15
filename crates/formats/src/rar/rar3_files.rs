@@ -3,6 +3,7 @@ use debar_matching::ByteWork;
 use debar_platform::input::ObjectBytes;
 
 use crate::context::ModuleContext;
+use crate::decoder_history::DecoderMemory;
 use crate::limits::Limit;
 use crate::module::ModuleError;
 use crate::object::Object;
@@ -11,7 +12,8 @@ use crate::rar::declared_size::DeclaredSize;
 use crate::rar::entry_production::{Decoded, DecodedComment, not_negative, produced};
 use crate::rar::headers::{EntryData, Rar3Compression};
 use crate::rar::rar_window::{RarWindow, window_bytes_for};
-use crate::rar::rar3_decoder::{EntryEnd, Rar3Decoder};
+use crate::rar::rar3_decoder::{EntryEnd, Ppmd, Rar3Decoder};
+use crate::rar::rar3_ppmd::PpmdModelHeld;
 use crate::rar::rar3_releases::{EntryOutput, LastWrite};
 use crate::rar::rar3_transforms::FILTER_MEMORY_BYTES;
 use crate::rar::rar5_filters::Emit;
@@ -28,9 +30,22 @@ impl Ending {
     const fn named_for_a_comment(&self) -> Option<Limit> {
         match self.end {
             None => Some(Limit::LargestDecoderHistory),
-            Some(EntryEnd::PpmdBlockReached) => Some(Limit::UndecodedCompression),
+            Some(EntryEnd::ModelNotHeld(limit)) => Some(limit),
             Some(EntryEnd::Damaged | EntryEnd::FirstTablesFailed) => Some(Limit::DamagedStructure),
             Some(EntryEnd::Ended | EntryEnd::DataEnded) => None,
+        }
+    }
+
+    const fn solid_chain_lost_to(&self) -> Option<Limit> {
+        match self.end {
+            Some(EntryEnd::ModelNotHeld(limit)) => Some(limit),
+            Some(
+                EntryEnd::Ended
+                | EntryEnd::DataEnded
+                | EntryEnd::Damaged
+                | EntryEnd::FirstTablesFailed,
+            )
+            | None => None,
         }
     }
 
@@ -44,6 +59,7 @@ impl Ending {
 
 pub struct Rar3ArchiveDecoder {
     decoder: Option<Rar3Decoder>,
+    ppmd: PpmdModelHeld,
     solid_chain_lost: Option<Limit>,
 }
 
@@ -57,6 +73,7 @@ impl Rar3ArchiveDecoder {
     pub const fn new() -> Self {
         Self {
             decoder: None,
+            ppmd: PpmdModelHeld::Missing,
             solid_chain_lost: None,
         }
     }
@@ -82,14 +99,18 @@ impl Rar3ArchiveDecoder {
                 }
             };
         let mut lost_to = None;
+        let memory = context.decoder_memory();
         let decoded = produced(&packed, limits, most_kept, found_by, context, |sink| {
-            let named = self
-                .decoded_into(&packed, data, compression, sink, CommentKept::EveryWrite)?
-                .named_for_a_file();
-            if named == Some(Limit::UndecodedCompression) {
-                lost_to = named;
-            }
-            Ok(named)
+            let ending = self.decoded_into(
+                &packed,
+                data,
+                compression,
+                sink,
+                CommentKept::EveryWrite,
+                &memory,
+            )?;
+            lost_to = ending.solid_chain_lost_to();
+            Ok(ending.named_for_a_file())
         })?;
         self.solid_chain_lost = lost_to;
         Ok(decoded)
@@ -133,7 +154,8 @@ impl Rar3ArchiveDecoder {
             }
             Ok(())
         };
-        let ending = self.decoded_into(&packed, data, compression, &mut sink, kept)?;
+        let memory = context.decoder_memory();
+        let ending = self.decoded_into(&packed, data, compression, &mut sink, kept, &memory)?;
         limits.extend(ending.named_for_a_comment());
         let dropped_by_the_reference = ending.last_write.empty && ending.last_write.bytes.is_some();
         let text = match ending.last_write.bytes {
@@ -169,11 +191,13 @@ impl Rar3ArchiveDecoder {
             .window(data.at, present)
             .unwrap_or_else(|| Object::held(Vec::new(), archive.work()));
         if let (true, Some(lost)) = (compression.solid, self.solid_chain_lost) {
+            self.ppmd.lost_to(lost);
             limits.push(lost);
             return Ok(Err(limits));
         }
         if let Err(limit) = self.window_for(compression, &packed, context)? {
             self.solid_chain_lost = Some(limit);
+            self.ppmd.lost_to(limit);
             limits.push(limit);
             return Ok(Err(limits));
         }
@@ -188,6 +212,7 @@ impl Rar3ArchiveDecoder {
         compression: Rar3Compression,
         sink: &mut Emit<'_>,
         kept: CommentKept,
+        memory: &DecoderMemory,
     ) -> Result<Ending, ModuleError> {
         let Some(decoder) = self.decoder.as_mut() else {
             return Ok(Ending {
@@ -204,7 +229,11 @@ impl Rar3ArchiveDecoder {
             CommentKept::EveryWrite => output,
             CommentKept::LastWrite => output.keeping_the_last_write(),
         };
-        let end = decoder.entry(packed, compression.solid, &mut output)?;
+        let mut ppmd = Ppmd {
+            model: &mut self.ppmd,
+            memory,
+        };
+        let end = decoder.entry(packed, compression.solid, &mut output, &mut ppmd)?;
         let incomplete = output.short_of_the_declared_size()
             || output.bytes_left_out()
             || decoder.bytes_held_back();

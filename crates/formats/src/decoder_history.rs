@@ -34,6 +34,22 @@ impl Drop for HistoryCharged {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct DecoderMemory {
+    held: DecoderHistoryHeld,
+    largest: u64,
+}
+
+impl DecoderMemory {
+    pub(crate) const fn within(held: DecoderHistoryHeld, largest: u64) -> Self {
+        Self { held, largest }
+    }
+
+    pub(crate) fn history(&self, length: usize) -> Result<DecoderHistory, Limit> {
+        DecoderHistory::within(&self.held, self.largest, length)
+    }
+}
+
 pub struct DecoderHistory {
     written: Vec<u8>,
     length: usize,
