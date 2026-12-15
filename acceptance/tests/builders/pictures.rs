@@ -751,15 +751,6 @@ fn declared_png(side: u32, colour: u8) -> Vec<u8> {
     out
 }
 
-pub fn jpeg_marks() -> Vec<u8> {
-    [
-        &[0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10][..],
-        b"JFIF\0",
-        &[1, 1, 0, 0, 1, 0, 1, 0, 0, 0xff, 0xd9],
-    ]
-    .concat()
-}
-
 pub fn tiff_marks() -> Vec<u8> {
     [&b"II*\0"[..], &[8, 0, 0, 0, 0, 0, 0, 0, 0, 0]].concat()
 }

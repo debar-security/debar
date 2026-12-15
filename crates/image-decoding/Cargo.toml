@@ -11,6 +11,8 @@ fdeflate.workspace = true
 gif.workspace = true
 png.workspace = true
 weezl.workspace = true
+zune-core.workspace = true
+zune-jpeg.workspace = true
 
 [dev-dependencies]
 sha2.workspace = true

@@ -58,6 +58,8 @@ const MAX_FILES: &str = "Heuristics.Limits.Exceeded.MaxFiles";
 const MAX_FILE_SIZE: &str = "Heuristics.Limits.Exceeded.MaxFileSize";
 const AT_LEAST_THE_LARGEST_LINE_NUMBER: &str = "4294967295-0";
 const RAR4_MAIN_HEADER_RESERVED_AT: usize = 7 + 7;
+const RAR4_COMMENT_AT: usize = 7 + 13;
+const RAR4_COMMENT_METHOD_AT: usize = RAR4_COMMENT_AT + 25;
 const RAR7_HEADER_WITH_RAR5_DISTANCES: u64 = 0x10_0000;
 const SEARCH_WINDOW: usize = 2 * 1024 * 1024;
 const MARKER_LENGTH: usize = 7;
@@ -310,6 +312,9 @@ Test.Encrypted:CL_TYPE_RAR:*:^secret\\.txt$:*:*:1:4:*:
 Test.Unknown:CL_TYPE_RAR:*:^unknown\\.bin$:{unknown_packed}:{AT_LEAST_THE_LARGEST_LINE_NUMBER}:0:5:*:
 Test.Long:CL_TYPE_RAR:*:^(n{{255}}){{4}}n{{3}}$:*:*:0:6:*:
 Test.AsZip:CL_TYPE_ZIP:*:photo:*:*:*:*:*:
+Test.Mapped:CL_TYPE_RAR:*:^ab$:*:*:0:*:*:
+Test.MappedCut:CL_TYPE_RAR:*:^a$:*:*:0:*:*:
+Test.LongMapped:CL_TYPE_RAR:*:^(m{{255}}){{4}}m{{3}}$:*:*:0:*:*:
 "
     );
     if format == Format::Rar5 {
@@ -322,6 +327,19 @@ Test.Version:CL_TYPE_RAR:*:^v\\.txt;3$:*:*:0:8:*:
 ",
         );
     }
+    let mapped_name = "a\u{fffe}b";
+    let long_mapped_name = format!("{}\u{fffe}", "m".repeat(1_100));
+    let mapped_body = b"a file whose name holds the mapping mark\n";
+    entries.extend(match format {
+        Format::Rar4 => [
+            Entry::file("mapped", mapped_body).with_unicode_name(mapped_name),
+            Entry::file("long-mapped", mapped_body).with_unicode_name(&long_mapped_name),
+        ],
+        Format::Rar5 => [
+            Entry::file(mapped_name, mapped_body),
+            Entry::file(&long_mapped_name, mapped_body),
+        ],
+    });
     (entries, lines)
 }
 
@@ -341,13 +359,15 @@ fn each_rar_entry_is_tested_against_container_signatures_by_its_name_sizes_encry
             "Test.Encrypted.UNOFFICIAL",
             "Test.Folder.UNOFFICIAL",
             "Test.Long.UNOFFICIAL",
+            "Test.LongMapped.UNOFFICIAL",
+            "Test.Mapped.UNOFFICIAL",
             "Test.Separator.UNOFFICIAL",
             "Test.Unknown.UNOFFICIAL",
         ];
         if format == Format::Rar5 {
             expected.extend(["Test.UnixSeparator.UNOFFICIAL", "Test.Version.UNOFFICIAL"]);
-            expected.sort_unstable();
         }
+        expected.sort_unstable();
         assert_eq!(distinct(&found[0]), expected, "{REQUIREMENT} {format:?}");
     }
 
@@ -717,25 +737,121 @@ fn a_rars_comment_is_scanned_before_its_entries() {
     a_comment_is_withheld_when_an_opening_header_is_broken(comment);
     a_comment_refused_for_depth_ends_the_walk(comment, &file);
     a_comment_refused_for_scan_size_ends_the_walk(comment, &file);
+    a_rar4_comment_of_a_method_byte_outside_the_methods_is_refused(comment, &file);
 
-    let (directory, compiled) = databases("rar-comment-no-room", "");
-    for format in Format::ALL {
-        let archive = Archive::new(format, &[Entry::file("file.txt", &file)])
-            .with_comment(comment)
-            .bytes();
-        let held = debar_scan(&directory, &compiled.image, &archive, &[]);
-        let none_held = debar_scan(
+    let mapped = "notes: caf\u{e9}\u{fffe}\u{e0e9} INNERBODYTEXT".as_bytes();
+    let mapped_text = b"notes: caf_\xe9 INNERBODYTEXT\0";
+    the_comment_is_the_same_object_whatever_memory_produced_bytes_holds(
+        &file,
+        &[
+            (Format::Rar4, comment, text_of(comment)),
+            (Format::Rar5, comment, text_of(comment)),
+            (Format::Rar5, mapped, mapped_text),
+        ],
+    );
+}
+
+fn a_rar4_comment_of_a_method_byte_outside_the_methods_is_refused(comment: &[u8], file: &[u8]) {
+    const REQUIREMENT: &str = "A RAR's Comment Is Scanned Before Its Entries";
+    let (directory, compiled) = databases("rar4-comment-method-byte", "");
+    let text = text_of(comment);
+    let without_its_zero = &text[..text.len() - 1];
+    let archive = Archive::new(Format::Rar4, &[Entry::file("file.txt", file)])
+        .with_packed_comment(
+            without_its_zero,
+            rar3_compression::compressed(without_its_zero),
+        )
+        .bytes();
+    let accepted = objects(&directory, &compiled.image, &archive, &[]);
+    assert_eq!(
+        hashes(&members(&accepted)),
+        [sha256(text), sha256(file)],
+        "{REQUIREMENT}"
+    );
+    for method_byte in [0x00, 0x2f, 0x36, 0xff] {
+        let mut refused = archive.clone();
+        refused[RAR4_COMMENT_METHOD_AT] = method_byte;
+        with_its_rar4_header_checksum_written_again(&mut refused, RAR4_COMMENT_AT);
+
+        let found = objects(&directory, &compiled.image, &refused, &[]);
+        let unproved = objects(
             &directory,
             &compiled.image,
-            &archive,
-            &["--memory.produced-bytes=0B"],
+            &refused,
+            &["--unproved-extra-content"],
+        );
+
+        assert_eq!(
+            hashes(&members(&found)),
+            [sha256(file)],
+            "{REQUIREMENT} method byte {method_byte:#x}"
+        );
+        assert_eq!(
+            limits(&found[0]),
+            ["damaged-structure"],
+            "{REQUIREMENT} method byte {method_byte:#x}"
         );
         assert!(
-            none_held.get("error").is_none(),
-            "{REQUIREMENT} {none_held}"
+            hashes(&members(&unproved)).contains(&sha256(text)),
+            "{REQUIREMENT} method byte {method_byte:#x}"
         );
-        assert_eq!(none_held["verdict"], held["verdict"], "{REQUIREMENT}");
-        assert_eq!(none_held["detections"], held["detections"], "{REQUIREMENT}");
+    }
+}
+
+fn with_its_rar4_header_checksum_written_again(archive: &mut [u8], block_at: usize) {
+    let header_size = usize::from(u16::from_le_bytes([
+        archive[block_at + 5],
+        archive[block_at + 6],
+    ]));
+    let mut crc = flate2::Crc::new();
+    crc.update(&archive[block_at + 2..block_at + header_size]);
+    let low = u16::try_from(crc.sum() & 0xffff).unwrap();
+    archive[block_at..block_at + 2].copy_from_slice(&low.to_le_bytes());
+}
+
+fn text_of(comment: &[u8]) -> &[u8] {
+    &comment[..=position_of(comment, b"\0")]
+}
+
+fn the_comment_is_the_same_object_whatever_memory_produced_bytes_holds(
+    file: &[u8],
+    comments: &[(Format, &[u8], &[u8])],
+) {
+    const REQUIREMENT: &str = "A RAR's Comment Is Scanned Before Its Entries";
+    let (directory, compiled) = databases("rar-comment-no-room", "");
+    let input = directory.join("commented.rar");
+    for (format, comment, text) in comments {
+        let archive = Archive::new(*format, &[Entry::file("file.txt", file)])
+            .with_comment(comment)
+            .bytes();
+        write_file(&input, &archive).unwrap();
+        let objects_seen = |held: &str| -> Vec<(Value, Vec<Value>)> {
+            let setting = format!("--memory.produced-bytes={held}");
+            seen_by_signatures_with(&compiled.image, &input, &[&setting])
+                .unwrap()
+                .iter()
+                .filter(|line| line["sight"] == "matched" && line["depth"] == 1)
+                .map(|line| {
+                    let reads = line["reads"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|read| read["sha256"].clone())
+                        .collect();
+                    (line["length"].clone(), reads)
+                })
+                .collect()
+        };
+
+        let held = objects_seen("16MiB");
+        let none_held = objects_seen("0B");
+
+        assert_eq!(
+            held.first(),
+            Some(&(json!(text.len()), vec![json!(sha256(text))])),
+            "{REQUIREMENT} {format:?} {held:?}"
+        );
+        assert_eq!(none_held, held, "{REQUIREMENT} {format:?}");
     }
 }
 
@@ -3794,22 +3910,30 @@ fn a_size_with_its_top_bit_set_is_tested_as_stored_and_scanned_as_0(format: Form
         "Test.Huge:CL_TYPE_RAR:*:^huge\\.txt$:*:1-0:*:*:*:\nTest.Empty:CL_TYPE_RAR:*:^huge\\.txt$:*:0:*:*:*:\n",
     );
     let archive = rar_archive(format, &[Entry::file("huge.txt", &body).declaring(1 << 63)]);
-    let found = objects(&directory, &compiled.image, &archive, &[]);
-    let detected = distinct(&found[0]);
-    assert!(
-        detected.contains(&"Test.Huge.UNOFFICIAL".to_owned())
-            && !detected.contains(&"Test.Empty.UNOFFICIAL".to_owned()),
-        "{REQUIREMENT} {format:?} top bit: {detected:?}"
-    );
-    assert!(
-        limits(&found[0]).contains(&"damaged-structure".to_owned()),
-        "{REQUIREMENT} {format:?} top bit: {:?}",
-        limits(&found[0])
-    );
-    assert!(
-        !hashes(&members(&found)).contains(&sha256(&body)),
-        "{REQUIREMENT} {format:?} top bit"
-    );
+    for (size_limits, limits_reached) in [
+        (&[][..], &["damaged-structure", "scan-size"][..]),
+        (
+            &["--max-file-size", "0", "--max-scan-size", "0"],
+            &["damaged-structure"],
+        ),
+    ] {
+        let found = objects(&directory, &compiled.image, &archive, size_limits);
+        let detected = distinct(&found[0]);
+        assert!(
+            detected.contains(&"Test.Huge.UNOFFICIAL".to_owned())
+                && !detected.contains(&"Test.Empty.UNOFFICIAL".to_owned()),
+            "{REQUIREMENT} {format:?} {size_limits:?} top bit: {detected:?}"
+        );
+        assert_eq!(
+            limits(&found[0]),
+            limits_reached,
+            "{REQUIREMENT} {format:?} {size_limits:?} top bit"
+        );
+        assert!(
+            !hashes(&members(&found)).contains(&sha256(&body)),
+            "{REQUIREMENT} {format:?} {size_limits:?} top bit"
+        );
+    }
 }
 
 #[test]
