@@ -64,6 +64,7 @@ const COMPRESSIONS_STARTING_A_DECODER_EACH_CHUNK: [u16; 3] = [
 ];
 const JPEG_START_LENGTH: u64 = 2;
 const JPEG_END_LENGTH: usize = 2;
+const GROWTH_OF_THE_DECODERS_COPY: u64 = 2;
 
 pub(crate) fn tiff_fingerprint<R: Read + Seek, E>(
     reader: R,
@@ -809,9 +810,7 @@ impl<R: Read + Seek, P: FnMut(PictureWork) -> Result<(), E>, E> Streaming<'_, R,
             band_rows = rows;
             let data_row_bytes = samples.row_bytes(u64::from(columns));
             let wanted = usize_of(band_row_bytes.saturating_mul(u64::from(rows)));
-            if self.band.len() != wanted {
-                self.band.resize(wanted, 0);
-            }
+            sized_exactly(&mut self.band, wanted);
             let left = u64::from(across).saturating_mul(tile_row_bytes);
             for row in 0..u64::from(rows) {
                 let from = row.saturating_mul(data_row_bytes);
@@ -878,9 +877,7 @@ impl<R: Read + Seek, P: FnMut(PictureWork) -> Result<(), E>, E> Streaming<'_, R,
             .samples
             .row_bytes(u64::from(columns))
             .saturating_mul(u64::from(rows));
-        if self.chunk.len() != usize_of(bytes) {
-            self.chunk.resize(usize_of(bytes), 0);
-        }
+        sized_exactly(&mut self.chunk, usize_of(bytes));
         let decoder = &mut self.decoder;
         let chunk = &mut self.chunk;
         decoded(self.payer, || decoder.read_chunk_bytes(index, chunk))?;
@@ -959,8 +956,13 @@ impl<R: Read + Seek, P: FnMut(PictureWork) -> Result<(), E>, E> Streaming<'_, R,
         let merged_length = u64::try_from(tables_kept.len())
             .unwrap_or(u64::MAX)
             .saturating_add(from_the_chunk);
-        let left = allowance_after(Some(self.left), merged_length)?;
+        let the_decoders_copy = merged_length.saturating_mul(GROWTH_OF_THE_DECODERS_COPY);
+        allowance_after(Some(self.left), merged_length)?;
+        let left = allowance_after(Some(self.left), the_decoders_copy)?;
         let mut merged = Vec::new();
+        merged
+            .try_reserve_exact(usize_of(merged_length))
+            .map_err(|_| NoFingerprint::Refused(Refusal::MemoryLimit))?;
         merged.extend_from_slice(tables_kept);
         let reader = self.decoder.inner();
         reader
@@ -977,15 +979,21 @@ impl<R: Read + Seek, P: FnMut(PictureWork) -> Result<(), E>, E> Streaming<'_, R,
         let Some(largest) = largest else {
             return Ok(());
         };
-        let need = merged_length
-            .saturating_add(largest.held_bytes)
-            .saturating_add(JPEG_DECODER_FIXED_BYTES);
+        let need = largest.held_bytes.saturating_add(JPEG_DECODER_FIXED_BYTES);
         allowance_after(Some(left), need)?;
         self.payer.borrow_mut().pay(PictureWork {
             decoded_pixels: largest.decoded_pixels,
             blocks_scanned: largest.blocks_scanned,
             ..PictureWork::NONE
         })
+    }
+}
+
+fn sized_exactly(buffer: &mut Vec<u8>, length: usize) {
+    if length > buffer.capacity() {
+        *buffer = vec![0; length];
+    } else {
+        buffer.resize(length, 0);
     }
 }
 

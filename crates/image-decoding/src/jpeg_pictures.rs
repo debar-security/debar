@@ -36,7 +36,7 @@ const SIDE_PAST_THE_DECODERS_LIMIT: [&str; 2] =
     ["greater than width limit", "greater than height limit"];
 
 pub(crate) fn jpeg_fingerprint<R: Read, E>(
-    mut reader: R,
+    reader: R,
     object_length: u64,
     memory: Option<u64>,
     mut pay: impl FnMut(PictureWork) -> Result<(), E>,
@@ -44,7 +44,11 @@ pub(crate) fn jpeg_fingerprint<R: Read, E>(
     let held_object = object_length.saturating_mul(HELD_COPIES_OF_THE_OBJECT);
     allowance_after(memory, held_object.saturating_add(DECODER_FIXED_BYTES))?;
     let mut object = Vec::new();
+    object
+        .try_reserve_exact(usize_of(object_length))
+        .map_err(|_| NoFingerprint::Refused(Refusal::MemoryLimit))?;
     reader
+        .take(object_length)
         .read_to_end(&mut object)
         .map_err(|_| NoFingerprint::Damaged)?;
 
@@ -90,12 +94,11 @@ pub(crate) struct FrameBound {
 
 pub(crate) fn largest_frame_declared(object: &[u8], largest_side: u32) -> Option<FrameBound> {
     let scans = ScansDeclared::of(object);
-    let frames: Vec<Frame> = object
+    let frames = object
         .windows(FRAME_FIELDS_LENGTH)
         .filter_map(Frame::declared_in)
-        .filter(|frame| frame.size.width <= largest_side && frame.size.height <= largest_side)
-        .collect();
-    let bounds = frames.iter().map(|frame| FrameBound {
+        .filter(|frame| frame.size.width <= largest_side && frame.size.height <= largest_side);
+    let bounds = frames.map(|frame| FrameBound {
         decoded_pixels: frame.size.pixels(),
         held_bytes: frame
             .decoder_bytes()
