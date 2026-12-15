@@ -224,6 +224,33 @@ mod tests {
     }
 
     #[test]
+    fn a_name_holding_the_mapping_mark_is_mapped_and_not_cut() {
+        assert_eq!(
+            rar5_name("a\u{fffe}b".as_bytes(), Rar5Host::Other, None),
+            b"ab"
+        );
+        assert_eq!(
+            rar5_name("\u{e0e9}\u{e9}\u{fffe}x".as_bytes(), Rar5Host::Other, None),
+            b"\xe9_x"
+        );
+        let mut field = b"ab\0\0".to_vec();
+        field.push(0b1010_1000);
+        for unit in "a\u{fffe}b".encode_utf16() {
+            field.extend(unit.to_le_bytes());
+        }
+        assert_eq!(rar4_name(&field, true), b"ab");
+    }
+
+    #[test]
+    fn a_mapped_name_is_cut_to_the_longest_passed() {
+        let long = format!("{}\u{fffe}", "m".repeat(2_000));
+        assert_eq!(
+            rar5_name(long.as_bytes(), Rar5Host::Other, None).len(),
+            LONGEST_NAME_PASSED
+        );
+    }
+
+    #[test]
     fn a_name_is_cut_to_the_longest_passed() {
         let long = vec![b'n'; 2_000];
         assert_eq!(rar4_name(&long, false).len(), LONGEST_NAME_PASSED);
