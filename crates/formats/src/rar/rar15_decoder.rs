@@ -22,7 +22,7 @@ const FAR_DISTANCE_RAISED: u32 = 0x7f00;
 const WEIGHT_AT_THE_START: u32 = 0x80;
 const WEIGHT_STEP: u32 = 16;
 const WEIGHT_AFTER_A_RESCALE: u32 = 0x90;
-const LARGEST_WEIGHT: u32 = 0xff;
+const WEIGHT_RESET_ABOVE: u32 = 0xff;
 const SHORT_LENGTH_TABLE_FROM: u32 = 37;
 const REPEATS_BEFORE_THE_ONE_BIT_REPEAT: u32 = 2;
 const SHORT_INDEX_PEEKED_BITS: u32 = 8;
@@ -460,7 +460,7 @@ impl Rar15State {
             .wrapping_add(u32::try_from(index).unwrap_or(0));
         self.average_place = self.average_place.wrapping_sub(self.average_place >> 8);
         self.literal_weight = self.literal_weight.wrapping_add(WEIGHT_STEP);
-        if self.literal_weight > LARGEST_WEIGHT {
+        if self.literal_weight > WEIGHT_RESET_ABOVE {
             self.literal_weight = WEIGHT_AFTER_A_RESCALE;
             self.match_weight >>= 1;
         }
@@ -559,7 +559,7 @@ impl Rar15State {
     ) -> Result<u64, ModuleError> {
         self.literals_in_a_row = 0;
         self.match_weight = self.match_weight.wrapping_add(WEIGHT_STEP);
-        if self.match_weight > LARGEST_WEIGHT {
+        if self.match_weight > WEIGHT_RESET_ABOVE {
             self.match_weight = WEIGHT_AFTER_A_RESCALE;
             self.literal_weight >>= 1;
         }
