@@ -22,7 +22,7 @@ const FAR_DISTANCE_RAISED: u32 = 0x7f00;
 const WEIGHT_AT_THE_START: u32 = 0x80;
 const WEIGHT_STEP: u32 = 16;
 const WEIGHT_AFTER_A_RESCALE: u32 = 0x90;
-const WEIGHT_RESET_ABOVE: u32 = 0xff;
+const LARGEST_WEIGHT: u32 = 0xff;
 const SHORT_LENGTH_TABLE_FROM: u32 = 37;
 const REPEATS_BEFORE_THE_ONE_BIT_REPEAT: u32 = 2;
 const SHORT_INDEX_PEEKED_BITS: u32 = 8;
@@ -460,7 +460,7 @@ impl Rar15State {
             .wrapping_add(u32::try_from(index).unwrap_or(0));
         self.average_place = self.average_place.wrapping_sub(self.average_place >> 8);
         self.literal_weight = self.literal_weight.wrapping_add(WEIGHT_STEP);
-        if self.literal_weight > WEIGHT_RESET_ABOVE {
+        if self.literal_weight > LARGEST_WEIGHT {
             self.literal_weight = WEIGHT_AFTER_A_RESCALE;
             self.match_weight >>= 1;
         }
@@ -476,8 +476,11 @@ impl Rar15State {
         packed: &Object<'_>,
     ) -> Result<u64, ModuleError> {
         self.literals_in_a_row = 0;
-        if self.repeats_in_a_row == REPEATS_BEFORE_THE_ONE_BIT_REPEAT && bits.bits(1)? == 1 {
-            return repeated(lz, packed);
+        if self.repeats_in_a_row == REPEATS_BEFORE_THE_ONE_BIT_REPEAT {
+            if bits.bits(1)? == 1 {
+                return repeated(lz, packed);
+            }
+            self.repeats_in_a_row = 0;
         }
         let index = self.short_index(bits)?;
         match index {
@@ -559,7 +562,7 @@ impl Rar15State {
     ) -> Result<u64, ModuleError> {
         self.literals_in_a_row = 0;
         self.match_weight = self.match_weight.wrapping_add(WEIGHT_STEP);
-        if self.match_weight > WEIGHT_RESET_ABOVE {
+        if self.match_weight > LARGEST_WEIGHT {
             self.match_weight = WEIGHT_AFTER_A_RESCALE;
             self.literal_weight >>= 1;
         }

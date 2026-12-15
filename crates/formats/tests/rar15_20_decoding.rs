@@ -662,18 +662,20 @@ fn rar_1_5_and_rar_2_0_decoding_is_charged_until_the_scan_runs_out() {
     for _ in 0..20_000 {
         stream.tokens(&[Token::ShortMatch { distance: 1 }]);
     }
-    let rar20 = archive(&[of_version(20, "a.bin", b"x", stream.take_bytes())]);
+    let matched = vec![b'x'; 1 + 2 * 20_000];
+    let rar20 = archive(&[of_version(20, "a.bin", &matched, stream.take_bytes())]);
     let mut stream = Stream::new();
     for _ in 0..3000 {
         stream.block(&Block::Lz(Vec::new()));
     }
     stream.tokens(&[Token::Literal(b'x')]);
     let rar20_headers = archive(&[of_version(20, "a.bin", b"x", stream.take_bytes())]);
-    for (name, heavy) in [
-        ("1.5", rar15),
-        ("2.0", rar20),
-        ("2.0 headers", rar20_headers),
+    for (name, heavy, whole) in [
+        ("1.5", rar15, contents),
+        ("2.0", rar20, matched),
+        ("2.0 headers", rar20_headers, b"x".to_vec()),
     ] {
+        assert_eq!(walked(heavy.clone()).parts, [whole], "{name} unrestricted");
         let budget = WorkMeter::unlimited();
         budget.charge_bytes(debar_matching::ByteWork::Decoded, 32 * 1024);
         let walked = walked_with_work(heavy, &WorkMeter::allowing(budget.spent()));
@@ -714,4 +716,64 @@ fn nul_ended(comment: &[u8]) -> Vec<u8> {
     let mut ended = comment.to_vec();
     ended.push(0);
     ended
+}
+
+#[test]
+fn a_zero_bit_after_two_rar_1_5_repeats_starts_the_repeat_count_again() {
+    let mut ops = literals(b"abcdefgh");
+    ops.extend([
+        Op::ShortMatch {
+            length: 4,
+            distance: 4,
+        },
+        Op::Repeat,
+        Op::Repeat,
+        Op::RepeatByItsIndex,
+        Op::Repeat,
+        Op::Repeat,
+        Op::Repeat,
+        Op::Literal(b'.'),
+    ]);
+    let contents = Writer::output_of(&ops, &[]);
+    let walked = walked(archive(&[of_version(
+        15,
+        "a.txt",
+        &contents,
+        Writer::new().entry(&ops),
+    )]));
+    assert_eq!(walked.parts, [contents]);
+}
+
+#[test]
+fn a_rar_1_5_file_after_one_whose_window_did_not_fit_continues_it_and_is_named_not_decoded() {
+    let first_ops = literals(b"the first file, whose window is four megabytes");
+    let second_ops = [
+        Op::LongMatch {
+            length: 20,
+            distance: 10,
+        },
+        Op::Literal(b'!'),
+    ];
+    let first = Writer::output_of(&first_ops, &[]);
+    let second = Writer::output_of(&second_ops, &first);
+    let mut writer = Writer::new();
+    let first_packed = writer.entry(&first_ops);
+    let second_packed = writer.entry(&second_ops);
+    let walked = walked_within(
+        Archive::new(
+            Format::Rar4,
+            &[
+                of_version(15, "a.txt", &first, first_packed).with_a_rar4_window_of(6),
+                of_version(15, "b.txt", &second, second_packed),
+            ],
+        )
+        .marked_as_solid()
+        .bytes(),
+        1024 * 1024,
+    );
+    assert_eq!(walked.parts, Vec::<Vec<u8>>::new());
+    assert_eq!(
+        walked.reached,
+        [Limit::LargestDecoderHistory, Limit::LargestDecoderHistory]
+    );
 }

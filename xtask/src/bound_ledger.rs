@@ -10,7 +10,7 @@ pub struct RecordedBound {
     pub basis: Basis,
 }
 
-pub const LEDGER: [RecordedBound; 129] = [
+pub const LEDGER: [RecordedBound; 130] = [
     RecordedBound {
         path: "crates/formats/src/authenticode.rs",
         name: "LONGEST_ALIGNMENT_AFTER_THE_SIGNATURE",
@@ -828,6 +828,13 @@ pub const LEDGER: [RecordedBound; 129] = [
         name: "RELEASED_WITHIN",
         basis: Basis::Observed {
             note: "knowledge/format-modules-rar3-decoder.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/rar/rar15_decoder.rs",
+        name: "LARGEST_WEIGHT",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-rar15-20-decoder.md",
         },
     },
     RecordedBound {

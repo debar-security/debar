@@ -3,6 +3,7 @@ pub enum Op {
     Literal(u8),
     ShortMatch { length: u32, distance: u32 },
     Repeat,
+    RepeatByItsIndex,
     LongMatch { length: u32, distance: u32 },
 }
 
@@ -317,7 +318,7 @@ impl Writer {
                     out.push(*byte);
                     continue;
                 }
-                Op::Repeat => (last_length, last_distance),
+                Op::Repeat | Op::RepeatByItsIndex => (last_length, last_distance),
                 Op::ShortMatch { length, distance } | Op::LongMatch { length, distance } => {
                     (*length, *distance)
                 }
@@ -358,7 +359,7 @@ impl Writer {
                 Op::Literal(_) => &[true],
                 Op::LongMatch { .. } if matches_lead => &[true],
                 Op::LongMatch { .. } => &[false, true],
-                Op::ShortMatch { .. } | Op::Repeat => &[false, false],
+                Op::ShortMatch { .. } | Op::Repeat | Op::RepeatByItsIndex => &[false, false],
             };
             for bit in choice {
                 flag(model, flags, bits, *bit);
@@ -369,6 +370,7 @@ impl Writer {
                     short_match(model, bits, *length, *distance);
                 }
                 Op::Repeat => repeat(model, bits),
+                Op::RepeatByItsIndex => repeat_by_its_index(model, bits),
                 Op::LongMatch { length, distance } => long_match(model, bits, *length, *distance),
             }
         }
@@ -472,6 +474,16 @@ fn repeat(model: &mut Model, bits: &mut Bits) {
     if model.repeats_in_a_row == 2 {
         bits.put(1, 1);
         return;
+    }
+    put_short_index(model, bits, 9);
+    model.repeats_in_a_row += 1;
+}
+
+fn repeat_by_its_index(model: &mut Model, bits: &mut Bits) {
+    model.literals_in_a_row = 0;
+    if model.repeats_in_a_row == 2 {
+        bits.put(0, 1);
+        model.repeats_in_a_row = 0;
     }
     put_short_index(model, bits, 9);
     model.repeats_in_a_row += 1;

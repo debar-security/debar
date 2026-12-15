@@ -19,7 +19,9 @@ static ALLOCATOR: Cap<System> = Cap::new(System, usize::MAX);
 
 const MEMORY_BOUND_BYTES: usize = 48 * 1024 * 1024;
 const LARGEST_DECODER_HISTORY: u64 = 8 * 1024 * 1024;
-const LARGEST_FILE: u64 = 8 * 1024 * 1024;
+const LARGEST_FILE: u64 = 64 * 1024;
+const AT_THE_LIMIT: u8 = 0x80;
+const BELOW_THE_LIMIT_MASK: u8 = 0x7f;
 const WORK_BUDGET: u64 = 64 * 1024 * 1024;
 const SETTINGS_BYTES: usize = 8;
 const MOST_ENTRIES: u8 = 8;
@@ -149,8 +151,14 @@ fn archive_from(settings: [u8; SETTINGS_BYTES], packed: &[u8]) -> Vec<u8> {
             .unwrap_or(0);
         let window = u16::from(shape & 0x07).min(6);
         let solid = if shape & 0x10 == 0 { 0 } else { SOLID };
-        let declared = u32::from(declared_seed.wrapping_add(index.wrapping_mul(37)))
-            .saturating_mul(DECLARED_STEP);
+        let seed = declared_seed.wrapping_add(index.wrapping_mul(37));
+        let declared = if declared_seed & AT_THE_LIMIT == 0 {
+            u32::from(seed).saturating_mul(DECLARED_STEP)
+        } else {
+            u32::try_from(LARGEST_FILE)
+                .unwrap_or(u32::MAX)
+                .saturating_sub(u32::from(seed & BELOW_THE_LIMIT_MASK))
+        };
         let version = VERSIONS
             .get(
                 usize::from(shape >> VERSION_SHIFT)

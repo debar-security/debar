@@ -2081,6 +2081,15 @@ fn a_rar_1_5_to_2_x_archives_compressed_files_are_decoded_and_scanned_as_objects
         distinct(&found[0]).contains(&"Test.Packed.UNOFFICIAL".to_owned()),
         "{REQUIREMENT}"
     );
+    let children = members(&found);
+    assert!(
+        distinct(children[0]).contains(&"Test.Inner.UNOFFICIAL".to_owned()),
+        "{REQUIREMENT}: the comment's bytes are matched"
+    );
+    assert!(
+        distinct(children[1]).contains(&"Test.Member.UNOFFICIAL".to_owned()),
+        "{REQUIREMENT}: mixed.bin's bytes are matched"
+    );
     assert!(limits(&found[0]).is_empty(), "{REQUIREMENT}");
 
     a_rar_2_0_file_whose_first_table_header_fails_is_not_an_object(REQUIREMENT);
