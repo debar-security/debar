@@ -72,11 +72,17 @@ fn rar5_archive_extent(object: &Object<'_>) -> Result<ExtentFound, ModuleError> 
     }
 }
 
+pub fn ends_with_a_rar5_end_block(object: &Object<'_>) -> Result<bool, ModuleError> {
+    rar5_headers::ends_with_an_end_block(object)
+}
+
 #[cfg(test)]
 mod tests {
     use debar_matching::WorkMeter;
 
-    use super::{archive_extent_found_beyond_the_reference, rar5_archive_extent};
+    use super::{
+        archive_extent_found_beyond_the_reference, ends_with_a_rar5_end_block, rar5_archive_extent,
+    };
     use crate::module::ExtentFound;
     use crate::object::Object;
 
@@ -277,5 +283,46 @@ mod tests {
             extent_of(main_header_failing_its_checksum),
             ExtentFound::Unestablished
         );
+    }
+
+    #[test]
+    fn only_a_whole_rar5_end_block_in_the_last_bytes_ends_the_object() {
+        let ends = |bytes: Vec<u8>| {
+            ends_with_a_rar5_end_block(&Object::held(bytes, WorkMeter::unlimited())).unwrap()
+        };
+        let carried = [b"PK\x05\x06 bytes of a carrier".as_slice(), &archive()].concat();
+        let mut wrong_crc = archive();
+        let last = wrong_crc.len() - 5;
+        wrong_crc[last] ^= 1;
+
+        assert!(ends(archive()));
+        assert!(ends(carried.clone()));
+        assert!(ends(block(5, &[0])));
+        assert!(!ends([carried.as_slice(), b"after"].concat()));
+        assert!(!ends(wrong_crc));
+        assert!(!ends(block(1, &[0])));
+        assert!(!ends(Vec::new()));
+    }
+
+    #[test]
+    fn an_end_block_whose_size_is_written_long_ends_the_object_as_a_short_one_does() {
+        let ends = |bytes: Vec<u8>| {
+            ends_with_a_rar5_end_block(&Object::held(bytes, WorkMeter::unlimited())).unwrap()
+        };
+        let header = [5u8, 0, 0];
+        let written_with = |size_field: &[u8]| {
+            let mut sized = size_field.to_vec();
+            sized.extend_from_slice(&header);
+            let mut whole = MARKER.to_vec();
+            whole.extend(block(1, &[0]));
+            whole.extend(crc32(&sized).to_le_bytes());
+            whole.extend(sized);
+            whole
+        };
+
+        assert!(ends(written_with(&[0x03])));
+        assert!(ends(written_with(&[0x83, 0x00])));
+        assert!(ends(written_with(&[0x83, 0x80, 0x00])));
+        assert!(!ends(written_with(&[0x83, 0x80, 0x80, 0x00])));
     }
 }

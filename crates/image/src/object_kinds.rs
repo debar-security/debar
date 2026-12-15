@@ -129,6 +129,7 @@ pub struct TypingRules {
     pub prefix_length: u32,
     pub recognition_group: Option<SignatureGroup>,
     pub entries_beyond_the_reference: u32,
+    pub recognition_beyond_the_reference: Option<SignatureGroup>,
     pub text_bytes: ByteSet,
     pub wide_text_retry: Option<WideTextRetry>,
     pub most_found_at_offsets: u32,
@@ -159,6 +160,8 @@ struct KindsHeader {
     has_recognition_group: U32,
     recognition_group: U32,
     entries_beyond_the_reference: U32,
+    has_recognition_beyond_the_reference: U32,
+    recognition_beyond_the_reference: U32,
     text_bytes: [u8; 32],
     wide_text_found: U16,
     wide_text_becomes: U16,
@@ -332,19 +335,19 @@ pub fn build(
         hosts.extend(offset.host_kinds.iter().map(|kind| U16::new(kind.code())));
     }
     let retry = typing.and_then(|rules| rules.wide_text_retry);
+    let (has_recognition_group, recognition_group) =
+        group_or_none(typing.and_then(|rules| rules.recognition_group));
+    let (has_recognition_beyond_the_reference, recognition_beyond_the_reference) =
+        group_or_none(typing.and_then(|rules| rules.recognition_beyond_the_reference));
     let header = KindsHeader {
         prefix_length: U32::new(typing.map_or(0, |rules| rules.prefix_length)),
-        has_recognition_group: U32::new(u32::from(
-            typing.is_some_and(|rules| rules.recognition_group.is_some()),
-        )),
-        recognition_group: U32::new(
-            typing
-                .and_then(|rules| rules.recognition_group)
-                .map_or(0, |group| group.0),
-        ),
+        has_recognition_group,
+        recognition_group,
         entries_beyond_the_reference: U32::new(
             typing.map_or(0, |rules| rules.entries_beyond_the_reference),
         ),
+        has_recognition_beyond_the_reference,
+        recognition_beyond_the_reference,
         text_bytes: typing.map_or([0; 32], |rules| rules.text_bytes.0),
         wide_text_found: U16::new(code_or_none(retry.map(|retry| retry.found))),
         wide_text_becomes: U16::new(code_or_none(retry.map(|retry| retry.becomes))),
@@ -365,6 +368,13 @@ pub fn build(
     bytes.extend_from_slice(hosts.as_bytes());
     bytes.extend_from_slice(&names);
     Ok(bytes)
+}
+
+fn group_or_none(group: Option<SignatureGroup>) -> (U32, U32) {
+    (
+        U32::new(u32::from(group.is_some())),
+        U32::new(group.map_or(0, |group| group.0)),
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -446,6 +456,9 @@ impl<'m> ObjectKinds<'m> {
         }
         let recognition_group = (header.has_recognition_group.get() != 0)
             .then(|| SignatureGroup(header.recognition_group.get()));
+        let recognition_beyond_the_reference = (header.has_recognition_beyond_the_reference.get()
+            != 0)
+            .then(|| SignatureGroup(header.recognition_beyond_the_reference.get()));
         let wide_text_retry = match (
             kind_or_none(header.wide_text_found.get())?,
             kind_or_none(header.wide_text_becomes.get())?,
@@ -458,6 +471,7 @@ impl<'m> ObjectKinds<'m> {
                 prefix_length: header.prefix_length.get(),
                 recognition_group,
                 entries_beyond_the_reference: header.entries_beyond_the_reference.get(),
+                recognition_beyond_the_reference,
                 text_bytes: ByteSet(header.text_bytes),
                 wide_text_retry,
                 most_found_at_offsets: header.most_found_at_offsets.get(),

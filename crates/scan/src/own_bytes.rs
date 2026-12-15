@@ -1,9 +1,9 @@
 use debar_formats::executable_layout;
 use debar_image::Image;
 use debar_matching::{
-    ByteWork, DigestNeed, DigestsInProgress, MatchedGroups, ObjectDigests, ObjectSource,
-    PatternOutcomes, PatternRequest, PatternScan, PatternScanError, ScanEnd, ScanProgress,
-    WholeObjectEnd, WorkMeter,
+    AdmitsBeyondTheReference, ByteWork, DigestNeed, DigestsInProgress, MatchedGroups,
+    ObjectDigests, ObjectSource, PatternOutcomes, PatternRequest, PatternScan, PatternScanError,
+    ScanEnd, ScanProgress, WholeObjectEnd, WorkMeter,
 };
 
 use debar_platform::input::InputError;
@@ -39,6 +39,7 @@ pub(crate) fn match_own_bytes(
     request: PatternRequest<'_>,
     digests: DigestsWhileRead,
     matched_before: &MatchedGroups,
+    admits_beyond_the_reference: Option<Box<AdmitsBeyondTheReference<'_>>>,
     work: &mut WorkMeter,
 ) -> Result<OwnBytesEnd, ScanFailure> {
     let kind = request.selection.kind();
@@ -51,6 +52,9 @@ pub(crate) fn match_own_bytes(
         matched_before,
         work,
     )?;
+    if let Some(admits) = admits_beyond_the_reference {
+        scan = scan.holding_finds_beyond_the_reference_only_where(admits);
+    }
     let mut digesting =
         (!digests.needed.is_empty()).then(|| DigestsInProgress::new(digests.needed, work.clone()));
     let mut digests_while_read = None;
