@@ -3865,6 +3865,13 @@ fn a_rar_ends_at_a_header_it_cannot_read() {
 
         an_archive_that_ends_before_its_main_header_names_the_damage(format, &directory, &compiled);
 
+        if format == Format::Rar5 {
+            damage_is_named_with_the_scan_time_limit_when_it_is_also_reached(
+                &directory,
+                &compiled.image,
+            );
+        }
+
         let mut failing = rar_archive(
             format,
             &[
@@ -3927,6 +3934,28 @@ fn a_main_header_shorter_than_its_fixed_fields_names_the_damage(
             "{REQUIREMENT} main header of {declared_size} bytes"
         );
     }
+}
+
+fn damage_is_named_with_the_scan_time_limit_when_it_is_also_reached(
+    directory: &Path,
+    image: &Path,
+) {
+    const REQUIREMENT: &str = "A RAR Ends At A Header It Cannot Read";
+    let mut archive = Archive::new(Format::Rar5, &[])
+        .with_comment(&vec![b'a'; 100_000])
+        .without_an_end()
+        .bytes();
+    archive.extend([0; 3]);
+    let found = objects(directory, image, &archive, &["--max-scan-time", "1"]);
+
+    assert_eq!(
+        limit_set(&found[0]),
+        ["damaged-structure", "scan-time"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<BTreeSet<_>>(),
+        "{REQUIREMENT}"
+    );
 }
 
 fn an_archive_that_ends_before_its_main_header_names_the_damage(
