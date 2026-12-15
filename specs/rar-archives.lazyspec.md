@@ -60,7 +60,7 @@ What a scan finds inside a RAR archive (RAR 1.3 and 1.4, RAR 1.5 to 4.x and RAR 
 - A file whose packed data ends inside a block is scanned as far as it decodes, and `damaged-structure` is named.
 - Decoded output reaches the object in releases: a stream's first at the first symbol boundary at or after the smaller of its window and 4 MiB, less 4,100 bytes, and each later one at most the smaller of its window and 4 MiB after the one before, but for the next three bullets.
 - A stream that the archive's first decoded file starts as a solid file has its first release at the first symbol boundary at or after its window, less 4,100 bytes.
-- After a solid file grows the window, the next release after one that left nothing unreleased falls at the first symbol boundary at or after a whole larger window past it, less 4,100 bytes.
+- After a solid file grows the window, the next release falls where it would have in the smaller window, unless a multiple of the smaller window lies between where the window grew and that point, which moves the release later by the larger window less the smaller one: a release that left nothing unreleased is followed by the next a whole larger window later when the smaller window is at most 4 MiB, and 4 MiB later when it is larger, each less 4,100 bytes.
 - A filter read while 8,192 wait forces a release before it is added, wherever decoding has reached.
 - A release due where a block that is not the last ends comes only after the next block header and tables are read.
 - A file whose next block header or tables cannot be read loses what it decoded since its last release, so one that fails before its first release is not an object, and `damaged-structure` is named.

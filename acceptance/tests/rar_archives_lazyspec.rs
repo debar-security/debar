@@ -1491,6 +1491,7 @@ fn delta_applied(bytes: &[u8], blocks: &[std::ops::Range<usize>]) -> Vec<u8> {
 fn releases_fall_where_the_stream_schedules_them() {
     a_stream_a_solid_file_starts_first_releases_a_whole_window_on();
     a_grown_solid_window_releases_a_whole_larger_window_past_the_last_release();
+    a_grown_window_above_4_mib_releases_4_mib_past_the_last_release();
     a_release_due_at_a_block_end_waits_for_the_next_block_header_and_tables();
 }
 
@@ -1529,18 +1530,41 @@ fn a_stream_a_solid_file_starts_first_releases_a_whole_window_on() {
 }
 
 fn a_grown_solid_window_releases_a_whole_larger_window_past_the_last_release() {
-    let smaller = SMALLEST_WINDOW;
-    let contents = periodic(0, 100 + smaller + 0x200);
-    let mut tokens = vec![delta_filter_of(smaller + 0x100, 16), delta_filter_of(5, 16)];
+    grown_solid_window_releases(SMALLEST_WINDOW, 0, 2, false);
+}
+
+fn a_grown_window_above_4_mib_releases_4_mib_past_the_last_release() {
+    grown_solid_window_releases(0x80_0000, 6, 7, true);
+}
+
+fn grown_solid_window_releases(
+    smaller: usize,
+    smaller_dictionary: u64,
+    larger_dictionary: u64,
+    released_before_the_larger_window: bool,
+) {
+    let next_release = smaller.min(0x40_0000);
+    let contents = periodic(0, 100 + next_release + 0x200);
+    let mut tokens = vec![
+        delta_filter_of(next_release + 0x100, 16),
+        delta_filter_of(5, 16),
+    ];
     tokens.extend(periodic_tokens(100, contents.len()));
-    let block = 100 + smaller + 0x100..100 + smaller + 0x110;
-    let grown = delta_applied(&contents, std::slice::from_ref(&block));
+    let later_block = 100 + next_release + 0x100..100 + next_release + 0x110;
+    let blocks = if released_before_the_larger_window {
+        vec![105..121, later_block]
+    } else {
+        vec![later_block]
+    };
+    let grown = delta_applied(&contents, &blocks);
     let (directory, compiled) = databases("rar5-grown-window-release", "");
     let archive = rar5(&[
-        Entry::file("first.bin", &contents[..100]).packed_as(compressed(&contents[..100])),
+        Entry::file("first.bin", &contents[..100])
+            .packed_as(compressed(&contents[..100]))
+            .with_a_dictionary_of(smaller_dictionary),
         Entry::file("grown.bin", &grown[100..])
             .packed_as(compressed_blocks(&[Block::of(tokens)]))
-            .with_a_dictionary_of(2)
+            .with_a_dictionary_of(larger_dictionary)
             .solid(),
     ]);
 
@@ -1549,7 +1573,7 @@ fn a_grown_solid_window_releases_a_whole_larger_window_past_the_last_release() {
     assert_eq!(
         hashes(&members(&found)),
         [sha256(&contents[..100]), sha256(&grown[100..])],
-        "{RAR5_DECODED}"
+        "{RAR5_DECODED} growing from {smaller} bytes"
     );
     assert!(
         limits(&found[0]).is_empty(),
