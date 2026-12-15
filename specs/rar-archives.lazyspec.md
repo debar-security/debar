@@ -62,8 +62,11 @@ What a scan finds inside a RAR archive (RAR 1.3 and 1.4, RAR 1.5 to 4.x and RAR 
 - A file whose window, at least 256 KiB and at most 1 GiB, does not fit what remains of `memory.decoder` is tested and not scanned, the `memory.decoder` limit is named, and the solid files after it are not scanned, up to the next compressed file that is not solid; a stored file between them is scanned and does not end that run.
 - A compressed archive comment is decoded and scanned as a stored one is.
 - A compressed comment whose decoding meets damage has the text it decoded scanned, and `damaged-structure` is named; when its checksum fails it is not an object.
+- A compressed comment's checksum is taken over the bytes its decoder writes, cut to its declared size, those it decodes from zero bits past the end of its packed data included.
+- A compressed comment whose window does not fit what remains of `memory.decoder` is not scanned, the `memory.decoder` limit is named, and the entries after it are scanned.
+- A compressed comment of a method above 5 is refused, though a file of method 6 or 7 is decoded: it is scanned only as a comment whose checksum fails is, `damaged-structure` is named, and the entries after it are scanned.
 - Only a compressed comment's text is held against the file-size and scan-size limits, not its decoded size: under limits its text fits, the comment and the entries after it are scanned.
-- An archive whose comment header carries the directory flag, data or a continuation into a later volume, algorithm version 0 and a method of 5 or below, and whose headers before it are whole, has no entry tested or scanned, and `damaged-structure` is named; with a method above 5 the comment is refused, `damaged-structure` is named, and the entries after it are scanned.
+- An archive whose comment header carries the directory flag, data or a continuation into a later volume, algorithm version 0 and a method of 5 or below, and whose headers up to and including its first file header are whole, has no entry tested or scanned, and `damaged-structure` is named; with a method above 5 the comment is refused, `damaged-structure` is named, and the entries after it are scanned.
 
 ## A RAR 2.9 To 4.x Archive's Compressed Files Are Decoded And Scanned As Objects Of Their Own
 
@@ -95,7 +98,7 @@ What a scan finds inside a RAR archive (RAR 1.3 and 1.4, RAR 1.5 to 4.x and RAR 
 
 ## A RAR 1.3 Or 1.4 Archive's Files And Comment Are Scanned As The Reference Reads Them
 
-- A RAR 1.4 archive is read only behind `Rar!`: at offset 7, or at a later offset when `RSFX` is at offset 28.
+- In an object that starts with `Rar!`, a RAR 1.4 archive is read only at offset 7, or at a later offset when `RSFX` is at offset 28.
 - Each file header is tested against container signatures with its name to its first NUL, `\` read as `/`, its sizes, its encryption and its position.
 - A stored file, and a compressed file whose version byte is 2, decoded as RAR 1.5 in a 256 KiB window, is an object one level below the archive, whether or not its checksum holds.
 - A compressed file is solid when the main header is marked solid and a file before it was decoded or stored.
@@ -189,3 +192,5 @@ What a scan finds inside a RAR archive (RAR 1.3 and 1.4, RAR 1.5 to 4.x and RAR 
 - A RAR 5 archive found so is extra content (`extra-content`) when its end block ends the object and every header up to it is whole.
 - A file of such extra content is scanned only when its size and CRC-32 equal those its header lists; any other names `damaged-structure`, or `not-built` when its header lists no CRC-32 or no size, and is scanned only by `debar comparison-report --unproved-extra-content`.
 - One that other bytes follow names `not-built`, and one whose end block or headers cannot be read whole names `damaged-structure`; either is scanned, up to the end of its end block, only by `debar comparison-report --unproved-extra-content`.
+- An object that is not a RAR archive and holds `RSFX` at offset 28, as a RAR 1.4 self-extractor does, has a RAR 1.4 archive one level below it, from the first `RE~^` after that mark to the object's end.
+- Such a RAR 1.4 archive is extra content no comparison has proved: a scan does not scan it and names `not-built`, and `debar comparison-report --unproved-extra-content` scans it.

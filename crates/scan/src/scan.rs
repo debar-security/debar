@@ -2705,6 +2705,13 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             ExtentFound::ToTheEnd => return Ok(Some(from)),
             ExtentFound::EndsBefore { length } => (checked_extent(from, length), Limit::NotBuilt),
             ExtentFound::Unestablished => (from, Limit::DamagedStructure),
+            ExtentFound::OpenedByNoOtherExtractor { starts_at } => {
+                let Some(archive) = from.onward_from(starts_at) else {
+                    return Ok(None);
+                };
+                (archive, Limit::NotBuilt)
+            }
+            ExtentFound::NoArchive => return Ok(None),
         };
         self.omission_recorded_at(named, parent, OmittedContent::Extra);
         self.layers.mark_each_from_the_current_up_not_to_be_cached();
@@ -3724,6 +3731,7 @@ const fn picture_kind_switch(kind: ObjectKind) -> Option<PictureSwitch> {
         | ObjectKind::ZipSelfExtracting
         | ObjectKind::RarSelfExtracting
         | ObjectKind::Rar5SelfExtracting
+        | ObjectKind::Rar14SelfExtracting
         | ObjectKind::SevenZipSelfExtracting
         | ObjectKind::CabinetSelfExtracting
         | ObjectKind::ArjSelfExtracting
