@@ -1,8 +1,7 @@
 use debar_formats::{
     AfterTheEntry, ByteStore, ChargedRoom, ContainerEntry, ContentBeingScanned, ContextOfTheObject,
     DecoderHistoryHeld, ExecutableFacts, ExtentFound, Fact, FormatModule, HeaderCheck, Limit,
-    ModuleContext, ModuleError, ModuleOutput, Object, ObjectWindow, Part, PartBytes, PartOutcome, PartRole, PartSource, PictureFingerprint, ProducedBytesHeld, ProgramBounds, ProgramHost, ProgramLimit, Reached, Regenerable, RunEnd, RunFailure, ScanTimeCharge, SignatureTrust, SignatureTrustMemory, SolidBlocksKept, Stage, StoreError, TrustJudged, TrustJudgement, Unpacker, UnpackersSwitchedOn,
-    UnprovedExtraContent, WhyNoFingerprint, executable_icons, fingerprint_picture,
+    ModuleContext, ModuleError, ModuleOutput, Object, ObjectWindow, Part, PartBytes, PartOutcome, PartRole, PartSource, PictureFingerprint, ProducedBytesHeld, ProgramBounds, ProgramHost, ProgramLimit, Reached, Regenerable, RunEnd, RunFailure, ScanTimeCharge, SignatureTrust, SignatureTrustMemory, SolidBlocksKept, Stage, StoreError, TrustJudged, TrustJudgement, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, Unsupported, WhyNoFingerprint, executable_icons, fingerprint_picture,
     holds_an_mbr_partition_table, program_executable_facts, recognised_picture,
     run_program_charged, starts_with_an_arj_main_header,
 };
@@ -1206,6 +1205,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 self.container_entry(self.current_kind(), &entry)?
             }
             Ok(Some(ModuleOutput::Fact(fact))) => self.module_fact(fact)?,
+            Ok(Some(ModuleOutput::SwitchedOff(unopened))) => {
+                self.note_content_a_switch_leaves_unopened(unopened);
+                Flow::Continue
+            }
             Ok(Some(ModuleOutput::ExecutableSections(sections))) => {
                 self.executable_sections(&sections)?
             }
@@ -1297,6 +1300,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     | ModuleOutput::Part(_)
                     | ModuleOutput::Entry(_)
                     | ModuleOutput::Fact(_)
+                    | ModuleOutput::SwitchedOff(_)
                     | ModuleOutput::ExecutableSections(_) => break,
                 }
             }
@@ -2119,12 +2123,19 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             return Ok(());
         };
         let object = self.current().bytes.clone();
-        if let Some(unopened) = (switch.left_unopened_when_off)(&object)?
-            && let Some(left) = left_unscanned_by(Fact::Unsupported(unopened))
-        {
-            self.record_left_unscanned(left);
+        if let Some(unopened) = (switch.left_unopened_when_off)(&object)? {
+            self.note_content_a_switch_leaves_unopened(unopened);
         }
         Ok(())
+    }
+
+    fn note_content_a_switch_leaves_unopened(&mut self, unopened: Unsupported) {
+        if !self.content_left_unscanned_matters() {
+            return;
+        }
+        if let Some(left) = left_unscanned_by(Fact::Unsupported(unopened)) {
+            self.record_left_unscanned(left);
+        }
     }
 
     fn unpackers_switched_on(&self) -> Result<UnpackersSwitchedOn, ScanFailure> {

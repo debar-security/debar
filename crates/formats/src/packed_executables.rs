@@ -6,7 +6,7 @@ use debar_image::{FoundBy, ObjectKind};
 
 use crate::context::{ModuleContext, Unpacker};
 use crate::executable_layout::narrow_packing_layout;
-use crate::facts::{Fact, Unsupported};
+use crate::facts::Unsupported;
 use crate::limits::Limit;
 use crate::module::{
     FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource, Stage,
@@ -64,19 +64,20 @@ fn outputs_in_the_reference_order<'o>(
     object: &Object<'o>,
     context: &mut ModuleContext,
 ) -> Result<Vec<ModuleOutput<'o>>, ModuleError> {
+    let switched_on = context.unpackers_switched_on();
+    if !switched_on.any_is_on() && !context.records_wanted() {
+        return Ok(Vec::new());
+    }
     let Some(layout) = narrow_packing_layout(object)? else {
         return Ok(Vec::new());
     };
-    let switched_on = context.unpackers_switched_on();
     let mut outputs = Vec::new();
     let upack = upack_attempt(object, &layout, switched_on, context)?;
     match upack {
         UpackAttempt::Unpacked(unpacked) => return Ok(vec![upack_child(&unpacked, context)?]),
         UpackAttempt::ScanEnds => return Ok(outputs),
         UpackAttempt::SwitchedOff if context.records_wanted() => {
-            outputs.push(ModuleOutput::Fact(Fact::Unsupported(
-                Unsupported::UpackPackedImage,
-            )));
+            outputs.push(ModuleOutput::SwitchedOff(Unsupported::UpackPackedImage));
         }
         UpackAttempt::SwitchedOff | UpackAttempt::NotUpack | UpackAttempt::NotUnpacked => {}
     }
@@ -86,7 +87,7 @@ fn outputs_in_the_reference_order<'o>(
         if context.records_wanted()
             && let Some(unopened) = upx_packed_image_left_unopened(object, &layout)?
         {
-            outputs.push(ModuleOutput::Fact(Fact::Unsupported(unopened)));
+            outputs.push(ModuleOutput::SwitchedOff(unopened));
         }
         None
     };
@@ -105,10 +106,9 @@ fn upack_child<'o>(
     context: &mut ModuleContext,
 ) -> Result<ModuleOutput<'o>, ModuleError> {
     let mut production = context.produce().map_err(ModuleError::Store)?;
-    let section = unpacked.section_bytes().unwrap_or_default();
     for piece in [
         unpacked.rebuilt.headers.as_slice(),
-        section,
+        unpacked.section.as_slice(),
         &vec![0; unpacked.rebuilt.padding],
     ] {
         production.write(piece).map_err(ModuleError::Store)?;

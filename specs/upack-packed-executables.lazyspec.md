@@ -31,5 +31,5 @@ What a scan finds inside a 32-bit Windows executable packed by Upack, one of the
 ## A Upack-Packed Executable Past A Limit Is Not Unpacked And Names The Limit
 
 - An executable whose working image is larger than the file-size limit or what remains of the scan-size limit is not unpacked and names that limit.
-- One whose working image is larger than `memory.decoder` is not unpacked and names `decoder`, and the scan is not wholly scanned.
+- One whose working image, with the larger of its first and second sections' bytes in the file held beside it, is larger than `memory.decoder` is not unpacked and names `decoder`, and the scan is not wholly scanned.
 - Decoding counts against the scan time limit; a scan whose decoding reaches it stops there and names `scan-time`.

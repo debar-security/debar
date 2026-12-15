@@ -87,6 +87,11 @@ impl UnpackersSwitchedOn {
     }
 
     #[must_use]
+    pub const fn any_is_on(self) -> bool {
+        self.switched_on != 0
+    }
+
+    #[must_use]
     pub const fn is_on(self, unpacker: Unpacker) -> bool {
         self.switched_on & Self::flag(unpacker) != 0
     }

@@ -118,6 +118,7 @@ pub enum ModuleOutput<'o> {
     Part(Part<'o>),
     Entry(ContainerEntry),
     Fact(Fact),
+    SwitchedOff(Unsupported),
     ExecutableSections(Vec<ExecutableSection>),
     EmbeddedCertificate(EmbeddedCertificate),
     EveryEmbeddedCertificateRead {

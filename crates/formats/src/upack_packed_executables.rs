@@ -31,9 +31,7 @@ const SAVES_AND_CALLS: [u8; 2] = [0x60, 0xe8];
 const CALLED_PAST: i32 = 9;
 
 pub struct UnpackedUpack {
-    pub image: Vec<u8>,
-    pub start: usize,
-    pub length: usize,
+    pub section: Vec<u8>,
     pub rebuilt: RebuiltHeaders,
 }
 
@@ -83,21 +81,26 @@ pub fn upack_attempt(
     let Some(sizes) = sizes.well_formed(second) else {
         return Ok(UpackAttempt::NotUnpacked);
     };
-    if u64::from(sizes.room) > context.largest_decoder_history() {
+    let held_together = u64::from(sizes.room).saturating_add(u64::from(
+        sizes.first_section_bytes.max(second.declared_length),
+    ));
+    if held_together > context.largest_decoder_history() {
         context.reached_silently(Limit::LargestDecoderHistory);
         return Ok(UpackAttempt::ScanEnds);
     }
     let Some(image) = loaded(object, &sizes, second)? else {
         return Ok(UpackAttempt::NotUnpacked);
     };
+    let Some(table_address) = entry_code
+        .get(1..5)
+        .and_then(|bytes| bytes.try_into().ok())
+        .map(u32::from_le_bytes)
+    else {
+        return Ok(UpackAttempt::NotUnpacked);
+    };
     let mut image = UpackImage::over(image, sizes.room);
     let entry = EntryCode {
-        table_address: u32::from_le_bytes(
-            entry_code
-                .get(1..5)
-                .and_then(|bytes| bytes.try_into().ok())
-                .unwrap_or_default(),
-        ),
+        table_address,
         vma: sizes.vma,
         entry_point: layout.entry_point,
         image_base: layout.image_base,
@@ -115,23 +118,23 @@ pub fn upack_attempt(
             image.err().unwrap_or(InputError::WorkSpent),
         ));
     }
-    let image = image?;
+    let mut image = image?;
     let Some((walked, section)) = unpacked else {
         return Ok(UpackAttempt::NotUnpacked);
     };
     let Some(rebuilt) = rebuilt_headers(layout.image_base, walked.entry_point, &section) else {
         return Ok(UpackAttempt::NotUnpacked);
     };
-    let (Ok(start), Ok(length)) = (
-        usize::try_from(section_start(three_sections, first.virtual_address)),
-        usize::try_from(section.length),
-    ) else {
+    let section_range = usize::try_from(section_start(three_sections, first.virtual_address))
+        .ok()
+        .and_then(|start| Some(start..start.checked_add(usize::try_from(section.length).ok()?)?));
+    let Some(section_range) = section_range.filter(|range| range.end <= image.len()) else {
         return Ok(UpackAttempt::NotUnpacked);
     };
+    image.truncate(section_range.end);
+    image.drain(..section_range.start);
     Ok(UpackAttempt::Unpacked(UnpackedUpack {
-        image,
-        start,
-        length,
+        section: image,
         rebuilt,
     }))
 }
@@ -340,11 +343,4 @@ fn rebuilt_section(
         address: first_address,
         length,
     })
-}
-
-impl UnpackedUpack {
-    pub fn section_bytes(&self) -> Option<&[u8]> {
-        self.image
-            .get(self.start..self.start.checked_add(self.length)?)
-    }
 }

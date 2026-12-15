@@ -384,6 +384,8 @@ pub struct ThreeSections {
     pub probability_count: Option<u8>,
     pub shift: Option<u8>,
     pub stub_at: usize,
+    pub stub_jump: u8,
+    pub head_reads_the_stub_jump_unsigned: bool,
     pub out_at: u32,
     pub stream_cut_to: Option<usize>,
     pub first_room: u32,
@@ -407,6 +409,8 @@ impl ThreeSections {
                 probability_count: None,
                 shift: None,
                 stub_at: 0x280,
+                stub_jump: 0,
+                head_reads_the_stub_jump_unsigned: false,
                 out_at: 0,
                 stream_cut_to: None,
                 first_room: 0x4000,
@@ -562,14 +566,21 @@ impl ThreeSections {
             put(file, entry + 0xa, &[0xeb, jump]);
             put(file, stub + 7, &[0xbe]);
             put(file, stub + 8, &le(vma + u32::try_from(table).unwrap()));
-            put(file, stub + 0x1a, &[0xeb, 0]);
-            let loads_count_at = stub + 0x1b + 1 + 0xa;
+            put(file, stub + 0x1a, &[0xeb, self.stub_jump]);
+            let loads_count_at = stub + 0x1b + 1 + usize::from(self.stub_jump) + 0xa;
             put(file, loads_count_at, &[0xb5, count]);
             put(file, loads_count_at + 9, &[0xe9]);
+            let head_reads = if self.head_reads_the_stub_jump_unsigned {
+                i64::from(self.stub_jump)
+            } else {
+                i64::from(self.stub_jump.cast_signed())
+            };
+            let to_the_head =
+                i64::try_from(head).unwrap() - i64::try_from(stub).unwrap() - 0x34 - head_reads;
             put(
                 file,
                 loads_count_at + 10,
-                &le(u32::try_from(head - (stub + 0x34)).unwrap()),
+                &le(u32::try_from(to_the_head.rem_euclid(1 << 32)).unwrap()),
             );
             0x27
         }

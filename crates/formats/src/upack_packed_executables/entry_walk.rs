@@ -327,7 +327,7 @@ fn two_sections_039(image: &mut UpackImage<'_, '_>, entry: &EntryCode) -> Option
     let moved = image.word(moved_at)?;
     image.put_word(moved_at, moved.wrapping_add(step))?;
     let probabilities = fill_at.wrapping_add(0x18);
-    let out = widened(image.word(out_word_at)?).wrapping_sub(base);
+    let out = widened(image.word(out_word_at)?.wrapping_sub(entry.image_base));
     let words = out_word_at.wrapping_add(4);
     image.contained(probabilities.wrapping_sub(4), 28)?;
     image.contained(words.wrapping_add(0x24), 4)?;

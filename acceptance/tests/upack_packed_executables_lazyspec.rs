@@ -327,6 +327,40 @@ fn a_upack_packed_windows_executable_unpacks_to_the_bytes_the_reference_scanner_
         (1, &json!(["damaged-structure"])),
         "{REQUIREMENT}: a jump by 0x90 lands 0x70 before its stub: {found:?}"
     );
+    for (case, head_reads_the_stub_jump_unsigned, unpacked) in [
+        (
+            "the stub's jump byte 0x90 read signed in the head's address",
+            false,
+            1,
+        ),
+        (
+            "the stub's jump byte 0x90 read unsigned in the head's address",
+            true,
+            0,
+        ),
+    ] {
+        let found = objects(
+            &directory,
+            &compiled.image,
+            &matches_and_calls_as(ThreeSectionForm::Upack039, |packed| {
+                packed.stub_jump = 0x90;
+                packed.head_reads_the_stub_jump_unsigned = head_reads_the_stub_jump_unsigned;
+            }),
+            &[],
+        );
+        assert_eq!(
+            unpacked_objects(&found).len(),
+            unpacked,
+            "{REQUIREMENT}: {case}: {found:?}"
+        );
+        if unpacked == 0 {
+            assert_eq!(
+                found[0]["limits"],
+                json!(["damaged-structure"]),
+                "{REQUIREMENT}: {case}"
+            );
+        }
+    }
 }
 
 fn damaged() -> Vec<(&'static str, Vec<u8>)> {
@@ -409,6 +443,30 @@ fn a_upack_packed_executable_that_does_not_unpack_is_scanned_as_its_packed_bytes
 
 const LONG_RUN: usize = 0x1e0_0000;
 
+fn long_second_section() -> Vec<u8> {
+    let (mut packed, calls) = three_sections(b"", 0);
+    packed.tokens = literals(&b"DEBARUPACKMARKER held beside its working image ".repeat(120));
+    packed.bytes(calls)
+}
+
+fn rooms_and_bytes(file: &[u8]) -> Vec<(u64, u64)> {
+    let half = |at: usize| u64::from(u16::from_le_bytes([file[at], file[at + 1]]));
+    let word = |at: usize| u64::from(u32::from_le_bytes(file[at..at + 4].try_into().unwrap()));
+    let new_header = usize::try_from(word(0x3c)).unwrap();
+    let count = usize::try_from(half(new_header + 6)).unwrap();
+    let table = new_header + 24 + usize::try_from(half(new_header + 20)).unwrap();
+    (0..count)
+        .map(|index| {
+            let entry = table + 40 * index;
+            (word(entry + 8).next_multiple_of(0x1000), word(entry + 16))
+        })
+        .collect()
+}
+
+fn decoder_held_to(image: &Path, input: &Path, bytes: u64) -> Value {
+    matched_content_ending(image, input, &[&format!("--memory.decoder={bytes}B")])
+}
+
 fn long_run() -> Vec<u8> {
     let (mut packed, calls) = three_sections(b"", 0);
     let mut tokens = literals(b"R");
@@ -455,8 +513,28 @@ fn a_upack_packed_executable_past_a_limit_is_not_unpacked_and_names_the_limit() 
         "{REQUIREMENT}: {found:?}"
     );
 
-    let long = long_run();
     let input = directory.join("input");
+    let second_held_too = long_second_section();
+    write_file(&input, &second_held_too).unwrap();
+    let sections = rooms_and_bytes(&second_held_too);
+    let room: u64 = sections.iter().map(|(room, _)| room).sum();
+    let (first_bytes, second_bytes) = (sections[0].1, sections[1].1);
+    assert!(
+        second_bytes > first_bytes,
+        "{REQUIREMENT}: the second section's bytes are the larger"
+    );
+    assert_eq!(
+        decoder_held_to(&compiled.image, &input, room + second_bytes - 1)["limits"],
+        json!(["LargestDecoderHistory"]),
+        "{REQUIREMENT}: the working image fits, but not with the second section's bytes beside it"
+    );
+    assert_eq!(
+        decoder_held_to(&compiled.image, &input, room + second_bytes)["limits"],
+        json!([]),
+        "{REQUIREMENT}: the working image and the second section's bytes fit together"
+    );
+
+    let long = long_run();
     write_file(&input, &long).unwrap();
     let held_back = matched_content_ending(&compiled.image, &input, &["--memory.decoder=1MiB"]);
     assert_eq!(
