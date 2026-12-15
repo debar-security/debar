@@ -362,9 +362,8 @@ impl<'o> Entries<'o> {
                 };
                 (text, Some((stored, conversion)), found_by)
             }
-            Content::Compressed(compressed_by) | Content::Refused(compressed_by)
-                if compressed_by.is_decoded() =>
-            {
+            Content::Compressed(compressed_by @ (Decoder::Rar4(_) | Decoder::Rar5(_)))
+            | Content::Refused(compressed_by @ (Decoder::Rar4(_) | Decoder::Rar5(_))) => {
                 let Some(found_by) = self.compressed_comment_found_by(
                     comment,
                     compressed_by,
@@ -392,7 +391,8 @@ impl<'o> Entries<'o> {
                     None => return Ok(()),
                 }
             }
-            Content::Compressed(_) | Content::Refused(_) => {
+            Content::Compressed(Decoder::NothingDecoded)
+            | Content::Refused(Decoder::NothingDecoded) => {
                 self.not_scanned(NotScanned::UndecodedCompression, context);
                 return Ok(());
             }
@@ -669,12 +669,12 @@ impl<'o> Entries<'o> {
                 self.stored_and_proved(file)?
             }
             Content::Stored => self.stored(file),
-            Content::Compressed(compressed_by) | Content::Refused(compressed_by)
-                if compressed_by.is_decoded() =>
-            {
+            Content::Compressed(compressed_by @ (Decoder::Rar4(_) | Decoder::Rar5(_)))
+            | Content::Refused(compressed_by @ (Decoder::Rar4(_) | Decoder::Rar5(_))) => {
                 self.decoded_file(file, compressed_by, most_kept, context)?
             }
-            Content::Compressed(_) | Content::Refused(_) => {
+            Content::Compressed(Decoder::NothingDecoded)
+            | Content::Refused(Decoder::NothingDecoded) => {
                 EntryOutcome::NotScanned(NotScanned::UndecodedCompression)
             }
         };

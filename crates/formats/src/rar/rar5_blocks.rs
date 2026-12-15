@@ -199,3 +199,92 @@ fn run_of(bits: &mut PackedBits<'_>, short: bool) -> Result<usize, InputError> {
         .unwrap_or(0)
         .saturating_add(base))
 }
+
+#[cfg(test)]
+mod tests {
+    use debar_matching::WorkMeter;
+
+    use super::*;
+
+    fn bits_of(bytes: &[u8]) -> PackedBits<'static> {
+        PackedBits::new(Object::held(bytes.to_vec(), WorkMeter::unlimited()))
+    }
+
+    fn header_of(bytes: &[u8]) -> Option<BlockHeader> {
+        block_header(&mut bits_of(bytes)).unwrap()
+    }
+
+    fn with_check(flags: u8, size: &[u8]) -> Vec<u8> {
+        let check = size.iter().fold(0x5a ^ flags, |check, byte| check ^ byte);
+        let mut header = vec![flags, check];
+        header.extend_from_slice(size);
+        header.extend([0; 8]);
+        header
+    }
+
+    #[test]
+    fn a_header_names_the_end_of_its_block_in_bits_and_its_flags() {
+        let header = header_of(&with_check(0x80 | 0x40 | 0x03, &[5])).unwrap();
+        assert_eq!(header.content_from, 24);
+        assert_eq!(header.end, 24 + 4 * 8 + 4);
+        assert!(header.last);
+        assert!(header.tables_present);
+    }
+
+    #[test]
+    fn a_header_without_flags_is_neither_last_nor_carrying_tables() {
+        let header = header_of(&with_check(0x00, &[1])).unwrap();
+        assert!(!header.last);
+        assert!(!header.tables_present);
+    }
+
+    #[test]
+    fn a_size_of_up_to_three_bytes_is_read_little_endian() {
+        let flags = 2 << 3;
+        let header = header_of(&with_check(flags, &[0x01, 0x02, 0x03])).unwrap();
+        assert_eq!(header.content_from, 40);
+        assert_eq!(header.end, 40 + (0x03_0201 - 1) * 8 + 1);
+    }
+
+    #[test]
+    fn a_header_whose_check_byte_is_wrong_ends_the_blocks() {
+        let mut bytes = with_check(0x40, &[3]);
+        bytes[1] ^= 0xff;
+        assert_eq!(header_of(&bytes), None);
+    }
+
+    #[test]
+    fn a_header_declaring_a_four_byte_size_ends_the_blocks() {
+        assert_eq!(header_of(&with_check(3 << 3, &[1, 0, 0, 0])), None);
+    }
+
+    #[test]
+    fn a_header_read_after_the_data_ends_ends_the_blocks() {
+        assert_eq!(header_of(&[]), None);
+    }
+
+    #[test]
+    fn a_header_starts_at_the_next_byte_boundary() {
+        let mut bits = bits_of(&[0xff, 0x40, 0x5a ^ 0x40 ^ 1, 1, 0, 0]);
+        bits.bits(3).unwrap();
+        let header = block_header(&mut bits).unwrap().unwrap();
+        assert_eq!(header.content_from, 32);
+        assert!(header.last);
+    }
+
+    #[test]
+    fn tables_asked_of_nothing_are_refused() {
+        let object = Object::held(Vec::new(), WorkMeter::unlimited());
+        let mut bits = bits_of(&[]);
+        let read = tables(&mut bits, Rar5Distances::Base, &object).unwrap();
+        assert!(matches!(read, TablesRead::Refused));
+    }
+
+    #[test]
+    fn tables_whose_lengths_run_out_of_data_are_refused() {
+        let object = Object::held(Vec::new(), WorkMeter::unlimited());
+        let mut bits = bits_of(&[0x44; 10]);
+        let read = tables(&mut bits, Rar5Distances::Base, &object).unwrap();
+        assert!(matches!(read, TablesRead::Refused));
+    }
+}

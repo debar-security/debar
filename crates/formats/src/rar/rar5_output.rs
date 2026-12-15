@@ -417,3 +417,122 @@ impl<'s> EntryOutput<'s> {
         self.written = self.written.saturating_add(length);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use super::*;
+    use crate::decoder_history::{DecoderHistory, DecoderHistoryHeld};
+    use crate::rar::rar_window::SMALLEST_WINDOW;
+
+    fn window_holding(bytes: &[u8]) -> RarWindow {
+        let held = DecoderHistoryHeld::default();
+        let history = DecoderHistory::within(&held, SMALLEST_WINDOW, 0x4_0000).unwrap();
+        let mut window = RarWindow::of(history);
+        for (at, byte) in bytes.iter().enumerate() {
+            window.set(u64::try_from(at).unwrap(), *byte);
+        }
+        window
+    }
+
+    fn at(decoded: usize) -> StreamPoint {
+        let decoded = u64::try_from(decoded).unwrap();
+        StreamPoint {
+            decoded,
+            position: decoded,
+        }
+    }
+
+    fn released_through(
+        declared: DeclaredSize,
+        window: &RarWindow,
+        filters: &[((u32, u32), FilteredBlock)],
+        decoded: &[usize],
+    ) -> (Vec<u8>, bool) {
+        let emitted = RefCell::new(Vec::new());
+        let mut sink = |bytes: &[u8]| {
+            emitted.borrow_mut().extend_from_slice(bytes);
+            Ok(())
+        };
+        let mut output = EntryOutput::new(declared, WorkMeter::unlimited(), &mut sink);
+        let mut releases = Releases::new();
+        releases.start_a_stream(window);
+        for (start_and_length, block) in filters {
+            releases
+                .add_filter(window, at(0), *start_and_length, *block, &mut output)
+                .unwrap();
+        }
+        for decoded in decoded {
+            releases.release(window, at(*decoded), &mut output).unwrap();
+        }
+        let lost = output.filtered_bytes_lost();
+        drop(output);
+        (emitted.into_inner(), lost)
+    }
+
+    #[test]
+    fn each_release_writes_only_the_bytes_decoded_since_the_last() {
+        let window = window_holding(b"0123456789");
+        let (written, lost) = released_through(DeclaredSize::Unknown, &window, &[], &[4, 10]);
+        assert_eq!(written, b"0123456789");
+        assert!(!lost);
+    }
+
+    #[test]
+    fn bytes_past_the_declared_size_are_not_written() {
+        let window = window_holding(b"0123456789");
+        let (written, _) = released_through(DeclaredSize::Stated(6), &window, &[], &[10]);
+        assert_eq!(written, b"012345");
+    }
+
+    #[test]
+    fn a_negative_declared_size_writes_no_plain_bytes() {
+        let window = window_holding(b"0123456789");
+        let (written, _) = released_through(DeclaredSize::ReadAsNegative, &window, &[], &[10]);
+        assert_eq!(written, b"");
+    }
+
+    #[test]
+    fn a_filtered_block_is_held_until_all_of_it_is_decoded_then_written_transformed() {
+        let window = window_holding(&[1, 1, 1, 1, 1, 1]);
+        let delta = FilteredBlock::Transformed(FilterKind::Delta { channels: 1 });
+        let filters = [((2, 3), delta)];
+        let (before_the_block_ends, _) =
+            released_through(DeclaredSize::Unknown, &window, &filters, &[4]);
+        assert_eq!(before_the_block_ends, [1, 1]);
+        let (whole, _) = released_through(DeclaredSize::Unknown, &window, &filters, &[4, 6]);
+        assert_eq!(whole, [1, 1, 255, 254, 253, 1]);
+    }
+
+    #[test]
+    fn a_left_out_block_is_skipped_and_named_as_lost() {
+        let window = window_holding(&[1, 2, 3, 4, 5, 6]);
+        let (written, lost) = released_through(
+            DeclaredSize::Unknown,
+            &window,
+            &[((2, 2), FilteredBlock::LeftOut)],
+            &[6],
+        );
+        assert_eq!(written, [1, 2, 5, 6]);
+        assert!(lost);
+    }
+
+    #[test]
+    fn bytes_decoded_and_not_yet_released_are_counted() {
+        let window = window_holding(b"0123456789");
+        let mut releases = Releases::new();
+        releases.start_a_stream(&window);
+        assert_eq!(releases.unreleased(at(7)), 7);
+    }
+
+    #[test]
+    fn a_release_is_due_only_when_the_decoder_nears_the_end_of_what_it_may_write_ahead() {
+        let window = window_holding(b"");
+        let mut releases = Releases::new();
+        releases.start_a_stream(&window);
+        let write_span = usize::try_from(window.write_span()).unwrap();
+        assert!(!releases.due(&window, at(0)));
+        assert!(releases.due(&window, at(write_span - 100)));
+    }
+}

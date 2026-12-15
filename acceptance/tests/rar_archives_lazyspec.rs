@@ -37,7 +37,8 @@ use rar_archive::{
     Archive, Checksum, Entry, Format, Host, block_of_an_unknown_kind, rar_archive, vint,
 };
 use rar5_compression::{
-    Block, FilterKind, Token, compressed, compressed_blocks, literals, tokens_for,
+    Block, FilterKind, Token, compressed, compressed_blocks,
+    compressed_blocks_failing_the_header_check_of, literals, tokens_for, with_one_valid_bit_fewer,
 };
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -1256,6 +1257,13 @@ fn a_rar_5_file_cut_short_is_scanned_as_far_as_it_decodes() {
 
     let files = members(&found);
     assert_eq!(files.len(), 1, "{RAR5_DECODED}");
+    let mut decoded_as_far_as_it_goes = contents[..1901].to_vec();
+    decoded_as_far_as_it_goes.extend([20, 0]);
+    assert_eq!(
+        hashes(&files),
+        [sha256(&decoded_as_far_as_it_goes)],
+        "{RAR5_DECODED}"
+    );
     assert_eq!(
         distinct(files[0]),
         ["Test.Member.UNOFFICIAL"],
@@ -1270,10 +1278,7 @@ fn a_rar_5_file_cut_short_is_scanned_as_far_as_it_decodes() {
 fn a_rar_5_file_whose_next_block_header_fails_is_not_an_object() {
     let first = text_holding(b"MEMBERBODY", "the first block", 3);
     let second = text_holding(b"nothing", "the second block", 3);
-    let first_block = Block::of(literals(&first)).not_last();
-    let mut packed = compressed_blocks(&[first_block.clone(), Block::of(literals(&second))]);
-    let second_header = compressed_blocks(&[first_block]).len();
-    packed[second_header + 1] ^= 0xff;
+    let packed = with_a_bad_second_block_header(&first, &second);
     let after = text_holding(b"INNERBODYTEXT", "the stored file after it", 3);
     let contents = [first, second].concat();
     let (directory, compiled) = databases("rar5-bad-block-header", "");
@@ -1295,11 +1300,13 @@ const SMALLEST_WINDOW: usize = 0x4_0000;
 const WRITTEN_AT_THE_LATEST_WITHIN: usize = 4100;
 
 fn with_a_bad_second_block_header(first: &[u8], second: &[u8]) -> Vec<u8> {
-    let first_block = Block::of(literals(first)).not_last();
-    let mut packed = compressed_blocks(&[first_block.clone(), Block::of(literals(second))]);
-    let second_header = compressed_blocks(&[first_block]).len();
-    packed[second_header + 1] ^= 0xff;
-    packed
+    compressed_blocks_failing_the_header_check_of(
+        &[
+            Block::of(literals(first)).not_last(),
+            Block::of(literals(second)),
+        ],
+        1,
+    )
 }
 
 fn a_rar_5_file_whose_next_block_header_fails_after_its_first_release_keeps_what_was_released() {
@@ -1321,26 +1328,6 @@ fn a_rar_5_file_whose_next_block_header_fails_after_its_first_release_keeps_what
         "{RAR5_DECODED}"
     );
     assert_eq!(limits(&found[0]), ["damaged-structure"], "{RAR5_DECODED}");
-}
-
-fn with_one_valid_bit_fewer(mut packed: Vec<u8>) -> Vec<u8> {
-    let flags = packed[0];
-    let size_bytes = usize::from((flags >> 3) & 3) + 1;
-    let size = packed[2..2 + size_bytes]
-        .iter()
-        .rev()
-        .fold(0usize, |size, byte| (size << 8) | usize::from(*byte));
-    let valid_bits = (size - 1) * 8 + usize::from(flags & 7);
-    let new_size = valid_bits.div_ceil(8);
-    let new_flags = (flags & !7) | u8::try_from(valid_bits - (new_size - 1) * 8 - 1).unwrap();
-    packed[0] = new_flags;
-    for (index, slot) in packed[2..2 + size_bytes].iter_mut().enumerate() {
-        *slot = u8::try_from((new_size >> (8 * index)) & 0xff).unwrap();
-    }
-    packed[1] = packed[2..2 + size_bytes]
-        .iter()
-        .fold(0x5a ^ new_flags, |check, byte| check ^ byte);
-    packed
 }
 
 fn a_rar_5_file_read_otherwise_than_its_blocks_and_filters_declare_is_named() {
@@ -1776,10 +1763,13 @@ fn a_release_forced_by_waiting_filters_does_not_stop_a_file_past_its_declared_si
         length: 0,
         kind: FilterKind::Delta { channels: 1 },
     }));
-    let first_block = Block::of(before_the_damage).not_last();
-    let mut packed = compressed_blocks(&[first_block.clone(), Block::of(literals(&first[30..]))]);
-    let second_header = compressed_blocks(&[first_block]).len();
-    packed[second_header + 1] ^= 0xff;
+    let packed = compressed_blocks_failing_the_header_check_of(
+        &[
+            Block::of(before_the_damage).not_last(),
+            Block::of(literals(&first[30..])),
+        ],
+        1,
+    );
     let damaged = rar5(&[Entry::file("first.bin", &first).packed_as(packed)]);
 
     let found = objects(&directory, &compiled.image, &damaged, &[]);
