@@ -7,6 +7,7 @@ use crate::rar::marker::{
     Opening, Search, begins_with_a_rar14_self_extractor_mark,
     rar14_marker_after_a_self_extractor_mark, search,
 };
+use crate::rar::present::bytes_present;
 use crate::rar::rar5_headers;
 
 pub fn archive_extent_found_beyond_the_reference(
@@ -72,11 +73,50 @@ fn rar5_archive_extent(object: &Object<'_>) -> Result<ExtentFound, ModuleError> 
     }
 }
 
+const CRC_BYTES: u64 = 4;
+const HEADER_SIZES_ONE_SIZE_BYTE_HOLDS: u8 = 0x80;
+
+pub fn ends_with_a_rar5_end_block(object: &Object<'_>) -> Result<bool, ModuleError> {
+    let length = object.length();
+    let tail_length = CRC_BYTES
+        .saturating_add(1)
+        .saturating_add(u64::from(HEADER_SIZES_ONE_SIZE_BYTE_HOLDS));
+    let tail_at = length.saturating_sub(tail_length);
+    let tail = bytes_present(object, tail_at, tail_length)?;
+    for header_size in 1..HEADER_SIZES_ONE_SIZE_BYTE_HOLDS {
+        let block_length = CRC_BYTES
+            .saturating_add(1)
+            .saturating_add(u64::from(header_size));
+        let Some(block_at) = length.checked_sub(block_length) else {
+            break;
+        };
+        let size_byte = block_at
+            .saturating_add(CRC_BYTES)
+            .checked_sub(tail_at)
+            .and_then(|at| usize::try_from(at).ok())
+            .and_then(|at| tail.get(at));
+        if size_byte != Some(&header_size) {
+            continue;
+        }
+        if let Read::Block(block) = rar5_headers::block_at(object, block_at)?
+            && block.kind == BlockKind::End
+            && block.crc_holds
+            && block.is_proved_whole_within(length)
+            && block.next_at == length
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 #[cfg(test)]
 mod tests {
     use debar_matching::WorkMeter;
 
-    use super::{archive_extent_found_beyond_the_reference, rar5_archive_extent};
+    use super::{
+        archive_extent_found_beyond_the_reference, ends_with_a_rar5_end_block, rar5_archive_extent,
+    };
     use crate::module::ExtentFound;
     use crate::object::Object;
 
@@ -277,5 +317,24 @@ mod tests {
             extent_of(main_header_failing_its_checksum),
             ExtentFound::Unestablished
         );
+    }
+
+    #[test]
+    fn only_a_whole_rar5_end_block_in_the_last_bytes_ends_the_object() {
+        let ends = |bytes: Vec<u8>| {
+            ends_with_a_rar5_end_block(&Object::held(bytes, WorkMeter::unlimited())).unwrap()
+        };
+        let carried = [b"PK\x05\x06 bytes of a carrier".as_slice(), &archive()].concat();
+        let mut wrong_crc = archive();
+        let last = wrong_crc.len() - 5;
+        wrong_crc[last] ^= 1;
+
+        assert!(ends(archive()));
+        assert!(ends(carried.clone()));
+        assert!(ends(block(5, &[0])));
+        assert!(!ends([carried.as_slice(), b"after"].concat()));
+        assert!(!ends(wrong_crc));
+        assert!(!ends(block(1, &[0])));
+        assert!(!ends(Vec::new()));
     }
 }

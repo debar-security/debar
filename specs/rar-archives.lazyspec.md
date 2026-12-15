@@ -188,7 +188,8 @@ What a scan finds inside a RAR archive (RAR 1.3 and 1.4, RAR 1.5 to 4.x and RAR 
 
 - An object that is not a RAR archive, whose own bytes are searched for the types found inside them, and that holds a RAR 1.5 to 4.x or RAR 5 marker has a RAR archive one level below it, from the marker to the object's end, and that archive's files are scanned.
 - ZIP, gzip, tar, old CPIO, Office Open XML, Hangul, TNEF and partition objects are not searched so, and a RAR 1.5 to 4.x archive appended to one is not found.
-- One of them that was not itself found at an offset in another object's bytes is searched for RAR 5 markers alone; a RAR 5 archive found so is scanned as extra content (`extra-content`) only when its end block ends the object and every header up to it is whole, and any other is neither scanned nor named (`docs/not-scanned.md`).
+- One of them that was not itself found at an offset in another object's bytes, and whose last bytes are a whole RAR 5 end block, names `not-built`; the RAR 5 archive that end block ends is scanned as extra content (`extra-content`), from its marker to the object's end, only by `debar comparison-report --unproved-extra-content`.
+- No other RAR 5 marker in one of them is acted on or named, and none counts against a limit (`docs/not-scanned.md`).
 - A RAR 5 archive is found so whether or not the databases name its marker, and finding it leaves the object's own type and every other type found in it as they would be without it.
 - A RAR 5 archive found so is extra content (`extra-content`) when its end block ends the object and every header up to it is whole.
 - A file of such extra content is scanned only when its size and CRC-32 equal those its header lists; any other names `damaged-structure`, or `not-built` when its header lists no CRC-32 or no size, and is scanned only by `debar comparison-report --unproved-extra-content`.

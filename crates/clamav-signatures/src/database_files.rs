@@ -1339,10 +1339,6 @@ impl Loader<'_> {
                     .collect(),
                 after: None,
             };
-            self.lengthen(
-                GENERIC_GROUP,
-                u32::try_from(found.mark.len()).unwrap_or(u32::MAX),
-            );
             for group in [TYPE_RECOGNITION_GROUP, GENERIC_GROUP] {
                 self.add_pattern(
                     group,

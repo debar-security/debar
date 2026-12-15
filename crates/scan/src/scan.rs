@@ -2461,7 +2461,15 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             });
         };
         let matched_as = as_kind.unwrap_or(kind);
-        let sought = TypesSought::of(recognising_types, self.current().arrival);
+        let sought = match TypesSought::of(recognising_types, self.current().arrival) {
+            TypesSought::BeyondTheReferenceEndingTheObject => {
+                match self.sought_where_types_are_not_searched()? {
+                    Some(sought) => sought,
+                    None => return Ok(PassEnd::Aborted),
+                }
+            }
+            sought @ (TypesSought::Every | TypesSought::NotAny) => sought,
+        };
         let selection = sought.selection(matched_as);
         if self.fingerprint_the_picture(selection)? == Flow::Abort {
             return Ok(PassEnd::Aborted);
@@ -2493,6 +2501,33 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             types_found,
             matched_groups,
         })
+    }
+
+    fn sought_where_types_are_not_searched(&mut self) -> Result<Option<TypesSought>, ScanFailure> {
+        let object = self.current().bytes.clone();
+        let ends = match self
+            .modules
+            .end_with_an_archive_found_beyond_the_reference(&object)
+        {
+            Ok(ends) => ends,
+            Err(ModuleError::Damaged { .. }) => false,
+            Err(error) => {
+                if self.module_stopped(error)? == Flow::Abort {
+                    return Ok(None);
+                }
+                false
+            }
+        };
+        if !ends {
+            return Ok(Some(TypesSought::NotAny));
+        }
+        let parent = self.current().id;
+        self.omission_recorded_at(Limit::NotBuilt, parent, OmittedContent::Extra);
+        self.layers.mark_each_from_the_current_up_not_to_be_cached();
+        Ok(Some(match self.unproved_extra_content {
+            UnprovedExtraContent::Scanned => TypesSought::BeyondTheReferenceEndingTheObject,
+            UnprovedExtraContent::LeftOut => TypesSought::NotAny,
+        }))
     }
 
     fn fingerprint_the_picture(&mut self, selection: GroupSelection) -> Result<Flow, ScanFailure> {
@@ -2728,11 +2763,15 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             Err(ModuleError::Damaged { .. }) => ExtentFound::Unestablished,
             Err(ModuleError::Input(error)) => {
                 let limit = extra_content_left_out_by(ScanFailure::Input(error))?;
-                self.left_out_of_the_queue(limit, parent);
+                if sought != TypesSought::BeyondTheReferenceEndingTheObject {
+                    self.left_out_of_the_queue(limit, parent);
+                }
                 return Ok(None);
             }
             Err(ModuleError::Store(StoreError::Refused(limit))) => {
-                self.left_out_of_the_queue(limit, parent);
+                if sought != TypesSought::BeyondTheReferenceEndingTheObject {
+                    self.left_out_of_the_queue(limit, parent);
+                }
                 return Ok(None);
             }
             Err(ModuleError::Store(StoreError::Fault(fault))) => {
@@ -2847,7 +2886,16 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if matched.outcomes.waiting_candidates_given_up {
             self.limit_reached_silently(Limit::WaitingCandidates);
         }
-        self.type_finds_limits_reached(matched.outcomes.type_finds);
+        self.type_finds_limits_reached(match selection {
+            GroupSelection::ForKindRecognisingKindsBeyondTheReference(_) => TypeFindsHeld {
+                extra_files_reached: false,
+                ..matched.outcomes.type_finds
+            },
+            GroupSelection::ForKind(_)
+            | GroupSelection::ForKindRecognisingTypes(_)
+            | GroupSelection::TypeRecognitionOnly(_)
+            | GroupSelection::TypeRecognitionAtEveryOffset(_) => matched.outcomes.type_finds,
+        });
         for bound in &matched.outcomes.backtracking_bounds_reached {
             self.limit_reached_silently(limit_of_the_bound(*bound));
         }

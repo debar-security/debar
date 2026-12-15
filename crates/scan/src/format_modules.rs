@@ -62,6 +62,18 @@ impl<'r> FormatModules<'r> {
         Ok(ExtentFound::ToTheEnd)
     }
 
+    pub(crate) fn end_with_an_archive_found_beyond_the_reference(
+        self,
+        object: &Object<'_>,
+    ) -> Result<bool, ModuleError> {
+        for module in self.modules {
+            if module.ends_with_an_archive_found_beyond_the_reference(object)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     pub(crate) fn refined_kind(
         self,
         typed_as: ObjectKind,

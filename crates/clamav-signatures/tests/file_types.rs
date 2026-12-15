@@ -115,14 +115,16 @@ fn recognition_lines_compile_into_the_type_recognition_group() {
     );
     let generic = image.pattern_group(SignatureGroup(0)).unwrap().unwrap();
     assert!((0..generic.signature_count()).all(|index| {
-        generic
-            .signature(PatternSignatureId(u32::try_from(index).unwrap()))
-            .unwrap()
-            .outcome
-            == RecordedOutcome::TypeFound(TypeFinding {
-                found: ObjectKind::Rar5SelfExtracting,
+        matches!(
+            generic
+                .signature(PatternSignatureId(u32::try_from(index).unwrap()))
+                .unwrap()
+                .outcome,
+            RecordedOutcome::TypeFound(TypeFinding {
+                found: ObjectKind::Rar5SelfExtracting | ObjectKind::Rar14SelfExtracting,
                 required: None,
             })
+        )
     }));
 }
 
