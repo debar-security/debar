@@ -7,7 +7,7 @@ pub const LARGEST_WINDOW: u64 = 0x4000_0000;
 const LARGEST_WRITE: u64 = 0x40_0000;
 static NEVER_WRITTEN: [u8; 0x1000] = [0; 0x1000];
 
-pub struct Rar5Window {
+pub struct RarWindow {
     history: DecoderHistory,
     mask: u64,
 }
@@ -16,7 +16,7 @@ pub fn window_bytes_for(dictionary: u64) -> u64 {
     dictionary.clamp(SMALLEST_WINDOW, LARGEST_WINDOW)
 }
 
-impl Rar5Window {
+impl RarWindow {
     pub fn of(history: DecoderHistory) -> Self {
         let size = u64::try_from(history.len()).unwrap_or(0);
         Self {

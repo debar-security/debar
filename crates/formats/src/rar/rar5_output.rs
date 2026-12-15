@@ -1,8 +1,9 @@
 use debar_matching::{ByteWork, WorkMeter};
 
 use crate::module::ModuleError;
+use crate::rar::declared_size::DeclaredSize;
+use crate::rar::rar_window::RarWindow;
 use crate::rar::rar5_filters::{Emit, FilterKind, emit_filtered};
-use crate::rar::rar5_window::Rar5Window;
 
 pub const MOST_FILTERS_WAITING: usize = 8192;
 const WRITTEN_AT_THE_LATEST_WITHIN: u64 = 4100;
@@ -11,30 +12,6 @@ const WRITTEN_AT_THE_LATEST_WITHIN: u64 = 4100;
 pub enum FilteredBlock {
     Transformed(FilterKind),
     LeftOut,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DeclaredSize {
-    Stated(u64),
-    Unknown,
-    ReadAsNegative,
-}
-
-impl DeclaredSize {
-    const fn plain_bytes_written(self) -> u64 {
-        match self {
-            Self::Stated(size) => size,
-            Self::Unknown => u64::MAX,
-            Self::ReadAsNegative => 0,
-        }
-    }
-
-    const fn filtered_blocks_written(self) -> bool {
-        match self {
-            Self::Stated(_) | Self::Unknown => true,
-            Self::ReadAsNegative => false,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -98,7 +75,7 @@ impl Releases {
         }
     }
 
-    pub fn start_a_stream(&mut self, window: &Rar5Window) {
+    pub fn start_a_stream(&mut self, window: &RarWindow) {
         self.released = 0;
         self.border = window.write_span();
         self.offsets_ahead_of_the_decoded_count = 0;
@@ -117,7 +94,7 @@ impl Releases {
         lost
     }
 
-    pub fn window_grown(&mut self, smaller: &Rar5Window, larger: &Rar5Window, at: StreamPoint) {
+    pub fn window_grown(&mut self, smaller: &RarWindow, larger: &RarWindow, at: StreamPoint) {
         let decoded_in_the_smaller = self.in_the_stage(at).decoded & smaller.mask();
         let released_in_the_smaller = self.released & smaller.mask();
         let border_in_the_smaller = self.border & smaller.mask();
@@ -164,7 +141,7 @@ impl Releases {
         self.waiting.clear();
     }
 
-    pub fn due(&self, window: &Rar5Window, at: StreamPoint) -> bool {
+    pub fn due(&self, window: &RarWindow, at: StreamPoint) -> bool {
         let at = self.in_the_stage(at);
         let border_ahead = self.border.wrapping_sub(at.decoded) & window.mask();
         (1..=WRITTEN_AT_THE_LATEST_WITHIN).contains(&border_ahead)
@@ -172,7 +149,7 @@ impl Releases {
 
     pub fn add_filter(
         &mut self,
-        window: &Rar5Window,
+        window: &RarWindow,
         at: StreamPoint,
         (start, length): (u32, u32),
         block: FilteredBlock,
@@ -199,7 +176,7 @@ impl Releases {
 
     pub fn release(
         &mut self,
-        window: &Rar5Window,
+        window: &RarWindow,
         at: StreamPoint,
         output: &mut EntryOutput<'_>,
     ) -> Result<(), ModuleError> {
@@ -256,7 +233,7 @@ impl Releases {
         Ok(())
     }
 
-    fn pass_over_overwritten_bytes(&mut self, window: &Rar5Window, at: StreamPoint) {
+    fn pass_over_overwritten_bytes(&mut self, window: &RarWindow, at: StreamPoint) {
         let whole_windows_behind = at.decoded.saturating_sub(self.released) & !window.mask();
         if whole_windows_behind > 0 {
             self.decoded_bytes_lost = true;
@@ -267,7 +244,7 @@ impl Releases {
     fn place(
         &mut self,
         filter: &WaitingFilter,
-        window: &Rar5Window,
+        window: &RarWindow,
         at: StreamPoint,
         output: &mut EntryOutput<'_>,
     ) -> Result<Placed, ModuleError> {
@@ -290,7 +267,7 @@ impl Releases {
     }
 }
 
-fn first_at_or_after(window: &Rar5Window, from: u64, aimed_at: u64) -> u64 {
+fn first_at_or_after(window: &RarWindow, from: u64, aimed_at: u64) -> u64 {
     from.saturating_add(aimed_at.wrapping_sub(from) & window.mask())
 }
 
@@ -323,7 +300,7 @@ impl<'s> EntryOutput<'s> {
 
     fn plain(
         &mut self,
-        window: &Rar5Window,
+        window: &RarWindow,
         at: StreamPoint,
         from: u64,
         to: u64,
@@ -343,7 +320,7 @@ impl<'s> EntryOutput<'s> {
 
     fn filtered(
         &mut self,
-        window: &Rar5Window,
+        window: &RarWindow,
         at: StreamPoint,
         start: u64,
         length: u64,

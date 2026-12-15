@@ -392,6 +392,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "rar3_compressed_files"
+path = "../crates/formats/fuzz_targets/rar3_compressed_files.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "picture_png"
 path = "../crates/formats/fuzz_targets/picture_png.rs"
 test = false

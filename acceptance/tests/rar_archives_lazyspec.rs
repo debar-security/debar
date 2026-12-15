@@ -6,6 +6,8 @@
     clippy::panic
 )]
 
+#[path = "builders/rar3_compression.rs"]
+mod rar3_compression;
 #[path = "builders/rar5_compression.rs"]
 mod rar5_compression;
 #[path = "builders/rar_archive.rs"]
@@ -738,6 +740,147 @@ fn delta_of_one_channel(differences: &[u8]) -> Vec<u8> {
             previous
         })
         .collect()
+}
+
+#[test]
+fn a_rar_2_9_to_4_x_archives_compressed_files_are_decoded_and_scanned_as_objects_of_their_own() {
+    const REQUIREMENT: &str = "A RAR 2.9 To 4.x Archive's Compressed Files Are Decoded And Scanned As Objects Of Their Own";
+    let first = text_holding(b"MEMBERBODY", "the first compressed file", 40);
+    let stored = [1u8, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233];
+    let mut filtered_tokens = rar3_compression::literals(b"lead");
+    filtered_tokens.push(rar3_compression::Token::Filter(
+        rar3_compression::FilterRecord::new_program(
+            rar3_compression::StandardFilter::Delta.program(),
+            0,
+            12,
+        )
+        .with_registers(&[(0, 1)]),
+    ));
+    filtered_tokens.extend(rar3_compression::literals(&stored));
+    filtered_tokens.push(rar3_compression::Token::EndOfFile { new_tables: false });
+    let mut filtered = b"lead".to_vec();
+    filtered.extend(delta_of_one_channel(&stored));
+    let mut stream = rar3_compression::Stream::new();
+    stream.block(&rar3_compression::Block::of(filtered_tokens));
+    let filtered_packed = stream.take_bytes();
+    stream.tokens(&[rar3_compression::Token::Match {
+        length: 16,
+        distance: 16,
+    }]);
+    let solid = [b"lead".as_slice(), &stored].concat();
+    let solid_packed = stream.take_bytes();
+    let mut ppmd_tokens = rar3_compression::literals(b"before PPMd");
+    ppmd_tokens.push(rar3_compression::Token::PpmdBlockNext);
+    let mut stream = rar3_compression::Stream::new();
+    stream.block(&rar3_compression::Block::of(ppmd_tokens));
+    let comment = text_holding(b"INNERBODYTEXT", "a packed comment", 3);
+    let (directory, compiled) = databases(
+        "rar3-decoded",
+        "Test.Packed:CL_TYPE_RAR:*:^first\\.txt$:*:*:0:1:*:\n",
+    );
+    let archive = Archive::new(
+        Format::Rar4,
+        &[
+            Entry::file("first.txt", &first)
+                .packed_as(rar3_compression::compressed(&first))
+                .with_a_rar4_window_of(6),
+            Entry::file("filtered.bin", &filtered).packed_as(filtered_packed),
+            Entry::file("solid.bin", &solid)
+                .packed_as(solid_packed)
+                .solid(),
+            Entry::file("ppmd.txt", b"before PPMd and after it").packed_as(stream.take_bytes()),
+            Entry::file("between.txt", b"a stored file between them"),
+            Entry::file("successor.txt", b"a solid successor")
+                .packed_as(rar3_compression::compressed(b"a solid successor"))
+                .solid(),
+            Entry::file("restart.txt", b"the next file that is not solid").packed_as(
+                rar3_compression::compressed(b"the next file that is not solid"),
+            ),
+        ],
+    )
+    .with_packed_comment(&comment, rar3_compression::compressed(&comment))
+    .bytes();
+
+    let found = objects(&directory, &compiled.image, &archive, &[]);
+
+    let mut comment_object = comment.clone();
+    comment_object.push(0);
+    assert_eq!(
+        hashes(&members(&found)),
+        [
+            sha256(&comment_object),
+            sha256(&first),
+            sha256(&filtered),
+            sha256(&solid),
+            sha256(b"before PPMd"),
+            sha256(b"a stored file between them"),
+            sha256(b"the next file that is not solid"),
+        ],
+        "{REQUIREMENT}"
+    );
+    assert!(
+        distinct(&found[0]).contains(&"Test.Packed.UNOFFICIAL".to_owned()),
+        "{REQUIREMENT}"
+    );
+    assert_eq!(
+        limits(&found[0]),
+        ["undecoded-compression"],
+        "{REQUIREMENT}"
+    );
+}
+
+#[test]
+fn an_old_style_comment_left_empty_by_its_last_write_is_named_and_scanned_only_as_unproved_extra_content()
+ {
+    let head = b"a packed comment MEMBERBODY ".to_vec();
+    let kept = b"INNERBODYTEXT kept";
+    let mut previous = 0u8;
+    let differences: Vec<u8> = kept
+        .iter()
+        .map(|byte| {
+            let difference = previous.wrapping_sub(*byte);
+            previous = *byte;
+            difference
+        })
+        .collect();
+    let mut tokens = rar3_compression::literals(&head);
+    tokens.push(rar3_compression::Token::Filter(
+        rar3_compression::FilterRecord::new_program(
+            rar3_compression::StandardFilter::Delta.program(),
+            0,
+            u32::try_from(kept.len()).unwrap(),
+        )
+        .with_registers(&[(0, 1)]),
+    ));
+    tokens.extend(rar3_compression::literals(&differences));
+    tokens.push(rar3_compression::Token::EndOfFile { new_tables: false });
+    let mut decoded = head;
+    decoded.extend(delta_of_one_channel(&differences));
+    let declared = u16::try_from(decoded.len() + 1).unwrap();
+    let mut stream = rar3_compression::Stream::new();
+    stream.block(&rar3_compression::Block::of(tokens));
+    let file = text_holding(b"INNERBODYTEXT", "the file after the comment", 2);
+    let archive = Archive::new(Format::Rar4, &[Entry::file("file.txt", &file)])
+        .with_packed_old_style_comment(&decoded, stream.take_bytes(), declared)
+        .bytes();
+    let (directory, compiled) = databases("rar3-emptied-old-comment", "");
+
+    let left_out = objects(&directory, &compiled.image, &archive, &[]);
+    let unproved = objects(
+        &directory,
+        &compiled.image,
+        &archive,
+        &["--unproved-extra-content"],
+    );
+
+    assert_eq!(hashes(&members(&left_out)), [sha256(&file)]);
+    assert!(
+        hashes(&members(&unproved)).contains(&sha256(&[kept.as_slice(), b"\0"].concat())),
+        "{unproved:#?}"
+    );
+    for reported in [&left_out, &unproved] {
+        assert_eq!(limits(&reported[0]), ["damaged-structure"]);
+    }
 }
 
 #[test]
@@ -1736,6 +1879,7 @@ fn a_rar_file_debar_does_not_decode_yet_is_tested_and_reported_as_not_wholly_sca
                 Entry::file("packed.bin", b"bytes that stand for compressed data")
                     .compressed()
                     .of_algorithm_version(1)
+                    .of_rar4_version(20)
                     .declaring(4_000),
                 Entry::file("after.txt", &after),
             ],
@@ -1770,7 +1914,8 @@ fn a_trusted_rar_holding_a_compressed_file_is_clean() {
             &[
                 Entry::file("packed.bin", b"bytes that stand for compressed data")
                     .compressed()
-                    .of_algorithm_version(1),
+                    .of_algorithm_version(1)
+                    .of_rar4_version(20),
             ],
         );
         let (directory, compiled) = databases("rar-untrusted-undecoded", "");
@@ -2078,7 +2223,9 @@ fn a_limit_named_past_a_split_entry_is_named_as_extra_content() {
             Entry::file("secret.bin", b"encrypted bytes")
                 .encrypted()
                 .continued_after(),
-            Entry::file("packed.txt", PROVED_BODY).compressed(),
+            Entry::file("packed.txt", PROVED_BODY)
+                .compressed()
+                .of_rar4_version(20),
         ],
     )
     .marked_as_a_volume()

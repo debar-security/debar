@@ -1,0 +1,257 @@
+use debar_image::FoundBy;
+use debar_matching::ByteWork;
+use debar_platform::input::ObjectBytes;
+
+use crate::context::ModuleContext;
+use crate::limits::Limit;
+use crate::module::ModuleError;
+use crate::object::Object;
+use crate::rar::comment_text::CommentTextOfAStream;
+use crate::rar::declared_size::DeclaredSize;
+use crate::rar::entry_production::{Decoded, DecodedComment, not_negative, produced};
+use crate::rar::headers::{EntryData, Rar3Compression};
+use crate::rar::rar_window::{RarWindow, window_bytes_for};
+use crate::rar::rar3_decoder::{EntryEnd, Rar3Decoder};
+use crate::rar::rar3_releases::{EntryOutput, LastWrite};
+use crate::rar::rar3_transforms::FILTER_MEMORY_BYTES;
+use crate::rar::rar5_filters::Emit;
+
+type ReadyToDecode<'o> = Result<(Object<'o>, Vec<Limit>), Vec<Limit>>;
+
+struct Ending {
+    end: Option<EntryEnd>,
+    incomplete: bool,
+    last_write: LastWrite,
+}
+
+impl Ending {
+    const fn named_for_a_comment(&self) -> Option<Limit> {
+        match self.end {
+            None => Some(Limit::LargestDecoderHistory),
+            Some(EntryEnd::PpmdBlockReached) => Some(Limit::UndecodedCompression),
+            Some(EntryEnd::Damaged | EntryEnd::FirstTablesFailed) => Some(Limit::DamagedStructure),
+            Some(EntryEnd::Ended | EntryEnd::DataEnded) => None,
+        }
+    }
+
+    const fn named_for_a_file(&self) -> Option<Limit> {
+        match self.named_for_a_comment() {
+            None if self.incomplete => Some(Limit::DamagedStructure),
+            named => named,
+        }
+    }
+}
+
+pub struct Rar3ArchiveDecoder {
+    decoder: Option<Rar3Decoder>,
+    solid_chain_lost: Option<Limit>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommentKept {
+    EveryWrite,
+    LastWrite,
+}
+
+impl Rar3ArchiveDecoder {
+    pub const fn new() -> Self {
+        Self {
+            decoder: None,
+            solid_chain_lost: None,
+        }
+    }
+
+    pub fn decoded(
+        &mut self,
+        archive: &Object<'_>,
+        data: &EntryData,
+        compression: Rar3Compression,
+        most_kept: Option<u64>,
+        found_by: FoundBy,
+        context: &mut ModuleContext,
+    ) -> Result<Decoded, ModuleError> {
+        let (packed, limits) =
+            match self.packed_for_the_decoder(archive, data, compression, context)? {
+                Ok(ready) => ready,
+                Err(limits) => {
+                    return Ok(Decoded {
+                        bytes: None,
+                        limits,
+                        digest: None,
+                    });
+                }
+            };
+        let mut lost_to = None;
+        let decoded = produced(&packed, limits, most_kept, found_by, context, |sink| {
+            let named = self
+                .decoded_into(&packed, data, compression, sink, CommentKept::EveryWrite)?
+                .named_for_a_file();
+            if named == Some(Limit::UndecodedCompression) {
+                lost_to = named;
+            }
+            Ok(named)
+        })?;
+        self.solid_chain_lost = lost_to;
+        Ok(decoded)
+    }
+
+    pub fn decoded_comment(
+        &mut self,
+        archive: &Object<'_>,
+        data: &EntryData,
+        compression: Rar3Compression,
+        kept: CommentKept,
+        digested: bool,
+        context: &mut ModuleContext,
+    ) -> Result<DecodedComment, ModuleError> {
+        let (packed, mut limits) =
+            match self.packed_for_the_decoder(archive, data, compression, context)? {
+                Ok(ready) => ready,
+                Err(limits) => {
+                    return Ok(DecodedComment {
+                        text: None,
+                        crc: None,
+                        limits,
+                        dropped_by_the_reference: false,
+                    });
+                }
+            };
+        let mut crc = flate2::Crc::new();
+        let mut text = CommentTextOfAStream::new();
+        let work = packed.work();
+        let last_write_only = matches!(kept, CommentKept::LastWrite);
+        let mut sink = |bytes: &[u8]| -> Result<(), ModuleError> {
+            if digested {
+                work.charge_bytes_within_the_budget(
+                    ByteWork::Digested,
+                    u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+                )?;
+                crc.update(bytes);
+            }
+            if !last_write_only {
+                text.take(bytes);
+            }
+            Ok(())
+        };
+        let ending = self.decoded_into(&packed, data, compression, &mut sink, kept)?;
+        limits.extend(ending.named_for_a_comment());
+        let dropped_by_the_reference = ending.last_write.empty && ending.last_write.bytes.is_some();
+        let text = match ending.last_write.bytes {
+            Some(last) => {
+                let mut text = CommentTextOfAStream::new();
+                text.take(&last);
+                Some(text.text())
+            }
+            None => Some(text.text()),
+        };
+        Ok(DecodedComment {
+            text,
+            crc: digested.then(|| crc.sum()),
+            limits,
+            dropped_by_the_reference,
+        })
+    }
+
+    fn packed_for_the_decoder<'o>(
+        &mut self,
+        archive: &Object<'o>,
+        data: &EntryData,
+        compression: Rar3Compression,
+        context: &ModuleContext,
+    ) -> Result<ReadyToDecode<'o>, ModuleError> {
+        let mut limits = Vec::new();
+        let packed_size = not_negative(data.packed_size);
+        let present = archive.length().saturating_sub(data.at).min(packed_size);
+        if present < packed_size {
+            limits.push(Limit::DamagedStructure);
+        }
+        let packed = archive
+            .window(data.at, present)
+            .unwrap_or_else(|| Object::held(Vec::new(), archive.work()));
+        if let (true, Some(lost)) = (compression.solid, self.solid_chain_lost) {
+            limits.push(lost);
+            return Ok(Err(limits));
+        }
+        if let Err(limit) = self.window_for(compression, &packed, context)? {
+            self.solid_chain_lost = Some(limit);
+            limits.push(limit);
+            return Ok(Err(limits));
+        }
+        self.solid_chain_lost = None;
+        Ok(Ok((packed, limits)))
+    }
+
+    fn decoded_into(
+        &mut self,
+        packed: &Object<'_>,
+        data: &EntryData,
+        compression: Rar3Compression,
+        sink: &mut Emit<'_>,
+        kept: CommentKept,
+    ) -> Result<Ending, ModuleError> {
+        let Some(decoder) = self.decoder.as_mut() else {
+            return Ok(Ending {
+                end: None,
+                incomplete: false,
+                last_write: LastWrite {
+                    bytes: None,
+                    empty: false,
+                },
+            });
+        };
+        let output = EntryOutput::new(DeclaredSize::of(data), sink);
+        let mut output = match kept {
+            CommentKept::EveryWrite => output,
+            CommentKept::LastWrite => output.keeping_the_last_write(),
+        };
+        let end = decoder.entry(packed, compression.solid, &mut output)?;
+        let incomplete = output.short_of_the_declared_size()
+            || output.bytes_left_out()
+            || decoder.bytes_held_back();
+        Ok(Ending {
+            end: Some(end),
+            incomplete,
+            last_write: output.last_write(),
+        })
+    }
+
+    fn window_for(
+        &mut self,
+        compression: Rar3Compression,
+        packed: &Object<'_>,
+        context: &ModuleContext,
+    ) -> Result<Result<(), Limit>, ModuleError> {
+        let wanted = window_bytes_for(compression.dictionary);
+        let held = self
+            .decoder
+            .as_ref()
+            .map_or(0, |decoder| decoder.window().size());
+        if wanted <= held {
+            return Ok(Ok(()));
+        }
+        if !compression.solid {
+            self.decoder = None;
+        }
+        let Ok(length) = usize::try_from(wanted) else {
+            return Ok(Err(Limit::LargestDecoderHistory));
+        };
+        let history = match context.history(length) {
+            Ok(history) => history,
+            Err(limit) => {
+                self.decoder = None;
+                return Ok(Err(limit));
+            }
+        };
+        let larger = RarWindow::of(history);
+        if let Some(decoder) = self.decoder.as_mut() {
+            decoder.grow_the_window(larger, packed)?;
+            return Ok(Ok(()));
+        }
+        let filter_memory = match context.history(FILTER_MEMORY_BYTES) {
+            Ok(memory) => memory,
+            Err(limit) => return Ok(Err(limit)),
+        };
+        self.decoder = Some(Rar3Decoder::new(larger, filter_memory, packed)?);
+        Ok(Ok(()))
+    }
+}

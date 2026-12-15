@@ -1,8 +1,8 @@
 use debar_platform::input::InputError;
 
 use crate::object::Object;
-use crate::rar::rar5_bits::{PEEKED_BITS, PackedBits};
-use crate::rar::rar5_codes::Rar5Code;
+use crate::rar::rar_bits::{PEEKED_BITS, PackedBits};
+use crate::rar::rar_codes::RarCode;
 
 const FLAG_BITS: u32 = 8;
 const LAST_BYTE_BITS_MASK: u32 = 0x07;
@@ -75,10 +75,10 @@ pub fn block_header(bits: &mut PackedBits<'_>) -> Result<Option<BlockHeader>, In
 }
 
 pub struct Tables {
-    pub main: Rar5Code,
-    pub distance: Rar5Code,
-    pub low_distance: Rar5Code,
-    pub length: Rar5Code,
+    pub main: RarCode,
+    pub distance: RarCode,
+    pub low_distance: RarCode,
+    pub length: RarCode,
 }
 
 impl Tables {
@@ -91,10 +91,10 @@ impl Tables {
         let (distance, rest) = rest.split_at(DISTANCE_SYMBOLS);
         let (low_distance, length) = rest.split_at(LOW_DISTANCE_SYMBOLS);
         Ok(Self {
-            main: Rar5Code::of(main, packed)?,
-            distance: Rar5Code::of(distance, packed)?,
-            low_distance: Rar5Code::of(low_distance, packed)?,
-            length: Rar5Code::of(length, packed)?,
+            main: RarCode::of(main, packed)?,
+            distance: RarCode::of(distance, packed)?,
+            low_distance: RarCode::of(low_distance, packed)?,
+            length: RarCode::of(length, packed)?,
         })
     }
 }
@@ -127,7 +127,7 @@ pub fn tables(bits: &mut PackedBits<'_>, packed: &Object<'_>) -> Result<TablesRe
         }
         at = at.saturating_add(1);
     }
-    let length_code = Rar5Code::of(&length_code_lengths, packed)?;
+    let length_code = RarCode::of(&length_code_lengths, packed)?;
     let mut lengths = [0u8; ALL_LENGTHS];
     let mut at = 0usize;
     while at < ALL_LENGTHS {

@@ -10,7 +10,7 @@ pub struct RecordedBound {
     pub basis: Basis,
 }
 
-pub const LEDGER: [RecordedBound; 116] = [
+pub const LEDGER: [RecordedBound; 123] = [
     RecordedBound {
         path: "crates/formats/src/authenticode.rs",
         name: "LONGEST_ALIGNMENT_AFTER_THE_SIGNATURE",
@@ -740,7 +740,7 @@ pub const LEDGER: [RecordedBound; 116] = [
         },
     },
     RecordedBound {
-        path: "crates/formats/src/rar/rar5_codes.rs",
+        path: "crates/formats/src/rar/rar_codes.rs",
         name: "LONGEST_CODE_BITS",
         basis: Basis::Format {
             fact: "RAR 5 code lengths are four-bit values, so at most 15 bits",
@@ -761,17 +761,66 @@ pub const LEDGER: [RecordedBound; 116] = [
         },
     },
     RecordedBound {
-        path: "crates/formats/src/rar/rar5_window.rs",
+        path: "crates/formats/src/rar/rar_window.rs",
         name: "LARGEST_WINDOW",
         basis: Basis::Observed {
             note: "knowledge/format-modules-rar5-decoder.md",
         },
     },
     RecordedBound {
-        path: "crates/formats/src/rar/rar5_window.rs",
+        path: "crates/formats/src/rar/rar_window.rs",
         name: "LARGEST_WRITE",
         basis: Basis::Observed {
             note: "knowledge/format-modules-rar5-decoder.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/rar/rar3_filter_records.rs",
+        name: "LARGEST_PROGRAM",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-rar3-decoder.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/rar/rar3_filter_records.rs",
+        name: "MOST_FILTERS_WAITING",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-rar3-decoder.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/rar/rar3_filter_records.rs",
+        name: "MOST_PROGRAMS",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-rar3-decoder.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/rar/rar3_releases.rs",
+        name: "RELEASED_WITHIN",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-rar3-decoder.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/rar/rar3_transforms.rs",
+        name: "LARGEST_PREDICTED_BLOCK",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-rar3-decoder.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/rar/rar3_transforms.rs",
+        name: "MOST_AUDIO_CHANNELS",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-rar3-decoder.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/rar/rar3_transforms.rs",
+        name: "MOST_DELTA_CHANNELS",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-rar3-decoder.md",
         },
     },
     RecordedBound {

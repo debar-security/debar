@@ -207,10 +207,16 @@ pub enum Content {
 pub enum Decoder {
     Rar15,
     Rar20,
-    Rar29,
+    Rar29(Rar3Compression),
     Rar50(Rar5Compression),
     Rar70,
     NothingDecoded,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rar3Compression {
+    pub dictionary: u64,
+    pub solid: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
