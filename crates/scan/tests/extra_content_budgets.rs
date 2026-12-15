@@ -5,7 +5,10 @@
 #[allow(dead_code)]
 mod test_container;
 
-use debar_formats::{FormatModule, ZIP_ARCHIVES};
+use debar_formats::{
+    AfterTheEntry, ContainerEntry, ExtentFound, FormatModule, HeaderCheck, ModuleContext,
+    ModuleError, Object, PartSource, Stage, ZIP_ARCHIVES,
+};
 use debar_image::{
     Category, Digest, HashPurpose, HashSignature, HashedSize, Image, Indicator, KindDescription,
     MagicTable, ObjectKind, OwnBytes, RecognitionRank,
@@ -17,9 +20,10 @@ use debar_scan::{
     Matching, ObjectBytes, ObjectObserver, ScanFailure, ScanSettings, ScanStop, ScanTime,
     StopReason, Unobserved, scan_with_modules, scan_with_modules_unless_stopped,
 };
+use std::sync::atomic::{AtomicU64, Ordering};
 use test_container::{
     ContainerWriter, GENERIC, OWN_BYTES_FIRST_TEST_CONTAINER_MODULE, TEST_CONTAINER_MODULE,
-    add_body, test_container_image_builder,
+    add_body, describe_a_test_container_found_by_debar_alone, test_container_image_builder,
 };
 
 const ZIP_MAGIC: &[u8] = b"PK\x03\x04";
@@ -588,13 +592,7 @@ fn added_scan_time_a_module_reports_while_required_content_is_scanned_ends_nothi
 const TRUSTED_LENGTH: u32 = 1 << 20;
 const BYTES_DIGESTED_FOR_A_UNIT: u32 = 256;
 
-fn work_with_a_trust_digest_needed(most_extra_files: u64) -> u64 {
-    let mut member = ContainerWriter::new()
-        .beyond_the_reference(b"bytes only Debar finds")
-        .end()
-        .finish();
-    member.resize(usize::try_from(TRUSTED_LENGTH).unwrap(), b'.');
-    let container = ContainerWriter::new().stored(&member).end().finish();
+fn image_trusting_another_file_of_the_trusted_length() -> Vec<u8> {
     let another_file = ObjectDigests::of(
         b"a file the databases trust",
         DigestNeed {
@@ -623,7 +621,22 @@ fn work_with_a_trust_digest_needed(most_extra_files: u64) -> u64 {
             indicator: Indicator::Strong,
         })
         .unwrap();
-    let image = builder.finish().unwrap();
+    builder.finish().unwrap()
+}
+
+fn container_of_a_member_of_the_trusted_length(objects_beyond_the_reference: usize) -> Vec<u8> {
+    let mut member = ContainerWriter::new();
+    for _ in 0..objects_beyond_the_reference {
+        member = member.beyond_the_reference(b"bytes only Debar finds");
+    }
+    let mut member = member.end().finish();
+    member.resize(usize::try_from(TRUSTED_LENGTH).unwrap(), b'.');
+    ContainerWriter::new().stored(&member).end().finish()
+}
+
+fn work_with_a_trust_digest_needed(most_extra_files: u64) -> u64 {
+    let container = container_of_a_member_of_the_trusted_length(1);
+    let image = image_trusting_another_file_of_the_trusted_length();
     let image = Image::open(&image).unwrap();
     let defaults = ScanSettings::default();
     let settings = ScanSettings {
@@ -658,6 +671,163 @@ fn a_trust_digest_extra_content_pays_for_is_paid_again_by_required_content() {
             >= u64::from(TRUSTED_LENGTH / BYTES_DIGESTED_FOR_A_UNIT),
         "the digest is paid by both meters: {queued} against {never_queued}"
     );
+}
+
+struct CountedReads<'b> {
+    bytes: &'b [u8],
+    read: AtomicU64,
+}
+
+impl ObjectBytes for CountedReads<'_> {
+    fn length(&self) -> u64 {
+        ObjectBytes::length(self.bytes)
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.read.fetch_add(
+            u64::try_from(into.len()).unwrap_or(u64::MAX),
+            Ordering::Relaxed,
+        );
+        self.bytes.read_at(offset, into)
+    }
+}
+
+fn bytes_read_with_objects_beyond_the_reference(objects_beyond_the_reference: usize) -> u64 {
+    let container = container_of_a_member_of_the_trusted_length(objects_beyond_the_reference);
+    let image = image_trusting_another_file_of_the_trusted_length();
+    let image = Image::open(&image).unwrap();
+    let modules: &[&dyn FormatModule] = &[&TEST_CONTAINER_MODULE];
+    let file = CountedReads {
+        bytes: &container,
+        read: AtomicU64::new(0),
+    };
+    let report = scan_with_modules(
+        &image,
+        &file,
+        &ScanSettings::default(),
+        FormatModules::new(modules),
+        &mut Unobserved,
+    );
+    assert!(
+        report
+            .limits
+            .iter()
+            .all(|event| event.limit != Limit::ExtraFiles),
+        "{report:?}"
+    );
+    file.read.load(Ordering::Relaxed)
+}
+
+#[test]
+fn an_ancestor_s_trust_digests_are_read_once_however_many_objects_beyond_the_reference_it_holds() {
+    const OBJECTS_BEYOND_THE_REFERENCE: usize = 8;
+    let with_one = bytes_read_with_objects_beyond_the_reference(1);
+    let with_many = bytes_read_with_objects_beyond_the_reference(OBJECTS_BEYOND_THE_REFERENCE);
+
+    assert!(
+        with_many.saturating_sub(with_one) < u64::from(TRUSTED_LENGTH),
+        "the member is read for its trust digests once: {with_many} bytes read against {with_one}"
+    );
+}
+
+struct ExtentsUnestablishedAndCounted {
+    walks: AtomicU64,
+}
+
+impl FormatModule for ExtentsUnestablishedAndCounted {
+    fn kinds(&self) -> &[ObjectKind] {
+        TEST_CONTAINER_MODULE.kinds()
+    }
+
+    fn stage(&self) -> Stage {
+        TEST_CONTAINER_MODULE.stage()
+    }
+
+    fn open<'o>(
+        &self,
+        object: Object<'o>,
+        context: &mut ModuleContext,
+    ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
+        TEST_CONTAINER_MODULE.open(object, context)
+    }
+
+    fn header_check(
+        &self,
+        from: &Object<'_>,
+        entries: &mut dyn FnMut(ContainerEntry) -> AfterTheEntry,
+    ) -> Result<HeaderCheck, ModuleError> {
+        TEST_CONTAINER_MODULE.header_check(from, entries)
+    }
+
+    fn extent_found_beyond_the_reference(
+        &self,
+        _from: &Object<'_>,
+    ) -> Result<ExtentFound, ModuleError> {
+        self.walks.fetch_add(1, Ordering::Relaxed);
+        Ok(ExtentFound::Unestablished)
+    }
+}
+
+struct MarksActedOn {
+    extents_walked: u64,
+    extra_files_named: bool,
+}
+
+fn marks_acted_on_in_one_carrier(marks: usize, most_extra_files: u64) -> MarksActedOn {
+    let marked = ContainerWriter::new().end().finish();
+    let mut carrier = ContainerWriter::new().end();
+    for _ in 0..marks {
+        carrier = carrier.raw(b" .... ").raw(&marked);
+    }
+    let carrier = carrier.finish();
+    let mut builder = test_container_image_builder().unwrap();
+    describe_a_test_container_found_by_debar_alone(&mut builder, ObjectKind::Rar5SelfExtracting)
+        .unwrap();
+    let image = builder.finish().unwrap();
+    let image = Image::open(&image).unwrap();
+    let defaults = ScanSettings::default();
+    let settings = ScanSettings {
+        limits: Limits {
+            extra_content: ExtraContentLimits {
+                most_files: most_extra_files,
+                ..defaults.limits.extra_content
+            },
+            ..defaults.limits
+        },
+        ..defaults
+    };
+    let counted = ExtentsUnestablishedAndCounted {
+        walks: AtomicU64::new(0),
+    };
+    let modules: &[&dyn FormatModule] = &[&counted];
+    let report = scan_with_modules(
+        &image,
+        &Held(&carrier),
+        &settings,
+        FormatModules::new(modules),
+        &mut Unobserved,
+    );
+    MarksActedOn {
+        extents_walked: counted.walks.load(Ordering::Relaxed),
+        extra_files_named: report
+            .limits
+            .iter()
+            .any(|event| event.limit == Limit::ExtraFiles),
+    }
+}
+
+#[test]
+fn the_marks_one_object_acts_on_beyond_the_reference_are_bounded_by_the_extra_file_count_even_when_none_takes_a_place()
+ {
+    const MARKS: usize = 6;
+    const MOST_EXTRA_FILES: u64 = 2;
+    let within = marks_acted_on_in_one_carrier(MARKS, u64::try_from(MARKS).unwrap());
+    let past = marks_acted_on_in_one_carrier(MARKS, MOST_EXTRA_FILES);
+
+    assert_eq!(within.extents_walked, u64::try_from(MARKS).unwrap());
+    assert!(!within.extra_files_named);
+    assert_eq!(past.extents_walked, MOST_EXTRA_FILES);
+    assert!(past.extra_files_named);
 }
 
 #[test]
