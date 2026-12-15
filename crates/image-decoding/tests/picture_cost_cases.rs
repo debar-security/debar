@@ -70,6 +70,7 @@ fn fingerprint_once(format: PictureFormat, bytes: &[u8]) -> PictureWork {
             charged.shrinking_terms += work.shrinking_terms;
             charged.kernel_evaluations += work.kernel_evaluations;
             charged.inflated_bytes += work.inflated_bytes;
+            charged.blocks_scanned += work.blocks_scanned;
             Ok(())
         },
     );

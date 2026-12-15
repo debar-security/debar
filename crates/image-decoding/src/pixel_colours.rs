@@ -38,6 +38,22 @@ pub(crate) fn grey_row(layout: PixelLayout, decoded: &[u8], grey: &mut [u8]) {
     }
 }
 
+pub(crate) fn grey_in_place(layout: PixelLayout, mut picture: Vec<u8>) -> Vec<u8> {
+    let bytes_per_pixel = layout.bytes_per_pixel();
+    let mut pixels = 0_usize;
+    let mut start = 0_usize;
+    while let Some(pixel) = picture.get(start..start.saturating_add(bytes_per_pixel)) {
+        let grey = grey_of(layout, pixel);
+        if let Some(slot) = picture.get_mut(pixels) {
+            *slot = grey;
+        }
+        pixels = pixels.saturating_add(1);
+        start = start.saturating_add(bytes_per_pixel);
+    }
+    picture.truncate(pixels);
+    picture
+}
+
 fn grey_of(layout: PixelLayout, pixel: &[u8]) -> u8 {
     match (layout, pixel) {
         (PixelLayout::Grey8 | PixelLayout::GreyAlpha8, [value, ..]) => {
@@ -88,7 +104,7 @@ fn luma(red: u8, green: u8, blue: u8) -> u8 {
 
 #[cfg(test)]
 mod tests {
-    use super::{PixelLayout, grey_row};
+    use super::{PixelLayout, grey_in_place, grey_row};
 
     fn grey_of_one(layout: PixelLayout, pixel: &[u8]) -> u8 {
         let mut grey = [0];
@@ -101,6 +117,14 @@ mod tests {
         for level in 0..=u8::MAX {
             assert_eq!(grey_of_one(PixelLayout::Grey8, &[level]), level);
         }
+    }
+
+    #[test]
+    fn a_picture_converted_in_place_matches_one_converted_by_rows() {
+        let picture: Vec<u8> = (0..=u8::MAX).cycle().take(3 * 41).collect();
+        let mut by_rows = vec![0; 41];
+        grey_row(PixelLayout::Rgb8, &picture, &mut by_rows);
+        assert_eq!(grey_in_place(PixelLayout::Rgb8, picture), by_rows);
     }
 
     #[test]

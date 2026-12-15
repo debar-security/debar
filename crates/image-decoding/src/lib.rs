@@ -4,6 +4,7 @@ mod cosine_transform;
 mod fingerprint_bits;
 mod float_conversions;
 mod gif_pictures;
+mod jpeg_pictures;
 mod kernel_sine;
 mod pixel_colours;
 mod png_pictures;
@@ -59,6 +60,7 @@ pub struct PictureWork {
     pub shrinking_terms: u64,
     pub kernel_evaluations: u64,
     pub inflated_bytes: u64,
+    pub blocks_scanned: u64,
 }
 
 impl PictureWork {
@@ -69,6 +71,7 @@ impl PictureWork {
         shrinking_terms: 0,
         kernel_evaluations: 0,
         inflated_bytes: 0,
+        blocks_scanned: 0,
     };
 }
 
@@ -126,14 +129,18 @@ pub fn picture_fingerprint<R: BufRead + Seek, E>(
     memory: Option<u64>,
     pay: impl FnMut(PictureWork) -> Result<(), E>,
 ) -> Result<u64, NoFingerprint<E>> {
-    catch_unwind(AssertUnwindSafe(|| match format {
-        PictureFormat::Png => png_pictures::png_fingerprint(reader, memory, pay),
-        PictureFormat::Gif => gif_pictures::gif_fingerprint(reader, object_length, memory, pay),
-        PictureFormat::Jpeg | PictureFormat::Tiff | PictureFormat::Bmp => {
-            Err(NoFingerprint::Refused(Refusal::NotBuilt))
-        }
-    }))
-    .unwrap_or(Err(NoFingerprint::DecoderPanicked))
+    match format {
+        PictureFormat::Png => catch_unwind(AssertUnwindSafe(|| {
+            png_pictures::png_fingerprint(reader, memory, pay)
+        }))
+        .unwrap_or(Err(NoFingerprint::DecoderPanicked)),
+        PictureFormat::Gif => catch_unwind(AssertUnwindSafe(|| {
+            gif_pictures::gif_fingerprint(reader, object_length, memory, pay)
+        }))
+        .unwrap_or(Err(NoFingerprint::DecoderPanicked)),
+        PictureFormat::Jpeg => jpeg_pictures::jpeg_fingerprint(reader, object_length, memory, pay),
+        PictureFormat::Tiff | PictureFormat::Bmp => Err(NoFingerprint::Refused(Refusal::NotBuilt)),
+    }
 }
 
 fn allowance_after<E>(memory: Option<u64>, need: u64) -> Result<u64, NoFingerprint<E>> {

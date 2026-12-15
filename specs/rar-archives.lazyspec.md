@@ -25,7 +25,8 @@ What a scan finds inside a RAR archive (RAR 1.3 and 1.4, RAR 1.5 to 4.x and RAR 
 - In a RAR 1.5 to 4.x name, `\` becomes `/`; in a RAR 5 name, `\` becomes `_` when the archive was made on Windows and stays otherwise.
 - A RAR 5 name with a file version other than zero ends in `;` and that version.
 - A name ends before its first character outside ASCII, except a RAR 1.5 to 4.x name stored without Unicode, which keeps its bytes.
-- A name is cut to 1,023 bytes.
+- A name holding U+FFFE before its first zero does not end there: U+FFFE is dropped, U+E080 to U+E0FF become the bytes 0x80 to 0xFF, and every other character outside ASCII becomes `_`, so `a`, U+FFFE, `b` is tested as `ab`.
+- A name is cut to 1,023 bytes, after it is converted.
 - The compressed size tested is the packed size of this volume's part, and the real size is the declared size, 9223372034707292159 when the size is unknown.
 - The encrypted flag is the entry's, and the position counts every file header from 1, directories included.
 - The container tested is the archive, of kind RAR.
@@ -39,6 +40,7 @@ What a scan finds inside a RAR archive (RAR 1.3 and 1.4, RAR 1.5 to 4.x and RAR 
 - A comment of four characters or fewer is not an object.
 - A comment the depth or scan-size limit refuses ends the archive: no entry after it is tested or scanned.
 - A comment whose data fails its checksum, or one in an archive whose headers up to and including its first file header fail theirs or are refused as broken, is scanned as extra content (`extra-content`) only by `debar comparison-report --unproved-extra-content`, and `damaged-structure` is named among the limits reached either way.
+- A RAR 1.5 to 4.x comment in a service header whose method byte is outside 0x30 to 0x35 is scanned only by `debar comparison-report --unproved-extra-content`, and `damaged-structure` is named either way.
 - A RAR 5 header there that the end of the file cuts short, or any header whose fields run out, names the damage and leaves the comment an object; a RAR 1.5 to 4.x header cut within its first 7 bytes has a header size of 0, so it is broken.
 
 ## A RAR 5 Archive's Compressed Files Are Decoded And Scanned As Objects Of Their Own
