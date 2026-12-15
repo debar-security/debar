@@ -919,3 +919,34 @@ pub fn jpeg_of_empty_scans(count: usize) -> Vec<u8> {
 pub fn jpeg_restarting_after_every_block() -> Vec<u8> {
     grey(256, 256).restarting_every(1).encoded()
 }
+
+pub fn jpeg_of_restarted_scans(scans: usize, restarts_in_a_scan: usize) -> Vec<u8> {
+    let (width, height) = (64_u16, 2_048_u16);
+    let units = u32::from(width).div_ceil(8) * u32::from(height).div_ceil(8);
+    let restart_interval = (units - u32::from(width).div_ceil(8)) as u16;
+    let mut out = vec![0xff, SOI];
+    let mut flat_table = vec![0];
+    flat_table.extend([1_u8; 64]);
+    segment(&mut out, DQT, &flat_table);
+    let mut frame = vec![8];
+    frame.extend_from_slice(&height.to_be_bytes());
+    frame.extend_from_slice(&width.to_be_bytes());
+    frame.extend_from_slice(&[3, 1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0]);
+    segment(&mut out, SOF_BASELINE, &frame);
+    for class in [0x00_u8, 0x10] {
+        let mut table = vec![class, 1];
+        table.extend([0_u8; 15]);
+        table.push(0);
+        segment(&mut out, DHT, &table);
+    }
+    segment(&mut out, DRI, &restart_interval.to_be_bytes());
+    for _ in 0..scans {
+        segment(&mut out, SOS, &[1, 1, 0x00, 0, 63, 0]);
+        out.push(0);
+        for restart in 0..restarts_in_a_scan {
+            out.extend_from_slice(&[0xff, 0xd0 + (restart % 8) as u8, 0]);
+        }
+    }
+    out.extend_from_slice(&[0xff, EOI]);
+    out
+}

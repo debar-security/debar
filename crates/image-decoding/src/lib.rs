@@ -129,13 +129,18 @@ pub fn picture_fingerprint<R: BufRead + Seek, E>(
     memory: Option<u64>,
     pay: impl FnMut(PictureWork) -> Result<(), E>,
 ) -> Result<u64, NoFingerprint<E>> {
-    catch_unwind(AssertUnwindSafe(|| match format {
-        PictureFormat::Png => png_pictures::png_fingerprint(reader, memory, pay),
-        PictureFormat::Gif => gif_pictures::gif_fingerprint(reader, object_length, memory, pay),
+    match format {
+        PictureFormat::Png => catch_unwind(AssertUnwindSafe(|| {
+            png_pictures::png_fingerprint(reader, memory, pay)
+        }))
+        .unwrap_or(Err(NoFingerprint::DecoderPanicked)),
+        PictureFormat::Gif => catch_unwind(AssertUnwindSafe(|| {
+            gif_pictures::gif_fingerprint(reader, object_length, memory, pay)
+        }))
+        .unwrap_or(Err(NoFingerprint::DecoderPanicked)),
         PictureFormat::Jpeg => jpeg_pictures::jpeg_fingerprint(reader, object_length, memory, pay),
         PictureFormat::Tiff | PictureFormat::Bmp => Err(NoFingerprint::Refused(Refusal::NotBuilt)),
-    }))
-    .unwrap_or(Err(NoFingerprint::DecoderPanicked))
+    }
 }
 
 fn allowance_after<E>(memory: Option<u64>, need: u64) -> Result<u64, NoFingerprint<E>> {

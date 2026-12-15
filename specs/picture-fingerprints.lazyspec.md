@@ -36,7 +36,7 @@ What a scan does with a picture that a loaded signature's picture fingerprint su
 
 - A PNG cut short inside its picture data, a PNG ending right after its picture data, and a GIF cut short inside its first frame get no fingerprint.
 - A JPEG cut short, without its end marker or with corrupt entropy data gets the fingerprint of what decodes, the rows it lacks grey.
-- A JPEG of 100 scans gets a fingerprint, and one of 101 none.
+- A progressive JPEG of 100 scans gets a fingerprint, and one of 101 none.
 - A JPEG whose decoder fails, or panics, gets none.
 
 ## A Picture Debar Does Not Fingerprint Leaves Its File Not Wholly Scanned

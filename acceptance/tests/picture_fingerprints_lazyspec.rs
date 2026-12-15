@@ -25,7 +25,7 @@ use acceptance::{
 use jpegs::{
     Expected, JPEG_REFERENCE, STUDY_JPEG, STUDY_JPEG_FINGERPRINT, jpeg_declaring_a_large_picture,
     jpeg_expected_fingerprints, jpeg_fixture, jpeg_fixtures, jpeg_of_empty_scans,
-    jpeg_of_progressive_scans, jpeg_restarting_after_every_block,
+    jpeg_of_progressive_scans, jpeg_of_restarted_scans, jpeg_restarting_after_every_block,
 };
 use pictures::{
     REFERENCE, Rows, STUDY_GIF, STUDY_GIF_FINGERPRINT, STUDY_PNG, STUDY_PNG_FINGERPRINT, bmp_marks,
@@ -654,6 +654,14 @@ fn decoding_a_picture_never_costs_more_than_it_is_charged() {
             jpeg_of_progressive_scans(100),
         ),
         ("jpeg of many empty scans", jpeg_of_empty_scans(100_000)),
+        (
+            "jpeg of many scans each restarted",
+            jpeg_of_restarted_scans(1_000, 1),
+        ),
+        (
+            "jpeg of scans each restarted many times",
+            jpeg_of_restarted_scans(4, 100),
+        ),
         (
             "jpeg restarting after every block",
             jpeg_restarting_after_every_block(),
