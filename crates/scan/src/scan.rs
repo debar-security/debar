@@ -15,13 +15,13 @@ use debar_image::{
     ProgramRules, SecondsSinceTheEpoch, SectionKind, SignatureProgramId, TypingRules,
 };
 use debar_matching::{
-    BacktrackingBound, BlockedCertificates, BlockingRules, DigestNeed, ExecutableSection,
-    GroupSelection, IconLikeness, LogicalEvent, MatchedGroups, MeasuredIcon, ObjectContext,
-    ObjectDigests, PatternDetection, PatternRequest, PatternSettings, ProgramTrigger, ScanStop,
-    SignatureOutcome, StopReason, Trust, TrustingRules, TypeFindsHeld, TypeFound, WorkMeter,
-    container_entry_detections, executable_section_detections, executable_section_digest_need,
-    selection_tests_picture_fingerprints, whole_object_detections, whole_object_digest_needs,
-    whole_object_trust, whole_object_trust_digest_need,
+    AdmitsBeyondTheReference, BacktrackingBound, BlockedCertificates, BlockingRules, DigestNeed,
+    ExecutableSection, GroupSelection, IconLikeness, LogicalEvent, MatchedGroups, MeasuredIcon,
+    ObjectContext, ObjectDigests, PatternDetection, PatternRequest, PatternSettings,
+    ProgramTrigger, ScanStop, SignatureOutcome, StopReason, Trust, TrustingRules, TypeFindsHeld,
+    TypeFound, WorkMeter, container_entry_detections, executable_section_detections,
+    executable_section_digest_need, selection_tests_picture_fingerprints, whole_object_detections,
+    whole_object_digest_needs, whole_object_trust, whole_object_trust_digest_need,
 };
 
 use std::collections::VecDeque;
@@ -31,6 +31,7 @@ use std::sync::Arc;
 use debar_platform::clock;
 use debar_platform::input::{FileChange, InputError};
 
+use crate::archives_ending_the_object::{EndingArchiveSearch, admitting_only_archives_ending};
 use crate::byte_store::{KeptBytes, KeptBytesSettings, WhenMemoryIsFull};
 use crate::evidence::{Alert, Alerting};
 use crate::extra_work::ExtraWork;
@@ -487,7 +488,18 @@ enum QueueCopy<'o> {
     LeftOut(Limit),
 }
 
-fn extra_content_left_out_by(failure: ScanFailure) -> Result<Limit, ScanFailure> {
+pub(crate) fn kind_described<'m>(
+    image: &Image<'m>,
+    kind: ObjectKind,
+) -> Result<KindView<'m>, ScanFailure> {
+    let kinds = image.object_kinds()?.ok_or(TypingError::NoKinds)?;
+    kinds
+        .describe(kind)
+        .map_err(TypingError::Kinds)?
+        .ok_or(ScanFailure::KindNotDescribed(kind))
+}
+
+pub(crate) fn extra_content_left_out_by(failure: ScanFailure) -> Result<Limit, ScanFailure> {
     if failure.is_work_spent() {
         Ok(Limit::AddedScanTime)
     } else if failure.ends_only_the_object_it_came_from() {
@@ -2760,15 +2772,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             Err(ModuleError::Damaged { .. }) => ExtentFound::Unestablished,
             Err(ModuleError::Input(error)) => {
                 let limit = extra_content_left_out_by(ScanFailure::Input(error))?;
-                if sought != TypesSought::BeyondTheReferenceEndingTheObject {
-                    self.left_out_of_the_queue(limit, parent);
-                }
+                self.left_out_of_the_queue(limit, parent);
                 return Ok(None);
             }
             Err(ModuleError::Store(StoreError::Refused(limit))) => {
-                if sought != TypesSought::BeyondTheReferenceEndingTheObject {
-                    self.left_out_of_the_queue(limit, parent);
-                }
+                self.left_out_of_the_queue(limit, parent);
                 return Ok(None);
             }
             Err(ModuleError::Store(StoreError::Fault(fault))) => {
@@ -2841,6 +2849,50 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         )
     }
 
+    fn admitting_beyond_the_reference<'a>(
+        &mut self,
+        selection: GroupSelection,
+        bytes: &Object<'o>,
+        search: &'a EndingArchiveSearch,
+    ) -> Option<Box<AdmitsBeyondTheReference<'a>>>
+    where
+        'i: 'a,
+        'm: 'a,
+        'o: 'a,
+        'r: 'a,
+    {
+        match selection {
+            GroupSelection::ForKindRecognisingKindsBeyondTheReference(host_kind) => {
+                let read_apart = bytes
+                    .clone()
+                    .read_again_and_metered_by(self.work_beyond_the_reference());
+                Some(admitting_only_archives_ending(
+                    self.image,
+                    self.modules,
+                    host_kind,
+                    read_apart,
+                    search,
+                ))
+            }
+            GroupSelection::ForKind(_)
+            | GroupSelection::ForKindRecognisingTypes(_)
+            | GroupSelection::TypeRecognitionOnly(_)
+            | GroupSelection::TypeRecognitionAtEveryOffset(_) => None,
+        }
+    }
+
+    fn ending_archive_left_unproved(
+        &mut self,
+        search: EndingArchiveSearch,
+    ) -> Result<(), ScanFailure> {
+        if let Some(limit) = search.left_unproved_by()? {
+            let parent = self.current().id;
+            self.omission_recorded_at(limit, parent, OmittedContent::Extra);
+            self.layers.mark_each_from_the_current_up_not_to_be_cached();
+        }
+        Ok(())
+    }
+
     fn pass(
         &mut self,
         selection: GroupSelection,
@@ -2858,6 +2910,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         };
         let missing_digests = self.current().digests.missing_from(digest_need);
         let watched = ReadsWatched::new(&bytes, self.observer.records_sightings());
+        let ending_archive_search = EndingArchiveSearch::default();
+        let admits_beyond_the_reference =
+            self.admitting_beyond_the_reference(selection, &bytes, &ending_archive_search);
         let matched = match_own_bytes(
             self.image,
             &watched,
@@ -2867,8 +2922,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 past_the_patterns: self.current().digests.missing_from(needs.trust),
             },
             matched_before,
+            admits_beyond_the_reference,
             self.ledger.work(),
         );
+        self.ending_archive_left_unproved(ending_archive_search)?;
         if let Some(reads) = watched.finish() {
             self.sighted(Sight::Matched {
                 matched_as: selection.kind(),
@@ -2889,16 +2946,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if matched.outcomes.waiting_candidates_given_up {
             self.limit_reached_silently(Limit::WaitingCandidates);
         }
-        self.type_finds_limits_reached(match selection {
-            GroupSelection::ForKindRecognisingKindsBeyondTheReference(_) => TypeFindsHeld {
-                extra_files_reached: false,
-                ..matched.outcomes.type_finds
-            },
-            GroupSelection::ForKind(_)
-            | GroupSelection::ForKindRecognisingTypes(_)
-            | GroupSelection::TypeRecognitionOnly(_)
-            | GroupSelection::TypeRecognitionAtEveryOffset(_) => matched.outcomes.type_finds,
-        });
+        self.type_finds_limits_reached(matched.outcomes.type_finds);
         for bound in &matched.outcomes.backtracking_bounds_reached {
             self.limit_reached_silently(limit_of_the_bound(*bound));
         }
@@ -3597,11 +3645,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn description(&self, kind: ObjectKind) -> Result<KindView<'m>, ScanFailure> {
-        let kinds = self.image.object_kinds()?.ok_or(TypingError::NoKinds)?;
-        kinds
-            .describe(kind)
-            .map_err(TypingError::Kinds)?
-            .ok_or(ScanFailure::KindNotDescribed(kind))
+        kind_described(self.image, kind)
     }
 
     fn end_signature_trusts_work(&mut self) {

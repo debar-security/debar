@@ -29,6 +29,8 @@ pub(crate) struct TypesFound {
     refused: u64,
 }
 
+pub type AdmitsBeyondTheReference<'a> = dyn FnMut(ObjectKind, u64) -> bool + 'a;
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TypeFindsHeld {
     pub bound_reached: bool,
@@ -162,6 +164,7 @@ impl TypesFound {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn found(
         &mut self,
         image: &Image<'_>,
@@ -169,6 +172,18 @@ impl TypesFound {
         kind: ObjectKind,
         offset: u64,
         reorder_reach: impl Fn() -> u64,
+    ) -> Result<(), PatternScanError> {
+        self.found_where_admitted(image, group, kind, offset, reorder_reach, None)
+    }
+
+    pub(crate) fn found_where_admitted(
+        &mut self,
+        image: &Image<'_>,
+        group: SignatureGroup,
+        kind: ObjectKind,
+        offset: u64,
+        reorder_reach: impl Fn() -> u64,
+        admits_beyond_the_reference: Option<&mut AdmitsBeyondTheReference<'_>>,
     ) -> Result<(), PatternScanError> {
         if self.recognition_groups == RecognitionGroups::NotYetRead {
             self.recognition_groups = RecognitionGroups::read_from(image)?;
@@ -197,7 +212,9 @@ impl TypesFound {
         found.last = found.last.max(place);
         let holding = match &mut found.finds {
             KindFinds::BeyondTheReference { taken_from } => {
-                if offset >= *taken_from {
+                if offset >= *taken_from
+                    && admits_beyond_the_reference.is_none_or(|admits| admits(kind, offset))
+                {
                     self.beyond_the_reference.hold(place, kind);
                 }
                 return Ok(());

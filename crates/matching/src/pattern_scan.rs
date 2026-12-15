@@ -32,7 +32,7 @@ use crate::released_bytes::{
     ObjectSource, Reach, each_window_of_released, each_window_of_starts, starts_held,
 };
 use crate::second_pass_search::{ArmedGroup, SecondPassSearch};
-use crate::types_found::{TypeFindsHeld, TypesFound};
+use crate::types_found::{AdmitsBeyondTheReference, TypeFindsHeld, TypesFound};
 use crate::verification::{
     Examined, ExaminedBytes, PositionSet, RetainedBytes, StartsFound, Unverified, anchor_rules_out,
     each_run_start, earliest_end,
@@ -1102,6 +1102,7 @@ enum Deferral {
 }
 
 pub struct PatternScan<'i, 'm, 'r> {
+    admits_beyond_the_reference: Option<Box<AdmitsBeyondTheReference<'r>>>,
     image: &'i Image<'m>,
     object: ObjectSource<'r>,
     groups: Vec<SelectedGroup<'m>>,
@@ -1278,6 +1279,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             LayoutNeed::NotExecutable | LayoutNeed::NeverResolved => None,
         };
         Ok(Self {
+            admits_beyond_the_reference: None,
             image,
             object: object.into(),
             groups,
@@ -1321,6 +1323,15 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             regular_expressions: RegularExpressions::default(),
             image_fuzzy_hash: request.image_fuzzy_hash,
         })
+    }
+
+    #[must_use]
+    pub fn holding_finds_beyond_the_reference_only_where(
+        mut self,
+        admits: Box<AdmitsBeyondTheReference<'r>>,
+    ) -> Self {
+        self.admits_beyond_the_reference = Some(admits);
+        self
     }
 
     #[must_use]
@@ -2913,12 +2924,13 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                         .get(candidate.group)
                         .map_or(SignatureGroup(u32::MAX), |group| group.id);
                     let (image, matched_as) = (self.image, self.kind);
-                    self.types_found.found(
+                    self.types_found.found_where_admitted(
                         image,
                         group,
                         finding.found,
                         candidate.first_start,
                         || image.type_reorder_reach(matched_as),
+                        self.admits_beyond_the_reference.as_deref_mut(),
                     )?;
                     self.weigh_type_found(candidate.group, signature, finding.found)?;
                 }

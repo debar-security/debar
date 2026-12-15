@@ -4817,6 +4817,38 @@ fn a_rar5_archive_appended_to_a_zip_is_scanned_only_unproved(file: &[u8]) {
         &rar5,
         file,
     );
+    a_member_rar5_archive_never_takes_the_place_of_one_ending_its_carrier(
+        &directory,
+        &compiled.image,
+        &rar5,
+    );
+}
+
+fn a_member_rar5_archive_never_takes_the_place_of_one_ending_its_carrier(
+    directory: &Path,
+    image: &Path,
+    rar5: &[u8],
+) {
+    const REQUIREMENT: &str = "A RAR Archive Inside Another File Is Scanned From Its Marker";
+    let zip = zip_archive(&[Member::stored("member.rar", rar5)]);
+    let tar = tar_archive(&[TarEntry::file("member.rar", rar5)]);
+    for (carrier, what) in [(zip, "zip"), (tar, "tar")] {
+        let appended = [carrier.as_slice(), rar5].concat();
+        let only_the_member = debar_scan(directory, image, &carrier, &["--limits.extra-files=1"]);
+        let native = debar_scan(directory, image, &appended, &["--limits.extra-files=1"]);
+        let limits_named: Vec<&Value> = native["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|finding| !finding["limit"].is_null())
+            .map(|finding| &finding["limit"])
+            .collect();
+        assert_eq!(limits_named, ["not-built"], "{REQUIREMENT} {what} {native}");
+        assert_eq!(
+            native["detections"], only_the_member["detections"],
+            "{REQUIREMENT} {what} {native}"
+        );
+    }
 }
 
 fn no_other_rar5_marker_in_such_a_carrier_names_a_limit(
