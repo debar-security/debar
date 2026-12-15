@@ -62,8 +62,11 @@ What a scan finds inside a RAR archive (RAR 1.3 and 1.4, RAR 1.5 to 4.x and RAR 
 - A file whose window, at least 256 KiB and at most 1 GiB, does not fit what remains of `memory.decoder` is tested and not scanned, the `memory.decoder` limit is named, and the solid files after it are not scanned, up to the next compressed file that is not solid; a stored file between them is scanned and does not end that run.
 - A compressed archive comment is decoded and scanned as a stored one is.
 - A compressed comment whose decoding meets damage has the text it decoded scanned, and `damaged-structure` is named; when its checksum fails it is not an object.
+- A compressed comment's checksum is taken over the bytes its decoder writes, cut to its declared size, those it decodes from zero bits past the end of its packed data included.
+- A compressed comment whose window does not fit what remains of `memory.decoder` is not scanned, the `memory.decoder` limit is named, and the entries after it are scanned.
+- A compressed comment of a method above 5 is refused, though a file of method 6 or 7 is decoded: it is scanned only as a comment whose checksum fails is, `damaged-structure` is named, and the entries after it are scanned.
 - Only a compressed comment's text is held against the file-size and scan-size limits, not its decoded size: under limits its text fits, the comment and the entries after it are scanned.
-- An archive whose comment header carries the directory flag, data or a continuation into a later volume, algorithm version 0 and a method of 5 or below, and whose headers before it are whole, has no entry tested or scanned, and `damaged-structure` is named; with a method above 5 the comment is refused, `damaged-structure` is named, and the entries after it are scanned.
+- An archive whose comment header carries the directory flag, data or a continuation into a later volume, algorithm version 0 and a method of 5 or below, and whose headers up to and including its first file header are whole, has no entry tested or scanned, and `damaged-structure` is named; with a method above 5 the comment is refused, `damaged-structure` is named, and the entries after it are scanned.
 
 ## A RAR 2.9 To 4.x Archive's Compressed Files Are Decoded And Scanned As Objects Of Their Own
 

@@ -2117,3 +2117,139 @@ fn a_rar_7_dictionary_above_a_gibibyte_is_held_whole_or_names_the_limit() {
         refused.reached
     );
 }
+
+const CUT_COMMENT: &[u8] = b"MARK-START comment text that runs on to MARK-END";
+const LITERALS_BEFORE_THE_CUT: usize = 18;
+const FILE_AFTER_THE_COMMENT: &[u8] = b"the file after the comment";
+
+fn comment_packed_to_its_eighteenth_literal() -> Vec<u8> {
+    let packed = compressed_blocks(&[Block::of(literals(CUT_COMMENT))]);
+    assert!(
+        packed.ends_with(CUT_COMMENT),
+        "each literal's code is the byte it stands for"
+    );
+    packed[..packed.len() - (CUT_COMMENT.len() - LITERALS_BEFORE_THE_CUT)].to_vec()
+}
+
+fn with_a_comment_header(header: Entry) -> Vec<u8> {
+    Archive::new(
+        Format::Rar5,
+        &[Entry::file("f.txt", FILE_AFTER_THE_COMMENT)],
+    )
+    .with_comment_header(header)
+    .bytes()
+}
+
+fn cut_comment_checked_over(checked: &[u8], declared: usize) -> Vec<u8> {
+    with_a_comment_header(
+        Entry::named(b"CMT", checked)
+            .declaring(u64::try_from(declared).unwrap())
+            .packed_as(comment_packed_to_its_eighteenth_literal()),
+    )
+}
+
+#[test]
+fn a_cut_comment_is_checked_over_the_bytes_its_decoder_writes_up_to_the_declared_size() {
+    let spelled = &CUT_COMMENT[..LITERALS_BEFORE_THE_CUT];
+    let mut written = spelled.to_vec();
+    written.push(0);
+    for (checked, declared, scanned) in [
+        (written.as_slice(), CUT_COMMENT.len(), true),
+        (spelled, CUT_COMMENT.len(), false),
+        (spelled, LITERALS_BEFORE_THE_CUT, true),
+        (written.as_slice(), LITERALS_BEFORE_THE_CUT + 1, true),
+    ] {
+        let walked = walked(cut_comment_checked_over(checked, declared));
+        let expected = if scanned {
+            vec![written.clone(), FILE_AFTER_THE_COMMENT.to_vec()]
+        } else {
+            vec![FILE_AFTER_THE_COMMENT.to_vec()]
+        };
+        assert_eq!(
+            walked.parts,
+            expected,
+            "checked over {} bytes, declaring {declared}",
+            checked.len()
+        );
+        assert!(
+            walked.reached.contains(&Limit::DamagedStructure),
+            "{:?}",
+            walked.reached
+        );
+    }
+}
+
+#[test]
+fn a_compressed_comment_whose_window_does_not_fit_the_decoder_history_names_the_limit() {
+    let comment = text(3, "a compressed comment");
+    let archive =
+        with_a_comment_header(Entry::named(b"CMT", &comment).packed_as(compressed(&comment)));
+    let refused = walked_within(archive.clone(), 0x2_0000);
+    assert_eq!(refused.parts, [FILE_AFTER_THE_COMMENT.to_vec()]);
+    assert_eq!(refused.reached, [Limit::LargestDecoderHistory]);
+    let mut comment_object = comment;
+    comment_object.push(0);
+    let decoded = walked_within(archive, 0x4_0000);
+    assert_eq!(
+        decoded.parts,
+        [comment_object, FILE_AFTER_THE_COMMENT.to_vec()]
+    );
+}
+
+#[test]
+fn a_compressed_comment_of_method_six_or_seven_is_refused_as_damage_though_a_file_of_it_is_decoded()
+{
+    let comment = text(3, "a compressed comment");
+    let mut comment_object = comment.clone();
+    comment_object.push(0);
+    for method in [6, 7] {
+        let archive = with_a_comment_header(
+            Entry::named(b"CMT", &comment)
+                .packed_as(compressed(&comment))
+                .by_method(method),
+        );
+        let walked = walked(archive.clone());
+        assert_eq!(
+            walked.parts,
+            [FILE_AFTER_THE_COMMENT.to_vec()],
+            "method {method}"
+        );
+        assert_eq!(walked.reached, [Limit::DamagedStructure], "method {method}");
+        let unproved = walked_scanning_unproved_extra_content(archive, true);
+        assert_eq!(
+            unproved.parts,
+            [comment_object.clone(), FILE_AFTER_THE_COMMENT.to_vec()],
+            "method {method}"
+        );
+    }
+}
+
+fn work_spent_walking(archive: Vec<u8>) -> u64 {
+    let work = WorkMeter::unlimited();
+    walked_with_work(archive, &work).unwrap();
+    work.spent()
+}
+
+#[test]
+fn a_compressed_comments_checksum_is_charged_as_digest_work_over_its_decoded_body() {
+    let body = noise(256 * 1024, 7);
+    let packed = compressed_blocks(&[Block::of(literals(&body))]);
+    let checked = work_spent_walking(with_a_comment_header(
+        Entry::named(b"CMT", &body).packed_as(packed.clone()),
+    ));
+    let unchecked = work_spent_walking(with_a_comment_header(Entry {
+        checksum: rar_archive::Checksum::Absent,
+        ..Entry::named(b"CMT", &body).packed_as(packed)
+    }));
+    let digesting_the_body = WorkMeter::unlimited();
+    digesting_the_body.charge_bytes(
+        debar_matching::ByteWork::Digested,
+        u64::try_from(body.len()).unwrap(),
+    );
+    let difference = checked.checked_sub(unchecked).unwrap();
+    assert!(
+        difference >= digesting_the_body.spent(),
+        "{difference} < {}",
+        digesting_the_body.spent()
+    );
+}
