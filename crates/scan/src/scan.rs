@@ -2463,10 +2463,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let matched_as = as_kind.unwrap_or(kind);
         let sought = match TypesSought::of(recognising_types, self.current().arrival) {
             TypesSought::BeyondTheReferenceEndingTheObject => {
-                match self.sought_where_types_are_not_searched()? {
-                    Some(sought) => sought,
-                    None => return Ok(PassEnd::Aborted),
-                }
+                self.sought_where_types_are_not_searched()?
             }
             sought @ (TypesSought::Every | TypesSought::NotAny) => sought,
         };
@@ -2503,31 +2500,31 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         })
     }
 
-    fn sought_where_types_are_not_searched(&mut self) -> Result<Option<TypesSought>, ScanFailure> {
-        let object = self.current().bytes.clone();
+    fn sought_where_types_are_not_searched(&mut self) -> Result<TypesSought, ScanFailure> {
+        let read_apart = self
+            .current()
+            .bytes
+            .clone()
+            .read_again_and_metered_by(self.work_beyond_the_reference());
         let ends = match self
             .modules
-            .end_with_an_archive_found_beyond_the_reference(&object)
+            .end_with_an_archive_found_beyond_the_reference(&read_apart)
         {
             Ok(ends) => ends,
-            Err(ModuleError::Damaged { .. }) => false,
-            Err(error) => {
-                if self.module_stopped(error)? == Flow::Abort {
-                    return Ok(None);
-                }
-                false
+            Err(
+                ModuleError::Damaged { .. }
+                | ModuleError::Input(_)
+                | ModuleError::Store(StoreError::Refused(_)),
+            ) => false,
+            Err(ModuleError::Store(StoreError::Fault(fault))) => {
+                return Err(ScanFailure::Store(fault));
             }
         };
-        if !ends {
-            return Ok(Some(TypesSought::NotAny));
-        }
-        let parent = self.current().id;
-        self.omission_recorded_at(Limit::NotBuilt, parent, OmittedContent::Extra);
-        self.layers.mark_each_from_the_current_up_not_to_be_cached();
-        Ok(Some(match self.unproved_extra_content {
-            UnprovedExtraContent::Scanned => TypesSought::BeyondTheReferenceEndingTheObject,
-            UnprovedExtraContent::LeftOut => TypesSought::NotAny,
-        }))
+        Ok(if ends {
+            TypesSought::BeyondTheReferenceEndingTheObject
+        } else {
+            TypesSought::NotAny
+        })
     }
 
     fn fingerprint_the_picture(&mut self, selection: GroupSelection) -> Result<Flow, ScanFailure> {
@@ -2778,10 +2775,16 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 return Err(ScanFailure::Store(fault));
             }
         };
-        if sought == TypesSought::BeyondTheReferenceEndingTheObject
-            && extent != ExtentFound::ToTheEnd
-        {
-            return Ok(None);
+        if sought == TypesSought::BeyondTheReferenceEndingTheObject {
+            if extent != ExtentFound::ToTheEnd {
+                return Ok(None);
+            }
+            self.omission_recorded_at(Limit::NotBuilt, parent, OmittedContent::Extra);
+            self.layers.mark_each_from_the_current_up_not_to_be_cached();
+            return Ok(match self.unproved_extra_content {
+                UnprovedExtraContent::Scanned => Some(from),
+                UnprovedExtraContent::LeftOut => None,
+            });
         }
         let (unproved, named) = match extent {
             ExtentFound::ToTheEnd => return Ok(Some(from)),

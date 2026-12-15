@@ -150,6 +150,54 @@ impl<'h> HeaderReader<'h> {
     }
 }
 
+const CRC_LENGTH: u64 = 4;
+const SIZE_FIELD_BYTES_READ: u64 = FIRST_READ_LENGTH - CRC_LENGTH;
+const END_HEADER_NUMBERS: u64 = 3;
+
+pub fn ends_with_an_end_block(object: &Object<'_>) -> Result<bool, ModuleError> {
+    let length = object.length();
+    let bytes_in_a_number = u64::from(BITS_IN_A_NUMBER.div_ceil(VINT_PAYLOAD_BITS));
+    let header_bytes = END_HEADER_NUMBERS.saturating_mul(bytes_in_a_number);
+    let tail_length = CRC_LENGTH
+        .saturating_add(SIZE_FIELD_BYTES_READ)
+        .saturating_add(header_bytes);
+    let tail_at = length.saturating_sub(tail_length);
+    let tail = bytes_present(object, tail_at, tail_length)?;
+    for header_size in 1..=header_bytes {
+        for size_bytes in 1..=SIZE_FIELD_BYTES_READ {
+            let block_length = CRC_LENGTH
+                .saturating_add(size_bytes)
+                .saturating_add(header_size);
+            let Some(at) = length.checked_sub(block_length) else {
+                continue;
+            };
+            let size_field = at
+                .saturating_add(CRC_LENGTH)
+                .checked_sub(tail_at)
+                .and_then(|from| usize::try_from(from).ok())
+                .zip(usize::try_from(size_bytes).ok())
+                .and_then(|(from, size_bytes)| tail.get(from..from.checked_add(size_bytes)?));
+            if size_field.is_none_or(|field| !declares(field, header_size)) {
+                continue;
+            }
+            if let Read::Block(block) = block_at(object, at)?
+                && block.kind == BlockKind::End
+                && block.crc_holds
+                && block.is_proved_whole_within(length)
+                && block.next_at == length
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+fn declares(size_field: &[u8], header_size: u64) -> bool {
+    let mut reader = HeaderReader::of(size_field);
+    reader.number() == header_size && !reader.fields_missing && reader.left() == 0
+}
+
 pub fn block_at(object: &Object<'_>, at: u64) -> Result<Read, ModuleError> {
     let left = object.length().saturating_sub(at);
     if left == 0 {

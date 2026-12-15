@@ -4838,6 +4838,10 @@ fn no_other_rar5_marker_in_such_a_carrier_names_a_limit(
 ) {
     const REQUIREMENT: &str = "A RAR Archive Inside Another File Is Scanned From Its Marker";
     let followed = [appended, b"bytes of the zip after its archive"].concat();
+    let zip_length = appended.len() - rar5.len();
+    let without_a_marker = [&appended[..zip_length], &rar5[RAR5_MARKER_LENGTH..]].concat();
+    let mut with_a_damaged_main_header = appended.to_vec();
+    with_a_damaged_main_header[zip_length + RAR5_MARKER_LENGTH] ^= 1;
     let held_in_a_zip = zip_archive(&[Member::stored("inner.rar", rar5)]);
     let held_too_many = zip_archive(&[
         Member::stored("first.rar", rar5),
@@ -4851,6 +4855,12 @@ fn no_other_rar5_marker_in_such_a_carrier_names_a_limit(
     ]);
     for (carrier, held, what) in [
         (&followed, 0, "followed"),
+        (&without_a_marker, 0, "an end block without a marker"),
+        (
+            &with_a_damaged_main_header,
+            0,
+            "an end block after a damaged main header",
+        ),
         (&held_in_a_zip, 1, "held"),
         (&held_too_many, 3, "held past extra-files"),
         (&held_in_a_tar, 3, "held in a tar"),

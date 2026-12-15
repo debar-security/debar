@@ -7,7 +7,6 @@ use crate::rar::marker::{
     Opening, Search, begins_with_a_rar14_self_extractor_mark,
     rar14_marker_after_a_self_extractor_mark, search,
 };
-use crate::rar::present::bytes_present;
 use crate::rar::rar5_headers;
 
 pub fn archive_extent_found_beyond_the_reference(
@@ -73,41 +72,8 @@ fn rar5_archive_extent(object: &Object<'_>) -> Result<ExtentFound, ModuleError> 
     }
 }
 
-const CRC_BYTES: u64 = 4;
-const HEADER_SIZES_ONE_SIZE_BYTE_HOLDS: u8 = 0x80;
-
 pub fn ends_with_a_rar5_end_block(object: &Object<'_>) -> Result<bool, ModuleError> {
-    let length = object.length();
-    let tail_length = CRC_BYTES
-        .saturating_add(1)
-        .saturating_add(u64::from(HEADER_SIZES_ONE_SIZE_BYTE_HOLDS));
-    let tail_at = length.saturating_sub(tail_length);
-    let tail = bytes_present(object, tail_at, tail_length)?;
-    for header_size in 1..HEADER_SIZES_ONE_SIZE_BYTE_HOLDS {
-        let block_length = CRC_BYTES
-            .saturating_add(1)
-            .saturating_add(u64::from(header_size));
-        let Some(block_at) = length.checked_sub(block_length) else {
-            break;
-        };
-        let size_byte = block_at
-            .saturating_add(CRC_BYTES)
-            .checked_sub(tail_at)
-            .and_then(|at| usize::try_from(at).ok())
-            .and_then(|at| tail.get(at));
-        if size_byte != Some(&header_size) {
-            continue;
-        }
-        if let Read::Block(block) = rar5_headers::block_at(object, block_at)?
-            && block.kind == BlockKind::End
-            && block.crc_holds
-            && block.is_proved_whole_within(length)
-            && block.next_at == length
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    rar5_headers::ends_with_an_end_block(object)
 }
 
 #[cfg(test)]
@@ -336,5 +302,27 @@ mod tests {
         assert!(!ends(wrong_crc));
         assert!(!ends(block(1, &[0])));
         assert!(!ends(Vec::new()));
+    }
+
+    #[test]
+    fn an_end_block_whose_size_is_written_long_ends_the_object_as_a_short_one_does() {
+        let ends = |bytes: Vec<u8>| {
+            ends_with_a_rar5_end_block(&Object::held(bytes, WorkMeter::unlimited())).unwrap()
+        };
+        let header = [5u8, 0, 0];
+        let written_with = |size_field: &[u8]| {
+            let mut sized = size_field.to_vec();
+            sized.extend_from_slice(&header);
+            let mut whole = MARKER.to_vec();
+            whole.extend(block(1, &[0]));
+            whole.extend(crc32(&sized).to_le_bytes());
+            whole.extend(sized);
+            whole
+        };
+
+        assert!(ends(written_with(&[0x03])));
+        assert!(ends(written_with(&[0x83, 0x00])));
+        assert!(ends(written_with(&[0x83, 0x80, 0x00])));
+        assert!(!ends(written_with(&[0x83, 0x80, 0x80, 0x00])));
     }
 }
