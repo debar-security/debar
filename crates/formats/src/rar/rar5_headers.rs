@@ -27,6 +27,7 @@ const SPLIT_BEFORE: u64 = 0x08;
 const SPLIT_AFTER: u64 = 0x10;
 
 const VOLUME: u64 = 0x01;
+const SOLID_ARCHIVE: u64 = 0x04;
 pub const VOLUME_NUMBER_PRESENT: u64 = 0x02;
 
 const DIRECTORY: u64 = 0x01;
@@ -255,6 +256,7 @@ fn parsed(block: &[u8], extent: BlockExtent) -> Option<Parsed> {
             BlockKind::Main(MainHeader {
                 headers_encrypted: false,
                 volume: archive_flags & VOLUME != 0,
+                solid: archive_flags & SOLID_ARCHIVE != 0,
                 old_style_comment: None,
             })
         }

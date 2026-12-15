@@ -69,8 +69,28 @@ impl Releases {
     }
 
     pub const fn due(&self, window: &RarWindow, position: u64) -> bool {
+        self.due_within(window, position, RELEASED_WITHIN)
+    }
+
+    pub const fn due_within(&self, window: &RarWindow, position: u64, within: u64) -> bool {
         let ahead = self.released.wrapping_sub(position) & window.mask();
-        1 <= ahead && ahead <= RELEASED_WITHIN
+        1 <= ahead && ahead <= within
+    }
+
+    pub const fn released_at(&self) -> u64 {
+        self.released
+    }
+
+    pub fn released_whole(
+        &mut self,
+        window: &RarWindow,
+        position: u64,
+        output: &mut EntryOutput<'_>,
+    ) -> Result<(), ModuleError> {
+        let length = position.wrapping_sub(self.released) & window.mask();
+        output.whole(window, self.released, length)?;
+        self.released = position;
+        Ok(())
     }
 
     pub fn add(&mut self, record: &FilterRecord, window: &RarWindow, position: u64) {
@@ -283,6 +303,29 @@ impl<'s> EntryOutput<'s> {
         let sink = &mut *self.sink;
         let last_write = &mut self.last_write;
         window.emit(from, kept, &mut |bytes: &[u8]| {
+            if let Some(last) = last_write.as_mut() {
+                last.extend_from_slice(bytes);
+            }
+            sink(bytes)
+        })
+    }
+
+    pub const fn decoded_until(&self) -> u64 {
+        self.declared.plain_bytes_written()
+    }
+
+    fn whole(&mut self, window: &RarWindow, from: u64, length: u64) -> Result<(), ModuleError> {
+        if length == 0 {
+            return Ok(());
+        }
+        self.written = self.written.saturating_add(length);
+        self.last_write_empty = false;
+        if let Some(last) = self.last_write.as_mut() {
+            last.clear();
+        }
+        let sink = &mut *self.sink;
+        let last_write = &mut self.last_write;
+        window.emit(from, length, &mut |bytes: &[u8]| {
             if let Some(last) = last_write.as_mut() {
                 last.extend_from_slice(bytes);
             }

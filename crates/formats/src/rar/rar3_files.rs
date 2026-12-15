@@ -10,7 +10,7 @@ use crate::object::Object;
 use crate::rar::comment_text::CommentTextOfAStream;
 use crate::rar::declared_size::DeclaredSize;
 use crate::rar::entry_production::{Decoded, DecodedComment, not_negative, produced};
-use crate::rar::headers::{EntryData, Rar3Compression};
+use crate::rar::headers::{EntryData, Rar4Compression, Rar4Method};
 use crate::rar::rar_window::{RarWindow, window_bytes_for};
 use crate::rar::rar3_decoder::{EntryEnd, Ppmd, Rar3Decoder};
 use crate::rar::rar3_ppmd::PpmdModelHeld;
@@ -61,6 +61,7 @@ pub struct Rar3ArchiveDecoder {
     decoder: Option<Rar3Decoder>,
     ppmd: PpmdModelHeld,
     solid_chain_lost: Option<Limit>,
+    an_entry_extracted: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,14 +76,23 @@ impl Rar3ArchiveDecoder {
             decoder: None,
             ppmd: PpmdModelHeld::Missing,
             solid_chain_lost: None,
+            an_entry_extracted: false,
         }
+    }
+
+    pub const fn entry_extracted(&mut self) {
+        self.an_entry_extracted = true;
+    }
+
+    pub const fn an_entry_was_extracted(&self) -> bool {
+        self.an_entry_extracted
     }
 
     pub fn decoded(
         &mut self,
         archive: &Object<'_>,
         data: &EntryData,
-        compression: Rar3Compression,
+        compression: Rar4Compression,
         most_kept: Option<u64>,
         found_by: FoundBy,
         context: &mut ModuleContext,
@@ -95,6 +105,7 @@ impl Rar3ArchiveDecoder {
                         bytes: None,
                         limits,
                         digest: None,
+                        larger_than_its_room: None,
                     });
                 }
             };
@@ -120,7 +131,7 @@ impl Rar3ArchiveDecoder {
         &mut self,
         archive: &Object<'_>,
         data: &EntryData,
-        compression: Rar3Compression,
+        compression: Rar4Compression,
         kept: CommentKept,
         digested: bool,
         context: &mut ModuleContext,
@@ -178,7 +189,7 @@ impl Rar3ArchiveDecoder {
         &mut self,
         archive: &Object<'o>,
         data: &EntryData,
-        compression: Rar3Compression,
+        compression: Rar4Compression,
         context: &ModuleContext,
     ) -> Result<ReadyToDecode<'o>, ModuleError> {
         let mut limits = Vec::new();
@@ -209,7 +220,7 @@ impl Rar3ArchiveDecoder {
         &mut self,
         packed: &Object<'_>,
         data: &EntryData,
-        compression: Rar3Compression,
+        compression: Rar4Compression,
         sink: &mut Emit<'_>,
         kept: CommentKept,
         memory: &DecoderMemory,
@@ -229,11 +240,17 @@ impl Rar3ArchiveDecoder {
             CommentKept::EveryWrite => output,
             CommentKept::LastWrite => output.keeping_the_last_write(),
         };
-        let mut ppmd = Ppmd {
-            model: &mut self.ppmd,
-            memory,
+        let end = match compression.method {
+            Rar4Method::Rar15 => decoder.rar15_entry(packed, compression.solid, &mut output)?,
+            Rar4Method::Rar20 => decoder.rar20_entry(packed, compression.solid, &mut output)?,
+            Rar4Method::Rar29 => {
+                let mut ppmd = Ppmd {
+                    model: &mut self.ppmd,
+                    memory,
+                };
+                decoder.entry(packed, compression.solid, &mut output, &mut ppmd)?
+            }
         };
-        let end = decoder.entry(packed, compression.solid, &mut output, &mut ppmd)?;
         let incomplete = output.short_of_the_declared_size()
             || output.bytes_left_out()
             || decoder.bytes_held_back();
@@ -246,7 +263,7 @@ impl Rar3ArchiveDecoder {
 
     fn window_for(
         &mut self,
-        compression: Rar3Compression,
+        compression: Rar4Compression,
         packed: &Object<'_>,
         context: &ModuleContext,
     ) -> Result<Result<(), Limit>, ModuleError> {

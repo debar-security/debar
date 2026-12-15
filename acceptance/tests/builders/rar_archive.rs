@@ -20,6 +20,7 @@ const RAR4_STORED: u8 = 0x30;
 const RAR4_BEST: u8 = 0x35;
 const RAR4_VERSION: u8 = 29;
 const RAR4_SOLID: u16 = 0x0010;
+const RAR4_SOLID_ARCHIVE: u16 = 0x0008;
 const RAR4_WINDOW_SHIFT: u16 = 5;
 const RAR4_HOST_WINDOWS: u8 = 2;
 const RAR4_HOST_UNIX: u8 = 3;
@@ -320,6 +321,7 @@ pub struct Archive {
     pub headers_encrypted: bool,
     pub ended: bool,
     pub volume: bool,
+    pub rar4_main_flags: u16,
     pub before_the_main_header: Vec<Entry>,
 }
 
@@ -333,6 +335,7 @@ impl Archive {
             headers_encrypted: false,
             ended: true,
             volume: false,
+            rar4_main_flags: 0,
             before_the_main_header: Vec::new(),
         }
     }
@@ -411,7 +414,35 @@ impl Archive {
                 text: text.to_vec(),
                 packed,
                 declared,
+                version: RAR4_VERSION,
             }),
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub fn with_packed_old_style_comment_of_version(
+        self,
+        text: &[u8],
+        packed: Vec<u8>,
+        declared: u16,
+        version: u8,
+    ) -> Self {
+        Self {
+            comment: Some(Comment::PackedInTheMainHeader {
+                text: text.to_vec(),
+                packed,
+                declared,
+                version,
+            }),
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub fn marked_as_solid(self) -> Self {
+        Self {
+            rar4_main_flags: self.rar4_main_flags | RAR4_SOLID_ARCHIVE,
             ..self
         }
     }
@@ -560,6 +591,7 @@ impl Archive {
         if self.volume {
             flags |= RAR4_VOLUME;
         }
+        flags |= self.rar4_main_flags;
         for entry in &self.before_the_main_header {
             head.extend(rar4_file(entry));
         }
@@ -603,13 +635,14 @@ impl Archive {
                 text,
                 packed,
                 declared,
+                version,
             }) => {
                 head.extend(rar4_main_with_old_style_comment(
                     flags,
                     &OldStyleComment {
                         stored: packed,
                         declared: *declared,
-                        version: RAR4_VERSION,
+                        version: *version,
                         method: RAR4_BEST,
                         text,
                     },
@@ -656,6 +689,7 @@ pub enum Comment {
         text: Vec<u8>,
         packed: Vec<u8>,
         declared: u16,
+        version: u8,
     },
     PackedInAServiceHeader {
         text: Vec<u8>,

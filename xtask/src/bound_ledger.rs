@@ -10,7 +10,7 @@ pub struct RecordedBound {
     pub basis: Basis,
 }
 
-pub const LEDGER: [RecordedBound; 127] = [
+pub const LEDGER: [RecordedBound; 130] = [
     RecordedBound {
         path: "crates/formats/src/authenticode.rs",
         name: "LONGEST_ALIGNMENT_AFTER_THE_SIGNATURE",
@@ -828,6 +828,27 @@ pub const LEDGER: [RecordedBound; 127] = [
         name: "RELEASED_WITHIN",
         basis: Basis::Observed {
             note: "knowledge/format-modules-rar3-decoder.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/rar/rar15_decoder.rs",
+        name: "LARGEST_WEIGHT",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-rar15-20-decoder.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/rar/rar20_tables.rs",
+        name: "MOST_CHANNELS",
+        basis: Basis::Format {
+            fact: "a RAR 2.0 audio table header holds its channel count less one in 2 bits, so 1 to 4 channels",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/rar/rar3_decoder.rs",
+        name: "UNFILTERED_RELEASED_WITHIN",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-rar15-20-decoder.md",
         },
     },
     RecordedBound {
