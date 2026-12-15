@@ -5,7 +5,7 @@ use crate::object::Object;
 use crate::rar::headers::{
     Block, BlockKind, CommentCheck, CommentData, Content, Decoder, Encryption, EntryData,
     EntryKind, FieldsHeld, FileHeader, LARGEST_COMMENT_READ, MainHeader, OldStyleComment,
-    Rar3Compression, Read, Refusal, ServiceData, service_block_named,
+    Rar4Compression, Rar4Method, Read, Refusal, ServiceData, service_block_named,
 };
 use crate::rar::names::rar4_name;
 use crate::rar::present::bytes_present;
@@ -29,6 +29,7 @@ const ADDED_SIZE_FOLLOWS: u16 = 0x8000;
 
 const VOLUME: u16 = 0x0001;
 const HAS_OLD_COMMENT: u16 = 0x0002;
+const SOLID_ARCHIVE: u16 = 0x0008;
 const HEADERS_ENCRYPTED: u16 = 0x0080;
 
 const SPLIT_BEFORE: u16 = 0x0001;
@@ -38,7 +39,8 @@ const DIRECTORY_WINDOW: u16 = 0x00e0;
 const WINDOW_SHIFT: u16 = 5;
 const SOLID: u16 = 0x0010;
 const SMALLEST_DICTIONARY: u64 = 0x1_0000;
-const OLD_STYLE_COMMENT_COMPRESSION: Rar3Compression = Rar3Compression {
+const OLD_STYLE_COMMENT_COMPRESSION: Rar4Compression = Rar4Compression {
+    method: Rar4Method::Rar29,
     dictionary: SMALLEST_DICTIONARY,
     solid: false,
 };
@@ -203,6 +205,7 @@ fn main_header(object: &Object<'_>, at: u64, flags: u16) -> Result<MainHeader, M
     Ok(MainHeader {
         headers_encrypted: flags & HEADERS_ENCRYPTED != 0,
         volume: flags & VOLUME != 0,
+        solid: flags & SOLID_ARCHIVE != 0,
         old_style_comment,
     })
 }
@@ -344,23 +347,33 @@ fn old_service_block(header: &Header, data_length: u64) -> BlockKind {
     }
 }
 
-const fn compression_of(flags: u16) -> Rar3Compression {
-    Rar3Compression {
+const fn compression_of(flags: u16) -> Rar4Compression {
+    Rar4Compression {
+        method: Rar4Method::Rar29,
         dictionary: SMALLEST_DICTIONARY << ((flags & DIRECTORY_WINDOW) >> WINDOW_SHIFT),
         solid: flags & SOLID != 0,
     }
 }
 
-const fn decoder_of(version: u8, compression: Rar3Compression) -> Decoder {
+const fn decoder_of(version: u8, compression: Rar4Compression) -> Decoder {
     match version {
-        13..=15 => Decoder::Rar15,
-        20 | 26 => Decoder::Rar20,
-        29 => Decoder::Rar29(compression),
+        13..=15 => Decoder::Rar4(Rar4Compression {
+            method: Rar4Method::Rar15,
+            ..compression
+        }),
+        20 | 26 => Decoder::Rar4(Rar4Compression {
+            method: Rar4Method::Rar20,
+            ..compression
+        }),
+        29 => Decoder::Rar4(Rar4Compression {
+            method: Rar4Method::Rar29,
+            ..compression
+        }),
         _ => Decoder::NothingDecoded,
     }
 }
 
-const fn content_of(version: u8, method: u8, compression: Rar3Compression) -> Content {
+const fn content_of(version: u8, method: u8, compression: Rar4Compression) -> Content {
     if method == STORED {
         Content::Stored
     } else if 13 <= version && version <= LAST_VERSION {

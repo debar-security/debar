@@ -6,6 +6,12 @@
     clippy::panic
 )]
 
+#[path = "builders/rar15_compression.rs"]
+#[allow(dead_code)]
+mod rar15_compression;
+#[path = "builders/rar20_compression.rs"]
+#[allow(dead_code)]
+mod rar20_compression;
 #[path = "builders/rar3_compression.rs"]
 mod rar3_compression;
 #[path = "builders/rar3_ppmd_encoding.rs"]
@@ -1994,6 +2000,153 @@ fn a_comment_flagged_as_a_directory_opens_the_archive_when_it_opens_no_window() 
 const RAR5_MARKER_LENGTH: usize = 8;
 
 #[test]
+fn a_rar_1_5_to_2_x_archives_compressed_files_are_decoded_and_scanned_as_objects_of_their_own() {
+    const REQUIREMENT: &str = "A RAR 1.5 To 2.x Archive's Compressed Files Are Decoded And Scanned As Objects Of Their Own";
+    let lead = text_holding(b"MEMBERBODY", "a version 26 file", 4);
+    let audio: Vec<u8> = (0..600usize)
+        .map(|at| u8::try_from((at * 7 + at * at / 90) & 0xff).unwrap())
+        .collect();
+    let mut mixed = lead.clone();
+    mixed.extend(&audio);
+    let mut stream = rar20_compression::Stream::new();
+    stream.block(&rar20_compression::Block::Lz(
+        lead.iter()
+            .map(|byte| rar20_compression::Token::Literal(*byte))
+            .collect(),
+    ));
+    stream.block(&rar20_compression::Block::Audio {
+        channels: 2,
+        bytes: audio,
+    });
+    let mixed_packed = stream.take_bytes();
+    let mut ops = rar15_compression::literals(b"a version 15 file, ");
+    ops.push(rar15_compression::Op::LongMatch {
+        length: 60,
+        distance: 19,
+    });
+    let first15 = rar15_compression::Writer::output_of(&ops, &[]);
+    let mut writer = rar15_compression::Writer::new();
+    let first15_packed = writer.entry(&ops);
+    let solid_ops = [rar15_compression::Op::LongMatch {
+        length: 50,
+        distance: 79,
+    }];
+    let solid15 = rar15_compression::Writer::output_of(&solid_ops, &first15);
+    let solid15_packed = writer.entry(&solid_ops);
+    let comment_ops = rar15_compression::literals(b"a version 15 comment holding INNERBODYTEXT");
+    let comment = rar15_compression::Writer::output_of(&comment_ops, &[]);
+    let (directory, compiled) = databases(
+        "rar15-20-decoded",
+        "Test.Packed:CL_TYPE_RAR:*:^mixed\\.bin$:*:*:0:1:*:\n",
+    );
+    let archive = Archive::new(
+        Format::Rar4,
+        &[
+            Entry::file("mixed.bin", &mixed)
+                .packed_as(mixed_packed)
+                .of_rar4_version(26),
+            Entry::file("first.txt", &first15)
+                .packed_as(first15_packed)
+                .of_rar4_version(15),
+            Entry::file("solid.txt", &solid15)
+                .packed_as(solid15_packed)
+                .of_rar4_version(13)
+                .declaring(10),
+        ],
+    )
+    .marked_as_solid()
+    .with_packed_old_style_comment_of_version(
+        &comment,
+        rar15_compression::Writer::new().entry(&comment_ops),
+        u16::try_from(comment.len()).unwrap(),
+        15,
+    )
+    .bytes();
+
+    let found = objects(&directory, &compiled.image, &archive, &[]);
+
+    let mut comment_object = comment.clone();
+    comment_object.push(0);
+    assert_eq!(
+        hashes(&members(&found)),
+        [
+            sha256(&comment_object),
+            sha256(&mixed),
+            sha256(&first15),
+            sha256(&solid15)
+        ],
+        "{REQUIREMENT}"
+    );
+    assert!(
+        distinct(&found[0]).contains(&"Test.Packed.UNOFFICIAL".to_owned()),
+        "{REQUIREMENT}"
+    );
+    assert!(limits(&found[0]).is_empty(), "{REQUIREMENT}");
+
+    a_rar_2_0_file_whose_first_table_header_fails_is_not_an_object(REQUIREMENT);
+    a_rar_1_5_window_that_does_not_fit_memory_decoder_is_named(REQUIREMENT);
+}
+
+fn a_rar_2_0_file_whose_first_table_header_fails_is_not_an_object(requirement: &str) {
+    let mut stream = rar20_compression::Stream::new();
+    stream.raw_bits(0, 2);
+    for symbol in 0..19 {
+        stream.raw_bits(u64::from(symbol == 16), 4);
+    }
+    stream.raw_bits(0, 1);
+    let mut packed = stream.take_bytes();
+    packed.extend([0u8; 40]);
+    let after = text_holding(b"MEMBERBODY", "the stored file after it", 3);
+    let (directory, compiled) = databases("rar20-first-tables-fail", "");
+    let archive = Archive::new(
+        Format::Rar4,
+        &[
+            Entry::file("failed.bin", b"never decoded at all")
+                .packed_as(packed)
+                .of_rar4_version(20),
+            Entry::file("after.txt", &after),
+        ],
+    )
+    .bytes();
+
+    let found = objects(&directory, &compiled.image, &archive, &[]);
+
+    assert_eq!(hashes(&members(&found)), [sha256(&after)], "{requirement}");
+    assert_eq!(limits(&found[0]), ["damaged-structure"], "{requirement}");
+}
+
+fn a_rar_1_5_window_that_does_not_fit_memory_decoder_is_named(requirement: &str) {
+    let large = b"a version 15 file with a four megabyte window".to_vec();
+    let ops = rar15_compression::literals(&large);
+    let archive = Archive::new(
+        Format::Rar4,
+        &[
+            Entry::file("large.txt", &large)
+                .packed_as(rar15_compression::Writer::new().entry(&ops))
+                .of_rar4_version(15)
+                .with_a_rar4_window_of(6),
+            Entry::file("between.txt", b"a stored file after the window"),
+        ],
+    )
+    .bytes();
+    let (directory, compiled) = databases("rar15-window-not-held", "");
+    let input = directory.join("rar15-window-not-held.rar");
+    write_file(&input, &archive).unwrap();
+
+    let lines =
+        seen_by_signatures_with(&compiled.image, &input, &["--memory.decoder=1MiB"]).unwrap();
+
+    let [.., report, _ending] = lines.as_slice() else {
+        panic!("{requirement}: the scan printed no report");
+    };
+    assert_eq!(
+        report["limits"],
+        json!(["LargestDecoderHistory"]),
+        "{requirement}"
+    );
+}
+
+#[test]
 fn a_rar_file_debar_does_not_decode_yet_is_tested_and_reported_as_not_wholly_scanned() {
     const REQUIREMENT: &str =
         "A RAR File Debar Does Not Decode Yet Is Tested And Reported As Not Wholly Scanned";
@@ -2009,7 +2162,7 @@ fn a_rar_file_debar_does_not_decode_yet_is_tested_and_reported_as_not_wholly_sca
                 Entry::file("packed.bin", b"bytes that stand for compressed data")
                     .compressed()
                     .of_algorithm_version(1)
-                    .of_rar4_version(20)
+                    .of_rar4_version(21)
                     .declaring(4_000),
                 Entry::file("after.txt", &after),
             ],
@@ -2045,7 +2198,7 @@ fn a_trusted_rar_holding_a_compressed_file_is_clean() {
                 Entry::file("packed.bin", b"bytes that stand for compressed data")
                     .compressed()
                     .of_algorithm_version(1)
-                    .of_rar4_version(20),
+                    .of_rar4_version(21),
             ],
         );
         let (directory, compiled) = databases("rar-untrusted-undecoded", "");
@@ -2355,7 +2508,7 @@ fn a_limit_named_past_a_split_entry_is_named_as_extra_content() {
                 .continued_after(),
             Entry::file("packed.txt", PROVED_BODY)
                 .compressed()
-                .of_rar4_version(20),
+                .of_rar4_version(21),
         ],
     )
     .marked_as_a_volume()

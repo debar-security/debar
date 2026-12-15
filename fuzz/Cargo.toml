@@ -399,6 +399,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "rar15_20_compressed_files"
+path = "../crates/formats/fuzz_targets/rar15_20_compressed_files.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "rar3_ppmd_blocks"
 path = "../crates/formats/fuzz_targets/rar3_ppmd_blocks.rs"
 test = false

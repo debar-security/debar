@@ -17,8 +17,8 @@ use crate::rar::comment_text::{RegeneratedCommentText, comment_text, conversion_
 use crate::rar::extraction_proof::{ExtractionProof, proof_is_wanted, proof_of};
 use crate::rar::headers::{
     BlockKind, CommentCheck, CommentData, Content, Decoder, EntryKind, FileHeader, Format,
-    LARGEST_COMMENT_READ, MainHeader, OldStyleComment, Rar3Compression, Rar5Compression, Read,
-    Refusal, ServiceData,
+    LARGEST_COMMENT_READ, MainHeader, OldStyleComment, Rar4Compression, Rar4Method,
+    Rar5Compression, Read, Refusal, ServiceData,
 };
 use crate::rar::marker::{Opening, Search, archive_opening, search};
 use crate::rar::present::crc32_of_present;
@@ -354,7 +354,7 @@ impl<'o> Entries<'o> {
                 };
                 (text, Some((stored, conversion)), found_by)
             }
-            Content::Compressed(compressed_by @ (Decoder::Rar29(_) | Decoder::Rar50(_))) => {
+            Content::Compressed(compressed_by) if compressed_by.is_decoded() => {
                 let opened_damaged = broken_while_opening || comment.refused_by_its_header;
                 if opened_damaged {
                     self.not_scanned(NotScanned::Damaged, context);
@@ -451,10 +451,10 @@ impl<'o> Entries<'o> {
             (FoundBy::DebarAlone, None) | (FoundBy::TheReference, _) => self.object.clone(),
         };
         let decoded = match compressed_by {
-            Decoder::Rar29(compression) => Rar3ArchiveDecoder::new().decoded_comment(
+            Decoder::Rar4(compression) => Rar3ArchiveDecoder::new().decoded_comment(
                 &archive,
                 &comment.data,
-                Rar3Compression {
+                Rar4Compression {
                     solid: false,
                     ..compression
                 },
@@ -476,7 +476,7 @@ impl<'o> Entries<'o> {
                 checked,
                 context,
             )?,
-            Decoder::Rar15 | Decoder::Rar20 | Decoder::Rar70 | Decoder::NothingDecoded => {
+            Decoder::Rar70 | Decoder::NothingDecoded => {
                 return Ok(CommentDecoded::NotDecoded(vec![
                     Limit::UndecodedCompression,
                 ]));
@@ -598,6 +598,13 @@ impl<'o> Entries<'o> {
         self.content_outcome(file, context.largest_file(), context)
     }
 
+    fn main_header_solid(&self) -> bool {
+        match &self.state {
+            State::Walking(walk) => walk.main.is_some_and(|main| main.solid),
+            State::Unopened | State::Finished => false,
+        }
+    }
+
     fn content_outcome(
         &mut self,
         file: &FileHeader,
@@ -611,13 +618,16 @@ impl<'o> Entries<'o> {
                 self.stored_and_proved(file)?
             }
             Content::Stored => self.stored(file),
-            Content::Compressed(compressed_by @ (Decoder::Rar29(_) | Decoder::Rar50(_))) => {
+            Content::Compressed(compressed_by) if compressed_by.is_decoded() => {
                 self.decoded_file(file, compressed_by, most_kept, context)?
             }
             Content::Compressed(_) | Content::Refused => {
                 EntryOutcome::NotScanned(NotScanned::UndecodedCompression)
             }
         };
+        if matches!(file.data.content, Content::Stored | Content::Compressed(_)) {
+            self.rar3.entry_extracted();
+        }
         Ok(if header_proved {
             outcome
         } else {
@@ -634,10 +644,18 @@ impl<'o> Entries<'o> {
     ) -> Result<EntryOutcome, ModuleError> {
         let found_by = self.found_by();
         let decoded = match compressed_by {
-            Decoder::Rar29(compression) => self.rar3.decoded(
+            Decoder::Rar4(compression) => self.rar3.decoded(
                 &self.object,
                 &file.data,
-                compression,
+                Rar4Compression {
+                    solid: match compression.method {
+                        Rar4Method::Rar15 => {
+                            self.main_header_solid() && self.rar3.an_entry_was_extracted()
+                        }
+                        Rar4Method::Rar20 | Rar4Method::Rar29 => compression.solid,
+                    },
+                    ..compression
+                },
                 most_kept,
                 found_by,
                 context,
@@ -650,7 +668,7 @@ impl<'o> Entries<'o> {
                 found_by,
                 context,
             )?,
-            Decoder::Rar15 | Decoder::Rar20 | Decoder::Rar70 | Decoder::NothingDecoded => {
+            Decoder::Rar70 | Decoder::NothingDecoded => {
                 return Ok(EntryOutcome::NotScanned(NotScanned::UndecodedCompression));
             }
         };

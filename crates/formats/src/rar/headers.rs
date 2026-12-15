@@ -102,6 +102,7 @@ pub fn service_block_named(name: &[u8], data_length: u64) -> BlockKind {
 pub struct MainHeader {
     pub headers_encrypted: bool,
     pub volume: bool,
+    pub solid: bool,
     pub old_style_comment: Option<OldStyleComment>,
 }
 
@@ -205,16 +206,31 @@ pub enum Content {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Decoder {
-    Rar15,
-    Rar20,
-    Rar29(Rar3Compression),
+    Rar4(Rar4Compression),
     Rar50(Rar5Compression),
     Rar70,
     NothingDecoded,
 }
 
+impl Decoder {
+    pub const fn is_decoded(self) -> bool {
+        match self {
+            Self::Rar4(_) | Self::Rar50(_) => true,
+            Self::Rar70 | Self::NothingDecoded => false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Rar3Compression {
+pub enum Rar4Method {
+    Rar15,
+    Rar20,
+    Rar29,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rar4Compression {
+    pub method: Rar4Method,
     pub dictionary: u64,
     pub solid: bool,
 }
