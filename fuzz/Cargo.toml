@@ -18,6 +18,7 @@ debar-matching = { path = "../crates/matching" }
 debar-platform = { path = "../crates/platform" }
 debar-scan = { path = "../crates/scan" }
 flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
+image = { version = "=0.25.9", default-features = false, features = ["bmp"] }
 libfuzzer-sys = "=0.4.13"
 lzma-rust2 = { version = "=0.25.0", default-features = false, features = ["std", "encoder"] }
 md-5 = { version = "=0.11.0", default-features = false }
@@ -422,6 +423,13 @@ bench = false
 [[bin]]
 name = "picture_png"
 path = "../crates/formats/fuzz_targets/picture_png.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "picture_bmp"
+path = "../crates/formats/fuzz_targets/picture_bmp.rs"
 test = false
 doc = false
 bench = false

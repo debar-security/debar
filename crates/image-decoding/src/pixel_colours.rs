@@ -96,6 +96,10 @@ fn narrow_wide(big_endian: [u8; 2]) -> u8 {
     u8::try_from(rounded).unwrap_or(u8::MAX)
 }
 
+pub(crate) fn grey_of_rgb(red: u8, green: u8, blue: u8) -> u8 {
+    luma(red, green, blue)
+}
+
 fn luma(red: u8, green: u8, blue: u8) -> u8 {
     let level =
         RED_SHARE * f32::from(red) + GREEN_SHARE * f32::from(green) + BLUE_SHARE * f32::from(blue);
