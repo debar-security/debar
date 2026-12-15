@@ -323,6 +323,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "fsg_packed_executables"
+path = "../crates/formats/fuzz_targets/fsg_packed_executables.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "upack_packed_executables"
 path = "../crates/formats/fuzz_targets/upack_packed_executables.rs"
 test = false

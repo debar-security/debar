@@ -57,6 +57,7 @@ pub enum Unsupported {
     RtfDocument,
     UpxPackedImage,
     UpackPackedImage,
+    FsgPackedImage,
     CompressedFlashFile,
     MachOUniversalBinary,
     WebPageStyleDataUri,
