@@ -2,6 +2,7 @@
 
 mod archives_ending_the_object;
 mod byte_store;
+mod carried_bytes;
 mod evidence;
 mod extra_work;
 mod format_modules;

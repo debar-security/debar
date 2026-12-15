@@ -152,6 +152,16 @@ pub enum PartBytes<'o> {
     },
     Regenerable(Box<dyn Regenerable + 'o>),
     Kept(Rc<dyn ObjectBytes>),
+    KeptCopy {
+        kept: Rc<dyn ObjectBytes>,
+        of: Vec<ObjectWindow>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ObjectWindow {
+    pub offset: u64,
+    pub length: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

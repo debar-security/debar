@@ -1,10 +1,13 @@
 use std::rc::Rc;
 
-use debar_formats::{ChargedRoom, ExecutableFacts, Object, Regenerable, ReleasedLater};
+use debar_formats::{
+    ChargedRoom, ExecutableFacts, Object, ObjectWindow, Regenerable, ReleasedLater,
+};
 use debar_image::ObjectKind;
 use debar_matching::{DigestNeed, ObjectDigests, WorkMeter};
 use debar_platform::input::InputError;
 
+use crate::carried_bytes::BytesPartsCarry;
 use crate::evidence::Evidence;
 use crate::object_bytes::{ObjectBytes, digests_of};
 use crate::report::{LayerId, Verdict};
@@ -51,6 +54,7 @@ pub(crate) struct Layer<'o> {
     pub(crate) digests_paid_beyond_the_reference: ObjectDigests,
     pub(crate) section_bytes_hashed: u64,
     pub(crate) picture_fingerprint: Option<u64>,
+    bytes_its_parts_carry: BytesPartsCarry,
     place: Option<Rc<PlaceInTheTree>>,
     pub(crate) program_executable: ProgramExecutable,
 }
@@ -99,9 +103,24 @@ impl<'o> Layer<'o> {
             digests_paid_beyond_the_reference: ObjectDigests::default(),
             section_bytes_hashed: 0,
             picture_fingerprint: None,
+            bytes_its_parts_carry: BytesPartsCarry::default(),
             place: None,
             program_executable: ProgramExecutable::NotRead,
         }
+    }
+
+    pub(crate) fn carried_by_its_parts(&mut self, windows: Vec<ObjectWindow>) {
+        for window in windows {
+            self.bytes_its_parts_carry.add(window);
+        }
+    }
+
+    pub(crate) fn a_part_carries(&self, offset: u64) -> bool {
+        self.bytes_its_parts_carry.hold(offset)
+    }
+
+    pub(crate) fn bytes_its_parts_carry(&self) -> BytesPartsCarry {
+        self.bytes_its_parts_carry.clone()
     }
 
     pub(crate) fn verdict(&self) -> Verdict {

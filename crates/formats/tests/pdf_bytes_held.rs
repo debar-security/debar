@@ -220,7 +220,7 @@ fn walked_holding(
                 bytes.read_at(0, &mut all)?;
                 all
             }
-            PartBytes::Kept(bytes) => {
+            PartBytes::Kept(bytes) | PartBytes::KeptCopy { kept: bytes, .. } => {
                 let mut all = vec![0u8; usize::try_from(bytes.length())?];
                 bytes.read_at(0, &mut all)?;
                 all

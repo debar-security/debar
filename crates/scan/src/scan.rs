@@ -1,13 +1,13 @@
 use debar_formats::{
     AfterTheEntry, ByteStore, ChargedRoom, ContainerEntry, ContentBeingScanned, ContextOfTheObject,
     DecoderHistoryHeld, ExecutableFacts, ExtentFound, Fact, FormatModule, HeaderCheck, Limit,
-    ModuleContext, ModuleError, ModuleOutput, Object, Part, PartBytes, PartOutcome, PartRole,
-    PartSource, PictureFingerprint, ProducedBytesHeld, ProgramBounds, ProgramHost, ProgramLimit,
-    Reached, Regenerable, RunEnd, RunFailure, ScanTimeCharge, SignatureTrust, SignatureTrustMemory,
-    SolidBlocksKept, Stage, StoreError, TrustJudged, TrustJudgement, UnprovedExtraContent,
-    WhyNoFingerprint, executable_icons, fingerprint_picture, holds_an_mbr_partition_table,
-    program_executable_facts, recognised_picture, run_program_charged,
-    starts_with_an_arj_main_header,
+    ModuleContext, ModuleError, ModuleOutput, Object, ObjectWindow, Part, PartBytes, PartOutcome,
+    PartRole, PartSource, PictureFingerprint, ProducedBytesHeld, ProgramBounds, ProgramHost,
+    ProgramLimit, Reached, Regenerable, RunEnd, RunFailure, ScanTimeCharge, SignatureTrust,
+    SignatureTrustMemory, SolidBlocksKept, Stage, StoreError, TrustJudged, TrustJudgement,
+    UnprovedExtraContent, WhyNoFingerprint, executable_icons, fingerprint_picture,
+    holds_an_mbr_partition_table, program_executable_facts, recognised_picture,
+    run_program_charged, starts_with_an_arj_main_header,
 };
 use debar_image::{
     EngineAlert, EngineFeature, FoundBy, IconGroups, Image, ImageError, IndexedProgram, Indicator,
@@ -1498,7 +1498,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             }
             bytes @ (PartBytes::HeldElsewhere { .. }
             | PartBytes::Regenerable(_)
-            | PartBytes::Kept(_)) => self.part_bytes(bytes).map(Some),
+            | PartBytes::Kept(_)
+            | PartBytes::KeptCopy { .. }) => self.part_bytes(bytes).map(Some),
         }
     }
 
@@ -1765,6 +1766,18 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn scan_part(&mut self, part: Part<'o>) -> Result<Child, ScanFailure> {
+        let carried = windows_a_child_carries(&part);
+        let child = self.part_scanned(part)?;
+        match child {
+            Child::Scanned | Child::Trusted | Child::Queued | Child::FailedOnItsOwn => {
+                self.current_mut().carried_by_its_parts(carried);
+            }
+            Child::Refused(_) | Child::Aborted => {}
+        }
+        Ok(child)
+    }
+
+    fn part_scanned(&mut self, part: Part<'o>) -> Result<Child, ScanFailure> {
         if let PartRole::Child {
             kind,
             found_by: FoundBy::DebarAlone,
@@ -1813,9 +1826,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         match bytes {
             PartBytes::Window { offset, length } => self.window_of_the_current(offset, length),
             PartBytes::Produced(produced) => Ok(Object::held(produced, self.ledger.shared_work())),
-            PartBytes::HeldElsewhere { .. } | PartBytes::Regenerable(_) | PartBytes::Kept(_) => {
-                self.part_bytes(bytes).map(|(object, _)| object)
-            }
+            PartBytes::HeldElsewhere { .. }
+            | PartBytes::Regenerable(_)
+            | PartBytes::Kept(_)
+            | PartBytes::KeptCopy { .. } => self.part_bytes(bytes).map(|(object, _)| object),
         }
     }
 
@@ -1865,7 +1879,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             PartBytes::Regenerable(producer) => {
                 Ok((Object::regenerable(producer, self.ledger.shared_work()), 0))
             }
-            PartBytes::Kept(kept) => Ok((Object::kept(kept, self.ledger.shared_work()), 0)),
+            PartBytes::Kept(kept) | PartBytes::KeptCopy { kept, .. } => {
+                Ok((Object::kept(kept, self.ledger.shared_work()), 0))
+            }
         }
     }
 
@@ -2673,8 +2689,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                         continue;
                     };
                     if beyond_the_reference
-                        && sought == TypesSought::Every
-                        && self.left_out_for_want_of_a_place()
+                        && (self
+                            .current()
+                            .a_part_carries(found.offset.saturating_sub(before))
+                            || (sought == TypesSought::Every
+                                && self.left_out_for_want_of_a_place()))
                     {
                         continue;
                     }
@@ -2871,6 +2890,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     self.modules,
                     host_kind,
                     read_apart,
+                    self.current().bytes_its_parts_carry(),
                     search,
                 ))
             }
@@ -4070,6 +4090,24 @@ enum IconsSettled {
     Event(LogicalEvent),
     NotAlike,
     Aborted,
+}
+
+fn windows_a_child_carries(part: &Part<'_>) -> Vec<ObjectWindow> {
+    match (part.role, &part.bytes) {
+        (PartRole::Child { .. }, PartBytes::Window { offset, length }) => vec![ObjectWindow {
+            offset: *offset,
+            length: *length,
+        }],
+        (PartRole::Child { .. }, PartBytes::KeptCopy { of, .. }) => of.clone(),
+        (
+            PartRole::Child { .. },
+            PartBytes::Produced(_)
+            | PartBytes::HeldElsewhere { .. }
+            | PartBytes::Regenerable(_)
+            | PartBytes::Kept(_),
+        )
+        | (PartRole::NormalisedChild | PartRole::View { .. }, _) => Vec::new(),
+    }
 }
 
 #[cfg(test)]

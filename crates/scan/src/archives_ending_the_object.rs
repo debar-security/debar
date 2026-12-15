@@ -4,6 +4,7 @@ use debar_formats::{ExtentFound, Limit, ModuleError, Object, StoreError};
 use debar_image::{Image, ObjectKind, OffsetAction};
 use debar_matching::AdmitsBeyondTheReference;
 
+use crate::carried_bytes::BytesPartsCarry;
 use crate::format_modules::FormatModules;
 use crate::report::ScanFailure;
 use crate::scan::{extra_content_left_out_by, kind_described};
@@ -67,6 +68,7 @@ pub(crate) fn admitting_only_archives_ending<'a>(
     modules: FormatModules<'a>,
     host_kind: ObjectKind,
     object: Object<'a>,
+    bytes_its_parts_carry: BytesPartsCarry,
     search: &'a EndingArchiveSearch,
 ) -> Box<AdmitsBeyondTheReference<'a>> {
     Box::new(move |kind, offset| {
@@ -84,7 +86,10 @@ pub(crate) fn admitting_only_archives_ending<'a>(
             return false;
         };
         let before = u64::from(embedded.starts_before_the_match);
-        if !description.acts_in(host_kind) || offset <= before {
+        if !description.acts_in(host_kind)
+            || offset <= before
+            || bytes_its_parts_carry.hold(offset.saturating_sub(before))
+        {
             return false;
         }
         let Some(from) = object.onward_from(offset.saturating_sub(before)) else {
