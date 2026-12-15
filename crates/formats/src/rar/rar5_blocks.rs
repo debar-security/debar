@@ -86,7 +86,7 @@ pub struct Tables {
 }
 
 impl Tables {
-    pub fn empty(distances: Rar5Distances, packed: &Object<'_>) -> Result<Self, InputError> {
+    pub fn zeroed(distances: Rar5Distances, packed: &Object<'_>) -> Result<Self, InputError> {
         Self::of(&[0; EXTENDED_LENGTHS], distances, packed)
     }
 
