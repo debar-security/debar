@@ -67,6 +67,13 @@ impl DirectoryDescriptor {
         })
     }
 
+    pub(crate) fn pin_child(&self, name: &OsStr) -> io::Result<Self> {
+        let opened = self.open_at(name, libc::O_PATH | libc::O_NOFOLLOW)?;
+        Ok(Self {
+            opened: File::from(opened),
+        })
+    }
+
     pub(crate) fn opened_for_reading(&self) -> io::Result<Self> {
         let opened = self.open_relative(c".", libc::O_RDONLY | libc::O_DIRECTORY)?;
         Ok(Self {

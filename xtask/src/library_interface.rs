@@ -88,7 +88,7 @@ pub fn foreign_items(documentation: &Value) -> Result<Vec<ForeignItem>, Unreadab
         .get("root")
         .and_then(Value::as_u64)
         .ok_or_else(|| UnreadableDocumentation("it names no root item".to_owned()))?;
-    reading.visit(root, "", None);
+    reading.visit(root, "", None, Reach::ThroughAPublicReExport);
     Ok(reading.found.into_iter().collect())
 }
 
@@ -155,10 +155,7 @@ impl<'documentation> Reading<'documentation> {
         })
     }
 
-    fn visit(&mut self, id: u64, trail: &str, hidden_under: Option<&str>) {
-        if !self.visited.insert((id, hidden_under.map(str::to_owned))) {
-            return;
-        }
+    fn visit(&mut self, id: u64, trail: &str, hidden_under: Option<&str>, reach: Reach) {
         let Some(item) = self
             .index
             .get(&id.to_string())
@@ -167,7 +164,10 @@ impl<'documentation> Reading<'documentation> {
             self.foreign(id, trail, hidden_under);
             return;
         };
-        if !is_public(item) {
+        if reach == Reach::AsAPartOfItsParent && !is_public(item) {
+            return;
+        }
+        if !self.visited.insert((id, hidden_under.map(str::to_owned))) {
             return;
         }
         let trail = match (
@@ -194,8 +194,8 @@ impl<'documentation> Reading<'documentation> {
         else {
             return;
         };
-        for next in reached_from(kind, inner) {
-            self.visit(next, &trail, hidden_under.as_deref());
+        for (next, reach) in reached_from(kind, inner) {
+            self.visit(next, &trail, hidden_under.as_deref(), reach);
         }
     }
 
@@ -261,43 +261,51 @@ fn is_hidden(item: &Value) -> bool {
         })
 }
 
-const CHILD_LISTS: [&str; 4] = ["items", "impls", "variants", "fields"];
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    AsAPartOfItsParent,
+    ThroughAPublicReExport,
+}
 
-fn reached_from(kind: &str, inner: &Value) -> Vec<u64> {
+const CHILD_LISTS: [&str; 5] = ["items", "impls", "implementations", "variants", "fields"];
+
+fn reached_from(kind: &str, inner: &Value) -> Vec<(u64, Reach)> {
+    if kind == "use" {
+        return inner
+            .get("id")
+            .and_then(Value::as_u64)
+            .map(|target| (target, Reach::ThroughAPublicReExport))
+            .into_iter()
+            .collect();
+    }
     let mut reached = Vec::new();
-    match kind {
-        "use" => {
-            if let Some(target) = inner.get("id").and_then(Value::as_u64) {
-                reached.push(target);
-            }
-        }
-        "impl" => {
-            let made_by_the_compiler = inner.get("is_synthetic").and_then(Value::as_bool)
-                == Some(true)
-                || inner
-                    .get("blanket_impl")
-                    .is_some_and(|blanket| !blanket.is_null());
-            if !made_by_the_compiler {
-                children(inner, &mut reached);
-                for part in ["for", "trait", "generics"] {
-                    if let Some(part) = inner.get(part) {
-                        named_types(part, &mut reached);
-                    }
+    if kind == "impl" {
+        let made_by_the_compiler = inner.get("is_synthetic").and_then(Value::as_bool) == Some(true)
+            || inner
+                .get("blanket_impl")
+                .is_some_and(|blanket| !blanket.is_null());
+        if !made_by_the_compiler {
+            children(inner, &mut reached);
+            for part in ["for", "trait", "generics"] {
+                if let Some(part) = inner.get(part) {
+                    named_types(part, &mut reached);
                 }
             }
         }
-        _ => {
-            children(inner, &mut reached);
-            if let Some(fields) = inner.as_object() {
-                for (name, value) in fields {
-                    if !CHILD_LISTS.contains(&name.as_str()) && name != "kind" {
-                        named_types(value, &mut reached);
-                    }
+    } else {
+        children(inner, &mut reached);
+        if let Some(fields) = inner.as_object() {
+            for (name, value) in fields {
+                if !CHILD_LISTS.contains(&name.as_str()) && name != "kind" {
+                    named_types(value, &mut reached);
                 }
             }
         }
     }
     reached
+        .into_iter()
+        .map(|next| (next, Reach::AsAPartOfItsParent))
+        .collect()
 }
 
 fn children(inner: &Value, reached: &mut Vec<u64>) {

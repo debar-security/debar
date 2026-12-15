@@ -27,6 +27,7 @@ pub struct FileIdentity(filesystem_gate::FileIdentity);
 pub enum OpenEntryError {
     Unopenable(io::Error),
     NotARegularFile { kind: EntryKind },
+    NotADirectory { kind: EntryKind },
     NotTheEntryListed,
 }
 
@@ -102,6 +103,9 @@ impl OpenEntryError {
             gate::OpenEntryError::NotARegularFile { kind } => Self::NotARegularFile {
                 kind: EntryKind::from_the_gate(kind),
             },
+            gate::OpenEntryError::NotADirectory { kind } => Self::NotADirectory {
+                kind: EntryKind::from_the_gate(kind),
+            },
             gate::OpenEntryError::NotTheEntryListed => Self::NotTheEntryListed,
         }
     }
@@ -116,6 +120,11 @@ impl fmt::Display for OpenEntryError {
                 "it is not a regular file but {}, so it is not opened for reading",
                 kind.described()
             ),
+            Self::NotADirectory { kind } => write!(
+                formatter,
+                "it is not a directory but {}, so it is not opened for reading",
+                kind.described()
+            ),
             Self::NotTheEntryListed => write!(
                 formatter,
                 "what has its name now is not the entry listed, so it is not opened"
@@ -128,7 +137,9 @@ impl std::error::Error for OpenEntryError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Unopenable(reason) => Some(reason),
-            Self::NotARegularFile { .. } | Self::NotTheEntryListed => None,
+            Self::NotARegularFile { .. } | Self::NotADirectory { .. } | Self::NotTheEntryListed => {
+                None
+            }
         }
     }
 }

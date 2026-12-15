@@ -48,6 +48,7 @@ pub enum EntryKind {
 pub enum OpenEntryError {
     Unopenable(io::Error),
     NotARegularFile { kind: EntryKind },
+    NotADirectory { kind: EntryKind },
     NotTheEntryListed,
 }
 
@@ -77,14 +78,22 @@ impl Directory {
     }
 
     pub fn open_directory(&self, listed: &Entry) -> Result<Self, OpenEntryError> {
-        let descriptor = self
+        let pinned = self
             .descriptor
-            .open_child_directory(&listed.name)
+            .pin_child(&listed.name)
             .map_err(OpenEntryError::Unopenable)?;
-        let metadata = descriptor.metadata().map_err(OpenEntryError::Unopenable)?;
+        let metadata = pinned.metadata().map_err(OpenEntryError::Unopenable)?;
         if FileIdentity::of(&metadata) != listed.identity {
             return Err(OpenEntryError::NotTheEntryListed);
         }
+        if !metadata.is_dir() {
+            return Err(OpenEntryError::NotADirectory {
+                kind: kind_of(&metadata),
+            });
+        }
+        let descriptor = pinned
+            .opened_for_reading()
+            .map_err(OpenEntryError::Unopenable)?;
         Ok(Self { descriptor })
     }
 

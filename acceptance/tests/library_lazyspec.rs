@@ -18,7 +18,7 @@ use acceptance::{
     CompiledImage, Failure, Outcome, compile, release_binaries, scratch_directory, workspace_root,
     write_file,
 };
-use debar::directory::{Directory, EntryKind, FileIdentity, OpenEntryError};
+use debar::directory::{Directory, Entry, EntryKind, FileIdentity, OpenEntryError};
 use debar::{
     Amount, Bound, Continue, EffectiveSettings, FileResult, GivenSettings, Image, Kind,
     PathsScanError, PerRequest, PerScanRefusal, PerScanSettings, Provenance, ScanStop, Scanner,
@@ -1687,9 +1687,14 @@ fn a_program_walks_a_directory_through_the_librarys_directory_gate_without_follo
         ),
         "{REQUIREMENT}: a link to a file was opened: {file_link:?}"
     );
-    assert!(
-        directory.open_directory(listed("directory-link")?).is_err(),
-        "{REQUIREMENT}: a link to a directory was opened"
+    refuses_an_entry_opened_as_another_kind(
+        &directory,
+        [
+            listed("detected")?,
+            listed("inner")?,
+            listed("directory-link")?,
+        ],
+        REQUIREMENT,
     );
     assert!(
         directory
@@ -1716,6 +1721,44 @@ fn a_program_walks_a_directory_through_the_librarys_directory_gate_without_follo
     Ok(())
 }
 
+fn refuses_an_entry_opened_as_another_kind(
+    directory: &Directory,
+    [file, inner, link]: [&Entry; 3],
+    requirement: &str,
+) {
+    let directory_link = directory.open_directory(link);
+    assert!(
+        matches!(
+            directory_link,
+            Err(OpenEntryError::NotADirectory {
+                kind: EntryKind::Link
+            })
+        ),
+        "{requirement}: a link to a directory was opened"
+    );
+    let file_as_a_directory = directory.open_directory(file);
+    assert!(
+        matches!(
+            file_as_a_directory,
+            Err(OpenEntryError::NotADirectory {
+                kind: EntryKind::File
+            })
+        ),
+        "{requirement}: a file was opened as a directory: {:?}",
+        file_as_a_directory.as_ref().err()
+    );
+    let directory_as_a_file = directory.open_file(inner);
+    assert!(
+        matches!(
+            directory_as_a_file,
+            Err(OpenEntryError::NotARegularFile {
+                kind: EntryKind::Directory
+            })
+        ),
+        "{requirement}: a directory was opened as a file: {directory_as_a_file:?}"
+    );
+}
+
 fn refuses_what_stands_in_for_a_listed_entry(requirement: &str) -> Checked<()> {
     let swapped = std::env::temp_dir().join(format!("debar-gate-swap-{}", std::process::id()));
     if swapped.exists() {
@@ -1728,6 +1771,8 @@ fn refuses_what_stands_in_for_a_listed_entry(requirement: &str) -> Checked<()> {
     }
     std::fs::create_dir(swapped.join("becomes-another-directory"))?;
     std::fs::create_dir(swapped.join("another-directory"))?;
+    std::fs::create_dir(swapped.join("directory-becomes-a-pipe"))?;
+    run(Command::new("mkfifo").arg(swapped.join("listed-pipe")))?;
     let directory = Directory::open(&swapped)?;
     let listed = directory.entries()?.collect::<Result<Vec<_>, _>>()?;
     let entry = |name: &str| {
@@ -1739,6 +1784,16 @@ fn refuses_what_stands_in_for_a_listed_entry(requirement: &str) -> Checked<()> {
     for name in files_swapped {
         assert_eq!(entry(name)?.kind(), EntryKind::File, "{requirement}");
     }
+    let listed_pipe = directory.open_file(entry("listed-pipe")?);
+    assert!(
+        matches!(
+            listed_pipe,
+            Err(OpenEntryError::NotARegularFile {
+                kind: EntryKind::Other
+            })
+        ),
+        "{requirement}: a pipe listed as one was opened as a file: {listed_pipe:?}"
+    );
 
     let replacement = swapped.join("replacement");
     run(Command::new("mkfifo").arg(&replacement))?;
@@ -1749,6 +1804,9 @@ fn refuses_what_stands_in_for_a_listed_entry(requirement: &str) -> Checked<()> {
     std::fs::rename(&replacement, swapped.join("becomes-a-device"))?;
     write_file(&replacement, OTHER)?;
     std::fs::rename(&replacement, swapped.join("becomes-another-file"))?;
+    run(Command::new("mkfifo").arg(&replacement))?;
+    std::fs::remove_dir(swapped.join("directory-becomes-a-pipe"))?;
+    std::fs::rename(&replacement, swapped.join("directory-becomes-a-pipe"))?;
     std::fs::remove_dir(swapped.join("becomes-another-directory"))?;
     std::fs::rename(
         swapped.join("another-directory"),
@@ -1762,11 +1820,14 @@ fn refuses_what_stands_in_for_a_listed_entry(requirement: &str) -> Checked<()> {
             "{requirement}: {name} was opened though it is not the entry listed: {refused:?}"
         );
     }
-    let refused = directory.open_directory(entry("becomes-another-directory")?);
-    assert!(
-        matches!(refused, Err(OpenEntryError::NotTheEntryListed)),
-        "{requirement}: a directory put in place of the one listed was opened"
-    );
+    for name in ["becomes-another-directory", "directory-becomes-a-pipe"] {
+        let refused = directory.open_directory(entry(name)?);
+        assert!(
+            matches!(refused, Err(OpenEntryError::NotTheEntryListed)),
+            "{requirement}: {name} was opened though it is not the directory listed: {:?}",
+            refused.as_ref().err()
+        );
+    }
     std::fs::remove_dir_all(&swapped)?;
     Ok(())
 }

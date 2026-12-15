@@ -157,3 +157,90 @@ fn a_listed_hidden_item_that_names_nothing_foreign_is_refused() {
 fn documentation_without_a_root_is_unreadable() {
     assert!(foreign_items(&json!({"index": {}, "paths": {}, "external_crates": {}})).is_err());
 }
+
+fn glob_re_export_of(module: u64) -> Value {
+    json!({"crate_id": 0, "name": null, "visibility": "public", "attrs": [],
+           "inner": {"use": {"source": "api", "name": "api", "id": module, "is_glob": true}}})
+}
+
+fn private_module(name: &str, items: &[u64]) -> Value {
+    json!({"crate_id": 0, "name": name, "visibility": "crate", "attrs": [],
+           "inner": {"module": {"is_crate": false, "items": items, "is_stripped": true}}})
+}
+
+fn opaque_wrapper(name: &str) -> Value {
+    json!({"crate_id": 0, "name": name, "visibility": "public", "attrs": [],
+           "inner": {"struct": {"kind": {"tuple": [null]}, "generics": {"params": [], "where_predicates": []}, "impls": []}}})
+}
+
+fn public_trait(name: &str, implementations: &[u64]) -> Value {
+    json!({"crate_id": 0, "name": name, "visibility": "public", "attrs": [],
+           "inner": {"trait": {"is_auto": false, "is_unsafe": false, "items": [], "bounds": [],
+                               "generics": {"params": [], "where_predicates": []},
+                               "implementations": implementations}}})
+}
+
+fn implementation_of(trait_id: u64, implementor: u64) -> Value {
+    json!({"crate_id": 0, "name": null, "visibility": "default", "attrs": [],
+           "inner": {"impl": {"is_unsafe": false, "generics": {"params": [], "where_predicates": []},
+                              "provided_trait_methods": [], "trait": {"path": "Marked", "id": trait_id, "args": null},
+                              "for": {"resolved_path": {"path": "T", "id": implementor, "args": null}},
+                              "items": [], "is_negative": false, "is_synthetic": false, "blanket_impl": null}}})
+}
+
+#[test]
+fn a_public_glob_re_export_of_a_private_module_is_followed_to_its_public_items() {
+    let found = foreign_items(&documentation(
+        &[1, 4],
+        &[
+            (1, glob_re_export_of(2)),
+            (2, private_module("api", &[3])),
+            (3, function_taking("through_glob", SCAN_REPORT, &json!([]))),
+            (4, opaque_wrapper("Wrapper")),
+        ],
+    ))
+    .unwrap();
+
+    assert_eq!(
+        found
+            .iter()
+            .map(|item| item.foreign.as_str())
+            .collect::<Vec<_>>(),
+        vec!["debar_scan::ScanReport"]
+    );
+}
+
+#[test]
+fn a_private_module_reached_only_as_a_child_is_not_in_the_interface() {
+    let found = foreign_items(&documentation(
+        &[2],
+        &[
+            (2, private_module("api", &[3])),
+            (3, function_taking("unreachable", SCAN_REPORT, &json!([]))),
+        ],
+    ))
+    .unwrap();
+
+    assert_eq!(found, Vec::new());
+}
+
+#[test]
+fn a_public_trait_implemented_for_a_foreign_type_is_found_and_for_a_standard_one_is_not() {
+    let found = foreign_items(&documentation(
+        &[1],
+        &[
+            (1, public_trait("Marked", &[2, 3])),
+            (2, implementation_of(1, SCAN_REPORT)),
+            (3, implementation_of(1, STRING)),
+        ],
+    ))
+    .unwrap();
+
+    assert_eq!(
+        found
+            .iter()
+            .map(|item| item.foreign.as_str())
+            .collect::<Vec<_>>(),
+        vec!["debar_scan::ScanReport"]
+    );
+}
