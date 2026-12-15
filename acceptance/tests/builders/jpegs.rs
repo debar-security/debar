@@ -874,10 +874,6 @@ pub const JPEG_REFERENCE: [(&str, &str, Expected); 40] = [
     ),
 ];
 
-pub fn jpeg_fixture(name: &str) -> Vec<u8> {
-    jpeg_fixtures()[name].clone()
-}
-
 pub fn jpeg_expected_fingerprints() -> Vec<String> {
     JPEG_REFERENCE
         .iter()
@@ -949,4 +945,9 @@ pub fn jpeg_of_restarted_scans(scans: usize, restarts_in_a_scan: usize) -> Vec<u
     }
     out.extend_from_slice(&[0xff, EOI]);
     out
+}
+
+pub fn with_a_progressive_mark_only_the_header_walk_reads(jpeg: &[u8]) -> Vec<u8> {
+    let short_application_segment = [0xff, 0xe0, 0x00, 0x06, b'J', b'F', b'I', b'F', 0xff, 0xc2];
+    [&jpeg[..2], &short_application_segment[..], &jpeg[2..]].concat()
 }

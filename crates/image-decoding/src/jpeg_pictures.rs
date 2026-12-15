@@ -28,7 +28,6 @@ const MOST_PROGRESSIVE_SCANS_DECODED: u64 = 101;
 const MOST_BLOCK_ROWS_IN_A_UNIT: u64 = 4;
 const MOST_BLOCKS_OF_A_COMPONENT_IN_A_UNIT: u64 = 16;
 const MOST_BLOCKS_DECODED_FROM_A_BYTE: u64 = 4;
-const PROGRESSIVE_FRAME: u8 = 0xc2;
 const PRECISION_READ: u8 = 8;
 const SEGMENT_HEAD_LENGTH: usize = 4;
 
@@ -154,31 +153,37 @@ impl Header {
 
     fn blocks_scanned(&self, scans: &ScansDeclared) -> u64 {
         let finishing = self.blocks().saturating_mul(FINISHING_PASSES);
-        let unit_rows = self.blocks_in_a_unit_row().saturating_mul(scans.scan_marks);
-        let scanned = if scans.progressive {
-            self.blocks()
-                .saturating_mul(scans.scan_marks.min(MOST_PROGRESSIVE_SCANS_DECODED))
-                .saturating_add(unit_rows)
-        } else {
-            let whole_passes = self.blocks().saturating_mul(scans.scan_marks);
-            let blocks_in_a_unit = self
-                .components
-                .saturating_mul(MOST_BLOCKS_OF_A_COMPONENT_IN_A_UNIT);
-            let restarted = scans
-                .restart_marks
-                .saturating_add(scans.scan_marks)
-                .saturating_mul(scans.longest_restart_interval)
-                .saturating_mul(blocks_in_a_unit);
-            let decoded_from_bytes = scans
-                .object_length
-                .saturating_mul(MOST_BLOCKS_DECODED_FROM_A_BYTE);
-            whole_passes.min(
-                restarted
-                    .saturating_add(unit_rows)
-                    .saturating_add(decoded_from_bytes),
-            )
-        };
+        let scanned = self
+            .blocks_scanned_as_progressive(scans)
+            .max(self.blocks_scanned_as_sequential(scans));
         finishing.saturating_add(scanned)
+    }
+
+    fn blocks_scanned_as_progressive(&self, scans: &ScansDeclared) -> u64 {
+        self.blocks()
+            .saturating_mul(scans.scan_marks.min(MOST_PROGRESSIVE_SCANS_DECODED))
+            .saturating_add(self.blocks_in_a_unit_row().saturating_mul(scans.scan_marks))
+    }
+
+    fn blocks_scanned_as_sequential(&self, scans: &ScansDeclared) -> u64 {
+        let whole_passes = self.blocks().saturating_mul(scans.scan_marks);
+        let blocks_in_a_unit = self
+            .components
+            .saturating_mul(MOST_BLOCKS_OF_A_COMPONENT_IN_A_UNIT);
+        let restarted = scans
+            .restart_marks
+            .saturating_add(scans.scan_marks)
+            .saturating_mul(scans.longest_restart_interval)
+            .saturating_mul(blocks_in_a_unit);
+        let unit_rows = self.blocks_in_a_unit_row().saturating_mul(scans.scan_marks);
+        let decoded_from_bytes = scans
+            .object_length
+            .saturating_mul(MOST_BLOCKS_DECODED_FROM_A_BYTE);
+        whole_passes.min(
+            restarted
+                .saturating_add(unit_rows)
+                .saturating_add(decoded_from_bytes),
+        )
     }
 
     fn work(&self, object: &[u8], plan: &ShrinkingPlan) -> PictureWork {
@@ -219,7 +224,6 @@ fn output_for(input: ColorSpace) -> (ColorSpace, PixelLayout) {
 }
 
 struct ScansDeclared {
-    progressive: bool,
     scan_marks: u64,
     restart_marks: u64,
     longest_restart_interval: u64,
@@ -250,7 +254,6 @@ impl ScansDeclared {
             .max()
             .map_or(0, u64::from);
         Self {
-            progressive: first_frame_declared(object).is_some_and(|frame| frame.is_progressive()),
             scan_marks,
             restart_marks,
             longest_restart_interval,
@@ -281,10 +284,6 @@ impl DeclaredFrame {
             FrameMarker::NotRead => true,
             FrameMarker::EndOfHeaders | FrameMarker::WithoutLength | FrameMarker::Segment => false,
         }
-    }
-
-    const fn is_progressive(&self) -> bool {
-        self.marker == PROGRESSIVE_FRAME
     }
 }
 

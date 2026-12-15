@@ -24,8 +24,9 @@ use acceptance::{
 };
 use jpegs::{
     Expected, JPEG_REFERENCE, STUDY_JPEG, STUDY_JPEG_FINGERPRINT, jpeg_declaring_a_large_picture,
-    jpeg_expected_fingerprints, jpeg_fixture, jpeg_fixtures, jpeg_of_empty_scans,
-    jpeg_of_progressive_scans, jpeg_of_restarted_scans, jpeg_restarting_after_every_block,
+    jpeg_expected_fingerprints, jpeg_fixtures, jpeg_of_empty_scans, jpeg_of_progressive_scans,
+    jpeg_of_restarted_scans, jpeg_restarting_after_every_block,
+    with_a_progressive_mark_only_the_header_walk_reads,
 };
 use pictures::{
     REFERENCE, Rows, STUDY_GIF, STUDY_GIF_FINGERPRINT, STUDY_PNG, STUDY_PNG_FINGERPRINT, bmp_marks,
@@ -138,6 +139,7 @@ fn tall_grey_png(interlaced: bool) -> Vec<u8> {
 #[test]
 fn a_pictures_fingerprint_is_matched_by_the_signatures_that_test_it() {
     const REQUIREMENT: &str = "A Picture's Fingerprint Is Matched By The Signatures That Test It";
+    let jpegs = jpeg_fixtures();
     let (directory, compiled) = databases("picture-fingerprint-matched");
     let detected = |file: &[u8]| detected_in(&directory, &compiled.image, file);
     let study_png = study_fixture(STUDY_PNG);
@@ -151,7 +153,7 @@ fn a_pictures_fingerprint_is_matched_by_the_signatures_that_test_it() {
         [signature_for(STUDY_GIF_FINGERPRINT)],
         "{REQUIREMENT}"
     );
-    let study_jpeg = jpeg_fixture(STUDY_JPEG);
+    let study_jpeg = jpegs[STUDY_JPEG].clone();
     assert_eq!(
         detected(&study_jpeg),
         [signature_for(STUDY_JPEG_FINGERPRINT)],
@@ -276,6 +278,7 @@ fn a_picture_is_fingerprinted_from_its_first_frame_whatever_follows_it() {
 #[test]
 fn a_pictures_fingerprint_is_the_same_on_every_platform() {
     const REQUIREMENT: &str = "A Picture's Fingerprint Is The Same On Every Platform";
+    let jpegs = jpeg_fixtures();
     let (directory, compiled) = databases("picture-fingerprint-platform");
     let architecture = std::env::consts::ARCH;
     for (name, fingerprint) in [
@@ -291,7 +294,7 @@ fn a_pictures_fingerprint_is_the_same_on_every_platform() {
     for (name, _, expected) in JPEG_REFERENCE {
         if let Expected::Fingerprint(fingerprint) = expected {
             assert_eq!(
-                detected_in(&directory, &compiled.image, &jpeg_fixture(name)),
+                detected_in(&directory, &compiled.image, &jpegs[name].clone()),
                 [signature_for(&format!("{fingerprint:016x}"))],
                 "{REQUIREMENT}: {name} on {architecture}"
             );
@@ -316,6 +319,7 @@ fn a_picture_is_fingerprinted_only_when_its_bytes_are_a_format_it_is_typed_as() 
 #[test]
 fn a_damaged_picture_gives_the_fingerprint_of_what_decodes_or_none() {
     const REQUIREMENT: &str = "A Damaged Picture Gives The Fingerprint Of What Decodes, Or None";
+    let jpegs = jpeg_fixtures();
     let (directory, compiled) = databases("picture-fingerprint-damaged");
     for name in [
         "png-truncated-idat-96x64.png",
@@ -353,7 +357,7 @@ fn a_damaged_picture_gives_the_fingerprint_of_what_decodes_or_none() {
         ("jpeg-luma-upsampled-h2v2-96x64.jpg", None),
         ("jpeg-progressive-luma-upsampled-h2v2-96x64.jpg", None),
     ] {
-        let picture = jpeg_fixture(name);
+        let picture = jpegs[name].clone();
         let found = detected_in(&directory, &compiled.image, &picture);
         let Some(fingerprint) = expected else {
             assert_eq!(found, Vec::<String>::new(), "{REQUIREMENT}: {name}");
@@ -371,7 +375,7 @@ fn a_damaged_picture_gives_the_fingerprint_of_what_decodes_or_none() {
     let archive = zip_archive(&[
         Member::stored(
             "panics-the-decoder.jpg",
-            &jpeg_fixture(JPEG_THAT_PANICS_THE_DECODER),
+            &jpegs[JPEG_THAT_PANICS_THE_DECODER].clone(),
         ),
         Member::stored("body.txt", BODY),
     ]);
@@ -409,6 +413,7 @@ fn a_damaged_picture_gives_the_fingerprint_of_what_decodes_or_none() {
 fn a_picture_debar_does_not_fingerprint_leaves_its_file_not_wholly_scanned() {
     const REQUIREMENT: &str =
         "A Picture Debar Does Not Fingerprint Leaves Its File Not Wholly Scanned";
+    let jpegs = jpeg_fixtures();
     let (directory, compiled) = databases("picture-fingerprint-incomplete");
     for (name, file, cause) in [
         (
@@ -428,22 +433,22 @@ fn a_picture_debar_does_not_fingerprint_leaves_its_file_not_wholly_scanned() {
         ),
         (
             "jpeg without a frame",
-            jpeg_fixture("jpeg-no-frame.jpg"),
+            jpegs["jpeg-no-frame.jpg"].clone(),
             "damage",
         ),
         (
             "12-bit jpeg",
-            jpeg_fixture("jpeg-12bit-96x64.jpg"),
+            jpegs["jpeg-12bit-96x64.jpg"].clone(),
             "unsupported",
         ),
         (
             "arithmetic-coded jpeg",
-            jpeg_fixture("jpeg-arithmetic-96x64.jpg"),
+            jpegs["jpeg-arithmetic-96x64.jpg"].clone(),
             "unsupported",
         ),
         (
             "lossless jpeg",
-            jpeg_fixture("jpeg-lossless-96x64.jpg"),
+            jpegs["jpeg-lossless-96x64.jpg"].clone(),
             "unsupported",
         ),
         ("tiff", tiff_marks(), "not-built"),
@@ -499,6 +504,25 @@ fn a_picture_debar_does_not_fingerprint_leaves_its_file_not_wholly_scanned() {
             "{REQUIREMENT}: {name}: {record}"
         );
     }
+    a_jpeg_charged_past_the_scan_time_names_it(&directory, &compiled.image, REQUIREMENT);
+}
+
+fn a_jpeg_charged_past_the_scan_time_names_it(directory: &Path, image: &Path, requirement: &str) {
+    let picture = jpeg_of_restarted_scans(1_000, 1);
+    let within = native(image, directory, &picture, &[]);
+    assert_eq!(
+        not_scanned(&within),
+        Vec::<Value>::new(),
+        "{requirement}: {within}"
+    );
+    let cut = native(image, directory, &picture, &["--limits.scan-time=100ms"]);
+    assert_eq!(cut["verdict"], "incomplete", "{requirement}: {cut}");
+    assert!(
+        not_scanned(&cut).iter().any(|finding| {
+            finding["limit"] == "scan-time" && finding["setting"] == "limits.scan-time"
+        }),
+        "{requirement}: a JPEG charged past the scan time names it: {cut}"
+    );
 }
 
 #[test]
@@ -628,6 +652,7 @@ fn units_to_measure_scan(image: &Path, input: &Path) -> u64 {
 #[test]
 fn decoding_a_picture_never_costs_more_than_it_is_charged() {
     const REQUIREMENT: &str = "Decoding A Picture Never Costs More Than It Is Charged";
+    let jpegs = jpeg_fixtures();
     let (directory, fingerprinting) = databases("picture-fingerprint-cost");
     let (_, not_fingerprinting) = databases_with("picture-fingerprint-cost-unloaded", None);
     let mut overspent = Vec::new();
@@ -644,7 +669,7 @@ fn decoding_a_picture_never_costs_more_than_it_is_charged() {
         ),
         ("png after empty chunks", png_after_empty_chunks(100_000)),
         ("png after text chunks", png_after_text_chunks(100_000)),
-        ("study jpeg", jpeg_fixture(STUDY_JPEG)),
+        ("study jpeg", jpegs[STUDY_JPEG].clone()),
         (
             "jpeg declaring a large picture",
             jpeg_declaring_a_large_picture(),
@@ -665,6 +690,10 @@ fn decoding_a_picture_never_costs_more_than_it_is_charged() {
         (
             "jpeg restarting after every block",
             jpeg_restarting_after_every_block(),
+        ),
+        (
+            "jpeg of restarted scans behind a progressive mark the decoder skips",
+            with_a_progressive_mark_only_the_header_walk_reads(&jpeg_of_restarted_scans(1_000, 1)),
         ),
     ] {
         let input = directory.join("cost-input");

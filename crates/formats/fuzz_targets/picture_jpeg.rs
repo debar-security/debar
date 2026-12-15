@@ -36,7 +36,7 @@ fn fuzzed(input: &[u8]) {
     let _ = fingerprint_picture(&object, PictureFormat::Jpeg, Some(PICTURE_MEMORY));
     assert!(
         work.spent() <= WORK_ALLOWED.saturating_add(1),
-        "the picture was decoded past the work it was allowed"
+        "the meter's total spent passed the work allowed: this checks the meter's total, not that a refused payment kept the decoder from running"
     );
     ALLOCATOR.set_limit(usize::MAX).unwrap_or_default();
 }
