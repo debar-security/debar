@@ -53,6 +53,7 @@ pub struct Releases {
     decoded_bytes_lost: bool,
     next_release_misplaced_by_growth: bool,
     waiting: Vec<WaitingFilter>,
+    unchanged_by_a_release_before: Option<u64>,
 }
 
 pub struct EntryOutput<'s> {
@@ -72,6 +73,7 @@ impl Releases {
             decoded_bytes_lost: false,
             next_release_misplaced_by_growth: false,
             waiting: Vec::new(),
+            unchanged_by_a_release_before: None,
         }
     }
 
@@ -82,6 +84,7 @@ impl Releases {
         self.decoded_bytes_lost = false;
         self.next_release_misplaced_by_growth = false;
         self.waiting.clear();
+        self.unchanged_by_a_release_before = None;
     }
 
     pub fn unreleased(&self, at: StreamPoint) -> u64 {
@@ -112,6 +115,7 @@ impl Releases {
         }
         self.released = decoded.saturating_sub(unreleased);
         self.border = decoded.saturating_add(border_ahead);
+        self.unchanged_by_a_release_before = None;
     }
 
     const fn in_the_stage(&self, at: StreamPoint) -> StreamPoint {
@@ -139,10 +143,17 @@ impl Releases {
             self.decoded_bytes_lost = true;
         }
         self.waiting.clear();
+        self.unchanged_by_a_release_before = None;
     }
 
     pub fn due(&self, window: &RarWindow, at: StreamPoint) -> bool {
         let at = self.in_the_stage(at);
+        if self
+            .unchanged_by_a_release_before
+            .is_some_and(|unchanged_before| at.decoded < unchanged_before)
+        {
+            return false;
+        }
         let border_ahead = self.border.wrapping_sub(at.decoded) & window.mask();
         (1..=WRITTEN_AT_THE_LATEST_WITHIN).contains(&border_ahead)
     }
@@ -171,6 +182,7 @@ impl Releases {
             passed_over_until_its_position_is_reached: unreleased_in_the_window != 0
                 && start >= window.size().saturating_sub(unreleased_in_the_window),
         });
+        self.unchanged_by_a_release_before = None;
         Ok(())
     }
 
@@ -187,15 +199,17 @@ impl Releases {
             self.decoded_bytes_lost = true;
         }
         self.pass_over_overwritten_bytes(window, at);
+        self.unchanged_by_a_release_before = None;
         let span_start = self.released;
         let mut waiting = std::mem::take(&mut self.waiting);
         let mut failed = None;
-        let mut held = false;
+        let mut kept_before_the_hold = 0usize;
+        let mut holding = None;
         waiting.retain_mut(|filter| {
             if failed.is_some() {
                 return true;
             }
-            if held {
+            if holding.is_some() {
                 filter.passed_over_until_its_position_is_reached = false;
                 return true;
             }
@@ -203,13 +217,17 @@ impl Releases {
                 if first_at_or_after(window, span_start, filter.aimed_at) <= at.decoded {
                     filter.passed_over_until_its_position_is_reached = false;
                 }
+                kept_before_the_hold = kept_before_the_hold.saturating_add(1);
                 return true;
             }
             match self.place(filter, window, at, output) {
                 Ok(Placed::Released) => false,
-                Ok(Placed::Waiting) => true,
+                Ok(Placed::Waiting) => {
+                    kept_before_the_hold = kept_before_the_hold.saturating_add(1);
+                    true
+                }
                 Ok(Placed::HoldingTheRelease) => {
-                    held = true;
+                    holding = Some(kept_before_the_hold);
                     true
                 }
                 Err(error) => {
@@ -222,15 +240,45 @@ impl Releases {
         if let Some(error) = failed {
             return Err(error);
         }
-        if !held {
+        if holding.is_none() {
             output.plain(window, at, self.released, at.decoded)?;
             self.released = at.decoded;
         }
+        let one_window_past_the_released = self.released.saturating_add(window.size());
         self.border = at
             .decoded
             .saturating_add(window.write_span())
-            .min(self.released.saturating_add(window.size()));
+            .min(one_window_past_the_released);
+        if let Some(holding) = holding
+            && self.border == one_window_past_the_released
+        {
+            self.unchanged_by_a_release_before = self.unchanged_while_held_by(window, holding);
+        }
         Ok(())
+    }
+
+    fn unchanged_while_held_by(&self, window: &RarWindow, holding: usize) -> Option<u64> {
+        let held_block = self.waiting.get(holding)?;
+        let completed_or_overwritten = self
+            .released
+            .saturating_add(held_block.length.min(window.size()));
+        self.waiting
+            .get(..holding)?
+            .iter()
+            .filter_map(|filter| self.first_change_by(window, filter))
+            .chain(std::iter::once(completed_or_overwritten))
+            .min()
+    }
+
+    fn first_change_by(&self, window: &RarWindow, filter: &WaitingFilter) -> Option<u64> {
+        let start = first_at_or_after(window, self.released, filter.aimed_at);
+        if filter.passed_over_until_its_position_is_reached {
+            return Some(start);
+        }
+        if filter.length == 0 && start == self.released {
+            return None;
+        }
+        Some(start.saturating_add(1))
     }
 
     fn pass_over_overwritten_bytes(&mut self, window: &RarWindow, at: StreamPoint) {

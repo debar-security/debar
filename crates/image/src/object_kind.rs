@@ -90,10 +90,11 @@ pub enum ObjectKind {
     Other,
     Ignored,
     Rar5SelfExtracting,
+    Rar14SelfExtracting,
 }
 
 impl ObjectKind {
-    pub const ALL: [Self; 90] = [
+    pub const ALL: [Self; 91] = [
         Self::Untyped,
         Self::Text,
         Self::TextUtf8,
@@ -184,6 +185,7 @@ impl ObjectKind {
         Self::Other,
         Self::Ignored,
         Self::Rar5SelfExtracting,
+        Self::Rar14SelfExtracting,
     ];
 
     #[must_use]

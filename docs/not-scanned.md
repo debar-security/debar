@@ -54,8 +54,8 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 ## RAR 5 files whose window does not fit memory.decoder
 
-- **What**: A RAR 5 compressed file whose window, its declared dictionary held to at least 256 KiB and at most 1 GiB, is larger than what remains of `memory.decoder` (64 MiB by default), and the solid files after it up to the next compressed file that is not solid. A stored file between them is scanned, and does not end that run: a stored file never reaches the decoder, so it cannot restore the state the solid files after it depend on.
-- **What Debar does instead**: The file is tested against container signatures and not scanned, and the scan names the `memory.decoder` limit and is not wholly scanned (`specs/rar-archives.lazyspec.md`, "A RAR 5 Archive's Compressed Files Are Decoded And Scanned As Objects Of Their Own").
+- **What**: A RAR 5 compressed file whose window, its declared dictionary held to at least 256 KiB and at most 1 GiB, is larger than what remains of `memory.decoder` (64 MiB by default), and the solid files after it up to the next compressed file that is not solid. A stored file between them is scanned, and does not end that run: a stored file never reaches the decoder, so it cannot restore the state the solid files after it depend on. A compressed archive comment whose window, its declared size held to at least 256 KiB, does not fit is not scanned either; the entries after it are.
+- **What Debar does instead**: The file is tested against container signatures and not scanned, the comment is not scanned, and the scan names the `memory.decoder` limit and is not wholly scanned (`specs/rar-archives.lazyspec.md`, "A RAR 5 Archive's Compressed Files Are Decoded And Scanned As Objects Of Their Own").
 - **Why**: A window is held whole, so that every back-reference reads what the scanner whose signatures Debar supports reads; one larger than the setting allows would exceed the memory a scan is promised, so it fails loudly instead. The default fits the default dictionaries of the RAR 5 writers (4 MiB, and 32 MiB in the later ones). An archive made with a larger dictionary needs `memory.decoder` raised to at least its window, its declared dictionary held to at least 256 KiB and at most 1 GiB; then it is decoded. A solid file whose window is larger than the one held holds both while the window grows, so its archive needs the two together: 12 MiB to grow from 4 MiB to 8 MiB. A smaller window declared between them does not shrink the one held, so solid files declaring 8 MiB, then 4 MiB, then 16 MiB need 24 MiB.
 - **Status**: Not planned. The owner kept the 64 MiB default on 2026-12-10; a setting decides it.
 
@@ -105,7 +105,7 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 ## RAR comments the reference scanner drops
 
-- **What**: A RAR archive comment whose data fails its checksum, one in an archive whose headers up to and including its first file header fail theirs, and one its own header refuses, such as a RAR 5 comment of a method above 5.
+- **What**: A RAR archive comment whose data fails its checksum, one in an archive whose headers up to and including its first file header fail theirs, and one its own header refuses, such as a RAR 5 comment of a method above 5: a RAR 5 comment is decoded only for methods up to 5, though a file of method 6 or 7 is decoded.
 - **What Debar does instead**: The comment is not scanned, as the reference scanner does not scan it, whatever the settings, and the scan names `damaged-structure` among the limits reached, so it is not wholly scanned (`specs/extra-content.lazyspec.md`, "Extra Content No Comparison Has Proved Is Never Reported By A Scan"). Only a comparison report asked for it with `--unproved-extra-content` scans it.
 - **Why**: No independent extractor shows such a comment to be in the file, so no comparison can prove a detection in it beyond the reference's (Constitution §1).
 - **Status**: Not scanned until such a proof exists.
@@ -133,10 +133,10 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 ## RAR 1.4 self-extracting archives
 
-- **What**: A RAR 1.4 archive inside an executable, the form a RAR 1.4 self-extractor takes.
-- **What Debar does instead**: The executable is matched as its own bytes; the archive in it is not found, as the reference scanner does not find it either. Nothing is named, so the verdict is clean and the scan reads as wholly scanned. A RAR 1.4 archive found inside a file typed RAR, behind `Rar!`, is walked and scanned as the reference walks it (`specs/rar-archives.lazyspec.md`, "A RAR 1.3 Or 1.4 Archive's Files And Comment Are Scanned As The Reference Reads Them").
-- **Why**: A defect: content Debar does not scan passes silently. [#326](https://github.com/debar-security/debar/issues/326) tracks finding the archive and naming it.
-- **Status**: Not yet. [#326](https://github.com/debar-security/debar/issues/326).
+- **What**: A RAR 1.4 archive inside an executable marked `RSFX` at offset 28, the form a RAR 1.4 self-extractor takes.
+- **What Debar does instead**: The executable is matched as its own bytes, and its archive is found, from the first `RE~^` after that mark to the executable's end, though the reference scanner does not find it. A scan does not scan the archive, names `not-built` among the limits reached and is not wholly scanned; `debar comparison-report --unproved-extra-content` scans it as extra content (`specs/rar-archives.lazyspec.md`, "A RAR Archive Inside Another File Is Scanned From Its Marker"; `specs/extra-content.lazyspec.md`, "Extra Content No Comparison Has Proved Is Never Reported By A Scan"). A RAR 1.4 archive inside a file typed RAR, behind `Rar!`, is walked and scanned as the reference walks it (`specs/rar-archives.lazyspec.md`, "A RAR 1.3 Or 1.4 Archive's Files And Comment Are Scanned As The Reference Reads Them").
+- **Why**: A detection beyond the reference's must be one a comparison proves, and no extractor independent of Debar opens a RAR 1.4 archive: 7-Zip, the comparison harness's, does not.
+- **Status**: Not yet; scanned once an independent extractor that opens RAR 1.4 lets the comparison harness prove it.
 
 ## CAB folders compressed with Quantum
 

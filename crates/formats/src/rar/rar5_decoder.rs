@@ -47,8 +47,7 @@ pub struct Rar5Decoder {
     decoded_in_the_stream: u64,
     releases: Releases,
     read_otherwise_than_declared: bool,
-    tables: Tables,
-    tables_read: bool,
+    tables: Option<Box<Tables>>,
     distances: Rar5Distances,
     old_distances: [u64; OLD_DISTANCES],
     last_length: u32,
@@ -60,19 +59,18 @@ enum Step {
 }
 
 impl Rar5Decoder {
-    pub fn new(window: RarWindow, packed: &Object<'_>) -> Result<Self, ModuleError> {
-        Ok(Self {
+    pub const fn new(window: RarWindow) -> Self {
+        Self {
             window,
             position: 0,
             decoded_in_the_stream: 0,
             releases: Releases::new(),
             read_otherwise_than_declared: false,
-            tables: Tables::empty(Rar5Distances::Base, packed)?,
-            tables_read: false,
+            tables: None,
             distances: Rar5Distances::Base,
             old_distances: [0; OLD_DISTANCES],
             last_length: 0,
-        })
+        }
     }
 
     pub fn window(&self) -> &RarWindow {
@@ -109,14 +107,26 @@ impl Rar5Decoder {
         solid: bool,
         output: &mut EntryOutput<'_>,
     ) -> Result<EntryEnd, ModuleError> {
-        self.start(solid, packed)?;
+        self.start(solid);
+        let mut tables_in_force = self.tables.take();
+        let end = self.decoded_with(&mut tables_in_force, packed, output);
+        self.tables = tables_in_force;
+        end
+    }
+
+    fn decoded_with(
+        &mut self,
+        tables_in_force: &mut Option<Box<Tables>>,
+        packed: &Object<'_>,
+        output: &mut EntryOutput<'_>,
+    ) -> Result<EntryEnd, ModuleError> {
         let mut bits = PackedBits::new(packed.clone());
-        let Some(mut header) = self.block(&mut bits, packed)? else {
+        let Some(mut header) = self.block(&mut bits, tables_in_force, packed)? else {
             return Ok(EntryEnd::Damaged);
         };
-        if !self.tables_read {
+        let Some(mut in_force) = tables_in_force.as_deref() else {
             return Ok(EntryEnd::Damaged);
-        }
+        };
         let end = loop {
             self.position &= self.window.mask();
             if bits.consumed() >= header.end {
@@ -129,10 +139,14 @@ impl Rar5Decoder {
                     }
                     break EntryEnd::Whole;
                 }
-                let Some(next) = self.block(&mut bits, packed)? else {
+                let Some(next) = self.block(&mut bits, tables_in_force, packed)? else {
+                    return Ok(EntryEnd::Damaged);
+                };
+                let Some(read) = tables_in_force.as_deref() else {
                     return Ok(EntryEnd::Damaged);
                 };
                 header = next;
+                in_force = read;
                 continue;
             }
             if bits.beyond_the_data() {
@@ -148,7 +162,7 @@ impl Rar5Decoder {
                     return Ok(EntryEnd::Whole);
                 }
             }
-            if let Step::InputEnded = self.symbol(&mut bits, packed, output)? {
+            if let Step::InputEnded = self.symbol(&mut bits, in_force, packed, output)? {
                 break EntryEnd::DataEnded;
             }
         };
@@ -178,24 +192,23 @@ impl Rar5Decoder {
         }
     }
 
-    fn start(&mut self, solid: bool, packed: &Object<'_>) -> Result<(), ModuleError> {
+    fn start(&mut self, solid: bool) {
         self.read_otherwise_than_declared = false;
         if !solid {
             self.old_distances = [0; OLD_DISTANCES];
             self.last_length = 0;
-            self.tables = Tables::empty(self.distances, packed)?;
-            self.tables_read = false;
+            self.tables = None;
             self.position = 0;
             self.decoded_in_the_stream = 0;
             self.releases.start_a_stream(&self.window);
         }
         self.releases.start_an_entry();
-        Ok(())
     }
 
     fn block(
-        &mut self,
+        &self,
         bits: &mut PackedBits<'_>,
+        tables_in_force: &mut Option<Box<Tables>>,
         packed: &Object<'_>,
     ) -> Result<Option<BlockHeader>, ModuleError> {
         packed
@@ -209,12 +222,13 @@ impl Rar5Decoder {
         }
         match tables(bits, self.distances, packed)? {
             TablesRead::Read(read) => {
-                self.tables = *read;
-                self.tables_read = true;
+                *tables_in_force = Some(read);
                 Ok(Some(header))
             }
             TablesRead::ReadPastTheData => {
-                self.tables_read = true;
+                if tables_in_force.is_none() {
+                    *tables_in_force = Some(Box::new(Tables::zeroed(self.distances, packed)?));
+                }
                 Ok(None)
             }
             TablesRead::Refused => Ok(None),
@@ -224,10 +238,11 @@ impl Rar5Decoder {
     fn symbol(
         &mut self,
         bits: &mut PackedBits<'_>,
+        tables: &Tables,
         packed: &Object<'_>,
         output: &mut EntryOutput<'_>,
     ) -> Result<Step, ModuleError> {
-        let symbol = decoded(bits, &self.tables.main)?;
+        let symbol = decoded(bits, &tables.main)?;
         if symbol < LITERALS {
             packed.charge_decoded(1)?;
             self.put(u8::try_from(symbol).unwrap_or(0));
@@ -248,14 +263,14 @@ impl Rar5Decoder {
                 if let Some(moved) = self.old_distances.get_mut(..=index) {
                     moved.rotate_right(1);
                 }
-                let slot = decoded(bits, &self.tables.length)?;
+                let slot = decoded(bits, &tables.length)?;
                 let length = length_of(bits, slot)?;
                 self.last_length = length;
                 (length, distance)
             }
             slot => {
                 let mut length = length_of(bits, slot.saturating_sub(FIRST_LENGTH_SYMBOL))?;
-                let distance = distance_of(bits, &self.tables, self.distances)?;
+                let distance = distance_of(bits, tables, self.distances)?;
                 for longer_from in LONGER_FROM_DISTANCES {
                     if distance > longer_from {
                         length = length.saturating_add(1);

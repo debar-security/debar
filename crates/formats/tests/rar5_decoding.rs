@@ -695,6 +695,202 @@ fn a_window_larger_than_the_decoder_history_allows_is_not_decoded_and_names_the_
     assert_eq!(decoded.parts, [contents]);
 }
 
+const MAIN_CODE_LENGTHS: usize = 306;
+
+fn work_spent_walking(archive: Vec<u8>) -> u64 {
+    let work = WorkMeter::unlimited();
+    walked_with_work(archive, &work).unwrap();
+    work.spent()
+}
+
+fn work_of_the_main_code_table() -> u64 {
+    let one_table = WorkMeter::unlimited();
+    one_table.charge_setup(debar_matching::SetupWork::CanonicalCodeTable {
+        lengths: MAIN_CODE_LENGTHS,
+    });
+    one_table.spent()
+}
+
+#[test]
+fn a_fresh_file_pays_for_no_code_table_its_stream_does_not_read() {
+    let contents = b"no tables of its own".to_vec();
+    let without_tables = || {
+        Entry::file("bare.bin", &contents)
+            .packed_as(compressed_blocks(&[
+                Block::of(literals(&contents)).reusing_the_tables()
+            ]))
+    };
+    let alone = one_file(without_tables());
+    let walked_alone = walked(alone.clone());
+    assert!(walked_alone.reached.contains(&Limit::DamagedStructure));
+    assert!(
+        work_spent_walking(alone) < work_of_the_main_code_table(),
+        "a file whose stream reads no tables builds none"
+    );
+    let first = Entry::file("first.txt", &contents).packed_as(compressed(&contents));
+    let one = work_spent_walking(Archive::new(Format::Rar5, std::slice::from_ref(&first)).bytes());
+    let two = work_spent_walking(Archive::new(Format::Rar5, &[first, without_tables()]).bytes());
+    assert!(
+        two - one < work_of_the_main_code_table(),
+        "{one} then {two}: a fresh file after another builds no tables it does not read"
+    );
+}
+
+#[test]
+fn a_solid_file_without_tables_decodes_with_the_tables_before_it_and_pays_for_none() {
+    let first = b"0123456789".to_vec();
+    let entry = || Entry::file("first.bin", &first).packed_as(compressed(&first));
+    let continued = Entry::file("after.bin", &first)
+        .packed_as(compressed_blocks(&[Block::of(vec![Token::Match {
+            length: 10,
+            distance: 10,
+        }])
+        .reusing_the_tables()]))
+        .solid();
+    let archive = Archive::new(Format::Rar5, &[entry(), continued]).bytes();
+    let walked = walked(archive.clone());
+    assert_eq!(walked.parts, [first.clone(), first.clone()]);
+    assert!(walked.reached.is_empty(), "{:?}", walked.reached);
+    let one = work_spent_walking(Archive::new(Format::Rar5, &[entry()]).bytes());
+    let two = work_spent_walking(archive);
+    assert!(
+        two - one < work_of_the_main_code_table(),
+        "{one} then {two}"
+    );
+}
+
+const TABLES_PRESENT_AND_LAST: u8 = 0xc0;
+const TWO_SIZE_BYTES: u8 = 1 << 3;
+const EIGHT_BITS_IN_THE_LAST_BYTE: u8 = 7;
+const LAST_BLOCK_ONLY: u8 = 0x40;
+const BITS_OF_THE_ZERO_LENGTH_CODE: usize = 20 * 4;
+const MAIN_LENGTHS: usize = 430;
+const BITS_OF_A_SYMBOL_OF_NO_CODE: usize = 15;
+
+fn block_of_zeros(flags: u8, body: usize) -> Vec<u8> {
+    let size = u16::try_from(body).unwrap().to_le_bytes();
+    let (size_bytes, flags) = if body < 0x100 {
+        (vec![size[0]], flags | EIGHT_BITS_IN_THE_LAST_BYTE)
+    } else {
+        (
+            size.to_vec(),
+            flags | TWO_SIZE_BYTES | EIGHT_BITS_IN_THE_LAST_BYTE,
+        )
+    };
+    let check = size_bytes
+        .iter()
+        .fold(0x5a ^ flags, |check, byte| check ^ byte);
+    let mut block = vec![flags, check];
+    block.extend(size_bytes);
+    block.resize(block.len() + body, 0);
+    block
+}
+
+fn tables_of_zeros_then_solid_zeros(packed_bytes: usize) -> Walked {
+    let tables_header = 4;
+    let tables = block_of_zeros(TABLES_PRESENT_AND_LAST, packed_bytes - tables_header);
+    let symbols = 16;
+    let body = symbols * BITS_OF_A_SYMBOL_OF_NO_CODE / 8;
+    walked(
+        Archive::new(
+            Format::Rar5,
+            &[
+                Entry::file("tables.bin", b"four").packed_as(tables),
+                Entry::file("zeros.bin", &[0; 16])
+                    .packed_as(block_of_zeros(LAST_BLOCK_ONLY, body))
+                    .solid(),
+            ],
+        )
+        .bytes(),
+    )
+}
+
+#[test]
+fn a_solid_file_without_tables_after_tables_read_past_the_data_decodes_every_symbol_as_zero() {
+    let bits_of_the_tables =
+        BITS_OF_THE_ZERO_LENGTH_CODE + MAIN_LENGTHS * BITS_OF_A_SYMBOL_OF_NO_CODE;
+    let ending_inside_the_last_length = (32 + bits_of_the_tables) / 8 - 1;
+    let read_past = tables_of_zeros_then_solid_zeros(ending_inside_the_last_length);
+    assert_eq!(read_past.parts.last(), Some(&vec![0; 16]));
+    assert!(read_past.reached.contains(&Limit::DamagedStructure));
+    let refused = tables_of_zeros_then_solid_zeros(400);
+    assert!(
+        refused.parts.iter().all(Vec::is_empty),
+        "{:?}",
+        refused.parts
+    );
+}
+
+fn held_across_the_margin(waiting_before_the_held_block: bool, waiting_behind: usize) -> Stream {
+    let n = SMALLEST_WINDOW;
+    let mut stream = Stream::in_a_window_of(n);
+    if waiting_before_the_held_block {
+        stream.filter(n - 1000, 4);
+    }
+    stream.filter(2000, u32::try_from(n - 100).unwrap());
+    for _ in 0..waiting_behind {
+        stream.filter(n + 1950, 4);
+    }
+    stream.filled_to(n - 2100);
+    stream.literals_to(n + 3000);
+    stream
+}
+
+fn held_across_the_margin_walked(
+    waiting_before_the_held_block: bool,
+    waiting_behind: usize,
+) -> (Stream, Walked, u64) {
+    let mut stream = held_across_the_margin(waiting_before_the_held_block, waiting_behind);
+    let archive = one_file(Entry::file("held.bin", &stream.bytes).packed_as(stream.entry_packed()));
+    let walked = walked(archive.clone());
+    let spent = work_spent_walking(archive);
+    (stream, walked, spent)
+}
+
+fn work_of_walking_filters(visits: u64) -> u64 {
+    let walking = WorkMeter::unlimited();
+    walking.charge_bytes(debar_matching::ByteWork::Decoded, visits);
+    walking.spent()
+}
+
+const FILTERS_WAITING_BEHIND: usize = 1000;
+const VISITS_A_WAITING_FILTER_NEEDS: u64 = 8;
+
+#[test]
+fn a_release_held_by_an_incomplete_block_walks_the_waiting_filters_again_only_once_it_can_move() {
+    let n = SMALLEST_WINDOW;
+    let (stream, fewer, fewer_spent) = held_across_the_margin_walked(false, FILTERS_WAITING_BEHIND);
+    let (_, more, more_spent) = held_across_the_margin_walked(false, 2 * FILTERS_WAITING_BEHIND);
+    let expected = applied(&stream, &[(2000, n + 1900), (n + 1950, n + 1954)]);
+    for walked in [&fewer, &more] {
+        assert_eq!(walked.parts, std::slice::from_ref(&expected));
+        assert!(walked.reached.is_empty(), "{:?}", walked.reached);
+    }
+    let filters = u64::try_from(FILTERS_WAITING_BEHIND).unwrap();
+    assert!(
+        more_spent - fewer_spent < work_of_walking_filters(VISITS_A_WAITING_FILTER_NEEDS * filters),
+        "{fewer_spent} then {more_spent}"
+    );
+}
+
+#[test]
+fn a_release_held_behind_a_waiting_filter_walks_again_only_once_that_filter_can_be_placed() {
+    let n = SMALLEST_WINDOW;
+    let (stream, fewer, fewer_spent) = held_across_the_margin_walked(true, FILTERS_WAITING_BEHIND);
+    let (_, more, more_spent) = held_across_the_margin_walked(true, 2 * FILTERS_WAITING_BEHIND);
+    let filtered = applied(&stream, &[(n - 1000, n - 996)]);
+    let expected = filtered[..n + 2000].to_vec();
+    for walked in [&fewer, &more] {
+        assert_eq!(walked.parts, std::slice::from_ref(&expected));
+        assert!(walked.reached.contains(&Limit::DamagedStructure));
+    }
+    let filters = u64::try_from(FILTERS_WAITING_BEHIND).unwrap();
+    assert!(
+        more_spent - fewer_spent < work_of_walking_filters(VISITS_A_WAITING_FILTER_NEEDS * filters),
+        "{fewer_spent} then {more_spent}"
+    );
+}
+
 const FIRST_SCHEDULED_RELEASE: usize = 0x4_0000 - 4100;
 
 fn delta_one_channel(stored: &[u8], block: std::ops::Range<usize>) -> Vec<u8> {
@@ -2115,5 +2311,135 @@ fn a_rar_7_dictionary_above_a_gibibyte_is_held_whole_or_names_the_limit() {
         refused.reached.contains(&Limit::LargestDecoderHistory),
         "{:?}",
         refused.reached
+    );
+}
+
+const CUT_COMMENT: &[u8] = b"MARK-START comment text that runs on to MARK-END";
+const LITERALS_BEFORE_THE_CUT: usize = 18;
+const FILE_AFTER_THE_COMMENT: &[u8] = b"the file after the comment";
+
+fn comment_packed_to_its_eighteenth_literal() -> Vec<u8> {
+    let packed = compressed_blocks(&[Block::of(literals(CUT_COMMENT))]);
+    assert!(
+        packed.ends_with(CUT_COMMENT),
+        "each literal's code is the byte it stands for"
+    );
+    packed[..packed.len() - (CUT_COMMENT.len() - LITERALS_BEFORE_THE_CUT)].to_vec()
+}
+
+fn with_a_comment_header(header: Entry) -> Vec<u8> {
+    Archive::new(
+        Format::Rar5,
+        &[Entry::file("f.txt", FILE_AFTER_THE_COMMENT)],
+    )
+    .with_comment_header(header)
+    .bytes()
+}
+
+fn cut_comment_checked_over(checked: &[u8], declared: usize) -> Vec<u8> {
+    with_a_comment_header(
+        Entry::named(b"CMT", checked)
+            .declaring(u64::try_from(declared).unwrap())
+            .packed_as(comment_packed_to_its_eighteenth_literal()),
+    )
+}
+
+#[test]
+fn a_cut_comment_is_checked_over_the_bytes_its_decoder_writes_up_to_the_declared_size() {
+    let spelled = &CUT_COMMENT[..LITERALS_BEFORE_THE_CUT];
+    let mut written = spelled.to_vec();
+    written.push(0);
+    for (checked, declared, scanned) in [
+        (written.as_slice(), CUT_COMMENT.len(), true),
+        (spelled, CUT_COMMENT.len(), false),
+        (spelled, LITERALS_BEFORE_THE_CUT, true),
+        (written.as_slice(), LITERALS_BEFORE_THE_CUT + 1, true),
+    ] {
+        let walked = walked(cut_comment_checked_over(checked, declared));
+        let expected = if scanned {
+            vec![written.clone(), FILE_AFTER_THE_COMMENT.to_vec()]
+        } else {
+            vec![FILE_AFTER_THE_COMMENT.to_vec()]
+        };
+        assert_eq!(
+            walked.parts,
+            expected,
+            "checked over {} bytes, declaring {declared}",
+            checked.len()
+        );
+        assert!(
+            walked.reached.contains(&Limit::DamagedStructure),
+            "{:?}",
+            walked.reached
+        );
+    }
+}
+
+#[test]
+fn a_compressed_comment_whose_window_does_not_fit_the_decoder_history_names_the_limit() {
+    let comment = text(3, "a compressed comment");
+    let archive =
+        with_a_comment_header(Entry::named(b"CMT", &comment).packed_as(compressed(&comment)));
+    let refused = walked_within(archive.clone(), 0x2_0000);
+    assert_eq!(refused.parts, [FILE_AFTER_THE_COMMENT.to_vec()]);
+    assert_eq!(refused.reached, [Limit::LargestDecoderHistory]);
+    let mut comment_object = comment;
+    comment_object.push(0);
+    let decoded = walked_within(archive, 0x4_0000);
+    assert_eq!(
+        decoded.parts,
+        [comment_object, FILE_AFTER_THE_COMMENT.to_vec()]
+    );
+}
+
+#[test]
+fn a_compressed_comment_of_method_six_or_seven_is_refused_as_damage_though_a_file_of_it_is_decoded()
+{
+    let comment = text(3, "a compressed comment");
+    let mut comment_object = comment.clone();
+    comment_object.push(0);
+    for method in [6, 7] {
+        let archive = with_a_comment_header(
+            Entry::named(b"CMT", &comment)
+                .packed_as(compressed(&comment))
+                .by_method(method),
+        );
+        let walked = walked(archive.clone());
+        assert_eq!(
+            walked.parts,
+            [FILE_AFTER_THE_COMMENT.to_vec()],
+            "method {method}"
+        );
+        assert_eq!(walked.reached, [Limit::DamagedStructure], "method {method}");
+        let unproved = walked_scanning_unproved_extra_content(archive, true);
+        assert_eq!(
+            unproved.parts,
+            [comment_object.clone(), FILE_AFTER_THE_COMMENT.to_vec()],
+            "method {method}"
+        );
+    }
+}
+
+#[test]
+fn a_compressed_comments_checksum_is_charged_as_digest_work_over_its_decoded_body() {
+    let body = noise(256 * 1024, 7);
+    let packed = compressed_blocks(&[Block::of(literals(&body))]);
+    let checked = work_spent_walking(with_a_comment_header(
+        Entry::named(b"CMT", &body).packed_as(packed.clone()),
+    ));
+    let unchecked = work_spent_walking(with_a_comment_header(Entry {
+        checksum: rar_archive::Checksum::Absent,
+        ..Entry::named(b"CMT", &body).packed_as(packed)
+    }));
+    let digesting_the_body = WorkMeter::unlimited();
+    digesting_the_body.charge_bytes(
+        debar_matching::ByteWork::Digested,
+        u64::try_from(body.len()).unwrap(),
+    );
+    let difference = checked.checked_sub(unchecked).unwrap();
+    assert!(
+        difference >= digesting_the_body.spent(),
+        "{difference} < {}",
+        digesting_the_body.spent()
     );
 }
