@@ -90,10 +90,11 @@ fn context<'h>(
     held: &'h ProducedBytesHeld,
     history: &'h DecoderHistoryHeld,
     largest_decoder_history: u64,
+    room: Room,
 ) -> ModuleContext<'h> {
     ModuleContext::new(
         ContextOfTheObject {
-            room: UNBOUNDED,
+            room,
             room_to_produce: u64::MAX,
             most_files: None,
             deepest_level: 16,
@@ -124,25 +125,21 @@ struct Walked {
 }
 
 fn walked_within(archive: Vec<u8>, largest_decoder_history: u64) -> Walked {
-    walked_keeping_in(archive, largest_decoder_history, &InMemory)
+    walked_in_room(archive, largest_decoder_history, UNBOUNDED)
 }
 
-fn walked_keeping_in(
-    archive: Vec<u8>,
-    largest_decoder_history: u64,
-    store: &dyn ByteStore,
-) -> Walked {
+fn walked_in_room(archive: Vec<u8>, largest_decoder_history: u64, room: Room) -> Walked {
     let held = ProducedBytesHeld::default();
     let history = DecoderHistoryHeld::default();
-    let mut opening =
-        context(&held, &history, largest_decoder_history).keeping_produced_bytes_in(store);
+    let mut opening = context(&held, &history, largest_decoder_history, room)
+        .keeping_produced_bytes_in(&InMemory);
     let object = Object::held(archive, WorkMeter::unlimited());
     let mut entries = RAR_ARCHIVES.open(object.clone(), &mut opening).unwrap();
     let mut reached = refusals(opening);
     let mut parts = Vec::new();
     loop {
-        let mut walking =
-            context(&held, &history, largest_decoder_history).keeping_produced_bytes_in(store);
+        let mut walking = context(&held, &history, largest_decoder_history, room)
+            .keeping_produced_bytes_in(&InMemory);
         let output = entries.next(&mut walking).unwrap();
         reached.extend(refusals(walking));
         match output {
@@ -198,11 +195,11 @@ fn noise(length: usize, seed: u64) -> Vec<u8> {
 fn walked_with_work(archive: Vec<u8>, work: &WorkMeter) -> Result<(), ModuleError> {
     let held = ProducedBytesHeld::default();
     let history = DecoderHistoryHeld::default();
-    let mut opening = context(&held, &history, DEFAULT_DECODER_HISTORY);
+    let mut opening = context(&held, &history, DEFAULT_DECODER_HISTORY, UNBOUNDED);
     let object = Object::held(archive, work.clone());
     let mut entries = RAR_ARCHIVES.open(object, &mut opening)?;
     loop {
-        let mut walking = context(&held, &history, DEFAULT_DECODER_HISTORY);
+        let mut walking = context(&held, &history, DEFAULT_DECODER_HISTORY, UNBOUNDED);
         if entries.next(&mut walking)?.is_none() {
             return Ok(());
         }
@@ -355,6 +352,29 @@ fn a_rar_1_5_file_is_decoded_past_its_declared_size_and_every_byte_is_scanned() 
     )
     .declaring(15)]));
     assert_eq!(walked.parts, [decoded]);
+}
+
+#[test]
+fn a_rar_1_5_file_decoded_past_the_file_size_limit_is_not_scanned_and_ends_the_walk() {
+    let mut ops = literals(b"fourteen bytes");
+    ops.push(Op::LongMatch {
+        length: 100,
+        distance: 14,
+    });
+    let decoded = Writer::output_of(&ops, &[]);
+    let walked = walked_in_room(
+        archive(&[
+            of_version(15, "a.txt", &decoded, Writer::new().entry(&ops)).declaring(15),
+            Entry::file("b.txt", b"the stored file after it"),
+        ]),
+        DEFAULT_DECODER_HISTORY,
+        Room {
+            largest_file: Some(100),
+            ..UNBOUNDED
+        },
+    );
+    assert_eq!(walked.parts, Vec::<Vec<u8>>::new());
+    assert_eq!(walked.reached, [Limit::LargestFile]);
 }
 
 #[test]

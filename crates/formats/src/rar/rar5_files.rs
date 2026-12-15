@@ -50,6 +50,7 @@ impl ArchiveDecoder {
                         bytes: None,
                         limits,
                         digest: None,
+                        larger_than_its_room: None,
                     });
                 }
             };

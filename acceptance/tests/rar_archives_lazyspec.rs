@@ -2085,6 +2085,49 @@ fn a_rar_1_5_to_2_x_archives_compressed_files_are_decoded_and_scanned_as_objects
 
     a_rar_2_0_file_whose_first_table_header_fails_is_not_an_object(REQUIREMENT);
     a_rar_1_5_window_that_does_not_fit_memory_decoder_is_named(REQUIREMENT);
+    a_rar_1_5_file_decoded_past_the_file_size_limit_ends_the_walk(REQUIREMENT);
+}
+
+fn a_rar_1_5_file_decoded_past_the_file_size_limit_ends_the_walk(requirement: &str) {
+    let mut ops = rar15_compression::literals(b"fourteen bytes");
+    ops.push(rar15_compression::Op::LongMatch {
+        length: 100,
+        distance: 14,
+    });
+    let decoded = rar15_compression::Writer::output_of(&ops, &[]);
+    let (directory, compiled) = databases(
+        "rar15-past-the-file-size",
+        "Test.After:CL_TYPE_RAR:*:^after\\.txt$:*:*:0:*:*:\n",
+    );
+    let archive = Archive::new(
+        Format::Rar4,
+        &[
+            Entry::file("over.txt", &decoded)
+                .packed_as(rar15_compression::Writer::new().entry(&ops))
+                .of_rar4_version(15)
+                .declaring(15),
+            Entry::file("after.txt", &text_holding(b"MEMBERBODY", "after it", 3)),
+        ],
+    )
+    .bytes();
+
+    let found = objects(
+        &directory,
+        &compiled.image,
+        &archive,
+        &["--max-file-size", "100"],
+    );
+
+    assert!(members(&found).is_empty(), "{requirement}: {found:?}");
+    assert!(
+        !distinct(&found[0]).contains(&"Test.After.UNOFFICIAL".to_owned()),
+        "{requirement}"
+    );
+    assert!(
+        limits(&found[0]).contains(&"file-size".to_owned()),
+        "{requirement}: {:?}",
+        limits(&found[0])
+    );
 }
 
 fn a_rar_2_0_file_whose_first_table_header_fails_is_not_an_object(requirement: &str) {

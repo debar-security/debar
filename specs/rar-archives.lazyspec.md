@@ -87,6 +87,7 @@ What a scan finds inside a RAR archive (RAR 1.5 to 4.x and RAR 5), and how each 
 - A RAR 1.5 to 4.x file whose version is 13 to 15, 20 or 26 and whose method is not stored is decoded and is an object one level below the archive, in the order of the archive's headers.
 - Audio blocks of one to four channels are undone, and a file moves between LZ and audio blocks as its stream says.
 - The object holds every byte decoded, past the declared size too.
+- A file whose decoded bytes are more than the file-size limit, or what is left of the scan-size limit, allows is not scanned, the limit is named, and the files after it are not tested.
 - A file of version 20 or 26 is solid when its own header says so; one of version 13 to 15 when the archive's main header is marked solid and a file before it was decoded or stored, whatever its own header says.
 - Solid files of versions 13 to 29 continue one window.
 - A file of version 20 or 26 whose first table header fails is not an object, and `damaged-structure` is named.

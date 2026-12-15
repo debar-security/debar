@@ -14,6 +14,7 @@ use crate::module::{
 };
 use crate::object::Object;
 use crate::rar::comment_text::{RegeneratedCommentText, comment_text, conversion_of};
+use crate::rar::entry_production::larger_than_the_room;
 use crate::rar::extraction_proof::{ExtractionProof, proof_is_wanted, proof_of};
 use crate::rar::headers::{
     BlockKind, CommentCheck, CommentData, Content, Decoder, EntryKind, FileHeader, Format,
@@ -672,6 +673,18 @@ impl<'o> Entries<'o> {
                 return Ok(EntryOutcome::NotScanned(NotScanned::UndecodedCompression));
             }
         };
+        if let Some(length) = decoded.larger_than_its_room {
+            for limit in decoded.limits {
+                context.reached_silently_where_found(found_by, limit);
+            }
+            match found_by {
+                FoundBy::TheReference => context.charge_noting_any_refusal(length),
+                FoundBy::DebarAlone => {
+                    context.reached_beyond_the_reference(larger_than_the_room(context));
+                }
+            }
+            return Ok(EntryOutcome::WalkEnded);
+        }
         let whole = !decoded
             .limits
             .iter()

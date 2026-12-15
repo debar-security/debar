@@ -16,6 +16,7 @@ pub struct Decoded {
     pub bytes: Option<Rc<dyn ObjectBytes>>,
     pub limits: Vec<Limit>,
     pub digest: Option<Digest>,
+    pub larger_than_its_room: Option<u64>,
 }
 
 pub struct DecodedComment {
@@ -81,10 +82,10 @@ pub fn produced(
     if let Some(limit) = named? {
         limits.push(limit);
     }
-    if produced > room {
-        limits.push(cut_by(context));
-    }
-    let bytes = (finished.length() > 0 && refused_by_the_store.is_none()).then_some(finished);
+    let larger_than_its_room = (produced > room).then_some(produced);
+    let bytes =
+        (finished.length() > 0 && refused_by_the_store.is_none() && larger_than_its_room.is_none())
+            .then_some(finished);
     let digest = digested.then(|| Digest {
         produced,
         crc: crc.sum(),
@@ -93,10 +94,11 @@ pub fn produced(
         bytes,
         limits,
         digest,
+        larger_than_its_room,
     })
 }
 
-fn cut_by(context: &ModuleContext) -> Limit {
+pub fn larger_than_the_room(context: &ModuleContext) -> Limit {
     match (context.largest_file(), context.scan_bytes_left()) {
         (Some(largest), Some(left)) if left < largest => Limit::LargestScan,
         (None, Some(_)) => Limit::LargestScan,
