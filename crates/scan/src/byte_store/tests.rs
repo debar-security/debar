@@ -876,3 +876,16 @@ fn a_unit_being_produced_is_read_back_as_written_wherever_its_bytes_lie() {
     assert_eq!(read_whole(&*production.finished()), bytes);
     assert_eq!(read_whole(&*below), counting(1000));
 }
+
+#[test]
+fn bytes_kept_before_a_write_fails_on_a_full_disk_count_toward_the_most_kept() {
+    let (kept, _held) = kept_within(0, a_spill());
+    let mut production = kept.produce().unwrap();
+    kept.failing_every_spill_on_a_full_disk();
+
+    production.write(&counting(6 * 128 * 1024)).unwrap();
+    let _unit = production.finished();
+
+    assert!(disk_full(kept.take_fault().as_ref()));
+    assert_eq!(kept.most_bytes_kept(), 2 * CHUNK_LENGTH);
+}

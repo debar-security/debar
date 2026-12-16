@@ -377,8 +377,8 @@ impl Stack {
             self.extent = self
                 .extent
                 .saturating_add(u64::try_from(copied).unwrap_or(u64::MAX));
+            self.most_bytes_kept = self.most_bytes_kept.max(self.extent);
         }
-        self.most_bytes_kept = self.most_bytes_kept.max(self.extent);
         if let Some(place) = self.units.get_mut(unit.0) {
             place.length = place.length.saturating_add(written);
         }
