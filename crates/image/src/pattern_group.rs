@@ -983,10 +983,11 @@ impl<'m> LongAnchorTable<'m> {
         self.filter
     }
 
-    pub fn anchored(
+    pub fn each_anchored(
         &self,
         window: [u8; LONG_ANCHOR_LENGTH],
-    ) -> impl Iterator<Item = AnchoredProgram> + 'm {
+        mut found: impl FnMut(AnchoredProgram),
+    ) -> u64 {
         let hash = four_gram_hash(u32::from_le_bytes(window), self.filter.filter_bits);
         let bucket = usize::try_from(hash >> self.bucket_shift).unwrap_or(usize::MAX);
         let start = self.buckets.get(bucket).map_or(0, |start| start.get());
@@ -995,18 +996,17 @@ impl<'m> LongAnchorTable<'m> {
             .and_then(|next| self.buckets.get(next))
             .map_or(0, |end| end.get());
         let range = usize::try_from(start).unwrap_or(0)..usize::try_from(end).unwrap_or(0);
-        self.anchors
-            .get(range)
-            .unwrap_or_default()
-            .iter()
-            .filter(move |entry| entry.anchor == window)
-            .map(|entry| AnchoredProgram {
+        let entries = self.anchors.get(range).unwrap_or_default();
+        for entry in entries.iter().filter(|entry| entry.anchor == window) {
+            found(AnchoredProgram {
                 program: ProgramId(entry.program.get()),
                 displacement: Displacement {
                     nearest: entry.nearest.get(),
                     farthest: entry.farthest.get(),
                 },
-            })
+            });
+        }
+        u64::try_from(entries.len()).unwrap_or(u64::MAX)
     }
 }
 

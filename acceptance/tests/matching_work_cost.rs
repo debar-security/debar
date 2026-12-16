@@ -22,6 +22,10 @@ const LOGICAL_DATABASE: &str = "local.ldb";
 const ARMING_CONTENT: &[u8] = b"~}|{zyxwv";
 const ARMED_SUBSIGNATURES: u8 = 4;
 const FIRST_LAST_BYTE_ARMED: u8 = b'C';
+const MISSING_PATTERN: [u8; 4] = *b"WXZY";
+const MISSED_ANCHORS_PER_WINDOW: u32 = 4;
+const FOUR_GRAM_SPREAD: u32 = 0x9e37_79b1;
+const LOW_HASH_BITS_KEPT_EQUAL: u32 = 20;
 
 struct Databases {
     file: &'static str,
@@ -34,7 +38,7 @@ struct WorkShape {
     object: fn() -> Vec<u8>,
 }
 
-const SHAPES: [WorkShape; 7] = [
+const SHAPES: [WorkShape; 8] = [
     WorkShape {
         name: "candidates checked in full",
         signatures: || patterns(signatures_sharing_every_byte()),
@@ -59,6 +63,11 @@ const SHAPES: [WorkShape; 7] = [
         name: "hits tested beside their anchor",
         signatures: || patterns(long_anchors_failing_beside_them()),
         object: || vec![b'A'; 16 * 1024],
+    },
+    WorkShape {
+        name: "long anchors looked up and missed",
+        signatures: long_anchors_sharing_the_windows_hashes,
+        object: repeated_missing_pattern,
     },
     WorkShape {
         name: "short anchors looked up",
@@ -132,6 +141,53 @@ fn long_anchors_failing_beside_them() -> String {
         writeln!(signatures, "Test.Tested{index}:0:*:41414141??42{index:04x}").unwrap();
     }
     signatures
+}
+
+fn four_gram_spread_inverse() -> u32 {
+    let mut inverse = FOUR_GRAM_SPREAD;
+    for _ in 0..5 {
+        inverse = inverse.wrapping_mul(2u32.wrapping_sub(FOUR_GRAM_SPREAD.wrapping_mul(inverse)));
+    }
+    assert_eq!(FOUR_GRAM_SPREAD.wrapping_mul(inverse), 1);
+    inverse
+}
+
+fn long_anchors_sharing_the_windows_hashes() -> Databases {
+    let doubled = [MISSING_PATTERN, MISSING_PATTERN].concat();
+    let windows: Vec<u32> = doubled
+        .windows(4)
+        .take(MISSING_PATTERN.len())
+        .map(|window| u32::from_le_bytes(window.try_into().unwrap()))
+        .collect();
+    let inverse = four_gram_spread_inverse();
+    let mut signatures = String::new();
+    for window in &windows {
+        let hashed = window.wrapping_mul(FOUR_GRAM_SPREAD);
+        for step in 1..=MISSED_ANCHORS_PER_WINDOW {
+            let anchor = window.wrapping_add(step.wrapping_mul(inverse));
+            assert_eq!(
+                anchor.wrapping_mul(FOUR_GRAM_SPREAD) >> LOW_HASH_BITS_KEPT_EQUAL,
+                hashed >> LOW_HASH_BITS_KEPT_EQUAL
+            );
+            assert!(!windows.contains(&anchor));
+            writeln!(
+                signatures,
+                "Test.Missed{window:08x}{step}:0:*:{}",
+                hex(&anchor.to_le_bytes())
+            )
+            .unwrap();
+        }
+    }
+    patterns(signatures)
+}
+
+fn repeated_missing_pattern() -> Vec<u8> {
+    MISSING_PATTERN
+        .iter()
+        .copied()
+        .cycle()
+        .take(OBJECT_LENGTH)
+        .collect()
 }
 
 fn short_anchor_failing_beside_it() -> Databases {
