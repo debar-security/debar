@@ -104,6 +104,7 @@ fn context<'h>(held: &'h ProducedBytesHeld, work: &WorkMeter) -> ModuleContext<'
         work.clone(),
         held,
         &DecoderHistoryHeld::default(),
+        &debar_formats::BoundedMemory::default(),
     )
     .keeping_produced_bytes_in(&InMemory)
 }

@@ -292,6 +292,7 @@ mod tests {
             work,
             held,
             &crate::DecoderHistoryHeld::default(),
+            &crate::BoundedMemory::default(),
         )
         .keeping_produced_bytes_in(&StoreInMemory)
     }

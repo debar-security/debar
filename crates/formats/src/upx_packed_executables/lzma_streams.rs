@@ -1,3 +1,4 @@
+use crate::decoder_history::DecoderMemory;
 use crate::lzma_decoder::{LzmaDecoder, LzmaProperties, LzmaStop};
 use crate::packed_executables::working_image::WorkingImage;
 use crate::upx_packed_executables::image_fields::u32_at;
@@ -114,7 +115,7 @@ pub fn lzma_decoded(
     stub: &LzmaStub,
     stream: &[u8],
     image: &mut WorkingImage<'_, '_>,
-    room_left_under_the_bound: u64,
+    decoder_memory: &DecoderMemory,
 ) -> LzmaDecoding {
     let Some(properties) = properties_of(stub) else {
         return LzmaDecoding::Failed;
@@ -122,9 +123,9 @@ pub fn lzma_decoded(
     let decoding_holds = properties
         .probability_bytes()
         .saturating_add(u64::try_from(DECODED_BETWEEN_CHARGES).unwrap_or(u64::MAX));
-    if decoding_holds > room_left_under_the_bound {
+    let Ok(_decoding_charged) = decoder_memory.charged(decoding_holds) else {
         return LzmaDecoding::PastTheDecoderBound;
-    }
+    };
     let Ok(output_length) = usize::try_from(stub.output_length) else {
         return LzmaDecoding::Failed;
     };

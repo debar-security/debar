@@ -1,6 +1,7 @@
 use debar_image::FoundBy;
 use debar_matching::WorkMeter;
 
+use crate::decoder_history::DecoderMemory;
 use crate::limits::Limit;
 use crate::packed_executables::working_image::WorkingImage;
 use crate::upx_packed_executables::image_fields::u32_at;
@@ -16,7 +17,7 @@ pub const ENTRY_CODE_BYTES: usize = 168;
 pub struct PackedExecutable<'p> {
     pub packed: &'p [u8],
     pub packed_and_what_follows: &'p [u8],
-    pub room_left_under_the_bound: u64,
+    pub decoder_memory: &'p DecoderMemory,
     pub room: u32,
     pub entry_code: &'p [u8; ENTRY_CODE_BYTES],
     pub entry_point_address: u32,
@@ -283,9 +284,8 @@ fn lzma_unpacked(
     current_length: u32,
     tried_by: FoundBy,
 ) -> Outcome {
-    let room_left_under_the_bound = executable.room_left_under_the_bound;
     if let Some(earlier) = unpacked {
-        match copied_over_the_working_image(earlier, image, room_left_under_the_bound) {
+        match copied_over_the_working_image(earlier, image, executable.decoder_memory) {
             CopyOver::Copied => {}
             CopyOver::PastTheDecoderBound => return Outcome::PastTheDecoderBound,
             CopyOver::NotCopied if image.work_ran_out() => return work_ran_out_of(image),
@@ -305,7 +305,7 @@ fn lzma_unpacked(
         .packed_and_what_follows
         .get(skew_at..)
         .unwrap_or_default();
-    let cut_short = match lzma_decoded(stub, stream, image, room_left_under_the_bound) {
+    let cut_short = match lzma_decoded(stub, stream, image, executable.decoder_memory) {
         LzmaDecoding::Decoded => false,
         LzmaDecoding::DecodedShort => true,
         LzmaDecoding::Failed => return Outcome::NamedButNotDecoded,
@@ -343,14 +343,14 @@ enum CopyOver {
 fn copied_over_the_working_image(
     earlier: &UnpackedImage,
     image: &mut WorkingImage<'_, '_>,
-    room_left_under_the_bound: u64,
+    decoder_memory: &DecoderMemory,
 ) -> CopyOver {
     if matches!(earlier, UnpackedImage::InTheWorkingImage { .. }) {
         return CopyOver::Copied;
     }
-    if u64::from(earlier.length()) > room_left_under_the_bound {
+    let Ok(_copy_charged) = decoder_memory.charged(u64::from(earlier.length())) else {
         return CopyOver::PastTheDecoderBound;
-    }
+    };
     let mut copy = Vec::new();
     let Ok(copy_length) = usize::try_from(earlier.length()) else {
         return CopyOver::PastTheDecoderBound;

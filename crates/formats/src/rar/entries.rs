@@ -1290,6 +1290,7 @@ mod tests {
             WorkMeter::unlimited(),
             held,
             &crate::DecoderHistoryHeld::default(),
+            &crate::BoundedMemory::default(),
         )
     }
 

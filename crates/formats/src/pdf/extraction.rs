@@ -6,7 +6,7 @@ use debar_platform::input::{FileChange, InputError, ObjectBytes};
 use crate::context::ModuleContext;
 use crate::held_bytes::{HeldBytes, Pieces};
 use crate::module::{ModuleError, PartBytes};
-use crate::object::Object;
+use crate::object::{Object, ReadingCharged};
 use crate::pdf::document::DocumentBytes;
 use crate::pdf::filter_chain::{Content, StreamWindow, measure};
 use crate::pdf::javascript::{ScriptPiece, ScriptWalk, gathered_scripts};
@@ -19,7 +19,9 @@ use crate::pdf::objects::{Home, Mark, ObjectTable, PdfObject, StreamBounds};
 use crate::pdf::page_text::PageTextOf;
 use crate::pdf::searchable::Searchable;
 use crate::pdf::stream_length::declared_length;
-use crate::pulled::{Pull, PullFactory, Reading, Regenerated, WindowSource, pull_into};
+use crate::pulled::{
+    Pull, PullFactory, Reading, Regenerated, WindowSource, most_reading_state_bytes_of, pull_into,
+};
 
 const SCRIPT_BYTES_PER_PULL: u64 = 64 * 1024;
 const DUMPED_FOR: [Mark; 9] = [
@@ -125,7 +127,7 @@ impl<'o> Extraction<'_, 'o> {
                         window.decoded_again(&[]),
                         window.length,
                         layout,
-                        context.work(),
+                        context,
                     )?;
                 }
                 if context.admit_a_part(length).is_err() {
@@ -156,7 +158,7 @@ impl<'o> Extraction<'_, 'o> {
                         window.decoded_again(through_filters),
                         length,
                         layout,
-                        context.work(),
+                        context,
                     )?;
                 }
                 if context.admit_a_part(length).is_err() {
@@ -186,19 +188,23 @@ impl<'o> Extraction<'_, 'o> {
         decoding: Decoding<'o>,
         length: u64,
         layout: ObjectStreamLayout,
-        work: WorkMeter,
+        context: &mut ModuleContext,
     ) -> Result<(), InputError> {
         let mut found = FoundObjects {
             table: self.table,
             signs: self.signs,
-            work,
+            work: context.work(),
         };
-        match held {
-            Some(bytes) => self.streams.add_held(bytes, layout, &mut found),
-            None => self
-                .streams
-                .add_decoded_again(decoding, length, layout, &mut found),
+        if let Some(bytes) = held {
+            return self.streams.add_held(bytes, layout, &mut found);
         }
+        let Some(reading_charged) =
+            context.regenerated_reading_charged(most_reading_state_bytes_of(length))
+        else {
+            return Ok(());
+        };
+        self.streams
+            .add_decoded_again(decoding, length, layout, &mut found, reading_charged)
     }
 
     fn stream_length(
@@ -271,15 +277,23 @@ impl<'o> Extraction<'_, 'o> {
                         let length = bytes.length();
                         (ScriptText::ObjectStream(Rc::new(bytes)), 0, length)
                     }
-                    Some(ObjectText::DecodedAgain { decoding, length }) => (
-                        ScriptText::DecodedAgain {
-                            decoding,
+                    Some(ObjectText::DecodedAgain { decoding, length }) => {
+                        let Some(reading_charged) = context
+                            .regenerated_reading_charged(most_reading_state_bytes_of(length))
+                        else {
+                            return Ok(Extracted::Nothing);
+                        };
+                        (
+                            ScriptText::DecodedAgain {
+                                decoding,
+                                length,
+                                work: context.work(),
+                                reading_charged,
+                            },
+                            0,
                             length,
-                            work: context.work(),
-                        },
-                        0,
-                        length,
-                    ),
+                        )
+                    }
                 }
             }
         };
@@ -293,8 +307,10 @@ impl<'o> Extraction<'_, 'o> {
                 decoding,
                 length,
                 work,
+                reading_charged,
             } => {
-                let produced = DocumentBytes::new(decoded_again(decoding, *length, work));
+                let produced =
+                    DocumentBytes::new(decoded_again(decoding, *length, work, reading_charged));
                 let gathered = gathered_scripts(&produced, start, size, room, &mut admitted);
                 produced.take_failure()?;
                 gathered
@@ -603,13 +619,20 @@ enum ScriptText<'o> {
         decoding: Decoding<'o>,
         length: u64,
         work: WorkMeter,
+        reading_charged: ReadingCharged,
     },
 }
 
-fn decoded_again<'o>(decoding: &Decoding<'o>, length: u64, work: &WorkMeter) -> Object<'o> {
+fn decoded_again<'o>(
+    decoding: &Decoding<'o>,
+    length: u64,
+    work: &WorkMeter,
+    reading_charged: &ReadingCharged,
+) -> Object<'o> {
     Object::regenerable(
         Box::new(Regenerated::new(pulls_of(decoding), length)),
         work.clone(),
+        reading_charged.clone(),
     )
 }
 
@@ -623,8 +646,12 @@ fn scripts_pulled(text: ScriptText<'_>, start: u64, size: u64, pieces: u64) -> P
                 decoding,
                 length,
                 work,
+                reading_charged,
             } => ScriptSource::Document(Box::new(DocumentBytes::reading_again(decoded_again(
-                decoding, *length, work,
+                decoding,
+                *length,
+                work,
+                reading_charged,
             )))),
             ScriptText::ObjectStream(bytes) => ScriptSource::ObjectStream(Rc::clone(bytes)),
         };

@@ -217,6 +217,7 @@ fn context<'s>(
         WorkMeter::unlimited(),
         held,
         history,
+        &debar_formats::BoundedMemory::default(),
     )
     .keeping_produced_bytes_in(store)
 }

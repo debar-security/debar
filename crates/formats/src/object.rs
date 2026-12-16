@@ -3,10 +3,38 @@ use std::rc::{Rc, Weak};
 use debar_matching::{ByteWork, ChargedObjectBytes, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::held_bytes::HeldBytes;
+use crate::held_bytes::{BoundedMemory, ChargedRoom, HeldBytes};
 
 pub trait Regenerable: ObjectBytes {
     fn release_reading_state(&self);
+
+    fn most_reading_state_bytes(&self) -> u64;
+}
+
+#[derive(Clone)]
+pub struct ReadingCharged {
+    _held_while_read: Rc<ChargedRoom>,
+}
+
+impl ReadingCharged {
+    #[must_use]
+    pub fn within(memory: &BoundedMemory, most_reading_state_bytes: u64) -> Option<Self> {
+        memory
+            .room_for(most_reading_state_bytes)
+            .map(|charged| Self {
+                _held_while_read: Rc::new(charged),
+            })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn of_nothing() -> Self {
+        Self {
+            _held_while_read: Rc::new(ChargedRoom::charged_to(
+                &crate::held_bytes::ProducedBytesHeld::default(),
+                0,
+            )),
+        }
+    }
 }
 
 pub struct ReleasedLater<'o>(Weak<dyn Regenerable + 'o>);
@@ -28,6 +56,7 @@ impl ReleasedLater<'_> {
 pub struct Object<'o> {
     whole: Rc<dyn ObjectBytes + 'o>,
     its_own_producer: Option<Rc<dyn Regenerable + 'o>>,
+    reading_charged: Option<ReadingCharged>,
     source: Source,
     read_from_the_scanned_file: bool,
     start: u64,
@@ -72,10 +101,15 @@ impl<'o> Object<'o> {
     }
 
     #[must_use]
-    pub fn regenerable(producer: Box<dyn Regenerable + 'o>, work: WorkMeter) -> Self {
+    pub fn regenerable(
+        producer: Box<dyn Regenerable + 'o>,
+        work: WorkMeter,
+        reading_charged: ReadingCharged,
+    ) -> Self {
         let producer: Rc<dyn Regenerable + 'o> = Rc::from(producer);
         Self {
             its_own_producer: Some(Rc::clone(&producer)),
+            reading_charged: Some(reading_charged),
             ..Self::whole(producer, Source::Regenerated, work)
         }
     }
@@ -85,6 +119,7 @@ impl<'o> Object<'o> {
         Self {
             whole,
             its_own_producer: None,
+            reading_charged: None,
             source,
             read_from_the_scanned_file: false,
             start: 0,
@@ -173,6 +208,7 @@ impl<'o> Object<'o> {
         Some(Self {
             whole: Rc::clone(&self.whole),
             its_own_producer: None,
+            reading_charged: self.reading_charged.clone(),
             source: self.source,
             read_from_the_scanned_file: self.read_from_the_scanned_file,
             start: self.start.checked_add(offset)?,
@@ -187,6 +223,7 @@ impl<'o> Object<'o> {
         Self {
             whole: Rc::new(ReadAgain(Rc::clone(&self.whole))),
             its_own_producer: self.its_own_producer.clone(),
+            reading_charged: self.reading_charged.clone(),
             source: self.source,
             read_from_the_scanned_file: self.read_from_the_scanned_file,
             start: self.start,
@@ -243,6 +280,12 @@ impl Regenerable for Object<'_> {
         if let Some(producer) = &self.its_own_producer {
             producer.release_reading_state();
         }
+    }
+
+    fn most_reading_state_bytes(&self) -> u64 {
+        self.its_own_producer
+            .as_ref()
+            .map_or(0, |producer| producer.most_reading_state_bytes())
     }
 }
 
@@ -376,7 +419,11 @@ mod tests {
         let captured = WorkMeter::unlimited();
         let source = Object::held(vec![7; 4096], captured.clone());
         let producer = ReadThrough(ReadThrough(source).into_object(captured.clone()));
-        let regenerated = Object::regenerable(Box::new(producer), captured.clone());
+        let regenerated = Object::regenerable(
+            Box::new(producer),
+            captured.clone(),
+            ReadingCharged::of_nothing(),
+        );
         let reader = WorkMeter::allowing(100);
         let again = regenerated.read_again_and_metered_by(reader.clone());
 
@@ -390,11 +437,15 @@ mod tests {
 
     impl Regenerable for ReadThrough<'_> {
         fn release_reading_state(&self) {}
+
+        fn most_reading_state_bytes(&self) -> u64 {
+            0
+        }
     }
 
     impl<'o> ReadThrough<'o> {
         fn into_object(self, work: WorkMeter) -> Object<'o> {
-            Object::regenerable(Box::new(self), work)
+            Object::regenerable(Box::new(self), work, ReadingCharged::of_nothing())
         }
     }
 }

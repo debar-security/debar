@@ -43,6 +43,7 @@ pub enum Limit {
     HeldTypeFinds,
     TypeFindsLeftOut,
     SignatureTrustMemory,
+    RegeneratedReadingMemory,
     ProgramWork,
     ProgramState,
     ProgramBuffers,
@@ -96,6 +97,7 @@ impl Limit {
             | Self::NotBuilt
             | Self::RtfObjectDataDepth
             | Self::SignatureTrustMemory
+            | Self::RegeneratedReadingMemory
             | Self::ProgramWork
             | Self::ProgramState
             | Self::PictureMemory

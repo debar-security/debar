@@ -288,6 +288,10 @@ impl Regenerable for RegeneratedCommentText<'_> {
     fn release_reading_state(&self) {
         *self.text_while_reading.borrow_mut() = None;
     }
+
+    fn most_reading_state_bytes(&self) -> u64 {
+        self.length
+    }
 }
 
 impl ObjectBytes for RegeneratedCommentText<'_> {
@@ -302,9 +306,13 @@ impl ObjectBytes for RegeneratedCommentText<'_> {
             length: self.length,
         };
         let mut reading = self.text_while_reading.borrow_mut();
-        let text = match reading.as_mut() {
-            Some(text) => text,
-            None => reading.insert(comment_text(self.conversion, &self.stored)?),
+        let text = if let Some(text) = reading.as_mut() {
+            text
+        } else {
+            let mut text = comment_text(self.conversion, &self.stored)?;
+            text.truncate(usize::try_from(self.length).unwrap_or(usize::MAX));
+            text.shrink_to_fit();
+            reading.insert(text)
         };
         let start = usize::try_from(offset).map_err(|_| beyond_the_end())?;
         let end = start.checked_add(into.len()).ok_or_else(beyond_the_end)?;

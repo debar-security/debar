@@ -153,6 +153,7 @@ impl Pe {
             WorkMeter::unlimited(),
             &ProducedBytesHeld::default(),
             &DecoderHistoryHeld::default(),
+            &debar_formats::BoundedMemory::default(),
         );
         let mut sections = WINDOWS_EXECUTABLE_SECTIONS
             .open(
