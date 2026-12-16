@@ -5,10 +5,10 @@ use debar_formats::{
     ExtentFound, FormatModule, ModuleContext, ModuleError, ModuleOutput, Object, PartSource, Stage,
 };
 use debar_image::{
-    ByteSet, Category, EmbeddedObject, FoundAtAnOffset, FoundBy, Hosts, Image, ImageBuilder,
-    KindDescription, MagicTable, MaskedByte, ObjectKind, OwnBytes, Pattern, PatternElement,
-    PatternOutcome, PatternSignature, Placement, RecognitionRank, SignatureGroup, TypeFinding,
-    TypingRules,
+    ByteSet, Category, EmbeddedObject, FoundAtAnOffset, FoundBy, HeldStarts, Hosts, Image,
+    ImageBuilder, KindDescription, MagicTable, MaskedByte, ObjectKind, OffsetsRecorded, OwnBytes,
+    Pattern, PatternElement, PatternOutcome, PatternSignature, Placement, RecognitionRank,
+    SignatureGroup, TypeFinding, TypingRules,
 };
 use debar_platform::input::{InputError, ObjectBytes};
 use debar_scan::{
@@ -139,7 +139,8 @@ fn image_finding_archives_in_carriers() -> Vec<u8> {
                 object: EmbeddedObject {
                     scanned_as: ARCHIVE,
                     starts_before_the_match: 0,
-                    recorded_up_to_the_file_count: false,
+                    recorded: OffsetsRecorded::UpToTheTypingRulesCount,
+                    held_starts: HeldStarts::CompletingStartFirst,
                 },
                 hosts: Hosts::NotIn(vec![ARCHIVE]),
             }),

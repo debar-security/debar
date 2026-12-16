@@ -29,12 +29,12 @@ use debar_image::{
     BacktrackingProgram, ByteComparison, ByteEncoding, ByteOrder, ByteSet, Category,
     ContentSubsignature, CountComparison, CountTest, Digest, EmbeddedObject, EngineFeature,
     Expression, ExpressionAnchoring, ExpressionForm, ExpressionMatches, ExpressionTree,
-    FoundAtAnOffset, Greed, HashPurpose, HashSignature, HashedSize, Hosts, IconGroup,
+    FoundAtAnOffset, Greed, HashPurpose, HashSignature, HashedSize, HeldStarts, Hosts, IconGroup,
     IconGroupNames, IconGroups, IconMetrics, IconPoint, IconSignature, Image, ImageBuilder,
     Indicator, KindDescription, LogicalConditions, LogicalOutcome, LogicalSignature, LookDirection,
-    MagicTable, MaskedByte, NameClasses, ObjectKind, OwnBytes, Pattern, PatternElement,
-    PatternOutcome, PatternSignature, Placement, PointerNumbering, ProgramKind, ProgramRules,
-    RecognitionRank, RegularExpressionSubsignature, SectionRecord, SignatureGroup,
+    MagicTable, MaskedByte, NameClasses, ObjectKind, OffsetsRecorded, OwnBytes, Pattern,
+    PatternElement, PatternOutcome, PatternSignature, Placement, PointerNumbering, ProgramKind,
+    ProgramRules, RecognitionRank, RegularExpressionSubsignature, SectionRecord, SignatureGroup,
     SignatureProgram, SignatureProgramId, Subsignature, TextNormalisation, TreeRepetition,
     TypeFinding, TypingRules, ValueComparison, compile_backtracking,
 };
@@ -5978,6 +5978,10 @@ fn marks_acted_on_at_offsets_image() -> Vec<u8> {
 }
 
 fn marks_acted_on_at_offsets_builder() -> ImageBuilder {
+    marks_recorded_at_offsets_builder(OffsetsRecorded::UpToTheTypingRulesCount)
+}
+
+fn marks_recorded_at_offsets_builder(recorded: OffsetsRecorded) -> ImageBuilder {
     let mut builder = ImageBuilder::new();
     builder.set_typing(TypingRules {
         prefix_length: 32,
@@ -6012,7 +6016,8 @@ fn marks_acted_on_at_offsets_builder() -> ImageBuilder {
                 object: EmbeddedObject {
                     scanned_as: ObjectKind::MicrosoftCabinet,
                     starts_before_the_match: 0,
-                    recorded_up_to_the_file_count: false,
+                    recorded,
+                    held_starts: HeldStarts::CompletingStartFirst,
                 },
                 hosts: Hosts::Any,
             }),
@@ -6076,9 +6081,41 @@ fn memory_type_finds_bounds_the_type_finds_held_at_offsets_and_keeps_every_detec
             "{REQUIREMENT}: allowed more ({allowed:?}), no limit is named"
         );
     }
+    finds_within_the_count_count_only_while_the_files_are_unbounded(REQUIREMENT, &object);
     a_listed_file_reaching_the_bound_is_trusted(REQUIREMENT);
     the_bound_reached_while_typing_is_named(REQUIREMENT);
     the_recognised_type_is_the_same_whatever_the_bound_holds(REQUIREMENT);
+}
+
+fn finds_within_the_count_count_only_while_the_files_are_unbounded(
+    requirement: &str,
+    object: &[u8],
+) {
+    let image = marks_recorded_at_offsets_builder(OffsetsRecorded::UpToTheFileCount)
+        .finish()
+        .unwrap();
+    let held_type_finds_named = |bound: &str, files: &str| {
+        let given = [
+            ("memory.type-finds", bound.to_owned()),
+            ("limits.files", files.to_owned()),
+        ];
+        found_and_limits(&image, object, &given)
+            .1
+            .contains(&Limit::HeldTypeFinds)
+    };
+
+    assert!(
+        !held_type_finds_named("0", "64"),
+        "{requirement}: finds within limits.files never count against it"
+    );
+    assert!(
+        held_type_finds_named("2", "unbounded"),
+        "{requirement}: with limits.files unbounded, finds within the count count against it"
+    );
+    assert!(
+        !held_type_finds_named("64", "unbounded"),
+        "{requirement}: with limits.files unbounded and room for every find, no limit is named"
+    );
 }
 
 const MARK_OF_BINARY_DATA: &[u8] = b"BINMARK!";
@@ -6118,7 +6155,8 @@ fn recognised_last_by_a_kind_that_always_replaces_image() -> Vec<u8> {
                 object: EmbeddedObject {
                     scanned_as: ObjectKind::MicrosoftCabinet,
                     starts_before_the_match: 0,
-                    recorded_up_to_the_file_count: false,
+                    recorded: OffsetsRecorded::UpToTheTypingRulesCount,
+                    held_starts: HeldStarts::CompletingStartFirst,
                 },
                 hosts: Hosts::Any,
             }),
@@ -6169,6 +6207,10 @@ fn the_recognised_type_is_the_same_whatever_the_bound_holds(requirement: &str) {
         unbounded,
         Vec::<String>::new(),
         "{requirement}: recognised as the kind found last that always replaces, the object is not matched as binary data"
+    );
+    assert!(
+        bounded.is_empty(),
+        "{requirement}: at every bound, `0` included, the last find of each kind is held, even past the count: {bounded:?}"
     );
     assert_eq!(
         (bounded, limits),

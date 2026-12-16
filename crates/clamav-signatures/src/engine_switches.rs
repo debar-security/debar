@@ -37,6 +37,12 @@ pub const CERTIFICATES: (SwitchModule, u32) = (SwitchModule::Executable, 0x2_000
 pub const PHISHING_ENGINE: (SwitchModule, u32) = (SwitchModule::Phishing, 0x1);
 const PROGRAM_ENGINES: u32 = 0xF;
 
+pub fn switched_by_the_executable_module(feature: EngineFeature) -> bool {
+    FEATURES
+        .iter()
+        .any(|(module, _, switched)| *module == SwitchModule::Executable && *switched == feature)
+}
+
 const FEATURES: [(SwitchModule, u32, EngineFeature); 91] = [
     (
         SwitchModule::Executable,

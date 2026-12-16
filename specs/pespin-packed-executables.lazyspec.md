@@ -11,7 +11,7 @@ What a scan finds inside a 32-bit Windows executable packed by PESpin, one of th
 ## A PESpin-Packed Windows Executable's Unpacked Image Is Scanned As One Object
 
 - A 32-bit Windows executable with more than one section, whose entry point lies in its last section with more than 0x321B of that section's bytes in the file from the entry point on (exactly 0x321B is not enough), and holds PESpin's call and stack read 4 bytes in, is unpacked as PESpin-packed.
-- It is tried after Upack, FSG and UPX have given no image the reference scanner unpacks, and before NsPack, as the reference scanner orders them; an image only Debar unpacks as UPX-packed is scanned only when PESpin and NsPack give none.
+- It is tried after Upack, FSG and UPX have given no image the reference scanner unpacks, and before NsPack, as the reference scanner orders them; an image only Debar unpacks as UPX-packed is scanned whether or not a later packer gives an image, after every object the reference scanner scans, as content beyond the reference scanner's.
 - The unpacked image is one object one level below the executable, typed from its bytes.
 - A detection in the unpacked image is reported on that object.
 
@@ -33,6 +33,7 @@ What a scan finds inside a 32-bit Windows executable packed by PESpin, one of th
 ## A PESpin-Packed Executable Past A Limit Is Not Unpacked And Names The Limit
 
 - An executable whose own length is larger than what remains of the scan-size limit is not unpacked, names `scan-size`, and no later packer is tried.
+- One whose file is larger than 1 GiB is not unpacked and no later packer is tried; unless a packer before it gave an image, `damaged-structure` is named.
 - One whose compressed sections' sizes in memory together are larger than the file-size limit is not unpacked, names `file-size`, and NsPack is tried next.
 - One whose file, the 64 KiB it reads at a time to check it, and decoded sections held together are larger than what remains of `memory.decoder` beside the decoder memory already held is not unpacked and names `decoder`, the scan is not wholly scanned, and NsPack is tried next.
 - Unpacking counts against the scan time limit; a scan whose unpacking reaches it stops there and names `scan-time`.

@@ -5,12 +5,12 @@ use std::ops::ControlFlow;
 
 use debar_image::{
     AnchorCase, AnchorTables, AnchoredProgram, ArmedAnchor, Category, Displacement,
-    ExecutableAnchor, GroupMalformed, Image, ImageError, Indicator, KindsMalformed,
+    ExecutableAnchor, GroupMalformed, HeldStarts, Image, ImageError, Indicator, KindsMalformed,
     LONG_ANCHOR_LENGTH, LogicalGroup, LogicalSignatureId, LongAnchorFilter, LongAnchorTable,
-    MatchingPass, ObjectKind, PartMemory, PatternGroup, PatternSignatureId, PatternSignatureRecord,
-    Placement, PlugInSubsignatures, ProgramHeader, ProgramId, ProgramView, RecordedOutcome,
-    ReportWindows, SHORT_ANCHOR_LENGTH, SelectionFilter, ShortAnchorBucket, ShortAnchorFilter,
-    ShortAnchorSearch, SignatureGroup, ascii_lowercase,
+    MatchingPass, ObjectKind, OffsetAction, PartMemory, PatternGroup, PatternSignatureId,
+    PatternSignatureRecord, Placement, PlugInSubsignatures, ProgramHeader, ProgramId, ProgramView,
+    RecordedOutcome, ReportWindows, SHORT_ANCHOR_LENGTH, SelectionFilter, ShortAnchorBucket,
+    ShortAnchorFilter, ShortAnchorSearch, SignatureGroup, ascii_lowercase,
 };
 
 use debar_platform::input::{InputError, ObjectBytes};
@@ -32,7 +32,7 @@ use crate::released_bytes::{
     ObjectSource, Reach, each_window_of_released, each_window_of_starts, starts_held,
 };
 use crate::second_pass_search::{ArmedGroup, SearchWork, SecondPassSearch};
-use crate::types_found::{AdmitsBeyondTheReference, TypeFindsHeld, TypesFound};
+use crate::types_found::{AdmitsBeyondTheReference, MarkStarts, TypeFindsHeld, TypesFound};
 use crate::verification::{
     Examined, ExaminedBytes, PositionSet, RetainedBytes, StartsFound, Unverified, anchor_rules_out,
     each_run_start, earliest_end,
@@ -123,6 +123,15 @@ pub struct PatternDetection {
 pub struct TypeFound {
     pub kind: ObjectKind,
     pub offset: u64,
+    pub recognised_at: u64,
+    pub recording: Recording,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Recording {
+    WithinTheCount,
+    PastTheCount,
+    NotRecorded,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -1341,7 +1350,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             selection_filter,
             found,
             matched_before: logical_before,
-            types_found: TypesFound::for_settings(&request.settings),
+            types_found: TypesFound::for_settings(request.selection.kind(), &request.settings),
             types_found_at_every_offset: request.selection.finds_types_at_every_offset(),
             type_weighing: TypeWeighing::for_selection(request.selection),
             stop_once_past: None,
@@ -2581,6 +2590,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         }
         if deferral == Deferral::Allowed
             && let Some(useful_until) = deferrable_until(view, header, own_ends, candidate)?
+            && !(group.finds_types && view.signature_finds_a_type(PatternSignatureId(signature))?)
         {
             self.defer(candidate, signature, useful_until);
             return Ok(());
@@ -2616,10 +2626,11 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             return Ok(());
         };
         if record.segment_count > 1 && self.reports_part_starts(candidate.group, record.outcome)? {
+            let held_starts = self.held_starts_of(record.outcome)?;
             let chained = self.chain_trigger_part(
                 candidate,
                 header,
-                record.segment_count,
+                (record.segment_count, held_starts),
                 &program,
                 &starts,
                 earliest_end,
@@ -2734,7 +2745,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         &mut self,
         candidate: &Candidate,
         header: &ProgramHeader,
-        segment_count: u32,
+        (segment_count, held_starts): (u32, HeldStarts),
         program: &ProgramView<'_>,
         starts: &PositionSet,
         end: u64,
@@ -2761,7 +2772,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             };
             self.chain_through_first_qualifying_first_part(
                 candidate.group,
-                header.signature.get(),
+                (header.signature.get(), held_starts),
                 gap,
                 start,
             );
@@ -2782,22 +2793,61 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         Ok(PartChained::Armed)
     }
 
+    fn always_replaces(&self, outcome: RecordedOutcome) -> Result<bool, PatternScanError> {
+        let RecordedOutcome::TypeFound(finding) = outcome else {
+            return Ok(false);
+        };
+        Ok(self
+            .image
+            .object_kinds()?
+            .map(|kinds| kinds.describe(finding.found))
+            .transpose()
+            .map_err(PatternScanError::Kinds)?
+            .flatten()
+            .is_some_and(|description| {
+                description.recognition.always_replaces || description.recognition.ends_recognition
+            }))
+    }
+
+    fn held_starts_of(&self, outcome: RecordedOutcome) -> Result<HeldStarts, PatternScanError> {
+        let RecordedOutcome::TypeFound(finding) = outcome else {
+            return Ok(HeldStarts::CompletingStartFirst);
+        };
+        let action = self
+            .image
+            .object_kinds()?
+            .map(|kinds| kinds.describe(finding.found))
+            .transpose()
+            .map_err(PatternScanError::Kinds)?
+            .flatten()
+            .and_then(|description| description.offset_action);
+        Ok(match action {
+            Some(OffsetAction::Embedded(embedded)) => embedded.held_starts,
+            Some(OffsetAction::Recorded | OffsetAction::RetypesTheObject) | None => {
+                HeldStarts::CompletingStartFirst
+            }
+        })
+    }
+
     #[inline(never)]
     fn reports_part_starts(
         &self,
         group: usize,
         outcome: RecordedOutcome,
     ) -> Result<bool, PatternScanError> {
-        let RecordedOutcome::Subsignature { logical, .. } = outcome else {
+        let Some(group) = self.groups.get(group) else {
             return Ok(false);
         };
-        Ok(self
-            .groups
-            .get(group)
-            .and_then(|group| group.logical.as_ref())
-            .map(|state| state.runs_a_program(logical))
-            .transpose()?
-            .unwrap_or(false))
+        match outcome {
+            RecordedOutcome::Subsignature { logical, .. } => Ok(group
+                .logical
+                .as_ref()
+                .map(|state| state.runs_a_program(logical))
+                .transpose()?
+                .unwrap_or(false)),
+            RecordedOutcome::TypeFound(_) => Ok(group.finds_types),
+            RecordedOutcome::Detection(_) => Ok(false),
+        }
     }
 
     fn remember_part_end(
@@ -2819,7 +2869,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
     fn chain_through_first_qualifying_first_part(
         &mut self,
         group: usize,
-        signature: u32,
+        (signature, held_starts): (u32, HeldStarts),
         gap: PartGap,
         second_part_start: u64,
     ) {
@@ -2838,7 +2888,9 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             .position(|end| gap.admits(end, second_part_start));
         if let Some(slot) = qualifying {
             first_parts.put_first(slot);
-            if let Some(starts) = group.first_part_starts.get_mut(&signature) {
+            if held_starts == HeldStarts::CompletingStartFirst
+                && let Some(starts) = group.first_part_starts.get_mut(&signature)
+            {
                 starts.put_first(slot);
             }
         }
@@ -2910,9 +2962,24 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                 .get(candidate.group)
                 .is_some_and(|group| group.finds_types);
         let found_at_every_offset = self.types_found_at_every_offset && type_found;
+        let held_part_starts = if type_found && record.segment_count > 1 {
+            self.groups
+                .get(candidate.group)
+                .and_then(|group| group.first_part_starts.get(&signature))
+                .map(FirstPartStarts::held)
+        } else {
+            None
+        };
+        let clears_held_parts = found_at_every_offset
+            && self.type_weighing == TypeWeighing::NotWeighed
+            && self.always_replaces(record.outcome)?;
         if let Some(group) = self.groups.get_mut(candidate.group) {
             group.found_types |= type_found;
-            if !found_at_every_offset {
+            if found_at_every_offset {
+                if clears_held_parts {
+                    group.forget_chain(signature);
+                }
+            } else {
                 group.detected.insert(signature);
                 group.forget_chain(signature);
             }
@@ -2951,11 +3018,18 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                         .get(candidate.group)
                         .map_or(SignatureGroup(u32::MAX), |group| group.id);
                     let (image, matched_as) = (self.image, self.kind);
+                    let starts = match &held_part_starts {
+                        Some(held) => MarkStarts::EachHeld {
+                            starts: held,
+                            recognised_at: candidate.first_start,
+                        },
+                        None => MarkStarts::OnePart(candidate.first_start),
+                    };
                     self.types_found.found_where_admitted(
                         image,
                         group,
                         finding.found,
-                        candidate.first_start,
+                        starts,
                         || image.type_reorder_reach(matched_as),
                         self.admits_beyond_the_reference.as_deref_mut(),
                     )?;

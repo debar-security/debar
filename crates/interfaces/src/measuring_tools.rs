@@ -40,7 +40,9 @@ const USAGE: &str = "usage: debar comparison-report --image IMAGE [--objects DIR
   clock), --max-files COUNT, --max-scan-size BYTES, --max-file-size BYTES,\n\
   --max-decoded-script-size BYTES (the bytes decoding may add to one script of a web page,\n\
   default 16777216) (0 switches each off),\n\
-  --max-recursion LEVELS (0 is the default of 17, at most 100), --max-iconspe COUNT (the icon\n\
+  --max-recursion LEVELS (0 is the default of 17, at most 100), --max-embeddedpe BYTES (the\n\
+  most bytes from an executable found inside another file to its end, default 41943040, 0\n\
+  for any), --max-iconspe COUNT (the icon\n\
   group entries measured for icon signatures, default 100, 0 measures the first), or\n\
   --alert-exceeds-max, which\n\
   reports the first limit reached as a potentially unwanted detection, or\n\
@@ -430,6 +432,7 @@ fn scan_limits_from(mut options: &[OsString]) -> Option<(ScanLimits, &[OsString]
                     "--max-decoded-script-size" => limits.most_decoded_script_bytes = limit,
                     "--max-vba-module-size" => limits.largest_vba_module = limit,
                     "--max-iconspe" => limits.most_icon_group_entries = number.max(1),
+                    "--max-embeddedpe" => limits.largest_embedded_executable = limit,
                     "--max-recursion" => {
                         let levels = match u32::try_from(number).ok()? {
                             0 => DEFAULT_RECURSION_LEVELS,

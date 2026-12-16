@@ -50,8 +50,9 @@ pub use logical_state::{
 pub use matching_bounds::{DEFAULT_HELD_TYPE_FINDS, DEFAULT_WAITING_CANDIDATES, MatchingBounds};
 pub use pattern_scan::{
     GroupSelection, MatchedGroups, PatternDetection, PatternOutcomes, PatternRequest, PatternScan,
-    PatternScanError, PatternSettings, ScanEnd, ScanProgress, SecondPassRoute, TypeFound,
-    WholeObjectEnd, scan_object, scan_object_within, selection_tests_picture_fingerprints,
+    PatternScanError, PatternSettings, Recording, ScanEnd, ScanProgress, SecondPassRoute,
+    TypeFound, WholeObjectEnd, scan_object, scan_object_within,
+    selection_tests_picture_fingerprints,
 };
 pub use released_bytes::ObjectSource;
 pub use scan_stop::{ScanStop, StopReason};

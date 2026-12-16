@@ -102,6 +102,7 @@ pub enum AfterTheEntry {
 pub enum HeaderCheck {
     NotNeeded,
     Holds { length: u64 },
+    HoldsToTheEnd,
     Fails,
 }
 
