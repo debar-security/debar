@@ -68,10 +68,10 @@ pub fn fsg_attempt<'o>(
     };
     let held_together = u64::from(plan.room)
         .saturating_add(u64::try_from(plan.second_section.len()).unwrap_or(u64::MAX));
-    if held_together > context.largest_decoder_history() {
+    let Ok(_decoder_memory) = context.decoder_memory_charged(held_together) else {
         context.reached_silently(Limit::LargestDecoderHistory);
         return Ok(FsgAttempt::ScanEnds);
-    }
+    };
     let Ok(room) = usize::try_from(plan.room) else {
         return Ok(FsgAttempt::NotUnpacked);
     };

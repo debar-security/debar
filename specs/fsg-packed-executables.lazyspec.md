@@ -35,5 +35,5 @@ What a scan finds inside a 32-bit Windows executable packed by FSG, one of the p
 ## An FSG-Packed Executable Past A Limit Is Not Unpacked And Names The Limit
 
 - An executable whose first section's room, second section's bytes or packer's data is larger than the file-size limit or what remains of the scan-size limit is not unpacked, is not tried as UPX-packed, and names that limit.
-- One whose first section's room, with its second section's bytes in the file held beside it, is larger than `memory.decoder` is not unpacked and names `decoder`, and the scan is not wholly scanned.
+- One whose first section's room, with its second section's bytes in the file held beside it, is larger than what remains of `memory.decoder` beside the decoder memory already held, such as an enclosing MSZIP CAB folder's history, is not unpacked and names `decoder`, and the scan is not wholly scanned.
 - Decompressing counts against the scan time limit; a scan whose decompressing reaches it stops there and names `scan-time`.

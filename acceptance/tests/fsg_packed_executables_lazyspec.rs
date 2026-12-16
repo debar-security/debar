@@ -17,6 +17,7 @@ use std::process::Command;
 
 use serde_json::{Value, json};
 
+use acceptance::cabinet::{Compression, File, Folder, cabinet};
 use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, native_verdict,
     release_binaries, run, scratch_directory, write_file,
@@ -27,7 +28,9 @@ use fsg_packed::{
 };
 use upx_packed::{Decompressor, NrvStream, UpxPacked, nrv_compressed};
 
-const FILE_TYPES: &str = "0:0:4d5a:DOS executable:CL_TYPE_ANY:CL_TYPE_MSEXE\n";
+const FILE_TYPES: &str = "0:0:4d5a:DOS executable:CL_TYPE_ANY:CL_TYPE_MSEXE\n\
+0:0:4d53434600000000:MS CAB:CL_TYPE_ANY:CL_TYPE_MSCAB\n";
+const MSZIP_HISTORY_BYTES: usize = 32 * 1024;
 const IN_THE_UNPACKED_IMAGE: &str = "Test.InTheUnpackedImage";
 const WHOLE_UNPACKED_IMAGE: &str = "Test.WholeUnpackedImage";
 const REPORTED_IN_THE_UNPACKED_IMAGE: &str = "Test.InTheUnpackedImage.UNOFFICIAL";
@@ -569,6 +572,24 @@ fn decoder_held_to(image: &Path, input: &Path, bytes: usize) -> Value {
     matched_content_ending(image, input, &[&format!("--memory.decoder={bytes}B")])
 }
 
+fn fits_exactly(requirement: &str, case: &str, image: &Path, input: &Path, held: usize) {
+    let short = decoder_held_to(image, input, held - 1);
+    assert_eq!(
+        (&short["limits"], &short["verdict"]),
+        (
+            &json!(["LargestDecoderHistory"]),
+            &json!("NotWhollyScanned")
+        ),
+        "{requirement}: {case}: the first section's room fits, but not with the second section's bytes beside it"
+    );
+    let exact = decoder_held_to(image, input, held);
+    assert_eq!(
+        (&exact["limits"], &exact["verdict"]),
+        (&json!([]), &json!("StrongIndicator")),
+        "{requirement}: {case}: the first section's room and the second section's bytes fit together, the unpacked image scanned"
+    );
+}
+
 fn second_held_too() -> Vec<u8> {
     let mut payload = MARKER.to_vec();
     for line in 0..200u32 {
@@ -705,15 +726,25 @@ fn an_fsg_packed_executable_past_a_limit_is_not_unpacked_and_names_the_limit() {
     let held = second_held_too();
     write_file(&input, &held).unwrap();
     let (room, second_bytes) = (0x3000, held.len() - HEADERS_BYTES);
-    assert_eq!(
-        decoder_held_to(&compiled.image, &input, room + second_bytes - 1)["limits"],
-        json!(["LargestDecoderHistory"]),
-        "{REQUIREMENT}: the first section's room fits, but not with the second section's bytes beside it"
+    fits_exactly(
+        REQUIREMENT,
+        "alone",
+        &compiled.image,
+        &input,
+        room + second_bytes,
     );
-    assert_eq!(
-        decoder_held_to(&compiled.image, &input, room + second_bytes)["limits"],
-        json!([]),
-        "{REQUIREMENT}: the first section's room and the second section's bytes fit together"
+    let in_a_cabinet = cabinet(&[Folder::of(
+        Compression::Mszip,
+        vec![File::new("packed.exe", &held)],
+    )])
+    .unwrap();
+    write_file(&input, &in_a_cabinet).unwrap();
+    fits_exactly(
+        REQUIREMENT,
+        "in an MSZIP CAB folder",
+        &compiled.image,
+        &input,
+        room + second_bytes + MSZIP_HISTORY_BYTES,
     );
 
     let long = long_run();
