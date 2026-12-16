@@ -102,6 +102,27 @@ fn inflating_to_nothing_then_a_line_of(second_line: &[u8]) -> Vec<u8> {
     [&[0x78, 0x9c, b'\r'], second_line].concat()
 }
 
+fn ascii85(contents: &[u8]) -> Vec<u8> {
+    let mut coded = Vec::new();
+    for group in contents.chunks(4) {
+        let mut word = [0u8; 4];
+        word[..group.len()].copy_from_slice(group);
+        let mut value = u32::from_be_bytes(word);
+        if value == 0 && group.len() == 4 {
+            coded.push(b'z');
+            continue;
+        }
+        let mut digits = [0u8; 5];
+        for digit in digits.iter_mut().rev() {
+            *digit = b'!' + u8::try_from(value % 85).unwrap();
+            value /= 85;
+        }
+        coded.extend_from_slice(&digits[..=group.len()]);
+    }
+    coded.extend_from_slice(b"~>");
+    coded
+}
+
 fn hex(contents: &[u8]) -> Vec<u8> {
     [lowercase_hex(contents).as_bytes(), b">"].concat()
 }
@@ -242,6 +263,7 @@ fn a_pdfs_scripts_are_scanned_as_objects_of_their_own() {
 fn objects_inside_a_pdf_object_stream_are_scanned_like_any_other_object() {
     const REQUIREMENT: &str =
         "Objects Inside A PDF Object Stream Are Scanned Like Any Other Object";
+    const SCAN_SIZE: usize = 600 * 1024;
     let (directory, compiled) = databases("pdf-object-streams");
     let held = b"7 0 << /S /JavaScript /JS (var body = 'PDFSCRIPTBODY';) >>";
     let retried = b"8 0 << /S /JavaScript /JS (var retried = 'PDFSCRIPTBODY';) >>";
@@ -281,6 +303,49 @@ fn objects_inside_a_pdf_object_stream_are_scanned_like_any_other_object() {
     for object in detected {
         assert_eq!(object["depth"], 1, "{REQUIREMENT}");
     }
+
+    let object_stream_of = |decoded_length: usize| {
+        let mut decoded = held.to_vec();
+        decoded.resize(decoded.len().next_multiple_of(4), b' ');
+        decoded.resize(decoded_length, 0);
+        stream(
+            "/Type/ObjStm /N 1 /First 4 /Filter /ASCII85Decode",
+            &ascii85(&decoded),
+        )
+    };
+    let unscanned_note = [b"<< /Note (".as_slice(), &vec![b'x'; 400 * 1024], b") >>"].concat();
+    let past_the_room_left = pdf(&[
+        b"<< /Type /Catalog >>",
+        &unscanned_note,
+        &object_stream_of(300 * 1024),
+    ]);
+    let found = objects(
+        &directory,
+        &compiled.image,
+        &past_the_room_left,
+        &["--max-scan-size", &SCAN_SIZE.to_string()],
+    );
+    assert!(
+        holding(&found, b"var body = 'PDFSCRIPTBODY';").is_some(),
+        "{REQUIREMENT}: the objects of a stream past the scan-size room left are found: {found:?}"
+    );
+    assert_eq!(found[0]["verdict"], "strong_indicator", "{REQUIREMENT}");
+
+    let past_the_limit = pdf(&[b"<< /Type /Catalog >>", &object_stream_of(700 * 1024)]);
+    let found = objects(
+        &directory,
+        &compiled.image,
+        &past_the_limit,
+        &["--max-scan-size", &SCAN_SIZE.to_string()],
+    );
+    assert!(
+        holding(&found, b"var body = 'PDFSCRIPTBODY';").is_none(),
+        "{REQUIREMENT}: an object stream past the scan-size limit is not kept: {found:?}"
+    );
+    let named = found[0]["limits"]
+        .as_array()
+        .is_some_and(|limits| limits.iter().any(|limit| limit == "scan-size"));
+    assert!(named, "{REQUIREMENT}: names scan-size: {found:?}");
 }
 
 #[test]

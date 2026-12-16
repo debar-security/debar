@@ -2,13 +2,14 @@ use std::rc::Rc;
 
 use debar_platform::input::ObjectBytes;
 
-use crate::byte_store::released_unfinished;
+use crate::auxiliary_content::AuxiliaryKept;
+use crate::byte_store::{Production, StoreError, released_unfinished, write_within};
 use crate::context::ModuleContext;
 use crate::module::ModuleError;
 use crate::object::Object;
 use crate::pdf::filters::{HeldRoom, Resume, SourceFactory, StageOutcome, StageReport, pipeline};
 use crate::pdf::objects::Filter;
-use crate::pulled::{Pull, Reading, WindowSource, pull_into};
+use crate::pulled::{Pull, Reading, WindowSource};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Content {
@@ -125,9 +126,15 @@ pub struct Measured {
     pub retry_points: Vec<Option<u64>>,
 }
 
+pub enum Keeping {
+    APart,
+    AnObjectStream(AuxiliaryKept),
+}
+
 pub fn measure(
     stream: &StreamWindow<'_>,
     filters: &[Filter],
+    keeping: &mut Keeping,
     context: &ModuleContext,
 ) -> Result<Measured, ModuleError> {
     if filters.is_empty() {
@@ -149,9 +156,10 @@ pub fn measure(
         },
     );
     let mut production = context.produce()?;
-    pull_into(
+    pulled_into(
         decoding.output.as_mut(),
         production.as_mut(),
+        keeping,
         context.most_written_before_admission(),
     )?;
     let reports: Vec<StageReport> = decoding.reports.iter().map(|report| report.get()).collect();
@@ -172,4 +180,36 @@ pub fn measure(
         kept,
         retry_points: decoding.retry_points(),
     })
+}
+
+pub fn pulled_into(
+    source: &mut dyn Pull,
+    production: &mut dyn Production,
+    keeping: &mut Keeping,
+    most_written_for_a_part: u64,
+) -> Result<u64, ModuleError> {
+    let mut length = 0u64;
+    let mut fresh = Vec::new();
+    while source.pull(&mut fresh)? {
+        length = length.saturating_add(ObjectBytes::length(fresh.as_slice()));
+        written(production, &fresh, keeping, most_written_for_a_part)?;
+        fresh.clear();
+    }
+    Ok(length)
+}
+
+fn written(
+    production: &mut dyn Production,
+    bytes: &[u8],
+    keeping: &mut Keeping,
+    most_written_for_a_part: u64,
+) -> Result<(), StoreError> {
+    match keeping {
+        Keeping::APart => write_within(production, bytes, most_written_for_a_part),
+        Keeping::AnObjectStream(kept) => {
+            let fits = kept.reserve_what_fits(ObjectBytes::length(bytes));
+            let fits = usize::try_from(fits).unwrap_or(usize::MAX);
+            production.write(bytes.get(..fits).unwrap_or_default())
+        }
+    }
 }

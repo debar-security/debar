@@ -993,7 +993,7 @@ pub struct UnsettledBound {
 
 pub const UNSETTLED_HELD_BY: u32 = 190;
 
-pub const UNSETTLED: [UnsettledBound; 14] = [
+pub const UNSETTLED: [UnsettledBound; 13] = [
     UnsettledBound {
         path: "crates/formats/src/bzip2_stream.rs",
         name: "LONGEST_RUN_WEIGHT",
@@ -1005,10 +1005,6 @@ pub const UNSETTLED: [UnsettledBound; 14] = [
     UnsettledBound {
         path: "crates/formats/src/mail/similarity.rs",
         name: "LONGEST_COMPARED",
-    },
-    UnsettledBound {
-        path: "crates/formats/src/pulled.rs",
-        name: "MOST_WINDOWS_READ_AGAIN",
     },
     UnsettledBound {
         path: "crates/formats/src/pdf/object_dictionary.rs",

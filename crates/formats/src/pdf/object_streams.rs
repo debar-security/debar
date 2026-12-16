@@ -3,7 +3,7 @@ use std::rc::Rc;
 use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::context::ModuleContext;
+use crate::auxiliary_content::AuxiliaryKept;
 use crate::kept_window::KeptWindow;
 use crate::object::Object;
 use crate::pdf::document::DocumentBytes;
@@ -59,12 +59,29 @@ fn widened(value: i32) -> u64 {
 #[derive(Default)]
 pub struct ObjectStreams {
     streams: Vec<StreamText>,
-    kept_unscanned: u64,
+}
+
+pub struct KeptObjectStream {
+    unit: Rc<dyn ObjectBytes>,
+    _charged: AuxiliaryKept,
+}
+
+impl KeptObjectStream {
+    pub fn new(unit: Rc<dyn ObjectBytes>, charged: AuxiliaryKept) -> Self {
+        Self {
+            unit,
+            _charged: charged,
+        }
+    }
+
+    pub fn unit(&self) -> Rc<dyn ObjectBytes> {
+        Rc::clone(&self.unit)
+    }
 }
 
 enum StreamText {
     InTheDocument { offset: u64, length: u64 },
-    Kept(Rc<dyn ObjectBytes>),
+    Kept(KeptObjectStream),
 }
 
 pub enum MemberText {
@@ -94,27 +111,22 @@ impl ObjectStreams {
 
     pub fn add_kept(
         &mut self,
-        kept: Rc<dyn ObjectBytes>,
+        kept: KeptObjectStream,
         layout: ObjectStreamLayout,
         found: &mut FoundObjects<'_>,
     ) -> Result<(), InputError> {
-        let text = DocumentBytes::new(Object::kept(Rc::clone(&kept), found.work.clone()));
+        let text = DocumentBytes::new(Object::kept(kept.unit(), found.work.clone()));
         objects_found_in(&text, layout, self.streams.len(), found);
         text.take_failure()?;
         self.streams.push(StreamText::Kept(kept));
         Ok(())
     }
 
-    pub fn hold_unscanned_for_the_walk(&mut self, length: u64, context: &mut ModuleContext) {
-        self.kept_unscanned = self.kept_unscanned.saturating_add(length);
-        context.hold_scan_room(self.kept_unscanned);
-    }
-
     pub fn text_of(&self, stream: usize, start: u64, size: u64) -> Option<MemberText> {
         let stream = self.streams.get(stream)?;
         let whole = match stream {
             StreamText::InTheDocument { length, .. } => *length,
-            StreamText::Kept(kept) => kept.length(),
+            StreamText::Kept(kept) => kept.unit.length(),
         };
         let length = start.saturating_add(size).min(whole).saturating_sub(start);
         if length == 0 {
@@ -126,7 +138,7 @@ impl ObjectStreams {
                 length,
             }),
             StreamText::Kept(kept) => Some(MemberText::Kept(Rc::new(KeptWindow::of(
-                kept, start, length,
+                &kept.unit, start, length,
             )?))),
         }
     }
@@ -240,19 +252,15 @@ mod tests {
     use std::fmt::Write as _;
     use std::rc::Rc;
 
-    use debar_image::ObjectKind;
     use debar_matching::WorkMeter;
     use debar_platform::input::{InputError, ObjectBytes};
 
-    use super::{FoundObjects, MemberText, ObjectStreamLayout, ObjectStreams};
-    use crate::context::{ContextOfTheObject, ModuleContext};
-    use crate::held_bytes::ProducedBytesHeld;
-    use crate::limits::Room;
+    use super::{FoundObjects, KeptObjectStream, MemberText, ObjectStreamLayout, ObjectStreams};
+    use crate::auxiliary_content::AuxiliaryContentKept;
     use crate::object::Object;
     use crate::pdf::names::DocumentSigns;
     use crate::pdf::objects::{Home, ObjectTable};
     use crate::pdf::searchable::Searchable;
-    use crate::rtf::DEFAULT_DEEPEST_RTF_OBJECT_DATA;
 
     const PARTS_OF_A_WORK_UNIT: u64 = 1024;
     const PARTS_FOR_A_BYTE_READ: u64 = 1;
@@ -293,7 +301,7 @@ mod tests {
     ) -> (ObjectStreams, Result<(), InputError>) {
         let mut streams = ObjectStreams::default();
         let found = streams.add_kept(
-            kept(stream),
+            KeptObjectStream::new(kept(stream), AuxiliaryContentKept::default().keep()),
             layout,
             &mut FoundObjects {
                 table,
@@ -480,54 +488,6 @@ mod tests {
 
         assert!(streams.text_of(1, 0, 1).is_none());
         assert!(streams.text_of(0, length, 1).is_none());
-    }
-
-    fn scan_room_of(scan_bytes_left: u64) -> ModuleContext<'static> {
-        ModuleContext::new(
-            ContextOfTheObject {
-                room: Room {
-                    scan_time_spent: false,
-                    largest_file: None,
-                    scan_bytes_left: Some(scan_bytes_left),
-                    files_left: None,
-                },
-                room_to_produce: 0,
-                most_files: None,
-                deepest_level: 16,
-                most_decoded_script_bytes: None,
-                largest_page_normalised: None,
-                largest_page_without_tags: None,
-                largest_text_normalised: None,
-                largest_vba_module: None,
-                deepest_rtf_object_data: DEFAULT_DEEPEST_RTF_OBJECT_DATA,
-                largest_decoder_history: 0,
-                found_inside_another: false,
-                facts_wanted: false,
-                records_wanted: false,
-                current_kind: ObjectKind::Pdf,
-                text_normalised_in_pieces_of: None,
-            },
-            None,
-            WorkMeter::unlimited(),
-            &ProducedBytesHeld::default(),
-            &crate::DecoderHistoryHeld::default(),
-            &crate::BoundedMemory::default(),
-        )
-    }
-
-    #[test]
-    fn every_kept_stream_left_unscanned_holds_its_bytes_of_the_scan_room_for_the_walk() {
-        let mut context = scan_room_of(1 << 20);
-        let room_before = context.room_to_hold().unwrap();
-        let mut streams = ObjectStreams::default();
-
-        streams.hold_unscanned_for_the_walk(1000, &mut context);
-        streams.hold_unscanned_for_the_walk(500, &mut context);
-
-        assert_eq!(
-            context.room_to_hold(),
-            Some(room_before.saturating_sub(1500))
-        );
     }
 
     struct RefusingText<'b> {

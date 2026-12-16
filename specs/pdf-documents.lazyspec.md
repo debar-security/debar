@@ -25,6 +25,8 @@ What a scan finds inside a PDF document, as a user of the supported signature fo
 
 - The objects an object stream holds are found in its decoded bytes, and a script among them is an object one level below the document.
 - An object stream whose `FlateDecode` filter is decoded again from its second line, after another filter, holds the objects that decoding gives.
+- An object stream larger than what remains of the scan-size limit is not scanned itself, and the objects it holds are still found and scanned.
+- The decoded object streams one scan keeps at once fit within the scan-size limit: an object stream that would take them past it is not kept, its objects are not found, and `scan-size` is named among the limits reached.
 
 ## A PDF Page's Text Is Scanned As An Object Of Its Own
 

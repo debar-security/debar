@@ -2,15 +2,20 @@ use std::rc::Rc;
 
 use debar_platform::input::{FileChange, InputError, ObjectBytes};
 
+use crate::byte_store::released_unfinished;
 use crate::context::ModuleContext;
+use crate::limits::Limit;
 use crate::module::{ModuleError, PartBytes};
 use crate::object::Object;
 use crate::pdf::document::DocumentBytes;
-use crate::pdf::filter_chain::{Content, StreamWindow, measure};
+use crate::pdf::filter_chain::{Content, Keeping, StreamWindow, measure, pulled_into};
 use crate::pdf::javascript::scripts_written;
 use crate::pdf::names::DocumentSigns;
-use crate::pdf::object_streams::{FoundObjects, MemberText, ObjectStreams, object_stream_layout};
-use crate::pdf::objects::{Home, Mark, ObjectTable, PdfObject, StreamBounds};
+use crate::pdf::object_streams::{
+    FoundObjects, KeptObjectStream, MemberText, ObjectStreamLayout, ObjectStreams,
+    object_stream_layout,
+};
+use crate::pdf::objects::{Filter, Home, Mark, ObjectTable, PdfObject, StreamBounds};
 use crate::pdf::page_text::PageTextOf;
 use crate::pdf::searchable::Searchable;
 use crate::pdf::stream_length::declared_length;
@@ -86,7 +91,12 @@ impl<'o> Extraction<'_, 'o> {
         let layout = object_stream_layout(self.document, object.start, dictionary_length);
         let window = StreamWindow::new(self.document.object().clone(), stream.start, length);
         let filters = object.filters.as_slice();
-        let measured = measure(&window, filters, context)?;
+        let mut keeping = if layout.is_some() {
+            Keeping::AnObjectStream(context.keep_auxiliary_content())
+        } else {
+            Keeping::APart
+        };
+        let measured = measure(&window, filters, &mut keeping, context)?;
         let window = window.resuming_at(measured.retry_points);
         if let Some(needed) = measured.verdict.needed_beyond_the_limit {
             context.charge_noting_any_refusal(needed);
@@ -129,39 +139,75 @@ impl<'o> Extraction<'_, 'o> {
                 }
             }
             Content::Decoded { through, length } => {
-                let kept = if let Some(kept) = measured.kept {
-                    Kept::Part(kept)
-                } else {
-                    if layout.is_none() && context.admit_a_part(length).is_err() {
+                let through_filters = filters.get(..through).unwrap_or_default();
+                let Some(layout) = layout else {
+                    let kept = if let Some(kept) = measured.kept {
+                        Kept::Part(kept)
+                    } else {
+                        if context.admit_a_part(length).is_err() {
+                            return Ok(Extracted::Nothing);
+                        }
+                        let mut again = window.decoding(through_filters, Reading::Again);
+                        kept_from_a_reading_again(again.as_mut(), length, context)?
+                    };
+                    if context.admit_a_part(length).is_err() {
                         return Ok(Extracted::Nothing);
                     }
-                    let through_filters = filters.get(..through).unwrap_or_default();
-                    let mut again = window.decoding(through_filters, Reading::Again);
-                    kept_from_a_reading_again(again.as_mut(), length, context)?
+                    return Ok(kept_part(kept, wants_page_text, context));
                 };
-                let Kept::Part(kept) = kept else {
-                    return Ok(Extracted::Refused);
+                let decoded = DecodedObjectStream {
+                    window: &window,
+                    through_filters,
+                    length,
+                    layout,
                 };
-                if let Some(layout) = layout {
-                    self.streams.add_kept(
-                        Rc::clone(&kept),
-                        layout,
-                        &mut FoundObjects {
-                            table: self.table,
-                            signs: self.signs,
-                            work: context.work(),
-                        },
-                    )?;
-                }
-                if context.admit_a_part(length).is_err() {
-                    if layout.is_some() {
-                        self.streams.hold_unscanned_for_the_walk(length, context);
-                    }
-                    return Ok(Extracted::Nothing);
-                }
-                kept_part(Kept::Part(kept), wants_page_text, context)
+                self.object_stream_decoded(&decoded, measured.kept, keeping, context)?
+                    .map_or(Extracted::Nothing, |unit| {
+                        kept_part(Kept::Part(unit), wants_page_text, context)
+                    })
             }
         })
+    }
+
+    fn object_stream_decoded(
+        &mut self,
+        decoded: &DecodedObjectStream<'_>,
+        measured: Option<Rc<dyn ObjectBytes>>,
+        keeping: Keeping,
+        context: &mut ModuleContext,
+    ) -> Result<Option<Rc<dyn ObjectBytes>>, ModuleError> {
+        let kept = match (measured, keeping) {
+            (Some(unit), Keeping::AnObjectStream(charge)) => {
+                Some(KeptObjectStream::new(unit, charge))
+            }
+            (None, measuring) | (Some(_), measuring @ Keeping::APart) => {
+                drop(measuring);
+                object_stream_decoded_again(
+                    decoded.window,
+                    decoded.through_filters,
+                    decoded.length,
+                    context,
+                )?
+            }
+        };
+        let Some(kept) = kept else {
+            context.reached(Limit::LargestScan);
+            return Ok(None);
+        };
+        let unit = kept.unit();
+        self.streams.add_kept(
+            kept,
+            decoded.layout,
+            &mut FoundObjects {
+                table: self.table,
+                signs: self.signs,
+                work: context.work(),
+            },
+        )?;
+        if context.admit_a_part(decoded.length).is_err() {
+            return Ok(None);
+        }
+        Ok(Some(unit))
     }
 
     fn stream_length(
@@ -420,4 +466,45 @@ pub fn page_text_bytes<'o>(
         Kept::Part(part) => PageTextBytes::Kept(PartBytes::Kept(part)),
         Kept::Refused => PageTextBytes::Refused,
     })
+}
+
+struct DecodedObjectStream<'w> {
+    window: &'w StreamWindow<'w>,
+    through_filters: &'w [Filter],
+    length: u64,
+    layout: ObjectStreamLayout,
+}
+
+fn object_stream_decoded_again(
+    window: &StreamWindow<'_>,
+    filters: &[Filter],
+    measured_length: u64,
+    context: &ModuleContext,
+) -> Result<Option<KeptObjectStream>, ModuleError> {
+    let mut keeping = Keeping::AnObjectStream(context.keep_auxiliary_content());
+    let mut production = context.produce()?;
+    let mut again = window.decoding(filters, Reading::Again);
+    let produced_again = pulled_into(
+        again.as_mut(),
+        production.as_mut(),
+        &mut keeping,
+        context.most_written_before_admission(),
+    )?;
+    if produced_again != measured_length {
+        return Err(ModuleError::Input(InputError::ChangedWhileScanned(
+            FileChange::ProducedAgainAtAnotherLength {
+                measured: measured_length,
+                produced_again,
+            },
+        )));
+    }
+    match keeping {
+        Keeping::AnObjectStream(charge) if production.length() == measured_length => {
+            Ok(Some(KeptObjectStream::new(production.finished(), charge)))
+        }
+        Keeping::AnObjectStream(_) | Keeping::APart => {
+            released_unfinished(production);
+            Ok(None)
+        }
+    }
 }

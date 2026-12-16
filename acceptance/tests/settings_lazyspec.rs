@@ -610,11 +610,11 @@ fn debar_scan_and_debar_settings_warn_when_spill_space_is_below_one_scans_worst_
         warned.contains("warning")
             && warned.contains("spill.space")
             && warned.contains("keeps 1 spill step ")
-            && warned.contains("the 15 one scan"),
+            && warned.contains("the 19 one scan"),
         "{REQUIREMENT}: {warned}"
     );
 
-    let worst_case_steps = format!("{}B", 15 * ONE_SPILL_STEP);
+    let worst_case_steps = format!("{}B", 19 * ONE_SPILL_STEP);
     for (spill_space, more) in [
         ("auto", &[][..]),
         ("unbounded", &[][..]),
