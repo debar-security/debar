@@ -82,15 +82,16 @@ pub fn seen_alike_however_many_produced_bytes_are_held(
             })
     };
     let the_stop_comes_from_producing_again = |room: u64, stopped: &MatchedContent| {
-        work_spent_within_a_wider_scan_time(room).is_some_and(
-            |(longest_scan, held_work_spent, fewer_held_work_spent)| {
-                producing_again_crossed_the_scan_time(
-                    longest_scan,
-                    held_work_spent,
-                    fewer_held_work_spent,
-                ) && first_difference(stopped, &scanned_holding(Some(room))).is_none()
-            },
-        )
+        a_web_page_was_seen(stopped)
+            && work_spent_within_a_wider_scan_time(room).is_some_and(
+                |(longest_scan, held_work_spent, fewer_held_work_spent)| {
+                    producing_again_crossed_the_scan_time(
+                        longest_scan,
+                        held_work_spent,
+                        fewer_held_work_spent,
+                    ) && first_difference(stopped, &scanned_holding(Some(room))).is_none()
+                },
+            )
     };
     let the_stop_comes_sooner_from_the_spill = |room: u64, stopped: &MatchedContent| {
         work_spent_within_a_wider_scan_time(room).is_some_and(
@@ -359,6 +360,12 @@ fn reports(scanned: &MatchedContent, derived: &DerivedReport) -> bool {
             .collect(),
     );
     ending == derived.ending() && report == *derived
+}
+
+fn a_web_page_was_seen(scanned: &MatchedContent) -> bool {
+    scanned.seen.iter().any(|sighting| {
+        sighting.kind == ObjectKind::Html || sighting.ancestors.contains(&ObjectKind::Html)
+    })
 }
 
 fn producing_again_crossed_the_scan_time(

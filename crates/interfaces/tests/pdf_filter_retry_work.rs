@@ -18,8 +18,9 @@ const PDF_MAGIC: &[u8] = b"%PDF-";
 const RETRIED_FILTERS: usize = 16;
 const FAILED_ATTEMPT_BYTES: usize = 512 * 1024;
 const EMPTY_STORED_BLOCK: &[u8] = &[0x00, 0x00, 0x00, 0xff, 0xff];
-const AMPLE_ROOM: &str = "unbounded";
+const AMPLE_DECODER_MEMORY: &str = "64MiB";
 const NO_ROOM: &str = "0B";
+const UNBOUNDED: &str = "unbounded";
 
 type Outcome = Result<(), Box<dyn std::error::Error>>;
 
@@ -112,14 +113,14 @@ fn scanned(
 }
 
 #[test]
-fn filters_rebuilt_for_a_retry_the_room_cannot_hold_are_charged_and_stop_at_the_scan_time_limit_named()
+fn filters_rebuilt_for_a_retry_memory_decoder_cannot_hold_are_charged_and_stop_at_the_scan_time_limit_named()
 -> Outcome {
     let image = pdf_image()?;
     let image = Image::open(&image)?;
     let document = pdf_of_one_stream_of_retried_filters()?;
     let work_a_millisecond = ScanTime::from_milliseconds(1).work_allowed();
-    let room = |held| ("memory.produced-bytes", held);
-    let holding = scanned(&image, &document, &[room(AMPLE_ROOM)])?;
+    let room = |held| ("memory.decoder", held);
+    let holding = scanned(&image, &document, &[room(AMPLE_DECODER_MEMORY)])?;
     let rebuilding = scanned(&image, &document, &[room(NO_ROOM)])?;
     assert!(
         matches!(holding.completion, Completion::Complete)
@@ -144,7 +145,7 @@ fn filters_rebuilt_for_a_retry_the_room_cannot_hold_are_charged_and_stop_at_the_
     );
     let limit = ("limits.scan-time", past_the_held_retries.as_str());
 
-    let held_within_the_limit = scanned(&image, &document, &[room(AMPLE_ROOM), limit])?;
+    let held_within_the_limit = scanned(&image, &document, &[room(AMPLE_DECODER_MEMORY), limit])?;
     let rebuilt_within_the_limit = scanned(&image, &document, &[room(NO_ROOM), limit])?;
 
     assert!(
@@ -161,5 +162,32 @@ fn filters_rebuilt_for_a_retry_the_room_cannot_hold_are_charged_and_stop_at_the_
         rebuilding.work_spent,
         rebuilt_within_the_limit.limits
     );
+    Ok(())
+}
+
+#[test]
+fn filters_retried_cost_the_same_work_however_many_produced_bytes_are_held() -> Outcome {
+    let image = pdf_image()?;
+    let image = Image::open(&image)?;
+    let document = pdf_of_one_stream_of_retried_filters()?;
+    let produced_bytes = |held| ("memory.produced-bytes", held);
+
+    for decoder_memory in [AMPLE_DECODER_MEMORY, NO_ROOM] {
+        let decoder = ("memory.decoder", decoder_memory);
+        let unbounded = scanned(&image, &document, &[produced_bytes(UNBOUNDED), decoder])?;
+        let none_held = scanned(&image, &document, &[produced_bytes(NO_ROOM), decoder])?;
+
+        assert!(
+            matches!(unbounded.completion, Completion::Complete)
+                && matches!(none_held.completion, Completion::Complete),
+            "{decoder_memory}: {:?} {:?}",
+            unbounded.completion,
+            none_held.completion
+        );
+        assert_eq!(
+            none_held.work_spent, unbounded.work_spent,
+            "memory.decoder {decoder_memory}: work holding no produced bytes and holding them without bound"
+        );
+    }
     Ok(())
 }

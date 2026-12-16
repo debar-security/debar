@@ -488,7 +488,10 @@ fn a_pdf_stream_decoded_again_builds_its_source_at_most_once_more_for_each_filte
     for _ in 0..RETRIED_FLATE_FILTERS {
         retried = after_a_first_line_that_inflates_to_nothing(&zlib(&retried));
     }
-    let nothing_held = [("memory.produced-bytes", "0B".to_owned())];
+    let nothing_held = [
+        ("memory.produced-bytes", "0B".to_owned()),
+        ("memory.decoder", "0B".to_owned()),
+    ];
     let test = "reads-per-scanned-byte-pdf-stream-filters";
     let built_once =
         report_from_the_file(&image, test, &pdf_with_one_stream(&once, 1), &nothing_held);
@@ -7664,6 +7667,69 @@ fn memory_regenerated_reading_bounds_the_memory_held_to_read_content_decoded_aga
             detected_inside(marked),
             "{REQUIREMENT}: {setting}: the stream is scanned: {:?}",
             marked.reported
+        );
+    }
+}
+
+#[test]
+fn memory_decoder_bounds_the_input_a_retried_pdf_filter_holds_to_read_again() {
+    const REQUIREMENT: &str =
+        "memory.decoder Bounds The Input A Retried PDF Filter Holds To Read Again";
+    const FAILED_ATTEMPT_BYTES: usize = 256 * 1024;
+    const EMPTY_STORED_BLOCK: &[u8] = &[0x00, 0x00, 0x00, 0xff, 0xff];
+    let image = pdf_image();
+    let image = Image::open(&image).unwrap();
+    let mut retried = vec![0x78, 0x9c];
+    while retried.len() < FAILED_ATTEMPT_BYTES {
+        retried.extend_from_slice(EMPTY_STORED_BLOCK);
+    }
+    retried.push(b'\r');
+    retried.extend_from_slice(&zlib(b"what follows the retry"));
+    let document = pdf_with_one_stream(&zlib(&retried), 2);
+    let test = "decoder-retried-pdf-filter";
+    let scanned = |decoder: &str, produced_bytes: &str| {
+        report_from_the_file(
+            &image,
+            test,
+            &document,
+            &[
+                ("memory.decoder", decoder.to_owned()),
+                ("memory.produced-bytes", produced_bytes.to_owned()),
+            ],
+        )
+    };
+
+    let held = scanned("1MiB", "unbounded");
+    let let_go = scanned("128KiB", "unbounded");
+
+    for (decoder, scanned) in [("1MiB", &held), ("128KiB", &let_go)] {
+        assert!(
+            matches!(scanned.report.completion, Completion::Complete)
+                && scanned.report.limits.is_empty(),
+            "{REQUIREMENT}: at {decoder}, {:?} naming {:?}",
+            scanned.report.completion,
+            scanned.report.limits
+        );
+    }
+    assert_eq!(
+        held.bytes_read_again, 0,
+        "{REQUIREMENT}: input held within the setting is read again from where it is held"
+    );
+    let failed_attempt = u64::try_from(FAILED_ATTEMPT_BYTES).unwrap();
+    assert!(
+        let_go.bytes_read_again > 0
+            && let_go.report.work_spent > held.report.work_spent + failed_attempt / 256,
+        "{REQUIREMENT}: input past the setting decodes the filters before it again, charged: read {} again, work {} against {}",
+        let_go.bytes_read_again,
+        let_go.report.work_spent,
+        held.report.work_spent
+    );
+    for decoder in ["1MiB", "128KiB"] {
+        let unbounded = scanned(decoder, "unbounded");
+        let none_held = scanned(decoder, "0B");
+        assert_eq!(
+            none_held.report.work_spent, unbounded.report.work_spent,
+            "{REQUIREMENT}: at {decoder}, work holding no produced bytes and holding them without bound"
         );
     }
 }
