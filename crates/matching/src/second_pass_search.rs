@@ -17,6 +17,12 @@ const BLOCK_BYTES: usize = POSITIONS_PER_BLOCK + SHORT_ANCHOR_LENGTH - 1;
 
 type PrefixFilter = [u64; PREFIX_FILTER_WORDS];
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SearchWork {
+    pub lookups: u64,
+    pub anchors_compared: u64,
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Entry {
     group: usize,
@@ -298,7 +304,8 @@ impl SecondPassSearch {
         first_position: u64,
         positions: usize,
         hits: &mut Vec<(u64, usize, AnchoredProgram)>,
-    ) {
+    ) -> SearchWork {
+        let mut work = SearchWork::default();
         if !self.anchors.is_empty() {
             let searched = positions.min(bytes.len().saturating_sub(SHORT_ANCHOR_LENGTH - 1));
             let mut offset = 0;
@@ -309,7 +316,7 @@ impl SecondPassSearch {
                     .and_then(<[u8]>::first_chunk::<BLOCK_BYTES>);
                 if block_end > searched || block.is_none_or(|block| self.block_may_hold(block)) {
                     for at in offset..block_end.min(searched) {
-                        self.search_at(bytes, at, first_position, hits);
+                        self.search_at(bytes, at, first_position, hits, &mut work);
                     }
                 }
                 offset = block_end;
@@ -322,6 +329,7 @@ impl SecondPassSearch {
                 hits.extend(self.everywhere.iter().map(|entry| entry.hit_at(position)));
             }
         }
+        work
     }
 
     fn block_may_hold(&self, block: &[u8; BLOCK_BYTES]) -> bool {
@@ -347,6 +355,7 @@ impl SecondPassSearch {
         offset: usize,
         first_position: u64,
         hits: &mut Vec<(u64, usize, AnchoredProgram)>,
+        work: &mut SearchWork,
     ) {
         let Some(window) = bytes.get(offset..) else {
             return;
@@ -356,7 +365,9 @@ impl SecondPassSearch {
             .is_some_and(|prefix| self.word_shifted_to(u16::from_le_bytes(*prefix)) & 1 != 0);
         if held {
             let position = first_position.saturating_add(u64::try_from(offset).unwrap_or(u64::MAX));
-            self.anchored_at(window, position, hits);
+            let compared = self.anchored_at(window, position, hits);
+            work.lookups = work.lookups.saturating_add(1);
+            work.anchors_compared = work.anchors_compared.saturating_add(compared);
         }
     }
 
@@ -366,7 +377,7 @@ impl SecondPassSearch {
         bytes: &[u8],
         position: u64,
         hits: &mut Vec<(u64, usize, AnchoredProgram)>,
-    ) {
+    ) -> u64 {
         let window = Window::of(bytes);
         let prefix = window.lowered_prefix();
         let bucket = usize::try_from(bucket_of(prefix, self.bucket_bits)).unwrap_or(usize::MAX);
@@ -375,18 +386,18 @@ impl SecondPassSearch {
             .checked_add(1)
             .and_then(|next| self.bucket_starts.get(next));
         let (Some(first), Some(end)) = (first, end) else {
-            return;
+            return 0;
         };
         let in_bucket = usize::try_from(*first).unwrap_or(usize::MAX)
             ..usize::try_from(*end).unwrap_or(usize::MAX);
+        let bucket = self.anchors.get(in_bucket).unwrap_or_default();
         hits.extend(
-            self.anchors
-                .get(in_bucket)
-                .unwrap_or_default()
+            bucket
                 .iter()
                 .filter(|anchor| anchor.lowered_prefix == prefix && anchor.found_in(&window))
                 .map(|anchor| anchor.entry.hit_at(position)),
         );
+        u64::try_from(bucket.len()).unwrap_or(u64::MAX)
     }
 
     pub(crate) fn state_bytes(&self) -> usize {

@@ -37,6 +37,9 @@ const INSTRUCTIONS_FOR_A_WORD_SEARCHED: u64 = 10;
 const BYTES_IN_A_SEARCHED_WORD: u64 = 8;
 const INSTRUCTIONS_FOR_A_BYTE_COMPARED: u64 = 10;
 const INSTRUCTIONS_FOR_AN_ANCHOR_SEARCH_STEP: u64 = 16;
+const INSTRUCTIONS_FOR_A_SHORT_ANCHOR_LOOKUP: u64 = 150;
+const INSTRUCTIONS_FOR_A_SECOND_PASS_LOOKUP: u64 = 64;
+const INSTRUCTIONS_FOR_A_SECOND_PASS_ANCHOR_COMPARED: u64 = 18;
 const INSTRUCTIONS_FOR_A_HIT_TESTED: u64 = 60;
 const INSTRUCTIONS_FOR_A_DECODED_PIXEL: u64 = 150;
 const INSTRUCTIONS_FOR_A_PICTURE_PIXEL: u64 = 8;
@@ -259,8 +262,11 @@ pub(crate) enum CandidateWork {
         candidates: u64,
     },
     Probed {
+        short_anchor_lookups: u64,
         anchor_search_steps: u64,
         hits_tested: u64,
+        second_pass_lookups: u64,
+        second_pass_anchors_compared: u64,
     },
     Examined(Examined),
 }
@@ -272,12 +278,25 @@ impl CandidateWork {
                 candidates.saturating_mul(INSTRUCTIONS_FOR_A_SIGNATURE_CANDIDATE),
             ),
             Self::Probed {
+                short_anchor_lookups,
                 anchor_search_steps,
                 hits_tested,
+                second_pass_lookups,
+                second_pass_anchors_compared,
             } => parts_for_instructions(
-                anchor_search_steps
-                    .saturating_mul(INSTRUCTIONS_FOR_AN_ANCHOR_SEARCH_STEP)
-                    .saturating_add(hits_tested.saturating_mul(INSTRUCTIONS_FOR_A_HIT_TESTED)),
+                short_anchor_lookups
+                    .saturating_mul(INSTRUCTIONS_FOR_A_SHORT_ANCHOR_LOOKUP)
+                    .saturating_add(
+                        anchor_search_steps.saturating_mul(INSTRUCTIONS_FOR_AN_ANCHOR_SEARCH_STEP),
+                    )
+                    .saturating_add(hits_tested.saturating_mul(INSTRUCTIONS_FOR_A_HIT_TESTED))
+                    .saturating_add(
+                        second_pass_lookups.saturating_mul(INSTRUCTIONS_FOR_A_SECOND_PASS_LOOKUP),
+                    )
+                    .saturating_add(
+                        second_pass_anchors_compared
+                            .saturating_mul(INSTRUCTIONS_FOR_A_SECOND_PASS_ANCHOR_COMPARED),
+                    ),
             ),
             Self::Examined(Examined {
                 searched,

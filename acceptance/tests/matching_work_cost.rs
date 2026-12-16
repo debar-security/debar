@@ -17,40 +17,67 @@ const WORK_IN_A_MILLISECOND: u64 = 31_590;
 const LEAST_INSTRUCTIONS_FOR_A_UNIT_OF_WORK: u64 = 28;
 const MOST_INSTRUCTIONS_FOR_A_UNIT_OF_WORK: u64 = 42;
 const SMALL_CLEAN_FILE: &[u8] = b"a small clean file to scan\n";
+const PATTERN_DATABASE: &str = "local.ndb";
+const LOGICAL_DATABASE: &str = "local.ldb";
+const ARMING_CONTENT: &[u8] = b"~}|{zyxwv";
+const ARMED_SUBSIGNATURES: u8 = 4;
+const FIRST_LAST_BYTE_ARMED: u8 = b'C';
+
+struct Databases {
+    file: &'static str,
+    signatures: String,
+}
 
 struct WorkShape {
     name: &'static str,
-    signatures: fn() -> String,
+    signatures: fn() -> Databases,
     object: fn() -> Vec<u8>,
 }
 
-const SHAPES: [WorkShape; 5] = [
+const SHAPES: [WorkShape; 7] = [
     WorkShape {
         name: "candidates checked in full",
-        signatures: signatures_sharing_every_byte,
+        signatures: || patterns(signatures_sharing_every_byte()),
         object: || vec![b'A'; 2 * 1024],
     },
     WorkShape {
         name: "bytes compared",
-        signatures: long_run_over_a_range,
+        signatures: || patterns(long_run_over_a_range()),
         object: || vec![b'A'; 32 * 1024],
     },
     WorkShape {
         name: "bytes searched",
-        signatures: absent_bytes_over_a_range,
+        signatures: || patterns(absent_bytes_over_a_range()),
         object: || vec![b'A'; OBJECT_LENGTH],
     },
     WorkShape {
         name: "anchors searched by a byte beside them",
-        signatures: calls_anchored_by_zeros,
+        signatures: || patterns(calls_anchored_by_zeros()),
         object: || vec![0; OBJECT_LENGTH],
     },
     WorkShape {
         name: "hits tested beside their anchor",
-        signatures: long_anchors_failing_beside_them,
+        signatures: || patterns(long_anchors_failing_beside_them()),
         object: || vec![b'A'; 16 * 1024],
     },
+    WorkShape {
+        name: "short anchors looked up",
+        signatures: short_anchor_failing_beside_it,
+        object: || vec![b'A'; OBJECT_LENGTH],
+    },
+    WorkShape {
+        name: "second-pass anchors looked up",
+        signatures: second_pass_anchors_failing_after_their_prefix,
+        object: armed_then_a_second_pass_over_every_position,
+    },
 ];
+
+fn patterns(signatures: String) -> Databases {
+    Databases {
+        file: PATTERN_DATABASE,
+        signatures,
+    }
+}
 
 fn signatures_sharing_every_byte() -> String {
     let mut signatures = String::new();
@@ -107,10 +134,50 @@ fn long_anchors_failing_beside_them() -> String {
     signatures
 }
 
-fn compiled(directory: &Path, signatures: &str) -> PathBuf {
+fn short_anchor_failing_beside_it() -> Databases {
+    patterns("Test.ShortAnchor:0:*:4141??43\n".to_owned())
+}
+
+fn second_pass_anchors_failing_after_their_prefix() -> Databases {
+    let expression = (0..=ARMED_SUBSIGNATURES)
+        .map(|index| index.to_string())
+        .collect::<Vec<_>>()
+        .join("&");
+    let mut signatures = format!(
+        "Test.SecondPass;Target:0;{expression};{}",
+        hex(ARMING_CONTENT)
+    );
+    for last in FIRST_LAST_BYTE_ARMED..FIRST_LAST_BYTE_ARMED.saturating_add(ARMED_SUBSIGNATURES) {
+        write!(signatures, ";41414141{last:02x}").unwrap();
+    }
+    signatures.push('\n');
+    Databases {
+        file: LOGICAL_DATABASE,
+        signatures,
+    }
+}
+
+fn armed_then_a_second_pass_over_every_position() -> Vec<u8> {
+    let mut object = ARMING_CONTENT.to_vec();
+    object.resize(OBJECT_LENGTH, b'A');
+    object
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().fold(String::new(), |mut text, byte| {
+        write!(text, "{byte:02x}").unwrap();
+        text
+    })
+}
+
+fn compiled(directory: &Path, databases_written: &Databases) -> PathBuf {
     let databases = directory.join("databases");
     std::fs::create_dir_all(&databases).unwrap();
-    write_file(&databases.join("local.ndb"), signatures.as_bytes()).unwrap();
+    write_file(
+        &databases.join(databases_written.file),
+        databases_written.signatures.as_bytes(),
+    )
+    .unwrap();
     compile(&databases, directory, "matching-work")
         .unwrap()
         .image
@@ -202,7 +269,7 @@ fn each_kind_of_matching_work_is_charged_what_it_costs() {
 #[test]
 fn comparing_a_long_run_at_every_start_of_a_range_stops_within_its_scan_time() {
     let directory = scratch_directory("compared-bytes-work").unwrap();
-    let image = compiled(&directory, &long_run_over_a_range());
+    let image = compiled(&directory, &patterns(long_run_over_a_range()));
     let compared = directory.join("compared");
     write_file(&compared, &vec![b'A'; OBJECT_LENGTH]).unwrap();
     let small = directory.join("small");

@@ -31,7 +31,7 @@ use crate::plug_in_matching::{PlugInRequest, RegularExpressions, match_plug_ins}
 use crate::released_bytes::{
     ObjectSource, Reach, each_window_of_released, each_window_of_starts, starts_held,
 };
-use crate::second_pass_search::{ArmedGroup, SecondPassSearch};
+use crate::second_pass_search::{ArmedGroup, SearchWork, SecondPassSearch};
 use crate::types_found::{AdmitsBeyondTheReference, TypeFindsHeld, TypesFound};
 use crate::verification::{
     Examined, ExaminedBytes, PositionSet, RetainedBytes, StartsFound, Unverified, anchor_rules_out,
@@ -611,6 +611,7 @@ impl<'g, 'm> GroupProbe<'g, 'm> {
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct ProbeWork {
+    short_anchor_lookups: u64,
     anchor_search_steps: u64,
     hits_tested: u64,
 }
@@ -634,6 +635,9 @@ impl ProbedWindow<'_, '_> {
     fn count(&self, more: ProbeWork) {
         let work = self.work.get();
         self.work.set(ProbeWork {
+            short_anchor_lookups: work
+                .short_anchor_lookups
+                .saturating_add(more.short_anchor_lookups),
             anchor_search_steps: work
                 .anchor_search_steps
                 .saturating_add(more.anchor_search_steps),
@@ -767,6 +771,7 @@ impl<'p, 'm> PositionProbe<'p, '_, 'm> {
                 self.armed_hits,
             );
             self.window.count(ProbeWork {
+                short_anchor_lookups: 0,
                 anchor_search_steps: 0,
                 hits_tested: tested,
             });
@@ -906,6 +911,7 @@ fn long_hits(
     }
     if hits_tested > 0 {
         window.count(ProbeWork {
+            short_anchor_lookups: 0,
             anchor_search_steps: 0,
             hits_tested,
         });
@@ -935,6 +941,7 @@ fn short_hits(
                 |hit| hits.push((position, probe.group, hit)),
             );
             window.count(ProbeWork {
+                short_anchor_lookups: 1,
                 anchor_search_steps: search.steps,
                 hits_tested: 0,
             });
@@ -1874,12 +1881,15 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         } = std::mem::take(&mut self.hits);
         hits.clear();
         armed_hits.clear();
-        self.search_armed_signatures(pass_end, &mut hits);
+        let searched = self.search_armed_signatures(pass_end, &mut hits);
         let probed = self.probe_positions(pass_end, &mut hits, &mut armed_hits);
         self.work
             .charge_candidates_within_the_budget(CandidateWork::Probed {
+                short_anchor_lookups: probed.short_anchor_lookups,
                 anchor_search_steps: probed.anchor_search_steps,
                 hits_tested: probed.hits_tested,
+                second_pass_lookups: searched.lookups,
+                second_pass_anchors_compared: searched.anchors_compared,
             })
             .map_err(PatternScanError::Input)?;
         self.work
@@ -2219,13 +2229,13 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         &self,
         pass_end: u64,
         hits: &mut Vec<(u64, usize, AnchoredProgram)>,
-    ) {
-        if let (Some(search), Some(bytes)) =
-            (&self.second_pass_search, self.unprobed_bytes(pass_end))
-        {
-            let positions = usize::try_from(pass_end.saturating_sub(self.probed_to)).unwrap_or(0);
-            search.search(bytes, self.probed_to, positions, hits);
-        }
+    ) -> SearchWork {
+        let (Some(search), Some(bytes)) = (&self.second_pass_search, self.unprobed_bytes(pass_end))
+        else {
+            return SearchWork::default();
+        };
+        let positions = usize::try_from(pass_end.saturating_sub(self.probed_to)).unwrap_or(0);
+        search.search(bytes, self.probed_to, positions, hits)
     }
 
     fn unprobed_bytes(&self, pass_end: u64) -> Option<&[u8]> {
