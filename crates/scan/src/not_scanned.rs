@@ -21,37 +21,11 @@ pub enum SwitchedOff {
     UnsignedPrograms,
 }
 
-impl NotScannedCause {
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::NotBuilt => "not-built",
-            Self::Encrypted => "encrypted",
-            Self::Limit => "limit",
-            Self::ProgramFault => "program-fault",
-            Self::Damage => "damage",
-            Self::Unsupported => "unsupported",
-            Self::SwitchedOff(_) => "setting",
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WhatWasNotScanned {
     Content(&'static str),
     SignatureProgram(String),
     Fact(&'static str),
-}
-
-impl WhatWasNotScanned {
-    #[must_use]
-    pub fn name(&self) -> &'static str {
-        match self {
-            Self::Content(what) => what,
-            Self::SignatureProgram(_) => "signature-program",
-            Self::Fact(_) => "fact",
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

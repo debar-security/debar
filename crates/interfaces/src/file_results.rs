@@ -1098,6 +1098,58 @@ mod tests {
     }
 
     #[test]
+    fn each_cause_the_scan_core_gives_is_written_under_the_name_the_records_carry() {
+        use debar_scan::NotScannedCause as Given;
+
+        let written: Vec<(&str, Option<String>)> = [
+            Given::NotBuilt,
+            Given::Encrypted,
+            Given::Limit,
+            Given::ProgramFault,
+            Given::Damage,
+            Given::Unsupported,
+            Given::SwitchedOff(SwitchedOff::PictureHashes),
+            Given::SwitchedOff(SwitchedOff::SignaturePrograms),
+            Given::SwitchedOff(SwitchedOff::UnsignedPrograms),
+        ]
+        .into_iter()
+        .map(NotScannedCause::of)
+        .map(|cause| (cause.name(), cause.setting()))
+        .collect();
+
+        assert_eq!(
+            written,
+            [
+                ("not-built", None),
+                ("encrypted", None),
+                ("limit", None),
+                ("program-fault", None),
+                ("damage", None),
+                ("unsupported", None),
+                ("setting", setting_named(SettingId::PictureHashes)),
+                ("setting", setting_named(SettingId::Programs)),
+                ("setting", setting_named(SettingId::UnsignedPrograms)),
+            ]
+        );
+    }
+
+    #[test]
+    fn each_content_the_scan_core_leaves_unscanned_is_written_under_the_name_the_records_carry() {
+        use debar_scan::WhatWasNotScanned as Given;
+
+        let named: Vec<&str> = [
+            Given::Content("rar-archive"),
+            Given::SignatureProgram("program".to_owned()),
+            Given::Fact("picture-fingerprint"),
+        ]
+        .iter()
+        .map(|what| WhatWasNotScanned::of(what).name())
+        .collect();
+
+        assert_eq!(named, ["rar-archive", "signature-program", "fact"]);
+    }
+
+    #[test]
     fn a_result_names_a_newer_image_refused_beside_the_image_in_use() {
         let result = FileResult::Skipped {
             path: PathBuf::from("p"),
