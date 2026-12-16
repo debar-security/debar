@@ -45,6 +45,7 @@ pub const REGENERATED: u8 = b'G';
 pub const CHARGED: u8 = b'C';
 pub const KEPT: u8 = b'K';
 pub const KEPT_BEYOND_THE_REFERENCE: u8 = b'L';
+pub const PRODUCED_BEYOND_THE_REFERENCE: u8 = b'p';
 pub const DECODED: u8 = b'D';
 pub const STORED: u8 = b'S';
 pub const STREAMED: u8 = b's';
@@ -180,6 +181,23 @@ fn kept_beyond_the_reference<'o>(
     production.write(bytes)?;
     Ok(ModuleOutput::Part(Part {
         bytes: PartBytes::Kept(production.finished()),
+        role: PartRole::Child {
+            kind: None,
+            found_by: FoundBy::DebarAlone,
+        },
+    }))
+}
+
+fn held_beyond_the_reference<'o>(
+    tag: u8,
+    bytes: Vec<u8>,
+    context: &mut ModuleContext,
+) -> Result<ModuleOutput<'o>, ModuleError> {
+    if tag == KEPT_BEYOND_THE_REFERENCE {
+        return kept_beyond_the_reference(&bytes, context);
+    }
+    Ok(ModuleOutput::Part(Part {
+        bytes: PartBytes::Produced(bytes),
         role: PartRole::Child {
             kind: None,
             found_by: FoundBy::DebarAlone,
@@ -362,8 +380,8 @@ impl<'o> Records<'o> {
                 }
                 REGENERATED | DECODED | CHARGED => self.regenerated(tag, context)?.into_part(None),
                 KEPT => kept(&self.counted_bytes()?, context)?,
-                KEPT_BEYOND_THE_REFERENCE => {
-                    kept_beyond_the_reference(&self.counted_bytes()?, context)?
+                KEPT_BEYOND_THE_REFERENCE | PRODUCED_BEYOND_THE_REFERENCE => {
+                    held_beyond_the_reference(tag, self.counted_bytes()?, context)?
                 }
                 VIEW => {
                     let offset = self.number()?;
@@ -1530,6 +1548,12 @@ impl ContainerWriter {
     #[must_use]
     pub fn kept_beyond_the_reference(mut self, bytes: &[u8]) -> Self {
         self.bytes.push(KEPT_BEYOND_THE_REFERENCE);
+        self.number(bytes.length()).raw(bytes)
+    }
+
+    #[must_use]
+    pub fn produced_beyond_the_reference(mut self, bytes: &[u8]) -> Self {
+        self.bytes.push(PRODUCED_BEYOND_THE_REFERENCE);
         self.number(bytes.length()).raw(bytes)
     }
 

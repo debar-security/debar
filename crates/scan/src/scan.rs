@@ -517,12 +517,52 @@ const fn ends_the_scan(content: Content, limit: Limit) -> bool {
     }
 }
 
-enum QueueCopy<'o> {
+enum WaitingBytes<'o> {
+    Found(Object<'o>),
+    Produced(Vec<u8>),
+}
+
+impl WaitingBytes<'_> {
+    fn length(&self) -> u64 {
+        match self {
+            Self::Found(found) => found.length(),
+            Self::Produced(produced) => ObjectBytes::length(produced.as_slice()),
+        }
+    }
+}
+
+enum HeldWhileItWaits<'o> {
+    InPlace(Object<'o>),
     Held {
         bytes: Object<'o>,
         room: ChargedRoom,
     },
     LeftOut(Limit),
+}
+
+fn produced_held_while_it_waits<'o>(
+    produced: Vec<u8>,
+    held_beyond_the_reference: &ProducedBytesHeld,
+    most_bytes_held: u64,
+    work: &WorkMeter,
+) -> HeldWhileItWaits<'o> {
+    let length = ObjectBytes::length(produced.as_slice());
+    match room_beyond_the_reference(held_beyond_the_reference, most_bytes_held, length) {
+        Some(room) => HeldWhileItWaits::Held {
+            bytes: Object::held(produced, work.clone()),
+            room,
+        },
+        None => HeldWhileItWaits::LeftOut(Limit::ExtraSize),
+    }
+}
+
+fn room_beyond_the_reference(
+    held_beyond_the_reference: &ProducedBytesHeld,
+    most_bytes_held: u64,
+    length: u64,
+) -> Option<ChargedRoom> {
+    let room = most_bytes_held.saturating_sub(held_beyond_the_reference.bytes());
+    (length <= room).then(|| ChargedRoom::charged_to(held_beyond_the_reference, length))
 }
 
 pub(crate) fn kind_described<'m>(
@@ -876,19 +916,25 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 self.scan_found_child(child)
             }
             (Content::Required, FoundBy::DebarAlone) => {
-                self.left_waiting(child)?;
+                let FoundChild {
+                    arrival,
+                    kind,
+                    bytes,
+                    held,
+                } = child;
+                self.left_waiting(arrival, kind, WaitingBytes::Found(bytes), held)?;
                 Ok(Child::Queued)
             }
         }
     }
 
-    fn left_waiting(&mut self, child: FoundChild<'o>) -> Result<(), ScanFailure> {
-        let FoundChild {
-            arrival,
-            kind,
-            bytes,
-            held,
-        } = child;
+    fn left_waiting(
+        &mut self,
+        arrival: Arrival,
+        kind: Option<ObjectKind>,
+        bytes: WaitingBytes<'o>,
+        held: Option<ChargedRoom>,
+    ) -> Result<(), ScanFailure> {
         if bytes.length() <= LARGEST_OBJECT_LEFT_UNSCANNED {
             return Ok(());
         }
@@ -906,16 +952,21 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 return Ok(());
             }
         }
-        let bytes = bytes.read_again_and_metered_by(work.clone());
-        let (bytes, room) = if bytes.lies_in_the_scanned_input() || bytes.is_a_whole_kept_unit() {
-            (bytes, None)
-        } else {
-            match self.held_while_it_waits(&bytes, &work)? {
-                QueueCopy::Held { bytes, room } => (bytes, Some(room)),
-                QueueCopy::LeftOut(limit) => {
-                    self.left_out_of_the_queue(limit, parent);
-                    return Ok(());
-                }
+        let held_while_it_waits = match bytes {
+            WaitingBytes::Found(found) => self.found_held_while_it_waits(found, &work)?,
+            WaitingBytes::Produced(produced) => produced_held_while_it_waits(
+                produced,
+                &self.held_beyond_the_reference,
+                self.settings.limits.extra_content.most_bytes_held,
+                &work,
+            ),
+        };
+        let (bytes, room) = match held_while_it_waits {
+            HeldWhileItWaits::InPlace(bytes) => (bytes, None),
+            HeldWhileItWaits::Held { bytes, room } => (bytes, Some(room)),
+            HeldWhileItWaits::LeftOut(limit) => {
+                self.left_out_of_the_queue(limit, parent);
+                return Ok(());
             }
         };
         drop(held);
@@ -948,29 +999,33 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         self.layers.mark_each_from_the_current_up_not_to_be_cached();
     }
 
-    fn held_while_it_waits(
+    fn found_held_while_it_waits(
         &self,
-        bytes: &Object<'o>,
+        found: Object<'o>,
         work: &WorkMeter,
-    ) -> Result<QueueCopy<'o>, ScanFailure> {
-        let length = bytes.length();
-        let room = self
-            .settings
-            .limits
-            .extra_content
-            .most_bytes_held
-            .saturating_sub(self.held_beyond_the_reference.bytes());
-        let Some(size) = usize::try_from(length).ok().filter(|_| length <= room) else {
-            return Ok(QueueCopy::LeftOut(Limit::ExtraSize));
+    ) -> Result<HeldWhileItWaits<'o>, ScanFailure> {
+        let found = found.read_again_and_metered_by(work.clone());
+        if found.lies_in_the_scanned_input() || found.is_a_whole_kept_unit() {
+            return Ok(HeldWhileItWaits::InPlace(found));
+        }
+        let length = found.length();
+        let Some(size) = usize::try_from(length).ok() else {
+            return Ok(HeldWhileItWaits::LeftOut(Limit::ExtraSize));
         };
-        let room = ChargedRoom::charged_to(&self.held_beyond_the_reference, length);
-        let mut held = vec![0u8; size];
-        match bytes.read_at(0, &mut held) {
-            Ok(()) => Ok(QueueCopy::Held {
-                bytes: Object::held(held, work.clone()),
+        let Some(room) = room_beyond_the_reference(
+            &self.held_beyond_the_reference,
+            self.settings.limits.extra_content.most_bytes_held,
+            length,
+        ) else {
+            return Ok(HeldWhileItWaits::LeftOut(Limit::ExtraSize));
+        };
+        let mut copy = vec![0u8; size];
+        match found.read_at(0, &mut copy) {
+            Ok(()) => Ok(HeldWhileItWaits::Held {
+                bytes: Object::held(copy, work.clone()),
                 room,
             }),
-            Err(error) => extra_content_left_out_by(error.into()).map(QueueCopy::LeftOut),
+            Err(error) => extra_content_left_out_by(error.into()).map(HeldWhileItWaits::LeftOut),
         }
     }
 
@@ -1900,12 +1955,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 Ok(bytes) => bytes,
                 Err(limit) => return Ok(self.refused_silently(limit)),
             };
-            self.left_waiting(FoundChild {
-                arrival: Arrival::Part,
-                kind,
-                bytes,
-                held: None,
-            })?;
+            self.left_waiting(Arrival::Part, kind, bytes, None)?;
             return Ok(Child::Queued);
         }
         if let Some(refused) = self.refused_before_its_bytes(part.role, part.bytes.length())? {
@@ -1974,18 +2024,18 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     fn bytes_left_waiting(
         &self,
         bytes: PartBytes<'o>,
-    ) -> Result<Result<Object<'o>, Limit>, ScanFailure> {
+    ) -> Result<Result<WaitingBytes<'o>, Limit>, ScanFailure> {
         match bytes {
-            PartBytes::Window { offset, length } => {
-                self.window_of_the_current(offset, length).map(Ok)
-            }
-            PartBytes::Produced(produced) => {
-                Ok(Ok(Object::held(produced, self.ledger.shared_work())))
-            }
+            PartBytes::Window { offset, length } => self
+                .window_of_the_current(offset, length)
+                .map(|window| Ok(WaitingBytes::Found(window))),
+            PartBytes::Produced(produced) => Ok(Ok(WaitingBytes::Produced(produced))),
             PartBytes::HeldElsewhere { .. }
             | PartBytes::Regenerable(_)
             | PartBytes::Kept(_)
-            | PartBytes::KeptCopy { .. } => Ok(self.part_bytes(bytes)?.map(|(object, _)| object)),
+            | PartBytes::KeptCopy { .. } => Ok(self
+                .part_bytes(bytes)?
+                .map(|(object, _)| WaitingBytes::Found(object))),
         }
     }
 
@@ -4421,10 +4471,50 @@ fn windows_a_child_carries(part: &Part<'_>) -> Vec<ObjectWindow> {
 #[cfg(test)]
 mod tests {
     use debar_formats::Limit;
-    use debar_platform::input::InputError;
+    use debar_platform::input::{InputError, ObjectBytes as _};
 
-    use super::extra_content_left_out_by;
+    use debar_formats::ProducedBytesHeld;
+    use debar_matching::WorkMeter;
+
+    use super::{HeldWhileItWaits, extra_content_left_out_by, produced_held_while_it_waits};
     use crate::report::ScanFailure;
+
+    #[test]
+    fn a_part_produced_beyond_the_reference_waits_in_its_own_buffer_charged_to_the_extra_room() {
+        let produced = vec![7u8; 64];
+        let produced_at = produced.as_ptr();
+        let held_beyond_the_reference = ProducedBytesHeld::default();
+        let HeldWhileItWaits::Held { bytes, room } = produced_held_while_it_waits(
+            produced,
+            &held_beyond_the_reference,
+            64,
+            &WorkMeter::unlimited(),
+        ) else {
+            panic!("a part within the extra room is left out");
+        };
+        assert_eq!(
+            bytes.bytes_in_memory().map(<[u8]>::as_ptr),
+            Some(produced_at)
+        );
+        assert_eq!(held_beyond_the_reference.bytes(), 64);
+        drop(room);
+        assert_eq!(held_beyond_the_reference.bytes(), 0);
+    }
+
+    #[test]
+    fn a_part_produced_beyond_the_reference_past_the_extra_room_is_left_out_for_its_size() {
+        let held_beyond_the_reference = ProducedBytesHeld::default();
+        assert!(matches!(
+            produced_held_while_it_waits(
+                vec![7u8; 65],
+                &held_beyond_the_reference,
+                64,
+                &WorkMeter::unlimited(),
+            ),
+            HeldWhileItWaits::LeftOut(Limit::ExtraSize)
+        ));
+        assert_eq!(held_beyond_the_reference.bytes(), 0);
+    }
 
     #[test]
     fn a_failure_copying_extra_content_leaves_it_out_only_when_it_is_the_object_s_own() {
