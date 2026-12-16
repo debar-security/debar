@@ -36,6 +36,10 @@ const WHOLE_UNPACKED_IMAGE: &str = "Test.WholeUnpackedImage";
 const REPORTED_IN_THE_UNPACKED_IMAGE: &str = "Test.InTheUnpackedImage.UNOFFICIAL";
 const REPORTED_WHOLE_UNPACKED_IMAGE: &str = "Test.WholeUnpackedImage.UNOFFICIAL";
 const FSG_UNPACKING_OFF: &[u8] = b"PE:0xFFF3F\n";
+const UPX_FSG_AND_MEW_UNPACKING_OFF: &[u8] = b"PE:0xFDF1F\n";
+const FSG131_SECTION_TABLE_AT: usize = 0x80 + 0x18 + 0xe0;
+const FSG131_CODE_AT: usize = 0x400 + 0x4000;
+const FSG131_DESTINATION_AT: usize = FSG131_CODE_AT + 6;
 
 struct ReferenceChild {
     case: &'static str,
@@ -575,6 +579,27 @@ fn an_fsg_packed_executable_that_does_not_unpack_is_scanned_as_its_packed_bytes_
             "{REQUIREMENT}: {case}, switched off"
         );
     }
+
+    let (directory, compiled) = databases(
+        "fsg-upx-and-mew-switched-off",
+        &[],
+        Some(UPX_FSG_AND_MEW_UNPACKING_OFF),
+    );
+    let input = directory.join("input");
+    for (case, contents) in every_form() {
+        write_file(&input, &contents).unwrap();
+        let scanned = native_verdict(&compiled.image, &input).unwrap();
+        assert_eq!(
+            scanned.verdict,
+            json!("incomplete"),
+            "{REQUIREMENT}: {case}, UPX, FSG and MEW switched off"
+        );
+        assert!(
+            scanned.not_scanned.contains(&json!("fsg-packed-image")),
+            "{REQUIREMENT}: {case}, UPX, FSG and MEW switched off: {:?}",
+            scanned.not_scanned
+        );
+    }
 }
 
 fn decoder_held_to(image: &Path, input: &Path, bytes: usize) -> Value {
@@ -647,6 +672,19 @@ fn upx_packed_behind_fsg_entry_bytes() -> Vec<u8> {
     file
 }
 
+fn fsg131_sized(first_room: u32, second_bytes: u32, destination_right: bool) -> Vec<u8> {
+    let mut file = fsg131(&parts(2), |_| ());
+    let first = FSG131_SECTION_TABLE_AT;
+    let second = FSG131_SECTION_TABLE_AT + 40;
+    file[first + 8..first + 12].copy_from_slice(&first_room.to_le_bytes());
+    file[second + 16..second + 20].copy_from_slice(&second_bytes.to_le_bytes());
+    if !destination_right {
+        file[FSG131_DESTINATION_AT..FSG131_DESTINATION_AT + 4]
+            .copy_from_slice(&(IMAGE_BASE + 0x2000).to_le_bytes());
+    }
+    file
+}
+
 fn its_unpacking_ends_before_upx(requirement: &str) {
     let contents = upx_packed_behind_fsg_entry_bytes();
     let second_section_bytes = contents.len() - HEADERS_BYTES;
@@ -688,6 +726,32 @@ fn long_run() -> Vec<u8> {
     })
 }
 
+fn its_1_31_limits_come_after_its_destination(requirement: &str, directory: &Path, image: &Path) {
+    for (destination_right, named) in [
+        (true, vec!["file-size"]),
+        (false, vec!["damaged-structure", "file-size"]),
+    ] {
+        let found = objects(
+            directory,
+            image,
+            &fsg131_sized(0x10_0000, 0x600, destination_right),
+            &["--max-file-size", "65536"],
+        );
+        let mut limits: Vec<&str> = found[0]["limits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|limit| limit.as_str().unwrap())
+            .collect();
+        limits.sort_unstable();
+        assert_eq!(
+            (found.len(), limits),
+            (1, named),
+            "{requirement}: FSG 1.31 past the file-size limit, its destination right: {destination_right}; a wrong destination fails before the limits, as the reference scanner orders them, and UPX tried next names the limit"
+        );
+    }
+}
+
 #[test]
 fn an_fsg_packed_executable_past_a_limit_is_not_unpacked_and_names_the_limit() {
     const REQUIREMENT: &str =
@@ -704,6 +768,7 @@ fn an_fsg_packed_executable_past_a_limit_is_not_unpacked_and_names_the_limit() {
         (1, &json!(["file-size"])),
         "{REQUIREMENT}: the first section's room past the file-size limit: {found:?}"
     );
+    its_1_31_limits_come_after_its_destination(REQUIREMENT, &directory, &compiled.image);
     let contents = fsg20(|_| ());
     let scan_size = (contents.len() + 0x1000).to_string();
     let found = objects(

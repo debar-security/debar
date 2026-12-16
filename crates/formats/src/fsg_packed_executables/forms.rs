@@ -72,10 +72,8 @@ pub struct Plan {
     pub whole_room: bool,
 }
 
-pub fn recognised(layout: &PackingLayout, entry_code: &[u8], searched: bool) -> Option<Recognised> {
-    let (empty, full) = searched
-        .then(|| empty_before_full(&layout.sections))
-        .flatten()?;
+pub fn recognised(layout: &PackingLayout, entry_code: &[u8]) -> Option<Recognised> {
+    let (empty, full) = empty_before_full(&layout.sections)?;
     let lowest_address = layout
         .sections
         .iter()

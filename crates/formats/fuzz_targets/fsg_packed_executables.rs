@@ -79,7 +79,11 @@ fn compiled_image() -> &'static [u8] {
             wide_text_retry: None,
             most_found_at_offsets: 10,
         });
-        builder.set_engine_features(&[EngineFeature::UnpackUpx, EngineFeature::UnpackUpack]);
+        builder.set_engine_features(&[
+            EngineFeature::UnpackUpx,
+            EngineFeature::UnpackUpack,
+            EngineFeature::UnpackFsg,
+        ]);
         builder.add_type_magic(
             MagicTable::Files,
             0,

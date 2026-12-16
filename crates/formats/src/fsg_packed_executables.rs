@@ -49,10 +49,7 @@ pub fn fsg_attempt<'o>(
     else {
         return Ok(FsgAttempt::NotFsg);
     };
-    let searched = [Unpacker::Upx, Unpacker::Fsg, Unpacker::Mew]
-        .into_iter()
-        .any(|unpacker| switched_on.is_on(unpacker));
-    let Some(recognised) = recognised(layout, &entry_code, searched) else {
+    let Some(recognised) = recognised(layout, &entry_code) else {
         return Ok(FsgAttempt::NotFsg);
     };
     if !switched_on.is_on(Unpacker::Fsg) {
