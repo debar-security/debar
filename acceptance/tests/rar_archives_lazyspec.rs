@@ -5120,6 +5120,41 @@ fn a_rar5_archive_not_ending_its_carrier_is_scanned_only_unproved(file: &[u8]) {
             "{REQUIREMENT} {named}"
         );
     }
+    a_self_extractor_s_file_header_failing_its_checksum_is_not_scanned(
+        &directory,
+        &compiled.image,
+        &stub,
+        file,
+    );
+}
+
+fn a_self_extractor_s_file_header_failing_its_checksum_is_not_scanned(
+    directory: &Path,
+    image: &Path,
+    stub: &[u8],
+    file: &[u8],
+) {
+    const REQUIREMENT: &str = "A RAR Archive Inside Another File Is Scanned From Its Marker";
+    let mut failing_its_checksum =
+        Archive::new(Format::Rar5, &[Entry::file("inside.txt", file)]).bytes();
+    let file_header_at = rar5_first_file_header_at(&failing_its_checksum);
+    failing_its_checksum[file_header_at] ^= 1;
+    let carrier = [stub, &failing_its_checksum].concat();
+    let left_out = objects(directory, image, &carrier, &[]);
+    assert!(
+        limits(&left_out[0]).contains(&"damaged-structure".to_owned()),
+        "{REQUIREMENT} a file header failing its checksum"
+    );
+    assert!(
+        members(&left_out).is_empty(),
+        "{REQUIREMENT} a file header failing its checksum"
+    );
+    assert!(
+        left_out
+            .iter()
+            .all(|object| object["sha256"] != sha256(file).as_str()),
+        "{REQUIREMENT} a file header failing its checksum"
+    );
 }
 
 fn rar14_self_extractor_stub(marked: bool) -> Vec<u8> {
@@ -5534,6 +5569,9 @@ fn a_rar4_archive_not_proved_to_end_its_carrier_is_not_found(
     .concat();
     let mut with_a_damaged_main_header = appended.to_vec();
     with_a_damaged_main_header[carrier.len() + RAR4_MARKER_LENGTH] ^= 1;
+    let mut with_a_damaged_file_header = appended.to_vec();
+    with_a_damaged_file_header
+        [carrier.len() + rar4_first_file_header_at(&appended[carrier.len()..])] ^= 1;
     for (unfound, what) in [
         ([carrier, &without_an_end].concat(), "without an end block"),
         (
@@ -5542,6 +5580,10 @@ fn a_rar4_archive_not_proved_to_end_its_carrier_is_not_found(
         ),
         (followed, "followed"),
         (with_a_damaged_main_header, "a damaged main header"),
+        (
+            with_a_damaged_file_header,
+            "a file header failing its checksum",
+        ),
     ] {
         for options in [&[][..], &["--unproved-extra-content"]] {
             let found = objects(directory, image, &unfound, options);
@@ -5557,6 +5599,30 @@ fn a_rar4_archive_not_proved_to_end_its_carrier_is_not_found(
             );
         }
     }
+}
+
+fn rar4_first_file_header_at(archive: &[u8]) -> usize {
+    let main_at = RAR4_MARKER_LENGTH;
+    main_at
+        + usize::from(u16::from_le_bytes([
+            archive[main_at + 5],
+            archive[main_at + 6],
+        ]))
+}
+
+fn rar5_first_file_header_at(archive: &[u8]) -> usize {
+    const CRC_LENGTH: usize = 4;
+    let size_at = RAR5_MARKER_LENGTH + CRC_LENGTH;
+    let mut size = 0;
+    let mut size_length = 0;
+    for (place, byte) in archive[size_at..].iter().enumerate() {
+        size |= usize::from(byte & 0x7f) << (7 * place);
+        if byte & 0x80 == 0 {
+            size_length = place + 1;
+            break;
+        }
+    }
+    size_at + size_length + size
 }
 
 fn a_member_rar_archive_never_takes_the_place_of_one_ending_its_carrier(
@@ -5626,6 +5692,8 @@ fn no_other_rar5_marker_in_such_a_carrier_names_a_limit(
     let without_a_marker = [&appended[..zip_length], &rar5[RAR5_MARKER_LENGTH..]].concat();
     let mut with_a_damaged_main_header = appended.to_vec();
     with_a_damaged_main_header[zip_length + RAR5_MARKER_LENGTH] ^= 1;
+    let mut with_a_damaged_file_header = appended.to_vec();
+    with_a_damaged_file_header[zip_length + rar5_first_file_header_at(rar5)] ^= 1;
     let held_in_a_zip = zip_archive(&[Member::stored("inner.rar", rar5)]);
     let held_too_many = zip_archive(&[
         Member::stored("first.rar", rar5),
@@ -5644,6 +5712,11 @@ fn no_other_rar5_marker_in_such_a_carrier_names_a_limit(
             &with_a_damaged_main_header,
             0,
             "an end block after a damaged main header",
+        ),
+        (
+            &with_a_damaged_file_header,
+            0,
+            "an end block after a file header failing its checksum",
         ),
         (&held_in_a_zip, 1, "held"),
         (&held_too_many, 3, "held past extra-files"),
