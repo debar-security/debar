@@ -228,6 +228,13 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: Not built yet. Roadmap piece 6 (format modules).
 - **Status**: Not yet. Roadmap piece 6.
 
+## Images in a web page's style where normalising stops
+
+- **What**: A web page whose style holds a `data:` URI, where the page's normalising stops at a `</style>` acted on fewer than 8 bytes into one of the 8,191-byte pieces the page is read in. Every other style image is matched as an object of its own (`specs/web-pages.lazyspec.md`, "An Image In A Web Page's Style Is Matched As An Object Of Its Own").
+- **What Debar does instead**: As the supported format does, it matches the page's views up to that point and no image in the style. With nothing detected, the page is reported not wholly scanned, naming `web-page-style-data-uri` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
+- **Why**: The supported format never searches that style either, so a signature cannot see its images; the finding says they went unmatched.
+- **Status**: Kept, matching the supported format.
+
 ## UTF-16 web pages
 
 - **What**: Web pages encoded as UTF-16.

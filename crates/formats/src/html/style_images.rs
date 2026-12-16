@@ -137,8 +137,10 @@ impl StyleImages {
     ) -> Result<Option<Part<'o>>, ModuleError> {
         while let Some(found) = next_image_data(&mut self.text, self.resume_at)? {
             self.resume_at = found.resume_at;
-            if let Some(image) = decoded(&self.text, found.data, context)? {
-                return Ok(Some(image));
+            match decoded(&self.text, found.data, context)? {
+                Decoded::Image(image) => return Ok(Some(image)),
+                Decoded::Empty | Decoded::Refused => {}
+                Decoded::NotBase64 => break,
             }
         }
         self.resume_at = self.text.length();
@@ -255,11 +257,18 @@ fn trimmed(
     Ok((start, end))
 }
 
+enum Decoded<'o> {
+    Image(Part<'o>),
+    Empty,
+    Refused,
+    NotBase64,
+}
+
 fn decoded<'o>(
     text: &KeptText,
     (start, end): (u64, u64),
     context: &mut ModuleContext,
-) -> Result<Option<Part<'o>>, ModuleError> {
+) -> Result<Decoded<'o>, ModuleError> {
     let mut production = context.produce()?;
     let most_written = context.most_written_before_admission();
     let segments = SegmentsOf {
@@ -267,16 +276,19 @@ fn decoded<'o>(
         at: start,
         end,
     };
-    if !decoded_into(segments, production.as_mut(), most_written)? {
+    let Some(length) = decoded_into(segments, production.as_mut(), most_written)? else {
         released_unfinished(production);
-        return Ok(None);
-    }
-    let length = production.length();
-    if length == 0 || context.admit_a_part(length).is_err() {
+        return Ok(Decoded::NotBase64);
+    };
+    if length == 0 {
         released_unfinished(production);
-        return Ok(None);
+        return Ok(Decoded::Empty);
     }
-    Ok(Some(Part {
+    if context.admit_a_part(length).is_err() {
+        released_unfinished(production);
+        return Ok(Decoded::Refused);
+    }
+    Ok(Decoded::Image(Part {
         bytes: PartBytes::Kept(production.finished()),
         role: PartRole::Child {
             kind: None,
@@ -312,25 +324,27 @@ fn decoded_into(
     segments: impl Iterator<Item = Result<Vec<u8>, ModuleError>>,
     production: &mut dyn Production,
     most_written: u64,
-) -> Result<bool, ModuleError> {
+) -> Result<Option<u64>, ModuleError> {
     let mut decoded = [0u8; DECODED_SEGMENT_BYTES];
+    let mut decoded_length = 0u64;
     let mut segments = segments.peekable();
     while let Some(segment) = segments.next() {
         let segment = segment?;
         let last = segments.peek().is_none();
         if !last && segment.contains(&PADDING) {
-            return Ok(false);
+            return Ok(None);
         }
         let Ok(length) = STANDARD.decode_slice(&segment, &mut decoded) else {
-            return Ok(false);
+            return Ok(None);
         };
+        decoded_length = decoded_length.saturating_add(as_length(length));
         write_within(
             production,
             decoded.get(..length).unwrap_or_default(),
             most_written,
         )?;
     }
-    Ok(true)
+    Ok(Some(decoded_length))
 }
 
 fn as_length(length: usize) -> u64 {
@@ -482,10 +496,13 @@ r{x:f(url(data:;base64,R0hJ))}"
                 .map(|segment| Ok(segment.to_vec()));
             decoded_into(segments, &mut production, u64::MAX)
                 .unwrap()
-                .then_some(production.bytes)
+                .map(|_| production.bytes)
         };
         assert_eq!(decodes(b"QUJD"), Some(b"ABC".to_vec()));
         assert_eq!(decodes(b"QQ=="), Some(b"A".to_vec()));
+        let mut cut = ProducedInMemory::default();
+        let whole = decoded_into([Ok(b"QUJD".to_vec())].into_iter(), &mut cut, 2).unwrap();
+        assert_eq!((whole, cut.bytes), (Some(3), b"AB".to_vec()));
         let long = "QUJD".repeat(2000);
         assert_eq!(decodes(long.as_bytes()), Some(b"ABC".repeat(2000)));
         let padded_early = ["QQ==", &long].concat();

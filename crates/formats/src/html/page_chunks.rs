@@ -109,8 +109,7 @@ impl<'o> PageInChunks<'o> {
             .take_while(|&&byte| is_whitespace(byte))
             .count();
         let mut at = leading_whitespace;
-        self.normaliser
-            .start_a_chunk(self.chunk.len(), leading_whitespace);
+        self.normaliser.start_a_chunk();
         while let Some(&byte) = self.chunk.get(at) {
             let rest = self.chunk.get(at..).unwrap_or_default();
             let plain_text = self.normaliser.normalise_plain_text(rest);
@@ -121,17 +120,18 @@ impl<'o> PageInChunks<'o> {
                 continue;
             }
             if self.normaliser.reads_data_uri_bytes_as_they_are() {
-                self.normaliser.normalise_byte(byte);
+                self.normaliser.normalise_byte_at(byte, at);
             } else {
                 match byte {
                     b'\r' => {}
-                    b'\n' => self.normaliser.normalise_byte(b' '),
-                    _ => self.normaliser.normalise_byte(byte),
+                    b'\n' => self.normaliser.normalise_byte_at(b' ', at),
+                    _ => self.normaliser.normalise_byte_at(byte, at),
                 }
             }
             let edges = self.normaliser.take_script_edges();
             self.follow_script_edges(edges, at, &mut script_text_from);
             if self.normaliser.stopped_at_a_style_end() {
+                self.keep_the_style_text(leading_whitespace);
                 self.normaliser.finish();
                 self.finish_the_open_script();
                 self.finished = true;
@@ -139,15 +139,31 @@ impl<'o> PageInChunks<'o> {
             }
             at = at.saturating_add(1);
         }
-        self.normaliser.end_a_chunk();
-        for span in self.normaliser.style_spans() {
-            self.style_text
-                .extend_from_slice(self.chunk.get(span.clone()).unwrap_or_default());
-        }
+        self.normaliser.end_a_chunk(self.chunk.len());
+        self.keep_the_style_text(leading_whitespace);
         if let (Some(from), Some(open)) = (script_text_from, self.open_script.as_mut()) {
             open.script.read(self.chunk.get(from..).unwrap_or_default());
         }
         Ok(true)
+    }
+
+    fn keep_the_style_text(&mut self, leading_whitespace: usize) {
+        for span in self.normaliser.style_spans() {
+            for (at, &byte) in self
+                .chunk
+                .iter()
+                .enumerate()
+                .take(span.end)
+                .skip(span.start)
+            {
+                let read = if byte == b'\n' && at >= leading_whitespace {
+                    b' '
+                } else {
+                    byte
+                };
+                self.style_text.push(read);
+            }
+        }
     }
 
     fn follow_script_edges(

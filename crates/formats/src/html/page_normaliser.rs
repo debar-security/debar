@@ -70,6 +70,7 @@ enum State {
     ValueOpening,
     Value,
     TagEnded,
+    ClosedInItsArguments,
     EntityOpening(EntityEnteredFrom),
     NamedEntity(EntityEnteredFrom),
     NumericEntityOpening(EntityEnteredFrom),
@@ -196,7 +197,7 @@ pub struct PageNormaliser {
     next_data_uri_quote: DataUriQuote,
     place_in_the_chunk: PlaceInTheChunk,
     style: StyleText,
-    tag_closed_after: Option<usize>,
+    byte_in_hand_at: usize,
     stopped_at_a_style_end: bool,
 }
 
@@ -232,7 +233,7 @@ impl PageNormaliser {
             next_data_uri_quote: DataUriQuote::EndsTheData,
             place_in_the_chunk: PlaceInTheChunk::Within,
             style: StyleText::default(),
-            tag_closed_after: None,
+            byte_in_hand_at: 0,
             stopped_at_a_style_end: false,
         }
     }
@@ -249,16 +250,14 @@ impl PageNormaliser {
         self.stopped_at_a_style_end
     }
 
-    pub fn start_a_chunk(&mut self, length: usize, leading_whitespace: usize) {
+    pub fn start_a_chunk(&mut self) {
         self.place_in_the_chunk = PlaceInTheChunk::Start;
-        self.tag_closed_after = None;
-        self.style
-            .start_a_chunk(self.element == Element::Style, length, leading_whitespace);
+        self.style.start_a_chunk(self.element == Element::Style);
     }
 
-    pub fn end_a_chunk(&mut self) {
+    pub fn end_a_chunk(&mut self, length: usize) {
         if self.element == Element::Style {
-            self.style.end_a_chunk();
+            self.style.end_a_chunk(length);
         }
     }
 
@@ -299,13 +298,11 @@ impl PageNormaliser {
         }
         self.place_in_the_chunk = PlaceInTheChunk::Within;
         self.mark_script_text_start();
-        let consumed = if self.outside_elements() {
+        if self.outside_elements() {
             self.normalise_plain_text_outside_elements(bytes)
         } else {
             self.normalise_plain_text_in_an_element(bytes)
-        };
-        self.style.passed(consumed);
-        consumed
+        }
     }
 
     fn normalise_plain_text_outside_elements(&mut self, bytes: &[u8]) -> usize {
@@ -358,13 +355,13 @@ impl PageNormaliser {
         consumed
     }
 
-    pub fn normalise_byte(&mut self, byte: u8) {
+    pub fn normalise_byte_at(&mut self, byte: u8, at: usize) {
         if self.stopped_at_a_style_end {
             return;
         }
+        self.byte_in_hand_at = at;
         while let Step::Again = self.step(byte) {}
         self.place_in_the_chunk = PlaceInTheChunk::Within;
-        self.style.passed(1);
     }
 
     pub fn finish(&mut self) {
@@ -395,6 +392,7 @@ impl PageNormaliser {
             State::ValueOpening => self.value_opening(byte),
             State::Value => self.value(byte),
             State::TagEnded => self.tag_ended(byte),
+            State::ClosedInItsArguments => self.closed_in_its_arguments(),
             State::EntityOpening(from) => self.entity_opening(from, byte),
             State::NamedEntity(from) => self.named_entity(from, byte),
             State::NumericEntityOpening(from) => self.numeric_entity_opening(from, byte),
@@ -593,8 +591,7 @@ impl PageNormaliser {
             b'>' => {
                 self.tag.store_argument_without_value();
                 self.without_comments.write(b'>');
-                self.tag_closed_after = Some(self.style.at().saturating_add(1));
-                self.state = State::TagEnded;
+                self.state = State::ClosedInItsArguments;
             }
             b'=' => {
                 self.without_comments.write(b'=');
@@ -623,9 +620,7 @@ impl PageNormaliser {
         if byte == b'>' {
             self.tag.store_argument_without_value();
             self.without_comments.write(b'>');
-            self.tag_closed_after = Some(self.style.at().saturating_add(1));
-            self.act_on_the_tag();
-            self.state = State::WhitespaceBeforeText;
+            self.state = State::ClosedInItsArguments;
             return Step::Consumed;
         }
         if byte == b'=' {
@@ -742,12 +737,21 @@ impl PageNormaliser {
         Step::Again
     }
 
+    fn closed_in_its_arguments(&mut self) -> Step {
+        self.act_on_the_tag();
+        if self.stopped_at_a_style_end {
+            return Step::Consumed;
+        }
+        self.state = State::WhitespaceBeforeText;
+        Step::Again
+    }
+
     fn act_on_the_tag(&mut self) {
-        let acted_at = self.tag_closed_after.take().unwrap_or(self.style.at());
+        let acted_at = self.byte_in_hand_at;
         match self.tag.name.as_slice() {
             b"/script" => self.leave_the_style_for(Element::None),
             b"/style" if self.element == Element::Style => {
-                if self.style.end_at_the_end_tag() == StyleEnd::BeforeItsStart {
+                if self.style.end_at(acted_at) == StyleEnd::BeforeItsStart {
                     self.stopped_at_a_style_end = true;
                 }
                 self.element = Element::None;

@@ -4,22 +4,8 @@ const STYLE_END_TAG_LENGTH: usize = b"</style>".len();
 
 #[derive(Default)]
 pub struct StyleText {
-    from: Option<StyleFrom>,
+    from: Option<usize>,
     spans: Vec<Range<usize>>,
-    chunk: ChunkPlace,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum StyleFrom {
-    At(usize),
-    AfterTheNextChunksWhitespace,
-}
-
-#[derive(Debug, Clone, Copy, Default)]
-struct ChunkPlace {
-    at: usize,
-    length: usize,
-    leading_whitespace: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,59 +15,40 @@ pub enum StyleEnd {
 }
 
 impl StyleText {
-    pub fn start_a_chunk(&mut self, in_a_style: bool, length: usize, leading_whitespace: usize) {
+    pub fn start_a_chunk(&mut self, in_a_style: bool) {
         self.spans.clear();
-        self.chunk = ChunkPlace {
-            at: leading_whitespace,
-            length,
-            leading_whitespace,
-        };
         if in_a_style {
-            self.from = Some(match self.from {
-                Some(StyleFrom::AfterTheNextChunksWhitespace) => StyleFrom::At(leading_whitespace),
-                Some(StyleFrom::At(_)) | None => StyleFrom::At(0),
-            });
+            self.from = Some(0);
         }
     }
 
-    pub const fn passed(&mut self, bytes: usize) {
-        self.chunk.at = self.chunk.at.saturating_add(bytes);
-    }
-
-    pub const fn at(&self) -> usize {
-        self.chunk.at
-    }
-
     pub const fn begin_at(&mut self, at: usize) {
-        self.from = Some(if at >= self.chunk.length {
-            StyleFrom::AfterTheNextChunksWhitespace
-        } else {
-            StyleFrom::At(at)
-        });
+        self.from = Some(at);
     }
 
     pub const fn drop_since_the_last_append(&mut self) {
         self.from = None;
     }
 
-    pub fn end_at_the_end_tag(&mut self) -> StyleEnd {
-        let from = match self.from.take() {
-            Some(StyleFrom::At(from)) => from,
-            Some(StyleFrom::AfterTheNextChunksWhitespace) => self.chunk.leading_whitespace,
-            None => return StyleEnd::Collected,
+    pub fn end_at(&mut self, acted_at: usize) -> StyleEnd {
+        let Some(from) = self.from.take() else {
+            return StyleEnd::Collected;
         };
-        match self.chunk.at.checked_sub(STYLE_END_TAG_LENGTH) {
+        match acted_at.checked_sub(STYLE_END_TAG_LENGTH) {
             Some(end) if end >= from => {
                 self.spans.push(from..end);
                 StyleEnd::Collected
             }
-            Some(_) | None => StyleEnd::BeforeItsStart,
+            Some(_) | None => {
+                self.spans.push(from..acted_at.max(from));
+                StyleEnd::BeforeItsStart
+            }
         }
     }
 
-    pub fn end_a_chunk(&mut self) {
-        if let Some(StyleFrom::At(from)) = self.from {
-            self.spans.push(from..self.chunk.length);
+    pub fn end_a_chunk(&mut self, length: usize) {
+        if let Some(from) = self.from {
+            self.spans.push(from..length);
         }
     }
 

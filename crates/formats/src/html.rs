@@ -24,6 +24,7 @@ use debar_platform::input::{FileChange, InputError, ObjectBytes};
 
 use crate::byte_store::{Production, write_within};
 use crate::context::{ModuleContext, PartOutcome};
+use crate::facts::{Fact, Unsupported};
 use crate::held_bytes::{ChargedRoom, HeldPieces, Pieces};
 use crate::html::data_uris::DataUrisOfAPage;
 use crate::html::output::{Output, Ready};
@@ -124,6 +125,12 @@ impl<'o> PartSource<'o> for PageViews<'o> {
                 *self = match style {
                     StyleDataUris::Held => PageViews::StyleImagesNext(page, kept, later, None),
                     StyleDataUris::NotHeld => PageViews::WithoutCommentsKept(page, kept, later),
+                    StyleDataUris::NotSearched => {
+                        *self = PageViews::WithoutCommentsKept(page, kept, later);
+                        return Ok(Some(ModuleOutput::Fact(Fact::Unsupported(
+                            Unsupported::WebPageStyleDataUri,
+                        ))));
+                    }
                 };
                 self.next(context)
             }
@@ -236,6 +243,7 @@ struct FirstView {
 enum StyleDataUris {
     Held,
     NotHeld,
+    NotSearched,
 }
 
 fn kept_first_view(
@@ -270,11 +278,7 @@ fn kept_first_view(
             .held
             .and_then(|growing| context.hold_pieces(growing.into_pieces()).ok()),
     });
-    let style = if produced.style_holds_a_data_uri {
-        StyleDataUris::Held
-    } else {
-        StyleDataUris::NotHeld
-    };
+    let style = produced.style;
     Ok(FirstView {
         kept,
         later: LaterViews {
@@ -344,7 +348,7 @@ struct ProducedView {
     length: u64,
     a_script_was_cut_by_the_decoding_allowance: bool,
     data_uris: u64,
-    style_holds_a_data_uri: bool,
+    style: StyleDataUris,
     later: [MeasuredView; 2],
 }
 
@@ -451,7 +455,11 @@ fn produce_a_view(
         a_script_was_cut_by_the_decoding_allowance: chunks
             .a_script_was_cut_by_the_decoding_allowance(),
         data_uris: chunks.data_uri_files().opened(),
-        style_holds_a_data_uri: style.holds_a_data_uri() && !chunks.stopped_at_a_style_end(),
+        style: match (style.holds_a_data_uri(), chunks.stopped_at_a_style_end()) {
+            (false, _) => StyleDataUris::NotHeld,
+            (true, false) => StyleDataUris::Held,
+            (true, true) => StyleDataUris::NotSearched,
+        },
         later: [
             MeasuredView {
                 length: chunks.output(View::WithoutTags).length(),
@@ -607,7 +615,10 @@ mod tests {
 
     #[test]
     fn a_styles_text_is_collected_as_the_supported_format_collects_it() {
-        let cases: [(&[u8], &[u8]); 6] = [
+        let cases: [(&[u8], &[u8]); 9] = [
+            (b"<html>\r\n<style>p\r\n{a}</style>x", b"p\r {a}"),
+            (b"<html><style>ab</style>\rx", b"ab<"),
+            (b"<html><style media=a>\r\nb</style>x", b" b"),
             (b"<html><style>p{a}</style>x", b"p{a}"),
             (b"<html><style>p{a}</style>   x", b"p{a}</s"),
             (b"<html><STYLE media=all>  p</STYLE>x", b"  p"),

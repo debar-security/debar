@@ -667,4 +667,138 @@ fn an_image_in_a_web_pages_style_is_matched_as_an_object_of_its_own() {
         (Value::from("clean"), 0),
         "{REQUIREMENT}"
     );
+
+    style_text_is_read_and_searched_as_the_supported_format_does(
+        &directory,
+        &compiled.image,
+        REQUIREMENT,
+    );
+    style_images_beyond_reach_are_named(&directory, &compiled.image, REQUIREMENT);
+}
+
+fn style_text_is_read_and_searched_as_the_supported_format_does(
+    directory: &Path,
+    image: &Path,
+    requirement: &str,
+) {
+    let style_images =
+        |page: &[u8]| native_result(directory, image, NATIVE_EVERY_MATCH, page).detections;
+    let after_line_breaks = b"<html>\r\n<head>\r\n<title>t</title>\r\n\
+<style>p{b:url(data:;base64,c3R5bGUgaW1hZ2Ugb25l)}</style>x";
+    assert_eq!(
+        style_images(after_line_breaks),
+        unofficial(&["Test.StyleImageOne"]),
+        "{requirement}: carriage returns before the style"
+    );
+    assert_eq!(
+        style_images(
+            b"<html><style>a{b:url(data:;base64,c3R5bGUgaW1h</style>\r<style>Z2UgdGhyZWU=)}</style>x"
+        ),
+        Vec::<String>::new(),
+        "{requirement}: a carriage return after the style's end"
+    );
+    assert_eq!(
+        style_images(
+            "<html><style>p{b:url\u{600}\n(data:;base64,c3R5bGUgaW1hZ2Ugb25l)} \
+q{b:url(data:;\n\u{301}base64,c3R5bGUgaW1hZ2UgdHdv)}</style>x"
+                .as_bytes()
+        ),
+        unofficial(&["Test.StyleImageOne", "Test.StyleImageTwo"]),
+        "{requirement}: a line feed is a space"
+    );
+    assert_eq!(
+        style_images(
+            b"<html><style>p{b:url(data:;base64,QR==)} \
+q{b:url(data:;base64,c3R5bGUgaW1hZ2Ugb25l)}</style>x"
+        ),
+        Vec::<String>::new(),
+        "{requirement}: data that does not decode ends the search"
+    );
+    assert_eq!(
+        style_images(
+            b"<html><style>p{b:url(data:;base64,)} \
+q{b:url(data:;base64,c3R5bGUgaW1hZ2Ugb25l)}</style>x"
+        ),
+        unofficial(&["Test.StyleImageOne"]),
+        "{requirement}: empty data does not end the search"
+    );
+}
+
+fn style_images_beyond_reach_are_named(directory: &Path, image: &Path, requirement: &str) {
+    let large_image = b"style image one ".repeat(400);
+    let large = [
+        b"<html><style>p{b:url(data:;base64,".as_slice(),
+        base64_of(&large_image).as_bytes(),
+        b")}</style>x",
+    ]
+    .concat();
+    let limited = native_result(
+        directory,
+        image,
+        &["--matching.every-match=true", "--limits.scan-size=4000B"],
+        &large,
+    );
+    assert!(
+        !limited
+            .detections
+            .contains(&"Test.StyleImageOne.UNOFFICIAL".to_owned())
+            && limited
+                .not_scanned
+                .iter()
+                .any(|finding| finding.get("limit").is_some()),
+        "{requirement}: an image beyond the limits: {:?} {:?}",
+        limited.detections,
+        limited.not_scanned
+    );
+
+    let stopped = native_result(
+        directory,
+        image,
+        NATIVE_EVERY_MATCH,
+        &page_stopped_at_its_style_end(),
+    );
+    assert_eq!(
+        (
+            stopped.verdict,
+            stopped.detections,
+            stopped
+                .not_scanned
+                .iter()
+                .map(|finding| finding["what"].clone())
+                .collect::<Vec<_>>()
+        ),
+        (
+            Value::from("incomplete"),
+            Vec::<String>::new(),
+            vec![Value::from("web-page-style-data-uri")]
+        ),
+        "{requirement}: normalising stopped at the style's end"
+    );
+}
+
+fn page_stopped_at_its_style_end() -> Vec<u8> {
+    const PIECE: usize = 8191;
+    let head = b"<html><style>a{b:url(data:;base64,c3R5bGUgaW1hZ2Ugb25l)}".as_slice();
+    let end = b"</style>".as_slice();
+    let filler = vec![b'c'; PIECE - head.len() - end.len()];
+    [head, &filler, end, b" after"].concat()
+}
+
+fn base64_of(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut encoded = String::new();
+    for group in bytes.chunks(3) {
+        let joined = group.iter().enumerate().fold(0u32, |joined, (at, byte)| {
+            joined | u32::from(*byte) << (16 - 8 * at)
+        });
+        for at in 0..4 {
+            if at <= group.len() {
+                let index = (joined >> (18 - 6 * at)) & 0x3f;
+                encoded.push(char::from(ALPHABET[usize::try_from(index).unwrap()]));
+            } else {
+                encoded.push('=');
+            }
+        }
+    }
+    encoded
 }

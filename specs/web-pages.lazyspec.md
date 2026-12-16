@@ -83,5 +83,8 @@ What signatures see of a file typed as HTML, as a user of the supported signatur
 
 - The base64 data of each `url(data:…;base64,…)` in the text of a page's `<style>` elements is decoded and matched as an object of its own, before the page's views.
 - `url`, `data:` and `base64` are recognised in lowercase only, whitespace may stand before `(`, around `base64` and before the data, and the URI may be in double quotes.
-- Data that is not padded base64 free of whitespace is not decoded.
+- The style text is read as the supported format reads it: a carriage return is kept and counted, and a line feed is a space.
+- Data that is not padded base64 free of whitespace is not decoded, and no image after it in the page's style is matched.
+- An image larger than the scan's limits allow is not matched, and the limit is named.
+- Where the page's normalising stops at a `</style>`, as the supported format's does when that tag is acted on fewer than 8 bytes into one of the 8,191-byte pieces it reads the page in, no image in the page's style is matched, and a page whose style holds `data:` is not wholly scanned, naming `web-page-style-data-uri`.
 - A page whose style images are all matched is not reported not wholly scanned.
