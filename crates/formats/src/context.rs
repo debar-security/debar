@@ -61,6 +61,7 @@ pub enum Unpacker {
     Upack,
     Fsg,
     Mew,
+    Nspack,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,7 +74,8 @@ impl UnpackersSwitchedOn {
         switched_on: Self::flag(Unpacker::Upx)
             | Self::flag(Unpacker::Upack)
             | Self::flag(Unpacker::Fsg)
-            | Self::flag(Unpacker::Mew),
+            | Self::flag(Unpacker::Mew)
+            | Self::flag(Unpacker::Nspack),
     };
 
     #[must_use]
@@ -102,6 +104,7 @@ impl UnpackersSwitchedOn {
             Unpacker::Upack => 2,
             Unpacker::Fsg => 4,
             Unpacker::Mew => 8,
+            Unpacker::Nspack => 16,
         }
     }
 }

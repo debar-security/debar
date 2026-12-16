@@ -32,6 +32,10 @@ impl<'w, 'o> WorkingImage<'w, 'o> {
         self.charge(1)
     }
 
+    pub fn byte(&self, at: usize) -> Option<u8> {
+        self.bytes.get(at).copied()
+    }
+
     pub fn copy_forward(&mut self, from: usize, to: usize, length: usize) -> Option<()> {
         let mut copied = 0;
         while copied < length {

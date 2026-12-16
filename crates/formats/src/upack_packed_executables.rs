@@ -180,8 +180,8 @@ fn recognised(
     if upack_header && !switched_on.is_on(Unpacker::Upack) {
         return match three_section_form {
             Some(_) => Recognised::SwitchedOff,
-            None => two_section_form(layout, entry_code, switched_on, lowest_address)
-                .map_or(Recognised::Nothing, Recognised::Form),
+            None => two_section_form(layout, entry_code, lowest_address)
+                .map_or(Recognised::Nothing, |form| searched(form, switched_on)),
         };
     }
     if upack_header {
@@ -189,8 +189,19 @@ fn recognised(
             Recognised::Form(Form::ThreeSections(version))
         });
     }
-    two_section_form(layout, entry_code, switched_on, lowest_address)
-        .map_or(Recognised::Nothing, Recognised::Form)
+    two_section_form(layout, entry_code, lowest_address)
+        .map_or(Recognised::Nothing, |form| searched(form, switched_on))
+}
+
+fn searched(two_section_form: Form, switched_on: UnpackersSwitchedOn) -> Recognised {
+    let empty_section_searched = [Unpacker::Upx, Unpacker::Fsg, Unpacker::Mew]
+        .into_iter()
+        .any(|unpacker| switched_on.is_on(unpacker));
+    if empty_section_searched {
+        Recognised::Form(two_section_form)
+    } else {
+        Recognised::SwitchedOff
+    }
 }
 
 fn three_section_version(
@@ -211,16 +222,9 @@ fn three_section_version(
 fn two_section_form(
     layout: &PackingLayout,
     entry_code: &[u8],
-    switched_on: UnpackersSwitchedOn,
     lowest_address: u32,
 ) -> Option<Form> {
-    let empty_section_searched = [Unpacker::Upx, Unpacker::Fsg, Unpacker::Mew]
-        .into_iter()
-        .any(|unpacker| switched_on.is_on(unpacker));
-    if layout.sections.len() != 2
-        || !empty_section_searched
-        || !has_an_empty_section_before_a_full_one(&layout.sections)
-    {
+    if layout.sections.len() != 2 || !has_an_empty_section_before_a_full_one(&layout.sections) {
         return None;
     }
     let table_address = u32::from_le_bytes(entry_code.get(1..5)?.try_into().ok()?);
