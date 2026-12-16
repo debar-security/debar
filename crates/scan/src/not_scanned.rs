@@ -310,6 +310,10 @@ pub(crate) const fn left_unscanned_by(fact: Fact) -> Option<LeftUnscanned> {
             what: "yc-packed-image",
             cause: NotScannedCause::NotBuilt,
         }),
+        Fact::Unsupported(Unsupported::AspackPackedImage) => Some(LeftUnscanned {
+            what: "aspack-packed-image",
+            cause: NotScannedCause::NotBuilt,
+        }),
         Fact::Unsupported(Unsupported::RtfContentOutsideObjectData) => Some(LeftUnscanned {
             what: "rtf-content-outside-object-data",
             cause: NotScannedCause::NotBuilt,

@@ -6,6 +6,7 @@ pub mod working_image;
 
 use debar_image::{FoundBy, ObjectKind};
 
+use crate::aspack_packed_executables::{AspackAttempt, aspack_attempt, aspack_recognised};
 use crate::context::{ModuleContext, Unpacker, UnpackersSwitchedOn};
 use crate::executable_layout::{PackingLayout, narrow_packing_layout};
 use crate::facts::Unsupported;
@@ -137,6 +138,7 @@ fn outputs_in_the_reference_order<'o>(
             petite_recognised(object, &layout)?
                 || pespin_recognised(object, &layout)?
                 || yc_recognised(object, &layout)?
+                || aspack_recognised(object, &layout)?
                 || nspack_recognised(object, &layout)?
         }
     };
@@ -209,6 +211,22 @@ fn later_packers<'o>(
         YcAttempt::NotUnpacked => true,
         YcAttempt::SwitchedOff | YcAttempt::NotYc | YcAttempt::RefusedAtALimit => false,
     };
+    let aspack_not_unpacked = match aspack_attempt(object, layout, switched_on, context)? {
+        AspackAttempt::Unpacked(child) => return Ok(LaterOutcome::Unpacked(child)),
+        AspackAttempt::ScanEnds => {
+            return Ok(LaterOutcome::Left {
+                not_unpacked: false,
+            });
+        }
+        AspackAttempt::SwitchedOff if context.records_wanted() => {
+            outputs.push(ModuleOutput::SwitchedOff(Unsupported::AspackPackedImage));
+            false
+        }
+        AspackAttempt::NotUnpacked => true,
+        AspackAttempt::SwitchedOff | AspackAttempt::NotAspack | AspackAttempt::RefusedAtALimit => {
+            false
+        }
+    };
     let nspack_not_unpacked = match nspack_attempt(object, layout, switched_on, context)? {
         NspackAttempt::Unpacked(child) => return Ok(LaterOutcome::Unpacked(child)),
         NspackAttempt::SwitchedOff if context.records_wanted() => {
@@ -225,6 +243,7 @@ fn later_packers<'o>(
         not_unpacked: petite_not_unpacked
             || pespin_not_unpacked
             || yc_not_unpacked
+            || aspack_not_unpacked
             || nspack_not_unpacked,
     })
 }

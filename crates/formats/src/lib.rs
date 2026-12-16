@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod arj_main_header;
+mod aspack_packed_executables;
 mod authenticode;
 mod branch_checkpoints;
 mod branch_conversion;
