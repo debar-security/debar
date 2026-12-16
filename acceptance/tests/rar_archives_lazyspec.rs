@@ -5390,6 +5390,7 @@ const CONTAINERS_SEARCHED_FOR_TYPES: &str = "\
 0:0:4d53434600000000:MS CAB:CL_TYPE_ANY:CL_TYPE_MSCAB
 0:0:3c68746d6c3e:HTML data:CL_TYPE_ANY:CL_TYPE_HTML
 1:32769:4344303031:ISO9660:CL_TYPE_ANY:CL_TYPE_ISO9660
+0:0:255044462d:PDF document:CL_TYPE_ANY:CL_TYPE_PDF
 ";
 const DISC_DESCRIPTOR_AT: usize = 32_768;
 const DISC_SECTOR: usize = 2_048;
@@ -5398,6 +5399,14 @@ const TAR_BLOCK: usize = 512;
 const LARGEST_OBJECT_LEFT_UNSCANNED: usize = 5;
 
 type Container = fn(&[(&str, &[u8])]) -> Vec<u8>;
+
+fn pdf_with_a_stream_of(data: &[u8]) -> Vec<u8> {
+    let mut document = b"%PDF-1.4\n1 0 obj\n".to_vec();
+    document.extend_from_slice(format!("<< /Length {} >>\nstream\n", data.len()).as_bytes());
+    document.extend_from_slice(data);
+    document.extend_from_slice(b"\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n");
+    document
+}
 
 const SEVEN_ZIP_AND_CAB: [(&str, Container); 2] =
     [("7z", stored_in_a_7z), ("cab", stored_in_a_cab)];
@@ -5521,6 +5530,14 @@ fn a_rar5_archive_stored_in_a_file_of_its_carrier_is_scanned_once_as_that_file()
     let tar = stored_in_a_tar_without_its_end(&[("other.txt", &other), ("member.rar", &rar5)]);
     assert!(tar.ends_with(&rar5), "{REQUIREMENT}");
     carriers.push(("tar ended by its member".to_owned(), tar, padded));
+    carriers.push((
+        "pdf with the archive as an uncompressed stream".to_owned(),
+        pdf_with_a_stream_of(&rar_archive(
+            Format::Rar5,
+            &[Entry::file("inside.txt", &small)],
+        )),
+        small.clone(),
+    ));
 
     for (what, carrier, file) in &carriers {
         for options in [&[][..], &["--unproved-extra-content"]] {
@@ -5595,6 +5612,10 @@ fn a_rar5_archive_outside_the_files_of_a_7z_or_cab_is_still_found(
             "{REQUIREMENT} {container} ended"
         );
     }
+    named.push((
+        "pdf followed by an appended archive".to_owned(),
+        [pdf_with_a_stream_of(&other).as_slice(), &rar5, after].concat(),
+    ));
     let split_in_its_marker = 6;
     let tail = text_holding(b"", "a file after the archive", 2);
     for (container, build) in SEVEN_ZIP_AND_CAB {
