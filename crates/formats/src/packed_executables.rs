@@ -16,6 +16,7 @@ use crate::module::{FormatModule, ModuleError, ModuleOutput, PartSource, Stage};
 use crate::nspack_packed_executables::{NspackAttempt, nspack_attempt, nspack_recognised};
 use crate::object::Object;
 use crate::packed_executables::unpacked_child::{Piece, unpacked_child};
+use crate::pespin_packed_executables::{PespinAttempt, pespin_attempt, pespin_recognised};
 use crate::upack_packed_executables::{UnpackedUpack, UpackAttempt, upack_attempt};
 use crate::upx_packed_executables::{UpxAttempt, upx_attempt, upx_packed_image_left_unopened};
 
@@ -111,28 +112,75 @@ fn outputs_in_the_reference_order<'o>(
         || matches!(upack, UpackAttempt::NotUnpacked)
         || matches!(fsg, FsgAttempt::NotUnpacked);
     let upx = upx_tried(object, &layout, switched_on, context, &mut outputs)?;
-    let mut found_by_debar_alone = None;
-    let nspack = match upx {
+    let (later, found_by_debar_alone) = match upx {
         UpxAttempt::Unpacked(child, FoundBy::TheReference) => {
             outputs.insert(0, child);
             return Ok(outputs);
         }
-        UpxAttempt::Unpacked(child, FoundBy::DebarAlone) => {
-            found_by_debar_alone = Some(child);
-            nspack_attempt(object, &layout, switched_on, context)?
-        }
-        UpxAttempt::LimitEndsTheScan => NspackAttempt::ScanEnds,
-        UpxAttempt::SizesEndTheScan if nspack_recognised(object, &layout)? => {
-            NspackAttempt::NotUnpacked
-        }
-        UpxAttempt::SizesEndTheScan => NspackAttempt::NotNspack,
-        UpxAttempt::NotUnpacked => nspack_attempt(object, &layout, switched_on, context)?,
+        UpxAttempt::Unpacked(child, FoundBy::DebarAlone) => (Later::Tried, Some(child)),
+        UpxAttempt::LimitEndsTheScan => (Later::ScanEnds, None),
+        UpxAttempt::SizesEndTheScan => (Later::StoppedBySizes, None),
+        UpxAttempt::NotUnpacked => (Later::Tried, None),
     };
-    let nspack_not_unpacked = match nspack {
-        NspackAttempt::Unpacked(child) => {
-            outputs.insert(0, child);
-            return Ok(outputs);
+    let later_not_unpacked = match later {
+        Later::Tried => match later_packers(object, &layout, switched_on, context, &mut outputs)? {
+            LaterOutcome::Unpacked(child) => {
+                outputs.insert(0, child);
+                return Ok(outputs);
+            }
+            LaterOutcome::Left { not_unpacked } => not_unpacked,
+        },
+        Later::ScanEnds => false,
+        Later::StoppedBySizes => {
+            pespin_recognised(object, &layout)? || nspack_recognised(object, &layout)?
         }
+    };
+    if let Some(child) = found_by_debar_alone {
+        outputs.insert(0, child);
+        return Ok(outputs);
+    }
+    if recognised_and_not_unpacked || later_not_unpacked {
+        context.reached_silently(Limit::DamagedStructure);
+    }
+    Ok(outputs)
+}
+
+enum Later {
+    Tried,
+    ScanEnds,
+    StoppedBySizes,
+}
+
+enum LaterOutcome<'o> {
+    Unpacked(ModuleOutput<'o>),
+    Left { not_unpacked: bool },
+}
+
+fn later_packers<'o>(
+    object: &Object<'o>,
+    layout: &PackingLayout,
+    switched_on: UnpackersSwitchedOn,
+    context: &mut ModuleContext,
+    outputs: &mut Vec<ModuleOutput<'o>>,
+) -> Result<LaterOutcome<'o>, ModuleError> {
+    let pespin_not_unpacked = match pespin_attempt(object, layout, switched_on, context)? {
+        PespinAttempt::Unpacked(child) => return Ok(LaterOutcome::Unpacked(child)),
+        PespinAttempt::ScanEnds => {
+            return Ok(LaterOutcome::Left {
+                not_unpacked: false,
+            });
+        }
+        PespinAttempt::SwitchedOff if context.records_wanted() => {
+            outputs.push(ModuleOutput::SwitchedOff(Unsupported::PespinPackedImage));
+            false
+        }
+        PespinAttempt::NotUnpacked => true,
+        PespinAttempt::SwitchedOff | PespinAttempt::NotPespin | PespinAttempt::RefusedAtALimit => {
+            false
+        }
+    };
+    let nspack_not_unpacked = match nspack_attempt(object, layout, switched_on, context)? {
+        NspackAttempt::Unpacked(child) => return Ok(LaterOutcome::Unpacked(child)),
         NspackAttempt::SwitchedOff if context.records_wanted() => {
             outputs.push(ModuleOutput::SwitchedOff(Unsupported::NspackPackedImage));
             false
@@ -143,14 +191,9 @@ fn outputs_in_the_reference_order<'o>(
         | NspackAttempt::RefusedAtALimit
         | NspackAttempt::ScanEnds => false,
     };
-    if let Some(child) = found_by_debar_alone {
-        outputs.insert(0, child);
-        return Ok(outputs);
-    }
-    if recognised_and_not_unpacked || nspack_not_unpacked {
-        context.reached_silently(Limit::DamagedStructure);
-    }
-    Ok(outputs)
+    Ok(LaterOutcome::Left {
+        not_unpacked: pespin_not_unpacked || nspack_not_unpacked,
+    })
 }
 
 fn upx_tried<'o>(
