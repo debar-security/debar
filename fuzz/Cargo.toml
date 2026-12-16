@@ -344,6 +344,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "pespin_packed_executables"
+path = "../crates/formats/fuzz_targets/pespin_packed_executables.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "upack_packed_executables"
 path = "../crates/formats/fuzz_targets/upack_packed_executables.rs"
 test = false

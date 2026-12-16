@@ -44,6 +44,7 @@ mod object;
 mod ole2;
 mod packed_executables;
 mod pdf;
+mod pespin_packed_executables;
 mod picture_fingerprint;
 mod plain_text;
 mod prefix_codes;

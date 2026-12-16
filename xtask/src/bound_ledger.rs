@@ -10,7 +10,7 @@ pub struct RecordedBound {
     pub basis: Basis,
 }
 
-pub const LEDGER: [RecordedBound; 132] = [
+pub const LEDGER: [RecordedBound; 133] = [
     RecordedBound {
         path: "crates/formats/src/authenticode.rs",
         name: "LONGEST_ALIGNMENT_AFTER_THE_SIGNATURE",
@@ -674,6 +674,13 @@ pub const LEDGER: [RecordedBound; 132] = [
         name: "MOST_REBUILT_SECTIONS",
         basis: Basis::Observed {
             note: "knowledge/fsg.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/pespin_packed_executables.rs",
+        name: "LARGEST_SECTION_DATA",
+        basis: Basis::Observed {
+            note: "knowledge/pespin.md",
         },
     },
     RecordedBound {
