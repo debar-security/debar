@@ -719,6 +719,13 @@ pub const LEDGER: [RecordedBound; 139] = [
         },
     },
     RecordedBound {
+        path: "crates/formats/src/wwpack_packed_executables.rs",
+        name: "LARGEST_ALLOCATION",
+        basis: Basis::Observed {
+            note: "knowledge/wwpack.md",
+        },
+    },
+    RecordedBound {
         path: "crates/formats/src/yc_packed_executables/emulator.rs",
         name: "MOST_JUMPS_IN_A_CALL",
         basis: Basis::Observed {

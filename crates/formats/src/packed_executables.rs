@@ -1,13 +1,12 @@
 pub mod fixed_dos_header;
+mod later_packers;
 pub mod rebuilt_executable;
 pub mod tag_bit_stream;
 pub mod unpacked_child;
 pub mod working_image;
 
 use debar_image::{FoundBy, ObjectKind};
-use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::aspack_packed_executables::{AspackAttempt, aspack_attempt, aspack_recognised};
 use crate::context::{ModuleContext, Unpacker, UnpackersSwitchedOn};
 use crate::executable_layout::{PackingLayout, narrow_packing_layout};
 use crate::facts::Unsupported;
@@ -15,21 +14,19 @@ use crate::fsg_packed_executables::{FsgAttempt, fsg_attempt};
 use crate::limits::Limit;
 use crate::mew_packed_executables::{MewAttempt, mew_attempt};
 use crate::module::{FormatModule, ModuleError, ModuleOutput, PartSource, Stage};
-use crate::nspack_packed_executables::{NspackAttempt, nspack_attempt, nspack_recognised};
 use crate::object::Object;
+use crate::packed_executables::later_packers::{
+    LaterOutcome, a_later_packer_recognised, later_packers, reaches_the_later_packers,
+};
 use crate::packed_executables::unpacked_child::{Piece, unpacked_child};
-use crate::pespin_packed_executables::{PespinAttempt, pespin_attempt, pespin_recognised};
-use crate::petite_packed_executables::{PetiteAttempt, petite_attempt, petite_recognised};
 use crate::upack_packed_executables::{UnpackedUpack, UpackAttempt, upack_attempt};
 use crate::upx_packed_executables::{UpxAttempt, upx_attempt, upx_packed_image_left_unopened};
-use crate::yc_packed_executables::{YcAttempt, yc_attempt, yc_recognised};
 
 pub struct PackedExecutables;
 
 pub static PACKED_EXECUTABLES: PackedExecutables = PackedExecutables;
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::WindowsExecutable];
-const ENTRY_BYTES_BEFORE_THE_LATER_PACKERS: u64 = 200;
 
 impl FormatModule for PackedExecutables {
     fn kinds(&self) -> &[ObjectKind] {
@@ -156,114 +153,6 @@ enum Later {
     Tried,
     ScanEnds,
     Stopped,
-}
-
-fn reaches_the_later_packers(object: &Object<'_>, layout: &PackingLayout) -> bool {
-    object
-        .length()
-        .saturating_sub(u64::from(layout.entry_point))
-        >= ENTRY_BYTES_BEFORE_THE_LATER_PACKERS
-}
-
-fn a_later_packer_recognised(
-    object: &Object<'_>,
-    layout: &PackingLayout,
-) -> Result<bool, InputError> {
-    Ok(petite_recognised(object, layout)?
-        || pespin_recognised(object, layout)?
-        || yc_recognised(object, layout)?
-        || aspack_recognised(object, layout)?
-        || nspack_recognised(object, layout)?)
-}
-
-enum LaterOutcome<'o> {
-    Unpacked(ModuleOutput<'o>),
-    Left { not_unpacked: bool },
-}
-
-fn later_packers<'o>(
-    object: &Object<'o>,
-    layout: &PackingLayout,
-    switched_on: UnpackersSwitchedOn,
-    context: &mut ModuleContext,
-    outputs: &mut Vec<ModuleOutput<'o>>,
-) -> Result<LaterOutcome<'o>, ModuleError> {
-    let petite_not_unpacked = match petite_attempt(object, layout, switched_on, context)? {
-        PetiteAttempt::Unpacked(child) => return Ok(LaterOutcome::Unpacked(child)),
-        PetiteAttempt::ScanEnds => {
-            return Ok(LaterOutcome::Left {
-                not_unpacked: false,
-            });
-        }
-        PetiteAttempt::SwitchedOff if context.records_wanted() => {
-            outputs.push(ModuleOutput::SwitchedOff(Unsupported::PetitePackedImage));
-            false
-        }
-        PetiteAttempt::NotUnpacked => true,
-        PetiteAttempt::SwitchedOff | PetiteAttempt::NotPetite | PetiteAttempt::RefusedAtALimit => {
-            false
-        }
-    };
-    let pespin_not_unpacked = match pespin_attempt(object, layout, switched_on, context)? {
-        PespinAttempt::Unpacked(child) => return Ok(LaterOutcome::Unpacked(child)),
-        PespinAttempt::ScanEnds => {
-            return Ok(LaterOutcome::Left {
-                not_unpacked: false,
-            });
-        }
-        PespinAttempt::SwitchedOff if context.records_wanted() => {
-            outputs.push(ModuleOutput::SwitchedOff(Unsupported::PespinPackedImage));
-            false
-        }
-        PespinAttempt::NotUnpacked => true,
-        PespinAttempt::SwitchedOff | PespinAttempt::NotPespin | PespinAttempt::RefusedAtALimit => {
-            false
-        }
-    };
-    let yc_not_unpacked = match yc_attempt(object, layout, switched_on, context)? {
-        YcAttempt::Unpacked(child) => return Ok(LaterOutcome::Unpacked(child)),
-        YcAttempt::SwitchedOff if context.records_wanted() => {
-            outputs.push(ModuleOutput::SwitchedOff(Unsupported::YcPackedImage));
-            false
-        }
-        YcAttempt::NotUnpacked => true,
-        YcAttempt::SwitchedOff | YcAttempt::NotYc | YcAttempt::RefusedAtALimit => false,
-    };
-    let aspack_not_unpacked = match aspack_attempt(object, layout, switched_on, context)? {
-        AspackAttempt::Unpacked(child) => return Ok(LaterOutcome::Unpacked(child)),
-        AspackAttempt::ScanEnds => {
-            return Ok(LaterOutcome::Left {
-                not_unpacked: false,
-            });
-        }
-        AspackAttempt::SwitchedOff if context.records_wanted() => {
-            outputs.push(ModuleOutput::SwitchedOff(Unsupported::AspackPackedImage));
-            false
-        }
-        AspackAttempt::NotUnpacked => true,
-        AspackAttempt::SwitchedOff | AspackAttempt::NotAspack | AspackAttempt::RefusedAtALimit => {
-            false
-        }
-    };
-    let nspack_not_unpacked = match nspack_attempt(object, layout, switched_on, context)? {
-        NspackAttempt::Unpacked(child) => return Ok(LaterOutcome::Unpacked(child)),
-        NspackAttempt::SwitchedOff if context.records_wanted() => {
-            outputs.push(ModuleOutput::SwitchedOff(Unsupported::NspackPackedImage));
-            false
-        }
-        NspackAttempt::NotUnpacked => true,
-        NspackAttempt::SwitchedOff
-        | NspackAttempt::NotNspack
-        | NspackAttempt::RefusedAtALimit
-        | NspackAttempt::ScanEnds => false,
-    };
-    Ok(LaterOutcome::Left {
-        not_unpacked: petite_not_unpacked
-            || pespin_not_unpacked
-            || yc_not_unpacked
-            || aspack_not_unpacked
-            || nspack_not_unpacked,
-    })
 }
 
 fn upx_tried<'o>(

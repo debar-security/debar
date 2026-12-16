@@ -63,6 +63,7 @@ mod upack_packed_executables;
 mod upx_packed_executables;
 mod windows_executable_sections;
 mod windows_executable_signatures;
+mod wwpack_packed_executables;
 mod xz;
 mod yc_packed_executables;
 mod zip;
