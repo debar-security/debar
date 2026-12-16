@@ -1,6 +1,7 @@
 mod data_uri_files;
 mod data_uris;
 mod entities;
+mod kept_text;
 mod output;
 mod page_chunks;
 mod page_normaliser;
@@ -13,6 +14,8 @@ mod script_token_list;
 mod script_tokeniser;
 mod script_tokens;
 mod script_writer;
+mod style_images;
+mod style_text;
 
 use std::rc::Rc;
 
@@ -27,6 +30,7 @@ use crate::html::data_uris::DataUrisOfAPage;
 use crate::html::output::{Output, Ready};
 use crate::html::page_chunks::{PageInChunks, Reread};
 use crate::html::page_normaliser::View;
+use crate::html::style_images::{StyleDataWatch, StyleImages, StyleSearch};
 use crate::limits::Limit;
 use crate::module::{
     FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource, Stage,
@@ -60,12 +64,44 @@ impl FormatModule for HtmlPages {
     }
 }
 
+fn next_style_image<'o>(
+    page: Object<'o>,
+    kept: Rc<dyn ObjectBytes>,
+    later: LaterViews,
+    images: Option<Box<StyleImages>>,
+    context: &mut ModuleContext,
+) -> Result<(PageViews<'o>, Option<ModuleOutput<'o>>), ModuleError> {
+    let mut images = match images {
+        Some(images) => images,
+        None => Box::new(StyleImages::of_the_page(&page, context)?),
+    };
+    Ok(match images.next_image(context)? {
+        StyleSearch::Image(image) => (
+            PageViews::StyleImagesNext(page, kept, later, Some(images)),
+            Some(ModuleOutput::Part(image)),
+        ),
+        StyleSearch::StoppedWithDataLeft => (
+            PageViews::WithoutCommentsKept(page, kept, later),
+            Some(ModuleOutput::Fact(Fact::Unsupported(
+                Unsupported::WebPageStyleAfterUndecodableData,
+            ))),
+        ),
+        StyleSearch::NoDataLeft => (PageViews::WithoutCommentsKept(page, kept, later), None),
+    })
+}
+
 fn exceeds(length: u64, largest: Option<u64>) -> bool {
     largest.is_some_and(|largest| length > largest)
 }
 
 enum PageViews<'o> {
     WithoutCommentsNext(Object<'o>),
+    StyleImagesNext(
+        Object<'o>,
+        Rc<dyn ObjectBytes>,
+        LaterViews,
+        Option<Box<StyleImages>>,
+    ),
     WithoutCommentsKept(Object<'o>, Rc<dyn ObjectBytes>, LaterViews),
     WithoutTagsNext(Object<'o>, LaterViews),
     ScriptsAsAPageNext(Object<'o>, LaterView, DataUrisFound),
@@ -112,14 +148,25 @@ impl<'o> PartSource<'o> for PageViews<'o> {
                 let Some(kept) = kept else {
                     return Ok(None);
                 };
-                if style == StyleDataUris::Held {
-                    *self = PageViews::WithoutCommentsKept(page, kept, later);
-                    return Ok(Some(ModuleOutput::Fact(Fact::Unsupported(
-                        Unsupported::WebPageStyleDataUri,
-                    ))));
+                *self = match style {
+                    StyleDataUris::Held => PageViews::StyleImagesNext(page, kept, later, None),
+                    StyleDataUris::NotHeld => PageViews::WithoutCommentsKept(page, kept, later),
+                    StyleDataUris::CutShortAtAStyleEnd => {
+                        *self = PageViews::WithoutCommentsKept(page, kept, later);
+                        return Ok(Some(ModuleOutput::Fact(Fact::Unsupported(
+                            Unsupported::WebPageCutShortAtAStyleEnd,
+                        ))));
+                    }
+                };
+                self.next(context)
+            }
+            PageViews::StyleImagesNext(page, kept, later, images) => {
+                let (next, output) = next_style_image(page, kept, later, images, context)?;
+                *self = next;
+                match output {
+                    Some(output) => Ok(Some(output)),
+                    None => self.next(context),
                 }
-                *self = PageViews::WithoutTagsNext(page, later);
-                Ok(Some(view_part(kept, ObjectKind::Html)))
             }
             PageViews::WithoutCommentsKept(page, kept, later) => {
                 *self = PageViews::WithoutTagsNext(page, later);
@@ -200,12 +247,6 @@ fn data_uris_next<'o>(
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum StyleDataUris {
-    Held,
-    NotHeld,
-}
-
 fn view_part<'o>(kept: Rc<dyn ObjectBytes>, matched_as: ObjectKind) -> ModuleOutput<'o> {
     ModuleOutput::Part(Part {
         bytes: PartBytes::Kept(kept),
@@ -217,6 +258,13 @@ struct FirstView {
     kept: Option<Rc<dyn ObjectBytes>>,
     later: LaterViews,
     style: StyleDataUris,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StyleDataUris {
+    Held,
+    NotHeld,
+    CutShortAtAStyleEnd,
 }
 
 fn kept_first_view(
@@ -251,11 +299,7 @@ fn kept_first_view(
             .held
             .and_then(|growing| context.hold_pieces(growing.into_pieces()).ok()),
     });
-    let style = if produced.style_holds_a_data_uri {
-        StyleDataUris::Held
-    } else {
-        StyleDataUris::NotHeld
-    };
+    let style = produced.style;
     Ok(FirstView {
         kept,
         later: LaterViews {
@@ -325,7 +369,7 @@ struct ProducedView {
     length: u64,
     a_script_was_cut_by_the_decoding_allowance: bool,
     data_uris: u64,
-    style_holds_a_data_uri: bool,
+    style: StyleDataUris,
     later: [MeasuredView; 2],
 }
 
@@ -405,6 +449,7 @@ fn produce_a_view(
         Output::new(),
         decoding_allowance,
     );
+    let mut style = StyleDataWatch::default();
     let mut held = LATER_VIEWS.map(|later| match normalising {
         Normalising::First { hold_without_tags } if later != view => {
             (later != View::WithoutTags || hold_without_tags).then(GrowingView::new)
@@ -419,6 +464,7 @@ fn produce_a_view(
         };
         write_within(production, chunks.output(view).ready(ready), most_written)?;
         hold_within(&mut chunks, &mut held, ready, charge);
+        style.watch(chunks.style_text());
         for every in View::ALL {
             chunks.output(every).let_go_of(ready);
         }
@@ -430,7 +476,11 @@ fn produce_a_view(
         a_script_was_cut_by_the_decoding_allowance: chunks
             .a_script_was_cut_by_the_decoding_allowance(),
         data_uris: chunks.data_uri_files().opened(),
-        style_holds_a_data_uri: chunks.style_holds_a_data_uri(),
+        style: match (chunks.stopped_at_a_style_end(), style.holds_a_data_uri()) {
+            (true, _) => StyleDataUris::CutShortAtAStyleEnd,
+            (false, true) => StyleDataUris::Held,
+            (false, false) => StyleDataUris::NotHeld,
+        },
         later: [
             MeasuredView {
                 length: chunks.output(View::WithoutTags).length(),
@@ -562,7 +612,7 @@ mod tests {
         files
     }
 
-    fn style_holds_a_data_uri(page: &[u8]) -> bool {
+    fn collected_style(page: &[u8]) -> (Option<Vec<u8>>, Vec<u8>) {
         let mut chunks = PageInChunks::new(
             Object::held(page.to_vec(), WorkMeter::unlimited()),
             Output::new(),
@@ -570,23 +620,37 @@ mod tests {
             Output::new(),
             None,
         );
-        while chunks.normalise_a_chunk(Reread::No).unwrap() {}
-        chunks.style_holds_a_data_uri()
+        let mut style = Vec::new();
+        while chunks.normalise_a_chunk(Reread::No).unwrap() {
+            style.extend_from_slice(chunks.style_text());
+        }
+        let without_comments = chunks
+            .output(View::WithoutComments)
+            .ready(Ready::Every)
+            .to_vec();
+        (
+            (!chunks.stopped_at_a_style_end()).then_some(style),
+            without_comments,
+        )
     }
 
     #[test]
-    fn a_style_holding_data_uri_text_as_the_supported_format_collects_it_is_noticed() {
-        let pages: [&[u8]; 6] = [
-            b"<html><style>p { background: url(data:image/png;base64,QUJD) }</style>",
-            b"<html><STYLE media=all>p { background: url(data:image/png;base64,QUJD) }</STYLE>",
-            b"<html><style>data:image/png;base64,QUJD</style>",
-            b"<html><style>p { background: url(data:image/png;base64,QUJD) }",
-            b"<html><style>p { background: url(da</style><p>x</p><style>ta:image/png;base64,QUJD) }</style>",
-            b"<html><style>p { background: url(da</style><style>x</script><style>ta:image/png;base64,QUJD) }</style>",
+    fn a_styles_text_is_collected_as_the_supported_format_collects_it() {
+        let cases: [(&[u8], &[u8]); 9] = [
+            (b"<html>\r\n<style>p\r\n{a}</style>x", b"p\r {a}"),
+            (b"<html><style>ab</style>\rx", b"ab<"),
+            (b"<html><style media=a>\r\nb</style>x", b" b"),
+            (b"<html><style>p{a}</style>x", b"p{a}"),
+            (b"<html><style>p{a}</style>   x", b"p{a}</s"),
+            (b"<html><STYLE media=all>  p</STYLE>x", b"  p"),
+            (b"<html><style>a</script><style>b</style>x", b"b"),
+            (b"<html><style>a</style><p>c</p><style>b</style>x", b"ab"),
+            (b"<html><style>abc", b"abc"),
         ];
-        for page in pages {
-            assert!(
-                style_holds_a_data_uri(page),
+        for (page, expected) in cases {
+            assert_eq!(
+                collected_style(page).0,
+                Some(expected.to_vec()),
                 "{}",
                 String::from_utf8_lossy(page)
             );
@@ -594,19 +658,22 @@ mod tests {
     }
 
     #[test]
-    fn a_page_whose_collected_style_holds_no_data_uri_text_is_not_noticed() {
-        let pages: [&[u8]; 3] = [
-            b"<html><style>p { background: url(image.png) }</style><p>data: none</p>",
-            b"<html><style>p { }</style><script>var x = 'data:';</script>",
-            b"<html><style>p { background: url(DATA:image/png;base64,QUJD) }</style>",
-        ];
-        for page in pages {
-            assert!(
-                !style_holds_a_data_uri(page),
-                "{}",
-                String::from_utf8_lossy(page)
-            );
-        }
+    fn a_style_end_acted_on_less_than_its_length_into_a_chunk_stops_the_normalising() {
+        let head = b"<html><style>a{b:url(data:;base64,QUJD)}".to_vec();
+        let tail = b"</style>";
+        let filler = 8191 - head.len() - tail.len();
+        let page = [
+            head.as_slice(),
+            &vec![b'c'; filler],
+            tail,
+            b" after <b>more</b>",
+        ]
+        .concat();
+
+        let (style, without_comments) = collected_style(&page);
+
+        assert_eq!(style, None);
+        assert!(without_comments.ends_with(b"</style>"));
     }
 
     #[test]

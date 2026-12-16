@@ -7,6 +7,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+base64.workspace = true
 debar-image.workspace = true
 debar-image-decoding.workspace = true
 debar-matching.workspace = true
@@ -20,6 +21,7 @@ memchr.workspace = true
 num-bigint.workspace = true
 sha1.workspace = true
 sha2.workspace = true
+unicode-segmentation.workspace = true
 
 [dev-dependencies]
 cap.workspace = true

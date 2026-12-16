@@ -1254,10 +1254,16 @@ fn content_found_by_modules_and_at_offsets() -> Vec<LeftUnopened> {
             "not-built",
         ),
         left(
-            "web-page-with-a-data-uri-in-its-style",
-            b"<html><style>p { background: url(data:image/png;base64,QUJD) }</style>clean</html>"
+            "web-page-stopped-at-its-style-end",
+            web_page_stopped_at_its_style_end(),
+            "web-page-cut-short-at-a-style-end",
+            "not-built",
+        ),
+        left(
+            "web-page-style-with-data-after-undecodable-data",
+            b"<html><style>p{b:url(data:;base64,QR==)} q{b:url(data:;base64,QUJD)}</style>x"
                 .to_vec(),
-            "web-page-style-data-uri",
+            "web-page-style-after-undecodable-data",
             "not-built",
         ),
         left(
@@ -2256,4 +2262,12 @@ fn a_file_whose_structure_is_damaged_where_debar_reads_it_is_incomplete_naming_d
         "{REQUIREMENT}: {name}: {record}"
     );
     Ok(())
+}
+
+fn web_page_stopped_at_its_style_end() -> Vec<u8> {
+    const PIECE: usize = 8191;
+    let head = b"<html><style>a{b:c}".as_slice();
+    let end = b"</style>".as_slice();
+    let filler = vec![b'c'; PIECE.saturating_sub(head.len()).saturating_sub(end.len())];
+    [head, &filler, end, b" after"].concat()
 }

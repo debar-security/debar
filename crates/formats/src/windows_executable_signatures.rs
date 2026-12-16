@@ -396,6 +396,7 @@ fn trust_declined_by_a_store_fault<T>(
         }),
         StoreFault::ProducedWhileProducing => Err(StoreFault::ProducedWhileProducing),
         StoreFault::BufferNotHeld => Err(StoreFault::BufferNotHeld),
+        StoreFault::KeptTextReadOutOfPlace => Err(StoreFault::KeptTextReadOutOfPlace),
     }
 }
 

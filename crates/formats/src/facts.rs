@@ -66,5 +66,6 @@ pub enum Unsupported {
     AspackPackedImage,
     CompressedFlashFile,
     MachOUniversalBinary,
-    WebPageStyleDataUri,
+    WebPageCutShortAtAStyleEnd,
+    WebPageStyleAfterUndecodableData,
 }

@@ -78,4 +78,14 @@ What signatures see of a file typed as HTML, as a user of the supported signatur
 - In that data, a `%` and two hex digits are written as the byte they name, and character references are left out.
 - Each message is matched as an object of its own after the page's scripts, so its base64 data is decoded and matched as the message's part.
 - Without every match, a detection in one of the page's views leaves its `data:` URIs unmatched.
-- A page whose `<style>` holds a `data:` URI is not wholly scanned, naming `web-page-style-data-uri`.
+
+## An Image In A Web Page's Style Is Matched As An Object Of Its Own
+
+- The base64 data of each `url(data:…;base64,…)` in the text of a page's `<style>` elements is decoded and matched as an object of its own, before the page's views.
+- `url`, `data:` and `base64` are recognised in lowercase only, whitespace may stand before `(`, around `base64` and before the data, and the URI may be in double quotes.
+- In the style text a carriage return is kept and counted, and a line feed is a space, but for one in the whitespace that starts one of the 8,191-byte pieces the page is normalised in, which is kept as it is.
+- Data that is not padded base64 free of whitespace is not decoded, and no image after it in the page's style is matched.
+- Where the page's style holds a `data:` after data that is not decoded, the page is not wholly scanned, naming `web-page-style-after-undecodable-data`.
+- An image the scan's limits do not admit is not matched, and the limit is named.
+- Where a `</style>` is acted on fewer than 8 bytes into one of the 8,191-byte pieces the page is normalised in, the page's normalising stops there, no image in its style is matched, and the page is not wholly scanned, naming `web-page-cut-short-at-a-style-end`.
+- A page whose style images are all matched is not reported not wholly scanned.

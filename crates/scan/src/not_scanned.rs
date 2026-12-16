@@ -318,8 +318,12 @@ pub(crate) const fn left_unscanned_by(fact: Fact) -> Option<LeftUnscanned> {
             what: "rtf-content-outside-object-data",
             cause: NotScannedCause::NotBuilt,
         }),
-        Fact::Unsupported(Unsupported::WebPageStyleDataUri) => Some(LeftUnscanned {
-            what: "web-page-style-data-uri",
+        Fact::Unsupported(Unsupported::WebPageCutShortAtAStyleEnd) => Some(LeftUnscanned {
+            what: "web-page-cut-short-at-a-style-end",
+            cause: NotScannedCause::NotBuilt,
+        }),
+        Fact::Unsupported(Unsupported::WebPageStyleAfterUndecodableData) => Some(LeftUnscanned {
+            what: "web-page-style-after-undecodable-data",
             cause: NotScannedCause::NotBuilt,
         }),
         Fact::Macros(MacroLanguage::SpreadsheetFormulas) => Some(LeftUnscanned {

@@ -1,0 +1,58 @@
+use std::ops::Range;
+
+const STYLE_END_TAG_LENGTH: usize = b"</style>".len();
+
+#[derive(Default)]
+pub struct StyleText {
+    from: Option<usize>,
+    spans: Vec<Range<usize>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StyleEnd {
+    Collected,
+    BeforeItsStart,
+}
+
+impl StyleText {
+    pub fn start_a_chunk(&mut self, in_a_style: bool) {
+        self.spans.clear();
+        if in_a_style {
+            self.from = Some(0);
+        }
+    }
+
+    pub const fn begin_at(&mut self, at: usize) {
+        self.from = Some(at);
+    }
+
+    pub const fn drop_since_the_last_append(&mut self) {
+        self.from = None;
+    }
+
+    pub fn end_at(&mut self, acted_at: usize) -> StyleEnd {
+        let Some(from) = self.from.take() else {
+            return StyleEnd::Collected;
+        };
+        match acted_at.checked_sub(STYLE_END_TAG_LENGTH) {
+            Some(end) if end >= from => {
+                self.spans.push(from..end);
+                StyleEnd::Collected
+            }
+            Some(_) | None => {
+                self.spans.push(from..acted_at.max(from));
+                StyleEnd::BeforeItsStart
+            }
+        }
+    }
+
+    pub fn end_a_chunk(&mut self, length: usize) {
+        if let Some(from) = self.from {
+            self.spans.push(from..length);
+        }
+    }
+
+    pub fn spans(&self) -> &[Range<usize>] {
+        &self.spans
+    }
+}

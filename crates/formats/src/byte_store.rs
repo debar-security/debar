@@ -61,6 +61,7 @@ pub enum StoreFault {
     BoundExceeded { kept_bound: u64 },
     ProducedWhileProducing,
     BufferNotHeld,
+    KeptTextReadOutOfPlace,
 }
 
 impl fmt::Display for StoreError {
@@ -89,7 +90,8 @@ impl StoreFault {
             | Self::SpillUnreadable(_)
             | Self::BoundExceeded { .. }
             | Self::ProducedWhileProducing
-            | Self::BufferNotHeld => None,
+            | Self::BufferNotHeld
+            | Self::KeptTextReadOutOfPlace => None,
         }
     }
 }
@@ -114,6 +116,10 @@ impl fmt::Display for StoreFault {
             Self::BufferNotHeld => write!(
                 formatter,
                 "a signature program reached a buffer the scan's byte store does not hold, a defect in Debar"
+            ),
+            Self::KeptTextReadOutOfPlace => write!(
+                formatter,
+                "a format module sought a character boundary outside the kept text it had loaded, a defect in Debar"
             ),
         }
     }

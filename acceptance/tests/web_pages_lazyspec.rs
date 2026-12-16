@@ -599,28 +599,269 @@ Content-transfer-encoding: base64\n\nSGVsbG8gZGF0YQ==",
     assert!(every.not_scanned.is_empty(), "{REQUIREMENT}");
 
     data_uris_are_matched_after_the_pages_views(REQUIREMENT);
+}
 
-    let styles: [&[u8]; 2] = [
-        b"<html><style>p { background: url(data:image/png;base64,QUJD) }</style>clean</html>",
-        b"<html><style>p { background: url(da</style>clean<style>ta:image/png;base64,QUJD) }</style></html>",
-    ];
-    for style in styles {
-        let in_a_style = native_result(&directory, &compiled.image, NATIVE_EVERY_MATCH, style);
-        assert_eq!(
-            (
-                in_a_style.verdict,
-                in_a_style
-                    .not_scanned
-                    .iter()
-                    .map(|finding| finding["what"].clone())
-                    .collect::<Vec<_>>()
-            ),
-            (
-                Value::from("incomplete"),
-                vec![Value::from("web-page-style-data-uri")]
-            ),
-            "{REQUIREMENT}: {}",
-            String::from_utf8_lossy(style)
-        );
-    }
+const PAGE_WITH_STYLE_IMAGES: &[u8] =
+    b"<html><style>p{background:url(data:image/png;base64,c3R5bGUgaW1hZ2Ugb25l)} \
+q{background:url \n ( \" data:image/gif ; base64 ,  c3R5bGUgaW1hZ2UgdHdv \" )} \
+r{background:url(data:;base64,c3R5bGUgaW1h</style><style>Z2UgdGhyZWU=)} \
+s{background:url(DATA:;base64,c3R5bGUgaW1hZ2Ugbm90IGRlY29kZWQ=)} \
+t{background:url(data:;BASE64,c3R5bGUgaW1hZ2Ugbm90IGRlY29kZWQ=)} \
+u{background:url(data:;base64,c3R5bGUg aW1hZ2Ugbm90IGRlY29kZWQ=)} \
+v{background:url(data:;base64,c3R5bGUgaW1hZ2UgdW5wYWRkZWQ)}</style>visible</html>";
+
+#[test]
+fn an_image_in_a_web_pages_style_is_matched_as_an_object_of_its_own() {
+    const REQUIREMENT: &str = "An Image In A Web Page's Style Is Matched As An Object Of Its Own";
+    let (directory, compiled) = pattern_databases(
+        "web-pages-style-images",
+        TYPED_FROM_FIRST_BYTES,
+        &[
+            signature("Test.StyleImageOne", 0, "*", b"style image one"),
+            signature("Test.StyleImageTwo", 0, "*", b"style image two"),
+            signature("Test.StyleImageThree", 0, "*", b"style image three"),
+            signature("Test.NotDecoded", 0, "*", b"style image not decoded"),
+            signature("Test.Unpadded", 0, "*", b"style image unpadded"),
+            signature("Test.InTheView", 3, "*", b"visible"),
+        ],
+    );
+
+    let every = native_result(
+        &directory,
+        &compiled.image,
+        NATIVE_EVERY_MATCH,
+        PAGE_WITH_STYLE_IMAGES,
+    );
+    assert_eq!(
+        every.detections,
+        unofficial(&[
+            "Test.InTheView",
+            "Test.StyleImageOne",
+            "Test.StyleImageThree",
+            "Test.StyleImageTwo"
+        ]),
+        "{REQUIREMENT}"
+    );
+    assert_eq!(
+        not_scanned_whats(&every.not_scanned),
+        vec![Value::from("web-page-style-after-undecodable-data")],
+        "{REQUIREMENT}"
+    );
+
+    let first = native_result(
+        &directory,
+        &compiled.image,
+        FIRST_MATCH,
+        b"<html><style>p{background:url(data:image/png;base64,c3R5bGUgaW1hZ2Ugb25l)}</style>visible</html>",
+    );
+    assert_eq!(
+        first.detections,
+        unofficial(&["Test.StyleImageOne"]),
+        "{REQUIREMENT}"
+    );
+
+    let clean = native_result(
+        &directory,
+        &compiled.image,
+        NATIVE_EVERY_MATCH,
+        b"<html><style>p{background:url(data:image/png;base64,QUJD)}</style>clean</html>",
+    );
+    assert_eq!(
+        (clean.verdict, clean.not_scanned.len()),
+        (Value::from("clean"), 0),
+        "{REQUIREMENT}"
+    );
+
+    style_text_is_read_and_searched_as_the_supported_format_does(
+        &directory,
+        &compiled.image,
+        REQUIREMENT,
+    );
+    style_images_beyond_reach_are_named(&directory, &compiled.image, REQUIREMENT);
+}
+
+fn style_text_is_read_and_searched_as_the_supported_format_does(
+    directory: &Path,
+    image: &Path,
+    requirement: &str,
+) {
+    let style_images =
+        |page: &[u8]| native_result(directory, image, NATIVE_EVERY_MATCH, page).detections;
+    let after_line_breaks = b"<html>\r\n<head>\r\n<title>t</title>\r\n\
+<style>p{b:url(data:;base64,c3R5bGUgaW1hZ2Ugb25l)}</style>x";
+    assert_eq!(
+        style_images(after_line_breaks),
+        unofficial(&["Test.StyleImageOne"]),
+        "{requirement}: carriage returns before the style"
+    );
+    assert_eq!(
+        style_images(
+            b"<html><style>a{b:url(data:;base64,c3R5bGUgaW1h</style>\r<style>Z2UgdGhyZWU=)}</style>x"
+        ),
+        Vec::<String>::new(),
+        "{requirement}: a carriage return after the style's end"
+    );
+    assert_eq!(
+        style_images(
+            "<html><style>p{b:url\u{600}\n(data:;base64,c3R5bGUgaW1hZ2Ugb25l)} \
+q{b:url(data:;\n\u{301}base64,c3R5bGUgaW1hZ2UgdHdv)}</style>x"
+                .as_bytes()
+        ),
+        unofficial(&["Test.StyleImageOne", "Test.StyleImageTwo"]),
+        "{requirement}: a line feed is a space"
+    );
+    assert_eq!(
+        (
+            style_images(&page_with_a_line_feed_then_a_mark(true)),
+            style_images(&page_with_a_line_feed_then_a_mark(false))
+        ),
+        (Vec::<String>::new(), unofficial(&["Test.StyleImageTwo"])),
+        "{requirement}: a line feed leading a piece is kept as it is"
+    );
+    let undecodable_then_an_image = native_result(
+        directory,
+        image,
+        NATIVE_EVERY_MATCH,
+        b"<html><style>p{b:url(data:;base64,QR==)} \
+q{b:url(data:;base64,c3R5bGUgaW1hZ2Ugb25l)}</style>x",
+    );
+    assert_eq!(
+        (
+            undecodable_then_an_image.detections,
+            not_scanned_whats(&undecodable_then_an_image.not_scanned)
+        ),
+        (
+            Vec::<String>::new(),
+            vec![Value::from("web-page-style-after-undecodable-data")]
+        ),
+        "{requirement}: data that does not decode ends the search"
+    );
+    let undecodable_alone = native_result(
+        directory,
+        image,
+        NATIVE_EVERY_MATCH,
+        b"<html><style>p{b:url(data:;base64,QR==)}</style>x",
+    );
+    assert_eq!(
+        (
+            undecodable_alone.verdict,
+            undecodable_alone.not_scanned.len()
+        ),
+        (Value::from("clean"), 0),
+        "{requirement}: no data after the data that does not decode"
+    );
+    assert_eq!(
+        style_images(
+            b"<html><style>p{b:url(data:;base64,)} \
+q{b:url(data:;base64,c3R5bGUgaW1hZ2Ugb25l)}</style>x"
+        ),
+        unofficial(&["Test.StyleImageOne"]),
+        "{requirement}: empty data does not end the search"
+    );
+}
+
+fn style_images_beyond_reach_are_named(directory: &Path, image: &Path, requirement: &str) {
+    let two_images = b"<html><style>p{b:url(data:;base64,c3R5bGUgaW1hZ2Ugb25l)} \
+q{b:url(data:;base64,c3R5bGUgaW1hZ2UgdHdv)}</style>x";
+    let beyond_the_files_limit = native_result(
+        directory,
+        image,
+        &["--matching.every-match=true", "--limits.files=2"],
+        two_images,
+    );
+    assert_eq!(
+        (
+            beyond_the_files_limit.detections,
+            beyond_the_files_limit
+                .not_scanned
+                .first()
+                .map(|finding| finding["limit"].clone()),
+        ),
+        (
+            unofficial(&["Test.StyleImageOne"]),
+            Some(Value::from("files"))
+        ),
+        "{requirement}: the page and its first image are admitted, the second is not"
+    );
+    let within_the_files_limit = native_result(
+        directory,
+        image,
+        &["--matching.every-match=true", "--limits.files=3"],
+        two_images,
+    );
+    assert_eq!(
+        within_the_files_limit.detections,
+        unofficial(&["Test.StyleImageOne", "Test.StyleImageTwo"]),
+        "{requirement}: room for both images"
+    );
+
+    let stopped = native_result(
+        directory,
+        image,
+        NATIVE_EVERY_MATCH,
+        &page_stopped_at_its_style_end(b"<html><style>a{b:url(data:;base64,c3R5bGUgaW1hZ2Ugb25l)}"),
+    );
+    assert_eq!(
+        (
+            stopped.verdict,
+            stopped.detections,
+            not_scanned_whats(&stopped.not_scanned)
+        ),
+        (
+            Value::from("incomplete"),
+            Vec::<String>::new(),
+            vec![Value::from("web-page-cut-short-at-a-style-end")]
+        ),
+        "{requirement}: normalising stopped at the style's end"
+    );
+    let stopped_without_data = native_result(
+        directory,
+        image,
+        NATIVE_EVERY_MATCH,
+        &page_stopped_at_its_style_end(b"<html><style>a{b:c}"),
+    );
+    assert_eq!(
+        (
+            stopped_without_data.verdict,
+            not_scanned_whats(&stopped_without_data.not_scanned)
+        ),
+        (
+            Value::from("incomplete"),
+            vec![Value::from("web-page-cut-short-at-a-style-end")]
+        ),
+        "{requirement}: normalising stopped at the end of a style without data"
+    );
+}
+
+fn not_scanned_whats(not_scanned: &[Value]) -> Vec<Value> {
+    not_scanned
+        .iter()
+        .map(|finding| finding["what"].clone())
+        .collect()
+}
+
+fn page_with_a_line_feed_then_a_mark(line_feed_leads_a_piece: bool) -> Vec<u8> {
+    const PIECE: usize = 8191;
+    let head = b"<html><style>a{c:".as_slice();
+    let (first_piece_end, second_piece_start) = if line_feed_leads_a_piece {
+        (b"} q{b:url(data:;".as_slice(), "\n\u{301}".as_bytes())
+    } else {
+        (b"} q{b:url(data:;\n".as_slice(), "\u{301}".as_bytes())
+    };
+    let filler = vec![b'c'; PIECE - head.len() - first_piece_end.len()];
+    [
+        head,
+        &filler,
+        first_piece_end,
+        second_piece_start,
+        b"base64,c3R5bGUgaW1hZ2UgdHdv)}</style>x",
+    ]
+    .concat()
+}
+
+fn page_stopped_at_its_style_end(head: &[u8]) -> Vec<u8> {
+    const PIECE: usize = 8191;
+    let end = b"</style>".as_slice();
+    let filler = vec![b'c'; PIECE - head.len() - end.len()];
+    [head, &filler, end, b" after"].concat()
 }

@@ -19,6 +19,7 @@ pub struct PageInChunks<'o> {
     next_chunk_at: u64,
     raw: Vec<u8>,
     chunk: Vec<u8>,
+    style_text: Vec<u8>,
     normaliser: PageNormaliser,
     open_script: Option<OpenScript>,
     scripts: Output,
@@ -45,6 +46,7 @@ impl<'o> PageInChunks<'o> {
             next_chunk_at: 0,
             raw: Vec::new(),
             chunk: Vec::new(),
+            style_text: Vec::new(),
             normaliser: PageNormaliser::new(without_comments, without_tags),
             open_script: None,
             scripts,
@@ -65,8 +67,12 @@ impl<'o> PageInChunks<'o> {
         self.normaliser.data_uri_files()
     }
 
-    pub const fn style_holds_a_data_uri(&self) -> bool {
-        self.normaliser.style_holds_a_data_uri()
+    pub fn style_text(&self) -> &[u8] {
+        &self.style_text
+    }
+
+    pub const fn stopped_at_a_style_end(&self) -> bool {
+        self.normaliser.stopped_at_a_style_end()
     }
 
     pub const fn a_script_was_cut_by_the_decoding_allowance(&self) -> bool {
@@ -85,6 +91,7 @@ impl<'o> PageInChunks<'o> {
         if self.finished {
             return Ok(false);
         }
+        self.style_text.clear();
         if !self.read_a_chunk(reread)? {
             self.normaliser.finish();
             self.finish_the_open_script();
@@ -103,37 +110,60 @@ impl<'o> PageInChunks<'o> {
             .count();
         let mut at = leading_whitespace;
         self.normaliser.start_a_chunk();
-        self.normaliser
-            .watch_the_style(self.chunk.get(..at).unwrap_or_default());
         while let Some(&byte) = self.chunk.get(at) {
             let rest = self.chunk.get(at..).unwrap_or_default();
             let plain_text = self.normaliser.normalise_plain_text(rest);
             if plain_text > 0 {
-                self.normaliser
-                    .watch_the_style(rest.get(..plain_text).unwrap_or_default());
                 let edges = self.normaliser.take_script_edges();
                 self.follow_script_edges(edges, at, &mut script_text_from);
                 at = at.saturating_add(plain_text);
                 continue;
             }
             if self.normaliser.reads_data_uri_bytes_as_they_are() {
-                self.normaliser.normalise_byte(byte);
+                self.normaliser.normalise_byte_at(byte, at);
             } else {
                 match byte {
                     b'\r' => {}
-                    b'\n' => self.normaliser.normalise_byte(b' '),
-                    _ => self.normaliser.normalise_byte(byte),
+                    b'\n' => self.normaliser.normalise_byte_at(b' ', at),
+                    _ => self.normaliser.normalise_byte_at(byte, at),
                 }
             }
-            self.normaliser.watch_the_style(&[byte]);
             let edges = self.normaliser.take_script_edges();
             self.follow_script_edges(edges, at, &mut script_text_from);
+            if self.normaliser.stopped_at_a_style_end() {
+                self.keep_the_style_text(leading_whitespace);
+                self.normaliser.finish();
+                self.finish_the_open_script();
+                self.finished = true;
+                return Ok(true);
+            }
             at = at.saturating_add(1);
         }
+        self.normaliser.end_a_chunk(self.chunk.len());
+        self.keep_the_style_text(leading_whitespace);
         if let (Some(from), Some(open)) = (script_text_from, self.open_script.as_mut()) {
             open.script.read(self.chunk.get(from..).unwrap_or_default());
         }
         Ok(true)
+    }
+
+    fn keep_the_style_text(&mut self, leading_whitespace: usize) {
+        for span in self.normaliser.style_spans() {
+            for (at, &byte) in self
+                .chunk
+                .iter()
+                .enumerate()
+                .take(span.end)
+                .skip(span.start)
+            {
+                let read = if byte == b'\n' && at >= leading_whitespace {
+                    b' '
+                } else {
+                    byte
+                };
+                self.style_text.push(read);
+            }
+        }
     }
 
     fn follow_script_edges(

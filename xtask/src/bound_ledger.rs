@@ -10,7 +10,7 @@ pub struct RecordedBound {
     pub basis: Basis,
 }
 
-pub const LEDGER: [RecordedBound; 138] = [
+pub const LEDGER: [RecordedBound; 139] = [
     RecordedBound {
         path: "crates/formats/src/authenticode.rs",
         name: "LONGEST_ALIGNMENT_AFTER_THE_SIGNATURE",
@@ -282,6 +282,13 @@ pub const LEDGER: [RecordedBound; 138] = [
         name: "LONGEST_CHUNK",
         basis: Basis::Observed {
             note: "knowledge/normaliser-html.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/html/style_images.rs",
+        name: "LONGEST_MARK_SPLIT_BY_A_PIECE",
+        basis: Basis::Format {
+            fact: "the `data:` mark is 5 bytes, so a piece that ends inside it holds at most 4 of its bytes; carrying those finds a mark split between pieces",
         },
     },
     RecordedBound {
