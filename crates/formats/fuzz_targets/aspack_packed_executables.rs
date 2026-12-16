@@ -213,29 +213,33 @@ fn stub(shape: u8) -> Vec<u8> {
     let block_length = u32::from(shape >> 2)
         .saturating_add(1)
         .saturating_mul(BLOCK_STEP);
-    let mut stub = vec![0u8; file_offset(PACKER_BYTES)];
-    put(&mut stub, 0, &[0x90]);
-    put(&mut stub, 1, &ENTRY_BYTES);
-    put(&mut stub, offsets.marker.saturating_add(1), &VERSION_MARKER);
-    put(&mut stub, offsets.blocks, &word(TEXT_ADDRESS));
+    let mut stub_bytes = vec![0u8; file_offset(PACKER_BYTES)];
+    put(&mut stub_bytes, 0, &[0x90]);
+    put(&mut stub_bytes, 1, &ENTRY_BYTES);
     put(
-        &mut stub,
+        &mut stub_bytes,
+        offsets.marker.saturating_add(1),
+        &VERSION_MARKER,
+    );
+    put(&mut stub_bytes, offsets.blocks, &word(TEXT_ADDRESS));
+    put(
+        &mut stub_bytes,
         offsets.blocks.saturating_add(4),
         &word(block_length),
     );
     put(
-        &mut stub,
+        &mut stub_bytes,
         offsets.blocks.saturating_add(offsets.descriptor_bytes),
         &[0; 12],
     );
-    put(&mut stub, offsets.table, &LENGTH_AND_DISTANCE_TABLE);
-    put(&mut stub, offsets.call_marker, &[0]);
+    put(&mut stub_bytes, offsets.table, &LENGTH_AND_DISTANCE_TABLE);
+    put(&mut stub_bytes, offsets.call_marker, &[0]);
     put(
-        &mut stub,
+        &mut stub_bytes,
         offsets.original_entry_point,
         &word(ORIGINAL_ENTRY_POINT),
     );
-    stub
+    stub_bytes
 }
 
 fn aspack_packed(stream: &[u8], shape: u8) -> Vec<u8> {

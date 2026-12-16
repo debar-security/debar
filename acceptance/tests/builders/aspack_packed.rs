@@ -141,7 +141,7 @@ fn canonical(lengths: &[u32]) -> HashMap<usize, (u32, u32)> {
 
 fn flat(used: &[usize], symbols: usize) -> Vec<u32> {
     let count = used.len();
-    let bits = (usize::BITS - (count - 1).leading_zeros()).max(1);
+    let bits = (count - 1).bit_width().max(1);
     let short = (1usize << bits) - count;
     let mut sorted = used.to_vec();
     sorted.sort_unstable();
@@ -226,7 +226,7 @@ impl Bits {
 
 fn extra_bits(bits: &mut Bits, count: u32, value: u32) {
     let shift = 24u32.wrapping_sub(count) & 31;
-    let width = if shift < 24 { 24 - shift } else { 0 };
+    let width = 24u32.saturating_sub(shift);
     assert!(u64::from(value) < (1u64 << width), "{count} {value}");
     bits.put(u64::from(value), width);
     if count > width {
@@ -300,6 +300,12 @@ enum Rest {
     LowBits(usize),
 }
 
+#[derive(Clone, Copy)]
+pub enum CodeLengths {
+    Coded,
+    Flat,
+}
+
 #[derive(Clone)]
 pub struct Encoder {
     table: Vec<u8>,
@@ -307,7 +313,7 @@ pub struct Encoder {
     low_bits_coded: bool,
     history: bool,
     runs: bool,
-    flat_code_lengths: bool,
+    code_lengths: CodeLengths,
 }
 
 impl Default for Encoder {
@@ -324,7 +330,7 @@ impl Encoder {
             low_bits_coded: true,
             history: true,
             runs: true,
-            flat_code_lengths: false,
+            code_lengths: CodeLengths::Coded,
         }
     }
 
@@ -473,10 +479,9 @@ impl Encoder {
         for (symbol, _, _) in &symbols {
             *seen.entry(*symbol).or_insert(0) += 1;
         }
-        let code_lengths = if self.flat_code_lengths {
-            flat(&(0..19).collect::<Vec<_>>(), 19)
-        } else {
-            huffman(&seen, 19)
+        let code_lengths = match self.code_lengths {
+            CodeLengths::Flat => flat(&(0..19).collect::<Vec<_>>(), 19),
+            CodeLengths::Coded => huffman(&seen, 19),
         };
         bits.put(u64::from(keep), 1);
         for length in &code_lengths {
@@ -1647,7 +1652,7 @@ pub fn failures() -> Vec<(&'static str, Vec<u8>)> {
         .collect();
     let flat_lengths = Encoder {
         runs: false,
-        flat_code_lengths: true,
+        code_lengths: CodeLengths::Flat,
         ..Encoder::default()
     };
     vec![
