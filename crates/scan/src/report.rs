@@ -65,7 +65,7 @@ pub enum ScanFailure {
         object_length: u64,
     },
     ProducedBeyondRoom {
-        length: u64,
+        held: u64,
         room: u64,
     },
     ModuleOutputsBeyondBound {
@@ -96,9 +96,9 @@ impl fmt::Display for ScanFailure {
                 formatter,
                 "a format module gave a part of {length} bytes at {offset}, beyond the {object_length} bytes of its object"
             ),
-            Self::ProducedBeyondRoom { length, room } => write!(
+            Self::ProducedBeyondRoom { held, room } => write!(
                 formatter,
-                "a format module produced {length} bytes to hold where {room} bytes were left to it"
+                "a format module produced a buffer holding {held} bytes where {room} bytes were left to it"
             ),
             Self::ModuleOutputsBeyondBound { most } => write!(
                 formatter,

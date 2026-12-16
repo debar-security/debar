@@ -63,6 +63,7 @@ mod upx_packed_executables;
 mod windows_executable_sections;
 mod windows_executable_signatures;
 mod xz;
+mod yc_packed_executables;
 mod zip;
 
 pub use arj_main_header::starts_with_an_arj_main_header;
@@ -84,7 +85,7 @@ pub use facts::{
     DocumentAction, EncryptedContent, Fact, MacroLanguage, ScriptLanguage, Unsupported,
 };
 pub use held_bytes::{
-    BoundedMemory, ChargedRoom, HeldBytes, HeldPieces, Pieces, ProducedBytesHeld,
+    BoundedMemory, ChargedRoom, HeldBytes, HeldPieces, Pieces, ProducedBytesHeld, bytes_held_by,
 };
 pub use limits::{Limit, Reached, Room};
 pub use lzma_decoder::{

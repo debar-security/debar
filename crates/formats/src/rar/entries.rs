@@ -8,6 +8,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 use crate::byte_store::StoreError;
 use crate::context::{ModuleContext, PartOutcome, UnprovedExtraContent};
 use crate::facts::{EncryptedContent, Fact};
+use crate::held_bytes::bytes_held_by;
 use crate::limits::Limit;
 use crate::module::{
     ContainerEntry, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource,
@@ -402,7 +403,9 @@ impl<'o> Entries<'o> {
         };
         let length = u64::try_from(text.len()).unwrap_or(u64::MAX);
         let bytes = match (found_by, regenerable) {
-            (FoundBy::TheReference, _) if length <= context.room_to_produce_a_part() => {
+            (FoundBy::TheReference, _)
+                if bytes_held_by(&text) <= context.room_to_produce_a_part() =>
+            {
                 PartBytes::Produced(text)
             }
             (FoundBy::TheReference | FoundBy::DebarAlone, Some((stored, conversion))) => {
