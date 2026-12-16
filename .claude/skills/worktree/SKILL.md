@@ -26,6 +26,16 @@ What the worktree shares with every other one on the machine, so nothing is fetc
 
 Then claim the issue from the new worktree (`/claim`); its branch holds it.
 
+**Resuming a branch** that `./finish-work --pushed` removed from this machine, or that was pushed from another one, for review fixes on its open pull request: start the worktree from the branch on origin, under the same name, so it holds every commit already pushed and the pull request follows its pushes:
+
+```bash
+main_checkout="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")"
+git -C "$main_checkout" fetch --quiet origin <branch>
+git -C "$main_checkout" worktree add --track -b <branch> "$main_checkout-worktrees/<name>" origin/<branch>
+```
+
+Its issues stay claimed by the branch, which never left GitHub. Once the pull request merges, `./finish-work` finishes it like any other: a resumed branch with no new commits of its own counts as finished when its tip is the head of its own merged or closed pull request.
+
 **When its work has landed** (merged, closed, or already in `main`), remove everything it used with one command, on the host, from the worktree or naming the branch:
 
 ```bash

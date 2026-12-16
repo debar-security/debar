@@ -80,10 +80,17 @@ while [ "$worked" -lt "$issues" ]; do
     if [ -d "$worktree" ]; then
         (cd "$worktree" && sh ./finish-work --pushed) >> "$log" 2>&1 || finish_status=$?
     fi
-    if [ "$finish_status" -ne 0 ]; then
-        echo "run-unattended: the run left work only on this machine (finish-work exited $finish_status, see $log); the worktree is kept at $worktree" >&2
-        exit 1
-    fi
+    case "$finish_status" in
+        0) ;;
+        4)
+            echo "run-unattended: the run's worktree and branch are removed, but Docker could not be listed, so its Docker resources are still on this machine (see $log); run ./finish-work --sweep once Docker answers" >&2
+            exit 1
+            ;;
+        *)
+            echo "run-unattended: the run left work only on this machine (finish-work exited $finish_status, see $log); the worktree is kept at $worktree" >&2
+            exit 1
+            ;;
+    esac
     if [ "$agent_status" -ne 0 ]; then
         exit "$agent_status"
     fi

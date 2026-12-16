@@ -224,12 +224,24 @@ judge_tip() {
     return 1
 }
 
+is_head_of_own_pull_request() {
+    [ -n "$1" ] || return 1
+    if [ -z "$pulls_known" ]; then
+        if pull_requests_of "$1"; then pulls_known=yes; else pulls_known=no; fi
+    fi
+    [ "$pulls_known" = yes ] || return 1
+    awk -F "$tab" -v tip="$2" '$2 == "closed" && $4 == tip { found = 1 } END { exit !found }' "$scratch/pulls"
+}
+
 judge_work() {
     branch="$1"
     path="$2"
     pulls_known=
     status=0
     started_state "$branch" "$path" "${judged_head:-$judged_local}" || status=$?
+    if [ "$status" -eq 2 ] && is_head_of_own_pull_request "$branch" "${judged_head:-$judged_local}"; then
+        status=0
+    fi
     [ "$status" -eq 0 ] || return "$status"
     landed=
     closed=
@@ -299,41 +311,69 @@ docker_listing() {
     filter="label=debar.repository=$common"
     fields="$tab{{.Label \"debar.branch\"}}$tab{{.Label \"debar.worktree\"}}"
     {
-        docker ps --all --filter "$filter" --format "container$tab{{.Names}}$fields" &&
-            docker network ls --filter "$filter" --format "network$tab{{.Name}}$fields" &&
+        docker ps --all --no-trunc --filter "$filter" --format "container$tab{{.ID}}$fields" &&
+            docker network ls --no-trunc --filter "$filter" --format "network$tab{{.ID}}$fields" &&
             docker volume ls --filter "$filter" --format "volume$tab{{.Name}}$fields"
     } > "$scratch/docker" 2> /dev/null < /dev/null
 }
 
 docker_known=
+docker_pending=
 docker_known() {
     if [ -z "$docker_known" ]; then
         if docker_listing; then docker_known=yes; else docker_known=no; fi
     fi
-    [ "$docker_known" = yes ]
+    if [ "$docker_known" != yes ]; then
+        docker_pending=yes
+        return 1
+    fi
+}
+
+labels_now() {
+    labels="{{index $2 \"debar.repository\"}}$tab{{index $2 \"debar.branch\"}}$tab{{index $2 \"debar.worktree\"}}"
+    case "$1" in
+        container) docker container inspect --format "$labels" "$3" ;;
+        network) docker network inspect --format "$labels" "$3" ;;
+        volume) docker volume inspect --format "$labels" "$3" ;;
+    esac 2> /dev/null < /dev/null
 }
 
 remove_docker_resource() {
-    act "remove Docker $1 $2"
+    kind="$1"
+    identity="$2"
+    listed="$common$tab$3$tab$4"
+    act "remove Docker $kind $identity"
     [ -z "$dry_run" ] || return 0
-    case "$1" in
-        container) docker rm --force "$2" > /dev/null < /dev/null ;;
-        network) docker network rm "$2" > /dev/null < /dev/null ;;
-        volume) docker volume rm "$2" > /dev/null < /dev/null ;;
-    esac || fail "removing Docker $1 $2 failed"
+    case "$kind" in
+        container) where=.Config.Labels ;;
+        *) where=.Labels ;;
+    esac
+    if ! now="$(labels_now "$kind" "$where" "$identity")"; then
+        printf '  left Docker %s %s: it is no longer there to inspect\n' "$kind" "$identity"
+        return 0
+    fi
+    if [ "$now" != "$listed" ]; then
+        printf '  left Docker %s %s: its labels changed after it was listed\n' "$kind" "$identity"
+        return 0
+    fi
+    case "$kind" in
+        container) docker rm --force "$identity" > /dev/null < /dev/null ;;
+        network) docker network rm "$identity" > /dev/null < /dev/null ;;
+        volume) docker volume rm "$identity" > /dev/null < /dev/null ;;
+    esac || fail "removing Docker $kind $identity failed"
 }
 
 remove_docker_of() {
     if ! docker_known; then
-        act "leave Docker resources unchecked: docker is not reachable"
+        act "leave Docker resources for later: Docker cannot be listed"
         return 0
     fi
     for kind in container network volume; do
-        awk -F "$tab" -v kind="$kind" -v branch="$1" -v worktree="$2" '
-            $1 == kind && (($3 != "" && $3 == branch) || ($3 == "" && worktree != "" && $4 == worktree)) { print $2 }
+        awk -F "$tab" -v kind="$kind" -v branch="$1" -v worktree="$2" 'BEGIN { OFS = "\t" }
+            $1 == kind && (($3 != "" && $3 == branch) || ($3 == "" && worktree != "" && $4 == worktree)) { print $2, $3, $4 }
         ' "$scratch/docker" > "$scratch/docker-matches"
-        while IFS= read -r resource; do
-            remove_docker_resource "$kind" "$resource"
+        while IFS= read -r match; do
+            remove_docker_resource "$kind" "$(field "$match" 1)" "$(field "$match" 2)" "$(field "$match" 3)"
         done < "$scratch/docker-matches"
     done
 }
@@ -404,6 +444,8 @@ kept() {
 finish_work() {
     mode="$1"
     name="${branch:-$path}"
+    [ "$path" != "$main_checkout" ] || { kept "the main checkout is never removed"; return 1; }
+    [ "$branch" != "$default_branch" ] || { kept "$default_branch is never deleted"; return 1; }
     [ "$hold" != locked ] || { kept "its worktree $path is locked"; return 1; }
     if [ -n "$path" ] && [ "$hold" != missing ]; then
         if [ -z "$dry_run" ]; then
@@ -414,6 +456,7 @@ finish_work() {
         judged_head="$(git -C "$path" rev-parse --quiet --verify HEAD 2> /dev/null || true)"
         branch="$(git -C "$path" branch --show-current)"
         name="${branch:-$path}"
+        [ "$branch" != "$default_branch" ] || { kept "$default_branch is never deleted"; return 1; }
         unclean="$(unclean_files "$path")"
         [ -z "$unclean" ] || { kept "its worktree $path holds what git has not committed: $(printf '%s' "$unclean" | tr '\n' ';')"; return 1; }
     else
@@ -517,9 +560,9 @@ sweep_branches() {
 }
 
 reachable_objects() {
-    if [ ! -f "$scratch/reachable" ]; then
-        git -C "$main_checkout" rev-list --objects --all | cut -d ' ' -f 1 > "$scratch/reachable"
-    fi
+    [ ! -f "$scratch/reachable" ] || return 0
+    git -C "$main_checkout" rev-list --objects --all > "$scratch/objects" 2> /dev/null || return 1
+    cut -d ' ' -f 1 "$scratch/objects" > "$scratch/reachable"
 }
 
 leftover_files_unknown() {
@@ -533,7 +576,7 @@ leftover_files_unknown() {
     [ -s "$scratch/others" ] || return 0
     (cd "$1" && git --git-dir="$common" hash-object --stdin-paths < "$scratch/others") > "$scratch/hashes" 2> /dev/null ||
         { echo "files that could not be read"; return 0; }
-    reachable_objects
+    reachable_objects || { echo "files whose content could not be checked against what the refs reach"; return 0; }
     paste "$scratch/hashes" "$scratch/others" |
         awk -F "$tab" 'NR == FNR { known[$1]; next } !($1 in known) { print $2 }' "$scratch/reachable" - | head -n 5
 }
@@ -551,7 +594,8 @@ leftover_roots() {
 }
 
 sweep_leftovers() {
-    leftover_roots | while IFS= read -r root; do
+    leftover_roots > "$scratch/roots"
+    while IFS= read -r root; do
         for folder in "$root"/*; do
             [ -d "$folder" ] && [ ! -L "$folder" ] && [ -f "$folder/.git" ] || continue
             ! cut -f 1 "$scratch/worktrees" | grep -qxF "$folder" || continue
@@ -568,16 +612,18 @@ sweep_leftovers() {
                 say "$folder: kept, left behind by a removed worktree but holding what no branch holds: $(printf '%s\n' "$unknown" | tr '\n' ' ')"
             fi
         done
-    done
+    done < "$scratch/roots"
 }
 
 sweep_docker() {
+    docker_known=
     if ! docker_known; then
-        say "Docker resources: not checked, docker is not reachable"
+        say "Docker resources: left for later, Docker cannot be listed"
         return 0
     fi
     cut -f 5 "$scratch/worktrees" > "$scratch/live"
-    awk -F "$tab" '$3 != "" { print $3 }' "$scratch/docker" | sort -u | while IFS= read -r branch; do
+    awk -F "$tab" '$3 != "" { print $3 }' "$scratch/docker" | sort -u > "$scratch/docker-branches"
+    while IFS= read -r branch; do
         [ -z "$(worktree_of_branch "$branch")" ] || continue
         [ -z "$(local_tip "$branch")" ] || continue
         [ -z "$(origin_tip "$branch")" ] || continue
@@ -585,12 +631,13 @@ sweep_docker() {
         ! grep -qxFf "$scratch/places" "$scratch/live" || continue
         say "$branch: its branch and worktree are gone; removing what Docker still holds for it"
         remove_docker_of "$branch" ""
-    done
-    awk -F "$tab" '$3 == "" && $4 != "" { print $4 }' "$scratch/docker" | sort -u | while IFS= read -r worktree; do
+    done < "$scratch/docker-branches"
+    awk -F "$tab" '$3 == "" && $4 != "" { print $4 }' "$scratch/docker" | sort -u > "$scratch/docker-worktrees"
+    while IFS= read -r worktree; do
         ! grep -qxF "$worktree" "$scratch/live" || continue
         say "$worktree: that worktree is gone; removing what Docker still holds for it"
         remove_docker_of "" "$worktree"
-    done
+    done < "$scratch/docker-worktrees"
 }
 
 if [ -n "$sweep" ]; then
@@ -600,4 +647,8 @@ if [ -n "$sweep" ]; then
     sweep_docker
 else
     finish_one
+fi
+if [ -n "$docker_pending" ]; then
+    say "the work in git is done, but Docker could not be listed, so its Docker resources are still to remove; run ./finish-work --sweep once Docker answers"
+    exit 4
 fi

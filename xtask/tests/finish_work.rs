@@ -21,19 +21,43 @@ if [ -f "$FAKE_GH_HOOK" ]; then sh "$FAKE_GH_HOOK" > /dev/null 2>&1; rm -f "$FAK
 
 const FAKE_DOCKER: &str = r#"#!/bin/sh
 echo "docker $*" >> "$FAKE_LOG"
+if [ -f "$FAKE_DOCKER_DOWN" ]; then exit 1; fi
 repository=
+last=
 for argument in "$@"; do
     case "$argument" in label=debar.repository=*) repository="${argument#label=debar.repository=}" ;; esac
+    last="$argument"
 done
+removed() {
+    [ -f "$FAKE_DOCKER_REMOVED" ] && grep -qxF "$1" "$FAKE_DOCKER_REMOVED"
+}
 listing() {
-    if [ -f "$FAKE_DOCKER_RESOURCES" ]; then
-        awk -F '\t' -v kind="$1" -v repository="$repository" 'BEGIN { OFS = "\t" } $1 == kind && $5 == repository { print $1, $2, $3, $4 }' "$FAKE_DOCKER_RESOURCES"
-    fi
+    [ -f "$FAKE_DOCKER_RESOURCES" ] || return 0
+    awk -F '\t' -v kind="$1" -v repository="$repository" 'BEGIN { OFS = "\t" } $1 == kind && $5 == repository { print $1, $2, $3, $4 }' "$FAKE_DOCKER_RESOURCES" > "$FAKE_LOG.listing"
+    while IFS= read -r line; do
+        removed "$(printf '%s' "$line" | cut -f 2)" || printf '%s\n' "$line"
+    done < "$FAKE_LOG.listing"
+}
+inspect() {
+    if removed "$last"; then exit 1; fi
+    for source in "$FAKE_DOCKER_INSPECT" "$FAKE_DOCKER_RESOURCES"; do
+        [ -f "$source" ] || continue
+        line="$(awk -F '\t' -v id="$last" 'BEGIN { OFS = "\t" } $2 == id { print $5, $3, $4; exit }' "$source")"
+        if [ -n "$line" ]; then printf '%s\n' "$line"; exit 0; fi
+    done
+    exit 1
+}
+remove() {
+    if removed "$last"; then exit 1; fi
+    echo "$last" >> "$FAKE_DOCKER_REMOVED"
+    if [ -f "$FAKE_DOCKER_HOOK" ]; then sh "$FAKE_DOCKER_HOOK" > /dev/null 2>&1; rm -f "$FAKE_DOCKER_HOOK"; fi
 }
 case "$1 ${2:-}" in
     "ps --all") listing container ;;
     "network ls") listing network ;;
     "volume ls") listing volume ;;
+    "container inspect" | "network inspect" | "volume inspect") inspect ;;
+    "rm --force" | "network rm" | "volume rm") remove ;;
     "volume create" | "run "*) printf '%s\n' "$@" > "$FAKE_DOCKER_ARGUMENTS" ;;
 esac
 "#;
@@ -150,11 +174,22 @@ impl Machine {
     }
 
     fn finish_work(&self, from: &Path, arguments: &[&str]) -> Output {
+        self.finish_work_with_first_on_path(from, arguments, None)
+    }
+
+    fn finish_work_with_first_on_path(
+        &self,
+        from: &Path,
+        arguments: &[&str],
+        first: Option<&Path>,
+    ) -> Output {
+        let first = first.map_or_else(String::new, |directory| format!("{}:", directory.display()));
         let path = format!(
-            "{}:{}",
+            "{first}{}:{}",
             self.root.join("fake/bin").display(),
             std::env::var("PATH").unwrap_or_default()
         );
+        let fake = |name: &str| self.root.join("fake").join(name);
         hermetic(
             Command::new("sh")
                 .arg(self.main_checkout.join("finish-work"))
@@ -163,14 +198,15 @@ impl Machine {
         .current_dir(from)
         .env("PATH", path)
         .env("HOME", &self.root)
-        .env("FAKE_LOG", self.root.join("fake/log"))
-        .env("FAKE_PULLS", self.root.join("fake/pulls"))
-        .env("FAKE_DOCKER_RESOURCES", self.root.join("fake/docker"))
-        .env(
-            "FAKE_DOCKER_ARGUMENTS",
-            self.root.join("fake/docker-arguments"),
-        )
-        .env("FAKE_GH_HOOK", self.root.join("fake/gh-hook"))
+        .env("FAKE_LOG", fake("log"))
+        .env("FAKE_PULLS", fake("pulls"))
+        .env("FAKE_DOCKER_RESOURCES", fake("docker"))
+        .env("FAKE_DOCKER_ARGUMENTS", fake("docker-arguments"))
+        .env("FAKE_DOCKER_DOWN", fake("docker-down"))
+        .env("FAKE_DOCKER_REMOVED", fake("docker-removed"))
+        .env("FAKE_DOCKER_INSPECT", fake("docker-inspect"))
+        .env("FAKE_DOCKER_HOOK", fake("docker-hook"))
+        .env("FAKE_GH_HOOK", fake("gh-hook"))
         .output()
         .unwrap_or_else(|error| panic!("cannot run finish-work: {error}"))
     }
@@ -950,4 +986,279 @@ fn the_toolchain_labels_its_containers_with_the_worktrees_physical_path() {
             .any(|argument| argument == "debar.branch=feature/labelled"),
         "{arguments}"
     );
+}
+
+#[test]
+fn a_sweep_never_finishes_a_linked_worktree_on_the_default_branch() {
+    let machine = Machine::new("linked-main");
+    let feature = machine.start_work("feature/landed", "landed");
+    commit_and_push(&feature, "landed.txt");
+    machine.merge_into_main("feature/landed");
+    git(
+        &machine.main_checkout,
+        &["switch", "--quiet", "-c", "elsewhere"],
+    );
+    let linked_main = machine.worktree("linked-main");
+    git(
+        &machine.main_checkout,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            &linked_main.display().to_string(),
+            "main",
+        ],
+    );
+    git(
+        &linked_main,
+        &["reset", "--quiet", "--hard", "origin/feature/landed"],
+    );
+
+    let output = machine.finish_work(&machine.main_checkout, &["--sweep"]);
+
+    assert_finished(&output);
+    assert!(linked_main.exists(), "{}", report(&output));
+    assert!(
+        report(&output).contains("main: kept, main is never deleted"),
+        "{}",
+        report(&output)
+    );
+    assert!(machine.has_local_branch("main"), "{}", report(&output));
+    assert!(machine.has_origin_branch("main"));
+}
+
+#[test]
+fn a_leftover_is_kept_when_what_the_refs_reach_cannot_be_read() {
+    let machine = Machine::new("unreadable-objects");
+    let leftover_folder = leftover(&machine, "unreadable-objects");
+    write(
+        &leftover_folder.join("notes.md"),
+        "a note written nowhere else\n",
+    );
+    let real_git = String::from_utf8_lossy(
+        &Command::new("sh")
+            .args(["-c", "command -v git"])
+            .output()
+            .unwrap_or_else(|error| panic!("{error}"))
+            .stdout,
+    )
+    .trim()
+    .to_owned();
+    let failing = machine.root.join("failing-git");
+    write(
+        &failing.join("git"),
+        &format!(
+            "#!/bin/sh\nfor argument in \"$@\"; do\n    case \"$argument\" in cat-file | --objects) exit 1 ;; esac\ndone\nexec '{real_git}' \"$@\"\n"
+        ),
+    );
+    make_executable(&failing.join("git"));
+
+    let output = machine.finish_work_with_first_on_path(
+        &machine.main_checkout,
+        &["--sweep"],
+        Some(&failing),
+    );
+
+    assert_finished(&output);
+    assert!(
+        leftover_folder.join("notes.md").exists(),
+        "{}",
+        report(&output)
+    );
+}
+
+#[test]
+fn a_docker_resource_whose_labels_changed_after_listing_is_left() {
+    let machine = Machine::new("relabelled");
+    let worktree = machine.start_work("feature/relabelled", "relabelled");
+    commit_and_push(&worktree, "relabelled.txt");
+    machine.merge_into_main("feature/relabelled");
+    let common = machine.common_directory();
+    machine.docker_resources(&[
+        (
+            "container",
+            "reused-container",
+            "feature/relabelled",
+            "",
+            &common,
+        ),
+        (
+            "volume",
+            "relabelled-volume",
+            "feature/relabelled",
+            "",
+            &common,
+        ),
+    ]);
+    write(
+        &machine.root.join("fake/docker-inspect"),
+        &format!("container\treused-container\tfeature/someone-else\t\t{common}\n"),
+    );
+
+    let output = machine.finish_work(&worktree, &[]);
+
+    assert_finished(&output);
+    assert_eq!(
+        machine.removed_docker_resources(),
+        vec!["docker volume rm relabelled-volume".to_owned()],
+        "{}",
+        report(&output)
+    );
+    assert!(report(&output).contains("left Docker container reused-container: its labels changed"));
+}
+
+#[test]
+fn a_sweep_removes_each_docker_resource_once() {
+    let machine = Machine::new("once");
+    let worktree = machine.start_work("feature/once", "once");
+    commit_and_push(&worktree, "once.txt");
+    machine.merge_into_main("feature/once");
+    git(
+        &machine.main_checkout,
+        &["worktree", "remove", &worktree.display().to_string()],
+    );
+    let common = machine.common_directory();
+    machine.docker_resources(&[("volume", "once-volume", "feature/once", "", &common)]);
+
+    let output = machine.finish_work(&machine.main_checkout, &["--sweep"]);
+
+    assert_finished(&output);
+    assert_eq!(
+        machine.removed_docker_resources(),
+        vec!["docker volume rm once-volume".to_owned()],
+        "{}",
+        report(&output)
+    );
+}
+
+#[test]
+fn finishing_while_docker_cannot_be_listed_says_docker_is_pending() {
+    let machine = Machine::new("docker-down");
+    let worktree = machine.start_work("feature/docker-down", "docker-down");
+    commit_and_push(&worktree, "docker-down.txt");
+    machine.merge_into_main("feature/docker-down");
+    write(&machine.root.join("fake/docker-down"), "");
+
+    let output = machine.finish_work(&worktree, &[]);
+
+    assert_eq!(output.status.code(), Some(4), "{}", report(&output));
+    assert!(report(&output).contains("Docker could not be listed"));
+    assert!(!worktree.exists());
+}
+
+#[test]
+fn pushed_work_keeps_a_branch_that_moved_while_it_was_being_removed() {
+    let machine = Machine::new("moved-during-removal");
+    let worktree = machine.start_work("autofix/30", "moved-during-removal");
+    commit_and_push(&worktree, "pushed.txt");
+    let common = machine.common_directory();
+    machine.docker_resources(&[("volume", "moving-volume", "autofix/30", "", &common)]);
+    write(
+        &machine.root.join("fake/docker-hook"),
+        &format!(
+            "cd '{}' && echo late > late.txt && git add late.txt && git commit --quiet -m Late\n",
+            worktree.display()
+        ),
+    );
+
+    let output = machine.finish_work(&worktree, &["--pushed"]);
+
+    assert_eq!(output.status.code(), Some(1), "{}", report(&output));
+    assert!(
+        machine.has_local_branch("autofix/30"),
+        "{}",
+        report(&output)
+    );
+    let moved_to = String::from_utf8_lossy(
+        &hermetic(Command::new("git").args(["log", "-1", "--format=%s", "autofix/30"]))
+            .current_dir(&machine.main_checkout)
+            .output()
+            .unwrap_or_else(|error| panic!("{error}"))
+            .stdout,
+    )
+    .trim()
+    .to_owned();
+    assert_eq!(moved_to, "Late");
+}
+
+#[test]
+fn the_toolchain_mounts_an_absolute_own_databases_folder_at_its_path() {
+    let machine = Machine::new("own-databases");
+    let in_toolchain = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
+        .join("in-toolchain");
+    write(
+        &machine.main_checkout.join("in-toolchain"),
+        &fs::read_to_string(in_toolchain).unwrap_or_else(|error| panic!("{error}")),
+    );
+    let own = machine.root.join("own databases");
+    fs::create_dir_all(&own).unwrap_or_else(|error| panic!("{error}"));
+    let path = format!(
+        "{}:{}",
+        machine.root.join("fake/bin").display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+
+    let output = hermetic(
+        Command::new("sh")
+            .arg(machine.main_checkout.join("in-toolchain"))
+            .arg("true"),
+    )
+    .current_dir(&machine.main_checkout)
+    .env("PATH", path)
+    .env("DEBAR_TOOLCHAIN_IMAGE", "toolchain")
+    .env("DEBAR_PINNED_DATABASES", &own)
+    .env("FAKE_LOG", machine.root.join("fake/log"))
+    .env(
+        "FAKE_DOCKER_ARGUMENTS",
+        machine.root.join("fake/docker-arguments"),
+    )
+    .env_remove("CI")
+    .output()
+    .unwrap_or_else(|error| panic!("cannot run in-toolchain: {error}"));
+
+    assert!(output.status.success(), "{}", report(&output));
+    let arguments = fs::read_to_string(machine.root.join("fake/docker-arguments"))
+        .unwrap_or_else(|error| panic!("{error}: {}", report(&output)));
+    let mount = format!("{}:{}:ro", own.display(), own.display());
+    assert!(
+        arguments.lines().any(|argument| argument == mount),
+        "expected {mount} among\n{arguments}"
+    );
+}
+
+#[test]
+fn a_branch_resumed_from_origin_is_finished_once_its_pull_request_merges() {
+    let machine = Machine::new("resumed");
+    let first = machine.start_work("feature/resumed", "resumed");
+    let tip = commit_and_push(&first, "resumed.txt");
+    let pushed = machine.finish_work(&first, &["--pushed"]);
+    assert_finished(&pushed);
+    git(
+        &machine.main_checkout,
+        &["fetch", "--quiet", "origin", "feature/resumed"],
+    );
+    let resumed = machine.worktree("resumed-again");
+    git(
+        &machine.main_checkout,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "--track",
+            "-b",
+            "feature/resumed",
+            &resumed.display().to_string(),
+            "origin/feature/resumed",
+        ],
+    );
+    machine.merge_into_main("feature/resumed");
+    machine.pull_request("feature/resumed", &format!("31\tclosed\tmerged\t{tip}"));
+
+    let output = machine.finish_work(&resumed, &[]);
+
+    assert_finished(&output);
+    assert!(!resumed.exists(), "{}", report(&output));
+    assert!(!machine.has_origin_branch("feature/resumed"));
 }

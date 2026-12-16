@@ -23,13 +23,13 @@ gh project item-list 1 --owner debar-security --format json --limit 1000 \
 
 For each worktree: `git -C <path> status --porcelain` (dirty or clean), `git -C <path> rev-list --left-right --count origin/main...HEAD` (behind and ahead), `git -C <path> log -1 --format=%cr` (last commit), and whether the branch is merged (`git -C <path> merge-base --is-ancestor HEAD origin/main`). The conversation for a worktree is the newest `~/.claude/projects/<the worktree path with / replaced by ->/*.jsonl`: its modification time and its first user prompt as the summary.
 
-**Finished work still on disk.** Ask the cleanup what it would remove, on the host:
+**Finished work still on disk.** Ask the cleanup what it would remove, on the host, from the root of any checkout (the script is at the checkout's root):
 
 ```bash
-./finish-work --dry-run --sweep
+(cd "$(git rev-parse --show-toplevel)" && ./finish-work --dry-run --sweep)
 ```
 
-Every worktree, branch, leftover folder and labelled Docker resource it would remove (the lines saying `finished`, `left behind` or `gone`, each followed by what it would remove) is COMPLETED work still holding the machine's disk; the report lists them first, each with the size it would free, and ends with the command that frees them (`./finish-work --sweep`, or `./finish-work <branch>` for one). What it keeps, with its reason, is not flagged. A dry run removes nothing; run the sweep itself only when the person asks.
+Every worktree, branch, leftover folder and labelled Docker resource it would remove (the lines saying `finished`, `left behind` or `gone`, each followed by what it would remove) is COMPLETED work still holding the machine's disk; the report lists them first, each with the size it would free, and ends with the command that frees them (`./finish-work --sweep`, or `./finish-work <branch>` for one). What it keeps, with its reason, is not flagged. A dry run removes nothing; run the sweep itself only when the person asks. Exit 4 means Docker could not be listed: report its resources as unchecked.
 
 ## 2. Classify
 

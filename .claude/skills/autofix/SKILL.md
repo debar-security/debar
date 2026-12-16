@@ -87,7 +87,7 @@ A run leaves nothing on the machine that GitHub does not hold. Once the pull req
 ./finish-work --pushed
 ```
 
-It removes the worktree, its build output, the local branch and the Docker resources labelled for the run, and leaves the branch and its pull request on GitHub; it refuses (exit 3, with the reason) while any commit is only on this machine or anything is uncommitted, and the report says so. An unattended run leaves this step to `run-unattended`, which runs the same command once the conversation ends and keeps the worktree when it refuses. Fixes asked for in review start again from the branch in a new worktree (`worktree` skill), and once the pull request merges, `./finish-work` removes the branch everywhere (`pr` skill, step 7).
+It removes the worktree, its build output, the local branch and the Docker resources labelled for the run, and leaves the branch and its pull request on GitHub; it refuses (exit 3, with the reason) while any commit is only on this machine or anything is uncommitted, and the report says so. Exit 4 means git's part is done but Docker could not be listed: the run is not finished until `./finish-work --sweep` has removed its Docker resources, and the report says so. An unattended run leaves this step to `run-unattended`, which runs the same command once the conversation ends and keeps the worktree when it refuses. Fixes asked for in review resume the branch from origin in a new worktree (`worktree` skill, "Resuming a branch"), and once the pull request merges, `./finish-work` removes the branch everywhere (`pr` skill, step 7).
 
 ## 7. Report
 

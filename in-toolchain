@@ -48,6 +48,14 @@ if [ -n "$sccache" ]; then
     set -- --volume debar-sccache:/sccache "$@"
 fi
 
+case "${DEBAR_PINNED_DATABASES:-}" in
+    /*)
+        if [ -d "$DEBAR_PINNED_DATABASES" ]; then
+            set -- --volume "$DEBAR_PINNED_DATABASES:$DEBAR_PINNED_DATABASES:ro" "$@"
+        fi
+        ;;
+esac
+
 git_common_directory="$(git -C "$repository" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
 case "$git_common_directory" in
     "" | "$repository/.git") ;;
