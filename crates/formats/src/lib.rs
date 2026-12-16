@@ -22,6 +22,7 @@ mod filter_chain;
 mod filtered_history;
 mod flash;
 mod folder_kept;
+mod fsg_packed_executables;
 mod gzip;
 mod held_bytes;
 mod html;

@@ -32,8 +32,9 @@ const SAVES_AND_CALLS: [u8; 2] = [0x60, 0xe8];
 const CALLED_PAST: i32 = 9;
 
 pub struct UnpackedUpack {
+    pub headers: Vec<u8>,
     pub section: Vec<u8>,
-    pub rebuilt: RebuiltHeaders,
+    pub padding: usize,
     _decoder_memory: HistoryCharged,
 }
 
@@ -124,7 +125,12 @@ pub fn upack_attempt(
     let Some((walked, section)) = unpacked else {
         return Ok(UpackAttempt::NotUnpacked);
     };
-    let Some(rebuilt) = rebuilt_headers(layout.image_base, walked.entry_point, &section) else {
+    let Some(RebuiltHeaders { headers, paddings }) =
+        rebuilt_headers(layout.image_base, walked.entry_point, &[section])
+    else {
+        return Ok(UpackAttempt::NotUnpacked);
+    };
+    let &[padding] = paddings.as_slice() else {
         return Ok(UpackAttempt::NotUnpacked);
     };
     let section_range = usize::try_from(section_start(three_sections, first.virtual_address))
@@ -136,8 +142,9 @@ pub fn upack_attempt(
     image.truncate(section_range.end);
     image.drain(..section_range.start);
     Ok(UpackAttempt::Unpacked(UnpackedUpack {
+        headers,
         section: image,
-        rebuilt,
+        padding,
         _decoder_memory: decoder_memory,
     }))
 }
@@ -344,6 +351,7 @@ fn rebuilt_section(
     };
     fits.then_some(RebuiltSection {
         address: first_address,
+        virtual_length: length,
         length,
     })
 }
