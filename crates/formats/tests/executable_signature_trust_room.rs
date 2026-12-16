@@ -248,6 +248,7 @@ fn judged_reading(object: Object<'_>, most_trust_memory: u64, keeps: TheCopy) ->
         WorkMeter::unlimited(),
         &produced_bytes_held,
         &DecoderHistoryHeld::default(),
+        &debar_formats::BoundedMemory::default(),
     )
     .keeping_produced_bytes_in(&store)
     .with_signature_trust(Some(SignatureTrust {

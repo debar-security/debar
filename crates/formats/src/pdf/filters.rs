@@ -630,7 +630,11 @@ mod tests {
                 )
                 .output
             });
-            Object::regenerable(Box::new(Regenerated::new(factory, length)), work.clone())
+            Object::regenerable(
+                Box::new(Regenerated::new(factory, length)),
+                work.clone(),
+                crate::object::ReadingCharged::of_nothing(),
+            )
         };
         let measuring = WorkMeter::unlimited();
         stream_of(&measuring).read_at(0, &mut [0u8; 4]).unwrap();

@@ -7,9 +7,9 @@ use std::rc::Rc;
 
 use cap::Cap;
 use debar_formats::{
-    ByteStore, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA, DecoderHistoryHeld,
-    FormatModule, ModuleContext, ModuleError, ModuleOutput, Object, PartBytes, ProducedBytesHeld,
-    Production, Room, SignatureTrust, BoundedMemory, StoreError, StoreFault, TrustJudged,
+    BoundedMemory, ByteStore, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA,
+    DecoderHistoryHeld, FormatModule, ModuleContext, ModuleError, ModuleOutput, Object, PartBytes,
+    ProducedBytesHeld, Production, Room, SignatureTrust, StoreError, StoreFault, TrustJudged,
     WINDOWS_EXECUTABLE_SIGNATURES,
 };
 use debar_image::{ObjectKind, SecondsSinceTheEpoch};
@@ -187,6 +187,7 @@ fn fresh_context(trusting: bool, judging_work: WorkMeter) -> ModuleContext<'stat
         WorkMeter::unlimited(),
         &ProducedBytesHeld::default(),
         &DecoderHistoryHeld::default(),
+        &debar_formats::BoundedMemory::default(),
     )
     .keeping_produced_bytes_in(&InMemory)
     .with_signature_trust(trusting.then(|| trust(judging_work)))

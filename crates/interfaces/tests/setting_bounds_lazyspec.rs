@@ -7553,4 +7553,44 @@ fn memory_regenerated_reading_bounds_the_memory_held_to_read_content_decoded_aga
             marked.reported
         );
     }
+    pdf_object_streams_decoded_again_hold_their_reading(REQUIREMENT);
+}
+
+fn pdf_object_streams_decoded_again_hold_their_reading(requirement: &str) {
+    const SCRIPTS: usize = 8;
+    let image = pdf_image();
+    let image = Image::open(&image).unwrap();
+    let document = pdf_with_scripts_in_one_object_stream(SCRIPTS, 0);
+    let scripts_detected = |report: &ScanReport| {
+        report
+            .reported
+            .iter()
+            .any(|reported| (0..SCRIPTS).any(|script| script_signature(script) == reported.name))
+    };
+
+    let without_reading = scanned_reading_within(
+        &image,
+        &document,
+        &[
+            ("memory.produced-bytes", "0B"),
+            ("memory.regenerated-reading", "0B"),
+        ],
+    );
+    let with_reading =
+        scanned_reading_within(&image, &document, &[("memory.produced-bytes", "0B")]);
+
+    assert!(
+        regenerated_reading_named(&without_reading),
+        "{requirement}: an object stream decoded again inside the PDF whose reading does not fit: {:?}",
+        without_reading.limits
+    );
+    assert_eq!(
+        (
+            regenerated_reading_named(&with_reading),
+            scripts_detected(&with_reading)
+        ),
+        (false, true),
+        "{requirement}: {:?}",
+        with_reading.limits
+    );
 }

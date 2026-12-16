@@ -124,6 +124,7 @@ fn context() -> ModuleContext<'static> {
         WorkMeter::unlimited(),
         &ProducedBytesHeld::default(),
         &DecoderHistoryHeld::default(),
+        &debar_formats::BoundedMemory::default(),
     )
     .keeping_produced_bytes_in(&InMemory)
     .with_signature_trust(Some(SignatureTrust {

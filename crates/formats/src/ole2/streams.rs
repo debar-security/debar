@@ -9,7 +9,7 @@ use crate::context::{ModuleContext, PartOutcome};
 use crate::facts::{EncryptedContent, Fact, MacroLanguage, Unsupported};
 use crate::limits::{Extent, Limit};
 use crate::module::{ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource};
-use crate::object::Object;
+use crate::object::{Object, Regenerable};
 use crate::ole2::compressed_container::{Records, decompressed};
 use crate::ole2::directory::DirectoryEntry;
 use crate::ole2::findings::Findings;
@@ -268,7 +268,12 @@ impl<'o> Pass<'o> {
     ) -> Result<(), ModuleError> {
         let stream = ChainedStream::measured(Rc::clone(&self.sectors), chain)?;
         if !self.findings.is_hangul && carries_the_compressed_stream_mark(&stream)? {
-            let compressed = Object::regenerable(Box::new(stream), context.work());
+            let Some(reading_charged) =
+                context.regenerated_reading_charged(stream.most_reading_state_bytes())
+            else {
+                return Ok(());
+            };
+            let compressed = Object::regenerable(Box::new(stream), context.work(), reading_charged);
             if let Some(inflated) = compressed.onward_from(COMPRESSED_STREAM_MARK_AT) {
                 inflated_stream(&inflated, context, pending)?;
             }

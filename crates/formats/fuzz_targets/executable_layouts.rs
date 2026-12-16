@@ -71,6 +71,7 @@ fn fresh_context() -> ModuleContext<'static> {
         WorkMeter::unlimited(),
         &ProducedBytesHeld::default(),
         &DecoderHistoryHeld::default(),
+        &debar_formats::BoundedMemory::default(),
     )
 }
 

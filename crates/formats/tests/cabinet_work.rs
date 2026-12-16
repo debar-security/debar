@@ -199,6 +199,7 @@ fn context_holding_history(
         WorkMeter::unlimited(),
         held,
         &DecoderHistoryHeld::default(),
+        &debar_formats::BoundedMemory::default(),
     )
     .keeping_produced_bytes_in(&InMemory)
 }

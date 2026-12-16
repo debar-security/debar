@@ -3,8 +3,8 @@ use debar_formats::{
     ContextOfTheObject, DecoderHistoryHeld, ExecutableFacts, ExtentFound, Fact, FormatModule,
     HeaderCheck, Limit, ModuleContext, ModuleError, ModuleOutput, Object, ObjectWindow, Part,
     PartBytes, PartOutcome, PartRole, PartSource, PictureFingerprint, ProducedBytesHeld,
-    ProgramBounds, ProgramHost, ProgramLimit, Reached, Regenerable, RunEnd, RunFailure,
-    ScanTimeCharge, SignatureTrust, SolidBlocksKept, Stage, StoreError, TrustJudged,
+    ProgramBounds, ProgramHost, ProgramLimit, Reached, ReadingCharged, Regenerable, RunEnd,
+    RunFailure, ScanTimeCharge, SignatureTrust, SolidBlocksKept, Stage, StoreError, TrustJudged,
     TrustJudgement, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, Unsupported,
     WhyNoFingerprint, executable_icons, fingerprint_picture, holds_an_mbr_partition_table,
     program_executable_facts, recognised_picture, run_program_charged,
@@ -1506,21 +1506,15 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             Some(_) => return Ok(TableExamination::NotWholeOrNotClean),
             None => {}
         }
-        let reading_state = self.reading_state_held(&table_bytes);
-        let held_bytes = match reading_state {
-            Ok(_) => self.certificate_table_bytes(table_bytes)?,
-            Err(_) => None,
+        let (bytes, produced) = match self.certificate_table_bytes(table_bytes)? {
+            Ok(made) => made,
+            Err(limit) => {
+                self.limit_reached_silently(limit);
+                return Ok(TableExamination::NotWholeOrNotClean);
+            }
         };
-        let Some((bytes, produced)) = held_bytes else {
-            self.limit_reached_silently(
-                reading_state.err().unwrap_or(Limit::MostProducedBytesHeld),
-            );
-            return Ok(TableExamination::NotWholeOrNotClean);
-        };
-        let _held_while_examined = (
-            reading_state,
-            (produced > 0).then(|| ChargedRoom::charged_to(self.held(), produced)),
-        );
+        let _held_while_examined =
+            (produced > 0).then(|| ChargedRoom::charged_to(self.held(), produced));
         self.table_scanned(kind, bytes)
     }
 
@@ -1556,9 +1550,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     fn certificate_table_bytes(
         &self,
         bytes: PartBytes<'o>,
-    ) -> Result<Option<(Object<'o>, u64)>, ScanFailure> {
+    ) -> Result<Result<(Object<'o>, u64), Limit>, ScanFailure> {
         match bytes {
-            PartBytes::Window { offset, length } => Ok(Some((
+            PartBytes::Window { offset, length } => Ok(Ok((
                 self.window_of_the_current(offset, length)?
                     .read_again_on(self.ledger.shared_work()),
                 0,
@@ -1566,9 +1560,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             PartBytes::Produced(produced) => {
                 let length = ObjectBytes::length(produced.as_slice());
                 if length > self.room_made_for(length) {
-                    return Ok(None);
+                    return Ok(Err(Limit::MostProducedBytesHeld));
                 }
-                Ok(Some((
+                Ok(Ok((
                     Object::held(produced, self.ledger.shared_work()),
                     length,
                 )))
@@ -1576,7 +1570,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             bytes @ (PartBytes::HeldElsewhere { .. }
             | PartBytes::Regenerable(_)
             | PartBytes::Kept(_)
-            | PartBytes::KeptCopy { .. }) => self.part_bytes(bytes).map(Some),
+            | PartBytes::KeptCopy { .. }) => self.part_bytes(bytes),
         }
     }
 
@@ -1680,6 +1674,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             self.ledger.shared_work(),
             self.held(),
             &self.decoder_history_held,
+            &self.regenerated_reading,
         )
         .keeping_produced_bytes_in(self.store());
         let context = if self.ledger.charges_signature_trust() {
@@ -1898,7 +1893,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         } = part.role
             && self.content == Content::Required
         {
-            let bytes = self.bytes_left_waiting(part.bytes)?;
+            let bytes = match self.bytes_left_waiting(part.bytes)? {
+                Ok(bytes) => bytes,
+                Err(limit) => return Ok(self.refused_silently(limit)),
+            };
             self.left_waiting(FoundChild {
                 arrival: Arrival::Part,
                 kind,
@@ -1910,18 +1908,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if let Some(refused) = self.refused_before_its_bytes(part.role, part.bytes.length())? {
             return Ok(refused);
         }
-        let reading_state = match self.reading_state_held(&part.bytes) {
-            Ok(reading_state) => reading_state,
-            Err(limit) => {
-                return Ok(match self.limit_reached_silently(limit) {
-                    Flow::Continue => Child::Refused(limit),
-                    Flow::Abort => Child::Aborted,
-                });
-            }
+        let (bytes, produced) = match self.part_bytes(part.bytes)? {
+            Ok(made) => made,
+            Err(limit) => return Ok(self.refused_silently(limit)),
         };
-        let (bytes, produced) = self.part_bytes(part.bytes)?;
-        let held = reading_state
-            .or_else(|| (produced > 0).then(|| ChargedRoom::charged_to(self.held(), produced)));
+        let held = (produced > 0).then(|| ChargedRoom::charged_to(self.held(), produced));
         match part.role {
             PartRole::Child { kind, found_by } => self.found_child(
                 found_by,
@@ -1970,25 +1961,28 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
     }
 
-    fn reading_state_held(&self, bytes: &PartBytes<'o>) -> Result<Option<ChargedRoom>, Limit> {
-        let reading_state = bytes.most_reading_state_bytes();
-        if reading_state == 0 {
-            return Ok(None);
+    fn refused_silently(&mut self, limit: Limit) -> Child {
+        match self.limit_reached_silently(limit) {
+            Flow::Continue => Child::Refused(limit),
+            Flow::Abort => Child::Aborted,
         }
-        self.regenerated_reading
-            .room_for(reading_state)
-            .map(Some)
-            .ok_or(Limit::RegeneratedReadingMemory)
     }
 
-    fn bytes_left_waiting(&self, bytes: PartBytes<'o>) -> Result<Object<'o>, ScanFailure> {
+    fn bytes_left_waiting(
+        &self,
+        bytes: PartBytes<'o>,
+    ) -> Result<Result<Object<'o>, Limit>, ScanFailure> {
         match bytes {
-            PartBytes::Window { offset, length } => self.window_of_the_current(offset, length),
-            PartBytes::Produced(produced) => Ok(Object::held(produced, self.ledger.shared_work())),
+            PartBytes::Window { offset, length } => {
+                self.window_of_the_current(offset, length).map(Ok)
+            }
+            PartBytes::Produced(produced) => {
+                Ok(Ok(Object::held(produced, self.ledger.shared_work())))
+            }
             PartBytes::HeldElsewhere { .. }
             | PartBytes::Regenerable(_)
             | PartBytes::Kept(_)
-            | PartBytes::KeptCopy { .. } => self.part_bytes(bytes).map(|(object, _)| object),
+            | PartBytes::KeptCopy { .. } => Ok(self.part_bytes(bytes)?.map(|(object, _)| object)),
         }
     }
 
@@ -2003,14 +1997,17 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             })
     }
 
-    fn part_bytes(&self, bytes: PartBytes<'o>) -> Result<(Object<'o>, u64), ScanFailure> {
+    fn part_bytes(
+        &self,
+        bytes: PartBytes<'o>,
+    ) -> Result<Result<(Object<'o>, u64), Limit>, ScanFailure> {
         match bytes {
             PartBytes::Window { offset, length } => {
                 let window = self.window_of_the_current(offset, length)?;
                 if self.current().bytes.is_regenerated() {
-                    return self.held_if_it_fits(window);
+                    return self.held_if_it_fits(window).map(Ok);
                 }
-                Ok((window, 0))
+                Ok(Ok((window, 0)))
             }
             PartBytes::Produced(produced) => {
                 let length = ObjectBytes::length(produced.as_slice());
@@ -2018,7 +2015,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 if length > room {
                     return Err(ScanFailure::ProducedBeyondRoom { length, room });
                 }
-                Ok((Object::held(produced, self.ledger.shared_work()), length))
+                Ok(Ok((
+                    Object::held(produced, self.ledger.shared_work()),
+                    length,
+                )))
             }
             PartBytes::HeldElsewhere {
                 bytes,
@@ -2033,13 +2033,22 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                             length,
                             object_length: held.length(),
                         })?;
-                Ok((window, 0))
+                Ok(Ok((window, 0)))
             }
             PartBytes::Regenerable(producer) => {
-                Ok((Object::regenerable(producer, self.ledger.shared_work()), 0))
+                let Some(reading_charged) = ReadingCharged::within(
+                    &self.regenerated_reading,
+                    producer.most_reading_state_bytes(),
+                ) else {
+                    return Ok(Err(Limit::RegeneratedReadingMemory));
+                };
+                Ok(Ok((
+                    Object::regenerable(producer, self.ledger.shared_work(), reading_charged),
+                    0,
+                )))
             }
             PartBytes::Kept(kept) | PartBytes::KeptCopy { kept, .. } => {
-                Ok((Object::kept(kept, self.ledger.shared_work()), 0))
+                Ok(Ok((Object::kept(kept, self.ledger.shared_work()), 0)))
             }
         }
     }
