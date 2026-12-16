@@ -206,7 +206,7 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 
 ## memory.regenerated-reading Bounds The Memory Held To Read Content Decoded Again Instead Of Kept
 
-- Content decoded again each time it is read instead of being kept, such as an OLE2 stream or a RAR archive's comment text, holds the most its reading can keep, the decoder state feeding it and what one pull of that decoder hands over at once included, within `memory.regenerated-reading`, together with every such content it lies in, from when it is made until it is let go, or until its scan ends when it is handed to the scan.
+- Content decoded again each time it is read instead of being kept, such as an OLE2 stream, holds the most its reading can keep, the decoder state feeding it and what one pull of that decoder hands over at once included, within `memory.regenerated-reading`, together with every such content it lies in, from when it is made until it is let go, or until its scan ends when it is handed to the scan.
 - Content whose reading does not fit is not scanned, `regenerated-reading` is named among the limits reached and the scan is not wholly scanned; the object holding it is still scanned.
 - `memory.produced-bytes` does not change what fits, 0B among its values.
 

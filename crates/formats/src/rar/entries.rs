@@ -8,13 +8,12 @@ use debar_platform::input::{InputError, ObjectBytes};
 use crate::byte_store::StoreError;
 use crate::context::{ModuleContext, PartOutcome, UnprovedExtraContent};
 use crate::facts::{EncryptedContent, Fact};
-use crate::held_bytes::bytes_held_by;
 use crate::limits::Limit;
 use crate::module::{
     ContainerEntry, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource,
 };
 use crate::object::Object;
-use crate::rar::comment_text::{RegeneratedCommentText, comment_text, conversion_of};
+use crate::rar::comment_text::{comment_text, conversion_of};
 use crate::rar::entry_production::{Decoded, larger_than_the_room};
 use crate::rar::extraction_proof::{ExtractionProof, proof_is_wanted, proof_of};
 use crate::rar::headers::{
@@ -341,7 +340,7 @@ impl<'o> Entries<'o> {
             self.not_scanned(NotScanned::Encrypted, context);
             return Ok(());
         }
-        let (text, regenerable, found_by) = match comment.data.content {
+        let (text, found_by) = match comment.data.content {
             Content::Stored => {
                 let Some(found_by) =
                     self.stored_comment_found_by(comment, broken_while_opening, context)?
@@ -352,8 +351,8 @@ impl<'o> Entries<'o> {
                     return Ok(());
                 };
                 let text = conversion_of(format, &stored)
-                    .and_then(|conversion| Ok((comment_text(conversion, &stored)?, conversion)));
-                let Some((text, conversion)) = contained_beyond_the_reference(
+                    .and_then(|conversion| comment_text(conversion, &stored));
+                let Some(text) = contained_beyond_the_reference(
                     found_by,
                     text.map_err(ModuleError::Input),
                     context,
@@ -361,7 +360,7 @@ impl<'o> Entries<'o> {
                 else {
                     return Ok(());
                 };
-                (text, Some((stored, conversion)), found_by)
+                (text, found_by)
             }
             Content::Compressed(compressed_by @ (Decoder::Rar4(_) | Decoder::Rar5(_)))
             | Content::Refused(compressed_by @ (Decoder::Rar4(_) | Decoder::Rar5(_))) => {
@@ -375,13 +374,13 @@ impl<'o> Entries<'o> {
                 };
                 let decoded = self.decoded_comment_text(comment, compressed_by, found_by, context);
                 match contained_beyond_the_reference(found_by, decoded, context)? {
-                    Some(CommentDecoded::Whole(text)) => (text, None, found_by),
+                    Some(CommentDecoded::Whole(text)) => (text, found_by),
                     Some(CommentDecoded::FailingItsCheck(text)) => {
                         self.not_scanned(NotScanned::Damaged, context);
                         if context.unproved_extra_content() == UnprovedExtraContent::LeftOut {
                             return Ok(());
                         }
-                        (text, None, FoundBy::DebarAlone)
+                        (text, FoundBy::DebarAlone)
                     }
                     Some(CommentDecoded::NotDecoded(limits)) => {
                         for limit in limits {
@@ -401,27 +400,11 @@ impl<'o> Entries<'o> {
                 return Ok(());
             }
         };
-        let length = u64::try_from(text.len()).unwrap_or(u64::MAX);
-        let bytes = match (found_by, regenerable) {
-            (FoundBy::TheReference, _)
-                if bytes_held_by(&text) <= context.room_to_produce_a_part() =>
-            {
-                PartBytes::Produced(text)
-            }
-            (FoundBy::TheReference | FoundBy::DebarAlone, Some((stored, conversion))) => {
-                PartBytes::Regenerable(Box::new(RegeneratedCommentText::new(
-                    stored, conversion, length,
-                )))
-            }
-            (FoundBy::TheReference | FoundBy::DebarAlone, None) => {
-                match kept_in_the_store(&text, found_by, context)? {
-                    Some(kept) => PartBytes::Kept(kept),
-                    None => return Ok(()),
-                }
-            }
+        let Some(kept) = kept_in_the_store(&text, found_by, context)? else {
+            return Ok(());
         };
         self.pending.push_back(ModuleOutput::Part(Part {
-            bytes,
+            bytes: PartBytes::Kept(kept),
             role: PartRole::Child {
                 kind: None,
                 found_by,
