@@ -498,6 +498,11 @@ fn a_damaged_picture_gives_the_fingerprint_of_what_decodes_or_none() {
         Some(SCANNED_DETECTED),
         "{REQUIREMENT}: a decoder panic ends the scan normally: {scanned:?}"
     );
+    assert_eq!(
+        String::from_utf8_lossy(&scanned.stderr),
+        "",
+        "{REQUIREMENT}: a decoder panic Debar catches writes nothing to standard error"
+    );
     let record: Value = serde_json::from_slice(&scanned.stdout).unwrap();
     assert_eq!(record["verdict"], "detected", "{REQUIREMENT}: {record}");
     assert_eq!(

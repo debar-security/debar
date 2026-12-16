@@ -1,6 +1,6 @@
+use crate::caught_panics::caught;
 use std::cell::RefCell;
 use std::io::{self, Read, Seek, SeekFrom};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use tiff::decoder::ifd::Value;
 use tiff::decoder::{Decoder, Limits};
@@ -198,7 +198,7 @@ fn decoded<T, P: FnMut(PictureWork) -> Result<(), E>, E>(
     payer: &RefCell<Payer<P, E>>,
     call: impl FnOnce() -> Result<T, TiffError>,
 ) -> Result<T, NoFingerprint<E>> {
-    match catch_unwind(AssertUnwindSafe(call)) {
+    match caught(call) {
         Ok(Ok(value)) => Ok(value),
         Ok(Err(error)) => Err(payer.borrow_mut().outcome_of(&error)),
         Err(_) => {
@@ -521,9 +521,7 @@ impl Picture {
         for format in formats.iter().flatten() {
             refuse_a_sample_format_not_read(*format, colour)?;
         }
-        let planes = match catch_unwind(AssertUnwindSafe(|| {
-            decoder.find_tag(Tag::PlanarConfiguration)
-        })) {
+        let planes = match caught(|| decoder.find_tag(Tag::PlanarConfiguration)) {
             Ok(Ok(Some(value))) => value.into_u16().unwrap_or(0),
             Ok(_) => 0,
             Err(_) => return Err(NoFingerprint::DecoderPanicked),
