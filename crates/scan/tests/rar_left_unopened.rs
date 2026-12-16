@@ -8,7 +8,9 @@ mod test_container;
 use debar_formats::RAR_ARCHIVES;
 use debar_image::{Image, MagicTable, ObjectKind};
 use debar_platform::input::InputError;
-use debar_scan::{FormatModules, ScanReport, ScanSettings, Unobserved, scan_with_modules};
+use debar_scan::{
+    FormatModules, ScanReport, ScanSettings, Unobserved, WhatWasNotScanned, scan_with_modules,
+};
 use test_container::{describe, test_container_image_builder};
 
 struct Held<'b>(&'b [u8]);
@@ -42,11 +44,11 @@ fn scanned_with(modules: FormatModules<'_>) -> ScanReport {
     )
 }
 
-fn named_not_scanned(report: &ScanReport) -> Vec<&'static str> {
+fn named_not_scanned(report: &ScanReport) -> Vec<&WhatWasNotScanned> {
     report
         .not_scanned
         .iter()
-        .map(|record| record.what.name())
+        .map(|record| &record.what)
         .collect()
 }
 
@@ -54,7 +56,10 @@ fn named_not_scanned(report: &ScanReport) -> Vec<&'static str> {
 fn a_rar_is_named_not_scanned_when_no_module_opens_it() {
     let report = scanned_with(FormatModules::new(&[]));
 
-    assert_eq!(named_not_scanned(&report), ["rar-archive"]);
+    assert_eq!(
+        named_not_scanned(&report),
+        [&WhatWasNotScanned::Content("rar-archive")]
+    );
 }
 
 #[test]
