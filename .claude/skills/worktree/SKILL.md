@@ -16,8 +16,20 @@ git -C "$main_checkout" worktree add -b <branch> "$main_checkout-worktrees/<name
 
 The branch defaults to `chore/<name>`; name it `<type>/<issue>-<what>` for claimed work (`fix/41-archive-depth`). Worktrees sit beside the main checkout, in `<main checkout>-worktrees/`, never inside another checkout.
 
-Nothing else needs setting up: `./in-toolchain` mounts the worktree and the shared git directory, and Cargo's caches are shared Docker volumes (the worktree's own `target/` builds on first use). The study folder exists only in the main checkout; reach it at `"$main_checkout/study"` (AGENTS.md, "The study folder").
+What the worktree shares with every other one on the machine, so nothing is fetched or built twice:
+
+- **The pinned databases.** The acceptance tests read the one copy in the repository's git directory (`"$(git rev-parse --path-format=absolute --git-common-dir)/pinned-databases"`), which `./in-toolchain` mounts. Fill it once per machine with `crates/clamav-signatures/fetch-pinned-databases` (it returns at once when the copy is already whole). Only a task that must change or replace the databases takes its own copy: `export DEBAR_PINNED_DATABASES=target/pinned-databases` (relative to the worktree, or absolute), then run the same script, which fills that folder instead.
+- **Compiled dependencies.** `./in-toolchain` keeps Cargo's registry and an sccache cache of compiled crates in shared Docker volumes; the worktree's own `target/` holds only this work's build output and goes with the worktree.
+- **The study folder** exists only in the main checkout; reach it at `"$main_checkout/study"` (AGENTS.md, "The study folder").
+
+**Docker resources made for this work carry its labels**, so the cleanup finds them and nothing else: `docker volume create $(./finish-work --labels) <name>`, and the same flags on `docker run` and `docker network create`. `./in-toolchain` labels its own containers. Name a resource for its purpose; the labels, not the name, say whose it is. A resource without them is never removed by the cleanup and stays on the machine until someone removes it by hand.
 
 Then claim the issue from the new worktree (`/claim`); its branch holds it.
 
-Removing one when its work has landed: `git -C "$main_checkout" worktree remove <path>`, then delete the branch locally and on GitHub; deleting the branch releases any issue it still held.
+**When its work has landed** (merged, closed, or already in `main`), remove everything it used with one command, on the host, from the worktree or naming the branch:
+
+```bash
+./finish-work [--dry-run] [<branch>]
+```
+
+It removes the worktree and its `target/`, the branch here and on GitHub (which releases any issue it still held), and the Docker resources labelled for it. It refuses, with exit 3 and the reason, work that is not finished or has changes not committed, and never touches the main checkout, `main` or another branch's resources. `./finish-work --pushed` frees the machine of work that is pushed but not yet merged (the branch and its pull request stay on GitHub); `./finish-work --sweep` finishes every finished worktree and branch on the machine and removes folders left by worktrees git has already forgotten. Never delete a worktree by hand.

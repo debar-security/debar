@@ -1,0 +1,473 @@
+#!/bin/sh
+set -eu
+
+usage='usage: ./finish-work [--dry-run] [--pushed] [BRANCH]
+       ./finish-work [--dry-run] --sweep
+       ./finish-work --labels'
+
+dry_run=
+pushed_only=
+sweep=
+labels=
+branch_named=
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --dry-run) dry_run=yes ;;
+        --pushed) pushed_only=yes ;;
+        --sweep) sweep=yes ;;
+        --labels) labels=yes ;;
+        -*) echo "$usage" >&2; exit 2 ;;
+        *)
+            [ -z "$branch_named" ] || { echo "$usage" >&2; exit 2; }
+            branch_named="$1"
+            ;;
+    esac
+    shift
+done
+if [ -n "$sweep" ] && { [ -n "$branch_named" ] || [ -n "$pushed_only" ]; }; then
+    echo "$usage" >&2
+    exit 2
+fi
+
+common="$(git rev-parse --path-format=absolute --git-common-dir)"
+tab="$(printf '\t')"
+
+if [ -n "$labels" ]; then
+    printf -- '--label debar.repository=%s --label debar.branch=%s --label debar.worktree=%s\n' \
+        "$common" "$(git branch --show-current)" "$(git rev-parse --show-toplevel)"
+    exit 0
+fi
+
+scratch="$(mktemp -d)"
+trap 'rm -rf "$scratch"' EXIT
+
+git worktree list --porcelain | awk -v tab="$tab" '
+    /^worktree / { if (path != "") print path tab head tab branch tab hold; path = substr($0, 10); head = ""; branch = ""; hold = "" }
+    /^HEAD / { head = substr($0, 6) }
+    /^branch refs\/heads\// { branch = substr($0, 19) }
+    /^locked/ { hold = "locked" }
+    /^prunable/ { if (hold == "") hold = "missing" }
+    END { if (path != "") print path tab head tab branch tab hold }
+' > "$scratch/worktrees"
+main_checkout="$(head -n 1 "$scratch/worktrees" | cut -f 1)"
+sed 1d "$scratch/worktrees" > "$scratch/linked"
+
+if ! git -C "$main_checkout" fetch --quiet --prune origin; then
+    echo "finish-work: fetching origin failed; judging from the remote branches as last fetched" >&2
+fi
+base="$(git -C "$main_checkout" symbolic-ref --quiet --short refs/remotes/origin/HEAD || echo origin/main)"
+default_branch="${base#origin/}"
+git -C "$main_checkout" rev-list --first-parent "$base" > "$scratch/main-line"
+
+origin_url="$(git -C "$main_checkout" config --get remote.origin.url || true)"
+github_repository="$(printf '%s\n' "$origin_url" | sed -E -n 's#^(https://|ssh://git@|git@)github\.com[:/]([^/]+/[^/]+)$#\2#p' | sed 's#\.git$##')"
+
+say() {
+    printf 'finish-work: %s\n' "$*"
+}
+
+act() {
+    if [ -n "$dry_run" ]; then
+        printf '  would %s\n' "$1"
+    else
+        printf '  %s\n' "$1"
+    fi
+}
+
+tip_of() {
+    git -C "$main_checkout" rev-parse --quiet --verify "$1^{commit}" 2>/dev/null || true
+}
+
+pull_requests_of() {
+    branch="$1"
+    : > "$scratch/pulls"
+    [ -n "$github_repository" ] || return 1
+    command -v gh > /dev/null 2>&1 || return 1
+    gh api --method GET "repos/$github_repository/pulls" \
+        -f state=all -f "head=${github_repository%%/*}:$branch" -f per_page=100 \
+        --jq '.[] | "\(.number)\t\(.state)\t\(if .merged_at then "merged" else "closed" end)\t\(.head.sha)"' \
+        > "$scratch/pulls" 2> /dev/null < /dev/null
+}
+
+verdict=
+judge_tip() {
+    branch="$1"
+    tip="$2"
+    if grep -qx "$tip" "$scratch/main-line"; then
+        verdict="no commits of its own"
+        return 2
+    fi
+    if git -C "$main_checkout" merge-base --is-ancestor "$tip" "$base"; then
+        verdict="in $base"
+        return 0
+    fi
+    if [ -z "$branch" ]; then
+        verdict="detached at $tip, which is not in $base"
+        return 1
+    fi
+    if [ -z "$pulls_known" ]; then
+        if pull_requests_of "$branch"; then pulls_known=yes; else pulls_known=no; fi
+    fi
+    if [ "$pulls_known" != yes ]; then
+        verdict="not in $base, and GitHub could not be asked about its pull requests"
+        return 1
+    fi
+    open="$(awk -F "$tab" '$2 == "open" { print "#" $1 }' "$scratch/pulls" | tr '\n' ' ')"
+    if [ -n "$open" ]; then
+        verdict="pull request ${open% } is open"
+        return 1
+    fi
+    delivered="$(awk -F "$tab" -v tip="$tip" '$4 == tip { print "pull request #" $1 " " $3; exit }' "$scratch/pulls")"
+    if [ -n "$delivered" ]; then
+        verdict="$delivered"
+        return 0
+    fi
+    if [ -s "$scratch/pulls" ]; then
+        verdict="has commits that no merged or closed pull request holds"
+    else
+        verdict="not in $base, and no pull request holds it"
+    fi
+    return 1
+}
+
+finished_reasons=
+judge_work() {
+    branch="$1"
+    worktree_tip="$2"
+    pulls_known=
+    finished_reasons=
+    started=
+    for tip in "$worktree_tip" "$(tip_of "refs/heads/$branch")" "$(tip_of "refs/remotes/origin/$branch")"; do
+        [ -n "$tip" ] || continue
+        [ -n "$branch" ] || [ "$tip" = "$worktree_tip" ] || continue
+        status=0
+        judge_tip "$branch" "$tip" || status=$?
+        case "$status" in
+            0) started=yes; finished_reasons="$verdict" ;;
+            2) [ -n "$finished_reasons" ] || finished_reasons="$verdict" ;;
+            *) finished_reasons="$verdict"; return 1 ;;
+        esac
+    done
+    if [ -z "$started" ]; then
+        return 2
+    fi
+    return 0
+}
+
+dirty_files() {
+    if ! git -C "$1" status --porcelain --untracked-files=all > "$scratch/status" 2>&1; then
+        echo "git status failed: $(head -n 1 "$scratch/status")"
+        return 0
+    fi
+    head -n 5 "$scratch/status"
+}
+
+size_of() {
+    du -sh "$1" 2> /dev/null | cut -f 1
+}
+
+docker_listing() {
+    command -v docker > /dev/null 2>&1 || return 1
+    filter="label=debar.repository=$common"
+    fields="$tab{{.Label \"debar.branch\"}}$tab{{.Label \"debar.worktree\"}}"
+    {
+        docker ps --all --filter "$filter" --format "container$tab{{.Names}}$fields" &&
+            docker network ls --filter "$filter" --format "network$tab{{.Name}}$fields" &&
+            docker volume ls --filter "$filter" --format "volume$tab{{.Name}}$fields"
+    } > "$scratch/docker" 2> /dev/null < /dev/null
+}
+
+docker_known=
+docker_known() {
+    if [ -z "$docker_known" ]; then
+        if docker_listing; then docker_known=yes; else docker_known=no; fi
+    fi
+    [ "$docker_known" = yes ]
+}
+
+remove_docker_resource() {
+    kind="$1"
+    name="$2"
+    act "remove Docker $kind $name"
+    [ -z "$dry_run" ] || return 0
+    case "$kind" in
+        container) docker rm --force "$name" > /dev/null < /dev/null ;;
+        network) docker network rm "$name" > /dev/null < /dev/null ;;
+        volume) docker volume rm "$name" > /dev/null < /dev/null ;;
+    esac
+}
+
+remove_docker_of() {
+    branch="$1"
+    worktree="$2"
+    if ! docker_known; then
+        act "leave Docker resources unchecked: docker is not reachable"
+        return 0
+    fi
+    for kind in container network volume; do
+        awk -F "$tab" -v kind="$kind" -v branch="$branch" -v worktree="$worktree" '
+            $1 == kind && (($3 != "" && $3 == branch) || ($3 == "" && worktree != "" && $4 == worktree)) { print $2 }
+        ' "$scratch/docker" | while IFS= read -r name; do
+            remove_docker_resource "$kind" "$name"
+        done
+    done
+}
+
+forget_worktree() {
+    for metadata in "$common"/worktrees/*; do
+        [ -f "$metadata/gitdir" ] || continue
+        if [ "$(cat "$metadata/gitdir")" = "$1/.git" ]; then
+            rm -rf "$metadata"
+        fi
+    done
+}
+
+remove_directory() {
+    act "remove $1 ($(size_of "$1"))"
+    [ -z "$dry_run" ] || return 0
+    chmod -R u+w "$1"
+    rm -rf "$1"
+}
+
+remove_worktree() {
+    path="$1"
+    if [ -d "$path" ]; then
+        remove_directory "$path"
+    else
+        act "forget $path, already gone from disk"
+    fi
+    [ -z "$dry_run" ] || return 0
+    forget_worktree "$path"
+}
+
+delete_local_branch() {
+    branch="$1"
+    [ -n "$branch" ] || return 0
+    if [ -n "$(tip_of "refs/heads/$branch")" ]; then
+        act "delete branch $branch"
+        [ -n "$dry_run" ] || git -C "$main_checkout" branch --quiet -D "$branch"
+    fi
+}
+
+delete_branches() {
+    branch="$1"
+    [ -n "$branch" ] || return 0
+    delete_local_branch "$branch"
+    remote_tip="$(tip_of "refs/remotes/origin/$branch")"
+    if [ -n "$remote_tip" ]; then
+        act "delete origin/$branch"
+        [ -n "$dry_run" ] || git -C "$main_checkout" push --quiet \
+            --force-with-lease="refs/heads/$branch:$remote_tip" origin ":refs/heads/$branch"
+    fi
+}
+
+finish() {
+    branch="$1"
+    path="$2"
+    remove_docker_of "$branch" "$path"
+    if [ -n "$path" ]; then
+        remove_worktree "$path"
+    fi
+    delete_branches "$branch"
+}
+
+worktree_of_branch() {
+    awk -F "$tab" -v branch="$1" '$3 == branch { print; exit }' "$scratch/worktrees"
+}
+
+finish_pushed() {
+    branch="$1"
+    path="$2"
+    name="${branch:-$path}"
+    origin_tip="$(tip_of "refs/remotes/origin/$branch")"
+    for tip in "$3" "$(tip_of "refs/heads/$branch")"; do
+        [ -n "$tip" ] || continue
+        if git -C "$main_checkout" merge-base --is-ancestor "$tip" "$base"; then
+            continue
+        fi
+        if [ -n "$branch" ] && [ -n "$origin_tip" ] && git -C "$main_checkout" merge-base --is-ancestor "$tip" "$origin_tip"; then
+            continue
+        fi
+        refuse "$name" "commit $tip is on neither origin/$branch nor $base"
+    done
+    say "$name: every commit is on origin; removing its copy on this machine and leaving origin/$branch and its pull request"
+    remove_docker_of "$branch" "$path"
+    if [ -n "$path" ]; then
+        remove_worktree "$path"
+    fi
+    delete_local_branch "$branch"
+}
+
+record_of_current_worktree() {
+    here="$(cd "$(git rev-parse --show-toplevel)" && pwd -P)"
+    while IFS= read -r record; do
+        path="$(printf '%s' "$record" | cut -f 1)"
+        if [ -d "$path" ] && [ "$(cd "$path" && pwd -P)" = "$here" ]; then
+            printf '%s\n' "$record"
+            return 0
+        fi
+    done < "$scratch/worktrees"
+}
+
+refuse() {
+    say "$1: kept, $2"
+    exit 3
+}
+
+finish_one() {
+    if [ -n "$branch_named" ]; then
+        branch="$branch_named"
+        record="$(worktree_of_branch "$branch")"
+    else
+        record="$(record_of_current_worktree)"
+        [ -n "$record" ] || refuse "$PWD" "it is not in a worktree git lists"
+        branch="$(printf '%s' "$record" | cut -f 3)"
+    fi
+    path="$(printf '%s' "$record" | cut -f 1)"
+    head="$(printf '%s' "$record" | cut -f 2)"
+    hold="$(printf '%s' "$record" | cut -f 4)"
+    name="${branch:-$path}"
+
+    [ "$path" != "$main_checkout" ] || refuse "$name" "the main checkout is never removed"
+    [ "$branch" != "$default_branch" ] || refuse "$name" "$default_branch is never deleted"
+    if [ -z "$path" ] && [ -z "$(tip_of "refs/heads/$branch")" ] && [ -z "$(tip_of "refs/remotes/origin/$branch")" ]; then
+        refuse "$name" "no worktree, local branch or origin branch has that name"
+    fi
+    [ "$hold" != locked ] || refuse "$name" "its worktree $path is locked"
+    if [ -n "$path" ] && [ "$hold" != missing ]; then
+        dirty="$(dirty_files "$path")"
+        [ -z "$dirty" ] || refuse "$name" "its worktree $path has changes not committed: $(printf '%s' "$dirty" | tr '\n' ';')"
+    fi
+    if [ -n "$pushed_only" ]; then
+        finish_pushed "$branch" "$path" "$head"
+        return 0
+    fi
+    status=0
+    judge_work "$branch" "$head" || status=$?
+    [ "$status" -ne 1 ] || refuse "$name" "$finished_reasons"
+
+    say "$name: finished, $finished_reasons"
+    finish "$branch" "$path"
+    case "$PWD/" in
+        "$path"/*) [ -n "$dry_run" ] || say "the current directory was removed; continue from $main_checkout" ;;
+    esac
+}
+
+sweep_worktrees() {
+    while IFS= read -r record; do
+        path="$(printf '%s' "$record" | cut -f 1)"
+        head="$(printf '%s' "$record" | cut -f 2)"
+        branch="$(printf '%s' "$record" | cut -f 3)"
+        hold="$(printf '%s' "$record" | cut -f 4)"
+        name="${branch:-$path}"
+        if [ "$hold" = locked ]; then
+            say "$name: kept, its worktree $path is locked"
+            continue
+        fi
+        if [ "$hold" != missing ]; then
+            dirty="$(dirty_files "$path")"
+            if [ -n "$dirty" ]; then
+                say "$name: kept, its worktree $path has changes not committed"
+                continue
+            fi
+        fi
+        status=0
+        judge_work "$branch" "$head" || status=$?
+        case "$status" in
+            0) say "$name: finished, $finished_reasons"; finish "$branch" "$path" ;;
+            2) say "$name: kept, $finished_reasons yet; finish it by name if it is abandoned" ;;
+            *) say "$name: kept, $finished_reasons" ;;
+        esac
+    done < "$scratch/linked"
+}
+
+sweep_branches() {
+    git -C "$main_checkout" for-each-ref --format='%(refname:short)' refs/heads > "$scratch/branches"
+    while IFS= read -r branch; do
+        [ "$branch" != "$default_branch" ] || continue
+        [ -z "$(worktree_of_branch "$branch")" ] || continue
+        status=0
+        judge_work "$branch" "" || status=$?
+        if [ "$status" -eq 0 ]; then
+            say "$branch: finished, $finished_reasons"
+            finish "$branch" ""
+        fi
+    done < "$scratch/branches"
+}
+
+unknown_files_in() {
+    GIT_INDEX_FILE="$scratch/no-index" git -c core.quotePath=false --git-dir="$common" --work-tree="$1" ls-files --others \
+        --exclude-per-directory=.gitignore --exclude-from="$main_checkout/.gitignore" \
+        > "$scratch/others" 2> /dev/null || return 1
+    [ -s "$scratch/others" ] || return 0
+    (cd "$1" && git --git-dir="$common" hash-object --stdin-paths < "$scratch/others") > "$scratch/hashes" 2> /dev/null || return 1
+    git --git-dir="$common" cat-file --batch-check < "$scratch/hashes" | paste - "$scratch/others" \
+        | awk -F "$tab" '$1 ~ / missing$/ { print $2 }'
+}
+
+leftover_roots() {
+    {
+        cut -f 1 "$scratch/linked" | while IFS= read -r path; do dirname "$path"; done
+        printf '%s\n%s\n' "$main_checkout-worktrees" "$main_checkout-autofix"
+    } | sort -u | while IFS= read -r root; do
+        case "$root" in
+            / | "$HOME" | "$(dirname "$main_checkout")") ;;
+            *) [ -d "$root" ] && printf '%s\n' "$root" ;;
+        esac
+    done
+}
+
+sweep_leftovers() {
+    leftover_roots | while IFS= read -r root; do
+        for folder in "$root"/*; do
+            [ -d "$folder" ] && [ ! -L "$folder" ] && [ -f "$folder/.git" ] || continue
+            ! cut -f 1 "$scratch/worktrees" | grep -qxF "$folder" || continue
+            gitdir="$(sed -n 's/^gitdir: //p' "$folder/.git")"
+            case "$gitdir" in
+                "$common"/worktrees/*) [ ! -e "$gitdir" ] || continue ;;
+                *) continue ;;
+            esac
+            if unknown="$(unknown_files_in "$folder")"; then
+                if [ -z "$unknown" ]; then
+                    say "$folder: left behind by a removed worktree, holding only build output and files the repository already has"
+                    remove_directory "$folder"
+                else
+                    say "$folder: kept, left behind by a removed worktree but holding files the repository does not have: $(printf '%s\n' "$unknown" | head -n 5 | tr '\n' ' ')"
+                fi
+            else
+                say "$folder: kept, left behind by a removed worktree but its files could not be read"
+            fi
+        done
+    done
+}
+
+sweep_docker() {
+    if ! docker_known; then
+        say "Docker resources: not checked, docker is not reachable"
+        return 0
+    fi
+    cut -f 1 "$scratch/worktrees" > "$scratch/live"
+    awk -F "$tab" '$3 != "" { print $3 }' "$scratch/docker" | sort -u | while IFS= read -r branch; do
+        [ -z "$(worktree_of_branch "$branch")" ] || continue
+        [ -z "$(tip_of "refs/heads/$branch")" ] || continue
+        [ -z "$(tip_of "refs/remotes/origin/$branch")" ] || continue
+        awk -F "$tab" -v branch="$branch" '$3 == branch && $4 != "" { print $4 }' "$scratch/docker" | sort -u > "$scratch/places"
+        ! grep -qxFf "$scratch/places" "$scratch/live" || continue
+        say "$branch: its branch and worktree are gone; removing what Docker still holds for it"
+        remove_docker_of "$branch" ""
+    done
+    awk -F "$tab" '$3 == "" && $4 != "" { print $4 }' "$scratch/docker" | sort -u | while IFS= read -r worktree; do
+        ! grep -qxF "$worktree" "$scratch/live" || continue
+        say "$worktree: that worktree is gone; removing what Docker still holds for it"
+        remove_docker_of "" "$worktree"
+    done
+}
+
+if [ -n "$sweep" ]; then
+    sweep_worktrees
+    sweep_branches
+    sweep_leftovers
+    sweep_docker
+else
+    finish_one
+fi

@@ -27,7 +27,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - name: Fetch the pinned databases
-        run: crates/clamav-signatures/fetch-pinned-databases target/pinned-databases
+        run: crates/clamav-signatures/fetch-pinned-databases
       - name: Run this part of the checks
         env:
           GH_TOKEN: ${{ github.token }}
@@ -72,7 +72,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - name: Fetch the pinned databases
-        run: crates/clamav-signatures/fetch-pinned-databases target/pinned-databases
+        run: crates/clamav-signatures/fetch-pinned-databases
       - name: Run this part of the checks
         env:
           GH_TOKEN: ${{ github.token }}

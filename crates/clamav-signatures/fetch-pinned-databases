@@ -2,7 +2,19 @@
 set -eu
 
 part="$(cd "$(dirname "$0")" && pwd)"
-destination="${1:?usage: fetch-pinned-databases DIRECTORY}"
+if [ "$#" -gt 1 ]; then
+    echo "usage: fetch-pinned-databases [DIRECTORY]" >&2
+    exit 2
+elif [ "$#" -eq 1 ]; then
+    destination="$1"
+elif [ -n "${DEBAR_PINNED_DATABASES:-}" ]; then
+    case "$DEBAR_PINNED_DATABASES" in
+        /*) destination="$DEBAR_PINNED_DATABASES" ;;
+        *) destination="$(git -C "$part" rev-parse --show-toplevel)/$DEBAR_PINNED_DATABASES" ;;
+    esac
+else
+    destination="$(git -C "$part" rev-parse --path-format=absolute --git-common-dir)/pinned-databases"
+fi
 release="$(cat "$part/pinned-databases-release")"
 
 if command -v sha256sum >/dev/null 2>&1; then

@@ -108,17 +108,41 @@ pub fn release_binaries() -> Outcome<&'static Binaries> {
         .map_err(|reason| Failure(reason.clone()))
 }
 
+pub const OWN_PINNED_DATABASES_SETTING: &str = "DEBAR_PINNED_DATABASES";
+
 pub fn pinned_databases() -> Outcome<PathBuf> {
-    let directory = target_directory().join("pinned-databases");
+    let directory = pinned_databases_directory()?;
     for database in PINNED_DATABASES {
         if !directory.join(database).is_file() {
             return Err(Failure(format!(
-                "{} has no {database}; fetch the pinned databases first with the fetch-pinned-databases script in the signature-format part's crate (see AGENTS.md, Commands)",
+                "{} has no {database}; fetch the pinned databases into it once with the fetch-pinned-databases script in the signature-format part's crate, which fills this machine's shared copy, or the folder {OWN_PINNED_DATABASES_SETTING} names (see AGENTS.md, Commands)",
                 directory.display()
             )));
         }
     }
     Ok(directory)
+}
+
+fn pinned_databases_directory() -> Outcome<PathBuf> {
+    if let Some(own) = std::env::var_os(OWN_PINNED_DATABASES_SETTING).filter(|own| !own.is_empty())
+    {
+        return Ok(workspace_root().join(own));
+    }
+    let output = Command::new("git")
+        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .current_dir(workspace_root())
+        .output()
+        .map_err(|error| format!("cannot run git to find the shared pinned databases: {error}"))?;
+    if !output.status.success() {
+        return Err(Failure(format!(
+            "the shared pinned databases live in the repository's git directory, and git cannot name it ({}); set {OWN_PINNED_DATABASES_SETTING} to a folder holding them",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    let common_directory = String::from_utf8(output.stdout).map_err(|error| {
+        format!("git named the repository's git directory in a form that is not UTF-8: {error}")
+    })?;
+    Ok(PathBuf::from(common_directory.trim_end()).join("pinned-databases"))
 }
 
 pub fn scratch_directory(name: &str) -> Outcome<PathBuf> {

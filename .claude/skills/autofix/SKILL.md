@@ -79,7 +79,17 @@ Every finding is fixed in one round, then the same questions go to a fresh revie
 3. The `pr` skill: a draft pull request, a **Root cause** section after **What changes**, and every decision the run made alone under **What needs a decision**. Then `./in-toolchain cargo xtask ready-for-review`.
 4. Wait for CI's required checks on the pushed head (unattended.md, **The turn is the run**). A red result is fixed at its cause and pushed again within the run; one the run cannot fix stays on its pull request for a person: the run turns it back to a draft (`gh pr ready <n> --undo`), re-claims its issues so the board shows them In Progress (`./in-toolchain cargo xtask claim <issue>...`), and comments the failing check on it.
 
-## 6. Report
+## 6. Clean up after the run
+
+A run leaves nothing on the machine that GitHub does not hold. Once the pull request is open, or the hand-back has pushed its draft, an attended run frees the machine from its worktree, on the host:
+
+```bash
+./finish-work --pushed
+```
+
+It removes the worktree, its build output, the local branch and the Docker resources labelled for the run, and leaves the branch and its pull request on GitHub; it refuses (exit 3, with the reason) while any commit is only on this machine or anything is uncommitted, and the report says so. An unattended run leaves this step to `run-unattended`, which runs the same command once the conversation ends and keeps the worktree when it refuses. Fixes asked for in review start again from the branch in a new worktree (`worktree` skill), and once the pull request merges, `./finish-work` removes the branch everywhere (`pr` skill, step 7).
+
+## 7. Report
 
 End the run with one of the following, then stop, with nothing it waits on still running. One run takes one issue.
 

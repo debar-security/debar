@@ -76,26 +76,14 @@ while [ "$worked" -lt "$issues" ]; do
     ) >> "$log" 2>&1 || agent_status=$?
     echo "run-unattended: agent exited $agent_status"
 
-    branch="$(git -C "$worktree" branch --show-current)"
-    case "$branch" in
-        autofix/*)
-            if git -C "$worktree" ls-remote --exit-code --heads origin "$branch" > /dev/null 2>&1; then
-                git -C "$worktree" fetch --quiet origin "$branch"
-                unpushed="$(git -C "$worktree" rev-list --count "FETCH_HEAD..$branch")"
-            else
-                unpushed="$(git -C "$worktree" rev-list --count "$base..$branch")"
-            fi
-            ;;
-        *) unpushed=0 ;;
-    esac
-    if [ "$unpushed" -gt 0 ]; then
-        echo "run-unattended: $branch has $unpushed unpushed commit(s); the worktree is kept at $worktree" >&2
+    finish_status=0
+    if [ -d "$worktree" ]; then
+        (cd "$worktree" && sh ./finish-work --pushed) >> "$log" 2>&1 || finish_status=$?
+    fi
+    if [ "$finish_status" -ne 0 ]; then
+        echo "run-unattended: the run left work only on this machine (finish-work exited $finish_status, see $log); the worktree is kept at $worktree" >&2
         exit 1
     fi
-    git -C "$main_checkout" worktree remove --force "$worktree" >> "$log" 2>&1
-    case "$branch" in
-        autofix/*) git -C "$main_checkout" branch -D "$branch" >> "$log" 2>&1 ;;
-    esac
     if [ "$agent_status" -ne 0 ]; then
         exit "$agent_status"
     fi

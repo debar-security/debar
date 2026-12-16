@@ -132,3 +132,11 @@ Then merge only the head you checked:
 ```bash
 gh pr merge <n> --merge --match-head-commit <head SHA>
 ```
+
+Once it has merged, free the machine of everything the work used, on the host, from the branch's worktree or naming the branch:
+
+```bash
+./finish-work <branch>
+```
+
+It removes the worktree and its build output, the branch here and on GitHub, and the Docker resources labelled for it, and refuses (exit 3, with the reason) anything not yet in `main` or left uncommitted (`worktree` skill). A pull request closed without merging is finished the same way once nothing on the branch is still wanted.
