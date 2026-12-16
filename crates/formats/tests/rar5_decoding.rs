@@ -1393,6 +1393,34 @@ fn bytes_held_across_a_multiple_of_the_smaller_window_open_a_grown_window_with_z
 }
 
 #[test]
+fn a_solid_file_after_a_grown_window_opened_with_zeros_names_nothing_it_did_not_lose() {
+    let n = SMALLEST_WINDOW;
+    let mut stream = Stream::in_a_window_of(n);
+    stream.filter(n - 100, 1000);
+    stream.filled_to(n + 50);
+    let first = Entry::file("first.bin", &stream.bytes).packed_as(stream.entry_packed());
+    stream.literal_text(b"WXYZ");
+    let grown = Entry::file("grown.bin", &vec![0; n + 154])
+        .packed_as(stream.entry_packed())
+        .with_a_dictionary_of(DOUBLE_THE_SMALLEST_WINDOW)
+        .solid();
+    stream.literal_text(b"later solid bytes");
+    let later = Entry::file("later.bin", b"later solid bytes")
+        .packed_as(stream.entry_packed())
+        .with_a_dictionary_of(DOUBLE_THE_SMALLEST_WINDOW)
+        .solid();
+    let parts = parts_with_their_limits(Archive::new(Format::Rar5, &[first, grown, later]).bytes());
+    assert_eq!(parts.len(), 3);
+    assert!(
+        parts[1].1.contains(&Limit::DamagedStructure),
+        "{:?}",
+        parts[1].1
+    );
+    assert_eq!(parts[2].0, b"later solid bytes");
+    assert!(parts[2].1.is_empty(), "{:?}", parts[2].1);
+}
+
+#[test]
 fn zeros_from_a_grown_window_are_named_in_the_file_that_writes_them_after_a_file_that_wrote_nothing()
  {
     let (decoded_before, parts) = held_across_the_smaller_window_then_grown(true);
@@ -2104,6 +2132,52 @@ fn a_smaller_window_declared_between_solid_files_does_not_shrink_the_window_held
     let held = walked_within(archive, 24 * 1024 * 1024);
     assert_eq!(held.parts.len(), 3);
     assert!(held.reached.is_empty(), "{:?}", held.reached);
+}
+
+#[test]
+fn no_decoder_memory_admits_a_solid_window_growing_from_512_mib_to_1_gib() {
+    let archive = Archive::new(
+        Format::Rar5,
+        &[
+            Entry::file("half", b"512 MiB window")
+                .packed_as(compressed(b"512 MiB window"))
+                .with_a_dictionary_of(12),
+            Entry::file("whole", b"1 GiB window")
+                .packed_as(compressed(b"1 GiB window"))
+                .with_a_dictionary_of(13)
+                .solid(),
+        ],
+    )
+    .bytes();
+    let walked = walked_within(archive, 1024 * 1024 * 1024);
+    assert_eq!(walked.parts, [b"512 MiB window".to_vec()]);
+    assert_eq!(walked.reached, [Limit::LargestDecoderHistory]);
+}
+
+#[test]
+fn a_file_after_one_whose_larger_window_is_refused_reads_zeros_where_the_earlier_window_was() {
+    let earlier = noise(100, 557);
+    let mut tokens = literals(b"0123456789");
+    tokens.push(Token::Match {
+        length: 10,
+        distance: 0x4_0000 - 80,
+    });
+    let mut after = b"0123456789".to_vec();
+    after.extend([0; 10]);
+    let archive = Archive::new(
+        Format::Rar5,
+        &[
+            Entry::file("earlier.bin", &earlier).packed_as(compressed(&earlier)),
+            Entry::file("refused.bin", b"needs a larger window")
+                .packed_as(compressed(b"needs a larger window"))
+                .with_a_dictionary_of(2),
+            Entry::file("after.bin", &after).packed_as(compressed_blocks(&[Block::of(tokens)])),
+        ],
+    )
+    .bytes();
+    let walked = walked_within(archive, 0x4_0000 + 0x1000);
+    assert_eq!(walked.parts, [earlier, after]);
+    assert_eq!(walked.reached, [Limit::LargestDecoderHistory]);
 }
 
 struct RefusingPast(u64);
