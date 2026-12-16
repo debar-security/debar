@@ -624,6 +624,21 @@ fn failed_streams_of_a_bcj2_folder(
         .into_iter()
         .nth(MAIN)
         .ok_or_else(|| missing("main stream of the split"))?;
+    let mut zeros_then_the_main = vec![0; whole.len().saturating_sub(main.len())];
+    zeros_then_the_main.extend_from_slice(&main);
+    a_bcj2_stream_failing_after_a_whole_conversion(
+        requirement,
+        directory,
+        image,
+        &lzma2,
+        &[
+            (CALLS, "its call stream", vec![0; whole.len()]),
+            (JUMPS, "its jump stream", vec![0; whole.len()]),
+            (MAIN, "its main stream", zeros_then_the_main),
+        ],
+        &after_the_first,
+    )?;
+
     let decoded_of_the_main = main.len() / 2;
     let cut_main = in_one_folder(
         Folder::with_branches(
@@ -652,6 +667,50 @@ fn failed_streams_of_a_bcj2_folder(
         Some(&json!(["damaged-structure"])),
         "{requirement}: a BCJ2 folder whose main stream fails"
     );
+    Ok(())
+}
+
+fn a_bcj2_stream_failing_after_a_whole_conversion(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+    archive: &Archive,
+    failures: &[(usize, &str, Vec<u8>)],
+    after_the_first: &dyn Fn(&[u8]) -> Outcome<Vec<String>>,
+) -> Outcome<()> {
+    for checked in [true, false] {
+        let written = seven_zip_archive(&Archive {
+            file_checks: checked,
+            ..archive.clone()
+        })?;
+        for (stream, failing, as_the_folder_holds) in failures {
+            let end_mark = written
+                .streams
+                .first()
+                .and_then(|streams| streams.get(*stream))
+                .ok_or_else(|| missing("stream of the folder"))?
+                .end
+                .saturating_sub(1);
+            let broken = with_byte(&written.bytes, end_mark, |byte| {
+                *byte = INVALID_LZMA2_CONTROL;
+            })?;
+            let found = objects(directory, image, &broken, &[])?;
+            let expected = if checked {
+                Vec::new()
+            } else {
+                after_the_first(as_the_folder_holds)?
+            };
+            assert_eq!(
+                (
+                    member_hashes(&found)?,
+                    limits(archive_object(&found)?).cloned()
+                ),
+                (expected, Some(json!(["damaged-structure"]))),
+                "{requirement}: a BCJ2 folder converted whole whose end of {failing} is damaged, \
+                 file checks {checked}"
+            );
+        }
+    }
     Ok(())
 }
 
