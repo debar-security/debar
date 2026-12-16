@@ -2,12 +2,11 @@ mod loader;
 mod lzma_blocks;
 mod passes;
 
-use debar_platform::input::InputError;
+use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::context::{ModuleContext, Unpacker, UnpackersSwitchedOn};
 use crate::executable_layout::PackingLayout;
 use crate::limits::Limit;
-use crate::little_endian::read_within;
 use crate::mew_packed_executables::loader::{Form, Plan, Planned, loader_jumped_to, planned};
 use crate::mew_packed_executables::lzma_blocks::{Variant, decoded};
 use crate::mew_packed_executables::passes::{Kept, Page, passed, word};
@@ -120,28 +119,26 @@ fn loaded<'w, 'o>(
     object: &'w Object<'o>,
     plan: &Plan,
 ) -> Result<Option<WorkingImage<'w, 'o>>, InputError> {
-    let Some(packed) = read_within(
-        object,
-        u64::from(plan.full.start),
-        u64::from(plan.full.length),
-    )?
-    else {
-        return Ok(None);
-    };
-    let (Ok(buffer_length), Ok(packed_at)) = (
+    let packed_start = u64::from(plan.full.start);
+    let packed_end = packed_start.saturating_add(u64::from(plan.full.length));
+    let (Ok(buffer_length), Ok(packed_at), Ok(packed_length)) = (
         usize::try_from(plan.buffer_length),
         usize::try_from(plan.unpacked_length),
+        usize::try_from(plan.full.length),
     ) else {
         return Ok(None);
     };
+    if packed_end > object.length() {
+        return Ok(None);
+    }
     let mut image = WorkingImage::zeroed(buffer_length, object);
     let Some(room) = packed_at
-        .checked_add(packed.len())
+        .checked_add(packed_length)
         .and_then(|end| image.bytes_mut().get_mut(packed_at..end))
     else {
         return Ok(None);
     };
-    room.copy_from_slice(&packed);
+    object.read_at(packed_start, room)?;
     Ok(Some(image))
 }
 
