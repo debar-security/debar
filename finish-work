@@ -303,6 +303,14 @@ judge_pushed() {
     return 0
 }
 
+files_in_fuzz_artifacts() {
+    if ! listed="$(cd "$1" && find fuzz/artifacts ! -type d 2>&1)"; then
+        echo "ignored fuzz/artifacts/ (could not be listed)"
+        return 0
+    fi
+    [ -z "$listed" ] || printf '%s\n' "$listed" | sed 's/^/ignored /'
+}
+
 files_not_build_output() {
     awk '
         /^!! / {
@@ -312,7 +320,13 @@ files_not_build_output() {
             next
         }
         { print }
-    ' | head -n 5
+    ' | while IFS= read -r line; do
+        if [ "$line" = "ignored fuzz/artifacts/" ]; then
+            files_in_fuzz_artifacts "$1"
+        else
+            printf '%s\n' "$line"
+        fi
+    done | head -n 5
 }
 
 unclean_files() {
@@ -326,7 +340,7 @@ unclean_files() {
     fi
     awk '{ tag = substr($0, 1, 1) } tag == "S" || tag ~ /[a-z]/ { print "hidden from git status " substr($0, 3) }' "$scratch/tags" |
         head -n 5
-    files_not_build_output < "$scratch/status"
+    files_not_build_output "$1" < "$scratch/status"
 }
 
 size_of() {
@@ -742,7 +756,7 @@ leftover_files_unknown() {
     GIT_INDEX_FILE="$scratch/no-index" git -c core.quotePath=false --git-dir="$common" --work-tree="$1" ls-files \
         --others --ignored --directory --exclude-per-directory=.gitignore --exclude-from="$main_checkout/.gitignore" \
         > "$scratch/ignored" 2> /dev/null || { echo "files that could not be listed"; return 0; }
-    sed 's/^/!! /' "$scratch/ignored" | files_not_build_output
+    sed 's/^/!! /' "$scratch/ignored" | files_not_build_output "$1"
     GIT_INDEX_FILE="$scratch/no-index" git -c core.quotePath=false --git-dir="$common" --work-tree="$1" ls-files \
         --others --exclude-per-directory=.gitignore --exclude-from="$main_checkout/.gitignore" \
         > "$scratch/others" 2> /dev/null || { echo "files that could not be listed"; return 0; }
