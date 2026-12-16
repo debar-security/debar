@@ -28,6 +28,7 @@ const NAMES_LEFT_AS_STORED: [[u8; 4]; 8] = [
     *b"rsrc", *b".rsr", *b"relo", *b".rel", *b".eda", *b".rda", *b".ida", *b".tls",
 ];
 const PACKER_NAME: [u8; 2] = *b"yC";
+const LARGEST_FILE_COPY: u64 = 1 << 30;
 
 pub enum YcAttempt<'o> {
     Unpacked(ModuleOutput<'o>),
@@ -35,6 +36,7 @@ pub enum YcAttempt<'o> {
     SwitchedOff,
     NotUnpacked,
     RefusedAtALimit,
+    DamagedEndsTheScan,
 }
 
 pub fn yc_recognised(object: &Object<'_>, layout: &PackingLayout) -> Result<bool, InputError> {
@@ -54,6 +56,9 @@ pub fn yc_attempt<'o>(
         return Ok(YcAttempt::SwitchedOff);
     }
     let file_length = object.length();
+    if file_length > LARGEST_FILE_COPY {
+        return Ok(YcAttempt::DamagedEndsTheScan);
+    }
     let Ok(file_memory) = context.decoder_memory_charged(file_length) else {
         context.reached_silently(Limit::LargestDecoderHistory);
         return Ok(YcAttempt::RefusedAtALimit);

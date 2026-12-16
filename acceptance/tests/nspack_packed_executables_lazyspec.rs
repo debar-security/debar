@@ -109,6 +109,29 @@ fn matched_content_ending(image: &Path, input: &Path, settings: &[&str]) -> Valu
     serde_json::from_str(lines[lines.len() - 2]).unwrap()
 }
 
+fn scanned_without_extra_content(image: &Path, input: &Path) -> (Vec<String>, Vec<String>) {
+    let output = Command::new(&release_binaries().unwrap().debar)
+        .env_clear()
+        .arg("scan")
+        .arg("--image")
+        .arg(image)
+        .arg("--matching.every-match=true")
+        .arg("--limits.extra-files=0")
+        .arg(input)
+        .output()
+        .unwrap();
+    let record: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let named = |field: &str, key: &str| -> Vec<String> {
+        record[field]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|entry| entry[key].as_str().map(str::to_owned))
+            .collect()
+    };
+    (named("detections", "name"), named("findings", "limit"))
+}
+
 fn unpacked_objects(objects: &[Value]) -> Vec<&Value> {
     objects
         .iter()
@@ -228,19 +251,42 @@ fn tried_after_a_upx_image_only_debar_unpacks(requirement: &str) {
     );
     let (directory, compiled) = databases("nspack-behind-upx", &[], None);
     let found = objects(&directory, &compiled.image, &contents, &[]);
-    let unpacked = the_unpacked_image(requirement, "behind a UPX image only Debar unpacks", &found);
+    let unpacked = unpacked_objects(&found);
     assert_eq!(
+        unpacked
+            .iter()
+            .map(|object| (
+                object["sha256"].clone(),
+                object["parent"].clone(),
+                detections(object)
+            ))
+            .collect::<Vec<_>>(),
+        vec![
+            (
+                json!(BEHIND_UPX_SHA256),
+                found[0]["id"].clone(),
+                vec![REPORTED_IN_THE_UNPACKED_IMAGE.to_owned()]
+            ),
+            (
+                upx_only["sha256"].clone(),
+                found[0]["id"].clone(),
+                Vec::new()
+            ),
+        ],
+        "{requirement}: NsPack is tried when UPX's image is one only Debar unpacks, and its image is scanned, then UPX's beside it: {found:?}"
+    );
+    assert_eq!(
+        unpacked[0]["size"],
+        json!(BEHIND_UPX_UNPACKED_LENGTH + 0x200),
+        "{requirement}: NsPack's image"
+    );
+    assert_eq!(
+        scanned_without_extra_content(&compiled.image, &directory.join("input")),
         (
-            &unpacked["sha256"],
-            &unpacked["size"],
-            detections(&unpacked)
+            vec![REPORTED_IN_THE_UNPACKED_IMAGE.to_owned()],
+            vec!["extra-files".to_owned()]
         ),
-        (
-            &json!(BEHIND_UPX_SHA256),
-            &json!(BEHIND_UPX_UNPACKED_LENGTH + 0x200),
-            vec![REPORTED_IN_THE_UNPACKED_IMAGE.to_owned()]
-        ),
-        "{requirement}: NsPack is tried when UPX's image is one only Debar unpacks, and its image is scanned in place of that one"
+        "{requirement}: UPX's image is extra content, NsPack's is not"
     );
 }
 

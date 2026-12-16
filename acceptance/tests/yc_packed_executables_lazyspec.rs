@@ -12,6 +12,7 @@ mod yc_packed;
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -33,6 +34,7 @@ const SCAN_TIME_MILLISECONDS: &str = "100";
 const QUADRATIC_SECTION_BYTES: usize = 2 << 20;
 const QUADRATIC_SECTIONS: u32 = 95;
 const ENTRY_POINT_AT: usize = 0x80 + 0x28;
+const ONE_GIBIBYTE: u64 = 1 << 30;
 
 const REFERENCE_CHILDREN: [(&str, usize, &str); 19] = [
     (
@@ -397,6 +399,27 @@ fn a_yc_packed_executable_that_does_not_unpack_is_scanned_as_its_packed_bytes_al
     );
 }
 
+fn sparse_objects(directory: &Path, image: &Path, head: &[u8], length: u64) -> Vec<Value> {
+    let input = directory.join("sparse-input");
+    let mut file = std::fs::File::create(&input).unwrap();
+    file.write_all(head).unwrap();
+    file.set_len(length).unwrap();
+    drop(file);
+    comparison_report_objects(
+        image,
+        &[
+            "--every-match",
+            "--max-file-size",
+            "0",
+            "--max-scan-size",
+            "0",
+        ],
+        &input,
+        directory,
+    )
+    .unwrap()
+}
+
 #[test]
 fn a_yc_packed_executable_past_a_limit_is_not_unpacked_and_names_the_limit() {
     const REQUIREMENT: &str =
@@ -459,6 +482,17 @@ fn a_yc_packed_executable_past_a_limit_is_not_unpacked_and_names_the_limit() {
         (&json!([]), &json!("StrongIndicator")),
         "{REQUIREMENT}: the copy of the file fits, the unpacked image scanned"
     );
+    for (length, limit) in [
+        (ONE_GIBIBYTE, "decoder"),
+        (ONE_GIBIBYTE + 1, "damaged-structure"),
+    ] {
+        let found = sparse_objects(&directory, &compiled.image, file, length);
+        assert_eq!(
+            (found.len(), limits_of(&found[0])),
+            (1, vec![limit]),
+            "{REQUIREMENT}: a file of {length} bytes, the size limits off: {found:?}"
+        );
+    }
 
     let quadratic = yc_packed::sections_over_the_same_bytes(
         QUADRATIC_SECTION_BYTES,
