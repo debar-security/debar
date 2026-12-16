@@ -28,6 +28,7 @@ Which objects a scan finds inside a file, or makes of it again as another kind, 
 ## limits.embedded-executable-size Bounds The Executables Found Inside Another File
 
 - A Windows executable found inside another file with more than `limits.embedded-executable-size` bytes from its start to that file's end is not an object, and `embedded-executable-size` is named among the limits reached; one with exactly that many is an object.
+- A candidate whose headers do not give the offset facts of a Windows executable names no limit, whatever its size.
 - The default is 40 MiB.
 
 ## An Object Found Inside Another Is Not Searched For Objects Of Its Own

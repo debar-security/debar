@@ -6219,6 +6219,10 @@ fn the_recognised_type_is_the_same_whatever_the_bound_holds(requirement: &str) {
         Vec::<String>::new(),
         "{requirement}: recognised as the kind found last that always replaces, the object is not matched as binary data"
     );
+    assert!(
+        bounded.is_empty(),
+        "{requirement}: at every bound, `0` included, the last find of each kind is held, even past the count: {bounded:?}"
+    );
     assert_eq!(
         (bounded, limits),
         (unbounded, vec![Limit::HeldTypeFinds]),

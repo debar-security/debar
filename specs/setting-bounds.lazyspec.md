@@ -153,6 +153,7 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 - A detection found in that object, before or after the bound is reached, is still reported.
 - A file listed as a false positive that reaches the bound is trusted, like one that reaches any other limit leaving content unread.
 - Finds recorded within that count never count against it while `limits.files` is bounded; with `limits.files` unbounded they count against it too.
+- At every bound, `0` included, the last find of each kind is held, even past the count.
 - The type an object is recognised as is the same whatever this bound holds.
 - Allowed more, the same file names no limit and the scan is complete.
 - It takes a whole number, or `unbounded`.

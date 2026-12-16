@@ -3003,15 +3003,6 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         {
             return Ok(Flow::Continue);
         }
-        if self.is_described_as_an_executable(find.scanned_as)?
-            && self
-                .settings
-                .limits
-                .largest_embedded_executable
-                .is_some_and(|largest| from.length() > largest)
-        {
-            return Ok(self.limit_reached_silently(Limit::LargestEmbeddedExecutable));
-        }
         let host_kind = self.current_kind();
         let modules = self.modules;
         let mut tested = Ok(Flow::Continue);
@@ -3040,6 +3031,15 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 checked_extent(from, length)
             }
         };
+        if self.is_described_as_an_executable(find.scanned_as)?
+            && self
+                .settings
+                .limits
+                .largest_embedded_executable
+                .is_some_and(|largest| bytes.length() > largest)
+        {
+            return Ok(self.limit_reached_silently(Limit::LargestEmbeddedExecutable));
+        }
         let find = EmbeddedFind { starts_at, ..find };
         Ok(match self.embedded_find_scanned(find, sought, bytes)? {
             Child::Aborted => Flow::Abort,

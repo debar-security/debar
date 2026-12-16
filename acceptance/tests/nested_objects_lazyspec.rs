@@ -509,6 +509,33 @@ fn native_scan(image: &Path, settings: &[&str], input: &Path) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
+fn scanned_under_half_a_kibibyte(name: &str) -> String {
+    let case = generated(name);
+    let window = &case.sample[1024..];
+    let hashed = format!(
+        "{}:{}:Test.Window\n",
+        lowercase_hex(&Sha256::digest(window)),
+        window.len()
+    );
+    let (directory, compiled) = databases(
+        &format!("largest-executable-{name}"),
+        &[
+            ("types.ftm", EXECUTABLE_TYPES.to_owned()),
+            ("windows.hsb", hashed),
+        ],
+    );
+    let input = directory.join("input");
+    write_file(&input, &case.sample).unwrap();
+    native_scan(
+        &compiled.image,
+        &[
+            "--matching.every-match=true",
+            "--limits.embedded-executable-size=512B",
+        ],
+        &input,
+    )
+}
+
 #[test]
 fn limits_embedded_executable_size_bounds_the_executables_found_inside_another_file() {
     const REQUIREMENT: &str =
@@ -563,6 +590,18 @@ fn limits_embedded_executable_size_bounds_the_executables_found_inside_another_f
     assert!(
         at_one_kibibyte.contains("embedded-executable-size"),
         "{REQUIREMENT}: the limit is named: {at_one_kibibyte}"
+    );
+    let invalid_headers = scanned_under_half_a_kibibyte("e03_lfanew_zero");
+    assert!(
+        !invalid_headers.contains("Test.Window")
+            && !invalid_headers.contains("embedded-executable-size"),
+        "{REQUIREMENT}: a candidate whose headers do not give the offset facts of a Windows executable names no limit, whatever its size: {invalid_headers}"
+    );
+    let valid_headers = scanned_under_half_a_kibibyte("e01_pe_after_pe");
+    assert!(
+        !valid_headers.contains("Test.Window")
+            && valid_headers.contains("embedded-executable-size"),
+        "{REQUIREMENT}: a Windows executable with more bytes than the setting is not an object, and the limit is named: {valid_headers}"
     );
     assert_eq!(
         debar::settings_table()
