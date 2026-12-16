@@ -1,10 +1,10 @@
 use crate::executable_layout::{aligned_down, aligned_up_without_wrapping};
-use crate::upx_packed_executables::fixed_headers::{
-    FIXED_DOS_HEADER_BYTES, FIXED_HEADERS_END, TIME_DATE_STAMP, fixed_dos_header,
-    fixed_headers_over,
+use crate::packed_executables::fixed_dos_header::{
+    FIXED_DOS_HEADER_BYTES, TIME_DATE_STAMP, fixed_dos_header,
 };
+use crate::packed_executables::working_image::WorkingImage;
+use crate::upx_packed_executables::fixed_headers::{FIXED_HEADERS_END, fixed_headers_over};
 use crate::upx_packed_executables::image_fields::{put_u32, u16_at, u32_at, within};
-use crate::upx_packed_executables::working_image::WorkingImage;
 
 pub const WORKING_ROOM_PAST_THE_IMAGE: u32 = 8192;
 

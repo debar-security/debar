@@ -3,8 +3,8 @@
 use std::cell::Cell;
 
 use debar_formats::{
-    BUILT_IN_MODULES, FormatModule, ModuleContext, ModuleError, ModuleOutput, Object, PartSource,
-    Stage,
+    BUILT_IN_MODULES, FormatModule, ModuleContext, ModuleError, ModuleOutput, Object,
+    PACKED_EXECUTABLES, PartSource, Stage,
 };
 use debar_image::{
     ByteSet, Category, Digest, EngineFeature, HashPurpose, HashSignature, HashedSize, Image,
@@ -1262,6 +1262,19 @@ fn a_program_scanned_with_section_hashes_off_has_no_section_table_parsed() -> Ou
         })
         .collect();
     assert_eq!(without_sections.len() + 1, BUILT_IN_MODULES.len());
+    let without_sections_or_unpacking: Vec<&dyn FormatModule> = without_sections
+        .iter()
+        .copied()
+        .filter(|module| {
+            module.kinds() != PACKED_EXECUTABLES.kinds()
+                || module.stage() != PACKED_EXECUTABLES.stage()
+                || module.feature_switch().is_some()
+        })
+        .collect();
+    assert_eq!(
+        without_sections_or_unpacking.len() + 1,
+        without_sections.len()
+    );
     let bytes_read = |compiled: &[u8],
                       modules: FormatModules<'_>,
                       not_scanned: NotScannedRecords|
@@ -1295,6 +1308,17 @@ fn a_program_scanned_with_section_hashes_off_has_no_section_table_parsed() -> Ou
             )?,
             "{not_scanned:?}"
         );
+        if not_scanned == NotScannedRecords::Dropped {
+            assert_eq!(
+                off,
+                bytes_read(
+                    &switched_off,
+                    FormatModules::new(&without_sections_or_unpacking),
+                    not_scanned
+                )?,
+                "with every unpacker off and no records wanted, nothing is read to unpack"
+            );
+        }
         let on = bytes_read(&switched_on, FormatModules::built_in(), not_scanned)?;
         assert!(
             on > off,
