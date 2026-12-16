@@ -9,6 +9,11 @@ use crate::object::{Object, Regenerable};
 const SOURCE_READ_BYTES: u64 = 64 * 1024;
 const HISTORY_KEPT_BYTES: u64 = 64 * 1024;
 const MOST_WINDOWS_READ_AGAIN: usize = 4;
+const READ_PIECE_BYTES: u64 = 64 * 1024;
+const PULLED_AHEAD_KEPT_BYTES: u64 = 64 * 1024;
+const MOST_WINDOW_BYTES: u64 = HISTORY_KEPT_BYTES
+    .saturating_add(READ_PIECE_BYTES)
+    .saturating_add(PULLED_AHEAD_KEPT_BYTES);
 
 pub trait Pull {
     fn pull(&mut self, into: &mut Vec<u8>) -> Result<bool, InputError>;
@@ -85,6 +90,7 @@ struct Window<'o> {
     start: u64,
     bytes: Vec<u8>,
     finished: bool,
+    pulled_past_what_it_holds: bool,
 }
 
 impl<'o> Regenerated<'o> {
@@ -106,6 +112,7 @@ impl<'o> Window<'o> {
             start: 0,
             bytes: Vec::new(),
             finished: false,
+            pulled_past_what_it_holds: false,
         }
     }
 
@@ -128,7 +135,11 @@ impl<'o> Window<'o> {
             .saturating_add(u64::try_from(dropped).unwrap_or(u64::MAX));
     }
 
-    fn reach(&mut self, offset: u64, end: u64) -> Result<(), InputError> {
+    fn holds_through(&self, end: u64) -> bool {
+        !self.pulled_past_what_it_holds || end <= self.end()
+    }
+
+    fn reach(&mut self, offset: u64, end: u64, length: u64) -> Result<(), InputError> {
         self.forget_before(offset);
         while self.end() < end && !self.finished {
             if !self.source.pull(&mut self.bytes)? {
@@ -136,7 +147,20 @@ impl<'o> Window<'o> {
             }
             self.forget_before(offset);
         }
+        self.forget_past(end.saturating_add(PULLED_AHEAD_KEPT_BYTES).min(length));
         Ok(())
+    }
+
+    fn forget_past(&mut self, kept_end: u64) {
+        if self.end() > kept_end {
+            let kept = usize::try_from(kept_end.saturating_sub(self.start)).unwrap_or(usize::MAX);
+            self.bytes.truncate(kept);
+            self.pulled_past_what_it_holds = true;
+        }
+        let most = usize::try_from(MOST_WINDOW_BYTES).unwrap_or(usize::MAX);
+        if self.bytes.capacity() > most {
+            self.bytes.shrink_to(most);
+        }
     }
 }
 
@@ -179,6 +203,13 @@ impl Regenerable for Regenerated<'_> {
         *self.reading.borrow_mut() = None;
         self.reading_again.borrow_mut().clear();
     }
+
+    fn most_reading_state_bytes(&self) -> u64 {
+        let most_windows = u64::try_from(MOST_WINDOWS_READ_AGAIN)
+            .unwrap_or(u64::MAX)
+            .saturating_add(1);
+        most_windows.saturating_mul(MOST_WINDOW_BYTES.min(self.length))
+    }
 }
 
 impl<'o> Regenerated<'o> {
@@ -218,20 +249,27 @@ impl<'o> Regenerated<'o> {
             wanted,
             length: self.length,
         };
-        let end = offset.checked_add(wanted).filter(|end| *end <= self.length);
-        let Some(end) = end else {
+        if offset
+            .checked_add(wanted)
+            .is_none_or(|end| end > self.length)
+        {
             return Err(beyond);
-        };
-        if offset < window.start {
-            *window = Window::from_the_start(&self.factory);
         }
-        window.reach(offset, end)?;
-        let from = usize::try_from(offset.saturating_sub(window.start)).unwrap_or(usize::MAX);
-        let to = from.saturating_add(into.len());
-        let Some(held) = window.bytes.get(from..to) else {
-            return Err(beyond);
-        };
-        into.copy_from_slice(held);
+        let mut at = offset;
+        for piece in into.chunks_mut(usize::try_from(READ_PIECE_BYTES).unwrap_or(usize::MAX)) {
+            let piece_end = at.saturating_add(u64::try_from(piece.len()).unwrap_or(u64::MAX));
+            if at < window.start || !window.holds_through(piece_end) {
+                *window = Window::from_the_start(&self.factory);
+            }
+            window.reach(at, piece_end, self.length)?;
+            let from = usize::try_from(at.saturating_sub(window.start)).unwrap_or(usize::MAX);
+            let to = from.saturating_add(piece.len());
+            let Some(held) = window.bytes.get(from..to) else {
+                return Err(beyond);
+            };
+            piece.copy_from_slice(held);
+            at = piece_end;
+        }
         Ok(())
     }
 }
@@ -294,6 +332,56 @@ mod tests {
             after_the_far_read <= most_held && after_a_rewind <= most_held,
             "held {after_the_far_read} bytes after a far read and {after_a_rewind} after a rewind, for {} bytes",
             PIECE * PIECES
+        );
+    }
+
+    struct AllInOnePull {
+        length: usize,
+        pulled: bool,
+    }
+
+    impl Pull for AllInOnePull {
+        fn pull(&mut self, into: &mut Vec<u8>) -> Result<bool, InputError> {
+            if self.pulled {
+                return Ok(false);
+            }
+            self.pulled = true;
+            into.extend((0..self.length).map(|at| u8::try_from(at % 251).unwrap()));
+            Ok(true)
+        }
+    }
+
+    #[test]
+    fn a_whole_read_through_one_large_pull_holds_no_more_than_its_declared_reading_state() {
+        let length = PIECE * 40;
+        let factory: PullFactory<'static> = Box::new(move || {
+            Box::new(AllInOnePull {
+                length,
+                pulled: false,
+            })
+        });
+        let object = Regenerated::new(factory, u64::try_from(length).unwrap());
+        let mut whole = vec![0u8; length];
+
+        object.read_at(0, &mut whole).unwrap();
+        let after_the_whole_read = bytes_held_reading(&object);
+        let mut again = vec![0u8; 3 * PIECE];
+        object
+            .read_again_at(u64::try_from(length - 3 * PIECE).unwrap(), &mut again)
+            .unwrap();
+        let after_a_read_again = bytes_held_reading(&object);
+
+        let declared = usize::try_from(object.most_reading_state_bytes()).unwrap();
+        assert!(
+            whole
+                .iter()
+                .enumerate()
+                .all(|(at, byte)| usize::from(*byte) == at % 251)
+        );
+        assert_eq!(again.as_slice(), &whole[length - 3 * PIECE..]);
+        assert!(
+            after_the_whole_read <= declared && after_a_read_again <= declared,
+            "held {after_the_whole_read} then {after_a_read_again} bytes, declared {declared}"
         );
     }
 

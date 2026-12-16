@@ -40,12 +40,12 @@ impl ProducedBytesHeld {
 }
 
 #[derive(Debug, Clone, Default)]
-pub struct SignatureTrustMemory {
+pub struct BoundedMemory {
     held: ProducedBytesHeld,
     most: Option<u64>,
 }
 
-impl SignatureTrustMemory {
+impl BoundedMemory {
     #[must_use]
     pub fn bounded_by(most: Option<u64>) -> Self {
         Self {
@@ -261,9 +261,7 @@ mod tests {
 
     use debar_platform::input::{InputError, ObjectBytes};
 
-    use super::{
-        HeldBytes, HeldPieces, PIECE_BYTES, Pieces, ProducedBytesHeld, SignatureTrustMemory,
-    };
+    use super::{BoundedMemory, HeldBytes, HeldPieces, PIECE_BYTES, Pieces, ProducedBytesHeld};
     use crate::byte_store::{Production, StoreError, StoreFault};
 
     struct ChargedLikeTheStore {
@@ -350,7 +348,7 @@ mod tests {
 
     #[test]
     fn signature_trust_memory_fits_its_whole_bound_and_refuses_a_sum_it_cannot_count() {
-        let memory = SignatureTrustMemory::bounded_by(Some(u64::MAX));
+        let memory = BoundedMemory::bounded_by(Some(u64::MAX));
 
         let whole = memory.room_for(u64::MAX);
         assert!(whole.is_some(), "the whole bound fits");
@@ -361,7 +359,7 @@ mod tests {
         drop(whole);
         assert_eq!(memory.held(), 0);
 
-        let unbounded = SignatureTrustMemory::bounded_by(None);
+        let unbounded = BoundedMemory::bounded_by(None);
         let _everything = unbounded.room_for(u64::MAX).unwrap();
         assert!(
             unbounded.room_for(1).is_none(),

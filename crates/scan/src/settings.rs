@@ -25,6 +25,7 @@ pub const DEFAULT_LARGEST_PAGE_WITHOUT_TAGS: u64 = 8 * MEBIBYTE;
 pub const DEFAULT_LARGEST_TEXT_NORMALISED: u64 = 20 * MEBIBYTE;
 pub const DEFAULT_MOST_PRODUCED_BYTES_HELD: u64 = 16 * MEBIBYTE;
 pub const DEFAULT_MOST_SIGNATURE_TRUST_MEMORY: u64 = 256 * 1024;
+pub const DEFAULT_MOST_REGENERATED_READING_MEMORY: u64 = 16 * MEBIBYTE;
 pub const DEFAULT_LARGEST_DECODER_HISTORY: u64 = 64 * MEBIBYTE;
 pub const LARGEST_DECODER_HISTORY_TAKEN: u64 = 1024 * MEBIBYTE;
 pub const DEFAULT_LARGEST_SOLID_BLOCKS: u64 = 2 * 1024 * MEBIBYTE;
@@ -193,6 +194,7 @@ pub struct Limits {
     pub most_produced_bytes_held: Option<u64>,
     pub read_ahead: ReadAhead,
     pub most_signature_trust_memory: Option<u64>,
+    pub most_regenerated_reading_memory: Option<u64>,
     pub spill_space: SpillSpace,
     pub largest_decoder_history: u64,
     pub largest_solid_blocks: Option<u64>,
@@ -243,6 +245,7 @@ impl Default for Limits {
             most_produced_bytes_held: Some(DEFAULT_MOST_PRODUCED_BYTES_HELD),
             read_ahead: DEFAULT_READ_AHEAD,
             most_signature_trust_memory: Some(DEFAULT_MOST_SIGNATURE_TRUST_MEMORY),
+            most_regenerated_reading_memory: Some(DEFAULT_MOST_REGENERATED_READING_MEMORY),
             spill_space: SpillSpace::OneScansWorstCase,
             largest_decoder_history: DEFAULT_LARGEST_DECODER_HISTORY,
             largest_solid_blocks: Some(DEFAULT_LARGEST_SOLID_BLOCKS),

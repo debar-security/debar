@@ -42,7 +42,7 @@ use debar_platform::mapped_file::{CopyRefusal, MappedFile, MappingError};
 use debar_platform::spill::{KeyPagesError, SpillSetupError, SpillWriteError};
 use debar_platform::threads::{ThreadCount, each_in_parallel};
 use debar_scan::{
-    Completion, DEFAULT_LARGEST_SOLID_BLOCKS, FinishedObject, FormatModules, Limit,
+    Completion, DEFAULT_LARGEST_SOLID_BLOCKS, FinishedObject, FormatModules, LayerId, Limit,
     NotScannedRecords, ObjectBytes, ObjectObserver, ProcessSpill, ScanFailure, ScanReport,
     ScanSettings, ScanTime, Shortage, Sight, SpillOfTheProcess, StoreFault, Unobserved,
     UnprovedExtraContent, Verdict, WhatWasNotScanned, matched_content, scan, scan_with_modules,
@@ -7468,4 +7468,89 @@ fn a_scan_never_keeps_more_produced_bytes_than_its_limits_bound() {
         nearest > 0.0,
         "{REQUIREMENT}: the generated files produced something to keep"
     );
+}
+
+const REGENERATED_STREAM_BYTES: usize = 5000;
+
+fn ole2_document_with_a_stream_ending(mark: &[u8]) -> Vec<u8> {
+    let mut contents = vec![b' '; REGENERATED_STREAM_BYTES - mark.len()];
+    contents.extend_from_slice(mark);
+    ole2_document(vec![Ole2Node::Stream("Contents".to_owned(), contents)])
+}
+
+fn scanned_reading_within(image: &Image, document: &[u8], given: &[(&str, &str)]) -> ScanReport {
+    let given: Vec<(&str, String)> = given
+        .iter()
+        .map(|(name, value)| (*name, (*value).to_owned()))
+        .collect();
+    scan(image, &Held(document), &settings(&given), &mut Unobserved)
+}
+
+fn regenerated_reading_named(report: &ScanReport) -> bool {
+    report
+        .limits
+        .iter()
+        .any(|reached| reached.limit == Limit::RegeneratedReadingMemory)
+}
+
+fn detected_inside(report: &ScanReport) -> bool {
+    report
+        .reported
+        .iter()
+        .any(|reported| reported.name == IN_A_MEMBER && reported.layer != LayerId(0))
+}
+
+#[test]
+fn memory_regenerated_reading_bounds_the_memory_held_to_read_content_decoded_again_instead_of_kept()
+{
+    const REQUIREMENT: &str = "memory.regenerated-reading Bounds The Memory Held To Read Content Decoded Again Instead Of Kept";
+    let image = kept_bound_image();
+    let image = Image::open(&image).unwrap();
+    let clean = ole2_document_with_a_stream_ending(b"nothing to see");
+    let marked = ole2_document_with_a_stream_ending(b"MEMBER-END-MARK");
+    let no_reading = [("memory.regenerated-reading", "0B")];
+    let nothing_produced = [("memory.produced-bytes", "0B")];
+
+    let clean_without_reading = scanned_reading_within(&image, &clean, &no_reading);
+    let clean_by_default = scanned_reading_within(&image, &clean, &[]);
+    let clean_with_nothing_produced = scanned_reading_within(&image, &clean, &nothing_produced);
+    let marked_without_reading = scanned_reading_within(&image, &marked, &no_reading);
+    let marked_by_default = scanned_reading_within(&image, &marked, &[]);
+    let marked_with_nothing_produced = scanned_reading_within(&image, &marked, &nothing_produced);
+
+    assert_eq!(
+        (
+            regenerated_reading_named(&clean_without_reading),
+            clean_without_reading.verdict
+        ),
+        (true, Verdict::NotWhollyScanned),
+        "{REQUIREMENT}: a stream whose reading does not fit: {:?}",
+        clean_without_reading.limits
+    );
+    assert!(
+        !detected_inside(&marked_without_reading)
+            && marked_without_reading.verdict == Verdict::StrongIndicator,
+        "{REQUIREMENT}: the stream is not scanned, the document holding it is: {:?}",
+        marked_without_reading.reported
+    );
+    for (setting, clean, marked) in [
+        ("the default", &clean_by_default, &marked_by_default),
+        (
+            "memory.produced-bytes at 0B",
+            &clean_with_nothing_produced,
+            &marked_with_nothing_produced,
+        ),
+    ] {
+        assert_eq!(
+            (clean.limits.is_empty(), clean.verdict),
+            (true, Verdict::NothingFound),
+            "{REQUIREMENT}: {setting}: {:?}",
+            clean.limits
+        );
+        assert!(
+            detected_inside(marked),
+            "{REQUIREMENT}: {setting}: the stream is scanned: {:?}",
+            marked.reported
+        );
+    }
 }

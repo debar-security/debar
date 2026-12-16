@@ -1,13 +1,14 @@
 use debar_formats::{
-    AfterTheEntry, ByteStore, ChargedRoom, ContainerEntry, ContentBeingScanned, ContextOfTheObject,
-    DecoderHistoryHeld, ExecutableFacts, ExtentFound, Fact, FormatModule, HeaderCheck, Limit,
-    ModuleContext, ModuleError, ModuleOutput, Object, ObjectWindow, Part, PartBytes, PartOutcome,
-    PartRole, PartSource, PictureFingerprint, ProducedBytesHeld, ProgramBounds, ProgramHost,
-    ProgramLimit, Reached, Regenerable, RunEnd, RunFailure, ScanTimeCharge, SignatureTrust,
-    SignatureTrustMemory, SolidBlocksKept, Stage, StoreError, TrustJudged, TrustJudgement,
-    Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, Unsupported, WhyNoFingerprint,
-    executable_icons, fingerprint_picture, holds_an_mbr_partition_table, program_executable_facts,
-    recognised_picture, run_program_charged, starts_with_an_arj_main_header,
+    AfterTheEntry, BoundedMemory, ByteStore, ChargedRoom, ContainerEntry, ContentBeingScanned,
+    ContextOfTheObject, DecoderHistoryHeld, ExecutableFacts, ExtentFound, Fact, FormatModule,
+    HeaderCheck, Limit, ModuleContext, ModuleError, ModuleOutput, Object, ObjectWindow, Part,
+    PartBytes, PartOutcome, PartRole, PartSource, PictureFingerprint, ProducedBytesHeld,
+    ProgramBounds, ProgramHost, ProgramLimit, Reached, Regenerable, RunEnd, RunFailure,
+    ScanTimeCharge, SignatureTrust, SolidBlocksKept, Stage, StoreError, TrustJudged,
+    TrustJudgement, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, Unsupported,
+    WhyNoFingerprint, executable_icons, fingerprint_picture, holds_an_mbr_partition_table,
+    program_executable_facts, recognised_picture, run_program_charged,
+    starts_with_an_arj_main_header,
 };
 use debar_image::{
     EngineAlert, EngineFeature, FoundBy, IconGroups, Image, ImageError, IndexedProgram, Indicator,
@@ -251,6 +252,9 @@ fn scan_stopped_by(
         held_by_modules,
         held_beyond_the_reference,
         decoder_history_held: DecoderHistoryHeld::default(),
+        regenerated_reading: BoundedMemory::bounded_by(
+            settings.limits.most_regenerated_reading_memory,
+        ),
         solid_blocks_kept: &solid_blocks_kept,
         kept: &kept,
         extra_kept: &extra_kept,
@@ -468,6 +472,7 @@ const fn ends_the_scan(content: Content, limit: Limit) -> bool {
         | Limit::LargestVbaModule
         | Limit::MostDecodedScriptBytes
         | Limit::MostProducedBytesHeld
+        | Limit::RegeneratedReadingMemory
         | Limit::SpillSpace
         | Limit::LargestDecoderHistory
         | Limit::LargestDecodedFolder
@@ -574,6 +579,7 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     held_by_modules: ProducedBytesHeld,
     held_beyond_the_reference: ProducedBytesHeld,
     decoder_history_held: DecoderHistoryHeld,
+    regenerated_reading: BoundedMemory,
     solid_blocks_kept: &'b SolidBlocksKept,
     kept: &'b KeptBytes,
     extra_kept: &'b KeptBytes,
@@ -1491,20 +1497,30 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         kind: Option<ObjectKind>,
         table_bytes: PartBytes<'o>,
     ) -> Result<TableExamination, ScanFailure> {
-        let Some((bytes, produced)) = self.certificate_table_bytes(table_bytes)? else {
-            self.limit_reached_silently(Limit::MostProducedBytesHeld);
-            return Ok(TableExamination::NotWholeOrNotClean);
-        };
-        let _held_while_examined =
-            (produced > 0).then(|| ChargedRoom::charged_to(self.held(), produced));
-        if bytes.length() <= LARGEST_OBJECT_LEFT_UNSCANNED {
+        let length = table_bytes.length();
+        if length <= LARGEST_OBJECT_LEFT_UNSCANNED {
             return Ok(TableExamination::NotWholeOrNotClean);
         }
-        match self.refused_at_the_push(bytes.length())? {
+        match self.refused_at_the_push(length)? {
             Some(Child::Aborted) => return Ok(TableExamination::Aborted),
             Some(_) => return Ok(TableExamination::NotWholeOrNotClean),
             None => {}
         }
+        let reading_state = self.reading_state_held(&table_bytes);
+        let held_bytes = match reading_state {
+            Ok(_) => self.certificate_table_bytes(table_bytes)?,
+            Err(_) => None,
+        };
+        let Some((bytes, produced)) = held_bytes else {
+            self.limit_reached_silently(
+                reading_state.err().unwrap_or(Limit::MostProducedBytesHeld),
+            );
+            return Ok(TableExamination::NotWholeOrNotClean);
+        };
+        let _held_while_examined = (
+            reading_state,
+            (produced > 0).then(|| ChargedRoom::charged_to(self.held(), produced)),
+        );
         self.table_scanned(kind, bytes)
     }
 
@@ -1891,8 +1907,21 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             })?;
             return Ok(Child::Queued);
         }
+        if let Some(refused) = self.refused_before_its_bytes(part.role, part.bytes.length())? {
+            return Ok(refused);
+        }
+        let reading_state = match self.reading_state_held(&part.bytes) {
+            Ok(reading_state) => reading_state,
+            Err(limit) => {
+                return Ok(match self.limit_reached_silently(limit) {
+                    Flow::Continue => Child::Refused(limit),
+                    Flow::Abort => Child::Aborted,
+                });
+            }
+        };
         let (bytes, produced) = self.part_bytes(part.bytes)?;
-        let held = (produced > 0).then(|| ChargedRoom::charged_to(self.held(), produced));
+        let held = reading_state
+            .or_else(|| (produced > 0).then(|| ChargedRoom::charged_to(self.held(), produced)));
         match part.role {
             PartRole::Child { kind, found_by } => self.found_child(
                 found_by,
@@ -1918,6 +1947,38 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 child
             }
         }
+    }
+
+    fn refused_before_its_bytes(
+        &mut self,
+        role: PartRole,
+        length: u64,
+    ) -> Result<Option<Child>, ScanFailure> {
+        let pushed = match role {
+            PartRole::Child { .. } | PartRole::NormalisedChild => {
+                if self.nested_in_a_certificate_table() {
+                    return Ok(Some(Child::Aborted));
+                }
+                length > LARGEST_OBJECT_LEFT_UNSCANNED
+            }
+            PartRole::View { .. } => length > 0,
+        };
+        if pushed {
+            self.refused_at_the_push(length)
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn reading_state_held(&self, bytes: &PartBytes<'o>) -> Result<Option<ChargedRoom>, Limit> {
+        let reading_state = bytes.most_reading_state_bytes();
+        if reading_state == 0 {
+            return Ok(None);
+        }
+        self.regenerated_reading
+            .room_for(reading_state)
+            .map(Some)
+            .ok_or(Limit::RegeneratedReadingMemory)
     }
 
     fn bytes_left_waiting(&self, bytes: PartBytes<'o>) -> Result<Object<'o>, ScanFailure> {
@@ -2126,9 +2187,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         Ok(Some(SignatureTrust {
             rules: Rc::new(rules),
             moment,
-            memory: SignatureTrustMemory::bounded_by(
-                self.settings.limits.most_signature_trust_memory,
-            ),
+            memory: BoundedMemory::bounded_by(self.settings.limits.most_signature_trust_memory),
             work: self
                 .ledger
                 .meter_stopped_with_the_scan(self.settings.limits.longest_certificate_trust),
@@ -4153,6 +4212,7 @@ const fn exceeded(limit: Limit) -> Option<EngineAlert> {
         Limit::LargestVbaModule
         | Limit::MostDecodedScriptBytes
         | Limit::MostProducedBytesHeld
+        | Limit::RegeneratedReadingMemory
         | Limit::SpillSpace
         | Limit::LargestDecoderHistory
         | Limit::LargestDecodedFolder
@@ -4206,6 +4266,7 @@ const fn leaves_the_scan_short(limit: Limit) -> bool {
         | Limit::LargestVbaModule
         | Limit::MostDecodedScriptBytes
         | Limit::MostProducedBytesHeld
+        | Limit::RegeneratedReadingMemory
         | Limit::LargestDecoderHistory
         | Limit::LargestDecodedFolder
         | Limit::LargestSolidBlocks
@@ -4277,6 +4338,7 @@ const fn leaves_content_unread(limit: Limit) -> bool {
         | Limit::LargestVbaModule
         | Limit::MostDecodedScriptBytes
         | Limit::MostProducedBytesHeld
+        | Limit::RegeneratedReadingMemory
         | Limit::LargestDecoderHistory
         | Limit::LargestDecodedFolder
         | Limit::LargestSolidBlocks

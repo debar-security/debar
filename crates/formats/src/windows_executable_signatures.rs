@@ -12,7 +12,7 @@ use crate::authenticode::{
 };
 use crate::byte_store::{StoreError, StoreFault};
 use crate::context::{ModuleContext, SignatureTrust};
-use crate::held_bytes::{ChargedRoom, SignatureTrustMemory};
+use crate::held_bytes::{BoundedMemory, ChargedRoom};
 use crate::limits::Limit;
 use crate::module::{
     FeatureSwitch, FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource,
@@ -285,7 +285,7 @@ fn judged(
 }
 
 struct RoomTrustHolds<'m> {
-    memory: &'m SignatureTrustMemory,
+    memory: &'m BoundedMemory,
     refused: Cell<bool>,
 }
 

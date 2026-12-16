@@ -7,6 +7,8 @@ use crate::held_bytes::HeldBytes;
 
 pub trait Regenerable: ObjectBytes {
     fn release_reading_state(&self);
+
+    fn most_reading_state_bytes(&self) -> u64;
 }
 
 pub struct ReleasedLater<'o>(Weak<dyn Regenerable + 'o>);
@@ -244,6 +246,12 @@ impl Regenerable for Object<'_> {
             producer.release_reading_state();
         }
     }
+
+    fn most_reading_state_bytes(&self) -> u64 {
+        self.its_own_producer
+            .as_ref()
+            .map_or(0, |producer| producer.most_reading_state_bytes())
+    }
 }
 
 impl ChargedObjectBytes for Object<'_> {
@@ -390,6 +398,10 @@ mod tests {
 
     impl Regenerable for ReadThrough<'_> {
         fn release_reading_state(&self) {}
+
+        fn most_reading_state_bytes(&self) -> u64 {
+            0
+        }
     }
 
     impl<'o> ReadThrough<'o> {

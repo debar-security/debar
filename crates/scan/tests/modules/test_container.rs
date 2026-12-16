@@ -425,6 +425,10 @@ struct KeptBytes(Vec<u8>);
 
 impl Regenerable for KeptBytes {
     fn release_reading_state(&self) {}
+
+    fn most_reading_state_bytes(&self) -> u64 {
+        0
+    }
 }
 
 impl ObjectBytes for KeptBytes {
@@ -806,6 +810,10 @@ impl Repeated {
 
 impl Regenerable for Repeated {
     fn release_reading_state(&self) {}
+
+    fn most_reading_state_bytes(&self) -> u64 {
+        0
+    }
 }
 
 impl ObjectBytes for Repeated {
@@ -870,6 +878,10 @@ impl Regenerable for ReadWithAReadingState<'_> {
             READING_STATE_BYTES_HELD.fetch_sub(READING_STATE_LENGTH, Ordering::Relaxed);
         }
     }
+
+    fn most_reading_state_bytes(&self) -> u64 {
+        READING_STATE_LENGTH
+    }
 }
 
 impl Drop for ReadWithAReadingState<'_> {
@@ -901,6 +913,10 @@ struct ReadsCounted {
 
 impl Regenerable for ReadsCounted {
     fn release_reading_state(&self) {}
+
+    fn most_reading_state_bytes(&self) -> u64 {
+        0
+    }
 }
 
 impl ObjectBytes for ReadsCounted {
@@ -927,6 +943,10 @@ struct ChargedOnEveryRead {
 
 impl Regenerable for ChargedOnEveryRead {
     fn release_reading_state(&self) {}
+
+    fn most_reading_state_bytes(&self) -> u64 {
+        0
+    }
 }
 
 impl ObjectBytes for ChargedOnEveryRead {
@@ -951,6 +971,10 @@ struct DecodedThroughFilters {
 
 impl Regenerable for DecodedThroughFilters {
     fn release_reading_state(&self) {}
+
+    fn most_reading_state_bytes(&self) -> u64 {
+        0
+    }
 }
 
 impl ObjectBytes for DecodedThroughFilters {

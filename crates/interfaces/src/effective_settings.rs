@@ -166,6 +166,7 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | SettingId::ProducedBytes
             | SettingId::ReadAhead
             | SettingId::SignatureTrust
+            | SettingId::RegeneratedReading
             | SettingId::Decoder
             | SettingId::ExtraSize
             | SettingId::ExtraFiles
@@ -324,6 +325,7 @@ fn apply_to_mirrors(id: SettingId, value: Value, mirrors: &mut MirrorSettings) {
             | SettingId::ImageMapOverlayInPlace
             | SettingId::CertificateTrustTime
             | SettingId::SignatureTrust
+            | SettingId::RegeneratedReading
             | SettingId::CertificateValidityTime
             | SettingId::CertificateTrust
             | SettingId::ImageCheckInterval,
@@ -429,6 +431,7 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
             | SettingId::ProducedBytes
             | SettingId::ReadAhead
             | SettingId::SignatureTrust
+            | SettingId::RegeneratedReading
             | SettingId::Decoder
             | SettingId::ExtraSize
             | SettingId::ExtraFiles
@@ -1290,6 +1293,9 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
         (SettingId::SignatureTrust, Value::Amount(amount)) => {
             limits.most_signature_trust_memory = amount.limit();
         }
+        (SettingId::RegeneratedReading, Value::Amount(amount)) => {
+            limits.most_regenerated_reading_memory = amount.limit();
+        }
         (SettingId::SpillSpace, Value::SpillSpace(space)) => {
             limits.spill_space = space.for_the_scan();
         }
@@ -1394,6 +1400,7 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | SettingId::ProducedBytes
             | SettingId::ReadAhead
             | SettingId::SignatureTrust
+            | SettingId::RegeneratedReading
             | SettingId::Decoder
             | SettingId::ExtraSize
             | SettingId::ExtraFiles

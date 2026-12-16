@@ -9,9 +9,9 @@
 use std::rc::Rc;
 
 use debar_formats::{
-    ByteStore, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA, DecoderHistoryHeld,
-    FormatModule, HELD_CERTIFICATE_BYTES, ModuleContext, ModuleOutput, Object, ProducedBytesHeld,
-    Production, Room, SignatureTrust, SignatureTrustMemory, StoreError, StoreFault, TrustJudged,
+    BoundedMemory, ByteStore, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA,
+    DecoderHistoryHeld, FormatModule, HELD_CERTIFICATE_BYTES, ModuleContext, ModuleOutput, Object,
+    ProducedBytesHeld, Production, Room, SignatureTrust, StoreError, StoreFault, TrustJudged,
     TrustJudgement, WINDOWS_EXECUTABLE_SIGNATURES,
 };
 use debar_image::{ObjectKind, SecondsSinceTheEpoch};
@@ -136,7 +136,7 @@ fn context(
         rules: Rc::new(rules),
         moment,
         work: trust_work,
-        memory: SignatureTrustMemory::default(),
+        memory: BoundedMemory::default(),
     }))
 }
 

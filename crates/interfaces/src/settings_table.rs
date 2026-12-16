@@ -8,9 +8,10 @@ use debar_scan::{
     DEFAULT_MOST_EXTRA_BYTES_HELD, DEFAULT_MOST_EXTRA_FILES, DEFAULT_MOST_FILES,
     DEFAULT_MOST_ICON_GROUP_ENTRIES, DEFAULT_MOST_PRODUCED_BYTES_HELD,
     DEFAULT_MOST_PROGRAM_BUFFER_BYTES, DEFAULT_MOST_PROGRAM_WORK,
-    DEFAULT_MOST_SIGNATURE_TRUST_MEMORY, DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS,
-    DEFAULT_READS_OF_EACH_COUNTED_BYTE, DEFAULT_SECTION_HASH_BYTES_PER_OBJECT_BYTE,
-    LARGEST_DECODER_HISTORY_TAKEN, MOST_EXTRA_BYTES_HELD_TAKEN, ReadAhead,
+    DEFAULT_MOST_REGENERATED_READING_MEMORY, DEFAULT_MOST_SIGNATURE_TRUST_MEMORY,
+    DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS, DEFAULT_READS_OF_EACH_COUNTED_BYTE,
+    DEFAULT_SECTION_HASH_BYTES_PER_OBJECT_BYTE, LARGEST_DECODER_HISTORY_TAKEN,
+    MOST_EXTRA_BYTES_HELD_TAKEN, ReadAhead,
 };
 
 use debar_matching::{
@@ -143,6 +144,7 @@ pub enum SettingId {
     ProducedBytes,
     ReadAhead,
     SignatureTrust,
+    RegeneratedReading,
     Decoder,
     ExtraSize,
     ExtraFiles,
@@ -286,7 +288,7 @@ const SCAN_SPEED_SIZING: &str = "processor time grows in proportion to the bytes
 
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn settings_table() -> [Setting; 79] {
+pub fn settings_table() -> [Setting; 80] {
     [
         Setting {
             id: SettingId::FileSize,
@@ -733,6 +735,21 @@ pub fn settings_table() -> [Setting; 79] {
             bound: Bound::Ceiling {
                 bounds: "the memory one scan holds to judge a Windows executable's signature",
                 sizing: "memory only, held while one signature is judged and given back after, a little over 1 KiB for each distinct certificate it embeds; the 40 largest certificate tables among 4,956 signed Windows executables measured needed at most 4,446 bytes to be judged, so the default of 256 KiB is over 50 times that",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::RegeneratedReading,
+            scope: Scope::Memory,
+            setting: "regenerated-reading",
+            kind: Kind::Size {
+                default: Amount::Bounded(DEFAULT_MOST_REGENERATED_READING_MEMORY),
+            },
+            does: "The most memory one scan holds at once to read content that is decoded again each time it is read instead of being kept, such as a PDF stream, an OLE2 stream or a RAR archive's comment text, across every such object open at once, nested ones included: each holds the most its reading can keep from the moment it is handed to the scan until its scan ends, up to 960 KiB for a decoded stream, the length of a comment's text, or a bit for each sector of an OLE2 document; content whose reading does not fit is not scanned, the limit is named and the scan is not wholly scanned",
+            bound: Bound::Ceiling {
+                bounds: "the memory one scan holds to read content decoded again instead of kept",
+                sizing: "peak memory per scan grows by up to this amount, beside `memory.produced-bytes`; the default of 16 MiB holds a decoded stream's reading at each of the 16 levels `limits.depth` allows by default",
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::Live,
