@@ -37,6 +37,7 @@ mod lzma_range_coder;
 mod mach_o_universal;
 mod mail;
 mod mbr_partition_table;
+mod mew_packed_executables;
 mod module;
 mod nspack_packed_executables;
 mod object;

@@ -295,18 +295,6 @@ fn no_room_to_unpack(
 }
 
 fn packed_pair(layout: &PackingLayout) -> Option<PackedPair> {
-    layout.sections.windows(2).find_map(|pair| match pair {
-        [unpacked, packed]
-            if unpacked.length == 0
-                && unpacked.virtual_size != 0
-                && packed.length != 0
-                && packed.virtual_size != 0 =>
-        {
-            Some(PackedPair {
-                unpacked: *unpacked,
-                packed: *packed,
-            })
-        }
-        _ => None,
-    })
+    let (unpacked, packed) = layout.empty_section_before_a_full_one()?;
+    Some(PackedPair { unpacked, packed })
 }

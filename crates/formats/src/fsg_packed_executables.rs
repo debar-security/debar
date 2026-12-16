@@ -1,4 +1,3 @@
-mod decompressor;
 mod forms;
 mod section_addresses;
 
@@ -6,15 +5,15 @@ use debar_platform::input::InputError;
 
 use crate::context::{ModuleContext, Unpacker, UnpackersSwitchedOn};
 use crate::executable_layout::PackingLayout;
-use crate::fsg_packed_executables::decompressor::decompressed;
 use crate::fsg_packed_executables::forms::{Ending, Plan, Planned, planned, recognised};
 use crate::limits::Limit;
 use crate::little_endian::read_within;
 use crate::module::{ModuleError, ModuleOutput};
 use crate::object::Object;
 use crate::packed_executables::rebuilt_executable::{
-    RebuiltHeaders, RebuiltSection, rebuilt_headers,
+    RebuiltHeaders, RebuiltSection, SectionPlacement, rebuilt_headers,
 };
+use crate::packed_executables::tag_bit_stream::{Input, decompressed};
 use crate::packed_executables::unpacked_child::{Piece, unpacked_child};
 use crate::packed_executables::working_image::WorkingImage;
 
@@ -131,7 +130,12 @@ fn decompressed_sections(
     let mut produced = 0usize;
     let mut sections = Vec::new();
     for index in 0..plan.addresses.count() {
-        let made = decompressed(input, image, produced, room.checked_sub(produced)?)?;
+        let made = decompressed(
+            Input::Apart(input),
+            image,
+            produced,
+            room.checked_sub(produced)?,
+        )?;
         input = input.get(made.consumed..)?;
         if let Some(address) = plan.addresses.address(index) {
             sections.push(DecompressedSection {
@@ -180,7 +184,12 @@ fn rebuilt(
             length: u32::try_from(section.bytes.length).ok()?,
         });
     }
-    let headers = rebuilt_headers(image_base, entry_point, &rebuilt_sections)?;
+    let headers = rebuilt_headers(
+        image_base,
+        entry_point,
+        &rebuilt_sections,
+        SectionPlacement::AsGiven,
+    )?;
     Some((
         headers,
         sections.iter().map(|section| section.bytes).collect(),
