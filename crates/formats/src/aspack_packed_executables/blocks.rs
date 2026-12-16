@@ -58,13 +58,12 @@ pub fn walked(
             Err(stopped @ Undecoded::Stopped(_)) => return Err(stopped),
         }
         if fix_up_pending && length > LONGEST_BLOCK_LEFT_UNFIXED {
-            let marker_at = u64::from(entry).saturating_add(u64::from(offsets.call_marker));
-            let marker = found(
-                usize::try_from(marker_at)
+            let marker_at = found(
+                usize::try_from(u64::from(entry).saturating_add(u64::from(offsets.call_marker)))
                     .ok()
-                    .and_then(|at| image.byte(at)),
+                    .filter(|&at| image.byte(at).is_some()),
             )?;
-            found(calls_fixed_up(image, block_at, length, marker))?;
+            found(calls_fixed_up(image, block_at, length, marker_at))?;
             fix_up_pending = false;
         }
         at = at.saturating_add(u64::from(version.descriptor_bytes()));
@@ -130,14 +129,14 @@ fn calls_fixed_up(
     image: &mut WorkingImage<'_, '_>,
     block_at: usize,
     length: u32,
-    marker: u8,
+    marker_at: usize,
 ) -> Option<()> {
     let end = length.checked_sub(POSITIONS_LEFT_AT_THE_END)?;
     let mut offset = 0u32;
     while offset < end {
         let at = block_at.checked_add(usize::try_from(offset).ok()?)?;
         let operand_at = at.checked_add(1)?;
-        if CALLS.contains(&image.byte(at)?) && image.byte(operand_at)? == marker {
+        if CALLS.contains(&image.byte(at)?) && image.byte(operand_at)? == image.byte(marker_at)? {
             let target = image.word(operand_at)?.wrapping_shr(8);
             for (step, byte) in (0usize..).zip(target.wrapping_sub(offset).to_le_bytes()) {
                 image.put(operand_at.checked_add(step)?, byte)?;

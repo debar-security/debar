@@ -31,6 +31,7 @@ pub enum AspackAttempt<'o> {
     NotUnpacked,
     RefusedAtALimit,
     ScanEnds,
+    DamagedEndsTheScan,
 }
 
 enum Unpacking {
@@ -63,8 +64,7 @@ pub fn aspack_attempt<'o>(
         return Ok(AspackAttempt::ScanEnds);
     }
     if image_length > LARGEST_IMAGE {
-        context.reached_silently(Limit::DamagedStructure);
-        return Ok(AspackAttempt::ScanEnds);
+        return Ok(AspackAttempt::DamagedEndsTheScan);
     }
     let Ok(image_memory) = context.decoder_memory_charged(image_length) else {
         context.reached_silently(Limit::LargestDecoderHistory);

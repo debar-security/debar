@@ -510,3 +510,10 @@ path = "../crates/formats/fuzz_targets/aspack_packed_executables.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "wwpack_packed_executables"
+path = "../crates/formats/fuzz_targets/wwpack_packed_executables.rs"
+test = false
+doc = false
+bench = false

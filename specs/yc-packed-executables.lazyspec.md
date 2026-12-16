@@ -10,7 +10,7 @@ What a scan finds inside a 32-bit Windows executable packed by yC (yoda's Crypte
 
 ## A yC-Packed Windows Executable's Unpacked Image Is Scanned As One Object
 
-- A 32-bit Windows executable with more than one section, whose entry point is its last section's address, rounded down to the section alignment, plus 0x60, holds one of yC's three entry forms, whose check is computed in 32-bit arithmetic that wraps, naming a first layer longer than 0x800 bytes and shorter than 0x2000, holds yC's store and loop after its first decryptor, is long enough to hold that first layer, and has 200 or more bytes after its entry point in the file, wherever the entry point maps, is unpacked as yC-packed.
+- A 32-bit Windows executable with more than one section, whose entry point is its last section's address, rounded down to the section alignment, plus 0x60, holds one of yC's three entry forms, whose check is computed in 32-bit arithmetic that wraps, naming a first layer longer than 0x800 bytes and shorter than 0x2000, holds yC's store and loop after its first decryptor and is long enough to hold that first layer, wherever the entry point maps, is unpacked as yC-packed.
 - One with an empty section before a full one is first tried as UPX-packed, as the reference scanner orders them, and is unpacked as yC-packed when UPX's decompressors give no image.
 - The unpacked image is one object one level below the executable, typed from its bytes.
 - A detection in the unpacked image is reported on that object.
@@ -26,6 +26,7 @@ What a scan finds inside a 32-bit Windows executable packed by yC (yoda's Crypte
 
 - An executable recognised as yC-packed whose decryptor holds an instruction the reference scanner does not run, takes more than 100,000,000 short jumps over one layer or section, returns to an instruction it has already run for the same byte, or lies before the start of the file, or that has a section starting past the end of its unpacked image, gives no unpacked object; when no packer then gives an image, `damaged-structure` is named and the scan is not wholly scanned.
 - One with an empty section before a full one whose sizes the reference scanner's UPX test refuses, ending the scan before yC, is not unpacked and names `damaged-structure`.
+- One whose entry point has fewer than 200 bytes after it in the file is not unpacked, as the reference scanner ends its scan there before trying any packer after UPX; unless a packer before then gave an image, `damaged-structure` is named and the scan is not wholly scanned.
 - With a switch line turning yC unpacking off, it is not unpacked, `yc-packed-image` is named as not scanned and the scan is not wholly scanned.
 
 ## A yC-Packed Executable Past A Limit Is Not Unpacked And Names The Limit

@@ -43,7 +43,7 @@ const RAW_IMAGE_PAST_A_GIBIBYTE: (usize, &str) = (
     "6c5f9187448e28201e378ffe99f1c1315170ffae01814e1d911bc1be6dc6c547",
 );
 const DECODER_ROOM_FOR_THE_RAW_IMAGE: &str = "--memory.decoder=128MiB";
-const REFERENCE_CHILDREN: [(&str, usize, &str); 33] = [
+const REFERENCE_CHILDREN: [(&str, usize, &str); 34] = [
     (
         "s-212",
         4608,
@@ -133,6 +133,11 @@ const REFERENCE_CHILDREN: [(&str, usize, &str); 33] = [
         "s-oep-from-block",
         4608,
         "52fa1523c5fa8485d902133acdf6079caa438ecefa3d9d9ff8e954cdfcf57bfe",
+    ),
+    (
+        "s-fixup-marker-rewritten",
+        9216,
+        "9e79e08f33b3387bae5597d3e5bc6a5405da7197249412ab4f3864132d4eaee4",
     ),
     (
         "s-keep-all",

@@ -16,9 +16,7 @@ use crate::packed_executables::rebuilt_executable::{
 };
 use crate::packed_executables::unpacked_child::{Piece, unpacked_child};
 use crate::packed_executables::working_image::WorkingImage;
-use crate::petite_packed_executables::entry::{
-    Version, compressed_at_level_zero, reaches_petite, recognised,
-};
+use crate::petite_packed_executables::entry::{Version, compressed_at_level_zero, recognised};
 use crate::petite_packed_executables::original_entry::{EntryFacts, original_entry_point};
 use crate::petite_packed_executables::records::{PlacedRecord, compacted, in_address_order};
 use crate::petite_packed_executables::table::walked;
@@ -32,6 +30,7 @@ pub enum PetiteAttempt<'o> {
     NotUnpacked,
     RefusedAtALimit,
     ScanEnds,
+    DamagedEndsTheScan,
 }
 
 struct Unpacked {
@@ -52,9 +51,6 @@ pub fn petite_attempt<'o>(
     let Some(version) = recognised(object, layout)? else {
         return Ok(PetiteAttempt::NotPetite);
     };
-    if !reaches_petite(object, layout) {
-        return Ok(PetiteAttempt::NotUnpacked);
-    }
     if !switched_on.is_on(Unpacker::Petite) {
         return Ok(PetiteAttempt::SwitchedOff);
     }
@@ -70,8 +66,7 @@ pub fn petite_attempt<'o>(
         .iter()
         .any(|section| section.start != 0 && section.length == 0);
     if span == 0 || span > LARGEST_IMAGE || raw_offset_without_raw_size {
-        context.reached_silently(Limit::DamagedStructure);
-        return Ok(PetiteAttempt::ScanEnds);
+        return Ok(PetiteAttempt::DamagedEndsTheScan);
     }
     let Ok(_image_memory) = context.decoder_memory_charged(span) else {
         context.reached_silently(Limit::LargestDecoderHistory);

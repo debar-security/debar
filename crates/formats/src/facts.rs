@@ -64,6 +64,7 @@ pub enum Unsupported {
     PetitePackedImage,
     YcPackedImage,
     AspackPackedImage,
+    WwpackPackedImage,
     CompressedFlashFile,
     MachOUniversalBinary,
     WebPageCutShortAtAStyleEnd,

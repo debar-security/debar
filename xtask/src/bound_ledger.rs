@@ -10,7 +10,7 @@ pub struct RecordedBound {
     pub basis: Basis,
 }
 
-pub const LEDGER: [RecordedBound; 139] = [
+pub const LEDGER: [RecordedBound; 140] = [
     RecordedBound {
         path: "crates/formats/src/authenticode.rs",
         name: "LONGEST_ALIGNMENT_AFTER_THE_SIGNATURE",
@@ -716,6 +716,13 @@ pub const LEDGER: [RecordedBound; 139] = [
         name: "LARGEST_IMAGE",
         basis: Basis::Observed {
             note: "knowledge/aspack.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/wwpack_packed_executables.rs",
+        name: "LARGEST_ALLOCATION",
+        basis: Basis::Observed {
+            note: "knowledge/wwpack.md",
         },
     },
     RecordedBound {
