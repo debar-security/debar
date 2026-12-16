@@ -210,6 +210,7 @@ fn context<'h>(
         work.clone(),
         held,
         history,
+        &debar_formats::BoundedMemory::default(),
     )
     .keeping_produced_bytes_in(&InMemory)
 }

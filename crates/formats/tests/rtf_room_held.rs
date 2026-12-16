@@ -170,6 +170,7 @@ fn context<'s>(
         WorkMeter::unlimited(),
         held,
         &DecoderHistoryHeld::default(),
+        &debar_formats::BoundedMemory::default(),
     )
     .watching_the_room_of(room)
     .keeping_produced_bytes_in(store)

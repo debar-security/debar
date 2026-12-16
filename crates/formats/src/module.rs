@@ -159,6 +159,30 @@ pub enum PartBytes<'o> {
     },
 }
 
+impl PartBytes<'_> {
+    #[must_use]
+    pub fn length(&self) -> u64 {
+        match self {
+            Self::Window { length, .. } | Self::HeldElsewhere { length, .. } => *length,
+            Self::Produced(bytes) => ObjectBytes::length(bytes.as_slice()),
+            Self::Regenerable(producer) => producer.length(),
+            Self::Kept(kept) | Self::KeptCopy { kept, .. } => kept.length(),
+        }
+    }
+
+    #[must_use]
+    pub fn most_reading_state_bytes(&self) -> u64 {
+        match self {
+            Self::Regenerable(producer) => producer.most_reading_state_bytes(),
+            Self::Window { .. }
+            | Self::Produced(_)
+            | Self::HeldElsewhere { .. }
+            | Self::Kept(_)
+            | Self::KeptCopy { .. } => 0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ObjectWindow {
     pub offset: u64,

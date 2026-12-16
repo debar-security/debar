@@ -1,3 +1,5 @@
+const WORD_BYTES: u64 = 8;
+
 pub struct Visited {
     highest: i64,
     words: Vec<u64>,
@@ -9,6 +11,14 @@ impl Visited {
             highest,
             words: Vec::new(),
         }
+    }
+
+    pub fn most_bytes_held(highest: i64) -> u64 {
+        u64::try_from(highest.saturating_add(1))
+            .unwrap_or(0)
+            .div_ceil(64)
+            .max(1)
+            .saturating_mul(WORD_BYTES)
     }
 
     #[cfg(test)]

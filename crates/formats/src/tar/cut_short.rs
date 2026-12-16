@@ -45,6 +45,10 @@ impl<'o> EndedWithZeros<'o> {
 
 impl Regenerable for EndedWithZeros<'_> {
     fn release_reading_state(&self) {}
+
+    fn most_reading_state_bytes(&self) -> u64 {
+        0
+    }
 }
 
 impl ObjectBytes for EndedWithZeros<'_> {

@@ -13,6 +13,7 @@ use std::process::Command;
 
 use serde_json::{Value, json};
 
+use acceptance::cabinet::{Compression, File, Folder, cabinet};
 use acceptance::zip_archive::{Member, zip_archive};
 use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, native_verdict,
@@ -23,7 +24,8 @@ use upx_packed::{
     lzma_compressed_with_an_end_marker, nrv_compressed, nrv2b_run_cut_short, unpacked_program,
 };
 
-const FILE_TYPES: &str = "0:0:4d5a:DOS executable:CL_TYPE_ANY:CL_TYPE_MSEXE\n";
+const FILE_TYPES: &str = "0:0:4d5a:DOS executable:CL_TYPE_ANY:CL_TYPE_MSEXE\n\
+0:0:4d53434600000000:MS CAB:CL_TYPE_ANY:CL_TYPE_MSCAB\n";
 const UNPACKED_MARKER: &[u8] = b"UNPACKEDUNPACKEDUNPACKEDUNPACKED";
 const IN_THE_UNPACKED_IMAGE: &str = "Test.InTheUnpackedImage";
 const WHOLE_UNPACKED_IMAGE: &str = "Test.WholeUnpackedImage";
@@ -33,6 +35,7 @@ const UPX_UNPACKING_OFF: &[u8] = b"PE:0xBFF5F\n";
 const EXECUTABLE_MODULES_OFF: &[u8] = b"PE:0x9FF4F\n";
 const MAX_FILE_SIZE: &str = "Heuristics.Limits.Exceeded.MaxFileSize";
 const ROOM_BESIDE_THE_PACKED_DATA: u32 = 0x3000;
+const MSZIP_HISTORY_BYTES: u64 = 32 * 1024;
 
 const LZMA_REBUILT_OVER_THE_DATA_SHA256: &str =
     "1956a3a899289ed696b0a888a2c4f0c4ded6500195af4e1b39ec79b3890ed329";
@@ -1161,6 +1164,7 @@ fn the_decoder_bound_counts_everything_unpacking_holds(
         just_enough["verdict"], "StrongIndicator",
         "{requirement}: just enough unpacks: {just_enough}"
     );
+    unpacking_in_a_cabinet_counts_its_history_held(requirement, image, &input, large_room, needed);
     let over_a_gibibyte = UpxPacked {
         room_in_memory: 0x4000_1000,
         ..rebuilt()
@@ -1472,4 +1476,54 @@ fn the_reference_lzma_attempt_unpacks_whatever_the_added_scan_time_left() {
     let limits = named(&scanned, "findings", "limit");
     assert!(limits.contains(&"added-scan-time".to_owned()), "{scanned}");
     assert!(!limits.contains(&"scan-time".to_owned()), "{scanned}");
+}
+
+fn unpacking_in_a_cabinet_counts_its_history_held(
+    requirement: &str,
+    image: &Path,
+    input: &Path,
+    large_room: &UpxPacked,
+    needed: u64,
+) {
+    write_file(
+        input,
+        &cabinet(&[Folder::of(
+            Compression::Mszip,
+            vec![File::new("packed.exe", &large_room.bytes())],
+        )])
+        .unwrap(),
+    )
+    .unwrap();
+    let in_a_cabinet_short = matched_content_ending(
+        image,
+        input,
+        &[&format!(
+            "--memory.decoder={}B",
+            needed + MSZIP_HISTORY_BYTES - 1
+        )],
+    );
+    assert_eq!(
+        (
+            &in_a_cabinet_short["limits"],
+            &in_a_cabinet_short["verdict"]
+        ),
+        (
+            &json!(["LargestDecoderHistory"]),
+            &json!("NotWhollyScanned")
+        ),
+        "{requirement}: in an MSZIP CAB folder, one byte short of unpacking beside its history"
+    );
+    let in_a_cabinet = matched_content_ending(
+        image,
+        input,
+        &[&format!(
+            "--memory.decoder={}B",
+            needed + MSZIP_HISTORY_BYTES
+        )],
+    );
+    assert_eq!(
+        (&in_a_cabinet["limits"], &in_a_cabinet["verdict"]),
+        (&json!([]), &json!("StrongIndicator")),
+        "{requirement}: in an MSZIP CAB folder, exactly unpacking beside its history: {in_a_cabinet}"
+    );
 }

@@ -180,6 +180,7 @@ fn context_with_scan_bytes_left(
         WorkMeter::unlimited(),
         held,
         &DecoderHistoryHeld::default(),
+        &debar_formats::BoundedMemory::default(),
     )
     .keeping_produced_bytes_in(&InMemory)
 }

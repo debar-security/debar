@@ -5,10 +5,10 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use debar_formats::{
-    ByteStore, ChargedRoom, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA,
+    BoundedMemory, ByteStore, ChargedRoom, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA,
     DecoderHistoryHeld, FormatModule, Limit, ModuleContext, ModuleError, ModuleOutput, Object,
-    ProducedBytesHeld, Production, Reached, Room, SignatureTrust, SignatureTrustMemory, StoreError,
-    StoreFault, TrustJudged, WINDOWS_EXECUTABLE_SIGNATURES,
+    ProducedBytesHeld, Production, Reached, Room, SignatureTrust, StoreError, StoreFault,
+    TrustJudged, WINDOWS_EXECUTABLE_SIGNATURES,
 };
 use debar_image::{ObjectKind, SecondsSinceTheEpoch};
 use debar_matching::{CertificateUses, TrustingRule, TrustingRules, WorkMeter};
@@ -248,13 +248,14 @@ fn judged_reading(object: Object<'_>, most_trust_memory: u64, keeps: TheCopy) ->
         WorkMeter::unlimited(),
         &produced_bytes_held,
         &DecoderHistoryHeld::default(),
+        &debar_formats::BoundedMemory::default(),
     )
     .keeping_produced_bytes_in(&store)
     .with_signature_trust(Some(SignatureTrust {
         rules: Rc::new(the_trusting_root()),
         moment: Some(JUDGED_AT),
         work: WorkMeter::unlimited(),
-        memory: SignatureTrustMemory::bounded_by(Some(most_trust_memory)),
+        memory: BoundedMemory::bounded_by(Some(most_trust_memory)),
     }));
     let mut certificates = WINDOWS_EXECUTABLE_SIGNATURES
         .open(object, &mut context)

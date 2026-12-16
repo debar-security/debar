@@ -38,6 +38,7 @@ What a scan does with a picture that a loaded signature's picture fingerprint su
 - A JPEG cut short, without its end marker or with corrupt entropy data gets the fingerprint of what decodes, the rows it lacks grey.
 - A progressive JPEG of 100 scans gets a fingerprint, and one of 101 none.
 - A JPEG whose decoder fails, or panics, gets none.
+- A picture whose decoder panics writes nothing to standard error, and its scan ends as for any other damaged picture.
 - A BMP cut short in its headers, palette or pixels, or whose runs or deltas leave its picture, gets none; one whose runs end early gets the fingerprint of its picture with the pixels left black.
 - A TIFF cut short in its header, directory or data, or whose PackBits, LZW, Deflate, Group 4 or JPEG data is corrupt, gets none; so does one whose Deflate data codes its distances with a single code longer than one bit.
 

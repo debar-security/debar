@@ -81,7 +81,7 @@ pub use facts::{
     DocumentAction, EncryptedContent, Fact, MacroLanguage, ScriptLanguage, Unsupported,
 };
 pub use held_bytes::{
-    ChargedRoom, HeldBytes, HeldPieces, Pieces, ProducedBytesHeld, SignatureTrustMemory,
+    BoundedMemory, ChargedRoom, HeldBytes, HeldPieces, Pieces, ProducedBytesHeld,
 };
 pub use limits::{Limit, Reached, Room};
 pub use lzma_decoder::{
@@ -96,7 +96,7 @@ pub use module::{
     ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes, PartRole, PartSource, Stage,
     TrustJudged, TrustJudgement, nothing_left_unopened,
 };
-pub use object::{Object, Regenerable, ReleasedLater};
+pub use object::{Object, ReadingCharged, Regenerable, ReleasedLater};
 pub use picture_fingerprint::{
     PictureFingerprint, WhyNoFingerprint, fingerprint_picture, recognised_picture,
 };

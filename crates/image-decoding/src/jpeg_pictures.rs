@@ -1,5 +1,5 @@
+use crate::caught_panics::caught;
 use std::io::Read;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use zune_core::bytestream::ZCursor;
 use zune_core::colorspace::ColorSpace;
@@ -283,7 +283,7 @@ fn shrinking_beyond_the_grey_plane(plan: &ShrinkingPlan, size: PictureSize) -> u
 }
 
 fn within_the_decoder<T, E>(decoding: impl FnOnce() -> T) -> Result<T, NoFingerprint<E>> {
-    catch_unwind(AssertUnwindSafe(decoding)).map_err(|_| NoFingerprint::DecoderPanicked)
+    caught(decoding).map_err(|_| NoFingerprint::DecoderPanicked)
 }
 
 fn decoder_options() -> DecoderOptions {

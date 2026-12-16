@@ -5,7 +5,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::context::ModuleContext;
 use crate::held_bytes::{ChargedRoom, HeldBytes};
-use crate::object::Object;
+use crate::object::{Object, ReadingCharged};
 use crate::pdf::document::DocumentBytes;
 use crate::pdf::filters::Decoded;
 use crate::pdf::names::DocumentSigns;
@@ -124,10 +124,12 @@ impl<'o> ObjectStreams<'o> {
         length: u64,
         layout: ObjectStreamLayout,
         found: &mut FoundObjects<'_>,
+        reading_charged: ReadingCharged,
     ) -> Result<(), InputError> {
         let text = DocumentBytes::new(Object::regenerable(
             Box::new(Regenerated::new(pulls_of(&decoding), length)),
             found.work.clone(),
+            reading_charged,
         ));
         objects_found_in(&text, layout, self.streams.len(), found);
         text.take_failure()?;
@@ -555,6 +557,7 @@ mod tests {
                 signs: &mut DocumentSigns::default(),
                 work: work.clone(),
             },
+            crate::object::ReadingCharged::of_nothing(),
         );
         Found {
             outcome,
@@ -712,6 +715,7 @@ mod tests {
                     signs: &mut DocumentSigns::default(),
                     work: work.clone(),
                 },
+                crate::object::ReadingCharged::of_nothing(),
             )
             .unwrap();
         [&held_table, &table].map(|table| {
@@ -787,6 +791,7 @@ mod tests {
             WorkMeter::unlimited(),
             &ProducedBytesHeld::default(),
             &crate::DecoderHistoryHeld::default(),
+            &crate::BoundedMemory::default(),
         )
     }
 
@@ -825,6 +830,7 @@ mod tests {
                     signs: &mut DocumentSigns::default(),
                     work: work.clone(),
                 },
+                crate::object::ReadingCharged::of_nothing(),
             )
             .unwrap();
         ends_short.set(true);
@@ -868,6 +874,7 @@ mod tests {
                     signs: &mut DocumentSigns::default(),
                     work,
                 },
+                crate::object::ReadingCharged::of_nothing(),
             )
             .unwrap();
         let member = table.get(0).unwrap();
@@ -903,6 +910,7 @@ mod tests {
                     signs: &mut DocumentSigns::default(),
                     work: work.clone(),
                 },
+                crate::object::ReadingCharged::of_nothing(),
             )
             .unwrap();
         let members = table
