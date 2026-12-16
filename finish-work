@@ -307,7 +307,7 @@ files_not_build_output() {
     awk '
         /^!! / {
             name = substr($0, 4)
-            if (name == "target/" || name == "fuzz/target/" || name == "fuzz/coverage/" || name ~ /(^|\/)\.DS_Store$/) next
+            if (name == "target/" || name == "fuzz/target/" || name == "fuzz/coverage/" || name == "fuzz/corpus/" || name ~ /(^|\/)\.DS_Store$/) next
             print "ignored " name
             next
         }
@@ -435,7 +435,67 @@ forget_worktree() {
     rm -rf "$metadata" || fail "removing git's record of $1 failed"
 }
 
+fuzz_corpus_root() {
+    case "${DEBAR_FUZZ_CORPUS:-}" in
+        "") printf '%s\n' "$common/fuzz-corpus" ;;
+        /*) printf '%s\n' "$DEBAR_FUZZ_CORPUS" ;;
+        *) return 1 ;;
+    esac
+}
+
+corpus_problem=
+keep_fuzz_corpus() {
+    corpus_problem=
+    source="$1/fuzz/corpus"
+    [ -e "$source" ] || [ -L "$source" ] || return 0
+    if [ -L "$source" ] || [ ! -d "$source" ]; then
+        corpus_problem="$source is not a folder"
+        return 1
+    fi
+    odd="$(find "$source" ! -type f ! -type d | head -n 1)"
+    if [ -n "$odd" ]; then
+        corpus_problem="$odd is not a plain file"
+        return 1
+    fi
+    if ! shared="$(fuzz_corpus_root)"; then
+        corpus_problem="DEBAR_FUZZ_CORPUS must be an absolute path, and is \"${DEBAR_FUZZ_CORPUS:-}\""
+        return 1
+    fi
+    act "keep fuzz/corpus in $shared"
+    [ -z "$dry_run" ] || return 0
+    staging="$shared/.incoming.$$"
+    if ! mkdir -p "$staging"; then
+        corpus_problem="the shared corpus $shared could not be made"
+        return 1
+    fi
+    if ! find "$source" -type f -exec sh -c '
+        source="$1"; shared="$2"; staging="$3"; shift 3
+        for file; do
+            destination="$shared/${file#"$source"/}"
+            mkdir -p "$(dirname "$destination")" || exit 1
+            if [ -e "$destination" ]; then
+                cmp -s "$file" "$destination" && continue
+                destination="$destination-$(cksum < "$file" | cut -d " " -f 1)"
+                if [ -e "$destination" ]; then
+                    cmp -s "$file" "$destination" && continue
+                    exit 1
+                fi
+            fi
+            cp "$file" "$staging/incoming" && mv "$staging/incoming" "$destination" || exit 1
+        done
+    ' sh "$source" "$shared" "$staging" {} +; then
+        rm -rf "$staging"
+        corpus_problem="copying fuzz/corpus into $shared failed"
+        return 1
+    fi
+    rm -rf "$staging"
+}
+
 remove_directory() {
+    if ! keep_fuzz_corpus "$1"; then
+        say "$1: kept, its fuzz corpus could not be kept: $corpus_problem"
+        return 0
+    fi
     act "remove $1 ($(size_of "$1"))"
     [ -z "$dry_run" ] || return 0
     chmod -R u+w "$1" || fail "making $1 writable to remove it failed"
@@ -471,6 +531,10 @@ put_back() {
 remove_worktree_directory() {
     size="$(size_of "$path")"
     if [ -n "$dry_run" ]; then
+        if ! keep_fuzz_corpus "$path"; then
+            kept "its fuzz corpus could not be kept: $corpus_problem"
+            return 1
+        fi
         act "remove $path ($size)"
         return 0
     fi
@@ -497,6 +561,16 @@ remove_worktree_directory() {
         parked_from=
         locked_by_us=
         fail "$path changed while it was being removed, and something now stands at $path; the worktree is parked at $parked, still locked: move it back by hand once that is gone"
+    fi
+    if ! keep_fuzz_corpus "$parked"; then
+        if put_back; then
+            parked_from=
+            kept "its fuzz corpus could not be kept: $corpus_problem"
+            return 1
+        fi
+        parked_from=
+        locked_by_us=
+        fail "its fuzz corpus could not be kept ($corpus_problem), and something now stands at $path; the worktree is parked at $parked, still locked: move it back by hand once that is gone"
     fi
     act "remove $path ($size)"
     parked_from=

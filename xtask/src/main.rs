@@ -10,6 +10,7 @@ use xtask::bound_ledger::{LEDGER, UNSETTLED};
 use xtask::bounds::{bound_findings, is_checked_source};
 use xtask::exact_versions::loose_requirements;
 use xtask::fuzz_allowances::FuzzTree;
+use xtask::fuzz_corpus::{OWN_FUZZ_CORPUS_SETTING, fuzz_corpus_directory};
 use xtask::fuzz_roots::{WorkspaceMember, fuzz_roots, pinned_channel};
 use xtask::fuzz_tree::{
     FuzzTreeReading, lies_under_a_symlink, list_directory, paths_changed_between,
@@ -56,7 +57,6 @@ const XTASK_MANIFEST: &str = "xtask/Cargo.toml";
 const FUZZ_MANIFEST: &str = "fuzz/Cargo.toml";
 const FUZZ_PACKAGE: &str = "debar-fuzz";
 const FUZZ_SECONDS_PER_TARGET: u32 = 60;
-const FUZZ_CORPUS_DIRECTORY: &str = "corpus";
 const FUZZ_SEEDS_DIRECTORY: &str = "seeds";
 const THE_LIBRARY: &str = "debar";
 const THE_LIBRARY_MANIFEST: &str = "crates/interfaces/Cargo.toml";
@@ -395,6 +395,7 @@ fn run_miri(root: &Path) -> Result<(), Failure> {
 }
 
 fn run_fuzz_targets(root: &Path, seconds: u32, shard: Option<Shard>) -> Result<(), Failure> {
+    let corpus_directory = shared_fuzz_corpus(root)?;
     let checked = check_lint_tables_of_the_fuzz_tree(root)?;
     screen_the_fuzz_manifest(root)?;
     let nightly = read_text(root, NIGHTLY_TOOLCHAIN_FILE)?;
@@ -424,12 +425,17 @@ fn run_fuzz_targets(root: &Path, seconds: u32, shard: Option<Shard>) -> Result<(
         .map(|(_, target)| target)
         .filter(|target| {
             eprintln!("==> fuzz {target} for {seconds} s");
-            let corpus = format!("{FUZZ_CORPUS_DIRECTORY}/{target}");
+            let corpus = corpus_directory.join(target);
             let seeds = format!("{FUZZ_SEEDS_DIRECTORY}/{target}");
-            if std::fs::create_dir_all(fuzz.join(&corpus)).is_err() {
+            let Some(corpus) = corpus.to_str() else {
+                eprintln!("the shared fuzz corpus for {target} has a path that is not UTF-8");
+                return true;
+            };
+            if let Err(error) = std::fs::create_dir_all(corpus) {
+                eprintln!("cannot make the shared fuzz corpus {corpus}: {error}");
                 return true;
             }
-            let mut arguments = vec![toolchain.as_str(), "fuzz", "run", target, &corpus];
+            let mut arguments = vec![toolchain.as_str(), "fuzz", "run", target, corpus];
             if fuzz.join(&seeds).is_dir() {
                 arguments.push(&seeds);
             }
@@ -445,6 +451,19 @@ fn run_fuzz_targets(root: &Path, seconds: u32, shard: Option<Shard>) -> Result<(
             failed.join(", ")
         )))
     }
+}
+
+fn shared_fuzz_corpus(root: &Path) -> Result<PathBuf, Failure> {
+    let git_directory = command_output(
+        root,
+        "git",
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )?;
+    let git_directory = PathBuf::from(git_directory.strip_suffix('\n').unwrap_or(&git_directory));
+    Ok(fuzz_corpus_directory(
+        &git_directory,
+        std::env::var_os(OWN_FUZZ_CORPUS_SETTING),
+    )?)
 }
 
 fn check_release(root: &Path) -> Result<(), Failure> {

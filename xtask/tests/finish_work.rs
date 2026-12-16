@@ -178,11 +178,30 @@ impl Machine {
         self.finish_work_with_first_on_path(from, arguments, None)
     }
 
+    fn finish_work_with_fuzz_corpus(
+        &self,
+        from: &Path,
+        arguments: &[&str],
+        corpus: &Path,
+    ) -> Output {
+        self.finish_work_in_environment(from, arguments, None, Some(corpus))
+    }
+
     fn finish_work_with_first_on_path(
         &self,
         from: &Path,
         arguments: &[&str],
         first: Option<&Path>,
+    ) -> Output {
+        self.finish_work_in_environment(from, arguments, first, None)
+    }
+
+    fn finish_work_in_environment(
+        &self,
+        from: &Path,
+        arguments: &[&str],
+        first: Option<&Path>,
+        corpus: Option<&Path>,
     ) -> Output {
         let first = first.map_or_else(String::new, |directory| format!("{}:", directory.display()));
         let path = format!(
@@ -199,6 +218,8 @@ impl Machine {
         .current_dir(from)
         .env("PATH", path)
         .env("HOME", &self.root)
+        .env_remove("DEBAR_FUZZ_CORPUS")
+        .envs(corpus.map(|corpus| ("DEBAR_FUZZ_CORPUS", corpus)))
         .env("FAKE_LOG", fake("log"))
         .env("FAKE_PULLS", fake("pulls"))
         .env("FAKE_DOCKER_RESOURCES", fake("docker"))
@@ -1474,13 +1495,29 @@ fn a_terminated_run_leaves_no_lock_behind() {
     assert!(!listing.contains("locked"), "{listing}");
 }
 
+fn fuzzing_worktree(machine: &Machine, branch: &str, name: &str) -> PathBuf {
+    let worktree = machine.start_work(branch, name);
+    write(
+        &worktree.join("fuzz/.gitignore"),
+        "target/\ncorpus/\nartifacts/\n",
+    );
+    commit_and_push(&worktree, &format!("{name}.txt"));
+    machine.merge_into_main(branch);
+    worktree
+}
+
+fn shared_corpus(machine: &Machine) -> PathBuf {
+    PathBuf::from(machine.common_directory()).join("fuzz-corpus")
+}
+
+fn read(path: &Path) -> Option<String> {
+    fs::read_to_string(path).ok()
+}
+
 #[test]
-fn a_grown_fuzz_corpus_keeps_the_worktree() {
+fn a_fuzz_corpus_in_a_finished_worktree_joins_the_shared_corpus_and_the_worktree_goes() {
     let machine = Machine::new("fuzz-corpus");
-    let worktree = machine.start_work("feature/fuzzed", "fuzzed");
-    write(&worktree.join("fuzz/.gitignore"), "target/\ncorpus/\n");
-    commit_and_push(&worktree, "fuzzed.txt");
-    machine.merge_into_main("feature/fuzzed");
+    let worktree = fuzzing_worktree(&machine, "feature/fuzzed", "fuzzed");
     write(
         &worktree.join("fuzz/corpus/target/seed"),
         "an input fuzzing found\n",
@@ -1488,8 +1525,147 @@ fn a_grown_fuzz_corpus_keeps_the_worktree() {
 
     let output = machine.finish_work(&worktree, &[]);
 
-    assert_refused(&output, "ignored fuzz/corpus/");
+    assert_finished(&output);
+    assert!(!worktree.exists(), "{}", report(&output));
+    assert_eq!(
+        read(&shared_corpus(&machine).join("target/seed")).as_deref(),
+        Some("an input fuzzing found\n")
+    );
+    assert_eq!(
+        fs::read_dir(shared_corpus(&machine).join("target"))
+            .map(Iterator::count)
+            .ok(),
+        Some(1)
+    );
+}
+
+#[test]
+fn corpora_of_several_worktrees_add_up_without_repeats_or_overwrites() {
+    let machine = Machine::new("fuzz-corpora");
+    let first = fuzzing_worktree(&machine, "feature/first", "first");
+    let second = fuzzing_worktree(&machine, "feature/second", "second");
+    write(&first.join("fuzz/corpus/target/shared"), "found twice\n");
+    write(&first.join("fuzz/corpus/target/only-first"), "first\n");
+    write(&first.join("fuzz/corpus/target/clash"), "from the first\n");
+    write(&second.join("fuzz/corpus/target/shared"), "found twice\n");
+    write(&second.join("fuzz/corpus/target/only-second"), "second\n");
+    write(
+        &second.join("fuzz/corpus/target/clash"),
+        "from the second\n",
+    );
+
+    assert_finished(&machine.finish_work(&first, &[]));
+    assert_finished(&machine.finish_work(&second, &[]));
+
+    let mut kept: Vec<String> = fs::read_dir(shared_corpus(&machine).join("target"))
+        .unwrap_or_else(|error| panic!("{error}"))
+        .filter_map(|entry| fs::read_to_string(entry.ok()?.path()).ok())
+        .collect();
+    kept.sort();
+    assert_eq!(
+        kept,
+        vec![
+            "first\n",
+            "found twice\n",
+            "from the first\n",
+            "from the second\n",
+            "second\n"
+        ]
+    );
+}
+
+#[test]
+fn a_dry_run_names_the_corpus_it_would_keep_and_copies_nothing() {
+    let machine = Machine::new("fuzz-corpus-dry-run");
+    let worktree = fuzzing_worktree(&machine, "feature/fuzzed", "fuzzed");
+    write(&worktree.join("fuzz/corpus/target/seed"), "found\n");
+
+    let output = machine.finish_work(&worktree, &["--dry-run"]);
+
+    assert_finished(&output);
+    assert!(
+        report(&output).contains("would keep fuzz/corpus in "),
+        "{}",
+        report(&output)
+    );
     assert!(worktree.join("fuzz/corpus/target/seed").exists());
+    assert!(!shared_corpus(&machine).exists());
+}
+
+#[test]
+fn the_corpus_setting_names_where_the_shared_corpus_lives() {
+    let machine = Machine::new("fuzz-corpus-setting");
+    let worktree = fuzzing_worktree(&machine, "feature/fuzzed", "fuzzed");
+    write(&worktree.join("fuzz/corpus/target/seed"), "found\n");
+    let elsewhere = machine.root.join("elsewhere-corpus");
+
+    let output = machine.finish_work_with_fuzz_corpus(&worktree, &[], &elsewhere);
+
+    assert_finished(&output);
+    assert_eq!(
+        read(&elsewhere.join("target/seed")).as_deref(),
+        Some("found\n")
+    );
+    assert!(!shared_corpus(&machine).exists());
+}
+
+#[test]
+fn a_corpus_setting_that_is_not_an_absolute_path_keeps_the_worktree() {
+    let machine = Machine::new("fuzz-corpus-relative");
+    let worktree = fuzzing_worktree(&machine, "feature/fuzzed", "fuzzed");
+    write(&worktree.join("fuzz/corpus/target/seed"), "found\n");
+
+    let output = machine.finish_work_with_fuzz_corpus(&worktree, &[], Path::new("corpus-here"));
+
+    assert_refused(&output, "DEBAR_FUZZ_CORPUS must be an absolute path");
+    assert!(worktree.join("fuzz/corpus/target/seed").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_corpus_holding_anything_but_plain_files_keeps_the_worktree() {
+    let machine = Machine::new("fuzz-corpus-link");
+    let worktree = fuzzing_worktree(&machine, "feature/fuzzed", "fuzzed");
+    write(&worktree.join("fuzz/corpus/target/seed"), "found\n");
+    assert!(
+        std::os::unix::fs::symlink("/etc/hostname", worktree.join("fuzz/corpus/target/link"))
+            .is_ok()
+    );
+
+    let output = machine.finish_work(&worktree, &[]);
+
+    assert_refused(&output, "is not a plain file");
+    assert!(worktree.join("fuzz/corpus/target/seed").exists());
+    assert!(!shared_corpus(&machine).exists());
+}
+
+#[test]
+fn crash_inputs_keep_the_worktree() {
+    let machine = Machine::new("fuzz-artifacts");
+    let worktree = fuzzing_worktree(&machine, "feature/crashed", "crashed");
+    write(&worktree.join("fuzz/artifacts/target/crash-1"), "crash\n");
+
+    let output = machine.finish_work(&worktree, &[]);
+
+    assert_refused(&output, "ignored fuzz/artifacts/");
+    assert!(worktree.join("fuzz/artifacts/target/crash-1").exists());
+}
+
+#[test]
+fn a_sweep_keeps_the_corpus_of_a_leftover_folder_before_removing_it() {
+    let machine = Machine::new("fuzz-corpus-leftover");
+    fuzzing_worktree(&machine, "feature/fuzzed", "fuzzed");
+    let leftover_folder = leftover(&machine, "leftover");
+    write(&leftover_folder.join("fuzz/corpus/target/seed"), "found\n");
+
+    let output = machine.finish_work(&machine.main_checkout, &["--sweep"]);
+
+    assert_finished(&output);
+    assert!(!leftover_folder.exists(), "{}", report(&output));
+    assert_eq!(
+        read(&shared_corpus(&machine).join("target/seed")).as_deref(),
+        Some("found\n")
+    );
 }
 
 fn hooked_mv(machine: &Machine) -> PathBuf {
