@@ -2,6 +2,7 @@ use std::collections::VecDeque;
 
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::decoder_history::{DecoderMemory, HistoryCharged};
 use crate::object::Object;
 use crate::pulled::{Pull, Reading, WindowSource};
 use crate::seven_zip::coder_bytes::{CoderBytes, CoderHistory, CoderSource};
@@ -10,6 +11,7 @@ use crate::seven_zip::folder_bytes::{Ending, PackedStream};
 use crate::seven_zip::opening::LARGEST_ALLOCATION;
 
 const PIECE_BYTES: u64 = 64 * 1024;
+const OVERWRITTEN_GROWS_BY: u64 = 64 * 1024;
 const PROBABILITIES: usize = 256 + 2;
 const AFTER_A_NEAR_JUMP: usize = 256;
 const AFTER_A_CONDITIONAL_JUMP: usize = 257;
@@ -39,17 +41,15 @@ pub struct FourStreamSource {
     pub main: SubStream,
     pub range: PackedStream,
     pub length: u64,
-    pub largest_history: u64,
 }
 
 impl FourStreamSource {
-    const fn coder_source(self, sub_stream: SubStream) -> CoderSource {
+    const fn coder_source(sub_stream: SubStream) -> CoderSource {
         CoderSource {
             main: Some(sub_stream.coder),
             branches: None,
             packed: sub_stream.packed,
             length: sub_stream.length,
-            largest_history: self.largest_history,
             history: CoderHistory::HeldInMemory,
         }
     }
@@ -58,6 +58,7 @@ impl FourStreamSource {
 pub struct FourStreamBytes<'o> {
     archive: Object<'o>,
     source: FourStreamSource,
+    decoder_memory: DecoderMemory,
     reading: Reading,
     produced: u64,
     stage: Stage<'o>,
@@ -94,7 +95,8 @@ struct Conversion<'o> {
     main_ahead: Option<u8>,
     overwritten: VecDeque<u8>,
     overwritten_from: u64,
-    largest_history: u64,
+    decoder_memory: DecoderMemory,
+    overwritten_charged: HistoryCharged,
 }
 
 enum Settled<'o> {
@@ -136,10 +138,16 @@ enum Converted {
 }
 
 impl<'o> FourStreamBytes<'o> {
-    pub const fn new(archive: Object<'o>, source: FourStreamSource, reading: Reading) -> Self {
+    pub const fn new(
+        archive: Object<'o>,
+        source: FourStreamSource,
+        reading: Reading,
+        decoder_memory: DecoderMemory,
+    ) -> Self {
         Self {
             archive,
             source,
+            decoder_memory,
             reading,
             produced: 0,
             stage: Stage::Unchecked,
@@ -204,7 +212,8 @@ impl<'o> FourStreamBytes<'o> {
             main_ahead: None,
             overwritten: VecDeque::new(),
             overwritten_from: 0,
-            largest_history: self.source.largest_history,
+            overwritten_charged: self.decoder_memory.nothing_charged(),
+            decoder_memory: self.decoder_memory.clone(),
         });
         for _ in 0..RANGE_CODER_START_BYTES {
             let Some(byte) = conversion.range_coded.next_byte()? else {
@@ -291,8 +300,9 @@ impl<'o> FourStreamBytes<'o> {
     fn decoded_through(&mut self, sub_stream: SubStream) -> Result<Ending, InputError> {
         let mut bytes = CoderBytes::new(
             self.archive.clone(),
-            self.coder_source(sub_stream),
+            FourStreamSource::coder_source(sub_stream),
             Reading::Again,
+            self.decoder_memory.clone(),
         )?;
         let mut fresh = Vec::new();
         while bytes.pull(&mut fresh)? {
@@ -305,10 +315,6 @@ impl<'o> FourStreamBytes<'o> {
         Ok(bytes.ending())
     }
 
-    const fn coder_source(&self, sub_stream: SubStream) -> CoderSource {
-        self.source.coder_source(sub_stream)
-    }
-
     fn sub_stream_bytes(
         &self,
         sub_stream: SubStream,
@@ -317,8 +323,9 @@ impl<'o> FourStreamBytes<'o> {
         Ok(SubStreamBytes::new(
             SubStreamSource::Decoded(Box::new(CoderBytes::new(
                 self.archive.clone(),
-                self.coder_source(sub_stream),
+                FourStreamSource::coder_source(sub_stream),
                 reading,
+                self.decoder_memory.clone(),
             )?)),
             sub_stream.length,
         ))
@@ -360,6 +367,7 @@ impl<'o> FourStreamBytes<'o> {
             self.stage = self.unsettled(converted, failed_at);
             return Ok(());
         }
+        self.stage = Stage::Ended;
         let settled = self.settled(converted, failed_at, at)?;
         let output_replaced = matches!(settled, Settled::SubStreamFailed(_));
         self.settled_into(settled);
@@ -450,11 +458,11 @@ impl Conversion<'_> {
                 Converted::Failed
             });
         };
-        self.written(piece, out_at, byte);
         self.advance_main();
-        if !self.history_fits() {
+        if self.outgrows_the_history(*out_at) {
             return Ok(Converted::HistoryOutgrown);
         }
+        self.written(piece, out_at, byte);
         let previous = self.previous;
         if !branches(previous, byte) {
             self.previous = byte;
@@ -537,14 +545,33 @@ impl Conversion<'_> {
         *out_at = out_at.saturating_add(1);
     }
 
-    fn outgrows_the_history(&self, out_at: u64) -> bool {
+    fn outgrows_the_history(&mut self, out_at: u64) -> bool {
         let overwrites = out_at >= self.tail_start.saturating_add(self.main_at);
-        overwrites
-            && u64::try_from(self.overwritten.len()).unwrap_or(u64::MAX) >= self.largest_history
+        overwrites && !self.overwritten_held_to(self.overwritten.len().saturating_add(1))
     }
 
-    fn history_fits(&self) -> bool {
-        u64::try_from(self.overwritten.len()).unwrap_or(u64::MAX) <= self.largest_history
+    fn overwritten_held_to(&mut self, length: usize) -> bool {
+        let length = u64::try_from(length).unwrap_or(u64::MAX);
+        let charged = self.overwritten_charged.bytes();
+        if length <= charged {
+            return true;
+        }
+        let grown = charged
+            .saturating_mul(2)
+            .max(OVERWRITTEN_GROWS_BY)
+            .min(charged.saturating_add(self.decoder_memory.room_left()))
+            .max(length);
+        if self
+            .decoder_memory
+            .charged_more(&mut self.overwritten_charged, grown.saturating_sub(charged))
+            .is_err()
+        {
+            return false;
+        }
+        let grown = usize::try_from(grown).unwrap_or(usize::MAX);
+        self.overwritten
+            .try_reserve_exact(grown.saturating_sub(self.overwritten.len()))
+            .is_ok()
     }
 
     fn decoded_bit(&mut self, index: usize) -> Result<Option<bool>, InputError> {
@@ -681,6 +708,7 @@ mod tests {
     use lzma_rust2::filter::bcj2::{Bcj2Options, Bcj2Writer};
 
     use super::{FourStreamBytes, FourStreamSource, SubStream};
+    use crate::decoder_history::DecoderMemory;
     use crate::object::Object;
     use crate::pulled::{Pull, PullFactory, Reading, Regenerated};
     use crate::seven_zip::folder::MainCoder;
@@ -744,7 +772,6 @@ mod tests {
                 length: u64::try_from(range_coded.len()).unwrap(),
             },
             length: u64::try_from(contents.len()).unwrap(),
-            largest_history: LARGEST_HISTORY,
         };
         let archive = Rc::new([main, range_coded, call_targets, jump_targets].concat());
         let length = u64::try_from(archive.len()).unwrap();
@@ -758,11 +785,20 @@ mod tests {
             })
         });
         let object = Object::regenerable(
-            Box::new(Regenerated::new(factory, length)),
+            Box::new(Regenerated::new(
+                factory,
+                length,
+                crate::pulled::SourceHolds::NOTHING,
+            )),
             WorkMeter::unlimited(),
             crate::object::ReadingCharged::of_nothing(),
         );
-        let mut bytes = FourStreamBytes::new(object, source, Reading::Again);
+        let mut bytes = FourStreamBytes::new(
+            object,
+            source,
+            Reading::Again,
+            DecoderMemory::of_its_own(LARGEST_HISTORY),
+        );
         let mut decoded = Vec::new();
         while bytes.pull(&mut decoded).unwrap() {}
         assert_eq!(decoded, contents);
@@ -793,11 +829,15 @@ mod tests {
                 length: u64::try_from(range_coded.len()).unwrap(),
             },
             length: u64::try_from(contents.len()).unwrap(),
-            largest_history: LARGEST_HISTORY,
         };
         let archive = [main, range_coded, call_targets, jump_targets].concat();
         let object = Object::held(archive, WorkMeter::unlimited());
-        let mut bytes = FourStreamBytes::new(object, source, Reading::First);
+        let mut bytes = FourStreamBytes::new(
+            object,
+            source,
+            Reading::First,
+            DecoderMemory::of_its_own(LARGEST_HISTORY),
+        );
         let mut decoded = Vec::new();
         while bytes.pull(&mut decoded).unwrap() {}
 
@@ -830,11 +870,11 @@ mod tests {
                 length: u64::try_from(range_coded.len()).unwrap(),
             },
             length: u64::try_from(contents.len()).unwrap(),
-            largest_history: 0,
         };
         let archive = [main, range_coded, call_targets, jump_targets].concat();
         let object = Object::held(archive, WorkMeter::unlimited());
-        let mut bytes = FourStreamBytes::new(object, source, Reading::First);
+        let mut bytes =
+            FourStreamBytes::new(object, source, Reading::First, DecoderMemory::of_its_own(0));
         let mut decoded = Vec::new();
         while bytes.pull(&mut decoded).unwrap() {}
 
@@ -865,7 +905,6 @@ mod tests {
                     length: u64::try_from(range_coded.len()).unwrap(),
                 },
                 length: u64::try_from(main.len()).unwrap(),
-                largest_history,
             };
             let archive = [
                 main.clone(),
@@ -875,7 +914,12 @@ mod tests {
             ]
             .concat();
             let object = Object::held(archive, WorkMeter::unlimited());
-            let mut bytes = FourStreamBytes::new(object, source, Reading::First);
+            let mut bytes = FourStreamBytes::new(
+                object,
+                source,
+                Reading::First,
+                DecoderMemory::of_its_own(largest_history),
+            );
             let mut decoded = Vec::new();
             while bytes.pull(&mut decoded).unwrap() {}
             (bytes.ending(), decoded.len())

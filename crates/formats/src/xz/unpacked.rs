@@ -9,6 +9,7 @@ use crate::byte_store::Production;
 use crate::byte_stream::ByteStream;
 use crate::compressed_bits::CompressedBytes;
 use crate::decoded_child::{DamagedContent, DecodedStream};
+use crate::decoder_history::DecoderMemory;
 use crate::filter_chain::FilterChain;
 use crate::filtered_history::{FilterUndone, FilteredOutputKept};
 use crate::lzma_history::{OutputKept, RECENT_OUTPUT_BYTES};
@@ -50,7 +51,7 @@ const PRE_FILTERS: [(u64, PreFilter); 7] = [
 pub struct Unpacked<'o> {
     input: CompressedBytes<'o>,
     length: u64,
-    largest_history: u64,
+    decoder_memory: DecoderMemory,
     phase: Phase,
     last_block_ended_in_call: Option<u64>,
     ending: Ending,
@@ -109,11 +110,11 @@ enum Made {
 }
 
 impl<'o> ByteStream<'o> for Unpacked<'o> {
-    fn from_the_start(source: &Object<'o>, largest_history: u64) -> Self {
+    fn from_the_start(source: &Object<'o>, decoder_memory: DecoderMemory) -> Self {
         Self {
             input: CompressedBytes::new(source.clone()),
             length: source.length(),
-            largest_history,
+            decoder_memory,
             phase: Phase::StreamHeader,
             last_block_ended_in_call: None,
             ending: Ending::Going,
@@ -209,7 +210,7 @@ impl Unpacked<'_> {
                 match block(
                     &header,
                     stream.flags.check,
-                    self.largest_history,
+                    &self.decoder_memory,
                     self.handed_out,
                 ) {
                     Ok(block) => {
@@ -464,13 +465,15 @@ enum BlockRefused {
 fn block(
     header: &BlockHeader,
     check: CheckKind,
-    largest_history: u64,
+    decoder_memory: &DecoderMemory,
     starts_at: u64,
 ) -> Result<Block, BlockRefused> {
     let (dictionary, filters, history) = block_settings(header).ok_or(BlockRefused::Unreadable)?;
     let history_held = match history {
-        BlockHistory::ReadBackFromTheKeptContent(_) => RECENT_OUTPUT_BYTES,
-        BlockHistory::HeldInMemory => largest_history,
+        BlockHistory::ReadBackFromTheKeptContent(_) => {
+            DecoderMemory::of_its_own(RECENT_OUTPUT_BYTES)
+        }
+        BlockHistory::HeldInMemory => decoder_memory.clone(),
     };
     Ok(Block {
         header_length: header.length,

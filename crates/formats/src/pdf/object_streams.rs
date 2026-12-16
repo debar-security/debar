@@ -16,7 +16,7 @@ use crate::pdf::stream_length::LengthValueWalk;
 use crate::pdf::tokens::{
     dictionary_int, dictionary_value, is_digit, read_count, structure_space_forward,
 };
-use crate::pulled::{Pull, PullFactory, Regenerated};
+use crate::pulled::{Pull, PullFactory, Regenerated, SourceHolds};
 
 const OBJECT_STREAM_TYPE: &[u8] = b"/Type/ObjStm";
 const FIRST_KEY: &[u8] = b"/First";
@@ -24,7 +24,27 @@ const LENGTH_KEY: &[u8] = b"/Length";
 const COUNT_KEY: &[u8] = b"/N";
 const UNREADABLE: i32 = -1;
 
-pub type Decoding<'o> = Rc<dyn Fn() -> Box<dyn Decoded + 'o> + 'o>;
+pub type DecodingStart<'o> = Rc<dyn Fn() -> Box<dyn Decoded + 'o> + 'o>;
+
+#[derive(Clone)]
+pub struct Decoding<'o> {
+    start: DecodingStart<'o>,
+    source: SourceHolds,
+}
+
+impl<'o> Decoding<'o> {
+    pub fn new(start: DecodingStart<'o>, source: SourceHolds) -> Self {
+        Self { start, source }
+    }
+
+    pub fn started(&self) -> Box<dyn Decoded + 'o> {
+        (self.start)()
+    }
+
+    pub const fn source_holds(&self) -> SourceHolds {
+        self.source
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ObjectStreamLayout {
@@ -127,7 +147,11 @@ impl<'o> ObjectStreams<'o> {
         reading_charged: ReadingCharged,
     ) -> Result<(), InputError> {
         let text = DocumentBytes::new(Object::regenerable(
-            Box::new(Regenerated::new(pulls_of(&decoding), length)),
+            Box::new(Regenerated::new(
+                pulls_of(&decoding),
+                length,
+                decoding.source_holds(),
+            )),
             found.work.clone(),
             reading_charged,
         ));
@@ -151,7 +175,7 @@ impl<'o> ObjectStreams<'o> {
             None => return Ok(None),
             Some(StreamContent::Held(bytes)) => (bytes.length(), None),
             Some(StreamContent::DecodedAgain { decoding, length }) => {
-                (*length, Some(Rc::clone(decoding)))
+                (*length, Some(decoding.clone()))
             }
         };
         let length = start.saturating_add(size).min(whole).saturating_sub(start);
@@ -175,7 +199,7 @@ impl<'o> ObjectStreams<'o> {
             .take()
             .filter(|kept| kept.serving.stream == stream)
             .map(KeptServing::released);
-        let window = window_of(Rc::clone(&decoding), start, length);
+        let window = window_of(decoding.clone(), start, length);
         let room = context.room_to_produce();
         let most_copied = largest_part.map_or(room, |largest| largest.min(room));
         if length > most_copied {
@@ -187,7 +211,7 @@ impl<'o> ObjectStreams<'o> {
         }
         let mut serving = serving.unwrap_or_else(|| Serving {
             stream,
-            decoding: decoding(),
+            decoding: decoding.started(),
             at: 0,
             ahead: Vec::new(),
         });
@@ -239,7 +263,7 @@ impl<'o> Serving<'o> {
         let mut chunk = std::mem::take(&mut self.ahead);
         let mut chunk_start = self.at.saturating_sub(Searchable::length(chunk.as_slice()));
         if start < chunk_start {
-            self.decoding = decoding();
+            self.decoding = decoding.started();
             self.at = 0;
             chunk.clear();
             chunk_start = 0;
@@ -279,18 +303,22 @@ fn within(chunk: &[u8], chunk_start: u64, from: u64, to: u64) -> &[u8] {
 }
 
 pub fn pulls_of<'o>(decoding: &Decoding<'o>) -> PullFactory<'o> {
-    let decoding = Rc::clone(decoding);
-    Box::new(move || decoding())
+    let decoding = decoding.clone();
+    Box::new(move || decoding.started())
 }
 
 fn window_of(decoding: Decoding<'_>, start: u64, length: u64) -> Decoding<'_> {
-    Rc::new(move || {
-        Box::new(WindowOfTheDecoding {
-            decoding: decoding(),
-            left_to_skip: start,
-            left_to_take: length,
-        })
-    })
+    let source = decoding.source_holds().with_its_pull_kept();
+    Decoding::new(
+        Rc::new(move || {
+            Box::new(WindowOfTheDecoding {
+                decoding: decoding.started(),
+                left_to_skip: start,
+                left_to_take: length,
+            })
+        }),
+        source,
+    )
 }
 
 struct WindowOfTheDecoding<'o> {
@@ -453,6 +481,7 @@ mod tests {
     use crate::pdf::objects::ObjectTable;
     use crate::pdf::searchable::Searchable;
     use crate::pulled::Pull;
+    use crate::pulled::SourceHolds;
     use crate::rtf::DEFAULT_DEEPEST_RTF_OBJECT_DATA;
 
     const PIECE: usize = 64 * 1024;
@@ -506,15 +535,18 @@ mod tests {
         let decodings = Rc::clone(decodings);
         let emitted = Rc::clone(emitted);
         let work = work.clone();
-        Rc::new(move || {
-            decodings.set(decodings.get().saturating_add(1));
-            Box::new(Pieces {
-                bytes: Rc::clone(&bytes),
-                at: 0,
-                work: work.clone(),
-                emitted: Rc::clone(&emitted),
-            })
-        })
+        Decoding::new(
+            Rc::new(move || {
+                decodings.set(decodings.get().saturating_add(1));
+                Box::new(Pieces {
+                    bytes: Rc::clone(&bytes),
+                    at: 0,
+                    work: work.clone(),
+                    emitted: Rc::clone(&emitted),
+                })
+            }),
+            SourceHolds::NOTHING,
+        )
     }
 
     fn object_stream(bodies: &[Vec<u8>]) -> (Vec<u8>, ObjectStreamLayout) {
@@ -808,15 +840,18 @@ mod tests {
         let decoding: Decoding<'static> = {
             let ends_short = Rc::clone(&ends_short);
             let work = work.clone();
-            Rc::new(move || {
-                let bytes = if ends_short.get() { &shortened } else { &whole };
-                Box::new(Pieces {
-                    bytes: Rc::clone(bytes),
-                    at: 0,
-                    work: work.clone(),
-                    emitted: Rc::new(Cell::new(0)),
-                })
-            })
+            Decoding::new(
+                Rc::new(move || {
+                    let bytes = if ends_short.get() { &shortened } else { &whole };
+                    Box::new(Pieces {
+                        bytes: Rc::clone(bytes),
+                        at: 0,
+                        work: work.clone(),
+                        emitted: Rc::new(Cell::new(0)),
+                    })
+                }),
+                SourceHolds::NOTHING,
+            )
         };
         let mut streams = ObjectStreams::default();
         let mut table = ObjectTable::default();

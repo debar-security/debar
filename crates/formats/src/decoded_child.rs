@@ -102,8 +102,7 @@ impl<'o, S: DecodedStream<'o> + 'o> DecodedChild<'o, S> {
         context: &mut ModuleContext,
     ) -> Result<Option<PartBytes<'o>>, ModuleError> {
         const { assert!(S::LIMITS_CHECKED_EVERY <= LARGEST_WRITE_PAST_A_LIMIT) };
-        let largest_history = context.largest_decoder_history();
-        let mut stream = S::from_the_start(&self.source, largest_history);
+        let mut stream = S::from_the_start(&self.source, context.decoder_memory());
         let mut production = context.produce()?;
         produce_into(
             &mut stream,

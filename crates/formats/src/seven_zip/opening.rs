@@ -1,6 +1,7 @@
 use debar_platform::input::{InputError, ObjectBytes};
 use flate2::Crc;
 
+use crate::decoder_history::DecoderMemory;
 use crate::object::Object;
 use crate::pulled::{Pull, Reading};
 use crate::seven_zip::archive_header::{
@@ -44,7 +45,8 @@ struct NextHeader {
     check: u32,
 }
 
-pub fn opened(archive: &Object<'_>, largest_history: u64) -> Result<Opened, InputError> {
+pub fn opened(archive: &Object<'_>, decoder_memory: &DecoderMemory) -> Result<Opened, InputError> {
+    let largest_history = decoder_memory.room_left();
     let Some(next) = next_header(archive)? else {
         return Ok(Opened::NoNextHeader);
     };
@@ -76,7 +78,7 @@ pub fn opened(archive: &Object<'_>, largest_history: u64) -> Result<Opened, Inpu
     match first_property(&mut reader) {
         Ok(FirstProperty::Header) => {}
         Ok(FirstProperty::EncodedHeader) => {
-            match encoded_header(archive, &mut reader, largest_history)? {
+            match encoded_header(archive, &mut reader, decoder_memory)? {
                 Decoded::Header { bytes, ended_short } => {
                     decoded = bytes;
                     header_ended_short = ended_short;
@@ -201,8 +203,9 @@ enum Decoded {
 fn encoded_header(
     archive: &Object<'_>,
     reader: &mut HeaderReader<'_>,
-    largest_history: u64,
+    decoder_memory: &DecoderMemory,
 ) -> Result<Decoded, InputError> {
+    let largest_history = decoder_memory.room_left();
     let damaged = Decoded::Refused(Opened::Damaged { at: 0 });
     let streams = match streams_info(reader) {
         Ok(streams) => streams,
@@ -228,20 +231,17 @@ fn encoded_header(
         return Ok(Decoded::Refused(Opened::HeaderBeyondTheDecoderLimit));
     }
     let first_offset = streams.data_offset.wrapping_add(START_HEADER_BYTES);
-    let Some(source) =
-        packs_from(first_offset, pack_sizes, folder.pack_streams.len()).and_then(|packs| {
-            FolderSource::of(
-                &decoding,
-                folder,
-                &packs,
-                largest_history,
-                CoderHistory::HeldInMemory,
-            )
-        })
+    let Some(source) = packs_from(first_offset, pack_sizes, folder.pack_streams.len())
+        .and_then(|packs| FolderSource::of(&decoding, folder, &packs, CoderHistory::HeldInMemory))
     else {
         return Ok(damaged);
     };
-    let mut bytes = FolderBytes::new(archive.clone(), source, Reading::First)?;
+    let mut bytes = FolderBytes::new(
+        archive.clone(),
+        source,
+        Reading::First,
+        decoder_memory.clone(),
+    )?;
     let mut decoded = Vec::new();
     while bytes.pull(&mut decoded)? {}
     match bytes.ending() {

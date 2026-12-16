@@ -5,6 +5,7 @@ use crate::byte_store::Production;
 use crate::byte_stream::ByteStream;
 use crate::bzip2_stream::{Bzip2, Event};
 use crate::decoded_child::DecodedStream;
+use crate::decoder_history::DecoderMemory;
 use crate::object::Object;
 
 const OUTPUT_BUFFER_BYTES: usize = 8192;
@@ -40,7 +41,7 @@ enum Call {
 }
 
 impl<'o> ByteStream<'o> for WrittenOut<'o> {
-    fn from_the_start(source: &Object<'o>, _largest_history: u64) -> Self {
+    fn from_the_start(source: &Object<'o>, _decoder_memory: DecoderMemory) -> Self {
         Self {
             decoder: Bzip2::new(source.clone()),
             compressed_length: source.length(),

@@ -76,12 +76,63 @@ pub fn pull_into(
     Ok(length)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SourceHolds {
+    pub state: u64,
+    pub pulled_at_once: u64,
+}
+
+impl SourceHolds {
+    pub const NOTHING: Self = Self {
+        state: 0,
+        pulled_at_once: 0,
+    };
+
+    pub const UNMEASURED: Self = Self {
+        state: u64::MAX,
+        pulled_at_once: u64::MAX,
+    };
+
+    pub const OF_A_WINDOW_SOURCE: Self = Self {
+        state: 0,
+        pulled_at_once: SOURCE_READ_BYTES,
+    };
+
+    #[must_use]
+    pub const fn with_its_pull_kept(self) -> Self {
+        Self {
+            state: self.state.saturating_add(self.pulled_at_once),
+            pulled_at_once: self.pulled_at_once,
+        }
+    }
+
+    #[must_use]
+    pub const fn at_most(self, other: Self) -> Self {
+        Self {
+            state: if self.state > other.state {
+                self.state
+            } else {
+                other.state
+            },
+            pulled_at_once: if self.pulled_at_once > other.pulled_at_once {
+                self.pulled_at_once
+            } else {
+                other.pulled_at_once
+            },
+        }
+    }
+}
+
 #[must_use]
-pub fn most_reading_state_bytes_of(length: u64) -> u64 {
+pub fn most_reading_state_bytes_of(length: u64, source: SourceHolds) -> u64 {
     let most_windows = u64::try_from(MOST_WINDOWS_READ_AGAIN)
         .unwrap_or(u64::MAX)
         .saturating_add(1);
-    most_windows.saturating_mul(WINDOW_SPAN_BYTES.min(length))
+    let one_window = WINDOW_SPAN_BYTES
+        .min(length)
+        .saturating_add(source.state)
+        .saturating_add(source.pulled_at_once);
+    most_windows.saturating_mul(one_window)
 }
 
 pub type PullFactory<'o> = Box<dyn Fn() -> Box<dyn Pull + 'o> + 'o>;
@@ -89,6 +140,7 @@ pub type PullFactory<'o> = Box<dyn Fn() -> Box<dyn Pull + 'o> + 'o>;
 pub struct Regenerated<'o> {
     factory: PullFactory<'o>,
     length: u64,
+    source: SourceHolds,
     reading: RefCell<Option<Window<'o>>>,
     reading_again: RefCell<Vec<Window<'o>>>,
 }
@@ -103,11 +155,12 @@ struct Window<'o> {
 }
 
 impl<'o> Regenerated<'o> {
-    pub fn new(factory: PullFactory<'o>, length: u64) -> Self {
+    pub fn new(factory: PullFactory<'o>, length: u64, source: SourceHolds) -> Self {
         let reading = RefCell::new(Some(Window::from_the_start(&factory)));
         Self {
             factory,
             length,
+            source,
             reading,
             reading_again: RefCell::new(Vec::new()),
         }
@@ -174,6 +227,7 @@ impl<'o> Window<'o> {
         let Some(stepped) = left.get(..step).filter(|stepped| !stepped.is_empty()) else {
             return false;
         };
+        self.bytes.reserve_exact(stepped.len());
         self.bytes.extend_from_slice(stepped);
         self.held_back_from = self.held_back_from.saturating_add(step);
         true
@@ -187,6 +241,7 @@ impl<'o> Window<'o> {
         if !self.source.pull(&mut self.held_back)? {
             self.finished = true;
         }
+        self.held_back.shrink_to_fit();
         Ok(())
     }
 }
@@ -225,6 +280,24 @@ impl ObjectBytes for Regenerated<'_> {
     }
 }
 
+impl Regenerated<'_> {
+    #[cfg(test)]
+    pub(crate) fn bytes_held_reading(&self) -> u64 {
+        let held = |window: &Window<'_>| {
+            u64::try_from(
+                window
+                    .bytes
+                    .capacity()
+                    .saturating_add(window.held_back.capacity()),
+            )
+            .unwrap_or(u64::MAX)
+        };
+        let reading = self.reading.borrow().as_ref().map_or(0, held);
+        let reading_again: u64 = self.reading_again.borrow().iter().map(held).sum();
+        reading.saturating_add(reading_again)
+    }
+}
+
 impl Regenerable for Regenerated<'_> {
     fn release_reading_state(&self) {
         *self.reading.borrow_mut() = None;
@@ -232,7 +305,7 @@ impl Regenerable for Regenerated<'_> {
     }
 
     fn most_reading_state_bytes(&self) -> u64 {
-        most_reading_state_bytes_of(self.length)
+        most_reading_state_bytes_of(self.length, self.source)
     }
 }
 
@@ -307,7 +380,7 @@ mod tests {
 
     use debar_platform::input::{InputError, ObjectBytes};
 
-    use super::{Pull, PullFactory, Regenerable, Regenerated};
+    use super::{Pull, PullFactory, Regenerable, Regenerated, SourceHolds};
 
     const PIECE: usize = 64 * 1024;
     const PIECES: usize = 512;
@@ -338,7 +411,14 @@ mod tests {
                 next_byte: 0,
             })
         });
-        Regenerated::new(factory, u64::try_from(PIECE * PIECES).unwrap())
+        Regenerated::new(
+            factory,
+            u64::try_from(PIECE * PIECES).unwrap(),
+            SourceHolds {
+                state: 0,
+                pulled_at_once: u64::try_from(PIECE).unwrap(),
+            },
+        )
     }
 
     #[test]
@@ -387,7 +467,14 @@ mod tests {
                 pulled: false,
             })
         });
-        let object = Regenerated::new(factory, u64::try_from(length).unwrap());
+        let object = Regenerated::new(
+            factory,
+            u64::try_from(length).unwrap(),
+            SourceHolds {
+                state: 0,
+                pulled_at_once: u64::try_from(length).unwrap(),
+            },
+        );
         let mut whole = vec![0u8; length];
 
         object.read_at(0, &mut whole).unwrap();
@@ -445,7 +532,14 @@ mod tests {
                 })
             })
         };
-        let object = Regenerated::new(factory, u64::try_from(length).unwrap());
+        let object = Regenerated::new(
+            factory,
+            u64::try_from(length).unwrap(),
+            SourceHolds {
+                state: 0,
+                pulled_at_once: u64::try_from(16 * PIECE).unwrap(),
+            },
+        );
         let mut page = vec![0u8; 16 * 1024];
         for start in (0..length).step_by(page.len()) {
             object
@@ -467,18 +561,7 @@ mod tests {
     }
 
     fn bytes_held_reading(object: &Regenerated<'_>) -> usize {
-        let reading = object
-            .reading
-            .borrow()
-            .as_ref()
-            .map_or(0, |window| window.bytes.capacity());
-        let reading_again: usize = object
-            .reading_again
-            .borrow()
-            .iter()
-            .map(|window| window.bytes.capacity())
-            .sum();
-        reading + reading_again
+        usize::try_from(object.bytes_held_reading()).unwrap()
     }
 
     #[test]

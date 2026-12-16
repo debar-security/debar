@@ -11,16 +11,18 @@ use std::num::NonZeroU64;
 use std::convert::Infallible;
 
 use debar_formats::{
-    EarlierOutput, EarlierRead, Lzma2Decoder, Lzma2Stop, LzmaBounds, LzmaDecoder, LzmaProperties,
-    LzmaStop,
+    DecoderMemory, EarlierOutput, EarlierRead, Lzma2Decoder, Lzma2Stop, LzmaBounds, LzmaDecoder,
+    LzmaProperties, LzmaStop,
 };
 use lzma_rust2::{Lzma2Options, Lzma2Reader, Lzma2Writer, LzmaOptions, LzmaReader, LzmaWriter};
 
 const STREAMS: u32 = 120;
-const BOUNDS: LzmaBounds = LzmaBounds {
-    most_output: u64::MAX,
-    largest_history: 1 << 20,
-};
+fn bounds() -> LzmaBounds {
+    LzmaBounds {
+        most_output: u64::MAX,
+        history: DecoderMemory::of_its_own(1 << 20),
+    }
+}
 const DICTIONARIES: [u32; 3] = [4096, 1 << 16, 1 << 20];
 
 struct Sequence(u64);
@@ -66,7 +68,7 @@ fn body(sequence: &mut Sequence) -> Vec<u8> {
 }
 
 fn ours(properties: LzmaProperties, stream: &[u8], piece: usize) -> (Vec<u8>, LzmaStop) {
-    let mut decoder = LzmaDecoder::new(properties, BOUNDS).unwrap();
+    let mut decoder = LzmaDecoder::new(properties, bounds()).unwrap();
     let mut output = Vec::new();
     let mut held = Vec::new();
     let mut fed = 0;
@@ -140,7 +142,7 @@ fn ours_in_chunks(
     piece: usize,
     room: usize,
 ) -> (Vec<u8>, Lzma2Stop, usize) {
-    let mut decoder = Lzma2Decoder::new(dictionary, 1 << 24).unwrap();
+    let mut decoder = Lzma2Decoder::new(dictionary, DecoderMemory::of_its_own(1 << 24)).unwrap();
     let mut output = Vec::new();
     let mut fed = 0;
     loop {
@@ -280,7 +282,8 @@ fn a_literal_after_a_far_match_and_an_uncompressed_chunk_reads_its_match_byte_ba
         .unwrap();
     assert_eq!(expected.len(), FAR_STORED + FAR_MATCHED + 2);
 
-    let mut decoder = Lzma2Decoder::new(FAR_DICTIONARY, FAR_HELD).unwrap();
+    let mut decoder =
+        Lzma2Decoder::new(FAR_DICTIONARY, DecoderMemory::of_its_own(FAR_HELD)).unwrap();
     let mut earlier = KeptSoFar {
         kept: Vec::new(),
         reads: 0,
@@ -319,7 +322,8 @@ impl EarlierOutput for MatchesKeptButNotSingleBytes {
 #[test]
 fn a_literal_whose_match_byte_the_earlier_output_no_longer_keeps_outgrows_the_history() {
     let stream = a_literal_after_a_far_match_and_an_uncompressed_chunk();
-    let mut decoder = Lzma2Decoder::new(FAR_DICTIONARY, FAR_HELD).unwrap();
+    let mut decoder =
+        Lzma2Decoder::new(FAR_DICTIONARY, DecoderMemory::of_its_own(FAR_HELD)).unwrap();
     let mut earlier = MatchesKeptButNotSingleBytes(KeptSoFar {
         kept: Vec::new(),
         reads: 0,
