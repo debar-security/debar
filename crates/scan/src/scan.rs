@@ -403,6 +403,7 @@ struct FindsWaitingForTheParts {
 struct EmbeddedFind {
     found_by: FoundBy,
     found_kind: ObjectKind,
+    found_in: ObjectKind,
     scanned_as: ObjectKind,
     starts_at: u64,
 }
@@ -453,6 +454,8 @@ impl Child {
         }
     }
 }
+
+const NO_COMPARISON_PROVES_AN_ARCHIVE_ENDING: [ObjectKind; 1] = [ObjectKind::AnyPartition];
 
 const fn ends_the_scan(content: Content, limit: Limit) -> bool {
     match limit {
@@ -2885,6 +2888,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     let find = EmbeddedFind {
                         found_by: description.recognition.found_by,
                         found_kind: found.kind,
+                        found_in: passed_as,
                         scanned_as: embedded.scanned_as,
                         starts_at: found.offset.saturating_sub(before),
                     };
@@ -2980,6 +2984,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if sought == TypesSought::BeyondTheReferenceEndingTheObject {
             if extent != ExtentFound::ToTheEnd {
                 return Ok(None);
+            }
+            if !NO_COMPARISON_PROVES_AN_ARCHIVE_ENDING.contains(&find.found_in) {
+                return Ok(Some(from));
             }
             self.omission_recorded_at(Limit::NotBuilt, parent, OmittedContent::Extra);
             self.layers.mark_each_from_the_current_up_not_to_be_cached();

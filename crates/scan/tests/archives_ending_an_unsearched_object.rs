@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used)]
 
 use debar_formats::{
-    ExtentFound, FormatModule, ModuleContext, ModuleError, Object, PartSource, Stage,
+    ExtentFound, FormatModule, ModuleContext, ModuleError, ModuleOutput, Object, PartSource, Stage,
 };
 use debar_image::{
     ByteSet, Category, EmbeddedObject, FoundAtAnOffset, FoundBy, Hosts, Image, ImageBuilder,
@@ -21,11 +21,24 @@ const RECOGNITION: SignatureGroup = SignatureGroup(15);
 const CARRIER_MAGIC: &[u8] = b"PK\x03\x04";
 const MARK: &[u8] = b"ENDINGARCHIVEMARK";
 const CARRIER: ObjectKind = ObjectKind::Zip;
+const PARTITION_MAGIC: &[u8] = b"PARTITIONMAGIC";
+const PARTITION: ObjectKind = ObjectKind::AnyPartition;
 const FOUND: ObjectKind = ObjectKind::Rar5SelfExtracting;
 const ARCHIVE: ObjectKind = ObjectKind::Rar;
 const ARCHIVE_LENGTH: usize = 64;
 const ONE_BYTE_READS_IN_A_STEP: usize = 256;
 const MOST_STEPS_TRIED: usize = 64;
+
+struct NothingInside;
+
+impl<'o> PartSource<'o> for NothingInside {
+    fn next(
+        &mut self,
+        _context: &mut ModuleContext,
+    ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
+        Ok(None)
+    }
+}
 
 struct ArchiveReadByteByByte {
     one_byte_reads: usize,
@@ -45,7 +58,7 @@ impl FormatModule for ArchiveReadByteByByte {
         _object: Object<'o>,
         _context: &mut ModuleContext,
     ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
-        Err(ModuleError::Damaged { at: 0 })
+        Ok(Box::new(NothingInside))
     }
 
     fn ends_with_an_archive_found_beyond_the_reference(
@@ -107,7 +120,9 @@ fn image_finding_archives_in_carriers() -> Vec<u8> {
         most_found_at_offsets: 10,
     });
     builder.add_type_magic(MagicTable::Files, 0, CARRIER_MAGIC, CARRIER);
+    builder.add_type_magic(MagicTable::Files, 0, PARTITION_MAGIC, PARTITION);
     builder.describe_object_kind(CARRIER, matched(false));
+    builder.describe_object_kind(PARTITION, matched(false));
     for kind in [ARCHIVE, ObjectKind::Text, ObjectKind::BinaryData] {
         builder.describe_object_kind(kind, matched(true));
     }
@@ -185,18 +200,43 @@ fn limits_named(report: &ScanReport) -> Vec<Limit> {
     report.limits.iter().map(|event| event.limit).collect()
 }
 
-#[test]
-fn an_archive_proved_to_end_its_carrier_is_named_whatever_the_extra_meter_leaves() {
-    let mut carrier = CARRIER_MAGIC.to_vec();
+fn carrying_the_archive(magic: &[u8]) -> Vec<u8> {
+    let mut carrier = magic.to_vec();
     carrier.extend_from_slice(&[0; 64]);
     carrier.extend_from_slice(MARK);
     carrier.extend_from_slice(&[0; ARCHIVE_LENGTH]);
+    carrier
+}
+
+fn named_at_each_step(image: &Image<'_>, carrier: &[u8]) -> Vec<Vec<Limit>> {
+    (0..=MOST_STEPS_TRIED)
+        .map(|steps| limits_named(&scanned_reading_the_archive(image, carrier, steps)))
+        .collect()
+}
+
+#[test]
+fn an_archive_ending_its_carrier_is_scanned_unless_the_extra_meter_runs_out() {
     let image = image_finding_archives_in_carriers();
     let image = Image::open(&image).unwrap();
 
-    let named: Vec<Vec<Limit>> = (0..=MOST_STEPS_TRIED)
-        .map(|steps| limits_named(&scanned_reading_the_archive(&image, &carrier, steps)))
-        .collect();
+    let named = named_at_each_step(&image, &carrying_the_archive(CARRIER_MAGIC));
+
+    assert_eq!(named[0], Vec::<Limit>::new());
+    assert_eq!(named[MOST_STEPS_TRIED], [Limit::AddedScanTime]);
+    for (steps, limits) in named.iter().enumerate() {
+        assert!(
+            limits.is_empty() || limits == &[Limit::AddedScanTime],
+            "{steps} {limits:?}"
+        );
+    }
+}
+
+#[test]
+fn an_archive_ending_a_partition_is_named_whatever_the_extra_meter_leaves() {
+    let image = image_finding_archives_in_carriers();
+    let image = Image::open(&image).unwrap();
+
+    let named = named_at_each_step(&image, &carrying_the_archive(PARTITION_MAGIC));
 
     assert_eq!(named[0], [Limit::NotBuilt]);
     assert_eq!(named[MOST_STEPS_TRIED], [Limit::AddedScanTime]);

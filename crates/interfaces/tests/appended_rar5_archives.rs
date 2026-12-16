@@ -234,42 +234,32 @@ fn a_member_rar5_archive_never_takes_the_place_an_archive_ending_its_zip_needs()
         UnprovedExtraContent::Scanned,
         "1",
     );
-    let left_out = scanned(&image, &appended, UnprovedExtraContent::LeftOut, "1");
-    let one_extra_object = scanned(&image, &appended, UnprovedExtraContent::Scanned, "1");
-    let two_extra_objects = scanned(&image, &appended, UnprovedExtraContent::Scanned, "2");
-
     assert!(
         limits_named(&only_the_member).is_empty(),
         "{only_the_member:?}"
     );
-    assert_eq!(
-        limits_named(&left_out),
-        vec![Limit::NotBuilt],
-        "{left_out:?}"
-    );
-    assert_eq!(
-        objects_detected_in(&left_out),
-        objects_detected_in(&only_the_member),
-        "{left_out:?}"
-    );
-    assert_eq!(
-        limits_named(&one_extra_object),
-        vec![Limit::NotBuilt, Limit::ExtraFiles],
-        "{one_extra_object:?}"
-    );
-    assert_eq!(
-        objects_detected_in(&one_extra_object),
-        objects_detected_in(&only_the_member) + 1,
-        "{one_extra_object:?}"
-    );
-    assert_eq!(
-        limits_named(&two_extra_objects),
-        vec![Limit::NotBuilt],
-        "{two_extra_objects:?}"
-    );
-    assert_eq!(
-        objects_detected_in(&two_extra_objects),
-        objects_detected_in(&only_the_member) + 2,
-        "{two_extra_objects:?}"
-    );
+    for unproved in [UnprovedExtraContent::LeftOut, UnprovedExtraContent::Scanned] {
+        let one_extra_object = scanned(&image, &appended, unproved, "1");
+        let two_extra_objects = scanned(&image, &appended, unproved, "2");
+
+        assert_eq!(
+            limits_named(&one_extra_object),
+            vec![Limit::ExtraFiles],
+            "{one_extra_object:?}"
+        );
+        assert_eq!(
+            objects_detected_in(&one_extra_object),
+            objects_detected_in(&only_the_member) + 1,
+            "{one_extra_object:?}"
+        );
+        assert!(
+            limits_named(&two_extra_objects).is_empty(),
+            "{two_extra_objects:?}"
+        );
+        assert_eq!(
+            objects_detected_in(&two_extra_objects),
+            objects_detected_in(&only_the_member) + 2,
+            "{two_extra_objects:?}"
+        );
+    }
 }
