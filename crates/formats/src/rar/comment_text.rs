@@ -1,9 +1,7 @@
-use std::cell::RefCell;
 use std::ops::ControlFlow;
 
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::object::{Object, Regenerable};
 use crate::rar::headers::Format;
 use crate::rar::names::{LAST_ASCII, MAPPED_NAME_MARK, mapped_byte};
 
@@ -266,85 +264,9 @@ fn utf8_decoded<'p>(
     }
 }
 
-pub struct RegeneratedCommentText<'o> {
-    stored: Object<'o>,
-    conversion: Conversion,
-    length: u64,
-    text_while_reading: RefCell<Option<Vec<u8>>>,
-}
-
-impl<'o> RegeneratedCommentText<'o> {
-    pub const fn new(stored: Object<'o>, conversion: Conversion, length: u64) -> Self {
-        Self {
-            stored,
-            conversion,
-            length,
-            text_while_reading: RefCell::new(None),
-        }
-    }
-}
-
-impl Regenerable for RegeneratedCommentText<'_> {
-    fn release_reading_state(&self) {
-        *self.text_while_reading.borrow_mut() = None;
-    }
-
-    fn most_reading_state_bytes(&self) -> u64 {
-        self.length
-    }
-}
-
-impl ObjectBytes for RegeneratedCommentText<'_> {
-    fn length(&self) -> u64 {
-        self.length
-    }
-
-    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
-        let beyond_the_end = || InputError::BeyondTheEnd {
-            offset,
-            wanted: u64::try_from(into.len()).unwrap_or(u64::MAX),
-            length: self.length,
-        };
-        let mut reading = self.text_while_reading.borrow_mut();
-        let text = if let Some(text) = reading.as_mut() {
-            text
-        } else {
-            let mut text = comment_text(self.conversion, &self.stored)?;
-            text.truncate(usize::try_from(self.length).unwrap_or(usize::MAX));
-            text.shrink_to_fit();
-            reading.insert(text)
-        };
-        let start = usize::try_from(offset).map_err(|_| beyond_the_end())?;
-        let end = start.checked_add(into.len()).ok_or_else(beyond_the_end)?;
-        into.copy_from_slice(text.get(start..end).ok_or_else(beyond_the_end)?);
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
-    use std::rc::Rc;
-
-    use debar_matching::WorkMeter;
-
     use super::*;
-
-    struct CountingReads {
-        bytes: Vec<u8>,
-        reads: Cell<u64>,
-    }
-
-    impl ObjectBytes for CountingReads {
-        fn length(&self) -> u64 {
-            self.bytes.as_slice().length()
-        }
-
-        fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
-            self.reads.set(self.reads.get().saturating_add(1));
-            self.bytes.as_slice().read_at(offset, into)
-        }
-    }
 
     fn converted(format: Format, stored: &[u8]) -> Vec<u8> {
         let conversion = conversion_of(format, &stored).unwrap();
@@ -412,41 +334,5 @@ mod tests {
     #[test]
     fn a_rar4_comment_keeps_its_bytes_to_the_first_zero() {
         assert_eq!(converted(Format::Rar4, b"caf\xe9\0rest"), b"caf\xe9\0");
-    }
-
-    #[test]
-    fn a_regenerated_comment_reads_its_stored_bytes_once_each_time_it_is_read_through() {
-        let stored = Rc::new(CountingReads {
-            bytes: "a comment held only as its stored bytes\n"
-                .repeat(4)
-                .into_bytes(),
-            reads: Cell::new(0),
-        });
-        let object = Object::kept(stored.clone(), WorkMeter::unlimited());
-        let conversion = conversion_of(Format::Rar5, &object).unwrap();
-        let text = comment_text(conversion, &object).unwrap();
-        let length = u64::try_from(text.len()).unwrap();
-        let regenerated = RegeneratedCommentText::new(object, conversion, length);
-        let read_through = |regenerated: &RegeneratedCommentText<'_>| {
-            let mut bytes = vec![0u8; text.len()];
-            for (offset, byte) in bytes.iter_mut().enumerate() {
-                regenerated
-                    .read_at(u64::try_from(offset).unwrap(), std::slice::from_mut(byte))
-                    .unwrap();
-            }
-            bytes
-        };
-
-        let before = stored.reads.get();
-        assert_eq!(read_through(&regenerated), text);
-        let one_regeneration = stored.reads.get().saturating_sub(before);
-        assert_eq!(read_through(&regenerated), text);
-        assert_eq!(stored.reads.get().saturating_sub(before), one_regeneration);
-        regenerated.release_reading_state();
-        assert_eq!(read_through(&regenerated), text);
-        assert_eq!(
-            stored.reads.get().saturating_sub(before),
-            one_regeneration.saturating_mul(2)
-        );
     }
 }
