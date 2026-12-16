@@ -239,7 +239,8 @@ fn certificate_moduli(
                             }
                             PartBytes::Produced(_)
                             | PartBytes::HeldElsewhere { .. }
-                            | PartBytes::Regenerable(_) => {
+                            | PartBytes::Regenerable(_)
+                            | PartBytes::KeptCopy { .. } => {
                                 panic!(
                                     "a trusted table is the object's own end, as a window or held once"
                                 )

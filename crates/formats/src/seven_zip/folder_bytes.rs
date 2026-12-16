@@ -4,7 +4,7 @@ use crate::lzma_history::OutputSoFar;
 use crate::object::Object;
 use crate::pulled::{Pull, Reading};
 use crate::seven_zip::coder_bytes::{CoderBytes, CoderHistory, CoderSource};
-use crate::seven_zip::folder::{Decoding, Folder, FourStreamPlan};
+use crate::seven_zip::folder::{Decoding, Folder, FourStreamPlan, MainCoder};
 use crate::seven_zip::four_streams::{FourStreamBytes, FourStreamSource, SubStream};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,6 +116,19 @@ impl FolderSource {
             largest_history: 0,
             history: CoderHistory::HeldInMemory,
         })
+    }
+
+    pub const fn packed_as_its_bytes(self) -> Option<PackedStream> {
+        match self {
+            Self::OneCoder(CoderSource {
+                main: Some(MainCoder::Copy),
+                branches: None,
+                packed,
+                length,
+                ..
+            }) if packed.length == length => Some(packed),
+            Self::OneCoder(_) | Self::FourStreams(_) => None,
+        }
     }
 
     pub const fn has_branches(self) -> bool {

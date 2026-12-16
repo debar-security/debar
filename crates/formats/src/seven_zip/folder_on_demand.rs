@@ -1,4 +1,6 @@
-use debar_platform::input::{InputError, ObjectBytes as _};
+use std::rc::Rc;
+
+use debar_platform::input::{InputError, ObjectBytes};
 use flate2::Crc;
 
 use crate::byte_store::Production;
@@ -6,7 +8,7 @@ use crate::context::ModuleContext;
 use crate::folder_kept::FolderKept;
 use crate::limits::Limit;
 use crate::lzma_history::OutputSoFar;
-use crate::module::{ModuleError, PartBytes};
+use crate::module::{ModuleError, ObjectWindow, PartBytes};
 use crate::object::Object;
 use crate::pulled::{Pull as _, Reading};
 use crate::seven_zip::folder_bytes::{Ending, FolderBytes, FolderSource};
@@ -282,8 +284,26 @@ impl<'o> FolderOnDemand<'o> {
             return MemberBytes::Failed;
         }
         match self.kept.window(place.offset, size) {
-            Some(window) => MemberBytes::Bytes(PartBytes::Kept(window)),
+            Some(window) => MemberBytes::Bytes(self.member_kept(window, place.offset, size)),
             None => MemberBytes::Failed,
+        }
+    }
+
+    fn member_kept(&self, kept: Rc<dyn ObjectBytes>, offset: u64, size: u64) -> PartBytes<'o> {
+        let packed = self.folder.source.packed_as_its_bytes().filter(|packed| {
+            offset
+                .checked_add(size)
+                .is_some_and(|end| end <= packed.length)
+        });
+        match packed.and_then(|packed| packed.offset.checked_add(offset)) {
+            Some(offset) => PartBytes::KeptCopy {
+                kept,
+                of: vec![ObjectWindow {
+                    offset,
+                    length: size,
+                }],
+            },
+            None => PartBytes::Kept(kept),
         }
     }
 

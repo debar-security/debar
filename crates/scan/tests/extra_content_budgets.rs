@@ -806,7 +806,9 @@ impl FormatModule for ExtentsUnestablishedAndCounted {
         _from: &Object<'_>,
     ) -> Result<ExtentFound, ModuleError> {
         self.walks.fetch_add(1, Ordering::Relaxed);
-        Ok(ExtentFound::Unestablished)
+        Ok(ExtentFound::Unestablished {
+            marker_ends_at: None,
+        })
     }
 }
 

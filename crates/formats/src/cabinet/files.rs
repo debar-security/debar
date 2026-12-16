@@ -12,7 +12,7 @@ use crate::cabinet::mszip::MszipFrames;
 use crate::context::{ModuleContext, PartOutcome};
 use crate::limits::Limit;
 use crate::module::{
-    ContainerEntry, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource,
+    ContainerEntry, ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes, PartRole, PartSource,
 };
 use crate::object::Object;
 
@@ -417,7 +417,16 @@ fn kept_pieces<'o>(
         cabinet.read_at(piece.offset, &mut bytes)?;
         production.write(&bytes)?;
     }
-    Ok(PartBytes::Kept(production.finished()))
+    Ok(PartBytes::KeptCopy {
+        kept: production.finished(),
+        of: pieces
+            .iter()
+            .map(|piece| ObjectWindow {
+                offset: piece.offset,
+                length: piece.length,
+            })
+            .collect(),
+    })
 }
 
 fn decoded_file<'o>(
