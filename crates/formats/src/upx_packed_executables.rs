@@ -27,7 +27,7 @@ const LARGEST_IMAGE: u32 = 1 << 30;
 const BYTES_READ_PAST_THE_PACKED_DATA: u64 = 2;
 
 pub enum UpxAttempt<'o> {
-    Unpacked(ModuleOutput<'o>),
+    Unpacked(ModuleOutput<'o>, FoundBy),
     NotUnpacked,
     LimitEndsTheScan,
     SizesEndTheScan,
@@ -68,13 +68,16 @@ pub fn upx_attempt<'o>(
         }
         None => return Ok(UpxAttempt::NotUnpacked),
     }
-    Ok(UpxAttempt::Unpacked(ModuleOutput::Part(Part {
-        bytes: PartBytes::Kept(production.finished()),
-        role: PartRole::Child {
-            kind: None,
-            found_by,
-        },
-    })))
+    Ok(UpxAttempt::Unpacked(
+        ModuleOutput::Part(Part {
+            bytes: PartBytes::Kept(production.finished()),
+            role: PartRole::Child {
+                kind: None,
+                found_by,
+            },
+        }),
+        found_by,
+    ))
 }
 
 fn kept_where_found<T>(

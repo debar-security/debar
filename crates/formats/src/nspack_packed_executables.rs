@@ -23,6 +23,7 @@ pub enum NspackAttempt<'o> {
     NotNspack,
     SwitchedOff,
     NotUnpacked,
+    RefusedAtALimit,
     ScanEnds,
 }
 
@@ -37,6 +38,7 @@ struct Unpacking {
 enum Planned {
     Plan(Unpacking),
     NotUnpacked,
+    RefusedAtALimit,
     ScanEnds,
 }
 
@@ -62,6 +64,7 @@ pub fn nspack_attempt<'o>(
     let plan = match planned(object, layout, &stub, context)? {
         Planned::Plan(plan) => plan,
         Planned::NotUnpacked => return Ok(NspackAttempt::NotUnpacked),
+        Planned::RefusedAtALimit => return Ok(NspackAttempt::RefusedAtALimit),
         Planned::ScanEnds => return Ok(NspackAttempt::ScanEnds),
     };
     let stream_bytes = u64::from(plan.data.source_end.saturating_sub(STREAM_AT));
@@ -148,7 +151,7 @@ fn planned(
         return Ok(Planned::NotUnpacked);
     };
     if context.admit(properties.table_bytes()).is_err() {
-        return Ok(Planned::ScanEnds);
+        return Ok(Planned::RefusedAtALimit);
     }
     if data.source_end <= STREAM_AT {
         return Ok(Planned::NotUnpacked);

@@ -3,7 +3,7 @@ pub mod rebuilt_executable;
 pub mod unpacked_child;
 pub mod working_image;
 
-use debar_image::ObjectKind;
+use debar_image::{FoundBy, ObjectKind};
 
 use crate::context::{ModuleContext, Unpacker};
 use crate::executable_layout::narrow_packing_layout;
@@ -107,10 +107,15 @@ fn outputs_in_the_reference_order<'o>(
         }
         UpxAttempt::NotUnpacked
     };
+    let mut found_by_debar_alone = None;
     let nspack = match upx {
-        UpxAttempt::Unpacked(child) => {
+        UpxAttempt::Unpacked(child, FoundBy::TheReference) => {
             outputs.insert(0, child);
             return Ok(outputs);
+        }
+        UpxAttempt::Unpacked(child, FoundBy::DebarAlone) => {
+            found_by_debar_alone = Some(child);
+            nspack_attempt(object, &layout, switched_on, context)?
         }
         UpxAttempt::LimitEndsTheScan => NspackAttempt::ScanEnds,
         UpxAttempt::SizesEndTheScan if nspack_recognised(object, &layout)? => {
@@ -129,8 +134,15 @@ fn outputs_in_the_reference_order<'o>(
             false
         }
         NspackAttempt::NotUnpacked => true,
-        NspackAttempt::SwitchedOff | NspackAttempt::NotNspack | NspackAttempt::ScanEnds => false,
+        NspackAttempt::SwitchedOff
+        | NspackAttempt::NotNspack
+        | NspackAttempt::RefusedAtALimit
+        | NspackAttempt::ScanEnds => false,
     };
+    if let Some(child) = found_by_debar_alone {
+        outputs.insert(0, child);
+        return Ok(outputs);
+    }
     if recognised_and_not_unpacked || nspack_not_unpacked {
         context.reached_silently(Limit::DamagedStructure);
     }

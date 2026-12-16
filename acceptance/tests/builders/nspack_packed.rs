@@ -187,6 +187,7 @@ pub struct Nspack {
     pub unpacked_length: u32,
     pub declared_first_length: Option<u32>,
     pub first_address: u32,
+    pub image_base: u32,
     pub second_memory: u32,
     pub original_entry_point: u32,
     pub entry: Entry,
@@ -216,6 +217,7 @@ impl Nspack {
             unpacked_length,
             declared_first_length: None,
             first_address: 0x1000,
+            image_base: IMAGE_BASE,
             second_memory: 0x1_0000,
             original_entry_point: 0x1234,
             entry: Entry::AtTheLoader,
@@ -292,6 +294,7 @@ impl Nspack {
             ],
             second_address + u32::try_from(entry_from).unwrap(),
             second_at + second_bytes,
+            self.image_base,
         );
         if self.first_section_has_bytes {
             let filler: Vec<u8> = (0..=255u8).cycle().take(0x200).collect();
@@ -387,7 +390,12 @@ fn put(file: &mut [u8], at: usize, bytes: &[u8]) {
     file[at..at + bytes.len()].copy_from_slice(bytes);
 }
 
-fn headers(sections: [([u8; 8], u32, u32, usize, usize); 2], entry: u32, length: usize) -> Vec<u8> {
+fn headers(
+    sections: [([u8; 8], u32, u32, usize, usize); 2],
+    entry: u32,
+    length: usize,
+    image_base: u32,
+) -> Vec<u8> {
     let mut file = vec![0; length];
     file[..2].copy_from_slice(b"MZ");
     put(&mut file, 0x3c, &0x80_u32.to_le_bytes());
@@ -399,7 +407,7 @@ fn headers(sections: [([u8; 8], u32, u32, usize, usize); 2], entry: u32, length:
     let optional = 0x98;
     put(&mut file, optional, &0x10b_u16.to_le_bytes());
     put(&mut file, optional + 16, &entry.to_le_bytes());
-    put(&mut file, optional + 28, &IMAGE_BASE.to_le_bytes());
+    put(&mut file, optional + 28, &image_base.to_le_bytes());
     put(&mut file, optional + 32, &0x1000_u32.to_le_bytes());
     put(&mut file, optional + 36, &0x200_u32.to_le_bytes());
     put(&mut file, optional + 40, &4_u16.to_le_bytes());

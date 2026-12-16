@@ -10,6 +10,9 @@
 mod lzma_symbols;
 #[path = "builders/nspack_packed.rs"]
 mod nspack_packed;
+#[allow(dead_code)]
+#[path = "builders/upx_packed.rs"]
+mod upx_packed;
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -25,6 +28,7 @@ use nspack_packed::{
     Coded, Entry, FIRST_UNPACKED_LENGTH, HEADERS_BYTES, MARKER, Nspack, coded,
     every_kind_of_symbol, marked_text, padded, symbols_of,
 };
+use upx_packed::{NrvStream, nrv_compressed};
 
 const FILE_TYPES: &str = "0:0:4d5a:DOS executable:CL_TYPE_ANY:CL_TYPE_MSEXE\n";
 const IN_THE_UNPACKED_IMAGE: &str = "Test.InTheUnpackedImage";
@@ -184,6 +188,62 @@ fn every_form() -> Vec<(&'static str, Vec<u8>)> {
     ]
 }
 
+const BEHIND_UPX_UNPACKED_LENGTH: u32 = 0xf000;
+const BEHIND_UPX_STREAM_AT: usize = 0x90;
+const BEHIND_UPX_SHA256: &str = "3b61b0ccb3dfd395b0e3a77b30b031e510ae27d27b1aac88fddf408d80cc390f";
+
+fn behind_a_stream_only_debar_unpacks_as_upx() -> Vec<u8> {
+    let mut packed = Nspack::of(&padded(&marked_text(), BEHIND_UPX_UNPACKED_LENGTH));
+    packed.entry = Entry::ThroughAJump;
+    packed.stub_at = 0x9103;
+    packed.image_base = 0xb4ff_0000;
+    let mut file = packed.bytes();
+    file[HEADERS_BYTES + 0x45] = 0xb5;
+    let stream = nrv_compressed(
+        NrvStream::TwoB,
+        &b"only Debar unpacks this as UPX ".repeat(8),
+    );
+    assert!(
+        BEHIND_UPX_STREAM_AT + stream.len() <= 0x100,
+        "{}",
+        stream.len()
+    );
+    let at = HEADERS_BYTES + BEHIND_UPX_STREAM_AT;
+    file[at..at + stream.len()].copy_from_slice(&stream);
+    file
+}
+
+fn tried_after_a_upx_image_only_debar_unpacks(requirement: &str) {
+    let contents = behind_a_stream_only_debar_unpacks_as_upx();
+    let (directory, compiled) = databases(
+        "nspack-behind-upx-switched-off",
+        &[],
+        Some(NSPACK_UNPACKING_OFF),
+    );
+    let found = objects(&directory, &compiled.image, &contents, &[]);
+    let upx_only = the_unpacked_image(requirement, "NsPack switched off", &found);
+    assert!(
+        detections(&upx_only).is_empty(),
+        "{requirement}: with NsPack switched off, UPX unpacks a stream only Debar finds: {upx_only}"
+    );
+    let (directory, compiled) = databases("nspack-behind-upx", &[], None);
+    let found = objects(&directory, &compiled.image, &contents, &[]);
+    let unpacked = the_unpacked_image(requirement, "behind a UPX image only Debar unpacks", &found);
+    assert_eq!(
+        (
+            &unpacked["sha256"],
+            &unpacked["size"],
+            detections(&unpacked)
+        ),
+        (
+            &json!(BEHIND_UPX_SHA256),
+            &json!(BEHIND_UPX_UNPACKED_LENGTH + 0x200),
+            vec![REPORTED_IN_THE_UNPACKED_IMAGE.to_owned()]
+        ),
+        "{requirement}: NsPack is tried when UPX's image is one only Debar unpacks, and its image is scanned in place of that one"
+    );
+}
+
 #[test]
 fn an_nspack_packed_windows_executables_unpacked_image_is_scanned_as_one_object() {
     const REQUIREMENT: &str =
@@ -220,6 +280,7 @@ fn an_nspack_packed_windows_executables_unpacked_image_is_scanned_as_one_object(
             "{REQUIREMENT}: {case}"
         );
     }
+    tried_after_a_upx_image_only_debar_unpacks(REQUIREMENT);
 }
 
 fn unpacked_to_the_reference_bytes() -> Vec<ReferenceChild> {
