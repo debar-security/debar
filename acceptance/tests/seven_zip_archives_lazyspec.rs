@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 
 use acceptance::produced_bytes::{seen_by_signatures, seen_by_signatures_with};
 use acceptance::seven_zip_archive::{
-    Archive, Branches, Entry, Folder, Kind, Method, PPMD_MEMORY, branch_filtered, crc32,
-    seven_zip_archive, split_by_bcj2, stored_lzma2,
+    Archive, Branches, Entry, Folder, Kind, Method, PPMD_MEMORY, RangeCodedDamage, branch_filtered,
+    crc32, seven_zip_archive, split_by_bcj2, stored_lzma2,
 };
 use acceptance::{
     CompiledImage, Failure, Outcome, comparison_report_objects, compile, detections, lowercase_hex,
@@ -1744,7 +1744,126 @@ fn a_7z_file_is_scanned_before_its_folder_is_decoded_far_past_it() -> Outcome<()
     let (directory, compiled) = databases("seven-zip-scanned-before-decoded-past", "")?;
     a_later_file_spending_the_scan_time(REQUIREMENT, &directory, &compiled.image)?;
     a_failure_found_only_past_what_is_decoded_ahead(REQUIREMENT, &directory, &compiled.image)?;
+    a_bcj2_conversion_failing_early_before_a_stream_too_large_to_decode(
+        REQUIREMENT,
+        &directory,
+        &compiled.image,
+    )?;
+    a_large_bcj2_folder_whose_call_stream_fails(REQUIREMENT, &directory, &compiled.image)?;
     a_later_file_referring_back_into_an_earlier_one(REQUIREMENT, &directory, &compiled.image)
+}
+
+fn a_large_bcj2_folder_whose_call_stream_fails(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+) -> Outcome<()> {
+    const CALLS: usize = 2;
+    const FILLER_LINES: usize = 2000;
+    let starting = text_holding(b"", "the file that starts the decoding", 3);
+    let handed_on = text_holding(b"MEMBERBODY", "the file handed on before the failure", 3);
+    let converted = with_branches(b"", "the file whose calls cannot be read");
+    let filler = text_holding(b"", "the file across the first 64 KiB", FILLER_LINES);
+    let settled = text_holding(b"MEMBERBODY", "the file after the first 64 KiB", 3);
+    let archive = Archive::new(
+        &[Folder::with_branches(
+            Method::Lzma2,
+            Branches::X86InFourStreams,
+        )],
+        vec![
+            Entry::file("a.txt", &starting, 0),
+            Entry::file("b.txt", &handed_on, 0),
+            Entry::file("c.bin", &converted, 0),
+            Entry::file("d.txt", &filler, 0),
+            Entry::file("e.txt", &settled, 0),
+        ],
+    )
+    .without_file_checks();
+    let after_the_first_64_kib = [&starting, &handed_on, &converted, &filler]
+        .iter()
+        .map(|file| file.len())
+        .sum::<usize>();
+    assert!(
+        after_the_first_64_kib > 64 * 1024,
+        "{requirement}: the last file lies after the first 64 KiB"
+    );
+    let written = seven_zip_archive(&archive)?;
+    let at = written
+        .streams
+        .first()
+        .and_then(|streams| streams.get(CALLS))
+        .ok_or_else(|| missing("call stream of the folder"))?
+        .start;
+    let broken = with_byte(&written.bytes, at, |byte| *byte = INVALID_LZMA2_CONTROL)?;
+    let found = objects(directory, image, &broken, &[])?;
+    let scanned = member_hashes(&found)?;
+    assert!(
+        scanned.contains(&sha256(&handed_on))
+            && scanned.contains(&sha256(&vec![0; settled.len()]))
+            && limits(archive_object(&found)?) == Some(&json!(["damaged-structure"])),
+        "{requirement}: a BCJ2 folder over 64 KiB whose call stream fails keeps the converted \
+         bytes of its first 64 KiB and holds zeros after them: {scanned:?}"
+    );
+    Ok(())
+}
+
+fn a_bcj2_conversion_failing_early_before_a_stream_too_large_to_decode(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+) -> Outcome<()> {
+    const LATER_FILE_BYTES: usize = 32 * 1024 * 1024;
+    const RANGE_CODER_START_BYTES: usize = 5;
+    let starting = text_holding(b"", "the file that starts the decoding", 3);
+    let detected = [
+        &b"MEMBERBODY\n"[..],
+        &text_holding(b"", "the file before the failure", 30),
+    ]
+    .concat();
+    let converted = with_branches(b"", "the file the conversion fails in");
+    let later = vec![0u8; LATER_FILE_BYTES];
+    for damage in [
+        RangeCodedDamage::Cut {
+            kept: RANGE_CODER_START_BYTES,
+        },
+        RangeCodedDamage::Cut {
+            kept: RANGE_CODER_START_BYTES - 1,
+        },
+        RangeCodedDamage::Cut { kept: 0 },
+        RangeCodedDamage::DeclaredPastTheArchive,
+    ] {
+        let archive = Archive::new(
+            &[Folder::with_branches(
+                Method::Copy,
+                Branches::X86InFourStreamsWithADamagedRangeCodedStream(damage),
+            )],
+            vec![
+                Entry::file("a.txt", &starting, 0),
+                Entry::file("b.txt", &detected, 0),
+                Entry::file("c.bin", &converted, 0),
+                Entry::file("d.bin", &later, 0),
+            ],
+        )
+        .without_file_checks();
+        let input = directory.join("bcj2-failing-early.7z");
+        write_file(&input, &seven_zip_archive(&archive)?.bytes)?;
+        let seen = seen_by_signatures_with(image, &input, &["--limits.scan-time=1ms"])?;
+        let [.., report, _ending] = seen.as_slice() else {
+            return Err(missing("report of the scan"));
+        };
+        assert!(
+            report["reported"]
+                .as_array()
+                .is_some_and(|reported| reported.contains(&json!(MEMBER)))
+                && report["limits"]
+                    .as_array()
+                    .is_some_and(|limits| limits.contains(&json!("ScanTime"))),
+            "{requirement}: a file before a BCJ2 conversion failing in the first 64 KiB is \
+             scanned, and its detection reported, before a stream too large to decode spends \
+             the scan time, {damage:?}: {report}"
+        );
+    }
+    Ok(())
 }
 
 fn a_later_file_spending_the_scan_time(

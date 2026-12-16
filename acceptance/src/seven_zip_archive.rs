@@ -59,6 +59,13 @@ pub enum Branches {
     X86,
     Arm,
     X86InFourStreams,
+    X86InFourStreamsWithADamagedRangeCodedStream(RangeCodedDamage),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RangeCodedDamage {
+    Cut { kept: usize },
+    DeclaredPastTheArchive,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -359,7 +366,9 @@ pub fn branch_filtered(branches: Branches, unpacked: &[u8]) -> io::Result<Vec<u8
     let mut writer = match branches {
         Branches::X86 => BcjWriter::new_x86(Vec::new(), 0),
         Branches::Arm => BcjWriter::new_arm(Vec::new(), 0),
-        Branches::X86InFourStreams => return Ok(unpacked.to_vec()),
+        Branches::X86InFourStreams | Branches::X86InFourStreamsWithADamagedRangeCodedStream(_) => {
+            return Ok(unpacked.to_vec());
+        }
     };
     writer.write_all(unpacked)?;
     writer.finish()
@@ -372,6 +381,7 @@ struct CodedFolder {
     out_streams: usize,
     unpacked_length: u64,
     four_stream_lengths: Option<[u64; 3]>,
+    declared_pack_lengths: Option<Vec<u64>>,
 }
 
 fn coded_folder(folder: Folder, unpacked: &[u8]) -> io::Result<CodedFolder> {
@@ -389,13 +399,17 @@ fn coded_folder(folder: Folder, unpacked: &[u8]) -> io::Result<CodedFolder> {
             out_streams: 1,
             unpacked_length,
             four_stream_lengths: None,
+            declared_pack_lengths: None,
         });
     };
     let filter = match branches {
         Branches::X86 => coder(&[0x03, 0x03, 0x01, 0x03], &[]),
         Branches::Arm => coder(&[0x03, 0x03, 0x05, 0x01], &[]),
         Branches::X86InFourStreams => {
-            return x86_branches_in_four_streams(folder.method, &filtered, &main);
+            return x86_branches_in_four_streams(folder.method, &filtered, &main, None);
+        }
+        Branches::X86InFourStreamsWithADamagedRangeCodedStream(damage) => {
+            return x86_branches_in_four_streams(folder.method, &filtered, &main, Some(damage));
         }
     };
     let mut description = vec![2u8];
@@ -409,6 +423,7 @@ fn coded_folder(folder: Folder, unpacked: &[u8]) -> io::Result<CodedFolder> {
         out_streams: 2,
         unpacked_length,
         four_stream_lengths: None,
+        declared_pack_lengths: None,
     })
 }
 
@@ -499,8 +514,16 @@ fn x86_branches_in_four_streams(
     method: Method,
     unpacked: &[u8],
     main: &[u8],
+    range_coded_damage: Option<RangeCodedDamage>,
 ) -> io::Result<CodedFolder> {
-    let [main_stream, calls, jumps, range_coded] = split_by_bcj2(unpacked)?;
+    let [main_stream, calls, jumps, mut range_coded] = split_by_bcj2(unpacked)?;
+    if let Some(RangeCodedDamage::Cut { kept }) = range_coded_damage {
+        range_coded.truncate(kept);
+    }
+    let range_declared = match range_coded_damage {
+        Some(RangeCodedDamage::DeclaredPastTheArchive) => Some(u64::from(u32::MAX)),
+        Some(RangeCodedDamage::Cut { .. }) | None => None,
+    };
     let mut description = vec![4u8];
     for _ in 0..3 {
         description.extend_from_slice(main);
@@ -518,18 +541,33 @@ fn x86_branches_in_four_streams(
         length(calls.len()),
         length(main_stream.len()),
     ]);
+    let pack_streams = vec![
+        main_coded(method, &main_stream)?.0,
+        range_coded,
+        main_coded(whole(method), &calls)?.0,
+        main_coded(whole(method), &jumps)?.0,
+    ];
+    let declared_pack_lengths = range_declared.map(|range| {
+        pack_streams
+            .iter()
+            .enumerate()
+            .map(|(index, stream)| {
+                if index == 1 {
+                    range
+                } else {
+                    length(stream.len())
+                }
+            })
+            .collect()
+    });
     Ok(CodedFolder {
         unused_stream: false,
-        pack_streams: vec![
-            main_coded(method, &main_stream)?.0,
-            range_coded,
-            main_coded(whole(method), &calls)?.0,
-            main_coded(whole(method), &jumps)?.0,
-        ],
+        pack_streams,
         description,
         out_streams: 4,
         unpacked_length: length(unpacked.len()),
         four_stream_lengths,
+        declared_pack_lengths,
     })
 }
 
@@ -591,8 +629,16 @@ fn streams_info(
         length(folders.iter().map(|folder| folder.pack_streams.len()).sum()),
     );
     header.push(SIZE);
-    for stream in folders.iter().flat_map(|folder| &folder.pack_streams) {
-        number(header, length(stream.len()));
+    for folder in folders {
+        match &folder.declared_pack_lengths {
+            Some(declared) => declared
+                .iter()
+                .for_each(|declared| number(header, *declared)),
+            None => folder
+                .pack_streams
+                .iter()
+                .for_each(|stream| number(header, length(stream.len()))),
+        }
     }
     header.push(END);
     header.push(UNPACK_INFO);

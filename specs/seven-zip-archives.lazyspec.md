@@ -43,8 +43,8 @@ What a scan finds inside a 7z archive, and how each entry is tested, as a user o
 - A PPMd folder whose stream holds bytes after what it decodes fails to decode, and keeps all it decoded.
 - An LZMA folder whose declared size ends inside a match, the match running on past it, fails to decode, and keeps all it decoded.
 - A PPMd folder whose model needs more than 1 GiB fails to decode.
-- A BCJ2 folder whose call or jump stream fails to decode holds only zeros.
-- A BCJ2 folder whose main stream fails to decode holds zeros up to where its main stream ends the folder, then what its main stream decoded.
+- A BCJ2 folder whose call or jump stream fails to decode holds only zeros, but for the bytes handed on before the failure is found.
+- A BCJ2 folder whose main stream fails to decode holds zeros up to where its main stream ends the folder, then what its main stream decoded, but for the bytes handed on before the failure is found.
 - A file whose own check fails is not scanned, and the files after it still are.
 - Each file left unscanned names `damaged-structure` among the limits reached, and the scan is not wholly scanned.
 
@@ -104,4 +104,6 @@ What a scan finds inside a 7z archive, and how each entry is tested, as a user o
 
 - A folder is decoded as far as each of its files needs when the walk reaches that file, and at most 64 KiB further, before that file is scanned.
 - A later file of the folder too large to decode within `limits.scan-time` leaves an earlier file's detection reported, and `scan-time` is named among the limits reached.
+- A BCJ2 folder whose conversion fails within its first 64 KiB, with a stream too large to decode within `limits.scan-time`, leaves the detection of a file before the failure reported, and `scan-time` is named among the limits reached.
+- A BCJ2 folder whose streams together declare more than 64 KiB hands on its first 64 KiB as if each of its streams decodes whole, and finds a stream that fails to decode only after it; a folder whose streams together declare at most 64 KiB, and whose conversion fails within its first 64 KiB, decodes its streams whole before any of its bytes are handed on.
 - What a folder decoded is kept and its files are read from it, so a later file of a folder compressed with LZMA or LZMA2, alone or after an x86 or ARM branch filter, whose matches refer back more than `memory.decoder` into an earlier file is decoded and scanned whole, with no limit reached, at any value of `memory.produced-bytes`.

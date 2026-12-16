@@ -7,7 +7,7 @@ use crate::byte_store::{Production, StoreError, released_unfinished, write_withi
 use crate::context::ModuleContext;
 use crate::module::ModuleError;
 use crate::object::Object;
-use crate::pdf::filters::{HeldRoom, Resume, SourceFactory, StageOutcome, StageReport, pipeline};
+use crate::pdf::filters::{Resume, SourceFactory, StageOutcome, StageReport, pipeline};
 use crate::pdf::objects::Filter;
 use crate::pulled::{Pull, Reading, WindowSource};
 
@@ -106,7 +106,7 @@ impl<'o> StreamWindow<'o> {
             &self.document.work(),
             Resume {
                 retry_points: &self.retry_points,
-                room: None,
+                retry_memory: None,
             },
         )
         .output
@@ -152,7 +152,7 @@ pub fn measure(
         &stream.document.work(),
         Resume {
             retry_points: &stream.retry_points,
-            room: Some(HeldRoom::within(context.room_to_produce())),
+            retry_memory: Some(context.decoder_memory()),
         },
     );
     let mut production = context.produce()?;
