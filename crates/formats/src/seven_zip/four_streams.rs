@@ -332,13 +332,19 @@ impl<'o> FourStreamBytes<'o> {
     }
 
     fn after_the_conversion(&self, failed_at: u64) -> Result<Stage<'o>, InputError> {
+        Ok(Stage::AfterTheConversion(Box::new(
+            self.following_the_conversion(failed_at)?,
+        )))
+    }
+
+    fn following_the_conversion(
+        &self,
+        failed_at: u64,
+    ) -> Result<AfterTheConversion<'o>, InputError> {
         let tail_start = self.tail_start();
         let mut main = self.sub_stream_bytes(self.source.main, Reading::Again)?;
         main.skip(failed_at.saturating_sub(tail_start))?;
-        Ok(Stage::AfterTheConversion(Box::new(AfterTheConversion {
-            tail_start,
-            main,
-        })))
+        Ok(AfterTheConversion { tail_start, main })
     }
 
     fn next_piece(&mut self, piece: &mut Vec<u8>, wanted: u64) -> Result<(), InputError> {
@@ -363,8 +369,11 @@ impl<'o> FourStreamBytes<'o> {
         }
         let failed_at = at.saturating_add(piece.as_slice().length());
         let found_in_the_first_piece = at == 0 && converted != Converted::Whole;
-        if !found_in_the_first_piece {
+        if !found_in_the_first_piece || !self.streams_end_within_the_first_piece() {
             self.stage = self.unsettled(converted, failed_at);
+            if found_in_the_first_piece && converted == Converted::Failed {
+                self.first_piece_as_if_every_stream_decodes(piece, failed_at, wanted)?;
+            }
             return Ok(());
         }
         self.stage = Stage::Ended;
@@ -375,6 +384,42 @@ impl<'o> FourStreamBytes<'o> {
             piece.clear();
             return self.next_piece(piece, wanted);
         }
+        Ok(())
+    }
+
+    fn streams_end_within_the_first_piece(&self) -> bool {
+        [self.source.jumps, self.source.calls, self.source.main]
+            .iter()
+            .try_fold(0u64, |declared, sub_stream| {
+                declared.checked_add(sub_stream.length)
+            })
+            .is_some_and(|declared| declared <= PIECE_BYTES)
+    }
+
+    fn first_piece_as_if_every_stream_decodes(
+        &mut self,
+        piece: &mut Vec<u8>,
+        failed_at: u64,
+        wanted: u64,
+    ) -> Result<(), InputError> {
+        let mut rest = Vec::new();
+        let filled = self.following_the_conversion(failed_at)?.fill(
+            &mut rest,
+            failed_at,
+            wanted.saturating_sub(piece.as_slice().length()),
+        )?;
+        let first_piece_end = failed_at.saturating_add(rest.as_slice().length());
+        piece.append(&mut rest);
+        self.stage = match filled {
+            Filled::MainOutgrown => {
+                self.failed_then_cut_by_the_history = true;
+                Stage::Ended
+            }
+            Filled::Going => Stage::Unsettled {
+                converted: Converted::Failed,
+                failed_at: first_piece_end,
+            },
+        };
         Ok(())
     }
 
@@ -801,6 +846,60 @@ mod tests {
 
         assert_eq!(bytes.ending(), Ending::Whole);
         assert_eq!(decoded, contents);
+    }
+
+    #[test]
+    fn a_large_bcj2_folder_whose_conversion_fails_in_its_first_piece_holds_the_layout_of_a_failed_conversion()
+     {
+        const RANGE_CODER_START_BYTES: usize = 5;
+        let mut contents = [0xe8, 0x10, 0, 0, 0].repeat(256);
+        contents.extend((0..256 * 1024u32).map(|at| b'a' + u8::try_from(at % 23).unwrap()));
+        let options = Bcj2Options {
+            uncompressed_size: None,
+            relative_limit: Bcj2Options::RELATIVE_LIMIT_MAX,
+        };
+        let mut writer = Bcj2Writer::new(std::array::from_fn(|_| Vec::new()), &options).unwrap();
+        writer.write_all(&contents).unwrap();
+        let [main, call_targets, jump_targets, mut range_coded] = writer.finish().unwrap();
+        range_coded.truncate(RANGE_CODER_START_BYTES);
+        let range_at = main.len();
+        let calls_at = range_at + range_coded.len();
+        let jumps_at = calls_at + call_targets.len();
+        let source = FourStreamSource {
+            jumps: stored(jumps_at, &jump_targets),
+            calls: stored(calls_at, &call_targets),
+            main: stored(0, &main),
+            range: PackedStream {
+                offset: u64::try_from(range_at).unwrap(),
+                length: u64::try_from(range_coded.len()).unwrap(),
+            },
+            length: u64::try_from(contents.len()).unwrap(),
+        };
+        let archive = [main.clone(), range_coded, call_targets, jump_targets].concat();
+        let object = Object::held(archive, WorkMeter::unlimited());
+        let mut bytes = FourStreamBytes::new(
+            object,
+            source,
+            Reading::First,
+            DecoderMemory::of_its_own(LARGEST_HISTORY),
+        );
+        let mut decoded = Vec::new();
+        while bytes.pull(&mut decoded).unwrap() {}
+
+        let failed_at = decoded
+            .iter()
+            .zip(&contents)
+            .position(|(decoded, written)| decoded != written)
+            .unwrap();
+        let tail_start = contents.len() - main.len();
+        let mut expected = contents[..failed_at].to_vec();
+        expected.extend((failed_at..contents.len()).map(|at| {
+            at.checked_sub(tail_start)
+                .map_or(0, |in_the_main| main[in_the_main])
+        }));
+        assert!(failed_at < 64 * 1024);
+        assert_eq!(bytes.ending(), Ending::Failed);
+        assert_eq!(decoded, expected);
     }
 
     #[test]

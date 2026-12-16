@@ -59,6 +59,7 @@ pub enum Branches {
     X86,
     Arm,
     X86InFourStreams,
+    X86InFourStreamsWithTheRangeCodedStreamCut { kept: usize },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -359,7 +360,10 @@ pub fn branch_filtered(branches: Branches, unpacked: &[u8]) -> io::Result<Vec<u8
     let mut writer = match branches {
         Branches::X86 => BcjWriter::new_x86(Vec::new(), 0),
         Branches::Arm => BcjWriter::new_arm(Vec::new(), 0),
-        Branches::X86InFourStreams => return Ok(unpacked.to_vec()),
+        Branches::X86InFourStreams
+        | Branches::X86InFourStreamsWithTheRangeCodedStreamCut { .. } => {
+            return Ok(unpacked.to_vec());
+        }
     };
     writer.write_all(unpacked)?;
     writer.finish()
@@ -395,7 +399,10 @@ fn coded_folder(folder: Folder, unpacked: &[u8]) -> io::Result<CodedFolder> {
         Branches::X86 => coder(&[0x03, 0x03, 0x01, 0x03], &[]),
         Branches::Arm => coder(&[0x03, 0x03, 0x05, 0x01], &[]),
         Branches::X86InFourStreams => {
-            return x86_branches_in_four_streams(folder.method, &filtered, &main);
+            return x86_branches_in_four_streams(folder.method, &filtered, &main, None);
+        }
+        Branches::X86InFourStreamsWithTheRangeCodedStreamCut { kept } => {
+            return x86_branches_in_four_streams(folder.method, &filtered, &main, Some(kept));
         }
     };
     let mut description = vec![2u8];
@@ -499,8 +506,12 @@ fn x86_branches_in_four_streams(
     method: Method,
     unpacked: &[u8],
     main: &[u8],
+    range_coded_kept: Option<usize>,
 ) -> io::Result<CodedFolder> {
-    let [main_stream, calls, jumps, range_coded] = split_by_bcj2(unpacked)?;
+    let [main_stream, calls, jumps, mut range_coded] = split_by_bcj2(unpacked)?;
+    if let Some(kept) = range_coded_kept {
+        range_coded.truncate(kept);
+    }
     let mut description = vec![4u8];
     for _ in 0..3 {
         description.extend_from_slice(main);
