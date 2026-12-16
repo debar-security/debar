@@ -30,7 +30,7 @@ use crate::html::data_uris::DataUrisOfAPage;
 use crate::html::output::{Output, Ready};
 use crate::html::page_chunks::{PageInChunks, Reread};
 use crate::html::page_normaliser::View;
-use crate::html::style_images::{StyleDataWatch, StyleImages};
+use crate::html::style_images::{StyleDataWatch, StyleImages, StyleSearch};
 use crate::limits::Limit;
 use crate::module::{
     FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource, Stage,
@@ -62,6 +62,32 @@ impl FormatModule for HtmlPages {
         }
         Ok(Box::new(PageViews::WithoutCommentsNext(object)))
     }
+}
+
+fn next_style_image<'o>(
+    page: Object<'o>,
+    kept: Rc<dyn ObjectBytes>,
+    later: LaterViews,
+    images: Option<Box<StyleImages>>,
+    context: &mut ModuleContext,
+) -> Result<(PageViews<'o>, Option<ModuleOutput<'o>>), ModuleError> {
+    let mut images = match images {
+        Some(images) => images,
+        None => Box::new(StyleImages::of_the_page(&page, context)?),
+    };
+    Ok(match images.next_image(context)? {
+        StyleSearch::Image(image) => (
+            PageViews::StyleImagesNext(page, kept, later, Some(images)),
+            Some(ModuleOutput::Part(image)),
+        ),
+        StyleSearch::StoppedWithDataLeft => (
+            PageViews::WithoutCommentsKept(page, kept, later),
+            Some(ModuleOutput::Fact(Fact::Unsupported(
+                Unsupported::WebPageStyleAfterUndecodableData,
+            ))),
+        ),
+        StyleSearch::NoDataLeft => (PageViews::WithoutCommentsKept(page, kept, later), None),
+    })
 }
 
 fn exceeds(length: u64, largest: Option<u64>) -> bool {
@@ -125,27 +151,22 @@ impl<'o> PartSource<'o> for PageViews<'o> {
                 *self = match style {
                     StyleDataUris::Held => PageViews::StyleImagesNext(page, kept, later, None),
                     StyleDataUris::NotHeld => PageViews::WithoutCommentsKept(page, kept, later),
-                    StyleDataUris::NotSearched => {
+                    StyleDataUris::CutShortAtAStyleEnd => {
                         *self = PageViews::WithoutCommentsKept(page, kept, later);
                         return Ok(Some(ModuleOutput::Fact(Fact::Unsupported(
-                            Unsupported::WebPageStyleDataUri,
+                            Unsupported::WebPageCutShortAtAStyleEnd,
                         ))));
                     }
                 };
                 self.next(context)
             }
             PageViews::StyleImagesNext(page, kept, later, images) => {
-                let mut images = match images {
-                    Some(images) => images,
-                    None => Box::new(StyleImages::of_the_page(&page, context)?),
-                };
-                let image = images.next_image(context)?;
-                if image.is_some() {
-                    *self = PageViews::StyleImagesNext(page, kept, later, Some(images));
-                    return Ok(image.map(ModuleOutput::Part));
+                let (next, output) = next_style_image(page, kept, later, images, context)?;
+                *self = next;
+                match output {
+                    Some(output) => Ok(Some(output)),
+                    None => self.next(context),
                 }
-                *self = PageViews::WithoutCommentsKept(page, kept, later);
-                self.next(context)
             }
             PageViews::WithoutCommentsKept(page, kept, later) => {
                 *self = PageViews::WithoutTagsNext(page, later);
@@ -243,7 +264,7 @@ struct FirstView {
 enum StyleDataUris {
     Held,
     NotHeld,
-    NotSearched,
+    CutShortAtAStyleEnd,
 }
 
 fn kept_first_view(
@@ -455,10 +476,10 @@ fn produce_a_view(
         a_script_was_cut_by_the_decoding_allowance: chunks
             .a_script_was_cut_by_the_decoding_allowance(),
         data_uris: chunks.data_uri_files().opened(),
-        style: match (style.holds_a_data_uri(), chunks.stopped_at_a_style_end()) {
-            (false, _) => StyleDataUris::NotHeld,
-            (true, false) => StyleDataUris::Held,
-            (true, true) => StyleDataUris::NotSearched,
+        style: match (chunks.stopped_at_a_style_end(), style.holds_a_data_uri()) {
+            (true, _) => StyleDataUris::CutShortAtAStyleEnd,
+            (false, true) => StyleDataUris::Held,
+            (false, false) => StyleDataUris::NotHeld,
         },
         later: [
             MeasuredView {

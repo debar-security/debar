@@ -134,18 +134,38 @@ impl StyleImages {
     pub fn next_image<'o>(
         &mut self,
         context: &mut ModuleContext,
-    ) -> Result<Option<Part<'o>>, ModuleError> {
+    ) -> Result<StyleSearch<'o>, ModuleError> {
         while let Some(found) = next_image_data(&mut self.text, self.resume_at)? {
             self.resume_at = found.resume_at;
             match decoded(&self.text, found.data, context)? {
-                Decoded::Image(image) => return Ok(Some(image)),
+                Decoded::Image(image) => return Ok(StyleSearch::Image(image)),
                 Decoded::Empty | Decoded::Refused => {}
-                Decoded::NotBase64 => break,
+                Decoded::NotBase64 => return self.stopped_at_undecodable_data(),
             }
         }
         self.resume_at = self.text.length();
-        Ok(None)
+        Ok(StyleSearch::NoDataLeft)
     }
+
+    fn stopped_at_undecodable_data<'o>(&mut self) -> Result<StyleSearch<'o>, ModuleError> {
+        let end = self.text.length();
+        let more_left = self
+            .text
+            .find(self.resume_at, end, DATA_URI_START)?
+            .is_some();
+        self.resume_at = end;
+        Ok(if more_left {
+            StyleSearch::StoppedWithDataLeft
+        } else {
+            StyleSearch::NoDataLeft
+        })
+    }
+}
+
+pub enum StyleSearch<'o> {
+    Image(Part<'o>),
+    StoppedWithDataLeft,
+    NoDataLeft,
 }
 
 struct FoundData {

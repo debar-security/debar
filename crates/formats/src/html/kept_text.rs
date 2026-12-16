@@ -5,6 +5,7 @@ use debar_platform::input::ObjectBytes;
 use memchr::memmem;
 use unicode_segmentation::{GraphemeCursor, GraphemeIncomplete};
 
+use crate::byte_store::{StoreError, StoreFault};
 use crate::module::ModuleError;
 
 const WINDOW_BYTES: u64 = 8192;
@@ -262,9 +263,11 @@ impl Clusters {
                     self.cursor
                         .provide_context(&context, before.saturating_sub(context.len()));
                 }
-                Ok(None)
-                | Err(GraphemeIncomplete::PrevChunk | GraphemeIncomplete::InvalidOffset) => {
-                    return Ok(None);
+                Ok(None) => return Ok(None),
+                Err(GraphemeIncomplete::PrevChunk | GraphemeIncomplete::InvalidOffset) => {
+                    return Err(ModuleError::Store(StoreError::Fault(
+                        StoreFault::KeptTextReadOutOfPlace,
+                    )));
                 }
             }
         }

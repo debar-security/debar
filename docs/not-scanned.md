@@ -101,6 +101,20 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: Not planned. These objects' own bytes hold the files they contain, so an archive that does not end the object may be one of those files, already scanned as an object of its own; naming each would report every tar or ZIP holding a RAR file as not wholly scanned. A RAR 1.5 to 4.x end block is optional, and without one nothing shows that the archive ends the object rather than lying inside one of its files. An object found at an offset is searched for RAR archives as part of the object it was found in.
 - **Status**: Not planned. Decided 2026-12-16 ([#367](https://github.com/debar-security/debar/issues/367)).
 
+## Web pages whose normalising stops at a style's end
+
+- **What**: The rest of a web page whose normalising stops at a `</style>` acted on fewer than 8 bytes into one of the 8,191-byte pieces the page is normalised in: its views end there, and no image in its style is matched. Otherwise each image in a page's style is matched as an object of its own unless the scan's limits refuse it, which names the limit, or data that does not decode comes before it (below) (`specs/web-pages.lazyspec.md`, "An Image In A Web Page's Style Is Matched As An Object Of Its Own").
+- **What Debar does instead**: As the supported format does, it matches the page's views up to that point and no image in the style. With nothing detected, the page is reported not wholly scanned, naming `web-page-cut-short-at-a-style-end` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
+- **Why**: The supported format stops there too, so no signature sees what follows; the finding says it went unmatched.
+- **Status**: Not planned. Decided 2026-12-17.
+
+## Images in a web page's style after data that does not decode
+
+- **What**: The images in a web page's style that come after `url(data:…;base64,…)` data that is not padded base64 free of whitespace.
+- **What Debar does instead**: As the supported format does, it ends the search of the style there and matches no later image. With nothing detected and a `data:` after the data that does not decode, the page is reported not wholly scanned, naming `web-page-style-after-undecodable-data` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
+- **Why**: The supported format ends its search there too, so no signature sees those images; the finding says they went unmatched.
+- **Status**: Not planned. Decided 2026-12-17.
+
 # Not yet
 
 ## OLE1 native data of other classes in RTF
@@ -227,13 +241,6 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **What Debar does instead**: The file is matched as its own bytes; what it encodes is not decoded. With nothing detected, the file is reported not wholly scanned, naming `uuencoded-file`, `encoded-script` or `cryptff-file` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
 - **Why**: Not built yet. Roadmap piece 6 (format modules).
 - **Status**: Not yet. Roadmap piece 6.
-
-## Images in a web page's style where normalising stops
-
-- **What**: A web page whose style holds a `data:` URI, where the page's normalising stops at a `</style>` acted on fewer than 8 bytes into one of the 8,191-byte pieces the page is read in. Every other style image is matched as an object of its own (`specs/web-pages.lazyspec.md`, "An Image In A Web Page's Style Is Matched As An Object Of Its Own").
-- **What Debar does instead**: As the supported format does, it matches the page's views up to that point and no image in the style. With nothing detected, the page is reported not wholly scanned, naming `web-page-style-data-uri` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
-- **Why**: The supported format never searches that style either, so a signature cannot see its images; the finding says they went unmatched.
-- **Status**: Kept, matching the supported format.
 
 ## UTF-16 web pages
 

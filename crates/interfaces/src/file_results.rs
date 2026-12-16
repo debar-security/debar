@@ -702,9 +702,12 @@ fn failed_in_the_store(
         }
         (None, StoreFault::SpillUnreadable(_)) => FileErrorKind::SpillUnreadable,
         (None, StoreFault::BoundExceeded { .. }) => FileErrorKind::StoreBoundExceeded,
-        (None, StoreFault::ProducedWhileProducing | StoreFault::BufferNotHeld) => {
-            FileErrorKind::ScanFailed
-        }
+        (
+            None,
+            StoreFault::ProducedWhileProducing
+            | StoreFault::BufferNotHeld
+            | StoreFault::KeptTextReadOutOfPlace,
+        ) => FileErrorKind::ScanFailed,
     };
     FileResult::Failed {
         path,

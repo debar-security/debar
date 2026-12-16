@@ -65,5 +65,6 @@ pub enum Unsupported {
     YcPackedImage,
     CompressedFlashFile,
     MachOUniversalBinary,
-    WebPageStyleDataUri,
+    WebPageCutShortAtAStyleEnd,
+    WebPageStyleAfterUndecodableData,
 }
