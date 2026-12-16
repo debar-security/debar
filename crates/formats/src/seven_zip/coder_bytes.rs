@@ -60,7 +60,10 @@ pub struct CoderBytes<'o> {
 
 enum Coder<'o> {
     Copy,
-    Lzma(Box<LzmaDecoder>),
+    Lzma {
+        decoder: Box<LzmaDecoder>,
+        _tables_charged: HistoryCharged,
+    },
     Lzma2(Box<Lzma2Decoder>),
     PpmdUnstarted {
         order: u8,
@@ -201,7 +204,7 @@ impl<'o> CoderBytes<'o> {
         }
         match self.coder {
             Coder::Copy => self.copied(piece, wanted)?,
-            Coder::Lzma(_) | Coder::Lzma2(_) => self.decompressed(piece, wanted, kept)?,
+            Coder::Lzma { .. } | Coder::Lzma2(_) => self.decompressed(piece, wanted, kept)?,
             Coder::PpmdUnstarted { .. } | Coder::Ppmd { .. } => self.ppmd_decoded(piece, wanted)?,
             Coder::Done => self.ending = Ending::Failed,
         }
@@ -250,7 +253,7 @@ impl<'o> CoderBytes<'o> {
                 filter,
             });
         let (consumed, decompressed) = match &mut self.coder {
-            Coder::Lzma(decoder) => {
+            Coder::Lzma { decoder, .. } => {
                 let step = match &mut earlier {
                     Some(earlier) => decoder.decode_reading_back(input, piece, room, earlier)?,
                     None => decoder.decode(input, piece, room),
@@ -280,7 +283,7 @@ impl<'o> CoderBytes<'o> {
             return Ok(());
         }
         let at_the_end = self.decoded.saturating_add(piece.as_slice().length()) >= self.length;
-        let lzma_ends_with_its_length = matches!(self.coder, Coder::Lzma(_)) && at_the_end;
+        let lzma_ends_with_its_length = matches!(self.coder, Coder::Lzma { .. }) && at_the_end;
         let packed_used_up = self.packed_at >= self.packed_end;
         match decompressed {
             Decompressed::StreamEnded => {
@@ -422,12 +425,18 @@ fn main_coder<'o>(
             dictionary,
         }) => {
             let properties = LzmaProperties::read(properties, dictionary).ok_or(Ending::Failed)?;
+            let tables_charged = decoder_memory
+                .charged(properties.probability_bytes())
+                .map_err(|_| Ending::HistoryOutgrown)?;
             let bounds = LzmaBounds {
                 most_output: window,
                 history,
             };
             LzmaDecoder::new(properties, bounds)
-                .map(|decoder| Coder::Lzma(Box::new(decoder)))
+                .map(|decoder| Coder::Lzma {
+                    decoder: Box::new(decoder),
+                    _tables_charged: tables_charged,
+                })
                 .map_err(|_| Ending::HistoryOutgrown)
         }
         Some(MainCoder::Lzma2 { dictionary }) => Lzma2Decoder::new(dictionary, history)

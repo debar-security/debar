@@ -1,4 +1,4 @@
-use zerocopy::little_endian::{U16, U32};
+use zerocopy::little_endian::{U16, U32, U64};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
 use crate::logical_expression::{ExpressionMalformed, ExpressionStep, expression_holds};
@@ -84,6 +84,8 @@ struct LogicalHeader {
     subsignature_count: U32,
     counted_subsignature_count: U32,
     second_pass_subsignature_count: U32,
+    counted_matches_at_most: U64,
+    program_trigger_subsignature_count: U64,
     parts: [PartExtent; PART_COUNT],
 }
 
@@ -187,6 +189,27 @@ struct Parts {
     second_pass: u32,
 }
 
+impl Parts {
+    fn counted_matches_at_most(&self) -> u64 {
+        self.subsignatures
+            .iter()
+            .map(|entry| entry.ceiling.get())
+            .filter(|ceiling| *ceiling > 1)
+            .fold(0u64, |total, ceiling| {
+                total.saturating_add(u64::from(ceiling))
+            })
+    }
+
+    fn program_trigger_subsignature_count(&self) -> u64 {
+        self.signatures
+            .iter()
+            .filter(|entry| entry.outcome == OUTCOME_RUN_PROGRAM)
+            .fold(0u64, |total, entry| {
+                total.saturating_add(u64::from(entry.subsignature_count.get()))
+            })
+    }
+}
+
 fn too_large<T>(_: T) -> LogicalGroupNotBuilt {
     LogicalGroupNotBuilt::BeyondThirtyTwoBits
 }
@@ -203,6 +226,8 @@ pub fn build(
         subsignature_count: U32::new(u32::try_from(parts.subsignatures.len()).map_err(too_large)?),
         counted_subsignature_count: U32::new(parts.counted),
         second_pass_subsignature_count: U32::new(parts.second_pass),
+        counted_matches_at_most: U64::new(parts.counted_matches_at_most()),
+        program_trigger_subsignature_count: U64::new(parts.program_trigger_subsignature_count()),
         parts: [PartExtent {
             offset: U32::new(0),
             length: U32::new(0),
@@ -556,23 +581,12 @@ impl<'m> LogicalGroup<'m> {
 
     #[must_use]
     pub fn counted_matches_at_most(&self) -> u64 {
-        self.subsignatures
-            .iter()
-            .map(|entry| entry.ceiling.get())
-            .filter(|ceiling| *ceiling > 1)
-            .fold(0u64, |total, ceiling| {
-                total.saturating_add(u64::from(ceiling))
-            })
+        self.header.counted_matches_at_most.get()
     }
 
     #[must_use]
     pub fn program_trigger_subsignature_count(&self) -> u64 {
-        self.signatures
-            .iter()
-            .filter(|entry| entry.outcome == OUTCOME_RUN_PROGRAM)
-            .fold(0u64, |total, entry| {
-                total.saturating_add(u64::from(entry.subsignature_count.get()))
-            })
+        self.header.program_trigger_subsignature_count.get()
     }
 
     #[must_use]

@@ -255,6 +255,7 @@ The settings this design adds, each joining the settings table in the build step
 | `memory.read-ahead` | the plain pages the store keeps open for a worker | the touch model's size, the least start accepts |
 | `memory.whole-object-bytes` | per worker, the bytes of one object held whole for matching, and held back for a candidate waiting far ahead; an object already in memory is matched where it lies | 4 MiB |
 | `memory.budget` | the peak memory of all the scans one process runs at once | none |
+| `memory.matching-state` | the matching state an image's signatures may need one scan to hold; a larger image is refused | 8 MiB |
 | `threads.scans` | the scans one process runs at once | the cores the process may use |
 | `daemon.scan-wall-time` | the watchdog on one scan's wall-clock time | off |
 
@@ -262,7 +263,35 @@ The settings this design adds, each joining the settings table in the build step
 
 Not settings: the kept bound, computed from the limits; the module constants `T` and `R`; the touch model's size and a miss's weight, constants of the charge like its rates; and a producer's fixed state, which the modules built decide and which bounds nothing.
 
-**Peak memory.** A running scan holds at most its fixed state; `memory.produced-bytes`, which holds the stack's units, auxiliary content and walk state among them, and under `memory-only` a regenerated chain's producers and histories; its chunk table, 16 bytes per kept or stream chunk; its buffer page table, at most 32 bytes for each 4 KiB page of `limits.program-buffers`, which holds each spilled buffer page's last seal counter; a stream's `stream.memory`; and, for its one worker, `memory.whole-object-bytes + memory.read-ahead`, the stack's two top chunks (below) and the worker's fixed state, which holds the one live producer under `temp-file`; and `limits.extra-size` of extra content, held apart from all of these. The byte store is built to keep every 32 MiB memory requirement (in `specs/start-and-memory.lazyspec.md`, `specs/container-parts.lazyspec.md` and `specs/scan-limits.lazyspec.md`) at the defaults, and measured against them.
+**Peak memory.** One scan's peak is a function of its effective settings alone, `ScanSettings::peak_memory` in the scan core, and is the sum of:
+
+| Term | Bytes |
+| --- | --- |
+| the fixed state: the scan's and its one worker's own state, the stack's two top chunks, the live producer under `temp-file`, the matching passes' buffers and every decoder's working state that is not history | 8 MiB, above the largest measured |
+| the image's matching state | `memory.matching-state` |
+| produced content: the stack's units, auxiliary content and walk state, and under `memory-only` a regenerated chain's producers and histories | `memory.produced-bytes` |
+| the byte store's working chunks, and the pages it keeps open from the spill with their bookkeeping | 384.5 KiB + `memory.read-ahead` × (1 + 256 ÷ 4 KiB) |
+| the chunk table, for each chunk one scan can keep | 16 × min(⌈kept bound ÷ 128 KiB⌉, chunks `spill.space` and `memory.produced-bytes` hold) |
+| the buffer page table, and the working set of a run whose buffers do not fit | 32 × ⌈`limits.program-buffers` ÷ 4 KiB⌉ + 64 KiB |
+| an object held whole for matching | max(`memory.whole-object-bytes`, 128 KiB) |
+| candidates waiting far ahead | 200 × `memory.waiting-candidates` |
+| types found at offsets | 24 × `memory.type-finds` |
+| the second pass's index | its largest size at `memory.second-pass-programs` |
+| a backtracking search's stack | 32 × `limits.regular-expression-stack` |
+| decoder history | `memory.decoder` |
+| content decoded again instead of kept | `memory.regenerated-reading` |
+| judging a signature's trust | `memory.signature-trust` |
+| a signature program's run | `memory.program-state` |
+| a picture's decoding | `memory.picture` |
+| extra content, held apart from all of these | `limits.extra-size` |
+
+Nesting multiplies no term. Each cap is one ledger for the whole scan at every depth: the decoders of nested containers draw their histories, and a 7z folder decoded as its files need it its LZMA probability tables, from the one `memory.decoder`, regenerated readings from the one `memory.regenerated-reading`, runs from the one `memory.program-state`, so an object's depth never multiplies a cap. Any other state a decoder holds that is not history, such as a bzip2 block's buffers, is held only while that decoder decodes and is let go before what it produced is scanned, so it lies in the fixed state once, not once per level: a bzip2 file holding the same file compressed again peaked 320 bytes above it.
+
+**The image's matching state is a setting, not a term of the image.** The state an object's matching keeps for the image's signatures grows with the signatures the image holds (3,629,449 bytes for the pinned official databases). An image needing more than `memory.matching-state` is refused at start and when a newer one is published, the image in use then being kept, so a newer image can never raise a peak admission already counted, and the peak needs no image to compute.
+
+**Unbounded.** A scan with any term unbounded has an unbounded peak. Start refuses a bounded `memory.budget` for it, and refuses one below a bounded peak; at `unbounded`, admission counts only `threads.scans`.
+
+**The fixed state is measured.** Under `valgrind --tool=massif`, as the requirement "One Scan's Peak Heap Never Passes The Peak Its Settings Give" measures it, the largest peak heap of a scan with every term at the least it takes was 5,201,904 bytes, a bzip2 file holding a 22 MiB tar member, against 5,602,476 for those terms without the fixed state: the fixed state is held at 8 MiB, the largest measured peak taken as all fixed state with its terms unused, and rounded up. At the defaults the peak is 2,318,351,492 bytes, most of it `memory.picture`'s 2 GiB; a process that sets `memory.budget` sizes its caps to it. The byte store is built to keep every 32 MiB memory requirement (in `specs/start-and-memory.lazyspec.md`, `specs/container-parts.lazyspec.md` and `specs/scan-limits.lazyspec.md`) at the defaults, and measured against them.
 
 **When the spill directory is in memory,** the spill is memory, and `spill.space` is memory the operator sizes beside the peak. Debar never derives it from the machine, which would make a result depend on the container it runs in: start and `debar settings` warn that the spill directory is memory, and start is never refused for it.
 

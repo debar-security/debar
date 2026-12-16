@@ -21,8 +21,8 @@ use acceptance::{
 use debar::directory::{Directory, Entry, EntryKind, FileIdentity, OpenEntryError};
 use debar::{
     Amount, Bound, Continue, EffectiveSettings, FileResult, GivenSettings, Image, Kind,
-    PathsScanError, PerRequest, PerScanRefusal, PerScanSettings, Provenance, ScanStop, Scanner,
-    Setting, StopReason, Value, WrittenValue, json_line, settings_table,
+    PathsScanError, PeakMemory, PerRequest, PerScanRefusal, PerScanSettings, Provenance, ScanStop,
+    Scanner, Setting, StopReason, Value, WrittenValue, json_line, settings_table,
 };
 use serde_json::Value as Json;
 
@@ -1868,4 +1868,88 @@ fn every_debar_command_is_built_on_the_library_alone() -> Checked<()> {
         );
     }
     Ok(())
+}
+
+#[test]
+fn a_scanner_admits_a_scan_only_while_its_peak_fits_what_memory_budget_leaves() -> Checked<()> {
+    const REQUIREMENT: &str =
+        "A Scanner Admits A Scan Only While Its Peak Fits What memory.budget Leaves";
+    let (_, compiled) = image("library-memory-budget")?;
+    let opened_image = Image::open(&compiled.image, &settings(&[])?)?;
+    let PeakMemory::Bounded(peak) = settings(&[])?.one_scans_peak_memory() else {
+        return Err(Failure(format!(
+            "{REQUIREMENT}: the default settings give an unbounded peak"
+        )));
+    };
+    let room_for_one_and_a_half = format!("{}B", peak + peak / 2);
+    let within_the_budget = Scanner::new(
+        &opened_image,
+        settings(&[
+            ("threads.scans", "4"),
+            ("memory.budget", &room_for_one_and_a_half),
+        ])?,
+    )?;
+    let unbounded = Scanner::new(&opened_image, settings(&[("threads.scans", "4")])?)?;
+
+    let (ended, ends) = mpsc::channel::<Ended>();
+    let per_scan = within_the_budget.per_scan_settings(&[])?;
+    thread::scope(|scope| -> Checked<()> {
+        let per_scan = &per_scan;
+        let held_stream = |name: &'static str, mut stream: HeldStream| {
+            let finished = ended.clone();
+            scope.spawn(move || {
+                let result = per_scan.scan_stream(&mut stream, PathBuf::from(name));
+                let _ = finished.send((name, record(&result)));
+            });
+        };
+        let (stream, first) = gated_stream();
+        held_stream("first", stream);
+        first.reading.recv_timeout(LONGEST_WAIT)?;
+        let (stream, second) = gated_stream();
+        held_stream("second", stream);
+        until_waiting(&within_the_budget, 1, REQUIREMENT)?;
+        assert_eq!(
+            within_the_budget.scans_running(),
+            1,
+            "{REQUIREMENT}: a second scan was admitted past memory.budget with permits free"
+        );
+        assert!(
+            second.reading.try_recv().is_err(),
+            "{REQUIREMENT}: a scan whose peak did not fit was read"
+        );
+        first.release.send(())?;
+        second.reading.recv_timeout(LONGEST_WAIT)?;
+        assert_eq!(names_ended(&ends, 1)?, ["first"], "{REQUIREMENT}");
+        assert_eq!(within_the_budget.scans_waiting(), 0, "{REQUIREMENT}");
+        second.release.send(())?;
+        assert_eq!(names_ended(&ends, 1)?, ["second"], "{REQUIREMENT}");
+        Ok(())
+    })?;
+
+    let (ended, ends) = mpsc::channel::<Ended>();
+    let per_scan = unbounded.per_scan_settings(&[])?;
+    thread::scope(|scope| -> Checked<()> {
+        let per_scan = &per_scan;
+        let mut gates = Vec::new();
+        for name in ["first", "second"] {
+            let (mut stream, gate) = gated_stream();
+            let finished = ended.clone();
+            scope.spawn(move || {
+                let result = per_scan.scan_stream(&mut stream, PathBuf::from(name));
+                let _ = finished.send((name, record(&result)));
+            });
+            gate.reading.recv_timeout(LONGEST_WAIT)?;
+            gates.push(gate);
+        }
+        assert_eq!(
+            unbounded.scans_running(),
+            2,
+            "{REQUIREMENT}: at unbounded, threads.scans alone did not admit"
+        );
+        for gate in gates {
+            gate.release.send(())?;
+        }
+        assert_eq!(names_ended(&ends, 2)?, ["first", "second"], "{REQUIREMENT}");
+        Ok(())
+    })
 }

@@ -25,8 +25,8 @@ use acceptance::image_swap_cost::{
 use acceptance::windows_executable::{WindowsExecutable, WindowsSection};
 use acceptance::{
     CompiledImage, ScanHoldingProducedBytes, compile, instructions_to_scan_one_small_file,
-    lowercase_hex, median_seconds_to_scan_one_small_file, memory_once_ready, official_image,
-    peak_heap_bytes_to_scan, scan_holding_produced_bytes,
+    lowercase_hex, median_seconds_to_scan_one_small_file, memory_once_ready,
+    native_scan_under_massif, official_image, peak_heap_bytes_to_scan, scan_holding_produced_bytes,
     scan_holding_produced_bytes_reading_ahead, scratch_directory, write_file,
 };
 use flate2::Compression;
@@ -1135,5 +1135,178 @@ fn what_a_signature_sees_does_not_depend_on_how_many_produced_bytes_are_held() {
         failures.is_empty(),
         "{REQUIREMENT}:\n{}",
         failures.join("\n")
+    );
+}
+
+const SETTINGS_AT_THE_LEAST: [(&str, &str); 15] = [
+    ("memory.matching-state", "64KiB"),
+    ("memory.produced-bytes", "0B"),
+    ("memory.read-ahead", "4MiB"),
+    ("memory.whole-object-bytes", "0B"),
+    ("memory.waiting-candidates", "0"),
+    ("memory.type-finds", "0"),
+    ("memory.second-pass-programs", "0"),
+    ("limits.regular-expression-stack", "1"),
+    ("memory.decoder", "0B"),
+    ("memory.regenerated-reading", "0B"),
+    ("memory.signature-trust", "0B"),
+    ("memory.program-state", "0B"),
+    ("memory.picture", "0B"),
+    ("limits.extra-size", "0B"),
+    ("limits.program-buffers", "0B"),
+];
+
+const SETTINGS_RAISED: [(&str, &str); 7] = [
+    ("memory.produced-bytes", "64MiB"),
+    ("memory.read-ahead", "16MiB"),
+    ("memory.whole-object-bytes", "64MiB"),
+    ("memory.waiting-candidates", "1000000"),
+    ("memory.decoder", "256MiB"),
+    ("memory.regenerated-reading", "128MiB"),
+    ("limits.extra-size", "64MiB"),
+];
+
+struct MeasuredFile {
+    name: &'static str,
+    image: PathBuf,
+    input: PathBuf,
+    unscanned: PathBuf,
+    directory: PathBuf,
+}
+
+fn computed_peak(settings: &[(&str, &str)], requirement: &str) -> u64 {
+    let effective = debar::EffectiveSettings::from_given(&debar::GivenSettings {
+        settings_file: None,
+        environment: Vec::new(),
+        command_line: settings
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect(),
+    })
+    .unwrap();
+    let bounded = match effective.one_scans_peak_memory() {
+        debar::PeakMemory::Bounded(bytes) => Some(bytes),
+        debar::PeakMemory::Unbounded => None,
+    };
+    assert!(
+        bounded.is_some(),
+        "{requirement}: {settings:?} give no bounded peak"
+    );
+    bounded.unwrap()
+}
+
+fn measured_peak(file: &MeasuredFile, settings: &[(&str, &str)], peak: u64) -> u64 {
+    let arguments: Vec<String> = settings
+        .iter()
+        .map(|(name, value)| format!("--{name}={value}"))
+        .chain(std::iter::once(format!("--memory.budget={peak}B")))
+        .collect();
+    let scanning =
+        native_scan_under_massif(&file.image, &arguments, &file.input, &file.directory).unwrap();
+    let not_scanning =
+        native_scan_under_massif(&file.image, &arguments, &file.unscanned, &file.directory)
+            .unwrap();
+    scanning
+        .peak_heap_bytes
+        .saturating_sub(not_scanning.peak_heap_bytes)
+}
+
+fn files_measured_against_their_peak() -> Vec<MeasuredFile> {
+    let member = a_bzip2_tar_member_of_22_mib("peak-from-settings-bzip2");
+    let nested_input = member.directory.join("member.tar.bz2.bz2");
+    write_file(
+        &nested_input,
+        &bzip2_file(&std::fs::read(&member.input).unwrap()),
+    )
+    .unwrap();
+    let pdf_directory = scratch_directory("peak-from-settings-pdf").unwrap();
+    let pdf_image = object_stream_databases(&pdf_directory).image;
+    let retrying = pdf_whose_second_flate_filter_retries(&pdf_directory);
+    let waiting_directory = scratch_directory("peak-from-settings-waiting").unwrap();
+    let waiting_image = part_waiting_for_the_end_databases(&waiting_directory).image;
+    let waits = file_whose_part_waits_for_the_end(&waiting_directory);
+    let unscanned_beside = |directory: &Path| {
+        let unscanned = directory.join("unscanned");
+        write_file(&unscanned, b"MARK").unwrap();
+        unscanned
+    };
+    vec![
+        MeasuredFile {
+            name: "a bzip2 file holding a tar member of 22 MiB",
+            image: member.image.clone(),
+            input: member.input.clone(),
+            unscanned: member.unscanned.clone(),
+            directory: member.directory.clone(),
+        },
+        MeasuredFile {
+            name: "that file compressed with bzip2 again",
+            image: member.image,
+            input: nested_input,
+            unscanned: member.unscanned,
+            directory: member.directory,
+        },
+        MeasuredFile {
+            name: "a PDF stream whose second Flate filter retries after 15 MiB",
+            image: pdf_image,
+            input: retrying,
+            unscanned: unscanned_beside(&pdf_directory),
+            directory: pdf_directory,
+        },
+        MeasuredFile {
+            name: "a file of 4 MiB in which a signature waits for its end",
+            image: waiting_image,
+            input: waits,
+            unscanned: unscanned_beside(&waiting_directory),
+            directory: waiting_directory,
+        },
+    ]
+}
+
+#[test]
+fn one_scans_peak_heap_never_passes_the_peak_its_settings_give() {
+    const REQUIREMENT: &str = "One Scan's Peak Heap Never Passes The Peak Its Settings Give";
+    for unbounded in [
+        "memory.produced-bytes",
+        "memory.waiting-candidates",
+        "memory.picture",
+        "memory.matching-state",
+    ] {
+        let effective = debar::EffectiveSettings::from_given(&debar::GivenSettings {
+            settings_file: None,
+            environment: Vec::new(),
+            command_line: vec![(unbounded.to_owned(), "unbounded".to_owned())],
+        })
+        .unwrap();
+        assert_eq!(
+            effective.one_scans_peak_memory(),
+            debar::PeakMemory::Unbounded,
+            "{REQUIREMENT}: {unbounded} unbounded"
+        );
+    }
+    let files = files_measured_against_their_peak();
+    let mut passed_the_peak = Vec::new();
+    for (profile, settings) in [
+        ("the defaults", &[][..]),
+        ("every setting at the least", &SETTINGS_AT_THE_LEAST[..]),
+        ("settings raised", &SETTINGS_RAISED[..]),
+    ] {
+        let peak = computed_peak(settings, REQUIREMENT);
+        for file in &files {
+            let measured = measured_peak(file, settings, peak);
+            println!(
+                "{profile}, {}: measured {measured} bytes of peak heap, computed peak {peak} bytes",
+                file.name
+            );
+            if measured > peak {
+                passed_the_peak.push(format!(
+                    "{profile}, {}: {measured} bytes measured, more than the {peak} computed",
+                    file.name
+                ));
+            }
+        }
+    }
+    assert!(
+        passed_the_peak.is_empty(),
+        "{REQUIREMENT}: {passed_the_peak:#?}"
     );
 }
