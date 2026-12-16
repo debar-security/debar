@@ -16,6 +16,7 @@ for argument in "$@"; do
 done
 file="$FAKE_PULLS/$(printf '%s' "$branch" | tr / _)"
 if [ -f "$file" ]; then cat "$file"; fi
+if [ -f "$FAKE_GH_HOOK" ]; then sh "$FAKE_GH_HOOK" > /dev/null 2>&1; rm -f "$FAKE_GH_HOOK"; fi
 "#;
 
 const FAKE_DOCKER: &str = r#"#!/bin/sh
@@ -33,6 +34,7 @@ case "$1 ${2:-}" in
     "ps --all") listing container ;;
     "network ls") listing network ;;
     "volume ls") listing volume ;;
+    "volume create" | "run "*) printf '%s\n' "$@" > "$FAKE_DOCKER_ARGUMENTS" ;;
 esac
 "#;
 
@@ -164,6 +166,11 @@ impl Machine {
         .env("FAKE_LOG", self.root.join("fake/log"))
         .env("FAKE_PULLS", self.root.join("fake/pulls"))
         .env("FAKE_DOCKER_RESOURCES", self.root.join("fake/docker"))
+        .env(
+            "FAKE_DOCKER_ARGUMENTS",
+            self.root.join("fake/docker-arguments"),
+        )
+        .env("FAKE_GH_HOOK", self.root.join("fake/gh-hook"))
         .output()
         .unwrap_or_else(|error| panic!("cannot run finish-work: {error}"))
     }
@@ -373,7 +380,7 @@ fn a_worktree_with_uncommitted_changes_is_refused_even_when_merged() {
 
     let output = machine.finish_work(&worktree, &[]);
 
-    assert_refused(&output, "changes not committed");
+    assert_refused(&output, "holds what git has not committed: ?? notes.md");
     assert!(worktree.join("notes.md").exists());
     assert!(machine.has_local_branch("feature/dirty"));
 }
@@ -633,4 +640,314 @@ fn commit_and_push(worktree: &Path, file: &str) -> String {
     commit_all(worktree, &format!("Add {file}"));
     git(worktree, &["push", "--quiet", "-u", "origin", "HEAD"]);
     head(worktree)
+}
+
+#[test]
+fn a_sweep_keeps_a_new_worktree_started_from_a_merged_pull_requests_head() {
+    let machine = Machine::new("from-merged-head");
+    let merged = machine.start_work("feature/merged", "merged");
+    commit_and_push(&merged, "merged.txt");
+    machine.merge_into_main("feature/merged");
+    let follow_up = machine.worktree("follow-up");
+    git(
+        &machine.main_checkout,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "-b",
+            "feature/follow-up",
+            &follow_up.display().to_string(),
+            "origin/feature/merged",
+        ],
+    );
+
+    let output = machine.finish_work(&machine.main_checkout, &["--sweep"]);
+
+    assert_finished(&output);
+    let text = report(&output);
+    assert!(follow_up.exists(), "{text}");
+    assert!(machine.has_local_branch("feature/follow-up"), "{text}");
+    assert!(
+        text.contains("feature/follow-up: kept, no commits of its own since it was created"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_stale_origin_branch_of_the_same_name_never_finishes_a_new_worktree() {
+    let machine = Machine::new("stale-origin");
+    let first = machine.start_work("feature/reused", "first");
+    commit_and_push(&first, "first.txt");
+    machine.merge_into_main("feature/reused");
+    git(
+        &machine.main_checkout,
+        &["worktree", "remove", &first.display().to_string()],
+    );
+    git(
+        &machine.main_checkout,
+        &["branch", "--quiet", "-D", "feature/reused"],
+    );
+    let again = machine.start_work("feature/reused", "again");
+
+    let sweep = machine.finish_work(&machine.main_checkout, &["--sweep"]);
+    let by_name = machine.finish_work(&again, &[]);
+
+    assert_finished(&sweep);
+    assert_refused(&by_name, "no commits of its own since it was created");
+    assert!(again.exists(), "{}", report(&sweep));
+    assert!(machine.has_local_branch("feature/reused"));
+    assert!(machine.has_origin_branch("feature/reused"));
+}
+
+#[test]
+fn pushed_work_is_kept_when_origin_cannot_be_fetched() {
+    let machine = Machine::new("fetch-fails");
+    let worktree = machine.start_work("autofix/20", "fetch-fails");
+    commit_and_push(&worktree, "fetch-fails.txt");
+    git(&machine.origin, &["branch", "--quiet", "-D", "autofix/20"]);
+    fs::rename(&machine.origin, machine.root.join("origin-unreachable.git"))
+        .unwrap_or_else(|error| panic!("{error}"));
+
+    let output = machine.finish_work(&worktree, &["--pushed"]);
+
+    assert_eq!(output.status.code(), Some(1), "{}", report(&output));
+    assert!(report(&output).contains("fetching origin failed"));
+    assert!(worktree.join("fetch-fails.txt").exists());
+    assert!(machine.has_local_branch("autofix/20"));
+}
+
+#[test]
+fn a_commit_made_while_the_work_is_judged_is_kept() {
+    let machine = Machine::new("racing");
+    let worktree = machine.start_work("feature/racing", "racing");
+    let tip = commit_and_push(&worktree, "racing.txt");
+    machine.pull_request("feature/racing", &format!("21\tclosed\tmerged\t{tip}"));
+    write(
+        &machine.root.join("fake/gh-hook"),
+        &format!(
+            "cd '{}' && echo late > late.txt && git add late.txt && git commit --quiet -m Late\n",
+            worktree.display()
+        ),
+    );
+
+    let output = machine.finish_work(&machine.main_checkout, &["feature/racing"]);
+
+    assert_refused(&output, "changed while it was being judged");
+    assert!(worktree.join("late.txt").exists());
+    assert_ne!(head(&worktree), tip);
+    assert!(machine.has_local_branch("feature/racing"));
+    assert!(machine.has_origin_branch("feature/racing"));
+}
+
+#[test]
+fn ignored_files_that_are_not_build_output_are_refused() {
+    let machine = Machine::new("ignored");
+    let worktree = machine.start_work("feature/ignored", "ignored");
+    commit_and_push(&worktree, "ignored.txt");
+    machine.merge_into_main("feature/ignored");
+    write(&machine.main_checkout.join(".git/info/exclude"), ".env\n");
+    write(&worktree.join(".env"), "SECRET=only-here\n");
+    write(&worktree.join("target/debug/big"), "build output");
+
+    let output = machine.finish_work(&worktree, &[]);
+
+    assert_refused(&output, "ignored .env");
+    assert!(worktree.join(".env").exists());
+    assert!(machine.has_local_branch("feature/ignored"));
+}
+
+#[test]
+fn a_leftover_holding_content_no_branch_reaches_is_kept() {
+    let machine = Machine::new("unreachable");
+    let leftover_folder = leftover(&machine, "unreachable");
+    write(
+        &leftover_folder.join("notes.md"),
+        "written into git, reachable from no ref\n",
+    );
+    git(
+        &machine.main_checkout,
+        &[
+            "hash-object",
+            "-w",
+            &leftover_folder.join("notes.md").display().to_string(),
+        ],
+    );
+
+    let output = machine.finish_work(&machine.main_checkout, &["--sweep"]);
+
+    assert_finished(&output);
+    assert!(
+        leftover_folder.join("notes.md").exists(),
+        "{}",
+        report(&output)
+    );
+}
+
+#[test]
+fn a_sweep_keeps_work_whose_pull_request_closed_without_merging() {
+    let machine = Machine::new("closed-unmerged");
+    let worktree = machine.start_work("feature/closed-unmerged", "closed-unmerged");
+    let tip = commit_and_push(&worktree, "closed-unmerged.txt");
+    machine.pull_request(
+        "feature/closed-unmerged",
+        &format!("22\tclosed\tclosed\t{tip}"),
+    );
+
+    let output = machine.finish_work(&machine.main_checkout, &["--sweep"]);
+
+    assert_finished(&output);
+    assert!(worktree.exists(), "{}", report(&output));
+    assert!(machine.has_origin_branch("feature/closed-unmerged"));
+}
+
+#[test]
+fn docker_resources_labelled_with_a_worktrees_physical_path_are_found() {
+    let machine = Machine::new("physical");
+    fs::create_dir_all(machine.root.join("real")).unwrap_or_else(|error| panic!("{error}"));
+    link(&machine.root.join("real"), &machine.root.join("linked"));
+    let through_link = machine.root.join("linked/physical");
+    git(
+        &machine.main_checkout,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "--detach",
+            &through_link.display().to_string(),
+            "origin/main",
+        ],
+    );
+    write(&through_link.join("physical.txt"), "work\n");
+    commit_all(&through_link, "Physical");
+    git(
+        &through_link,
+        &[
+            "push",
+            "--quiet",
+            "origin",
+            "HEAD:refs/heads/feature/physical",
+        ],
+    );
+    machine.merge_into_main("feature/physical");
+    let physical = machine.root.join("real/physical").display().to_string();
+    let common = machine.common_directory();
+    machine.docker_resources(&[("volume", "physical-volume", "", &physical, &common)]);
+
+    let output = machine.finish_work(&through_link, &[]);
+
+    assert_finished(&output);
+    assert_eq!(
+        machine.removed_docker_resources(),
+        vec!["docker volume rm physical-volume".to_owned()],
+        "{}",
+        report(&output)
+    );
+}
+
+#[test]
+fn docker_labels_keep_a_worktree_path_with_spaces_whole() {
+    let machine = Machine::new("spaces");
+    let worktree = machine.start_work("feature/spaces", "with spaces");
+
+    let output = machine.finish_work(&worktree, &["--docker", "volume", "create", "probe"]);
+
+    assert_finished(&output);
+    let arguments = fs::read_to_string(machine.root.join("fake/docker-arguments"))
+        .unwrap_or_else(|error| panic!("{error}: {}", report(&output)));
+    let arguments: Vec<&str> = arguments.lines().collect();
+    let worktree_label = format!("debar.worktree={}", worktree.display());
+    let common_label = format!("debar.repository={}", machine.common_directory());
+    assert_eq!(
+        arguments,
+        vec![
+            "volume",
+            "create",
+            "--label",
+            common_label.as_str(),
+            "--label",
+            "debar.branch=feature/spaces",
+            "--label",
+            worktree_label.as_str(),
+            "probe"
+        ]
+    );
+}
+
+#[cfg(unix)]
+fn link(target: &Path, at: &Path) {
+    assert!(std::os::unix::fs::symlink(target, at).is_ok());
+}
+
+#[test]
+fn the_toolchain_labels_its_containers_with_the_worktrees_physical_path() {
+    let machine = Machine::new("toolchain-label");
+    let in_toolchain = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
+        .join("in-toolchain");
+    write(
+        &machine.main_checkout.join("in-toolchain"),
+        &fs::read_to_string(in_toolchain).unwrap_or_else(|error| panic!("{error}")),
+    );
+    commit_all(&machine.main_checkout, "Add the toolchain runner");
+    git(
+        &machine.main_checkout,
+        &["push", "--quiet", "origin", "main"],
+    );
+    fs::create_dir_all(machine.root.join("real")).unwrap_or_else(|error| panic!("{error}"));
+    link(&machine.root.join("real"), &machine.root.join("linked"));
+    let through_link = machine.root.join("linked/labelled");
+    git(
+        &machine.main_checkout,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "-b",
+            "feature/labelled",
+            &through_link.display().to_string(),
+            "main",
+        ],
+    );
+    let path = format!(
+        "{}:{}",
+        machine.root.join("fake/bin").display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+
+    let output = hermetic(
+        Command::new("sh")
+            .arg(through_link.join("in-toolchain"))
+            .arg("true"),
+    )
+    .current_dir(&through_link)
+    .env("PATH", path)
+    .env("DEBAR_TOOLCHAIN_IMAGE", "toolchain")
+    .env("FAKE_LOG", machine.root.join("fake/log"))
+    .env(
+        "FAKE_DOCKER_ARGUMENTS",
+        machine.root.join("fake/docker-arguments"),
+    )
+    .env_remove("CI")
+    .output()
+    .unwrap_or_else(|error| panic!("cannot run in-toolchain: {error}"));
+
+    assert!(output.status.success(), "{}", report(&output));
+    let arguments = fs::read_to_string(machine.root.join("fake/docker-arguments"))
+        .unwrap_or_else(|error| panic!("{error}: {}", report(&output)));
+    let physical = format!(
+        "debar.worktree={}",
+        machine.root.join("real/labelled").display()
+    );
+    assert!(
+        arguments.lines().any(|argument| argument == physical),
+        "expected {physical} among\n{arguments}"
+    );
+    assert!(
+        arguments
+            .lines()
+            .any(|argument| argument == "debar.branch=feature/labelled"),
+        "{arguments}"
+    );
 }

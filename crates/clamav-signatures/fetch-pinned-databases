@@ -28,9 +28,14 @@ if [ -d "$destination" ] && (cd "$destination" && check_sums "$part/pinned-datab
 fi
 
 mkdir -p "$destination"
+downloading="$(mktemp -d "$destination.downloading.XXXXXX")"
+trap 'rm -rf "$downloading"' EXIT
 while read -r _ file; do
     curl --fail --location --silent --show-error --retry 5 --retry-all-errors --retry-max-time 1800 --connect-timeout 30 --speed-limit 1024 --speed-time 60 \
-        --output "$destination/$file" "$release/$file"
+        --output "$downloading/$file" "$release/$file"
 done < "$part/pinned-databases.sha256"
-(cd "$destination" && check_sums "$part/pinned-databases.sha256")
+(cd "$downloading" && check_sums "$part/pinned-databases.sha256")
+while read -r _ file; do
+    mv -f "$downloading/$file" "$destination/$file"
+done < "$part/pinned-databases.sha256"
 echo "fetch-pinned-databases: the pinned databases are in $destination"

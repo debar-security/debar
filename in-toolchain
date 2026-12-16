@@ -57,7 +57,7 @@ if [ -n "$git_common_directory" ]; then
     set -- \
         --label "debar.repository=$git_common_directory" \
         --label "debar.branch=$(git -C "$repository" branch --show-current)" \
-        --label "debar.worktree=$repository" \
+        --label "debar.worktree=$(cd "$repository" && pwd -P)" \
         "$@"
 fi
 
