@@ -5,7 +5,6 @@ use crate::inflater::{Inflated, InflatedFormat, Inflater as BlockMeteredInflater
 use crate::pdf::filters::first_attempt::{FirstAttempt, Inflater, Inflation, LoneReturn};
 
 const OUTPUT_STEP_BYTES: usize = 32 * 1024;
-const INFLATE_STATE_BYTES: u64 = 44 * 1024;
 
 pub type Flate = FirstAttempt<ZlibInflater>;
 
@@ -30,12 +29,6 @@ impl ZlibInflater {
 impl Inflater for ZlibInflater {
     fn restart(&mut self) {
         self.decompress.reset(InflatedFormat::Zlib);
-    }
-
-    fn kept_bytes(&self) -> u64 {
-        u64::try_from(self.step.capacity())
-            .unwrap_or(u64::MAX)
-            .saturating_add(INFLATE_STATE_BYTES)
     }
 
     fn inflate(&mut self, input: &[u8], output: &mut Vec<u8>) -> (usize, Inflation) {

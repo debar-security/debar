@@ -29,7 +29,7 @@ pub struct OpenDocument<'o> {
     document: DocumentBytes<'o>,
     header: u64,
     table: ObjectTable,
-    streams: ObjectStreams<'o>,
+    streams: ObjectStreams,
     signs: DocumentSigns,
     encrypted: bool,
     next: usize,

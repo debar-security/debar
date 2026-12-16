@@ -106,10 +106,6 @@ impl Ascii85 {
 }
 
 impl Decoder for Ascii85 {
-    fn kept_bytes(&self) -> u64 {
-        0
-    }
-
     fn decode(
         &mut self,
         input: &[u8],
