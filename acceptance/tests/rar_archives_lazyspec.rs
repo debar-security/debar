@@ -5390,6 +5390,7 @@ const CONTAINERS_SEARCHED_FOR_TYPES: &str = "\
 0:0:4d53434600000000:MS CAB:CL_TYPE_ANY:CL_TYPE_MSCAB
 0:0:3c68746d6c3e:HTML data:CL_TYPE_ANY:CL_TYPE_HTML
 1:32769:4344303031:ISO9660:CL_TYPE_ANY:CL_TYPE_ISO9660
+0:0:255044462d:PDF document:CL_TYPE_ANY:CL_TYPE_PDF
 ";
 const DISC_DESCRIPTOR_AT: usize = 32_768;
 const DISC_SECTOR: usize = 2_048;
@@ -5398,6 +5399,24 @@ const TAR_BLOCK: usize = 512;
 const LARGEST_OBJECT_LEFT_UNSCANNED: usize = 5;
 
 type Container = fn(&[(&str, &[u8])]) -> Vec<u8>;
+
+fn pdf_with_a_stream_of(data: &[u8]) -> Vec<u8> {
+    pdf_with_a_stream_filtered_by("", data)
+}
+
+fn pdf_with_a_stream_filtered_by(filter: &str, data: &[u8]) -> Vec<u8> {
+    pdf_with_a_stream_ended_by(filter, data, b"\nendstream")
+}
+
+fn pdf_with_a_stream_ended_by(filter: &str, data: &[u8], end: &[u8]) -> Vec<u8> {
+    let mut document = b"%PDF-1.4\n1 0 obj\n".to_vec();
+    document
+        .extend_from_slice(format!("<< {filter}/Length {} >>\nstream\n", data.len()).as_bytes());
+    document.extend_from_slice(data);
+    document.extend_from_slice(end);
+    document.extend_from_slice(b"\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n");
+    document
+}
 
 const SEVEN_ZIP_AND_CAB: [(&str, Container); 2] =
     [("7z", stored_in_a_7z), ("cab", stored_in_a_cab)];
@@ -5470,6 +5489,13 @@ fn rar4_file_retyped_as_a_disc_holding(rar5: &[u8]) -> Vec<u8> {
     file
 }
 
+fn zlib_at(level: flate2::Compression, data: &[u8]) -> Vec<u8> {
+    use std::io::Write as _;
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), level);
+    encoder.write_all(data).unwrap();
+    encoder.finish().unwrap()
+}
+
 fn files_scanned(found: &[Value], file: &[u8]) -> usize {
     found
         .iter()
@@ -5484,6 +5510,33 @@ fn limits_named(native: &Value) -> Vec<String> {
         .iter()
         .filter_map(|finding| finding["limit"].as_str().map(str::to_owned))
         .collect()
+}
+
+fn pdfs_whose_streams_carry_the_archive(
+    small: &[u8],
+    other: &[u8],
+) -> Vec<(String, Vec<u8>, Vec<u8>)> {
+    let rar5 = rar_archive(Format::Rar5, &[Entry::file("inside.txt", small)]);
+    [
+        (
+            "pdf with the archive as an uncompressed stream",
+            pdf_with_a_stream_of(&rar5),
+        ),
+        (
+            "pdf with the archive partway into an uncompressed stream it ends",
+            pdf_with_a_stream_ended_by("", &[other, &rar5].concat(), b"endstream"),
+        ),
+        (
+            "pdf with the archive as a compressed stream",
+            pdf_with_a_stream_filtered_by(
+                "/Filter /FlateDecode ",
+                &zlib_at(flate2::Compression::default(), &rar5),
+            ),
+        ),
+    ]
+    .into_iter()
+    .map(|(what, carrier)| (what.to_owned(), carrier, small.to_vec()))
+    .collect()
 }
 
 fn a_rar5_archive_stored_in_a_file_of_its_carrier_is_scanned_once_as_that_file() {
@@ -5521,6 +5574,7 @@ fn a_rar5_archive_stored_in_a_file_of_its_carrier_is_scanned_once_as_that_file()
     let tar = stored_in_a_tar_without_its_end(&[("other.txt", &other), ("member.rar", &rar5)]);
     assert!(tar.ends_with(&rar5), "{REQUIREMENT}");
     carriers.push(("tar ended by its member".to_owned(), tar, padded));
+    carriers.extend(pdfs_whose_streams_carry_the_archive(&small, &other));
 
     for (what, carrier, file) in &carriers {
         for options in [&[][..], &["--unproved-extra-content"]] {
@@ -5567,6 +5621,48 @@ fn a_rar5_archive_stored_in_a_file_of_its_carrier_is_scanned_once_as_that_file()
     );
 }
 
+fn pdfs_naming_the_archive(
+    directory: &Path,
+    image: &Path,
+    file: &[u8],
+    rar5: &[u8],
+    other: &[u8],
+    after: &[u8],
+) -> Vec<(String, Vec<u8>)> {
+    const REQUIREMENT: &str = "A RAR Archive Inside Another File Is Scanned From Its Marker";
+    let mut named = Vec::new();
+    let stored_by_deflate = zlib_at(flate2::Compression::none(), rar5);
+    assert!(
+        stored_by_deflate
+            .windows(rar5.len())
+            .any(|window| window == rar5),
+        "{REQUIREMENT}"
+    );
+    let decoded_from_its_stream =
+        pdf_with_a_stream_filtered_by("/Filter /FlateDecode ", &stored_by_deflate);
+    let native = debar_scan(directory, image, &decoded_from_its_stream, &[]);
+    assert_eq!(
+        limits_named(&native),
+        ["not-built"],
+        "{REQUIREMENT} a decoded stream carries no bytes of its pdf unchanged {native}"
+    );
+    let found = objects(directory, image, &decoded_from_its_stream, &[]);
+    assert_eq!(
+        files_scanned(&found, file),
+        1,
+        "{REQUIREMENT} a decoded stream is scanned on its own"
+    );
+    named.push((
+        "pdf with the archive partway into a stream its end of line follows".to_owned(),
+        pdf_with_a_stream_of(&[other, rar5].concat()),
+    ));
+    named.push((
+        "pdf followed by an appended archive".to_owned(),
+        [pdf_with_a_stream_of(other).as_slice(), rar5, after].concat(),
+    ));
+    named
+}
+
 fn a_rar5_archive_outside_the_files_of_a_7z_or_cab_is_still_found(
     directory: &Path,
     image: &Path,
@@ -5595,6 +5691,9 @@ fn a_rar5_archive_outside_the_files_of_a_7z_or_cab_is_still_found(
             "{REQUIREMENT} {container} ended"
         );
     }
+    named.extend(pdfs_naming_the_archive(
+        directory, image, file, &rar5, &other, after,
+    ));
     let split_in_its_marker = 6;
     let tail = text_holding(b"", "a file after the archive", 2);
     for (container, build) in SEVEN_ZIP_AND_CAB {

@@ -380,6 +380,20 @@ enum Child {
     Aborted,
 }
 
+enum OwnBytesPassed {
+    Finished {
+        matched_groups: MatchedGroups,
+        waiting: FindsWaitingForTheParts,
+    },
+    Aborted,
+}
+
+struct FindsWaitingForTheParts {
+    passed_as: ObjectKind,
+    sought: TypesSought,
+    finds: Vec<TypeFound>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct EmbeddedFind {
     found_by: FoundBy,
@@ -1016,14 +1030,29 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if self.current().trusted_by_its_signature {
             return Ok(Flow::Continue);
         }
-        let PassEnd::Finished { matched_groups, .. } = self.own_bytes(kind)? else {
+        let OwnBytesPassed::Finished {
+            matched_groups,
+            waiting,
+        } = self.own_bytes(kind)?
+        else {
             return Ok(Flow::Abort);
         };
+        if self.steps_after_own_bytes(kind, &matched_groups)? == Flow::Abort {
+            return Ok(Flow::Abort);
+        }
+        self.found_at_offsets(waiting.passed_as, waiting.sought, &waiting.finds)
+    }
+
+    fn steps_after_own_bytes(
+        &mut self,
+        kind: ObjectKind,
+        matched_groups: &MatchedGroups,
+    ) -> Result<Flow, ScanFailure> {
         if self.current().trusted_by_its_signature {
             return Ok(Flow::Continue);
         }
         self.record_triggerless_hooks_left_unrun(kind);
-        if self.extra_pass(kind, &matched_groups)? == Flow::Abort {
+        if self.extra_pass(kind, matched_groups)? == Flow::Abort {
             return Ok(Flow::Abort);
         }
         self.run_modules(kind, Stage::AfterOwnBytes)
@@ -2538,15 +2567,19 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
     }
 
-    fn own_bytes(&mut self, kind: ObjectKind) -> Result<PassEnd, ScanFailure> {
+    fn own_bytes(&mut self, kind: ObjectKind) -> Result<OwnBytesPassed, ScanFailure> {
         let OwnBytes::Matched {
             as_kind,
             recognising_types,
         } = self.description(kind)?.own_bytes
         else {
-            return Ok(PassEnd::Finished {
-                types_found: Vec::new(),
+            return Ok(OwnBytesPassed::Finished {
                 matched_groups: MatchedGroups::default(),
+                waiting: FindsWaitingForTheParts {
+                    passed_as: kind,
+                    sought: TypesSought::NotAny,
+                    finds: Vec::new(),
+                },
             });
         };
         let matched_as = as_kind.unwrap_or(kind);
@@ -2558,7 +2591,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         };
         let selection = sought.selection(matched_as);
         if self.fingerprint_the_picture(selection)? == Flow::Abort {
-            return Ok(PassEnd::Aborted);
+            return Ok(OwnBytesPassed::Aborted);
         }
         let passed = self.pass(selection, &MatchedGroups::default())?;
         self.current_mut().picture_fingerprint = None;
@@ -2567,7 +2600,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             matched_groups,
         } = passed
         else {
-            return Ok(PassEnd::Aborted);
+            return Ok(OwnBytesPassed::Aborted);
         };
         self.current_mut().own_bytes_pass = OwnBytesPass::Finished;
         self.current_mut().own_bytes_search = Some(OwnBytesSearch {
@@ -2580,23 +2613,49 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 TypesSought::NotAny => None,
             },
         });
-        if self.found_at_offsets(kind, sought, &types_found)? == Flow::Abort {
-            return Ok(PassEnd::Aborted);
+        let (waiting, acted_on_now) = self.finds_waiting_for_the_parts(&types_found)?;
+        if self.found_at_offsets(kind, sought, &acted_on_now)? == Flow::Abort {
+            return Ok(OwnBytesPassed::Aborted);
         }
+        let waiting = FindsWaitingForTheParts {
+            passed_as: kind,
+            sought,
+            finds: waiting,
+        };
         if self.current().trusted_by_its_signature {
-            return Ok(PassEnd::Finished {
-                types_found,
+            return Ok(OwnBytesPassed::Finished {
                 matched_groups,
+                waiting,
             });
         }
         let found_kind = kind_after_full_scan(self.image, kind, &types_found)?;
         if found_kind != kind && self.retype(found_kind)? == Flow::Abort {
-            return Ok(PassEnd::Aborted);
+            return Ok(OwnBytesPassed::Aborted);
         }
-        Ok(PassEnd::Finished {
-            types_found,
+        Ok(OwnBytesPassed::Finished {
             matched_groups,
+            waiting,
         })
+    }
+
+    fn finds_waiting_for_the_parts(
+        &self,
+        types_found: &[TypeFound],
+    ) -> Result<(Vec<TypeFound>, Vec<TypeFound>), ScanFailure> {
+        let mut waiting = Vec::new();
+        let mut acted_on_now = Vec::new();
+        for found in types_found {
+            let description = self.description(found.kind)?;
+            let embedded_beyond_the_reference = description.recognition.found_by
+                == FoundBy::DebarAlone
+                && matches!(description.offset_action, Some(OffsetAction::Embedded(_)));
+            if embedded_beyond_the_reference {
+                waiting.push(*found);
+            } else {
+                acted_on_now.push(*found);
+            }
+        }
+        Ok((waiting, acted_on_now))
     }
 
     fn sought_where_types_are_not_searched(&mut self) -> Result<TypesSought, ScanFailure> {
