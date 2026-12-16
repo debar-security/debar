@@ -242,6 +242,13 @@ impl KindLeftUnopened {
     }
 }
 
+const fn not_built(what: &'static str) -> LeftUnscanned {
+    LeftUnscanned {
+        what,
+        cause: NotScannedCause::NotBuilt,
+    }
+}
+
 pub(crate) const fn left_unscanned_by(fact: Fact) -> Option<LeftUnscanned> {
     match fact {
         Fact::Encrypted {
@@ -258,82 +265,37 @@ pub(crate) const fn left_unscanned_by(fact: Fact) -> Option<LeftUnscanned> {
             what: "encrypted-document",
             cause: NotScannedCause::Encrypted,
         }),
-        Fact::Unsupported(Unsupported::CompressionMethod) => Some(LeftUnscanned {
-            what: "zip-member-compression-method",
-            cause: NotScannedCause::NotBuilt,
-        }),
-        Fact::Unsupported(Unsupported::HangulDocument) => Some(LeftUnscanned {
-            what: "hwp-ole2-document",
-            cause: NotScannedCause::NotBuilt,
-        }),
-        Fact::Unsupported(Unsupported::RtfDocument) => Some(LeftUnscanned {
-            what: "rtf-document",
-            cause: NotScannedCause::NotBuilt,
-        }),
-        Fact::Unsupported(Unsupported::CompressedFlashFile) => Some(LeftUnscanned {
-            what: "compressed-flash-file",
-            cause: NotScannedCause::NotBuilt,
-        }),
-        Fact::Unsupported(Unsupported::MachOUniversalBinary) => Some(LeftUnscanned {
-            what: "mach-o-universal-binary",
-            cause: NotScannedCause::NotBuilt,
-        }),
-        Fact::Unsupported(Unsupported::UpxPackedImage) => Some(LeftUnscanned {
-            what: "upx-packed-image",
-            cause: NotScannedCause::NotBuilt,
-        }),
-        Fact::Unsupported(Unsupported::UpackPackedImage) => Some(LeftUnscanned {
-            what: "upack-packed-image",
-            cause: NotScannedCause::NotBuilt,
-        }),
-        Fact::Unsupported(Unsupported::FsgPackedImage) => Some(LeftUnscanned {
-            what: "fsg-packed-image",
-            cause: NotScannedCause::NotBuilt,
-        }),
-        Fact::Unsupported(Unsupported::NspackPackedImage) => Some(LeftUnscanned {
-            what: "nspack-packed-image",
-            cause: NotScannedCause::NotBuilt,
-        }),
-        Fact::Unsupported(Unsupported::MewPackedImage) => Some(LeftUnscanned {
-            what: "mew-packed-image",
-            cause: NotScannedCause::NotBuilt,
-        }),
-        Fact::Unsupported(Unsupported::PespinPackedImage) => Some(LeftUnscanned {
-            what: "pespin-packed-image",
-            cause: NotScannedCause::NotBuilt,
-        }),
-        Fact::Unsupported(Unsupported::PetitePackedImage) => Some(LeftUnscanned {
-            what: "petite-packed-image",
-            cause: NotScannedCause::NotBuilt,
-        }),
-        Fact::Unsupported(Unsupported::YcPackedImage) => Some(LeftUnscanned {
-            what: "yc-packed-image",
-            cause: NotScannedCause::NotBuilt,
-        }),
-        Fact::Unsupported(Unsupported::AspackPackedImage) => Some(LeftUnscanned {
-            what: "aspack-packed-image",
-            cause: NotScannedCause::NotBuilt,
-        }),
-        Fact::Unsupported(Unsupported::WwpackPackedImage) => Some(LeftUnscanned {
-            what: "wwpack-packed-image",
-            cause: NotScannedCause::NotBuilt,
-        }),
-        Fact::Unsupported(Unsupported::RtfContentOutsideObjectData) => Some(LeftUnscanned {
-            what: "rtf-content-outside-object-data",
-            cause: NotScannedCause::NotBuilt,
-        }),
-        Fact::Unsupported(Unsupported::WebPageCutShortAtAStyleEnd) => Some(LeftUnscanned {
-            what: "web-page-cut-short-at-a-style-end",
-            cause: NotScannedCause::NotBuilt,
-        }),
-        Fact::Unsupported(Unsupported::WebPageStyleAfterUndecodableData) => Some(LeftUnscanned {
-            what: "web-page-style-after-undecodable-data",
-            cause: NotScannedCause::NotBuilt,
-        }),
-        Fact::Macros(MacroLanguage::SpreadsheetFormulas) => Some(LeftUnscanned {
-            what: "excel-4-macro-sheet",
-            cause: NotScannedCause::NotBuilt,
-        }),
+        Fact::Unsupported(Unsupported::CompressionMethod) => {
+            Some(not_built("zip-member-compression-method"))
+        }
+        Fact::Unsupported(Unsupported::HangulDocument) => Some(not_built("hwp-ole2-document")),
+        Fact::Unsupported(Unsupported::RtfDocument) => Some(not_built("rtf-document")),
+        Fact::Unsupported(Unsupported::CompressedFlashFile) => {
+            Some(not_built("compressed-flash-file"))
+        }
+        Fact::Unsupported(Unsupported::MachOUniversalBinary) => {
+            Some(not_built("mach-o-universal-binary"))
+        }
+        Fact::Unsupported(Unsupported::UpxPackedImage) => Some(not_built("upx-packed-image")),
+        Fact::Unsupported(Unsupported::UpackPackedImage) => Some(not_built("upack-packed-image")),
+        Fact::Unsupported(Unsupported::FsgPackedImage) => Some(not_built("fsg-packed-image")),
+        Fact::Unsupported(Unsupported::NspackPackedImage) => Some(not_built("nspack-packed-image")),
+        Fact::Unsupported(Unsupported::MewPackedImage) => Some(not_built("mew-packed-image")),
+        Fact::Unsupported(Unsupported::PespinPackedImage) => Some(not_built("pespin-packed-image")),
+        Fact::Unsupported(Unsupported::PetitePackedImage) => Some(not_built("petite-packed-image")),
+        Fact::Unsupported(Unsupported::YcPackedImage) => Some(not_built("yc-packed-image")),
+        Fact::Unsupported(Unsupported::AspackPackedImage) => Some(not_built("aspack-packed-image")),
+        Fact::Unsupported(Unsupported::WwpackPackedImage) => Some(not_built("wwpack-packed-image")),
+        Fact::Unsupported(Unsupported::RtfContentOutsideObjectData) => {
+            Some(not_built("rtf-content-outside-object-data"))
+        }
+        Fact::Unsupported(Unsupported::WebPageCutShortAtAStyleEnd) => {
+            Some(not_built("web-page-cut-short-at-a-style-end"))
+        }
+        Fact::Unsupported(Unsupported::WebPageStyleAfterUndecodableData) => {
+            Some(not_built("web-page-style-after-undecodable-data"))
+        }
+        Fact::Macros(MacroLanguage::SpreadsheetFormulas) => Some(not_built("excel-4-macro-sheet")),
         Fact::Macros(MacroLanguage::VisualBasic)
         | Fact::Script(_)
         | Fact::ExecutableContent
