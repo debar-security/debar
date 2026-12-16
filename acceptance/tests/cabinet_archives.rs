@@ -502,9 +502,9 @@ fn an_lzx_folder_whose_input_ends_inside_a_block_header_or_a_tree_names_the_dama
     }
 }
 
-const ONE_BYTE_BLOCKS: u16 = u16::MAX;
-const FILES_OVER_THE_WHOLE_FOLDER: u16 = 20;
-const SECONDS_A_SCAN_OF_MANY_STORED_PIECES_TAKES_AT_MOST: u64 = 60;
+const ONE_BYTE_BLOCKS: u16 = 16_384;
+const FILES_WHOSE_RECORDS_FIT: [u16; 2] = [1, 2];
+const FILES_PAST_WHAT_THE_RECORDS_FIT: [u16; 2] = [60, 61];
 const CABINET_HEADER_BYTES: usize = 36;
 const FOLDER_ENTRY_BYTES: usize = 8;
 const FILE_ENTRY_FIXED_BYTES: usize = 16;
@@ -543,8 +543,21 @@ fn cabinet_of_one_byte_blocks(contents: &[u8], files: u16) -> Vec<u8> {
     cabinet
 }
 
+fn work_units_to_scan(image: &std::path::Path, input: &std::path::Path) -> u64 {
+    let measured = acceptance::run(
+        std::process::Command::new(&acceptance::release_binaries().unwrap().debar)
+            .arg("measure-scan")
+            .arg("--image")
+            .arg(image)
+            .arg(input),
+    )
+    .unwrap();
+    let measured: Value = serde_json::from_slice(&measured).unwrap();
+    measured["work_units"].as_u64().unwrap()
+}
+
 #[test]
-fn many_files_over_many_stored_blocks_are_scanned_within_a_bound() {
+fn the_record_of_the_bytes_stored_files_carry_is_charged_as_work() {
     let directory = scratch_directory("cab-many-stored-pieces").unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
@@ -554,24 +567,18 @@ fn many_files_over_many_stored_blocks_are_scanned_within_a_bound() {
     let contents: Vec<u8> = (0..ONE_BYTE_BLOCKS)
         .map(|at| u8::try_from(at % 251).unwrap())
         .collect();
-    let input = directory.join("many-pieces.cab");
-    write_file(
-        &input,
-        &cabinet_of_one_byte_blocks(&contents, FILES_OVER_THE_WHOLE_FOLDER),
-    )
-    .unwrap();
+    let work_for = |files: u16| {
+        let input = directory.join(format!("{files}-files.cab"));
+        write_file(&input, &cabinet_of_one_byte_blocks(&contents, files)).unwrap();
+        work_units_to_scan(&compiled.image, &input)
+    };
+    let added_by_one_more = |[fewer, more]: [u16; 2]| work_for(more) - work_for(fewer);
 
-    let started = std::time::Instant::now();
-    let found = comparison_report_objects(&compiled.image, &[], &input, &directory).unwrap();
-    let took = started.elapsed();
+    let recorded = added_by_one_more(FILES_WHOSE_RECORDS_FIT);
+    let unrecorded = added_by_one_more(FILES_PAST_WHAT_THE_RECORDS_FIT);
 
     assert!(
-        took.as_secs() < SECONDS_A_SCAN_OF_MANY_STORED_PIECES_TAKES_AT_MOST,
-        "{took:?}"
+        recorded >= unrecorded + u64::from(ONE_BYTE_BLOCKS),
+        "a file recorded added {recorded} work units, one past the room {unrecorded}"
     );
-    let scanned = found
-        .iter()
-        .filter(|object| object["sha256"] == sha256(&contents).as_str())
-        .count();
-    assert!(scanned > 0, "{found:?}");
 }
