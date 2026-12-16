@@ -196,11 +196,18 @@ pub struct KindFoundBeyondTheReference {
     pub mark: &'static [u8],
     pub mark_at: Placement,
     pub priority: u32,
+    pub found_in: FoundIn,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FoundIn {
+    AnyKindButTheOneItIsScannedAs,
+    KindsWhoseBytesAreNotSearchedForTypes,
 }
 
 const RAR14_SELF_EXTRACTOR_MARK_AT: u32 = 28;
 
-pub const KINDS_FOUND_BEYOND_THE_REFERENCE: [KindFoundBeyondTheReference; 2] = [
+pub const KINDS_FOUND_BEYOND_THE_REFERENCE: [KindFoundBeyondTheReference; 3] = [
     KindFoundBeyondTheReference {
         format_name: "RAR5-SFX",
         kind: ObjectKind::Rar5SelfExtracting,
@@ -209,6 +216,7 @@ pub const KINDS_FOUND_BEYOND_THE_REFERENCE: [KindFoundBeyondTheReference; 2] = [
         mark: b"Rar!\x1a\x07\x01\x00",
         mark_at: Placement::Anywhere,
         priority: 1_000,
+        found_in: FoundIn::AnyKindButTheOneItIsScannedAs,
     },
     KindFoundBeyondTheReference {
         format_name: "RAR14-SFX",
@@ -221,6 +229,17 @@ pub const KINDS_FOUND_BEYOND_THE_REFERENCE: [KindFoundBeyondTheReference; 2] = [
             shift: 0,
         },
         priority: 1_001,
+        found_in: FoundIn::AnyKindButTheOneItIsScannedAs,
+    },
+    KindFoundBeyondTheReference {
+        format_name: "RAR4-BEYOND-THE-REFERENCE",
+        kind: ObjectKind::Rar4FoundByDebarAlone,
+        scanned_as: ObjectKind::Rar,
+        gate: EngineFeature::ArchiveRar,
+        mark: b"Rar!\x1a\x07\x00",
+        mark_at: Placement::Anywhere,
+        priority: 1_002,
+        found_in: FoundIn::KindsWhoseBytesAreNotSearchedForTypes,
     },
 ];
 
@@ -465,7 +484,12 @@ fn beyond_the_reference(found: &KindFoundBeyondTheReference) -> KindDescription 
                 starts_before_the_match: 0,
                 recorded_up_to_the_file_count: false,
             },
-            hosts: Hosts::NotIn(vec![found.scanned_as]),
+            hosts: match found.found_in {
+                FoundIn::AnyKindButTheOneItIsScannedAs => Hosts::NotIn(vec![found.scanned_as]),
+                FoundIn::KindsWhoseBytesAreNotSearchedForTypes => {
+                    Hosts::OnlyIn(NOT_RECOGNISING_TYPES_IN_FULL_SCAN.to_vec())
+                }
+            },
         }),
         executable: false,
     }

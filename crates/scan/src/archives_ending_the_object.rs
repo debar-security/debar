@@ -95,3 +95,22 @@ pub(crate) fn admitting_only_archives_ending<'a>(
         )
     })
 }
+
+pub(crate) fn admitting_only_kinds_acting_in<'a>(
+    image: &'a Image<'a>,
+    host_kind: ObjectKind,
+    search: &'a EndingArchiveSearch,
+) -> Box<AdmitsBeyondTheReference<'a>> {
+    Box::new(move |kind, _offset| {
+        if search.failed() {
+            return false;
+        }
+        match kind_described(image, kind) {
+            Ok(description) => description.acts_in(host_kind),
+            Err(failure) => {
+                search.cut_short_by(Err(failure));
+                false
+            }
+        }
+    })
+}
