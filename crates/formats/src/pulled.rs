@@ -9,6 +9,11 @@ use crate::object::{Object, Regenerable};
 const SOURCE_READ_BYTES: u64 = 64 * 1024;
 const HISTORY_KEPT_BYTES: u64 = 64 * 1024;
 const MOST_WINDOWS_READ_AGAIN: usize = 4;
+const READ_PIECE_BYTES: u64 = 64 * 1024;
+const PULLED_AHEAD_KEPT_BYTES: u64 = 64 * 1024;
+const WINDOW_SPAN_BYTES: u64 = HISTORY_KEPT_BYTES
+    .saturating_add(READ_PIECE_BYTES)
+    .saturating_add(PULLED_AHEAD_KEPT_BYTES);
 
 pub trait Pull {
     fn pull(&mut self, into: &mut Vec<u8>) -> Result<bool, InputError>;
@@ -71,6 +76,14 @@ pub fn pull_into(
     Ok(length)
 }
 
+#[must_use]
+pub fn most_reading_state_bytes_of(length: u64) -> u64 {
+    let most_windows = u64::try_from(MOST_WINDOWS_READ_AGAIN)
+        .unwrap_or(u64::MAX)
+        .saturating_add(1);
+    most_windows.saturating_mul(WINDOW_SPAN_BYTES.min(length))
+}
+
 pub type PullFactory<'o> = Box<dyn Fn() -> Box<dyn Pull + 'o> + 'o>;
 
 pub struct Regenerated<'o> {
@@ -84,6 +97,8 @@ struct Window<'o> {
     source: Box<dyn Pull + 'o>,
     start: u64,
     bytes: Vec<u8>,
+    held_back: Vec<u8>,
+    held_back_from: usize,
     finished: bool,
 }
 
@@ -105,6 +120,8 @@ impl<'o> Window<'o> {
             source: factory(),
             start: 0,
             bytes: Vec::new(),
+            held_back: Vec::new(),
+            held_back_from: 0,
             finished: false,
         }
     }
@@ -130,11 +147,45 @@ impl<'o> Window<'o> {
 
     fn reach(&mut self, offset: u64, end: u64) -> Result<(), InputError> {
         self.forget_before(offset);
-        while self.end() < end && !self.finished {
-            if !self.source.pull(&mut self.bytes)? {
-                self.finished = true;
+        while self.end() < end {
+            if !self.step_forward_from_what_is_held_back() {
+                if self.finished {
+                    break;
+                }
+                self.pull_into_the_held_back()?;
             }
             self.forget_before(offset);
+        }
+        let most = usize::try_from(WINDOW_SPAN_BYTES).unwrap_or(usize::MAX);
+        if self.bytes.capacity() > most {
+            self.bytes.shrink_to(most);
+        }
+        Ok(())
+    }
+
+    fn step_forward_from_what_is_held_back(&mut self) -> bool {
+        let left = self
+            .held_back
+            .get(self.held_back_from..)
+            .unwrap_or_default();
+        let step = left
+            .len()
+            .min(usize::try_from(PULLED_AHEAD_KEPT_BYTES).unwrap_or(usize::MAX));
+        let Some(stepped) = left.get(..step).filter(|stepped| !stepped.is_empty()) else {
+            return false;
+        };
+        self.bytes.extend_from_slice(stepped);
+        self.held_back_from = self.held_back_from.saturating_add(step);
+        true
+    }
+
+    fn pull_into_the_held_back(&mut self) -> Result<(), InputError> {
+        self.held_back.clear();
+        self.held_back_from = 0;
+        self.held_back
+            .shrink_to(usize::try_from(SOURCE_READ_BYTES).unwrap_or(usize::MAX));
+        if !self.source.pull(&mut self.held_back)? {
+            self.finished = true;
         }
         Ok(())
     }
@@ -179,6 +230,10 @@ impl Regenerable for Regenerated<'_> {
         *self.reading.borrow_mut() = None;
         self.reading_again.borrow_mut().clear();
     }
+
+    fn most_reading_state_bytes(&self) -> u64 {
+        most_reading_state_bytes_of(self.length)
+    }
 }
 
 impl<'o> Regenerated<'o> {
@@ -218,20 +273,27 @@ impl<'o> Regenerated<'o> {
             wanted,
             length: self.length,
         };
-        let end = offset.checked_add(wanted).filter(|end| *end <= self.length);
-        let Some(end) = end else {
+        if offset
+            .checked_add(wanted)
+            .is_none_or(|end| end > self.length)
+        {
             return Err(beyond);
-        };
-        if offset < window.start {
-            *window = Window::from_the_start(&self.factory);
         }
-        window.reach(offset, end)?;
-        let from = usize::try_from(offset.saturating_sub(window.start)).unwrap_or(usize::MAX);
-        let to = from.saturating_add(into.len());
-        let Some(held) = window.bytes.get(from..to) else {
-            return Err(beyond);
-        };
-        into.copy_from_slice(held);
+        let mut at = offset;
+        for piece in into.chunks_mut(usize::try_from(READ_PIECE_BYTES).unwrap_or(usize::MAX)) {
+            let piece_end = at.saturating_add(u64::try_from(piece.len()).unwrap_or(u64::MAX));
+            if at < window.start {
+                *window = Window::from_the_start(&self.factory);
+            }
+            window.reach(at, piece_end)?;
+            let from = usize::try_from(at.saturating_sub(window.start)).unwrap_or(usize::MAX);
+            let to = from.saturating_add(piece.len());
+            let Some(held) = window.bytes.get(from..to) else {
+                return Err(beyond);
+            };
+            piece.copy_from_slice(held);
+            at = piece_end;
+        }
         Ok(())
     }
 }
@@ -239,6 +301,9 @@ impl<'o> Regenerated<'o> {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
+
+    use std::cell::Cell;
+    use std::rc::Rc;
 
     use debar_platform::input::{InputError, ObjectBytes};
 
@@ -295,6 +360,110 @@ mod tests {
             "held {after_the_far_read} bytes after a far read and {after_a_rewind} after a rewind, for {} bytes",
             PIECE * PIECES
         );
+    }
+
+    struct AllInOnePull {
+        length: usize,
+        pulled: bool,
+    }
+
+    impl Pull for AllInOnePull {
+        fn pull(&mut self, into: &mut Vec<u8>) -> Result<bool, InputError> {
+            if self.pulled {
+                return Ok(false);
+            }
+            self.pulled = true;
+            into.extend((0..self.length).map(|at| u8::try_from(at % 251).unwrap()));
+            Ok(true)
+        }
+    }
+
+    #[test]
+    fn a_whole_read_through_one_large_pull_holds_no_more_than_its_declared_reading_state() {
+        let length = PIECE * 40;
+        let factory: PullFactory<'static> = Box::new(move || {
+            Box::new(AllInOnePull {
+                length,
+                pulled: false,
+            })
+        });
+        let object = Regenerated::new(factory, u64::try_from(length).unwrap());
+        let mut whole = vec![0u8; length];
+
+        object.read_at(0, &mut whole).unwrap();
+        let after_the_whole_read = bytes_held_reading(&object);
+        let mut again = vec![0u8; 3 * PIECE];
+        object
+            .read_again_at(u64::try_from(length - 3 * PIECE).unwrap(), &mut again)
+            .unwrap();
+        let after_a_read_again = bytes_held_reading(&object);
+
+        let declared = usize::try_from(object.most_reading_state_bytes()).unwrap();
+        assert!(
+            whole
+                .iter()
+                .enumerate()
+                .all(|(at, byte)| usize::from(*byte) == at % 251)
+        );
+        assert_eq!(again.as_slice(), &whole[length - 3 * PIECE..]);
+        assert!(
+            after_the_whole_read <= declared && after_a_read_again <= declared,
+            "held {after_the_whole_read} then {after_a_read_again} bytes, declared {declared}"
+        );
+    }
+
+    struct LargePulls {
+        left: usize,
+        pulled: Rc<Cell<usize>>,
+    }
+
+    impl Pull for LargePulls {
+        fn pull(&mut self, into: &mut Vec<u8>) -> Result<bool, InputError> {
+            if self.left == 0 {
+                return Ok(false);
+            }
+            let step = self.left.min(16 * PIECE);
+            let at = into.len();
+            into.extend((0..step).map(|offset| u8::try_from((at + offset) % 251).unwrap()));
+            self.left -= step;
+            self.pulled.set(self.pulled.get() + step);
+            Ok(true)
+        }
+    }
+
+    fn decoded_for_a_page_by_page_read(length: usize) -> (usize, usize) {
+        let starts = Rc::new(Cell::new(0));
+        let pulled = Rc::new(Cell::new(0));
+        let factory: PullFactory<'static> = {
+            let starts = Rc::clone(&starts);
+            let pulled = Rc::clone(&pulled);
+            Box::new(move || {
+                starts.set(starts.get() + 1);
+                Box::new(LargePulls {
+                    left: length,
+                    pulled: Rc::clone(&pulled),
+                })
+            })
+        };
+        let object = Regenerated::new(factory, u64::try_from(length).unwrap());
+        let mut page = vec![0u8; 16 * 1024];
+        for start in (0..length).step_by(page.len()) {
+            object
+                .read_at(u64::try_from(start).unwrap(), &mut page)
+                .unwrap();
+        }
+        (starts.get(), pulled.get())
+    }
+
+    #[test]
+    fn a_page_by_page_read_over_large_pulls_decodes_each_byte_once() {
+        let length = 64 * PIECE;
+
+        let once = decoded_for_a_page_by_page_read(length);
+        let doubled = decoded_for_a_page_by_page_read(2 * length);
+
+        assert_eq!(once, (1, length));
+        assert_eq!(doubled, (1, 2 * length));
     }
 
     fn bytes_held_reading(object: &Regenerated<'_>) -> usize {

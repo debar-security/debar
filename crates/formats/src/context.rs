@@ -9,9 +9,10 @@ use crate::byte_store::{ByteStore, Production, StoreError};
 use crate::decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
 use crate::decoder_history::{DecoderHistory, DecoderHistoryHeld, DecoderMemory, HistoryCharged};
 use crate::held_bytes::{
-    ChargedRoom, HeldBytes, HeldPieces, Pieces, ProducedBytesHeld, SignatureTrustMemory,
+    BoundedMemory, ChargedRoom, HeldBytes, HeldPieces, Pieces, ProducedBytesHeld,
 };
 use crate::limits::{Limit, Reached, Room};
+use crate::object::ReadingCharged;
 use crate::scan_room::ScanRoom;
 use crate::solid_blocks::{SolidBlockKept, SolidBlocksKept};
 
@@ -44,6 +45,7 @@ pub struct ModuleContext<'s> {
     produced_bytes_held: ProducedBytesHeld,
     signature_trust: Option<Rc<SignatureTrust>>,
     decoder_history_held: DecoderHistoryHeld,
+    regenerated_reading: BoundedMemory,
     solid_blocks_kept: Option<&'s SolidBlocksKept>,
     store: Option<&'s dyn ByteStore>,
     store_beyond_the_reference: Option<&'s dyn ByteStore>,
@@ -145,7 +147,7 @@ pub struct SignatureTrust {
     pub rules: Rc<TrustingRules>,
     pub moment: Option<SecondsSinceTheEpoch>,
     pub work: WorkMeter,
-    pub memory: SignatureTrustMemory,
+    pub memory: BoundedMemory,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -185,6 +187,7 @@ impl<'s> ModuleContext<'s> {
         work: WorkMeter,
         produced_bytes_held: &ProducedBytesHeld,
         decoder_history_held: &DecoderHistoryHeld,
+        regenerated_reading: &BoundedMemory,
     ) -> Self {
         Self {
             room: object.room,
@@ -212,6 +215,7 @@ impl<'s> ModuleContext<'s> {
             produced_bytes_held: produced_bytes_held.clone(),
             signature_trust: None,
             decoder_history_held: decoder_history_held.clone(),
+            regenerated_reading: regenerated_reading.clone(),
             solid_blocks_kept: None,
             store: None,
             store_beyond_the_reference: None,
@@ -560,6 +564,17 @@ impl<'s> ModuleContext<'s> {
 
     pub(crate) fn count_history(&self, history: &mut DecoderHistory) -> Result<(), Limit> {
         history.counted_within(&self.decoder_history_held, self.largest_decoder_history)
+    }
+
+    pub fn regenerated_reading_charged(
+        &mut self,
+        most_reading_state_bytes: u64,
+    ) -> Option<ReadingCharged> {
+        let charged = ReadingCharged::within(&self.regenerated_reading, most_reading_state_bytes);
+        if charged.is_none() {
+            self.reached_silently(Limit::RegeneratedReadingMemory);
+        }
+        charged
     }
 
     pub fn hold(&self, bytes: Vec<u8>) -> Result<HeldBytes, Vec<u8>> {

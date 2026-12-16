@@ -40,6 +40,7 @@ fn context(held: &ProducedBytesHeld) -> ModuleContext<'_> {
         WorkMeter::unlimited(),
         held,
         &DecoderHistoryHeld::default(),
+        &debar_formats::BoundedMemory::default(),
     )
 }
 

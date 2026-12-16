@@ -297,6 +297,7 @@ pub(crate) const fn limit_name(limit: Limit) -> &'static str {
         Limit::MostDecodedScriptBytes => "decoded-script-size",
         Limit::MostProducedBytesHeld => "held-bytes",
         Limit::SignatureTrustMemory => "signature-trust-memory",
+        Limit::RegeneratedReadingMemory => "regenerated-reading-memory",
         Limit::SpillSpace => "spill-space",
         Limit::LargestDecoderHistory => "decoder",
         Limit::LargestSolidBlocks => "solid-blocks-kept",

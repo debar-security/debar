@@ -56,6 +56,10 @@ impl Regenerable for ChainedStream<'_> {
     fn release_reading_state(&self) {
         *self.cursor.borrow_mut() = Cursor::at_the_start(&self.sectors, self.chain);
     }
+
+    fn most_reading_state_bytes(&self) -> u64 {
+        Visited::most_bytes_held(self.sectors.geometry().highest_unit_number)
+    }
 }
 
 impl ChainedStream<'_> {

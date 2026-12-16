@@ -607,6 +607,7 @@ fn setting_bounding(limit: Limit) -> Option<String> {
         Limit::MostDecodedScriptBytes => SettingId::DecodedScriptSize,
         Limit::MostProducedBytesHeld => SettingId::ProducedBytes,
         Limit::SignatureTrustMemory => SettingId::SignatureTrust,
+        Limit::RegeneratedReadingMemory => SettingId::RegeneratedReading,
         Limit::SpillSpace => SettingId::SpillSpace,
         Limit::LargestDecoderHistory => SettingId::Decoder,
         Limit::ExtraSize => SettingId::ExtraSize,

@@ -760,6 +760,7 @@ mod tests {
         let object = Object::regenerable(
             Box::new(Regenerated::new(factory, length)),
             WorkMeter::unlimited(),
+            crate::object::ReadingCharged::of_nothing(),
         );
         let mut bytes = FourStreamBytes::new(object, source, Reading::Again);
         let mut decoded = Vec::new();

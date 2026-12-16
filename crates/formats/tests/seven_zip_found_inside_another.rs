@@ -67,6 +67,7 @@ fn context(held: &ProducedBytesHeld, found_inside_another: bool) -> ModuleContex
         WorkMeter::unlimited(),
         held,
         &DecoderHistoryHeld::default(),
+        &debar_formats::BoundedMemory::default(),
     )
 }
 
