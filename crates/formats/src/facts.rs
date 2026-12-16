@@ -61,6 +61,7 @@ pub enum Unsupported {
     NspackPackedImage,
     MewPackedImage,
     PespinPackedImage,
+    PetitePackedImage,
     CompressedFlashFile,
     MachOUniversalBinary,
     WebPageStyleDataUri,

@@ -37,14 +37,22 @@ impl Input<'_> {
     }
 }
 
-struct Stream<'i> {
+pub struct Stream<'i> {
     input: Input<'i>,
     at: usize,
     tags: u8,
 }
 
-impl Stream<'_> {
-    fn tag_bit(&mut self, image: &mut WorkingImage<'_, '_>) -> Option<u32> {
+impl<'i> Stream<'i> {
+    pub const fn starting_at(input: Input<'i>, at: usize) -> Self {
+        Self {
+            input,
+            at,
+            tags: FIRST_TAGS,
+        }
+    }
+
+    pub fn tag_bit(&mut self, image: &mut WorkingImage<'_, '_>) -> Option<u32> {
         let held = self.tags;
         self.tags = held.wrapping_mul(2);
         if held & TAGS_LEFT != 0 {
@@ -60,7 +68,7 @@ impl Stream<'_> {
         Some(u32::from(loaded >> 7))
     }
 
-    fn data_byte(&mut self, image: &WorkingImage<'_, '_>) -> Option<u8> {
+    pub fn data_byte(&mut self, image: &WorkingImage<'_, '_>) -> Option<u8> {
         let byte = self.input.byte(image, self.at)?;
         self.at = self.at.checked_add(1)?;
         Some(byte)
@@ -124,11 +132,7 @@ pub fn decompressed(
         written: 0,
     };
     output.byte(image, first)?;
-    let mut stream = Stream {
-        input,
-        at: 1,
-        tags: FIRST_TAGS,
-    };
+    let mut stream = Stream::starting_at(input, 1);
     let mut after_a_single_byte = 1u32;
     let mut last_distance = 0u32;
     loop {

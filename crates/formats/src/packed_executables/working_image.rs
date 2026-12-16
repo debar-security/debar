@@ -54,6 +54,21 @@ impl<'w, 'o> WorkingImage<'w, 'o> {
         Some(())
     }
 
+    pub fn word(&self, at: usize) -> Option<u32> {
+        let bytes = self.bytes.get(at..at.checked_add(4)?)?;
+        Some(u32::from_le_bytes(bytes.try_into().ok()?))
+    }
+
+    pub fn moved(&mut self, from: usize, to: usize, length: usize) -> Option<()> {
+        let source = from..from.checked_add(length)?;
+        if source.end > self.bytes.len() || to.checked_add(length)? > self.bytes.len() {
+            return None;
+        }
+        self.charge(u64::try_from(length).ok()?)?;
+        self.bytes.copy_within(source, to);
+        Some(())
+    }
+
     pub fn charge(&mut self, bytes: u64) -> Option<()> {
         if self.stopped_by.is_some() {
             return None;

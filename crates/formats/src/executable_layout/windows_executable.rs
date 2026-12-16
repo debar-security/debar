@@ -219,6 +219,7 @@ pub struct PackingLayout {
     pub entry_point_address: u32,
     pub entry_point: u32,
     pub sections: Vec<PackingSection>,
+    pub resource_directory: Option<ResourceDirectory>,
     addresses: AddressIndex,
 }
 
@@ -282,6 +283,7 @@ pub fn narrow_packing_layout(
                 declared_length: section.declared.raw_bytes,
             })
             .collect(),
+        resource_directory: parsed.headers.resource_directory,
         addresses: parsed.addresses,
     }))
 }

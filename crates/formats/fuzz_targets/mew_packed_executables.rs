@@ -89,6 +89,7 @@ fn compiled_image() -> &'static [u8] {
             EngineFeature::UnpackUpx,
             EngineFeature::UnpackUpack,
             EngineFeature::UnpackFsg,
+            EngineFeature::UnpackMew,
             EngineFeature::UnpackNspack,
         ]);
         builder.add_type_magic(
