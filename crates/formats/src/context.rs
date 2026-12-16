@@ -382,6 +382,11 @@ impl<'s> ModuleContext<'s> {
         }
     }
 
+    #[must_use]
+    pub(crate) const fn byte_store(&self) -> Option<&'s dyn ByteStore> {
+        self.store
+    }
+
     pub fn produce(&self) -> Result<Box<dyn Production>, StoreError> {
         match self.store {
             Some(store) => store.produce(),

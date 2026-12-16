@@ -1023,3 +1023,139 @@ fn finding_the_objects_of_an_object_stream_decoded_again_costs_about_one_decodin
     );
     Ok(())
 }
+
+thread_local! {
+    static A_UNIT_IS_BEING_PRODUCED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+struct OneUnitAtATime;
+
+struct ProducedAlone(Vec<u8>);
+
+impl ByteStore for OneUnitAtATime {
+    fn produce(&self) -> Result<Box<dyn Production>, StoreError> {
+        if A_UNIT_IS_BEING_PRODUCED.replace(true) {
+            return Err(StoreError::Fault(StoreFault::ProducedWhileProducing));
+        }
+        Ok(Box::new(ProducedAlone(Vec::new())))
+    }
+
+    fn memory_it_can_give_back(&self) -> u64 {
+        0
+    }
+
+    fn give_back_memory(&self, _bytes: u64) {}
+}
+
+impl Drop for ProducedAlone {
+    fn drop(&mut self) {
+        A_UNIT_IS_BEING_PRODUCED.set(false);
+    }
+}
+
+impl Production for ProducedAlone {
+    fn write(&mut self, bytes: &[u8]) -> Result<(), StoreError> {
+        self.0.extend_from_slice(bytes);
+        Ok(())
+    }
+
+    fn length(&self) -> u64 {
+        self.0.as_slice().length()
+    }
+
+    fn read_back(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.0.as_slice().read_at(offset, into)
+    }
+
+    fn kept_whole(&self) -> Result<(), &StoreFault> {
+        Ok(())
+    }
+
+    fn finished(mut self: Box<Self>) -> Rc<dyn ObjectBytes> {
+        Rc::new(Kept(std::mem::take(&mut self.0)))
+    }
+}
+
+const EMPTY_STORED_BLOCK: &[u8] = &[0x00, 0x00, 0x00, 0xff, 0xff];
+
+fn retried_after(failed_attempt_bytes: usize, second_line: &[u8]) -> Vec<u8> {
+    let mut stream = vec![0x78, 0x9c];
+    while stream.len() < failed_attempt_bytes {
+        stream.extend_from_slice(EMPTY_STORED_BLOCK);
+    }
+    stream.push(b'\r');
+    stream.extend_from_slice(second_line);
+    stream
+}
+
+fn pdf_of_a_stream_whose_second_flate_filter_retries_after(
+    failed_attempt_bytes: usize,
+    decoded: &[u8],
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let inner = retried_after(failed_attempt_bytes, &flated(decoded.to_vec(), 1)?);
+    let data = flated(inner, 1)?;
+    let mut document = b"%PDF-1.4\n".to_vec();
+    write!(
+        &mut WriteBytes(&mut document),
+        "1 0 obj\n<< /Filter [/FlateDecode /FlateDecode] /Length {} >>\nstream\n",
+        data.len()
+    )?;
+    document.extend_from_slice(&data);
+    document.extend_from_slice(b"\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n");
+    Ok(document)
+}
+
+struct HandedOn {
+    parts: Vec<Vec<u8>>,
+    work_spent: u64,
+}
+
+fn parts_and_work_walking(
+    document: Vec<u8>,
+    room: u64,
+) -> Result<HandedOn, Box<dyn std::error::Error>> {
+    let held = ProducedBytesHeld::default();
+    let work = WorkMeter::unlimited();
+    let charging = |held| {
+        context_charging(None, room, held, work.clone()).keeping_produced_bytes_in(&OneUnitAtATime)
+    };
+    let object = Object::held(document, work.clone());
+    let mut parts = PDF_DOCUMENTS.open(object, &mut charging(&held))?;
+    let mut handed_on = Vec::new();
+    while let Some(output) = parts.next(&mut charging(&held))? {
+        if let ModuleOutput::Part(part) = output
+            && let PartBytes::Kept(bytes) = part.bytes
+        {
+            let mut all = vec![0u8; usize::try_from(bytes.length())?];
+            work.uncharged_while(|| bytes.read_at(0, &mut all))?;
+            handed_on.push(all);
+        }
+    }
+    Ok(HandedOn {
+        parts: handed_on,
+        work_spent: work.spent(),
+    })
+}
+
+#[test]
+fn a_retried_flate_filter_costs_the_same_work_however_many_produced_bytes_are_held() -> Outcome {
+    const FAILED_ATTEMPT_BYTES: usize = 2 * MEBIBYTE;
+    let decoded = b"var retried = 'what follows the retry';".to_vec();
+    let document =
+        pdf_of_a_stream_whose_second_flate_filter_retries_after(FAILED_ATTEMPT_BYTES, &decoded)?;
+
+    let unbounded = parts_and_work_walking(document.clone(), u64::MAX)?;
+    let none_held = parts_and_work_walking(document, 0)?;
+
+    assert_eq!(
+        unbounded.parts,
+        vec![decoded],
+        "the retried stream is handed on"
+    );
+    assert_eq!(none_held.parts, unbounded.parts);
+    assert_eq!(
+        none_held.work_spent, unbounded.work_spent,
+        "work spent holding no produced bytes and holding them without bound"
+    );
+    Ok(())
+}

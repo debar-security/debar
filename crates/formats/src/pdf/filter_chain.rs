@@ -7,7 +7,7 @@ use crate::byte_store::{Production, StoreError, released_unfinished, write_withi
 use crate::context::ModuleContext;
 use crate::module::ModuleError;
 use crate::object::Object;
-use crate::pdf::filters::{HeldRoom, Resume, SourceFactory, StageOutcome, StageReport, pipeline};
+use crate::pdf::filters::{Pipeline, Resume, SourceFactory, StageOutcome, StageReport, pipeline};
 use crate::pdf::objects::Filter;
 use crate::pulled::{Pull, Reading, WindowSource};
 
@@ -85,9 +85,12 @@ impl<'o> StreamWindow<'o> {
         }
     }
 
-    fn source(&self) -> SourceFactory<'o> {
+    fn source<'s>(&self) -> SourceFactory<'s>
+    where
+        'o: 's,
+    {
         let window = self.clone();
-        Rc::new(move |reading| {
+        Rc::new(move |reading| -> Box<dyn Pull + 's> {
             Box::new(WindowSource::new(
                 window.document.clone(),
                 window.offset,
@@ -106,7 +109,7 @@ impl<'o> StreamWindow<'o> {
             &self.document.work(),
             Resume {
                 retry_points: &self.retry_points,
-                room: None,
+                store: None,
             },
         )
         .output
@@ -152,26 +155,22 @@ pub fn measure(
         &stream.document.work(),
         Resume {
             retry_points: &stream.retry_points,
-            room: Some(HeldRoom::within(context.room_to_produce())),
+            store: context.byte_store(),
         },
     );
-    let mut production = context.produce()?;
-    pulled_into(
-        decoding.output.as_mut(),
-        production.as_mut(),
-        keeping,
-        context.most_written_before_admission(),
-    )?;
+    let production = produced_after_any_retry(&mut decoding, keeping, context)?;
     let reports: Vec<StageReport> = decoding.reports.iter().map(|report| report.get()).collect();
     let verdict = verdict(&reports);
-    let kept = match verdict.scanned {
-        Content::Decoded { through, length }
+    let kept = match (verdict.scanned, production) {
+        (Content::Decoded { through, length }, Some(production))
             if through == filters.len() && production.length() == length =>
         {
             Some(production.finished())
         }
-        Content::Decoded { .. } | Content::Raw | Content::Nothing => {
-            released_unfinished(production);
+        (Content::Decoded { .. } | Content::Raw | Content::Nothing, production) => {
+            if let Some(production) = production {
+                released_unfinished(production);
+            }
             None
         }
     };
@@ -182,20 +181,26 @@ pub fn measure(
     })
 }
 
-pub fn pulled_into(
-    source: &mut dyn Pull,
-    production: &mut dyn Production,
+fn produced_after_any_retry(
+    decoding: &mut Pipeline<'_>,
     keeping: &mut Keeping,
-    most_written_for_a_part: u64,
-) -> Result<u64, ModuleError> {
-    let mut length = 0u64;
+    context: &ModuleContext,
+) -> Result<Option<Box<dyn Production>>, ModuleError> {
+    let most_written_for_a_part = context.most_written_before_admission();
+    let mut production: Option<Box<dyn Production>> = None;
     let mut fresh = Vec::new();
-    while source.pull(&mut fresh)? {
-        length = length.saturating_add(ObjectBytes::length(fresh.as_slice()));
-        written(production, &fresh, keeping, most_written_for_a_part)?;
+    while decoding.output.pull(&mut fresh)? {
+        let producing = match production.as_mut() {
+            Some(producing) => producing,
+            None => production.insert(context.produce()?),
+        };
+        written(producing.as_mut(), &fresh, keeping, most_written_for_a_part)?;
         fresh.clear();
     }
-    Ok(length)
+    match decoding.store_failure() {
+        Some(failure) => Err(ModuleError::Store(failure)),
+        None => Ok(production),
+    }
 }
 
 fn written(
