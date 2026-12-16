@@ -358,7 +358,7 @@ mod tests {
                     bytes.read_at(0, &mut all).unwrap();
                     all
                 }
-                PartBytes::Kept(bytes) => {
+                PartBytes::Kept(bytes) | PartBytes::KeptCopy { kept: bytes, .. } => {
                     let mut all = vec![0u8; usize::try_from(bytes.length()).unwrap()];
                     bytes.read_at(0, &mut all).unwrap();
                     all

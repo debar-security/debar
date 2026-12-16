@@ -6,7 +6,7 @@
     clippy::arithmetic_side_effects
 )]
 
-use acceptance::cabinet::{BLOCK_BYTES, Compression, File, Folder, cabinet};
+use acceptance::cabinet::{BLOCK_BYTES, Compression, File, Folder, cabinet, data_block};
 use acceptance::lzx_compression::{
     LzxBlocks, LzxSettings, lzx_coded, lzx_copying_from_a_loaded_offset,
 };
@@ -500,4 +500,85 @@ fn an_lzx_folder_whose_input_ends_inside_a_block_header_or_a_tree_names_the_dama
             "input ending inside {inside}"
         );
     }
+}
+
+const ONE_BYTE_BLOCKS: u16 = 16_384;
+const FILES_WHOSE_RECORDS_FIT: [u16; 2] = [1, 2];
+const FILES_PAST_WHAT_THE_RECORDS_FIT: [u16; 2] = [60, 61];
+const CABINET_HEADER_BYTES: usize = 36;
+const FOLDER_ENTRY_BYTES: usize = 8;
+const FILE_ENTRY_FIXED_BYTES: usize = 16;
+const ARCHIVE_ATTRIBUTE: u16 = 0x20;
+
+fn cabinet_of_one_byte_blocks(contents: &[u8], files: u16) -> Vec<u8> {
+    let name = b"whole.bin\0";
+    let files_start = CABINET_HEADER_BYTES + FOLDER_ENTRY_BYTES;
+    let data_start = files_start + usize::from(files) * (FILE_ENTRY_FIXED_BYTES + name.len());
+    let blocks: Vec<u8> = contents
+        .iter()
+        .flat_map(|byte| data_block(&[*byte], 1).unwrap())
+        .collect();
+    let length = |value: usize| u32::try_from(value).unwrap().to_le_bytes();
+    let mut cabinet = b"MSCF".to_vec();
+    cabinet.extend_from_slice(&0u32.to_le_bytes());
+    cabinet.extend_from_slice(&length(data_start + blocks.len()));
+    cabinet.extend_from_slice(&0u32.to_le_bytes());
+    cabinet.extend_from_slice(&length(files_start));
+    cabinet.extend_from_slice(&0u32.to_le_bytes());
+    cabinet.extend_from_slice(&[3, 1]);
+    cabinet.extend_from_slice(&1u16.to_le_bytes());
+    cabinet.extend_from_slice(&files.to_le_bytes());
+    cabinet.extend_from_slice(&[0; 6]);
+    cabinet.extend_from_slice(&length(data_start));
+    cabinet.extend_from_slice(&u16::try_from(contents.len()).unwrap().to_le_bytes());
+    cabinet.extend_from_slice(&0u16.to_le_bytes());
+    for _ in 0..files {
+        cabinet.extend_from_slice(&length(contents.len()));
+        cabinet.extend_from_slice(&0u32.to_le_bytes());
+        cabinet.extend_from_slice(&[0; 6]);
+        cabinet.extend_from_slice(&ARCHIVE_ATTRIBUTE.to_le_bytes());
+        cabinet.extend_from_slice(name);
+    }
+    cabinet.extend(blocks);
+    cabinet
+}
+
+fn work_units_to_scan(image: &std::path::Path, input: &std::path::Path) -> u64 {
+    let measured = acceptance::run(
+        std::process::Command::new(&acceptance::release_binaries().unwrap().debar)
+            .arg("measure-scan")
+            .arg("--image")
+            .arg(image)
+            .arg(input),
+    )
+    .unwrap();
+    let measured: Value = serde_json::from_slice(&measured).unwrap();
+    measured["work_units"].as_u64().unwrap()
+}
+
+#[test]
+fn the_record_of_the_bytes_stored_files_carry_is_charged_as_work() {
+    let directory = scratch_directory("cab-many-stored-pieces").unwrap();
+    let databases = directory.join("databases");
+    std::fs::create_dir(&databases).unwrap();
+    write_file(&databases.join("types.ftm"), FILE_TYPES.as_bytes()).unwrap();
+    write_file(&databases.join("local.ndb"), NO_MATCH.as_bytes()).unwrap();
+    let compiled = compile(&databases, &directory, "loose").unwrap();
+    let contents: Vec<u8> = (0..ONE_BYTE_BLOCKS)
+        .map(|at| u8::try_from(at % 251).unwrap())
+        .collect();
+    let work_for = |files: u16| {
+        let input = directory.join(format!("{files}-files.cab"));
+        write_file(&input, &cabinet_of_one_byte_blocks(&contents, files)).unwrap();
+        work_units_to_scan(&compiled.image, &input)
+    };
+    let added_by_one_more = |[fewer, more]: [u16; 2]| work_for(more) - work_for(fewer);
+
+    let recorded = added_by_one_more(FILES_WHOSE_RECORDS_FIT);
+    let unrecorded = added_by_one_more(FILES_PAST_WHAT_THE_RECORDS_FIT);
+
+    assert!(
+        recorded >= unrecorded + u64::from(ONE_BYTE_BLOCKS),
+        "a file recorded added {recorded} work units, one past the room {unrecorded}"
+    );
 }

@@ -41,7 +41,7 @@ impl EndingArchiveSearch {
             }
             Ok(
                 ExtentFound::EndsBefore { .. }
-                | ExtentFound::Unestablished
+                | ExtentFound::Unestablished { .. }
                 | ExtentFound::OpenedByNoOtherExtractor { .. }
                 | ExtentFound::NoArchive,
             )

@@ -27,7 +27,11 @@ fn rar5_archive_extent(object: &Object<'_>) -> Result<ExtentFound, ModuleError> 
             format: Format::Rar5,
             blocks_at,
         }) => blocks_at,
-        Search::Opened(Opening::CutShort) => return Ok(ExtentFound::Unestablished),
+        Search::Opened(Opening::CutShort) => {
+            return Ok(ExtentFound::Unestablished {
+                marker_ends_at: None,
+            });
+        }
         Search::Opened(
             Opening::Archive {
                 format: Format::Rar4 | Format::Rar14,
@@ -37,6 +41,9 @@ fn rar5_archive_extent(object: &Object<'_>) -> Result<ExtentFound, ModuleError> 
             | Opening::NotFound,
         )
         | Search::PastTheReferenceSearch(_) => return Ok(ExtentFound::ToTheEnd),
+    };
+    let unestablished = ExtentFound::Unestablished {
+        marker_ends_at: Some(blocks_at),
     };
     let length = object.length();
     match rar5_headers::block_at(object, blocks_at)? {
@@ -48,16 +55,16 @@ fn rar5_archive_extent(object: &Object<'_>) -> Result<ExtentFound, ModuleError> 
             ..
         }) => {}
         Read::Block(_) | Read::EndOfFile | Read::Refused(_) => {
-            return Ok(ExtentFound::Unestablished);
+            return Ok(unestablished);
         }
     }
     let mut at = blocks_at;
     loop {
         let Read::Block(block) = rar5_headers::block_at(object, at)? else {
-            return Ok(ExtentFound::Unestablished);
+            return Ok(unestablished);
         };
         if !block.is_proved_whole_within(length) || block.next_at <= at {
-            return Ok(ExtentFound::Unestablished);
+            return Ok(unestablished);
         }
         if block.kind == BlockKind::End {
             return Ok(if block.next_at == length {
@@ -87,6 +94,9 @@ mod tests {
     use crate::object::Object;
 
     const MARKER: &[u8] = b"Rar!\x1a\x07\x01\x00";
+    const UNESTABLISHED_AFTER_THE_MARKER: ExtentFound = ExtentFound::Unestablished {
+        marker_ends_at: Some(8),
+    };
 
     fn crc32(bytes: &[u8]) -> u32 {
         let mut crc = u32::MAX;
@@ -183,8 +193,8 @@ mod tests {
         let first_header = MARKER.len();
         damaged[first_header] ^= 0xff;
 
-        assert_eq!(extent_of(without_an_end), ExtentFound::Unestablished);
-        assert_eq!(extent_of(damaged), ExtentFound::Unestablished);
+        assert_eq!(extent_of(without_an_end), UNESTABLISHED_AFTER_THE_MARKER);
+        assert_eq!(extent_of(damaged), UNESTABLISHED_AFTER_THE_MARKER);
     }
 
     #[test]
@@ -196,7 +206,7 @@ mod tests {
             extent_of(bytes)
         };
 
-        assert_eq!(ended_by(&[3]), ExtentFound::Unestablished);
+        assert_eq!(ended_by(&[3]), UNESTABLISHED_AFTER_THE_MARKER);
         assert_eq!(ended_by(&[3, 2]), ExtentFound::ToTheEnd);
     }
 
@@ -215,7 +225,7 @@ mod tests {
         };
 
         assert_eq!(with_a_name_of(DECLARED_NAME), ExtentFound::ToTheEnd);
-        assert_eq!(with_a_name_of(8_191), ExtentFound::Unestablished);
+        assert_eq!(with_a_name_of(8_191), UNESTABLISHED_AFTER_THE_MARKER);
     }
 
     fn block_with_an_extra_area(kind: u8, fields: &[u8], extra: &[u8]) -> Vec<u8> {
@@ -250,7 +260,7 @@ mod tests {
         assert_eq!(with_main_extra(WHOLE_RECORD), ExtentFound::ToTheEnd);
         assert_eq!(
             with_main_extra(RECORD_RUNNING_OUT),
-            ExtentFound::Unestablished
+            UNESTABLISHED_AFTER_THE_MARKER
         );
         assert_eq!(with_end_extra(WHOLE_RECORD), ExtentFound::ToTheEnd);
         assert_eq!(with_end_extra(RECORD_RUNNING_OUT), ExtentFound::ToTheEnd);
@@ -268,7 +278,7 @@ mod tests {
         bytes.extend(block(1, &[0]));
         bytes.extend(end_block);
 
-        assert_eq!(extent_of(bytes), ExtentFound::Unestablished);
+        assert_eq!(extent_of(bytes), UNESTABLISHED_AFTER_THE_MARKER);
     }
 
     #[test]
@@ -278,10 +288,10 @@ mod tests {
         let mut main_header_failing_its_checksum = archive();
         main_header_failing_its_checksum[MARKER.len()] ^= 0x01;
 
-        assert_eq!(extent_of(end_alone), ExtentFound::Unestablished);
+        assert_eq!(extent_of(end_alone), UNESTABLISHED_AFTER_THE_MARKER);
         assert_eq!(
             extent_of(main_header_failing_its_checksum),
-            ExtentFound::Unestablished
+            UNESTABLISHED_AFTER_THE_MARKER
         );
     }
 

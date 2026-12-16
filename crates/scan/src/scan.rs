@@ -1,13 +1,13 @@
 use debar_formats::{
     AfterTheEntry, ByteStore, ChargedRoom, ContainerEntry, ContentBeingScanned, ContextOfTheObject,
     DecoderHistoryHeld, ExecutableFacts, ExtentFound, Fact, FormatModule, HeaderCheck, Limit,
-    ModuleContext, ModuleError, ModuleOutput, Object, Part, PartBytes, PartOutcome, PartRole,
-    PartSource, PictureFingerprint, ProducedBytesHeld, ProgramBounds, ProgramHost, ProgramLimit,
-    Reached, Regenerable, RunEnd, RunFailure, ScanTimeCharge, SignatureTrust, SignatureTrustMemory,
-    SolidBlocksKept, Stage, StoreError, TrustJudged, TrustJudgement, UnprovedExtraContent,
-    WhyNoFingerprint, executable_icons, fingerprint_picture, holds_an_mbr_partition_table,
-    program_executable_facts, recognised_picture, run_program_charged,
-    starts_with_an_arj_main_header,
+    ModuleContext, ModuleError, ModuleOutput, Object, ObjectWindow, Part, PartBytes, PartOutcome,
+    PartRole, PartSource, PictureFingerprint, ProducedBytesHeld, ProgramBounds, ProgramHost,
+    ProgramLimit, Reached, Regenerable, RunEnd, RunFailure, ScanTimeCharge, SignatureTrust,
+    SignatureTrustMemory, SolidBlocksKept, Stage, StoreError, TrustJudged, TrustJudgement,
+    UnprovedExtraContent, WhyNoFingerprint, executable_icons, fingerprint_picture,
+    holds_an_mbr_partition_table, program_executable_facts, recognised_picture,
+    run_program_charged, starts_with_an_arj_main_header,
 };
 use debar_image::{
     EngineAlert, EngineFeature, FoundBy, IconGroups, Image, ImageError, IndexedProgram, Indicator,
@@ -33,6 +33,7 @@ use debar_platform::input::{FileChange, InputError};
 
 use crate::archives_ending_the_object::{EndingArchiveSearch, admitting_only_archives_ending};
 use crate::byte_store::{KeptBytes, KeptBytesSettings, WhenMemoryIsFull};
+use crate::carried_bytes::{ArchivesSought, CarriedStretch, OwnBytesSearch, stretches_of};
 use crate::evidence::{Alert, Alerting};
 use crate::extra_work::ExtraWork;
 use crate::format_modules::FormatModules;
@@ -255,6 +256,7 @@ fn scan_stopped_by(
         signature_trust: TrustingRulesLoaded::NotYet,
         signature_trust_declined_in_this_run: false,
         examining_a_certificate_table: false,
+        last_part_scanned: None,
     };
     let ended = scan.scan_top_level();
     let ended = scan.ended_unless_the_scanned_file_changed(ended);
@@ -376,6 +378,14 @@ enum Child {
     Queued,
     FailedOnItsOwn,
     Aborted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct EmbeddedFind {
+    found_by: FoundBy,
+    found_kind: ObjectKind,
+    scanned_as: ObjectKind,
+    starts_at: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -555,6 +565,7 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     signature_trust: TrustingRulesLoaded,
     signature_trust_declined_in_this_run: bool,
     examining_a_certificate_table: bool,
+    last_part_scanned: Option<OwnBytesSearch>,
 }
 
 impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
@@ -805,7 +816,13 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn popped_after(&mut self, flow: Result<Flow, ScanFailure>) -> Result<Child, ScanFailure> {
-        let trusted = self.layers.pop().is_some_and(|popped| popped.trusted);
+        let popped = self.layers.pop();
+        let trusted = popped.as_ref().is_some_and(|popped| popped.trusted);
+        self.last_part_scanned = popped.and_then(|popped| {
+            (popped.arrival == Arrival::Part && popped.own_bytes_pass == OwnBytesPass::Finished)
+                .then_some(popped.own_bytes_search)
+                .flatten()
+        });
         Ok(match flow? {
             Flow::Abort => Child::Aborted,
             Flow::Continue if trusted => Child::Trusted,
@@ -1498,7 +1515,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             }
             bytes @ (PartBytes::HeldElsewhere { .. }
             | PartBytes::Regenerable(_)
-            | PartBytes::Kept(_)) => self.part_bytes(bytes).map(Some),
+            | PartBytes::Kept(_)
+            | PartBytes::KeptCopy { .. }) => self.part_bytes(bytes).map(Some),
         }
     }
 
@@ -1765,6 +1783,33 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn scan_part(&mut self, part: Part<'o>) -> Result<Child, ScanFailure> {
+        let carried = windows_a_child_carries(&part);
+        self.last_part_scanned = None;
+        let child = self.part_scanned(part)?;
+        if child == Child::Scanned
+            && let Some(searched) = self.last_part_scanned.take()
+        {
+            self.carried_by_a_part(&carried, searched);
+        }
+        Ok(child)
+    }
+
+    fn carried_by_a_part(&mut self, windows: &[ObjectWindow], searched: OwnBytesSearch) {
+        let stretches = stretches_of(windows, searched);
+        let count = u64::try_from(stretches.len()).unwrap_or(u64::MAX);
+        let bytes =
+            count.saturating_mul(u64::try_from(size_of::<CarriedStretch>()).unwrap_or(u64::MAX));
+        if bytes > self.room_made_for(bytes) {
+            return;
+        }
+        self.ledger.shared_work().charge(count);
+        let room = ChargedRoom::charged_to(self.held(), bytes);
+        self.current_mut()
+            .bytes_its_parts_carry
+            .add(stretches, room);
+    }
+
+    fn part_scanned(&mut self, part: Part<'o>) -> Result<Child, ScanFailure> {
         if let PartRole::Child {
             kind,
             found_by: FoundBy::DebarAlone,
@@ -1813,9 +1858,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         match bytes {
             PartBytes::Window { offset, length } => self.window_of_the_current(offset, length),
             PartBytes::Produced(produced) => Ok(Object::held(produced, self.ledger.shared_work())),
-            PartBytes::HeldElsewhere { .. } | PartBytes::Regenerable(_) | PartBytes::Kept(_) => {
-                self.part_bytes(bytes).map(|(object, _)| object)
-            }
+            PartBytes::HeldElsewhere { .. }
+            | PartBytes::Regenerable(_)
+            | PartBytes::Kept(_)
+            | PartBytes::KeptCopy { .. } => self.part_bytes(bytes).map(|(object, _)| object),
         }
     }
 
@@ -1865,7 +1911,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             PartBytes::Regenerable(producer) => {
                 Ok((Object::regenerable(producer, self.ledger.shared_work()), 0))
             }
-            PartBytes::Kept(kept) => Ok((Object::kept(kept, self.ledger.shared_work()), 0)),
+            PartBytes::Kept(kept) | PartBytes::KeptCopy { kept, .. } => {
+                Ok((Object::kept(kept, self.ledger.shared_work()), 0))
+            }
         }
     }
 
@@ -2493,6 +2541,16 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             return Ok(PassEnd::Aborted);
         };
         self.current_mut().own_bytes_pass = OwnBytesPass::Finished;
+        self.current_mut().own_bytes_search = Some(OwnBytesSearch {
+            searched_as: kind,
+            archives: match sought {
+                TypesSought::Every => Some(ArchivesSought::AtEveryOffset),
+                TypesSought::BeyondTheReferenceEndingTheObject => {
+                    Some(ArchivesSought::EndingTheObject { matched_as })
+                }
+                TypesSought::NotAny => None,
+            },
+        });
         if self.found_at_offsets(kind, sought, &types_found)? == Flow::Abort {
             return Ok(PassEnd::Aborted);
         }
@@ -2707,10 +2765,13 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                             checked_extent(from, length)
                         }
                     };
-                    let found_by = description.recognition.found_by;
-                    if self.embedded_find_scanned(found_by, sought, embedded.scanned_as, bytes)?
-                        == Child::Aborted
-                    {
+                    let find = EmbeddedFind {
+                        found_by: description.recognition.found_by,
+                        found_kind: found.kind,
+                        scanned_as: embedded.scanned_as,
+                        starts_at: found.offset.saturating_sub(before),
+                    };
+                    if self.embedded_find_scanned(find, sought, bytes)? == Child::Aborted {
                         return Ok(Flow::Abort);
                     }
                 }
@@ -2721,17 +2782,21 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
 
     fn embedded_find_scanned(
         &mut self,
-        found_by: FoundBy,
+        find: EmbeddedFind,
         sought: TypesSought,
-        kind: ObjectKind,
         bytes: Object<'o>,
     ) -> Result<Child, ScanFailure> {
         if self.nested_in_a_certificate_table() {
             return Ok(Child::Aborted);
         }
+        let EmbeddedFind {
+            found_by,
+            scanned_as: kind,
+            ..
+        } = find;
         let beyond_the_reference = found_by == FoundBy::DebarAlone;
         let Some(bytes) =
-            self.within_its_proved_extent(beyond_the_reference, sought, kind, bytes)?
+            self.within_its_proved_extent(beyond_the_reference, find, sought, bytes)?
         else {
             return Ok(Child::Scanned);
         };
@@ -2753,10 +2818,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     fn within_its_proved_extent(
         &mut self,
         beyond_the_reference: bool,
+        find: EmbeddedFind,
         sought: TypesSought,
-        kind: ObjectKind,
         from: Object<'o>,
     ) -> Result<Option<Object<'o>>, ScanFailure> {
+        let kind = find.scanned_as;
         if !beyond_the_reference {
             return Ok(Some(from));
         }
@@ -2769,7 +2835,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             .extent_found_beyond_the_reference(kind, &read_apart)
         {
             Ok(extent) => extent,
-            Err(ModuleError::Damaged { .. }) => ExtentFound::Unestablished,
+            Err(ModuleError::Damaged { .. }) => ExtentFound::Unestablished {
+                marker_ends_at: None,
+            },
             Err(ModuleError::Input(error)) => {
                 let limit = extra_content_left_out_by(ScanFailure::Input(error))?;
                 self.left_out_of_the_queue(limit, parent);
@@ -2783,6 +2851,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 return Err(ScanFailure::Store(fault));
             }
         };
+        if self.found_again_by_the_part_carrying_it(find, extent, from.length())? {
+            return Ok(None);
+        }
         if sought == TypesSought::BeyondTheReferenceEndingTheObject {
             if extent != ExtentFound::ToTheEnd {
                 return Ok(None);
@@ -2797,7 +2868,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let (unproved, named) = match extent {
             ExtentFound::ToTheEnd => return Ok(Some(from)),
             ExtentFound::EndsBefore { length } => (checked_extent(from, length), Limit::NotBuilt),
-            ExtentFound::Unestablished => (from, Limit::DamagedStructure),
+            ExtentFound::Unestablished { .. } => (from, Limit::DamagedStructure),
             ExtentFound::OpenedByNoOtherExtractor { starts_at } => {
                 let Some(archive) = from.onward_from(starts_at) else {
                     return Ok(None);
@@ -2811,6 +2882,51 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         Ok(match self.unproved_extra_content {
             UnprovedExtraContent::Scanned => Some(unproved),
             UnprovedExtraContent::LeftOut => None,
+        })
+    }
+
+    fn found_again_by_the_part_carrying_it(
+        &mut self,
+        find: EmbeddedFind,
+        extent: ExtentFound,
+        onward_length: u64,
+    ) -> Result<bool, ScanFailure> {
+        let (length, whole) = match extent {
+            ExtentFound::ToTheEnd => (onward_length, true),
+            ExtentFound::EndsBefore { length } => (length, true),
+            ExtentFound::Unestablished {
+                marker_ends_at: Some(marker_ends_at),
+            } => (marker_ends_at, false),
+            ExtentFound::Unestablished {
+                marker_ends_at: None,
+            }
+            | ExtentFound::OpenedByNoOtherExtractor { .. }
+            | ExtentFound::NoArchive => return Ok(false),
+        };
+        let Some(end) = find.starts_at.checked_add(length) else {
+            return Ok(false);
+        };
+        let Some(carrying) = self
+            .current_mut()
+            .bytes_its_parts_carry
+            .holding_whole(find.starts_at, end)
+        else {
+            return Ok(false);
+        };
+        if carrying.starts_the_part && carrying.start == find.starts_at {
+            return Ok(carrying.part.searched_as == find.scanned_as);
+        }
+        let found = self.description(find.found_kind)?;
+        Ok(match carrying.part.archives {
+            Some(ArchivesSought::AtEveryOffset) => found.acts_in(carrying.part.searched_as),
+            Some(ArchivesSought::EndingTheObject { matched_as }) => {
+                whole
+                    && carrying.ends_the_part
+                    && end == carrying.end
+                    && found.acts_in(carrying.part.searched_as)
+                    && found.acts_in(matched_as)
+            }
+            None => false,
         })
     }
 
@@ -4070,6 +4186,24 @@ enum IconsSettled {
     Event(LogicalEvent),
     NotAlike,
     Aborted,
+}
+
+fn windows_a_child_carries(part: &Part<'_>) -> Vec<ObjectWindow> {
+    match (part.role, &part.bytes) {
+        (PartRole::Child { .. }, PartBytes::Window { offset, length }) => vec![ObjectWindow {
+            offset: *offset,
+            length: *length,
+        }],
+        (PartRole::Child { .. }, PartBytes::KeptCopy { of, .. }) => of.clone(),
+        (
+            PartRole::Child { .. },
+            PartBytes::Produced(_)
+            | PartBytes::HeldElsewhere { .. }
+            | PartBytes::Regenerable(_)
+            | PartBytes::Kept(_),
+        )
+        | (PartRole::NormalisedChild | PartRole::View { .. }, _) => Vec::new(),
+    }
 }
 
 #[cfg(test)]

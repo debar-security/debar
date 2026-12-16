@@ -5019,6 +5019,7 @@ fn a_rar_archive_inside_another_file_is_scanned_from_its_marker() {
     a_rar5_archive_not_ending_its_carrier_is_scanned_only_unproved(&file);
     a_rar14_self_extractor_s_archive_is_scanned_only_unproved(&file);
     a_rar5_archive_appended_to_a_zip_is_scanned_only_unproved(&file);
+    a_rar5_archive_stored_in_a_file_of_its_carrier_is_scanned_once_as_that_file();
     let mut carrier = b"MZ\x90\x00\x03\x00\x00\x00\x04\x00".to_vec();
     carrier.extend((0u8..=255).cycle().take(600));
     carrier.extend(failing_its_crc(
@@ -5381,5 +5382,268 @@ fn no_other_rar5_marker_in_such_a_carrier_names_a_limit(
                 "{REQUIREMENT} {what} {setting} {native}"
             );
         }
+    }
+}
+
+const CONTAINERS_SEARCHED_FOR_TYPES: &str = "\
+0:0:377abcaf271c:7zip:CL_TYPE_ANY:CL_TYPE_7Z
+0:0:4d53434600000000:MS CAB:CL_TYPE_ANY:CL_TYPE_MSCAB
+0:0:3c68746d6c3e:HTML data:CL_TYPE_ANY:CL_TYPE_HTML
+1:32769:4344303031:ISO9660:CL_TYPE_ANY:CL_TYPE_ISO9660
+";
+const DISC_DESCRIPTOR_AT: usize = 32_768;
+const DISC_SECTOR: usize = 2_048;
+const RAR5_IN_A_RAR4_FILE_AT: usize = 4_096;
+const TAR_BLOCK: usize = 512;
+const LARGEST_OBJECT_LEFT_UNSCANNED: usize = 5;
+
+type Container = fn(&[(&str, &[u8])]) -> Vec<u8>;
+
+const SEVEN_ZIP_AND_CAB: [(&str, Container); 2] =
+    [("7z", stored_in_a_7z), ("cab", stored_in_a_cab)];
+
+fn stored_in_a_7z(members: &[(&str, &[u8])]) -> Vec<u8> {
+    stored_in_a_7z_before(members, &[])
+}
+
+fn stored_in_a_7z_before(members: &[(&str, &[u8])], unlisted: &[u8]) -> Vec<u8> {
+    use acceptance::seven_zip_archive::{
+        Archive as SevenZip, Entry as SevenZipEntry, Folder as SevenZipFolder, Method,
+        seven_zip_archive,
+    };
+    let entries = members
+        .iter()
+        .map(|(name, contents)| SevenZipEntry::file(name, contents, 0))
+        .collect();
+    let mut archive = SevenZip::new(&[SevenZipFolder::of(Method::Copy)], entries);
+    if !unlisted.is_empty() {
+        archive = archive.with_unlisted_bytes_after(0, unlisted);
+    }
+    seven_zip_archive(&archive).unwrap().bytes
+}
+
+fn stored_in_a_cab(members: &[(&str, &[u8])]) -> Vec<u8> {
+    use acceptance::cabinet::{Compression, File, Folder, cabinet};
+    let files = members
+        .iter()
+        .map(|(name, contents)| File::new(name, contents))
+        .collect();
+    cabinet(&[Folder::of(Compression::Stored, files)]).unwrap()
+}
+
+fn stored_in_a_tar_without_its_end(members: &[(&str, &[u8])]) -> Vec<u8> {
+    members
+        .iter()
+        .flat_map(|(name, contents)| TarEntry::file(name, contents).record())
+        .collect()
+}
+
+fn rar5_of_whole_tar_blocks(file: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    (0..2 * TAR_BLOCK)
+        .map(|padding| {
+            let mut padded = file.to_vec();
+            padded.resize(file.len() + padding, b'.');
+            let archive = rar_archive(Format::Rar5, &[Entry::file("inside.txt", &padded)]);
+            (archive, padded)
+        })
+        .find(|(archive, _)| archive.len() % TAR_BLOCK == 0)
+        .unwrap()
+}
+
+fn rar4_file_retyped_as_a_disc_holding(rar5: &[u8]) -> Vec<u8> {
+    let mut file = rar_archive(
+        Format::Rar4,
+        &[Entry::file(
+            "first.txt",
+            &text_holding(b"", "a rar 4 file", 2),
+        )],
+    );
+    file.resize(RAR5_IN_A_RAR4_FILE_AT, 0);
+    file.extend_from_slice(rar5);
+    file.resize(DISC_DESCRIPTOR_AT, 0);
+    for descriptor in [1u8, 0xff] {
+        let mut sector = vec![descriptor];
+        sector.extend_from_slice(b"CD001\x01");
+        sector.resize(DISC_SECTOR, 0);
+        file.extend(sector);
+    }
+    file
+}
+
+fn files_scanned(found: &[Value], file: &[u8]) -> usize {
+    found
+        .iter()
+        .filter(|object| object["sha256"] == sha256(file).as_str())
+        .count()
+}
+
+fn limits_named(native: &Value) -> Vec<String> {
+    native["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|finding| finding["limit"].as_str().map(str::to_owned))
+        .collect()
+}
+
+fn a_rar5_archive_stored_in_a_file_of_its_carrier_is_scanned_once_as_that_file() {
+    const REQUIREMENT: &str = "A RAR Archive Inside Another File Is Scanned From Its Marker";
+    let file_types = [FILE_TYPES, CONTAINERS_SEARCHED_FOR_TYPES, CARRIER_TYPES].concat();
+    let (directory, compiled) =
+        databases_holding("rar5-stored-in-a-file", "", &[("types.ftm", &file_types)]);
+    let small = text_holding(b"INNERBODYTEXT", "a file of a stored rar 5 member", 5);
+    let large = text_holding(b"INNERBODYTEXT", "a file over one cab data block", 1200);
+    let other = text_holding(b"", "another member", 4);
+    let mut carriers: Vec<(String, Vec<u8>, Vec<u8>)> = Vec::new();
+    for (container, build) in SEVEN_ZIP_AND_CAB {
+        for (size, file) in [("small", &small), ("large", &large)] {
+            let rar5 = rar_archive(Format::Rar5, &[Entry::file("inside.txt", file)]);
+            for (place, members) in [
+                ("alone", vec![("member.rar", rar5.as_slice())]),
+                (
+                    "first",
+                    vec![("member.rar", rar5.as_slice()), ("other.txt", &other)],
+                ),
+                (
+                    "last",
+                    vec![("other.txt", other.as_slice()), ("member.rar", &rar5)],
+                ),
+            ] {
+                carriers.push((
+                    format!("{container} {size} {place}"),
+                    build(&members),
+                    file.clone(),
+                ));
+            }
+        }
+    }
+    let (rar5, padded) = rar5_of_whole_tar_blocks(&small);
+    let tar = stored_in_a_tar_without_its_end(&[("other.txt", &other), ("member.rar", &rar5)]);
+    assert!(tar.ends_with(&rar5), "{REQUIREMENT}");
+    carriers.push(("tar ended by its member".to_owned(), tar, padded));
+
+    for (what, carrier, file) in &carriers {
+        for options in [&[][..], &["--unproved-extra-content"]] {
+            let found = objects(&directory, &compiled.image, carrier, options);
+            assert!(
+                found.iter().all(|object| limits(object).is_empty()),
+                "{REQUIREMENT} {what} {options:?} {found:?}"
+            );
+            assert_eq!(
+                files_scanned(&found, file),
+                1,
+                "{REQUIREMENT} {what} {options:?} {found:?}"
+            );
+            assert!(
+                every_detection(&found).contains(&"Test.Inner.UNOFFICIAL".to_owned()),
+                "{REQUIREMENT} {what} {options:?}"
+            );
+        }
+        let native = debar_scan(&directory, &compiled.image, carrier, &[]);
+        assert_ne!(
+            native["verdict"], "incomplete",
+            "{REQUIREMENT} {what} {native}"
+        );
+        assert!(
+            limits_named(&native).is_empty(),
+            "{REQUIREMENT} {what} {native}"
+        );
+    }
+    let held_nowhere = debar_scan(
+        &directory,
+        &compiled.image,
+        &carriers[0].1,
+        &["--memory.produced-bytes=0B"],
+    );
+    assert!(
+        limits_named(&held_nowhere).contains(&"not-built".to_owned()),
+        "{REQUIREMENT} {} {held_nowhere}",
+        carriers[0].0
+    );
+    a_rar5_archive_outside_the_files_of_a_7z_or_cab_is_still_found(
+        &directory,
+        &compiled.image,
+        &small,
+    );
+}
+
+fn a_rar5_archive_outside_the_files_of_a_7z_or_cab_is_still_found(
+    directory: &Path,
+    image: &Path,
+    file: &[u8],
+) {
+    const REQUIREMENT: &str = "A RAR Archive Inside Another File Is Scanned From Its Marker";
+    let rar5 = rar_archive(Format::Rar5, &[Entry::file("inside.txt", file)]);
+    let other = text_holding(b"", "another member", 4);
+    let after = b"bytes of the carrier after its archive";
+    let mut named = Vec::new();
+    for (container, build) in SEVEN_ZIP_AND_CAB {
+        let carrier = build(&[("other.txt", other.as_slice())]);
+        named.push((
+            format!("{container} followed by an appended archive"),
+            [carrier.as_slice(), &rar5, after].concat(),
+        ));
+        let ended = [carrier.as_slice(), &rar5].concat();
+        let found = objects(directory, image, &ended, &[]);
+        assert!(
+            limits(&found[0]).is_empty(),
+            "{REQUIREMENT} {container} ended"
+        );
+        assert_eq!(
+            files_scanned(&found, file),
+            1,
+            "{REQUIREMENT} {container} ended"
+        );
+    }
+    let split_in_its_marker = 6;
+    let tail = text_holding(b"", "a file after the archive", 2);
+    for (container, build) in SEVEN_ZIP_AND_CAB {
+        let first = [other.as_slice(), &rar5[..split_in_its_marker]].concat();
+        named.push((
+            format!("{container} with the archive across two files"),
+            build(&[
+                ("first.bin", first.as_slice()),
+                ("second.bin", &rar5[split_in_its_marker..]),
+                ("third.txt", &tail),
+            ]),
+        ));
+    }
+    named.push((
+        "7z with the archive starting in a file too small to scan".to_owned(),
+        stored_in_a_7z(&[
+            ("tiny.bin", &rar5[..LARGEST_OBJECT_LEFT_UNSCANNED]),
+            ("rest.bin", &rar5[LARGEST_OBJECT_LEFT_UNSCANNED..]),
+        ]),
+    ));
+    let page = [b"<html><body>".as_slice(), &rar5, b"</body></html>"].concat();
+    named.push((
+        "7z with the archive inside a stored page".to_owned(),
+        stored_in_a_7z(&[("page.html", page.as_slice())]),
+    ));
+    let retyped = rar4_file_retyped_as_a_disc_holding(&rar5);
+    for (container, build) in SEVEN_ZIP_AND_CAB {
+        named.push((
+            format!("{container} with the archive in a file retyped after its search"),
+            build(&[("retyped.bin", retyped.as_slice())]),
+        ));
+    }
+    named.push((
+        "7z with the archive in bytes no file covers".to_owned(),
+        stored_in_a_7z_before(
+            &[("other.txt", other.as_slice())],
+            &[rar5.as_slice(), after].concat(),
+        ),
+    ));
+    for (what, carrier) in named {
+        let native = debar_scan(directory, image, &carrier, &[]);
+        assert_eq!(
+            limits_named(&native),
+            ["not-built"],
+            "{REQUIREMENT} {what} {native}"
+        );
+        let found = objects(directory, image, &carrier, &[]);
+        assert_eq!(files_scanned(&found, file), 0, "{REQUIREMENT} {what}");
+        let unproved = objects(directory, image, &carrier, &["--unproved-extra-content"]);
+        assert_eq!(files_scanned(&unproved, file), 1, "{REQUIREMENT} {what}");
     }
 }
