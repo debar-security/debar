@@ -56,6 +56,12 @@ const LISTING_CERTIFICATES_BESIDE_A_SWITCHED_OFF_MODULE: &[&dyn FormatModule] = 
     &LEAVING_THE_TABLE_PARTLY_UNOPENED,
 ];
 
+const LISTING_CERTIFICATES_BESIDE_A_MODULE_NOTING_ITS_SWITCH: &[&dyn FormatModule] = &[
+    &SIGNED_TEST_CONTAINER_MODULE,
+    &TEST_CONTAINER_MODULE,
+    &NOTING_THE_TABLE_LEFT_UNOPENED_BY_ITS_SWITCH,
+];
+
 const LISTING_CERTIFICATES_BESIDE_AN_EXECUTABLE_MODULE: &[&dyn FormatModule] = &[
     &SIGNED_TEST_CONTAINER_MODULE,
     &TEST_CONTAINER_MODULE,
@@ -239,6 +245,71 @@ fn the_table_left_partly_unopened(object: &Object<'_>) -> Result<Option<Unsuppor
     let mut bytes = vec![0u8; TABLE_LEFT_PARTLY_UNOPENED.len()];
     object.read_at(0, &mut bytes)?;
     Ok((bytes == TABLE_LEFT_PARTLY_UNOPENED).then_some(Unsupported::UpxPackedImage))
+}
+
+struct NotingTheTableLeftUnopenedByItsSwitch;
+
+static NOTING_THE_TABLE_LEFT_UNOPENED_BY_ITS_SWITCH: NotingTheTableLeftUnopenedByItsSwitch =
+    NotingTheTableLeftUnopenedByItsSwitch;
+
+impl FormatModule for NotingTheTableLeftUnopenedByItsSwitch {
+    fn kinds(&self) -> &[ObjectKind] {
+        &[ObjectKind::BinaryData]
+    }
+
+    fn stage(&self) -> Stage {
+        Stage::BeforeOwnBytes
+    }
+
+    fn open<'o>(
+        &self,
+        object: Object<'o>,
+        _context: &mut ModuleContext,
+    ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
+        let noted = the_table_left_partly_unopened(&object).map_err(ModuleError::Input)?;
+        Ok(Box::new(SwitchedOffNote(noted)))
+    }
+}
+
+struct SwitchedOffNote(Option<Unsupported>);
+
+impl<'o> PartSource<'o> for SwitchedOffNote {
+    fn next(
+        &mut self,
+        _context: &mut ModuleContext,
+    ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
+        Ok(self.0.take().map(ModuleOutput::SwitchedOff))
+    }
+}
+
+fn a_switch_noted_while_running_reports_as_a_switched_off_module(
+    requirement: &str,
+    partly_unopened: &[u8],
+    records: NotScannedRecords,
+) {
+    for certificate_trust in [CertificateTrust::ByTrustingRules, CertificateTrust::Never] {
+        let (noted_while_running, left_by_the_switch) = (
+            scanned_recording(
+                partly_unopened,
+                LISTING_CERTIFICATES_BESIDE_A_MODULE_NOTING_ITS_SWITCH,
+                certificate_trust,
+                None,
+                records,
+            ),
+            scanned_recording(
+                partly_unopened,
+                LISTING_CERTIFICATES_BESIDE_A_SWITCHED_OFF_MODULE,
+                certificate_trust,
+                None,
+                records,
+            ),
+        );
+        assert_eq!(
+            format!("{noted_while_running:?}"),
+            format!("{left_by_the_switch:?}"),
+            "{requirement}: a running module noting what its switch leaves unopened reports as a switched-off module does, not-scanned records {records:?}, {certificate_trust:?}"
+        );
+    }
 }
 
 struct Held<'b>(&'b [u8]);
@@ -902,6 +973,11 @@ fn a_signature_is_trusted_only_when_the_executables_certificate_table_was_read_w
             reported_names(&trusting),
             not_trusting.verdict,
             reported_names(&not_trusting)
+        );
+        a_switch_noted_while_running_reports_as_a_switched_off_module(
+            REQUIREMENT,
+            &partly_unopened,
+            records,
         );
     }
     untrusted_alike_whether_records_are_kept_or_dropped(

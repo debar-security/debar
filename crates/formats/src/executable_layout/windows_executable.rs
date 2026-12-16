@@ -50,6 +50,7 @@ const PE32_PLUS: OptionalHeaderShape = OptionalHeaderShape {
 
 struct Headers {
     is_wide: bool,
+    optional_header_bytes: u64,
     image_base: u32,
     entry_point_address: u32,
     section_alignment: u32,
@@ -212,6 +213,7 @@ pub fn hashed_sections(object: &dyn ObjectBytes) -> Result<HashedSections, Input
 }
 
 pub struct PackingLayout {
+    pub optional_header_bytes: u64,
     pub image_base: u32,
     pub entry_point_address: u32,
     pub entry_point: u32,
@@ -224,6 +226,8 @@ pub struct PackingSection {
     pub virtual_size: u32,
     pub start: u32,
     pub length: u32,
+    pub declared_start: u32,
+    pub declared_length: u32,
 }
 
 pub fn narrow_packing_layout(
@@ -236,6 +240,7 @@ pub fn narrow_packing_layout(
         return Ok(None);
     }
     Ok(Some(PackingLayout {
+        optional_header_bytes: parsed.headers.optional_header_bytes,
         image_base: parsed.headers.image_base,
         entry_point_address: parsed.headers.entry_point_address,
         entry_point: parsed.entry_point,
@@ -247,6 +252,8 @@ pub fn narrow_packing_layout(
                 virtual_size: section.virtual_size,
                 start: section.start,
                 length: section.length,
+                declared_start: section.declared.raw_pointer,
+                declared_length: section.declared.raw_bytes,
             })
             .collect(),
     }))
@@ -390,6 +397,7 @@ fn headers(object: &dyn ObjectBytes) -> Result<Option<Headers>, InputError> {
     };
     Ok(Some(Headers {
         is_wide: optional_magic == PE32_PLUS_MAGIC,
+        optional_header_bytes,
         image_base: optional.image_base,
         entry_point_address: optional.entry_point_address,
         section_alignment: optional.section_alignment,

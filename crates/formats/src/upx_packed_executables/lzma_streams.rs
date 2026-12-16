@@ -1,6 +1,6 @@
 use crate::lzma_decoder::{LzmaDecoder, LzmaProperties, LzmaStop};
+use crate::packed_executables::working_image::WorkingImage;
 use crate::upx_packed_executables::image_fields::u32_at;
-use crate::upx_packed_executables::working_image::WorkingImage;
 
 pub const LZMA_IMPORT_POINTER_PLACES: [u32; 2] = [0xb16, 0xb1e];
 

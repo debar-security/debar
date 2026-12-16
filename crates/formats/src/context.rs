@@ -7,7 +7,7 @@ use debar_platform::input::ObjectBytes;
 
 use crate::byte_store::{ByteStore, Production, StoreError};
 use crate::decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
-use crate::decoder_history::{DecoderHistory, DecoderHistoryHeld, DecoderMemory};
+use crate::decoder_history::{DecoderHistory, DecoderHistoryHeld, DecoderMemory, HistoryCharged};
 use crate::held_bytes::{
     ChargedRoom, HeldBytes, HeldPieces, Pieces, ProducedBytesHeld, SignatureTrustMemory,
 };
@@ -52,6 +52,58 @@ pub struct ModuleContext<'s> {
     unproved_extra_content: UnprovedExtraContent,
     content_being_scanned: ContentBeingScanned,
     type_magic: Option<TypeMagic<'s>>,
+    unpackers_switched_on: UnpackersSwitchedOn,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unpacker {
+    Upx,
+    Upack,
+    Fsg,
+    Mew,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnpackersSwitchedOn {
+    switched_on: u8,
+}
+
+impl UnpackersSwitchedOn {
+    pub const EVERY_ONE: Self = Self {
+        switched_on: Self::flag(Unpacker::Upx)
+            | Self::flag(Unpacker::Upack)
+            | Self::flag(Unpacker::Fsg)
+            | Self::flag(Unpacker::Mew),
+    };
+
+    #[must_use]
+    pub const fn with(mut self, unpacker: Unpacker, on: bool) -> Self {
+        if on {
+            self.switched_on |= Self::flag(unpacker);
+        } else {
+            self.switched_on &= !Self::flag(unpacker);
+        }
+        self
+    }
+
+    #[must_use]
+    pub const fn any_is_on(self) -> bool {
+        self.switched_on != 0
+    }
+
+    #[must_use]
+    pub const fn is_on(self, unpacker: Unpacker) -> bool {
+        self.switched_on & Self::flag(unpacker) != 0
+    }
+
+    const fn flag(unpacker: Unpacker) -> u8 {
+        match unpacker {
+            Unpacker::Upx => 1,
+            Unpacker::Upack => 2,
+            Unpacker::Fsg => 4,
+            Unpacker::Mew => 8,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -165,7 +217,19 @@ impl<'s> ModuleContext<'s> {
             unproved_extra_content: UnprovedExtraContent::LeftOut,
             content_being_scanned: ContentBeingScanned::Required,
             type_magic: None,
+            unpackers_switched_on: UnpackersSwitchedOn::EVERY_ONE,
         }
+    }
+
+    #[must_use]
+    pub const fn unpacking_with(mut self, switched_on: UnpackersSwitchedOn) -> Self {
+        self.unpackers_switched_on = switched_on;
+        self
+    }
+
+    #[must_use]
+    pub const fn unpackers_switched_on(&self) -> UnpackersSwitchedOn {
+        self.unpackers_switched_on
     }
 
     #[must_use]
@@ -478,6 +542,10 @@ impl<'s> ModuleContext<'s> {
 
     pub(crate) fn history(&self, length: usize) -> Result<DecoderHistory, Limit> {
         self.decoder_memory().history(length)
+    }
+
+    pub(crate) fn decoder_memory_charged(&self, bytes: u64) -> Result<HistoryCharged, Limit> {
+        self.decoder_memory().charged(bytes)
     }
 
     pub(crate) fn decoder_memory(&self) -> DecoderMemory {

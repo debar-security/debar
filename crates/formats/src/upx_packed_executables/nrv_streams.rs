@@ -1,5 +1,5 @@
+use crate::packed_executables::working_image::WorkingImage;
 use crate::upx_packed_executables::image_fields::{u32_at, within};
-use crate::upx_packed_executables::working_image::WorkingImage;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NrvStream {
