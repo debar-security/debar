@@ -1780,6 +1780,82 @@ fn hooked_mv(machine: &Machine) -> PathBuf {
     hooked
 }
 
+fn cp_that_saves_a_crash_input_into_a_parked_worktree(machine: &Machine) -> PathBuf {
+    let real_cp = real_program("cp");
+    let hooked = machine.root.join("hooked-cp");
+    write(
+        &hooked.join("cp"),
+        &format!(
+            "#!/bin/sh\n'{real_cp}' \"$@\" || exit $?\nfor parked in '{}'/debar-worktrees/*.finish-work.*/worktree; do mkdir -p \"$parked/fuzz/artifacts/target\" && echo late > \"$parked/fuzz/artifacts/target/late-crash\"; done\n",
+            machine.root.display()
+        ),
+    );
+    make_executable(&hooked.join("cp"));
+    hooked
+}
+
+#[test]
+fn a_crash_input_saved_after_a_worktree_is_checked_keeps_the_worktree() {
+    let machine = Machine::new("fuzz-artifacts-late-worktree");
+    let worktree = fuzzing_worktree(&machine, "feature/fuzzed", "fuzzed");
+    write(&worktree.join("fuzz/corpus/target/seed"), "found\n");
+    let hooked = cp_that_saves_a_crash_input_into_a_parked_worktree(&machine);
+
+    let output = machine.finish_work_with_first_on_path(&worktree, &[], Some(&hooked));
+
+    assert_refused(&output, "fuzz/artifacts/target/late-crash appeared");
+    assert!(
+        worktree.join("fuzz/artifacts/target/late-crash").exists(),
+        "{}",
+        report(&output)
+    );
+    assert!(!worktree_record(&machine, "fuzzed").join("locked").exists());
+    assert!(machine.has_local_branch("feature/fuzzed"));
+}
+
+#[test]
+fn a_crash_input_saved_after_a_leftover_is_moved_aside_puts_the_leftover_back() {
+    let machine = Machine::new("fuzz-artifacts-late-leftover");
+    let fuzzed = fuzzing_worktree(&machine, "feature/fuzzed", "fuzzed");
+    assert_finished(&machine.finish_work(&fuzzed, &[]));
+    let leftover_folder = leftover(&machine, "leftover");
+    fs::create_dir_all(leftover_folder.join("fuzz/artifacts/target"))
+        .unwrap_or_else(|error| panic!("{error}"));
+    let hooked = hooked_mv(&machine);
+    write(
+        &machine.root.join("fake/mv-hook"),
+        "echo late > \"$2/fuzz/artifacts/target/late-crash\"\n",
+    );
+
+    let output =
+        machine.finish_work_with_first_on_path(&machine.main_checkout, &["--sweep"], Some(&hooked));
+
+    assert_finished(&output);
+    assert!(
+        report(&output).contains("fuzz/artifacts/target/late-crash appeared"),
+        "{}",
+        report(&output)
+    );
+    assert!(
+        leftover_folder
+            .join("fuzz/artifacts/target/late-crash")
+            .exists(),
+        "{}",
+        report(&output)
+    );
+    let parked_beside: Vec<_> = fs::read_dir(machine.root.join("debar-worktrees"))
+        .unwrap_or_else(|error| panic!("{error}"))
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .contains(".finish-work.")
+        })
+        .collect();
+    assert!(parked_beside.is_empty(), "{}", report(&output));
+}
+
 fn worktree_record(machine: &Machine, name: &str) -> PathBuf {
     PathBuf::from(machine.common_directory())
         .join("worktrees")
