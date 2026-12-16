@@ -6540,6 +6540,28 @@ enum Generated {
     Ole2(Vec<(Ole2Stream, Generated)>),
 }
 
+impl Generated {
+    fn holds_a_gzip_declaring_one_byte(&self) -> bool {
+        match self {
+            Self::GzipDeclaringOneByte(_) => true,
+            Self::Text(_) | Self::Data(_) | Self::VbaProject(_) => false,
+            Self::Gzip(inner) | Self::Xz(inner) | Self::Bzip2(inner) => {
+                inner.holds_a_gzip_declaring_one_byte()
+            }
+            Self::Zip(members)
+            | Self::SevenZip(members)
+            | Self::Cabinet(_, members)
+            | Self::Rar5(members) => members.iter().any(Self::holds_a_gzip_declaring_one_byte),
+            Self::Mail(parts) => parts
+                .iter()
+                .any(|(_, part)| part.holds_a_gzip_declaring_one_byte()),
+            Self::Ole2(streams) => streams
+                .iter()
+                .any(|(_, stream)| stream.holds_a_gzip_declaring_one_byte()),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 enum TransferEncoding {
     Base64,
@@ -8363,12 +8385,19 @@ fn generated_files_are_read_back_to_the_bytes_they_were_built_from() {
         let mut reached = ObjectsReached::reading_content();
         let report = scan(&image, &bytes.as_slice(), &settings, &mut reached);
         the_scan_ended_without_failing(KEPT_BOUND_REQUIREMENT, &report, &generated);
+        let damage_is_intended = generated.holds_a_gzip_declaring_one_byte();
         assert!(
             report
                 .limits
                 .iter()
-                .all(|event| event.limit == Limit::DamagedStructure),
+                .all(|event| damage_is_intended && event.limit == Limit::DamagedStructure),
             "{KEPT_BOUND_REQUIREMENT}: a limit was reached by a {format:?} of default size: {:?} for {generated:?}",
+            report.limits
+        );
+        assert_eq!(
+            limit_named(&report, Limit::DamagedStructure),
+            damage_is_intended,
+            "{KEPT_BOUND_REQUIREMENT}: damage was reported exactly where it was built in, for {generated:?}: {:?}",
             report.limits
         );
         let root = reached.root().unwrap();
