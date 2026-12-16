@@ -762,7 +762,7 @@ pub fn settings_table() -> [Setting; 81] {
             kind: Kind::Size {
                 default: Amount::Bounded(DEFAULT_MOST_REGENERATED_READING_MEMORY),
             },
-            does: "The most memory one scan holds at once to read content that is decoded again each time it is read instead of being kept, such as an OLE2 stream or a RAR archive's comment text, across every such object open at once, nested ones included: each holds the most its reading can keep from when it is made until it is let go, or until its scan ends when it is handed to the scan, the length of a comment's text or a bit for each sector of an OLE2 document; content whose reading does not fit is not scanned, the limit is named and the scan is not wholly scanned",
+            does: "The most memory one scan holds at once to read content that is decoded again each time it is read instead of being kept, such as an OLE2 stream, across every such object open at once, nested ones included: each holds the most its reading can keep from when it is made until it is let go, or until its scan ends when it is handed to the scan, a bit for each sector of an OLE2 document; content whose reading does not fit is not scanned, the limit is named and the scan is not wholly scanned",
             bound: Bound::Ceiling {
                 bounds: "the memory one scan holds to read content decoded again instead of kept",
                 sizing: "peak memory per scan grows by up to this amount, beside `memory.produced-bytes`",

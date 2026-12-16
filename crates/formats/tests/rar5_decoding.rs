@@ -97,10 +97,26 @@ fn context<'h>(
     history: &'h DecoderHistoryHeld,
     largest_decoder_history: u64,
 ) -> ModuleContext<'h> {
+    context_holding(
+        held,
+        history,
+        largest_decoder_history,
+        u64::MAX,
+        WorkMeter::unlimited(),
+    )
+}
+
+fn context_holding<'h>(
+    held: &'h ProducedBytesHeld,
+    history: &'h DecoderHistoryHeld,
+    largest_decoder_history: u64,
+    room_to_produce: u64,
+    work: WorkMeter,
+) -> ModuleContext<'h> {
     ModuleContext::new(
         ContextOfTheObject {
             room: UNBOUNDED,
-            room_to_produce: u64::MAX,
+            room_to_produce,
             most_files: None,
             deepest_level: 16,
             most_decoded_script_bytes: None,
@@ -117,7 +133,7 @@ fn context<'h>(
             text_normalised_in_pieces_of: None,
         },
         None,
-        WorkMeter::unlimited(),
+        work,
         held,
         history,
         &debar_formats::BoundedMemory::default(),
@@ -598,6 +614,80 @@ fn walked_with_work(archive: Vec<u8>, work: &WorkMeter) -> Result<(), ModuleErro
             return Ok(());
         }
     }
+}
+
+struct ReadTwice {
+    parts: Vec<Vec<u8>>,
+    work_spent: u64,
+}
+
+fn walked_reading_each_part_twice_holding(archive: Vec<u8>, room_to_produce: u64) -> ReadTwice {
+    let held = ProducedBytesHeld::default();
+    let history = DecoderHistoryHeld::default();
+    let work = WorkMeter::unlimited();
+    let holding = || {
+        context_holding(
+            &held,
+            &history,
+            DEFAULT_DECODER_HISTORY,
+            room_to_produce,
+            work.clone(),
+        )
+    };
+    let archive = Object::held(archive, work.clone());
+    let mut entries = RAR_ARCHIVES.open(archive.clone(), &mut holding()).unwrap();
+    let mut parts = Vec::new();
+    while let Some(output) = entries.next(&mut holding()).unwrap() {
+        let ModuleOutput::Part(part) = output else {
+            continue;
+        };
+        let read_twice = |part: &dyn ObjectBytes| {
+            let mut all = vec![0u8; usize::try_from(part.length()).unwrap()];
+            part.read_at(0, &mut all).unwrap();
+            part.read_at(0, &mut all).unwrap();
+            all
+        };
+        let bytes = match part.bytes {
+            PartBytes::Kept(kept) => read_twice(&Object::kept(kept, work.clone())),
+            PartBytes::Window { offset, length } => {
+                read_twice(&archive.window(offset, length).unwrap())
+            }
+            _ => panic!("a RAR part is kept or a window"),
+        };
+        parts.push(bytes);
+    }
+    ReadTwice {
+        parts,
+        work_spent: work.spent(),
+    }
+}
+
+#[test]
+fn a_stored_comment_costs_the_same_work_to_read_however_many_produced_bytes_are_held() {
+    let mapped_characters = 10_000;
+    let mut comment = "\u{e0e9}".repeat(mapped_characters);
+    comment.push('\u{fffe}');
+    let archive = Archive::new(
+        Format::Rar5,
+        &[Entry::file("f.txt", FILE_AFTER_THE_COMMENT)],
+    )
+    .with_comment(comment.as_bytes())
+    .bytes();
+    let mut comment_object = vec![0xe9; mapped_characters];
+    comment_object.push(0);
+
+    let unbounded = walked_reading_each_part_twice_holding(archive.clone(), u64::MAX);
+    let none_held = walked_reading_each_part_twice_holding(archive, 0);
+
+    assert_eq!(
+        unbounded.parts,
+        [comment_object, FILE_AFTER_THE_COMMENT.to_vec()]
+    );
+    assert_eq!(none_held.parts, unbounded.parts);
+    assert_eq!(
+        none_held.work_spent, unbounded.work_spent,
+        "work spent holding no produced bytes and holding them without bound"
+    );
 }
 
 #[test]
