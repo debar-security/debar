@@ -7,12 +7,13 @@ use debar_formats::{
 use debar_image::{
     Argument, ArgumentRange, Arithmetic, BuildError, ByteSet, CERTIFICATE_KEY_IDENTIFIER_LENGTH,
     Category, CertificateRule, CertificateTrust, Comparison, ContentSubsignature, EmbeddedObject,
-    EngineAlert, EngineFeature, Expression, FoundAtAnOffset, FoundBy, GlobalSpan, HostCall, Hosts,
-    ImageBuilder, Indicator, KindDescription, LogicalConditions, LogicalOutcome, LogicalSignature,
-    MagicTable, MaskedByte, NameClasses, ObjectKind, Operand, OwnBytes, Pattern, PatternElement,
-    PatternOutcome, PatternSignature, Placement, PointerNumbering, ProgramBody, ProgramFunction,
-    ProgramGlobals, ProgramInstruction, ProgramKind, ProgramRules, RecognitionRank, SectionRecord,
-    SignatureGroup, SignatureProgram, Subsignature, TypeFinding, TypingRules, Width,
+    EngineAlert, EngineFeature, Expression, FoundAtAnOffset, FoundBy, GlobalSpan, HeldStarts,
+    HostCall, Hosts, ImageBuilder, Indicator, KindDescription, LogicalConditions, LogicalOutcome,
+    LogicalSignature, MagicTable, MaskedByte, NameClasses, ObjectKind, OffsetsRecorded, Operand,
+    OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
+    PointerNumbering, ProgramBody, ProgramFunction, ProgramGlobals, ProgramInstruction,
+    ProgramKind, ProgramRules, RecognitionRank, SectionRecord, SignatureGroup, SignatureProgram,
+    Subsignature, TypeFinding, TypingRules, Width,
 };
 use debar_matching::{ByteWork, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
@@ -1326,7 +1327,8 @@ pub fn describe_a_test_container_found_by_debar_alone(
                 object: EmbeddedObject {
                     scanned_as: TEST_CONTAINER,
                     starts_before_the_match: 0,
-                    recorded_up_to_the_file_count: false,
+                    recorded: OffsetsRecorded::UpToTheTypingRulesCount,
+                    held_starts: HeldStarts::CompletingStartFirst,
                 },
                 hosts: Hosts::Any,
             }),
@@ -1388,7 +1390,8 @@ pub fn test_container_image_builder() -> Result<ImageBuilder, BuildError> {
             object: EmbeddedObject {
                 scanned_as: TEST_CONTAINER,
                 starts_before_the_match: 0,
-                recorded_up_to_the_file_count: false,
+                recorded: OffsetsRecorded::UpToTheTypingRulesCount,
+                held_starts: HeldStarts::CompletingStartFirst,
             },
             hosts: Hosts::NotIn(vec![TEST_CONTAINER]),
         }),

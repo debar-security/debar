@@ -7,10 +7,10 @@ use std::sync::OnceLock;
 use cap::Cap;
 use debar_fuzz::seen_alike_however_many_produced_bytes_are_held;
 use debar_image::{
-    ByteSet, Category, EmbeddedObject, FoundAtAnOffset, Hosts, Image, ImageBuilder, Indicator,
-    KindDescription, MagicTable, MaskedByte, ObjectKind, OwnBytes, Pattern, PatternElement,
-    PatternOutcome, PatternSignature, Placement, RecognitionRank, SignatureGroup, TypeFinding,
-    TypingRules,
+    ByteSet, Category, EmbeddedObject, FoundAtAnOffset, HeldStarts, Hosts, Image, ImageBuilder,
+    Indicator, KindDescription, MagicTable, MaskedByte, ObjectKind, OffsetsRecorded, OwnBytes,
+    Pattern, PatternElement, PatternOutcome, PatternSignature, Placement, RecognitionRank,
+    SignatureGroup, TypeFinding, TypingRules,
 };
 use debar_scan::{
     DeepestLevel, Facts, FinishedObject, FormatModules, Limits, Matching, ObjectObserver,
@@ -96,7 +96,8 @@ fn compiled_image() -> &'static [u8] {
                 object: EmbeddedObject {
                     scanned_as: ObjectKind::Zip,
                     starts_before_the_match: 0,
-                    recorded_up_to_the_file_count: true,
+                    recorded: OffsetsRecorded::UpToTheFileCount,
+                    held_starts: HeldStarts::CompletingStartFirst,
                 },
                 hosts: Hosts::NotIn(vec![ObjectKind::Zip]),
             }),

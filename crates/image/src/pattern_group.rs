@@ -1347,6 +1347,14 @@ impl<'m> PatternGroup<'m> {
         self.signatures.len()
     }
 
+    pub fn signature_finds_a_type(&self, id: PatternSignatureId) -> Result<bool, GroupMalformed> {
+        usize::try_from(id.0)
+            .ok()
+            .and_then(|index| self.signatures.get(index))
+            .map(|entry| entry.outcome == OUTCOME_TYPE_FOUND)
+            .ok_or(GroupMalformed::UnknownSignature(id))
+    }
+
     pub fn signature(
         &self,
         id: PatternSignatureId,

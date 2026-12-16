@@ -5,15 +5,23 @@
     clippy::arithmetic_side_effects
 )]
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::process::Command;
+
+#[allow(dead_code)]
+#[path = "builders/embedded_executables.rs"]
+mod embedded_executables;
 
 use acceptance::{
-    CompiledImage, comparison_report_objects, compile, detections, lowercase_hex,
+    CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, release_binaries,
     scratch_directory, write_file,
 };
+use embedded_executables::{Case, cases};
 use md5::Md5;
 use serde_json::Value;
 use sha2::Digest as _;
+use sha2::Sha256;
 
 const ARCHIVE_MARK: &[u8] = b"ARCHIVEMARK";
 const SHORT_ARCHIVE_MARK: &[u8] = b"Q@Q@";
@@ -301,4 +309,311 @@ fn a_false_positive_hash_of_an_object_inside_another_trusts_only_that_object() {
         "{REQUIREMENT}"
     );
     assert_eq!(outer_trusted[0]["verdict"], "trusted", "{REQUIREMENT}");
+}
+
+const EXECUTABLE_TYPES: &str = "\
+0:0:4d5a:MS-EXE/DLL:CL_TYPE_ANY:CL_TYPE_MSEXE
+0:0:d0cf11e0a1b11ae1:OLE2 container:CL_TYPE_ANY:CL_TYPE_MSOLE2
+0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP
+1:*:4d5a{60-300}50450000:PE:CL_TYPE_ANY:CL_TYPE_MSEXE
+1:*:504b0304:ZIP-SFX:CL_TYPE_ANY:CL_TYPE_ZIPSFX
+";
+
+struct FoundExecutable {
+    parent_type: String,
+    parent_depth: u64,
+    offset: u64,
+    size: u64,
+    detections: Vec<String>,
+}
+
+fn generated(name: &str) -> Case {
+    cases().into_iter().find(|case| case.name == name).unwrap()
+}
+
+fn executable_databases(test: &str, case: &Case) -> (PathBuf, CompiledImage) {
+    let mut extra = vec![("types.ftm", EXECUTABLE_TYPES.to_owned())];
+    extra.extend(case.databases.iter().cloned());
+    databases(test, &extra)
+}
+
+fn executables_found(case: &Case) -> Vec<FoundExecutable> {
+    let (directory, compiled) = executable_databases(&format!("executables-{}", case.name), case);
+    let input = directory.join("input");
+    write_file(&input, &case.sample).unwrap();
+    let found =
+        comparison_report_objects(&compiled.image, case.options, &input, &directory).unwrap();
+    let inner: Vec<String> = case
+        .inner
+        .iter()
+        .map(|bytes| lowercase_hex(&Sha256::digest(bytes)))
+        .collect();
+    found
+        .iter()
+        .filter(|object| object["type"] == "CL_TYPE_MSEXE" && !object["parent"].is_null())
+        .filter(|object| !inner.contains(&object["sha256"].as_str().unwrap().to_owned()))
+        .map(|object| {
+            let parent = found
+                .iter()
+                .find(|candidate| candidate["id"] == object["parent"])
+                .unwrap();
+            let parent_size = parent["size"].as_u64().unwrap();
+            let size = object["size"].as_u64().unwrap();
+            assert_eq!(object["depth"], parent["depth"].as_u64().unwrap() + 1);
+            FoundExecutable {
+                parent_type: parent["type"].as_str().unwrap().to_owned(),
+                parent_depth: parent["depth"].as_u64().unwrap(),
+                offset: parent_size - size,
+                size,
+                detections: detections(object),
+            }
+        })
+        .collect()
+}
+
+fn offsets_found(name: &str) -> Vec<u64> {
+    executables_found(&generated(name))
+        .iter()
+        .map(|found| found.offset)
+        .collect()
+}
+
+fn candidates_are_counted_with_every_recorded_find(requirement: &str) {
+    assert_eq!(
+        offsets_found("e11_max_files_two"),
+        [1024],
+        "{requirement}: at most limits.files candidates in an executable"
+    );
+    assert_eq!(
+        offsets_found("x01_zip_mark_then_pe"),
+        [1280],
+        "{requirement}: a recorded find of another kind counts too"
+    );
+    assert!(
+        offsets_found("x02_zip_marks_two_then_pe").is_empty(),
+        "{requirement}: recorded finds of any kind fill limits.files"
+    );
+    let mixed_in_ole2: Vec<u64> = executables_found(&generated("x03_ole2_zips_then_pes"))
+        .iter()
+        .filter(|found| found.parent_type == "CL_TYPE_MSOLE2")
+        .map(|found| found.offset)
+        .collect();
+    assert_eq!(
+        mixed_in_ole2,
+        [1024, 3584],
+        "{requirement}: recorded ZIP marks fill the 10 of an OLE2 file"
+    );
+    let in_ole2: Vec<u64> = executables_found(&generated("e08b_ole2_eleven"))
+        .iter()
+        .filter(|found| found.parent_type == "CL_TYPE_MSOLE2")
+        .map(|found| found.offset)
+        .collect();
+    assert_eq!(
+        in_ole2,
+        (2..=12)
+            .filter(|index| *index != 3)
+            .map(|index| index * 512)
+            .collect::<Vec<u64>>(),
+        "{requirement}: at most 10 candidates in an OLE2 file"
+    );
+}
+
+#[test]
+fn a_windows_executable_found_inside_another_file_is_scanned_as_an_object_of_its_own() {
+    const REQUIREMENT: &str =
+        "A Windows Executable Found Inside Another File Is Scanned As An Object Of Its Own";
+
+    let after_an_executable = executables_found(&generated("e01_pe_after_pe"));
+    assert_eq!(after_an_executable.len(), 1, "{REQUIREMENT}");
+    let child = &after_an_executable[0];
+    assert_eq!(
+        (child.parent_depth, child.offset, child.size),
+        (0, 1024, 1024),
+        "{REQUIREMENT}: from its start to the end of the file holding it"
+    );
+    assert_eq!(
+        offsets_found("e15_mz_only_host"),
+        [1024],
+        "{REQUIREMENT}: in a file that only starts MZ"
+    );
+    assert_eq!(
+        offsets_found("e05_overlapping"),
+        [1024, 1040],
+        "{REQUIREMENT}: every MZ start the mark holds"
+    );
+    assert_eq!(
+        offsets_found("e06a_ring_eight"),
+        [1024, 1216],
+        "{REQUIREMENT}: up to nine, in the order held"
+    );
+    assert_eq!(
+        offsets_found("e06b_ring_wrapped"),
+        [1024],
+        "{REQUIREMENT}: taken only after every candidate before it"
+    );
+    for name in [
+        "e03_lfanew_zero",
+        "e03b_no_sections",
+        "e04_truncated_ep_in_section",
+    ] {
+        assert!(
+            offsets_found(name).is_empty(),
+            "{REQUIREMENT}: {name} has no executable's headers"
+        );
+    }
+    assert_eq!(
+        offsets_found("e05b_stray_mz_before"),
+        [1024],
+        "{REQUIREMENT}: the candidates after one that fails still are objects"
+    );
+    candidates_are_counted_with_every_recorded_find(REQUIREMENT);
+    assert!(
+        offsets_found("e14_binary_host").is_empty(),
+        "{REQUIREMENT}: binary data is not searched"
+    );
+    let in_a_zip = executables_found(&generated("e07_zip_member"));
+    assert!(
+        in_a_zip
+            .iter()
+            .all(|found| found.parent_type == "CL_TYPE_MSEXE" && found.parent_depth == 1),
+        "{REQUIREMENT}: a ZIP is not searched, its member is"
+    );
+    assert_eq!(in_a_zip.len(), 1, "{REQUIREMENT}");
+    let two = executables_found(&generated("e02_two_pes"));
+    assert!(
+        two.iter().all(|found| found.parent_depth == 0),
+        "{REQUIREMENT}: an object found this way is not searched"
+    );
+    assert_eq!(two.len(), 2, "{REQUIREMENT}");
+    let section_hashed = executables_found(&generated("m13c"));
+    assert_eq!(
+        section_hashed
+            .iter()
+            .map(|found| found.detections.clone())
+            .collect::<Vec<_>>(),
+        [vec!["M13_S0.UNOFFICIAL".to_owned()]],
+        "{REQUIREMENT}: its section hashes are reported on it"
+    );
+}
+
+fn native_scan(image: &Path, settings: &[&str], input: &Path) -> String {
+    let output = Command::new(&release_binaries().unwrap().debar)
+        .env_clear()
+        .arg("scan")
+        .arg("--image")
+        .arg(image)
+        .args(settings)
+        .arg(input)
+        .output()
+        .unwrap();
+    String::from_utf8(output.stdout).unwrap()
+}
+
+fn scanned_under_half_a_kibibyte(name: &str) -> String {
+    let case = generated(name);
+    let window = &case.sample[1024..];
+    let hashed = format!(
+        "{}:{}:Test.Window\n",
+        lowercase_hex(&Sha256::digest(window)),
+        window.len()
+    );
+    let (directory, compiled) = databases(
+        &format!("largest-executable-{name}"),
+        &[
+            ("types.ftm", EXECUTABLE_TYPES.to_owned()),
+            ("windows.hsb", hashed),
+        ],
+    );
+    let input = directory.join("input");
+    write_file(&input, &case.sample).unwrap();
+    native_scan(
+        &compiled.image,
+        &[
+            "--matching.every-match=true",
+            "--limits.embedded-executable-size=512B",
+        ],
+        &input,
+    )
+}
+
+#[test]
+fn limits_embedded_executable_size_bounds_the_executables_found_inside_another_file() {
+    const REQUIREMENT: &str =
+        "limits.embedded-executable-size Bounds The Executables Found Inside Another File";
+    let case = generated("e02_two_pes");
+    let windows = [1024usize, 2048]
+        .iter()
+        .fold(String::new(), |mut lines, offset| {
+            let window = &case.sample[*offset..];
+            let _ = writeln!(
+                lines,
+                "{}:{}:Test.Window{offset}",
+                lowercase_hex(&Sha256::digest(window)),
+                window.len()
+            );
+            lines
+        });
+    let (directory, compiled) = databases(
+        "largest-executable-inside",
+        &[
+            ("types.ftm", EXECUTABLE_TYPES.to_owned()),
+            ("windows.hsb", windows),
+        ],
+    );
+    let input = directory.join("input");
+    write_file(&input, &case.sample).unwrap();
+    let every = "--matching.every-match=true";
+
+    let by_default = native_scan(&compiled.image, &[every], &input);
+    let at_one_kibibyte = native_scan(
+        &compiled.image,
+        &[every, "--limits.embedded-executable-size=1KiB"],
+        &input,
+    );
+
+    assert!(
+        by_default.contains("Test.Window1024") && by_default.contains("Test.Window2048"),
+        "{REQUIREMENT}: by default both are objects: {by_default}"
+    );
+    assert!(
+        !by_default.contains("embedded-executable-size"),
+        "{REQUIREMENT}: {by_default}"
+    );
+    assert!(
+        !at_one_kibibyte.contains("Test.Window1024"),
+        "{REQUIREMENT}: more bytes to the end than the setting allows: {at_one_kibibyte}"
+    );
+    assert!(
+        at_one_kibibyte.contains("Test.Window2048"),
+        "{REQUIREMENT}: exactly as many is an object: {at_one_kibibyte}"
+    );
+    assert!(
+        at_one_kibibyte.contains("embedded-executable-size"),
+        "{REQUIREMENT}: the limit is named: {at_one_kibibyte}"
+    );
+    let invalid_headers = scanned_under_half_a_kibibyte("e03_lfanew_zero");
+    assert!(
+        !invalid_headers.contains("Test.Window")
+            && !invalid_headers.contains("embedded-executable-size"),
+        "{REQUIREMENT}: a candidate whose headers do not give the offset facts of a Windows executable names no limit, whatever its size: {invalid_headers}"
+    );
+    let valid_headers = scanned_under_half_a_kibibyte("e01_pe_after_pe");
+    assert!(
+        !valid_headers.contains("Test.Window")
+            && valid_headers.contains("embedded-executable-size"),
+        "{REQUIREMENT}: a Windows executable with more bytes than the setting is not an object, and the limit is named: {valid_headers}"
+    );
+    assert_eq!(
+        debar::settings_table()
+            .iter()
+            .find(|setting| setting.setting == "embedded-executable-size")
+            .map(|setting| format!("{:?}", setting.kind)),
+        Some(format!(
+            "{:?}",
+            debar::Kind::Size {
+                default: debar::Amount::Bounded(40 << 20)
+            }
+        )),
+        "{REQUIREMENT}: the default is 40 MiB"
+    );
 }

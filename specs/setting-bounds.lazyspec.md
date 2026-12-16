@@ -149,10 +149,11 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 
 ## memory.type-finds Bounds The Type Finds Held At Offsets And Keeps Every Detection
 
-- One object's matching holds at most this many finds of types acted on at an offset beyond the earliest of each kind the scan may take; past it, further finds are not held, `type-finds` is named among the limits reached and the scan is not complete.
+- One object's matching holds at most this many finds of types acted on at an offset beyond those recorded within the count of found objects acted on; past it, further finds are not held, `type-finds` is named among the limits reached and the scan is not complete.
 - A detection found in that object, before or after the bound is reached, is still reported.
 - A file listed as a false positive that reaches the bound is trusted, like one that reaches any other limit leaving content unread.
-- The earliest finds of each kind that the scan may take never count against it.
+- Finds recorded within that count never count against it while `limits.files` is bounded; with `limits.files` unbounded they count against it too.
+- At every bound, `0` included, the last find of each kind is held, even past the count.
 - The type an object is recognised as is the same whatever this bound holds.
 - Allowed more, the same file names no limit and the scan is complete.
 - It takes a whole number, or `unbounded`.

@@ -6,7 +6,7 @@ use debar_image::{
     OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
     RecognitionRank, SignatureGroup, TypeFinding, TypingRules, WideTextRetry,
 };
-use debar_matching::TypeFound;
+use debar_matching::{Recording, TypeFound};
 use debar_scan::{kind_after_full_scan, kind_from_first_bytes};
 
 const GENERIC: SignatureGroup = SignatureGroup(0);
@@ -234,7 +234,12 @@ fn little_endian_wide_html_is_recognised_after_narrowing() {
 fn a_kind_found_in_the_full_scan_retypes_only_the_kinds_it_names() {
     let bytes = image();
     let image = Image::open(&bytes).unwrap();
-    let found = |kind| TypeFound { kind, offset: 2100 };
+    let found = |kind| TypeFound {
+        kind,
+        offset: 2100,
+        recognised_at: 2100,
+        recording: Recording::NotRecorded,
+    };
 
     assert_eq!(
         kind_after_full_scan(&image, ObjectKind::Text, &[found(ObjectKind::Html)]).unwrap(),

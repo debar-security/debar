@@ -3,10 +3,10 @@
 
 use debar_image::{
     BuildError, ByteSet, Category, DatabaseRecord, Digest, DigestAlgorithm, EmbeddedObject,
-    FoundAtAnOffset, FoundBy, HashPurpose, HashSignature, HashedSize, Hosts, Image, ImageBuilder,
-    ImageError, Indicator, KindDescription, MaskedByte, ObjectKind, OwnBytes, PartitionKey,
-    Pattern, PatternElement, PatternOutcome, PatternSignature, Placement, Provenance,
-    RecognitionRank, SecondsSinceTheEpoch, SignatureGroup, TypeFinding, TypingRules,
+    FoundAtAnOffset, FoundBy, HashPurpose, HashSignature, HashedSize, HeldStarts, Hosts, Image,
+    ImageBuilder, ImageError, Indicator, KindDescription, MaskedByte, ObjectKind, OffsetsRecorded,
+    OwnBytes, PartitionKey, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
+    Provenance, RecognitionRank, SecondsSinceTheEpoch, SignatureGroup, TypeFinding, TypingRules,
 };
 
 fn md5(seed: u32) -> Digest {
@@ -537,7 +537,8 @@ fn found_in_the_recognition_beyond_the_reference(found_by: FoundBy) -> Result<()
                 object: EmbeddedObject {
                     scanned_as: ObjectKind::Rar,
                     starts_before_the_match: 0,
-                    recorded_up_to_the_file_count: false,
+                    recorded: OffsetsRecorded::UpToTheTypingRulesCount,
+                    held_starts: HeldStarts::CompletingStartFirst,
                 },
                 hosts: Hosts::NotIn(vec![ObjectKind::Rar]),
             }),

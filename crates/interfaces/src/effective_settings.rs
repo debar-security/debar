@@ -184,6 +184,7 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | SettingId::Programs
             | SettingId::UnsignedPrograms
             | SettingId::PictureMemory
+            | SettingId::EmbeddedExecutableSize
             | SettingId::PictureHashes
             | SettingId::ImagePath
             | SettingId::UpdateDirectory
@@ -290,6 +291,7 @@ fn apply_to_mirrors(id: SettingId, value: Value, mirrors: &mut MirrorSettings) {
             | SettingId::Programs
             | SettingId::UnsignedPrograms
             | SettingId::PictureMemory
+            | SettingId::EmbeddedExecutableSize
             | SettingId::PictureHashes
             | SettingId::OutputFormat
             | SettingId::ScansAtOnce
@@ -449,6 +451,7 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
             | SettingId::Programs
             | SettingId::UnsignedPrograms
             | SettingId::PictureMemory
+            | SettingId::EmbeddedExecutableSize
             | SettingId::PictureHashes
             | SettingId::OutputFormat
             | SettingId::ScansAtOnce
@@ -1343,6 +1346,9 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
         (SettingId::PictureMemory, Value::Amount(amount)) => {
             limits.largest_picture = amount.limit();
         }
+        (SettingId::EmbeddedExecutableSize, Value::Amount(amount)) => {
+            limits.largest_embedded_executable = amount.limit();
+        }
         (SettingId::PictureHashes, Value::Switch(on)) => {
             scan.picture_hashes = if on {
                 PictureHashes::Made
@@ -1418,6 +1424,7 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | SettingId::Programs
             | SettingId::UnsignedPrograms
             | SettingId::PictureMemory
+            | SettingId::EmbeddedExecutableSize
             | SettingId::PictureHashes,
             Value::Amount(_)
             | Value::Count(_)
