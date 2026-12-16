@@ -5,7 +5,7 @@ use debar_image::ObjectKind;
 use debar_matching::{DigestNeed, ObjectDigests, WorkMeter};
 use debar_platform::input::InputError;
 
-use crate::carried_bytes::{BytesPartsCarry, OwnBytesSearch};
+use crate::carried_bytes::{BytesPartsCarry, EmbeddedObjectFound, OwnBytesSearch};
 use crate::evidence::Evidence;
 use crate::object_bytes::{ObjectBytes, digests_of};
 use crate::report::{LayerId, Verdict};
@@ -54,6 +54,7 @@ pub(crate) struct Layer<'o> {
     pub(crate) picture_fingerprint: Option<u64>,
     pub(crate) own_bytes_search: Option<OwnBytesSearch>,
     pub(crate) bytes_its_parts_carry: BytesPartsCarry,
+    pub(crate) objects_its_search_found: Vec<EmbeddedObjectFound>,
     place: Option<Rc<PlaceInTheTree>>,
     pub(crate) program_executable: ProgramExecutable,
 }
@@ -104,6 +105,7 @@ impl<'o> Layer<'o> {
             picture_fingerprint: None,
             own_bytes_search: None,
             bytes_its_parts_carry: BytesPartsCarry::default(),
+            objects_its_search_found: Vec::new(),
             place: None,
             program_executable: ProgramExecutable::NotRead,
         }

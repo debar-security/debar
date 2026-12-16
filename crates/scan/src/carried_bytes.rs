@@ -1,5 +1,7 @@
 use debar_formats::{ChargedRoom, ObjectWindow};
 use debar_image::ObjectKind;
+use debar_matching::WorkMeter;
+use debar_platform::input::InputError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ArchivesSought {
@@ -11,6 +13,17 @@ pub(crate) enum ArchivesSought {
 pub(crate) struct OwnBytesSearch {
     pub(crate) searched_as: ObjectKind,
     pub(crate) archives: Option<ArchivesSought>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct EmbeddedObjectFound {
+    pub(crate) starts_at: u64,
+    pub(crate) scanned_as: ObjectKind,
+}
+
+pub(crate) struct PartSearched {
+    pub(crate) search: OwnBytesSearch,
+    pub(crate) objects_found: Vec<EmbeddedObjectFound>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,25 +63,79 @@ pub(crate) fn stretches_of(windows: &[ObjectWindow], part: OwnBytesSearch) -> Ve
     stretches
 }
 
+pub(crate) fn where_the_carrier_holds(
+    windows: &[ObjectWindow],
+    objects_found: &[EmbeddedObjectFound],
+    work: &WorkMeter,
+) -> Result<Vec<EmbeddedObjectFound>, InputError> {
+    let mut window_starts_in_the_part = Vec::with_capacity(windows.len());
+    let mut part_offset = 0u64;
+    for window in windows {
+        work.charge_within_the_budget(1)?;
+        window_starts_in_the_part.push(part_offset);
+        part_offset = part_offset.saturating_add(window.length);
+    }
+    let steps_to_find_a_window = u64::from(windows.len().bit_width()).max(1);
+    let mut placed = Vec::with_capacity(objects_found.len());
+    for found in objects_found {
+        work.charge_within_the_budget(steps_to_find_a_window)?;
+        let holding = window_starts_in_the_part
+            .partition_point(|start| *start <= found.starts_at)
+            .checked_sub(1);
+        let Some((window, start)) = holding
+            .and_then(|index| Some((windows.get(index)?, window_starts_in_the_part.get(index)?)))
+        else {
+            continue;
+        };
+        let into = found.starts_at.saturating_sub(*start);
+        if into < window.length
+            && let Some(starts_at) = window.offset.checked_add(into)
+        {
+            placed.push(EmbeddedObjectFound {
+                starts_at,
+                scanned_as: found.scanned_as,
+            });
+        }
+    }
+    Ok(placed)
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct BytesPartsCarry {
     stretches: Vec<CarriedStretch>,
+    objects_found: Vec<EmbeddedObjectFound>,
     sorted: bool,
     rooms: Vec<ChargedRoom>,
 }
 
 impl BytesPartsCarry {
-    pub(crate) fn add(&mut self, stretches: Vec<CarriedStretch>, room: ChargedRoom) {
+    pub(crate) fn add(
+        &mut self,
+        stretches: Vec<CarriedStretch>,
+        objects_found: Vec<EmbeddedObjectFound>,
+        room: ChargedRoom,
+    ) {
         self.stretches.extend(stretches);
+        self.objects_found.extend(objects_found);
         self.sorted = false;
         self.rooms.push(room);
     }
 
-    pub(crate) fn holding_whole(&mut self, start: u64, end: u64) -> Option<CarriedStretch> {
+    pub(crate) fn found_by_a_part(&mut self, archive: EmbeddedObjectFound) -> bool {
+        self.sort_once();
+        self.objects_found.binary_search(&archive).is_ok()
+    }
+
+    fn sort_once(&mut self) {
         if !self.sorted {
             self.stretches.sort_unstable_by_key(|stretch| stretch.start);
+            self.objects_found.sort_unstable();
             self.sorted = true;
         }
+    }
+
+    pub(crate) fn holding_whole(&mut self, start: u64, end: u64) -> Option<CarriedStretch> {
+        self.sort_once();
         let after = self.stretches.partition_point(|held| held.start <= start);
         let candidate = self.stretches.get(after.checked_sub(1)?)?;
         (end <= candidate.end).then_some(*candidate)
@@ -99,6 +166,7 @@ mod tests {
         for spans in parts {
             carried.add(
                 stretches_of(&windows(spans), PART),
+                Vec::new(),
                 ChargedRoom::charged_to(&held, 0),
             );
         }
@@ -141,5 +209,56 @@ mod tests {
                 .collect::<Vec<_>>(),
             [(0, 20, true, false), (40, 55, false, true)]
         );
+    }
+
+    #[test]
+    fn an_object_a_part_found_is_placed_where_the_carrier_holds_its_start() {
+        let found = |starts_at| EmbeddedObjectFound {
+            starts_at,
+            scanned_as: ObjectKind::Rar,
+        };
+        let placed = where_the_carrier_holds(
+            &windows(&[(100, 10), (300, 0), (500, 10)]),
+            &[found(0), found(9), found(10), found(19), found(20)],
+            &WorkMeter::unlimited(),
+        )
+        .unwrap();
+        assert_eq!(placed, [found(100), found(109), found(500), found(509)]);
+
+        let mut carried = BytesPartsCarry::default();
+        carried.add(
+            Vec::new(),
+            placed,
+            ChargedRoom::charged_to(&ProducedBytesHeld::default(), 0),
+        );
+        assert!(carried.found_by_a_part(found(500)));
+        assert!(!carried.found_by_a_part(found(501)));
+        assert!(!carried.found_by_a_part(EmbeddedObjectFound {
+            starts_at: 500,
+            scanned_as: ObjectKind::Zip,
+        }));
+    }
+
+    #[test]
+    fn placing_what_a_part_found_charges_work_growing_with_its_windows_and_finds_not_their_product()
+    {
+        let work_to_place = |count: u64| {
+            let spans: Vec<(u64, u64)> = (0..count).map(|index| (index * 10, 10)).collect();
+            let finds: Vec<EmbeddedObjectFound> = (0..count)
+                .map(|index| EmbeddedObjectFound {
+                    starts_at: (count - 1) * 10 + index % 10,
+                    scanned_as: ObjectKind::Rar,
+                })
+                .collect();
+            let work = WorkMeter::unlimited();
+            let placed = where_the_carrier_holds(&windows(&spans), &finds, &work).unwrap();
+            assert_eq!(placed.len(), finds.len());
+            work.spent()
+        };
+
+        let once = work_to_place(2_000);
+        let doubled = work_to_place(4_000);
+
+        assert!(doubled < once * 3, "{once} then {doubled}");
     }
 }

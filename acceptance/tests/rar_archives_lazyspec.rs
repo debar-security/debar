@@ -2552,6 +2552,7 @@ fn a_compressed_comment_of_a_method_above_5_is_refused() {
     }
 }
 
+const RAR4_MARKER_LENGTH: usize = 7;
 const RAR5_MARKER_LENGTH: usize = 8;
 
 #[test]
@@ -5019,6 +5020,7 @@ fn a_rar_archive_inside_another_file_is_scanned_from_its_marker() {
     a_rar5_archive_not_ending_its_carrier_is_scanned_only_unproved(&file);
     a_rar14_self_extractor_s_archive_is_scanned_only_unproved(&file);
     a_rar5_archive_appended_to_a_zip_is_scanned_only_unproved(&file);
+    a_rar4_archive_ending_a_zip_or_a_tar_is_scanned_only_unproved(&file);
     a_rar5_archive_stored_in_a_file_of_its_carrier_is_scanned_once_as_that_file();
     let mut carrier = b"MZ\x90\x00\x03\x00\x00\x00\x04\x00".to_vec();
     carrier.extend((0u8..=255).cycle().take(600));
@@ -5277,23 +5279,269 @@ fn a_rar5_archive_appended_to_a_zip_is_scanned_only_unproved(file: &[u8]) {
         &rar5,
         file,
     );
-    a_member_rar5_archive_never_takes_the_place_of_one_ending_its_carrier(
+    a_member_rar_archive_never_takes_the_place_of_one_ending_its_carrier(
         &directory,
         &compiled.image,
         &rar5,
     );
 }
 
-fn a_member_rar5_archive_never_takes_the_place_of_one_ending_its_carrier(
+fn a_rar4_archive_ending_a_zip_or_a_tar_is_scanned_only_unproved(file: &[u8]) {
+    const REQUIREMENT: &str = "A RAR Archive Inside Another File Is Scanned From Its Marker";
+    let file_types = [FILE_TYPES, CARRIER_TYPES].concat();
+    let (directory, compiled) =
+        databases_holding("rar4-appended-to-a-zip", "", &[("types.ftm", &file_types)]);
+    let rar4 = rar_archive(Format::Rar4, &[Entry::file("inside.txt", file)]);
+    let rar4_sha256 = sha256(&rar4);
+    let not_built = BTreeSet::from(["not-built".to_owned()]);
+    let zip = zip_archive(&[Member::stored(
+        "member.txt",
+        &text_holding(b"MEMBERBODY", "a member of the zip", 3),
+    )]);
+    let tar = tar_archive(&[TarEntry::file(
+        "member.txt",
+        &text_holding(b"MEMBERBODY", "a member of the tar", 3),
+    )]);
+    for (carrier, carrier_type) in [(zip, "CL_TYPE_ZIP"), (tar, "CL_TYPE_POSIX_TAR")] {
+        let appended = [carrier.as_slice(), &rar4].concat();
+
+        let left_out = objects(&directory, &compiled.image, &appended, &[]);
+        assert_eq!(
+            left_out[0]["type"], carrier_type,
+            "{REQUIREMENT} {carrier_type}"
+        );
+        assert_eq!(
+            limit_set(&left_out[0]),
+            not_built,
+            "{REQUIREMENT} {carrier_type}"
+        );
+        assert!(
+            left_out
+                .iter()
+                .all(|object| object["sha256"] != rar4_sha256.as_str()
+                    && object["sha256"] != sha256(file).as_str()),
+            "{REQUIREMENT} {carrier_type}"
+        );
+        let native = debar_scan(&directory, &compiled.image, &appended, &[]);
+        let kinds_naming: Vec<&Value> = native["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|finding| finding["limit"] == "not-built")
+            .map(|finding| &finding["kind"])
+            .collect();
+        assert_eq!(
+            kinds_naming,
+            ["extra-not-scanned"],
+            "{REQUIREMENT} {carrier_type} {native}"
+        );
+
+        let unproved = objects(
+            &directory,
+            &compiled.image,
+            &appended,
+            &["--unproved-extra-content"],
+        );
+        assert_eq!(
+            unproved[0]["type"], carrier_type,
+            "{REQUIREMENT} {carrier_type} unproved"
+        );
+        let archive: Vec<&Value> = members(&unproved)
+            .into_iter()
+            .filter(|member| member["sha256"] == rar4_sha256.as_str())
+            .collect();
+        assert_eq!(archive.len(), 1, "{REQUIREMENT} {carrier_type} unproved");
+        let files: Vec<&Value> = unproved
+            .iter()
+            .filter(|object| object["parent"] == archive[0]["id"])
+            .collect();
+        assert_eq!(
+            hashes(&files),
+            [sha256(file)],
+            "{REQUIREMENT} {carrier_type} unproved"
+        );
+        assert_eq!(
+            distinct(files[0]),
+            ["Test.Inner.UNOFFICIAL"],
+            "{REQUIREMENT} {carrier_type} unproved"
+        );
+
+        a_rar4_archive_not_proved_to_end_its_carrier_is_not_found(
+            &directory,
+            &compiled.image,
+            &carrier,
+            &appended,
+            file,
+        );
+    }
+    no_rar4_marker_but_one_ending_its_carrier_is_named(&directory, &compiled.image, &rar4, file);
+    a_member_rar_archive_never_takes_the_place_of_one_ending_its_carrier(
+        &directory,
+        &compiled.image,
+        &rar4,
+    );
+}
+
+fn no_rar4_marker_but_one_ending_its_carrier_is_named(
     directory: &Path,
     image: &Path,
-    rar5: &[u8],
+    rar4: &[u8],
+    file: &[u8],
 ) {
     const REQUIREMENT: &str = "A RAR Archive Inside Another File Is Scanned From Its Marker";
-    let zip = zip_archive(&[Member::stored("member.rar", rar5)]);
-    let tar = tar_archive(&[TarEntry::file("member.rar", rar5)]);
+    a_rar4_archive_ending_a_tar_member_is_found_only_by_that_member(directory, image, rar4, file);
+    rar4_markers_in_a_searched_file_hold_no_place_among_its_extra_files(directory, image, file);
+    let held_in_a_zip = zip_archive(&[Member::stored("inner.rar", rar4)]);
+    for options in [&[][..], &["--unproved-extra-content"]] {
+        let found = objects(directory, image, &held_in_a_zip, options);
+        assert!(
+            limits(&found[0]).is_empty(),
+            "{REQUIREMENT} held {options:?}"
+        );
+    }
+}
+
+fn a_rar4_archive_ending_a_tar_member_is_found_only_by_that_member(
+    directory: &Path,
+    image: &Path,
+    rar4: &[u8],
+    file: &[u8],
+) {
+    const REQUIREMENT: &str = "A RAR Archive Inside Another File Is Scanned From Its Marker";
+    let leading = TAR_BLOCK * 4 - rar4.len() % TAR_BLOCK;
+    let mut member: Vec<u8> = (0u8..=255).cycle().take(leading).collect();
+    member.extend_from_slice(rar4);
+    let tar_without_end_blocks = TarEntry::file("member.bin", &member).record();
+    assert_eq!(tar_without_end_blocks.len() % TAR_BLOCK, 0);
+    assert!(tar_without_end_blocks.ends_with(rar4));
+    for options in [&[][..], &["--unproved-extra-content"]] {
+        let found = objects(directory, image, &tar_without_end_blocks, options);
+        assert!(
+            limits(&found[0]).is_empty(),
+            "{REQUIREMENT} a tar member {options:?} {:?}",
+            limits(&found[0])
+        );
+        assert_eq!(
+            found
+                .iter()
+                .filter(|object| object["sha256"] == sha256(file).as_str())
+                .count(),
+            1,
+            "{REQUIREMENT} a tar member {options:?}"
+        );
+    }
+}
+
+fn rar4_markers_in_a_searched_file_hold_no_place_among_its_extra_files(
+    directory: &Path,
+    image: &Path,
+    file: &[u8],
+) {
+    const REQUIREMENT: &str = "A RAR Archive Inside Another File Is Scanned From Its Marker";
+    let mut carrier = b"MZ\x90\x00\x03\x00\x00\x00\x04\x00".to_vec();
+    for _ in 0..5 {
+        carrier.extend((0u8..=255).cycle().take(300));
+        carrier.extend_from_slice(b"Rar!\x1a\x07\x00");
+    }
+    carrier.extend((0u8..=255).cycle().take(300));
+    carrier.extend(rar_archive(
+        Format::Rar5,
+        &[Entry::file("inside.txt", file)],
+    ));
+    let native = debar_scan(directory, image, &carrier, &["--limits.extra-files=3"]);
+    assert!(
+        native["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|finding| finding["limit"] != "extra-files"),
+        "{REQUIREMENT} {native}"
+    );
+    assert_eq!(
+        native["detections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|detection| detection["name"] == "Test.Inner.UNOFFICIAL")
+            .count(),
+        1,
+        "{REQUIREMENT} {native}"
+    );
+}
+
+fn rar4_end_block_holding_a_whole_end_block() -> Vec<u8> {
+    let low_crc = |header: &[u8]| {
+        let mut crc = flate2::Crc::new();
+        crc.update(header);
+        u16::try_from(crc.sum() & 0xffff).unwrap().to_le_bytes()
+    };
+    let inner_header = [0x7b, 0x00, 0x40, 0x07, 0x00];
+    let mut inner = low_crc(&inner_header).to_vec();
+    inner.extend_from_slice(&inner_header);
+    let mut outer_header = vec![0x7b, 0x00, 0x40];
+    outer_header.extend(u16::try_from(7 + 7 + inner.len()).unwrap().to_le_bytes());
+    outer_header.extend_from_slice(&[0; 7]);
+    outer_header.extend_from_slice(&inner);
+    let mut outer = low_crc(&outer_header).to_vec();
+    outer.extend(outer_header);
+    outer
+}
+
+fn a_rar4_archive_not_proved_to_end_its_carrier_is_not_found(
+    directory: &Path,
+    image: &Path,
+    carrier: &[u8],
+    appended: &[u8],
+    file: &[u8],
+) {
+    const REQUIREMENT: &str = "A RAR Archive Inside Another File Is Scanned From Its Marker";
+    let without_an_end = Archive::new(Format::Rar4, &[Entry::file("inside.txt", file)])
+        .without_an_end()
+        .bytes();
+    let followed = [appended, b"bytes after the archive"].concat();
+    let ended_by_a_long_end_block_holding_another = [
+        carrier,
+        &without_an_end,
+        &rar4_end_block_holding_a_whole_end_block(),
+    ]
+    .concat();
+    let mut with_a_damaged_main_header = appended.to_vec();
+    with_a_damaged_main_header[carrier.len() + RAR4_MARKER_LENGTH] ^= 1;
+    for (unfound, what) in [
+        ([carrier, &without_an_end].concat(), "without an end block"),
+        (
+            ended_by_a_long_end_block_holding_another,
+            "an end block holding another",
+        ),
+        (followed, "followed"),
+        (with_a_damaged_main_header, "a damaged main header"),
+    ] {
+        for options in [&[][..], &["--unproved-extra-content"]] {
+            let found = objects(directory, image, &unfound, options);
+            assert!(
+                limits(&found[0]).is_empty(),
+                "{REQUIREMENT} {what} {options:?}"
+            );
+            assert!(
+                found
+                    .iter()
+                    .all(|object| object["sha256"] != sha256(file).as_str()),
+                "{REQUIREMENT} {what} {options:?}"
+            );
+        }
+    }
+}
+
+fn a_member_rar_archive_never_takes_the_place_of_one_ending_its_carrier(
+    directory: &Path,
+    image: &Path,
+    archive: &[u8],
+) {
+    const REQUIREMENT: &str = "A RAR Archive Inside Another File Is Scanned From Its Marker";
+    let zip = zip_archive(&[Member::stored("member.rar", archive)]);
+    let tar = tar_archive(&[TarEntry::file("member.rar", archive)]);
     for (carrier, what) in [(zip, "zip"), (tar, "tar")] {
-        let appended = [carrier.as_slice(), rar5].concat();
+        let appended = [carrier.as_slice(), archive].concat();
         let only_the_member = debar_scan(directory, image, &carrier, &["--limits.extra-files=1"]);
         let native = debar_scan(directory, image, &appended, &["--limits.extra-files=1"]);
         let limits_named: Vec<&Value> = native["findings"]

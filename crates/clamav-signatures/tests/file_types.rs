@@ -121,7 +121,9 @@ fn recognition_lines_compile_into_the_type_recognition_group() {
                 .unwrap()
                 .outcome,
             RecordedOutcome::TypeFound(TypeFinding {
-                found: ObjectKind::Rar5SelfExtracting | ObjectKind::Rar14SelfExtracting,
+                found: ObjectKind::Rar5SelfExtracting
+                    | ObjectKind::Rar14SelfExtracting
+                    | ObjectKind::Rar4FoundByDebarAlone,
                 required: None,
             })
         )

@@ -31,9 +31,14 @@ use std::sync::Arc;
 use debar_platform::clock;
 use debar_platform::input::{FileChange, InputError};
 
-use crate::archives_ending_the_object::{EndingArchiveSearch, admitting_only_archives_ending};
+use crate::archives_ending_the_object::{
+    EndingArchiveSearch, admitting_only_archives_ending, admitting_only_kinds_acting_in,
+};
 use crate::byte_store::{KeptBytes, KeptBytesSettings, WhenMemoryIsFull};
-use crate::carried_bytes::{ArchivesSought, CarriedStretch, OwnBytesSearch, stretches_of};
+use crate::carried_bytes::{
+    ArchivesSought, CarriedStretch, EmbeddedObjectFound, OwnBytesSearch, PartSearched,
+    stretches_of, where_the_carrier_holds,
+};
 use crate::evidence::{Alert, Alerting};
 use crate::extra_work::ExtraWork;
 use crate::format_modules::FormatModules;
@@ -579,7 +584,7 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     signature_trust: TrustingRulesLoaded,
     signature_trust_declined_in_this_run: bool,
     examining_a_certificate_table: bool,
-    last_part_scanned: Option<OwnBytesSearch>,
+    last_part_scanned: Option<PartSearched>,
 }
 
 impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
@@ -833,9 +838,14 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let popped = self.layers.pop();
         let trusted = popped.as_ref().is_some_and(|popped| popped.trusted);
         self.last_part_scanned = popped.and_then(|popped| {
-            (popped.arrival == Arrival::Part && popped.own_bytes_pass == OwnBytesPass::Finished)
+            let search = (popped.arrival == Arrival::Part
+                && popped.own_bytes_pass == OwnBytesPass::Finished)
                 .then_some(popped.own_bytes_search)
-                .flatten()
+                .flatten()?;
+            Some(PartSearched {
+                search,
+                objects_found: popped.objects_its_search_found,
+            })
         });
         Ok(match flow? {
             Flow::Abort => Child::Aborted,
@@ -1824,24 +1834,45 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if child == Child::Scanned
             && let Some(searched) = self.last_part_scanned.take()
         {
-            self.carried_by_a_part(&carried, searched);
+            match self.carried_by_a_part(&carried, &searched) {
+                Ok(()) => {}
+                Err(InputError::WorkSpent) => {
+                    if self.limit_reached(Limit::ScanTime)? == Flow::Abort {
+                        return Ok(Child::Aborted);
+                    }
+                }
+                Err(failure) => return Err(failure.into()),
+            }
         }
         Ok(child)
     }
 
-    fn carried_by_a_part(&mut self, windows: &[ObjectWindow], searched: OwnBytesSearch) {
-        let stretches = stretches_of(windows, searched);
-        let count = u64::try_from(stretches.len()).unwrap_or(u64::MAX);
-        let bytes =
-            count.saturating_mul(u64::try_from(size_of::<CarriedStretch>()).unwrap_or(u64::MAX));
+    fn carried_by_a_part(
+        &mut self,
+        windows: &[ObjectWindow],
+        searched: &PartSearched,
+    ) -> Result<(), InputError> {
+        let stretches = stretches_of(windows, searched.search);
+        let objects_found =
+            where_the_carrier_holds(windows, &searched.objects_found, &self.ledger.shared_work())?;
+        let size_of_each = |size: usize| u64::try_from(size).unwrap_or(u64::MAX);
+        let count =
+            u64::try_from(stretches.len().saturating_add(objects_found.len())).unwrap_or(u64::MAX);
+        let bytes = size_of_each(stretches.len())
+            .saturating_mul(size_of_each(size_of::<CarriedStretch>()))
+            .saturating_add(
+                size_of_each(objects_found.len())
+                    .saturating_mul(size_of_each(size_of::<EmbeddedObjectFound>())),
+            );
         if bytes > self.room_made_for(bytes) {
-            return;
+            return Ok(());
         }
         self.ledger.shared_work().charge(count);
         let room = ChargedRoom::charged_to(self.held(), bytes);
         self.current_mut()
             .bytes_its_parts_carry
-            .add(stretches, room);
+            .add(stretches, objects_found, room);
+        Ok(())
     }
 
     fn part_scanned(&mut self, part: Part<'o>) -> Result<Child, ScanFailure> {
@@ -2874,6 +2905,12 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if self.nested_in_a_certificate_table() {
             return Ok(Child::Aborted);
         }
+        self.current_mut()
+            .objects_its_search_found
+            .push(EmbeddedObjectFound {
+                starts_at: find.starts_at,
+                scanned_as: find.scanned_as,
+            });
         let EmbeddedFind {
             found_by,
             scanned_as: kind,
@@ -3003,7 +3040,13 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
         let found = self.description(find.found_kind)?;
         Ok(match carrying.part.archives {
-            Some(ArchivesSought::AtEveryOffset) => found.acts_in(carrying.part.searched_as),
+            Some(ArchivesSought::AtEveryOffset) => self
+                .current_mut()
+                .bytes_its_parts_carry
+                .found_by_a_part(EmbeddedObjectFound {
+                    starts_at: find.starts_at,
+                    scanned_as: find.scanned_as,
+                }),
             Some(ArchivesSought::EndingTheObject { matched_as }) => {
                 whole
                     && carrying.ends_the_part
@@ -3075,8 +3118,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     search,
                 ))
             }
+            GroupSelection::ForKindRecognisingTypes(host_kind) => Some(
+                admitting_only_kinds_acting_in(self.image, host_kind, search),
+            ),
             GroupSelection::ForKind(_)
-            | GroupSelection::ForKindRecognisingTypes(_)
             | GroupSelection::TypeRecognitionOnly(_)
             | GroupSelection::TypeRecognitionAtEveryOffset(_) => None,
         }
@@ -4071,6 +4116,7 @@ const fn picture_kind_switch(kind: ObjectKind) -> Option<PictureSwitch> {
         | ObjectKind::RarSelfExtracting
         | ObjectKind::Rar5SelfExtracting
         | ObjectKind::Rar14SelfExtracting
+        | ObjectKind::Rar4FoundByDebarAlone
         | ObjectKind::SevenZipSelfExtracting
         | ObjectKind::CabinetSelfExtracting
         | ObjectKind::ArjSelfExtracting
