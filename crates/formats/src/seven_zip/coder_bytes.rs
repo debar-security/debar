@@ -5,6 +5,7 @@ use lzma_rust2::filter::StreamFilter;
 
 use crate::branch_checkpoints::{BranchCheckpoints, SequentialBranches, SequentialConversion};
 use crate::branch_conversion::{BranchesConverted, LocalBranches};
+use crate::decoder_history::{DecoderMemory, HistoryCharged};
 use crate::filter_chain::FilterChain;
 use crate::filtered_history::{FilterUndone, FilteredOutputKept};
 use crate::lzma_decoder::{LzmaBounds, LzmaDecoder, LzmaProperties, LzmaStop};
@@ -27,7 +28,6 @@ pub struct CoderSource {
     pub branches: Option<BranchFilter>,
     pub packed: PackedStream,
     pub length: u64,
-    pub largest_history: u64,
     pub history: CoderHistory,
 }
 
@@ -40,6 +40,7 @@ pub enum CoderHistory {
 pub struct CoderBytes<'o> {
     archive: Object<'o>,
     source: CoderSource,
+    decoder_memory: DecoderMemory,
     reading: Reading,
     packed_at: u64,
     packed_end: u64,
@@ -61,8 +62,14 @@ enum Coder<'o> {
     Copy,
     Lzma(Box<LzmaDecoder>),
     Lzma2(Box<Lzma2Decoder>),
-    PpmdUnstarted { order: u8, memory: u32 },
-    Ppmd(Box<PpmdStream<'o>>),
+    PpmdUnstarted {
+        order: u8,
+        memory: u32,
+    },
+    Ppmd {
+        stream: Box<PpmdStream<'o>>,
+        _model_charged: HistoryCharged,
+    },
     Done,
 }
 
@@ -77,10 +84,10 @@ enum Decompressed {
 }
 
 impl CoderSource {
-    fn history_window(self) -> u64 {
+    fn history_window(self, decoder_memory: &DecoderMemory) -> u64 {
         let held = match self.history {
             CoderHistory::ReadBackFromTheFolder => RECENT_OUTPUT_BYTES,
-            CoderHistory::HeldInMemory => self.largest_history,
+            CoderHistory::HeldInMemory => decoder_memory.room_left(),
         };
         self.length.min(held).max(SMALLEST_HISTORY)
     }
@@ -115,6 +122,7 @@ impl<'o> CoderBytes<'o> {
         archive: Object<'o>,
         source: CoderSource,
         reading: Reading,
+        decoder_memory: DecoderMemory,
     ) -> Result<Self, InputError> {
         if let Some(setup) = setup_of(&source) {
             archive.work().charge_setup_within_the_budget(setup)?;
@@ -125,7 +133,7 @@ impl<'o> CoderBytes<'o> {
             .offset
             .saturating_add(source.packed.length)
             .min(archive.length());
-        let (ending, coder) = match main_coder(&source) {
+        let (ending, coder) = match main_coder(&source, &decoder_memory) {
             Ok(coder) => (Ending::Going, coder),
             Err(ending) => (ending, Coder::Done),
         };
@@ -139,6 +147,7 @@ impl<'o> CoderBytes<'o> {
         Ok(Self {
             archive,
             source,
+            decoder_memory,
             reading,
             packed_at: packed_start,
             packed_end,
@@ -193,7 +202,7 @@ impl<'o> CoderBytes<'o> {
         match self.coder {
             Coder::Copy => self.copied(piece, wanted)?,
             Coder::Lzma(_) | Coder::Lzma2(_) => self.decompressed(piece, wanted, kept)?,
-            Coder::PpmdUnstarted { .. } | Coder::Ppmd(_) => self.ppmd_decoded(piece, wanted)?,
+            Coder::PpmdUnstarted { .. } | Coder::Ppmd { .. } => self.ppmd_decoded(piece, wanted)?,
             Coder::Done => self.ending = Ending::Failed,
         }
         if self.ending == Ending::Failed {
@@ -260,7 +269,7 @@ impl<'o> CoderBytes<'o> {
                 }
                 (step.consumed, lzma2_step(step.stop))
             }
-            Coder::Copy | Coder::PpmdUnstarted { .. } | Coder::Ppmd(_) | Coder::Done => {
+            Coder::Copy | Coder::PpmdUnstarted { .. } | Coder::Ppmd { .. } | Coder::Done => {
                 return Ok(());
             }
         };
@@ -293,6 +302,11 @@ impl<'o> CoderBytes<'o> {
 
     fn ppmd_decoded(&mut self, piece: &mut Vec<u8>, wanted: usize) -> Result<(), InputError> {
         if let Coder::PpmdUnstarted { order, memory } = self.coder {
+            let Ok(model) = self.decoder_memory.charged(u64::from(memory)) else {
+                self.coder = Coder::Done;
+                self.ending = Ending::HistoryOutgrown;
+                return Ok(());
+            };
             let started = PpmdStream::start(
                 &self.archive,
                 self.source.packed,
@@ -301,11 +315,14 @@ impl<'o> CoderBytes<'o> {
                 self.reading,
             )?;
             self.coder = match started {
-                PpmdStart::Started(stream) => Coder::Ppmd(stream),
+                PpmdStart::Started(stream) => Coder::Ppmd {
+                    stream,
+                    _model_charged: model,
+                },
                 PpmdStart::Failed => Coder::Done,
             };
         }
-        let Coder::Ppmd(stream) = &mut self.coder else {
+        let Coder::Ppmd { stream, .. } = &mut self.coder else {
             self.ending = Ending::Failed;
             return Ok(());
         };
@@ -362,7 +379,7 @@ impl CoderBytes<'_> {
             let mut beyond_the_length = Vec::new();
             return self.decompressed(&mut beyond_the_length, 0, None);
         }
-        if matches!(self.coder, Coder::PpmdUnstarted { .. } | Coder::Ppmd(_)) {
+        if matches!(self.coder, Coder::PpmdUnstarted { .. } | Coder::Ppmd { .. }) {
             let mut beyond_the_length = Vec::new();
             return self.ppmd_decoded(&mut beyond_the_length, 0);
         }
@@ -388,8 +405,15 @@ fn setup_of(source: &CoderSource) -> Option<SetupWork> {
     }
 }
 
-fn main_coder<'o>(source: &CoderSource) -> Result<Coder<'o>, Ending> {
-    let window = source.history_window();
+fn main_coder<'o>(
+    source: &CoderSource,
+    decoder_memory: &DecoderMemory,
+) -> Result<Coder<'o>, Ending> {
+    let window = source.history_window(decoder_memory);
+    let history = match source.history {
+        CoderHistory::ReadBackFromTheFolder => DecoderMemory::of_its_own(window),
+        CoderHistory::HeldInMemory => decoder_memory.clone(),
+    };
     match source.main {
         Some(MainCoder::Copy) if source.packed.length == source.length => Ok(Coder::Copy),
         Some(MainCoder::Copy) | None => Err(Ending::Failed),
@@ -400,13 +424,13 @@ fn main_coder<'o>(source: &CoderSource) -> Result<Coder<'o>, Ending> {
             let properties = LzmaProperties::read(properties, dictionary).ok_or(Ending::Failed)?;
             let bounds = LzmaBounds {
                 most_output: window,
-                largest_history: window,
+                history,
             };
             LzmaDecoder::new(properties, bounds)
                 .map(|decoder| Coder::Lzma(Box::new(decoder)))
                 .map_err(|_| Ending::HistoryOutgrown)
         }
-        Some(MainCoder::Lzma2 { dictionary }) => Lzma2Decoder::new(dictionary, window)
+        Some(MainCoder::Lzma2 { dictionary }) => Lzma2Decoder::new(dictionary, history)
             .map(|decoder| Coder::Lzma2(Box::new(decoder)))
             .map_err(|_| Ending::HistoryOutgrown),
         Some(MainCoder::Ppmd { order, memory }) => Ok(Coder::PpmdUnstarted { order, memory }),

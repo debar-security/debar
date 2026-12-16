@@ -26,6 +26,12 @@ pub struct HistoryCharged {
     held: DecoderHistoryHeld,
 }
 
+impl HistoryCharged {
+    pub(crate) const fn bytes(&self) -> u64 {
+        self.bytes
+    }
+}
+
 impl Drop for HistoryCharged {
     fn drop(&mut self) {
         self.held
@@ -43,6 +49,28 @@ pub struct DecoderMemory {
 impl DecoderMemory {
     pub(crate) const fn within(held: DecoderHistoryHeld, largest: u64) -> Self {
         Self { held, largest }
+    }
+
+    #[must_use]
+    pub fn of_its_own(largest: u64) -> Self {
+        Self::within(DecoderHistoryHeld::default(), largest)
+    }
+
+    pub(crate) fn room_left(&self) -> u64 {
+        self.largest.saturating_sub(self.held.bytes())
+    }
+
+    pub(crate) fn nothing_charged(&self) -> HistoryCharged {
+        self.held.charged(0)
+    }
+
+    pub(crate) fn charged_more(&self, charge: &mut HistoryCharged, more: u64) -> Result<(), Limit> {
+        if more > self.room_left() || !Rc::ptr_eq(&charge.held.0, &self.held.0) {
+            return Err(Limit::LargestDecoderHistory);
+        }
+        self.held.0.set(self.held.0.get().saturating_add(more));
+        charge.bytes = charge.bytes.saturating_add(more);
+        Ok(())
     }
 
     pub(crate) fn history(&self, length: usize) -> Result<DecoderHistory, Limit> {

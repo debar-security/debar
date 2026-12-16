@@ -6,7 +6,9 @@ use std::io::{Read, Write};
 use std::num::NonZeroU64;
 
 use cap::Cap;
-use debar_formats::{Lzma2Decoder, Lzma2Stop, LzmaBounds, LzmaDecoder, LzmaProperties, LzmaStop};
+use debar_formats::{
+    DecoderMemory, Lzma2Decoder, Lzma2Stop, LzmaBounds, LzmaDecoder, LzmaProperties, LzmaStop,
+};
 use lzma_rust2::{Lzma2Options, Lzma2Reader, Lzma2Writer, LzmaOptions, LzmaReader, LzmaWriter};
 
 #[global_allocator]
@@ -47,7 +49,8 @@ struct Chunked {
 }
 
 fn chunks_decoded(dictionary: u32, stream: &[u8], feeding: Feeding) -> Option<Chunked> {
-    let mut decoder = Lzma2Decoder::new(dictionary, LARGEST_HISTORY).ok()?;
+    let mut decoder =
+        Lzma2Decoder::new(dictionary, DecoderMemory::of_its_own(LARGEST_HISTORY)).ok()?;
     let mut output = Vec::new();
     let mut consumed = 0usize;
     loop {
@@ -199,7 +202,7 @@ fn lzma_decoded(
 ) -> Option<(Vec<u8>, LzmaStop)> {
     let bounds = LzmaBounds {
         most_output: u64::try_from(length).unwrap_or(u64::MAX),
-        largest_history: LARGEST_HISTORY,
+        history: DecoderMemory::of_its_own(LARGEST_HISTORY),
     };
     let mut decoder = LzmaDecoder::new(properties, bounds).ok()?;
     let mut output = Vec::new();

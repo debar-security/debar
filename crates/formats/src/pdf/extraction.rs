@@ -100,7 +100,7 @@ impl<'o> Extraction<'_, 'o> {
             context.room_to_decode(),
             context.room_to_produce(),
         )?;
-        let window = window.resuming_at(measured.retry_points);
+        let window = window.resuming_at(measured.retry_points, measured.decoding_holds);
         if let Some(needed) = measured.verdict.needed_beyond_the_limit {
             context.charge_noting_any_refusal(needed);
         }
@@ -198,9 +198,9 @@ impl<'o> Extraction<'_, 'o> {
         if let Some(bytes) = held {
             return self.streams.add_held(bytes, layout, &mut found);
         }
-        let Some(reading_charged) =
-            context.regenerated_reading_charged(most_reading_state_bytes_of(length))
-        else {
+        let Some(reading_charged) = context.regenerated_reading_charged(
+            most_reading_state_bytes_of(length, decoding.source_holds()),
+        ) else {
             return Ok(());
         };
         self.streams
@@ -278,9 +278,9 @@ impl<'o> Extraction<'_, 'o> {
                         (ScriptText::ObjectStream(Rc::new(bytes)), 0, length)
                     }
                     Some(ObjectText::DecodedAgain { decoding, length }) => {
-                        let Some(reading_charged) = context
-                            .regenerated_reading_charged(most_reading_state_bytes_of(length))
-                        else {
+                        let Some(reading_charged) = context.regenerated_reading_charged(
+                            most_reading_state_bytes_of(length, decoding.source_holds()),
+                        ) else {
                             return Ok(Extracted::Nothing);
                         };
                         (
@@ -403,7 +403,7 @@ impl<'o> Extraction<'_, 'o> {
                 if context.admit_a_part(length).is_err() {
                     return Ok(Extracted::Nothing);
                 }
-                kept_from_a_reading_again(decoding().as_mut(), length, context)?
+                kept_from_a_reading_again(decoding.started().as_mut(), length, context)?
             }
         };
         Ok(kept_part(part, wants_page_text, context))
@@ -630,7 +630,11 @@ fn decoded_again<'o>(
     reading_charged: &ReadingCharged,
 ) -> Object<'o> {
     Object::regenerable(
-        Box::new(Regenerated::new(pulls_of(decoding), length)),
+        Box::new(Regenerated::new(
+            pulls_of(decoding),
+            length,
+            decoding.source_holds(),
+        )),
         work.clone(),
         reading_charged.clone(),
     )

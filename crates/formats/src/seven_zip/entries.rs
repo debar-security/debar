@@ -116,7 +116,7 @@ impl<'o> PartSource<'o> for Entries<'o> {
 impl Entries<'_> {
     fn open(&mut self, context: &mut ModuleContext) -> Result<(), ModuleError> {
         self.state = State::Finished;
-        match opened(&self.object, context.largest_decoder_history())? {
+        match opened(&self.object, &context.decoder_memory())? {
             Opened::Archive(archive) => {
                 let archive = *archive;
                 if archive.header_ended_short {
@@ -363,8 +363,7 @@ impl<'o> Walking<'o> {
         if decoding == Decoding::Encrypted {
             return Ok(FolderContent::Encrypted);
         }
-        let largest_history = context.largest_decoder_history();
-        if decoding.model_memory() > largest_history {
+        if decoding.model_memory() > context.decoder_memory().room_left() {
             context.reached_silently(Limit::LargestDecoderHistory);
             return Ok(FolderContent::NotDecoded);
         }
@@ -383,7 +382,6 @@ impl<'o> Walking<'o> {
                     &decoding,
                     folder,
                     &packs,
-                    largest_history,
                     CoderHistory::ReadBackFromTheFolder,
                 )
             });
@@ -404,6 +402,7 @@ impl<'o> Walking<'o> {
             object,
             FolderToDecode {
                 source,
+                decoder_memory: context.decoder_memory(),
                 length,
                 check: folder.check,
                 members,

@@ -73,7 +73,7 @@ pub use context::{
 };
 pub use debar_image_decoding::PictureFormat;
 pub use decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
-pub use decoder_history::DecoderHistoryHeld;
+pub use decoder_history::{DecoderHistoryHeld, DecoderMemory};
 pub use deflate_decoder::{DeflateDecoded, DeflateDecoder, DeflateStop};
 pub use executable_layout::{
     ExecutableIcons, executable_icons, executable_layout, program_executable_facts,
