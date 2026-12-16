@@ -20,6 +20,7 @@ use crate::pespin_packed_executables::{PespinAttempt, pespin_attempt, pespin_rec
 use crate::petite_packed_executables::{PetiteAttempt, petite_attempt, petite_recognised};
 use crate::upack_packed_executables::{UnpackedUpack, UpackAttempt, upack_attempt};
 use crate::upx_packed_executables::{UpxAttempt, upx_attempt, upx_packed_image_left_unopened};
+use crate::yc_packed_executables::{YcAttempt, yc_attempt, yc_recognised};
 
 pub struct PackedExecutables;
 
@@ -135,6 +136,7 @@ fn outputs_in_the_reference_order<'o>(
         Later::StoppedBySizes => {
             petite_recognised(object, &layout)?
                 || pespin_recognised(object, &layout)?
+                || yc_recognised(object, &layout)?
                 || nspack_recognised(object, &layout)?
         }
     };
@@ -198,6 +200,15 @@ fn later_packers<'o>(
             false
         }
     };
+    let yc_not_unpacked = match yc_attempt(object, layout, switched_on, context)? {
+        YcAttempt::Unpacked(child) => return Ok(LaterOutcome::Unpacked(child)),
+        YcAttempt::SwitchedOff if context.records_wanted() => {
+            outputs.push(ModuleOutput::SwitchedOff(Unsupported::YcPackedImage));
+            false
+        }
+        YcAttempt::NotUnpacked => true,
+        YcAttempt::SwitchedOff | YcAttempt::NotYc | YcAttempt::RefusedAtALimit => false,
+    };
     let nspack_not_unpacked = match nspack_attempt(object, layout, switched_on, context)? {
         NspackAttempt::Unpacked(child) => return Ok(LaterOutcome::Unpacked(child)),
         NspackAttempt::SwitchedOff if context.records_wanted() => {
@@ -211,7 +222,10 @@ fn later_packers<'o>(
         | NspackAttempt::ScanEnds => false,
     };
     Ok(LaterOutcome::Left {
-        not_unpacked: petite_not_unpacked || pespin_not_unpacked || nspack_not_unpacked,
+        not_unpacked: petite_not_unpacked
+            || pespin_not_unpacked
+            || yc_not_unpacked
+            || nspack_not_unpacked,
     })
 }
 
