@@ -375,10 +375,10 @@ impl<'o> FourStreamBytes<'o> {
             return Ok(());
         }
         let failed_at = at.saturating_add(piece.as_slice().length());
-        let found_in_the_first_piece = at == 0 && converted != Converted::Whole;
-        if !found_in_the_first_piece || !self.streams_end_within_the_first_piece() {
+        let ended_in_the_first_piece = at == 0;
+        if !ended_in_the_first_piece || !self.streams_end_within_the_first_piece() {
             self.stage = self.unsettled(converted, failed_at);
-            if found_in_the_first_piece && converted == Converted::Failed {
+            if ended_in_the_first_piece && converted == Converted::Failed {
                 self.first_piece_as_if_every_stream_decodes(piece, failed_at, wanted)?;
             }
             return Ok(());
