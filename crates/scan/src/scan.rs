@@ -2286,6 +2286,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             (Unpacker::Nspack, EngineFeature::UnpackNspack),
             (Unpacker::Pespin, EngineFeature::UnpackPespin),
             (Unpacker::Petite, EngineFeature::UnpackPetite),
+            (Unpacker::Yc, EngineFeature::UnpackYc),
         ] {
             switched_on = switched_on.with(unpacker, self.feature_switched_on(feature)?);
         }

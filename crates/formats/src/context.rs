@@ -66,6 +66,7 @@ pub enum Unpacker {
     Nspack,
     Pespin,
     Petite,
+    Yc,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,7 +82,8 @@ impl UnpackersSwitchedOn {
             | Self::flag(Unpacker::Mew)
             | Self::flag(Unpacker::Nspack)
             | Self::flag(Unpacker::Pespin)
-            | Self::flag(Unpacker::Petite),
+            | Self::flag(Unpacker::Petite)
+            | Self::flag(Unpacker::Yc),
     };
 
     #[must_use]
@@ -113,6 +115,7 @@ impl UnpackersSwitchedOn {
             Unpacker::Nspack => 16,
             Unpacker::Pespin => 32,
             Unpacker::Petite => 64,
+            Unpacker::Yc => 128,
         }
     }
 }
