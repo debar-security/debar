@@ -5,8 +5,12 @@ use std::process::Command;
 
 use crate::{Failure, Outcome, release_binaries, run, workspace_root};
 
-const HEAP_GROWTH_KEPT_IN_THE_HEAP_REGION: &str =
-    "glibc.malloc.arena_max=1:glibc.malloc.mmap_threshold=33554432";
+const HEAP_KEPT_IN_THE_HEAP_REGION_AT_ITS_HIGH_WATER_MARK: &str = concat!(
+    "glibc.malloc.arena_max=1:",
+    "glibc.malloc.mmap_threshold=33554432:",
+    "glibc.malloc.trim_threshold=1099511627776:",
+    "glibc.malloc.top_pad=0"
+);
 const CORPUS: [&str; 4] = ["Cargo.lock", "README.md", "PRODUCT.md", "AGENTS.md"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,7 +125,10 @@ pub fn memory_held_writing_a_reservation(
 
 fn printed_memory_held(image: &Path, served_from: &Path, options: &[&str]) -> Outcome<String> {
     let mut swapping = swap(image, served_from, options)?;
-    swapping.env("GLIBC_TUNABLES", HEAP_GROWTH_KEPT_IN_THE_HEAP_REGION);
+    swapping.env(
+        "GLIBC_TUNABLES",
+        HEAP_KEPT_IN_THE_HEAP_REGION_AT_ITS_HIGH_WATER_MARK,
+    );
     Ok(String::from_utf8(run(&mut swapping)?)?)
 }
 
