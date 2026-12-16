@@ -60,7 +60,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - name: Fetch the pinned databases
-        run: crates/clamav-signatures/fetch-pinned-databases target/pinned-databases
+        run: crates/clamav-signatures/fetch-pinned-databases
       - run: ./in-toolchain cargo xtask check
         env:
           GH_TOKEN: ${{ github.token }}

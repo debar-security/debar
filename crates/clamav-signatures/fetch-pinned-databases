@@ -2,7 +2,19 @@
 set -eu
 
 part="$(cd "$(dirname "$0")" && pwd)"
-destination="${1:?usage: fetch-pinned-databases DIRECTORY}"
+if [ "$#" -gt 1 ]; then
+    echo "usage: fetch-pinned-databases [DIRECTORY]" >&2
+    exit 2
+elif [ "$#" -eq 1 ]; then
+    destination="$1"
+elif [ -n "${DEBAR_PINNED_DATABASES:-}" ]; then
+    case "$DEBAR_PINNED_DATABASES" in
+        /*) destination="$DEBAR_PINNED_DATABASES" ;;
+        *) destination="$(git -C "$part" rev-parse --show-toplevel)/$DEBAR_PINNED_DATABASES" ;;
+    esac
+else
+    destination="$(git -C "$part" rev-parse --path-format=absolute --git-common-dir)/pinned-databases"
+fi
 release="$(cat "$part/pinned-databases-release")"
 
 if command -v sha256sum >/dev/null 2>&1; then
@@ -16,9 +28,14 @@ if [ -d "$destination" ] && (cd "$destination" && check_sums "$part/pinned-datab
 fi
 
 mkdir -p "$destination"
+downloading="$(mktemp -d "$destination.downloading.XXXXXX")"
+trap 'rm -rf "$downloading"' EXIT
 while read -r _ file; do
     curl --fail --location --silent --show-error --retry 5 --retry-all-errors --retry-max-time 1800 --connect-timeout 30 --speed-limit 1024 --speed-time 60 \
-        --output "$destination/$file" "$release/$file"
+        --output "$downloading/$file" "$release/$file"
 done < "$part/pinned-databases.sha256"
-(cd "$destination" && check_sums "$part/pinned-databases.sha256")
+(cd "$downloading" && check_sums "$part/pinned-databases.sha256")
+while read -r _ file; do
+    mv -f "$downloading/$file" "$destination/$file"
+done < "$part/pinned-databases.sha256"
 echo "fetch-pinned-databases: the pinned databases are in $destination"

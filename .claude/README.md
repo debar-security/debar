@@ -16,8 +16,8 @@ The catalogue of this repository's skills, agents and board tasks. The shared co
 | `/pr [draft \| ready \| merge \| <n>]` | Hand in the branch's claimed work as a pull request that closes its issues and moves them to In Review when ready; `main` takes no direct pushes |
 | `/autofix [--unattended] [<issue>]` | Take the next Open issue on the board (or a named one) and deliver it through its lane as a pull request, or hand it back on the issue with questions, labelled `agent-blocked`; never merges |
 | `/autofix-schedule [nightly \| every <n> hours \| HH:MM \| remove] [<n> issues]` | Set up, change or remove this machine's schedule of unattended `/autofix` runs, through T3 Code or launchd/cron |
-| `/worktree <name>` | A new worktree beside the main checkout, on its own branch from the latest `main` |
-| `/work-status` | Snapshot of your in-flight worktrees, branches, held issues, pull requests and conversations |
+| `/worktree <name>` | A new worktree beside the main checkout, on its own branch from the latest `main`, sharing the machine's databases and caches; `./finish-work` removes it once its work lands |
+| `/work-status` | Snapshot of your in-flight worktrees, branches, held issues, pull requests and conversations, and of finished work still on disk |
 | `/lazyspec`, `/lazyspec-validate` | Change a requirement with its married test; check every requirement is still married (plugin skills, named in `AGENTS.md`) |
 
 ## Agents
@@ -38,7 +38,7 @@ They need `GH_TOKEN` exported (`export GH_TOKEN="$(gh auth token)"`, with the `p
 | `claim-next [<issue> [--include-blocked]]`, `claim-next --peek` | `autofix`, `run-unattended` |
 | `check-claim <issue>...`, `issue-brief <issue>`, `hand-back <issue> (--body-file <f> \| --release-only)` | `autofix` |
 
-`.claude/skills/autofix/run-unattended` is the host-side runner a launchd or cron schedule starts.
+`.claude/skills/autofix/run-unattended` is the host-side runner a launchd or cron schedule starts. `./finish-work`, at the repository's root, is the host-side cleanup the `pr`, `worktree`, `work-status` and `autofix` skills end with (AGENTS.md, Commands).
 
 ## The board
 

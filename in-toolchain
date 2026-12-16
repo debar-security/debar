@@ -23,7 +23,7 @@ if [ -z "${CI:-}" ]; then
             exec 9>"/sccache/$shard.lock"
             if flock --nonblock 9; then
                 sleep infinity </dev/null >/dev/null 2>&1 &
-                export RUSTC_WRAPPER=sccache SCCACHE_DIR="/sccache/$shard" SCCACHE_CACHE_SIZE=4G
+                export RUSTC_WRAPPER=sccache SCCACHE_DIR="/sccache/$shard" SCCACHE_CACHE_SIZE=4G CARGO_INCREMENTAL=0
                 exec "$@" 9>&-
             fi
         done
@@ -41,17 +41,33 @@ set -- \
     --volume debar-cargo-advisory-dbs:/usr/local/cargo/advisory-dbs \
     --env CARGO_TERM_COLOR \
     --env GH_TOKEN \
+    --env DEBAR_PINNED_DATABASES \
     "$image" "$@"
 
 if [ -n "$sccache" ]; then
     set -- --volume debar-sccache:/sccache "$@"
 fi
 
+case "${DEBAR_PINNED_DATABASES:-}" in
+    /*)
+        if [ -d "$DEBAR_PINNED_DATABASES" ]; then
+            set -- --volume "$DEBAR_PINNED_DATABASES:$DEBAR_PINNED_DATABASES:ro" "$@"
+        fi
+        ;;
+esac
+
 git_common_directory="$(git -C "$repository" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
 case "$git_common_directory" in
     "" | "$repository/.git") ;;
     *) set -- --volume "$git_common_directory:$git_common_directory" "$@" ;;
 esac
+if [ -n "$git_common_directory" ]; then
+    set -- \
+        --label "debar.repository=$git_common_directory" \
+        --label "debar.branch=$(git -C "$repository" branch --show-current)" \
+        --label "debar.worktree=$(cd "$repository" && pwd -P)" \
+        "$@"
+fi
 
 if [ -t 0 ] && [ -t 1 ]; then
     set -- --tty "$@"
