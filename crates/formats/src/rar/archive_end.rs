@@ -24,30 +24,35 @@ pub fn archive_extent_found_beyond_the_reference(
 type BlockReader = fn(&Object<'_>, u64) -> Result<Read, ModuleError>;
 
 fn archive_extent_from_its_marker(object: &Object<'_>) -> Result<ExtentFound, ModuleError> {
-    let (header_at, blocks_at): (BlockReader, u64) = match search(object)? {
-        Search::Opened(Opening::Archive {
-            format: Format::Rar5,
-            blocks_at,
-        }) => (rar5_headers::block_at, blocks_at),
-        Search::Opened(Opening::Archive {
-            format: Format::Rar4,
-            blocks_at,
-        }) => (rar4_headers::block_at, blocks_at),
-        Search::Opened(Opening::CutShort) => {
-            return Ok(ExtentFound::Unestablished {
-                marker_ends_at: None,
-            });
-        }
-        Search::Opened(
-            Opening::Archive {
-                format: Format::Rar14,
-                ..
+    let (header_at, longest_end_block, blocks_at): (BlockReader, Option<u64>, u64) =
+        match search(object)? {
+            Search::Opened(Opening::Archive {
+                format: Format::Rar5,
+                blocks_at,
+            }) => (rar5_headers::block_at, None, blocks_at),
+            Search::Opened(Opening::Archive {
+                format: Format::Rar4,
+                blocks_at,
+            }) => (
+                rar4_headers::block_at,
+                Some(u64::from(rar4_headers::END_HEADER_WITH_EVERY_FIELD)),
+                blocks_at,
+            ),
+            Search::Opened(Opening::CutShort) => {
+                return Ok(ExtentFound::Unestablished {
+                    marker_ends_at: None,
+                });
             }
-            | Opening::LaterFormat
-            | Opening::NotFound,
-        )
-        | Search::PastTheReferenceSearch(_) => return Ok(ExtentFound::ToTheEnd),
-    };
+            Search::Opened(
+                Opening::Archive {
+                    format: Format::Rar14,
+                    ..
+                }
+                | Opening::LaterFormat
+                | Opening::NotFound,
+            )
+            | Search::PastTheReferenceSearch(_) => return Ok(ExtentFound::ToTheEnd),
+        };
     let unestablished = ExtentFound::Unestablished {
         marker_ends_at: Some(blocks_at),
     };
@@ -73,6 +78,10 @@ fn archive_extent_from_its_marker(object: &Object<'_>) -> Result<ExtentFound, Mo
             return Ok(unestablished);
         }
         if block.kind == BlockKind::End {
+            let end_block_length = block.next_at.saturating_sub(at);
+            if longest_end_block.is_some_and(|longest| end_block_length > longest) {
+                return Ok(unestablished);
+            }
             return Ok(if block.next_at == length {
                 ExtentFound::ToTheEnd
             } else {
@@ -411,5 +420,23 @@ mod tests {
         assert!(!ends([carried.as_slice(), b"after"].concat()));
         assert!(!ends(wrong_crc));
         assert!(!ends(rar4_block(0x73, 0, &[0; 6])));
+    }
+
+    #[test]
+    fn a_rar4_end_block_longer_than_its_defined_fields_proves_no_extent() {
+        let inner_end = rar4_block(0x7b, 0x4000, &[]);
+        let mut holding_an_end = vec![0; 7];
+        holding_an_end.extend_from_slice(&inner_end);
+        let longest = rar4_archive_ended_by(&[0; 13]);
+        let holding = rar4_archive_ended_by(&holding_an_end);
+
+        assert_eq!(extent_of(longest), ExtentFound::ToTheEnd);
+        assert_eq!(
+            extent_of(holding.clone()),
+            ExtentFound::Unestablished {
+                marker_ends_at: Some(7)
+            }
+        );
+        assert!(ends_with_an_end_block(&Object::held(holding, WorkMeter::unlimited())).unwrap());
     }
 }

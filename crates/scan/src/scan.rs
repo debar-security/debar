@@ -1834,14 +1834,27 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if child == Child::Scanned
             && let Some(searched) = self.last_part_scanned.take()
         {
-            self.carried_by_a_part(&carried, &searched);
+            match self.carried_by_a_part(&carried, &searched) {
+                Ok(()) => {}
+                Err(InputError::WorkSpent) => {
+                    if self.limit_reached(Limit::ScanTime)? == Flow::Abort {
+                        return Ok(Child::Aborted);
+                    }
+                }
+                Err(failure) => return Err(failure.into()),
+            }
         }
         Ok(child)
     }
 
-    fn carried_by_a_part(&mut self, windows: &[ObjectWindow], searched: &PartSearched) {
+    fn carried_by_a_part(
+        &mut self,
+        windows: &[ObjectWindow],
+        searched: &PartSearched,
+    ) -> Result<(), InputError> {
         let stretches = stretches_of(windows, searched.search);
-        let objects_found = where_the_carrier_holds(windows, &searched.objects_found);
+        let objects_found =
+            where_the_carrier_holds(windows, &searched.objects_found, &self.ledger.shared_work())?;
         let size_of_each = |size: usize| u64::try_from(size).unwrap_or(u64::MAX);
         let count =
             u64::try_from(stretches.len().saturating_add(objects_found.len())).unwrap_or(u64::MAX);
@@ -1852,13 +1865,14 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     .saturating_mul(size_of_each(size_of::<EmbeddedObjectFound>())),
             );
         if bytes > self.room_made_for(bytes) {
-            return;
+            return Ok(());
         }
         self.ledger.shared_work().charge(count);
         let room = ChargedRoom::charged_to(self.held(), bytes);
         self.current_mut()
             .bytes_its_parts_carry
             .add(stretches, objects_found, room);
+        Ok(())
     }
 
     fn part_scanned(&mut self, part: Part<'o>) -> Result<Child, ScanFailure> {

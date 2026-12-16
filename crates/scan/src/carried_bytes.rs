@@ -1,5 +1,7 @@
 use debar_formats::{ChargedRoom, ObjectWindow};
 use debar_image::ObjectKind;
+use debar_matching::WorkMeter;
+use debar_platform::input::InputError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ArchivesSought {
@@ -64,25 +66,38 @@ pub(crate) fn stretches_of(windows: &[ObjectWindow], part: OwnBytesSearch) -> Ve
 pub(crate) fn where_the_carrier_holds(
     windows: &[ObjectWindow],
     objects_found: &[EmbeddedObjectFound],
-) -> Vec<EmbeddedObjectFound> {
-    objects_found
-        .iter()
-        .filter_map(|found| {
-            let mut part_offset = 0u64;
-            for window in windows {
-                let past = part_offset.saturating_add(window.length);
-                if found.starts_at < past {
-                    let into = found.starts_at.checked_sub(part_offset)?;
-                    return Some(EmbeddedObjectFound {
-                        starts_at: window.offset.checked_add(into)?,
-                        scanned_as: found.scanned_as,
-                    });
-                }
-                part_offset = past;
-            }
-            None
-        })
-        .collect()
+    work: &WorkMeter,
+) -> Result<Vec<EmbeddedObjectFound>, InputError> {
+    let mut window_starts_in_the_part = Vec::with_capacity(windows.len());
+    let mut part_offset = 0u64;
+    for window in windows {
+        work.charge_within_the_budget(1)?;
+        window_starts_in_the_part.push(part_offset);
+        part_offset = part_offset.saturating_add(window.length);
+    }
+    let steps_to_find_a_window = u64::from(windows.len().bit_width()).max(1);
+    let mut placed = Vec::with_capacity(objects_found.len());
+    for found in objects_found {
+        work.charge_within_the_budget(steps_to_find_a_window)?;
+        let holding = window_starts_in_the_part
+            .partition_point(|start| *start <= found.starts_at)
+            .checked_sub(1);
+        let Some((window, start)) = holding
+            .and_then(|index| Some((windows.get(index)?, window_starts_in_the_part.get(index)?)))
+        else {
+            continue;
+        };
+        let into = found.starts_at.saturating_sub(*start);
+        if into < window.length
+            && let Some(starts_at) = window.offset.checked_add(into)
+        {
+            placed.push(EmbeddedObjectFound {
+                starts_at,
+                scanned_as: found.scanned_as,
+            });
+        }
+    }
+    Ok(placed)
 }
 
 #[derive(Debug, Default)]
@@ -205,7 +220,9 @@ mod tests {
         let placed = where_the_carrier_holds(
             &windows(&[(100, 10), (300, 0), (500, 10)]),
             &[found(0), found(9), found(10), found(19), found(20)],
-        );
+            &WorkMeter::unlimited(),
+        )
+        .unwrap();
         assert_eq!(placed, [found(100), found(109), found(500), found(509)]);
 
         let mut carried = BytesPartsCarry::default();
@@ -220,5 +237,28 @@ mod tests {
             starts_at: 500,
             scanned_as: ObjectKind::Zip,
         }));
+    }
+
+    #[test]
+    fn placing_what_a_part_found_charges_work_growing_with_its_windows_and_finds_not_their_product()
+    {
+        let work_to_place = |count: u64| {
+            let spans: Vec<(u64, u64)> = (0..count).map(|index| (index * 10, 10)).collect();
+            let finds: Vec<EmbeddedObjectFound> = (0..count)
+                .map(|index| EmbeddedObjectFound {
+                    starts_at: (count - 1) * 10 + index % 10,
+                    scanned_as: ObjectKind::Rar,
+                })
+                .collect();
+            let work = WorkMeter::unlimited();
+            let placed = where_the_carrier_holds(&windows(&spans), &finds, &work).unwrap();
+            assert_eq!(placed.len(), finds.len());
+            work.spent()
+        };
+
+        let once = work_to_place(2_000);
+        let doubled = work_to_place(4_000);
+
+        assert!(doubled < once * 3, "{once} then {doubled}");
     }
 }

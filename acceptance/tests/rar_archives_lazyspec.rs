@@ -5469,6 +5469,24 @@ fn rar4_markers_in_a_searched_file_hold_no_place_among_its_extra_files(
     );
 }
 
+fn rar4_end_block_holding_a_whole_end_block() -> Vec<u8> {
+    let low_crc = |header: &[u8]| {
+        let mut crc = flate2::Crc::new();
+        crc.update(header);
+        u16::try_from(crc.sum() & 0xffff).unwrap().to_le_bytes()
+    };
+    let inner_header = [0x7b, 0x00, 0x40, 0x07, 0x00];
+    let mut inner = low_crc(&inner_header).to_vec();
+    inner.extend_from_slice(&inner_header);
+    let mut outer_header = vec![0x7b, 0x00, 0x40];
+    outer_header.extend(u16::try_from(7 + 7 + inner.len()).unwrap().to_le_bytes());
+    outer_header.extend_from_slice(&[0; 7]);
+    outer_header.extend_from_slice(&inner);
+    let mut outer = low_crc(&outer_header).to_vec();
+    outer.extend(outer_header);
+    outer
+}
+
 fn a_rar4_archive_not_proved_to_end_its_carrier_is_not_found(
     directory: &Path,
     image: &Path,
@@ -5481,10 +5499,20 @@ fn a_rar4_archive_not_proved_to_end_its_carrier_is_not_found(
         .without_an_end()
         .bytes();
     let followed = [appended, b"bytes after the archive"].concat();
+    let ended_by_a_long_end_block_holding_another = [
+        carrier,
+        &without_an_end,
+        &rar4_end_block_holding_a_whole_end_block(),
+    ]
+    .concat();
     let mut with_a_damaged_main_header = appended.to_vec();
     with_a_damaged_main_header[carrier.len() + RAR4_MARKER_LENGTH] ^= 1;
     for (unfound, what) in [
         ([carrier, &without_an_end].concat(), "without an end block"),
+        (
+            ended_by_a_long_end_block_holding_another,
+            "an end block holding another",
+        ),
         (followed, "followed"),
         (with_a_damaged_main_header, "a damaged main header"),
     ] {
