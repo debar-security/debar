@@ -124,6 +124,13 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: Not built yet. A detection beyond the reference's must be one a comparison proves, and the comparison harness's independent extractor does not yet prove these forms: the comparison harness's issue 52.
 - **Status**: Not yet. the comparison harness's issue 52.
 
+## RAR 1.5 to 4.x archives appended to archives not searched for embedded types
+
+- **What**: A RAR 1.5 to 4.x archive appended to a ZIP, gzip, tar, old CPIO, Office Open XML, Hangul, TNEF or partition object, outside the files that object holds.
+- **What Debar does instead**: The object and the files it holds are scanned; the appended archive is not found, so it is neither scanned nor named, and the scan can report the file wholly scanned (`specs/rar-archives.lazyspec.md`, "A RAR Archive Inside Another File Is Scanned From Its Marker"). The reference scanner does not find it either, so no detection it makes is lost. A RAR 1.5 to 4.x archive stored as one of the object's files is scanned as that file.
+- **Why**: Not built yet. Such objects' own bytes are not searched for the types inside them, and a RAR 1.5 to 4.x archive's end block is optional, so whether one ends the object needs a rule of its own: [#589](https://github.com/debar-security/debar/issues/589).
+- **Status**: Not yet. [#589](https://github.com/debar-security/debar/issues/589).
+
 ## RAR files continued in another volume
 
 - **What**: A file in a RAR archive marked as a volume that continues into the next volume, or that continues from an earlier one.
