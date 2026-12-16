@@ -10,6 +10,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::byte_store::StoreError;
 use crate::context::ModuleContext;
+use crate::decoder_history::HistoryCharged;
 use crate::executable_layout::{PackingLayout, PackingSection};
 use crate::facts::Unsupported;
 use crate::limits::Limit;
@@ -34,7 +35,7 @@ pub enum UpxAttempt<'o> {
 }
 
 enum Unpacking {
-    Image(Vec<u8>, UnpackedImage, FoundBy),
+    Image(Vec<u8>, UnpackedImage, FoundBy, HistoryCharged),
     NotUnpacked,
     LimitEndsTheScan,
     SizesEndTheScan,
@@ -45,12 +46,15 @@ pub fn upx_attempt<'o>(
     layout: &PackingLayout,
     context: &mut ModuleContext,
 ) -> Result<UpxAttempt<'o>, ModuleError> {
-    let (working_image, unpacked, found_by) = match unpacked_image(object, layout, context)? {
-        Unpacking::Image(working_image, unpacked, found_by) => (working_image, unpacked, found_by),
-        Unpacking::NotUnpacked => return Ok(UpxAttempt::NotUnpacked),
-        Unpacking::LimitEndsTheScan => return Ok(UpxAttempt::LimitEndsTheScan),
-        Unpacking::SizesEndTheScan => return Ok(UpxAttempt::SizesEndTheScan),
-    };
+    let (working_image, unpacked, found_by, decoder_memory) =
+        match unpacked_image(object, layout, context)? {
+            Unpacking::Image(working_image, unpacked, found_by, decoder_memory) => {
+                (working_image, unpacked, found_by, decoder_memory)
+            }
+            Unpacking::NotUnpacked => return Ok(UpxAttempt::NotUnpacked),
+            Unpacking::LimitEndsTheScan => return Ok(UpxAttempt::LimitEndsTheScan),
+            Unpacking::SizesEndTheScan => return Ok(UpxAttempt::SizesEndTheScan),
+        };
     let production = match found_by {
         FoundBy::TheReference => context.produce(),
         FoundBy::DebarAlone => context.produce_beyond_the_reference(),
@@ -60,6 +64,7 @@ pub fn upx_attempt<'o>(
     };
     let written = unpacked.write_from(&working_image, &mut |bytes| production.write(bytes));
     drop(working_image);
+    drop(decoder_memory);
     match written {
         Some(written) => {
             if kept_where_found(found_by, written, context)?.is_none() {
@@ -107,13 +112,14 @@ enum Room {
     Unpackable {
         room: u32,
         working_image_bytes: usize,
+        held_while_unpacking: u64,
     },
     TooLittleToUnpack,
     LargerThanTheReferenceAllocates,
     PastTheDecoderBound,
 }
 
-fn room_to_unpack(room: u64, packed_length: u32, largest_decoder_history: u64) -> Room {
+fn room_to_unpack(room: u64, packed_length: u32) -> Room {
     if packed_length < LEAST_PACKED_BYTES || room <= u64::from(packed_length) {
         return Room::TooLittleToUnpack;
     }
@@ -124,13 +130,11 @@ fn room_to_unpack(room: u64, packed_length: u32, largest_decoder_history: u64) -
     if room > u64::from(LARGEST_IMAGE) {
         return Room::LargerThanTheReferenceAllocates;
     }
-    if held_while_unpacking > largest_decoder_history {
-        return Room::PastTheDecoderBound;
-    }
     match (u32::try_from(room), usize::try_from(working_image_bytes)) {
         (Ok(room), Ok(working_image_bytes)) => Room::Unpackable {
             room,
             working_image_bytes,
+            held_while_unpacking,
         },
         _ => Room::PastTheDecoderBound,
     }
@@ -181,14 +185,18 @@ fn unpacked_image(
     if context.admit(room.max(u64::from(packed_length))).is_err() {
         return Ok(Unpacking::LimitEndsTheScan);
     }
-    let (room, working_image_bytes) =
-        match room_to_unpack(room, packed_length, context.largest_decoder_history()) {
+    let (room, working_image_bytes, held_while_unpacking) =
+        match room_to_unpack(room, packed_length) {
             Room::Unpackable {
                 room,
                 working_image_bytes,
-            } => (room, working_image_bytes),
+                held_while_unpacking,
+            } => (room, working_image_bytes, held_while_unpacking),
             refused => return no_room_to_unpack(object, layout, &refused, context),
         };
+    let Ok(decoder_memory) = context.decoder_memory_charged(held_while_unpacking) else {
+        return no_room_to_unpack(object, layout, &Room::PastTheDecoderBound, context);
+    };
     let Some(entry_code) = entry_code_of(object, layout)? else {
         return Ok(Unpacking::SizesEndTheScan);
     };
@@ -211,17 +219,13 @@ fn unpacked_image(
     else {
         return Ok(Unpacking::SizesEndTheScan);
     };
-    let held = u64::try_from(working_image_bytes)
-        .unwrap_or(u64::MAX)
-        .saturating_add(u64::from(packed_length))
-        .saturating_add(BYTES_READ_PAST_THE_PACKED_DATA);
     let work_beyond_the_reference = context.work_beyond_the_reference();
     let mut image = WorkingImage::zeroed(working_image_bytes, object);
     let outcome = unpacked(
         &PackedExecutable {
             packed,
             packed_and_what_follows: &packed_and_what_follows,
-            room_left_under_the_bound: context.largest_decoder_history().saturating_sub(held),
+            decoder_memory: &context.decoder_memory(),
             room,
             entry_code: &entry_code,
             entry_point_address: layout.entry_point_address,
@@ -239,10 +243,12 @@ fn unpacked_image(
     }
     let image = image.settled()?;
     match outcome {
-        Outcome::Unpacked(unpacked, found_by) => Ok(Unpacking::Image(image, unpacked, found_by)),
+        Outcome::Unpacked(unpacked, found_by) => {
+            Ok(Unpacking::Image(image, unpacked, found_by, decoder_memory))
+        }
         Outcome::UnpackedFromDataCutShort(unpacked, found_by) => {
             context.reached_silently_where_found(found_by, Limit::DamagedStructure);
-            Ok(Unpacking::Image(image, unpacked, found_by))
+            Ok(Unpacking::Image(image, unpacked, found_by, decoder_memory))
         }
         Outcome::PastTheDecoderBound => {
             context.reached_silently(Limit::LargestDecoderHistory);
