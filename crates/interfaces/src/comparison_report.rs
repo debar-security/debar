@@ -335,6 +335,7 @@ pub(crate) const fn limit_name(limit: Limit) -> &'static str {
         Limit::ProgramState => "program-state",
         Limit::ProgramBuffers => "program-buffers",
         Limit::PictureMemory => "picture",
+        Limit::LargestEmbeddedExecutable => "embedded-executable-size",
     }
 }
 

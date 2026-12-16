@@ -11,7 +11,7 @@ use std::thread;
 use acceptance::{Failure, Outcome};
 use debar::{EffectiveSettings, GivenSettings, Image, ImageCheck, Scanner};
 
-const USAGE: &str = "usage: swap-cost [--end-before-the-open|--end-after-the-open] [--retain-heap BYTES] [--retain-a-thread] [--touch-reserved BYTES] SERVED NEWER CORPUS_FILE...\n  Opens the image at SERVED and, while a scan holds that image, scans the corpus on it, publishes NEWER at SERVED,\n  opens it and scans the corpus on it. Prints, with one image and with both, the summed size of the private writable\n  mappings and the private pages committed in them, whether the heap region is present, the 64 MiB allocator arenas reserved and the threads. Under\n  callgrind, the endings around the open count its instructions by their difference. --retain-heap and\n  --retain-a-thread hold BYTES of heap, written in a mapping of their own, or a thread, from the newer image's scans on; --touch-reserved reserves BYTES\n  of heap in a mapping of their own, untouched before the first reading, and writes to them before the second.";
+const USAGE: &str = "usage: swap-cost [--end-before-the-open|--end-after-the-open] [--retain-heap BYTES] [--retain-a-thread] [--touch-reserved BYTES] [--per-scan-allocation BYTES] SERVED NEWER CORPUS_FILE...\n  Opens the image at SERVED and, while a scan holds that image, scans the corpus on it, publishes NEWER at SERVED,\n  opens it and scans the corpus on it. Prints, with one image and with both, the summed size of the private writable\n  mappings and the private pages committed in them, whether the heap region is present, the 64 MiB allocator arenas reserved and the threads. Under\n  callgrind, the endings around the open count its instructions by their difference. --retain-heap and\n  --retain-a-thread hold BYTES of heap, written in a mapping of their own, or a thread, from the newer image's scans on; --touch-reserved reserves BYTES\n  of heap in a mapping of their own, untouched before the first reading, and writes to them before the second. --per-scan-allocation holds BYTES of heap while each batch of scans runs,\n  as a per-scan allocation that grew by that much would.";
 
 const A_MAPPING_OF_ITS_OWN_BYTES: usize = 40 << 20;
 
@@ -28,6 +28,7 @@ struct Run {
     retained_heap_bytes: usize,
     retains_a_thread: bool,
     touched_reserved_bytes: usize,
+    per_scan_allocation_bytes: usize,
 }
 
 struct Held {
@@ -61,6 +62,7 @@ fn run_from(mut arguments: &[PathBuf]) -> Outcome<(Run, &[PathBuf])> {
         retained_heap_bytes: 0,
         retains_a_thread: false,
         touched_reserved_bytes: 0,
+        per_scan_allocation_bytes: 0,
     };
     loop {
         match arguments {
@@ -78,6 +80,10 @@ fn run_from(mut arguments: &[PathBuf]) -> Outcome<(Run, &[PathBuf])> {
             }
             [flag, bytes, rest @ ..] if flag == Path::new("--touch-reserved") => {
                 run.touched_reserved_bytes = byte_count(bytes)?;
+                arguments = rest;
+            }
+            [flag, bytes, rest @ ..] if flag == Path::new("--per-scan-allocation") => {
+                run.per_scan_allocation_bytes = byte_count(bytes)?;
                 arguments = rest;
             }
             [flag, bytes, rest @ ..] if flag == Path::new("--retain-heap") => {
@@ -102,6 +108,7 @@ fn switch_while_a_scan_holds_the_older(
     newer: &Path,
     corpus: &[PathBuf],
 ) -> Outcome<()> {
+    let mut proc_files = ProcFiles::new();
     let (image, scanner) = opened(served)?;
     let contents = corpus_contents(corpus)?;
     let per_scan = scanner.per_scan_settings(&[])?;
@@ -122,12 +129,14 @@ fn switch_while_a_scan_holds_the_older(
         has_started
             .recv()
             .map_err(|_| Failure("the holding scan never started".to_owned()))?;
-        scan_everything(&scanner, &contents)?;
-        scan_everything(&scanner, &contents)?;
+        scan_everything(&scanner, &contents, run.per_scan_allocation_bytes)?;
+        scan_everything(&scanner, &contents, run.per_scan_allocation_bytes)?;
         let mut reserved = untouched_reservation(run.touched_reserved_bytes);
-        let one_image = held()?;
+        let one_image = held(&mut proc_files)?;
         let written_span = span_to_be_written(&reserved, run.touched_reserved_bytes)?;
-        let at_the_first_reading = written_span.map(reservation_reading).transpose()?;
+        let at_the_first_reading = written_span
+            .map(|span| reservation_reading(&mut proc_files, span))
+            .transpose()?;
         publish(newer, served)?;
         if run.ending == Ending::BeforeTheOpen {
             std::process::exit(0);
@@ -147,10 +156,12 @@ fn switch_while_a_scan_holds_the_older(
         let retained_thread = run
             .retains_a_thread
             .then(|| scope.spawn(move || stopped.recv()));
-        scan_everything(&scanner, &contents)?;
-        scan_everything(&scanner, &contents)?;
-        let two_images = held()?;
-        let at_the_second_reading = written_span.map(reservation_reading).transpose()?;
+        scan_everything(&scanner, &contents, run.per_scan_allocation_bytes)?;
+        scan_everything(&scanner, &contents, run.per_scan_allocation_bytes)?;
+        let two_images = held(&mut proc_files)?;
+        let at_the_second_reading = written_span
+            .map(|span| reservation_reading(&mut proc_files, span))
+            .transpose()?;
         if let (Some(span), Some(first), Some(second)) =
             (written_span, at_the_first_reading, at_the_second_reading)
         {
@@ -232,16 +243,19 @@ fn span_to_be_written(reserved: &[u8], bytes: usize) -> Outcome<Option<WrittenSp
     }))
 }
 
-fn reservation_reading(span: WrittenSpan) -> Outcome<ReservationReading> {
-    let mapping = committed_by_mapping()?
-        .into_iter()
-        .find(|mapping| mapping.start <= span.address && span.address < mapping.end)
-        .ok_or_else(|| {
-            Failure(format!(
-                "the counter reads no private writable mapping holding the reservation at {:#x}",
-                span.address
-            ))
-        })?;
+fn reservation_reading(files: &mut ProcFiles, span: WrittenSpan) -> Outcome<ReservationReading> {
+    let mut holding_the_reservation = None;
+    for_each_committed_mapping(files.text("/proc/self/smaps")?, |mapping| {
+        if mapping.start <= span.address && span.address < mapping.end {
+            holding_the_reservation = Some(mapping);
+        }
+    })?;
+    let mapping = holding_the_reservation.ok_or_else(|| {
+        Failure(format!(
+            "the counter reads no private writable mapping holding the reservation at {:#x}",
+            span.address
+        ))
+    })?;
     let unaddressable = || Failure("the reservation's mapping is not page-aligned".to_owned());
     let mapping_first_page = mapping
         .start
@@ -346,32 +360,113 @@ struct Region<'maps> {
     name: Option<&'maps str>,
 }
 
-fn held() -> Outcome<Held> {
-    let maps = fs::read_to_string("/proc/self/maps")?;
-    let regions = maps.lines().map(region).collect::<Outcome<Vec<_>>>()?;
-    let private_writable_bytes = regions
-        .iter()
-        .filter(|region| is_private_writable(region.permissions))
-        .map(|region| region.end.saturating_sub(region.start))
-        .sum();
+const PROC_FILE_BUFFER_BYTES: usize = 2 << 20;
+
+struct ProcFiles {
+    buffer: Vec<u8>,
+}
+
+impl ProcFiles {
+    fn new() -> Self {
+        Self {
+            buffer: vec![0; PROC_FILE_BUFFER_BYTES],
+        }
+    }
+
+    fn text(&mut self, path: &str) -> Outcome<&str> {
+        let mut file = fs::File::open(path)?;
+        let mut length = 0;
+        loop {
+            let unfilled = self
+                .buffer
+                .get_mut(length..)
+                .filter(|unfilled| !unfilled.is_empty())
+                .ok_or_else(|| {
+                    Failure(format!(
+                        "{path} is longer than the {PROC_FILE_BUFFER_BYTES}-byte buffer its readings share"
+                    ))
+                })?;
+            match file.read(unfilled)? {
+                0 => break,
+                read => length = length.saturating_add(read),
+            }
+        }
+        Ok(std::str::from_utf8(
+            self.buffer.get(..length).unwrap_or_default(),
+        )?)
+    }
+}
+
+#[derive(Default)]
+struct MapsTally {
+    private_writable_bytes: u64,
+    heap_region: bool,
+    arena_reservations: usize,
+    unnamed_run: Option<(u64, u64)>,
+}
+
+impl MapsTally {
+    fn add(&mut self, region: &Region<'_>) {
+        if is_private_writable(region.permissions) {
+            self.private_writable_bytes = self
+                .private_writable_bytes
+                .saturating_add(region.end.saturating_sub(region.start));
+        }
+        self.heap_region |= region.name == Some("[heap]");
+        if region.name.is_none() {
+            self.unnamed_run = match self.unnamed_run {
+                Some((start, end)) if end == region.start => Some((start, region.end)),
+                _ => {
+                    self.close_unnamed_run();
+                    Some((region.start, region.end))
+                }
+            };
+        }
+    }
+
+    fn close_unnamed_run(&mut self) {
+        self.arena_reservations = self.arena_reservations.saturating_add(usize::from(
+            self.unnamed_run.is_some_and(is_an_arena_reservation),
+        ));
+    }
+
+    fn finish(mut self) -> Self {
+        self.close_unnamed_run();
+        self.unnamed_run = None;
+        self
+    }
+}
+
+fn held(files: &mut ProcFiles) -> Outcome<Held> {
+    let threads = threads(files.text("/proc/self/status")?)?;
+    let mut tally = MapsTally::default();
+    for line in files.text("/proc/self/maps")?.lines() {
+        tally.add(&region(line)?);
+    }
+    let tally = tally.finish();
+    let mut committed_private_bytes = 0_u64;
+    for_each_committed_mapping(files.text("/proc/self/smaps")?, |mapping| {
+        committed_private_bytes = committed_private_bytes.saturating_add(mapping.committed_bytes);
+    })?;
     Ok(Held {
-        private_writable_bytes,
-        committed_private_bytes: committed_private_bytes()?,
-        heap_region: regions.iter().any(|region| region.name == Some("[heap]")),
-        arena_reservations: arena_reservations(&regions),
-        threads: fs::read_dir("/proc/self/task")?.count(),
+        private_writable_bytes: tally.private_writable_bytes,
+        committed_private_bytes,
+        heap_region: tally.heap_region,
+        arena_reservations: tally.arena_reservations,
+        threads,
     })
+}
+
+fn threads(status: &str) -> Outcome<usize> {
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix("Threads:"))
+        .and_then(|count| count.trim().parse().ok())
+        .ok_or_else(|| Failure("/proc/self/status holds no readable Threads line".to_owned()))
 }
 
 fn is_private_writable(permissions: &str) -> bool {
     permissions.get(1..2) == Some("w") && permissions.get(3..4) == Some("p")
-}
-
-fn committed_private_bytes() -> Outcome<u64> {
-    Ok(committed_by_mapping()?
-        .iter()
-        .map(|mapping| mapping.committed_bytes)
-        .sum())
 }
 
 struct MappingCommitted {
@@ -380,15 +475,13 @@ struct MappingCommitted {
     committed_bytes: u64,
 }
 
-fn committed_by_mapping() -> Outcome<Vec<MappingCommitted>> {
-    let smaps = fs::read_to_string("/proc/self/smaps")?;
-    let mut mappings = Vec::new();
+fn for_each_committed_mapping(smaps: &str, mut each: impl FnMut(MappingCommitted)) -> Outcome<()> {
     let mut counted: Option<(u64, u64)> = None;
     let mut private_dirty = 0_u64;
     let mut anonymous = 0_u64;
     let mut finish = |counted: Option<(u64, u64)>, private_dirty: u64, anonymous: u64| {
         if let Some((start, end)) = counted {
-            mappings.push(MappingCommitted {
+            each(MappingCommitted {
                 start,
                 end,
                 committed_bytes: private_dirty.max(anonymous),
@@ -424,7 +517,7 @@ fn committed_by_mapping() -> Outcome<Vec<MappingCommitted>> {
         anonymous = 0;
     }
     finish(counted, private_dirty, anonymous);
-    Ok(mappings)
+    Ok(())
 }
 
 fn region(line: &str) -> Outcome<Region<'_>> {
@@ -441,22 +534,6 @@ fn region(line: &str) -> Outcome<Region<'_>> {
         permissions,
         name: fields.nth(3),
     })
-}
-
-fn arena_reservations(regions: &[Region<'_>]) -> usize {
-    let mut reservations: usize = 0;
-    let mut run: Option<(u64, u64)> = None;
-    for region in regions.iter().filter(|region| region.name.is_none()) {
-        run = match run {
-            Some((start, end)) if end == region.start => Some((start, region.end)),
-            _ => {
-                reservations = reservations
-                    .saturating_add(usize::from(run.is_some_and(is_an_arena_reservation)));
-                Some((region.start, region.end))
-            }
-        };
-    }
-    reservations.saturating_add(usize::from(run.is_some_and(is_an_arena_reservation)))
 }
 
 fn is_an_arena_reservation((start, end): (u64, u64)) -> bool {
@@ -507,7 +584,12 @@ fn corpus_contents(corpus: &[PathBuf]) -> Outcome<Vec<(PathBuf, Vec<u8>)>> {
         .collect()
 }
 
-fn scan_everything(scanner: &Scanner, contents: &[(PathBuf, Vec<u8>)]) -> Outcome<()> {
+fn scan_everything(
+    scanner: &Scanner,
+    contents: &[(PathBuf, Vec<u8>)],
+    per_scan_allocation_bytes: usize,
+) -> Outcome<()> {
+    let _held_for_the_scans = std::hint::black_box(vec![1_u8; per_scan_allocation_bytes]);
     let per_scan = scanner.per_scan_settings(&[])?;
     for (path, bytes) in contents {
         let (_result, _provenance) = per_scan.scan_stream(&mut bytes.as_slice(), path.clone());

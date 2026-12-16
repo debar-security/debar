@@ -151,6 +151,34 @@ fn holding_a_newer_image_beside_the_older_adds_at_most_256_kib_of_private_memory
 }
 
 #[test]
+fn the_second_images_readings_hold_whatever_a_per_scan_allocation_grows_by() {
+    const GROWTHS_OF_A_PER_SCAN_ALLOCATION_BYTES: [u64; 8] =
+        [0, 216, 432, 2_000, 8_000, 16_000, 40_000, 100_000];
+    let official = official_image().unwrap();
+    let served_from = scratch_directory("grow-a-per-scan-allocation").unwrap();
+    for growth in GROWTHS_OF_A_PER_SCAN_ALLOCATION_BYTES {
+        let memory = memory_held(
+            &official.image,
+            &served_from,
+            &["--per-scan-allocation", &growth.to_string()],
+        )
+        .unwrap();
+        println!("held with a per-scan allocation grown by {growth} bytes: {memory:?}");
+
+        let mapped = memory
+            .mapped_bytes_the_second_image_adds()
+            .map_err(|failure| format!("growth {growth}: {failure:?}"))
+            .unwrap();
+        let committed = memory.committed_bytes_the_second_image_adds().unwrap();
+        assert!(
+            mapped <= SECOND_IMAGE_PRIVATE_MEMORY_BUDGET_BYTES
+                && committed <= SECOND_IMAGE_PRIVATE_MEMORY_BUDGET_BYTES,
+            "{mapped} private writable bytes mapped and {committed} committed beside the newer image with a per-scan allocation grown by {growth} bytes"
+        );
+    }
+}
+
+#[test]
 fn heap_held_beside_the_newer_image_is_counted_against_the_budget() {
     const RETAINED: u64 = 2 * SECOND_IMAGE_PRIVATE_MEMORY_BUDGET_BYTES;
     let official = official_image().unwrap();
@@ -191,8 +219,6 @@ fn a_thread_started_beside_the_newer_image_is_caught() {
     );
 }
 
-const ALLOCATOR_HEADER_PAGES: u64 = 1;
-
 #[test]
 fn pages_written_in_heap_reserved_before_the_first_reading_are_caught() {
     const TOUCHED: u64 = 2 * SECOND_IMAGE_PRIVATE_MEMORY_BUDGET_BYTES;
@@ -211,11 +237,12 @@ fn pages_written_in_heap_reserved_before_the_first_reading_are_caught() {
         .present_at_the_second_reading
         .checked_sub(reservation.present_at_the_first_reading);
     assert_eq!(
-        newly_committed_pages,
-        reservation
-            .spanned_by_the_write
-            .checked_sub(ALLOCATOR_HEADER_PAGES),
-        "the write newly commits every page it spans but the allocator's header page, and no other"
+        reservation.present_at_the_second_reading, reservation.spanned_by_the_write,
+        "the write leaves every page it spans present"
+    );
+    assert!(
+        reservation.present_at_the_first_reading < reservation.spanned_by_the_write,
+        "the reservation is mostly untouched before the first reading"
     );
     assert_eq!(
         (

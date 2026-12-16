@@ -165,6 +165,8 @@ pub enum UnsignedPrograms {
 
 pub const DEFAULT_LARGEST_PICTURE: u64 = 2 << 30;
 
+pub const DEFAULT_LARGEST_EMBEDDED_EXECUTABLE: u64 = 40 << 20;
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum PictureHashes {
     #[default]
@@ -209,6 +211,7 @@ pub struct Limits {
     pub largest_program_state: Option<u64>,
     pub most_program_buffer_bytes: u64,
     pub largest_picture: Option<u64>,
+    pub largest_embedded_executable: Option<u64>,
     pub matching: MatchingBounds,
 }
 
@@ -260,6 +263,7 @@ impl Default for Limits {
             largest_program_state: Some(DEFAULT_LARGEST_PROGRAM_STATE),
             most_program_buffer_bytes: DEFAULT_MOST_PROGRAM_BUFFER_BYTES,
             largest_picture: Some(DEFAULT_LARGEST_PICTURE),
+            largest_embedded_executable: Some(DEFAULT_LARGEST_EMBEDDED_EXECUTABLE),
             matching: MatchingBounds::default(),
         }
     }

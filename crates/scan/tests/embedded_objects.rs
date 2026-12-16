@@ -3,11 +3,11 @@
 
 use debar_image::{
     ByteSet, Category, ContentSubsignature, Digest, EmbeddedObject, EngineAlert, Expression,
-    FoundAtAnOffset, FoundBy, HashPurpose, HashSignature, HashedSize, Hosts, Image, ImageBuilder,
-    Indicator, KindCondition, KindDescription, LogicalConditions, LogicalOutcome, LogicalSignature,
-    MagicTable, MaskedByte, ObjectKind, OwnBytes, Pattern, PatternElement, PatternOutcome,
-    PatternSignature, Placement, RecognitionRank, SignatureGroup, Subsignature, TypeFinding,
-    TypingRules,
+    FoundAtAnOffset, FoundBy, HashPurpose, HashSignature, HashedSize, HeldStarts, Hosts, Image,
+    ImageBuilder, Indicator, KindCondition, KindDescription, LogicalConditions, LogicalOutcome,
+    LogicalSignature, MagicTable, MaskedByte, ObjectKind, OffsetsRecorded, OwnBytes, Pattern,
+    PatternElement, PatternOutcome, PatternSignature, Placement, RecognitionRank, SignatureGroup,
+    Subsignature, TypeFinding, TypingRules,
 };
 use debar_matching::{DigestNeed, MatchingBounds, ObjectDigests};
 use debar_platform::input::{FileChange, InputError, PartOfTheFileState};
@@ -172,7 +172,8 @@ fn describe_found_beyond_the_reference(builder: &mut ImageBuilder) {
                 object: EmbeddedObject {
                     scanned_as: ObjectKind::Rar,
                     starts_before_the_match: 0,
-                    recorded_up_to_the_file_count: false,
+                    recorded: OffsetsRecorded::UpToTheTypingRulesCount,
+                    held_starts: HeldStarts::CompletingStartFirst,
                 },
                 hosts: Hosts::NotIn(vec![ObjectKind::Rar]),
             }),
@@ -190,7 +191,8 @@ fn describe_found_at_offsets(builder: &mut ImageBuilder) {
             object: EmbeddedObject {
                 scanned_as: ObjectKind::Rar,
                 starts_before_the_match: 0,
-                recorded_up_to_the_file_count: false,
+                recorded: OffsetsRecorded::UpToTheTypingRulesCount,
+                held_starts: HeldStarts::CompletingStartFirst,
             },
             hosts: any_but_archives,
         }),
@@ -202,7 +204,8 @@ fn describe_found_at_offsets(builder: &mut ImageBuilder) {
             object: EmbeddedObject {
                 scanned_as: ObjectKind::NullsoftInstaller,
                 starts_before_the_match: INSTALLER_SHIFT,
-                recorded_up_to_the_file_count: false,
+                recorded: OffsetsRecorded::UpToTheTypingRulesCount,
+                held_starts: HeldStarts::CompletingStartFirst,
             },
             hosts: Hosts::OnlyIn(vec![ObjectKind::WindowsExecutable]),
         }),

@@ -9,10 +9,10 @@
 )]
 
 use debar_image::{
-    ByteSet, Category, EmbeddedObject, FoundAtAnOffset, Hosts, Image, ImageBuilder, Indicator,
-    KindDescription, MaskedByte, ObjectKind, OwnBytes, PartMemory, Pattern, PatternElement,
-    PatternOutcome, PatternSignature, Placement, RecognitionRank, ReportWindows, SignatureGroup,
-    TypeFinding, TypingRules,
+    ByteSet, Category, EmbeddedObject, FoundAtAnOffset, HeldStarts, Hosts, Image, ImageBuilder,
+    Indicator, KindDescription, MaskedByte, ObjectKind, OffsetsRecorded, OwnBytes, PartMemory,
+    Pattern, PatternElement, PatternOutcome, PatternSignature, Placement, RecognitionRank,
+    ReportWindows, SignatureGroup, TypeFinding, TypingRules,
 };
 use debar_matching::{
     GroupSelection, MatchingBounds, ObjectContext, PatternRequest, PatternScan, PatternSettings,
@@ -95,7 +95,8 @@ fn found_at_every_offset_without_a_count(priority: u32) -> KindDescription {
             object: EmbeddedObject {
                 scanned_as: ObjectKind::Rar,
                 starts_before_the_match: 0,
-                recorded_up_to_the_file_count: true,
+                recorded: OffsetsRecorded::UpToTheFileCount,
+                held_starts: HeldStarts::CompletingStartFirst,
             },
             hosts: Hosts::Any,
         }),
@@ -318,7 +319,7 @@ fn a_later_part_armed_again_after_expiring_is_found_once_at_each_position_whatev
     assert_the_same_whatever_the_chunks(
         &image,
         &object,
-        "detections []\ntypes [TypeFound { kind: Rar, offset: 66 }, TypeFound { kind: Rar, offset: 112 }, TypeFound { kind: Rar, offset: 143 }, TypeFound { kind: Rar, offset: 249 }]\nlogical []",
+        "detections []\ntypes [TypeFound { kind: Rar, offset: 58, recognised_at: 66, recording: WithinTheCount }, TypeFound { kind: Rar, offset: 62, recognised_at: 66, recording: WithinTheCount }, TypeFound { kind: Rar, offset: 63, recognised_at: 66, recording: WithinTheCount }, TypeFound { kind: Rar, offset: 66, recognised_at: 66, recording: NotRecorded }, TypeFound { kind: Rar, offset: 107, recognised_at: 112, recording: WithinTheCount }, TypeFound { kind: Rar, offset: 108, recognised_at: 112, recording: WithinTheCount }, TypeFound { kind: Rar, offset: 135, recognised_at: 143, recording: WithinTheCount }, TypeFound { kind: Rar, offset: 142, recognised_at: 143, recording: WithinTheCount }, TypeFound { kind: Rar, offset: 241, recognised_at: 249, recording: WithinTheCount }, TypeFound { kind: Rar, offset: 242, recognised_at: 249, recording: WithinTheCount }, TypeFound { kind: Rar, offset: 248, recognised_at: 249, recording: WithinTheCount }, TypeFound { kind: Rar, offset: 249, recognised_at: 249, recording: NotRecorded }]\nlogical []",
     );
 }
 

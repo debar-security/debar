@@ -1,8 +1,10 @@
 use debar_image::{
-    ByteSet, EmbeddedObject, EngineFeature, FoundAtAnOffset, FoundBy, Hosts, ImageBuilder,
-    KindDescription, ObjectKind, OwnBytes, Placement, RecognitionRank, SignatureGroup, TypingRules,
-    WideTextRetry,
+    ByteSet, EmbeddedObject, EngineFeature, FoundAtAnOffset, FoundBy, HeldStarts, Hosts,
+    ImageBuilder, KindDescription, ObjectKind, OffsetsRecorded, OwnBytes, Placement,
+    RecognitionRank, SignatureGroup, TypingRules, WideTextRetry,
 };
+
+use crate::engine_switches::switched_by_the_executable_module;
 
 pub const GENERIC_GROUP: SignatureGroup = SignatureGroup(0);
 pub const TYPE_RECOGNITION_GROUP: SignatureGroup = SignatureGroup(15);
@@ -243,6 +245,7 @@ pub const KINDS_FOUND_BEYOND_THE_REFERENCE: [KindFoundBeyondTheReference; 3] = [
     },
 ];
 
+const WINDOWS_EXECUTABLE_NUMBER: u32 = 506;
 const MASTER_BOOT_RECORD_NUMBER: u32 = 560;
 const LAST_NUMBER_RECORDED_AT_AN_OFFSET: u32 = 585;
 const NULLSOFT_MARK_FOLLOWS_ITS_START_BY: u16 = 4;
@@ -262,91 +265,117 @@ enum ActionAtAnOffset {
     EmbeddedOutsideItsOwnKind(ObjectKind),
     EachRecordEmbeddedOutsideItsOwnKind(ObjectKind),
     EmbeddedInAnExecutable { starts_before_the_match: u16 },
+    EachHeldStartEmbeddedIn(&'static [ObjectKind]),
 }
 
-const ACTIONS_AT_AN_OFFSET: [(ObjectKind, EngineFeature, ActionAtAnOffset); 16] = [
+#[derive(Clone, Copy)]
+enum Gate {
+    Feature(EngineFeature),
+    AnyExecutableFeature,
+}
+
+impl Gate {
+    fn is_open(self, enabled: &[EngineFeature]) -> bool {
+        match self {
+            Self::Feature(feature) => enabled.contains(&feature),
+            Self::AnyExecutableFeature => enabled
+                .iter()
+                .any(|feature| switched_by_the_executable_module(*feature)),
+        }
+    }
+}
+
+const HOSTS_SEARCHED_FOR_EXECUTABLES: [ObjectKind; 2] =
+    [ObjectKind::WindowsExecutable, ObjectKind::Ole2];
+
+const ACTIONS_AT_AN_OFFSET: [(ObjectKind, Gate, ActionAtAnOffset); 17] = [
+    (
+        ObjectKind::WindowsExecutable,
+        Gate::AnyExecutableFeature,
+        ActionAtAnOffset::EachHeldStartEmbeddedIn(&HOSTS_SEARCHED_FOR_EXECUTABLES),
+    ),
     (
         ObjectKind::Mhtml,
-        EngineFeature::MailMbox,
+        Gate::Feature(EngineFeature::MailMbox),
         ActionAtAnOffset::RetypesTextOrBinaryData,
     ),
     (
         ObjectKind::XmlDataPackage,
-        EngineFeature::DocumentPdf,
+        Gate::Feature(EngineFeature::DocumentPdf),
         ActionAtAnOffset::RetypesTextOrBinaryData,
     ),
     (
         ObjectKind::XmlWord,
-        EngineFeature::DocumentMsXml,
+        Gate::Feature(EngineFeature::DocumentMsXml),
         ActionAtAnOffset::RetypesTextOrBinaryData,
     ),
     (
         ObjectKind::XmlSpreadsheet,
-        EngineFeature::DocumentMsXml,
+        Gate::Feature(EngineFeature::DocumentMsXml),
         ActionAtAnOffset::RetypesTextOrBinaryData,
     ),
     (
         ObjectKind::XmlHangul,
-        EngineFeature::DocumentHwp,
+        Gate::Feature(EngineFeature::DocumentHwp),
         ActionAtAnOffset::RetypesTextOrBinaryData,
     ),
     (
         ObjectKind::AppleDiskImage,
-        EngineFeature::ArchiveDmg,
+        Gate::Feature(EngineFeature::ArchiveDmg),
         ActionAtAnOffset::RetypesAnyObject,
     ),
     (
         ObjectKind::Iso9660,
-        EngineFeature::ArchiveIso9660,
+        Gate::Feature(EngineFeature::ArchiveIso9660),
         ActionAtAnOffset::RetypesAnyObject,
     ),
     (
         ObjectKind::Udf,
-        EngineFeature::ArchiveUdf,
+        Gate::Feature(EngineFeature::ArchiveUdf),
         ActionAtAnOffset::RetypesAnyObject,
     ),
     (
         ObjectKind::ZipSelfExtracting,
-        EngineFeature::ArchiveZip,
+        Gate::Feature(EngineFeature::ArchiveZip),
         ActionAtAnOffset::EachRecordEmbeddedOutsideItsOwnKind(ObjectKind::Zip),
     ),
     (
         ObjectKind::RarSelfExtracting,
-        EngineFeature::ArchiveRar,
+        Gate::Feature(EngineFeature::ArchiveRar),
         ActionAtAnOffset::EmbeddedOutsideItsOwnKind(ObjectKind::Rar),
     ),
     (
         ObjectKind::EggSelfExtracting,
-        EngineFeature::ArchiveEgg,
+        Gate::Feature(EngineFeature::ArchiveEgg),
         ActionAtAnOffset::EmbeddedOutsideItsOwnKind(ObjectKind::Egg),
     ),
     (
         ObjectKind::CabinetSelfExtracting,
-        EngineFeature::ArchiveCab,
+        Gate::Feature(EngineFeature::ArchiveCab),
         ActionAtAnOffset::EmbeddedOutsideItsOwnKind(ObjectKind::MicrosoftCabinet),
     ),
     (
         ObjectKind::SevenZipSelfExtracting,
-        EngineFeature::ArchiveSevenZip,
+        Gate::Feature(EngineFeature::ArchiveSevenZip),
         ActionAtAnOffset::EmbeddedOutsideItsOwnKind(ObjectKind::SevenZip),
     ),
     (
         ObjectKind::NullsoftInstaller,
-        EngineFeature::ArchiveNsis,
+        Gate::Feature(EngineFeature::ArchiveNsis),
         ActionAtAnOffset::EmbeddedInAnExecutable {
             starts_before_the_match: NULLSOFT_MARK_FOLLOWS_ITS_START_BY,
         },
     ),
     (
         ObjectKind::AutoIt,
-        EngineFeature::ArchiveAutoIt,
+        Gate::Feature(EngineFeature::ArchiveAutoIt),
         ActionAtAnOffset::EmbeddedInAnExecutable {
             starts_before_the_match: 0,
         },
     ),
     (
         ObjectKind::InstallShieldMsi,
-        EngineFeature::ArchiveInstallShield,
+        Gate::Feature(EngineFeature::ArchiveInstallShield),
         ActionAtAnOffset::EmbeddedInAnExecutable {
             starts_before_the_match: 0,
         },
@@ -357,7 +386,7 @@ fn action_at_an_offset(kind: ObjectKind, enabled: &[EngineFeature]) -> Option<Ac
     ACTIONS_AT_AN_OFFSET
         .into_iter()
         .find(|(found, _, _)| *found == kind)
-        .filter(|(_, gate, _)| enabled.contains(gate))
+        .filter(|(_, gate, _)| gate.is_open(enabled))
         .map(|(_, _, action)| action)
 }
 
@@ -366,13 +395,36 @@ fn found_at_an_offset(
     number: u32,
     enabled: &[EngineFeature],
 ) -> Option<FoundAtAnOffset> {
+    if number == WINDOWS_EXECUTABLE_NUMBER {
+        return match action_at_an_offset(kind, enabled) {
+            Some(ActionAtAnOffset::EachHeldStartEmbeddedIn(hosts)) => {
+                Some(FoundAtAnOffset::Embedded {
+                    object: EmbeddedObject {
+                        scanned_as: kind,
+                        starts_before_the_match: 0,
+                        recorded: OffsetsRecorded::OnlyInItsHostsUpToTheFileCountInItsOwnKind,
+                        held_starts: HeldStarts::InTheOrderHeld,
+                    },
+                    hosts: Hosts::OnlyIn(hosts.to_vec()),
+                })
+            }
+            None
+            | Some(
+                ActionAtAnOffset::RetypesAnyObject
+                | ActionAtAnOffset::RetypesTextOrBinaryData
+                | ActionAtAnOffset::EmbeddedOutsideItsOwnKind(_)
+                | ActionAtAnOffset::EachRecordEmbeddedOutsideItsOwnKind(_)
+                | ActionAtAnOffset::EmbeddedInAnExecutable { .. },
+            ) => None,
+        };
+    }
     let recorded = number == MASTER_BOOT_RECORD_NUMBER
         || (FIRST_ALWAYS_REPLACING_NUMBER..=LAST_NUMBER_RECORDED_AT_AN_OFFSET).contains(&number);
     if !recorded {
         return None;
     }
     Some(match action_at_an_offset(kind, enabled) {
-        None => FoundAtAnOffset::Recorded,
+        None | Some(ActionAtAnOffset::EachHeldStartEmbeddedIn(_)) => FoundAtAnOffset::Recorded,
         Some(ActionAtAnOffset::RetypesAnyObject) => {
             FoundAtAnOffset::RetypesTheObject { hosts: Hosts::Any }
         }
@@ -384,7 +436,8 @@ fn found_at_an_offset(
                 object: EmbeddedObject {
                     scanned_as,
                     starts_before_the_match: 0,
-                    recorded_up_to_the_file_count: false,
+                    recorded: OffsetsRecorded::UpToTheTypingRulesCount,
+                    held_starts: HeldStarts::CompletingStartFirst,
                 },
                 hosts: Hosts::NotIn(vec![scanned_as]),
             }
@@ -394,7 +447,8 @@ fn found_at_an_offset(
                 object: EmbeddedObject {
                     scanned_as,
                     starts_before_the_match: 0,
-                    recorded_up_to_the_file_count: true,
+                    recorded: OffsetsRecorded::UpToTheFileCount,
+                    held_starts: HeldStarts::CompletingStartFirst,
                 },
                 hosts: Hosts::NotIn(vec![scanned_as]),
             }
@@ -405,7 +459,8 @@ fn found_at_an_offset(
             object: EmbeddedObject {
                 scanned_as: kind,
                 starts_before_the_match,
-                recorded_up_to_the_file_count: false,
+                recorded: OffsetsRecorded::UpToTheTypingRulesCount,
+                held_starts: HeldStarts::CompletingStartFirst,
             },
             hosts: Hosts::OnlyIn(vec![ObjectKind::WindowsExecutable]),
         },
@@ -482,7 +537,8 @@ fn beyond_the_reference(found: &KindFoundBeyondTheReference) -> KindDescription 
             object: EmbeddedObject {
                 scanned_as: found.scanned_as,
                 starts_before_the_match: 0,
-                recorded_up_to_the_file_count: false,
+                recorded: OffsetsRecorded::UpToTheTypingRulesCount,
+                held_starts: HeldStarts::CompletingStartFirst,
             },
             hosts: match found.found_in {
                 FoundIn::AnyKindButTheOneItIsScannedAs => Hosts::NotIn(vec![found.scanned_as]),

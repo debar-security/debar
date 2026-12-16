@@ -48,6 +48,7 @@ pub enum Limit {
     ProgramState,
     ProgramBuffers,
     PictureMemory,
+    LargestEmbeddedExecutable,
 }
 
 impl Limit {
@@ -101,6 +102,7 @@ impl Limit {
             | Self::ProgramWork
             | Self::ProgramState
             | Self::PictureMemory
+            | Self::LargestEmbeddedExecutable
             | Self::ProgramBuffers => false,
         }
     }

@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::io::Read;
 use std::os::fd::OwnedFd;
 use std::path::PathBuf;
@@ -29,7 +30,7 @@ pub struct Scanner {
 
 pub struct PerScanSettings<'scanner> {
     scanner: &'scanner Scanner,
-    effective: EffectiveSettings,
+    effective: Cow<'scanner, EffectiveSettings>,
     settings_digest: String,
     stop: Option<ScanStop>,
 }
@@ -63,7 +64,11 @@ impl Scanner {
         &self,
         given: &[(String, String)],
     ) -> Result<PerScanSettings<'_>, PerScanRefusal> {
-        let effective = self.settings.tightened_for_one_scan(given)?;
+        let effective = if given.is_empty() {
+            Cow::Borrowed(&self.settings)
+        } else {
+            Cow::Owned(self.settings.tightened_for_one_scan(given)?)
+        };
         Ok(PerScanSettings {
             scanner: self,
             settings_digest: effective.digest_of_what_changes_results(),
