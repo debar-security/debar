@@ -83,10 +83,14 @@ pub struct SourceHolds {
 }
 
 impl SourceHolds {
-    #[cfg(test)]
     pub const NOTHING: Self = Self {
         state: 0,
         pulled_at_once: 0,
+    };
+
+    pub const UNMEASURED: Self = Self {
+        state: u64::MAX,
+        pulled_at_once: u64::MAX,
     };
 
     pub const OF_A_WINDOW_SOURCE: Self = Self {

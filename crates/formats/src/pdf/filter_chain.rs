@@ -9,7 +9,7 @@ use crate::pdf::filters::{
 };
 use crate::pdf::object_streams::Decoding;
 use crate::pdf::objects::Filter;
-use crate::pulled::{Reading, SourceHolds, WindowSource};
+use crate::pulled::{Pull, Reading, SourceHolds, WindowSource};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Content {
@@ -73,7 +73,7 @@ pub struct StreamWindow<'o> {
     pub offset: u64,
     pub length: u64,
     pub retry_points: Rc<[Option<u64>]>,
-    pub decoding_holds: SourceHolds,
+    pub decoding_holds: Rc<[SourceHolds]>,
 }
 
 impl<'o> StreamWindow<'o> {
@@ -83,7 +83,7 @@ impl<'o> StreamWindow<'o> {
             offset,
             length,
             retry_points: Rc::from([]),
-            decoding_holds: SourceHolds::OF_A_WINDOW_SOURCE,
+            decoding_holds: Rc::from([SourceHolds::OF_A_WINDOW_SOURCE]),
         }
     }
 
@@ -114,10 +114,14 @@ impl<'o> StreamWindow<'o> {
         .output
     }
 
-    pub fn resuming_at(self, retry_points: Vec<Option<u64>>, decoding_holds: SourceHolds) -> Self {
+    pub fn resuming_at(
+        self,
+        retry_points: Vec<Option<u64>>,
+        decoding_holds: Vec<SourceHolds>,
+    ) -> Self {
         Self {
             retry_points: retry_points.into(),
-            decoding_holds,
+            decoding_holds: decoding_holds.into(),
             ..self
         }
     }
@@ -125,12 +129,11 @@ impl<'o> StreamWindow<'o> {
     pub fn decoded_again(&self, filters: &[Filter]) -> Decoding<'o> {
         let window = self.clone();
         let filters = filters.to_vec();
-        let source = SourceHolds {
-            state: self.decoding_holds.state,
-            pulled_at_once: self.decoding_holds.state,
-        }
-        .at_most(self.decoding_holds)
-        .at_most(SourceHolds::OF_A_WINDOW_SOURCE);
+        let source = self
+            .decoding_holds
+            .get(filters.len())
+            .copied()
+            .unwrap_or(SourceHolds::UNMEASURED);
         Decoding::new(
             Rc::new(move || window.decoding(&filters, Reading::Again)),
             source,
@@ -142,7 +145,7 @@ pub struct Measured {
     pub verdict: ChainVerdict,
     pub held: Option<Pieces>,
     pub retry_points: Vec<Option<u64>>,
-    pub decoding_holds: SourceHolds,
+    pub decoding_holds: Vec<SourceHolds>,
 }
 
 pub fn measure(
@@ -156,7 +159,7 @@ pub fn measure(
             verdict: verdict(&[]),
             held: None,
             retry_points: Vec::new(),
-            decoding_holds: SourceHolds::OF_A_WINDOW_SOURCE,
+            decoding_holds: vec![SourceHolds::OF_A_WINDOW_SOURCE],
         });
     }
     let room = HeldRoom::within(most_held);
@@ -171,7 +174,10 @@ pub fn measure(
             room: Some(Rc::clone(&room)),
         },
     );
-    let (whole, decoding_holds) = pulled_within(decoding.output.as_mut(), &room)?;
+    let whole = pulled_within(decoding.output.as_mut(), &room)?;
+    let decoding_holds = (0..=filters.len())
+        .map(|through| decoding.holds_through(through))
+        .collect();
     let reports: Vec<StageReport> = decoding.reports.iter().map(|report| report.get()).collect();
     let verdict = verdict(&reports);
     let held = match (whole, verdict.scanned) {
@@ -186,21 +192,10 @@ pub fn measure(
     })
 }
 
-pub(crate) fn pulled_within(
-    source: &mut dyn Decoded,
-    room: &Rc<HeldRoom>,
-) -> Result<(Option<Pieces>, SourceHolds), InputError> {
+fn pulled_within(source: &mut dyn Pull, room: &Rc<HeldRoom>) -> Result<Option<Pieces>, InputError> {
     let mut held = Some((Pieces::default(), room.nothing_taken()));
-    let mut holds = SourceHolds::OF_A_WINDOW_SOURCE.at_most(SourceHolds {
-        state: source.kept_bytes(),
-        pulled_at_once: 0,
-    });
     let mut fresh = Vec::new();
     while source.pull(&mut fresh)? {
-        holds = holds.at_most(SourceHolds {
-            state: source.kept_bytes(),
-            pulled_at_once: u64::try_from(fresh.capacity()).unwrap_or(u64::MAX),
-        });
         if let Some((pieces, taken)) = &mut held {
             pieces.extend_from_slice(&fresh);
             if !taken.covers_capacity(pieces.capacity()) {
@@ -209,5 +204,5 @@ pub(crate) fn pulled_within(
         }
         fresh.clear();
     }
-    Ok((held.map(|(pieces, _)| pieces), holds))
+    Ok(held.map(|(pieces, _)| pieces))
 }

@@ -746,10 +746,10 @@ pub fn settings_table() -> [Setting; 80] {
             kind: Kind::Size {
                 default: Amount::Bounded(DEFAULT_MOST_REGENERATED_READING_MEMORY),
             },
-            does: "The most memory one scan holds at once to read content that is decoded again each time it is read instead of being kept, such as a PDF stream, an OLE2 stream or a RAR archive's comment text, across every such object open at once, nested ones included: each holds the most its reading can keep from when it is made until it is let go, or until its scan ends when it is handed to the scan, for a decoded stream its windows of up to 192 KiB, five at most, each with the decoder state feeding it and what one pull of that decoder hands over, about 2.25 MiB for one Flate filter, the length of a comment's text, or a bit for each sector of an OLE2 document; content whose reading does not fit is not scanned, the limit is named and the scan is not wholly scanned",
+            does: "The most memory one scan holds at once to read content that is decoded again each time it is read instead of being kept, such as a PDF stream, an OLE2 stream or a RAR archive's comment text, across every such object open at once, nested ones included: each holds the most its reading can keep from when it is made until it is let go, or until its scan ends when it is handed to the scan, for a decoded stream its windows of up to 192 KiB, five at most, each with the decoder state feeding it and what one pull of that decoder hands over, about 2.7 MiB for one Flate filter and 3.2 MiB for two filters, the length of a comment's text, or a bit for each sector of an OLE2 document; content whose reading does not fit is not scanned, the limit is named and the scan is not wholly scanned",
             bound: Bound::Ceiling {
                 bounds: "the memory one scan holds to read content decoded again instead of kept",
-                sizing: "peak memory per scan grows by up to this amount, beside `memory.produced-bytes`; the default of 40 MiB holds the reading of a stream decoded through one Flate filter at each of the 16 levels `limits.depth` allows by default",
+                sizing: "peak memory per scan grows by up to this amount, beside `memory.produced-bytes`; the default of 40 MiB holds 14 readings of streams decoded through one Flate filter at once, nested or side by side, or 12 through two filters, fewer than the 16 levels `limits.depth` allows by default",
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::Live,
