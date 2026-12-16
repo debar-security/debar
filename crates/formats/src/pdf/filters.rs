@@ -571,11 +571,13 @@ mod tests {
     use std::rc::Rc;
 
     use super::{
-        HeldRoom, Pipeline, Resume, SourceFactory, StageOutcome, StageReport, room_made_for,
+        Decoded, HeldRoom, Pipeline, Resume, SourceFactory, StageOutcome, StageReport,
+        room_made_for,
     };
-    use crate::object::Object;
+    use crate::object::{Object, Regenerable};
+    use crate::pdf::filter_chain::pulled_within;
     use crate::pdf::objects::Filter;
-    use crate::pulled::{PullFactory, Reading, Regenerated, WindowSource};
+    use crate::pulled::{Pull, PullFactory, Reading, Regenerated, WindowSource};
 
     #[test]
     fn a_stage_pulled_into_bytes_already_held_decodes_the_whole_stream() {
@@ -597,6 +599,95 @@ mod tests {
         while stage.pull(&mut into).unwrap() {}
 
         assert_eq!(into.len() - already_held, decoded.len());
+    }
+
+    struct HeldWhilePulled<'a> {
+        decoding: Box<dyn Decoded + 'a>,
+        most_kept: Rc<Cell<u64>>,
+    }
+
+    impl Pull for HeldWhilePulled<'_> {
+        fn pull(&mut self, into: &mut Vec<u8>) -> Result<bool, InputError> {
+            let pulled = self.decoding.pull(into)?;
+            self.most_kept
+                .set(self.most_kept.get().max(self.decoding.kept_bytes()));
+            Ok(pulled)
+        }
+    }
+
+    #[test]
+    fn a_pdf_stream_decoded_again_holds_no_more_than_its_reading_declares() {
+        let mut state = 0x2545_f491_u32;
+        let decoded: Vec<u8> = (0..4usize << 20)
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                b'a' + state.to_be_bytes()[0] % 16
+            })
+            .collect();
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(&decoded).unwrap();
+        let compressed = Object::held(encoder.finish().unwrap(), WorkMeter::unlimited());
+        let length = u64::try_from(decoded.len()).unwrap();
+        let source: SourceFactory<'_> = {
+            let compressed = compressed.clone();
+            let stream_length = compressed.length();
+            Rc::new(move |reading| {
+                Box::new(WindowSource::new(
+                    compressed.clone(),
+                    0,
+                    stream_length,
+                    reading,
+                ))
+            })
+        };
+        let decoding = |reading| {
+            pipeline(
+                Rc::clone(&source),
+                &[Filter::Flate],
+                None,
+                reading,
+                &WorkMeter::unlimited(),
+            )
+            .output
+        };
+        let (_, measured) = pulled_within(
+            decoding(Reading::First).as_mut(),
+            &HeldRoom::within(u64::MAX),
+        )
+        .unwrap();
+        let most_kept = Rc::new(Cell::new(0));
+        let factory: PullFactory<'_> = {
+            let most_kept = Rc::clone(&most_kept);
+            Box::new(move || {
+                Box::new(HeldWhilePulled {
+                    decoding: decoding(Reading::Again),
+                    most_kept: Rc::clone(&most_kept),
+                })
+            })
+        };
+        let object = Regenerated::new(factory, length, measured);
+
+        let mut page = vec![0u8; 16 * 1024];
+        let mut most_held = 0;
+        for start in (0..decoded.len()).step_by(page.len()) {
+            object
+                .read_at(u64::try_from(start).unwrap(), &mut page)
+                .unwrap();
+            for behind in 2..=5 {
+                object
+                    .read_again_at(u64::try_from(start / behind).unwrap(), &mut page)
+                    .unwrap();
+            }
+            most_held = most_held.max(object.bytes_held_reading());
+        }
+
+        let held_by_every_reading = most_held + 5 * most_kept.get();
+        let declared = object.most_reading_state_bytes();
+        assert!(
+            most_kept.get() > 0 && held_by_every_reading <= declared,
+            "held {most_held} bytes of windows and {} of decoder state at most, declared {declared}",
+            most_kept.get()
+        );
     }
 
     #[test]
@@ -631,7 +722,11 @@ mod tests {
                 .output
             });
             Object::regenerable(
-                Box::new(Regenerated::new(factory, length)),
+                Box::new(Regenerated::new(
+                    factory,
+                    length,
+                    crate::pulled::SourceHolds::NOTHING,
+                )),
                 work.clone(),
                 crate::object::ReadingCharged::of_nothing(),
             )

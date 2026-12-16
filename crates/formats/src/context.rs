@@ -378,11 +378,6 @@ impl<'s> ModuleContext<'s> {
     }
 
     #[must_use]
-    pub const fn largest_decoder_history(&self) -> u64 {
-        self.largest_decoder_history
-    }
-
-    #[must_use]
     pub const fn most_decoded_script_bytes(&self) -> Option<u64> {
         self.most_decoded_script_bytes
     }

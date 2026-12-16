@@ -1,6 +1,7 @@
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::byte_store::Production;
+use crate::decoder_history::DecoderMemory;
 use crate::flash::header::HEADER_BYTES;
 use crate::flash::steps::{AfterTheStep, DECODING_STEP_BYTES, Step};
 use crate::lzma_decoder::{LzmaBounds, LzmaDecoder, LzmaProperties, LzmaStop};
@@ -79,7 +80,7 @@ pub fn lzma_body<'o>(
         most_output: body_length
             .unwrap_or(u64::MAX)
             .min(most_decoded_before_a_limit_refuses),
-        largest_history: RECENT_OUTPUT_BYTES,
+        history: DecoderMemory::of_its_own(RECENT_OUTPUT_BYTES),
     };
     let Ok(decoder) = LzmaDecoder::new(properties, bounds) else {
         return Ok(LzmaOpening::HistoryRefused);

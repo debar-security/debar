@@ -5,6 +5,7 @@ use flate2::Crc;
 
 use crate::byte_store::Production;
 use crate::context::ModuleContext;
+use crate::decoder_history::DecoderMemory;
 use crate::folder_kept::FolderKept;
 use crate::limits::Limit;
 use crate::lzma_history::OutputSoFar;
@@ -48,6 +49,7 @@ pub enum MemberBytes<'o> {
 
 pub struct FolderToDecode {
     pub source: FolderSource,
+    pub decoder_memory: DecoderMemory,
     pub length: u64,
     pub check: Option<u32>,
     pub members: Vec<Member>,
@@ -129,7 +131,12 @@ impl<'o> FolderOnDemand<'o> {
         folder: FolderToDecode,
         within_the_solid_blocks: SolidBlockKept,
     ) -> Result<Self, ModuleError> {
-        let bytes = FolderBytes::new(object.clone(), folder.source, Reading::First)?;
+        let bytes = FolderBytes::new(
+            object.clone(),
+            folder.source,
+            Reading::First,
+            folder.decoder_memory.clone(),
+        )?;
         let member_crcs = folder.members.iter().map(|_| Crc::new()).collect();
         Ok(Self {
             object: object.clone(),
@@ -343,6 +350,7 @@ impl<'o> FolderOnDemand<'o> {
             self.object.clone(),
             self.folder.source.unfiltered(),
             Reading::First,
+            self.folder.decoder_memory.clone(),
         )?);
         self.kept = FolderKept::default();
         self.carried.clear();
@@ -542,6 +550,7 @@ impl<'o> FolderOnDemand<'o> {
             self.object.clone(),
             self.folder.source.held_in_memory(),
             Reading::Again,
+            self.folder.decoder_memory.clone(),
         )?;
         let mut crc = Crc::new();
         let mut fresh = Vec::new();
@@ -646,7 +655,6 @@ mod tests {
                 length: u64::try_from(range_coded.len()).unwrap(),
             },
             length: u64::try_from(main.len()).unwrap(),
-            largest_history: LARGEST_HISTORY,
         };
         let archive = [main, range_coded, call_targets, jump_targets].concat();
         (archive, source)
@@ -723,6 +731,7 @@ mod tests {
             &object,
             FolderToDecode {
                 source: FolderSource::FourStreams(source),
+                decoder_memory: crate::decoder_history::DecoderMemory::of_its_own(LARGEST_HISTORY),
                 length,
                 check: None,
                 members: members.clone(),

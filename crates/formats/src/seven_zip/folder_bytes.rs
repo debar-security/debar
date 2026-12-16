@@ -1,5 +1,6 @@
 use debar_platform::input::InputError;
 
+use crate::decoder_history::DecoderMemory;
 use crate::lzma_history::OutputSoFar;
 use crate::object::Object;
 use crate::pulled::{Pull, Reading};
@@ -50,7 +51,6 @@ impl FolderSource {
         decoding: &Decoding,
         folder: &Folder,
         packs: &[PackedStream],
-        largest_history: u64,
         history: CoderHistory,
     ) -> Option<Self> {
         let length = folder.unpack_size();
@@ -60,22 +60,14 @@ impl FolderSource {
                 branches: plan.branches,
                 packed: *packs.first()?,
                 length,
-                largest_history,
                 history,
             })),
-            Decoding::DecodedInFourStreams(plan) => {
-                Self::four_streams(*plan, folder, packs, largest_history)
-            }
+            Decoding::DecodedInFourStreams(plan) => Self::four_streams(*plan, folder, packs),
             Decoding::Fails | Decoding::Encrypted => Some(Self::failing(length)),
         }
     }
 
-    fn four_streams(
-        plan: FourStreamPlan,
-        folder: &Folder,
-        packs: &[PackedStream],
-        largest_history: u64,
-    ) -> Option<Self> {
+    fn four_streams(plan: FourStreamPlan, folder: &Folder, packs: &[PackedStream]) -> Option<Self> {
         let [main_packed, range, calls_packed, jumps_packed] = packs else {
             return None;
         };
@@ -100,7 +92,6 @@ impl FolderSource {
             },
             range: *range,
             length: folder.unpack_size(),
-            largest_history,
         }))
     }
 
@@ -113,7 +104,6 @@ impl FolderSource {
                 length: 0,
             },
             length,
-            largest_history: 0,
             history: CoderHistory::HeldInMemory,
         })
     }
@@ -167,14 +157,21 @@ impl<'o> FolderBytes<'o> {
         archive: Object<'o>,
         source: FolderSource,
         reading: Reading,
+        decoder_memory: DecoderMemory,
     ) -> Result<Self, InputError> {
         Ok(match source {
-            FolderSource::OneCoder(source) => {
-                Self::OneCoder(Box::new(CoderBytes::new(archive, source, reading)?))
-            }
-            FolderSource::FourStreams(source) => {
-                Self::FourStreams(Box::new(FourStreamBytes::new(archive, source, reading)))
-            }
+            FolderSource::OneCoder(source) => Self::OneCoder(Box::new(CoderBytes::new(
+                archive,
+                source,
+                reading,
+                decoder_memory,
+            )?)),
+            FolderSource::FourStreams(source) => Self::FourStreams(Box::new(FourStreamBytes::new(
+                archive,
+                source,
+                reading,
+                decoder_memory,
+            ))),
         })
     }
 

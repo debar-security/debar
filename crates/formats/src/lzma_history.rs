@@ -2,6 +2,7 @@ use debar_matching::{ByteWork, WorkMeter};
 use debar_platform::input::InputError;
 
 use crate::byte_store::Production;
+use crate::decoder_history::{DecoderMemory, HistoryCharged};
 use crate::lzma_decoder::{EarlierOutput, EarlierRead};
 
 const SMALLEST_GROWTH: usize = 64 * 1024;
@@ -57,6 +58,8 @@ impl<K: OutputSoFar + ?Sized> EarlierOutput for OutputKept<'_, K> {
 
 pub struct History {
     bytes: Vec<u8>,
+    memory: DecoderMemory,
+    charged: HistoryCharged,
     reach: usize,
     size: usize,
     next: usize,
@@ -68,9 +71,11 @@ pub struct History {
 pub struct HistoryNotGrown;
 
 impl History {
-    pub fn growing(reach: usize) -> Self {
+    pub fn growing(reach: usize, memory: DecoderMemory) -> Self {
         Self {
             bytes: Vec::new(),
+            charged: memory.nothing_charged(),
+            memory,
             reach,
             size: reach.max(1),
             next: 0,
@@ -83,8 +88,11 @@ impl History {
         if bytes.is_empty() || reach > bytes.len() {
             return Err(bytes);
         }
+        let memory = DecoderMemory::of_its_own(0);
         Ok(Self {
             bytes,
+            charged: memory.nothing_charged(),
+            memory,
             reach,
             size: reach.max(1),
             next: 0,
@@ -272,14 +280,23 @@ impl History {
             .max(self.bytes.len().saturating_add(SMALLEST_GROWTH))
             .min(self.size);
         if length > self.bytes.capacity() {
+            let held = self.bytes.capacity();
+            let room = usize::try_from(self.memory.room_left()).unwrap_or(usize::MAX);
             let capacity = length
-                .max(self.bytes.capacity().saturating_mul(2))
-                .min(self.size);
+                .max(held.saturating_mul(2))
+                .min(self.size)
+                .min(held.saturating_add(room))
+                .max(end);
+            let more = u64::try_from(capacity.saturating_sub(held)).unwrap_or(u64::MAX);
+            self.memory
+                .charged_more(&mut self.charged, more)
+                .map_err(|_| HistoryNotGrown)?;
             self.bytes
                 .try_reserve_exact(capacity.saturating_sub(self.bytes.len()))
                 .map_err(|_| HistoryNotGrown)?;
         }
-        self.bytes.resize(length, 0);
+        self.bytes
+            .resize(length.min(self.bytes.capacity()).max(end), 0);
         Ok(())
     }
 }
@@ -297,7 +314,10 @@ mod tests {
 
     #[test]
     fn a_match_reaching_across_the_wrap_copies_what_was_written_before_it() {
-        let mut history = History::growing(8);
+        let mut history = History::growing(
+            8,
+            crate::decoder_history::DecoderMemory::of_its_own(u64::MAX),
+        );
         let mut output = Vec::new();
         history.extend(b"abcdefg", &mut output).unwrap();
         history.copy_match(5, 6, &mut output).unwrap();
@@ -310,7 +330,10 @@ mod tests {
 
     #[test]
     fn a_match_as_far_back_as_a_full_history_repeats_its_oldest_bytes() {
-        let mut history = History::growing(32);
+        let mut history = History::growing(
+            32,
+            crate::decoder_history::DecoderMemory::of_its_own(u64::MAX),
+        );
         let mut output = Vec::new();
         let first: Vec<u8> = (0..32).collect();
         history.extend(&first, &mut output).unwrap();
@@ -322,7 +345,10 @@ mod tests {
 
     #[test]
     fn a_match_one_byte_back_repeats_that_byte() {
-        let mut history = History::growing(4);
+        let mut history = History::growing(
+            4,
+            crate::decoder_history::DecoderMemory::of_its_own(u64::MAX),
+        );
         let mut output = Vec::new();
         history.push(b'x', &mut output).unwrap();
         history.copy_match(0, 9, &mut output).unwrap();
@@ -331,7 +357,10 @@ mod tests {
 
     #[test]
     fn a_forgotten_history_reaches_nothing_until_written_again() {
-        let mut history = History::growing(16);
+        let mut history = History::growing(
+            16,
+            crate::decoder_history::DecoderMemory::of_its_own(u64::MAX),
+        );
         let mut output = Vec::new();
         history.extend(b"abc", &mut output).unwrap();
         history.forget();

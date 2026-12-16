@@ -177,6 +177,7 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 
 - A block with more than one filter before LZMA2 keeps the history its content needs, up to the smaller of its declared dictionary and this setting, so a dictionary declared larger than this over less content than this decodes whole.
 - Content that refers back further than this is decoded only up to that reference; `decoder` is named among the limits reached, and the scan is not wholly scanned.
+- Inside content whose decoding already holds part of this setting, such as an MSZIP CAB folder's history, the block is decoded within what remains.
 - It is independent of `memory.produced-bytes`.
 - It takes no `unbounded`, and a value over 1 GiB is refused.
 
@@ -187,6 +188,7 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 - A PPMd folder declaring 1 GiB or less whose model needs more memory than this, and no more than 1 GiB, has none of its files scanned; `decoder` is named among the limits reached, and the scan is not wholly scanned.
 - A BCJ2 folder declaring 1 GiB or less whose PPMd models each need no more than 1 GiB, and together need more memory than this, has none of its files scanned; `decoder` is named among the limits reached, and the scan is not wholly scanned.
 - A BCJ2 folder whose conversion writes over more of its own main stream than this is decoded only up to that point; `decoder` is named among the limits reached, and the scan is not wholly scanned.
+- Inside content whose decoding already holds part of this setting, such as an MSZIP CAB folder's history, a PPMd or BCJ2 folder is decoded within what remains.
 - A BCJ2 folder whose conversion fails and whose main stream then refers back further than this is decoded only up to that reference, and its first file is not scanned; `damaged-structure` and `decoder` are both named among the limits reached.
 
 ## limits.solid-blocks-kept Bounds The Decoded Solid Blocks A Scan Keeps Together
@@ -197,7 +199,7 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 
 ## memory.regenerated-reading Bounds The Memory Held To Read Content Decoded Again Instead Of Kept
 
-- Content decoded again each time it is read instead of being kept, such as a PDF stream, a PDF object stream read for its objects, an OLE2 stream or a RAR archive's comment text, holds the most its reading can keep within `memory.regenerated-reading`, together with every such content it lies in, from when it is made until it is let go, or until its scan ends when it is handed to the scan.
+- Content decoded again each time it is read instead of being kept, such as a PDF stream, a PDF object stream read for its objects, an OLE2 stream or a RAR archive's comment text, holds the most its reading can keep, the decoder state feeding it and what one pull of that decoder hands over at once included, within `memory.regenerated-reading`, together with every such content it lies in, from when it is made until it is let go, or until its scan ends when it is handed to the scan.
 - Content whose reading does not fit is not scanned, `regenerated-reading` is named among the limits reached and the scan is not wholly scanned; the object holding it is still scanned.
 - `memory.produced-bytes` does not change what fits, 0B among its values.
 

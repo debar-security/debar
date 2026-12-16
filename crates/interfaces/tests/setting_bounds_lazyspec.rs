@@ -1734,6 +1734,13 @@ fn pdf_with_a_script_after_wide_dictionaries() -> (Vec<u8>, usize) {
 }
 
 fn pdf_with_scripts_in_one_object_stream(scripts: usize, indirect_lengths: usize) -> Vec<u8> {
+    pdf_with_scripts_in_one_object_stream_decoding_to(scripts, indirect_lengths).0
+}
+
+fn pdf_with_scripts_in_one_object_stream_decoding_to(
+    scripts: usize,
+    indirect_lengths: usize,
+) -> (Vec<u8>, usize) {
     let mut bodies = Vec::new();
     for script in 0..scripts {
         let mut body = format!(
@@ -1784,7 +1791,7 @@ fn pdf_with_scripts_in_one_object_stream(scripts: usize, indirect_lengths: usize
         );
     }
     document.extend_from_slice(b"trailer\n<< /Root 1 0 R >>\n%%EOF\n");
-    document
+    (document, decoded.len())
 }
 
 #[test]
@@ -3952,6 +3959,59 @@ fn marked_before_a_far_reference() -> Vec<u8> {
     [random, &near, b"MEMBER-END-MARK", random].concat()
 }
 
+const MSZIP_HISTORY_BYTES: u64 = 32 * 1024;
+const MOST_DECODER_MEMORY_SEARCHED: u64 = 64 << 20;
+
+fn decoder_reached_within(image: &Image, file: &[u8], decoder_bytes: u64) -> bool {
+    scan(
+        image,
+        &Held(file),
+        &settings(&[("memory.decoder", format!("{decoder_bytes}B"))]),
+        &mut Unobserved,
+    )
+    .limits
+    .iter()
+    .any(|reached| reached.limit == Limit::LargestDecoderHistory)
+}
+
+fn least_decoder_memory_decoding_whole(image: &Image, file: &[u8]) -> u64 {
+    assert!(!decoder_reached_within(
+        image,
+        file,
+        MOST_DECODER_MEMORY_SEARCHED
+    ));
+    let (mut short, mut enough) = (0, MOST_DECODER_MEMORY_SEARCHED);
+    while enough - short > 1 {
+        let between = short + (enough - short) / 2;
+        if decoder_reached_within(image, file, between) {
+            short = between;
+        } else {
+            enough = between;
+        }
+    }
+    enough
+}
+
+fn nested_in_a_cabinet_decodes_within_what_its_history_leaves(
+    requirement: &str,
+    case: &str,
+    file: &[u8],
+) {
+    let image = archives_image();
+    let image = Image::open(&image).unwrap();
+    let alone = least_decoder_memory_decoding_whole(&image, file);
+    let cabinet = mszip_cabinet_with_one_file(file);
+
+    let one_byte_short = decoder_reached_within(&image, &cabinet, alone + MSZIP_HISTORY_BYTES - 1);
+    let beside_the_history = decoder_reached_within(&image, &cabinet, alone + MSZIP_HISTORY_BYTES);
+
+    assert_eq!(
+        (one_byte_short, beside_the_history),
+        (true, false),
+        "{requirement}: {case} in an MSZIP CAB needs the {alone} bytes it needs alone beside the folder's history"
+    );
+}
+
 #[test]
 fn memory_decoder_bounds_the_history_an_xz_block_with_more_than_one_filter_is_decoded_with() {
     const REQUIREMENT: &str =
@@ -4040,6 +4100,11 @@ fn memory_decoder_bounds_the_history_an_xz_block_with_more_than_one_filter_is_de
     assert!(
         EffectiveSettings::from_given(&largest).is_ok(),
         "{REQUIREMENT}"
+    );
+    nested_in_a_cabinet_decodes_within_what_its_history_leaves(
+        REQUIREMENT,
+        "an xz block filtered twice",
+        &far,
     );
 }
 
@@ -4586,6 +4651,23 @@ fn memory_decoder_bounds_the_7z_header_read_and_the_memory_a_ppmd_or_bcj2_folder
         "{REQUIREMENT}"
     );
     ppmd_models_and_bcj2_conversions(REQUIREMENT, &image);
+    let calls_then_marked = [calls_far_back(CALLS_FAR_BACK), b"MEMBER-END-MARK".to_vec()].concat();
+    for (case, file) in [
+        (
+            "a PPMd folder",
+            seven_zip_ppmd_file(&repeated_far_apart(NEAR_TOGETHER)),
+        ),
+        (
+            "a BCJ2 folder of three PPMd models",
+            seven_zip_bcj2_folder(&[&calls_then_marked], None, MainCoder::EveryStreamInPpmd),
+        ),
+        (
+            "a BCJ2 folder writing over its main stream",
+            seven_zip_bcj2_file_of_calls(Some(CALLS_FAR_BACK)),
+        ),
+    ] {
+        nested_in_a_cabinet_decodes_within_what_its_history_leaves(REQUIREMENT, case, &file);
+    }
 }
 
 const ICON_RESOURCES_ADDRESS: u32 = 0x2000;
@@ -7558,9 +7640,15 @@ fn memory_regenerated_reading_bounds_the_memory_held_to_read_content_decoded_aga
 
 fn pdf_object_streams_decoded_again_hold_their_reading(requirement: &str) {
     const SCRIPTS: usize = 8;
+    const READINGS_AT_ONCE: usize = 5;
+    const WINDOW_SPAN_BYTES: usize = 192 * 1024;
     let image = pdf_image();
     let image = Image::open(&image).unwrap();
-    let document = pdf_with_scripts_in_one_object_stream(SCRIPTS, 0);
+    let (document, decoded_length) = pdf_with_scripts_in_one_object_stream_decoding_to(SCRIPTS, 0);
+    let windows_alone = format!(
+        "{}B",
+        READINGS_AT_ONCE * decoded_length.min(WINDOW_SPAN_BYTES)
+    );
     let scripts_detected = |report: &ScanReport| {
         report
             .reported
@@ -7578,6 +7666,14 @@ fn pdf_object_streams_decoded_again_hold_their_reading(requirement: &str) {
     );
     let with_reading =
         scanned_reading_within(&image, &document, &[("memory.produced-bytes", "0B")]);
+    let within_its_windows_alone = scanned_reading_within(
+        &image,
+        &document,
+        &[
+            ("memory.produced-bytes", "0B"),
+            ("memory.regenerated-reading", windows_alone.as_str()),
+        ],
+    );
 
     assert!(
         regenerated_reading_named(&without_reading),
@@ -7592,5 +7688,10 @@ fn pdf_object_streams_decoded_again_hold_their_reading(requirement: &str) {
         (false, true),
         "{requirement}: {:?}",
         with_reading.limits
+    );
+    assert!(
+        regenerated_reading_named(&within_its_windows_alone),
+        "{requirement}: the decoder state feeding the stream's windows is held with them, past {windows_alone}: {:?}",
+        within_its_windows_alone.limits
     );
 }

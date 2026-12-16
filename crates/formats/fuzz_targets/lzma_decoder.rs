@@ -4,7 +4,7 @@
 use std::alloc::System;
 
 use cap::Cap;
-use debar_formats::{LzmaBounds, LzmaDecoder, LzmaProperties, LzmaStop};
+use debar_formats::{DecoderMemory, LzmaBounds, LzmaDecoder, LzmaProperties, LzmaStop};
 
 #[global_allocator]
 static ALLOCATOR: Cap<System> = Cap::new(System, usize::MAX);
@@ -22,7 +22,7 @@ struct Run {
 fn decoded(properties: LzmaProperties, stream: &[u8], piece: usize, room: usize) -> Option<Run> {
     let bounds = LzmaBounds {
         most_output: u64::try_from(LARGEST_OUTPUT).unwrap_or(u64::MAX),
-        largest_history: LARGEST_HISTORY,
+        history: DecoderMemory::of_its_own(LARGEST_HISTORY),
     };
     let mut decoder = LzmaDecoder::new(properties, bounds).ok()?;
     let mut output = Vec::new();

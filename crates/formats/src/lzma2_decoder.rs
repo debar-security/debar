@@ -1,3 +1,4 @@
+use crate::decoder_history::DecoderMemory;
 use crate::lzma_decoder::{
     EarlierOutput, HistoryNotAllocated, LONGEST_SYMBOL_INPUT, LzmaBounds, LzmaDecoder,
     LzmaProperties, LzmaStop, NoEarlierOutput,
@@ -102,10 +103,10 @@ enum Next {
 }
 
 impl Lzma2Decoder {
-    pub fn new(dictionary: u32, largest_history: u64) -> Result<Self, HistoryNotAllocated> {
+    pub fn new(dictionary: u32, history: DecoderMemory) -> Result<Self, HistoryNotAllocated> {
         let bounds = LzmaBounds {
             most_output: u64::MAX,
-            largest_history,
+            history,
         };
         Ok(Self {
             lzma: LzmaDecoder::for_chunks(dictionary, bounds)?,
@@ -480,6 +481,7 @@ mod tests {
     use lzma_rust2::{LzmaOptions, LzmaWriter};
 
     use super::{Lzma2Decoder, Lzma2Stop, lzma2_dictionary};
+    use crate::decoder_history::DecoderMemory;
 
     const LARGEST_HISTORY: u64 = 1 << 24;
     const DICTIONARY: u32 = 1 << 16;
@@ -531,7 +533,8 @@ mod tests {
     }
 
     fn decoded(stream: &[u8], dictionary: u32, piece: usize, room: usize) -> (Vec<u8>, Lzma2Stop) {
-        let mut decoder = Lzma2Decoder::new(dictionary, LARGEST_HISTORY).unwrap();
+        let mut decoder =
+            Lzma2Decoder::new(dictionary, DecoderMemory::of_its_own(LARGEST_HISTORY)).unwrap();
         let mut output = Vec::new();
         let mut fed = 0;
         loop {
@@ -587,7 +590,8 @@ mod tests {
 
     #[test]
     fn the_end_byte_is_the_last_byte_taken() {
-        let mut decoder = Lzma2Decoder::new(DICTIONARY, LARGEST_HISTORY).unwrap();
+        let mut decoder =
+            Lzma2Decoder::new(DICTIONARY, DecoderMemory::of_its_own(LARGEST_HISTORY)).unwrap();
         let mut stream = uncompressed_chunk(0x01, b"abc");
         stream.extend_from_slice(&[0x00, 0x42]);
         let mut output = Vec::new();

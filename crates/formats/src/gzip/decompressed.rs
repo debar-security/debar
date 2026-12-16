@@ -6,6 +6,7 @@ use crate::byte_store::Production;
 use crate::byte_stream::ByteStream;
 use crate::compressed_bits::CompressedBytes;
 use crate::decoded_child::DecodedStream;
+use crate::decoder_history::DecoderMemory;
 use crate::gzip::member_header::{MemberHeader, read_member_header};
 use crate::inflater::{Inflated, InflatedFormat, Inflater};
 use crate::object::Object;
@@ -33,7 +34,7 @@ enum Phase {
 }
 
 impl<'o> ByteStream<'o> for Decompressed<'o> {
-    fn from_the_start(source: &Object<'o>, _largest_history: u64) -> Self {
+    fn from_the_start(source: &Object<'o>, _decoder_memory: DecoderMemory) -> Self {
         Self {
             input: CompressedBytes::new(source.clone()),
             inflater: Inflater::new(InflatedFormat::Raw, source.work()),
