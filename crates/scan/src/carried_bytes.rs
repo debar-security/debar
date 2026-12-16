@@ -13,6 +13,17 @@ pub(crate) struct OwnBytesSearch {
     pub(crate) archives: Option<ArchivesSought>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct EmbeddedObjectFound {
+    pub(crate) starts_at: u64,
+    pub(crate) scanned_as: ObjectKind,
+}
+
+pub(crate) struct PartSearched {
+    pub(crate) search: OwnBytesSearch,
+    pub(crate) objects_found: Vec<EmbeddedObjectFound>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CarriedStretch {
     pub(crate) start: u64,
@@ -50,25 +61,66 @@ pub(crate) fn stretches_of(windows: &[ObjectWindow], part: OwnBytesSearch) -> Ve
     stretches
 }
 
+pub(crate) fn where_the_carrier_holds(
+    windows: &[ObjectWindow],
+    objects_found: &[EmbeddedObjectFound],
+) -> Vec<EmbeddedObjectFound> {
+    objects_found
+        .iter()
+        .filter_map(|found| {
+            let mut part_offset = 0u64;
+            for window in windows {
+                let past = part_offset.saturating_add(window.length);
+                if found.starts_at < past {
+                    let into = found.starts_at.checked_sub(part_offset)?;
+                    return Some(EmbeddedObjectFound {
+                        starts_at: window.offset.checked_add(into)?,
+                        scanned_as: found.scanned_as,
+                    });
+                }
+                part_offset = past;
+            }
+            None
+        })
+        .collect()
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct BytesPartsCarry {
     stretches: Vec<CarriedStretch>,
+    objects_found: Vec<EmbeddedObjectFound>,
     sorted: bool,
     rooms: Vec<ChargedRoom>,
 }
 
 impl BytesPartsCarry {
-    pub(crate) fn add(&mut self, stretches: Vec<CarriedStretch>, room: ChargedRoom) {
+    pub(crate) fn add(
+        &mut self,
+        stretches: Vec<CarriedStretch>,
+        objects_found: Vec<EmbeddedObjectFound>,
+        room: ChargedRoom,
+    ) {
         self.stretches.extend(stretches);
+        self.objects_found.extend(objects_found);
         self.sorted = false;
         self.rooms.push(room);
     }
 
-    pub(crate) fn holding_whole(&mut self, start: u64, end: u64) -> Option<CarriedStretch> {
+    pub(crate) fn found_by_a_part(&mut self, archive: EmbeddedObjectFound) -> bool {
+        self.sort_once();
+        self.objects_found.binary_search(&archive).is_ok()
+    }
+
+    fn sort_once(&mut self) {
         if !self.sorted {
             self.stretches.sort_unstable_by_key(|stretch| stretch.start);
+            self.objects_found.sort_unstable();
             self.sorted = true;
         }
+    }
+
+    pub(crate) fn holding_whole(&mut self, start: u64, end: u64) -> Option<CarriedStretch> {
+        self.sort_once();
         let after = self.stretches.partition_point(|held| held.start <= start);
         let candidate = self.stretches.get(after.checked_sub(1)?)?;
         (end <= candidate.end).then_some(*candidate)
@@ -99,6 +151,7 @@ mod tests {
         for spans in parts {
             carried.add(
                 stretches_of(&windows(spans), PART),
+                Vec::new(),
                 ChargedRoom::charged_to(&held, 0),
             );
         }
@@ -141,5 +194,31 @@ mod tests {
                 .collect::<Vec<_>>(),
             [(0, 20, true, false), (40, 55, false, true)]
         );
+    }
+
+    #[test]
+    fn an_object_a_part_found_is_placed_where_the_carrier_holds_its_start() {
+        let found = |starts_at| EmbeddedObjectFound {
+            starts_at,
+            scanned_as: ObjectKind::Rar,
+        };
+        let placed = where_the_carrier_holds(
+            &windows(&[(100, 10), (300, 0), (500, 10)]),
+            &[found(0), found(9), found(10), found(19), found(20)],
+        );
+        assert_eq!(placed, [found(100), found(109), found(500), found(509)]);
+
+        let mut carried = BytesPartsCarry::default();
+        carried.add(
+            Vec::new(),
+            placed,
+            ChargedRoom::charged_to(&ProducedBytesHeld::default(), 0),
+        );
+        assert!(carried.found_by_a_part(found(500)));
+        assert!(!carried.found_by_a_part(found(501)));
+        assert!(!carried.found_by_a_part(EmbeddedObjectFound {
+            starts_at: 500,
+            scanned_as: ObjectKind::Zip,
+        }));
     }
 }
