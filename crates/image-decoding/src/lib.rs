@@ -7,9 +7,11 @@ mod float_conversions;
 mod gif_pictures;
 mod jpeg_pictures;
 mod kernel_sine;
+mod lzw_table_restarts;
 mod pixel_colours;
 mod png_pictures;
 mod shrinking;
+mod tiff_pictures;
 
 use std::io::{BufRead, Seek};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -62,6 +64,12 @@ pub struct PictureWork {
     pub kernel_evaluations: u64,
     pub inflated_bytes: u64,
     pub blocks_scanned: u64,
+    pub reads_handed: u64,
+    pub bytes_handed: u64,
+    pub chunks_read: u64,
+    pub decoders_started: u64,
+    pub directory_entries: u64,
+    pub clear_codes: u64,
 }
 
 impl PictureWork {
@@ -73,6 +81,12 @@ impl PictureWork {
         kernel_evaluations: 0,
         inflated_bytes: 0,
         blocks_scanned: 0,
+        reads_handed: 0,
+        bytes_handed: 0,
+        chunks_read: 0,
+        decoders_started: 0,
+        directory_entries: 0,
+        clear_codes: 0,
     };
 }
 
@@ -112,7 +126,6 @@ pub enum Refusal {
     BeyondTheReferenceBound,
     VariantNotRead,
     MemoryLimit,
-    NotBuilt,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -141,7 +154,7 @@ pub fn picture_fingerprint<R: BufRead + Seek, E>(
         .unwrap_or(Err(NoFingerprint::DecoderPanicked)),
         PictureFormat::Jpeg => jpeg_pictures::jpeg_fingerprint(reader, object_length, memory, pay),
         PictureFormat::Bmp => bmp_pictures::bmp_fingerprint(reader, object_length, memory, pay),
-        PictureFormat::Tiff => Err(NoFingerprint::Refused(Refusal::NotBuilt)),
+        PictureFormat::Tiff => tiff_pictures::tiff_fingerprint(reader, object_length, memory, pay),
     }
 }
 
