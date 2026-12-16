@@ -210,6 +210,8 @@ impl Machine {
         .env("FAKE_GH_HOOK", fake("gh-hook"))
         .env("FAKE_GH_SIGNAL", fake("gh-signal"))
         .env("FAKE_CHMOD_HOOK", fake("chmod-hook"))
+        .env("FAKE_MV_HOOK", fake("mv-hook"))
+        .env("FAKE_MV_SIGNAL", fake("mv-signal"))
         .output()
         .unwrap_or_else(|error| panic!("cannot run finish-work: {error}"))
     }
@@ -1398,7 +1400,7 @@ fn a_commit_made_after_the_last_check_survives_in_gits_record_of_the_worktree() 
     write(
         &machine.root.join("fake/chmod-hook"),
         &format!(
-            "for directory in '{path}'.finish-work-* '{path}'; do\n    if [ -d \"$directory\" ]; then\n        cd \"$directory\" && echo late > late.txt && git add late.txt && git commit --quiet -m Late\n        break\n    fi\ndone\n",
+            "for directory in '{path}'.finish-work.*/worktree '{path}'; do\n    if [ -d \"$directory\" ]; then\n        cd \"$directory\" && echo late > late.txt && git add late.txt && git commit --quiet -m Late\n        break\n    fi\ndone\n",
             path = worktree.display()
         ),
     );
@@ -1488,4 +1490,89 @@ fn a_grown_fuzz_corpus_keeps_the_worktree() {
 
     assert_refused(&output, "ignored fuzz/corpus/");
     assert!(worktree.join("fuzz/corpus/target/seed").exists());
+}
+
+fn hooked_mv(machine: &Machine) -> PathBuf {
+    let real_mv = real_program("mv");
+    let hooked = machine.root.join("hooked-mv");
+    write(
+        &hooked.join("mv"),
+        &format!(
+            "#!/bin/sh\n'{real_mv}' \"$@\" || exit $?\nif [ -f \"$FAKE_MV_HOOK\" ]; then hook=\"$FAKE_MV_HOOK\"; '{real_mv}' \"$hook\" \"$hook.ran\"; sh \"$hook.ran\" \"$@\" > /dev/null 2>&1; fi\nif [ -f \"$FAKE_MV_SIGNAL\" ]; then rm -f \"$FAKE_MV_SIGNAL\"; kill -TERM \"$PPID\"; sleep 1; fi\n"
+        ),
+    );
+    make_executable(&hooked.join("mv"));
+    hooked
+}
+
+fn worktree_record(machine: &Machine, name: &str) -> PathBuf {
+    PathBuf::from(machine.common_directory())
+        .join("worktrees")
+        .join(name)
+}
+
+#[test]
+fn a_signal_just_after_the_worktree_is_moved_aside_puts_it_back_unlocked() {
+    let machine = Machine::new("signal-after-rename");
+    let worktree = machine.start_work("feature/signalled", "signalled");
+    commit_and_push(&worktree, "signalled.txt");
+    machine.merge_into_main("feature/signalled");
+    let hooked = hooked_mv(&machine);
+    write(&machine.root.join("fake/mv-signal"), "");
+
+    let output = machine.finish_work_with_first_on_path(&worktree, &[], Some(&hooked));
+
+    assert_eq!(output.status.code(), Some(143), "{}", report(&output));
+    assert!(
+        worktree.join("signalled.txt").exists(),
+        "{}",
+        report(&output)
+    );
+    assert!(
+        !worktree_record(&machine, "signalled")
+            .join("locked")
+            .exists()
+    );
+    assert!(machine.has_local_branch("feature/signalled"));
+}
+
+#[test]
+fn a_worktree_that_cannot_go_back_stays_parked_and_locked() {
+    let machine = Machine::new("path-recreated");
+    let worktree = machine.start_work("feature/recreated", "recreated");
+    commit_and_push(&worktree, "recreated.txt");
+    machine.merge_into_main("feature/recreated");
+    let hooked = hooked_mv(&machine);
+    write(
+        &machine.root.join("fake/mv-hook"),
+        "mkdir \"$1\" && echo changed > \"$2/changed.txt\"\n",
+    );
+
+    let output = machine.finish_work_with_first_on_path(&worktree, &[], Some(&hooked));
+
+    assert_eq!(output.status.code(), Some(1), "{}", report(&output));
+    let text = report(&output);
+    assert!(text.contains("parked at"), "{text}");
+    assert!(
+        worktree_record(&machine, "recreated")
+            .join("locked")
+            .exists(),
+        "{text}"
+    );
+    let nested: Vec<_> = fs::read_dir(&worktree)
+        .unwrap_or_else(|error| panic!("{error}"))
+        .filter_map(Result::ok)
+        .collect();
+    assert!(
+        nested.is_empty(),
+        "the worktree was moved inside {}: {text}",
+        worktree.display()
+    );
+    let parked = machine.root.join("debar-worktrees");
+    let parked_worktree = fs::read_dir(&parked)
+        .unwrap_or_else(|error| panic!("{error}"))
+        .filter_map(Result::ok)
+        .map(|entry| entry.path().join("worktree"))
+        .find(|candidate| candidate.join("recreated.txt").exists());
+    assert!(parked_worktree.is_some(), "{text}");
 }

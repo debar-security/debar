@@ -65,9 +65,17 @@ release_lock() {
 }
 parked=
 parked_from=
+parked_parent=
 clean_up() {
-    if [ -n "$parked_from" ] && [ -d "$parked" ] && [ ! -e "$parked_from" ]; then
-        mv "$parked" "$parked_from" 2> /dev/null || :
+    if [ -n "$parked_from" ]; then
+        if [ -d "$parked" ] || [ -L "$parked" ]; then
+            if ! put_back; then
+                locked_by_us=
+                echo "finish-work: the worktree $parked_from is parked at $parked, still locked, because something now stands at $parked_from; move it back by hand once that is gone" >&2
+            fi
+        else
+            rmdir "$parked_parent" 2> /dev/null || :
+        fi
     fi
     parked_from=
     release_lock
@@ -452,25 +460,48 @@ changed_since_judged() {
     return 1
 }
 
+put_back() {
+    if [ -e "$parked_from" ] || [ -L "$parked_from" ]; then
+        return 1
+    fi
+    mv "$parked" "$parked_from" || return 1
+    rmdir "$parked_parent" 2> /dev/null || :
+}
+
 remove_worktree_directory() {
     size="$(size_of "$path")"
     if [ -n "$dry_run" ]; then
         act "remove $path ($size)"
         return 0
     fi
-    parked="$path.finish-work-$$"
-    mv "$path" "$parked" || { kept "its worktree $path could not be moved aside to be removed"; return 1; }
-    parked_from="$path"
-    if changed_since_judged "$parked"; then
-        mv "$parked" "$path" || fail "moving $parked back to $path failed; the worktree is there"
-        parked_from=
-        kept "it changed while it was being removed"
+    if [ -L "$path" ] || [ ! -d "$path" ]; then
+        kept "its worktree $path is no longer a folder"
         return 1
+    fi
+    parked_parent="$(mktemp -d "$path.finish-work.XXXXXX")" ||
+        { kept "no fresh folder could be made to move $path aside into"; return 1; }
+    parked="$parked_parent/worktree"
+    parked_from="$path"
+    if ! mv "$path" "$parked"; then
+        parked_from=
+        rmdir "$parked_parent" 2> /dev/null || :
+        kept "its worktree $path could not be moved aside to be removed"
+        return 1
+    fi
+    if changed_since_judged "$parked"; then
+        if put_back; then
+            parked_from=
+            kept "it changed while it was being removed"
+            return 1
+        fi
+        parked_from=
+        locked_by_us=
+        fail "$path changed while it was being removed, and something now stands at $path; the worktree is parked at $parked, still locked: move it back by hand once that is gone"
     fi
     act "remove $path ($size)"
     parked_from=
-    chmod -R u+w "$parked" || fail "making $parked writable to remove it failed; the worktree is there"
-    rm -rf "$parked" || fail "removing $parked failed"
+    chmod -R u+w "$parked" || fail "making $parked writable to remove it failed; what is left of the worktree is there"
+    rm -rf "$parked_parent" || fail "removing $parked failed"
 }
 
 remove_work() {
