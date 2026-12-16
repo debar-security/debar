@@ -412,9 +412,11 @@ impl<'s> ScanSettings<'s> {
         let program_buffers = limits
             .most_program_buffer_bytes
             .checked_next_multiple_of(CHUNK_LENGTH)?;
+        let auxiliary_content = limits.largest_scan?;
         limits
             .largest_scan?
             .checked_add(views)?
+            .checked_add(auxiliary_content)?
             .checked_add(program_buffers)?
             .checked_add(written_past_limits)?
             .checked_add(limits.largest_solid_blocks?)

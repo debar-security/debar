@@ -54,10 +54,6 @@ impl AsciiHex {
 }
 
 impl Decoder for AsciiHex {
-    fn kept_bytes(&self) -> u64 {
-        0
-    }
-
     fn decode(
         &mut self,
         input: &[u8],

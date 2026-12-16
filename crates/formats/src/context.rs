@@ -5,6 +5,7 @@ use debar_image::{FoundBy, ObjectKind, SecondsSinceTheEpoch, TypeMagic};
 use debar_matching::{TrustingRules, WorkMeter};
 use debar_platform::input::ObjectBytes;
 
+use crate::auxiliary_content::{AuxiliaryContentKept, AuxiliaryKept};
 use crate::byte_store::{ByteStore, Production, StoreError};
 use crate::decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
 use crate::decoder_history::{DecoderHistory, DecoderHistoryHeld, DecoderMemory, HistoryCharged};
@@ -47,6 +48,7 @@ pub struct ModuleContext<'s> {
     decoder_history_held: DecoderHistoryHeld,
     regenerated_reading: BoundedMemory,
     solid_blocks_kept: Option<&'s SolidBlocksKept>,
+    auxiliary_content_kept: Option<&'s AuxiliaryContentKept>,
     store: Option<&'s dyn ByteStore>,
     store_beyond_the_reference: Option<&'s dyn ByteStore>,
     work_beyond_the_reference: Option<&'s dyn WorkBeyondTheReference>,
@@ -232,6 +234,7 @@ impl<'s> ModuleContext<'s> {
             decoder_history_held: decoder_history_held.clone(),
             regenerated_reading: regenerated_reading.clone(),
             solid_blocks_kept: None,
+            auxiliary_content_kept: None,
             store: None,
             store_beyond_the_reference: None,
             work_beyond_the_reference: None,
@@ -331,6 +334,22 @@ impl<'s> ModuleContext<'s> {
     pub(crate) fn keep_a_solid_block(&self) -> SolidBlockKept {
         self.solid_blocks_kept
             .map_or_else(|| SolidBlocksKept::default().keep(), SolidBlocksKept::keep)
+    }
+
+    #[must_use]
+    pub const fn keeping_auxiliary_content_within(
+        mut self,
+        auxiliary_content_kept: &'s AuxiliaryContentKept,
+    ) -> Self {
+        self.auxiliary_content_kept = Some(auxiliary_content_kept);
+        self
+    }
+
+    pub(crate) fn keep_auxiliary_content(&self) -> AuxiliaryKept {
+        self.auxiliary_content_kept.map_or_else(
+            || AuxiliaryContentKept::default().keep(),
+            AuxiliaryContentKept::keep,
+        )
     }
 
     #[must_use]

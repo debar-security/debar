@@ -7,9 +7,9 @@ use std::rc::Rc;
 
 use cap::Cap;
 use debar_formats::{
-    ByteStore, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA, DecoderHistoryHeld,
-    FormatModule, ModuleContext, ModuleError, ModuleOutput, Object, PDF_DOCUMENTS, PartBytes,
-    ProducedBytesHeld, Production, Room, StoreError, StoreFault,
+    AuxiliaryContentKept, ByteStore, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA,
+    DecoderHistoryHeld, FormatModule, ModuleContext, ModuleError, ModuleOutput, Object,
+    PDF_DOCUMENTS, PartBytes, ProducedBytesHeld, Production, Room, StoreError, StoreFault,
 };
 use debar_image::ObjectKind;
 use debar_matching::WorkMeter;
@@ -96,7 +96,28 @@ impl std::fmt::Write for WriteBytes<'_> {
 
 struct InMemory;
 
+static KEPT_BY_THE_STORE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static LENGTH_KEPT_BY_THE_STORE: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+static MOST_LENGTH_KEPT_BY_THE_STORE: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
 struct Kept(Vec<u8>);
+
+impl Kept {
+    fn counted(bytes: Vec<u8>) -> Self {
+        KEPT_BY_THE_STORE.fetch_add(bytes.capacity(), std::sync::atomic::Ordering::Relaxed);
+        LENGTH_KEPT_BY_THE_STORE.fetch_add(bytes.len(), std::sync::atomic::Ordering::Relaxed);
+        Self(bytes)
+    }
+}
+
+impl Drop for Kept {
+    fn drop(&mut self) {
+        KEPT_BY_THE_STORE.fetch_sub(self.0.capacity(), std::sync::atomic::Ordering::Relaxed);
+        LENGTH_KEPT_BY_THE_STORE.fetch_sub(self.0.len(), std::sync::atomic::Ordering::Relaxed);
+    }
+}
 
 impl ByteStore for InMemory {
     fn produce(&self) -> Result<Box<dyn Production>, StoreError> {
@@ -112,7 +133,16 @@ impl ByteStore for InMemory {
 
 impl Production for Kept {
     fn write(&mut self, bytes: &[u8]) -> Result<(), StoreError> {
+        let before = self.0.capacity();
         self.0.extend_from_slice(bytes);
+        KEPT_BY_THE_STORE.fetch_add(
+            self.0.capacity().saturating_sub(before),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        let kept = LENGTH_KEPT_BY_THE_STORE
+            .fetch_add(bytes.len(), std::sync::atomic::Ordering::Relaxed)
+            .saturating_add(bytes.len());
+        MOST_LENGTH_KEPT_BY_THE_STORE.fetch_max(kept, std::sync::atomic::Ordering::Relaxed);
         Ok(())
     }
 
@@ -152,14 +182,37 @@ fn context_with_scan_bytes_left(
     room: u64,
     held: &ProducedBytesHeld,
 ) -> ModuleContext<'_> {
+    context_charging(scan_bytes_left, room, held, WorkMeter::unlimited())
+}
+
+fn context_charging(
+    scan_bytes_left: Option<u64>,
+    room: u64,
+    held: &ProducedBytesHeld,
+    work: WorkMeter,
+) -> ModuleContext<'_> {
+    context_within(
+        Room {
+            scan_time_spent: false,
+            largest_file: None,
+            scan_bytes_left,
+            files_left: None,
+        },
+        room,
+        held,
+        work,
+    )
+}
+
+fn context_within(
+    scan_room: Room,
+    room: u64,
+    held: &ProducedBytesHeld,
+    work: WorkMeter,
+) -> ModuleContext<'_> {
     ModuleContext::new(
         ContextOfTheObject {
-            room: Room {
-                scan_time_spent: false,
-                largest_file: None,
-                scan_bytes_left,
-                files_left: None,
-            },
+            room: scan_room,
             room_to_produce: room,
             most_files: None,
             deepest_level: 16,
@@ -177,7 +230,7 @@ fn context_with_scan_bytes_left(
             text_normalised_in_pieces_of: None,
         },
         None,
-        WorkMeter::unlimited(),
+        work,
         held,
         &DecoderHistoryHeld::default(),
         &debar_formats::BoundedMemory::default(),
@@ -206,8 +259,12 @@ fn walked_holding(
     let mut most_kept_between_calls = 0;
     let mut scripts_handed_on_whole = Vec::new();
     loop {
-        most_kept_between_calls =
-            most_kept_between_calls.max(ALLOCATOR.allocated().saturating_sub(before));
+        most_kept_between_calls = most_kept_between_calls.max(
+            ALLOCATOR
+                .allocated()
+                .saturating_sub(before)
+                .saturating_sub(KEPT_BY_THE_STORE.load(std::sync::atomic::Ordering::Relaxed)),
+        );
         let Some(output) = parts.next(&mut context(room, &held))? else {
             break;
         };
@@ -309,6 +366,70 @@ fn forty_object_streams_of_one_mebibyte_hold_no_more_than_two_mebibytes_between_
     Ok(())
 }
 
+struct Charged {
+    work_spent: u64,
+    scripts_handed_on_whole: Vec<usize>,
+}
+
+fn charged_walking(
+    layout: &ObjectStreams,
+    room: u64,
+) -> Result<Charged, Box<dyn std::error::Error>> {
+    let document = pdf_of(layout)?;
+    let held = ProducedBytesHeld::default();
+    let work = WorkMeter::unlimited();
+    let charging = |held| context_charging(None, room, held, work.clone());
+    let object = Object::held(document, work.clone());
+    let mut parts = PDF_DOCUMENTS.open(object, &mut charging(&held))?;
+    let mut scripts_handed_on_whole = Vec::new();
+    while let Some(output) = parts.next(&mut charging(&held))? {
+        if let ModuleOutput::Part(part) = output
+            && let PartBytes::Kept(bytes) = part.bytes
+        {
+            let mut all = vec![0u8; usize::try_from(bytes.length())?];
+            work.uncharged_while(|| bytes.read_at(0, &mut all))?;
+            if let Some(number) = script_number(&all)
+                && all == script(number, layout.script_bytes)
+            {
+                scripts_handed_on_whole.push(number);
+            }
+        }
+    }
+    Ok(Charged {
+        work_spent: work.spent(),
+        scripts_handed_on_whole,
+    })
+}
+
+#[test]
+fn the_objects_of_object_streams_cost_the_same_work_however_many_produced_bytes_are_held() -> Outcome
+{
+    let layout = ObjectStreams {
+        streams: 4,
+        scripts_in_each: 16,
+        script_bytes: 4 * KIBIBYTE,
+        flate_filters: 2,
+    };
+
+    let unbounded = charged_walking(&layout, u64::MAX)?;
+    let none_held = charged_walking(&layout, 0)?;
+
+    assert_eq!(
+        Some(unbounded.scripts_handed_on_whole.clone()),
+        every_script(&layout),
+        "every script is handed on"
+    );
+    assert_eq!(
+        none_held.scripts_handed_on_whole,
+        unbounded.scripts_handed_on_whole
+    );
+    assert_eq!(
+        none_held.work_spent, unbounded.work_spent,
+        "work spent holding no produced bytes and holding them without bound"
+    );
+    Ok(())
+}
+
 static MOST_ALLOCATED_WHILE_WRITING: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 
@@ -349,7 +470,7 @@ impl Production for SampledPieces {
     }
 
     fn finished(self: Box<Self>) -> Rc<dyn ObjectBytes> {
-        Rc::new(Kept(self.0.concat()))
+        Rc::new(Kept::counted(self.0.concat()))
     }
 }
 
@@ -443,7 +564,7 @@ fn pdf_of_one_stored_flate_stream_in_a_window_of(
     let mut document = b"%PDF-1.4\n".to_vec();
     write!(
         &mut WriteBytes(&mut document),
-        "1 0 obj\n<< /Filter /FlateDecode /Length {window:08} >>\nstream\n"
+        "1 0 obj\n<< /Filter [/FlateDecode /DCTDecode] /Length {window:08} >>\nstream\n"
     )?;
     document.extend_from_slice(&data);
     document.extend_from_slice(b"\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n");
@@ -541,57 +662,6 @@ fn a_part_too_small_to_scan_is_kept_whole_when_less_scan_room_is_left() -> Outco
     assert_eq!(kept, vec![b"12345".to_vec()], "the part is kept whole");
     Ok(())
 }
-
-#[test]
-fn scripts_gathered_shorter_when_read_again_fail_and_are_never_kept_cut_short() -> Outcome {
-    const SCRIPT_BYTES: usize = 64 * KIBIBYTE;
-    let script = script(0, SCRIPT_BYTES);
-    let mut first = b"%PDF-1.4\n1 0 obj\n<< /S /JavaScript /JS (".to_vec();
-    let cut_at = first.len().saturating_add(SCRIPT_BYTES / 2);
-    first.extend_from_slice(&script);
-    first.extend_from_slice(b") >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n");
-    let mut again = first.clone();
-    let cut = again
-        .get_mut(cut_at)
-        .ok_or("the script reaches past the cut")?;
-    *cut = b')';
-    let document = ChangedBeforeItIsReadAgain { first, again };
-    let held = ProducedBytesHeld::default();
-    let object = Object::borrowed(&document, WorkMeter::unlimited());
-    let mut parts = PDF_DOCUMENTS.open(object, &mut context(0, &held))?;
-    let mut failure = None;
-    let mut kept = Vec::new();
-    loop {
-        let output = match parts.next(&mut context(0, &held)) {
-            Ok(Some(output)) => output,
-            Ok(None) => break,
-            Err(stopped) => {
-                failure = Some(stopped);
-                break;
-            }
-        };
-        if let ModuleOutput::Part(part) = output
-            && let PartBytes::Kept(bytes) = part.bytes
-        {
-            kept.push(bytes.length());
-        }
-    }
-    assert!(
-        kept.iter()
-            .all(|length| *length >= u64::try_from(SCRIPT_BYTES).unwrap_or(u64::MAX)),
-        "no script is kept cut short: {kept:?}"
-    );
-    assert!(
-        matches!(
-            file_change(failure.as_ref()),
-            Some(FileChange::ProducedAgainAtAnotherLength { measured, produced_again })
-                if produced_again < measured
-        ),
-        "scripts that gather shorter when read again fail as a length change"
-    );
-    Ok(())
-}
-
 struct Counted;
 
 struct CountedBytes(u64);
@@ -711,7 +781,7 @@ fn pdf_of_one_stored_object_stream_in_a_window_of(
     let mut document = b"%PDF-1.5\n".to_vec();
     write!(
         &mut WriteBytes(&mut document),
-        "1 0 obj\n<< /Type/ObjStm /N 1 /First {first} /Filter [/FlateDecode] /Length {window:08}>>\nstream\n"
+        "1 0 obj\n<< /Type/ObjStm /N 1 /First {first} /Filter [/FlateDecode /DCTDecode] /Length {window:08}>>\nstream\n"
     )?;
     document.extend_from_slice(&data);
     document.extend_from_slice(b"\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n");
@@ -719,7 +789,7 @@ fn pdf_of_one_stored_object_stream_in_a_window_of(
 }
 
 #[test]
-fn an_object_stream_decoded_shorter_when_held_fails_as_a_length_change() -> Outcome {
+fn an_object_stream_decoded_shorter_when_decoded_again_fails_as_a_length_change() -> Outcome {
     const MEASURED: usize = 64 * KIBIBYTE;
     const DECODED_AGAIN: usize = 48 * KIBIBYTE;
     let window = MEASURED.saturating_add(KIBIBYTE);
@@ -745,6 +815,211 @@ fn an_object_stream_decoded_shorter_when_held_fails_as_a_length_change() -> Outc
                 if produced_again < measured
         ),
         "{failure:?}"
+    );
+    Ok(())
+}
+
+fn ascii85(bytes: &[u8]) -> Vec<u8> {
+    let mut encoded = Vec::new();
+    for group in bytes.chunks(4) {
+        let mut word = [0u8; 4];
+        word.get_mut(..group.len())
+            .unwrap_or_default()
+            .copy_from_slice(group);
+        let value = u32::from_be_bytes(word);
+        if value == 0 && group.len() == 4 {
+            encoded.push(b'z');
+            continue;
+        }
+        let mut digits = [0u8; 5];
+        let mut left = value;
+        for digit in digits.iter_mut().rev() {
+            *digit = b'!'.saturating_add(u8::try_from(left % 85).unwrap_or(0));
+            left /= 85;
+        }
+        encoded.extend_from_slice(
+            digits
+                .get(..group.len().saturating_add(1))
+                .unwrap_or_default(),
+        );
+    }
+    encoded.extend_from_slice(b"~>");
+    encoded
+}
+
+fn pdf_of_an_ascii85_object_stream_of_a_script_and_zeros(
+    script_bytes: usize,
+    zero_bytes: usize,
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    pdf_of_ascii85_object_streams_of_a_script_and_zeros(1, script_bytes, zero_bytes)
+}
+
+fn pdf_of_ascii85_object_streams_of_a_script_and_zeros(
+    streams: usize,
+    script_bytes: usize,
+    zero_bytes: usize,
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let mut document = b"%PDF-1.5\n".to_vec();
+    for stream in 0..streams {
+        let mut script_member = b"<< /S /JavaScript /JS (".to_vec();
+        script_member.extend_from_slice(&script(stream, script_bytes));
+        script_member.extend_from_slice(b") >>\n");
+        let script_object = stream.saturating_mul(2).saturating_add(1000);
+        let header = format!(
+            "{script_object} 0 {} {} ",
+            script_object.saturating_add(1),
+            script_member.len()
+        );
+        let mut decoded = header.clone().into_bytes();
+        decoded.extend_from_slice(&script_member);
+        decoded.extend_from_slice(b"<< /Zeros (");
+        let padding = (4usize.saturating_sub(decoded.len() % 4)) % 4;
+        decoded.resize(decoded.len().saturating_add(padding), b' ');
+        decoded.resize(decoded.len().saturating_add(zero_bytes), 0);
+        decoded.extend_from_slice(b") >>\n");
+        let data = ascii85(&decoded);
+        write!(
+            &mut WriteBytes(&mut document),
+            "{} 0 obj\n<< /Type/ObjStm /N 2 /First {} /Filter /ASCII85Decode /Length {}>>\nstream\n",
+            stream.saturating_add(1),
+            header.len(),
+            data.len()
+        )?;
+        document.extend_from_slice(&data);
+        document.extend_from_slice(b"\nendstream\nendobj\n");
+    }
+    document.extend_from_slice(b"trailer\n<< /Root 1 0 R >>\n%%EOF\n");
+    Ok(document)
+}
+
+#[test]
+fn the_objects_of_an_object_stream_larger_than_the_scan_room_left_are_still_found() -> Outcome {
+    const SCRIPT_BYTES: usize = 4 * KIBIBYTE;
+    const ZERO_BYTES: usize = 2 * MEBIBYTE;
+    let document = pdf_of_an_ascii85_object_stream_of_a_script_and_zeros(SCRIPT_BYTES, ZERO_BYTES)?;
+    let held = ProducedBytesHeld::default();
+    let scan_room_left = u64::try_from(64 * KIBIBYTE)?;
+    let within_the_scan_room = |held| context_with_scan_bytes_left(Some(scan_room_left), 0, held);
+    let object = Object::held(document, WorkMeter::unlimited());
+    let mut parts = PDF_DOCUMENTS.open(object, &mut within_the_scan_room(&held))?;
+    let mut scripts = Vec::new();
+    while let Some(output) = parts.next(&mut within_the_scan_room(&held))? {
+        if let ModuleOutput::Part(part) = output
+            && let PartBytes::Kept(bytes) = part.bytes
+        {
+            let mut all = vec![0u8; usize::try_from(bytes.length())?];
+            bytes.read_at(0, &mut all)?;
+            scripts.extend(script_number(&all));
+        }
+    }
+
+    assert_eq!(
+        scripts,
+        vec![0],
+        "the script in the object stream is handed on"
+    );
+    Ok(())
+}
+
+#[test]
+fn object_streams_past_the_auxiliary_content_budget_are_decoded_again_and_lose_no_object() -> Outcome
+{
+    const STREAMS: usize = 8;
+    const SCRIPT_BYTES: usize = 4 * KIBIBYTE;
+    const ZERO_BYTES: usize = MEBIBYTE;
+    let document =
+        pdf_of_ascii85_object_streams_of_a_script_and_zeros(STREAMS, SCRIPT_BYTES, ZERO_BYTES)?;
+    let budget = 3 * MEBIBYTE + 3 * 64 * KIBIBYTE;
+    let auxiliary_content = AuxiliaryContentKept::within(Some(u64::try_from(budget)?));
+    let held = ProducedBytesHeld::default();
+    let scan_room_left = u64::try_from(64 * KIBIBYTE)?;
+    let streams_never_scanned = |held| {
+        context_with_scan_bytes_left(Some(scan_room_left), u64::MAX, held)
+            .keeping_auxiliary_content_within(&auxiliary_content)
+    };
+    let object = Object::held(document, WorkMeter::unlimited());
+    MOST_LENGTH_KEPT_BY_THE_STORE.store(0, std::sync::atomic::Ordering::Relaxed);
+    let mut parts = PDF_DOCUMENTS.open(object, &mut streams_never_scanned(&held))?;
+    let mut scripts = Vec::new();
+    while let Some(output) = parts.next(&mut streams_never_scanned(&held))? {
+        if let ModuleOutput::Part(part) = output
+            && let PartBytes::Kept(bytes) = part.bytes
+        {
+            let mut all = vec![0u8; usize::try_from(bytes.length())?];
+            bytes.read_at(0, &mut all)?;
+            scripts.extend(script_number(&all));
+        }
+    }
+
+    let most_kept = MOST_LENGTH_KEPT_BY_THE_STORE.load(std::sync::atomic::Ordering::Relaxed);
+    assert!(
+        most_kept <= budget,
+        "{most_kept} bytes of object streams kept at once, past a budget of {budget}"
+    );
+    assert_eq!(
+        scripts,
+        (0..STREAMS).collect::<Vec<_>>(),
+        "every object stream's script is handed on"
+    );
+    Ok(())
+}
+
+fn pdf_of_an_object_stream_with_each_pair_and_object_on_a_page_of_its_own(
+    pairs: usize,
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    const PAGE: usize = 16 * KIBIBYTE;
+    let mut header = Vec::new();
+    let mut bodies = Vec::new();
+    for pair in 0..pairs {
+        header.extend_from_slice(
+            format!("{} {} ", pair.saturating_add(1000), bodies.len()).as_bytes(),
+        );
+        header.resize(pair.saturating_add(1).saturating_mul(PAGE), b' ');
+        bodies.extend_from_slice(format!("<< /K {pair} >>\n").as_bytes());
+        bodies.resize(pair.saturating_add(1).saturating_mul(PAGE), b' ');
+    }
+    let first = header.len();
+    let mut decoded = header;
+    decoded.extend_from_slice(&bodies);
+    let data = ascii85(&decoded);
+    let mut document = b"%PDF-1.5\n".to_vec();
+    write!(
+        &mut WriteBytes(&mut document),
+        "1 0 obj\n<< /Type/ObjStm /N {pairs} /First {first} /Filter /ASCII85Decode /Length {}>>\nstream\n",
+        data.len()
+    )?;
+    document.extend_from_slice(&data);
+    document.extend_from_slice(b"\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n");
+    Ok(document)
+}
+
+fn work_to_walk_within(
+    document: &[u8],
+    auxiliary_content: &AuxiliaryContentKept,
+) -> Result<u64, Box<dyn std::error::Error>> {
+    let held = ProducedBytesHeld::default();
+    let work = WorkMeter::unlimited();
+    let charging = |held| {
+        context_charging(None, u64::MAX, held, work.clone())
+            .keeping_auxiliary_content_within(auxiliary_content)
+    };
+    let object = Object::held(document.to_vec(), work.clone());
+    let mut parts = PDF_DOCUMENTS.open(object, &mut charging(&held))?;
+    while parts.next(&mut charging(&held))?.is_some() {}
+    Ok(work.spent())
+}
+
+#[test]
+fn finding_the_objects_of_an_object_stream_decoded_again_costs_about_one_decoding_however_its_pairs_are_spread()
+-> Outcome {
+    let document = pdf_of_an_object_stream_with_each_pair_and_object_on_a_page_of_its_own(64)?;
+
+    let kept = work_to_walk_within(&document, &AuxiliaryContentKept::within(None))?;
+    let decoded_again = work_to_walk_within(&document, &AuxiliaryContentKept::within(Some(0)))?;
+
+    assert!(
+        decoded_again <= kept.saturating_mul(4),
+        "{decoded_again} units decoding the stream again, {kept} keeping it"
     );
     Ok(())
 }

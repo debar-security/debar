@@ -91,10 +91,6 @@ impl RunLength {
 }
 
 impl Decoder for RunLength {
-    fn kept_bytes(&self) -> u64 {
-        0
-    }
-
     fn decode(
         &mut self,
         input: &[u8],

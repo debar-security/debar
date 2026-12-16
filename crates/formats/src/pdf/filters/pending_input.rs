@@ -31,10 +31,6 @@ impl PendingInput {
         self.unread().len()
     }
 
-    pub fn capacity(&self) -> usize {
-        self.bytes.capacity()
-    }
-
     pub fn written_into(&mut self) -> &mut Vec<u8> {
         &mut self.bytes
     }

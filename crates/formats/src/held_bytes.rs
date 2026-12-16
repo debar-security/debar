@@ -100,14 +100,6 @@ impl HeldBytes {
     pub fn into_vec(mut self) -> Vec<u8> {
         std::mem::take(&mut self.bytes)
     }
-
-    pub(crate) fn written_then_freed(
-        self,
-        production: &mut dyn Production,
-        most_written: u64,
-    ) -> Result<(), StoreError> {
-        write_within(production, self.as_slice(), most_written)
-    }
 }
 
 #[derive(Debug, Default)]

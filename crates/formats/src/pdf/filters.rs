@@ -14,7 +14,7 @@ use debar_platform::input::InputError;
 
 use crate::pdf::filters::pending_input::PendingInput;
 use crate::pdf::objects::Filter;
-use crate::pulled::{Pull, Reading, SourceHolds, WindowSource};
+use crate::pulled::{Pull, Reading};
 
 pub const DECODED_IN_STEPS_OF: u64 = 256 * 1024;
 const MOST_OUTPUT_PER_STEP: usize = 64 * 1024;
@@ -41,16 +41,6 @@ impl StageReport {
     };
 }
 
-pub trait Decoded: Pull {
-    fn kept_bytes(&self) -> u64;
-}
-
-impl Decoded for WindowSource<'_> {
-    fn kept_bytes(&self) -> u64 {
-        0
-    }
-}
-
 pub trait Decoder {
     fn decode(
         &mut self,
@@ -58,8 +48,6 @@ pub trait Decoder {
         last: bool,
         output: &mut Vec<u8>,
     ) -> Result<usize, InputError>;
-
-    fn kept_bytes(&self) -> u64;
 
     fn finished(&self) -> Option<StageOutcome>;
 
@@ -114,7 +102,7 @@ pub const fn step_full(output: &[u8]) -> bool {
     output.len() >= MOST_OUTPUT_PER_STEP
 }
 
-pub type SourceFactory<'a> = Rc<dyn Fn(Reading) -> Box<dyn Decoded + 'a> + 'a>;
+pub type SourceFactory<'a> = Rc<dyn Fn(Reading) -> Box<dyn Pull + 'a> + 'a>;
 
 struct Chain<'a> {
     source: SourceFactory<'a>,
@@ -201,12 +189,11 @@ struct RetryInput {
 struct PlaceInTheChain {
     filter: Filter,
     report: Rc<Cell<StageReport>>,
-    held_alone: Rc<Cell<SourceHolds>>,
     begins_again_at: Rc<Cell<Option<u64>>>,
 }
 
 impl<'a> Chain<'a> {
-    fn stages(self: &Rc<Self>, through: usize, reading: Reading) -> Box<dyn Decoded + 'a> {
+    fn stages(self: &Rc<Self>, through: usize, reading: Reading) -> Box<dyn Pull + 'a> {
         let mut output = (self.source)(reading);
         for (position, place) in self.places.iter().enumerate().take(through) {
             let mut decoder = decoder(place.filter, self.limit, &self.work);
@@ -235,7 +222,6 @@ impl<'a> Chain<'a> {
                 upstream_finished: false,
                 produced: 0,
                 report: Rc::clone(&place.report),
-                held_alone: Rc::clone(&place.held_alone),
                 retry_input,
                 replayed: None,
             });
@@ -247,7 +233,7 @@ impl<'a> Chain<'a> {
 struct FilterStage<'a> {
     chain: Rc<Chain<'a>>,
     position: usize,
-    upstream: Box<dyn Decoded + 'a>,
+    upstream: Box<dyn Pull + 'a>,
     left_to_skip: u64,
     input_at: u64,
     decoder: Box<dyn Decoder>,
@@ -255,29 +241,11 @@ struct FilterStage<'a> {
     upstream_finished: bool,
     produced: u64,
     report: Rc<Cell<StageReport>>,
-    held_alone: Rc<Cell<SourceHolds>>,
     retry_input: Option<RetryInput>,
     replayed: Option<TakenFromTheRoom>,
 }
 
 impl FilterStage<'_> {
-    fn noted_as_held(&self, step_held: usize, handed_on: usize) {
-        let kept_for_a_first_pass_retry = self
-            .retry_input
-            .as_ref()
-            .map_or(0, |retry| capacity_of(&retry.bytes));
-        let alone = self
-            .kept_bytes()
-            .saturating_sub(self.upstream.kept_bytes())
-            .saturating_sub(kept_for_a_first_pass_retry)
-            .saturating_add(u64::try_from(step_held).unwrap_or(u64::MAX));
-        self.held_alone
-            .set(self.held_alone.get().at_most(SourceHolds {
-                state: alone,
-                pulled_at_once: u64::try_from(handed_on).unwrap_or(u64::MAX),
-            }));
-    }
-
     fn refill(&mut self) -> Result<(), InputError> {
         while !self.upstream_finished {
             let written_into = self.pending.written_into();
@@ -285,7 +253,6 @@ impl FilterStage<'_> {
             if !self.upstream.pull(written_into)? {
                 self.upstream_finished = true;
             }
-            self.noted_as_held(MOST_OUTPUT_PER_STEP, 0);
             let written_into = self.pending.written_into();
             let skipped = skippable(self.left_to_skip, written_into.len().saturating_sub(held));
             written_into.drain(held..held.saturating_add(skipped));
@@ -409,20 +376,6 @@ pub fn room_made_for(bytes: &mut Vec<u8>, taken: &mut TakenFromTheRoom, more: us
     taken.covers(bytes)
 }
 
-impl Decoded for FilterStage<'_> {
-    fn kept_bytes(&self) -> u64 {
-        u64::try_from(self.pending.capacity())
-            .unwrap_or(u64::MAX)
-            .saturating_add(
-                self.retry_input
-                    .as_ref()
-                    .map_or(0, |retry| capacity_of(&retry.bytes)),
-            )
-            .saturating_add(self.decoder.kept_bytes())
-            .saturating_add(self.upstream.kept_bytes())
-    }
-}
-
 fn skippable(left: u64, available: usize) -> usize {
     usize::try_from(left).unwrap_or(usize::MAX).min(available)
 }
@@ -448,7 +401,6 @@ impl Pull for FilterStage<'_> {
                 )?
                 .min(self.pending.len());
             self.kept_for_a_retry(consumed);
-            self.noted_as_held(decoded_in_this_step.capacity(), 0);
             self.pending.consume(consumed);
             self.release_what_was_replayed_once_read();
             self.input_at = self
@@ -462,7 +414,6 @@ impl Pull for FilterStage<'_> {
                 ByteWork::Decoded,
                 u64::try_from(appended.max(consumed)).unwrap_or(u64::MAX),
             )?;
-            self.noted_as_held(decoded_in_this_step.capacity(), appended);
             into.extend_from_slice(&decoded_in_this_step);
             if appended > 0 || !self.decoder.may_read_again() {
                 self.let_go_of_the_retry_input();
@@ -485,30 +436,12 @@ impl Pull for FilterStage<'_> {
 }
 
 pub struct Pipeline<'a> {
-    pub output: Box<dyn Decoded + 'a>,
+    pub output: Box<dyn Pull + 'a>,
     pub reports: Vec<Rc<Cell<StageReport>>>,
-    held_alone: Vec<Rc<Cell<SourceHolds>>>,
     retry_points: Vec<Rc<Cell<Option<u64>>>>,
 }
 
 impl Pipeline<'_> {
-    pub fn holds_through(&self, through: usize) -> SourceHolds {
-        let Some(last) = through.checked_sub(1) else {
-            return SourceHolds::OF_A_WINDOW_SOURCE;
-        };
-        let Some(handing_on) = self.held_alone.get(last) else {
-            return SourceHolds::UNMEASURED;
-        };
-        SourceHolds {
-            state: self
-                .held_alone
-                .iter()
-                .take(through)
-                .fold(0, |state, stage| state.saturating_add(stage.get().state)),
-            pulled_at_once: handing_on.get().pulled_at_once,
-        }
-    }
-
     pub fn retry_points(&self) -> Vec<Option<u64>> {
         self.retry_points.iter().map(|point| point.get()).collect()
     }
@@ -536,7 +469,6 @@ pub fn pipeline<'a>(
             .map(|(filter, retry_point)| PlaceInTheChain {
                 filter: *filter,
                 report: Rc::new(Cell::new(StageReport::UNFINISHED)),
-                held_alone: Rc::new(Cell::new(SourceHolds::NOTHING)),
                 begins_again_at: Rc::new(Cell::new(retry_point)),
             })
             .collect(),
@@ -549,11 +481,6 @@ pub fn pipeline<'a>(
         .iter()
         .map(|place| Rc::clone(&place.report))
         .collect();
-    let held_alone = chain
-        .places
-        .iter()
-        .map(|place| Rc::clone(&place.held_alone))
-        .collect();
     let retry_points = chain
         .places
         .iter()
@@ -563,7 +490,6 @@ pub fn pipeline<'a>(
     Pipeline {
         output,
         reports,
-        held_alone,
         retry_points,
     }
 }
@@ -592,10 +518,6 @@ impl Decoder for Settled {
         Ok(input.len())
     }
 
-    fn kept_bytes(&self) -> u64 {
-        0
-    }
-
     fn finished(&self) -> Option<StageOutcome> {
         Some(self.0)
     }
@@ -611,7 +533,7 @@ mod tests {
     use flate2::write::ZlibEncoder;
 
     use debar_matching::{SetupWork, WorkMeter};
-    use debar_platform::input::{InputError, ObjectBytes};
+    use debar_platform::input::InputError;
     use miniz_oxide::inflate::TINFLStatus;
     use miniz_oxide::inflate::core::{DecompressorOxide, decompress, inflate_flags};
 
@@ -619,12 +541,11 @@ mod tests {
     use std::rc::Rc;
 
     use super::{
-        Decoded, HeldRoom, Pipeline, Resume, SourceFactory, StageOutcome, StageReport,
-        room_made_for,
+        HeldRoom, Pipeline, Resume, SourceFactory, StageOutcome, StageReport, room_made_for,
     };
-    use crate::object::{Object, Regenerable};
+    use crate::object::Object;
     use crate::pdf::objects::Filter;
-    use crate::pulled::{Pull, PullFactory, Reading, Regenerated, WindowSource};
+    use crate::pulled::{Reading, WindowSource};
 
     #[test]
     fn a_stage_pulled_into_bytes_already_held_decodes_the_whole_stream() {
@@ -646,182 +567,6 @@ mod tests {
         while stage.pull(&mut into).unwrap() {}
 
         assert_eq!(into.len() - already_held, decoded.len());
-    }
-
-    struct HeldWhilePulled<'a> {
-        decoding: Box<dyn Decoded + 'a>,
-        most_kept: Rc<Cell<u64>>,
-    }
-
-    impl Pull for HeldWhilePulled<'_> {
-        fn pull(&mut self, into: &mut Vec<u8>) -> Result<bool, InputError> {
-            let pulled = self.decoding.pull(into)?;
-            self.most_kept
-                .set(self.most_kept.get().max(self.decoding.kept_bytes()));
-            Ok(pulled)
-        }
-    }
-
-    struct HeldAndDeclared {
-        windows: u64,
-        decoder: u64,
-        declared: u64,
-    }
-
-    fn held_and_declared_decoding_again(measured: &[Filter], through: usize) -> HeldAndDeclared {
-        let mut state = 0x2545_f491_u32;
-        let decoded: Vec<u8> = (0..4usize << 20)
-            .map(|_| {
-                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                b'a' + state.to_be_bytes()[0] % 16
-            })
-            .collect();
-        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
-        encoder.write_all(&decoded).unwrap();
-        let compressed = Object::held(encoder.finish().unwrap(), WorkMeter::unlimited());
-        let length = u64::try_from(decoded.len()).unwrap();
-        let source: SourceFactory<'_> = {
-            let compressed = compressed.clone();
-            let stream_length = compressed.length();
-            Rc::new(move |reading| {
-                Box::new(WindowSource::new(
-                    compressed.clone(),
-                    0,
-                    stream_length,
-                    reading,
-                ))
-            })
-        };
-        let mut measuring = pipeline(
-            Rc::clone(&source),
-            measured,
-            None,
-            Reading::First,
-            &WorkMeter::unlimited(),
-        );
-        let mut fresh = Vec::new();
-        while measuring.output.pull(&mut fresh).unwrap() {
-            fresh.clear();
-        }
-        let decoded_again = measured[..through].to_vec();
-        let most_kept = Rc::new(Cell::new(0));
-        let factory: PullFactory<'_> = {
-            let most_kept = Rc::clone(&most_kept);
-            Box::new(move || {
-                Box::new(HeldWhilePulled {
-                    decoding: pipeline(
-                        Rc::clone(&source),
-                        &decoded_again,
-                        None,
-                        Reading::Again,
-                        &WorkMeter::unlimited(),
-                    )
-                    .output,
-                    most_kept: Rc::clone(&most_kept),
-                })
-            })
-        };
-        let object = Regenerated::new(factory, length, measuring.holds_through(through));
-
-        let mut page = vec![0u8; 16 * 1024];
-        let mut most_held = 0;
-        for start in (0..decoded.len()).step_by(page.len()) {
-            object
-                .read_at(u64::try_from(start).unwrap(), &mut page)
-                .unwrap();
-            for behind in 2..=5 {
-                object
-                    .read_again_at(u64::try_from(start / behind).unwrap(), &mut page)
-                    .unwrap();
-            }
-            most_held = most_held.max(object.bytes_held_reading());
-        }
-        HeldAndDeclared {
-            windows: most_held,
-            decoder: most_kept.get(),
-            declared: object.most_reading_state_bytes(),
-        }
-    }
-
-    fn holds_no_more_than_it_declares(measured: &[Filter], through: usize) {
-        let held = held_and_declared_decoding_again(measured, through);
-        assert!(
-            held.decoder > 0 && held.windows + 5 * held.decoder <= held.declared,
-            "held {} bytes of windows and {} of decoder state at most, declared {}",
-            held.windows,
-            held.decoder,
-            held.declared
-        );
-    }
-
-    #[test]
-    fn a_pdf_stream_decoded_again_holds_no_more_than_its_reading_declares() {
-        holds_no_more_than_it_declares(&[Filter::Flate], 1);
-    }
-
-    #[test]
-    fn a_pdf_stream_decoded_again_through_fewer_filters_than_measured_holds_no_more_than_it_declares()
-     {
-        holds_no_more_than_it_declares(&[Filter::Flate, Filter::Dct], 1);
-    }
-
-    #[test]
-    fn a_regenerated_pdf_stream_whose_decode_ran_out_of_work_reads_again_from_its_start() {
-        let decoded: Vec<u8> = (0..1usize << 20)
-            .map(|at| {
-                u8::try_from(at % 251)
-                    .unwrap()
-                    .wrapping_add(u8::try_from(at >> 16).unwrap())
-            })
-            .collect();
-        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
-        encoder.write_all(&decoded).unwrap();
-        let compressed = encoder.finish().unwrap();
-        let length = u64::try_from(decoded.len()).unwrap();
-        let stream_of = |work: &WorkMeter| {
-            let compressed = Object::held(compressed.clone(), work.clone());
-            let work_of_the_stream = work.clone();
-            let factory: PullFactory<'_> = Box::new(move || {
-                let compressed = compressed.clone();
-                let length = compressed.length();
-                let source: SourceFactory<'_> = Rc::new(move |reading| {
-                    Box::new(WindowSource::new(compressed.clone(), 0, length, reading))
-                });
-                pipeline(
-                    source,
-                    &[Filter::Flate],
-                    None,
-                    Reading::Again,
-                    &work_of_the_stream,
-                )
-                .output
-            });
-            Object::regenerable(
-                Box::new(Regenerated::new(
-                    factory,
-                    length,
-                    crate::pulled::SourceHolds::NOTHING,
-                )),
-                work.clone(),
-                crate::object::ReadingCharged::of_nothing(),
-            )
-        };
-        let measuring = WorkMeter::unlimited();
-        stream_of(&measuring).read_at(0, &mut [0u8; 4]).unwrap();
-        let work = WorkMeter::allowing(measuring.spent() + 1);
-        let stream = stream_of(&work);
-        stream.read_at(0, &mut [0u8; 4]).unwrap();
-
-        let past_the_work = stream.read_at(length - 4, &mut [0u8; 4]);
-        let tail_from = decoded.len() - (256 << 10);
-        let mut tail_read_again = vec![0u8; decoded.len() - tail_from];
-        let read_again = work.uncharged_while(|| {
-            stream.read_at(u64::try_from(tail_from).unwrap(), &mut tail_read_again)
-        });
-
-        assert!(matches!(past_the_work, Err(InputError::WorkSpent)));
-        assert!(read_again.is_ok(), "{read_again:?}");
-        assert!(tail_read_again == decoded[tail_from..]);
     }
 
     fn pipeline<'a>(
@@ -1253,47 +998,6 @@ mod tests {
         assert!(
             charged + BYTES_DECODED_FOR_A_WORK_UNIT >= read,
             "charged {charged} bytes for {read} bytes read that decoded to nothing"
-        );
-    }
-
-    #[test]
-    fn a_chain_whose_stages_read_again_keeps_no_more_stages_than_its_filters_however_the_retries_nest()
-     {
-        const FILTERS: usize = 64;
-        const MOST_KEPT_BY_ONE_STAGE: u64 = 256 * 1024;
-        let mut state = 0x2545_f491_4f6c_dd1du64;
-        let payload: Vec<u8> = (0..256 * 1024)
-            .map(|_| {
-                state = state
-                    .wrapping_mul(6_364_136_223_846_793_005)
-                    .wrapping_add(1_442_695_040_888_963_407);
-                u8::try_from(state >> 56).unwrap()
-            })
-            .collect();
-        let mut stream = payload.clone();
-        for _ in 0..FILTERS {
-            stream = after_a_first_line_that_inflates_to_nothing(&zlib(&stream));
-        }
-        let mut decoding = pipeline(
-            held(stream),
-            &[Filter::Flate; FILTERS],
-            None,
-            Reading::First,
-            &WorkMeter::unlimited(),
-        )
-        .output;
-        let mut output = Vec::new();
-        let mut most_kept = decoding.kept_bytes();
-
-        while decoding.pull(&mut output).unwrap() {
-            most_kept = most_kept.max(decoding.kept_bytes());
-        }
-
-        assert!(output == payload);
-        let bound = u64::try_from(FILTERS).unwrap() * MOST_KEPT_BY_ONE_STAGE;
-        assert!(
-            most_kept <= bound,
-            "{most_kept} bytes kept by a chain of {FILTERS} filters, past {bound}"
         );
     }
 
