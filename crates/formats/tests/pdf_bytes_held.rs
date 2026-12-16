@@ -963,3 +963,63 @@ fn object_streams_past_the_auxiliary_content_budget_are_decoded_again_and_lose_n
     );
     Ok(())
 }
+
+fn pdf_of_an_object_stream_with_each_pair_and_object_on_a_page_of_its_own(
+    pairs: usize,
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    const PAGE: usize = 16 * KIBIBYTE;
+    let mut header = Vec::new();
+    let mut bodies = Vec::new();
+    for pair in 0..pairs {
+        header.extend_from_slice(
+            format!("{} {} ", pair.saturating_add(1000), bodies.len()).as_bytes(),
+        );
+        header.resize(pair.saturating_add(1).saturating_mul(PAGE), b' ');
+        bodies.extend_from_slice(format!("<< /K {pair} >>\n").as_bytes());
+        bodies.resize(pair.saturating_add(1).saturating_mul(PAGE), b' ');
+    }
+    let first = header.len();
+    let mut decoded = header;
+    decoded.extend_from_slice(&bodies);
+    let data = ascii85(&decoded);
+    let mut document = b"%PDF-1.5\n".to_vec();
+    write!(
+        &mut WriteBytes(&mut document),
+        "1 0 obj\n<< /Type/ObjStm /N {pairs} /First {first} /Filter /ASCII85Decode /Length {}>>\nstream\n",
+        data.len()
+    )?;
+    document.extend_from_slice(&data);
+    document.extend_from_slice(b"\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n");
+    Ok(document)
+}
+
+fn work_to_walk_within(
+    document: &[u8],
+    auxiliary_content: &AuxiliaryContentKept,
+) -> Result<u64, Box<dyn std::error::Error>> {
+    let held = ProducedBytesHeld::default();
+    let work = WorkMeter::unlimited();
+    let charging = |held| {
+        context_charging(None, u64::MAX, held, work.clone())
+            .keeping_auxiliary_content_within(auxiliary_content)
+    };
+    let object = Object::held(document.to_vec(), work.clone());
+    let mut parts = PDF_DOCUMENTS.open(object, &mut charging(&held))?;
+    while parts.next(&mut charging(&held))?.is_some() {}
+    Ok(work.spent())
+}
+
+#[test]
+fn finding_the_objects_of_an_object_stream_decoded_again_costs_about_one_decoding_however_its_pairs_are_spread()
+-> Outcome {
+    let document = pdf_of_an_object_stream_with_each_pair_and_object_on_a_page_of_its_own(64)?;
+
+    let kept = work_to_walk_within(&document, &AuxiliaryContentKept::within(None))?;
+    let decoded_again = work_to_walk_within(&document, &AuxiliaryContentKept::within(Some(0)))?;
+
+    assert!(
+        decoded_again <= kept.saturating_mul(4),
+        "{decoded_again} units decoding the stream again, {kept} keeping it"
+    );
+    Ok(())
+}
