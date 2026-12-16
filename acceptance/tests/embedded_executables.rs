@@ -25,6 +25,7 @@ const FILE_TYPES: &str = "\
 0:0:d0cf11e0a1b11ae1:OLE2 container:CL_TYPE_ANY:CL_TYPE_MSOLE2
 0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP
 1:*:4d5a{60-300}50450000:PE:CL_TYPE_ANY:CL_TYPE_MSEXE
+1:*:504b0304:ZIP-SFX:CL_TYPE_ANY:CL_TYPE_ZIPSFX
 ";
 const NEVER_MATCHED: &str = "Debar.Never:0:*:444542415221212121214e45564552\n";
 const MANY_SMALL_LENGTH: u64 = 1 << 20;
@@ -32,7 +33,7 @@ const SMALL_EXECUTABLE: u64 = 512;
 const LAST_OF_THE_FIRST_RUN: u64 = 229_376;
 const THE_ONE_THAT_FITS_LATER: u64 = 933_888;
 
-const GENERATED: [(&str, &str, &[&str]); 30] = [
+const GENERATED: [(&str, &str, &[&str]); 33] = [
     (
         "e01_pe_after_pe",
         "3728887bbec15ce644eea212b213e38447931f0c5abad2517c532088d8065926",
@@ -183,6 +184,21 @@ const GENERATED: [(&str, &str, &[&str]); 30] = [
         "127e9a1a17f8fc60d9ac6504c5a5932447227601a4f3321f736abc75896a8813",
         &[],
     ),
+    (
+        "x01_zip_mark_then_pe",
+        "ae7bbf71f18626cbd4df5d3249ffd7282d4a9b6bb20d6a35357d0436d486a027",
+        &[],
+    ),
+    (
+        "x02_zip_marks_two_then_pe",
+        "af77a077bafcfd03481d2bc562d661b8a453ef11332de56852e618f1f0cd150b",
+        &[],
+    ),
+    (
+        "x03_ole2_zips_then_pes",
+        "6c0236f3fbe0ef19d3795f74739086f6f3a44bc09e80a721aff5260615d1d501",
+        &["442b536c510e831e6c4e36fc271214e16230ea197884b7f4052f992e5ecf11b1"],
+    ),
 ];
 
 type Child = (u64, u64, u64, String);
@@ -240,6 +256,14 @@ fn reference_children(name: &str) -> Vec<(u64, u64, u64, &'static str)> {
         "e11_max_files_two" => vec![(3072, 1024, 2048, "18bbae2863db5c63")],
         "e12_max_embeddedpe" => vec![(3072, 2048, 1024, "8c9e3466a3530f67")],
         "m13c" => vec![(3072, 1024, 2048, "89d5f8502ccb8810")],
+        "x01_zip_mark_then_pe" => vec![(2304, 1280, 1024, "aa61611f35320f20")],
+        "x03_ole2_zips_then_pes" => vec![
+            (4096, 2560, 1536, "528d25de96116053"),
+            (4096, 3072, 1024, "a3ff777e300895e2"),
+            (4096, 3584, 512, "4bb4cfdbb8686d1a"),
+            (5632, 1024, 4608, "ab7a1778ccbd3edb"),
+            (5632, 3584, 2048, "7ba25e025d2760ed"),
+        ],
         _ => Vec::new(),
     }
 }

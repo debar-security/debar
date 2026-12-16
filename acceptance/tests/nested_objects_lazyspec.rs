@@ -316,6 +316,7 @@ const EXECUTABLE_TYPES: &str = "\
 0:0:d0cf11e0a1b11ae1:OLE2 container:CL_TYPE_ANY:CL_TYPE_MSOLE2
 0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP
 1:*:4d5a{60-300}50450000:PE:CL_TYPE_ANY:CL_TYPE_MSEXE
+1:*:504b0304:ZIP-SFX:CL_TYPE_ANY:CL_TYPE_ZIPSFX
 ";
 
 struct FoundExecutable {
@@ -377,6 +378,46 @@ fn offsets_found(name: &str) -> Vec<u64> {
         .collect()
 }
 
+fn candidates_are_counted_with_every_recorded_find(requirement: &str) {
+    assert_eq!(
+        offsets_found("e11_max_files_two"),
+        [1024],
+        "{requirement}: at most limits.files candidates in an executable"
+    );
+    assert_eq!(
+        offsets_found("x01_zip_mark_then_pe"),
+        [1280],
+        "{requirement}: a recorded find of another kind counts too"
+    );
+    assert!(
+        offsets_found("x02_zip_marks_two_then_pe").is_empty(),
+        "{requirement}: recorded finds of any kind fill limits.files"
+    );
+    let mixed_in_ole2: Vec<u64> = executables_found(&generated("x03_ole2_zips_then_pes"))
+        .iter()
+        .filter(|found| found.parent_type == "CL_TYPE_MSOLE2")
+        .map(|found| found.offset)
+        .collect();
+    assert_eq!(
+        mixed_in_ole2,
+        [1024, 3584],
+        "{requirement}: recorded ZIP marks fill the 10 of an OLE2 file"
+    );
+    let in_ole2: Vec<u64> = executables_found(&generated("e08b_ole2_eleven"))
+        .iter()
+        .filter(|found| found.parent_type == "CL_TYPE_MSOLE2")
+        .map(|found| found.offset)
+        .collect();
+    assert_eq!(
+        in_ole2,
+        (2..=12)
+            .filter(|index| *index != 3)
+            .map(|index| index * 512)
+            .collect::<Vec<u64>>(),
+        "{requirement}: at most 10 candidates in an OLE2 file"
+    );
+}
+
 #[test]
 fn a_windows_executable_found_inside_another_file_is_scanned_as_an_object_of_its_own() {
     const REQUIREMENT: &str =
@@ -425,24 +466,7 @@ fn a_windows_executable_found_inside_another_file_is_scanned_as_an_object_of_its
         [1024],
         "{REQUIREMENT}: the candidates after one that fails still are objects"
     );
-    assert_eq!(
-        offsets_found("e11_max_files_two"),
-        [1024],
-        "{REQUIREMENT}: at most limits.files candidates in an executable"
-    );
-    let in_ole2: Vec<u64> = executables_found(&generated("e08b_ole2_eleven"))
-        .iter()
-        .filter(|found| found.parent_type == "CL_TYPE_MSOLE2")
-        .map(|found| found.offset)
-        .collect();
-    assert_eq!(
-        in_ole2,
-        (2..=12)
-            .filter(|index| *index != 3)
-            .map(|index| index * 512)
-            .collect::<Vec<u64>>(),
-        "{REQUIREMENT}: at most 10 candidates in an OLE2 file"
-    );
+    candidates_are_counted_with_every_recorded_find(REQUIREMENT);
     assert!(
         offsets_found("e14_binary_host").is_empty(),
         "{REQUIREMENT}: binary data is not searched"

@@ -373,7 +373,69 @@ pub fn cases() -> Vec<Case> {
     every.extend(container_cases());
     every.extend(limit_cases());
     every.extend(host_cases());
+    every.extend(mixed_cases());
     every
+}
+
+fn zip_marks(count: usize) -> Vec<u8> {
+    let mut block = vec![0u8; 0x100];
+    for index in 0..count {
+        let at = 0x10 + 0x20 * index;
+        block[at..at + 4].copy_from_slice(b"PK\x03\x04");
+    }
+    block
+}
+
+fn zips_then_small_executables() -> Vec<u8> {
+    let mut zips: Vec<u8> = (0..8)
+        .flat_map(|index| {
+            stored_zip(
+                &format!("z{index}.txt"),
+                format!("DEBARZIPMEMBER{index}").as_bytes(),
+            )
+        })
+        .collect();
+    zips.resize(0x600, 0);
+    let mut stream = joined(&[&host(), &zips]);
+    for index in 0..3 {
+        let small = Pe {
+            size: 0x200,
+            entry_point: 0x100,
+            ..Pe::default()
+        }
+        .build();
+        stream.extend(put(
+            &small,
+            0x1f0,
+            format!("DEBARMIXED{index:02}").as_bytes(),
+        ));
+    }
+    stream
+}
+
+fn mixed_cases() -> Vec<Case> {
+    let files_three = &["--every-match", "--max-files", "3"];
+    let stream = zips_then_small_executables();
+    vec![
+        case(
+            "x01_zip_mark_then_pe",
+            joined(&[&host(), &zip_marks(1), &embedded(b"DEBAREMBEDDEDPE1")]),
+            files_three,
+        ),
+        case(
+            "x02_zip_marks_two_then_pe",
+            joined(&[&host(), &zip_marks(2), &embedded(b"DEBAREMBEDDEDPE1")]),
+            files_three,
+        ),
+        with_inner(
+            case(
+                "x03_ole2_zips_then_pes",
+                ole2_one_stream("S", &stream),
+                EVERY_MATCH,
+            ),
+            stream,
+        ),
+    ]
 }
 
 fn header_cases() -> Vec<Case> {

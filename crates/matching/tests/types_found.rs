@@ -13,7 +13,7 @@ use debar_image::{
     TypeFinding, TypingRules,
 };
 use debar_matching::{
-    GroupSelection, MatchingBounds, ObjectContext, PatternRequest, PatternSettings,
+    GroupSelection, MatchingBounds, ObjectContext, PatternRequest, PatternSettings, Recording,
     UnwantedCategories, scan_object,
 };
 
@@ -33,7 +33,8 @@ const MARKS: [(&[u8; 4], ObjectKind); 3] = [
 ];
 
 #[test]
-fn finds_of_a_kind_at_every_offset_keep_their_earliest_and_last_and_stay_bounded() {
+fn finds_of_kinds_at_every_offset_keep_those_within_one_count_of_every_kind_and_their_last_and_stay_bounded()
+ {
     let marks: Vec<(Vec<PatternElement>, ObjectKind)> = MARKS
         .iter()
         .map(|(mark, kind)| (exactly(*mark), *kind))
@@ -60,16 +61,27 @@ fn finds_of_a_kind_at_every_offset_keep_their_earliest_and_last_and_stay_bounded
     let of_kind = |kind: ObjectKind| -> Vec<u64> {
         found
             .iter()
-            .filter(|(found, _)| *found == kind)
-            .map(|(_, offset)| *offset)
+            .filter(|(found, _, _)| *found == kind)
+            .map(|(_, offset, _)| *offset)
+            .collect()
+    };
+    let within_the_count = |kind: ObjectKind| -> Vec<u64> {
+        found
+            .iter()
+            .filter(|(found, _, recording)| {
+                *found == kind && *recording == Recording::WithinTheCount
+            })
+            .map(|(_, offset, _)| *offset)
             .collect()
     };
     assert!(found.len() < 1_000, "{} finds kept", found.len());
     assert!(found.windows(2).all(|pair| pair[0].1 <= pair[1].1));
-    for (kind, earliest) in [
-        (CAPPED_BY_THE_TYPING_RULES, u64::from(MOST_FOUND_AT_OFFSETS)),
-        (CAPPED_BY_THE_FILE_COUNT, MOST_FILES),
-    ] {
+    let taken_before_ten_are_recorded_and_the_third_zip_mark_is_refused_at_three = [
+        (CAPPED_BY_THE_TYPING_RULES, 9),
+        (CAPPED_BY_THE_FILE_COUNT, 1),
+    ];
+    for (kind, earliest) in taken_before_ten_are_recorded_and_the_third_zip_mark_is_refused_at_three
+    {
         let offsets = of_kind(kind);
         let expected_earliest: Vec<u64> = (0..earliest)
             .map(|repeat| offset_of(repeat, kind))
@@ -79,6 +91,7 @@ fn finds_of_a_kind_at_every_offset_keep_their_earliest_and_last_and_stay_bounded
             expected_earliest[..],
             "{kind:?}"
         );
+        assert_eq!(within_the_count(kind), expected_earliest, "{kind:?}");
         assert_eq!(offsets.last(), Some(&offset_of(last, kind)), "{kind:?}");
         assert!(
             offsets.iter().all(|offset| (offset - offset_of(0, kind))
@@ -102,7 +115,7 @@ fn exactly(mark: &[u8]) -> Vec<PatternElement> {
         .collect()
 }
 
-fn types_found(image: &Image<'_>, object: &[u8]) -> Vec<(ObjectKind, u64)> {
+fn types_found(image: &Image<'_>, object: &[u8]) -> Vec<(ObjectKind, u64, Recording)> {
     let request = PatternRequest {
         selection: GroupSelection::ForKindRecognisingTypes(ObjectKind::BinaryData),
         settings: PatternSettings {
@@ -122,7 +135,7 @@ fn types_found(image: &Image<'_>, object: &[u8]) -> Vec<(ObjectKind, u64)> {
         .unwrap()
         .types_found
         .iter()
-        .map(|found| (found.kind, found.offset))
+        .map(|found| (found.kind, found.offset, found.recording))
         .collect()
 }
 

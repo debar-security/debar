@@ -238,7 +238,7 @@ fn a_kind_found_in_the_full_scan_retypes_only_the_kinds_it_names() {
         kind,
         offset: 2100,
         recognised_at: 2100,
-        recording: Recording::CountedByTheWalk,
+        recording: Recording::NotRecorded,
     };
 
     assert_eq!(

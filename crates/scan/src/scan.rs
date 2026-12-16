@@ -12,8 +12,8 @@ use debar_formats::{
 };
 use debar_image::{
     EngineAlert, EngineFeature, FoundBy, IconGroups, Image, ImageError, IndexedProgram, Indicator,
-    KindView, LogicalOutcome, ObjectKind, OffsetAction, OffsetsRecorded, OwnBytes, ProgramCode,
-    ProgramIndex, ProgramRules, SecondsSinceTheEpoch, SectionKind, SignatureProgramId, TypingRules,
+    KindView, LogicalOutcome, ObjectKind, OffsetAction, OwnBytes, ProgramCode, ProgramIndex,
+    ProgramRules, SecondsSinceTheEpoch, SectionKind, SignatureProgramId, TypingRules,
 };
 use debar_matching::{
     AdmitsBeyondTheReference, BacktrackingBound, BlockedCertificates, BlockingRules, DigestNeed,
@@ -2906,37 +2906,12 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         self.record_not_scanned(WhatWasNotScanned::Fact(PICTURE_FINGERPRINT), cause);
     }
 
-    fn most_finds_acted_on(
-        &self,
-        action: OffsetAction,
-        most_recorded: u64,
-        host: ObjectKind,
-    ) -> Option<u64> {
-        match action {
-            OffsetAction::Embedded(embedded) => match embedded.recorded {
-                OffsetsRecorded::UpToTheFileCount => self.ledger.most_files(),
-                OffsetsRecorded::OnlyInItsHostsUpToTheFileCountInItsOwnKind
-                    if embedded.scanned_as == host =>
-                {
-                    self.ledger.most_files()
-                }
-                OffsetsRecorded::UpToTheTypingRulesCount
-                | OffsetsRecorded::OnlyInItsHostsUpToTheFileCountInItsOwnKind => {
-                    Some(most_recorded)
-                }
-            },
-            OffsetAction::Recorded | OffsetAction::RetypesTheObject => Some(most_recorded),
-        }
-    }
-
     fn found_at_offsets(
         &mut self,
         passed_as: ObjectKind,
         sought: TypesSought,
         types_found: &[TypeFound],
     ) -> Result<Flow, ScanFailure> {
-        let most_recorded = u64::from(self.typing_rules()?.most_found_at_offsets);
-        let mut recorded = 0u64;
         let mut last_taken = 0u64;
         for found in types_found {
             let description = self.description(found.kind)?;
@@ -2945,21 +2920,21 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             };
             let beyond_the_reference = description.recognition.found_by == FoundBy::DebarAlone;
             if !beyond_the_reference {
-                let counted_by_the_walk = match found.recording {
+                match found.recording {
                     Recording::NotRecorded => continue,
-                    Recording::PastTheCount => true,
-                    Recording::WithinTheCount => false,
-                    Recording::CountedByTheWalk => self
-                        .most_finds_acted_on(action, most_recorded, passed_as)
-                        .is_some_and(|cap| recorded >= cap),
-                };
-                if counted_by_the_walk {
-                    if found.offset > last_taken {
-                        self.note_a_find_past_the_count(action, &description, found, passed_as)?;
+                    Recording::PastTheCount => {
+                        if found.offset > last_taken {
+                            self.note_a_find_past_the_count(
+                                action,
+                                &description,
+                                found,
+                                passed_as,
+                            )?;
+                        }
+                        continue;
                     }
-                    continue;
+                    Recording::WithinTheCount => {}
                 }
-                recorded = recorded.saturating_add(1);
                 if found.offset <= last_taken {
                     continue;
                 }

@@ -129,7 +129,6 @@ pub struct TypeFound {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Recording {
-    CountedByTheWalk,
     WithinTheCount,
     PastTheCount,
     NotRecorded,
