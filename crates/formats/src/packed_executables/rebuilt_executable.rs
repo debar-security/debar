@@ -13,6 +13,7 @@ const ENTRY_POINT_AT: usize = 0xf8;
 const IMAGE_BASE_AT: usize = 0x104;
 const IMAGE_LENGTH_AT: usize = 0x120;
 const HEADERS_LENGTH_AT: usize = 0x124;
+const RESOURCES_ENTRY_AT: usize = 0x158;
 const EVERY_SECTION_FLAG: u32 = u32::MAX;
 const EMPTY_SECTION_NAME: &[u8] = b"empty";
 const REBUILT_SECTION_NAME: &str = ".clam";
@@ -75,6 +76,22 @@ impl SectionPlacement {
 pub struct RebuiltHeaders {
     pub headers: Vec<u8>,
     pub paddings: Vec<usize>,
+}
+
+impl RebuiltHeaders {
+    pub fn with_resources_entry(mut self, address: u32, size: u32) -> Option<Self> {
+        put(
+            &mut self.headers,
+            RESOURCES_ENTRY_AT,
+            &address.to_le_bytes(),
+        )?;
+        put(
+            &mut self.headers,
+            RESOURCES_ENTRY_AT.checked_add(4)?,
+            &size.to_le_bytes(),
+        )?;
+        Some(self)
+    }
 }
 
 pub fn rebuilt_headers(

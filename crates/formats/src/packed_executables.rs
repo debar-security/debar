@@ -17,6 +17,7 @@ use crate::nspack_packed_executables::{NspackAttempt, nspack_attempt, nspack_rec
 use crate::object::Object;
 use crate::packed_executables::unpacked_child::{Piece, unpacked_child};
 use crate::pespin_packed_executables::{PespinAttempt, pespin_attempt, pespin_recognised};
+use crate::petite_packed_executables::{PetiteAttempt, petite_attempt, petite_recognised};
 use crate::upack_packed_executables::{UnpackedUpack, UpackAttempt, upack_attempt};
 use crate::upx_packed_executables::{UpxAttempt, upx_attempt, upx_packed_image_left_unopened};
 
@@ -132,7 +133,9 @@ fn outputs_in_the_reference_order<'o>(
         },
         Later::ScanEnds => false,
         Later::StoppedBySizes => {
-            pespin_recognised(object, &layout)? || nspack_recognised(object, &layout)?
+            petite_recognised(object, &layout)?
+                || pespin_recognised(object, &layout)?
+                || nspack_recognised(object, &layout)?
         }
     };
     if let Some(child) = found_by_debar_alone {
@@ -163,6 +166,22 @@ fn later_packers<'o>(
     context: &mut ModuleContext,
     outputs: &mut Vec<ModuleOutput<'o>>,
 ) -> Result<LaterOutcome<'o>, ModuleError> {
+    let petite_not_unpacked = match petite_attempt(object, layout, switched_on, context)? {
+        PetiteAttempt::Unpacked(child) => return Ok(LaterOutcome::Unpacked(child)),
+        PetiteAttempt::ScanEnds => {
+            return Ok(LaterOutcome::Left {
+                not_unpacked: false,
+            });
+        }
+        PetiteAttempt::SwitchedOff if context.records_wanted() => {
+            outputs.push(ModuleOutput::SwitchedOff(Unsupported::PetitePackedImage));
+            false
+        }
+        PetiteAttempt::NotUnpacked => true,
+        PetiteAttempt::SwitchedOff | PetiteAttempt::NotPetite | PetiteAttempt::RefusedAtALimit => {
+            false
+        }
+    };
     let pespin_not_unpacked = match pespin_attempt(object, layout, switched_on, context)? {
         PespinAttempt::Unpacked(child) => return Ok(LaterOutcome::Unpacked(child)),
         PespinAttempt::ScanEnds => {
@@ -192,7 +211,7 @@ fn later_packers<'o>(
         | NspackAttempt::ScanEnds => false,
     };
     Ok(LaterOutcome::Left {
-        not_unpacked: pespin_not_unpacked || nspack_not_unpacked,
+        not_unpacked: petite_not_unpacked || pespin_not_unpacked || nspack_not_unpacked,
     })
 }
 
