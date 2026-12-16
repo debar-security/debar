@@ -12,8 +12,33 @@ pub struct Decompressed {
     pub produced: usize,
 }
 
+#[derive(Clone, Copy)]
+pub enum Input<'i> {
+    Apart(&'i [u8]),
+    InTheImage { start: usize, length: usize },
+}
+
+impl Input<'_> {
+    const fn length(self) -> usize {
+        match self {
+            Self::Apart(bytes) => bytes.len(),
+            Self::InTheImage { length, .. } => length,
+        }
+    }
+
+    fn byte(self, image: &WorkingImage<'_, '_>, at: usize) -> Option<u8> {
+        if at >= self.length() {
+            return None;
+        }
+        match self {
+            Self::Apart(bytes) => bytes.get(at).copied(),
+            Self::InTheImage { start, .. } => image.byte(start.checked_add(at)?),
+        }
+    }
+}
+
 struct Stream<'i> {
-    input: &'i [u8],
+    input: Input<'i>,
     at: usize,
     tags: u8,
 }
@@ -25,18 +50,18 @@ impl Stream<'_> {
         if held & TAGS_LEFT != 0 {
             return Some(u32::from(held >> 7));
         }
-        if self.at.checked_add(1)? >= self.input.len() {
+        if self.at.checked_add(1)? >= self.input.length() {
             return None;
         }
-        let loaded = *self.input.get(self.at)?;
+        let loaded = self.input.byte(image, self.at)?;
         self.tags = loaded.wrapping_mul(2).wrapping_add(1);
         self.at = self.at.checked_add(1)?;
         image.charge(1)?;
         Some(u32::from(loaded >> 7))
     }
 
-    fn data_byte(&mut self) -> Option<u8> {
-        let byte = *self.input.get(self.at)?;
+    fn data_byte(&mut self, image: &WorkingImage<'_, '_>) -> Option<u8> {
+        let byte = self.input.byte(image, self.at)?;
         self.at = self.at.checked_add(1)?;
         Some(byte)
     }
@@ -87,12 +112,12 @@ impl Output {
 }
 
 pub fn decompressed(
-    input: &[u8],
+    input: Input<'_>,
     image: &mut WorkingImage<'_, '_>,
     start: usize,
     room: usize,
 ) -> Option<Decompressed> {
-    let (&first, _) = input.split_first()?;
+    let first = input.byte(image, 0)?;
     let mut output = Output {
         start,
         room,
@@ -111,7 +136,7 @@ pub fn decompressed(
             if output.written >= output.room {
                 return None;
             }
-            let byte = stream.data_byte()?;
+            let byte = stream.data_byte(image)?;
             output.byte(image, byte)?;
             after_a_single_byte = 1;
             continue;
@@ -127,7 +152,7 @@ pub fn decompressed(
                 output.copied(image, last_distance, length)?;
                 continue;
             }
-            let low = stream.data_byte()?;
+            let low = stream.data_byte(image)?;
             let distance = u32::from(low).wrapping_add(selector.wrapping_sub(1).wrapping_shl(8));
             let length = stream
                 .gamma(image)?
@@ -139,7 +164,7 @@ pub fn decompressed(
             continue;
         }
         if stream.tag_bit(image)? == 0 {
-            let packed = stream.data_byte()?;
+            let packed = stream.data_byte(image)?;
             let distance = u32::from(packed >> 1);
             if distance == 0 {
                 return Some(Decompressed {

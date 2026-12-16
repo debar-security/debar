@@ -73,7 +73,7 @@ pub struct Plan {
 }
 
 pub fn recognised(layout: &PackingLayout, entry_code: &[u8]) -> Option<Recognised> {
-    let (empty, full) = empty_before_full(&layout.sections)?;
+    let (empty, full) = layout.empty_section_before_a_full_one()?;
     let lowest_address = layout
         .sections
         .iter()
@@ -95,20 +95,6 @@ pub fn recognised(layout: &PackingLayout, entry_code: &[u8]) -> Option<Recognise
         _ => return None,
     };
     Some(Recognised { form, empty, full })
-}
-
-fn empty_before_full(sections: &[PackingSection]) -> Option<(PackingSection, PackingSection)> {
-    sections.windows(2).find_map(|pair| match pair {
-        [empty, full]
-            if empty.length == 0
-                && empty.virtual_size != 0
-                && full.length != 0
-                && full.virtual_size != 0 =>
-        {
-            Some((*empty, *full))
-        }
-        _ => None,
-    })
 }
 
 fn entry_past_the_second_section(entry_point: u32, full: &PackingSection) -> bool {

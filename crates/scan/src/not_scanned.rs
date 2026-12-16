@@ -294,6 +294,10 @@ pub(crate) const fn left_unscanned_by(fact: Fact) -> Option<LeftUnscanned> {
             what: "nspack-packed-image",
             cause: NotScannedCause::NotBuilt,
         }),
+        Fact::Unsupported(Unsupported::MewPackedImage) => Some(LeftUnscanned {
+            what: "mew-packed-image",
+            cause: NotScannedCause::NotBuilt,
+        }),
         Fact::Unsupported(Unsupported::RtfContentOutsideObjectData) => Some(LeftUnscanned {
             what: "rtf-content-outside-object-data",
             cause: NotScannedCause::NotBuilt,

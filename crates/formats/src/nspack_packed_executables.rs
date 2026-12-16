@@ -14,7 +14,9 @@ use crate::nspack_packed_executables::packer_data::{
     recognised,
 };
 use crate::object::Object;
-use crate::packed_executables::rebuilt_executable::{RebuiltSection, rebuilt_headers};
+use crate::packed_executables::rebuilt_executable::{
+    RebuiltSection, SectionPlacement, rebuilt_headers,
+};
 use crate::packed_executables::unpacked_child::{Piece, unpacked_child};
 use crate::packed_executables::working_image::WorkingImage;
 
@@ -105,6 +107,7 @@ pub fn nspack_attempt<'o>(
             virtual_length: plan.data.unpacked_length,
             length: plan.data.unpacked_length,
         }],
+        SectionPlacement::AsGiven,
     ) else {
         return Ok(NspackAttempt::NotUnpacked);
     };

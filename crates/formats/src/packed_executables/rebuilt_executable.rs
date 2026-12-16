@@ -50,6 +50,28 @@ pub struct RebuiltSection {
     pub length: u32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SectionPlacement {
+    AsGiven,
+    OnPages,
+}
+
+impl SectionPlacement {
+    const fn placed(self, value: u32) -> u32 {
+        match self {
+            Self::AsGiven => value,
+            Self::OnPages => aligned_up_32(value, SECTION_ALIGNMENT),
+        }
+    }
+
+    const fn alignment(self) -> u32 {
+        match self {
+            Self::AsGiven => 1,
+            Self::OnPages => SECTION_ALIGNMENT,
+        }
+    }
+}
+
 pub struct RebuiltHeaders {
     pub headers: Vec<u8>,
     pub paddings: Vec<usize>,
@@ -59,6 +81,7 @@ pub fn rebuilt_headers(
     image_base: u32,
     entry_point: u32,
     sections: &[RebuiltSection],
+    placement: SectionPlacement,
 ) -> Option<RebuiltHeaders> {
     let first_address = sections.first()?.address;
     let unaligned_headers = |count: usize| {
@@ -84,7 +107,10 @@ pub fn rebuilt_headers(
         return None;
     }
     let sections_in_the_file = sections.iter().try_fold(0u64, |total, section| {
-        total.checked_add(aligned_up(u64::from(section.length), FILE_ALIGNMENT))
+        total.checked_add(aligned_up(
+            aligned_up(u64::from(section.length), placement.alignment()),
+            FILE_ALIGNMENT,
+        ))
     })?;
     let file_length = sections_in_the_file.checked_add(u64::from(headers_length))?;
     if sections_in_the_file > LARGEST_REBUILT_SECTIONS || file_length > LARGEST_REBUILT_SECTIONS {
@@ -129,17 +155,19 @@ pub fn rebuilt_headers(
             &mut file,
             entry_at,
             [
-                section.virtual_length,
-                section.address,
-                section.length,
+                placement.placed(section.virtual_length),
+                placement.placed(section.address),
+                placement.placed(section.length),
                 placed_at,
             ],
         )?;
-        let in_the_file = aligned_up_32(section.length, FILE_ALIGNMENT);
+        let in_the_file = aligned_up_32(placement.placed(section.length), FILE_ALIGNMENT);
         paddings.push(usize::try_from(in_the_file.checked_sub(section.length)?).ok()?);
         placed_at = placed_at.wrapping_add(in_the_file);
-        image_length =
-            image_length.wrapping_add(aligned_up_32(section.virtual_length, SECTION_ALIGNMENT));
+        image_length = image_length.wrapping_add(aligned_up_32(
+            placement.placed(section.virtual_length),
+            SECTION_ALIGNMENT,
+        ));
         entry_at = entry_at.checked_add(SECTION_ENTRY_BYTES)?;
     }
     put(&mut file, IMAGE_LENGTH_AT, &image_length.to_le_bytes())?;
@@ -165,7 +193,7 @@ fn put(file: &mut [u8], at: usize, bytes: &[u8]) -> Option<()> {
     Some(())
 }
 
-fn aligned_up_32(value: u32, alignment: u32) -> u32 {
+const fn aligned_up_32(value: u32, alignment: u32) -> u32 {
     value.wrapping_add(alignment.wrapping_sub(1)) & !alignment.wrapping_sub(1)
 }
 
