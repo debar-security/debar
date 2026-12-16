@@ -63,7 +63,20 @@ release_lock() {
     fi
     locked_by_us=
 }
-trap 'release_lock; rm -rf "$scratch"' EXIT
+parked=
+parked_from=
+clean_up() {
+    if [ -n "$parked_from" ] && [ -d "$parked" ] && [ ! -e "$parked_from" ]; then
+        mv "$parked" "$parked_from" 2> /dev/null || :
+    fi
+    parked_from=
+    release_lock
+    rm -rf "$scratch"
+}
+trap clean_up EXIT
+trap 'clean_up; trap - EXIT; exit 129' HUP
+trap 'clean_up; trap - EXIT; exit 130' INT
+trap 'clean_up; trap - EXIT; exit 143' TERM
 
 git worktree list --porcelain | awk -v tab="$tab" '
     /^worktree / { if (path != "") print path tab head tab branch tab hold; path = substr($0, 10); head = ""; branch = ""; hold = "" }
@@ -286,7 +299,7 @@ files_not_build_output() {
     awk '
         /^!! / {
             name = substr($0, 4)
-            if (name == "target/" || name == "fuzz/target/" || name == "fuzz/corpus/" || name == "fuzz/coverage/" || name ~ /(^|\/)\.DS_Store$/) next
+            if (name == "target/" || name == "fuzz/target/" || name == "fuzz/coverage/" || name ~ /(^|\/)\.DS_Store$/) next
             print "ignored " name
             next
         }
@@ -299,6 +312,12 @@ unclean_files() {
         echo "git status failed: $(head -n 1 "$scratch/status")"
         return 0
     fi
+    if ! git -C "$1" ls-files -v > "$scratch/tags" 2>&1; then
+        echo "git ls-files failed: $(head -n 1 "$scratch/tags")"
+        return 0
+    fi
+    awk '{ tag = substr($0, 1, 1) } tag == "S" || tag ~ /[a-z]/ { print "hidden from git status " substr($0, 3) }' "$scratch/tags" |
+        head -n 5
     files_not_build_output < "$scratch/status"
 }
 
@@ -368,23 +387,44 @@ remove_docker_of() {
         act "leave Docker resources for later: Docker cannot be listed"
         return 0
     fi
+    git worktree list --porcelain | sed -n 's/^worktree //p' | while IFS= read -r live; do
+        if [ -d "$live" ]; then (cd "$live" && pwd -P); else printf '%s\n' "$live"; fi
+    done > "$scratch/live-now"
     for kind in container network volume; do
         awk -F "$tab" -v kind="$kind" -v branch="$1" -v worktree="$2" 'BEGIN { OFS = "\t" }
+            FILENAME == ARGV[1] { live[$0]; next }
+            $4 != "" && $4 != worktree && ($4 in live) { next }
             $1 == kind && (($3 != "" && $3 == branch) || ($3 == "" && worktree != "" && $4 == worktree)) { print $2, $3, $4 }
-        ' "$scratch/docker" > "$scratch/docker-matches"
+        ' "$scratch/live-now" "$scratch/docker" > "$scratch/docker-matches"
         while IFS= read -r match; do
             remove_docker_resource "$kind" "$(field "$match" 1)" "$(field "$match" 2)" "$(field "$match" 3)"
         done < "$scratch/docker-matches"
     done
 }
 
-forget_worktree() {
+metadata_of() {
     for metadata in "$common"/worktrees/*; do
         [ -f "$metadata/gitdir" ] || continue
         if [ "$(cat "$metadata/gitdir")" = "$1/.git" ]; then
-            rm -rf "$metadata" || fail "removing git's record of $1 failed"
+            printf '%s\n' "$metadata"
+            return 0
         fi
     done
+}
+
+forget_worktree() {
+    metadata="$(metadata_of "$1")"
+    [ -n "$metadata" ] || return 0
+    recorded="$(cat "$metadata/HEAD" 2> /dev/null || true)"
+    case "$recorded" in
+        "ref: "*) recorded_head="$(tip_of "${recorded#ref: }")" ;;
+        *) recorded_head="$recorded" ;;
+    esac
+    if [ "$recorded_head" != "$judged_head" ]; then
+        locked_by_us=
+        fail "the HEAD of $1 moved to $recorded_head after it was checked; git's record of the worktree is kept, locked, so nothing is lost: recover it with git branch <name> $recorded_head, then git worktree unlock $1 and git worktree prune"
+    fi
+    rm -rf "$metadata" || fail "removing git's record of $1 failed"
 }
 
 remove_directory() {
@@ -399,11 +439,12 @@ checked_out_anywhere() {
 }
 
 changed_since_judged() {
-    if [ -n "$path" ] && [ -d "$path" ]; then
-        [ "$(git -C "$path" rev-parse --quiet --verify HEAD 2> /dev/null || true)" = "$judged_head" ] || return 0
-        [ "$(git -C "$path" branch --show-current)" = "$branch" ] || return 0
-        [ -z "$(unclean_files "$path")" ] || return 0
-    elif [ -n "$branch" ] && checked_out_anywhere "$branch"; then
+    directory="$1"
+    if [ -n "$directory" ] && [ -d "$directory" ]; then
+        [ "$(git -C "$directory" rev-parse --quiet --verify HEAD 2> /dev/null || true)" = "$judged_head" ] || return 0
+        [ "$(git -C "$directory" branch --show-current)" = "$branch" ] || return 0
+        [ -z "$(unclean_files "$directory")" ] || return 0
+    elif [ -n "$branch" ] && [ -z "$path" ] && checked_out_anywhere "$branch"; then
         return 0
     fi
     [ "$(local_tip "$branch")" = "$judged_local" ] || return 0
@@ -411,12 +452,37 @@ changed_since_judged() {
     return 1
 }
 
+remove_worktree_directory() {
+    size="$(size_of "$path")"
+    if [ -n "$dry_run" ]; then
+        act "remove $path ($size)"
+        return 0
+    fi
+    parked="$path.finish-work-$$"
+    mv "$path" "$parked" || { kept "its worktree $path could not be moved aside to be removed"; return 1; }
+    parked_from="$path"
+    if changed_since_judged "$parked"; then
+        mv "$parked" "$path" || fail "moving $parked back to $path failed; the worktree is there"
+        parked_from=
+        kept "it changed while it was being removed"
+        return 1
+    fi
+    act "remove $path ($size)"
+    parked_from=
+    chmod -R u+w "$parked" || fail "making $parked writable to remove it failed; the worktree is there"
+    rm -rf "$parked" || fail "removing $parked failed"
+}
+
 remove_work() {
     keep_origin="$1"
     remove_docker_of "$branch" "$physical"
+    if [ -z "$dry_run" ] && changed_since_judged "$path"; then
+        kept "it changed while its Docker resources were removed"
+        return 1
+    fi
     if [ -n "$path" ]; then
         if [ -d "$path" ]; then
-            remove_directory "$path"
+            remove_worktree_directory || return 1
         else
             act "forget $path, already gone from disk"
         fi
@@ -460,7 +526,7 @@ finish_work() {
         unclean="$(unclean_files "$path")"
         [ -z "$unclean" ] || { kept "its worktree $path holds what git has not committed: $(printf '%s' "$unclean" | tr '\n' ';')"; return 1; }
     else
-        judged_head=
+        judged_head="$head"
     fi
     judged_local="$(local_tip "$branch")"
     judged_origin="$(origin_tip "$branch")"
@@ -481,7 +547,7 @@ finish_work() {
             *) kept "$verdict"; return 1 ;;
         esac
     fi
-    if [ -z "$dry_run" ] && changed_since_judged; then
+    if [ -z "$dry_run" ] && changed_since_judged "$path"; then
         kept "it changed while it was being judged"
         return 1
     fi
@@ -503,6 +569,7 @@ load() {
     branch="$(field "$1" 3)"
     hold="$(field "$1" 4)"
     physical="$(field "$1" 5)"
+    head="$(field "$1" 2)"
 }
 
 finish_one() {
@@ -546,6 +613,7 @@ sweep_branches() {
         [ "$branch" != "$default_branch" ] || continue
         [ -z "$(worktree_of_branch "$branch")" ] || continue
         path=
+        head=
         hold=
         physical=
         judged_head=
@@ -588,7 +656,7 @@ leftover_roots() {
     } | sort -u | while IFS= read -r root; do
         case "$root" in
             / | "$HOME" | "$(dirname "$main_checkout")") ;;
-            *) [ -d "$root" ] && printf '%s\n' "$root" ;;
+            *) if [ -d "$root" ]; then printf '%s\n' "$root"; fi ;;
         esac
     done
 }

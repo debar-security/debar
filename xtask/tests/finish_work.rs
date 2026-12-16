@@ -17,6 +17,7 @@ done
 file="$FAKE_PULLS/$(printf '%s' "$branch" | tr / _)"
 if [ -f "$file" ]; then cat "$file"; fi
 if [ -f "$FAKE_GH_HOOK" ]; then sh "$FAKE_GH_HOOK" > /dev/null 2>&1; rm -f "$FAKE_GH_HOOK"; fi
+if [ -f "$FAKE_GH_SIGNAL" ]; then rm -f "$FAKE_GH_SIGNAL"; kill -TERM "$PPID"; sleep 1; fi
 "#;
 
 const FAKE_DOCKER: &str = r#"#!/bin/sh
@@ -207,6 +208,8 @@ impl Machine {
         .env("FAKE_DOCKER_INSPECT", fake("docker-inspect"))
         .env("FAKE_DOCKER_HOOK", fake("docker-hook"))
         .env("FAKE_GH_HOOK", fake("gh-hook"))
+        .env("FAKE_GH_SIGNAL", fake("gh-signal"))
+        .env("FAKE_CHMOD_HOOK", fake("chmod-hook"))
         .output()
         .unwrap_or_else(|error| panic!("cannot run finish-work: {error}"))
     }
@@ -1147,7 +1150,7 @@ fn finishing_while_docker_cannot_be_listed_says_docker_is_pending() {
 }
 
 #[test]
-fn pushed_work_keeps_a_branch_that_moved_while_it_was_being_removed() {
+fn pushed_work_keeps_a_branch_that_moves_while_its_docker_resources_go() {
     let machine = Machine::new("moved-during-removal");
     let worktree = machine.start_work("autofix/30", "moved-during-removal");
     commit_and_push(&worktree, "pushed.txt");
@@ -1163,7 +1166,7 @@ fn pushed_work_keeps_a_branch_that_moved_while_it_was_being_removed() {
 
     let output = machine.finish_work(&worktree, &["--pushed"]);
 
-    assert_eq!(output.status.code(), Some(1), "{}", report(&output));
+    assert_refused(&output, "changed while its Docker resources were removed");
     assert!(
         machine.has_local_branch("autofix/30"),
         "{}",
@@ -1261,4 +1264,228 @@ fn a_branch_resumed_from_origin_is_finished_once_its_pull_request_merges() {
     assert_finished(&output);
     assert!(!resumed.exists(), "{}", report(&output));
     assert!(!machine.has_origin_branch("feature/resumed"));
+}
+
+fn real_program(name: &str) -> String {
+    String::from_utf8_lossy(
+        &Command::new("sh")
+            .args(["-c", &format!("command -v {name}")])
+            .output()
+            .unwrap_or_else(|error| panic!("{error}"))
+            .stdout,
+    )
+    .trim()
+    .to_owned()
+}
+
+fn subject_of(git_directory: &Path, revision: &str) -> String {
+    let output = hermetic(
+        Command::new("git")
+            .arg("--git-dir")
+            .arg(git_directory)
+            .args(["log", "-1", "--format=%s", revision]),
+    )
+    .output()
+    .unwrap_or_else(|error| panic!("{error}"));
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+
+fn landed_detached_worktree(machine: &Machine, name: &str) -> PathBuf {
+    let worktree = machine.worktree(name);
+    git(
+        &machine.main_checkout,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "--detach",
+            &worktree.display().to_string(),
+            "origin/main",
+        ],
+    );
+    write(&worktree.join(format!("{name}.txt")), "work\n");
+    commit_all(&worktree, "Detached work");
+    git(
+        &worktree,
+        &[
+            "push",
+            "--quiet",
+            "origin",
+            &format!("HEAD:refs/heads/feature/{name}"),
+        ],
+    );
+    machine.merge_into_main(&format!("feature/{name}"));
+    worktree
+}
+
+#[test]
+fn docker_resources_of_a_worktree_still_on_the_machine_are_left() {
+    let machine = Machine::new("live-worktree-docker");
+    let worktree = machine.start_work("feature/foo", "w1");
+    commit_and_push(&worktree, "foo.txt");
+    machine.merge_into_main("feature/foo");
+    let common = machine.common_directory();
+    let physical = worktree.display().to_string();
+    machine.docker_resources(&[("volume", "dbvol", "feature/foo", &physical, &common)]);
+    git(&worktree, &["switch", "--quiet", "-c", "feature/bar"]);
+
+    let output = machine.finish_work(&machine.main_checkout, &["--sweep"]);
+
+    assert_finished(&output);
+    assert!(worktree.exists(), "{}", report(&output));
+    assert_eq!(
+        machine.removed_docker_resources(),
+        Vec::<String>::new(),
+        "{}",
+        report(&output)
+    );
+}
+
+#[test]
+fn a_detached_worktree_that_commits_while_its_docker_resources_go_is_kept() {
+    let machine = Machine::new("detached-docker-race");
+    let worktree = landed_detached_worktree(&machine, "detached-race");
+    let common = machine.common_directory();
+    let physical = worktree.display().to_string();
+    machine.docker_resources(&[("volume", "racing-volume", "", &physical, &common)]);
+    write(
+        &machine.root.join("fake/docker-hook"),
+        &format!(
+            "cd '{}' && echo late > late.txt && git add late.txt && git commit --quiet -m Late\n",
+            worktree.display()
+        ),
+    );
+
+    let output = machine.finish_work(&worktree, &[]);
+
+    assert_refused(&output, "changed while its Docker resources were removed");
+    assert!(worktree.join("late.txt").exists());
+    assert_eq!(subject_of(&worktree.join(".git"), "HEAD"), "Late");
+}
+
+#[test]
+fn a_file_written_while_docker_resources_go_keeps_a_branch_worktree() {
+    let machine = Machine::new("file-docker-race");
+    let worktree = machine.start_work("feature/file-race", "file-race");
+    commit_and_push(&worktree, "file-race.txt");
+    machine.merge_into_main("feature/file-race");
+    let common = machine.common_directory();
+    machine.docker_resources(&[("volume", "file-volume", "feature/file-race", "", &common)]);
+    write(
+        &machine.root.join("fake/docker-hook"),
+        &format!("echo notes > '{}/notes.md'\n", worktree.display()),
+    );
+
+    let output = machine.finish_work(&worktree, &[]);
+
+    assert_refused(&output, "changed while its Docker resources were removed");
+    assert!(worktree.join("notes.md").exists());
+}
+
+#[test]
+fn a_commit_made_after_the_last_check_survives_in_gits_record_of_the_worktree() {
+    let machine = Machine::new("late-detached");
+    let worktree = landed_detached_worktree(&machine, "late-detached");
+    let real_chmod = real_program("chmod");
+    let hooked = machine.root.join("hooked-chmod");
+    write(
+        &hooked.join("chmod"),
+        &format!(
+            "#!/bin/sh\nif [ -f \"$FAKE_CHMOD_HOOK\" ]; then sh \"$FAKE_CHMOD_HOOK\" > /dev/null 2>&1; rm -f \"$FAKE_CHMOD_HOOK\"; fi\nexec '{real_chmod}' \"$@\"\n"
+        ),
+    );
+    make_executable(&hooked.join("chmod"));
+    write(
+        &machine.root.join("fake/chmod-hook"),
+        &format!(
+            "for directory in '{path}'.finish-work-* '{path}'; do\n    if [ -d \"$directory\" ]; then\n        cd \"$directory\" && echo late > late.txt && git add late.txt && git commit --quiet -m Late\n        break\n    fi\ndone\n",
+            path = worktree.display()
+        ),
+    );
+
+    let output = machine.finish_work_with_first_on_path(&worktree, &[], Some(&hooked));
+
+    assert_eq!(output.status.code(), Some(1), "{}", report(&output));
+    assert!(report(&output).contains("moved to"), "{}", report(&output));
+    let record = PathBuf::from(machine.common_directory()).join("worktrees/late-detached");
+    assert_eq!(subject_of(&record, "HEAD"), "Late", "{}", report(&output));
+    assert!(record.join("locked").exists());
+}
+
+#[test]
+fn edits_hidden_from_git_status_keep_the_worktree() {
+    let machine = Machine::new("hidden-edits");
+    let worktree = machine.start_work("feature/hidden", "hidden");
+    commit_and_push(&worktree, "hidden.txt");
+    machine.merge_into_main("feature/hidden");
+    write(
+        &worktree.join("hidden.txt"),
+        "edited, but git status cannot see it\n",
+    );
+    git(
+        &worktree,
+        &["update-index", "--skip-worktree", "hidden.txt"],
+    );
+
+    let output = machine.finish_work(&worktree, &[]);
+
+    assert_refused(&output, "hidden from git status hidden.txt");
+    assert!(worktree.join("hidden.txt").exists());
+}
+
+#[test]
+fn a_sweep_with_no_worktree_folders_finishes_cleanly() {
+    let machine = Machine::new("nothing-to-sweep");
+
+    let output = machine.finish_work(&machine.main_checkout, &["--sweep"]);
+
+    assert_finished(&output);
+}
+
+#[test]
+fn a_sweep_while_docker_is_down_says_docker_is_pending() {
+    let machine = Machine::new("sweep-docker-down");
+    write(&machine.root.join("fake/docker-down"), "");
+
+    let output = machine.finish_work(&machine.main_checkout, &["--sweep"]);
+
+    assert_eq!(output.status.code(), Some(4), "{}", report(&output));
+    assert!(report(&output).contains("Docker could not be listed"));
+}
+
+#[test]
+fn a_terminated_run_leaves_no_lock_behind() {
+    let machine = Machine::new("terminated");
+    let worktree = machine.start_work("feature/terminated", "terminated");
+    commit_and_push(&worktree, "terminated.txt");
+    write(&machine.root.join("fake/gh-signal"), "");
+
+    let output = machine.finish_work(&machine.main_checkout, &["feature/terminated"]);
+
+    assert_ne!(output.status.code(), Some(0), "{}", report(&output));
+    assert!(worktree.join("terminated.txt").exists());
+    let listing = hermetic(Command::new("git").args(["worktree", "list", "--porcelain"]))
+        .current_dir(&machine.main_checkout)
+        .output()
+        .unwrap_or_else(|error| panic!("{error}"));
+    let listing = String::from_utf8_lossy(&listing.stdout);
+    assert!(!listing.contains("locked"), "{listing}");
+}
+
+#[test]
+fn a_grown_fuzz_corpus_keeps_the_worktree() {
+    let machine = Machine::new("fuzz-corpus");
+    let worktree = machine.start_work("feature/fuzzed", "fuzzed");
+    write(&worktree.join("fuzz/.gitignore"), "target/\ncorpus/\n");
+    commit_and_push(&worktree, "fuzzed.txt");
+    machine.merge_into_main("feature/fuzzed");
+    write(
+        &worktree.join("fuzz/corpus/target/seed"),
+        "an input fuzzing found\n",
+    );
+
+    let output = machine.finish_work(&worktree, &[]);
+
+    assert_refused(&output, "ignored fuzz/corpus/");
+    assert!(worktree.join("fuzz/corpus/target/seed").exists());
 }
