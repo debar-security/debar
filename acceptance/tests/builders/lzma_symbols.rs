@@ -47,6 +47,9 @@ pub struct LzmaSymbols {
     decoded: Vec<u8>,
     state: usize,
     rep0: usize,
+    older_distances: [usize; 3],
+    older_repeats_at: usize,
+    repeat_lengths_at: usize,
 }
 
 impl Default for LzmaSymbols {
@@ -58,15 +61,22 @@ impl Default for LzmaSymbols {
 impl LzmaSymbols {
     #[must_use]
     pub fn new() -> Self {
-        let (literal_context_bits, literal_position_bits, position_bits) = (3, 0, 2);
+        Self::with_properties(3, 0, 2)
+    }
+
+    #[must_use]
+    pub fn with_properties(
+        literal_context_bits: u32,
+        literal_position_bits: u32,
+        position_bits: u32,
+    ) -> Self {
+        let older_repeats_at = LITERALS + (0x300 << (literal_context_bits + literal_position_bits));
+        let repeat_lengths_at = older_repeats_at + 2 * STATES;
         Self {
             literal_context_bits,
             literal_position_bits,
             position_bits,
-            probabilities: vec![
-                1024;
-                LITERALS + (0x300 << (literal_context_bits + literal_position_bits))
-            ],
+            probabilities: vec![1024; repeat_lengths_at + HIGH_LENGTHS + 256],
             low: 0,
             range: u32::MAX,
             cache: 0,
@@ -75,6 +85,77 @@ impl LzmaSymbols {
             decoded: Vec::new(),
             state: 0,
             rep0: 1,
+            older_distances: [1; 3],
+            older_repeats_at,
+            repeat_lengths_at,
+        }
+    }
+
+    #[must_use]
+    pub fn after_a_match(&self) -> bool {
+        self.state >= 7
+    }
+
+    #[must_use]
+    pub fn distances(&self) -> [usize; 4] {
+        [
+            self.rep0,
+            self.older_distances[0],
+            self.older_distances[1],
+            self.older_distances[2],
+        ]
+    }
+
+    #[must_use]
+    pub fn properties(&self) -> u8 {
+        u8::try_from(
+            (self.position_bits * 5 + self.literal_position_bits) * 9 + self.literal_context_bits,
+        )
+        .unwrap()
+    }
+
+    pub fn copied_repeat(&mut self, older: usize, length: usize) {
+        let position_state = self.position_state();
+        self.bit(IS_MATCH + (self.state << 4) + position_state, 1);
+        self.bit(IS_REP + self.state, 1);
+        if older == 0 {
+            self.bit(IS_REP_G0 + self.state, 0);
+            self.bit(IS_REP0_LONG + (self.state << 4) + position_state, 1);
+        } else {
+            self.bit(IS_REP_G0 + self.state, 1);
+            let second = self.older_repeats_at + self.state;
+            let third = second + STATES;
+            if older == 1 {
+                self.bit(second, 0);
+            } else {
+                self.bit(second, 1);
+                self.bit(third, usize::from(older == 3));
+            }
+            let mut distances = [
+                self.rep0,
+                self.older_distances[0],
+                self.older_distances[1],
+                self.older_distances[2],
+            ];
+            distances[..=older].rotate_right(1);
+            self.rep0 = distances[0];
+            self.older_distances = [distances[1], distances[2], distances[3]];
+        }
+        self.length(self.repeat_lengths_at, length - 2, position_state);
+        self.state = if self.state < 7 { 8 } else { 11 };
+        self.copy(length);
+    }
+
+    pub fn copied_short_rep(&mut self) {
+        self.short_rep();
+        self.state = if self.state < 7 { 9 } else { 11 };
+        self.copy(1);
+    }
+
+    fn copy(&mut self, length: usize) {
+        for _ in 0..length {
+            let byte = self.decoded[self.decoded.len() - self.rep0];
+            self.decoded.push(byte);
         }
     }
 
@@ -138,10 +219,7 @@ impl LzmaSymbols {
 
     pub fn copied_match(&mut self, distance: usize, length: usize) {
         self.encode_match(distance, length);
-        for _ in 0..length {
-            let byte = self.decoded[self.decoded.len() - self.rep0];
-            self.decoded.push(byte);
-        }
+        self.copy(length);
     }
 
     pub fn uncopied_match(&mut self, distance: usize, length: usize) {
@@ -192,26 +270,7 @@ impl LzmaSymbols {
         self.bit(IS_MATCH + (self.state << 4) + position_state, 1);
         self.bit(IS_REP + self.state, 0);
         let length_value = length - 2;
-        if length_value < 8 {
-            self.bit(LENGTHS, 0);
-            self.tree(
-                LENGTHS + LOW_LENGTHS + (position_state << 3),
-                3,
-                length_value,
-            );
-        } else if length_value < 16 {
-            self.bit(LENGTHS, 1);
-            self.bit(LENGTHS + 1, 0);
-            self.tree(
-                LENGTHS + MIDDLE_LENGTHS + (position_state << 3),
-                3,
-                length_value - 8,
-            );
-        } else {
-            self.bit(LENGTHS, 1);
-            self.bit(LENGTHS + 1, 1);
-            self.tree(LENGTHS + HIGH_LENGTHS, 8, length_value - 16);
-        }
+        self.length(LENGTHS, length_value, position_state);
         let slot = if distance < 4 {
             distance
         } else {
@@ -233,7 +292,27 @@ impl LzmaSymbols {
             }
         }
         self.state = if self.state < 7 { 7 } else { 10 };
+        self.older_distances = [self.rep0, self.older_distances[0], self.older_distances[1]];
         self.rep0 = distance.wrapping_add(1);
+    }
+
+    fn length(&mut self, coder: usize, length_value: usize, position_state: usize) {
+        if length_value < 8 {
+            self.bit(coder, 0);
+            self.tree(coder + LOW_LENGTHS + (position_state << 3), 3, length_value);
+        } else if length_value < 16 {
+            self.bit(coder, 1);
+            self.bit(coder + 1, 0);
+            self.tree(
+                coder + MIDDLE_LENGTHS + (position_state << 3),
+                3,
+                length_value - 8,
+            );
+        } else {
+            self.bit(coder, 1);
+            self.bit(coder + 1, 1);
+            self.tree(coder + HIGH_LENGTHS, 8, length_value - 16);
+        }
     }
 
     fn bit(&mut self, at: usize, bit: usize) {

@@ -11,10 +11,11 @@ use crate::facts::Unsupported;
 use crate::fsg_packed_executables::{FsgAttempt, fsg_attempt};
 use crate::limits::Limit;
 use crate::module::{FormatModule, ModuleError, ModuleOutput, PartSource, Stage};
+use crate::nspack_packed_executables::{NspackAttempt, nspack_attempt, nspack_recognised};
 use crate::object::Object;
 use crate::packed_executables::unpacked_child::{Piece, unpacked_child};
 use crate::upack_packed_executables::{UnpackedUpack, UpackAttempt, upack_attempt};
-use crate::upx_packed_executables::{upx_packed_image_left_unopened, upx_unpacked_child};
+use crate::upx_packed_executables::{UpxAttempt, upx_attempt, upx_packed_image_left_unopened};
 
 pub struct PackedExecutables;
 
@@ -97,21 +98,41 @@ fn outputs_in_the_reference_order<'o>(
     let recognised_and_not_unpacked =
         matches!(upack, UpackAttempt::NotUnpacked) || matches!(fsg, FsgAttempt::NotUnpacked);
     let upx = if switched_on.is_on(Unpacker::Upx) {
-        upx_unpacked_child(object, &layout, context)?
+        upx_attempt(object, &layout, context)?
     } else {
         if context.records_wanted()
             && let Some(unopened) = upx_packed_image_left_unopened(object, &layout)?
         {
             outputs.push(ModuleOutput::SwitchedOff(unopened));
         }
-        None
+        UpxAttempt::NotUnpacked
     };
-    match upx {
-        Some(child) => outputs.insert(0, child),
-        None if recognised_and_not_unpacked => {
-            context.reached_silently(Limit::DamagedStructure);
+    let nspack = match upx {
+        UpxAttempt::Unpacked(child) => {
+            outputs.insert(0, child);
+            return Ok(outputs);
         }
-        None => {}
+        UpxAttempt::LimitEndsTheScan => NspackAttempt::ScanEnds,
+        UpxAttempt::SizesEndTheScan if nspack_recognised(object, &layout)? => {
+            NspackAttempt::NotUnpacked
+        }
+        UpxAttempt::SizesEndTheScan => NspackAttempt::NotNspack,
+        UpxAttempt::NotUnpacked => nspack_attempt(object, &layout, switched_on, context)?,
+    };
+    let nspack_not_unpacked = match nspack {
+        NspackAttempt::Unpacked(child) => {
+            outputs.insert(0, child);
+            return Ok(outputs);
+        }
+        NspackAttempt::SwitchedOff if context.records_wanted() => {
+            outputs.push(ModuleOutput::SwitchedOff(Unsupported::NspackPackedImage));
+            false
+        }
+        NspackAttempt::NotUnpacked => true,
+        NspackAttempt::SwitchedOff | NspackAttempt::NotNspack | NspackAttempt::ScanEnds => false,
+    };
+    if recognised_and_not_unpacked || nspack_not_unpacked {
+        context.reached_silently(Limit::DamagedStructure);
     }
     Ok(outputs)
 }

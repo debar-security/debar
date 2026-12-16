@@ -33,6 +33,7 @@ const REPORTED_IN_THE_UNPACKED_IMAGE: &str = "Test.InTheUnpackedImage.UNOFFICIAL
 const REPORTED_WHOLE_UNPACKED_IMAGE: &str = "Test.WholeUnpackedImage.UNOFFICIAL";
 const UPACK_UNPACKING_OFF: &[u8] = b"PE:0xFBF7F\n";
 const UPACK_UPX_FSG_AND_MEW_UNPACKING_OFF: &[u8] = b"PE:0xF9F1F\n";
+const UPX_FSG_AND_MEW_UNPACKING_OFF: &[u8] = b"PE:0xFDF1F\n";
 const UPACK_OFF_UPX_ON: &[u8] = b"PE:0xF9F3F\n";
 const UPACK_OFF_FSG_ON: &[u8] = b"PE:0xF9F5F\n";
 const UPACK_OFF_MEW_ON: &[u8] = b"PE:0xFBF1F\n";
@@ -473,19 +474,7 @@ fn a_upack_packed_executable_that_does_not_unpack_is_scanned_as_its_packed_bytes
         );
     }
 
-    let (directory, compiled) = databases(
-        "upack-and-empty-section-unpackers-off",
-        None,
-        Some(UPACK_UPX_FSG_AND_MEW_UNPACKING_OFF),
-    );
-    for (case, contents) in two_section_forms() {
-        let found = objects(&directory, &compiled.image, &contents, &[]);
-        assert_eq!(
-            unpacked_objects(&found).len(),
-            0,
-            "{REQUIREMENT}: {case}, with UPX, FSG and MEW unpacking off too: {found:?}"
-        );
-    }
+    two_sections_with_the_empty_section_unpackers_off(REQUIREMENT);
 
     two_sections_behind_a_0x148_byte_optional_header(REQUIREMENT);
     rooms_with_the_sign_bit_are_not_tried(REQUIREMENT);
@@ -611,6 +600,39 @@ fn rooms_with_the_sign_bit() -> [(&'static str, Vec<u8>); 2] {
             with_rooms(&file, [first, second, 0xffff_f000]),
         ),
     ]
+}
+
+fn two_sections_with_the_empty_section_unpackers_off(requirement: &str) {
+    for (upack, switches) in [
+        ("off", UPACK_UPX_FSG_AND_MEW_UNPACKING_OFF),
+        ("on", UPX_FSG_AND_MEW_UNPACKING_OFF),
+    ] {
+        let (directory, compiled) = databases(
+            &format!("upack-{upack}-empty-section-unpackers-off"),
+            None,
+            Some(switches),
+        );
+        let input = directory.join("input");
+        for (case, contents) in two_section_forms() {
+            let found = objects(&directory, &compiled.image, &contents, &[]);
+            assert_eq!(
+                unpacked_objects(&found).len(),
+                0,
+                "{requirement}: {case}, Upack unpacking {upack}, UPX, FSG and MEW unpacking off: {found:?}"
+            );
+            let scanned = native_verdict(&compiled.image, &input).unwrap();
+            assert_eq!(
+                scanned.verdict,
+                json!("incomplete"),
+                "{requirement}: {case}, Upack unpacking {upack}, UPX, FSG and MEW unpacking off"
+            );
+            assert!(
+                scanned.not_scanned.contains(&json!("upack-packed-image")),
+                "{requirement}: {case}, Upack unpacking {upack}, UPX, FSG and MEW unpacking off: {:?}",
+                scanned.not_scanned
+            );
+        }
+    }
 }
 
 fn two_sections_behind_a_0x148_byte_optional_header(requirement: &str) {

@@ -219,6 +219,13 @@ pub struct PackingLayout {
     pub entry_point_address: u32,
     pub entry_point: u32,
     pub sections: Vec<PackingSection>,
+    addresses: AddressIndex,
+}
+
+impl PackingLayout {
+    pub fn file_offset(&self, address: u32) -> Option<u32> {
+        self.addresses.file_offset(address)
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -261,6 +268,7 @@ pub fn narrow_packing_layout(
                 declared_length: section.declared.raw_bytes,
             })
             .collect(),
+        addresses: parsed.addresses,
     }))
 }
 

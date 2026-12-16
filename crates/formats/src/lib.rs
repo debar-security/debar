@@ -38,6 +38,7 @@ mod mach_o_universal;
 mod mail;
 mod mbr_partition_table;
 mod module;
+mod nspack_packed_executables;
 mod object;
 mod ole2;
 mod packed_executables;
