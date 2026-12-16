@@ -13,7 +13,7 @@ use crate::little_endian::read_within;
 use crate::module::ModuleError;
 use crate::object::Object;
 use crate::packed_executables::rebuilt_executable::{
-    RebuiltHeaders, RebuiltSection, rebuilt_headers,
+    RebuiltHeaders, RebuiltSection, SectionPlacement, rebuilt_headers,
 };
 use crate::packed_executables::working_image::WorkingImage;
 use crate::upack_packed_executables::call_fixups::calls_restored;
@@ -125,9 +125,12 @@ pub fn upack_attempt(
     let Some((walked, section)) = unpacked else {
         return Ok(UpackAttempt::NotUnpacked);
     };
-    let Some(RebuiltHeaders { headers, paddings }) =
-        rebuilt_headers(layout.image_base, walked.entry_point, &[section])
-    else {
+    let Some(RebuiltHeaders { headers, paddings }) = rebuilt_headers(
+        layout.image_base,
+        walked.entry_point,
+        &[section],
+        SectionPlacement::AsGiven,
+    ) else {
         return Ok(UpackAttempt::NotUnpacked);
     };
     let &[padding] = paddings.as_slice() else {
@@ -224,7 +227,7 @@ fn two_section_form(
     entry_code: &[u8],
     lowest_address: u32,
 ) -> Option<Form> {
-    if layout.sections.len() != 2 || !has_an_empty_section_before_a_full_one(&layout.sections) {
+    if layout.sections.len() != 2 || layout.empty_section_before_a_full_one().is_none() {
         return None;
     }
     let table_address = u32::from_le_bytes(entry_code.get(1..5)?.try_into().ok()?);
@@ -238,16 +241,6 @@ fn two_section_form(
         && table_address.wrapping_sub(layout.image_base) < lowest_address
         && table_address.cast_signed() > layout.image_base.cast_signed();
     loads_below_the_lowest_section.then_some(Form::TwoSections11)
-}
-
-fn has_an_empty_section_before_a_full_one(sections: &[PackingSection]) -> bool {
-    sections.windows(2).any(|pair| {
-        matches!(pair, [empty, full]
-            if empty.length == 0
-                && empty.virtual_size != 0
-                && full.length != 0
-                && full.virtual_size != 0)
-    })
 }
 
 fn sizes(layout: &PackingLayout, three_sections: bool) -> Sizes {

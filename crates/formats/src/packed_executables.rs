@@ -1,15 +1,17 @@
 pub mod fixed_dos_header;
 pub mod rebuilt_executable;
+pub mod tag_bit_stream;
 pub mod unpacked_child;
 pub mod working_image;
 
 use debar_image::{FoundBy, ObjectKind};
 
-use crate::context::{ModuleContext, Unpacker};
-use crate::executable_layout::narrow_packing_layout;
+use crate::context::{ModuleContext, Unpacker, UnpackersSwitchedOn};
+use crate::executable_layout::{PackingLayout, narrow_packing_layout};
 use crate::facts::Unsupported;
 use crate::fsg_packed_executables::{FsgAttempt, fsg_attempt};
 use crate::limits::Limit;
+use crate::mew_packed_executables::{MewAttempt, mew_attempt};
 use crate::module::{FormatModule, ModuleError, ModuleOutput, PartSource, Stage};
 use crate::nspack_packed_executables::{NspackAttempt, nspack_attempt, nspack_recognised};
 use crate::object::Object;
@@ -74,6 +76,16 @@ fn outputs_in_the_reference_order<'o>(
         return Ok(Vec::new());
     };
     let mut outputs = Vec::new();
+    let mew = mew_attempt(object, &layout, switched_on, context)?;
+    match mew {
+        MewAttempt::Unpacked(child) => return Ok(vec![child]),
+        MewAttempt::ScanEnds => return Ok(outputs),
+        MewAttempt::SwitchedOff if context.records_wanted() => {
+            outputs.push(ModuleOutput::SwitchedOff(Unsupported::MewPackedImage));
+        }
+        MewAttempt::SwitchedOff | MewAttempt::NotMew | MewAttempt::NotUnpacked => {}
+    }
+    let mew_not_unpacked = matches!(mew, MewAttempt::NotUnpacked);
     let upack = upack_attempt(object, &layout, switched_on, context)?;
     match upack {
         UpackAttempt::Unpacked(unpacked) => return Ok(vec![upack_child(&unpacked, context)?]),
@@ -95,18 +107,10 @@ fn outputs_in_the_reference_order<'o>(
         }
         FsgAttempt::SwitchedOff | FsgAttempt::NotFsg | FsgAttempt::NotUnpacked => {}
     }
-    let recognised_and_not_unpacked =
-        matches!(upack, UpackAttempt::NotUnpacked) || matches!(fsg, FsgAttempt::NotUnpacked);
-    let upx = if switched_on.is_on(Unpacker::Upx) {
-        upx_attempt(object, &layout, context)?
-    } else {
-        if context.records_wanted()
-            && let Some(unopened) = upx_packed_image_left_unopened(object, &layout)?
-        {
-            outputs.push(ModuleOutput::SwitchedOff(unopened));
-        }
-        UpxAttempt::NotUnpacked
-    };
+    let recognised_and_not_unpacked = mew_not_unpacked
+        || matches!(upack, UpackAttempt::NotUnpacked)
+        || matches!(fsg, FsgAttempt::NotUnpacked);
+    let upx = upx_tried(object, &layout, switched_on, context, &mut outputs)?;
     let mut found_by_debar_alone = None;
     let nspack = match upx {
         UpxAttempt::Unpacked(child, FoundBy::TheReference) => {
@@ -147,6 +151,24 @@ fn outputs_in_the_reference_order<'o>(
         context.reached_silently(Limit::DamagedStructure);
     }
     Ok(outputs)
+}
+
+fn upx_tried<'o>(
+    object: &Object<'o>,
+    layout: &PackingLayout,
+    switched_on: UnpackersSwitchedOn,
+    context: &mut ModuleContext,
+    outputs: &mut Vec<ModuleOutput<'o>>,
+) -> Result<UpxAttempt<'o>, ModuleError> {
+    if switched_on.is_on(Unpacker::Upx) {
+        return upx_attempt(object, layout, context);
+    }
+    if context.records_wanted()
+        && let Some(unopened) = upx_packed_image_left_unopened(object, layout)?
+    {
+        outputs.push(ModuleOutput::SwitchedOff(unopened));
+    }
+    Ok(UpxAttempt::NotUnpacked)
 }
 
 fn upack_child<'o>(

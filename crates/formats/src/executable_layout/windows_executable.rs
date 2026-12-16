@@ -226,6 +226,20 @@ impl PackingLayout {
     pub fn file_offset(&self, address: u32) -> Option<u32> {
         self.addresses.file_offset(address)
     }
+
+    pub fn empty_section_before_a_full_one(&self) -> Option<(PackingSection, PackingSection)> {
+        self.sections.windows(2).find_map(|pair| match pair {
+            [empty, full]
+                if empty.length == 0
+                    && empty.virtual_size != 0
+                    && full.length != 0
+                    && full.virtual_size != 0 =>
+            {
+                Some((*empty, *full))
+            }
+            _ => None,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
