@@ -6,9 +6,9 @@ use debar_formats::{
     ProgramBounds, ProgramHost, ProgramLimit, Reached, ReadingCharged, Regenerable, RunEnd,
     RunFailure, ScanTimeCharge, SignatureTrust, SolidBlocksKept, Stage, StoreError, TrustJudged,
     TrustJudgement, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, Unsupported,
-    WhyNoFingerprint, executable_icons, fingerprint_picture, holds_an_mbr_partition_table,
-    program_executable_facts, recognised_picture, run_program_charged,
-    starts_with_an_arj_main_header,
+    WhyNoFingerprint, bytes_held_by, executable_icons, fingerprint_picture,
+    holds_an_mbr_partition_table, program_executable_facts, recognised_picture,
+    run_program_charged, starts_with_an_arj_main_header,
 };
 use debar_image::{
     EngineAlert, EngineFeature, FoundBy, IconGroups, Image, ImageError, IndexedProgram, Indicator,
@@ -546,8 +546,8 @@ fn produced_held_while_it_waits<'o>(
     most_bytes_held: u64,
     work: &WorkMeter,
 ) -> HeldWhileItWaits<'o> {
-    let length = ObjectBytes::length(produced.as_slice());
-    match room_beyond_the_reference(held_beyond_the_reference, most_bytes_held, length) {
+    let held = bytes_held_by(&produced);
+    match room_beyond_the_reference(held_beyond_the_reference, most_bytes_held, held) {
         Some(room) => HeldWhileItWaits::Held {
             bytes: Object::held(produced, work.clone()),
             room,
@@ -1616,13 +1616,13 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 0,
             ))),
             PartBytes::Produced(produced) => {
-                let length = ObjectBytes::length(produced.as_slice());
-                if length > self.room_made_for(length) {
+                let held = bytes_held_by(&produced);
+                if held > self.room_made_for(held) {
                     return Ok(Err(Limit::MostProducedBytesHeld));
                 }
                 Ok(Ok((
                     Object::held(produced, self.ledger.shared_work()),
-                    length,
+                    held,
                 )))
             }
             bytes @ (PartBytes::HeldElsewhere { .. }
@@ -2063,14 +2063,14 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 Ok(Ok((window, 0)))
             }
             PartBytes::Produced(produced) => {
-                let length = ObjectBytes::length(produced.as_slice());
-                let room = self.room_made_for_admitted(length)?;
-                if length > room {
-                    return Err(ScanFailure::ProducedBeyondRoom { length, room });
+                let held = bytes_held_by(&produced);
+                let room = self.room_made_for_admitted(held)?;
+                if held > room {
+                    return Err(ScanFailure::ProducedBeyondRoom { held, room });
                 }
                 Ok(Ok((
                     Object::held(produced, self.ledger.shared_work()),
-                    length,
+                    held,
                 )))
             }
             PartBytes::HeldElsewhere {
@@ -4497,6 +4497,42 @@ mod tests {
             Some(produced_at)
         );
         assert_eq!(held_beyond_the_reference.bytes(), 64);
+        drop(room);
+        assert_eq!(held_beyond_the_reference.bytes(), 0);
+    }
+
+    #[test]
+    fn a_part_produced_beyond_the_reference_is_charged_for_its_whole_allocation_not_its_length() {
+        let with_spare_capacity = || {
+            let mut produced = Vec::with_capacity(1024 * 1024);
+            produced.resize(64 * 1024, 7u8);
+            let allocation = u64::try_from(produced.capacity()).unwrap();
+            (produced, allocation)
+        };
+        let held_beyond_the_reference = ProducedBytesHeld::default();
+        let (produced, allocation) = with_spare_capacity();
+        assert!(allocation >= 1024 * 1024);
+        assert!(matches!(
+            produced_held_while_it_waits(
+                produced,
+                &held_beyond_the_reference,
+                allocation - 1,
+                &WorkMeter::unlimited(),
+            ),
+            HeldWhileItWaits::LeftOut(Limit::ExtraSize)
+        ));
+        assert_eq!(held_beyond_the_reference.bytes(), 0);
+        let (produced, allocation) = with_spare_capacity();
+        let HeldWhileItWaits::Held { bytes, room } = produced_held_while_it_waits(
+            produced,
+            &held_beyond_the_reference,
+            allocation,
+            &WorkMeter::unlimited(),
+        ) else {
+            panic!("a part whose allocation fits the extra room is left out");
+        };
+        assert_eq!(bytes.length(), 64 * 1024);
+        assert_eq!(held_beyond_the_reference.bytes(), allocation);
         drop(room);
         assert_eq!(held_beyond_the_reference.bytes(), 0);
     }

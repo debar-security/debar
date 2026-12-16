@@ -2,7 +2,7 @@ use debar_formats::{
     AfterTheEntry, ContainerEntry, EncryptedContent, Fact, FeatureSwitch, FormatModule,
     HeaderCheck, Limit, MacroLanguage, ModuleContext, ModuleError, ModuleOutput, Object, Part,
     PartBytes, PartOutcome, PartRole, PartSource, Regenerable, Stage, StoreError, StoreFault,
-    TrustJudged, TrustJudgement, nothing_left_unopened,
+    TrustJudged, TrustJudgement, bytes_held_by, nothing_left_unopened,
 };
 use debar_image::{
     Argument, ArgumentRange, Arithmetic, BuildError, ByteSet, CERTIFICATE_KEY_IDENTIFIER_LENGTH,
@@ -432,7 +432,7 @@ impl<'o> Records<'o> {
 }
 
 fn within_the_room<'o>(produced: Vec<u8>, context: &ModuleContext) -> PartBytes<'o> {
-    if produced.as_slice().length() <= context.room_to_produce_a_part() {
+    if bytes_held_by(&produced) <= context.room_to_produce_a_part() {
         PartBytes::Produced(produced)
     } else {
         PartBytes::Regenerable(Box::new(KeptBytes(produced)))
