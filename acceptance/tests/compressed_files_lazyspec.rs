@@ -459,11 +459,9 @@ fn an_xz_files_content_is_scanned_as_one_object() {
             sha256(&branches()),
             "{REQUIREMENT}: {filters}"
         );
-        let mut found_names = detections(content);
-        found_names.dedup();
         assert_eq!(
-            found_names,
-            ["Test.Member.UNOFFICIAL"],
+            detections(content),
+            ["Test.Member.UNOFFICIAL", "Test.Member.UNOFFICIAL"],
             "{REQUIREMENT}: {filters}"
         );
     }
@@ -572,6 +570,21 @@ fn an_xz_block_referring_back_further_than_64_mib_is_decoded_whole() {
     }
 }
 
+fn detections_of_each_pass_over_the_content(seen: &[Value]) -> Vec<Vec<&str>> {
+    let mut passes: Vec<Vec<&str>> = Vec::new();
+    for line in seen.iter().filter(|line| line["depth"] == 1) {
+        match line["sight"].as_str() {
+            Some("matched") => passes.push(Vec::new()),
+            Some("alert") => passes
+                .last_mut()
+                .unwrap()
+                .push(line["name"].as_str().unwrap()),
+            _ => {}
+        }
+    }
+    passes
+}
+
 fn far_reference_decoded_whole(
     requirement: &str,
     image: &Path,
@@ -603,13 +616,12 @@ fn far_reference_decoded_whole(
         "{requirement}: {settings_and_filter:?} printed no report"
     );
     let (report, ending) = (&seen[seen.len() - 2], &seen[seen.len() - 1]);
-    let mut reported: Vec<&str> = report["reported"]
+    let reported: Vec<&str> = report["reported"]
         .as_array()
         .unwrap()
         .iter()
         .filter_map(Value::as_str)
         .collect();
-    reported.dedup();
     let marked = [FAR_REFERENCE_MARK, FAR_REFERENCE_END].concat();
     let expected: Vec<&str> = if contents
         .windows(marked.len())
@@ -619,9 +631,14 @@ fn far_reference_decoded_whole(
     } else {
         Vec::new()
     };
+    let passes = detections_of_each_pass_over_the_content(&seen);
     assert_eq!(
-        (reported, &report["limits"]),
-        (expected, &serde_json::json!([])),
+        (&passes, reported, &report["limits"]),
+        (
+            &vec![expected.clone(); passes.len()],
+            expected.repeat(passes.len()),
+            &serde_json::json!([])
+        ),
         "{requirement}: {settings_and_filter:?}"
     );
     assert_eq!(
