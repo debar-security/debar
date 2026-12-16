@@ -1,9 +1,13 @@
 use debar_formats::{
     AfterTheEntry, ByteStore, ChargedRoom, ContainerEntry, ContentBeingScanned, ContextOfTheObject,
     DecoderHistoryHeld, ExecutableFacts, ExtentFound, Fact, FormatModule, HeaderCheck, Limit,
-    ModuleContext, ModuleError, ModuleOutput, Object, ObjectWindow, Part, PartBytes, PartOutcome, PartRole, PartSource, PictureFingerprint, ProducedBytesHeld, ProgramBounds, ProgramHost, ProgramLimit, Reached, Regenerable, RunEnd, RunFailure, ScanTimeCharge, SignatureTrust, SignatureTrustMemory, SolidBlocksKept, Stage, StoreError, TrustJudged, TrustJudgement, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, Unsupported, WhyNoFingerprint, executable_icons, fingerprint_picture,
-    holds_an_mbr_partition_table, program_executable_facts, recognised_picture,
-    run_program_charged, starts_with_an_arj_main_header,
+    ModuleContext, ModuleError, ModuleOutput, Object, ObjectWindow, Part, PartBytes, PartOutcome,
+    PartRole, PartSource, PictureFingerprint, ProducedBytesHeld, ProgramBounds, ProgramHost,
+    ProgramLimit, Reached, Regenerable, RunEnd, RunFailure, ScanTimeCharge, SignatureTrust,
+    SignatureTrustMemory, SolidBlocksKept, Stage, StoreError, TrustJudged, TrustJudgement,
+    Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, Unsupported, WhyNoFingerprint,
+    executable_icons, fingerprint_picture, holds_an_mbr_partition_table, program_executable_facts,
+    recognised_picture, run_program_charged, starts_with_an_arj_main_header,
 };
 use debar_image::{
     EngineAlert, EngineFeature, FoundBy, IconGroups, Image, ImageError, IndexedProgram, Indicator,

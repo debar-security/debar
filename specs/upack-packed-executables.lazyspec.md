@@ -21,12 +21,15 @@ What a scan finds inside a 32-bit Windows executable packed by Upack, one of the
 - Its entry point is the one the packer's table holds, taken as an offset from the first section for three sections, as the reference scanner takes it.
 - A match may copy from anywhere in the working image, before the decoded data too, as the reference scanner's decoder does.
 - The entry code's jumps are read as the reference scanner reads them on x86-64: the short jump to the stub, and the stub's short jump where it gives the decoder head's address, by a signed byte, so 0x80 or more jumps backward; the stub's short jump where it gives the count's place, and the `jecxz`, by an unsigned byte.
+- The sections' rooms are added as 32-bit numbers, as the reference scanner adds them, so rooms that add up past 2^32 give the working image their sum less 2^32.
 - A hash signature of the unpacked image's bytes detects it.
 
 ## A Upack-Packed Executable That Does Not Unpack Is Scanned As Its Packed Bytes Alone
 
 - An executable recognised as Upack-packed whose entry code or tables fail a test the reference scanner makes, whose literal context lies outside 0 to 6 bits, whose data does not decode, or which marks fewer rewritten calls than it declares, is not unpacked as Upack-packed and is tried as UPX-packed next; if nothing unpacks it, it gives no unpacked object, `damaged-structure` is named and the scan is not wholly scanned.
 - With a switch line turning Upack unpacking off, the three-section forms are not unpacked, `upack-packed-image` is named as not scanned and the scan is not wholly scanned; the two-section forms are still unpacked while UPX, FSG or MEW unpacking is on, as the reference scanner unpacks them, and not unpacked when those are off too.
+- A two-section file whose optional header is 0x148 bytes is unpacked as a two-section form only with Upack unpacking off, as the reference scanner tries it.
+- An executable with a section whose room has its top bit set is not tried as any packer, as the reference scanner refuses its header.
 
 ## A Upack-Packed Executable Past A Limit Is Not Unpacked And Names The Limit
 

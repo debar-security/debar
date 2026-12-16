@@ -33,6 +33,9 @@ const REPORTED_IN_THE_UNPACKED_IMAGE: &str = "Test.InTheUnpackedImage.UNOFFICIAL
 const REPORTED_WHOLE_UNPACKED_IMAGE: &str = "Test.WholeUnpackedImage.UNOFFICIAL";
 const UPACK_UNPACKING_OFF: &[u8] = b"PE:0xFBF7F\n";
 const UPACK_UPX_FSG_AND_MEW_UNPACKING_OFF: &[u8] = b"PE:0xF9F1F\n";
+const UPACK_OFF_UPX_ON: &[u8] = b"PE:0xF9F3F\n";
+const UPACK_OFF_FSG_ON: &[u8] = b"PE:0xF9F5F\n";
+const UPACK_OFF_MEW_ON: &[u8] = b"PE:0xFBF1F\n";
 const UNPACKED_LENGTH: usize = 1024;
 
 const LITERALS_ONLY_SHA256: &str =
@@ -155,6 +158,18 @@ fn output_past_the_image_start() -> Vec<u8> {
     packed.bytes(calls)
 }
 
+fn match_from_before_the_image() -> Vec<u8> {
+    let (mut packed, calls) = three_sections(b"", 0);
+    let mut tokens = literals(UNPACKED_MARKER);
+    tokens.push(Token::Match {
+        distance: 0x200,
+        length: 0x10,
+    });
+    packed.tokens = tokens;
+    packed.out_at = 0x100;
+    packed.bytes(calls)
+}
+
 fn two_sections(change: impl FnOnce(&mut TwoSections039)) -> Vec<u8> {
     let mut packed = TwoSections039 {
         tokens: greedy_tokens(&marked_text()),
@@ -244,6 +259,12 @@ fn unpacked_to_the_reference_bytes() -> Vec<(&'static str, Vec<u8>, usize, &'sta
         (
             "three sections, 0151477",
             matches_and_calls_as(ThreeSectionForm::Upack0151477, |_| ()),
+            UNPACKED_LENGTH,
+            MATCHES_AND_CALLS_SHA256,
+        ),
+        (
+            "three sections whose rooms add up past 2^32 to the same working image",
+            room_wrapping_to_the_same_size(),
             UNPACKED_LENGTH,
             MATCHES_AND_CALLS_SHA256,
         ),
@@ -394,6 +415,14 @@ fn damaged() -> Vec<(&'static str, Vec<u8>)> {
             }),
         ),
         (
+            "a match from before the image's start, its section's bytes all in the file",
+            match_from_before_the_image(),
+        ),
+        (
+            "three sections whose rooms add up past 2^32 to less than the second section's place",
+            room_wrapping_to_a_smaller_size(),
+        ),
+        (
             "a fill loop of 2^32 steps that leaves the image",
             two_sections(|packed| packed.loops = 0),
         ),
@@ -455,6 +484,167 @@ fn a_upack_packed_executable_that_does_not_unpack_is_scanned_as_its_packed_bytes
             unpacked_objects(&found).len(),
             0,
             "{REQUIREMENT}: {case}, with UPX, FSG and MEW unpacking off too: {found:?}"
+        );
+    }
+
+    two_sections_behind_a_0x148_byte_optional_header(REQUIREMENT);
+    rooms_with_the_sign_bit_are_not_tried(REQUIREMENT);
+
+    for (unpacker, switches) in [
+        ("UPX", UPACK_OFF_UPX_ON),
+        ("FSG", UPACK_OFF_FSG_ON),
+        ("MEW", UPACK_OFF_MEW_ON),
+    ] {
+        let (directory, compiled) = databases(
+            &format!("upack-off-{}-on", unpacker.to_lowercase()),
+            None,
+            Some(switches),
+        );
+        for (case, contents) in two_section_forms() {
+            let found = objects(&directory, &compiled.image, &contents, &[]);
+            assert_eq!(
+                detections(&the_unpacked_image(REQUIREMENT, case, &found)),
+                [REPORTED_IN_THE_UNPACKED_IMAGE],
+                "{REQUIREMENT}: {case}, Upack unpacking off and {unpacker} on alone"
+            );
+        }
+    }
+}
+
+const NEW_HEADER_AT: usize = 0x80;
+const OPTIONAL_HEADER_AT: usize = NEW_HEADER_AT + 0x18;
+const RAW_DATA_MOVED_BY: usize = 0x200;
+
+fn half_at(file: &[u8], at: usize) -> usize {
+    usize::from(u16::from_le_bytes([file[at], file[at + 1]]))
+}
+
+fn word_at(file: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes(file[at..at + 4].try_into().unwrap())
+}
+
+fn section_entries_at(file: &[u8]) -> (usize, usize) {
+    let count = half_at(file, NEW_HEADER_AT + 6);
+    let table = OPTIONAL_HEADER_AT + half_at(file, NEW_HEADER_AT + 0x14);
+    (table, count)
+}
+
+fn with_a_0x148_byte_optional_header(file: &[u8]) -> Vec<u8> {
+    let (table, count) = section_entries_at(file);
+    let entries = file[table..table + 40 * count].to_vec();
+    let first_raw = usize::try_from(word_at(file, OPTIONAL_HEADER_AT + 60)).unwrap();
+    let mut moved = file[..first_raw].to_vec();
+    moved[table..table + 40 * count].fill(0);
+    moved.resize(first_raw + RAW_DATA_MOVED_BY, 0);
+    moved.extend_from_slice(&file[first_raw..]);
+    moved[NEW_HEADER_AT + 0x14..NEW_HEADER_AT + 0x16].copy_from_slice(&0x148u16.to_le_bytes());
+    let new_table = OPTIONAL_HEADER_AT + 0x148;
+    moved[new_table..new_table + 40 * count].copy_from_slice(&entries);
+    let headers_bytes = u32::try_from(first_raw + RAW_DATA_MOVED_BY).unwrap();
+    moved[OPTIONAL_HEADER_AT + 60..OPTIONAL_HEADER_AT + 64]
+        .copy_from_slice(&headers_bytes.to_le_bytes());
+    for index in 0..count {
+        let raw_at = new_table + 40 * index + 20;
+        let start = word_at(&moved, raw_at);
+        if usize::try_from(start).unwrap() >= first_raw {
+            let start = start + u32::try_from(RAW_DATA_MOVED_BY).unwrap();
+            moved[raw_at..raw_at + 4].copy_from_slice(&start.to_le_bytes());
+        }
+    }
+    moved
+}
+
+fn with_rooms(file: &[u8], rooms: [u32; 3]) -> Vec<u8> {
+    let (table, count) = section_entries_at(file);
+    assert_eq!(count, 3, "three sections");
+    let mut changed = file.to_vec();
+    for (index, room) in rooms.into_iter().enumerate() {
+        let at = table + 40 * index + 8;
+        changed[at..at + 4].copy_from_slice(&room.to_le_bytes());
+    }
+    changed
+}
+
+fn rooms_of(file: &[u8]) -> [u32; 3] {
+    let (table, _) = section_entries_at(file);
+    [0, 1, 2].map(|index| word_at(file, table + 40 * index + 8))
+}
+
+const HALF_ROOM_PAST_THE_SIGN_BIT: u32 = 0x7fff_f001;
+
+fn room_wrapping_to_the_same_size() -> Vec<u8> {
+    let file = matches_and_calls();
+    let room: u32 = rooms_of(&file).iter().sum();
+    with_rooms(
+        &file,
+        [
+            HALF_ROOM_PAST_THE_SIGN_BIT,
+            HALF_ROOM_PAST_THE_SIGN_BIT,
+            room,
+        ],
+    )
+}
+
+fn room_wrapping_to_a_smaller_size() -> Vec<u8> {
+    let file = matches_and_calls();
+    let [first, ..] = rooms_of(&file);
+    with_rooms(
+        &file,
+        [
+            first,
+            HALF_ROOM_PAST_THE_SIGN_BIT,
+            HALF_ROOM_PAST_THE_SIGN_BIT,
+        ],
+    )
+}
+
+fn rooms_with_the_sign_bit() -> [(&'static str, Vec<u8>); 2] {
+    let file = matches_and_calls();
+    let [first, second, third] = rooms_of(&file);
+    [
+        (
+            "a second section's room with its sign bit set",
+            with_rooms(&file, [first, 0xffff_f000, second + third + 0x1000]),
+        ),
+        (
+            "a third section's room with its sign bit set",
+            with_rooms(&file, [first, second, 0xffff_f000]),
+        ),
+    ]
+}
+
+fn two_sections_behind_a_0x148_byte_optional_header(requirement: &str) {
+    for (case, contents) in two_section_forms() {
+        let contents = with_a_0x148_byte_optional_header(&contents);
+        let (directory, compiled) = databases("upack-0x148-two-sections", None, None);
+        let found = objects(&directory, &compiled.image, &contents, &[]);
+        assert_eq!(
+            unpacked_objects(&found).len(),
+            0,
+            "{requirement}: {case} with a 0x148-byte optional header, Upack unpacking on: {found:?}"
+        );
+        let (directory, compiled) = databases(
+            "upack-0x148-two-sections-off",
+            None,
+            Some(UPACK_UNPACKING_OFF),
+        );
+        let found = objects(&directory, &compiled.image, &contents, &[]);
+        assert_eq!(
+            detections(&the_unpacked_image(requirement, case, &found)),
+            [REPORTED_IN_THE_UNPACKED_IMAGE],
+            "{requirement}: {case} with a 0x148-byte optional header, Upack unpacking off"
+        );
+    }
+}
+
+fn rooms_with_the_sign_bit_are_not_tried(requirement: &str) {
+    let (directory, compiled) = databases("upack-room-sign-bit", None, None);
+    for (case, contents) in rooms_with_the_sign_bit() {
+        let found = objects(&directory, &compiled.image, &contents, &[]);
+        assert_eq!(
+            (found.len(), &found[0]["limits"], &found[0]["verdict"]),
+            (1, &json!([]), &json!("nothing_found")),
+            "{requirement}: {case} is not tried as any packer, as the reference scanner refuses its header: {found:?}"
         );
     }
 }
@@ -644,6 +834,6 @@ fn a_upack_packed_executable_past_a_limit_is_not_unpacked_and_names_the_limit() 
     assert_eq!(
         found[0]["limits"],
         json!(["scan-time"]),
-        "{REQUIREMENT}: decoding past the scan time"
+        "{REQUIREMENT}: decoding a long run of matches past the scan time, the bytes it writes counted"
     );
 }
