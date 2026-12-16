@@ -69,6 +69,7 @@ pub struct FourStreamBytes<'o> {
 
 enum Stage<'o> {
     Unchecked,
+    FailedToStart,
     Zeros,
     Converting(Box<Conversion<'o>>),
     Unsettled {
@@ -186,7 +187,7 @@ impl<'o> FourStreamBytes<'o> {
                 .checked_add(range.length)
                 .is_some_and(|end| end <= self.archive.length());
         if !range_held {
-            return Ok(self.unsettled(Converted::Failed, 0));
+            return Ok(self.failed_to_start());
         }
         let mut conversion = Box::new(Conversion {
             main: self.sub_stream_bytes(self.source.main, self.reading)?,
@@ -217,7 +218,7 @@ impl<'o> FourStreamBytes<'o> {
         });
         for _ in 0..RANGE_CODER_START_BYTES {
             let Some(byte) = conversion.range_coded.next_byte()? else {
-                return Ok(self.unsettled(Converted::Failed, 0));
+                return Ok(self.failed_to_start());
             };
             conversion.code = conversion.code << 8 | u32::from(byte);
         }
@@ -225,6 +226,11 @@ impl<'o> FourStreamBytes<'o> {
             return Ok(self.unsettled(Converted::Whole, 0));
         }
         Ok(Stage::Converting(conversion))
+    }
+
+    fn failed_to_start(&mut self) -> Stage<'o> {
+        self.ending = Ending::Failed;
+        Stage::FailedToStart
     }
 
     fn unsettled(&mut self, converted: Converted, failed_at: u64) -> Stage<'o> {
@@ -362,6 +368,7 @@ impl<'o> FourStreamBytes<'o> {
                 }
                 return Ok(());
             }
+            Stage::FailedToStart => Converted::Failed,
             Stage::Converting(conversion) => conversion.convert(piece, at, wanted)?,
         };
         if converted == Converted::Going {
@@ -380,11 +387,15 @@ impl<'o> FourStreamBytes<'o> {
         let settled = self.settled(converted, failed_at, at)?;
         let output_replaced = matches!(settled, Settled::SubStreamFailed(_));
         self.settled_into(settled);
-        if output_replaced {
+        if output_replaced || piece.is_empty() {
             piece.clear();
             return self.next_piece(piece, wanted);
         }
         Ok(())
+    }
+
+    fn nothing_left_to_settle(&self, converted: Converted) -> bool {
+        converted == Converted::Failed && self.produced >= self.source.length
     }
 
     fn streams_end_within_the_first_piece(&self) -> bool {
@@ -425,7 +436,7 @@ impl<'o> FourStreamBytes<'o> {
 
     fn finished(&self) -> bool {
         match self.stage {
-            Stage::Unchecked | Stage::Unsettled { .. } => false,
+            Stage::Unchecked | Stage::FailedToStart | Stage::Unsettled { .. } => false,
             Stage::Ended => true,
             Stage::Zeros | Stage::Converting(_) | Stage::AfterTheConversion(_) => {
                 self.produced >= self.source.length
@@ -444,7 +455,11 @@ impl Pull for FourStreamBytes<'_> {
             failed_at,
         } = self.stage
         {
-            self.settle(converted, failed_at)?;
+            if self.nothing_left_to_settle(converted) {
+                self.stage = Stage::Ended;
+            } else {
+                self.settle(converted, failed_at)?;
+            }
         }
         if self.finished() {
             return Ok(false);
@@ -900,6 +915,66 @@ mod tests {
         assert!(failed_at < 64 * 1024);
         assert_eq!(bytes.ending(), Ending::Failed);
         assert_eq!(decoded, expected);
+    }
+
+    #[test]
+    fn a_bcj2_folder_whose_first_piece_holds_all_it_produces_decodes_no_stream_after_it() {
+        const RANGE_CODER_START_BYTES: usize = 5;
+        const JUMPS_DECLARED_BEYOND_THEIR_TARGETS: usize = 8 << 20;
+        let contents = [0xe8, 0x10, 0, 0, 0].repeat(256);
+        let options = Bcj2Options {
+            uncompressed_size: None,
+            relative_limit: Bcj2Options::RELATIVE_LIMIT_MAX,
+        };
+        let mut writer = Bcj2Writer::new(std::array::from_fn(|_| Vec::new()), &options).unwrap();
+        writer.write_all(&contents).unwrap();
+        let [main, call_targets, jump_targets, mut range_coded] = writer.finish().unwrap();
+        range_coded.truncate(RANGE_CODER_START_BYTES);
+        let spent_with_jumps_of = |padding: usize| {
+            let mut jumps = jump_targets.clone();
+            jumps.resize(jumps.len() + padding, 0);
+            let range_at = main.len();
+            let calls_at = range_at + range_coded.len();
+            let jumps_at = calls_at + call_targets.len();
+            let source = FourStreamSource {
+                jumps: stored(jumps_at, &jumps),
+                calls: stored(calls_at, &call_targets),
+                main: stored(0, &main),
+                range: PackedStream {
+                    offset: u64::try_from(range_at).unwrap(),
+                    length: u64::try_from(range_coded.len()).unwrap(),
+                },
+                length: u64::try_from(contents.len()).unwrap(),
+            };
+            let archive = [
+                main.clone(),
+                range_coded.clone(),
+                call_targets.clone(),
+                jumps,
+            ]
+            .concat();
+            let work = WorkMeter::unlimited();
+            let object = Object::held(archive, work.clone());
+            let mut bytes = FourStreamBytes::new(
+                object,
+                source,
+                Reading::First,
+                DecoderMemory::of_its_own(LARGEST_HISTORY),
+            );
+            let mut decoded = Vec::new();
+            while bytes.pull(&mut decoded).unwrap() {}
+            assert_eq!(bytes.ending(), Ending::Failed);
+            assert_eq!(decoded.len(), contents.len());
+            work.spent()
+        };
+
+        let settled_at_once = spent_with_jumps_of(0);
+        let handed_on_whole = spent_with_jumps_of(JUMPS_DECLARED_BEYOND_THEIR_TARGETS);
+
+        assert!(
+            handed_on_whole <= settled_at_once * 2,
+            "{handed_on_whole} units against {settled_at_once} for the same output"
+        );
     }
 
     #[test]
