@@ -32,6 +32,7 @@ const FILE_TYPES: &str = "\
 0:0:1f8b:GZip:CL_TYPE_ANY:CL_TYPE_GZ
 0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP
 0:0:d0cf11e0a1b11ae1:OLE2:CL_TYPE_ANY:CL_TYPE_MSOLE2
+0:0:504152544954494f4e:PARTITION:CL_TYPE_ANY:CL_TYPE_PART_ANY
 ";
 const MEMBER: &str = "Test.Member.UNOFFICIAL";
 const INNER: &str = "Test.Inner.UNOFFICIAL";
@@ -129,7 +130,7 @@ fn debar_scan(directory: &Path, image: &Path, contents: &[u8], settings: &[&str]
             .as_array()
             .unwrap()
             .iter()
-            .map(|entry| entry[key].as_str().unwrap().to_owned())
+            .filter_map(|entry| entry[key].as_str().map(str::to_owned))
             .collect()
     };
     Scanned {
@@ -508,8 +509,15 @@ fn unproved_rar_content_is_scanned_only_for_a_comparison_report_that_asks() {
     )
     .marked_as_a_volume()
     .bytes();
+    let mut ending_a_partition = b"PARTITION".to_vec();
+    ending_a_partition.extend((0u8..=255).cycle().take(600));
+    ending_a_partition.extend(rar_archive(
+        Format::Rar5,
+        &[Entry::file("inside.txt", &member)],
+    ));
     for (case, contents, named) in [
         ("followed", followed, "not-built"),
+        ("ending-a-partition", ending_a_partition, "not-built"),
         (
             "after-a-refused-split-file",
             after_a_refused_split_file,
