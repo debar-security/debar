@@ -12,13 +12,13 @@ use std::rc::Rc;
 use debar_matching::{ByteWork, WorkMeter};
 use debar_platform::input::InputError;
 
+use crate::decoder_history::{DecoderMemory, HistoryCharged};
 use crate::pdf::filters::pending_input::PendingInput;
 use crate::pdf::objects::Filter;
 use crate::pulled::{Pull, Reading};
 
 pub const DECODED_IN_STEPS_OF: u64 = 256 * 1024;
 const MOST_OUTPUT_PER_STEP: usize = 64 * 1024;
-const MOST_RETRY_INPUT_HELD: usize = 64 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StageOutcome {
@@ -110,11 +110,18 @@ struct Chain<'a> {
     places: Vec<PlaceInTheChain>,
     limit: Option<u64>,
     work: WorkMeter,
+    retry_memory: Option<DecoderMemory>,
+}
+
+pub struct Resume<'r> {
+    pub retry_points: &'r [Option<u64>],
+    pub retry_memory: Option<DecoderMemory>,
 }
 
 struct RetryInput {
     from: u64,
     bytes: Vec<u8>,
+    charged: HistoryCharged,
 }
 
 struct PlaceInTheChain {
@@ -124,6 +131,33 @@ struct PlaceInTheChain {
 }
 
 impl<'a> Chain<'a> {
+    fn room_made_for(&self, retry: &mut RetryInput, more: usize) -> bool {
+        let Some(memory) = self.retry_memory.as_ref() else {
+            return false;
+        };
+        let needed = retry.bytes.len().saturating_add(more);
+        let capacity = retry.bytes.capacity();
+        if needed <= capacity {
+            return true;
+        }
+        let room = usize::try_from(memory.room_left()).unwrap_or(usize::MAX);
+        let grown = capacity
+            .saturating_mul(2)
+            .max(needed)
+            .min(capacity.saturating_add(room));
+        if grown < needed {
+            return false;
+        }
+        let charged = u64::try_from(grown.saturating_sub(capacity)).unwrap_or(u64::MAX);
+        if memory.charged_more(&mut retry.charged, charged).is_err() {
+            return false;
+        }
+        retry
+            .bytes
+            .reserve_exact(grown.saturating_sub(retry.bytes.len()));
+        true
+    }
+
     fn stages(self: &Rc<Self>, through: usize, reading: Reading) -> Box<dyn Pull + 'a> {
         let mut output = (self.source)(reading);
         for (position, place) in self.places.iter().enumerate().take(through) {
@@ -133,10 +167,15 @@ impl<'a> Chain<'a> {
                 decoder.begin_again_at(offset);
             }
             let begins_at = begins_again_at.unwrap_or(0);
-            let retry_input = decoder.may_read_again().then_some(RetryInput {
-                from: begins_at,
-                bytes: Vec::new(),
-            });
+            let retry_input = self
+                .retry_memory
+                .as_ref()
+                .filter(|_| decoder.may_read_again())
+                .map(|memory| RetryInput {
+                    from: begins_at,
+                    bytes: Vec::new(),
+                    charged: memory.nothing_charged(),
+                });
             output = Box::new(FilterStage {
                 chain: Rc::clone(self),
                 position,
@@ -224,12 +263,9 @@ impl FilterStage<'_> {
             return;
         };
         let read = self.pending.unread().get(..consumed).unwrap_or_default();
-        if retry.bytes.len().saturating_add(read.len()) > MOST_RETRY_INPUT_HELD {
+        if !self.chain.room_made_for(retry, read.len()) {
             self.let_go_of_the_retry_input();
             return;
-        }
-        if retry.bytes.capacity() == 0 && !read.is_empty() {
-            retry.bytes.reserve_exact(MOST_RETRY_INPUT_HELD);
         }
         retry.bytes.extend_from_slice(read);
     }
@@ -249,6 +285,9 @@ impl FilterStage<'_> {
         let Some(skipped) = skipped else {
             return false;
         };
+        if !self.chain.room_made_for(&mut retry, self.pending.len()) {
+            return false;
+        }
         retry.bytes.extend_from_slice(self.pending.unread());
         self.pending = PendingInput::resuming_within(retry.bytes, skipped);
         self.input_at = offset;
@@ -359,13 +398,19 @@ pub fn pipeline<'a>(
     limit: Option<u64>,
     reading: Reading,
     work: &WorkMeter,
-    retry_points: &[Option<u64>],
+    resume: Resume<'_>,
 ) -> Pipeline<'a> {
     let chain = Rc::new(Chain {
         source,
         places: filters
             .iter()
-            .zip(retry_points.iter().copied().chain(std::iter::repeat(None)))
+            .zip(
+                resume
+                    .retry_points
+                    .iter()
+                    .copied()
+                    .chain(std::iter::repeat(None)),
+            )
             .map(|(filter, retry_point)| PlaceInTheChain {
                 filter: *filter,
                 report: Rc::new(Cell::new(StageReport::UNFINISHED)),
@@ -374,6 +419,7 @@ pub fn pipeline<'a>(
             .collect(),
         limit,
         work: work.clone(),
+        retry_memory: resume.retry_memory,
     });
     let reports = chain
         .places
@@ -439,7 +485,19 @@ mod tests {
     use std::cell::Cell;
     use std::rc::Rc;
 
-    use super::{MOST_RETRY_INPUT_HELD, Pipeline, SourceFactory, StageOutcome, StageReport};
+    use super::{Pipeline, Resume, SourceFactory, StageOutcome, StageReport};
+    use crate::decoder_history::DecoderMemory;
+
+    const MOST_RETRY_INPUT_HELD: usize = 64 * 1024;
+
+    fn holding_retry_input(retry_points: &[Option<u64>]) -> Resume<'_> {
+        Resume {
+            retry_points,
+            retry_memory: Some(DecoderMemory::of_its_own(
+                u64::try_from(MOST_RETRY_INPUT_HELD).unwrap(),
+            )),
+        }
+    }
     use crate::object::Object;
     use crate::pdf::objects::Filter;
     use crate::pulled::{Reading, WindowSource};
@@ -473,7 +531,14 @@ mod tests {
         reading: Reading,
         work: &WorkMeter,
     ) -> Pipeline<'a> {
-        super::pipeline(source, filters, limit, reading, work, &[])
+        super::pipeline(
+            source,
+            filters,
+            limit,
+            reading,
+            work,
+            holding_retry_input(&[]),
+        )
     }
 
     fn held(stream: Vec<u8>) -> SourceFactory<'static> {
@@ -650,7 +715,7 @@ mod tests {
             None,
             Reading::First,
             &WorkMeter::unlimited(),
-            &[],
+            holding_retry_input(&[]),
         );
 
         let output = decoded_to_the_end(&mut decoding);
@@ -670,7 +735,7 @@ mod tests {
             None,
             Reading::First,
             &WorkMeter::unlimited(),
-            &[],
+            holding_retry_input(&[]),
         );
 
         let output = decoded_to_the_end(&mut decoding);
@@ -700,7 +765,7 @@ mod tests {
             None,
             Reading::Again,
             &WorkMeter::unlimited(),
-            &retry_points,
+            holding_retry_input(&retry_points),
         );
         let output = decoded_to_the_end(&mut resumed);
 
@@ -719,7 +784,7 @@ mod tests {
             None,
             Reading::First,
             &work,
-            &[],
+            holding_retry_input(&[]),
         );
         assert!(decoded_to_the_end(&mut decoding) == layers[0]);
         work.spent()

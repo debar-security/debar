@@ -23,6 +23,7 @@ static ALLOCATOR: Cap<System> = Cap::new(System, usize::MAX);
 const KIBIBYTE: usize = 1024;
 const MEBIBYTE: usize = 1024 * KIBIBYTE;
 const WORKING_STATE_BYTES: usize = 256 * KIBIBYTE;
+const DECODER_MEMORY: u64 = 4 * 1024 * 1024;
 static MEASURING_THE_ALLOCATOR: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 type Outcome = Result<(), Box<dyn std::error::Error>>;
@@ -222,7 +223,7 @@ fn context_within(
             largest_text_normalised: None,
             largest_vba_module: None,
             deepest_rtf_object_data: DEFAULT_DEEPEST_RTF_OBJECT_DATA,
-            largest_decoder_history: 0,
+            largest_decoder_history: DECODER_MEMORY,
             found_inside_another: false,
             facts_wanted: false,
             records_wanted: false,

@@ -192,6 +192,12 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 - Inside content whose decoding already holds part of this setting, such as an MSZIP CAB folder's history, a PPMd or BCJ2 folder is decoded within what remains.
 - A BCJ2 folder whose conversion fails and whose main stream then refers back further than this is decoded only up to that reference, and its first file is not scanned; `damaged-structure` and `decoder` are both named among the limits reached.
 
+## memory.decoder Bounds The Input A Retried PDF Filter Holds To Read Again
+
+- A PDF stream filter whose first attempt fails holds the input that attempt read, to read it again from its second line, within what remains of this beside the decoder memory already held.
+- Input that does not fit is let go and the filters before it are decoded again from the stream's start, that work charged to `limits.scan-time`; nothing is left out and no limit is named.
+- At any value of this, a retried filter costs the same work at every value of `memory.produced-bytes`.
+
 ## limits.solid-blocks-kept Bounds The Decoded Solid Blocks A Scan Keeps Together
 
 - A 7z folder is decoded to its end, and kept in the content the scan keeps to the end of the last of its files that can be scanned.
