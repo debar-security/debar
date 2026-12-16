@@ -8,8 +8,8 @@ use std::rc::Rc;
 use cap::Cap;
 use debar_formats::{
     AuxiliaryContentKept, ByteStore, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA,
-    DecoderHistoryHeld, FormatModule, Limit, ModuleContext, ModuleError, ModuleOutput, Object,
-    PDF_DOCUMENTS, PartBytes, ProducedBytesHeld, Production, Reached, Room, StoreError, StoreFault,
+    DecoderHistoryHeld, FormatModule, ModuleContext, ModuleError, ModuleOutput, Object,
+    PDF_DOCUMENTS, PartBytes, ProducedBytesHeld, Production, Room, StoreError, StoreFault,
 };
 use debar_image::ObjectKind;
 use debar_matching::WorkMeter;
@@ -851,27 +851,44 @@ fn pdf_of_an_ascii85_object_stream_of_a_script_and_zeros(
     script_bytes: usize,
     zero_bytes: usize,
 ) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
-    let mut script_member = b"<< /S /JavaScript /JS (".to_vec();
-    script_member.extend_from_slice(&script(0, script_bytes));
-    script_member.extend_from_slice(b") >>\n");
-    let header = format!("1000 0 1001 {} ", script_member.len());
-    let mut decoded = header.clone().into_bytes();
-    decoded.extend_from_slice(&script_member);
-    decoded.extend_from_slice(b"<< /Zeros (");
-    let padding = (4usize.saturating_sub(decoded.len() % 4)) % 4;
-    decoded.resize(decoded.len().saturating_add(padding), b' ');
-    decoded.resize(decoded.len().saturating_add(zero_bytes), 0);
-    decoded.extend_from_slice(b") >>\n");
-    let data = ascii85(&decoded);
+    pdf_of_ascii85_object_streams_of_a_script_and_zeros(1, script_bytes, zero_bytes)
+}
+
+fn pdf_of_ascii85_object_streams_of_a_script_and_zeros(
+    streams: usize,
+    script_bytes: usize,
+    zero_bytes: usize,
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     let mut document = b"%PDF-1.5\n".to_vec();
-    write!(
-        &mut WriteBytes(&mut document),
-        "1 0 obj\n<< /Type/ObjStm /N 2 /First {} /Filter /ASCII85Decode /Length {}>>\nstream\n",
-        header.len(),
-        data.len()
-    )?;
-    document.extend_from_slice(&data);
-    document.extend_from_slice(b"\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n");
+    for stream in 0..streams {
+        let mut script_member = b"<< /S /JavaScript /JS (".to_vec();
+        script_member.extend_from_slice(&script(stream, script_bytes));
+        script_member.extend_from_slice(b") >>\n");
+        let script_object = stream.saturating_mul(2).saturating_add(1000);
+        let header = format!(
+            "{script_object} 0 {} {} ",
+            script_object.saturating_add(1),
+            script_member.len()
+        );
+        let mut decoded = header.clone().into_bytes();
+        decoded.extend_from_slice(&script_member);
+        decoded.extend_from_slice(b"<< /Zeros (");
+        let padding = (4usize.saturating_sub(decoded.len() % 4)) % 4;
+        decoded.resize(decoded.len().saturating_add(padding), b' ');
+        decoded.resize(decoded.len().saturating_add(zero_bytes), 0);
+        decoded.extend_from_slice(b") >>\n");
+        let data = ascii85(&decoded);
+        write!(
+            &mut WriteBytes(&mut document),
+            "{} 0 obj\n<< /Type/ObjStm /N 2 /First {} /Filter /ASCII85Decode /Length {}>>\nstream\n",
+            stream.saturating_add(1),
+            header.len(),
+            data.len()
+        )?;
+        document.extend_from_slice(&data);
+        document.extend_from_slice(b"\nendstream\nendobj\n");
+    }
+    document.extend_from_slice(b"trailer\n<< /Root 1 0 R >>\n%%EOF\n");
     Ok(document)
 }
 
@@ -905,43 +922,32 @@ fn the_objects_of_an_object_stream_larger_than_the_scan_room_left_are_still_foun
 }
 
 #[test]
-fn object_streams_kept_at_once_stay_within_the_auxiliary_content_budget_and_name_scan_size_past_it()
--> Outcome {
-    let layout = ObjectStreams {
-        streams: 8,
-        scripts_in_each: 1,
-        script_bytes: 256 * KIBIBYTE,
-        flate_filters: 1,
-    };
-    let document = pdf_of(&layout)?;
-    let budget = 3 * 256 * KIBIBYTE;
+fn object_streams_past_the_auxiliary_content_budget_are_decoded_again_and_lose_no_object() -> Outcome
+{
+    const STREAMS: usize = 8;
+    const SCRIPT_BYTES: usize = 4 * KIBIBYTE;
+    const ZERO_BYTES: usize = MEBIBYTE;
+    let document =
+        pdf_of_ascii85_object_streams_of_a_script_and_zeros(STREAMS, SCRIPT_BYTES, ZERO_BYTES)?;
+    let budget = 3 * MEBIBYTE + 3 * 64 * KIBIBYTE;
     let auxiliary_content = AuxiliaryContentKept::within(Some(u64::try_from(budget)?));
     let held = ProducedBytesHeld::default();
-    let every_part_refused = |held| {
-        context_within(
-            Room {
-                scan_time_spent: false,
-                largest_file: None,
-                scan_bytes_left: None,
-                files_left: Some(0),
-            },
-            u64::MAX,
-            held,
-            WorkMeter::unlimited(),
-        )
-        .keeping_auxiliary_content_within(&auxiliary_content)
+    let scan_room_left = u64::try_from(64 * KIBIBYTE)?;
+    let streams_never_scanned = |held| {
+        context_with_scan_bytes_left(Some(scan_room_left), u64::MAX, held)
+            .keeping_auxiliary_content_within(&auxiliary_content)
     };
     let object = Object::held(document, WorkMeter::unlimited());
     MOST_LENGTH_KEPT_BY_THE_STORE.store(0, std::sync::atomic::Ordering::Relaxed);
-    let mut opening = every_part_refused(&held);
-    let mut parts = PDF_DOCUMENTS.open(object, &mut opening)?;
-    let mut reached = opening.into_refusals();
-    loop {
-        let mut context = every_part_refused(&held);
-        let output = parts.next(&mut context)?;
-        reached.extend(context.into_refusals());
-        if output.is_none() {
-            break;
+    let mut parts = PDF_DOCUMENTS.open(object, &mut streams_never_scanned(&held))?;
+    let mut scripts = Vec::new();
+    while let Some(output) = parts.next(&mut streams_never_scanned(&held))? {
+        if let ModuleOutput::Part(part) = output
+            && let PartBytes::Kept(bytes) = part.bytes
+        {
+            let mut all = vec![0u8; usize::try_from(bytes.length())?];
+            bytes.read_at(0, &mut all)?;
+            scripts.extend(script_number(&all));
         }
     }
 
@@ -950,9 +956,10 @@ fn object_streams_kept_at_once_stay_within_the_auxiliary_content_budget_and_name
         most_kept <= budget,
         "{most_kept} bytes of object streams kept at once, past a budget of {budget}"
     );
-    assert!(
-        reached.contains(&Reached::Alerting(Limit::LargestScan)),
-        "{reached:?}"
+    assert_eq!(
+        scripts,
+        (0..STREAMS).collect::<Vec<_>>(),
+        "every object stream's script is handed on"
     );
     Ok(())
 }

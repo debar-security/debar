@@ -12,6 +12,10 @@ use crate::pdf::object_dictionary::read_object;
 use crate::pdf::objects::{Home, ObjectTable, object_id};
 use crate::pdf::searchable::Searchable;
 use crate::pdf::stream_length::LengthValueWalk;
+mod decoded_again;
+
+pub use decoded_again::DecodedAgain;
+
 use crate::pdf::tokens::{
     dictionary_int, dictionary_value, is_digit, read_count, structure_space_forward,
 };
@@ -57,8 +61,9 @@ fn widened(value: i32) -> u64 {
 }
 
 #[derive(Default)]
-pub struct ObjectStreams {
-    streams: Vec<StreamText>,
+pub struct ObjectStreams<'o> {
+    streams: Vec<StreamText<'o>>,
+    reading_again: Option<usize>,
 }
 
 pub struct KeptObjectStream {
@@ -79,17 +84,19 @@ impl KeptObjectStream {
     }
 }
 
-enum StreamText {
+enum StreamText<'o> {
     InTheDocument { offset: u64, length: u64 },
     Kept(KeptObjectStream),
+    DecodedAgain(Rc<DecodedAgain<'o>>),
 }
 
-pub enum MemberText {
+pub enum MemberText<'o> {
     InTheDocument { offset: u64, length: u64 },
     Kept(Rc<dyn ObjectBytes>),
+    DecodedAgain(Object<'o>),
 }
 
-impl ObjectStreams {
+impl<'o> ObjectStreams<'o> {
     pub fn add_in_the_document(
         &mut self,
         document: &Object<'_>,
@@ -122,17 +129,48 @@ impl ObjectStreams {
         Ok(())
     }
 
-    pub fn text_of(&self, stream: usize, start: u64, size: u64) -> Option<MemberText> {
-        let stream = self.streams.get(stream)?;
-        let whole = match stream {
+    pub fn add_decoded_again(
+        &mut self,
+        decoded: DecodedAgain<'o>,
+        layout: ObjectStreamLayout,
+        found: &mut FoundObjects<'_>,
+    ) -> Result<(), InputError> {
+        let decoded = Rc::new(decoded);
+        let read_again: Rc<dyn ObjectBytes + 'o> = Rc::<DecodedAgain<'o>>::clone(&decoded);
+        let text = DocumentBytes::new(Object::kept(read_again, found.work.clone()));
+        objects_found_in(&text, layout, self.streams.len(), found);
+        decoded.release_reading();
+        text.take_failure()?;
+        self.streams.push(StreamText::DecodedAgain(decoded));
+        Ok(())
+    }
+
+    pub fn text_of(
+        &mut self,
+        stream: usize,
+        start: u64,
+        size: u64,
+        work: WorkMeter,
+    ) -> Option<MemberText<'o>> {
+        if self.reading_again != Some(stream)
+            && let Some(StreamText::DecodedAgain(released)) = self
+                .reading_again
+                .take()
+                .and_then(|previous| self.streams.get(previous))
+        {
+            released.release_reading();
+        }
+        let text = self.streams.get(stream)?;
+        let whole = match text {
             StreamText::InTheDocument { length, .. } => *length,
             StreamText::Kept(kept) => kept.unit.length(),
+            StreamText::DecodedAgain(decoded) => decoded.length(),
         };
         let length = start.saturating_add(size).min(whole).saturating_sub(start);
         if length == 0 {
             return None;
         }
-        match stream {
+        match text {
             StreamText::InTheDocument { offset, .. } => Some(MemberText::InTheDocument {
                 offset: offset.checked_add(start)?,
                 length,
@@ -140,6 +178,13 @@ impl ObjectStreams {
             StreamText::Kept(kept) => Some(MemberText::Kept(Rc::new(KeptWindow::of(
                 &kept.unit, start, length,
             )?))),
+            StreamText::DecodedAgain(decoded) => {
+                self.reading_again = Some(stream);
+                let read_again: Rc<dyn ObjectBytes + 'o> = Rc::<DecodedAgain<'o>>::clone(decoded);
+                Object::kept(read_again, work)
+                    .window(start, length)
+                    .map(MemberText::DecodedAgain)
+            }
         }
     }
 }
@@ -298,7 +343,7 @@ mod tests {
         layout: ObjectStreamLayout,
         table: &mut ObjectTable,
         work: &WorkMeter,
-    ) -> (ObjectStreams, Result<(), InputError>) {
+    ) -> (ObjectStreams<'static>, Result<(), InputError>) {
         let mut streams = ObjectStreams::default();
         let found = streams.add_kept(
             KeptObjectStream::new(kept(stream), AuxiliaryContentKept::default().keep()),
@@ -318,7 +363,7 @@ mod tests {
         layout: ObjectStreamLayout,
         table: &mut ObjectTable,
         work: &WorkMeter,
-    ) -> ObjectStreams {
+    ) -> ObjectStreams<'static> {
         let mut streams = ObjectStreams::default();
         let length = Searchable::length(document).saturating_sub(offset);
         streams
@@ -434,10 +479,15 @@ mod tests {
         let bodies = vec![b"<< /First 1 >>".to_vec(), b"<< /Second 2 >>".to_vec()];
         let (stream, layout) = object_stream(&bodies);
         let mut table = ObjectTable::default();
-        let (streams, _) = found_in_kept(stream, layout, &mut table, &WorkMeter::unlimited());
+        let (mut streams, _) = found_in_kept(stream, layout, &mut table, &WorkMeter::unlimited());
         let last = table.get(1).unwrap();
 
-        let past_the_end = streams.text_of(0, last.start, last.size.saturating_add(1000));
+        let past_the_end = streams.text_of(
+            0,
+            last.start,
+            last.size.saturating_add(1000),
+            WorkMeter::unlimited(),
+        );
 
         let Some(MemberText::Kept(member)) = past_the_end else {
             panic!("the member is a window of the kept stream");
@@ -453,7 +503,7 @@ mod tests {
         let offset = u64::try_from(document.len()).unwrap();
         document.extend_from_slice(&stream);
         let mut table = ObjectTable::default();
-        let streams = found_in_the_document(
+        let mut streams = found_in_the_document(
             &document,
             offset,
             layout,
@@ -462,7 +512,7 @@ mod tests {
         );
         let last = table.get(1).unwrap();
 
-        let member = streams.text_of(0, last.start, last.size);
+        let member = streams.text_of(0, last.start, last.size, WorkMeter::unlimited());
 
         let Some(MemberText::InTheDocument { offset: at, length }) = member else {
             panic!("the member is a span of the document");
@@ -479,15 +529,19 @@ mod tests {
     fn a_member_of_no_stream_found_or_of_no_bytes_has_no_text() {
         let (stream, layout) = object_stream(&[b"<< /Only 1 >>".to_vec()]);
         let length = u64::try_from(stream.len()).unwrap();
-        let (streams, _) = found_in_kept(
+        let (mut streams, _) = found_in_kept(
             stream,
             layout,
             &mut ObjectTable::default(),
             &WorkMeter::unlimited(),
         );
 
-        assert!(streams.text_of(1, 0, 1).is_none());
-        assert!(streams.text_of(0, length, 1).is_none());
+        assert!(streams.text_of(1, 0, 1, WorkMeter::unlimited()).is_none());
+        assert!(
+            streams
+                .text_of(0, length, 1, WorkMeter::unlimited())
+                .is_none()
+        );
     }
 
     struct RefusingText<'b> {

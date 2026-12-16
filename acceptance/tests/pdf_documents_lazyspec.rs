@@ -263,7 +263,6 @@ fn a_pdfs_scripts_are_scanned_as_objects_of_their_own() {
 fn objects_inside_a_pdf_object_stream_are_scanned_like_any_other_object() {
     const REQUIREMENT: &str =
         "Objects Inside A PDF Object Stream Are Scanned Like Any Other Object";
-    const SCAN_SIZE: usize = 600 * 1024;
     let (directory, compiled) = databases("pdf-object-streams");
     let held = b"7 0 << /S /JavaScript /JS (var body = 'PDFSCRIPTBODY';) >>";
     let retried = b"8 0 << /S /JavaScript /JS (var retried = 'PDFSCRIPTBODY';) >>";
@@ -303,7 +302,16 @@ fn objects_inside_a_pdf_object_stream_are_scanned_like_any_other_object() {
     for object in detected {
         assert_eq!(object["depth"], 1, "{REQUIREMENT}");
     }
+    object_streams_under_a_lowered_scan_size(&directory, &compiled.image, held, REQUIREMENT);
+}
 
+fn object_streams_under_a_lowered_scan_size(
+    directory: &Path,
+    image: &Path,
+    held: &[u8],
+    requirement: &str,
+) {
+    const SCAN_SIZE: usize = 600 * 1024;
     let object_stream_of = |decoded_length: usize| {
         let mut decoded = held.to_vec();
         decoded.resize(decoded.len().next_multiple_of(4), b' ');
@@ -320,32 +328,63 @@ fn objects_inside_a_pdf_object_stream_are_scanned_like_any_other_object() {
         &object_stream_of(300 * 1024),
     ]);
     let found = objects(
-        &directory,
-        &compiled.image,
+        directory,
+        image,
         &past_the_room_left,
         &["--max-scan-size", &SCAN_SIZE.to_string()],
     );
     assert!(
         holding(&found, b"var body = 'PDFSCRIPTBODY';").is_some(),
-        "{REQUIREMENT}: the objects of a stream past the scan-size room left are found: {found:?}"
+        "{requirement}: the objects of a stream past the scan-size room left are found: {found:?}"
     );
-    assert_eq!(found[0]["verdict"], "strong_indicator", "{REQUIREMENT}");
+    assert_eq!(found[0]["verdict"], "strong_indicator", "{requirement}");
 
-    let past_the_limit = pdf(&[b"<< /Type /Catalog >>", &object_stream_of(700 * 1024)]);
+    let flate_object_stream_of = |decoded_length: usize| {
+        let mut decoded = held.to_vec();
+        decoded.resize(decoded_length, b' ');
+        stream(
+            "/Type/ObjStm /N 1 /First 4 /Filter /FlateDecode",
+            &zlib(&decoded),
+        )
+    };
+    let flate_past_the_room_left = pdf(&[
+        b"<< /Type /Catalog >>",
+        &unscanned_note,
+        &flate_object_stream_of(300 * 1024),
+    ]);
     let found = objects(
-        &directory,
-        &compiled.image,
-        &past_the_limit,
+        directory,
+        image,
+        &flate_past_the_room_left,
         &["--max-scan-size", &SCAN_SIZE.to_string()],
     );
     assert!(
         holding(&found, b"var body = 'PDFSCRIPTBODY';").is_none(),
-        "{REQUIREMENT}: an object stream past the scan-size limit is not kept: {found:?}"
+        "{requirement}: a Flate object stream past 256 KiB and the room left is not decoded: {found:?}"
     );
-    let named = found[0]["limits"]
-        .as_array()
-        .is_some_and(|limits| limits.iter().any(|limit| limit == "scan-size"));
-    assert!(named, "{REQUIREMENT}: names scan-size: {found:?}");
+
+    let mut never_scanned = b"9 0 << /Note (".to_vec();
+    never_scanned.resize(570 * 1024, 0);
+    let never_scanned_but_kept = stream(
+        "/Type/ObjStm /N 1 /First 4 /Filter /ASCII85Decode",
+        &ascii85(&never_scanned),
+    );
+    let past_the_room_kept_for_object_streams = pdf(&[
+        b"<< /Type /Catalog >>",
+        &never_scanned_but_kept,
+        &flate_object_stream_of(100 * 1024),
+    ]);
+    let found = objects(
+        directory,
+        image,
+        &past_the_room_kept_for_object_streams,
+        &["--max-scan-size", &SCAN_SIZE.to_string()],
+    );
+    assert!(
+        holding(&found, b"var body = 'PDFSCRIPTBODY';").is_some(),
+        "{requirement}: an object stream past the room the scan keeps object streams in loses no object: {found:?}"
+    );
+    assert_eq!(found[0]["verdict"], "strong_indicator", "{requirement}");
 }
 
 #[test]
