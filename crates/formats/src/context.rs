@@ -7,7 +7,7 @@ use debar_platform::input::ObjectBytes;
 
 use crate::byte_store::{ByteStore, Production, StoreError};
 use crate::decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
-use crate::decoder_history::{DecoderHistory, DecoderHistoryHeld, DecoderMemory};
+use crate::decoder_history::{DecoderHistory, DecoderHistoryHeld, DecoderMemory, HistoryCharged};
 use crate::held_bytes::{
     ChargedRoom, HeldBytes, HeldPieces, Pieces, ProducedBytesHeld, SignatureTrustMemory,
 };
@@ -542,6 +542,10 @@ impl<'s> ModuleContext<'s> {
 
     pub(crate) fn history(&self, length: usize) -> Result<DecoderHistory, Limit> {
         self.decoder_memory().history(length)
+    }
+
+    pub(crate) fn decoder_memory_charged(&self, bytes: u64) -> Result<HistoryCharged, Limit> {
+        self.decoder_memory().charged(bytes)
     }
 
     pub(crate) fn decoder_memory(&self) -> DecoderMemory {

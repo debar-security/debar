@@ -238,6 +238,10 @@ fn three_sections(stream: &[u8], literal_bits: u8, shape: u8, count: u8) -> Vec<
     );
     file.truncate(FIRST_SECTION_BYTES);
     file.extend_from_slice(stream);
+    file.resize(
+        FIRST_SECTION_BYTES.saturating_add(usize::try_from(raw).unwrap_or(0)),
+        0,
+    );
     file
 }
 

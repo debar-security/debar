@@ -13,6 +13,7 @@ use std::process::Command;
 
 use serde_json::{Value, json};
 
+use acceptance::cabinet::{Compression, File, Folder, cabinet};
 use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, native_verdict,
     release_binaries, run, scratch_directory, write_file,
@@ -22,13 +23,16 @@ use upack_packed::{
     two_sections_11,
 };
 
-const FILE_TYPES: &str = "0:0:4d5a:DOS executable:CL_TYPE_ANY:CL_TYPE_MSEXE\n";
+const FILE_TYPES: &str = "0:0:4d5a:DOS executable:CL_TYPE_ANY:CL_TYPE_MSEXE\n\
+0:0:4d53434600000000:MS CAB:CL_TYPE_ANY:CL_TYPE_MSCAB\n";
+const MSZIP_HISTORY_BYTES: u64 = 32 * 1024;
 const UNPACKED_MARKER: &[u8] = b"DEBARUPACKMARKER";
 const IN_THE_UNPACKED_IMAGE: &str = "Test.InTheUnpackedImage";
 const WHOLE_UNPACKED_IMAGE: &str = "Test.WholeUnpackedImage";
 const REPORTED_IN_THE_UNPACKED_IMAGE: &str = "Test.InTheUnpackedImage.UNOFFICIAL";
 const REPORTED_WHOLE_UNPACKED_IMAGE: &str = "Test.WholeUnpackedImage.UNOFFICIAL";
 const UPACK_UNPACKING_OFF: &[u8] = b"PE:0xFBF7F\n";
+const UPACK_UPX_FSG_AND_MEW_UNPACKING_OFF: &[u8] = b"PE:0xF9F1F\n";
 const UNPACKED_LENGTH: usize = 1024;
 
 const LITERALS_ONLY_SHA256: &str =
@@ -439,6 +443,30 @@ fn a_upack_packed_executable_that_does_not_unpack_is_scanned_as_its_packed_bytes
             "{REQUIREMENT}: {case}"
         );
     }
+
+    let (directory, compiled) = databases(
+        "upack-and-empty-section-unpackers-off",
+        None,
+        Some(UPACK_UPX_FSG_AND_MEW_UNPACKING_OFF),
+    );
+    for (case, contents) in two_section_forms() {
+        let found = objects(&directory, &compiled.image, &contents, &[]);
+        assert_eq!(
+            unpacked_objects(&found).len(),
+            0,
+            "{REQUIREMENT}: {case}, with UPX, FSG and MEW unpacking off too: {found:?}"
+        );
+    }
+}
+
+fn two_section_forms() -> [(&'static str, Vec<u8>); 2] {
+    [
+        ("two sections, 0.39", two_sections(|_| ())),
+        (
+            "two sections, 1.1 and 1.2",
+            two_sections_11(&marked_text(), 3),
+        ),
+    ]
 }
 
 const LONG_RUN: usize = 0x1e0_0000;
@@ -449,7 +477,15 @@ fn long_second_section() -> Vec<u8> {
     packed.bytes(calls)
 }
 
-fn rooms_and_bytes(file: &[u8]) -> Vec<(u64, u64)> {
+#[derive(Clone, Copy)]
+struct SectionEntry {
+    address: u64,
+    room: u64,
+    raw_start: u64,
+    raw_length: u64,
+}
+
+fn section_table(file: &[u8]) -> Vec<SectionEntry> {
     let half = |at: usize| u64::from(u16::from_le_bytes([file[at], file[at + 1]]));
     let word = |at: usize| u64::from(u32::from_le_bytes(file[at..at + 4].try_into().unwrap()));
     let new_header = usize::try_from(word(0x3c)).unwrap();
@@ -458,9 +494,45 @@ fn rooms_and_bytes(file: &[u8]) -> Vec<(u64, u64)> {
     (0..count)
         .map(|index| {
             let entry = table + 40 * index;
-            (word(entry + 8).next_multiple_of(0x1000), word(entry + 16))
+            SectionEntry {
+                address: word(entry + 12),
+                room: word(entry + 8).next_multiple_of(0x1000),
+                raw_start: word(entry + 20),
+                raw_length: word(entry + 16),
+            }
         })
         .collect()
+}
+
+fn three_sections_held(file: &[u8]) -> u64 {
+    let sections = section_table(file);
+    let room: u64 = sections.iter().map(|section| section.room).sum();
+    let file_prefix = sections[0].raw_start + sections[0].raw_length;
+    room + file_prefix.max(sections[1].raw_length)
+}
+
+fn two_sections_held(file: &[u8]) -> u64 {
+    let sections = section_table(file);
+    let (first, second) = (sections[0], sections[1]);
+    second.address + first.room + second.room + second.raw_start.max(second.raw_length)
+}
+
+fn fits_exactly(requirement: &str, case: &str, image: &Path, input: &Path, held: u64) {
+    let short = decoder_held_to(image, input, held - 1);
+    assert_eq!(
+        (&short["limits"], &short["verdict"]),
+        (
+            &json!(["LargestDecoderHistory"]),
+            &json!("NotWhollyScanned")
+        ),
+        "{requirement}: {case}: one byte short of what unpacking holds"
+    );
+    let exact = decoder_held_to(image, input, held);
+    assert_eq!(
+        (&exact["limits"], &exact["verdict"]),
+        (&json!([]), &json!("StrongIndicator")),
+        "{requirement}: {case}: exactly what unpacking holds, the unpacked image scanned"
+    );
 }
 
 fn decoder_held_to(image: &Path, input: &Path, bytes: u64) -> Value {
@@ -516,22 +588,35 @@ fn a_upack_packed_executable_past_a_limit_is_not_unpacked_and_names_the_limit() 
     let input = directory.join("input");
     let second_held_too = long_second_section();
     write_file(&input, &second_held_too).unwrap();
-    let sections = rooms_and_bytes(&second_held_too);
-    let room: u64 = sections.iter().map(|(room, _)| room).sum();
-    let (first_bytes, second_bytes) = (sections[0].1, sections[1].1);
+    let sections = section_table(&second_held_too);
     assert!(
-        second_bytes > first_bytes,
+        sections[1].raw_length > sections[0].raw_start + sections[0].raw_length,
         "{REQUIREMENT}: the second section's bytes are the larger"
     );
-    assert_eq!(
-        decoder_held_to(&compiled.image, &input, room + second_bytes - 1)["limits"],
-        json!(["LargestDecoderHistory"]),
-        "{REQUIREMENT}: the working image fits, but not with the second section's bytes beside it"
+    let held = three_sections_held(&second_held_too);
+    fits_exactly(REQUIREMENT, "three sections", &compiled.image, &input, held);
+    let in_a_cabinet = cabinet(&[Folder::of(
+        Compression::Mszip,
+        vec![File::new("packed.exe", &second_held_too)],
+    )])
+    .unwrap();
+    write_file(&input, &in_a_cabinet).unwrap();
+    fits_exactly(
+        REQUIREMENT,
+        "three sections in an MSZIP CAB folder",
+        &compiled.image,
+        &input,
+        held + MSZIP_HISTORY_BYTES,
     );
-    assert_eq!(
-        decoder_held_to(&compiled.image, &input, room + second_bytes)["limits"],
-        json!([]),
-        "{REQUIREMENT}: the working image and the second section's bytes fit together"
+
+    let two = two_sections(|_| ());
+    write_file(&input, &two).unwrap();
+    fits_exactly(
+        REQUIREMENT,
+        "two sections",
+        &compiled.image,
+        &input,
+        two_sections_held(&two),
     );
 
     let long = long_run();

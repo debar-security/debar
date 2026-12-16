@@ -21,7 +21,7 @@ impl DecoderHistoryHeld {
     }
 }
 
-struct HistoryCharged {
+pub struct HistoryCharged {
     bytes: u64,
     held: DecoderHistoryHeld,
 }
@@ -47,6 +47,13 @@ impl DecoderMemory {
 
     pub(crate) fn history(&self, length: usize) -> Result<DecoderHistory, Limit> {
         DecoderHistory::within(&self.held, self.largest, length)
+    }
+
+    pub(crate) fn charged(&self, bytes: u64) -> Result<HistoryCharged, Limit> {
+        if self.held.bytes().saturating_add(bytes) > self.largest {
+            return Err(Limit::LargestDecoderHistory);
+        }
+        Ok(self.held.charged(bytes))
     }
 }
 

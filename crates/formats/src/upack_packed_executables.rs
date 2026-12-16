@@ -6,6 +6,7 @@ mod locations;
 use debar_platform::input::InputError;
 
 use crate::context::{ModuleContext, Unpacker, UnpackersSwitchedOn};
+use crate::decoder_history::HistoryCharged;
 use crate::executable_layout::{PackingLayout, PackingSection};
 use crate::limits::Limit;
 use crate::little_endian::read_within;
@@ -33,6 +34,7 @@ const CALLED_PAST: i32 = 9;
 pub struct UnpackedUpack {
     pub section: Vec<u8>,
     pub rebuilt: RebuiltHeaders,
+    _decoder_memory: HistoryCharged,
 }
 
 pub enum UpackAttempt {
@@ -84,10 +86,10 @@ pub fn upack_attempt(
     let held_together = u64::from(sizes.room).saturating_add(u64::from(
         sizes.first_section_bytes.max(second.declared_length),
     ));
-    if held_together > context.largest_decoder_history() {
+    let Ok(decoder_memory) = context.decoder_memory_charged(held_together) else {
         context.reached_silently(Limit::LargestDecoderHistory);
         return Ok(UpackAttempt::ScanEnds);
-    }
+    };
     let Some(image) = loaded(object, &sizes, second)? else {
         return Ok(UpackAttempt::NotUnpacked);
     };
@@ -136,6 +138,7 @@ pub fn upack_attempt(
     Ok(UpackAttempt::Unpacked(UnpackedUpack {
         section: image,
         rebuilt,
+        _decoder_memory: decoder_memory,
     }))
 }
 
