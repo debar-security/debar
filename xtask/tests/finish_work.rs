@@ -1652,6 +1652,105 @@ fn crash_inputs_keep_the_worktree() {
 }
 
 #[test]
+fn empty_fuzz_artifact_folders_are_build_output_and_go_with_the_worktree() {
+    let machine = Machine::new("fuzz-artifacts-empty");
+    let worktree = fuzzing_worktree(&machine, "feature/fuzzed", "fuzzed");
+    fs::create_dir_all(worktree.join("fuzz/artifacts/target/nested"))
+        .unwrap_or_else(|error| panic!("{error}"));
+    fs::create_dir_all(worktree.join("fuzz/artifacts/other"))
+        .unwrap_or_else(|error| panic!("{error}"));
+
+    let output = machine.finish_work(&worktree, &[]);
+
+    assert_finished(&output);
+    assert!(!worktree.exists(), "{}", report(&output));
+    assert!(!machine.has_local_branch("feature/fuzzed"));
+}
+
+#[test]
+fn a_file_deep_in_fuzz_artifacts_keeps_the_worktree_and_is_named() {
+    let machine = Machine::new("fuzz-artifacts-deep");
+    let worktree = fuzzing_worktree(&machine, "feature/crashed", "crashed");
+    fs::create_dir_all(worktree.join("fuzz/artifacts/empty"))
+        .unwrap_or_else(|error| panic!("{error}"));
+    write(
+        &worktree.join("fuzz/artifacts/target/nested/deeper/crash-2"),
+        "crash\n",
+    );
+
+    let output = machine.finish_work(&worktree, &[]);
+
+    assert_refused(
+        &output,
+        "ignored fuzz/artifacts/target/nested/deeper/crash-2",
+    );
+    assert!(
+        worktree
+            .join("fuzz/artifacts/target/nested/deeper/crash-2")
+            .exists()
+    );
+}
+
+#[test]
+fn a_dry_run_finishes_a_worktree_with_empty_fuzz_artifact_folders_and_removes_nothing() {
+    let machine = Machine::new("fuzz-artifacts-dry-run");
+    let worktree = fuzzing_worktree(&machine, "feature/fuzzed", "fuzzed");
+    fs::create_dir_all(worktree.join("fuzz/artifacts/target"))
+        .unwrap_or_else(|error| panic!("{error}"));
+
+    let output = machine.finish_work(&worktree, &["--dry-run"]);
+
+    assert_finished(&output);
+    assert!(
+        report(&output).contains("would remove "),
+        "{}",
+        report(&output)
+    );
+    assert!(worktree.join("fuzz/artifacts/target").exists());
+}
+
+#[test]
+fn a_sweep_removes_a_leftover_folder_whose_fuzz_artifacts_hold_only_empty_folders() {
+    let machine = Machine::new("fuzz-artifacts-leftover-empty");
+    fuzzing_worktree(&machine, "feature/fuzzed", "fuzzed");
+    let leftover_folder = leftover(&machine, "leftover");
+    fs::create_dir_all(leftover_folder.join("fuzz/artifacts/target"))
+        .unwrap_or_else(|error| panic!("{error}"));
+
+    let output = machine.finish_work(&machine.main_checkout, &["--sweep"]);
+
+    assert_finished(&output);
+    assert!(!leftover_folder.exists(), "{}", report(&output));
+}
+
+#[test]
+fn a_sweep_keeps_a_leftover_folder_whose_fuzz_artifacts_hold_a_file() {
+    let machine = Machine::new("fuzz-artifacts-leftover-crash");
+    fuzzing_worktree(&machine, "feature/fuzzed", "fuzzed");
+    let leftover_folder = leftover(&machine, "leftover");
+    write(
+        &leftover_folder.join("fuzz/artifacts/target/crash-3"),
+        "crash\n",
+    );
+
+    let output = machine.finish_work(&machine.main_checkout, &["--sweep"]);
+
+    assert_finished(&output);
+    assert!(
+        leftover_folder
+            .join("fuzz/artifacts/target/crash-3")
+            .exists(),
+        "{}",
+        report(&output)
+    );
+    assert!(
+        report(&output).contains("fuzz/artifacts/target/crash-3"),
+        "{}",
+        report(&output)
+    );
+}
+
+#[test]
 fn a_sweep_keeps_the_corpus_of_a_leftover_folder_before_removing_it() {
     let machine = Machine::new("fuzz-corpus-leftover");
     fuzzing_worktree(&machine, "feature/fuzzed", "fuzzed");
@@ -1679,6 +1778,82 @@ fn hooked_mv(machine: &Machine) -> PathBuf {
     );
     make_executable(&hooked.join("mv"));
     hooked
+}
+
+fn cp_that_saves_a_crash_input_into_a_parked_worktree(machine: &Machine) -> PathBuf {
+    let real_cp = real_program("cp");
+    let hooked = machine.root.join("hooked-cp");
+    write(
+        &hooked.join("cp"),
+        &format!(
+            "#!/bin/sh\n'{real_cp}' \"$@\" || exit $?\nfor parked in '{}'/debar-worktrees/*.finish-work.*/worktree; do mkdir -p \"$parked/fuzz/artifacts/target\" && echo late > \"$parked/fuzz/artifacts/target/late-crash\"; done\n",
+            machine.root.display()
+        ),
+    );
+    make_executable(&hooked.join("cp"));
+    hooked
+}
+
+#[test]
+fn a_crash_input_saved_after_a_worktree_is_checked_keeps_the_worktree() {
+    let machine = Machine::new("fuzz-artifacts-late-worktree");
+    let worktree = fuzzing_worktree(&machine, "feature/fuzzed", "fuzzed");
+    write(&worktree.join("fuzz/corpus/target/seed"), "found\n");
+    let hooked = cp_that_saves_a_crash_input_into_a_parked_worktree(&machine);
+
+    let output = machine.finish_work_with_first_on_path(&worktree, &[], Some(&hooked));
+
+    assert_refused(&output, "fuzz/artifacts/target/late-crash appeared");
+    assert!(
+        worktree.join("fuzz/artifacts/target/late-crash").exists(),
+        "{}",
+        report(&output)
+    );
+    assert!(!worktree_record(&machine, "fuzzed").join("locked").exists());
+    assert!(machine.has_local_branch("feature/fuzzed"));
+}
+
+#[test]
+fn a_crash_input_saved_after_a_leftover_is_moved_aside_puts_the_leftover_back() {
+    let machine = Machine::new("fuzz-artifacts-late-leftover");
+    let fuzzed = fuzzing_worktree(&machine, "feature/fuzzed", "fuzzed");
+    assert_finished(&machine.finish_work(&fuzzed, &[]));
+    let leftover_folder = leftover(&machine, "leftover");
+    fs::create_dir_all(leftover_folder.join("fuzz/artifacts/target"))
+        .unwrap_or_else(|error| panic!("{error}"));
+    let hooked = hooked_mv(&machine);
+    write(
+        &machine.root.join("fake/mv-hook"),
+        "echo late > \"$2/fuzz/artifacts/target/late-crash\"\n",
+    );
+
+    let output =
+        machine.finish_work_with_first_on_path(&machine.main_checkout, &["--sweep"], Some(&hooked));
+
+    assert_finished(&output);
+    assert!(
+        report(&output).contains("fuzz/artifacts/target/late-crash appeared"),
+        "{}",
+        report(&output)
+    );
+    assert!(
+        leftover_folder
+            .join("fuzz/artifacts/target/late-crash")
+            .exists(),
+        "{}",
+        report(&output)
+    );
+    let parked_beside: Vec<_> = fs::read_dir(machine.root.join("debar-worktrees"))
+        .unwrap_or_else(|error| panic!("{error}"))
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .contains(".finish-work.")
+        })
+        .collect();
+    assert!(parked_beside.is_empty(), "{}", report(&output));
 }
 
 fn worktree_record(machine: &Machine, name: &str) -> PathBuf {
