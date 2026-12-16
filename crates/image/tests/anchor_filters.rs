@@ -58,9 +58,11 @@ fn recognising_types() -> ImageBuilder {
 }
 
 fn passes_without_an_anchor(table: &LongAnchorTable<'_>, run: [u8; 4]) -> bool {
-    !table.is_empty()
-        && table.filter().may_hold(u32::from_le_bytes(run))
-        && table.anchored(run).next().is_none()
+    !table.is_empty() && table.filter().may_hold(u32::from_le_bytes(run)) && {
+        let mut found = false;
+        table.each_anchored(run, |_| found = true);
+        !found
+    }
 }
 
 #[test]

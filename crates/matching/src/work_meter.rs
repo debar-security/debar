@@ -37,6 +37,11 @@ const INSTRUCTIONS_FOR_A_WORD_SEARCHED: u64 = 10;
 const BYTES_IN_A_SEARCHED_WORD: u64 = 8;
 const INSTRUCTIONS_FOR_A_BYTE_COMPARED: u64 = 10;
 const INSTRUCTIONS_FOR_AN_ANCHOR_SEARCH_STEP: u64 = 16;
+const INSTRUCTIONS_FOR_A_LONG_ANCHOR_LOOKUP: u64 = 200;
+const INSTRUCTIONS_FOR_A_LONG_ANCHOR_MISMATCHED: u64 = 5;
+const INSTRUCTIONS_FOR_A_SHORT_ANCHOR_LOOKUP: u64 = 150;
+const INSTRUCTIONS_FOR_A_SECOND_PASS_LOOKUP: u64 = 64;
+const INSTRUCTIONS_FOR_A_SECOND_PASS_ANCHOR_COMPARED: u64 = 18;
 const INSTRUCTIONS_FOR_A_HIT_TESTED: u64 = 60;
 const INSTRUCTIONS_FOR_A_DECODED_PIXEL: u64 = 150;
 const INSTRUCTIONS_FOR_A_PICTURE_PIXEL: u64 = 8;
@@ -255,13 +260,7 @@ impl SetupWork {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CandidateWork {
-    Found {
-        candidates: u64,
-    },
-    Probed {
-        anchor_search_steps: u64,
-        hits_tested: u64,
-    },
+    Found { candidates: u64 },
     Examined(Examined),
 }
 
@@ -270,14 +269,6 @@ impl CandidateWork {
         match self {
             Self::Found { candidates } => parts_for_instructions(
                 candidates.saturating_mul(INSTRUCTIONS_FOR_A_SIGNATURE_CANDIDATE),
-            ),
-            Self::Probed {
-                anchor_search_steps,
-                hits_tested,
-            } => parts_for_instructions(
-                anchor_search_steps
-                    .saturating_mul(INSTRUCTIONS_FOR_AN_ANCHOR_SEARCH_STEP)
-                    .saturating_add(hits_tested.saturating_mul(INSTRUCTIONS_FOR_A_HIT_TESTED)),
             ),
             Self::Examined(Examined {
                 searched,
@@ -291,6 +282,50 @@ impl CandidateWork {
                     .saturating_add(verified.saturating_mul(INSTRUCTIONS_FOR_A_CANDIDATE_VERIFIED)),
             ),
         }
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ProbedWork {
+    pub long_anchor_lookups: u64,
+    pub long_anchors_mismatched: u64,
+    pub short_anchor_lookups: u64,
+    pub anchor_search_steps: u64,
+    pub hits_tested: u64,
+    pub second_pass_lookups: u64,
+    pub second_pass_anchors_compared: u64,
+}
+
+impl ProbedWork {
+    fn parts(&self) -> u64 {
+        parts_for_instructions(
+            self.long_anchor_lookups
+                .saturating_mul(INSTRUCTIONS_FOR_A_LONG_ANCHOR_LOOKUP)
+                .saturating_add(
+                    self.long_anchors_mismatched
+                        .saturating_mul(INSTRUCTIONS_FOR_A_LONG_ANCHOR_MISMATCHED),
+                )
+                .saturating_add(
+                    self.short_anchor_lookups
+                        .saturating_mul(INSTRUCTIONS_FOR_A_SHORT_ANCHOR_LOOKUP),
+                )
+                .saturating_add(
+                    self.anchor_search_steps
+                        .saturating_mul(INSTRUCTIONS_FOR_AN_ANCHOR_SEARCH_STEP),
+                )
+                .saturating_add(
+                    self.hits_tested
+                        .saturating_mul(INSTRUCTIONS_FOR_A_HIT_TESTED),
+                )
+                .saturating_add(
+                    self.second_pass_lookups
+                        .saturating_mul(INSTRUCTIONS_FOR_A_SECOND_PASS_LOOKUP),
+                )
+                .saturating_add(
+                    self.second_pass_anchors_compared
+                        .saturating_mul(INSTRUCTIONS_FOR_A_SECOND_PASS_ANCHOR_COMPARED),
+                ),
+        )
     }
 }
 
@@ -551,6 +586,13 @@ impl WorkMeter {
 
     pub fn charge_setup_within_the_budget(&self, setup: SetupWork) -> Result<(), InputError> {
         self.charge_parts_within_the_budget(setup.parts())
+    }
+
+    pub(crate) fn charge_probing_within_the_budget(
+        &self,
+        probed: &ProbedWork,
+    ) -> Result<(), InputError> {
+        self.charge_parts_within_the_budget(probed.parts())
     }
 
     pub(crate) fn charge_candidates_within_the_budget(

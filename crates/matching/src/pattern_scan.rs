@@ -31,14 +31,14 @@ use crate::plug_in_matching::{PlugInRequest, RegularExpressions, match_plug_ins}
 use crate::released_bytes::{
     ObjectSource, Reach, each_window_of_released, each_window_of_starts, starts_held,
 };
-use crate::second_pass_search::{ArmedGroup, SecondPassSearch};
+use crate::second_pass_search::{ArmedGroup, SearchWork, SecondPassSearch};
 use crate::types_found::{AdmitsBeyondTheReference, TypeFindsHeld, TypesFound};
 use crate::verification::{
     Examined, ExaminedBytes, PositionSet, RetainedBytes, StartsFound, Unverified, anchor_rules_out,
     each_run_start, earliest_end,
 };
 use crate::whole_object::{ChargedObjectBytes, WholeObject};
-use crate::work_meter::{ByteWork, CandidateWork, WorkMeter};
+use crate::work_meter::{ByteWork, CandidateWork, ProbedWork, WorkMeter};
 
 const POSITIONS_PER_PASS: u64 = 4096;
 pub(crate) const DEFAULT_QUEUED_REACH: u64 = POSITIONS_PER_PASS;
@@ -609,17 +609,60 @@ impl<'g, 'm> GroupProbe<'g, 'm> {
     }
 }
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-struct ProbeWork {
-    anchor_search_steps: u64,
-    hits_tested: u64,
+#[derive(Default)]
+struct ProbeCounts {
+    long_anchor_lookups: Cell<u64>,
+    long_anchors_compared: Cell<u64>,
+    long_hits_tested: Cell<u64>,
+    short_anchor_lookups: Cell<u64>,
+    anchor_search_steps: Cell<u64>,
+    armed_hits_tested: Cell<u64>,
+}
+
+impl ProbeCounts {
+    fn add(counter: &Cell<u64>, more: u64) {
+        counter.set(counter.get().saturating_add(more));
+    }
+
+    fn long_lookup(&self, anchors_compared: u64) {
+        Self::add(&self.long_anchor_lookups, 1);
+        Self::add(&self.long_anchors_compared, anchors_compared);
+    }
+
+    fn long_hits_tested(&self, tested: u64) {
+        Self::add(&self.long_hits_tested, tested);
+    }
+
+    fn short_lookup(&self, search_steps: u64) {
+        Self::add(&self.short_anchor_lookups, 1);
+        Self::add(&self.anchor_search_steps, search_steps);
+    }
+
+    fn armed_hits_tested(&self, tested: u64) {
+        Self::add(&self.armed_hits_tested, tested);
+    }
+
+    fn total(&self) -> ProbedWork {
+        let long_hits_tested = self.long_hits_tested.get();
+        ProbedWork {
+            long_anchor_lookups: self.long_anchor_lookups.get(),
+            long_anchors_mismatched: self
+                .long_anchors_compared
+                .get()
+                .saturating_sub(long_hits_tested),
+            short_anchor_lookups: self.short_anchor_lookups.get(),
+            anchor_search_steps: self.anchor_search_steps.get(),
+            hits_tested: long_hits_tested.saturating_add(self.armed_hits_tested.get()),
+            ..ProbedWork::default()
+        }
+    }
 }
 
 struct ProbedWindow<'b, 'm> {
     bytes: &'b [u8],
     retained: &'b [u8],
     bytes_offset: usize,
-    work: Cell<ProbeWork>,
+    work: ProbeCounts,
     positions: usize,
     first_position: u64,
     selection_filter: Option<SelectionFilter<'m>>,
@@ -629,16 +672,6 @@ impl ProbedWindow<'_, '_> {
     fn position(&self, offset: usize) -> u64 {
         self.first_position
             .saturating_add(u64::try_from(offset).unwrap_or(u64::MAX))
-    }
-
-    fn count(&self, more: ProbeWork) {
-        let work = self.work.get();
-        self.work.set(ProbeWork {
-            anchor_search_steps: work
-                .anchor_search_steps
-                .saturating_add(more.anchor_search_steps),
-            hits_tested: work.hits_tested.saturating_add(more.hits_tested),
-        });
     }
 
     fn byte_beside(&self, anchor_at: usize, offset: i8) -> Option<u8> {
@@ -766,10 +799,7 @@ impl<'p, 'm> PositionProbe<'p, '_, 'm> {
                 self.window.position(offset),
                 self.armed_hits,
             );
-            self.window.count(ProbeWork {
-                anchor_search_steps: 0,
-                hits_tested: tested,
-            });
+            self.window.work.armed_hits_tested(tested);
         }
     }
 }
@@ -886,29 +916,28 @@ fn long_hits(
     let mut hits_tested: u64 = 0;
     for probe in probes {
         if probe.exact_filter.may_hold(long) {
-            for hit in probe.exact.anchored(long.to_le_bytes()) {
-                hits_tested = hits_tested.saturating_add(1);
+            let compared = probe.exact.each_anchored(long.to_le_bytes(), |hit| {
+                hits_tested = hits_tested.wrapping_add(1);
                 if neighbours_admit(probe, &hit, window.bytes, offset) {
                     hits.push((position, probe.group, hit));
                 }
-            }
+            });
+            window.work.long_lookup(compared);
         }
         if let Some((folded, filter)) = &probe.folded
             && filter.may_hold(lowered)
         {
-            for hit in folded.anchored(lowered.to_le_bytes()) {
-                hits_tested = hits_tested.saturating_add(1);
+            let compared = folded.each_anchored(lowered.to_le_bytes(), |hit| {
+                hits_tested = hits_tested.wrapping_add(1);
                 if neighbours_admit(probe, &hit, window.bytes, offset) {
                     hits.push((position, probe.group, hit));
                 }
-            }
+            });
+            window.work.long_lookup(compared);
         }
     }
     if hits_tested > 0 {
-        window.count(ProbeWork {
-            anchor_search_steps: 0,
-            hits_tested,
-        });
+        window.work.long_hits_tested(hits_tested);
     }
 }
 
@@ -934,10 +963,7 @@ fn short_hits(
                 &mut search,
                 |hit| hits.push((position, probe.group, hit)),
             );
-            window.count(ProbeWork {
-                anchor_search_steps: search.steps,
-                hits_tested: 0,
-            });
+            window.work.short_lookup(search.steps);
         }
     }
 }
@@ -1874,12 +1900,13 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         } = std::mem::take(&mut self.hits);
         hits.clear();
         armed_hits.clear();
-        self.search_armed_signatures(pass_end, &mut hits);
+        let searched = self.search_armed_signatures(pass_end, &mut hits);
         let probed = self.probe_positions(pass_end, &mut hits, &mut armed_hits);
         self.work
-            .charge_candidates_within_the_budget(CandidateWork::Probed {
-                anchor_search_steps: probed.anchor_search_steps,
-                hits_tested: probed.hits_tested,
+            .charge_probing_within_the_budget(&ProbedWork {
+                second_pass_lookups: searched.lookups,
+                second_pass_anchors_compared: searched.anchors_compared,
+                ..probed
             })
             .map_err(PatternScanError::Input)?;
         self.work
@@ -2180,9 +2207,9 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         pass_end: u64,
         hits: &mut Vec<(u64, usize, AnchoredProgram)>,
         armed_hits: &mut Vec<(u64, usize, AnchoredProgram)>,
-    ) -> ProbeWork {
+    ) -> ProbedWork {
         let Some(bytes) = self.unprobed_bytes(pass_end) else {
-            return ProbeWork::default();
+            return ProbedWork::default();
         };
         let positions = usize::try_from(pass_end.saturating_sub(self.probed_to)).unwrap_or(0);
         let probes: Vec<GroupProbe<'_, 'm>> = if self.second_pass_search.is_some() {
@@ -2197,7 +2224,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         };
         let window = ProbedWindow {
             bytes,
-            work: Cell::new(ProbeWork::default()),
+            work: ProbeCounts::default(),
             retained: &self.retained,
             bytes_offset: usize::try_from(self.probed_to.saturating_sub(self.first_retained))
                 .unwrap_or(usize::MAX),
@@ -2212,20 +2239,20 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             probe_windows(&window, &probes, armed, hits, armed_hits);
         }
         probe_everywhere(&window, &probes, hits);
-        window.work.get()
+        window.work.total()
     }
 
     fn search_armed_signatures(
         &self,
         pass_end: u64,
         hits: &mut Vec<(u64, usize, AnchoredProgram)>,
-    ) {
-        if let (Some(search), Some(bytes)) =
-            (&self.second_pass_search, self.unprobed_bytes(pass_end))
-        {
-            let positions = usize::try_from(pass_end.saturating_sub(self.probed_to)).unwrap_or(0);
-            search.search(bytes, self.probed_to, positions, hits);
-        }
+    ) -> SearchWork {
+        let (Some(search), Some(bytes)) = (&self.second_pass_search, self.unprobed_bytes(pass_end))
+        else {
+            return SearchWork::default();
+        };
+        let positions = usize::try_from(pass_end.saturating_sub(self.probed_to)).unwrap_or(0);
+        search.search(bytes, self.probed_to, positions, hits)
     }
 
     fn unprobed_bytes(&self, pass_end: u64) -> Option<&[u8]> {
