@@ -67,11 +67,12 @@ pub enum Unpacker {
     Pespin,
     Petite,
     Yc,
+    Aspack,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UnpackersSwitchedOn {
-    switched_on: u8,
+    switched_on: u16,
 }
 
 impl UnpackersSwitchedOn {
@@ -83,7 +84,8 @@ impl UnpackersSwitchedOn {
             | Self::flag(Unpacker::Nspack)
             | Self::flag(Unpacker::Pespin)
             | Self::flag(Unpacker::Petite)
-            | Self::flag(Unpacker::Yc),
+            | Self::flag(Unpacker::Yc)
+            | Self::flag(Unpacker::Aspack),
     };
 
     #[must_use]
@@ -106,7 +108,7 @@ impl UnpackersSwitchedOn {
         self.switched_on & Self::flag(unpacker) != 0
     }
 
-    const fn flag(unpacker: Unpacker) -> u8 {
+    const fn flag(unpacker: Unpacker) -> u16 {
         match unpacker {
             Unpacker::Upx => 1,
             Unpacker::Upack => 2,
@@ -116,6 +118,7 @@ impl UnpackersSwitchedOn {
             Unpacker::Pespin => 32,
             Unpacker::Petite => 64,
             Unpacker::Yc => 128,
+            Unpacker::Aspack => 256,
         }
     }
 }
