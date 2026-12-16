@@ -8,9 +8,9 @@ mod test_container;
 use debar_formats::Fact;
 use debar_formats::FormatModule;
 use debar_image::{
-    Category, ContainerSignature, EmbeddedObject, FoundAtAnOffset, FoundBy, Hosts, Image,
-    Indicator, KindCondition, KindDescription, ObjectKind, OwnBytes, PatternOutcome,
-    PatternSignature, Placement, RecognitionRank, SizeCondition, TypeFinding,
+    Category, ContainerSignature, EmbeddedObject, FoundAtAnOffset, FoundBy, HeldStarts, Hosts,
+    Image, Indicator, KindCondition, KindDescription, ObjectKind, OffsetsRecorded, OwnBytes,
+    PatternOutcome, PatternSignature, Placement, RecognitionRank, SizeCondition, TypeFinding,
 };
 use debar_platform::input::InputError;
 use debar_scan::{
@@ -62,7 +62,8 @@ fn image() -> Vec<u8> {
                 object: EmbeddedObject {
                     scanned_as: TEST_CONTAINER,
                     starts_before_the_match: 0,
-                    recorded_up_to_the_file_count: false,
+                    recorded: OffsetsRecorded::UpToTheTypingRulesCount,
+                    held_starts: HeldStarts::CompletingStartFirst,
                 },
                 hosts: Hosts::Any,
             }),

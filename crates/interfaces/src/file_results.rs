@@ -630,6 +630,7 @@ fn setting_bounding(limit: Limit) -> Option<String> {
         Limit::ProgramState => SettingId::ProgramState,
         Limit::ProgramBuffers => SettingId::ProgramBuffers,
         Limit::PictureMemory => SettingId::PictureMemory,
+        Limit::LargestEmbeddedExecutable => SettingId::EmbeddedExecutableSize,
         Limit::LargestDecodedFolder
         | Limit::UndecodedCompression
         | Limit::NotBuilt

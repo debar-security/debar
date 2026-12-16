@@ -51,7 +51,21 @@ pub enum Hosts {
 pub struct EmbeddedObject {
     pub scanned_as: ObjectKind,
     pub starts_before_the_match: u16,
-    pub recorded_up_to_the_file_count: bool,
+    pub recorded: OffsetsRecorded,
+    pub held_starts: HeldStarts,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OffsetsRecorded {
+    UpToTheTypingRulesCount,
+    UpToTheFileCount,
+    OnlyInItsHostsUpToTheFileCountInItsOwnKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeldStarts {
+    CompletingStartFirst,
+    InTheOrderHeld,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,6 +91,9 @@ const RETYPES_THE_OBJECT: u8 = 2;
 const EMBEDDED: u8 = 3;
 const CAPPED_BY_THE_TYPING_RULES: u16 = 0;
 const CAPPED_BY_THE_FILE_COUNT: u16 = 1;
+const ONLY_IN_ITS_HOSTS_CAPPED_BY_THE_FILE_COUNT_IN_ITS_OWN_KIND: u16 = 2;
+const COMPLETING_START_FIRST: u8 = 0;
+const IN_THE_ORDER_HELD: u8 = 1;
 const ANY_HOST: u8 = 0;
 const ONLY_IN_HOSTS: u8 = 1;
 const NOT_IN_HOSTS: u8 = 2;
@@ -181,7 +198,7 @@ struct KindEntry {
     matched_as: U16,
     matched_again_as: U16,
     flags: u8,
-    reserved: u8,
+    held_starts: u8,
     priority: U32,
     name_start: U32,
     name_length: U32,
@@ -293,7 +310,10 @@ pub fn build(
             matched_as: U16::new(matched_as),
             matched_again_as: U16::new(code_or_none(description.matched_again_as)),
             flags: flags_of(description),
-            reserved: 0,
+            held_starts: match offset.embedded.map(|object| object.held_starts) {
+                None | Some(HeldStarts::CompletingStartFirst) => COMPLETING_START_FIRST,
+                Some(HeldStarts::InTheOrderHeld) => IN_THE_ORDER_HELD,
+            },
             priority: U32::new(description.recognition.priority),
             name_start: U32::new(count(names.len())?),
             name_length: U32::new(count(description.format_name.len())?),
@@ -311,16 +331,13 @@ pub fn build(
                     .embedded
                     .map_or(0, |object| object.starts_before_the_match),
             ),
-            offset_cap: U16::new(
-                if offset
-                    .embedded
-                    .is_some_and(|object| object.recorded_up_to_the_file_count)
-                {
-                    CAPPED_BY_THE_FILE_COUNT
-                } else {
-                    CAPPED_BY_THE_TYPING_RULES
-                },
-            ),
+            offset_cap: U16::new(match offset.embedded.map(|object| object.recorded) {
+                None | Some(OffsetsRecorded::UpToTheTypingRulesCount) => CAPPED_BY_THE_TYPING_RULES,
+                Some(OffsetsRecorded::UpToTheFileCount) => CAPPED_BY_THE_FILE_COUNT,
+                Some(OffsetsRecorded::OnlyInItsHostsUpToTheFileCountInItsOwnKind) => {
+                    ONLY_IN_ITS_HOSTS_CAPPED_BY_THE_FILE_COUNT_IN_ITS_OWN_KIND
+                }
+            }),
             first_host: U32::new(count(hosts.len())?),
             host_count: U32::new(count(offset.host_kinds.len())?),
         });
@@ -538,9 +555,17 @@ impl<'m> ObjectKinds<'m> {
             EMBEDDED => Some(OffsetAction::Embedded(EmbeddedObject {
                 scanned_as: kind_or_none(entry.embedded_as.get())?.ok_or(KindsMalformed::Layout)?,
                 starts_before_the_match: entry.starts_before_the_match.get(),
-                recorded_up_to_the_file_count: match entry.offset_cap.get() {
-                    CAPPED_BY_THE_TYPING_RULES => false,
-                    CAPPED_BY_THE_FILE_COUNT => true,
+                recorded: match entry.offset_cap.get() {
+                    CAPPED_BY_THE_TYPING_RULES => OffsetsRecorded::UpToTheTypingRulesCount,
+                    CAPPED_BY_THE_FILE_COUNT => OffsetsRecorded::UpToTheFileCount,
+                    ONLY_IN_ITS_HOSTS_CAPPED_BY_THE_FILE_COUNT_IN_ITS_OWN_KIND => {
+                        OffsetsRecorded::OnlyInItsHostsUpToTheFileCountInItsOwnKind
+                    }
+                    _ => return Err(KindsMalformed::Layout),
+                },
+                held_starts: match entry.held_starts {
+                    COMPLETING_START_FIRST => HeldStarts::CompletingStartFirst,
+                    IN_THE_ORDER_HELD => HeldStarts::InTheOrderHeld,
                     _ => return Err(KindsMalformed::Layout),
                 },
             })),

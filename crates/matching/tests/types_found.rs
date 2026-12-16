@@ -7,9 +7,10 @@
 )]
 
 use debar_image::{
-    ByteSet, Category, EmbeddedObject, FoundAtAnOffset, FoundBy, Hosts, Image, ImageBuilder,
-    KindDescription, MaskedByte, ObjectKind, OwnBytes, Pattern, PatternElement, PatternOutcome,
-    PatternSignature, Placement, RecognitionRank, SignatureGroup, TypeFinding, TypingRules,
+    ByteSet, Category, EmbeddedObject, FoundAtAnOffset, FoundBy, HeldStarts, Hosts, Image,
+    ImageBuilder, KindDescription, MaskedByte, ObjectKind, OffsetsRecorded, OwnBytes, Pattern,
+    PatternElement, PatternOutcome, PatternSignature, Placement, RecognitionRank, SignatureGroup,
+    TypeFinding, TypingRules,
 };
 use debar_matching::{
     GroupSelection, MatchingBounds, ObjectContext, PatternRequest, PatternSettings,
@@ -169,9 +170,17 @@ fn image_finding(
             None,
         ),
     );
-    for (kind, priority, recorded_up_to_the_file_count) in [
-        (CAPPED_BY_THE_TYPING_RULES, 565, false),
-        (CAPPED_BY_THE_FILE_COUNT, 564, true),
+    for (kind, priority, recorded) in [
+        (
+            CAPPED_BY_THE_TYPING_RULES,
+            565,
+            OffsetsRecorded::UpToTheTypingRulesCount,
+        ),
+        (
+            CAPPED_BY_THE_FILE_COUNT,
+            564,
+            OffsetsRecorded::UpToTheFileCount,
+        ),
     ] {
         builder.describe_object_kind(
             kind,
@@ -182,7 +191,8 @@ fn image_finding(
                     object: EmbeddedObject {
                         scanned_as: ObjectKind::Rar,
                         starts_before_the_match: 0,
-                        recorded_up_to_the_file_count,
+                        recorded,
+                        held_starts: HeldStarts::CompletingStartFirst,
                     },
                     hosts: Hosts::Any,
                 }),

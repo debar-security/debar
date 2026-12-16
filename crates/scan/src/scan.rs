@@ -12,15 +12,15 @@ use debar_formats::{
 };
 use debar_image::{
     EngineAlert, EngineFeature, FoundBy, IconGroups, Image, ImageError, IndexedProgram, Indicator,
-    KindView, LogicalOutcome, ObjectKind, OffsetAction, OwnBytes, ProgramCode, ProgramIndex,
-    ProgramRules, SecondsSinceTheEpoch, SectionKind, SignatureProgramId, TypingRules,
+    KindView, LogicalOutcome, ObjectKind, OffsetAction, OffsetsRecorded, OwnBytes, ProgramCode,
+    ProgramIndex, ProgramRules, SecondsSinceTheEpoch, SectionKind, SignatureProgramId, TypingRules,
 };
 use debar_matching::{
     AdmitsBeyondTheReference, BacktrackingBound, BlockedCertificates, BlockingRules, DigestNeed,
     ExecutableSection, GroupSelection, IconLikeness, LogicalEvent, MatchedGroups, MeasuredIcon,
     ObjectContext, ObjectDigests, PatternDetection, PatternRequest, PatternSettings,
-    ProgramTrigger, ScanStop, SignatureOutcome, StopReason, Trust, TrustingRules, TypeFindsHeld,
-    TypeFound, WorkMeter, container_entry_detections, executable_section_detections,
+    ProgramTrigger, Recording, ScanStop, SignatureOutcome, StopReason, Trust, TrustingRules,
+    TypeFindsHeld, TypeFound, WorkMeter, container_entry_detections, executable_section_detections,
     executable_section_digest_need, selection_tests_picture_fingerprints, whole_object_detections,
     whole_object_digest_needs, whole_object_trust, whole_object_trust_digest_need,
 };
@@ -513,7 +513,8 @@ const fn ends_the_scan(content: Content, limit: Limit) -> bool {
         | Limit::ProgramWork
         | Limit::ProgramState
         | Limit::ProgramBuffers
-        | Limit::PictureMemory => false,
+        | Limit::PictureMemory
+        | Limit::LargestEmbeddedExecutable => false,
     }
 }
 
@@ -2905,14 +2906,26 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         self.record_not_scanned(WhatWasNotScanned::Fact(PICTURE_FINGERPRINT), cause);
     }
 
-    const fn most_finds_acted_on(&self, action: OffsetAction, most_recorded: u64) -> Option<u64> {
+    fn most_finds_acted_on(
+        &self,
+        action: OffsetAction,
+        most_recorded: u64,
+        host: ObjectKind,
+    ) -> Option<u64> {
         match action {
-            OffsetAction::Embedded(embedded) if embedded.recorded_up_to_the_file_count => {
-                self.ledger.most_files()
-            }
-            OffsetAction::Recorded | OffsetAction::RetypesTheObject | OffsetAction::Embedded(_) => {
-                Some(most_recorded)
-            }
+            OffsetAction::Embedded(embedded) => match embedded.recorded {
+                OffsetsRecorded::UpToTheFileCount => self.ledger.most_files(),
+                OffsetsRecorded::OnlyInItsHostsUpToTheFileCountInItsOwnKind
+                    if embedded.scanned_as == host =>
+                {
+                    self.ledger.most_files()
+                }
+                OffsetsRecorded::UpToTheTypingRulesCount
+                | OffsetsRecorded::OnlyInItsHostsUpToTheFileCountInItsOwnKind => {
+                    Some(most_recorded)
+                }
+            },
+            OffsetAction::Recorded | OffsetAction::RetypesTheObject => Some(most_recorded),
         }
     }
 
@@ -2931,9 +2944,16 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 continue;
             };
             let beyond_the_reference = description.recognition.found_by == FoundBy::DebarAlone;
-            let cap = self.most_finds_acted_on(action, most_recorded);
             if !beyond_the_reference {
-                if cap.is_some_and(|cap| recorded >= cap) {
+                let counted_by_the_walk = match found.recording {
+                    Recording::NotRecorded => continue,
+                    Recording::PastTheCount => true,
+                    Recording::WithinTheCount => false,
+                    Recording::CountedByTheWalk => self
+                        .most_finds_acted_on(action, most_recorded, passed_as)
+                        .is_some_and(|cap| recorded >= cap),
+                };
+                if counted_by_the_walk {
                     if found.offset > last_taken {
                         self.note_a_find_past_the_count(action, &description, found, passed_as)?;
                     }
@@ -2962,66 +2982,98 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     }
                 }
                 OffsetAction::Embedded(embedded) => {
-                    let before = u64::from(embedded.starts_before_the_match);
-                    if !description.acts_in(passed_as) || found.offset <= before {
+                    if !description.acts_in(passed_as) {
                         continue;
                     }
-                    let Some(from) = self
-                        .current()
-                        .bytes
-                        .onward_from(found.offset.saturating_sub(before))
-                    else {
-                        continue;
-                    };
-                    if beyond_the_reference
-                        && sought == TypesSought::Every
-                        && self.left_out_for_want_of_a_place()
-                    {
-                        continue;
-                    }
-                    let host_kind = self.current_kind();
-                    let modules = self.modules;
-                    let mut tested = Ok(Flow::Continue);
-                    let check = modules.header_check(embedded.scanned_as, &from, &mut |entry| {
-                        self.entry_tested_while(host_kind, &entry, &mut tested)
-                    });
-                    if tested? == Flow::Abort {
-                        return Ok(Flow::Abort);
-                    }
-                    let bytes = match check {
-                        Ok(HeaderCheck::NotNeeded) => from,
-                        Ok(HeaderCheck::Fails) | Err(ModuleError::Damaged { .. }) => continue,
-                        Err(ModuleError::Input(error)) => return Err(error.into()),
-                        Err(ModuleError::Store(StoreError::Fault(fault))) => {
-                            return Err(ScanFailure::Store(fault));
-                        }
-                        Err(ModuleError::Store(StoreError::Refused(limit))) => {
-                            if self.limit_reached(limit)? == Flow::Abort {
-                                return Ok(Flow::Abort);
-                            }
-                            continue;
-                        }
-                        Ok(HeaderCheck::Holds { length }) => {
-                            if !beyond_the_reference {
-                                last_taken = end_of_checked_header(found.offset, length);
-                            }
-                            checked_extent(from, length)
-                        }
-                    };
                     let find = EmbeddedFind {
                         found_by: description.recognition.found_by,
                         found_kind: found.kind,
                         found_in: passed_as,
                         scanned_as: embedded.scanned_as,
-                        starts_at: found.offset.saturating_sub(before),
+                        starts_at: found.offset,
                     };
-                    if self.embedded_find_scanned(find, sought, bytes)? == Child::Aborted {
+                    let checked = self.embedded_find_checked(
+                        find,
+                        u64::from(embedded.starts_before_the_match),
+                        sought,
+                        &mut last_taken,
+                    )?;
+                    if checked == Flow::Abort {
                         return Ok(Flow::Abort);
                     }
                 }
             }
         }
         Ok(Flow::Continue)
+    }
+
+    fn embedded_find_checked(
+        &mut self,
+        find: EmbeddedFind,
+        starts_before_the_match: u64,
+        sought: TypesSought,
+        last_taken: &mut u64,
+    ) -> Result<Flow, ScanFailure> {
+        let beyond_the_reference = find.found_by == FoundBy::DebarAlone;
+        if find.starts_at <= starts_before_the_match {
+            return Ok(Flow::Continue);
+        }
+        let starts_at = find.starts_at.saturating_sub(starts_before_the_match);
+        let Some(from) = self.current().bytes.onward_from(starts_at) else {
+            return Ok(Flow::Continue);
+        };
+        if beyond_the_reference
+            && sought == TypesSought::Every
+            && self.left_out_for_want_of_a_place()
+        {
+            return Ok(Flow::Continue);
+        }
+        if self.is_described_as_an_executable(find.scanned_as)?
+            && self
+                .settings
+                .limits
+                .largest_embedded_executable
+                .is_some_and(|largest| from.length() > largest)
+        {
+            return Ok(self.limit_reached_silently(Limit::LargestEmbeddedExecutable));
+        }
+        let host_kind = self.current_kind();
+        let modules = self.modules;
+        let mut tested = Ok(Flow::Continue);
+        let check = modules.header_check(find.scanned_as, &from, &mut |entry| {
+            self.entry_tested_while(host_kind, &entry, &mut tested)
+        });
+        if tested? == Flow::Abort {
+            return Ok(Flow::Abort);
+        }
+        let bytes = match check {
+            Ok(HeaderCheck::NotNeeded | HeaderCheck::HoldsToTheEnd) => from,
+            Ok(HeaderCheck::Fails) | Err(ModuleError::Damaged { .. }) => {
+                return Ok(Flow::Continue);
+            }
+            Err(ModuleError::Input(error)) => return Err(error.into()),
+            Err(ModuleError::Store(StoreError::Fault(fault))) => {
+                return Err(ScanFailure::Store(fault));
+            }
+            Err(ModuleError::Store(StoreError::Refused(limit))) => {
+                return self.limit_reached(limit);
+            }
+            Ok(HeaderCheck::Holds { length }) => {
+                if !beyond_the_reference {
+                    *last_taken = end_of_checked_header(find.starts_at, length);
+                }
+                checked_extent(from, length)
+            }
+        };
+        let find = EmbeddedFind { starts_at, ..find };
+        Ok(match self.embedded_find_scanned(find, sought, bytes)? {
+            Child::Aborted => Flow::Abort,
+            Child::Scanned
+            | Child::Trusted
+            | Child::Refused(_)
+            | Child::Queued
+            | Child::FailedOnItsOwn => Flow::Continue,
+        })
     }
 
     fn embedded_find_scanned(
@@ -4025,6 +4077,14 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         kind_described(self.image, kind)
     }
 
+    fn is_described_as_an_executable(&self, kind: ObjectKind) -> Result<bool, ScanFailure> {
+        let kinds = self.image.object_kinds()?.ok_or(TypingError::NoKinds)?;
+        Ok(kinds
+            .describe(kind)
+            .map_err(TypingError::Kinds)?
+            .is_some_and(|description| description.executable))
+    }
+
     fn end_signature_trusts_work(&mut self) {
         self.layers.mark_each_from_the_current_up_not_to_be_cached();
         self.ledger.end_signature_trusts_work();
@@ -4322,7 +4382,8 @@ const fn exceeded(limit: Limit) -> Option<EngineAlert> {
         | Limit::ProgramWork
         | Limit::ProgramState
         | Limit::ProgramBuffers
-        | Limit::PictureMemory => None,
+        | Limit::PictureMemory
+        | Limit::LargestEmbeddedExecutable => None,
     }
 }
 
@@ -4375,7 +4436,8 @@ const fn leaves_the_scan_short(limit: Limit) -> bool {
         | Limit::ProgramWork
         | Limit::ProgramState
         | Limit::ProgramBuffers
-        | Limit::PictureMemory => true,
+        | Limit::PictureMemory
+        | Limit::LargestEmbeddedExecutable => true,
     }
 }
 
@@ -4400,7 +4462,8 @@ const fn leaves_content_unread(limit: Limit) -> bool {
         | Limit::ProgramWork
         | Limit::ProgramState
         | Limit::ProgramBuffers
-        | Limit::PictureMemory => true,
+        | Limit::PictureMemory
+        | Limit::LargestEmbeddedExecutable => true,
         Limit::ScanTime
         | Limit::LargestFile
         | Limit::LargestScan

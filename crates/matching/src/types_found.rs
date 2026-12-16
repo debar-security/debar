@@ -1,18 +1,21 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use debar_image::{FoundBy, Image, ObjectKind, OffsetAction, SignatureGroup};
+use debar_image::{FoundBy, Image, ObjectKind, OffsetAction, OffsetsRecorded, SignatureGroup};
 
-use crate::pattern_scan::{PatternScanError, PatternSettings, TypeFound};
+use crate::pattern_scan::{PatternScanError, PatternSettings, Recording, TypeFound};
 
 const FEWEST_HELD_BEFORE_SETTLING: usize = 256;
 
 pub(crate) struct TypesFound {
+    host: ObjectKind,
     most_files: Option<u64>,
     most_held: usize,
     held_bound_reached: bool,
     left_out: bool,
     beyond_the_reference: HeldBeyondTheReference,
     kinds: Vec<FoundOfOneKind>,
+    recorded_together: Vec<RecordedTogether>,
+    recorded_together_finds: BTreeMap<Place, (ObjectKind, Recording, u64)>,
     may_be_taken: BTreeMap<Place, ObjectKind>,
     past_the_count: BTreeMap<Place, ObjectKind>,
     furthest_of_several: BTreeSet<Place>,
@@ -30,6 +33,66 @@ pub(crate) struct TypesFound {
 }
 
 pub type AdmitsBeyondTheReference<'a> = dyn FnMut(ObjectKind, u64) -> bool + 'a;
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum MarkStarts<'s> {
+    OnePart(u64),
+    EachHeld {
+        starts: &'s [u64],
+        recognised_at: u64,
+    },
+}
+
+struct RecordedTogether {
+    kind: ObjectKind,
+    rule: TogetherRule,
+    recorded: usize,
+    highest: Option<u64>,
+    furthest_past_the_count: Option<Place>,
+}
+
+impl RecordedTogether {
+    fn record(&mut self, places: Vec<Place>) -> (Vec<(Place, Recording)>, Option<Place>) {
+        let most_recorded = match self.rule {
+            TogetherRule::NotRecordedInThisHost => return (Vec::new(), None),
+            TogetherRule::UpTo(most) => most,
+        };
+        let past_the_count =
+            self.recorded > 0 && most_recorded.is_some_and(|most| self.recorded >= most);
+        if past_the_count {
+            let furthest = places
+                .into_iter()
+                .filter(|place| self.highest.is_none_or(|highest| place.offset > highest))
+                .max()
+                .filter(|place| {
+                    self.furthest_past_the_count
+                        .is_none_or(|held| place.offset > held.offset)
+                });
+            return match furthest {
+                Some(place) => (
+                    vec![(place, Recording::PastTheCount)],
+                    self.furthest_past_the_count.replace(place),
+                ),
+                None => (Vec::new(), None),
+            };
+        }
+        self.recorded = self.recorded.saturating_add(places.len());
+        let mut held_now = Vec::new();
+        for place in places {
+            if self.highest.is_none_or(|highest| place.offset > highest) {
+                self.highest = Some(place.offset);
+                held_now.push((place, Recording::WithinTheCount));
+            }
+        }
+        (held_now, None)
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum TogetherRule {
+    NotRecordedInThisHost,
+    UpTo(Option<usize>),
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TypeFindsHeld {
@@ -116,11 +179,13 @@ enum Holding {
 
 impl TypesFound {
     pub(crate) fn new(
+        host: ObjectKind,
         most_files: Option<u64>,
         most_extra_files: Option<u64>,
         most_held: Option<u64>,
     ) -> Self {
         Self {
+            host,
             most_files,
             most_held: as_a_count(most_held),
             held_bound_reached: false,
@@ -131,6 +196,8 @@ impl TypesFound {
                 extra_files_reached: false,
             },
             kinds: Vec::new(),
+            recorded_together: Vec::new(),
+            recorded_together_finds: BTreeMap::new(),
             may_be_taken: BTreeMap::new(),
             past_the_count: BTreeMap::new(),
             furthest_of_several: BTreeSet::new(),
@@ -148,8 +215,9 @@ impl TypesFound {
         }
     }
 
-    pub(crate) fn for_settings(settings: &PatternSettings<'_>) -> Self {
+    pub(crate) fn for_settings(host: ObjectKind, settings: &PatternSettings<'_>) -> Self {
         Self::new(
+            host,
             settings.most_files,
             settings.most_extra_files,
             settings.bounds.held_type_finds,
@@ -173,7 +241,14 @@ impl TypesFound {
         offset: u64,
         reorder_reach: impl Fn() -> u64,
     ) -> Result<(), PatternScanError> {
-        self.found_where_admitted(image, group, kind, offset, reorder_reach, None)
+        self.found_where_admitted(
+            image,
+            group,
+            kind,
+            MarkStarts::OnePart(offset),
+            reorder_reach,
+            None,
+        )
     }
 
     pub(crate) fn found_where_admitted(
@@ -181,7 +256,7 @@ impl TypesFound {
         image: &Image<'_>,
         group: SignatureGroup,
         kind: ObjectKind,
-        offset: u64,
+        starts: MarkStarts<'_>,
         reorder_reach: impl Fn() -> u64,
         admits_beyond_the_reference: Option<&mut AdmitsBeyondTheReference<'_>>,
     ) -> Result<(), PatternScanError> {
@@ -199,6 +274,18 @@ impl TypesFound {
             self.left_out = true;
             return Ok(());
         }
+        let offset = match starts {
+            MarkStarts::OnePart(offset) => offset,
+            MarkStarts::EachHeld {
+                starts,
+                recognised_at,
+            } => match self.together_rule(image, kind)? {
+                Some(rule) => {
+                    return self.found_together(image, kind, (starts, recognised_at), rule);
+                }
+                None => recognised_at,
+            },
+        };
         let place = Place {
             offset,
             order: self.arrivals,
@@ -261,26 +348,144 @@ impl TypesFound {
     }
 
     pub(crate) fn in_offset_order(&mut self) -> Vec<TypeFound> {
-        let mut kept: Vec<(Place, ObjectKind)> = std::mem::take(&mut self.may_be_taken)
-            .into_iter()
-            .chain(std::mem::take(&mut self.past_the_count))
-            .chain(std::mem::take(&mut self.beyond_the_reference.finds))
-            .collect();
+        let counted_by_the_walk = |(place, kind): (Place, ObjectKind)| {
+            (place, (kind, Recording::CountedByTheWalk, place.offset))
+        };
+        let mut kept: Vec<(Place, (ObjectKind, Recording, u64))> =
+            std::mem::take(&mut self.may_be_taken)
+                .into_iter()
+                .chain(std::mem::take(&mut self.past_the_count))
+                .chain(std::mem::take(&mut self.beyond_the_reference.finds))
+                .map(counted_by_the_walk)
+                .chain(std::mem::take(&mut self.recorded_together_finds))
+                .collect();
         for found in std::mem::take(&mut self.kinds) {
             if matches!(found.finds, KindFinds::BeyondTheReference { .. }) {
                 continue;
             }
-            kept.push((found.first, found.kind));
-            kept.push((found.last, found.kind));
+            let recording = if self
+                .recorded_together
+                .iter()
+                .any(|together| together.kind == found.kind)
+            {
+                Recording::NotRecorded
+            } else {
+                Recording::CountedByTheWalk
+            };
+            kept.push((found.first, (found.kind, recording, found.first.offset)));
+            kept.push((found.last, (found.kind, recording, found.last.offset)));
         }
         kept.sort_by_key(|(place, _)| *place);
         kept.dedup_by_key(|(place, _)| *place);
         kept.into_iter()
-            .map(|(place, kind)| TypeFound {
+            .map(|(place, (kind, recording, recognised_at))| TypeFound {
                 kind,
                 offset: place.offset,
+                recognised_at,
+                recording,
             })
             .collect()
+    }
+
+    fn together_rule(
+        &self,
+        image: &Image<'_>,
+        kind: ObjectKind,
+    ) -> Result<Option<TogetherRule>, PatternScanError> {
+        let Some(kinds) = image.object_kinds()? else {
+            return Ok(None);
+        };
+        let Some(description) = kinds.describe(kind).map_err(PatternScanError::Kinds)? else {
+            return Ok(None);
+        };
+        if description.recognition.found_by == FoundBy::DebarAlone {
+            return Ok(None);
+        }
+        let by_the_typing_rules = Some(u64::from(kinds.typing_rules().most_found_at_offsets));
+        let most = match description.offset_action {
+            None => return Ok(None),
+            Some(OffsetAction::Recorded | OffsetAction::RetypesTheObject) => by_the_typing_rules,
+            Some(OffsetAction::Embedded(embedded)) => match embedded.recorded {
+                OffsetsRecorded::UpToTheTypingRulesCount => by_the_typing_rules,
+                OffsetsRecorded::UpToTheFileCount => self.most_files,
+                OffsetsRecorded::OnlyInItsHostsUpToTheFileCountInItsOwnKind => {
+                    if !description.acts_in(self.host) {
+                        return Ok(Some(TogetherRule::NotRecordedInThisHost));
+                    }
+                    if embedded.scanned_as == self.host {
+                        self.most_files
+                    } else {
+                        by_the_typing_rules
+                    }
+                }
+            },
+        };
+        Ok(Some(TogetherRule::UpTo(
+            most.map(|most| usize::try_from(most).unwrap_or(usize::MAX)),
+        )))
+    }
+
+    fn found_together(
+        &mut self,
+        image: &Image<'_>,
+        kind: ObjectKind,
+        (held, recognised_at): (&[u64], u64),
+        rule: TogetherRule,
+    ) -> Result<(), PatternScanError> {
+        let recognised = Place {
+            offset: recognised_at,
+            order: self.arrivals,
+        };
+        self.arrivals = self.arrivals.saturating_add(1);
+        let index = self.index_of(image, kind, recognised)?;
+        if let Some(found) = self.kinds.get_mut(index) {
+            found.first = found.first.min(recognised);
+            found.last = found.last.max(recognised);
+        }
+        let mut places = Vec::with_capacity(held.len());
+        for offset in held {
+            places.push(Place {
+                offset: *offset,
+                order: self.arrivals,
+            });
+            self.arrivals = self.arrivals.saturating_add(1);
+        }
+        let Some(together) = self.recorded_together_of(kind, rule) else {
+            return Ok(());
+        };
+        let (held_now, replaced) = together.record(places);
+        if let Some(replaced) = replaced {
+            self.recorded_together_finds.remove(&replaced);
+        }
+        for (place, recording) in held_now {
+            self.furthest_offset = self.furthest_offset.max(place.offset);
+            self.recorded_together_finds
+                .insert(place, (kind, recording, recognised_at));
+        }
+        Ok(())
+    }
+
+    fn recorded_together_of(
+        &mut self,
+        kind: ObjectKind,
+        rule: TogetherRule,
+    ) -> Option<&mut RecordedTogether> {
+        if !self
+            .recorded_together
+            .iter()
+            .any(|together| together.kind == kind)
+        {
+            self.recorded_together.push(RecordedTogether {
+                kind,
+                rule,
+                recorded: 0,
+                highest: None,
+                furthest_past_the_count: None,
+            });
+        }
+        self.recorded_together
+            .iter_mut()
+            .find(|together| together.kind == kind)
     }
 
     fn index_of(
@@ -292,7 +497,7 @@ impl TypesFound {
         if let Some(index) = self.kinds.iter().position(|found| found.kind == kind) {
             return Ok(index);
         }
-        let finds = match taken_at_an_offset(image, kind, self.most_files)? {
+        let finds = match taken_at_an_offset(image, kind, self.host, self.most_files)? {
             TakenAtAnOffset::Never => KindFinds::NotActedOnAtAnOffset,
             TakenAtAnOffset::BeyondTheReference { taken_from } => {
                 KindFinds::BeyondTheReference { taken_from }
@@ -459,6 +664,7 @@ enum TakenAtAnOffset {
 fn taken_at_an_offset(
     image: &Image<'_>,
     kind: ObjectKind,
+    host: ObjectKind,
     most_files: Option<u64>,
 ) -> Result<TakenAtAnOffset, PatternScanError> {
     let Some(kinds) = image.object_kinds()? else {
@@ -467,6 +673,7 @@ fn taken_at_an_offset(
     let Some(description) = kinds.describe(kind).map_err(PatternScanError::Kinds)? else {
         return Ok(TakenAtAnOffset::Never);
     };
+    let by_the_typing_rules = Some(u64::from(kinds.typing_rules().most_found_at_offsets));
     let most_taken = match description.offset_action {
         None => return Ok(TakenAtAnOffset::Never),
         Some(action) if description.recognition.found_by == FoundBy::DebarAlone => {
@@ -478,12 +685,17 @@ fn taken_at_an_offset(
             };
             return Ok(TakenAtAnOffset::BeyondTheReference { taken_from });
         }
-        Some(OffsetAction::Embedded(embedded)) if embedded.recorded_up_to_the_file_count => {
-            most_files
-        }
-        Some(
-            OffsetAction::Recorded | OffsetAction::RetypesTheObject | OffsetAction::Embedded(_),
-        ) => Some(u64::from(kinds.typing_rules().most_found_at_offsets)),
+        Some(OffsetAction::Embedded(embedded)) => match embedded.recorded {
+            OffsetsRecorded::UpToTheFileCount => most_files,
+            OffsetsRecorded::OnlyInItsHostsUpToTheFileCountInItsOwnKind
+                if embedded.scanned_as == host =>
+            {
+                most_files
+            }
+            OffsetsRecorded::UpToTheTypingRulesCount
+            | OffsetsRecorded::OnlyInItsHostsUpToTheFileCountInItsOwnKind => by_the_typing_rules,
+        },
+        Some(OffsetAction::Recorded | OffsetAction::RetypesTheObject) => by_the_typing_rules,
     };
     Ok(TakenAtAnOffset::UpTo(as_a_count(most_taken).max(1)))
 }
@@ -498,8 +710,9 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use debar_image::{
-        ByteSet, EmbeddedObject, FoundAtAnOffset, Hosts, Image, ImageBuilder, KindDescription,
-        ObjectKind, OwnBytes, RecognitionRank, SignatureGroup, TypingRules,
+        ByteSet, EmbeddedObject, FoundAtAnOffset, HeldStarts, Hosts, Image, ImageBuilder,
+        KindDescription, ObjectKind, OffsetsRecorded, OwnBytes, RecognitionRank, SignatureGroup,
+        TypingRules,
     };
 
     use super::{TypeFindsHeld, TypesFound};
@@ -537,7 +750,7 @@ mod tests {
     ) -> (TypesFound, TypeFindsHeld) {
         let image_bytes = image_taking_one_of_each_typed_kind();
         let image = Image::open(&image_bytes).unwrap();
-        let mut found = TypesFound::new(Some(3), None, most_held);
+        let mut found = TypesFound::new(ObjectKind::BinaryData, Some(3), None, most_held);
         for (kind, offset) in finds {
             found
                 .found(&image, RECOGNITION, *kind, *offset, || reach)
@@ -682,7 +895,7 @@ mod tests {
     fn steps_of(finds: &[(ObjectKind, u64)], most_held: u64, reach: u64) -> Vec<Step> {
         let image_bytes = image_taking_one_of_each_typed_kind();
         let image = Image::open(&image_bytes).unwrap();
-        let mut found = TypesFound::new(Some(3), None, Some(most_held));
+        let mut found = TypesFound::new(ObjectKind::BinaryData, Some(3), None, Some(most_held));
         finds
             .iter()
             .map(|(kind, offset)| {
@@ -757,7 +970,7 @@ mod tests {
         for round in 0..200 {
             let most_held = next(9);
             let reach = 1 + next(64);
-            let mut found = TypesFound::new(Some(3), None, Some(most_held));
+            let mut found = TypesFound::new(ObjectKind::BinaryData, Some(3), None, Some(most_held));
             for _ in 0..400 {
                 let kind = if next(2) == 0 {
                     TAKEN_AT_MOST_ONCE
@@ -785,7 +998,7 @@ mod tests {
     fn a_type_found_outside_the_recognition_group_is_not_held_and_named_left_out() {
         let image_bytes = image_taking_one_of_each_typed_kind();
         let image = Image::open(&image_bytes).unwrap();
-        let mut found = TypesFound::new(Some(3), None, None);
+        let mut found = TypesFound::new(ObjectKind::BinaryData, Some(3), None, None);
 
         found
             .found(&image, SignatureGroup(0), TAKEN_AT_MOST_ONCE, 4, || REACH)
@@ -802,7 +1015,12 @@ mod tests {
         const MOST_HELD: u64 = 4;
         let image_bytes = image_taking_one_of_each_typed_kind();
         let image = Image::open(&image_bytes).unwrap();
-        let mut found = TypesFound::new(Some(MAY_BE_TAKEN), None, Some(MOST_HELD));
+        let mut found = TypesFound::new(
+            ObjectKind::BinaryData,
+            Some(MAY_BE_TAKEN),
+            None,
+            Some(MOST_HELD),
+        );
         for offset in 0..MAY_BE_TAKEN {
             found
                 .found(
@@ -842,7 +1060,12 @@ mod tests {
         const WORK_PER_FIND: u64 = 4;
         let image_bytes = image_taking_one_of_each_typed_kind();
         let image = Image::open(&image_bytes).unwrap();
-        let mut found = TypesFound::new(Some(MAY_BE_TAKEN), None, Some(MOST_HELD));
+        let mut found = TypesFound::new(
+            ObjectKind::BinaryData,
+            Some(MAY_BE_TAKEN),
+            None,
+            Some(MOST_HELD),
+        );
         for offset in (0..MAY_BE_TAKEN).rev() {
             found
                 .found(
@@ -881,9 +1104,9 @@ mod tests {
             entries_beyond_the_reference: 0,
             recognition_beyond_the_reference: None,
         });
-        for (kind, recorded_up_to_the_file_count) in [
-            (TAKEN_AT_MOST_ONCE, false),
-            (COUNTED_AGAINST_THE_FILES, true),
+        for (kind, recorded) in [
+            (TAKEN_AT_MOST_ONCE, OffsetsRecorded::UpToTheTypingRulesCount),
+            (COUNTED_AGAINST_THE_FILES, OffsetsRecorded::UpToTheFileCount),
         ] {
             builder.describe_object_kind(
                 kind,
@@ -898,7 +1121,8 @@ mod tests {
                         object: EmbeddedObject {
                             scanned_as: ObjectKind::Rar,
                             starts_before_the_match: 0,
-                            recorded_up_to_the_file_count,
+                            recorded,
+                            held_starts: HeldStarts::CompletingStartFirst,
                         },
                         hosts: Hosts::Any,
                     }),

@@ -263,13 +263,6 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: Not built. The reference scanner unpacks no 64-bit executable, so no signature depends on its unpacked image; unpacking one would add detections beyond the reference, which [#628](https://github.com/debar-security/debar/issues/628) asks for.
 - **Status**: Not yet. [#628](https://github.com/debar-security/debar/issues/628).
 
-## Executables embedded in other files
-
-- **What**: A Windows executable embedded in another executable, a ZIP or an OLE2 file, at an offset where it would run as its own object.
-- **What Debar does instead**: The carrier is scanned and the embedded bytes are matched as part of it; the embedded executable is not scanned as an object of its own, so the signatures placed by an executable's layout and the section hashes cannot match it. An otherwise complete scan with nothing detected reports the file nothing found, not not wholly scanned: open work, [#88](https://github.com/debar-security/debar/issues/88).
-- **Why**: Not built yet. [#88](https://github.com/debar-security/debar/issues/88) builds it.
-- **Status**: Not yet. [#88](https://github.com/debar-security/debar/issues/88).
-
 ## Signature programs
 
 - **What**: Signature programs that are not yet runnable: those whose calls Debar does not provide yet (executable facts, buffers, new content handed back, disassembly, icons), and every hook program. The 65 triggered programs whose calls Debar provides run in the scan and report what they detect.

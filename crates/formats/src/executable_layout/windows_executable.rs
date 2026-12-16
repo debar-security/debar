@@ -156,6 +156,10 @@ pub fn program_facts(object: &dyn ObjectBytes) -> Result<Option<ExecutableFacts>
     }))
 }
 
+pub fn holds_its_headers(object: &dyn ObjectBytes) -> Result<bool, InputError> {
+    Ok(parsed(object, SectionsBeyondTheEnd::KeptEmpty)?.is_some())
+}
+
 pub fn certificate_table_entry(
     object: &dyn ObjectBytes,
 ) -> Result<Option<CertificateTableEntry>, InputError> {

@@ -16,6 +16,20 @@ Which objects a scan finds inside a file, or makes of it again as another kind, 
 - An archive found at the very start, or in a file of its own archive kind, is not a separate object.
 - An object of five bytes or less is never made.
 
+## A Windows Executable Found Inside Another File Is Scanned As An Object Of Its Own
+
+- In a file that starts `MZ`, or an OLE2 file, a Windows executable the file-type database's mark finds after the start is an object one level deeper, typed as a Windows executable, from there to the end of the file holding it.
+- When the mark completes, every `MZ` start it holds, up to nine, is a candidate in the order held; a candidate is taken only when it lies after every candidate before it.
+- A candidate whose headers do not give the offset facts of a Windows executable is not an object; the candidates after it still are.
+- At most `limits.files` candidates are counted in an executable, and 10 in an OLE2 file, checked once each time the mark completes.
+- A ZIP, any other kind of file, and an object found this way are not searched for executables inside them.
+- The object is scanned as any Windows executable is: its own detections and section hashes are reported on it.
+
+## limits.embedded-executable-size Bounds The Executables Found Inside Another File
+
+- A Windows executable found inside another file with more than `limits.embedded-executable-size` bytes from its start to that file's end is not an object, and `embedded-executable-size` is named among the limits reached; one with exactly that many is an object.
+- The default is 40 MiB.
+
 ## An Object Found Inside Another Is Not Searched For Objects Of Its Own
 
 - An archive found inside a file holds no object found the same way, though the file's later archives are each still an object.

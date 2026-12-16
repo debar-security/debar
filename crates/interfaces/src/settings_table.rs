@@ -1,13 +1,13 @@
 use debar_scan::{
     DEFAULT_DEEPEST_LEVEL, DEFAULT_DEEPEST_RTF_OBJECT_DATA, DEFAULT_LARGEST_DECODER_HISTORY,
-    DEFAULT_LARGEST_FILE, DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS,
-    DEFAULT_LARGEST_PAGE_NORMALISED, DEFAULT_LARGEST_PAGE_WITHOUT_TAGS, DEFAULT_LARGEST_PICTURE,
-    DEFAULT_LARGEST_PROGRAM_STATE, DEFAULT_LARGEST_SCAN, DEFAULT_LARGEST_SOLID_BLOCKS,
-    DEFAULT_LARGEST_TEXT_NORMALISED, DEFAULT_LARGEST_VBA_MODULE, DEFAULT_LONGEST_ADDED_SCAN,
-    DEFAULT_LONGEST_CERTIFICATE_TRUST, DEFAULT_LONGEST_SCAN, DEFAULT_MOST_DECODED_SCRIPT_BYTES,
-    DEFAULT_MOST_EXTRA_BYTES_HELD, DEFAULT_MOST_EXTRA_FILES, DEFAULT_MOST_FILES,
-    DEFAULT_MOST_ICON_GROUP_ENTRIES, DEFAULT_MOST_PRODUCED_BYTES_HELD,
-    DEFAULT_MOST_PROGRAM_BUFFER_BYTES, DEFAULT_MOST_PROGRAM_WORK,
+    DEFAULT_LARGEST_EMBEDDED_EXECUTABLE, DEFAULT_LARGEST_FILE,
+    DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS, DEFAULT_LARGEST_PAGE_NORMALISED,
+    DEFAULT_LARGEST_PAGE_WITHOUT_TAGS, DEFAULT_LARGEST_PICTURE, DEFAULT_LARGEST_PROGRAM_STATE,
+    DEFAULT_LARGEST_SCAN, DEFAULT_LARGEST_SOLID_BLOCKS, DEFAULT_LARGEST_TEXT_NORMALISED,
+    DEFAULT_LARGEST_VBA_MODULE, DEFAULT_LONGEST_ADDED_SCAN, DEFAULT_LONGEST_CERTIFICATE_TRUST,
+    DEFAULT_LONGEST_SCAN, DEFAULT_MOST_DECODED_SCRIPT_BYTES, DEFAULT_MOST_EXTRA_BYTES_HELD,
+    DEFAULT_MOST_EXTRA_FILES, DEFAULT_MOST_FILES, DEFAULT_MOST_ICON_GROUP_ENTRIES,
+    DEFAULT_MOST_PRODUCED_BYTES_HELD, DEFAULT_MOST_PROGRAM_BUFFER_BYTES, DEFAULT_MOST_PROGRAM_WORK,
     DEFAULT_MOST_REGENERATED_READING_MEMORY, DEFAULT_MOST_SIGNATURE_TRUST_MEMORY,
     DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS, DEFAULT_READS_OF_EACH_COUNTED_BYTE,
     DEFAULT_SECTION_HASH_BYTES_PER_OBJECT_BYTE, LARGEST_DECODER_HISTORY_TAKEN,
@@ -163,6 +163,7 @@ pub enum SettingId {
     UnsignedPrograms,
     PictureMemory,
     PictureHashes,
+    EmbeddedExecutableSize,
     OutputFormat,
     ScansAtOnce,
     WalkDepth,
@@ -288,7 +289,7 @@ const SCAN_SPEED_SIZING: &str = "processor time grows in proportion to the bytes
 
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn settings_table() -> [Setting; 80] {
+pub fn settings_table() -> [Setting; 81] {
     [
         Setting {
             id: SettingId::FileSize,
@@ -300,6 +301,21 @@ pub fn settings_table() -> [Setting; 80] {
             does: "The largest file scanned, and the largest object extracted from one; a larger one is not scanned.",
             bound: Bound::Ceiling {
                 bounds: "the bytes of one file or one extracted object",
+                sizing: SCAN_SPEED_SIZING,
+            },
+            per_request: PerRequest::Allowed,
+            applies: Applies::Live,
+        },
+        Setting {
+            id: SettingId::EmbeddedExecutableSize,
+            scope: Scope::Limits,
+            setting: "embedded-executable-size",
+            kind: Kind::Size {
+                default: Amount::Bounded(DEFAULT_LARGEST_EMBEDDED_EXECUTABLE),
+            },
+            does: "The most bytes from a Windows executable found inside another file to that file's end. An executable found there with more bytes after its start is not scanned as an object of its own, and `embedded-executable-size` is named among the limits reached, so a file with nothing detected is not wholly scanned; its bytes are still scanned as part of the file holding it.",
+            bound: Bound::Ceiling {
+                bounds: "the bytes of one executable found inside another file, which run to that file's end",
                 sizing: SCAN_SPEED_SIZING,
             },
             per_request: PerRequest::Allowed,

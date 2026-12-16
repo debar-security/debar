@@ -18,6 +18,10 @@ impl FirstPartStarts {
         }
     }
 
+    pub fn held(&self) -> Vec<u64> {
+        self.by_slot.clone()
+    }
+
     pub fn first(&self) -> Option<u64> {
         self.by_slot.first().copied()
     }
