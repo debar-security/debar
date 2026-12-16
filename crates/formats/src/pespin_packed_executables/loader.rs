@@ -44,7 +44,7 @@ const SECTION_PROGRAM_AT: u32 = 0x755;
 pub const COMPRESSION_BITMAP_AT: u32 = 0x3061;
 pub const RESOURCES_AT: u32 = 0x2fee;
 pub const SECTIONS_WITH_BITS: usize = 32;
-const CHECKSUM_PIECE: u64 = 64 * 1024;
+pub const CHECKSUM_PIECE: u64 = 64 * 1024;
 
 pub struct Recognised {
     pub loader: PackingSection,

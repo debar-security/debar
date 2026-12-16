@@ -26,12 +26,12 @@ What a scan finds inside a 32-bit Windows executable packed by PESpin, one of th
 
 ## A PESpin-Packed Executable That Does Not Unpack Is Scanned As Its Packed Bytes Alone
 
-- An executable recognised as PESpin-packed whose loader lies past its last section's bytes, whose loader's fixed fields differ from PESpin's, whose loader names a checksum over the whole file or more, whose loader or section program holds an instruction the reference scanner does not run or does not end where the reference scanner expects, whose named section has no bytes, whose compressed section has no size or does not decode, whose sections are all empty or whose image would hold more than 96 sections gives no unpacked object; `damaged-structure` is named, the scan is not wholly scanned, and NsPack is tried next.
+- An executable recognised as PESpin-packed whose loader lies past its last section's bytes, whose loader's fixed fields differ from PESpin's, whose loader names a checksum over the whole file or more, whose loader or section program holds an instruction the reference scanner does not run or does not end where the reference scanner expects, whose named section has no bytes, whose compressed section has no size or does not decode, whose sections' data, counted section by section in table order, passes 1 GiB, whose sections are all empty or whose image would hold more than 96 sections gives no unpacked object; `damaged-structure` is named, the scan is not wholly scanned, and NsPack is tried next.
 - With a switch line turning PESpin unpacking off, it is not unpacked, `pespin-packed-image` is named as not scanned and the scan is not wholly scanned.
 
 ## A PESpin-Packed Executable Past A Limit Is Not Unpacked And Names The Limit
 
 - An executable whose own length is larger than what remains of the scan-size limit is not unpacked, names `scan-size`, and no later packer is tried.
 - One whose compressed sections' sizes in memory together are larger than the file-size limit is not unpacked, names `file-size`, and NsPack is tried next.
-- One whose file and decoded sections held together are larger than what remains of `memory.decoder` beside the decoder memory already held is not unpacked and names `decoder`, the scan is not wholly scanned, and NsPack is tried next.
+- One whose file, the 64 KiB it reads at a time to check it, and decoded sections held together are larger than what remains of `memory.decoder` beside the decoder memory already held is not unpacked and names `decoder`, the scan is not wholly scanned, and NsPack is tried next.
 - Unpacking counts against the scan time limit; a scan whose unpacking reaches it stops there and names `scan-time`.

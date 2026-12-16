@@ -16,7 +16,7 @@ use crate::packed_executables::tag_bit_stream::{Input, decompressed};
 use crate::packed_executables::unpacked_child::{Piece, unpacked_child};
 use crate::packed_executables::working_image::WorkingImage;
 use crate::pespin_packed_executables::loader::{
-    Bitmaps, Loader, SECTIONS_WITH_BITS, named, recognised,
+    Bitmaps, CHECKSUM_PIECE, Loader, SECTIONS_WITH_BITS, named, recognised,
 };
 
 const REBUILT_IMAGE_BASE: u32 = 0x0040_0000;
@@ -69,7 +69,9 @@ pub fn pespin_attempt<'o>(
     if context.admit(file_length).is_err() {
         return Ok(PespinAttempt::ScanEnds);
     }
-    let Ok(file_memory) = context.decoder_memory_charged(file_length) else {
+    let Ok(file_memory) =
+        context.decoder_memory_charged(file_length.saturating_add(CHECKSUM_PIECE))
+    else {
         context.reached_silently(Limit::LargestDecoderHistory);
         return Ok(PespinAttempt::RefusedAtALimit);
     };
@@ -142,6 +144,9 @@ fn child_sections(
     for (index, section) in sections.iter().enumerate() {
         if !compressed(index) {
             data_length = data_length.saturating_add(u64::from(section.length));
+            if data_length > LARGEST_SECTION_DATA {
+                return Ok(Sections::NotUnpacked);
+            }
             child.push(ChildSection {
                 section: *section,
                 data: Data::InTheFile,

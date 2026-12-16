@@ -61,6 +61,9 @@ const UPX_IMAGE_BASE: u32 = 0x00e0_0000;
 const UPX_PACKED_ADDRESS: u32 = 0x8_1000;
 const UPX_STREAM_AT: usize = 0x90;
 const SCAN_TIME_MILLISECONDS: &str = "100";
+const CHECKSUM_PIECE: usize = 0x1_0000;
+const LARGEST_SECTION_DATA: usize = 1 << 30;
+const LARGE_SECTION_BYTES: usize = 16 << 20;
 
 type SpinChange = fn(&mut Spin);
 
@@ -671,6 +674,26 @@ fn a_pespin_packed_windows_executable_unpacks_to_the_bytes_the_reference_scanner
     );
 }
 
+fn past_the_section_data_budget_before_the_resources() -> Vec<u8> {
+    let kept = 0x200;
+    let mut resources = vec![b'R'; kept];
+    resources.extend_from_slice(&fsg_stream(&unmarked_text()));
+    let mut first = SpinSection::of(&resources);
+    first.bytes = Some(LARGE_SECTION_BYTES);
+    first.memory = Some(0x1000);
+    let headers = 0x1000;
+    let mut sections = vec![first];
+    let overlapping = LARGEST_SECTION_DATA / LARGE_SECTION_BYTES - 1;
+    sections.extend(
+        (0..overlapping).map(|_| SpinSection::stored_at(headers, &[], LARGE_SECTION_BYTES, 0x1000)),
+    );
+    sections.push(SpinSection::of(&[b'.'; 0x200]));
+    spun(sections, |spin| {
+        spin.headers = headers;
+        spin.resources = spin.first_address + u32::try_from(kept).unwrap();
+    })
+}
+
 fn damaged() -> Vec<(&'static str, Vec<u8>)> {
     let text = marked_text();
     let keyed = || vec![SpinSection::keyed(&text)];
@@ -825,6 +848,10 @@ fn damaged() -> Vec<(&'static str, Vec<u8>)> {
             spun(vec![SpinSection::empty(0)], |_| ()),
         ),
         (
+            "section data past 1 GiB before the resources shrink it",
+            past_the_section_data_budget_before_the_resources(),
+        ),
+        (
             "97 sections",
             spun(numbered_sections(97), |spin| spin.headers = 0x1200),
         ),
@@ -971,7 +998,7 @@ fn a_pespin_packed_executable_past_a_limit_is_not_unpacked_and_names_the_limit()
     let memory = 0x8000_usize;
     let alone = compressed_alone(u32::try_from(memory).unwrap());
     write_file(&input, &alone).unwrap();
-    let held = alone.len() + memory;
+    let held = alone.len() + CHECKSUM_PIECE + memory;
     let short = decoder_held_to(&compiled.image, &input, held - 1);
     assert_eq!(
         (&short["limits"], &short["verdict"]),
@@ -989,7 +1016,11 @@ fn a_pespin_packed_executable_past_a_limit_is_not_unpacked_and_names_the_limit()
     );
     let beside_nspack = compressed_beside_nspack(u32::try_from(memory).unwrap());
     write_file(&input, &beside_nspack).unwrap();
-    let refused = decoder_held_to(&compiled.image, &input, beside_nspack.len() + memory - 1);
+    let refused = decoder_held_to(
+        &compiled.image,
+        &input,
+        beside_nspack.len() + CHECKSUM_PIECE + memory - 1,
+    );
     assert_eq!(
         (&refused["limits"], &refused["reported"]),
         (
@@ -1006,7 +1037,7 @@ fn a_pespin_packed_executable_past_a_limit_is_not_unpacked_and_names_the_limit()
     let refused = decoder_held_to(
         &compiled.image,
         &input,
-        beside_damaged_nspack.len() + memory - 1,
+        beside_damaged_nspack.len() + CHECKSUM_PIECE + memory - 1,
     );
     assert!(
         refused["limits"]
