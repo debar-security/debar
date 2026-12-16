@@ -6,20 +6,19 @@ mod lzw;
 mod pending_input;
 mod run_length;
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::rc::Rc;
 
 use debar_matching::{ByteWork, WorkMeter};
-use debar_platform::input::{InputError, ObjectBytes};
+use debar_platform::input::InputError;
 
-use crate::byte_store::{ByteStore, Production, StoreError};
 use crate::pdf::filters::pending_input::PendingInput;
 use crate::pdf::objects::Filter;
 use crate::pulled::{Pull, Reading};
 
 pub const DECODED_IN_STEPS_OF: u64 = 256 * 1024;
 const MOST_OUTPUT_PER_STEP: usize = 64 * 1024;
-const REPLAYED_IN_STEPS_OF: u64 = 64 * 1024;
+const MOST_RETRY_INPUT_HELD: usize = 64 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StageOutcome {
@@ -111,19 +110,11 @@ struct Chain<'a> {
     places: Vec<PlaceInTheChain>,
     limit: Option<u64>,
     work: WorkMeter,
-    store: Option<&'a dyn ByteStore>,
-    store_failure: Rc<RefCell<Option<StoreError>>>,
-}
-
-#[derive(Clone, Copy)]
-pub struct Resume<'r, 'a> {
-    pub retry_points: &'r [Option<u64>],
-    pub store: Option<&'a dyn ByteStore>,
 }
 
 struct RetryInput {
     from: u64,
-    kept: Option<Box<dyn Production>>,
+    bytes: Vec<u8>,
 }
 
 struct PlaceInTheChain {
@@ -142,11 +133,10 @@ impl<'a> Chain<'a> {
                 decoder.begin_again_at(offset);
             }
             let begins_at = begins_again_at.unwrap_or(0);
-            let retry_input =
-                (self.store.is_some() && decoder.may_read_again()).then_some(RetryInput {
-                    from: begins_at,
-                    kept: None,
-                });
+            let retry_input = decoder.may_read_again().then_some(RetryInput {
+                from: begins_at,
+                bytes: Vec::new(),
+            });
             output = Box::new(FilterStage {
                 chain: Rc::clone(self),
                 position,
@@ -159,27 +149,10 @@ impl<'a> Chain<'a> {
                 produced: 0,
                 report: Rc::clone(&place.report),
                 retry_input,
-                store_failed: false,
+                replayed: false,
             });
         }
         output
-    }
-
-    fn kept_by_the_store(&self, kept: &mut Option<Box<dyn Production>>, bytes: &[u8]) -> bool {
-        let written = match (kept.as_mut(), self.store) {
-            (Some(production), _) => production.write(bytes),
-            (None, Some(store)) => store
-                .produce()
-                .and_then(|production| kept.insert(production).write(bytes)),
-            (None, None) => return false,
-        };
-        match written {
-            Ok(()) => true,
-            Err(failure) => {
-                self.store_failure.borrow_mut().get_or_insert(failure);
-                false
-            }
-        }
     }
 }
 
@@ -195,7 +168,7 @@ struct FilterStage<'a> {
     produced: u64,
     report: Rc<Cell<StageReport>>,
     retry_input: Option<RetryInput>,
-    store_failed: bool,
+    replayed: bool,
 }
 
 impl FilterStage<'_> {
@@ -235,14 +208,14 @@ impl FilterStage<'_> {
             self.let_go_of_the_retry_input();
             return;
         }
-        if let Some(retry) = self.retry_input.take() {
-            self.replay_from_the_retry_input(retry, offset);
+        if self.replayed_from_the_retry_input(offset) {
             return;
         }
         self.upstream = self.chain.stages(self.position, Reading::Again);
         self.upstream_finished = false;
         self.left_to_skip = offset;
         self.input_at = offset;
+        self.replayed = false;
         self.pending = PendingInput::new();
     }
 
@@ -251,40 +224,48 @@ impl FilterStage<'_> {
             return;
         };
         let read = self.pending.unread().get(..consumed).unwrap_or_default();
-        if !read.is_empty() && !self.chain.kept_by_the_store(&mut retry.kept, read) {
-            self.stop_on_the_store_failure();
+        if retry.bytes.len().saturating_add(read.len()) > MOST_RETRY_INPUT_HELD {
+            self.let_go_of_the_retry_input();
+            return;
         }
+        if retry.bytes.capacity() == 0 && !read.is_empty() {
+            retry.bytes.reserve_exact(MOST_RETRY_INPUT_HELD);
+        }
+        retry.bytes.extend_from_slice(read);
     }
 
     fn let_go_of_the_retry_input(&mut self) {
         self.retry_input = None;
     }
 
-    fn stop_on_the_store_failure(&mut self) {
-        self.let_go_of_the_retry_input();
-        self.store_failed = true;
+    fn replayed_from_the_retry_input(&mut self, offset: u64) -> bool {
+        let Some(mut retry) = self.retry_input.take() else {
+            return false;
+        };
+        let skipped = offset
+            .checked_sub(retry.from)
+            .and_then(|skipped| usize::try_from(skipped).ok())
+            .filter(|skipped| *skipped <= retry.bytes.len());
+        let Some(skipped) = skipped else {
+            return false;
+        };
+        retry.bytes.extend_from_slice(self.pending.unread());
+        self.pending = PendingInput::resuming_within(retry.bytes, skipped);
+        self.input_at = offset;
+        self.replayed = true;
+        true
     }
 
-    fn replay_from_the_retry_input(&mut self, mut retry: RetryInput, offset: u64) {
-        let unread = self.pending.unread();
-        if !unread.is_empty() && !self.chain.kept_by_the_store(&mut retry.kept, unread) {
-            self.stop_on_the_store_failure();
-            return;
+    fn release_what_was_replayed_once_read(&mut self) {
+        if self.pending.is_empty() && self.replayed {
+            self.replayed = false;
+            self.pending = PendingInput::new();
         }
-        let rest = std::mem::replace(&mut self.upstream, Box::new(Exhausted));
-        self.upstream = Box::new(Replayed {
-            kept: retry.kept.map(Production::finished),
-            at: offset.saturating_sub(retry.from),
-            rest,
-            rest_finished: self.upstream_finished,
-        });
-        self.upstream_finished = false;
-        self.input_at = offset;
-        self.pending = PendingInput::new();
     }
 
     fn finish(&mut self, outcome: StageOutcome) -> Result<(), InputError> {
         self.let_go_of_the_retry_input();
+        self.replayed = false;
         self.pending = PendingInput::new();
         self.report.set(StageReport {
             outcome,
@@ -301,46 +282,6 @@ impl FilterStage<'_> {
     }
 }
 
-struct Replayed<'a> {
-    kept: Option<Rc<dyn ObjectBytes>>,
-    at: u64,
-    rest: Box<dyn Pull + 'a>,
-    rest_finished: bool,
-}
-
-impl Pull for Replayed<'_> {
-    fn pull(&mut self, into: &mut Vec<u8>) -> Result<bool, InputError> {
-        if let Some(kept) = &self.kept {
-            let wanted = kept
-                .length()
-                .saturating_sub(self.at)
-                .min(REPLAYED_IN_STEPS_OF);
-            if wanted > 0 {
-                let held = into.len();
-                into.resize(held.saturating_add(usize::try_from(wanted).unwrap_or(0)), 0);
-                kept.read_at(self.at, into.get_mut(held..).unwrap_or_default())?;
-                self.at = self.at.saturating_add(wanted);
-                return Ok(true);
-            }
-            self.kept = None;
-        }
-        if self.rest_finished {
-            return Ok(false);
-        }
-        let more = self.rest.pull(into)?;
-        self.rest_finished = !more;
-        Ok(more)
-    }
-}
-
-struct Exhausted;
-
-impl Pull for Exhausted {
-    fn pull(&mut self, _into: &mut Vec<u8>) -> Result<bool, InputError> {
-        Ok(false)
-    }
-}
-
 fn skippable(left: u64, available: usize) -> usize {
     usize::try_from(left).unwrap_or(usize::MAX).min(available)
 }
@@ -349,9 +290,6 @@ impl Pull for FilterStage<'_> {
     fn pull(&mut self, into: &mut Vec<u8>) -> Result<bool, InputError> {
         let mut decoded_in_this_step = Vec::with_capacity(MOST_OUTPUT_PER_STEP);
         loop {
-            if self.store_failed {
-                return Ok(false);
-            }
             if let Some(outcome) = self.decoder.finished() {
                 self.finish(outcome)?;
                 return Ok(false);
@@ -368,20 +306,14 @@ impl Pull for FilterStage<'_> {
                     &mut decoded_in_this_step,
                 )?
                 .min(self.pending.len());
-            if decoded_in_this_step.is_empty() {
-                self.kept_for_a_retry(consumed);
-            } else {
-                self.let_go_of_the_retry_input();
-            }
+            self.kept_for_a_retry(consumed);
             self.pending.consume(consumed);
+            self.release_what_was_replayed_once_read();
             self.input_at = self
                 .input_at
                 .saturating_add(u64::try_from(consumed).unwrap_or(u64::MAX));
             if let Some(offset) = self.decoder.read_again_from() {
                 self.read_again_from(offset);
-            }
-            if self.store_failed {
-                return Ok(false);
             }
             let appended = decoded_in_this_step.len();
             self.chain.work.charge_bytes_within_the_budget(
@@ -413,16 +345,11 @@ pub struct Pipeline<'a> {
     pub output: Box<dyn Pull + 'a>,
     pub reports: Vec<Rc<Cell<StageReport>>>,
     retry_points: Vec<Rc<Cell<Option<u64>>>>,
-    store_failure: Rc<RefCell<Option<StoreError>>>,
 }
 
 impl Pipeline<'_> {
     pub fn retry_points(&self) -> Vec<Option<u64>> {
         self.retry_points.iter().map(|point| point.get()).collect()
-    }
-
-    pub fn store_failure(&self) -> Option<StoreError> {
-        self.store_failure.borrow_mut().take()
     }
 }
 
@@ -432,19 +359,13 @@ pub fn pipeline<'a>(
     limit: Option<u64>,
     reading: Reading,
     work: &WorkMeter,
-    resume: Resume<'_, 'a>,
+    retry_points: &[Option<u64>],
 ) -> Pipeline<'a> {
     let chain = Rc::new(Chain {
         source,
         places: filters
             .iter()
-            .zip(
-                resume
-                    .retry_points
-                    .iter()
-                    .copied()
-                    .chain(std::iter::repeat(None)),
-            )
+            .zip(retry_points.iter().copied().chain(std::iter::repeat(None)))
             .map(|(filter, retry_point)| PlaceInTheChain {
                 filter: *filter,
                 report: Rc::new(Cell::new(StageReport::UNFINISHED)),
@@ -453,8 +374,6 @@ pub fn pipeline<'a>(
             .collect(),
         limit,
         work: work.clone(),
-        store: resume.store,
-        store_failure: Rc::new(RefCell::new(None)),
     });
     let reports = chain
         .places
@@ -466,13 +385,11 @@ pub fn pipeline<'a>(
         .iter()
         .map(|place| Rc::clone(&place.begins_again_at))
         .collect();
-    let store_failure = Rc::clone(&chain.store_failure);
     let output = chain.stages(filters.len(), reading);
     Pipeline {
         output,
         reports,
         retry_points,
-        store_failure,
     }
 }
 
@@ -522,8 +439,7 @@ mod tests {
     use std::cell::Cell;
     use std::rc::Rc;
 
-    use super::{Pipeline, Resume, SourceFactory, StageOutcome, StageReport};
-    use crate::byte_store::{ByteStore, Production, StoreError, StoreFault, StoreInMemory};
+    use super::{MOST_RETRY_INPUT_HELD, Pipeline, SourceFactory, StageOutcome, StageReport};
     use crate::object::Object;
     use crate::pdf::objects::Filter;
     use crate::pulled::{Reading, WindowSource};
@@ -557,11 +473,7 @@ mod tests {
         reading: Reading,
         work: &WorkMeter,
     ) -> Pipeline<'a> {
-        let resume = Resume {
-            retry_points: &[],
-            store: None,
-        };
-        super::pipeline(source, filters, limit, reading, work, resume)
+        super::pipeline(source, filters, limit, reading, work, &[])
     }
 
     fn held(stream: Vec<u8>) -> SourceFactory<'static> {
@@ -660,7 +572,7 @@ mod tests {
         let mut layers = vec![b"payload at the bottom".repeat(50)];
         for _ in 0..RETRIED_FLATE_FILTERS {
             let inner = layers.last().unwrap();
-            layers.push(after_a_first_line_that_inflates_to_nothing(&zlib(inner)));
+            layers.push(stored_blocks_of(2 * MOST_RETRY_INPUT_HELD, &zlib(inner)));
         }
         let stream = hex(layers.last().unwrap());
         let mut filters = vec![Filter::AsciiHex];
@@ -725,11 +637,11 @@ mod tests {
     }
 
     const RETRIED_FILTERS: usize = 8;
-    const FAILED_ATTEMPT_BYTES: usize = 64 * 1024;
+    const FAILED_ATTEMPT_BYTES: usize = MOST_RETRY_INPUT_HELD / 2;
 
     #[test]
-    fn a_retry_whose_input_is_kept_in_the_store_decodes_it_again_without_building_the_source_again()
-    {
+    fn a_retry_whose_input_fits_what_is_held_for_it_decodes_it_again_without_building_the_source_again()
+     {
         let layers = layers_retried_after(FAILED_ATTEMPT_BYTES, RETRIED_FILTERS);
         let built = Rc::new(Cell::new(0));
         let mut decoding = super::pipeline(
@@ -738,10 +650,7 @@ mod tests {
             None,
             Reading::First,
             &WorkMeter::unlimited(),
-            Resume {
-                retry_points: &[],
-                store: Some(&StoreInMemory),
-            },
+            &[],
         );
 
         let output = decoded_to_the_end(&mut decoding);
@@ -749,12 +658,11 @@ mod tests {
         assert!(output == layers[0]);
         assert_eq!(built.get(), 1);
         assert!(decoding.retry_points().iter().all(Option::is_some));
-        assert!(decoding.store_failure().is_none());
     }
 
     #[test]
-    fn a_retry_with_no_store_to_keep_its_input_builds_the_source_again_once() {
-        let layers = layers_retried_after(FAILED_ATTEMPT_BYTES, RETRIED_FILTERS);
+    fn a_retry_whose_input_passes_what_is_held_for_it_builds_the_source_again_once() {
+        let layers = layers_retried_after(2 * MOST_RETRY_INPUT_HELD, RETRIED_FILTERS);
         let built = Rc::new(Cell::new(0));
         let mut decoding = super::pipeline(
             counted(layers.last().unwrap().clone(), Rc::clone(&built)),
@@ -762,54 +670,13 @@ mod tests {
             None,
             Reading::First,
             &WorkMeter::unlimited(),
-            Resume {
-                retry_points: &[],
-                store: None,
-            },
+            &[],
         );
 
         let output = decoded_to_the_end(&mut decoding);
 
         assert!(output == layers[0]);
         assert_eq!(built.get(), 1 + u64::try_from(RETRIED_FILTERS).unwrap());
-    }
-
-    struct RefusingEveryUnit;
-
-    impl ByteStore for RefusingEveryUnit {
-        fn produce(&self) -> Result<Box<dyn Production>, StoreError> {
-            Err(StoreError::Fault(StoreFault::ProducedWhileProducing))
-        }
-
-        fn memory_it_can_give_back(&self) -> u64 {
-            0
-        }
-
-        fn give_back_memory(&self, _bytes: u64) {}
-    }
-
-    #[test]
-    fn a_store_failing_to_keep_a_retry_input_ends_the_decoding_and_is_reported() {
-        let layers = layers_retried_after(FAILED_ATTEMPT_BYTES, 1);
-        let mut decoding = super::pipeline(
-            held(layers.last().unwrap().clone()),
-            &[Filter::Flate],
-            None,
-            Reading::First,
-            &WorkMeter::unlimited(),
-            Resume {
-                retry_points: &[],
-                store: Some(&RefusingEveryUnit),
-            },
-        );
-
-        let output = decoded_to_the_end(&mut decoding);
-
-        assert_eq!(output, Vec::<u8>::new());
-        assert!(matches!(
-            decoding.store_failure(),
-            Some(StoreError::Fault(StoreFault::ProducedWhileProducing))
-        ));
     }
 
     #[test]
@@ -833,10 +700,7 @@ mod tests {
             None,
             Reading::Again,
             &WorkMeter::unlimited(),
-            Resume {
-                retry_points: &retry_points,
-                store: None,
-            },
+            &retry_points,
         );
         let output = decoded_to_the_end(&mut resumed);
 
@@ -855,10 +719,7 @@ mod tests {
             None,
             Reading::First,
             &work,
-            Resume {
-                retry_points: &[],
-                store: Some(&StoreInMemory),
-            },
+            &[],
         );
         assert!(decoded_to_the_end(&mut decoding) == layers[0]);
         work.spent()
@@ -995,7 +856,7 @@ mod tests {
     #[test]
     fn a_stage_whose_source_built_again_ends_before_the_offset_it_reads_again_from_is_a_read_error()
     {
-        let stream = after_a_first_line_that_inflates_to_nothing(&zlib(b"the second line"));
+        let stream = stored_blocks_of(2 * MOST_RETRY_INPUT_HELD, &zlib(b"the second line"));
         let built = Rc::new(Cell::new(0u32));
         let first_build = stream.clone();
         let ends_before_the_second_line = stream[..2].to_vec();

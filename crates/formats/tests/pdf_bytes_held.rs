@@ -1026,6 +1026,8 @@ fn finding_the_objects_of_an_object_stream_decoded_again_costs_about_one_decodin
 
 thread_local! {
     static A_UNIT_IS_BEING_PRODUCED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static BYTES_THE_STORE_HOLDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static MOST_BYTES_THE_STORE_HELD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 struct OneUnitAtATime;
@@ -1049,6 +1051,7 @@ impl ByteStore for OneUnitAtATime {
 
 impl Drop for ProducedAlone {
     fn drop(&mut self) {
+        held_by_the_store_less(self.0.len());
         A_UNIT_IS_BEING_PRODUCED.set(false);
     }
 }
@@ -1056,6 +1059,9 @@ impl Drop for ProducedAlone {
 impl Production for ProducedAlone {
     fn write(&mut self, bytes: &[u8]) -> Result<(), StoreError> {
         self.0.extend_from_slice(bytes);
+        let held = BYTES_THE_STORE_HOLDS.get().saturating_add(bytes.len());
+        BYTES_THE_STORE_HOLDS.set(held);
+        MOST_BYTES_THE_STORE_HELD.set(MOST_BYTES_THE_STORE_HELD.get().max(held));
         Ok(())
     }
 
@@ -1072,7 +1078,29 @@ impl Production for ProducedAlone {
     }
 
     fn finished(mut self: Box<Self>) -> Rc<dyn ObjectBytes> {
-        Rc::new(Kept(std::mem::take(&mut self.0)))
+        Rc::new(KeptAlone(std::mem::take(&mut self.0)))
+    }
+}
+
+fn held_by_the_store_less(bytes: usize) {
+    BYTES_THE_STORE_HOLDS.set(BYTES_THE_STORE_HOLDS.get().saturating_sub(bytes));
+}
+
+struct KeptAlone(Vec<u8>);
+
+impl Drop for KeptAlone {
+    fn drop(&mut self) {
+        held_by_the_store_less(self.0.len());
+    }
+}
+
+impl ObjectBytes for KeptAlone {
+    fn length(&self) -> u64 {
+        self.0.as_slice().length()
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.0.as_slice().read_at(offset, into)
     }
 }
 
@@ -1156,6 +1184,73 @@ fn a_retried_flate_filter_costs_the_same_work_however_many_produced_bytes_are_he
     assert_eq!(
         none_held.work_spent, unbounded.work_spent,
         "work spent holding no produced bytes and holding them without bound"
+    );
+    Ok(())
+}
+
+fn pdf_of_object_streams_whose_second_flate_filter_retries_after(
+    failed_attempt_bytes: usize,
+    streams: usize,
+    script_bytes: usize,
+) -> Result<(Vec<u8>, usize), Box<dyn std::error::Error>> {
+    let mut document = b"%PDF-1.5\n".to_vec();
+    let mut decoded_bytes = 0usize;
+    for stream in 0..streams {
+        let object = stream.checked_add(1000).ok_or("the object number fits")?;
+        let header = format!("{object} 0 ");
+        let mut decoded = header.clone().into_bytes();
+        decoded.extend_from_slice(b"<< /S /JavaScript /JS (");
+        decoded.extend_from_slice(&script(stream, script_bytes));
+        decoded.extend_from_slice(b") >>\n");
+        decoded_bytes = decoded_bytes
+            .checked_add(decoded.len())
+            .ok_or("the decoded length fits")?;
+        let inner = retried_after(failed_attempt_bytes, &flated(decoded, 1)?);
+        let data = flated(inner, 1)?;
+        let number = stream.checked_add(1).ok_or("the stream number fits")?;
+        write!(
+            &mut WriteBytes(&mut document),
+            "{number} 0 obj\n<< /Type/ObjStm /N 1 /First {} /Filter [/FlateDecode /FlateDecode] /Length {}>>\nstream\n",
+            header.len(),
+            data.len()
+        )?;
+        document.extend_from_slice(&data);
+        document.extend_from_slice(b"\nendstream\nendobj\n");
+    }
+    document.extend_from_slice(b"trailer\n<< /Root 1 0 R >>\n%%EOF\n");
+    Ok((document, decoded_bytes))
+}
+
+#[test]
+fn object_streams_whose_flate_filters_were_retried_hold_no_more_in_the_store_than_they_decode()
+-> Outcome {
+    const STREAMS: usize = 64;
+    const FAILED_ATTEMPT_BYTES: usize = 32 * KIBIBYTE;
+    let (document, decoded_bytes) = pdf_of_object_streams_whose_second_flate_filter_retries_after(
+        FAILED_ATTEMPT_BYTES,
+        STREAMS,
+        KIBIBYTE,
+    )?;
+    MOST_BYTES_THE_STORE_HELD.set(BYTES_THE_STORE_HOLDS.get());
+    let before = BYTES_THE_STORE_HOLDS.get();
+
+    let walked = parts_and_work_walking(document, 0)?;
+
+    let scripts: Vec<usize> = walked
+        .parts
+        .iter()
+        .filter_map(|part| script_number(part).filter(|number| *part == script(*number, KIBIBYTE)))
+        .collect();
+    assert_eq!(
+        scripts,
+        (0..STREAMS).collect::<Vec<_>>(),
+        "every script is handed on"
+    );
+    let most = MOST_BYTES_THE_STORE_HELD.get().saturating_sub(before);
+    let one_script_handed_on = script(0, KIBIBYTE).len();
+    assert!(
+        most <= decoded_bytes.saturating_add(one_script_handed_on),
+        "{most} bytes held by the store for {STREAMS} object streams decoding to {decoded_bytes} bytes and one script handed on"
     );
     Ok(())
 }
