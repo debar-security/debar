@@ -4,10 +4,8 @@ use crate::packed_executables::fixed_dos_header::{
 
 const SECTION_ALIGNMENT: u32 = 0x1000;
 const FILE_ALIGNMENT: u32 = 0x200;
-const FIRST_SECTION_ADDRESS: u32 = 0x1000;
-const HEADERS_BYTES: u32 = 0x200;
-const HEADERS_BYTES_BEHIND_AN_EMPTY_SECTION: u32 = 0x400;
-const LARGEST_REBUILT_SECTION: u64 = 1 << 30;
+const LARGEST_REBUILT_SECTIONS: u64 = 1 << 30;
+pub const MOST_REBUILT_SECTIONS: usize = 96;
 const SECTION_TABLE_AT: usize = 0x1c8;
 const SECTION_ENTRY_BYTES: usize = 40;
 const SECTION_COUNT_AT: usize = 0xd6;
@@ -17,7 +15,7 @@ const IMAGE_LENGTH_AT: usize = 0x120;
 const HEADERS_LENGTH_AT: usize = 0x124;
 const EVERY_SECTION_FLAG: u32 = u32::MAX;
 const EMPTY_SECTION_NAME: &[u8] = b"empty";
-const REBUILT_SECTION_NAME: &[u8] = b".clam01";
+const REBUILT_SECTION_NAME: &str = ".clam";
 
 const PROGRAM_HEADER_HALF_WORDS: [(usize, u16); 9] = [
     (0xd4, 0x014c),
@@ -45,31 +43,51 @@ const PROGRAM_HEADER_WORDS: [(usize, u32); 12] = [
     (0x13c, 0x1000),
 ];
 
+#[derive(Debug, Clone, Copy)]
 pub struct RebuiltSection {
     pub address: u32,
+    pub virtual_length: u32,
     pub length: u32,
 }
 
 pub struct RebuiltHeaders {
     pub headers: Vec<u8>,
-    pub padding: usize,
+    pub paddings: Vec<usize>,
 }
 
 pub fn rebuilt_headers(
     image_base: u32,
     entry_point: u32,
-    section: &RebuiltSection,
+    sections: &[RebuiltSection],
 ) -> Option<RebuiltHeaders> {
-    let length = section.length;
-    let behind_an_empty_section = section.address > FIRST_SECTION_ADDRESS;
-    let headers_length = if behind_an_empty_section {
-        HEADERS_BYTES_BEHIND_AN_EMPTY_SECTION
-    } else {
-        HEADERS_BYTES
+    let first_address = sections.first()?.address;
+    let unaligned_headers = |count: usize| {
+        u32::try_from(
+            SECTION_ENTRY_BYTES
+                .checked_mul(count)?
+                .checked_add(SECTION_TABLE_AT)?,
+        )
+        .ok()
     };
-    let section_in_the_file = aligned_up(u64::from(length), FILE_ALIGNMENT);
-    let file_length = section_in_the_file.checked_add(u64::from(headers_length))?;
-    if section_in_the_file > LARGEST_REBUILT_SECTION || file_length > LARGEST_REBUILT_SECTION {
+    let mut headers_length = aligned_up_32(unaligned_headers(sections.len())?, FILE_ALIGNMENT);
+    let behind_an_empty_section = first_address > aligned_up_32(headers_length, SECTION_ALIGNMENT);
+    if behind_an_empty_section {
+        headers_length = aligned_up_32(
+            unaligned_headers(sections.len().checked_add(1)?)?,
+            FILE_ALIGNMENT,
+        );
+    }
+    let section_count = sections
+        .len()
+        .checked_add(usize::from(behind_an_empty_section))?;
+    if section_count > MOST_REBUILT_SECTIONS {
+        return None;
+    }
+    let sections_in_the_file = sections.iter().try_fold(0u64, |total, section| {
+        total.checked_add(aligned_up(u64::from(section.length), FILE_ALIGNMENT))
+    })?;
+    let file_length = sections_in_the_file.checked_add(u64::from(headers_length))?;
+    if sections_in_the_file > LARGEST_REBUILT_SECTIONS || file_length > LARGEST_REBUILT_SECTIONS {
         return None;
     }
     let mut file = vec![0u8; usize::try_from(headers_length).ok()?];
@@ -84,42 +102,52 @@ pub fn rebuilt_headers(
     put(
         &mut file,
         SECTION_COUNT_AT,
-        &u16::from(behind_an_empty_section)
-            .wrapping_add(1)
-            .to_le_bytes(),
+        &u16::try_from(section_count).ok()?.to_le_bytes(),
     )?;
     put(&mut file, ENTRY_POINT_AT, &entry_point.to_le_bytes())?;
     put(&mut file, IMAGE_BASE_AT, &image_base.to_le_bytes())?;
     put(&mut file, HEADERS_LENGTH_AT, &headers_length.to_le_bytes())?;
-    let mut image_length = u64::from(SECTION_ALIGNMENT);
+    let mut image_length = aligned_up_32(headers_length, SECTION_ALIGNMENT);
     let mut entry_at = SECTION_TABLE_AT;
     if behind_an_empty_section {
-        let empty_length = section.address.wrapping_sub(FIRST_SECTION_ADDRESS);
+        let empty_address = image_length;
+        let empty_length = first_address.wrapping_sub(empty_address);
         put(&mut file, entry_at, EMPTY_SECTION_NAME)?;
+        section_entry(&mut file, entry_at, [empty_length, empty_address, 0, 0])?;
+        image_length = image_length.wrapping_add(aligned_up_32(empty_length, SECTION_ALIGNMENT));
+        entry_at = entry_at.checked_add(SECTION_ENTRY_BYTES)?;
+    }
+    let mut placed_at = headers_length;
+    let mut paddings = Vec::with_capacity(sections.len());
+    for (number, section) in (1u32..).zip(sections) {
+        put(
+            &mut file,
+            entry_at,
+            format!("{REBUILT_SECTION_NAME}{number:02}").as_bytes(),
+        )?;
         section_entry(
             &mut file,
             entry_at,
-            [empty_length, FIRST_SECTION_ADDRESS, 0, 0],
+            [
+                section.virtual_length,
+                section.address,
+                section.length,
+                placed_at,
+            ],
         )?;
+        let in_the_file = aligned_up_32(section.length, FILE_ALIGNMENT);
+        paddings.push(usize::try_from(in_the_file.checked_sub(section.length)?).ok()?);
+        placed_at = placed_at.wrapping_add(in_the_file);
         image_length =
-            image_length.checked_add(aligned_up(u64::from(empty_length), SECTION_ALIGNMENT))?;
+            image_length.wrapping_add(aligned_up_32(section.virtual_length, SECTION_ALIGNMENT));
         entry_at = entry_at.checked_add(SECTION_ENTRY_BYTES)?;
     }
-    put(&mut file, entry_at, REBUILT_SECTION_NAME)?;
-    section_entry(
-        &mut file,
-        entry_at,
-        [length, section.address, length, headers_length],
-    )?;
-    image_length = image_length.checked_add(aligned_up(u64::from(length), SECTION_ALIGNMENT))?;
-    let image_length = image_length.to_le_bytes();
-    put(&mut file, IMAGE_LENGTH_AT, image_length.get(..4)?)?;
+    put(&mut file, IMAGE_LENGTH_AT, &image_length.to_le_bytes())?;
     Some(RebuiltHeaders {
         headers: file,
-        padding: usize::try_from(section_in_the_file.checked_sub(u64::from(length))?).ok()?,
+        paddings,
     })
 }
-
 fn section_entry(file: &mut [u8], at: usize, sizes_and_places: [u32; 4]) -> Option<()> {
     for (index, value) in (0usize..).zip(sizes_and_places) {
         put(
@@ -135,6 +163,10 @@ fn put(file: &mut [u8], at: usize, bytes: &[u8]) -> Option<()> {
     file.get_mut(at..at.checked_add(bytes.len())?)?
         .copy_from_slice(bytes);
     Some(())
+}
+
+fn aligned_up_32(value: u32, alignment: u32) -> u32 {
+    value.wrapping_add(alignment.wrapping_sub(1)) & !alignment.wrapping_sub(1)
 }
 
 fn aligned_up(value: u64, alignment: u32) -> u64 {

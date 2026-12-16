@@ -214,6 +214,7 @@ pub fn hashed_sections(object: &dyn ObjectBytes) -> Result<HashedSections, Input
 
 pub struct PackingLayout {
     pub optional_header_bytes: u64,
+    pub aligned_header_bytes: u32,
     pub image_base: u32,
     pub entry_point_address: u32,
     pub entry_point: u32,
@@ -241,6 +242,10 @@ pub fn narrow_packing_layout(
     }
     Ok(Some(PackingLayout {
         optional_header_bytes: parsed.headers.optional_header_bytes,
+        aligned_header_bytes: aligned_up(
+            parsed.headers.header_bytes,
+            parsed.headers.section_alignment,
+        ),
         image_base: parsed.headers.image_base,
         entry_point_address: parsed.headers.entry_point_address,
         entry_point: parsed.entry_point,

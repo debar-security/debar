@@ -1,17 +1,18 @@
 pub mod fixed_dos_header;
 pub mod rebuilt_executable;
+pub mod unpacked_child;
 pub mod working_image;
 
-use debar_image::{FoundBy, ObjectKind};
+use debar_image::ObjectKind;
 
 use crate::context::{ModuleContext, Unpacker};
 use crate::executable_layout::narrow_packing_layout;
 use crate::facts::Unsupported;
+use crate::fsg_packed_executables::{FsgAttempt, fsg_attempt};
 use crate::limits::Limit;
-use crate::module::{
-    FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource, Stage,
-};
+use crate::module::{FormatModule, ModuleError, ModuleOutput, PartSource, Stage};
 use crate::object::Object;
+use crate::packed_executables::unpacked_child::{Piece, unpacked_child};
 use crate::upack_packed_executables::{UnpackedUpack, UpackAttempt, upack_attempt};
 use crate::upx_packed_executables::{upx_packed_image_left_unopened, upx_unpacked_child};
 
@@ -81,6 +82,20 @@ fn outputs_in_the_reference_order<'o>(
         }
         UpackAttempt::SwitchedOff | UpackAttempt::NotUpack | UpackAttempt::NotUnpacked => {}
     }
+    let fsg = fsg_attempt(object, &layout, switched_on, context)?;
+    match fsg {
+        FsgAttempt::Unpacked(child) => {
+            outputs.insert(0, child);
+            return Ok(outputs);
+        }
+        FsgAttempt::ScanEnds => return Ok(outputs),
+        FsgAttempt::SwitchedOff if context.records_wanted() => {
+            outputs.push(ModuleOutput::SwitchedOff(Unsupported::FsgPackedImage));
+        }
+        FsgAttempt::SwitchedOff | FsgAttempt::NotFsg | FsgAttempt::NotUnpacked => {}
+    }
+    let recognised_and_not_unpacked =
+        matches!(upack, UpackAttempt::NotUnpacked) || matches!(fsg, FsgAttempt::NotUnpacked);
     let upx = if switched_on.is_on(Unpacker::Upx) {
         upx_unpacked_child(object, &layout, context)?
     } else {
@@ -93,7 +108,7 @@ fn outputs_in_the_reference_order<'o>(
     };
     match upx {
         Some(child) => outputs.insert(0, child),
-        None if matches!(upack, UpackAttempt::NotUnpacked) => {
+        None if recognised_and_not_unpacked => {
             context.reached_silently(Limit::DamagedStructure);
         }
         None => {}
@@ -105,19 +120,12 @@ fn upack_child<'o>(
     unpacked: &UnpackedUpack,
     context: &mut ModuleContext,
 ) -> Result<ModuleOutput<'o>, ModuleError> {
-    let mut production = context.produce().map_err(ModuleError::Store)?;
-    for piece in [
-        unpacked.rebuilt.headers.as_slice(),
-        unpacked.section.as_slice(),
-        &vec![0; unpacked.rebuilt.padding],
-    ] {
-        production.write(piece).map_err(ModuleError::Store)?;
-    }
-    Ok(ModuleOutput::Part(Part {
-        bytes: PartBytes::Kept(production.finished()),
-        role: PartRole::Child {
-            kind: None,
-            found_by: FoundBy::TheReference,
-        },
-    }))
+    unpacked_child(
+        &[
+            Piece::Bytes(&unpacked.headers),
+            Piece::Bytes(&unpacked.section),
+            Piece::Zeros(unpacked.padding),
+        ],
+        context,
+    )
 }
