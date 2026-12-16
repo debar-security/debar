@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::fmt;
 
 use debar_image::{
@@ -217,7 +218,9 @@ impl Recognition<'_, '_, '_> {
         self.type_finds.bound_reached |= outcomes.type_finds.bound_reached;
         self.type_finds.left_out |= outcomes.type_finds.left_out;
         self.type_finds.extra_files_reached |= outcomes.type_finds.extra_files_reached;
-        Ok(in_the_order_recognised(&outcomes.types_found))
+        let mut types_found = outcomes.types_found;
+        put_in_the_order_recognised(&mut types_found);
+        Ok(types_found)
     }
 }
 
@@ -281,10 +284,19 @@ fn wide_text(first_bytes: &[u8], text_bytes: &ByteSet) -> Option<ObjectKind> {
     })
 }
 
-fn in_the_order_recognised(types_found: &[TypeFound]) -> Vec<TypeFound> {
+fn in_the_order_recognised(types_found: &[TypeFound]) -> Cow<'_, [TypeFound]> {
+    if types_found.is_sorted_by_key(|found| found.recognised_at) {
+        return Cow::Borrowed(types_found);
+    }
     let mut ordered = types_found.to_vec();
-    ordered.sort_by_key(|found| found.recognised_at);
-    ordered
+    put_in_the_order_recognised(&mut ordered);
+    Cow::Owned(ordered)
+}
+
+fn put_in_the_order_recognised(types_found: &mut [TypeFound]) {
+    if !types_found.is_sorted_by_key(|found| found.recognised_at) {
+        types_found.sort_by_key(|found| found.recognised_at);
+    }
 }
 
 fn holds_a_kind_that_always_replaces(

@@ -1092,11 +1092,6 @@ impl SelectedGroup<'_> {
         }
     }
 
-    fn forget_held_parts(&mut self, signature: u32) {
-        self.chains.remove(&signature);
-        self.first_part_starts.remove(&signature);
-    }
-
     fn forget_chain(&mut self, signature: u32) {
         self.chains.remove(&signature);
         self.first_part_starts.remove(&signature);
@@ -2566,15 +2561,14 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         if end_adds_nothing(header, own_ends, candidate.first_start) {
             return Ok(());
         }
-        let record = view.signature(PatternSignatureId(signature))?;
-        let finds_a_type = matches!(record.outcome, RecordedOutcome::TypeFound(_));
         if deferral == Deferral::Allowed
-            && !finds_a_type
             && let Some(useful_until) = deferrable_until(view, header, own_ends, candidate)?
+            && !(group.finds_types && view.signature_finds_a_type(PatternSignatureId(signature))?)
         {
             self.defer(candidate, signature, useful_until);
             return Ok(());
         }
+        let record = view.signature(PatternSignatureId(signature))?;
         if !self.category_is_live(record.category) {
             return Ok(());
         }
@@ -2814,22 +2808,19 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         group: usize,
         outcome: RecordedOutcome,
     ) -> Result<bool, PatternScanError> {
-        if let RecordedOutcome::TypeFound(_) = outcome {
-            return Ok(self
-                .groups
-                .get(group)
-                .is_some_and(|group| group.finds_types));
-        }
-        let RecordedOutcome::Subsignature { logical, .. } = outcome else {
+        let Some(group) = self.groups.get(group) else {
             return Ok(false);
         };
-        Ok(self
-            .groups
-            .get(group)
-            .and_then(|group| group.logical.as_ref())
-            .map(|state| state.runs_a_program(logical))
-            .transpose()?
-            .unwrap_or(false))
+        match outcome {
+            RecordedOutcome::Subsignature { logical, .. } => Ok(group
+                .logical
+                .as_ref()
+                .map(|state| state.runs_a_program(logical))
+                .transpose()?
+                .unwrap_or(false)),
+            RecordedOutcome::TypeFound(_) => Ok(group.finds_types),
+            RecordedOutcome::Detection(_) => Ok(false),
+        }
     }
 
     fn remember_part_end(
@@ -2959,7 +2950,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             group.found_types |= type_found;
             if found_at_every_offset {
                 if clears_held_parts {
-                    group.forget_held_parts(signature);
+                    group.forget_chain(signature);
                 }
             } else {
                 group.detected.insert(signature);
