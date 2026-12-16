@@ -1741,6 +1741,44 @@ fn pdf_with_scripts_in_one_object_stream_decoding_to(
     scripts: usize,
     indirect_lengths: usize,
 ) -> (Vec<u8>, usize) {
+    pdf_with_scripts_in_one_object_stream_encoded(scripts, indirect_lengths, zlib_best)
+}
+
+fn zlib_best(decoded: &[u8]) -> Vec<u8> {
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
+    encoder.write_all(decoded).unwrap();
+    encoder.finish().unwrap()
+}
+
+fn adler32(bytes: &[u8]) -> u32 {
+    let (mut low, mut high) = (1u32, 0u32);
+    for byte in bytes {
+        low = (low + u32::from(*byte)) % 65_521;
+        high = (high + low) % 65_521;
+    }
+    high << 16 | low
+}
+
+const EMPTY_STORED_BLOCK: [u8; 5] = [0, 0, 0, 0xff, 0xff];
+const EMPTY_STORED_BLOCKS_LEADING: usize = 1_536 * 1024 / EMPTY_STORED_BLOCK.len();
+
+fn zlib_after_empty_stored_blocks(decoded: &[u8]) -> Vec<u8> {
+    let mut stream = vec![0x78, 0x01];
+    for _ in 0..EMPTY_STORED_BLOCKS_LEADING {
+        stream.extend_from_slice(&EMPTY_STORED_BLOCK);
+    }
+    let mut encoder = DeflateEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(decoded).unwrap();
+    stream.extend_from_slice(&encoder.finish().unwrap());
+    stream.extend_from_slice(&adler32(decoded).to_be_bytes());
+    stream
+}
+
+fn pdf_with_scripts_in_one_object_stream_encoded(
+    scripts: usize,
+    indirect_lengths: usize,
+    encoded: fn(&[u8]) -> Vec<u8>,
+) -> (Vec<u8>, usize) {
     let mut bodies = Vec::new();
     for script in 0..scripts {
         let mut body = format!(
@@ -1766,9 +1804,7 @@ fn pdf_with_scripts_in_one_object_stream_decoding_to(
     for (_, body) in &bodies {
         decoded.extend_from_slice(body);
     }
-    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
-    encoder.write_all(&decoded).unwrap();
-    let data = encoder.finish().unwrap();
+    let data = encoded(&decoded);
     let mut document = b"%PDF-1.5\n".to_vec();
     document.extend_from_slice(
         format!(
@@ -3962,24 +3998,40 @@ fn marked_before_a_far_reference() -> Vec<u8> {
 const MSZIP_HISTORY_BYTES: u64 = 32 * 1024;
 const MOST_DECODER_MEMORY_SEARCHED: u64 = 64 << 20;
 
-fn decoder_reached_within(image: &Image, file: &[u8], decoder_bytes: u64) -> bool {
+fn scanned_with_decoder_memory(image: &Image, file: &[u8], decoder_bytes: u64) -> ScanReport {
     scan(
         image,
         &Held(file),
         &settings(&[("memory.decoder", format!("{decoder_bytes}B"))]),
         &mut Unobserved,
     )
-    .limits
-    .iter()
-    .any(|reached| reached.limit == Limit::LargestDecoderHistory)
+}
+
+fn decoder_reached(report: &ScanReport) -> bool {
+    report
+        .limits
+        .iter()
+        .any(|reached| reached.limit == Limit::LargestDecoderHistory)
+}
+
+fn decoder_reached_within(image: &Image, file: &[u8], decoder_bytes: u64) -> bool {
+    decoder_reached(&scanned_with_decoder_memory(image, file, decoder_bytes))
+}
+
+fn decodes_whole_within(image: &Image, file: &[u8], decoder_bytes: u64) -> Result<(), String> {
+    let report = scanned_with_decoder_memory(image, file, decoder_bytes);
+    if matches!(report.completion, Completion::Complete) && report.limits.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "within {decoder_bytes} bytes of memory.decoder the scan ended {:?}, limits reached {:?}",
+            report.completion, report.limits
+        ))
+    }
 }
 
 fn least_decoder_memory_decoding_whole(image: &Image, file: &[u8]) -> u64 {
-    assert!(!decoder_reached_within(
-        image,
-        file,
-        MOST_DECODER_MEMORY_SEARCHED
-    ));
+    decodes_whole_within(image, file, MOST_DECODER_MEMORY_SEARCHED).unwrap();
     let (mut short, mut enough) = (0, MOST_DECODER_MEMORY_SEARCHED);
     while enough - short > 1 {
         let between = short + (enough - short) / 2;
@@ -3989,6 +4041,7 @@ fn least_decoder_memory_decoding_whole(image: &Image, file: &[u8]) -> u64 {
             enough = between;
         }
     }
+    decodes_whole_within(image, file, enough).unwrap();
     enough
 }
 
@@ -4003,11 +4056,11 @@ fn nested_in_a_cabinet_decodes_within_what_its_history_leaves(
     let cabinet = mszip_cabinet_with_one_file(file);
 
     let one_byte_short = decoder_reached_within(&image, &cabinet, alone + MSZIP_HISTORY_BYTES - 1);
-    let beside_the_history = decoder_reached_within(&image, &cabinet, alone + MSZIP_HISTORY_BYTES);
+    let beside_the_history = decodes_whole_within(&image, &cabinet, alone + MSZIP_HISTORY_BYTES);
 
     assert_eq!(
         (one_byte_short, beside_the_history),
-        (true, false),
+        (true, Ok(())),
         "{requirement}: {case} in an MSZIP CAB needs the {alone} bytes it needs alone beside the folder's history"
     );
 }
@@ -7636,6 +7689,56 @@ fn memory_regenerated_reading_bounds_the_memory_held_to_read_content_decoded_aga
         );
     }
     pdf_object_streams_decoded_again_hold_their_reading(REQUIREMENT);
+    a_first_pass_retry_cache_leaves_what_fits_unchanged(REQUIREMENT);
+}
+
+fn regenerated_reading_named_at(
+    image: &Image,
+    document: &[u8],
+    produced: &str,
+    reading: u64,
+) -> bool {
+    let reading = format!("{reading}B");
+    regenerated_reading_named(&scanned_reading_within(
+        image,
+        document,
+        &[
+            ("memory.produced-bytes", produced),
+            ("memory.regenerated-reading", reading.as_str()),
+        ],
+    ))
+}
+
+fn a_first_pass_retry_cache_leaves_what_fits_unchanged(requirement: &str) {
+    const SEARCHED_IN_STEPS_OF: u64 = 64 * 1024;
+    const STEPS_SEARCHED: u64 = 1024;
+    let image = pdf_image();
+    let image = Image::open(&image).unwrap();
+    let (document, decoded_length) =
+        pdf_with_scripts_in_one_object_stream_encoded(48, 0, zlib_after_empty_stored_blocks);
+    assert!(decoded_length > 3 << 20);
+    let named_holding_nothing = |steps: u64| {
+        regenerated_reading_named_at(&image, &document, "0B", steps * SEARCHED_IN_STEPS_OF)
+    };
+    assert!(!named_holding_nothing(STEPS_SEARCHED));
+    let (mut short, mut enough) = (0, STEPS_SEARCHED);
+    while enough - short > 1 {
+        let between = short + (enough - short) / 2;
+        if named_holding_nothing(between) {
+            short = between;
+        } else {
+            enough = between;
+        }
+    }
+    let fits_holding_nothing = enough * SEARCHED_IN_STEPS_OF;
+
+    let named_with_room_for_a_retry =
+        regenerated_reading_named_at(&image, &document, "2MiB", fits_holding_nothing);
+
+    assert!(
+        !named_with_room_for_a_retry,
+        "{requirement}: what fits at memory.produced-bytes=0B, {fits_holding_nothing} bytes, fits at 2MiB too"
+    );
 }
 
 fn pdf_object_streams_decoded_again_hold_their_reading(requirement: &str) {

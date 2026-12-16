@@ -367,6 +367,7 @@ impl<'o> FourStreamBytes<'o> {
             self.stage = self.unsettled(converted, failed_at);
             return Ok(());
         }
+        self.stage = Stage::Ended;
         let settled = self.settled(converted, failed_at, at)?;
         let output_replaced = matches!(settled, Settled::SubStreamFailed(_));
         self.settled_into(settled);
@@ -457,11 +458,11 @@ impl Conversion<'_> {
                 Converted::Failed
             });
         };
-        self.written(piece, out_at, byte);
         self.advance_main();
-        if !self.history_fits() {
+        if self.outgrows_the_history(*out_at) {
             return Ok(Converted::HistoryOutgrown);
         }
+        self.written(piece, out_at, byte);
         let previous = self.previous;
         if !branches(previous, byte) {
             self.previous = byte;
@@ -547,10 +548,6 @@ impl Conversion<'_> {
     fn outgrows_the_history(&mut self, out_at: u64) -> bool {
         let overwrites = out_at >= self.tail_start.saturating_add(self.main_at);
         overwrites && !self.overwritten_held_to(self.overwritten.len().saturating_add(1))
-    }
-
-    fn history_fits(&mut self) -> bool {
-        self.overwritten_held_to(self.overwritten.len())
     }
 
     fn overwritten_held_to(&mut self, length: usize) -> bool {

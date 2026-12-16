@@ -262,9 +262,14 @@ struct FilterStage<'a> {
 
 impl FilterStage<'_> {
     fn noted_as_held(&self, step_held: usize, handed_on: usize) {
+        let kept_for_a_first_pass_retry = self
+            .retry_input
+            .as_ref()
+            .map_or(0, |retry| capacity_of(&retry.bytes));
         let alone = self
             .kept_bytes()
             .saturating_sub(self.upstream.kept_bytes())
+            .saturating_sub(kept_for_a_first_pass_retry)
             .saturating_add(u64::try_from(step_held).unwrap_or(u64::MAX));
         self.held_alone
             .set(self.held_alone.get().at_most(SourceHolds {
