@@ -30,9 +30,13 @@ const MOST_BLOCKS_OF_A_COMPONENT_IN_A_UNIT: u64 = 16;
 const MOST_BLOCKS_DECODED_FROM_A_BYTE: u64 = 4;
 const PRECISION_READ: u8 = 8;
 const SEGMENT_HEAD_LENGTH: usize = 4;
+const FRAME_FIELDS_LENGTH: usize = 10;
+const ARITHMETIC_CONDITIONING_MARKER: u8 = 0xcc;
+const SIDE_PAST_THE_DECODERS_LIMIT: [&str; 2] =
+    ["greater than width limit", "greater than height limit"];
 
 pub(crate) fn jpeg_fingerprint<R: Read, E>(
-    mut reader: R,
+    reader: R,
     object_length: u64,
     memory: Option<u64>,
     mut pay: impl FnMut(PictureWork) -> Result<(), E>,
@@ -40,12 +44,17 @@ pub(crate) fn jpeg_fingerprint<R: Read, E>(
     let held_object = object_length.saturating_mul(HELD_COPIES_OF_THE_OBJECT);
     allowance_after(memory, held_object.saturating_add(DECODER_FIXED_BYTES))?;
     let mut object = Vec::new();
+    object
+        .try_reserve_exact(usize_of(object_length))
+        .map_err(|_| NoFingerprint::Refused(Refusal::MemoryLimit))?;
     reader
+        .take(object_length)
         .read_to_end(&mut object)
         .map_err(|_| NoFingerprint::Damaged)?;
 
     let header = Header::read(&object)?;
     let picture_bytes = header
+        .frame
         .size
         .pixels()
         .checked_mul(header.layout_bytes())
@@ -54,12 +63,13 @@ pub(crate) fn jpeg_fingerprint<R: Read, E>(
         return Err(NoFingerprint::Refused(Refusal::BeyondTheReferenceBound));
     }
 
-    let plan = ShrinkingPlan::new(header.size, false);
+    let plan = ShrinkingPlan::new(header.frame.size, false);
     let need = header
+        .frame
         .decoder_bytes()
         .saturating_add(picture_bytes)
         .saturating_add(held_object)
-        .saturating_add(shrinking_beyond_the_grey_plane(&plan, header.size))
+        .saturating_add(shrinking_beyond_the_grey_plane(&plan, header.frame.size))
         .saturating_add(DECODER_FIXED_BYTES);
     allowance_after(memory, need)?;
     paid(&mut pay, header.work(&object, &plan))?;
@@ -76,9 +86,73 @@ pub(crate) fn jpeg_fingerprint<R: Read, E>(
     Ok(fingerprint_of(&plan.shrink_held_picture(plane)))
 }
 
-struct Header {
+pub(crate) struct FrameBound {
+    pub(crate) decoded_pixels: u64,
+    pub(crate) held_bytes: u64,
+    pub(crate) blocks_scanned: u64,
+}
+
+pub(crate) fn largest_frame_declared(object: &[u8], largest_side: u32) -> Option<FrameBound> {
+    let scans = ScansDeclared::of(object);
+    let frames = object
+        .windows(FRAME_FIELDS_LENGTH)
+        .filter_map(Frame::declared_in)
+        .filter(|frame| frame.size.width <= largest_side && frame.size.height <= largest_side);
+    let bounds = frames.map(|frame| FrameBound {
+        decoded_pixels: frame.size.pixels(),
+        held_bytes: frame
+            .decoder_bytes()
+            .saturating_add(frame.size.pixels().saturating_mul(frame.components)),
+        blocks_scanned: frame.blocks_scanned(&scans),
+    });
+    bounds.reduce(|largest, bound| FrameBound {
+        decoded_pixels: largest.decoded_pixels.max(bound.decoded_pixels),
+        held_bytes: largest.held_bytes.max(bound.held_bytes),
+        blocks_scanned: largest.blocks_scanned.max(bound.blocks_scanned),
+    })
+}
+
+struct Frame {
     size: PictureSize,
     components: u64,
+}
+
+impl Frame {
+    fn declared_in(fields: &[u8]) -> Option<Self> {
+        let [
+            MARK_BYTE,
+            marker,
+            _,
+            _,
+            precision,
+            height_high,
+            height_low,
+            width_high,
+            width_low,
+            components,
+        ] = *fields
+        else {
+            return None;
+        };
+        let size = PictureSize {
+            width: u32::from(u16::from_be_bytes([width_high, width_low])),
+            height: u32::from(u16::from_be_bytes([height_high, height_low])),
+        };
+        let decodable = FrameMarker::of(marker).declares_a_frame()
+            && marker != ARITHMETIC_CONDITIONING_MARKER
+            && precision == PRECISION_READ
+            && size.width > 0
+            && size.height > 0
+            && components > 0;
+        decodable.then_some(Self {
+            size,
+            components: u64::from(components),
+        })
+    }
+}
+
+struct Header {
+    frame: Frame,
     output: ColorSpace,
     layout: PixelLayout,
 }
@@ -102,11 +176,13 @@ impl Header {
         };
         let (output, layout) = output_for(input);
         Ok(Self {
-            size: PictureSize {
-                width: u32::try_from(width).unwrap_or(u32::MAX),
-                height: u32::try_from(height).unwrap_or(u32::MAX),
+            frame: Frame {
+                size: PictureSize {
+                    width: u32::try_from(width).unwrap_or(u32::MAX),
+                    height: u32::try_from(height).unwrap_or(u32::MAX),
+                },
+                components: u64::from(components).min(MOST_COMPONENTS),
             },
-            components: u64::from(components).min(MOST_COMPONENTS),
             output,
             layout,
         })
@@ -116,6 +192,21 @@ impl Header {
         u64::try_from(self.layout.bytes_per_pixel()).unwrap_or(u64::MAX)
     }
 
+    fn work(&self, object: &[u8], plan: &ShrinkingPlan) -> PictureWork {
+        let size = self.frame.size;
+        PictureWork {
+            decoded_pixels: size.pixels(),
+            picture_pixels: size.pixels(),
+            rows: u64::from(size.height),
+            shrinking_terms: plan.weighted_terms(),
+            kernel_evaluations: plan.kernel_evaluations(),
+            blocks_scanned: self.frame.blocks_scanned(&ScansDeclared::of(object)),
+            ..PictureWork::NONE
+        }
+    }
+}
+
+impl Frame {
     fn padded_columns(&self) -> u64 {
         u64::from(self.size.width).saturating_add(LARGEST_PADDING)
     }
@@ -185,18 +276,6 @@ impl Header {
                 .saturating_add(decoded_from_bytes),
         )
     }
-
-    fn work(&self, object: &[u8], plan: &ShrinkingPlan) -> PictureWork {
-        PictureWork {
-            decoded_pixels: self.size.pixels(),
-            picture_pixels: self.size.pixels(),
-            rows: u64::from(self.size.height),
-            shrinking_terms: plan.weighted_terms(),
-            kernel_evaluations: plan.kernel_evaluations(),
-            blocks_scanned: self.blocks_scanned(&ScansDeclared::of(object)),
-            ..PictureWork::NONE
-        }
-    }
 }
 
 fn shrinking_beyond_the_grey_plane(plan: &ShrinkingPlan, size: PictureSize) -> u64 {
@@ -262,6 +341,12 @@ impl ScansDeclared {
     }
 }
 
+pub(crate) fn names_a_side_past_the_decoders_limit(message: &str) -> bool {
+    SIDE_PAST_THE_DECODERS_LIMIT
+        .iter()
+        .any(|limit| message.contains(limit))
+}
+
 fn refusal_of<E>(error: &DecodeErrors, object: &[u8]) -> NoFingerprint<E> {
     match (error, first_frame_declared(object)) {
         (DecodeErrors::Unsupported(_), _) => NoFingerprint::Refused(Refusal::VariantNotRead),
@@ -319,6 +404,10 @@ enum FrameMarker {
 }
 
 impl FrameMarker {
+    const fn declares_a_frame(self) -> bool {
+        matches!(self, Self::Read | Self::NotRead)
+    }
+
     const fn of(marker: u8) -> Self {
         match marker {
             0xc0..=0xc2 => Self::Read,

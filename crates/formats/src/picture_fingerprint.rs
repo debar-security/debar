@@ -25,7 +25,6 @@ pub enum WhyNoFingerprint {
     BeyondTheReferenceBound,
     VariantNotRead,
     MemoryLimit,
-    NotBuilt,
 }
 
 pub fn recognised_picture(object: &Object<'_>) -> Result<Option<PictureFormat>, InputError> {
@@ -46,9 +45,6 @@ pub fn fingerprint_picture(
     format: PictureFormat,
     memory: Option<u64>,
 ) -> Result<PictureFingerprint, InputError> {
-    if format == PictureFormat::Tiff {
-        return Ok(PictureFingerprint::NotMade(WhyNoFingerprint::NotBuilt));
-    }
     let work = object.work();
     let length = object.length();
     let mut reader = ObjectReader::new(object, Parsing::of(format));
@@ -66,6 +62,12 @@ pub fn fingerprint_picture(
                 kernel_evaluations: picture.kernel_evaluations,
                 profile_bytes_inflated: picture.inflated_bytes,
                 jpeg_blocks_scanned: picture.blocks_scanned,
+                tiff_reads_handed: picture.reads_handed,
+                tiff_bytes_handed: picture.bytes_handed,
+                tiff_chunks_read: picture.chunks_read,
+                tiff_decoders_started: picture.decoders_started,
+                tiff_directory_entries: picture.directory_entries,
+                tiff_clear_codes: picture.clear_codes,
                 ..PictureCounts::NONE
             }))
         },
@@ -84,7 +86,6 @@ pub fn fingerprint_picture(
             Refusal::BeyondTheReferenceBound => WhyNoFingerprint::BeyondTheReferenceBound,
             Refusal::VariantNotRead => WhyNoFingerprint::VariantNotRead,
             Refusal::MemoryLimit => WhyNoFingerprint::MemoryLimit,
-            Refusal::NotBuilt => WhyNoFingerprint::NotBuilt,
         })),
     }
 }
@@ -95,6 +96,7 @@ enum Parsing {
     Gif,
     Jpeg,
     Bmp,
+    Tiff,
 }
 
 impl Parsing {
@@ -103,7 +105,8 @@ impl Parsing {
             PictureFormat::Gif => Self::Gif,
             PictureFormat::Jpeg => Self::Jpeg,
             PictureFormat::Bmp => Self::Bmp,
-            PictureFormat::Png | PictureFormat::Tiff => Self::Png,
+            PictureFormat::Tiff => Self::Tiff,
+            PictureFormat::Png => Self::Png,
         }
     }
 
@@ -123,6 +126,10 @@ impl Parsing {
             },
             Self::Bmp => PictureCounts {
                 bmp_bytes_parsed: bytes,
+                ..PictureCounts::NONE
+            },
+            Self::Tiff => PictureCounts {
+                tiff_bytes_read: bytes,
                 ..PictureCounts::NONE
             },
         }

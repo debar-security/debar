@@ -100,6 +100,23 @@ pub(crate) fn grey_of_rgb(red: u8, green: u8, blue: u8) -> u8 {
     luma(red, green, blue)
 }
 
+pub(crate) fn grey_of_grey(level: u8) -> u8 {
+    grey_of(PixelLayout::Grey8, &[level])
+}
+
+pub(crate) fn grey_of_wide_grey(level: u16) -> u8 {
+    grey_of(PixelLayout::Grey16, &level.to_be_bytes())
+}
+
+pub(crate) fn narrowed(level: u16) -> u8 {
+    narrow_wide(level.to_be_bytes())
+}
+
+pub(crate) fn level_of_unit_float(value: f32) -> u8 {
+    let clamped = if value < 1.0 { value.max(0.0) } else { 1.0 };
+    saturated_byte((clamped * 255.0).round())
+}
+
 fn luma(red: u8, green: u8, blue: u8) -> u8 {
     let level =
         RED_SHARE * f32::from(red) + GREEN_SHARE * f32::from(green) + BLUE_SHARE * f32::from(blue);
@@ -137,6 +154,16 @@ mod tests {
             grey_of_one(PixelLayout::Rgba8, &[200, 100, 50, 0]),
             grey_of_one(PixelLayout::Rgb8, &[200, 100, 50])
         );
+    }
+
+    #[test]
+    fn a_float_level_is_clamped_to_one_with_not_a_number_white_and_rounded() {
+        use super::level_of_unit_float;
+        assert_eq!(level_of_unit_float(f32::NAN), 255);
+        assert_eq!(level_of_unit_float(1.5), 255);
+        assert_eq!(level_of_unit_float(-0.5), 0);
+        assert_eq!(level_of_unit_float(0.5), 128);
+        assert_eq!(level_of_unit_float(f32::NEG_INFINITY), 0);
     }
 
     #[test]

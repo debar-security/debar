@@ -26,3 +26,12 @@ pub(crate) const fn saturated_whole(value: f32) -> i64 {
 pub(crate) const fn saturated_byte(value: f32) -> u8 {
     value as u8
 }
+
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss
+)]
+pub(crate) const fn saturated_wide(value: f32) -> u16 {
+    value as u16
+}

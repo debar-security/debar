@@ -10,11 +10,14 @@ publish.workspace = true
 fdeflate.workspace = true
 gif.workspace = true
 png.workspace = true
+tiff.workspace = true
 weezl.workspace = true
 zune-core.workspace = true
 zune-jpeg.workspace = true
 
 [dev-dependencies]
+cap.workspace = true
+flate2.workspace = true
 sha2.workspace = true
 
 [lints]
