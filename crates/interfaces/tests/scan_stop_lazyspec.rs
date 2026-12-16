@@ -13,8 +13,9 @@ use debar_image::Image;
 use debar_platform::input::InputError;
 use debar_scan::{Completion, ScanFailure, ScanStop, StopReason};
 use stopping_scans::{
-    AT_THE_END, EARLY, NEVER, Scanned, Scanning, WHOLE_OBJECT_BYTES_HOLDING_IT, WORK_AFTER_A_STOP,
-    clean_file, compressed_file, detected_file, file_running_an_endless_program,
+    AT_THE_END, EARLY, NEVER, Scanned, Scanning, WHOLE_OBJECT_BYTES_HOLDING_IT,
+    WHOLE_OBJECT_BYTES_HOLDING_MOST_PAGES, WORK_AFTER_A_STOP, clean_file, compressed_file,
+    detected_file, file_running_an_endless_program,
     file_searched_whole_by_an_expression_found_everywhere,
     file_searched_whole_by_an_expression_found_long,
     file_searched_whole_by_an_expression_never_found, image,
@@ -235,6 +236,10 @@ fn ends_within_the_bound_matching_an_object_whole(requirement: &str, scanning: &
         ),
         ("read in pages", &[][..]),
         (
+            "read in pages, most of them held",
+            &WHOLE_OBJECT_BYTES_HOLDING_MOST_PAGES[..],
+        ),
+        (
             "read in pages, within a scan time",
             &PAGED_WITHIN_A_SCAN_TIME[..],
         ),
@@ -259,6 +264,8 @@ fn ends_within_the_bound_matching_an_object_whole(requirement: &str, scanning: &
         let stopped_at_reads = [
             whole.largest_read,
             after_the_largest,
+            whole.last_read_reaching_the_end,
+            (whole.last_read_reaching_the_end + 1).min(whole.reads),
             quarter,
             2 * quarter,
             3 * quarter,
@@ -274,14 +281,20 @@ fn ends_within_the_bound_matching_an_object_whole(requirement: &str, scanning: &
                 let stopped = scanning.stopped_at(file, given, &ScanStop::new(), (at_read, reason));
                 let named =
                     format!("{requirement}: {name}, {searching}, stopped at read {at_read}");
+                assert!(
+                    stopped.work_after_the_request.is_some(),
+                    "{named}: the scan ended before that read: {}",
+                    stopped.summary()
+                );
                 let after = stopped.work_after_the_request.unwrap();
                 assert!(
                     after <= WORK_AFTER_A_STOP,
                     "{named}, {after} units after the request"
                 );
-                assert_eq!(
-                    stopped_for(&stopped),
-                    Some(reason),
+                let finished_before_it_checked = stopped_for(&stopped).is_none()
+                    && matches!(stopped.report.completion, Completion::Complete);
+                assert!(
+                    stopped_for(&stopped) == Some(reason) || finished_before_it_checked,
                     "{named}: {}",
                     stopped.summary()
                 );

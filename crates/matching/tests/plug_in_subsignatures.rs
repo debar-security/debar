@@ -1434,3 +1434,21 @@ fn an_expression_found_everywhere_is_charged_about_one_unit_for_each_match_held_
         );
     }
 }
+
+#[test]
+fn a_match_spanning_the_object_is_charged_for_its_search_forward_and_back_held_or_paged() {
+    let mut bytes = b"MARK".to_vec();
+    bytes.extend_from_slice(b"LONG-");
+    bytes.resize(6 * 1024 * 1024 - 4, b'.');
+    bytes.extend_from_slice(b"-END");
+    let image = image_of(&[with_expression(leaf(1), regular("LONG-[.]*-END"))], None);
+    let span = (bytes.len() as u64 - 4) / 256;
+    for (held_or_paged, whole_object_bytes) in [("held", None), ("paged", Some(0))] {
+        let (found, charged) = matched_whole_and_charged(&image, bytes.clone(), whole_object_bytes);
+        assert_eq!(found, ["Test.Regular"], "{held_or_paged}");
+        assert!(
+            (2 * span..3 * span).contains(&charged),
+            "{held_or_paged}: {charged} units charged for a match of {span} units of bytes, searched forward then back"
+        );
+    }
+}

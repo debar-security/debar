@@ -46,6 +46,8 @@ const EXPRESSION_FOUND_LONG: &str = "LONG-[.]*-END";
 const BYTES_OF_AN_OBJECT_HELD_WHOLE_FAR_PAST_A_STEP: usize = 80 << 20;
 pub const WHOLE_OBJECT_BYTES_HOLDING_IT: [(&str, &str); 1] =
     [("memory.whole-object-bytes", "unbounded")];
+pub const WHOLE_OBJECT_BYTES_HOLDING_MOST_PAGES: [(&str, &str); 1] =
+    [("memory.whole-object-bytes", "64MiB")];
 const LINES_OF_A_LARGE_FILE: u32 = 100_000;
 const LINES_OF_A_SMALL_FILE: u32 = 1_000;
 
@@ -439,6 +441,7 @@ struct StoppingAtRead<'b> {
     unreadable_from: u64,
     reads: Cell<u64>,
     largest_read: Cell<(usize, u64)>,
+    last_read_reaching_the_end: Cell<u64>,
 }
 
 impl ObjectBytes for StoppingAtRead<'_> {
@@ -451,6 +454,9 @@ impl ObjectBytes for StoppingAtRead<'_> {
         self.reads.set(read);
         if into.len() > self.largest_read.get().0 {
             self.largest_read.set((into.len(), read));
+        }
+        if offset + u64::try_from(into.len()).unwrap() == ObjectBytes::length(self.bytes) {
+            self.last_read_reaching_the_end.set(read);
         }
         if read == self.at_read {
             self.stop.request(self.reason);
@@ -469,6 +475,7 @@ pub struct Scanned {
     pub report: ScanReport,
     pub reads: u64,
     pub largest_read: u64,
+    pub last_read_reaching_the_end: u64,
     pub work_after_the_request: Option<u64>,
     pub cacheable_once_asked_to_stop: u32,
     pub finished: u32,
@@ -485,6 +492,7 @@ impl Scanned {
             report,
             reads: bytes.reads.get(),
             largest_read: bytes.largest_read.get().1,
+            last_read_reaching_the_end: bytes.last_read_reaching_the_end.get(),
             work_after_the_request,
             cacheable_once_asked_to_stop: finishing.cacheable_once_asked_to_stop,
             finished: finishing.finished,
@@ -545,5 +553,6 @@ fn counting(object: &[u8], stop: ScanStop, reason: StopReason, at_read: u64) -> 
         unreadable_from: NEVER,
         reads: Cell::new(0),
         largest_read: Cell::new((0, 0)),
+        last_read_reaching_the_end: Cell::new(0),
     }
 }
