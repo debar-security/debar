@@ -39,6 +39,10 @@ const END_MARK: &[u8] = b"MEMBER-END-MARK\n";
 const ENDLESS_PROGRAM_MARK: &[u8] = b"ENDLESS-PROGRAM-MARK\n";
 const EXPRESSION_MARK: &[u8] = b"EXPRESSION-MARK\n";
 const EXPRESSION_NEVER_FOUND: &str = "NEVER-[0-9]+-FOUND";
+const EVERYWHERE_MARK: &[u8] = b"EVERYWHERE-MARK\n";
+const EXPRESSION_FOUND_EVERYWHERE: &str = "ab";
+const LONG_MATCH_MARK: &[u8] = b"LONG-MATCH-MARK\n";
+const EXPRESSION_FOUND_LONG: &str = "LONG-[.]*-END";
 const BYTES_OF_AN_OBJECT_HELD_WHOLE_FAR_PAST_A_STEP: usize = 80 << 20;
 pub const WHOLE_OBJECT_BYTES_HOLDING_IT: [(&str, &str); 1] =
     [("memory.whole-object-bytes", "unbounded")];
@@ -91,7 +95,7 @@ pub fn image() -> Vec<u8> {
             .unwrap();
     }
     add_a_program_reading_its_first_byte_forever(&mut builder);
-    add_an_expression_never_found(&mut builder);
+    add_the_expressions_searching_whole_objects(&mut builder);
     builder
         .name_engine_alert(
             EngineAlert::ScanTimeLimitExceeded,
@@ -175,19 +179,50 @@ fn add_a_program_reading_its_first_byte_forever(builder: &mut ImageBuilder) {
         .unwrap();
 }
 
-fn add_an_expression_never_found(builder: &mut ImageBuilder) {
-    let never_found = regex_syntax::ParserBuilder::new()
+fn add_the_expressions_searching_whole_objects(builder: &mut ImageBuilder) {
+    for (name, mark, pattern, matches) in [
+        (
+            "Test.ExpressionNeverFound",
+            EXPRESSION_MARK,
+            EXPRESSION_NEVER_FOUND,
+            ExpressionMatches::First,
+        ),
+        (
+            "Test.ExpressionFoundEverywhere",
+            EVERYWHERE_MARK,
+            EXPRESSION_FOUND_EVERYWHERE,
+            ExpressionMatches::EveryOneNotOverlapping,
+        ),
+        (
+            "Test.ExpressionFoundLong",
+            LONG_MATCH_MARK,
+            EXPRESSION_FOUND_LONG,
+            ExpressionMatches::First,
+        ),
+    ] {
+        add_an_expression_after_its_mark(builder, name, mark, pattern, matches);
+    }
+}
+
+fn add_an_expression_after_its_mark(
+    builder: &mut ImageBuilder,
+    name: &'static str,
+    mark: &[u8],
+    pattern: &str,
+    matches: ExpressionMatches,
+) {
+    let expression = regex_syntax::ParserBuilder::new()
         .unicode(false)
         .utf8(false)
         .build()
-        .parse(EXPRESSION_NEVER_FOUND)
+        .parse(pattern)
         .unwrap();
     builder
         .add_logical_signature(&LogicalSignature {
             outcome: LogicalOutcome::Detection,
             group: RAW,
             category: Category::Malware,
-            name: "Test.ExpressionNeverFound",
+            name,
             indicator: Indicator::Strong,
             expression: &Expression::Subsignature {
                 index: 1,
@@ -196,7 +231,7 @@ fn add_an_expression_never_found(builder: &mut ImageBuilder) {
             subsignatures: &[
                 Subsignature::Content(ContentSubsignature {
                     placement: Placement::Anywhere,
-                    patterns: vec![exact(EXPRESSION_MARK)],
+                    patterns: vec![exact(mark)],
                 }),
                 Subsignature::RegularExpression(RegularExpressionSubsignature {
                     trigger: Some(Expression::Subsignature {
@@ -204,9 +239,9 @@ fn add_an_expression_never_found(builder: &mut ImageBuilder) {
                         count: None,
                     }),
                     placement: Placement::Anywhere,
-                    expression: ExpressionForm::Linear(never_found),
+                    expression: ExpressionForm::Linear(expression),
                     anchoring: ExpressionAnchoring::AtAnUnshiftedPlacement,
-                    matches: ExpressionMatches::First,
+                    matches,
                     bounded_by_shift: false,
                 }),
             ],
@@ -249,6 +284,22 @@ pub fn file_running_an_endless_program() -> Vec<u8> {
 pub fn file_searched_whole_by_an_expression_never_found() -> Vec<u8> {
     let mut contents = EXPRESSION_MARK.to_vec();
     contents.resize(BYTES_OF_AN_OBJECT_HELD_WHOLE_FAR_PAST_A_STEP, b'.');
+    contents
+}
+
+pub fn file_searched_whole_by_an_expression_found_everywhere() -> Vec<u8> {
+    let mut contents = EVERYWHERE_MARK.to_vec();
+    while contents.len() < BYTES_OF_AN_OBJECT_HELD_WHOLE_FAR_PAST_A_STEP {
+        contents.extend_from_slice(b"ab");
+    }
+    contents
+}
+
+pub fn file_searched_whole_by_an_expression_found_long() -> Vec<u8> {
+    let mut contents = LONG_MATCH_MARK.to_vec();
+    contents.extend_from_slice(b"LONG-");
+    contents.resize(BYTES_OF_AN_OBJECT_HELD_WHOLE_FAR_PAST_A_STEP - 4, b'.');
+    contents.extend_from_slice(b"-END");
     contents
 }
 

@@ -21,7 +21,7 @@ use debar_matching::{
     BacktrackingBound, BacktrackingBounds, ByteWork, ChargedObjectBytes, ContainerEntry,
     ExecutableLayout, GroupSelection, MatchedGroups, MatchingBounds, ObjectBytes, ObjectContext,
     PatternOutcomes, PatternRequest, PatternScan, PatternSettings, ScanEnd, UnwantedCategories,
-    WorkMeter, container_entry_detections, scan_object, scan_object_within,
+    WholeObjectEnd, WorkMeter, container_entry_detections, scan_object, scan_object_within,
 };
 use debar_platform::input::InputError;
 use regex_syntax::hir::Hir;
@@ -1339,4 +1339,98 @@ fn image_with_an_early_body(signatures: &[Signature]) -> Vec<u8> {
     );
     builder.describe_object_kind(ObjectKind::BinaryData, binary_data());
     builder.finish().unwrap()
+}
+
+fn matched_whole_and_charged(
+    image: &[u8],
+    bytes: Vec<u8>,
+    whole_object_bytes: Option<u64>,
+) -> (Vec<String>, u64) {
+    let image = Image::open(image).unwrap();
+    let object = EveryReadCountedAndCharged {
+        bytes,
+        work: WorkMeter::unlimited(),
+        bytes_read: Cell::new(0),
+    };
+    let bounds = MatchingBounds {
+        whole_object_bytes,
+        ..MatchingBounds::DEFAULT
+    };
+    let request = PatternRequest {
+        selection: GroupSelection::ForKind(ObjectKind::BinaryData),
+        settings: PatternSettings {
+            bounds: &bounds,
+            potentially_unwanted: false,
+            unwanted_categories: UnwantedCategories::Every,
+            every_match: true,
+            largest_object_for_regular_expressions: None,
+            most_files: None,
+            most_extra_files: None,
+        },
+        object_length: object.length(),
+        context: ObjectContext::TOP_LEVEL,
+        image_fuzzy_hash: None,
+    };
+    let mut work = object.work.clone();
+    let mut scan = PatternScan::reusing_with_layout_for(
+        &image,
+        request,
+        &object.bytes[..],
+        |_| Ok(None),
+        &MatchedGroups::default(),
+        &work,
+    )
+    .unwrap();
+    for chunk in object.bytes.chunks(128 * 1024) {
+        scan.feed(chunk).unwrap();
+    }
+    let waiting = match scan.finish().unwrap() {
+        ScanEnd::WholeObjectNeeded(waiting) => Some(waiting),
+        ScanEnd::Complete(_) | ScanEnd::OutOfWork(_) | ScanEnd::SecondPassNeeded(_) => None,
+    }
+    .unwrap();
+    let before = work.spent();
+    let outcomes = match waiting
+        .match_whole_object_within(&object, &mut work)
+        .unwrap()
+    {
+        WholeObjectEnd::Complete(outcomes) => Some(outcomes),
+        WholeObjectEnd::OutOfWork(_) => None,
+    }
+    .unwrap();
+    let found = outcomes
+        .logical
+        .detections()
+        .map(|detection| detection.name.clone())
+        .collect();
+    (found, work.spent() - before)
+}
+
+#[test]
+fn an_expression_found_everywhere_is_charged_about_one_unit_for_each_match_held_or_paged() {
+    let matches: u32 = 3 * 1024 * 1024;
+    let mut bytes = b"MARK".to_vec();
+    for _ in 0..matches {
+        bytes.extend_from_slice(b"ab");
+    }
+    let every_match = RegularExpressionSubsignature {
+        matches: ExpressionMatches::EveryOneNotOverlapping,
+        ..regular("ab")
+    };
+    let image = image_of(
+        &[with_expression(
+            counted(1, CountComparison::Exactly(matches)),
+            every_match,
+        )],
+        None,
+    );
+    for (held_or_paged, whole_object_bytes) in [("held", None), ("paged", Some(0))] {
+        let (found, charged) = matched_whole_and_charged(&image, bytes.clone(), whole_object_bytes);
+        assert_eq!(found, ["Test.Regular"], "{held_or_paged}");
+        let matches = u64::from(matches);
+        assert!(
+            (matches..2 * matches).contains(&charged),
+            "{held_or_paged}: {charged} units charged for matching {matches} times"
+        );
+    }
 }
