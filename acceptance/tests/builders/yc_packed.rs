@@ -1031,6 +1031,36 @@ pub fn behind_an_empty_section(packer_bytes: usize, packer_room: u32) -> Vec<u8>
     )
 }
 
+pub fn entry_in_an_earlier_section(entry_bytes: usize) -> Vec<u8> {
+    let mut encrypter = Encrypter::new();
+    let text = packed_text(
+        &mut encrypter,
+        &text_plain(0x200),
+        &second_decryptor(),
+        None,
+        None,
+    );
+    let packer = Packer::of(Form::One).bytes(&mut encrypter);
+    let entry_at = 0x600 + packer.len();
+    let entry_section = packer[..0x60 + entry_bytes].to_vec();
+    built(
+        &[
+            section(b".text", 0x1000, 0x1000, 0x400, 0x200, text),
+            section(
+                b".entry",
+                0x3000,
+                0x1000,
+                u32::try_from(entry_at).unwrap(),
+                u32::try_from(entry_section.len()).unwrap(),
+                entry_section,
+            ),
+            section(b"yC", 0x3000, 0x2000, 0x600, 0, packer),
+        ],
+        0x3060,
+        &Layout::default(),
+    )
+}
+
 pub fn ending_the_window_at_once() -> Vec<u8> {
     padded_with_no_operations(vec![0xeb, 0x7f])
 }

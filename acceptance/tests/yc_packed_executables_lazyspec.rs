@@ -283,6 +283,28 @@ fn a_yc_packed_windows_executables_unpacked_image_is_scanned_as_one_object() {
             "{REQUIREMENT}: {case} is not yC-packed: {found:?}"
         );
     }
+    let found = objects(
+        &directory,
+        &compiled.image,
+        &yc_packed::entry_in_an_earlier_section(199),
+        &[],
+    );
+    assert_eq!(
+        (found.len(), limits_of(&found[0])),
+        (1, vec![]),
+        "{REQUIREMENT}: rejected: 199 bytes after the entry point, in an earlier section, is not yC-packed: {found:?}"
+    );
+    let found = objects(
+        &directory,
+        &compiled.image,
+        &yc_packed::entry_in_an_earlier_section(200),
+        &[],
+    );
+    assert_eq!(
+        found.iter().filter(|object| object["depth"] == 1).count(),
+        1,
+        "{REQUIREMENT}: accepted: 200 bytes after the entry point, in an earlier section: {found:?}"
+    );
 }
 
 #[test]
