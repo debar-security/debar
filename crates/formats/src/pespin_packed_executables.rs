@@ -259,6 +259,12 @@ fn decoded_into(
         return Ok(None);
     };
     let mut output = WorkingImage::zeroed(room, object);
+    if output
+        .charge(u64::try_from(kept).unwrap_or(u64::MAX))
+        .is_none()
+    {
+        return settled(output).map(|_| None);
+    }
     let Some(place) = output.bytes_mut().get_mut(..kept) else {
         return Ok(None);
     };

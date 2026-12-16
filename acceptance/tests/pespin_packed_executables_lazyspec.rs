@@ -61,6 +61,9 @@ const UPX_IMAGE_BASE: u32 = 0x00e0_0000;
 const UPX_PACKED_ADDRESS: u32 = 0x8_1000;
 const UPX_STREAM_AT: usize = 0x90;
 const SCAN_TIME_MILLISECONDS: &str = "100";
+const IN_THE_PACKED_BYTES: &str = "Test.InThePackedBytes";
+const REPORTED_IN_THE_PACKED_BYTES: &str = "Test.InThePackedBytes.UNOFFICIAL";
+const LOADER_SECTION_NAME: &[u8] = b".spin\0\0\0";
 const CHECKSUM_PIECE: usize = 0x1_0000;
 const LARGEST_SECTION_DATA: usize = 1 << 30;
 const LARGE_SECTION_BYTES: usize = 16 << 20;
@@ -79,6 +82,15 @@ fn databases(
     whole_images: &[ReferenceChild],
     switches: Option<&[u8]>,
 ) -> (PathBuf, CompiledImage) {
+    databases_with(test, whole_images, switches, &[])
+}
+
+fn databases_with(
+    test: &str,
+    whole_images: &[ReferenceChild],
+    switches: Option<&[u8]>,
+    more_bodies: &[(&str, &[u8])],
+) -> (PathBuf, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
@@ -88,7 +100,10 @@ fn databases(
         (IN_THE_UNPACKED_IMAGE, MARKER),
         (IN_THE_NSPACK_IMAGE, nspack_packed::MARKER),
         (IN_THE_UPX_IMAGE, &UPX_ONLY_MARKER.repeat(2)),
-    ] {
+    ]
+    .into_iter()
+    .chain(more_bodies.iter().copied())
+    {
         writeln!(bodies, "{name}:0:*:{}", lowercase_hex(marker)).unwrap();
     }
     write_file(&databases.join("local.ndb"), bodies.as_bytes()).unwrap();
@@ -248,7 +263,7 @@ fn unpacked_to_the_reference_bytes() -> Vec<ReferenceChild> {
             }),
         ),
         keyed_text_child(
-            "the loader ending exactly where the last section's bytes end",
+            "accepted: 0x321C of the last section's bytes in the file from the entry point on",
             spun(vec![SpinSection::keyed(&text)], |spin| {
                 spin.loader_bytes = Some(0x87 + 0x321c);
             }),
@@ -529,7 +544,7 @@ fn a_pespin_packed_windows_executables_unpacked_image_is_scanned_as_one_object()
             })
         }),
         (
-            "the entry point less than 0x321B bytes before the last section's end",
+            "rejected: exactly 0x321B of the last section's bytes in the file from the entry point on",
             spun(vec![SpinSection::keyed(&marked_text())], |spin| {
                 spin.loader_bytes = Some(0x87 + 0x321b);
             }),
@@ -870,13 +885,23 @@ fn a_pespin_packed_executable_that_does_not_unpack_is_scanned_as_its_packed_byte
     const REQUIREMENT: &str =
         "A PESpin-Packed Executable That Does Not Unpack Is Scanned As Its Packed Bytes Alone";
     let (directory, compiled) = databases("pespin-not-unpacked", &[], None);
+    let (_, matching_the_packed_bytes) = databases_with(
+        "pespin-not-unpacked-packed-bytes",
+        &[],
+        None,
+        &[(IN_THE_PACKED_BYTES, LOADER_SECTION_NAME)],
+    );
     let input = directory.join("input");
     for (case, contents) in damaged() {
-        let found = objects(&directory, &compiled.image, &contents, &[]);
+        let found = objects(&directory, &matching_the_packed_bytes.image, &contents, &[]);
         assert_eq!(
             (found.len(), limits_of(&found[0])),
             (1, vec!["damaged-structure"]),
             "{REQUIREMENT}: {case}: {found:?}"
+        );
+        assert!(
+            detections(&found[0]).contains(&REPORTED_IN_THE_PACKED_BYTES.to_owned()),
+            "{REQUIREMENT}: {case}: the packed bytes are matched: {found:?}"
         );
         assert_eq!(
             matched_content_ending(&compiled.image, &input, &[])["verdict"],
@@ -904,6 +929,10 @@ fn a_pespin_packed_executable_that_does_not_unpack_is_scanned_as_its_packed_byte
             &format!("{case}, NsPack tried next"),
             &found,
             REPORTED_IN_THE_NSPACK_IMAGE,
+        );
+        assert!(
+            limits_of(&found[0]).is_empty(),
+            "{REQUIREMENT}: {case}: NsPack gives an image, so damaged-structure is not named: {found:?}"
         );
     }
 
