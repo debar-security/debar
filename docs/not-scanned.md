@@ -259,9 +259,9 @@ Sections are in two groups: what is not planned, then what is not built yet.
 ## 64-bit Windows executables packed by any packer
 
 - **What**: 64-bit Windows executables packed by any packer, UPX included. 32-bit executables packed by UPX's NRV2B, NRV2D and NRV2E methods, and by its LZMA method, are unpacked and the unpacked image scanned (`specs/packed-executables.lazyspec.md`), and so are 32-bit executables packed by Upack (`specs/upack-packed-executables.lazyspec.md`), by FSG (`specs/fsg-packed-executables.lazyspec.md`), by NsPack (`specs/nspack-packed-executables.lazyspec.md`), by MEW (`specs/mew-packed-executables.lazyspec.md`), by Petite (`specs/petite-packed-executables.lazyspec.md`), by PESpin (`specs/pespin-packed-executables.lazyspec.md`), by yC (`specs/yc-packed-executables.lazyspec.md`), by ASPack (`specs/aspack-packed-executables.lazyspec.md`) and by WWPack32 (`specs/wwpack-packed-executables.lazyspec.md`): every packer the reference scanner unpacks.
-- **What Debar does instead**: The executable is matched as its packed bytes; what it unpacks to is never looked at, and Debar recognises no packer of a 64-bit executable, so nothing says so. The reference scanner unpacks no 64-bit executable either, so its verdict is the same. An otherwise complete scan with nothing detected reports the file nothing found, not not wholly scanned.
-- **Why**: Not built. The reference scanner unpacks no 64-bit executable, so no signature depends on its unpacked image; unpacking one would add detections beyond the reference, which no work is planned for yet.
-- **Status**: Not yet. No issue.
+- **What Debar does instead**: The executable is matched as its packed bytes; what it unpacks to is never looked at, and Debar recognises no packer of a 64-bit executable, so nothing says so. The reference scanner unpacks no 64-bit executable either, so its verdict is the same. An otherwise complete scan with nothing detected reports the file nothing found, not not wholly scanned: open work, [#628](https://github.com/debar-security/debar/issues/628).
+- **Why**: Not built. The reference scanner unpacks no 64-bit executable, so no signature depends on its unpacked image; unpacking one would add detections beyond the reference, which [#628](https://github.com/debar-security/debar/issues/628) asks for.
+- **Status**: Not yet. [#628](https://github.com/debar-security/debar/issues/628).
 
 ## Executables embedded in other files
 
