@@ -23,7 +23,7 @@ use crate::paged_expression_search::{
 };
 use crate::pattern_scan::{PatternScanError, PatternSettings};
 use crate::whole_object::{ObjectPages, PagedSubject, WholeObject};
-use crate::work_meter::WorkMeter;
+use crate::work_meter::{ByteWork, WorkMeter};
 
 const START_WRAPPED_TO_ANYWHERE: u32 = u32::MAX;
 const START_WRAPPED_TO_NOWHERE: u32 = u32::MAX - 1;
@@ -313,8 +313,8 @@ fn first_ends_read_once<'m>(
             },
         })
         .collect();
-    let ends =
-        first_match_ends_sharing_one_read(pages, &searches).map_err(PatternScanError::Input)?;
+    let ends = first_match_ends_sharing_one_read(pages, &searches, work)
+        .map_err(PatternScanError::Input)?;
     for ((index, _, _), end) in planned.iter().zip(ends) {
         if let Some(slot) = known.get_mut(*index) {
             *slot = end;
@@ -619,6 +619,32 @@ fn found_by_both_automata(
     Ok(Some((start.offset(), end.offset())))
 }
 
+fn searched_past_one_step(haystack: &[u8]) -> bool {
+    u64::try_from(haystack.len()).unwrap_or(u64::MAX)
+        > ByteWork::Searched.most_bytes_charged_at_once()
+}
+
+#[cold]
+#[inline(never)]
+fn held_starts_a_page_at_a_time<'m>(
+    request: &PlugInRequest<'_, 'm>,
+    record: &ExpressionRecord<'m>,
+    subject: &Subject,
+    held: &[u8],
+    anchored: Anchored,
+    work: &mut WorkMeter,
+) -> Result<Starts, ExpressionFailure> {
+    paged_starts(
+        request,
+        record,
+        subject,
+        &mut ObjectPages::searching_held_bytes(&held),
+        anchored,
+        FirstMatchEnd::Unknown,
+        work,
+    )
+}
+
 fn held_starts<'m>(
     request: &PlugInRequest<'_, 'm>,
     record: &ExpressionRecord<'m>,
@@ -638,6 +664,11 @@ fn held_starts<'m>(
             let (mut forward_copy, mut reverse_copy) = (Vec::new(), Vec::new());
             if work.ran_out() {
                 return Ok(Starts::default());
+            }
+            if searched_past_one_step(haystack) {
+                return held_starts_a_page_at_a_time(
+                    request, record, subject, held, anchored, work,
+                );
             }
             let forward = in_place(image, forward_bytes, &mut forward_copy)?;
             let first_end = forward
@@ -662,6 +693,11 @@ fn held_starts<'m>(
             )?)
         }
         RecordedForm::Text => {
+            if searched_past_one_step(haystack) {
+                return held_starts_a_page_at_a_time(
+                    request, record, subject, held, anchored, work,
+                );
+            }
             let regex = compile_text(record.text().map_err(|_| AutomatonMalformed)?)?;
             Starts::without_giving_up(matched_starts(
                 record,
@@ -741,9 +777,9 @@ fn paged_starts<'m>(
                                 &mut searched_bytes,
                                 from,
                                 anchored,
+                                work,
                             )?,
                         };
-                    charge_searched(work, from, found, length);
                     Ok(found)
                 },
             )?)
@@ -763,8 +799,8 @@ fn paged_starts<'m>(
                         &mut searched_bytes,
                         from,
                         anchored,
+                        work,
                     )?;
-                    charge_searched(work, from, found, length);
                     Ok(found)
                 },
             )?)
