@@ -5,6 +5,7 @@ pub mod unpacked_child;
 pub mod working_image;
 
 use debar_image::{FoundBy, ObjectKind};
+use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::aspack_packed_executables::{AspackAttempt, aspack_attempt, aspack_recognised};
 use crate::context::{ModuleContext, Unpacker, UnpackersSwitchedOn};
@@ -28,6 +29,7 @@ pub struct PackedExecutables;
 pub static PACKED_EXECUTABLES: PackedExecutables = PackedExecutables;
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::WindowsExecutable];
+const ENTRY_BYTES_BEFORE_THE_LATER_PACKERS: u64 = 200;
 
 impl FormatModule for PackedExecutables {
     fn kinds(&self) -> &[ObjectKind] {
@@ -122,8 +124,12 @@ fn outputs_in_the_reference_order<'o>(
         }
         UpxAttempt::Unpacked(child, FoundBy::DebarAlone) => (Later::Tried, Some(child)),
         UpxAttempt::LimitEndsTheScan => (Later::ScanEnds, None),
-        UpxAttempt::SizesEndTheScan => (Later::StoppedBySizes, None),
+        UpxAttempt::SizesEndTheScan => (Later::Stopped, None),
         UpxAttempt::NotUnpacked => (Later::Tried, None),
+    };
+    let later = match later {
+        Later::Tried if !reaches_the_later_packers(object, &layout) => Later::Stopped,
+        Later::Tried | Later::ScanEnds | Later::Stopped => later,
     };
     let later_not_unpacked = match later {
         Later::Tried => match later_packers(object, &layout, switched_on, context, &mut outputs)? {
@@ -134,13 +140,7 @@ fn outputs_in_the_reference_order<'o>(
             LaterOutcome::Left { not_unpacked } => not_unpacked,
         },
         Later::ScanEnds => false,
-        Later::StoppedBySizes => {
-            petite_recognised(object, &layout)?
-                || pespin_recognised(object, &layout)?
-                || yc_recognised(object, &layout)?
-                || aspack_recognised(object, &layout)?
-                || nspack_recognised(object, &layout)?
-        }
+        Later::Stopped => a_later_packer_recognised(object, &layout)?,
     };
     if let Some(child) = found_by_debar_alone {
         outputs.insert(0, child);
@@ -155,7 +155,25 @@ fn outputs_in_the_reference_order<'o>(
 enum Later {
     Tried,
     ScanEnds,
-    StoppedBySizes,
+    Stopped,
+}
+
+fn reaches_the_later_packers(object: &Object<'_>, layout: &PackingLayout) -> bool {
+    object
+        .length()
+        .saturating_sub(u64::from(layout.entry_point))
+        >= ENTRY_BYTES_BEFORE_THE_LATER_PACKERS
+}
+
+fn a_later_packer_recognised(
+    object: &Object<'_>,
+    layout: &PackingLayout,
+) -> Result<bool, InputError> {
+    Ok(petite_recognised(object, layout)?
+        || pespin_recognised(object, layout)?
+        || yc_recognised(object, layout)?
+        || aspack_recognised(object, layout)?
+        || nspack_recognised(object, layout)?)
 }
 
 enum LaterOutcome<'o> {

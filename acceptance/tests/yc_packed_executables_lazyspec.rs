@@ -286,17 +286,6 @@ fn a_yc_packed_windows_executables_unpacked_image_is_scanned_as_one_object() {
     let found = objects(
         &directory,
         &compiled.image,
-        &yc_packed::entry_in_an_earlier_section(199),
-        &[],
-    );
-    assert_eq!(
-        (found.len(), limits_of(&found[0])),
-        (1, vec![]),
-        "{REQUIREMENT}: rejected: 199 bytes after the entry point, in an earlier section, is not yC-packed: {found:?}"
-    );
-    let found = objects(
-        &directory,
-        &compiled.image,
         &yc_packed::entry_in_an_earlier_section(200),
         &[],
     );
@@ -372,6 +361,11 @@ fn a_yc_packed_executable_that_does_not_unpack_is_scanned_as_its_packed_bytes_al
         .map(|case| (*case, cases[case].as_slice()))
         .collect();
     damaged.push(("UPX's sizes end the scan", &refused_by_upx));
+    let short_after_the_entry = yc_packed::entry_in_an_earlier_section(199);
+    damaged.push((
+        "199 bytes after the entry point, which the reference scanner stops before",
+        &short_after_the_entry,
+    ));
     for (case, contents) in damaged {
         let found = objects(&directory, &compiled.image, contents, &[]);
         assert_eq!(

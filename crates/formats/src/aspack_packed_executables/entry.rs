@@ -4,7 +4,6 @@ use crate::executable_layout::PackingLayout;
 use crate::little_endian::read_within;
 use crate::object::Object;
 
-const ENTRY_BYTES_BEFORE_ASPACK: u64 = 200;
 const FEWEST_BYTES_FROM_THE_ENTRY_TO_THE_END: u64 = 0x749;
 const ENTRY_BYTES: [u8; 8] = [0x60, 0xe8, 0x03, 0x00, 0x00, 0x00, 0xe9, 0xeb];
 const VERSION_MARKER: [u8; 6] = [0x68, 0x00, 0x00, 0x00, 0x00, 0xc3];
@@ -83,9 +82,7 @@ pub fn recognised(
     let bytes_from_the_entry = object
         .length()
         .saturating_sub(u64::from(layout.entry_point));
-    if bytes_from_the_entry < ENTRY_BYTES_BEFORE_ASPACK
-        || bytes_from_the_entry < FEWEST_BYTES_FROM_THE_ENTRY_TO_THE_END
-    {
+    if bytes_from_the_entry < FEWEST_BYTES_FROM_THE_ENTRY_TO_THE_END {
         return Ok(None);
     }
     let Some(entry) = read_within(object, u64::from(layout.entry_point), ENTRY_BYTES_TESTED)?

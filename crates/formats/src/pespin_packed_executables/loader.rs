@@ -8,7 +8,6 @@ use crate::pespin_packed_executables::layers::{
     Checksum, KeyStep, KeyStream, programmed, xored_by_stream, xored_downward,
 };
 
-const ENTRY_BYTES_BEFORE_PESPIN: u64 = 200;
 const ENTRY_TEST_AT: u64 = 4;
 const ENTRY_TEST: [u8; 10] = [0xe8, 0x00, 0x00, 0x00, 0x00, 0x8b, 0x1c, 0x24, 0x83, 0xc3];
 const SMALLEST_LAST_SECTION_END: u32 = 0x3213;
@@ -58,13 +57,9 @@ pub fn recognised(
     let (Some(&loader), true) = (layout.sections.last(), layout.sections.len() > 1) else {
         return Ok(None);
     };
-    let entry_bytes = object
-        .length()
-        .saturating_sub(u64::from(layout.entry_point));
     let end = loader.virtual_address.wrapping_add(loader.length);
     let entry = layout.entry_point_address;
-    if entry_bytes < ENTRY_BYTES_BEFORE_PESPIN
-        || entry < loader.virtual_address
+    if entry < loader.virtual_address
         || end < SMALLEST_LAST_SECTION_END
         || entry >= end.wrapping_sub(LOADER_BYTES)
     {

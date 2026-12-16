@@ -177,6 +177,26 @@ fn spun(sections: Vec<SpinSection>, change: impl FnOnce(&mut Spin)) -> Vec<u8> {
     spin.bytes()
 }
 
+fn entry_in_the_headers_before_the_end(bytes_after_the_entry: usize) -> Vec<u8> {
+    let loader_address: usize = 0x4000;
+    let mut file = spun(vec![SpinSection::of(&unmarked_text())], |spin| {
+        spin.loader_address = Some(u32::try_from(loader_address).unwrap());
+        spin.loader_bytes = Some(0x3c00);
+    });
+    let entry = file.len() - bytes_after_the_entry;
+    assert!(
+        (loader_address..loader_address + 0x3c00 - 0x321b).contains(&entry),
+        "the entry point lies in the loader's section: {entry:#x}"
+    );
+    let new_header =
+        usize::try_from(u32::from_le_bytes(file[0x3c..0x40].try_into().unwrap())).unwrap();
+    file[new_header + 0x28..new_header + 0x2c]
+        .copy_from_slice(&u32::try_from(entry).unwrap().to_le_bytes());
+    file[new_header + 0x54..new_header + 0x58].copy_from_slice(&0x5000u32.to_le_bytes());
+    file[entry + 4..entry + 4 + ENTRY_BYTES.len()].copy_from_slice(&ENTRY_BYTES);
+    file
+}
+
 fn keyed_text() -> Vec<u8> {
     spun(vec![SpinSection::keyed(&marked_text())], |_| ())
 }
@@ -935,6 +955,18 @@ fn a_pespin_packed_executable_that_does_not_unpack_is_scanned_as_its_packed_byte
             "{REQUIREMENT}: {case}: NsPack gives an image, so damaged-structure is not named: {found:?}"
         );
     }
+
+    let found = objects(
+        &directory,
+        &compiled.image,
+        &entry_in_the_headers_before_the_end(199),
+        &[],
+    );
+    assert_eq!(
+        (found.len(), limits_of(&found[0])),
+        (1, vec!["damaged-structure"]),
+        "{REQUIREMENT}: 199 bytes after an entry point recognised as PESpin's, which the reference scanner stops before: {found:?}"
+    );
 
     let (directory, compiled) = databases("pespin-switched-off", &[], Some(PESPIN_UNPACKING_OFF));
     let input = directory.join("input");

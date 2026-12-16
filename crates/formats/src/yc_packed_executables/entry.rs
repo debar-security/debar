@@ -6,7 +6,6 @@ use crate::object::Object;
 
 const ENTRY_OFFSET_IN_THE_PACKER: u32 = 0x60;
 const ENTRY_BYTES_TESTED: u64 = 0x76;
-const ENTRY_BYTES_BEFORE_YC: u64 = 200;
 const FEWEST_SECTIONS: usize = 2;
 const COUNT_ABOVE: u32 = 0x800;
 const COUNT_BELOW: u32 = 0x2000;
@@ -165,12 +164,6 @@ pub fn recognised(
                 .virtual_address
                 .wrapping_add(ENTRY_OFFSET_IN_THE_PACKER)
     {
-        return Ok(None);
-    }
-    let entry_bytes = object
-        .length()
-        .saturating_sub(u64::from(layout.entry_point));
-    if entry_bytes < ENTRY_BYTES_BEFORE_YC {
         return Ok(None);
     }
     let Some(entry) = read_within(object, u64::from(layout.entry_point), ENTRY_BYTES_TESTED)?

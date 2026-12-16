@@ -16,9 +16,7 @@ use crate::packed_executables::rebuilt_executable::{
 };
 use crate::packed_executables::unpacked_child::{Piece, unpacked_child};
 use crate::packed_executables::working_image::WorkingImage;
-use crate::petite_packed_executables::entry::{
-    Version, compressed_at_level_zero, reaches_petite, recognised,
-};
+use crate::petite_packed_executables::entry::{Version, compressed_at_level_zero, recognised};
 use crate::petite_packed_executables::original_entry::{EntryFacts, original_entry_point};
 use crate::petite_packed_executables::records::{PlacedRecord, compacted, in_address_order};
 use crate::petite_packed_executables::table::walked;
@@ -52,9 +50,6 @@ pub fn petite_attempt<'o>(
     let Some(version) = recognised(object, layout)? else {
         return Ok(PetiteAttempt::NotPetite);
     };
-    if !reaches_petite(object, layout) {
-        return Ok(PetiteAttempt::NotUnpacked);
-    }
     if !switched_on.is_on(Unpacker::Petite) {
         return Ok(PetiteAttempt::SwitchedOff);
     }
