@@ -85,7 +85,7 @@ pub use facts::{
     DocumentAction, EncryptedContent, Fact, MacroLanguage, ScriptLanguage, Unsupported,
 };
 pub use held_bytes::{
-    BoundedMemory, ChargedRoom, HeldBytes, HeldPieces, Pieces, ProducedBytesHeld,
+    BoundedMemory, ChargedRoom, HeldBytes, HeldPieces, Pieces, ProducedBytesHeld, bytes_held_by,
 };
 pub use limits::{Limit, Reached, Room};
 pub use lzma_decoder::{

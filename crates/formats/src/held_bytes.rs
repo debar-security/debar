@@ -39,6 +39,11 @@ impl ProducedBytesHeld {
     }
 }
 
+#[must_use]
+pub fn bytes_held_by(buffer: &Vec<u8>) -> u64 {
+    u64::try_from(buffer.capacity()).unwrap_or(u64::MAX)
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct BoundedMemory {
     held: ProducedBytesHeld,

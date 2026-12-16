@@ -1265,3 +1265,77 @@ fn a_member_kept_beyond_the_reference_reaches_matching_within_the_extra_size_and
         report.most_extra_bytes_held
     );
 }
+
+fn scanned_with_a_part_produced_beyond_the_reference(
+    part_length: usize,
+    most_extra_bytes_held: u64,
+) -> debar_scan::ScanReport {
+    let mut part = vec![b'.'; part_length.saturating_sub(BEYOND_BODY.len())];
+    part.extend_from_slice(BEYOND_BODY);
+    let container = ContainerWriter::new()
+        .produced_beyond_the_reference(&part)
+        .end()
+        .finish();
+    let mut builder = test_container_image_builder().unwrap();
+    add_body(&mut builder, "Test.Beyond", BEYOND_BODY).unwrap();
+    let image = builder.finish().unwrap();
+    let image = Image::open(&image).unwrap();
+    let defaults = ScanSettings::default();
+    let settings = ScanSettings {
+        matching: Matching::EveryMatch,
+        limits: Limits {
+            extra_content: ExtraContentLimits {
+                most_bytes_held: most_extra_bytes_held,
+                ..defaults.limits.extra_content
+            },
+            ..defaults.limits
+        },
+        ..defaults
+    };
+    let modules: &[&dyn FormatModule] = &[&TEST_CONTAINER_MODULE];
+    scan_with_modules(
+        &image,
+        &Held(&container),
+        &settings,
+        FormatModules::new(modules),
+        &mut Unobserved,
+    )
+}
+
+#[test]
+fn a_part_produced_beyond_the_reference_is_held_once_within_the_extra_size_while_it_waits() {
+    const PART_LENGTH: usize = 64 * 1024;
+    let part_bytes = u64::try_from(PART_LENGTH).unwrap();
+
+    let report = scanned_with_a_part_produced_beyond_the_reference(PART_LENGTH, part_bytes);
+
+    assert!(
+        report
+            .reported
+            .iter()
+            .any(|reported| reported.name == "Test.Beyond" && reported.layer.0 != 0),
+        "{report:?}"
+    );
+    assert_eq!(report.most_extra_bytes_held, part_bytes, "{report:?}");
+}
+
+#[test]
+fn a_part_produced_beyond_the_reference_past_the_extra_size_is_left_out_naming_the_extra_size() {
+    const PART_LENGTH: usize = 64 * 1024;
+    let one_byte_short = u64::try_from(PART_LENGTH - 1).unwrap();
+
+    let report = scanned_with_a_part_produced_beyond_the_reference(PART_LENGTH, one_byte_short);
+
+    assert!(
+        report.reported.iter().all(|reported| reported.layer.0 == 0),
+        "{report:?}"
+    );
+    assert!(
+        report
+            .limits
+            .iter()
+            .any(|event| event.limit == Limit::ExtraSize),
+        "{report:?}"
+    );
+    assert_eq!(report.most_extra_bytes_held, 0, "{report:?}");
+}
