@@ -1254,13 +1254,6 @@ fn content_found_by_modules_and_at_offsets() -> Vec<LeftUnopened> {
             "not-built",
         ),
         left(
-            "web-page-with-a-data-uri-in-its-style",
-            b"<html><style>p { background: url(data:image/png;base64,QUJD) }</style>clean</html>"
-                .to_vec(),
-            "web-page-style-data-uri",
-            "not-built",
-        ),
-        left(
             "arj-self-extractor-in-an-executable",
             executable_carrying(&arj_main_header()),
             "arj-archive",

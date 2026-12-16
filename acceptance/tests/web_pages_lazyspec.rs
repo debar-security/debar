@@ -599,28 +599,72 @@ Content-transfer-encoding: base64\n\nSGVsbG8gZGF0YQ==",
     assert!(every.not_scanned.is_empty(), "{REQUIREMENT}");
 
     data_uris_are_matched_after_the_pages_views(REQUIREMENT);
+}
 
-    let styles: [&[u8]; 2] = [
-        b"<html><style>p { background: url(data:image/png;base64,QUJD) }</style>clean</html>",
-        b"<html><style>p { background: url(da</style>clean<style>ta:image/png;base64,QUJD) }</style></html>",
-    ];
-    for style in styles {
-        let in_a_style = native_result(&directory, &compiled.image, NATIVE_EVERY_MATCH, style);
-        assert_eq!(
-            (
-                in_a_style.verdict,
-                in_a_style
-                    .not_scanned
-                    .iter()
-                    .map(|finding| finding["what"].clone())
-                    .collect::<Vec<_>>()
-            ),
-            (
-                Value::from("incomplete"),
-                vec![Value::from("web-page-style-data-uri")]
-            ),
-            "{REQUIREMENT}: {}",
-            String::from_utf8_lossy(style)
-        );
-    }
+const PAGE_WITH_STYLE_IMAGES: &[u8] =
+    b"<html><style>p{background:url(data:image/png;base64,c3R5bGUgaW1hZ2Ugb25l)} \
+q{background:url \n ( \" data:image/gif ; base64 ,  c3R5bGUgaW1hZ2UgdHdv \" )} \
+r{background:url(data:;base64,c3R5bGUgaW1h</style><style>Z2UgdGhyZWU=)} \
+s{background:url(DATA:;base64,c3R5bGUgaW1hZ2Ugbm90IGRlY29kZWQ=)} \
+t{background:url(data:;BASE64,c3R5bGUgaW1hZ2Ugbm90IGRlY29kZWQ=)} \
+u{background:url(data:;base64,c3R5bGUg aW1hZ2Ugbm90IGRlY29kZWQ=)} \
+v{background:url(data:;base64,c3R5bGUgaW1hZ2UgdW5wYWRkZWQ)}</style>visible</html>";
+
+#[test]
+fn an_image_in_a_web_pages_style_is_matched_as_an_object_of_its_own() {
+    const REQUIREMENT: &str = "An Image In A Web Page's Style Is Matched As An Object Of Its Own";
+    let (directory, compiled) = pattern_databases(
+        "web-pages-style-images",
+        TYPED_FROM_FIRST_BYTES,
+        &[
+            signature("Test.StyleImageOne", 0, "*", b"style image one"),
+            signature("Test.StyleImageTwo", 0, "*", b"style image two"),
+            signature("Test.StyleImageThree", 0, "*", b"style image three"),
+            signature("Test.NotDecoded", 0, "*", b"style image not decoded"),
+            signature("Test.Unpadded", 0, "*", b"style image unpadded"),
+            signature("Test.InTheView", 3, "*", b"visible"),
+        ],
+    );
+
+    let every = native_result(
+        &directory,
+        &compiled.image,
+        NATIVE_EVERY_MATCH,
+        PAGE_WITH_STYLE_IMAGES,
+    );
+    assert_eq!(
+        every.detections,
+        unofficial(&[
+            "Test.InTheView",
+            "Test.StyleImageOne",
+            "Test.StyleImageThree",
+            "Test.StyleImageTwo"
+        ]),
+        "{REQUIREMENT}"
+    );
+    assert!(every.not_scanned.is_empty(), "{REQUIREMENT}");
+
+    let first = native_result(
+        &directory,
+        &compiled.image,
+        FIRST_MATCH,
+        b"<html><style>p{background:url(data:image/png;base64,c3R5bGUgaW1hZ2Ugb25l)}</style>visible</html>",
+    );
+    assert_eq!(
+        first.detections,
+        unofficial(&["Test.StyleImageOne"]),
+        "{REQUIREMENT}"
+    );
+
+    let clean = native_result(
+        &directory,
+        &compiled.image,
+        NATIVE_EVERY_MATCH,
+        b"<html><style>p{background:url(data:image/png;base64,QUJD)}</style>clean</html>",
+    );
+    assert_eq!(
+        (clean.verdict, clean.not_scanned.len()),
+        (Value::from("clean"), 0),
+        "{REQUIREMENT}"
+    );
 }

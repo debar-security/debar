@@ -19,6 +19,7 @@ pub struct PageInChunks<'o> {
     next_chunk_at: u64,
     raw: Vec<u8>,
     chunk: Vec<u8>,
+    style_text: Vec<u8>,
     normaliser: PageNormaliser,
     open_script: Option<OpenScript>,
     scripts: Output,
@@ -45,6 +46,7 @@ impl<'o> PageInChunks<'o> {
             next_chunk_at: 0,
             raw: Vec::new(),
             chunk: Vec::new(),
+            style_text: Vec::new(),
             normaliser: PageNormaliser::new(without_comments, without_tags),
             open_script: None,
             scripts,
@@ -65,8 +67,12 @@ impl<'o> PageInChunks<'o> {
         self.normaliser.data_uri_files()
     }
 
-    pub const fn style_holds_a_data_uri(&self) -> bool {
-        self.normaliser.style_holds_a_data_uri()
+    pub fn style_text(&self) -> &[u8] {
+        &self.style_text
+    }
+
+    pub const fn stopped_at_a_style_end(&self) -> bool {
+        self.normaliser.stopped_at_a_style_end()
     }
 
     pub const fn a_script_was_cut_by_the_decoding_allowance(&self) -> bool {
@@ -85,6 +91,7 @@ impl<'o> PageInChunks<'o> {
         if self.finished {
             return Ok(false);
         }
+        self.style_text.clear();
         if !self.read_a_chunk(reread)? {
             self.normaliser.finish();
             self.finish_the_open_script();
@@ -102,15 +109,12 @@ impl<'o> PageInChunks<'o> {
             .take_while(|&&byte| is_whitespace(byte))
             .count();
         let mut at = leading_whitespace;
-        self.normaliser.start_a_chunk();
         self.normaliser
-            .watch_the_style(self.chunk.get(..at).unwrap_or_default());
+            .start_a_chunk(self.chunk.len(), leading_whitespace);
         while let Some(&byte) = self.chunk.get(at) {
             let rest = self.chunk.get(at..).unwrap_or_default();
             let plain_text = self.normaliser.normalise_plain_text(rest);
             if plain_text > 0 {
-                self.normaliser
-                    .watch_the_style(rest.get(..plain_text).unwrap_or_default());
                 let edges = self.normaliser.take_script_edges();
                 self.follow_script_edges(edges, at, &mut script_text_from);
                 at = at.saturating_add(plain_text);
@@ -125,10 +129,20 @@ impl<'o> PageInChunks<'o> {
                     _ => self.normaliser.normalise_byte(byte),
                 }
             }
-            self.normaliser.watch_the_style(&[byte]);
             let edges = self.normaliser.take_script_edges();
             self.follow_script_edges(edges, at, &mut script_text_from);
+            if self.normaliser.stopped_at_a_style_end() {
+                self.normaliser.finish();
+                self.finish_the_open_script();
+                self.finished = true;
+                return Ok(true);
+            }
             at = at.saturating_add(1);
+        }
+        self.normaliser.end_a_chunk();
+        for span in self.normaliser.style_spans() {
+            self.style_text
+                .extend_from_slice(self.chunk.get(span.clone()).unwrap_or_default());
         }
         if let (Some(from), Some(open)) = (script_text_from, self.open_script.as_mut()) {
             open.script.read(self.chunk.get(from..).unwrap_or_default());

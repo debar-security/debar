@@ -228,13 +228,6 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: Not built yet. Roadmap piece 6 (format modules).
 - **Status**: Not yet. Roadmap piece 6.
 
-## Images in a web page's style
-
-- **What**: A base64 image in a `url(data:…)` inside a web page's `<style>`. A `data:` URI starting a tag's argument value is matched as an object of its own (`specs/web-pages.lazyspec.md`, "A Data URI In A Web Page Is Matched As An Object Of Its Own").
-- **What Debar does instead**: The style is matched as part of the page's views; its images are not decoded. A page whose `<style>` holds `data:` is reported not wholly scanned, naming `web-page-style-data-uri` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
-- **Why**: Not built yet. [#521](https://github.com/debar-security/debar/issues/521) builds it.
-- **Status**: Not yet. [#521](https://github.com/debar-security/debar/issues/521).
-
 ## UTF-16 web pages
 
 - **What**: Web pages encoded as UTF-16.

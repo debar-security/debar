@@ -1,6 +1,9 @@
+use std::ops::Range;
+
 use crate::html::data_uri_files::DataUriFiles;
 use crate::html::entities::named_entity_value;
 use crate::html::output::Output;
+use crate::html::style_text::{StyleEnd, StyleText};
 
 const MOST_NAME_BYTES: usize = 1024;
 const MOST_VALUE_BYTES: usize = 1024;
@@ -16,7 +19,6 @@ const ENTITY_VALUE_MASK: u64 = 0xffff;
 const DATA_URI_START: &[u8] = b"data:";
 const QUOTED_DATA_URI_START: &[u8] = b"\"data:";
 const MOST_MEDIA_TYPE_BYTES: usize = 1024;
-const STYLE_DATA_URI_MARK: &[u8] = b"data:";
 const ENCODED_SCRIPT_LANGUAGES: [(&[u8], &[u8]); 2] = [
     (b"jscript.encode", b"javascript"),
     (b"vbscript.encode", b"vbscript"),
@@ -193,7 +195,9 @@ pub struct PageNormaliser {
     data_uri_files: DataUriFiles,
     next_data_uri_quote: DataUriQuote,
     place_in_the_chunk: PlaceInTheChunk,
-    style: StyleWatch,
+    style: StyleText,
+    tag_closed_after: Option<usize>,
+    stopped_at_a_style_end: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -206,66 +210,6 @@ enum DataUriQuote {
 enum PlaceInTheChunk {
     Start,
     Within,
-}
-
-#[derive(Default)]
-struct StyleWatch {
-    possible: MarkProgress,
-    at_the_last_append: MarkProgress,
-    at_the_last_tag_opening: MarkProgress,
-    holds_a_data_uri: bool,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct MarkProgress([bool; STYLE_DATA_URI_MARK.len()]);
-
-impl MarkProgress {
-    fn after(self, byte: u8) -> (Self, bool) {
-        let mut next = [false; STYLE_DATA_URI_MARK.len()];
-        let mut completed = false;
-        for (matched, (&expected, &reached)) in
-            STYLE_DATA_URI_MARK.iter().zip(self.0.iter()).enumerate()
-        {
-            if (matched == 0 || reached) && byte == expected {
-                match next.get_mut(matched.saturating_add(1)) {
-                    Some(progress) => *progress = true,
-                    None => completed = true,
-                }
-            }
-        }
-        (Self(next), completed)
-    }
-
-    fn or(self, other: Self) -> Self {
-        let mut either = self.0;
-        for (progress, &other_progress) in either.iter_mut().zip(other.0.iter()) {
-            *progress |= other_progress;
-        }
-        Self(either)
-    }
-}
-
-impl StyleWatch {
-    fn watch(&mut self, byte: u8) {
-        if byte == b'<' {
-            self.at_the_last_tag_opening = self.possible;
-        }
-        let (possible, completed) = self.possible.after(byte);
-        self.possible = possible;
-        self.holds_a_data_uri |= completed;
-    }
-
-    fn begin(&mut self) {
-        self.at_the_last_append = self.possible;
-    }
-
-    fn drop_since_the_last_append(&mut self) {
-        self.possible = self.possible.or(self.at_the_last_append);
-    }
-
-    fn end_at_the_end_tag(&mut self) {
-        self.possible = self.possible.or(self.at_the_last_tag_opening);
-    }
 }
 
 impl PageNormaliser {
@@ -287,7 +231,9 @@ impl PageNormaliser {
             data_uri_files: DataUriFiles::default(),
             next_data_uri_quote: DataUriQuote::EndsTheData,
             place_in_the_chunk: PlaceInTheChunk::Within,
-            style: StyleWatch::default(),
+            style: StyleText::default(),
+            tag_closed_after: None,
+            stopped_at_a_style_end: false,
         }
     }
 
@@ -295,14 +241,24 @@ impl PageNormaliser {
         &mut self.data_uri_files
     }
 
-    pub const fn style_holds_a_data_uri(&self) -> bool {
-        self.style.holds_a_data_uri
+    pub fn style_spans(&self) -> &[Range<usize>] {
+        self.style.spans()
     }
 
-    pub fn start_a_chunk(&mut self) {
+    pub const fn stopped_at_a_style_end(&self) -> bool {
+        self.stopped_at_a_style_end
+    }
+
+    pub fn start_a_chunk(&mut self, length: usize, leading_whitespace: usize) {
         self.place_in_the_chunk = PlaceInTheChunk::Start;
+        self.tag_closed_after = None;
+        self.style
+            .start_a_chunk(self.element == Element::Style, length, leading_whitespace);
+    }
+
+    pub fn end_a_chunk(&mut self) {
         if self.element == Element::Style {
-            self.style.begin();
+            self.style.end_a_chunk();
         }
     }
 
@@ -337,25 +293,19 @@ impl PageNormaliser {
         )
     }
 
-    pub fn watch_the_style(&mut self, bytes: &[u8]) {
-        if self.element == Element::Style {
-            for &byte in bytes {
-                self.style.watch(byte);
-            }
-        }
-    }
-
     pub fn normalise_plain_text(&mut self, bytes: &[u8]) -> usize {
-        if self.state != State::Text {
+        if self.state != State::Text || self.stopped_at_a_style_end {
             return 0;
         }
         self.place_in_the_chunk = PlaceInTheChunk::Within;
         self.mark_script_text_start();
-        if self.outside_elements() {
+        let consumed = if self.outside_elements() {
             self.normalise_plain_text_outside_elements(bytes)
         } else {
             self.normalise_plain_text_in_an_element(bytes)
-        }
+        };
+        self.style.passed(consumed);
+        consumed
     }
 
     fn normalise_plain_text_outside_elements(&mut self, bytes: &[u8]) -> usize {
@@ -409,8 +359,12 @@ impl PageNormaliser {
     }
 
     pub fn normalise_byte(&mut self, byte: u8) {
+        if self.stopped_at_a_style_end {
+            return;
+        }
         while let Step::Again = self.step(byte) {}
         self.place_in_the_chunk = PlaceInTheChunk::Within;
+        self.style.passed(1);
     }
 
     pub fn finish(&mut self) {
@@ -639,6 +593,7 @@ impl PageNormaliser {
             b'>' => {
                 self.tag.store_argument_without_value();
                 self.without_comments.write(b'>');
+                self.tag_closed_after = Some(self.style.at().saturating_add(1));
                 self.state = State::TagEnded;
             }
             b'=' => {
@@ -668,6 +623,7 @@ impl PageNormaliser {
         if byte == b'>' {
             self.tag.store_argument_without_value();
             self.without_comments.write(b'>');
+            self.tag_closed_after = Some(self.style.at().saturating_add(1));
             self.act_on_the_tag();
             self.state = State::WhitespaceBeforeText;
             return Step::Consumed;
@@ -779,15 +735,21 @@ impl PageNormaliser {
             return Step::Consumed;
         }
         self.act_on_the_tag();
+        if self.stopped_at_a_style_end {
+            return Step::Consumed;
+        }
         self.state = State::Text;
         Step::Again
     }
 
     fn act_on_the_tag(&mut self) {
+        let acted_at = self.tag_closed_after.take().unwrap_or(self.style.at());
         match self.tag.name.as_slice() {
             b"/script" => self.leave_the_style_for(Element::None),
             b"/style" if self.element == Element::Style => {
-                self.style.end_at_the_end_tag();
+                if self.style.end_at_the_end_tag() == StyleEnd::BeforeItsStart {
+                    self.stopped_at_a_style_end = true;
+                }
                 self.element = Element::None;
             }
             b"script" => {
@@ -797,10 +759,7 @@ impl PageNormaliser {
                 self.rewrite_an_encoded_script_tag();
             }
             b"style" => {
-                if self.element == Element::Style {
-                    self.style.drop_since_the_last_append();
-                }
-                self.style.begin();
+                self.style.begin_at(acted_at);
                 self.element = Element::Style;
             }
             b"a" => self.write_link_without_tags(b"href"),

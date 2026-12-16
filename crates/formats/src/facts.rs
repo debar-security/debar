@@ -64,5 +64,4 @@ pub enum Unsupported {
     PetitePackedImage,
     CompressedFlashFile,
     MachOUniversalBinary,
-    WebPageStyleDataUri,
 }

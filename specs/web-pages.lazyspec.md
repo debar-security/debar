@@ -78,4 +78,10 @@ What signatures see of a file typed as HTML, as a user of the supported signatur
 - In that data, a `%` and two hex digits are written as the byte they name, and character references are left out.
 - Each message is matched as an object of its own after the page's scripts, so its base64 data is decoded and matched as the message's part.
 - Without every match, a detection in one of the page's views leaves its `data:` URIs unmatched.
-- A page whose `<style>` holds a `data:` URI is not wholly scanned, naming `web-page-style-data-uri`.
+
+## An Image In A Web Page's Style Is Matched As An Object Of Its Own
+
+- The base64 data of each `url(data:…;base64,…)` in the text of a page's `<style>` elements is decoded and matched as an object of its own, before the page's views.
+- `url`, `data:` and `base64` are recognised in lowercase only, whitespace may stand before `(`, around `base64` and before the data, and the URI may be in double quotes.
+- Data that is not padded base64 free of whitespace is not decoded.
+- A page whose style images are all matched is not reported not wholly scanned.
