@@ -1,5 +1,6 @@
 mod decompressor;
 mod forms;
+mod section_addresses;
 
 use debar_platform::input::InputError;
 
@@ -88,7 +89,12 @@ pub fn fsg_attempt<'o>(
     let Some(sections) = sections else {
         return Ok(FsgAttempt::NotUnpacked);
     };
-    let child = match rebuilt(layout.image_base, plan.entry_point, plan.room, sections) {
+    let rebuilt = if plan.addresses.too_many_to_rebuild() {
+        None
+    } else {
+        rebuilt(layout.image_base, plan.entry_point, plan.room, sections)
+    };
+    let child = match rebuilt {
         Some((headers, sections)) => {
             let Some(pieces) = rebuilt_pieces(&headers, &sections, &decompressed) else {
                 return Ok(FsgAttempt::NotUnpacked);
@@ -126,17 +132,19 @@ fn decompressed_sections(
         .second_section
         .get(usize::try_from(plan.input_at).ok()?..)?;
     let mut produced = 0usize;
-    let mut sections = Vec::with_capacity(plan.addresses.len());
-    for &address in &plan.addresses {
+    let mut sections = Vec::new();
+    for index in 0..plan.addresses.count() {
         let made = decompressed(input, image, produced, room.checked_sub(produced)?)?;
         input = input.get(made.consumed..)?;
-        sections.push(DecompressedSection {
-            address,
-            bytes: SectionBytes {
-                start: produced,
-                length: made.produced,
-            },
-        });
+        if let Some(address) = plan.addresses.address(index) {
+            sections.push(DecompressedSection {
+                address,
+                bytes: SectionBytes {
+                    start: produced,
+                    length: made.produced,
+                },
+            });
+        }
         produced = produced.checked_add(made.produced)?;
     }
     if plan.whole_room {

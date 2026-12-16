@@ -2,6 +2,7 @@ use debar_platform::input::ObjectBytes;
 
 use crate::context::ModuleContext;
 use crate::executable_layout::{PackingLayout, PackingSection};
+use crate::fsg_packed_executables::section_addresses::SectionAddresses;
 use crate::little_endian::read_within;
 use crate::module::ModuleError;
 use crate::object::Object;
@@ -66,7 +67,7 @@ pub struct Plan {
     pub room: u32,
     pub second_section: Vec<u8>,
     pub input_at: u32,
-    pub addresses: Vec<u32>,
+    pub addresses: SectionAddresses,
     pub entry_point: u32,
     pub whole_room: bool,
 }
@@ -199,7 +200,7 @@ impl Checks<'_, '_> {
             room: self.empty.virtual_size,
             second_section: section,
             input_at: source.wrapping_sub(second),
-            addresses: vec![self.empty.virtual_address],
+            addresses: SectionAddresses::starting_at(self.empty.virtual_address),
             entry_point: original_entry,
             whole_room: true,
         }))
@@ -231,10 +232,9 @@ impl Checks<'_, '_> {
         if !self.source_in(source, self.full.length) || destination != self.empty.virtual_address {
             return Ok(Planned::Next);
         }
-        let Some(mut addresses) = self.address_list(support, support_bytes)? else {
+        let Some(addresses) = self.address_list(support, support_bytes, destination)? else {
             return Ok(Planned::Next);
         };
-        addresses.insert(0, destination);
         let Some(section) = self.second_section()? else {
             return Ok(Planned::Next);
         };
@@ -277,10 +277,9 @@ impl Checks<'_, '_> {
         if let Some(ended) = self.support_refused(support, support_bytes, context) {
             return Ok(Planned::Ended(ended));
         }
-        let Some(mut addresses) = self.word_list(support, support_bytes)? else {
+        let Some(addresses) = self.word_list(support, support_bytes, destination)? else {
             return Ok(Planned::Next);
         };
-        addresses.insert(0, destination);
         let Some(section) = self.second_section()? else {
             return Ok(Planned::Next);
         };
@@ -345,9 +344,10 @@ impl Checks<'_, '_> {
         &self,
         support: u32,
         support_bytes: u32,
-    ) -> Result<Option<Vec<u32>>, ModuleError> {
+        destination: u32,
+    ) -> Result<Option<SectionAddresses>, ModuleError> {
         let bound = support_bytes.wrapping_sub(4);
-        let mut addresses = Vec::new();
+        let mut addresses = SectionAddresses::starting_at(destination);
         let mut at = SUPPORT_FIRST_ENTRY_AT;
         while at < bound {
             let Some(entry) = self.file_word(u64::from(support).checked_add(u64::from(at)))? else {
@@ -369,9 +369,14 @@ impl Checks<'_, '_> {
         Ok(None)
     }
 
-    fn word_list(&self, support: u32, support_bytes: u32) -> Result<Option<Vec<u32>>, ModuleError> {
+    fn word_list(
+        &self,
+        support: u32,
+        support_bytes: u32,
+        destination: u32,
+    ) -> Result<Option<SectionAddresses>, ModuleError> {
         let bound = support_bytes.wrapping_sub(2);
-        let mut addresses = Vec::new();
+        let mut addresses = SectionAddresses::starting_at(destination);
         let mut at = 0u32;
         while at < bound {
             let Some(bytes) = read_within(

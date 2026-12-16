@@ -5,7 +5,7 @@ use crate::packed_executables::fixed_dos_header::{
 const SECTION_ALIGNMENT: u32 = 0x1000;
 const FILE_ALIGNMENT: u32 = 0x200;
 const LARGEST_REBUILT_SECTIONS: u64 = 1 << 30;
-const MOST_REBUILT_SECTIONS: usize = 96;
+pub const MOST_REBUILT_SECTIONS: usize = 96;
 const SECTION_TABLE_AT: usize = 0x1c8;
 const SECTION_ENTRY_BYTES: usize = 40;
 const SECTION_COUNT_AT: usize = 0xd6;

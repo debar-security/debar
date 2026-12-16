@@ -291,6 +291,15 @@ fn unpacked_to_the_reference_bytes() -> Vec<ReferenceChild> {
             "2a52687d2bbc09eaebbddfcee2fad0b855f638338de3b963d4526a0459f641e6",
         ),
         child(
+            "FSG 1.33, 120 sections, decompressed and not rebuilt",
+            fsg133(&parts(120), |packed| {
+                packed.addresses = Some(spread_addresses(0x1000, 120));
+                packed.first_memory = 0x3000;
+            }),
+            12288,
+            "a4fe581a65cd3dfe80efa9445bb2356244283f7aa63e738d2bc362b08ccc9b75",
+        ),
+        child(
             "FSG 1.33, 96 sections behind a section named empty, decompressed and not rebuilt",
             fsg133(&parts(96), |packed| {
                 packed.first_address = 0x3000;
