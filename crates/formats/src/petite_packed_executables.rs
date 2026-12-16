@@ -30,6 +30,7 @@ pub enum PetiteAttempt<'o> {
     NotUnpacked,
     RefusedAtALimit,
     ScanEnds,
+    DamagedEndsTheScan,
 }
 
 struct Unpacked {
@@ -65,8 +66,7 @@ pub fn petite_attempt<'o>(
         .iter()
         .any(|section| section.start != 0 && section.length == 0);
     if span == 0 || span > LARGEST_IMAGE || raw_offset_without_raw_size {
-        context.reached_silently(Limit::DamagedStructure);
-        return Ok(PetiteAttempt::ScanEnds);
+        return Ok(PetiteAttempt::DamagedEndsTheScan);
     }
     let Ok(_image_memory) = context.decoder_memory_charged(span) else {
         context.reached_silently(Limit::LargestDecoderHistory);

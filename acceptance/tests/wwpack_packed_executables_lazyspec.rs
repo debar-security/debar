@@ -10,6 +10,9 @@
 )]
 
 #[allow(dead_code)]
+#[path = "builders/upx_packed.rs"]
+mod upx_packed;
+#[allow(dead_code)]
 #[path = "builders/wwpack_packed.rs"]
 mod wwpack_packed;
 
@@ -24,7 +27,11 @@ use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, native_verdict,
     release_binaries, run, scratch_directory, write_file,
 };
-use wwpack_packed::{MARKER, every_case, holds_the_marker};
+use upx_packed::{LATER_LZMA_DECOMPRESSOR, lzma_compressed};
+use wwpack_packed::{
+    ENTRY_AT_68, ENTRY_HEAD, Layout, MARKER, every_case, holds_the_marker, laid_out, plain_text,
+    section, without_data,
+};
 
 const FILE_TYPES: &str = "0:0:4d5a:DOS executable:CL_TYPE_ANY:CL_TYPE_MSEXE\n";
 const IN_THE_UNPACKED_IMAGE: &str = "Test.InTheUnpackedImage";
@@ -278,6 +285,26 @@ fn limits_of(object: &Value) -> Vec<&str> {
     limits
 }
 
+fn behind_a_stream_only_debar_unpacks_as_upx() -> Vec<u8> {
+    let plain = plain_text(0x1000, 1, true);
+    let mut data = lzma_compressed(&plain, 3, 2);
+    assert!(data.len() <= 0x1000);
+    data.resize(0x1200, 0);
+    let entry = &mut data[0x1000..];
+    entry[..ENTRY_HEAD.len()].copy_from_slice(&ENTRY_HEAD);
+    entry[0x21..0x25].copy_from_slice(&u32::try_from(plain.len()).unwrap().to_le_bytes());
+    entry[0x2f..0x2f + LATER_LZMA_DECOMPRESSOR.len()].copy_from_slice(&LATER_LZMA_DECOMPRESSOR);
+    entry[0x68..0x68 + ENTRY_AT_68.len()].copy_from_slice(&ENTRY_AT_68);
+    laid_out(
+        &[
+            without_data(b".bss", 0x1000, 0x4000, 0x400, 0),
+            section(b".upx", 0x5000, 0x2000, data),
+            without_data(b".WWP32", 0x6000, 0x1000, 0x400, 0),
+        ],
+        &Layout::default(),
+    )
+}
+
 fn word_at(bytes: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
 }
@@ -386,6 +413,19 @@ fn a_wwpack32_packed_executable_that_does_not_unpack_is_scanned_as_its_packed_by
             "{REQUIREMENT}: {case}"
         );
     }
+    let contents = behind_a_stream_only_debar_unpacks_as_upx();
+    assert!(!holds_the_marker(&contents), "{REQUIREMENT}");
+    let found = objects(&directory, &compiled.image, &contents, &[]);
+    let unpacked = the_unpacked_image(REQUIREMENT, "UPX unpacks a stream only Debar finds", &found);
+    assert!(
+        detections(&unpacked).contains(&REPORTED_IN_THE_UNPACKED_IMAGE.to_owned()),
+        "{REQUIREMENT}: the image UPX gave beyond the reference is scanned: {found:?}"
+    );
+    assert_eq!(
+        limits_of(&found[0]),
+        Vec::<&str>::new(),
+        "{REQUIREMENT}: a last section with no raw bytes ends the chain, and with UPX's image scanned nothing is named: {found:?}"
+    );
     let entry = cases["s-entry-in-headers"].len() - 200;
     assert_eq!(
         cases["e-entry-in-headers-199"].len() - entry,

@@ -132,6 +132,7 @@ impl<'o> From<PetiteAttempt<'o>> for Tried<'o> {
         match attempt {
             PetiteAttempt::Unpacked(child) => Self::Unpacked(child),
             PetiteAttempt::ScanEnds => Self::ScanEnds,
+            PetiteAttempt::DamagedEndsTheScan => Self::DamagedEndsTheScan,
             PetiteAttempt::SwitchedOff => Self::SwitchedOff(Unsupported::PetitePackedImage),
             PetiteAttempt::NotUnpacked => Self::NotUnpacked,
             PetiteAttempt::NotPetite | PetiteAttempt::RefusedAtALimit => Self::Passed,
@@ -180,6 +181,7 @@ impl<'o> From<AspackAttempt<'o>> for Tried<'o> {
         match attempt {
             AspackAttempt::Unpacked(child) => Self::Unpacked(child),
             AspackAttempt::ScanEnds => Self::ScanEnds,
+            AspackAttempt::DamagedEndsTheScan => Self::DamagedEndsTheScan,
             AspackAttempt::SwitchedOff => Self::SwitchedOff(Unsupported::AspackPackedImage),
             AspackAttempt::NotUnpacked => Self::NotUnpacked,
             AspackAttempt::NotAspack | AspackAttempt::RefusedAtALimit => Self::Passed,
