@@ -11,7 +11,7 @@ What a scan finds inside a 32-bit Windows executable packed by NsPack, one of th
 ## An NsPack-Packed Windows Executable's Unpacked Image Is Scanned As One Object
 
 - A 32-bit Windows executable whose entry point, or the target of a jump at its entry point, holds the NsPack loader's first instructions as the reference scanner recognises them is unpacked as NsPack-packed.
-- It is tried last, when Upack, FSG and UPX have given no image the reference scanner unpacks, as the reference scanner orders them; an image only Debar unpacks as UPX-packed is scanned only when NsPack gives none.
+- It is tried last, when Upack, FSG and UPX have given no image the reference scanner unpacks, as the reference scanner orders them; an image only Debar unpacks as UPX-packed is scanned whether or not a later packer gives an image, after every object the reference scanner scans, as content beyond the reference scanner's.
 - The unpacked image is one object one level below the executable, typed from its bytes.
 - A detection in the unpacked image is reported on that object.
 

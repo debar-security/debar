@@ -145,6 +145,7 @@ impl<'o> From<PespinAttempt<'o>> for Tried<'o> {
         match attempt {
             PespinAttempt::Unpacked(child) => Self::Unpacked(child),
             PespinAttempt::ScanEnds => Self::ScanEnds,
+            PespinAttempt::DamagedEndsTheScan => Self::DamagedEndsTheScan,
             PespinAttempt::SwitchedOff => Self::SwitchedOff(Unsupported::PespinPackedImage),
             PespinAttempt::NotUnpacked => Self::NotUnpacked,
             PespinAttempt::NotPespin | PespinAttempt::RefusedAtALimit => Self::Passed,
@@ -156,6 +157,7 @@ impl<'o> From<YcAttempt<'o>> for Tried<'o> {
     fn from(attempt: YcAttempt<'o>) -> Self {
         match attempt {
             YcAttempt::Unpacked(child) => Self::Unpacked(child),
+            YcAttempt::DamagedEndsTheScan => Self::DamagedEndsTheScan,
             YcAttempt::SwitchedOff => Self::SwitchedOff(Unsupported::YcPackedImage),
             YcAttempt::NotUnpacked => Self::NotUnpacked,
             YcAttempt::NotYc | YcAttempt::RefusedAtALimit => Self::Passed,

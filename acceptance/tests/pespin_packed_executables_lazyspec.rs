@@ -23,6 +23,7 @@ mod pespin_packed;
 mod upx_packed;
 
 use std::fmt::Write as _;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -67,6 +68,7 @@ const LOADER_SECTION_NAME: &[u8] = b".spin\0\0\0";
 const CHECKSUM_PIECE: usize = 0x1_0000;
 const LARGEST_SECTION_DATA: usize = 1 << 30;
 const LARGE_SECTION_BYTES: usize = 16 << 20;
+const ONE_GIBIBYTE: u64 = 1 << 30;
 
 type SpinChange = fn(&mut Spin);
 
@@ -514,6 +516,74 @@ fn assert_unpacked_holds(requirement: &str, case: &str, objects: &[Value], detec
     );
 }
 
+fn unpacked_beside_a_upx_image_only_debar_unpacks(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+) {
+    let case = "an entry UPX alone would unpack beyond the reference";
+    let found = objects(
+        directory,
+        image,
+        &behind_a_stream_only_debar_unpacks_as_upx(|_| ()),
+        &[],
+    );
+    let unpacked = unpacked_objects(&found);
+    assert_eq!(
+        unpacked
+            .iter()
+            .map(|object| (object["parent"].clone(), detections(object)))
+            .collect::<Vec<_>>(),
+        vec![
+            (
+                found[0]["id"].clone(),
+                vec![REPORTED_IN_THE_UNPACKED_IMAGE.to_owned()]
+            ),
+            (
+                found[0]["id"].clone(),
+                vec![REPORTED_IN_THE_UPX_IMAGE.to_owned()]
+            ),
+        ],
+        "{requirement}: {case}: PESpin's image, then UPX's beside it: {found:?}"
+    );
+    assert_eq!(
+        limits_of(&found[0]),
+        Vec::<&str>::new(),
+        "{requirement}: {case}: nothing left unscanned: {found:?}"
+    );
+    assert_eq!(
+        scanned_without_extra_content(image, &directory.join("input")),
+        (
+            vec![REPORTED_IN_THE_UNPACKED_IMAGE.to_owned()],
+            vec!["extra-files".to_owned()]
+        ),
+        "{requirement}: {case}: UPX's image is extra content, PESpin's is not"
+    );
+}
+
+fn scanned_without_extra_content(image: &Path, input: &Path) -> (Vec<String>, Vec<String>) {
+    let output = Command::new(&release_binaries().unwrap().debar)
+        .env_clear()
+        .arg("scan")
+        .arg("--image")
+        .arg(image)
+        .arg("--matching.every-match=true")
+        .arg("--limits.extra-files=0")
+        .arg(input)
+        .output()
+        .unwrap();
+    let record: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let named = |field: &str, key: &str| -> Vec<String> {
+        record[field]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|entry| entry[key].as_str().map(str::to_owned))
+            .collect()
+    };
+    (named("detections", "name"), named("findings", "limit"))
+}
+
 #[test]
 fn a_pespin_packed_windows_executables_unpacked_image_is_scanned_as_one_object() {
     const REQUIREMENT: &str =
@@ -526,10 +596,6 @@ fn a_pespin_packed_windows_executables_unpacked_image_is_scanned_as_one_object()
         (
             "the loader behind a jump that NsPack would also follow",
             behind_a_jump_also_nspack(|_| ()),
-        ),
-        (
-            "an entry UPX alone would unpack beyond the reference",
-            behind_a_stream_only_debar_unpacks_as_upx(|_| ()),
         ),
     ] {
         assert!(
@@ -553,6 +619,7 @@ fn a_pespin_packed_windows_executables_unpacked_image_is_scanned_as_one_object()
             "{REQUIREMENT}: {case}"
         );
     }
+    unpacked_beside_a_upx_image_only_debar_unpacks(REQUIREMENT, &directory, &compiled.image);
 
     for (case, contents) in [
         ("the entry's last test byte differs", {
@@ -1004,6 +1071,27 @@ fn decoder_held_to(image: &Path, input: &Path, bytes: usize) -> Value {
     matched_content_ending(image, input, &[&format!("--memory.decoder={bytes}B")])
 }
 
+fn sparse_objects(directory: &Path, image: &Path, head: &[u8], length: u64) -> Vec<Value> {
+    let input = directory.join("sparse-input");
+    let mut file = std::fs::File::create(&input).unwrap();
+    file.write_all(head).unwrap();
+    file.set_len(length).unwrap();
+    drop(file);
+    comparison_report_objects(
+        image,
+        &[
+            "--every-match",
+            "--max-file-size",
+            "0",
+            "--max-scan-size",
+            "0",
+        ],
+        &input,
+        directory,
+    )
+    .unwrap()
+}
+
 #[test]
 fn a_pespin_packed_executable_past_a_limit_is_not_unpacked_and_names_the_limit() {
     const REQUIREMENT: &str =
@@ -1035,6 +1123,24 @@ fn a_pespin_packed_executable_past_a_limit_is_not_unpacked_and_names_the_limit()
         "the file's length within what remains of the scan-size limit",
         &found,
         REPORTED_IN_THE_UNPACKED_IMAGE,
+    );
+    let found = sparse_objects(&directory, &compiled.image, &contents, ONE_GIBIBYTE);
+    assert_eq!(
+        limits_of(&found[0]),
+        vec!["decoder"],
+        "{REQUIREMENT}: a file of 1 GiB, the size limits off: {found:?}"
+    );
+    assert_unpacked_holds(
+        REQUIREMENT,
+        "a file of 1 GiB is copied, past memory.decoder, so NsPack is tried next",
+        &found,
+        REPORTED_IN_THE_NSPACK_IMAGE,
+    );
+    let found = sparse_objects(&directory, &compiled.image, &contents, ONE_GIBIBYTE + 1);
+    assert_eq!(
+        (found.len(), limits_of(&found[0])),
+        (1, vec!["damaged-structure"]),
+        "{REQUIREMENT}: a file larger than 1 GiB, the size limits off, NsPack not tried: {found:?}"
     );
 
     let found = objects(
