@@ -1,4 +1,4 @@
-use debar_platform::input::{InputError, ObjectBytes};
+use debar_platform::input::InputError;
 
 use crate::executable_layout::PackingLayout;
 use crate::little_endian::read_within;
@@ -10,7 +10,6 @@ const STUB: [u8; 13] = [
 const JUMP_TO_THE_STUB: u8 = 0xe9;
 const JUMP_BYTES: u32 = 5;
 const STUB_BYTES_READ: u64 = 24;
-const LEAST_ENTRY_BYTES: u64 = 200;
 const LOADER_DISTANCE_AT: usize = 17;
 const LOADER_DISTANCE_FROM: u32 = 0x54;
 const WORD_BYTES: u64 = 4;
@@ -40,13 +39,6 @@ impl PackerData {
     pub const fn mapped_source_bytes(&self) -> u32 {
         self.source_end | SOURCE_END_ROUNDING
     }
-}
-
-pub fn reaches_the_last_packer(object: &Object<'_>, layout: &PackingLayout) -> bool {
-    object
-        .length()
-        .saturating_sub(u64::from(layout.entry_point))
-        >= LEAST_ENTRY_BYTES
 }
 
 pub fn recognised(object: &Object<'_>, layout: &PackingLayout) -> Result<Option<Stub>, InputError> {

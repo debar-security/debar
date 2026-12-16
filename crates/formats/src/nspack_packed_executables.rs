@@ -10,8 +10,7 @@ use crate::little_endian::read_within;
 use crate::module::{ModuleError, ModuleOutput};
 use crate::nspack_packed_executables::decoder::{Properties, decoded};
 use crate::nspack_packed_executables::packer_data::{
-    PackerData, STREAM_AT, Stub, original_entry_point, packer_data, reaches_the_last_packer,
-    recognised,
+    PackerData, STREAM_AT, Stub, original_entry_point, packer_data, recognised,
 };
 use crate::object::Object;
 use crate::packed_executables::rebuilt_executable::{
@@ -57,9 +56,6 @@ pub fn nspack_attempt<'o>(
     let Some(stub) = recognised(object, layout)? else {
         return Ok(NspackAttempt::NotNspack);
     };
-    if !reaches_the_last_packer(object, layout) {
-        return Ok(NspackAttempt::NotUnpacked);
-    }
     if !switched_on.is_on(Unpacker::Nspack) {
         return Ok(NspackAttempt::SwitchedOff);
     }

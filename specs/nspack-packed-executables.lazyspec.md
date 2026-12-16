@@ -30,7 +30,8 @@ What a scan finds inside a 32-bit Windows executable packed by NsPack, one of th
 
 - An executable recognised as NsPack-packed whose packer's data lies outside the file, whose declared unpacked length is zero or not its first section's size in memory, whose file ends before the packer's data's declared source length with its low byte set to 0xFF, whose original entry point's jump lies outside the file's sections, or whose stream does not decode, gives no unpacked object; `damaged-structure` is named and the scan is not wholly scanned.
 - A stream does not decode when its properties byte is 0xE1 or more, its declared end is 13 bytes or fewer, a match reaches before the start of the image or past the unpacked length, or a short repeat comes first.
-- One whose entry point has fewer than 200 bytes after it in the file, or whose section with no bytes in the file is followed by one whose bytes are too few for UPX or no fewer than the two sections' room, is not unpacked, as the reference scanner ends its scan before trying NsPack; `damaged-structure` is named and the scan is not wholly scanned.
+- One whose entry point has fewer than 200 bytes after it in the file is not unpacked, as the reference scanner ends its scan there before trying any packer after UPX; unless a packer before then gave an image, `damaged-structure` is named and the scan is not wholly scanned.
+- One whose section with no bytes in the file is followed by one whose bytes are too few for UPX or no fewer than the two sections' room is not unpacked, as the reference scanner ends its scan before trying NsPack; `damaged-structure` is named and the scan is not wholly scanned.
 - With a switch line turning NsPack unpacking off, it is not unpacked, `nspack-packed-image` is named as not scanned and the scan is not wholly scanned.
 
 ## An NsPack-Packed Executable Past A Limit Is Not Unpacked And Names The Limit

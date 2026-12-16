@@ -1174,6 +1174,36 @@ fn original_entry_point_from_a_block() -> Vec<u8> {
     )
 }
 
+fn call_marker_rewritten_by_a_fix_up() -> Vec<u8> {
+    let (low, high) = (0x100usize, 0x200usize);
+    let mut stub = Stub {
+        descriptors: descriptors(&[(0x5000 + low as u32, (high - low) as u32)]),
+        ..Stub::default()
+    }
+    .bytes();
+    let mut plain = stub[low..high].to_vec();
+    for (at, call) in [
+        (0x120, [0xe8, 0x00, 0x11, 0x22, 0x33]),
+        (0x147, [0xe8, 0x00, 0xf2, 0x00, 0x00]),
+        (0x160, [0xe8, 0xab, 0x01, 0x02, 0x03]),
+        (0x170, [0xe8, 0x00, 0x04, 0x05, 0x06]),
+    ] {
+        put(&mut plain, at - low, &call);
+    }
+    let mut encoded = stream(&plain);
+    assert!(encoded.len() <= high - low);
+    encoded.resize(high - low, 0);
+    put(&mut stub, low, &encoded);
+    laid_out(
+        &[
+            section(b".text", 0x1000, 0x1000, Some(stored())),
+            section(b".aspack", 0x5000, 0x1000, Some(stub)),
+        ],
+        0x5001,
+        &Layout::default(),
+    )
+}
+
 fn one_block_stub() -> Vec<u8> {
     Stub {
         descriptors: descriptors(&one_block()),
@@ -1597,6 +1627,10 @@ pub fn successes() -> Vec<(&'static str, Vec<u8>)> {
         ),
         ("s-past-block", past_the_block()),
         ("s-oep-from-block", original_entry_point_from_a_block()),
+        (
+            "s-fixup-marker-rewritten",
+            call_marker_rewritten_by_a_fix_up(),
+        ),
         ("s-keep-all", every_section_kept()),
         (
             "s-two-sections",

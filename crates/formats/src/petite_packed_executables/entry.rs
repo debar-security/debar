@@ -1,10 +1,9 @@
-use debar_platform::input::{InputError, ObjectBytes};
+use debar_platform::input::InputError;
 
 use crate::executable_layout::{PackingLayout, PackingSection};
 use crate::little_endian::read_within;
 use crate::object::Object;
 
-const ENTRY_BYTES_BEFORE_PETITE: u64 = 200;
 const MOVES_AN_ADDRESS: u8 = 0xb8;
 const MOVE_BYTES: u64 = 5;
 const LEVEL_ZERO_AT: u64 = 0x80;
@@ -74,13 +73,6 @@ pub fn recognised(
         [.., second_last, _] if named(second_last) => Some(Version::TwoPointOne),
         _ => None,
     })
-}
-
-pub fn reaches_petite(object: &Object<'_>, layout: &PackingLayout) -> bool {
-    object
-        .length()
-        .saturating_sub(u64::from(layout.entry_point))
-        >= ENTRY_BYTES_BEFORE_PETITE
 }
 
 pub fn compressed_at_level_zero(

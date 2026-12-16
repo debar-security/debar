@@ -70,8 +70,10 @@ clean_up() {
     if [ -n "$parked_from" ]; then
         if [ -d "$parked" ] || [ -L "$parked" ]; then
             if ! put_back; then
+                still_locked=", still locked"
+                [ -n "$locked_by_us" ] || still_locked=
                 locked_by_us=
-                echo "finish-work: the worktree $parked_from is parked at $parked, still locked, because something now stands at $parked_from; move it back by hand once that is gone" >&2
+                echo "finish-work: $parked_from is parked at $parked$still_locked, because something now stands at $parked_from; move it back by hand once that is gone" >&2
             fi
         else
             rmdir "$parked_parent" 2> /dev/null || :
@@ -303,6 +305,19 @@ judge_pushed() {
     return 0
 }
 
+files_in_fuzz_artifacts() {
+    if ! listed="$(cd "$1" && find fuzz/artifacts ! -type d 2>&1)"; then
+        echo "ignored fuzz/artifacts/ (could not be listed)"
+        return 0
+    fi
+    [ -z "$listed" ] || printf '%s\n' "$listed" | sed 's/^/ignored /'
+}
+
+crash_input_in() {
+    [ -e "$1/fuzz/artifacts" ] || [ -L "$1/fuzz/artifacts" ] || return 0
+    files_in_fuzz_artifacts "$1" | head -n 1
+}
+
 files_not_build_output() {
     awk '
         /^!! / {
@@ -312,7 +327,13 @@ files_not_build_output() {
             next
         }
         { print }
-    ' | head -n 5
+    ' | while IFS= read -r line; do
+        if [ "$line" = "ignored fuzz/artifacts/" ]; then
+            files_in_fuzz_artifacts "$1"
+        else
+            printf '%s\n' "$line"
+        fi
+    done | head -n 5
 }
 
 unclean_files() {
@@ -326,7 +347,7 @@ unclean_files() {
     fi
     awk '{ tag = substr($0, 1, 1) } tag == "S" || tag ~ /[a-z]/ { print "hidden from git status " substr($0, 3) }' "$scratch/tags" |
         head -n 5
-    files_not_build_output < "$scratch/status"
+    files_not_build_output "$1" < "$scratch/status"
 }
 
 size_of() {
@@ -498,8 +519,29 @@ remove_directory() {
     fi
     act "remove $1 ($(size_of "$1"))"
     [ -z "$dry_run" ] || return 0
-    chmod -R u+w "$1" || fail "making $1 writable to remove it failed"
-    rm -rf "$1" || fail "removing $1 failed"
+    parked_parent="$(mktemp -d "$1.finish-work.XXXXXX")" ||
+        { say "$1: kept, no fresh folder could be made to move it aside into"; return 0; }
+    parked="$parked_parent/leftover"
+    parked_from="$1"
+    if ! mv "$1" "$parked"; then
+        parked_from=
+        rmdir "$parked_parent" 2> /dev/null || :
+        say "$1: kept, it could not be moved aside to be removed"
+        return 0
+    fi
+    chmod -R u+w "$parked" || fail "making $parked writable to remove it failed; what is left of $parked_from is there"
+    late="$(crash_input_in "$parked")"
+    if [ -n "$late" ]; then
+        if put_back; then
+            say "$parked_from: kept, $late appeared while it was being removed"
+        else
+            say "$parked_from: kept, $late appeared while it was being removed, and something now stands at $parked_from; the folder is parked at $parked: move it back by hand once that is gone"
+        fi
+        parked_from=
+        return 0
+    fi
+    parked_from=
+    rm -rf "$parked_parent" || fail "removing $parked failed"
 }
 
 checked_out_anywhere() {
@@ -572,9 +614,20 @@ remove_worktree_directory() {
         locked_by_us=
         fail "its fuzz corpus could not be kept ($corpus_problem), and something now stands at $path; the worktree is parked at $parked, still locked: move it back by hand once that is gone"
     fi
+    chmod -R u+w "$parked" || fail "making $parked writable to remove it failed; what is left of the worktree is there"
+    late="$(crash_input_in "$parked")"
+    if [ -n "$late" ]; then
+        if put_back; then
+            parked_from=
+            kept "$late appeared while it was being removed"
+            return 1
+        fi
+        parked_from=
+        locked_by_us=
+        fail "$late appeared while it was being removed, and something now stands at $path; the worktree is parked at $parked, still locked: move it back by hand once that is gone"
+    fi
     act "remove $path ($size)"
     parked_from=
-    chmod -R u+w "$parked" || fail "making $parked writable to remove it failed; what is left of the worktree is there"
     rm -rf "$parked_parent" || fail "removing $parked failed"
 }
 
@@ -742,7 +795,7 @@ leftover_files_unknown() {
     GIT_INDEX_FILE="$scratch/no-index" git -c core.quotePath=false --git-dir="$common" --work-tree="$1" ls-files \
         --others --ignored --directory --exclude-per-directory=.gitignore --exclude-from="$main_checkout/.gitignore" \
         > "$scratch/ignored" 2> /dev/null || { echo "files that could not be listed"; return 0; }
-    sed 's/^/!! /' "$scratch/ignored" | files_not_build_output
+    sed 's/^/!! /' "$scratch/ignored" | files_not_build_output "$1"
     GIT_INDEX_FILE="$scratch/no-index" git -c core.quotePath=false --git-dir="$common" --work-tree="$1" ls-files \
         --others --exclude-per-directory=.gitignore --exclude-from="$main_checkout/.gitignore" \
         > "$scratch/others" 2> /dev/null || { echo "files that could not be listed"; return 0; }
