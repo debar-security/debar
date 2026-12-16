@@ -42,6 +42,7 @@ set -- \
     --env CARGO_TERM_COLOR \
     --env GH_TOKEN \
     --env DEBAR_PINNED_DATABASES \
+    --env DEBAR_FUZZ_CORPUS \
     "$image" "$@"
 
 if [ -n "$sccache" ]; then
@@ -53,6 +54,13 @@ case "${DEBAR_PINNED_DATABASES:-}" in
         if [ -d "$DEBAR_PINNED_DATABASES" ]; then
             set -- --volume "$DEBAR_PINNED_DATABASES:$DEBAR_PINNED_DATABASES:ro" "$@"
         fi
+        ;;
+esac
+
+case "${DEBAR_FUZZ_CORPUS:-}" in
+    /*)
+        mkdir -p "$DEBAR_FUZZ_CORPUS"
+        set -- --volume "$DEBAR_FUZZ_CORPUS:$DEBAR_FUZZ_CORPUS" "$@"
         ;;
 esac
 

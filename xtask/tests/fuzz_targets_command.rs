@@ -23,6 +23,7 @@ echo \"$@\" >> \"$CARGO_LOG\"
 case \"$PWD\" in */fuzz) echo \"$@\" >> \"$CARGO_FUZZ_LOG\";; esac
 case \" $* \" in *\" fuzz/Cargo.toml \"*) echo \"$@\" >> \"$CARGO_FUZZ_LOG\";; esac
 if [ \"$1\" = metadata ]; then exec \"$REAL_CARGO\" \"$@\"; fi
+if [ \"$2 $3\" = \"fuzz list\" ]; then echo \"$FUZZ_LISTING\"; fi
 if [ -n \"$CARGO_TAMPER\" ]; then echo '// changed after the check' >> \"$CARGO_TAMPER\"; fi
 ";
 
@@ -515,4 +516,76 @@ fn a_fuzz_source_changed_after_it_was_checked_fails_the_compile_by_name() {
             "{task}: {reason}"
         );
     }
+}
+
+impl Repository {
+    fn run_fuzz_for_a_second(&self, own_corpus: Option<&str>) -> Output {
+        let path = std::env::var("PATH").unwrap_or_default();
+        let mut xtask = Command::new(env!("CARGO_BIN_EXE_xtask"));
+        let mut command = hermetic(xtask.args(["fuzz", "1"]))
+            .current_dir(&self.root)
+            .env(
+                "PATH",
+                format!("{}:{path}", self.root.join("bin").display()),
+            )
+            .env("REAL_CARGO", std::env::var("CARGO").unwrap_or_default())
+            .env("CARGO_LOG", &self.cargo_log)
+            .env("CARGO_FUZZ_LOG", &self.fuzz_log)
+            .env("CARGO_TAMPER", "")
+            .env("FUZZ_LISTING", "registered")
+            .env_remove("DEBAR_FUZZ_CORPUS");
+        if let Some(own_corpus) = own_corpus {
+            command = command.env("DEBAR_FUZZ_CORPUS", own_corpus);
+        }
+        command
+            .output()
+            .unwrap_or_else(|error| panic!("cannot run xtask: {error}"))
+    }
+}
+
+#[test]
+fn fuzzing_grows_the_machines_shared_corpus_in_the_git_directory() {
+    let repository = Repository::with_targets("shared-corpus", &[REGISTERED_TARGET]);
+
+    let outcome = repository.run_fuzz_for_a_second(None);
+
+    let reason = String::from_utf8_lossy(&outcome.stderr);
+    assert!(outcome.status.success(), "{reason}");
+    let shared = repository.root.join(".git/fuzz-corpus/registered");
+    assert!(shared.is_dir(), "{reason}");
+    let invocations = repository.fuzz_workspace_invocations();
+    assert!(
+        invocations.contains("fuzz run registered ")
+            && invocations.contains("/.git/fuzz-corpus/registered -- -max_total_time=1"),
+        "{invocations}"
+    );
+    assert!(!repository.root.join("fuzz/corpus").exists());
+}
+
+#[test]
+fn fuzzing_grows_the_corpus_the_setting_names() {
+    let repository = Repository::with_targets("own-corpus", &[REGISTERED_TARGET]);
+    let own = repository.root.join("own-corpus");
+
+    let outcome = repository.run_fuzz_for_a_second(Some(&own.display().to_string()));
+
+    let reason = String::from_utf8_lossy(&outcome.stderr);
+    assert!(outcome.status.success(), "{reason}");
+    assert!(own.join("registered").is_dir(), "{reason}");
+    assert!(!repository.root.join(".git/fuzz-corpus").exists());
+}
+
+#[test]
+fn a_relative_corpus_setting_is_refused_by_name_before_cargo_runs() {
+    let repository = Repository::with_targets("relative-corpus", &[REGISTERED_TARGET]);
+
+    let outcome = repository.run_fuzz_for_a_second(Some("corpus"));
+
+    assert!(!outcome.status.success());
+    let reason = String::from_utf8_lossy(&outcome.stderr);
+    assert!(
+        reason.contains("DEBAR_FUZZ_CORPUS must be an absolute path"),
+        "{reason}"
+    );
+    assert_eq!(repository.toolchain_invocations(), "");
 }
