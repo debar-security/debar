@@ -444,7 +444,7 @@ fn limits_reads_per_scanned_byte_bounds_the_bytes_one_scan_reads_from_the_file()
         "{REQUIREMENT}: {:?}",
         report.completion
     );
-    a_pdf_whose_streams_are_read_again_keeps_its_allowance(REQUIREMENT);
+    a_pdf_holding_no_produced_bytes_keeps_its_allowance(REQUIREMENT);
     a_pdf_stream_decoded_again_builds_its_source_at_most_once_more_for_each_filter(REQUIREMENT);
 }
 
@@ -516,16 +516,16 @@ fn a_pdf_stream_decoded_again_builds_its_source_at_most_once_more_for_each_filte
     let least = filters * retried_length;
     let read_again = built_for_each_filter.bytes_read_again;
     assert!(
-        built_once.bytes_read_again > 0 && (least..most).contains(&read_again),
+        built_once.bytes_read_again == 0 && (least..most).contains(&read_again),
         "{requirement}: {test} read {read_again} bytes again for {RETRIED_FLATE_FILTERS} retried filters, outside {least}..{most}, in {decodings} decodings"
     );
 }
 
-fn a_pdf_whose_streams_are_read_again_keeps_its_allowance(requirement: &str) {
+fn a_pdf_holding_no_produced_bytes_keeps_its_allowance(requirement: &str) {
     let image = pdf_image();
     let image = Image::open(&image).unwrap();
     let document = pdf_with_scripts_in_one_object_stream(8, 0);
-    let test = "reads-per-scanned-byte-pdf-streams-read-again";
+    let test = "reads-per-scanned-byte-pdf-holding-nothing";
     let one_read = || ("limits.reads-per-scanned-byte", "1".to_owned());
     let held = report_from_the_file(&image, test, &document, &[one_read()]);
     let read_again = report_from_the_file(
@@ -546,9 +546,8 @@ fn a_pdf_whose_streams_are_read_again_keeps_its_allowance(requirement: &str) {
         detected(&held.report),
         "{requirement}: {test}"
     );
-    let file_length = u64::try_from(document.len()).unwrap();
     assert!(
-        read_again.bytes_read_again > held.bytes_read_again + file_length,
+        read_again.bytes_read_again <= held.bytes_read_again,
         "{requirement}: {test} read {} bytes again holding nothing and {} holding the stream",
         read_again.bytes_read_again,
         held.bytes_read_again
@@ -1639,12 +1638,6 @@ const MOST_SCRIPTS: usize = 32;
 const LENGTH_OBJECT: u32 = 999;
 const WIDE_DICTIONARIES: usize = 12;
 const WIDE_DICTIONARY_BYTES: usize = 400 * 1024;
-const BYTES_DECODED_FOR_A_WORK_UNIT: u64 = 256;
-
-fn work_to_decode(bytes: usize) -> u64 {
-    u64::try_from(bytes).unwrap() / BYTES_DECODED_FOR_A_WORK_UNIT
-}
-
 fn pdf_image() -> Vec<u8> {
     let mut builder = builder_typing(PDF_MAGIC, ObjectKind::Pdf);
     builder.add_type_magic(MagicTable::Files, 0, GZIP_MAGIC, ObjectKind::Gzip);
@@ -1698,7 +1691,7 @@ fn script_signature(script: usize) -> String {
     format!("Test.Script{script:04}")
 }
 
-fn pdf_with_a_script_after_wide_dictionaries() -> (Vec<u8>, usize) {
+fn pdf_with_a_script_after_wide_dictionaries() -> Vec<u8> {
     let wide = " ".repeat(WIDE_DICTIONARY_BYTES);
     let mut bodies: Vec<Vec<u8>> = (0..WIDE_DICTIONARIES)
         .map(|object| format!("<< /Number {object} {wide} >>").into_bytes())
@@ -1730,7 +1723,7 @@ fn pdf_with_a_script_after_wide_dictionaries() -> (Vec<u8>, usize) {
     );
     document.extend_from_slice(&data);
     document.extend_from_slice(b"\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n");
-    (document, data.len())
+    document
 }
 
 fn pdf_with_scripts_in_one_object_stream(scripts: usize, indirect_lengths: usize) -> Vec<u8> {
@@ -1748,30 +1741,6 @@ fn zlib_best(decoded: &[u8]) -> Vec<u8> {
     let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
     encoder.write_all(decoded).unwrap();
     encoder.finish().unwrap()
-}
-
-fn adler32(bytes: &[u8]) -> u32 {
-    let (mut low, mut high) = (1u32, 0u32);
-    for byte in bytes {
-        low = (low + u32::from(*byte)) % 65_521;
-        high = (high + low) % 65_521;
-    }
-    high << 16 | low
-}
-
-const EMPTY_STORED_BLOCK: [u8; 5] = [0, 0, 0, 0xff, 0xff];
-const EMPTY_STORED_BLOCKS_LEADING: usize = 1_536 * 1024 / EMPTY_STORED_BLOCK.len();
-
-fn zlib_after_empty_stored_blocks(decoded: &[u8]) -> Vec<u8> {
-    let mut stream = vec![0x78, 0x01];
-    for _ in 0..EMPTY_STORED_BLOCKS_LEADING {
-        stream.extend_from_slice(&EMPTY_STORED_BLOCK);
-    }
-    let mut encoder = DeflateEncoder::new(Vec::new(), Compression::default());
-    encoder.write_all(decoded).unwrap();
-    stream.extend_from_slice(&encoder.finish().unwrap());
-    stream.extend_from_slice(&adler32(decoded).to_be_bytes());
-    stream
 }
 
 fn pdf_with_scripts_in_one_object_stream_encoded(
@@ -1857,23 +1826,12 @@ fn memory_produced_bytes_leaves_detections_unchanged_in_a_pdfs_object_streams() 
             assert_eq!(scanned.limits_reached, 0, "{REQUIREMENT}: {test} at {held}");
         }
         assert_eq!(whole.limits_reached, 0, "{REQUIREMENT}: {test}");
-        let one_decoding = work_to_decode(scripts * SCRIPT_BYTES);
-        let charged_beyond_holding = objects_only.work_spent - whole.work_spent;
-        assert!(
-            charged_beyond_holding >= one_decoding,
-            "{REQUIREMENT}: {test} charged {charged_beyond_holding} more work units holding each object than holding the stream, for {one_decoding} a decoding"
-        );
-        let stream_and_lengths = u64::try_from(document.len()).unwrap();
-        assert!(
-            objects_only.bytes_read_again > whole.bytes_read_again
-                && objects_only.bytes_read_again <= 5 * stream_and_lengths,
-            "{REQUIREMENT}: {test} read {} bytes of a {stream_and_lengths}-byte file again holding each object, and {} holding the whole stream",
-            objects_only.bytes_read_again,
-            whole.bytes_read_again
-        );
+        for (held, scanned) in [("256KiB", &objects_only), ("0B", &nothing)] {
+            decoded_once(REQUIREMENT, &format!("{test} at {held}"), &whole, scanned);
+        }
     }
 
-    let (document, stream_length) = pdf_with_a_script_after_wide_dictionaries();
+    let document = pdf_with_a_script_after_wide_dictionaries();
     let test = "object-stream-of-wide-dictionaries";
     let whole = scanned_from_the_file(&image, test, &document, Some("unbounded"));
     let objects_only = scanned_from_the_file(&image, test, &document, Some("1MiB"));
@@ -1894,20 +1852,40 @@ fn memory_produced_bytes_leaves_detections_unchanged_in_a_pdfs_object_streams() 
         );
         assert_eq!(scanned.limits_reached, 0, "{REQUIREMENT}: {test} at {held}");
     }
-    let one_decoding = work_to_decode((WIDE_DICTIONARIES + 1) * WIDE_DICTIONARY_BYTES);
-    let charged_beyond_holding = objects_only.work_spent - whole.work_spent;
-    assert!(
-        charged_beyond_holding > 2 * one_decoding + one_decoding / 2,
-        "{REQUIREMENT}: {test} charged {charged_beyond_holding} more work units holding each object than holding the stream, for {one_decoding} a decoding"
-    );
-    assert!(
-        objects_only.bytes_read_again > u64::try_from(stream_length).unwrap(),
-        "{REQUIREMENT}: {test} read {} bytes of its {stream_length}-byte stream again",
-        objects_only.bytes_read_again
-    );
+    for (held, scanned) in [("1MiB", &objects_only), ("0B", &nothing)] {
+        decoded_once(REQUIREMENT, &format!("{test} at {held}"), &whole, scanned);
+    }
 
     a_pdf_in_a_zip_member_stops_on_scan_time_named(&image, REQUIREMENT);
     a_pdf_in_a_zip_member_sees_alike_at_any_read_allowance(&image, REQUIREMENT);
+}
+
+fn decoded_once(
+    requirement: &str,
+    test: &str,
+    whole: &ScannedFromTheFile,
+    scanned: &ScannedFromTheFile,
+) {
+    assert!(
+        scanned.bytes_read <= whole.bytes_read
+            && scanned.bytes_read_again <= whole.bytes_read_again,
+        "{requirement}: {test} read {} bytes of the file, {} of them again, and {} and {} holding the whole stream",
+        scanned.bytes_read,
+        scanned.bytes_read_again,
+        whole.bytes_read,
+        whole.bytes_read_again
+    );
+    assert_eq!(
+        whole.pages_opened_from_the_spill, 0,
+        "{requirement}: {test}"
+    );
+    assert_eq!(
+        scanned.work_spent - whole.work_spent,
+        scanned.pages_opened_from_the_spill * UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL,
+        "{requirement}: {test} spent {} of its time limit and {} holding the whole stream, other than one opening of each page it spilled",
+        scanned.work_spent,
+        whole.work_spent
+    );
 }
 
 const ONE_GIBIBYTE: u32 = 1 << 30;
@@ -7688,113 +7666,4 @@ fn memory_regenerated_reading_bounds_the_memory_held_to_read_content_decoded_aga
             marked.reported
         );
     }
-    pdf_object_streams_decoded_again_hold_their_reading(REQUIREMENT);
-    a_first_pass_retry_cache_leaves_what_fits_unchanged(REQUIREMENT);
-}
-
-fn regenerated_reading_named_at(
-    image: &Image,
-    document: &[u8],
-    produced: &str,
-    reading: u64,
-) -> bool {
-    let reading = format!("{reading}B");
-    regenerated_reading_named(&scanned_reading_within(
-        image,
-        document,
-        &[
-            ("memory.produced-bytes", produced),
-            ("memory.regenerated-reading", reading.as_str()),
-        ],
-    ))
-}
-
-fn a_first_pass_retry_cache_leaves_what_fits_unchanged(requirement: &str) {
-    const SEARCHED_IN_STEPS_OF: u64 = 64 * 1024;
-    const STEPS_SEARCHED: u64 = 1024;
-    let image = pdf_image();
-    let image = Image::open(&image).unwrap();
-    let (document, decoded_length) =
-        pdf_with_scripts_in_one_object_stream_encoded(48, 0, zlib_after_empty_stored_blocks);
-    assert!(decoded_length > 3 << 20);
-    let named_holding_nothing = |steps: u64| {
-        regenerated_reading_named_at(&image, &document, "0B", steps * SEARCHED_IN_STEPS_OF)
-    };
-    assert!(!named_holding_nothing(STEPS_SEARCHED));
-    let (mut short, mut enough) = (0, STEPS_SEARCHED);
-    while enough - short > 1 {
-        let between = short + (enough - short) / 2;
-        if named_holding_nothing(between) {
-            short = between;
-        } else {
-            enough = between;
-        }
-    }
-    let fits_holding_nothing = enough * SEARCHED_IN_STEPS_OF;
-
-    let named_with_room_for_a_retry =
-        regenerated_reading_named_at(&image, &document, "2MiB", fits_holding_nothing);
-
-    assert!(
-        !named_with_room_for_a_retry,
-        "{requirement}: what fits at memory.produced-bytes=0B, {fits_holding_nothing} bytes, fits at 2MiB too"
-    );
-}
-
-fn pdf_object_streams_decoded_again_hold_their_reading(requirement: &str) {
-    const SCRIPTS: usize = 8;
-    const READINGS_AT_ONCE: usize = 5;
-    const WINDOW_SPAN_BYTES: usize = 192 * 1024;
-    let image = pdf_image();
-    let image = Image::open(&image).unwrap();
-    let (document, decoded_length) = pdf_with_scripts_in_one_object_stream_decoding_to(SCRIPTS, 0);
-    let windows_alone = format!(
-        "{}B",
-        READINGS_AT_ONCE * decoded_length.min(WINDOW_SPAN_BYTES)
-    );
-    let scripts_detected = |report: &ScanReport| {
-        report
-            .reported
-            .iter()
-            .any(|reported| (0..SCRIPTS).any(|script| script_signature(script) == reported.name))
-    };
-
-    let without_reading = scanned_reading_within(
-        &image,
-        &document,
-        &[
-            ("memory.produced-bytes", "0B"),
-            ("memory.regenerated-reading", "0B"),
-        ],
-    );
-    let with_reading =
-        scanned_reading_within(&image, &document, &[("memory.produced-bytes", "0B")]);
-    let within_its_windows_alone = scanned_reading_within(
-        &image,
-        &document,
-        &[
-            ("memory.produced-bytes", "0B"),
-            ("memory.regenerated-reading", windows_alone.as_str()),
-        ],
-    );
-
-    assert!(
-        regenerated_reading_named(&without_reading),
-        "{requirement}: an object stream decoded again inside the PDF whose reading does not fit: {:?}",
-        without_reading.limits
-    );
-    assert_eq!(
-        (
-            regenerated_reading_named(&with_reading),
-            scripts_detected(&with_reading)
-        ),
-        (false, true),
-        "{requirement}: {:?}",
-        with_reading.limits
-    );
-    assert!(
-        regenerated_reading_named(&within_its_windows_alone),
-        "{requirement}: the decoder state feeding the stream's windows is held with them, past {windows_alone}: {:?}",
-        within_its_windows_alone.limits
-    );
 }

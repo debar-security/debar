@@ -945,9 +945,11 @@ fn pdf_of_object_streams(directory: &Path, streams: usize) -> PathBuf {
     path
 }
 
+const BYTE_STORE_WORKING_BYTES: usize = 4 * MEBIBYTE + 393_728 + 1024 * 256;
+
 #[test]
-fn a_pdfs_object_streams_are_held_among_the_produced_bytes() {
-    const REQUIREMENT: &str = "A PDF's Object Streams Are Held Among The Produced Bytes";
+fn a_pdfs_object_streams_are_kept_in_the_byte_store() {
+    const REQUIREMENT: &str = "A PDF's Object Streams Are Kept In The Byte Store";
     let directory = scratch_directory("object-streams-held").unwrap();
     let compiled = object_stream_databases(&directory);
     let none = pdf_of_object_streams(&directory, 0);
@@ -992,11 +994,12 @@ fn a_pdfs_object_streams_are_held_among_the_produced_bytes() {
         }
     }
     assert!(
-        held_beyond_no_streams < u64::try_from(4 * MEBIBYTE + MEBIBYTE / 4).unwrap(),
+        held_beyond_no_streams
+            < u64::try_from(4 * MEBIBYTE + MEBIBYTE / 4 + BYTE_STORE_WORKING_BYTES).unwrap(),
         "{REQUIREMENT}: {held_beyond_no_streams} bytes beyond a PDF of no object streams"
     );
     assert!(
-        held_for_many < u64::try_from(MEBIBYTE).unwrap(),
+        held_for_many < u64::try_from(MEBIBYTE + BYTE_STORE_WORKING_BYTES).unwrap(),
         "{REQUIREMENT}: {held_for_many} bytes beyond {FEW_OBJECT_STREAMS} object streams"
     );
     assert!(

@@ -64,7 +64,7 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 
 - An xz file, a 7z member and an MSZIP CAB file, each decoding to more than 1 MiB, give the same detections and verdict at `0B` as at the default while the spill holds their content; a spill that fails gives the error record of `scan-results`.
 - At `0B` each is decoded once: the scan reads no more of the file than at the default, and spends no more of its time limit than at the default but for the pages it opens from the spill.
-- Content inside it that is produced again, such as a PDF's object streams or a web page's views that do not fit, is charged to `limits.scan-time` each time it is produced, so it can spend more at `0B`.
+- Content inside it that is produced again, such as a web page's views that do not fit, is charged to `limits.scan-time` each time it is produced, so it can spend more at `0B`.
 
 ## Each Page Opened From The Spill Counts Its Measured Cost Against The Scan Time Limit
 
@@ -170,8 +170,9 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 ## memory.produced-bytes Leaves Detections Unchanged In A PDF's Object Streams
 
 - Scripts in a PDF object stream give the same detections and verdict at any value of `memory.produced-bytes`, holding the whole stream, only each object, or nothing, and name no limit, unless the scan-time limit is reached.
-- An object stream not held is decoded again from the file to find its objects and to read those that fit the produced bytes held, however many objects and indirect lengths it holds, and none of its objects is left out.
-- Every decoding of it again, to find its objects or to read them, is charged to `limits.scan-time`, as its first decoding is; a scan that reaches the limit doing so names it.
+- An object stream is decoded once and kept in the scan's byte store, its bytes past `memory.produced-bytes` sealed in the spill, however many objects and indirect lengths it holds, and none of its objects is left out.
+- At any value the scan reads no more of the file than holding the whole stream, and spends no more of its time limit but for the pages it opens from the spill.
+- Finding and reading its objects is charged to `limits.scan-time`; a scan that reaches the limit doing so names it.
 
 ## memory.decoder Bounds The History An Xz Block With More Than One Filter Is Decoded With
 
@@ -199,7 +200,7 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 
 ## memory.regenerated-reading Bounds The Memory Held To Read Content Decoded Again Instead Of Kept
 
-- Content decoded again each time it is read instead of being kept, such as a PDF stream, a PDF object stream read for its objects, an OLE2 stream or a RAR archive's comment text, holds the most its reading can keep, the decoder state feeding it and what one pull of that decoder hands over at once included, within `memory.regenerated-reading`, together with every such content it lies in, from when it is made until it is let go, or until its scan ends when it is handed to the scan.
+- Content decoded again each time it is read instead of being kept, such as an OLE2 stream or a RAR archive's comment text, holds the most its reading can keep, the decoder state feeding it and what one pull of that decoder hands over at once included, within `memory.regenerated-reading`, together with every such content it lies in, from when it is made until it is let go, or until its scan ends when it is handed to the scan.
 - Content whose reading does not fit is not scanned, `regenerated-reading` is named among the limits reached and the scan is not wholly scanned; the object holding it is still scanned.
 - `memory.produced-bytes` does not change what fits, 0B among its values.
 

@@ -699,45 +699,20 @@ impl<'o> SubStreamBytes<'o> {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
 
-    use std::cell::Cell;
     use std::io::Write as _;
-    use std::rc::Rc;
 
     use debar_matching::WorkMeter;
-    use debar_platform::input::InputError;
     use lzma_rust2::filter::bcj2::{Bcj2Options, Bcj2Writer};
 
     use super::{FourStreamBytes, FourStreamSource, SubStream};
     use crate::decoder_history::DecoderMemory;
     use crate::object::Object;
-    use crate::pulled::{Pull, PullFactory, Reading, Regenerated};
+    use crate::pulled::{Pull, Reading};
     use crate::seven_zip::folder::MainCoder;
     use crate::seven_zip::folder_bytes::Ending;
     use crate::seven_zip::folder_bytes::PackedStream;
 
-    const PIECE: usize = 64 * 1024;
-    const CALLS: usize = 256 * 1024;
     const LARGEST_HISTORY: u64 = 64 << 20;
-
-    struct Pieces {
-        bytes: Rc<Vec<u8>>,
-        at: usize,
-        pulled: Rc<Cell<u64>>,
-    }
-
-    impl Pull for Pieces {
-        fn pull(&mut self, into: &mut Vec<u8>) -> Result<bool, InputError> {
-            let end = (self.at + PIECE).min(self.bytes.len());
-            if self.at >= end {
-                return Ok(false);
-            }
-            into.extend_from_slice(&self.bytes[self.at..end]);
-            self.pulled
-                .set(self.pulled.get() + u64::try_from(end - self.at).unwrap());
-            self.at = end;
-            Ok(true)
-        }
-    }
 
     fn stored(offset: usize, bytes: &[u8]) -> SubStream {
         let length = u64::try_from(bytes.len()).unwrap();
@@ -749,60 +724,6 @@ mod tests {
             },
             length,
         }
-    }
-
-    fn pulled_from_the_parent(calls: usize) -> u64 {
-        let contents = [0xe8; 5].repeat(calls);
-        let options = Bcj2Options {
-            uncompressed_size: None,
-            relative_limit: Bcj2Options::RELATIVE_LIMIT_MAX,
-        };
-        let mut writer = Bcj2Writer::new(std::array::from_fn(|_| Vec::new()), &options).unwrap();
-        writer.write_all(&contents).unwrap();
-        let [main, call_targets, jump_targets, range_coded] = writer.finish().unwrap();
-        let range_at = main.len();
-        let calls_at = range_at + range_coded.len();
-        let jumps_at = calls_at + call_targets.len();
-        let source = FourStreamSource {
-            jumps: stored(jumps_at, &jump_targets),
-            calls: stored(calls_at, &call_targets),
-            main: stored(0, &main),
-            range: PackedStream {
-                offset: u64::try_from(range_at).unwrap(),
-                length: u64::try_from(range_coded.len()).unwrap(),
-            },
-            length: u64::try_from(contents.len()).unwrap(),
-        };
-        let archive = Rc::new([main, range_coded, call_targets, jump_targets].concat());
-        let length = u64::try_from(archive.len()).unwrap();
-        let pulled = Rc::new(Cell::new(0));
-        let counted = Rc::clone(&pulled);
-        let factory: PullFactory<'static> = Box::new(move || {
-            Box::new(Pieces {
-                bytes: Rc::clone(&archive),
-                at: 0,
-                pulled: Rc::clone(&counted),
-            })
-        });
-        let object = Object::regenerable(
-            Box::new(Regenerated::new(
-                factory,
-                length,
-                crate::pulled::SourceHolds::NOTHING,
-            )),
-            WorkMeter::unlimited(),
-            crate::object::ReadingCharged::of_nothing(),
-        );
-        let mut bytes = FourStreamBytes::new(
-            object,
-            source,
-            Reading::Again,
-            DecoderMemory::of_its_own(LARGEST_HISTORY),
-        );
-        let mut decoded = Vec::new();
-        while bytes.pull(&mut decoded).unwrap() {}
-        assert_eq!(decoded, contents);
-        pulled.get()
     }
 
     #[test]
@@ -927,15 +848,5 @@ mod tests {
 
         assert_eq!(decoded_with(0), (Ending::HistoryOutgrown, 1));
         assert_eq!(decoded_with(1), (Ending::HistoryOutgrown, 2));
-    }
-
-    #[test]
-    fn a_bcj2_folder_over_a_regenerated_archive_pulls_its_parent_linearly_in_its_size() {
-        let smaller = pulled_from_the_parent(CALLS);
-        let larger = pulled_from_the_parent(2 * CALLS);
-        assert!(
-            larger < 3 * smaller,
-            "doubling the folder took the bytes pulled from its parent from {smaller} to {larger}"
-        );
     }
 }

@@ -1,45 +1,43 @@
+use crate::byte_store::{Production, StoreError, write_within};
 use crate::pdf::searchable::Searchable;
 use crate::pdf::tokens::{dictionary_value, hex_pair, next_object};
 
 const JAVASCRIPT_NAME: &[u8] = b"/JavaScript";
 const SCRIPT_KEY: &[u8] = b"/JS";
 const SHORTEST_HEX_STRING: i64 = 3;
+const SCRIPT_BYTES_PER_WRITE: u64 = 64 * 1024;
 
-pub struct GatheredScripts {
-    pub held: Option<Vec<u8>>,
-    pub length: u64,
-    pub pieces: u64,
-}
-
-pub fn gathered_scripts<T: Searchable + ?Sized>(
+pub fn scripts_written<T: Searchable + ?Sized>(
     text: &T,
     start: u64,
     size: u64,
-    most_held: u64,
     admitted: &mut dyn FnMut(u64) -> bool,
-) -> GatheredScripts {
+    production: &mut dyn Production,
+    most_written: u64,
+) -> Result<u64, StoreError> {
     let mut walk = ScriptWalk::new(start, size);
-    let mut gathered = GatheredScripts {
-        held: Some(Vec::new()),
-        length: 0,
-        pieces: 0,
-    };
+    let mut length = 0u64;
     let mut admitting = true;
+    let mut piece_bytes = Vec::new();
     while let Some(piece) = walk.next_piece(text) {
-        admitting = admitted(gathered.length) && admitting;
+        admitting = admitted(length) && admitting;
         if !admitting {
             continue;
         }
-        gathered.length = gathered.length.saturating_add(piece.length());
-        gathered.pieces = gathered.pieces.saturating_add(1);
-        if gathered.length > most_held {
-            gathered.held = None;
+        let mut written = 0u64;
+        while written < piece.length() && production.length() < most_written {
+            let most = piece
+                .length()
+                .saturating_sub(written)
+                .min(SCRIPT_BYTES_PER_WRITE);
+            piece_bytes.clear();
+            piece.write(text, written, most, &mut piece_bytes);
+            write_within(production, &piece_bytes, most_written)?;
+            written = written.saturating_add(most);
         }
-        if let Some(bytes) = &mut gathered.held {
-            piece.write(text, 0, u64::MAX, bytes);
-        }
+        length = length.saturating_add(piece.length());
     }
-    gathered
+    Ok(length)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

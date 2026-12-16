@@ -53,21 +53,21 @@ How soon Debar is ready to scan and how much memory it holds, with every pinned 
 - `debar settings --describe` states this in the sizing of `memory.read-ahead` and of `memory.produced-bytes`.
 - A bzip2 file holding a tar file whose 22 MiB member spills past a `memory.produced-bytes` of 8 MiB, its spilled pages filling a `memory.read-ahead` of 12 MiB, peaks at most 8.5 MiB of heap above the same scan at the default `memory.read-ahead`, and at most 40.5 MiB above a scan of a file too small to be scanned; the member's signature is detected.
 
-## A PDF's Object Streams Are Held Among The Produced Bytes
+## A PDF's Object Streams Are Kept In The Byte Store
 
-- The decoded object streams a PDF holds count among the produced bytes held, for as long as the document is scanned, and an object stream that does not fit is decoded again from the file when its objects are found or read.
+- The decoded object streams a PDF holds are decoded once and kept in the scan's byte store for as long as the document is scanned, their bytes past `memory.produced-bytes` sealed in the scan's spill.
 - A PDF of 40 object streams of 1 MiB, each holding its own script, scanned with `memory.produced-bytes` at 2 MiB or with no bound, has every script detected.
-- At 2 MiB, that scan's own peak heap is less than 4.25 MiB above scanning a PDF of no object streams, and less than 1 MiB above scanning 4 of its object streams; with no bound it is more than 32 MiB above scanning 4 of them.
+- At 2 MiB, beyond the 4.63 MiB the byte store works in at the default `memory.read-ahead`, that scan's own peak heap is less than 4.25 MiB above scanning a PDF of no object streams, and less than 1 MiB above scanning 4 of its object streams; with no bound it is more than 32 MiB above scanning 4 of them.
 
 ## What A Signature Sees Does Not Depend On How Many Produced Bytes Are Held
 
 - Produced bytes are content Debar decompresses, decodes or normalises. A scan holds at most a set number of them in memory at once (16 MiB by default).
-- A decompressed gzip, bzip2 or xz file, a 7z, CAB or ZIP member, a mail part, a PDF's decoded streams, scripts and page text, a web page's views, a document's normalised text, an OLE2 stream's inflated content and a VBA project's text are produced once and kept for as long as they are scanned, their bytes past that number sealed in the scan's spill; a VBA project's module streams are decompressed twice, once to check them and once to write the text, whatever number is held; a PDF's object streams past it are produced again each time they are read.
+- A decompressed gzip, bzip2 or xz file, a 7z, CAB or ZIP member, a mail part, a PDF's decoded streams, object streams, scripts and page text, a web page's views, a document's normalised text, an OLE2 stream's inflated content and a VBA project's text are produced once and kept for as long as they are scanned, their bytes past that number sealed in the scan's spill; a VBA project's module streams are decompressed twice, once to check them and once to write the text, whatever number is held.
 - A file scanned holding no produced bytes and holding them without bound is seen alike by every signature, in the same order: the same objects and views handed to matching (every read matching makes of them, their depth, enclosing kinds and the kind they are matched as), the same digests tested against hash signatures, the same container entries, the same facts, the same signature matches and the same limits reached.
 - Both scans report the same verdict, detections and limits, and finish alike: complete, ended on a limit reached, or stopped by the same failure.
 - Both scans keep their time limit and limit on reading, so a scan that stops only because fewer produced bytes are held is seen differently.
 - Opening a page from the spill counts against the time limit (`setting-bounds`), so when the scan holding none spills, and only then, it can stop on that limit sooner, seeing alike up to the stop.
 - A web page's views are each produced once; the page is normalised up to three times, once for its first view and once more for each later view that does not fit beside it, and each normalising counts against the time limit, so a scan holding fewer produced bytes can stop on that limit sooner, seeing alike up to the stop.
 - Known exception, a defect (#92): an OLE2 whose VBA `dir` stream cannot be held leaves out its VBA project text; it names the held-bytes limit, and the scan holding none may end on that limit where the other completes.
-- Known exception, a defect (#460): a PDF's object streams past that number are decoded again each time they are read, and that work counts against the scan's time limit, so a scan holding fewer produced bytes can stop on that limit, seeing alike up to the stop.
+- Known exception, a defect (#629): a PDF stream filter retried from a later line keeps its retry input within that number; past it, the filters before it are decoded again, and that work counts against the scan's time limit, so a scan holding fewer produced bytes can stop on that limit sooner, seeing alike up to the stop.
 - A Windows executable its signature trusts holding produced bytes without bound is trusted holding none.

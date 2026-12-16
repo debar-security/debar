@@ -3,6 +3,7 @@
 mod arj_main_header;
 mod aspack_packed_executables;
 mod authenticode;
+mod auxiliary_content;
 mod branch_checkpoints;
 mod branch_conversion;
 mod byte_store;
@@ -108,6 +109,7 @@ pub use picture_fingerprint::{
 };
 pub use scan_room::ScanRoom;
 
+pub use auxiliary_content::AuxiliaryContentKept;
 pub use bzip2::{BZIP2_FILES, Bzip2Files};
 pub use cabinet::{CABINET_ARCHIVES, CabinetArchives};
 pub use cpio::{CPIO_ARCHIVES, CpioArchives};

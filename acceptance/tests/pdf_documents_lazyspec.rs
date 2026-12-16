@@ -102,6 +102,27 @@ fn inflating_to_nothing_then_a_line_of(second_line: &[u8]) -> Vec<u8> {
     [&[0x78, 0x9c, b'\r'], second_line].concat()
 }
 
+fn ascii85(contents: &[u8]) -> Vec<u8> {
+    let mut coded = Vec::new();
+    for group in contents.chunks(4) {
+        let mut word = [0u8; 4];
+        word[..group.len()].copy_from_slice(group);
+        let mut value = u32::from_be_bytes(word);
+        if value == 0 && group.len() == 4 {
+            coded.push(b'z');
+            continue;
+        }
+        let mut digits = [0u8; 5];
+        for digit in digits.iter_mut().rev() {
+            *digit = b'!' + u8::try_from(value % 85).unwrap();
+            value /= 85;
+        }
+        coded.extend_from_slice(&digits[..=group.len()]);
+    }
+    coded.extend_from_slice(b"~>");
+    coded
+}
+
 fn hex(contents: &[u8]) -> Vec<u8> {
     [lowercase_hex(contents).as_bytes(), b">"].concat()
 }
@@ -281,6 +302,89 @@ fn objects_inside_a_pdf_object_stream_are_scanned_like_any_other_object() {
     for object in detected {
         assert_eq!(object["depth"], 1, "{REQUIREMENT}");
     }
+    object_streams_under_a_lowered_scan_size(&directory, &compiled.image, held, REQUIREMENT);
+}
+
+fn object_streams_under_a_lowered_scan_size(
+    directory: &Path,
+    image: &Path,
+    held: &[u8],
+    requirement: &str,
+) {
+    const SCAN_SIZE: usize = 600 * 1024;
+    let object_stream_of = |decoded_length: usize| {
+        let mut decoded = held.to_vec();
+        decoded.resize(decoded.len().next_multiple_of(4), b' ');
+        decoded.resize(decoded_length, 0);
+        stream(
+            "/Type/ObjStm /N 1 /First 4 /Filter /ASCII85Decode",
+            &ascii85(&decoded),
+        )
+    };
+    let unscanned_note = [b"<< /Note (".as_slice(), &vec![b'x'; 400 * 1024], b") >>"].concat();
+    let past_the_room_left = pdf(&[
+        b"<< /Type /Catalog >>",
+        &unscanned_note,
+        &object_stream_of(300 * 1024),
+    ]);
+    let found = objects(
+        directory,
+        image,
+        &past_the_room_left,
+        &["--max-scan-size", &SCAN_SIZE.to_string()],
+    );
+    assert!(
+        holding(&found, b"var body = 'PDFSCRIPTBODY';").is_some(),
+        "{requirement}: the objects of a stream past the scan-size room left are found: {found:?}"
+    );
+    assert_eq!(found[0]["verdict"], "strong_indicator", "{requirement}");
+
+    let flate_object_stream_of = |decoded_length: usize| {
+        let mut decoded = held.to_vec();
+        decoded.resize(decoded_length, b' ');
+        stream(
+            "/Type/ObjStm /N 1 /First 4 /Filter /FlateDecode",
+            &zlib(&decoded),
+        )
+    };
+    let flate_past_the_room_left = pdf(&[
+        b"<< /Type /Catalog >>",
+        &unscanned_note,
+        &flate_object_stream_of(300 * 1024),
+    ]);
+    let found = objects(
+        directory,
+        image,
+        &flate_past_the_room_left,
+        &["--max-scan-size", &SCAN_SIZE.to_string()],
+    );
+    assert!(
+        holding(&found, b"var body = 'PDFSCRIPTBODY';").is_none(),
+        "{requirement}: a Flate object stream past 256 KiB and the room left is not decoded: {found:?}"
+    );
+
+    let mut never_scanned = b"9 0 << /Note (".to_vec();
+    never_scanned.resize(570 * 1024, 0);
+    let never_scanned_but_kept = stream(
+        "/Type/ObjStm /N 1 /First 4 /Filter /ASCII85Decode",
+        &ascii85(&never_scanned),
+    );
+    let past_the_room_kept_for_object_streams = pdf(&[
+        b"<< /Type /Catalog >>",
+        &never_scanned_but_kept,
+        &flate_object_stream_of(100 * 1024),
+    ]);
+    let found = objects(
+        directory,
+        image,
+        &past_the_room_kept_for_object_streams,
+        &["--max-scan-size", &SCAN_SIZE.to_string()],
+    );
+    assert!(
+        holding(&found, b"var body = 'PDFSCRIPTBODY';").is_some(),
+        "{requirement}: an object stream past the room the scan keeps object streams in loses no object: {found:?}"
+    );
+    assert_eq!(found[0]["verdict"], "strong_indicator", "{requirement}");
 }
 
 #[test]
