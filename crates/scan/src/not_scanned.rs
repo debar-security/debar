@@ -158,7 +158,8 @@ pub(crate) const fn kind_left_unopened(kind: ObjectKind) -> Option<KindLeftUnope
         ObjectKind::Rar
         | ObjectKind::RarSelfExtracting
         | ObjectKind::Rar5SelfExtracting
-        | ObjectKind::Rar14SelfExtracting => Some(content("rar-archive")),
+        | ObjectKind::Rar14SelfExtracting
+        | ObjectKind::Rar4FoundByDebarAlone => Some(content("rar-archive")),
         ObjectKind::Arj => Some(content("arj-archive")),
         ObjectKind::ArjSelfExtracting => Some(KindLeftUnopened {
             shown_by: Some(Structure::ArjMainHeader),

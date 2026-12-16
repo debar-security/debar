@@ -26,6 +26,12 @@ const SERVICE: u8 = 0x7a;
 const END: u8 = 0x7b;
 const KNOWN_KINDS: std::ops::RangeInclusive<u8> = 0x72..=END;
 
+const END_DATA_CRC: u16 = 4;
+const END_VOLUME_NUMBER: u16 = 2;
+const END_RESERVED_SPACE: u16 = 7;
+const END_HEADER_WITH_EVERY_FIELD: u16 =
+    BASE_HEADER + END_DATA_CRC + END_VOLUME_NUMBER + END_RESERVED_SPACE;
+
 const ADDED_SIZE_FOLLOWS: u16 = 0x8000;
 
 const VOLUME: u16 = 0x0001;
@@ -170,6 +176,37 @@ pub fn block_at(object: &Object<'_>, at: u64) -> Result<Read, ModuleError> {
         fields: FieldsHeld::of(header.fields_missing.get(), false),
         crc_holds: header.crc_holds(),
     }))
+}
+
+pub fn ends_with_an_end_block(object: &Object<'_>) -> Result<bool, ModuleError> {
+    let length = object.length();
+    let tail_at = length.saturating_sub(u64::from(END_HEADER_WITH_EVERY_FIELD));
+    let tail = bytes_present(object, tail_at, u64::from(END_HEADER_WITH_EVERY_FIELD))?;
+    for header_size in BASE_HEADER..=END_HEADER_WITH_EVERY_FIELD {
+        let Some(at) = length.checked_sub(u64::from(header_size)) else {
+            return Ok(false);
+        };
+        let declares_an_end_block_of_that_size = at
+            .checked_sub(tail_at)
+            .and_then(|from| usize::try_from(from).ok())
+            .and_then(|from| tail.get(from..))
+            .is_some_and(|header| {
+                header.get(2) == Some(&END)
+                    && header.get(5..7) == Some(header_size.to_le_bytes().as_slice())
+            });
+        if !declares_an_end_block_of_that_size {
+            continue;
+        }
+        if let Read::Block(block) = block_at(object, at)?
+            && block.kind == BlockKind::End
+            && block.crc_holds
+            && block.is_proved_whole_within(length)
+            && block.next_at == length
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 const fn length_read(kind: u8, flags: u16, header_size: u16) -> u16 {

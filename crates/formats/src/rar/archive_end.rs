@@ -7,7 +7,7 @@ use crate::rar::marker::{
     Opening, Search, begins_with_a_rar14_self_extractor_mark,
     rar14_marker_after_a_self_extractor_mark, search,
 };
-use crate::rar::rar5_headers;
+use crate::rar::{rar4_headers, rar5_headers};
 
 pub fn archive_extent_found_beyond_the_reference(
     object: &Object<'_>,
@@ -18,15 +18,21 @@ pub fn archive_extent_found_beyond_the_reference(
             None => ExtentFound::NoArchive,
         });
     }
-    rar5_archive_extent(object)
+    archive_extent_from_its_marker(object)
 }
 
-fn rar5_archive_extent(object: &Object<'_>) -> Result<ExtentFound, ModuleError> {
-    let blocks_at = match search(object)? {
+type BlockReader = fn(&Object<'_>, u64) -> Result<Read, ModuleError>;
+
+fn archive_extent_from_its_marker(object: &Object<'_>) -> Result<ExtentFound, ModuleError> {
+    let (header_at, blocks_at): (BlockReader, u64) = match search(object)? {
         Search::Opened(Opening::Archive {
             format: Format::Rar5,
             blocks_at,
-        }) => blocks_at,
+        }) => (rar5_headers::block_at, blocks_at),
+        Search::Opened(Opening::Archive {
+            format: Format::Rar4,
+            blocks_at,
+        }) => (rar4_headers::block_at, blocks_at),
         Search::Opened(Opening::CutShort) => {
             return Ok(ExtentFound::Unestablished {
                 marker_ends_at: None,
@@ -34,7 +40,7 @@ fn rar5_archive_extent(object: &Object<'_>) -> Result<ExtentFound, ModuleError> 
         }
         Search::Opened(
             Opening::Archive {
-                format: Format::Rar4 | Format::Rar14,
+                format: Format::Rar14,
                 ..
             }
             | Opening::LaterFormat
@@ -46,7 +52,7 @@ fn rar5_archive_extent(object: &Object<'_>) -> Result<ExtentFound, ModuleError> 
         marker_ends_at: Some(blocks_at),
     };
     let length = object.length();
-    match rar5_headers::block_at(object, blocks_at)? {
+    match header_at(object, blocks_at)? {
         Read::Block(Block {
             kind: BlockKind::Main(_),
             crc_holds: true,
@@ -60,7 +66,7 @@ fn rar5_archive_extent(object: &Object<'_>) -> Result<ExtentFound, ModuleError> 
     }
     let mut at = blocks_at;
     loop {
-        let Read::Block(block) = rar5_headers::block_at(object, at)? else {
+        let Read::Block(block) = header_at(object, at)? else {
             return Ok(unestablished);
         };
         if !block.is_proved_whole_within(length) || block.next_at <= at {
@@ -79,8 +85,9 @@ fn rar5_archive_extent(object: &Object<'_>) -> Result<ExtentFound, ModuleError> 
     }
 }
 
-pub fn ends_with_a_rar5_end_block(object: &Object<'_>) -> Result<bool, ModuleError> {
-    rar5_headers::ends_with_an_end_block(object)
+pub fn ends_with_an_end_block(object: &Object<'_>) -> Result<bool, ModuleError> {
+    Ok(rar5_headers::ends_with_an_end_block(object)?
+        || rar4_headers::ends_with_an_end_block(object)?)
 }
 
 #[cfg(test)]
@@ -88,7 +95,8 @@ mod tests {
     use debar_matching::WorkMeter;
 
     use super::{
-        archive_extent_found_beyond_the_reference, ends_with_a_rar5_end_block, rar5_archive_extent,
+        archive_extent_found_beyond_the_reference, archive_extent_from_its_marker,
+        ends_with_an_end_block,
     };
     use crate::module::ExtentFound;
     use crate::object::Object;
@@ -144,7 +152,7 @@ mod tests {
     }
 
     fn extent_of(bytes: Vec<u8>) -> ExtentFound {
-        rar5_archive_extent(&Object::held(bytes, WorkMeter::unlimited())).unwrap()
+        archive_extent_from_its_marker(&Object::held(bytes, WorkMeter::unlimited())).unwrap()
     }
 
     #[test]
@@ -178,7 +186,7 @@ mod tests {
     }
 
     #[test]
-    fn an_object_not_opening_as_a_rar5_archive_is_left_whole() {
+    fn an_object_not_opening_as_a_rar_archive_is_left_whole() {
         assert_eq!(
             extent_of(b"not an archive at all".to_vec()),
             ExtentFound::ToTheEnd
@@ -298,7 +306,7 @@ mod tests {
     #[test]
     fn only_a_whole_rar5_end_block_in_the_last_bytes_ends_the_object() {
         let ends = |bytes: Vec<u8>| {
-            ends_with_a_rar5_end_block(&Object::held(bytes, WorkMeter::unlimited())).unwrap()
+            ends_with_an_end_block(&Object::held(bytes, WorkMeter::unlimited())).unwrap()
         };
         let carried = [b"PK\x05\x06 bytes of a carrier".as_slice(), &archive()].concat();
         let mut wrong_crc = archive();
@@ -317,7 +325,7 @@ mod tests {
     #[test]
     fn an_end_block_whose_size_is_written_long_ends_the_object_as_a_short_one_does() {
         let ends = |bytes: Vec<u8>| {
-            ends_with_a_rar5_end_block(&Object::held(bytes, WorkMeter::unlimited())).unwrap()
+            ends_with_an_end_block(&Object::held(bytes, WorkMeter::unlimited())).unwrap()
         };
         let header = [5u8, 0, 0];
         let written_with = |size_field: &[u8]| {
@@ -334,5 +342,74 @@ mod tests {
         assert!(ends(written_with(&[0x83, 0x00])));
         assert!(ends(written_with(&[0x83, 0x80, 0x00])));
         assert!(!ends(written_with(&[0x83, 0x80, 0x80, 0x00])));
+    }
+
+    const RAR4_MARKER: &[u8] = b"Rar!\x1a\x07\x00";
+
+    fn rar4_block(kind: u8, flags: u16, fields: &[u8]) -> Vec<u8> {
+        let size = u16::try_from(fields.len().checked_add(7).unwrap()).unwrap();
+        let mut header = vec![kind];
+        header.extend(flags.to_le_bytes());
+        header.extend(size.to_le_bytes());
+        header.extend_from_slice(fields);
+        let crc = u16::try_from(crc32(&header) & 0xffff).unwrap();
+        let mut block = crc.to_le_bytes().to_vec();
+        block.extend(header);
+        block
+    }
+
+    fn rar4_archive_ended_by(end_fields: &[u8]) -> Vec<u8> {
+        let mut bytes = RAR4_MARKER.to_vec();
+        bytes.extend(rar4_block(0x73, 0, &[0; 6]));
+        bytes.extend(rar4_block(0x7b, 0x4000, end_fields));
+        bytes
+    }
+
+    #[test]
+    fn a_rar4_archive_ending_at_the_object_s_end_runs_to_the_end_and_one_followed_ends_before() {
+        let archive = rar4_archive_ended_by(&[]);
+        let length = u64::try_from(archive.len()).unwrap();
+        let followed = [archive.as_slice(), b"bytes of the carrier"].concat();
+
+        assert_eq!(extent_of(archive), ExtentFound::ToTheEnd);
+        assert_eq!(extent_of(followed), ExtentFound::EndsBefore { length });
+    }
+
+    #[test]
+    fn a_rar4_archive_without_an_end_block_or_a_whole_main_header_has_no_extent() {
+        let unestablished = ExtentFound::Unestablished {
+            marker_ends_at: Some(7),
+        };
+        let mut without_an_end = RAR4_MARKER.to_vec();
+        without_an_end.extend(rar4_block(0x73, 0, &[0; 6]));
+        let mut damaged = rar4_archive_ended_by(&[]);
+        damaged[RAR4_MARKER.len()] ^= 1;
+
+        assert_eq!(extent_of(without_an_end), unestablished);
+        assert_eq!(extent_of(damaged), unestablished);
+    }
+
+    #[test]
+    fn a_whole_rar4_end_block_holding_the_fields_the_format_defines_in_the_last_bytes_ends_the_object()
+     {
+        let ends = |bytes: Vec<u8>| {
+            ends_with_an_end_block(&Object::held(bytes, WorkMeter::unlimited())).unwrap()
+        };
+        let carried = [
+            b"PK\x05\x06 bytes of a carrier".as_slice(),
+            &rar4_archive_ended_by(&[]),
+        ]
+        .concat();
+        let mut wrong_crc = rar4_archive_ended_by(&[]);
+        let end_block_at = wrong_crc.len() - 7;
+        wrong_crc[end_block_at] ^= 1;
+
+        assert!(ends(rar4_archive_ended_by(&[])));
+        assert!(ends(carried.clone()));
+        assert!(ends(rar4_archive_ended_by(&[0; 13])));
+        assert!(!ends(rar4_archive_ended_by(&[0; 14])));
+        assert!(!ends([carried.as_slice(), b"after"].concat()));
+        assert!(!ends(wrong_crc));
+        assert!(!ends(rar4_block(0x73, 0, &[0; 6])));
     }
 }

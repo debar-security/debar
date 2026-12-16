@@ -4071,6 +4071,7 @@ const fn picture_kind_switch(kind: ObjectKind) -> Option<PictureSwitch> {
         | ObjectKind::RarSelfExtracting
         | ObjectKind::Rar5SelfExtracting
         | ObjectKind::Rar14SelfExtracting
+        | ObjectKind::Rar4FoundByDebarAlone
         | ObjectKind::SevenZipSelfExtracting
         | ObjectKind::CabinetSelfExtracting
         | ObjectKind::ArjSelfExtracting
