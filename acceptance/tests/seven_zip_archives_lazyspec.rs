@@ -1749,7 +1749,62 @@ fn a_7z_file_is_scanned_before_its_folder_is_decoded_far_past_it() -> Outcome<()
         &directory,
         &compiled.image,
     )?;
+    a_large_bcj2_folder_whose_call_stream_fails(REQUIREMENT, &directory, &compiled.image)?;
     a_later_file_referring_back_into_an_earlier_one(REQUIREMENT, &directory, &compiled.image)
+}
+
+fn a_large_bcj2_folder_whose_call_stream_fails(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+) -> Outcome<()> {
+    const CALLS: usize = 2;
+    const FILLER_LINES: usize = 2000;
+    let starting = text_holding(b"", "the file that starts the decoding", 3);
+    let handed_on = text_holding(b"MEMBERBODY", "the file handed on before the failure", 3);
+    let converted = with_branches(b"", "the file whose calls cannot be read");
+    let filler = text_holding(b"", "the file across the first 64 KiB", FILLER_LINES);
+    let settled = text_holding(b"MEMBERBODY", "the file after the first 64 KiB", 3);
+    let archive = Archive::new(
+        &[Folder::with_branches(
+            Method::Lzma2,
+            Branches::X86InFourStreams,
+        )],
+        vec![
+            Entry::file("a.txt", &starting, 0),
+            Entry::file("b.txt", &handed_on, 0),
+            Entry::file("c.bin", &converted, 0),
+            Entry::file("d.txt", &filler, 0),
+            Entry::file("e.txt", &settled, 0),
+        ],
+    )
+    .without_file_checks();
+    let after_the_first_64_kib = [&starting, &handed_on, &converted, &filler]
+        .iter()
+        .map(|file| file.len())
+        .sum::<usize>();
+    assert!(
+        after_the_first_64_kib > 64 * 1024,
+        "{requirement}: the last file lies after the first 64 KiB"
+    );
+    let written = seven_zip_archive(&archive)?;
+    let at = written
+        .streams
+        .first()
+        .and_then(|streams| streams.get(CALLS))
+        .ok_or_else(|| missing("call stream of the folder"))?
+        .start;
+    let broken = with_byte(&written.bytes, at, |byte| *byte = INVALID_LZMA2_CONTROL)?;
+    let found = objects(directory, image, &broken, &[])?;
+    let scanned = member_hashes(&found)?;
+    assert!(
+        scanned.contains(&sha256(&handed_on))
+            && scanned.contains(&sha256(&vec![0; settled.len()]))
+            && limits(archive_object(&found)?) == Some(&json!(["damaged-structure"])),
+        "{requirement}: a BCJ2 folder over 64 KiB whose call stream fails keeps the converted \
+         bytes of its first 64 KiB and holds zeros after them: {scanned:?}"
+    );
+    Ok(())
 }
 
 fn a_bcj2_conversion_failing_early_before_a_stream_too_large_to_decode(
