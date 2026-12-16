@@ -202,6 +202,7 @@ What a scan finds inside a RAR archive (RAR 1.3 and 1.4, RAR 1.5 to 4.x and RAR 
 - No other RAR 5 marker in one of them is acted on or named, and none counts against a limit (`docs/not-scanned.md`).
 - A RAR 5 archive lying whole in the bytes one scanned file of the object carries unchanged, such as a stored file of a 7z, CAB, ZIP or tar, is neither acted on nor named in the object, and counts against no limit, when that file's own scan finds it there: the file is opened as that archive, its bytes are searched for the types inside them, or the archive ends it and it is one of the objects above.
 - Where the archive's end cannot be read, that file holds its whole marker and its bytes are searched for the types inside them.
+- Which bytes each such file carries is held within `memory.produced-bytes`; a file whose record does not fit leaves every archive in it to be found and named as above.
 - Any other RAR 5 archive in the object, such as one across two files, one starting in a file of five bytes or fewer, or one inside a file whose own scan does not search where it lies, is found and named as above.
 - A RAR 5 archive is found so whether or not the databases name its marker, and finding it leaves the object's own type and every other type found in it as they would be without it.
 - A RAR 5 archive found so is extra content (`extra-content`) when its end block ends the object and every header up to it is whole.

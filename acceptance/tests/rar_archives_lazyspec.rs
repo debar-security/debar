@@ -5389,7 +5389,11 @@ const CONTAINERS_SEARCHED_FOR_TYPES: &str = "\
 0:0:377abcaf271c:7zip:CL_TYPE_ANY:CL_TYPE_7Z
 0:0:4d53434600000000:MS CAB:CL_TYPE_ANY:CL_TYPE_MSCAB
 0:0:3c68746d6c3e:HTML data:CL_TYPE_ANY:CL_TYPE_HTML
+1:32769:4344303031:ISO9660:CL_TYPE_ANY:CL_TYPE_ISO9660
 ";
+const DISC_DESCRIPTOR_AT: usize = 32_768;
+const DISC_SECTOR: usize = 2_048;
+const RAR5_IN_A_RAR4_FILE_AT: usize = 4_096;
 const TAR_BLOCK: usize = 512;
 const LARGEST_OBJECT_LEFT_UNSCANNED: usize = 5;
 
@@ -5444,6 +5448,26 @@ fn rar5_of_whole_tar_blocks(file: &[u8]) -> (Vec<u8>, Vec<u8>) {
         })
         .find(|(archive, _)| archive.len() % TAR_BLOCK == 0)
         .unwrap()
+}
+
+fn rar4_file_retyped_as_a_disc_holding(rar5: &[u8]) -> Vec<u8> {
+    let mut file = rar_archive(
+        Format::Rar4,
+        &[Entry::file(
+            "first.txt",
+            &text_holding(b"", "a rar 4 file", 2),
+        )],
+    );
+    file.resize(RAR5_IN_A_RAR4_FILE_AT, 0);
+    file.extend_from_slice(rar5);
+    file.resize(DISC_DESCRIPTOR_AT, 0);
+    for descriptor in [1u8, 0xff] {
+        let mut sector = vec![descriptor];
+        sector.extend_from_slice(b"CD001\x01");
+        sector.resize(DISC_SECTOR, 0);
+        file.extend(sector);
+    }
+    file
 }
 
 fn files_scanned(found: &[Value], file: &[u8]) -> usize {
@@ -5525,6 +5549,17 @@ fn a_rar5_archive_stored_in_a_file_of_its_carrier_is_scanned_once_as_that_file()
             "{REQUIREMENT} {what} {native}"
         );
     }
+    let held_nowhere = debar_scan(
+        &directory,
+        &compiled.image,
+        &carriers[0].1,
+        &["--memory.produced-bytes=0B"],
+    );
+    assert!(
+        limits_named(&held_nowhere).contains(&"not-built".to_owned()),
+        "{REQUIREMENT} {} {held_nowhere}",
+        carriers[0].0
+    );
     a_rar5_archive_outside_the_files_of_a_7z_or_cab_is_still_found(
         &directory,
         &compiled.image,
@@ -5585,6 +5620,13 @@ fn a_rar5_archive_outside_the_files_of_a_7z_or_cab_is_still_found(
         "7z with the archive inside a stored page".to_owned(),
         stored_in_a_7z(&[("page.html", page.as_slice())]),
     ));
+    let retyped = rar4_file_retyped_as_a_disc_holding(&rar5);
+    for (container, build) in SEVEN_ZIP_AND_CAB {
+        named.push((
+            format!("{container} with the archive in a file retyped after its search"),
+            build(&[("retyped.bin", retyped.as_slice())]),
+        ));
+    }
     named.push((
         "7z with the archive in bytes no file covers".to_owned(),
         stored_in_a_7z_before(

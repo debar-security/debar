@@ -33,7 +33,7 @@ use debar_platform::input::{FileChange, InputError};
 
 use crate::archives_ending_the_object::{EndingArchiveSearch, admitting_only_archives_ending};
 use crate::byte_store::{KeptBytes, KeptBytesSettings, WhenMemoryIsFull};
-use crate::carried_bytes::{ArchivesSought, PartScanned};
+use crate::carried_bytes::{ArchivesSought, CarriedStretch, OwnBytesSearch, stretches_of};
 use crate::evidence::{Alert, Alerting};
 use crate::extra_work::ExtraWork;
 use crate::format_modules::FormatModules;
@@ -565,7 +565,7 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     signature_trust: TrustingRulesLoaded,
     signature_trust_declined_in_this_run: bool,
     examining_a_certificate_table: bool,
-    last_part_scanned: Option<PartScanned>,
+    last_part_scanned: Option<OwnBytesSearch>,
 }
 
 impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
@@ -820,12 +820,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let trusted = popped.as_ref().is_some_and(|popped| popped.trusted);
         self.last_part_scanned = popped.and_then(|popped| {
             (popped.arrival == Arrival::Part && popped.own_bytes_pass == OwnBytesPass::Finished)
-                .then_some(popped.kind)
+                .then_some(popped.own_bytes_search)
                 .flatten()
-                .map(|kind| PartScanned {
-                    kind,
-                    sought: popped.archives_sought,
-                })
         });
         Ok(match flow? {
             Flow::Abort => Child::Aborted,
@@ -1791,13 +1787,26 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         self.last_part_scanned = None;
         let child = self.part_scanned(part)?;
         if child == Child::Scanned
-            && let Some(scanned) = self.last_part_scanned.take()
+            && let Some(searched) = self.last_part_scanned.take()
         {
-            self.current_mut()
-                .bytes_its_parts_carry
-                .add(&carried, scanned);
+            self.carried_by_a_part(&carried, searched);
         }
         Ok(child)
+    }
+
+    fn carried_by_a_part(&mut self, windows: &[ObjectWindow], searched: OwnBytesSearch) {
+        let stretches = stretches_of(windows, searched);
+        let count = u64::try_from(stretches.len()).unwrap_or(u64::MAX);
+        let bytes =
+            count.saturating_mul(u64::try_from(size_of::<CarriedStretch>()).unwrap_or(u64::MAX));
+        if bytes > self.room_made_for(bytes) {
+            return;
+        }
+        self.ledger.shared_work().charge(count);
+        let room = ChargedRoom::charged_to(self.held(), bytes);
+        self.current_mut()
+            .bytes_its_parts_carry
+            .add(stretches, room);
     }
 
     fn part_scanned(&mut self, part: Part<'o>) -> Result<Child, ScanFailure> {
@@ -2532,13 +2541,16 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             return Ok(PassEnd::Aborted);
         };
         self.current_mut().own_bytes_pass = OwnBytesPass::Finished;
-        self.current_mut().archives_sought = match sought {
-            TypesSought::Every => Some(ArchivesSought::AtEveryOffset),
-            TypesSought::BeyondTheReferenceEndingTheObject => {
-                Some(ArchivesSought::EndingTheObject { matched_as })
-            }
-            TypesSought::NotAny => None,
-        };
+        self.current_mut().own_bytes_search = Some(OwnBytesSearch {
+            searched_as: kind,
+            archives: match sought {
+                TypesSought::Every => Some(ArchivesSought::AtEveryOffset),
+                TypesSought::BeyondTheReferenceEndingTheObject => {
+                    Some(ArchivesSought::EndingTheObject { matched_as })
+                }
+                TypesSought::NotAny => None,
+            },
+        });
         if self.found_at_offsets(kind, sought, &types_found)? == Flow::Abort {
             return Ok(PassEnd::Aborted);
         }
@@ -2874,7 +2886,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn found_again_by_the_part_carrying_it(
-        &self,
+        &mut self,
         find: EmbeddedFind,
         extent: ExtentFound,
         onward_length: u64,
@@ -2895,23 +2907,23 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             return Ok(false);
         };
         let Some(carrying) = self
-            .current()
+            .current_mut()
             .bytes_its_parts_carry
             .holding_whole(find.starts_at, end)
         else {
             return Ok(false);
         };
         if carrying.starts_the_part && carrying.start == find.starts_at {
-            return Ok(carrying.part.kind == find.scanned_as);
+            return Ok(carrying.part.searched_as == find.scanned_as);
         }
         let found = self.description(find.found_kind)?;
-        Ok(match carrying.part.sought {
-            Some(ArchivesSought::AtEveryOffset) => found.acts_in(carrying.part.kind),
+        Ok(match carrying.part.archives {
+            Some(ArchivesSought::AtEveryOffset) => found.acts_in(carrying.part.searched_as),
             Some(ArchivesSought::EndingTheObject { matched_as }) => {
                 whole
                     && carrying.ends_the_part
                     && end == carrying.end
-                    && found.acts_in(carrying.part.kind)
+                    && found.acts_in(carrying.part.searched_as)
                     && found.acts_in(matched_as)
             }
             None => false,
