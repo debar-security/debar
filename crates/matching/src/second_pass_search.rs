@@ -155,15 +155,26 @@ impl Window {
     }
 }
 
-fn most_in_one_bucket(bucket_starts: &[u32]) -> usize {
-    bucket_starts
-        .windows(2)
-        .filter_map(|bucket| match bucket {
-            [first, end] => usize::try_from(end.saturating_sub(*first)).ok(),
-            _ => None,
-        })
-        .max()
-        .unwrap_or(0)
+fn bucket_starts(anchors: &[SearchedAnchor], bucket_bits: u32) -> (Vec<u32>, usize) {
+    let mut placed = anchors
+        .iter()
+        .map(|anchor| bucket_of(anchor.lowered_prefix, bucket_bits))
+        .enumerate()
+        .peekable();
+    let mut bucket_starts = Vec::new();
+    let mut most_in_one_bucket = 0;
+    let mut previous_first = 0;
+    for bucket in 0..=1u32 << bucket_bits {
+        while placed
+            .next_if(|(_, placed_in)| *placed_in < bucket)
+            .is_some()
+        {}
+        let first = placed.peek().map_or(anchors.len(), |(index, _)| *index);
+        most_in_one_bucket = most_in_one_bucket.max(first.saturating_sub(previous_first));
+        previous_first = first;
+        bucket_starts.push(u32::try_from(first).unwrap_or(u32::MAX));
+    }
+    (bucket_starts, most_in_one_bucket)
 }
 
 fn bucket_of(lowered_prefix: u16, bucket_bits: u32) -> u32 {
@@ -286,22 +297,8 @@ impl SecondPassSearch {
                 }
             }
         }
-        let mut placed = anchors
-            .iter()
-            .map(|anchor| bucket_of(anchor.lowered_prefix, bucket_bits))
-            .enumerate()
-            .peekable();
-        let mut bucket_starts = Vec::new();
-        for bucket in 0..=1u32 << bucket_bits {
-            while placed
-                .next_if(|(_, placed_in)| *placed_in < bucket)
-                .is_some()
-            {}
-            let first = placed.peek().map_or(anchors.len(), |(index, _)| *index);
-            bucket_starts.push(u32::try_from(first).unwrap_or(u32::MAX));
-        }
-        let most_hits_at_one_position =
-            most_in_one_bucket(&bucket_starts).saturating_add(everywhere.len());
+        let (bucket_starts, most_in_one_bucket) = bucket_starts(&anchors, bucket_bits);
+        let most_hits_at_one_position = most_in_one_bucket.saturating_add(everywhere.len());
         Ok(Some(Self {
             prefixes,
             bucket_bits,

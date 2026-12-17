@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 
 use debar_image::{
     Category, ConditionsRecord, IconGroupNames, Image, ImageError, Indicator, KindCondition,
@@ -393,13 +394,12 @@ impl<'m> LogicalState<'m> {
         set_bit(&mut self.matched, global, self.view.subsignature_count());
         let reaches_a_program = runs_a_program(&record);
         if reaches_a_program {
-            self.program_counts.entry(global).or_default().add(matches);
+            self.count_for_its_program(global, matches)
+                .map_err(|reason| self.malformed(reason))?;
         }
-        let reached_the_ceiling =
-            self.count_up_to_the_ceiling(global, subsignature.ceiling, matches);
-        if reaches_a_program || subsignature.ceiling > 1 {
-            self.refuse_state_past_its_header()?;
-        }
+        let reached_the_ceiling = self
+            .count_up_to_the_ceiling(global, subsignature.ceiling, matches)
+            .map_err(|reason| self.malformed(reason))?;
         let saturated = reached_the_ceiling && !reaches_a_program;
         let newly_armed = pass == MatchingPass::Main
             && set_bit(&mut self.armed, id.0, self.view.signature_count());
@@ -422,29 +422,24 @@ impl<'m> LogicalState<'m> {
         Ok(Counted { saturated })
     }
 
-    fn refuse_state_past_its_header(&self) -> Result<(), PatternScanError> {
-        let widened = |count: usize| u64::try_from(count).unwrap_or(u64::MAX);
-        let within_the_header = widened(self.counts.len())
-            <= u64::from(self.view.counted_subsignature_count())
-            && self.counted_starts_held <= self.view.counted_matches_at_most()
-            && widened(self.program_counts.len()) <= self.view.program_trigger_subsignature_count();
-        if within_the_header {
-            Ok(())
-        } else {
-            Err(self.malformed(LogicalGroupMalformed::StatePastItsHeader))
-        }
-    }
-
     fn count_up_to_the_ceiling(
         &mut self,
         global: u32,
         ceiling: u32,
         matches: &CountedMatches,
-    ) -> bool {
+    ) -> Result<bool, LogicalGroupMalformed> {
         if ceiling <= 1 {
-            return true;
+            return Ok(true);
         }
-        let count = self.counts.entry(global).or_default();
+        let past_the_header = LogicalGroupMalformed::StatePastItsHeader;
+        let held = u64::try_from(self.counts.len()).unwrap_or(u64::MAX);
+        let count = match self.counts.entry(global) {
+            Entry::Occupied(count) => count.into_mut(),
+            Entry::Vacant(_) if held >= u64::from(self.view.counted_subsignature_count()) => {
+                return Err(past_the_header);
+            }
+            Entry::Vacant(count) => count.insert(SubsignatureCount::default()),
+        };
         match matches {
             CountedMatches::Once | CountedMatches::Completion { .. } => {
                 count.completions = count.completions.saturating_add(1);
@@ -455,13 +450,32 @@ impl<'m> LogicalState<'m> {
                         break;
                     }
                     if let Err(at) = count.starts.binary_search(start) {
+                        if self.counted_starts_held >= self.view.counted_matches_at_most() {
+                            return Err(past_the_header);
+                        }
                         count.starts.insert(at, *start);
                         self.counted_starts_held = self.counted_starts_held.saturating_add(1);
                     }
                 }
             }
         }
-        count.matches() >= ceiling
+        Ok(count.matches() >= ceiling)
+    }
+
+    fn count_for_its_program(
+        &mut self,
+        global: u32,
+        matches: &CountedMatches,
+    ) -> Result<(), LogicalGroupMalformed> {
+        let held = u64::try_from(self.program_counts.len()).unwrap_or(u64::MAX);
+        match self.program_counts.entry(global) {
+            Entry::Occupied(count) => count.into_mut().add(matches),
+            Entry::Vacant(_) if held >= self.view.program_trigger_subsignature_count() => {
+                return Err(LogicalGroupMalformed::StatePastItsHeader);
+            }
+            Entry::Vacant(count) => count.insert(ProgramCount::default()).add(matches),
+        }
+        Ok(())
     }
 
     pub(crate) fn current_matches(

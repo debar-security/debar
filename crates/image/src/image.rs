@@ -569,20 +569,15 @@ impl<'m> Image<'m> {
             return Ok(true);
         };
         let typing = kinds.typing_rules();
-        let mut selectable: Vec<SignatureGroup> = description.groups().collect();
-        for group in [
-            typing.recognition_group,
-            typing.recognition_beyond_the_reference,
-        ]
-        .into_iter()
-        .flatten()
-        {
-            if !selectable.contains(&group) {
-                selectable.push(group);
-            }
-        }
+        let beyond_the_reference = typing
+            .recognition_beyond_the_reference
+            .filter(|group| typing.recognition_group != Some(*group));
+        let recognising = [typing.recognition_group, beyond_the_reference]
+            .into_iter()
+            .flatten()
+            .filter(|group| !description.groups().any(|own| own == *group));
         let mut held = MatchingCounts::default();
-        for group in selectable {
+        for group in description.groups().chain(recognising) {
             held = held.and(MatchingCounts::of_a_group(
                 self.pattern_group(group)?.as_ref(),
                 self.logical_group(group)?.as_ref(),

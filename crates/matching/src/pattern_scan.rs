@@ -686,19 +686,17 @@ struct ProbedWindow<'b, 'm> {
     positions: usize,
     first_position: u64,
     selection_filter: Option<SelectionFilter<'m>>,
-    filled_at: Cell<Option<usize>>,
+    held_through: Cell<usize>,
 }
 
 impl ProbedWindow<'_, '_> {
     fn filled_before(&self, offset: usize) -> bool {
-        self.filled_at
-            .get()
-            .is_some_and(|filled_at| filled_at < offset)
+        offset > self.held_through.get()
     }
 
     fn note_held(&self, offset: usize, hits: &[(u64, usize, AnchoredProgram)], most: usize) {
-        if hits.len() >= most && self.filled_at.get().is_none() {
-            self.filled_at.set(Some(offset));
+        if hits.len() >= most && offset < self.held_through.get() {
+            self.held_through.set(offset);
         }
     }
 
@@ -752,9 +750,10 @@ fn probe_windows(
         }
     }
     window
-        .filled_at
+        .held_through
         .get()
-        .map_or(window.positions, |filled_at| filled_at.saturating_add(1))
+        .saturating_add(1)
+        .min(window.positions)
 }
 
 #[derive(Default)]
@@ -960,9 +959,6 @@ fn long_hits(
     long: u32,
     hits: &mut Vec<(u64, usize, AnchoredProgram)>,
 ) {
-    if window.filled_before(offset) {
-        return;
-    }
     let lowered = if probes_folded {
         ascii_lowercase_word(long)
     } else {
@@ -974,7 +970,9 @@ fn long_hits(
         if probe.exact_filter.may_hold(long) {
             let compared = probe.exact.each_anchored(long.to_le_bytes(), |hit| {
                 hits_tested = hits_tested.wrapping_add(1);
-                if neighbours_admit(probe, &hit, window.bytes, offset) {
+                if neighbours_admit(probe, &hit, window.bytes, offset)
+                    && !window.filled_before(offset)
+                {
                     hits.push((position, probe.group, hit));
                 }
             });
@@ -985,7 +983,9 @@ fn long_hits(
         {
             let compared = folded.each_anchored(lowered.to_le_bytes(), |hit| {
                 hits_tested = hits_tested.wrapping_add(1);
-                if neighbours_admit(probe, &hit, window.bytes, offset) {
+                if neighbours_admit(probe, &hit, window.bytes, offset)
+                    && !window.filled_before(offset)
+                {
                     hits.push((position, probe.group, hit));
                 }
             });
@@ -1006,13 +1006,11 @@ fn short_hits(
     short: [u8; SHORT_ANCHOR_LENGTH],
     hits: &mut Vec<(u64, usize, AnchoredProgram)>,
 ) {
-    if window.filled_before(offset) {
-        return;
-    }
     let value = u16::from_le_bytes(short);
     for probe in probes {
         if let Some(filter) = &probe.short
             && filter.may_hold(value)
+            && !window.filled_before(offset)
         {
             let position = window.position(offset);
             let mut search = ShortAnchorSearch::default();
@@ -1024,9 +1022,9 @@ fn short_hits(
                 |hit| hits.push((position, probe.group, hit)),
             );
             window.work.short_lookup(search.steps);
+            window.note_held(offset, hits, TABLE_HITS_HELD_PER_PASS);
         }
     }
-    window.note_held(offset, hits, TABLE_HITS_HELD_PER_PASS);
 }
 
 fn probe_everywhere(
@@ -2311,7 +2309,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             selection_filter: self
                 .selection_filter
                 .filter(|_| self.pass == MatchingPass::Main),
-            filled_at: Cell::new(None),
+            held_through: Cell::new(positions.saturating_sub(1)),
         };
         let armed = (!self.armed.by_anchor.is_empty()).then_some(&self.armed);
         let positions_probed = if !probes.is_empty() || armed.is_some() {
