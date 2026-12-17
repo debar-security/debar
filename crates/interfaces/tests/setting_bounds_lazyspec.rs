@@ -31,17 +31,19 @@ use debar_image::{
     Expression, ExpressionAnchoring, ExpressionForm, ExpressionMatches, ExpressionTree,
     FoundAtAnOffset, Greed, HashPurpose, HashSignature, HashedSize, HeldStarts, Hosts, IconGroup,
     IconGroupNames, IconGroups, IconMetrics, IconPoint, IconSignature, Image, ImageBuilder,
-    Indicator, KindDescription, LogicalConditions, LogicalOutcome, LogicalSignature, LookDirection,
-    MagicTable, MaskedByte, NameClasses, ObjectKind, OffsetsRecorded, OwnBytes, Pattern,
-    PatternElement, PatternOutcome, PatternSignature, Placement, PointerNumbering, ProgramKind,
-    ProgramRules, RecognitionRank, RegularExpressionSubsignature, SectionRecord, SignatureGroup,
-    SignatureProgram, SignatureProgramId, Subsignature, TextNormalisation, TreeRepetition,
-    TypeFinding, TypingRules, ValueComparison, compile_backtracking,
+    Indicator, KindDescription, KindsMalformed, LogicalConditions, LogicalOutcome,
+    LogicalSignature, LookDirection, MagicTable, MaskedByte, MatchingCounts, NameClasses,
+    ObjectKind, OffsetsRecorded, OwnBytes, Pattern, PatternElement, PatternOutcome,
+    PatternSignature, Placement, PointerNumbering, ProgramKind, ProgramRules, RecognitionRank,
+    RegularExpressionSubsignature, SectionKind, SectionRecord, SignatureGroup, SignatureProgram,
+    SignatureProgramId, Subsignature, TextNormalisation, TreeRepetition, TypeFinding, TypingRules,
+    ValueComparison, compile_backtracking,
 };
 use debar_matching::{
     DEFAULT_WAITING_CANDIDATES, DigestNeed, GroupSelection, MeasuredIcon, MeasuredPoint,
-    ObjectContext, ObjectDigests, PatternRequest, PatternSettings, SecondPassRoute,
-    UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL, UnwantedCategories, WorkMeter, scan_object,
+    ObjectContext, ObjectDigests, PatternRequest, PatternScanError, PatternSettings,
+    SecondPassRoute, UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL, UnwantedCategories, WorkMeter,
+    largest_matching_state_bytes, scan_object,
 };
 use debar_platform::filesystem::{publish_read_only_file, regular_files_in, write_file_atomically};
 use debar_platform::input::{InputError, ScannedFile};
@@ -8878,5 +8880,194 @@ fn memory_regenerated_reading_holds_what_a_container_keeps_to_find_its_parts() {
                 report.reported
             );
         }
+    }
+}
+
+const COUNTED_TWICE: &str = "Test.CountedTwice";
+const FOUND_BY_A_TRIGGER: &str = "Test.FoundByATrigger";
+const PLAIN_BODY: &str = "Test.PlainBody";
+
+fn image_whose_kinds_need_every_count() -> Vec<u8> {
+    let triggered = vec![
+        content(MARK),
+        regular_expression(
+            Placement::Anywhere,
+            ExpressionForm::Backtracking(ExpressionTree::Concat(vec![
+                byte(b'T'),
+                byte(b'R'),
+                byte(b'I'),
+                byte(b'G'),
+            ])),
+        ),
+    ];
+    logical_image_and_bodies(
+        &[
+            (
+                COUNTED_TWICE,
+                found_exactly(0, 2),
+                vec![content(b"COUNTED")],
+            ),
+            (
+                FOUND_BY_A_TRIGGER,
+                Expression::All(Box::new(leaf(0)), Box::new(leaf(1))),
+                triggered,
+            ),
+        ],
+        &[(PLAIN_BODY, b"PLAINBODY")],
+    )
+}
+
+fn declared_counts_bytes(counts: MatchingCounts) -> Vec<u8> {
+    counted_fields(counts)
+        .iter()
+        .flat_map(|count| count.to_le_bytes())
+        .collect()
+}
+
+const fn counted_fields(counts: MatchingCounts) -> [u64; 8] {
+    [
+        counts.pattern_signatures,
+        counts.programs_at_one_position,
+        counts.positional_programs,
+        counts.subsignatures,
+        counts.logical_signatures,
+        counts.counted_subsignatures,
+        counts.counted_matches_at_most,
+        counts.program_trigger_subsignatures,
+    ]
+}
+
+fn with_every_kind_declaring(compiled: &[u8], forged: MatchingCounts) -> Vec<u8> {
+    let image = Image::open(compiled).unwrap();
+    let kinds = image.object_kinds().unwrap().unwrap();
+    let declared = kinds
+        .describe(ObjectKind::BinaryData)
+        .unwrap()
+        .unwrap()
+        .matching_counts;
+    let section = image
+        .sections()
+        .iter()
+        .find(|extent| extent.kind == SectionKind::ObjectKinds)
+        .unwrap()
+        .range
+        .clone();
+    let wanted = declared_counts_bytes(declared);
+    let replacement = declared_counts_bytes(forged);
+    let mut bytes = compiled.to_vec();
+    let mut forged_kinds = 0;
+    let mut at = section.start;
+    while at + wanted.len() <= section.end {
+        if bytes[at..at + wanted.len()] == wanted[..] {
+            bytes[at..at + wanted.len()].copy_from_slice(&replacement);
+            forged_kinds += 1;
+            at += wanted.len();
+        } else {
+            at += 1;
+        }
+    }
+    let described = kinds.described().count();
+    assert_eq!(forged_kinds, described, "every described kind is forged");
+    bytes
+}
+
+#[test]
+fn memory_matching_state_is_never_passed_by_an_image_understating_what_its_kinds_need() {
+    const REQUIREMENT: &str =
+        "memory.matching-state Is Never Passed By An Image Understating What Its Kinds Need";
+    let compiled = image_whose_kinds_need_every_count();
+    let object = [MARK, b" COUNTED COUNTED TRIG PLAINBODY ".as_slice()].concat();
+    let found_in_the_compiled = vec![
+        COUNTED_TWICE.to_owned(),
+        FOUND_BY_A_TRIGGER.to_owned(),
+        PLAIN_BODY.to_owned(),
+    ];
+    let (found, limits, completion) = found_and_limits(&compiled, &object, &[]);
+    assert_eq!(
+        (found, limits),
+        (found_in_the_compiled, Vec::new()),
+        "{REQUIREMENT}: the image as compiled detects its signatures"
+    );
+    assert!(
+        matches!(completion, Completion::Complete),
+        "{REQUIREMENT}: the image as compiled scans complete: {completion:?}"
+    );
+
+    let declared = {
+        let image = Image::open(&compiled).unwrap();
+        image
+            .object_kinds()
+            .unwrap()
+            .unwrap()
+            .describe(ObjectKind::BinaryData)
+            .unwrap()
+            .unwrap()
+            .matching_counts
+    };
+    let truly_needed = largest_matching_state_bytes(&Image::open(&compiled).unwrap()).unwrap();
+    let mut understated_counts = 0;
+    for (field, count) in counted_fields(declared).into_iter().enumerate() {
+        let Some(understated) = count.checked_sub(1) else {
+            continue;
+        };
+        understated_counts += 1;
+        let mut fields = counted_fields(declared);
+        fields[field] = understated;
+        let forged = with_every_kind_declaring(&compiled, counts_of_fields(fields));
+        let opened = Image::open(&forged).unwrap();
+        assert!(
+            largest_matching_state_bytes(&opened).unwrap() <= truly_needed,
+            "{REQUIREMENT}: count {field} understated declares no more than the truth"
+        );
+        let report = scan(&opened, &Held(&object), &settings(&[]), &mut Unobserved);
+        assert!(
+            report.reported.is_empty(),
+            "{REQUIREMENT}: count {field} understated detects nothing: {:?}",
+            report.reported
+        );
+        assert!(
+            matches!(
+                report.completion,
+                Completion::Incomplete(ScanFailure::Patterns(PatternScanError::Kinds(
+                    KindsMalformed::MatchingCountsUnderstated
+                )))
+            ),
+            "{REQUIREMENT}: count {field} understated fails as a malformed image: {:?}",
+            report.completion
+        );
+    }
+    assert!(
+        understated_counts >= 6,
+        "{REQUIREMENT}: the image needs most counts, so most can be understated: {declared:?}"
+    );
+    let zeroed = with_every_kind_declaring(&compiled, MatchingCounts::default());
+    let opened = Image::open(&zeroed).unwrap();
+    assert!(
+        largest_matching_state_bytes(&opened).unwrap() < truly_needed,
+        "{REQUIREMENT}: every count understated declares less than the truth"
+    );
+    let report = scan(&opened, &Held(&object), &settings(&[]), &mut Unobserved);
+    assert!(
+        report.reported.is_empty()
+            && matches!(
+                report.completion,
+                Completion::Incomplete(ScanFailure::Patterns(PatternScanError::Kinds(
+                    KindsMalformed::MatchingCountsUnderstated
+                )))
+            ),
+        "{REQUIREMENT}: every count understated fails as a malformed image: {report:?}"
+    );
+}
+
+const fn counts_of_fields(fields: [u64; 8]) -> MatchingCounts {
+    MatchingCounts {
+        pattern_signatures: fields[0],
+        programs_at_one_position: fields[1],
+        positional_programs: fields[2],
+        subsignatures: fields[3],
+        logical_signatures: fields[4],
+        counted_subsignatures: fields[5],
+        counted_matches_at_most: fields[6],
+        program_trigger_subsignatures: fields[7],
     }
 }
