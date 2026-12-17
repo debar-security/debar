@@ -748,9 +748,9 @@ fn container_of_entry_runs(runs: u64) -> Vec<u8> {
 }
 
 #[test]
-fn a_container_holds_each_detection_once_per_pass_however_many_of_its_entries_match() {
-    const REQUIREMENT: &str =
-        "A Container Holds Each Detection Once Per Pass, However Many Of Its Entries Match";
+fn a_container_holds_each_detection_once_between_passes_over_its_bytes_however_many_of_its_entries_match()
+ {
+    const REQUIREMENT: &str = "A Container Holds Each Detection Once Between Passes Over Its Bytes, However Many Of Its Entries Match";
     let _alone = alone();
     let image = image_matching_every_entry();
     let few = container_of_entry_runs(FEW_ENTRY_RUNS);

@@ -2150,7 +2150,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
         let every_match = self.settings.matching == Matching::EveryMatch;
         for detection in container_entry_detections(self.image, &tested, every_match)? {
-            if self.alert_once_in_this_pass(detection.name, detection.indicator)? == Flow::Abort {
+            if self.alert_once_until_the_next_pass(detection.name, detection.indicator)?
+                == Flow::Abort
+            {
                 return Ok(Flow::Abort);
             }
         }
@@ -2206,7 +2208,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 });
             }
             for detection in executable_section_detections(self.image, length, found, hashes)? {
-                if self.alert_once_in_this_pass(detection.name, detection.indicator)? == Flow::Abort
+                if self.alert_once_until_the_next_pass(detection.name, detection.indicator)?
+                    == Flow::Abort
                 {
                     if cut_by_the_scan_time {
                         self.record_the_limit(Limit::ScanTime);
@@ -2379,7 +2382,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let Some(name) = self.image.engine_alert_name(alert)? else {
             return Ok(Flow::Continue);
         };
-        self.alert_once_in_this_pass(name.text, name.indicator)
+        self.alert_once_until_the_next_pass(name.text, name.indicator)
     }
 
     fn note_a_kind_left_unopened(&mut self, kind: ObjectKind) -> Result<(), ScanFailure> {
@@ -3586,12 +3589,12 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         self.alert_made(name, indicator, Repeats::EachTime)
     }
 
-    fn alert_once_in_this_pass(
+    fn alert_once_until_the_next_pass(
         &mut self,
         name: String,
         indicator: Indicator,
     ) -> Result<Flow, ScanFailure> {
-        self.alert_made(name, indicator, Repeats::OncePerPass)
+        self.alert_made(name, indicator, Repeats::OnceUntilTheNextPass)
     }
 
     fn alert_made(
@@ -3660,11 +3663,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     fn record_the_alert(&mut self, name: String, alerting: Alerting, repeats: Repeats) -> Flow {
         let made = MadeOrder(self.detections_made);
         self.detections_made = self.detections_made.saturating_add(1);
-        let made_again = repeats == Repeats::OncePerPass
+        let made_again = repeats == Repeats::OnceUntilTheNextPass
             && self
                 .current_mut()
                 .evidence
-                .made_again_in_this_pass(&name, alerting, made);
+                .made_again_before_the_next_pass(&name, alerting, made);
         if !made_again {
             self.record_a_first_alert(name, alerting, repeats, made);
         }
