@@ -6,7 +6,7 @@ use debar_image::{
 };
 use debar_platform::input::InputError;
 use regex_automata::dfa::Automaton as _;
-use regex_automata::{Anchored, Input, Match};
+use regex_automata::{Anchored, HalfMatch, Input};
 
 use crate::backtracking_search::{
     BacktrackingBound, BacktrackingSearch, SubjectBytes, search_subject,
@@ -22,12 +22,12 @@ use crate::paged_expression_search::{
     search_in_place, search_in_place_from_its_end, search_lazily,
 };
 use crate::pattern_scan::{PatternScanError, PatternSettings};
+use crate::searched_work::{SearchedWork, searched_whole_within_one_step, units_searching};
 use crate::whole_object::{ObjectPages, PagedSubject, WholeObject};
 use crate::work_meter::WorkMeter;
 
 const START_WRAPPED_TO_ANYWHERE: u32 = u32::MAX;
 const START_WRAPPED_TO_NOWHERE: u32 = u32::MAX - 1;
-const BYTES_SEARCHED_PER_WORK_UNIT: usize = 256;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct RegularExpressions {
@@ -282,13 +282,7 @@ fn first_ends_read_once<'m>(
             continue;
         };
         if let Some(left) = work_left.as_mut() {
-            let units = u64::try_from(
-                subject
-                    .end
-                    .saturating_sub(subject.start)
-                    .div_ceil(BYTES_SEARCHED_PER_WORK_UNIT),
-            )
-            .unwrap_or(u64::MAX);
+            let units = units_searching(subject.start, subject.end);
             let Some(remaining) = left.checked_sub(units) else {
                 break;
             };
@@ -313,8 +307,8 @@ fn first_ends_read_once<'m>(
             },
         })
         .collect();
-    let ends =
-        first_match_ends_sharing_one_read(pages, &searches).map_err(PatternScanError::Input)?;
+    let ends = first_match_ends_sharing_one_read(pages, &searches, work)
+        .map_err(PatternScanError::Input)?;
     for ((index, _, _), end) in planned.iter().zip(ends) {
         if let Some(slot) = known.get_mut(*index) {
             *slot = end;
@@ -586,37 +580,127 @@ fn in_place<'a, 'm: 'a>(
     automaton_in_place(copy.as_bytes())
 }
 
-fn found_by_both_automata(
+fn held_match_end(
+    forward: &InPlaceAutomaton<'_>,
+    haystack: &[u8],
+    from: usize,
+    anchored: Anchored,
+    searched: &mut SearchedWork<'_>,
+) -> Result<Option<HalfMatch>, ExpressionFailure> {
+    let end = forward
+        .try_search_fwd(&Input::new(haystack).range(from..).anchored(anchored))
+        .map_err(|_| ExpressionFailure::Malformed)?;
+    let searched_to = end.map_or(haystack.len(), |end| end.offset());
+    searched
+        .searched(searched_to.saturating_sub(from))
+        .map_err(ExpressionFailure::Input)?;
+    Ok(end)
+}
+
+fn held_match_from_its_end(
     forward: &InPlaceAutomaton<'_>,
     reverse: &InPlaceAutomaton<'_>,
-    input: &Input<'_>,
-) -> Result<Option<(usize, usize)>, ExpressionFailure> {
-    let Some(end) = forward
-        .try_search_fwd(input)
-        .map_err(|_| ExpressionFailure::Malformed)?
-    else {
-        return Ok(None);
-    };
-    let anchored_at_the_start = match input.get_anchored() {
+    haystack: &[u8],
+    from: usize,
+    anchored: Anchored,
+    end: HalfMatch,
+    searched: &mut SearchedWork<'_>,
+) -> Result<(usize, usize), ExpressionFailure> {
+    let anchored_at_the_start = match anchored {
         Anchored::No => forward.is_always_start_anchored(),
         Anchored::Yes | Anchored::Pattern(_) => true,
     };
-    if input.start() == end.offset() || anchored_at_the_start {
-        return Ok(Some((input.start(), end.offset())));
+    if from == end.offset() || anchored_at_the_start {
+        return Ok((from, end.offset()));
     }
-    let back_to_the_start = input
-        .clone()
-        .span(input.start()..end.offset())
+    let back_to_the_start = Input::new(haystack)
+        .span(from..end.offset())
         .anchored(Anchored::Yes)
         .earliest(false);
     let start = reverse
         .try_search_rev(&back_to_the_start)
         .map_err(|_| ExpressionFailure::Malformed)?
         .ok_or(ExpressionFailure::Malformed)?;
+    searched
+        .searched(end.offset().saturating_sub(start.offset()))
+        .map_err(ExpressionFailure::Input)?;
     if start.pattern() != end.pattern() || start.offset() > end.offset() {
         return Err(ExpressionFailure::Malformed);
     }
-    Ok(Some((start.offset(), end.offset())))
+    Ok((start.offset(), end.offset()))
+}
+
+#[cold]
+#[inline(never)]
+fn held_starts_a_page_at_a_time<'m>(
+    request: &PlugInRequest<'_, 'm>,
+    record: &ExpressionRecord<'m>,
+    subject: &Subject,
+    held: &[u8],
+    anchored: Anchored,
+    work: &mut WorkMeter,
+) -> Result<Starts, ExpressionFailure> {
+    paged_starts(
+        request,
+        record,
+        subject,
+        &mut ObjectPages::searching_held_bytes(&held),
+        anchored,
+        FirstMatchEnd::Unknown,
+        work,
+    )
+}
+
+fn held_automata_starts<'m>(
+    image: &Image<'m>,
+    record: &ExpressionRecord<'m>,
+    subject: &Subject,
+    haystack: &[u8],
+    anchored: Anchored,
+    (forward_bytes, reverse_bytes): (&'m [u8], &'m [u8]),
+    work: &mut WorkMeter,
+) -> Result<Starts, ExpressionFailure> {
+    let (mut forward_copy, mut reverse_copy) = (Vec::new(), Vec::new());
+    let forward = in_place(image, forward_bytes, &mut forward_copy)?;
+    let mut first_searched = SearchedWork::charging(work);
+    let Some(first_end) = held_match_end(&forward, haystack, 0, anchored, &mut first_searched)?
+    else {
+        first_searched
+            .settled(0, haystack.len())
+            .map_err(ExpressionFailure::Input)?;
+        return Ok(Starts::default());
+    };
+    let mut known_first_end = Some((first_end, first_searched.charged_bytes()));
+    let reverse = in_place(image, reverse_bytes, &mut reverse_copy)?;
+    Ok(Starts::without_giving_up(matched_starts(
+        record,
+        subject,
+        haystack.len(),
+        work,
+        |from, work| {
+            let (end, mut searched) = if let Some((end, charged)) = known_first_end.take() {
+                (Some(end), SearchedWork::already_charged(work, charged))
+            } else {
+                let mut searched = SearchedWork::charging(work);
+                let end = held_match_end(&forward, haystack, from, anchored, &mut searched)?;
+                (end, searched)
+            };
+            let found = match end {
+                Some(end) => Some(held_match_from_its_end(
+                    &forward,
+                    &reverse,
+                    haystack,
+                    from,
+                    anchored,
+                    end,
+                    &mut searched,
+                )?),
+                None => None,
+            };
+            settled(searched, from, found, haystack.len())?;
+            Ok(found)
+        },
+    )?))
 }
 
 fn held_starts<'m>(
@@ -629,39 +713,35 @@ fn held_starts<'m>(
 ) -> Result<Starts, ExpressionFailure> {
     let image = request.image;
     let haystack = held.get(subject.start..subject.end).unwrap_or_default();
-    let automaton_search = |found: Option<Match>| found.map(|found| (found.start(), found.end()));
     Ok(match record.form {
         RecordedForm::Automata {
             forward: forward_bytes,
             reverse: reverse_bytes,
         } => {
-            let (mut forward_copy, mut reverse_copy) = (Vec::new(), Vec::new());
             if work.ran_out() {
                 return Ok(Starts::default());
             }
-            let forward = in_place(image, forward_bytes, &mut forward_copy)?;
-            let first_end = forward
-                .try_search_fwd(&Input::new(haystack).anchored(anchored))
-                .map_err(|_| ExpressionFailure::Malformed)?;
-            if first_end.is_none() {
-                charge_searched(work, 0, None, haystack.len());
-                return Ok(Starts::default());
+            if !searched_whole_within_one_step(haystack.len()) {
+                return held_starts_a_page_at_a_time(
+                    request, record, subject, held, anchored, work,
+                );
             }
-            let reverse = in_place(image, reverse_bytes, &mut reverse_copy)?;
-            Starts::without_giving_up(matched_starts(
+            held_automata_starts(
+                image,
                 record,
                 subject,
-                haystack.len(),
+                haystack,
+                anchored,
+                (forward_bytes, reverse_bytes),
                 work,
-                |from, work| {
-                    let input = Input::new(haystack).range(from..).anchored(anchored);
-                    let found = found_by_both_automata(&forward, &reverse, &input)?;
-                    charge_searched(work, from, found, haystack.len());
-                    Ok(found)
-                },
-            )?)
+            )?
         }
         RecordedForm::Text => {
+            if !searched_whole_within_one_step(haystack.len()) {
+                return held_starts_a_page_at_a_time(
+                    request, record, subject, held, anchored, work,
+                );
+            }
             let regex = compile_text(record.text().map_err(|_| AutomatonMalformed)?)?;
             Starts::without_giving_up(matched_starts(
                 record,
@@ -670,8 +750,18 @@ fn held_starts<'m>(
                 work,
                 |from, work| {
                     let input = Input::new(haystack).range(from..).anchored(anchored);
-                    let found = automaton_search(regex.search(&input));
-                    charge_searched(work, from, found, haystack.len());
+                    let found = regex
+                        .search(&input)
+                        .map(|found| (found.start(), found.end()));
+                    let searched_to = found.map_or(haystack.len(), |(_, end)| end);
+                    let mut searched = SearchedWork::charging(work);
+                    let forward_and_back = searched_to
+                        .saturating_sub(from)
+                        .saturating_add(found.map_or(0, |(start, end)| end.saturating_sub(start)));
+                    searched
+                        .searched(forward_and_back)
+                        .map_err(ExpressionFailure::Input)?;
+                    settled(searched, from, found, haystack.len())?;
                     Ok(found)
                 },
             )?)
@@ -725,25 +815,38 @@ fn paged_starts<'m>(
                 length,
                 work,
                 |from, work| {
-                    let found =
+                    let (found, searched) =
                         match std::mem::replace(&mut known_first_end, FirstMatchEnd::Unknown) {
-                            FirstMatchEnd::Known(end) => search_in_place_from_its_end(
-                                &forward,
-                                &reverse,
-                                &mut searched_bytes,
-                                from,
-                                anchored,
+                            FirstMatchEnd::Known {
                                 end,
-                            )?,
-                            FirstMatchEnd::Unknown => search_in_place(
-                                &forward,
-                                &reverse,
-                                &mut searched_bytes,
-                                from,
-                                anchored,
-                            )?,
+                                searched_bytes: charged,
+                            } => {
+                                let mut searched = SearchedWork::already_charged(work, charged);
+                                let found = search_in_place_from_its_end(
+                                    &forward,
+                                    &reverse,
+                                    &mut searched_bytes,
+                                    from,
+                                    anchored,
+                                    end,
+                                    &mut searched,
+                                )?;
+                                (found, searched)
+                            }
+                            FirstMatchEnd::Unknown => {
+                                let mut searched = SearchedWork::charging(work);
+                                let found = search_in_place(
+                                    &forward,
+                                    &reverse,
+                                    &mut searched_bytes,
+                                    from,
+                                    anchored,
+                                    &mut searched,
+                                )?;
+                                (found, searched)
+                            }
                         };
-                    charge_searched(work, from, found, length);
+                    settled(searched, from, found, length)?;
                     Ok(found)
                 },
             )?)
@@ -757,14 +860,16 @@ fn paged_starts<'m>(
                 length,
                 work,
                 |from, work| {
+                    let mut searched = SearchedWork::charging(work);
                     let found = search_lazily(
                         &expression,
                         &mut cache,
                         &mut searched_bytes,
                         from,
                         anchored,
+                        &mut searched,
                     )?;
-                    charge_searched(work, from, found, length);
+                    settled(searched, from, found, length)?;
                     Ok(found)
                 },
             )?)
@@ -790,6 +895,17 @@ fn paged_starts<'m>(
             Starts { found, gave_up }
         }
     })
+}
+
+fn settled(
+    searched: SearchedWork<'_>,
+    from: usize,
+    found: Option<(usize, usize)>,
+    haystack_length: usize,
+) -> Result<(), ExpressionFailure> {
+    searched
+        .settled(from, found.map_or(haystack_length, |(_, end)| end))
+        .map_err(ExpressionFailure::Input)
 }
 
 fn matched_starts(
@@ -821,29 +937,40 @@ fn matched_starts(
     Ok(starts)
 }
 
-fn charge_searched(
-    work: &mut WorkMeter,
-    from: usize,
-    found: Option<(usize, usize)>,
-    haystack_length: usize,
-) {
-    let searched_to = found.map_or(haystack_length, |(_, end)| end);
-    let units = searched_to
-        .saturating_sub(from)
-        .div_ceil(BYTES_SEARCHED_PER_WORK_UNIT)
-        .max(1);
-    work.charge(u64::try_from(units).unwrap_or(u64::MAX));
-}
-
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use regex_automata::dfa::{StartKind, dense};
     use regex_automata::nfa::thompson;
     use regex_automata::util::syntax;
-    use regex_automata::{Input, MatchKind};
+    use regex_automata::{Anchored, MatchKind};
 
-    use super::{ExpressionFailure, found_by_both_automata};
+    use super::{ExpressionFailure, held_match_end, held_match_from_its_end};
+    use crate::searched_work::SearchedWork;
+    use crate::work_meter::WorkMeter;
+
+    fn found_by_both(
+        forward: &dense::DFA<Vec<u32>>,
+        reverse: &dense::DFA<Vec<u32>>,
+        haystack: &[u8],
+    ) -> Result<Option<(usize, usize)>, ExpressionFailure> {
+        let work = WorkMeter::unlimited();
+        let mut searched = SearchedWork::charging(&work);
+        let (forward, reverse) = (forward.as_ref(), reverse.as_ref());
+        match held_match_end(&forward, haystack, 0, Anchored::No, &mut searched)? {
+            Some(end) => held_match_from_its_end(
+                &forward,
+                &reverse,
+                haystack,
+                0,
+                Anchored::No,
+                end,
+                &mut searched,
+            )
+            .map(Some),
+            None => Ok(None),
+        }
+    }
 
     fn automaton(pattern: &str, reverse: bool) -> dense::DFA<Vec<u32>> {
         let config = if reverse {
@@ -867,9 +994,7 @@ mod tests {
     fn a_reverse_automaton_that_does_not_confirm_the_forward_match_is_malformed() {
         let forward = automaton("ab", false);
         let reverse = automaton("zz", true);
-        let input = Input::new(b"xxab");
-
-        let found = found_by_both_automata(&forward.as_ref(), &reverse.as_ref(), &input);
+        let found = found_by_both(&forward, &reverse, b"xxab");
 
         assert!(matches!(found, Err(ExpressionFailure::Malformed)));
     }
@@ -878,9 +1003,7 @@ mod tests {
     fn automata_that_agree_find_the_whole_match() {
         let forward = automaton("ab", false);
         let reverse = automaton("ab", true);
-        let input = Input::new(b"xxab");
-
-        let found = found_by_both_automata(&forward.as_ref(), &reverse.as_ref(), &input);
+        let found = found_by_both(&forward, &reverse, b"xxab");
 
         assert!(matches!(found, Ok(Some((2, 4)))));
     }

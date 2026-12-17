@@ -8,12 +8,13 @@ use debar::for_the_crates_own_tests::file_result;
 use debar::{EffectiveSettings, GivenSettings, Provenance, json_line};
 use debar_image::{
     Argument, ArgumentRange, ByteSet, Category, ContentSubsignature, EngineAlert, Expression,
-    HostCall, Image, ImageBuilder, Indicator, KindDescription, LogicalConditions, LogicalOutcome,
-    LogicalSignature, MagicTable, MaskedByte, NameClasses, ObjectKind, Operand, OwnBytes, Pattern,
-    PatternElement, PatternOutcome, PatternSignature, Placement, PointerNumbering, ProgramBody,
-    ProgramFunction, ProgramGlobals, ProgramInstruction, ProgramKind, ProgramRules,
-    RecognitionRank, SectionRecord, SignatureGroup, SignatureProgram, Subsignature, TypingRules,
-    Width,
+    ExpressionAnchoring, ExpressionForm, ExpressionMatches, HostCall, Image, ImageBuilder,
+    Indicator, KindDescription, LogicalConditions, LogicalOutcome, LogicalSignature, MagicTable,
+    MaskedByte, NameClasses, ObjectKind, Operand, OwnBytes, Pattern, PatternElement,
+    PatternOutcome, PatternSignature, Placement, PointerNumbering, ProgramBody, ProgramFunction,
+    ProgramGlobals, ProgramInstruction, ProgramKind, ProgramRules, RecognitionRank,
+    RegularExpressionSubsignature, SectionRecord, SignatureGroup, SignatureProgram, Subsignature,
+    TypingRules, Width,
 };
 use debar_platform::input::InputError;
 use debar_platform::threads::ThreadCount;
@@ -36,6 +37,17 @@ const GZIP_MAGIC: &[u8] = &[0x1f, 0x8b, 0x08];
 const EARLY_MARK: &[u8] = b"EARLY-MARK\n";
 const END_MARK: &[u8] = b"MEMBER-END-MARK\n";
 const ENDLESS_PROGRAM_MARK: &[u8] = b"ENDLESS-PROGRAM-MARK\n";
+const EXPRESSION_MARK: &[u8] = b"EXPRESSION-MARK\n";
+const EXPRESSION_NEVER_FOUND: &str = "NEVER-[0-9]+-FOUND";
+const EVERYWHERE_MARK: &[u8] = b"EVERYWHERE-MARK\n";
+const EXPRESSION_FOUND_EVERYWHERE: &str = "ab";
+const LONG_MATCH_MARK: &[u8] = b"LONG-MATCH-MARK\n";
+const EXPRESSION_FOUND_LONG: &str = "LONG-[.]*-END";
+const BYTES_OF_AN_OBJECT_HELD_WHOLE_FAR_PAST_A_STEP: usize = 80 << 20;
+pub const WHOLE_OBJECT_BYTES_HOLDING_IT: [(&str, &str); 1] =
+    [("memory.whole-object-bytes", "unbounded")];
+pub const WHOLE_OBJECT_BYTES_HOLDING_MOST_PAGES: [(&str, &str); 1] =
+    [("memory.whole-object-bytes", "64MiB")];
 const LINES_OF_A_LARGE_FILE: u32 = 100_000;
 const LINES_OF_A_SMALL_FILE: u32 = 1_000;
 
@@ -85,6 +97,7 @@ pub fn image() -> Vec<u8> {
             .unwrap();
     }
     add_a_program_reading_its_first_byte_forever(&mut builder);
+    add_the_expressions_searching_whole_objects(&mut builder);
     builder
         .name_engine_alert(
             EngineAlert::ScanTimeLimitExceeded,
@@ -168,6 +181,77 @@ fn add_a_program_reading_its_first_byte_forever(builder: &mut ImageBuilder) {
         .unwrap();
 }
 
+fn add_the_expressions_searching_whole_objects(builder: &mut ImageBuilder) {
+    for (name, mark, pattern, matches) in [
+        (
+            "Test.ExpressionNeverFound",
+            EXPRESSION_MARK,
+            EXPRESSION_NEVER_FOUND,
+            ExpressionMatches::First,
+        ),
+        (
+            "Test.ExpressionFoundEverywhere",
+            EVERYWHERE_MARK,
+            EXPRESSION_FOUND_EVERYWHERE,
+            ExpressionMatches::EveryOneNotOverlapping,
+        ),
+        (
+            "Test.ExpressionFoundLong",
+            LONG_MATCH_MARK,
+            EXPRESSION_FOUND_LONG,
+            ExpressionMatches::First,
+        ),
+    ] {
+        add_an_expression_after_its_mark(builder, name, mark, pattern, matches);
+    }
+}
+
+fn add_an_expression_after_its_mark(
+    builder: &mut ImageBuilder,
+    name: &'static str,
+    mark: &[u8],
+    pattern: &str,
+    matches: ExpressionMatches,
+) {
+    let expression = regex_syntax::ParserBuilder::new()
+        .unicode(false)
+        .utf8(false)
+        .build()
+        .parse(pattern)
+        .unwrap();
+    builder
+        .add_logical_signature(&LogicalSignature {
+            outcome: LogicalOutcome::Detection,
+            group: RAW,
+            category: Category::Malware,
+            name,
+            indicator: Indicator::Strong,
+            expression: &Expression::Subsignature {
+                index: 1,
+                count: None,
+            },
+            subsignatures: &[
+                Subsignature::Content(ContentSubsignature {
+                    placement: Placement::Anywhere,
+                    patterns: vec![exact(mark)],
+                }),
+                Subsignature::RegularExpression(RegularExpressionSubsignature {
+                    trigger: Some(Expression::Subsignature {
+                        index: 0,
+                        count: None,
+                    }),
+                    placement: Placement::Anywhere,
+                    expression: ExpressionForm::Linear(expression),
+                    anchoring: ExpressionAnchoring::AtAnUnshiftedPlacement,
+                    matches,
+                    bounded_by_shift: false,
+                }),
+            ],
+            conditions: &LogicalConditions::default(),
+        })
+        .unwrap();
+}
+
 fn exact(text: &[u8]) -> Pattern {
     Pattern {
         before: None,
@@ -197,6 +281,28 @@ pub fn detected_file() -> Vec<u8> {
 
 pub fn file_running_an_endless_program() -> Vec<u8> {
     [&lines(LINES_OF_A_SMALL_FILE)[..], ENDLESS_PROGRAM_MARK].concat()
+}
+
+pub fn file_searched_whole_by_an_expression_never_found() -> Vec<u8> {
+    let mut contents = EXPRESSION_MARK.to_vec();
+    contents.resize(BYTES_OF_AN_OBJECT_HELD_WHOLE_FAR_PAST_A_STEP, b'.');
+    contents
+}
+
+pub fn file_searched_whole_by_an_expression_found_everywhere() -> Vec<u8> {
+    let mut contents = EVERYWHERE_MARK.to_vec();
+    while contents.len() < BYTES_OF_AN_OBJECT_HELD_WHOLE_FAR_PAST_A_STEP {
+        contents.extend_from_slice(b"ab");
+    }
+    contents
+}
+
+pub fn file_searched_whole_by_an_expression_found_long() -> Vec<u8> {
+    let mut contents = LONG_MATCH_MARK.to_vec();
+    contents.extend_from_slice(b"LONG-");
+    contents.resize(BYTES_OF_AN_OBJECT_HELD_WHOLE_FAR_PAST_A_STEP - 4, b'.');
+    contents.extend_from_slice(b"-END");
+    contents
 }
 
 pub fn compressed_file() -> Vec<u8> {
@@ -334,6 +440,8 @@ struct StoppingAtRead<'b> {
     at_read: u64,
     unreadable_from: u64,
     reads: Cell<u64>,
+    largest_read: Cell<(usize, u64)>,
+    last_read_reaching_the_end: Cell<u64>,
 }
 
 impl ObjectBytes for StoppingAtRead<'_> {
@@ -344,6 +452,12 @@ impl ObjectBytes for StoppingAtRead<'_> {
     fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
         let read = self.reads.get() + 1;
         self.reads.set(read);
+        if into.len() > self.largest_read.get().0 {
+            self.largest_read.set((into.len(), read));
+        }
+        if offset + u64::try_from(into.len()).unwrap() == ObjectBytes::length(self.bytes) {
+            self.last_read_reaching_the_end.set(read);
+        }
         if read == self.at_read {
             self.stop.request(self.reason);
         }
@@ -360,6 +474,8 @@ impl ObjectBytes for StoppingAtRead<'_> {
 pub struct Scanned {
     pub report: ScanReport,
     pub reads: u64,
+    pub largest_read: u64,
+    pub last_read_reaching_the_end: u64,
     pub work_after_the_request: Option<u64>,
     pub cacheable_once_asked_to_stop: u32,
     pub finished: u32,
@@ -375,6 +491,8 @@ impl Scanned {
         Self {
             report,
             reads: bytes.reads.get(),
+            largest_read: bytes.largest_read.get().1,
+            last_read_reaching_the_end: bytes.last_read_reaching_the_end.get(),
             work_after_the_request,
             cacheable_once_asked_to_stop: finishing.cacheable_once_asked_to_stop,
             finished: finishing.finished,
@@ -434,5 +552,7 @@ fn counting(object: &[u8], stop: ScanStop, reason: StopReason, at_read: u64) -> 
         at_read,
         unreadable_from: NEVER,
         reads: Cell::new(0),
+        largest_read: Cell::new((0, 0)),
+        last_read_reaching_the_end: Cell::new(0),
     }
 }

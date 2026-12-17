@@ -1,5 +1,4 @@
 use debar_image::FoundBy;
-use debar_matching::ByteWork;
 use std::collections::VecDeque;
 use std::rc::Rc;
 
@@ -22,7 +21,7 @@ use crate::rar::headers::{
     Rar4Method, Rar5Compression, Read, Refusal, ServiceData,
 };
 use crate::rar::marker::{Opening, Search, archive_opening, search};
-use crate::rar::present::{bytes_present, crc32_of_present};
+use crate::rar::present::{bytes_present, crc32_of_present, crc32_of_present_charged_as_digested};
 use crate::rar::rar3_files::{CommentKept, Rar3ArchiveDecoder};
 use crate::rar::rar5_files::ArchiveDecoder;
 use crate::rar::{rar4_headers, rar5_headers, rar14_headers};
@@ -854,10 +853,7 @@ impl<'o> Entries<'o> {
             | EntryOutcome::WalkEnded => return Ok(outcome),
         };
         let proof = proof_of(file, present.length, || {
-            self.object
-                .work()
-                .charge_bytes_within_the_budget(ByteWork::Digested, present.length)?;
-            crc32_of_present(&self.object, present.offset, present.length)
+            crc32_of_present_charged_as_digested(&self.object, present.offset, present.length)
         })?;
         Ok(proved_or_named(proof, EntryOutcome::Scanned(present)))
     }

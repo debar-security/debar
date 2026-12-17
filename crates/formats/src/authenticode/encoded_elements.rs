@@ -250,8 +250,6 @@ impl<'o> Encoded<'o> {
         if span.end() > self.object.length() {
             return Err(Unread::Structure);
         }
-        self.work
-            .charge_bytes_within_the_budget(ByteWork::Digested, span.length)?;
         let mut digest = Sha1::new();
         let mut chunk = [0u8; DIGEST_CHUNK];
         let mut at = span.at;
@@ -259,6 +257,10 @@ impl<'o> Encoded<'o> {
             let wanted = usize::try_from(span.end().saturating_sub(at))
                 .map_or(DIGEST_CHUNK, |left| left.min(DIGEST_CHUNK));
             let piece = chunk.get_mut(..wanted).ok_or(Unread::Structure)?;
+            self.work.charge_bytes_within_the_budget(
+                ByteWork::Digested,
+                u64::try_from(wanted).unwrap_or(u64::MAX),
+            )?;
             self.read(at, piece)?;
             digest.update(&*piece);
             at = at.saturating_add(u64::try_from(wanted).unwrap_or(u64::MAX));

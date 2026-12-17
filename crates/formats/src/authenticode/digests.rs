@@ -103,13 +103,15 @@ impl Encoded<'_> {
             if span.end() > self.length() || span.at.checked_add(span.length).is_none() {
                 return Err(Unread::Structure);
             }
-            self.work()
-                .charge_bytes_within_the_budget(ByteWork::Digested, span.length)?;
             let mut at = span.at;
             while at < span.end() {
                 let wanted = usize::try_from(span.end().saturating_sub(at))
                     .map_or(DIGEST_CHUNK, |left| left.min(DIGEST_CHUNK));
                 let piece = chunk.get_mut(..wanted).ok_or(Unread::Structure)?;
+                self.work().charge_bytes_within_the_budget(
+                    ByteWork::Digested,
+                    u64::try_from(wanted).unwrap_or(u64::MAX),
+                )?;
                 self.read(at, piece)?;
                 hashing.update(piece);
                 at = at.saturating_add(u64::try_from(wanted).unwrap_or(u64::MAX));

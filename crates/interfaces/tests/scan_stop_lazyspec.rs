@@ -13,14 +13,23 @@ use debar_image::Image;
 use debar_platform::input::InputError;
 use debar_scan::{Completion, ScanFailure, ScanStop, StopReason};
 use stopping_scans::{
-    AT_THE_END, EARLY, NEVER, Scanned, Scanning, WORK_AFTER_A_STOP, clean_file, compressed_file,
-    detected_file, file_running_an_endless_program, image,
+    AT_THE_END, EARLY, NEVER, Scanned, Scanning, WHOLE_OBJECT_BYTES_HOLDING_IT,
+    WHOLE_OBJECT_BYTES_HOLDING_MOST_PAGES, WORK_AFTER_A_STOP, clean_file, compressed_file,
+    detected_file, file_running_an_endless_program,
+    file_searched_whole_by_an_expression_found_everywhere,
+    file_searched_whole_by_an_expression_found_long,
+    file_searched_whole_by_an_expression_never_found, image,
 };
 
 const SPILLED: [(&str, &str); 1] = [("memory.produced-bytes", "0B")];
 const CUT_BY_THE_SCAN_TIME: [(&str, &str); 1] = [("limits.scan-time", "1ms")];
 const REASONS: [StopReason; 2] = [StopReason::ShuttingDown, StopReason::ScanWallTime];
 const PROGRAM_WORK_OF_A_LONG_RUN: [(&str, &str); 1] = [("limits.program-work", "100000000")];
+const HELD_WHOLE_WITHIN_A_SCAN_TIME: [(&str, &str); 2] = [
+    WHOLE_OBJECT_BYTES_HOLDING_IT[0],
+    ("limits.scan-time", "12ms"),
+];
+const PAGED_WITHIN_A_SCAN_TIME: [(&str, &str); 1] = [("limits.scan-time", "12ms")];
 
 fn stopped_for(scanned: &Scanned) -> Option<StopReason> {
     match scanned.report.completion {
@@ -210,6 +219,92 @@ fn a_scan_asked_to_stop_ends_within_a_bounded_amount_of_work() {
             stopped.summary()
         );
         assert!(stopped.names().is_empty(), "{REQUIREMENT}");
+    }
+
+    ends_within_the_bound_matching_an_object_whole(REQUIREMENT, &scanning);
+}
+
+fn ends_within_the_bound_matching_an_object_whole(requirement: &str, scanning: &Scanning<'_>) {
+    let never_found = file_searched_whole_by_an_expression_never_found();
+    let found_everywhere = file_searched_whole_by_an_expression_found_everywhere();
+    let found_long = file_searched_whole_by_an_expression_found_long();
+    for (name, given) in [
+        ("held whole", &WHOLE_OBJECT_BYTES_HOLDING_IT[..]),
+        (
+            "held whole, within a scan time",
+            &HELD_WHOLE_WITHIN_A_SCAN_TIME[..],
+        ),
+        ("read in pages", &[][..]),
+        (
+            "read in pages, most of them held",
+            &WHOLE_OBJECT_BYTES_HOLDING_MOST_PAGES[..],
+        ),
+        (
+            "read in pages, within a scan time",
+            &PAGED_WITHIN_A_SCAN_TIME[..],
+        ),
+    ] {
+        let within_a_scan_time = given
+            .iter()
+            .any(|(setting, _)| *setting == "limits.scan-time");
+        let whole = scanning.unstopped(&never_found, given);
+        assert_eq!(
+            whole.names_the_scan_time(),
+            within_a_scan_time,
+            "{requirement}: {name}, unstopped: {}",
+            whole.summary()
+        );
+        assert!(
+            whole.report.work_spent > WORK_AFTER_A_STOP,
+            "{requirement}: {name}: matching the object takes only {} units",
+            whole.report.work_spent
+        );
+        let quarter = (whole.reads / 4).max(1);
+        let after_the_largest = (whole.largest_read + 1).min(whole.reads);
+        let stopped_at_reads = [
+            whole.largest_read,
+            after_the_largest,
+            whole.last_read_reaching_the_end,
+            (whole.last_read_reaching_the_end + 1).min(whole.reads),
+            quarter,
+            2 * quarter,
+            3 * quarter,
+        ];
+        let mut searched = vec![("an expression never found", &never_found)];
+        if !within_a_scan_time {
+            searched.push(("an expression found everywhere", &found_everywhere));
+            searched.push(("an expression found once, spanning the object", &found_long));
+        }
+        for (searching, file) in searched {
+            for at_read in stopped_at_reads {
+                let reason = REASONS[usize::try_from(at_read % 2).unwrap()];
+                let stopped = scanning.stopped_at(file, given, &ScanStop::new(), (at_read, reason));
+                let named =
+                    format!("{requirement}: {name}, {searching}, stopped at read {at_read}");
+                assert!(
+                    stopped.work_after_the_request.is_some(),
+                    "{named}: the scan ended before that read: {}",
+                    stopped.summary()
+                );
+                let after = stopped.work_after_the_request.unwrap();
+                assert!(
+                    after <= WORK_AFTER_A_STOP,
+                    "{named}, {after} units after the request"
+                );
+                let finished_before_it_checked = stopped_for(&stopped).is_none()
+                    && matches!(stopped.report.completion, Completion::Complete);
+                assert!(
+                    stopped_for(&stopped) == Some(reason) || finished_before_it_checked,
+                    "{named}: {}",
+                    stopped.summary()
+                );
+                assert!(
+                    !stopped.names_the_scan_time(),
+                    "{named}: {}",
+                    stopped.summary()
+                );
+            }
+        }
     }
 }
 

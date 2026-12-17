@@ -7,6 +7,7 @@ use crate::backtracking_search::SubjectBytes;
 use crate::work_meter::{ByteWork, WorkMeter};
 
 const PAGE_LENGTH: usize = 128 * 1024;
+const PAGES_KEPT_SEARCHING_HELD_BYTES: usize = 2;
 pub const DEFAULT_WHOLE_OBJECT_BYTES: u64 = 4 * 1024 * 1024;
 
 pub trait ChargedObjectBytes: ObjectBytes {
@@ -33,12 +34,12 @@ impl<'o> WholeObject<'o> {
             && let Ok(held_length) = usize::try_from(length)
         {
             let mut held = vec![0u8; held_length];
-            object.read_at(0, &mut held)?;
+            read_in_steps(object, &mut held)?;
             return Ok(Self::Held(Cow::Owned(held)));
         }
         let mut pages = ObjectPages::new(object, PAGE_LENGTH, pages_held_within(bytes_held));
         if let Some(work) = reads_charged_to {
-            work.charge_bytes_within_the_budget(ByteWork::Read, length)?;
+            charge_reading_whole_in_steps(work, length)?;
             pages.repeats_paid_by = Some(work.clone());
         }
         Ok(Self::Paged(pages))
@@ -87,6 +88,34 @@ impl<'o> WholeObject<'o> {
     }
 }
 
+fn read_in_steps(object: &dyn ObjectBytes, held: &mut [u8]) -> Result<(), InputError> {
+    let step_length = usize::try_from(bytes_read_in_one_step()).unwrap_or(usize::MAX);
+    if held.is_empty() {
+        return object.read_at(0, held);
+    }
+    let mut offset = 0u64;
+    for step in held.chunks_mut(step_length) {
+        object.read_at(offset, step)?;
+        offset = offset.saturating_add(u64::try_from(step.len()).unwrap_or(u64::MAX));
+    }
+    Ok(())
+}
+
+fn charge_reading_whole_in_steps(work: &WorkMeter, length: u64) -> Result<(), InputError> {
+    let mut charged = 0u64;
+    while charged < length {
+        let step = bytes_read_in_one_step().min(length.saturating_sub(charged));
+        work.charge_bytes_within_the_budget(ByteWork::Read, step)?;
+        charged = charged.saturating_add(step);
+    }
+    Ok(())
+}
+
+const fn bytes_read_in_one_step() -> u64 {
+    let most = ByteWork::Read.most_bytes_charged_at_once();
+    if most == 0 { 1 } else { most }
+}
+
 fn pages_held_within(bytes_held: Option<u64>) -> usize {
     bytes_held
         .and_then(|most| most.checked_div(u64::try_from(PAGE_LENGTH).ok()?))
@@ -104,13 +133,42 @@ pub(crate) struct ObjectPages<'o> {
     last_read: Option<u64>,
     failure: Option<InputError>,
     repeats_paid_by: Option<WorkMeter>,
-    read_this_pass: Vec<u64>,
+    read_this_pass: PageSet,
+}
+
+#[derive(Default)]
+struct PageSet(Vec<u64>);
+
+impl PageSet {
+    fn newly_holds(&mut self, index: u64) -> bool {
+        let bits_in_a_word = u64::from(u64::BITS);
+        let (Some(Ok(word)), Some(bit)) = (
+            index.checked_div(bits_in_a_word).map(usize::try_from),
+            index.checked_rem(bits_in_a_word),
+        ) else {
+            return false;
+        };
+        if self.0.len() <= word {
+            self.0.resize(word.saturating_add(1), 0);
+        }
+        let Some(held) = self.0.get_mut(word) else {
+            return false;
+        };
+        let mask = 1u64 << bit;
+        let newly = *held & mask == 0;
+        *held |= mask;
+        newly
+    }
+
+    fn clear(&mut self) {
+        self.0.clear();
+    }
 }
 
 #[derive(Clone, Copy)]
 enum Reading {
-    AgainPaid,
-    Again,
+    PaidBefore,
+    Charged,
 }
 
 struct HeldPage {
@@ -129,8 +187,12 @@ impl<'o> ObjectPages<'o> {
             last_read: None,
             failure: None,
             repeats_paid_by: None,
-            read_this_pass: Vec::new(),
+            read_this_pass: PageSet::default(),
         }
+    }
+
+    pub(crate) fn searching_held_bytes(held: &'o &'o [u8]) -> Self {
+        Self::new(held, PAGE_LENGTH, PAGES_KEPT_SEARCHING_HELD_BYTES)
     }
 
     fn read_again_paid(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
@@ -142,26 +204,6 @@ impl<'o> ObjectPages<'o> {
                 }),
             None => object.read_again_at(offset, into),
         }
-    }
-
-    fn first_read_this_pass(&mut self, index: u64) -> bool {
-        let bits_in_a_word = u64::from(u64::BITS);
-        let (Some(Ok(word)), Some(bit)) = (
-            index.checked_div(bits_in_a_word).map(usize::try_from),
-            index.checked_rem(bits_in_a_word),
-        ) else {
-            return false;
-        };
-        if self.read_this_pass.len() <= word {
-            self.read_this_pass.resize(word.saturating_add(1), 0);
-        }
-        let Some(read) = self.read_this_pass.get_mut(word) else {
-            return false;
-        };
-        let mask = 1u64 << bit;
-        let first = *read & mask == 0;
-        *read |= mask;
-        first
     }
 
     fn start_a_pass(&mut self) {
@@ -238,10 +280,10 @@ impl<'o> ObjectPages<'o> {
     }
 
     fn read_page(&mut self, index: u64) -> Result<(), InputError> {
-        let reading = if self.first_read_this_pass(index) {
-            Reading::AgainPaid
+        let reading = if self.read_this_pass.newly_holds(index) {
+            Reading::PaidBefore
         } else {
-            Reading::Again
+            Reading::Charged
         };
         self.read_page_with(index, reading)
     }
@@ -260,8 +302,8 @@ impl<'o> ObjectPages<'o> {
         .map_or_else(Vec::new, |page| page.bytes);
         reused.resize(length, 0);
         match reading {
-            Reading::AgainPaid => self.read_again_paid(start, &mut reused)?,
-            Reading::Again => self.object.read_again_at(start, &mut reused)?,
+            Reading::PaidBefore => self.read_again_paid(start, &mut reused)?,
+            Reading::Charged => self.object.read_again_at(start, &mut reused)?,
         }
         self.last_read = Some(index);
         self.pages.insert(
@@ -417,7 +459,7 @@ mod tests {
     };
     use debar_platform::input::{InputError, ObjectBytes};
 
-    use super::ObjectPages;
+    use super::{ObjectPages, PAGE_LENGTH, WholeObject};
     use crate::backtracking_search::{
         BacktrackingBounds, BacktrackingSearch, SubjectBytes, search_subject,
     };
@@ -658,5 +700,34 @@ mod tests {
             "{} of {allowed} spent paged",
             paged_work.spent()
         );
+    }
+
+    #[test]
+    fn a_paged_object_is_charged_as_reading_it_held_whether_or_not_a_search_reads_it() {
+        for length in [7, 5 * PAGE_LENGTH + 7] {
+            let charged_held_and_paged = [None, Some(0)].map(|bytes_held| {
+                let work = WorkMeter::unlimited();
+                let object = EachReadCharged {
+                    bytes: vec![b'.'; length],
+                    work: work.clone(),
+                };
+                let mut whole = WholeObject::of(&object, Some(&work), bytes_held).unwrap();
+                let charged_before_a_search = work.spent();
+                for _ in 0..2 {
+                    if let WholeObject::Paged(pages) = &mut whole {
+                        pages
+                            .subject(0, u64::try_from(length).unwrap())
+                            .visit_forward(0, |_| ControlFlow::Continue(()))
+                            .unwrap();
+                    }
+                }
+                (charged_before_a_search, work.spent())
+            });
+
+            let [(held, _), (paged_before_a_search, paged_after_two_passes)] =
+                charged_held_and_paged;
+            assert_eq!(paged_before_a_search, held, "{length} bytes");
+            assert_eq!(paged_after_two_passes, held, "{length} bytes");
+        }
     }
 }
