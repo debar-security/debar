@@ -1,4 +1,5 @@
-use debar_matching::largest_armed_search_bytes;
+use debar_formats::WALK_STATE_HELD_PER_LEVEL_BYTES;
+use debar_matching::{largest_armed_search_bytes, one_pass_hits_bytes};
 use debar_platform::spill::PAGE_BYTES;
 
 use crate::byte_store::CHUNK_LENGTH;
@@ -11,8 +12,9 @@ const CHUNK_TABLE_BYTES_PER_CHUNK: u64 = 16;
 const BUFFER_PAGE_TABLE_BYTES_PER_PAGE: u64 = 32;
 const BUFFER_WORKING_SET_BYTES: u64 = 64 * 1024;
 const LEAST_WHOLE_OBJECT_HOLDING_BYTES: u64 = 128 * 1024;
-const WAITING_CANDIDATE_BYTES: u64 = 200;
-const HELD_TYPE_FIND_BYTES: u64 = 24;
+const WAITING_CANDIDATE_BYTES: u64 = 320;
+const TYPE_FIND_HELD_BYTES: u64 = 96;
+const LEVEL_BOOKKEEPING_BYTES: u64 = 4096;
 const BACKTRACKING_STACK_ENTRY_BYTES: u64 = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,12 +46,11 @@ impl ScanSettings<'_> {
             matching
                 .waiting_candidates
                 .and_then(|count| count.checked_mul(WAITING_CANDIDATE_BYTES)),
-            matching
-                .held_type_finds
-                .and_then(|count| count.checked_mul(HELD_TYPE_FIND_BYTES)),
+            self.held_by_the_levels(),
             matching
                 .second_pass_programs
                 .map(largest_armed_search_bytes),
+            one_pass_hits_bytes(matching.second_pass_programs),
             matching
                 .backtracking
                 .stack_entries
@@ -63,6 +64,21 @@ impl ScanSettings<'_> {
         ]
         .into_iter()
         .try_fold(0u64, |sum, term| sum.checked_add(term?))
+    }
+
+    fn held_by_the_levels(&self) -> Option<u64> {
+        let limits = &self.limits;
+        let levels = u64::from(limits.deepest_level.level()).checked_add(1)?;
+        let type_finds = limits
+            .matching
+            .held_type_finds?
+            .checked_add(limits.most_files?)?
+            .checked_add(limits.extra_content.most_files)?;
+        let one_level = type_finds
+            .checked_mul(TYPE_FIND_HELD_BYTES)?
+            .checked_add(widened(WALK_STATE_HELD_PER_LEVEL_BYTES))?
+            .checked_add(LEVEL_BOOKKEEPING_BYTES)?;
+        one_level.checked_mul(levels)
     }
 
     fn byte_store_working_bytes(&self) -> u64 {

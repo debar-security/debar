@@ -52,6 +52,7 @@ pub use logical_state::{
 pub use matching_bounds::{DEFAULT_HELD_TYPE_FINDS, DEFAULT_WAITING_CANDIDATES, MatchingBounds};
 pub use matching_state_bound::{
     DEFAULT_MATCHING_STATE_BYTES, MatchingStateUnreadable, largest_matching_state_bytes,
+    one_pass_hits_bytes,
 };
 pub use pattern_scan::{
     GroupSelection, MatchedGroups, PatternDetection, PatternOutcomes, PatternRequest, PatternScan,

@@ -4572,7 +4572,7 @@ fn ppmd_models_and_bcj2_conversions(requirement: &str, image: &Image) {
     );
 
     let consistent = seven_zip_bcj2_file_of_calls(None);
-    let report = scanned(&consistent, &[("memory.decoder", "1KiB".to_owned())]);
+    let report = scanned(&consistent, &[("memory.decoder", "8KiB".to_owned())]);
     assert!(
         !decoder_named(&report),
         "{requirement}: a BCJ2 folder that writes over none of its main stream {report:?}"
@@ -4580,7 +4580,7 @@ fn ppmd_models_and_bcj2_conversions(requirement: &str, image: &Image) {
     let writing_over_its_main_stream = seven_zip_bcj2_file_of_calls(Some(CALLS_FAR_BACK));
     let report = scanned(
         &writing_over_its_main_stream,
-        &[("memory.decoder", "1KiB".to_owned())],
+        &[("memory.decoder", "8KiB".to_owned())],
     );
     assert!(
         decoder_named(&report) && report.verdict == Verdict::NotWhollyScanned,

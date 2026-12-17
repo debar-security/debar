@@ -481,6 +481,7 @@ pub enum LogicalGroupMalformed {
     Layout,
     UnknownSignature(LogicalSignatureId),
     Expression(LogicalSignatureId),
+    StatePastItsHeader,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

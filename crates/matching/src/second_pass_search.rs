@@ -304,12 +304,14 @@ impl SecondPassSearch {
         first_position: u64,
         positions: usize,
         hits: &mut Vec<(u64, usize, AnchoredProgram)>,
-    ) -> SearchWork {
+        hits_held_at_most: usize,
+    ) -> (SearchWork, usize) {
         let mut work = SearchWork::default();
+        let mut searched_positions = positions;
         if !self.anchors.is_empty() {
             let searched = positions.min(bytes.len().saturating_sub(SHORT_ANCHOR_LENGTH - 1));
             let mut offset = 0;
-            while offset < searched {
+            'blocks: while offset < searched {
                 let block_end = offset.saturating_add(POSITIONS_PER_BLOCK);
                 let block = bytes
                     .get(offset..)
@@ -317,19 +319,27 @@ impl SecondPassSearch {
                 if block_end > searched || block.is_none_or(|block| self.block_may_hold(block)) {
                     for at in offset..block_end.min(searched) {
                         self.search_at(bytes, at, first_position, hits, &mut work);
+                        if hits.len() >= hits_held_at_most {
+                            searched_positions = at.saturating_add(1);
+                            break 'blocks;
+                        }
                     }
                 }
                 offset = block_end;
             }
         }
         if !self.everywhere.is_empty() {
-            for offset in 0..positions {
+            for offset in 0..searched_positions {
                 let position =
                     first_position.saturating_add(u64::try_from(offset).unwrap_or(u64::MAX));
                 hits.extend(self.everywhere.iter().map(|entry| entry.hit_at(position)));
+                if hits.len() >= hits_held_at_most {
+                    searched_positions = offset.saturating_add(1);
+                    break;
+                }
             }
         }
-        work
+        (work, searched_positions)
     }
 
     fn block_may_hold(&self, block: &[u8; BLOCK_BYTES]) -> bool {

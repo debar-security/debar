@@ -41,6 +41,15 @@ use crate::whole_object::{ChargedObjectBytes, WholeObject};
 use crate::work_meter::{ByteWork, CandidateWork, ProbedWork, WorkMeter};
 
 const POSITIONS_PER_PASS: u64 = 4096;
+pub(crate) const HITS_HELD_PER_PASS: usize = 65_536;
+const CANDIDATES_HELD_PER_HIT: usize = 6;
+const HITS_HELD_PER_HIT: usize = 2;
+pub(crate) const HELD_PER_PROGRAM_HIT_IN_A_PASS: usize = HITS_HELD_PER_HIT
+    * size_of::<(u64, usize, AnchoredProgram)>()
+    + CANDIDATES_HELD_PER_HIT * size_of::<Candidate>();
+const CANDIDATES_HELD_PER_POSITIONAL_PROGRAM: usize = 2;
+pub(crate) const HELD_PER_POSITIONAL_PROGRAM: usize =
+    CANDIDATES_HELD_PER_POSITIONAL_PROGRAM * size_of::<Candidate>();
 pub(crate) const DEFAULT_QUEUED_REACH: u64 = POSITIONS_PER_PASS;
 const CHUNK_LENGTH: usize = 128 * 1024;
 const ARMED_FILTER_WORDS: usize = 1 << 10;
@@ -698,7 +707,7 @@ fn probe_windows(
     armed: Option<&ArmedParts>,
     hits: &mut Vec<(u64, usize, AnchoredProgram)>,
     armed_hits: &mut Vec<(u64, usize, AnchoredProgram)>,
-) {
+) -> usize {
     let mut probe = PositionProbe {
         window,
         probes,
@@ -718,6 +727,9 @@ fn probe_windows(
             probe.long_position(admitted, bytes, hits);
         }
         offset = admitted.saturating_add(1);
+        if pass_holds_its_most_hits(hits, probe.armed_hits) {
+            return offset;
+        }
     }
     let short_positions = window
         .positions
@@ -726,7 +738,18 @@ fn probe_windows(
         if let Some(bytes) = window.bytes.get(offset..) {
             probe.short_position(offset, bytes, hits);
         }
+        if pass_holds_its_most_hits(hits, probe.armed_hits) {
+            return offset.saturating_add(1);
+        }
     }
+    window.positions
+}
+
+fn pass_holds_its_most_hits(
+    hits: &[(u64, usize, AnchoredProgram)],
+    armed_hits: &[(u64, usize, AnchoredProgram)],
+) -> bool {
+    hits.len().saturating_add(armed_hits.len()) >= HITS_HELD_PER_PASS
 }
 
 #[derive(Default)]
@@ -980,14 +1003,16 @@ fn short_hits(
 fn probe_everywhere(
     window: &ProbedWindow<'_, '_>,
     probes: &[GroupProbe<'_, '_>],
+    positions_probed: usize,
     hits: &mut Vec<(u64, usize, AnchoredProgram)>,
-) {
+) -> usize {
+    let mut positions_probed = positions_probed;
     for probe in probes {
         let everywhere: Vec<ProgramId> = probe.tables.everywhere().collect();
         if everywhere.is_empty() {
             continue;
         }
-        for offset in 0..window.positions {
+        for offset in 0..positions_probed {
             let position = window.position(offset);
             hits.extend(everywhere.iter().map(|program| {
                 (
@@ -1002,8 +1027,13 @@ fn probe_everywhere(
                     },
                 )
             }));
+            if pass_holds_its_most_hits(hits, &[]) {
+                positions_probed = offset.saturating_add(1);
+                break;
+            }
         }
     }
+    positions_probed
 }
 
 const ASCII_SEVEN_BITS: u32 = 0x7f7f_7f7f;
@@ -1909,8 +1939,10 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         } = std::mem::take(&mut self.hits);
         hits.clear();
         armed_hits.clear();
-        let searched = self.search_armed_signatures(pass_end, &mut hits);
-        let probed = self.probe_positions(pass_end, &mut hits, &mut armed_hits);
+        let (searched, searched_to) = self.search_armed_signatures(pass_end, &mut hits);
+        let (probed, pass_end) = self.probe_positions(searched_to, &mut hits, &mut armed_hits);
+        hits.retain(|(position, _, _)| *position < pass_end);
+        armed_hits.retain(|(position, _, _)| *position < pass_end);
         self.work
             .charge_probing_within_the_budget(&ProbedWork {
                 second_pass_lookups: searched.lookups,
@@ -2216,9 +2248,9 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         pass_end: u64,
         hits: &mut Vec<(u64, usize, AnchoredProgram)>,
         armed_hits: &mut Vec<(u64, usize, AnchoredProgram)>,
-    ) -> ProbedWork {
+    ) -> (ProbedWork, u64) {
         let Some(bytes) = self.unprobed_bytes(pass_end) else {
-            return ProbedWork::default();
+            return (ProbedWork::default(), pass_end);
         };
         let positions = usize::try_from(pass_end.saturating_sub(self.probed_to)).unwrap_or(0);
         let probes: Vec<GroupProbe<'_, 'm>> = if self.second_pass_search.is_some() {
@@ -2244,24 +2276,32 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                 .filter(|_| self.pass == MatchingPass::Main),
         };
         let armed = (!self.armed.by_anchor.is_empty()).then_some(&self.armed);
-        if !probes.is_empty() || armed.is_some() {
-            probe_windows(&window, &probes, armed, hits, armed_hits);
-        }
-        probe_everywhere(&window, &probes, hits);
-        window.work.total()
+        let positions_probed = if !probes.is_empty() || armed.is_some() {
+            probe_windows(&window, &probes, armed, hits, armed_hits)
+        } else {
+            positions
+        };
+        let positions_probed = probe_everywhere(&window, &probes, positions_probed, hits);
+        (window.work.total(), window.position(positions_probed))
     }
 
     fn search_armed_signatures(
         &self,
         pass_end: u64,
         hits: &mut Vec<(u64, usize, AnchoredProgram)>,
-    ) -> SearchWork {
+    ) -> (SearchWork, u64) {
         let (Some(search), Some(bytes)) = (&self.second_pass_search, self.unprobed_bytes(pass_end))
         else {
-            return SearchWork::default();
+            return (SearchWork::default(), pass_end);
         };
         let positions = usize::try_from(pass_end.saturating_sub(self.probed_to)).unwrap_or(0);
-        search.search(bytes, self.probed_to, positions, hits)
+        let (work, searched) =
+            search.search(bytes, self.probed_to, positions, hits, HITS_HELD_PER_PASS);
+        (
+            work,
+            self.probed_to
+                .saturating_add(u64::try_from(searched).unwrap_or(u64::MAX)),
+        )
     }
 
     fn unprobed_bytes(&self, pass_end: u64) -> Option<&[u8]> {

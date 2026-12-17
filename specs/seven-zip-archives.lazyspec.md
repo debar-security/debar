@@ -113,3 +113,9 @@ What a scan finds inside a 7z archive, and how each entry is tested, as a user o
 - An LZMA-compressed 7z folder holds its LZMA probability tables within `memory.decoder`, beside every other decoder's history, for as long as its files are scanned.
 - A folder whose tables do not fit what is left of `memory.decoder` is not decoded: its files are not scanned, `decoder` is named among the limits reached, and the scan ends on that limit, never as complete.
 - With `memory.decoder` holding the tables, the same folder's files are scanned.
+
+## A 7z Archive Holds Its Parsed Header Within memory.decoder While Its Files Are Scanned
+
+- A 7z archive holds within `memory.decoder` the header it reads and decodes, and four times what its parsed header is accounted to hold, for as long as its files are scanned.
+- An archive whose header fits what is left of `memory.decoder` but whose parsed header does not fit beside it has none of its files scanned, `decoder` is named among the limits reached, and the scan ends on that limit, never as complete.
+- With `memory.decoder` holding both, the same archive's files are scanned.

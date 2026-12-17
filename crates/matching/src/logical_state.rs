@@ -230,6 +230,7 @@ pub(crate) struct LogicalState<'m> {
     armed: Vec<u64>,
     armed_in_order: Vec<u32>,
     left_incomplete: Vec<u64>,
+    counted_starts_held: u64,
     second_pass_wanted: bool,
 }
 
@@ -267,6 +268,7 @@ impl<'m> LogicalState<'m> {
             armed: Vec::new(),
             armed_in_order: Vec::new(),
             left_incomplete: Vec::new(),
+            counted_starts_held: 0,
             second_pass_wanted: false,
         }
     }
@@ -395,6 +397,7 @@ impl<'m> LogicalState<'m> {
         }
         let reached_the_ceiling =
             self.count_up_to_the_ceiling(global, subsignature.ceiling, matches);
+        self.refuse_state_past_its_header()?;
         let saturated = reached_the_ceiling && !reaches_a_program;
         let newly_armed = pass == MatchingPass::Main
             && set_bit(&mut self.armed, id.0, self.view.signature_count());
@@ -415,6 +418,19 @@ impl<'m> LogicalState<'m> {
             }
         }
         Ok(Counted { saturated })
+    }
+
+    fn refuse_state_past_its_header(&self) -> Result<(), PatternScanError> {
+        let widened = |count: usize| u64::try_from(count).unwrap_or(u64::MAX);
+        let within_the_header = widened(self.counts.len())
+            <= u64::from(self.view.counted_subsignature_count())
+            && self.counted_starts_held <= self.view.counted_matches_at_most()
+            && widened(self.program_counts.len()) <= self.view.program_trigger_subsignature_count();
+        if within_the_header {
+            Ok(())
+        } else {
+            Err(self.malformed(LogicalGroupMalformed::StatePastItsHeader))
+        }
     }
 
     fn count_up_to_the_ceiling(
@@ -438,6 +454,7 @@ impl<'m> LogicalState<'m> {
                     }
                     if let Err(at) = count.starts.binary_search(start) {
                         count.starts.insert(at, *start);
+                        self.counted_starts_held = self.counted_starts_held.saturating_add(1);
                     }
                 }
             }

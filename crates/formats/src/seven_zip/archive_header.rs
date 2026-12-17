@@ -22,7 +22,7 @@ const MODIFIED: u64 = 0x14;
 const ATTRIBUTES: u64 = 0x15;
 pub const ENCODED_HEADER: u64 = 0x17;
 const LARGEST_PROPERTY_ID: u64 = 0x7fff_ffff;
-const MOST_CODERS: u32 = 32;
+pub const MOST_CODERS: usize = 32;
 const MOST_CODER_STREAMS: u32 = 32;
 const FILE_RECORD_BYTES: u64 = 32;
 const LARGEST_HEADER_TABLE: u64 = 1 << 30;
@@ -226,7 +226,7 @@ fn unpack_info(reader: &mut HeaderReader<'_>) -> Result<Vec<Folder>, Unread> {
 
 fn folder(reader: &mut HeaderReader<'_>) -> Result<Folder, Unread> {
     let coder_count = reader.count()?;
-    if coder_count > MOST_CODERS {
+    if !usize::try_from(coder_count).is_ok_and(|count| count <= MOST_CODERS) {
         return Err(Unread::Damaged);
     }
     let mut coders = Vec::new();

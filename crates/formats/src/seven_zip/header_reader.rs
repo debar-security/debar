@@ -10,6 +10,7 @@ const CHECK_HELD_BYTES: u64 = 8;
 
 pub struct HeaderReader<'h> {
     bytes: &'h [u8],
+    allowance: u64,
     left_to_hold: u64,
 }
 
@@ -17,8 +18,13 @@ impl<'h> HeaderReader<'h> {
     pub const fn new(bytes: &'h [u8], allowance: u64) -> Self {
         Self {
             bytes,
+            allowance,
             left_to_hold: allowance,
         }
+    }
+
+    pub const fn held(&self) -> u64 {
+        self.allowance.saturating_sub(self.left_to_hold)
     }
 
     pub fn hold(&mut self, bytes: u64) -> Result<(), Unread> {

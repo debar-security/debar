@@ -56,3 +56,8 @@ impl FormatModule for CabinetArchives {
         })
     }
 }
+
+const DECODER_STATE_HELD_BYTES: usize = 64 * 1024;
+
+pub(crate) const WALK_STATE_HELD_BYTES: usize =
+    catalogue::CATALOGUE_HELD_BYTES + DECODER_STATE_HELD_BYTES;

@@ -14,6 +14,7 @@ use acceptance::read_ahead_memory::{
     DEFAULT_READ_AHEAD_BYTES, PAGE_BYTES, pages_and_bookkeeping_kept_open,
 };
 use acceptance::root_trusted_executable::RootTrustedExecutable;
+use acceptance::seven_zip_archive::start_header;
 use acceptance::tar_archive::{Entry, tar_archive};
 use acceptance::zip_archive::{Member, zip_archive};
 use std::fmt::Write as _;
@@ -1140,7 +1141,7 @@ fn what_a_signature_sees_does_not_depend_on_how_many_produced_bytes_are_held() {
 }
 
 const SETTINGS_AT_THE_LEAST: [(&str, &str); 15] = [
-    ("memory.matching-state", "64KiB"),
+    ("memory.matching-state", "1MiB"),
     ("memory.produced-bytes", "0B"),
     ("memory.read-ahead", "4MiB"),
     ("memory.whole-object-bytes", "0B"),
@@ -1284,7 +1285,8 @@ fn one_scans_peak_heap_never_passes_the_peak_its_settings_give() {
             "{REQUIREMENT}: {unbounded} unbounded"
         );
     }
-    let files = files_measured_against_their_peak();
+    let mut files = files_measured_against_their_peak();
+    files.extend(worst_cases_measured_against_their_peak());
     let mut passed_the_peak = Vec::new();
     for (profile, settings) in [
         ("the defaults", &[][..]),
@@ -1392,4 +1394,174 @@ fn matching_state_is_held_once_per_scan(requirement: &str) {
         more_levels < one_level,
         "{requirement}: {more_levels} bytes more nested {NESTED_LEVELS} deep than once, against {one_level} for one level: the matching state is held per level"
     );
+}
+
+const PROGRAMS_SHARING_ONE_ANCHOR: usize = 2_000;
+const SHARED_ANCHOR: &[u8] = b"HITS";
+const CABINET_SELF_EXTRACTING_MARK: &[u8] = b"MSCF\x00\x00\x00\x00";
+
+fn worst_case_databases(directory: &Path) -> PathBuf {
+    let databases = directory.join("databases");
+    std::fs::create_dir_all(&databases).unwrap();
+    write_file(
+        &databases.join("types.ftm"),
+        format!(
+            "0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP\n0:0:4d534346:CAB:CL_TYPE_ANY:CL_TYPE_MSCAB\n0:0:377abcaf271c:7Zip:CL_TYPE_ANY:CL_TYPE_7Z\n0:0:255044462d:PDF:CL_TYPE_ANY:CL_TYPE_PDF\n1:*:{}:CAB-SFX:CL_TYPE_ANY:CL_TYPE_CABSFX\n",
+            lowercase_hex(CABINET_SELF_EXTRACTING_MARK)
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    let mut signatures = String::new();
+    for index in 0..PROGRAMS_SHARING_ONE_ANCHOR {
+        writeln!(
+            signatures,
+            "Shared.Anchor.{index}:0:*:{}{}",
+            lowercase_hex(SHARED_ANCHOR),
+            lowercase_hex(format!("#{index:05}").as_bytes())
+        )
+        .unwrap();
+    }
+    write_file(&databases.join("shared.ndb"), signatures.as_bytes()).unwrap();
+    compile(&databases, directory, "worst-cases").unwrap().image
+}
+
+fn pdf_of_objects_each_naming_filters() -> Vec<u8> {
+    let filters = "/AHx".repeat(64);
+    let mut pdf = b"%PDF-1.4\n".to_vec();
+    for number in 1..=65_536 {
+        write!(
+            pdf,
+            "{number} 0 obj<</Length 0/Filter[{filters}]>>stream\n\nendstream endobj\n"
+        )
+        .unwrap();
+    }
+    pdf.extend_from_slice(b"trailer<</Root 1 0 R>>\n%%EOF\n");
+    pdf
+}
+
+fn pdf_stream_behind_flate_filters() -> Vec<u8> {
+    let mut state = 7u32;
+    let mut stream: Vec<u8> = (0..1 << 20)
+        .map(|_| {
+            state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            state.to_le_bytes()[2]
+        })
+        .collect();
+    for _ in 0..64 {
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
+        encoder.write_all(&stream).unwrap();
+        stream = encoder.finish().unwrap();
+    }
+    let mut pdf = format!(
+        "%PDF-1.4\n1 0 obj<</Length {}/Filter[{}]>>stream\n",
+        stream.len(),
+        "/FlateDecode".repeat(64)
+    )
+    .into_bytes();
+    pdf.extend_from_slice(&stream);
+    pdf.extend_from_slice(b"\nendstream endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n");
+    pdf
+}
+
+fn cabinet_of_records(records: u16) -> Vec<u8> {
+    let mut folders = Vec::new();
+    let mut files = Vec::new();
+    for index in 0..records {
+        folders.extend_from_slice(&[0; 8]);
+        files.extend_from_slice(&[0; 8]);
+        files.extend_from_slice(&index.to_le_bytes());
+        files.extend_from_slice(&[0; 6]);
+        files.extend_from_slice(b"f\x00");
+    }
+    let files_at = u32::try_from(folders.len().checked_add(36).unwrap()).unwrap();
+    let length = files_at
+        .checked_add(u32::try_from(files.len()).unwrap())
+        .unwrap();
+    let mut cabinet = b"MSCF".to_vec();
+    for field in [0, length, 0, files_at, 0] {
+        cabinet.extend_from_slice(&field.to_le_bytes());
+    }
+    cabinet.extend_from_slice(&[3, 1]);
+    for field in [records, records, 0, 0, 0] {
+        cabinet.extend_from_slice(&field.to_le_bytes());
+    }
+    [cabinet, folders, files].concat()
+}
+
+fn seven_zip_header_listing_named_files(files: u32) -> Vec<u8> {
+    let number = |value: u32| -> Vec<u8> {
+        let [first, second, third, _] = value.to_le_bytes();
+        vec![0xc0 | third, first, second]
+    };
+    let empty_streams = vec![0xff; usize::try_from(files.div_ceil(8)).unwrap()];
+    let mut names = vec![0];
+    for _ in 0..files {
+        names.extend_from_slice(b"a\x00\x00\x00");
+    }
+    let header = [
+        vec![0x01, 0x05],
+        number(files),
+        vec![0x0e],
+        number(u32::try_from(empty_streams.len()).unwrap()),
+        empty_streams,
+        vec![0x11],
+        number(u32::try_from(names.len()).unwrap()),
+        names,
+        vec![0x00, 0x00],
+    ]
+    .concat();
+    [start_header(0, &header), header].concat()
+}
+
+fn worst_cases_measured_against_their_peak() -> Vec<MeasuredFile> {
+    let directory = scratch_directory("peak-from-settings-worst-cases").unwrap();
+    let image = worst_case_databases(&directory);
+    let unscanned = directory.join("unscanned");
+    write_file(&unscanned, b"MARK").unwrap();
+    [
+        (
+            "a PDF of 65,536 objects each naming 64 filters",
+            "objects.pdf",
+            pdf_of_objects_each_naming_filters(),
+        ),
+        (
+            "a PDF stream behind 64 Flate filters",
+            "filters.pdf",
+            pdf_stream_behind_flate_filters(),
+        ),
+        (
+            "a CAB of 65,535 folders and files",
+            "catalogue.cab",
+            cabinet_of_records(u16::MAX),
+        ),
+        (
+            "a 7z header listing 200,000 named files",
+            "header.7z",
+            seven_zip_header_listing_named_files(200_000),
+        ),
+        (
+            "a file of 200,000 self-extracting CAB marks",
+            "marks.bin",
+            CABINET_SELF_EXTRACTING_MARK.repeat(200_000),
+        ),
+        (
+            "a file of 1 MiB repeating an anchor 2,000 signatures share",
+            "anchors.bin",
+            SHARED_ANCHOR.repeat(262_144),
+        ),
+    ]
+    .into_iter()
+    .map(|(name, file_name, bytes)| {
+        let input = directory.join(file_name);
+        write_file(&input, &bytes).unwrap();
+        MeasuredFile {
+            name,
+            image: image.clone(),
+            input,
+            unscanned: unscanned.clone(),
+            directory: directory.clone(),
+        }
+    })
+    .collect()
 }
