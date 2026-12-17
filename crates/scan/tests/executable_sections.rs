@@ -668,7 +668,6 @@ fn sections_sharing_a_start_are_each_hashed_over_their_own_length() -> Outcome {
             "Test.Whole",
             "Test.Short",
             "Test.AtAChunk",
-            "Test.Short",
             "Test.PastAChunk"
         ]
     );
@@ -714,7 +713,7 @@ fn staggered_sections() -> Outcome<(Vec<u8>, Vec<Listed>)> {
             })
         })
         .collect::<Outcome<_>>()?;
-    let object = pe.bytes()?;
+    let object = with_no_two_staggered_windows_alike(pe.bytes()?);
     let listed = (1..=STAGGERED_SECTIONS)
         .map(|index| {
             let start = usize::try_from(padded_start(index)?)?;
@@ -723,6 +722,14 @@ fn staggered_sections() -> Outcome<(Vec<u8>, Vec<Listed>)> {
         })
         .collect::<Outcome<_>>()?;
     Ok((object, listed))
+}
+
+fn with_no_two_staggered_windows_alike(mut object: Vec<u8>) -> Vec<u8> {
+    for (at, byte) in object.iter_mut().enumerate() {
+        let [_, _, third, ..] = at.to_le_bytes();
+        *byte ^= third.wrapping_mul(0x5b);
+    }
+    object
 }
 
 fn work_spent_scanning(image: &[u8], object: &[u8]) -> Outcome<u64> {
