@@ -707,32 +707,6 @@ impl ProbedWindow<'_, '_> {
         offset > self.held_through.get()
     }
 
-    fn push_within_the_pass(
-        &self,
-        offset: usize,
-        hits: &mut Vec<(u64, usize, AnchoredProgram)>,
-        hit: (u64, usize, AnchoredProgram),
-    ) {
-        if hits.len() < hits.capacity() {
-            hits.push(hit);
-        } else {
-            self.push_growing(offset, hits, hit);
-        }
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn push_growing(
-        &self,
-        offset: usize,
-        hits: &mut Vec<(u64, usize, AnchoredProgram)>,
-        hit: (u64, usize, AnchoredProgram),
-    ) {
-        if !self.filled_before(offset) {
-            hits.push(hit);
-        }
-    }
-
     fn note_held(&self, offset: usize, hits: &[(u64, usize, AnchoredProgram)], most: usize) {
         if hits.len() >= most && offset < self.held_through.get() {
             self.held_through.set(offset);
@@ -998,6 +972,9 @@ fn long_hits(
     long: u32,
     hits: &mut Vec<(u64, usize, AnchoredProgram)>,
 ) {
+    if window.filled_before(offset) {
+        return;
+    }
     let lowered = if probes_folded {
         ascii_lowercase_word(long)
     } else {
@@ -1010,7 +987,7 @@ fn long_hits(
             let compared = probe.exact.each_anchored(long.to_le_bytes(), |hit| {
                 hits_tested = hits_tested.wrapping_add(1);
                 if neighbours_admit(probe, &hit, window.bytes, offset) {
-                    window.push_within_the_pass(offset, hits, (position, probe.group, hit));
+                    hits.push((position, probe.group, hit));
                 }
             });
             window.work.long_lookup(compared);
@@ -1021,7 +998,7 @@ fn long_hits(
             let compared = folded.each_anchored(lowered.to_le_bytes(), |hit| {
                 hits_tested = hits_tested.wrapping_add(1);
                 if neighbours_admit(probe, &hit, window.bytes, offset) {
-                    window.push_within_the_pass(offset, hits, (position, probe.group, hit));
+                    hits.push((position, probe.group, hit));
                 }
             });
             window.work.long_lookup(compared);
@@ -1041,6 +1018,9 @@ fn short_hits(
     short: [u8; SHORT_ANCHOR_LENGTH],
     hits: &mut Vec<(u64, usize, AnchoredProgram)>,
 ) {
+    if window.filled_before(offset) {
+        return;
+    }
     let value = u16::from_le_bytes(short);
     for probe in probes {
         if let Some(filter) = &probe.short
@@ -1053,7 +1033,7 @@ fn short_hits(
                 bucket,
                 |check_offset| window.byte_beside(offset, check_offset),
                 &mut search,
-                |hit| window.push_within_the_pass(offset, hits, (position, probe.group, hit)),
+                |hit| hits.push((position, probe.group, hit)),
             );
             window.work.short_lookup(search.steps);
             window.note_held(offset, hits, TABLE_HITS_HELD_PER_PASS);
@@ -2018,7 +1998,8 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             .then(|| probed_to.saturating_sub(self.probed_to));
         if probed_to < pass_end {
             hits.retain(|(position, _, _)| *position < probed_to);
-            armed_hits.retain(|(position, _, _)| *position < probed_to);
+            let armed_held = armed_hits.partition_point(|(position, _, _)| *position < probed_to);
+            armed_hits.truncate(armed_held);
         }
         let pass_end = probed_to;
         self.work
