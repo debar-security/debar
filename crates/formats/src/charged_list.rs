@@ -1,4 +1,5 @@
 use crate::held_bytes::{BoundedMemory, GrowingRoom};
+use crate::in_place_sort::sort_stably_in_place;
 
 const FIRST_CAPACITY: usize = 4;
 
@@ -22,17 +23,26 @@ impl<T> ChargedList<T> {
 
     #[must_use]
     pub fn pushed(&mut self, item: T) -> bool {
-        if self.items.len() == self.items.capacity() {
-            let more = self.items.capacity().max(FIRST_CAPACITY);
-            let bytes = u64::try_from(more)
-                .unwrap_or(u64::MAX)
-                .saturating_mul(u64::try_from(size_of::<T>()).unwrap_or(u64::MAX));
-            if !self.room.grown_by(bytes) {
-                return false;
-            }
-            self.items.reserve_exact(more);
+        if !self.room_for_one_more() {
+            return false;
         }
         self.items.push(item);
+        true
+    }
+
+    #[must_use]
+    pub fn room_for_one_more(&mut self) -> bool {
+        if self.items.len() < self.items.capacity() {
+            return true;
+        }
+        let more = self.items.capacity().max(FIRST_CAPACITY);
+        let bytes = u64::try_from(more)
+            .unwrap_or(u64::MAX)
+            .saturating_mul(u64::try_from(size_of::<T>()).unwrap_or(u64::MAX));
+        if !self.room.grown_by(bytes) {
+            return false;
+        }
+        self.items.reserve_exact(more);
         true
     }
 
@@ -42,6 +52,10 @@ impl<T> ChargedList<T> {
 
     pub fn last_mut(&mut self) -> Option<&mut T> {
         self.items.last_mut()
+    }
+
+    pub fn get_mut(&mut self, at: usize) -> Option<&mut T> {
+        self.items.get_mut(at)
     }
 
     pub fn as_slice(&self) -> &[T] {
@@ -56,8 +70,8 @@ impl<T> ChargedList<T> {
         self.items.clear();
     }
 
-    pub fn sort_by_key<K: Ord>(&mut self, key: impl FnMut(&T) -> K) {
-        self.items.sort_by_key(key);
+    pub fn sort_by_key<K: Ord>(&mut self, key: impl Fn(&T) -> K) {
+        sort_stably_in_place(&mut self.items, &key);
     }
 
     pub fn into_items(self) -> ChargedItems<T> {

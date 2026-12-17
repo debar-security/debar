@@ -29,6 +29,7 @@ mod fsg_packed_executables;
 mod gzip;
 mod held_bytes;
 mod html;
+mod in_place_sort;
 mod inflater;
 mod kept_window;
 mod limits;

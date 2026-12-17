@@ -337,6 +337,34 @@ fn a_mailbox_of_separator_lines_holds_no_list_of_its_separators() -> Outcome {
     Ok(())
 }
 
+#[test]
+fn a_mailbox_of_messages_of_one_uuencoded_block_holds_its_plans_within_the_regenerated_reading_memory()
+-> Outcome {
+    let length = 2 * MEBIBYTE;
+    let reading_memory = 64 * KIBIBYTE;
+    let mut file = Vec::with_capacity(length);
+    filled_up_to(&mut file, length, b"From a\n\nbegin 644 a\n#86)C\nend\n\n");
+    let settings = Settings {
+        regenerated_reading: BoundedMemory::bounded_by(Some(u64::try_from(reading_memory)?)),
+        ..Settings::unbounded(ObjectKind::Mail)
+    };
+
+    let walked = walked(&MAIL_MESSAGES, file, &settings)?;
+
+    assert!(
+        walked.named(Limit::RegeneratedReadingMemory),
+        "{:?}",
+        walked.refusals
+    );
+    assert!(walked.outputs > 0);
+    assert!(
+        walked.most_held_at_once <= reading_memory + WORKING_STATE_BYTES,
+        "{} bytes held at once walking a {length} byte mailbox",
+        walked.most_held_at_once
+    );
+    Ok(())
+}
+
 fn zip_of_empty_members(members: usize) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     const LOCAL: usize = 31;
     const CENTRAL: usize = 47;
@@ -697,7 +725,8 @@ fn chained(
     Ok(())
 }
 
-fn ole2_of_one_stream_in_the_mini_stream(
+fn ole2_of_streams_sharing_one_chain_in_the_mini_stream(
+    streams: usize,
     mini_units: usize,
 ) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     let mini_fat_sectors = mini_units.div_ceil(TABLE_ENTRIES_PER_SECTOR);
@@ -760,19 +789,28 @@ fn ole2_of_one_stream_in_the_mini_stream(
         child: 1,
         contents: vec![0; mini_stream_sectors * SECTOR_BYTES],
     };
-    let stream = Ole2Entry {
-        name: "Data".to_owned(),
-        kind: STREAM,
-        right: NO_ENTRY,
-        child: NO_ENTRY,
-        contents: vec![0; mini_units * MINI_UNIT_BYTES],
-    };
+    if streams >= ENTRIES_PER_DIRECTORY_SECTOR {
+        return Err("the streams fit one directory sector".into());
+    }
     document.extend_from_slice(&directory_entry_of(
         &root,
         u32::try_from(first_mini_stream)?,
     )?);
-    document.extend_from_slice(&directory_entry_of(&stream, 0)?);
-    for _ in 2..ENTRIES_PER_DIRECTORY_SECTOR {
+    for number in 1..=streams {
+        let stream = Ole2Entry {
+            name: format!("Data{number}"),
+            kind: STREAM,
+            right: if number == streams {
+                NO_ENTRY
+            } else {
+                u32::try_from(number + 1)?
+            },
+            child: NO_ENTRY,
+            contents: vec![0; mini_units * MINI_UNIT_BYTES],
+        };
+        document.extend_from_slice(&directory_entry_of(&stream, 0)?);
+    }
+    for _ in streams + 1..ENTRIES_PER_DIRECTORY_SECTOR {
         let mut unused = vec![0u8; 128];
         for at in [68, 72, 76] {
             put(&mut unused, at, &NO_ENTRY.to_le_bytes())?;
@@ -794,7 +832,7 @@ fn an_ole2_stream_whose_chains_do_not_fit_the_regenerated_reading_memory_is_read
 }
 
 fn work_reading_a_stream_of_unremembered_chains_is_linear(mini_units: usize) -> Outcome {
-    let file = ole2_of_one_stream_in_the_mini_stream(mini_units)?;
+    let file = ole2_of_streams_sharing_one_chain_in_the_mini_stream(1, mini_units)?;
     let remembered = walked(
         &OLE2_DOCUMENTS,
         file.clone(),
@@ -820,5 +858,37 @@ fn work_reading_a_stream_of_unremembered_chains_is_linear(mini_units: usize) -> 
             walked.work_spent
         );
     }
+    Ok(())
+}
+
+const LEDGER_STEP: u64 = 64;
+const MOST_HELD_FOR_ONE_MORE_STREAM: u64 = 512;
+
+fn least_ledger_scanning_every_stream(streams: usize) -> Result<u64, Box<dyn std::error::Error>> {
+    let file = ole2_of_streams_sharing_one_chain_in_the_mini_stream(streams, 16 * KIBIBYTE)?;
+    let mut ledger = LEDGER_STEP;
+    loop {
+        let settings = Settings {
+            regenerated_reading: BoundedMemory::bounded_by(Some(ledger)),
+            ..Settings::unbounded(ObjectKind::Ole2)
+        };
+        let walked = walked(&OLE2_DOCUMENTS, file.clone(), &settings)?;
+        if walked.outputs == streams && walked.refusals.is_empty() {
+            return Ok(ledger);
+        }
+        ledger += LEDGER_STEP;
+    }
+}
+
+#[test]
+fn an_ole2_documents_caches_yield_the_regenerated_reading_memory_to_the_streams_it_scans() -> Outcome
+{
+    let one_stream = least_ledger_scanning_every_stream(1)?;
+    let two_streams = least_ledger_scanning_every_stream(2)?;
+
+    assert!(
+        two_streams <= one_stream + MOST_HELD_FOR_ONE_MORE_STREAM,
+        "one stream is scanned within {one_stream} bytes, two within {two_streams}"
+    );
     Ok(())
 }

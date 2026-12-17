@@ -4,6 +4,7 @@ use std::rc::Rc;
 
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::charged_list::ChargedList;
 use crate::held_bytes::{BoundedMemory, ChargedRoom, GrowingRoom};
 use crate::little_endian::Fields;
 use crate::object::Object;
@@ -126,20 +127,47 @@ impl<'o> Sectors<'o> {
     }
 
     pub fn visited_charge(&self, held_beside: u64) -> Option<VisitedCharge> {
-        let charge =
-            VisitedCharge::within(&self.memory, self.geometry.highest_unit_number, held_beside);
-        if charge.is_none() {
-            self.reading_refused.set(true);
-        }
-        charge
+        let highest = self.geometry.highest_unit_number;
+        self.required(|| VisitedCharge::within(&self.memory, highest, held_beside))
     }
 
     pub fn room_for(&self, bytes: u64) -> Option<ChargedRoom> {
-        let room = self.memory.room_for(bytes);
-        if room.is_none() {
+        self.required(|| self.memory.room_for(bytes))
+    }
+
+    #[must_use]
+    pub fn kept<T>(&self, list: &mut ChargedList<T>, item: T) -> bool {
+        self.required(|| list.room_for_one_more().then_some(()))
+            .is_some()
+            && list.pushed(item)
+    }
+
+    pub fn required<T>(&self, mut attempt: impl FnMut() -> Option<T>) -> Option<T> {
+        let held = attempt().or_else(|| {
+            self.forget_what_is_remembered();
+            attempt()
+        });
+        if held.is_none() {
             self.reading_refused.set(true);
         }
-        room
+        held
+    }
+
+    fn forget_what_is_remembered(&self) {
+        let (Ok(mut fat), Ok(mut tables), Ok(mut chains), Ok(mut difat), Ok(mut remembered)) = (
+            self.fat.try_borrow_mut(),
+            self.tables.try_borrow_mut(),
+            self.chains.try_borrow_mut(),
+            self.difat.try_borrow_mut(),
+            self.remembered.try_borrow_mut(),
+        ) else {
+            return;
+        };
+        fat.clear();
+        tables.clear();
+        *chains = Chains::default();
+        *difat = Chain::default();
+        *remembered = self.memory.growing_room();
     }
 
     pub fn take_reading_refused(&self) -> bool {
@@ -375,7 +403,8 @@ impl<'o> Sectors<'o> {
             Some(sector) => self.table(sector)?,
             None => None,
         };
-        if self.remember(MAP_ENTRY_BYTES) {
+        let charged = holding.is_none_or(|sector| self.tables.borrow().contains_key(&sector));
+        if charged && self.remember(MAP_ENTRY_BYTES) {
             self.fat.borrow_mut().insert(table_index, table.clone());
         }
         Ok(table)

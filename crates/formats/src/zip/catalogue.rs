@@ -37,6 +37,7 @@ pub struct Catalogue {
     records: ChargedList<Record>,
     memory: BoundedMemory,
     listed: usize,
+    central_records_cut: bool,
 }
 
 enum Phase {
@@ -57,6 +58,7 @@ enum Ordered {
     Kept,
     TooManyOverlaps,
     Unordered,
+    Unknown,
 }
 
 impl Catalogue {
@@ -68,6 +70,7 @@ impl Catalogue {
             records: ChargedList::within(memory),
             memory: memory.clone(),
             listed: 0,
+            central_records_cut: false,
         }
     }
 
@@ -142,6 +145,7 @@ impl Catalogue {
         };
         if !self.records.pushed(record) {
             context.reached_silently(Limit::RegeneratedReadingMemory);
+            self.central_records_cut = true;
             self.phase = Phase::OrderingTheCentralRecords;
             return Ok(());
         }
@@ -167,10 +171,15 @@ impl Catalogue {
     }
 
     fn order_the_central_records(&mut self) {
-        if self.records.len() > 1 {
+        if !self.central_records_cut && self.records.len() > 1 {
             self.records.sort_by_key(|record| record.offset);
         }
-        match ordering_of(self.records.as_slice()) {
+        let ordered = if self.central_records_cut {
+            Ordered::Unknown
+        } else {
+            ordering_of(self.records.as_slice())
+        };
+        match ordered {
             Ordered::Kept => {
                 self.listed = self.records.len();
                 self.phase = Phase::SearchingGaps(Gaps::FIRST);
@@ -180,7 +189,7 @@ impl Catalogue {
                 self.pending
                     .push_back(Indexed::Fact(Fact::OverlappingParts));
             }
-            Ordered::Unordered => {}
+            Ordered::Unordered | Ordered::Unknown => {}
         }
         self.records.clear();
         self.listed = 0;

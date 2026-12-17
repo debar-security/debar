@@ -233,11 +233,23 @@ impl<'o> Pass<'o> {
         while let Some(visit) = self.next_visit(context)? {
             let kept = match visit {
                 Visit::Stream { entry, folder } => match self.admission(&entry, context) {
-                    Admission::Counted => folders.stream_added(folder, entry.chain, entry.name),
+                    Admission::Counted => {
+                        let name = &entry.name;
+                        self.sectors
+                            .required(|| {
+                                folders
+                                    .stream_added(folder, entry.chain, name.clone())
+                                    .then_some(())
+                            })
+                            .is_some()
+                    }
                     Admission::Skipped => true,
                     Admission::Stopped => break,
                 },
-                Visit::Storage { folder, inner, .. } => folders.folder_added(folder, inner),
+                Visit::Storage { folder, inner, .. } => self
+                    .sectors
+                    .required(|| folders.folder_added(folder, inner).then_some(()))
+                    .is_some(),
                 Visit::Ended(end) => {
                     ended(end, context, pending);
                     break;

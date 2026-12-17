@@ -11,7 +11,7 @@ mod text_lines;
 mod typed_bounces;
 mod walk;
 
-use std::collections::VecDeque;
+use crate::charged_list::ChargedItems;
 
 use debar_image::{FoundBy, ObjectKind};
 
@@ -65,7 +65,7 @@ struct MessageParts<'o> {
 enum State<'o> {
     Unread,
     Yielding {
-        outputs: VecDeque<Planned>,
+        outputs: PlannedOutputs,
         finding: Option<Box<StoredLines<'o>>>,
         limit: Option<Limit>,
     },
@@ -91,7 +91,7 @@ impl<'o> PartSource<'o> for MessageParts<'o> {
                     finding,
                     limit,
                 } => {
-                    let Some(planned) = outputs.pop_front() else {
+                    let Some(planned) = outputs.next() else {
                         if let Some(limit) = limit.take() {
                             context.reached(limit);
                         }
@@ -106,7 +106,7 @@ impl<'o> PartSource<'o> for MessageParts<'o> {
                                 continue;
                             };
                             if from < blocks.last {
-                                outputs.push_front(Planned::UuencodedBlocks(blocks));
+                                outputs.resume(blocks);
                             }
                             Output::Uudecoded { from }
                         }
@@ -131,14 +131,37 @@ fn plan_outputs<'o>(plan: Option<Plan>) -> State<'o> {
     let Some(plan) = plan else {
         return State::Finished;
     };
-    let mut outputs: VecDeque<Planned> = plan.at_once.into_iter().map(Planned::from).collect();
-    if plan.folder_scanned {
-        outputs.extend(plan.folder);
-    }
+    let folder = plan.folder_scanned.then_some(plan.folder);
     State::Yielding {
-        outputs,
+        outputs: PlannedOutputs {
+            resumed: None,
+            at_once: plan.at_once,
+            folder,
+        },
         finding: None,
         limit: plan.limit,
+    }
+}
+
+struct PlannedOutputs {
+    resumed: Option<UuencodedBlocks>,
+    at_once: ChargedItems<Output>,
+    folder: Option<ChargedItems<Planned>>,
+}
+
+impl PlannedOutputs {
+    fn next(&mut self) -> Option<Planned> {
+        if let Some(blocks) = self.resumed.take() {
+            return Some(Planned::UuencodedBlocks(blocks));
+        }
+        if let Some(output) = self.at_once.next() {
+            return Some(Planned::Output(output));
+        }
+        self.folder.as_mut()?.next()
+    }
+
+    const fn resume(&mut self, blocks: UuencodedBlocks) {
+        self.resumed = Some(blocks);
     }
 }
 
@@ -189,7 +212,13 @@ impl<'o> MessageParts<'o> {
             0 => DEEPEST_MIME_NESTING,
             deepest => deepest.min(DEEPEST_MIME_NESTING),
         };
-        Walker::new(&self.object, line_typing, context.most_files(), deepest)
+        Walker::new(
+            &self.object,
+            line_typing,
+            context.most_files(),
+            deepest,
+            context.regenerated_reading(),
+        )
     }
 
     fn bytes_of(

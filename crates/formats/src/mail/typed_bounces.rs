@@ -337,15 +337,20 @@ mod tests {
         let Opened::Message(message) = open_message_file(&object).unwrap() else {
             panic!("not a message");
         };
-        let plan = Walker::new(&object, Some(typing), None, 64)
-            .walk(message, None)
-            .unwrap();
+        let plan = Walker::new(
+            &object,
+            Some(typing),
+            None,
+            64,
+            &crate::held_bytes::BoundedMemory::bounded_by(None),
+        )
+        .walk(message, None)
+        .unwrap();
         plan.at_once
-            .iter()
             .filter(|output| matches!(output, Output::TypedBounce { .. }))
             .map(|output| {
                 let mut production = ProducedInMemory::default();
-                produce(&object, output, &mut production, u64::MAX).unwrap();
+                produce(&object, &output, &mut production, u64::MAX).unwrap();
                 production.bytes
             })
             .collect()

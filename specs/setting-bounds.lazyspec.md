@@ -214,7 +214,7 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 ## memory.regenerated-reading Holds What A Container Keeps To Find Its Parts
 
 - An OLE2 document's walk, a bit for each directory entry it can reach, is held within `memory.regenerated-reading`.
-- An OLE2 document whose walk does not fit has no stream scanned, `regenerated-reading` is named among the limits reached and the scan is not wholly scanned.
+- An OLE2 document whose walk does not fit scans only the streams its walk reached before it stopped, `regenerated-reading` is named among the limits reached and the scan is not wholly scanned.
 - A ZIP archive's list of members is held within `memory.regenerated-reading` until its members are extracted.
 - A ZIP archive whose list does not fit lists the members that fit, and its later members are not scanned; `regenerated-reading` is named among the limits reached and the scan is not wholly scanned.
 - `memory.produced-bytes` does not change what fits, 0B among its values.

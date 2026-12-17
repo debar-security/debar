@@ -59,8 +59,7 @@ impl Walk {
         let charge = sectors.visited_charge(0)?;
         let mut frames = ChargedList::within(sectors.memory());
         let first = Frame::starting_at(FIRST_ENTRY, 0, TOP_FOLDER, sectors)?;
-        if !frames.pushed(first) {
-            sectors.note_reading_refused();
+        if !sectors.kept(&mut frames, first) {
             return None;
         }
         Some(Self {
@@ -132,10 +131,10 @@ impl Walk {
         let siblings_kept = [entry.left, entry.right]
             .into_iter()
             .flatten()
-            .all(|sibling| frame.pending.pushed(sibling));
+            .all(|sibling| sectors.kept(&mut frame.pending, sibling));
         let child_kept = entry.child.is_none_or(|child| {
             Frame::starting_at(child, child_level, child_folder, sectors)
-                .is_some_and(|frame| self.frames.pushed(frame))
+                .is_some_and(|frame| sectors.kept(&mut self.frames, frame))
         });
         if !(siblings_kept && child_kept) {
             sectors.note_reading_refused();
@@ -169,8 +168,7 @@ impl Frame {
         sectors: &Sectors<'_>,
     ) -> Option<Self> {
         let mut pending = ChargedList::within(sectors.memory());
-        if !pending.pushed(index) {
-            sectors.note_reading_refused();
+        if !sectors.kept(&mut pending, index) {
             return None;
         }
         Some(Self {

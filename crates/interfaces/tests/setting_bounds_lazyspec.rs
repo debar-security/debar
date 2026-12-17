@@ -8806,6 +8806,8 @@ fn memory_regenerated_reading_holds_what_a_container_keeps_to_find_its_parts() {
     let mut members = vec![b"nothing to see here".to_vec(); MEMBERS - 1];
     members.push(b"the last member MEMBER-END-MARK".to_vec());
     let archive = zip_file_of_deflated_members(&members);
+    members[0] = generated_line(0).into_bytes();
+    let archive_marked_first = zip_file_of_deflated_members(&members);
     let document = ole2_document_with_a_stream_ending(b"MEMBER-END-MARK");
     let list_too_large = [("memory.regenerated-reading", "1KiB")];
     let no_reading = [("memory.regenerated-reading", "0B")];
@@ -8820,11 +8822,23 @@ fn memory_regenerated_reading_holds_what_a_container_keeps_to_find_its_parts() {
         archive_cut.limits,
         archive_cut.reported
     );
+    let marked_first_cut = scanned_reading_within(&image, &archive_marked_first, &list_too_large);
+    let first_member_detected = marked_first_cut.reported.iter().any(|reported| {
+        reported.name == IN_THE_START_OF_GENERATED_TEXT && reported.layer != LayerId(0)
+    });
+    assert!(
+        regenerated_reading_named(&marked_first_cut)
+            && first_member_detected
+            && !detected_inside(&marked_first_cut),
+        "{REQUIREMENT}: a ZIP whose list does not fit lists the members that fit and not its later ones: {:?} {:?}",
+        marked_first_cut.limits,
+        marked_first_cut.reported
+    );
     let document_without_reading = scanned_reading_within(&image, &document, &no_reading);
     assert!(
         regenerated_reading_named(&document_without_reading)
             && !detected_inside(&document_without_reading),
-        "{REQUIREMENT}: an OLE2 document whose walk does not fit: {:?}",
+        "{REQUIREMENT}: an OLE2 document whose walk stops before its first stream scans no stream: {:?}",
         document_without_reading.limits
     );
     for (setting, given) in [
