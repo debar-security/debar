@@ -7,10 +7,10 @@ use debar_image::{
     AnchorCase, AnchorTables, AnchoredProgram, ArmedAnchor, Category, Displacement,
     ExecutableAnchor, GroupMalformed, HeldStarts, Image, ImageError, Indicator, KindsMalformed,
     LONG_ANCHOR_LENGTH, LogicalGroup, LogicalSignatureId, LongAnchorFilter, LongAnchorTable,
-    MatchingCounts, MatchingPass, ObjectKind, OffsetAction, PartMemory, PatternGroup,
-    PatternSignatureId, PatternSignatureRecord, Placement, PlugInSubsignatures, ProgramHeader,
-    ProgramId, ProgramView, RecordedOutcome, ReportWindows, SHORT_ANCHOR_LENGTH, SelectionFilter,
-    ShortAnchorBucket, ShortAnchorFilter, ShortAnchorSearch, SignatureGroup, ascii_lowercase,
+    MatchingPass, ObjectKind, OffsetAction, PartMemory, PatternGroup, PatternSignatureId,
+    PatternSignatureRecord, Placement, PlugInSubsignatures, ProgramHeader, ProgramId, ProgramView,
+    RecordedOutcome, ReportWindows, SHORT_ANCHOR_LENGTH, SelectionFilter, ShortAnchorBucket,
+    ShortAnchorFilter, ShortAnchorSearch, SignatureGroup, ascii_lowercase,
 };
 
 use debar_platform::input::{InputError, ObjectBytes};
@@ -42,6 +42,8 @@ use crate::work_meter::{ByteWork, CandidateWork, ProbedWork, WorkMeter};
 
 const POSITIONS_PER_PASS: u64 = 4096;
 pub(crate) const HITS_HELD_PER_PASS: usize = 65_536;
+pub(crate) const TABLE_HITS_HELD_PER_PASS: usize = HITS_HELD_PER_PASS / 2;
+const ARMED_HITS_HELD_PER_PASS: usize = HITS_HELD_PER_PASS - TABLE_HITS_HELD_PER_PASS;
 const CANDIDATES_HELD_PER_HIT: usize = 6;
 const HITS_HELD_PER_HIT: usize = 2;
 pub(crate) const HELD_PER_PROGRAM_HIT_IN_A_PASS: usize = HITS_HELD_PER_HIT
@@ -684,9 +686,22 @@ struct ProbedWindow<'b, 'm> {
     positions: usize,
     first_position: u64,
     selection_filter: Option<SelectionFilter<'m>>,
+    filled_at: Cell<Option<usize>>,
 }
 
 impl ProbedWindow<'_, '_> {
+    fn filled_before(&self, offset: usize) -> bool {
+        self.filled_at
+            .get()
+            .is_some_and(|filled_at| filled_at < offset)
+    }
+
+    fn note_held(&self, offset: usize, hits: &[(u64, usize, AnchoredProgram)], most: usize) {
+        if hits.len() >= most && self.filled_at.get().is_none() {
+            self.filled_at.set(Some(offset));
+        }
+    }
+
     fn position(&self, offset: usize) -> u64 {
         self.first_position
             .saturating_add(u64::try_from(offset).unwrap_or(u64::MAX))
@@ -727,9 +742,6 @@ fn probe_windows(
             probe.long_position(admitted, bytes, hits);
         }
         offset = admitted.saturating_add(1);
-        if pass_holds_its_most_hits(hits, probe.armed_hits) {
-            return offset;
-        }
     }
     let short_positions = window
         .positions
@@ -738,18 +750,11 @@ fn probe_windows(
         if let Some(bytes) = window.bytes.get(offset..) {
             probe.short_position(offset, bytes, hits);
         }
-        if pass_holds_its_most_hits(hits, probe.armed_hits) {
-            return offset.saturating_add(1);
-        }
     }
-    window.positions
-}
-
-fn pass_holds_its_most_hits(
-    hits: &[(u64, usize, AnchoredProgram)],
-    armed_hits: &[(u64, usize, AnchoredProgram)],
-) -> bool {
-    hits.len().saturating_add(armed_hits.len()) >= HITS_HELD_PER_PASS
+    window
+        .filled_at
+        .get()
+        .map_or(window.positions, |filled_at| filled_at.saturating_add(1))
 }
 
 #[derive(Default)]
@@ -807,6 +812,7 @@ impl<'p, 'm> PositionProbe<'p, '_, 'm> {
         self.short_position(offset, bytes, hits);
     }
 
+    #[inline(never)]
     fn short_position(
         &mut self,
         offset: usize,
@@ -825,15 +831,30 @@ impl<'p, 'm> PositionProbe<'p, '_, 'm> {
         if let Some(armed) = self.armed
             && armed.may_hold(u16::from_le_bytes(short))
         {
-            let tested = armed.hits(
-                short,
-                ascii_lowercase(short),
-                self.window.position(offset),
-                self.armed_hits,
-            );
-            self.window.work.armed_hits_tested(tested);
+            armed_part_hits(self.window, armed, offset, short, self.armed_hits);
         }
     }
+}
+
+#[inline(never)]
+fn armed_part_hits(
+    window: &ProbedWindow<'_, '_>,
+    armed: &ArmedParts,
+    offset: usize,
+    short: [u8; SHORT_ANCHOR_LENGTH],
+    armed_hits: &mut Vec<(u64, usize, AnchoredProgram)>,
+) {
+    if window.filled_before(offset) {
+        return;
+    }
+    let tested = armed.hits(
+        short,
+        ascii_lowercase(short),
+        window.position(offset),
+        armed_hits,
+    );
+    window.work.armed_hits_tested(tested);
+    window.note_held(offset, armed_hits, ARMED_HITS_HELD_PER_PASS);
 }
 
 #[derive(Clone, Copy)]
@@ -939,6 +960,9 @@ fn long_hits(
     long: u32,
     hits: &mut Vec<(u64, usize, AnchoredProgram)>,
 ) {
+    if window.filled_before(offset) {
+        return;
+    }
     let lowered = if probes_folded {
         ascii_lowercase_word(long)
     } else {
@@ -970,6 +994,7 @@ fn long_hits(
     }
     if hits_tested > 0 {
         window.work.long_hits_tested(hits_tested);
+        window.note_held(offset, hits, TABLE_HITS_HELD_PER_PASS);
     }
 }
 
@@ -981,6 +1006,9 @@ fn short_hits(
     short: [u8; SHORT_ANCHOR_LENGTH],
     hits: &mut Vec<(u64, usize, AnchoredProgram)>,
 ) {
+    if window.filled_before(offset) {
+        return;
+    }
     let value = u16::from_le_bytes(short);
     for probe in probes {
         if let Some(filter) = &probe.short
@@ -998,6 +1026,7 @@ fn short_hits(
             window.work.short_lookup(search.steps);
         }
     }
+    window.note_held(offset, hits, TABLE_HITS_HELD_PER_PASS);
 }
 
 fn probe_everywhere(
@@ -1012,6 +1041,8 @@ fn probe_everywhere(
         if everywhere.is_empty() {
             continue;
         }
+        positions_probed =
+            positions_probed.min(positions_within_the_pass(hits.len(), everywhere.len()));
         for offset in 0..positions_probed {
             let position = window.position(offset);
             hits.extend(everywhere.iter().map(|program| {
@@ -1027,13 +1058,16 @@ fn probe_everywhere(
                     },
                 )
             }));
-            if pass_holds_its_most_hits(hits, &[]) {
-                positions_probed = offset.saturating_add(1);
-                break;
-            }
         }
     }
     positions_probed
+}
+
+fn positions_within_the_pass(hits_held: usize, hits_at_each_position: usize) -> usize {
+    TABLE_HITS_HELD_PER_PASS
+        .saturating_sub(hits_held)
+        .div_ceil(hits_at_each_position.max(1))
+        .max(1)
 }
 
 const ASCII_SEVEN_BITS: u32 = 0x7f7f_7f7f;
@@ -1940,9 +1974,12 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         hits.clear();
         armed_hits.clear();
         let (searched, searched_to) = self.search_armed_signatures(pass_end, &mut hits);
-        let (probed, pass_end) = self.probe_positions(searched_to, &mut hits, &mut armed_hits);
-        hits.retain(|(position, _, _)| *position < pass_end);
-        armed_hits.retain(|(position, _, _)| *position < pass_end);
+        let (probed, probed_to) = self.probe_positions(searched_to, &mut hits, &mut armed_hits);
+        if probed_to < pass_end {
+            hits.retain(|(position, _, _)| *position < probed_to);
+            armed_hits.retain(|(position, _, _)| *position < probed_to);
+        }
+        let pass_end = probed_to;
         self.work
             .charge_probing_within_the_budget(&ProbedWork {
                 second_pass_lookups: searched.lookups,
@@ -2274,6 +2311,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             selection_filter: self
                 .selection_filter
                 .filter(|_| self.pass == MatchingPass::Main),
+            filled_at: Cell::new(None),
         };
         let armed = (!self.armed.by_anchor.is_empty()).then_some(&self.armed);
         let positions_probed = if !probes.is_empty() || armed.is_some() {
@@ -2294,14 +2332,14 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         else {
             return (SearchWork::default(), pass_end);
         };
-        let positions = usize::try_from(pass_end.saturating_sub(self.probed_to)).unwrap_or(0);
-        let (work, searched) =
-            search.search(bytes, self.probed_to, positions, hits, HITS_HELD_PER_PASS);
-        (
-            work,
-            self.probed_to
-                .saturating_add(u64::try_from(searched).unwrap_or(u64::MAX)),
-        )
+        let positions = usize::try_from(pass_end.saturating_sub(self.probed_to))
+            .unwrap_or(0)
+            .min(search.positions_within_one_pass());
+        let work = search.search(bytes, self.probed_to, positions, hits);
+        let searched_to = self
+            .probed_to
+            .saturating_add(u64::try_from(positions).unwrap_or(u64::MAX));
+        (work, searched_to)
     }
 
     fn unprobed_bytes(&self, pass_end: u64) -> Option<&[u8]> {
@@ -3242,7 +3280,6 @@ fn selected_groups<'m>(
         }
         GroupSelection::ForKind(_) => None,
     };
-    let mut declared: Option<MatchingCounts> = None;
     let mut wanted: Vec<SignatureGroup> = Vec::new();
     let layout = match selection {
         GroupSelection::TypeRecognitionOnly(_)
@@ -3259,8 +3296,12 @@ fn selected_groups<'m>(
                 .map_err(PatternScanError::Kinds)?
                 .flatten()
                 .ok_or(PatternScanError::KindNotDescribed(kind))?;
+            if !image.holds_within_its_matching_counts(kind)? {
+                return Err(PatternScanError::Kinds(
+                    KindsMalformed::MatchingCountsUnderstated,
+                ));
+            }
             wanted.extend(description.groups());
-            declared = Some(description.matching_counts);
             if let Some(group) = types_found_in.filter(|group| !wanted.contains(group)) {
                 wanted.push(group);
             }
@@ -3279,17 +3320,6 @@ fn selected_groups<'m>(
                 view,
                 image.logical_group(group)?,
                 image.plug_in_subsignatures(group)?,
-            ));
-        }
-    }
-    if let Some(declared) = declared {
-        let held = groups
-            .iter()
-            .map(|(_, view, logical, _)| MatchingCounts::of_a_group(Some(view), logical.as_ref()))
-            .fold(MatchingCounts::default(), MatchingCounts::and);
-        if !held.within(declared) {
-            return Err(PatternScanError::Kinds(
-                KindsMalformed::MatchingCountsUnderstated,
             ));
         }
     }

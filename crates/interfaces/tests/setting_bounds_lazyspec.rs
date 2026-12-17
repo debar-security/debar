@@ -8944,7 +8944,7 @@ fn with_every_kind_declaring(compiled: &[u8], forged: MatchingCounts) -> Vec<u8>
         .describe(ObjectKind::BinaryData)
         .unwrap()
         .unwrap()
-        .matching_counts;
+        .matching_counts();
     let section = image
         .sections()
         .iter()
@@ -9002,7 +9002,7 @@ fn memory_matching_state_is_never_passed_by_an_image_understating_what_its_kinds
             .describe(ObjectKind::BinaryData)
             .unwrap()
             .unwrap()
-            .matching_counts
+            .matching_counts()
     };
     let truly_needed = largest_matching_state_bytes(&Image::open(&compiled).unwrap()).unwrap();
     let mut understated_counts = 0;

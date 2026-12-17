@@ -46,7 +46,7 @@ pub fn largest_matching_state_bytes(image: &Image<'_>) -> Result<u64, MatchingSt
         else {
             continue;
         };
-        largest = largest.max(matching_state_of(description.matching_counts));
+        largest = largest.max(matching_state_of(description.matching_counts()));
     }
     Ok(largest)
 }

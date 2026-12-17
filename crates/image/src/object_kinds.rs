@@ -441,7 +441,7 @@ pub struct KindView<'m> {
     pub matched_again_as: Option<ObjectKind>,
     pub offset_action: Option<OffsetAction>,
     pub executable: bool,
-    pub matching_counts: MatchingCounts,
+    matching_counts: &'m [U64; COUNTED_FIELDS],
     groups: &'m [U32],
     retypes: &'m [U16],
     offset_hosts: HostsView<'m>,
@@ -455,6 +455,11 @@ enum HostsView<'m> {
 }
 
 impl KindView<'_> {
+    #[must_use]
+    pub fn matching_counts(&self) -> MatchingCounts {
+        MatchingCounts::from_fields(self.matching_counts.iter().map(|field| field.get()))
+    }
+
     pub fn groups(&self) -> impl Iterator<Item = SignatureGroup> + '_ {
         self.groups.iter().map(|group| SignatureGroup(group.get()))
     }
@@ -630,9 +635,7 @@ impl<'m> ObjectKinds<'m> {
             matched_again_as: kind_or_none(entry.matched_again_as.get())?,
             offset_action,
             executable: flag(EXECUTABLE),
-            matching_counts: MatchingCounts::from_fields(
-                entry.matching_counts.iter().map(|field| field.get()),
-            ),
+            matching_counts: &entry.matching_counts,
             groups,
             retypes,
             offset_hosts,

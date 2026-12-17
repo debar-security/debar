@@ -4,7 +4,7 @@ use debar_image::{
     SHORT_ANCHOR_LENGTH, ascii_lowercase,
 };
 
-use crate::pattern_scan::PatternScanError;
+use crate::pattern_scan::{PatternScanError, TABLE_HITS_HELD_PER_PASS};
 
 pub const DEFAULT_SECOND_PASS_PROGRAMS: u64 = 8_192;
 const BUCKET_BITS_A_U32_INDEX_HOLDS: u32 = u32::BITS - 1;
@@ -155,6 +155,17 @@ impl Window {
     }
 }
 
+fn most_in_one_bucket(bucket_starts: &[u32]) -> usize {
+    bucket_starts
+        .windows(2)
+        .filter_map(|bucket| match bucket {
+            [first, end] => usize::try_from(end.saturating_sub(*first)).ok(),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0)
+}
+
 fn bucket_of(lowered_prefix: u16, bucket_bits: u32) -> u32 {
     u32::from(lowered_prefix)
         .wrapping_mul(BUCKET_HASH_MULTIPLIER)
@@ -196,6 +207,7 @@ pub(crate) struct SecondPassSearch {
     bucket_starts: Vec<u32>,
     anchors: Vec<SearchedAnchor>,
     everywhere: Vec<Entry>,
+    most_hits_at_one_position: usize,
 }
 
 impl SecondPassSearch {
@@ -288,13 +300,23 @@ impl SecondPassSearch {
             let first = placed.peek().map_or(anchors.len(), |(index, _)| *index);
             bucket_starts.push(u32::try_from(first).unwrap_or(u32::MAX));
         }
+        let most_hits_at_one_position =
+            most_in_one_bucket(&bucket_starts).saturating_add(everywhere.len());
         Ok(Some(Self {
             prefixes,
             bucket_bits,
             bucket_starts,
             anchors,
             everywhere,
+            most_hits_at_one_position,
         }))
+    }
+
+    pub(crate) fn positions_within_one_pass(&self) -> usize {
+        TABLE_HITS_HELD_PER_PASS
+            .checked_div(self.most_hits_at_one_position)
+            .unwrap_or(usize::MAX)
+            .max(1)
     }
 
     #[inline(never)]
@@ -304,14 +326,12 @@ impl SecondPassSearch {
         first_position: u64,
         positions: usize,
         hits: &mut Vec<(u64, usize, AnchoredProgram)>,
-        hits_held_at_most: usize,
-    ) -> (SearchWork, usize) {
+    ) -> SearchWork {
         let mut work = SearchWork::default();
-        let mut searched_positions = positions;
         if !self.anchors.is_empty() {
             let searched = positions.min(bytes.len().saturating_sub(SHORT_ANCHOR_LENGTH - 1));
             let mut offset = 0;
-            'blocks: while offset < searched {
+            while offset < searched {
                 let block_end = offset.saturating_add(POSITIONS_PER_BLOCK);
                 let block = bytes
                     .get(offset..)
@@ -319,27 +339,19 @@ impl SecondPassSearch {
                 if block_end > searched || block.is_none_or(|block| self.block_may_hold(block)) {
                     for at in offset..block_end.min(searched) {
                         self.search_at(bytes, at, first_position, hits, &mut work);
-                        if hits.len() >= hits_held_at_most {
-                            searched_positions = at.saturating_add(1);
-                            break 'blocks;
-                        }
                     }
                 }
                 offset = block_end;
             }
         }
         if !self.everywhere.is_empty() {
-            for offset in 0..searched_positions {
+            for offset in 0..positions {
                 let position =
                     first_position.saturating_add(u64::try_from(offset).unwrap_or(u64::MAX));
                 hits.extend(self.everywhere.iter().map(|entry| entry.hit_at(position)));
-                if hits.len() >= hits_held_at_most {
-                    searched_positions = offset.saturating_add(1);
-                    break;
-                }
             }
         }
-        (work, searched_positions)
+        work
     }
 
     fn block_may_hold(&self, block: &[u8; BLOCK_BYTES]) -> bool {

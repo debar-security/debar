@@ -276,7 +276,7 @@ Not settings: the kept bound, computed from the limits; the module constants `T`
 | an object held whole for matching | max(`memory.whole-object-bytes`, 128 KiB) |
 | candidates waiting far ahead | 320 × `memory.waiting-candidates` |
 | the second pass's index | its largest size at `memory.second-pass-programs` |
-| one matching pass's hits and the candidates they bring, a pass ending once it holds 65,536 hits | 352 × (65,536 + `memory.second-pass-programs`) |
+| one matching pass's hits and the candidates they bring, a pass ending after the position where its anchored hits or its armed parts' hits reach 32,768, and its second-pass search covering only as many positions as can each add the most hits one position finds within 32,768 | 352 × (65,536 + `memory.second-pass-programs`) |
 | what each level holds while the objects it extracts are scanned, for the object and each level down to `limits.depth` | (`limits.depth` + 1) × (96 × (`memory.type-finds` + `limits.files` + `limits.extra-files`) + the largest walk state + 4 KiB) |
 | a backtracking search's stack | 32 × `limits.regular-expression-stack` |
 | decoder history | `memory.decoder` |

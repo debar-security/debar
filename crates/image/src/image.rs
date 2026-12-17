@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::ops::Range;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use sha2::{Digest as _, Sha256};
 use zerocopy::FromBytes;
@@ -20,6 +21,7 @@ use crate::layout::{
     SECTION_ALIGNMENT, SectionKind,
 };
 use crate::logical_group::{LogicalGroup, LogicalGroupMalformed};
+use crate::matching_counts::MatchingCounts;
 use crate::model::UnwantedCategory;
 use crate::model::{DatabaseRecord, Placement, Provenance, SignatureGroup, SignatureName};
 use crate::names::{NameId, NamesMalformed, NamesView};
@@ -209,6 +211,7 @@ pub struct Image<'m> {
     programs: Option<ProgramIndex<'m>>,
     type_reaches: Vec<TypeReach>,
     type_magic: Option<TypeMagic<'m>>,
+    kinds_within_their_matching_counts: [AtomicBool; ObjectKind::ALL.len()],
 }
 
 struct SectionFound {
@@ -292,6 +295,7 @@ impl<'m> Image<'m> {
             programs: None,
             type_reaches: Vec::new(),
             type_magic: None,
+            kinds_within_their_matching_counts: std::array::from_fn(|_| AtomicBool::new(false)),
         };
         image.programs = image.indexed_programs()?;
         image.type_reaches = image.checked_type_recognition()?;
@@ -538,6 +542,53 @@ impl<'m> Image<'m> {
             .map(ObjectKinds::read)
             .transpose()
             .map_err(ImageError::ObjectKindsMalformed)
+    }
+
+    pub fn holds_within_its_matching_counts(&self, kind: ObjectKind) -> Result<bool, ImageError> {
+        let checked = usize::from(kind.code())
+            .checked_sub(1)
+            .and_then(|index| self.kinds_within_their_matching_counts.get(index));
+        if checked.is_some_and(|checked| checked.load(Ordering::Acquire)) {
+            return Ok(true);
+        }
+        let holds = self.groups_held_within_declared_counts(kind)?;
+        if holds && let Some(checked) = checked {
+            checked.store(true, Ordering::Release);
+        }
+        Ok(holds)
+    }
+
+    fn groups_held_within_declared_counts(&self, kind: ObjectKind) -> Result<bool, ImageError> {
+        let Some(kinds) = self.object_kinds()? else {
+            return Ok(true);
+        };
+        let Some(description) = kinds
+            .describe(kind)
+            .map_err(ImageError::ObjectKindsMalformed)?
+        else {
+            return Ok(true);
+        };
+        let typing = kinds.typing_rules();
+        let mut selectable: Vec<SignatureGroup> = description.groups().collect();
+        for group in [
+            typing.recognition_group,
+            typing.recognition_beyond_the_reference,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if !selectable.contains(&group) {
+                selectable.push(group);
+            }
+        }
+        let mut held = MatchingCounts::default();
+        for group in selectable {
+            held = held.and(MatchingCounts::of_a_group(
+                self.pattern_group(group)?.as_ref(),
+                self.logical_group(group)?.as_ref(),
+            ));
+        }
+        Ok(held.within(description.matching_counts()))
     }
 
     pub const fn type_magic(&self) -> Result<Option<TypeMagic<'m>>, ImageError> {

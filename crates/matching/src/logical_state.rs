@@ -397,7 +397,9 @@ impl<'m> LogicalState<'m> {
         }
         let reached_the_ceiling =
             self.count_up_to_the_ceiling(global, subsignature.ceiling, matches);
-        self.refuse_state_past_its_header()?;
+        if reaches_a_program || subsignature.ceiling > 1 {
+            self.refuse_state_past_its_header()?;
+        }
         let saturated = reached_the_ceiling && !reaches_a_program;
         let newly_armed = pass == MatchingPass::Main
             && set_bit(&mut self.armed, id.0, self.view.signature_count());
