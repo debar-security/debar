@@ -500,7 +500,15 @@ impl<'m> PlugInSubsignatures<'m> {
     }
 
     pub fn expression_triggers(&self) -> impl Iterator<Item = ExpressionTrigger> + 'm {
-        self.expressions.iter().map(|entry| ExpressionTrigger {
+        self.expression_triggers_from(0)
+    }
+
+    pub fn expression_triggers_from(
+        &self,
+        first: usize,
+    ) -> impl Iterator<Item = ExpressionTrigger> + 'm {
+        let from_first: &'m [ExpressionEntry] = self.expressions.get(first..).unwrap_or(&[]);
+        from_first.iter().map(|entry| ExpressionTrigger {
             signature: LogicalSignatureId(entry.signature.get()),
             runs_unarmed: entry.flags & (UNCONDITIONAL | TRIGGER_HOLDS_WITHOUT_MATCHES) != 0,
         })

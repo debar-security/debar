@@ -134,10 +134,9 @@ fn search_expressions<'m>(
         }
         WholeObject::Held(_) => Vec::new(),
     };
-    for (index, trigger) in plug_ins.expression_triggers().enumerate() {
-        if !armed_to_run(trigger, state) {
-            continue;
-        }
+    let mut next_index = 0;
+    while let Some((index, trigger)) = next_armed_trigger(plug_ins, state, next_index) {
+        next_index = index.saturating_add(1);
         if work.ran_out() {
             return Ok(());
         }
@@ -208,6 +207,19 @@ fn any_would_be_searched<'m>(
         }
     }
     Ok(RegularExpressions::default())
+}
+
+#[inline(never)]
+fn next_armed_trigger(
+    plug_ins: &PlugInSubsignatures<'_>,
+    state: &LogicalState<'_>,
+    first_index: usize,
+) -> Option<(usize, ExpressionTrigger)> {
+    plug_ins
+        .expression_triggers_from(first_index)
+        .zip(first_index..)
+        .find(|&(trigger, _)| armed_to_run(trigger, state))
+        .map(|(trigger, index)| (index, trigger))
 }
 
 fn armed_to_run(trigger: ExpressionTrigger, state: &LogicalState<'_>) -> bool {
