@@ -1,24 +1,38 @@
+use std::rc::Rc;
+
+use crate::held_bytes::{BoundedMemory, ChargedRoom};
+
 const WORD_BYTES: u64 = 8;
+
+#[derive(Clone)]
+pub struct VisitedCharge {
+    _held: Rc<ChargedRoom>,
+    highest: i64,
+}
 
 pub struct Visited {
     highest: i64,
     words: Vec<u64>,
+    _charged: VisitedCharge,
+}
+
+impl VisitedCharge {
+    pub fn within(memory: &BoundedMemory, highest: i64, held_beside: u64) -> Option<Self> {
+        let bytes = most_bytes_held(highest).saturating_add(held_beside);
+        memory.room_for(bytes).map(|held| Self {
+            _held: Rc::new(held),
+            highest,
+        })
+    }
 }
 
 impl Visited {
-    pub const fn new(highest: i64) -> Self {
+    pub fn new(charge: &VisitedCharge) -> Self {
         Self {
-            highest,
+            highest: charge.highest,
             words: Vec::new(),
+            _charged: charge.clone(),
         }
-    }
-
-    pub fn most_bytes_held(highest: i64) -> u64 {
-        u64::try_from(highest.saturating_add(1))
-            .unwrap_or(0)
-            .div_ceil(64)
-            .max(1)
-            .saturating_mul(WORD_BYTES)
     }
 
     #[cfg(test)]
@@ -44,4 +58,12 @@ impl Visited {
         *word |= bit;
         true
     }
+}
+
+fn most_bytes_held(highest: i64) -> u64 {
+    u64::try_from(highest.saturating_add(1))
+        .unwrap_or(0)
+        .div_ceil(64)
+        .max(1)
+        .saturating_mul(WORD_BYTES)
 }

@@ -2,12 +2,13 @@ use std::collections::VecDeque;
 
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::charged_list::{ChargedItems, ChargedList};
 use crate::context::ModuleContext;
 use crate::facts::Fact;
+use crate::held_bytes::BoundedMemory;
 use crate::limits::Limit;
 use crate::little_endian::{Fields, read_within};
 use crate::module::ContainerEntry;
-use crate::zip::charged_records::ChargedRecords;
 use crate::zip::headers::{
     CentralParse, LOCAL_HEADER_LENGTH, LOCAL_HEADER_MAGIC, LocalParse, Record, central_record_at,
     local_record_at,
@@ -26,14 +27,15 @@ const LARGEST_RECORD_END: u64 = 1 << 32;
 pub enum Indexed {
     Entry(ContainerEntry),
     Fact(Fact),
-    Records(ChargedRecords),
+    Records(ChargedItems<Record>),
 }
 
 pub struct Catalogue {
     phase: Phase,
     pending: VecDeque<Indexed>,
     counted: u64,
-    records: ChargedRecords,
+    records: ChargedList<Record>,
+    memory: BoundedMemory,
     listed: usize,
 }
 
@@ -58,12 +60,13 @@ enum Ordered {
 }
 
 impl Catalogue {
-    pub const fn new() -> Self {
+    pub fn new(memory: &BoundedMemory) -> Self {
         Self {
             phase: Phase::FindingTheEndRecord,
             pending: VecDeque::new(),
             counted: 0,
-            records: ChargedRecords::new(),
+            records: ChargedList::within(memory),
+            memory: memory.clone(),
             listed: 0,
         }
     }
@@ -92,10 +95,9 @@ impl Catalogue {
                 Phase::SearchingGaps(_) => self.search_gaps(object, context)?,
                 Phase::MergingFoundRecords => self.merge_found_records(),
                 Phase::Finished => {
-                    return Ok(Indexed::Records(std::mem::replace(
-                        &mut self.records,
-                        ChargedRecords::new(),
-                    )));
+                    let records =
+                        std::mem::replace(&mut self.records, ChargedList::within(&self.memory));
+                    return Ok(Indexed::Records(records.into_items()));
                 }
             }
         }
@@ -138,7 +140,7 @@ impl Catalogue {
                 record
             }
         };
-        if !self.records.pushed(record, context) {
+        if !self.records.pushed(record) {
             context.reached_silently(Limit::RegeneratedReadingMemory);
             self.phase = Phase::OrderingTheCentralRecords;
             return Ok(());
@@ -166,7 +168,7 @@ impl Catalogue {
 
     fn order_the_central_records(&mut self) {
         if self.records.len() > 1 {
-            self.records.sort_by_offset();
+            self.records.sort_by_key(|record| record.offset);
         }
         match ordering_of(self.records.as_slice()) {
             Ordered::Kept => {
@@ -237,7 +239,7 @@ impl Catalogue {
             }
             LocalParse::Accepted { entry, record } => {
                 self.pending.push_back(Indexed::Entry(entry));
-                if !self.records.pushed(record, context) {
+                if !self.records.pushed(record) {
                     context.reached_silently(Limit::RegeneratedReadingMemory);
                     self.phase = Phase::MergingFoundRecords;
                     return Ok(());
@@ -259,7 +261,7 @@ impl Catalogue {
 
     fn merge_found_records(&mut self) {
         if self.records.len() > self.listed {
-            self.records.sort_by_offset();
+            self.records.sort_by_key(|record| record.offset);
         }
         if matches!(
             ordering_of(self.records.as_slice()),

@@ -8,8 +8,8 @@ use cap::Cap;
 use debar_formats::{
     BoundedMemory, ByteStore, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA,
     DecoderHistoryHeld, FormatModule, Limit, MAIL_MESSAGES, ModuleContext, ModuleOutput,
-    OLE2_DOCUMENTS, Object, ProducedBytesHeld, Production, Reached, Room, StoreError, StoreFault,
-    ZIP_ARCHIVES,
+    OLE2_DOCUMENTS, Object, PartRole, ProducedBytesHeld, Production, Reached, Room, StoreError,
+    StoreFault, ZIP_ARCHIVES,
 };
 use debar_image::ObjectKind;
 use debar_matching::WorkMeter;
@@ -137,6 +137,7 @@ impl Settings {
 struct Walked {
     most_held_at_once: usize,
     outputs: usize,
+    views: usize,
     refusals: Vec<Reached>,
 }
 
@@ -161,6 +162,7 @@ fn walked(
     let mut parts = module.open(object, &mut opening)?;
     refusals.extend(opening.into_refusals());
     let mut outputs = 0usize;
+    let mut views = 0usize;
     loop {
         let mut context = settings.context(&held);
         let output = parts.next(&mut context)?;
@@ -168,6 +170,11 @@ fn walked(
         let Some(output) = output else {
             break;
         };
+        if let ModuleOutput::Part(part) = &output
+            && matches!(part.role, PartRole::View { .. })
+        {
+            views = views.saturating_add(1);
+        }
         if let ModuleOutput::Part(_) | ModuleOutput::Entry(_) = output {
             outputs = outputs.saturating_add(1);
         }
@@ -176,6 +183,7 @@ fn walked(
     Ok(Walked {
         most_held_at_once: ALLOCATOR.max_allocated().saturating_sub(before),
         outputs,
+        views,
         refusals,
     })
 }
@@ -405,6 +413,253 @@ fn a_zip_whose_central_records_fit_the_regenerated_reading_memory_lists_every_me
         walked.outputs >= members,
         "{} outputs for {members} members",
         walked.outputs
+    );
+    Ok(())
+}
+
+const VBA_CHUNK_BYTES: usize = 4096;
+const VBA_LITERALS_PER_FLAG_BYTE: usize = 8;
+const VBA_COMPRESSED_CHUNK: u16 = 0b1011 << 12;
+const VBA_MODULE_SOURCE: &[u8] = b"Attribute VB_Name = \"M\"\r\nSub AutoOpen()\r\nEnd Sub\r\n";
+const SECTOR_BYTES: usize = 512;
+const ENTRIES_PER_DIRECTORY_SECTOR: usize = 4;
+const STORAGE: u8 = 1;
+const STREAM: u8 = 2;
+const ROOT: u8 = 5;
+
+fn vba_compressed(source: &[u8]) -> Vec<u8> {
+    let mut container = vec![1u8];
+    for chunk in source.chunks(VBA_CHUNK_BYTES) {
+        let mut body = Vec::new();
+        for literals in chunk.chunks(VBA_LITERALS_PER_FLAG_BYTE) {
+            body.push(0);
+            body.extend_from_slice(literals);
+        }
+        let size_less_three = u16::try_from(body.len() - 1).unwrap_or(u16::MAX);
+        container.extend_from_slice(&(VBA_COMPRESSED_CHUNK | size_less_three).to_le_bytes());
+        container.extend_from_slice(&body);
+    }
+    container
+}
+
+fn vba_record(into: &mut Vec<u8>, id: u16, data: &[u8]) {
+    into.extend_from_slice(&id.to_le_bytes());
+    into.extend_from_slice(&u32::try_from(data.len()).unwrap_or(u32::MAX).to_le_bytes());
+    into.extend_from_slice(data);
+}
+
+fn dir_stream_of_modules(modules: &[String]) -> Vec<u8> {
+    let mut records = Vec::new();
+    vba_record(&mut records, 0x0001, &1u32.to_le_bytes());
+    vba_record(&mut records, 0x0002, &0x409u32.to_le_bytes());
+    vba_record(&mut records, 0x0014, &0x409u32.to_le_bytes());
+    vba_record(&mut records, 0x0003, &1252u16.to_le_bytes());
+    vba_record(&mut records, 0x0004, b"VBAProject");
+    vba_record(&mut records, 0x0005, b"");
+    vba_record(&mut records, 0x0040, b"");
+    vba_record(&mut records, 0x0006, b"");
+    vba_record(&mut records, 0x003d, b"");
+    vba_record(&mut records, 0x0007, &0u32.to_le_bytes());
+    vba_record(&mut records, 0x0008, &0u32.to_le_bytes());
+    vba_record(&mut records, 0x0009, &0x5c1a_3d2bu32.to_le_bytes());
+    records.extend_from_slice(&0x0012u16.to_le_bytes());
+    let count = u16::try_from(modules.len()).unwrap_or(u16::MAX);
+    vba_record(&mut records, 0x000f, &count.to_le_bytes());
+    vba_record(&mut records, 0x0013, &0xffffu16.to_le_bytes());
+    for module in modules {
+        let unicode: Vec<u8> = module.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        vba_record(&mut records, 0x0019, module.as_bytes());
+        vba_record(&mut records, 0x0047, &unicode);
+        vba_record(&mut records, 0x001a, module.as_bytes());
+        vba_record(&mut records, 0x0032, &unicode);
+        vba_record(&mut records, 0x001c, b"");
+        vba_record(&mut records, 0x0048, b"");
+        vba_record(&mut records, 0x0031, &0u32.to_le_bytes());
+        vba_record(&mut records, 0x001e, &0u32.to_le_bytes());
+        vba_record(&mut records, 0x002c, &0xffffu16.to_le_bytes());
+        vba_record(&mut records, 0x0021, b"");
+        vba_record(&mut records, 0x002b, b"");
+    }
+    vba_record(&mut records, 0x0010, b"");
+    records
+}
+
+struct Ole2Entry {
+    name: String,
+    kind: u8,
+    right: u32,
+    child: u32,
+    contents: Vec<u8>,
+}
+
+fn directory_entry_of(
+    entry: &Ole2Entry,
+    start: u32,
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let mut bytes = vec![0u8; 128];
+    let name: Vec<u8> = entry
+        .name
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    put(&mut bytes, 0, &name)?;
+    put(&mut bytes, 64, &u16::try_from(name.len())?.to_le_bytes())?;
+    put(&mut bytes, 66, &[entry.kind, 1])?;
+    put(&mut bytes, 68, &NO_ENTRY.to_le_bytes())?;
+    put(&mut bytes, 72, &entry.right.to_le_bytes())?;
+    put(&mut bytes, 76, &entry.child.to_le_bytes())?;
+    put(&mut bytes, 116, &start.to_le_bytes())?;
+    put(
+        &mut bytes,
+        120,
+        &u64::try_from(entry.contents.len())?.to_le_bytes(),
+    )?;
+    Ok(bytes)
+}
+
+fn vba_project_entries(modules: usize) -> Result<Vec<Ole2Entry>, Box<dyn std::error::Error>> {
+    let names: Vec<String> = (0..modules)
+        .map(|module| format!("Module{module}"))
+        .collect();
+    let mut entries = vec![
+        Ole2Entry {
+            name: "Root Entry".to_owned(),
+            kind: ROOT,
+            right: NO_ENTRY,
+            child: 1,
+            contents: Vec::new(),
+        },
+        Ole2Entry {
+            name: "VBA".to_owned(),
+            kind: STORAGE,
+            right: NO_ENTRY,
+            child: 2,
+            contents: Vec::new(),
+        },
+        Ole2Entry {
+            name: "_VBA_PROJECT".to_owned(),
+            kind: STREAM,
+            right: 3,
+            child: NO_ENTRY,
+            contents: vec![0xcc, 0x61, 0xff, 0xff, 0x00, 0x00, 0x00],
+        },
+        Ole2Entry {
+            name: "dir".to_owned(),
+            kind: STREAM,
+            right: 4,
+            child: NO_ENTRY,
+            contents: vba_compressed(&dir_stream_of_modules(&names)),
+        },
+    ];
+    for (number, name) in names.iter().enumerate() {
+        let next = u32::try_from(entries.len() + 1)?;
+        entries.push(Ole2Entry {
+            name: name.clone(),
+            kind: STREAM,
+            right: if number + 1 == modules {
+                NO_ENTRY
+            } else {
+                next
+            },
+            child: NO_ENTRY,
+            contents: vba_compressed(VBA_MODULE_SOURCE),
+        });
+    }
+    Ok(entries)
+}
+
+fn vba_document_of_many_modules_with_a_mini_sector_of_two_bytes(
+    modules: usize,
+    length: usize,
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let entries = vba_project_entries(modules)?;
+    let directory_sectors = entries.len().div_ceil(ENTRIES_PER_DIRECTORY_SECTOR);
+    let mut fat: Vec<u32> = vec![FAT_SECTOR];
+    for sector in 1..directory_sectors {
+        fat.push(u32::try_from(sector + 1)?);
+    }
+    fat.push(END_OF_CHAIN);
+    let mut stream_sectors = Vec::new();
+    let mut starts = Vec::new();
+    for entry in &entries {
+        if entry.kind != STREAM {
+            starts.push(END_OF_CHAIN);
+            continue;
+        }
+        starts.push(u32::try_from(fat.len())?);
+        let sectors = entry.contents.len().div_ceil(SECTOR_BYTES);
+        for _ in 1..sectors {
+            fat.push(u32::try_from(fat.len() + 1)?);
+        }
+        fat.push(END_OF_CHAIN);
+        let mut padded = entry.contents.clone();
+        padded.resize(sectors * SECTOR_BYTES, 0);
+        stream_sectors.extend_from_slice(&padded);
+    }
+    if fat.len() > SECTOR_BYTES / 4 {
+        return Err("the document fits one FAT sector".into());
+    }
+    fat.resize(SECTOR_BYTES / 4, FREE_SECTOR);
+    let mut document = Vec::with_capacity(length);
+    document.resize(SECTOR_BYTES, 0);
+    put(&mut document, 0, &OLE2_SIGNATURE)?;
+    put(&mut document, 24, &0x003e_u16.to_le_bytes())?;
+    put(&mut document, 26, &3_u16.to_le_bytes())?;
+    put(&mut document, 28, &0xfffe_u16.to_le_bytes())?;
+    put(&mut document, 30, &9_u16.to_le_bytes())?;
+    put(&mut document, 32, &1_u16.to_le_bytes())?;
+    put(&mut document, 44, &1u32.to_le_bytes())?;
+    put(&mut document, 48, &1u32.to_le_bytes())?;
+    put(&mut document, 56, &0u32.to_le_bytes())?;
+    put(&mut document, 60, &END_OF_CHAIN.to_le_bytes())?;
+    put(&mut document, 68, &END_OF_CHAIN.to_le_bytes())?;
+    for slot in 0..109usize {
+        let sector = if slot == 0 { 0 } else { FREE_SECTOR };
+        put(&mut document, 76 + slot * 4, &sector.to_le_bytes())?;
+    }
+    document.extend(fat.iter().flat_map(|entry| entry.to_le_bytes()));
+    for (entry, start) in entries.iter().zip(&starts) {
+        document.extend_from_slice(&directory_entry_of(entry, *start)?);
+    }
+    for _ in entries.len()..directory_sectors * ENTRIES_PER_DIRECTORY_SECTOR {
+        let mut unused = vec![0u8; 128];
+        for at in [68, 72, 76] {
+            put(&mut unused, at, &NO_ENTRY.to_le_bytes())?;
+        }
+        document.extend_from_slice(&unused);
+    }
+    document.extend_from_slice(&stream_sectors);
+    document.resize(length, 0);
+    Ok(document)
+}
+
+#[test]
+fn a_vba_project_of_many_modules_holds_their_streams_within_the_regenerated_reading_memory()
+-> Outcome {
+    let modules = 30;
+    let length = 2 * MEBIBYTE;
+    let reading_memory = MEBIBYTE;
+    let file = vba_document_of_many_modules_with_a_mini_sector_of_two_bytes(modules, length)?;
+    let settings = Settings {
+        regenerated_reading: BoundedMemory::bounded_by(Some(u64::try_from(reading_memory)?)),
+        ..Settings::unbounded(ObjectKind::Ole2)
+    };
+
+    let walked = walked(&OLE2_DOCUMENTS, file, &settings)?;
+
+    assert!(
+        walked.named(Limit::RegeneratedReadingMemory),
+        "{:?}, {} outputs, {} views, {} bytes held at once",
+        walked.refusals,
+        walked.outputs,
+        walked.views,
+        walked.most_held_at_once
+    );
+    assert!(
+        walked.most_held_at_once <= reading_memory + WORKING_STATE_BYTES,
+        "{} bytes held at once reading a project of {modules} modules",
+        walked.most_held_at_once
     );
     Ok(())
 }

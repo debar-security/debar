@@ -3,13 +3,13 @@ use std::collections::VecDeque;
 
 use debar_platform::input::ObjectBytes;
 
+use crate::charged_list::ChargedItems;
 use crate::context::ModuleContext;
 use crate::facts::{EncryptedContent, Fact, Unsupported};
 use crate::limits::{Extent, Limit};
 use crate::module::{ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource};
 use crate::object::Object;
 use crate::zip::catalogue::{Catalogue, Indexed};
-use crate::zip::charged_records::ExtractedRecords;
 use crate::zip::decoded::{Decoded, Method, decode};
 use crate::zip::headers::{LocalParse, Record, local_record_at};
 use crate::zip::imploded::ImplodedShape;
@@ -37,7 +37,7 @@ enum Phase {
 }
 
 struct Extraction {
-    records: ExtractedRecords,
+    records: ChargedItems<Record>,
     previous: Option<Record>,
     unzipped: u64,
 }
@@ -47,7 +47,7 @@ impl<'o> Members<'o> {
         let phase = if context.found_inside_another() {
             Phase::TheOneRecordAtTheStart
         } else {
-            Phase::Indexing(Catalogue::new())
+            Phase::Indexing(Catalogue::new(context.regenerated_reading()))
         };
         Self {
             object,
@@ -72,7 +72,7 @@ impl<'o> PartSource<'o> for Members<'o> {
                     Indexed::Fact(fact) => return Ok(Some(ModuleOutput::Fact(fact))),
                     Indexed::Records(records) => {
                         self.phase = Phase::Extracting(Extraction {
-                            records: records.extracted(),
+                            records,
                             previous: None,
                             unzipped: 0,
                         });

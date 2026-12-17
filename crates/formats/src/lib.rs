@@ -11,6 +11,7 @@ mod byte_stream;
 mod bzip2;
 mod bzip2_stream;
 mod cabinet;
+mod charged_list;
 mod compressed_bits;
 mod context;
 mod cpio;

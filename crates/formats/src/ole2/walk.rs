@@ -1,6 +1,6 @@
 use debar_platform::input::InputError;
 
-use crate::object::ReadingCharged;
+use crate::charged_list::ChargedList;
 use crate::ole2::directory::{DirectoryEntry, EntryIndex, EntryType, entry_at};
 use crate::ole2::sectors::Sectors;
 use crate::ole2::visited::Visited;
@@ -37,12 +37,12 @@ pub enum Visit {
 pub enum WalkEnd {
     Loop { at: EntryIndex },
     TooDeep,
+    ReadingRefused,
 }
 
 pub struct Walk {
-    frames: Vec<Frame>,
+    frames: ChargedList<Frame>,
     visited: Visited,
-    _visited_charged: ReadingCharged,
     folders: usize,
     finished: bool,
 }
@@ -50,23 +50,25 @@ pub struct Walk {
 struct Frame {
     level: u32,
     folder: FolderId,
-    pending: Vec<EntryIndex>,
+    pending: ChargedList<EntryIndex>,
     checked: bool,
 }
 
 impl Walk {
-    pub fn most_visited_bytes(sectors: &Sectors<'_>) -> u64 {
-        Visited::most_bytes_held(sectors.geometry().highest_unit_number)
-    }
-
-    pub fn new(sectors: &Sectors<'_>, visited_charged: ReadingCharged) -> Self {
-        Self {
-            frames: vec![Frame::starting_at(FIRST_ENTRY, 0, TOP_FOLDER)],
-            visited: Visited::new(sectors.geometry().highest_unit_number),
-            _visited_charged: visited_charged,
+    pub fn new(sectors: &Sectors<'_>) -> Option<Self> {
+        let charge = sectors.visited_charge(0)?;
+        let mut frames = ChargedList::within(sectors.memory());
+        let first = Frame::starting_at(FIRST_ENTRY, 0, TOP_FOLDER, sectors)?;
+        if !frames.pushed(first) {
+            sectors.note_reading_refused();
+            return None;
+        }
+        Some(Self {
+            frames,
+            visited: Visited::new(&charge),
             folders: 1,
             finished: false,
-        }
+        })
     }
 
     pub fn next(
@@ -127,11 +129,18 @@ impl Walk {
                 return Visit::Dropped { entry };
             }
         };
-        frame.pending.extend(entry.left);
-        frame.pending.extend(entry.right);
-        if let Some(child) = entry.child {
-            self.frames
-                .push(Frame::starting_at(child, child_level, child_folder));
+        let siblings_kept = [entry.left, entry.right]
+            .into_iter()
+            .flatten()
+            .all(|sibling| frame.pending.pushed(sibling));
+        let child_kept = entry.child.is_none_or(|child| {
+            Frame::starting_at(child, child_level, child_folder, sectors)
+                .is_some_and(|frame| self.frames.pushed(frame))
+        });
+        if !(siblings_kept && child_kept) {
+            sectors.note_reading_refused();
+            self.finished = true;
+            return Visit::Ended(WalkEnd::ReadingRefused);
         }
         match entry.entry_type {
             EntryType::Stream => Visit::Stream { entry, folder },
@@ -153,12 +162,22 @@ impl Walk {
 }
 
 impl Frame {
-    fn starting_at(index: EntryIndex, level: u32, folder: FolderId) -> Self {
-        Self {
+    fn starting_at(
+        index: EntryIndex,
+        level: u32,
+        folder: FolderId,
+        sectors: &Sectors<'_>,
+    ) -> Option<Self> {
+        let mut pending = ChargedList::within(sectors.memory());
+        if !pending.pushed(index) {
+            sectors.note_reading_refused();
+            return None;
+        }
+        Some(Self {
             level,
             folder,
-            pending: vec![index],
+            pending,
             checked: false,
-        }
+        })
     }
 }

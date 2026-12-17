@@ -1,9 +1,12 @@
 use std::collections::BTreeMap;
 
+use crate::held_bytes::{BoundedMemory, GrowingRoom};
+
 use crate::ole2::stream_bytes::StreamChain;
 use crate::ole2::walk::{FolderId, TOP_FOLDER};
 
 const PROJECT_DIRECTORY_STREAM: &str = "dir";
+const MAP_ENTRY_BYTES: u64 = 64;
 
 #[derive(Debug, Clone)]
 struct StoredStream {
@@ -20,6 +23,7 @@ enum Item {
 pub struct Folders {
     items: Vec<Vec<Item>>,
     ordinals: BTreeMap<Option<String>, u32>,
+    room: GrowingRoom,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,14 +39,32 @@ pub struct FolderSteps {
 }
 
 impl Folders {
-    pub fn new() -> Self {
+    pub fn within(memory: &BoundedMemory) -> Self {
         Self {
             items: vec![Vec::new()],
             ordinals: BTreeMap::new(),
+            room: memory.growing_room(),
         }
     }
 
-    pub fn add_stream(&mut self, folder: FolderId, chain: StreamChain, name: Option<String>) {
+    #[must_use]
+    pub fn stream_added(
+        &mut self,
+        folder: FolderId,
+        chain: StreamChain,
+        name: Option<String>,
+    ) -> bool {
+        let name_bytes = name.as_ref().map_or(0, String::capacity);
+        let bytes = bytes_of::<Item>(2)
+            .saturating_add(MAP_ENTRY_BYTES)
+            .saturating_add(
+                u64::try_from(name_bytes)
+                    .unwrap_or(u64::MAX)
+                    .saturating_mul(2),
+            );
+        if !self.room.grown_by(bytes) {
+            return false;
+        }
         let ordinal = self.ordinals.entry(name.clone()).or_insert(0);
         *ordinal = ordinal.saturating_add(1);
         let stored = StoredStream {
@@ -53,15 +75,24 @@ impl Folders {
         if let Some(items) = self.items.get_mut(folder.0) {
             items.push(Item::Stream(stored));
         }
+        true
     }
 
-    pub fn add_folder(&mut self, folder: FolderId, inner: FolderId) {
+    #[must_use]
+    pub fn folder_added(&mut self, folder: FolderId, inner: FolderId) -> bool {
+        let new_folders = inner.0.saturating_add(1).saturating_sub(self.items.len());
+        let bytes = bytes_of::<Vec<Item>>(new_folders.saturating_mul(2))
+            .saturating_add(bytes_of::<Item>(2));
+        if !self.room.grown_by(bytes) {
+            return false;
+        }
         while self.items.len() <= inner.0 {
             self.items.push(Vec::new());
         }
         if let Some(items) = self.items.get_mut(folder.0) {
             items.push(Item::Folder(inner));
         }
+        true
     }
 
     pub fn scan_order(self, steps: FolderSteps) -> FolderScan {
@@ -181,4 +212,10 @@ impl Iterator for FolderScan {
         }
         None
     }
+}
+
+fn bytes_of<T>(count: usize) -> u64 {
+    u64::try_from(count)
+        .unwrap_or(u64::MAX)
+        .saturating_mul(u64::try_from(size_of::<T>()).unwrap_or(u64::MAX))
 }

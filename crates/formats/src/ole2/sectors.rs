@@ -9,6 +9,7 @@ use crate::held_bytes::{BoundedMemory, GrowingRoom};
 use crate::little_endian::Fields;
 use crate::object::Object;
 use crate::ole2::header::{Geometry, HEADER_FAT_SECTORS};
+use crate::ole2::visited::VisitedCharge;
 
 const TABLE_SECTOR_BYTES: u64 = 512;
 const ENTRIES_PER_TABLE_SECTOR: i32 = 128;
@@ -61,6 +62,8 @@ pub struct Sectors<'o> {
     difat: RefCell<Vec<Option<Sector>>>,
     mini_stream_start: Cell<Option<Sector>>,
     remembered: RefCell<GrowingRoom>,
+    memory: BoundedMemory,
+    reading_refused: Cell<bool>,
 }
 
 impl<'o> Sectors<'o> {
@@ -74,6 +77,8 @@ impl<'o> Sectors<'o> {
             difat: RefCell::new(Vec::new()),
             mini_stream_start: Cell::new(None),
             remembered: RefCell::new(memory.growing_room()),
+            memory: memory.clone(),
+            reading_refused: Cell::new(false),
         }
     }
 
@@ -83,6 +88,27 @@ impl<'o> Sectors<'o> {
 
     pub const fn document(&self) -> &Object<'o> {
         &self.document
+    }
+
+    pub fn visited_charge(&self, held_beside: u64) -> Option<VisitedCharge> {
+        let charge =
+            VisitedCharge::within(&self.memory, self.geometry.highest_unit_number, held_beside);
+        if charge.is_none() {
+            self.reading_refused.set(true);
+        }
+        charge
+    }
+
+    pub fn take_reading_refused(&self) -> bool {
+        self.reading_refused.replace(false)
+    }
+
+    pub fn note_reading_refused(&self) {
+        self.reading_refused.set(true);
+    }
+
+    pub const fn memory(&self) -> &BoundedMemory {
+        &self.memory
     }
 
     pub fn set_mini_stream_start(&self, start: Sector) {

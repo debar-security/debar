@@ -1,5 +1,4 @@
 mod catalogue;
-mod charged_records;
 mod decoded;
 mod deflate64;
 mod headers;
