@@ -87,6 +87,7 @@ struct Settings {
     most_files: Option<u64>,
     room_to_produce: u64,
     regenerated_reading: BoundedMemory,
+    work: WorkMeter,
 }
 
 impl Settings {
@@ -96,6 +97,7 @@ impl Settings {
             most_files: None,
             room_to_produce: UNBOUNDED_ROOM,
             regenerated_reading: BoundedMemory::bounded_by(None),
+            work: WorkMeter::unlimited(),
         }
     }
 
@@ -125,7 +127,7 @@ impl Settings {
                 text_normalised_in_pieces_of: None,
             },
             None,
-            WorkMeter::unlimited(),
+            self.work.clone(),
             held,
             &DecoderHistoryHeld::default(),
             &self.regenerated_reading,
@@ -138,6 +140,7 @@ struct Walked {
     most_held_at_once: usize,
     outputs: usize,
     views: usize,
+    work_spent: u64,
     refusals: Vec<Reached>,
 }
 
@@ -155,7 +158,8 @@ fn walked(
     settings: &Settings,
 ) -> Result<Walked, Box<dyn std::error::Error>> {
     let held = ProducedBytesHeld::default();
-    let object = Object::held(file, WorkMeter::unlimited());
+    let object = Object::held(file, settings.work.clone());
+    let work_before = settings.work.spent();
     let before = ALLOCATOR.allocated();
     let mut refusals = Vec::new();
     let mut opening = settings.context(&held);
@@ -184,6 +188,7 @@ fn walked(
         most_held_at_once: ALLOCATOR.max_allocated().saturating_sub(before),
         outputs,
         views,
+        work_spent: settings.work.spent().saturating_sub(work_before),
         refusals,
     })
 }
@@ -634,6 +639,14 @@ fn vba_document_of_many_modules_with_a_mini_sector_of_two_bytes(
     Ok(document)
 }
 
+fn walked_unbounded(file: Vec<u8>) -> Result<Walked, Box<dyn std::error::Error>> {
+    walked(
+        &OLE2_DOCUMENTS,
+        file,
+        &Settings::unbounded(ObjectKind::Ole2),
+    )
+}
+
 #[test]
 fn a_vba_project_of_many_modules_holds_their_streams_within_the_regenerated_reading_memory()
 -> Outcome {
@@ -646,20 +659,166 @@ fn a_vba_project_of_many_modules_holds_their_streams_within_the_regenerated_read
         ..Settings::unbounded(ObjectKind::Ole2)
     };
 
-    let walked = walked(&OLE2_DOCUMENTS, file, &settings)?;
+    let walked = walked(&OLE2_DOCUMENTS, file.clone(), &settings)?;
+    let unbounded = walked_unbounded(file)?;
 
-    assert!(
-        walked.named(Limit::RegeneratedReadingMemory),
-        "{:?}, {} outputs, {} views, {} bytes held at once",
-        walked.refusals,
-        walked.outputs,
-        walked.views,
-        walked.most_held_at_once
+    assert!(walked.refusals.is_empty(), "{:?}", walked.refusals);
+    assert!(walked.views > 0);
+    assert_eq!(
+        (walked.outputs, walked.views),
+        (unbounded.outputs, unbounded.views)
     );
     assert!(
         walked.most_held_at_once <= reading_memory + WORKING_STATE_BYTES,
         "{} bytes held at once reading a project of {modules} modules",
         walked.most_held_at_once
     );
+    Ok(())
+}
+
+const MINI_UNIT_BYTES: usize = 64;
+const MINI_UNITS_PER_SECTOR: usize = SECTOR_BYTES / MINI_UNIT_BYTES;
+const TABLE_ENTRIES_PER_SECTOR: usize = SECTOR_BYTES / 4;
+const MOST_UNITS_FOR_A_MINI_SECTOR_READ_UNREMEMBERED: u64 = 8;
+
+fn chained(
+    into: &mut Vec<u32>,
+    first: usize,
+    count: usize,
+) -> Result<(), Box<dyn std::error::Error>> {
+    for sector in first..first + count {
+        let next = if sector + 1 == first + count {
+            END_OF_CHAIN
+        } else {
+            u32::try_from(sector + 1)?
+        };
+        into.push(next);
+    }
+    Ok(())
+}
+
+fn ole2_of_one_stream_in_the_mini_stream(
+    mini_units: usize,
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let mini_fat_sectors = mini_units.div_ceil(TABLE_ENTRIES_PER_SECTOR);
+    let mini_stream_sectors = mini_units.div_ceil(MINI_UNITS_PER_SECTOR);
+    let other_sectors = 1 + mini_fat_sectors + mini_stream_sectors;
+    let fat_sectors = (other_sectors + 1).div_ceil(TABLE_ENTRIES_PER_SECTOR - 1);
+    if fat_sectors > 109 {
+        return Err("the FAT fits the header".into());
+    }
+    let directory = fat_sectors;
+    let first_mini_fat = directory + 1;
+    let first_mini_stream = first_mini_fat + mini_fat_sectors;
+    let mut fat = vec![FAT_SECTOR; fat_sectors];
+    fat.push(END_OF_CHAIN);
+    chained(&mut fat, first_mini_fat, mini_fat_sectors)?;
+    chained(&mut fat, first_mini_stream, mini_stream_sectors)?;
+    fat.resize(fat_sectors * TABLE_ENTRIES_PER_SECTOR, FREE_SECTOR);
+    let mut mini_fat = Vec::new();
+    chained(&mut mini_fat, 0, mini_units)?;
+    mini_fat.resize(mini_fat_sectors * TABLE_ENTRIES_PER_SECTOR, FREE_SECTOR);
+
+    let mut document = vec![0u8; SECTOR_BYTES];
+    put(&mut document, 0, &OLE2_SIGNATURE)?;
+    put(&mut document, 24, &0x003e_u16.to_le_bytes())?;
+    put(&mut document, 26, &3_u16.to_le_bytes())?;
+    put(&mut document, 28, &0xfffe_u16.to_le_bytes())?;
+    put(&mut document, 30, &9_u16.to_le_bytes())?;
+    put(&mut document, 32, &6_u16.to_le_bytes())?;
+    put(
+        &mut document,
+        44,
+        &u32::try_from(fat_sectors)?.to_le_bytes(),
+    )?;
+    put(&mut document, 48, &u32::try_from(directory)?.to_le_bytes())?;
+    put(&mut document, 56, &0x1000_0000_u32.to_le_bytes())?;
+    put(
+        &mut document,
+        60,
+        &u32::try_from(first_mini_fat)?.to_le_bytes(),
+    )?;
+    put(
+        &mut document,
+        64,
+        &u32::try_from(mini_fat_sectors)?.to_le_bytes(),
+    )?;
+    put(&mut document, 68, &END_OF_CHAIN.to_le_bytes())?;
+    for slot in 0..109usize {
+        let sector = if slot < fat_sectors {
+            u32::try_from(slot)?
+        } else {
+            FREE_SECTOR
+        };
+        put(&mut document, 76 + slot * 4, &sector.to_le_bytes())?;
+    }
+    document.extend(fat.iter().flat_map(|entry| entry.to_le_bytes()));
+    let root = Ole2Entry {
+        name: "Root Entry".to_owned(),
+        kind: ROOT,
+        right: NO_ENTRY,
+        child: 1,
+        contents: vec![0; mini_stream_sectors * SECTOR_BYTES],
+    };
+    let stream = Ole2Entry {
+        name: "Data".to_owned(),
+        kind: STREAM,
+        right: NO_ENTRY,
+        child: NO_ENTRY,
+        contents: vec![0; mini_units * MINI_UNIT_BYTES],
+    };
+    document.extend_from_slice(&directory_entry_of(
+        &root,
+        u32::try_from(first_mini_stream)?,
+    )?);
+    document.extend_from_slice(&directory_entry_of(&stream, 0)?);
+    for _ in 2..ENTRIES_PER_DIRECTORY_SECTOR {
+        let mut unused = vec![0u8; 128];
+        for at in [68, 72, 76] {
+            put(&mut unused, at, &NO_ENTRY.to_le_bytes())?;
+        }
+        document.extend_from_slice(&unused);
+    }
+    document.extend(mini_fat.iter().flat_map(|entry| entry.to_le_bytes()));
+    document.resize(document.len() + mini_stream_sectors * SECTOR_BYTES, 0x5a);
+    Ok(document)
+}
+
+#[test]
+fn an_ole2_stream_whose_chains_do_not_fit_the_regenerated_reading_memory_is_read_in_linear_work()
+-> Outcome {
+    for mini_units in [16 * KIBIBYTE, 64 * KIBIBYTE] {
+        work_reading_a_stream_of_unremembered_chains_is_linear(mini_units)?;
+    }
+    Ok(())
+}
+
+fn work_reading_a_stream_of_unremembered_chains_is_linear(mini_units: usize) -> Outcome {
+    let file = ole2_of_one_stream_in_the_mini_stream(mini_units)?;
+    let remembered = walked(
+        &OLE2_DOCUMENTS,
+        file.clone(),
+        &Settings::unbounded(ObjectKind::Ole2),
+    )?;
+
+    for reading_memory in [24 * KIBIBYTE, 40 * KIBIBYTE, 64 * KIBIBYTE] {
+        let settings = Settings {
+            regenerated_reading: BoundedMemory::bounded_by(Some(u64::try_from(reading_memory)?)),
+            ..Settings::unbounded(ObjectKind::Ole2)
+        };
+        let walked = walked(&OLE2_DOCUMENTS, file.clone(), &settings)?;
+
+        assert_eq!(walked.outputs, remembered.outputs, "{:?}", walked.refusals);
+        assert!(
+            walked.work_spent
+                <= MOST_UNITS_FOR_A_MINI_SECTOR_READ_UNREMEMBERED * u64::try_from(mini_units)?,
+            "{} units for {mini_units} mini sectors within {reading_memory} bytes",
+            walked.work_spent
+        );
+        eprintln!(
+            "{mini_units} mini sectors within {reading_memory} bytes: {} units",
+            walked.work_spent
+        );
+    }
     Ok(())
 }

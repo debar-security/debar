@@ -3,6 +3,7 @@ use std::rc::Rc;
 
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::held_bytes::ChargedRoom;
 use crate::object::Regenerable;
 use crate::ole2::sectors::{MiniSector, Sector, Sectors, Span};
 use crate::ole2::visited::{Visited, VisitedCharge};
@@ -21,7 +22,7 @@ pub struct ChainedStream<'o> {
     chain: StreamChain,
     length: u64,
     cursor: RefCell<Cursor>,
-    charge: VisitedCharge,
+    _held: ChargedRoom,
 }
 
 impl<'o> ChainedStream<'o> {
@@ -32,22 +33,26 @@ impl<'o> ChainedStream<'o> {
         let held_beside = u64::try_from(size_of::<Self>())
             .unwrap_or(u64::MAX)
             .saturating_add(COLLECTION_ENTRY_BYTES);
-        let Some(charge) = sectors.visited_charge(held_beside) else {
+        let Some(held) = sectors.room_for(held_beside) else {
             return Ok(None);
         };
-        let mut measuring = Cursor::at_the_start(&sectors, chain, &charge);
+        let Some(charge) = sectors.visited_charge(0) else {
+            return Ok(None);
+        };
+        let mut measuring = Cursor::measuring(&sectors, chain, &charge);
         let mut length = 0u64;
         while let Some(unit) = measuring.next_unit(&sectors)? {
             length = length.saturating_add(unit.taken);
         }
         drop(measuring);
-        let cursor = RefCell::new(Cursor::at_the_start(&sectors, chain, &charge));
+        drop(charge);
+        let cursor = RefCell::new(Cursor::reading(&sectors, chain, length));
         Ok(Some(Self {
             sectors,
             chain,
             length,
             cursor,
-            charge,
+            _held: held,
         }))
     }
 }
@@ -68,7 +73,7 @@ impl ObjectBytes for ChainedStream<'_> {
 
 impl Regenerable for ChainedStream<'_> {
     fn release_reading_state(&self) {
-        *self.cursor.borrow_mut() = Cursor::at_the_start(&self.sectors, self.chain, &self.charge);
+        *self.cursor.borrow_mut() = Cursor::reading(&self.sectors, self.chain, self.length);
     }
 
     fn most_reading_state_bytes(&self) -> u64 {
@@ -95,7 +100,7 @@ impl ChainedStream<'_> {
             .current_unit
             .is_none_or(|unit| offset < unit.stream_offset)
         {
-            *cursor = Cursor::at_the_start(&self.sectors, self.chain, &self.charge);
+            *cursor = Cursor::reading(&self.sectors, self.chain, self.length);
         }
         let mut filled = 0usize;
         while filled < into.len() {
@@ -163,18 +168,25 @@ struct Cursor {
     current: i32,
     left: u64,
     next_stream_offset: u64,
-    visited: Visited,
+    visited: Option<Visited>,
     current_unit: Option<Unit>,
 }
 
 impl Cursor {
-    fn at_the_start(sectors: &Sectors<'_>, chain: StreamChain, charge: &VisitedCharge) -> Self {
+    fn measuring(sectors: &Sectors<'_>, chain: StreamChain, charge: &VisitedCharge) -> Self {
+        Self {
+            visited: Some(Visited::new(charge)),
+            ..Self::reading(sectors, chain, u64::from(chain.declared_size))
+        }
+    }
+
+    fn reading(sectors: &Sectors<'_>, chain: StreamChain, length: u64) -> Self {
         Self {
             in_the_mini_stream: chain.declared_size < sectors.geometry().mini_stream_cutoff,
             current: chain.start,
-            left: u64::from(chain.declared_size),
+            left: length,
             next_stream_offset: 0,
-            visited: Visited::new(charge),
+            visited: None,
             current_unit: None,
         }
     }
@@ -183,7 +195,11 @@ impl Cursor {
         if self.current < 0 || self.left == 0 || sectors.is_beyond_the_highest_unit(self.current) {
             return Ok(self.ended());
         }
-        if !self.visited.first_visit(self.current) {
+        if self
+            .visited
+            .as_mut()
+            .is_some_and(|visited| !visited.first_visit(self.current))
+        {
             return Ok(self.ended());
         }
         let (span, unit_bytes, next) = if self.in_the_mini_stream {
@@ -229,6 +245,7 @@ mod tests {
     use crate::held_bytes::BoundedMemory;
     use crate::object::Object;
     use crate::ole2::header::{Geometry, HEADER_FAT_SECTORS};
+    use crate::ole2::sectors::ChainOf;
 
     const SECTOR_BYTES: usize = 512;
     const STREAM_SECTORS: usize = 8;
@@ -281,13 +298,10 @@ mod tests {
     }
 
     #[test]
-    fn a_released_stream_holds_no_traversal_bitmap_and_reads_the_same_bytes_again() {
+    fn a_measured_stream_holds_no_traversal_bitmap_and_reads_the_same_bytes_again() {
+        let memory = BoundedMemory::bounded_by(None);
         let document = Object::held(document(), WorkMeter::unlimited());
-        let sectors = Rc::new(Sectors::new(
-            document,
-            geometry(),
-            &BoundedMemory::bounded_by(None),
-        ));
+        let sectors = Rc::new(Sectors::new(document, geometry(), &memory));
         let chain = StreamChain {
             start: 1,
             declared_size: u32::try_from(STREAM_SECTORS * SECTOR_BYTES).unwrap(),
@@ -295,13 +309,12 @@ mod tests {
         let stream = ChainedStream::measured(sectors, chain).unwrap().unwrap();
 
         let first = whole(&stream);
-        let held_while_read = stream.cursor.borrow().visited.bytes_held();
+        let charged_while_read = memory.held();
         stream.release_reading_state();
-        let held_once_released = stream.cursor.borrow().visited.bytes_held();
         let again = whole(&stream);
 
-        assert!(held_while_read >= DOCUMENT_BYTES / 64 / 8);
-        assert_eq!(held_once_released, 0);
+        assert!(stream.cursor.borrow().visited.is_none());
+        assert!(charged_while_read < u64::try_from(DOCUMENT_BYTES / 64 / 8).unwrap());
         assert_eq!(first.len(), STREAM_SECTORS * SECTOR_BYTES);
         assert_eq!(first[..SECTOR_BYTES], [1u8; SECTOR_BYTES]);
         assert_eq!(again, first);
@@ -321,10 +334,11 @@ mod tests {
         let memory = BoundedMemory::bounded_by(None);
         let document = Object::held(document(), WorkMeter::unlimited());
         let sectors = Sectors::new(document, geometry(), &memory);
-        let charge = sectors.visited_charge(
+        let held = sectors.room_for(
             u64::try_from(size_of::<ChainedStream<'_>>()).unwrap() + COLLECTION_ENTRY_BYTES,
         );
-        assert!(charge.is_some());
+        let charge = sectors.visited_charge(0);
+        assert!(held.is_some() && charge.is_some());
         memory.held()
     }
 
@@ -339,11 +353,13 @@ mod tests {
 
     fn chain_remembering_within(memory: &BoundedMemory) -> Vec<Sector> {
         let document = Object::held(document(), WorkMeter::unlimited());
-        let sectors = Sectors::new(document, geometry(), memory);
+        let mut geometry = geometry();
+        geometry.first_directory_sector = Sector(1);
+        let sectors = Sectors::new(document, geometry, memory);
         (0..u64::try_from(STREAM_SECTORS + 3).unwrap())
             .rev()
             .chain(0..u64::try_from(STREAM_SECTORS + 3).unwrap())
-            .map(|steps| sectors.chain_from(Sector(1), steps).unwrap())
+            .map(|steps| sectors.chain_from(ChainOf::Directory, steps).unwrap())
             .collect()
     }
 

@@ -35,11 +35,6 @@ impl Visited {
         }
     }
 
-    #[cfg(test)]
-    pub fn bytes_held(&self) -> usize {
-        self.words.capacity().saturating_mul(8)
-    }
-
     pub fn first_visit(&mut self, unit: i32) -> bool {
         let Ok(number) = usize::try_from(unit) else {
             return false;
