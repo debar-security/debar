@@ -1452,3 +1452,32 @@ fn a_match_spanning_the_object_is_charged_for_its_search_forward_and_back_held_o
         );
     }
 }
+
+#[test]
+fn a_search_is_charged_alike_held_or_paged() {
+    let mut bytes = b"MARK".to_vec();
+    bytes.resize(6 * 1024 * 1024, b'.');
+    for at in [1, 2, 3, 4, 5] {
+        let place = at * 1024 * 1024 - 100;
+        bytes[place..place + 8].copy_from_slice(b"PQRSTUVW");
+    }
+    let every_match = RegularExpressionSubsignature {
+        matches: ExpressionMatches::EveryOneNotOverlapping,
+        ..regular("PQRSTUVW")
+    };
+    let image = image_of(
+        &[with_expression(
+            counted(1, CountComparison::Exactly(5)),
+            every_match,
+        )],
+        None,
+    );
+    let (held_found, held) = matched_whole_and_charged(&image, bytes.clone(), None);
+    let (paged_found, paged) = matched_whole_and_charged(&image, bytes, Some(0));
+    assert_eq!(held_found, ["Test.Regular"]);
+    assert_eq!(paged_found, held_found);
+    assert!(
+        held.abs_diff(paged) * 20 <= paged,
+        "{held} units charged held, {paged} paged"
+    );
+}

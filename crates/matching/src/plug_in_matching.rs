@@ -622,7 +622,7 @@ fn held_match_from_its_end(
         .map_err(|_| ExpressionFailure::Malformed)?
         .ok_or(ExpressionFailure::Malformed)?;
     searched
-        .searched(end.offset().saturating_sub(from))
+        .searched(end.offset().saturating_sub(start.offset()))
         .map_err(ExpressionFailure::Input)?;
     if start.pattern() != end.pattern() || start.offset() > end.offset() {
         return Err(ExpressionFailure::Malformed);
@@ -757,7 +757,7 @@ fn held_starts<'m>(
                     let mut searched = SearchedWork::charging(work);
                     let forward_and_back = searched_to
                         .saturating_sub(from)
-                        .saturating_add(found.map_or(0, |(_, end)| end.saturating_sub(from)));
+                        .saturating_add(found.map_or(0, |(start, end)| end.saturating_sub(start)));
                     searched
                         .searched(forward_and_back)
                         .map_err(ExpressionFailure::Input)?;
