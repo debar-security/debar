@@ -90,7 +90,7 @@ impl<'o> WholeObject<'o> {
 
 fn read_in_steps(object: &dyn ObjectBytes, held: &mut [u8]) -> Result<(), InputError> {
     let step_length = usize::try_from(bytes_read_in_one_step()).unwrap_or(usize::MAX);
-    if held.is_empty() {
+    if held.len() <= step_length {
         return object.read_at(0, held);
     }
     let mut offset = 0u64;
