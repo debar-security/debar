@@ -274,6 +274,13 @@ mod tests {
         document
     }
 
+    fn document_whose_chain_cycles_between_two_sectors() -> Vec<u8> {
+        let mut document = document();
+        let at = SECTOR_BYTES + 2 * 4;
+        document[at..at + 4].copy_from_slice(&1u32.to_le_bytes());
+        document
+    }
+
     fn geometry() -> Box<Geometry> {
         let mut header_fat_sectors = [Sector(-1); HEADER_FAT_SECTORS];
         header_fat_sectors[0] = Sector(0);
@@ -394,5 +401,38 @@ mod tests {
                 "remembering within {most} bytes"
             );
         }
+    }
+
+    #[test]
+    fn every_step_along_a_chain_costs_work_even_when_its_cache_is_built_again_after_a_yield() {
+        const STEPS: u64 = 10_000;
+        const LOOKUPS: u64 = 20;
+        let work = WorkMeter::unlimited();
+        let document = Object::held(
+            document_whose_chain_cycles_between_two_sectors(),
+            work.clone(),
+        );
+        let mut geometry = geometry();
+        geometry.first_directory_sector = Sector(1);
+        let sectors = Sectors::new(
+            document,
+            geometry,
+            &BoundedMemory::bounded_by(Some(64 * 1024)),
+        );
+
+        for _ in 0..LOOKUPS {
+            assert!(sectors.required(|| None::<()>).is_none());
+            assert_eq!(
+                sectors.chain_from(ChainOf::Directory, STEPS).unwrap(),
+                Sector(1)
+            );
+        }
+
+        assert!(
+            work.spent() >= STEPS * LOOKUPS,
+            "{} units for {} steps",
+            work.spent(),
+            STEPS * LOOKUPS
+        );
     }
 }

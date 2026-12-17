@@ -60,9 +60,10 @@ impl Folders {
         let name_bytes = u64::try_from(name.as_ref().map_or(0, String::capacity))
             .unwrap_or(u64::MAX)
             .saturating_mul(2);
-        if !self
-            .names
-            .grown_by(MAP_ENTRY_BYTES.saturating_add(name_bytes))
+        if !(self.room_for_one_more_in(folder)
+            && self
+                .names
+                .grown_by(MAP_ENTRY_BYTES.saturating_add(name_bytes)))
         {
             return false;
         }
@@ -87,6 +88,14 @@ impl Folders {
     #[must_use]
     pub fn folder_added(&mut self, folder: FolderId, inner: FolderId) -> bool {
         self.grown_to(inner) && self.items_kept_in(folder, Item::Folder(inner))
+    }
+
+    fn room_for_one_more_in(&mut self, folder: FolderId) -> bool {
+        self.grown_to(folder)
+            && self
+                .items
+                .get_mut(folder.0)
+                .is_some_and(ChargedList::room_for_one_more)
     }
 
     fn items_kept_in(&mut self, folder: FolderId, item: Item) -> bool {
@@ -225,5 +234,39 @@ impl Iterator for FolderScan {
             }
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    const CHAIN: StreamChain = StreamChain {
+        start: 0,
+        declared_size: 0,
+    };
+
+    fn named() -> String {
+        "a stream named in full".to_owned()
+    }
+
+    #[test]
+    fn a_stream_kept_on_a_second_attempt_is_charged_once() {
+        let first_time = BoundedMemory::bounded_by(None);
+        let mut folders = Folders::within(&first_time);
+        assert!(folders.stream_added(TOP_FOLDER, CHAIN, Some(named())));
+        let whole_charge = first_time.held();
+        let name_charge = MAP_ENTRY_BYTES + 2 * u64::try_from(named().capacity()).unwrap();
+
+        let memory = BoundedMemory::bounded_by(Some(whole_charge));
+        let mut folders = Folders::within(&memory);
+        let held_elsewhere = memory.room_for(whole_charge - name_charge).unwrap();
+        assert!(!folders.stream_added(TOP_FOLDER, CHAIN, Some(named())));
+        drop(held_elsewhere);
+
+        assert!(folders.stream_added(TOP_FOLDER, CHAIN, Some(named())));
+        assert_eq!(memory.held(), whole_charge);
     }
 }

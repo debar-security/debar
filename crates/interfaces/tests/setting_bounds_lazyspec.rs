@@ -8801,6 +8801,7 @@ fn memory_regenerated_reading_holds_what_a_container_keeps_to_find_its_parts() {
     const REQUIREMENT: &str =
         "memory.regenerated-reading Holds What A Container Keeps To Find Its Parts";
     const MEMBERS: usize = 200;
+    const MAIL_PARTS: usize = 2000;
     let image = kept_bound_image();
     let image = Image::open(&image).unwrap();
     let mut members = vec![b"nothing to see here".to_vec(); MEMBERS - 1];
@@ -8834,6 +8835,29 @@ fn memory_regenerated_reading_holds_what_a_container_keeps_to_find_its_parts() {
         marked_first_cut.limits,
         marked_first_cut.reported
     );
+    let mut parts = vec![(TransferEncoding::Base64, generated_line(0).into_bytes())];
+    parts.extend(vec![
+        (
+            TransferEncoding::Base64,
+            b"nothing to see here".to_vec()
+        );
+        MAIL_PARTS - 2
+    ]);
+    parts.push((
+        TransferEncoding::Base64,
+        b"the last part MEMBER-END-MARK".to_vec(),
+    ));
+    let mail = multipart_mail("plan-of-parts", &parts);
+    let mail_cut = scanned_reading_within(&image, &mail, &list_too_large);
+    let first_part_detected = mail_cut.reported.iter().any(|reported| {
+        reported.name == IN_THE_START_OF_GENERATED_TEXT && reported.layer != LayerId(0)
+    });
+    assert!(
+        regenerated_reading_named(&mail_cut) && first_part_detected && !detected_inside(&mail_cut),
+        "{REQUIREMENT}: a multipart mail whose plan does not fit scans the parts that fit: {:?} {:?}",
+        mail_cut.limits,
+        mail_cut.reported
+    );
     let document_without_reading = scanned_reading_within(&image, &document, &no_reading);
     assert!(
         regenerated_reading_named(&document_without_reading)
@@ -8845,7 +8869,7 @@ fn memory_regenerated_reading_holds_what_a_container_keeps_to_find_its_parts() {
         ("the default", &[][..]),
         ("memory.produced-bytes at 0B", &nothing_produced[..]),
     ] {
-        for (container, file) in [("ZIP", &archive), ("OLE2", &document)] {
+        for (container, file) in [("ZIP", &archive), ("OLE2", &document), ("mail", &mail)] {
             let report = scanned_reading_within(&image, file, given);
             assert!(
                 !regenerated_reading_named(&report) && detected_inside(&report),

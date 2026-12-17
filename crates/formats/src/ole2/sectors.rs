@@ -22,7 +22,7 @@ const MAP_ENTRY_BYTES: u64 = 64;
 const SHARED_TABLE_BYTES: u64 = TABLE_SECTOR_BYTES + 16;
 const SECTOR_BYTES_KEPT: u64 = 4;
 const FIRST_CHAIN_CAPACITY: usize = 4;
-const UNITS_FOR_A_STEP_WALKED: u64 = 4;
+const UNITS_FOR_A_CHAIN_STEP: u64 = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Sector(pub i32);
@@ -311,7 +311,7 @@ impl<'o> Sectors<'o> {
             if !self.room_for_one_more(&mut chain.kept, SECTOR_BYTES_KEPT) {
                 break;
             }
-            chain.kept.push(next(self, last)?);
+            chain.kept.push(self.stepped_on(&next, last)?);
         }
         if let Some(kept) = chain.kept.get(wanted) {
             return Ok(*kept);
@@ -344,16 +344,25 @@ impl<'o> Sectors<'o> {
             Some(walked) if walked.step <= wanted && walked.step > last_kept.step => walked,
             Some(_) | None => last_kept,
         };
-        let work = self.document.work();
         while at.step < wanted && !at.sector.is_end() {
-            work.charge_within_the_budget(UNITS_FOR_A_STEP_WALKED)?;
             at = WalkedTo {
                 step: at.step.saturating_add(1),
-                sector: next(self, at.sector)?,
+                sector: self.stepped_on(&next, at.sector)?,
             };
         }
         chain.walked_to = Some(at);
         Ok(at.sector)
+    }
+
+    fn stepped_on(
+        &self,
+        next: &impl Fn(&Self, Sector) -> Result<Sector, InputError>,
+        sector: Sector,
+    ) -> Result<Sector, InputError> {
+        self.document
+            .work()
+            .charge_within_the_budget(UNITS_FOR_A_CHAIN_STEP)?;
+        next(self, sector)
     }
 
     fn room_for_one_more<T>(&self, remembered: &mut Vec<T>, bytes_each: u64) -> bool {
