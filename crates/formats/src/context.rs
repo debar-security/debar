@@ -595,6 +595,10 @@ impl<'s> ModuleContext<'s> {
         history.counted_within(&self.decoder_history_held, self.largest_decoder_history)
     }
 
+    pub(crate) const fn regenerated_reading(&self) -> &BoundedMemory {
+        &self.regenerated_reading
+    }
+
     pub fn regenerated_reading_charged(
         &mut self,
         most_reading_state_bytes: u64,

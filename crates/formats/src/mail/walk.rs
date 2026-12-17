@@ -5,10 +5,14 @@ use crate::mail::boundaries::{is_boundary_end, is_boundary_start};
 use crate::mail::header_text::{contains, starts_with_ignoring_case};
 use crate::mail::headers::{MediaType, PartHeaders, TransferEncoding};
 use crate::mail::lines::{Reading, without_line_ends};
-use crate::mail::message::{Markers, Message, Separator, is_folded_into, read_inner_message};
-use crate::mail::output::{Decoding, Output, TextSegment, YencStart};
+use crate::mail::message::{
+    MailboxSeparators, Markers, Message, is_folded_into, read_inner_message,
+};
+use crate::mail::output::{Decoding, Output, Planned, TextSegment, YencStart};
 use crate::mail::similarity::similarity;
-use crate::mail::stored::{Mark, Span, StoredLine, StoredLines, Storing, is_c_space};
+use crate::mail::stored::{
+    Mark, Span, StoredLine, StoredLines, Storing, UuencodedBlocks, is_c_space,
+};
 use crate::mail::typed_bounces::{LineTyping, typed_bounces};
 use crate::object::Object;
 
@@ -108,7 +112,7 @@ struct Section<'t> {
 
 pub struct Plan {
     pub at_once: Vec<Output>,
-    pub folder: Vec<Output>,
+    pub folder: Vec<Planned>,
     pub folder_scanned: bool,
     pub limit: Option<Limit>,
     pub limits_reached_silently: Vec<Limit>,
@@ -140,7 +144,7 @@ pub struct Walker<'r, 'o> {
     deepest_level: u32,
     files: u64,
     at_once: Vec<Output>,
-    folder: Vec<Output>,
+    folder: Vec<Planned>,
     limits_reached: Vec<Limit>,
 }
 
@@ -181,10 +185,13 @@ impl<'r, 'o> Walker<'r, 'o> {
         }
     }
 
-    pub fn walk(mut self, message: Message, uudecoded: Vec<u64>) -> Result<Plan, InputError> {
+    pub fn walk(
+        mut self,
+        message: Message,
+        uuencoded: Option<UuencodedBlocks>,
+    ) -> Result<Plan, InputError> {
         self.note_the_limits_of(&message);
-        self.folder
-            .extend(uudecoded.into_iter().map(|from| Output::Uudecoded { from }));
+        self.folder.extend(uuencoded.map(Planned::UuencodedBlocks));
         let has_body = self.has_lines(message.body)?;
         let status = if has_body {
             self.body(Part::new(message), None, 0)?
@@ -194,14 +201,16 @@ impl<'r, 'o> Walker<'r, 'o> {
         Ok(self.planned(status))
     }
 
-    pub fn walk_mailbox(mut self, separators: &[Separator]) -> Result<Plan, InputError> {
+    pub fn walk_mailbox(
+        mut self,
+        separators: &mut MailboxSeparators<'_>,
+    ) -> Result<Plan, InputError> {
         let end = self.object.length();
         let mut from = 0u64;
-        let mut status = Status::Done;
-        for index in 0..=separators.len() {
-            let to = separators
-                .get(index)
-                .map_or(end, |separator| separator.start);
+        let status;
+        loop {
+            let next_separator = separators.next_separator()?;
+            let to = next_separator.map_or(end, |separator| separator.start);
             let span = Span {
                 from: Mark {
                     position: from,
@@ -212,14 +221,10 @@ impl<'r, 'o> Walker<'r, 'o> {
             let mut lines = StoredLines::new(self.object, span, Reading::First);
             while lines.next_line()?.is_some() {}
             self.note_the_limits_of_the_lines(&lines);
-            self.folder.extend(
-                lines
-                    .take_uuencoded_blocks()
-                    .into_iter()
-                    .map(|from| Output::Uudecoded { from }),
-            );
+            self.folder
+                .extend(lines.take_uuencoded_blocks().map(Planned::UuencodedBlocks));
             let outcome = self.mailbox_message(span)?;
-            let Some(separator) = separators.get(index) else {
+            let Some(separator) = next_separator else {
                 status = outcome.unwrap_or(Status::Done);
                 break;
             };
@@ -343,12 +348,15 @@ impl<'r, 'o> Walker<'r, 'o> {
             markers.encoding_line.is_some()
         } else if let (Some(encoding_line), Some(body)) = (markers.encoding_line, main.message.body)
         {
-            self.folder.push(Output::Bounce {
-                lines: Span {
-                    from: encoding_line,
-                    to: body.to,
-                },
-            });
+            self.folder.push(
+                Output::Bounce {
+                    lines: Span {
+                        from: encoding_line,
+                        to: body.to,
+                    },
+                }
+                .into(),
+            );
             self.files = self.files.saturating_add(1);
             false
         } else {
@@ -474,7 +482,7 @@ impl<'r, 'o> Walker<'r, 'o> {
         }
         self.kept_parts(main, &mut section, subtype)?;
         if !text_given && let Some(segments) = section.own_text.take() {
-            self.folder.push(Output::TextPart { segments });
+            self.folder.push(Output::TextPart { segments }.into());
             self.files = self.files.saturating_add(1);
         }
         Ok(Some(section.status))
@@ -857,7 +865,7 @@ impl<'r, 'o> Walker<'r, 'o> {
             if at_once {
                 self.at_once.push(output);
             } else {
-                self.folder.push(output);
+                self.folder.push(output.into());
             }
         }
         Ok(exports.completed)

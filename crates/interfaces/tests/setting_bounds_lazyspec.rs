@@ -8743,3 +8743,102 @@ fn memory_decoder_bounds_the_input_a_retried_pdf_filter_holds_to_read_again() {
         );
     }
 }
+
+fn zip_file_of_deflated_members(members: &[Vec<u8>]) -> Vec<u8> {
+    const VERSION: u16 = 20;
+    const DEFLATED: u16 = 8;
+    let mut locals = Vec::new();
+    let mut centrals = Vec::new();
+    for (number, contents) in members.iter().enumerate() {
+        let name = format!("m{number}");
+        let mut crc = Crc::new();
+        crc.update(contents);
+        let mut encoder = DeflateEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(contents).unwrap();
+        let deflated = encoder.finish().unwrap();
+        let length = u32::try_from(contents.len()).unwrap();
+        let deflated_length = u32::try_from(deflated.len()).unwrap();
+        let header = |into: &mut Vec<u8>| {
+            into.extend_from_slice(&VERSION.to_le_bytes());
+            into.extend_from_slice(&0u16.to_le_bytes());
+            into.extend_from_slice(&DEFLATED.to_le_bytes());
+            into.extend_from_slice(&0u32.to_le_bytes());
+            into.extend_from_slice(&crc.sum().to_le_bytes());
+            into.extend_from_slice(&deflated_length.to_le_bytes());
+            into.extend_from_slice(&length.to_le_bytes());
+            into.extend_from_slice(&u16::try_from(name.len()).unwrap().to_le_bytes());
+            into.extend_from_slice(&0u16.to_le_bytes());
+        };
+        let local_at = u32::try_from(locals.len()).unwrap();
+        locals.extend_from_slice(b"PK\x03\x04");
+        header(&mut locals);
+        locals.extend_from_slice(name.as_bytes());
+        locals.extend_from_slice(&deflated);
+        centrals.extend_from_slice(b"PK\x01\x02");
+        centrals.extend_from_slice(&VERSION.to_le_bytes());
+        header(&mut centrals);
+        centrals.extend_from_slice(&[0; 10]);
+        centrals.extend_from_slice(&local_at.to_le_bytes());
+        centrals.extend_from_slice(name.as_bytes());
+    }
+    let count = u16::try_from(members.len()).unwrap();
+    let mut file = locals;
+    let central_directory_at = u32::try_from(file.len()).unwrap();
+    let central_directory_size = u32::try_from(centrals.len()).unwrap();
+    file.extend_from_slice(&centrals);
+    file.extend_from_slice(b"PK\x05\x06");
+    file.extend_from_slice(&[0; 4]);
+    file.extend_from_slice(&count.to_le_bytes());
+    file.extend_from_slice(&count.to_le_bytes());
+    file.extend_from_slice(&central_directory_size.to_le_bytes());
+    file.extend_from_slice(&central_directory_at.to_le_bytes());
+    file.extend_from_slice(&[0; 2]);
+    file
+}
+
+#[test]
+fn memory_regenerated_reading_holds_what_a_container_keeps_to_find_its_parts() {
+    const REQUIREMENT: &str =
+        "memory.regenerated-reading Holds What A Container Keeps To Find Its Parts";
+    const MEMBERS: usize = 200;
+    let image = kept_bound_image();
+    let image = Image::open(&image).unwrap();
+    let mut members = vec![b"nothing to see here".to_vec(); MEMBERS - 1];
+    members.push(b"the last member MEMBER-END-MARK".to_vec());
+    let archive = zip_file_of_deflated_members(&members);
+    let document = ole2_document_with_a_stream_ending(b"MEMBER-END-MARK");
+    let list_too_large = [("memory.regenerated-reading", "1KiB")];
+    let no_reading = [("memory.regenerated-reading", "0B")];
+    let nothing_produced = [("memory.produced-bytes", "0B")];
+
+    let archive_cut = scanned_reading_within(&image, &archive, &list_too_large);
+    assert!(
+        regenerated_reading_named(&archive_cut)
+            && archive_cut.verdict == Verdict::NotWhollyScanned
+            && !detected_inside(&archive_cut),
+        "{REQUIREMENT}: a ZIP whose list does not fit: {:?} {:?}",
+        archive_cut.limits,
+        archive_cut.reported
+    );
+    let document_without_reading = scanned_reading_within(&image, &document, &no_reading);
+    assert!(
+        regenerated_reading_named(&document_without_reading)
+            && !detected_inside(&document_without_reading),
+        "{REQUIREMENT}: an OLE2 document whose walk does not fit: {:?}",
+        document_without_reading.limits
+    );
+    for (setting, given) in [
+        ("the default", &[][..]),
+        ("memory.produced-bytes at 0B", &nothing_produced[..]),
+    ] {
+        for (container, file) in [("ZIP", &archive), ("OLE2", &document)] {
+            let report = scanned_reading_within(&image, file, given);
+            assert!(
+                !regenerated_reading_named(&report) && detected_inside(&report),
+                "{REQUIREMENT}: {setting}: every part of the {container} is scanned: {:?} {:?}",
+                report.limits,
+                report.reported
+            );
+        }
+    }
+}

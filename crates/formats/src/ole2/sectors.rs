@@ -1,9 +1,11 @@
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::rc::Rc;
 
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::held_bytes::{BoundedMemory, GrowingRoom};
 use crate::little_endian::Fields;
 use crate::object::Object;
 use crate::ole2::header::{Geometry, HEADER_FAT_SECTORS};
@@ -15,6 +17,11 @@ const NEXT_DIFAT_SECTOR_SLOT: i32 = 127;
 const PAST_THE_FAT: Sector = Sector(-10);
 const UNREADABLE: Sector = Sector(-1);
 const LARGEST_OFFSET: u64 = 0x7fff_ffff;
+const MAP_ENTRY_BYTES: u64 = 64;
+const SHARED_TABLE_BYTES: u64 = TABLE_SECTOR_BYTES + 16;
+const SECTOR_BYTES_KEPT: u64 = 4;
+const DIFAT_SLOT_BYTES: u64 = 8;
+const FIRST_CHAIN_CAPACITY: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Sector(pub i32);
@@ -53,10 +60,11 @@ pub struct Sectors<'o> {
     chains: RefCell<BTreeMap<Sector, Vec<Sector>>>,
     difat: RefCell<Vec<Option<Sector>>>,
     mini_stream_start: Cell<Option<Sector>>,
+    remembered: RefCell<GrowingRoom>,
 }
 
 impl<'o> Sectors<'o> {
-    pub fn new(document: Object<'o>, geometry: Box<Geometry>) -> Self {
+    pub fn new(document: Object<'o>, geometry: Box<Geometry>, memory: &BoundedMemory) -> Self {
         Self {
             document,
             geometry,
@@ -65,6 +73,7 @@ impl<'o> Sectors<'o> {
             chains: RefCell::new(BTreeMap::new()),
             difat: RefCell::new(Vec::new()),
             mini_stream_start: Cell::new(None),
+            remembered: RefCell::new(memory.growing_room()),
         }
     }
 
@@ -175,21 +184,62 @@ impl<'o> Sectors<'o> {
     }
 
     pub fn chain_from(&self, start: Sector, steps: u64) -> Result<Sector, InputError> {
-        let mut chains = self.chains.borrow_mut();
-        let chain = chains.entry(start).or_insert_with(|| vec![start]);
         let wanted = usize::try_from(steps).unwrap_or(usize::MAX);
+        let mut chains = self.chains.borrow_mut();
+        let chain = match chains.entry(start) {
+            Entry::Occupied(remembered) => remembered.into_mut(),
+            Entry::Vacant(unremembered) => {
+                if !self.remember(MAP_ENTRY_BYTES) {
+                    return self.walked_on(start, wanted);
+                }
+                unremembered.insert(vec![start])
+            }
+        };
         while chain.len() <= wanted {
             let Some(last) = chain.last().copied() else {
                 break;
             };
-            let next = if last.is_end() {
-                last
-            } else {
-                self.next_sector(last)?
-            };
+            if last.is_end() {
+                return Ok(last);
+            }
+            let next = self.next_sector(last)?;
+            if !self.room_for_one_more(chain, SECTOR_BYTES_KEPT) {
+                let steps_left = wanted.saturating_sub(chain.len());
+                return self.walked_on(next, steps_left);
+            }
             chain.push(next);
         }
         Ok(chain.get(wanted).copied().unwrap_or(UNREADABLE))
+    }
+
+    fn walked_on(&self, from: Sector, steps: usize) -> Result<Sector, InputError> {
+        let mut sector = from;
+        for _ in 0..steps {
+            if sector.is_end() {
+                break;
+            }
+            sector = self.next_sector(sector)?;
+        }
+        Ok(sector)
+    }
+
+    fn room_for_one_more<T>(&self, remembered: &mut Vec<T>, bytes_each: u64) -> bool {
+        if remembered.len() < remembered.capacity() {
+            return true;
+        }
+        let more = remembered.capacity().max(FIRST_CHAIN_CAPACITY);
+        let bytes = u64::try_from(more)
+            .unwrap_or(u64::MAX)
+            .saturating_mul(bytes_each);
+        if !self.remember(bytes) {
+            return false;
+        }
+        remembered.reserve_exact(more);
+        true
+    }
+
+    fn remember(&self, bytes: u64) -> bool {
+        self.remembered.borrow_mut().grown_by(bytes)
     }
 
     pub fn table(&self, sector: Sector) -> Result<Option<Rc<[u8]>>, InputError> {
@@ -200,7 +250,14 @@ impl<'o> Sectors<'o> {
             Some(span) => Some(Rc::from(self.read(span)?)),
             None => None,
         };
-        self.tables.borrow_mut().insert(sector, read.clone());
+        let bytes = if read.is_some() {
+            MAP_ENTRY_BYTES.saturating_add(SHARED_TABLE_BYTES)
+        } else {
+            MAP_ENTRY_BYTES
+        };
+        if self.remember(bytes) {
+            self.tables.borrow_mut().insert(sector, read.clone());
+        }
         Ok(read)
     }
 
@@ -213,7 +270,9 @@ impl<'o> Sectors<'o> {
             Some(sector) => self.table(sector)?,
             None => None,
         };
-        self.fat.borrow_mut().insert(table_index, table.clone());
+        if self.remember(MAP_ENTRY_BYTES) {
+            self.fat.borrow_mut().insert(table_index, table.clone());
+        }
         Ok(table)
     }
 
@@ -240,19 +299,46 @@ impl<'o> Sectors<'o> {
 impl Sectors<'_> {
     fn difat_sector(&self, position: usize) -> Result<Option<Sector>, InputError> {
         let mut difat = self.difat.borrow_mut();
+        let first = Some(self.geometry.first_difat_sector);
         if difat.is_empty() {
-            difat.push(Some(self.geometry.first_difat_sector));
+            if !self.remember(DIFAT_SLOT_BYTES) {
+                return self.difat_walked_on(first, position);
+            }
+            difat.push(first);
         }
         while difat.len() <= position {
             let Some(Some(last)) = difat.last().copied() else {
                 return Ok(None);
             };
-            let next = self
-                .table(last)?
-                .map(|table| Sector::from_field(entry_at(&table, NEXT_DIFAT_SECTOR_SLOT)));
+            let next = self.next_difat_sector(last)?;
+            if !self.room_for_one_more(&mut *difat, DIFAT_SLOT_BYTES) {
+                let steps_left = position.saturating_sub(difat.len());
+                return self.difat_walked_on(next, steps_left);
+            }
             difat.push(next);
         }
         Ok(difat.get(position).copied().flatten())
+    }
+
+    fn difat_walked_on(
+        &self,
+        from: Option<Sector>,
+        steps: usize,
+    ) -> Result<Option<Sector>, InputError> {
+        let mut sector = from;
+        for _ in 0..steps {
+            let Some(last) = sector else {
+                return Ok(None);
+            };
+            sector = self.next_difat_sector(last)?;
+        }
+        Ok(sector)
+    }
+
+    fn next_difat_sector(&self, sector: Sector) -> Result<Option<Sector>, InputError> {
+        Ok(self
+            .table(sector)?
+            .map(|table| Sector::from_field(entry_at(&table, NEXT_DIFAT_SECTOR_SLOT))))
     }
 }
 

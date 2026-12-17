@@ -6,7 +6,7 @@ use crate::mail::line_decoding::{
     Base64Carry, as_written, base64, base64_flush, is_yenc_end, quoted_printable, yenc,
 };
 use crate::mail::lines::{LineReader, Reading};
-use crate::mail::stored::{Mark, Span, StoredLines, next_uudecoded_line};
+use crate::mail::stored::{Mark, Span, StoredLines, UuencodedBlocks, next_uudecoded_line};
 use crate::mail::text_lines::{TextLines, TextPosition};
 use crate::module::ModuleError;
 use crate::object::Object;
@@ -25,6 +25,18 @@ pub enum Decoding {
 pub enum YencStart {
     AfterTheLastLine,
     At(Mark),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Planned {
+    Output(Output),
+    UuencodedBlocks(UuencodedBlocks),
+}
+
+impl From<Output> for Planned {
+    fn from(output: Output) -> Self {
+        Self::Output(output)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

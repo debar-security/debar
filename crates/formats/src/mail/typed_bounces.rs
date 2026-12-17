@@ -338,7 +338,7 @@ mod tests {
             panic!("not a message");
         };
         let plan = Walker::new(&object, Some(typing), None, 64)
-            .walk(message, Vec::new())
+            .walk(message, None)
             .unwrap();
         plan.at_once
             .iter()

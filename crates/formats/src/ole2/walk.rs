@@ -1,5 +1,6 @@
 use debar_platform::input::InputError;
 
+use crate::object::ReadingCharged;
 use crate::ole2::directory::{DirectoryEntry, EntryIndex, EntryType, entry_at};
 use crate::ole2::sectors::Sectors;
 use crate::ole2::visited::Visited;
@@ -41,6 +42,7 @@ pub enum WalkEnd {
 pub struct Walk {
     frames: Vec<Frame>,
     visited: Visited,
+    _visited_charged: ReadingCharged,
     folders: usize,
     finished: bool,
 }
@@ -53,10 +55,15 @@ struct Frame {
 }
 
 impl Walk {
-    pub fn new(sectors: &Sectors<'_>) -> Self {
+    pub fn most_visited_bytes(sectors: &Sectors<'_>) -> u64 {
+        Visited::most_bytes_held(sectors.geometry().highest_unit_number)
+    }
+
+    pub fn new(sectors: &Sectors<'_>, visited_charged: ReadingCharged) -> Self {
         Self {
             frames: vec![Frame::starting_at(FIRST_ENTRY, 0, TOP_FOLDER)],
             visited: Visited::new(sectors.geometry().highest_unit_number),
+            _visited_charged: visited_charged,
             folders: 1,
             finished: false,
         }

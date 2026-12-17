@@ -9,6 +9,7 @@ use crate::limits::{Extent, Limit};
 use crate::module::{ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource};
 use crate::object::Object;
 use crate::zip::catalogue::{Catalogue, Indexed};
+use crate::zip::charged_records::ExtractedRecords;
 use crate::zip::decoded::{Decoded, Method, decode};
 use crate::zip::headers::{LocalParse, Record, local_record_at};
 use crate::zip::imploded::ImplodedShape;
@@ -36,7 +37,7 @@ enum Phase {
 }
 
 struct Extraction {
-    records: std::vec::IntoIter<Record>,
+    records: ExtractedRecords,
     previous: Option<Record>,
     unzipped: u64,
 }
@@ -71,7 +72,7 @@ impl<'o> PartSource<'o> for Members<'o> {
                     Indexed::Fact(fact) => return Ok(Some(ModuleOutput::Fact(fact))),
                     Indexed::Records(records) => {
                         self.phase = Phase::Extracting(Extraction {
-                            records: records.into_iter(),
+                            records: records.extracted(),
                             previous: None,
                             unzipped: 0,
                         });

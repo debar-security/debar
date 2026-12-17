@@ -165,12 +165,24 @@ impl StoredLine {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UuencodedBlocks {
+    pub lines: Span,
+    pub last: u64,
+}
+
 pub struct StoredLines<'o> {
     reader: LineReader<'o>,
     storing: Storing,
+    to: u64,
     ended: bool,
     peeked: Option<StoredLine>,
-    uuencoded_blocks: Vec<u64>,
+    uuencoded_blocks: Option<UuencodedBlocks>,
+}
+
+enum Read {
+    Line(StoredLine),
+    UuencodedBlock(u64),
 }
 
 impl<'o> StoredLines<'o> {
@@ -178,9 +190,10 @@ impl<'o> StoredLines<'o> {
         Self {
             reader: LineReader::new(object, span.from.position, span.to, reading),
             storing: span.from.storing,
+            to: span.to,
             ended: false,
             peeked: None,
-            uuencoded_blocks: Vec::new(),
+            uuencoded_blocks: None,
         }
     }
 
@@ -202,11 +215,29 @@ impl<'o> StoredLines<'o> {
         self.ended
     }
 
-    pub fn take_uuencoded_blocks(&mut self) -> Vec<u64> {
-        std::mem::take(&mut self.uuencoded_blocks)
+    pub const fn take_uuencoded_blocks(&mut self) -> Option<UuencodedBlocks> {
+        self.uuencoded_blocks.take()
+    }
+
+    pub fn next_uuencoded_block(&mut self) -> Result<Option<u64>, InputError> {
+        while let Some(read) = self.read()? {
+            if let Read::UuencodedBlock(from) = read {
+                return Ok(Some(from));
+            }
+        }
+        Ok(None)
     }
 
     fn read_line(&mut self) -> Result<Option<StoredLine>, InputError> {
+        while let Some(read) = self.read()? {
+            if let Read::Line(line) = read {
+                return Ok(Some(line));
+            }
+        }
+        Ok(None)
+    }
+
+    fn read(&mut self) -> Result<Option<Read>, InputError> {
         while !self.ended {
             let mark = Mark {
                 position: self.reader.position(),
@@ -229,19 +260,37 @@ impl<'o> StoredLines<'o> {
                 Stored::Dropped => {}
                 Stored::Ended => self.ended = true,
                 Stored::UuencodedBlock => {
-                    self.uuencoded_blocks.push(self.reader.position());
+                    let from = self.reader.position();
+                    self.note_a_uuencoded_block(mark, from);
                     skip_uuencoded_block(&mut self.reader)?;
+                    return Ok(Some(Read::UuencodedBlock(from)));
                 }
                 Stored::Line(text) => {
-                    return Ok(Some(StoredLine {
+                    return Ok(Some(Read::Line(StoredLine {
                         mark,
                         after: self.reader.position(),
                         text,
-                    }));
+                    })));
                 }
             }
         }
         Ok(None)
+    }
+
+    fn note_a_uuencoded_block(&mut self, begin_line: Mark, from: u64) {
+        self.uuencoded_blocks = Some(match self.uuencoded_blocks {
+            Some(blocks) => UuencodedBlocks {
+                last: from,
+                ..blocks
+            },
+            None => UuencodedBlocks {
+                lines: Span {
+                    from: begin_line,
+                    to: self.to,
+                },
+                last: from,
+            },
+        });
     }
 }
 

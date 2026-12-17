@@ -115,18 +115,26 @@ impl<'o> DocumentStreams<'o> {
             context.reached_silently(Limit::LargestScan);
             return Ok(Phase::Finished);
         }
-        let sectors = Rc::new(Sectors::new(self.document.clone(), geometry));
-        let mut first = Pass::new(
+        let sectors = Rc::new(Sectors::new(
+            self.document.clone(),
+            geometry,
+            context.regenerated_reading(),
+        ));
+        let Some(mut first) = Pass::new(
             Rc::clone(&sectors),
             Findings::default(),
             self.initial_scan_budget,
-        );
+            context,
+        ) else {
+            return Ok(Phase::Finished);
+        };
         first.look(context, &mut self.pending)?;
         self.report_encryption(first.findings, context);
         if first.counted == 0 {
             return Ok(Phase::Finished);
         }
         let findings = first.findings;
+        drop(first);
         if context.facts_wanted() && findings.project.holds_a_vba_project {
             self.pending
                 .push_back(ModuleOutput::Fact(Fact::Macros(MacroLanguage::VisualBasic)));
@@ -142,7 +150,9 @@ impl<'o> DocumentStreams<'o> {
                 Unsupported::HangulDocument,
             )));
         }
-        let second = Pass::new(sectors, findings, self.initial_scan_budget);
+        let Some(second) = Pass::new(sectors, findings, self.initial_scan_budget, context) else {
+            return Ok(Phase::Finished);
+        };
         if findings.streams_go_to_a_folder() {
             return second.into_folders(context, &mut self.pending);
         }
@@ -167,15 +177,22 @@ impl<'o> DocumentStreams<'o> {
 }
 
 impl<'o> Pass<'o> {
-    fn new(sectors: Rc<Sectors<'o>>, findings: Findings, scan_budget: u64) -> Self {
-        let walk = Walk::new(&sectors);
-        Self {
+    fn new(
+        sectors: Rc<Sectors<'o>>,
+        findings: Findings,
+        scan_budget: u64,
+        context: &mut ModuleContext,
+    ) -> Option<Self> {
+        let visited_charged =
+            context.regenerated_reading_charged(Walk::most_visited_bytes(&sectors))?;
+        let walk = Walk::new(&sectors, visited_charged);
+        Some(Self {
             sectors,
             findings,
             walk,
             counted: 0,
             scan_budget,
-        }
+        })
     }
 
     fn look(

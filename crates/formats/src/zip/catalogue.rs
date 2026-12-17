@@ -7,6 +7,7 @@ use crate::facts::Fact;
 use crate::limits::Limit;
 use crate::little_endian::{Fields, read_within};
 use crate::module::ContainerEntry;
+use crate::zip::charged_records::ChargedRecords;
 use crate::zip::headers::{
     CentralParse, LOCAL_HEADER_LENGTH, LOCAL_HEADER_MAGIC, LocalParse, Record, central_record_at,
     local_record_at,
@@ -25,15 +26,15 @@ const LARGEST_RECORD_END: u64 = 1 << 32;
 pub enum Indexed {
     Entry(ContainerEntry),
     Fact(Fact),
-    Records(Vec<Record>),
+    Records(ChargedRecords),
 }
 
 pub struct Catalogue {
     phase: Phase,
     pending: VecDeque<Indexed>,
     counted: u64,
-    records: Vec<Record>,
-    found: Vec<Record>,
+    records: ChargedRecords,
+    listed: usize,
 }
 
 enum Phase {
@@ -46,7 +47,6 @@ enum Phase {
 }
 
 struct Gaps {
-    bounds: Vec<(u64, u64)>,
     current: usize,
     at: Option<u64>,
 }
@@ -63,8 +63,8 @@ impl Catalogue {
             phase: Phase::FindingTheEndRecord,
             pending: VecDeque::new(),
             counted: 0,
-            records: Vec::new(),
-            found: Vec::new(),
+            records: ChargedRecords::new(),
+            listed: 0,
         }
     }
 
@@ -81,18 +81,21 @@ impl Catalogue {
                 Phase::FindingTheEndRecord => {
                     self.phase = match central_directory_offset(object)? {
                         Some(at) => Phase::WalkingTheCentralDirectory { at },
-                        None => Phase::SearchingGaps(Gaps::whole(object.length())),
+                        None => Phase::SearchingGaps(Gaps::FIRST),
                     };
                 }
                 Phase::WalkingTheCentralDirectory { at } => {
                     let at = *at;
                     self.walk_one_central_record(object, at, context)?;
                 }
-                Phase::OrderingTheCentralRecords => self.order_the_central_records(object),
+                Phase::OrderingTheCentralRecords => self.order_the_central_records(),
                 Phase::SearchingGaps(_) => self.search_gaps(object, context)?,
                 Phase::MergingFoundRecords => self.merge_found_records(),
                 Phase::Finished => {
-                    return Ok(Indexed::Records(std::mem::take(&mut self.records)));
+                    return Ok(Indexed::Records(std::mem::replace(
+                        &mut self.records,
+                        ChargedRecords::new(),
+                    )));
                 }
             }
         }
@@ -135,7 +138,11 @@ impl Catalogue {
                 record
             }
         };
-        self.records.push(record);
+        if !self.records.pushed(record, context) {
+            context.reached_silently(Limit::RegeneratedReadingMemory);
+            self.phase = Phase::OrderingTheCentralRecords;
+            return Ok(());
+        }
         self.counted = position;
         self.phase = if self.reached_most_files(context) {
             Phase::OrderingTheCentralRecords
@@ -157,13 +164,14 @@ impl Catalogue {
         reached
     }
 
-    fn order_the_central_records(&mut self, object: &dyn ObjectBytes) {
+    fn order_the_central_records(&mut self) {
         if self.records.len() > 1 {
-            self.records.sort_by_key(|record| record.offset);
+            self.records.sort_by_offset();
         }
-        match ordering_of(&self.records) {
+        match ordering_of(self.records.as_slice()) {
             Ordered::Kept => {
-                self.phase = Phase::SearchingGaps(Gaps::around(&self.records, object.length()));
+                self.listed = self.records.len();
+                self.phase = Phase::SearchingGaps(Gaps::FIRST);
                 return;
             }
             Ordered::TooManyOverlaps => {
@@ -173,8 +181,9 @@ impl Catalogue {
             Ordered::Unordered => {}
         }
         self.records.clear();
+        self.listed = 0;
         self.counted = 0;
-        self.phase = Phase::SearchingGaps(Gaps::whole(object.length()));
+        self.phase = Phase::SearchingGaps(Gaps::FIRST);
     }
 
     fn search_gaps(
@@ -185,7 +194,12 @@ impl Catalogue {
         let Phase::SearchingGaps(gaps) = &mut self.phase else {
             return Ok(());
         };
-        let Some(&(start, end)) = gaps.bounds.get(gaps.current) else {
+        let listed = self
+            .records
+            .as_slice()
+            .get(..self.listed)
+            .unwrap_or_default();
+        let Some((start, end)) = gap_bounds(listed, gaps.current, object.length()) else {
             self.phase = Phase::MergingFoundRecords;
             return Ok(());
         };
@@ -204,7 +218,6 @@ impl Catalogue {
             }
             if start > end {
                 self.records.clear();
-                self.found.clear();
                 self.phase = Phase::Finished;
                 return Ok(());
             }
@@ -224,7 +237,11 @@ impl Catalogue {
             }
             LocalParse::Accepted { entry, record } => {
                 self.pending.push_back(Indexed::Entry(entry));
-                self.found.push(record);
+                if !self.records.pushed(record, context) {
+                    context.reached_silently(Limit::RegeneratedReadingMemory);
+                    self.phase = Phase::MergingFoundRecords;
+                    return Ok(());
+                }
                 self.counted = position;
                 record.end().max(candidate.saturating_add(1))
             }
@@ -241,63 +258,39 @@ impl Catalogue {
     }
 
     fn merge_found_records(&mut self) {
-        let central = std::mem::take(&mut self.records);
-        let found = std::mem::take(&mut self.found);
-        let mut merged = Vec::with_capacity(central.len().saturating_add(found.len()));
-        let mut central = central.into_iter().peekable();
-        let mut found = found.into_iter().peekable();
-        loop {
-            let take_found = match (central.peek(), found.peek()) {
-                (None, None) => break,
-                (Some(_), None) => false,
-                (None, Some(_)) => true,
-                (Some(listed), Some(searched)) => searched.offset < listed.offset,
-            };
-            let next = if take_found {
-                found.next()
-            } else {
-                central.next()
-            };
-            merged.extend(next);
+        if self.records.len() > self.listed {
+            self.records.sort_by_offset();
         }
-        if matches!(ordering_of(&merged), Ordered::TooManyOverlaps) {
+        if matches!(
+            ordering_of(self.records.as_slice()),
+            Ordered::TooManyOverlaps
+        ) {
             self.pending
                 .push_back(Indexed::Fact(Fact::OverlappingParts));
-            merged.clear();
+            self.records.clear();
         }
-        self.records = merged;
         self.phase = Phase::Finished;
     }
 }
 
 impl Gaps {
-    fn whole(length: u64) -> Self {
-        Self {
-            bounds: vec![(0, length)],
-            current: 0,
-            at: None,
-        }
-    }
+    const FIRST: Self = Self {
+        current: 0,
+        at: None,
+    };
+}
 
-    fn around(records: &[Record], length: u64) -> Self {
-        let Some(first) = records.first() else {
-            return Self::whole(length);
-        };
-        let mut bounds = vec![(0, first.offset)];
-        for pair in records.windows(2) {
-            if let [before, after] = pair {
-                bounds.push((before.end(), after.offset));
-            }
-        }
-        if let Some(last) = records.last() {
-            bounds.push((last.end(), length));
-        }
-        Self {
-            bounds,
-            current: 0,
-            at: None,
-        }
-    }
+fn gap_bounds(listed: &[Record], gap: usize, length: u64) -> Option<(u64, u64)> {
+    let start = match gap.checked_sub(1) {
+        None => 0,
+        Some(before) => listed.get(before)?.end(),
+    };
+    let end = match listed.get(gap) {
+        Some(after) => after.offset,
+        None if gap == listed.len() => length,
+        None => return None,
+    };
+    Some((start, end))
 }
 
 fn ordering_of(records: &[Record]) -> Ordered {

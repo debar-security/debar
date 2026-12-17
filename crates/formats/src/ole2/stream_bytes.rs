@@ -212,6 +212,7 @@ mod tests {
     use debar_matching::WorkMeter;
 
     use super::*;
+    use crate::held_bytes::BoundedMemory;
     use crate::object::Object;
     use crate::ole2::header::{Geometry, HEADER_FAT_SECTORS};
 
@@ -268,7 +269,11 @@ mod tests {
     #[test]
     fn a_released_stream_holds_no_traversal_bitmap_and_reads_the_same_bytes_again() {
         let document = Object::held(document(), WorkMeter::unlimited());
-        let sectors = Rc::new(Sectors::new(document, geometry()));
+        let sectors = Rc::new(Sectors::new(
+            document,
+            geometry(),
+            &BoundedMemory::bounded_by(None),
+        ));
         let chain = StreamChain {
             start: 1,
             declared_size: u32::try_from(STREAM_SECTORS * SECTOR_BYTES).unwrap(),
@@ -286,5 +291,46 @@ mod tests {
         assert_eq!(first.len(), STREAM_SECTORS * SECTOR_BYTES);
         assert_eq!(first[..SECTOR_BYTES], [1u8; SECTOR_BYTES]);
         assert_eq!(again, first);
+    }
+
+    fn read_remembering_within(memory: &BoundedMemory) -> Vec<u8> {
+        let document = Object::held(document(), WorkMeter::unlimited());
+        let sectors = Rc::new(Sectors::new(document, geometry(), memory));
+        let chain = StreamChain {
+            start: 1,
+            declared_size: u32::try_from(STREAM_SECTORS * SECTOR_BYTES).unwrap(),
+        };
+        whole(&ChainedStream::measured(sectors, chain).unwrap())
+    }
+
+    #[test]
+    fn a_document_whose_sector_tables_do_not_fit_its_memory_reads_the_same_bytes_unremembered() {
+        let remembered = read_remembering_within(&BoundedMemory::bounded_by(None));
+        let unremembered = read_remembering_within(&BoundedMemory::bounded_by(Some(0)));
+
+        assert_eq!(unremembered, remembered);
+    }
+
+    fn chain_remembering_within(memory: &BoundedMemory) -> Vec<Sector> {
+        let document = Object::held(document(), WorkMeter::unlimited());
+        let sectors = Sectors::new(document, geometry(), memory);
+        (0..u64::try_from(STREAM_SECTORS + 3).unwrap())
+            .rev()
+            .chain(0..u64::try_from(STREAM_SECTORS + 3).unwrap())
+            .map(|steps| sectors.chain_from(Sector(1), steps).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_chain_that_does_not_fit_its_memory_is_walked_to_the_same_sectors_unremembered() {
+        let remembered = chain_remembering_within(&BoundedMemory::bounded_by(None));
+
+        for most in [0, 64, 80, 200] {
+            assert_eq!(
+                chain_remembering_within(&BoundedMemory::bounded_by(Some(most))),
+                remembered,
+                "remembering within {most} bytes"
+            );
+        }
     }
 }
