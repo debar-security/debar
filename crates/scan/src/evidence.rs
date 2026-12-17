@@ -67,7 +67,9 @@ impl Evidence {
     }
 
     pub(crate) fn verdict(&self) -> Verdict {
-        if self.holds(Alerting::Strong) {
+        if self.alerts.is_empty() {
+            Verdict::NothingFound
+        } else if self.holds(Alerting::Strong) {
             Verdict::StrongIndicator
         } else if self.holds(Alerting::PotentiallyUnwanted) {
             Verdict::PotentiallyUnwanted
@@ -120,12 +122,19 @@ impl NamesHeld {
 
 #[derive(Debug, Default)]
 pub(crate) struct AlertsHeldUntilTheNextPass {
-    by_layer: BTreeMap<LayerId, NamesHeld>,
+    by_layer: Option<Box<HeldByLayer>>,
+}
+
+#[derive(Debug, Default)]
+struct HeldByLayer {
+    names: BTreeMap<LayerId, NamesHeld>,
 }
 
 impl AlertsHeldUntilTheNextPass {
     pub(crate) fn position_of(&self, held: &HeldAlert<'_>) -> Option<AlertPosition> {
         self.by_layer
+            .as_ref()?
+            .names
             .get(&held.layer)?
             .of(held.alerting)
             .get(held.name)
@@ -140,15 +149,25 @@ impl AlertsHeldUntilTheNextPass {
         position: AlertPosition,
     ) {
         self.by_layer
+            .get_or_insert_with(Box::default)
+            .names
             .entry(layer)
             .or_default()
             .of_mut(alerting)
             .insert(name, position);
     }
 
+    #[inline]
+    pub(crate) fn end(self) {
+        if let Some(by_layer) = self.by_layer {
+            drop(by_layer);
+        }
+    }
+
+    #[inline]
     pub(crate) fn release(&mut self, layer: LayerId) {
-        if !self.by_layer.is_empty() {
-            self.by_layer.remove(&layer);
+        if let Some(by_layer) = &mut self.by_layer {
+            by_layer.names.remove(&layer);
         }
     }
 }

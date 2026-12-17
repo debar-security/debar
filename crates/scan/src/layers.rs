@@ -191,7 +191,7 @@ impl<'o> Layers<'o> {
 
     pub(crate) fn pop(&mut self) -> Option<Layer<'o>> {
         let mut popped = self.nested.pop()?;
-        if !popped.trusted {
+        if !popped.trusted && popped.evidence.alerts_recorded() > 0 {
             let evidence = std::mem::take(&mut popped.evidence);
             self.current_mut().evidence.merge(evidence);
         }
