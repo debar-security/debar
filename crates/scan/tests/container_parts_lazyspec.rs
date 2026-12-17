@@ -6,6 +6,7 @@
 mod test_container;
 
 use std::alloc::System;
+use std::collections::BTreeSet;
 use std::sync::{PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use cap::Cap;
@@ -22,8 +23,8 @@ use debar_scan::{
     matched_content, scan_with_modules,
 };
 use test_container::{
-    ContainerWriter, HEADER_LENGTH, OWN_BYTES_FIRST_TEST_CONTAINER_MODULE, TEST_CONTAINER,
-    TEST_CONTAINER_MODULE, add_body, test_container_image_builder,
+    ContainerWriter, HEADER_LENGTH, MOST_ENTRIES_AT_ONCE, OWN_BYTES_FIRST_TEST_CONTAINER_MODULE,
+    TEST_CONTAINER, TEST_CONTAINER_MODULE, add_body, test_container_image_builder,
 };
 
 #[global_allocator]
@@ -705,5 +706,84 @@ fn the_trust_digests_tested_for_an_object_are_recorded_with_that_object_even_whe
         trust_tested(&seen.seen),
         [(part, Some(0), sha256(ONE_BODY))],
         "{REQUIREMENT}: the part's digest stays when reading its container for the trust check fails"
+    );
+}
+
+const STRONG_ON_EVERY_ENTRY: &str = "Test.EveryEntry.Strong";
+const UNWANTED_ON_EVERY_ENTRY: &str = "Test.EveryEntry.Unwanted";
+const FEW_ENTRY_RUNS: u64 = 1;
+const MANY_ENTRY_RUNS: u64 = 64;
+const HEAP_ALLOWED_BEYOND_THE_FEW: usize = 256 * 1024;
+
+fn image_matching_every_entry() -> Vec<u8> {
+    let mut builder = test_container_image_builder().unwrap();
+    for (name, indicator) in [
+        (STRONG_ON_EVERY_ENTRY, Indicator::Strong),
+        (UNWANTED_ON_EVERY_ENTRY, Indicator::PotentiallyUnwanted),
+    ] {
+        builder
+            .add_container_signature(&ContainerSignature {
+                name,
+                indicator,
+                container: KindCondition::Kind(TEST_CONTAINER),
+                container_size: SizeCondition::Any,
+                entry_name: None,
+                compressed_size: SizeCondition::Exactly(0),
+                real_size: SizeCondition::Any,
+                encrypted: None,
+                position: SizeCondition::Any,
+            })
+            .unwrap();
+    }
+    builder.finish().unwrap()
+}
+
+fn container_of_entry_runs(runs: u64) -> Vec<u8> {
+    (0..runs)
+        .fold(ContainerWriter::new(), |writer, _| {
+            writer.many_entries(MOST_ENTRIES_AT_ONCE)
+        })
+        .end()
+        .finish()
+}
+
+#[test]
+fn a_container_holds_each_detection_once_per_pass_however_many_of_its_entries_match() {
+    const REQUIREMENT: &str =
+        "A Container Holds Each Detection Once Per Pass, However Many Of Its Entries Match";
+    let _alone = alone();
+    let image = image_matching_every_entry();
+    let few = container_of_entry_runs(FEW_ENTRY_RUNS);
+    let many = container_of_entry_runs(MANY_ENTRY_RUNS);
+    let mut settings = every_match();
+    settings.limits.most_uncounted_module_outputs = u64::MAX;
+
+    let before = ALLOCATOR.allocated();
+    let few_scanned = scanned_in(&image, &few, &settings);
+    let peak_for_few = ALLOCATOR.max_allocated().saturating_sub(before);
+    let many_scanned = scanned_in(&image, &many, &settings);
+    let peak_for_many = ALLOCATOR.max_allocated().saturating_sub(before);
+
+    println!(
+        "{REQUIREMENT}: peak heap bytes {peak_for_few} for few entries, {peak_for_many} for many"
+    );
+    for scanned in [&few_scanned, &many_scanned] {
+        assert!(
+            matches!(scanned.report.completion, Completion::Complete),
+            "{REQUIREMENT}: {:?}",
+            scanned.report.completion
+        );
+        assert_eq!(
+            scanned.names().into_iter().collect::<BTreeSet<_>>(),
+            BTreeSet::from([STRONG_ON_EVERY_ENTRY, UNWANTED_ON_EVERY_ENTRY]),
+            "{REQUIREMENT}"
+        );
+        assert_eq!(scanned.report.reported.len(), 2, "{REQUIREMENT}");
+    }
+    assert!(
+        peak_for_many <= peak_for_few.saturating_add(HEAP_ALLOWED_BEYOND_THE_FEW),
+        "{REQUIREMENT}: peak heap {peak_for_many} bytes for {} entries against {peak_for_few} for {}",
+        MANY_ENTRY_RUNS.saturating_mul(MOST_ENTRIES_AT_ONCE),
+        FEW_ENTRY_RUNS.saturating_mul(MOST_ENTRIES_AT_ONCE),
     );
 }

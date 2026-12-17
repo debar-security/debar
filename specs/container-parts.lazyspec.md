@@ -65,3 +65,8 @@ How the parts a format module finds in a container (an archive's members, a docu
 - A part's alert that ends a first-match scan still leaves the digest tested for its container recorded, on the container.
 - A digest already tested stays recorded when reading a containing object for the trust check then fails.
 - Recording them changes neither the verdict nor the names reported.
+
+## A Container Holds Each Detection Once Per Pass, However Many Of Its Entries Match
+
+- Asked for every detection, a container signature matching every entry of a container is reported once on it, under every name it matched.
+- The peak heap while scanning a container of 65,536 such entries is within 256 KiB of the peak for one of 1,024.

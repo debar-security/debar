@@ -43,7 +43,7 @@ What a program linking the `debar` crate observes: a `Scanner` over an image and
 ## The Library Reports Each Detection As Made, Beside The Set Of Names
 
 - A result's detections are each name once, in the order first made.
-- Asked for them, a result also gives every detection in the order the scan made it, a name repeated each time it was made again.
+- Asked for them, a result also gives every detection in the order the scan made it, a name repeated each time it was made again, except that a name further entries, facts or sections of one object make again in the same pass is not repeated.
 
 ## A Result Reaches Its Caller Only After Its File's Scan Has Ended
 
