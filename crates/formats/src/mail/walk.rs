@@ -1,14 +1,20 @@
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::charged_list::{ChargedItems, ChargedList};
+use crate::held_bytes::BoundedMemory;
 use crate::limits::Limit;
 use crate::mail::boundaries::{is_boundary_end, is_boundary_start};
 use crate::mail::header_text::{contains, starts_with_ignoring_case};
 use crate::mail::headers::{MediaType, PartHeaders, TransferEncoding};
 use crate::mail::lines::{Reading, without_line_ends};
-use crate::mail::message::{Markers, Message, Separator, is_folded_into, read_inner_message};
-use crate::mail::output::{Decoding, Output, TextSegment, YencStart};
+use crate::mail::message::{
+    MailboxSeparators, Markers, Message, is_folded_into, read_inner_message,
+};
+use crate::mail::output::{Decoding, HeldText, Output, Planned, TextSegment, YencStart};
 use crate::mail::similarity::similarity;
-use crate::mail::stored::{Mark, Span, StoredLine, StoredLines, Storing, is_c_space};
+use crate::mail::stored::{
+    Mark, Span, StoredLine, StoredLines, Storing, UuencodedBlocks, is_c_space,
+};
 use crate::mail::typed_bounces::{LineTyping, typed_bounces};
 use crate::object::Object;
 
@@ -107,8 +113,8 @@ struct Section<'t> {
 }
 
 pub struct Plan {
-    pub at_once: Vec<Output>,
-    pub folder: Vec<Output>,
+    pub at_once: ChargedItems<Output>,
+    pub folder: ChargedItems<Planned>,
     pub folder_scanned: bool,
     pub limit: Option<Limit>,
     pub limits_reached_silently: Vec<Limit>,
@@ -139,17 +145,19 @@ pub struct Walker<'r, 'o> {
     most_files: Option<u64>,
     deepest_level: u32,
     files: u64,
-    at_once: Vec<Output>,
-    folder: Vec<Output>,
+    at_once: ChargedList<Output>,
+    folder: ChargedList<Planned>,
     limits_reached: Vec<Limit>,
+    memory: BoundedMemory,
 }
 
 impl<'r, 'o> Walker<'r, 'o> {
-    pub const fn new(
+    pub fn new(
         object: &'r Object<'o>,
         line_typing: Option<LineTyping<'r>>,
         most_files: Option<u64>,
         deepest_level: u32,
+        memory: &BoundedMemory,
     ) -> Self {
         Self {
             object,
@@ -157,15 +165,36 @@ impl<'r, 'o> Walker<'r, 'o> {
             most_files,
             deepest_level,
             files: 0,
-            at_once: Vec::new(),
-            folder: Vec::new(),
+            at_once: ChargedList::within(memory),
+            folder: ChargedList::within(memory),
             limits_reached: Vec::new(),
+            memory: memory.clone(),
         }
     }
 
     fn reached(&mut self, limit: Limit) {
         if !self.limits_reached.contains(&limit) {
             self.limits_reached.push(limit);
+        }
+    }
+
+    fn held_text(&mut self, segments: Vec<TextSegment>) -> Option<HeldText> {
+        let held = HeldText::within(&self.memory, segments);
+        if held.is_none() {
+            self.reached(Limit::RegeneratedReadingMemory);
+        }
+        held
+    }
+
+    fn planned_at_once(&mut self, output: Output) {
+        if !self.at_once.pushed(output) {
+            self.reached(Limit::RegeneratedReadingMemory);
+        }
+    }
+
+    fn planned_in_the_folder(&mut self, planned: Planned) {
+        if !self.folder.pushed(planned) {
+            self.reached(Limit::RegeneratedReadingMemory);
         }
     }
 
@@ -181,10 +210,15 @@ impl<'r, 'o> Walker<'r, 'o> {
         }
     }
 
-    pub fn walk(mut self, message: Message, uudecoded: Vec<u64>) -> Result<Plan, InputError> {
+    pub fn walk(
+        mut self,
+        message: Message,
+        uuencoded: Option<UuencodedBlocks>,
+    ) -> Result<Plan, InputError> {
         self.note_the_limits_of(&message);
-        self.folder
-            .extend(uudecoded.into_iter().map(|from| Output::Uudecoded { from }));
+        if let Some(blocks) = uuencoded {
+            self.planned_in_the_folder(Planned::UuencodedBlocks(blocks));
+        }
         let has_body = self.has_lines(message.body)?;
         let status = if has_body {
             self.body(Part::new(message), None, 0)?
@@ -194,14 +228,16 @@ impl<'r, 'o> Walker<'r, 'o> {
         Ok(self.planned(status))
     }
 
-    pub fn walk_mailbox(mut self, separators: &[Separator]) -> Result<Plan, InputError> {
+    pub fn walk_mailbox(
+        mut self,
+        separators: &mut MailboxSeparators<'_>,
+    ) -> Result<Plan, InputError> {
         let end = self.object.length();
         let mut from = 0u64;
-        let mut status = Status::Done;
-        for index in 0..=separators.len() {
-            let to = separators
-                .get(index)
-                .map_or(end, |separator| separator.start);
+        let status;
+        loop {
+            let next_separator = separators.next_separator()?;
+            let to = next_separator.map_or(end, |separator| separator.start);
             let span = Span {
                 from: Mark {
                     position: from,
@@ -212,14 +248,11 @@ impl<'r, 'o> Walker<'r, 'o> {
             let mut lines = StoredLines::new(self.object, span, Reading::First);
             while lines.next_line()?.is_some() {}
             self.note_the_limits_of_the_lines(&lines);
-            self.folder.extend(
-                lines
-                    .take_uuencoded_blocks()
-                    .into_iter()
-                    .map(|from| Output::Uudecoded { from }),
-            );
+            if let Some(blocks) = lines.take_uuencoded_blocks() {
+                self.planned_in_the_folder(Planned::UuencodedBlocks(blocks));
+            }
             let outcome = self.mailbox_message(span)?;
-            let Some(separator) = separators.get(index) else {
+            let Some(separator) = next_separator else {
                 status = outcome.unwrap_or(Status::Done);
                 break;
             };
@@ -256,8 +289,8 @@ impl<'r, 'o> Walker<'r, 'o> {
             Status::TooManyFiles => (false, Some(Limit::MostFiles)),
         };
         Plan {
-            at_once: self.at_once,
-            folder: self.folder,
+            at_once: self.at_once.into_items(),
+            folder: self.folder.into_items(),
             folder_scanned,
             limit,
             limits_reached_silently: self.limits_reached,
@@ -343,12 +376,15 @@ impl<'r, 'o> Walker<'r, 'o> {
             markers.encoding_line.is_some()
         } else if let (Some(encoding_line), Some(body)) = (markers.encoding_line, main.message.body)
         {
-            self.folder.push(Output::Bounce {
-                lines: Span {
-                    from: encoding_line,
-                    to: body.to,
-                },
-            });
+            self.planned_in_the_folder(
+                Output::Bounce {
+                    lines: Span {
+                        from: encoding_line,
+                        to: body.to,
+                    },
+                }
+                .into(),
+            );
             self.files = self.files.saturating_add(1);
             false
         } else {
@@ -361,9 +397,20 @@ impl<'r, 'o> Walker<'r, 'o> {
     }
 
     fn typed_bounces(&mut self, text: &[TextSegment]) -> Result<(), InputError> {
-        for bounce in typed_bounces(self.object, text, self.line_typing.as_ref())? {
-            self.at_once.push(Output::TypedBounce {
-                text: text.to_vec(),
+        let found = typed_bounces(self.object, text, self.line_typing.as_ref(), &self.memory)?;
+        if found.cut {
+            self.reached(Limit::RegeneratedReadingMemory);
+        }
+        let mut bounces = found.bounces.peekable();
+        if bounces.peek().is_none() {
+            return Ok(());
+        }
+        let Some(held) = self.held_text(text.to_vec()) else {
+            return Ok(());
+        };
+        for bounce in bounces {
+            self.planned_at_once(Output::TypedBounce {
+                text: held.clone(),
                 from: bounce.from,
                 lines: bounce.lines,
             });
@@ -473,8 +520,11 @@ impl<'r, 'o> Walker<'r, 'o> {
             }));
         }
         self.kept_parts(main, &mut section, subtype)?;
-        if !text_given && let Some(segments) = section.own_text.take() {
-            self.folder.push(Output::TextPart { segments });
+        if !text_given
+            && let Some(segments) = section.own_text.take()
+            && let Some(segments) = self.held_text(segments)
+        {
+            self.planned_in_the_folder(Output::TextPart { segments }.into());
             self.files = self.files.saturating_add(1);
         }
         Ok(Some(section.status))
@@ -855,9 +905,9 @@ impl<'r, 'o> Walker<'r, 'o> {
                     }
                 };
             if at_once {
-                self.at_once.push(output);
+                self.planned_at_once(output);
             } else {
-                self.folder.push(output);
+                self.planned_in_the_folder(output.into());
             }
         }
         Ok(exports.completed)

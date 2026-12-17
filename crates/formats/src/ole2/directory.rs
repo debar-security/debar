@@ -1,7 +1,7 @@
 use debar_platform::input::InputError;
 
 use crate::little_endian::Fields;
-use crate::ole2::sectors::{Sector, Sectors};
+use crate::ole2::sectors::{ChainOf, Sector, Sectors};
 use crate::ole2::stream_bytes::StreamChain;
 
 const ENTRY_BYTES: u64 = 128;
@@ -61,7 +61,7 @@ pub fn entry_at(
             .unwrap_or(0),
     )
     .unwrap_or(0);
-    let sector = sectors.chain_from(sectors.geometry().first_directory_sector, steps)?;
+    let sector = sectors.chain_from(ChainOf::Directory, steps)?;
     let Some(span) = sectors.span(sector, DIRECTORY_SECTOR_BYTES) else {
         return Ok(None);
     };

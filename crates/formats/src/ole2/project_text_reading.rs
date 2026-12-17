@@ -133,7 +133,9 @@ impl<'o> Modules<'o> {
         codepage: Codepage,
     ) -> Result<ModuleText, InputError> {
         for chain in chains {
-            let stream = measured(&mut self.streams, sectors, *chain)?;
+            let Some(stream) = measured(&mut self.streams, sectors, *chain)? else {
+                return Ok(ModuleText::Nothing);
+            };
             let mut container = StreamedContainer::new(stream, Reading::First);
             let check = checked(
                 &mut container,
@@ -191,12 +193,11 @@ fn measured<'s, 'o>(
     streams: &'s mut BTreeMap<StreamChain, ChainedStream<'o>>,
     sectors: &Rc<Sectors<'o>>,
     chain: StreamChain,
-) -> Result<&'s ChainedStream<'o>, InputError> {
+) -> Result<Option<&'s ChainedStream<'o>>, InputError> {
     Ok(match streams.entry(chain) {
-        Entry::Occupied(measured) => measured.into_mut(),
-        Entry::Vacant(unmeasured) => {
-            unmeasured.insert(ChainedStream::measured(Rc::clone(sectors), chain)?)
-        }
+        Entry::Occupied(measured) => Some(measured.into_mut()),
+        Entry::Vacant(unmeasured) => ChainedStream::measured(Rc::clone(sectors), chain)?
+            .map(|stream| &*unmeasured.insert(stream)),
     })
 }
 
@@ -326,11 +327,11 @@ impl Pull for ProjectTextReading<'_> {
                     return Ok(true);
                 }
                 TextSegment::Source(module) => {
-                    self.module = Some(ModuleReading::new(
+                    self.module = ModuleReading::new(
                         &self.sectors,
                         module,
                         Decompression::from(u64::from(module.offset), self.work.clone()),
-                    )?);
+                    )?;
                 }
             }
         }
@@ -353,9 +354,11 @@ impl<'o> ModuleReading<'o> {
         sectors: &Rc<Sectors<'o>>,
         module: &ConvertedModule,
         decompression: Decompression,
-    ) -> Result<Self, InputError> {
-        let stream = ChainedStream::measured(Rc::clone(sectors), module.chain)?;
-        Ok(Self {
+    ) -> Result<Option<Self>, InputError> {
+        let Some(stream) = ChainedStream::measured(Rc::clone(sectors), module.chain)? else {
+            return Ok(None);
+        };
+        Ok(Some(Self {
             container: StreamedContainer::new(stream, Reading::Again),
             decompression,
             converter: module.converter.clone(),
@@ -364,7 +367,7 @@ impl<'o> ModuleReading<'o> {
             kept: module.kept,
             read: 0,
             ended: false,
-        })
+        }))
     }
 
     fn pull(&mut self, into: &mut Vec<u8>) -> Result<bool, InputError> {

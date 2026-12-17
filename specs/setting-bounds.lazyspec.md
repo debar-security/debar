@@ -211,6 +211,16 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 - Content whose reading does not fit is not scanned, `regenerated-reading` is named among the limits reached and the scan is not wholly scanned; the object holding it is still scanned.
 - `memory.produced-bytes` does not change what fits, 0B among its values.
 
+## memory.regenerated-reading Holds What A Container Keeps To Find Its Parts
+
+- An OLE2 document's walk, a bit for each directory entry it can reach, is held within `memory.regenerated-reading`.
+- An OLE2 document whose walk does not fit scans only the streams its walk reached before it stopped, `regenerated-reading` is named among the limits reached and the scan is not wholly scanned.
+- A ZIP archive's list of members is held within `memory.regenerated-reading` until its members are extracted.
+- A ZIP archive whose list does not fit lists the members that fit, and its later members are not scanned; `regenerated-reading` is named among the limits reached and the scan is not wholly scanned.
+- A mail message's plan of its parts is held within `memory.regenerated-reading` until its parts are scanned.
+- A multipart mail message whose plan does not fit scans the parts that fit, and `regenerated-reading` is named among the limits reached.
+- `memory.produced-bytes` does not change what fits, 0B among its values.
+
 ## image.largest-copied Bounds The Image Copied Before It Is Mapped
 
 - An image larger than this is refused before anything is made in `image.copy-directory`, naming its size and this setting's.

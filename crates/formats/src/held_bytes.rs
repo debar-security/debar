@@ -70,6 +70,46 @@ impl BoundedMemory {
         let fits = self.most.is_none_or(|most| held_with_it <= most);
         fits.then(|| ChargedRoom::charged_to(&self.held, bytes))
     }
+
+    #[must_use]
+    pub fn growing_room(&self) -> GrowingRoom {
+        GrowingRoom {
+            memory: self.clone(),
+            charged: 0,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct GrowingRoom {
+    memory: BoundedMemory,
+    charged: u64,
+}
+
+impl GrowingRoom {
+    #[must_use]
+    pub fn grown_by(&mut self, bytes: u64) -> bool {
+        let Some(held_with_it) = self.memory.held.bytes().checked_add(bytes) else {
+            return false;
+        };
+        if self.memory.most.is_some_and(|most| held_with_it > most) {
+            return false;
+        }
+        self.memory.held.charge(bytes);
+        self.charged = self.charged.saturating_add(bytes);
+        true
+    }
+
+    #[must_use]
+    pub const fn charged(&self) -> u64 {
+        self.charged
+    }
+}
+
+impl Drop for GrowingRoom {
+    fn drop(&mut self) {
+        self.memory.held.release(self.charged);
+    }
 }
 
 #[derive(Debug)]
