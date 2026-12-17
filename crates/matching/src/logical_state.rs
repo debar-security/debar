@@ -230,8 +230,8 @@ pub(crate) struct LogicalState<'m> {
     program_counts: BTreeMap<u32, ProgramCount>,
     armed: Vec<u64>,
     armed_in_order: Vec<u32>,
-    left_incomplete: Vec<u64>,
-    counted_starts_held: u64,
+    left_incomplete: Box<[u64]>,
+    counted_starts_held: u32,
     second_pass_wanted: bool,
 }
 
@@ -246,6 +246,10 @@ fn set_bit(bits: &mut Vec<u64>, index: u32, size: usize) -> bool {
     if bits.is_empty() {
         bits.resize(size.div_ceil(64), 0);
     }
+    set_bit_in(bits, index)
+}
+
+fn set_bit_in(bits: &mut [u64], index: u32) -> bool {
     let Some(word) = usize::try_from(index / BITS_PER_WORD)
         .ok()
         .and_then(|word| bits.get_mut(word))
@@ -268,7 +272,7 @@ impl<'m> LogicalState<'m> {
             program_counts: BTreeMap::new(),
             armed: Vec::new(),
             armed_in_order: Vec::new(),
-            left_incomplete: Vec::new(),
+            left_incomplete: Box::default(),
             counted_starts_held: 0,
             second_pass_wanted: false,
         }
@@ -282,7 +286,11 @@ impl<'m> LogicalState<'m> {
     }
 
     pub(crate) fn leave_incomplete(&mut self, id: LogicalSignatureId) {
-        set_bit(&mut self.left_incomplete, id.0, self.view.signature_count());
+        if self.left_incomplete.is_empty() {
+            self.left_incomplete =
+                vec![0; self.view.signature_count().div_ceil(64)].into_boxed_slice();
+        }
+        set_bit_in(&mut self.left_incomplete, id.0);
     }
 
     pub(crate) fn runs_a_program(&self, id: LogicalSignatureId) -> Result<bool, PatternScanError> {
@@ -450,11 +458,13 @@ impl<'m> LogicalState<'m> {
                         break;
                     }
                     if let Err(at) = count.starts.binary_search(start) {
-                        if self.counted_starts_held >= self.view.counted_matches_at_most() {
-                            return Err(past_the_header);
-                        }
+                        let held = self
+                            .counted_starts_held
+                            .checked_add(1)
+                            .filter(|held| u64::from(*held) <= self.view.counted_matches_at_most())
+                            .ok_or(past_the_header)?;
                         count.starts.insert(at, *start);
-                        self.counted_starts_held = self.counted_starts_held.saturating_add(1);
+                        self.counted_starts_held = held;
                     }
                 }
             }

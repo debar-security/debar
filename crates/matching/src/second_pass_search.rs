@@ -218,7 +218,7 @@ pub(crate) struct SecondPassSearch {
     bucket_starts: Vec<u32>,
     anchors: Vec<SearchedAnchor>,
     everywhere: Vec<Entry>,
-    most_hits_at_one_position: usize,
+    positions_within_one_pass: u32,
 }
 
 impl SecondPassSearch {
@@ -298,22 +298,25 @@ impl SecondPassSearch {
             }
         }
         let (bucket_starts, most_in_one_bucket) = bucket_starts(&anchors, bucket_bits);
-        let most_hits_at_one_position = most_in_one_bucket.saturating_add(everywhere.len());
+        let positions_within_one_pass = u32::try_from(
+            TABLE_HITS_HELD_PER_PASS
+                .checked_div(most_in_one_bucket.saturating_add(everywhere.len()))
+                .unwrap_or(TABLE_HITS_HELD_PER_PASS)
+                .max(1),
+        )
+        .unwrap_or(u32::MAX);
         Ok(Some(Self {
             prefixes,
             bucket_bits,
             bucket_starts,
             anchors,
             everywhere,
-            most_hits_at_one_position,
+            positions_within_one_pass,
         }))
     }
 
     pub(crate) fn positions_within_one_pass(&self) -> usize {
-        TABLE_HITS_HELD_PER_PASS
-            .checked_div(self.most_hits_at_one_position)
-            .unwrap_or(usize::MAX)
-            .max(1)
+        usize::try_from(self.positions_within_one_pass).unwrap_or(usize::MAX)
     }
 
     #[inline(never)]
