@@ -18,6 +18,7 @@ mod pattern_scan;
 mod plug_in_matching;
 mod released_bytes;
 mod scan_stop;
+mod searched_work;
 mod second_pass_search;
 mod types_found;
 

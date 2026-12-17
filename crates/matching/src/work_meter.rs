@@ -12,10 +12,12 @@ const BYTES_READ_FOR_A_UNIT: u64 = 1024;
 const BYTES_DECODED_FOR_A_UNIT: u64 = 256;
 const BYTES_DIGESTED_FOR_A_UNIT: u64 = 256;
 const BYTES_CONVERTED_AGAIN_FOR_A_UNIT: u64 = 2;
+const BYTES_SEARCHED_FOR_A_UNIT: u64 = 256;
 const PARTS_FOR_A_BYTE_READ: u64 = PARTS_OF_A_UNIT / BYTES_READ_FOR_A_UNIT;
 const PARTS_FOR_A_BYTE_DECODED: u64 = PARTS_OF_A_UNIT / BYTES_DECODED_FOR_A_UNIT;
 const PARTS_FOR_A_BYTE_DIGESTED: u64 = PARTS_OF_A_UNIT / BYTES_DIGESTED_FOR_A_UNIT;
 const PARTS_FOR_A_BYTE_CONVERTED_AGAIN: u64 = PARTS_OF_A_UNIT / BYTES_CONVERTED_AGAIN_FOR_A_UNIT;
+const PARTS_FOR_A_BYTE_SEARCHED: u64 = PARTS_OF_A_UNIT / BYTES_SEARCHED_FOR_A_UNIT;
 const LEAST_PARTS_FOR_A_READ: u64 = PARTS_OF_A_UNIT * 17 / 4;
 const INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS: u64 = 35;
 const INSTRUCTIONS_FOR_AN_INFLATED_BLOCK: u64 = 20_000;
@@ -64,6 +66,8 @@ const INSTRUCTIONS_FOR_A_TIFF_CLEAR_CODE: u64 = 9_000;
 const WORK_REFUSED: u64 = 1 << 63;
 const WORK_BETWEEN_STOP_CHECKS: u64 = 4_096;
 const PARTS_BETWEEN_STOP_CHECKS: u64 = WORK_BETWEEN_STOP_CHECKS * PARTS_OF_A_UNIT;
+const MOST_UNITS_CHARGED_AT_ONCE: u64 = 65_536;
+const MOST_PARTS_CHARGED_AT_ONCE: u64 = MOST_UNITS_CHARGED_AT_ONCE * PARTS_OF_A_UNIT;
 const PARTS_FOR_A_BYTE_MATCHED_BEYOND_ITS_READ: u64 = PARTS_OF_A_UNIT - PARTS_FOR_A_BYTE_READ;
 pub const UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL: u64 = 136;
 const PARTS_FOR_A_PAGE_OPENED_FROM_THE_SPILL: u64 =
@@ -103,16 +107,27 @@ pub enum ByteWork {
     Decoded,
     Digested,
     ConvertedAgain,
+    Searched,
 }
 
 impl ByteWork {
+    #[must_use]
+    pub const fn most_bytes_charged_at_once(self) -> u64 {
+        match MOST_PARTS_CHARGED_AT_ONCE.checked_div(self.parts_for_a_byte()) {
+            Some(bytes) => bytes,
+            None => MOST_PARTS_CHARGED_AT_ONCE,
+        }
+    }
+
     fn parts_for_one_charge_of(self, bytes: u64) -> u64 {
         let parts = bytes.saturating_mul(self.parts_for_a_byte());
         match self {
             Self::Read => parts.max(LEAST_PARTS_FOR_A_READ),
-            Self::MatchedBeyondItsRead | Self::Decoded | Self::Digested | Self::ConvertedAgain => {
-                parts
-            }
+            Self::MatchedBeyondItsRead
+            | Self::Decoded
+            | Self::Digested
+            | Self::ConvertedAgain
+            | Self::Searched => parts,
         }
     }
 
@@ -123,6 +138,7 @@ impl ByteWork {
             Self::Decoded => PARTS_FOR_A_BYTE_DECODED,
             Self::Digested => PARTS_FOR_A_BYTE_DIGESTED,
             Self::ConvertedAgain => PARTS_FOR_A_BYTE_CONVERTED_AGAIN,
+            Self::Searched => PARTS_FOR_A_BYTE_SEARCHED,
         }
     }
 }

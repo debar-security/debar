@@ -10,7 +10,9 @@ use regex_automata::util::primitives::StateID;
 use regex_automata::util::start;
 
 use crate::backtracking_search::SubjectBytes as _;
+use crate::searched_work::SearchedWork;
 use crate::whole_object::{ObjectPages, PagedSubject};
+use crate::work_meter::WorkMeter;
 
 #[derive(Debug)]
 pub(crate) enum PagedSearchFailure {
@@ -150,6 +152,7 @@ pub(crate) fn search_in_place(
     subject: &mut PagedSubject<'_, '_>,
     from: usize,
     anchored: Anchored,
+    searched: &mut SearchedWork<'_>,
 ) -> Result<Option<(usize, usize)>, PagedSearchFailure> {
     let anchored_at_from = anchored == Anchored::Yes || forward.is_always_start_anchored();
     search(
@@ -159,6 +162,7 @@ pub(crate) fn search_in_place(
         subject,
         from,
         anchored,
+        searched,
     )
 }
 
@@ -168,6 +172,7 @@ pub(crate) fn search_lazily(
     subject: &mut PagedSubject<'_, '_>,
     from: usize,
     anchored: Anchored,
+    searched: &mut SearchedWork<'_>,
 ) -> Result<Option<(usize, usize)>, PagedSearchFailure> {
     let anchored_at_from =
         anchored == Anchored::Yes || expression.forward().get_nfa().is_always_start_anchored();
@@ -185,6 +190,7 @@ pub(crate) fn search_lazily(
         subject,
         from,
         anchored,
+        searched,
     )
 }
 
@@ -195,9 +201,10 @@ fn search<F: Stepping, R: Stepping>(
     subject: &mut PagedSubject<'_, '_>,
     from: usize,
     anchored: Anchored,
+    searched: &mut SearchedWork<'_>,
 ) -> Result<Option<(usize, usize)>, PagedSearchFailure> {
-    let end = match_end(forward, subject, from, anchored)?;
-    match_from_its_end(reverse, anchored_at_from, subject, from, end)
+    let end = match_end(forward, subject, from, anchored, searched)?;
+    match_from_its_end(reverse, anchored_at_from, subject, from, end, searched)
 }
 
 pub(crate) fn search_in_place_from_its_end(
@@ -207,6 +214,7 @@ pub(crate) fn search_in_place_from_its_end(
     from: usize,
     anchored: Anchored,
     end: Option<usize>,
+    searched: &mut SearchedWork<'_>,
 ) -> Result<Option<(usize, usize)>, PagedSearchFailure> {
     let anchored_at_from = anchored == Anchored::Yes || forward.is_always_start_anchored();
     match_from_its_end(
@@ -215,6 +223,7 @@ pub(crate) fn search_in_place_from_its_end(
         subject,
         from,
         end,
+        searched,
     )
 }
 
@@ -224,6 +233,7 @@ fn match_from_its_end<R: Stepping>(
     subject: &mut PagedSubject<'_, '_>,
     from: usize,
     end: Option<usize>,
+    searched: &mut SearchedWork<'_>,
 ) -> Result<Option<(usize, usize)>, PagedSearchFailure> {
     let Some(end) = end else {
         return Ok(None);
@@ -231,8 +241,8 @@ fn match_from_its_end<R: Stepping>(
     if end == from || anchored_at_from {
         return Ok(Some((from, end)));
     }
-    let start =
-        match_start(reverse, subject, from, end)?.ok_or(PagedSearchFailure::Unsearchable)?;
+    let start = match_start(reverse, subject, from, end, searched)?
+        .ok_or(PagedSearchFailure::Unsearchable)?;
     Ok(Some((start, end)))
 }
 
@@ -241,14 +251,38 @@ fn match_end<F: Stepping>(
     subject: &mut PagedSubject<'_, '_>,
     from: usize,
     anchored: Anchored,
+    searched: &mut SearchedWork<'_>,
 ) -> Result<Option<usize>, PagedSearchFailure> {
     let look_behind = match from.checked_sub(1) {
         Some(before) => Some(byte_at(subject, before)?),
         None => None,
     };
     let mut scan = ForwardScan::starting(forward, look_behind, from, anchored)?;
-    subject.visit_forward(from, |bytes| scan.feed(forward, bytes))?;
+    let mut refused = None;
+    subject.visit_forward(from, |bytes| {
+        let before = scan.at;
+        let fed = scan.feed(forward, bytes);
+        charged_once_searched(searched, scan.at.saturating_sub(before), &mut refused)?;
+        fed
+    })?;
+    if let Some(refusal) = refused {
+        return Err(PagedSearchFailure::Input(refusal));
+    }
     scan.finish(forward, subject.length())
+}
+
+fn charged_once_searched(
+    searched: &mut SearchedWork<'_>,
+    bytes: usize,
+    refused: &mut Option<InputError>,
+) -> ControlFlow<()> {
+    match searched.searched(bytes) {
+        Ok(()) => ControlFlow::Continue(()),
+        Err(refusal) => {
+            *refused = Some(refusal);
+            ControlFlow::Break(())
+        }
+    }
 }
 
 struct ForwardScan<State> {
@@ -288,7 +322,7 @@ impl<State: Copy> ForwardScan<State> {
         while let Some(byte) = bytes.get(index) {
             let Some(next) = forward.next(self.state, *byte) else {
                 self.stopped = Reached::Quit;
-                return ControlFlow::Break(());
+                return self.stopped_after(index);
             };
             self.state = next;
             if forward.is_special(self.state) {
@@ -303,7 +337,7 @@ impl<State: Copy> ForwardScan<State> {
                     }
                     ended @ (Reached::Dead | Reached::Quit) => {
                         self.stopped = ended;
-                        return ControlFlow::Break(());
+                        return self.stopped_after(index);
                     }
                 }
             }
@@ -311,6 +345,11 @@ impl<State: Copy> ForwardScan<State> {
         }
         self.at = self.at.saturating_add(bytes.len());
         ControlFlow::Continue(())
+    }
+
+    fn stopped_after(&mut self, index: usize) -> ControlFlow<()> {
+        self.at = self.at.saturating_add(index).saturating_add(1);
+        ControlFlow::Break(())
     }
 
     fn finish<F: Stepping<State = State>>(
@@ -346,12 +385,16 @@ pub(crate) struct SharedSearch<'a, 'm> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FirstMatchEnd {
     Unknown,
-    Known(Option<usize>),
+    Known {
+        end: Option<usize>,
+        searched_bytes: u64,
+    },
 }
 
 pub(crate) fn first_match_ends_sharing_one_read(
     pages: &mut ObjectPages<'_>,
     searches: &[SharedSearch<'_, '_>],
+    work: &WorkMeter,
 ) -> Result<Vec<FirstMatchEnd>, InputError> {
     let mut object = pages.subject(0, u64::MAX);
     let mut scans: Vec<_> = searches
@@ -371,11 +414,20 @@ pub(crate) fn first_match_ends_sharing_one_read(
         .map(|search| search.subject_start)
         .min()
         .unwrap_or(0);
+    let mut charged_per_search: Vec<SearchedWork<'_>> = searches
+        .iter()
+        .map(|_| SearchedWork::charging(work))
+        .collect();
     let mut at = from;
+    let mut refused = None;
     object.visit_forward(from, |bytes| {
         let bytes_end = at.saturating_add(bytes.len());
         let mut searching = false;
-        for (search, scan) in searches.iter().zip(scans.iter_mut()) {
+        for ((search, scan), searched) in searches
+            .iter()
+            .zip(scans.iter_mut())
+            .zip(charged_per_search.iter_mut())
+        {
             let Some(scan) = scan.as_mut().filter(|scan| !scan.is_stopped()) else {
                 continue;
             };
@@ -384,11 +436,16 @@ pub(crate) fn first_match_ends_sharing_one_read(
             let fed = bytes
                 .get(first.saturating_sub(at)..last.saturating_sub(at))
                 .unwrap_or_default();
-            if !fed.is_empty()
-                && scan
-                    .feed(&mut InPlaceStepping(search.forward), fed)
-                    .is_break()
-            {
+            if fed.is_empty() {
+                searching |= search.subject_end > bytes_end;
+                continue;
+            }
+            let before = scan.at;
+            let stopped = scan
+                .feed(&mut InPlaceStepping(search.forward), fed)
+                .is_break();
+            charged_once_searched(searched, scan.at.saturating_sub(before), &mut refused)?;
+            if stopped {
                 continue;
             }
             searching |= search.subject_end > bytes_end;
@@ -400,10 +457,14 @@ pub(crate) fn first_match_ends_sharing_one_read(
             ControlFlow::Break(())
         }
     })?;
+    if let Some(refusal) = refused {
+        return Err(refusal);
+    }
     Ok(searches
         .iter()
         .zip(scans)
-        .map(|(search, scan)| {
+        .zip(charged_per_search)
+        .map(|((search, scan), searched)| {
             scan.and_then(|scan| {
                 scan.finish(
                     &mut InPlaceStepping(search.forward),
@@ -411,7 +472,10 @@ pub(crate) fn first_match_ends_sharing_one_read(
                 )
                 .ok()
             })
-            .map_or(FirstMatchEnd::Unknown, FirstMatchEnd::Known)
+            .map_or(FirstMatchEnd::Unknown, |end| FirstMatchEnd::Known {
+                end,
+                searched_bytes: searched.charged_bytes(),
+            })
         })
         .collect())
 }
@@ -435,6 +499,7 @@ fn match_start<R: Stepping>(
     subject: &mut PagedSubject<'_, '_>,
     from: usize,
     end: usize,
+    searched: &mut SearchedWork<'_>,
 ) -> Result<Option<usize>, PagedSearchFailure> {
     let look_behind = if end < subject.length() {
         Some(byte_at(subject, end)?)
@@ -447,11 +512,15 @@ fn match_start<R: Stepping>(
     let mut found = None;
     let mut at = end;
     let mut stopped = Reached::Searching;
+    let mut refused = None;
     subject.visit_backward(from, end, |bytes| {
+        let before = at;
+        let mut walked = ControlFlow::Continue(());
         for byte in bytes.iter().rev() {
             let Some(next) = reverse.next(state, *byte) else {
                 stopped = Reached::Quit;
-                return ControlFlow::Break(());
+                walked = ControlFlow::Break(());
+                break;
             };
             state = next;
             at = at.saturating_sub(1);
@@ -461,13 +530,18 @@ fn match_start<R: Stepping>(
                     Reached::Match => found = Some(at.saturating_add(1)),
                     ended @ (Reached::Dead | Reached::Quit) => {
                         stopped = ended;
-                        return ControlFlow::Break(());
+                        walked = ControlFlow::Break(());
+                        break;
                     }
                 }
             }
         }
-        ControlFlow::Continue(())
+        charged_once_searched(searched, before.saturating_sub(at), &mut refused)?;
+        walked
     })?;
+    if let Some(refusal) = refused {
+        return Err(PagedSearchFailure::Input(refusal));
+    }
     match stopped {
         Reached::Dead => return Ok(found),
         Reached::Quit => return Err(PagedSearchFailure::Unsearchable),
@@ -520,6 +594,7 @@ mod tests {
         search_in_place_from_its_end, search_lazily,
     };
     use crate::backtracking_search::{BacktrackingBounds, backtracking_search, search_subject};
+    use crate::searched_work::SearchedWork;
     use crate::whole_object::ObjectPages;
     use crate::work_meter::WorkMeter;
 
@@ -634,15 +709,27 @@ mod tests {
                         .collect();
                     let bytes = &object.as_slice();
                     let mut pages = ObjectPages::new(bytes, page_length, 2);
-                    let shared = first_match_ends_sharing_one_read(&mut pages, &searches).unwrap();
+                    let shared = first_match_ends_sharing_one_read(
+                        &mut pages,
+                        &searches,
+                        &WorkMeter::unlimited(),
+                    )
+                    .unwrap();
                     for (((forward, reverse), (start, end)), first_end) in
                         automata.iter().zip(&subjects).zip(shared)
                     {
                         let mut alone = ObjectPages::new(bytes, page_length, 2);
                         let mut subject = alone.subject(*start as u64, *end as u64);
-                        let expected =
-                            search_in_place(forward, reverse, &mut subject, 0, anchored).unwrap();
-                        let FirstMatchEnd::Known(first_end) = first_end else {
+                        let expected = search_in_place(
+                            forward,
+                            reverse,
+                            &mut subject,
+                            0,
+                            anchored,
+                            &mut SearchedWork::charging(&WorkMeter::unlimited()),
+                        )
+                        .unwrap();
+                        let FirstMatchEnd::Known { end: first_end, .. } = first_end else {
                             panic!("no first end for {object:?} {start}..{end}");
                         };
                         let found = search_in_place_from_its_end(
@@ -652,6 +739,7 @@ mod tests {
                             0,
                             anchored,
                             first_end,
+                            &mut SearchedWork::charging(&WorkMeter::unlimited()),
                         )
                         .unwrap();
                         assert_eq!(
@@ -684,6 +772,7 @@ mod tests {
                     &mut subject,
                     from,
                     anchored,
+                    &mut SearchedWork::charging(&WorkMeter::unlimited()),
                 )
                 .unwrap();
                 assert_eq!(
@@ -708,8 +797,15 @@ mod tests {
                 let bytes = &object;
                 let mut pages = ObjectPages::new(bytes, page_length, 2);
                 let mut subject = pages.subject(subject_start as u64, object.len() as u64);
-                let through_pages =
-                    search_lazily(&lazy, &mut cache, &mut subject, from, anchored).unwrap();
+                let through_pages = search_lazily(
+                    &lazy,
+                    &mut cache,
+                    &mut subject,
+                    from,
+                    anchored,
+                    &mut SearchedWork::charging(&WorkMeter::unlimited()),
+                )
+                .unwrap();
                 assert_eq!(
                     through_pages, expected,
                     "{pattern:?} in {haystack:?} from {from} {anchored:?}, pages of {page_length}"
