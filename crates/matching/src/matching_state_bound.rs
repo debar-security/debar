@@ -1,4 +1,4 @@
-use debar_image::{Image, ImageError, KindsMalformed, SignatureGroup};
+use debar_image::{Image, ImageError, KindsMalformed, MatchingCounts};
 
 use crate::pattern_scan::{
     HELD_PER_POSITIONAL_PROGRAM, HELD_PER_PROGRAM_HIT_IN_A_PASS, HITS_HELD_PER_PASS,
@@ -46,49 +46,33 @@ pub fn largest_matching_state_bytes(image: &Image<'_>) -> Result<u64, MatchingSt
         else {
             continue;
         };
-        let mut of_the_kind = 0u64;
-        for group in description.groups() {
-            of_the_kind = of_the_kind.saturating_add(
-                matching_state_of_a_group(image, group).map_err(MatchingStateUnreadable::Image)?,
-            );
-        }
-        largest = largest.max(of_the_kind);
+        largest = largest.max(matching_state_of(description.matching_counts));
     }
     Ok(largest)
 }
 
-fn matching_state_of_a_group(image: &Image<'_>, group: SignatureGroup) -> Result<u64, ImageError> {
-    let widened = |count: usize| u64::try_from(count).unwrap_or(u64::MAX);
-    let (patterns, pass) = image.pattern_group(group)?.map_or((0, 0), |view| {
-        (
-            widened(view.all_signature_count()),
-            held_by_one_pass(
-                u64::from(view.programs_at_one_position()),
-                widened(view.positional_program_count()),
-            ),
-        )
-    });
-    let Some(logical) = image.logical_group(group)? else {
-        return Ok((patterns / BITS_PER_BYTE).saturating_add(pass));
-    };
-    let subsignatures = widened(logical.subsignature_count());
-    let signatures = widened(logical.signature_count());
-    Ok([
-        patterns / BITS_PER_BYTE,
-        pass,
-        subsignatures / BITS_PER_BYTE,
-        signatures.saturating_mul(BITSETS_PER_SIGNATURE) / BITS_PER_BYTE,
-        signatures.saturating_mul(ARMED_IN_ORDER_BYTES.saturating_add(ARMED_CANDIDATE_BYTES)),
-        u64::from(logical.counted_subsignature_count()).saturating_mul(MAP_ENTRY_BYTES),
-        logical
-            .counted_matches_at_most()
+fn matching_state_of(counts: MatchingCounts) -> u64 {
+    [
+        counts.pattern_signatures / BITS_PER_BYTE,
+        held_by_one_pass(counts.programs_at_one_position, counts.positional_programs),
+        counts.subsignatures / BITS_PER_BYTE,
+        counts
+            .logical_signatures
+            .saturating_mul(BITSETS_PER_SIGNATURE)
+            / BITS_PER_BYTE,
+        counts
+            .logical_signatures
+            .saturating_mul(ARMED_IN_ORDER_BYTES.saturating_add(ARMED_CANDIDATE_BYTES)),
+        counts.counted_subsignatures.saturating_mul(MAP_ENTRY_BYTES),
+        counts
+            .counted_matches_at_most
             .saturating_mul(COUNTED_START_BYTES),
-        logical
-            .program_trigger_subsignature_count()
+        counts
+            .program_trigger_subsignatures
             .saturating_mul(MAP_ENTRY_BYTES),
     ]
     .into_iter()
-    .fold(0u64, u64::saturating_add))
+    .fold(0u64, u64::saturating_add)
 }
 
 #[must_use]

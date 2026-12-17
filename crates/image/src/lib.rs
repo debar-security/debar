@@ -17,6 +17,7 @@ mod image;
 mod layout;
 mod logical_expression;
 mod logical_group;
+mod matching_counts;
 mod model;
 mod names;
 mod object_kind;
@@ -66,6 +67,7 @@ pub use logical_group::{
     ConditionsRecord, LogicalGroup, LogicalGroupMalformed, LogicalSignatureId,
     LogicalSignatureRecord, MatchingPass, SubsignatureRecord,
 };
+pub use matching_counts::MatchingCounts;
 pub use model::{
     ByteComparison, ByteEncoding, ByteOrder, ByteSet, Category, ContainerSignature,
     ContentSubsignature, ContextTest, CountComparison, CountTest, DatabaseRecord, Digest,

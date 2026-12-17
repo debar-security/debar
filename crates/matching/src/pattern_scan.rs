@@ -7,10 +7,10 @@ use debar_image::{
     AnchorCase, AnchorTables, AnchoredProgram, ArmedAnchor, Category, Displacement,
     ExecutableAnchor, GroupMalformed, HeldStarts, Image, ImageError, Indicator, KindsMalformed,
     LONG_ANCHOR_LENGTH, LogicalGroup, LogicalSignatureId, LongAnchorFilter, LongAnchorTable,
-    MatchingPass, ObjectKind, OffsetAction, PartMemory, PatternGroup, PatternSignatureId,
-    PatternSignatureRecord, Placement, PlugInSubsignatures, ProgramHeader, ProgramId, ProgramView,
-    RecordedOutcome, ReportWindows, SHORT_ANCHOR_LENGTH, SelectionFilter, ShortAnchorBucket,
-    ShortAnchorFilter, ShortAnchorSearch, SignatureGroup, ascii_lowercase,
+    MatchingCounts, MatchingPass, ObjectKind, OffsetAction, PartMemory, PatternGroup,
+    PatternSignatureId, PatternSignatureRecord, Placement, PlugInSubsignatures, ProgramHeader,
+    ProgramId, ProgramView, RecordedOutcome, ReportWindows, SHORT_ANCHOR_LENGTH, SelectionFilter,
+    ShortAnchorBucket, ShortAnchorFilter, ShortAnchorSearch, SignatureGroup, ascii_lowercase,
 };
 
 use debar_platform::input::{InputError, ObjectBytes};
@@ -3242,6 +3242,7 @@ fn selected_groups<'m>(
         }
         GroupSelection::ForKind(_) => None,
     };
+    let mut declared: Option<MatchingCounts> = None;
     let mut wanted: Vec<SignatureGroup> = Vec::new();
     let layout = match selection {
         GroupSelection::TypeRecognitionOnly(_)
@@ -3259,6 +3260,7 @@ fn selected_groups<'m>(
                 .flatten()
                 .ok_or(PatternScanError::KindNotDescribed(kind))?;
             wanted.extend(description.groups());
+            declared = Some(description.matching_counts);
             if let Some(group) = types_found_in.filter(|group| !wanted.contains(group)) {
                 wanted.push(group);
             }
@@ -3277,6 +3279,17 @@ fn selected_groups<'m>(
                 view,
                 image.logical_group(group)?,
                 image.plug_in_subsignatures(group)?,
+            ));
+        }
+    }
+    if let Some(declared) = declared {
+        let held = groups
+            .iter()
+            .map(|(_, view, logical, _)| MatchingCounts::of_a_group(Some(view), logical.as_ref()))
+            .fold(MatchingCounts::default(), MatchingCounts::and);
+        if !held.within(declared) {
+            return Err(PatternScanError::Kinds(
+                KindsMalformed::MatchingCountsUnderstated,
             ));
         }
     }
