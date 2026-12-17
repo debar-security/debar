@@ -38,7 +38,10 @@ impl<'o> WholeObject<'o> {
             return Ok(Self::Held(Cow::Owned(held)));
         }
         let mut pages = ObjectPages::new(object, PAGE_LENGTH, pages_held_within(bytes_held));
-        pages.repeats_paid_by = reads_charged_to.cloned();
+        if let Some(work) = reads_charged_to {
+            charge_reading_whole_in_steps(work, length)?;
+            pages.repeats_paid_by = Some(work.clone());
+        }
         Ok(Self::Paged(pages))
     }
 
@@ -86,9 +89,7 @@ impl<'o> WholeObject<'o> {
 }
 
 fn read_in_steps(object: &dyn ObjectBytes, held: &mut [u8]) -> Result<(), InputError> {
-    let step_length = usize::try_from(ByteWork::Read.most_bytes_charged_at_once())
-        .unwrap_or(usize::MAX)
-        .max(1);
+    let step_length = usize::try_from(bytes_read_in_one_step()).unwrap_or(usize::MAX);
     if held.is_empty() {
         return object.read_at(0, held);
     }
@@ -98,6 +99,21 @@ fn read_in_steps(object: &dyn ObjectBytes, held: &mut [u8]) -> Result<(), InputE
         offset = offset.saturating_add(u64::try_from(step.len()).unwrap_or(u64::MAX));
     }
     Ok(())
+}
+
+fn charge_reading_whole_in_steps(work: &WorkMeter, length: u64) -> Result<(), InputError> {
+    let mut charged = 0u64;
+    while charged < length {
+        let step = bytes_read_in_one_step().min(length.saturating_sub(charged));
+        work.charge_bytes_within_the_budget(ByteWork::Read, step)?;
+        charged = charged.saturating_add(step);
+    }
+    Ok(())
+}
+
+const fn bytes_read_in_one_step() -> u64 {
+    let most = ByteWork::Read.most_bytes_charged_at_once();
+    if most == 0 { 1 } else { most }
 }
 
 fn pages_held_within(bytes_held: Option<u64>) -> usize {
@@ -118,7 +134,6 @@ pub(crate) struct ObjectPages<'o> {
     failure: Option<InputError>,
     repeats_paid_by: Option<WorkMeter>,
     read_this_pass: PageSet,
-    read_before: PageSet,
 }
 
 #[derive(Default)]
@@ -173,7 +188,6 @@ impl<'o> ObjectPages<'o> {
             failure: None,
             repeats_paid_by: None,
             read_this_pass: PageSet::default(),
-            read_before: PageSet::default(),
         }
     }
 
@@ -266,9 +280,7 @@ impl<'o> ObjectPages<'o> {
     }
 
     fn read_page(&mut self, index: u64) -> Result<(), InputError> {
-        let first_read_ever = self.read_before.newly_holds(index);
-        let first_read_this_pass = self.read_this_pass.newly_holds(index);
-        let reading = if first_read_this_pass && !first_read_ever {
+        let reading = if self.read_this_pass.newly_holds(index) {
             Reading::PaidBefore
         } else {
             Reading::Charged
@@ -447,7 +459,7 @@ mod tests {
     };
     use debar_platform::input::{InputError, ObjectBytes};
 
-    use super::ObjectPages;
+    use super::{ObjectPages, PAGE_LENGTH, WholeObject};
     use crate::backtracking_search::{
         BacktrackingBounds, BacktrackingSearch, SubjectBytes, search_subject,
     };
@@ -669,6 +681,7 @@ mod tests {
             bytes: bytes.clone(),
             work: paged_work.clone(),
         };
+        paged_work.charge_bytes(ByteWork::Read, length);
         let mut object_pages = ObjectPages::new(&object, PAGE, 1);
         object_pages.repeats_paid_by = Some(paged_work.clone());
         let mut subject = object_pages.subject(0, length);
@@ -690,37 +703,31 @@ mod tests {
     }
 
     #[test]
-    fn every_page_is_charged_on_its_first_read_whichever_pass_first_reads_it() {
-        let length = 5 * PAGE + 7;
-        let held_work = WorkMeter::unlimited();
-        held_work.charge_bytes(ByteWork::Read, u64::try_from(length).unwrap());
-        let paged_work = WorkMeter::unlimited();
-        let object = EachReadCharged {
-            bytes: vec![b'.'; length],
-            work: paged_work.clone(),
-        };
-        let mut pages = ObjectPages::new(&object, PAGE, 1);
-        pages.repeats_paid_by = Some(paged_work.clone());
-        let mut each_pass_through = |end: usize| {
-            pages
-                .subject(0, u64::try_from(end).unwrap())
-                .visit_forward(0, |_| ControlFlow::Continue(()))
-                .unwrap();
-            paged_work.spent()
-        };
+    fn a_paged_object_is_charged_as_reading_it_held_whether_or_not_a_search_reads_it() {
+        for length in [7, 5 * PAGE_LENGTH + 7] {
+            let charged_held_and_paged = [None, Some(0)].map(|bytes_held| {
+                let work = WorkMeter::unlimited();
+                let object = EachReadCharged {
+                    bytes: vec![b'.'; length],
+                    work: work.clone(),
+                };
+                let mut whole = WholeObject::of(&object, Some(&work), bytes_held).unwrap();
+                let charged_before_a_search = work.spent();
+                for _ in 0..2 {
+                    if let WholeObject::Paged(pages) = &mut whole {
+                        pages
+                            .subject(0, u64::try_from(length).unwrap())
+                            .visit_forward(0, |_| ControlFlow::Continue(()))
+                            .unwrap();
+                    }
+                }
+                (charged_before_a_search, work.spent())
+            });
 
-        let after_the_first_page = each_pass_through(PAGE);
-        let after_every_page = each_pass_through(length);
-        let after_a_pass_again = each_pass_through(length);
-
-        let one_page = WorkMeter::unlimited();
-        one_page.charge_bytes(ByteWork::Read, u64::try_from(PAGE).unwrap());
-        assert_eq!(after_the_first_page, one_page.spent());
-        assert!(
-            after_every_page >= held_work.spent(),
-            "{after_every_page} charged paged, {} held",
-            held_work.spent()
-        );
-        assert_eq!(after_a_pass_again, after_every_page);
+            let [(held, _), (paged_before_a_search, paged_after_two_passes)] =
+                charged_held_and_paged;
+            assert_eq!(paged_before_a_search, held, "{length} bytes");
+            assert_eq!(paged_after_two_passes, held, "{length} bytes");
+        }
     }
 }
