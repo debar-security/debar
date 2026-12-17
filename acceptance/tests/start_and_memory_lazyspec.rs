@@ -5,6 +5,7 @@ use acceptance::bzip2_files::bzip2_file;
 use acceptance::largest_file::{
     EXPRESSIONS_TO_THE_END, LARGEST_FILE, expressions_to_the_end, matched_only_to_the_end,
 };
+use acceptance::ole2_document::{Node, ole2_document};
 use acceptance::produced_bytes::{
     NONE_HELD, UNBOUNDED, a_member_decoded_past_the_held_room, ended_complete, first_difference,
     hands_matching_a_part_whole, produced_bytes_corpus, seen_by_signatures,
@@ -1406,7 +1407,7 @@ fn worst_case_databases(directory: &Path) -> PathBuf {
     write_file(
         &databases.join("types.ftm"),
         format!(
-            "0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP\n0:0:4d534346:CAB:CL_TYPE_ANY:CL_TYPE_MSCAB\n0:0:377abcaf271c:7Zip:CL_TYPE_ANY:CL_TYPE_7Z\n0:0:255044462d:PDF:CL_TYPE_ANY:CL_TYPE_PDF\n1:*:{}:CAB-SFX:CL_TYPE_ANY:CL_TYPE_CABSFX\n",
+            "0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP\n0:0:4d534346:CAB:CL_TYPE_ANY:CL_TYPE_MSCAB\n0:0:377abcaf271c:7Zip:CL_TYPE_ANY:CL_TYPE_7Z\n0:0:255044462d:PDF:CL_TYPE_ANY:CL_TYPE_PDF\n0:0:d0cf11e0a1b11ae1:OLE2:CL_TYPE_ANY:CL_TYPE_MSOLE2\n0:0:46726f6d3a20:Mail:CL_TYPE_ANY:CL_TYPE_MAIL\n0:0:46726f6d20:MBox:CL_TYPE_ANY:CL_TYPE_MAIL\n1:*:{}:CAB-SFX:CL_TYPE_ANY:CL_TYPE_CABSFX\n",
             lowercase_hex(CABINET_SELF_EXTRACTING_MARK)
         )
         .as_bytes(),
@@ -1514,6 +1515,47 @@ fn seven_zip_header_listing_named_files(files: u32) -> Vec<u8> {
     [start_header(0, &header), header].concat()
 }
 
+fn zip_of_empty_members(members: usize) -> Vec<u8> {
+    let members: Vec<Member> = (0..members)
+        .map(|index| Member::stored(&format!("m{index}"), b""))
+        .collect();
+    zip_archive(&members)
+}
+
+fn ole2_of_storages_of_streams(storages: usize, streams: usize) -> Vec<u8> {
+    let storages: Vec<Node> = (0..storages)
+        .map(|storage| {
+            Node::storage(
+                &format!("s{storage}"),
+                (0..streams)
+                    .map(|stream| Node::stream(&format!("t{stream}"), b"x"))
+                    .collect(),
+            )
+        })
+        .collect();
+    ole2_document(&storages)
+}
+
+fn mail_of_parts(boundary: &str, parts: usize) -> String {
+    let mut message = format!(
+        "From: a@example.com\nMIME-Version: 1.0\nContent-Type: multipart/mixed; boundary=\"{boundary}\"\n\n"
+    );
+    for _ in 0..parts {
+        write!(message, "--{boundary}\nContent-Type: text/plain\n\nx\n").unwrap();
+    }
+    writeln!(message, "--{boundary}--").unwrap();
+    message
+}
+
+fn mailbox_of_messages(messages: usize, parts: usize) -> Vec<u8> {
+    let mut mailbox = String::new();
+    for index in 0..messages {
+        writeln!(mailbox, "From someone@example.com Sat Jan  3 01:05:34 1996").unwrap();
+        mailbox.push_str(&mail_of_parts(&format!("b{index}"), parts));
+    }
+    mailbox.into_bytes()
+}
+
 fn worst_cases_measured_against_their_peak() -> Vec<MeasuredFile> {
     let directory = scratch_directory("peak-from-settings-worst-cases").unwrap();
     let image = worst_case_databases(&directory);
@@ -1549,6 +1591,26 @@ fn worst_cases_measured_against_their_peak() -> Vec<MeasuredFile> {
             "a file of 1 MiB repeating an anchor 2,000 signatures share",
             "anchors.bin",
             SHARED_ANCHOR.repeat(262_144),
+        ),
+        (
+            "a ZIP of 65,535 members",
+            "members.zip",
+            zip_of_empty_members(65_535),
+        ),
+        (
+            "an OLE2 document of 150 storages of 150 streams of a byte each",
+            "storages.ole2",
+            ole2_of_storages_of_streams(150, 150),
+        ),
+        (
+            "a mail message of 10,000 parts",
+            "parts.eml",
+            mail_of_parts("b", 10_000).into_bytes(),
+        ),
+        (
+            "an mbox of 200 messages of 50 parts each",
+            "messages.mbox",
+            mailbox_of_messages(200, 50),
         ),
     ]
     .into_iter()
