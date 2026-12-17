@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
 
-use zerocopy::little_endian::{U16, U32};
+use zerocopy::little_endian::{U16, U32, U64};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
+use crate::matching_counts::{COUNTED_FIELDS, MatchingCounts};
 use crate::model::{ByteSet, SignatureGroup};
 use crate::object_kind::ObjectKind;
 
@@ -168,6 +169,7 @@ pub enum KindsMalformed {
     Layout,
     UnknownKind,
     FoundByDebarAloneButNotEmbedded,
+    MatchingCountsUnderstated,
 }
 
 #[derive(FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
@@ -213,6 +215,7 @@ struct KindEntry {
     offset_cap: U16,
     first_host: U32,
     host_count: U32,
+    matching_counts: [U64; COUNTED_FIELDS],
 }
 
 fn code_or_none(kind: Option<ObjectKind>) -> u16 {
@@ -291,6 +294,7 @@ pub fn build(
     kinds: &BTreeMap<ObjectKind, KindDescription>,
     typing: Option<TypingRules>,
     text: Option<TextNormalisation>,
+    counts_of_groups: &BTreeMap<SignatureGroup, MatchingCounts>,
 ) -> Result<Vec<u8>, KindsNotBuilt> {
     let count = |value: usize| u32::try_from(value).map_err(|_| KindsNotBuilt::TooLarge);
     let mut entries = Vec::with_capacity(kinds.len());
@@ -340,6 +344,7 @@ pub fn build(
             }),
             first_host: U32::new(count(hosts.len())?),
             host_count: U32::new(count(offset.host_kinds.len())?),
+            matching_counts: matching_counts_of(description, typing, counts_of_groups),
         });
         names.extend_from_slice(description.format_name.as_bytes());
         groups.extend(description.groups.iter().map(|group| U32::new(group.0)));
@@ -387,6 +392,29 @@ pub fn build(
     Ok(bytes)
 }
 
+fn matching_counts_of(
+    description: &KindDescription,
+    typing: Option<TypingRules>,
+    counts_of_groups: &BTreeMap<SignatureGroup, MatchingCounts>,
+) -> [U64; COUNTED_FIELDS] {
+    let recognition_groups = typing.into_iter().flat_map(|rules| {
+        [
+            rules.recognition_group,
+            rules.recognition_beyond_the_reference,
+        ]
+    });
+    let selected = description.groups.iter().copied().chain(
+        recognition_groups
+            .flatten()
+            .filter(|group| !description.groups.contains(group)),
+    );
+    let counts = selected
+        .filter_map(|group| counts_of_groups.get(&group).copied())
+        .fold(MatchingCounts::default(), MatchingCounts::and);
+    let mut fields = counts.fields().map(U64::new);
+    std::array::from_fn(|_| fields.next().unwrap_or(U64::new(0)))
+}
+
 fn group_or_none(group: Option<SignatureGroup>) -> (U32, U32) {
     (
         U32::new(u32::from(group.is_some())),
@@ -413,6 +441,8 @@ pub struct KindView<'m> {
     pub matched_again_as: Option<ObjectKind>,
     pub offset_action: Option<OffsetAction>,
     pub executable: bool,
+    matching_counts: &'m [U64; COUNTED_FIELDS],
+    entry_index: usize,
     groups: &'m [U32],
     retypes: &'m [U16],
     offset_hosts: HostsView<'m>,
@@ -426,6 +456,15 @@ enum HostsView<'m> {
 }
 
 impl KindView<'_> {
+    pub(crate) const fn entry_index(&self) -> usize {
+        self.entry_index
+    }
+
+    #[must_use]
+    pub fn matching_counts(&self) -> MatchingCounts {
+        MatchingCounts::from_fields(self.matching_counts.iter().map(|field| field.get()))
+    }
+
     pub fn groups(&self) -> impl Iterator<Item = SignatureGroup> + '_ {
         self.groups.iter().map(|group| SignatureGroup(group.get()))
     }
@@ -601,6 +640,8 @@ impl<'m> ObjectKinds<'m> {
             matched_again_as: kind_or_none(entry.matched_again_as.get())?,
             offset_action,
             executable: flag(EXECUTABLE),
+            matching_counts: &entry.matching_counts,
+            entry_index: index,
             groups,
             retypes,
             offset_hosts,
@@ -692,7 +733,12 @@ mod tests {
     #[test]
     fn a_kind_found_by_debar_alone_that_would_retype_its_host_is_not_built() {
         assert_eq!(
-            build(&retyping_kind(FoundBy::DebarAlone), None, None),
+            build(
+                &retyping_kind(FoundBy::DebarAlone),
+                None,
+                None,
+                &BTreeMap::new()
+            ),
             Err(KindsNotBuilt::FoundByDebarAloneButNotEmbedded(
                 ObjectKind::AppleDiskImage
             ))
@@ -701,7 +747,13 @@ mod tests {
 
     #[test]
     fn a_kind_found_by_debar_alone_that_would_retype_its_host_is_refused_when_read() {
-        let mut bytes = build(&retyping_kind(FoundBy::TheReference), None, None).unwrap();
+        let mut bytes = build(
+            &retyping_kind(FoundBy::TheReference),
+            None,
+            None,
+            &BTreeMap::new(),
+        )
+        .unwrap();
         let flags_at = std::mem::size_of::<KindsHeader>() + FLAGS_IN_AN_ENTRY_AT;
         bytes[flags_at] |= FOUND_BY_DEBAR_ALONE;
 

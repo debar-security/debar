@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::ops::Range;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use sha2::{Digest as _, Sha256};
 use zerocopy::FromBytes;
@@ -24,7 +25,7 @@ use crate::model::UnwantedCategory;
 use crate::model::{DatabaseRecord, Placement, Provenance, SignatureGroup, SignatureName};
 use crate::names::{NameId, NamesMalformed, NamesView};
 use crate::object_kind::ObjectKind;
-use crate::object_kinds::{KindsMalformed, ObjectKinds};
+use crate::object_kinds::{KindView, KindsMalformed, ObjectKinds};
 use crate::pattern_group::{
     GroupMalformed, PatternGroup, PatternSignatureId, PatternSignatureRecord, ProgramId,
     RecordedOutcome,
@@ -209,6 +210,8 @@ pub struct Image<'m> {
     programs: Option<ProgramIndex<'m>>,
     type_reaches: Vec<TypeReach>,
     type_magic: Option<TypeMagic<'m>>,
+    kinds_within_their_matching_counts:
+        [AtomicBool; ObjectKind::ALL.len() * SelectionShape::ALL.len()],
 }
 
 struct SectionFound {
@@ -292,6 +295,7 @@ impl<'m> Image<'m> {
             programs: None,
             type_reaches: Vec::new(),
             type_magic: None,
+            kinds_within_their_matching_counts: std::array::from_fn(|_| AtomicBool::new(false)),
         };
         image.programs = image.indexed_programs()?;
         image.type_reaches = image.checked_type_recognition()?;
@@ -540,6 +544,30 @@ impl<'m> Image<'m> {
             .map_err(ImageError::ObjectKindsMalformed)
     }
 
+    #[must_use]
+    #[inline]
+    pub fn matching_counts_checked(&self, kind: &KindView<'_>, selection: SelectionShape) -> bool {
+        self.matching_counts_record(kind, selection)
+            .is_some_and(|checked| checked.load(Ordering::Acquire))
+    }
+
+    pub fn record_matching_counts_checked(&self, kind: &KindView<'_>, selection: SelectionShape) {
+        if let Some(checked) = self.matching_counts_record(kind, selection) {
+            checked.store(true, Ordering::Release);
+        }
+    }
+
+    fn matching_counts_record(
+        &self,
+        kind: &KindView<'_>,
+        selection: SelectionShape,
+    ) -> Option<&AtomicBool> {
+        kind.entry_index()
+            .checked_mul(SelectionShape::ALL.len())
+            .and_then(|first| first.checked_add(selection.index()))
+            .and_then(|index| self.kinds_within_their_matching_counts.get(index))
+    }
+
     pub const fn type_magic(&self) -> Result<Option<TypeMagic<'m>>, ImageError> {
         Ok(self.type_magic)
     }
@@ -722,4 +750,27 @@ fn arrival_lag(
         }
     }
     Ok(Some(span))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SelectionShape {
+    OwnGroups,
+    WithTypeRecognition,
+    WithRecognitionBeyondTheReference,
+}
+
+impl SelectionShape {
+    pub const ALL: [Self; 3] = [
+        Self::OwnGroups,
+        Self::WithTypeRecognition,
+        Self::WithRecognitionBeyondTheReference,
+    ];
+
+    const fn index(self) -> usize {
+        match self {
+            Self::OwnGroups => 0,
+            Self::WithTypeRecognition => 1,
+            Self::WithRecognitionBeyondTheReference => 2,
+        }
+    }
 }

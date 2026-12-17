@@ -16,7 +16,7 @@ use debar_scan::{
 };
 use serde_json::{Map, Value, json};
 
-use crate::admission::Admission;
+use crate::admission::{Admission, AdmittedPeak};
 use crate::comparison_report::{limit_name, lowercase_hex};
 use crate::confinement::ConfinementInForce;
 use crate::scan_stop::{ScanStop, StopReason as LibraryStopReason, stop_that_ended_the_read};
@@ -269,6 +269,7 @@ pub(crate) struct PathsWalk<'scanner> {
     pub(crate) deepest_level: u64,
     pub(crate) scans_at_once: ThreadCount,
     pub(crate) admission: &'scanner Admission,
+    pub(crate) peak: AdmittedPeak,
     pub(crate) stop: Option<&'scanner ScanStop>,
 }
 
@@ -328,7 +329,9 @@ pub(crate) fn scan_paths<Finished: Send>(
             };
             Some(match walked {
                 Walked::File(located) => {
-                    let _admitted = match paths_walk.admission.admit_unless_stopped(paths_walk.stop)
+                    let _admitted = match paths_walk
+                        .admission
+                        .admit_unless_stopped(paths_walk.stop, paths_walk.peak)
                     {
                         Ok(admitted) => admitted,
                         Err(reason) => {

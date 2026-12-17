@@ -96,6 +96,7 @@ struct GroupHeader {
     report_overlap: U32,
     executable_placement_kinds: U32,
     latest_part_ends: U32,
+    programs_at_one_position: U32,
     parts: [PartExtent; PART_COUNT],
 }
 
@@ -345,6 +346,7 @@ struct PendingTables {
 struct BuiltTables {
     filter_bits: [u32; 2],
     bucket_bits: [u32; 2],
+    programs_at_one_position: u32,
     parts: [Vec<u8>; TABLE_PART_COUNT],
 }
 
@@ -356,6 +358,14 @@ impl PendingTables {
             mut short_anchors,
             everywhere,
         } = self;
+        let programs_at_one_position = [
+            most_sharing_one_anchor(long_anchors.iter().map(|entry| entry.anchor)),
+            most_sharing_one_anchor(folded_anchors.iter().map(|entry| entry.anchor)),
+            most_sharing_one_anchor(short_anchors.iter().map(|entry| entry.anchor)),
+            u32::try_from(everywhere.len()).unwrap_or(u32::MAX),
+        ]
+        .into_iter()
+        .fold(0u32, u32::saturating_add);
         let (long_filter_bits, long_bucket_bits) = long_geometry(&long_anchors);
         let (long_filter, long_buckets, long_anchors) =
             long_anchor_table(long_anchors, long_filter_bits, long_bucket_bits)?;
@@ -373,6 +383,7 @@ impl PendingTables {
         Ok(BuiltTables {
             filter_bits: [long_filter_bits, folded_filter_bits],
             bucket_bits: [long_bucket_bits, folded_bucket_bits],
+            programs_at_one_position,
             parts: [
                 long_filter,
                 long_buckets.as_bytes().to_vec(),
@@ -386,6 +397,16 @@ impl PendingTables {
             ],
         })
     }
+}
+
+fn most_sharing_one_anchor<A: Ord>(anchors: impl Iterator<Item = A>) -> u32 {
+    let mut anchors: Vec<A> = anchors.collect();
+    anchors.sort_unstable();
+    anchors
+        .chunk_by(|one, other| one == other)
+        .map(<[A]>::len)
+        .max()
+        .map_or(0, |sharing| u32::try_from(sharing).unwrap_or(u32::MAX))
 }
 
 fn case_variants(bytes: [u8; SHORT_ANCHOR_LENGTH]) -> Vec<[u8; SHORT_ANCHOR_LENGTH]> {
@@ -492,6 +513,7 @@ pub fn build(
             PartMemory::EarliestEnd => 0,
             PartMemory::FirstAndLatestEnds { latest } => latest,
         }),
+        programs_at_one_position: U32::new(main.programs_at_one_position),
         parts: [PartExtent {
             offset: U32::new(0),
             length: U32::new(0),
@@ -1178,6 +1200,7 @@ impl<'m> AnchorTables<'m> {
 #[derive(Clone, Copy)]
 pub struct PatternGroup<'m> {
     lookback: u32,
+    programs_at_one_position: u32,
     executable_placements: bool,
     version_information_placements: bool,
     part_memory: PartMemory,
@@ -1217,6 +1240,7 @@ impl<'m> PatternGroup<'m> {
             });
         Ok(Self {
             lookback: header.lookback.get(),
+            programs_at_one_position: header.programs_at_one_position.get(),
             executable_placements: header.executable_placement_kinds.get()
                 & PLACEMENTS_IN_AN_EXECUTABLE
                 != 0,
@@ -1340,6 +1364,16 @@ impl<'m> PatternGroup<'m> {
     #[must_use]
     pub fn signature_count(&self) -> usize {
         self.signatures.len()
+    }
+
+    #[must_use]
+    pub fn programs_at_one_position(&self) -> u32 {
+        self.programs_at_one_position
+    }
+
+    #[must_use]
+    pub fn positional_program_count(&self) -> usize {
+        self.positional.len()
     }
 
     #[must_use]

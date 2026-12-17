@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 
 use debar_image::{
     Category, ConditionsRecord, IconGroupNames, Image, ImageError, Indicator, KindCondition,
@@ -229,7 +230,8 @@ pub(crate) struct LogicalState<'m> {
     program_counts: BTreeMap<u32, ProgramCount>,
     armed: Vec<u64>,
     armed_in_order: Vec<u32>,
-    left_incomplete: Vec<u64>,
+    left_incomplete: Box<[u64]>,
+    counted_starts_held: u32,
     second_pass_wanted: bool,
 }
 
@@ -244,6 +246,10 @@ fn set_bit(bits: &mut Vec<u64>, index: u32, size: usize) -> bool {
     if bits.is_empty() {
         bits.resize(size.div_ceil(64), 0);
     }
+    set_bit_in(bits, index)
+}
+
+fn set_bit_in(bits: &mut [u64], index: u32) -> bool {
     let Some(word) = usize::try_from(index / BITS_PER_WORD)
         .ok()
         .and_then(|word| bits.get_mut(word))
@@ -266,7 +272,8 @@ impl<'m> LogicalState<'m> {
             program_counts: BTreeMap::new(),
             armed: Vec::new(),
             armed_in_order: Vec::new(),
-            left_incomplete: Vec::new(),
+            left_incomplete: Box::default(),
+            counted_starts_held: 0,
             second_pass_wanted: false,
         }
     }
@@ -279,7 +286,11 @@ impl<'m> LogicalState<'m> {
     }
 
     pub(crate) fn leave_incomplete(&mut self, id: LogicalSignatureId) {
-        set_bit(&mut self.left_incomplete, id.0, self.view.signature_count());
+        if self.left_incomplete.is_empty() {
+            self.left_incomplete =
+                vec![0; self.view.signature_count().div_ceil(64)].into_boxed_slice();
+        }
+        set_bit_in(&mut self.left_incomplete, id.0);
     }
 
     pub(crate) fn runs_a_program(&self, id: LogicalSignatureId) -> Result<bool, PatternScanError> {
@@ -391,10 +402,12 @@ impl<'m> LogicalState<'m> {
         set_bit(&mut self.matched, global, self.view.subsignature_count());
         let reaches_a_program = runs_a_program(&record);
         if reaches_a_program {
-            self.program_counts.entry(global).or_default().add(matches);
+            self.count_for_its_program(global, matches)
+                .map_err(|reason| self.malformed(reason))?;
         }
-        let reached_the_ceiling =
-            self.count_up_to_the_ceiling(global, subsignature.ceiling, matches);
+        let reached_the_ceiling = self
+            .count_up_to_the_ceiling(global, subsignature.ceiling, matches)
+            .map_err(|reason| self.malformed(reason))?;
         let saturated = reached_the_ceiling && !reaches_a_program;
         let newly_armed = pass == MatchingPass::Main
             && set_bit(&mut self.armed, id.0, self.view.signature_count());
@@ -422,11 +435,19 @@ impl<'m> LogicalState<'m> {
         global: u32,
         ceiling: u32,
         matches: &CountedMatches,
-    ) -> bool {
+    ) -> Result<bool, LogicalGroupMalformed> {
         if ceiling <= 1 {
-            return true;
+            return Ok(true);
         }
-        let count = self.counts.entry(global).or_default();
+        let past_the_header = LogicalGroupMalformed::StatePastItsHeader;
+        let held = u64::try_from(self.counts.len()).unwrap_or(u64::MAX);
+        let count = match self.counts.entry(global) {
+            Entry::Occupied(count) => count.into_mut(),
+            Entry::Vacant(_) if held >= u64::from(self.view.counted_subsignature_count()) => {
+                return Err(past_the_header);
+            }
+            Entry::Vacant(count) => count.insert(SubsignatureCount::default()),
+        };
         match matches {
             CountedMatches::Once | CountedMatches::Completion { .. } => {
                 count.completions = count.completions.saturating_add(1);
@@ -437,12 +458,34 @@ impl<'m> LogicalState<'m> {
                         break;
                     }
                     if let Err(at) = count.starts.binary_search(start) {
+                        let held = self
+                            .counted_starts_held
+                            .checked_add(1)
+                            .filter(|held| u64::from(*held) <= self.view.counted_matches_at_most())
+                            .ok_or(past_the_header)?;
                         count.starts.insert(at, *start);
+                        self.counted_starts_held = held;
                     }
                 }
             }
         }
-        count.matches() >= ceiling
+        Ok(count.matches() >= ceiling)
+    }
+
+    fn count_for_its_program(
+        &mut self,
+        global: u32,
+        matches: &CountedMatches,
+    ) -> Result<(), LogicalGroupMalformed> {
+        let held = u64::try_from(self.program_counts.len()).unwrap_or(u64::MAX);
+        match self.program_counts.entry(global) {
+            Entry::Occupied(count) => count.into_mut().add(matches),
+            Entry::Vacant(_) if held >= self.view.program_trigger_subsignature_count() => {
+                return Err(LogicalGroupMalformed::StatePastItsHeader);
+            }
+            Entry::Vacant(count) => count.insert(ProgramCount::default()).add(matches),
+        }
+        Ok(())
     }
 
     pub(crate) fn current_matches(

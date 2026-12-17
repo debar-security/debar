@@ -2056,3 +2056,103 @@ fn a_later_file_referring_back_into_an_earlier_one(
     }
     Ok(())
 }
+
+#[test]
+fn a_7z_folder_whose_lzma_tables_do_not_fit_memory_decoder_is_not_scanned_naming_decoder()
+-> Outcome<()> {
+    const REQUIREMENT: &str =
+        "A 7z Folder Whose LZMA Tables Do Not Fit memory.decoder Is Not Scanned, Naming decoder";
+    const LITERAL_TABLES_OF_THE_DEFAULT_LITERAL_BITS: u64 = 0x300 * 8 * 2;
+    let (directory, compiled) = databases("seven-zip-lzma-tables", "")?;
+    let file = text_holding(b"MEMBERBODY", "a file in an LZMA folder", 10);
+    let archive = Archive::new(
+        &[Folder::of(Method::Lzma)],
+        vec![Entry::file("only", &file, 0)],
+    );
+    let input = directory.join("lzma-tables.7z");
+    write_file(&input, &seven_zip_archive(&archive)?.bytes)?;
+    let below_the_tables = format!(
+        "--memory.decoder={}B",
+        LITERAL_TABLES_OF_THE_DEFAULT_LITERAL_BITS - 1
+    );
+    for (settings, limits, ending, scanned) in [
+        (
+            vec![below_the_tables.as_str()],
+            json!(["LargestDecoderHistory"]),
+            "limit-reached",
+            false,
+        ),
+        (vec!["--memory.decoder=1MiB"], json!([]), "complete", true),
+    ] {
+        let seen = seen_by_signatures_with(&compiled.image, &input, &settings)?;
+        let matched_the_file = seen.iter().any(|line| {
+            line["depth"] == 1
+                && line["sight"] == "matched"
+                && line.pointer("/reads/0/sha256") == Some(&json!(sha256(&file)))
+        });
+        assert_eq!(
+            matched_the_file, scanned,
+            "{REQUIREMENT}: {settings:?}: whether the folder's file was scanned"
+        );
+        let [.., report, last] = seen.as_slice() else {
+            return Err(missing("report of the scan"));
+        };
+        assert_eq!(
+            (&report["limits"], &last["ending"]),
+            (&limits, &json!(ending)),
+            "{REQUIREMENT}: {settings:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_7z_archive_holds_its_parsed_header_within_memory_decoder_while_its_files_are_scanned()
+-> Outcome<()> {
+    const REQUIREMENT: &str =
+        "A 7z Archive Holds Its Parsed Header Within memory.decoder While Its Files Are Scanned";
+    const EMPTY_FILES: usize = 4_000;
+    const BESIDE_THE_READ_HEADER: u64 = 128 * 1024;
+    let (directory, compiled) = databases("seven-zip-parsed-header", "")?;
+    let file = text_holding(b"MEMBERBODY", "a file listed among many", 10);
+    let mut entries = vec![Entry::file("only", &file, 0)];
+    entries.extend((0..EMPTY_FILES).map(|index| Entry::empty_file(&format!("e{index:04}"))));
+    let archive = Archive::new(&[Folder::of(Method::Copy)], entries);
+    let bytes = seven_zip_archive(&archive)?.bytes;
+    assert!(
+        u64::try_from(bytes.len())? < BESIDE_THE_READ_HEADER,
+        "{REQUIREMENT}: the header read fits the setting on its own"
+    );
+    let input = directory.join("parsed-header.7z");
+    write_file(&input, &bytes)?;
+    let beside_the_read_header = format!("--memory.decoder={BESIDE_THE_READ_HEADER}B");
+    for (settings, limits, ending, scanned) in [
+        (
+            vec![beside_the_read_header.as_str()],
+            json!(["LargestDecoderHistory"]),
+            "limit-reached",
+            false,
+        ),
+        (vec!["--memory.decoder=1MiB"], json!([]), "complete", true),
+    ] {
+        let seen = seen_by_signatures_with(&compiled.image, &input, &settings)?;
+        let matched_the_file = seen.iter().any(|line| {
+            line["depth"] == 1
+                && line["sight"] == "matched"
+                && line.pointer("/reads/0/sha256") == Some(&json!(sha256(&file)))
+        });
+        assert_eq!(
+            matched_the_file, scanned,
+            "{REQUIREMENT}: {settings:?}: whether the archive's file was scanned"
+        );
+        let [.., report, last] = seen.as_slice() else {
+            return Err(missing("report of the scan"));
+        };
+        assert_eq!(
+            (&report["limits"], &last["ending"]),
+            (&limits, &json!(ending)),
+            "{REQUIREMENT}: {settings:?}"
+        );
+    }
+    Ok(())
+}
