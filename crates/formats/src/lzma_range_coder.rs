@@ -2,6 +2,7 @@ const TOP_OF_RANGE: u32 = 1 << 24;
 const PROBABILITY_BITS: u32 = 11;
 const PROBABILITY_TOTAL: u16 = 1 << PROBABILITY_BITS;
 const ADAPTATION_SHIFT: u32 = 5;
+const BYTE_LEAVES: usize = 0x100;
 
 pub const LEARNS: bool = true;
 pub const LOOKS: bool = false;
@@ -71,6 +72,16 @@ impl<'i, const LEARNING: bool> BitCoder<'i, LEARNING> {
             node = (node << 1) | usize::from(self.bit(probability) == 1);
         }
         u32::try_from(node.wrapping_sub(LEAVES)).unwrap_or(0)
+    }
+
+    #[inline]
+    pub fn byte_tree(&mut self, probabilities: &mut [u16; BYTE_LEAVES]) -> u8 {
+        let mut node = 1usize;
+        while let Some(probability) = probabilities.get_mut(node) {
+            node = (node << 1) | usize::from(self.bit(probability) == 1);
+        }
+        let [low, ..] = node.to_le_bytes();
+        low
     }
 
     pub fn reverse_tree(&mut self, probabilities: &mut [u16], bits: u32) -> Option<u32> {
