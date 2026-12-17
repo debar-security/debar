@@ -40,7 +40,9 @@ use crate::carried_bytes::{
     ArchivesSought, CarriedStretch, EmbeddedObjectFound, OwnBytesSearch, PartSearched,
     stretches_of, where_the_carrier_holds,
 };
-use crate::evidence::{Alert, Alerting, Repeats};
+use crate::evidence::{
+    Alert, AlertPosition, Alerting, AlertsHeldUntilTheNextPass, HeldAlert, Repeats,
+};
 use crate::extra_work::ExtraWork;
 use crate::format_modules::FormatModules;
 use crate::layers::{
@@ -245,6 +247,7 @@ fn scan_stopped_by(
         scanned: object,
         hash_trust_granted: Vec::new(),
         reported: Vec::new(),
+        alerts_held_until_the_next_pass: AlertsHeldUntilTheNextPass::default(),
         detections_made: 0,
         limits: Vec::new(),
         limit_alerted: false,
@@ -617,6 +620,7 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     scanned: &'o dyn ObjectBytes,
     hash_trust_granted: Vec<HashTrustGranted<'o>>,
     reported: Vec<Reported>,
+    alerts_held_until_the_next_pass: AlertsHeldUntilTheNextPass,
     detections_made: usize,
     limits: Vec<LimitEvent>,
     limit_alerted: bool,
@@ -889,6 +893,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
 
     fn popped_after(&mut self, flow: Result<Flow, ScanFailure>) -> Result<Child, ScanFailure> {
         let popped = self.layers.pop();
+        if let Some(popped) = &popped {
+            self.alerts_held_until_the_next_pass.release(popped.id);
+        }
         let trusted = popped.as_ref().is_some_and(|popped| popped.trusted);
         self.last_part_scanned = popped.and_then(|popped| {
             let search = (popped.arrival == Arrival::Part
@@ -1595,6 +1602,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let flow = self.stopped_if_the_work_was_spent(flow);
         self.finish_layer_after(&flow);
         let table = self.layers.pop();
+        if let Some(table) = &table {
+            self.alerts_held_until_the_next_pass.release(table.id);
+        }
         if flow? == Flow::Abort {
             return Ok(TableExamination::Aborted);
         }
@@ -3310,7 +3320,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         selection: GroupSelection,
         matched_before: &MatchedGroups,
     ) -> Result<PassEnd, ScanFailure> {
-        self.current_mut().evidence.begin_a_pass();
+        let layer = self.current().id;
+        self.alerts_held_until_the_next_pass.release(layer);
         let bytes = self.current().bytes.clone();
         let length = bytes.length();
         let hashes = self.settings.hashes();
@@ -3663,13 +3674,13 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     fn record_the_alert(&mut self, name: String, alerting: Alerting, repeats: Repeats) -> Flow {
         let made = MadeOrder(self.detections_made);
         self.detections_made = self.detections_made.saturating_add(1);
-        let made_again = repeats == Repeats::OnceUntilTheNextPass
-            && self
-                .current_mut()
-                .evidence
-                .made_again_before_the_next_pass(&name, alerting, made);
-        if !made_again {
-            self.record_a_first_alert(name, alerting, repeats, made);
+        match repeats {
+            Repeats::EachTime => {
+                self.record_a_first_alert(name, alerting, made);
+            }
+            Repeats::OnceUntilTheNextPass => {
+                self.record_once_until_the_next_pass(name, alerting, made);
+            }
         }
         let ends_the_scan =
             alerting == Alerting::Strong && self.settings.matching == Matching::FirstMatch;
@@ -3680,13 +3691,37 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
     }
 
+    fn record_once_until_the_next_pass(
+        &mut self,
+        name: String,
+        alerting: Alerting,
+        made: MadeOrder,
+    ) {
+        let layer = self.current().id;
+        let held = HeldAlert {
+            layer,
+            alerting,
+            name: &name,
+        };
+        if let Some(position) = self.alerts_held_until_the_next_pass.position_of(&held)
+            && self
+                .current_mut()
+                .evidence
+                .made_again_at(position, &held, made)
+        {
+            return;
+        }
+        let position = self.record_a_first_alert(name.clone(), alerting, made);
+        self.alerts_held_until_the_next_pass
+            .hold(layer, alerting, name, position);
+    }
+
     fn record_a_first_alert(
         &mut self,
         name: String,
         alerting: Alerting,
-        repeats: Repeats,
         made: MadeOrder,
-    ) {
+    ) -> AlertPosition {
         let layer = self.current().id;
         let object = self.layers.nearest_object();
         if alerting == Alerting::Strong {
@@ -3697,17 +3732,14 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 made,
             });
         }
-        self.current_mut().evidence.record(
-            Alert {
-                name,
-                alerting,
-                layer,
-                object,
-                made,
-                last_made: made,
-            },
-            repeats,
-        );
+        self.current_mut().evidence.record(Alert {
+            name,
+            alerting,
+            layer,
+            object,
+            made,
+            last_made: made,
+        })
     }
 
     fn trust_resolved_before_the_verdict(&mut self) -> Result<(), ScanFailure> {
@@ -4159,16 +4191,16 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             (verdict, _) => verdict,
         };
         let mut reported = self.reported;
-        let deferred = top_level.evidence.potentially_unwanted_as_made();
+        let mut deferred = top_level.evidence.potentially_unwanted();
         match self.settings.matching {
             Matching::EveryMatch => {
-                reported.extend(deferred.iter().map(|alert| reported_at(alert, alert.made)));
+                reported.extend(deferred.map(|alert| reported_at(alert, alert.made)));
             }
             Matching::FirstMatch => {
                 if verdict == Verdict::PotentiallyUnwanted {
                     reported.extend(
                         deferred
-                            .iter()
+                            .by_ref()
                             .max_by_key(|alert| alert.last_made)
                             .map(|alert| reported_at(alert, alert.last_made)),
                     );

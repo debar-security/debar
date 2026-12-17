@@ -24,128 +24,46 @@ pub(crate) struct Alert {
     pub(crate) last_made: MadeOrder,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct WhereMade {
-    layer: LayerId,
-    object: LayerId,
-    made: MadeOrder,
-    last_made: MadeOrder,
-}
-
-#[derive(Debug, Default)]
-struct HeldOnceByName {
-    strong: BTreeMap<String, WhereMade>,
-    potentially_unwanted: BTreeMap<String, WhereMade>,
-}
-
-impl HeldOnceByName {
-    fn of(&mut self, alerting: Alerting) -> &mut BTreeMap<String, WhereMade> {
-        match alerting {
-            Alerting::Strong => &mut self.strong,
-            Alerting::PotentiallyUnwanted => &mut self.potentially_unwanted,
-        }
-    }
-
-    fn len(&self) -> usize {
-        self.strong
-            .len()
-            .saturating_add(self.potentially_unwanted.len())
-    }
-
-    fn holds(&self, alerting: Alerting) -> bool {
-        match alerting {
-            Alerting::Strong => !self.strong.is_empty(),
-            Alerting::PotentiallyUnwanted => !self.potentially_unwanted.is_empty(),
-        }
-    }
-
-    fn into_alerts(self) -> impl Iterator<Item = Alert> {
-        let strong = self
-            .strong
-            .into_iter()
-            .map(|(name, made)| alert_of(name, Alerting::Strong, made));
-        let unwanted = self
-            .potentially_unwanted
-            .into_iter()
-            .map(|(name, made)| alert_of(name, Alerting::PotentiallyUnwanted, made));
-        strong.chain(unwanted)
-    }
-
-    fn potentially_unwanted(&self) -> impl Iterator<Item = Alert> + '_ {
-        self.potentially_unwanted
-            .iter()
-            .map(|(name, made)| alert_of(name.clone(), Alerting::PotentiallyUnwanted, *made))
-    }
-}
-
-fn alert_of(name: String, alerting: Alerting, made: WhereMade) -> Alert {
-    Alert {
-        name,
-        alerting,
-        layer: made.layer,
-        object: made.object,
-        made: made.made,
-        last_made: made.last_made,
-    }
-}
-
 #[derive(Debug, Default)]
 pub(crate) struct Evidence {
-    held_until_the_next_pass: HeldOnceByName,
-    recorded: Vec<Alert>,
+    alerts: Vec<Alert>,
 }
 
 impl Evidence {
-    pub(crate) fn begin_a_pass(&mut self) {
-        let held = std::mem::take(&mut self.held_until_the_next_pass);
-        self.recorded.extend(held.into_alerts());
+    pub(crate) fn record(&mut self, alert: Alert) -> AlertPosition {
+        let position = AlertPosition(self.alerts.len());
+        self.alerts.push(alert);
+        position
     }
 
-    pub(crate) fn made_again_before_the_next_pass(
+    pub(crate) fn made_again_at(
         &mut self,
-        name: &str,
-        alerting: Alerting,
+        position: AlertPosition,
+        held: &HeldAlert<'_>,
         made: MadeOrder,
     ) -> bool {
-        let Some(held) = self.held_until_the_next_pass.of(alerting).get_mut(name) else {
+        let Some(alert) = self
+            .alerts
+            .get_mut(position.0)
+            .filter(|alert| alert.layer == held.layer && alert.alerting == held.alerting)
+            .filter(|alert| alert.name == held.name)
+        else {
             return false;
         };
-        held.last_made = made;
+        alert.last_made = made;
         true
     }
 
-    pub(crate) fn record(&mut self, alert: Alert, repeats: Repeats) {
-        match repeats {
-            Repeats::EachTime => self.recorded.push(alert),
-            Repeats::OnceUntilTheNextPass => {
-                let made = WhereMade {
-                    layer: alert.layer,
-                    object: alert.object,
-                    made: alert.made,
-                    last_made: alert.last_made,
-                };
-                self.held_until_the_next_pass
-                    .of(alert.alerting)
-                    .insert(alert.name, made);
-            }
-        }
-    }
-
-    pub(crate) fn merge(&mut self, nested: Self) {
-        self.recorded
-            .extend(nested.held_until_the_next_pass.into_alerts());
-        self.recorded.extend(nested.recorded);
+    pub(crate) fn merge(&mut self, child: Self) {
+        self.alerts.extend(child.alerts);
     }
 
     pub(crate) fn alerts_recorded(&self) -> usize {
-        self.held_until_the_next_pass
-            .len()
-            .saturating_add(self.recorded.len())
+        self.alerts.len()
     }
 
     pub(crate) fn clear(&mut self) {
-        self.held_until_the_next_pass = HeldOnceByName::default();
-        self.recorded.clear();
+        self.alerts.clear();
     }
 
     pub(crate) fn verdict(&self) -> Verdict {
@@ -158,20 +76,79 @@ impl Evidence {
         }
     }
 
-    pub(crate) fn potentially_unwanted_as_made(&self) -> Vec<Alert> {
-        let mut unwanted: Vec<Alert> = self
-            .recorded
+    pub(crate) fn potentially_unwanted(&self) -> impl Iterator<Item = &Alert> {
+        self.alerts
             .iter()
             .filter(|alert| alert.alerting == Alerting::PotentiallyUnwanted)
-            .cloned()
-            .chain(self.held_until_the_next_pass.potentially_unwanted())
-            .collect();
-        unwanted.sort_by_key(|alert| alert.made);
-        unwanted
     }
 
     fn holds(&self, alerting: Alerting) -> bool {
-        self.held_until_the_next_pass.holds(alerting)
-            || self.recorded.iter().any(|alert| alert.alerting == alerting)
+        self.alerts.iter().any(|alert| alert.alerting == alerting)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AlertPosition(usize);
+
+pub(crate) struct HeldAlert<'n> {
+    pub(crate) layer: LayerId,
+    pub(crate) alerting: Alerting,
+    pub(crate) name: &'n str,
+}
+
+#[derive(Debug, Default)]
+struct NamesHeld {
+    strong: BTreeMap<String, AlertPosition>,
+    potentially_unwanted: BTreeMap<String, AlertPosition>,
+}
+
+impl NamesHeld {
+    fn of(&self, alerting: Alerting) -> &BTreeMap<String, AlertPosition> {
+        match alerting {
+            Alerting::Strong => &self.strong,
+            Alerting::PotentiallyUnwanted => &self.potentially_unwanted,
+        }
+    }
+
+    fn of_mut(&mut self, alerting: Alerting) -> &mut BTreeMap<String, AlertPosition> {
+        match alerting {
+            Alerting::Strong => &mut self.strong,
+            Alerting::PotentiallyUnwanted => &mut self.potentially_unwanted,
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct AlertsHeldUntilTheNextPass {
+    by_layer: BTreeMap<LayerId, NamesHeld>,
+}
+
+impl AlertsHeldUntilTheNextPass {
+    pub(crate) fn position_of(&self, held: &HeldAlert<'_>) -> Option<AlertPosition> {
+        self.by_layer
+            .get(&held.layer)?
+            .of(held.alerting)
+            .get(held.name)
+            .copied()
+    }
+
+    pub(crate) fn hold(
+        &mut self,
+        layer: LayerId,
+        alerting: Alerting,
+        name: String,
+        position: AlertPosition,
+    ) {
+        self.by_layer
+            .entry(layer)
+            .or_default()
+            .of_mut(alerting)
+            .insert(name, position);
+    }
+
+    pub(crate) fn release(&mut self, layer: LayerId) {
+        if !self.by_layer.is_empty() {
+            self.by_layer.remove(&layer);
+        }
     }
 }
