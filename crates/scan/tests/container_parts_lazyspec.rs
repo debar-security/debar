@@ -714,6 +714,8 @@ const UNWANTED_ON_EVERY_ENTRY: &str = "Test.EveryEntry.Unwanted";
 const FEW_ENTRY_RUNS: u64 = 1;
 const MANY_ENTRY_RUNS: u64 = 64;
 const HEAP_ALLOWED_BEYOND_THE_FEW: usize = 256 * 1024;
+const LARGER_BLOCK_FREED_FIRST: usize = 64 * 1024 * 1024;
+const GROWTH_PAST_THE_ALLOWANCE: usize = 2 * HEAP_ALLOWED_BEYOND_THE_FEW;
 
 fn image_matching_every_entry() -> Vec<u8> {
     let mut builder = test_container_image_builder().unwrap();
@@ -738,6 +740,19 @@ fn image_matching_every_entry() -> Vec<u8> {
     builder.finish().unwrap()
 }
 
+fn peak_heap_of<T>(work: impl FnOnce() -> T) -> (T, usize) {
+    let up_to_the_peak_so_far = std::hint::black_box(Vec::<u8>::with_capacity(
+        ALLOCATOR
+            .max_allocated()
+            .saturating_sub(ALLOCATOR.allocated()),
+    ));
+    let held_at_the_start = ALLOCATOR.allocated();
+    let done = work();
+    let peak = ALLOCATOR.max_allocated().saturating_sub(held_at_the_start);
+    drop(up_to_the_peak_so_far);
+    (done, peak)
+}
+
 fn container_of_entry_runs(runs: u64) -> Vec<u8> {
     (0..runs)
         .fold(ContainerWriter::new(), |writer, _| {
@@ -753,16 +768,24 @@ fn a_container_holds_each_detection_once_between_passes_over_its_bytes_however_m
     const REQUIREMENT: &str = "A Container Holds Each Detection Once Between Passes Over Its Bytes, However Many Of Its Entries Match";
     let _alone = alone();
     let image = image_matching_every_entry();
+    drop(std::hint::black_box(Vec::<u8>::with_capacity(
+        LARGER_BLOCK_FREED_FIRST,
+    )));
     let few = container_of_entry_runs(FEW_ENTRY_RUNS);
     let many = container_of_entry_runs(MANY_ENTRY_RUNS);
     let mut settings = every_match();
     settings.limits.most_uncounted_module_outputs = u64::MAX;
 
-    let before = ALLOCATOR.allocated();
-    let few_scanned = scanned_in(&image, &few, &settings);
-    let peak_for_few = ALLOCATOR.max_allocated().saturating_sub(before);
-    let many_scanned = scanned_in(&image, &many, &settings);
-    let peak_for_many = ALLOCATOR.max_allocated().saturating_sub(before);
+    let (growth, peak_for_growth) =
+        peak_heap_of(|| std::hint::black_box(Vec::<u8>::with_capacity(GROWTH_PAST_THE_ALLOWANCE)));
+    drop(growth);
+    assert!(
+        peak_for_growth >= GROWTH_PAST_THE_ALLOWANCE,
+        "{REQUIREMENT}: {peak_for_growth} bytes measured for {GROWTH_PAST_THE_ALLOWANCE} allocated after a larger block was freed"
+    );
+
+    let (few_scanned, peak_for_few) = peak_heap_of(|| scanned_in(&image, &few, &settings));
+    let (many_scanned, peak_for_many) = peak_heap_of(|| scanned_in(&image, &many, &settings));
 
     println!(
         "{REQUIREMENT}: peak heap bytes {peak_for_few} for few entries, {peak_for_many} for many"
