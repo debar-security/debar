@@ -52,6 +52,7 @@ How soon Debar is ready to scan and how much memory it holds, with every pinned 
 - It is measured as the peak heap while `debar scan` scans a file, less the peak heap when a file too small to be scanned is scanned under the same settings.
 - It holds at the default settings, with every setting the peak counts at the least it takes, and with them raised.
 - It holds for a bzip2 file holding a tar file whose member is 22 MiB, for that file compressed with bzip2 again, for a PDF stream whose second Flate filter retries after 15 MiB, and for a file of 4 MiB in which a signature waits for its end.
+- The matching state the image's signatures need is held once per scan, not once per level: a ZIP stored 6 levels deep, each level holding parts of 20,000 counted signatures, peaks less than one level's matching state above the same ZIP stored once.
 
 ## memory.read-ahead Adds At Most Its Pages And Their Bookkeeping To A Scan's Memory
 

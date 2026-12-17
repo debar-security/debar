@@ -15,6 +15,7 @@ use acceptance::read_ahead_memory::{
 };
 use acceptance::root_trusted_executable::RootTrustedExecutable;
 use acceptance::tar_archive::{Entry, tar_archive};
+use acceptance::zip_archive::{Member, zip_archive};
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -1308,5 +1309,87 @@ fn one_scans_peak_heap_never_passes_the_peak_its_settings_give() {
     assert!(
         passed_the_peak.is_empty(),
         "{REQUIREMENT}: {passed_the_peak:#?}"
+    );
+    matching_state_is_held_once_per_scan(REQUIREMENT);
+}
+
+const COUNTED_SIGNATURES: usize = 20_000;
+const NESTED_LEVELS: usize = 6;
+
+fn counted_part(index: usize) -> String {
+    format!("Q{index:05}")
+}
+
+fn counted_signatures_databases(directory: &Path) -> PathBuf {
+    let databases = directory.join("databases");
+    std::fs::create_dir_all(&databases).unwrap();
+    write_file(
+        &databases.join("types.ftm"),
+        b"0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP\n",
+    )
+    .unwrap();
+    let mut signatures = String::new();
+    for index in 0..COUNTED_SIGNATURES {
+        writeln!(
+            signatures,
+            "Counted.{index};Target:0;0>{};{}",
+            2 * NESTED_LEVELS,
+            lowercase_hex(counted_part(index).as_bytes())
+        )
+        .unwrap();
+    }
+    write_file(&databases.join("counted.ldb"), signatures.as_bytes()).unwrap();
+    compile(&databases, directory, "counted").unwrap().image
+}
+
+fn every_counted_part_twice() -> Vec<u8> {
+    let mut once = String::new();
+    for index in 0..COUNTED_SIGNATURES {
+        write!(once, "{} ", counted_part(index)).unwrap();
+    }
+    format!("{once}{once}").into_bytes()
+}
+
+fn zip_nested(levels: usize) -> Vec<u8> {
+    let body = every_counted_part_twice();
+    let mut nested = zip_archive(&[Member::stored("body", &body)]);
+    for _ in 1..levels {
+        nested = zip_archive(&[
+            Member::stored("body", &body),
+            Member::stored("inner.zip", &nested),
+        ]);
+    }
+    nested
+}
+
+fn matching_state_is_held_once_per_scan(requirement: &str) {
+    let directory = scratch_directory("peak-from-settings-nested-matching-state").unwrap();
+    let image = counted_signatures_databases(&directory);
+    let unscanned = directory.join("unscanned");
+    write_file(&unscanned, b"MARK").unwrap();
+    let once = directory.join("nested-once.zip");
+    write_file(&once, &zip_nested(1)).unwrap();
+    let deepest = directory.join("nested-deep.zip");
+    write_file(&deepest, &zip_nested(NESTED_LEVELS)).unwrap();
+    let peak_heap = |input: &Path| {
+        native_scan_under_massif(&image, &[], input, &directory)
+            .unwrap()
+            .peak_heap_bytes
+    };
+    let nothing = peak_heap(&unscanned);
+    let nested_once = peak_heap(&once);
+    let nested_deep = peak_heap(&deepest);
+    let one_level = nested_once.saturating_sub(nothing);
+    let more_levels = nested_deep.saturating_sub(nested_once);
+    println!(
+        "{COUNTED_SIGNATURES} counted signatures: a ZIP nested once holds {one_level} bytes of peak heap, nested {NESTED_LEVELS} deep {more_levels} bytes more"
+    );
+    assert!(
+        one_level >= 1024 * 1024,
+        "{requirement}: one level's matching held only {one_level} bytes, too little to show whether it is held per level"
+    );
+    assert!(
+        more_levels < one_level,
+        "{requirement}: {more_levels} bytes more nested {NESTED_LEVELS} deep than once, against {one_level} for one level: the matching state is held per level"
     );
 }
