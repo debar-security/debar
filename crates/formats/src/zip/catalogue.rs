@@ -10,8 +10,8 @@ use crate::limits::Limit;
 use crate::little_endian::{Fields, read_within};
 use crate::module::ContainerEntry;
 use crate::zip::headers::{
-    CentralParse, LOCAL_HEADER_LENGTH, LOCAL_HEADER_MAGIC, LocalParse, Record, central_record_at,
-    local_record_at,
+    CentralParse, DeclaredSizes, LOCAL_HEADER_LENGTH, LOCAL_HEADER_MAGIC, LocalParse, Record,
+    central_record_at, local_record_at,
 };
 
 const END_RECORD_MAGIC: [u8; 4] = *b"PK\x05\x06";
@@ -38,6 +38,13 @@ pub struct Catalogue {
     memory: BoundedMemory,
     listed: usize,
     central_records_cut: bool,
+    retained: Option<Retained>,
+}
+
+struct Retained {
+    end: usize,
+    confirmed: usize,
+    next: usize,
 }
 
 enum Phase {
@@ -71,6 +78,7 @@ impl Catalogue {
             memory: memory.clone(),
             listed: 0,
             central_records_cut: false,
+            retained: None,
         }
     }
 
@@ -171,7 +179,7 @@ impl Catalogue {
     }
 
     fn order_the_central_records(&mut self) {
-        if !self.central_records_cut && self.records.len() > 1 {
+        if self.records.len() > 1 {
             self.records.sort_by_key(|record| record.offset);
         }
         let ordered = if self.central_records_cut {
@@ -189,7 +197,18 @@ impl Catalogue {
                 self.pending
                     .push_back(Indexed::Fact(Fact::OverlappingParts));
             }
-            Ordered::Unordered | Ordered::Unknown => {}
+            Ordered::Unknown => {
+                self.retained = Some(Retained {
+                    end: self.records.len(),
+                    confirmed: 0,
+                    next: 0,
+                });
+                self.listed = 0;
+                self.counted = 0;
+                self.phase = Phase::SearchingGaps(Gaps::FIRST);
+                return;
+            }
+            Ordered::Unordered => {}
         }
         self.records.clear();
         self.listed = 0;
@@ -240,7 +259,8 @@ impl Catalogue {
             return Ok(());
         };
         let position = self.counted.saturating_add(1);
-        let resume_at = match local_record_at(object, candidate, None, position)? {
+        let lent = sizes_lent_at(&mut self.retained, &self.records, candidate);
+        let resume_at = match local_record_at(object, candidate, lent, position)? {
             LocalParse::Unreadable => candidate.saturating_add(1),
             LocalParse::Rejected { entry } => {
                 self.pending.push_back(Indexed::Entry(entry));
@@ -248,7 +268,12 @@ impl Catalogue {
             }
             LocalParse::Accepted { entry, record } => {
                 self.pending.push_back(Indexed::Entry(entry));
-                if !self.records.pushed(record) {
+                if !found_kept(
+                    &mut self.retained,
+                    &mut self.records,
+                    record,
+                    lent.is_some(),
+                ) {
                     context.reached_silently(Limit::RegeneratedReadingMemory);
                     self.phase = Phase::MergingFoundRecords;
                     return Ok(());
@@ -269,6 +294,9 @@ impl Catalogue {
     }
 
     fn merge_found_records(&mut self) {
+        if let Some(retained) = self.retained.take() {
+            self.records.remove_range(retained.confirmed, retained.end);
+        }
         if self.records.len() > self.listed {
             self.records.sort_by_key(|record| record.offset);
         }
@@ -392,4 +420,43 @@ fn next_local_magic(
         at = chunk_end.saturating_sub(magic_length.saturating_sub(1));
     }
     Ok(None)
+}
+
+fn sizes_lent_at(
+    retained: &mut Option<Retained>,
+    records: &ChargedList<Record>,
+    candidate: u64,
+) -> Option<DeclaredSizes> {
+    let retained = retained.as_mut()?;
+    let records = records.as_slice().get(..retained.end)?;
+    while records
+        .get(retained.next)
+        .is_some_and(|record| record.offset < candidate)
+    {
+        retained.next = retained.next.saturating_add(1);
+    }
+    records
+        .get(retained.next)
+        .filter(|record| record.offset == candidate && record.header_length > 0)
+        .map(|record| DeclaredSizes {
+            compressed: record.compressed_size,
+            real: record.real_size,
+        })
+}
+
+fn found_kept(
+    retained: &mut Option<Retained>,
+    records: &mut ChargedList<Record>,
+    record: Record,
+    lent: bool,
+) -> bool {
+    let Some(retained) = retained.as_mut().filter(|_| lent) else {
+        return records.pushed(record);
+    };
+    if let Some(slot) = records.get_mut(retained.confirmed) {
+        *slot = record;
+    }
+    retained.confirmed = retained.confirmed.saturating_add(1);
+    retained.next = retained.next.saturating_add(1);
+    true
 }

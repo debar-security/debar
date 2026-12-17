@@ -11,7 +11,7 @@ use debar_formats::{
     OLE2_DOCUMENTS, Object, PartRole, ProducedBytesHeld, Production, Reached, Room, StoreError,
     StoreFault, ZIP_ARCHIVES,
 };
-use debar_image::ObjectKind;
+use debar_image::{Image, ImageBuilder, MagicTable, ObjectKind, TypeMagic};
 use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
 
@@ -88,6 +88,7 @@ struct Settings {
     room_to_produce: u64,
     regenerated_reading: BoundedMemory,
     work: WorkMeter,
+    type_magic: Option<TypeMagic<'static>>,
 }
 
 impl Settings {
@@ -98,6 +99,7 @@ impl Settings {
             room_to_produce: UNBOUNDED_ROOM,
             regenerated_reading: BoundedMemory::bounded_by(None),
             work: WorkMeter::unlimited(),
+            type_magic: None,
         }
     }
 
@@ -133,6 +135,7 @@ impl Settings {
             &self.regenerated_reading,
         )
         .keeping_produced_bytes_in(&CountingOnly)
+        .typing_by(self.type_magic)
     }
 }
 
@@ -140,6 +143,7 @@ struct Walked {
     most_held_at_once: usize,
     outputs: usize,
     views: usize,
+    parts: usize,
     work_spent: u64,
     refusals: Vec<Reached>,
 }
@@ -167,6 +171,7 @@ fn walked(
     refusals.extend(opening.into_refusals());
     let mut outputs = 0usize;
     let mut views = 0usize;
+    let mut parts_scanned = 0usize;
     loop {
         let mut context = settings.context(&held);
         let output = parts.next(&mut context)?;
@@ -179,6 +184,9 @@ fn walked(
         {
             views = views.saturating_add(1);
         }
+        if let ModuleOutput::Part(_) = &output {
+            parts_scanned = parts_scanned.saturating_add(1);
+        }
         if let ModuleOutput::Part(_) | ModuleOutput::Entry(_) = output {
             outputs = outputs.saturating_add(1);
         }
@@ -188,6 +196,7 @@ fn walked(
         most_held_at_once: ALLOCATOR.max_allocated().saturating_sub(before),
         outputs,
         views,
+        parts: parts_scanned,
         work_spent: settings.work.spent().saturating_sub(work_before),
         refusals,
     })
@@ -890,5 +899,182 @@ fn an_ole2_documents_caches_yield_the_regenerated_reading_memory_to_the_streams_
         two_streams <= one_stream + MOST_HELD_FOR_ONE_MORE_STREAM,
         "one stream is scanned within {one_stream} bytes, two within {two_streams}"
     );
+    Ok(())
+}
+
+fn mail_line_typing() -> Result<TypeMagic<'static>, Box<dyn std::error::Error>> {
+    let mut builder = ImageBuilder::new();
+    for line_start in [b"To: ".as_slice(), b"Subject: "] {
+        builder.add_type_magic(MagicTable::Files, 0, line_start, ObjectKind::Mail);
+    }
+    let compiled: &'static [u8] = Box::leak(builder.finish()?.into_boxed_slice());
+    let image: &'static Image<'static> = Box::leak(Box::new(Image::open(compiled)?));
+    Ok(image.type_magic()?.ok_or("the image types mail")?)
+}
+
+#[test]
+fn a_message_of_many_typed_bounces_holds_them_within_the_regenerated_reading_memory() -> Outcome {
+    let length = 2 * MEBIBYTE;
+    let reading_memory = MEBIBYTE;
+    let mut file = Vec::with_capacity(length);
+    file.extend_from_slice(b"From: a@b.c\nSubject: g\n\n");
+    filled_up_to(
+        &mut file,
+        length,
+        b"To: someone\nContent-Type: application/x\n\nbody\n",
+    );
+    let settings = Settings {
+        regenerated_reading: BoundedMemory::bounded_by(Some(u64::try_from(reading_memory)?)),
+        type_magic: Some(mail_line_typing()?),
+        ..Settings::unbounded(ObjectKind::Mail)
+    };
+
+    let walked = walked(&MAIL_MESSAGES, file, &settings)?;
+
+    assert!(walked.outputs > 0);
+    assert!(
+        walked.named(Limit::RegeneratedReadingMemory),
+        "{:?}",
+        walked.refusals
+    );
+    assert!(
+        walked.most_held_at_once <= reading_memory + WORKING_STATE_BYTES,
+        "{} bytes held at once walking a message of {} outputs",
+        walked.most_held_at_once,
+        walked.outputs
+    );
+    Ok(())
+}
+
+const SIZES_IN_A_DATA_DESCRIPTOR: u16 = 0x0008;
+
+fn zip_of_members_sized_by_data_descriptors(
+    members: usize,
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    const LOCAL: usize = 30 + 1 + 1 + 16;
+    let mut file = Vec::new();
+    for _ in 0..members {
+        file.extend_from_slice(b"PK\x03\x04");
+        file.extend_from_slice(&20u16.to_le_bytes());
+        file.extend_from_slice(&SIZES_IN_A_DATA_DESCRIPTOR.to_le_bytes());
+        file.extend_from_slice(&[0; 6]);
+        file.extend_from_slice(&[0; 12]);
+        file.extend_from_slice(&1u16.to_le_bytes());
+        file.extend_from_slice(&0u16.to_le_bytes());
+        file.extend_from_slice(b"ax");
+        file.extend_from_slice(b"PK\x07\x08");
+        file.extend_from_slice(&0u32.to_le_bytes());
+        file.extend_from_slice(&1u32.to_le_bytes());
+        file.extend_from_slice(&1u32.to_le_bytes());
+    }
+    let central_start = u32::try_from(file.len())?;
+    for member in 0..members {
+        file.extend_from_slice(b"PK\x01\x02");
+        file.extend_from_slice(&[20, 0, 20, 0]);
+        file.extend_from_slice(&SIZES_IN_A_DATA_DESCRIPTOR.to_le_bytes());
+        file.extend_from_slice(&[0; 6]);
+        file.extend_from_slice(&0u32.to_le_bytes());
+        file.extend_from_slice(&1u32.to_le_bytes());
+        file.extend_from_slice(&1u32.to_le_bytes());
+        file.extend_from_slice(&1u16.to_le_bytes());
+        file.extend_from_slice(&[0; 12]);
+        file.extend_from_slice(&u32::try_from(member * LOCAL)?.to_le_bytes());
+        file.push(b'a');
+    }
+    let central_length = u32::try_from(file.len())?.saturating_sub(central_start);
+    let count = u16::try_from(members.min(usize::from(u16::MAX)))?;
+    file.extend_from_slice(b"PK\x05\x06");
+    file.extend_from_slice(&[0; 4]);
+    file.extend_from_slice(&count.to_le_bytes());
+    file.extend_from_slice(&count.to_le_bytes());
+    file.extend_from_slice(&central_length.to_le_bytes());
+    file.extend_from_slice(&central_start.to_le_bytes());
+    file.extend_from_slice(&[0; 2]);
+    Ok(file)
+}
+
+#[test]
+fn a_zip_whose_central_records_are_cut_still_scans_the_fitting_members_sized_by_data_descriptors()
+-> Outcome {
+    let members = 5000;
+    let file = zip_of_members_sized_by_data_descriptors(members)?;
+    let whole = walked(
+        &ZIP_ARCHIVES,
+        file.clone(),
+        &Settings::unbounded(ObjectKind::Zip),
+    )?;
+    let settings = Settings {
+        regenerated_reading: BoundedMemory::bounded_by(Some(u64::try_from(64 * KIBIBYTE)?)),
+        ..Settings::unbounded(ObjectKind::Zip)
+    };
+
+    let cut = walked(&ZIP_ARCHIVES, file, &settings)?;
+
+    assert!(
+        cut.named(Limit::RegeneratedReadingMemory),
+        "{:?}",
+        cut.refusals
+    );
+    assert!(
+        cut.parts > 0 && cut.parts < whole.parts,
+        "{} members scanned of {} when the list is cut",
+        cut.parts,
+        whole.parts
+    );
+    Ok(())
+}
+
+struct Pulled {
+    failed: bool,
+    named: bool,
+}
+
+fn pulled_within_a_budget(
+    file: &[u8],
+    reading_memory: u64,
+    budget: u64,
+) -> Result<Pulled, Box<dyn std::error::Error>> {
+    let settings = Settings {
+        regenerated_reading: BoundedMemory::bounded_by(Some(reading_memory)),
+        ..Settings::unbounded(ObjectKind::Ole2)
+    };
+    let held = ProducedBytesHeld::default();
+    let object = Object::held(file.to_vec(), WorkMeter::allowing(budget));
+    let mut opening = settings.context(&held);
+    let mut parts = OLE2_DOCUMENTS.open(object, &mut opening)?;
+    let mut refusals = opening.into_refusals();
+    let mut failed = false;
+    loop {
+        let mut context = settings.context(&held);
+        let output = parts.next(&mut context);
+        refusals.extend(context.into_refusals());
+        match output {
+            Ok(Some(_)) => {}
+            Ok(None) => break,
+            Err(_) => {
+                failed = true;
+                break;
+            }
+        }
+    }
+    let named = refusals
+        .iter()
+        .any(|reached| matches!(reached, Reached::Silently(Limit::RegeneratedReadingMemory)));
+    Ok(Pulled { failed, named })
+}
+
+#[test]
+fn an_ole2_pull_cut_short_by_an_error_after_a_refused_reading_still_names_the_refusal() -> Outcome {
+    let file = ole2_of_streams_sharing_one_chain_in_the_mini_stream(2, 16 * KIBIBYTE)?;
+    let reading_memory = 2560;
+    let mut cut_short_and_named = 0;
+    for budget in 0..200 {
+        let pulled = pulled_within_a_budget(&file, reading_memory, budget)?;
+        if pulled.failed && pulled.named {
+            cut_short_and_named += 1;
+        }
+    }
+
+    assert!(cut_short_and_named > 0);
     Ok(())
 }

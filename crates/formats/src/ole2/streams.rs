@@ -81,33 +81,47 @@ impl<'o> PartSource<'o> for DocumentStreams<'o> {
         context: &mut ModuleContext,
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
         loop {
-            self.name_a_refused_reading(context);
             if let Some(output) = self.pending.pop_front() {
                 return Ok(Some(output));
             }
-            match std::mem::replace(&mut self.phase, Phase::Finished) {
-                Phase::Opening => self.phase = self.open(context)?,
-                Phase::StreamsAsRead(mut pass) => {
-                    if pass.next_stream_as_read(context, &mut self.pending)? {
-                        self.phase = Phase::StreamsAsRead(pass);
-                    } else {
-                        self.finish(pass.findings, context);
-                    }
-                }
-                Phase::Folders(mut pass) => {
-                    if pass.next_stream_in_a_folder(context, &mut self.pending)? {
-                        self.phase = Phase::Folders(pass);
-                    } else {
-                        self.finish(pass.findings, context);
-                    }
-                }
-                Phase::Finished => return Ok(None),
+            let stepped = self.step(context);
+            self.name_a_refused_reading(context);
+            if stepped? == Stepped::Finished {
+                return Ok(None);
             }
         }
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stepped {
+    On,
+    Finished,
+}
+
 impl<'o> DocumentStreams<'o> {
+    fn step(&mut self, context: &mut ModuleContext) -> Result<Stepped, ModuleError> {
+        match std::mem::replace(&mut self.phase, Phase::Finished) {
+            Phase::Opening => self.phase = self.open(context)?,
+            Phase::StreamsAsRead(mut pass) => {
+                if pass.next_stream_as_read(context, &mut self.pending)? {
+                    self.phase = Phase::StreamsAsRead(pass);
+                } else {
+                    self.finish(pass.findings, context);
+                }
+            }
+            Phase::Folders(mut pass) => {
+                if pass.next_stream_in_a_folder(context, &mut self.pending)? {
+                    self.phase = Phase::Folders(pass);
+                } else {
+                    self.finish(pass.findings, context);
+                }
+            }
+            Phase::Finished => return Ok(Stepped::Finished),
+        }
+        Ok(Stepped::On)
+    }
+
     fn open(&mut self, context: &mut ModuleContext) -> Result<Phase<'o>, ModuleError> {
         let geometry = match header_of(&self.document)? {
             Header::Holds(geometry) => geometry,

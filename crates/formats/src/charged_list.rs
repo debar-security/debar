@@ -70,6 +70,12 @@ impl<T> ChargedList<T> {
         self.items.clear();
     }
 
+    pub fn remove_range(&mut self, start: usize, end: usize) {
+        if start < end && end <= self.items.len() {
+            self.items.drain(start..end);
+        }
+    }
+
     pub fn sort_by_key<K: Ord>(&mut self, key: impl Fn(&T) -> K) {
         sort_stably_in_place(&mut self.items, &key);
     }

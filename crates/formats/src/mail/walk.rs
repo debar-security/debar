@@ -10,7 +10,7 @@ use crate::mail::lines::{Reading, without_line_ends};
 use crate::mail::message::{
     MailboxSeparators, Markers, Message, is_folded_into, read_inner_message,
 };
-use crate::mail::output::{Decoding, Output, Planned, TextSegment, YencStart};
+use crate::mail::output::{Decoding, HeldText, Output, Planned, TextSegment, YencStart};
 use crate::mail::similarity::similarity;
 use crate::mail::stored::{
     Mark, Span, StoredLine, StoredLines, Storing, UuencodedBlocks, is_c_space,
@@ -148,6 +148,7 @@ pub struct Walker<'r, 'o> {
     at_once: ChargedList<Output>,
     folder: ChargedList<Planned>,
     limits_reached: Vec<Limit>,
+    memory: BoundedMemory,
 }
 
 impl<'r, 'o> Walker<'r, 'o> {
@@ -167,6 +168,7 @@ impl<'r, 'o> Walker<'r, 'o> {
             at_once: ChargedList::within(memory),
             folder: ChargedList::within(memory),
             limits_reached: Vec::new(),
+            memory: memory.clone(),
         }
     }
 
@@ -174,6 +176,14 @@ impl<'r, 'o> Walker<'r, 'o> {
         if !self.limits_reached.contains(&limit) {
             self.limits_reached.push(limit);
         }
+    }
+
+    fn held_text(&mut self, segments: Vec<TextSegment>) -> Option<HeldText> {
+        let held = HeldText::within(&self.memory, segments);
+        if held.is_none() {
+            self.reached(Limit::RegeneratedReadingMemory);
+        }
+        held
     }
 
     fn planned_at_once(&mut self, output: Output) {
@@ -387,9 +397,20 @@ impl<'r, 'o> Walker<'r, 'o> {
     }
 
     fn typed_bounces(&mut self, text: &[TextSegment]) -> Result<(), InputError> {
-        for bounce in typed_bounces(self.object, text, self.line_typing.as_ref())? {
+        let found = typed_bounces(self.object, text, self.line_typing.as_ref(), &self.memory)?;
+        if found.cut {
+            self.reached(Limit::RegeneratedReadingMemory);
+        }
+        let mut bounces = found.bounces.peekable();
+        if bounces.peek().is_none() {
+            return Ok(());
+        }
+        let Some(held) = self.held_text(text.to_vec()) else {
+            return Ok(());
+        };
+        for bounce in bounces {
             self.planned_at_once(Output::TypedBounce {
-                text: text.to_vec(),
+                text: held.clone(),
                 from: bounce.from,
                 lines: bounce.lines,
             });
@@ -499,7 +520,10 @@ impl<'r, 'o> Walker<'r, 'o> {
             }));
         }
         self.kept_parts(main, &mut section, subtype)?;
-        if !text_given && let Some(segments) = section.own_text.take() {
+        if !text_given
+            && let Some(segments) = section.own_text.take()
+            && let Some(segments) = self.held_text(segments)
+        {
             self.planned_in_the_folder(Output::TextPart { segments }.into());
             self.files = self.files.saturating_add(1);
         }
