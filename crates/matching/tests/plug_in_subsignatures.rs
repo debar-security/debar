@@ -1481,3 +1481,29 @@ fn a_search_is_charged_alike_held_or_paged() {
         "{held} units charged held, {paged} paged"
     );
 }
+
+#[test]
+fn the_expression_triggers_from_an_index_are_every_trigger_from_there_on() {
+    let signatures: Vec<Signature> = ["Test.One", "Test.Two", "Test.Three", "Test.Four"]
+        .into_iter()
+        .enumerate()
+        .map(|(at, name)| Signature {
+            name,
+            ..with_expression(leaf(1), regular(&format!("x{at}[0-9]+y")))
+        })
+        .collect();
+    let image = image_of(&signatures, None);
+    let image = Image::open(&image).unwrap();
+    let plug_ins = image.plug_in_subsignatures(GENERIC).unwrap().unwrap();
+    let every: Vec<_> = plug_ins.expression_triggers().collect();
+    assert_eq!(every.len(), signatures.len());
+
+    for first in 0..=every.len() + 1 {
+        let from_first: Vec<_> = plug_ins.expression_triggers_from(first).collect();
+        assert_eq!(
+            from_first,
+            every.get(first..).unwrap_or(&[]),
+            "from {first}"
+        );
+    }
+}

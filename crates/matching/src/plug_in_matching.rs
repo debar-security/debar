@@ -213,13 +213,13 @@ fn any_would_be_searched<'m>(
 fn next_armed_trigger(
     plug_ins: &PlugInSubsignatures<'_>,
     state: &LogicalState<'_>,
-    from_index: usize,
+    first_index: usize,
 ) -> Option<(usize, ExpressionTrigger)> {
     plug_ins
-        .expression_triggers()
-        .enumerate()
-        .skip(from_index)
-        .find(|&(_, trigger)| armed_to_run(trigger, state))
+        .expression_triggers_from(first_index)
+        .zip(first_index..)
+        .find(|&(trigger, _)| armed_to_run(trigger, state))
+        .map(|(trigger, index)| (index, trigger))
 }
 
 fn armed_to_run(trigger: ExpressionTrigger, state: &LogicalState<'_>) -> bool {
