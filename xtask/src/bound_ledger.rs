@@ -10,7 +10,7 @@ pub struct RecordedBound {
     pub basis: Basis,
 }
 
-pub const LEDGER: [RecordedBound; 140] = [
+pub const LEDGER: [RecordedBound; 142] = [
     RecordedBound {
         path: "crates/formats/src/authenticode.rs",
         name: "LONGEST_ALIGNMENT_AFTER_THE_SIGNATURE",
@@ -691,6 +691,13 @@ pub const LEDGER: [RecordedBound; 140] = [
         },
     },
     RecordedBound {
+        path: "crates/formats/src/pespin_packed_executables.rs",
+        name: "LARGEST_FILE_COPY",
+        basis: Basis::Observed {
+            note: "knowledge/pespin.md",
+        },
+    },
+    RecordedBound {
         path: "crates/formats/src/petite_packed_executables.rs",
         name: "LARGEST_IMAGE",
         basis: Basis::Observed {
@@ -728,6 +735,13 @@ pub const LEDGER: [RecordedBound; 140] = [
     RecordedBound {
         path: "crates/formats/src/yc_packed_executables/emulator.rs",
         name: "MOST_JUMPS_IN_A_CALL",
+        basis: Basis::Observed {
+            note: "knowledge/yc.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/yc_packed_executables.rs",
+        name: "LARGEST_FILE_COPY",
         basis: Basis::Observed {
             note: "knowledge/yc.md",
         },

@@ -22,6 +22,7 @@ use crate::pespin_packed_executables::loader::{
 const REBUILT_IMAGE_BASE: u32 = 0x0040_0000;
 const REBUILT_ENTRY_POINT: u32 = 0x1000;
 const LARGEST_SECTION_DATA: u64 = 1 << 30;
+const LARGEST_FILE_COPY: u64 = 1 << 30;
 
 pub enum PespinAttempt<'o> {
     Unpacked(ModuleOutput<'o>),
@@ -30,6 +31,7 @@ pub enum PespinAttempt<'o> {
     NotUnpacked,
     RefusedAtALimit,
     ScanEnds,
+    DamagedEndsTheScan,
 }
 
 enum Data {
@@ -68,6 +70,9 @@ pub fn pespin_attempt<'o>(
     let file_length = object.length();
     if context.admit(file_length).is_err() {
         return Ok(PespinAttempt::ScanEnds);
+    }
+    if file_length > LARGEST_FILE_COPY {
+        return Ok(PespinAttempt::DamagedEndsTheScan);
     }
     let Ok(file_memory) =
         context.decoder_memory_charged(file_length.saturating_add(CHECKSUM_PIECE))

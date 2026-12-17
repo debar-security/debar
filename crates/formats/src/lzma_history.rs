@@ -63,8 +63,9 @@ pub struct History {
     reach: usize,
     size: usize,
     next: usize,
-    held: usize,
+    held_before_next: usize,
     handed_from: usize,
+    last_written: u8,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,8 +80,9 @@ impl History {
             reach,
             size: reach.max(1),
             next: 0,
-            held: 0,
+            held_before_next: 0,
             handed_from: 0,
+            last_written: 0,
         }
     }
 
@@ -96,8 +98,9 @@ impl History {
             reach,
             size: reach.max(1),
             next: 0,
-            held: 0,
+            held_before_next: 0,
             handed_from: 0,
+            last_written: 0,
         })
     }
 
@@ -110,19 +113,24 @@ impl History {
     }
 
     pub fn reaches(&self, distance: u32) -> bool {
-        usize::try_from(distance).is_ok_and(|distance| distance < self.reach.min(self.held))
+        usize::try_from(distance).is_ok_and(|distance| distance < self.reach.min(self.held()))
     }
 
     pub const fn forget(&mut self) {
-        self.held = 0;
+        self.held_before_next = 0usize.wrapping_sub(self.next);
+        self.last_written = 0;
     }
 
-    pub fn last(&self) -> Option<u8> {
-        self.back(0)
+    fn held(&self) -> usize {
+        self.held_before_next.wrapping_add(self.next).min(self.size)
+    }
+
+    pub const fn previous_byte(&self) -> u8 {
+        self.last_written
     }
 
     pub fn back(&self, distance: usize) -> Option<u8> {
-        if distance >= self.held {
+        if distance >= self.held() {
             return None;
         }
         let behind = distance.wrapping_add(1);
@@ -152,6 +160,7 @@ impl History {
             let slot = self.bytes.get_mut(self.next).ok_or(HistoryNotGrown)?;
             *slot = byte;
         }
+        self.last_written = byte;
         self.advance(1, output);
         Ok(())
     }
@@ -168,6 +177,9 @@ impl History {
             self.make_room(end)?;
             let slots = self.bytes.get_mut(self.next..end).ok_or(HistoryNotGrown)?;
             slots.copy_from_slice(now);
+            if let Some(last) = now.last() {
+                self.last_written = *last;
+            }
             self.advance(run, output);
             bytes = later;
         }
@@ -184,8 +196,25 @@ impl History {
         let back = usize::try_from(distance)
             .ok()
             .and_then(|distance| distance.checked_add(1))
-            .filter(|back| *back <= self.held)
+            .filter(|back| *back <= self.held())
             .ok_or(HistoryNotGrown)?;
+        if count < SHORTEST_BULK_COPY
+            && let Some(from) = self.next.checked_sub(back)
+            && let Some(window) = self.bytes.get_mut(from..self.next.saturating_add(count))
+        {
+            for at in back..window.len() {
+                if let Some(&byte) = window.get(at.saturating_sub(back))
+                    && let Some(slot) = window.get_mut(at)
+                {
+                    *slot = byte;
+                }
+            }
+            if let Some(last) = window.last() {
+                self.last_written = *last;
+            }
+            self.advance(count, output);
+            return Ok(());
+        }
         let mut left = count;
         while left > 0 {
             let from = match self.next.checked_sub(back) {
@@ -201,6 +230,9 @@ impl History {
                 .min(self.size.saturating_sub(self.next));
             self.make_room(self.next.saturating_add(run))?;
             self.repeat(from, run)?;
+            if let Some(last) = self.bytes.get(self.next.wrapping_add(run).wrapping_sub(1)) {
+                self.last_written = *last;
+            }
             self.advance(run, output);
             left = left.saturating_sub(run);
         }
@@ -252,10 +284,8 @@ impl History {
     #[inline]
     fn advance(&mut self, count: usize, output: &mut Vec<u8>) {
         self.next = self.next.wrapping_add(count);
-        if self.held < self.size {
-            self.held = self.held.saturating_add(count).min(self.size);
-        }
         if self.next >= self.size {
+            self.held_before_next = self.held();
             self.hand_over(output);
             self.next = 0;
             self.handed_from = 0;
@@ -322,7 +352,7 @@ mod tests {
         history.extend(b"abcdefg", &mut output).unwrap();
         history.copy_match(5, 6, &mut output).unwrap();
         assert_eq!(written(&mut history, &mut output), b"abcdefgbcdefg");
-        assert_eq!(history.last(), Some(b'g'));
+        assert_eq!(history.previous_byte(), b'g');
         assert_eq!(history.back(0), Some(b'g'));
         assert_eq!(history.back(7), Some(b'f'));
         assert_eq!(history.back(8), None);
@@ -365,12 +395,40 @@ mod tests {
         history.extend(b"abc", &mut output).unwrap();
         history.forget();
         assert!(!history.reaches(0));
-        assert_eq!(history.last(), None);
+        assert_eq!(history.previous_byte(), 0);
         assert_eq!(history.back(0), None);
         history.push(b'd', &mut output).unwrap();
         assert_eq!(history.back(0), Some(b'd'));
         assert!(history.copy_match(1, 1, &mut output).is_err());
         assert_eq!(written(&mut history, &mut output), b"abcd");
+    }
+
+    #[test]
+    fn a_history_forgotten_part_way_reaches_only_what_was_written_since_across_the_wrap() {
+        let mut history = History::growing(
+            8,
+            crate::decoder_history::DecoderMemory::of_its_own(u64::MAX),
+        );
+        let mut output = Vec::new();
+        history.extend(b"abcde", &mut output).unwrap();
+        history.forget();
+        history.extend(b"fgh", &mut output).unwrap();
+        history.push(b'i', &mut output).unwrap();
+        assert!(history.reaches(3));
+        assert!(!history.reaches(4));
+        assert_eq!(history.back(3), Some(b'f'));
+        assert_eq!(history.back(4), None);
+        history.copy_match(3, 5, &mut output).unwrap();
+        assert!(history.reaches(7));
+        assert_eq!(history.back(7), Some(b'g'));
+        assert_eq!(history.back(8), None);
+        history.copy_match(7, 9, &mut output).unwrap();
+        assert!(history.reaches(7));
+        assert_eq!(
+            written(&mut history, &mut output),
+            b"abcdefghifghifghifghifg"
+        );
+        assert_eq!(history.previous_byte(), b'g');
     }
 
     #[test]

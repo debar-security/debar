@@ -2,8 +2,15 @@
 #![allow(
     clippy::unwrap_used,
     clippy::indexing_slicing,
-    clippy::arithmetic_side_effects
+    clippy::arithmetic_side_effects,
+    clippy::panic
 )]
+
+#[path = "../../../acceptance/tests/builders/rar5_compression.rs"]
+mod rar5_compression;
+#[path = "../../../acceptance/tests/builders/rar_archive.rs"]
+#[allow(dead_code)]
+mod rar_archive;
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -42,10 +49,11 @@ use debar_platform::mapped_file::{CopyRefusal, MappedFile, MappingError};
 use debar_platform::spill::{KeyPagesError, SpillSetupError, SpillWriteError};
 use debar_platform::threads::{ThreadCount, each_in_parallel};
 use debar_scan::{
-    Completion, DEFAULT_LARGEST_SOLID_BLOCKS, FinishedObject, FormatModules, LayerId, Limit,
-    NotScannedRecords, ObjectBytes, ObjectObserver, ProcessSpill, ScanFailure, ScanReport,
-    ScanSettings, ScanTime, Shortage, Sight, SpillOfTheProcess, StoreFault, Unobserved,
-    UnprovedExtraContent, Verdict, WhatWasNotScanned, matched_content, scan, scan_with_modules,
+    Completion, DEFAULT_DEEPEST_LEVEL, DEFAULT_LARGEST_FILE, DEFAULT_LARGEST_SCAN,
+    DEFAULT_LARGEST_SOLID_BLOCKS, FinishedObject, FormatModules, LayerId, Limit, NotScannedRecords,
+    ObjectBytes, ObjectObserver, ProcessSpill, ScanFailure, ScanReport, ScanSettings, ScanTime,
+    Shortage, Sight, SpillOfTheProcess, StoreFault, Unobserved, UnprovedExtraContent, Verdict,
+    WhatWasNotScanned, matched_content, scan, scan_with_modules,
 };
 use flate2::write::{DeflateEncoder, GzEncoder, ZlibEncoder};
 use flate2::{Compression, Crc};
@@ -6569,8 +6577,31 @@ enum Generated {
     Zip(Vec<Generated>),
     SevenZip(Vec<Generated>),
     Cabinet(CabinetCompression, Vec<Generated>),
+    Rar5(Vec<Generated>),
     Mail(Vec<(TransferEncoding, Generated)>),
     Ole2(Vec<(Ole2Stream, Generated)>),
+}
+
+impl Generated {
+    fn holds_a_gzip_declaring_one_byte(&self) -> bool {
+        match self {
+            Self::GzipDeclaringOneByte(_) => true,
+            Self::Text(_) | Self::Data(_) | Self::VbaProject(_) => false,
+            Self::Gzip(inner) | Self::Xz(inner) | Self::Bzip2(inner) => {
+                inner.holds_a_gzip_declaring_one_byte()
+            }
+            Self::Zip(members)
+            | Self::SevenZip(members)
+            | Self::Cabinet(_, members)
+            | Self::Rar5(members) => members.iter().any(Self::holds_a_gzip_declaring_one_byte),
+            Self::Mail(parts) => parts
+                .iter()
+                .any(|(_, part)| part.holds_a_gzip_declaring_one_byte()),
+            Self::Ole2(streams) => streams
+                .iter()
+                .any(|(_, stream)| stream.holds_a_gzip_declaring_one_byte()),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -6585,13 +6616,79 @@ enum Ole2Stream {
     Inflated,
 }
 
-#[derive(Clone, Copy)]
-enum Leaves {
-    Mixed,
-    LargeAndUnderstated,
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum RootFormat {
+    Gzip,
+    GzipDeclaringOneByte,
+    Xz,
+    Bzip2,
+    Zip,
+    SevenZip,
+    MszipCabinet,
+    LzxCabinet,
+    Base64Mail,
+    QuotedPrintableMail,
+    StoredOle2Streams,
+    InflatedOle2Streams,
+    VbaProjectOle2,
+    Rar5,
 }
 
-#[derive(Clone, Copy)]
+const EVERY_ROOT_FORMAT: [RootFormat; 14] = [
+    RootFormat::Gzip,
+    RootFormat::GzipDeclaringOneByte,
+    RootFormat::Xz,
+    RootFormat::Bzip2,
+    RootFormat::Zip,
+    RootFormat::SevenZip,
+    RootFormat::MszipCabinet,
+    RootFormat::LzxCabinet,
+    RootFormat::Base64Mail,
+    RootFormat::QuotedPrintableMail,
+    RootFormat::StoredOle2Streams,
+    RootFormat::InflatedOle2Streams,
+    RootFormat::VbaProjectOle2,
+    RootFormat::Rar5,
+];
+
+const NESTED_FORMATS: [RootFormat; 16] = [
+    RootFormat::Gzip,
+    RootFormat::Gzip,
+    RootFormat::GzipDeclaringOneByte,
+    RootFormat::Xz,
+    RootFormat::Bzip2,
+    RootFormat::Bzip2,
+    RootFormat::Zip,
+    RootFormat::Zip,
+    RootFormat::SevenZip,
+    RootFormat::MszipCabinet,
+    RootFormat::LzxCabinet,
+    RootFormat::Base64Mail,
+    RootFormat::QuotedPrintableMail,
+    RootFormat::StoredOle2Streams,
+    RootFormat::InflatedOle2Streams,
+    RootFormat::Rar5,
+];
+
+impl RootFormat {
+    const fn kind(self) -> ObjectKind {
+        match self {
+            Self::Gzip | Self::GzipDeclaringOneByte => ObjectKind::Gzip,
+            Self::Xz => ObjectKind::Xz,
+            Self::Bzip2 => ObjectKind::Bzip2,
+            Self::Zip => ObjectKind::Zip,
+            Self::SevenZip => ObjectKind::SevenZip,
+            Self::MszipCabinet | Self::LzxCabinet => ObjectKind::MicrosoftCabinet,
+            Self::Base64Mail | Self::QuotedPrintableMail => ObjectKind::Mail,
+            Self::StoredOle2Streams | Self::InflatedOle2Streams | Self::VbaProjectOle2 => {
+                ObjectKind::Ole2
+            }
+            Self::Rar5 => ObjectKind::Rar,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
 enum Understating {
     GzipDeclaringOneByte,
     Bzip2,
@@ -6604,11 +6701,34 @@ const EVERY_UNDERSTATING: [Understating; 3] = [
     Understating::Ole2InflatedStream,
 ];
 
+impl Understating {
+    const fn format(self) -> RootFormat {
+        match self {
+            Self::GzipDeclaringOneByte => RootFormat::GzipDeclaringOneByte,
+            Self::Bzip2 => RootFormat::Bzip2,
+            Self::Ole2InflatedStream => RootFormat::InflatedOle2Streams,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum FileShape {
     Mixed,
     LargeLeavesUnderstatedBy(Understating),
 }
+
+const CHAINED_FORMATS: [RootFormat; 10] = [
+    RootFormat::Gzip,
+    RootFormat::Zip,
+    RootFormat::Bzip2,
+    RootFormat::Xz,
+    RootFormat::SevenZip,
+    RootFormat::MszipCabinet,
+    RootFormat::Base64Mail,
+    RootFormat::InflatedOle2Streams,
+    RootFormat::Rar5,
+    RootFormat::LzxCabinet,
+];
 
 struct Generator(u64);
 
@@ -6644,68 +6764,56 @@ impl Generator {
                 FileShape::Mixed => self.mixed_leaf(largest_leaf),
             };
         }
-        let inner = |generator: &mut Self, leaves_left: &mut u32| {
+        let format = match shape {
+            FileShape::LargeLeavesUnderstatedBy(understating) => understating.format(),
+            FileShape::Mixed => {
+                let at = self.below(u64::try_from(NESTED_FORMATS.len()).unwrap());
+                NESTED_FORMATS[usize::try_from(at).unwrap()]
+            }
+        };
+        self.file_of(format, levels_left, largest_leaf, shape, leaves_left)
+    }
+
+    fn file_of(
+        &mut self,
+        format: RootFormat,
+        levels_left: u32,
+        largest_leaf: u64,
+        shape: FileShape,
+        leaves_left: &mut u32,
+    ) -> Generated {
+        let mut inner = |generator: &mut Self| {
             generator.file(levels_left - 1, largest_leaf, shape, leaves_left)
         };
-        let members = |generator: &mut Self, leaves_left: &mut u32| {
-            let count = generator.below(3) + 1;
-            (0..count)
-                .map(|_| inner(generator, leaves_left))
-                .collect::<Vec<_>>()
+        let members = match format {
+            RootFormat::Gzip
+            | RootFormat::GzipDeclaringOneByte
+            | RootFormat::Xz
+            | RootFormat::Bzip2 => vec![inner(self)],
+            RootFormat::VbaProjectOle2 => vec![Generated::VbaProject(
+                usize::try_from(largest_leaf / 2 + self.below(largest_leaf / 2) + 1).unwrap(),
+            )],
+            RootFormat::Zip
+            | RootFormat::SevenZip
+            | RootFormat::MszipCabinet
+            | RootFormat::LzxCabinet
+            | RootFormat::Base64Mail
+            | RootFormat::QuotedPrintableMail
+            | RootFormat::StoredOle2Streams
+            | RootFormat::InflatedOle2Streams
+            | RootFormat::Rar5 => {
+                let count = self.below(3) + 1;
+                (0..count).map(|_| inner(self)).collect()
+            }
         };
-        if let FileShape::LargeLeavesUnderstatedBy(understating) = shape {
-            let inner = inner(self, leaves_left);
-            return match understating {
-                Understating::GzipDeclaringOneByte => {
-                    Generated::GzipDeclaringOneByte(Box::new(inner))
-                }
-                Understating::Bzip2 => Generated::Bzip2(Box::new(inner)),
-                Understating::Ole2InflatedStream => {
-                    Generated::Ole2(vec![(Ole2Stream::Inflated, inner)])
-                }
-            };
-        }
-        match self.below(13) {
-            0..=1 => Generated::Gzip(Box::new(inner(self, leaves_left))),
-            2 => Generated::Xz(Box::new(inner(self, leaves_left))),
-            3..=4 => Generated::Bzip2(Box::new(inner(self, leaves_left))),
-            5..=6 => Generated::Zip(members(self, leaves_left)),
-            7 => Generated::SevenZip(members(self, leaves_left)),
-            8 => Generated::Cabinet(CabinetCompression::Mszip, members(self, leaves_left)),
-            9 => Generated::Cabinet(CabinetCompression::Lzx, members(self, leaves_left)),
-            10 => {
-                let parts = members(self, leaves_left);
-                Generated::Mail(
-                    parts
-                        .into_iter()
-                        .map(|part| {
-                            let encoding = if self.below(2) == 0 {
-                                TransferEncoding::Base64
-                            } else {
-                                TransferEncoding::QuotedPrintable
-                            };
-                            (encoding, part)
-                        })
-                        .collect(),
-                )
-            }
-            _ => {
-                let streams = members(self, leaves_left);
-                Generated::Ole2(
-                    streams
-                        .into_iter()
-                        .map(|stream| {
-                            let held_as = if self.below(2) == 0 {
-                                Ole2Stream::AsStored
-                            } else {
-                                Ole2Stream::Inflated
-                            };
-                            (held_as, stream)
-                        })
-                        .collect(),
-                )
-            }
-        }
+        generated_of(format, members)
+    }
+
+    fn chain(links: u32, leaf_length: usize) -> Generated {
+        (0..links).fold(Generated::Text(leaf_length), |inner, link| {
+            let at = usize::try_from(link).unwrap() % CHAINED_FORMATS.len();
+            generated_of(CHAINED_FORMATS[at], vec![inner])
+        })
     }
 
     fn mixed_leaf(&mut self, largest_leaf: u64) -> Generated {
@@ -6718,22 +6826,120 @@ impl Generator {
     }
 }
 
+fn generated_of(format: RootFormat, members: Vec<Generated>) -> Generated {
+    let single = |members: Vec<Generated>| {
+        let mut members = members.into_iter();
+        let (Some(only), None) = (members.next(), members.next()) else {
+            panic!("{format:?} holds exactly one member");
+        };
+        only
+    };
+    let parts = |encoding: TransferEncoding, members: Vec<Generated>| {
+        members
+            .into_iter()
+            .map(|part| (encoding, part))
+            .collect::<Vec<_>>()
+    };
+    let streams = |held_as: Ole2Stream, members: Vec<Generated>| {
+        members
+            .into_iter()
+            .map(|stream| (held_as, stream))
+            .collect::<Vec<_>>()
+    };
+    match format {
+        RootFormat::Gzip => Generated::Gzip(Box::new(single(members))),
+        RootFormat::GzipDeclaringOneByte => {
+            Generated::GzipDeclaringOneByte(Box::new(single(members)))
+        }
+        RootFormat::Xz => Generated::Xz(Box::new(single(members))),
+        RootFormat::Bzip2 => Generated::Bzip2(Box::new(single(members))),
+        RootFormat::Zip => Generated::Zip(members),
+        RootFormat::SevenZip => Generated::SevenZip(members),
+        RootFormat::MszipCabinet => Generated::Cabinet(CabinetCompression::Mszip, members),
+        RootFormat::LzxCabinet => Generated::Cabinet(CabinetCompression::Lzx, members),
+        RootFormat::Base64Mail => Generated::Mail(parts(TransferEncoding::Base64, members)),
+        RootFormat::QuotedPrintableMail => {
+            Generated::Mail(parts(TransferEncoding::QuotedPrintable, members))
+        }
+        RootFormat::StoredOle2Streams => Generated::Ole2(streams(Ole2Stream::AsStored, members)),
+        RootFormat::InflatedOle2Streams => Generated::Ole2(streams(Ole2Stream::Inflated, members)),
+        RootFormat::VbaProjectOle2 => single(members),
+        RootFormat::Rar5 => Generated::Rar5(members),
+    }
+}
+
+const IN_THE_START_OF_GENERATED_TEXT: &str = "Test.StartOfGeneratedText";
+const IN_THE_LATER_PART_OF_GENERATED_TEXT: &str = "Test.LaterPartOfGeneratedText";
+const LINE_IN_THE_THIRD_VBA_CHUNK: u32 = 320;
+const SOURCE_REACHING_THE_THIRD_VBA_CHUNK: usize = 9000;
+
+fn generated_line(number: u32) -> String {
+    format!("line {number} of generated text\n")
+}
+
 fn generated_text(length: usize) -> Vec<u8> {
     let mut text = Vec::with_capacity(length + 64);
     let mut line = 0u32;
     while text.len() < length {
-        text.extend_from_slice(format!("line {line} of generated text\n").as_bytes());
+        text.extend_from_slice(generated_line(line).as_bytes());
         line += 1;
     }
     text.truncate(length);
     text
 }
 
+struct Noted {
+    level: u32,
+    description: String,
+    vba_source_length: Option<usize>,
+    bytes: Vec<u8>,
+}
+
+#[derive(Default)]
+struct Notes {
+    noting: bool,
+    level: u32,
+    nodes: Vec<Noted>,
+}
+
+impl Notes {
+    fn of_every_node() -> Self {
+        Self {
+            noting: true,
+            level: 0,
+            nodes: Vec::new(),
+        }
+    }
+}
+
 fn generated_bytes(file: &Generated, seed: &mut Generator) -> Vec<u8> {
-    let each = |members: &[Generated], seed: &mut Generator| -> Vec<Vec<u8>> {
+    generated_bytes_noting(file, seed, &mut Notes::default())
+}
+
+fn generated_child_bytes(child: &Generated, seed: &mut Generator, notes: &mut Notes) -> Vec<u8> {
+    notes.level += 1;
+    let level = notes.level;
+    let bytes = generated_bytes_noting(child, seed, notes);
+    notes.level -= 1;
+    if notes.noting {
+        notes.nodes.push(Noted {
+            level,
+            description: format!("{child:?}"),
+            vba_source_length: match child {
+                Generated::VbaProject(length) => Some(*length),
+                _ => None,
+            },
+            bytes: bytes.clone(),
+        });
+    }
+    bytes
+}
+
+fn generated_bytes_noting(file: &Generated, seed: &mut Generator, notes: &mut Notes) -> Vec<u8> {
+    let each = |members: &[Generated], seed: &mut Generator, notes: &mut Notes| -> Vec<Vec<u8>> {
         members
             .iter()
-            .map(|member| generated_bytes(member, seed))
+            .map(|member| generated_child_bytes(member, seed, notes))
             .collect()
     };
     match file {
@@ -6741,18 +6947,20 @@ fn generated_bytes(file: &Generated, seed: &mut Generator) -> Vec<u8> {
         Generated::Data(length) => (0..*length)
             .map(|_| u8::try_from(seed.next() & 0xff).unwrap())
             .collect(),
-        Generated::VbaProject(length) => vba_project_document(&generated_text(*length)),
-        Generated::Gzip(inner) => gzip_file(&generated_bytes(inner, seed)),
+        Generated::VbaProject(length) => vba_project_document(&vba_source(*length)),
+        Generated::Gzip(inner) => gzip_file(&generated_child_bytes(inner, seed, notes)),
         Generated::GzipDeclaringOneByte(inner) => {
-            let mut file = gzip_file(&generated_bytes(inner, seed));
+            let mut file = gzip_file(&generated_child_bytes(inner, seed, notes));
             let declared_size_at = file.len() - 4;
             file[declared_size_at..].copy_from_slice(&1u32.to_le_bytes());
             file
         }
-        Generated::Xz(inner) => xz_declaring_a_large_dictionary(&generated_bytes(inner, seed)),
-        Generated::Bzip2(inner) => bzip2_file(&generated_bytes(inner, seed)),
+        Generated::Xz(inner) => {
+            xz_declaring_a_large_dictionary(&generated_child_bytes(inner, seed, notes))
+        }
+        Generated::Bzip2(inner) => bzip2_file(&generated_child_bytes(inner, seed, notes)),
         Generated::SevenZip(members) => {
-            let contents = each(members, seed);
+            let contents = each(members, seed, notes);
             let sizes: Vec<usize> = contents.iter().map(Vec::len).collect();
             let stored = [0x01, 0x01, 0x00];
             seven_zip_files_in_a_folder(
@@ -6763,13 +6971,26 @@ fn generated_bytes(file: &Generated, seed: &mut Generator) -> Vec<u8> {
                 sizes.get(..sizes.len() - 1).unwrap_or_default(),
             )
         }
-        Generated::Zip(members) => deflated_zip_archive(&each(members, seed)),
-        Generated::Cabinet(compression, members) => cabinet_of(*compression, &each(members, seed)),
+        Generated::Zip(members) => deflated_zip_archive(&each(members, seed, notes)),
+        Generated::Cabinet(compression, members) => {
+            cabinet_of(*compression, &each(members, seed, notes))
+        }
+        Generated::Rar5(members) => {
+            let entries: Vec<rar_archive::Entry> = each(members, seed, notes)
+                .iter()
+                .enumerate()
+                .map(|(index, contents)| {
+                    rar_archive::Entry::file(&format!("member{index}"), contents)
+                        .packed_as(rar5_compression::compressed(contents))
+                })
+                .collect();
+            rar_archive::Archive::new(rar_archive::Format::Rar5, &entries).bytes()
+        }
         Generated::Mail(parts) => {
             let boundary = format!("kept-bound-{:016x}", seed.next());
             let encoded: Vec<(TransferEncoding, Vec<u8>)> = parts
                 .iter()
-                .map(|(encoding, part)| (*encoding, generated_bytes(part, seed)))
+                .map(|(encoding, part)| (*encoding, generated_child_bytes(part, seed, notes)))
                 .collect();
             multipart_mail(&boundary, &encoded)
         }
@@ -6778,7 +6999,7 @@ fn generated_bytes(file: &Generated, seed: &mut Generator) -> Vec<u8> {
                 .iter()
                 .enumerate()
                 .map(|(index, (held_as, stream))| {
-                    let contents = generated_bytes(stream, seed);
+                    let contents = generated_child_bytes(stream, seed, notes);
                     let contents = match held_as {
                         Ole2Stream::AsStored => contents,
                         Ole2Stream::Inflated => ole2_compressed_stream(&contents),
@@ -7066,6 +7287,7 @@ fn bzip2_block_crc(table: &[u32; 256], block: &[u8]) -> u32 {
 }
 
 const MAIL_MAGIC: &[u8] = b"From: ";
+const RAR5_MAGIC: &[u8] = b"Rar!\x1a\x07\x01\x00";
 const BASE64_ALPHABET: &[u8; 64] =
     b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 const BASE64_BYTES_PER_LINE: usize = 57;
@@ -7080,7 +7302,10 @@ fn multipart_mail(boundary: &str, parts: &[(TransferEncoding, Vec<u8>)]) -> Vec<
     for (encoding, contents) in parts {
         let (name, encoded) = match encoding {
             TransferEncoding::Base64 => ("base64", base64_lines(contents)),
-            TransferEncoding::QuotedPrintable => ("quoted-printable", quoted_printable(contents)),
+            TransferEncoding::QuotedPrintable => (
+                "quoted-printable",
+                quoted_printable_closed_by_a_soft_line_break(contents),
+            ),
         };
         message.extend_from_slice(
             format!(
@@ -7116,6 +7341,12 @@ fn base64_lines(contents: &[u8]) -> Vec<u8> {
         }
         encoded.push(b'\n');
     }
+    encoded
+}
+
+fn quoted_printable_closed_by_a_soft_line_break(contents: &[u8]) -> Vec<u8> {
+    let mut encoded = quoted_printable(contents);
+    encoded.push(b'=');
     encoded
 }
 
@@ -7161,7 +7392,11 @@ const MINIMAL_VBA_PROJECT_STREAM: [u8; 7] = [0xcc, 0x61, 0xff, 0xff, 0x00, 0x00,
 const VBA_COMPRESSED_CONTAINER: u8 = 0x01;
 const VBA_COMPRESSED_CHUNK: u16 = 0b1011 << 12;
 const VBA_CHUNK_BYTES: usize = 4096;
-const VBA_LITERALS_PER_FLAG_BYTE: usize = 8;
+const VBA_CHUNK_HEADER_BYTES: usize = 2;
+const VBA_LARGEST_CHUNK_SIZE_LESS_THREE: u16 = 0x0fff;
+const VBA_TOKENS_PER_FLAG_BYTE: usize = 8;
+const VBA_SHORTEST_COPY: usize = 3;
+const VBA_LEAST_OFFSET_BITS: usize = 4;
 
 enum Ole2Node {
     Stream(String, Vec<u8>),
@@ -7201,6 +7436,11 @@ fn ole2_compressed_stream(contents: &[u8]) -> Vec<u8> {
     stream
 }
 
+fn vba_source(length: usize) -> Vec<u8> {
+    let ends_a_whole_chunk = length.is_multiple_of(VBA_CHUNK_BYTES);
+    generated_text(length + usize::from(ends_a_whole_chunk))
+}
+
 fn vba_project_document(module_source: &[u8]) -> Vec<u8> {
     ole2_document(vec![Ole2Node::Storage(
         "VBA".to_owned(),
@@ -7221,16 +7461,64 @@ fn vba_project_document(module_source: &[u8]) -> Vec<u8> {
 fn vba_compressed(source: &[u8]) -> Vec<u8> {
     let mut container = vec![VBA_COMPRESSED_CONTAINER];
     for chunk in source.chunks(VBA_CHUNK_BYTES) {
-        let mut body = Vec::with_capacity(chunk.len() * 9 / 8 + 1);
-        for literals in chunk.chunks(VBA_LITERALS_PER_FLAG_BYTE) {
-            body.push(0);
-            body.extend_from_slice(literals);
-        }
-        let size_less_three = u16::try_from(body.len() + 2 - 3).unwrap();
+        let body = vba_compressed_chunk(chunk);
+        let size_less_three = u16::try_from(body.len() + VBA_CHUNK_HEADER_BYTES - 3).unwrap();
+        assert!(
+            size_less_three <= VBA_LARGEST_CHUNK_SIZE_LESS_THREE,
+            "a compressed VBA chunk of {} bytes does not fit its header's size",
+            body.len() + VBA_CHUNK_HEADER_BYTES
+        );
         container.extend_from_slice(&(VBA_COMPRESSED_CHUNK | size_less_three).to_le_bytes());
         container.extend_from_slice(&body);
     }
     container
+}
+
+fn vba_compressed_chunk(chunk: &[u8]) -> Vec<u8> {
+    let mut body = Vec::with_capacity(chunk.len());
+    let mut latest_start_of = BTreeMap::<&[u8], usize>::new();
+    let mut at = 0;
+    while at < chunk.len() {
+        let flags_at = body.len();
+        body.push(0u8);
+        for token in 0..VBA_TOKENS_PER_FLAG_BYTE {
+            if at == chunk.len() {
+                break;
+            }
+            let offset_bits = at
+                .checked_sub(1)
+                .map_or(0, |last| usize::try_from(last.bit_width()).unwrap())
+                .max(VBA_LEAST_OFFSET_BITS);
+            let longest = (0xffff_usize >> offset_bits) + VBA_SHORTEST_COPY;
+            let copied = chunk
+                .get(at..at + VBA_SHORTEST_COPY)
+                .and_then(|start| latest_start_of.get(start))
+                .map(|from| {
+                    let length = (0..longest.min(chunk.len() - at))
+                        .take_while(|step| chunk[from + step] == chunk[at + step])
+                        .count();
+                    (at - from, length)
+                })
+                .filter(|(_, length)| *length >= VBA_SHORTEST_COPY);
+            let consumed = if let Some((distance, length)) = copied {
+                body[flags_at] |= 1 << token;
+                let token_bits = (u16::try_from(distance - 1).unwrap() << (16 - offset_bits))
+                    | u16::try_from(length - VBA_SHORTEST_COPY).unwrap();
+                body.extend_from_slice(&token_bits.to_le_bytes());
+                length
+            } else {
+                body.push(chunk[at]);
+                1
+            };
+            for start in at..at + consumed {
+                if let Some(key) = chunk.get(start..start + VBA_SHORTEST_COPY) {
+                    latest_start_of.insert(key, start);
+                }
+            }
+            at += consumed;
+        }
+    }
+    body
 }
 
 fn vba_record(into: &mut Vec<u8>, id: u16, data: &[u8]) {
@@ -7444,6 +7732,7 @@ fn kept_bound_image() -> Vec<u8> {
     );
     builder.add_type_magic(MagicTable::Files, 0, MAIL_MAGIC, ObjectKind::Mail);
     builder.add_type_magic(MagicTable::Files, 0, OLE2_MAGIC, ObjectKind::Ole2);
+    builder.add_type_magic(MagicTable::Files, 0, RAR5_MAGIC, ObjectKind::Rar);
     for kind in ObjectKind::ALL {
         builder.describe_object_kind(
             kind,
@@ -7472,159 +7761,838 @@ fn kept_bound_image() -> Vec<u8> {
         IN_NORMALISED_TEXT,
         b"text hello world",
     );
+    add_body(
+        &mut builder,
+        RAW,
+        IN_THE_START_OF_GENERATED_TEXT,
+        generated_line(0).as_bytes(),
+    );
+    add_body(
+        &mut builder,
+        RAW,
+        IN_THE_LATER_PART_OF_GENERATED_TEXT,
+        generated_line(LINE_IN_THE_THIRD_VBA_CHUNK).as_bytes(),
+    );
     builder.finish().unwrap()
 }
 
+const KEPT_BOUND_REQUIREMENT: &str = "A Scan Never Keeps More Produced Bytes Than Its Limits Bound";
 const MOST_LEAVES_IN_A_FILE: u32 = 8;
-const MOST_ATTEMPTS_AT_A_FILE_WITHIN_ITS_FILE_SIZE: u32 = 8;
+const LEAVES_A_FILE_USUALLY_HOLDS: u64 = 4;
+const LEAF_OF_A_CHAIN_BYTES: usize = 2000;
+const LINKS_PAST_THE_DEPTH: u32 = 2;
+const KEPT_PAST_A_LIMIT_BY_A_FILE_THAT_REACHES_IT: u64 = 90;
+const FILES_PER_NESTED_CASE: usize = 2;
+const SCANS_EVERY_ROOT_FORMAT_MUST_BE_READ_IN: u32 = 2;
+const VBA_PROJECTS_WHOSE_TEXT_MUST_BE_FOUND: u32 = 1;
+const PRODUCED_BYTES_THAT_HOLD_A_WHOLE_SCAN: &str = "1GiB";
 
-struct KeptBoundCase {
-    file_size: Option<u64>,
-    scan_size: Option<u64>,
+struct ObjectReached {
+    layer: LayerId,
+    parent: Option<LayerId>,
     depth: u32,
-    produced_bytes: &'static str,
-    leaves: Leaves,
-    largest_leaf: u64,
+    kind: Option<ObjectKind>,
+    length: u64,
+    checksum: Option<u32>,
 }
 
-impl KeptBoundCase {
-    fn kept_bound(&self) -> Option<u64> {
-        let levels = u64::from(self.depth) + 1;
-        let views = u64::from(self.depth / 2) + 1;
-        Some(
-            self.scan_size? + views * self.file_size? + levels * WRITTEN_PAST_A_LIMIT_AT_EACH_LEVEL,
-        )
-    }
+struct ObjectsReached {
+    reading_content: bool,
+    objects: Vec<ObjectReached>,
+}
 
-    fn file_within_its_file_size(
-        &self,
-        shape: FileShape,
-        seed: &mut Generator,
-    ) -> (Generated, Vec<u8>) {
-        let levels = match self.leaves {
-            Leaves::Mixed => self.depth + 2,
-            Leaves::LargeAndUnderstated => self.depth,
-        };
-        let mut attempts = 1;
-        loop {
-            let mut leaves_left = MOST_LEAVES_IN_A_FILE;
-            let generated = seed.file(levels, self.largest_leaf, shape, &mut leaves_left);
-            let file = generated_bytes(&generated, seed);
-            let within = self
-                .file_size
-                .is_none_or(|largest| u64::try_from(file.len()).unwrap() <= largest);
-            if within || attempts == MOST_ATTEMPTS_AT_A_FILE_WITHIN_ITS_FILE_SIZE {
-                return (generated, file);
-            }
-            attempts += 1;
+impl ObjectsReached {
+    fn counting() -> Self {
+        Self {
+            reading_content: false,
+            objects: Vec::new(),
         }
     }
 
-    fn given(&self) -> Vec<(&'static str, String)> {
-        let size = |amount: Option<u64>| {
-            amount.map_or("unbounded".to_owned(), |bytes| format!("{bytes}B"))
+    fn reading_content() -> Self {
+        Self {
+            reading_content: true,
+            objects: Vec::new(),
+        }
+    }
+
+    fn root(&self) -> Option<&ObjectReached> {
+        self.objects.iter().find(|object| object.parent.is_none())
+    }
+
+    fn children_of_the_root(&self) -> usize {
+        let Some(root) = self.root() else {
+            return 0;
         };
-        vec![
-            ("limits.file-size", size(self.file_size)),
-            ("limits.scan-size", size(self.scan_size)),
-            ("limits.depth", self.depth.to_string()),
-            ("limits.scan-time", "unbounded".to_owned()),
-            ("memory.produced-bytes", self.produced_bytes.to_owned()),
-        ]
+        self.objects
+            .iter()
+            .filter(|object| object.parent == Some(root.layer))
+            .count()
+    }
+
+    fn deepest(&self) -> u32 {
+        self.objects
+            .iter()
+            .map(|object| object.depth)
+            .max()
+            .unwrap_or(0)
+    }
+
+    fn layer_holding(&self, bytes: &[u8]) -> Option<LayerId> {
+        let length = u64::try_from(bytes.len()).unwrap();
+        let mut crc = Crc::new();
+        crc.update(bytes);
+        self.objects
+            .iter()
+            .find(|object| object.length == length && object.checksum == Some(crc.sum()))
+            .map(|object| object.layer)
     }
 }
 
-#[test]
-fn a_scan_never_keeps_more_produced_bytes_than_its_limits_bound() {
-    const REQUIREMENT: &str = "A Scan Never Keeps More Produced Bytes Than Its Limits Bound";
-    const FILES_PER_CASE: usize = 2;
-    let image = kept_bound_image();
-    let image = Image::open(&image).unwrap();
-    let defaults = KeptBoundCase {
-        file_size: Some(100 * MEBIBYTE),
-        scan_size: Some(400 * MEBIBYTE),
-        depth: 16,
-        produced_bytes: "16MiB",
-        leaves: Leaves::Mixed,
-        largest_leaf: 3 * MEBIBYTE / 2,
+impl ObjectObserver for ObjectsReached {
+    fn object_finished(&mut self, object: &FinishedObject<'_>) {
+        let length = object.bytes.length();
+        let checksum = self.reading_content.then(|| {
+            let mut crc = Crc::new();
+            let mut buffer = vec![0u8; 64 * 1024];
+            let mut at = 0u64;
+            while at < length {
+                let taken = usize::try_from((length - at).min(64 * 1024)).unwrap();
+                object.bytes.read_at(at, &mut buffer[..taken]).unwrap();
+                crc.update(&buffer[..taken]);
+                at += u64::try_from(taken).unwrap();
+            }
+            crc.sum()
+        });
+        self.objects.push(ObjectReached {
+            layer: object.layer,
+            parent: object.parent,
+            depth: object.depth,
+            kind: object.kind,
+            length,
+            checksum,
+        });
+    }
+}
+
+fn the_scan_ended_without_failing(
+    requirement: &str,
+    report: &ScanReport,
+    what: &dyn std::fmt::Debug,
+) {
+    if let Completion::Incomplete(failure) = &report.completion {
+        panic!(
+            "{requirement}: the scan failed, a scan of these files must not: {failure} for {what:?}"
+        );
+    }
+}
+
+fn limit_named(report: &ScanReport, limit: Limit) -> bool {
+    report.limits.iter().any(|event| event.limit == limit)
+}
+
+fn a_size_limit_explains_no_content(report: &ScanReport) -> bool {
+    limit_named(report, Limit::LargestFile) || limit_named(report, Limit::LargestScan)
+}
+
+fn project_text_detected_in(report: &ScanReport, object: LayerId, name: &str) -> bool {
+    report
+        .reported
+        .iter()
+        .any(|reported| reported.object == object && reported.name == name)
+}
+
+#[derive(Clone, Copy)]
+enum CaseFiles {
+    NestedFromEveryRootFormat,
+    LargeLeavesUnderstated,
+    ChainedPastTheDepth,
+}
+
+struct LimitReachedAlone {
+    named: Limit,
+    not_named: &'static [Limit],
+}
+
+struct KeptBoundCase {
+    lowered_file_size: Option<u64>,
+    lowered_scan_size: Option<u64>,
+    lowered_depth: Option<u32>,
+    lowered_produced_bytes: Option<&'static str>,
+    files: CaseFiles,
+    largest_leaf: u64,
+    reaches_alone: Option<LimitReachedAlone>,
+}
+
+struct CaseFile {
+    root_format: Option<RootFormat>,
+    generated: Generated,
+    first_member: Option<Vec<u8>>,
+    bytes: Vec<u8>,
+}
+
+impl KeptBoundCase {
+    fn file_size(&self) -> u64 {
+        self.lowered_file_size.unwrap_or(DEFAULT_LARGEST_FILE)
+    }
+
+    fn scan_size(&self) -> u64 {
+        self.lowered_scan_size.unwrap_or(DEFAULT_LARGEST_SCAN)
+    }
+
+    fn depth(&self) -> u32 {
+        self.lowered_depth
+            .unwrap_or_else(|| DEFAULT_DEEPEST_LEVEL.level())
+    }
+
+    fn kept_bound(&self) -> u64 {
+        let levels = u64::from(self.depth()) + 1;
+        let views = u64::from(self.depth() / 2) + 1;
+        self.scan_size() + views * self.file_size() + levels * WRITTEN_PAST_A_LIMIT_AT_EACH_LEVEL
+    }
+
+    fn given(&self) -> Vec<(&'static str, String)> {
+        let mut given = vec![("limits.scan-time", "unbounded".to_owned())];
+        if let Some(bytes) = self.lowered_file_size {
+            given.push(("limits.file-size", format!("{bytes}B")));
+        }
+        if let Some(bytes) = self.lowered_scan_size {
+            given.push(("limits.scan-size", format!("{bytes}B")));
+        }
+        if let Some(depth) = self.lowered_depth {
+            given.push(("limits.depth", depth.to_string()));
+        }
+        if let Some(produced_bytes) = self.lowered_produced_bytes {
+            given.push(("memory.produced-bytes", produced_bytes.to_owned()));
+        }
+        given
+    }
+
+    fn files(&self, seed: &mut Generator, roots_so_far: &mut usize) -> Vec<CaseFile> {
+        match self.files {
+            CaseFiles::NestedFromEveryRootFormat => (0..FILES_PER_NESTED_CASE)
+                .map(|_| {
+                    let root = EVERY_ROOT_FORMAT[*roots_so_far % EVERY_ROOT_FORMAT.len()];
+                    *roots_so_far += 1;
+                    let largest_leaf = self.largest_leaf.min(
+                        self.largest_file_leaving_room_to_read_it() / LEAVES_A_FILE_USUALLY_HOLDS,
+                    );
+                    let (generated, bytes, first_member) = self.file_leaving_room_to_read_it(
+                        seed,
+                        largest_leaf,
+                        |seed, largest_leaf| {
+                            let mut leaves_left = MOST_LEAVES_IN_A_FILE;
+                            seed.file_of(
+                                root,
+                                self.depth() + LINKS_PAST_THE_DEPTH,
+                                largest_leaf,
+                                FileShape::Mixed,
+                                &mut leaves_left,
+                            )
+                        },
+                    );
+                    CaseFile {
+                        root_format: Some(root),
+                        generated,
+                        first_member,
+                        bytes,
+                    }
+                })
+                .collect(),
+            CaseFiles::LargeLeavesUnderstated => EVERY_UNDERSTATING
+                .iter()
+                .map(|understating| {
+                    let (generated, bytes, first_member) = self.file_leaving_room_to_read_it(
+                        seed,
+                        self.largest_leaf,
+                        |seed, largest_leaf| {
+                            let mut leaves_left = MOST_LEAVES_IN_A_FILE;
+                            seed.file(
+                                self.depth(),
+                                largest_leaf,
+                                FileShape::LargeLeavesUnderstatedBy(*understating),
+                                &mut leaves_left,
+                            )
+                        },
+                    );
+                    CaseFile {
+                        root_format: Some(understating.format()),
+                        generated,
+                        first_member,
+                        bytes,
+                    }
+                })
+                .collect(),
+            CaseFiles::ChainedPastTheDepth => {
+                let generated =
+                    Generator::chain(self.depth() + LINKS_PAST_THE_DEPTH, LEAF_OF_A_CHAIN_BYTES);
+                let bytes = generated_bytes(&generated, seed);
+                vec![CaseFile {
+                    root_format: None,
+                    generated,
+                    first_member: None,
+                    bytes,
+                }]
+            }
+        }
+    }
+
+    fn largest_file_leaving_room_to_read_it(&self) -> u64 {
+        self.file_size().min(self.scan_size()) / 2
+    }
+
+    fn file_leaving_room_to_read_it(
+        &self,
+        seed: &mut Generator,
+        mut largest_leaf: u64,
+        generate: impl Fn(&mut Generator, u64) -> Generated,
+    ) -> (Generated, Vec<u8>, Option<Vec<u8>>) {
+        loop {
+            let generated = generate(seed, largest_leaf);
+            let mut notes = Notes::of_every_node();
+            let bytes = generated_bytes_noting(&generated, seed, &mut notes);
+            if u64::try_from(bytes.len()).unwrap() <= self.largest_file_leaving_room_to_read_it() {
+                let first_member = notes
+                    .nodes
+                    .into_iter()
+                    .find(|noted| noted.level == 1)
+                    .map(|noted| noted.bytes);
+                return (generated, bytes, first_member);
+            }
+            assert!(
+                largest_leaf > 1,
+                "no file fits the {} bytes that leave room to read it: {generated:?}",
+                self.largest_file_leaving_room_to_read_it()
+            );
+            largest_leaf -= largest_leaf / 3;
+        }
+    }
+}
+
+#[derive(Default)]
+struct ReachedInFormat {
+    scans: u32,
+    typed_with_content_kept: u32,
+    project_text_found: u32,
+}
+
+#[derive(Default)]
+struct FormatsReached(BTreeMap<RootFormat, ReachedInFormat>);
+
+impl FormatsReached {
+    fn note(
+        &mut self,
+        format: RootFormat,
+        root: &ObjectReached,
+        report: &ScanReport,
+        reached: &ObjectsReached,
+    ) {
+        let in_format = self.0.entry(format).or_default();
+        in_format.scans += 1;
+        if reached.children_of_the_root() > 0 {
+            in_format.typed_with_content_kept += 1;
+        }
+        if format == RootFormat::VbaProjectOle2
+            && project_text_detected_in(report, root.layer, IN_THE_START_OF_GENERATED_TEXT)
+        {
+            in_format.project_text_found += 1;
+        }
+    }
+
+    fn every_format_was_read(&self) {
+        for format in EVERY_ROOT_FORMAT {
+            let in_format = self.0.get(&format).unwrap_or_else(|| {
+                panic!("{KEPT_BOUND_REQUIREMENT}: no file of {format:?} was scanned")
+            });
+            println!(
+                "{KEPT_BOUND_REQUIREMENT}: {format:?}: {} scans, {} typed with content kept, {} with project text found",
+                in_format.scans, in_format.typed_with_content_kept, in_format.project_text_found
+            );
+            assert!(
+                in_format.typed_with_content_kept >= SCANS_EVERY_ROOT_FORMAT_MUST_BE_READ_IN,
+                "{KEPT_BOUND_REQUIREMENT}: only {} scans of a {format:?} were typed and yielded content",
+                in_format.typed_with_content_kept
+            );
+            if format == RootFormat::VbaProjectOle2 {
+                assert!(
+                    in_format.project_text_found >= VBA_PROJECTS_WHOSE_TEXT_MUST_BE_FOUND,
+                    "{KEPT_BOUND_REQUIREMENT}: the project text of only {} VBA projects was found",
+                    in_format.project_text_found
+                );
+            }
+        }
+    }
+}
+
+struct ScanOfACaseFile<'a> {
+    case: &'a KeptBoundCase,
+    file: &'a CaseFile,
+    report: &'a ScanReport,
+    reached: &'a ObjectsReached,
+}
+
+impl ScanOfACaseFile<'_> {
+    fn at(&self) -> (Vec<(&'static str, String)>, &Generated) {
+        (self.case.given(), &self.file.generated)
+    }
+
+    fn ended_without_failing(&self) {
+        the_scan_ended_without_failing(KEPT_BOUND_REQUIREMENT, self.report, &self.at());
+    }
+
+    fn stayed_within_its_bound(&self) {
+        let bound = self.case.kept_bound();
+        assert!(
+            self.report.most_bytes_kept <= bound,
+            "{KEPT_BOUND_REQUIREMENT}: kept {} bytes past its bound of {bound} at {:?}",
+            self.report.most_bytes_kept,
+            self.at()
+        );
+    }
+
+    fn was_typed_and_yielded(&self, formats: &mut FormatsReached) {
+        let at = self.at();
+        let root = self.reached.root().unwrap_or_else(|| {
+            panic!(
+                "{KEPT_BOUND_REQUIREMENT}: no object was reached at {at:?}: the file was not typed"
+            )
+        });
+        let Some(format) = self.file.root_format else {
+            return;
+        };
+        assert_eq!(
+            root.kind,
+            Some(format.kind()),
+            "{KEPT_BOUND_REQUIREMENT}: the root was not typed as {format:?} at {at:?}"
+        );
+        let leaves_room_to_read_its_content = matches!(
+            self.case.files,
+            CaseFiles::NestedFromEveryRootFormat | CaseFiles::ChainedPastTheDepth
+        );
+        assert!(
+            self.reached.children_of_the_root() > 0
+                || (!leaves_room_to_read_its_content
+                    && a_size_limit_explains_no_content(self.report)),
+            "{KEPT_BOUND_REQUIREMENT}: a {format:?} yielded no content at {at:?}: {:?}",
+            self.report.limits
+        );
+        formats.note(format, root, self.report, self.reached);
+    }
+
+    fn yielded_its_first_member_whole_where_there_was_room(&self) {
+        let CaseFiles::NestedFromEveryRootFormat = self.case.files else {
+            return;
+        };
+        let Some(member) = &self.file.first_member else {
+            return;
+        };
+        let room = self.case.largest_file_leaving_room_to_read_it();
+        if u64::try_from(member.len()).unwrap() > room {
+            return;
+        }
+        assert!(
+            self.reached.layer_holding(member).is_some(),
+            "{KEPT_BOUND_REQUIREMENT}: the {} bytes of the first member, with room for it, were not yielded whole at {:?}",
+            member.len(),
+            self.at()
+        );
+    }
+
+    fn approached_what_its_case_names(&self) {
+        let at = self.at();
+        match self.case.files {
+            CaseFiles::NestedFromEveryRootFormat => {}
+            CaseFiles::LargeLeavesUnderstated => {
+                assert!(
+                    a_size_limit_explains_no_content(self.report),
+                    "{KEPT_BOUND_REQUIREMENT}: content went past no size limit, so the bound was not approached, at {at:?}: {:?}",
+                    self.report.limits
+                );
+                let room_left = self
+                    .case
+                    .scan_size()
+                    .saturating_sub(u64::try_from(self.file.bytes.len()).unwrap());
+                let kept_at_least = self.case.file_size().min(room_left) / 100
+                    * KEPT_PAST_A_LIMIT_BY_A_FILE_THAT_REACHES_IT;
+                assert!(
+                    self.report.most_bytes_kept >= kept_at_least,
+                    "{KEPT_BOUND_REQUIREMENT}: kept {} bytes, short of the {kept_at_least} the limits let it keep, at {at:?}",
+                    self.report.most_bytes_kept
+                );
+            }
+            CaseFiles::ChainedPastTheDepth => {
+                assert_eq!(
+                    self.reached.deepest(),
+                    self.case.depth(),
+                    "{KEPT_BOUND_REQUIREMENT}: the chain was not read down to the depth limit at {at:?}"
+                );
+                assert!(
+                    self.reached
+                        .objects
+                        .iter()
+                        .all(|object| object.kind != Some(ObjectKind::Text)),
+                    "{KEPT_BOUND_REQUIREMENT}: the chain's leaf was reached, so the chain is not deeper than the depth limit allows, at {at:?}"
+                );
+            }
+        }
+    }
+
+    fn reached_the_limit_it_isolates(&self) {
+        let Some(alone) = &self.case.reaches_alone else {
+            return;
+        };
+        let at = self.at();
+        assert!(
+            limit_named(self.report, alone.named),
+            "{KEPT_BOUND_REQUIREMENT}: {:?} was not reached at {at:?}: {:?}",
+            alone.named,
+            self.report.limits
+        );
+        for other in alone.not_named {
+            assert!(
+                !limit_named(self.report, *other),
+                "{KEPT_BOUND_REQUIREMENT}: {other:?} was reached beside {:?}, so each is not tested alone, at {at:?}: {:?}",
+                alone.named,
+                self.report.limits
+            );
+        }
+    }
+
+    fn share_of_its_bound(&self) -> f64 {
+        #[allow(clippy::cast_precision_loss, clippy::as_conversions)]
+        let share = self.report.most_bytes_kept as f64 / self.case.kept_bound() as f64;
+        share
+    }
+}
+
+fn kept_bound_cases() -> Vec<KeptBoundCase> {
+    let nested =
+        |file_size: Option<u64>, scan_size: Option<u64>, depth, produced_bytes| KeptBoundCase {
+            lowered_file_size: file_size,
+            lowered_scan_size: scan_size,
+            lowered_depth: depth,
+            lowered_produced_bytes: produced_bytes,
+            files: CaseFiles::NestedFromEveryRootFormat,
+            largest_leaf: file_size.unwrap_or(MEBIBYTE).min(MEBIBYTE) * 3 / 2,
+            reaches_alone: None,
+        };
+    let understated = |file_size, scan_size, largest_leaf, reaches_alone| KeptBoundCase {
+        lowered_file_size: file_size,
+        lowered_scan_size: scan_size,
+        lowered_depth: Some(1),
+        lowered_produced_bytes: Some("0B"),
+        files: CaseFiles::LargeLeavesUnderstated,
+        largest_leaf,
+        reaches_alone,
     };
-    let large_leaves_understated = KeptBoundCase {
-        file_size: Some(512 * 1024),
-        scan_size: Some(MEBIBYTE),
-        depth: 1,
-        produced_bytes: "0B",
-        leaves: Leaves::LargeAndUnderstated,
-        largest_leaf: 4 * MEBIBYTE,
-    };
-    let leaves_filling_the_file_size = KeptBoundCase {
-        file_size: Some(8 * MEBIBYTE),
-        scan_size: Some(8 * MEBIBYTE),
-        depth: 1,
-        produced_bytes: "0B",
-        leaves: Leaves::LargeAndUnderstated,
-        largest_leaf: 18 * MEBIBYTE,
+    let chained = |depth, produced_bytes| KeptBoundCase {
+        lowered_file_size: None,
+        lowered_scan_size: None,
+        lowered_depth: depth,
+        lowered_produced_bytes: produced_bytes,
+        files: CaseFiles::ChainedPastTheDepth,
+        largest_leaf: 0,
+        reaches_alone: Some(LimitReachedAlone {
+            named: Limit::DeepestLevel,
+            not_named: &[Limit::LargestFile, Limit::LargestScan],
+        }),
     };
     let mut cases = vec![
-        defaults,
-        large_leaves_understated,
-        leaves_filling_the_file_size,
+        nested(None, None, None, None),
+        understated(Some(512 * 1024), Some(MEBIBYTE), 4 * MEBIBYTE, None),
+        understated(Some(8 * MEBIBYTE), Some(8 * MEBIBYTE), 18 * MEBIBYTE, None),
+        understated(
+            Some(512 * 1024),
+            None,
+            4 * MEBIBYTE,
+            Some(LimitReachedAlone {
+                named: Limit::LargestFile,
+                not_named: &[Limit::LargestScan],
+            }),
+        ),
+        understated(
+            None,
+            Some(MEBIBYTE),
+            4 * MEBIBYTE,
+            Some(LimitReachedAlone {
+                named: Limit::LargestScan,
+                not_named: &[Limit::LargestFile],
+            }),
+        ),
+        chained(None, None),
+        chained(Some(3), Some("0B")),
     ];
     for file_size in [64 * 1024, MEBIBYTE] {
         for scan_size in [128 * 1024, 3 * MEBIBYTE] {
             for (depth, produced_bytes) in [(1, "0B"), (3, "16MiB"), (4, "0B"), (6, "256KiB")] {
-                cases.push(KeptBoundCase {
-                    file_size: Some(file_size),
-                    scan_size: Some(scan_size),
-                    depth,
-                    produced_bytes,
-                    leaves: Leaves::Mixed,
-                    largest_leaf: file_size.min(MEBIBYTE) * 3 / 2,
-                });
+                cases.push(nested(
+                    Some(file_size),
+                    Some(scan_size),
+                    Some(depth),
+                    Some(produced_bytes),
+                ));
             }
         }
     }
+    cases
+}
+
+#[test]
+fn a_scan_never_keeps_more_produced_bytes_than_its_limits_bound() {
+    let image = kept_bound_image();
+    let image = Image::open(&image).unwrap();
     let mut seed = Generator(0x9e37_79b9_7f4a_7c15);
+    let mut roots_so_far = 0;
+    let mut formats = FormatsReached::default();
     let mut nearest = 0.0f64;
-    for case in &cases {
+    for case in &kept_bound_cases() {
         let settings = settings(&case.given());
-        let bound = case.kept_bound().unwrap();
-        let shapes = match case.leaves {
-            Leaves::Mixed => vec![FileShape::Mixed; FILES_PER_CASE],
-            Leaves::LargeAndUnderstated => EVERY_UNDERSTATING
-                .map(FileShape::LargeLeavesUnderstatedBy)
-                .to_vec(),
-        };
-        for shape in shapes {
-            let (generated, file) = case.file_within_its_file_size(shape, &mut seed);
-            let report = scan(&image, &file.as_slice(), &settings, &mut Unobserved);
-            assert!(
-                !matches!(
-                    report.completion,
-                    Completion::Incomplete(ScanFailure::Store(StoreFault::BoundExceeded { .. }))
-                ),
-                "{REQUIREMENT}: {:?} at {:?} for {generated:?}",
-                report.completion,
-                case.given()
-            );
-            assert!(
-                report.most_bytes_kept <= bound,
-                "{REQUIREMENT}: kept {} bytes past its bound of {bound} at {:?} for {generated:?}",
-                report.most_bytes_kept,
-                case.given()
-            );
-            #[allow(clippy::cast_precision_loss, clippy::as_conversions)]
-            let share = report.most_bytes_kept as f64 / bound as f64;
-            nearest = nearest.max(share);
+        for file in case.files(&mut seed, &mut roots_so_far) {
+            let mut reached = if matches!(case.files, CaseFiles::NestedFromEveryRootFormat) {
+                ObjectsReached::reading_content()
+            } else {
+                ObjectsReached::counting()
+            };
+            let report = scan(&image, &file.bytes.as_slice(), &settings, &mut reached);
+            let scanned = ScanOfACaseFile {
+                case,
+                file: &file,
+                report: &report,
+                reached: &reached,
+            };
+            scanned.ended_without_failing();
+            scanned.stayed_within_its_bound();
+            scanned.was_typed_and_yielded(&mut formats);
+            scanned.yielded_its_first_member_whole_where_there_was_room();
+            scanned.approached_what_its_case_names();
+            scanned.reached_the_limit_it_isolates();
+            nearest = nearest.max(scanned.share_of_its_bound());
             println!(
-                "{REQUIREMENT}: kept {share:.3} of the bound at {:?} for {generated:?}",
-                case.given()
+                "{KEPT_BOUND_REQUIREMENT}: kept {:.3} of the bound, {} children of the root, limits {:?}, at {:?}",
+                scanned.share_of_its_bound(),
+                reached.children_of_the_root(),
+                report
+                    .limits
+                    .iter()
+                    .map(|event| event.limit)
+                    .collect::<Vec<_>>(),
+                scanned.at()
             );
         }
     }
-    println!("{REQUIREMENT}: the most kept was {nearest:.3} of its bound");
+    println!("{KEPT_BOUND_REQUIREMENT}: the most kept was {nearest:.3} of its bound");
+    formats.every_format_was_read();
+}
+
+#[test]
+fn generated_files_are_read_back_to_the_bytes_they_were_built_from() {
+    let image = kept_bound_image();
+    let image = Image::open(&image).unwrap();
+    let settings = settings(&[("limits.scan-time", "unbounded".to_owned())]);
+    let mut seed = Generator(0x2545_f491_4f6c_dd1d);
+    let leaves = || {
+        vec![
+            Generated::Text(5000),
+            Generated::Data(3000),
+            Generated::VbaProject(12_000),
+        ]
+    };
+    let mut files = Vec::new();
+    for format in EVERY_ROOT_FORMAT {
+        match format {
+            RootFormat::Gzip
+            | RootFormat::GzipDeclaringOneByte
+            | RootFormat::Xz
+            | RootFormat::Bzip2 => {
+                for leaf in leaves() {
+                    files.push((format, generated_of(format, vec![leaf])));
+                }
+            }
+            RootFormat::VbaProjectOle2 => {
+                for length in [100, 4095, 4097, 8191, 9000, 12_000] {
+                    files.push((format, Generated::VbaProject(length)));
+                }
+            }
+            _ => files.push((format, generated_of(format, leaves()))),
+        }
+    }
+    let every_format_nested = (0..u32::try_from(CHAINED_FORMATS.len()).unwrap())
+        .fold(Generated::Text(2000), |inner, link| {
+            generated_of(CHAINED_FORMATS[usize::try_from(link).unwrap()], vec![inner])
+        });
+    files.push((RootFormat::LzxCabinet, every_format_nested));
+    for (format, generated) in files {
+        let mut notes = Notes::of_every_node();
+        let bytes = generated_bytes_noting(&generated, &mut seed, &mut notes);
+        let mut reached = ObjectsReached::reading_content();
+        let report = scan(&image, &bytes.as_slice(), &settings, &mut reached);
+        the_scan_ended_without_failing(KEPT_BOUND_REQUIREMENT, &report, &generated);
+        let damage_is_intended = generated.holds_a_gzip_declaring_one_byte();
+        assert!(
+            report
+                .limits
+                .iter()
+                .all(|event| damage_is_intended && event.limit == Limit::DamagedStructure),
+            "{KEPT_BOUND_REQUIREMENT}: a limit was reached by a {format:?} of default size: {:?} for {generated:?}",
+            report.limits
+        );
+        assert_eq!(
+            limit_named(&report, Limit::DamagedStructure),
+            damage_is_intended,
+            "{KEPT_BOUND_REQUIREMENT}: damage was reported exactly where it was built in, for {generated:?}: {:?}",
+            report.limits
+        );
+        let root = reached.root().unwrap();
+        assert_eq!(
+            root.kind,
+            Some(format.kind()),
+            "{KEPT_BOUND_REQUIREMENT}: not typed as {format:?}: {generated:?}"
+        );
+        for noted in &notes.nodes {
+            assert!(
+                reached.layer_holding(&noted.bytes).is_some(),
+                "{KEPT_BOUND_REQUIREMENT}: the {} bytes of {} in a {format:?} were not read back from it",
+                noted.bytes.len(),
+                noted.description
+            );
+        }
+        let projects: Vec<(LayerId, usize)> = match &generated {
+            Generated::VbaProject(length) => vec![(root.layer, *length)],
+            _ => notes
+                .nodes
+                .iter()
+                .filter_map(|noted| {
+                    let length = noted.vba_source_length?;
+                    Some((reached.layer_holding(&noted.bytes)?, length))
+                })
+                .collect(),
+        };
+        for (layer, length) in projects {
+            assert!(
+                project_text_detected_in(&report, layer, IN_THE_START_OF_GENERATED_TEXT),
+                "{KEPT_BOUND_REQUIREMENT}: the project text of a {length}-byte VBA project in a {format:?} was not found"
+            );
+            if length >= SOURCE_REACHING_THE_THIRD_VBA_CHUNK {
+                assert!(
+                    project_text_detected_in(&report, layer, IN_THE_LATER_PART_OF_GENERATED_TEXT),
+                    "{KEPT_BOUND_REQUIREMENT}: the project text of a {length}-byte VBA project in a {format:?} stopped before its third chunk"
+                );
+            }
+        }
+    }
+}
+
+fn scanned_at_the_default_limits(
+    image: &Image<'_>,
+    file: &[u8],
+    produced_bytes: Option<&str>,
+) -> (ScanReport, ObjectsReached) {
+    let mut given = vec![("limits.scan-time", "unbounded".to_owned())];
+    if let Some(produced_bytes) = produced_bytes {
+        given.push(("memory.produced-bytes", produced_bytes.to_owned()));
+    }
+    let settings = settings(&given);
+    let mut reached = ObjectsReached::counting();
+    let report = scan(image, &file, &settings, &mut reached);
+    (report, reached)
+}
+
+fn kept_bound_at_the_default_limits() -> u64 {
+    let levels = u64::from(DEFAULT_DEEPEST_LEVEL.level()) + 1;
+    let views = u64::from(DEFAULT_DEEPEST_LEVEL.level() / 2) + 1;
+    DEFAULT_LARGEST_SCAN
+        + views * DEFAULT_LARGEST_FILE
+        + levels * WRITTEN_PAST_A_LIMIT_AT_EACH_LEVEL
+}
+
+#[test]
+fn a_scan_at_the_default_limits_keeps_a_file_decoding_past_the_file_size_to_the_file_size() {
+    let image = kept_bound_image();
+    let image = Image::open(&image).unwrap();
+    let past_the_file_size = Generated::GzipDeclaringOneByte(Box::new(Generated::Text(
+        usize::try_from(DEFAULT_LARGEST_FILE + 3 * MEBIBYTE).unwrap(),
+    )));
+    let file = generated_bytes(&past_the_file_size, &mut Generator(1));
+    let (report, reached) = scanned_at_the_default_limits(&image, &file, None);
+    the_scan_ended_without_failing(KEPT_BOUND_REQUIREMENT, &report, &"gzip declaring one byte");
+    println!(
+        "{KEPT_BOUND_REQUIREMENT}: at the default limits kept {} of {}, limits {:?}",
+        report.most_bytes_kept,
+        kept_bound_at_the_default_limits(),
+        report.limits
+    );
     assert!(
-        nearest > 0.0,
-        "{REQUIREMENT}: the generated files produced something to keep"
+        limit_named(&report, Limit::LargestFile) && !limit_named(&report, Limit::LargestScan),
+        "{KEPT_BOUND_REQUIREMENT}: the file size alone was not reached: {:?}",
+        report.limits
+    );
+    assert_eq!(
+        reached.root().map(|root| root.kind),
+        Some(Some(ObjectKind::Gzip))
+    );
+    assert!(
+        report.most_bytes_kept >= DEFAULT_LARGEST_FILE,
+        "{KEPT_BOUND_REQUIREMENT}: kept {} bytes, short of the file size of {DEFAULT_LARGEST_FILE}",
+        report.most_bytes_kept
+    );
+    assert!(
+        report.most_bytes_kept <= kept_bound_at_the_default_limits(),
+        "{KEPT_BOUND_REQUIREMENT}: kept {} bytes past its bound of {}",
+        report.most_bytes_kept,
+        kept_bound_at_the_default_limits()
+    );
+}
+
+fn gzip_file_storing_its_contents(contents: &[u8]) -> Vec<u8> {
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::none());
+    encoder.write_all(contents).unwrap();
+    encoder.finish().unwrap()
+}
+
+#[test]
+fn a_scan_at_the_default_limits_keeps_nested_files_decoding_past_the_scan_size_to_the_scan_size() {
+    const NESTED_GZIP_FILES: usize = 4;
+    let image = kept_bound_image();
+    let image = Image::open(&image).unwrap();
+    let mut file = generated_text(usize::try_from(90 * MEBIBYTE).unwrap());
+    for _ in 0..NESTED_GZIP_FILES {
+        file = gzip_file_storing_its_contents(&file);
+    }
+    let (report, reached) =
+        scanned_at_the_default_limits(&image, &file, Some(PRODUCED_BYTES_THAT_HOLD_A_WHOLE_SCAN));
+    the_scan_ended_without_failing(
+        KEPT_BOUND_REQUIREMENT,
+        &report,
+        &"four gzip files of 90 MiB nested",
+    );
+    println!(
+        "{KEPT_BOUND_REQUIREMENT}: at the default limits kept {} of {}, limits {:?}",
+        report.most_bytes_kept,
+        kept_bound_at_the_default_limits(),
+        report.limits
+    );
+    assert!(
+        limit_named(&report, Limit::LargestScan) && !limit_named(&report, Limit::LargestFile),
+        "{KEPT_BOUND_REQUIREMENT}: the scan size alone was not reached: {:?}",
+        report.limits
+    );
+    assert_eq!(
+        reached.root().map(|root| root.kind),
+        Some(Some(ObjectKind::Gzip))
+    );
+    let kept_at_least = DEFAULT_LARGEST_SCAN.saturating_sub(u64::try_from(file.len()).unwrap())
+        / 100
+        * KEPT_PAST_A_LIMIT_BY_A_FILE_THAT_REACHES_IT;
+    assert!(
+        report.most_bytes_kept >= kept_at_least,
+        "{KEPT_BOUND_REQUIREMENT}: kept {} bytes, short of the {kept_at_least} the scan size lets it keep",
+        report.most_bytes_kept
+    );
+    assert!(
+        report.most_bytes_kept <= kept_bound_at_the_default_limits(),
+        "{KEPT_BOUND_REQUIREMENT}: kept {} bytes past its bound of {}",
+        report.most_bytes_kept,
+        kept_bound_at_the_default_limits()
     );
 }
 

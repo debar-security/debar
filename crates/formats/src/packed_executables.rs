@@ -128,25 +128,23 @@ fn outputs_in_the_reference_order<'o>(
         Later::Tried if !reaches_the_later_packers(object, &layout) => Later::Stopped,
         Later::Tried | Later::ScanEnds | Later::Stopped => later,
     };
-    let later_not_unpacked = match later {
+    let (found_by_the_reference, later_not_unpacked) = match later {
         Later::Tried => match later_packers(object, &layout, switched_on, context, &mut outputs)? {
-            LaterOutcome::Unpacked(child) => {
-                outputs.insert(0, child);
-                return Ok(outputs);
-            }
-            LaterOutcome::Left { not_unpacked } => not_unpacked,
+            LaterOutcome::Unpacked(child) => (Some(child), false),
+            LaterOutcome::Left { not_unpacked } => (None, not_unpacked),
         },
-        Later::ScanEnds => false,
-        Later::Stopped => a_later_packer_recognised(object, &layout)?,
+        Later::ScanEnds => (None, false),
+        Later::Stopped => (None, a_later_packer_recognised(object, &layout)?),
     };
-    if let Some(child) = found_by_debar_alone {
-        outputs.insert(0, child);
-        return Ok(outputs);
-    }
-    if recognised_and_not_unpacked || later_not_unpacked {
+    let mut images: Vec<ModuleOutput<'o>> = found_by_the_reference
+        .into_iter()
+        .chain(found_by_debar_alone)
+        .collect();
+    if images.is_empty() && (recognised_and_not_unpacked || later_not_unpacked) {
         context.reached_silently(Limit::DamagedStructure);
     }
-    Ok(outputs)
+    images.append(&mut outputs);
+    Ok(images)
 }
 
 enum Later {
