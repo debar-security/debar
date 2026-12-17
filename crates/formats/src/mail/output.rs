@@ -1,12 +1,16 @@
+use std::fmt;
+use std::rc::Rc;
+
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::byte_store::{Production, write_within};
+use crate::held_bytes::{BoundedMemory, ChargedRoom};
 use crate::mail::headers::TransferEncoding;
 use crate::mail::line_decoding::{
     Base64Carry, as_written, base64, base64_flush, is_yenc_end, quoted_printable, yenc,
 };
 use crate::mail::lines::{LineReader, Reading};
-use crate::mail::stored::{Mark, Span, StoredLines, next_uudecoded_line};
+use crate::mail::stored::{Mark, Span, StoredLines, UuencodedBlocks, next_uudecoded_line};
 use crate::mail::text_lines::{TextLines, TextPosition};
 use crate::module::ModuleError;
 use crate::object::Object;
@@ -28,6 +32,18 @@ pub enum YencStart {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Planned {
+    Output(Output),
+    UuencodedBlocks(UuencodedBlocks),
+}
+
+impl From<Output> for Planned {
+    fn from(output: Output) -> Self {
+        Self::Output(output)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TextSegment {
     AsWritten {
         lines: Span,
@@ -39,6 +55,67 @@ pub enum TextSegment {
     },
 }
 
+#[derive(Clone)]
+pub struct HeldText(Rc<KeptText>);
+
+struct KeptText {
+    segments: Vec<TextSegment>,
+    _charged: ChargedRoom,
+}
+
+impl HeldText {
+    pub fn within(memory: &BoundedMemory, mut segments: Vec<TextSegment>) -> Option<Self> {
+        segments.shrink_to_fit();
+        let bytes = bytes_held_by(&segments);
+        memory.room_for(bytes).map(|charged| {
+            Self(Rc::new(KeptText {
+                segments,
+                _charged: charged,
+            }))
+        })
+    }
+
+    pub fn segments(&self) -> &[TextSegment] {
+        &self.0.segments
+    }
+}
+
+impl PartialEq for HeldText {
+    fn eq(&self, other: &Self) -> bool {
+        self.segments() == other.segments()
+    }
+}
+
+impl Eq for HeldText {}
+
+impl fmt::Debug for HeldText {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.segments().fmt(formatter)
+    }
+}
+
+fn bytes_held_by(segments: &[TextSegment]) -> u64 {
+    let encodings = segments
+        .iter()
+        .map(|segment| match segment {
+            TextSegment::AsWritten { .. } => 0,
+            TextSegment::Decoded { encodings, .. } => encodings
+                .capacity()
+                .saturating_mul(size_of::<TransferEncoding>()),
+        })
+        .fold(0usize, usize::saturating_add);
+    let list = segments.len().saturating_mul(size_of::<TextSegment>());
+    u64::try_from(
+        size_of::<KeptText>()
+            .saturating_add(RC_COUNTS_BYTES)
+            .saturating_add(list)
+            .saturating_add(encodings),
+    )
+    .unwrap_or(u64::MAX)
+}
+
+const RC_COUNTS_BYTES: usize = 2 * size_of::<usize>();
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Output {
     Lines {
@@ -49,12 +126,12 @@ pub enum Output {
         lines: Span,
     },
     TypedBounce {
-        text: Vec<TextSegment>,
+        text: HeldText,
         from: TextPosition,
         lines: u64,
     },
     TextPart {
-        segments: Vec<TextSegment>,
+        segments: HeldText,
     },
     Uudecoded {
         from: u64,
@@ -89,7 +166,7 @@ enum Source {
     Fixed(&'static [u8]),
     Lines(Span, Decoding),
     Text {
-        segments: Vec<TextSegment>,
+        segments: HeldText,
         from: Option<TextPosition>,
         lines: Option<u64>,
     },
@@ -178,10 +255,13 @@ impl<'o> OutputStream<'o> {
                     lines,
                 } => {
                     let text = match from {
-                        Some(from) => {
-                            TextLines::resumed_at(&self.object, &segments, from, self.reading)
-                        }
-                        None => TextLines::new(&self.object, &segments, self.reading),
+                        Some(from) => TextLines::resumed_at(
+                            &self.object,
+                            segments.segments(),
+                            from,
+                            self.reading,
+                        ),
+                        None => TextLines::new(&self.object, segments.segments(), self.reading),
                     };
                     self.current = Some(Running::Text {
                         lines: Box::new(text),

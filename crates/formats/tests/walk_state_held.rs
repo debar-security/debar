@@ -1,0 +1,1080 @@
+#![forbid(unsafe_code)]
+#![allow(clippy::arithmetic_side_effects)]
+
+use std::alloc::System;
+use std::rc::Rc;
+
+use cap::Cap;
+use debar_formats::{
+    BoundedMemory, ByteStore, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA,
+    DecoderHistoryHeld, FormatModule, Limit, MAIL_MESSAGES, ModuleContext, ModuleOutput,
+    OLE2_DOCUMENTS, Object, PartRole, ProducedBytesHeld, Production, Reached, Room, StoreError,
+    StoreFault, ZIP_ARCHIVES,
+};
+use debar_image::{Image, ImageBuilder, MagicTable, ObjectKind, TypeMagic};
+use debar_matching::WorkMeter;
+use debar_platform::input::{InputError, ObjectBytes};
+
+#[global_allocator]
+static ALLOCATOR: Cap<System> = Cap::new(System, usize::MAX);
+
+const KIBIBYTE: usize = 1024;
+const MEBIBYTE: usize = 1024 * KIBIBYTE;
+const WORKING_STATE_BYTES: usize = 256 * KIBIBYTE;
+const UNBOUNDED_ROOM: u64 = u64::MAX;
+
+type Outcome = Result<(), Box<dyn std::error::Error>>;
+
+struct CountingOnly;
+
+struct Counted(u64);
+
+impl ByteStore for CountingOnly {
+    fn produce(&self) -> Result<Box<dyn Production>, StoreError> {
+        Ok(Box::new(Counted(0)))
+    }
+
+    fn memory_it_can_give_back(&self) -> u64 {
+        0
+    }
+
+    fn give_back_memory(&self, _bytes: u64) {}
+}
+
+impl Production for Counted {
+    fn write(&mut self, bytes: &[u8]) -> Result<(), StoreError> {
+        self.0 = self.0.saturating_add(bytes.length());
+        Ok(())
+    }
+
+    fn length(&self) -> u64 {
+        self.0
+    }
+
+    fn read_back(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        Err(InputError::BeyondTheEnd {
+            offset,
+            wanted: into.length(),
+            length: 0,
+        })
+    }
+
+    fn kept_whole(&self) -> Result<(), &StoreFault> {
+        Ok(())
+    }
+
+    fn finished(self: Box<Self>) -> Rc<dyn ObjectBytes> {
+        Rc::new(Self(0))
+    }
+}
+
+impl ObjectBytes for Counted {
+    fn length(&self) -> u64 {
+        0
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        Err(InputError::BeyondTheEnd {
+            offset,
+            wanted: into.length(),
+            length: 0,
+        })
+    }
+}
+
+struct Settings {
+    kind: ObjectKind,
+    most_files: Option<u64>,
+    room_to_produce: u64,
+    regenerated_reading: BoundedMemory,
+    work: WorkMeter,
+    type_magic: Option<TypeMagic<'static>>,
+}
+
+impl Settings {
+    fn unbounded(kind: ObjectKind) -> Self {
+        Self {
+            kind,
+            most_files: None,
+            room_to_produce: UNBOUNDED_ROOM,
+            regenerated_reading: BoundedMemory::bounded_by(None),
+            work: WorkMeter::unlimited(),
+            type_magic: None,
+        }
+    }
+
+    fn context<'s>(&self, held: &'s ProducedBytesHeld) -> ModuleContext<'s> {
+        ModuleContext::new(
+            ContextOfTheObject {
+                room: Room {
+                    scan_time_spent: false,
+                    largest_file: None,
+                    scan_bytes_left: None,
+                    files_left: self.most_files,
+                },
+                room_to_produce: self.room_to_produce,
+                most_files: self.most_files,
+                deepest_level: 16,
+                most_decoded_script_bytes: None,
+                largest_page_normalised: None,
+                largest_page_without_tags: None,
+                largest_text_normalised: None,
+                largest_vba_module: None,
+                deepest_rtf_object_data: DEFAULT_DEEPEST_RTF_OBJECT_DATA,
+                largest_decoder_history: 0,
+                found_inside_another: false,
+                facts_wanted: false,
+                records_wanted: false,
+                current_kind: self.kind,
+                text_normalised_in_pieces_of: None,
+            },
+            None,
+            self.work.clone(),
+            held,
+            &DecoderHistoryHeld::default(),
+            &self.regenerated_reading,
+        )
+        .keeping_produced_bytes_in(&CountingOnly)
+        .typing_by(self.type_magic)
+    }
+}
+
+struct Walked {
+    most_held_at_once: usize,
+    outputs: usize,
+    views: usize,
+    parts: usize,
+    work_spent: u64,
+    refusals: Vec<Reached>,
+}
+
+impl Walked {
+    fn named(&self, limit: Limit) -> bool {
+        self.refusals.iter().any(|reached| {
+            matches!(reached, Reached::Alerting(named) | Reached::Silently(named) if *named == limit)
+        })
+    }
+}
+
+fn walked(
+    module: &dyn FormatModule,
+    file: Vec<u8>,
+    settings: &Settings,
+) -> Result<Walked, Box<dyn std::error::Error>> {
+    let held = ProducedBytesHeld::default();
+    let object = Object::held(file, settings.work.clone());
+    let work_before = settings.work.spent();
+    let before = ALLOCATOR.allocated();
+    let mut refusals = Vec::new();
+    let mut opening = settings.context(&held);
+    let mut parts = module.open(object, &mut opening)?;
+    refusals.extend(opening.into_refusals());
+    let mut outputs = 0usize;
+    let mut views = 0usize;
+    let mut parts_scanned = 0usize;
+    loop {
+        let mut context = settings.context(&held);
+        let output = parts.next(&mut context)?;
+        refusals.extend(context.into_refusals());
+        let Some(output) = output else {
+            break;
+        };
+        if let ModuleOutput::Part(part) = &output
+            && matches!(part.role, PartRole::View { .. })
+        {
+            views = views.saturating_add(1);
+        }
+        if let ModuleOutput::Part(_) = &output {
+            parts_scanned = parts_scanned.saturating_add(1);
+        }
+        if let ModuleOutput::Part(_) | ModuleOutput::Entry(_) = output {
+            outputs = outputs.saturating_add(1);
+        }
+    }
+    drop(parts);
+    Ok(Walked {
+        most_held_at_once: ALLOCATOR.max_allocated().saturating_sub(before),
+        outputs,
+        views,
+        parts: parts_scanned,
+        work_spent: settings.work.spent().saturating_sub(work_before),
+        refusals,
+    })
+}
+
+fn put(file: &mut [u8], at: usize, field: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
+    let end = at.checked_add(field.len()).ok_or("the field fits")?;
+    file.get_mut(at..end)
+        .ok_or("the field lies inside the file")?
+        .copy_from_slice(field);
+    Ok(())
+}
+
+const OLE2_SIGNATURE: [u8; 8] = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
+const END_OF_CHAIN: u32 = 0xffff_fffe;
+const FREE_SECTOR: u32 = 0xffff_ffff;
+const FAT_SECTOR: u32 = 0xffff_fffd;
+const NO_ENTRY: u32 = 0xffff_ffff;
+
+fn ole2_whose_root_child_lies_past_the_directorys_end(
+    length: usize,
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let mut file = vec![0u8; length];
+    put(&mut file, 0, &OLE2_SIGNATURE)?;
+    put(&mut file, 0x1e, &9u16.to_le_bytes())?;
+    put(&mut file, 0x20, &1u16.to_le_bytes())?;
+    put(&mut file, 0x2c, &1u32.to_le_bytes())?;
+    put(&mut file, 0x30, &0u32.to_le_bytes())?;
+    put(&mut file, 0x38, &4096u32.to_le_bytes())?;
+    put(&mut file, 0x3c, &END_OF_CHAIN.to_le_bytes())?;
+    put(&mut file, 0x44, &END_OF_CHAIN.to_le_bytes())?;
+    put(&mut file, 0x4c, &1u32.to_le_bytes())?;
+    for slot in 1..109usize {
+        put(&mut file, 0x4c + slot * 4, &FREE_SECTOR.to_le_bytes())?;
+    }
+    let root = 512usize;
+    for (unit, letter) in "Root Entry".encode_utf16().enumerate() {
+        put(&mut file, root + unit * 2, &letter.to_le_bytes())?;
+    }
+    put(&mut file, root + 64, &22u16.to_le_bytes())?;
+    put(&mut file, root + 66, &[5])?;
+    put(&mut file, root + 68, &NO_ENTRY.to_le_bytes())?;
+    put(&mut file, root + 72, &NO_ENTRY.to_le_bytes())?;
+    let highest_unit = u32::try_from(length.saturating_sub(512) >> 1)?;
+    put(&mut file, root + 76, &highest_unit.to_le_bytes())?;
+    put(&mut file, root + 116, &END_OF_CHAIN.to_le_bytes())?;
+    let fat = 1024usize;
+    put(&mut file, fat, &END_OF_CHAIN.to_le_bytes())?;
+    put(&mut file, fat + 4, &FAT_SECTOR.to_le_bytes())?;
+    for slot in 2..128usize {
+        put(&mut file, fat + slot * 4, &FREE_SECTOR.to_le_bytes())?;
+    }
+    Ok(file)
+}
+
+#[test]
+fn an_ole2_directory_index_past_the_end_of_the_directory_chain_holds_no_chain_past_its_end()
+-> Outcome {
+    let length = 4 * MEBIBYTE;
+    let reading_memory = 512 * KIBIBYTE;
+    let file = ole2_whose_root_child_lies_past_the_directorys_end(length)?;
+    let settings = Settings {
+        regenerated_reading: BoundedMemory::bounded_by(Some(u64::try_from(reading_memory)?)),
+        ..Settings::unbounded(ObjectKind::Ole2)
+    };
+
+    let walked = walked(&OLE2_DOCUMENTS, file, &settings)?;
+
+    assert!(
+        walked.most_held_at_once <= reading_memory + WORKING_STATE_BYTES,
+        "{} bytes held at once walking a {length} byte document",
+        walked.most_held_at_once
+    );
+    Ok(())
+}
+
+#[test]
+fn an_ole2_walk_whose_visited_entries_do_not_fit_the_regenerated_reading_memory_names_it() -> Outcome
+{
+    let length = 4 * MEBIBYTE;
+    let file = ole2_whose_root_child_lies_past_the_directorys_end(length)?;
+    let settings = Settings {
+        regenerated_reading: BoundedMemory::bounded_by(Some(1024)),
+        ..Settings::unbounded(ObjectKind::Ole2)
+    };
+
+    let walked = walked(&OLE2_DOCUMENTS, file, &settings)?;
+
+    assert!(
+        walked.named(Limit::RegeneratedReadingMemory),
+        "{:?}",
+        walked.refusals
+    );
+    assert!(
+        walked.most_held_at_once <= WORKING_STATE_BYTES,
+        "{} bytes held at once walking a {length} byte document",
+        walked.most_held_at_once
+    );
+    Ok(())
+}
+
+fn filled_up_to(file: &mut Vec<u8>, length: usize, line: &[u8]) {
+    while file.len().saturating_add(line.len()) <= length {
+        file.extend_from_slice(line);
+    }
+}
+
+#[test]
+fn a_message_of_uuencode_begin_lines_holds_no_list_of_its_blocks() -> Outcome {
+    let length = 2 * MEBIBYTE;
+    let mut file = Vec::with_capacity(length);
+    file.extend_from_slice(b"From: a@example.com\nSubject: b\n\n");
+    filled_up_to(&mut file, length, b"begin 644 a\n");
+    let settings = Settings {
+        most_files: Some(10_000),
+        ..Settings::unbounded(ObjectKind::Mail)
+    };
+
+    let walked = walked(&MAIL_MESSAGES, file, &settings)?;
+
+    assert!(
+        walked.most_held_at_once <= WORKING_STATE_BYTES,
+        "{} bytes held at once walking a {length} byte message",
+        walked.most_held_at_once
+    );
+    Ok(())
+}
+
+#[test]
+fn a_mailbox_of_separator_lines_holds_no_list_of_its_separators() -> Outcome {
+    let length = 2 * MEBIBYTE;
+    let mut file = Vec::with_capacity(length);
+    file.extend_from_slice(b"From a\n\n");
+    filled_up_to(&mut file, length, b"From \n");
+    let settings = Settings {
+        most_files: Some(10_000),
+        ..Settings::unbounded(ObjectKind::Mail)
+    };
+
+    let walked = walked(&MAIL_MESSAGES, file, &settings)?;
+
+    assert!(
+        walked.most_held_at_once <= WORKING_STATE_BYTES,
+        "{} bytes held at once walking a {length} byte mailbox",
+        walked.most_held_at_once
+    );
+    Ok(())
+}
+
+#[test]
+fn a_mailbox_of_messages_of_one_uuencoded_block_holds_its_plans_within_the_regenerated_reading_memory()
+-> Outcome {
+    let length = 2 * MEBIBYTE;
+    let reading_memory = 64 * KIBIBYTE;
+    let mut file = Vec::with_capacity(length);
+    filled_up_to(&mut file, length, b"From a\n\nbegin 644 a\n#86)C\nend\n\n");
+    let settings = Settings {
+        regenerated_reading: BoundedMemory::bounded_by(Some(u64::try_from(reading_memory)?)),
+        ..Settings::unbounded(ObjectKind::Mail)
+    };
+
+    let walked = walked(&MAIL_MESSAGES, file, &settings)?;
+
+    assert!(
+        walked.named(Limit::RegeneratedReadingMemory),
+        "{:?}",
+        walked.refusals
+    );
+    assert!(walked.outputs > 0);
+    assert!(
+        walked.most_held_at_once <= reading_memory + WORKING_STATE_BYTES,
+        "{} bytes held at once walking a {length} byte mailbox",
+        walked.most_held_at_once
+    );
+    Ok(())
+}
+
+fn zip_of_empty_members(members: usize) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    const LOCAL: usize = 31;
+    const CENTRAL: usize = 47;
+    let length = members * (LOCAL + CENTRAL) + 22;
+    let mut file = Vec::with_capacity(length);
+    for _ in 0..members {
+        file.extend_from_slice(b"PK\x03\x04");
+        file.extend_from_slice(&[20, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        file.extend_from_slice(&[0; 12]);
+        file.extend_from_slice(&1u16.to_le_bytes());
+        file.extend_from_slice(&0u16.to_le_bytes());
+        file.push(b'a');
+    }
+    let central_start = u32::try_from(file.len())?;
+    for member in 0..members {
+        file.extend_from_slice(b"PK\x01\x02");
+        file.extend_from_slice(&[20, 0, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        file.extend_from_slice(&[0; 12]);
+        file.extend_from_slice(&1u16.to_le_bytes());
+        file.extend_from_slice(&[0; 12]);
+        file.extend_from_slice(&u32::try_from(member * LOCAL)?.to_le_bytes());
+        file.push(b'a');
+    }
+    let central_length = u32::try_from(file.len())?.saturating_sub(central_start);
+    let count = u16::try_from(members.min(usize::from(u16::MAX)))?;
+    file.extend_from_slice(b"PK\x05\x06");
+    file.extend_from_slice(&[0; 4]);
+    file.extend_from_slice(&count.to_le_bytes());
+    file.extend_from_slice(&count.to_le_bytes());
+    file.extend_from_slice(&central_length.to_le_bytes());
+    file.extend_from_slice(&central_start.to_le_bytes());
+    file.extend_from_slice(&[0; 2]);
+    Ok(file)
+}
+
+#[test]
+fn a_zip_whose_central_records_do_not_fit_the_regenerated_reading_memory_names_it() -> Outcome {
+    let members = 50_000;
+    let room = 64 * KIBIBYTE;
+    let file = zip_of_empty_members(members)?;
+    let settings = Settings {
+        regenerated_reading: BoundedMemory::bounded_by(Some(u64::try_from(room)?)),
+        ..Settings::unbounded(ObjectKind::Zip)
+    };
+
+    let walked = walked(&ZIP_ARCHIVES, file, &settings)?;
+
+    assert!(
+        walked.named(Limit::RegeneratedReadingMemory),
+        "{:?}",
+        walked.refusals
+    );
+    assert!(
+        walked.most_held_at_once <= room + WORKING_STATE_BYTES,
+        "{} bytes held at once listing {members} members",
+        walked.most_held_at_once
+    );
+    Ok(())
+}
+
+#[test]
+fn a_zip_whose_central_records_fit_the_regenerated_reading_memory_lists_every_member() -> Outcome {
+    let members = 100;
+    let file = zip_of_empty_members(members)?;
+    let settings = Settings {
+        regenerated_reading: BoundedMemory::bounded_by(Some(u64::try_from(64 * KIBIBYTE)?)),
+        room_to_produce: 0,
+        ..Settings::unbounded(ObjectKind::Zip)
+    };
+
+    let walked = walked(&ZIP_ARCHIVES, file, &settings)?;
+
+    assert!(
+        !walked.named(Limit::RegeneratedReadingMemory),
+        "{:?}",
+        walked.refusals
+    );
+    assert!(
+        walked.outputs >= members,
+        "{} outputs for {members} members",
+        walked.outputs
+    );
+    Ok(())
+}
+
+const VBA_CHUNK_BYTES: usize = 4096;
+const VBA_LITERALS_PER_FLAG_BYTE: usize = 8;
+const VBA_COMPRESSED_CHUNK: u16 = 0b1011 << 12;
+const VBA_MODULE_SOURCE: &[u8] = b"Attribute VB_Name = \"M\"\r\nSub AutoOpen()\r\nEnd Sub\r\n";
+const SECTOR_BYTES: usize = 512;
+const ENTRIES_PER_DIRECTORY_SECTOR: usize = 4;
+const STORAGE: u8 = 1;
+const STREAM: u8 = 2;
+const ROOT: u8 = 5;
+
+fn vba_compressed(source: &[u8]) -> Vec<u8> {
+    let mut container = vec![1u8];
+    for chunk in source.chunks(VBA_CHUNK_BYTES) {
+        let mut body = Vec::new();
+        for literals in chunk.chunks(VBA_LITERALS_PER_FLAG_BYTE) {
+            body.push(0);
+            body.extend_from_slice(literals);
+        }
+        let size_less_three = u16::try_from(body.len() - 1).unwrap_or(u16::MAX);
+        container.extend_from_slice(&(VBA_COMPRESSED_CHUNK | size_less_three).to_le_bytes());
+        container.extend_from_slice(&body);
+    }
+    container
+}
+
+fn vba_record(into: &mut Vec<u8>, id: u16, data: &[u8]) {
+    into.extend_from_slice(&id.to_le_bytes());
+    into.extend_from_slice(&u32::try_from(data.len()).unwrap_or(u32::MAX).to_le_bytes());
+    into.extend_from_slice(data);
+}
+
+fn dir_stream_of_modules(modules: &[String]) -> Vec<u8> {
+    let mut records = Vec::new();
+    vba_record(&mut records, 0x0001, &1u32.to_le_bytes());
+    vba_record(&mut records, 0x0002, &0x409u32.to_le_bytes());
+    vba_record(&mut records, 0x0014, &0x409u32.to_le_bytes());
+    vba_record(&mut records, 0x0003, &1252u16.to_le_bytes());
+    vba_record(&mut records, 0x0004, b"VBAProject");
+    vba_record(&mut records, 0x0005, b"");
+    vba_record(&mut records, 0x0040, b"");
+    vba_record(&mut records, 0x0006, b"");
+    vba_record(&mut records, 0x003d, b"");
+    vba_record(&mut records, 0x0007, &0u32.to_le_bytes());
+    vba_record(&mut records, 0x0008, &0u32.to_le_bytes());
+    vba_record(&mut records, 0x0009, &0x5c1a_3d2bu32.to_le_bytes());
+    records.extend_from_slice(&0x0012u16.to_le_bytes());
+    let count = u16::try_from(modules.len()).unwrap_or(u16::MAX);
+    vba_record(&mut records, 0x000f, &count.to_le_bytes());
+    vba_record(&mut records, 0x0013, &0xffffu16.to_le_bytes());
+    for module in modules {
+        let unicode: Vec<u8> = module.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        vba_record(&mut records, 0x0019, module.as_bytes());
+        vba_record(&mut records, 0x0047, &unicode);
+        vba_record(&mut records, 0x001a, module.as_bytes());
+        vba_record(&mut records, 0x0032, &unicode);
+        vba_record(&mut records, 0x001c, b"");
+        vba_record(&mut records, 0x0048, b"");
+        vba_record(&mut records, 0x0031, &0u32.to_le_bytes());
+        vba_record(&mut records, 0x001e, &0u32.to_le_bytes());
+        vba_record(&mut records, 0x002c, &0xffffu16.to_le_bytes());
+        vba_record(&mut records, 0x0021, b"");
+        vba_record(&mut records, 0x002b, b"");
+    }
+    vba_record(&mut records, 0x0010, b"");
+    records
+}
+
+struct Ole2Entry {
+    name: String,
+    kind: u8,
+    right: u32,
+    child: u32,
+    contents: Vec<u8>,
+}
+
+fn directory_entry_of(
+    entry: &Ole2Entry,
+    start: u32,
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let mut bytes = vec![0u8; 128];
+    let name: Vec<u8> = entry
+        .name
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    put(&mut bytes, 0, &name)?;
+    put(&mut bytes, 64, &u16::try_from(name.len())?.to_le_bytes())?;
+    put(&mut bytes, 66, &[entry.kind, 1])?;
+    put(&mut bytes, 68, &NO_ENTRY.to_le_bytes())?;
+    put(&mut bytes, 72, &entry.right.to_le_bytes())?;
+    put(&mut bytes, 76, &entry.child.to_le_bytes())?;
+    put(&mut bytes, 116, &start.to_le_bytes())?;
+    put(
+        &mut bytes,
+        120,
+        &u64::try_from(entry.contents.len())?.to_le_bytes(),
+    )?;
+    Ok(bytes)
+}
+
+fn vba_project_entries(modules: usize) -> Result<Vec<Ole2Entry>, Box<dyn std::error::Error>> {
+    let names: Vec<String> = (0..modules)
+        .map(|module| format!("Module{module}"))
+        .collect();
+    let mut entries = vec![
+        Ole2Entry {
+            name: "Root Entry".to_owned(),
+            kind: ROOT,
+            right: NO_ENTRY,
+            child: 1,
+            contents: Vec::new(),
+        },
+        Ole2Entry {
+            name: "VBA".to_owned(),
+            kind: STORAGE,
+            right: NO_ENTRY,
+            child: 2,
+            contents: Vec::new(),
+        },
+        Ole2Entry {
+            name: "_VBA_PROJECT".to_owned(),
+            kind: STREAM,
+            right: 3,
+            child: NO_ENTRY,
+            contents: vec![0xcc, 0x61, 0xff, 0xff, 0x00, 0x00, 0x00],
+        },
+        Ole2Entry {
+            name: "dir".to_owned(),
+            kind: STREAM,
+            right: 4,
+            child: NO_ENTRY,
+            contents: vba_compressed(&dir_stream_of_modules(&names)),
+        },
+    ];
+    for (number, name) in names.iter().enumerate() {
+        let next = u32::try_from(entries.len() + 1)?;
+        entries.push(Ole2Entry {
+            name: name.clone(),
+            kind: STREAM,
+            right: if number + 1 == modules {
+                NO_ENTRY
+            } else {
+                next
+            },
+            child: NO_ENTRY,
+            contents: vba_compressed(VBA_MODULE_SOURCE),
+        });
+    }
+    Ok(entries)
+}
+
+fn vba_document_of_many_modules_with_a_mini_sector_of_two_bytes(
+    modules: usize,
+    length: usize,
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let entries = vba_project_entries(modules)?;
+    let directory_sectors = entries.len().div_ceil(ENTRIES_PER_DIRECTORY_SECTOR);
+    let mut fat: Vec<u32> = vec![FAT_SECTOR];
+    for sector in 1..directory_sectors {
+        fat.push(u32::try_from(sector + 1)?);
+    }
+    fat.push(END_OF_CHAIN);
+    let mut stream_sectors = Vec::new();
+    let mut starts = Vec::new();
+    for entry in &entries {
+        if entry.kind != STREAM {
+            starts.push(END_OF_CHAIN);
+            continue;
+        }
+        starts.push(u32::try_from(fat.len())?);
+        let sectors = entry.contents.len().div_ceil(SECTOR_BYTES);
+        for _ in 1..sectors {
+            fat.push(u32::try_from(fat.len() + 1)?);
+        }
+        fat.push(END_OF_CHAIN);
+        let mut padded = entry.contents.clone();
+        padded.resize(sectors * SECTOR_BYTES, 0);
+        stream_sectors.extend_from_slice(&padded);
+    }
+    if fat.len() > SECTOR_BYTES / 4 {
+        return Err("the document fits one FAT sector".into());
+    }
+    fat.resize(SECTOR_BYTES / 4, FREE_SECTOR);
+    let mut document = Vec::with_capacity(length);
+    document.resize(SECTOR_BYTES, 0);
+    put(&mut document, 0, &OLE2_SIGNATURE)?;
+    put(&mut document, 24, &0x003e_u16.to_le_bytes())?;
+    put(&mut document, 26, &3_u16.to_le_bytes())?;
+    put(&mut document, 28, &0xfffe_u16.to_le_bytes())?;
+    put(&mut document, 30, &9_u16.to_le_bytes())?;
+    put(&mut document, 32, &1_u16.to_le_bytes())?;
+    put(&mut document, 44, &1u32.to_le_bytes())?;
+    put(&mut document, 48, &1u32.to_le_bytes())?;
+    put(&mut document, 56, &0u32.to_le_bytes())?;
+    put(&mut document, 60, &END_OF_CHAIN.to_le_bytes())?;
+    put(&mut document, 68, &END_OF_CHAIN.to_le_bytes())?;
+    for slot in 0..109usize {
+        let sector = if slot == 0 { 0 } else { FREE_SECTOR };
+        put(&mut document, 76 + slot * 4, &sector.to_le_bytes())?;
+    }
+    document.extend(fat.iter().flat_map(|entry| entry.to_le_bytes()));
+    for (entry, start) in entries.iter().zip(&starts) {
+        document.extend_from_slice(&directory_entry_of(entry, *start)?);
+    }
+    for _ in entries.len()..directory_sectors * ENTRIES_PER_DIRECTORY_SECTOR {
+        let mut unused = vec![0u8; 128];
+        for at in [68, 72, 76] {
+            put(&mut unused, at, &NO_ENTRY.to_le_bytes())?;
+        }
+        document.extend_from_slice(&unused);
+    }
+    document.extend_from_slice(&stream_sectors);
+    document.resize(length, 0);
+    Ok(document)
+}
+
+fn walked_unbounded(file: Vec<u8>) -> Result<Walked, Box<dyn std::error::Error>> {
+    walked(
+        &OLE2_DOCUMENTS,
+        file,
+        &Settings::unbounded(ObjectKind::Ole2),
+    )
+}
+
+#[test]
+fn a_vba_project_of_many_modules_holds_their_streams_within_the_regenerated_reading_memory()
+-> Outcome {
+    let modules = 30;
+    let length = 2 * MEBIBYTE;
+    let reading_memory = MEBIBYTE;
+    let file = vba_document_of_many_modules_with_a_mini_sector_of_two_bytes(modules, length)?;
+    let settings = Settings {
+        regenerated_reading: BoundedMemory::bounded_by(Some(u64::try_from(reading_memory)?)),
+        ..Settings::unbounded(ObjectKind::Ole2)
+    };
+
+    let walked = walked(&OLE2_DOCUMENTS, file.clone(), &settings)?;
+    let unbounded = walked_unbounded(file)?;
+
+    assert!(walked.refusals.is_empty(), "{:?}", walked.refusals);
+    assert!(walked.views > 0);
+    assert_eq!(
+        (walked.outputs, walked.views),
+        (unbounded.outputs, unbounded.views)
+    );
+    assert!(
+        walked.most_held_at_once <= reading_memory + WORKING_STATE_BYTES,
+        "{} bytes held at once reading a project of {modules} modules",
+        walked.most_held_at_once
+    );
+    Ok(())
+}
+
+const MINI_UNIT_BYTES: usize = 64;
+const MINI_UNITS_PER_SECTOR: usize = SECTOR_BYTES / MINI_UNIT_BYTES;
+const TABLE_ENTRIES_PER_SECTOR: usize = SECTOR_BYTES / 4;
+const MOST_UNITS_FOR_A_MINI_SECTOR_READ_UNREMEMBERED: u64 = 8;
+
+fn chained(
+    into: &mut Vec<u32>,
+    first: usize,
+    count: usize,
+) -> Result<(), Box<dyn std::error::Error>> {
+    for sector in first..first + count {
+        let next = if sector + 1 == first + count {
+            END_OF_CHAIN
+        } else {
+            u32::try_from(sector + 1)?
+        };
+        into.push(next);
+    }
+    Ok(())
+}
+
+fn ole2_of_streams_sharing_one_chain_in_the_mini_stream(
+    streams: usize,
+    mini_units: usize,
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let mini_fat_sectors = mini_units.div_ceil(TABLE_ENTRIES_PER_SECTOR);
+    let mini_stream_sectors = mini_units.div_ceil(MINI_UNITS_PER_SECTOR);
+    let other_sectors = 1 + mini_fat_sectors + mini_stream_sectors;
+    let fat_sectors = (other_sectors + 1).div_ceil(TABLE_ENTRIES_PER_SECTOR - 1);
+    if fat_sectors > 109 {
+        return Err("the FAT fits the header".into());
+    }
+    let directory = fat_sectors;
+    let first_mini_fat = directory + 1;
+    let first_mini_stream = first_mini_fat + mini_fat_sectors;
+    let mut fat = vec![FAT_SECTOR; fat_sectors];
+    fat.push(END_OF_CHAIN);
+    chained(&mut fat, first_mini_fat, mini_fat_sectors)?;
+    chained(&mut fat, first_mini_stream, mini_stream_sectors)?;
+    fat.resize(fat_sectors * TABLE_ENTRIES_PER_SECTOR, FREE_SECTOR);
+    let mut mini_fat = Vec::new();
+    chained(&mut mini_fat, 0, mini_units)?;
+    mini_fat.resize(mini_fat_sectors * TABLE_ENTRIES_PER_SECTOR, FREE_SECTOR);
+
+    let mut document = vec![0u8; SECTOR_BYTES];
+    put(&mut document, 0, &OLE2_SIGNATURE)?;
+    put(&mut document, 24, &0x003e_u16.to_le_bytes())?;
+    put(&mut document, 26, &3_u16.to_le_bytes())?;
+    put(&mut document, 28, &0xfffe_u16.to_le_bytes())?;
+    put(&mut document, 30, &9_u16.to_le_bytes())?;
+    put(&mut document, 32, &6_u16.to_le_bytes())?;
+    put(
+        &mut document,
+        44,
+        &u32::try_from(fat_sectors)?.to_le_bytes(),
+    )?;
+    put(&mut document, 48, &u32::try_from(directory)?.to_le_bytes())?;
+    put(&mut document, 56, &0x1000_0000_u32.to_le_bytes())?;
+    put(
+        &mut document,
+        60,
+        &u32::try_from(first_mini_fat)?.to_le_bytes(),
+    )?;
+    put(
+        &mut document,
+        64,
+        &u32::try_from(mini_fat_sectors)?.to_le_bytes(),
+    )?;
+    put(&mut document, 68, &END_OF_CHAIN.to_le_bytes())?;
+    for slot in 0..109usize {
+        let sector = if slot < fat_sectors {
+            u32::try_from(slot)?
+        } else {
+            FREE_SECTOR
+        };
+        put(&mut document, 76 + slot * 4, &sector.to_le_bytes())?;
+    }
+    document.extend(fat.iter().flat_map(|entry| entry.to_le_bytes()));
+    let root = Ole2Entry {
+        name: "Root Entry".to_owned(),
+        kind: ROOT,
+        right: NO_ENTRY,
+        child: 1,
+        contents: vec![0; mini_stream_sectors * SECTOR_BYTES],
+    };
+    if streams >= ENTRIES_PER_DIRECTORY_SECTOR {
+        return Err("the streams fit one directory sector".into());
+    }
+    document.extend_from_slice(&directory_entry_of(
+        &root,
+        u32::try_from(first_mini_stream)?,
+    )?);
+    for number in 1..=streams {
+        let stream = Ole2Entry {
+            name: format!("Data{number}"),
+            kind: STREAM,
+            right: if number == streams {
+                NO_ENTRY
+            } else {
+                u32::try_from(number + 1)?
+            },
+            child: NO_ENTRY,
+            contents: vec![0; mini_units * MINI_UNIT_BYTES],
+        };
+        document.extend_from_slice(&directory_entry_of(&stream, 0)?);
+    }
+    for _ in streams + 1..ENTRIES_PER_DIRECTORY_SECTOR {
+        let mut unused = vec![0u8; 128];
+        for at in [68, 72, 76] {
+            put(&mut unused, at, &NO_ENTRY.to_le_bytes())?;
+        }
+        document.extend_from_slice(&unused);
+    }
+    document.extend(mini_fat.iter().flat_map(|entry| entry.to_le_bytes()));
+    document.resize(document.len() + mini_stream_sectors * SECTOR_BYTES, 0x5a);
+    Ok(document)
+}
+
+#[test]
+fn an_ole2_stream_whose_chains_do_not_fit_the_regenerated_reading_memory_is_read_in_linear_work()
+-> Outcome {
+    for mini_units in [16 * KIBIBYTE, 64 * KIBIBYTE] {
+        work_reading_a_stream_of_unremembered_chains_is_linear(mini_units)?;
+    }
+    Ok(())
+}
+
+fn work_reading_a_stream_of_unremembered_chains_is_linear(mini_units: usize) -> Outcome {
+    let file = ole2_of_streams_sharing_one_chain_in_the_mini_stream(1, mini_units)?;
+    let remembered = walked(
+        &OLE2_DOCUMENTS,
+        file.clone(),
+        &Settings::unbounded(ObjectKind::Ole2),
+    )?;
+
+    for reading_memory in [24 * KIBIBYTE, 40 * KIBIBYTE, 64 * KIBIBYTE] {
+        let settings = Settings {
+            regenerated_reading: BoundedMemory::bounded_by(Some(u64::try_from(reading_memory)?)),
+            ..Settings::unbounded(ObjectKind::Ole2)
+        };
+        let walked = walked(&OLE2_DOCUMENTS, file.clone(), &settings)?;
+
+        assert_eq!(walked.outputs, remembered.outputs, "{:?}", walked.refusals);
+        assert!(
+            walked.work_spent
+                <= MOST_UNITS_FOR_A_MINI_SECTOR_READ_UNREMEMBERED * u64::try_from(mini_units)?,
+            "{} units for {mini_units} mini sectors within {reading_memory} bytes",
+            walked.work_spent
+        );
+        eprintln!(
+            "{mini_units} mini sectors within {reading_memory} bytes: {} units",
+            walked.work_spent
+        );
+    }
+    Ok(())
+}
+
+const LEDGER_STEP: u64 = 64;
+const MOST_HELD_FOR_ONE_MORE_STREAM: u64 = 512;
+
+fn least_ledger_scanning_every_stream(streams: usize) -> Result<u64, Box<dyn std::error::Error>> {
+    let file = ole2_of_streams_sharing_one_chain_in_the_mini_stream(streams, 16 * KIBIBYTE)?;
+    let mut ledger = LEDGER_STEP;
+    loop {
+        let settings = Settings {
+            regenerated_reading: BoundedMemory::bounded_by(Some(ledger)),
+            ..Settings::unbounded(ObjectKind::Ole2)
+        };
+        let walked = walked(&OLE2_DOCUMENTS, file.clone(), &settings)?;
+        if walked.outputs == streams && walked.refusals.is_empty() {
+            return Ok(ledger);
+        }
+        ledger += LEDGER_STEP;
+    }
+}
+
+#[test]
+fn an_ole2_documents_caches_yield_the_regenerated_reading_memory_to_the_streams_it_scans() -> Outcome
+{
+    let one_stream = least_ledger_scanning_every_stream(1)?;
+    let two_streams = least_ledger_scanning_every_stream(2)?;
+
+    assert!(
+        two_streams <= one_stream + MOST_HELD_FOR_ONE_MORE_STREAM,
+        "one stream is scanned within {one_stream} bytes, two within {two_streams}"
+    );
+    Ok(())
+}
+
+fn mail_line_typing() -> Result<TypeMagic<'static>, Box<dyn std::error::Error>> {
+    let mut builder = ImageBuilder::new();
+    for line_start in [b"To: ".as_slice(), b"Subject: "] {
+        builder.add_type_magic(MagicTable::Files, 0, line_start, ObjectKind::Mail);
+    }
+    let compiled: &'static [u8] = Box::leak(builder.finish()?.into_boxed_slice());
+    let image: &'static Image<'static> = Box::leak(Box::new(Image::open(compiled)?));
+    Ok(image.type_magic()?.ok_or("the image types mail")?)
+}
+
+#[test]
+fn a_message_of_many_typed_bounces_holds_them_within_the_regenerated_reading_memory() -> Outcome {
+    let length = 2 * MEBIBYTE;
+    let reading_memory = MEBIBYTE;
+    let mut file = Vec::with_capacity(length);
+    file.extend_from_slice(b"From: a@b.c\nSubject: g\n\n");
+    filled_up_to(
+        &mut file,
+        length,
+        b"To: someone\nContent-Type: application/x\n\nbody\n",
+    );
+    let settings = Settings {
+        regenerated_reading: BoundedMemory::bounded_by(Some(u64::try_from(reading_memory)?)),
+        type_magic: Some(mail_line_typing()?),
+        ..Settings::unbounded(ObjectKind::Mail)
+    };
+
+    let walked = walked(&MAIL_MESSAGES, file, &settings)?;
+
+    assert!(walked.outputs > 0);
+    assert!(
+        walked.named(Limit::RegeneratedReadingMemory),
+        "{:?}",
+        walked.refusals
+    );
+    assert!(
+        walked.most_held_at_once <= reading_memory + WORKING_STATE_BYTES,
+        "{} bytes held at once walking a message of {} outputs",
+        walked.most_held_at_once,
+        walked.outputs
+    );
+    Ok(())
+}
+
+const SIZES_IN_A_DATA_DESCRIPTOR: u16 = 0x0008;
+
+fn zip_of_members_sized_by_data_descriptors(
+    members: usize,
+) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    const LOCAL: usize = 30 + 1 + 1 + 16;
+    let mut file = Vec::new();
+    for _ in 0..members {
+        file.extend_from_slice(b"PK\x03\x04");
+        file.extend_from_slice(&20u16.to_le_bytes());
+        file.extend_from_slice(&SIZES_IN_A_DATA_DESCRIPTOR.to_le_bytes());
+        file.extend_from_slice(&[0; 6]);
+        file.extend_from_slice(&[0; 12]);
+        file.extend_from_slice(&1u16.to_le_bytes());
+        file.extend_from_slice(&0u16.to_le_bytes());
+        file.extend_from_slice(b"ax");
+        file.extend_from_slice(b"PK\x07\x08");
+        file.extend_from_slice(&0u32.to_le_bytes());
+        file.extend_from_slice(&1u32.to_le_bytes());
+        file.extend_from_slice(&1u32.to_le_bytes());
+    }
+    let central_start = u32::try_from(file.len())?;
+    for member in 0..members {
+        file.extend_from_slice(b"PK\x01\x02");
+        file.extend_from_slice(&[20, 0, 20, 0]);
+        file.extend_from_slice(&SIZES_IN_A_DATA_DESCRIPTOR.to_le_bytes());
+        file.extend_from_slice(&[0; 6]);
+        file.extend_from_slice(&0u32.to_le_bytes());
+        file.extend_from_slice(&1u32.to_le_bytes());
+        file.extend_from_slice(&1u32.to_le_bytes());
+        file.extend_from_slice(&1u16.to_le_bytes());
+        file.extend_from_slice(&[0; 12]);
+        file.extend_from_slice(&u32::try_from(member * LOCAL)?.to_le_bytes());
+        file.push(b'a');
+    }
+    let central_length = u32::try_from(file.len())?.saturating_sub(central_start);
+    let count = u16::try_from(members.min(usize::from(u16::MAX)))?;
+    file.extend_from_slice(b"PK\x05\x06");
+    file.extend_from_slice(&[0; 4]);
+    file.extend_from_slice(&count.to_le_bytes());
+    file.extend_from_slice(&count.to_le_bytes());
+    file.extend_from_slice(&central_length.to_le_bytes());
+    file.extend_from_slice(&central_start.to_le_bytes());
+    file.extend_from_slice(&[0; 2]);
+    Ok(file)
+}
+
+#[test]
+fn a_zip_whose_central_records_are_cut_still_scans_the_fitting_members_sized_by_data_descriptors()
+-> Outcome {
+    let members = 5000;
+    let file = zip_of_members_sized_by_data_descriptors(members)?;
+    let whole = walked(
+        &ZIP_ARCHIVES,
+        file.clone(),
+        &Settings::unbounded(ObjectKind::Zip),
+    )?;
+    let settings = Settings {
+        regenerated_reading: BoundedMemory::bounded_by(Some(u64::try_from(64 * KIBIBYTE)?)),
+        ..Settings::unbounded(ObjectKind::Zip)
+    };
+
+    let cut = walked(&ZIP_ARCHIVES, file, &settings)?;
+
+    assert!(
+        cut.named(Limit::RegeneratedReadingMemory),
+        "{:?}",
+        cut.refusals
+    );
+    assert!(
+        cut.parts > 0 && cut.parts < whole.parts,
+        "{} members scanned of {} when the list is cut",
+        cut.parts,
+        whole.parts
+    );
+    Ok(())
+}
+
+struct Pulled {
+    failed: bool,
+    named: bool,
+}
+
+fn pulled_within_a_budget(
+    file: &[u8],
+    reading_memory: u64,
+    budget: u64,
+) -> Result<Pulled, Box<dyn std::error::Error>> {
+    let settings = Settings {
+        regenerated_reading: BoundedMemory::bounded_by(Some(reading_memory)),
+        ..Settings::unbounded(ObjectKind::Ole2)
+    };
+    let held = ProducedBytesHeld::default();
+    let object = Object::held(file.to_vec(), WorkMeter::allowing(budget));
+    let mut opening = settings.context(&held);
+    let mut parts = OLE2_DOCUMENTS.open(object, &mut opening)?;
+    let mut refusals = opening.into_refusals();
+    let mut failed = false;
+    loop {
+        let mut context = settings.context(&held);
+        let output = parts.next(&mut context);
+        refusals.extend(context.into_refusals());
+        match output {
+            Ok(Some(_)) => {}
+            Ok(None) => break,
+            Err(_) => {
+                failed = true;
+                break;
+            }
+        }
+    }
+    let named = refusals
+        .iter()
+        .any(|reached| matches!(reached, Reached::Silently(Limit::RegeneratedReadingMemory)));
+    Ok(Pulled { failed, named })
+}
+
+#[test]
+fn an_ole2_pull_cut_short_by_an_error_after_a_refused_reading_still_names_the_refusal() -> Outcome {
+    let file = ole2_of_streams_sharing_one_chain_in_the_mini_stream(2, 16 * KIBIBYTE)?;
+    let reading_memory = 2560;
+    let mut cut_short_and_named = 0;
+    for budget in 0..200 {
+        let pulled = pulled_within_a_budget(&file, reading_memory, budget)?;
+        if pulled.failed && pulled.named {
+            cut_short_and_named += 1;
+        }
+    }
+
+    assert!(cut_short_and_named > 0);
+    Ok(())
+}

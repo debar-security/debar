@@ -11,16 +11,16 @@ mod text_lines;
 mod typed_bounces;
 mod walk;
 
-use std::collections::VecDeque;
+use crate::charged_list::ChargedItems;
 
 use debar_image::{FoundBy, ObjectKind};
 
 use crate::context::ModuleContext;
 use crate::limits::Limit;
 use crate::mail::lines::Reading;
-use crate::mail::message::{Opened, open_message_file};
-use crate::mail::output::{Output, produce};
-use crate::mail::stored::StoredLines;
+use crate::mail::message::{MailboxSeparators, Opened, open_message_file};
+use crate::mail::output::{Output, Planned, produce};
+use crate::mail::stored::{StoredLines, UuencodedBlocks};
 use crate::mail::typed_bounces::LineTyping;
 use crate::mail::walk::{Plan, Walker};
 use crate::module::{
@@ -59,13 +59,14 @@ impl FormatModule for MailMessages {
 
 struct MessageParts<'o> {
     object: Object<'o>,
-    state: State,
+    state: State<'o>,
 }
 
-enum State {
+enum State<'o> {
     Unread,
     Yielding {
-        outputs: VecDeque<Output>,
+        outputs: PlannedOutputs,
+        finding: Option<Box<StoredLines<'o>>>,
         limit: Option<Limit>,
     },
     Finished,
@@ -85,13 +86,30 @@ impl<'o> PartSource<'o> for MessageParts<'o> {
                     }
                     self.state = plan_outputs(plan);
                 }
-                State::Yielding { outputs, limit } => {
-                    let Some(output) = outputs.pop_front() else {
+                State::Yielding {
+                    outputs,
+                    finding,
+                    limit,
+                } => {
+                    let Some(planned) = outputs.next() else {
                         if let Some(limit) = limit.take() {
                             context.reached(limit);
                         }
                         self.state = State::Finished;
                         continue;
+                    };
+                    let output = match planned {
+                        Planned::Output(output) => output,
+                        Planned::UuencodedBlocks(blocks) => {
+                            let Some(from) = next_uuencoded_block(&self.object, blocks, finding)?
+                            else {
+                                continue;
+                            };
+                            if from < blocks.last {
+                                outputs.resume(blocks);
+                            }
+                            Output::Uudecoded { from }
+                        }
                     };
                     if let Some(bytes) = self.bytes_of(&output, context)? {
                         return Ok(Some(ModuleOutput::Part(Part {
@@ -109,18 +127,56 @@ impl<'o> PartSource<'o> for MessageParts<'o> {
     }
 }
 
-fn plan_outputs(plan: Option<Plan>) -> State {
+fn plan_outputs<'o>(plan: Option<Plan>) -> State<'o> {
     let Some(plan) = plan else {
         return State::Finished;
     };
-    let mut outputs: VecDeque<Output> = plan.at_once.into();
-    if plan.folder_scanned {
-        outputs.extend(plan.folder);
-    }
+    let folder = plan.folder_scanned.then_some(plan.folder);
     State::Yielding {
-        outputs,
+        outputs: PlannedOutputs {
+            resumed: None,
+            at_once: plan.at_once,
+            folder,
+        },
+        finding: None,
         limit: plan.limit,
     }
+}
+
+struct PlannedOutputs {
+    resumed: Option<UuencodedBlocks>,
+    at_once: ChargedItems<Output>,
+    folder: Option<ChargedItems<Planned>>,
+}
+
+impl PlannedOutputs {
+    fn next(&mut self) -> Option<Planned> {
+        if let Some(blocks) = self.resumed.take() {
+            return Some(Planned::UuencodedBlocks(blocks));
+        }
+        if let Some(output) = self.at_once.next() {
+            return Some(Planned::Output(output));
+        }
+        self.folder.as_mut()?.next()
+    }
+
+    const fn resume(&mut self, blocks: UuencodedBlocks) {
+        self.resumed = Some(blocks);
+    }
+}
+
+fn next_uuencoded_block<'o>(
+    object: &Object<'o>,
+    blocks: UuencodedBlocks,
+    finding: &mut Option<Box<StoredLines<'o>>>,
+) -> Result<Option<u64>, ModuleError> {
+    let lines = finding
+        .get_or_insert_with(|| Box::new(StoredLines::new(object, blocks.lines, Reading::Again)));
+    let found = lines.next_uuencoded_block()?;
+    if found.is_none_or(|from| from >= blocks.last) {
+        *finding = None;
+    }
+    Ok(found)
 }
 
 impl<'o> MessageParts<'o> {
@@ -129,12 +185,13 @@ impl<'o> MessageParts<'o> {
         let walker = self.walker(context, line_typing);
         let mut message = match open_message_file(&self.object)? {
             Opened::Nothing => return Ok(None),
-            Opened::Mailbox(separators) => {
-                return Ok(Some(walker.walk_mailbox(&separators)?));
+            Opened::Mailbox => {
+                let mut separators = MailboxSeparators::new(&self.object);
+                return Ok(Some(walker.walk_mailbox(&mut separators)?));
             }
             Opened::Message(message) => message,
         };
-        let mut uuencoded = Vec::new();
+        let mut uuencoded = None;
         if let Some(body) = message.body {
             let mut lines = StoredLines::new(&self.object, body, Reading::First);
             while lines.next_line()?.is_some() {}
@@ -155,7 +212,13 @@ impl<'o> MessageParts<'o> {
             0 => DEEPEST_MIME_NESTING,
             deepest => deepest.min(DEEPEST_MIME_NESTING),
         };
-        Walker::new(&self.object, line_typing, context.most_files(), deepest)
+        Walker::new(
+            &self.object,
+            line_typing,
+            context.most_files(),
+            deepest,
+            context.regenerated_reading(),
+        )
     }
 
     fn bytes_of(

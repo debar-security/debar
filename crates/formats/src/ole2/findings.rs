@@ -79,13 +79,17 @@ impl Findings {
             self.project.holds_a_vba_project = true;
         }
         if !self.is_hangul && name == HANGUL_HEADER_NAME && entry.chain.declared_size > 0 {
-            let stream = ChainedStream::measured(Rc::clone(sectors), entry.chain)?;
+            let Some(stream) = ChainedStream::measured(Rc::clone(sectors), entry.chain)? else {
+                return Ok(());
+            };
             self.is_hangul = starts_with(&stream, HANGUL_SIGNATURE)?;
         }
         if WORKBOOK_NAMES.contains(&name)
             && !(self.workbook.has_macro_sheets && self.workbook.has_drawing_group)
         {
-            let stream = ChainedStream::measured(Rc::clone(sectors), entry.chain)?;
+            let Some(stream) = ChainedStream::measured(Rc::clone(sectors), entry.chain)? else {
+                return Ok(());
+            };
             self.note_workbook_records(&stream)?;
         }
         Ok(())
@@ -107,7 +111,9 @@ impl Findings {
             return Ok(());
         }
         if WORD_LIKE_NAMES.contains(&name) {
-            let stream = ChainedStream::measured(Rc::clone(sectors), entry.chain)?;
+            let Some(stream) = ChainedStream::measured(Rc::clone(sectors), entry.chain)? else {
+                return Ok(());
+            };
             if let Some(header) = first_bytes(&stream, WORD_HEADER_BYTES)? {
                 let fields = Fields::of(&header);
                 if fields.u16_at(0) == WORD_IDENTIFIER {
@@ -115,7 +121,9 @@ impl Findings {
                 }
             }
         } else if WORKBOOK_NAMES.contains(&name) {
-            let stream = ChainedStream::measured(Rc::clone(sectors), entry.chain)?;
+            let Some(stream) = ChainedStream::measured(Rc::clone(sectors), entry.chain)? else {
+                return Ok(());
+            };
             if workbook_has_a_password(&stream)? {
                 self.encrypted = true;
             }

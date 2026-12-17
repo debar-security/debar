@@ -3,6 +3,7 @@ use std::collections::VecDeque;
 
 use debar_platform::input::ObjectBytes;
 
+use crate::charged_list::ChargedItems;
 use crate::context::ModuleContext;
 use crate::facts::{EncryptedContent, Fact, Unsupported};
 use crate::limits::{Extent, Limit};
@@ -36,7 +37,7 @@ enum Phase {
 }
 
 struct Extraction {
-    records: std::vec::IntoIter<Record>,
+    records: ChargedItems<Record>,
     previous: Option<Record>,
     unzipped: u64,
 }
@@ -46,7 +47,7 @@ impl<'o> Members<'o> {
         let phase = if context.found_inside_another() {
             Phase::TheOneRecordAtTheStart
         } else {
-            Phase::Indexing(Catalogue::new())
+            Phase::Indexing(Catalogue::new(context.regenerated_reading()))
         };
         Self {
             object,
@@ -71,7 +72,7 @@ impl<'o> PartSource<'o> for Members<'o> {
                     Indexed::Fact(fact) => return Ok(Some(ModuleOutput::Fact(fact))),
                     Indexed::Records(records) => {
                         self.phase = Phase::Extracting(Extraction {
-                            records: records.into_iter(),
+                            records,
                             previous: None,
                             unzipped: 0,
                         });

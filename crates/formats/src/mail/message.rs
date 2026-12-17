@@ -33,7 +33,7 @@ pub struct Message {
 
 pub enum Opened {
     Nothing,
-    Mailbox(Vec<Separator>),
+    Mailbox,
     Message(Message),
 }
 
@@ -49,7 +49,7 @@ pub fn open_message_file(object: &Object<'_>) -> Result<Opened, InputError> {
         return Ok(Opened::Nothing);
     };
     if first.text.starts_with(MBOX_SEPARATOR) {
-        return Ok(Opened::Mailbox(mailbox_separators(object)?));
+        return Ok(Opened::Mailbox);
     }
     let mut first_line = FirstLine::UpToALineFeed(first.text);
     if first_line.raw().starts_with(COMMUNIGATE_PREFIX) {
@@ -80,28 +80,38 @@ pub fn open_message_file(object: &Object<'_>) -> Result<Opened, InputError> {
     }
 }
 
-fn mailbox_separators(object: &Object<'_>) -> Result<Vec<Separator>, InputError> {
-    let mut reader = LineReader::new(object, 0, object.length(), Reading::First);
-    let mut separators = Vec::new();
-    let mut after_an_empty_line = false;
-    while let Some(raw) = reader.next_line_up_to_a_line_feed()? {
-        let line = without_line_ends(up_to_the_first_nul(&raw.text));
-        if after_an_empty_line && line.starts_with(MBOX_SEPARATOR) {
-            separators.push(Separator {
-                start: raw.start,
-                end: reader.position(),
-            });
-            continue;
-        }
-        after_an_empty_line = line.is_empty();
-        if is_uuencode_begin(line) && field(line, 2, b" ").is_some() {
-            let mut decoded = Vec::new();
-            while next_uudecoded_line(&mut reader, &mut decoded)? {
-                decoded.clear();
-            }
+pub struct MailboxSeparators<'o> {
+    reader: LineReader<'o>,
+    after_an_empty_line: bool,
+}
+
+impl<'o> MailboxSeparators<'o> {
+    pub fn new(object: &Object<'o>) -> Self {
+        Self {
+            reader: LineReader::new(object, 0, object.length(), Reading::First),
+            after_an_empty_line: false,
         }
     }
-    Ok(separators)
+
+    pub fn next_separator(&mut self) -> Result<Option<Separator>, InputError> {
+        while let Some(raw) = self.reader.next_line_up_to_a_line_feed()? {
+            let line = without_line_ends(up_to_the_first_nul(&raw.text));
+            if self.after_an_empty_line && line.starts_with(MBOX_SEPARATOR) {
+                return Ok(Some(Separator {
+                    start: raw.start,
+                    end: self.reader.position(),
+                }));
+            }
+            self.after_an_empty_line = line.is_empty();
+            if is_uuencode_begin(line) && field(line, 2, b" ").is_some() {
+                let mut decoded = Vec::new();
+                while next_uudecoded_line(&mut self.reader, &mut decoded)? {
+                    decoded.clear();
+                }
+            }
+        }
+        Ok(None)
+    }
 }
 
 enum FirstLine {
@@ -454,4 +464,39 @@ pub fn read_inner_message(
             Markers::None
         },
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use debar_matching::WorkMeter;
+
+    use super::*;
+
+    fn separator_starts(mailbox: &[u8]) -> Vec<u64> {
+        let object = Object::held(mailbox.to_vec(), WorkMeter::unlimited());
+        let mut separators = MailboxSeparators::new(&object);
+        let mut starts = Vec::new();
+        while let Some(separator) = separators.next_separator().unwrap() {
+            starts.push(separator.start);
+        }
+        starts
+    }
+
+    #[test]
+    fn every_from_line_after_an_empty_line_and_the_separators_after_it_is_a_separator() {
+        assert_eq!(
+            separator_starts(b"From x\n\nFrom a\nFrom b\nFrom c\nbody\nFrom d\n"),
+            vec![8, 15, 22]
+        );
+    }
+
+    #[test]
+    fn a_from_line_after_a_uuencoded_block_ended_by_an_empty_line_is_no_separator() {
+        assert_eq!(
+            separator_starts(b"From x\n\nbegin 644 a\n\nFrom b\n"),
+            Vec::<u64>::new()
+        );
+    }
 }

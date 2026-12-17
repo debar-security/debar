@@ -1,6 +1,8 @@
 use debar_image::{MagicTable, ObjectKind, TypeMagic};
 use debar_platform::input::InputError;
 
+use crate::charged_list::{ChargedItems, ChargedList};
+use crate::held_bytes::BoundedMemory;
 use crate::mail::header_text::{contains, contains_ignoring_case, starts_with_ignoring_case};
 use crate::mail::lines::Reading;
 use crate::mail::output::TextSegment;
@@ -45,21 +47,31 @@ pub struct TypedBounce {
     pub lines: u64,
 }
 
+pub struct FoundBounces {
+    pub bounces: ChargedItems<TypedBounce>,
+    pub cut: bool,
+}
+
 pub fn typed_bounces(
     object: &Object<'_>,
     text: &[TextSegment],
     typing: Option<&LineTyping<'_>>,
-) -> Result<Vec<TypedBounce>, InputError> {
+    memory: &BoundedMemory,
+) -> Result<FoundBounces, InputError> {
     let mut search = Search {
         object,
         typing,
         outer: Outer::new(object, text),
         starts: Ahead::new(object, text),
         decoded_content: Ahead::new(object, text),
-        found: Vec::new(),
+        found: ChargedList::within(memory),
+        cut: false,
     };
     search.run()?;
-    Ok(search.found)
+    Ok(FoundBounces {
+        bounces: search.found.into_items(),
+        cut: search.cut,
+    })
 }
 
 struct Search<'s, 'o, 't> {
@@ -68,7 +80,8 @@ struct Search<'s, 'o, 't> {
     outer: Outer<'o>,
     starts: Ahead<'o>,
     decoded_content: Ahead<'o>,
-    found: Vec<TypedBounce>,
+    found: ChargedList<TypedBounce>,
+    cut: bool,
 }
 
 enum Header {
@@ -82,6 +95,9 @@ impl Search<'_, '_, '_> {
         let mut scan_from = 0u64;
         let mut start_known = false;
         loop {
+            if self.cut {
+                return Ok(());
+            }
             let start = if start_known {
                 self.outer.first_text_line_from(scan_from)?
             } else {
@@ -163,10 +179,13 @@ impl Search<'_, '_, '_> {
     }
 
     fn save(&mut self, from: TextPosition, end: u64) {
-        self.found.push(TypedBounce {
+        let bounce = TypedBounce {
             from,
             lines: end.saturating_sub(from.index),
-        });
+        };
+        if !self.found.pushed(bounce) {
+            self.cut = true;
+        }
     }
 
     fn first_start_from(&mut self, index: u64) -> Result<Option<u64>, InputError> {
@@ -337,15 +356,20 @@ mod tests {
         let Opened::Message(message) = open_message_file(&object).unwrap() else {
             panic!("not a message");
         };
-        let plan = Walker::new(&object, Some(typing), None, 64)
-            .walk(message, Vec::new())
-            .unwrap();
+        let plan = Walker::new(
+            &object,
+            Some(typing),
+            None,
+            64,
+            &crate::held_bytes::BoundedMemory::bounded_by(None),
+        )
+        .walk(message, None)
+        .unwrap();
         plan.at_once
-            .iter()
             .filter(|output| matches!(output, Output::TypedBounce { .. }))
             .map(|output| {
                 let mut production = ProducedInMemory::default();
-                produce(&object, output, &mut production, u64::MAX).unwrap();
+                produce(&object, &output, &mut production, u64::MAX).unwrap();
                 production.bytes
             })
             .collect()

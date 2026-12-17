@@ -28,6 +28,7 @@ const COMPRESSED_STREAM_MARK: [u8; 2] = [0x78, 0x9c];
 
 pub struct DocumentStreams<'o> {
     document: Object<'o>,
+    sectors: Option<Rc<Sectors<'o>>>,
     initial_scan_budget: u64,
     phase: Phase<'o>,
     pending: VecDeque<ModuleOutput<'o>>,
@@ -65,6 +66,7 @@ impl<'o> DocumentStreams<'o> {
     pub fn new(document: Object<'o>, context: &ModuleContext) -> Self {
         Self {
             document,
+            sectors: None,
             initial_scan_budget: context.scan_bytes_left().unwrap_or(u64::MAX),
             phase: Phase::Opening,
             pending: VecDeque::new(),
@@ -82,29 +84,44 @@ impl<'o> PartSource<'o> for DocumentStreams<'o> {
             if let Some(output) = self.pending.pop_front() {
                 return Ok(Some(output));
             }
-            match std::mem::replace(&mut self.phase, Phase::Finished) {
-                Phase::Opening => self.phase = self.open(context)?,
-                Phase::StreamsAsRead(mut pass) => {
-                    if pass.next_stream_as_read(context, &mut self.pending)? {
-                        self.phase = Phase::StreamsAsRead(pass);
-                    } else {
-                        self.finish(pass.findings, context);
-                    }
-                }
-                Phase::Folders(mut pass) => {
-                    if pass.next_stream_in_a_folder(context, &mut self.pending)? {
-                        self.phase = Phase::Folders(pass);
-                    } else {
-                        self.finish(pass.findings, context);
-                    }
-                }
-                Phase::Finished => return Ok(None),
+            let stepped = self.step(context);
+            self.name_a_refused_reading(context);
+            if stepped? == Stepped::Finished {
+                return Ok(None);
             }
         }
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stepped {
+    On,
+    Finished,
+}
+
 impl<'o> DocumentStreams<'o> {
+    fn step(&mut self, context: &mut ModuleContext) -> Result<Stepped, ModuleError> {
+        match std::mem::replace(&mut self.phase, Phase::Finished) {
+            Phase::Opening => self.phase = self.open(context)?,
+            Phase::StreamsAsRead(mut pass) => {
+                if pass.next_stream_as_read(context, &mut self.pending)? {
+                    self.phase = Phase::StreamsAsRead(pass);
+                } else {
+                    self.finish(pass.findings, context);
+                }
+            }
+            Phase::Folders(mut pass) => {
+                if pass.next_stream_in_a_folder(context, &mut self.pending)? {
+                    self.phase = Phase::Folders(pass);
+                } else {
+                    self.finish(pass.findings, context);
+                }
+            }
+            Phase::Finished => return Ok(Stepped::Finished),
+        }
+        Ok(Stepped::On)
+    }
+
     fn open(&mut self, context: &mut ModuleContext) -> Result<Phase<'o>, ModuleError> {
         let geometry = match header_of(&self.document)? {
             Header::Holds(geometry) => geometry,
@@ -115,18 +132,26 @@ impl<'o> DocumentStreams<'o> {
             context.reached_silently(Limit::LargestScan);
             return Ok(Phase::Finished);
         }
-        let sectors = Rc::new(Sectors::new(self.document.clone(), geometry));
-        let mut first = Pass::new(
+        let sectors = Rc::new(Sectors::new(
+            self.document.clone(),
+            geometry,
+            context.regenerated_reading(),
+        ));
+        self.sectors = Some(Rc::clone(&sectors));
+        let Some(mut first) = Pass::new(
             Rc::clone(&sectors),
             Findings::default(),
             self.initial_scan_budget,
-        );
+        ) else {
+            return Ok(Phase::Finished);
+        };
         first.look(context, &mut self.pending)?;
         self.report_encryption(first.findings, context);
         if first.counted == 0 {
             return Ok(Phase::Finished);
         }
         let findings = first.findings;
+        drop(first);
         if context.facts_wanted() && findings.project.holds_a_vba_project {
             self.pending
                 .push_back(ModuleOutput::Fact(Fact::Macros(MacroLanguage::VisualBasic)));
@@ -142,11 +167,23 @@ impl<'o> DocumentStreams<'o> {
                 Unsupported::HangulDocument,
             )));
         }
-        let second = Pass::new(sectors, findings, self.initial_scan_budget);
+        let Some(second) = Pass::new(sectors, findings, self.initial_scan_budget) else {
+            return Ok(Phase::Finished);
+        };
         if findings.streams_go_to_a_folder() {
             return second.into_folders(context, &mut self.pending);
         }
         Ok(Phase::StreamsAsRead(second))
+    }
+
+    fn name_a_refused_reading(&self, context: &mut ModuleContext) {
+        if self
+            .sectors
+            .as_ref()
+            .is_some_and(|sectors| sectors.take_reading_refused())
+        {
+            context.reached_silently(Limit::RegeneratedReadingMemory);
+        }
     }
 
     fn finish(&mut self, findings: Findings, context: &ModuleContext) {
@@ -167,15 +204,15 @@ impl<'o> DocumentStreams<'o> {
 }
 
 impl<'o> Pass<'o> {
-    fn new(sectors: Rc<Sectors<'o>>, findings: Findings, scan_budget: u64) -> Self {
-        let walk = Walk::new(&sectors);
-        Self {
+    fn new(sectors: Rc<Sectors<'o>>, findings: Findings, scan_budget: u64) -> Option<Self> {
+        let walk = Walk::new(&sectors)?;
+        Some(Self {
             sectors,
             findings,
             walk,
             counted: 0,
             scan_budget,
-        }
+        })
     }
 
     fn look(
@@ -206,20 +243,36 @@ impl<'o> Pass<'o> {
         context: &mut ModuleContext,
         pending: &mut VecDeque<ModuleOutput<'o>>,
     ) -> Result<Phase<'o>, ModuleError> {
-        let mut folders = Folders::new();
+        let mut folders = Folders::within(self.sectors.memory());
         while let Some(visit) = self.next_visit(context)? {
-            match visit {
+            let kept = match visit {
                 Visit::Stream { entry, folder } => match self.admission(&entry, context) {
-                    Admission::Counted => folders.add_stream(folder, entry.chain, entry.name),
-                    Admission::Skipped => {}
+                    Admission::Counted => {
+                        let name = &entry.name;
+                        self.sectors
+                            .required(|| {
+                                folders
+                                    .stream_added(folder, entry.chain, name.clone())
+                                    .then_some(())
+                            })
+                            .is_some()
+                    }
+                    Admission::Skipped => true,
                     Admission::Stopped => break,
                 },
-                Visit::Storage { folder, inner, .. } => folders.add_folder(folder, inner),
+                Visit::Storage { folder, inner, .. } => self
+                    .sectors
+                    .required(|| folders.folder_added(folder, inner).then_some(()))
+                    .is_some(),
                 Visit::Ended(end) => {
                     ended(end, context, pending);
                     break;
                 }
-                Visit::Root { .. } | Visit::Dropped { .. } => {}
+                Visit::Root { .. } | Visit::Dropped { .. } => true,
+            };
+            if !kept {
+                self.sectors.note_reading_refused();
+                break;
             }
         }
         Ok(Phase::Folders(FolderPass {
@@ -266,7 +319,9 @@ impl<'o> Pass<'o> {
         context: &mut ModuleContext,
         pending: &mut VecDeque<ModuleOutput<'o>>,
     ) -> Result<(), ModuleError> {
-        let stream = ChainedStream::measured(Rc::clone(&self.sectors), chain)?;
+        let Some(stream) = ChainedStream::measured(Rc::clone(&self.sectors), chain)? else {
+            return Ok(());
+        };
         if !self.findings.is_hangul && carries_the_compressed_stream_mark(&stream)? {
             let Some(reading_charged) =
                 context.regenerated_reading_charged(stream.most_reading_state_bytes())
@@ -334,7 +389,10 @@ impl<'o> FolderPass<'o> {
         while let Some(output) = self.scan.next() {
             match output {
                 FolderOutput::Stream(chain) => {
-                    let stream = ChainedStream::measured(Rc::clone(&self.sectors), chain)?;
+                    let Some(stream) = ChainedStream::measured(Rc::clone(&self.sectors), chain)?
+                    else {
+                        continue;
+                    };
                     pending.push_back(child(PartBytes::Regenerable(Box::new(stream))));
                     return Ok(true);
                 }
@@ -395,7 +453,10 @@ impl<'o> FolderPass<'o> {
         work: &WorkMeter,
     ) -> Result<ProjectLocation, InputError> {
         let held_room = usize::try_from(room).unwrap_or(usize::MAX);
-        let Some(compressed) = whole_stream(&self.sectors, dir, held_room)? else {
+        let Some(dir_stream) = ChainedStream::measured(Rc::clone(&self.sectors), dir)? else {
+            return Ok(ProjectLocation::NotFound);
+        };
+        let Some(compressed) = whole_stream(&dir_stream, held_room)? else {
             return Ok(ProjectLocation::BeyondTheHeldBytes);
         };
         let records = match decompressed(&compressed, held_room, work.clone())? {
@@ -439,12 +500,7 @@ enum ProjectLocation {
     BeyondTheHeldBytes,
 }
 
-fn whole_stream(
-    sectors: &Rc<Sectors<'_>>,
-    chain: StreamChain,
-    room: usize,
-) -> Result<Option<Vec<u8>>, InputError> {
-    let stream = ChainedStream::measured(Rc::clone(sectors), chain)?;
+fn whole_stream(stream: &ChainedStream<'_>, room: usize) -> Result<Option<Vec<u8>>, InputError> {
     let Ok(length) = usize::try_from(stream.length()) else {
         return Ok(None);
     };
@@ -463,6 +519,7 @@ fn most_storage_levels(context: &ModuleContext) -> u32 {
 fn ended(end: WalkEnd, context: &mut ModuleContext, pending: &mut VecDeque<ModuleOutput<'_>>) {
     match end {
         WalkEnd::TooDeep => context.reached(Limit::DeepestLevel),
+        WalkEnd::ReadingRefused => context.reached_silently(Limit::RegeneratedReadingMemory),
         WalkEnd::Loop { at } => pending.push_back(ModuleOutput::Fact(Fact::BrokenStructure {
             at: u64::try_from(at.0).unwrap_or(0),
         })),
