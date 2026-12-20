@@ -358,22 +358,13 @@ fn copied_over_the_working_image(
     if copy.try_reserve_exact(copy_length).is_err() {
         return CopyOver::PastTheDecoderBound;
     }
-    let written = earlier.write_from(image.bytes_mut(), &mut |bytes| {
-        copy.extend_from_slice(bytes);
-        Ok::<(), ()>(())
+    let copied = image.start_overwritten(&mut copy, |bytes, gather| {
+        earlier
+            .write_from(bytes, &mut |written| gather(written).ok_or(()))?
+            .ok()
     });
-    let copied = matches!(written, Some(Ok(())))
-        && image
-            .bytes_mut()
-            .get_mut(..copy.len())
-            .map(|start| start.copy_from_slice(&copy))
-            .is_some()
-        && image
-            .charge(u64::try_from(copy.len()).unwrap_or(u64::MAX))
-            .is_some();
-    if copied {
-        CopyOver::Copied
-    } else {
-        CopyOver::NotCopied
+    match copied {
+        Some(()) => CopyOver::Copied,
+        None => CopyOver::NotCopied,
     }
 }

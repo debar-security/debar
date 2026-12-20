@@ -147,6 +147,25 @@ pub fn nrv2b_run_cut_short(byte: u8, length: u32) -> Vec<u8> {
 }
 
 #[must_use]
+pub fn nrv2b_with_a_run(before: &[u8], run_byte: u8, run_length: usize, after: &[u8]) -> Vec<u8> {
+    let mut writer = BitWriter::default();
+    for byte in before.iter().chain([run_byte].iter()) {
+        writer.bit(true);
+        writer.byte(*byte);
+    }
+    writer.bit(false);
+    match_of(NrvStream::TwoB, &mut writer, 1, run_length - 1, None);
+    for byte in after {
+        writer.bit(true);
+        writer.byte(*byte);
+    }
+    writer.bit(false);
+    writer.gamma_2b(END_OF_STREAM + 3);
+    writer.byte(0xff);
+    writer.out
+}
+
+#[must_use]
 pub fn nrv_compressed(stream: NrvStream, plain: &[u8]) -> Vec<u8> {
     let mut writer = BitWriter::default();
     let mut last_distance = None;

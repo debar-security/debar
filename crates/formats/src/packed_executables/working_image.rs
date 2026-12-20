@@ -6,6 +6,12 @@ use crate::object::Object;
 const CHARGED_EVERY: u64 = 64 * 1024;
 const COPIED_BETWEEN_CHARGES: usize = 64 * 1024;
 
+pub enum Searched<T> {
+    Found(T),
+    NotFound,
+    WorkRanOut,
+}
+
 pub struct WorkingImage<'w, 'o> {
     bytes: Vec<u8>,
     meter: &'w Object<'o>,
@@ -60,12 +66,66 @@ impl<'w, 'o> WorkingImage<'w, 'o> {
     }
 
     pub fn moved(&mut self, from: usize, to: usize, length: usize) -> Option<()> {
-        let source = from..from.checked_add(length)?;
-        if source.end > self.bytes.len() || to.checked_add(length)? > self.bytes.len() {
+        if from.checked_add(length)? > self.bytes.len()
+            || to.checked_add(length)? > self.bytes.len()
+        {
             return None;
         }
-        self.charge(u64::try_from(length).ok()?)?;
-        self.bytes.copy_within(source, to);
+        let mut moved = 0;
+        while moved < length {
+            let piece = length.saturating_sub(moved).min(COPIED_BETWEEN_CHARGES);
+            let offset = if to > from {
+                length.checked_sub(moved)?.checked_sub(piece)?
+            } else {
+                moved
+            };
+            self.charge(u64::try_from(piece).ok()?)?;
+            let source = from.checked_add(offset)?;
+            self.bytes
+                .copy_within(source..source.checked_add(piece)?, to.checked_add(offset)?);
+            moved = moved.checked_add(piece)?;
+        }
+        Some(())
+    }
+
+    pub fn first_found<P, T>(
+        &mut self,
+        places: impl IntoIterator<Item = P>,
+        mut found_at: impl FnMut(&[u8], P) -> Option<T>,
+    ) -> Searched<T> {
+        for place in places {
+            if self.charge(1).is_none() {
+                return Searched::WorkRanOut;
+            }
+            if let Some(found) = found_at(&self.bytes, place) {
+                return Searched::Found(found);
+            }
+        }
+        Searched::NotFound
+    }
+
+    pub fn start_overwritten(
+        &mut self,
+        copy: &mut Vec<u8>,
+        gathered: impl FnOnce(&[u8], &mut dyn FnMut(&[u8]) -> Option<()>) -> Option<()>,
+    ) -> Option<()> {
+        let bytes = std::mem::take(&mut self.bytes);
+        let gathering = gathered(&bytes, &mut |gathered_bytes| {
+            for piece in gathered_bytes.chunks(COPIED_BETWEEN_CHARGES) {
+                self.charge(u64::try_from(piece.len()).ok()?)?;
+                copy.extend_from_slice(piece);
+            }
+            Some(())
+        });
+        self.bytes = bytes;
+        gathering?;
+        let mut at = 0usize;
+        for piece in copy.chunks(COPIED_BETWEEN_CHARGES) {
+            self.charge(u64::try_from(piece.len()).ok()?)?;
+            let end = at.checked_add(piece.len())?;
+            self.bytes.get_mut(at..end)?.copy_from_slice(piece);
+            at = end;
+        }
         Some(())
     }
 
@@ -126,6 +186,10 @@ impl<'w, 'o> WorkingImage<'w, 'o> {
         let (bytes, result) = borrower(bytes, &mut |work| self.charge(work));
         self.bytes = bytes;
         result
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
     }
 
     pub fn bytes_mut(&mut self) -> &mut [u8] {
