@@ -7,6 +7,13 @@ use crate::pdf::tokens::{
 
 pub const MOST_OBJECTS: usize = 64 * 1024;
 pub const MOST_FILTERS: usize = 64;
+const INDICES_HELD_PER_ID: usize = 4;
+const ID_MAP_ENTRY_BYTES: usize = 64;
+pub const OBJECT_TABLE_HELD_BYTES: usize = MOST_OBJECTS
+    * (size_of::<PdfObject>()
+        + MOST_FILTERS * size_of::<Filter>()
+        + INDICES_HELD_PER_ID * size_of::<usize>()
+        + ID_MAP_ENTRY_BYTES);
 const OBJECT_KEYWORD: &[u8] = b"obj";
 const END_OBJECT_KEYWORD: &[u8] = b"endobj";
 const END_OF_FILE_MARK: &[u8] = b"%%EOF";

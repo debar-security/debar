@@ -5,6 +5,7 @@
     clippy::arithmetic_side_effects
 )]
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use acceptance::{
@@ -210,4 +211,109 @@ fn a_body_whose_parts_are_a_bounded_distance_apart_is_missed_where_the_reference
             "{REQUIREMENT}: {too_close} occurrences too close"
         );
     }
+}
+
+const SIGNATURES_SHARING_THE_ANCHOR: usize = 70_000;
+const MARKS_AFTER_EACH_GAP: usize = 250;
+const SHARED_ANCHOR: &[u8] = b"HITS";
+const BEYOND_EVERY_GAP: usize = 300;
+
+struct SharedBody {
+    gap: usize,
+    mark: u8,
+}
+
+fn shared_body(index: usize) -> SharedBody {
+    let marks: Vec<u8> = (0..=u8::MAX)
+        .filter(|byte| !b"!.HIST".contains(byte))
+        .collect();
+    SharedBody {
+        gap: 1 + index / MARKS_AFTER_EACH_GAP,
+        mark: marks[index % MARKS_AFTER_EACH_GAP],
+    }
+}
+
+fn shared_anchor_signature(index: usize) -> String {
+    let body = shared_body(index);
+    format!(
+        "Shared.{index:05}:0:*:{}{{{}}}{:02x}21\n",
+        hex(SHARED_ANCHOR),
+        body.gap,
+        body.mark
+    )
+}
+
+fn holding_body(contents: &mut Vec<u8>, index: usize) {
+    let body = shared_body(index);
+    contents.extend_from_slice(SHARED_ANCHOR);
+    contents.extend(std::iter::repeat_n(b'.', body.gap));
+    contents.extend_from_slice(&[body.mark, b'!']);
+}
+
+fn apart(contents: &mut Vec<u8>) {
+    contents.extend(std::iter::repeat_n(b'.', BEYOND_EVERY_GAP));
+}
+
+const PARTED_SIGNATURE: &str = "Shared.Parted:0:*:46495253545041525421*5441494c50415254\n";
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().fold(String::new(), |mut text, byte| {
+        write!(text, "{byte:02x}").unwrap();
+        text
+    })
+}
+
+#[test]
+fn every_body_in_a_file_is_detected_however_many_signatures_share_its_anchor() {
+    const REQUIREMENT: &str =
+        "Every Body In A File Is Detected However Many Signatures Share Its Anchor";
+    const FILLING: usize = 68_750;
+    const NEXT: usize = 7;
+    const AT_THE_END: usize = SIGNATURES_SHARING_THE_ANCHOR - 1;
+    let held = [FILLING, NEXT, AT_THE_END];
+    let mut contents = b"FIRSTPART!".to_vec();
+    apart(&mut contents);
+    holding_body(&mut contents, FILLING);
+    holding_body(&mut contents, NEXT);
+    apart(&mut contents);
+    for _ in 0..64 {
+        contents.extend_from_slice(SHARED_ANCHOR);
+        apart(&mut contents);
+    }
+    contents.extend_from_slice(b"TAILPART");
+    apart(&mut contents);
+    holding_body(&mut contents, AT_THE_END);
+    apart(&mut contents);
+
+    let every: String = (0..SIGNATURES_SHARING_THE_ANCHOR)
+        .map(shared_anchor_signature)
+        .chain(std::iter::once(PARTED_SIGNATURE.to_owned()))
+        .collect();
+    let (directory, compiled) = loose_databases("anchor-shared-by-many", &every);
+    let mut found = detected(&directory, &compiled.image, &contents);
+    found.sort();
+
+    let only_those: String = held
+        .iter()
+        .map(|index| shared_anchor_signature(*index))
+        .chain(std::iter::once(PARTED_SIGNATURE.to_owned()))
+        .collect();
+    let (alone_directory, alone) = loose_databases("anchor-shared-by-few", &only_those);
+    let mut found_alone = detected(&alone_directory, &alone.image, &contents);
+    found_alone.sort();
+
+    let mut expected: Vec<String> = held
+        .iter()
+        .map(|index| format!("Shared.{index:05}.UNOFFICIAL"))
+        .collect();
+    expected.push("Shared.Parted.UNOFFICIAL".to_owned());
+    expected.sort();
+    assert_eq!(
+        found_alone, expected,
+        "{REQUIREMENT}: with few signatures sharing the anchor"
+    );
+    assert_eq!(
+        found, expected,
+        "{REQUIREMENT}: with 70,000 signatures sharing the anchor"
+    );
 }

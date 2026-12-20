@@ -3,7 +3,10 @@ use std::sync::Arc;
 
 use debar_formats::{DEFAULT_DEEPEST_RTF_OBJECT_DATA, LARGEST_WRITE_PAST_A_LIMIT};
 use debar_image::SecondsSinceTheEpoch;
-use debar_matching::{HashSettings, MatchingBounds, TOUCH_MODEL_BYTES, UnwantedCategories};
+use debar_matching::{
+    DEFAULT_MATCHING_STATE_BYTES, HashSettings, MatchingBounds, TOUCH_MODEL_BYTES,
+    UnwantedCategories,
+};
 use debar_platform::spill::{PAGE_BYTES, SLOTS_PER_STEP, STEP_BYTES};
 
 use crate::byte_store::{CHUNK_LENGTH, KeptBytesSettings};
@@ -212,6 +215,7 @@ pub struct Limits {
     pub most_program_buffer_bytes: u64,
     pub largest_picture: Option<u64>,
     pub largest_embedded_executable: Option<u64>,
+    pub largest_matching_state: Option<u64>,
     pub matching: MatchingBounds,
 }
 
@@ -264,6 +268,7 @@ impl Default for Limits {
             most_program_buffer_bytes: DEFAULT_MOST_PROGRAM_BUFFER_BYTES,
             largest_picture: Some(DEFAULT_LARGEST_PICTURE),
             largest_embedded_executable: Some(DEFAULT_LARGEST_EMBEDDED_EXECUTABLE),
+            largest_matching_state: Some(DEFAULT_MATCHING_STATE_BYTES),
             matching: MatchingBounds::default(),
         }
     }
@@ -332,7 +337,7 @@ impl<'s> ScanSettings<'s> {
         }
     }
 
-    fn chunks_the_spill_space_keeps(&self) -> Option<u64> {
+    pub(crate) fn chunks_the_spill_space_keeps(&self) -> Option<u64> {
         match self.limits.spill_space {
             SpillSpace::Bounded(space) => Some((space / STEP_BYTES).saturating_mul(SLOTS_PER_STEP)),
             SpillSpace::OneScansWorstCase | SpillSpace::Unbounded => None,

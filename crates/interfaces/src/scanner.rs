@@ -8,9 +8,9 @@ use std::time::Duration;
 use debar_platform::input::{InputError, ScannedFile};
 use debar_scan::{ProcessSpill, ScanSettings, SpillOfTheProcess};
 
-use crate::admission::Admission;
+use crate::admission::{Admission, AdmittedPeak};
 use crate::confinement::{ConfinementInForce, PrivateSpillDirectory, SpillSetupError};
-use crate::effective_settings::{EffectiveSettings, PerScanRefusal};
+use crate::effective_settings::{EffectiveSettings, PeakMemory, PerScanRefusal, SettingsError};
 use crate::file_results::{
     FileResult, PathsScanError, PathsWalk, Provenance, scan_one, scan_paths,
     stopped_before_its_scan,
@@ -26,27 +26,38 @@ pub struct Scanner {
     settings: EffectiveSettings,
     spill: Arc<ProcessSpill>,
     admission: Arc<Admission>,
+    memory_budget: Option<u64>,
 }
 
 pub struct PerScanSettings<'scanner> {
     scanner: &'scanner Scanner,
     effective: Cow<'scanner, EffectiveSettings>,
     settings_digest: String,
+    peak: AdmittedPeak,
     stop: Option<ScanStop>,
 }
 
 impl Scanner {
-    pub fn new(image: &Image, settings: EffectiveSettings) -> Result<Self, ImageError> {
+    pub fn new(image: &Image, settings: EffectiveSettings) -> Result<Self, ScannerRefusal> {
+        image
+            .refuse_a_scanner_letting_one_scan_hold_less_matching_state(
+                settings.scan_settings().limits.largest_matching_state,
+            )
+            .map_err(ScannerRefusal::Image)?;
+        settings
+            .refuse_a_memory_budget_below_one_scans_peak()
+            .map_err(ScannerRefusal::Settings)?;
         let process = settings.command_settings();
         let scans_at_once = process.scans_at_once();
         let spill = ProcessSpill::in_directory(&process.spill_directory, scans_at_once);
-        let admission = Admission::for_scans_at_once(scans_at_once);
+        let admission = Admission::for_scans_at_once(scans_at_once, process.memory_budget);
         Ok(Self {
             image: image.clone(),
             check_interval: process.image_check_interval,
             settings,
             spill,
             admission,
+            memory_budget: process.memory_budget,
         })
     }
 
@@ -69,10 +80,22 @@ impl Scanner {
         } else {
             Cow::Owned(self.settings.tightened_for_one_scan(given)?)
         };
+        let peak = effective.one_scans_peak_memory();
+        let bytes = match peak {
+            PeakMemory::Bounded(bytes) => bytes,
+            PeakMemory::Unbounded => u64::MAX,
+        };
+        let peak = AdmittedPeak::within(bytes, self.memory_budget).ok_or(
+            PerScanRefusal::PeakPastTheMemoryBudget {
+                peak,
+                budget: self.memory_budget.unwrap_or(u64::MAX),
+            },
+        )?;
         Ok(PerScanSettings {
             scanner: self,
             settings_digest: effective.digest_of_what_changes_results(),
             effective,
+            peak,
             stop: None,
         })
     }
@@ -120,6 +143,7 @@ impl PerScanSettings<'_> {
             deepest_level: process.deepest_level,
             scans_at_once: process.scans_at_once(),
             admission: &self.scanner.admission,
+            peak: self.peak,
             stop: self.stop.as_ref(),
         };
         let settings = self.scan_settings();
@@ -180,7 +204,7 @@ impl PerScanSettings<'_> {
         let _admitted = match self
             .scanner
             .admission
-            .admit_unless_stopped(self.stop.as_ref())
+            .admit_unless_stopped(self.stop.as_ref(), self.peak)
         {
             Ok(admitted) => admitted,
             Err(reason) => {
@@ -229,6 +253,30 @@ impl PerScanSettings<'_> {
         ScanSettings {
             spill: SpillOfTheProcess(&self.scanner.spill),
             ..self.effective.scan_settings()
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum ScannerRefusal {
+    Image(ImageError),
+    Settings(SettingsError),
+}
+
+impl std::fmt::Display for ScannerRefusal {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Image(error) => write!(formatter, "{error}"),
+            Self::Settings(error) => write!(formatter, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for ScannerRefusal {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Image(error) => Some(error),
+            Self::Settings(error) => Some(error),
         }
     }
 }

@@ -35,7 +35,7 @@ pub mod command_line {
 }
 
 pub use effective_settings::{
-    EffectiveSetting, EffectiveSettings, GivenSettings, PerScanRefusal, SettingsError,
+    EffectiveSetting, EffectiveSettings, GivenSettings, PeakMemory, PerScanRefusal, SettingsError,
     SettingsWarning, Source, SpillDirectoryShortOfSpace, SpillSpaceShortfall, SpillSpaceWritten,
     StepsNeeded, UnreadableSettingsFile,
 };
@@ -45,7 +45,7 @@ pub use file_results::{
 };
 pub use image_handle::{Image, ImageCheck, ImageError};
 pub use scan_stop::{ScanStop, StopReason};
-pub use scanner::{PerScanSettings, Scanner};
+pub use scanner::{PerScanSettings, Scanner, ScannerRefusal};
 pub use setting_values::{
     Amount, Kind, Level, OutputFormat, SecondsSinceTheEpoch, SpillMode, SpillSpace, Threads,
     ValidityMoment, Value, ValueNotTaken, WebAddress, WrittenValue,

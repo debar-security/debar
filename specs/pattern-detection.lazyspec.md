@@ -30,3 +30,9 @@ What a scan reports for a file holding the bytes an extended signature describes
 
 - A body of two parts at most a bounded distance apart is detected when its first part occurs once before the second.
 - It is not detected when eight or more occurrences of its first part, too close to the second, follow the one at the right distance.
+
+## Every Body In A File Is Detected However Many Signatures Share Its Anchor
+
+- A file in which each occurrence of one anchor brings more candidates than one matching pass holds, the anchor of 70,000 signatures, is detected under every signature whose body it holds.
+- That holds for a body at the position that fills a pass, a body at the position after it, a body past many full passes at the end of the file, and a body of two parts whose second part lies past a full pass.
+- The names detected are those an image holding only the signatures whose bodies the file holds detects in the same file.
