@@ -1,6 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use debar_matching::{ByteWork, SetupWork};
 use debar_platform::input::{InputError, ObjectBytes};
 use memchr::{memchr, memmem};
 
@@ -10,12 +11,20 @@ use crate::pdf::searchable::Searchable;
 
 const PAGE_BYTES: u64 = 16 * 1024;
 const PAGES_KEPT: usize = 16;
+const FINDERS_KEPT: usize = 16;
+const BYTES_EXAMINED_BETWEEN_CHARGES: u64 = 4_096;
+const OBJECTS_READ_BETWEEN_CHARGES: u64 = 64;
+const SEARCHES_BETWEEN_CHARGES: u64 = 256;
+const BYTES_SEARCHED_BETWEEN_CHARGES: u64 = 1 << 20;
 
 pub struct DocumentBytes<'o> {
     document: Object<'o>,
     pages: RefCell<Vec<Page>>,
     first_unread_page: Cell<u64>,
     failure: RefCell<Option<InputError>>,
+    finders: RefCell<Vec<memmem::Finder<'static>>>,
+    bytes_examined_uncharged: Cell<u64>,
+    reads_and_searches_uncharged: Cell<DocumentWalk>,
     encrypt_key_watch: Option<RefCell<EncryptKeyWatch>>,
 }
 
@@ -31,15 +40,17 @@ impl<'o> DocumentBytes<'o> {
             pages: RefCell::new(Vec::with_capacity(PAGES_KEPT)),
             first_unread_page: Cell::new(0),
             failure: RefCell::new(None),
+            finders: RefCell::new(Vec::new()),
+            bytes_examined_uncharged: Cell::new(0),
+            reads_and_searches_uncharged: Cell::new(DocumentWalk::NONE),
             encrypt_key_watch: None,
         }
     }
 
     pub fn watching_for_an_encrypt_key(document: Object<'o>) -> Self {
-        Self {
-            encrypt_key_watch: Some(RefCell::new(EncryptKeyWatch::default())),
-            ..Self::new(document)
-        }
+        let mut watching = Self::new(document);
+        watching.encrypt_key_watch = Some(RefCell::new(EncryptKeyWatch::default()));
+        watching
     }
 
     pub fn stop_watching_for_an_encrypt_key(&mut self) {
@@ -68,6 +79,11 @@ impl<'o> DocumentBytes<'o> {
             return None;
         }
         let mut pages = self.pages.borrow_mut();
+        if let Some(latest) = pages.last()
+            && latest.number == number
+        {
+            return Some(Rc::clone(&latest.bytes));
+        }
         if let Some(index) = pages.iter().position(|page| page.number == number) {
             let page = pages.remove(index);
             let bytes = Rc::clone(&page.bytes);
@@ -117,6 +133,7 @@ impl Searchable for DocumentBytes<'_> {
     }
 
     fn byte(&self, at: u64) -> Option<u8> {
+        self.count_a_byte_examined();
         let (number, within) = Self::page_of(at);
         if let Some(latest) = self.pages.borrow().last()
             && latest.number == number
@@ -127,53 +144,23 @@ impl Searchable for DocumentBytes<'_> {
     }
 
     fn find(&self, needle: &[u8], from: u64, end: u64) -> Option<u64> {
-        let needle_length = Searchable::length(needle);
-        let end = end.min(self.document.length());
-        let mut at = from;
-        let finder = memmem::Finder::new(needle);
-        while at.checked_add(needle_length)? <= end {
-            let (number, within) = Self::page_of(at);
-            let page = self.page(number)?;
-            let page_start = number.checked_mul(PAGE_BYTES)?;
-            let page_end = page_start.checked_add(Searchable::length(page.as_ref()))?;
-            let stop = usize::try_from(end.min(page_end).checked_sub(page_start)?).ok()?;
-            if let Some(found) = page.get(within..stop).and_then(|bytes| finder.find(bytes)) {
-                return at.checked_add(u64::try_from(found).ok()?);
-            }
-            let first_spanning = page_end
-                .saturating_sub(needle_length.saturating_sub(1))
-                .max(at);
-            let mut candidate = first_spanning;
-            while candidate < page_end && candidate.checked_add(needle_length)? <= end {
-                if self.matches_at(needle, candidate) {
-                    return Some(candidate);
-                }
-                candidate = candidate.checked_add(1)?;
-            }
-            at = page_end;
-        }
-        None
+        let found = self.find_in_pages(needle, from, end);
+        self.count_reads_and_searches(DocumentWalk::searched(from, found.unwrap_or(end)));
+        found
     }
 
     fn find_byte(&self, byte: u8, from: u64, end: u64) -> Option<u64> {
-        let end = end.min(self.document.length());
-        let mut at = from;
-        while at < end {
-            let (number, within) = Self::page_of(at);
-            let page = self.page(number)?;
-            let page_start = number.checked_mul(PAGE_BYTES)?;
-            let page_end = page_start.checked_add(Searchable::length(page.as_ref()))?;
-            let stop = usize::try_from(end.min(page_end).checked_sub(page_start)?).ok()?;
-            if let Some(found) = page.get(within..stop).and_then(|bytes| memchr(byte, bytes)) {
-                return at.checked_add(u64::try_from(found).ok()?);
-            }
-            at = page_end;
-        }
-        None
+        let found = self.find_byte_in_pages(byte, from, end);
+        self.count_reads_and_searches(DocumentWalk::searched(from, found.unwrap_or(end)));
+        found
     }
 
     fn refused(&self) -> bool {
         self.failure.borrow().is_some()
+    }
+
+    fn count_an_object_read(&self) {
+        self.count_reads_and_searches(DocumentWalk::ONE_OBJECT_READ);
     }
 
     fn copy(&self, from: u64, length: u64, into: &mut Vec<u8>) {
@@ -196,11 +183,242 @@ impl Searchable for DocumentBytes<'_> {
 }
 
 impl DocumentBytes<'_> {
+    fn find_in_pages(&self, needle: &[u8], from: u64, end: u64) -> Option<u64> {
+        let needle_length = Searchable::length(needle);
+        let end = end.min(self.document.length());
+        let mut at = from;
+        let kept = self.kept_finder(needle);
+        let finders = self.finders.borrow();
+        let built;
+        let finder = if let Some(finder) = kept.and_then(|index| finders.get(index)) {
+            finder
+        } else {
+            built = memmem::Finder::new(needle);
+            &built
+        };
+        while at.checked_add(needle_length)? <= end {
+            let searched = self.search_page(at, end, |bytes| finder.find(bytes))?;
+            if let Some(found) = searched.found {
+                return Some(found);
+            }
+            let page_end = searched.page_end;
+            let first_spanning = page_end
+                .saturating_sub(needle_length.saturating_sub(1))
+                .max(at);
+            let mut candidate = first_spanning;
+            while candidate < page_end && candidate.checked_add(needle_length)? <= end {
+                if self.matches_at(needle, candidate) {
+                    return Some(candidate);
+                }
+                candidate = candidate.checked_add(1)?;
+            }
+            at = page_end;
+        }
+        None
+    }
+
+    fn kept_finder(&self, needle: &[u8]) -> Option<usize> {
+        let mut finders = self.finders.borrow_mut();
+        if let Some(index) = finders.iter().position(|finder| finder.needle() == needle) {
+            return Some(index);
+        }
+        if finders.len() >= FINDERS_KEPT {
+            return None;
+        }
+        finders.push(memmem::Finder::new(needle).into_owned());
+        Some(finders.len().saturating_sub(1))
+    }
+
+    fn find_byte_in_pages(&self, byte: u8, from: u64, end: u64) -> Option<u64> {
+        let end = end.min(self.document.length());
+        let mut at = from;
+        while at < end {
+            let searched = self.search_page(at, end, |bytes| memchr(byte, bytes))?;
+            if let Some(found) = searched.found {
+                return Some(found);
+            }
+            at = searched.page_end;
+        }
+        None
+    }
+
+    fn search_page(
+        &self,
+        at: u64,
+        end: u64,
+        search: impl FnOnce(&[u8]) -> Option<usize>,
+    ) -> Option<PageSearched> {
+        let (number, within) = Self::page_of(at);
+        let page_start = number.checked_mul(PAGE_BYTES)?;
+        let searched = |page: &[u8]| {
+            let page_end = page_start.checked_add(Searchable::length(page))?;
+            let stop = usize::try_from(end.min(page_end).checked_sub(page_start)?).ok()?;
+            let found = match page.get(within..stop).and_then(search) {
+                Some(found) => Some(at.checked_add(u64::try_from(found).ok()?)?),
+                None => None,
+            };
+            Some(PageSearched { found, page_end })
+        };
+        if let Some(latest) = self.pages.borrow().last()
+            && latest.number == number
+        {
+            return searched(&latest.bytes);
+        }
+        searched(&self.page(number)?)
+    }
+
     fn matches_at(&self, needle: &[u8], at: u64) -> bool {
         needle.iter().zip(0u64..).all(|(wanted, offset)| {
             at.checked_add(offset)
                 .and_then(|position| self.byte(position))
                 == Some(*wanted)
         })
+    }
+
+    #[inline]
+    fn count_a_byte_examined(&self) {
+        let examined = self.bytes_examined_uncharged.get().saturating_add(1);
+        self.bytes_examined_uncharged.set(examined);
+        if examined >= BYTES_EXAMINED_BETWEEN_CHARGES {
+            self.charge_the_walk_so_far();
+        }
+    }
+
+    fn count_reads_and_searches(&self, walked: DocumentWalk) {
+        let uncharged = self.reads_and_searches_uncharged.get().and(walked);
+        self.reads_and_searches_uncharged.set(uncharged);
+        if uncharged.objects_read >= OBJECTS_READ_BETWEEN_CHARGES
+            || uncharged.searches >= SEARCHES_BETWEEN_CHARGES
+            || uncharged.bytes_searched >= BYTES_SEARCHED_BETWEEN_CHARGES
+        {
+            self.charge_the_walk_so_far();
+        }
+    }
+
+    #[inline(never)]
+    fn charge_the_walk_so_far(&self) {
+        if let Err(refusal) = self.walk_so_far().charge_within_the_budget(&self.document) {
+            self.refuse(refusal);
+        }
+    }
+
+    fn walk_so_far(&self) -> DocumentWalk {
+        DocumentWalk {
+            bytes_examined: self.bytes_examined_uncharged.replace(0),
+            ..self
+                .reads_and_searches_uncharged
+                .replace(DocumentWalk::NONE)
+        }
+    }
+
+    fn refuse(&self, refusal: InputError) {
+        self.pages.borrow_mut().clear();
+        let mut failure = self.failure.borrow_mut();
+        if failure.is_none() {
+            *failure = Some(refusal);
+        }
+    }
+}
+
+impl Drop for DocumentBytes<'_> {
+    fn drop(&mut self) {
+        self.walk_so_far().charge(&self.document);
+    }
+}
+
+struct PageSearched {
+    found: Option<u64>,
+    page_end: u64,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct DocumentWalk {
+    objects_read: u64,
+    bytes_examined: u64,
+    searches: u64,
+    bytes_searched: u64,
+}
+
+impl DocumentWalk {
+    const NONE: Self = Self {
+        objects_read: 0,
+        bytes_examined: 0,
+        searches: 0,
+        bytes_searched: 0,
+    };
+
+    const ONE_OBJECT_READ: Self = Self {
+        objects_read: 1,
+        ..Self::NONE
+    };
+
+    const fn searched(from: u64, to: u64) -> Self {
+        Self {
+            searches: 1,
+            bytes_searched: to.saturating_sub(from),
+            ..Self::NONE
+        }
+    }
+
+    const fn and(self, more: Self) -> Self {
+        Self {
+            objects_read: self.objects_read.saturating_add(more.objects_read),
+            bytes_examined: self.bytes_examined.saturating_add(more.bytes_examined),
+            searches: self.searches.saturating_add(more.searches),
+            bytes_searched: self.bytes_searched.saturating_add(more.bytes_searched),
+        }
+    }
+
+    fn setup(self) -> SetupWork {
+        SetupWork::DocumentWalk {
+            objects_read: self.objects_read,
+            bytes_examined: self.bytes_examined,
+            searches: self.searches,
+        }
+    }
+
+    fn charge_within_the_budget(self, document: &Object<'_>) -> Result<(), InputError> {
+        let work = document.work();
+        work.charge_setup_within_the_budget(self.setup())?;
+        for searched in self.searched_in_pieces() {
+            work.charge_bytes_within_the_budget(ByteWork::Searched, searched)?;
+        }
+        Ok(())
+    }
+
+    fn charge(self, document: &Object<'_>) {
+        let work = document.work();
+        work.charge_setup(self.setup());
+        for searched in self.searched_in_pieces() {
+            work.charge_bytes(ByteWork::Searched, searched);
+        }
+    }
+
+    fn searched_in_pieces(self) -> impl Iterator<Item = u64> {
+        let most = ByteWork::Searched.most_bytes_charged_at_once();
+        let mut left = self.bytes_searched;
+        std::iter::from_fn(move || {
+            let piece = left.min(most);
+            left = left.saturating_sub(piece);
+            (piece > 0).then_some(piece)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use debar_matching::ByteWork;
+
+    use super::DocumentWalk;
+
+    #[test]
+    fn bytes_searched_are_charged_in_pieces_the_meter_takes_at_once() {
+        let most = ByteWork::Searched.most_bytes_charged_at_once();
+        let searched = most * 3 + 7;
+        let pieces: Vec<u64> = DocumentWalk::searched(0, searched)
+            .searched_in_pieces()
+            .collect();
+        assert!(pieces.iter().all(|piece| *piece <= most), "{pieces:?}");
+        assert_eq!(pieces.iter().sum::<u64>(), searched);
     }
 }

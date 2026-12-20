@@ -2142,3 +2142,108 @@ mod decompression_cost {
         assert_eq!(overspent, Vec::<String>::new(), "{REQUIREMENT}");
     }
 }
+
+mod pdf_object_cost {
+    #![allow(clippy::arithmetic_side_effects)]
+
+    use std::path::Path;
+
+    use acceptance::{compile, instructions_to_measure_scan, scratch_directory, write_file};
+
+    use super::work_units_to_scan;
+
+    const REQUIREMENT: &str =
+        "Reading A PDF Of Many Small Objects Never Costs More Than It Is Charged";
+    const INSTRUCTIONS_A_UNIT_STANDS_FOR: u64 = 35;
+    const FILE_TYPES: &str = "0:0:255044462d:PDF document:CL_TYPE_ANY:CL_TYPE_PDF\n";
+    const PATTERN: &str = "Test.Absent:0:*:6465626172206d6561737572656d656e74\n";
+    const SMALL_CLEAN_FILE: &[u8] = b"a small clean file of text\n";
+    const OBJECTS: u32 = 2000;
+    const NAMES_IN_A_LARGE_DICTIONARY: u32 = 40;
+
+    fn many_names() -> String {
+        (1..=NAMES_IN_A_LARGE_DICTIONARY)
+            .map(|name| format!("/K{name} {name}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    fn pdf_of(object: impl Fn(u32) -> String) -> Vec<u8> {
+        let mut document = String::from("%PDF-1.5\n");
+        for number in 10..10 + OBJECTS {
+            document.push_str(&object(number));
+        }
+        document.push_str("trailer\n<< /Root 1 0 R >>\n%%EOF\n");
+        document.into_bytes()
+    }
+
+    fn cases() -> Vec<(&'static str, Vec<u8>)> {
+        let names = many_names();
+        vec![
+            (
+                "PDF of objects with no dictionary",
+                pdf_of(|number| format!("{number} 0 obj\n1\nendobj\n")),
+            ),
+            (
+                "PDF of objects with a one-name dictionary",
+                pdf_of(|number| format!("{number} 0 obj\n<< /A 1 >>\nendobj\n")),
+            ),
+            (
+                "PDF of objects with a dictionary of 40 names",
+                pdf_of(|number| format!("{number} 0 obj\n<< {names} >>\nendobj\n")),
+            ),
+            (
+                "PDF of objects with a one-byte stream",
+                pdf_of(|number| {
+                    format!("{number} 0 obj\n<< /Length 1 >>\nstream\nX\nendstream\nendobj\n")
+                }),
+            ),
+            (
+                "PDF of objects with a one-byte stream after a dictionary of 40 names",
+                pdf_of(|number| {
+                    format!(
+                        "{number} 0 obj\n<< /Length 1 {names} >>\nstream\nX\nendstream\nendobj\n"
+                    )
+                }),
+            ),
+        ]
+    }
+
+    fn spent_and_charged(image: &Path, input: &Path, directory: &Path) -> (u64, u64) {
+        let instructions = instructions_to_measure_scan(
+            image,
+            std::slice::from_ref(&input.to_path_buf()),
+            directory,
+        )
+        .unwrap();
+        (instructions, work_units_to_scan(image, input))
+    }
+
+    #[test]
+    fn reading_a_pdf_of_many_small_objects_never_costs_more_than_it_is_charged() {
+        let directory = scratch_directory("pdf-object-cost").unwrap();
+        let databases = directory.join("databases");
+        std::fs::create_dir(&databases).unwrap();
+        write_file(&databases.join("types.ftm"), FILE_TYPES.as_bytes()).unwrap();
+        write_file(&databases.join("local.ndb"), PATTERN.as_bytes()).unwrap();
+        let compiled = compile(&databases, &directory, "pdf-object-cost").unwrap();
+        let small = directory.join("small");
+        write_file(&small, SMALL_CLEAN_FILE).unwrap();
+        let (small_spent, small_charged) = spent_and_charged(&compiled.image, &small, &directory);
+        let mut overspent = Vec::new();
+        for (name, file) in cases() {
+            let input = directory.join("cost-input");
+            write_file(&input, &file).unwrap();
+            let (spent, charged) = spent_and_charged(&compiled.image, &input, &directory);
+            let spent = spent.saturating_sub(small_spent);
+            let charged = charged.saturating_sub(small_charged);
+            if spent > charged * INSTRUCTIONS_A_UNIT_STANDS_FOR {
+                overspent.push(format!(
+                    "{name}: {spent} instructions spent, {charged} units charged ({} bytes)",
+                    file.len()
+                ));
+            }
+        }
+        assert_eq!(overspent, Vec::<String>::new(), "{REQUIREMENT}");
+    }
+}
