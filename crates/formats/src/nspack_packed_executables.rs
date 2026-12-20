@@ -111,6 +111,7 @@ pub fn nspack_attempt<'o>(
         return Ok(NspackAttempt::NotUnpacked);
     };
     Ok(NspackAttempt::Unpacked(unpacked_child(
+        object,
         &[
             Piece::Bytes(&headers.headers),
             Piece::Bytes(&unpacked),

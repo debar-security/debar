@@ -13,7 +13,7 @@ use crate::little_endian::read_within;
 use crate::module::{ModuleError, ModuleOutput};
 use crate::object::Object;
 use crate::packed_executables::unpacked_child::{Piece, unpacked_child};
-use crate::packed_executables::working_image::WorkingImage;
+use crate::packed_executables::working_image::{Loading, WorkingImage};
 use crate::wwpack_packed_executables::entry::recognised;
 use crate::wwpack_packed_executables::patched_header::{Packer, patched};
 use crate::wwpack_packed_executables::records::{Walk, walked};
@@ -122,6 +122,7 @@ pub fn wwpack_attempt<'o>(
     let image = image?;
     match unpacking {
         Unpacking::Child => Ok(WwpackAttempt::Unpacked(unpacked_child(
+            object,
             &[Piece::Bytes(&image)],
             context,
         )?)),
@@ -139,32 +140,28 @@ fn loaded(
     head: u32,
     image: &mut WorkingImage<'_, '_>,
 ) -> Result<bool, InputError> {
-    let Some(headers) = usize::try_from(head)
-        .ok()
-        .and_then(|head| image.bytes_mut().get_mut(..head))
-    else {
+    let Ok(head_length) = usize::try_from(head) else {
         return Ok(false);
     };
-    if u64::from(head) > object.length() {
+    if head_length > image.length() || u64::from(head) > object.length() {
         return Ok(false);
     }
-    object.read_at(0, headers)?;
-    if image.charge(u64::from(head)).is_none() {
-        return Ok(true);
+    match image.loaded_from_the_object(0, 0, head_length)? {
+        Loading::Loaded => {}
+        Loading::OutsideTheImage => return Ok(false),
+        Loading::WorkRanOut => return Ok(true),
     }
     for section in kept.iter().filter(|section| section.length != 0) {
-        let place = usize::try_from(section.virtual_address)
-            .ok()
-            .zip(usize::try_from(section.length).ok())
-            .and_then(|(start, length)| {
-                image.bytes_mut().get_mut(start..start.checked_add(length)?)
-            });
-        let Some(place) = place else {
+        let (Ok(at), Ok(length)) = (
+            usize::try_from(section.virtual_address),
+            usize::try_from(section.length),
+        ) else {
             return Ok(false);
         };
-        object.read_at(u64::from(section.start), place)?;
-        if image.charge(u64::from(section.length)).is_none() {
-            break;
+        match image.loaded_from_the_object(u64::from(section.start), at, length)? {
+            Loading::Loaded => {}
+            Loading::OutsideTheImage => return Ok(false),
+            Loading::WorkRanOut => break,
         }
     }
     Ok(true)
