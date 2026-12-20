@@ -75,6 +75,17 @@ impl Inflater {
     }
 
     pub fn inflate(&mut self, input: &[u8], output: &mut [u8]) -> Inflated {
+        let (in_before, out_before) = (self.total_in, self.total_out);
+        let outcome = self.inflated_whatever_it_moved(input, output);
+        let moved = self.total_in != in_before || self.total_out != out_before;
+        match outcome {
+            Inflated::Progressed | Inflated::Stalled if moved => Inflated::Progressed,
+            Inflated::Progressed | Inflated::Stalled => Inflated::Stalled,
+            Inflated::Ended | Inflated::Corrupt | Inflated::WorkSpent => outcome,
+        }
+    }
+
+    fn inflated_whatever_it_moved(&mut self, input: &[u8], output: &mut [u8]) -> Inflated {
         if self.refused {
             return Inflated::WorkSpent;
         }
@@ -223,6 +234,8 @@ mod tests {
 
     use super::{Inflated, InflatedFormat, Inflater};
 
+    const WINDOW_BYTES: usize = 32 * 1024;
+
     #[derive(Debug, PartialEq, Eq)]
     enum Last {
         Progressed,
@@ -246,17 +259,23 @@ mod tests {
     fn driven(
         stream: &[u8],
         piece: usize,
-        room: usize,
+        rooms: &[usize],
         mut step: impl FnMut(&[u8], &mut [u8]) -> (usize, usize, Last),
     ) -> (Vec<u8>, Last) {
         let mut output = Vec::new();
         let mut at = 0usize;
-        let mut out = vec![0u8; room];
+        let mut out = vec![0u8; rooms.iter().copied().max().unwrap_or(0)];
+        let mut call = 0usize;
         loop {
+            let room = rooms[call % rooms.len()];
+            call += 1;
             let end = (at + piece).min(stream.len());
-            let (consumed, made, last) = step(&stream[at..end], &mut out);
+            let (consumed, made, last) = step(&stream[at..end], &mut out[..room]);
             at += consumed;
             output.extend_from_slice(&out[..made]);
+            if room == 0 && !matches!(last, Last::Ended | Last::Corrupt) {
+                continue;
+            }
             let stuck = consumed == 0 && made == 0;
             if last != Last::Progressed && (last != Last::Stalled || stuck)
                 || stuck && at >= stream.len()
@@ -266,9 +285,13 @@ mod tests {
         }
     }
 
-    fn by_the_crate(stream: &[u8], zlib: bool, piece: usize, room: usize) -> (Vec<u8>, Last) {
-        let mut decompress = Decompress::new(zlib);
-        driven(stream, piece, room, |input, output| {
+    fn by_the_crate(
+        decompress: &mut Decompress,
+        stream: &[u8],
+        piece: usize,
+        rooms: &[usize],
+    ) -> (Vec<u8>, Last) {
+        driven(stream, piece, rooms, |input, output| {
             let (in_before, out_before) = (decompress.total_in(), decompress.total_out());
             let status = decompress.decompress(input, output, FlushDecompress::None);
             let consumed = usize::try_from(decompress.total_in() - in_before).unwrap();
@@ -283,14 +306,13 @@ mod tests {
         })
     }
 
-    fn by_the_inflater(stream: &[u8], zlib: bool, piece: usize, room: usize) -> (Vec<u8>, Last) {
-        let format = if zlib {
-            InflatedFormat::Zlib
-        } else {
-            InflatedFormat::Raw
-        };
-        let mut inflater = Inflater::new(format, WorkMeter::unlimited());
-        driven(stream, piece, room, |input, output| {
+    fn by_the_inflater(
+        inflater: &mut Inflater,
+        stream: &[u8],
+        piece: usize,
+        rooms: &[usize],
+    ) -> (Vec<u8>, Last) {
+        driven(stream, piece, rooms, |input, output| {
             let (in_before, out_before) = (inflater.total_in(), inflater.total_out());
             let outcome = inflater.inflate(input, output);
             let consumed = usize::try_from(inflater.total_in() - in_before).unwrap();
@@ -305,13 +327,74 @@ mod tests {
         })
     }
 
+    const fn format_of(zlib: bool) -> InflatedFormat {
+        if zlib {
+            InflatedFormat::Zlib
+        } else {
+            InflatedFormat::Raw
+        }
+    }
+
+    struct Compared {
+        ours: (Vec<u8>, Last),
+        theirs: (Vec<u8>, Last),
+    }
+
+    impl Compared {
+        fn fresh(stream: &[u8], zlib: bool, piece: usize, rooms: &[usize]) -> Self {
+            let mut inflater = Inflater::new(format_of(zlib), WorkMeter::unlimited());
+            let mut decompress = Decompress::new(zlib);
+            Self {
+                ours: by_the_inflater(&mut inflater, stream, piece, rooms),
+                theirs: by_the_crate(&mut decompress, stream, piece, rooms),
+            }
+        }
+
+        fn assert_same(&self, case: usize) {
+            assert!(
+                self.ours == self.theirs,
+                "case {case}: {} and {:?} from the inflater, {} and {:?} from the crate",
+                self.ours.0.len(),
+                self.ours.1,
+                self.theirs.0.len(),
+                self.theirs.1
+            );
+        }
+    }
+
+    fn deflated(blocks: &[Vec<u8>], level: Compression, zlib: bool) -> Vec<u8> {
+        if zlib {
+            let mut encoder = ZlibEncoder::new(Vec::new(), level);
+            for block in blocks {
+                encoder.write_all(block).unwrap();
+                encoder.flush().unwrap();
+            }
+            encoder.finish().unwrap()
+        } else {
+            let mut encoder = DeflateEncoder::new(Vec::new(), level);
+            for block in blocks {
+                encoder.write_all(block).unwrap();
+                encoder.flush().unwrap();
+            }
+            encoder.finish().unwrap()
+        }
+    }
+
+    fn body(sequence: &mut Sequence, length: usize, alphabet: usize) -> Vec<u8> {
+        (0..length)
+            .map(|_| u8::try_from(sequence.below(alphabet)).unwrap())
+            .collect()
+    }
+
+    fn level(sequence: &mut Sequence) -> Compression {
+        Compression::new(u32::try_from(sequence.below(10)).unwrap())
+    }
+
     fn compressed(sequence: &mut Sequence, zlib: bool) -> Vec<u8> {
         let length = sequence.below(200_000);
         let alphabet = 1 + sequence.below(255);
-        let body: Vec<u8> = (0..length)
-            .map(|_| u8::try_from(sequence.below(alphabet)).unwrap())
-            .collect();
-        let level = Compression::new(u32::try_from(sequence.below(10)).unwrap());
+        let body = body(sequence, length, alphabet);
+        let level = level(sequence);
         if zlib {
             let mut encoder = ZlibEncoder::new(Vec::new(), level);
             encoder.write_all(&body).unwrap();
@@ -323,34 +406,146 @@ mod tests {
         }
     }
 
+    fn whole_cut_or_corrupted(
+        sequence: &mut Sequence,
+        mut stream: Vec<u8>,
+        case: usize,
+    ) -> Vec<u8> {
+        match case % 3 {
+            1 => stream.truncate(sequence.below(stream.len())),
+            2 if !stream.is_empty() => {
+                let at = sequence.below(stream.len());
+                stream[at] ^= 1 << sequence.below(8);
+            }
+            _ => {}
+        }
+        stream
+    }
+
     #[test]
     fn the_inflater_gives_what_the_crate_gives_on_whole_cut_and_corrupted_streams() {
         let mut sequence = Sequence(0x5eed);
         for case in 0..120 {
             let zlib = case % 2 == 0;
-            let mut stream = compressed(&mut sequence, zlib);
-            match case % 3 {
-                1 => stream.truncate(sequence.below(stream.len())),
-                2 if !stream.is_empty() => {
-                    let at = sequence.below(stream.len());
-                    stream[at] ^= 1 << sequence.below(8);
-                }
-                _ => {}
-            }
+            let stream = compressed(&mut sequence, zlib);
+            let stream = whole_cut_or_corrupted(&mut sequence, stream, case);
             let piece = 1 + sequence.below(40_000);
             let room = 1 + sequence.below(70_000);
 
-            let ours = by_the_inflater(&stream, zlib, piece, room);
-            let theirs = by_the_crate(&stream, zlib, piece, room);
+            Compared::fresh(&stream, zlib, piece, &[room]).assert_same(case);
+        }
+    }
 
-            assert!(
-                ours == theirs,
-                "case {case}: {} and {:?} from the inflater, {} and {:?} from the crate",
-                ours.0.len(),
-                ours.1,
-                theirs.0.len(),
-                theirs.1
-            );
+    #[test]
+    fn the_inflater_gives_what_the_crate_gives_when_calls_come_with_no_output_room() {
+        let mut sequence = Sequence(0x0e57);
+        for case in 0..60 {
+            let zlib = case % 2 == 0;
+            let stream = compressed(&mut sequence, zlib);
+            let stream = whole_cut_or_corrupted(&mut sequence, stream, case);
+            let piece = 1 + sequence.below(40_000);
+            let room = 1 + sequence.below(70_000);
+
+            Compared::fresh(&stream, zlib, piece, &[0, room, 0, 0, room]).assert_same(case);
+        }
+    }
+
+    #[test]
+    fn a_call_that_neither_consumes_nor_makes_anything_reports_no_progress() {
+        let mut sequence = Sequence(0x9a55);
+        for case in 0..20 {
+            let zlib = case % 2 == 0;
+            let stream = compressed(&mut sequence, zlib);
+            let mut inflater = Inflater::new(format_of(zlib), WorkMeter::unlimited());
+            for _ in 0..4 {
+                let (in_before, out_before) = (inflater.total_in(), inflater.total_out());
+                let outcome = inflater.inflate(&stream, &mut []);
+                let progressed =
+                    inflater.total_in() != in_before || inflater.total_out() != out_before;
+
+                assert_eq!(
+                    outcome == Inflated::Progressed,
+                    progressed,
+                    "case {case}: {outcome:?} after a call that progressed: {progressed}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_call_with_input_and_output_room_reports_progress_exactly_when_it_made_some() {
+        let mut sequence = Sequence(0x51de);
+        for case in 0..40 {
+            let zlib = case % 2 == 0;
+            let stream = compressed(&mut sequence, zlib);
+            let stream = whole_cut_or_corrupted(&mut sequence, stream, case);
+            let mut inflater = Inflater::new(format_of(zlib), WorkMeter::unlimited());
+            let mut out = vec![0u8; 1 + sequence.below(70_000)];
+            let piece = 1 + sequence.below(40_000);
+            let mut at = 0usize;
+            loop {
+                let end = (at + piece).min(stream.len());
+                let (in_before, out_before) = (inflater.total_in(), inflater.total_out());
+                let outcome = inflater.inflate(&stream[at..end], &mut out);
+                let consumed = usize::try_from(inflater.total_in() - in_before).unwrap();
+                let progressed = consumed > 0 || inflater.total_out() != out_before;
+                at += consumed;
+                match outcome {
+                    Inflated::Progressed => assert!(progressed, "case {case}"),
+                    Inflated::Stalled => {
+                        assert!(!progressed, "case {case}");
+                        break;
+                    }
+                    Inflated::Ended | Inflated::Corrupt | Inflated::WorkSpent => break,
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_inflater_gives_what_the_crate_gives_when_reset_between_streams() {
+        let mut sequence = Sequence(0x4e5e);
+        let mut inflater = Inflater::new(InflatedFormat::Raw, WorkMeter::unlimited());
+        let mut decompress = Decompress::new(false);
+        for case in 0..60 {
+            let zlib = sequence.below(2) == 0;
+            let stream = compressed(&mut sequence, zlib);
+            let stream = whole_cut_or_corrupted(&mut sequence, stream, case);
+            let piece = 1 + sequence.below(40_000);
+            let rooms = [1 + sequence.below(70_000)];
+            inflater.reset(format_of(zlib));
+            decompress.reset(zlib);
+
+            Compared {
+                ours: by_the_inflater(&mut inflater, &stream, piece, &rooms),
+                theirs: by_the_crate(&mut decompress, &stream, piece, &rooms),
+            }
+            .assert_same(case);
+        }
+    }
+
+    #[test]
+    fn the_inflater_gives_what_the_crate_gives_when_a_block_ends_at_the_window_edge() {
+        let mut sequence = Sequence(0xed6e);
+        for case in 0..40 {
+            let zlib = case % 2 == 0;
+            let alphabet = 1 + sequence.below(255);
+            let blocks = [
+                body(&mut sequence, WINDOW_BYTES, alphabet),
+                body(&mut sequence, WINDOW_BYTES, alphabet),
+                body(&mut sequence, 1 + case * 997, alphabet),
+            ];
+            let level = level(&mut sequence);
+            let stream = deflated(&blocks, level, zlib);
+            let piece = 1 + sequence.below(40_000);
+            let rooms = match case % 4 {
+                0 => vec![WINDOW_BYTES],
+                1 => vec![WINDOW_BYTES - 1, 1],
+                2 => vec![0, WINDOW_BYTES + 1],
+                _ => vec![1 + sequence.below(70_000)],
+            };
+
+            Compared::fresh(&stream, zlib, piece, &rooms).assert_same(case);
         }
     }
 }

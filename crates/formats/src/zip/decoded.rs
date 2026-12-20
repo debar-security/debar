@@ -4,6 +4,7 @@ use debar_platform::input::InputError;
 use crate::byte_store::{Production, write_within};
 use crate::bzip2_stream::Bzip2;
 use crate::compressed_bits::CompressedBytes;
+use crate::decoded_window::DecodedWindow;
 use crate::decoding::{Decoding, Filled};
 use crate::inflater::{Inflated, InflatedFormat, Inflater};
 use crate::limits::Extent;
@@ -48,19 +49,21 @@ pub fn decode(
     let kept_as_decoded = whole_buffers_allowed.unwrap_or(u64::MAX);
     let mut stream = Stream::new(method, compressed.clone(), decoded_at_most);
     let mut past_what_is_kept_as_decoded = Vec::new();
-    let mut window = vec![0u8; DECODED_WINDOW_BYTES];
+    let mut window = DecodedWindow::growing_to(DECODED_WINDOW_BYTES);
     loop {
         let before = stream.produced;
-        let produced = stream.next_bytes(&mut window)?;
-        let Some(fresh) = window.get(..produced).filter(|fresh| !fresh.is_empty()) else {
+        let produced = stream.next_bytes(window.room())?;
+        let fresh = window.filled(produced);
+        if fresh.is_empty() {
             break;
-        };
+        }
         let kept_now = usize::try_from(kept_as_decoded.saturating_sub(before))
             .unwrap_or(usize::MAX)
             .min(fresh.len());
         let (now, later) = fresh.split_at(kept_now);
         write_within(production, now, most_written)?;
         past_what_is_kept_as_decoded.extend_from_slice(later);
+        window.grow_if_filled(produced);
     }
     if stream.failed {
         return Ok((Decoded::Failed, Extent::Whole));
@@ -185,7 +188,6 @@ impl<'o> Deflate<'o> {
         let written = usize::try_from(made).unwrap_or(usize::MAX);
         let decoding = match outcome {
             Inflated::Progressed => Decoding::Going,
-            Inflated::Stalled if consumed > 0 || made > 0 => Decoding::Going,
             Inflated::Ended | Inflated::Stalled => Decoding::Ended,
             Inflated::Corrupt => Decoding::Failed,
             Inflated::WorkSpent => return Err(InputError::WorkSpent),
@@ -205,6 +207,26 @@ mod tests {
 
     const ROOM: u64 = 1000;
     const DECODED_BYTES: usize = 100_000;
+    const MOST_CALLS: usize = 4;
+
+    #[test]
+    fn a_deflate_member_given_no_room_to_decode_into_stops_going_on() {
+        let mut encoder =
+            flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(&vec![b'a'; DECODED_BYTES]).unwrap();
+        let compressed = Object::held(encoder.finish().unwrap(), WorkMeter::unlimited());
+        let mut deflate = Deflate::new(compressed);
+
+        let calls_going = (0..MOST_CALLS)
+            .map(|_| deflate.fill(&mut []).unwrap())
+            .take_while(|filled| filled.decoding == Decoding::Going)
+            .count();
+
+        assert!(
+            calls_going < MOST_CALLS,
+            "{calls_going} calls went on with no room"
+        );
+    }
 
     #[test]
     fn a_member_past_the_room_is_measured_whole_and_written_only_up_to_it() {

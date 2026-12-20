@@ -1,6 +1,6 @@
 use debar_matching::WorkMeter;
 
-use crate::inflater::{Inflated, InflatedFormat, Inflater as BlockMeteredInflater};
+use crate::inflater::{self, Inflated, InflatedFormat};
 
 use crate::pdf::filters::first_attempt::{FirstAttempt, Inflater, Inflation, LoneReturn};
 
@@ -13,14 +13,14 @@ pub fn flate(limit: Option<u64>, work: &WorkMeter) -> Flate {
 }
 
 pub struct ZlibInflater {
-    decompress: BlockMeteredInflater,
+    decompress: inflater::Inflater,
     step: Vec<u8>,
 }
 
 impl ZlibInflater {
     fn new(work: &WorkMeter) -> Self {
         Self {
-            decompress: BlockMeteredInflater::new(InflatedFormat::Zlib, work.clone()),
+            decompress: inflater::Inflater::new(InflatedFormat::Zlib, work.clone()),
             step: vec![0; OUTPUT_STEP_BYTES],
         }
     }
@@ -44,11 +44,9 @@ impl Inflater for ZlibInflater {
         let inflation = match result {
             Inflated::Ended => Inflation::Ended,
             Inflated::Corrupt => Inflation::Broken,
-            Inflated::Progressed | Inflated::Stalled if consumed == 0 && produced == 0 => {
-                Inflation::WantsInput
-            }
+            Inflated::Stalled => Inflation::WantsInput,
             Inflated::WorkSpent => Inflation::WorkSpent,
-            Inflated::Progressed | Inflated::Stalled => Inflation::Producing,
+            Inflated::Progressed => Inflation::Producing,
         };
         (consumed, inflation)
     }

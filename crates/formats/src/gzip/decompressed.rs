@@ -136,8 +136,8 @@ impl Decompressed<'_> {
         )?;
         match outcome {
             Inflated::Ended => self.phase = Phase::Trailer,
-            Inflated::Progressed | Inflated::Stalled if consumed > 0 || made > 0 => {}
-            Inflated::Progressed | Inflated::Stalled | Inflated::Corrupt | Inflated::WorkSpent => {
+            Inflated::Progressed => {}
+            Inflated::Stalled | Inflated::Corrupt | Inflated::WorkSpent => {
                 self.damaged(self.input.taken());
             }
         }
