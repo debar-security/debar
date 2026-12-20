@@ -54,8 +54,8 @@ use debar_scan::{
     Completion, DEFAULT_DEEPEST_LEVEL, DEFAULT_LARGEST_FILE, DEFAULT_LARGEST_SCAN,
     DEFAULT_LARGEST_SOLID_BLOCKS, FinishedObject, FormatModules, LayerId, Limit, NotScannedRecords,
     ObjectBytes, ObjectObserver, ProcessSpill, ScanFailure, ScanReport, ScanSettings, ScanTime,
-    Shortage, Sight, SpillOfTheProcess, StoreFault, Unobserved, UnprovedExtraContent, Verdict,
-    WhatWasNotScanned, matched_content, scan, scan_with_modules,
+    Shortage, Sight, SpillOfTheProcess, StoreFault, TypingError, Unobserved, UnprovedExtraContent,
+    Verdict, WhatWasNotScanned, matched_content, scan, scan_with_modules,
 };
 use flate2::write::{DeflateEncoder, GzEncoder, ZlibEncoder};
 use flate2::{Compression, Crc};
@@ -8940,10 +8940,18 @@ const fn counted_fields(counts: MatchingCounts) -> [u64; 10] {
 }
 
 fn with_every_kind_declaring(compiled: &[u8], forged: MatchingCounts) -> Vec<u8> {
+    with_every_kind_declaring_instead_of(compiled, ObjectKind::BinaryData, forged)
+}
+
+fn with_every_kind_declaring_instead_of(
+    compiled: &[u8],
+    declared_by: ObjectKind,
+    forged: MatchingCounts,
+) -> Vec<u8> {
     let image = Image::open(compiled).unwrap();
     let kinds = image.object_kinds().unwrap().unwrap();
     let declared = kinds
-        .describe(ObjectKind::BinaryData)
+        .describe(declared_by)
         .unwrap()
         .unwrap()
         .matching_counts();
@@ -9060,6 +9068,7 @@ fn memory_matching_state_is_never_passed_by_an_image_understating_what_its_kinds
         "{REQUIREMENT}: every count understated fails as a malformed image: {report:?}"
     );
     a_group_understating_what_it_holds_fails_once_a_position_passes_it(REQUIREMENT);
+    type_recognition_of_an_undescribed_kind_is_checked_against_the_described_kinds(REQUIREMENT);
 }
 
 const fn counts_of_fields(fields: [u64; 10]) -> MatchingCounts {
@@ -9216,6 +9225,86 @@ fn a_group_understating_what_it_holds_fails_once_a_position_passes_it(requiremen
                 ),
             "{requirement}: a group declaring none of {name} fails as a malformed image once a position passes it: {} found, {completion:?}",
             found.len()
+        );
+    }
+}
+
+const RECOGNISED_ONLY_BY_ITS_MARK: &[u8] = b"RECOGNISEDBYITSMARK";
+
+fn image_recognising_types(describing_a_kind: bool) -> Vec<u8> {
+    let mut builder = ImageBuilder::new();
+    builder.set_typing(TypingRules {
+        prefix_length: 32,
+        recognition_group: Some(TYPE_RECOGNITION),
+        text_bytes: ByteSet::of(0x20..=0x7e),
+        wide_text_retry: None,
+        most_found_at_offsets: 1,
+        entries_beyond_the_reference: 0,
+        recognition_beyond_the_reference: None,
+    });
+    if describing_a_kind {
+        describe(&mut builder, ObjectKind::Html, Vec::new());
+    }
+    builder
+        .add_pattern_signature(&PatternSignature {
+            group: TYPE_RECOGNITION,
+            category: Category::Malware,
+            placement: Placement::Anywhere,
+            report_rank: 0,
+            pattern: &exact(RECOGNISED_ONLY_BY_ITS_MARK),
+            outcome: PatternOutcome::TypeFound(TypeFinding {
+                found: ObjectKind::Html,
+                required: None,
+            }),
+        })
+        .unwrap();
+    builder.finish().unwrap()
+}
+
+fn type_recognition_of_an_undescribed_kind_is_checked_against_the_described_kinds(
+    requirement: &str,
+) {
+    let object = b"\x00\x01 bytes of a kind the image does not describe";
+    let compiled = image_recognising_types(true);
+    let report = scan(
+        &Image::open(&compiled).unwrap(),
+        &Held(object),
+        &settings(&[]),
+        &mut Unobserved,
+    );
+    assert!(
+        matches!(
+            report.completion,
+            Completion::Incomplete(ScanFailure::KindNotDescribed(_))
+        ),
+        "{requirement}: an image whose described kinds hold its type recognition passes it and fails only on the undescribed kind: {:?}",
+        report.completion
+    );
+    let forged = with_every_kind_declaring_instead_of(
+        &compiled,
+        ObjectKind::Html,
+        MatchingCounts::default(),
+    );
+    let describing_none = image_recognising_types(false);
+    for (name, image) in [
+        ("whose described kinds declare no type recognition", &forged),
+        ("describing no kind", &describing_none),
+    ] {
+        let report = scan(
+            &Image::open(image).unwrap(),
+            &Held(object),
+            &settings(&[]),
+            &mut Unobserved,
+        );
+        assert!(
+            report.reported.is_empty()
+                && matches!(
+                    report.completion,
+                    Completion::Incomplete(ScanFailure::Typing(TypingError::Patterns(
+                        PatternScanError::Kinds(KindsMalformed::MatchingCountsUnderstated)
+                    )))
+                ),
+            "{requirement}: an image {name} fails as a malformed image before type recognition matches an undescribed kind: {report:?}"
         );
     }
 }

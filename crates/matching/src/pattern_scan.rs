@@ -8,7 +8,7 @@ use debar_image::{
     AnchorCase, AnchorTables, AnchoredProgram, ArmedAnchor, Category, Displacement,
     ExecutableAnchor, GroupMalformed, HeldStarts, Image, ImageError, Indicator, KindsMalformed,
     LONG_ANCHOR_LENGTH, LogicalGroup, LogicalSignatureId, LongAnchorFilter, LongAnchorTable,
-    MatchingCounts, MatchingPass, ObjectKind, OffsetAction, PartMemory, PatternGroup,
+    MatchingCounts, MatchingPass, ObjectKind, ObjectKinds, OffsetAction, PartMemory, PatternGroup,
     PatternSignatureId, PatternSignatureRecord, Placement, PlugInSubsignatures, ProgramHeader,
     ProgramId, ProgramView, RecordedOutcome, ReportWindows, SHORT_ANCHOR_LENGTH, SelectionFilter,
     SelectionShape, ShortAnchorBucket, ShortAnchorFilter, ShortAnchorSearch, SignatureGroup,
@@ -3443,30 +3443,48 @@ fn check_matching_counts(
     selection: GroupSelection,
     groups: &SelectedViews<'_>,
 ) -> Result<(), PatternScanError> {
-    let Some(description) = image
-        .object_kinds()?
+    let kinds = image.object_kinds()?;
+    let description = kinds
+        .as_ref()
         .map(|kinds| kinds.describe(kind))
         .transpose()
         .map_err(PatternScanError::Kinds)?
-        .flatten()
-    else {
-        return if selection.recognises_types_only() {
-            Ok(())
-        } else {
-            Err(PatternScanError::KindNotDescribed(kind))
-        };
-    };
+        .flatten();
     let held = groups
         .iter()
         .map(|(_, view, logical, _)| MatchingCounts::of_a_group(Some(view), logical.as_ref()))
         .fold(MatchingCounts::default(), MatchingCounts::and);
-    if !held.within(description.matching_counts()) {
+    let declared = match description {
+        Some(description) => held.within(description.matching_counts()),
+        None if selection.recognises_types_only() => {
+            within_a_described_kind(kinds.as_ref(), held).map_err(PatternScanError::Kinds)?
+        }
+        None => return Err(PatternScanError::KindNotDescribed(kind)),
+    };
+    if !declared {
         return Err(PatternScanError::Kinds(
             KindsMalformed::MatchingCountsUnderstated,
         ));
     }
     image.record_matching_counts_checked(kind, selection.shape());
     Ok(())
+}
+
+fn within_a_described_kind(
+    kinds: Option<&ObjectKinds<'_>>,
+    held: MatchingCounts,
+) -> Result<bool, KindsMalformed> {
+    let Some(kinds) = kinds else {
+        return Ok(false);
+    };
+    for described in kinds.described() {
+        if let Some(description) = kinds.describe(described?)?
+            && held.within(description.matching_counts())
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn combined_report_windows(
