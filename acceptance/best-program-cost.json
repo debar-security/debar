@@ -3,12 +3,16 @@
     "instructions": 297932152,
     "calls": 459631852,
     "object-bytes": 300632372,
-    "search": 222831619
+    "search": 222831619,
+    "state-zeroing": 67747036,
+    "state-copying": 88878553
   },
   "x86_64": {
     "instructions": 308736602,
     "calls": 490436105,
     "object-bytes": 310625144,
-    "search": 209400012
+    "search": 209400012,
+    "state-zeroing": 117348140,
+    "state-copying": 140306855
   }
 }
