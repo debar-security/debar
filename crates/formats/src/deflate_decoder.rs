@@ -197,6 +197,7 @@ enum Unit {
     StreamEnded,
     Corrupt,
     NeedsADictionary,
+    WorkSpent,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -356,6 +357,7 @@ impl DeflateDecoder {
             Unit::StreamEnded => Some(self.stop(DeflateStop::StreamEnd)),
             Unit::Corrupt => Some(self.stop(DeflateStop::Corrupt)),
             Unit::NeedsADictionary => Some(self.stop(DeflateStop::NeedsADictionary)),
+            Unit::WorkSpent => Some(self.stop(DeflateStop::WorkSpent)),
         }
     }
 
@@ -393,6 +395,14 @@ impl DeflateDecoder {
                 .is_err()
     }
 
+    fn header_read_refused(&self, read_up_to: usize) -> bool {
+        self.work
+            .charge_setup_within_the_budget(SetupWork::DeflateHeaderRead {
+                bits: read_up_to.saturating_sub(self.bit_at),
+            })
+            .is_err()
+    }
+
     fn stop(&mut self, stop: DeflateStop) -> DeflateStop {
         self.stopped = Some(stop);
         stop
@@ -418,6 +428,9 @@ impl DeflateDecoder {
         };
         let touched = bits.touched();
         let bit_at = bits.at;
+        if matches!(self.state, State::BlockHeader) && self.header_read_refused(bit_at) {
+            return Some(Unit::WorkSpent);
+        }
         let Some(unit) = unit else {
             self.hold_all(unread, used);
             return None;
@@ -727,6 +740,45 @@ mod tests {
             stop = result.stop;
         }
         (output, stop)
+    }
+
+    fn units_spent_decoding(stream: &[u8], piece: usize) -> (u64, DeflateStop) {
+        let work = WorkMeter::unlimited();
+        let mut decoder = DeflateDecoder::zlib(work.clone());
+        let mut output = Vec::new();
+        let mut stop = DeflateStop::InputShort;
+        for chunk in stream.chunks(piece) {
+            let mut held = chunk;
+            loop {
+                let result = decoder.decode(held, &mut output, usize::MAX);
+                held = &held[result.used..];
+                stop = result.stop;
+                if stop != DeflateStop::OutputFull {
+                    break;
+                }
+            }
+        }
+        (work.spent(), stop)
+    }
+
+    #[test]
+    fn a_block_header_read_again_after_its_input_ran_short_pays_again() {
+        let text: Vec<u8> = (0..4000u32)
+            .flat_map(|line| format!("line {line} of {}\n", line * 7919 % 1013).into_bytes())
+            .collect();
+        let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+        std::io::Write::write_all(&mut encoder, &text).unwrap();
+        let stream = encoder.finish().unwrap();
+
+        let (whole, whole_stop) = units_spent_decoding(&stream, stream.len());
+        let (byte_at_a_time, piecewise_stop) = units_spent_decoding(&stream, 1);
+
+        assert_eq!(whole_stop, DeflateStop::StreamEnd);
+        assert_eq!(piecewise_stop, DeflateStop::StreamEnd);
+        assert!(
+            byte_at_a_time > whole * 2,
+            "{byte_at_a_time} units fed a byte at a time against {whole} fed whole"
+        );
     }
 
     #[test]

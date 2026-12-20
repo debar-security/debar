@@ -82,7 +82,7 @@ impl<'o> Deflate64<'o> {
             work: compressed.work(),
             fixed: None,
             bits: LowBitsFirst::new(compressed),
-            window: vec![0u8; WINDOW_BYTES],
+            window: Vec::with_capacity(WINDOW_BYTES),
             window_at: 0,
             produced: 0,
             last_block: false,
@@ -119,6 +119,8 @@ impl<'o> Deflate64<'o> {
     fn keep(&mut self, byte: u8) {
         if let Some(slot) = self.window.get_mut(self.window_at) {
             *slot = byte;
+        } else {
+            self.window.push(byte);
         }
         self.window_at = self.window_at.saturating_add(1) % WINDOW_BYTES;
         self.produced = self.produced.saturating_add(1);

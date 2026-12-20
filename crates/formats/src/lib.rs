@@ -16,6 +16,7 @@ mod compressed_bits;
 mod context;
 mod cpio;
 mod decoded_child;
+mod decoded_window;
 mod decoder_history;
 mod decoding;
 mod deflate_decoder;
