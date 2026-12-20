@@ -61,6 +61,7 @@ struct LeafKeyReadAs {
     leaf_modulus_at: u64,
     after_listing: Vec<u8>,
     listed: Rc<Cell<bool>>,
+    substitutions: Rc<Cell<u32>>,
 }
 
 impl ObjectBytes for LeafKeyReadAs {
@@ -69,14 +70,22 @@ impl ObjectBytes for LeafKeyReadAs {
     }
 
     fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
-        if self.listed.get()
-            && offset == self.leaf_modulus_at
-            && into.len() == self.after_listing.len()
-        {
-            into.copy_from_slice(&self.after_listing);
+        self.executable.as_slice().read_at(offset, into)?;
+        if !self.listed.get() {
             return Ok(());
         }
-        self.executable.as_slice().read_at(offset, into)
+        let modulus_end = self.leaf_modulus_at + u64::try_from(self.after_listing.len()).unwrap();
+        let read_end = offset + u64::try_from(into.len()).unwrap();
+        let (from, to) = (offset.max(self.leaf_modulus_at), read_end.min(modulus_end));
+        if from < to {
+            let in_the_modulus = usize::try_from(from - self.leaf_modulus_at).unwrap()
+                ..usize::try_from(to - self.leaf_modulus_at).unwrap();
+            let in_the_read =
+                usize::try_from(from - offset).unwrap()..usize::try_from(to - offset).unwrap();
+            into[in_the_read].copy_from_slice(&self.after_listing[in_the_modulus]);
+            self.substitutions.set(self.substitutions.get() + 1);
+        }
+        Ok(())
     }
 }
 
@@ -135,7 +144,15 @@ fn context() -> ModuleContext<'static> {
     }))
 }
 
-fn trusted_with_the_leaf_key_read_after_listing_as(seed: &[u8], modulus: &str) -> bool {
+struct JudgedWithTheLeafKeyReadAfterListing {
+    trusted: bool,
+    leaf_key_reads_substituted: u32,
+}
+
+fn judged_with_the_leaf_key_read_after_listing_as(
+    seed: &[u8],
+    modulus: &str,
+) -> JudgedWithTheLeafKeyReadAfterListing {
     let executable = seed[SEED_SETTINGS..].to_vec();
     let leaf_modulus = bytes_of(LEAF_MODULUS);
     let leaf_modulus_at = executable
@@ -143,12 +160,14 @@ fn trusted_with_the_leaf_key_read_after_listing_as(seed: &[u8], modulus: &str) -
         .position(|window| window == leaf_modulus)
         .unwrap();
     let listed = Rc::new(Cell::new(false));
+    let substitutions = Rc::new(Cell::new(0));
     let object = Object::kept(
         Rc::new(LeafKeyReadAs {
             executable,
             leaf_modulus_at: u64::try_from(leaf_modulus_at).unwrap(),
             after_listing: bytes_of(modulus),
             listed: Rc::clone(&listed),
+            substitutions: Rc::clone(&substitutions),
         }),
         WorkMeter::unlimited(),
     );
@@ -163,21 +182,34 @@ fn trusted_with_the_leaf_key_read_after_listing_as(seed: &[u8], modulus: &str) -
             trusted = judged_trusted(trust_judgement, &mut context);
         }
     }
-    trusted
+    JudgedWithTheLeafKeyReadAfterListing {
+        trusted,
+        leaf_key_reads_substituted: substitutions.get(),
+    }
 }
 
 #[test]
 fn a_signature_verifies_only_under_the_key_its_certificate_was_trusted_for() {
+    let same_key_throughout =
+        judged_with_the_leaf_key_read_after_listing_as(SIGNED_BY_THE_LEAF, LEAF_MODULUS);
     assert!(
-        trusted_with_the_leaf_key_read_after_listing_as(SIGNED_BY_THE_LEAF, LEAF_MODULUS),
+        same_key_throughout.trusted,
         "the leaf-signed executable is trusted when its key reads the same throughout"
     );
+    let signed_by_another_key =
+        judged_with_the_leaf_key_read_after_listing_as(SIGNED_BY_ANOTHER_KEY, LEAF_MODULUS);
     assert!(
-        !trusted_with_the_leaf_key_read_after_listing_as(SIGNED_BY_ANOTHER_KEY, LEAF_MODULUS),
+        !signed_by_another_key.trusted,
         "a signature by another key is not trusted"
     );
+    let leaf_key_swapped_for_the_signing_key =
+        judged_with_the_leaf_key_read_after_listing_as(SIGNED_BY_ANOTHER_KEY, ANOTHER_MODULUS);
     assert!(
-        !trusted_with_the_leaf_key_read_after_listing_as(SIGNED_BY_ANOTHER_KEY, ANOTHER_MODULUS),
+        leaf_key_swapped_for_the_signing_key.leaf_key_reads_substituted > 0,
+        "the leaf's key was read as the signing key after the leaf was listed, so this case judges what it names"
+    );
+    assert!(
+        !leaf_key_swapped_for_the_signing_key.trusted,
         "a signature by another key is not trusted when the leaf's key reads as that key after the leaf was listed"
     );
 }
