@@ -1288,24 +1288,39 @@ fn one_scans_peak_heap_never_passes_the_peak_its_settings_give() {
     }
     let mut files = files_measured_against_their_peak();
     files.extend(worst_cases_measured_against_their_peak());
+    let held_positions = held_positions_measured_against_their_peak();
     let mut passed_the_peak = Vec::new();
     for (profile, settings) in [
         ("the defaults", &[][..]),
         ("every setting at the least", &SETTINGS_AT_THE_LEAST[..]),
         ("settings raised", &SETTINGS_RAISED[..]),
     ] {
-        let peak = computed_peak(settings, REQUIREMENT);
-        for file in &files {
-            let measured = measured_peak(file, settings, peak);
-            println!(
-                "{profile}, {}: measured {measured} bytes of peak heap, computed peak {peak} bytes",
-                file.name
-            );
-            if measured > peak {
-                passed_the_peak.push(format!(
-                    "{profile}, {}: {measured} bytes measured, more than the {peak} computed",
+        let holding_their_matching_state: Vec<(&str, &str)> = settings
+            .iter()
+            .copied()
+            .filter(|(name, _)| *name != "memory.matching-state")
+            .chain([(
+                "memory.matching-state",
+                MATCHING_STATE_OF_THE_HELD_POSITIONS,
+            )])
+            .collect();
+        for (given, measured_files) in [
+            (settings, &files),
+            (&holding_their_matching_state[..], &held_positions),
+        ] {
+            let peak = computed_peak(given, REQUIREMENT);
+            for file in measured_files {
+                let measured = measured_peak(file, given, peak);
+                println!(
+                    "{profile}, {}: measured {measured} bytes of peak heap, computed peak {peak} bytes",
                     file.name
-                ));
+                );
+                if measured > peak {
+                    passed_the_peak.push(format!(
+                        "{profile}, {}: {measured} bytes measured, more than the {peak} computed",
+                        file.name
+                    ));
+                }
             }
         }
     }
@@ -1611,6 +1626,80 @@ fn worst_cases_measured_against_their_peak() -> Vec<MeasuredFile> {
             "an mbox of 200 messages of 50 parts each",
             "messages.mbox",
             mailbox_of_messages(200, 50),
+        ),
+    ]
+    .into_iter()
+    .map(|(name, file_name, bytes)| {
+        let input = directory.join(file_name);
+        write_file(&input, &bytes).unwrap();
+        MeasuredFile {
+            name,
+            image: image.clone(),
+            input,
+            unscanned: unscanned.clone(),
+            directory: directory.clone(),
+        }
+    })
+    .collect()
+}
+
+const SIGNATURES_HELD_AT_ONE_POSITION: u32 = 20_000;
+const SECOND_PASS_ANCHOR: &[u8] = b"SHAR";
+const ARMED_PART: &[u8] = b"BB";
+const MATCHING_STATE_OF_THE_HELD_POSITIONS: &str = "64MiB";
+const GATED_FIRST_PARTS: u32 = 0x8000_0000;
+const ARMING_FIRST_PARTS: u32 = 0xc000_0000;
+
+fn first_part(family: u32, index: u32) -> [u8; 4] {
+    (family | index).to_be_bytes()
+}
+
+fn held_positions_measured_against_their_peak() -> Vec<MeasuredFile> {
+    let directory = scratch_directory("peak-from-settings-held-positions").unwrap();
+    let databases = directory.join("databases");
+    std::fs::create_dir_all(&databases).unwrap();
+    let mut second_pass = String::new();
+    let mut armed = String::new();
+    for index in 0..SIGNATURES_HELD_AT_ONE_POSITION {
+        writeln!(
+            second_pass,
+            "Held.SecondPass.{index};Target:0;0&1;{};{}",
+            lowercase_hex(&first_part(GATED_FIRST_PARTS, index)),
+            lowercase_hex(SECOND_PASS_ANCHOR)
+        )
+        .unwrap();
+        writeln!(
+            armed,
+            "Held.Armed.{index}:0:*:{}*{}",
+            lowercase_hex(&first_part(ARMING_FIRST_PARTS, index)),
+            lowercase_hex(ARMED_PART)
+        )
+        .unwrap();
+    }
+    write_file(&databases.join("held.ldb"), second_pass.as_bytes()).unwrap();
+    write_file(&databases.join("held.ndb"), armed.as_bytes()).unwrap();
+    let image = compile(&databases, &directory, "held-positions")
+        .unwrap()
+        .image;
+    let unscanned = directory.join("unscanned");
+    write_file(&unscanned, b"MARK").unwrap();
+    let file_of = |family: u32, last: &[u8]| -> Vec<u8> {
+        let mut contents: Vec<u8> = (0..SIGNATURES_HELD_AT_ONE_POSITION)
+            .flat_map(|index| first_part(family, index))
+            .collect();
+        contents.extend_from_slice(last);
+        contents
+    };
+    [
+        (
+            "a file reaching 20,000 second-pass programs sharing one anchor",
+            "second-pass.bin",
+            file_of(GATED_FIRST_PARTS, SECOND_PASS_ANCHOR),
+        ),
+        (
+            "a file arming 20,000 parts on one 2-byte anchor and then reaching it",
+            "armed.bin",
+            file_of(ARMING_FIRST_PARTS, ARMED_PART),
         ),
     ]
     .into_iter()

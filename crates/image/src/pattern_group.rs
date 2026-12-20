@@ -8,7 +8,7 @@ use crate::object_kind::ObjectKind;
 use crate::pattern_program::{
     Anchor, AnchorCase, AnchorCheck, Displacement, LONG_ANCHOR_LENGTH, PatternNotCompiled,
     ProgramHeader, ProgramMalformed, ProgramPlace, ProgramView, SHORT_ANCHOR_LENGTH, Segment,
-    encode,
+    ascii_lowercase, encode,
 };
 use crate::selection_filters::GroupAnchors;
 
@@ -97,6 +97,8 @@ struct GroupHeader {
     executable_placement_kinds: U32,
     latest_part_ends: U32,
     programs_at_one_position: U32,
+    armed_programs: U32,
+    armed_at_one_position: U32,
     parts: [PartExtent; PART_COUNT],
 }
 
@@ -441,6 +443,7 @@ struct PlacedPrograms {
     lookback: u32,
     executable_placements: bool,
     version_information_placements: bool,
+    armed_anchors: Vec<[u8; SHORT_ANCHOR_LENGTH]>,
 }
 
 pub fn build(
@@ -463,6 +466,7 @@ pub fn build(
         lookback,
         executable_placements,
         version_information_placements,
+        armed_anchors,
     } = placed;
     program_starts.push(U32::new(
         u32::try_from(programs.len()).map_err(|_| GroupNotBuilt::TooLarge)?,
@@ -513,7 +517,14 @@ pub fn build(
             PartMemory::EarliestEnd => 0,
             PartMemory::FirstAndLatestEnds { latest } => latest,
         }),
-        programs_at_one_position: U32::new(main.programs_at_one_position),
+        programs_at_one_position: U32::new(
+            main.programs_at_one_position
+                .max(second.programs_at_one_position),
+        ),
+        armed_programs: U32::new(
+            u32::try_from(armed_anchors.len()).map_err(|_| GroupNotBuilt::TooLarge)?,
+        ),
+        armed_at_one_position: U32::new(most_sharing_one_anchor(armed_anchors.into_iter())),
         parts: [PartExtent {
             offset: U32::new(0),
             length: U32::new(0),
@@ -639,7 +650,13 @@ impl PlacedPrograms {
             .extend(encode(segment, place).map_err(GroupNotBuilt::Program)?);
         self.lookback = self.lookback.max(segment.context_reach_before());
         if segment.is_armed_by_predecessor(place.segment) {
-            if let Anchor::Short { displacement, .. } = segment.anchor {
+            if let Anchor::Short {
+                bytes,
+                displacement,
+                ..
+            } = segment.anchor
+            {
+                self.armed_anchors.push(ascii_lowercase(bytes));
                 self.lookback = self.lookback.max(reach_before(segment, displacement));
             }
             return Ok(());
@@ -951,6 +968,7 @@ pub enum GroupMalformed {
     UnknownSignature(PatternSignatureId),
     UnknownProgram(ProgramId),
     Program(ProgramId),
+    HeldPastItsHeader,
 }
 
 #[derive(Clone, Copy)]
@@ -1201,6 +1219,8 @@ impl<'m> AnchorTables<'m> {
 pub struct PatternGroup<'m> {
     lookback: u32,
     programs_at_one_position: u32,
+    armed_programs: u32,
+    armed_at_one_position: u32,
     executable_placements: bool,
     version_information_placements: bool,
     part_memory: PartMemory,
@@ -1241,6 +1261,8 @@ impl<'m> PatternGroup<'m> {
         Ok(Self {
             lookback: header.lookback.get(),
             programs_at_one_position: header.programs_at_one_position.get(),
+            armed_programs: header.armed_programs.get(),
+            armed_at_one_position: header.armed_at_one_position.get(),
             executable_placements: header.executable_placement_kinds.get()
                 & PLACEMENTS_IN_AN_EXECUTABLE
                 != 0,
@@ -1369,6 +1391,16 @@ impl<'m> PatternGroup<'m> {
     #[must_use]
     pub fn programs_at_one_position(&self) -> u32 {
         self.programs_at_one_position
+    }
+
+    #[must_use]
+    pub fn armed_programs(&self) -> u32 {
+        self.armed_programs
+    }
+
+    #[must_use]
+    pub fn armed_at_one_position(&self) -> u32 {
+        self.armed_at_one_position
     }
 
     #[must_use]

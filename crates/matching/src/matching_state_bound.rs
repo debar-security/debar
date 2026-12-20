@@ -1,10 +1,11 @@
 use debar_image::{Image, ImageError, KindsMalformed, MatchingCounts};
 
 use crate::pattern_scan::{
-    HELD_PER_POSITIONAL_PROGRAM, HELD_PER_PROGRAM_HIT_IN_A_PASS, HITS_HELD_PER_PASS,
+    ARMED_PART_HELD_OUTSIDE_ITS_MAPS, ARMED_PART_MAP_ENTRIES, HELD_PER_POSITIONAL_PROGRAM,
+    HELD_PER_PROGRAM_HIT_IN_A_PASS, HITS_HELD_PER_PASS,
 };
 
-pub const DEFAULT_MATCHING_STATE_BYTES: u64 = 32 * 1024 * 1024;
+pub const DEFAULT_MATCHING_STATE_BYTES: u64 = 128 * 1024 * 1024;
 
 const BITS_PER_BYTE: u64 = 8;
 const MAP_ENTRY_BYTES: u64 = 128;
@@ -70,6 +71,10 @@ fn matching_state_of(counts: MatchingCounts) -> u64 {
         counts
             .program_trigger_subsignatures
             .saturating_mul(MAP_ENTRY_BYTES),
+        counts.armed_programs.saturating_mul(held_per_armed_part()),
+        counts
+            .armed_at_one_position
+            .saturating_mul(widened(HELD_PER_PROGRAM_HIT_IN_A_PASS)),
     ]
     .into_iter()
     .fold(0u64, u64::saturating_add)
@@ -80,6 +85,11 @@ pub fn one_pass_hits_bytes(second_pass_programs: Option<u64>) -> Option<u64> {
     widened(HITS_HELD_PER_PASS)
         .checked_add(second_pass_programs?)?
         .checked_mul(widened(HELD_PER_PROGRAM_HIT_IN_A_PASS))
+}
+
+fn held_per_armed_part() -> u64 {
+    widened(ARMED_PART_HELD_OUTSIDE_ITS_MAPS)
+        .saturating_add(widened(ARMED_PART_MAP_ENTRIES).saturating_mul(MAP_ENTRY_BYTES))
 }
 
 fn held_by_one_pass(programs_at_one_position: u64, positional_programs: u64) -> u64 {

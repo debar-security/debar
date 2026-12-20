@@ -29,9 +29,9 @@ use debar_image::{
     BacktrackingProgram, ByteComparison, ByteEncoding, ByteOrder, ByteSet, Category,
     ContentSubsignature, CountComparison, CountTest, Digest, EmbeddedObject, EngineFeature,
     Expression, ExpressionAnchoring, ExpressionForm, ExpressionMatches, ExpressionTree,
-    FoundAtAnOffset, Greed, HashPurpose, HashSignature, HashedSize, HeldStarts, Hosts, IconGroup,
-    IconGroupNames, IconGroups, IconMetrics, IconPoint, IconSignature, Image, ImageBuilder,
-    Indicator, KindDescription, KindsMalformed, LogicalConditions, LogicalOutcome,
+    FoundAtAnOffset, Greed, GroupMalformed, HashPurpose, HashSignature, HashedSize, HeldStarts,
+    Hosts, IconGroup, IconGroupNames, IconGroups, IconMetrics, IconPoint, IconSignature, Image,
+    ImageBuilder, Indicator, KindDescription, KindsMalformed, LogicalConditions, LogicalOutcome,
     LogicalSignature, LookDirection, MagicTable, MaskedByte, MatchingCounts, NameClasses,
     ObjectKind, OffsetsRecorded, OwnBytes, Pattern, PatternElement, PatternOutcome,
     PatternSignature, Placement, PointerNumbering, ProgramKind, ProgramRules, RecognitionRank,
@@ -8924,7 +8924,7 @@ fn declared_counts_bytes(counts: MatchingCounts) -> Vec<u8> {
         .collect()
 }
 
-const fn counted_fields(counts: MatchingCounts) -> [u64; 8] {
+const fn counted_fields(counts: MatchingCounts) -> [u64; 10] {
     [
         counts.pattern_signatures,
         counts.programs_at_one_position,
@@ -8934,6 +8934,8 @@ const fn counted_fields(counts: MatchingCounts) -> [u64; 8] {
         counts.counted_subsignatures,
         counts.counted_matches_at_most,
         counts.program_trigger_subsignatures,
+        counts.armed_programs,
+        counts.armed_at_one_position,
     ]
 }
 
@@ -9057,9 +9059,10 @@ fn memory_matching_state_is_never_passed_by_an_image_understating_what_its_kinds
             ),
         "{REQUIREMENT}: every count understated fails as a malformed image: {report:?}"
     );
+    a_group_understating_what_it_holds_fails_once_a_position_passes_it(REQUIREMENT);
 }
 
-const fn counts_of_fields(fields: [u64; 8]) -> MatchingCounts {
+const fn counts_of_fields(fields: [u64; 10]) -> MatchingCounts {
     MatchingCounts {
         pattern_signatures: fields[0],
         programs_at_one_position: fields[1],
@@ -9069,5 +9072,150 @@ const fn counts_of_fields(fields: [u64; 8]) -> MatchingCounts {
         counted_subsignatures: fields[5],
         counted_matches_at_most: fields[6],
         program_trigger_subsignatures: fields[7],
+        armed_programs: fields[8],
+        armed_at_one_position: fields[9],
+    }
+}
+
+const SIGNATURES_PAST_ONE_PASS: u32 = 40_000;
+const SHARED_LONG_ANCHOR: &[u8] = b"HITS";
+const ARMED_ANCHOR: &[u8] = b"BB";
+const PROGRAMS_AT_ONE_POSITION_IN_THE_HEADER: usize = 52;
+const ARMED_PROGRAMS_IN_THE_HEADER: usize = 56;
+const ARMED_AT_ONE_POSITION_IN_THE_HEADER: usize = 60;
+const PROGRAMS_AT_ONE_POSITION_FIELD: usize = 1;
+const ARMED_PROGRAMS_FIELD: usize = 8;
+const ARMED_AT_ONE_POSITION_FIELD: usize = 9;
+
+fn first_anchor_of(index: u32) -> [u8; 4] {
+    (index | 0x8000_0000).to_be_bytes()
+}
+
+fn exact_bytes(bytes: &[u8]) -> impl Iterator<Item = PatternElement> + '_ {
+    bytes
+        .iter()
+        .map(|byte| PatternElement::Byte(MaskedByte::exactly(*byte)))
+}
+
+fn image_whose_positions_pass_one_pass(armed: bool) -> Vec<u8> {
+    let mut builder = logical_builder(&[], &[]);
+    for index in 0..SIGNATURES_PAST_ONE_PASS {
+        let pattern = if armed {
+            Pattern {
+                before: None,
+                elements: exact_bytes(&first_anchor_of(index))
+                    .chain([PatternElement::Gap {
+                        minimum: 0,
+                        maximum: None,
+                    }])
+                    .chain(exact_bytes(ARMED_ANCHOR))
+                    .collect(),
+                after: None,
+            }
+        } else {
+            exact(SHARED_LONG_ANCHOR)
+        };
+        let name = format!("Test.PastOnePass.{index}");
+        builder
+            .add_pattern_signature(&PatternSignature {
+                group: RAW,
+                category: Category::Malware,
+                placement: Placement::Anywhere,
+                report_rank: 0,
+                pattern: &pattern,
+                outcome: PatternOutcome::Detection {
+                    name: &name,
+                    indicator: Indicator::Strong,
+                },
+            })
+            .unwrap();
+    }
+    builder.finish().unwrap()
+}
+
+fn with_the_group_declaring(compiled: &[u8], in_the_header: usize, field: usize) -> Vec<u8> {
+    let image = Image::open(compiled).unwrap();
+    let declared = image
+        .object_kinds()
+        .unwrap()
+        .unwrap()
+        .describe(ObjectKind::BinaryData)
+        .unwrap()
+        .unwrap()
+        .matching_counts();
+    let at = image
+        .sections()
+        .iter()
+        .find(|extent| extent.kind == SectionKind::PatternGroup && extent.qualifier == RAW.0)
+        .unwrap()
+        .range
+        .start
+        + in_the_header;
+    let held = u64::from(u32::from_le_bytes(compiled[at..at + 4].try_into().unwrap()));
+    let mut fields = counted_fields(declared);
+    fields[field] -= held;
+    let mut forged = with_every_kind_declaring(compiled, counts_of_fields(fields));
+    forged[at..at + 4].copy_from_slice(&0u32.to_le_bytes());
+    forged
+}
+
+fn a_group_understating_what_it_holds_fails_once_a_position_passes_it(requirement: &str) {
+    let unbounded_state = [("memory.matching-state", "unbounded".to_owned())];
+    let shared = image_whose_positions_pass_one_pass(false);
+    let armed = image_whose_positions_pass_one_pass(true);
+    let shared_object = marked(&[b"..", SHARED_LONG_ANCHOR, b".."]);
+    let anchors: Vec<u8> = (0..SIGNATURES_PAST_ONE_PASS)
+        .flat_map(first_anchor_of)
+        .collect();
+    let armed_object = marked(&[&anchors, ARMED_ANCHOR]);
+    for (name, compiled, object) in [
+        ("signatures sharing a long anchor", &shared, &shared_object),
+        ("parts armed on one short anchor", &armed, &armed_object),
+    ] {
+        let (found, limits, completion) = found_and_limits(compiled, object, &unbounded_state);
+        assert!(
+            found.len() == usize::try_from(SIGNATURES_PAST_ONE_PASS).unwrap()
+                && limits.is_empty()
+                && matches!(completion, Completion::Complete),
+            "{requirement}: {name} as compiled detect every signature: {} found, {limits:?}, {completion:?}",
+            found.len()
+        );
+    }
+    for (name, compiled, object, in_the_header, field) in [
+        (
+            "the most programs at one position",
+            &shared,
+            &shared_object,
+            PROGRAMS_AT_ONE_POSITION_IN_THE_HEADER,
+            PROGRAMS_AT_ONE_POSITION_FIELD,
+        ),
+        (
+            "the parts armed by their predecessor",
+            &armed,
+            &armed_object,
+            ARMED_PROGRAMS_IN_THE_HEADER,
+            ARMED_PROGRAMS_FIELD,
+        ),
+        (
+            "the most armed parts at one position",
+            &armed,
+            &armed_object,
+            ARMED_AT_ONE_POSITION_IN_THE_HEADER,
+            ARMED_AT_ONE_POSITION_FIELD,
+        ),
+    ] {
+        let forged = with_the_group_declaring(compiled, in_the_header, field);
+        let (found, _, completion) = found_and_limits(&forged, object, &unbounded_state);
+        assert!(
+            found.is_empty()
+                && matches!(
+                    completion,
+                    Completion::Incomplete(ScanFailure::Patterns(PatternScanError::Group(
+                        GroupMalformed::HeldPastItsHeader
+                    )))
+                ),
+            "{requirement}: a group declaring none of {name} fails as a malformed image once a position passes it: {} found, {completion:?}",
+            found.len()
+        );
     }
 }

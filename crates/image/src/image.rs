@@ -25,7 +25,7 @@ use crate::model::UnwantedCategory;
 use crate::model::{DatabaseRecord, Placement, Provenance, SignatureGroup, SignatureName};
 use crate::names::{NameId, NamesMalformed, NamesView};
 use crate::object_kind::ObjectKind;
-use crate::object_kinds::{KindView, KindsMalformed, ObjectKinds};
+use crate::object_kinds::{KindsMalformed, ObjectKinds};
 use crate::pattern_group::{
     GroupMalformed, PatternGroup, PatternSignatureId, PatternSignatureRecord, ProgramId,
     RecordedOutcome,
@@ -546,12 +546,12 @@ impl<'m> Image<'m> {
 
     #[must_use]
     #[inline]
-    pub fn matching_counts_checked(&self, kind: &KindView<'_>, selection: SelectionShape) -> bool {
+    pub fn matching_counts_checked(&self, kind: ObjectKind, selection: SelectionShape) -> bool {
         self.matching_counts_record(kind, selection)
             .is_some_and(|checked| checked.load(Ordering::Acquire))
     }
 
-    pub fn record_matching_counts_checked(&self, kind: &KindView<'_>, selection: SelectionShape) {
+    pub fn record_matching_counts_checked(&self, kind: ObjectKind, selection: SelectionShape) {
         if let Some(checked) = self.matching_counts_record(kind, selection) {
             checked.store(true, Ordering::Release);
         }
@@ -559,10 +559,12 @@ impl<'m> Image<'m> {
 
     fn matching_counts_record(
         &self,
-        kind: &KindView<'_>,
+        kind: ObjectKind,
         selection: SelectionShape,
     ) -> Option<&AtomicBool> {
-        kind.entry_index()
+        ObjectKind::ALL
+            .binary_search(&kind)
+            .ok()?
             .checked_mul(SelectionShape::ALL.len())
             .and_then(|first| first.checked_add(selection.index()))
             .and_then(|index| self.kinds_within_their_matching_counts.get(index))
@@ -757,13 +759,15 @@ pub enum SelectionShape {
     OwnGroups,
     WithTypeRecognition,
     WithRecognitionBeyondTheReference,
+    TypeRecognitionOnly,
 }
 
 impl SelectionShape {
-    pub const ALL: [Self; 3] = [
+    pub const ALL: [Self; 4] = [
         Self::OwnGroups,
         Self::WithTypeRecognition,
         Self::WithRecognitionBeyondTheReference,
+        Self::TypeRecognitionOnly,
     ];
 
     const fn index(self) -> usize {
@@ -771,6 +775,7 @@ impl SelectionShape {
             Self::OwnGroups => 0,
             Self::WithTypeRecognition => 1,
             Self::WithRecognitionBeyondTheReference => 2,
+            Self::TypeRecognitionOnly => 3,
         }
     }
 }

@@ -174,6 +174,7 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 - An image whose kinds declare less, in any one count, than their signatures hold needs less matching state by that declaration than by the truth.
 - Scanning an object of such a kind fails as a malformed image before any of its signatures is matched: nothing is detected and the scan is not complete.
 - The same image as compiled scans that object complete and detects its signatures.
+- A pattern group that declares, with its kinds, fewer programs at one position, fewer parts armed by their predecessor, or fewer of those at one position than it holds fails as a malformed image once a scanned position passes what it declares: nothing is detected.
 
 ## memory.produced-bytes Leaves Detections Unchanged In A PDF's Object Streams
 

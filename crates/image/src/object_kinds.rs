@@ -442,7 +442,6 @@ pub struct KindView<'m> {
     pub offset_action: Option<OffsetAction>,
     pub executable: bool,
     matching_counts: &'m [U64; COUNTED_FIELDS],
-    entry_index: usize,
     groups: &'m [U32],
     retypes: &'m [U16],
     offset_hosts: HostsView<'m>,
@@ -456,10 +455,6 @@ enum HostsView<'m> {
 }
 
 impl KindView<'_> {
-    pub(crate) const fn entry_index(&self) -> usize {
-        self.entry_index
-    }
-
     #[must_use]
     pub fn matching_counts(&self) -> MatchingCounts {
         MatchingCounts::from_fields(self.matching_counts.iter().map(|field| field.get()))
@@ -641,7 +636,6 @@ impl<'m> ObjectKinds<'m> {
             offset_action,
             executable: flag(EXECUTABLE),
             matching_counts: &entry.matching_counts,
-            entry_index: index,
             groups,
             retypes,
             offset_hosts,
