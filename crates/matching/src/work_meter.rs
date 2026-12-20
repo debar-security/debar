@@ -24,11 +24,13 @@ const INSTRUCTIONS_FOR_AN_INFLATED_BLOCK: u64 = 20_000;
 const INSTRUCTIONS_FOR_A_DEFLATE_BLOCK: u64 = 610;
 const INSTRUCTIONS_FOR_AN_LZX_BLOCK: u64 = INSTRUCTIONS_FOR_A_DEFLATE_BLOCK;
 const INSTRUCTIONS_FOR_A_RAR_BLOCK: u64 = INSTRUCTIONS_FOR_A_DEFLATE_BLOCK;
-const INSTRUCTIONS_FOR_A_SORTED_CODE_LENGTH: u64 = 27;
+const INSTRUCTIONS_FOR_A_DEFLATE_LOOKUP_LENGTH: u64 = 90;
+const INSTRUCTIONS_FOR_A_DEFLATE_SYMBOL: u64 = 45;
 const INSTRUCTIONS_FOR_A_DEFLATE_HEADER_BIT_READ: u64 = 32;
 const INSTRUCTIONS_FOR_A_CANONICAL_CODE_LENGTH: u64 = 60;
 const INSTRUCTIONS_FOR_A_BZIP2_BLOCK: u64 = 5_000;
 const INSTRUCTIONS_FOR_A_COMPRESSED_MEMBER: u64 = 4_000;
+const INSTRUCTIONS_FOR_A_CONTENT_OUTPUT: u64 = 4_000;
 const INSTRUCTIONS_FOR_AN_XZ_BLOCK: u64 = 6_200;
 const INSTRUCTIONS_FOR_AN_LZMA2_CHUNK: u64 = 6_000;
 const INSTRUCTIONS_FOR_AN_LZMA2_DECODER: u64 = 770;
@@ -150,11 +152,13 @@ pub enum SetupWork {
     DeflateBlock,
     LzxBlock,
     RarBlock,
-    SortedCodeTable { lengths: usize },
+    DeflateLookupTables { lengths: usize },
+    DeflateSymbols { symbols: usize },
     DeflateHeaderRead { bits: usize },
     CanonicalCodeTable { lengths: usize },
     Bzip2Block,
     CompressedMember,
+    ContentOutput,
     XzBlock,
     Lzma2Chunk,
     Lzma2Decoder,
@@ -255,8 +259,11 @@ impl SetupWork {
             Self::DeflateBlock => parts_for_instructions(INSTRUCTIONS_FOR_A_DEFLATE_BLOCK),
             Self::LzxBlock => parts_for_instructions(INSTRUCTIONS_FOR_AN_LZX_BLOCK),
             Self::RarBlock => parts_for_instructions(INSTRUCTIONS_FOR_A_RAR_BLOCK),
-            Self::SortedCodeTable { lengths } => parts_for_instructions(
-                as_count(lengths).saturating_mul(INSTRUCTIONS_FOR_A_SORTED_CODE_LENGTH),
+            Self::DeflateLookupTables { lengths } => parts_for_instructions(
+                as_count(lengths).saturating_mul(INSTRUCTIONS_FOR_A_DEFLATE_LOOKUP_LENGTH),
+            ),
+            Self::DeflateSymbols { symbols } => parts_for_instructions(
+                as_count(symbols).saturating_mul(INSTRUCTIONS_FOR_A_DEFLATE_SYMBOL),
             ),
             Self::DeflateHeaderRead { bits } => parts_for_instructions(
                 as_count(bits).saturating_mul(INSTRUCTIONS_FOR_A_DEFLATE_HEADER_BIT_READ),
@@ -266,6 +273,7 @@ impl SetupWork {
             ),
             Self::Bzip2Block => parts_for_instructions(INSTRUCTIONS_FOR_A_BZIP2_BLOCK),
             Self::CompressedMember => parts_for_instructions(INSTRUCTIONS_FOR_A_COMPRESSED_MEMBER),
+            Self::ContentOutput => parts_for_instructions(INSTRUCTIONS_FOR_A_CONTENT_OUTPUT),
             Self::XzBlock => parts_for_instructions(INSTRUCTIONS_FOR_AN_XZ_BLOCK),
             Self::Lzma2Chunk => parts_for_instructions(INSTRUCTIONS_FOR_AN_LZMA2_CHUNK),
             Self::Lzma2Decoder => parts_for_instructions(INSTRUCTIONS_FOR_AN_LZMA2_DECODER),

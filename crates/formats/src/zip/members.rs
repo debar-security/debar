@@ -1,4 +1,5 @@
 use debar_image::FoundBy;
+use debar_matching::SetupWork;
 use std::collections::VecDeque;
 
 use debar_platform::input::ObjectBytes;
@@ -180,6 +181,8 @@ impl<'o> Members<'o> {
         data: &Object<'o>,
         context: &mut ModuleContext,
     ) -> Result<bool, ModuleError> {
+        data.work()
+            .charge_setup_within_the_budget(SetupWork::CompressedMember)?;
         let mut production = context.produce()?;
         let (decoded, extent) = decode(
             method,
