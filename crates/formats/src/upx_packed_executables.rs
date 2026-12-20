@@ -6,9 +6,10 @@ mod nrv_streams;
 mod rebuilt_image;
 
 use debar_image::FoundBy;
+use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::byte_store::StoreError;
+use crate::byte_store::{Production, StoreError};
 use crate::context::ModuleContext;
 use crate::decoder_history::HistoryCharged;
 use crate::executable_layout::{PackingLayout, PackingSection};
@@ -26,6 +27,7 @@ use crate::upx_packed_executables::rebuilt_image::{UnpackedImage, WORKING_ROOM_P
 const LEAST_PACKED_BYTES: u32 = 0x1a;
 const LARGEST_IMAGE: u32 = 1 << 30;
 const BYTES_READ_PAST_THE_PACKED_DATA: u64 = 2;
+const HANDED_OUT_BETWEEN_CHARGES: usize = 64 * 1024;
 
 pub enum UpxAttempt<'o> {
     Unpacked(ModuleOutput<'o>, FoundBy),
@@ -62,14 +64,32 @@ pub fn upx_attempt<'o>(
     let Some(mut production) = kept_where_found(found_by, production, context)? else {
         return Ok(UpxAttempt::NotUnpacked);
     };
-    let written = unpacked.write_from(&working_image, &mut |bytes| production.write(bytes));
+    let beyond = match found_by {
+        FoundBy::TheReference => None,
+        FoundBy::DebarAlone => context.work_beyond_the_reference(),
+    };
+    let written = handed_out(
+        object,
+        beyond.as_ref(),
+        &unpacked,
+        &working_image,
+        production.as_mut(),
+    );
     drop(working_image);
     drop(decoder_memory);
     match written {
-        Some(written) => {
-            if kept_where_found(found_by, written, context)?.is_none() {
+        Some(Ok(())) => {}
+        Some(Err(HandOutStopped::Store(refused))) => {
+            if kept_where_found(found_by, Err::<(), _>(refused), context)?.is_none() {
                 return Ok(UpxAttempt::NotUnpacked);
             }
+        }
+        Some(Err(HandOutStopped::WorkSpent(spent))) => {
+            if beyond.is_none() {
+                return Err(ModuleError::Input(spent));
+            }
+            work_beyond_the_reference_ran_out(context)?;
+            return Ok(UpxAttempt::NotUnpacked);
         }
         None => return Ok(UpxAttempt::NotUnpacked),
     }
@@ -83,6 +103,35 @@ pub fn upx_attempt<'o>(
         }),
         found_by,
     ))
+}
+
+enum HandOutStopped {
+    Store(StoreError),
+    WorkSpent(InputError),
+}
+
+fn handed_out(
+    object: &Object<'_>,
+    beyond: Option<&WorkMeter>,
+    unpacked: &UnpackedImage,
+    working_image: &[u8],
+    production: &mut dyn Production,
+) -> Option<Result<(), HandOutStopped>> {
+    let mut charged_and_written = |bytes: &[u8]| {
+        for piece in bytes.chunks(HANDED_OUT_BETWEEN_CHARGES) {
+            object
+                .charge_decoded(piece.len())
+                .map_err(HandOutStopped::WorkSpent)?;
+            production.write(piece).map_err(HandOutStopped::Store)?;
+        }
+        Ok(())
+    };
+    match beyond {
+        Some(beyond) => object.work().charging_instead_while(beyond, || {
+            unpacked.write_from(working_image, &mut charged_and_written)
+        }),
+        None => unpacked.write_from(working_image, &mut charged_and_written),
+    }
 }
 
 fn kept_where_found<T>(

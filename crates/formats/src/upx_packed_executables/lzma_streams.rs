@@ -120,12 +120,6 @@ pub fn lzma_decoded(
     let Some(properties) = properties_of(stub) else {
         return LzmaDecoding::Failed;
     };
-    let decoding_holds = properties
-        .probability_bytes()
-        .saturating_add(u64::try_from(DECODED_BETWEEN_CHARGES).unwrap_or(u64::MAX));
-    let Ok(_decoding_charged) = decoder_memory.charged(decoding_holds) else {
-        return LzmaDecoding::PastTheDecoderBound;
-    };
     let Ok(output_length) = usize::try_from(stub.output_length) else {
         return LzmaDecoding::Failed;
     };
@@ -136,6 +130,12 @@ pub fn lzma_decoded(
     if input.len() < RANGE_CODER_START_BYTES {
         return LzmaDecoding::DecodedShort;
     }
+    let decoding_holds = properties
+        .probability_bytes()
+        .saturating_add(u64::try_from(DECODED_BETWEEN_CHARGES).unwrap_or(u64::MAX));
+    let Ok(_decoding_charged) = decoder_memory.charged(decoding_holds) else {
+        return LzmaDecoding::PastTheDecoderBound;
+    };
     image.lent(
         |bytes, charge| match LzmaDecoder::writing_into(properties, bytes, output_length) {
             Ok(mut decoder) => {
