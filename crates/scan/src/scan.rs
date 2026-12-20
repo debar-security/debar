@@ -1353,14 +1353,16 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
 
     fn content_output_refused(&mut self, output: &ModuleOutput<'o>) -> bool {
         match output {
-            ModuleOutput::Part(_) | ModuleOutput::Entry(_) | ModuleOutput::Fact(_) => self
+            ModuleOutput::Part(_)
+            | ModuleOutput::Entry(_)
+            | ModuleOutput::Fact(_)
+            | ModuleOutput::EmbeddedCertificate(_) => self
                 .ledger
                 .work()
                 .charge_setup_within_the_budget(SetupWork::ContentOutput)
                 .is_err(),
             ModuleOutput::SwitchedOff(_)
             | ModuleOutput::ExecutableSections(_)
-            | ModuleOutput::EmbeddedCertificate(_)
             | ModuleOutput::EveryEmbeddedCertificateRead { .. } => false,
         }
     }
@@ -1423,6 +1425,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     break;
                 };
                 if slots_left == 0 {
+                    break;
+                }
+                if scan.content_output_refused(&output) {
+                    scan.limit_reached(Limit::ScanTime)?;
                     break;
                 }
                 match output {
