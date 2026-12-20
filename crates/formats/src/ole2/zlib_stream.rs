@@ -1,6 +1,7 @@
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::byte_store::Production;
+use crate::decoded_window::DecodedWindow;
 use crate::inflater::{Inflated, InflatedFormat, Inflater};
 use crate::limits::Extent;
 use crate::module::ModuleError;
@@ -33,19 +34,21 @@ pub fn inflate(
     let kept_as_inflated = whole_buffers_allowed.unwrap_or(u64::MAX);
     let mut stream = Stream::new(compressed.clone(), decoded_at_most);
     let mut past_what_is_kept_as_inflated = Vec::new();
-    let mut window = vec![0u8; DECODED_WINDOW_BYTES];
+    let mut window = DecodedWindow::growing_to(DECODED_WINDOW_BYTES);
     loop {
         let before = stream.produced;
-        let produced = stream.next_bytes(&mut window)?;
-        let Some(fresh) = window.get(..produced).filter(|fresh| !fresh.is_empty()) else {
+        let produced = stream.next_bytes(window.room())?;
+        let fresh = window.filled(produced);
+        if fresh.is_empty() {
             break;
-        };
+        }
         let kept_now = usize::try_from(kept_as_inflated.saturating_sub(before))
             .unwrap_or(usize::MAX)
             .min(fresh.len());
         let (now, later) = fresh.split_at(kept_now);
         production.write(now)?;
         past_what_is_kept_as_inflated.extend_from_slice(later);
+        window.grow_if_filled(produced);
     }
     if stream.failed && stream.produced == 0 {
         return Ok((Inflation::Failed, Extent::Whole));
@@ -98,7 +101,10 @@ impl<'o> Stream<'o> {
         };
         let mut written = 0usize;
         while !self.ended && written < into.len() {
-            if self.input_used >= self.input.len() && !self.refill()? {
+            if self.input_used >= self.input.len()
+                && !self.refill()?
+                && !self.decoder.holds_output()
+            {
                 self.ended = true;
                 break;
             }
@@ -121,7 +127,6 @@ impl<'o> Stream<'o> {
                 .charge_decoded(usize::try_from(made).unwrap_or(usize::MAX))?;
             match outcome {
                 Inflated::Progressed => {}
-                Inflated::Stalled if consumed > 0 || made > 0 => {}
                 Inflated::Ended | Inflated::Stalled => self.ended = true,
                 Inflated::WorkSpent => return Err(InputError::WorkSpent),
                 Inflated::Corrupt => {
@@ -151,5 +156,57 @@ impl<'o> Stream<'o> {
             .saturating_add(u64::try_from(take).unwrap_or(u64::MAX));
         self.input_used = 0;
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::io::Write;
+
+    use debar_matching::WorkMeter;
+
+    use super::*;
+
+    const MOST_CALLS: usize = 4;
+    const DECODED_BYTES: usize = 100_000;
+    const SMALL_ROOM: usize = 4096;
+    const HELD_WHEN_INPUT_RUNS_OUT: usize = 5000;
+
+    #[test]
+    fn a_stream_hands_out_everything_it_inflated_after_its_input_runs_out() {
+        let mut encoder =
+            flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder
+            .write_all(&vec![b'a'; HELD_WHEN_INPUT_RUNS_OUT])
+            .unwrap();
+        let compressed = Object::held(encoder.finish().unwrap(), WorkMeter::unlimited());
+        let mut stream = Stream::new(compressed, u64::MAX);
+        let mut room = [0u8; SMALL_ROOM];
+
+        while stream.next_bytes(&mut room).unwrap() > 0 {}
+
+        assert_eq!(
+            stream.produced,
+            u64::try_from(HELD_WHEN_INPUT_RUNS_OUT).unwrap()
+        );
+        assert!(!stream.failed);
+    }
+
+    #[test]
+    fn a_stream_given_no_room_to_inflate_into_ends_its_calls() {
+        let mut encoder =
+            flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(&vec![b'a'; DECODED_BYTES]).unwrap();
+        let compressed = Object::held(encoder.finish().unwrap(), WorkMeter::unlimited());
+        let mut stream = Stream::new(compressed, u64::MAX);
+
+        let made: Vec<usize> = (0..MOST_CALLS)
+            .map(|_| stream.next_bytes(&mut []).unwrap())
+            .collect();
+
+        assert_eq!(made, vec![0; MOST_CALLS]);
+        assert_eq!(stream.produced, 0);
     }
 }

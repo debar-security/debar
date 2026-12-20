@@ -114,7 +114,7 @@ impl Decompressed<'_> {
     fn inflate(&mut self, into: &mut [u8]) -> Result<usize, InputError> {
         let at = self.input.taken();
         let input = self.input.unused()?;
-        if input.is_empty() {
+        if input.is_empty() && !self.inflater.holds_output() {
             self.damaged(at);
             return Ok(0);
         }
@@ -136,8 +136,8 @@ impl Decompressed<'_> {
         )?;
         match outcome {
             Inflated::Ended => self.phase = Phase::Trailer,
-            Inflated::Progressed | Inflated::Stalled if consumed > 0 || made > 0 => {}
-            Inflated::Progressed | Inflated::Stalled | Inflated::Corrupt | Inflated::WorkSpent => {
+            Inflated::Progressed => {}
+            Inflated::Stalled | Inflated::Corrupt | Inflated::WorkSpent => {
                 self.damaged(self.input.taken());
             }
         }

@@ -25,6 +25,7 @@ const INSTRUCTIONS_FOR_A_DEFLATE_BLOCK: u64 = 610;
 const INSTRUCTIONS_FOR_AN_LZX_BLOCK: u64 = INSTRUCTIONS_FOR_A_DEFLATE_BLOCK;
 const INSTRUCTIONS_FOR_A_RAR_BLOCK: u64 = INSTRUCTIONS_FOR_A_DEFLATE_BLOCK;
 const INSTRUCTIONS_FOR_A_SORTED_CODE_LENGTH: u64 = 27;
+const INSTRUCTIONS_FOR_A_DEFLATE_HEADER_BIT_READ: u64 = 32;
 const INSTRUCTIONS_FOR_A_CANONICAL_CODE_LENGTH: u64 = 60;
 const INSTRUCTIONS_FOR_A_BZIP2_BLOCK: u64 = 5_000;
 const INSTRUCTIONS_FOR_A_COMPRESSED_MEMBER: u64 = 4_000;
@@ -150,6 +151,7 @@ pub enum SetupWork {
     LzxBlock,
     RarBlock,
     SortedCodeTable { lengths: usize },
+    DeflateHeaderRead { bits: usize },
     CanonicalCodeTable { lengths: usize },
     Bzip2Block,
     CompressedMember,
@@ -255,6 +257,9 @@ impl SetupWork {
             Self::RarBlock => parts_for_instructions(INSTRUCTIONS_FOR_A_RAR_BLOCK),
             Self::SortedCodeTable { lengths } => parts_for_instructions(
                 as_count(lengths).saturating_mul(INSTRUCTIONS_FOR_A_SORTED_CODE_LENGTH),
+            ),
+            Self::DeflateHeaderRead { bits } => parts_for_instructions(
+                as_count(bits).saturating_mul(INSTRUCTIONS_FOR_A_DEFLATE_HEADER_BIT_READ),
             ),
             Self::CanonicalCodeTable { lengths } => parts_for_instructions(
                 as_count(lengths).saturating_mul(INSTRUCTIONS_FOR_A_CANONICAL_CODE_LENGTH),
