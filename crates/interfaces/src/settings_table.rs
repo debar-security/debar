@@ -419,7 +419,7 @@ pub fn settings_table() -> [Setting; 83] {
             does: "The work one scan may do deciding whether Windows executables are trusted by their Authenticode signatures, converted from this time by the same fixed rate as `limits.scan-time` and counted apart from it: reading and checking signatures and certificates, and scanning a signed executable's certificate table before its signature may trust it. Once it is spent, no further executable in the scan is trusted by its signature, each is scanned as any other, and no limit is named, since nothing is left unscanned. This work never draws on `limits.scan-time`, so turning `matching.certificate-trust` on or off leaves the scan's own work allowance unchanged.",
             bound: Bound::Ceiling {
                 bounds: "the processor work one scan spends deciding signature trust, beside the work `limits.scan-time` allows",
-                sizing: "the work allowed is the same on every machine; a faster machine finishes it sooner; a scan's processor work is at most the sum of this and `limits.scan-time`; a legitimate signature takes a small fraction of the default",
+                sizing: "the work allowed is the same on every machine; a faster machine finishes it sooner; a scan's processor work is at most the sum of this and `limits.scan-time`, and of `limits.added-scan-time` as well when the scan has extra content, since this setting's work, in required and extra content alike, is counted on one meter of its own; a legitimate signature takes a small fraction of the default",
             },
             per_request: PerRequest::Allowed,
             applies: Applies::Live,
