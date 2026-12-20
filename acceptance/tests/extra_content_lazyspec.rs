@@ -635,16 +635,40 @@ fn limits_file_size_bounds_an_object_decompressed_from_extra_content_as_from_req
     }
 }
 
-fn what_the_setting_does(described: &str, name: &str) -> String {
+fn what_the_setting_says(described: &str, name: &str, field: &str) -> String {
     let block = described
         .split("\n\n")
         .find(|block| block.lines().next() == Some(&format!("# {name}")))
         .unwrap();
     block
         .lines()
-        .find_map(|line| line.strip_prefix("#   does: "))
+        .find_map(|line| line.strip_prefix(&format!("#   {field}: ")))
         .unwrap()
         .to_owned()
+}
+
+fn what_the_setting_does(described: &str, name: &str) -> String {
+    what_the_setting_says(described, name, "does")
+}
+
+#[test]
+fn limits_certificate_trust_time_says_a_scan_with_extra_content_can_do_the_work_of_it_limits_scan_time_and_limits_added_scan_time_together()
+ {
+    const REQUIREMENT: &str = "limits.certificate-trust-time Says A Scan With Extra Content Can Do The Work Of It, limits.scan-time And limits.added-scan-time Together";
+    const SUM: &str = "a scan's processor work is at most the sum of this and `limits.scan-time`, and of `limits.added-scan-time` as well when the scan has extra content";
+    let output = Command::new(&release_binaries().unwrap().debar)
+        .env_clear()
+        .args(["settings", "--describe"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{REQUIREMENT}");
+    let described = String::from_utf8(output.stdout).unwrap();
+
+    let sizing = what_the_setting_says(&described, "limits.certificate-trust-time", "sizing");
+    assert!(
+        sizing.contains(SUM),
+        "{REQUIREMENT}: limits.certificate-trust-time sizing is {sizing}"
+    );
 }
 
 #[test]
