@@ -1337,6 +1337,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             Ok(Some(ModuleOutput::EveryEmbeddedCertificateRead { trust_judgement })) => {
                 self.every_embedded_certificate_read(run, trust_judgement)?
             }
+            Ok(Some(ModuleOutput::EmbeddedCertificatesUnreadable { at })) => {
+                self.record_fact(Fact::BrokenStructure { at });
+                Flow::Continue
+            }
         };
         Ok(match flow {
             Flow::Abort => Stepped::Ended(Flow::Abort),
@@ -1415,6 +1419,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     ModuleOutput::EveryEmbeddedCertificateRead {
                         trust_judgement: None,
                     }
+                    | ModuleOutput::EmbeddedCertificatesUnreadable { .. }
                     | ModuleOutput::Part(_)
                     | ModuleOutput::Entry(_)
                     | ModuleOutput::Fact(_)
