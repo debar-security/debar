@@ -1723,3 +1723,49 @@ fn searching_the_packed_section_for_the_import_pointer_stops_at_the_added_scan_t
         "{stopped}"
     );
 }
+
+#[test]
+fn handing_out_an_unpacked_image_stops_at_the_scan_time_limit() {
+    let (directory, compiled) = databases("upx-hand-out", None, None);
+    let contents = UpxPacked {
+        room_in_memory: FAR_DECLARED_LENGTH,
+        ..with_a_section_outside()
+    }
+    .bytes();
+    let found = objects(&directory, &compiled.image, &contents, &[]);
+    assert_eq!(unpacked_objects(&found).len(), 1, "{found:?}");
+    let found = objects(
+        &directory,
+        &compiled.image,
+        &contents,
+        &["--max-scan-time", "2"],
+    );
+    stopped_before_any_unpacked_image("handing out past the scan time", &found);
+}
+
+#[test]
+fn an_lzma_stub_declaring_no_output_needs_no_room_for_the_lzma_decoder() {
+    let (directory, compiled) = databases("upx-lzma-no-output-bound", None, None);
+    let executable = packed(
+        NrvStream::TwoB,
+        Decompressor::Lzma { output_length: 0 },
+        &rebuilt_program(),
+    );
+    let input = directory.join("input");
+    write_file(&input, &executable.bytes()).unwrap();
+    let unpacking_and_the_copy = u64::from(executable.room_in_memory_together())
+        + 8192
+        + u64::from(executable.packed_data_length())
+        + BYTES_READ_PAST_THE_PACKED_DATA
+        + 0x3000;
+    let unpacked = matched_content_ending(
+        &compiled.image,
+        &input,
+        &[&format!("--memory.decoder={unpacking_and_the_copy}B")],
+    );
+    assert_eq!(
+        (&unpacked["limits"], &unpacked["verdict"]),
+        (&json!([]), &json!("StrongIndicator")),
+        "{unpacked}"
+    );
+}
