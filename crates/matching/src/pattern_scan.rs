@@ -1923,15 +1923,15 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
     }
 
     fn place_positional(&mut self) -> Result<(), PatternScanError> {
-        if self.executable_layout == LayoutRead::OutOfWork {
-            return Err(PatternScanError::Input(InputError::WorkSpent));
-        }
         let layout = match self.layout_need {
             LayoutNeed::NotExecutable => LayoutState::NotExecutable,
             LayoutNeed::NeverResolved => LayoutState::Missing,
-            LayoutNeed::Executable => match self.executable_layout.known() {
-                Some(layout) => LayoutState::Known(layout),
-                None => LayoutState::Missing,
+            LayoutNeed::Executable => match &self.executable_layout {
+                LayoutRead::Read(Some(layout)) => LayoutState::Known(layout),
+                LayoutRead::Read(None) => LayoutState::Missing,
+                LayoutRead::OutOfWork => {
+                    return Err(PatternScanError::Input(InputError::WorkSpent));
+                }
             },
         };
         let mut placed = Vec::new();
