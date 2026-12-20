@@ -114,7 +114,7 @@ impl Decompressed<'_> {
     fn inflate(&mut self, into: &mut [u8]) -> Result<usize, InputError> {
         let at = self.input.taken();
         let input = self.input.unused()?;
-        if input.is_empty() {
+        if input.is_empty() && !self.inflater.holds_output() {
             self.damaged(at);
             return Ok(0);
         }

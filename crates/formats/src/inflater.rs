@@ -74,6 +74,11 @@ impl Inflater {
         self.total_out
     }
 
+    #[must_use]
+    pub const fn holds_output(&self) -> bool {
+        self.window_held != 0
+    }
+
     pub fn inflate(&mut self, input: &[u8], output: &mut [u8]) -> Inflated {
         let (in_before, out_before) = (self.total_in, self.total_out);
         let outcome = self.inflated_whatever_it_moved(input, output);

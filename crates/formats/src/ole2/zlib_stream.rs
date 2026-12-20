@@ -101,7 +101,10 @@ impl<'o> Stream<'o> {
         };
         let mut written = 0usize;
         while !self.ended && written < into.len() {
-            if self.input_used >= self.input.len() && !self.refill()? {
+            if self.input_used >= self.input.len()
+                && !self.refill()?
+                && !self.decoder.holds_output()
+            {
                 self.ended = true;
                 break;
             }
@@ -167,12 +170,35 @@ mod tests {
     use super::*;
 
     const MOST_CALLS: usize = 4;
+    const DECODED_BYTES: usize = 100_000;
+    const SMALL_ROOM: usize = 4096;
+    const HELD_WHEN_INPUT_RUNS_OUT: usize = 5000;
+
+    #[test]
+    fn a_stream_hands_out_everything_it_inflated_after_its_input_runs_out() {
+        let mut encoder =
+            flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder
+            .write_all(&vec![b'a'; HELD_WHEN_INPUT_RUNS_OUT])
+            .unwrap();
+        let compressed = Object::held(encoder.finish().unwrap(), WorkMeter::unlimited());
+        let mut stream = Stream::new(compressed, u64::MAX);
+        let mut room = [0u8; SMALL_ROOM];
+
+        while stream.next_bytes(&mut room).unwrap() > 0 {}
+
+        assert_eq!(
+            stream.produced,
+            u64::try_from(HELD_WHEN_INPUT_RUNS_OUT).unwrap()
+        );
+        assert!(!stream.failed);
+    }
 
     #[test]
     fn a_stream_given_no_room_to_inflate_into_ends_its_calls() {
         let mut encoder =
             flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
-        encoder.write_all(&vec![b'a'; 100_000]).unwrap();
+        encoder.write_all(&vec![b'a'; DECODED_BYTES]).unwrap();
         let compressed = Object::held(encoder.finish().unwrap(), WorkMeter::unlimited());
         let mut stream = Stream::new(compressed, u64::MAX);
 

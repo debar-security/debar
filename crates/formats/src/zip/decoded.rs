@@ -172,7 +172,7 @@ impl<'o> Deflate<'o> {
 
     fn fill(&mut self, into: &mut [u8]) -> Result<Filled, InputError> {
         let input = self.input.unused()?;
-        if input.is_empty() {
+        if input.is_empty() && !self.decoder.holds_output() {
             return Ok(Filled {
                 written: 0,
                 decoding: Decoding::Ended,
@@ -208,6 +208,32 @@ mod tests {
     const ROOM: u64 = 1000;
     const DECODED_BYTES: usize = 100_000;
     const MOST_CALLS: usize = 4;
+    const SMALL_ROOM: usize = 4096;
+    const HELD_WHEN_INPUT_RUNS_OUT: usize = 5000;
+
+    #[test]
+    fn a_deflate_member_hands_out_everything_it_decoded_after_its_input_runs_out() {
+        let mut encoder =
+            flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder
+            .write_all(&vec![b'a'; HELD_WHEN_INPUT_RUNS_OUT])
+            .unwrap();
+        let compressed = Object::held(encoder.finish().unwrap(), WorkMeter::unlimited());
+        let mut deflate = Deflate::new(compressed);
+        let mut room = [0u8; SMALL_ROOM];
+        let mut decoded = 0usize;
+
+        loop {
+            let filled = deflate.fill(&mut room).unwrap();
+            decoded += filled.written;
+            if filled.decoding != Decoding::Going {
+                assert_eq!(filled.decoding, Decoding::Ended);
+                break;
+            }
+        }
+
+        assert_eq!(decoded, HELD_WHEN_INPUT_RUNS_OUT);
+    }
 
     #[test]
     fn a_deflate_member_given_no_room_to_decode_into_stops_going_on() {
