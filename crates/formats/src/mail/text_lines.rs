@@ -51,6 +51,7 @@ pub struct TextLines<'o> {
     next_source: usize,
     next_index: u64,
     current: Option<Running<'o>>,
+    until: Option<TextPosition>,
 }
 
 struct Running<'o> {
@@ -81,6 +82,25 @@ impl<'o> TextLines<'o> {
             next_source: 0,
             next_index: 0,
             current: None,
+            until: None,
+        }
+    }
+
+    fn span_read_in(&self, source: usize, lines: Span) -> Span {
+        let Some(TextPosition {
+            source: last_source,
+            within: Within::Line { mark, .. },
+            ..
+        }) = self.until
+        else {
+            return lines;
+        };
+        if last_source != source {
+            return lines;
+        }
+        Span {
+            to: lines.to.min(mark.position),
+            ..lines
         }
     }
 
@@ -88,9 +108,11 @@ impl<'o> TextLines<'o> {
         object: &Object<'o>,
         segments: &[TextSegment],
         position: TextPosition,
+        until: Option<TextPosition>,
         reading: Reading,
     ) -> Self {
         let mut lines = Self::new(object, segments, reading);
+        lines.until = until;
         let Some(source) = lines.sources.get(position.source).copied() else {
             lines.next_source = lines.sources.len();
             return lines;
@@ -111,10 +133,13 @@ impl<'o> TextLines<'o> {
             rule: source.rule,
             lines: StoredLines::new(
                 object,
-                Span {
-                    from,
-                    to: source.lines.to,
-                },
+                lines.span_read_in(
+                    position.source,
+                    Span {
+                        from,
+                        to: source.lines.to,
+                    },
+                ),
                 reading,
             ),
             carry,
@@ -138,7 +163,11 @@ impl<'o> TextLines<'o> {
                 self.current = Some(Running {
                     source: self.next_source,
                     rule: source.rule,
-                    lines: StoredLines::new(&self.object, source.lines, self.reading),
+                    lines: StoredLines::new(
+                        &self.object,
+                        self.span_read_in(self.next_source, source.lines),
+                        self.reading,
+                    ),
                     carry: Base64Carry::default(),
                     stage: Stage::Reading,
                 });

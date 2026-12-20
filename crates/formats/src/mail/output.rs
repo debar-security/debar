@@ -128,6 +128,7 @@ pub enum Output {
     TypedBounce {
         text: HeldText,
         from: TextPosition,
+        until: Option<TextPosition>,
         lines: u64,
     },
     TextPart {
@@ -168,6 +169,7 @@ enum Source {
     Text {
         segments: HeldText,
         from: Option<TextPosition>,
+        until: Option<TextPosition>,
         lines: Option<u64>,
     },
     Uudecoded(u64),
@@ -201,17 +203,24 @@ impl<'o> OutputStream<'o> {
                 pending.push(Source::Fixed(BOUNCE_HEADER));
                 pending.push(Source::Lines(lines, Decoding::AsWritten));
             }
-            Output::TypedBounce { text, from, lines } => {
+            Output::TypedBounce {
+                text,
+                from,
+                until,
+                lines,
+            } => {
                 pending.push(Source::Fixed(BOUNCE_HEADER));
                 pending.push(Source::Text {
                     segments: text,
                     from: Some(from),
+                    until,
                     lines: Some(lines),
                 });
             }
             Output::TextPart { segments } => pending.push(Source::Text {
                 segments,
                 from: None,
+                until: None,
                 lines: None,
             }),
             Output::Uudecoded { from } => pending.push(Source::Uudecoded(from)),
@@ -252,6 +261,7 @@ impl<'o> OutputStream<'o> {
                 Source::Text {
                     segments,
                     from,
+                    until,
                     lines,
                 } => {
                     let text = match from {
@@ -259,6 +269,7 @@ impl<'o> OutputStream<'o> {
                             &self.object,
                             segments.segments(),
                             from,
+                            until,
                             self.reading,
                         ),
                         None => TextLines::new(&self.object, segments.segments(), self.reading),

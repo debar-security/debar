@@ -40,7 +40,8 @@ What a scan finds inside a mail message (a file typed as mail or as MHTML, or a 
 
 - In the text of a message with no content type, or of type text/plain, a line of 6 to 71 bytes typed as mail starts a bounced message when the header below it names a content type other than plain text and a later content-type line names one other than multipart, attached message or plain text.
 - The bounced message runs to the next line typed as mail after its own header, or to the end of the text.
-- It is an object typed from its bytes: the line `Received: by clamd (bounce)`, then its lines, each ended by one line feed.
+- When a bounced message ended at a line typed as mail, the first non-empty line below its header starts the next bounced message, whether or not that line is typed as mail.
+- It is an object typed from its bytes: the line `Received: by clamd (bounce)`, then its lines, each ended by one line feed, and by two for a quoted-printable line that decodes to different bytes and ends in a line feed.
 
 ## Text Found To Be Mail Is Matched As Mail
 
