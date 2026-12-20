@@ -21,7 +21,8 @@ use acceptance::{
 };
 use upx_packed::{
     Decompressor, NrvStream, UnpackedSection, UpxPacked, lzma_compressed,
-    lzma_compressed_with_an_end_marker, nrv_compressed, nrv2b_run_cut_short, unpacked_program,
+    lzma_compressed_with_an_end_marker, nrv_compressed, nrv2b_run_cut_short, nrv2b_with_a_run,
+    unpacked_program,
 };
 
 const FILE_TYPES: &str = "0:0:4d5a:DOS executable:CL_TYPE_ANY:CL_TYPE_MSEXE\n\
@@ -1272,7 +1273,7 @@ fn decoding_counts_against_the_scan_time(requirement: &str) {
         json!(["scan-time"]),
         "{requirement}: decoding past the scan time"
     );
-    let short_decode = lzma_short_under_a_long_declared_length().bytes();
+    let short_decode = lzma_searching_far_for_its_header().bytes();
     let found = objects(&directory, &compiled.image, &short_decode, &[]);
     assert_eq!(
         found[0]["limits"],
@@ -1283,7 +1284,11 @@ fn decoding_counts_against_the_scan_time(requirement: &str) {
         &directory,
         &compiled.image,
         &short_decode,
-        &["--max-scan-time", "1"],
+        &["--max-scan-time", "2"],
+    );
+    assert!(
+        unpacked_objects(&found).is_empty(),
+        "{requirement}: searching a short LZMA decode's declared length for its header stops at the scan time: {found:?}"
     );
     assert_eq!(
         found[0]["limits"],
@@ -1525,5 +1530,196 @@ fn unpacking_in_a_cabinet_counts_its_history_held(
         (&in_a_cabinet["limits"], &in_a_cabinet["verdict"]),
         (&json!([]), &json!("StrongIndicator")),
         "{requirement}: in an MSZIP CAB folder, exactly unpacking beside its history: {in_a_cabinet}"
+    );
+}
+
+const FAR_DECLARED_LENGTH: u32 = 0x200_0000;
+const SHORT_IMPORT_NAMES: usize = 7 * 1024 * 1024;
+const COPIED_IMAGE_LENGTH: usize = 0x80_0000;
+const READ_FIRST_IMPORT_AT: usize = 0x10c;
+const HEADERS_BYTES: usize = 0x400;
+
+fn lzma_searching_far_for_its_header() -> UpxPacked {
+    UpxPacked {
+        packed: lzma_compressed_with_an_end_marker(&rebuilt_program()),
+        decompressor: Decompressor::Lzma {
+            output_length: FAR_DECLARED_LENGTH,
+        },
+        room_in_memory: FAR_DECLARED_LENGTH,
+        ..lzma_fixed_properties()
+    }
+}
+
+fn program_behind_short_import_names() -> Vec<u8> {
+    let imports_at = usize::try_from(IMPORTS_AT).unwrap();
+    let names_at = imports_at + 8;
+    let names_end = names_at + 2 * SHORT_IMPORT_NAMES;
+    let header_at = names_end + 5;
+    let mut program = program_with_its_header_at(
+        &[(0x1000, 0x800, marked_text())],
+        header_at,
+        header_at + 0x200,
+    );
+    program[imports_at] = 1;
+    for name in program[names_at..names_end].chunks_mut(2) {
+        name[0] = b'a';
+    }
+    program
+}
+
+fn searched_for_its_import_pointer(executable: &UpxPacked) -> Vec<u8> {
+    let entry = HEADERS_BYTES + executable.packed.len().next_multiple_of(16);
+    let mut executable = executable.bytes();
+    executable[entry + READ_FIRST_IMPORT_AT..entry + READ_FIRST_IMPORT_AT + 2]
+        .copy_from_slice(&[0x8b, 0x07]);
+    executable
+}
+
+fn lzma_walking_short_import_names() -> Vec<u8> {
+    let program = program_behind_short_import_names();
+    let length = u32::try_from(program.len()).unwrap();
+    searched_for_its_import_pointer(&UpxPacked {
+        packed: lzma_compressed_with_an_end_marker(&program),
+        decompressor: Decompressor::Lzma {
+            output_length: length,
+        },
+        room_in_memory: length.next_multiple_of(0x1000),
+        import_pointer: Some(IMPORTS_AT),
+        ..lzma_fixed_properties()
+    })
+}
+
+fn nrv_image_copied_under_an_lzma_stub() -> UpxPacked {
+    let header_at = COPIED_IMAGE_LENGTH;
+    let size_in_memory = u32::try_from(COPIED_IMAGE_LENGTH).unwrap();
+    let program = program_with_its_header_at(
+        &[(0x1000, size_in_memory, marked_text())],
+        header_at,
+        header_at + 0x200,
+    );
+    let marked = marked_text().len();
+    UpxPacked {
+        packed: nrv2b_with_a_run(
+            &program[..marked],
+            b'R',
+            header_at - marked,
+            &program[header_at..],
+        ),
+        decompressor: Decompressor::Lzma {
+            output_length: 0x1000,
+        },
+        room_in_memory: size_in_memory + 0x1000,
+        ..packed(NrvStream::TwoB, Decompressor::Unnamed, b"")
+    }
+}
+
+const BYTES_PAST_THE_ENTRY_CODE: u32 = 0x100_0000;
+
+fn import_pointer_searched_for_through_a_long_packed_section() -> Vec<u8> {
+    let in_the_file =
+        loaded_past_where_the_reference_tries().packed_data_length() + BYTES_PAST_THE_ENTRY_CODE;
+    let mut executable = UpxPacked {
+        packed_bytes_in_the_file: Some(in_the_file),
+        packed_room_in_memory: Some(in_the_file.next_multiple_of(0x1000)),
+        ..loaded_past_where_the_reference_tries()
+    }
+    .bytes();
+    executable.resize(
+        executable.len() + usize::try_from(BYTES_PAST_THE_ENTRY_CODE).unwrap(),
+        0,
+    );
+    executable
+}
+
+fn stopped_before_any_unpacked_image(case: &str, found: &[Value]) {
+    assert!(unpacked_objects(found).is_empty(), "{case}: {found:?}");
+    assert_eq!(
+        found[0]["limits"],
+        json!(["scan-time"]),
+        "{case}: {found:?}"
+    );
+}
+
+#[test]
+fn walking_short_import_names_stops_at_the_scan_time_limit() {
+    let (directory, compiled) = databases("upx-short-import-names", None, None);
+    let contents = lzma_walking_short_import_names();
+    let found = objects(&directory, &compiled.image, &contents, &[]);
+    assert_eq!(
+        the_unpacked_image("within the scan time", &found)["detections"],
+        json!([REPORTED_IN_THE_UNPACKED_IMAGE])
+    );
+    let found = objects(
+        &directory,
+        &compiled.image,
+        &contents,
+        &["--max-scan-time", "3"],
+    );
+    stopped_before_any_unpacked_image("walking past the scan time", &found);
+}
+
+#[test]
+fn moving_a_headerless_image_behind_its_fixed_headers_stops_at_the_scan_time_limit() {
+    let (directory, compiled) = databases("upx-headerless-move", None, None);
+    let contents = lzma_short_under_a_long_declared_length().bytes();
+    let found = objects(&directory, &compiled.image, &contents, &[]);
+    assert_eq!(
+        found[0]["limits"],
+        json!(["damaged-structure"]),
+        "{found:?}"
+    );
+    assert_eq!(unpacked_objects(&found).len(), 1, "{found:?}");
+    let found = objects(
+        &directory,
+        &compiled.image,
+        &contents,
+        &["--max-scan-time", "6"],
+    );
+    stopped_before_any_unpacked_image("moving past the scan time", &found);
+}
+
+#[test]
+fn copying_an_nrv_image_over_the_working_image_for_lzma_stops_at_the_scan_time_limit() {
+    let (directory, compiled) = databases("upx-copy-before-lzma", None, None);
+    let contents = nrv_image_copied_under_an_lzma_stub().bytes();
+    let found = objects(&directory, &compiled.image, &contents, &[]);
+    assert_eq!(
+        found[0]["limits"],
+        json!(["damaged-structure"]),
+        "{found:?}"
+    );
+    let found = objects(
+        &directory,
+        &compiled.image,
+        &contents,
+        &["--max-scan-time", "2"],
+    );
+    stopped_before_any_unpacked_image("copying past the scan time", &found);
+}
+
+#[test]
+fn searching_the_packed_section_for_the_import_pointer_stops_at_the_added_scan_time_limit() {
+    let (directory, compiled) = databases("upx-packed-section-search", None, None);
+    let contents = import_pointer_searched_for_through_a_long_packed_section();
+    let scanned = scanned_natively(&directory, &compiled.image, &contents, &[]);
+    assert_eq!(
+        named(&scanned, "detections", "name"),
+        [REPORTED_IN_THE_UNPACKED_IMAGE.to_owned()],
+        "{scanned}"
+    );
+    let stopped = scanned_natively(
+        &directory,
+        &compiled.image,
+        &contents,
+        &["--limits.added-scan-time=1ms"],
+    );
+    assert!(
+        named(&stopped, "detections", "name").is_empty(),
+        "{stopped}"
+    );
+    assert_eq!(
+        named(&stopped, "findings", "limit"),
+        ["added-scan-time".to_owned()],
+        "{stopped}"
     );
 }
