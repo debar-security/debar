@@ -44,6 +44,7 @@ impl<'m> LineTyping<'m> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TypedBounce {
     pub from: TextPosition,
+    pub until: Option<TextPosition>,
     pub lines: u64,
 }
 
@@ -102,7 +103,7 @@ impl Search<'_, '_, '_> {
                 self.outer.first_text_line_from(scan_from)?
             } else {
                 match self.first_start_from(scan_from)? {
-                    Some(index) => self.outer.line_at(index)?,
+                    Some(found) => self.outer.line_at(found.index)?,
                     None => None,
                 }
             };
@@ -114,7 +115,9 @@ impl Search<'_, '_, '_> {
             let Some(next) = self.outer.next()? else {
                 return Ok(());
             };
-            if next.text.is_some() && self.first_start_from(after)? == Some(after) {
+            if next.text.is_some()
+                && self.first_start_from(after)?.map(|found| found.index) == Some(after)
+            {
                 self.outer.put_back(next);
                 scan_from = after;
                 start_known = true;
@@ -130,18 +133,18 @@ impl Search<'_, '_, '_> {
                         return Ok(());
                     }
                     let Some(blank_line) = blank_line else {
-                        self.save(start.position, self.outer.lines_read());
+                        self.save(start.position, None, self.outer.lines_read());
                         return Ok(());
                     };
                     let body_from = blank_line.saturating_add(1);
-                    let end = match self.first_start_from(body_from)? {
+                    let (until, end) = match self.first_start_from(body_from)? {
                         Some(next_start) => {
                             start_known = true;
-                            next_start
+                            (Some(next_start), next_start.index)
                         }
-                        None => self.starts.lines.lines_read(),
+                        None => (None, self.starts.lines.lines_read()),
                     };
-                    self.save(start.position, end);
+                    self.save(start.position, until, end);
                     scan_from = body_from;
                 }
             }
@@ -178,9 +181,10 @@ impl Search<'_, '_, '_> {
         }
     }
 
-    fn save(&mut self, from: TextPosition, end: u64) {
+    fn save(&mut self, from: TextPosition, until: Option<TextPosition>, end: u64) {
         let bounce = TypedBounce {
             from,
+            until,
             lines: end.saturating_sub(from.index),
         };
         if !self.found.pushed(bounce) {
@@ -188,7 +192,7 @@ impl Search<'_, '_, '_> {
         }
     }
 
-    fn first_start_from(&mut self, index: u64) -> Result<Option<u64>, InputError> {
+    fn first_start_from(&mut self, index: u64) -> Result<Option<TextPosition>, InputError> {
         let object = self.object;
         let typing = self.typing;
         self.starts
@@ -288,7 +292,7 @@ impl<'o> Outer<'o> {
 
 struct Ahead<'o> {
     lines: TextLines<'o>,
-    found: Option<u64>,
+    found: Option<TextPosition>,
     ran_out: bool,
 }
 
@@ -305,9 +309,9 @@ impl<'o> Ahead<'o> {
         &mut self,
         index: u64,
         mut wanted: impl FnMut(&[u8]) -> Result<bool, InputError>,
-    ) -> Result<Option<u64>, InputError> {
+    ) -> Result<Option<TextPosition>, InputError> {
         if let Some(found) = self.found
-            && found >= index
+            && found.index >= index
         {
             return Ok(Some(found));
         }
@@ -322,7 +326,7 @@ impl<'o> Ahead<'o> {
             if let Some(text) = &line.text
                 && wanted(text)?
             {
-                self.found = Some(line.position.index);
+                self.found = Some(line.position);
                 return Ok(self.found);
             }
         }
@@ -341,11 +345,23 @@ mod tests {
     use crate::mail::output::{BOUNCE_HEADER, Output, produce};
     use crate::mail::walk::Walker;
     use debar_image::{Image, ImageBuilder};
+    use debar_platform::input::ObjectBytes;
 
     const TYPED_AS_MAIL: [&[u8]; 4] = [b"To: ", b"Date: ", b"Received: ", b"Subject: "];
 
     fn bounces_in(message: &[u8]) -> Vec<Vec<u8>> {
         let object = Object::held(message.to_vec(), debar_matching::WorkMeter::unlimited());
+        typed_bounce_outputs(&object)
+            .iter()
+            .map(|output| {
+                let mut production = ProducedInMemory::default();
+                produce(&object, output, &mut production, u64::MAX).unwrap();
+                production.bytes
+            })
+            .collect()
+    }
+
+    fn typed_bounce_outputs(object: &Object<'_>) -> Vec<Output> {
         let mut builder = ImageBuilder::new();
         for bytes in TYPED_AS_MAIL {
             builder.add_type_magic(MagicTable::Files, 0, bytes, ObjectKind::Mail);
@@ -353,11 +369,11 @@ mod tests {
         let compiled = builder.finish().unwrap();
         let image = Image::open(&compiled).unwrap();
         let typing = LineTyping::new(image.type_magic().unwrap().unwrap());
-        let Opened::Message(message) = open_message_file(&object).unwrap() else {
+        let Opened::Message(message) = open_message_file(object).unwrap() else {
             panic!("not a message");
         };
         let plan = Walker::new(
-            &object,
+            object,
             Some(typing),
             None,
             64,
@@ -367,16 +383,79 @@ mod tests {
         .unwrap();
         plan.at_once
             .filter(|output| matches!(output, Output::TypedBounce { .. }))
-            .map(|output| {
-                let mut production = ProducedInMemory::default();
-                produce(&object, &output, &mut production, u64::MAX).unwrap();
-                production.bytes
-            })
             .collect()
     }
 
     fn bounce(lines: &[u8]) -> Vec<u8> {
         [BOUNCE_HEADER, lines].concat()
+    }
+
+    struct CountingSource {
+        bytes: Vec<u8>,
+        requested: std::cell::Cell<u64>,
+    }
+
+    impl ObjectBytes for CountingSource {
+        fn length(&self) -> u64 {
+            u64::try_from(self.bytes.len()).unwrap()
+        }
+
+        fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+            self.requested.set(
+                self.requested
+                    .get()
+                    .saturating_add(u64::try_from(into.len()).unwrap()),
+            );
+            let start = usize::try_from(offset).unwrap();
+            let read = self
+                .bytes
+                .get(start..start.saturating_add(into.len()))
+                .unwrap();
+            into.copy_from_slice(read);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn producing_a_bounce_reads_no_further_than_its_own_last_line() {
+        const BOUNCES: usize = 2000;
+        let block: &[u8] = b"To: someone\nContent-Type: application/x\n\nbody\n";
+        let mut message = b"From: a@b.c\nSubject: g\n\n".to_vec();
+        for _ in 0..BOUNCES {
+            message.extend_from_slice(block);
+        }
+        let source = std::rc::Rc::new(CountingSource {
+            bytes: message,
+            requested: std::cell::Cell::new(0),
+        });
+        let object = Object::kept(
+            std::rc::Rc::<CountingSource>::clone(&source),
+            debar_matching::WorkMeter::unlimited(),
+        );
+        let outputs = typed_bounce_outputs(&object);
+        assert_eq!(outputs.len(), BOUNCES);
+
+        let mut most_read_for_one = 0u64;
+        let mut read_for_all = 0u64;
+        for output in &outputs {
+            let before = source.requested.get();
+            let mut production = ProducedInMemory::default();
+            produce(&object, output, &mut production, u64::MAX).unwrap();
+            let read = source.requested.get().saturating_sub(before);
+            assert_eq!(production.bytes, bounce(block));
+            most_read_for_one = most_read_for_one.max(read);
+            read_for_all = read_for_all.saturating_add(read);
+        }
+
+        let own_bytes = u64::try_from(block.len()).unwrap();
+        assert!(
+            most_read_for_one <= own_bytes,
+            "{most_read_for_one} bytes read to produce a bounce of {own_bytes} bytes"
+        );
+        assert!(
+            read_for_all <= own_bytes.saturating_mul(u64::try_from(BOUNCES).unwrap()),
+            "{read_for_all} bytes read to produce {BOUNCES} bounces of {own_bytes} bytes"
+        );
     }
 
     #[test]

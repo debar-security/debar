@@ -22,6 +22,7 @@ const FILE_TYPES: &str = "\
 0:0:52656365697665643a20:Raw mail:CL_TYPE_ANY:CL_TYPE_MAIL
 1:0,1024:0a(46|66)726f6d3a20{-2048}0a(43|63)6f6e74656e742d(54|74)7970653a20:Mail file:CL_TYPE_ANY:CL_TYPE_MAIL
 ";
+const BOUNCE_HEADER_LINE_LENGTH: u64 = 28;
 const SIGNATURES: &str = "\
 Test.InPart:0:*:50415254424f4459
 Test.ForMail:4:*:4d41494c424f4459
@@ -296,7 +297,6 @@ fn a_uuencoded_block_in_a_message_body_is_scanned_as_its_decoded_bytes() {
 fn a_bounced_message_in_a_messages_text_is_scanned_as_an_object_of_its_own() {
     const REQUIREMENT: &str =
         "A Bounced Message In A Message's Text Is Scanned As An Object Of Its Own";
-    const HEADER_LINE_LENGTH: u64 = 28;
     let (directory, compiled) = databases("mail-typed-bounce");
     let bounced_lines: &[u8] = b"Received: from x by y\n\
 Content-Type: application/octet-stream\n\n\
@@ -317,7 +317,7 @@ bounced MAILBODY PARTBODY\n";
     let bounce = bounces[0];
     assert_eq!(
         bounce["size"],
-        HEADER_LINE_LENGTH + u64::try_from(bounced_lines.len()).unwrap(),
+        size_of_bounce_of(bounced_lines),
         "{REQUIREMENT}"
     );
     assert_eq!(
@@ -353,8 +353,7 @@ bounced MAILBODY PARTBODY\n";
         .map(|object| object["size"].as_u64().unwrap())
         .collect();
     sizes.sort_unstable();
-    let mut expected =
-        [first, second].map(|lines| HEADER_LINE_LENGTH + u64::try_from(lines.len()).unwrap());
+    let mut expected = [first, second].map(size_of_bounce_of);
     expected.sort_unstable();
     assert_eq!(sizes, expected, "{REQUIREMENT}");
 
@@ -369,6 +368,71 @@ Content-Type: text/plain\n\nbounced MAILBODY\n",
             .iter()
             .all(|object| object["type"] != "CL_TYPE_MAIL"),
         "{REQUIREMENT}"
+    );
+
+    the_first_non_empty_line_below_a_header_starts_the_next_bounce(
+        &directory,
+        &compiled.image,
+        REQUIREMENT,
+    );
+    a_quoted_printable_line_that_decodes_to_different_bytes_ends_in_two_line_feeds(
+        &directory,
+        &compiled.image,
+        REQUIREMENT,
+    );
+}
+
+fn bounce_sizes(found: &[Value]) -> Vec<u64> {
+    let mut sizes: Vec<u64> = children_of(found, &found[0])
+        .into_iter()
+        .filter(|object| object["type"] == "CL_TYPE_MAIL")
+        .map(|object| object["size"].as_u64().unwrap())
+        .collect();
+    sizes.sort_unstable();
+    sizes
+}
+
+fn size_of_bounce_of(lines: &[u8]) -> u64 {
+    BOUNCE_HEADER_LINE_LENGTH + u64::try_from(lines.len()).unwrap()
+}
+
+fn the_first_non_empty_line_below_a_header_starts_the_next_bounce(
+    directory: &Path,
+    image: &Path,
+    requirement: &str,
+) {
+    let found = objects(
+        directory,
+        image,
+        b"From: a@b.c\nSubject: g03\n\nintro\nReceived: someone\nContent-Type: application/x-a\n\n\
+body one\nmore body\nSubject: second\nContent-Type: application/x-b\n\nbody two\n",
+    );
+    let mut expected = [
+        &b"Received: someone\nContent-Type: application/x-a\n\nbody one\nmore body\n"[..],
+        &b"body one\nmore body\nSubject: second\nContent-Type: application/x-b\n\nbody two\n"[..],
+    ]
+    .map(size_of_bounce_of);
+    expected.sort_unstable();
+    assert_eq!(bounce_sizes(&found), expected, "{requirement}");
+}
+
+fn a_quoted_printable_line_that_decodes_to_different_bytes_ends_in_two_line_feeds(
+    directory: &Path,
+    image: &Path,
+    requirement: &str,
+) {
+    let found = objects(
+        directory,
+        image,
+        b"From: a@b.c\nContent-Type: text/plain\nContent-Transfer-Encoding: quoted-printable\n\n\
+Hello\nSubject: q=40p\nContent-Type: application/x\n\nbody =3D g07\n",
+    );
+    assert_eq!(
+        bounce_sizes(&found),
+        [size_of_bounce_of(
+            b"Subject: q@p\n\nContent-Type: application/x\n\nbody = g07\n\n"
+        )],
+        "{requirement}"
     );
 }
 

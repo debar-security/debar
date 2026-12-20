@@ -412,6 +412,7 @@ impl<'r, 'o> Walker<'r, 'o> {
             self.planned_at_once(Output::TypedBounce {
                 text: held.clone(),
                 from: bounce.from,
+                until: bounce.until,
                 lines: bounce.lines,
             });
             self.files = self.files.saturating_add(1);
