@@ -103,7 +103,8 @@ impl<'o> DocumentBytes<'o> {
             self.document.read_again_at(start, &mut bytes)
         };
         if let Err(failure) = read {
-            *self.failure.borrow_mut() = Some(failure);
+            drop(pages);
+            self.refuse(failure);
             return None;
         }
         if let Some(watch) = &self.encrypt_key_watch {
@@ -144,12 +145,14 @@ impl Searchable for DocumentBytes<'_> {
     }
 
     fn find(&self, needle: &[u8], from: u64, end: u64) -> Option<u64> {
+        let end = end.min(self.document.length());
         let found = self.find_in_pages(needle, from, end);
         self.count_reads_and_searches(DocumentWalk::searched(from, found.unwrap_or(end)));
         found
     }
 
     fn find_byte(&self, byte: u8, from: u64, end: u64) -> Option<u64> {
+        let end = end.min(self.document.length());
         let found = self.find_byte_in_pages(byte, from, end);
         self.count_reads_and_searches(DocumentWalk::searched(from, found.unwrap_or(end)));
         found
@@ -185,7 +188,6 @@ impl Searchable for DocumentBytes<'_> {
 impl DocumentBytes<'_> {
     fn find_in_pages(&self, needle: &[u8], from: u64, end: u64) -> Option<u64> {
         let needle_length = Searchable::length(needle);
-        let end = end.min(self.document.length());
         let mut at = from;
         let kept = self.kept_finder(needle);
         let finders = self.finders.borrow();
@@ -230,7 +232,6 @@ impl DocumentBytes<'_> {
     }
 
     fn find_byte_in_pages(&self, byte: u8, from: u64, end: u64) -> Option<u64> {
-        let end = end.min(self.document.length());
         let mut at = from;
         while at < end {
             let searched = self.search_page(at, end, |bytes| memchr(byte, bytes))?;
@@ -407,9 +408,50 @@ impl DocumentWalk {
 
 #[cfg(test)]
 mod tests {
-    use debar_matching::ByteWork;
+    use debar_matching::{ByteWork, WorkMeter};
 
-    use super::DocumentWalk;
+    use super::{DocumentBytes, DocumentWalk, PAGE_BYTES};
+    use crate::object::Object;
+    use crate::pdf::searchable::Searchable;
+
+    const UNITS_FOR_ONE_PAGE_READ_AND_NOT_TWO: u64 = 20;
+    const FAR_PAST_THE_END: u64 = 1 << 40;
+
+    fn three_pages() -> Vec<u8> {
+        vec![b'a'; usize::try_from(PAGE_BYTES * 3).unwrap()]
+    }
+
+    #[test]
+    fn a_refused_read_leaves_no_page_to_serve_bytes_from() {
+        let document = DocumentBytes::new(Object::held(
+            three_pages(),
+            WorkMeter::allowing(UNITS_FOR_ONE_PAGE_READ_AND_NOT_TWO),
+        ));
+        assert_eq!(document.byte(0), Some(b'a'));
+        assert_eq!(document.byte(PAGE_BYTES), None);
+        assert!(document.refused());
+        assert_eq!(document.byte(0), None);
+        assert_eq!(document.find_byte(b'a', 0, PAGE_BYTES), None);
+        assert_eq!(document.find(b"aa", 0, PAGE_BYTES), None);
+        assert!(document.take_failure().is_err());
+    }
+
+    #[test]
+    fn a_search_past_the_end_is_charged_only_for_the_bytes_that_exist() {
+        let work = WorkMeter::unlimited();
+        let length = PAGE_BYTES * 3;
+        {
+            let document = DocumentBytes::new(Object::held(three_pages(), work.clone()));
+            assert_eq!(document.find(b"zz", 0, FAR_PAST_THE_END), None);
+            assert_eq!(document.find_byte(b'z', 0, FAR_PAST_THE_END), None);
+        }
+        let a_unit_for_each_byte_of_the_document = length;
+        assert!(
+            work.spent() <= a_unit_for_each_byte_of_the_document,
+            "{} units spent searching {length} bytes",
+            work.spent()
+        );
+    }
 
     #[test]
     fn bytes_searched_are_charged_in_pieces_the_meter_takes_at_once() {
