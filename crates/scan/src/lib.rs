@@ -12,6 +12,7 @@ mod matched_content;
 mod not_scanned;
 mod object_bytes;
 mod own_bytes;
+mod peak_memory;
 mod process_spill;
 mod program_runs;
 mod report;
@@ -30,6 +31,7 @@ pub use format_modules::FormatModules;
 pub use matched_content::{MatchedContent, ScanEnding, matched_content};
 pub use not_scanned::{ContentNotScanned, NotScannedCause, SwitchedOff, WhatWasNotScanned};
 pub use object_bytes::ObjectBytes;
+pub use peak_memory::{BOOKKEEPING_BYTES_PER_OPEN_PAGE, PeakMemory, SCAN_FIXED_STATE_BYTES};
 pub use process_spill::{DEFAULT_SPILL_DIRECTORY, ProcessSpill};
 pub use report::{
     Completion, LayerId, LimitEvent, MadeOrder, ObjectFact, OmittedContent, Reported, ScanFailure,

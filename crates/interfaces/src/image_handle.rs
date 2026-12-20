@@ -11,6 +11,8 @@ use debar_platform::mapped_file::{
 use debar_platform::stopwatch::Stopwatch;
 use debar_platform::threads::start_thread;
 
+use debar_matching::{MatchingStateUnreadable, largest_matching_state_bytes};
+
 use crate::comparison_report::ReadyImageError;
 use crate::effective_settings::{EffectiveSettings, IMAGE_DECLARED_LENGTH, SettingsError};
 use crate::held_image::HeldImage;
@@ -27,6 +29,7 @@ struct Shared {
     overlay: Overlay,
     image_folder: SharedFolder,
     longest_between_checks: Option<Duration>,
+    largest_matching_state: Option<u64>,
     held: Mutex<Held>,
     one_check_at_a_time: Mutex<()>,
 }
@@ -80,6 +83,15 @@ enum ImageFailure {
         not_copied: ReadyImageError,
     },
     CheckedTooSeldom(Box<SettingsError>),
+    MatchingStateUnreadable(MatchingStateUnreadable),
+    MatchingStatePastItsSetting {
+        needed: u64,
+        largest: u64,
+    },
+    MatchingStateSettingBelowTheImages {
+        scanners: Option<u64>,
+        images: Option<u64>,
+    },
 }
 
 impl ImageError {
@@ -124,6 +136,20 @@ impl fmt::Display for ImageError {
             ImageFailure::CheckedTooSeldom(error) => {
                 write!(formatter, "cannot open the image {path}: {error}")
             }
+            ImageFailure::MatchingStateUnreadable(error) => write!(
+                formatter,
+                "cannot read the matching state the image {path} needs: {error}"
+            ),
+            ImageFailure::MatchingStatePastItsSetting { needed, largest } => write!(
+                formatter,
+                "the image {path} needs {needed} bytes of matching state per scan, more than memory.matching-state, {largest} bytes, lets one scan hold; raise memory.matching-state to at least {needed} bytes to use it"
+            ),
+            ImageFailure::MatchingStateSettingBelowTheImages { scanners, images } => write!(
+                formatter,
+                "the image {path} was opened letting an image need {} of matching state per scan, more than this scanner's memory.matching-state, {}, lets one scan hold; give both the same memory.matching-state",
+                written_bytes(*images),
+                written_bytes(*scanners)
+            ),
         }
     }
 }
@@ -136,6 +162,9 @@ impl std::error::Error for ImageError {
             ImageFailure::Unusable(error) => Some(error),
             ImageFailure::LeftInASharedFolder { not_copied, .. } => Some(not_copied),
             ImageFailure::CheckedTooSeldom(error) => Some(error.as_ref()),
+            ImageFailure::MatchingStateUnreadable(error) => Some(error),
+            ImageFailure::MatchingStatePastItsSetting { .. }
+            | ImageFailure::MatchingStateSettingBelowTheImages { .. } => None,
         }
     }
 }
@@ -157,7 +186,8 @@ impl Image {
             path: path.to_path_buf(),
             failure: ImageFailure::Unmappable(error),
         })?;
-        let first = held_image_in(&place, &command.mapping_rules())?;
+        let largest_matching_state = settings.scan_settings().limits.largest_matching_state;
+        let first = held_image_in(&place, &command.mapping_rules(), largest_matching_state)?;
         Ok(Self {
             shared: Arc::new(Shared {
                 place,
@@ -166,6 +196,7 @@ impl Image {
                 overlay: command.image_overlay,
                 image_folder: command.shared_image_folder,
                 longest_between_checks,
+                largest_matching_state,
                 held: Mutex::new(Held {
                     image: ImageState {
                         current: Arc::new(first),
@@ -202,6 +233,25 @@ impl Image {
 
     pub(crate) fn current(&self) -> Arc<HeldImage> {
         Arc::clone(&self.shared.held().image.current)
+    }
+
+    pub(crate) fn refuse_a_scanner_letting_one_scan_hold_less_matching_state(
+        &self,
+        scanners: Option<u64>,
+    ) -> Result<(), ImageError> {
+        let images = self.shared.largest_matching_state;
+        let holds_every_image = match (scanners, images) {
+            (None, _) => true,
+            (Some(_), None) => false,
+            (Some(scanners), Some(images)) => scanners >= images,
+        };
+        if holds_every_image {
+            return Ok(());
+        }
+        Err(ImageError {
+            path: self.path().to_path_buf(),
+            failure: ImageFailure::MatchingStateSettingBelowTheImages { scanners, images },
+        })
     }
 
     pub(crate) fn in_a_declared_shared_folder(&self) -> bool {
@@ -313,7 +363,7 @@ impl Shared {
             overlay: self.overlay,
             shared_folder: self.image_folder,
         };
-        match held_image_in(&self.place, &rules) {
+        match held_image_in(&self.place, &rules, self.largest_matching_state) {
             Ok(newer) => Checked::Opened(newer),
             Err(refused) => after_a_refusal(&current, refused, |current| {
                 current.private_copy(self.place.path(), &rules)
@@ -383,7 +433,11 @@ fn after_a_refusal(
     }
 }
 
-fn held_image_in(place: &MappingPlace, rules: &MappingRules<'_>) -> Result<HeldImage, ImageError> {
+fn held_image_in(
+    place: &MappingPlace,
+    rules: &MappingRules<'_>,
+    largest_matching_state: Option<u64>,
+) -> Result<HeldImage, ImageError> {
     let path = place.path();
     let failed = |failure| ImageError {
         path: path.to_path_buf(),
@@ -391,7 +445,24 @@ fn held_image_in(place: &MappingPlace, rules: &MappingRules<'_>) -> Result<HeldI
     };
     let mapped = MappedFile::open_in(place, rules)
         .map_err(|error| failed(ImageFailure::Unmappable(error)))?;
-    HeldImage::opened_from(mapped, path).map_err(|error| failed(ImageFailure::Unusable(error)))
+    let held = HeldImage::opened_from(mapped, path)
+        .map_err(|error| failed(ImageFailure::Unusable(error)))?;
+    let needed = held
+        .with_image(largest_matching_state_bytes)
+        .map_err(|error| failed(ImageFailure::MatchingStateUnreadable(error)))?;
+    match largest_matching_state {
+        Some(largest) if needed > largest => {
+            Err(failed(ImageFailure::MatchingStatePastItsSetting {
+                needed,
+                largest,
+            }))
+        }
+        Some(_) | None => Ok(held),
+    }
+}
+
+fn written_bytes(bytes: Option<u64>) -> String {
+    bytes.map_or_else(|| "unbounded".to_owned(), |bytes| format!("{bytes} bytes"))
 }
 
 #[cfg(test)]

@@ -12,6 +12,7 @@ mod first_part_starts;
 mod hash_lookup;
 mod logical_state;
 mod matching_bounds;
+mod matching_state_bound;
 mod paged_expression_search;
 mod part_ends;
 mod pattern_scan;
@@ -49,6 +50,10 @@ pub use logical_state::{
     SubsignatureFacts, UnwantedCategories,
 };
 pub use matching_bounds::{DEFAULT_HELD_TYPE_FINDS, DEFAULT_WAITING_CANDIDATES, MatchingBounds};
+pub use matching_state_bound::{
+    DEFAULT_MATCHING_STATE_BYTES, MatchingStateUnreadable, largest_matching_state_bytes,
+    one_pass_hits_bytes,
+};
 pub use pattern_scan::{
     GroupSelection, MatchedGroups, PatternDetection, PatternOutcomes, PatternRequest, PatternScan,
     PatternScanError, PatternSettings, Recording, ScanEnd, ScanProgress, SecondPassRoute,

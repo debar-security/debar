@@ -9,6 +9,9 @@ const HEADER_BYTES: usize = 36;
 const RESERVE_SIZES_BYTES: usize = 4;
 const FOLDER_BYTES: usize = 8;
 const FILE_BYTES: usize = 16;
+const RECORDS_A_COUNT_FIELD_HOLDS: usize = 1 << 16;
+pub const CATALOGUE_HELD_BYTES: usize = RECORDS_A_COUNT_FIELD_HOLDS
+    * (size_of::<Folder>() + size_of::<CabinetFile>() + size_of::<u64>());
 const CABINET_LENGTH_AT: usize = 8;
 const FOLDER_COUNT_AT: usize = 26;
 const FILE_COUNT_AT: usize = 28;

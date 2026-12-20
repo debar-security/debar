@@ -1,7 +1,7 @@
 use debar_platform::input::{InputError, ObjectBytes};
 use flate2::Crc;
 
-use crate::decoder_history::DecoderMemory;
+use crate::decoder_history::{DecoderMemory, HistoryCharged};
 use crate::object::Object;
 use crate::pulled::{Pull, Reading};
 use crate::seven_zip::archive_header::{
@@ -21,6 +21,8 @@ const START_HEADER_CHECK_AT: usize = 8;
 const START_HEADER_CHECKED_FROM: usize = 12;
 const RECOVERY_SEARCH_BYTES: u64 = 500;
 const HELD_PER_HEADER_BYTE: u64 = 16;
+const HEAP_HELD_PER_HEADER_BYTE_ACCOUNTED: u64 = 4;
+const DECODED_HEADER_GROWTH: u64 = 2;
 const HEADER_MARKS: [[u8; 2]; 2] = [[0x17, 0x06], [0x01, 0x04]];
 
 pub enum Opened {
@@ -37,6 +39,7 @@ pub struct Archive {
     pub header: ArchiveHeader,
     pub data_start: u64,
     pub header_ended_short: bool,
+    _header_charged: HistoryCharged,
 }
 
 struct NextHeader {
@@ -46,7 +49,6 @@ struct NextHeader {
 }
 
 pub fn opened(archive: &Object<'_>, decoder_memory: &DecoderMemory) -> Result<Opened, InputError> {
-    let largest_history = decoder_memory.room_left();
     let Some(next) = next_header(archive)? else {
         return Ok(Opened::NoNextHeader);
     };
@@ -62,9 +64,9 @@ pub fn opened(archive: &Object<'_>, decoder_memory: &DecoderMemory) -> Result<Op
     if next.length > LARGEST_ALLOCATION {
         return Ok(Opened::HeaderBeyondTheLargestAllocation { at: header_at });
     }
-    if next.length > largest_history {
+    let Ok(_read_header_charged) = decoder_memory.charged(next.length) else {
         return Ok(Opened::HeaderBeyondTheDecoderLimit);
-    }
+    };
     let mut header = vec![0u8; usize::try_from(next.length).unwrap_or(0)];
     archive.read_at(header_at, &mut header)?;
     if crc32(&header) != next.check {
@@ -72,21 +74,27 @@ pub fn opened(archive: &Object<'_>, decoder_memory: &DecoderMemory) -> Result<Op
     }
     let damaged = Opened::Damaged { at: header_at };
     archive.charge_decoded(header.len())?;
-    let mut reader = HeaderReader::new(&header, allowance(&header, largest_history));
+    let mut reader = HeaderReader::new(&header, allowance(&header, decoder_memory));
     let decoded;
+    let _decoded_header_charged;
     let mut header_ended_short = false;
     match first_property(&mut reader) {
         Ok(FirstProperty::Header) => {}
         Ok(FirstProperty::EncodedHeader) => {
             match encoded_header(archive, &mut reader, decoder_memory)? {
-                Decoded::Header { bytes, ended_short } => {
+                Decoded::Header {
+                    bytes,
+                    ended_short,
+                    charged,
+                } => {
                     decoded = bytes;
+                    _decoded_header_charged = charged;
                     header_ended_short = ended_short;
                 }
                 Decoded::Refused(refused) => return Ok(refused),
             }
             archive.charge_decoded(decoded.len())?;
-            reader = HeaderReader::new(&decoded, allowance(&decoded, largest_history));
+            reader = HeaderReader::new(&decoded, allowance(&decoded, decoder_memory));
             if !matches!(first_property(&mut reader), Ok(FirstProperty::Header)) {
                 return Ok(damaged);
             }
@@ -99,6 +107,13 @@ pub fn opened(archive: &Object<'_>, decoder_memory: &DecoderMemory) -> Result<Op
         Err(Unread::Damaged) => return Ok(damaged),
         Err(Unread::BeyondTheAllowance) => return Ok(Opened::HeaderBeyondTheDecoderLimit),
     };
+    let Ok(header_charged) = decoder_memory.charged(
+        reader
+            .held()
+            .saturating_mul(HEAP_HELD_PER_HEADER_BYTE_ACCOUNTED),
+    ) else {
+        return Ok(Opened::HeaderBeyondTheDecoderLimit);
+    };
     archive.charge_decoded(usize::try_from(header.files.count).unwrap_or(usize::MAX))?;
     if Walk::validated(&header).is_err() {
         return Ok(damaged);
@@ -108,6 +123,7 @@ pub fn opened(archive: &Object<'_>, decoder_memory: &DecoderMemory) -> Result<Op
         header,
         data_start,
         header_ended_short,
+        _header_charged: header_charged,
     })))
 }
 
@@ -196,7 +212,11 @@ fn recovered_from_the_end(archive: &Object<'_>) -> Result<Option<NextHeader>, In
 }
 
 enum Decoded {
-    Header { bytes: Vec<u8>, ended_short: bool },
+    Header {
+        bytes: Vec<u8>,
+        ended_short: bool,
+        charged: HistoryCharged,
+    },
     Refused(Opened),
 }
 
@@ -230,6 +250,9 @@ fn encoded_header(
     if length > largest_history || decoding.model_memory() > largest_history {
         return Ok(Decoded::Refused(Opened::HeaderBeyondTheDecoderLimit));
     }
+    let Ok(charged) = decoder_memory.charged(length.saturating_mul(DECODED_HEADER_GROWTH)) else {
+        return Ok(Decoded::Refused(Opened::HeaderBeyondTheDecoderLimit));
+    };
     let first_offset = streams.data_offset.wrapping_add(START_HEADER_BYTES);
     let Some(source) = packs_from(first_offset, pack_sizes, folder.pack_streams.len())
         .and_then(|packs| FolderSource::of(&decoding, folder, &packs, CoderHistory::HeldInMemory))
@@ -257,14 +280,15 @@ fn encoded_header(
     Ok(Decoded::Header {
         bytes: decoded,
         ended_short: bytes.ended_short(),
+        charged,
     })
 }
 
-fn allowance(header: &[u8], largest_history: u64) -> u64 {
+fn allowance(header: &[u8], decoder_memory: &DecoderMemory) -> u64 {
     u64::try_from(header.len())
         .unwrap_or(u64::MAX)
         .saturating_mul(HELD_PER_HEADER_BYTE)
-        .min(largest_history)
+        .min(decoder_memory.room_left() / HEAP_HELD_PER_HEADER_BYTE_ACCOUNTED)
 }
 
 pub fn crc32(bytes: &[u8]) -> u32 {

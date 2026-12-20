@@ -44,3 +44,6 @@ impl FormatModule for PdfDocuments {
         Ok(Box::new(DocumentParts::Unopened(object)))
     }
 }
+
+pub(crate) const WALK_STATE_HELD_BYTES: usize =
+    objects::OBJECT_TABLE_HELD_BYTES + filters::FILTER_CHAIN_HELD_BYTES;

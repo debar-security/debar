@@ -21,9 +21,10 @@ use crate::logical_expression::{
     ExpressionNotCompiled, count_ceilings, gate_of, holds_with_no_matches, postfix_steps,
 };
 use crate::logical_group::{
-    self, LogicalGroupNotBuilt, LogicalSignatureId, MatchingPass, PendingLogicalSignature,
-    PendingSubsignature,
+    self, LogicalGroup, LogicalGroupNotBuilt, LogicalSignatureId, MatchingPass,
+    PendingLogicalSignature, PendingSubsignature,
 };
+use crate::matching_counts::MatchingCounts;
 use crate::model::SignatureProgramId;
 use crate::model::{
     Category, ContainerSignature, DatabaseRecord, Digest, Expression, HashSignature, HashedSize,
@@ -37,7 +38,7 @@ use crate::object_kinds::{
     self, FoundBy, KindDescription, KindsNotBuilt, TextNormalisation, TypingRules,
 };
 use crate::pattern_group::{
-    self, GroupNotBuilt, PatternSignatureId, PendingPatternSignature, RecordedOutcome,
+    self, GroupNotBuilt, PatternGroup, PatternSignatureId, PendingPatternSignature, RecordedOutcome,
 };
 use crate::pattern_program::{
     Anchor, LONG_ANCHOR_LENGTH, PatternNotCompiled, Segment, segments_of,
@@ -93,6 +94,7 @@ pub enum BuildError {
     TypeMagicTooLarge,
     UnwantedCategories,
     SelectionFilters,
+    GroupUnreadAfterBuilding(SignatureGroup),
     Names,
     TooManySections,
     RecognitionPriorityShared {
@@ -179,6 +181,11 @@ impl fmt::Display for BuildError {
             Self::SelectionFilters => {
                 write!(formatter, "cannot build the filters of the selected groups")
             }
+            Self::GroupUnreadAfterBuilding(group) => write!(
+                formatter,
+                "signature group {} cannot be read back after it was built",
+                group.0
+            ),
             Self::Names => write!(formatter, "cannot build the names section"),
             Self::TooManySections => write!(formatter, "more sections than an image can number"),
             Self::TypeFoundOutsideRecognition { group } => write!(
@@ -780,8 +787,13 @@ impl ImageBuilder {
                 kind: SectionKind::ObjectKinds,
                 qualifier: 0,
                 item_count: u64::try_from(kinds.len()).map_err(|_| BuildError::TooManySections)?,
-                bytes: object_kinds::build(&kinds, typing, text_normalisation)
-                    .map_err(BuildError::ObjectKinds)?,
+                bytes: object_kinds::build(
+                    &kinds,
+                    typing,
+                    text_normalisation,
+                    &matching_counts_of_groups(&pattern_sections, &logical_sections)?,
+                )
+                .map_err(BuildError::ObjectKinds)?,
             });
         }
         if !magic.is_empty() {
@@ -1095,6 +1107,46 @@ fn hash_sections(
     size_sections.extend(filter_sections);
     size_sections.extend(entry_sections);
     Ok(size_sections)
+}
+
+fn sections_of_kind(sections: &[Section], kind: SectionKind) -> BTreeMap<SignatureGroup, &[u8]> {
+    sections
+        .iter()
+        .filter(|section| section.kind == kind)
+        .map(|section| (SignatureGroup(section.qualifier), section.bytes.as_slice()))
+        .collect()
+}
+
+fn matching_counts_of_groups(
+    pattern_sections: &[Section],
+    logical_sections: &[Section],
+) -> Result<BTreeMap<SignatureGroup, MatchingCounts>, BuildError> {
+    let patterns = sections_of_kind(pattern_sections, SectionKind::PatternGroup);
+    let logicals = sections_of_kind(logical_sections, SectionKind::LogicalGroup);
+    patterns
+        .keys()
+        .chain(logicals.keys())
+        .map(|group| {
+            let pattern = patterns
+                .get(group)
+                .map(|bytes| {
+                    PatternGroup::read(bytes)
+                        .map_err(|_| BuildError::GroupUnreadAfterBuilding(*group))
+                })
+                .transpose()?;
+            let logical = logicals
+                .get(group)
+                .map(|bytes| {
+                    LogicalGroup::read(bytes)
+                        .map_err(|_| BuildError::GroupUnreadAfterBuilding(*group))
+                })
+                .transpose()?;
+            Ok((
+                *group,
+                MatchingCounts::of_a_group(pattern.as_ref(), logical.as_ref()),
+            ))
+        })
+        .collect()
 }
 
 fn pattern_sections(

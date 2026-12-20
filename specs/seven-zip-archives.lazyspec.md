@@ -107,3 +107,15 @@ What a scan finds inside a 7z archive, and how each entry is tested, as a user o
 - A BCJ2 folder whose conversion fails within its first 64 KiB, with a stream too large to decode within `limits.scan-time`, leaves the detection of a file before the failure reported, and `scan-time` is named among the limits reached.
 - A BCJ2 folder whose streams together declare more than 64 KiB hands on its first 64 KiB as if each of its streams decodes whole, and finds a stream that fails to decode only after it; a folder whose streams together declare at most 64 KiB, and whose conversion fails within its first 64 KiB, decodes its streams whole before any of its bytes are handed on.
 - What a folder decoded is kept and its files are read from it, so a later file of a folder compressed with LZMA or LZMA2, alone or after an x86 or ARM branch filter, whose matches refer back more than `memory.decoder` into an earlier file is decoded and scanned whole, with no limit reached, at any value of `memory.produced-bytes`.
+
+## A 7z Folder Whose LZMA Tables Do Not Fit memory.decoder Is Not Scanned, Naming decoder
+
+- An LZMA-compressed 7z folder holds its LZMA probability tables within `memory.decoder`, beside every other decoder's history, for as long as its files are scanned.
+- A folder whose tables do not fit what is left of `memory.decoder` is not decoded: its files are not scanned, `decoder` is named among the limits reached, and the scan ends on that limit, never as complete.
+- With `memory.decoder` holding the tables, the same folder's files are scanned.
+
+## A 7z Archive Holds Its Parsed Header Within memory.decoder While Its Files Are Scanned
+
+- A 7z archive holds within `memory.decoder` the header it reads and decodes, and four times what its parsed header is accounted to hold, for as long as its files are scanned.
+- An archive whose header fits what is left of `memory.decoder` but whose parsed header does not fit beside it has none of its files scanned, `decoder` is named among the limits reached, and the scan ends on that limit, never as complete.
+- With `memory.decoder` holding both, the same archive's files are scanned.

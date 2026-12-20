@@ -192,7 +192,7 @@ impl ObjectKind {
 
     #[must_use]
     pub fn code(self) -> u16 {
-        let position = Self::ALL.iter().position(|kind| *kind == self).unwrap_or(0);
+        let position = Self::ALL.binary_search(&self).unwrap_or(0);
         u16::try_from(position).map_or(u16::MAX, |position| position.saturating_add(1))
     }
 
