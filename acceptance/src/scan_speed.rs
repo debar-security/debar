@@ -1,6 +1,5 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
 
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
@@ -10,8 +9,8 @@ use crate::seven_zip_archive::{Archive, Entry, Folder, Method, seven_zip_archive
 use crate::windows_executable::{WindowsExecutable, WindowsSection};
 use crate::xz_files::{Check, compressed_xz_file};
 use crate::{
-    Failure, Outcome, instructions_to_measure_scan, lowercase_hex, release_binaries,
-    target_directory, workspace_root,
+    Failure, Outcome, exclusively_across_processes, instructions_to_measure_scan, lowercase_hex,
+    release_binaries, target_directory, workspace_root,
 };
 
 pub const BYTES_PER_MEBIBYTE: f64 = 1_048_576.0;
@@ -189,8 +188,10 @@ pub struct KindMeasured {
 }
 
 pub fn measured_scan_speed(image: &Path) -> Outcome<Vec<KindMeasured>> {
-    static MEASURING: Mutex<()> = Mutex::new(());
-    let _one_at_a_time = MEASURING.lock().unwrap_or_else(PoisonError::into_inner);
+    exclusively_across_processes("scan-speed", || measure_scan_speed(image))
+}
+
+fn measure_scan_speed(image: &Path) -> Outcome<Vec<KindMeasured>> {
     let directory = target_directory().join("acceptance").join("scan-speed");
     let record = directory.join(format!(
         "measured-{}.json",
