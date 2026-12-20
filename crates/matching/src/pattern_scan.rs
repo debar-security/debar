@@ -389,6 +389,35 @@ pub fn scan_object_within(
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum LayoutRead {
+    Read(Option<ExecutableLayout>),
+    OutOfWork,
+}
+
+impl LayoutRead {
+    fn of(
+        need: LayoutNeed,
+        read: impl FnOnce() -> Result<Option<ExecutableLayout>, InputError>,
+    ) -> Result<Self, InputError> {
+        match need {
+            LayoutNeed::Executable => match read() {
+                Ok(layout) => Ok(Self::Read(layout)),
+                Err(InputError::WorkSpent) => Ok(Self::OutOfWork),
+                Err(error) => Err(error),
+            },
+            LayoutNeed::NotExecutable | LayoutNeed::NeverResolved => Ok(Self::Read(None)),
+        }
+    }
+
+    fn known(&self) -> Option<&ExecutableLayout> {
+        match self {
+            Self::Read(layout) => layout.as_ref(),
+            Self::OutOfWork => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum FoundAs {
     OnItsOwn,
@@ -1286,7 +1315,7 @@ pub struct PatternScan<'i, 'm, 'r> {
     pass: MatchingPass,
     report_windows: Option<ReportWindows>,
     lookback: u32,
-    executable_layout: Option<ExecutableLayout>,
+    executable_layout: LayoutRead,
     layout_need: LayoutNeed,
     version_information_work: Option<Box<WorkMeter>>,
     work: WorkMeter,
@@ -1447,10 +1476,8 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             .map(|group| group.view.lookback())
             .max()
             .unwrap_or(0);
-        let executable_layout = match selected.layout {
-            LayoutNeed::Executable => executable_layout(version_information)?,
-            LayoutNeed::NotExecutable | LayoutNeed::NeverResolved => None,
-        };
+        let executable_layout =
+            LayoutRead::of(selected.layout, || executable_layout(version_information))?;
         Ok(Self {
             admits_beyond_the_reference: None,
             image,
@@ -1681,7 +1708,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             settings: self.settings,
             context: self.context,
             layout: match self.layout_need {
-                LayoutNeed::Executable => match &self.executable_layout {
+                LayoutNeed::Executable => match self.executable_layout.known() {
                     Some(layout) => LayoutState::Known(layout),
                     None => LayoutState::Missing,
                 },
@@ -1708,7 +1735,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
 
     fn layout_state(&self) -> LayoutState<'_> {
         match self.layout_need {
-            LayoutNeed::Executable => match &self.executable_layout {
+            LayoutNeed::Executable => match self.executable_layout.known() {
                 Some(layout) => LayoutState::Known(layout),
                 None => LayoutState::Missing,
             },
@@ -1896,10 +1923,13 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
     }
 
     fn place_positional(&mut self) -> Result<(), PatternScanError> {
+        if self.executable_layout == LayoutRead::OutOfWork {
+            return Err(PatternScanError::Input(InputError::WorkSpent));
+        }
         let layout = match self.layout_need {
             LayoutNeed::NotExecutable => LayoutState::NotExecutable,
             LayoutNeed::NeverResolved => LayoutState::Missing,
-            LayoutNeed::Executable => match &self.executable_layout {
+            LayoutNeed::Executable => match self.executable_layout.known() {
                 Some(layout) => LayoutState::Known(layout),
                 None => LayoutState::Missing,
             },
