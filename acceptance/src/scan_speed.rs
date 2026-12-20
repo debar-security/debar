@@ -136,30 +136,26 @@ pub const CALIBRATIONS: [Calibration; 11] = [
     Calibration {
         kind: "xz",
         x86_64: RunnerRates {
-            reference_mebibytes_per_second: XZ_REFERENCE_X86_64,
-            instructions_per_nanosecond: 11.0,
+            reference_mebibytes_per_second: 1.10,
+            instructions_per_nanosecond: 11.2,
         },
         aarch64: RunnerRates {
-            reference_mebibytes_per_second: XZ_REFERENCE_AARCH64,
-            instructions_per_nanosecond: 7.35,
+            reference_mebibytes_per_second: 0.517,
+            instructions_per_nanosecond: 5.9,
         },
     },
     Calibration {
         kind: "7z",
         x86_64: RunnerRates {
-            reference_mebibytes_per_second: SEVEN_ZIP_REFERENCE_X86_64,
-            instructions_per_nanosecond: 11.0,
+            reference_mebibytes_per_second: 1.10,
+            instructions_per_nanosecond: 11.4,
         },
         aarch64: RunnerRates {
-            reference_mebibytes_per_second: SEVEN_ZIP_REFERENCE_AARCH64,
-            instructions_per_nanosecond: 7.35,
+            reference_mebibytes_per_second: 0.521,
+            instructions_per_nanosecond: 6.02,
         },
     },
 ];
-const XZ_REFERENCE_X86_64: f64 = 0.532;
-const XZ_REFERENCE_AARCH64: f64 = 0.561;
-const SEVEN_ZIP_REFERENCE_X86_64: f64 = 0.532;
-const SEVEN_ZIP_REFERENCE_AARCH64: f64 = 0.561;
 
 impl Calibration {
     #[must_use]
