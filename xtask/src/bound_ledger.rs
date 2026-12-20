@@ -10,7 +10,7 @@ pub struct RecordedBound {
     pub basis: Basis,
 }
 
-pub const LEDGER: [RecordedBound; 142] = [
+pub const LEDGER: [RecordedBound; 146] = [
     RecordedBound {
         path: "crates/formats/src/authenticode.rs",
         name: "LONGEST_ALIGNMENT_AFTER_THE_SIGNATURE",
@@ -544,10 +544,38 @@ pub const LEDGER: [RecordedBound; 142] = [
         },
     },
     RecordedBound {
-        path: "crates/formats/src/deflate_decoder.rs",
+        path: "crates/formats/src/deflate_decoder/lookup_table.rs",
         name: "LONGEST_CODE",
         basis: Basis::Format {
             fact: "a Deflate code is at most 15 bits long",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/deflate_decoder/lookup_table.rs",
+        name: "LONGEST_CODE_BITS",
+        basis: Basis::Format {
+            fact: "a Deflate code is at most 15 bits long",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/deflate_decoder/history.rs",
+        name: "MOST_BYTES_A_UNIT_COPIES",
+        basis: Basis::Format {
+            fact: "a Deflate copy is at most 258 bytes long",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/deflate_decoder.rs",
+        name: "MOST_BITS_A_CODED_UNIT_READS",
+        basis: Basis::Format {
+            fact: "one Deflate literal or copy is at most 48 bits: a 15-bit length code, 5 extra length bits, a 15-bit distance code and 13 extra distance bits",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/deflate_decoder.rs",
+        name: "MOST_SYMBOLS_DECODED_BETWEEN_CHARGES",
+        basis: Basis::Security {
+            risk: "the decoder charges the scan time limit for its symbols in batches of this many, so a setting past it would let decoding run that much further before the limit sees its work, and one batch's charge pass the most the work meter takes in a single charge",
         },
     },
     RecordedBound {
