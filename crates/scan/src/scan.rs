@@ -19,10 +19,11 @@ use debar_matching::{
     AdmitsBeyondTheReference, BacktrackingBound, BlockedCertificates, BlockingRules, DigestNeed,
     ExecutableSection, GroupSelection, IconLikeness, LogicalEvent, MatchedGroups, MeasuredIcon,
     ObjectContext, ObjectDigests, PatternDetection, PatternRequest, PatternSettings,
-    ProgramTrigger, Recording, ScanStop, SignatureOutcome, StopReason, Trust, TrustingRules,
-    TypeFindsHeld, TypeFound, WorkMeter, container_entry_detections, executable_section_detections,
-    executable_section_digest_need, selection_tests_picture_fingerprints, whole_object_detections,
-    whole_object_digest_needs, whole_object_trust, whole_object_trust_digest_need,
+    ProgramTrigger, Recording, ScanStop, SetupWork, SignatureOutcome, StopReason, Trust,
+    TrustingRules, TypeFindsHeld, TypeFound, WorkMeter, container_entry_detections,
+    executable_section_detections, executable_section_digest_need,
+    selection_tests_picture_fingerprints, whole_object_detections, whole_object_digest_needs,
+    whole_object_trust, whole_object_trust_digest_need,
 };
 
 use std::collections::VecDeque;
@@ -1297,6 +1298,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 .map(Stepped::Ended);
         }
         if let Ok(Some(output)) = &output {
+            if self.content_output_refused(output) {
+                return self.limit_reached(Limit::ScanTime).map(Stepped::Ended);
+            }
             self.count_uncounted(output)?;
         }
         let flow = match output {
@@ -1345,6 +1349,22 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             }
             Flow::Continue => Stepped::On(()),
         })
+    }
+
+    fn content_output_refused(&mut self, output: &ModuleOutput<'o>) -> bool {
+        match output {
+            ModuleOutput::Part(_)
+            | ModuleOutput::Entry(_)
+            | ModuleOutput::Fact(_)
+            | ModuleOutput::EmbeddedCertificate(_) => self
+                .ledger
+                .work()
+                .charge_setup_within_the_budget(SetupWork::ContentOutput)
+                .is_err(),
+            ModuleOutput::SwitchedOff(_)
+            | ModuleOutput::ExecutableSections(_)
+            | ModuleOutput::EveryEmbeddedCertificateRead { .. } => false,
+        }
     }
 
     fn every_embedded_certificate_read(
@@ -1405,6 +1425,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     break;
                 };
                 if slots_left == 0 {
+                    break;
+                }
+                if scan.content_output_refused(&output) {
+                    scan.limit_reached(Limit::ScanTime)?;
                     break;
                 }
                 match output {

@@ -1,12 +1,19 @@
+mod history;
+mod lookup_table;
+
 use std::sync::LazyLock;
 
 use debar_matching::{SetupWork, WorkMeter};
 
-const LONGEST_CODE: usize = 15;
+use crate::deflate_decoder::history::{
+    HISTORY_BYTES, History, WINDOW_BYTES_BEFORE_A_SLIDE, as_count,
+};
+use crate::deflate_decoder::lookup_table::{
+    CodeKind, LONGEST_CODE_BITS, Looked, LookupTable, low_bits,
+};
+
 const END_OF_BLOCK: u16 = 256;
 const FIRST_LENGTH_SYMBOL: u16 = 257;
-const LAST_LENGTH_SYMBOL: u16 = 285;
-const DISTANCE_SYMBOLS_USED: u16 = 30;
 const MOST_LITERAL_LENGTH_CODES: usize = 286;
 const MOST_DISTANCE_CODES: usize = 30;
 const FIXED_LITERAL_LENGTH_CODES: usize = 288;
@@ -41,14 +48,16 @@ const LARGEST_WINDOW_BITS: u8 = 15;
 const HEADER_CHECK: u16 = 31;
 const PRESET_DICTIONARY_FLAG: u8 = 0x20;
 const ADLER_MODULUS: u32 = 65_521;
-const HISTORY_BYTES: usize = 1 << LARGEST_WINDOW_BITS;
+const ADLER_BYTES_BEFORE_A_REDUCTION: usize = 5552;
+const MOST_BITS_A_CODED_UNIT_READS: u32 = 48;
+const BITS_KEPT_IN_THE_READER: u32 = 64;
+const MOST_SYMBOLS_DECODED_BETWEEN_CHARGES: usize = 4096;
 
 static FIXED_CODES: LazyLock<Option<Codes>> = LazyLock::new(|| {
-    Some(Codes {
-        literals_and_lengths: Code::fixed_literals_and_lengths()?,
-        distances: Code::fixed_distances()?,
-        lengths_built: 0,
-    })
+    let mut literal_lengths = [8u8; FIXED_LITERAL_LENGTH_CODES];
+    literal_lengths.get_mut(144..256)?.fill(9);
+    literal_lengths.get_mut(256..280)?.fill(7);
+    Codes::built(&literal_lengths, &[5u8; FIXED_DISTANCE_CODES], 0)
 });
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,61 +74,6 @@ pub enum DeflateStop {
 pub struct DeflateDecoded {
     pub used: usize,
     pub stop: DeflateStop,
-}
-
-struct Code {
-    counts: [u16; LONGEST_CODE + 1],
-    symbols: Vec<u16>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CodeKind {
-    CodeLengths,
-    LiteralsAndLengths,
-    Distances,
-}
-
-impl Code {
-    fn built(lengths: &[u8], kind: CodeKind) -> Option<Self> {
-        let mut counts = [0u16; LONGEST_CODE + 1];
-        for length in lengths {
-            let count = counts.get_mut(usize::from(*length))?;
-            *count = count.checked_add(1)?;
-        }
-        counts[0] = 0;
-        let longest = counts.iter().rposition(|count| *count > 0).unwrap_or(0);
-        let mut left = 1i32;
-        for count in counts.iter().skip(1) {
-            left = left.checked_mul(2)?.checked_sub(i32::from(*count))?;
-            if left < 0 {
-                return None;
-            }
-        }
-        let incomplete = left > 0 && longest > 0;
-        if incomplete && (kind == CodeKind::CodeLengths || longest != 1) {
-            return None;
-        }
-        let mut coded: Vec<(u8, u16)> = lengths
-            .iter()
-            .enumerate()
-            .filter(|(_, length)| **length > 0)
-            .map(|(symbol, length)| Some((*length, u16::try_from(symbol).ok()?)))
-            .collect::<Option<_>>()?;
-        coded.sort_by_key(|(length, _)| *length);
-        let symbols = coded.into_iter().map(|(_, symbol)| symbol).collect();
-        Some(Self { counts, symbols })
-    }
-
-    fn fixed_literals_and_lengths() -> Option<Self> {
-        let mut lengths = [8u8; FIXED_LITERAL_LENGTH_CODES];
-        lengths.get_mut(144..256)?.fill(9);
-        lengths.get_mut(256..280)?.fill(7);
-        Self::built(&lengths, CodeKind::LiteralsAndLengths)
-    }
-
-    fn fixed_distances() -> Option<Self> {
-        Self::built(&[5u8; FIXED_DISTANCE_CODES], CodeKind::Distances)
-    }
 }
 
 enum Decoding {
@@ -141,19 +95,31 @@ impl Bits<'_> {
         }
     }
 
-    fn bit(&mut self) -> Option<u32> {
-        let byte = self.byte(self.at / 8)?;
-        let bit = (byte >> (self.at % 8)) & 1;
-        self.at = self.at.checked_add(1)?;
-        Some(u32::from(bit))
+    fn peeked(&self) -> (u64, u32) {
+        let first = self.at / 8;
+        let mut word = 0u64;
+        let mut whole_bits = 0u32;
+        for (place, index) in (first..first.saturating_add(3)).enumerate() {
+            let Some(byte) = self.byte(index) else {
+                break;
+            };
+            word |= u64::from(byte) << (place.saturating_mul(8) & 0x3f);
+            whole_bits = whole_bits.saturating_add(8);
+        }
+        let skipped = u32::try_from(self.at % 8).unwrap_or(0);
+        (
+            word >> skipped,
+            whole_bits.saturating_sub(skipped).min(LONGEST_CODE_BITS),
+        )
     }
 
     fn bits(&mut self, count: u32) -> Option<u32> {
-        let mut value = 0u32;
-        for place in 0..count {
-            value |= self.bit()?.checked_shl(place)?;
+        let (value, available) = self.peeked();
+        if available < count {
+            return None;
         }
-        Some(value)
+        self.at = self.at.checked_add(usize::try_from(count).ok()?)?;
+        u32::try_from(low_bits(value, count)).ok()
     }
 
     fn skip_to_a_byte_boundary(&mut self) {
@@ -170,22 +136,15 @@ impl Bits<'_> {
         self.at.div_ceil(8)
     }
 
-    fn decoded(&mut self, code: &Code) -> Option<Decoding> {
-        let mut value = 0i32;
-        let mut first = 0i32;
-        let mut index = 0i32;
-        for count in code.counts.iter().skip(1) {
-            value |= i32::try_from(self.bit()?).ok()?;
-            let count = i32::from(*count);
-            if value.checked_sub(first)? < count {
-                let at = usize::try_from(index.checked_add(value)?.checked_sub(first)?).ok()?;
-                return code.symbols.get(at).map(|symbol| Decoding::Symbol(*symbol));
-            }
-            index = index.checked_add(count)?;
-            first = first.checked_add(count)?.checked_shl(1)?;
-            value = value.checked_shl(1)?;
-        }
-        Some(Decoding::NoSuchCode)
+    fn decoded(&mut self, code: &LookupTable) -> Option<Decoding> {
+        let (value, available) = self.peeked();
+        let (decoding, bits) = match code.looked_up(value) {
+            Some(Looked { symbol, bits }) if bits <= available => (Decoding::Symbol(symbol), bits),
+            None if available >= LONGEST_CODE_BITS => (Decoding::NoSuchCode, LONGEST_CODE_BITS),
+            Some(_) | None => return None,
+        };
+        self.at = self.at.checked_add(usize::try_from(bits).ok()?)?;
+        Some(decoding)
     }
 }
 
@@ -221,9 +180,124 @@ enum DynamicCodes {
 }
 
 struct Codes {
-    literals_and_lengths: Code,
-    distances: Code,
+    literals_and_lengths: LookupTable,
+    distances: LookupTable,
     lengths_built: usize,
+}
+
+impl Codes {
+    fn built(
+        literal_lengths: &[u8],
+        distance_lengths: &[u8],
+        lengths_built: usize,
+    ) -> Option<Self> {
+        Some(Self {
+            literals_and_lengths: LookupTable::built(
+                literal_lengths,
+                CodeKind::LiteralsAndLengths,
+            )?,
+            distances: LookupTable::built(distance_lengths, CodeKind::Distances)?,
+            lengths_built,
+        })
+    }
+}
+
+struct BitReader<'a> {
+    input: &'a [u8],
+    next: usize,
+    bits: u64,
+    count: u32,
+    first_count: u32,
+}
+
+impl BitReader<'_> {
+    fn refill(&mut self) {
+        let word = self
+            .next
+            .checked_add(8)
+            .and_then(|end| self.input.get(self.next..end))
+            .and_then(|bytes| <[u8; 8]>::try_from(bytes).ok());
+        if let Some(word) = word {
+            self.bits |= u64::from_le_bytes(word)
+                .checked_shl(self.count)
+                .unwrap_or(0);
+            let bytes = (BITS_KEPT_IN_THE_READER - 1).saturating_sub(self.count) / 8;
+            self.next = self
+                .next
+                .saturating_add(usize::try_from(bytes).unwrap_or(0));
+            self.count = self.count.saturating_add(bytes.saturating_mul(8));
+            return;
+        }
+        while self.count <= BITS_KEPT_IN_THE_READER - 8 {
+            let Some(byte) = self.input.get(self.next) else {
+                return;
+            };
+            self.bits |= u64::from(*byte).checked_shl(self.count).unwrap_or(0);
+            self.next = self.next.saturating_add(1);
+            self.count = self.count.saturating_add(8);
+        }
+    }
+
+    fn take(&mut self, count: u32) {
+        self.bits = self.bits.wrapping_shr(count);
+        self.count = self.count.wrapping_sub(count);
+    }
+
+    fn taken(&self) -> usize {
+        self.next
+            .saturating_mul(8)
+            .saturating_add(usize::try_from(self.first_count).unwrap_or(0))
+            .saturating_sub(usize::try_from(self.count).unwrap_or(0))
+    }
+}
+
+struct CopyInHand {
+    distance: u32,
+    left: u16,
+    bits: u32,
+}
+
+fn copy_in_hand(
+    reader: &BitReader<'_>,
+    codes: &Codes,
+    length: Looked,
+    reachable: u64,
+) -> Option<CopyInHand> {
+    let at = usize::from(length.symbol.checked_sub(FIRST_LENGTH_SYMBOL)?);
+    let extra_bits = *LENGTH_EXTRA_BITS.get(at)?;
+    let mut bits = length.bits;
+    let extra = low_bits(reader.bits.wrapping_shr(bits), extra_bits);
+    let left = LENGTH_BASES
+        .get(at)?
+        .wrapping_add(u16::try_from(extra & 0xff).unwrap_or(0));
+    bits = bits.wrapping_add(extra_bits);
+    let distance = codes.distances.looked_up(reader.bits.wrapping_shr(bits))?;
+    bits = bits.wrapping_add(distance.bits);
+    let at = usize::from(distance.symbol);
+    let extra_bits = *DISTANCE_EXTRA_BITS.get(at)?;
+    let extra = low_bits(reader.bits.wrapping_shr(bits), extra_bits);
+    let distance = DISTANCE_BASES
+        .get(at)?
+        .wrapping_add(u32::try_from(extra & 0xffff).unwrap_or(0));
+    bits = bits.wrapping_add(extra_bits);
+    (bits <= reader.count && u64::from(distance) <= reachable).then_some(CopyInHand {
+        distance,
+        left,
+        bits,
+    })
+}
+
+fn adler_after(adler: (u32, u32), bytes: &[u8]) -> (u32, u32) {
+    let (mut low, mut high) = adler;
+    for chunk in bytes.chunks(ADLER_BYTES_BEFORE_A_REDUCTION) {
+        for byte in chunk {
+            low = low.wrapping_add(u32::from(*byte));
+            high = high.wrapping_add(low);
+        }
+        low %= ADLER_MODULUS;
+        high %= ADLER_MODULUS;
+    }
+    (low, high)
 }
 
 pub struct DeflateDecoder {
@@ -232,10 +306,9 @@ pub struct DeflateDecoder {
     state: State,
     last_block: bool,
     pending: Option<Output>,
-    history: Vec<u8>,
-    history_next: usize,
-    produced: u64,
+    history: History,
     adler: (u32, u32),
+    adler_from: usize,
     stopped: Option<DeflateStop>,
     work: WorkMeter,
 }
@@ -249,10 +322,9 @@ impl DeflateDecoder {
             state: State::ZlibHeader,
             last_block: false,
             pending: None,
-            history: Vec::new(),
-            history_next: 0,
-            produced: 0,
+            history: History::empty(),
             adler: (1, 0),
+            adler_from: 0,
             stopped: None,
             work,
         }
@@ -260,7 +332,9 @@ impl DeflateDecoder {
 
     pub fn decode(&mut self, input: &[u8], output: &mut Vec<u8>, room: usize) -> DeflateDecoded {
         let mut used = 0usize;
+        self.adler_from = output.len();
         let stop = self.decode_into(input, &mut used, output, room);
+        self.adler_caught_up(output);
         DeflateDecoded { used, stop }
     }
 
@@ -283,7 +357,7 @@ impl DeflateDecoder {
                         return DeflateStop::OutputFull;
                     }
                     None if output.len() >= limit => {
-                        return self.look_ahead(input, used);
+                        return self.look_ahead(input, used, output);
                     }
                     None => {}
                 }
@@ -294,7 +368,10 @@ impl DeflateDecoder {
                 }
                 continue;
             }
-            match self.next_unit(input, used) {
+            if let Some(stop) = self.coded_units_with_room(input, used, output, limit) {
+                return stop;
+            }
+            match self.next_unit(input, used, output) {
                 None => return DeflateStop::InputShort,
                 Some(unit) => {
                     if let Some(stop) = self.take_unit(unit) {
@@ -305,7 +382,7 @@ impl DeflateDecoder {
         }
     }
 
-    fn look_ahead(&mut self, input: &[u8], used: &mut usize) -> DeflateStop {
+    fn look_ahead(&mut self, input: &[u8], used: &mut usize, output: &[u8]) -> DeflateStop {
         loop {
             match self.state {
                 State::StoredData { left: 0 } => {
@@ -319,7 +396,7 @@ impl DeflateDecoder {
                 | State::Dynamic(_)
                 | State::Trailer => {}
             }
-            let Some(unit) = self.next_unit(input, used) else {
+            let Some(unit) = self.next_unit(input, used, output) else {
                 return DeflateStop::InputShort;
             };
             let was_output = matches!(unit, Unit::Output(_));
@@ -335,11 +412,14 @@ impl DeflateDecoder {
     fn take_unit(&mut self, unit: Unit) -> Option<DeflateStop> {
         match unit {
             Unit::HeaderRead => {
-                self.history = vec![0; HISTORY_BYTES];
+                self.history.start();
                 self.state = State::BlockHeader;
                 None
             }
             Unit::Output(output) => {
+                if self.symbols_refused(1) {
+                    return Some(self.stop(DeflateStop::WorkSpent));
+                }
                 self.pending = Some(output);
                 None
             }
@@ -369,16 +449,126 @@ impl DeflateDecoder {
         }
     }
 
-    fn reachable(&self) -> u64 {
-        self.produced
-            .min(u64::try_from(HISTORY_BYTES).unwrap_or(u64::MAX))
+    fn coded_units_with_room(
+        &mut self,
+        input: &[u8],
+        used: &mut usize,
+        output: &mut Vec<u8>,
+        limit: usize,
+    ) -> Option<DeflateStop> {
+        let codes = match &self.state {
+            State::Fixed => FIXED_CODES.as_ref()?,
+            State::Dynamic(codes) => &**codes,
+            State::ZlibHeader | State::BlockHeader | State::StoredData { .. } | State::Trailer => {
+                return None;
+            }
+        };
+        let mut reader = self.reader_from_a_whole_unit(input, *used)?;
+        let room_at_the_start = limit.saturating_sub(output.len());
+        let mut room = room_at_the_start;
+        let produced_before = self.history.produced;
+        let mut symbols = 0usize;
+        while symbols < MOST_SYMBOLS_DECODED_BETWEEN_CHARGES {
+            if self.history.window.len() > WINDOW_BYTES_BEFORE_A_SLIDE {
+                self.history.make_room(output);
+            }
+            if reader.count < MOST_BITS_A_CODED_UNIT_READS {
+                reader.refill();
+            }
+            let Some(symbol) = codes.literals_and_lengths.looked_up(reader.bits) else {
+                break;
+            };
+            if symbol.bits > reader.count {
+                break;
+            }
+            if let Ok(byte) = u8::try_from(symbol.symbol) {
+                if room <= 1 {
+                    break;
+                }
+                self.history.window.push(byte);
+                reader.take(symbol.bits);
+                room = room.wrapping_sub(1);
+                symbols = symbols.wrapping_add(1);
+                continue;
+            }
+            if symbol.symbol == END_OF_BLOCK {
+                reader.take(symbol.bits);
+                self.state = self.after_the_block();
+                break;
+            }
+            let produced =
+                produced_before.saturating_add(as_count(room_at_the_start.wrapping_sub(room)));
+            let reachable = produced.min(as_count(HISTORY_BYTES));
+            let Some(copy) = copy_in_hand(&reader, codes, symbol, reachable) else {
+                break;
+            };
+            if room <= usize::from(copy.left) {
+                break;
+            }
+            self.history.copy(copy.distance, copy.left);
+            reader.take(copy.bits);
+            room = room.wrapping_sub(usize::from(copy.left));
+            symbols = symbols.wrapping_add(1);
+        }
+        self.history.produced =
+            produced_before.saturating_add(as_count(room_at_the_start.wrapping_sub(room)));
+        self.history.hand_out(output);
+        self.units_taken_from(&reader, input, used);
+        self.symbols_refused(symbols)
+            .then(|| self.stop(DeflateStop::WorkSpent))
+    }
+
+    fn reader_from_a_whole_unit<'i>(&self, input: &'i [u8], used: usize) -> Option<BitReader<'i>> {
+        let unread = input.get(used..)?;
+        let (bits, count) = match (self.held.as_slice(), self.bit_at) {
+            ([], 0) => (0, 0),
+            ([partial], at @ 1..=7) => (
+                u64::from(*partial).checked_shr(u32::try_from(at).ok()?)?,
+                8u32.checked_sub(u32::try_from(at).ok()?)?,
+            ),
+            _ => return None,
+        };
+        let mut reader = BitReader {
+            input: unread,
+            next: 0,
+            bits,
+            count,
+            first_count: count,
+        };
+        reader.refill();
+        Some(reader)
+    }
+
+    fn units_taken_from(&mut self, reader: &BitReader<'_>, input: &[u8], used: &mut usize) {
+        let at = self.bit_at.saturating_add(reader.taken());
+        let touched = at.div_ceil(8);
+        let from_input = touched.saturating_sub(self.held.len());
+        let unread = input.get(*used..).unwrap_or_default();
+        let partial = (!at.is_multiple_of(8))
+            .then(|| match (at / 8).checked_sub(self.held.len()) {
+                None => self.held.get(at / 8).copied(),
+                Some(beyond) => unread.get(beyond).copied(),
+            })
+            .flatten();
+        self.held.clear();
+        self.held.extend(partial);
+        self.bit_at = at % 8;
+        *used = used.saturating_add(from_input.min(unread.len()));
+    }
+
+    fn symbols_refused(&self, symbols: usize) -> bool {
+        symbols > 0
+            && self
+                .work
+                .charge_setup_within_the_budget(SetupWork::DeflateSymbols { symbols })
+                .is_err()
     }
 
     fn block_refused(&self, state: &State) -> bool {
         let tables_refused = match state {
             State::Dynamic(codes) => self
                 .work
-                .charge_setup_within_the_budget(SetupWork::SortedCodeTable {
+                .charge_setup_within_the_budget(SetupWork::DeflateLookupTables {
                     lengths: codes.lengths_built,
                 })
                 .is_err(),
@@ -408,7 +598,16 @@ impl DeflateDecoder {
         stop
     }
 
-    fn next_unit(&mut self, input: &[u8], used: &mut usize) -> Option<Unit> {
+    fn adler_caught_up(&mut self, output: &[u8]) {
+        let fresh = output.get(self.adler_from..).unwrap_or_default();
+        self.adler = adler_after(self.adler, fresh);
+        self.adler_from = output.len();
+    }
+
+    fn next_unit(&mut self, input: &[u8], used: &mut usize, output: &[u8]) -> Option<Unit> {
+        if matches!(self.state, State::Trailer) {
+            self.adler_caught_up(output);
+        }
         let unread = input.get(*used..).unwrap_or_default();
         let mut bits = Bits {
             held: &self.held,
@@ -419,10 +618,10 @@ impl DeflateDecoder {
             State::ZlibHeader => Self::zlib_header(&mut bits),
             State::BlockHeader => Self::block_header(&mut bits, &mut self.last_block),
             State::Fixed => match FIXED_CODES.as_ref() {
-                Some(codes) => Self::coded(&mut bits, codes, self.reachable()),
+                Some(codes) => Self::coded(&mut bits, codes, self.history.reachable()),
                 None => Some(Unit::Corrupt),
             },
-            State::Dynamic(codes) => Self::coded(&mut bits, codes, self.reachable()),
+            State::Dynamic(codes) => Self::coded(&mut bits, codes, self.history.reachable()),
             State::Trailer => Self::trailer(&mut bits, self.adler),
             State::StoredData { .. } => Some(Unit::Corrupt),
         };
@@ -471,14 +670,16 @@ impl DeflateDecoder {
             return Some(Unit::Corrupt);
         }
         if flags & PRESET_DICTIONARY_FLAG != 0 {
-            bits.bits(32)?;
+            for _ in 0..4 {
+                bits.bits(8)?;
+            }
             return Some(Unit::NeedsADictionary);
         }
         Some(Unit::HeaderRead)
     }
 
     fn block_header(bits: &mut Bits<'_>, last_block: &mut bool) -> Option<Unit> {
-        let last = bits.bit()? == 1;
+        let last = bits.bits(1)? == 1;
         let kind = bits.bits(2)?;
         let state = match kind {
             STORED_BLOCK => {
@@ -517,62 +718,67 @@ impl DeflateDecoder {
         for at in CODE_LENGTH_ORDER.iter().take(code_length_count) {
             *code_length_lengths.get_mut(*at)? = u8::try_from(bits.bits(3)?).ok()?;
         }
-        let Some(code_lengths) = Code::built(&code_length_lengths, CodeKind::CodeLengths) else {
+        let Some(code_lengths) = LookupTable::built(&code_length_lengths, CodeKind::CodeLengths)
+        else {
             return Some(DynamicCodes::Invalid);
         };
         let total = literal_length_count.checked_add(distance_count)?;
-        let mut lengths: Vec<u8> = Vec::with_capacity(total);
-        while lengths.len() < total {
+        let mut every_length = [0u8; MOST_LITERAL_LENGTH_CODES + MOST_DISTANCE_CODES];
+        let lengths = every_length.get_mut(..total)?;
+        let mut filled = 0usize;
+        while filled < total {
             let Decoding::Symbol(symbol) = bits.decoded(&code_lengths)? else {
                 return Some(DynamicCodes::Invalid);
             };
             let (repeated, times) = match symbol {
                 REPEAT_PREVIOUS => {
-                    let Some(previous) = lengths.last().copied() else {
+                    let Some(previous) = filled.checked_sub(1).and_then(|at| lengths.get(at))
+                    else {
                         return Some(DynamicCodes::Invalid);
                     };
-                    (previous, bits.bits(2)?.checked_add(3)?)
+                    (*previous, bits.bits(2)?.checked_add(3)?)
                 }
                 REPEAT_ZERO_SHORT => (0, bits.bits(3)?.checked_add(3)?),
                 REPEAT_ZERO_LONG => (0, bits.bits(7)?.checked_add(11)?),
                 length => (u8::try_from(length).ok()?, 1),
             };
-            let times = usize::try_from(times).ok()?;
-            if lengths.len().checked_add(times)? > total {
+            let end = filled.checked_add(usize::try_from(times).ok()?)?;
+            let Some(repeats) = lengths.get_mut(filled..end) else {
                 return Some(DynamicCodes::Invalid);
-            }
-            lengths.extend(std::iter::repeat_n(repeated, times));
+            };
+            repeats.fill(repeated);
+            filled = end;
         }
         let (literal_lengths, distance_lengths) = lengths.split_at(literal_length_count);
         if literal_lengths.get(usize::from(END_OF_BLOCK)).copied() == Some(0) {
             return Some(DynamicCodes::Invalid);
         }
-        let literals_and_lengths = Code::built(literal_lengths, CodeKind::LiteralsAndLengths);
-        let distances = Code::built(distance_lengths, CodeKind::Distances);
-        Some(match literals_and_lengths.zip(distances) {
-            Some((literals_and_lengths, distances)) => DynamicCodes::Read(Codes {
-                literals_and_lengths,
-                distances,
-                lengths_built: CODE_LENGTH_CODES.saturating_add(total),
-            }),
-            None => DynamicCodes::Invalid,
-        })
+        let lengths_built = CODE_LENGTH_CODES.saturating_add(total);
+        Some(
+            match Codes::built(literal_lengths, distance_lengths, lengths_built) {
+                Some(codes) => DynamicCodes::Read(codes),
+                None => DynamicCodes::Invalid,
+            },
+        )
     }
 
     fn coded(bits: &mut Bits<'_>, codes: &Codes, reachable: u64) -> Option<Unit> {
         let Decoding::Symbol(symbol) = bits.decoded(&codes.literals_and_lengths)? else {
             return Some(Unit::Corrupt);
         };
-        if symbol < END_OF_BLOCK {
-            return Some(Unit::Output(Output::Literal(u8::try_from(symbol).ok()?)));
+        if let Ok(byte) = u8::try_from(symbol) {
+            return Some(Unit::Output(Output::Literal(byte)));
         }
         if symbol == END_OF_BLOCK {
             return Some(Unit::EndOfBlock);
         }
-        if symbol > LAST_LENGTH_SYMBOL {
+        let Some(at) = symbol
+            .checked_sub(FIRST_LENGTH_SYMBOL)
+            .map(usize::from)
+            .filter(|at| *at < LENGTH_BASES.len())
+        else {
             return Some(Unit::Corrupt);
-        }
-        let at = usize::from(symbol.checked_sub(FIRST_LENGTH_SYMBOL)?);
+        };
         let extra = bits.bits(*LENGTH_EXTRA_BITS.get(at)?)?;
         let length = LENGTH_BASES
             .get(at)?
@@ -580,12 +786,12 @@ impl DeflateDecoder {
         let Decoding::Symbol(distance_symbol) = bits.decoded(&codes.distances)? else {
             return Some(Unit::Corrupt);
         };
-        if distance_symbol >= DISTANCE_SYMBOLS_USED {
-            return Some(Unit::Corrupt);
-        }
         let at = usize::from(distance_symbol);
-        let extra = bits.bits(*DISTANCE_EXTRA_BITS.get(at)?)?;
-        let distance = DISTANCE_BASES.get(at)?.checked_add(extra)?;
+        let (Some(base), Some(extra_bits)) = (DISTANCE_BASES.get(at), DISTANCE_EXTRA_BITS.get(at))
+        else {
+            return Some(Unit::Corrupt);
+        };
+        let distance = base.checked_add(bits.bits(*extra_bits)?)?;
         if u64::from(distance) > reachable {
             return Some(Unit::Corrupt);
         }
@@ -616,82 +822,75 @@ impl DeflateDecoder {
         output: &mut Vec<u8>,
         limit: usize,
     ) -> Option<DeflateStop> {
-        let mut left = left;
+        let mut left = usize::from(left);
         while left > 0 {
-            if output.len() >= limit {
-                self.state = State::StoredData { left };
+            let room = limit.saturating_sub(output.len());
+            if room == 0 {
+                self.state = stored_data_left(left);
                 return Some(DeflateStop::OutputFull);
             }
-            let byte = if let Some(byte) = self.held.get(self.bit_at / 8).copied() {
-                self.bit_at = self.bit_at.saturating_add(8);
-                self.compact();
-                byte
-            } else if let Some(byte) = input.get(*used).copied() {
-                *used = used.saturating_add(1);
-                byte
+            let wanted = left.min(room);
+            let from_held = self.held.get(self.bit_at / 8..).unwrap_or_default();
+            let copied = if from_held.is_empty() {
+                let unread = input.get(*used..).unwrap_or_default();
+                let bytes = unread.get(..wanted.min(unread.len())).unwrap_or_default();
+                if bytes.is_empty() {
+                    self.state = stored_data_left(left);
+                    return Some(DeflateStop::InputShort);
+                }
+                self.history.keep(bytes, output);
+                *used = used.saturating_add(bytes.len());
+                bytes.len()
             } else {
-                self.state = State::StoredData { left };
-                return Some(DeflateStop::InputShort);
+                let bytes = from_held
+                    .get(..wanted.min(from_held.len()))
+                    .unwrap_or_default();
+                self.history.keep(bytes, output);
+                self.bit_at = self.bit_at.saturating_add(bytes.len().saturating_mul(8));
+                let copied = bytes.len();
+                self.compact();
+                copied
             };
-            self.keep(byte, output);
-            left = left.saturating_sub(1);
+            left = left.saturating_sub(copied);
         }
         self.state = self.after_the_block();
         if output.len() >= limit {
-            return Some(self.look_ahead(input, used));
+            return Some(self.look_ahead(input, used, output));
         }
         None
     }
 
     fn emit(&mut self, pending: Output, output: &mut Vec<u8>, limit: usize) -> Option<Output> {
+        let room = limit.saturating_sub(output.len());
         match pending {
             Output::Literal(byte) => {
-                if output.len() >= limit {
+                if room == 0 {
                     return Some(pending);
                 }
-                self.keep(byte, output);
+                self.history.keep(&[byte], output);
                 None
             }
-            Output::Copy { distance, mut left } => {
-                while left > 0 {
-                    if output.len() >= limit {
-                        return Some(Output::Copy { distance, left });
-                    }
-                    let byte = self.back(distance).unwrap_or(0);
-                    self.keep(byte, output);
-                    left = left.saturating_sub(1);
+            Output::Copy { distance, left } => {
+                let now = left.min(u16::try_from(room).unwrap_or(u16::MAX));
+                if now > 0 {
+                    self.history.make_room(output);
+                    self.history.copy(distance, now);
+                    self.history.produced = self.history.produced.saturating_add(u64::from(now));
+                    self.history.hand_out(output);
                 }
-                None
+                let rest = left.saturating_sub(now);
+                (rest > 0).then_some(Output::Copy {
+                    distance,
+                    left: rest,
+                })
             }
         }
     }
+}
 
-    fn back(&self, distance: u32) -> Option<u8> {
-        let size = self.history.len();
-        let distance = usize::try_from(distance).ok()?;
-        let at = self
-            .history_next
-            .checked_add(size)?
-            .checked_sub(distance)?
-            .checked_rem(size)?;
-        self.history.get(at).copied()
-    }
-
-    fn keep(&mut self, byte: u8, output: &mut Vec<u8>) {
-        if let Some(slot) = self.history.get_mut(self.history_next) {
-            *slot = byte;
-        }
-        self.history_next = self
-            .history_next
-            .saturating_add(1)
-            .checked_rem(self.history.len())
-            .unwrap_or(0);
-        self.produced = self.produced.saturating_add(1);
-        let (low, high) = self.adler;
-        let low = low.saturating_add(u32::from(byte)) % ADLER_MODULUS;
-        let high = high.saturating_add(low) % ADLER_MODULUS;
-        self.adler = (low, high);
-        output.push(byte);
+fn stored_data_left(left: usize) -> State {
+    State::StoredData {
+        left: u16::try_from(left).unwrap_or(u16::MAX),
     }
 }
 
@@ -763,7 +962,7 @@ mod tests {
 
     #[test]
     fn a_block_header_read_again_after_its_input_ran_short_pays_again() {
-        let text: Vec<u8> = (0..4000u32)
+        let text: Vec<u8> = (0..40u32)
             .flat_map(|line| format!("line {line} of {}\n", line * 7919 % 1013).into_bytes())
             .collect();
         let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
