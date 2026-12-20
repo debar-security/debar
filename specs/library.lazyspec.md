@@ -58,6 +58,12 @@ What a program linking the `debar` crate observes: a `Scanner` over an image and
 - A stream waiting to be admitted has none of its bytes read.
 - A file a `scan_paths` call walks to is opened for reading only once its scan is admitted, and a walk with no file left ends without waiting to be admitted.
 
+## A Scanner Admits A Scan Only While Its Peak Fits What memory.budget Leaves
+
+- With `memory.budget` set, a scan is admitted, in arrival order, only while its peak memory fits what the scans already running leave of the budget, however many scan permits are free.
+- A scan that ends gives its peak back, and the next scan waiting is admitted once it fits.
+- At `unbounded`, scans are admitted by `threads.scans` alone.
+
 ## A Library Scan Stops When Its Caller Asks, Waiting Or Running
 
 - A scan asked to stop while it runs, whether it came in as a stream, an opened file or a path, gets the error record of a stopped scan (`scan-stop.lazyspec.md`), of kind `shutting-down` or `scan-wall-time` as asked, and gives up its place to the next scan.

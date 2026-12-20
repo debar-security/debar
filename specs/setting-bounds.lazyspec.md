@@ -168,6 +168,14 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 - Allowed more, the same signature is detected, no limit is named and the scan is complete.
 - It takes a whole number, or `unbounded`.
 
+## memory.matching-state Is Never Passed By An Image Understating What Its Kinds Need
+
+- Each object kind an image describes declares the matching state its signatures need, and that declaration is what `memory.matching-state` is checked against.
+- An image whose kinds declare less, in any one count, than their signatures hold needs less matching state by that declaration than by the truth.
+- Scanning an object of such a kind fails as a malformed image before any of its signatures is matched: nothing is detected and the scan is not complete.
+- The same image as compiled scans that object complete and detects its signatures.
+- A pattern group that declares, with its kinds, fewer programs at one position, fewer parts armed by their predecessor, or fewer of those at one position than it holds fails as a malformed image once a scanned position passes what it declares: nothing is detected.
+
 ## memory.produced-bytes Leaves Detections Unchanged In A PDF's Object Streams
 
 - Scripts in a PDF object stream give the same detections and verdict at any value of `memory.produced-bytes`, holding the whole stream, only each object, or nothing, and name no limit, unless the scan-time limit is reached.

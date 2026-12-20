@@ -90,3 +90,15 @@ How each setting is named and set, and what `debar settings` shows.
 - At `auto`, `spill.space` is one scan's worst case in whole steps.
 - When the free space of `spill.directory` cannot be read, the warning names `spill.directory` and why.
 - At `unbounded`, at `auto` with one scan's worst case unbounded, or with `memory.produced-bytes` unbounded, nothing is spilled past a bound, so nothing is compared and nothing is warned.
+
+## debar scan And debar settings Refuse A memory.budget Below One Scan's Peak, And Any While That Peak Is Unbounded
+
+- One scan's peak memory is computed from the effective settings, as `architecture-overview/ARCHITECTURE.md` gives it under "Peak memory".
+- A `memory.budget` below it is refused, naming `memory.budget`, its bytes and the peak's, and nothing is listed or scanned.
+- While a setting the peak counts is `unbounded`, every bounded `memory.budget` is refused, naming the peak unbounded.
+- A `memory.budget` of at least the peak, or `unbounded`, is taken.
+
+## debar scan Refuses An Image Needing More Matching State Than memory.matching-state
+
+- An image whose signatures need one scan to hold more matching state than `memory.matching-state` is refused at start: nothing is scanned, the exit is that of refused settings, and the refusal names `memory.matching-state` and both amounts in bytes.
+- With `memory.matching-state` at least what the image needs, it scans.

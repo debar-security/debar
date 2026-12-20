@@ -53,6 +53,7 @@ pub struct CommandSettings {
     pub image_check_interval: Option<Duration>,
     pub shared_image_folder: SharedFolder,
     pub confinement_required: bool,
+    pub memory_budget: Option<u64>,
 }
 
 impl CommandSettings {
@@ -86,6 +87,7 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
     match (id, value) {
         (SettingId::OutputFormat, Value::OutputFormat(format)) => command.output_format = format,
         (SettingId::ScansAtOnce, Value::Threads(threads)) => command.scans_at_once = threads,
+        (SettingId::MemoryBudget, Value::Amount(amount)) => command.memory_budget = amount.limit(),
         (SettingId::WalkDepth, Value::Count(levels)) => command.deepest_level = levels,
         (SettingId::SpillDirectory, Value::Path(path)) => command.spill_directory = path,
         (SettingId::ImageCopyDirectory, Value::Path(path)) => {
@@ -120,7 +122,8 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | SettingId::ImageMapOverlayInPlace
             | SettingId::ImageCheckInterval
             | SettingId::SharedImageFolder
-            | SettingId::ConfinementRequired,
+            | SettingId::ConfinementRequired
+            | SettingId::MemoryBudget,
             Value::Amount(_)
             | Value::Count(_)
             | Value::Depth(_)
@@ -186,6 +189,7 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | SettingId::PictureMemory
             | SettingId::EmbeddedExecutableSize
             | SettingId::PictureHashes
+            | SettingId::MatchingState
             | SettingId::ImagePath
             | SettingId::UpdateDirectory
             | SettingId::OwnDatabases
@@ -293,6 +297,8 @@ fn apply_to_mirrors(id: SettingId, value: Value, mirrors: &mut MirrorSettings) {
             | SettingId::PictureMemory
             | SettingId::EmbeddedExecutableSize
             | SettingId::PictureHashes
+            | SettingId::MatchingState
+            | SettingId::MemoryBudget
             | SettingId::OutputFormat
             | SettingId::ScansAtOnce
             | SettingId::WalkDepth
@@ -453,6 +459,8 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
             | SettingId::PictureMemory
             | SettingId::EmbeddedExecutableSize
             | SettingId::PictureHashes
+            | SettingId::MatchingState
+            | SettingId::MemoryBudget
             | SettingId::OutputFormat
             | SettingId::ScansAtOnce
             | SettingId::WalkDepth
@@ -478,6 +486,21 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
 pub struct SpillSpaceShortfall {
     pub steps_kept: u64,
     pub steps_one_scan_needs: StepsNeeded,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PeakMemory {
+    Bounded(u64),
+    Unbounded,
+}
+
+impl PeakMemory {
+    const fn from_the_scan(peak: debar_scan::PeakMemory) -> Self {
+        match peak {
+            debar_scan::PeakMemory::Bounded(bytes) => Self::Bounded(bytes),
+            debar_scan::PeakMemory::Unbounded => Self::Unbounded,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -692,6 +715,10 @@ pub enum SettingsError {
         check_interval: String,
         keep_replaced_images_for: String,
     },
+    MemoryBudgetBelowOneScansPeak {
+        budget: u64,
+        peak: PeakMemory,
+    },
 }
 
 impl fmt::Display for SettingsError {
@@ -742,6 +769,20 @@ impl fmt::Display for SettingsError {
                 formatter,
                 "image.shared-folder-written-only-by-updater is on, so image.check-interval, {check_interval}, must be bounded and at most a tenth of update.keep-replaced-images-for, {keep_replaced_images_for}: a scanner that looks for a newer image less often could still map a replaced image when the updater removes it"
             ),
+            Self::MemoryBudgetBelowOneScansPeak {
+                budget,
+                peak: PeakMemory::Bounded(peak),
+            } => write!(
+                formatter,
+                "memory.budget, {budget} bytes, is below one scan's peak memory at these settings, {peak} bytes, so no scan could be admitted; set memory.budget to at least {peak} bytes, or tighten the settings the peak counts"
+            ),
+            Self::MemoryBudgetBelowOneScansPeak {
+                budget,
+                peak: PeakMemory::Unbounded,
+            } => write!(
+                formatter,
+                "memory.budget is {budget} bytes, but a setting one scan's peak memory counts is unbounded, so a scan's peak is unbounded and no budget can hold it; bound every memory setting the peak counts, or set memory.budget to unbounded"
+            ),
         }
     }
 }
@@ -759,6 +800,10 @@ pub enum PerScanRefusal {
         process_value: WrittenValue,
     },
     NotTaken(SettingsError),
+    PeakPastTheMemoryBudget {
+        peak: PeakMemory,
+        budget: u64,
+    },
 }
 
 impl fmt::Display for PerScanRefusal {
@@ -777,6 +822,20 @@ impl fmt::Display for PerScanRefusal {
                 "{name} cannot be {given} for one scan; one scan may only tighten it from the process's {process_value}"
             ),
             Self::NotTaken(error) => write!(formatter, "{error}"),
+            Self::PeakPastTheMemoryBudget {
+                peak: PeakMemory::Bounded(peak),
+                budget,
+            } => write!(
+                formatter,
+                "one scan's peak memory at these settings, {peak} bytes, is more than the whole of memory.budget, {budget} bytes, so it could never be admitted"
+            ),
+            Self::PeakPastTheMemoryBudget {
+                peak: PeakMemory::Unbounded,
+                budget,
+            } => write!(
+                formatter,
+                "one scan's peak memory at these settings is unbounded, so it could never be admitted within memory.budget, {budget} bytes"
+            ),
         }
     }
 }
@@ -794,7 +853,28 @@ impl EffectiveSettings {
             effective.apply(name, value, Source::CommandLine)?;
         }
         effective.refuse_a_shared_folder_checked_too_seldom()?;
+        effective.refuse_a_memory_budget_below_one_scans_peak()?;
         Ok(effective)
+    }
+
+    #[must_use]
+    pub fn one_scans_peak_memory(&self) -> PeakMemory {
+        PeakMemory::from_the_scan(self.scan_settings().peak_memory())
+    }
+
+    pub(crate) fn refuse_a_memory_budget_below_one_scans_peak(&self) -> Result<(), SettingsError> {
+        let Some(budget) = self.command_settings().memory_budget else {
+            return Ok(());
+        };
+        let peak = self.one_scans_peak_memory();
+        let fits = match peak {
+            PeakMemory::Bounded(bytes) => bytes <= budget,
+            PeakMemory::Unbounded => false,
+        };
+        if fits {
+            return Ok(());
+        }
+        Err(SettingsError::MemoryBudgetBelowOneScansPeak { budget, peak })
     }
 
     pub(crate) fn refuse_a_shared_folder_checked_too_seldom(&self) -> Result<(), SettingsError> {
@@ -1070,6 +1150,7 @@ impl EffectiveSettings {
             )),
             shared_image_folder: SharedFolder::NotDeclared,
             confinement_required: true,
+            memory_budget: None,
         };
         for entry in &self.settings {
             apply_to_command(entry.setting.id, entry.value.clone(), &mut command);
@@ -1349,6 +1430,9 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
         (SettingId::EmbeddedExecutableSize, Value::Amount(amount)) => {
             limits.largest_embedded_executable = amount.limit();
         }
+        (SettingId::MatchingState, Value::Amount(amount)) => {
+            limits.largest_matching_state = amount.limit();
+        }
         (SettingId::PictureHashes, Value::Switch(on)) => {
             scan.picture_hashes = if on {
                 PictureHashes::Made
@@ -1425,7 +1509,8 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | SettingId::UnsignedPrograms
             | SettingId::PictureMemory
             | SettingId::EmbeddedExecutableSize
-            | SettingId::PictureHashes,
+            | SettingId::PictureHashes
+            | SettingId::MatchingState,
             Value::Amount(_)
             | Value::Count(_)
             | Value::Depth(_)
@@ -1445,6 +1530,7 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
         | (
             SettingId::OutputFormat
             | SettingId::ScansAtOnce
+            | SettingId::MemoryBudget
             | SettingId::WalkDepth
             | SettingId::SpillDirectory
             | SettingId::SpillSpace

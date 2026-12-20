@@ -736,3 +736,137 @@ fn debar_scan_and_debar_settings_warn_when_spill_directory_has_less_free_space_t
         "{REQUIREMENT}: debar scan: {warned}"
     );
 }
+
+fn one_scans_peak(command_line: &[(&str, &str)]) -> debar::PeakMemory {
+    debar::EffectiveSettings::from_given(&debar::GivenSettings {
+        settings_file: None,
+        environment: Vec::new(),
+        command_line: command_line
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect(),
+    })
+    .unwrap()
+    .one_scans_peak_memory()
+}
+
+fn refused_with(arguments: &[&str]) -> String {
+    let output = debar_settings(arguments, &[]);
+    assert!(
+        !output.status.success() && output.stdout.is_empty(),
+        "{arguments:?} was taken"
+    );
+    String::from_utf8(output.stderr).unwrap()
+}
+
+#[test]
+fn debar_scan_and_debar_settings_refuse_a_memory_budget_below_one_scans_peak_and_any_while_that_peak_is_unbounded()
+ {
+    const REQUIREMENT: &str = "debar scan And debar settings Refuse A memory.budget Below One Scan's Peak, And Any While That Peak Is Unbounded";
+    let peak = match one_scans_peak(&[]) {
+        debar::PeakMemory::Bounded(peak) => Some(peak),
+        debar::PeakMemory::Unbounded => None,
+    }
+    .unwrap();
+
+    let below = format!("--memory.budget={}B", peak - 1);
+    let refused = refused_with(&[&below]);
+    assert!(
+        refused.contains("memory.budget")
+            && refused.contains(&format!("{} bytes", peak - 1))
+            && refused.contains(&format!("{peak} bytes")),
+        "{REQUIREMENT}: {refused}"
+    );
+
+    let unbounded_cap = "--memory.waiting-candidates=unbounded";
+    let refused = refused_with(&["--memory.budget=1TiB", unbounded_cap]);
+    assert!(
+        refused.contains("memory.budget") && refused.contains("unbounded"),
+        "{REQUIREMENT}: {refused}"
+    );
+    assert_eq!(
+        one_scans_peak(&[("memory.waiting-candidates", "unbounded")]),
+        debar::PeakMemory::Unbounded,
+        "{REQUIREMENT}"
+    );
+
+    let exactly = format!("{peak}B");
+    for budget in [exactly.as_str(), "unbounded"] {
+        let taken = listed(&[&format!("--memory.budget={budget}")], &[]);
+        assert_eq!(
+            taken["memory.budget"].source, "command line",
+            "{REQUIREMENT}"
+        );
+    }
+    let taken = listed(&[unbounded_cap], &[]);
+    assert_eq!(
+        taken["memory.budget"].value, "\"unbounded\"",
+        "{REQUIREMENT}"
+    );
+
+    let directory = scratch_directory("memory-budget-refused").unwrap();
+    let scanned = directory.join("scanned");
+    write_file(&scanned, b"nothing to see").unwrap();
+    let output = Command::new(&release_binaries().unwrap().debar)
+        .env_clear()
+        .arg("scan")
+        .arg("--image")
+        .arg(directory.join("no-image"))
+        .arg(&below)
+        .arg(&scanned)
+        .output()
+        .unwrap();
+    let refused = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        output.stdout.is_empty() && refused.contains("memory.budget"),
+        "{REQUIREMENT}: debar scan: {refused}"
+    );
+}
+
+#[test]
+fn debar_scan_refuses_an_image_needing_more_matching_state_than_memory_matching_state() {
+    const REQUIREMENT: &str =
+        "debar scan Refuses An Image Needing More Matching State Than memory.matching-state";
+    const SETTINGS_REFUSED: i32 = 4;
+    let directory = scratch_directory("matching-state-refused").unwrap();
+    let compiled = acceptance::largest_file::expressions_to_the_end(&directory).unwrap();
+    let scanned = directory.join("scanned");
+    write_file(&scanned, b"nothing to see").unwrap();
+    let scan = |matching_state: &str| {
+        Command::new(&release_binaries().unwrap().debar)
+            .env_clear()
+            .arg("scan")
+            .arg("--image")
+            .arg(&compiled.image)
+            .arg("--confinement.required=false")
+            .arg(format!("--memory.matching-state={matching_state}"))
+            .arg(&scanned)
+            .output()
+            .unwrap()
+    };
+
+    let refused = scan("1B");
+    let said = String::from_utf8(refused.stderr).unwrap();
+    assert_eq!(
+        refused.status.code(),
+        Some(SETTINGS_REFUSED),
+        "{REQUIREMENT}: {said}"
+    );
+    assert!(
+        refused.stdout.is_empty(),
+        "{REQUIREMENT}: something was scanned"
+    );
+    assert!(
+        said.contains("memory.matching-state")
+            && said.contains("1 bytes")
+            && said.matches(" bytes").count() >= 2,
+        "{REQUIREMENT}: {said}"
+    );
+
+    let taken = scan("8MiB");
+    assert!(
+        matches!(taken.status.code(), Some(0..=3)) && !taken.stdout.is_empty(),
+        "{REQUIREMENT}: {}",
+        String::from_utf8_lossy(&taken.stderr)
+    );
+}

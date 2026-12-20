@@ -1,0 +1,103 @@
+use debar_image::{Image, ImageError, KindsMalformed, MatchingCounts};
+
+use crate::pattern_scan::{
+    ARMED_PART_HELD_OUTSIDE_ITS_MAPS, ARMED_PART_MAP_ENTRIES, HELD_PER_POSITIONAL_PROGRAM,
+    HELD_PER_PROGRAM_HIT_IN_A_PASS, HITS_HELD_PER_PASS,
+};
+
+pub const DEFAULT_MATCHING_STATE_BYTES: u64 = 128 * 1024 * 1024;
+
+const BITS_PER_BYTE: u64 = 8;
+const MAP_ENTRY_BYTES: u64 = 128;
+const COUNTED_START_BYTES: u64 = 16;
+const ARMED_IN_ORDER_BYTES: u64 = 8;
+const ARMED_CANDIDATE_BYTES: u64 = 8;
+const BITSETS_PER_SIGNATURE: u64 = 2;
+
+#[derive(Debug)]
+pub enum MatchingStateUnreadable {
+    Image(ImageError),
+    Kinds(KindsMalformed),
+}
+
+impl std::fmt::Display for MatchingStateUnreadable {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Image(error) => write!(formatter, "{error:?}"),
+            Self::Kinds(error) => write!(formatter, "the image's object kinds: {error:?}"),
+        }
+    }
+}
+
+impl std::error::Error for MatchingStateUnreadable {}
+
+pub fn largest_matching_state_bytes(image: &Image<'_>) -> Result<u64, MatchingStateUnreadable> {
+    let Some(kinds) = image
+        .object_kinds()
+        .map_err(MatchingStateUnreadable::Image)?
+    else {
+        return Ok(0);
+    };
+    let mut largest = 0u64;
+    for kind in kinds.described() {
+        let kind = kind.map_err(MatchingStateUnreadable::Kinds)?;
+        let Some(description) = kinds
+            .describe(kind)
+            .map_err(MatchingStateUnreadable::Kinds)?
+        else {
+            continue;
+        };
+        largest = largest.max(matching_state_of(description.matching_counts()));
+    }
+    Ok(largest)
+}
+
+fn matching_state_of(counts: MatchingCounts) -> u64 {
+    [
+        counts.pattern_signatures / BITS_PER_BYTE,
+        held_by_one_pass(counts.programs_at_one_position, counts.positional_programs),
+        counts.subsignatures / BITS_PER_BYTE,
+        counts
+            .logical_signatures
+            .saturating_mul(BITSETS_PER_SIGNATURE)
+            / BITS_PER_BYTE,
+        counts
+            .logical_signatures
+            .saturating_mul(ARMED_IN_ORDER_BYTES.saturating_add(ARMED_CANDIDATE_BYTES)),
+        counts.counted_subsignatures.saturating_mul(MAP_ENTRY_BYTES),
+        counts
+            .counted_matches_at_most
+            .saturating_mul(COUNTED_START_BYTES),
+        counts
+            .program_trigger_subsignatures
+            .saturating_mul(MAP_ENTRY_BYTES),
+        counts.armed_programs.saturating_mul(held_per_armed_part()),
+        counts
+            .armed_at_one_position
+            .saturating_mul(widened(HELD_PER_PROGRAM_HIT_IN_A_PASS)),
+    ]
+    .into_iter()
+    .fold(0u64, u64::saturating_add)
+}
+
+#[must_use]
+pub fn one_pass_hits_bytes(second_pass_programs: Option<u64>) -> Option<u64> {
+    widened(HITS_HELD_PER_PASS)
+        .checked_add(second_pass_programs?)?
+        .checked_mul(widened(HELD_PER_PROGRAM_HIT_IN_A_PASS))
+}
+
+fn held_per_armed_part() -> u64 {
+    widened(ARMED_PART_HELD_OUTSIDE_ITS_MAPS)
+        .saturating_add(widened(ARMED_PART_MAP_ENTRIES).saturating_mul(MAP_ENTRY_BYTES))
+}
+
+fn held_by_one_pass(programs_at_one_position: u64, positional_programs: u64) -> u64 {
+    programs_at_one_position
+        .saturating_mul(widened(HELD_PER_PROGRAM_HIT_IN_A_PASS))
+        .saturating_add(positional_programs.saturating_mul(widened(HELD_PER_POSITIONAL_PROGRAM)))
+}
+
+fn widened(bytes: usize) -> u64 {
+    u64::try_from(bytes).unwrap_or(u64::MAX)
+}
