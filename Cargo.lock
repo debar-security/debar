@@ -13,6 +13,7 @@ dependencies = [
  "md-5",
  "num-bigint",
  "ppmd-rust",
+ "regex-automata",
  "ring",
  "rustls",
  "serde_json",
@@ -272,6 +273,7 @@ name = "debar-command-line"
 version = "0.0.0"
 dependencies = [
  "debar",
+ "serde_json",
 ]
 
 [[package]]

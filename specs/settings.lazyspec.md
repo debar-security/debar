@@ -14,6 +14,17 @@ How each setting is named and set, and what `debar settings` shows.
 - `debar settings --describe` gives each setting's type, default, unit, what it does, whether a request may set it, and whether it applies live or at restart.
 - A setting that bounds a resource also gives what it bounds and how it sizes the machine.
 
+## Every Setting Says When To Change It And How To Size It
+
+- `debar settings --describe` gives each setting's `when to change` and `how to size`, neither empty.
+- No setting's description names a profiler, a build command, a CI runner or a processor model.
+
+## debar settings --format json Prints Every Setting As One JSON Document
+
+- `--format json` prints one JSON object whose `settings` array holds every setting the text listing holds, in the same order, each with its `name`, `value` and `source`.
+- With `--describe`, each also has its `scope`, `setting`, `does`, `when_to_change`, `how_to_size`, `type`, `unit`, `takes`, `default`, `environment`, `per_request`, `applies` and `changes_results`, the same as the text listing says; one that bounds a resource has `bounds` and `sizing`, and one that grants something has `grants`.
+- `--format` takes `text` or `json`; any other format is refused, and `debar settings` exits 4 printing no settings.
+
 ## A Setting Is Set On The Command Line By Its Scoped Name
 
 - `--limits.file-size=10MiB` sets `limits.file-size` to 10 MiB.

@@ -15,6 +15,7 @@ mod scan_measurement;
 mod scan_stop;
 mod scanner;
 mod setting_values;
+mod settings_guidance;
 mod settings_listing;
 mod settings_table;
 pub mod update;
@@ -50,7 +51,8 @@ pub use setting_values::{
     Amount, Kind, Level, OutputFormat, SecondsSinceTheEpoch, SpillMode, SpillSpace, Threads,
     ValidityMoment, Value, ValueNotTaken, WebAddress, WrittenValue,
 };
-pub use settings_listing::{Listing, settings_listing};
+pub use settings_guidance::Guidance;
+pub use settings_listing::{Listing, settings_json, settings_listing};
 pub use settings_table::{
     Applies, Bound, DEFAULT_IMAGE_COPY_DIRECTORY, PerRequest, Scope, Setting, SettingId,
     settings_table,

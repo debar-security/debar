@@ -25,8 +25,9 @@ use debar_image::{
 };
 
 use crate::setting_values::{Amount, Kind, Level, OutputFormat};
+use crate::settings_guidance::{Guidance, guidance};
 
-const RTF_OBJECT_DATA_DEPTH_SIZING: &str = "memory: each group open inside object data keeps the state of the object it pauses, about 120 bytes; massif's peak heap for `debar comparison-report` on an RTF with one such group was 267,661 bytes and with 65,536 was 8,138,801, so the default allows about 8 MB a document; processor: opening and closing a group is constant work, counted by `limits.scan-time` with the rest of the document; disk: none";
+const RTF_OBJECT_DATA_DEPTH_SIZING: &str = "memory: each group open inside object data keeps the state of the object it pauses, about 120 bytes, so the default allows about 8 MB a document; processor: opening and closing a group is constant work, counted by `limits.scan-time` with the rest of the document; disk: none";
 
 pub const DEFAULT_SPILL_DIRECTORY: &str = debar_scan::DEFAULT_SPILL_DIRECTORY;
 pub const DEFAULT_IMAGE_PATH: &str = "/var/lib/debar/image";
@@ -245,6 +246,11 @@ impl Setting {
     }
 
     #[must_use]
+    pub const fn guidance(&self) -> Guidance {
+        guidance(self.id)
+    }
+
+    #[must_use]
     pub const fn changes_results(&self) -> bool {
         (self.scope.changes_results() && !self.sizes_the_process()) || self.refuses_kept_content()
     }
@@ -289,9 +295,9 @@ const REGULAR_EXPRESSION_WORK_SIZING: &str = "it bounds the backtracking steps a
 
 const REGULAR_EXPRESSION_STACK_SIZING: &str = "each entry a search holds takes at most 32 bytes; `limits.regular-expression-stack` bounds them all, so one search holds at most that many times 32 bytes";
 
-const PROGRAM_WORK_SIZING: &str = "processor: a unit of program work took 3.12 to 5.92 ns on GitHub's x86_64 runner (Intel Xeon 6975P-C) and 4.74 to 7.91 ns on its arm64 runner (Neoverse-N2), calls the costliest, so the default allows one run about 14 to 35 s of processor there, and `limits.scan-time`, counting one unit for every 3 units of program work, bounds all of a scan's runs together; memory and disk: none";
+const PROGRAM_WORK_SIZING: &str = "processor: the default allows one run some tens of seconds of processor on a current server core, and `limits.scan-time`, counting one unit for every 3 units of program work, bounds all of a scan's runs together; memory and disk: none";
 
-const PROGRAM_STATE_SIZING: &str = "memory: a scan's peak heap grows by at most this amount while a run holds it, and by nothing once the run ends; massif's peak heap for `debar comparison-report` on a file whose program held all of the default 1 MiB was 918,848 bytes above the same scan with no program run; processor: setting up a run's state is charged as program work before it is made, one unit for every 293 bytes zeroed and every 235 bytes of starting globals copied, so `limits.program-work` and `limits.scan-time` bound it; disk: none";
+const PROGRAM_STATE_SIZING: &str = "memory: a scan's peak heap grows by at most this amount while a run holds it, and by nothing once the run ends; processor: setting up a run's state is charged as program work before it is made, so `limits.program-work` and `limits.scan-time` bound it; disk: none";
 
 const PROGRAM_BUFFERS_SIZING: &str = "memory: buffer pages are held within `memory.produced-bytes`, beside a working set of 16 pages (64 KiB) while a run uses buffers it cannot hold, and a page table of about 32 bytes for each page allocated, at most 1 MiB at the default; disk: under `spill.mode` `temp-file` the pages that do not fit are sealed into the scan's spill, so this amount, in whole 128 KiB chunks, is a term of the kept bound and of `spill.space` `auto`; processor: making a buffer is charged as program work, one unit for every 293 bytes zeroed, and every page opened from the spill is charged to `limits.scan-time` at its measured cost";
 
@@ -522,10 +528,10 @@ pub fn settings_table() -> [Setting; 83] {
                 unit: "outputs",
                 default: DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS,
             },
-            does: "The most views, entries and facts format modules may hand one scan beyond one for each byte they read, which no other limit counts; past it the scan fails.",
+            does: "The most views, entries and facts format modules may hand one scan beyond one for each byte they read, which no other limit counts; a scan handed more ends incomplete, naming `module-outputs`.",
             bound: Bound::Ceiling {
                 bounds: "the outputs format modules hand one scan",
-                sizing: "each output is held only while it is scanned; a scan failing here means a damaged or hostile file",
+                sizing: "each output is held only while it is scanned; a scan reaching it is reading a damaged or hostile file",
             },
             per_request: PerRequest::Allowed,
             applies: Applies::Live,
@@ -573,7 +579,7 @@ pub fn settings_table() -> [Setting; 83] {
             does: "How many entries of a Windows program's first icon group are measured for icon signatures; the icons of later entries are not compared, and `icon-group-entries` is named among the limits reached when an entry is left unmeasured, with no limit alert.",
             bound: Bound::Ceiling {
                 bounds: "the icons measured for one Windows program",
-                sizing: "each entry decodes the icons it names, each at most 256 by 256 pixels, scaled to at most 32 by 32 before it is measured, all counted by `limits.scan-time`; processor: `./in-toolchain cargo run --release --locked -p acceptance --bin icon-cost` builds programs of 100 and 1,000 entries, each a 32 by 32 icon of 256 colours no other icon has, and counts the instructions of scanning them with icon matching on and off: about 22 million instructions an entry at 100 entries and 23 million at 1,000, so the cost is linear in the entries measured (0.63 and 6.3 seconds on an Apple M2 Max); memory: one decoded icon, at most 256 KiB, is held at a time, and each measured icon keeps a few hundred bytes; the same tool measured peak resident memory of 4.3 MB at 100 entries and 7.6 MB at 1,000, whose file is 3 MB larger; disk: none",
+                sizing: "each entry decodes the icons it names, each at most 256 by 256 pixels, scaled to at most 32 by 32 before it is measured, all counted by `limits.scan-time`; processor: the cost is linear in the entries measured, a few milliseconds an entry on a current core; memory: one decoded icon, at most 256 KiB, is held at a time, and each measured icon keeps a few hundred bytes; disk: none",
             },
             per_request: PerRequest::Allowed,
             applies: Applies::Live,
@@ -684,7 +690,7 @@ pub fn settings_table() -> [Setting; 83] {
             does: "The most programs the second pass over an object searches through an index of its own, built for the signatures the first pass armed; with more armed, it searches every signature of the second pass instead, which costs time, not detections.",
             bound: Bound::Ceiling {
                 bounds: "the memory of the second pass's index",
-                sizing: "the index grows in proportion to the programs it holds, and the `logical_state_bound` example of `debar-matching` prints its largest size at the default; a lower value costs processor time on objects whose first pass arms many signatures",
+                sizing: "the index grows in proportion to the programs it holds; a lower value costs processor time on objects whose first pass arms many signatures",
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::Live,
@@ -762,7 +768,7 @@ pub fn settings_table() -> [Setting; 83] {
             does: "The most memory one scan holds at once to judge whether a Windows executable's signature trusts it: a record for each distinct certificate the signature embeds, the bookkeeping of the chain search, and the copies of a certificate, its signature and the signed attributes made while one is verified; a signature whose judgement does not fit does not trust the executable, which is scanned as any other, and the limit is named",
             bound: Bound::Ceiling {
                 bounds: "the memory one scan holds to judge a Windows executable's signature",
-                sizing: "memory only, held while one signature is judged and given back after, a little over 1 KiB for each distinct certificate it embeds; the 40 largest certificate tables among 4,956 signed Windows executables measured needed at most 4,446 bytes to be judged, so the default of 256 KiB is over 50 times that",
+                sizing: "memory only, held while one signature is judged and given back after, a little over 1 KiB for each distinct certificate it embeds; the largest certificate tables of signed Windows executables in use need a few KiB to be judged, so the default of 256 KiB leaves ample room",
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::Live,
@@ -999,7 +1005,7 @@ pub fn settings_table() -> [Setting; 83] {
             does: "The most matching state the image's signatures may need one scan to hold: the record of which signatures and parts of signatures an object's matching has seen and counted, and the candidates one position of one matching pass can bring, which grow with the signatures the image holds. A scan whose record grows past what the image declares it needs fails as a malformed image. An image that needs more is refused: at start, which then does not scan, and when a newer image is published, which is then not used and the image in use is kept. It never changes what a scan sees.",
             bound: Bound::Ceiling {
                 bounds: "the matching state one scan holds for the image's signatures",
-                sizing: "peak memory per scan grows by up to this amount; the `logical_state_bound` example of `debar-matching` prints what an image needs, 60,972,697 bytes for the pinned official databases, so the default of 128 MiB leaves room for them to grow; processor and disk: none",
+                sizing: "peak memory per scan grows by up to this amount; the official databases need about 61 MB, so the default of 128 MiB leaves room for them to grow; processor and disk: none",
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::AtRestart,
@@ -1375,7 +1381,7 @@ pub fn settings_table() -> [Setting; 83] {
             does: "With `image.shared-folder-written-only-by-updater` on, how long `debar update` keeps a generation after a newer image replaced its image at `image.path`, whatever `update.keep-previous` says, so that a scanner on another host still using the replaced image is never left mapping a removed file. The default outlasts a scanner's next look for a newer image and its longest scan, and a warm serverless function that checks for a newer image as each invocation starts. It takes no less than 15min, the longest a serverless invocation runs, and with the folder declared shared Debar refuses to start unless `image.check-interval` is at most a tenth of it. `unbounded` removes nothing by time. With the setting off it has no effect, since a scanner on this host keeps a removed image whole until it lets it go.",
             bound: Bound::Ceiling {
                 bounds: "how long a replaced image stays in a shared folder for the scanners still using it",
-                sizing: "disk: each generation kept holds its image, about 493MiB for the official databases, so at the default `update.interval` of 2 hours the default keeps about three more images; memory and processor: none",
+                sizing: "disk: each generation kept holds its image, about 493MiB for the official databases, so updating every 2 hours the default keeps about three more images; memory and processor: none",
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::AtRestart,

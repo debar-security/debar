@@ -15,6 +15,7 @@ use std::time::Duration;
 use acceptance::bzip2_files::bzip2_file;
 use acceptance::cabinet::{Compression, File as CabFile, Folder as CabFolder, cabinet};
 use acceptance::ole2_document::{Node, ole2_document};
+use acceptance::result_schema::{RESULT_LINE_SCHEMA, matches_the_result_line_schema};
 use acceptance::rtf_document::{ole1_object, package};
 use acceptance::seven_zip_archive::{
     Archive, Entry as SevenZipEntry, Folder, Method as SevenZipMethod, seven_zip_archive,
@@ -153,7 +154,9 @@ fn scanned(command: &mut Command) -> Checked<(Option<i32>, Vec<Value>)> {
     let output = output_within(command)?;
     let mut records = Vec::new();
     for line in String::from_utf8(output.stdout)?.lines() {
-        records.push(serde_json::from_str(line)?);
+        let record = serde_json::from_str(line)?;
+        matches_the_result_line_schema(&record)?;
+        records.push(record);
     }
     Ok((output.status.code(), records))
 }
@@ -583,6 +586,88 @@ fn a_file_that_cannot_be_scanned_gets_an_error_record_and_is_never_clean() -> Ch
         "{REQUIREMENT}"
     );
     assert_eq!(code, Some(1), "{REQUIREMENT}");
+    Ok(())
+}
+
+#[test]
+fn every_result_line_matches_the_published_result_line_schema() -> Checked<()> {
+    const REQUIREMENT: &str = "Every Result Line Matches The Published Result Line Schema";
+    let schema: Value = serde_json::from_slice(&std::fs::read(
+        acceptance::workspace_root().join(RESULT_LINE_SCHEMA),
+    )?)?;
+    assert_eq!(
+        schema["$schema"], "https://json-schema.org/draft/2020-12/schema",
+        "{REQUIREMENT}"
+    );
+
+    let (files, compiled) = images("scan-results-schema", None)?;
+    let tree = files.join("tree");
+    std::fs::create_dir(&tree)?;
+    write_file(&tree.join("clean"), &clean_contents())?;
+    write_file(&tree.join("detected"), &detected_contents())?;
+    write_file(&tree.join("large"), &[0x41; 4096])?;
+    std::os::unix::fs::symlink(tree.join("clean"), tree.join("link"))?;
+    let missing = files.join("missing");
+    let byte_names =
+        std::env::temp_dir().join(format!("debar-scan-results-schema-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&byte_names);
+    std::fs::create_dir(&byte_names)?;
+    let not_text = byte_names.join(OsStr::from_bytes(b"not-utf-8-\xff"));
+    write_file(&not_text, &clean_contents())?;
+
+    let output = output_within(
+        debar_scan(&compiled.image)?
+            .arg("--output.format=json-lines")
+            .arg("--limits.file-size=1KiB")
+            .arg(&tree)
+            .arg(&missing)
+            .arg(&not_text),
+    )?;
+    let _ = std::fs::remove_dir_all(&byte_names);
+    let lines = String::from_utf8(output.stdout)?;
+    let records: Vec<Value> = lines
+        .lines()
+        .map(serde_json::from_str)
+        .collect::<Result<_, _>>()?;
+    assert_eq!(records.len(), 6, "{REQUIREMENT}: {lines}");
+    for record in &records {
+        matches_the_result_line_schema(record)?;
+    }
+    let shapes = |field: &str, value: &str| {
+        records
+            .iter()
+            .any(|record| record.pointer(field).and_then(Value::as_str) == Some(value))
+    };
+    for (field, value) in [
+        ("/verdict", "clean"),
+        ("/verdict", "detected"),
+        ("/verdict", "incomplete"),
+        ("/skipped/reason", "link"),
+    ] {
+        assert!(
+            shapes(field, value),
+            "{REQUIREMENT}: no {field} {value}: {lines}"
+        );
+    }
+    assert!(
+        records.iter().any(|record| record.get("error").is_some()),
+        "{REQUIREMENT}: no error record: {lines}"
+    );
+    assert!(
+        records
+            .iter()
+            .any(|record| record.get("path_bytes").is_some()),
+        "{REQUIREMENT}: no path that is not UTF-8 text: {lines}"
+    );
+
+    let mut forged = records.first().cloned().ok_or("no record")?;
+    if let Some(record) = forged.as_object_mut() {
+        record.insert("unnamed".to_owned(), Value::Bool(true));
+    }
+    assert!(
+        matches_the_result_line_schema(&forged).is_err(),
+        "{REQUIREMENT}: a field the schema does not name matched: {forged}"
+    );
     Ok(())
 }
 

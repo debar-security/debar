@@ -870,3 +870,196 @@ fn debar_scan_refuses_an_image_needing_more_matching_state_than_memory_matching_
         String::from_utf8_lossy(&taken.stderr)
     );
 }
+
+const MAINTAINER_WORDS: [&str; 10] = [
+    "massif",
+    "valgrind",
+    "callgrind",
+    "in-toolchain",
+    "cargo ",
+    "runner",
+    "Xeon",
+    "Neoverse",
+    "Apple M",
+    "nanosecond",
+];
+
+const USER_TEXT_FIELDS: [&str; 6] = [
+    "does",
+    "when to change",
+    "how to size",
+    "bounds",
+    "sizing",
+    "grants",
+];
+
+#[test]
+fn every_setting_says_when_to_change_it_and_how_to_size_it() {
+    const REQUIREMENT: &str = "Every Setting Says When To Change It And How To Size It";
+    let settings = described();
+    assert!(settings.len() >= 17, "{REQUIREMENT}");
+    for fields in &settings {
+        let name = &fields["name"];
+        for field in ["when to change", "how to size"] {
+            assert!(
+                fields
+                    .get(field)
+                    .is_some_and(|text| !text.trim().is_empty()),
+                "{REQUIREMENT}: {name} has no {field}"
+            );
+        }
+        for field in USER_TEXT_FIELDS {
+            let Some(text) = fields.get(field) else {
+                continue;
+            };
+            for word in MAINTAINER_WORDS {
+                assert!(
+                    !text.contains(word),
+                    "{REQUIREMENT}: the {field} of {name} names {word:?}: {text}"
+                );
+            }
+        }
+    }
+}
+
+fn settings_document(arguments: &[&str]) -> Vec<serde_json::Value> {
+    let output = debar_settings(arguments, &[]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let document: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    document["settings"].as_array().unwrap().clone()
+}
+
+fn text_of_json(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::String(text) => format!("{text:?}"),
+        other => other.to_string(),
+    }
+}
+
+#[test]
+fn debar_settings_format_json_prints_every_setting_as_one_json_document() {
+    const REQUIREMENT: &str =
+        "debar settings --format json Prints Every Setting As One JSON Document";
+    let as_text = listed(&["--limits.file-size=10MiB"], &[]);
+    let values = settings_document(&["--format", "json", "--limits.file-size=10MiB"]);
+    assert_eq!(values.len(), as_text.len(), "{REQUIREMENT}");
+    for record in &values {
+        let name = record["name"].as_str().unwrap();
+        let listed = &as_text[name];
+        assert_eq!(
+            text_of_json(&record["value"]),
+            listed.value,
+            "{REQUIREMENT}: {name}"
+        );
+        assert_eq!(
+            record["source"].as_str(),
+            Some(listed.source.as_str()),
+            "{REQUIREMENT}: {name}"
+        );
+        assert!(record.get("does").is_none(), "{REQUIREMENT}: {name}");
+    }
+
+    let text_order: Vec<String> = described()
+        .into_iter()
+        .map(|fields| fields["name"].clone())
+        .collect();
+    let described_text: BTreeMap<String, BTreeMap<String, String>> = described()
+        .into_iter()
+        .map(|fields| (fields["name"].clone(), fields))
+        .collect();
+    let records = settings_document(&["--describe", "--format=json"]);
+    let json_order: Vec<String> = records
+        .iter()
+        .map(|record| record["name"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(json_order, text_order, "{REQUIREMENT}");
+    for record in &records {
+        let name = record["name"].as_str().unwrap();
+        the_record_says_what_the_text_says(REQUIREMENT, record, &described_text[name]);
+    }
+
+    let (code, stdout, stderr) = refusal(&["--format", "yaml"], &[]);
+    assert_eq!(code, Some(4), "{REQUIREMENT}");
+    assert!(stdout.is_empty(), "{REQUIREMENT}: {stdout}");
+    assert!(stderr.contains("--format"), "{REQUIREMENT}: {stderr}");
+}
+
+fn the_record_says_what_the_text_says(
+    requirement: &str,
+    record: &serde_json::Value,
+    text: &BTreeMap<String, String>,
+) {
+    const DESCRIBED_FIELDS: [&str; 13] = [
+        "scope",
+        "setting",
+        "does",
+        "when_to_change",
+        "how_to_size",
+        "type",
+        "unit",
+        "takes",
+        "default",
+        "environment",
+        "per_request",
+        "applies",
+        "changes_results",
+    ];
+    let name = record["name"].as_str().unwrap();
+    for field in DESCRIBED_FIELDS {
+        assert!(
+            record.get(field).is_some(),
+            "{requirement}: {name} has no {field}"
+        );
+    }
+    assert_eq!(
+        format!(
+            "{}.{}",
+            record["scope"].as_str().unwrap(),
+            record["setting"].as_str().unwrap()
+        ),
+        name,
+        "{requirement}"
+    );
+    for (json_field, text_field) in [
+        ("does", "does"),
+        ("when_to_change", "when to change"),
+        ("how_to_size", "how to size"),
+        ("type", "type"),
+        ("unit", "unit"),
+        ("takes", "takes"),
+        ("environment", "environment"),
+        ("bounds", "bounds"),
+        ("sizing", "sizing"),
+        ("grants", "grants"),
+    ] {
+        assert_eq!(
+            record.get(json_field).and_then(serde_json::Value::as_str),
+            text.get(text_field).map(String::as_str),
+            "{requirement}: {name} {json_field}"
+        );
+    }
+    assert_eq!(
+        text_of_json(&record["default"]),
+        text["default"],
+        "{requirement}: {name} default"
+    );
+    let per_request = if record["per_request"].as_bool().unwrap() {
+        "yes"
+    } else {
+        "no"
+    };
+    assert_eq!(per_request, text["per-request"], "{requirement}: {name}");
+    assert_eq!(
+        record["applies"].as_str().unwrap().replace('-', " "),
+        text["applies"],
+        "{requirement}: {name}"
+    );
+    assert!(
+        record["changes_results"].is_boolean(),
+        "{requirement}: {name}"
+    );
+}
