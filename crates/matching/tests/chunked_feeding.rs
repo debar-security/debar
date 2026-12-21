@@ -429,6 +429,103 @@ fn random_signature(random: &mut Random, shared_last_parts: [[u8; 2]; 2]) -> Pat
     pattern(elements)
 }
 
+fn long_first_part_signature(random: &mut Random) -> Vec<PatternElement> {
+    let mut elements = vec![exactly(random.byte()), exactly(random.byte())];
+    for _ in 0..1 + random.below(3) {
+        elements.push(PatternElement::Gap {
+            minimum: random.below(4) as u32,
+            maximum: Some(4 + random.below(120) as u32),
+        });
+        elements.push(exactly(random.byte()));
+    }
+    let minimum = random.below(4) as u32;
+    elements.push(PatternElement::PartBreak {
+        minimum,
+        maximum: (random.below(5) != 0).then(|| minimum + random.below(300) as u32),
+    });
+    elements.extend((0..4).map(|_| exactly(random.byte())));
+    elements
+}
+
+fn image_of_long_first_parts(random: &mut Random) -> (Vec<u8>, Vec<Vec<PatternElement>>) {
+    let mut builder = ImageBuilder::new();
+    builder.set_part_memory(
+        GENERIC,
+        PartMemory::FirstAndLatestEnds {
+            latest: 1 + random.below(4) as u32,
+        },
+    );
+    let names = ["Test.LongFirst-0", "Test.LongFirst-1"];
+    let signatures: Vec<Vec<PatternElement>> = (0..1 + random.below(2))
+        .map(|_| long_first_part_signature(random))
+        .collect();
+    for (name, elements) in names.iter().zip(&signatures) {
+        builder
+            .add_pattern_signature(&PatternSignature {
+                group: GENERIC,
+                category: Category::Malware,
+                placement: Placement::Anywhere,
+                report_rank: 0,
+                pattern: &pattern(elements.clone()),
+                outcome: PatternOutcome::Detection {
+                    name,
+                    indicator: Indicator::Strong,
+                },
+            })
+            .unwrap();
+    }
+    recognising(&mut builder);
+    (builder.finish().unwrap(), signatures)
+}
+
+fn object_of_parts(random: &mut Random, signatures: &[Vec<PatternElement>]) -> Vec<u8> {
+    let target = 50 + random.below(8000) as usize;
+    let mut object = Vec::new();
+    while object.len() < target {
+        let elements = &signatures[random.below(signatures.len() as u64) as usize];
+        let part_break = elements
+            .iter()
+            .position(|element| matches!(element, PatternElement::PartBreak { .. }))
+            .unwrap();
+        let later_part: Vec<u8> = elements[part_break + 1..]
+            .iter()
+            .filter_map(|element| match element {
+                PatternElement::Byte(byte) => Some(byte.value),
+                _ => None,
+            })
+            .collect();
+        if random.below(2) == 0 {
+            object.extend_from_slice(&later_part);
+        } else {
+            for element in &elements[..part_break] {
+                match element {
+                    PatternElement::Byte(byte) => object.push(byte.value),
+                    PatternElement::Gap { minimum, maximum } => {
+                        let most = maximum.unwrap_or(*minimum);
+                        let length = (*minimum
+                            + random.below(u64::from(most - *minimum) + 1) as u32)
+                            as usize;
+                        let gap_start = object.len();
+                        object.resize(gap_start + length, BYTE_NO_PATTERN_HOLDS);
+                        if length >= later_part.len() && random.below(2) == 0 {
+                            let at = gap_start
+                                + random.below((length - later_part.len() + 1) as u64) as usize;
+                            object[at..at + later_part.len()].copy_from_slice(&later_part);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let filler = if random.below(5) == 0 { 2500 } else { 400 };
+        object.resize(
+            object.len() + random.below(filler) as usize,
+            BYTE_NO_PATTERN_HOLDS,
+        );
+    }
+    object
+}
+
 fn random_image(random: &mut Random) -> Vec<u8> {
     let mut builder = ImageBuilder::new();
     let finds_types = random.below(2) == 0;
@@ -569,11 +666,18 @@ fn programs_put_to_rest_while_much_is_left_to_scan_give_the_outcome_of_a_scan_to
  {
     let mut random = Random(0x0a57);
     for round in 0..ROUNDS {
-        let bytes = random_image(&mut random);
+        let (bytes, object) = if round % 2 == 0 {
+            let bytes = random_image(&mut random);
+            let object: Vec<u8> = (0..50 + random.below(6000))
+                .map(|_| random.byte())
+                .collect();
+            (bytes, object)
+        } else {
+            let (bytes, signatures) = image_of_long_first_parts(&mut random);
+            let object = object_of_parts(&mut random, &signatures);
+            (bytes, object)
+        };
         let image = Image::open(&bytes).unwrap();
-        let object: Vec<u8> = (0..50 + random.below(6000))
-            .map(|_| random.byte())
-            .collect();
         let mut followed_by_room = object.clone();
         followed_by_room.resize(
             object.len() + ROOM_FOR_PROGRAMS_TO_REST,
@@ -587,7 +691,14 @@ fn programs_put_to_rest_while_much_is_left_to_scan_give_the_outcome_of_a_scan_to
                 every_match,
                 &MatchingBounds::DEFAULT,
             );
-            for chunks in [&[followed_by_room.len()][..], &[7, 3], &[4096]] {
+            let random_chunk = 1 + random.below(64) as usize;
+            for chunks in [
+                &[followed_by_room.len()][..],
+                &[1],
+                &[random_chunk],
+                &[7, 3],
+                &[4096],
+            ] {
                 assert_eq!(
                     outcomes_described(
                         &image,
@@ -645,5 +756,57 @@ fn a_later_part_held_back_until_its_earlier_part_is_found_is_found_after_it_in_t
         &MatchingBounds::DEFAULT,
     );
     assert!(found.contains("Test.Held-1"), "{found}");
+    assert_the_same_whatever_the_chunks(&image, &object, &found);
+}
+
+#[test]
+fn a_first_part_still_unread_when_a_lone_later_part_is_verified_chains_with_a_later_one() {
+    let mut builder = ImageBuilder::new();
+    builder.set_part_memory(GENERIC, PartMemory::FirstAndLatestEnds { latest: 3 });
+    let mut first: Vec<u8> = b"HEAD".to_vec();
+    first.extend((0..46u32).map(|index| b'a' + (index % 26) as u8));
+    first.extend_from_slice(b"TAIL");
+    first.extend((0..146u32).map(|index| b'a' + (index % 26) as u8));
+    let mut elements = exact_run(&first);
+    elements.push(PatternElement::PartBreak {
+        minimum: 0,
+        maximum: Some(2000),
+    });
+    elements.extend(exact_run(b"TAIL"));
+    builder
+        .add_pattern_signature(&PatternSignature {
+            group: GENERIC,
+            category: Category::Malware,
+            placement: Placement::Anywhere,
+            report_rank: 0,
+            pattern: &pattern(elements),
+            outcome: PatternOutcome::Detection {
+                name: "Test.LookBack-1",
+                indicator: Indicator::Strong,
+            },
+        })
+        .unwrap();
+    recognising(&mut builder);
+    let bytes = builder.finish().unwrap();
+    let image = Image::open(&bytes).unwrap();
+    let mut object = first.clone();
+    object.resize(3000, BYTE_NO_PATTERN_HOLDS);
+    object.extend_from_slice(&first);
+    object.resize(10_000, BYTE_NO_PATTERN_HOLDS);
+    object.extend_from_slice(&first);
+    object.resize(object.len() + 10, BYTE_NO_PATTERN_HOLDS);
+    object.extend_from_slice(b"TAIL");
+    object.resize(
+        object.len() + ROOM_FOR_PROGRAMS_TO_REST,
+        BYTE_NO_PATTERN_HOLDS,
+    );
+    let found = outcomes_described(
+        &image,
+        &object,
+        &[object.len()],
+        true,
+        &MatchingBounds::DEFAULT,
+    );
+    assert!(found.contains("Test.LookBack-1"), "{found}");
     assert_the_same_whatever_the_chunks(&image, &object, &found);
 }

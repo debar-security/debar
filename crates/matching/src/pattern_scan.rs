@@ -2999,6 +2999,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         };
         let queued_reach = self.settings.bounds.queued_reach;
         if placement != Placement::Anywhere
+            || ready_after_its_anchor(first_part) > ready_after_its_anchor(successor)
             || reaches_beyond_the_queue(first_part, queued_reach)
             || reaches_beyond_the_queue(successor, queued_reach)
         {
@@ -3882,12 +3883,13 @@ fn rest_pays_off(object_length: u64, probed_to: u64) -> bool {
 }
 
 fn reaches_beyond_the_queue(program: &ProgramHeader, queued_reach: Option<u64>) -> bool {
-    queued_reach.is_some_and(|reach| {
-        u64::from(program.longest.get())
-            .saturating_add(u64::from(program.after_reach.get()))
-            .saturating_sub(u64::from(program.anchor_nearest.get()))
-            > reach
-    })
+    queued_reach.is_some_and(|reach| ready_after_its_anchor(program) > reach)
+}
+
+fn ready_after_its_anchor(program: &ProgramHeader) -> u64 {
+    u64::from(program.longest.get())
+        .saturating_add(u64::from(program.after_reach.get()))
+        .saturating_sub(u64::from(program.anchor_nearest.get()))
 }
 
 fn predecessor_found_in_the_long_tables(
