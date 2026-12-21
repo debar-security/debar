@@ -27,19 +27,7 @@ pub struct Generator {
     pub build: fn() -> Vec<u8>,
 }
 
-pub const LOOSER_BOUNDS_IN_TENTHS: [(&str, &str, u64); 7] = [
-    ("cabinet", "MSZIP empty dynamic blocks", 28),
-    ("RAR", "RAR5 empty blocks, each with its tables", 33),
-    ("RAR", "RAR 3.x empty blocks, each with its tables", 34),
-    ("RAR", "RAR 2.0 empty blocks, each with its tables", 37),
-    ("RAR", "RAR 1.5 literals", 40),
-    (
-        "RAR",
-        "RAR 2.0 empty four-channel audio blocks, each with its tables",
-        44,
-    ),
-    ("cabinet", "LZX one-byte verbatim blocks", 400),
-];
+pub const LOOSER_BOUNDS_IN_TENTHS: [(&str, &str, u64); 0] = [];
 
 #[must_use]
 pub fn looser_bound_in_tenths_of(generator: &Generator) -> Option<u64> {
@@ -58,8 +46,10 @@ const GZIP_MEMBERS: &str = "crates/formats/src/gzip/decompressed.rs";
 const PDF_DOCUMENT: &str = "crates/formats/src/pdf/document.rs";
 const CABINET_MSZIP: &str = "crates/formats/src/cabinet/mszip.rs";
 const CABINET_LZX: &str = "crates/formats/src/cabinet/lzx.rs";
+const CABINET_LZX_CODES: &str = "crates/formats/src/cabinet/lzx_codes.rs";
 const RAR20_TABLES: &str = "crates/formats/src/rar/rar20_tables.rs";
 const RAR3_TABLES: &str = "crates/formats/src/rar/rar3_tables.rs";
+const RAR3_DECODER: &str = "crates/formats/src/rar/rar3_decoder.rs";
 const RAR5_DECODER: &str = "crates/formats/src/rar/rar5_decoder.rs";
 const RAR_CODES: &str = "crates/formats/src/rar/rar_codes.rs";
 const BZIP2_STREAM: &str = "crates/formats/src/bzip2_stream.rs";
@@ -309,7 +299,10 @@ pub const GENERATORS: &[Generator] = &[
     Generator {
         format: "cabinet",
         input: "LZX one-byte verbatim blocks",
-        event_sites: &[(CABINET_LZX, "LzxBlock")],
+        event_sites: &[
+            (CABINET_LZX, "LzxBlock"),
+            (CABINET_LZX_CODES, "CodeLookupTable"),
+        ],
         build: || cabinet_of_one_byte_lzx_blocks(LzxBlocks::Verbatim, LZX_VERBATIM_BLOCKS),
     },
     Generator {
@@ -321,25 +314,19 @@ pub const GENERATORS: &[Generator] = &[
     Generator {
         format: "RAR",
         input: "RAR 1.5 literals",
-        event_sites: &[],
+        event_sites: &[(RAR3_DECODER, "Rar15Step")],
         build: rar15_of_literals,
     },
     Generator {
         format: "RAR",
         input: "RAR 2.0 empty blocks, each with its tables",
-        event_sites: &[
-            (RAR20_TABLES, "RarBlock"),
-            (RAR_CODES, "CanonicalCodeTable"),
-        ],
+        event_sites: &[(RAR20_TABLES, "RarBlock"), (RAR_CODES, "PrefixCache")],
         build: || rar20_of_empty_blocks(&rar20_compression::Block::Lz(Vec::new())),
     },
     Generator {
         format: "RAR",
         input: "RAR 2.0 empty four-channel audio blocks, each with its tables",
-        event_sites: &[
-            (RAR20_TABLES, "RarBlock"),
-            (RAR_CODES, "CanonicalCodeTable"),
-        ],
+        event_sites: &[(RAR20_TABLES, "RarBlock"), (RAR_CODES, "PrefixCache")],
         build: || {
             rar20_of_empty_blocks(&rar20_compression::Block::Audio {
                 channels: RAR20_AUDIO_CHANNELS,
@@ -350,16 +337,13 @@ pub const GENERATORS: &[Generator] = &[
     Generator {
         format: "RAR",
         input: "RAR 3.x empty blocks, each with its tables",
-        event_sites: &[(RAR3_TABLES, "RarBlock"), (RAR_CODES, "CanonicalCodeTable")],
+        event_sites: &[(RAR3_TABLES, "RarBlock"), (RAR_CODES, "PrefixCache")],
         build: rar3_of_empty_blocks_with_tables,
     },
     Generator {
         format: "RAR",
         input: "RAR5 empty blocks, each with its tables",
-        event_sites: &[
-            (RAR5_DECODER, "RarBlock"),
-            (RAR_CODES, "CanonicalCodeTable"),
-        ],
+        event_sites: &[(RAR5_DECODER, "RarBlock"), (RAR_CODES, "PrefixCache")],
         build: rar5_of_empty_blocks_with_tables,
     },
     Generator {

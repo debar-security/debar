@@ -101,10 +101,10 @@ What a scan leaves unscanned because of a size, and what it reports for it.
 - ZIPs: of many empty Deflate members, many empty stored members or many one-byte stored members, of a Deflate member of empty dynamic blocks, and of Deflate64 members of empty fixed or empty dynamic blocks.
 - gzip files of many empty members, or of a member of empty dynamic blocks.
 - PDFs of a FlateDecode stream of empty dynamic blocks, of many objects with no dictionary, and of many objects with a one-byte stream after a dictionary of 40 names.
-- Cabinets of MSZIP empty fixed blocks, and of one-byte LZX uncompressed blocks.
+- Cabinets of MSZIP empty fixed or empty dynamic blocks, and of one-byte LZX verbatim or uncompressed blocks.
+- RAR archives of RAR 1.5 literals, and of empty blocks each with its tables in RAR 2.0 (also as four-channel audio), RAR 3.x and RAR5.
 - A bzip2 file of one-byte blocks.
 - xz files of empty blocks, or of one-byte LZMA2 chunks each resetting its model; 7z archives of one-byte LZMA2 folders, or of one-byte LZMA folders of the most literal coders.
-- Seven inputs are held, on every architecture, only to looser bounds of what they are charged: a cabinet of MSZIP empty dynamic blocks to 2.8 times; RAR archives of RAR5 empty blocks to 3.3 times, of RAR 3.x empty blocks to 3.4 times, of RAR 2.0 empty blocks to 3.7 times, of RAR 1.5 literals to 4 times and of RAR 2.0 empty four-channel audio blocks to 4.4 times; and a cabinet of one-byte LZX verbatim blocks to 40 times.
 - It is not shown for PPMd-coded RAR 3.x or 7z content, BCJ2-filtered 7z content, OLE2 streams, packed Windows programs or the yC emulator.
 
 ## Reading A PDF Of Many Small Objects Never Costs More Than It Is Charged

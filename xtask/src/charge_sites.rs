@@ -2,7 +2,7 @@ use std::path::{Component, Path, PathBuf};
 
 use crate::requirements::TextFile;
 
-pub const ALLOWED_CHARGE_SITES: [&str; 98] = [
+pub const ALLOWED_CHARGE_SITES: [&str; 99] = [
     "crates/formats/src/aspack_packed_executables.rs",
     "crates/formats/src/aspack_packed_executables/blocks.rs",
     "crates/formats/src/authenticode/digests.rs",
@@ -13,6 +13,7 @@ pub const ALLOWED_CHARGE_SITES: [&str; 98] = [
     "crates/formats/src/bzip2_stream.rs",
     "crates/formats/src/cabinet/files.rs",
     "crates/formats/src/cabinet/lzx.rs",
+    "crates/formats/src/cabinet/lzx_codes.rs",
     "crates/formats/src/cabinet/lzx_folder.rs",
     "crates/formats/src/cabinet/mszip.rs",
     "crates/formats/src/context.rs",

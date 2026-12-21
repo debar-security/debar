@@ -27,7 +27,11 @@ const INSTRUCTIONS_FOR_A_RAR_BLOCK: u64 = INSTRUCTIONS_FOR_A_DEFLATE_BLOCK;
 const INSTRUCTIONS_FOR_A_DEFLATE_LOOKUP_LENGTH: u64 = 140;
 const INSTRUCTIONS_FOR_A_DEFLATE_SYMBOL: u64 = 160;
 const INSTRUCTIONS_FOR_A_DEFLATE_HEADER_BIT_READ: u64 = 44;
-const INSTRUCTIONS_FOR_A_CANONICAL_CODE_LENGTH: u64 = 60;
+const INSTRUCTIONS_FOR_A_CANONICAL_CODE_LENGTH: u64 = 110;
+const INSTRUCTIONS_FOR_A_CODE_LOOKUP_LENGTH: u64 = 12;
+const INSTRUCTIONS_FOR_A_CODE_LOOKUP_ENTRY: u64 = 18;
+const INSTRUCTIONS_FOR_A_CACHED_PREFIX: u64 = 320;
+const INSTRUCTIONS_FOR_A_RAR15_STEP: u64 = 240;
 const INSTRUCTIONS_FOR_A_BZIP2_BLOCK: u64 = 5_000;
 const INSTRUCTIONS_FOR_A_COMPRESSED_MEMBER: u64 = 18_000;
 const INSTRUCTIONS_FOR_A_CONTENT_OUTPUT: u64 = 4_000;
@@ -167,6 +171,14 @@ pub enum SetupWork {
     CanonicalCodeTable {
         lengths: usize,
     },
+    CodeLookupTable {
+        lengths: usize,
+        entries: usize,
+    },
+    PrefixCache {
+        prefixes: usize,
+    },
+    Rar15Step,
     Bzip2Block,
     CompressedMember,
     ContentOutput,
@@ -289,6 +301,17 @@ impl SetupWork {
             Self::CanonicalCodeTable { lengths } => parts_for_instructions(
                 as_count(lengths).saturating_mul(INSTRUCTIONS_FOR_A_CANONICAL_CODE_LENGTH),
             ),
+            Self::CodeLookupTable { lengths, entries } => parts_for_instructions(
+                as_count(lengths)
+                    .saturating_mul(INSTRUCTIONS_FOR_A_CODE_LOOKUP_LENGTH)
+                    .saturating_add(
+                        as_count(entries).saturating_mul(INSTRUCTIONS_FOR_A_CODE_LOOKUP_ENTRY),
+                    ),
+            ),
+            Self::PrefixCache { prefixes } => parts_for_instructions(
+                as_count(prefixes).saturating_mul(INSTRUCTIONS_FOR_A_CACHED_PREFIX),
+            ),
+            Self::Rar15Step => parts_for_instructions(INSTRUCTIONS_FOR_A_RAR15_STEP),
             Self::Bzip2Block => parts_for_instructions(INSTRUCTIONS_FOR_A_BZIP2_BLOCK),
             Self::CompressedMember => parts_for_instructions(INSTRUCTIONS_FOR_A_COMPRESSED_MEMBER),
             Self::ContentOutput => parts_for_instructions(INSTRUCTIONS_FOR_A_CONTENT_OUTPUT),
