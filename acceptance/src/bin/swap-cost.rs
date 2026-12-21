@@ -169,6 +169,15 @@ fn switch_while_a_scan_holds_the_older(
         {
             println!("{}", printed_reservation(span, first, second));
         }
+        publish(newer, served)?;
+        match open_the_newer_image(&image) {
+            ImageCheck::WaitingForScans => {}
+            other => {
+                return Err(Failure(format!(
+                    "no scan held the older image while two were measured: {other:?}"
+                )));
+            }
+        }
         drop(retained_heap);
         drop(reserved);
         drop(stop_the_retained_thread);
