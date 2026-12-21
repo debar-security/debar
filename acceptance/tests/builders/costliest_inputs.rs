@@ -26,19 +26,6 @@ pub struct Generator {
     pub build: fn() -> Vec<u8>,
 }
 
-pub const LOOSER_BOUNDS: [(&str, &str, u64); 2] = [
-    ("cabinet", "MSZIP empty dynamic blocks", 3),
-    ("cabinet", "LZX one-byte verbatim blocks", 45),
-];
-
-#[must_use]
-pub fn looser_bound_of(generator: &Generator) -> Option<u64> {
-    LOOSER_BOUNDS
-        .iter()
-        .find(|(format, input, _)| *format == generator.format && *input == generator.input)
-        .map(|(_, _, times)| *times)
-}
-
 pub const FILE_TYPES: &str = "\
 0:0:435753:SWF (zlib compressed):CL_TYPE_ANY:CL_TYPE_SWF:71
 0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP
@@ -245,7 +232,7 @@ pub const GENERATORS: &[Generator] = &[
     Generator {
         format: "cabinet",
         input: "LZX one-byte verbatim blocks",
-        event_kinds: &["LzxBlock", "CanonicalCodeTable"],
+        event_kinds: &["LzxBlock", "CodeLookupTable"],
         build: || cabinet_of_one_byte_lzx_blocks(LzxBlocks::Verbatim, LZX_VERBATIM_BLOCKS),
     },
     Generator {

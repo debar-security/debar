@@ -101,10 +101,9 @@ What a scan leaves unscanned because of a size, and what it reports for it.
 - ZIPs: of many empty Deflate members, many empty stored members or many one-byte stored members, of a Deflate member of empty dynamic blocks, and of Deflate64 members of empty fixed or empty dynamic blocks.
 - gzip files of many empty members, or of a member of empty dynamic blocks.
 - PDFs of a FlateDecode stream of empty dynamic blocks, of many objects with no dictionary, and of many objects with a one-byte stream after a dictionary of 40 names.
-- Cabinets of MSZIP empty fixed blocks, and of one-byte LZX uncompressed blocks.
+- Cabinets of MSZIP empty fixed or empty dynamic blocks, and of one-byte LZX verbatim or uncompressed blocks.
 - A RAR5 archive of empty blocks, each with its tables; a bzip2 file of one-byte blocks.
 - xz files of empty blocks, or of one-byte LZMA2 chunks each resetting its model; 7z archives of one-byte LZMA2 folders, or of one-byte LZMA folders of the most literal coders.
-- Two inputs are held only to looser bounds: a cabinet of MSZIP empty dynamic blocks to 3 times what it is charged, and a cabinet of one-byte LZX verbatim blocks to 45 times.
 
 ## Reading A PDF Of Many Small Objects Never Costs More Than It Is Charged
 

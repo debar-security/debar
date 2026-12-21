@@ -10,14 +10,9 @@ const EVENT_KINDS_START: &str = "pub enum SetupWork {";
 
 #[must_use]
 pub fn most_instructions_for(units_charged: u64) -> u64 {
-    most_instructions_at(units_charged, MOST_WORK_DONE_FOR_THE_WORK_CHARGED)
-}
-
-#[must_use]
-pub fn most_instructions_at(units_charged: u64, times_charged: u64) -> u64 {
     units_charged
         .saturating_mul(INSTRUCTIONS_A_UNIT_STANDS_FOR)
-        .saturating_mul(times_charged)
+        .saturating_mul(MOST_WORK_DONE_FOR_THE_WORK_CHARGED)
 }
 
 pub fn fixed_cost_event_kinds() -> Outcome<Vec<String>> {

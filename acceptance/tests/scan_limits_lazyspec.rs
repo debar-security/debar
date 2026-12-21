@@ -1786,12 +1786,11 @@ mod content_cost {
     use std::path::Path;
 
     use acceptance::scan_time_envelope::{
-        EVENT_KINDS_PROVEN_BY_PICTURES, fixed_cost_event_kinds, most_instructions_at,
-        most_instructions_for,
+        EVENT_KINDS_PROVEN_BY_PICTURES, fixed_cost_event_kinds, most_instructions_for,
     };
     use acceptance::{compile, instructions_to_measure_scan, scratch_directory, write_file};
 
-    use super::costliest_inputs::{FILE_TYPES, GENERATORS, looser_bound_of};
+    use super::costliest_inputs::{FILE_TYPES, GENERATORS};
     use super::work_units_to_scan;
 
     const REQUIREMENT: &str = "No Format's Content Costs More Than Twice What It Is Charged";
@@ -1853,18 +1852,8 @@ mod content_cost {
                 generator.input,
                 file.len()
             );
-            let within_twice = spent <= most_instructions_for(charged);
-            match looser_bound_of(generator) {
-                None if !within_twice => overspent.push(line.clone()),
-                Some(times) if spent > most_instructions_at(charged, times) => {
-                    overspent.push(format!(
-                        "{line}, more than its looser bound of {times} times"
-                    ));
-                }
-                Some(_) if within_twice => overspent.push(format!(
-                    "{line}, now within twice what it is charged: drop its looser bound"
-                )),
-                None | Some(_) => {}
+            if spent > most_instructions_for(charged) {
+                overspent.push(line.clone());
             }
             measured.push(line);
         }
