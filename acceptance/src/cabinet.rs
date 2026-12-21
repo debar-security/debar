@@ -1,8 +1,8 @@
-use std::io::{self, Write as _};
+mod mszip_frames;
 
-use flate2::Compression as Level;
-use flate2::write::DeflateEncoder;
+use std::io;
 
+use crate::cabinet::mszip_frames::mszip_deflated;
 use crate::lzx_compression::{LzxBlocks, LzxSettings, lzx_frames};
 
 const SIGNATURE: &[u8] = b"MSCF";
@@ -260,11 +260,7 @@ fn packed_by(compression: Compression, joined: &[u8]) -> io::Result<Vec<Vec<u8>>
         }
         Compression::Mszip => joined
             .chunks(BLOCK_BYTES)
-            .map(|block| {
-                let mut encoder = DeflateEncoder::new(Vec::new(), Level::default());
-                encoder.write_all(block)?;
-                Ok([MSZIP_MARK, encoder.finish()?.as_slice()].concat())
-            })
+            .map(|block| Ok([MSZIP_MARK, mszip_deflated(block)?.as_slice()].concat()))
             .collect::<io::Result<Vec<_>>>()?,
         Compression::Lzx(settings) => lzx_frames(joined, settings).ok_or_else(|| {
             io::Error::new(

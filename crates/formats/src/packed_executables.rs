@@ -91,7 +91,9 @@ fn outputs_in_the_reference_order<'o>(
     let mew_not_unpacked = matches!(mew, MewAttempt::NotUnpacked);
     let upack = upack_attempt(object, &layout, switched_on, context)?;
     match upack {
-        UpackAttempt::Unpacked(unpacked) => return Ok(vec![upack_child(&unpacked, context)?]),
+        UpackAttempt::Unpacked(unpacked) => {
+            return Ok(vec![upack_child(object, &unpacked, context)?]);
+        }
         UpackAttempt::ScanEnds => return Ok(outputs),
         UpackAttempt::SwitchedOff if context.records_wanted() => {
             outputs.push(ModuleOutput::SwitchedOff(Unsupported::UpackPackedImage));
@@ -172,10 +174,12 @@ fn upx_tried<'o>(
 }
 
 fn upack_child<'o>(
+    object: &Object<'_>,
     unpacked: &UnpackedUpack,
     context: &mut ModuleContext,
 ) -> Result<ModuleOutput<'o>, ModuleError> {
     unpacked_child(
+        object,
         &[
             Piece::Bytes(&unpacked.headers),
             Piece::Bytes(&unpacked.section),

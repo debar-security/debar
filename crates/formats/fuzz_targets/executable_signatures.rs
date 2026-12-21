@@ -154,7 +154,7 @@ fn trust(judging_work: WorkMeter) -> SignatureTrust {
     }
 }
 
-fn fresh_context(trusting: bool, judging_work: WorkMeter) -> ModuleContext<'static> {
+fn fresh_context(judging_work: Option<WorkMeter>) -> ModuleContext<'static> {
     ModuleContext::new(
         ContextOfTheObject {
             room: Room {
@@ -163,7 +163,7 @@ fn fresh_context(trusting: bool, judging_work: WorkMeter) -> ModuleContext<'stat
                 scan_bytes_left: None,
                 files_left: None,
             },
-            room_to_produce: if trusting {
+            room_to_produce: if judging_work.is_some() {
                 ROOM_TO_HOLD_CERTIFICATES
             } else {
                 0
@@ -190,24 +190,25 @@ fn fresh_context(trusting: bool, judging_work: WorkMeter) -> ModuleContext<'stat
         &debar_formats::BoundedMemory::default(),
     )
     .keeping_produced_bytes_in(&InMemory)
-    .with_signature_trust(trusting.then(|| trust(judging_work)))
+    .with_signature_trust(judging_work.map(trust))
 }
 
 #[expect(clippy::panic)]
 fn certificate_moduli(
     object: &CountedReads<'_>,
-    work: WorkMeter,
-    trusting: bool,
+    listing_work: WorkMeter,
+    judging_work: Option<&WorkMeter>,
     table_written: Option<(u64, u64)>,
 ) -> Vec<usize> {
-    let mut context = fresh_context(trusting, work.clone());
+    let mut context = fresh_context(judging_work.cloned());
     let mut moduli = Vec::new();
-    let mut certificates =
-        match WINDOWS_EXECUTABLE_SIGNATURES.open(Object::borrowed(object, work), &mut context) {
-            Ok(certificates) => certificates,
-            Err(ModuleError::Input(InputError::WorkSpent)) => return moduli,
-            Err(error) => panic!("only the work budget stops the signature module: {error:?}"),
-        };
+    let mut certificates = match WINDOWS_EXECUTABLE_SIGNATURES
+        .open(Object::borrowed(object, listing_work), &mut context)
+    {
+        Ok(certificates) => certificates,
+        Err(ModuleError::Input(InputError::WorkSpent)) => return moduli,
+        Err(error) => panic!("only the work budget stops the signature module: {error:?}"),
+    };
     let mut ended = false;
     loop {
         match certificates.next(&mut context) {
@@ -221,10 +222,13 @@ fn certificate_moduli(
                 let Some(judgement) = trust_judgement else {
                     continue;
                 };
-                assert!(trusting);
+                let Some(judging_work) = judging_work else {
+                    panic!("a judgement of trust is offered only when trust is configured")
+                };
                 match judgement.judged(&mut context) {
                     Ok(TrustJudged::NotTrusted) => {}
                     Ok(TrustJudged::Trusted { certificate_table }) => {
+                        assert!(judging_work.spent() > 0);
                         match certificate_table.bytes {
                             PartBytes::Window { offset, length } => assert!(
                                 offset.checked_add(length) == Some(ObjectBytes::length(object))
@@ -254,14 +258,14 @@ fn certificate_moduli(
                 }
             }
             Ok(None) | Err(ModuleError::Input(InputError::WorkSpent)) => return moduli,
-            Err(ModuleError::Damaged { at }) => {
+            Ok(Some(ModuleOutput::EmbeddedCertificatesUnreadable { at })) => {
                 assert!(!ended);
                 assert!(at < ObjectBytes::length(object));
-                return moduli;
+                ended = true;
             }
             Ok(Some(_)) => panic!("the signature module yields only certificates"),
             Err(error) => {
-                panic!("only the work budget and damage stop the signature module: {error:?}")
+                panic!("only the work budget stops the signature module: {error:?}")
             }
         }
     }
@@ -326,20 +330,24 @@ fn fuzzed(input: &[u8]) {
         bytes: object,
         read: Cell::new(0),
     };
-    let mut moduli = certificate_moduli(&listed, work_allowed(budget), false, table_written);
+    let listing_alone = work_allowed(budget);
+    let mut moduli = certificate_moduli(&listed, listing_alone.clone(), None, table_written);
     assert!(listed.read.get() <= reads_while_listing);
     if trusting {
         let judged = CountedReads {
             bytes: object,
             read: Cell::new(0),
         };
+        let listing_beside_trust = work_allowed(budget);
+        let judging_work = work_allowed(budget);
         moduli.extend(certificate_moduli(
             &judged,
-            work_allowed(budget),
-            true,
+            listing_beside_trust.clone(),
+            Some(&judging_work),
             table_written,
         ));
         assert!(judged.read.get() <= reads_while_judging(reads_while_listing, budget));
+        assert_eq!(listing_beside_trust.spent(), listing_alone.spent());
     }
     set_memory_limit(usize::MAX);
     for modulus in moduli {

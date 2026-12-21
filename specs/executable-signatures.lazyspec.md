@@ -27,7 +27,7 @@ What the certificate rules do to a Windows executable that carries an Authentico
 - The signed data must have version 1, exactly one digest algorithm, Authenticode content and a certificate list.
 - A length written with more bytes than it needs is read; an indefinite length is not.
 - Bytes after the first signature in the table are ignored.
-- A certificate list damaged where a certificate should start blocks nothing, not even a certificate read before the damage, and the damage is recorded as a broken-structure fact about the executable.
+- A certificate list damaged where a certificate should start blocks nothing, not even a certificate read before the damage, and the damage is recorded as a broken-structure fact about the executable, which names no limit, raises no alert and leaves the executable wholly scanned, with limit alerts on or off.
 
 ## A Certificate The Reference Scanner Skips Is Never Blocked
 

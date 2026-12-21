@@ -6,6 +6,8 @@
     clippy::panic
 )]
 
+#[path = "../../../acceptance/src/cabinet/mszip_frames.rs"]
+mod mszip_frames;
 #[path = "../../../acceptance/tests/builders/rar5_compression.rs"]
 mod rar5_compression;
 #[path = "../../../acceptance/tests/builders/rar_archive.rs"]
@@ -939,10 +941,8 @@ fn mszip_blocks(folder: &[u8]) -> Vec<(Vec<u8>, usize)> {
     folder
         .chunks(CABINET_BLOCK_DATA_BYTES)
         .map(|block| {
-            let mut encoder = DeflateEncoder::new(Vec::new(), Compression::default());
-            encoder.write_all(block).unwrap();
             (
-                [MSZIP_MARK, &encoder.finish().unwrap()].concat(),
+                [MSZIP_MARK, &mszip_frames::mszip_deflated(block).unwrap()].concat(),
                 block.len(),
             )
         })
@@ -6118,6 +6118,46 @@ fn finds_within_the_count_count_only_while_the_files_are_unbounded(
         !held_type_finds_named("64", "unbounded"),
         "{requirement}: with limits.files unbounded and room for every find, no limit is named"
     );
+    let marks = object
+        .windows(ACTED_ON_MARK.len())
+        .filter(|window| *window == ACTED_ON_MARK)
+        .count();
+    assert!(
+        !held_type_finds_named(&marks.to_string(), "unbounded"),
+        "{requirement}: with limits.files unbounded, as many finds within the count as the bound are held"
+    );
+    assert!(
+        held_type_finds_named(&(marks - 1).to_string(), "unbounded"),
+        "{requirement}: with limits.files unbounded, the first find within the count beyond the bound names it"
+    );
+}
+
+#[test]
+fn settling_keeps_thousands_of_marks_past_the_count_within_a_bound_above_the_first_settling() {
+    const MARKS: usize = 3_000;
+    const ABOVE_THE_FIRST_SETTLING: &str = "300";
+    let image = marks_acted_on_at_offsets_image();
+    let mut object = b"BIN!\x00\x01binary BEFORETHEMARKS ".to_vec();
+    for _ in 0..MARKS {
+        object.extend_from_slice(b"\x00\x01");
+        object.extend_from_slice(ACTED_ON_MARK);
+    }
+    object.extend_from_slice(b"\x00\x01 AFTERTHEMARKS");
+
+    let (found, limits, completion) = found_and_limits(
+        &image,
+        &object,
+        &[("memory.type-finds", ABOVE_THE_FIRST_SETTLING.to_owned())],
+    );
+
+    assert_eq!(
+        (found, limits),
+        (
+            vec![AFTER_THE_MARKS.to_owned(), BEFORE_THE_MARKS.to_owned()],
+            Vec::new()
+        )
+    );
+    assert!(matches!(completion, Completion::Complete), "{completion:?}");
 }
 
 const MARK_OF_BINARY_DATA: &[u8] = b"BINMARK!";
