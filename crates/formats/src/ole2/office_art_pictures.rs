@@ -48,6 +48,12 @@ struct RecordHeader {
     length: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StoreWalked {
+    PictureHandled,
+    NothingHandled,
+}
+
 pub fn office_art_pictures(
     drawing_group: &dyn ObjectBytes,
 ) -> Result<Vec<ObjectWindow>, InputError> {
@@ -67,7 +73,10 @@ pub fn office_art_pictures(
         let body = at.saturating_add(RECORD_HEADER_BYTES);
         if record.version == CONTAINER_VERSION && record.kind == PICTURE_STORE {
             let store_end = body.saturating_add(record.length.min(end.saturating_sub(body)));
-            store_pictures(drawing_group, body, store_end, &mut pictures)?;
+            let walked = store_pictures(drawing_group, body, store_end, &mut pictures)?;
+            if walked == StoreWalked::NothingHandled {
+                break;
+            }
         }
         at = body.saturating_add(record.length);
     }
@@ -79,32 +88,38 @@ fn store_pictures(
     start: u64,
     end: u64,
     pictures: &mut Vec<ObjectWindow>,
-) -> Result<(), InputError> {
+) -> Result<StoreWalked, InputError> {
+    let mut walked = StoreWalked::NothingHandled;
     let mut at = start;
     while let Some(entry) = whole_header_before(drawing_group, at, end)? {
         let body = at.saturating_add(RECORD_HEADER_BYTES);
         if entry.kind == PICTURE_STORE_ENTRY {
-            let Some(fields) = bytes_at(drawing_group, body, PICTURE_STORE_ENTRY_BYTES)? else {
-                return Ok(());
+            let fixed_end = body.saturating_add(PICTURE_STORE_ENTRY_BYTES);
+            let fields = if fixed_end <= end {
+                bytes_at(drawing_group, body, PICTURE_STORE_ENTRY_BYTES)?
+            } else {
+                None
             };
-            let size = u64::from(Fields::of(&fields).u32_at(ENTRY_SIZE_AT));
-            let name_length = u64::from(fields.get(ENTRY_NAME_LENGTH_AT).copied().unwrap_or(0));
-            let picture_at = body
-                .saturating_add(PICTURE_STORE_ENTRY_BYTES)
-                .saturating_add(name_length);
-            if picture_at <= end {
-                let extent = size.min(end.saturating_sub(picture_at));
-                if extent < RECORD_HEADER_BYTES {
-                    return Ok(());
+            if let Some(fields) = fields {
+                let size = u64::from(Fields::of(&fields).u32_at(ENTRY_SIZE_AT));
+                let name_length = u64::from(fields.get(ENTRY_NAME_LENGTH_AT).copied().unwrap_or(0));
+                let picture_at = fixed_end.saturating_add(name_length);
+                if picture_at <= end {
+                    let extent = size.min(end.saturating_sub(picture_at));
+                    if extent < RECORD_HEADER_BYTES {
+                        return Ok(walked);
+                    }
+                    picture(drawing_group, picture_at, extent, pictures)?;
+                    walked = StoreWalked::PictureHandled;
                 }
-                picture(drawing_group, picture_at, extent, pictures)?;
             }
         } else if (FIRST_PICTURE_TYPE..=LAST_PICTURE_TYPE).contains(&entry.kind) {
             picture(drawing_group, at, end.saturating_sub(at), pictures)?;
+            walked = StoreWalked::PictureHandled;
         }
         at = body.saturating_add(entry.length);
     }
-    Ok(())
+    Ok(walked)
 }
 
 fn whole_header_before(
@@ -168,7 +183,11 @@ fn bytes_at(bytes: &dyn ObjectBytes, at: u64, length: u64) -> Result<Option<Vec<
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
+    #![allow(
+        clippy::unwrap_used,
+        clippy::arithmetic_side_effects,
+        clippy::indexing_slicing
+    )]
 
     use super::*;
 
@@ -207,5 +226,62 @@ mod tests {
         let store = record(0xf, 1, PICTURE_STORE, &png(b"FIRST"));
 
         assert_eq!(office_art_pictures(&store.as_slice()).unwrap(), []);
+    }
+
+    fn container(stores: &[Vec<u8>]) -> Vec<u8> {
+        record(0xf, 0, DRAWING_GROUP_CONTAINER, &stores.concat())
+    }
+
+    fn found(group: &[u8]) -> Vec<Vec<u8>> {
+        office_art_pictures(&group)
+            .unwrap()
+            .iter()
+            .map(|window| {
+                let start = usize::try_from(window.offset).unwrap();
+                group[start..start + usize::try_from(window.length).unwrap()].to_vec()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_store_handling_nothing_stops_the_walk_of_later_stores() {
+        let empty = record(0xf, 1, PICTURE_STORE, &[0; 3]);
+        let later = record(0xf, 1, PICTURE_STORE, &png(b"LATER"));
+
+        assert_eq!(found(&container(&[empty, later])), Vec::<Vec<u8>>::new());
+    }
+
+    #[test]
+    fn a_store_entry_whose_picture_has_no_room_for_a_header_stops_the_walk() {
+        let mut entry = vec![0u8; 36];
+        entry[20..24].copy_from_slice(&4u32.to_le_bytes());
+        let cut = record(
+            0xf,
+            1,
+            PICTURE_STORE,
+            &[record(2, 6, PICTURE_STORE_ENTRY, &entry), vec![0; 8]].concat(),
+        );
+        let later = record(0xf, 1, PICTURE_STORE, &png(b"LATER"));
+
+        assert_eq!(found(&container(&[cut, later])), Vec::<Vec<u8>>::new());
+    }
+
+    #[test]
+    fn a_store_entry_whose_fixed_fields_overrun_the_store_is_skipped() {
+        let overrun = [record(2, 6, PICTURE_STORE_ENTRY, &[]), png(b"AFTER")].concat();
+        let group = container(&[record(0xf, 1, PICTURE_STORE, &overrun)]);
+
+        assert_eq!(found(&group), [b"AFTER".to_vec()]);
+    }
+
+    #[test]
+    fn a_store_that_handled_a_picture_lets_the_walk_go_on() {
+        let first = record(0xf, 1, PICTURE_STORE, &[png(b"FIRST"), vec![0; 3]].concat());
+        let later = record(0xf, 1, PICTURE_STORE, &png(b"LATER"));
+
+        assert_eq!(
+            found(&container(&[first, later])),
+            [b"FIRST\0\0\0".to_vec(), b"LATER".to_vec()]
+        );
     }
 }

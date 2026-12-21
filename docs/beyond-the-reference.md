@@ -84,11 +84,11 @@ Each case is one `##` section with the same fields, in this order:
 - **Proved by**: no requirement or test yet (see Gaps).
 - **Never a false positive because**: the detections are of signatures matching the file's later content as written, which the reference scanner makes on that content when the stalling signature is not loaded. No option lifts the miss, and keeping this kind is a person's decision, recorded on [#152](https://github.com/debar-security/debar/pull/152#issuecomment-7367664576). The proof of each such detection is still outstanding (Constitution §1).
 
-## An Excel workbook with an unreadable macro sheet still has its streams matched
+## An Excel workbook with an unreadable macro sheet or drawing group still has its streams matched
 
 - **Debar reports**: each stream of the workbook matched as an object of its own, as in any OLE2 document.
 - **The reference scanner reports**: `OK` for such a workbook unless the file's own bytes match, even when one of its streams holds a signature's content.
-- **Settings that matter**: OLE2 scanning and macro reading at their defaults. A macro sheet is unreadable when its `Workbook` stream holds a record longer than 8,228 bytes or one cut short; such a stream gives no listing in either scanner (`specs/ole2-documents.lazyspec.md`, "An Excel Workbook's Macro Sheet Is Matched As Its Record Listing").
+- **Settings that matter**: OLE2 scanning and macro reading at their defaults. The reference scanner stops matching the workbook's streams when its `Workbook` stream holds a record longer than 8,228 bytes or one cut short, or a drawing group whose records add up to zero bytes; such a stream gives no listing in either scanner, and Debar names `damaged-structure` (`specs/ole2-documents.lazyspec.md`, "An Excel Workbook's Macro Sheet Is Matched As Its Record Listing"). It stops the same way when the workbook's drawing group does not start with a drawing group container, when no picture store is found before the drawing group ends, and when a picture store holds no picture; Debar scans the pictures found before that point, as the reference does, and still matches the streams.
 - **Proved by**: `specs/ole2-documents.lazyspec.md`, "An OLE2 Document's Streams Are Scanned As Objects Of Their Own", which covers it only in general (see Gaps).
 - **Never a false positive because**: the streams are the ones the reference scanner matches in a workbook whose macro sheet it can read. No option lifts the miss, and keeping this kind is a person's decision, recorded on [#152](https://github.com/debar-security/debar/pull/152#issuecomment-7367664576). The proof of each such detection is still outstanding (Constitution §1).
 

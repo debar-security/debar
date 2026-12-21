@@ -487,9 +487,17 @@ impl<'o> FolderPass<'o> {
             production.as_mut(),
             context.most_written_before_admission(),
         )?;
-        if listing.ending() != Some(ListingEnd::Whole) {
-            released_unfinished(production);
-            return Ok(None);
+        match listing.ending() {
+            Some(ListingEnd::Whole) => {}
+            Some(ListingEnd::Damaged) => {
+                context.reached_silently(Limit::DamagedStructure);
+                released_unfinished(production);
+                return Ok(None);
+            }
+            None => {
+                released_unfinished(production);
+                return Ok(None);
+            }
         }
         if context.admit_a_view(length).is_err() {
             released_unfinished(production);

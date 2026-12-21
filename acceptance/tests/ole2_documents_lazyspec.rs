@@ -1470,6 +1470,14 @@ fn macro_sheet_records(strings: &[Vec<u8>]) -> Vec<(u16, Vec<u8>)> {
 }
 
 fn listing_detections(test: &str, hashes: &str, document: &[u8]) -> Vec<String> {
+    listing_detections_and_limits(test, hashes, document).0
+}
+
+fn listing_detections_and_limits(
+    test: &str,
+    hashes: &str,
+    document: &[u8],
+) -> (Vec<String>, Value) {
     let (directory, compiled) = databases_with(
         test,
         &[("listing.hdb", hashes), ("listing.ndb", LISTING_MARKERS)],
@@ -1477,7 +1485,26 @@ fn listing_detections(test: &str, hashes: &str, document: &[u8]) -> Vec<String> 
     let found = objects(&directory, &compiled.image, document, &[]);
     let mut names = detections(&found[0]);
     names.sort();
-    names
+    (names, found[0]["limits"].clone())
+}
+
+fn damaged_workbooks(short_workbook: &[u8]) -> [Vec<u8>; 3] {
+    let before_the_end = &short_workbook[..short_workbook.len() - 4];
+    let mut longer_than_any = before_the_end.to_vec();
+    longer_than_any.extend_from_slice(&0x0099u16.to_le_bytes());
+    longer_than_any.extend_from_slice(&8229u16.to_le_bytes());
+    longer_than_any.resize(longer_than_any.len() + 8229, 0);
+    [
+        [before_the_end, &biff_record(0x0099, &[0; 20])[..14]].concat(),
+        longer_than_any,
+        [
+            before_the_end,
+            &biff_record(DRAWING_GROUP, &[]),
+            &biff_record(0x003c, &[]),
+            &biff_record(END_OF_FILE, &[]),
+        ]
+        .concat(),
+    ]
 }
 
 #[test]
@@ -1525,13 +1552,18 @@ fn an_excel_workbooks_macro_sheet_is_matched_as_its_record_listing() {
             &workbook_with_pictures(&png_record()),
         )]),
     );
-    let mut damaged_workbook = short_workbook[..short_workbook.len() - 4].to_vec();
-    damaged_workbook.extend_from_slice(&biff_record(0x0099, &[0; 20])[..14]);
-    let damaged = listing_detections(
-        "ole2-xlm-damaged",
-        &hashes,
-        &ole2_document(&[Node::stream("Workbook", &damaged_workbook)]),
-    );
+    let damaged_workbooks = damaged_workbooks(&short_workbook);
+    let damaged: Vec<(Vec<String>, Value)> = damaged_workbooks
+        .iter()
+        .enumerate()
+        .map(|(index, workbook)| {
+            listing_detections_and_limits(
+                &format!("ole2-xlm-damaged-{index}"),
+                &hashes,
+                &ole2_document(&[Node::stream("Workbook", workbook)]),
+            )
+        })
+        .collect();
 
     assert_eq!(
         short,
@@ -1558,7 +1590,14 @@ fn an_excel_workbooks_macro_sheet_is_matched_as_its_record_listing() {
         "{REQUIREMENT}"
     );
     assert!(as_book.is_empty(), "{REQUIREMENT}: {as_book:?}");
-    assert!(damaged.is_empty(), "{REQUIREMENT}: {damaged:?}");
+    for (names, limits) in damaged {
+        assert!(names.is_empty(), "{REQUIREMENT}: {names:?}");
+        assert_eq!(
+            limits,
+            serde_json::json!(["damaged-structure"]),
+            "{REQUIREMENT}"
+        );
+    }
 }
 
 const DRAWING_GROUP: u16 = 0x00eb;
