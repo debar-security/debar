@@ -477,7 +477,7 @@ pub fn tokens_for(contents: &[u8]) -> Vec<Token> {
     const WINDOW: usize = 1 << 16;
     const LONGEST: usize = 0x101;
     let mut tokens = Vec::new();
-    let mut last_seen = std::collections::HashMap::<[u8; 3], usize>::new();
+    let mut last_seen = std::collections::BTreeMap::<[u8; 3], usize>::new();
     let mut at = 0;
     while at < contents.len() {
         let key = contents.get(at..at + 3).map(|key| [key[0], key[1], key[2]]);

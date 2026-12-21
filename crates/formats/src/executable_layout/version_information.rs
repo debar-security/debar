@@ -2,8 +2,8 @@ pub(crate) mod resource_pages;
 mod resource_tree;
 mod version_blocks;
 
-use std::collections::hash_map::Entry;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
 
 use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
@@ -38,9 +38,9 @@ pub fn string_keys(
     let mut pages = ResourcePages::new(object, work);
     let data_entries = version_data_entries(&mut pages, addresses, resources.address)?;
     let mut blocks = VersionBlocks::new(&mut pages);
-    let mut resources_read: HashMap<u64, Option<VersionResource>> = HashMap::new();
+    let mut resources_read: BTreeMap<u64, Option<VersionResource>> = BTreeMap::new();
     let mut keys = BTreeSet::new();
-    let mut starts_whose_keys_are_kept = HashSet::new();
+    let mut starts_whose_keys_are_kept = BTreeSet::new();
     for data_entry in data_entries {
         let Some((start, available)) = resource_data(blocks.pages(), addresses, data_entry)? else {
             continue;
