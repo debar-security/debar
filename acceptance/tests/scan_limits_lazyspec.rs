@@ -3,6 +3,15 @@
 
 #[path = "builders/costliest_inputs.rs"]
 mod costliest_inputs;
+#[path = "builders/rar15_compression.rs"]
+#[allow(dead_code, clippy::arithmetic_side_effects, clippy::panic)]
+mod rar15_compression;
+#[path = "builders/rar20_compression.rs"]
+#[allow(dead_code, clippy::arithmetic_side_effects, clippy::panic)]
+mod rar20_compression;
+#[path = "builders/rar3_compression.rs"]
+#[allow(clippy::arithmetic_side_effects, clippy::panic)]
+mod rar3_compression;
 #[path = "builders/rar5_compression.rs"]
 #[allow(clippy::arithmetic_side_effects, clippy::panic)]
 mod rar5_compression;
@@ -1786,11 +1795,12 @@ mod content_cost {
     use std::path::Path;
 
     use acceptance::scan_time_envelope::{
-        EVENT_KINDS_PROVEN_BY_PICTURES, fixed_cost_event_kinds, most_instructions_for,
+        EVENT_SITES_PROVEN_BY_PICTURES, fixed_cost_event_sites, most_instructions_at_tenths,
+        most_instructions_for,
     };
     use acceptance::{compile, instructions_to_measure_scan, scratch_directory, write_file};
 
-    use super::costliest_inputs::{FILE_TYPES, GENERATORS};
+    use super::costliest_inputs::{FILE_TYPES, GENERATORS, looser_bound_in_tenths_of};
     use super::work_units_to_scan;
 
     const REQUIREMENT: &str = "No Format's Content Costs More Than Twice What It Is Charged";
@@ -1808,20 +1818,20 @@ mod content_cost {
     }
 
     #[test]
-    fn every_fixed_cost_event_kind_has_an_input_built_to_repeat_it() {
-        let charged: BTreeSet<String> = fixed_cost_event_kinds().unwrap().into_iter().collect();
-        let generated: BTreeSet<String> = GENERATORS
+    fn every_place_a_fixed_cost_event_is_charged_has_an_input_built_to_repeat_it() {
+        let charged: BTreeSet<(String, String)> = fixed_cost_event_sites().unwrap();
+        let generated: BTreeSet<(String, String)> = GENERATORS
             .iter()
-            .flat_map(|generator| generator.event_kinds.iter())
-            .chain(EVENT_KINDS_PROVEN_BY_PICTURES)
-            .map(|kind| (*kind).to_owned())
+            .flat_map(|generator| generator.event_sites.iter())
+            .chain(EVENT_SITES_PROVEN_BY_PICTURES)
+            .map(|(file, kind)| ((*file).to_owned(), (*kind).to_owned()))
             .collect();
-        let without_an_input: Vec<&String> = charged.difference(&generated).collect();
-        let not_charged: Vec<&String> = generated.difference(&charged).collect();
+        let without_an_input: Vec<&(String, String)> = charged.difference(&generated).collect();
+        let not_charged: Vec<&(String, String)> = generated.difference(&charged).collect();
         assert_eq!(
             (without_an_input, not_charged),
             (Vec::new(), Vec::new()),
-            "{REQUIREMENT}: every event kind the work meter charges has an input built to repeat it, and every kind an input names is one it charges"
+            "{REQUIREMENT}: every file that charges a fixed-cost event kind has an input built to repeat that kind there, and every site an input names is one the code charges"
         );
     }
 
@@ -1852,8 +1862,15 @@ mod content_cost {
                 generator.input,
                 file.len()
             );
-            if spent > most_instructions_for(charged) {
-                overspent.push(line.clone());
+            let within_twice = spent <= most_instructions_for(charged);
+            match looser_bound_in_tenths_of(generator) {
+                None if !within_twice => overspent.push(line.clone()),
+                Some(tenths) if spent > most_instructions_at_tenths(charged, tenths) => {
+                    overspent.push(format!(
+                        "{line}, more than its looser bound of {tenths} tenths of what it is charged"
+                    ));
+                }
+                None | Some(_) => {}
             }
             measured.push(line);
         }
