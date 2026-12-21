@@ -1,6 +1,8 @@
+use std::path::{Component, Path, PathBuf};
+
 use crate::requirements::TextFile;
 
-pub const ALLOWED_CHARGE_SITES: [&str; 98] = [
+pub const ALLOWED_CHARGE_SITES: [&str; 103] = [
     "crates/formats/src/aspack_packed_executables.rs",
     "crates/formats/src/aspack_packed_executables/blocks.rs",
     "crates/formats/src/authenticode/digests.rs",
@@ -25,6 +27,7 @@ pub const ALLOWED_CHARGE_SITES: [&str; 98] = [
     "crates/formats/src/held_bytes.rs",
     "crates/formats/src/html.rs",
     "crates/formats/src/html/kept_text.rs",
+    "crates/formats/src/html/style_images.rs",
     "crates/formats/src/inflater.rs",
     "crates/formats/src/lzma_history.rs",
     "crates/formats/src/mail/typed_bounces.rs",
@@ -37,7 +40,6 @@ pub const ALLOWED_CHARGE_SITES: [&str; 98] = [
     "crates/formats/src/packed_executables/tag_bit_stream.rs",
     "crates/formats/src/packed_executables/working_image.rs",
     "crates/formats/src/pdf/document.rs",
-    "crates/formats/src/pdf/document_parts.rs",
     "crates/formats/src/pdf/extraction.rs",
     "crates/formats/src/pdf/filters.rs",
     "crates/formats/src/pespin_packed_executables.rs",
@@ -86,39 +88,100 @@ pub const ALLOWED_CHARGE_SITES: [&str; 98] = [
     "crates/formats/src/zip/deflate64.rs",
     "crates/formats/src/zip/members.rs",
     "crates/image-decoding/src/tiff_pictures.rs",
+    "crates/interfaces/src/admission.rs",
+    "crates/interfaces/src/file_results.rs",
     "crates/matching/src/backtracking_search.rs",
     "crates/matching/src/digests.rs",
     "crates/matching/src/executable_icons.rs",
+    "crates/matching/src/paged_expression_search.rs",
     "crates/matching/src/pattern_scan.rs",
+    "crates/matching/src/plug_in_matching.rs",
     "crates/matching/src/searched_work.rs",
     "crates/matching/src/verification.rs",
     "crates/matching/src/whole_object.rs",
     "crates/matching/src/work_meter.rs",
     "crates/scan/src/byte_store.rs",
-    "crates/scan/src/byte_store/tests.rs",
     "crates/scan/src/carried_bytes.rs",
     "crates/scan/src/own_bytes.rs",
     "crates/scan/src/scan.rs",
+    "crates/scan/src/scan_time.rs",
+    "crates/scan/src/sightings.rs",
 ];
 
 const ALLOWED_CHARGE_SITES_HOME: &str = "xtask/src/charge_sites.rs";
-const CHARGE_CALLS: [&str; 3] = [".charge(", "SetupWork::", "uncharged_while"];
+const CHARGE_CALLS: [&str; 15] = [
+    ".charge(",
+    "SetupWork::",
+    "uncharged_while",
+    "reading_paid_bytes_while",
+    "charging_instead_while",
+    "unstopped_while",
+    ".reserved()",
+    "burn_a_unit",
+    "release_reservation",
+    "refuse_further_work",
+    ".stopped_as(",
+    "WorkMeter::unlimited",
+    "WorkMeter::allowing",
+    "WorkMeter::stopped_by",
+    "ScanStop::",
+];
 const CHARGE_PREFIX: &str = "charge_";
+const CHARGE_TYPES: [&str; 3] = ["SetupWork", "ByteWork", "WorkMeter"];
+const RENAME: &str = " as ";
+const TEST_MODULE_START: &str = "#[cfg(test)]\nmod ";
+const TEST_MODULE_FILE: &str = "tests.rs";
+const PATH_ATTRIBUTE: &str = "#[path";
+const INCLUDE_MACRO: &str = "include!(";
 
 #[must_use]
 pub fn is_product_source(path: &str) -> bool {
+    let file = Path::new(path);
     let mut parts = path.split('/');
     parts.next() == Some("crates")
         && parts.next().is_some_and(|name| !name.is_empty())
         && parts.next() == Some("src")
-        && std::path::Path::new(path)
-            .extension()
-            .is_some_and(|extension| extension == "rs")
+        && file.extension().is_some_and(|extension| extension == "rs")
+        && file.file_name().is_none_or(|name| name != TEST_MODULE_FILE)
+}
+
+#[must_use]
+pub fn product_code(text: &str) -> &str {
+    let Some(start) = text.rfind(TEST_MODULE_START) else {
+        return text;
+    };
+    let (before, module) = text.split_at(start);
+    let header_end = module.find(['{', ';']);
+    match header_end.and_then(|at| module.get(at..)) {
+        Some(rest) if rest.starts_with(';') => before,
+        Some(rest) if closes_at_the_end(rest) => before,
+        Some(_) | None => text,
+    }
+}
+
+fn closes_at_the_end(braced: &str) -> bool {
+    let mut depth = 0usize;
+    for (at, character) in braced.char_indices() {
+        match character {
+            '{' => depth = depth.saturating_add(1),
+            '}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return braced
+                        .get(at.saturating_add(1)..)
+                        .is_some_and(|rest| rest.trim().is_empty());
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 #[must_use]
 pub fn charges_the_scan_time_limit(text: &str) -> bool {
-    CHARGE_CALLS.iter().any(|call| text.contains(call)) || names_a_charge(text)
+    let code = product_code(text);
+    CHARGE_CALLS.iter().any(|call| code.contains(call)) || names_a_charge(code)
 }
 
 fn names_a_charge(text: &str) -> bool {
@@ -135,11 +198,94 @@ fn names_a_charge(text: &str) -> bool {
     })
 }
 
+fn renamed_charge_types(source: &TextFile) -> impl Iterator<Item = String> + '_ {
+    CHARGE_TYPES
+        .iter()
+        .filter(|name| source.text.contains(&format!("{name}{RENAME}")))
+        .map(|name| {
+            format!(
+                "{} renames {name}; name it as it is, so the charge-sites check can see where it is charged",
+                source.path
+            )
+        })
+}
+
+fn sources_outside_src(source: &TextFile) -> Vec<String> {
+    let Some(source_root) = source_root_of(&source.path) else {
+        return Vec::new();
+    };
+    let directory = Path::new(&source.path)
+        .parent()
+        .unwrap_or_else(|| Path::new(""));
+    [PATH_ATTRIBUTE, INCLUDE_MACRO]
+        .iter()
+        .flat_map(|marker| {
+            source
+                .text
+                .match_indices(marker)
+                .map(move |(at, _)| (*marker, source.text.get(at..).unwrap_or_default()))
+        })
+        .filter(|(marker, from)| {
+            quoted_path(marker, from).is_none_or(|named| {
+                !normalised(&directory.join(named)).starts_with(&source_root)
+            })
+        })
+        .map(|(marker, _)| {
+            format!(
+                "{} brings in code with `{marker}` from outside {}; keep a crate's code under its own src",
+                source.path,
+                source_root.display()
+            )
+        })
+        .collect()
+}
+
+fn source_root_of(path: &str) -> Option<PathBuf> {
+    let mut parts = path.split('/');
+    let crates = parts.next()?;
+    let name = parts.next()?;
+    let src = parts.next()?;
+    Some(Path::new(crates).join(name).join(src))
+}
+
+fn quoted_path<'text>(marker: &str, from: &'text str) -> Option<&'text str> {
+    let after_marker = from.strip_prefix(marker)?.trim_start();
+    let literal = if marker == PATH_ATTRIBUTE {
+        after_marker.strip_prefix('=')?.trim_start()
+    } else {
+        after_marker
+    };
+    let after_quote = literal.strip_prefix('"')?;
+    let (named, _) = after_quote.split_once('"')?;
+    Some(named)
+}
+
+fn normalised(path: &Path) -> PathBuf {
+    let mut kept: Vec<Component<'_>> = Vec::new();
+    for component in path.components() {
+        match component {
+            Component::ParentDir => {
+                if kept.pop().is_none() {
+                    kept.push(component);
+                }
+            }
+            Component::CurDir => {}
+            Component::Normal(_) | Component::RootDir | Component::Prefix(_) => {
+                kept.push(component);
+            }
+        }
+    }
+    kept.iter().collect()
+}
+
 #[must_use]
 pub fn charge_site_findings(sources: &[TextFile], allowed: &[&str]) -> Vec<String> {
-    let charging: Vec<&str> = sources
+    let product: Vec<&TextFile> = sources
         .iter()
         .filter(|source| is_product_source(&source.path))
+        .collect();
+    let charging: Vec<&str> = product
+        .iter()
         .filter(|source| charges_the_scan_time_limit(&source.text))
         .map(|source| source.path.as_str())
         .collect();
@@ -159,12 +305,24 @@ pub fn charge_site_findings(sources: &[TextFile], allowed: &[&str]) -> Vec<Strin
                 "{path} is listed in {ALLOWED_CHARGE_SITES_HOME} as charging the scan time limit, but no longer does; remove it from the list"
             )
         });
-    unlisted.chain(no_longer_charging).collect()
+    let renamed = product
+        .iter()
+        .flat_map(|source| renamed_charge_types(source));
+    let brought_in = product
+        .iter()
+        .flat_map(|source| sources_outside_src(source));
+    unlisted
+        .chain(no_longer_charging)
+        .chain(renamed)
+        .chain(brought_in)
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{charge_site_findings, charges_the_scan_time_limit, is_product_source};
+    use super::{
+        charge_site_findings, charges_the_scan_time_limit, is_product_source, product_code,
+    };
     use crate::requirements::TextFile;
 
     fn source(path: &str, text: &str) -> TextFile {
@@ -177,11 +335,21 @@ mod tests {
     #[test]
     fn each_kind_of_charge_call_is_found() {
         for text in [
-            "work.charge(ByteWork::Read, 4)?;",
+            "work.charge(4);",
             "work.charge_setup(SetupWork::InflatedBlock);",
             "let kind = SetupWork::LzxBlock;",
             "meter.charge_bytes_within_the_budget(ByteWork::Decoded, 9)?;",
-            "uncharged_while(|| decode())",
+            "work.uncharged_while(|| decode())",
+            "work.reading_paid_bytes_while(9, || read())",
+            "work.charging_instead_while(&other, || decode())",
+            "work.unstopped_while(|| finish())",
+            "if work.reserve(8) > 0 && work.reserved().burn_a_unit() {}",
+            "work.release_reservation();",
+            "work.refuse_further_work();",
+            "work.stopped_as(&elsewhere);",
+            "let free = WorkMeter::unlimited();",
+            "let budget = WorkMeter::allowing(10);",
+            "let meter = WorkMeter::stopped_by(None, stop);",
             "fn charge_rebuild(&self) {}",
         ] {
             assert!(charges_the_scan_time_limit(text), "{text}");
@@ -195,14 +363,32 @@ mod tests {
             "const UNITS_CHARGED: u64 = 1;",
             "let charged = meter.spent();",
             "discharge_(x)",
+            "bytes.reserve(10);",
         ] {
             assert!(!charges_the_scan_time_limit(text), "{text}");
         }
     }
 
     #[test]
+    fn a_test_module_at_the_end_of_a_file_is_not_product_code() {
+        let text =
+            "fn decode() {}\n\n#[cfg(test)]\nmod tests {\n    fn t() { work.charge(1); }\n}\n";
+        assert_eq!(product_code(text), "fn decode() {}\n\n");
+        assert!(!charges_the_scan_time_limit(text));
+        let declared = "fn decode() {}\n#[cfg(test)]\nmod tests;\n";
+        assert_eq!(product_code(declared), "fn decode() {}\n");
+    }
+
+    #[test]
+    fn code_after_a_test_module_is_still_product_code() {
+        let text = "#[cfg(test)]\nmod tests {\n    fn t() {}\n}\nfn decode() { work.charge(1); }\n";
+        assert!(charges_the_scan_time_limit(text));
+    }
+
+    #[test]
     fn only_product_sources_are_checked() {
         assert!(is_product_source("crates/formats/src/gzip/decompressed.rs"));
+        assert!(!is_product_source("crates/formats/src/byte_store/tests.rs"));
         assert!(!is_product_source("crates/formats/tests/rar5_decoding.rs"));
         assert!(!is_product_source("acceptance/src/lib.rs"));
         assert!(!is_product_source("fuzz/fuzz_targets/gzip.rs"));
@@ -212,18 +398,12 @@ mod tests {
     fn a_file_charging_outside_the_list_is_a_finding() {
         let findings = charge_site_findings(
             &[
-                source(
-                    "crates/formats/src/listed.rs",
-                    "work.charge(ByteWork::Read, 1)?;",
-                ),
+                source("crates/formats/src/listed.rs", "work.charge(1);"),
                 source(
                     "crates/formats/src/new_decoder.rs",
                     "work.charge_setup(SetupWork::RarBlock);",
                 ),
-                source(
-                    "crates/formats/tests/decoder.rs",
-                    "work.charge(ByteWork::Read, 1)?;",
-                ),
+                source("crates/formats/tests/decoder.rs", "work.charge(1);"),
             ],
             &["crates/formats/src/listed.rs"],
         );
@@ -248,6 +428,37 @@ mod tests {
             findings
                 .iter()
                 .all(|finding| finding.contains("no longer does")),
+            "{findings:?}"
+        );
+    }
+
+    #[test]
+    fn renaming_a_charge_type_is_a_finding() {
+        let findings = charge_site_findings(
+            &[source(
+                "crates/formats/src/decoder.rs",
+                "use debar_matching::SetupWork as Event;\nfn f() {}",
+            )],
+            &[],
+        );
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert!(findings[0].contains("renames SetupWork"), "{findings:?}");
+    }
+
+    #[test]
+    fn code_brought_in_from_outside_src_is_a_finding() {
+        let findings = charge_site_findings(
+            &[source(
+                "crates/formats/src/decoder.rs",
+                "#[path = \"../../scan/src/charging.rs\"]\nmod charging;\ninclude!(\"../tests/charging.rs\");\n#[path = \"decoder/inner.rs\"]\nmod inner;\ninclude!(concat!(env!(\"OUT_DIR\"), \"/x.rs\"));",
+            )],
+            &[],
+        );
+        assert_eq!(findings.len(), 3, "{findings:?}");
+        assert!(
+            findings
+                .iter()
+                .all(|finding| finding.contains("from outside crates/formats/src")),
             "{findings:?}"
         );
     }
