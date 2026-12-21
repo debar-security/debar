@@ -13,7 +13,9 @@ mod jpegs;
 use std::io::{Cursor, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use debar_image_decoding::{NoFingerprint, PictureFormat, Refusal, picture_fingerprint};
+use debar_image_decoding::{
+    NoFingerprint, PictureFormat, PlanesInMemory, Refusal, picture_fingerprint,
+};
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
 use zune_core::bytestream::ZCursor;
@@ -113,6 +115,7 @@ fn fingerprint(
         bytes.len() as u64,
         memory,
         |_| Ok(()),
+        &mut PlanesInMemory::default(),
     )
 }
 
@@ -295,6 +298,7 @@ fn least_memory_admitting(bytes: &[u8]) -> u64 {
             bytes.len() as u64,
             Some(memory),
             |_| Err(()),
+            &mut PlanesInMemory::default(),
         ) != Err(NoFingerprint::Refused(Refusal::MemoryLimit))
     };
     let (mut refused, mut admitting) = (0_u64, 1_u64 << 40);

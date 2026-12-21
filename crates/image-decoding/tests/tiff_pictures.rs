@@ -8,7 +8,9 @@ mod tiffs;
 
 use std::io::Cursor;
 
-use debar_image_decoding::{NoFingerprint, PictureFormat, Refusal, picture_fingerprint};
+use debar_image_decoding::{
+    NoFingerprint, PictureFormat, PlanesInMemory, Refusal, picture_fingerprint,
+};
 use sha2::{Digest, Sha256};
 
 fn fingerprint(bytes: &[u8]) -> Result<u64, NoFingerprint<()>> {
@@ -18,6 +20,7 @@ fn fingerprint(bytes: &[u8]) -> Result<u64, NoFingerprint<()>> {
         bytes.len() as u64,
         None,
         |_| Ok(()),
+        &mut PlanesInMemory::default(),
     )
 }
 
@@ -94,6 +97,7 @@ fn decoded_pixels_charged(bytes: &[u8]) -> u64 {
             charged = u64::saturating_add(charged, work.decoded_pixels);
             Ok::<(), ()>(())
         },
+        &mut PlanesInMemory::default(),
     );
     charged
 }
@@ -113,6 +117,7 @@ fn a_jpeg_chunk_is_bounded_by_the_largest_frame_any_of_its_frame_marks_declares(
                 tiff.len() as u64,
                 Some(8 << 20),
                 |_| Ok::<(), ()>(()),
+                &mut PlanesInMemory::default(),
             ),
             Err(NoFingerprint::Refused(Refusal::MemoryLimit)),
             "{first_width}"

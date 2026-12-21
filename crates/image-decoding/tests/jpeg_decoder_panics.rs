@@ -9,7 +9,7 @@ use std::panic;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use debar_image_decoding::{NoFingerprint, PictureFormat, picture_fingerprint};
+use debar_image_decoding::{NoFingerprint, PictureFormat, PlanesInMemory, picture_fingerprint};
 
 fn fingerprint(bytes: &[u8]) -> Result<u64, NoFingerprint<()>> {
     picture_fingerprint(
@@ -18,6 +18,7 @@ fn fingerprint(bytes: &[u8]) -> Result<u64, NoFingerprint<()>> {
         bytes.len() as u64,
         None,
         |_| Ok(()),
+        &mut PlanesInMemory::default(),
     )
 }
 

@@ -4,7 +4,8 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use debar_formats::{
-    Object, PictureFingerprint, PictureFormat, WhyNoFingerprint, fingerprint_picture,
+    Object, PictureFingerprint, PictureFormat, PicturePlanePagesInMemory, WhyNoFingerprint,
+    fingerprint_picture,
 };
 use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
@@ -57,7 +58,12 @@ fn what_the_source_of_a_pictures_bytes_charges_for_reading_them_is_charged_to_th
     });
     let bytes: Rc<dyn ObjectBytes> = Rc::<SourceChargingItsOwnReads>::clone(&source);
     let object = Object::kept(bytes, work.clone());
-    let outcome = fingerprint_picture(&object, PictureFormat::Png, None);
+    let outcome = fingerprint_picture(
+        &object,
+        PictureFormat::Png,
+        None,
+        &PicturePlanePagesInMemory::default(),
+    );
     assert!(
         matches!(
             outcome,

@@ -843,9 +843,9 @@ fn a_streamed_picture_holds_memory_for_its_width_not_its_height() {
 }
 
 #[test]
-fn a_baseline_jpeg_of_one_scan_holds_memory_for_a_row_of_its_blocks_not_its_picture() {
+fn a_jpeg_holds_memory_for_a_row_of_its_blocks_not_its_picture_or_its_coefficients() {
     const REQUIREMENT: &str =
-        "A Baseline JPEG Of One Scan Holds Memory For A Row Of Its Blocks, Not Its Picture";
+        "A JPEG Holds Memory For A Row Of Its Blocks, Not Its Picture Or Its Coefficients";
     const MEMORY: &str = "--memory.picture=12MiB";
     const MEMORY_BYTES: usize = 12 << 20;
     let grey = jpegs::grey(4096, 4096);
@@ -854,7 +854,7 @@ fn a_baseline_jpeg_of_one_scan_holds_memory_for_a_row_of_its_blocks_not_its_pict
     const { assert!(4096 * 4096 > MEMORY_BYTES) };
     const { assert!(2560 * 2048 * 3 > MEMORY_BYTES) };
     let (directory, compiled) = databases("picture-fingerprint-jpeg-scans");
-    for (name, one_scan, held) in [
+    for (name, one_scan, kept_by_scans) in [
         (
             "grey, progressive",
             grey.encoded(),
@@ -889,11 +889,15 @@ fn a_baseline_jpeg_of_one_scan_holds_memory_for_a_row_of_its_blocks_not_its_pict
             Vec::<Value>::new(),
             "{REQUIREMENT}: {name}: one scan: {fingerprinted}"
         );
-        let refused = native(&compiled.image, &directory, &held, &[MEMORY]);
+        let kept = native(&compiled.image, &directory, &kept_by_scans, &[MEMORY]);
+        let left_for_memory: Vec<Value> = not_scanned(&kept)
+            .into_iter()
+            .filter(|finding| finding.get("setting").is_some() || !name.contains("bound"))
+            .collect();
         assert_eq!(
-            not_scanned(&refused),
-            [json!({"kind": "not-scanned", "limit": "picture", "setting": "memory.picture"})],
-            "{REQUIREMENT}: {name}: {refused}"
+            left_for_memory,
+            Vec::<Value>::new(),
+            "{REQUIREMENT}: {name}: kept by scans: {kept}"
         );
     }
 }

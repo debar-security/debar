@@ -6,20 +6,24 @@ mod cosine_transform;
 mod fingerprint_bits;
 mod float_conversions;
 mod gif_pictures;
-mod jpeg_baseline_rows;
 mod jpeg_entropy;
+mod jpeg_frames;
 mod jpeg_huffman_tables;
 mod jpeg_inverse_transform;
 mod jpeg_pictures;
 mod jpeg_segments;
 mod kernel_sine;
 mod lzw_table_restarts;
+mod picture_planes;
 mod pixel_colours;
 mod png_pictures;
 mod shrinking;
 mod tiff_pictures;
 
 use crate::caught_panics::caught;
+pub use crate::picture_planes::{
+    MOST_PLANE_BYTES_OF_A_PICTURE, PicturePlanes, Plane, PlanesInMemory,
+};
 use std::io::{BufRead, Seek};
 
 const REFERENCE_PICTURE_BOUND: u64 = 512 * 1024 * 1024;
@@ -140,6 +144,7 @@ pub enum NoFingerprint<E> {
     DecoderPanicked,
     Refused(Refusal),
     Unpaid(E),
+    PlanesNotKept(E),
 }
 
 pub fn picture_fingerprint<R: BufRead + Seek, E>(
@@ -148,6 +153,7 @@ pub fn picture_fingerprint<R: BufRead + Seek, E>(
     object_length: u64,
     memory: Option<u64>,
     pay: impl FnMut(PictureWork) -> Result<(), E>,
+    planes: &mut impl PicturePlanes<E>,
 ) -> Result<u64, NoFingerprint<E>> {
     match format {
         PictureFormat::Png => caught(|| png_pictures::png_fingerprint(reader, memory, pay))
@@ -156,7 +162,9 @@ pub fn picture_fingerprint<R: BufRead + Seek, E>(
             caught(|| gif_pictures::gif_fingerprint(reader, object_length, memory, pay))
                 .unwrap_or(Err(NoFingerprint::DecoderPanicked))
         }
-        PictureFormat::Jpeg => jpeg_pictures::jpeg_fingerprint(reader, object_length, memory, pay),
+        PictureFormat::Jpeg => {
+            jpeg_pictures::jpeg_fingerprint(reader, object_length, memory, pay, planes)
+        }
         PictureFormat::Bmp => bmp_pictures::bmp_fingerprint(reader, object_length, memory, pay),
         PictureFormat::Tiff => tiff_pictures::tiff_fingerprint(reader, object_length, memory, pay),
     }

@@ -4,7 +4,7 @@
 use std::alloc::System;
 
 use cap::Cap;
-use debar_formats::{Object, PictureFormat, fingerprint_picture};
+use debar_formats::{Object, PictureFormat, PicturePlanePagesInMemory, fingerprint_picture};
 use debar_matching::WorkMeter;
 
 #[global_allocator]
@@ -28,7 +28,12 @@ fn fuzzed(input: &[u8]) {
         .unwrap_or_default();
     let work = WorkMeter::allowing(WORK_ALLOWED);
     let object = Object::held(bytes, work.clone());
-    let _ = fingerprint_picture(&object, PictureFormat::Png, Some(PICTURE_MEMORY));
+    let _ = fingerprint_picture(
+        &object,
+        PictureFormat::Png,
+        Some(PICTURE_MEMORY),
+        &PicturePlanePagesInMemory::default(),
+    );
     assert!(
         work.spent() <= WORK_ALLOWED.saturating_add(1),
         "the picture was decoded past the work it was allowed"

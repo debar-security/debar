@@ -2915,15 +2915,26 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             ));
             return Ok(Flow::Continue);
         }
-        match fingerprint_picture(&object, format, self.settings.limits.largest_picture) {
+        let fingerprinted = fingerprint_picture(
+            &object,
+            format,
+            self.settings.limits.largest_picture,
+            self.store(),
+        );
+        match fingerprinted {
             Ok(PictureFingerprint::Made(fingerprint)) => {
                 self.current_mut().picture_fingerprint = Some(fingerprint);
                 Ok(Flow::Continue)
             }
             Ok(PictureFingerprint::NotAPicture) => Ok(Flow::Continue),
             Ok(PictureFingerprint::NotMade(why)) => self.picture_left_without_fingerprint(why),
-            Err(InputError::WorkSpent) => self.limit_reached(Limit::ScanTime),
-            Err(failure) => Err(failure.into()),
+            Err(ModuleError::Input(InputError::WorkSpent)) => self.limit_reached(Limit::ScanTime),
+            Err(ModuleError::Input(failure)) => Err(failure.into()),
+            Err(ModuleError::Store(StoreError::Refused(limit))) => self.limit_reached(limit),
+            Err(ModuleError::Store(StoreError::Fault(fault))) => Err(ScanFailure::Store(fault)),
+            Err(ModuleError::Damaged { .. }) => {
+                self.picture_left_without_fingerprint(WhyNoFingerprint::Damaged)
+            }
         }
     }
 

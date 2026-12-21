@@ -1,12 +1,14 @@
 use std::io::{self, BufRead, Read, Seek, SeekFrom};
 
 use debar_image_decoding::{
-    NoFingerprint, PictureFormat, PictureWork, Refusal, picture_fingerprint,
+    NoFingerprint, PictureFormat, PicturePlanes, PictureWork, Plane, Refusal, picture_fingerprint,
 };
 use debar_matching::{PictureCounts, SetupWork};
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::module::ModuleError;
 use crate::object::Object;
+use crate::picture_plane_pages::{PicturePlane, PicturePlanePages};
 
 const MARK_LENGTH: usize = 8;
 const READ_SIZE: usize = 64 * 1024;
@@ -44,10 +46,12 @@ pub fn fingerprint_picture(
     object: &Object<'_>,
     format: PictureFormat,
     memory: Option<u64>,
-) -> Result<PictureFingerprint, InputError> {
+    pages: &dyn PicturePlanePages,
+) -> Result<PictureFingerprint, ModuleError> {
     let work = object.work();
     let length = object.length();
     let mut reader = ObjectReader::new(object, Parsing::of(format));
+    let mut planes = PlanesInPages::kept_in(pages);
     let outcome = picture_fingerprint(
         format,
         &mut reader,
@@ -70,14 +74,17 @@ pub fn fingerprint_picture(
                 tiff_clear_codes: picture.clear_codes,
                 ..PictureCounts::NONE
             }))
+            .map_err(ModuleError::Input)
         },
+        &mut planes,
     );
+    drop(planes);
     if let Some(error) = reader.first_error {
-        return Err(error);
+        return Err(ModuleError::Input(error));
     }
     match outcome {
         Ok(fingerprint) => Ok(PictureFingerprint::Made(fingerprint)),
-        Err(NoFingerprint::Unpaid(error)) => Err(error),
+        Err(NoFingerprint::Unpaid(error) | NoFingerprint::PlanesNotKept(error)) => Err(error),
         Err(NoFingerprint::Damaged) => Ok(PictureFingerprint::NotMade(WhyNoFingerprint::Damaged)),
         Err(NoFingerprint::DecoderPanicked) => Ok(PictureFingerprint::NotMade(
             WhyNoFingerprint::DecoderPanicked,
@@ -87,6 +94,54 @@ pub fn fingerprint_picture(
             Refusal::VariantNotRead => WhyNoFingerprint::VariantNotRead,
             Refusal::MemoryLimit => WhyNoFingerprint::MemoryLimit,
         })),
+    }
+}
+
+struct PlanesInPages<'p> {
+    pages: &'p dyn PicturePlanePages,
+    first: Option<PicturePlane>,
+}
+
+impl<'p> PlanesInPages<'p> {
+    const fn kept_in(pages: &'p dyn PicturePlanePages) -> Self {
+        Self { pages, first: None }
+    }
+}
+
+impl PicturePlanes<ModuleError> for PlanesInPages<'_> {
+    fn memory_held_for(&self, plane_bytes: u64) -> u64 {
+        self.pages.memory_held_for(plane_bytes)
+    }
+
+    fn planes(&mut self, lengths: &[u64]) -> Result<Vec<Plane>, ModuleError> {
+        let planes = self
+            .pages
+            .allocate_planes(lengths)
+            .map_err(ModuleError::Store)?;
+        if let Some(first) = planes.first() {
+            self.first.get_or_insert(*first);
+        }
+        Ok(planes.iter().map(|plane| Plane(plane.0)).collect())
+    }
+
+    fn read(&mut self, plane: Plane, at: u64, into: &mut [u8]) -> Result<(), ModuleError> {
+        self.pages
+            .read_plane(PicturePlane(plane.0), at, into)
+            .map_err(ModuleError::Store)
+    }
+
+    fn write(&mut self, plane: Plane, at: u64, bytes: &[u8]) -> Result<(), ModuleError> {
+        self.pages
+            .write_plane(PicturePlane(plane.0), at, bytes)
+            .map_err(ModuleError::Store)
+    }
+}
+
+impl Drop for PlanesInPages<'_> {
+    fn drop(&mut self) {
+        if let Some(first) = self.first {
+            self.pages.free_planes_from(first);
+        }
     }
 }
 

@@ -52,6 +52,7 @@ mod pdf;
 mod pespin_packed_executables;
 mod petite_packed_executables;
 mod picture_fingerprint;
+mod picture_plane_pages;
 mod plain_text;
 mod prefix_codes;
 mod program_buffers;
@@ -81,6 +82,7 @@ pub use context::{
     PartOutcome, SignatureTrust, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent,
     WorkBeyondTheReference,
 };
+pub use debar_image_decoding::MOST_PLANE_BYTES_OF_A_PICTURE;
 pub use debar_image_decoding::PictureFormat;
 pub use decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
 pub use decoder_history::{DecoderHistoryHeld, DecoderMemory};
@@ -111,6 +113,7 @@ pub use object::{Object, ReadingCharged, Regenerable, ReleasedLater};
 pub use picture_fingerprint::{
     PictureFingerprint, WhyNoFingerprint, fingerprint_picture, recognised_picture,
 };
+pub use picture_plane_pages::{PicturePlane, PicturePlanePages, PicturePlanePagesInMemory};
 pub use scan_room::ScanRoom;
 
 pub use auxiliary_content::AuxiliaryContentKept;

@@ -13,7 +13,9 @@ use std::alloc::System;
 use std::io::Cursor;
 
 use cap::Cap;
-use debar_image_decoding::{NoFingerprint, PictureFormat, Refusal, picture_fingerprint};
+use debar_image_decoding::{
+    NoFingerprint, PictureFormat, PlanesInMemory, Refusal, picture_fingerprint,
+};
 
 #[global_allocator]
 static ALLOCATOR: Cap<System> = Cap::new(System, usize::MAX);
@@ -31,6 +33,7 @@ fn fingerprint_within(bytes: &[u8], memory: u64) -> Result<u64, NoFingerprint<()
         bytes.len() as u64,
         Some(memory),
         |_| Ok(()),
+        &mut PlanesInMemory::default(),
     );
     ALLOCATOR.set_limit(usize::MAX).unwrap();
     outcome
@@ -43,6 +46,7 @@ fn admitted(bytes: &[u8], memory: u64) -> bool {
         bytes.len() as u64,
         Some(memory),
         |_| Err(()),
+        &mut PlanesInMemory::default(),
     ) != Err(NoFingerprint::Refused(Refusal::MemoryLimit))
 }
 
@@ -111,7 +115,7 @@ fn a_jpeg_decode_allocates_no_more_than_the_least_memory_it_is_admitted_with() {
 }
 
 #[test]
-fn a_baseline_jpeg_of_one_scan_is_admitted_without_memory_for_every_blocks_coefficients() {
+fn planes_kept_in_memory_count_in_the_need_and_a_one_scan_jpeg_keeps_none() {
     let jpeg = jpegs::grey(2048, 2048).with_pattern(5);
     let coefficient_bytes = 2 * 2048 * 2048;
     let one_scan = least_memory_admitting(&jpeg.encoded());
@@ -131,7 +135,7 @@ fn a_baseline_jpeg_of_one_scan_is_admitted_without_memory_for_every_blocks_coeff
         "progressive admitted at {progressive}, one scan at {one_scan}"
     );
     assert!(
-        colour_separate_scans > one_colour_scan + 3 * coefficient_bytes,
+        colour_separate_scans > one_colour_scan + 3 * coefficient_bytes / 2,
         "a scan for each component admitted at {colour_separate_scans}, one scan at {one_colour_scan}"
     );
     assert!(fingerprint_within(&jpeg.encoded(), one_scan).is_ok());

@@ -7,7 +7,8 @@ mod bmps;
 mod jpegs;
 
 use debar_formats::{
-    Object, PictureFingerprint, PictureFormat, WhyNoFingerprint, fingerprint_picture,
+    Object, PictureFingerprint, PictureFormat, PicturePlanePagesInMemory, WhyNoFingerprint,
+    fingerprint_picture,
 };
 use debar_matching::WorkMeter;
 
@@ -16,7 +17,13 @@ const WORK_ALLOWED: u64 = 100_000_000;
 
 fn fingerprinted_within(picture: &[u8], format: PictureFormat, memory: u64) -> PictureFingerprint {
     let object = Object::held(picture.to_vec(), WorkMeter::allowing(WORK_ALLOWED));
-    fingerprint_picture(&object, format, Some(memory)).unwrap()
+    fingerprint_picture(
+        &object,
+        format,
+        Some(memory),
+        &PicturePlanePagesInMemory::default(),
+    )
+    .unwrap()
 }
 
 #[test]
