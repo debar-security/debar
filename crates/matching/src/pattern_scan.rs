@@ -669,7 +669,7 @@ enum Arming {
 struct GroupProbe<'g, 'm> {
     group: usize,
     view: &'g PatternGroup<'m>,
-    at_rest: ProgramsAtRest<'g>,
+    at_rest: &'g ProgramsAtRest<'g>,
     tables: AnchorTables<'m>,
     exact: LongAnchorTable<'m>,
     exact_filter: LongAnchorFilter<'m>,
@@ -694,23 +694,14 @@ impl<'g, 'm> GroupProbe<'g, 'm> {
         bucket
     }
 
-    fn of(group: usize, selected: &'g SelectedGroup<'m>) -> Self {
+    fn of(group: usize, selected: &'g SelectedGroup<'m>, at_rest: &'g ProgramsAtRest<'g>) -> Self {
         let tables = selected.tables;
         let exact = tables.exact_long();
         let folded = tables.folded_long();
         Self {
             group,
             view: &selected.view,
-            at_rest: ProgramsAtRest {
-                nothing_at_rest: selected.programs_resting.is_empty()
-                    && selected.programs_awaiting_predecessor.is_empty(),
-                resting: &selected.programs_resting,
-                awaiting_predecessor: &selected.programs_awaiting_predecessor,
-                with_candidates: &selected.programs_with_candidates,
-                predecessors_found: RefCell::new(IndexBits::sized_for(
-                    selected.view.program_count(),
-                )),
-            },
+            at_rest,
             tables,
             exact,
             exact_filter: exact.filter(),
@@ -731,7 +722,18 @@ struct ProgramsAtRest<'g> {
     predecessors_found: RefCell<IndexBits>,
 }
 
-impl ProgramsAtRest<'_> {
+impl<'g> ProgramsAtRest<'g> {
+    fn of(selected: &'g SelectedGroup<'_>) -> Self {
+        Self {
+            nothing_at_rest: selected.programs_resting.is_empty()
+                && selected.programs_awaiting_predecessor.is_empty(),
+            resting: &selected.programs_resting,
+            awaiting_predecessor: &selected.programs_awaiting_predecessor,
+            with_candidates: &selected.programs_with_candidates,
+            predecessors_found: RefCell::new(IndexBits::sized_for(selected.view.program_count())),
+        }
+    }
+
     #[inline]
     fn holds(&self, program: ProgramId) -> bool {
         if self.nothing_at_rest {
@@ -1174,15 +1176,23 @@ fn short_hits(
                 bucket,
                 |check_offset| window.byte_beside(offset, check_offset),
                 &mut search,
-                |hit| {
-                    if !probe.at_rest.holds(hit.program) {
-                        window.hold(hits, (position, probe.group, hit));
-                    }
-                },
+                |hit| hold_unless_at_rest(window, probe, hits, (position, probe.group, hit)),
             );
             window.work.short_lookup(search.steps);
             window.note_held(offset, hits, TABLE_HITS_HELD_PER_PASS);
         }
+    }
+}
+
+#[inline(never)]
+fn hold_unless_at_rest(
+    window: &ProbedWindow<'_, '_>,
+    probe: &GroupProbe<'_, '_>,
+    hits: &mut Vec<(u64, usize, AnchoredProgram)>,
+    hit: (u64, usize, AnchoredProgram),
+) {
+    if !probe.at_rest.holds(hit.2.program) {
+        window.hold(hits, hit);
     }
 }
 
@@ -2525,16 +2535,24 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             return Ok((ProbedWork::default(), pass_end));
         };
         let positions = usize::try_from(pass_end.saturating_sub(self.probed_to)).unwrap_or(0);
-        let probes: Vec<GroupProbe<'_, 'm>> = if self.second_pass_search.is_some() {
+        let probed_groups: Vec<(usize, &SelectedGroup<'m>)> = if self.second_pass_search.is_some() {
             Vec::new()
         } else {
             self.groups
                 .iter()
                 .enumerate()
                 .filter(|(_, group)| !group.tables.is_empty())
-                .map(|(index, group)| GroupProbe::of(index, group))
                 .collect()
         };
+        let at_rest: Vec<ProgramsAtRest<'_>> = probed_groups
+            .iter()
+            .map(|(_, group)| ProgramsAtRest::of(group))
+            .collect();
+        let probes: Vec<GroupProbe<'_, 'm>> = probed_groups
+            .iter()
+            .zip(&at_rest)
+            .map(|((index, group), at_rest)| GroupProbe::of(*index, group, at_rest))
+            .collect();
         let window = ProbedWindow {
             bytes,
             work: ProbeCounts::default(),
