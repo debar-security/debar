@@ -28,6 +28,9 @@ jobs:
           fetch-depth: 0
       - name: Fetch the pinned databases
         run: crates/clamav-signatures/fetch-pinned-databases
+      - name: Test the goals dashboard's script
+        if: ${{ matrix.part == '1/2' }}
+        run: python3 -I -m unittest discover -s goals -t goals
       - name: Run this part of the checks
         env:
           GH_TOKEN: ${{ github.token }}

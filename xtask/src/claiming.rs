@@ -7,10 +7,14 @@ use crate::board::{
 use crate::board_items::{Board, FieldType, require_field};
 use crate::claims::{ClaimCheck, IssueState, check_before_claim, settle_after_claim, work_status};
 use crate::github::{
-    Repository, assign_only_claimant, branch_exists, branch_pull_request, current_branch,
+    Repository, assign_only_claimant, branch_exists, branch_pull_request, current_branch, git,
     mark_ready_for_review, publish_branch, pull_request_files, read_content, read_issue,
+    replace_issue_labels,
 };
 use crate::pull_request_size::{pull_request_size, size_updates};
+use crate::release_goals::{
+    Goal, RELEASE_GOALS_FILE, goal_label, goal_options, goals_in, labels_naming_goal,
+};
 use crate::task_arguments::TaskArguments;
 use crate::task_outcome::{TaskError, TaskExit, TaskReport, issue_numbers};
 use crate::work_classification::{
@@ -181,10 +185,11 @@ pub fn classify_work(arguments: &[String]) -> Result<TaskReport, TaskError> {
         kind: parsed.value("kind").map(str::to_owned),
         area: parsed.value("area").map(str::to_owned),
         impact: parsed.value("impact").map(str::to_owned),
-        goal: parsed.value("goal").map(str::to_owned),
         why: parsed.value("why").map(str::to_owned),
     };
-    let classifying = !parsed.positionals.is_empty() || !classification.is_empty();
+    let goal = parsed.value("goal");
+    let classifying =
+        !parsed.positionals.is_empty() || !classification.is_empty() || goal.is_some();
     let adding = parsed.value("add-area").is_some() || parsed.value("area-description").is_some();
     if parsed.flag("options") {
         if classifying || adding {
@@ -193,9 +198,11 @@ pub fn classify_work(arguments: &[String]) -> Result<TaskReport, TaskError> {
             ));
         }
         let repository = Repository::current()?;
-        return Ok(TaskReport::text(classification_options(
-            &find_board(&repository)?.fields,
-        )?));
+        let board_options = classification_options(&find_board(&repository)?.fields)?;
+        return Ok(TaskReport::text(format!(
+            "{board_options}\n{}",
+            goal_options(&release_goals()?)
+        )));
     }
     if adding {
         if classifying {
@@ -228,26 +235,43 @@ pub fn classify_work(arguments: &[String]) -> Result<TaskReport, TaskError> {
         .first()
         .copied()
         .ok_or_else(|| TaskError::Usage("expected one issue or pull request number".to_owned()))?;
-    if classification.is_empty() {
+    if classification.is_empty() && goal.is_none() {
         return Err(TaskError::Usage(
             "expected at least one field to set".to_owned(),
         ));
     }
+    let label = match goal {
+        Some(requested) => Some(goal_label(&release_goals()?, requested)?),
+        None => None,
+    };
     let repository = Repository::current()?;
-    let OpenBoard { board, fields } = find_board(&repository)?;
-    let updates = classification_updates(&fields, &classification)?;
     let content = read_content(&repository, number)?;
-    set_fields(&board, item_id(&repository, &board, number)?, &updates)?;
+    if !classification.is_empty() {
+        let OpenBoard { board, fields } = find_board(&repository)?;
+        let updates = classification_updates(&fields, &classification)?;
+        set_fields(&board, item_id(&repository, &board, number)?, &updates)?;
+    }
+    if let Some(label) = &label {
+        let labels = labels_naming_goal(&read_issue(&repository, number)?.labels, label);
+        replace_issue_labels(&repository, number, &labels)?;
+    }
     let classified = json!({
         "item": content.url,
         "theme": classification.theme,
         "kind": classification.kind,
         "area": classification.area,
         "impact": classification.impact,
-        "goal": classification.goal,
+        "goal": label,
         "why": classification.why,
     });
     Ok(TaskReport::json(TaskExit::Done, &classified))
+}
+
+fn release_goals() -> Result<Vec<Goal>, TaskError> {
+    let root = git(&["rev-parse", "--show-toplevel"])?;
+    let file = std::fs::read_to_string(std::path::Path::new(&root).join(RELEASE_GOALS_FILE))
+        .map_err(|error| TaskError::Failed(format!("cannot read {RELEASE_GOALS_FILE}: {error}")))?;
+    Ok(goals_in(&file)?)
 }
 
 fn add_area(name: &str, description: &str) -> Result<TaskReport, TaskError> {

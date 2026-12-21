@@ -23,6 +23,7 @@ pub mod lint_tables;
 pub mod published_crash_inputs;
 pub mod pull_request_size;
 pub mod reference_mentions;
+pub mod release_goals;
 pub mod requirements;
 pub mod response_fields;
 pub mod semantic_version;

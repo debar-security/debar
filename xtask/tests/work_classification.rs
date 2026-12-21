@@ -55,14 +55,6 @@ fn fields() -> Vec<BoardField> {
                 ("Normal", "Everything else."),
             ],
         ),
-        single_select(
-            6,
-            "Goal",
-            &[
-                ("Scan time and memory bounded", "Every decoder is charged."),
-                ("Tooling and process", "How we build."),
-            ],
-        ),
         BoardField {
             id: 5,
             node_id: "PVTF_why".to_owned(),
@@ -97,37 +89,6 @@ fn classifying_writes_only_the_fields_it_is_given() {
                 value: FieldValue::SingleSelectOption("Kind:Fix".to_owned()),
             },
         ]
-    );
-}
-
-#[test]
-fn classifying_writes_the_goal_the_work_serves() {
-    let classification = Classification {
-        goal: Some("Tooling and process".to_owned()),
-        ..Classification::default()
-    };
-
-    assert_eq!(
-        classification_updates(&fields(), &classification).unwrap(),
-        [FieldUpdate {
-            field_id: 6,
-            value: FieldValue::SingleSelectOption("Goal:Tooling and process".to_owned()),
-        }]
-    );
-}
-
-#[test]
-fn classifying_refuses_a_goal_that_is_not_one_of_the_board_options_listing_them() {
-    let classification = Classification {
-        goal: Some("Faster".to_owned()),
-        ..Classification::default()
-    };
-
-    assert_eq!(
-        classification_updates(&fields(), &classification)
-            .unwrap_err()
-            .to_string(),
-        "\"Faster\" is not one of the Goal options on \"Debar\": Scan time and memory bounded, Tooling and process"
     );
 }
 
@@ -211,7 +172,7 @@ fn classifying_fails_when_the_field_exists_with_another_type() {
 }
 
 #[test]
-fn the_options_list_every_option_of_theme_kind_area_impact_and_goal_in_that_order() {
+fn the_options_list_every_option_of_theme_kind_area_and_impact_in_that_order() {
     assert_eq!(
         classification_options(&fields()).unwrap(),
         [
@@ -228,10 +189,6 @@ fn the_options_list_every_option_of_theme_kind_area_impact_and_goal_in_that_orde
             "## Impact",
             "- High: A user would notice.",
             "- Normal: Everything else.",
-            "",
-            "## Goal",
-            "- Scan time and memory bounded: Every decoder is charged.",
-            "- Tooling and process: How we build.",
             "",
         ]
         .join("\n")

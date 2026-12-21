@@ -24,6 +24,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           HARNESS: ${{ vars.COMPARISON_HARNESS_REPOSITORY }}
           DEBAR: ${{ github.repository }}
+          SPEED_GOAL_LABEL: "goal: At least 2x the reference's speed"
+          PARITY_GOAL_LABEL: "goal: Same detections proven by the harness"
         run: |
           if [ -z "$HARNESS" ]; then
             echo "::error::The repository variable COMPARISON_HARNESS_REPOSITORY must name the comparison harness's repository"
@@ -46,7 +48,11 @@ jobs:
                   printf '%s\n\n%s\n\n%s\n' \
                     "Mirrored from $url, where the comparison harness judges Debar's main. This issue follows that one: it closes when a later judgement passes there. Closing it here is reported there (a closing commit has main judged again; a close with no commit asks a person to decide), and it is reopened while that issue is open." \
                     "$body" "$marker" > mirror-body.md
-                  gh issue create --repo "$DEBAR" --title "$title" --body-file mirror-body.md
+                  goal_label="$PARITY_GOAL_LABEL"
+                  if printf '%s\n' "$title" | grep -qiE 'scan speed|slower|slowdown|throughput|times the reference|instructions per'; then
+                    goal_label="$SPEED_GOAL_LABEL"
+                  fi
+                  gh issue create --repo "$DEBAR" --title "$title" --body-file mirror-body.md --label "$goal_label"
                   ;;
                 "open closed")
                   gh issue reopen "${mirror%% *}" --repo "$DEBAR" \

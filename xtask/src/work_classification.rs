@@ -6,17 +6,10 @@ pub const THEME_FIELD: &str = "Theme";
 pub const KIND_FIELD: &str = "Kind";
 pub const AREA_FIELD: &str = "Area";
 pub const IMPACT_FIELD: &str = "Impact";
-pub const GOAL_FIELD: &str = "Goal";
 pub const WHY_FIELD: &str = "Why it matters";
 pub const NEW_AREA_COLOR: &str = "PURPLE";
 
-const CHOICE_FIELDS: [&str; 5] = [
-    THEME_FIELD,
-    KIND_FIELD,
-    AREA_FIELD,
-    IMPACT_FIELD,
-    GOAL_FIELD,
-];
+const CHOICE_FIELDS: [&str; 4] = [THEME_FIELD, KIND_FIELD, AREA_FIELD, IMPACT_FIELD];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Classification {
@@ -24,7 +17,6 @@ pub struct Classification {
     pub kind: Option<String>,
     pub area: Option<String>,
     pub impact: Option<String>,
-    pub goal: Option<String>,
     pub why: Option<String>,
 }
 
@@ -34,13 +26,12 @@ impl Classification {
         self == &Self::default()
     }
 
-    fn choices(&self) -> [(&'static str, Option<&String>); 5] {
+    fn choices(&self) -> [(&'static str, Option<&String>); 4] {
         [
             (THEME_FIELD, self.theme.as_ref()),
             (KIND_FIELD, self.kind.as_ref()),
             (AREA_FIELD, self.area.as_ref()),
             (IMPACT_FIELD, self.impact.as_ref()),
-            (GOAL_FIELD, self.goal.as_ref()),
         ]
     }
 }

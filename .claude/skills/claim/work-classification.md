@@ -1,6 +1,6 @@
 # Work classification
 
-Every issue and pull request on the "Debar" board carries a Theme, Kind, Area, Goal, Impact and one sentence on why it matters. The options and what each one means live on the board, nowhere else. Read them before choosing:
+Every issue and pull request on the "Debar" board carries a Theme, Kind, Area, Impact and one sentence on why it matters, and names the Goal it serves. The options and what each one means live on the board, nowhere else, except the goals, which are in `goals/release-goals.json`. Read them before choosing:
 
 ```bash
 ./in-toolchain cargo xtask classify-work --options
@@ -25,7 +25,7 @@ Judge by who benefits. Apply these in order:
 
 ## Goal
 
-The release goal the work moves toward, whose done-when the option describes. Pick the one goal the issue's done-when advances. Work that serves how we build and not what we ship is "Tooling and process"; work for after the first release is "After the first release". Never leave a claimed issue without one: the goal view of progress is computed from this field.
+The release goal the work moves toward, whose done-when the option states. Pick the one goal the issue's done-when advances. Work that serves how we build and not what we ship is "Tooling and process"; work for after the first release is "After the first release". Never leave a claimed issue without one: the goals dashboard counts issues by their `goal: <name>` label, and an open issue with none is listed there as a warning.
 
 ## Impact
 

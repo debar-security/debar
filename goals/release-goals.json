@@ -1,0 +1,304 @@
+{
+  "done": [
+    "Reference pinned and studied",
+    "Comparison harness",
+    "Signature compiler: every line accounted for, image identical on amd64 and arm64",
+    "Matching engine: hash, pattern, logical, regex, byte compare, container, certificate, icon, URL",
+    "Scan core agrees object by object",
+    "One gate per outside resource; unsafe only in the platform layer",
+    "Encrypted spill",
+    "Settings from CLI, environment and file",
+    "Authenticode and certificate trust",
+    "Checks and fuzzing on every change, both architectures",
+    "Release pipeline with attestation"
+  ],
+  "goals": [
+    {
+      "id": "detect-text-web",
+      "name": "Detection: text and web pages",
+      "area": "Same detections as the reference",
+      "release": true,
+      "doneWhen": "Text and every web-page view a signature tests reach matching as the reference hands them over.",
+      "have": [
+        "Normalised plain text",
+        "Page without comments, page without tags",
+        "Normalised scripts",
+        "data: URIs in tag arguments"
+      ],
+      "gaps": [
+        "UTF-16 web pages"
+      ]
+    },
+    {
+      "id": "detect-mail",
+      "name": "Detection: mail",
+      "area": "Same detections as the reference",
+      "release": true,
+      "doneWhen": "Mail parts reach matching as the reference hands them over.",
+      "have": [
+        "MIME parts and transfer encodings",
+        "Mailboxes",
+        "uuencoded blocks",
+        "Bounced messages"
+      ],
+      "gaps": []
+    },
+    {
+      "id": "detect-office",
+      "name": "Detection: office documents",
+      "area": "Same detections as the reference",
+      "release": true,
+      "doneWhen": "OOXML, OLE2 and RTF contents reach matching as in the reference.",
+      "have": [
+        "Office Open XML members",
+        "OLE2 streams and VBA project text",
+        "RTF embedded objects"
+      ],
+      "gaps": [
+        "Password-protected documents",
+        "Other document formats"
+      ]
+    },
+    {
+      "id": "detect-pdf",
+      "name": "Detection: PDF",
+      "area": "Same detections as the reference",
+      "release": true,
+      "doneWhen": "Every PDF fact a signature tests matches the reference.",
+      "have": [
+        "Objects and object streams",
+        "Stream filters",
+        "Scripts and page text"
+      ],
+      "gaps": []
+    },
+    {
+      "id": "detect-archives",
+      "name": "Detection: archives",
+      "area": "Same detections as the reference",
+      "release": true,
+      "doneWhen": "Members of every archive the reference opens are scanned; none silently skipped.",
+      "have": [
+        "ZIP, gzip, bzip2, xz, TAR, CPIO",
+        "7z: stored, LZMA, LZMA2, PPMd, branch filters, BCJ2",
+        "CAB: stored, MSZIP, LZX",
+        "RAR 1.3 to 7: every method decoded"
+      ],
+      "gaps": [
+        "CAB Quantum",
+        "Other archive and compressed-file formats",
+        "Disk images and file systems",
+        "Installers",
+        "Password-protected ZIP, 7z, RAR content"
+      ]
+    },
+    {
+      "id": "detect-executables",
+      "name": "Detection: executables",
+      "area": "Same detections as the reference",
+      "release": true,
+      "doneWhen": "Executable facts, trust decisions and unpacked programs match the reference.",
+      "have": [
+        "PE, ELF, Mach-O header facts",
+        "Section hashes, version info, icons",
+        "Authenticode trust",
+        "Ten 32-bit packers"
+      ],
+      "gaps": []
+    },
+    {
+      "id": "detect-pictures",
+      "name": "Detection: pictures",
+      "area": "Same detections as the reference",
+      "release": true,
+      "doneWhen": "Picture fingerprints match the reference within a small memory.",
+      "have": [
+        "Fingerprints for the picture formats signatures test"
+      ],
+      "gaps": []
+    },
+    {
+      "id": "detect-programs",
+      "name": "Detection: signature programs",
+      "area": "Same detections as the reference",
+      "release": true,
+      "doneWhen": "Signatures that are programs run and give the reference's detections, at no more cost per unit.",
+      "have": [
+        "68 triggered programs run, charged"
+      ],
+      "gaps": [
+        "Remaining programs"
+      ]
+    },
+    {
+      "id": "parity",
+      "name": "Same detections proven by the harness",
+      "area": "Same detections as the reference",
+      "release": true,
+      "doneWhen": "The harness shows no unknown difference on main, and real-file corpora agree.",
+      "have": [
+        "Comparison harness, inputs from every signature",
+        "Hash signatures checked by lookup"
+      ],
+      "gaps": [
+        "Large real-file corpus comparison"
+      ]
+    },
+    {
+      "id": "unscanned",
+      "name": "Nothing unscanned reported clean",
+      "area": "Same detections as the reference",
+      "release": true,
+      "doneWhen": "Any content not scanned leaves a record and the file is never clean; findings beside the verdict.",
+      "have": [
+        "Byte store with encrypted spill",
+        "Error and not-scanned records"
+      ],
+      "gaps": []
+    },
+    {
+      "id": "bounds",
+      "name": "Scan time and memory bounded",
+      "area": "Safety",
+      "release": true,
+      "doneWhen": "Every decoder's work is charged centrally within 2x of cost; no input exceeds stated time or memory.",
+      "have": [
+        "Shared charge point, charge-site lint",
+        "Bound ledger with a basis for every constant",
+        "Fuzz target for every format module"
+      ],
+      "gaps": []
+    },
+    {
+      "id": "confinement",
+      "name": "debar scan confines itself",
+      "area": "Safety",
+      "release": true,
+      "doneWhen": "A scan runs confined wherever the system allows, failing closed and visibly otherwise.",
+      "have": [
+        "Self-confinement of debar scan"
+      ],
+      "gaps": []
+    },
+    {
+      "id": "speed",
+      "name": "At least 2x the reference's speed",
+      "area": "Performance",
+      "release": true,
+      "doneWhen": "Every corpus kind scans at least twice as fast as the reference on both architectures.",
+      "have": [
+        "Ratchet per corpus kind",
+        "2x budget calibrated per architecture"
+      ],
+      "gaps": [],
+      "measure": {
+        "kind": "scan-speed"
+      }
+    },
+    {
+      "id": "scan-library",
+      "name": "debar scan and the library",
+      "area": "How people run it",
+      "release": true,
+      "doneWhen": "debar scan covers paths, trees and streams; the library interface is stable and semver-checked.",
+      "have": [
+        "Result stream and exit codes",
+        "Stable library interface with semver check"
+      ],
+      "gaps": []
+    },
+    {
+      "id": "start-memory",
+      "name": "Ready in 50 ms with 64 MiB private memory",
+      "area": "Performance",
+      "release": true,
+      "doneWhen": "Debar is ready to scan within 50 ms of starting and holds at most 64 MiB of private memory, checked on every change.",
+      "have": [
+        "Start and memory budgets proved by tests that run on every change"
+      ],
+      "gaps": [],
+      "measure": {
+        "kind": "budget-tests",
+        "specification": "specs/start-and-memory.lazyspec.md",
+        "requirements": [
+          "Debar Is Ready To Scan Within 50 ms Of Starting, With Every Pinned Database In Its Image",
+          "Debar Holds At Most 64 MiB Of Private Memory Once Ready"
+        ]
+      }
+    },
+    {
+      "id": "serverless",
+      "name": "Serverless deployment",
+      "area": "How people run it",
+      "release": true,
+      "doneWhen": "One object per invocation in a 1-2 GiB function, at least 2x the reference.",
+      "have": [
+        "Cold start and isolation proved"
+      ],
+      "gaps": []
+    },
+    {
+      "id": "update-swap",
+      "name": "Updates and live swap",
+      "area": "How people run it",
+      "release": true,
+      "doneWhen": "Databases fetched, verified, compiled; running scanners switch image without loss and never backwards.",
+      "have": [
+        "Update from folder and mirrors",
+        "Image swap without restart"
+      ],
+      "gaps": []
+    },
+    {
+      "id": "docs",
+      "name": "User documentation",
+      "area": "How people run it",
+      "release": true,
+      "doneWhen": "Every setting and way to run Debar documented on a versioned site, generated so it cannot drift.",
+      "have": [
+        "Settings descriptions",
+        "debar settings --describe"
+      ],
+      "gaps": [
+        "Turn on GitHub Pages (owner)"
+      ]
+    },
+    {
+      "id": "release-gates",
+      "name": "Release gates",
+      "area": "Release",
+      "release": true,
+      "doneWhen": "release-check passes, no open security issue, deep security review and full audit done.",
+      "have": [
+        "Release workflow with attestation",
+        "cargo xtask release-check"
+      ],
+      "gaps": [
+        "Deep security review of every piece",
+        "Full audit incl. ring's C/assembly",
+        "cargo-vet audit set",
+        "Reproducible build check"
+      ]
+    },
+    {
+      "id": "process",
+      "name": "Tooling and process",
+      "area": "Not a release goal",
+      "release": false,
+      "doneWhen": "Work that serves how we build, not what we ship. Kept visible so it does not crowd out release goals.",
+      "have": [],
+      "gaps": []
+    },
+    {
+      "id": "after-release",
+      "name": "After the first release",
+      "area": "Not a release goal",
+      "release": false,
+      "doneWhen": "Daemon, compatibility package, signature sources, second format, feeds.",
+      "have": [],
+      "gaps": [
+        "Daemon only if continuous scanning or the reference scanner's daemon protocol is needed and agreed"
+      ]
+    }
+  ]
+}

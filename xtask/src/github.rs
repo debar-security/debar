@@ -426,6 +426,19 @@ pub fn add_issue_label(repository: &Repository, number: u64, label: &str) -> Res
     Ok(())
 }
 
+pub fn replace_issue_labels(
+    repository: &Repository,
+    number: u64,
+    labels: &[String],
+) -> Result<(), TaskError> {
+    rest_send(
+        "PUT",
+        &format!("{}/labels", repository.issue_path(number)),
+        &json!({ "labels": labels }),
+    )?;
+    Ok(())
+}
+
 pub fn pull_request_files(
     repository: &Repository,
     number: u64,

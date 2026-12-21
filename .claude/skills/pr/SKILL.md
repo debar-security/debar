@@ -51,11 +51,11 @@ The board counts on a merge into `main` closing every issue whose work it carrie
 - **Stacked pull requests.** A pull request based on another one's branch closes nothing when it merges into that branch. After the parent merges, retarget the child to `main` (`gh pr edit <child> --base main`) and merge it there. When the child's work lands through the parent instead, the parent carries the child's `Closes` lines, and the child is closed with a comment naming the parent.
 - **Work already in `main`.** A pull request whose head is already in `main` (`git merge-base --is-ancestor <head> origin/main`) is closed with a comment naming the pull request or commit that delivered it, and any issue it still holds is closed the same way.
 
-Then classify each of those issues for the board, choosing from the options `classify-work --options` lists by the rules in [work-classification.md](../claim/work-classification.md): set **Impact** and one sentence on **why it matters** to the people it serves, and re-check that the Theme, Kind and Area chosen at the claim still fit what the work became; pass any that changed:
+Then classify each of those issues for the board, choosing from the options `classify-work --options` lists by the rules in [work-classification.md](../claim/work-classification.md): set **Impact** and one sentence on **why it matters** to the people it serves, and re-check that the Theme, Kind, Area and Goal chosen at the claim still fit what the work became; pass any that changed:
 
 ```bash
 ./in-toolchain cargo xtask classify-work <issue> --impact "<impact>" --why "<one sentence>" \
-  [--theme "<theme>"] [--kind "<kind>"] [--area "<area>"]
+  [--theme "<theme>"] [--kind "<kind>"] [--area "<area>"] [--goal "<goal>"]
 ```
 
 ## 2. Check the work
@@ -88,6 +88,7 @@ gh pr create --base main --title "<outcome>" --body-file <body.md> [--draft] [--
 ```
 
 - `--draft` while work continues; the issues stay **In Progress**.
+- A change a signature can observe gets the label `harness: needed`, so the goals dashboard shows its harness gate pending; the supervisor sets `review: needed` and `review: passed` (after an independent review) and `harness: passed` (after the comparison harness judges it).
 - Then record the pull request's size on its board item (lines changed, additions plus deletions, and files changed, lockfiles left out):
 
   ```bash
