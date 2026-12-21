@@ -24,7 +24,7 @@ use std::time::Duration;
 use toml::{Table, Value as TomlValue};
 
 use crate::auto_from_the_environment::{
-    AutoUnresolved, Environment, ResolvedFromTheEnvironment, ThisProcess,
+    AutoFromTheEnvironment, AutoUnresolved, Environment, ThisProcess, WhenUnreadable,
 };
 use crate::comparison_report::lowercase_hex;
 use crate::setting_values::{
@@ -676,7 +676,7 @@ pub struct EffectiveSetting {
     pub(crate) setting: Setting,
     pub(crate) value: Value,
     pub(crate) source: Source,
-    pub(crate) resolved: Option<ResolvedFromTheEnvironment>,
+    pub(crate) resolved: Option<AutoFromTheEnvironment>,
 }
 
 impl EffectiveSetting {
@@ -696,7 +696,7 @@ impl EffectiveSetting {
     }
 
     #[must_use]
-    pub const fn resolved(&self) -> Option<&ResolvedFromTheEnvironment> {
+    pub const fn resolved(&self) -> Option<&AutoFromTheEnvironment> {
         self.resolved.as_ref()
     }
 }
@@ -886,6 +886,25 @@ impl EffectiveSettings {
         given: &GivenSettings,
         environment: &impl Environment,
     ) -> Result<Self, SettingsError> {
+        Self::made_from(given, environment, WhenUnreadable::Refused)
+    }
+
+    pub fn listed_from_given(given: &GivenSettings) -> Result<Self, SettingsError> {
+        Self::listed_from_given_in(given, &ThisProcess)
+    }
+
+    pub fn listed_from_given_in(
+        given: &GivenSettings,
+        environment: &impl Environment,
+    ) -> Result<Self, SettingsError> {
+        Self::made_from(given, environment, WhenUnreadable::ListedUnresolved)
+    }
+
+    fn made_from(
+        given: &GivenSettings,
+        environment: &impl Environment,
+        when_unreadable: WhenUnreadable,
+    ) -> Result<Self, SettingsError> {
         let mut effective = Self::defaults();
         if let Some(path) = &given.settings_file {
             effective.apply_settings_file(path)?;
@@ -895,7 +914,7 @@ impl EffectiveSettings {
             effective.apply(name, value, Source::CommandLine)?;
         }
         effective
-            .resolve_auto_in(environment)
+            .resolve_auto_in(environment, when_unreadable)
             .map_err(SettingsError::AutoUnresolved)?;
         effective.refuse_a_shared_folder_checked_too_seldom()?;
         effective.refuse_a_memory_budget_below_one_scans_peak()?;
@@ -1129,7 +1148,7 @@ impl EffectiveSettings {
         &mut self,
         id: SettingId,
         value: Value,
-        resolved: ResolvedFromTheEnvironment,
+        resolved: AutoFromTheEnvironment,
     ) {
         if let Some(entry) = self
             .settings
@@ -1141,13 +1160,23 @@ impl EffectiveSettings {
         }
     }
 
+    pub(crate) fn mark_unresolved(&mut self, id: SettingId, unresolved: AutoUnresolved) {
+        if let Some(entry) = self
+            .settings
+            .iter_mut()
+            .find(|entry| entry.setting.id == id)
+        {
+            entry.resolved = Some(AutoFromTheEnvironment::Unresolved(unresolved));
+        }
+    }
+
     fn spill_space_written(&self) -> SpillSpaceWritten {
         let from_auto = self
             .settings
             .iter()
             .find(|entry| entry.setting.id == SettingId::SpillSpace)
             .is_some_and(|entry| {
-                entry.resolved.is_some()
+                matches!(entry.resolved, Some(AutoFromTheEnvironment::Resolved(_)))
                     || entry.value == Value::SpillSpace(SpillSpace::OneScansWorstCase)
             });
         if from_auto {

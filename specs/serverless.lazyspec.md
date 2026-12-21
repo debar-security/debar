@@ -22,6 +22,11 @@ What a function running `debar scan` once per invocation relies on, with `spill.
 - When the private spill directory cannot be made, or the free space cannot be read, it is refused the same way, naming why.
 - At `auto`, a `spill.directory` whose free space cannot be read is refused before this check, as `specs/auto-sizing.lazyspec.md` says.
 
+## With spill.check-at-start, debar scan Refuses To Start When spill.space At auto Gives Each Scan Less Than One Spill Step
+
+- When 7/8 of the free space `spill.directory` offers this user, shared by the scans `threads.scans` runs at once, is less than one spill step of 16,842,752 bytes for each, nothing is scanned, the exit is that of refused settings, and the refusal names `spill.check-at-start`, `spill.space`, `spill.directory`, its free bytes, `threads.scans` and the recipe `docs/serverless.md`.
+- Off, `spill.space` resolves to no spill steps, which `debar settings` lists, and nothing is refused.
+
 ## With spill.check-at-start, debar scan Removes The Spill Directories Ended Processes Left Before It Scans
 
 - A spill directory an ended process left in `spill.directory`, such as one made by an invocation killed at its time limit, is removed with everything in it before the scan starts, and the scan's result is the one it gets without it.

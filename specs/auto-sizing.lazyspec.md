@@ -27,8 +27,9 @@ How `spill.space` and `memory.budget` at `auto` fit what the process starting ma
 - `debar settings` lists the resolved bytes, not `auto`, and after the source names `auto` and the free space, the memory and the scans at once it was resolved from.
 - The settings digest is the one the same resolved bytes give when set explicitly, so two environments that resolve `auto` differently give different digests.
 
-## A Setting At auto Whose Environment Cannot Be Read Refuses The Start, Naming What Could Not Be Read
+## A Setting At auto Whose Environment Cannot Be Read Refuses A Scan's Start, And debar settings Lists It Unresolved With Why
 
-- When `spill.space` is `auto` and the free space of `spill.directory` cannot be read, the settings are refused, naming `spill.space`, `spill.directory` and why.
-- When `memory.budget` is `auto` and the memory this process may use cannot be read, the settings are refused, naming `memory.budget` and why.
+- When `spill.space` is `auto` and the free space of `spill.directory` cannot be read, `debar scan` and the library refuse the settings with the exit of refused settings, naming `spill.space`, `spill.directory` and why.
+- When `memory.budget` is `auto` and the memory this process may use cannot be read, they refuse them the same way, naming `memory.budget` and why.
+- `debar settings` lists such a setting as `auto`, unresolved, naming why, and exits 0.
 - A size or `unbounded` reads nothing from the environment.

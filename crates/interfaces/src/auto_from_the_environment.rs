@@ -40,6 +40,18 @@ impl Environment for ThisProcess {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WhenUnreadable {
+    Refused,
+    ListedUnresolved,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AutoFromTheEnvironment {
+    Resolved(ResolvedFromTheEnvironment),
+    Unresolved(AutoUnresolved),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResolvedFromTheEnvironment {
     SpillSpace {
@@ -82,9 +94,30 @@ impl EffectiveSettings {
     pub(crate) fn resolve_auto_in(
         &mut self,
         environment: &impl Environment,
+        when_unreadable: WhenUnreadable,
     ) -> Result<(), AutoUnresolved> {
-        self.resolve_spill_space_in(environment)?;
-        self.resolve_memory_budget_in(environment)
+        if let Err(unresolved) = self.resolve_spill_space_in(environment) {
+            self.settle_unresolved(SettingId::SpillSpace, unresolved, when_unreadable)?;
+        }
+        if let Err(unresolved) = self.resolve_memory_budget_in(environment) {
+            self.settle_unresolved(SettingId::MemoryBudget, unresolved, when_unreadable)?;
+        }
+        Ok(())
+    }
+
+    fn settle_unresolved(
+        &mut self,
+        id: SettingId,
+        unresolved: AutoUnresolved,
+        when_unreadable: WhenUnreadable,
+    ) -> Result<(), AutoUnresolved> {
+        match when_unreadable {
+            WhenUnreadable::Refused => Err(unresolved),
+            WhenUnreadable::ListedUnresolved => {
+                self.mark_unresolved(id, unresolved);
+                Ok(())
+            }
+        }
     }
 
     fn resolve_spill_space_in(
@@ -122,12 +155,12 @@ impl EffectiveSettings {
         self.resolve(
             SettingId::SpillSpace,
             Value::SpillSpace(SpillSpace::Bounded(bytes)),
-            ResolvedFromTheEnvironment::SpillSpace {
+            AutoFromTheEnvironment::Resolved(ResolvedFromTheEnvironment::SpillSpace {
                 spill_directory,
                 free_bytes,
                 scans_at_once,
                 share,
-            },
+            }),
         );
         Ok(())
     }
@@ -161,7 +194,10 @@ impl EffectiveSettings {
         self.resolve(
             SettingId::MemoryBudget,
             Value::MemoryBudget(value),
-            ResolvedFromTheEnvironment::MemoryBudget { may_use, budget },
+            AutoFromTheEnvironment::Resolved(ResolvedFromTheEnvironment::MemoryBudget {
+                may_use,
+                budget,
+            }),
         );
         Ok(())
     }
@@ -169,6 +205,15 @@ impl EffectiveSettings {
 
 fn seven_eighths(bytes: u64) -> u64 {
     bytes.saturating_sub(bytes / EIGHTHS)
+}
+
+impl fmt::Display for AutoFromTheEnvironment {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Resolved(resolved) => resolved.fmt(formatter),
+            Self::Unresolved(unresolved) => write!(formatter, "auto, unresolved: {unresolved}"),
+        }
+    }
 }
 
 impl fmt::Display for ResolvedFromTheEnvironment {
@@ -243,5 +288,35 @@ impl fmt::Display for AutoUnresolved {
                 "memory.budget is auto, but the memory this process may use cannot be read: {reason}; set memory.budget to a size or unbounded to start without reading it"
             ),
         }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpillShareBelowOneStep {
+    pub spill_directory: PathBuf,
+    pub free_bytes: u64,
+    pub scans_at_once: usize,
+}
+
+impl EffectiveSettings {
+    #[must_use]
+    pub fn spill_share_below_one_step(&self) -> Option<SpillShareBelowOneStep> {
+        self.settings()
+            .iter()
+            .find_map(|entry| match entry.resolved() {
+                Some(AutoFromTheEnvironment::Resolved(
+                    ResolvedFromTheEnvironment::SpillSpace {
+                        spill_directory,
+                        free_bytes,
+                        scans_at_once,
+                        share: SpillShare::Steps(0),
+                    },
+                )) => Some(SpillShareBelowOneStep {
+                    spill_directory: spill_directory.clone(),
+                    free_bytes: *free_bytes,
+                    scans_at_once: *scans_at_once,
+                }),
+                Some(_) | None => None,
+            })
     }
 }

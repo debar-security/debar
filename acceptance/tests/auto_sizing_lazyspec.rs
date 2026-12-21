@@ -3,7 +3,9 @@
 
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
+use acceptance::{release_binaries, scratch_directory, write_file};
 use debar::{
     EffectiveSettings, Environment, GivenSettings, Listing, MemoryBudget, MemorySetBy,
     MemoryThisProcessMayUse, PeakMemory, SpillSpace, Value, settings_listing,
@@ -13,6 +15,7 @@ const MEBIBYTE: u64 = 1024 * 1024;
 const GIBIBYTE: u64 = 1024 * MEBIBYTE;
 const STEP: u64 = 16_842_752;
 const SPILL_DIRECTORY: &str = "/function/tmp";
+const SETTINGS_REFUSED: i32 = 4;
 
 struct Function {
     memory: Result<u64, String>,
@@ -236,9 +239,9 @@ fn a_setting_resolved_from_auto_is_listed_in_bytes_with_where_they_came_from_and
 }
 
 #[test]
-fn a_setting_at_auto_whose_environment_cannot_be_read_refuses_the_start_naming_what_could_not_be_read()
+fn a_setting_at_auto_whose_environment_cannot_be_read_refuses_a_scans_start_and_debar_settings_lists_it_unresolved_with_why()
  {
-    const REQUIREMENT: &str = "A Setting At auto Whose Environment Cannot Be Read Refuses The Start, Naming What Could Not Be Read";
+    const REQUIREMENT: &str = "A Setting At auto Whose Environment Cannot Be Read Refuses A Scan's Start, And debar settings Lists It Unresolved With Why";
     let refused = EffectiveSettings::from_given_in(
         &given(&[("memory.budget", "unbounded")]),
         &Function::unreadable(),
@@ -272,4 +275,58 @@ fn a_setting_at_auto_whose_environment_cannot_be_read_refuses_the_start_naming_w
         .unwrap();
     }
     assert_eq!(function.reads.get(), 0, "{REQUIREMENT}: sizes read nothing");
+
+    let listed =
+        EffectiveSettings::listed_from_given_in(&given(&[]), &Function::unreadable()).unwrap();
+    let listing = settings_listing(&listed, Listing::Values);
+    for (name, reason) in [
+        ("spill.space", "no such directory"),
+        ("memory.budget", "no memory controller here"),
+    ] {
+        let line = listing
+            .lines()
+            .find(|line| line.starts_with(&format!("{name} = ")))
+            .unwrap();
+        assert!(
+            line.starts_with(&format!("{name} = \"auto\" # default; auto, unresolved: "))
+                && line.contains(reason),
+            "{REQUIREMENT}: listed: {line}"
+        );
+    }
+
+    let directory = scratch_directory("auto-unresolved").unwrap();
+    let missing = directory.join("no-spill-directory");
+    let missing_setting = format!("--spill.directory={}", missing.display());
+    let debar = &release_binaries().unwrap().debar;
+    let settings = Command::new(debar)
+        .env_clear()
+        .args(["settings", &missing_setting])
+        .output()
+        .unwrap();
+    let listed = String::from_utf8_lossy(&settings.stdout);
+    assert!(
+        settings.status.success()
+            && listed.contains("spill.space = \"auto\" # default; auto, unresolved: ")
+            && listed.contains(missing.to_str().unwrap()),
+        "{REQUIREMENT}: debar settings: {listed}"
+    );
+    let scanned = directory.join("scanned");
+    write_file(&scanned, b"nothing to see").unwrap();
+    let scan = Command::new(debar)
+        .env_clear()
+        .args(["scan", "--image"])
+        .arg(directory.join("no-image"))
+        .arg(&missing_setting)
+        .arg(&scanned)
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&scan.stderr);
+    assert!(
+        scan.status.code() == Some(SETTINGS_REFUSED)
+            && scan.stdout.is_empty()
+            && said.contains("spill.space")
+            && said.contains(missing.to_str().unwrap()),
+        "{REQUIREMENT}: debar scan: {said}"
+    );
+    let _ = std::fs::remove_dir_all(&directory);
 }
