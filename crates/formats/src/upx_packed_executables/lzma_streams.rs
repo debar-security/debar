@@ -30,6 +30,8 @@ const THE_ONE_SKEW: u32 = 0x15;
 const ADDRESS_SPACE: i64 = 1 << 32;
 
 const UPX_HEADER_BYTES: usize = 2;
+const LOW_NIBBLE: u8 = 0x0f;
+const POSITION_BITS_MASK: u8 = 0x07;
 const LITERAL_CONTEXT_BITS_LIMIT: u32 = 9;
 const POSITION_BITS_LIMIT: u32 = 5;
 pub const DECODED_BETWEEN_CHARGES: usize = 64 * 1024;
@@ -45,6 +47,26 @@ pub struct LzmaStub {
 pub enum LzmaStubForm {
     TheReferenceRecognises,
     WrittenByLaterUpx,
+    PropertiesInTheData,
+}
+
+impl LzmaStub {
+    pub fn properties_in_the_data(output_length: u32, stream: &[u8]) -> Option<Self> {
+        let [shared, literal] = *stream.first_chunk::<UPX_HEADER_BYTES>()?;
+        let literal_context_bits = literal & LOW_NIBBLE;
+        let literal_position_bits = literal >> 4;
+        let position_bits = shared & POSITION_BITS_MASK;
+        Some(Self {
+            output_length,
+            properties: u32::from_le_bytes([
+                literal_context_bits,
+                literal_position_bits,
+                position_bits,
+                0,
+            ]),
+            form: LzmaStubForm::PropertiesInTheData,
+        })
+    }
 }
 
 pub enum LzmaDecoding {

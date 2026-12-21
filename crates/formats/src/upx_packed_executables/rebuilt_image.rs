@@ -48,6 +48,48 @@ pub enum UnpackedImage {
     InTheWorkingImage { length: u32 },
     Rebuilt(Rebuilt),
     RebuiltOverTheWorkingImage { rebuilt: Rebuilt, length: u32 },
+    Program(ProgramImage),
+}
+
+pub struct ProgramImage {
+    headers: Vec<u8>,
+    zeros_after_the_headers: usize,
+    decoded_bytes: usize,
+    length: u32,
+}
+
+impl ProgramImage {
+    pub fn laid_out(
+        headers: Vec<u8>,
+        zeros_after_the_headers: usize,
+        decoded_bytes: usize,
+    ) -> Option<Self> {
+        let length = headers
+            .len()
+            .checked_add(zeros_after_the_headers)?
+            .checked_add(decoded_bytes)?;
+        Some(Self {
+            headers,
+            zeros_after_the_headers,
+            decoded_bytes,
+            length: u32::try_from(length).ok()?,
+        })
+    }
+
+    fn write_from<E>(
+        &self,
+        image: &[u8],
+        write: &mut dyn FnMut(&[u8]) -> Result<(), E>,
+    ) -> Option<Result<(), E>> {
+        let decoded = image.get(..self.decoded_bytes)?;
+        Some(written_in_order(
+            &[],
+            &self.headers,
+            self.zeros_after_the_headers,
+            &[decoded],
+            write,
+        ))
+    }
 }
 
 pub struct Rebuilt {
@@ -69,12 +111,14 @@ impl UnpackedImage {
             Self::InTheWorkingImage { length }
             | Self::RebuiltOverTheWorkingImage { length, .. } => *length,
             Self::Rebuilt(rebuilt) => rebuilt.length,
+            Self::Program(program) => program.length,
         }
     }
 
     pub fn over_the_working_image(self, length: u32) -> Self {
         match self {
             Self::InTheWorkingImage { .. } => Self::InTheWorkingImage { length },
+            Self::Program(program) => Self::Program(program),
             Self::Rebuilt(rebuilt) | Self::RebuiltOverTheWorkingImage { rebuilt, .. } => {
                 Self::RebuiltOverTheWorkingImage { rebuilt, length }
             }
@@ -91,6 +135,7 @@ impl UnpackedImage {
                 Some(write(image.get(..usize::try_from(*length).ok()?)?))
             }
             Self::Rebuilt(rebuilt) => rebuilt.write_from(image, write),
+            Self::Program(program) => program.write_from(image, write),
             Self::RebuiltOverTheWorkingImage { rebuilt, length } => {
                 let length = usize::try_from(*length).ok()?;
                 let rebuilt_length = usize::try_from(rebuilt.length).ok()?;
