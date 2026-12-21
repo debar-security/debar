@@ -1,6 +1,5 @@
 use std::ffi::OsString;
 use std::fmt;
-use std::io;
 use std::path::{Path, PathBuf};
 
 use debar_image::{
@@ -8,9 +7,7 @@ use debar_image::{
     DEFAULT_PROGRAM_PROOF_STEPS, DEFAULT_PROGRAM_PROOF_VALUES, declared_image_length,
 };
 use debar_matching::UnwantedCategories;
-use debar_platform::filesystem::{
-    BoundedReadError, free_bytes_for_this_user, read_file_of_at_most,
-};
+use debar_platform::filesystem::{BoundedReadError, read_file_of_at_most};
 use debar_platform::mapped_file::{DeclaredLength, MappingRules, Overlay, SharedFolder};
 use debar_platform::spill::STEP_BYTES;
 use debar_platform::threads::{ThreadCount, cores_available};
@@ -24,7 +21,9 @@ use std::time::Duration;
 use toml::{Table, Value as TomlValue};
 
 use crate::auto_from_the_environment::{
-    AutoFromTheEnvironment, AutoUnresolved, Environment, ThisProcess, WhenUnreadable,
+    AutoFromTheEnvironment, AutoUnresolved, BudgetTaken, Environment, READY_PROCESS_BYTES,
+    ResolvedFromTheEnvironment, ThisProcess, WhenUnreadable,
+    seven_eighths_beyond_the_ready_process,
 };
 use crate::comparison_report::lowercase_hex;
 use crate::setting_values::{
@@ -497,6 +496,7 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SpillSpaceShortfall {
     pub steps_kept: u64,
     pub steps_one_scan_needs: StepsNeeded,
@@ -552,12 +552,18 @@ impl SpillSpaceShortfall {
 }
 
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum SettingsWarning {
     SpillSpaceBelowOneScansWorstCase(SpillSpaceShortfall),
     SpillDirectoryFreeSpaceBelowSpillSpace(SpillDirectoryShortOfSpace),
     SpillDirectoryFreeSpaceUnread {
         spill_directory: PathBuf,
-        reason: io::Error,
+        reason: String,
+    },
+    MemoryBudgetRaisedToOneScansPeak {
+        peak: u64,
+        may_use: u64,
+        seven_eighths: u64,
     },
 }
 
@@ -623,6 +629,15 @@ impl fmt::Display for SettingsWarning {
                 formatter,
                 "the free space of spill.directory {} cannot be read, so it is not compared with spill.space: {reason}",
                 spill_directory.display()
+            ),
+            Self::MemoryBudgetRaisedToOneScansPeak {
+                peak,
+                may_use,
+                seven_eighths,
+            } => write!(
+                formatter,
+                "memory.budget at auto is one scan's peak, {peak} bytes, which is {} bytes more than 7/8 of the {may_use} bytes this process may use beyond {READY_PROCESS_BYTES} bytes for the ready process, {seven_eighths} bytes, so a scan can need more memory than this process has; give it more memory, or lower the settings the peak counts",
+                peak.saturating_sub(*seven_eighths)
             ),
         }
     }
@@ -714,6 +729,7 @@ pub struct GivenSettings {
 }
 
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum SettingsError {
     UnknownSetting {
         name: String,
@@ -1188,6 +1204,11 @@ impl EffectiveSettings {
 
     #[must_use]
     pub fn warnings(&self) -> Vec<SettingsWarning> {
+        self.warnings_in(&ThisProcess)
+    }
+
+    #[must_use]
+    pub fn warnings_in(&self, environment: &impl Environment) -> Vec<SettingsWarning> {
         let scan = self.scan_settings();
         let spill_space_written = self.spill_space_written();
         scan.spill_space_shortfall()
@@ -1197,7 +1218,8 @@ impl EffectiveSettings {
                 )
             })
             .into_iter()
-            .chain(self.spill_directory_short_of_space_at(&scan))
+            .chain(self.spill_directory_short_of_space_at(&scan, environment))
+            .chain(self.memory_budget_raised_to_one_scans_peak())
             .collect()
     }
 
@@ -1207,16 +1229,38 @@ impl EffectiveSettings {
             .filter(|bytes| *bytes > 0)
     }
 
+    fn memory_budget_raised_to_one_scans_peak(&self) -> Option<SettingsWarning> {
+        self.settings
+            .iter()
+            .find_map(|entry| match (&entry.value, &entry.resolved) {
+                (
+                    Value::MemoryBudget(MemoryBudget::Bounded(peak)),
+                    Some(AutoFromTheEnvironment::Resolved(
+                        ResolvedFromTheEnvironment::MemoryBudget {
+                            may_use,
+                            budget: BudgetTaken::OneScansPeak,
+                        },
+                    )),
+                ) => Some(SettingsWarning::MemoryBudgetRaisedToOneScansPeak {
+                    peak: *peak,
+                    may_use: may_use.bytes,
+                    seven_eighths: seven_eighths_beyond_the_ready_process(may_use.bytes),
+                }),
+                _ => None,
+            })
+    }
+
     fn spill_directory_short_of_space_at(
         &self,
         scan: &ScanSettings<'_>,
+        environment: &impl Environment,
     ) -> Option<SettingsWarning> {
         let spill_space_bytes = scan
             .disk_the_spill_space_lets_one_scan_take()
             .filter(|bytes| *bytes > 0)?;
         let spill_space_written = self.spill_space_written();
         let spill_directory = self.command_settings().spill_directory;
-        match free_bytes_for_this_user(&spill_directory) {
+        match environment.free_bytes_for_this_user(&spill_directory) {
             Ok(free_bytes) => (free_bytes < spill_space_bytes).then_some({
                 SettingsWarning::SpillDirectoryFreeSpaceBelowSpillSpace(
                     SpillDirectoryShortOfSpace {
@@ -1227,9 +1271,9 @@ impl EffectiveSettings {
                     },
                 )
             }),
-            Err(unread) => Some(SettingsWarning::SpillDirectoryFreeSpaceUnread {
+            Err(reason) => Some(SettingsWarning::SpillDirectoryFreeSpaceUnread {
                 spill_directory,
-                reason: unread.reason,
+                reason,
             }),
         }
     }

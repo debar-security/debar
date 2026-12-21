@@ -9,6 +9,7 @@ use debar_platform::input::{InputError, ScannedFile};
 use debar_scan::{ProcessSpill, ScanSettings, SpillOfTheProcess};
 
 use crate::admission::{Admission, AdmittedPeak};
+use crate::auto_from_the_environment::{ThisProcess, WhenUnreadable};
 use crate::confinement::{ConfinementInForce, PrivateSpillDirectory, SpillSetupError};
 use crate::effective_settings::{EffectiveSettings, PeakMemory, PerScanRefusal, SettingsError};
 use crate::file_results::{
@@ -38,7 +39,12 @@ pub struct PerScanSettings<'scanner> {
 }
 
 impl Scanner {
-    pub fn new(image: &Image, settings: EffectiveSettings) -> Result<Self, ScannerRefusal> {
+    pub fn new(image: &Image, mut settings: EffectiveSettings) -> Result<Self, ScannerRefusal> {
+        settings
+            .resolve_auto_in(&ThisProcess, WhenUnreadable::Refused)
+            .map_err(|unresolved| {
+                ScannerRefusal::Settings(SettingsError::AutoUnresolved(unresolved))
+            })?;
         image
             .refuse_a_scanner_letting_one_scan_hold_less_matching_state(
                 settings.scan_settings().limits.largest_matching_state,
@@ -258,6 +264,7 @@ impl PerScanSettings<'_> {
 }
 
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum ScannerRefusal {
     Image(ImageError),
     Settings(SettingsError),

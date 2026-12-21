@@ -60,6 +60,7 @@ pub enum ResolvedFromTheEnvironment {
         scans_at_once: usize,
         share: SpillShare,
     },
+    NothingSpills,
     MemoryBudget {
         may_use: MemoryThisProcessMayUse,
         budget: BudgetTaken,
@@ -129,6 +130,17 @@ impl EffectiveSettings {
         {
             return Ok(());
         }
+        let worst_case = self
+            .scan_settings()
+            .disk_the_spill_space_lets_one_scan_take();
+        if worst_case == Some(0) {
+            self.resolve(
+                SettingId::SpillSpace,
+                Value::SpillSpace(SpillSpace::Bounded(0)),
+                AutoFromTheEnvironment::Resolved(ResolvedFromTheEnvironment::NothingSpills),
+            );
+            return Ok(());
+        }
         let command = self.command_settings();
         let spill_directory = command.spill_directory.clone();
         let free_bytes = environment
@@ -143,9 +155,6 @@ impl EffectiveSettings {
             .and_then(|share| share.checked_div(STEP_BYTES))
             .unwrap_or(0);
         let share_bytes = share_steps.saturating_mul(STEP_BYTES);
-        let worst_case = self
-            .scan_settings()
-            .disk_the_spill_space_lets_one_scan_take();
         let (bytes, share) = match worst_case {
             Some(worst_case) if worst_case <= share_bytes => {
                 (worst_case, SpillShare::HoldsOneScansWorstCase)
@@ -177,7 +186,7 @@ impl EffectiveSettings {
         let may_use = environment
             .memory_this_process_may_use()
             .map_err(|reason| AutoUnresolved::MemoryThisProcessMayUse { reason })?;
-        let taken = seven_eighths(may_use.bytes.saturating_sub(READY_PROCESS_BYTES));
+        let taken = seven_eighths_beyond_the_ready_process(may_use.bytes);
         let (value, budget) = match self.one_scans_peak_memory() {
             PeakMemory::Unbounded => (
                 MemoryBudget::Unbounded,
@@ -203,6 +212,10 @@ impl EffectiveSettings {
     }
 }
 
+pub(crate) fn seven_eighths_beyond_the_ready_process(may_use: u64) -> u64 {
+    seven_eighths(may_use.saturating_sub(READY_PROCESS_BYTES))
+}
+
 fn seven_eighths(bytes: u64) -> u64 {
     bytes.saturating_sub(bytes / EIGHTHS)
 }
@@ -219,6 +232,10 @@ impl fmt::Display for AutoFromTheEnvironment {
 impl fmt::Display for ResolvedFromTheEnvironment {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::NothingSpills => write!(
+                formatter,
+                "auto: no spill, since one scan spills nothing at these settings, so the free space of spill.directory is not read"
+            ),
             Self::SpillSpace {
                 spill_directory,
                 free_bytes,

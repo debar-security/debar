@@ -2,13 +2,15 @@
 #![allow(clippy::unwrap_used, clippy::arithmetic_side_effects, clippy::panic)]
 
 use std::cell::Cell;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use acceptance::{release_binaries, scratch_directory, write_file};
+use acceptance::{compile, release_binaries, scratch_directory, write_file};
 use debar::{
-    EffectiveSettings, Environment, GivenSettings, Listing, MemoryBudget, MemorySetBy,
-    MemoryThisProcessMayUse, PeakMemory, SpillSpace, Value, settings_listing,
+    AutoFromTheEnvironment, EffectiveSettings, Environment, GivenSettings, Image, Listing,
+    MemoryBudget, MemorySetBy, MemoryThisProcessMayUse, PeakMemory, Scanner, SpillSpace, Value,
+    settings_listing,
 };
 
 const MEBIBYTE: u64 = 1024 * 1024;
@@ -147,6 +149,24 @@ fn spill_space_at_auto_is_one_scans_worst_case_at_most_an_equal_share_of_seven_e
         Value::SpillSpace(SpillSpace::Bounded(10 * GIBIBYTE / 8 * 7 / STEP * STEP)),
         "{REQUIREMENT}: an unbounded worst case"
     );
+
+    let unreadable = Function::unreadable();
+    assert_eq!(
+        spill_space_in(
+            &unreadable,
+            &[
+                ("memory.produced-bytes", "unbounded"),
+                ("memory.budget", "unbounded"),
+            ]
+        ),
+        Value::SpillSpace(SpillSpace::Bounded(0)),
+        "{REQUIREMENT}: nothing spills"
+    );
+    assert_eq!(
+        unreadable.reads.get(),
+        0,
+        "{REQUIREMENT}: nothing spills, so nothing is read"
+    );
 }
 
 #[test]
@@ -181,6 +201,34 @@ fn memory_budget_is_auto_by_default_and_at_auto_is_seven_eighths_of_the_memory_t
         memory_budget_in(&Function::of(GIBIBYTE, GIBIBYTE), &unbounded_peak),
         Value::MemoryBudget(MemoryBudget::Unbounded),
         "{REQUIREMENT}: an unbounded peak"
+    );
+
+    let one_gibibyte = Function::of(GIBIBYTE, GIBIBYTE);
+    let peak = one_scans_peak(&one_gibibyte, &[]);
+    let warned: Vec<String> = settings_in(&one_gibibyte, &[])
+        .warnings_in(&one_gibibyte)
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert!(
+        warned
+            .iter()
+            .any(|warning| warning.contains("memory.budget")
+                && warning.contains(&peak.to_string())
+                && warning.contains(&GIBIBYTE.to_string())
+                && warning.contains(&(peak - 880_803_840).to_string())),
+        "{REQUIREMENT}: the peak past 7/8 of the memory is warned of: {warned:?}"
+    );
+    let ten_gibibytes = Function::of(10 * GIBIBYTE, 10 * GIBIBYTE);
+    let quiet: Vec<String> = settings_in(&ten_gibibytes, &[])
+        .warnings_in(&ten_gibibytes)
+        .iter()
+        .map(ToString::to_string)
+        .filter(|warning| warning.contains("memory.budget"))
+        .collect();
+    assert!(
+        quiet.is_empty(),
+        "{REQUIREMENT}: a budget within 7/8 of the memory: {quiet:?}"
     );
 }
 
@@ -236,6 +284,116 @@ fn a_setting_resolved_from_auto_is_listed_in_bytes_with_where_they_came_from_and
         elsewhere.digest_of_what_changes_results(),
         "{REQUIREMENT}: an environment resolving spill.space otherwise"
     );
+
+    let directory = scratch_directory("auto-resolved-digest").unwrap();
+    let image_file = compiled_image(&directory);
+    a_scanner_made_from_the_defaults_resolves_auto(REQUIREMENT, &image_file);
+    debar_scans_digest_follows_the_resolved_spill_space(REQUIREMENT, &directory, &image_file);
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
+fn compiled_image(directory: &Path) -> PathBuf {
+    let databases = directory.join("databases");
+    std::fs::create_dir(&databases).unwrap();
+    write_file(
+        &databases.join("auto.hdb"),
+        b"44d88612fea8a8f36de82e1278abb02f:68:Auto.Sizing.Test\n",
+    )
+    .unwrap();
+    compile(&databases, directory, "auto-sizing").unwrap().image
+}
+
+fn a_scanner_made_from_the_defaults_resolves_auto(requirement: &str, image_file: &Path) {
+    let image = Image::open(image_file, &EffectiveSettings::defaults()).unwrap();
+    let scanner = Scanner::new(&image, EffectiveSettings::defaults()).unwrap();
+    for name in ["spill.space", "memory.budget"] {
+        assert!(
+            matches!(
+                scanner
+                    .settings()
+                    .settings()
+                    .iter()
+                    .find(|entry| entry.setting().name() == name)
+                    .unwrap()
+                    .resolved(),
+                Some(AutoFromTheEnvironment::Resolved(_))
+            ),
+            "{requirement}: a scanner made from the defaults resolves {name}"
+        );
+    }
+}
+
+fn debar_scans_digest_follows_the_resolved_spill_space(
+    requirement: &str,
+    directory: &Path,
+    image_file: &Path,
+) {
+    let scanned = directory.join("scanned");
+    write_file(&scanned, b"nothing to see").unwrap();
+
+    let small = Path::new(SMALL_MEMORY_FILESYSTEM)
+        .join(format!("debar-auto-digest-{}", std::process::id()));
+    std::fs::create_dir(&small).unwrap();
+    std::fs::set_permissions(&small, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let steps_the_whole_share_holds = df_free_bytes(&small) / 8 * 7 / STEP;
+    assert!(
+        steps_the_whole_share_holds >= 2,
+        "{requirement}: {SMALL_MEMORY_FILESYSTEM} is too small"
+    );
+    let fewer_scans = steps_the_whole_share_holds.div_ceil(200).max(1);
+    let share_of_fewer = steps_the_whole_share_holds / fewer_scans;
+    let scan_digest = |scans_at_once: u64, spill_space: Option<u64>| {
+        let mut command = Command::new(&release_binaries().unwrap().debar);
+        command
+            .env_clear()
+            .args(["scan", "--image"])
+            .arg(image_file)
+            .args([
+                "--confinement.required=false",
+                "--output.format=json-lines",
+                &format!("--spill.directory={}", small.display()),
+                &format!("--threads.scans={scans_at_once}"),
+            ]);
+        if let Some(steps) = spill_space {
+            command.arg(format!("--spill.space={}B", steps * STEP));
+        }
+        let output = command.arg(&scanned).output().unwrap();
+        let line = String::from_utf8(output.stdout).unwrap();
+        let (_, after) = line
+            .split_once("\"settings\":\"")
+            .unwrap_or_else(|| panic!("{requirement}: no settings digest in {line:?}"));
+        after.split('"').next().unwrap().to_owned()
+    };
+    let fewer = scan_digest(fewer_scans, None);
+    assert_eq!(
+        fewer,
+        scan_digest(fewer_scans, Some(share_of_fewer)),
+        "{requirement}: debar scan's digest is that of the resolved spill.space"
+    );
+    assert_ne!(
+        fewer,
+        scan_digest(fewer_scans * 2, None),
+        "{requirement}: debar scan's digest differs where the resolved spill.space differs"
+    );
+    std::fs::remove_dir_all(&small).unwrap();
+}
+
+const SMALL_MEMORY_FILESYSTEM: &str = "/dev/shm";
+
+fn df_free_bytes(directory: &Path) -> u64 {
+    let output = Command::new("df")
+        .args(["-B1", "--output=avail"])
+        .arg(directory)
+        .output()
+        .unwrap();
+    String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .nth(1)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap()
 }
 
 #[test]

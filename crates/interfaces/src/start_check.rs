@@ -14,6 +14,7 @@ use crate::scanner::Scanner;
 pub const SERVERLESS_RECIPE: &str = "docs/serverless.md";
 
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum StartRefusal {
     SpillNotMade(SpillSetupError),
     MemoryUnread {
