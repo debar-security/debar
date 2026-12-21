@@ -205,6 +205,7 @@ fn scan_asked_with_only_the_standard_streams(options: &[OsString]) -> Result<Sca
     let kept: Vec<PathBuf> = paths
         .iter()
         .chain(given.settings_file.as_ref())
+        .chain(image.as_ref())
         .cloned()
         .collect();
     match close_the_inherited_descriptors(&kept) {

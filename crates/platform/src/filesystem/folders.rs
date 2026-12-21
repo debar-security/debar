@@ -142,6 +142,10 @@ impl FileIdentity {
             file: metadata.ino(),
         }
     }
+
+    pub(crate) const fn file(self) -> u64 {
+        self.file
+    }
 }
 
 pub fn identity_of(path: &Path) -> Result<Option<FileIdentity>, FilesystemError> {

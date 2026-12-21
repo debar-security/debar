@@ -145,6 +145,7 @@ impl PerScanSettings<'_> {
             admission: &self.scanner.admission,
             peak: self.peak,
             stop: self.stop.as_ref(),
+            scans_own_directory: self.scanner.spill.private_directory_identity(),
         };
         let settings = self.scan_settings();
         scan_paths(

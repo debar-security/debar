@@ -548,6 +548,16 @@ pub struct MappingPlace {
     folder: DirectoryDescriptor,
     name: OsString,
     path: PathBuf,
+    link_target_in_another_folder: Option<PathBuf>,
+}
+
+fn link_target_in_another_folder(path: &Path) -> Option<PathBuf> {
+    if !std::fs::symlink_metadata(path).ok()?.is_symlink() {
+        return None;
+    }
+    let target = std::fs::canonicalize(path).ok()?;
+    let folder = std::fs::canonicalize(folder_of(path)).ok()?;
+    (target.parent() != Some(folder.as_path())).then_some(target)
 }
 
 impl fmt::Debug for MappingPlace {
@@ -572,12 +582,18 @@ impl MappingPlace {
             folder: DirectoryDescriptor::open(folder_of(path)).map_err(failed)?,
             name: name.to_os_string(),
             path: path.to_path_buf(),
+            link_target_in_another_folder: link_target_in_another_folder(path),
         })
     }
 
     #[must_use]
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    #[must_use]
+    pub fn link_target_in_another_folder(&self) -> Option<&Path> {
+        self.link_target_in_another_folder.as_deref()
     }
 
     pub(crate) fn held_folder(&self) -> &File {
@@ -969,6 +985,44 @@ mod tests {
 
     fn open_unlinked_copy(directory: &DirectoryDescriptor) -> Result<File, CopyRefusal> {
         directory.open_unlinked_file(|| swept_then_named(directory), refusal_of)
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri cannot open a directory")]
+    fn a_place_knows_when_its_path_links_into_another_folder() {
+        let directory =
+            std::env::temp_dir().join(format!("debar-mapping-place-links-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(directory.join("published")).unwrap();
+        std::fs::create_dir_all(directory.join("elsewhere")).unwrap();
+        std::fs::write(directory.join("published/image-1"), b"image").unwrap();
+        std::fs::write(directory.join("elsewhere/image"), b"image").unwrap();
+        std::os::unix::fs::symlink("image-1", directory.join("published/beside")).unwrap();
+        std::os::unix::fs::symlink(
+            directory.join("elsewhere/image"),
+            directory.join("published/away"),
+        )
+        .unwrap();
+        let held = |name: &str| MappingPlace::hold(&directory.join("published").join(name));
+
+        let away = held("away").unwrap();
+        assert_eq!(
+            away.link_target_in_another_folder(),
+            Some(
+                std::fs::canonicalize(directory.join("elsewhere/image"))
+                    .unwrap()
+                    .as_path()
+            )
+        );
+        assert_eq!(
+            held("beside").unwrap().link_target_in_another_folder(),
+            None
+        );
+        assert_eq!(
+            held("image-1").unwrap().link_target_in_another_folder(),
+            None
+        );
+        std::fs::remove_dir_all(&directory).unwrap();
     }
 
     fn declaring_its_length(length: u64) -> Vec<u8> {

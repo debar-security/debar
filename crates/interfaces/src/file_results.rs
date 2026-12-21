@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use debar_image::Image;
+use debar_platform::filesystem::FileIdentity;
 use debar_platform::input::{InputError, ScannedFile};
 use debar_platform::spill::Shortage;
 use debar_platform::terminal::{self, acted_on_by_a_terminal};
@@ -272,6 +273,7 @@ pub(crate) struct PathsWalk<'scanner> {
     pub(crate) admission: &'scanner Admission,
     pub(crate) peak: AdmittedPeak,
     pub(crate) stop: Option<&'scanner ScanStop>,
+    pub(crate) scans_own_directory: Option<FileIdentity>,
 }
 
 #[derive(Debug)]
@@ -305,7 +307,11 @@ pub(crate) fn scan_paths<Finished: Send>(
     mut finished: impl FnMut(Finished) -> Continue,
     mut finished_after_the_stop: impl FnMut(Finished),
 ) -> Result<(), PathsScanError> {
-    let paths = Mutex::new(walk(paths, paths_walk.deepest_level));
+    let paths = Mutex::new(walk(
+        paths,
+        paths_walk.deepest_level,
+        paths_walk.scans_own_directory,
+    ));
     let walk_ended = AtomicBool::new(false);
     let a_located_file_met_the_stop = AtomicBool::new(false);
     let stop_requested = || paths_walk.stop.and_then(ScanStop::requested);
