@@ -1325,7 +1325,9 @@ impl SelectedGroup<'_> {
         self.chains.remove(&signature);
         self.first_part_starts.remove(&signature);
         self.deferred.remove(&signature);
-        self.resting_first_parts.remove(&signature);
+        if let Some(resting) = self.resting_first_parts.remove(&signature) {
+            self.programs_resting.remove(resting.program.0);
+        }
     }
 }
 
