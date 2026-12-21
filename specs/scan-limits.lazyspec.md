@@ -98,6 +98,11 @@ What a scan leaves unscanned because of a size, and what it reports for it.
 - This holds for zlib-compressed Flash files of 15-bit literal codes, of 1-bit literal codes, of ordinary text at best compression, of one stored stream, of one-byte stored blocks, of empty fixed blocks, of fixed blocks of one literal, and of empty dynamic blocks whose headers use the longest code-length codes, the shortest, or runs.
 - This holds for ZIPs of many empty Deflate members, of many empty stored members, and of many one-byte stored members.
 
+## Reading A PDF Of Many Small Objects Never Costs More Than It Is Charged
+
+- The instructions spent scanning such a PDF, beyond a small clean file, are at most the work units it is charged to `limits.scan-time` beyond that file, at the instructions a unit stands for.
+- This holds for PDFs of many objects with no dictionary, with a one-name dictionary, with a dictionary of 40 names, with a one-byte stream, and with a one-byte stream after a dictionary of 40 names.
+
 ## Matching Counts Every Signature Candidate It Checks Against The Scan Time Limit
 
 - Each place a signature's pattern may start that matching finds, and each byte it compares or searches while checking that place, counts against the scan time limit, however many signatures share the bytes there.
