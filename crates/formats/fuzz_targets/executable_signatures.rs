@@ -254,14 +254,14 @@ fn certificate_moduli(
                 }
             }
             Ok(None) | Err(ModuleError::Input(InputError::WorkSpent)) => return moduli,
-            Err(ModuleError::Damaged { at }) => {
+            Ok(Some(ModuleOutput::EmbeddedCertificatesUnreadable { at })) => {
                 assert!(!ended);
                 assert!(at < ObjectBytes::length(object));
-                return moduli;
+                ended = true;
             }
             Ok(Some(_)) => panic!("the signature module yields only certificates"),
             Err(error) => {
-                panic!("only the work budget and damage stop the signature module: {error:?}")
+                panic!("only the work budget stops the signature module: {error:?}")
             }
         }
     }
