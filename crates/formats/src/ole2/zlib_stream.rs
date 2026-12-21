@@ -1,6 +1,6 @@
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::byte_store::Production;
+use crate::byte_store::{DiscardedOutput, Production};
 use crate::decoded_window::DecodedWindow;
 use crate::inflater::{Inflated, InflatedFormat, Inflater};
 use crate::limits::Extent;
@@ -32,6 +32,7 @@ pub fn inflate(
         allowed.saturating_add(OUTPUT_BUFFER_BYTES)
     });
     let kept_as_inflated = whole_buffers_allowed.unwrap_or(u64::MAX);
+    let dropped = DiscardedOutput::charging(compressed.work());
     let mut stream = Stream::new(compressed.clone(), decoded_at_most);
     let mut past_what_is_kept_as_inflated = Vec::new();
     let mut window = DecodedWindow::growing_to(DECODED_WINDOW_BYTES);
@@ -50,13 +51,17 @@ pub fn inflate(
         past_what_is_kept_as_inflated.extend_from_slice(later);
         window.grow_if_filled(produced);
     }
+    let past_length = u64::try_from(past_what_is_kept_as_inflated.len()).unwrap_or(u64::MAX);
     if stream.failed && stream.produced == 0 {
         return Ok((Inflation::Failed, Extent::Whole));
     }
     let extent = match largest_file {
-        Some(largest) if stream.produced > largest => Extent::Cut {
-            dropped_bytes_end_at: stream.produced,
-        },
+        Some(largest) if stream.produced > largest => {
+            dropped.discard(past_length)?;
+            Extent::Cut {
+                dropped_bytes_end_at: stream.produced,
+            }
+        }
         _ => {
             production.write(&past_what_is_kept_as_inflated)?;
             Extent::Whole
@@ -123,8 +128,6 @@ impl<'o> Stream<'o> {
                 .input_used
                 .saturating_add(usize::try_from(consumed).unwrap_or(usize::MAX));
             written = written.saturating_add(usize::try_from(made).unwrap_or(usize::MAX));
-            self.compressed
-                .charge_decoded(usize::try_from(made).unwrap_or(usize::MAX))?;
             match outcome {
                 Inflated::Progressed => {}
                 Inflated::Ended | Inflated::Stalled => self.ended = true,

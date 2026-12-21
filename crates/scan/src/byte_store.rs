@@ -491,7 +491,7 @@ impl Stack {
                 match spilled {
                     Ok(()) => {}
                     Err(StoreError::Fault(fault)) => return Err(fault),
-                    Err(StoreError::Refused(_)) => return Ok(()),
+                    Err(StoreError::Refused(_) | StoreError::WorkSpent) => return Ok(()),
                 }
                 given_back = given_back.saturating_add(CHUNK_LENGTH);
             }

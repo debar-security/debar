@@ -232,7 +232,10 @@ impl std::error::Error for ModuleError {}
 
 impl From<StoreError> for ModuleError {
     fn from(error: StoreError) -> Self {
-        Self::Store(error)
+        match error {
+            StoreError::WorkSpent => Self::Input(InputError::WorkSpent),
+            StoreError::Refused(_) | StoreError::Fault(_) => Self::Store(error),
+        }
     }
 }
 

@@ -1466,7 +1466,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             Err(
                 ModuleError::Input(_)
                 | ModuleError::Damaged { .. }
-                | ModuleError::Store(StoreError::Refused(_)),
+                | ModuleError::Store(StoreError::Refused(_) | StoreError::WorkSpent),
             ) => Ok(None),
         }
     }
@@ -1917,7 +1917,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
 
     fn module_stopped(&mut self, error: ModuleError) -> Result<Flow, ScanFailure> {
         match error {
-            ModuleError::Input(InputError::WorkSpent) => self.limit_reached(Limit::ScanTime),
+            ModuleError::Input(InputError::WorkSpent)
+            | ModuleError::Store(StoreError::WorkSpent) => self.limit_reached(Limit::ScanTime),
             ModuleError::Input(error) => Err(ScanFailure::Input(error)),
             ModuleError::Damaged { at } => self.module_fact(Fact::BrokenStructure { at }),
             ModuleError::Store(StoreError::Refused(limit)) => self.limit_reached(limit),
@@ -2873,7 +2874,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             Err(
                 ModuleError::Damaged { .. }
                 | ModuleError::Input(_)
-                | ModuleError::Store(StoreError::Refused(_)),
+                | ModuleError::Store(StoreError::Refused(_) | StoreError::WorkSpent),
             ) => false,
             Err(ModuleError::Store(StoreError::Fault(fault))) => {
                 return Err(ScanFailure::Store(fault));
@@ -3060,6 +3061,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 return Ok(Flow::Continue);
             }
             Err(ModuleError::Input(error)) => return Err(error.into()),
+            Err(ModuleError::Store(StoreError::WorkSpent)) => {
+                return Err(InputError::WorkSpent.into());
+            }
             Err(ModuleError::Store(StoreError::Fault(fault))) => {
                 return Err(ScanFailure::Store(fault));
             }
@@ -3159,6 +3163,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             },
             Err(ModuleError::Input(error)) => {
                 let limit = extra_content_left_out_by(ScanFailure::Input(error))?;
+                self.left_out_of_the_queue(limit, parent);
+                return Ok(None);
+            }
+            Err(ModuleError::Store(StoreError::WorkSpent)) => {
+                let limit = extra_content_left_out_by(ScanFailure::Input(InputError::WorkSpent))?;
                 self.left_out_of_the_queue(limit, parent);
                 return Ok(None);
             }
@@ -4112,6 +4121,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 Ok(typed)
             }
             Err(ModuleError::Input(error)) => Err(error.into()),
+            Err(ModuleError::Store(StoreError::WorkSpent)) => Err(InputError::WorkSpent.into()),
             Err(ModuleError::Store(StoreError::Fault(fault))) => Err(ScanFailure::Store(fault)),
             Err(ModuleError::Store(StoreError::Refused(limit))) => {
                 self.limit_reached(limit)?;

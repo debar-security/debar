@@ -12,13 +12,11 @@ pub fn unpacked_child<'o>(
     pieces: &[Piece<'_>],
     context: &mut ModuleContext,
 ) -> Result<ModuleOutput<'o>, ModuleError> {
-    let mut production = context.produce().map_err(ModuleError::Store)?;
+    let mut production = context.produce()?;
     for piece in pieces {
         match piece {
-            Piece::Bytes(bytes) => production.write(bytes).map_err(ModuleError::Store)?,
-            Piece::Zeros(length) => production
-                .write(&vec![0; *length])
-                .map_err(ModuleError::Store)?,
+            Piece::Bytes(bytes) => production.write(bytes)?,
+            Piece::Zeros(length) => production.write(&vec![0; *length])?,
         }
     }
     Ok(ModuleOutput::Part(Part {

@@ -1,4 +1,3 @@
-use debar_matching::{ByteWork, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::byte_store::Production;
@@ -23,7 +22,6 @@ pub struct WrittenOut<'o> {
     buffer_written: bool,
     finished: bool,
     damaged_at: Option<u64>,
-    work: WorkMeter,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,7 +51,6 @@ impl<'o> ByteStream<'o> for WrittenOut<'o> {
             buffer_written: false,
             finished: false,
             damaged_at: None,
-            work: source.work(),
         }
     }
 
@@ -163,10 +160,6 @@ impl WrittenOut<'_> {
                 Phase::Emitting { taken } => {
                     let free = self.buffer.get_mut(self.filled..).unwrap_or_default();
                     let emitted = self.decoder.emit(free);
-                    self.work.charge_bytes_within_the_budget(
-                        ByteWork::Decoded,
-                        u64::try_from(emitted).unwrap_or(u64::MAX),
-                    )?;
                     self.filled = self.filled.saturating_add(emitted);
                     if !self.decoder.block_emitted() {
                         return Ok(Call::Going);

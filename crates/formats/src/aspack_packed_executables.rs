@@ -99,7 +99,7 @@ pub fn aspack_attempt<'o>(
                 image_base: layout.image_base,
                 entry_point,
             };
-            match child(object, &image, &rebuilt, context)? {
+            match child(&image, &rebuilt, context)? {
                 Some(child) => child,
                 None => return Ok(AspackAttempt::NotUnpacked),
             }
@@ -194,7 +194,6 @@ struct Rebuilt<'k> {
 }
 
 fn child<'o>(
-    object: &Object<'_>,
     image: &[u8],
     rebuilt: &Rebuilt<'_>,
     context: &mut ModuleContext,
@@ -214,11 +213,9 @@ fn child<'o>(
         &sections,
         SectionPlacement::AsGiven,
     ) else {
-        object.charge_decoded(image.len())?;
         return Ok(Some(unpacked_child(&[Piece::Bytes(image)], context)?));
     };
     let mut pieces = vec![Piece::Bytes(&headers.headers)];
-    let mut written = headers.headers.len();
     for (section, &padding) in sections.iter().zip(&headers.paddings) {
         let data = usize::try_from(section.address)
             .ok()
@@ -227,10 +224,8 @@ fn child<'o>(
         let Some(data) = data else {
             return Ok(None);
         };
-        written = written.saturating_add(data.len()).saturating_add(padding);
         pieces.push(Piece::Bytes(data));
         pieces.push(Piece::Zeros(padding));
     }
-    object.charge_decoded(written)?;
     Ok(Some(unpacked_child(&pieces, context)?))
 }

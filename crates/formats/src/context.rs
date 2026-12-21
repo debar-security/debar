@@ -6,7 +6,7 @@ use debar_matching::{TrustingRules, WorkMeter};
 use debar_platform::input::ObjectBytes;
 
 use crate::auxiliary_content::{AuxiliaryContentKept, AuxiliaryKept};
-use crate::byte_store::{ByteStore, Production, StoreError};
+use crate::byte_store::{ByteStore, MeteredProduction, Production, StoreError};
 use crate::decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
 use crate::decoder_history::{DecoderHistory, DecoderHistoryHeld, DecoderMemory, HistoryCharged};
 use crate::held_bytes::{
@@ -377,21 +377,34 @@ impl<'s> ModuleContext<'s> {
 
     pub fn produce_beyond_the_reference(&self) -> Result<Box<dyn Production>, StoreError> {
         match self.store_beyond_the_reference {
-            Some(store) => store.produce(),
+            Some(store) => Ok(MeteredProduction::charging(
+                self.work_beyond_the_reference()
+                    .unwrap_or_else(|| self.work.clone()),
+                store.produce()?,
+            )),
             None => Err(StoreError::Refused(Limit::ExtraSize)),
         }
     }
 
     pub fn produce(&self) -> Result<Box<dyn Production>, StoreError> {
         match self.store {
-            Some(store) => store.produce(),
+            Some(store) => Ok(MeteredProduction::charging(
+                self.work.clone(),
+                store.produce()?,
+            )),
             None => Err(StoreError::Refused(Limit::MostProducedBytesHeld)),
         }
     }
 
-    pub fn produce_out_of_memory(&self) -> Result<Box<dyn Production>, StoreError> {
+    pub fn produce_out_of_memory(
+        &self,
+        charged_to: WorkMeter,
+    ) -> Result<Box<dyn Production>, StoreError> {
         match self.store {
-            Some(store) => store.produce_out_of_memory(),
+            Some(store) => Ok(MeteredProduction::charging(
+                charged_to,
+                store.produce_out_of_memory()?,
+            )),
             None => Err(StoreError::Refused(Limit::MostProducedBytesHeld)),
         }
     }

@@ -442,15 +442,16 @@ mod tests {
 
         let one_block = WorkMeter::unlimited();
         one_block.charge_setup(SetupWork::InflatedBlock);
-        let one_decoding = u64::try_from(CONTENT_BYTES).unwrap() / BYTES_DECODED_FOR_A_WORK_UNIT
-            + one_block.spent();
+        let content_produced =
+            u64::try_from(CONTENT_BYTES).unwrap() / BYTES_DECODED_FOR_A_WORK_UNIT;
+        let one_decoding = content_produced + one_block.spent();
         assert_eq!(
             kept, 2,
             "the content and its page text are both kept and handed on"
         );
         assert!(
-            work.spent() < 2 * one_decoding,
-            "{} work units charged, for {one_decoding} a decoding of the content and its one block",
+            work.spent() < 2 * (one_decoding + content_produced),
+            "{} work units charged, for {one_decoding} a decoding of the content and its one block, and at most {content_produced} each to keep the content and its text",
             work.spent()
         );
     }

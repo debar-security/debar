@@ -3,6 +3,7 @@ use std::cell::{Cell, RefCell};
 use debar_formats::{ExtentFound, Limit, ModuleError, Object, StoreError};
 use debar_image::{Image, ObjectKind, OffsetAction};
 use debar_matching::AdmitsBeyondTheReference;
+use debar_platform::input::InputError;
 
 use crate::format_modules::FormatModules;
 use crate::report::ScanFailure;
@@ -48,6 +49,12 @@ impl EndingArchiveSearch {
             | Err(ModuleError::Damaged { .. }) => false,
             Err(ModuleError::Input(error)) => {
                 self.cut_short_by(extra_content_left_out_by(ScanFailure::Input(error)));
+                false
+            }
+            Err(ModuleError::Store(StoreError::WorkSpent)) => {
+                self.cut_short_by(extra_content_left_out_by(ScanFailure::Input(
+                    InputError::WorkSpent,
+                )));
                 false
             }
             Err(ModuleError::Store(StoreError::Refused(limit))) => {

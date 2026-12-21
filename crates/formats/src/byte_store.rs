@@ -1,6 +1,7 @@
 use std::fmt;
 use std::rc::Rc;
 
+use debar_matching::{ByteWork, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 use debar_platform::spill::{Shortage, SpillReadError, SpillSetupError, SpillWriteError};
 
@@ -35,6 +36,60 @@ pub fn released_unfinished(production: Box<dyn Production>) {
     }
 }
 
+pub struct MeteredProduction {
+    production: Box<dyn Production>,
+    work: WorkMeter,
+}
+
+impl MeteredProduction {
+    pub fn charging(work: WorkMeter, production: Box<dyn Production>) -> Box<dyn Production> {
+        Box::new(Self { production, work })
+    }
+}
+
+impl Production for MeteredProduction {
+    fn write(&mut self, bytes: &[u8]) -> Result<(), StoreError> {
+        charge_produced(&self.work, u64::try_from(bytes.len()).unwrap_or(u64::MAX))
+            .map_err(|_| StoreError::WorkSpent)?;
+        self.production.write(bytes)
+    }
+
+    fn length(&self) -> u64 {
+        self.production.length()
+    }
+
+    fn read_back(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.production.read_back(offset, into)
+    }
+
+    fn kept_whole(&self) -> Result<(), &StoreFault> {
+        self.production.kept_whole()
+    }
+
+    fn finished(self: Box<Self>) -> Rc<dyn ObjectBytes> {
+        self.production.finished()
+    }
+}
+
+pub struct DiscardedOutput {
+    work: WorkMeter,
+}
+
+impl DiscardedOutput {
+    #[must_use]
+    pub const fn charging(work: WorkMeter) -> Self {
+        Self { work }
+    }
+
+    pub fn discard(&self, length: u64) -> Result<(), InputError> {
+        charge_produced(&self.work, length)
+    }
+}
+
+fn charge_produced(work: &WorkMeter, length: u64) -> Result<(), InputError> {
+    work.charge_bytes_within_the_budget(ByteWork::Decoded, length)
+}
+
 pub trait Production {
     fn write(&mut self, bytes: &[u8]) -> Result<(), StoreError>;
 
@@ -50,6 +105,7 @@ pub trait Production {
 #[derive(Debug)]
 pub enum StoreError {
     Refused(Limit),
+    WorkSpent,
     Fault(StoreFault),
 }
 
@@ -70,6 +126,10 @@ impl fmt::Display for StoreError {
             Self::Refused(limit) => write!(
                 formatter,
                 "the scan's byte store refused produced bytes at the limit {limit:?}"
+            ),
+            Self::WorkSpent => write!(
+                formatter,
+                "the scan time limit was reached while bytes were produced"
             ),
             Self::Fault(fault) => write!(formatter, "{fault}"),
         }

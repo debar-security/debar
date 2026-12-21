@@ -2121,14 +2121,14 @@ fn work_spent_on(stored: &[u8], filter: Option<Token>) -> u64 {
 }
 
 #[test]
-fn a_filtered_block_is_charged_for_its_transform_as_well_as_its_decoding() {
+fn a_filtered_block_is_charged_for_the_bytes_it_produces_as_a_plain_block_is() {
     let stored = noise(4096, 4096);
     let plain = work_spent_on(&stored, None);
     let filtered = work_spent_on(&stored, Some(delta_filter(0, 4096)));
-    let the_transform = WorkMeter::unlimited();
-    the_transform.charge_bytes(debar_matching::ByteWork::Decoded, 4096);
+    let the_produced_bytes = WorkMeter::unlimited();
+    the_produced_bytes.charge_bytes(debar_matching::ByteWork::Decoded, 4096);
     assert!(
-        filtered - plain >= the_transform.spent(),
+        filtered >= plain && filtered >= the_produced_bytes.spent(),
         "{plain} then {filtered}"
     );
 }

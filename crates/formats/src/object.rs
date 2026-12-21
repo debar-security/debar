@@ -148,13 +148,6 @@ impl<'o> Object<'o> {
         )
     }
 
-    pub fn count_decoded_after_the_budget(&self, decoded: usize) {
-        self.work.charge_bytes(
-            ByteWork::Decoded,
-            u64::try_from(decoded).unwrap_or(u64::MAX),
-        );
-    }
-
     #[must_use]
     pub const fn offset_in_the_scanned_file(&self) -> Option<u64> {
         if self.read_from_the_scanned_file {

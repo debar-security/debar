@@ -397,7 +397,7 @@ impl<'o> FolderOnDemand<'o> {
             match self.pulled_so_far {
                 PulledSoFar::Going => {}
                 PulledSoFar::ZerosFrom(zeros_from) => {
-                    return self.write_zeros(production, written.max(zeros_from), target);
+                    return Self::write_zeros(production, written.max(zeros_from), target);
                 }
                 PulledSoFar::Ended => return Ok(()),
             }
@@ -527,14 +527,11 @@ impl<'o> FolderOnDemand<'o> {
     }
 
     fn write_zeros(
-        &self,
         production: &mut dyn Production,
         from: u64,
         target: u64,
     ) -> Result<(), ModuleError> {
         let count = target.saturating_sub(from);
-        self.object
-            .charge_decoded(usize::try_from(count).unwrap_or(usize::MAX))?;
         let zeros = [0u8; ZEROS_WRITTEN_TOGETHER];
         let mut left = count;
         while left > 0 {

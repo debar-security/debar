@@ -345,7 +345,7 @@ fn table_held_once(
     table: CertificateTable,
     context: &mut ModuleContext,
 ) -> Result<Option<Rc<dyn ObjectBytes>>, ModuleError> {
-    let mut production = match context.produce_out_of_memory() {
+    let mut production = match context.produce_out_of_memory(object.work()) {
         Ok(production) => production,
         Err(error) => return Ok(trust_declined_by_the_store(&error, context)?),
     };
@@ -356,8 +356,10 @@ fn table_held_once(
         let length = usize::try_from(left).map_or(piece.len(), |left| left.min(piece.len()));
         let into = piece.get_mut(..length).unwrap_or_default();
         object.read_at(table.offset.saturating_add(copied), into)?;
-        if let Err(error) = production.write(into) {
-            return Ok(trust_declined_by_the_store(&error, context)?);
+        match production.write(into) {
+            Ok(()) => {}
+            Err(StoreError::WorkSpent) => return Err(InputError::WorkSpent.into()),
+            Err(error) => return Ok(trust_declined_by_the_store(&error, context)?),
         }
         if let Err(fault) = production.kept_whole() {
             return Ok(trust_declined_by_a_store_fault(fault, context)?);
@@ -374,6 +376,10 @@ fn trust_declined_by_the_store<T>(
     match error {
         StoreError::Refused(limit) => {
             context.trust_declined_for(*limit);
+            Ok(None)
+        }
+        StoreError::WorkSpent => {
+            context.trust_declined_for(Limit::ScanTime);
             Ok(None)
         }
         StoreError::Fault(fault) => trust_declined_by_a_store_fault(fault, context),

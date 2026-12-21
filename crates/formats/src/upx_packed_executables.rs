@@ -6,7 +6,6 @@ mod nrv_streams;
 mod rebuilt_image;
 
 use debar_image::FoundBy;
-use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::byte_store::{Production, StoreError};
@@ -68,13 +67,7 @@ pub fn upx_attempt<'o>(
         FoundBy::TheReference => None,
         FoundBy::DebarAlone => context.work_beyond_the_reference(),
     };
-    let written = handed_out(
-        object,
-        beyond.as_ref(),
-        &unpacked,
-        &working_image,
-        production.as_mut(),
-    );
+    let written = handed_out(&unpacked, &working_image, production.as_mut());
     drop(working_image);
     drop(decoder_memory);
     match written {
@@ -111,27 +104,19 @@ enum HandOutStopped {
 }
 
 fn handed_out(
-    object: &Object<'_>,
-    beyond: Option<&WorkMeter>,
     unpacked: &UnpackedImage,
     working_image: &[u8],
     production: &mut dyn Production,
 ) -> Option<Result<(), HandOutStopped>> {
-    let mut charged_and_written = |bytes: &[u8]| {
+    unpacked.write_from(working_image, &mut |bytes: &[u8]| {
         for piece in bytes.chunks(HANDED_OUT_BETWEEN_CHARGES) {
-            object
-                .charge_decoded(piece.len())
-                .map_err(HandOutStopped::WorkSpent)?;
-            production.write(piece).map_err(HandOutStopped::Store)?;
+            production.write(piece).map_err(|stopped| match stopped {
+                StoreError::WorkSpent => HandOutStopped::WorkSpent(InputError::WorkSpent),
+                StoreError::Refused(_) | StoreError::Fault(_) => HandOutStopped::Store(stopped),
+            })?;
         }
         Ok(())
-    };
-    match beyond {
-        Some(beyond) => object.work().charging_instead_while(beyond, || {
-            unpacked.write_from(working_image, &mut charged_and_written)
-        }),
-        None => unpacked.write_from(working_image, &mut charged_and_written),
-    }
+    })
 }
 
 fn kept_where_found<T>(
@@ -148,6 +133,9 @@ fn kept_where_found<T>(
         (FoundBy::TheReference, Err(refused @ StoreError::Refused(_)))
         | (FoundBy::TheReference | FoundBy::DebarAlone, Err(refused @ StoreError::Fault(_))) => {
             Err(ModuleError::Store(refused))
+        }
+        (FoundBy::TheReference | FoundBy::DebarAlone, Err(StoreError::WorkSpent)) => {
+            Err(ModuleError::Input(InputError::WorkSpent))
         }
     }
 }

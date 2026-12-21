@@ -1,7 +1,6 @@
-use debar_matching::{ByteWork, WorkMeter};
 use debar_platform::input::InputError;
 
-use crate::byte_store::{Production, write_within};
+use crate::byte_store::{DiscardedOutput, Production, write_within};
 use crate::bzip2_stream::Bzip2;
 use crate::compressed_bits::CompressedBytes;
 use crate::decoded_window::DecodedWindow;
@@ -47,6 +46,7 @@ pub fn decode(
         allowed.saturating_add(OUTPUT_BUFFER_BYTES)
     });
     let kept_as_decoded = whole_buffers_allowed.unwrap_or(u64::MAX);
+    let dropped = DiscardedOutput::charging(compressed.work());
     let mut stream = Stream::new(method, compressed.clone(), decoded_at_most);
     let mut past_what_is_kept_as_decoded = Vec::new();
     let mut window = DecodedWindow::growing_to(DECODED_WINDOW_BYTES);
@@ -61,26 +61,53 @@ pub fn decode(
             .unwrap_or(usize::MAX)
             .min(fresh.len());
         let (now, later) = fresh.split_at(kept_now);
-        write_within(production, now, most_written)?;
+        kept_within(production, now, most_written, &dropped)?;
         past_what_is_kept_as_decoded.extend_from_slice(later);
         window.grow_if_filled(produced);
     }
     if stream.failed {
+        dropped.discard(u64::try_from(past_what_is_kept_as_decoded.len()).unwrap_or(u64::MAX))?;
         return Ok((Decoded::Failed, Extent::Whole));
     }
     let (length, extent) = match (largest_file, whole_buffers_allowed) {
-        (Some(largest), Some(allowed)) if stream.produced > largest => (
-            allowed,
-            Extent::Cut {
-                dropped_bytes_end_at: stream.produced,
-            },
-        ),
+        (Some(largest), Some(allowed)) if stream.produced > largest => {
+            dropped
+                .discard(u64::try_from(past_what_is_kept_as_decoded.len()).unwrap_or(u64::MAX))?;
+            (
+                allowed,
+                Extent::Cut {
+                    dropped_bytes_end_at: stream.produced,
+                },
+            )
+        }
         _ => {
-            write_within(production, &past_what_is_kept_as_decoded, most_written)?;
+            kept_within(
+                production,
+                &past_what_is_kept_as_decoded,
+                most_written,
+                &dropped,
+            )?;
             (stream.produced, Extent::Whole)
         }
     };
     Ok((Decoded::Kept { length }, extent))
+}
+
+fn kept_within(
+    production: &mut dyn Production,
+    bytes: &[u8],
+    most_written: u64,
+    dropped: &DiscardedOutput,
+) -> Result<(), ModuleError> {
+    let before = production.length();
+    write_within(production, bytes, most_written)?;
+    let written = production.length().saturating_sub(before);
+    dropped.discard(
+        u64::try_from(bytes.len())
+            .unwrap_or(u64::MAX)
+            .saturating_sub(written),
+    )?;
+    Ok(())
 }
 
 struct Stream<'o> {
@@ -89,7 +116,6 @@ struct Stream<'o> {
     most_produced: u64,
     ended: bool,
     failed: bool,
-    work: WorkMeter,
 }
 
 enum Decoder<'o> {
@@ -101,7 +127,6 @@ enum Decoder<'o> {
 
 impl<'o> Stream<'o> {
     fn new(method: Method, compressed: Object<'o>, most_produced: u64) -> Self {
-        let work = compressed.work();
         let decoder = match method {
             Method::Deflate => Decoder::Deflate(Deflate::new(compressed)),
             Method::Deflate64 => Decoder::Deflate64(Box::new(Deflate64::new(compressed))),
@@ -114,7 +139,6 @@ impl<'o> Stream<'o> {
             most_produced,
             ended: false,
             failed: false,
-            work,
         }
     }
 
@@ -137,10 +161,6 @@ impl<'o> Stream<'o> {
                 Decoder::Implode(decoder) => decoder.fill(rest)?,
             };
             written = written.saturating_add(filled.written);
-            self.work.charge_bytes_within_the_budget(
-                ByteWork::Decoded,
-                u64::try_from(filled.written).unwrap_or(u64::MAX),
-            )?;
             match filled.decoding {
                 Decoding::Going => {}
                 Decoding::Ended => self.ended = true,
@@ -201,6 +221,8 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use std::io::Write;
+
+    use debar_matching::WorkMeter;
 
     use super::*;
     use crate::byte_store::ProducedInMemory;

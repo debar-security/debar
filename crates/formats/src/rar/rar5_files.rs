@@ -2,6 +2,7 @@ use debar_image::FoundBy;
 use debar_matching::ByteWork;
 use debar_platform::input::ObjectBytes;
 
+use crate::byte_store::DiscardedOutput;
 use crate::context::ModuleContext;
 use crate::limits::Limit;
 use crate::module::ModuleError;
@@ -85,7 +86,9 @@ impl ArchiveDecoder {
         let mut crc = flate2::Crc::new();
         let mut text = CommentTextOfAStream::new();
         let work = packed.work();
+        let dropped = DiscardedOutput::charging(packed.work());
         let mut sink = |bytes: &[u8]| -> Result<(), ModuleError> {
+            dropped.discard(u64::try_from(bytes.len()).unwrap_or(u64::MAX))?;
             if digested {
                 work.charge_bytes_within_the_budget(
                     ByteWork::Digested,

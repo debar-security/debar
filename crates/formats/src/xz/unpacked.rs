@@ -240,8 +240,6 @@ impl Unpacked<'_> {
         if block.handed_out < block.settled.len() {
             let handed = block.hand_out(into);
             let handed = u64::try_from(handed).unwrap_or(u64::MAX);
-            self.work
-                .charge_bytes_within_the_budget(ByteWork::Decoded, handed)?;
             self.handed_out = self.handed_out.saturating_add(handed);
             let handed = usize::try_from(handed).unwrap_or(usize::MAX);
             return Ok((Made::Bytes(handed), Phase::BlockData(stream, block)));

@@ -135,7 +135,9 @@ pub enum RunStop {
 
 pub(crate) fn stopped_by_the_store(error: StoreError) -> RunStop {
     match error {
-        StoreError::Refused(Limit::ScanTime) => RunStop::Input(Box::new(InputError::WorkSpent)),
+        StoreError::Refused(Limit::ScanTime) | StoreError::WorkSpent => {
+            RunStop::Input(Box::new(InputError::WorkSpent))
+        }
         StoreError::Refused(limit) => RunStop::Limit(ProgramLimit::Buffers(limit)),
         StoreError::Fault(fault) => RunStop::Store(Box::new(fault)),
     }

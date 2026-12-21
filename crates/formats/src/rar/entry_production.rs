@@ -4,7 +4,7 @@ use debar_image::FoundBy;
 use debar_matching::ByteWork;
 use debar_platform::input::ObjectBytes;
 
-use crate::byte_store::StoreError;
+use crate::byte_store::{DiscardedOutput, StoreError};
 use crate::context::ModuleContext;
 use crate::limits::Limit;
 use crate::module::ModuleError;
@@ -50,6 +50,7 @@ pub fn produced(
     let mut refused_by_the_store = None;
     let mut crc = flate2::Crc::new();
     let work = packed.work();
+    let dropped = DiscardedOutput::charging(packed.work());
     let mut sink = |bytes: &[u8]| -> Result<(), ModuleError> {
         if digested {
             work.charge_bytes_within_the_budget(
@@ -63,12 +64,17 @@ pub fn produced(
         let kept = bytes
             .get(..usize::try_from(kept).unwrap_or(usize::MAX).min(bytes.len()))
             .unwrap_or_default();
+        let mut written = 0;
         if refused_by_the_store.is_none() && !kept.is_empty() {
             match production.write(kept) {
                 Err(StoreError::Refused(limit)) => refused_by_the_store = Some(limit),
-                written => written?,
+                outcome => {
+                    outcome?;
+                    written = kept.len();
+                }
             }
         }
+        dropped.discard(u64::try_from(bytes.len().saturating_sub(written)).unwrap_or(u64::MAX))?;
         Ok(())
     };
     let named = decode(&mut sink);

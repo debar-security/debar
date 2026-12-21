@@ -252,7 +252,7 @@ struct JudgedWithItsTableHeld {
 
 impl<'o> TrustJudgement<'o> for JudgedWithItsTableHeld {
     fn judged(self: Box<Self>, context: &mut ModuleContext) -> Result<TrustJudged<'o>, StoreFault> {
-        let mut production = match context.produce_out_of_memory() {
+        let mut production = match context.produce_out_of_memory(context.work()) {
             Ok(production) => production,
             Err(error) => return trust_declined_by_the_store(error, context),
         };
@@ -278,6 +278,10 @@ fn trust_declined_by_the_store<'o>(
     match error {
         StoreError::Refused(limit) => {
             context.trust_declined_for(limit);
+            Ok(TrustJudged::NotTrusted)
+        }
+        StoreError::WorkSpent => {
+            context.trust_declined_for(Limit::ScanTime);
             Ok(TrustJudged::NotTrusted)
         }
         StoreError::Fault(fault) => Err(fault),

@@ -1,4 +1,4 @@
-use debar_matching::{ByteWork, SetupWork, WorkMeter};
+use debar_matching::{SetupWork, WorkMeter};
 use debar_platform::input::InputError;
 use flate2::Crc;
 
@@ -130,10 +130,6 @@ impl Decompressed<'_> {
         self.input
             .consume(usize::try_from(consumed).unwrap_or(usize::MAX));
         self.check.update(into.get(..made).unwrap_or_default());
-        self.work.charge_bytes_within_the_budget(
-            ByteWork::Decoded,
-            u64::try_from(made).unwrap_or(u64::MAX),
-        )?;
         match outcome {
             Inflated::Ended => self.phase = Phase::Trailer,
             Inflated::Progressed => {}

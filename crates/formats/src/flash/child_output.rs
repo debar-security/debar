@@ -1,4 +1,4 @@
-use crate::byte_store::Production;
+use crate::byte_store::{DiscardedOutput, Production};
 use crate::context::ModuleContext;
 use crate::module::{ModuleError, PartBytes};
 use crate::object::Object;
@@ -43,10 +43,10 @@ impl ChildOutput {
         if step.is_empty() {
             return Ok(Taken::Written);
         }
-        file.charge_decoded(step.len())?;
         let step_length = u64::try_from(step.len()).unwrap_or(u64::MAX);
         let needed = self.production.length().saturating_add(step_length);
         if context.admit(needed).is_err() {
+            DiscardedOutput::charging(file.work()).discard(step_length)?;
             return Ok(Taken::RefusedByALimit);
         }
         self.production.write(step)?;
