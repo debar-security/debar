@@ -623,22 +623,32 @@ fn version_information_is_not_read_unless_wanted() -> Outcome {
 }
 
 #[test]
-fn running_out_of_work_in_the_version_information_keeps_the_rest_of_the_layout() -> Outcome {
+fn running_out_of_work_in_the_version_information_is_reported_and_no_layout_is_given() -> Outcome {
     let pe = pe_with(&versions(vec![data(&[("Comments", "x")])?]))?;
-    let work = WorkMeter::allowing(0);
-
-    let layout = executable_layout(
+    let whole = WorkMeter::unlimited();
+    executable_layout(
         ObjectKind::WindowsExecutable,
         &pe.as_slice(),
-        &work,
+        &whole,
         VersionInformationNeed::Wanted,
-    )?
-    .ok_or("the header parses")?;
+    )?;
 
-    assert_eq!(layout.version_information, Vec::<u64>::new());
-    assert_eq!(layout.entry_point, 0x200);
-    assert_eq!(layout.sections.len(), 2);
-    assert!(work.ran_out());
+    for allowed in [0, whole.spent().saturating_sub(1)] {
+        let work = WorkMeter::allowing(allowed);
+        let layout = executable_layout(
+            ObjectKind::WindowsExecutable,
+            &pe.as_slice(),
+            &work,
+            VersionInformationNeed::Wanted,
+        );
+
+        assert!(
+            matches!(layout, Err(InputError::WorkSpent)),
+            "{allowed} of {} units: {layout:?}",
+            whole.spent()
+        );
+        assert!(work.ran_out(), "{allowed} units");
+    }
     Ok(())
 }
 

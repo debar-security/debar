@@ -45,10 +45,8 @@ pub fn executable_icons(
         at_the_entry_limit: false,
         icons_seen: HashSet::new(),
     };
-    match walk.every_icon(object) {
-        Ok(()) | Err(InputError::WorkSpent) => Ok(walk.found),
-        Err(error) => Err(error),
-    }
+    walk.every_icon(object)?;
+    Ok(walk.found)
 }
 
 struct IconWalk<'w> {
