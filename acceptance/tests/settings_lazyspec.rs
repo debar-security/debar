@@ -580,7 +580,10 @@ fn spill_mode_is_temp_file_and_memory_only_is_refused() {
 }
 
 const ONE_SPILL_STEP: u64 = 16_842_752;
-const LIMITS_NEEDING_SEVEN_STEPS: [&str; 5] = [
+const STEPS_NEEDED_WITH_PICTURE_HASHES: u64 = 104;
+const STEPS_NEEDED_WITHOUT_PICTURE_HASHES: u64 = 19;
+const PICTURE_HASHES_OFF: &str = "--matching.picture-hashes=false";
+const LIMITS_OF_A_SMALL_SCAN: [&str; 5] = [
     "--limits.scan-size=64MiB",
     "--limits.file-size=16MiB",
     "--limits.depth=4",
@@ -590,7 +593,7 @@ const LIMITS_NEEDING_SEVEN_STEPS: [&str; 5] = [
 
 fn warned_by_settings(spill_space: &str, more: &[&str]) -> String {
     let space = format!("--spill.space={spill_space}");
-    let mut arguments: Vec<&str> = LIMITS_NEEDING_SEVEN_STEPS.to_vec();
+    let mut arguments: Vec<&str> = LIMITS_OF_A_SMALL_SCAN.to_vec();
     arguments.extend_from_slice(more);
     arguments.push(&space);
     let output = debar_settings(&arguments, &[]);
@@ -605,20 +608,40 @@ fn debar_scan_and_debar_settings_warn_when_spill_space_is_below_one_scans_worst_
     const REQUIREMENT: &str =
         "debar scan And debar settings Warn When spill.space Is Below One Scan's Worst Case";
     let one_step = format!("{ONE_SPILL_STEP}B");
-    let warned = warned_by_settings(&one_step, &[]);
-    assert!(
-        warned.contains("warning")
-            && warned.contains("spill.space")
-            && warned.contains("keeps 1 spill step ")
-            && warned.contains("the 19 one scan"),
-        "{REQUIREMENT}: {warned}"
-    );
+    for (steps_needed, more) in [
+        (STEPS_NEEDED_WITH_PICTURE_HASHES, &[][..]),
+        (
+            STEPS_NEEDED_WITHOUT_PICTURE_HASHES,
+            &[PICTURE_HASHES_OFF][..],
+        ),
+    ] {
+        let warned = warned_by_settings(&one_step, more);
+        assert!(
+            warned.contains("warning")
+                && warned.contains("spill.space")
+                && warned.contains("keeps 1 spill step ")
+                && warned.contains(&format!("the {steps_needed} one scan")),
+            "{REQUIREMENT}: {more:?}: {warned}"
+        );
+        let one_step_short = format!("{}B", (steps_needed - 1) * ONE_SPILL_STEP);
+        let warned = warned_by_settings(&one_step_short, more);
+        assert!(
+            warned.contains("spill.space"),
+            "{REQUIREMENT}: {more:?}: {warned}"
+        );
+    }
 
-    let worst_case_steps = format!("{}B", 19 * ONE_SPILL_STEP);
+    let worst_case_steps = format!("{}B", STEPS_NEEDED_WITH_PICTURE_HASHES * ONE_SPILL_STEP);
+    let worst_case_steps_without_picture_hashes =
+        format!("{}B", STEPS_NEEDED_WITHOUT_PICTURE_HASHES * ONE_SPILL_STEP);
     for (spill_space, more) in [
         ("auto", &[][..]),
         ("unbounded", &[][..]),
         (worst_case_steps.as_str(), &[][..]),
+        (
+            worst_case_steps_without_picture_hashes.as_str(),
+            &[PICTURE_HASHES_OFF][..],
+        ),
         (
             one_step.as_str(),
             &["--memory.produced-bytes=unbounded"][..],
@@ -651,7 +674,7 @@ fn debar_scan_and_debar_settings_warn_when_spill_space_is_below_one_scans_worst_
         .arg("scan")
         .arg("--image")
         .arg(&missing_image)
-        .args(LIMITS_NEEDING_SEVEN_STEPS)
+        .args(LIMITS_OF_A_SMALL_SCAN)
         .arg(&space)
         .arg(&scanned)
         .output()

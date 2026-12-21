@@ -900,6 +900,29 @@ fn a_jpeg_holds_memory_for_a_row_of_its_blocks_not_its_picture_or_its_coefficien
             "{REQUIREMENT}: {name}: kept by scans: {kept}"
         );
     }
+    let grey_progressive = grey.progressive(0).encoded();
+    let spilled = native(
+        &compiled.image,
+        &directory,
+        &grey_progressive,
+        &[MEMORY, "--memory.produced-bytes=0B"],
+    );
+    assert_eq!(
+        not_scanned(&spilled),
+        Vec::<Value>::new(),
+        "{REQUIREMENT}: every coefficient spilled: {spilled}"
+    );
+    let no_room = native(
+        &compiled.image,
+        &directory,
+        &grey_progressive,
+        &[MEMORY, "--memory.produced-bytes=0B", "--spill.space=16MiB"],
+    );
+    assert_eq!(
+        not_scanned(&no_room),
+        [json!({"kind": "not-scanned", "limit": "spill-space", "setting": "spill.space"})],
+        "{REQUIREMENT}: no room for the coefficients: {no_room}"
+    );
 }
 
 #[test]

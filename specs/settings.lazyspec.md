@@ -80,6 +80,7 @@ How each setting is named and set, and what `debar settings` shows.
 ## debar scan And debar settings Warn When spill.space Is Below One Scan's Worst Case
 
 - When `spill.space` keeps fewer spill steps than one scan's produced content can need beyond `memory.produced-bytes` at the effective limits, `debar settings` and `debar scan` print a warning on standard error naming `spill.space`, the steps it keeps and the steps needed.
+- While `matching.picture-hashes` is on, those needed count the most coefficients one JPEG the reference fingerprints keeps, 1,435,443,200 bytes, beside everything else the scan keeps; while it is off they do not.
 - `debar settings` still lists every setting and exits 0.
 - With `limits.scan-size` or `limits.file-size` unbounded, one scan's worst case is unbounded, so every bounded `spill.space` is warned of.
 - At `auto` or `unbounded`, at a value keeping the steps needed, or with `memory.produced-bytes` unbounded, nothing is warned.
