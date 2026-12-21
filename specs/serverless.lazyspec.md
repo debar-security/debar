@@ -29,3 +29,24 @@ What a function running `debar scan` once per invocation relies on, with `spill.
 
 - `spill.check-at-start` is `false` by default.
 - Off, memory below one scan's peak and free space below `spill.space` refuse nothing: the scan runs, and the shortage of free space is only warned of.
+
+## A Serverless Invocation Scans Its Object Within 50 ms Of Starting, With spill.check-at-start On
+
+- It is the instructions one `debar scan` takes, from its start with the official image to its result for one small file, with `spill.check-at-start` on, `threads.scans` at 1 and `image.map-overlay-in-place` on, counted the way "Debar Is Ready To Scan Within 50 ms Of Starting, With Every Pinned Database In Its Image" counts them.
+- At most 50,000,000, as there, with an empty spill directory and with one an ended process left to sweep.
+
+## One Serverless Invocation's Peak Memory Stays Within The Function The Recipe Sizes
+
+- The settings of `docs/serverless.md` give one scan's peak of 1,053,052,292 bytes, the figure the recipe states, and that peak with the 64 MiB the process holds once ready is within the 1.5 GiB the recipe gives a function.
+- The peak heap of one invocation under those settings, scanning a detected object or a decompression bomb, is at most that peak plus 64 MiB.
+
+## A Decompression Bomb Ends Its Own Serverless Invocation Not Wholly Scanned
+
+- With the settings of `docs/serverless.md` and `spill.check-at-start` on, a gzip stream that decodes to 400 MiB ends `debar scan` with exit 2, the verdict incomplete and a finding that names `limits.file-size`, and detects nothing.
+- It ends the same way with `memory.produced-bytes` at 0B, spilling what it decoded, and leaves nothing in `spill.directory` but the empty lock file of its private directory.
+- The same object scanned in the same sandbox before and after it gives the same exit and result.
+
+## A Warm Sandbox Scans After An Invocation Was Killed While Spilling
+
+- An invocation killed while its scan spills leaves its private directory in `spill.directory`.
+- The next invocation, with `spill.check-at-start` on, is not refused, removes that directory, and gives the result it gives where nothing was killed.

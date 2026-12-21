@@ -1,0 +1,74 @@
+#!/bin/sh
+set -eu
+
+runtime="${1:-runc}"
+if [ "$#" -gt 0 ]; then
+    shift
+fi
+
+repository="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$repository"
+context=target/serverless-recipe
+image="debar-serverless-recipe:$runtime"
+function_memory=1536m
+function_temporary_space=1g
+detected_name=Serverless.Recipe.Detected
+
+./in-toolchain cargo build --release --locked --bin debar --bin debar-compiler
+
+rm -rf "$context"
+mkdir -p "$context/databases"
+printf 'an object a serverless function was handed to scan\n' > "$context/detected"
+printf 'an object that no signature matches\n' > "$context/clean"
+head -c 419430400 /dev/zero | gzip -9 > "$context/bomb.gz"
+printf '0:0:1f8b:GZip:CL_TYPE_ANY:CL_TYPE_GZ\n' > "$context/databases/types.ftm"
+signature="$(./in-toolchain sh -c "md5sum < $context/detected | cut -d' ' -f1"):$(wc -c < "$context/detected" | tr -d ' '):$detected_name"
+printf '%s\n' "$signature" > "$context/databases/serverless.hdb"
+./in-toolchain target/release/debar-compiler --databases "$context/databases" --image "$context/debar.image" --account "$context/account"
+
+awk '/^```toml$/ { inside = 1; next } /^```$/ { inside = 0 } inside' docs/serverless.md > "$context/debar.toml"
+cp target/release/debar serverless-recipe/handler "$context/"
+docker build --quiet --tag "$image" --file serverless-recipe/Dockerfile "$context"
+
+invoke() {
+    memory="$1"
+    temporary_space="$2"
+    object="$3"
+    shift 3
+    docker run --rm --interactive \
+        --runtime "$runtime" --read-only --network none \
+        --cap-drop ALL --security-opt no-new-privileges --user 65534:65534 \
+        --memory "$memory" --memory-swap "$memory" \
+        --tmpfs "/tmp:rw,nosuid,nodev,size=$temporary_space,mode=1777" \
+        "$image" "$@" < "$object"
+}
+
+failures=0
+
+expect() {
+    description="$1"
+    expected_exit="$2"
+    expected_text="$3"
+    shift 3
+    set +e
+    invoke "$@" > "$context/stdout" 2> "$context/stderr"
+    exit_status=$?
+    set -e
+    if [ "$exit_status" = "$expected_exit" ] && cat "$context/stdout" "$context/stderr" | grep -q -- "$expected_text"; then
+        echo "ok: $description (exit $exit_status)"
+    else
+        echo "FAILED: $description: exit $exit_status, expected $expected_exit and \"$expected_text\"" >&2
+        cat "$context/stdout" "$context/stderr" >&2
+        failures=$((failures + 1))
+    fi
+}
+
+echo "serverless recipe under runtime $runtime"
+expect "a detected object is reported" 1 "$detected_name" "$function_memory" "$function_temporary_space" "$context/detected" "$@"
+expect "a clean object is reported clean" 0 '"verdict":"clean"' "$function_memory" "$function_temporary_space" "$context/clean" "$@"
+expect "a decompression bomb ends its invocation not wholly scanned" 2 '"limit":"file-size"' "$function_memory" "$function_temporary_space" "$context/bomb.gz" "$@"
+expect "the invocation after a bomb is unaffected" 1 "$detected_name" "$function_memory" "$function_temporary_space" "$context/detected" "$@"
+expect "a function with too little memory is refused at start" 4 'docs/serverless.md' 256m "$function_temporary_space" "$context/detected" "$@"
+expect "a function with too little temporary space is refused at start" 4 'docs/serverless.md' "$function_memory" 16m "$context/detected" "$@"
+
+exit "$failures"

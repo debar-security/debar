@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+cat > /tmp/object
+exec /var/task/debar scan --settings-file /var/task/debar.toml "$@" /tmp/object

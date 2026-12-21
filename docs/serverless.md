@@ -58,6 +58,10 @@ The function's handler, outside Debar, fetches the object with the platform's ow
 
 Until `debar scan` reads a stream from standard input ([#692](https://github.com/debar-security/debar/issues/692)), the handler writes the object to `/tmp` and scans it by path, so `/tmp` needs room for the object, at most `limits.file-size`, beside `spill.space`.
 
+## Try the recipe in a container
+
+`serverless-recipe/check [RUNTIME]` builds a function image from this page's settings (it reads the two `toml` blocks above) and the handler's steps, then starts it with a read-only root, 1.5 GiB of memory, a 1 GiB `/tmp` and no network, as a function would run. It scans a detected object, a clean one and a decompression bomb through it, and checks that a function with too little memory or temporary space is refused at start. `RUNTIME` is `runc` (the default) or `runsc`, gVisor. It needs Docker and builds Debar in the toolchain image. CI runs it under both, on amd64 and arm64.
+
 ## Isolation
 
 Each invocation is a process of its own, and nothing of one scan outlives it: its spill is sealed with keys held only in that process's locked memory, its spill files have no name, and the next invocation that starts in the same sandbox removes the private directory it left. A hostile object, such as a decompression bomb, ends its own invocation not wholly scanned within its limits, and cannot reach another.

@@ -36,6 +36,7 @@ pub mod tar_archive;
 pub mod vba_project;
 pub mod windows_executable;
 pub mod xz_files;
+pub mod zero_filled_gzip;
 pub mod zip_archive;
 
 pub const PINNED_DATABASES: [&str; 3] = ["bytecode.cvd", "daily.cvd", "main.cvd"];
