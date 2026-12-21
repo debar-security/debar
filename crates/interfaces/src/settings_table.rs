@@ -476,7 +476,7 @@ pub fn settings_table() -> [Setting; 83] {
             kind: Kind::Size {
                 default: Amount::Bounded(DEFAULT_LARGEST_PAGE_NORMALISED),
             },
-            does: "The largest web page normalised; a larger page is not matched through its page without comments, its page without tags or its scripts.",
+            does: "The largest web page normalised; a larger page is not matched through its page without comments, its page without tags or its scripts, the limit is named and the scan is not wholly scanned.",
             bound: Bound::Ceiling {
                 bounds: "the bytes of a web page that are normalised",
                 sizing: "normalised views are held in memory up to `memory.produced-bytes`, and regenerated beyond it",
@@ -491,7 +491,7 @@ pub fn settings_table() -> [Setting; 83] {
             kind: Kind::Size {
                 default: Amount::Bounded(DEFAULT_LARGEST_PAGE_WITHOUT_TAGS),
             },
-            does: "The largest web page matched through its page without tags.",
+            does: "The largest web page matched through its page without tags; a larger page is matched without it, the limit is named and the scan is not wholly scanned.",
             bound: Bound::Ceiling {
                 bounds: "the bytes of a web page matched without its tags",
                 sizing: SCAN_SPEED_SIZING,
@@ -506,7 +506,7 @@ pub fn settings_table() -> [Setting; 83] {
             kind: Kind::Size {
                 default: Amount::Bounded(DEFAULT_LARGEST_TEXT_NORMALISED),
             },
-            does: "The largest plain text or script matched through its normalised text.",
+            does: "The largest plain text or script matched through its normalised text; larger text is matched without it, the limit is named and the scan is not wholly scanned.",
             bound: Bound::Ceiling {
                 bounds: "the bytes of text that are normalised",
                 sizing: SCAN_SPEED_SIZING,

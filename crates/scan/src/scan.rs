@@ -480,6 +480,9 @@ const fn ends_the_scan(content: Content, limit: Limit) -> bool {
         | Limit::DeepestLevel
         | Limit::LargestVbaModule
         | Limit::MostDecodedScriptBytes
+        | Limit::LargestNormalisedPage
+        | Limit::LargestPageWithoutTags
+        | Limit::LargestNormalisedText
         | Limit::MostProducedBytesHeld
         | Limit::RegeneratedReadingMemory
         | Limit::SpillSpace
@@ -4434,6 +4437,9 @@ const fn exceeded(limit: Limit) -> Option<EngineAlert> {
         Limit::DeepestLevel => Some(EngineAlert::RecursionLimitExceeded),
         Limit::LargestVbaModule
         | Limit::MostDecodedScriptBytes
+        | Limit::LargestNormalisedPage
+        | Limit::LargestPageWithoutTags
+        | Limit::LargestNormalisedText
         | Limit::MostProducedBytesHeld
         | Limit::RegeneratedReadingMemory
         | Limit::SpillSpace
@@ -4489,6 +4495,9 @@ const fn leaves_the_scan_short(limit: Limit) -> bool {
         | Limit::DeepestLevel
         | Limit::LargestVbaModule
         | Limit::MostDecodedScriptBytes
+        | Limit::LargestNormalisedPage
+        | Limit::LargestPageWithoutTags
+        | Limit::LargestNormalisedText
         | Limit::MostProducedBytesHeld
         | Limit::RegeneratedReadingMemory
         | Limit::LargestDecoderHistory
@@ -4563,6 +4572,9 @@ const fn leaves_content_unread(limit: Limit) -> bool {
         | Limit::DeepestLevel
         | Limit::LargestVbaModule
         | Limit::MostDecodedScriptBytes
+        | Limit::LargestNormalisedPage
+        | Limit::LargestPageWithoutTags
+        | Limit::LargestNormalisedText
         | Limit::MostProducedBytesHeld
         | Limit::RegeneratedReadingMemory
         | Limit::LargestDecoderHistory

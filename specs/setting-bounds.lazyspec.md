@@ -13,15 +13,18 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 - A page larger than it is not matched through its page without comments or its page without tags.
 - A page of exactly it is matched through its page without comments, and through its page without tags when `limits.page-without-tags-size` also allows it.
 - `unbounded` normalises a page of any size.
+- A page it leaves unnormalised names the limit `normalised-page-size`, so the scan is not wholly scanned.
 
 ## limits.page-without-tags-size Bounds The Web Pages Matched Through Their Page Without Tags
 
 - A page larger than it is not matched through its page without tags, and is matched through its page without comments when `limits.normalised-page-size` allows it.
 - A page of exactly it is matched through both when `limits.normalised-page-size` allows it, and through neither when it does not.
+- A page it leaves unmatched through its page without tags names the limit `page-without-tags-size`, so the scan is not wholly scanned.
 
 ## limits.normalised-text-size Bounds The Text Matched Through Its Normalised Text
 
 - Text larger than it is matched only through its own bytes; text of exactly it is also matched through its normalised text.
+- Text it leaves unmatched through its normalised text names the limit `normalised-text-size`, so the scan is not wholly scanned.
 
 ## limits.module-outputs Bounds The Views, Entries And Facts Format Modules Hand One Scan
 
