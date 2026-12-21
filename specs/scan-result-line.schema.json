@@ -1,0 +1,201 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://debar-security.github.io/debar/schemas/scan-result-line.schema.json",
+  "title": "debar scan result line",
+  "description": "One line of `debar scan`'s JSON Lines output: the result for one file, written as soon as that file finishes. A line is a scanned record (it has `verdict` and no `error`), an error record (it has `error`) or a skipped record (it has `skipped`).",
+  "type": "object",
+  "properties": {
+    "path": {
+      "description": "The file's path as it was reached. A path that is not UTF-8 text is written readably here, with `path_bytes` beside it.",
+      "type": "string"
+    },
+    "path_bytes": {
+      "description": "Present only when the path is not UTF-8 text: the path's bytes, in lower-case hexadecimal.",
+      "type": "string",
+      "pattern": "^([0-9a-f]{2})+$"
+    },
+    "verdict": {
+      "description": "The file as a whole. `detected` when anything is detected, whatever else is found; otherwise `incomplete` when any part was not scanned; otherwise `clean`. Absent from a skipped record, and from an error record when nothing was detected or when its error is retryable.",
+      "enum": ["clean", "detected", "incomplete"]
+    },
+    "detections": {
+      "description": "Each detection, by its signature's name, listed once.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/detection" }
+    },
+    "findings": {
+      "description": "Each part of the file not scanned: a part a limit left, or content Debar does not open.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/finding" }
+    },
+    "partial": {
+      "description": "Present, and true, when the file's scan ended with a retryable error: its detections so far are listed, and it has no verdict.",
+      "const": true
+    },
+    "error": { "$ref": "#/$defs/error" },
+    "skipped": { "$ref": "#/$defs/skipped" },
+    "image": {
+      "description": "The digest of the image that scanned the file, as its compiler wrote it: the same for the same image and different for a different one.",
+      "$ref": "#/$defs/digest"
+    },
+    "image_from_a_shared_folder": {
+      "description": "Present, and true, when the image was mapped from a folder shared with other hosts.",
+      "const": true
+    },
+    "settings": {
+      "description": "A digest of the effective settings that can change a result: output and thread settings leave it unchanged.",
+      "$ref": "#/$defs/digest"
+    },
+    "confinement": {
+      "description": "Whether the scan ran confined: `confined` when the system confined it as `confinement.required` asks, `unconfined` when it could not and `confinement.required` is off.",
+      "enum": ["confined", "unconfined"]
+    },
+    "newer_image_refused": {
+      "description": "Present when a newer image was found and refused: why it was refused. The file was scanned with the image `image` names.",
+      "type": "string"
+    }
+  },
+  "required": ["path", "image", "settings", "confinement"],
+  "additionalProperties": false,
+  "oneOf": [
+    {
+      "title": "scanned record",
+      "required": ["verdict", "detections", "findings"],
+      "not": { "anyOf": [{ "required": ["error"] }, { "required": ["skipped"] }, { "required": ["partial"] }] }
+    },
+    {
+      "title": "error record",
+      "required": ["error", "detections", "findings"],
+      "not": { "required": ["skipped"] }
+    },
+    {
+      "title": "skipped record",
+      "required": ["skipped"],
+      "not": {
+        "anyOf": [
+          { "required": ["verdict"] },
+          { "required": ["error"] },
+          { "required": ["detections"] },
+          { "required": ["findings"] },
+          { "required": ["partial"] }
+        ]
+      }
+    }
+  ],
+  "$defs": {
+    "digest": {
+      "description": "A SHA-256 digest, in lower-case hexadecimal.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "name": {
+      "description": "A word or words in lower case joined by hyphens.",
+      "type": "string",
+      "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+    },
+    "setting": {
+      "description": "A setting's scoped name, such as `limits.file-size`.",
+      "type": "string",
+      "pattern": "^[a-z0-9]+(-[a-z0-9]+)*\\.[a-z0-9]+(-[a-z0-9]+)*$"
+    },
+    "detection": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "The name of the signature that matched.",
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": ["name"],
+      "additionalProperties": false
+    },
+    "finding": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "description": "`not-scanned` for a part of the file left unscanned; `extra-not-scanned` for extra content, which Debar scans beyond what the signatures' own scanner scans, left unscanned.",
+          "enum": ["not-scanned", "extra-not-scanned"]
+        },
+        "limit": {
+          "description": "For a part a limit left: the limit reached, such as `scan-time` or `damaged-structure`.",
+          "$ref": "#/$defs/name"
+        },
+        "setting": {
+          "description": "The setting that bounds what was left, where one does, or that switched the scanning of this content off.",
+          "$ref": "#/$defs/setting"
+        },
+        "what": {
+          "description": "For content Debar does not open: what it is, such as an encrypted archive member's kind of content, `signature-program` or `fact`.",
+          "$ref": "#/$defs/name"
+        },
+        "program": {
+          "description": "With `what` `signature-program`: the signature program not run.",
+          "type": "string"
+        },
+        "fact": {
+          "description": "With `what` `fact`: the fact not computed.",
+          "type": "string"
+        },
+        "cause": {
+          "description": "Why the content was not scanned: `not-built` for content Debar does not open yet, `encrypted` for content that needs a password, `damage` for content too damaged to decode, `unsupported` for a variant the signatures' scanner does not read, `limit` for an object past the count of found objects acted on, `program-fault` for a signature program that faulted, and `setting` for content a setting switched off, named in `setting`.",
+          "enum": ["not-built", "encrypted", "limit", "program-fault", "damage", "unsupported", "setting"]
+        }
+      },
+      "required": ["kind"],
+      "additionalProperties": false,
+      "oneOf": [
+        { "title": "a part a limit left", "required": ["limit"], "not": { "anyOf": [{ "required": ["what"] }, { "required": ["cause"] }] } },
+        { "title": "content Debar does not open", "required": ["what", "cause"], "not": { "required": ["limit"] } }
+      ]
+    },
+    "error": {
+      "description": "Why the file could not be scanned.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "description": "What went wrong.",
+          "enum": [
+            "unopenable",
+            "unreadable-directory",
+            "deeper-than-walk-depth",
+            "not-a-file",
+            "unreadable",
+            "changed-while-scanned",
+            "spill-disk-full",
+            "spill-short",
+            "spill-write-failed",
+            "spill-unreadable",
+            "store-bound-exceeded",
+            "stream-too-large",
+            "shutting-down",
+            "scan-wall-time",
+            "scan-failed"
+          ]
+        },
+        "message": {
+          "description": "What went wrong, for a person to read.",
+          "type": "string"
+        },
+        "retryable": {
+          "description": "Whether scanning the same file again may succeed, as when the spill's disk was full.",
+          "type": "boolean"
+        }
+      },
+      "required": ["kind", "message", "retryable"],
+      "additionalProperties": false
+    },
+    "skipped": {
+      "description": "Why an entry met inside a directory was not scanned.",
+      "type": "object",
+      "properties": {
+        "reason": {
+          "description": "`link` for a symbolic link met inside a directory, which is never followed; `not-a-file` for an entry that is neither a regular file nor a directory.",
+          "enum": ["link", "not-a-file"]
+        }
+      },
+      "required": ["reason"],
+      "additionalProperties": false
+    }
+  }
+}

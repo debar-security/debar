@@ -25,6 +25,7 @@ pub mod produced_bytes;
 pub mod program_cost;
 pub mod read_ahead_memory;
 mod repeated_strings;
+pub mod result_schema;
 pub mod root_trusted_executable;
 pub mod rtf_document;
 pub mod scan_speed;

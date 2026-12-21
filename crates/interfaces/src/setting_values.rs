@@ -595,6 +595,11 @@ impl Kind {
         }
     }
 
+    #[must_use]
+    pub fn takes(self) -> String {
+        self.expected()
+    }
+
     fn expected(self) -> String {
         match self {
             Self::Size { .. } => {

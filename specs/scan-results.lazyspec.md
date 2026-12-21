@@ -72,6 +72,12 @@ What `debar scan --image IMAGE PATH...` writes for each file it scans, and how i
 - When the spill cannot be made because the process or the system has no file descriptor left, no locked memory is left for the scan's spill key, or every spill key is taken, that file gets an error record of kind `spill-short`, retryable in the same way.
 - A scan's spill key is locked in memory only while it spills, so under a memory-lock limit too small for every scan at once the files whose keys fit are still scanned whole.
 
+## Every Result Line Matches The Published Result Line Schema
+
+- `specs/scan-result-line.schema.json` is a JSON Schema, draft 2020-12, for one line of `debar scan`'s JSON Lines output.
+- Every line `debar scan` writes matches it: scanned, error and skipped records, and a path that is not UTF-8 text.
+- A line holding a field the schema does not name does not match it.
+
 ## debar scan Exits With The Worst Outcome Of Its Files
 
 - 1 when any file is detected, whatever the others are, a record with both a detection and an error that is not retryable included, and even when the results cannot all be written.
