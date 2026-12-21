@@ -481,7 +481,7 @@ mod tests {
     use flate2::Compression;
     use flate2::write::ZlibEncoder;
 
-    use debar_matching::{SetupWork, WorkMeter};
+    use debar_matching::{ByteWork, Codec, SetupWork, WorkMeter};
     use debar_platform::input::InputError;
     use miniz_oxide::inflate::TINFLStatus;
     use miniz_oxide::inflate::core::{DecompressorOxide, decompress, inflate_flags};
@@ -883,12 +883,17 @@ mod tests {
         while decoding.pull(&mut output).unwrap() {}
 
         assert!(output == decoded);
-        let blocks = WorkMeter::unlimited();
+        let inflation = WorkMeter::unlimited();
+        inflation.charge_setup(SetupWork::CompressedMember);
         for _ in 0..blocks_in(&compressed, decoded.len()) {
-            blocks.charge_setup(SetupWork::InflatedBlock);
+            inflation.charge_setup(SetupWork::InflatedBlock);
         }
+        inflation.charge_bytes(
+            ByteWork::TakenBy(Codec::ThirdPartyDeflate),
+            u64::try_from(compressed.len()).unwrap(),
+        );
         let least = u64::try_from(decoded.len()).unwrap() / BYTES_DECODED_FOR_A_WORK_UNIT;
-        let most = read_and_written.div_ceil(BYTES_DECODED_FOR_A_WORK_UNIT) + blocks.spent() + 1;
+        let most = read_and_written.div_ceil(BYTES_DECODED_FOR_A_WORK_UNIT) + inflation.spent() + 1;
         assert!(
             work.spent() >= least,
             "charged {} units for {} bytes written, under {least}",
@@ -897,7 +902,7 @@ mod tests {
         );
         assert!(
             work.spent() <= most,
-            "charged {} units for {read_and_written} bytes read and written and its blocks, past {most}",
+            "charged {} units for {read_and_written} bytes read and written, its blocks and its input, past {most}",
             work.spent()
         );
     }

@@ -37,14 +37,10 @@ pub fn looser_bound_in_tenths_of(generator: &Generator) -> Option<u64> {
         .map(|(_, _, tenths)| *tenths)
 }
 
-const DEFLATE_DECODER: &str = "crates/formats/src/deflate_decoder.rs";
-const INFLATER: &str = "crates/formats/src/inflater.rs";
+const CODEC_INPUT: &str = "crates/formats/src/codec_input.rs";
 const PREFIX_CODES: &str = "crates/formats/src/prefix_codes.rs";
 const ZIP_MEMBERS: &str = "crates/formats/src/zip/members.rs";
-const ZIP_DEFLATE64: &str = "crates/formats/src/zip/deflate64.rs";
-const GZIP_MEMBERS: &str = "crates/formats/src/gzip/decompressed.rs";
 const PDF_DOCUMENT: &str = "crates/formats/src/pdf/document.rs";
-const CABINET_MSZIP: &str = "crates/formats/src/cabinet/mszip.rs";
 const CABINET_LZX: &str = "crates/formats/src/cabinet/lzx.rs";
 const CABINET_LZX_CODES: &str = "crates/formats/src/cabinet/lzx_codes.rs";
 const RAR20_TABLES: &str = "crates/formats/src/rar/rar20_tables.rs";
@@ -57,10 +53,12 @@ const XZ_UNPACKED: &str = "crates/formats/src/xz/unpacked.rs";
 const SEVEN_ZIP_CODERS: &str = "crates/formats/src/seven_zip/coder_bytes.rs";
 const SCAN_CORE: &str = "crates/scan/src/scan.rs";
 const EVERY_DEFLATE_DECODER_EVENT: &[(&str, &str)] = &[
-    (DEFLATE_DECODER, "DeflateBlock"),
-    (DEFLATE_DECODER, "DeflateLookupTables"),
-    (DEFLATE_DECODER, "DeflateSymbols"),
-    (DEFLATE_DECODER, "DeflateHeaderRead"),
+    (CODEC_INPUT, "DeflateBlock"),
+    (CODEC_INPUT, "DeflateLookupTables"),
+];
+const EVERY_INFLATER_EVENT: &[(&str, &str)] = &[
+    (CODEC_INPUT, "CompressedMember"),
+    (CODEC_INPUT, "InflatedBlock"),
 ];
 
 pub const FILE_TYPES: &str = "\
@@ -108,9 +106,8 @@ pub const GENERATORS: &[Generator] = &[
         format: "Flash",
         input: "15-bit literal codes",
         event_sites: &[
-            (DEFLATE_DECODER, "DeflateBlock"),
-            (DEFLATE_DECODER, "DeflateLookupTables"),
-            (DEFLATE_DECODER, "DeflateSymbols"),
+            (CODEC_INPUT, "DeflateBlock"),
+            (CODEC_INPUT, "DeflateLookupTables"),
         ],
         build: long_literal_codes,
     },
@@ -118,9 +115,8 @@ pub const GENERATORS: &[Generator] = &[
         format: "Flash",
         input: "1-bit literal codes",
         event_sites: &[
-            (DEFLATE_DECODER, "DeflateBlock"),
-            (DEFLATE_DECODER, "DeflateLookupTables"),
-            (DEFLATE_DECODER, "DeflateSymbols"),
+            (CODEC_INPUT, "DeflateBlock"),
+            (CODEC_INPUT, "DeflateLookupTables"),
         ],
         build: one_bit_literal_codes,
     },
@@ -133,34 +129,25 @@ pub const GENERATORS: &[Generator] = &[
     Generator {
         format: "Flash",
         input: "one stored stream",
-        event_sites: &[(DEFLATE_DECODER, "DeflateBlock")],
+        event_sites: &[(CODEC_INPUT, "DeflateBlock")],
         build: one_stored_stream,
     },
     Generator {
         format: "Flash",
         input: "one-byte stored blocks",
-        event_sites: &[
-            (DEFLATE_DECODER, "DeflateBlock"),
-            (DEFLATE_DECODER, "DeflateHeaderRead"),
-        ],
+        event_sites: &[(CODEC_INPUT, "DeflateBlock")],
         build: one_byte_stored_blocks,
     },
     Generator {
         format: "Flash",
         input: "empty fixed blocks",
-        event_sites: &[
-            (DEFLATE_DECODER, "DeflateBlock"),
-            (DEFLATE_DECODER, "DeflateHeaderRead"),
-        ],
+        event_sites: &[(CODEC_INPUT, "DeflateBlock")],
         build: || flash_of_fixed_blocks(false),
     },
     Generator {
         format: "Flash",
         input: "fixed blocks of one literal",
-        event_sites: &[
-            (DEFLATE_DECODER, "DeflateBlock"),
-            (DEFLATE_DECODER, "DeflateHeaderRead"),
-        ],
+        event_sites: &[(CODEC_INPUT, "DeflateBlock")],
         build: || flash_of_fixed_blocks(true),
     },
     Generator {
@@ -190,7 +177,8 @@ pub const GENERATORS: &[Generator] = &[
         input: "many empty Deflate members",
         event_sites: &[
             (ZIP_MEMBERS, "CompressedMember"),
-            (INFLATER, "InflatedBlock"),
+            (CODEC_INPUT, "InflatedBlock"),
+            (CODEC_INPUT, "CompressedMember"),
             (SCAN_CORE, "ContentOutput"),
         ],
         build: || {
@@ -214,7 +202,8 @@ pub const GENERATORS: &[Generator] = &[
         input: "a Deflate member of empty dynamic blocks",
         event_sites: &[
             (ZIP_MEMBERS, "CompressedMember"),
-            (INFLATER, "InflatedBlock"),
+            (CODEC_INPUT, "InflatedBlock"),
+            (CODEC_INPUT, "CompressedMember"),
         ],
         build: zip_deflate_member_of_empty_dynamic_blocks,
     },
@@ -223,7 +212,7 @@ pub const GENERATORS: &[Generator] = &[
         input: "a Deflate64 member of empty fixed blocks",
         event_sites: &[
             (ZIP_MEMBERS, "CompressedMember"),
-            (ZIP_DEFLATE64, "DeflateBlock"),
+            (CODEC_INPUT, "DeflateBlock"),
         ],
         build: zip_deflate64_member_of_empty_fixed_blocks,
     },
@@ -232,7 +221,7 @@ pub const GENERATORS: &[Generator] = &[
         input: "a Deflate64 member of empty dynamic blocks",
         event_sites: &[
             (ZIP_MEMBERS, "CompressedMember"),
-            (ZIP_DEFLATE64, "DeflateBlock"),
+            (CODEC_INPUT, "DeflateBlock"),
             (PREFIX_CODES, "CanonicalCodeTable"),
         ],
         build: zip_deflate64_member_of_empty_dynamic_blocks,
@@ -240,25 +229,19 @@ pub const GENERATORS: &[Generator] = &[
     Generator {
         format: "gzip",
         input: "many empty members",
-        event_sites: &[
-            (GZIP_MEMBERS, "CompressedMember"),
-            (INFLATER, "InflatedBlock"),
-        ],
+        event_sites: EVERY_INFLATER_EVENT,
         build: gzip_of_many_empty_members,
     },
     Generator {
         format: "gzip",
         input: "a member of empty dynamic blocks",
-        event_sites: &[
-            (GZIP_MEMBERS, "CompressedMember"),
-            (INFLATER, "InflatedBlock"),
-        ],
+        event_sites: EVERY_INFLATER_EVENT,
         build: gzip_of_empty_dynamic_blocks,
     },
     Generator {
         format: "PDF",
         input: "a FlateDecode stream of empty dynamic blocks",
-        event_sites: &[(INFLATER, "InflatedBlock")],
+        event_sites: EVERY_INFLATER_EVENT,
         build: pdf_stream_of_empty_dynamic_blocks,
     },
     Generator {
@@ -284,14 +267,14 @@ pub const GENERATORS: &[Generator] = &[
     Generator {
         format: "cabinet",
         input: "MSZIP empty fixed blocks",
-        event_sites: &[(CABINET_MSZIP, "DeflateBlock")],
+        event_sites: &[(CODEC_INPUT, "DeflateBlock")],
         build: cabinet_of_mszip_empty_fixed_blocks,
     },
     Generator {
         format: "cabinet",
         input: "MSZIP empty dynamic blocks",
         event_sites: &[
-            (CABINET_MSZIP, "DeflateBlock"),
+            (CODEC_INPUT, "DeflateBlock"),
             (PREFIX_CODES, "CanonicalCodeTable"),
         ],
         build: cabinet_of_mszip_empty_dynamic_blocks,

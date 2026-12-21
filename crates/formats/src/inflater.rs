@@ -1,8 +1,10 @@
-use debar_matching::{SetupWork, WorkMeter};
+use debar_matching::{Codec, WorkMeter};
 use miniz_oxide::inflate::TINFLStatus;
 use miniz_oxide::inflate::core::{
     DecompressorOxide, TINFL_LZ_DICT_SIZE, decompress, inflate_flags,
 };
+
+use crate::codec_input::CodecInput;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InflatedFormat {
@@ -26,11 +28,11 @@ pub struct Inflater {
     window_held: usize,
     format: InflatedFormat,
     last_status: TINFLStatus,
-    first_block_charged: bool,
+    stream_charged: bool,
     refused: bool,
     total_in: u64,
     total_out: u64,
-    work: WorkMeter,
+    input: CodecInput,
 }
 
 impl Inflater {
@@ -43,11 +45,11 @@ impl Inflater {
             window_held: 0,
             format,
             last_status: TINFLStatus::NeedsMoreInput,
-            first_block_charged: false,
+            stream_charged: false,
             refused: false,
             total_in: 0,
             total_out: 0,
-            work,
+            input: CodecInput::new(Codec::ThirdPartyDeflate, work),
         }
     }
 
@@ -58,7 +60,7 @@ impl Inflater {
         self.window_held = 0;
         self.format = format;
         self.last_status = TINFLStatus::NeedsMoreInput;
-        self.first_block_charged = false;
+        self.stream_charged = false;
         self.refused = false;
         self.total_in = 0;
         self.total_out = 0;
@@ -104,9 +106,9 @@ impl Inflater {
             self.hand_out_held(output);
             return self.after_handing_out();
         }
-        if !self.first_block_charged {
-            self.first_block_charged = true;
-            if self.block_refused() {
+        if !self.stream_charged {
+            self.stream_charged = true;
+            if self.stream_refused() {
                 return Inflated::WorkSpent;
             }
         }
@@ -151,20 +153,29 @@ impl Inflater {
             taken = taken.saturating_add(taken_now);
             self.total_in = self.total_in.saturating_add(as_count(taken_now));
             self.window_held = self.window_held.saturating_add(made);
+            if self.refused_for(self.input.taken(as_count(taken_now)).is_err()) {
+                return None;
+            }
             if status != TINFLStatus::BlockBoundary {
                 return Some((status, taken));
             }
-            if self.block_refused() {
+            if self.refused_for(self.input.block_started().is_err()) {
                 return None;
             }
         }
     }
 
-    fn block_refused(&mut self) -> bool {
-        self.refused = self
-            .work
-            .charge_setup_within_the_budget(SetupWork::InflatedBlock)
+    fn stream_refused(&mut self) -> bool {
+        let refused = self
+            .input
+            .stream_started()
+            .and_then(|()| self.input.block_started())
             .is_err();
+        self.refused_for(refused)
+    }
+
+    fn refused_for(&mut self, refused: bool) -> bool {
+        self.refused = refused;
         self.refused
     }
 

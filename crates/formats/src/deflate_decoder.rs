@@ -3,8 +3,9 @@ mod lookup_table;
 
 use std::sync::LazyLock;
 
-use debar_matching::{SetupWork, WorkMeter};
+use debar_matching::{Codec, WorkMeter};
 
+use crate::codec_input::CodecInput;
 use crate::deflate_decoder::history::{
     HISTORY_BYTES, History, WINDOW_BYTES_BEFORE_A_SLIDE, as_count,
 };
@@ -51,7 +52,6 @@ const ADLER_MODULUS: u32 = 65_521;
 const ADLER_BYTES_BEFORE_A_REDUCTION: usize = 5552;
 const MOST_BITS_A_CODED_UNIT_READS: u32 = 48;
 const BITS_KEPT_IN_THE_READER: u32 = 64;
-const MOST_SYMBOLS_DECODED_BETWEEN_CHARGES: usize = 4096;
 
 static FIXED_CODES: LazyLock<Option<Codes>> = LazyLock::new(|| {
     let mut literal_lengths = [8u8; FIXED_LITERAL_LENGTH_CODES];
@@ -156,7 +156,6 @@ enum Unit {
     StreamEnded,
     Corrupt,
     NeedsADictionary,
-    WorkSpent,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -310,7 +309,7 @@ pub struct DeflateDecoder {
     adler: (u32, u32),
     adler_from: usize,
     stopped: Option<DeflateStop>,
-    work: WorkMeter,
+    input: CodecInput,
 }
 
 impl DeflateDecoder {
@@ -326,15 +325,20 @@ impl DeflateDecoder {
             adler: (1, 0),
             adler_from: 0,
             stopped: None,
-            work,
+            input: CodecInput::new(Codec::Deflate, work),
         }
     }
 
     pub fn decode(&mut self, input: &[u8], output: &mut Vec<u8>, room: usize) -> DeflateDecoded {
         let mut used = 0usize;
+        let read_again = self.held.len();
         self.adler_from = output.len();
-        let stop = self.decode_into(input, &mut used, output, room);
+        let decoded = self.decode_into(input, &mut used, output, room);
         self.adler_caught_up(output);
+        let stop = match self.input.taken(as_count(used.saturating_add(read_again))) {
+            Ok(()) => decoded,
+            Err(_) => self.stop(DeflateStop::WorkSpent),
+        };
         DeflateDecoded { used, stop }
     }
 
@@ -368,9 +372,7 @@ impl DeflateDecoder {
                 }
                 continue;
             }
-            if let Some(stop) = self.coded_units_with_room(input, used, output, limit) {
-                return stop;
-            }
+            self.coded_units_with_room(input, used, output, limit);
             match self.next_unit(input, used, output) {
                 None => return DeflateStop::InputShort,
                 Some(unit) => {
@@ -417,9 +419,6 @@ impl DeflateDecoder {
                 None
             }
             Unit::Output(output) => {
-                if self.symbols_refused(1) {
-                    return Some(self.stop(DeflateStop::WorkSpent));
-                }
                 self.pending = Some(output);
                 None
             }
@@ -437,7 +436,6 @@ impl DeflateDecoder {
             Unit::StreamEnded => Some(self.stop(DeflateStop::StreamEnd)),
             Unit::Corrupt => Some(self.stop(DeflateStop::Corrupt)),
             Unit::NeedsADictionary => Some(self.stop(DeflateStop::NeedsADictionary)),
-            Unit::WorkSpent => Some(self.stop(DeflateStop::WorkSpent)),
         }
     }
 
@@ -455,20 +453,24 @@ impl DeflateDecoder {
         used: &mut usize,
         output: &mut Vec<u8>,
         limit: usize,
-    ) -> Option<DeflateStop> {
+    ) {
         let codes = match &self.state {
-            State::Fixed => FIXED_CODES.as_ref()?,
-            State::Dynamic(codes) => &**codes,
+            State::Fixed => FIXED_CODES.as_ref(),
+            State::Dynamic(codes) => Some(&**codes),
             State::ZlibHeader | State::BlockHeader | State::StoredData { .. } | State::Trailer => {
-                return None;
+                None
             }
         };
-        let mut reader = self.reader_from_a_whole_unit(input, *used)?;
+        let Some(codes) = codes else {
+            return;
+        };
+        let Some(mut reader) = self.reader_from_a_whole_unit(input, *used) else {
+            return;
+        };
         let room_at_the_start = limit.saturating_sub(output.len());
         let mut room = room_at_the_start;
         let produced_before = self.history.produced;
-        let mut symbols = 0usize;
-        while symbols < MOST_SYMBOLS_DECODED_BETWEEN_CHARGES {
+        loop {
             if self.history.window.len() > WINDOW_BYTES_BEFORE_A_SLIDE {
                 self.history.make_room(output);
             }
@@ -488,7 +490,6 @@ impl DeflateDecoder {
                 self.history.window.push(byte);
                 reader.take(symbol.bits);
                 room = room.wrapping_sub(1);
-                symbols = symbols.wrapping_add(1);
                 continue;
             }
             if symbol.symbol == END_OF_BLOCK {
@@ -508,14 +509,11 @@ impl DeflateDecoder {
             self.history.copy(copy.distance, copy.left);
             reader.take(copy.bits);
             room = room.wrapping_sub(usize::from(copy.left));
-            symbols = symbols.wrapping_add(1);
         }
         self.history.produced =
             produced_before.saturating_add(as_count(room_at_the_start.wrapping_sub(room)));
         self.history.hand_out(output);
         self.units_taken_from(&reader, input, used);
-        self.symbols_refused(symbols)
-            .then(|| self.stop(DeflateStop::WorkSpent))
     }
 
     fn reader_from_a_whole_unit<'i>(&self, input: &'i [u8], used: usize) -> Option<BitReader<'i>> {
@@ -556,41 +554,16 @@ impl DeflateDecoder {
         *used = used.saturating_add(from_input.min(unread.len()));
     }
 
-    fn symbols_refused(&self, symbols: usize) -> bool {
-        symbols > 0
-            && self
-                .work
-                .charge_setup_within_the_budget(SetupWork::DeflateSymbols { symbols })
-                .is_err()
-    }
-
     fn block_refused(&self, state: &State) -> bool {
         let tables_refused = match state {
-            State::Dynamic(codes) => self
-                .work
-                .charge_setup_within_the_budget(SetupWork::DeflateLookupTables {
-                    lengths: codes.lengths_built,
-                })
-                .is_err(),
+            State::Dynamic(codes) => self.input.lookup_tables_built(codes.lengths_built).is_err(),
             State::ZlibHeader
             | State::BlockHeader
             | State::StoredData { .. }
             | State::Fixed
             | State::Trailer => false,
         };
-        tables_refused
-            || self
-                .work
-                .charge_setup_within_the_budget(SetupWork::DeflateBlock)
-                .is_err()
-    }
-
-    fn header_read_refused(&self, read_up_to: usize) -> bool {
-        self.work
-            .charge_setup_within_the_budget(SetupWork::DeflateHeaderRead {
-                bits: read_up_to.saturating_sub(self.bit_at),
-            })
-            .is_err()
+        tables_refused || self.input.block_started().is_err()
     }
 
     fn stop(&mut self, stop: DeflateStop) -> DeflateStop {
@@ -627,9 +600,6 @@ impl DeflateDecoder {
         };
         let touched = bits.touched();
         let bit_at = bits.at;
-        if matches!(self.state, State::BlockHeader) && self.header_read_refused(bit_at) {
-            return Some(Unit::WorkSpent);
-        }
         let Some(unit) = unit else {
             self.hold_all(unread, used);
             return None;
@@ -974,9 +944,10 @@ mod tests {
 
         assert_eq!(whole_stop, DeflateStop::StreamEnd);
         assert_eq!(piecewise_stop, DeflateStop::StreamEnd);
+        let stream_bytes = u64::try_from(stream.len()).unwrap();
         assert!(
-            byte_at_a_time > whole * 2,
-            "{byte_at_a_time} units fed a byte at a time against {whole} fed whole"
+            byte_at_a_time >= whole + stream_bytes,
+            "{byte_at_a_time} units fed a byte at a time against {whole} fed whole, for a stream of {stream_bytes} bytes"
         );
     }
 

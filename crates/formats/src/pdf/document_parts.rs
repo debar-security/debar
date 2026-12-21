@@ -240,7 +240,7 @@ mod tests {
     use std::io::Write as _;
 
     use debar_image::ObjectKind;
-    use debar_matching::{SetupWork, WorkMeter};
+    use debar_matching::{ByteWork, Codec, SetupWork, WorkMeter};
     use debar_platform::input::ObjectBytes;
     use flate2::Compression;
     use flate2::write::ZlibEncoder;
@@ -389,10 +389,14 @@ mod tests {
         );
     }
 
-    fn page_of_content(content: &[u8]) -> Vec<u8> {
+    fn zlib_of(content: &[u8]) -> Vec<u8> {
         let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
         encoder.write_all(content).unwrap();
-        let data = encoder.finish().unwrap();
+        encoder.finish().unwrap()
+    }
+
+    fn page_of_content(content: &[u8]) -> Vec<u8> {
+        let data = zlib_of(content);
         let mut document = format!(
             "%PDF-1.4\n1 0 obj\n<< /Type /Page /Contents 2 0 R >>\nendobj\n2 0 obj\n<< /Filter /FlateDecode /Length {} >>\nstream\n",
             data.len()
@@ -440,18 +444,23 @@ mod tests {
             }
         }
 
-        let one_block = WorkMeter::unlimited();
-        one_block.charge_setup(SetupWork::InflatedBlock);
+        let one_inflation = WorkMeter::unlimited();
+        one_inflation.charge_setup(SetupWork::CompressedMember);
+        one_inflation.charge_setup(SetupWork::InflatedBlock);
+        one_inflation.charge_bytes(
+            ByteWork::TakenBy(Codec::ThirdPartyDeflate),
+            u64::try_from(zlib_of(&content).len()).unwrap(),
+        );
         let content_produced =
             u64::try_from(CONTENT_BYTES).unwrap() / BYTES_DECODED_FOR_A_WORK_UNIT;
-        let one_decoding = content_produced + one_block.spent();
+        let one_decoding = content_produced + one_inflation.spent();
         assert_eq!(
             kept, 2,
             "the content and its page text are both kept and handed on"
         );
         assert!(
             work.spent() < 2 * (one_decoding + content_produced),
-            "{} work units charged, for {one_decoding} a decoding of the content and its one block, and at most {content_produced} each to keep the content and its text",
+            "{} work units charged, for {one_decoding} a decoding of the content, its one block and its input, and at most {content_produced} each to keep the content and its text",
             work.spent()
         );
     }

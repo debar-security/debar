@@ -126,7 +126,7 @@ mod tests {
         let sites = fixed_cost_event_sites()?;
         let site = |file: &str, kind: &str| (file.to_owned(), kind.to_owned());
         assert!(
-            sites.contains(&site("crates/formats/src/inflater.rs", "InflatedBlock")),
+            sites.contains(&site("crates/formats/src/codec_input.rs", "InflatedBlock")),
             "{sites:?}"
         );
         assert!(

@@ -1,4 +1,3 @@
-use debar_matching::{SetupWork, WorkMeter};
 use debar_platform::input::InputError;
 use flate2::Crc;
 
@@ -22,7 +21,6 @@ pub struct Decompressed<'o> {
     phase: Phase,
     damaged_at: Option<u64>,
     padding_from: Option<u64>,
-    work: WorkMeter,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,7 +41,6 @@ impl<'o> ByteStream<'o> for Decompressed<'o> {
             phase: Phase::Header,
             damaged_at: None,
             padding_from: None,
-            work: source.work(),
         }
     }
 
@@ -99,8 +96,6 @@ impl Decompressed<'_> {
         }
         match read_member_header(&mut self.input)? {
             MemberHeader::Read => {
-                self.work
-                    .charge_setup_within_the_budget(SetupWork::CompressedMember)?;
                 self.members_started = self.members_started.saturating_add(1);
                 self.inflater.reset(InflatedFormat::Raw);
                 self.check.reset();

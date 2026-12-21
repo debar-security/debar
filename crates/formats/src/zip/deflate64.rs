@@ -1,8 +1,9 @@
 use std::rc::Rc;
 
-use debar_matching::{SetupWork, WorkMeter};
+use debar_matching::{Codec, WorkMeter};
 use debar_platform::input::InputError;
 
+use crate::codec_input::CodecInput;
 use crate::compressed_bits::LowBitsFirst;
 use crate::decoding::{Decoding, Filled};
 use crate::object::Object;
@@ -49,7 +50,8 @@ pub struct Deflate64<'o> {
     last_block: bool,
     state: State,
     fixed: Option<Rc<Codes>>,
-    work: WorkMeter,
+    input: CodecInput,
+    taken_charged: u64,
 }
 
 enum State {
@@ -79,7 +81,8 @@ enum Step {
 impl<'o> Deflate64<'o> {
     pub fn new(compressed: Object<'o>) -> Self {
         Self {
-            work: compressed.work(),
+            input: CodecInput::new(Codec::Deflate, compressed.work()),
+            taken_charged: 0,
             fixed: None,
             bits: LowBitsFirst::new(compressed),
             window: Vec::with_capacity(WINDOW_BYTES),
@@ -109,6 +112,7 @@ impl<'o> Deflate64<'o> {
                 }
             }
         }
+        self.hand_in_what_was_taken()?;
         let decoding = match &self.state {
             State::Ended(decoding) => *decoding,
             _ => Decoding::Going,
@@ -166,6 +170,13 @@ impl<'o> Deflate64<'o> {
         })
     }
 
+    fn hand_in_what_was_taken(&mut self) -> Result<(), InputError> {
+        let taken = self.bits.bytes_taken();
+        self.input.taken(taken.saturating_sub(self.taken_charged))?;
+        self.taken_charged = taken;
+        Ok(())
+    }
+
     fn after_block(&self) -> State {
         if self.last_block {
             State::Ended(Decoding::Ended)
@@ -179,8 +190,8 @@ impl<'o> Deflate64<'o> {
             return Ok(State::Ended(Decoding::Ended));
         };
         self.last_block = header & 1 == 1;
-        self.work
-            .charge_setup_within_the_budget(SetupWork::DeflateBlock)?;
+        self.hand_in_what_was_taken()?;
+        self.input.block_started()?;
         Ok(match header >> 1 {
             STORED_BLOCK => self.stored_header()?,
             FIXED_BLOCK => State::Coded(self.fixed_codes()?),
@@ -197,7 +208,7 @@ impl<'o> Deflate64<'o> {
         if let Some(fixed) = &self.fixed {
             return Ok(Rc::clone(fixed));
         }
-        let fixed = Rc::new(fixed_codes(&self.work)?);
+        let fixed = Rc::new(fixed_codes(self.input.work())?);
         self.fixed = Some(Rc::clone(&fixed));
         Ok(fixed)
     }
@@ -237,7 +248,7 @@ impl<'o> Deflate64<'o> {
                 *slot = u8::try_from(length).unwrap_or(0);
             }
         }
-        let code_length_code = PrefixCode::canonical(&lengths_of_code_lengths, &self.work)?;
+        let code_length_code = PrefixCode::canonical(&lengths_of_code_lengths, self.input.work())?;
         if code_length_code.shape() != Shape::Complete {
             return Ok(Read::Invalid);
         }
@@ -278,11 +289,11 @@ impl<'o> Deflate64<'o> {
         {
             return Ok(Read::Invalid);
         }
-        let literal_length = PrefixCode::canonical(literal_length_lengths, &self.work)?;
+        let literal_length = PrefixCode::canonical(literal_length_lengths, self.input.work())?;
         if !acceptable(&literal_length) {
             return Ok(Read::Invalid);
         }
-        let distance = PrefixCode::canonical(distance_lengths, &self.work)?;
+        let distance = PrefixCode::canonical(distance_lengths, self.input.work())?;
         if !acceptable(&distance) {
             return Ok(Read::Invalid);
         }

@@ -1,11 +1,12 @@
 use std::rc::Rc;
 
-use debar_matching::{SetupWork, WorkMeter};
+use debar_matching::{Codec, WorkMeter};
 use debar_platform::input::InputError;
 
 use crate::cabinet::data_blocks::DataBlocks;
 use crate::cabinet::decoder_input::{DecoderInput, InputHalt};
 use crate::cabinet::folder_bytes::{FRAME_BYTES, FolderFrames, Frame};
+use crate::codec_input::CodecInput;
 use crate::decoder_history::DecoderHistory;
 use crate::object::Object;
 use crate::prefix_codes::{Decoded, PrefixCode, Shape};
@@ -74,7 +75,8 @@ pub struct MszipFrames<'o> {
     window_position: usize,
     flushed: usize,
     fixed: Option<Rc<Codes>>,
-    work: WorkMeter,
+    codec: CodecInput,
+    taken_handed_in: u64,
 }
 
 impl FolderFrames for MszipFrames<'_> {
@@ -128,10 +130,13 @@ impl FolderFrames for MszipFrames<'_> {
 
 impl<'o> MszipFrames<'o> {
     pub fn new(cabinet: Object<'o>, blocks: DataBlocks, window: DecoderHistory) -> Self {
+        let codec = CodecInput::new(Codec::Deflate, cabinet.work());
+        let input = DecoderInput::new(cabinet, blocks);
         Self {
-            work: cabinet.work(),
+            codec,
+            taken_handed_in: input.read_up_to(),
             fixed: None,
-            input: DecoderInput::new(cabinet, blocks),
+            input,
             failed: false,
             repaired: false,
             bit_buffer: 0,
@@ -173,8 +178,8 @@ impl<'o> MszipFrames<'o> {
         loop {
             let last_block = self.bits(1)? == 1;
             let kind = self.bits(2)?;
-            self.work
-                .charge_setup_within_the_budget(SetupWork::DeflateBlock)?;
+            self.hand_in_what_was_taken()?;
+            self.codec.block_started()?;
             match kind {
                 STORED_BLOCK => self.stored_block()?,
                 FIXED_BLOCK => {
@@ -197,11 +202,19 @@ impl<'o> MszipFrames<'o> {
         Ok(())
     }
 
+    fn hand_in_what_was_taken(&mut self) -> Result<(), InputError> {
+        let taken = self.input.read_up_to();
+        self.codec
+            .taken(taken.saturating_sub(self.taken_handed_in))?;
+        self.taken_handed_in = taken;
+        Ok(())
+    }
+
     fn fixed_codes(&mut self) -> Step<Rc<Codes>> {
         if let Some(fixed) = &self.fixed {
             return Ok(Rc::clone(fixed));
         }
-        let fixed = Rc::new(fixed_codes(&self.work)?);
+        let fixed = Rc::new(fixed_codes(self.codec.work())?);
         self.fixed = Some(Rc::clone(&fixed));
         Ok(fixed)
     }
@@ -280,7 +293,7 @@ impl<'o> MszipFrames<'o> {
                 *slot = u8::try_from(length).unwrap_or(0);
             }
         }
-        let code_length_code = complete(&code_length_lengths, &self.work)?;
+        let code_length_code = complete(&code_length_lengths, self.codec.work())?;
         let total = literal_count.saturating_add(distance_count);
         let mut lengths = Vec::with_capacity(total);
         let mut last_length = 0u8;
@@ -314,8 +327,8 @@ impl<'o> MszipFrames<'o> {
             *slot = *length;
         }
         Ok(Codes {
-            literal: complete(&literal, &self.work)?,
-            distance: complete(&distance, &self.work)?,
+            literal: complete(&literal, self.codec.work())?,
+            distance: complete(&distance, self.codec.work())?,
         })
     }
 

@@ -18,15 +18,15 @@ const PARTS_FOR_A_BYTE_DECODED: u64 = PARTS_OF_A_UNIT / BYTES_DECODED_FOR_A_UNIT
 const PARTS_FOR_A_BYTE_DIGESTED: u64 = PARTS_OF_A_UNIT / BYTES_DIGESTED_FOR_A_UNIT;
 const PARTS_FOR_A_BYTE_CONVERTED_AGAIN: u64 = PARTS_OF_A_UNIT / BYTES_CONVERTED_AGAIN_FOR_A_UNIT;
 const PARTS_FOR_A_BYTE_SEARCHED: u64 = PARTS_OF_A_UNIT / BYTES_SEARCHED_FOR_A_UNIT;
+const PARTS_FOR_A_DEFLATE_BYTE_TAKEN: u64 = PARTS_OF_A_UNIT;
+const PARTS_FOR_A_BYTE_TAKEN_BY_THE_THIRD_PARTY_INFLATER: u64 = PARTS_OF_A_UNIT / 16;
 const LEAST_PARTS_FOR_A_READ: u64 = PARTS_OF_A_UNIT * 17 / 4;
 const INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS: u64 = 35;
-const INSTRUCTIONS_FOR_AN_INFLATED_BLOCK: u64 = 20_000;
+const INSTRUCTIONS_FOR_AN_INFLATED_BLOCK: u64 = 28_000;
 const INSTRUCTIONS_FOR_A_DEFLATE_BLOCK: u64 = 610;
 const INSTRUCTIONS_FOR_AN_LZX_BLOCK: u64 = INSTRUCTIONS_FOR_A_DEFLATE_BLOCK;
 const INSTRUCTIONS_FOR_A_RAR_BLOCK: u64 = INSTRUCTIONS_FOR_A_DEFLATE_BLOCK;
 const INSTRUCTIONS_FOR_A_DEFLATE_LOOKUP_LENGTH: u64 = 140;
-const INSTRUCTIONS_FOR_A_DEFLATE_SYMBOL: u64 = 160;
-const INSTRUCTIONS_FOR_A_DEFLATE_HEADER_BIT_READ: u64 = 44;
 const INSTRUCTIONS_FOR_A_CANONICAL_CODE_LENGTH: u64 = 110;
 const INSTRUCTIONS_FOR_A_CODE_LOOKUP_LENGTH: u64 = 12;
 const INSTRUCTIONS_FOR_A_CODE_LOOKUP_ENTRY: u64 = 18;
@@ -111,6 +111,12 @@ const fn parts_for_a_miss_of(bytes: u64) -> u64 {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Codec {
+    Deflate,
+    ThirdPartyDeflate,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ByteWork {
     Read,
     MatchedBeyondItsRead,
@@ -118,6 +124,7 @@ pub enum ByteWork {
     Digested,
     ConvertedAgain,
     Searched,
+    TakenBy(Codec),
 }
 
 impl ByteWork {
@@ -137,7 +144,8 @@ impl ByteWork {
             | Self::Decoded
             | Self::Digested
             | Self::ConvertedAgain
-            | Self::Searched => parts,
+            | Self::Searched
+            | Self::TakenBy(_) => parts,
         }
     }
 
@@ -149,6 +157,10 @@ impl ByteWork {
             Self::Digested => PARTS_FOR_A_BYTE_DIGESTED,
             Self::ConvertedAgain => PARTS_FOR_A_BYTE_CONVERTED_AGAIN,
             Self::Searched => PARTS_FOR_A_BYTE_SEARCHED,
+            Self::TakenBy(Codec::Deflate) => PARTS_FOR_A_DEFLATE_BYTE_TAKEN,
+            Self::TakenBy(Codec::ThirdPartyDeflate) => {
+                PARTS_FOR_A_BYTE_TAKEN_BY_THE_THIRD_PARTY_INFLATER
+            }
         }
     }
 }
@@ -161,12 +173,6 @@ pub enum SetupWork {
     RarBlock,
     DeflateLookupTables {
         lengths: usize,
-    },
-    DeflateSymbols {
-        symbols: usize,
-    },
-    DeflateHeaderRead {
-        bits: usize,
     },
     CanonicalCodeTable {
         lengths: usize,
@@ -291,12 +297,6 @@ impl SetupWork {
             Self::RarBlock => parts_for_instructions(INSTRUCTIONS_FOR_A_RAR_BLOCK),
             Self::DeflateLookupTables { lengths } => parts_for_instructions(
                 as_count(lengths).saturating_mul(INSTRUCTIONS_FOR_A_DEFLATE_LOOKUP_LENGTH),
-            ),
-            Self::DeflateSymbols { symbols } => parts_for_instructions(
-                as_count(symbols).saturating_mul(INSTRUCTIONS_FOR_A_DEFLATE_SYMBOL),
-            ),
-            Self::DeflateHeaderRead { bits } => parts_for_instructions(
-                as_count(bits).saturating_mul(INSTRUCTIONS_FOR_A_DEFLATE_HEADER_BIT_READ),
             ),
             Self::CanonicalCodeTable { lengths } => parts_for_instructions(
                 as_count(lengths).saturating_mul(INSTRUCTIONS_FOR_A_CANONICAL_CODE_LENGTH),
