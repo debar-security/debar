@@ -1341,6 +1341,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             Ok(Some(ModuleOutput::EveryEmbeddedCertificateRead { trust_judgement })) => {
                 self.every_embedded_certificate_read(run, trust_judgement)?
             }
+            Ok(Some(ModuleOutput::EmbeddedCertificatesUnreadable { at })) => {
+                self.record_fact(Fact::BrokenStructure { at });
+                Flow::Continue
+            }
         };
         Ok(match flow {
             Flow::Abort => Stepped::Ended(Flow::Abort),
@@ -1363,7 +1367,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 .is_err(),
             ModuleOutput::SwitchedOff(_)
             | ModuleOutput::ExecutableSections(_)
-            | ModuleOutput::EveryEmbeddedCertificateRead { .. } => false,
+            | ModuleOutput::EveryEmbeddedCertificateRead { .. }
+            | ModuleOutput::EmbeddedCertificatesUnreadable { .. } => false,
         }
     }
 
@@ -1439,6 +1444,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     ModuleOutput::EveryEmbeddedCertificateRead {
                         trust_judgement: None,
                     }
+                    | ModuleOutput::EmbeddedCertificatesUnreadable { .. }
                     | ModuleOutput::Part(_)
                     | ModuleOutput::Entry(_)
                     | ModuleOutput::Fact(_)
@@ -2732,19 +2738,17 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             return;
         }
         self.layers.mark_each_from_the_current_up_not_to_be_cached();
-        if let Some(record) = self
+        if self
             .not_scanned
-            .iter_mut()
-            .find(|record| record.what == what && record.cause == cause)
+            .iter()
+            .any(|record| record.what == what && record.cause == cause)
         {
-            record.at_least = record.at_least.saturating_add(1);
             return;
         }
         self.not_scanned.push(ContentNotScanned {
             first: self.layers.nearest_object_and_its_parent().0,
             what,
             cause,
-            at_least: 1,
         });
     }
 

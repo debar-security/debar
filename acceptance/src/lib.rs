@@ -215,6 +215,10 @@ pub fn temporary_directory(name: &str) -> Outcome<ScratchDirectory> {
     unique_directory_in(&std::env::temp_dir(), name)
 }
 
+pub fn scratch_directory_on_a_linux_filesystem(name: &str) -> Outcome<ScratchDirectory> {
+    unique_directory_in(&std::env::temp_dir().join("debar-acceptance"), name)
+}
+
 fn unique_directory_in(parent: &Path, name: &str) -> Outcome<ScratchDirectory> {
     static CREATED: AtomicU64 = AtomicU64::new(0);
     let path = parent.join(format!(
@@ -250,11 +254,25 @@ pub fn compile(databases: &Path, into: &Path, name: &str) -> Outcome<CompiledIma
     })
 }
 
+pub fn exclusively_across_processes<T>(
+    name: &str,
+    work: impl FnOnce() -> Outcome<T>,
+) -> Outcome<T> {
+    let directory = target_directory().join("acceptance-locks");
+    fs::create_dir_all(&directory)?;
+    let lock = File::options()
+        .create(true)
+        .append(true)
+        .open(directory.join(format!("{name}.lock")))?;
+    lock.lock()?;
+    work()
+}
+
 pub fn official_image() -> Outcome<CompiledImage> {
-    static COMPILING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _one_at_a_time = COMPILING
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    exclusively_across_processes("official-image", compile_official_image)
+}
+
+fn compile_official_image() -> Outcome<CompiledImage> {
     let compiler = fs::read(&release_binaries()?.compiler)?;
     let directory = target_directory().join("acceptance").join(format!(
         "official-{}",
@@ -325,13 +343,27 @@ pub struct MemoryOnceReady {
 }
 
 pub fn memory_once_ready(image: &Path, into: &Path) -> Outcome<MemoryOnceReady> {
-    let input = into.join("input.fifo");
-    run(Command::new("mkfifo").arg(&input))?;
+    let copy = uncached_copy_no_other_process_holds(image, into)?;
+    let memory = memory_once_ready_mapping(&copy, into);
+    fs::remove_file(&copy)?;
+    memory
+}
+
+fn uncached_copy_no_other_process_holds(image: &Path, into: &Path) -> Outcome<PathBuf> {
+    let copy = into.join("measured.image");
+    fs::copy(image, &copy)?;
+    File::open(&copy)?.sync_all()?;
     run(Command::new("dd")
-        .arg(format!("if={}", image.display()))
+        .arg(format!("if={}", copy.display()))
         .arg("iflag=nocache")
         .arg("count=0")
         .arg("status=none"))?;
+    Ok(copy)
+}
+
+fn memory_once_ready_mapping(image: &Path, into: &Path) -> Outcome<MemoryOnceReady> {
+    let input = into.join("input.fifo");
+    run(Command::new("mkfifo").arg(&input))?;
     let mut child = Command::new(&release_binaries()?.debar)
         .arg("comparison-report")
         .arg("--image")

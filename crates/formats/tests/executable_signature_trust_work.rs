@@ -306,6 +306,8 @@ fn with_a_certificate_repeated(executable: &[u8], copies: usize) -> Vec<u8> {
 }
 
 const RULE_COUNTS_ABOVE_THE_LEAST_READ: [u16; 3] = [1, 50, 500];
+const COPIES_BESIDE_THE_ORIGINAL: usize = 20;
+const RULE_COUNTS_BOTH_PAST_THE_LEAST_READ: (u16, u16) = (100, 500);
 
 #[test]
 fn the_work_charged_for_trust_grows_with_the_trusting_rules() {
@@ -332,6 +334,27 @@ fn the_work_charged_for_trust_grows_with_a_repeated_certificate() {
     assert!(
         repeated - once >= comparisons,
         "each repeated copy is compared with every held certificate and every rule: once {once}, repeated {repeated}, at least {comparisons} more"
+    );
+}
+
+#[test]
+fn each_certificate_read_is_charged_for_its_comparison_with_every_trusting_rule() {
+    let executable = signed_executable();
+    let repeated = with_a_certificate_repeated(&executable, COPIES_BESIDE_THE_ORIGINAL);
+    let rules_judged_beside = |rules: u16| {
+        work_judging(repeated.clone(), rules) - work_judging(executable.clone(), rules)
+    };
+    let (fewer_rules, more_rules) = RULE_COUNTS_BOTH_PAST_THE_LEAST_READ;
+    let extra_work_for_the_copies =
+        rules_judged_beside(more_rules).saturating_sub(rules_judged_beside(fewer_rules));
+    let extra_rules = u64::from(more_rules - fewer_rules);
+    let least_compared_for_the_copies = u64::try_from(COPIES_BESIDE_THE_ORIGINAL).unwrap()
+        * extra_rules
+        * u64::try_from(HELD_CERTIFICATE_BYTES).unwrap()
+        / BYTES_READ_FOR_A_UNIT;
+    assert!(
+        extra_work_for_the_copies >= least_compared_for_the_copies,
+        "each repeated copy is compared with every rule, however many: {extra_work_for_the_copies} more work for {extra_rules} more rules, at least {least_compared_for_the_copies} expected"
     );
 }
 
