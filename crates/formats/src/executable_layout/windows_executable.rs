@@ -50,6 +50,7 @@ const PE32_PLUS: OptionalHeaderShape = OptionalHeaderShape {
 
 struct Headers {
     is_wide: bool,
+    new_header_at: u32,
     optional_header_bytes: u64,
     image_base: u32,
     entry_point_address: u32,
@@ -229,18 +230,35 @@ impl PackingLayout {
     }
 
     pub fn empty_section_before_a_full_one(&self) -> Option<(PackingSection, PackingSection)> {
-        self.sections.windows(2).find_map(|pair| match pair {
-            [empty, full]
-                if empty.length == 0
-                    && empty.virtual_size != 0
-                    && full.length != 0
-                    && full.virtual_size != 0 =>
-            {
-                Some((*empty, *full))
-            }
-            _ => None,
-        })
+        empty_section_before_a_full_one(&self.sections)
     }
+}
+
+pub struct WidePackingLayout {
+    pub new_header_at: u32,
+    pub sections: Vec<PackingSection>,
+}
+
+impl WidePackingLayout {
+    pub fn empty_section_before_a_full_one(&self) -> Option<(PackingSection, PackingSection)> {
+        empty_section_before_a_full_one(&self.sections)
+    }
+}
+
+fn empty_section_before_a_full_one(
+    sections: &[PackingSection],
+) -> Option<(PackingSection, PackingSection)> {
+    sections.windows(2).find_map(|pair| match pair {
+        [empty, full]
+            if empty.length == 0
+                && empty.virtual_size != 0
+                && full.length != 0
+                && full.virtual_size != 0 =>
+        {
+            Some((*empty, *full))
+        }
+        _ => None,
+    })
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -262,6 +280,7 @@ pub fn narrow_packing_layout(
     if parsed.headers.is_wide {
         return Ok(None);
     }
+    let sections = packing_sections(&parsed);
     Ok(Some(PackingLayout {
         optional_header_bytes: parsed.headers.optional_header_bytes,
         aligned_header_bytes: aligned_up(
@@ -271,21 +290,40 @@ pub fn narrow_packing_layout(
         image_base: parsed.headers.image_base,
         entry_point_address: parsed.headers.entry_point_address,
         entry_point: parsed.entry_point,
-        sections: parsed
-            .sections
-            .iter()
-            .map(|section| PackingSection {
-                virtual_address: section.virtual_address,
-                virtual_size: section.virtual_size,
-                start: section.start,
-                length: section.length,
-                declared_start: section.declared.raw_pointer,
-                declared_length: section.declared.raw_bytes,
-            })
-            .collect(),
+        sections,
         resource_directory: parsed.headers.resource_directory,
         addresses: parsed.addresses,
     }))
+}
+
+pub fn wide_packing_layout(
+    object: &dyn ObjectBytes,
+) -> Result<Option<WidePackingLayout>, InputError> {
+    let Some(parsed) = parsed(object, SectionsBeyondTheEnd::Removed)? else {
+        return Ok(None);
+    };
+    if !parsed.headers.is_wide {
+        return Ok(None);
+    }
+    Ok(Some(WidePackingLayout {
+        new_header_at: parsed.headers.new_header_at,
+        sections: packing_sections(&parsed),
+    }))
+}
+
+fn packing_sections(parsed: &Parsed) -> Vec<PackingSection> {
+    parsed
+        .sections
+        .iter()
+        .map(|section| PackingSection {
+            virtual_address: section.virtual_address,
+            virtual_size: section.virtual_size,
+            start: section.start,
+            length: section.length,
+            declared_start: section.declared.raw_pointer,
+            declared_length: section.declared.raw_bytes,
+        })
+        .collect()
 }
 
 struct Parsed {
@@ -351,6 +389,7 @@ fn headers(object: &dyn ObjectBytes) -> Result<Option<Headers>, InputError> {
     let Some(new_header_at) = HeaderFields::of(&pointer, ByteOrder::Little).u32_at(0) else {
         return Ok(None);
     };
+    let new_header_offset = new_header_at;
     let new_header_at = u64::from(new_header_at);
     if new_header_at == 0 {
         return Ok(None);
@@ -426,6 +465,7 @@ fn headers(object: &dyn ObjectBytes) -> Result<Option<Headers>, InputError> {
     };
     Ok(Some(Headers {
         is_wide: optional_magic == PE32_PLUS_MAGIC,
+        new_header_at: new_header_offset,
         optional_header_bytes,
         image_base: optional.image_base,
         entry_point_address: optional.entry_point_address,

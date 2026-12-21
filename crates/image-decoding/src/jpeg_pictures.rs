@@ -20,6 +20,10 @@ const ROW_BUFFER_BYTES_PER_PADDED_COLUMN: u64 = 256;
 const HELD_COPIES_OF_THE_OBJECT: u64 = 3;
 const DECODER_FIXED_BYTES: u64 = 256 * 1024;
 const SCAN_MARK: [u8; 2] = [0xff, 0xda];
+const SCAN_MARKER: u8 = 0xda;
+const PROGRESSIVE_FRAME_MARK: [u8; 2] = [0xff, 0xc2];
+const SCAN_HEADER_FIXED_LENGTH: usize = 6;
+const MOST_COMPONENTS_IN_A_SCAN: u8 = 4;
 const RESTART_INTERVAL_MARK: [u8; 4] = [0xff, 0xdd, 0x00, 0x04];
 const MARK_BYTE: u8 = 0xff;
 const RESTART_MARKS: std::ops::RangeInclusive<u8> = 0xd0..=0xd7;
@@ -115,6 +119,13 @@ pub(crate) fn largest_frame_declared(object: &[u8], largest_side: u32) -> Option
 struct Frame {
     size: PictureSize,
     components: u64,
+    coefficients: CoefficientsHeld,
+}
+
+#[derive(Clone, Copy)]
+enum CoefficientsHeld {
+    ForEveryBlock,
+    ForOneUnitRow,
 }
 
 impl Frame {
@@ -147,6 +158,7 @@ impl Frame {
         decodable.then_some(Self {
             size,
             components: u64::from(components),
+            coefficients: CoefficientsHeld::ForEveryBlock,
         })
     }
 }
@@ -175,6 +187,11 @@ impl Header {
             return Err(NoFingerprint::Damaged);
         };
         let (output, layout) = output_for(input);
+        let coefficients = if every_component_is_in_the_first_scan(object, components) {
+            CoefficientsHeld::ForOneUnitRow
+        } else {
+            CoefficientsHeld::ForEveryBlock
+        };
         Ok(Self {
             frame: Frame {
                 size: PictureSize {
@@ -182,6 +199,7 @@ impl Header {
                     height: u32::try_from(height).unwrap_or(u32::MAX),
                 },
                 components: u64::from(components).min(MOST_COMPONENTS),
+                coefficients,
             },
             output,
             layout,
@@ -216,10 +234,13 @@ impl Frame {
     }
 
     fn decoder_bytes(&self) -> u64 {
-        let coefficients = self
-            .padded_columns()
-            .saturating_mul(self.padded_rows())
-            .saturating_mul(COEFFICIENT_BYTES);
+        let coefficients = match self.coefficients {
+            CoefficientsHeld::ForEveryBlock => self
+                .padded_columns()
+                .saturating_mul(self.padded_rows())
+                .saturating_mul(COEFFICIENT_BYTES),
+            CoefficientsHeld::ForOneUnitRow => 0,
+        };
         let rows = self
             .padded_columns()
             .saturating_mul(ROW_BUFFER_BYTES_PER_PADDED_COLUMN);
@@ -275,6 +296,70 @@ impl Frame {
                 .saturating_add(unit_rows)
                 .saturating_add(decoded_from_bytes),
         )
+    }
+}
+
+fn every_component_is_in_the_first_scan(object: &[u8], frame_components: u8) -> bool {
+    let Some(headers) = end_of_the_first_scan_header(object).and_then(|end| object.get(..end))
+    else {
+        return false;
+    };
+    let shortened = headers
+        .get(..headers.len().saturating_sub(1))
+        .unwrap_or_default();
+    let the_decoder_reads_exactly_these_headers =
+        the_decoder_reads_headers_from(headers) && !the_decoder_reads_headers_from(shortened);
+    let a_progressive_frame_is_marked = headers
+        .windows(PROGRESSIVE_FRAME_MARK.len())
+        .any(|pair| pair == PROGRESSIVE_FRAME_MARK);
+    the_decoder_reads_exactly_these_headers
+        && !a_progressive_frame_is_marked
+        && components_of_the_scan_header_ending(headers) == Some(frame_components)
+}
+
+fn the_decoder_reads_headers_from(bytes: &[u8]) -> bool {
+    caught(|| {
+        JpegDecoder::new_with_options(ZCursor::new(bytes), decoder_options())
+            .decode_headers()
+            .is_ok()
+    })
+    .unwrap_or(false)
+}
+
+fn end_of_the_first_scan_header(object: &[u8]) -> Option<usize> {
+    let mut position = 2_usize;
+    loop {
+        let [MARK_BYTE, marker, high, low] =
+            *object.get(position..position.saturating_add(SEGMENT_HEAD_LENGTH))?
+        else {
+            return None;
+        };
+        let segment_end = position
+            .saturating_add(2)
+            .saturating_add(usize::from(u16::from_be_bytes([high, low])));
+        match FrameMarker::of(marker) {
+            FrameMarker::EndOfHeaders if marker == SCAN_MARKER => return Some(segment_end),
+            FrameMarker::EndOfHeaders | FrameMarker::WithoutLength => return None,
+            FrameMarker::Read | FrameMarker::NotRead | FrameMarker::Segment => {}
+        }
+        position = segment_end;
+    }
+}
+
+fn components_of_the_scan_header_ending(headers: &[u8]) -> Option<u8> {
+    let mut consistent = (1..=MOST_COMPONENTS_IN_A_SCAN).filter(|components| {
+        let length =
+            SCAN_HEADER_FIXED_LENGTH.saturating_add(usize::from(*components).saturating_mul(2));
+        let declared = u16::try_from(length).unwrap_or(u16::MAX).to_be_bytes();
+        headers
+            .len()
+            .checked_sub(length)
+            .and_then(|start| headers.get(start..start.saturating_add(3)))
+            == Some(&[declared[0], declared[1], *components][..])
+    });
+    match (consistent.next(), consistent.next()) {
+        (Some(components), None) => Some(components),
+        _ => None,
     }
 }
 

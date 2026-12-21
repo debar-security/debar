@@ -55,6 +55,7 @@ pub struct CommandSettings {
     pub shared_image_folder: SharedFolder,
     pub confinement_required: bool,
     pub memory_budget: Option<u64>,
+    pub spill_check_at_start: bool,
 }
 
 impl CommandSettings {
@@ -122,6 +123,7 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
         (SettingId::ConfinementRequired, Value::Switch(required)) => {
             command.confinement_required = required;
         }
+        (SettingId::SpillCheckAtStart, Value::Switch(on)) => command.spill_check_at_start = on,
         (SettingId::SharedImageFolder, Value::Switch(declared)) => {
             command.shared_image_folder = shared_folder_as_declared(declared);
         }
@@ -137,6 +139,7 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | SettingId::SpillDirectory
             | SettingId::SpillSpace
             | SettingId::SpillMode
+            | SettingId::SpillCheckAtStart
             | SettingId::ImageCopyDirectory
             | SettingId::ImageLargestCopied
             | SettingId::ImageMapOverlayInPlace
@@ -329,6 +332,7 @@ fn apply_to_mirrors(id: SettingId, value: Value, mirrors: &mut MirrorSettings) {
             | SettingId::WalkFollowDirectoryLinks
             | SettingId::WalkExclude
             | SettingId::SpillMode
+            | SettingId::SpillCheckAtStart
             | SettingId::SpillDirectory
             | SettingId::SpillSpace
             | SettingId::ImagePath
@@ -498,6 +502,7 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
             | SettingId::SpillDirectory
             | SettingId::SpillSpace
             | SettingId::SpillMode
+            | SettingId::SpillCheckAtStart
             | SettingId::ImageCopyDirectory
             | SettingId::ImageLargestCopied
             | SettingId::ImageMapOverlayInPlace
@@ -1113,11 +1118,20 @@ impl EffectiveSettings {
                 )
             })
             .into_iter()
-            .chain(self.spill_directory_short_of_space(&scan))
+            .chain(self.spill_directory_short_of_space_at(&scan))
             .collect()
     }
 
-    fn spill_directory_short_of_space(&self, scan: &ScanSettings<'_>) -> Option<SettingsWarning> {
+    pub(crate) fn disk_one_scans_spill_may_take(&self) -> Option<u64> {
+        self.scan_settings()
+            .disk_the_spill_space_lets_one_scan_take()
+            .filter(|bytes| *bytes > 0)
+    }
+
+    fn spill_directory_short_of_space_at(
+        &self,
+        scan: &ScanSettings<'_>,
+    ) -> Option<SettingsWarning> {
         let spill_space_bytes = scan
             .disk_the_spill_space_lets_one_scan_take()
             .filter(|bytes| *bytes > 0)?;
@@ -1189,6 +1203,7 @@ impl EffectiveSettings {
             shared_image_folder: SharedFolder::NotDeclared,
             confinement_required: true,
             memory_budget: None,
+            spill_check_at_start: false,
         };
         for entry in &self.settings {
             apply_to_command(entry.setting.id, entry.value.clone(), &mut command);
@@ -1580,6 +1595,7 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | SettingId::SpillDirectory
             | SettingId::SpillSpace
             | SettingId::SpillMode
+            | SettingId::SpillCheckAtStart
             | SettingId::ImagePath
             | SettingId::UpdateDirectory
             | SettingId::OwnDatabases

@@ -263,12 +263,19 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: Not built yet. No piece or issue builds these methods.
 - **Status**: Not yet. No issue.
 
-## 64-bit Windows executables packed by any packer
+## 64-bit Windows executables packed by UPX
 
-- **What**: 64-bit Windows executables packed by any packer, UPX included. 32-bit executables packed by UPX's NRV2B, NRV2D and NRV2E methods, and by its LZMA method, are unpacked and the unpacked image scanned (`specs/packed-executables.lazyspec.md`), and so are 32-bit executables packed by Upack (`specs/upack-packed-executables.lazyspec.md`), by FSG (`specs/fsg-packed-executables.lazyspec.md`), by NsPack (`specs/nspack-packed-executables.lazyspec.md`), by MEW (`specs/mew-packed-executables.lazyspec.md`), by Petite (`specs/petite-packed-executables.lazyspec.md`), by PESpin (`specs/pespin-packed-executables.lazyspec.md`), by yC (`specs/yc-packed-executables.lazyspec.md`), by ASPack (`specs/aspack-packed-executables.lazyspec.md`) and by WWPack32 (`specs/wwpack-packed-executables.lazyspec.md`): every packer the reference scanner unpacks.
-- **What Debar does instead**: The executable is matched as its packed bytes; what it unpacks to is never looked at, and Debar recognises no packer of a 64-bit executable, so nothing says so. The reference scanner unpacks no 64-bit executable either, so its verdict is the same. An otherwise complete scan with nothing detected reports the file nothing found, not not wholly scanned: open work, [#628](https://github.com/debar-security/debar/issues/628).
-- **Why**: Not built. The reference scanner unpacks no 64-bit executable, so no signature depends on its unpacked image; unpacking one would add detections beyond the reference, which [#628](https://github.com/debar-security/debar/issues/628) asks for.
-- **Status**: Not yet. [#628](https://github.com/debar-security/debar/issues/628).
+- **What**: A 64-bit Windows executable packed by UPX, recognised by the pack header UPX writes, with its checksum right, beside its packed data.
+- **What Debar does instead**: The executable is matched as its packed bytes, and a scan names `not-built` among the limits reached (`extra-not-scanned` in `debar scan`), so a file with nothing detected is not wholly scanned. Only `debar comparison-report --unproved-extra-content` unpacks it, as extra content: the program as UPX loads it in memory, its code's calls and jumps restored, behind the program's own header with each section placed at its address (`specs/packed-executables.lazyspec.md`, "A UPX-Packed 64-Bit Windows Executable Is Unpacked Only As Unproved Extra Content"). Where its data, call filter or stored header is not what UPX writes, that report unpacks nothing and also names `damaged-structure`. Its import table and relocations hold what UPX left there, since UPX rebuilds them only when the program runs. The reference scanner unpacks no 64-bit executable.
+- **Why**: A detection beyond the reference's must be one a comparison proves (Constitution §1), and the comparison harness does not prove this kind yet. UPX's own `upx -d` is an extractor independent of Debar that restores the same program.
+- **Status**: Not yet; scanned once the comparison harness proves it: the comparison harness's issue 94.
+
+## 64-bit Windows executables packed by a packer other than UPX, or with UPX's pack header changed
+
+- **What**: A 64-bit Windows executable packed by a packer other than UPX, or packed by UPX with its pack header removed or altered, as some programs do to stop `upx -d`.
+- **What Debar does instead**: The executable is matched as its packed bytes; what it unpacks to is never looked at. Debar recognises no such packer, so nothing says so, and an otherwise complete scan with nothing detected reports nothing found. The reference scanner unpacks no 64-bit executable either, so its verdict is the same.
+- **Why**: Not built. Unpacking one adds detections beyond the reference, which a comparison must prove, and `upx -d` does not restore a program whose pack header is changed.
+- **Status**: Not yet. [#703](https://github.com/debar-security/debar/issues/703).
 
 ## Signature programs
 

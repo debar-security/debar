@@ -1025,10 +1025,9 @@ fn names_ended(ends: &mpsc::Receiver<Ended>, count: usize) -> Checked<Vec<&'stat
 }
 
 #[test]
-fn a_scanner_admits_every_way_in_in_arrival_order_holding_nothing_while_a_scan_waits() -> Checked<()>
-{
-    const REQUIREMENT: &str =
-        "A Scanner Admits Every Way In In Arrival Order, Holding Nothing While A Scan Waits";
+fn a_scanner_admits_every_way_in_in_arrival_order_reading_no_stream_and_opening_no_walked_file_while_a_scan_waits()
+-> Checked<()> {
+    const REQUIREMENT: &str = "A Scanner Admits Every Way In In Arrival Order, Reading No Stream And Opening No Walked File While A Scan Waits";
     let (files, compiled) = image("library-admission-order")?;
     let opened_image = Image::open(&compiled.image, &settings(&[])?)?;
     let scanner = Scanner::new(&opened_image, settings(&[("threads.scans", "1")])?)?;

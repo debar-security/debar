@@ -176,6 +176,43 @@ impl<'w, 'o> WorkingImage<'w, 'o> {
         Searched::NotFound
     }
 
+    pub fn copied_out(&mut self, from: usize, length: usize, into: &mut Vec<u8>) -> Option<()> {
+        let end = from.checked_add(length)?;
+        if end > self.bytes.len() {
+            return None;
+        }
+        let mut at = from;
+        while at < end {
+            let piece = end.saturating_sub(at).min(COPIED_BETWEEN_CHARGES);
+            self.charge(u64::try_from(piece).ok()?)?;
+            let piece_end = at.checked_add(piece)?;
+            into.extend_from_slice(self.bytes.get(at..piece_end)?);
+            at = piece_end;
+        }
+        Some(())
+    }
+
+    pub fn rewritten_in_steps(
+        &mut self,
+        start: usize,
+        length: usize,
+        steps_before: usize,
+        mut step: impl FnMut(&mut [u8], usize) -> usize,
+    ) -> Option<()> {
+        let end = start.checked_add(length)?;
+        if end > self.bytes.len() || steps_before > length {
+            return None;
+        }
+        let mut at = 0usize;
+        while at < steps_before {
+            let region = self.bytes.get_mut(start..end)?;
+            let next = step(region, at).max(at.checked_add(1)?).min(length);
+            self.charge(u64::try_from(next.checked_sub(at)?).ok()?)?;
+            at = next;
+        }
+        Some(())
+    }
+
     pub fn start_overwritten(
         &mut self,
         copy: &mut Vec<u8>,
