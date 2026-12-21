@@ -156,6 +156,7 @@ fn matched_facts(
     let request = PatternRequest {
         selection: GroupSelection::ForKind(kind),
         settings: PatternSettings {
+            type_finds_across_the_scan: None,
             potentially_unwanted: true,
             unwanted_categories: UnwantedCategories::Every,
             every_match: true,

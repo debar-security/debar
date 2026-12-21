@@ -140,7 +140,7 @@ pub use signature_program::{
 };
 pub use solid_blocks::SolidBlocksKept;
 pub use tar::{TAR_ARCHIVES, TarArchives};
-pub use walk_state::WALK_STATE_HELD_PER_LEVEL_BYTES;
+pub use walk_state::CONTAINER_CHECKED_HELD_BYTES;
 pub use windows_executable_sections::{WINDOWS_EXECUTABLE_SECTIONS, WindowsExecutableSections};
 pub use windows_executable_signatures::{
     WINDOWS_EXECUTABLE_SIGNATURES, WindowsExecutableSignatures,

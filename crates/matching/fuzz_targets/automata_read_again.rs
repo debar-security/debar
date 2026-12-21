@@ -130,6 +130,7 @@ fn detected(image: &Image<'_>, object: &[u8]) -> Result<Vec<String>, PatternScan
     let request = PatternRequest {
         selection: GroupSelection::ForKind(ObjectKind::BinaryData),
         settings: PatternSettings {
+            type_finds_across_the_scan: None,
             bounds: &MatchingBounds::DEFAULT,
             potentially_unwanted: false,
             unwanted_categories: UnwantedCategories::Every,

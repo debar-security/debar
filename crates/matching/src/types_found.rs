@@ -4,6 +4,7 @@ use std::num::NonZeroUsize;
 use debar_image::{FoundBy, Image, ObjectKind, OffsetAction, OffsetsRecorded, SignatureGroup};
 
 use crate::pattern_scan::{PatternScanError, PatternSettings, Recording, TypeFound};
+use crate::type_finds_across_the_scan::{TypeFindsAcrossTheScan, TypeFindsCharged};
 
 const FEWEST_HELD_BEFORE_SETTLING: usize = 256;
 
@@ -19,6 +20,7 @@ pub(crate) struct TypesFound {
     may_be_taken: BTreeMap<Place, (ObjectKind, u64)>,
     past_the_count: BTreeMap<Place, (ObjectKind, u64)>,
     furthest_of_several: BTreeSet<Place>,
+    charged: TypeFindsCharged,
     recognition_groups: RecognitionGroups,
     furthest_offset: u64,
     settled_below: u64,
@@ -72,8 +74,8 @@ struct HeldBeyondTheReference {
 }
 
 impl HeldBeyondTheReference {
-    fn hold(&mut self, place: Place, kind: ObjectKind) {
-        if self.finds.len() >= self.most {
+    fn hold(&mut self, place: Place, kind: ObjectKind, charged: &mut TypeFindsCharged) {
+        if self.finds.len() >= self.most || !charged.one_more() {
             self.extra_files_reached = true;
             return;
         }
@@ -161,6 +163,7 @@ impl TypesFound {
         most_files: Option<u64>,
         most_extra_files: Option<u64>,
         most_held: Option<u64>,
+        across_the_scan: &TypeFindsAcrossTheScan,
     ) -> Self {
         Self {
             host,
@@ -178,6 +181,7 @@ impl TypesFound {
             may_be_taken: BTreeMap::new(),
             past_the_count: BTreeMap::new(),
             furthest_of_several: BTreeSet::new(),
+            charged: across_the_scan.nothing_charged(),
             recognition_groups: RecognitionGroups::NotYetRead,
             furthest_offset: 0,
             settled_below: 0,
@@ -192,11 +196,16 @@ impl TypesFound {
     }
 
     pub(crate) fn for_settings(host: ObjectKind, settings: &PatternSettings<'_>) -> Self {
+        let across_the_scan = settings
+            .type_finds_across_the_scan
+            .cloned()
+            .unwrap_or_else(|| TypeFindsAcrossTheScan::bounded_by(None));
         Self::new(
             host,
             settings.most_files,
             settings.most_extra_files,
             settings.bounds.held_type_finds,
+            &across_the_scan,
         )
     }
 
@@ -264,7 +273,8 @@ impl TypesFound {
                 if recognised_at >= taken_from
                     && admits_beyond_the_reference.is_none_or(|admits| admits(kind, recognised_at))
                 {
-                    self.beyond_the_reference.hold(recognised, kind);
+                    self.beyond_the_reference
+                        .hold(recognised, kind, &mut self.charged);
                 }
                 Ok(())
             }
@@ -365,6 +375,11 @@ impl TypesFound {
         if self.admitted_past_the_count(reorder_reach) {
             self.hold_past_the_count(place, found);
         }
+    }
+
+    pub(crate) fn charge_of_the_finds_held(&mut self) -> TypeFindsCharged {
+        let nothing = TypeFindsCharged::default();
+        std::mem::replace(&mut self.charged, nothing)
     }
 
     pub(crate) fn in_offset_order(&mut self) -> Vec<TypeFound> {
@@ -470,10 +485,18 @@ impl TypesFound {
                 );
             self.left_out |= splits_a_settled_stretch;
         }
+        if !self.may_be_taken.contains_key(&place) && !self.charged.one_more() {
+            self.refused_past_the_count();
+            return;
+        }
         self.may_be_taken.insert(place, found);
     }
 
     fn hold_past_the_count(&mut self, place: Place, found: (ObjectKind, u64)) {
+        if !self.past_the_count.contains_key(&place) && !self.charged.one_more() {
+            self.refused_past_the_count();
+            return;
+        }
         self.settled_finds_changed |= place.offset < self.settled_below;
         self.past_the_count.insert(place, found);
     }
@@ -567,7 +590,9 @@ impl TypesFound {
             self.held_finds_visited = self.held_finds_visited.saturating_add(visited);
         }
         for place in merged_away {
-            self.past_the_count.remove(&place);
+            if self.past_the_count.remove(&place).is_some() {
+                self.charged.one_fewer();
+            }
             self.furthest_of_several.remove(&place);
         }
         for place in merged_into {
@@ -644,6 +669,7 @@ mod tests {
     };
 
     use super::{TypeFindsHeld, TypesFound};
+    use crate::type_finds_across_the_scan::TypeFindsAcrossTheScan;
 
     const TAKEN_AT_MOST_ONCE: ObjectKind = ObjectKind::RarSelfExtracting;
     const COUNTED_AGAINST_THE_FILES: ObjectKind = ObjectKind::ZipSelfExtracting;
@@ -678,7 +704,13 @@ mod tests {
     ) -> (TypesFound, TypeFindsHeld) {
         let image_bytes = image_taking_one_of_each_typed_kind();
         let image = Image::open(&image_bytes).unwrap();
-        let mut found = TypesFound::new(ObjectKind::BinaryData, Some(3), None, most_held);
+        let mut found = TypesFound::new(
+            ObjectKind::BinaryData,
+            Some(3),
+            None,
+            most_held,
+            &TypeFindsAcrossTheScan::bounded_by(None),
+        );
         for (kind, offset) in finds {
             found
                 .found(&image, RECOGNITION, *kind, *offset, || reach)
@@ -744,6 +776,58 @@ mod tests {
 
         assert!(kept.contains(&(COUNTED_AGAINST_THE_FILES, 50)));
         assert!(ended.left_out);
+    }
+
+    #[test]
+    fn finds_held_by_an_enclosing_object_leave_a_nested_one_only_what_the_scan_has_left() {
+        let image_bytes = image_taking_one_of_each_typed_kind();
+        let image = Image::open(&image_bytes).unwrap();
+        let across_the_scan = TypeFindsAcrossTheScan::bounded_by(Some(4));
+        let mut enclosing = TypesFound::new(
+            ObjectKind::BinaryData,
+            Some(3),
+            None,
+            None,
+            &across_the_scan,
+        );
+        for offset in 0..3 {
+            enclosing
+                .found(
+                    &image,
+                    RECOGNITION,
+                    COUNTED_AGAINST_THE_FILES,
+                    offset,
+                    || REACH,
+                )
+                .unwrap();
+        }
+        let enclosing_charge = enclosing.charge_of_the_finds_held();
+        let _enclosing_finds = enclosing.in_offset_order();
+        let mut nested = TypesFound::new(
+            ObjectKind::BinaryData,
+            Some(3),
+            None,
+            None,
+            &across_the_scan,
+        );
+        for offset in 0..3 {
+            nested
+                .found(
+                    &image,
+                    RECOGNITION,
+                    COUNTED_AGAINST_THE_FILES,
+                    offset,
+                    || REACH,
+                )
+                .unwrap();
+        }
+
+        assert_eq!(enclosing_charge.finds(), 3);
+        assert!(nested.ended().bound_reached);
+        assert_eq!(across_the_scan.held(), 4);
+        drop(nested);
+        drop(enclosing_charge);
+        assert_eq!(across_the_scan.held(), 0);
     }
 
     #[test]
@@ -823,7 +907,13 @@ mod tests {
     fn steps_of(finds: &[(ObjectKind, u64)], most_held: u64, reach: u64) -> Vec<Step> {
         let image_bytes = image_taking_one_of_each_typed_kind();
         let image = Image::open(&image_bytes).unwrap();
-        let mut found = TypesFound::new(ObjectKind::BinaryData, Some(3), None, Some(most_held));
+        let mut found = TypesFound::new(
+            ObjectKind::BinaryData,
+            Some(3),
+            None,
+            Some(most_held),
+            &TypeFindsAcrossTheScan::bounded_by(None),
+        );
         finds
             .iter()
             .map(|(kind, offset)| {
@@ -898,7 +988,13 @@ mod tests {
         for round in 0..200 {
             let most_held = next(9);
             let reach = 1 + next(64);
-            let mut found = TypesFound::new(ObjectKind::BinaryData, Some(3), None, Some(most_held));
+            let mut found = TypesFound::new(
+                ObjectKind::BinaryData,
+                Some(3),
+                None,
+                Some(most_held),
+                &TypeFindsAcrossTheScan::bounded_by(None),
+            );
             for _ in 0..400 {
                 let kind = if next(2) == 0 {
                     TAKEN_AT_MOST_ONCE
@@ -926,7 +1022,13 @@ mod tests {
     fn a_type_found_outside_the_recognition_group_is_not_held_and_named_left_out() {
         let image_bytes = image_taking_one_of_each_typed_kind();
         let image = Image::open(&image_bytes).unwrap();
-        let mut found = TypesFound::new(ObjectKind::BinaryData, Some(3), None, None);
+        let mut found = TypesFound::new(
+            ObjectKind::BinaryData,
+            Some(3),
+            None,
+            None,
+            &TypeFindsAcrossTheScan::bounded_by(None),
+        );
 
         found
             .found(&image, SignatureGroup(0), TAKEN_AT_MOST_ONCE, 4, || REACH)
@@ -948,6 +1050,7 @@ mod tests {
             Some(MAY_BE_TAKEN),
             None,
             Some(MOST_HELD),
+            &TypeFindsAcrossTheScan::bounded_by(None),
         );
         for offset in 0..MAY_BE_TAKEN {
             found
@@ -993,6 +1096,7 @@ mod tests {
             Some(MAY_BE_TAKEN),
             None,
             Some(MOST_HELD),
+            &TypeFindsAcrossTheScan::bounded_by(None),
         );
         for offset in (0..MAY_BE_TAKEN).rev() {
             found

@@ -122,6 +122,7 @@ fn detected(
     let request = PatternRequest {
         selection: GroupSelection::ForKind(kind),
         settings: PatternSettings {
+            type_finds_across_the_scan: None,
             bounds: &debar_matching::MatchingBounds::DEFAULT,
             potentially_unwanted: false,
             unwanted_categories: UnwantedCategories::Every,
@@ -332,6 +333,7 @@ fn without_an_executable_layout_only_absolute_and_unplaced_signatures_match() {
         let request = PatternRequest {
             selection: GroupSelection::ForKind(kind),
             settings: PatternSettings {
+                type_finds_across_the_scan: None,
                 bounds: &debar_matching::MatchingBounds::DEFAULT,
                 potentially_unwanted: false,
                 unwanted_categories: UnwantedCategories::Every,
@@ -451,6 +453,7 @@ fn version_information_is_wanted_only_where_a_selected_signature_is_placed_in_it
         let request = PatternRequest {
             selection: GroupSelection::ForKind(kind),
             settings: PatternSettings {
+                type_finds_across_the_scan: None,
                 bounds: &debar_matching::MatchingBounds::DEFAULT,
                 potentially_unwanted: false,
                 unwanted_categories: UnwantedCategories::Every,
@@ -514,6 +517,7 @@ fn placed_in_version_information_against_many_keys(work: &WorkMeter) -> bool {
     let request = PatternRequest {
         selection: GroupSelection::ForKind(ObjectKind::WindowsExecutable),
         settings: PatternSettings {
+            type_finds_across_the_scan: None,
             bounds: &debar_matching::MatchingBounds::DEFAULT,
             potentially_unwanted: false,
             unwanted_categories: UnwantedCategories::Every,
@@ -579,6 +583,7 @@ fn version_information_candidates_are_charged_to_the_meter_a_scan_in_memory_is_g
         let request = PatternRequest {
             selection: GroupSelection::ForKind(ObjectKind::WindowsExecutable),
             settings: PatternSettings {
+                type_finds_across_the_scan: None,
                 bounds: &debar_matching::MatchingBounds::DEFAULT,
                 potentially_unwanted: false,
                 unwanted_categories: UnwantedCategories::Every,
@@ -634,6 +639,7 @@ fn a_scan_in_memory_whose_placement_is_refused_finds_nothing_after_it() {
         let request = PatternRequest {
             selection: GroupSelection::ForKind(ObjectKind::WindowsExecutable),
             settings: PatternSettings {
+                type_finds_across_the_scan: None,
                 bounds: &debar_matching::MatchingBounds::DEFAULT,
                 potentially_unwanted: false,
                 unwanted_categories: UnwantedCategories::Every,

@@ -12,9 +12,10 @@ mod mszip;
 
 use debar_image::ObjectKind;
 
-use crate::cabinet::catalogue::{Damage, catalogue};
+use crate::cabinet::catalogue::{CATALOGUE_HELD_BYTES, Damage, catalogue};
 use crate::cabinet::files::CabinetFiles;
 use crate::context::ModuleContext;
+use crate::held_bytes::BoundedMemory;
 use crate::module::{
     AfterTheEntry, ContainerEntry, FormatModule, HeaderCheck, ModuleError, PartSource, Stage,
 };
@@ -48,16 +49,17 @@ impl FormatModule for CabinetArchives {
         from: &Object<'_>,
         _entries: &mut dyn FnMut(ContainerEntry) -> AfterTheEntry,
     ) -> Result<HeaderCheck, ModuleError> {
-        Ok(match catalogue(from, Damage::Refused)? {
-            Some(catalogue) => HeaderCheck::Holds {
-                length: u64::from(catalogue.declared_length),
+        Ok(
+            match catalogue(from, Damage::Refused, &BoundedMemory::bounded_by(None))? {
+                Some(catalogue) => HeaderCheck::Holds {
+                    length: u64::from(catalogue.declared_length),
+                },
+                None => HeaderCheck::Fails,
             },
-            None => HeaderCheck::Fails,
-        })
+        )
     }
 }
 
-const DECODER_STATE_HELD_BYTES: usize = 64 * 1024;
+const DECODER_STATE_HELD_BYTES: u64 = 64 * 1024;
 
-pub(crate) const WALK_STATE_HELD_BYTES: usize =
-    catalogue::CATALOGUE_HELD_BYTES + DECODER_STATE_HELD_BYTES;
+pub(crate) const CATALOGUE_CHECKED_BYTES: usize = CATALOGUE_HELD_BYTES;

@@ -229,6 +229,9 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 - A multipart mail message whose plan does not fit scans the parts that fit, and `regenerated-reading` is named among the limits reached.
 - A PDF's table of the objects it finds, and its list of object streams, are held within `memory.regenerated-reading` for as long as the document is scanned.
 - A PDF whose table or list does not fit scans the objects found before it stopped fitting, and its later objects are not scanned; `regenerated-reading` is named among the limits reached and the scan is not wholly scanned.
+- A CAB file's catalogue of its folders and files, and its decoder's working state, are held within `memory.regenerated-reading` while its files are scanned.
+- A CAB file whose catalogue does not fit scans the files that fit, and its later files are not scanned; `regenerated-reading` is named among the limits reached and the scan is not wholly scanned.
+- A 7z folder's decoding state is held within `memory.regenerated-reading` while its files are scanned; a folder whose state does not fit is not decoded, and `regenerated-reading` is named among the limits reached.
 - `memory.produced-bytes` does not change what fits, 0B among its values.
 
 ## image.largest-copied Bounds The Image Copied Before It Is Mapped

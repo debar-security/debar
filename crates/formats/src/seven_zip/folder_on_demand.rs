@@ -7,6 +7,7 @@ use crate::byte_store::Production;
 use crate::context::ModuleContext;
 use crate::decoder_history::DecoderMemory;
 use crate::folder_kept::FolderKept;
+use crate::held_bytes::GrowingRoom;
 use crate::limits::Limit;
 use crate::lzma_history::OutputSoFar;
 use crate::module::{ModuleError, ObjectWindow, PartBytes};
@@ -54,6 +55,7 @@ pub struct FolderToDecode {
     pub check: Option<u32>,
     pub members: Vec<Member>,
     pub starts_failed: bool,
+    pub _decoding_state: GrowingRoom,
 }
 
 pub struct FolderOnDemand<'o> {
@@ -736,6 +738,7 @@ mod tests {
                 check: None,
                 members: members.clone(),
                 starts_failed: false,
+                _decoding_state: crate::held_bytes::BoundedMemory::bounded_by(None).growing_room(),
             },
             reserved,
         )

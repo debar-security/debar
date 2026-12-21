@@ -1,6 +1,7 @@
 use debar_image::FoundBy;
 use debar_platform::input::ObjectBytes;
 
+use crate::cabinet::DECODER_STATE_HELD_BYTES;
 use crate::cabinet::catalogue::{CabinetFile, Catalogue, Compression, Damage, catalogue};
 use crate::cabinet::data_blocks::{BlockLayout, DataBlocks, Piece};
 use crate::cabinet::folder_bytes::{
@@ -10,6 +11,7 @@ use crate::cabinet::lzx::LZX_STARTING_WORK;
 use crate::cabinet::lzx_folder::{FileKept, LzxFolder};
 use crate::cabinet::mszip::MszipFrames;
 use crate::context::{ModuleContext, PartOutcome};
+use crate::held_bytes::GrowingRoom;
 use crate::limits::Limit;
 use crate::module::{
     ContainerEntry, ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes, PartRole, PartSource,
@@ -35,7 +37,7 @@ struct Walking<'o> {
     next: usize,
     tested: Option<CabinetFile>,
     active: Option<Active<'o>>,
-    read_before_up_to: Vec<u64>,
+    _decoder_state: GrowingRoom,
 }
 
 struct Active<'o> {
@@ -97,7 +99,10 @@ impl<'o> PartSource<'o> for CabinetFiles<'o> {
         }
         if matches!(self.state, State::Unopened) {
             self.state = State::Finished;
-            let catalogue = catalogue(&self.cabinet, Damage::Salvaged)?;
+            let memory = context.regenerated_reading().clone();
+            let mut decoder_state = memory.growing_room();
+            let decoder_state_held = decoder_state.grown_by(DECODER_STATE_HELD_BYTES);
+            let catalogue = catalogue(&self.cabinet, Damage::Salvaged, &memory)?;
             if catalogue
                 .as_ref()
                 .is_none_or(|catalogue| catalogue.files_passed_over)
@@ -107,13 +112,18 @@ impl<'o> PartSource<'o> for CabinetFiles<'o> {
             let Some(catalogue) = catalogue else {
                 return Err(ModuleError::Damaged { at: 0 });
             };
-            let read_before_up_to = vec![0; catalogue.folders.len()];
+            if catalogue.refused_for_memory || !decoder_state_held {
+                context.reached_silently(Limit::RegeneratedReadingMemory);
+            }
+            if !decoder_state_held {
+                return Ok(None);
+            }
             self.state = State::Walking(Box::new(Walking {
                 catalogue,
                 next: 0,
                 tested: None,
                 active: None,
-                read_before_up_to,
+                _decoder_state: decoder_state,
             }));
         }
         loop {
@@ -145,7 +155,7 @@ impl<'o> Walking<'o> {
             return self.file_of(cabinet, &file, context);
         }
         let position = self.next;
-        let Some(file) = self.catalogue.files.get(position).copied() else {
+        let Some(file) = self.catalogue.files.as_slice().get(position).copied() else {
             return Ok(Step::Ended);
         };
         self.next = position.saturating_add(1);
@@ -230,6 +240,7 @@ impl<'o> Walking<'o> {
         let Some(folder) = self
             .catalogue
             .folders
+            .as_slice()
             .get(usize::from(file.folder))
             .copied()
         else {
@@ -249,16 +260,14 @@ impl<'o> Walking<'o> {
             .is_none_or(|active| active.folder != file.folder || active.decoder.at() > offset);
         if starts_again {
             if let Some(ended) = self.active.take()
-                && let Some(read_before_up_to) =
-                    self.read_before_up_to.get_mut(usize::from(ended.folder))
+                && let Some(ended_folder) =
+                    self.catalogue.folders.get_mut(usize::from(ended.folder))
             {
-                *read_before_up_to = (*read_before_up_to).max(ended.decoder.read_up_to());
+                ended_folder.read_before_up_to = ended_folder
+                    .read_before_up_to
+                    .max(ended.decoder.read_up_to());
             }
-            let read_before_up_to = self
-                .read_before_up_to
-                .get(usize::from(file.folder))
-                .copied()
-                .unwrap_or(0);
+            let read_before_up_to = folder.read_before_up_to;
             let Some(blocks) = DataBlocks::opened(cabinet, layout, read_before_up_to) else {
                 return Ok(Extraction::NoFile);
             };
@@ -298,6 +307,7 @@ impl<'o> Walking<'o> {
             || self
                 .catalogue
                 .files
+                .as_slice()
                 .get(self.next..)
                 .is_some_and(|later| later.iter().any(|later| later.length > 0))
     }

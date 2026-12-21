@@ -119,6 +119,7 @@ fn types_found(image: &Image<'_>, object: &[u8]) -> Vec<(ObjectKind, u64, Record
     let request = PatternRequest {
         selection: GroupSelection::ForKindRecognisingTypes(ObjectKind::BinaryData),
         settings: PatternSettings {
+            type_finds_across_the_scan: None,
             bounds: &MatchingBounds::DEFAULT,
             potentially_unwanted: false,
             unwanted_categories: UnwantedCategories::Every,

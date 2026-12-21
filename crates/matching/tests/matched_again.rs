@@ -192,6 +192,7 @@ fn request(selection: GroupSelection, every_match: bool, object: &[u8]) -> Patte
     PatternRequest {
         selection,
         settings: PatternSettings {
+            type_finds_across_the_scan: None,
             bounds: &debar_matching::MatchingBounds::DEFAULT,
             potentially_unwanted: true,
             unwanted_categories: UnwantedCategories::Every,
