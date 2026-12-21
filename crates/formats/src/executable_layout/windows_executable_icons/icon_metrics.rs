@@ -1,5 +1,5 @@
-use std::collections::HashMap;
-use std::collections::hash_map::Entry;
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 
 use debar_image::ICON_METRIC_POINTS;
 use debar_matching::{ByteWork, IconSpread, MeasuredIcon, MeasuredPoint, WorkMeter};
@@ -76,7 +76,7 @@ struct Pick {
     y: usize,
 }
 
-pub type Distances = HashMap<(u32, Rounding), f64>;
+pub type Distances = BTreeMap<(u32, Rounding), f64>;
 
 pub fn measured(
     icon: &ScaledIcon,
