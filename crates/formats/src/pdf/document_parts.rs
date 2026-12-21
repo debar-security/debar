@@ -116,6 +116,9 @@ fn open<'o>(
     let mut length_value_walk = LengthValueWalk::new(&document);
     for index in 0..table.len() {
         read_object(&document, &mut table, index, &mut signs);
+        if document.refused() {
+            break;
+        }
         let Some(object) = table.get_mut(index) else {
             break;
         };

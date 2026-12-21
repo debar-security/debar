@@ -571,6 +571,10 @@ mod tests {
     }
 
     impl Searchable for RefusingText<'_> {
+        fn count_an_object_read(&self) {
+            self.bytes.count_an_object_read();
+        }
+
         fn length(&self) -> u64 {
             Searchable::length(self.bytes)
         }

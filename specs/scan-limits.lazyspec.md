@@ -105,6 +105,11 @@ What a scan leaves unscanned because of a size, and what it reports for it.
 - xz files of empty blocks, or of one-byte LZMA2 chunks each resetting its model; 7z archives of one-byte LZMA2 folders, or of one-byte LZMA folders of the most literal coders.
 - Two inputs are held only to looser bounds: a cabinet of MSZIP empty dynamic blocks to 3 times what it is charged, and a cabinet of one-byte LZX verbatim blocks to 45 times.
 
+## Reading A PDF Of Many Small Objects Never Costs More Than It Is Charged
+
+- The instructions spent scanning such a PDF, beyond a small clean file, are at most the work units it is charged to `limits.scan-time` beyond that file, at the instructions a unit stands for.
+- This holds for PDFs of many objects with no dictionary, with a one-name dictionary, with a dictionary of 40 names, with a one-byte stream, and with a one-byte stream after a dictionary of 40 names.
+
 ## Matching Counts Every Signature Candidate It Checks Against The Scan Time Limit
 
 - Each place a signature's pattern may start that matching finds, and each byte it compares or searches while checking that place, counts against the scan time limit, however many signatures share the bytes there.
