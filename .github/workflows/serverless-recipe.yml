@@ -4,6 +4,19 @@ on:
   push:
     branches: [main]
   pull_request:
+    paths:
+      - .github/workflows/serverless-recipe.yml
+      - serverless-recipe/**
+      - docs/serverless.md
+      - specs/serverless.lazyspec.md
+      - crates/command-line/**
+      - crates/platform/**
+      - crates/interfaces/**
+      - in-toolchain
+      - toolchain-image
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
 
 permissions: {}
 
