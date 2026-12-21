@@ -80,10 +80,9 @@ fn block(record: &[u8], packer_address: u32, image_length: usize) -> Option<Bloc
 }
 
 fn decoded_in_place(image: &mut WorkingImage<'_, '_>, block: &Block) -> Option<()> {
-    let end = block.at.checked_add(usize::try_from(block.length).ok()?)?;
-    let region = image.bytes_mut().get_mut(block.at..end)?;
-    let input = region.to_vec();
-    region.fill(OVERWRITTEN_BY);
-    image.charge(u64::from(block.length).checked_mul(2)?)?;
+    let length = usize::try_from(block.length).ok()?;
+    let mut input = Vec::with_capacity(length);
+    image.copied_into(block.at, length, &mut input)?;
+    image.filled(block.at, length, OVERWRITTEN_BY)?;
     decoded(image, &input, block.at)
 }

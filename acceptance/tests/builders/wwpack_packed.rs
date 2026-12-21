@@ -1505,3 +1505,23 @@ pub fn image_past_a_gibibyte() -> Vec<u8> {
     }
     .bytes()
 }
+
+pub fn one_block_read_from_a_long_region(room_after_the_stream: u32) -> Vec<u8> {
+    let stream = padded(encoded(&run_of(0x41, 0x1000)));
+    let length = stream.len() + room_after_the_stream as usize;
+    let room = round_up(length, 0x1000) as u32;
+    let address = 0x2000 + room;
+    laid_out(
+        &[
+            section(b".text", 0x1000, 0x1000, random_bytes(0x200, 7)),
+            section(b".data", 0x2000, room, stream),
+            section(
+                b".WWP32",
+                address,
+                0x1000,
+                packer(vec![placed(0x2000, 0x2000, length, 0)], address),
+            ),
+        ],
+        &Layout::default(),
+    )
+}

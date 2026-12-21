@@ -6,6 +6,8 @@
     clippy::panic
 )]
 
+#[path = "../../../acceptance/src/cabinet/mszip_frames.rs"]
+mod mszip_frames;
 #[path = "../../../acceptance/tests/builders/rar5_compression.rs"]
 mod rar5_compression;
 #[path = "../../../acceptance/tests/builders/rar_archive.rs"]
@@ -939,10 +941,8 @@ fn mszip_blocks(folder: &[u8]) -> Vec<(Vec<u8>, usize)> {
     folder
         .chunks(CABINET_BLOCK_DATA_BYTES)
         .map(|block| {
-            let mut encoder = DeflateEncoder::new(Vec::new(), Compression::default());
-            encoder.write_all(block).unwrap();
             (
-                [MSZIP_MARK, &encoder.finish().unwrap()].concat(),
+                [MSZIP_MARK, &mszip_frames::mszip_deflated(block).unwrap()].concat(),
                 block.len(),
             )
         })
