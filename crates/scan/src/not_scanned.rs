@@ -268,8 +268,7 @@ pub(crate) const fn left_unscanned_by(fact: Fact) -> Option<LeftUnscanned> {
         Fact::Unsupported(Unsupported::WebPageStyleAfterUndecodableData) => {
             Some(not_built("web-page-style-after-undecodable-data"))
         }
-        Fact::Macros(MacroLanguage::SpreadsheetFormulas) => Some(not_built("excel-4-macro-sheet")),
-        Fact::Macros(MacroLanguage::VisualBasic)
+        Fact::Macros(MacroLanguage::SpreadsheetFormulas | MacroLanguage::VisualBasic)
         | Fact::Script(_)
         | Fact::ExecutableContent
         | Fact::DocumentAction(_)

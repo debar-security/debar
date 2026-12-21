@@ -1146,14 +1146,6 @@ fn unopened_type_rules() -> Checked<String> {
     Ok(rules)
 }
 
-fn workbook_with_a_macro_sheet() -> Vec<u8> {
-    let mut stream = vec![0x09, 0x08, 0x08, 0x00, 0x00, 0x06, 0x05, 0x00, 0, 0, 0, 0];
-    stream.extend_from_slice(&[0x85, 0x00, 0x08, 0x00, 0, 0, 0, 0, 0x00, 0x01, 0x01, 0x00]);
-    stream.extend_from_slice(&[0x0a, 0x00, 0x00, 0x00]);
-    stream.extend_from_slice(&clean_contents());
-    stream
-}
-
 struct LeftUnopened {
     name: String,
     contents: Vec<u8>,
@@ -1380,12 +1372,6 @@ fn content_left_unopened() -> Checked<Vec<LeftUnopened>> {
         ]),
         "encrypted-document",
         "encrypted",
-    ));
-    files.push(left(
-        "excel-4-macro-sheet",
-        ole2_document(&[Node::stream("Workbook", &workbook_with_a_macro_sheet())]),
-        "excel-4-macro-sheet",
-        "not-built",
     ));
     files.extend(ole2_documents_left_encrypted());
     files.extend(content_found_by_modules_and_at_offsets());

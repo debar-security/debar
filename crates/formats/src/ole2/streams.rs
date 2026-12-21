@@ -5,6 +5,7 @@ use debar_image::{FoundBy, ObjectKind};
 use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::byte_store::released_unfinished;
 use crate::context::{ModuleContext, PartOutcome};
 use crate::facts::{EncryptedContent, Fact, MacroLanguage, Unsupported};
 use crate::limits::{Extent, Limit};
@@ -12,9 +13,11 @@ use crate::module::{ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSo
 use crate::object::{Object, Regenerable};
 use crate::ole2::compressed_container::{Records, decompressed};
 use crate::ole2::directory::DirectoryEntry;
+use crate::ole2::drawing_group_pictures::drawing_group_pictures;
 use crate::ole2::findings::Findings;
 use crate::ole2::folders::{FolderOutput, FolderScan, FolderSteps, Folders};
 use crate::ole2::header::{Header, header_of};
+use crate::ole2::macro_sheet_listing::{ListingEnd, MacroSheetListing};
 use crate::ole2::project_text::{ProjectSegment, project_text};
 use crate::ole2::project_text_reading::{LocatedSegment, ProjectTextReading, checked_text};
 use crate::ole2::sectors::Sectors;
@@ -156,13 +159,12 @@ impl<'o> DocumentStreams<'o> {
             self.pending
                 .push_back(ModuleOutput::Fact(Fact::Macros(MacroLanguage::VisualBasic)));
         }
-        let records_wanted = context.records_wanted() || context.facts_wanted();
-        if records_wanted && findings.workbook.has_macro_sheets {
+        if context.facts_wanted() && findings.workbook.has_macro_sheets {
             self.pending.push_back(ModuleOutput::Fact(Fact::Macros(
                 MacroLanguage::SpreadsheetFormulas,
             )));
         }
-        if records_wanted && findings.is_hangul {
+        if (context.records_wanted() || context.facts_wanted()) && findings.is_hangul {
             self.pending.push_back(ModuleOutput::Fact(Fact::Unsupported(
                 Unsupported::HangulDocument,
             )));
@@ -280,6 +282,8 @@ impl<'o> Pass<'o> {
             findings: self.findings,
             scan: folders.scan_order(FolderSteps {
                 projects_are_read: self.findings.project.names_a_macro_stream,
+                workbooks_are_listed: self.findings.workbook.has_macro_sheets
+                    || self.findings.workbook.has_drawing_group,
                 streams_are_scanned: self.findings.folder_is_scanned(),
             }),
         }))
@@ -396,6 +400,11 @@ impl<'o> FolderPass<'o> {
                     pending.push_back(child(PartBytes::Regenerable(Box::new(stream))));
                     return Ok(true);
                 }
+                FolderOutput::Workbook(chain) => {
+                    if self.workbook(chain, context, pending)? {
+                        return Ok(true);
+                    }
+                }
                 FolderOutput::ProjectText { dir, folder } => {
                     if let Some(bytes) = self.project_text(dir, folder, context)? {
                         pending.push_back(ModuleOutput::Part(Part {
@@ -440,6 +449,50 @@ impl<'o> FolderPass<'o> {
             context.most_written_before_admission(),
         )?;
         if context.admit_a_view(length).is_err() {
+            return Ok(None);
+        }
+        Ok(Some(PartBytes::Kept(production.finished())))
+    }
+
+    fn workbook(
+        &self,
+        chain: StreamChain,
+        context: &mut ModuleContext,
+        pending: &mut VecDeque<ModuleOutput<'o>>,
+    ) -> Result<bool, ModuleError> {
+        if let Some(bytes) = self.listing(chain, context)? {
+            pending.push_back(ModuleOutput::Part(Part {
+                bytes,
+                role: PartRole::View {
+                    matched_as: ObjectKind::Script,
+                },
+            }));
+        }
+        drawing_group_pictures(&self.sectors, chain, context, pending)?;
+        Ok(!pending.is_empty())
+    }
+
+    fn listing(
+        &self,
+        chain: StreamChain,
+        context: &mut ModuleContext,
+    ) -> Result<Option<PartBytes<'o>>, ModuleError> {
+        let Some(workbook) = ChainedStream::measured(Rc::clone(&self.sectors), chain)? else {
+            return Ok(None);
+        };
+        let mut listing = MacroSheetListing::new(workbook, context.work());
+        let mut production = context.produce()?;
+        let length = pull_into(
+            &mut listing,
+            production.as_mut(),
+            context.most_written_before_admission(),
+        )?;
+        if listing.ending() != Some(ListingEnd::Whole) {
+            released_unfinished(production);
+            return Ok(None);
+        }
+        if context.admit_a_view(length).is_err() {
+            released_unfinished(production);
             return Ok(None);
         }
         Ok(Some(PartBytes::Kept(production.finished())))
