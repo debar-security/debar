@@ -184,6 +184,7 @@ fn with_spill_check_at_start_debar_scan_refuses_to_start_when_spill_directory_ha
         .arg("--confinement.required=false")
         .arg(CHECK_AT_START)
         .arg(format!("--spill.directory={}", missing.display()))
+        .arg("--spill.space=64MiB")
         .arg(&function.object)
         .output()
         .unwrap();

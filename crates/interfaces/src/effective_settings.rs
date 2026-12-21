@@ -23,10 +23,13 @@ use sha2::{Digest as _, Sha256};
 use std::time::Duration;
 use toml::{Table, Value as TomlValue};
 
+use crate::auto_from_the_environment::{
+    AutoUnresolved, Environment, ResolvedFromTheEnvironment, ThisProcess,
+};
 use crate::comparison_report::lowercase_hex;
 use crate::setting_values::{
-    Amount, DiskSpace, MOST_SCANS_AT_ONCE, OutputFormat, SpillSpace, Threads, Value, ValueNotTaken,
-    WebAddress, WrittenValue,
+    Amount, DiskSpace, MOST_SCANS_AT_ONCE, MemoryBudget, OutputFormat, SpillSpace, Threads, Value,
+    ValueNotTaken, WebAddress, WrittenValue,
 };
 use crate::settings_table::{
     Bound, CHECKS_WITHIN_THE_KEEP_TIME, DEFAULT_ATTEMPTS, DEFAULT_COMPILE_MEMORY,
@@ -88,7 +91,12 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
     match (id, value) {
         (SettingId::OutputFormat, Value::OutputFormat(format)) => command.output_format = format,
         (SettingId::ScansAtOnce, Value::Threads(threads)) => command.scans_at_once = threads,
-        (SettingId::MemoryBudget, Value::Amount(amount)) => command.memory_budget = amount.limit(),
+        (SettingId::MemoryBudget, Value::MemoryBudget(budget)) => {
+            command.memory_budget = match budget {
+                MemoryBudget::Bounded(bytes) => Some(bytes),
+                MemoryBudget::Unbounded | MemoryBudget::FromTheEnvironment => None,
+            };
+        }
         (SettingId::WalkDepth, Value::Count(levels)) => command.deepest_level = levels,
         (SettingId::SpillDirectory, Value::Path(path)) => command.spill_directory = path,
         (SettingId::ImageCopyDirectory, Value::Path(path)) => {
@@ -141,7 +149,8 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | Value::Moment(_)
             | Value::WebAddresses(_)
             | Value::WebAddress(_)
-            | Value::DiskSpace(_),
+            | Value::DiskSpace(_)
+            | Value::MemoryBudget(_),
         )
         | (
             SettingId::FileSize
@@ -491,6 +500,7 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
 pub struct SpillSpaceShortfall {
     pub steps_kept: u64,
     pub steps_one_scan_needs: StepsNeeded,
+    pub spill_space_written: SpillSpaceWritten,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -526,8 +536,12 @@ impl fmt::Display for UnreadableSettingsFile {
 impl std::error::Error for UnreadableSettingsFile {}
 
 impl SpillSpaceShortfall {
-    const fn from_the_scan(shortfall: debar_scan::SpillSpaceShortfall) -> Self {
+    const fn from_the_scan(
+        shortfall: debar_scan::SpillSpaceShortfall,
+        spill_space_written: SpillSpaceWritten,
+    ) -> Self {
         Self {
+            spill_space_written,
             steps_kept: shortfall.steps_kept,
             steps_one_scan_needs: match shortfall.steps_one_scan_needs {
                 debar_scan::StepsNeeded::Bounded(needed) => StepsNeeded::Bounded(needed),
@@ -569,21 +583,29 @@ impl fmt::Display for SettingsWarning {
                     1 => "1 spill step".to_owned(),
                     steps => format!("{steps} spill steps"),
                 };
+                let at_auto = match shortfall.spill_space_written {
+                    SpillSpaceWritten::Auto => {
+                        "spill.space at auto takes an equal share of 7/8 of spill.directory's free space for each scan at once, so more free space there or fewer threads.scans keeps it, as "
+                    }
+                    SpillSpaceWritten::Bounded => "",
+                };
                 match shortfall.steps_one_scan_needs {
                     StepsNeeded::Bounded(needed) => write!(
                         formatter,
-                        "spill.space keeps {kept} beyond memory.produced-bytes, fewer than the {needed} one scan's produced content can need at these limits, so a scan can reach spill-space and leave content unscanned; spill.space at auto, or at least {} bytes, keeps it",
+                        "spill.space keeps {kept} beyond memory.produced-bytes, fewer than the {needed} one scan's produced content can need at these limits, so a scan can reach spill-space and leave content unscanned; {at_auto}spill.space of at least {} bytes keeps it",
                         needed.saturating_mul(STEP_BYTES)
                     ),
                     StepsNeeded::Unbounded => write!(
                         formatter,
-                        "spill.space keeps {kept} beyond memory.produced-bytes, but with limits.scan-size or limits.file-size unbounded one scan's produced content can need any number, so a scan can reach spill-space and leave content unscanned; spill.space at auto keeps it"
+                        "spill.space keeps {kept} beyond memory.produced-bytes, but with limits.scan-size or limits.file-size unbounded one scan's produced content can need any number, so a scan can reach spill-space and leave content unscanned; spill.space at unbounded keeps it"
                     ),
                 }
             }
             Self::SpillDirectoryFreeSpaceBelowSpillSpace(short) => {
                 let spill_space = match short.spill_space_written {
-                    SpillSpaceWritten::Auto => "spill.space at auto, one scan's worst case,",
+                    SpillSpaceWritten::Auto => {
+                        "spill.space, resolved from auto when this process started,"
+                    }
                     SpillSpaceWritten::Bounded => "spill.space",
                 };
                 write!(
@@ -637,7 +659,7 @@ impl fmt::Display for Source {
     }
 }
 
-fn control_characters_escaped(text: &str) -> String {
+pub(crate) fn control_characters_escaped(text: &str) -> String {
     text.chars()
         .map(|character| {
             if character.is_control() {
@@ -654,6 +676,7 @@ pub struct EffectiveSetting {
     pub(crate) setting: Setting,
     pub(crate) value: Value,
     pub(crate) source: Source,
+    pub(crate) resolved: Option<ResolvedFromTheEnvironment>,
 }
 
 impl EffectiveSetting {
@@ -670,6 +693,11 @@ impl EffectiveSetting {
     #[must_use]
     pub const fn source(&self) -> &Source {
         &self.source
+    }
+
+    #[must_use]
+    pub const fn resolved(&self) -> Option<&ResolvedFromTheEnvironment> {
+        self.resolved.as_ref()
     }
 }
 
@@ -724,6 +752,7 @@ pub enum SettingsError {
         budget: u64,
         peak: PeakMemory,
     },
+    AutoUnresolved(AutoUnresolved),
 }
 
 impl fmt::Display for SettingsError {
@@ -788,6 +817,7 @@ impl fmt::Display for SettingsError {
                 formatter,
                 "memory.budget is {budget} bytes, but a setting one scan's peak memory counts is unbounded, so a scan's peak is unbounded and no budget can hold it; bound every memory setting the peak counts, or set memory.budget to unbounded"
             ),
+            Self::AutoUnresolved(unresolved) => write!(formatter, "{unresolved}"),
         }
     }
 }
@@ -849,6 +879,13 @@ impl std::error::Error for PerScanRefusal {}
 
 impl EffectiveSettings {
     pub fn from_given(given: &GivenSettings) -> Result<Self, SettingsError> {
+        Self::from_given_in(given, &ThisProcess)
+    }
+
+    pub fn from_given_in(
+        given: &GivenSettings,
+        environment: &impl Environment,
+    ) -> Result<Self, SettingsError> {
         let mut effective = Self::defaults();
         if let Some(path) = &given.settings_file {
             effective.apply_settings_file(path)?;
@@ -857,6 +894,9 @@ impl EffectiveSettings {
         for (name, value) in &given.command_line {
             effective.apply(name, value, Source::CommandLine)?;
         }
+        effective
+            .resolve_auto_in(environment)
+            .map_err(SettingsError::AutoUnresolved)?;
         effective.refuse_a_shared_folder_checked_too_seldom()?;
         effective.refuse_a_memory_budget_below_one_scans_peak()?;
         Ok(effective)
@@ -921,6 +961,7 @@ impl EffectiveSettings {
                     setting,
                     value: setting.kind.default_value(),
                     source: Source::Default,
+                    resolved: None,
                 })
                 .collect(),
         }
@@ -1077,13 +1118,53 @@ impl EffectiveSettings {
         &self.settings
     }
 
+    pub(crate) fn value_of(&self, id: SettingId) -> Option<&Value> {
+        self.settings
+            .iter()
+            .find(|entry| entry.setting.id == id)
+            .map(|entry| &entry.value)
+    }
+
+    pub(crate) fn resolve(
+        &mut self,
+        id: SettingId,
+        value: Value,
+        resolved: ResolvedFromTheEnvironment,
+    ) {
+        if let Some(entry) = self
+            .settings
+            .iter_mut()
+            .find(|entry| entry.setting.id == id)
+        {
+            entry.value = value;
+            entry.resolved = Some(resolved);
+        }
+    }
+
+    fn spill_space_written(&self) -> SpillSpaceWritten {
+        let from_auto = self
+            .settings
+            .iter()
+            .find(|entry| entry.setting.id == SettingId::SpillSpace)
+            .is_some_and(|entry| {
+                entry.resolved.is_some()
+                    || entry.value == Value::SpillSpace(SpillSpace::OneScansWorstCase)
+            });
+        if from_auto {
+            SpillSpaceWritten::Auto
+        } else {
+            SpillSpaceWritten::Bounded
+        }
+    }
+
     #[must_use]
     pub fn warnings(&self) -> Vec<SettingsWarning> {
         let scan = self.scan_settings();
+        let spill_space_written = self.spill_space_written();
         scan.spill_space_shortfall()
             .map(|shortfall| {
                 SettingsWarning::SpillSpaceBelowOneScansWorstCase(
-                    SpillSpaceShortfall::from_the_scan(shortfall),
+                    SpillSpaceShortfall::from_the_scan(shortfall, spill_space_written),
                 )
             })
             .into_iter()
@@ -1104,12 +1185,7 @@ impl EffectiveSettings {
         let spill_space_bytes = scan
             .disk_the_spill_space_lets_one_scan_take()
             .filter(|bytes| *bytes > 0)?;
-        let spill_space_written = match scan.limits.spill_space {
-            debar_scan::SpillSpace::OneScansWorstCase => SpillSpaceWritten::Auto,
-            debar_scan::SpillSpace::Bounded(_) | debar_scan::SpillSpace::Unbounded => {
-                SpillSpaceWritten::Bounded
-            }
-        };
+        let spill_space_written = self.spill_space_written();
         let spill_directory = self.command_settings().spill_directory;
         match free_bytes_for_this_user(&spill_directory) {
             Ok(free_bytes) => (free_bytes < spill_space_bytes).then_some({
@@ -1266,12 +1342,14 @@ fn amount_bounded(value: &Value) -> Option<Amount> {
         Value::Count(count) => Some(Amount::Bounded(*count)),
         Value::Depth(level) => Some(Amount::Bounded(u64::from(level.get()))),
         Value::SpillSpace(SpillSpace::Bounded(space))
-        | Value::DiskSpace(DiskSpace::Bounded(space)) => Some(Amount::Bounded(*space)),
-        Value::SpillSpace(SpillSpace::Unbounded) | Value::DiskSpace(DiskSpace::Unbounded) => {
-            Some(Amount::Unbounded)
-        }
+        | Value::DiskSpace(DiskSpace::Bounded(space))
+        | Value::MemoryBudget(MemoryBudget::Bounded(space)) => Some(Amount::Bounded(*space)),
+        Value::SpillSpace(SpillSpace::Unbounded)
+        | Value::DiskSpace(DiskSpace::Unbounded)
+        | Value::MemoryBudget(MemoryBudget::Unbounded) => Some(Amount::Unbounded),
         Value::SpillSpace(SpillSpace::OneScansWorstCase)
         | Value::DiskSpace(DiskSpace::Reckoned)
+        | Value::MemoryBudget(MemoryBudget::FromTheEnvironment)
         | Value::WebAddresses(_)
         | Value::WebAddress(_)
         | Value::Switch(_)
@@ -1299,6 +1377,7 @@ fn set(entry: &mut EffectiveSetting, value: &str, source: Source) -> Result<(), 
             })?;
     entry.value = parsed;
     entry.source = source;
+    entry.resolved = None;
     Ok(())
 }
 
@@ -1540,7 +1619,8 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | Value::Moment(_)
             | Value::WebAddresses(_)
             | Value::WebAddress(_)
-            | Value::DiskSpace(_),
+            | Value::DiskSpace(_)
+            | Value::MemoryBudget(_),
         )
         | (
             SettingId::OutputFormat
@@ -1631,6 +1711,7 @@ mod tests {
                 }
                 Value::SpillSpace(_) => Value::SpillSpace(SpillSpace::Unbounded),
                 Value::DiskSpace(_) => Value::DiskSpace(DiskSpace::Unbounded),
+                Value::MemoryBudget(_) => Value::MemoryBudget(MemoryBudget::Bounded(1)),
                 Value::OutputFormat(_)
                 | Value::SpillMode(_)
                 | Value::Threads(_)

@@ -39,6 +39,15 @@ pub enum MemorySetBy {
     MachineMemory,
 }
 
+impl MemorySetBy {
+    pub(crate) fn from_the_platform(set_by: MemoryLimitSetBy) -> Self {
+        match set_by {
+            MemoryLimitSetBy::ControlGroup(limit_file) => Self::ControlGroup(limit_file),
+            MemoryLimitSetBy::MachineMemory => Self::MachineMemory,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MemoryNeeded {
     pub one_scans_peak: PeakMemory,
@@ -114,10 +123,7 @@ fn refuse_memory_below_what_the_scans_need(need: MemoryNeeded) -> Result<(), Sta
     }
     Err(StartRefusal::MemoryBelowWhatTheScansNeed {
         may_use: may_use.bytes,
-        set_by: match may_use.set_by {
-            MemoryLimitSetBy::ControlGroup(limit_file) => MemorySetBy::ControlGroup(limit_file),
-            MemoryLimitSetBy::MachineMemory => MemorySetBy::MachineMemory,
-        },
+        set_by: MemorySetBy::from_the_platform(may_use.set_by),
         need,
     })
 }

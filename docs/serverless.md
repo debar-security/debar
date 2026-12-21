@@ -33,7 +33,7 @@ copy-directory = "/tmp"
 
 ## How large the function must be
 
-At the default limits one scan's peak memory is 3,350,354,052 bytes and `spill.space` at `auto`, one scan's worst case, is 4,092,788,736 bytes. Give the function memory above the peak, with room for the process itself (at most 64 MiB once ready) and the image pages a scan touches, and temporary space of at least `spill.space`: 4 GiB of memory and 4 GiB of temporary space hold one scan at the defaults.
+At the default limits one scan's peak memory is 3,350,354,052 bytes. Give the function memory above the peak, with room for the process itself (at most 64 MiB once ready) and the image pages a scan touches: `memory.budget` at `auto` takes 7/8 of what the function may use beyond 64 MiB, and a 4 GiB function (3,699,376,128 bytes) holds one scan at the defaults. `spill.space` at `auto` fits the temporary space the function has: one scan's worst case, 4,092,788,736 bytes, at most 7/8 of the free space in `spill.directory` for each scan at once, in whole 16,842,752-byte steps. The default 512 MiB `/tmp` gives 27 steps, 454,754,304 bytes, and content a scan produces beyond that and `memory.produced-bytes` is not scanned and is named `spill-space` among the limits reached. `debar settings` prints both resolved values.
 
 A smaller function needs lower limits. Every limit lowered leaves an object past it not wholly scanned, always reported with the limit it reached, never clean. For example, these hold one scan within 1,053,052,292 bytes of memory and 960,036,864 bytes of spill, and fit a function with 1.5 GiB of memory and 1 GiB of temporary space:
 
