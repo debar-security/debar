@@ -2,7 +2,7 @@
 #![allow(clippy::panic)]
 
 use xtask::bound_ledger::{Basis, RecordedBound, UNSETTLED, UnsettledBound};
-use xtask::bounds::{BoundFinding, bound_findings, is_a_study_note};
+use xtask::bounds::{BoundFinding, REPORTING_ONLY_HELPERS, bound_findings, is_a_study_note};
 use xtask::requirements::TextFile;
 use xtask::setting_defaults::SETTINGS_TABLE;
 
@@ -245,6 +245,10 @@ fn a_dropped_admission_is_refused_however_it_is_dropped() {
         "context.admit(needed).ok();",
         "context.admit(needed).err();",
         "let _ = (context.admit(needed));",
+        "let _ = context.admit_a_part(needed);",
+        "context.admit_a_view(needed).ok();",
+        "let _ = context.admit_a_declared_size(None);",
+        "let _ = self.admission_a_level_below(length);",
     ] {
         let found = findings_of(&format!("fn f() {{\n    {dropped}\n}}\n"));
 
@@ -279,6 +283,176 @@ fn an_admission_that_is_asked_returned_or_kept_is_accepted() {
             "{kept}"
         );
     }
+}
+
+fn empty_refusal(path: &str, line: usize) -> BoundFinding {
+    BoundFinding::EmptyRefusalArm {
+        path: path.to_owned(),
+        line,
+    }
+}
+
+#[test]
+fn an_empty_arm_over_a_refusal_is_refused_however_it_is_written() {
+    for silent in [
+        "match context.admit(needed) { Ok(()) | Err(_) => {} }",
+        "match context.admit(needed) { Ok(()) => work(), Err(_) => {} }",
+        "match context.admit(needed) { Ok(()) => work(), Err(_) => () }",
+        "match context.admit(needed) { Ok(()) => work(), Err(limit) => { () } }",
+        "match context.admit(needed) { Ok(()) => work(), _ => {} }",
+        "match context.admit(needed) { Ok(()) => work(), refused => {} }",
+        "match context.admit(needed) { Ok(()) => work(), Err(_) if quiet => {} Err(limit) => return Err(limit) }",
+        "match context.admit_a_part(needed) { Ok(()) => work(), Err(_) => {} }",
+        "match context.admit_a_view(needed) { Ok(()) => work(), Err(_) => {} }",
+        "match context.admit_a_declared_size(None) { Ok(()) => work(), Err(_) => {} }",
+        "match self.admission(needed) { Ok(()) => work(), Err(_) => {} }",
+        "match (context.admit(needed)) { Ok(()) => work(), Err(_) => {} }",
+        "match context.admit(needed).ok() { Some(()) => work(), None => {} }",
+        "match context.admit(needed).err() { Some(_) => {} None => work() }",
+        "if let Err(_) = context.admit(needed) {}",
+        "if let Err(limit) = context.admit(needed) { () }",
+        "if let Ok(()) = context.admit(needed) { work(); } else {}",
+        "if context.admit(needed).is_err() {}",
+        "if !context.admit(needed).is_ok() {}",
+        "if context.admit(needed).is_ok() { work(); } else {}",
+        "if context.admit(needed).is_err() || read < length {}",
+        "if context.admit(needed).is_ok() && read < length { work(); } else {}",
+    ] {
+        assert_eq!(
+            checked(
+                &[source(
+                    FORMAT_PATH,
+                    &format!("fn f() {{\n    {silent}\n}}\n")
+                )],
+                &[]
+            ),
+            vec![empty_refusal(FORMAT_PATH, 2)],
+            "{silent}"
+        );
+    }
+}
+
+#[test]
+fn a_refusal_that_stops_or_is_acted_on_is_accepted() {
+    for handled in [
+        "match context.admit(needed) { Ok(()) => {} Err(limit) => return Err(limit) }",
+        "match context.admit(needed) { Ok(()) => (), Err(_) => return }",
+        "match context.admit(needed) { Ok(()) => work(), Err(_) => { skip(); } }",
+        "match context.admit(needed) { Ok(_) => {} Err(_) => return Ok(Step::Ended) }",
+        "match context.admit(needed).ok() { Some(()) => {} None => return }",
+        "match context.admit(needed).err() { Some(limit) => return Err(limit), None => {} }",
+        "if let Err(limit) = context.admit(needed) { return Err(limit); }",
+        "if let Ok(()) = context.admit(needed) { work(); }",
+        "if context.admit(needed).is_err() { return; }",
+        "if context.admit(needed).is_ok() { work(); }",
+        "if context.admit(needed).is_ok() { work(); } else { return; }",
+        "match context.admit_many(needed) { Ok(()) | Err(_) => {} }",
+        "match context.room() { Ok(()) | Err(_) => {} }",
+        "if context.room().is_err() {}",
+    ] {
+        assert_eq!(
+            findings_of(&format!("fn f() {{\n    {handled}\n}}\n")),
+            Vec::<String>::new(),
+            "{handled}"
+        );
+    }
+}
+
+fn the_helper(path: &str, function: &str, caller_after: &str) -> TextFile {
+    source(
+        path,
+        &format!(
+            "impl ModuleContext {{\n    pub fn {function}(&mut self, needed: u64) {{\n        match self.admit(needed) {{ Ok(()) | Err(_) => {{}} }}\n    }}\n}}\n{caller_after}"
+        ),
+    )
+}
+
+#[test]
+fn a_reporting_only_helper_may_hold_the_empty_arm() {
+    for (path, function) in REPORTING_ONLY_HELPERS {
+        assert_eq!(
+            checked(&[the_helper(path, function, "")], &[]),
+            Vec::new(),
+            "{path} {function}"
+        );
+    }
+}
+
+#[test]
+fn the_helper_name_earns_nothing_in_another_file() {
+    for (_, function) in REPORTING_ONLY_HELPERS {
+        assert_eq!(
+            checked(&[the_helper(FORMAT_PATH, function, "")], &[]),
+            vec![empty_refusal(FORMAT_PATH, 3)],
+            "{function}"
+        );
+    }
+}
+
+#[test]
+fn a_must_stop_caller_with_an_empty_refusal_arm_is_refused_even_beside_the_helper() {
+    for (path, function) in REPORTING_ONLY_HELPERS {
+        let caller = "fn must_stop(context: &mut ModuleContext) {\n    match context.admit(needed) { Ok(()) | Err(_) => {} }\n    read_everything();\n}\n";
+
+        assert_eq!(
+            checked(&[the_helper(path, function, caller)], &[]),
+            vec![empty_refusal(path, 7)],
+            "{path} {function}"
+        );
+    }
+}
+
+#[test]
+fn an_empty_refusal_arm_in_any_other_function_of_the_helpers_file_is_refused() {
+    for (path, function) in REPORTING_ONLY_HELPERS {
+        let found = checked(&[the_helper(path, "charge_and_carry_on", "")], &[]);
+
+        assert_eq!(
+            found,
+            vec![
+                empty_refusal(path, 3),
+                BoundFinding::StaleReportingOnlyHelper {
+                    path: path.to_owned(),
+                    function: function.to_owned(),
+                },
+            ],
+            "{path} {function}"
+        );
+    }
+}
+
+#[test]
+fn a_reporting_only_helper_that_is_gone_from_its_file_is_refused() {
+    for (path, function) in REPORTING_ONLY_HELPERS {
+        assert_eq!(
+            checked(&[source(path, "fn other() {}\n")], &[]),
+            vec![BoundFinding::StaleReportingOnlyHelper {
+                path: path.to_owned(),
+                function: function.to_owned(),
+            }],
+            "{path} {function}"
+        );
+    }
+}
+
+#[test]
+fn a_reporting_only_helper_whose_file_is_not_among_the_sources_is_not_called_gone() {
+    assert_eq!(
+        checked(&[source(FORMAT_PATH, "fn other() {}\n")], &[]),
+        Vec::new()
+    );
+}
+
+#[test]
+fn an_empty_refusal_arm_says_where_and_how_to_report_without_stopping() {
+    let found = findings_of("fn f() {\n    if let Err(_) = context.admit(needed) {}\n}\n");
+
+    assert_eq!(
+        found,
+        vec![format!(
+            "{FORMAT_PATH}:2 carries on when the context's admission refuses, with an empty arm for the refusal (Constitution §15). Stop on the refusal: return it, or end the object. Only where the context has already recorded the refusal and nothing here may stop, call a reporting-only helper; the check accepts an empty refusal arm only in charge_noting_any_refusal in crates/formats/src/context.rs"
+        )]
+    );
 }
 
 #[test]
