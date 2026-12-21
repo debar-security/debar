@@ -64,6 +64,8 @@ const BZIP2_BLOCKS: usize = 2000;
 const XZ_BLOCKS: usize = 4000;
 const LZMA2_CHUNKS: usize = 4000;
 const SEVEN_ZIP_FOLDERS: usize = 400;
+const PDF_OBJECTS: u32 = 2000;
+const PDF_DICTIONARY_NAMES: u32 = 40;
 const DEFLATE64_METHOD: u16 = 9;
 const DEFLATE_METHOD: u16 = 8;
 const CODE_LENGTH_ORDER: [usize; 19] = [
@@ -207,6 +209,26 @@ pub const GENERATORS: &[Generator] = &[
         input: "a FlateDecode stream of empty dynamic blocks",
         event_kinds: &["InflatedBlock"],
         build: pdf_stream_of_empty_dynamic_blocks,
+    },
+    Generator {
+        format: "PDF",
+        input: "many objects with no dictionary",
+        event_kinds: &["DocumentWalk"],
+        build: || pdf_of_many_objects(|number| format!("{number} 0 obj\n1\nendobj\n")),
+    },
+    Generator {
+        format: "PDF",
+        input: "many objects with a one-byte stream after a dictionary of 40 names",
+        event_kinds: &["DocumentWalk"],
+        build: || {
+            let names = (1..=PDF_DICTIONARY_NAMES)
+                .map(|name| format!("/K{name} {name}"))
+                .collect::<Vec<_>>()
+                .join(" ");
+            pdf_of_many_objects(|number| {
+                format!("{number} 0 obj\n<< /Length 1 {names} >>\nstream\nX\nendstream\nendobj\n")
+            })
+        },
     },
     Generator {
         format: "cabinet",
@@ -663,6 +685,15 @@ fn pdf_stream_of_empty_dynamic_blocks() -> Vec<u8> {
     document.extend_from_slice(&stream);
     document.extend_from_slice(b"\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n");
     document
+}
+
+fn pdf_of_many_objects(object: impl Fn(u32) -> String) -> Vec<u8> {
+    let mut document = String::from("%PDF-1.5\n");
+    for number in 10..10 + PDF_OBJECTS {
+        document.push_str(&object(number));
+    }
+    document.push_str("trailer\n<< /Root 1 0 R >>\n%%EOF\n");
+    document.into_bytes()
 }
 
 fn one_byte_mszip_cabinet(frame: &[u8]) -> Vec<u8> {

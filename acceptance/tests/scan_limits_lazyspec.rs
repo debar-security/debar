@@ -1878,13 +1878,13 @@ mod pdf_object_cost {
 
     use std::path::Path;
 
+    use acceptance::scan_time_envelope::INSTRUCTIONS_A_UNIT_STANDS_FOR;
     use acceptance::{compile, instructions_to_measure_scan, scratch_directory, write_file};
 
     use super::work_units_to_scan;
 
     const REQUIREMENT: &str =
         "Reading A PDF Of Many Small Objects Never Costs More Than It Is Charged";
-    const INSTRUCTIONS_A_UNIT_STANDS_FOR: u64 = 35;
     const FILE_TYPES: &str = "0:0:255044462d:PDF document:CL_TYPE_ANY:CL_TYPE_PDF\n";
     const PATTERN: &str = "Test.Absent:0:*:6465626172206d6561737572656d656e74\n";
     const SMALL_CLEAN_FILE: &[u8] = b"a small clean file of text\n";

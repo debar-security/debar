@@ -1,6 +1,6 @@
 use crate::requirements::TextFile;
 
-pub const ALLOWED_CHARGE_SITES: [&str; 97] = [
+pub const ALLOWED_CHARGE_SITES: [&str; 98] = [
     "crates/formats/src/aspack_packed_executables.rs",
     "crates/formats/src/aspack_packed_executables/blocks.rs",
     "crates/formats/src/authenticode/digests.rs",
@@ -36,6 +36,7 @@ pub const ALLOWED_CHARGE_SITES: [&str; 97] = [
     "crates/formats/src/ole2/zlib_stream.rs",
     "crates/formats/src/packed_executables/tag_bit_stream.rs",
     "crates/formats/src/packed_executables/working_image.rs",
+    "crates/formats/src/pdf/document.rs",
     "crates/formats/src/pdf/document_parts.rs",
     "crates/formats/src/pdf/extraction.rs",
     "crates/formats/src/pdf/filters.rs",
