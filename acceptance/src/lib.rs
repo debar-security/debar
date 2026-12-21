@@ -307,13 +307,27 @@ pub struct MemoryOnceReady {
 }
 
 pub fn memory_once_ready(image: &Path, into: &Path) -> Outcome<MemoryOnceReady> {
-    let input = into.join("input.fifo");
-    run(Command::new("mkfifo").arg(&input))?;
+    let copy = uncached_copy_no_other_process_holds(image, into)?;
+    let memory = memory_once_ready_mapping(&copy, into);
+    fs::remove_file(&copy)?;
+    memory
+}
+
+fn uncached_copy_no_other_process_holds(image: &Path, into: &Path) -> Outcome<PathBuf> {
+    let copy = into.join("measured.image");
+    fs::copy(image, &copy)?;
+    File::open(&copy)?.sync_all()?;
     run(Command::new("dd")
-        .arg(format!("if={}", image.display()))
+        .arg(format!("if={}", copy.display()))
         .arg("iflag=nocache")
         .arg("count=0")
         .arg("status=none"))?;
+    Ok(copy)
+}
+
+fn memory_once_ready_mapping(image: &Path, into: &Path) -> Outcome<MemoryOnceReady> {
+    let input = into.join("input.fifo");
+    run(Command::new("mkfifo").arg(&input))?;
     let mut child = Command::new(&release_binaries()?.debar)
         .arg("comparison-report")
         .arg("--image")
