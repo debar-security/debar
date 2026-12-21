@@ -159,7 +159,7 @@ Each joins the settings table in the step that builds it. `stream.memory`, `memo
 | `daemon.client-retries` | how many times `debar scan --daemon` retries a `503` | no | 3 |
 | `walk.exclude` | paths a walk does not enter, as one regular expression matched anywhere in a path | no | none |
 | `walk.entries` | the most directory entries one walk lists | no | 10,000,000 |
-| `walk.one-filesystem` | whether a walk stays on the filesystem of the path named | no | off |
+| `walk.one-filesystem` | whether a walk stays on the filesystem of the path named, told apart by device number | no | off |
 | `walk.follow-file-links`, `walk.follow-directory-links` | whether a walk follows a link met inside a directory, to a file or to a directory | no | off |
 | `confinement.required` | whether start is refused when the operating system cannot confine Debar | no | on |
 | `log.format` | `json` or `text` log records, on standard error | no | `json` |

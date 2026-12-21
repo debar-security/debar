@@ -1101,7 +1101,7 @@ pub fn settings_table() -> [Setting; 88] {
             scope: Scope::Walk,
             setting: "one-filesystem",
             kind: Kind::Switch { default: false },
-            does: "Whether a walk stays on the filesystem of the path named; when true, a file or directory on another filesystem, such as one mounted inside the tree, is neither opened nor entered, and gets a skipped record with the reason `other-filesystem`.",
+            does: "Whether a walk stays on the filesystem of the path named; when true, a file or directory on another filesystem, such as one mounted inside the tree, is neither opened nor entered, and gets a skipped record with the reason `other-filesystem`. A filesystem is told apart by the device number the system reports for it, so each btrfs subvolume counts as a filesystem of its own, and a FUSE or overlay filesystem can report numbers that mislead it.",
             bound: Bound::NotABound,
             per_request: PerRequest::NotAllowed,
             applies: Applies::Live,
@@ -1131,7 +1131,7 @@ pub fn settings_table() -> [Setting; 88] {
             scope: Scope::Walk,
             setting: "exclude",
             kind: Kind::ExcludedPaths,
-            does: "A regular expression; a file or directory met inside a directory whose path it matches anywhere is neither opened nor entered, and gets a skipped record with the reason `excluded`. Join several with `|`. A path named on the command line is walked whatever it matches.",
+            does: "A regular expression, matched against each path as the walk writes it, starting from the path named: a relative path named gives relative paths, which a pattern anchored at `/`, such as `^/home`, never matches. A file or directory met inside a directory whose path it matches anywhere is neither opened nor entered, and gets a skipped record with the reason `excluded`. Join several with `|`. A path named on the command line is walked whatever it matches.",
             bound: Bound::Ceiling {
                 bounds: "the paths a walk reaches",
                 sizing: "each entry's path is matched once, in time that grows with its length; a directory excluded spares the walk everything beneath it",

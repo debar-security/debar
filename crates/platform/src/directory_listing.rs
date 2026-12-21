@@ -5,12 +5,15 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::ptr::NonNull;
 
 pub(crate) struct DirectoryListing {
-    stream: NonNull<libc::DIR>,
+    open: Option<OpenStream>,
 }
 
-// SAFETY: the stream is owned by this value alone, and every call on it goes
-// through &mut self, so no two threads ever use it at once.
-unsafe impl Send for DirectoryListing {}
+struct OpenStream(NonNull<libc::DIR>);
+
+// SAFETY: the stream is owned by this value alone, and the C library lets a
+// directory stream be read and closed from a thread other than the one that
+// opened it; Sync is not claimed, so it is never used from two threads at once.
+unsafe impl Send for OpenStream {}
 
 impl DirectoryListing {
     pub(crate) fn of(opened_for_reading: OwnedFd) -> io::Result<Self> {
@@ -19,7 +22,9 @@ impl DirectoryListing {
         // on success the stream takes it over, and on failure it stays ours.
         let stream = unsafe { libc::fdopendir(descriptor) };
         if let Some(stream) = NonNull::new(stream) {
-            return Ok(Self { stream });
+            return Ok(Self {
+                open: Some(OpenStream(stream)),
+            });
         }
         let reason = io::Error::last_os_error();
         // SAFETY: fdopendir failed, so the descriptor is still open and
@@ -29,13 +34,23 @@ impl DirectoryListing {
     }
 
     pub(crate) fn next_name(&mut self) -> Option<io::Result<OsString>> {
+        let read = self.open.as_mut()?.next_name();
+        if !matches!(read, Some(Ok(_))) {
+            self.open = None;
+        }
+        read
+    }
+}
+
+impl OpenStream {
+    fn next_name(&mut self) -> Option<io::Result<OsString>> {
         loop {
             // SAFETY: __errno_location only returns where this thread's errno lives.
             let errno = unsafe { libc::__errno_location() };
             // SAFETY: errno is this thread's own, valid to write for its whole life.
             unsafe { *errno = 0 };
             // SAFETY: the stream is open for as long as self and used by no one else.
-            let entry = unsafe { libc::readdir(self.stream.as_ptr()) };
+            let entry = unsafe { libc::readdir(self.0.as_ptr()) };
             let Some(entry) = NonNull::new(entry) else {
                 let reason = io::Error::last_os_error();
                 return match reason.raw_os_error() {
@@ -66,11 +81,13 @@ impl Iterator for DirectoryListing {
     }
 }
 
-impl Drop for DirectoryListing {
+impl std::iter::FusedIterator for DirectoryListing {}
+
+impl Drop for OpenStream {
     fn drop(&mut self) {
         // SAFETY: the stream was opened by fdopendir, is closed only here, once,
         // and nothing uses it after.
-        unsafe { libc::closedir(self.stream.as_ptr()) };
+        unsafe { libc::closedir(self.0.as_ptr()) };
     }
 }
 
