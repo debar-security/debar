@@ -119,11 +119,13 @@ impl FolderFrames for MszipFrames<'_> {
                 Frame::LastBeforeTheInputFailed
             }
         };
-        if let Frame::Decoded { length } = frame {
-            self.input.cabinet().charge_decoded(length)?;
-        } else {
-            self.input.cabinet().charge_decoded(FRAME_BYTES)?;
-        }
+        self.codec
+            .produced(u64::try_from(self.window_position).unwrap_or(u64::MAX))?;
+        let length = match frame {
+            Frame::Decoded { length } => length,
+            Frame::LastBeforeTheInputFailed | Frame::NoMore => FRAME_BYTES,
+        };
+        self.input.cabinet().charge_decoded(length)?;
         Ok(frame)
     }
 }
@@ -196,6 +198,7 @@ impl<'o> MszipFrames<'o> {
                 break;
             }
         }
+        self.hand_in_what_was_taken()?;
         if self.window_position > 0 {
             self.flush(self.window_position)?;
         }

@@ -153,7 +153,11 @@ impl Inflater {
             taken = taken.saturating_add(taken_now);
             self.total_in = self.total_in.saturating_add(as_count(taken_now));
             self.window_held = self.window_held.saturating_add(made);
-            if self.refused_for(self.input.taken(as_count(taken_now)).is_err()) {
+            let handed_in = self
+                .input
+                .taken(as_count(taken_now))
+                .and_then(|()| self.input.produced(as_count(made)));
+            if self.refused_for(handed_in.is_err()) {
                 return None;
             }
             if status != TINFLStatus::BlockBoundary {

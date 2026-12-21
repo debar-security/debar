@@ -892,6 +892,10 @@ mod tests {
             ByteWork::TakenBy(Codec::ThirdPartyDeflate),
             u64::try_from(compressed.len()).unwrap(),
         );
+        inflation.charge_bytes(
+            ByteWork::ProducedBy(Codec::ThirdPartyDeflate),
+            u64::try_from(decoded.len()).unwrap(),
+        );
         let least = u64::try_from(decoded.len()).unwrap() / BYTES_DECODED_FOR_A_WORK_UNIT;
         let most = read_and_written.div_ceil(BYTES_DECODED_FOR_A_WORK_UNIT) + inflation.spent() + 1;
         assert!(
@@ -902,7 +906,7 @@ mod tests {
         );
         assert!(
             work.spent() <= most,
-            "charged {} units for {read_and_written} bytes read and written, its blocks and its input, past {most}",
+            "charged {} units for {read_and_written} bytes read and written, its blocks, its input and its output, past {most}",
             work.spent()
         );
     }

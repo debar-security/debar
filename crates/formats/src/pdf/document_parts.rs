@@ -451,6 +451,10 @@ mod tests {
             ByteWork::TakenBy(Codec::ThirdPartyDeflate),
             u64::try_from(zlib_of(&content).len()).unwrap(),
         );
+        one_inflation.charge_bytes(
+            ByteWork::ProducedBy(Codec::ThirdPartyDeflate),
+            u64::try_from(CONTENT_BYTES).unwrap(),
+        );
         let content_produced =
             u64::try_from(CONTENT_BYTES).unwrap() / BYTES_DECODED_FOR_A_WORK_UNIT;
         let one_decoding = content_produced + one_inflation.spent();
@@ -460,7 +464,7 @@ mod tests {
         );
         assert!(
             work.spent() < 2 * (one_decoding + content_produced),
-            "{} work units charged, for {one_decoding} a decoding of the content, its one block and its input, and at most {content_produced} each to keep the content and its text",
+            "{} work units charged, for {one_decoding} a decoding of the content, its one block, its input and its output, and at most {content_produced} each to keep the content and its text",
             work.spent()
         );
     }

@@ -48,9 +48,10 @@ const USAGE: &str = "usage: debar comparison-report --image IMAGE [--objects DIR
   reports the first limit reached as a potentially unwanted detection, or\n\
   --unproved-extra-content, which also scans extra content no comparison has proved yet, such\n\
   as a RAR comment the reference drops; no scan setting does.\n\
-       debar measure-scan --image IMAGE [--threads COUNT] [--every-match] PATH...\n\
+       debar measure-scan --image IMAGE [--threads COUNT] [--every-match] [--SETTING=VALUE]... PATH...\n\
   Scans every regular file under each PATH as a top-level object, COUNT files at once (default\n\
-  1), each to its first strong detection unless --every-match is given, and prints how many bytes were scanned, how many were read and read again, how fast, how\n\
+  1), under the default limits but for each SETTING, limits.scan-size or limits.file-size, written\n\
+  as debar settings takes it, each to its first strong detection unless --every-match is given, and prints how many bytes were scanned, how many were read and read again, how fast, how\n\
   much of the scan time limit's work they took, and the verdict and detections of every file\n\
   with any, as JSON. It is for measuring throughput, not for users.\n\
   comparison-report and measure-scan take image.copy-directory, image.largest-copied and\n\
@@ -145,6 +146,7 @@ enum Request {
         image: PathBuf,
         threads: ThreadCount,
         matching: Matching,
+        given_settings: Vec<(String, String)>,
         inputs: Vec<PathBuf>,
     },
     MatchedContent {
@@ -193,12 +195,14 @@ pub fn run_measuring_tool(arguments: &[OsString]) -> ExitCode {
             image,
             threads,
             matching,
+            given_settings,
             inputs,
-        } => tool_settings(Vec::new()).and_then(|effective| {
+        } => tool_settings(given_settings).and_then(|effective| {
             measure_scan(
                 &image,
                 threads,
                 matching,
+                &effective.scan_settings().limits,
                 &inputs,
                 &effective.command_settings().mapping_rules(),
             )
@@ -257,11 +261,13 @@ fn request_from(arguments: &[OsString]) -> Option<Request> {
         }
         [command, flag, image, rest @ ..] if command == "measure-scan" && flag == "--image" => {
             let (threads, rest) = threads_from(rest)?;
-            let (matching, inputs) = matching_from(rest);
+            let (matching, rest) = matching_from(rest);
+            let (given_settings, inputs) = measure_scan_settings_from(rest)?;
             (!inputs.is_empty()).then(|| Request::MeasureScan {
                 image: PathBuf::from(image),
                 threads,
                 matching,
+                given_settings,
                 inputs: inputs.iter().map(PathBuf::from).collect(),
             })
         }
@@ -278,6 +284,8 @@ fn request_from(arguments: &[OsString]) -> Option<Request> {
     }
 }
 
+const MEASURE_SCAN_SETTINGS: [&str; 2] = ["limits.scan-size", "limits.file-size"];
+
 const MATCHED_CONTENT_SETTINGS: [&str; 11] = [
     "image.copy-directory",
     "image.largest-copied",
@@ -291,6 +299,27 @@ const MATCHED_CONTENT_SETTINGS: [&str; 11] = [
     "limits.solid-blocks-kept",
     "limits.files",
 ];
+
+type SettingsBeforeTheInputs<'a> = (Vec<(String, String)>, &'a [OsString]);
+
+fn measure_scan_settings_from(mut options: &[OsString]) -> Option<SettingsBeforeTheInputs<'_>> {
+    let mut given = Vec::new();
+    while let Some((option, rest)) = options.split_first() {
+        let Some((name, value)) = option
+            .to_str()
+            .and_then(|option| option.strip_prefix("--"))
+            .and_then(|setting| setting.split_once('='))
+        else {
+            break;
+        };
+        if !MEASURE_SCAN_SETTINGS.contains(&name) {
+            return None;
+        }
+        given.push((name.to_owned(), value.to_owned()));
+        options = rest;
+    }
+    Some((given, options))
+}
 
 fn matched_content_settings_from(
     mut options: &[OsString],

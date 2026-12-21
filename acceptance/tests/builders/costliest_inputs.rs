@@ -24,6 +24,7 @@ pub struct Generator {
     pub format: &'static str,
     pub input: &'static str,
     pub event_sites: &'static [(&'static str, &'static str)],
+    pub settings: &'static [&'static str],
     pub build: fn() -> Vec<u8>,
 }
 
@@ -75,6 +76,13 @@ pub const FILE_TYPES: &str = "\
 
 const BODY_BYTES: usize = 256 * 1024;
 const MEMBERS: usize = 2000;
+const DISCARDED_LITERALS: usize = 4 * 1024 * 1024;
+const DISCARDED_MATCHED_BYTES: usize = 16 * 1024 * 1024;
+const SCAN_SIZE_USED_UP: &[&str] = &["--limits.scan-size=1MiB"];
+const LONGEST_MATCH_SYMBOL: usize = 285;
+const LONGEST_DEFLATE_MATCH: usize = 258;
+const LONGEST_DEFLATE64_MATCH: usize = 65_538;
+const DEFLATE64_LONGEST_MATCH_EXTRA: u32 = 0xffff;
 const EMPTY_DYNAMIC_BLOCKS: usize = 1500;
 const MSZIP_DYNAMIC_BLOCKS: usize = 350;
 const MSZIP_FIXED_BLOCKS: usize = 30_000;
@@ -104,6 +112,7 @@ const END_OF_LZMA2: u8 = 0x00;
 pub const GENERATORS: &[Generator] = &[
     Generator {
         format: "Flash",
+        settings: &[],
         input: "15-bit literal codes",
         event_sites: &[
             (CODEC_INPUT, "DeflateBlock"),
@@ -113,6 +122,7 @@ pub const GENERATORS: &[Generator] = &[
     },
     Generator {
         format: "Flash",
+        settings: &[],
         input: "1-bit literal codes",
         event_sites: &[
             (CODEC_INPUT, "DeflateBlock"),
@@ -122,36 +132,42 @@ pub const GENERATORS: &[Generator] = &[
     },
     Generator {
         format: "Flash",
+        settings: &[],
         input: "text at best compression",
         event_sites: &[],
         build: text_at_best_compression,
     },
     Generator {
         format: "Flash",
+        settings: &[],
         input: "one stored stream",
         event_sites: &[(CODEC_INPUT, "DeflateBlock")],
         build: one_stored_stream,
     },
     Generator {
         format: "Flash",
+        settings: &[],
         input: "one-byte stored blocks",
         event_sites: &[(CODEC_INPUT, "DeflateBlock")],
         build: one_byte_stored_blocks,
     },
     Generator {
         format: "Flash",
+        settings: &[],
         input: "empty fixed blocks",
         event_sites: &[(CODEC_INPUT, "DeflateBlock")],
         build: || flash_of_fixed_blocks(false),
     },
     Generator {
         format: "Flash",
+        settings: &[],
         input: "fixed blocks of one literal",
         event_sites: &[(CODEC_INPUT, "DeflateBlock")],
         build: || flash_of_fixed_blocks(true),
     },
     Generator {
         format: "Flash",
+        settings: &[],
         input: "empty dynamic blocks with the longest code-length codes",
         event_sites: EVERY_DEFLATE_DECODER_EVENT,
         build: || {
@@ -160,6 +176,7 @@ pub const GENERATORS: &[Generator] = &[
     },
     Generator {
         format: "Flash",
+        settings: &[],
         input: "empty dynamic blocks with the shortest code-length codes",
         event_sites: EVERY_DEFLATE_DECODER_EVENT,
         build: || {
@@ -168,12 +185,14 @@ pub const GENERATORS: &[Generator] = &[
     },
     Generator {
         format: "Flash",
+        settings: &[],
         input: "empty dynamic blocks with lengths in runs",
         event_sites: EVERY_DEFLATE_DECODER_EVENT,
         build: || flash_of_empty_dynamic_blocks(&RUN_CODE_LENGTH_CODES, HeaderLengths::InRuns),
     },
     Generator {
         format: "ZIP",
+        settings: &[],
         input: "many empty Deflate members",
         event_sites: &[
             (ZIP_MEMBERS, "CompressedMember"),
@@ -187,18 +206,21 @@ pub const GENERATORS: &[Generator] = &[
     },
     Generator {
         format: "ZIP",
+        settings: &[],
         input: "many empty stored members",
         event_sites: &[(SCAN_CORE, "ContentOutput")],
         build: || many_zip_members(|name| Member::stored(name, b"")),
     },
     Generator {
         format: "ZIP",
+        settings: &[],
         input: "many one-byte stored members",
         event_sites: &[(SCAN_CORE, "ContentOutput")],
         build: || many_zip_members(|name| Member::stored(name, b"x")),
     },
     Generator {
         format: "ZIP",
+        settings: &[],
         input: "a Deflate member of empty dynamic blocks",
         event_sites: &[
             (ZIP_MEMBERS, "CompressedMember"),
@@ -209,6 +231,7 @@ pub const GENERATORS: &[Generator] = &[
     },
     Generator {
         format: "ZIP",
+        settings: &[],
         input: "a Deflate64 member of empty fixed blocks",
         event_sites: &[
             (ZIP_MEMBERS, "CompressedMember"),
@@ -218,6 +241,7 @@ pub const GENERATORS: &[Generator] = &[
     },
     Generator {
         format: "ZIP",
+        settings: &[],
         input: "a Deflate64 member of empty dynamic blocks",
         event_sites: &[
             (ZIP_MEMBERS, "CompressedMember"),
@@ -227,31 +251,90 @@ pub const GENERATORS: &[Generator] = &[
         build: zip_deflate64_member_of_empty_dynamic_blocks,
     },
     Generator {
+        format: "ZIP",
+        settings: SCAN_SIZE_USED_UP,
+        input: "a Deflate member of 1-bit literal codes, decoded past the scan size and discarded",
+        event_sites: &[
+            (ZIP_MEMBERS, "CompressedMember"),
+            (CODEC_INPUT, "CompressedMember"),
+            (CODEC_INPUT, "InflatedBlock"),
+        ],
+        build: || discarded_zip_member(DEFLATE_METHOD, &one_bit_literal_stream()),
+    },
+    Generator {
+        format: "ZIP",
+        settings: SCAN_SIZE_USED_UP,
+        input: "a Deflate member of the longest matches, decoded past the scan size and discarded",
+        event_sites: &[
+            (ZIP_MEMBERS, "CompressedMember"),
+            (CODEC_INPUT, "CompressedMember"),
+            (CODEC_INPUT, "InflatedBlock"),
+        ],
+        build: || {
+            discarded_zip_member(
+                DEFLATE_METHOD,
+                &longest_matches_stream(LongestMatch::Deflate),
+            )
+        },
+    },
+    Generator {
+        format: "ZIP",
+        settings: SCAN_SIZE_USED_UP,
+        input: "a Deflate64 member of 1-bit literal codes, decoded past the scan size and discarded",
+        event_sites: &[
+            (ZIP_MEMBERS, "CompressedMember"),
+            (CODEC_INPUT, "DeflateBlock"),
+            (PREFIX_CODES, "CanonicalCodeTable"),
+        ],
+        build: || discarded_zip_member(DEFLATE64_METHOD, &one_bit_literal_stream()),
+    },
+    Generator {
+        format: "ZIP",
+        settings: SCAN_SIZE_USED_UP,
+        input: "a Deflate64 member of the longest matches, decoded past the scan size and discarded",
+        event_sites: &[
+            (ZIP_MEMBERS, "CompressedMember"),
+            (CODEC_INPUT, "DeflateBlock"),
+            (PREFIX_CODES, "CanonicalCodeTable"),
+        ],
+        build: || {
+            discarded_zip_member(
+                DEFLATE64_METHOD,
+                &longest_matches_stream(LongestMatch::Deflate64),
+            )
+        },
+    },
+    Generator {
         format: "gzip",
+        settings: &[],
         input: "many empty members",
         event_sites: EVERY_INFLATER_EVENT,
         build: gzip_of_many_empty_members,
     },
     Generator {
         format: "gzip",
+        settings: &[],
         input: "a member of empty dynamic blocks",
         event_sites: EVERY_INFLATER_EVENT,
         build: gzip_of_empty_dynamic_blocks,
     },
     Generator {
         format: "PDF",
+        settings: &[],
         input: "a FlateDecode stream of empty dynamic blocks",
         event_sites: EVERY_INFLATER_EVENT,
         build: pdf_stream_of_empty_dynamic_blocks,
     },
     Generator {
         format: "PDF",
+        settings: &[],
         input: "many objects with no dictionary",
         event_sites: &[(PDF_DOCUMENT, "DocumentWalk")],
         build: || pdf_of_many_objects(|number| format!("{number} 0 obj\n1\nendobj\n")),
     },
     Generator {
         format: "PDF",
+        settings: &[],
         input: "many objects with a one-byte stream after a dictionary of 40 names",
         event_sites: &[(PDF_DOCUMENT, "DocumentWalk")],
         build: || {
@@ -266,12 +349,14 @@ pub const GENERATORS: &[Generator] = &[
     },
     Generator {
         format: "cabinet",
+        settings: &[],
         input: "MSZIP empty fixed blocks",
         event_sites: &[(CODEC_INPUT, "DeflateBlock")],
         build: cabinet_of_mszip_empty_fixed_blocks,
     },
     Generator {
         format: "cabinet",
+        settings: &[],
         input: "MSZIP empty dynamic blocks",
         event_sites: &[
             (CODEC_INPUT, "DeflateBlock"),
@@ -281,6 +366,7 @@ pub const GENERATORS: &[Generator] = &[
     },
     Generator {
         format: "cabinet",
+        settings: &[],
         input: "LZX one-byte verbatim blocks",
         event_sites: &[
             (CABINET_LZX, "LzxBlock"),
@@ -290,24 +376,28 @@ pub const GENERATORS: &[Generator] = &[
     },
     Generator {
         format: "cabinet",
+        settings: &[],
         input: "LZX one-byte uncompressed blocks",
         event_sites: &[(CABINET_LZX, "LzxBlock")],
         build: || cabinet_of_one_byte_lzx_blocks(LzxBlocks::Uncompressed, LZX_UNCOMPRESSED_BLOCKS),
     },
     Generator {
         format: "RAR",
+        settings: &[],
         input: "RAR 1.5 literals",
         event_sites: &[(RAR3_DECODER, "Rar15Step")],
         build: rar15_of_literals,
     },
     Generator {
         format: "RAR",
+        settings: &[],
         input: "RAR 2.0 empty blocks, each with its tables",
         event_sites: &[(RAR20_TABLES, "RarBlock"), (RAR_CODES, "PrefixCache")],
         build: || rar20_of_empty_blocks(&rar20_compression::Block::Lz(Vec::new())),
     },
     Generator {
         format: "RAR",
+        settings: &[],
         input: "RAR 2.0 empty four-channel audio blocks, each with its tables",
         event_sites: &[(RAR20_TABLES, "RarBlock"), (RAR_CODES, "PrefixCache")],
         build: || {
@@ -319,18 +409,21 @@ pub const GENERATORS: &[Generator] = &[
     },
     Generator {
         format: "RAR",
+        settings: &[],
         input: "RAR 3.x empty blocks, each with its tables",
         event_sites: &[(RAR3_TABLES, "RarBlock"), (RAR_CODES, "PrefixCache")],
         build: rar3_of_empty_blocks_with_tables,
     },
     Generator {
         format: "RAR",
+        settings: &[],
         input: "RAR5 empty blocks, each with its tables",
         event_sites: &[(RAR5_DECODER, "RarBlock"), (RAR_CODES, "PrefixCache")],
         build: rar5_of_empty_blocks_with_tables,
     },
     Generator {
         format: "bzip2",
+        settings: &[],
         input: "one-byte blocks",
         event_sites: &[
             (BZIP2_STREAM, "Bzip2Block"),
@@ -345,6 +438,7 @@ pub const GENERATORS: &[Generator] = &[
     },
     Generator {
         format: "xz",
+        settings: &[],
         input: "empty blocks",
         event_sites: &[(XZ_UNPACKED, "XzBlock")],
         build: || {
@@ -356,6 +450,7 @@ pub const GENERATORS: &[Generator] = &[
     },
     Generator {
         format: "xz",
+        settings: &[],
         input: "one-byte LZMA2 chunks, each resetting its model",
         event_sites: &[(XZ_UNPACKED, "XzBlock"), (XZ_UNPACKED, "Lzma2Chunk")],
         build: || {
@@ -372,6 +467,7 @@ pub const GENERATORS: &[Generator] = &[
     },
     Generator {
         format: "7z",
+        settings: &[],
         input: "one-byte LZMA2 folders",
         event_sites: &[
             (SEVEN_ZIP_CODERS, "Lzma2Decoder"),
@@ -382,6 +478,7 @@ pub const GENERATORS: &[Generator] = &[
     },
     Generator {
         format: "7z",
+        settings: &[],
         input: "one-byte LZMA folders of the most literal coders",
         event_sites: &[
             (SEVEN_ZIP_CODERS, "LzmaModel"),
@@ -733,6 +830,79 @@ fn zip_deflate64_member_of_empty_fixed_blocks() -> Vec<u8> {
 fn zip_deflate64_member_of_empty_dynamic_blocks() -> Vec<u8> {
     let stream = raw_deflate_of_empty_dynamic_blocks(EMPTY_DYNAMIC_BLOCKS);
     zip_archive(&[Member::coded("blocks", DEFLATE64_METHOD, 0, &stream, b"")])
+}
+
+#[derive(Clone, Copy)]
+enum LongestMatch {
+    Deflate,
+    Deflate64,
+}
+
+struct DeflatedContent {
+    stream: Vec<u8>,
+    contents: Vec<u8>,
+}
+
+fn one_bit_literal_stream() -> DeflatedContent {
+    let mut literal_lengths = vec![0u8; 257];
+    literal_lengths[usize::from(b'A')] = 1;
+    literal_lengths[256] = 1;
+    let mut code_length_lengths = [0u8; 19];
+    code_length_lengths[..16].fill(4);
+    let codes = canonical(&literal_lengths);
+    let mut writer = BitWriter::raw();
+    dynamic_header(
+        &mut writer,
+        true,
+        &literal_lengths,
+        &[1],
+        &code_length_lengths,
+        HeaderLengths::EachCoded,
+    );
+    for _ in 0..DISCARDED_LITERALS {
+        writer.code(codes[usize::from(b'A')]);
+    }
+    writer.code(codes[256]);
+    DeflatedContent {
+        stream: writer.bytes,
+        contents: vec![b'A'; DISCARDED_LITERALS],
+    }
+}
+
+fn longest_matches_stream(kind: LongestMatch) -> DeflatedContent {
+    let codes = fixed_literal_codes();
+    let longest = match kind {
+        LongestMatch::Deflate => LONGEST_DEFLATE_MATCH,
+        LongestMatch::Deflate64 => LONGEST_DEFLATE64_MATCH,
+    };
+    let mut writer = BitWriter::raw();
+    writer.put(1, 1);
+    writer.put(1, 2);
+    writer.code(codes[usize::from(b'A')]);
+    let mut contents = vec![b'A'];
+    while contents.len() + longest <= DISCARDED_MATCHED_BYTES {
+        writer.code(codes[LONGEST_MATCH_SYMBOL]);
+        if let LongestMatch::Deflate64 = kind {
+            writer.put(DEFLATE64_LONGEST_MATCH_EXTRA, 16);
+        }
+        writer.put(0, 5);
+        contents.resize(contents.len() + longest, b'A');
+    }
+    writer.code(codes[256]);
+    DeflatedContent {
+        stream: writer.bytes,
+        contents,
+    }
+}
+
+fn discarded_zip_member(method: u16, deflated: &DeflatedContent) -> Vec<u8> {
+    zip_archive(&[Member::coded(
+        "discarded",
+        method,
+        0,
+        &deflated.stream,
+        &deflated.contents,
+    )])
 }
 
 fn gzip_member(deflated: &[u8], contents: &[u8]) -> Vec<u8> {

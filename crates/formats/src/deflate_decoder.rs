@@ -332,10 +332,16 @@ impl DeflateDecoder {
     pub fn decode(&mut self, input: &[u8], output: &mut Vec<u8>, room: usize) -> DeflateDecoded {
         let mut used = 0usize;
         let read_again = self.held.len();
-        self.adler_from = output.len();
+        let output_before = output.len();
+        self.adler_from = output_before;
         let decoded = self.decode_into(input, &mut used, output, room);
         self.adler_caught_up(output);
-        let stop = match self.input.taken(as_count(used.saturating_add(read_again))) {
+        let made = output.len().saturating_sub(output_before);
+        let handed_in = self
+            .input
+            .taken(as_count(used.saturating_add(read_again)))
+            .and_then(|()| self.input.produced(as_count(made)));
+        let stop = match handed_in {
             Ok(()) => decoded,
             Err(_) => self.stop(DeflateStop::WorkSpent),
         };

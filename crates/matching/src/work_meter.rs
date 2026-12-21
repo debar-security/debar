@@ -20,6 +20,9 @@ const PARTS_FOR_A_BYTE_CONVERTED_AGAIN: u64 = PARTS_OF_A_UNIT / BYTES_CONVERTED_
 const PARTS_FOR_A_BYTE_SEARCHED: u64 = PARTS_OF_A_UNIT / BYTES_SEARCHED_FOR_A_UNIT;
 const PARTS_FOR_A_DEFLATE_BYTE_TAKEN: u64 = PARTS_OF_A_UNIT;
 const PARTS_FOR_A_BYTE_TAKEN_BY_THE_THIRD_PARTY_INFLATER: u64 = PARTS_OF_A_UNIT / 16;
+const PARTS_FOR_A_DEFLATE_BYTE_PRODUCED: u64 = PARTS_OF_A_UNIT / 2;
+const PARTS_FOR_A_DEFLATE64_BYTE_PRODUCED: u64 = PARTS_OF_A_UNIT * 2;
+const PARTS_FOR_A_BYTE_PRODUCED_BY_THE_THIRD_PARTY_INFLATER: u64 = PARTS_OF_A_UNIT * 3 / 8;
 const LEAST_PARTS_FOR_A_READ: u64 = PARTS_OF_A_UNIT * 17 / 4;
 const INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS: u64 = 35;
 const INSTRUCTIONS_FOR_AN_INFLATED_BLOCK: u64 = 28_000;
@@ -113,6 +116,7 @@ const fn parts_for_a_miss_of(bytes: u64) -> u64 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Codec {
     Deflate,
+    Deflate64,
     ThirdPartyDeflate,
 }
 
@@ -125,6 +129,7 @@ pub enum ByteWork {
     ConvertedAgain,
     Searched,
     TakenBy(Codec),
+    ProducedBy(Codec),
 }
 
 impl ByteWork {
@@ -145,7 +150,8 @@ impl ByteWork {
             | Self::Digested
             | Self::ConvertedAgain
             | Self::Searched
-            | Self::TakenBy(_) => parts,
+            | Self::TakenBy(_)
+            | Self::ProducedBy(_) => parts,
         }
     }
 
@@ -157,9 +163,14 @@ impl ByteWork {
             Self::Digested => PARTS_FOR_A_BYTE_DIGESTED,
             Self::ConvertedAgain => PARTS_FOR_A_BYTE_CONVERTED_AGAIN,
             Self::Searched => PARTS_FOR_A_BYTE_SEARCHED,
-            Self::TakenBy(Codec::Deflate) => PARTS_FOR_A_DEFLATE_BYTE_TAKEN,
+            Self::TakenBy(Codec::Deflate | Codec::Deflate64) => PARTS_FOR_A_DEFLATE_BYTE_TAKEN,
             Self::TakenBy(Codec::ThirdPartyDeflate) => {
                 PARTS_FOR_A_BYTE_TAKEN_BY_THE_THIRD_PARTY_INFLATER
+            }
+            Self::ProducedBy(Codec::Deflate) => PARTS_FOR_A_DEFLATE_BYTE_PRODUCED,
+            Self::ProducedBy(Codec::Deflate64) => PARTS_FOR_A_DEFLATE64_BYTE_PRODUCED,
+            Self::ProducedBy(Codec::ThirdPartyDeflate) => {
+                PARTS_FOR_A_BYTE_PRODUCED_BY_THE_THIRD_PARTY_INFLATER
             }
         }
     }

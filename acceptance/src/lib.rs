@@ -654,6 +654,15 @@ pub fn processor_model() -> String {
 }
 
 pub fn instructions_to_measure_scan(image: &Path, inputs: &[PathBuf], into: &Path) -> Outcome<u64> {
+    instructions_to_measure_scan_under(image, &[], inputs, into)
+}
+
+pub fn instructions_to_measure_scan_under(
+    image: &Path,
+    settings: &[&str],
+    inputs: &[PathBuf],
+    into: &Path,
+) -> Outcome<u64> {
     let profile = into.join("callgrind.out");
     run(instruction_counter("callgrind")
         .arg(format!("--callgrind-out-file={}", profile.display()))
@@ -661,6 +670,7 @@ pub fn instructions_to_measure_scan(image: &Path, inputs: &[PathBuf], into: &Pat
         .arg("measure-scan")
         .arg("--image")
         .arg(image)
+        .args(settings)
         .args(inputs))?;
     let text = fs::read_to_string(&profile)?;
     text.lines()

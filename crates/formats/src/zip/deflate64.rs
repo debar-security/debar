@@ -51,7 +51,8 @@ pub struct Deflate64<'o> {
     state: State,
     fixed: Option<Rc<Codes>>,
     input: CodecInput,
-    taken_charged: u64,
+    taken_handed_in: u64,
+    produced_handed_in: u64,
 }
 
 enum State {
@@ -81,8 +82,9 @@ enum Step {
 impl<'o> Deflate64<'o> {
     pub fn new(compressed: Object<'o>) -> Self {
         Self {
-            input: CodecInput::new(Codec::Deflate, compressed.work()),
-            taken_charged: 0,
+            input: CodecInput::new(Codec::Deflate64, compressed.work()),
+            taken_handed_in: 0,
+            produced_handed_in: 0,
             fixed: None,
             bits: LowBitsFirst::new(compressed),
             window: Vec::with_capacity(WINDOW_BYTES),
@@ -112,7 +114,7 @@ impl<'o> Deflate64<'o> {
                 }
             }
         }
-        self.hand_in_what_was_taken()?;
+        self.hand_in_what_was_taken_and_produced()?;
         let decoding = match &self.state {
             State::Ended(decoding) => *decoding,
             _ => Decoding::Going,
@@ -170,10 +172,14 @@ impl<'o> Deflate64<'o> {
         })
     }
 
-    fn hand_in_what_was_taken(&mut self) -> Result<(), InputError> {
+    fn hand_in_what_was_taken_and_produced(&mut self) -> Result<(), InputError> {
         let taken = self.bits.bytes_taken();
-        self.input.taken(taken.saturating_sub(self.taken_charged))?;
-        self.taken_charged = taken;
+        self.input
+            .taken(taken.saturating_sub(self.taken_handed_in))?;
+        self.taken_handed_in = taken;
+        self.input
+            .produced(self.produced.saturating_sub(self.produced_handed_in))?;
+        self.produced_handed_in = self.produced;
         Ok(())
     }
 
@@ -190,7 +196,7 @@ impl<'o> Deflate64<'o> {
             return Ok(State::Ended(Decoding::Ended));
         };
         self.last_block = header & 1 == 1;
-        self.hand_in_what_was_taken()?;
+        self.hand_in_what_was_taken_and_produced()?;
         self.input.block_started()?;
         Ok(match header >> 1 {
             STORED_BLOCK => self.stored_header()?,

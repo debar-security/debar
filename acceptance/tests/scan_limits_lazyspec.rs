@@ -167,10 +167,15 @@ fn untriggered_file(directory: &Path, name: &str) -> PathBuf {
 }
 
 fn work_units_to_scan(image: &Path, input: &Path) -> u64 {
+    work_units_to_scan_under(image, &[], input)
+}
+
+fn work_units_to_scan_under(image: &Path, settings: &[&str], input: &Path) -> u64 {
     let measured = run(Command::new(&release_binaries().unwrap().debar)
         .arg("measure-scan")
         .arg("--image")
         .arg(image)
+        .args(settings)
         .arg(input))
     .unwrap();
     let measured: Value = serde_json::from_slice(&measured).unwrap();
@@ -1798,23 +1803,32 @@ mod content_cost {
         EVENT_SITES_PROVEN_BY_PICTURES, fixed_cost_event_sites, most_instructions_at_tenths,
         most_instructions_for,
     };
-    use acceptance::{compile, instructions_to_measure_scan, scratch_directory, write_file};
+    use acceptance::{compile, instructions_to_measure_scan_under, scratch_directory, write_file};
 
     use super::costliest_inputs::{FILE_TYPES, GENERATORS, looser_bound_in_tenths_of};
-    use super::work_units_to_scan;
+    use super::work_units_to_scan_under;
 
     const REQUIREMENT: &str = "No Format's Content Costs More Than Twice What It Is Charged";
     const PATTERN: &str = "Test.Absent:0:*:6465626172206d6561737572656d656e74\n";
     const SMALL_CLEAN_FILE: &[u8] = b"a small clean file of text\n";
 
-    fn spent_and_charged(image: &Path, input: &Path, directory: &Path) -> (u64, u64) {
-        let instructions = instructions_to_measure_scan(
+    fn spent_and_charged(
+        image: &Path,
+        settings: &[&str],
+        input: &Path,
+        directory: &Path,
+    ) -> (u64, u64) {
+        let instructions = instructions_to_measure_scan_under(
             image,
+            settings,
             std::slice::from_ref(&input.to_path_buf()),
             directory,
         )
         .unwrap();
-        (instructions, work_units_to_scan(image, input))
+        (
+            instructions,
+            work_units_to_scan_under(image, settings, input),
+        )
     }
 
     #[test]
@@ -1845,7 +1859,8 @@ mod content_cost {
         let compiled = compile(&databases, &directory, "content-cost").unwrap();
         let small = directory.join("small");
         write_file(&small, SMALL_CLEAN_FILE).unwrap();
-        let (small_spent, small_charged) = spent_and_charged(&compiled.image, &small, &directory);
+        let (small_spent, small_charged) =
+            spent_and_charged(&compiled.image, &[], &small, &directory);
         let mut measured = Vec::new();
         let mut overspent = Vec::new();
         for generator in GENERATORS {
@@ -1853,7 +1868,8 @@ mod content_cost {
             let file = (generator.build)();
             let input = directory.join("cost-input");
             write_file(&input, &file).unwrap();
-            let (spent, charged) = spent_and_charged(&compiled.image, &input, &directory);
+            let (spent, charged) =
+                spent_and_charged(&compiled.image, generator.settings, &input, &directory);
             let spent = spent.saturating_sub(small_spent);
             let charged = charged.saturating_sub(small_charged);
             let line = format!(

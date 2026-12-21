@@ -99,6 +99,7 @@ What a scan leaves unscanned because of a size, and what it reports for it.
 - Every source file that charges a fixed-cost event kind has such an input for that kind, or charges a picture's, held to the same bound by "Decoding A Picture Never Costs More Than Twice What It Is Charged".
 - Flash files compressed with zlib: of 15-bit literal codes, of 1-bit literal codes, of text at best compression, of one stored stream, of one-byte stored blocks, of empty fixed blocks, of fixed blocks of one literal, and of empty dynamic blocks whose headers use the longest code-length codes, the shortest, or runs.
 - ZIPs: of many empty Deflate members, many empty stored members or many one-byte stored members, of a Deflate member of empty dynamic blocks, and of Deflate64 members of empty fixed or empty dynamic blocks.
+- ZIPs of a Deflate or Deflate64 member of 1-bit literal codes or of the longest matches, decoded past what remains of the scan size and discarded.
 - gzip files of many empty members, or of a member of empty dynamic blocks.
 - PDFs of a FlateDecode stream of empty dynamic blocks, of many objects with no dictionary, and of many objects with a one-byte stream after a dictionary of 40 names.
 - Cabinets of MSZIP empty fixed or empty dynamic blocks, and of one-byte LZX verbatim or uncompressed blocks.
