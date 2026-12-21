@@ -13,6 +13,7 @@ pub fn read_object<T: Searchable + ?Sized>(
     index: usize,
     signs: &mut DocumentSigns,
 ) {
+    text.count_an_object_read();
     let Some(object) = table.get(index) else {
         return;
     };
