@@ -686,10 +686,11 @@ fn a_running_scanner_never_takes_an_image_whose_databases_are_older_than_those_o
         "Test.Beta:0:*:42455441\n",
         &[("daily", 5), ("main", 3)],
     )?;
+    let dropped = compiled("dropped", "Test.Gamma:0:*:47414d4d\n", &[("daily", 6)])?;
     let newer = compiled(
         "newer",
         "Test.Gamma:0:*:47414d4d\n",
-        &[("daily", 6), ("extra", 1)],
+        &[("daily", 6), ("main", 3), ("extra", 1)],
     )?;
     let at = directory.join("served.image");
     publish(&held, &at)?;
@@ -699,6 +700,10 @@ fn a_running_scanner_never_takes_an_image_whose_databases_are_older_than_those_o
     for (refused, database) in [
         (&older, "daily at version 4, older than version 5"),
         (&mixed, "main at version 2, older than version 3"),
+        (
+            &dropped,
+            "no version of the database main, which the image in use records at version 3",
+        ),
     ] {
         publish(refused, &at)?;
         match image.check_now() {
@@ -729,7 +734,7 @@ fn a_running_scanner_never_takes_an_image_whose_databases_are_older_than_those_o
     publish(&newer, &at)?;
     assert!(
         matches!(image.check_now(), ImageCheck::Switched),
-        "{REQUIREMENT}: higher versions are taken, and main, recorded only by the image in use, is not compared"
+        "{REQUIREMENT}: higher versions are taken, whatever databases the image adds"
     );
     publish(&held, &at)?;
     assert!(

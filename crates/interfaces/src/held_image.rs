@@ -6,7 +6,7 @@ use debar_platform::mapped_file::{MappedFile, MappingRules, Placement};
 use self_cell::self_cell;
 
 use crate::comparison_report::{ReadyImageError, ready_image};
-use crate::database_versions::{DatabaseVersions, OlderDatabase};
+use crate::database_versions::{DatabaseDowngrade, DatabaseVersions};
 use crate::file_results::image_digest;
 
 enum ImageBytes {
@@ -111,8 +111,8 @@ impl HeldImage {
         &self.digest
     }
 
-    pub(crate) fn first_database_older_than(&self, held: &Self) -> Option<OlderDatabase> {
-        self.databases.first_older_than(&held.databases)
+    pub(crate) fn first_database_downgrade_from(&self, held: &Self) -> Option<DatabaseDowngrade> {
+        self.databases.first_downgrade_from(&held.databases)
     }
 
     pub(crate) fn with_image<R>(&self, using: impl FnOnce(&OpenedImage<'_>) -> R) -> R {

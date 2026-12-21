@@ -14,7 +14,7 @@ use debar_platform::threads::start_thread;
 use debar_matching::{MatchingStateUnreadable, largest_matching_state_bytes};
 
 use crate::comparison_report::ReadyImageError;
-use crate::database_versions::OlderDatabase;
+use crate::database_versions::DatabaseDowngrade;
 use crate::effective_settings::{EffectiveSettings, IMAGE_DECLARED_LENGTH, SettingsError};
 use crate::held_image::HeldImage;
 
@@ -119,7 +119,7 @@ enum ImageFailure {
         scanners: Option<u64>,
         images: Option<u64>,
     },
-    DatabaseOlderThanTheImageInUse(OlderDatabase),
+    DatabaseDowngradedFromTheImageInUse(DatabaseDowngrade),
 }
 
 impl ImageError {
@@ -178,12 +178,10 @@ impl fmt::Display for ImageError {
                 written_bytes(*images),
                 written_bytes(*scanners)
             ),
-            ImageFailure::DatabaseOlderThanTheImageInUse(OlderDatabase { name, found, held }) => {
-                write!(
-                    formatter,
-                    "refused the image {path}: it records the database {name} at version {found}, older than version {held} in the image in use; a running scanner never moves to older databases, so restart it to use this image"
-                )
-            }
+            ImageFailure::DatabaseDowngradedFromTheImageInUse(downgrade) => write!(
+                formatter,
+                "refused the image {path}: {downgrade}; a running scanner never moves to older or fewer databases, so restart it to use this image"
+            ),
         }
     }
 }
@@ -199,7 +197,7 @@ impl std::error::Error for ImageError {
             ImageFailure::MatchingStateUnreadable(error) => Some(error),
             ImageFailure::MatchingStatePastItsSetting { .. }
             | ImageFailure::MatchingStateSettingBelowTheImages { .. }
-            | ImageFailure::DatabaseOlderThanTheImageInUse(_) => None,
+            | ImageFailure::DatabaseDowngradedFromTheImageInUse(_) => None,
         }
     }
 }
@@ -416,7 +414,7 @@ impl Shared {
             shared_folder: self.image_folder,
         };
         let opened = held_image_in(&self.place, &rules, self.largest_matching_state)
-            .and_then(|newer| no_database_older_than(&current, newer, self.place.path()));
+            .and_then(|newer| no_database_downgraded_from(&current, newer, self.place.path()));
         match opened {
             Ok(newer) => taken_while_still_published(opened_from, newer, self.published()),
             Err(refused) => after_a_refusal(&current, refused, |current| {
@@ -527,16 +525,16 @@ fn after_a_refusal(
     }
 }
 
-fn no_database_older_than(
+fn no_database_downgraded_from(
     current: &HeldImage,
     newer: HeldImage,
     path: &Path,
 ) -> Result<HeldImage, ImageError> {
-    match newer.first_database_older_than(current) {
+    match newer.first_database_downgrade_from(current) {
         None => Ok(newer),
-        Some(older) => Err(ImageError {
+        Some(downgrade) => Err(ImageError {
             path: path.to_path_buf(),
-            failure: ImageFailure::DatabaseOlderThanTheImageInUse(older),
+            failure: ImageFailure::DatabaseDowngradedFromTheImageInUse(downgrade),
         }),
     }
 }

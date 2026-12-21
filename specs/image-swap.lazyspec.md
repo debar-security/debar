@@ -40,5 +40,5 @@ What a running scanner, the library and every program built on it, does when a n
 ## A Running Scanner Never Takes An Image Whose Databases Are Older Than Those Of The Image It Holds
 
 - An image at the image path recording any database at a lower version than the image in use records it is refused, naming the image path, the database and both versions, as a newer image that will not open is refused.
-- An image recording each database the image in use also records at the same or a higher version is taken.
-- A database only one of the two images records is not compared.
+- An image at the image path that records no version of a database the image in use records at one is refused, naming the image path and that database, the same way.
+- An image recording every database the image in use records at the same or a higher version is taken, whatever databases it adds.

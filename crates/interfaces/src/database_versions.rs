@@ -1,12 +1,28 @@
+use std::fmt;
+
 use debar_image::{Image as OpenedImage, ImageError as UnreadableImage};
 
 pub(crate) struct DatabaseVersions(Vec<(String, u32)>);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct OlderDatabase {
-    pub(crate) name: String,
-    pub(crate) found: u32,
-    pub(crate) held: u32,
+pub(crate) enum DatabaseDowngrade {
+    Older { name: String, found: u32, held: u32 },
+    Missing { name: String, held: u32 },
+}
+
+impl fmt::Display for DatabaseDowngrade {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Older { name, found, held } => write!(
+                formatter,
+                "it records the database {name} at version {found}, older than version {held} in the image in use"
+            ),
+            Self::Missing { name, held } => write!(
+                formatter,
+                "it records no version of the database {name}, which the image in use records at version {held}"
+            ),
+        }
+    }
 }
 
 impl DatabaseVersions {
@@ -20,16 +36,26 @@ impl DatabaseVersions {
         ))
     }
 
-    pub(crate) fn first_older_than(&self, held: &Self) -> Option<OlderDatabase> {
-        self.0.iter().find_map(|(name, found)| {
-            held.0
+    pub(crate) fn first_downgrade_from(&self, held: &Self) -> Option<DatabaseDowngrade> {
+        held.0.iter().find_map(|(name, held_version)| {
+            let found = self
+                .0
                 .iter()
-                .find(|(held_name, held_version)| held_name == name && held_version > found)
-                .map(|(_, held_version)| OlderDatabase {
+                .filter(|(found_name, _)| found_name == name)
+                .map(|(_, found_version)| *found_version)
+                .min();
+            match found {
+                None => Some(DatabaseDowngrade::Missing {
                     name: name.clone(),
-                    found: *found,
                     held: *held_version,
-                })
+                }),
+                Some(found) if found < *held_version => Some(DatabaseDowngrade::Older {
+                    name: name.clone(),
+                    found,
+                    held: *held_version,
+                }),
+                Some(_) => None,
+            }
         })
     }
 }
@@ -48,24 +74,28 @@ mod tests {
     }
 
     #[test]
-    fn a_database_at_a_lower_version_than_the_held_one_is_older() {
+    fn a_database_at_a_lower_version_or_left_out_is_a_downgrade_and_one_added_is_not() {
         let held = versions(&[("daily", 5), ("main", 3)]);
 
         assert_eq!(
-            versions(&[("daily", 6), ("main", 2)]).first_older_than(&held),
-            Some(OlderDatabase {
+            versions(&[("daily", 6), ("main", 2)]).first_downgrade_from(&held),
+            Some(DatabaseDowngrade::Older {
                 name: "main".to_owned(),
                 found: 2,
                 held: 3
             })
         );
         assert_eq!(
-            versions(&[("daily", 5), ("main", 3)]).first_older_than(&held),
-            None
+            versions(&[("daily", 6), ("extra", 1)]).first_downgrade_from(&held),
+            Some(DatabaseDowngrade::Missing {
+                name: "main".to_owned(),
+                held: 3
+            })
         );
         assert_eq!(
-            versions(&[("daily", 6), ("extra", 1)]).first_older_than(&held),
+            versions(&[("daily", 5), ("main", 3), ("extra", 1)]).first_downgrade_from(&held),
             None
         );
+        assert_eq!(versions(&[]).first_downgrade_from(&versions(&[])), None);
     }
 }
