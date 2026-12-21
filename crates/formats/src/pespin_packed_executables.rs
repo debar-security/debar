@@ -105,7 +105,7 @@ pub fn pespin_attempt<'o>(
                 return Ok(PespinAttempt::RefusedAtALimit);
             }
         };
-    let Some(child) = rebuilt(&file, &child_sections, context)? else {
+    let Some(child) = rebuilt(object, &file, &child_sections, context)? else {
         return Ok(PespinAttempt::NotUnpacked);
     };
     drop(held);
@@ -280,6 +280,7 @@ fn decoded_into(
 }
 
 fn rebuilt<'o>(
+    object: &Object<'_>,
     file: &[u8],
     child_sections: &[ChildSection],
     context: &mut ModuleContext,
@@ -317,5 +318,5 @@ fn rebuilt<'o>(
         pieces.push(Piece::Bytes(data));
         pieces.push(Piece::Zeros(padding));
     }
-    Ok(Some(unpacked_child(&pieces, context)?))
+    Ok(Some(unpacked_child(object, &pieces, context)?))
 }
