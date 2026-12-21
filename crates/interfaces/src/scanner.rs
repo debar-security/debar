@@ -145,13 +145,13 @@ impl PerScanSettings<'_> {
             admission: &self.scanner.admission,
             peak: self.peak,
             stop: self.stop.as_ref(),
-            scans_own_directory: self.scanner.spill.private_directory_identity(),
+            scans_own_directory: self.scanner.spill.private_directory_for_the_walk(),
         };
         let settings = self.scan_settings();
         scan_paths(
             paths,
             &settings,
-            &paths_walk,
+            paths_walk,
             |file, path| {
                 let image = self.scanner.image_for_a_scan();
                 self.scanned_on(&image, file, path, &settings)

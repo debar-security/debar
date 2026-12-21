@@ -14,14 +14,14 @@ What `debar scan` can still do once it has mapped its image, and what it does wh
 - Opening a TCP, UDP or Unix socket, or connecting one, is refused.
 - Signalling another process, directly or through a descriptor's owner, and locking or leasing a file, is refused.
 - A descriptor inherited beyond the standard streams is closed before the scan starts.
-- Standard input that is a regular file opened for writing is reopened for reading only, at the same offset, before the scan starts; otherwise the standard streams are passed through as given, unchecked.
+- Standard input that is a regular file opened for reading and writing is reopened for reading only, at the same offset, before the scan starts; one opened for writing only is replaced by an empty input; otherwise the standard streams are passed through as given, unchecked.
 - Starting again to close descriptors leaves the program's name and arguments as given, and writes nothing to standard error twice.
 - A path `/dev/fd/N` or `/proc/self/fd/N` names descriptor N however many slashes separate its parts.
 - A descriptor named by `--settings-file` or `--image` stays open into the scan, as a path named does, and is likewise taken only when it is a regular file opened only for reading.
 - A path `/dev/fd/N` is scanned only when its descriptor is a regular file opened only for reading; any other, a pipe among them, is refused, naming the path, whether or not `confinement.required` is on.
 - A newer image that would need a copy into `image.copy-directory` is not taken, and the image in use stays in use.
 - A newer image refused because the image path is a symbolic link into another directory is reported naming the link and its target.
-- The scan's own private directory in `spill.directory` is passed over by the walk when a path named holds it.
+- The scan's own private directory in `spill.directory`, met by the walk at any `walk.depth`, is not walked and gets a `skipped` record with the `reason` `own-spill-directory`.
 - Where `spill.directory` and `image.copy-directory` are one directory, as they are by default, the rules for `spill.directory` hold for it.
 - Reads reach only the image's directory, the paths named and everything beneath them, including a spill or copy directory that lies beneath a path named.
 - The image's directory is the one the image was mapped from; a directory put at its path afterwards is not reached.

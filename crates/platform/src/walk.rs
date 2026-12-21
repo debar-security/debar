@@ -87,6 +87,7 @@ pub struct Unwalked {
 pub enum SkipReason {
     Link,
     NotAFile,
+    TheScansOwnSpillDirectory,
 }
 
 pub enum Walked {
@@ -99,7 +100,29 @@ pub struct Walk {
     named: std::vec::IntoIter<PathBuf>,
     open_directories: Vec<OpenDirectory>,
     deepest_level: u64,
-    passed_over: Option<FileIdentity>,
+    scans_own_directory: Option<ScansOwnDirectory>,
+}
+
+pub struct ScansOwnDirectory {
+    _held_so_its_identity_stays_its_own: File,
+    identity: FileIdentity,
+}
+
+impl ScansOwnDirectory {
+    pub(crate) fn held(held: File) -> io::Result<Self> {
+        let identity = FileIdentity::of(&held.metadata()?);
+        Ok(Self {
+            _held_so_its_identity_stays_its_own: held,
+            identity,
+        })
+    }
+
+    fn is(&self, entry: &DirEntry) -> bool {
+        entry.ino() == self.identity.file()
+            && entry
+                .metadata()
+                .is_ok_and(|found| FileIdentity::of(&found) == self.identity)
+    }
 }
 
 struct OpenDirectory {
@@ -113,23 +136,14 @@ struct OpenDirectory {
 pub fn walk(
     named: Vec<PathBuf>,
     deepest_level: u64,
-    scans_own_directory: Option<FileIdentity>,
+    scans_own_directory: Option<ScansOwnDirectory>,
 ) -> Walk {
     Walk {
         named: named.into_iter(),
         open_directories: Vec::new(),
         deepest_level,
-        passed_over: scans_own_directory,
+        scans_own_directory,
     }
-}
-
-fn is_the_passed_over_directory(passed_over: Option<FileIdentity>, entry: &DirEntry) -> bool {
-    passed_over.is_some_and(|passed_over| {
-        entry.ino() == passed_over.file()
-            && entry
-                .metadata()
-                .is_ok_and(|found| FileIdentity::of(&found) == passed_over)
-    })
 }
 
 fn unwalked(path: PathBuf, failure: WalkFailure) -> Walked {
@@ -178,8 +192,16 @@ impl Iterator for Walk {
                     reason: SkipReason::NotAFile,
                 });
             }
-            if kind.is_dir() && is_the_passed_over_directory(self.passed_over, &entry) {
-                continue;
+            if kind.is_dir()
+                && self
+                    .scans_own_directory
+                    .as_ref()
+                    .is_some_and(|own| own.is(&entry))
+            {
+                return Some(Walked::Skipped {
+                    path,
+                    reason: SkipReason::TheScansOwnSpillDirectory,
+                });
             }
             if kind.is_dir() && level > self.deepest_level {
                 return Some(self.too_deep(path));
@@ -304,7 +326,7 @@ mod tests {
     fn reached_passing_over(
         named: Vec<PathBuf>,
         deepest_level: u64,
-        passed_over: Option<FileIdentity>,
+        passed_over: Option<ScansOwnDirectory>,
     ) -> Reached {
         let mut reached = Reached {
             files: Vec::new(),
@@ -330,26 +352,32 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore)]
-    fn a_walk_passes_over_the_scan_s_own_directory_at_every_depth() {
+    fn a_walk_skips_the_scan_s_own_directory_at_every_depth_and_says_so() {
         let root = scratch("own-directory");
         std::fs::create_dir_all(root.join("tree/spill/own")).unwrap();
         std::fs::create_dir_all(root.join("tree/spill/another")).unwrap();
         std::fs::write(root.join("tree/spill/own/lock"), b"").unwrap();
         std::fs::write(root.join("tree/spill/another/lock"), b"").unwrap();
         std::fs::write(root.join("tree/a"), b"a").unwrap();
-        let own = Some(FileIdentity::of(
-            &std::fs::metadata(root.join("tree/spill/own")).unwrap(),
-        ));
+        let own = || {
+            Some(ScansOwnDirectory::held(File::open(root.join("tree/spill/own")).unwrap()).unwrap())
+        };
+        let skipped_own = [(
+            root.join("tree/spill/own"),
+            SkipReason::TheScansOwnSpillDirectory,
+        )];
 
-        let at_the_default = reached_passing_over(vec![root.join("tree")], 8, own);
+        let at_the_default = reached_passing_over(vec![root.join("tree")], 8, own());
         assert_eq!(
             at_the_default.files,
             [root.join("tree/a"), root.join("tree/spill/another/lock")]
         );
+        assert_eq!(at_the_default.skipped, skipped_own);
         assert_eq!(at_the_default.unwalked, Vec::<PathBuf>::new());
 
-        let named_itself = reached_passing_over(vec![root.join("tree/spill")], 0, own);
+        let named_itself = reached_passing_over(vec![root.join("tree/spill")], 0, own());
         assert_eq!(named_itself.files, Vec::<PathBuf>::new());
+        assert_eq!(named_itself.skipped, skipped_own);
         assert_eq!(named_itself.unwalked, [root.join("tree/spill/another")]);
     }
 

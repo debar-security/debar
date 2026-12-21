@@ -257,6 +257,28 @@ fn starting_again_leaves_the_name_and_reopens_standard_input_for_reading_only() 
         );
     }
     assert_eq!(fs::read(&input)?, b"0123456789", "{REQUIREMENT}");
+
+    let never_readable = directory.join("never-readable");
+    write_file(&never_readable, b"written only")?;
+    fs::set_permissions(&never_readable, fs::Permissions::from_mode(0o200))?;
+    for (inheriting_seven, opened) in [(false, &input), (true, &never_readable)] {
+        let write_only = fs::OpenOptions::new().write(true).open(opened)?;
+        let output = after_closing_inherited_descriptors(inheriting_seven, write_only)?;
+        assert_eq!(output.status.code(), Some(0), "{REQUIREMENT}: {output:?}");
+        let reported = text(&output.stderr);
+        assert_eq!(
+            reported.lines().collect::<Vec<_>>(),
+            [
+                "descriptors closed".to_owned(),
+                format!("program name {}", probe.display()),
+                "standard input opened for reading only".to_owned(),
+                "standard input reads \"\"".to_owned(),
+            ],
+            "{REQUIREMENT}: a write-only standard input is replaced by an empty one: {}",
+            opened.display()
+        );
+    }
+    assert_eq!(fs::read(&input)?, b"0123456789", "{REQUIREMENT}");
     Ok(())
 }
 
@@ -330,6 +352,36 @@ fn the_image_s_directory_is_the_one_its_image_was_mapped_from() -> Outcome<()> {
     Ok(())
 }
 
+fn the_own_spill_directory_is_skipped_and_says_so(
+    records: &[Value],
+    output: &Output,
+) -> Outcome<()> {
+    const REQUIREMENT: &str = "A Confined Scan Starts No Program, Opens No Socket And Reaches No File But Those It Was Given";
+    let own: Vec<&Value> = records
+        .iter()
+        .filter(|record| {
+            record
+                .get("path")
+                .and_then(Value::as_str)
+                .is_some_and(|path| path.contains("debar-spill-"))
+        })
+        .collect();
+    let [own] = own.as_slice() else {
+        return Err(
+            format!("{REQUIREMENT}: one record for the own spill directory: {output:?}").into(),
+        );
+    };
+    assert_eq!(
+        own.get("skipped")
+            .and_then(|skipped| skipped.get("reason"))
+            .and_then(Value::as_str),
+        Some("own-spill-directory"),
+        "{REQUIREMENT}: {own}"
+    );
+    assert!(own.get("verdict").is_none(), "{REQUIREMENT}: {own}");
+    Ok(())
+}
+
 fn a_tree_holding_the_spill_is_read_and_never_written() -> Outcome<()> {
     const REQUIREMENT: &str = "A Confined Scan Starts No Program, Opens No Socket And Reaches No File But Those It Was Given";
     let (files, compiled) = image("confinement-over-the-spill")?;
@@ -389,20 +441,17 @@ fn a_tree_holding_the_spill_is_read_and_never_written() -> Outcome<()> {
         Some(SOMETHING_DETECTED),
         "{REQUIREMENT}: {scanned:?}"
     );
-    for record in results(&scanned)? {
-        assert_eq!(
-            record.get("confinement").and_then(Value::as_str),
-            Some("confined"),
-            "{REQUIREMENT}: {record}"
-        );
-        assert!(
-            !record
-                .get("path")
-                .and_then(Value::as_str)
-                .is_some_and(|path| path.contains("debar-spill-")),
-            "{REQUIREMENT}: the scan's own spill directory is passed over: {record}"
-        );
+    let records = results(&scanned)?;
+    for record in &records {
+        if record.get("skipped").is_none() {
+            assert_eq!(
+                record.get("confinement").and_then(Value::as_str),
+                Some("confined"),
+                "{REQUIREMENT}: {record}"
+            );
+        }
     }
+    the_own_spill_directory_is_skipped_and_says_so(&records, &scanned)?;
     let named_at_depth_zero = debar_scan(
         &compiled.image,
         &[&spill_setting, "--walk.depth=0"],
@@ -415,12 +464,14 @@ fn a_tree_holding_the_spill_is_read_and_never_written() -> Outcome<()> {
         "{REQUIREMENT}: {named_at_depth_zero:?}"
     );
     let records = results(&named_at_depth_zero)?;
-    let paths: Vec<&str> = records
+    the_own_spill_directory_is_skipped_and_says_so(&records, &named_at_depth_zero)?;
+    let scanned_at_depth_zero: Vec<&str> = records
         .iter()
-        .filter_map(|record| record["path"].as_str())
+        .filter(|record| record.get("skipped").is_none())
+        .filter_map(|record| record.get("path").and_then(Value::as_str))
         .collect();
     assert_eq!(
-        paths,
+        scanned_at_depth_zero,
         [spill.join("sibling").to_str().unwrap_or_default()],
         "{REQUIREMENT}: {named_at_depth_zero:?}"
     );

@@ -118,7 +118,7 @@ mod inherited_closing {
     use std::io::{self, Seek as _, SeekFrom};
     use std::os::unix::process::CommandExt as _;
     use std::path::PathBuf;
-    use std::process::Command;
+    use std::process::{Command, Stdio};
 
     use super::super::inherited_descriptors::mark_close_on_start_all_but;
     use super::{InheritedDescriptors, OnlyTheStandardStreams, left_open};
@@ -132,6 +132,7 @@ mod inherited_closing {
     const FIRST_PAST_THE_STANDARD_STREAMS: libc::c_uint = 3;
     const OPEN_FOR: libc::c_int = libc::O_ACCMODE;
     const OPEN_FOR_READING_ONLY: libc::c_int = libc::O_RDONLY;
+    const OPEN_FOR_READING_AND_WRITING: libc::c_int = libc::O_RDWR;
     const CLOSED_ON_START: libc::c_int = libc::O_CLOEXEC;
     const ONLY_A_PLACE: libc::c_int = libc::O_PATH;
     const STANDARD_INPUT: libc::c_uint = 0;
@@ -148,7 +149,7 @@ mod inherited_closing {
                 *descriptor >= FIRST_PAST_THE_STANDARD_STREAMS && !kept.contains(descriptor)
             })
             .collect();
-        let input_reopened = match standard_input_reopened_for_reading_only() {
+        let input_reopened = match standard_input_for_reading_only() {
             Ok(reopened) => reopened,
             Err(reason) => {
                 return left_open("reopen standard input for reading only", &reason);
@@ -171,7 +172,7 @@ mod inherited_closing {
         }
         if started_again_already() {
             let found_again = if others.is_empty() {
-                "standard input is open for writing again after starting once with it reopened for reading only".to_owned()
+                "standard input is open for writing again after starting once with it given for reading only".to_owned()
             } else {
                 format!(
                     "{} open again after starting once without them, so something opens them at every start",
@@ -235,7 +236,7 @@ mod inherited_closing {
             .is_some_and(|process| process == OsStr::new(&std::process::id().to_string()))
     }
 
-    fn standard_input_reopened_for_reading_only() -> io::Result<Option<File>> {
+    fn standard_input_for_reading_only() -> io::Result<Option<Stdio>> {
         let named = PathBuf::from(THIS_PROCESS_DESCRIPTORS).join(STANDARD_INPUT.to_string());
         if std::fs::symlink_metadata(&named).is_err() {
             return Ok(None);
@@ -243,17 +244,23 @@ mod inherited_closing {
         let Ok(found) = std::fs::metadata(&named) else {
             return Ok(None);
         };
-        if !found.is_file() || flags_of(STANDARD_INPUT)? & OPEN_FOR == OPEN_FOR_READING_ONLY {
+        if !found.is_file() {
             return Ok(None);
         }
-        let position = position_of(STANDARD_INPUT)?;
-        let mut reopened = File::open(&named).map_err(|reason| {
-            io::Error::other(format!(
-                "it is a file opened for writing, and opening that file for reading only failed: {reason}"
-            ))
-        })?;
-        reopened.seek(SeekFrom::Start(position))?;
-        Ok(Some(reopened))
+        match flags_of(STANDARD_INPUT)? & OPEN_FOR {
+            OPEN_FOR_READING_ONLY => Ok(None),
+            OPEN_FOR_READING_AND_WRITING => {
+                let position = position_of(STANDARD_INPUT)?;
+                let mut reopened = File::open(&named).map_err(|reason| {
+                    io::Error::other(format!(
+                        "it is a file opened for reading and writing, and opening that file for reading only failed: {reason}"
+                    ))
+                })?;
+                reopened.seek(SeekFrom::Start(position))?;
+                Ok(Some(Stdio::from(reopened)))
+            }
+            _ => Ok(Some(Stdio::null())),
+        }
     }
 
     fn descriptor_list(descriptors: &[libc::c_uint]) -> String {

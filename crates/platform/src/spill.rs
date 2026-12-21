@@ -22,9 +22,9 @@ pub use spill_file::{Slot, SpillFile, SpillReadError, SpillWriteError};
 use private_directory::PrivateDirectory;
 use spill_file::is_a_shortage_of_disk;
 
-use crate::filesystem::FileIdentity;
 use crate::process::making_directories_refused;
 use crate::randomness::{RandomnessUnavailable, fill_with_random_bytes};
+use crate::walk::ScansOwnDirectory;
 
 pub const SLOTS_PER_STEP: u64 = 128;
 pub const STEP_BYTES: u64 = 16_842_752;
@@ -207,14 +207,14 @@ impl Spill {
     }
 
     #[must_use]
-    pub fn private_directory_identity(&self) -> Option<FileIdentity> {
+    pub fn private_directory_for_the_walk(&self) -> Option<ScansOwnDirectory> {
         let state = self.state();
         state
             .set_up
             .as_ref()
             .or(state.made_ahead.as_ref())
-            .and_then(|set_up| set_up.directory.descriptor().metadata().ok())
-            .map(|found| FileIdentity::of(&found))
+            .and_then(|set_up| set_up.directory.descriptor().held_again().ok())
+            .and_then(|held| ScansOwnDirectory::held(held).ok())
     }
 
     #[must_use]
