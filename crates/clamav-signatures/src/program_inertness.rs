@@ -7,7 +7,7 @@ use crate::parsed_program::{
 };
 use crate::program_interface::INTERFACE_TYPES;
 use crate::program_lowering::{
-    FrameLayout, LITTLE_ENDIAN_ANSWER, Types, fixed_answer, interface_function, width_class,
+    FrameLayout, LITTLE_ENDIAN_ANSWER, Types, answer_in_every_mode, interface_function, width_class,
 };
 use crate::program_text::ParsedProgram;
 
@@ -472,7 +472,7 @@ impl<'p> FunctionProof<'p> {
             knowledge,
             instruction.destination,
             result_bytes,
-            fixed_answer(name).map(u64::from),
+            answer_in_every_mode(name).map(u64::from),
         )
     }
 
@@ -1027,6 +1027,18 @@ mod tests {
             entry.call_api(block, "pdf_get_phase", Vec::new());
             entry.returns_constant(block, 1);
         })));
+    }
+
+    #[test]
+    fn a_hook_returning_an_answer_the_reference_changes_with_its_debug_output_is_not_inert() {
+        for (call, arguments) in [("debug_print_uint", 1), ("debug_print_str_nonl", 2)] {
+            let program = acting_unconditionally(|entry, block| {
+                let operands = (0..arguments).map(|_| entry.constant(7)).collect();
+                let answer = entry.call_api(block, call, operands);
+                entry.returns(block, ProgramOperand::Value(answer));
+            });
+            assert!(!inert(&program), "{call}");
+        }
     }
 
     #[test]

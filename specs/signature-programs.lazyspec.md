@@ -21,7 +21,7 @@ What a scan reports for the signature programs its image holds: the code a signa
 
 - A file with no detection holding an object of a hook program's kind, where the program has no trigger and does not run, is `incomplete`, never `clean`.
 - Its result names the program in a `not-scanned` finding, as a triggered program that does not run is named.
-- A program is inert when every path through it, with the fixed answers Debar gives a program folded in, ends without a detection name, new content, a flag change or a stop. An inert program is never named.
+- A program is inert when every path through it, with the answers Debar gives a program that the reference gives in every mode folded in, ends without a detection name, new content, a flag change or a stop. An inert program is never named.
 - An object typed as the hook's kind counts as one even when its full scan retypes it.
 - A file holding no object of the program's kind leaves no such finding.
 
