@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use debar_platform::input::{InputError, ScannedFile, standard_input};
+use debar_platform::input::{InputError, ScannedFile};
 use debar_scan::{ProcessSpill, ScanSettings, SpillOfTheProcess};
 
 use crate::admission::{Admission, AdmittedPeak};
@@ -18,6 +18,7 @@ use crate::file_results::{
 use crate::held_image::HeldImage;
 use crate::image_handle::{Image, ImageError};
 use crate::scan_stop::ScanStop;
+use crate::standard_input::StandardInput;
 use crate::walking::Continue;
 
 const STANDARD_INPUT_NAME: &str = "stdin";
@@ -229,9 +230,20 @@ impl PerScanSettings<'_> {
     }
 
     #[must_use]
-    pub fn scan_standard_input(&self, announced_length: Option<u64>) -> (FileResult, Provenance) {
-        let mut stream = standard_input();
+    pub fn scan_standard_input(
+        &self,
+        standard_input: StandardInput,
+        announced_length: Option<u64>,
+    ) -> (FileResult, Provenance) {
         let name = PathBuf::from(STANDARD_INPUT_NAME);
+        let mut stream = match standard_input.0 {
+            Ok(stream) => stream,
+            Err(reason) => {
+                return self.scanned_once_admitted(name.clone(), |_| {
+                    Err(InputError::Unopenable { path: name, reason })
+                });
+            }
+        };
         match announced_length {
             Some(length) => self.scan_stream_of_announced_length(&mut stream, length, name),
             None => self.scan_stream(&mut stream, name),

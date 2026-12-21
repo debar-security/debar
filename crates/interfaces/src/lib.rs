@@ -17,6 +17,7 @@ mod scanner;
 mod setting_values;
 mod settings_listing;
 mod settings_table;
+mod standard_input;
 pub mod update;
 mod walking;
 
@@ -55,6 +56,7 @@ pub use settings_table::{
     Applies, Bound, DEFAULT_IMAGE_COPY_DIRECTORY, PerRequest, Scope, Setting, SettingId,
     settings_table,
 };
+pub use standard_input::{StandardInput, StandardInputAtStart, standard_input_at_start};
 
 pub use walking::{Continue, SkipReason, ThreadsError};
 

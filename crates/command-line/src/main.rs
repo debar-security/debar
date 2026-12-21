@@ -20,7 +20,8 @@ use debar::update::{
 };
 use debar::{
     Continue, EffectiveSettings, FileResult, GivenSettings, Image, Listing, Outcome, OutputFormat,
-    Provenance, Scanner, json_line, settings_listing, terminal_safe, text_line,
+    PathsScanError, PerScanSettings, Provenance, Scanner, StandardInput, StandardInputAtStart,
+    json_line, settings_listing, standard_input_at_start, terminal_safe, text_line,
 };
 use scan_exit_codes::{ScanEnd, scan_exit_code};
 
@@ -46,9 +47,10 @@ const SCAN_USAGE: &str = "usage: debar scan [--image IMAGE] [--settings-file FIL
   under the image's directory and the paths named, read only, and its own private directory in\n\
   spill.directory. Where the system offers less, it refuses to start unless confinement.required\n\
   is off. With - alone in place of the paths, it scans standard input as one file named stdin,\n\
-  held whole up to 16 MiB, and with --stdin-length exactly BYTES of it: a stream that ends\n\
-  sooner gets an error record of kind stream-cut-short, and one announced longer than\n\
-  limits.file-size gets the result a file of that length gets, without a byte read.";
+  held whole up to 16 MiB, and with --stdin-length a stream of exactly BYTES: one that ends\n\
+  sooner gets an error record of kind stream-cut-short, one with more bytes after them one of\n\
+  kind stream-longer-than-announced, and one announced longer than limits.file-size gets the result a file of that length gets, without a byte read. A standard\n\
+  input that is closed or the null device gets an error record of kind unopenable.";
 
 const UPDATE_USAGE: &str = "usage: debar update [--from FOLDER] [--replace-unaccounted-image] [--settings-file FILE]\n\
                     [--SCOPE.SETTING=VALUE]...\n\
@@ -131,16 +133,19 @@ enum ScanRequest {
     Scan {
         image: Option<PathBuf>,
         given: GivenSettings,
-        what: WhatIsScanned,
+        what: WhatIsScanned<StandardInputAtStart>,
     },
 }
 
-enum WhatIsScanned {
+enum WhatIsScanned<Input> {
     Paths(Vec<PathBuf>),
-    StandardInput { announced_length: Option<u64> },
+    StandardInput {
+        announced_length: Option<u64>,
+        input: Input,
+    },
 }
 
-impl WhatIsScanned {
+impl WhatIsScanned<StandardInputAtStart> {
     fn from_operands(paths: Vec<PathBuf>, announced_length: Option<u64>) -> Result<Self, String> {
         let standard_input_named = paths
             .iter()
@@ -148,7 +153,10 @@ impl WhatIsScanned {
         match (paths.as_slice(), announced_length) {
             ([], _) => Err("no path to scan is given".to_owned()),
             ([only], announced_length) if only.as_os_str() == STANDARD_INPUT_OPERAND => {
-                Ok(Self::StandardInput { announced_length })
+                Ok(Self::StandardInput {
+                    announced_length,
+                    input: standard_input_at_start(),
+                })
             }
             (_, _) if standard_input_named => Err(format!(
                 "{STANDARD_INPUT_OPERAND} scans standard input alone, and is given beside another path or more than once"
@@ -160,6 +168,21 @@ impl WhatIsScanned {
         }
     }
 
+    fn taken(self) -> WhatIsScanned<StandardInput> {
+        match self {
+            Self::Paths(paths) => WhatIsScanned::Paths(paths),
+            Self::StandardInput {
+                announced_length,
+                input,
+            } => WhatIsScanned::StandardInput {
+                announced_length,
+                input: input.taken(),
+            },
+        }
+    }
+}
+
+impl<Input> WhatIsScanned<Input> {
     fn named_paths(&self) -> &[PathBuf] {
         match self {
             Self::Paths(paths) => paths,
@@ -236,7 +259,7 @@ const IMAGE_OPTION: &str = "--image";
 type ScanAsked = (
     Option<PathBuf>,
     GivenSettings,
-    WhatIsScanned,
+    WhatIsScanned<StandardInput>,
     InheritedDescriptors,
 );
 
@@ -261,7 +284,7 @@ fn scan_asked_with_only_the_standard_streams(options: &[OsString]) -> Result<Sca
         .cloned()
         .collect();
     match close_the_inherited_descriptors(&kept) {
-        Ok(inherited) => Ok((image, given, what, inherited)),
+        Ok(inherited) => Ok((image, given, what.taken(), inherited)),
         Err(error) => {
             say(&error.to_string());
             Err(ExitCode::from(SETTINGS_REFUSED))
@@ -329,7 +352,7 @@ fn scan_command(options: &[OsString]) -> ExitCode {
     let fold = |result: &FileResult| worst.set(worst.get().max(result.outcome()));
     let mut unwritable = None;
     let mut output = std::io::stdout().lock();
-    let mut written = |result: &FileResult, provenance: &Provenance| {
+    let written = |result: &FileResult, provenance: &Provenance| {
         fold(result);
         let line = if as_text {
             text_line(result, provenance)
@@ -348,16 +371,7 @@ fn scan_command(options: &[OsString]) -> ExitCode {
         say(&refused);
         return ExitCode::from(SETTINGS_REFUSED);
     }
-    let walk_ended = match what {
-        WhatIsScanned::Paths(paths) => {
-            per_scan.scan_paths(paths, written, |result, _| fold(result))
-        }
-        WhatIsScanned::StandardInput { announced_length } => {
-            let (result, provenance) = per_scan.scan_standard_input(announced_length);
-            let _: Continue = written(&result, &provenance);
-            Ok(())
-        }
-    };
+    let walk_ended = scanned(&per_scan, what, written, |result| fold(result));
     let end = match (walk_ended, unwritable) {
         (_, Some(error)) => {
             say(&format!("cannot write the results: {error}"));
@@ -370,6 +384,27 @@ fn scan_command(options: &[OsString]) -> ExitCode {
         (Ok(()), None) => ScanEnd::Finished,
     };
     ExitCode::from(scan_exit_code(worst.get(), end))
+}
+
+fn scanned(
+    per_scan: &PerScanSettings<'_>,
+    what: WhatIsScanned<StandardInput>,
+    mut written: impl FnMut(&FileResult, &Provenance) -> Continue,
+    fold: impl Fn(&FileResult),
+) -> Result<(), PathsScanError> {
+    match what {
+        WhatIsScanned::Paths(paths) => {
+            per_scan.scan_paths(paths, written, |result, _| fold(result))
+        }
+        WhatIsScanned::StandardInput {
+            announced_length,
+            input,
+        } => {
+            let (result, provenance) = per_scan.scan_standard_input(input, announced_length);
+            let _: Continue = written(&result, &provenance);
+            Ok(())
+        }
+    }
 }
 
 fn confine_the_scan(

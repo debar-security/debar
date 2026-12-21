@@ -18,7 +18,13 @@ What `debar scan -` does with an object streamed on its standard input, announce
 
 ## A Stream Announced With --stdin-length Is Scanned As Exactly That Many Bytes
 
-- With `--stdin-length` BYTES, the first BYTES bytes of standard input are the file scanned, and no byte after them is scanned.
+- With `--stdin-length` BYTES, a stream of exactly BYTES bytes is the file scanned.
+- A stream with bytes after its announced length gets an error record of kind `stream-longer-than-announced`, not retryable, with no verdict, and `debar scan -` exits 3.
+
+## Standard Input That Cannot Be Read Gets An Error Record, And Is Never Clean
+
+- Standard input closed, or the null device, when `debar scan -` starts gets an error record of kind `unopenable`, not retryable, with no verdict, and `debar scan -` exits 3.
+- Standard input open only for writing gets an error record of kind `unreadable`, not retryable, with no verdict, and `debar scan -` exits 3.
 
 ## A Stream That Ends Before Its Announced Length Gets An Error Record Of Kind stream-cut-short, And Is Never Clean
 

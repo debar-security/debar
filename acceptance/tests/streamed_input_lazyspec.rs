@@ -271,16 +271,66 @@ fn a_stream_announced_with_stdin_length_is_scanned_as_exactly_that_many_bytes() 
         "{REQUIREMENT}: {record}"
     );
 
-    let first_part = scanned(
+    let followed = scanned(
         debar_scan(&compiled.image)?
             .arg("--stdin-length")
             .arg(announced.len().to_string())
             .arg("-"),
         Input::Written(stream),
     )?;
-    let record = the_one_record(&first_part)?;
-    assert_eq!(record["verdict"], "clean", "{REQUIREMENT}: {record}");
-    assert_eq!(first_part.code, Some(CLEAN_EXIT), "{REQUIREMENT}: {record}");
+    let record = the_one_record(&followed)?;
+    assert!(
+        is_a_lasting_error_with_no_verdict(record, "stream-longer-than-announced"),
+        "{REQUIREMENT}: {record}"
+    );
+    assert_eq!(followed.code, Some(ERROR_EXIT), "{REQUIREMENT}: {record}");
+    Ok(())
+}
+
+fn debar_scan_with_standard_input_redirected(image: &Path, redirection: &str) -> Checked<Command> {
+    let mut command = Command::new("sh");
+    command
+        .env_clear()
+        .arg("-c")
+        .arg(format!(r#"exec "$0" "$@" {redirection}"#))
+        .arg(&release_binaries()?.debar)
+        .arg("scan")
+        .arg("--image")
+        .arg(image)
+        .arg("-")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    Ok(command)
+}
+
+#[test]
+fn standard_input_that_cannot_be_read_gets_an_error_record_and_is_never_clean() -> Checked<()> {
+    const REQUIREMENT: &str =
+        "Standard Input That Cannot Be Read Gets An Error Record, And Is Never Clean";
+    let (files, compiled) = image("streamed-input-unreadable")?;
+    let written_only = files.join("written-only");
+    write_file(&written_only, &detected_contents())?;
+    let open_for_writing = format!("0>>'{}'", written_only.display());
+    for (redirection, kind) in [
+        ("<&-", "unopenable"),
+        ("</dev/null", "unopenable"),
+        (open_for_writing.as_str(), "unreadable"),
+    ] {
+        let unread = scanned(
+            &mut debar_scan_with_standard_input_redirected(&compiled.image, redirection)?,
+            Input::Written(detected_contents()),
+        )?;
+        let record = the_one_record(&unread)?;
+        assert!(
+            is_a_lasting_error_with_no_verdict(record, kind),
+            "{REQUIREMENT}: {redirection}: {record}"
+        );
+        assert_eq!(
+            unread.code,
+            Some(ERROR_EXIT),
+            "{REQUIREMENT}: {redirection}: {record}"
+        );
+    }
     Ok(())
 }
 
