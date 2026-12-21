@@ -33,14 +33,66 @@ const COPIED_FIRST: [(&str, i64); 8] = [
 ];
 
 const TMPFS: &str = "/dev/shm";
-const ON_THE_CONTAINERS_OWN_OVERLAY: &str = "/var/tmp";
 const TEBIBYTE: u64 = 1024 * 1024 * 1024 * 1024;
+const MOUNTS: &str = "/proc/self/mountinfo";
+const OVERLAY_NAME: &str = "overlay";
 
 fn scratch_directory(under: &Path, test: &str) -> PathBuf {
     let directory = under.join(format!("debar-image-mapping-{}-{test}", std::process::id()));
     let _ = std::fs::remove_dir_all(&directory);
     std::fs::create_dir_all(&directory).unwrap();
     directory
+}
+
+fn mount_point_and_filesystem(line: &str) -> Option<(&str, &str)> {
+    let (before, after) = line.split_once(" - ")?;
+    Some((before.split(' ').nth(4)?, after.split(' ').next()?))
+}
+
+fn filesystem_holding(directory: &Path) -> Option<String> {
+    let directory = std::fs::canonicalize(directory).ok()?;
+    let mounts = std::fs::read_to_string(MOUNTS).ok()?;
+    let mut holding: Option<(usize, &str)> = None;
+    for (mount_point, filesystem) in mounts.lines().filter_map(mount_point_and_filesystem) {
+        let depth = Path::new(mount_point).components().count();
+        if directory.starts_with(mount_point) && holding.is_none_or(|(deepest, _)| depth >= deepest)
+        {
+            holding = Some((depth, filesystem));
+        }
+    }
+    holding.map(|(_, filesystem)| filesystem.to_owned())
+}
+
+fn overlay_mount_points() -> Vec<PathBuf> {
+    std::fs::read_to_string(MOUNTS)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(mount_point_and_filesystem)
+        .filter(|(_, filesystem)| *filesystem == OVERLAY_NAME)
+        .map(|(mount_point, _)| PathBuf::from(mount_point))
+        .collect()
+}
+
+fn scratch_directory_on_overlay(test: &str) -> Option<PathBuf> {
+    let mut parents = vec![PathBuf::from("/var/tmp"), std::env::temp_dir()];
+    parents.extend(overlay_mount_points());
+    parents.into_iter().find_map(|parent| {
+        let directory = parent.join(format!("debar-image-mapping-{}-{test}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).ok()?;
+        if filesystem_holding(&directory).as_deref() == Some(OVERLAY_NAME) {
+            Some(directory)
+        } else {
+            let _ = std::fs::remove_dir_all(&directory);
+            None
+        }
+    })
+}
+
+fn no_overlay_to_test_on(requirement: &str) {
+    eprintln!(
+        "{requirement}: skipped, no directory this user can write is on an overlay filesystem here, so the overlay placement cannot be observed; the table of which filesystems are mapped in place is proved without one"
+    );
 }
 
 fn length_in_its_first_eight_bytes(prefix: &[u8]) -> Option<u64> {
@@ -219,8 +271,10 @@ fn only_overlay_is_mapped_in_place_when_the_operator_vouches_for_its_lower_layer
 fn an_image_on_overlay_is_copied_unless_the_operator_vouches_for_its_lower_layers() {
     let requirement = VOUCHED_OVERLAY;
     let contents = declaring(3 * 4096 + 17, 3 * 4096 + 17);
-    let on_overlay_directory =
-        scratch_directory(Path::new(ON_THE_CONTAINERS_OWN_OVERLAY), "overlay");
+    let Some(on_overlay_directory) = scratch_directory_on_overlay("overlay") else {
+        no_overlay_to_test_on(requirement);
+        return;
+    };
     let on_overlay = on_overlay_directory.join("image");
     publish_read_only_file(&on_overlay, &contents).unwrap();
     let temporary = std::env::temp_dir();
@@ -478,10 +532,10 @@ fn an_image_mapped_in_place_moves_to_a_private_copy_that_outlives_the_file_it_ca
 fn a_shared_folder_declaration_leaves_an_image_on_overlay_to_image_map_overlay_in_place() {
     let requirement = "An Image In A Shared Folder Written Only By The Updater Is Mapped In Place From A Network Filesystem";
     let contents = declaring(4096, 4096);
-    let on_overlay_directory = scratch_directory(
-        Path::new(ON_THE_CONTAINERS_OWN_OVERLAY),
-        "declared-on-overlay",
-    );
+    let Some(on_overlay_directory) = scratch_directory_on_overlay("declared-on-overlay") else {
+        no_overlay_to_test_on(requirement);
+        return;
+    };
     let on_overlay = on_overlay_directory.join("image");
     publish_read_only_file(&on_overlay, &contents).unwrap();
     let temporary = std::env::temp_dir();
