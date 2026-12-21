@@ -8,7 +8,7 @@ pub mod working_image;
 use debar_image::{FoundBy, ObjectKind};
 
 use crate::context::{ModuleContext, Unpacker, UnpackersSwitchedOn};
-use crate::executable_layout::{PackingLayout, narrow_packing_layout};
+use crate::executable_layout::{PackingLayout, narrow_packing_layout, wide_packing_layout};
 use crate::facts::Unsupported;
 use crate::fsg_packed_executables::{FsgAttempt, fsg_attempt};
 use crate::limits::Limit;
@@ -20,7 +20,10 @@ use crate::packed_executables::later_packers::{
 };
 use crate::packed_executables::unpacked_child::{Piece, unpacked_child};
 use crate::upack_packed_executables::{UnpackedUpack, UpackAttempt, upack_attempt};
-use crate::upx_packed_executables::{UpxAttempt, upx_attempt, upx_packed_image_left_unopened};
+use crate::upx_packed_executables::{
+    UpxAttempt, upx_attempt, upx_packed_image_left_unopened, wide_upx_attempt,
+    wide_upx_packed_image_left_unopened,
+};
 
 pub struct PackedExecutables;
 
@@ -76,7 +79,7 @@ fn outputs_in_the_reference_order<'o>(
         return Ok(Vec::new());
     }
     let Some(layout) = narrow_packing_layout(object)? else {
-        return Ok(Vec::new());
+        return wide_outputs(object, switched_on, context);
     };
     let mut outputs = Vec::new();
     let mew = mew_attempt(object, &layout, switched_on, context)?;
@@ -151,6 +154,30 @@ enum Later {
     Tried,
     ScanEnds,
     Stopped,
+}
+
+fn wide_outputs<'o>(
+    object: &Object<'o>,
+    switched_on: UnpackersSwitchedOn,
+    context: &mut ModuleContext,
+) -> Result<Vec<ModuleOutput<'o>>, ModuleError> {
+    let Some(layout) = wide_packing_layout(object)? else {
+        return Ok(Vec::new());
+    };
+    if switched_on.is_on(Unpacker::Upx) {
+        return Ok(match wide_upx_attempt(object, &layout, context)? {
+            UpxAttempt::Unpacked(child, _) => vec![child],
+            UpxAttempt::NotUnpacked
+            | UpxAttempt::LimitEndsTheScan
+            | UpxAttempt::SizesEndTheScan => Vec::new(),
+        });
+    }
+    if context.records_wanted()
+        && let Some(unopened) = wide_upx_packed_image_left_unopened(object, &layout)?
+    {
+        return Ok(vec![ModuleOutput::SwitchedOff(unopened)]);
+    }
+    Ok(Vec::new())
 }
 
 fn upx_tried<'o>(

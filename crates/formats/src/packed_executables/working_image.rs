@@ -104,6 +104,27 @@ impl<'w, 'o> WorkingImage<'w, 'o> {
         Searched::NotFound
     }
 
+    pub fn rewritten_in_steps(
+        &mut self,
+        start: usize,
+        length: usize,
+        steps_before: usize,
+        mut step: impl FnMut(&mut [u8], usize) -> usize,
+    ) -> Option<()> {
+        let end = start.checked_add(length)?;
+        if end > self.bytes.len() || steps_before > length {
+            return None;
+        }
+        let mut at = 0usize;
+        while at < steps_before {
+            let region = self.bytes.get_mut(start..end)?;
+            let next = step(region, at).max(at.checked_add(1)?).min(length);
+            self.charge(u64::try_from(next.checked_sub(at)?).ok()?)?;
+            at = next;
+        }
+        Some(())
+    }
+
     pub fn start_overwritten(
         &mut self,
         copy: &mut Vec<u8>,
