@@ -1,8 +1,11 @@
+mod full_tables;
+
 use std::io::{self, Write as _};
 
 use flate2::Compression as Level;
 use flate2::write::DeflateEncoder;
 
+use crate::cabinet::full_tables::every_table_full;
 use crate::lzx_compression::{LzxBlocks, LzxSettings, lzx_frames};
 
 const SIGNATURE: &[u8] = b"MSCF";
@@ -19,6 +22,7 @@ const LZX: u16 = 3;
 const WINDOW_BITS_SHIFT: u32 = 8;
 const LZX_WINDOW_BITS: std::ops::RangeInclusive<u32> = 15..=21;
 const MSZIP_MARK: &[u8] = b"CK";
+const FINAL_STORED_DEFLATE_BLOCK: u8 = 1;
 pub const BLOCK_BYTES: usize = 32 * 1024;
 pub const LARGEST_PACKED_BLOCK_BYTES: usize = BLOCK_BYTES + 6 * 1024;
 const ARCHIVE_ATTRIBUTE: u16 = 0x20;
@@ -260,11 +264,7 @@ fn packed_by(compression: Compression, joined: &[u8]) -> io::Result<Vec<Vec<u8>>
         }
         Compression::Mszip => joined
             .chunks(BLOCK_BYTES)
-            .map(|block| {
-                let mut encoder = DeflateEncoder::new(Vec::new(), Level::default());
-                encoder.write_all(block)?;
-                Ok([MSZIP_MARK, encoder.finish()?.as_slice()].concat())
-            })
+            .map(|block| Ok([MSZIP_MARK, mszip_deflated(block)?.as_slice()].concat()))
             .collect::<io::Result<Vec<_>>>()?,
         Compression::Lzx(settings) => lzx_frames(joined, settings).ok_or_else(|| {
             io::Error::new(
@@ -273,6 +273,23 @@ fn packed_by(compression: Compression, joined: &[u8]) -> io::Result<Vec<Vec<u8>>
             )
         })?,
     })
+}
+
+fn mszip_deflated(block: &[u8]) -> io::Result<Vec<u8>> {
+    let mut encoder = DeflateEncoder::new(Vec::new(), Level::default());
+    encoder.write_all(block)?;
+    let deflated = encoder.finish()?;
+    if every_table_full(&deflated) {
+        return Ok(deflated);
+    }
+    let length = u16_of(block.len())?;
+    Ok([
+        [FINAL_STORED_DEFLATE_BLOCK].as_slice(),
+        &length.to_le_bytes(),
+        &(!length).to_le_bytes(),
+        block,
+    ]
+    .concat())
 }
 
 fn blocks_of(folder: &Folder, joined: &[u8], packed: &[Vec<u8>]) -> io::Result<Vec<Vec<u8>>> {
