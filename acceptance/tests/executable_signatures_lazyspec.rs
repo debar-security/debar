@@ -517,6 +517,19 @@ fn damaged_lists(requirement: &str, directory: &Path, image: &Path, leaf: &Certi
             broken_structure_recorded_at(image, directory, &contents).is_some(),
             "{requirement}: {what} is recorded as a broken-structure fact"
         );
+        for options in [
+            &[][..],
+            &["--every-match"][..],
+            &["--alert-exceeds-max"][..],
+            &["--every-match", "--alert-exceeds-max"][..],
+        ] {
+            let report = &reports(directory, image, options, &contents)[0];
+            assert_eq!(
+                (&report["verdict"], &report["limits"]),
+                (&serde_json::json!("nothing_found"), &serde_json::json!([])),
+                "{requirement}: {what}, with {options:?}, is wholly scanned and alerts nothing: {report}"
+            );
+        }
     }
     let mut not_a_certificate = SignedData::embedding(&[]);
     not_a_certificate.certificates = vec![leaf.bytes(), element(SEQUENCE, DAMAGED)];

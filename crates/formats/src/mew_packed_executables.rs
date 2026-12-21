@@ -112,7 +112,9 @@ pub fn mew_attempt<'o>(
         pieces.push(Piece::Bytes(bytes));
         pieces.push(Piece::Zeros(padding));
     }
-    Ok(MewAttempt::Unpacked(unpacked_child(&pieces, context)?))
+    Ok(MewAttempt::Unpacked(unpacked_child(
+        object, &pieces, context,
+    )?))
 }
 
 fn loaded<'w, 'o>(

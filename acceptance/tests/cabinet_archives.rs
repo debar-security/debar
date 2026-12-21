@@ -582,3 +582,42 @@ fn the_record_of_the_bytes_stored_files_carry_is_charged_as_work() {
         "a file recorded added {recorded} work units, one past the room {unrecorded}"
     );
 }
+
+#[test]
+fn mszip_folders_whose_matches_share_one_distance_scan_to_their_files() {
+    let (directory, compiled) = lzx_databases("cab-mszip-one-distance");
+    let identical = vec![File::new("same.txt", b"0123456789"); 50];
+    let one_letter = vec![File::new("a.txt", &[b'a'; 300])];
+
+    for files in [identical, one_letter] {
+        let archive = cabinet(&[Folder::of(Compression::Mszip, files.clone())]).unwrap();
+        let found = files_of(&directory, &compiled, &archive, &[]);
+
+        assert_eq!(found[0]["limits"], serde_json::json!([]), "{found:?}");
+        assert_eq!(
+            member_hashes(&found),
+            files
+                .iter()
+                .map(|file| sha256(&file.contents))
+                .collect::<Vec<_>>(),
+            "{found:?}"
+        );
+    }
+}
+
+#[test]
+fn the_cabinet_builder_writes_mszip_frames_the_reference_decodes_as_deflate_wrote_them() {
+    let contents = text("a file whose matches use many distances", 200);
+    let mut deflated =
+        flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+    std::io::Write::write_all(&mut deflated, &contents).unwrap();
+    let frame = [b"CK".as_slice(), &deflated.finish().unwrap()].concat();
+
+    let archive = cabinet(&[Folder::of(
+        Compression::Mszip,
+        vec![File::new("a.txt", &contents)],
+    )])
+    .unwrap();
+
+    assert!(archive.ends_with(&frame));
+}
