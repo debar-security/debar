@@ -1,4 +1,4 @@
-use debar_matching::{ByteWork, SetupWork, WorkMeter};
+use debar_matching::{Codec, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes as _};
 use lzma_rust2::FilterConfig;
 use lzma_rust2::filter::StreamFilter;
@@ -7,6 +7,7 @@ use crate::branch_checkpoints::{BranchCheckpoints, SequentialBranches, Sequentia
 use crate::branch_conversion::{BranchesConverted, LocalBranches};
 use crate::byte_store::Production;
 use crate::byte_stream::ByteStream;
+use crate::codec_input::CodecInput;
 use crate::compressed_bits::CompressedBytes;
 use crate::decoded_child::{DamagedContent, DecodedStream};
 use crate::decoder_history::DecoderMemory;
@@ -57,7 +58,8 @@ pub struct Unpacked<'o> {
     ending: Ending,
     decoded: Vec<u8>,
     handed_out: u64,
-    work: WorkMeter,
+    codec: CodecInput,
+    conversion: CodecInput,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,7 +122,8 @@ impl<'o> ByteStream<'o> for Unpacked<'o> {
             ending: Ending::Going,
             decoded: Vec::new(),
             handed_out: 0,
-            work: source.work(),
+            codec: CodecInput::new(Codec::Lzma, source.work()),
+            conversion: CodecInput::new(Codec::BranchConversion, source.work()),
         }
     }
 
@@ -205,13 +208,13 @@ impl Unpacked<'_> {
         let at = self.input.taken();
         Ok(match read_block_header_or_index(&mut self.input)? {
             Read::Found(NextInStream::Block(header)) => {
-                self.work
-                    .charge_setup_within_the_budget(SetupWork::XzBlock)?;
+                self.codec.container_block_started()?;
                 match block(
                     &header,
                     stream.flags.check,
                     &self.decoder_memory,
                     self.handed_out,
+                    self.codec.work().clone(),
                 ) {
                     Ok(block) => {
                         self.last_block_ended_in_call = None;
@@ -268,7 +271,7 @@ impl Unpacked<'_> {
                     kept: OutputKept {
                         kept_so_far,
                         output_starts_at: block.starts_at,
-                        work: &self.work,
+                        codec: &self.codec,
                     },
                     filter,
                 },
@@ -277,10 +280,11 @@ impl Unpacked<'_> {
                 block.decoder.decode(input, &mut self.decoded, into.len())
             }
         };
-        for _ in 0..step.chunks_begun {
-            self.work
-                .charge_setup_within_the_budget(SetupWork::Lzma2Chunk)?;
-        }
+        self.codec.blocks_started(step.chunks_begun)?;
+        self.codec
+            .taken(u64::try_from(step.consumed).unwrap_or(u64::MAX))?;
+        self.codec
+            .produced(u64::try_from(self.decoded.len()).unwrap_or(u64::MAX))?;
         let damaged = match step.stop {
             Lzma2Stop::Corrupt => true,
             Lzma2Stop::OutputFull | Lzma2Stop::InputShort => {
@@ -295,18 +299,16 @@ impl Unpacked<'_> {
         block.compressed = block
             .compressed
             .saturating_add(u64::try_from(step.consumed).unwrap_or(u64::MAX));
-        let mut observed = block.filter(&self.decoded);
+        let mut observed = block.filter(&self.decoded)?;
         if step.stop == Lzma2Stop::Ended {
-            observed = observed.saturating_add(block.finish_filtering());
+            observed = observed.saturating_add(block.finish_filtering()?);
             self.last_block_ended_in_call = Some(call_of(self.input.taken().saturating_sub(1)));
         } else if step.stop == Lzma2Stop::HistoryOutgrown {
-            observed = observed.saturating_add(block.finish_filtering());
+            observed = observed.saturating_add(block.finish_filtering()?);
             block.history_outgrown = true;
         }
-        self.work.charge_bytes_within_the_budget(
-            ByteWork::ConvertedAgain,
-            u64::try_from(observed).unwrap_or(u64::MAX),
-        )?;
+        self.conversion
+            .produced(u64::try_from(observed).unwrap_or(u64::MAX))?;
         Ok((Made::Nothing, Phase::BlockData(stream, block)))
     }
 
@@ -426,17 +428,17 @@ impl Block {
         count
     }
 
-    fn filter(&mut self, decoded: &[u8]) -> usize {
+    fn filter(&mut self, decoded: &[u8]) -> Result<usize, InputError> {
         let before = self.settled.len();
-        self.filters.push(decoded, &mut self.settled);
-        self.observe_settled_from(before)
+        self.filters.push(decoded, &mut self.settled)?;
+        Ok(self.observe_settled_from(before))
     }
 
-    fn finish_filtering(&mut self) -> usize {
+    fn finish_filtering(&mut self) -> Result<usize, InputError> {
         let before = self.settled.len();
-        self.filters.finish(&mut self.settled);
+        self.filters.finish(&mut self.settled)?;
         self.lzma2_ended = true;
-        self.observe_settled_from(before)
+        Ok(self.observe_settled_from(before))
     }
 
     fn observe_settled_from(&mut self, before: usize) -> usize {
@@ -465,6 +467,7 @@ fn block(
     check: CheckKind,
     decoder_memory: &DecoderMemory,
     starts_at: u64,
+    work: WorkMeter,
 ) -> Result<Block, BlockRefused> {
     let (dictionary, filters, history) = block_settings(header).ok_or(BlockRefused::Unreadable)?;
     let history_held = match history {
@@ -480,7 +483,7 @@ fn block(
         decoder: Lzma2Decoder::new(dictionary, history_held)
             .map_err(|_| BlockRefused::HistoryNotAllocated)?,
         compressed: 0,
-        filters: FilterChain::decoding_in_order(filters),
+        filters: FilterChain::decoding_in_order(filters, work),
         settled: Vec::new(),
         handed_out: 0,
         check: BlockCheck::new(check),

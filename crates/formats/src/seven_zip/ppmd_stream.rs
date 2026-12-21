@@ -1,18 +1,23 @@
 use std::io::Read;
 
+use debar_matching::Codec;
 use debar_platform::input::{InputError, ObjectBytes};
 use ppmd_rust::Ppmd7Decoder;
 
+use crate::codec_input::CodecInput;
 use crate::object::Object;
 use crate::pulled::Reading;
 use crate::seven_zip::folder_bytes::PackedStream;
 
 const PACK_PIECE_BYTES: u64 = 64 * 1024;
 const BEYOND_THE_PACK_PIECE_BYTES: u64 = 16;
+const SYMBOLS_BETWEEN_CHARGES: usize = 4096;
 
 pub struct PpmdStream<'o> {
     decoder: Ppmd7Decoder<PackedInput<'o>>,
     packed_length: u64,
+    codec: CodecInput,
+    taken_handed_in: u64,
 }
 
 pub enum PpmdStep {
@@ -43,7 +48,8 @@ impl<'o> PpmdStream<'o> {
         memory: u32,
         reading: Reading,
     ) -> Result<PpmdStart<'o>, InputError> {
-        archive.charge_decoded(usize::try_from(memory).unwrap_or(usize::MAX))?;
+        let codec = CodecInput::new(Codec::Ppmd, archive.work());
+        codec.model_memory_set_up(u64::from(memory))?;
         let input = PackedInput {
             archive: archive.clone(),
             reading,
@@ -66,6 +72,8 @@ impl<'o> PpmdStream<'o> {
             PpmdStart::Started(Box::new(Self {
                 decoder,
                 packed_length: packed.length,
+                codec,
+                taken_handed_in: 0,
             }))
         }))
     }
@@ -78,15 +86,31 @@ impl<'o> PpmdStream<'o> {
     ) -> Result<PpmdStep, InputError> {
         let mut symbol = [0u8; 1];
         while piece.len() < wanted {
-            match self.decoder.read(&mut symbol) {
-                Ok(1) => piece.extend_from_slice(&symbol),
-                Ok(_) => return Ok(PpmdStep::Failed),
-                Err(error) => {
-                    return match refused_input(error) {
-                        Some(refused) => Err(refused),
-                        None => Ok(PpmdStep::Failed),
-                    };
+            let piece_end = piece
+                .len()
+                .saturating_add(SYMBOLS_BETWEEN_CHARGES)
+                .min(wanted);
+            let made_before = piece.as_slice().length();
+            let mut failed = None;
+            while piece.len() < piece_end {
+                match self.decoder.read(&mut symbol) {
+                    Ok(1) => piece.extend_from_slice(&symbol),
+                    Ok(_) => {
+                        failed = Some(Ok(PpmdStep::Failed));
+                        break;
+                    }
+                    Err(error) => {
+                        failed = Some(match refused_input(error) {
+                            Some(refused) => Err(refused),
+                            None => Ok(PpmdStep::Failed),
+                        });
+                        break;
+                    }
                 }
+            }
+            self.hand_in_the_work_done(piece.as_slice().length().saturating_sub(made_before))?;
+            if let Some(failed) = failed {
+                return failed;
             }
         }
         let consumed_all_it_was_given = self.decoder.get_ref().consumed == self.packed_length;
@@ -95,6 +119,14 @@ impl<'o> PpmdStream<'o> {
         } else {
             PpmdStep::Going
         })
+    }
+
+    fn hand_in_the_work_done(&mut self, made: u64) -> Result<(), InputError> {
+        let taken = self.decoder.get_ref().consumed;
+        self.codec
+            .taken(taken.saturating_sub(self.taken_handed_in))?;
+        self.taken_handed_in = taken;
+        self.codec.produced(made)
     }
 }
 
@@ -180,7 +212,10 @@ mod tests {
     const MEMORY: u32 = 1 << 16;
     const FOLLOWING_BYTES: usize = 256 * 1024;
     const PARTS_OF_A_UNIT: usize = 1024;
-    const DECODED_PARTS_A_BYTE: usize = 4;
+    const MODEL_PARTS_A_BYTE: usize = 4;
+    const UNITS_A_BYTE_TAKEN: usize = 80;
+    const UNITS_A_BYTE_PRODUCED: usize = 3;
+    const BYTES_TAKEN_PAST_THE_PACK: usize = 16;
     const SLACK_UNITS: usize = 8;
 
     #[test]
@@ -193,8 +228,11 @@ mod tests {
         let pack = encoder.finish(false).unwrap();
         let mut archive = pack.clone();
         archive.resize(pack.len() + FOLLOWING_BYTES, 0x5a);
-        let needed_parts = usize::try_from(MEMORY).unwrap() * DECODED_PARTS_A_BYTE + pack.len();
-        let units = needed_parts / PARTS_OF_A_UNIT + SLACK_UNITS;
+        let model_units = usize::try_from(MEMORY).unwrap() * MODEL_PARTS_A_BYTE / PARTS_OF_A_UNIT;
+        let units = model_units
+            + (pack.len() + BYTES_TAKEN_PAST_THE_PACK) * UNITS_A_BYTE_TAKEN
+            + contents.len() * UNITS_A_BYTE_PRODUCED
+            + SLACK_UNITS;
         let object = Object::held(archive, WorkMeter::allowing(u64::try_from(units).unwrap()));
         let packed = PackedStream {
             offset: 0,

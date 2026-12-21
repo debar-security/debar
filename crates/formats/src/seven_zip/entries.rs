@@ -1,8 +1,6 @@
 use debar_image::FoundBy;
 use std::collections::VecDeque;
 
-use debar_platform::input::InputError;
-
 use crate::context::{ModuleContext, PartOutcome};
 use crate::facts::{EncryptedContent, Fact};
 use crate::limits::Limit;
@@ -20,8 +18,6 @@ use crate::seven_zip::opening::{
     Archive, LARGEST_ALLOCATION, Opened, StartHeader, opened, start_header,
 };
 use crate::seven_zip::walk::{Content, FileRecord, Walk};
-
-const WALKED_RECORD_BYTES: usize = 32;
 
 pub struct Entries<'o> {
     object: Object<'o>,
@@ -302,12 +298,11 @@ impl<'o> Walking<'o> {
 
     fn members_of(
         &self,
-        object: &Object<'_>,
         folder: u32,
         folder_length: u64,
         first: &FileRecord,
         context: &ModuleContext,
-    ) -> Result<Vec<Member>, InputError> {
+    ) -> Vec<Member> {
         let room_to_scan = context.room_to_decode();
         let mut members = Vec::new();
         let mut walk = self.walk.clone();
@@ -330,10 +325,9 @@ impl<'o> Walking<'o> {
                 Some(_) => break,
                 None => {}
             }
-            object.charge_decoded(WALKED_RECORD_BYTES)?;
             record = walk.next_file(&self.archive.header).ok().flatten();
         }
-        Ok(members)
+        members
     }
 
     fn opened_folder(
@@ -389,7 +383,7 @@ impl<'o> Walking<'o> {
             Some(source) if decoding != Decoding::Fails => (source, false),
             Some(_) | None => (FolderSource::failing(length), true),
         };
-        let members = self.members_of(object, index, length, first, context)?;
+        let members = self.members_of(index, length, first, context);
         let mut within_the_solid_blocks = context.keep_a_solid_block();
         if within_the_solid_blocks
             .reserve(end_of_the_last(&members))

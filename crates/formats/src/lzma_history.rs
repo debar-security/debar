@@ -1,7 +1,7 @@
-use debar_matching::{ByteWork, WorkMeter};
 use debar_platform::input::InputError;
 
 use crate::byte_store::Production;
+use crate::codec_input::CodecInput;
 use crate::decoder_history::{DecoderMemory, HistoryCharged};
 use crate::lzma_decoder::{EarlierOutput, EarlierRead};
 
@@ -34,7 +34,7 @@ impl<P: Production + ?Sized> OutputSoFar for P {
 pub struct OutputKept<'p, K: OutputSoFar + ?Sized> {
     pub kept_so_far: &'p K,
     pub output_starts_at: u64,
-    pub work: &'p WorkMeter,
+    pub codec: &'p CodecInput,
 }
 
 impl<K: OutputSoFar + ?Sized> EarlierOutput for OutputKept<'_, K> {
@@ -49,8 +49,7 @@ impl<K: OutputSoFar + ?Sized> EarlierOutput for OutputKept<'_, K> {
         if !self.kept_so_far.kept_whole() || !written {
             return Ok(EarlierRead::NotKept);
         }
-        self.work
-            .charge_bytes_within_the_budget(ByteWork::Read, wanted)?;
+        self.codec.history_read_back(wanted)?;
         self.kept_so_far.read_back(from, into)?;
         Ok(EarlierRead::Read)
     }

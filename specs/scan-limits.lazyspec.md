@@ -105,8 +105,11 @@ What a scan leaves unscanned because of a size, and what it reports for it.
 - Cabinets of MSZIP empty fixed or empty dynamic blocks, and of one-byte LZX verbatim or uncompressed blocks.
 - RAR archives of RAR 1.5 literals, and of empty blocks each with its tables in RAR 2.0 (also as four-channel audio), RAR 3.x and RAR5.
 - A bzip2 file of one-byte blocks.
-- xz files of empty blocks, or of one-byte LZMA2 chunks each resetting its model; 7z archives of one-byte LZMA2 folders, or of one-byte LZMA folders of the most literal coders.
-- It is not shown for PPMd-coded RAR 3.x or 7z content, BCJ2-filtered 7z content, OLE2 streams, packed Windows programs or the yC emulator.
+- xz files of empty blocks, or of one-byte LZMA2 chunks each resetting its model; and of LZMA2 literals of random bytes, one-byte repeats, literals each after a one-byte repeat, two-byte matches at far distances, or the longest repeats.
+- 7z archives of one-byte LZMA2, LZMA (of the most literal coders) or PPMd folders; of a PPMd folder of random bytes, of random bytes in the least model memory, or of one repeated byte; of a BCJ2 folder of call opcodes; of a header, plain or encoded, of many empty files, or of one file with a long name; and of one folder of many one-byte files.
+- 7z archives whose first member, of LZMA2 one-byte repeats, random literals or longest repeats, of PPMd random bytes or one repeated byte, of BCJ2 call opcodes, or of x86-filtered call opcodes, is decoded past what remains of the scan size and discarded.
+- A Flash file compressed with LZMA of one-byte repeats.
+- It is not shown for PPMd-coded RAR 3.x content, PPMd orders other than 6, OLE2 streams, packed Windows programs or the yC emulator.
 
 ## Reading A PDF Of Many Small Objects Never Costs More Than It Is Charged
 

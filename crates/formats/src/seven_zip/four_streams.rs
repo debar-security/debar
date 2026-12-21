@@ -1,7 +1,9 @@
 use std::collections::VecDeque;
 
+use debar_matching::Codec;
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::codec_input::CodecInput;
 use crate::decoder_history::{DecoderMemory, HistoryCharged};
 use crate::object::Object;
 use crate::pulled::{Pull, Reading, WindowSource};
@@ -471,7 +473,7 @@ impl Pull for FourStreamBytes<'_> {
             .min(PIECE_BYTES);
         let mut piece = Vec::new();
         self.next_piece(&mut piece, wanted)?;
-        self.archive.charge_decoded(piece.len())?;
+        CodecInput::new(Codec::Bcj2, self.archive.work()).produced(piece.as_slice().length())?;
         self.produced = self.produced.saturating_add(piece.as_slice().length());
         into.append(&mut piece);
         Ok(true)

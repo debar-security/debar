@@ -10,12 +10,14 @@ use acceptance::bzip2_files::bzip2_file_in_blocks_of;
 use acceptance::cabinet::{Compression, File, Folder, cabinet};
 use acceptance::lzx_compression::{LzxBlocks, LzxSettings, lzx_frame_in_blocks_of};
 use acceptance::seven_zip_archive::{
-    Archive, Entry as SevenZipEntry, Folder as SevenZipFolder, Method, seven_zip_archive,
+    Archive, Branches, Entry as SevenZipEntry, Folder as SevenZipFolder, Method, PPMD_MEMORY,
+    seven_zip_archive,
 };
 use acceptance::xz_files::{Check, lzma2_block, stored_block, xz_stream};
 use acceptance::zip_archive::{Member, zip_archive};
 use lzma_rust2::{LzmaOptions, LzmaWriter};
 
+use crate::lzma_symbols::{LARGEST_LZMA2_CHUNK, Lzma2Chunks, LzmaSymbols, lcg};
 use crate::rar_archive::{Entry as RarEntry, Format, rar_archive};
 use crate::rar5_compression::{Block, LengthsWritten, Token, compressed_blocks};
 use crate::{rar3_compression, rar15_compression, rar20_compression};
@@ -50,8 +52,6 @@ const RAR3_DECODER: &str = "crates/formats/src/rar/rar3_decoder.rs";
 const RAR5_DECODER: &str = "crates/formats/src/rar/rar5_decoder.rs";
 const RAR_CODES: &str = "crates/formats/src/rar/rar_codes.rs";
 const BZIP2_STREAM: &str = "crates/formats/src/bzip2_stream.rs";
-const XZ_UNPACKED: &str = "crates/formats/src/xz/unpacked.rs";
-const SEVEN_ZIP_CODERS: &str = "crates/formats/src/seven_zip/coder_bytes.rs";
 const SCAN_CORE: &str = "crates/scan/src/scan.rs";
 const EVERY_DEFLATE_DECODER_EVENT: &[(&str, &str)] = &[
     (CODEC_INPUT, "DeflateBlock"),
@@ -72,6 +72,7 @@ pub const FILE_TYPES: &str = "\
 0:0:425a68:BZip:CL_TYPE_ANY:CL_TYPE_BZ
 0:0:fd377a585a00:XZ:CL_TYPE_ANY:CL_TYPE_XZ
 0:0:377abcaf271c:7zip:CL_TYPE_ANY:CL_TYPE_7Z
+0:0:5a5753:SWF (LZMA compressed):CL_TYPE_ANY:CL_TYPE_SWF:81
 ";
 
 const BODY_BYTES: usize = 256 * 1024;
@@ -79,6 +80,7 @@ const MEMBERS: usize = 2000;
 const DISCARDED_LITERALS: usize = 4 * 1024 * 1024;
 const DISCARDED_MATCHED_BYTES: usize = 16 * 1024 * 1024;
 const SCAN_SIZE_USED_UP: &[&str] = &["--limits.scan-size=1MiB"];
+const SCAN_SIZE_BEYOND_THE_ARCHIVE: &[&str] = &["--limits.scan-size=3MiB"];
 const LONGEST_MATCH_SYMBOL: usize = 285;
 const LONGEST_DEFLATE_MATCH: usize = 258;
 const LONGEST_DEFLATE64_MATCH: usize = 65_538;
@@ -107,6 +109,23 @@ const CODE_LENGTH_ORDER: [usize; 19] = [
     16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
 ];
 const LZMA2_CHUNK_RESETTING_EVERYTHING: u8 = 0xe0;
+const LZMA_SCANNED_BYTES: usize = 1024 * 1024;
+const LZMA_DISCARDED_BYTES: usize = 4 * 1024 * 1024;
+const RANDOM_DISCARDED_BYTES: usize = 2 * 1024 * 1024;
+const PPMD_DISCARDED_BYTES: usize = 768 * 1024;
+const STORED_DISCARDED_BYTES: usize = 2 * 1024 * 1024;
+const SEVEN_ZIP_EMPTY_FILES: usize = 20_000;
+const SEVEN_ZIP_LONG_NAME_CHARACTERS: usize = 512 * 1024;
+const SEVEN_ZIP_FILES_IN_A_FOLDER: usize = 2000;
+const PPMD_SCANNED_BYTES: usize = 256 * 1024;
+const LEAST_PPMD_MEMORY: u32 = 1 << 11;
+const LZMA2_PACKED_IN_A_CHUNK: usize = 60 * 1024;
+const LZMA2_UNPACKED_IN_A_CHUNK: usize = LARGEST_LZMA2_CHUNK - 1024;
+const XZ_DICTIONARY_PROPERTY: u8 = 16;
+const LONGEST_LZMA_MATCH: usize = 273;
+const X86_CALL: u8 = 0xe8;
+const FLASH_HEADER_BYTES: usize = 8;
+const FLASH_LZMA_DICTIONARY: u32 = 1 << 20;
 const END_OF_LZMA2: u8 = 0x00;
 
 pub const GENERATORS: &[Generator] = &[
@@ -440,7 +459,7 @@ pub const GENERATORS: &[Generator] = &[
         format: "xz",
         settings: &[],
         input: "empty blocks",
-        event_sites: &[(XZ_UNPACKED, "XzBlock")],
+        event_sites: &[(CODEC_INPUT, "XzBlock")],
         build: || {
             let blocks: Vec<_> = (0..XZ_BLOCKS)
                 .map(|_| stored_block(&[], Check::None))
@@ -452,7 +471,7 @@ pub const GENERATORS: &[Generator] = &[
         format: "xz",
         settings: &[],
         input: "one-byte LZMA2 chunks, each resetting its model",
-        event_sites: &[(XZ_UNPACKED, "XzBlock"), (XZ_UNPACKED, "Lzma2Chunk")],
+        event_sites: &[(CODEC_INPUT, "XzBlock"), (CODEC_INPUT, "Lzma2Chunk")],
         build: || {
             let contents = vec![b'A'; LZMA2_CHUNKS];
             let block = lzma2_block(
@@ -470,8 +489,8 @@ pub const GENERATORS: &[Generator] = &[
         settings: &[],
         input: "one-byte LZMA2 folders",
         event_sites: &[
-            (SEVEN_ZIP_CODERS, "Lzma2Decoder"),
-            (SEVEN_ZIP_CODERS, "Lzma2Chunk"),
+            (CODEC_INPUT, "Lzma2Decoder"),
+            (CODEC_INPUT, "Lzma2Chunk"),
             (SCAN_CORE, "ContentOutput"),
         ],
         build: || seven_zip_of_one_byte_folders(Method::Lzma2),
@@ -480,11 +499,236 @@ pub const GENERATORS: &[Generator] = &[
         format: "7z",
         settings: &[],
         input: "one-byte LZMA folders of the most literal coders",
-        event_sites: &[
-            (SEVEN_ZIP_CODERS, "LzmaModel"),
-            (SCAN_CORE, "ContentOutput"),
-        ],
+        event_sites: &[(CODEC_INPUT, "LzmaModel"), (SCAN_CORE, "ContentOutput")],
         build: || seven_zip_of_one_byte_folders(Method::LzmaOfTheMostLiteralCoders),
+    },
+    Generator {
+        format: "xz",
+        settings: &[],
+        input: "LZMA2 literals of random bytes",
+        event_sites: &[],
+        build: || xz_of_lzma2_symbols(LZMA_SCANNED_BYTES, random_literal),
+    },
+    Generator {
+        format: "xz",
+        settings: &[],
+        input: "LZMA2 one-byte repeats",
+        event_sites: &[],
+        build: || xz_of_lzma2_symbols(LZMA_SCANNED_BYTES, one_byte_repeat),
+    },
+    Generator {
+        format: "xz",
+        settings: &[],
+        input: "LZMA2 literals each after a one-byte repeat",
+        event_sites: &[],
+        build: || xz_of_lzma2_symbols(LZMA_SCANNED_BYTES, literal_after_a_repeat),
+    },
+    Generator {
+        format: "xz",
+        settings: &[],
+        input: "LZMA2 two-byte matches at far distances",
+        event_sites: &[],
+        build: || xz_of_lzma2_symbols(LZMA_SCANNED_BYTES, far_two_byte_match),
+    },
+    Generator {
+        format: "xz",
+        settings: &[],
+        input: "LZMA2 longest repeats",
+        event_sites: &[],
+        build: || xz_of_lzma2_symbols(LZMA_SCANNED_BYTES, longest_repeat),
+    },
+    Generator {
+        format: "7z",
+        settings: SCAN_SIZE_USED_UP,
+        input: "LZMA2 one-byte repeats, decoded past the scan size and discarded",
+        event_sites: &[],
+        build: || seven_zip_of_a_skipped_lzma2_member(LZMA_DISCARDED_BYTES, one_byte_repeat),
+    },
+    Generator {
+        format: "7z",
+        settings: SCAN_SIZE_BEYOND_THE_ARCHIVE,
+        input: "LZMA2 literals of random bytes, decoded past the scan size and discarded",
+        event_sites: &[],
+        build: || seven_zip_of_a_skipped_lzma2_member(RANDOM_DISCARDED_BYTES, random_literal),
+    },
+    Generator {
+        format: "7z",
+        settings: SCAN_SIZE_USED_UP,
+        input: "LZMA2 longest repeats, decoded past the scan size and discarded",
+        event_sites: &[],
+        build: || seven_zip_of_a_skipped_lzma2_member(LZMA_DISCARDED_BYTES, longest_repeat),
+    },
+    Generator {
+        format: "7z",
+        settings: &[],
+        input: "one-byte PPMd folders",
+        event_sites: &[(CODEC_INPUT, "PpmdModel"), (SCAN_CORE, "ContentOutput")],
+        build: || {
+            seven_zip_of_one_byte_folders(Method::Ppmd {
+                memory: PPMD_MEMORY,
+            })
+        },
+    },
+    Generator {
+        format: "7z",
+        settings: &[],
+        input: "a PPMd folder of random bytes",
+        event_sites: &[],
+        build: || {
+            seven_zip_of_one_folder(
+                Method::Ppmd {
+                    memory: PPMD_MEMORY,
+                },
+                &lcg(PPMD_SCANNED_BYTES, 1),
+            )
+        },
+    },
+    Generator {
+        format: "7z",
+        settings: &[],
+        input: "a PPMd folder of random bytes in the least model memory",
+        event_sites: &[],
+        build: || {
+            seven_zip_of_one_folder(
+                Method::Ppmd {
+                    memory: LEAST_PPMD_MEMORY,
+                },
+                &lcg(PPMD_SCANNED_BYTES, 2),
+            )
+        },
+    },
+    Generator {
+        format: "7z",
+        settings: &[],
+        input: "a PPMd folder of one repeated byte",
+        event_sites: &[],
+        build: || {
+            seven_zip_of_one_folder(
+                Method::Ppmd {
+                    memory: PPMD_MEMORY,
+                },
+                &vec![b'A'; LZMA_SCANNED_BYTES],
+            )
+        },
+    },
+    Generator {
+        format: "7z",
+        settings: SCAN_SIZE_USED_UP,
+        input: "a PPMd folder of random bytes, decoded past the scan size and discarded",
+        event_sites: &[],
+        build: || {
+            seven_zip_of_a_skipped_member(
+                SevenZipFolder::of(Method::Ppmd {
+                    memory: PPMD_MEMORY,
+                }),
+                &lcg(PPMD_DISCARDED_BYTES, 3),
+            )
+        },
+    },
+    Generator {
+        format: "7z",
+        settings: SCAN_SIZE_USED_UP,
+        input: "a PPMd folder of one repeated byte, decoded past the scan size and discarded",
+        event_sites: &[],
+        build: || {
+            seven_zip_of_a_skipped_member(
+                SevenZipFolder::of(Method::Ppmd {
+                    memory: PPMD_MEMORY,
+                }),
+                &vec![b'A'; LZMA_DISCARDED_BYTES],
+            )
+        },
+    },
+    Generator {
+        format: "7z",
+        settings: &[],
+        input: "a BCJ2 folder of call opcodes",
+        event_sites: &[],
+        build: || {
+            seven_zip_of_one_folder_with(
+                SevenZipFolder::with_branches(Method::Lzma2, Branches::X86InFourStreams),
+                &vec![X86_CALL; LZMA_SCANNED_BYTES],
+            )
+        },
+    },
+    Generator {
+        format: "7z",
+        settings: SCAN_SIZE_USED_UP,
+        input: "a BCJ2 folder of call opcodes, decoded past the scan size and discarded",
+        event_sites: &[],
+        build: || {
+            seven_zip_of_a_skipped_member(
+                SevenZipFolder::with_branches(Method::Lzma2, Branches::X86InFourStreams),
+                &vec![X86_CALL; LZMA_DISCARDED_BYTES],
+            )
+        },
+    },
+    Generator {
+        format: "7z",
+        settings: SCAN_SIZE_BEYOND_THE_ARCHIVE,
+        input: "a BCJ2 folder of stored call opcodes, decoded past the scan size and discarded",
+        event_sites: &[],
+        build: || {
+            seven_zip_of_a_skipped_member(
+                SevenZipFolder::with_branches(Method::Copy, Branches::X86InFourStreams),
+                &vec![X86_CALL; STORED_DISCARDED_BYTES],
+            )
+        },
+    },
+    Generator {
+        format: "7z",
+        settings: SCAN_SIZE_USED_UP,
+        input: "an x86-filtered LZMA2 folder of call opcodes, decoded past the scan size and discarded",
+        event_sites: &[],
+        build: || {
+            seven_zip_of_a_skipped_member(
+                SevenZipFolder::with_branches(Method::Lzma2, Branches::X86),
+                &vec![X86_CALL; LZMA_DISCARDED_BYTES],
+            )
+        },
+    },
+    Generator {
+        format: "7z",
+        settings: &[],
+        input: "a header of many empty files",
+        event_sites: &[],
+        build: || seven_zip_of_empty_files(SEVEN_ZIP_EMPTY_FILES),
+    },
+    Generator {
+        format: "7z",
+        settings: &[],
+        input: "a header of one file with a long name",
+        event_sites: &[],
+        build: || {
+            let name = "n".repeat(SEVEN_ZIP_LONG_NAME_CHARACTERS);
+            seven_zip_archive(&Archive::new(
+                &[SevenZipFolder::of(Method::Copy)],
+                vec![SevenZipEntry::file(&name, b"A", 0)],
+            ))
+            .unwrap()
+            .bytes
+        },
+    },
+    Generator {
+        format: "7z",
+        settings: &[],
+        input: "an encoded header of many empty files",
+        event_sites: &[],
+        build: || seven_zip_of_empty_files_under_an_encoded_header(SEVEN_ZIP_EMPTY_FILES),
+    },
+    Generator {
+        format: "7z",
+        settings: &[],
+        input: "one folder of many one-byte files",
+        event_sites: &[(SCAN_CORE, "ContentOutput")],
+        build: || seven_zip_of_one_byte_files_in_one_folder(SEVEN_ZIP_FILES_IN_A_FOLDER),
+    },
+    Generator {
+        format: "Flash",
+        settings: &[],
+        input: "LZMA one-byte repeats",
+        event_sites: &[],
+        build: || flash_of_lzma_symbols(one_byte_repeat),
     },
 ];
 
@@ -1087,4 +1331,146 @@ fn rar3_of_empty_blocks_with_tables() -> Vec<u8> {
             .packed_as(stream.take_bytes())
             .of_rar4_version(RAR3_VERSION)],
     )
+}
+
+fn scattered_byte(at: usize) -> u8 {
+    u8::try_from(at.wrapping_mul(2_654_435_761) >> 13 & 0xff).unwrap()
+}
+
+fn random_literal(symbols: &mut LzmaSymbols, at: usize) {
+    symbols.literal(scattered_byte(at));
+}
+
+fn one_byte_repeat(symbols: &mut LzmaSymbols, _: usize) {
+    symbols.copied_short_rep();
+}
+
+fn literal_after_a_repeat(symbols: &mut LzmaSymbols, at: usize) {
+    if symbols.after_a_match() {
+        symbols.literal(scattered_byte(at));
+    } else {
+        symbols.copied_short_rep();
+    }
+}
+
+fn far_two_byte_match(symbols: &mut LzmaSymbols, at: usize) {
+    let held = symbols.decoded().len();
+    let distance = at.wrapping_mul(2_654_435_761) % held;
+    symbols.copied_match(distance, 2);
+}
+
+fn longest_repeat(symbols: &mut LzmaSymbols, _: usize) {
+    symbols.copied_repeat(0, LONGEST_LZMA_MATCH);
+}
+
+fn lzma2_symbols(output_bytes: usize, next: fn(&mut LzmaSymbols, usize)) -> (Vec<u8>, Vec<u8>) {
+    let mut chunks = Lzma2Chunks::new();
+    chunks.stored(b"AB");
+    let mut at = 0;
+    while chunks.symbols.decoded().len() < output_bytes {
+        next(&mut chunks.symbols, at);
+        at += 1;
+        if chunks.symbols.packed_so_far() >= LZMA2_PACKED_IN_A_CHUNK
+            || chunks.unpacked_in_the_chunk() >= LZMA2_UNPACKED_IN_A_CHUNK
+        {
+            chunks.end_the_chunk();
+        }
+    }
+    chunks.finish()
+}
+
+fn xz_of_lzma2_symbols(output_bytes: usize, next: fn(&mut LzmaSymbols, usize)) -> Vec<u8> {
+    let (stream, contents) = lzma2_symbols(output_bytes, next);
+    let block = lzma2_block(stream, &contents, Check::None, XZ_DICTIONARY_PROPERTY, &[]);
+    xz_stream(&[block], Check::None)
+}
+
+fn skipped_then_kept(contents: &[u8]) -> Vec<SevenZipEntry> {
+    let (skipped, kept) = contents.split_at(contents.len() - 1);
+    vec![
+        SevenZipEntry::file("skipped", skipped, 0),
+        SevenZipEntry::file("kept", kept, 0),
+    ]
+}
+
+fn seven_zip_of_a_skipped_lzma2_member(
+    output_bytes: usize,
+    next: fn(&mut LzmaSymbols, usize),
+) -> Vec<u8> {
+    let (stream, contents) = lzma2_symbols(output_bytes, next);
+    seven_zip_archive(
+        &Archive::new(
+            &[SevenZipFolder::of(Method::Lzma2)],
+            skipped_then_kept(&contents),
+        )
+        .with_main_stream(0, stream),
+    )
+    .unwrap()
+    .bytes
+}
+
+fn seven_zip_of_a_skipped_member(folder: SevenZipFolder, contents: &[u8]) -> Vec<u8> {
+    seven_zip_archive(&Archive::new(&[folder], skipped_then_kept(contents)))
+        .unwrap()
+        .bytes
+}
+
+fn seven_zip_of_one_folder_with(folder: SevenZipFolder, contents: &[u8]) -> Vec<u8> {
+    seven_zip_archive(&Archive::new(
+        &[folder],
+        vec![SevenZipEntry::file("content", contents, 0)],
+    ))
+    .unwrap()
+    .bytes
+}
+
+fn seven_zip_of_one_folder(method: Method, contents: &[u8]) -> Vec<u8> {
+    seven_zip_of_one_folder_with(SevenZipFolder::of(method), contents)
+}
+
+fn flash_of_lzma_symbols(next: fn(&mut LzmaSymbols, usize)) -> Vec<u8> {
+    let mut symbols = LzmaSymbols::new();
+    symbols.literals(b"AB");
+    let mut at = 0;
+    while symbols.decoded().len() < LZMA_SCANNED_BYTES {
+        next(&mut symbols, at);
+        at += 1;
+    }
+    let declared = u32::try_from(FLASH_HEADER_BYTES + symbols.decoded().len()).unwrap();
+    let properties = symbols.properties();
+    let stream = symbols.finish();
+    let mut file = b"ZWS\x0a".to_vec();
+    file.extend_from_slice(&declared.to_le_bytes());
+    file.extend_from_slice(&u32::try_from(stream.len()).unwrap().to_le_bytes());
+    file.push(properties);
+    file.extend_from_slice(&FLASH_LZMA_DICTIONARY.to_le_bytes());
+    file.extend_from_slice(&stream);
+    file
+}
+
+fn empty_files(count: usize) -> Archive {
+    let entries = (0..count)
+        .map(|file| SevenZipEntry::empty_file(&format!("{file:05}")))
+        .chain([SevenZipEntry::file("last", b"A", 0)])
+        .collect();
+    Archive::new(&[SevenZipFolder::of(Method::Copy)], entries)
+}
+
+fn seven_zip_of_empty_files(count: usize) -> Vec<u8> {
+    seven_zip_archive(&empty_files(count)).unwrap().bytes
+}
+
+fn seven_zip_of_empty_files_under_an_encoded_header(count: usize) -> Vec<u8> {
+    seven_zip_archive(&empty_files(count).with_an_encoded_header(Method::Lzma2))
+        .unwrap()
+        .bytes
+}
+
+fn seven_zip_of_one_byte_files_in_one_folder(count: usize) -> Vec<u8> {
+    let entries = (0..count)
+        .map(|file| SevenZipEntry::file(&format!("{file:05}"), &[scattered_byte(file)], 0))
+        .collect();
+    seven_zip_archive(&Archive::new(&[SevenZipFolder::of(Method::Lzma2)], entries))
+        .unwrap()
+        .bytes
 }

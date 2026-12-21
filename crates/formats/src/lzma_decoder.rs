@@ -62,6 +62,11 @@ impl LzmaProperties {
     }
 
     #[must_use]
+    pub fn literal_coders(self) -> u64 {
+        u64::try_from(literal_states(self.literal_state_bits())).unwrap_or(u64::MAX)
+    }
+
+    #[must_use]
     pub fn read(lc_lp_pb: u8, dictionary: u32) -> Option<Self> {
         if lc_lp_pb > Self::LARGEST_COMBINED {
             return None;

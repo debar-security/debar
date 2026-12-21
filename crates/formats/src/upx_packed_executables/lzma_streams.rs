@@ -1,3 +1,5 @@
+use debar_matching::Codec;
+
 use crate::decoder_history::DecoderMemory;
 use crate::lzma_decoder::{LzmaDecoder, LzmaProperties, LzmaStop};
 use crate::packed_executables::working_image::WorkingImage;
@@ -136,7 +138,14 @@ pub fn lzma_decoded(
     let Ok(_decoding_charged) = decoder_memory.charged(decoding_holds) else {
         return LzmaDecoding::PastTheDecoderBound;
     };
-    image.lent(
+    if image
+        .lzma_model_started(properties.literal_coders())
+        .is_none()
+    {
+        return LzmaDecoding::WorkRanOut;
+    }
+    image.lent_to_a_codec(
+        Codec::Lzma,
         |bytes, charge| match LzmaDecoder::writing_into(properties, bytes, output_length) {
             Ok(mut decoder) => {
                 let decoding = decoded_through(&mut decoder, input, output_length, charge);
@@ -172,7 +181,7 @@ fn decoded_through(
     decoder: &mut LzmaDecoder,
     input: &[u8],
     output_length: usize,
-    charge: &mut dyn FnMut(u64) -> Option<()>,
+    charge: &mut dyn FnMut(u64, u64) -> Option<()>,
 ) -> LzmaDecoding {
     let mut consumed = 0usize;
     let mut written = Vec::new();
@@ -187,7 +196,8 @@ fn decoded_through(
             DECODED_BETWEEN_CHARGES,
         );
         consumed = consumed.saturating_add(step.consumed);
-        if charge(u64::try_from(written.len()).unwrap_or(u64::MAX)).is_none() {
+        let taken = u64::try_from(step.consumed).unwrap_or(u64::MAX);
+        if charge(taken, u64::try_from(written.len()).unwrap_or(u64::MAX)).is_none() {
             return LzmaDecoding::WorkRanOut;
         }
         match step.stop {

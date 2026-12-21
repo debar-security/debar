@@ -73,7 +73,6 @@ pub fn opened(archive: &Object<'_>, decoder_memory: &DecoderMemory) -> Result<Op
         return Ok(Opened::Damaged { at: header_at });
     }
     let damaged = Opened::Damaged { at: header_at };
-    archive.charge_decoded(header.len())?;
     let mut reader = HeaderReader::new(&header, allowance(&header, decoder_memory));
     let decoded;
     let _decoded_header_charged;
@@ -93,7 +92,6 @@ pub fn opened(archive: &Object<'_>, decoder_memory: &DecoderMemory) -> Result<Op
                 }
                 Decoded::Refused(refused) => return Ok(refused),
             }
-            archive.charge_decoded(decoded.len())?;
             reader = HeaderReader::new(&decoded, allowance(&decoded, decoder_memory));
             if !matches!(first_property(&mut reader), Ok(FirstProperty::Header)) {
                 return Ok(damaged);
@@ -114,7 +112,6 @@ pub fn opened(archive: &Object<'_>, decoder_memory: &DecoderMemory) -> Result<Op
     ) else {
         return Ok(Opened::HeaderBeyondTheDecoderLimit);
     };
-    archive.charge_decoded(usize::try_from(header.files.count).unwrap_or(usize::MAX))?;
     if Walk::validated(&header).is_err() {
         return Ok(damaged);
     }

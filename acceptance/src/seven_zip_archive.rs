@@ -151,6 +151,7 @@ pub struct Archive {
     pub header_declared_beyond: u64,
     pub packed_padding: Vec<(usize, usize)>,
     pub unlisted: Vec<(usize, Vec<u8>)>,
+    pub main_streams: Vec<(usize, Vec<u8>)>,
 }
 
 impl Archive {
@@ -169,6 +170,7 @@ impl Archive {
             header_declared_beyond: 0,
             packed_padding: Vec::new(),
             unlisted: Vec::new(),
+            main_streams: Vec::new(),
         }
     }
 
@@ -181,6 +183,12 @@ impl Archive {
     #[must_use]
     pub fn with_unlisted_bytes_after(mut self, folder: usize, bytes: &[u8]) -> Self {
         self.unlisted.push((folder, bytes.to_vec()));
+        self
+    }
+
+    #[must_use]
+    pub fn with_main_stream(mut self, folder: usize, packed: Vec<u8>) -> Self {
+        self.main_streams.push((folder, packed));
         self
     }
 
@@ -275,22 +283,7 @@ pub fn seven_zip_archive(archive: &Archive) -> io::Result<Written> {
             &[files.concat().as_slice(), unlisted.unwrap_or_default()].concat(),
         )?;
         coded_folder.unused_stream = unlisted.is_some();
-        if let Some((_, declared)) = archive
-            .declared_unpacked
-            .iter()
-            .find(|(declaring, _)| *declaring == index)
-        {
-            coded_folder.unpacked_length = *declared;
-            coded_folder.unused_stream = true;
-        }
-        if let Some((_, padding)) = archive
-            .packed_padding
-            .iter()
-            .find(|(padded, _)| *padded == index)
-            && let Some(first) = coded_folder.pack_streams.first_mut()
-        {
-            first.resize(first.len().saturating_add(*padding), 0);
-        }
+        overridden(archive, index, &mut coded_folder);
         let start = START_HEADER_BYTES.saturating_add(data.len());
         let mut folder_streams = Vec::new();
         for stream in &coded_folder.pack_streams {
@@ -351,6 +344,33 @@ pub fn seven_zip_archive(archive: &Archive) -> io::Result<Written> {
         streams,
         header: header_at..header_end,
     })
+}
+
+fn overridden(archive: &Archive, index: usize, coded_folder: &mut CodedFolder) {
+    if let Some((_, packed)) = archive
+        .main_streams
+        .iter()
+        .find(|(coded, _)| *coded == index)
+        && let Some(first) = coded_folder.pack_streams.first_mut()
+    {
+        first.clone_from(packed);
+    }
+    if let Some((_, declared)) = archive
+        .declared_unpacked
+        .iter()
+        .find(|(declaring, _)| *declaring == index)
+    {
+        coded_folder.unpacked_length = *declared;
+        coded_folder.unused_stream = true;
+    }
+    if let Some((_, padding)) = archive
+        .packed_padding
+        .iter()
+        .find(|(padded, _)| *padded == index)
+        && let Some(first) = coded_folder.pack_streams.first_mut()
+    {
+        first.resize(first.len().saturating_add(*padding), 0);
+    }
 }
 
 #[must_use]

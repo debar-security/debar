@@ -1,6 +1,7 @@
-use debar_matching::WorkMeter;
+use debar_matching::{Codec, WorkMeter};
 use debar_platform::input::InputError;
 
+use crate::codec_input::CodecInput;
 use crate::object::Object;
 
 const CHARGED_EVERY: u64 = 64 * 1024;
@@ -178,12 +179,24 @@ impl<'w, 'o> WorkingImage<'w, 'o> {
         self.stopped_beyond_the_reference
     }
 
-    pub fn lent<T>(
+    pub fn lzma_model_started(&mut self, literal_coders: u64) -> Option<()> {
+        if self.stopped_by.is_some() {
+            return None;
+        }
+        let charged = CodecInput::new(Codec::Lzma, self.meter.work()).model_started(literal_coders);
+        self.stopped_unless(charged)
+    }
+
+    pub fn lent_to_a_codec<T>(
         &mut self,
-        borrower: impl FnOnce(Vec<u8>, &mut dyn FnMut(u64) -> Option<()>) -> (Vec<u8>, T),
+        codec: Codec,
+        borrower: impl FnOnce(Vec<u8>, &mut dyn FnMut(u64, u64) -> Option<()>) -> (Vec<u8>, T),
     ) -> T {
+        let input = CodecInput::new(codec, self.meter.work());
         let bytes = std::mem::take(&mut self.bytes);
-        let (bytes, result) = borrower(bytes, &mut |work| self.charge(work));
+        let (bytes, result) = borrower(bytes, &mut |taken, produced| {
+            self.charge_coded(&input, taken, produced)
+        });
         self.bytes = bytes;
         result
     }
@@ -196,9 +209,22 @@ impl<'w, 'o> WorkingImage<'w, 'o> {
         &mut self.bytes
     }
 
+    fn charge_coded(&mut self, input: &CodecInput, taken: u64, produced: u64) -> Option<()> {
+        if self.stopped_by.is_some() {
+            return None;
+        }
+        let charged = input.taken(taken).and_then(|()| input.produced(produced));
+        self.stopped_unless(charged)
+    }
+
     fn charge_what_is_due(&mut self) -> Option<()> {
         let due = usize::try_from(std::mem::take(&mut self.uncharged)).unwrap_or(usize::MAX);
-        match self.meter.charge_decoded(due) {
+        let charged = self.meter.charge_decoded(due);
+        self.stopped_unless(charged)
+    }
+
+    fn stopped_unless(&mut self, charged: Result<(), InputError>) -> Option<()> {
+        match charged {
             Ok(()) => Some(()),
             Err(error) => {
                 self.stopped_by = Some(error);

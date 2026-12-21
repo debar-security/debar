@@ -1,10 +1,11 @@
-use debar_matching::{ByteWork, SetupWork};
+use debar_matching::Codec;
 use debar_platform::input::{InputError, ObjectBytes};
 use lzma_rust2::FilterConfig;
 use lzma_rust2::filter::StreamFilter;
 
 use crate::branch_checkpoints::{BranchCheckpoints, SequentialBranches, SequentialConversion};
 use crate::branch_conversion::{BranchesConverted, LocalBranches};
+use crate::codec_input::CodecInput;
 use crate::decoder_history::{DecoderMemory, HistoryCharged};
 use crate::filter_chain::FilterChain;
 use crate::filtered_history::{FilterUndone, FilteredOutputKept};
@@ -19,8 +20,6 @@ use crate::seven_zip::ppmd_stream::{PpmdStart, PpmdStep, PpmdStream};
 
 pub const PIECE_BYTES: usize = 64 * 1024;
 const SMALLEST_HISTORY: u64 = 4096;
-const LZMA_LITERAL_CONTEXT_VALUES: u8 = 9;
-const LZMA_LITERAL_POSITION_VALUES: u8 = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CoderSource {
@@ -39,6 +38,8 @@ pub enum CoderHistory {
 
 pub struct CoderBytes<'o> {
     archive: Object<'o>,
+    codec: CodecInput,
+    conversion: CodecInput,
     source: CoderSource,
     decoder_memory: DecoderMemory,
     reading: Reading,
@@ -127,9 +128,8 @@ impl<'o> CoderBytes<'o> {
         reading: Reading,
         decoder_memory: DecoderMemory,
     ) -> Result<Self, InputError> {
-        if let Some(setup) = setup_of(&source) {
-            archive.work().charge_setup_within_the_budget(setup)?;
-        }
+        let lzma = CodecInput::new(Codec::Lzma, archive.work());
+        coder_started(&lzma, &source)?;
         let packed_start = source.packed.offset.min(archive.length());
         let packed_end = source
             .packed
@@ -145,10 +145,15 @@ impl<'o> CoderBytes<'o> {
                 BranchFilter::X86 => FilterConfig::new_bcj_x86(0),
                 BranchFilter::Arm => FilterConfig::new_bcj_arm(0),
             };
-            FilterChain::decoding_in_order(StreamFilter::new(&config).into_iter().collect())
+            FilterChain::decoding_in_order(
+                StreamFilter::new(&config).into_iter().collect(),
+                archive.work(),
+            )
         });
         Ok(Self {
+            conversion: CodecInput::new(Codec::BranchConversion, archive.work()),
             archive,
+            codec: lzma,
             source,
             decoder_memory,
             reading,
@@ -197,7 +202,6 @@ impl<'o> CoderBytes<'o> {
             .min(PIECE_BYTES);
         if self.ending != Ending::Going {
             if self.ending != Ending::HistoryOutgrown {
-                self.archive.charge_decoded(wanted)?;
                 piece.resize(wanted, 0);
             }
             return Ok(());
@@ -211,7 +215,7 @@ impl<'o> CoderBytes<'o> {
         if self.ending == Ending::Failed {
             self.failed_at = Some(self.decoded.saturating_add(piece.as_slice().length()));
         }
-        self.archive.charge_decoded(piece.len())
+        Ok(())
     }
 
     fn copied(&mut self, piece: &mut Vec<u8>, wanted: usize) -> Result<(), InputError> {
@@ -241,14 +245,14 @@ impl<'o> CoderBytes<'o> {
         let input = self.input.get(self.input_taken..).unwrap_or_default();
         let room = if wanted == 0 { 1 } else { wanted };
         piece.clear();
-        let work = self.archive.work();
+        let codec = self.codec.clone();
         let mut earlier = kept
             .zip(self.undone.as_ref())
             .map(|(kept, filter)| FilteredOutputKept {
                 kept: OutputKept {
                     kept_so_far: kept,
                     output_starts_at: 0,
-                    work: &work,
+                    codec: &codec,
                 },
                 filter,
             });
@@ -265,17 +269,15 @@ impl<'o> CoderBytes<'o> {
                     Some(earlier) => decoder.decode_reading_back(input, piece, room, earlier)?,
                     None => decoder.decode(input, piece, room),
                 };
-                for _ in 0..step.chunks_begun {
-                    self.archive
-                        .work()
-                        .charge_setup_within_the_budget(SetupWork::Lzma2Chunk)?;
-                }
+                codec.blocks_started(step.chunks_begun)?;
                 (step.consumed, lzma2_step(step.stop))
             }
             Coder::Copy | Coder::PpmdUnstarted { .. } | Coder::Ppmd { .. } | Coder::Done => {
                 return Ok(());
             }
         };
+        codec.taken(u64::try_from(consumed).unwrap_or(u64::MAX))?;
+        codec.produced(piece.as_slice().length())?;
         self.input_taken = self.input_taken.saturating_add(consumed);
         if wanted == 0 && !piece.is_empty() {
             piece.clear();
@@ -391,20 +393,17 @@ impl CoderBytes<'_> {
     }
 }
 
-fn setup_of(source: &CoderSource) -> Option<SetupWork> {
+fn coder_started(codec: &CodecInput, source: &CoderSource) -> Result<(), InputError> {
     match source.main {
-        Some(MainCoder::Lzma { properties, .. }) => {
-            let literal_bits = u32::from(properties % LZMA_LITERAL_CONTEXT_VALUES);
-            let position_bits =
-                u32::from(properties / LZMA_LITERAL_CONTEXT_VALUES % LZMA_LITERAL_POSITION_VALUES);
-            Some(SetupWork::LzmaModel {
-                literal_coders: 1u64
-                    .checked_shl(literal_bits.saturating_add(position_bits))
-                    .unwrap_or(u64::MAX),
-            })
-        }
-        Some(MainCoder::Lzma2 { .. }) => Some(SetupWork::Lzma2Decoder),
-        Some(MainCoder::Copy | MainCoder::Ppmd { .. }) | None => None,
+        Some(MainCoder::Lzma {
+            properties,
+            dictionary,
+        }) => match LzmaProperties::read(properties, dictionary) {
+            Some(properties) => codec.model_started(properties.literal_coders()),
+            None => Ok(()),
+        },
+        Some(MainCoder::Lzma2 { .. }) => codec.decoder_started(),
+        Some(MainCoder::Copy | MainCoder::Ppmd { .. }) | None => Ok(()),
     }
 }
 
@@ -492,22 +491,20 @@ impl CoderBytes<'_> {
         }
         let before = into.len();
         match &mut self.branches {
-            Some(branches) => branches.push(&piece, into),
+            Some(branches) => branches.push(&piece, into)?,
             None => into.append(&mut piece),
         }
         let decoding_ended = self.decoded >= self.length || self.ending == Ending::HistoryOutgrown;
         if decoding_ended && !self.filtered_to_the_end {
             if let Some(branches) = &mut self.branches {
-                branches.finish(into);
+                branches.finish(into)?;
             }
             self.filtered_to_the_end = true;
         }
         if let Some(FilterUndone::SequentialBranches(checkpoints)) = &mut self.undone {
             let settled = into.get(before..).unwrap_or_default();
             checkpoints.observe(settled);
-            self.archive
-                .work()
-                .charge_bytes_within_the_budget(ByteWork::ConvertedAgain, settled.length())?;
+            self.conversion.produced(settled.length())?;
         }
         let made = into.len().saturating_sub(before);
         Ok(made > 0 || !self.finished())

@@ -3,6 +3,9 @@
 
 #[path = "builders/costliest_inputs.rs"]
 mod costliest_inputs;
+#[path = "builders/lzma_symbols.rs"]
+#[allow(dead_code, clippy::arithmetic_side_effects)]
+mod lzma_symbols;
 #[path = "builders/rar15_compression.rs"]
 #[allow(dead_code, clippy::arithmetic_side_effects, clippy::panic)]
 mod rar15_compression;

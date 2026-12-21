@@ -2,7 +2,7 @@ use std::path::{Component, Path, PathBuf};
 
 use crate::requirements::TextFile;
 
-pub const ALLOWED_CHARGE_SITES: [&str; 96] = [
+pub const ALLOWED_CHARGE_SITES: [&str; 88] = [
     "crates/formats/src/aspack_packed_executables.rs",
     "crates/formats/src/aspack_packed_executables/blocks.rs",
     "crates/formats/src/authenticode/digests.rs",
@@ -22,12 +22,10 @@ pub const ALLOWED_CHARGE_SITES: [&str; 96] = [
     "crates/formats/src/executable_layout/version_information.rs",
     "crates/formats/src/executable_layout/version_information/resource_pages.rs",
     "crates/formats/src/executable_layout/windows_executable_icons/icon_metrics.rs",
-    "crates/formats/src/filtered_history.rs",
     "crates/formats/src/held_bytes.rs",
     "crates/formats/src/html.rs",
     "crates/formats/src/html/kept_text.rs",
     "crates/formats/src/html/style_images.rs",
-    "crates/formats/src/lzma_history.rs",
     "crates/formats/src/mail/typed_bounces.rs",
     "crates/formats/src/mew_packed_executables/lzma_blocks.rs",
     "crates/formats/src/nspack_packed_executables/decoder.rs",
@@ -61,11 +59,6 @@ pub const ALLOWED_CHARGE_SITES: [&str; 96] = [
     "crates/formats/src/rar/rar_codes.rs",
     "crates/formats/src/rtf.rs",
     "crates/formats/src/rtf/package.rs",
-    "crates/formats/src/seven_zip/coder_bytes.rs",
-    "crates/formats/src/seven_zip/entries.rs",
-    "crates/formats/src/seven_zip/four_streams.rs",
-    "crates/formats/src/seven_zip/opening.rs",
-    "crates/formats/src/seven_zip/ppmd_stream.rs",
     "crates/formats/src/signature_program.rs",
     "crates/formats/src/signature_program/host_calls.rs",
     "crates/formats/src/signature_program/memory.rs",
@@ -77,7 +70,6 @@ pub const ALLOWED_CHARGE_SITES: [&str; 96] = [
     "crates/formats/src/windows_executable_signatures.rs",
     "crates/formats/src/wwpack_packed_executables.rs",
     "crates/formats/src/wwpack_packed_executables/records.rs",
-    "crates/formats/src/xz/unpacked.rs",
     "crates/formats/src/yc_packed_executables/emulator.rs",
     "crates/formats/src/zip/members.rs",
     "crates/image-decoding/src/tiff_pictures.rs",

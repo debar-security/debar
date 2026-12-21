@@ -11,18 +11,24 @@ const PARTS_OF_A_UNIT: u64 = 1024;
 const BYTES_READ_FOR_A_UNIT: u64 = 1024;
 const BYTES_DECODED_FOR_A_UNIT: u64 = 256;
 const BYTES_DIGESTED_FOR_A_UNIT: u64 = 256;
-const BYTES_CONVERTED_AGAIN_FOR_A_UNIT: u64 = 2;
 const BYTES_SEARCHED_FOR_A_UNIT: u64 = 256;
 const PARTS_FOR_A_BYTE_READ: u64 = PARTS_OF_A_UNIT / BYTES_READ_FOR_A_UNIT;
 const PARTS_FOR_A_BYTE_DECODED: u64 = PARTS_OF_A_UNIT / BYTES_DECODED_FOR_A_UNIT;
 const PARTS_FOR_A_BYTE_DIGESTED: u64 = PARTS_OF_A_UNIT / BYTES_DIGESTED_FOR_A_UNIT;
-const PARTS_FOR_A_BYTE_CONVERTED_AGAIN: u64 = PARTS_OF_A_UNIT / BYTES_CONVERTED_AGAIN_FOR_A_UNIT;
 const PARTS_FOR_A_BYTE_SEARCHED: u64 = PARTS_OF_A_UNIT / BYTES_SEARCHED_FOR_A_UNIT;
 const PARTS_FOR_A_DEFLATE_BYTE_TAKEN: u64 = PARTS_OF_A_UNIT;
 const PARTS_FOR_A_BYTE_TAKEN_BY_THE_THIRD_PARTY_INFLATER: u64 = PARTS_OF_A_UNIT / 16;
 const PARTS_FOR_A_DEFLATE_BYTE_PRODUCED: u64 = PARTS_OF_A_UNIT / 2;
 const PARTS_FOR_A_DEFLATE64_BYTE_PRODUCED: u64 = PARTS_OF_A_UNIT * 2;
 const PARTS_FOR_A_BYTE_PRODUCED_BY_THE_THIRD_PARTY_INFLATER: u64 = PARTS_OF_A_UNIT * 3 / 8;
+const PARTS_FOR_A_BYTE_TAKEN_BY_LZMA: u64 = PARTS_OF_A_UNIT * 2;
+const PARTS_FOR_A_BYTE_PRODUCED_BY_LZMA: u64 = PARTS_OF_A_UNIT * 4;
+const PARTS_FOR_A_BYTE_TAKEN_BY_PPMD: u64 = PARTS_OF_A_UNIT * 80;
+const PARTS_FOR_A_BYTE_PRODUCED_BY_PPMD: u64 = PARTS_OF_A_UNIT * 3;
+const PARTS_FOR_A_BYTE_PRODUCED_BY_BCJ2: u64 = PARTS_OF_A_UNIT * 3;
+const PARTS_FOR_A_BYTE_BRANCH_CONVERTED: u64 = PARTS_OF_A_UNIT / 2;
+const PARTS_FOR_A_BYTE_A_FILTER_TAKES: u64 = 0;
+const PARTS_FOR_A_BYTE_OF_PPMD_MODEL_MEMORY: u64 = PARTS_OF_A_UNIT / 256;
 const LEAST_PARTS_FOR_A_READ: u64 = PARTS_OF_A_UNIT * 17 / 4;
 const INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS: u64 = 35;
 const INSTRUCTIONS_FOR_AN_INFLATED_BLOCK: u64 = 28_000;
@@ -118,6 +124,10 @@ pub enum Codec {
     Deflate,
     Deflate64,
     ThirdPartyDeflate,
+    Lzma,
+    Ppmd,
+    Bcj2,
+    BranchConversion,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,7 +136,6 @@ pub enum ByteWork {
     MatchedBeyondItsRead,
     Decoded,
     Digested,
-    ConvertedAgain,
     Searched,
     TakenBy(Codec),
     ProducedBy(Codec),
@@ -148,7 +157,6 @@ impl ByteWork {
             Self::MatchedBeyondItsRead
             | Self::Decoded
             | Self::Digested
-            | Self::ConvertedAgain
             | Self::Searched
             | Self::TakenBy(_)
             | Self::ProducedBy(_) => parts,
@@ -161,7 +169,6 @@ impl ByteWork {
             Self::MatchedBeyondItsRead => PARTS_FOR_A_BYTE_MATCHED_BEYOND_ITS_READ,
             Self::Decoded => PARTS_FOR_A_BYTE_DECODED,
             Self::Digested => PARTS_FOR_A_BYTE_DIGESTED,
-            Self::ConvertedAgain => PARTS_FOR_A_BYTE_CONVERTED_AGAIN,
             Self::Searched => PARTS_FOR_A_BYTE_SEARCHED,
             Self::TakenBy(Codec::Deflate | Codec::Deflate64) => PARTS_FOR_A_DEFLATE_BYTE_TAKEN,
             Self::TakenBy(Codec::ThirdPartyDeflate) => {
@@ -172,6 +179,13 @@ impl ByteWork {
             Self::ProducedBy(Codec::ThirdPartyDeflate) => {
                 PARTS_FOR_A_BYTE_PRODUCED_BY_THE_THIRD_PARTY_INFLATER
             }
+            Self::TakenBy(Codec::Lzma) => PARTS_FOR_A_BYTE_TAKEN_BY_LZMA,
+            Self::ProducedBy(Codec::Lzma) => PARTS_FOR_A_BYTE_PRODUCED_BY_LZMA,
+            Self::TakenBy(Codec::Ppmd) => PARTS_FOR_A_BYTE_TAKEN_BY_PPMD,
+            Self::ProducedBy(Codec::Ppmd) => PARTS_FOR_A_BYTE_PRODUCED_BY_PPMD,
+            Self::TakenBy(Codec::Bcj2 | Codec::BranchConversion) => PARTS_FOR_A_BYTE_A_FILTER_TAKES,
+            Self::ProducedBy(Codec::Bcj2) => PARTS_FOR_A_BYTE_PRODUCED_BY_BCJ2,
+            Self::ProducedBy(Codec::BranchConversion) => PARTS_FOR_A_BYTE_BRANCH_CONVERTED,
         }
     }
 }
@@ -209,6 +223,9 @@ pub enum SetupWork {
     Lzma2Decoder,
     LzmaModel {
         literal_coders: u64,
+    },
+    PpmdModel {
+        memory_bytes: u64,
     },
     PictureFingerprint(PictureCounts),
 }
@@ -346,6 +363,9 @@ impl SetupWork {
                     .saturating_mul(INSTRUCTIONS_FOR_AN_LZMA_LITERAL_CODER)
                     .saturating_add(INSTRUCTIONS_FOR_AN_LZMA_MODEL),
             ),
+            Self::PpmdModel { memory_bytes } => {
+                memory_bytes.saturating_mul(PARTS_FOR_A_BYTE_OF_PPMD_MODEL_MEMORY)
+            }
             Self::PictureFingerprint(counts) => parts_for_instructions(counts.instructions()),
         }
     }
@@ -931,7 +951,7 @@ impl Drop for ChargingRestored<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ByteWork, WORK_BETWEEN_STOP_CHECKS, WorkMeter, parts_for_a_miss_of};
+    use super::{ByteWork, Codec, WORK_BETWEEN_STOP_CHECKS, WorkMeter, parts_for_a_miss_of};
     use debar_platform::input::InputError;
 
     use crate::scan_stop::{ScanStop, StopReason};
@@ -1182,7 +1202,7 @@ mod tests {
         work.charge_bytes(ByteWork::Read, 8 * 1024);
         work.charge_bytes(ByteWork::Decoded, 8 * 256);
         work.charge_bytes(ByteWork::Digested, 8 * 256 - 1);
-        work.charge_bytes(ByteWork::ConvertedAgain, 4 * 2);
+        work.charge_bytes(ByteWork::ProducedBy(Codec::BranchConversion), 4 * 2);
 
         assert_eq!(work.spent(), 27);
         assert!(!work.ran_out());

@@ -1,6 +1,8 @@
+use debar_matching::Codec;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::byte_store::Production;
+use crate::codec_input::CodecInput;
 use crate::decoder_history::DecoderMemory;
 use crate::flash::header::HEADER_BYTES;
 use crate::flash::steps::{AfterTheStep, DECODING_STEP_BYTES, Step};
@@ -26,6 +28,7 @@ pub enum LzmaOpening<'o> {
 
 pub struct LzmaBody<'o> {
     file: Object<'o>,
+    codec: CodecInput,
     data_at: u64,
     next_read_at: u64,
     in_hand: Vec<u8>,
@@ -82,11 +85,14 @@ pub fn lzma_body<'o>(
             .min(most_decoded_before_a_limit_refuses),
         history: DecoderMemory::of_its_own(RECENT_OUTPUT_BYTES),
     };
+    let codec = CodecInput::new(Codec::Lzma, file.work());
+    codec.model_started(properties.literal_coders())?;
     let Ok(decoder) = LzmaDecoder::new(properties, bounds) else {
         return Ok(LzmaOpening::HistoryRefused);
     };
     Ok(LzmaOpening::Body(Box::new(LzmaBody {
         file: file.clone(),
+        codec,
         data_at,
         next_read_at: READS_START_AT,
         in_hand: Vec::new(),
@@ -124,7 +130,6 @@ impl LzmaBody<'_> {
             usize::try_from(left).map_or(DECODING_STEP_BYTES, |left| left.min(DECODING_STEP_BYTES))
         });
         let began_at = self.decoder.produced();
-        let work = self.file.work();
         let result = self.decoder.decode_reading_back(
             &self.in_hand,
             &mut self.decoded,
@@ -132,9 +137,13 @@ impl LzmaBody<'_> {
             &mut OutputKept {
                 kept_so_far,
                 output_starts_at: body_starts_at,
-                work: &work,
+                codec: &self.codec,
             },
         )?;
+        self.codec
+            .taken(u64::try_from(result.consumed).unwrap_or(u64::MAX))?;
+        self.codec
+            .produced(u64::try_from(self.decoded.len()).unwrap_or(u64::MAX))?;
         self.in_hand
             .drain(..result.consumed.min(self.in_hand.len()));
         let after = match result.stop {

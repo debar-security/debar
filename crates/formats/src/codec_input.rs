@@ -43,13 +43,51 @@ impl CodecInput {
         let block = match self.codec {
             Codec::Deflate | Codec::Deflate64 => SetupWork::DeflateBlock,
             Codec::ThirdPartyDeflate => SetupWork::InflatedBlock,
+            Codec::Lzma => SetupWork::Lzma2Chunk,
+            Codec::Ppmd | Codec::Bcj2 | Codec::BranchConversion => SetupWork::CompressedMember,
         };
         self.work.charge_setup_within_the_budget(block)
+    }
+
+    pub fn blocks_started(&self, blocks: u64) -> Result<(), InputError> {
+        for _ in 0..blocks {
+            self.block_started()?;
+        }
+        Ok(())
     }
 
     pub fn lookup_tables_built(&self, lengths: usize) -> Result<(), InputError> {
         self.work
             .charge_setup_within_the_budget(SetupWork::DeflateLookupTables { lengths })
+    }
+
+    pub fn container_block_started(&self) -> Result<(), InputError> {
+        self.work.charge_setup_within_the_budget(SetupWork::XzBlock)
+    }
+
+    pub fn decoder_started(&self) -> Result<(), InputError> {
+        self.work
+            .charge_setup_within_the_budget(SetupWork::Lzma2Decoder)
+    }
+
+    pub fn model_started(&self, literal_coders: u64) -> Result<(), InputError> {
+        self.work
+            .charge_setup_within_the_budget(SetupWork::LzmaModel { literal_coders })
+    }
+
+    pub fn model_memory_set_up(&self, memory_bytes: u64) -> Result<(), InputError> {
+        self.work
+            .charge_setup_within_the_budget(SetupWork::PpmdModel { memory_bytes })
+    }
+
+    pub fn history_read_back(&self, bytes: u64) -> Result<(), InputError> {
+        self.work
+            .charge_bytes_within_the_budget(ByteWork::Read, bytes)
+    }
+
+    pub fn history_converted_back(&self, bytes: u64) -> Result<(), InputError> {
+        self.work
+            .charge_bytes_within_the_budget(ByteWork::ProducedBy(Codec::BranchConversion), bytes)
     }
 
     #[must_use]

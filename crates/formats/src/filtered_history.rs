@@ -1,4 +1,3 @@
-use debar_matching::ByteWork;
 use debar_platform::input::InputError;
 
 use crate::branch_checkpoints::{BranchCheckpoints, CHECKPOINT_SPACING, X86_BRANCH_BYTES};
@@ -65,9 +64,7 @@ impl<K: OutputSoFar + ?Sized> FilteredOutputKept<'_, K> {
             return Ok(EarlierRead::NotKept);
         }
         let converted = u64::try_from(kept.len()).unwrap_or(u64::MAX);
-        self.kept
-            .work
-            .charge_bytes_within_the_budget(ByteWork::ConvertedAgain, converted)?;
+        self.kept.codec.history_converted_back(converted)?;
         checkpoints.convert_back(from, kept);
         let Some(wanted) = usize::try_from(position.saturating_sub(from.at()))
             .ok()
@@ -166,13 +163,14 @@ mod tests {
         clippy::arithmetic_side_effects
     )]
 
-    use debar_matching::WorkMeter;
+    use debar_matching::{Codec, WorkMeter};
     use lzma_rust2::FilterConfig;
     use lzma_rust2::filter::StreamFilter;
 
     use super::{FilterUndone, FilteredOutputKept};
     use crate::branch_conversion::{BranchesConverted, LocalBranches};
     use crate::byte_store::{ProducedInMemory, Production as _};
+    use crate::codec_input::CodecInput;
     use crate::lzma_decoder::{EarlierOutput as _, EarlierRead};
     use crate::lzma_history::OutputKept;
 
@@ -190,12 +188,12 @@ mod tests {
         let mut kept_so_far = ProducedInMemory::default();
         kept_so_far.write(&before_the_block).unwrap();
         kept_so_far.write(&filtered).unwrap();
-        let work = WorkMeter::unlimited();
+        let codec = CodecInput::new(Codec::Lzma, WorkMeter::unlimited());
         let mut kept = FilteredOutputKept {
             kept: OutputKept {
                 kept_so_far: &kept_so_far,
                 output_starts_at: u64::try_from(before_the_block.len()).unwrap(),
-                work: &work,
+                codec: &codec,
             },
             filter: &FilterUndone::Delta(distance),
         };
@@ -234,12 +232,12 @@ mod tests {
         let mut kept_so_far = ProducedInMemory::default();
         kept_so_far.write(&before_the_block).unwrap();
         kept_so_far.write(&kept_content).unwrap();
-        let work = WorkMeter::unlimited();
+        let codec = CodecInput::new(Codec::Lzma, WorkMeter::unlimited());
         let mut kept = FilteredOutputKept {
             kept: OutputKept {
                 kept_so_far: &kept_so_far,
                 output_starts_at: u64::try_from(before_the_block.len()).unwrap(),
-                work: &work,
+                codec: &codec,
             },
             filter: &FilterUndone::Branches(BranchesConverted {
                 branches: LocalBranches::Arm,

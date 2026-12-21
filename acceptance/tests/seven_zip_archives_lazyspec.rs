@@ -1866,6 +1866,8 @@ fn a_large_bcj2_folder_whose_call_stream_fails(
     Ok(())
 }
 
+const TIME_FOR_THE_FIRST_64_KIB: &str = "--limits.scan-time=100ms";
+
 fn a_bcj2_conversion_failing_early_before_a_stream_too_large_to_decode(
     requirement: &str,
     directory: &Path,
@@ -1906,7 +1908,7 @@ fn a_bcj2_conversion_failing_early_before_a_stream_too_large_to_decode(
         .without_file_checks();
         let input = directory.join("bcj2-failing-early.7z");
         write_file(&input, &seven_zip_archive(&archive)?.bytes)?;
-        let seen = seen_by_signatures_with(image, &input, &["--limits.scan-time=1ms"])?;
+        let seen = seen_by_signatures_with(image, &input, &[TIME_FOR_THE_FIRST_64_KIB])?;
         let [.., report, _ending] = seen.as_slice() else {
             return Err(missing("report of the scan"));
         };
@@ -1946,7 +1948,7 @@ fn a_later_file_spending_the_scan_time(
         );
         let input = directory.join("scanned-before-decoded-past.7z");
         write_file(&input, &seven_zip_archive(&archive)?.bytes)?;
-        let seen = seen_by_signatures_with(image, &input, &["--limits.scan-time=1ms"])?;
+        let seen = seen_by_signatures_with(image, &input, &[TIME_FOR_THE_FIRST_64_KIB])?;
         let [.., report, _ending] = seen.as_slice() else {
             return Err(missing("report of the scan"));
         };
