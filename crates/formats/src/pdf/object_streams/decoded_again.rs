@@ -11,15 +11,15 @@ use crate::pulled::{Pull, Reading};
 const READINGS: usize = 2;
 const HISTORY_KEPT_BYTES: usize = 64 * 1024;
 const READ_IN_PIECES_OF: usize = 64 * 1024;
-const LARGEST_PULL_BYTES: usize = 2 * MOST_OUTPUT_PER_STEP;
+const ONE_PULL_HELD_BYTES: usize = 2 * MOST_OUTPUT_PER_STEP;
 const RC_COUNTS_BYTES: usize = 2 * size_of::<usize>();
-pub const LARGEST_READING_HELD_BYTES: usize = held_by_a_reading_through(MOST_FILTERS);
+pub const READING_THROUGH_EVERY_FILTER_HELD_BYTES: usize = held_by_a_reading_through(MOST_FILTERS);
 
 const fn held_by_a_reading_through(filters: usize) -> usize {
     held_by_a_chain_of(filters)
         .saturating_add(HISTORY_KEPT_BYTES)
         .saturating_add(READ_IN_PIECES_OF)
-        .saturating_add(2 * LARGEST_PULL_BYTES)
+        .saturating_add(2 * ONE_PULL_HELD_BYTES)
 }
 
 pub struct DecodedAgain<'o> {
