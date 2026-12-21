@@ -81,17 +81,7 @@ impl Deployment {
     }
 
     fn compiling_for_real(test: &str, files: &[&str]) -> Self {
-        let name = format!("updates-{test}");
-        let _ = Command::new("chmod")
-            .arg("-R")
-            .arg("u+w")
-            .arg(
-                acceptance::target_directory()
-                    .join("acceptance")
-                    .join(&name),
-            )
-            .output();
-        let root = scratch_directory(&name).unwrap();
+        let root = scratch_directory(&format!("updates-{test}")).unwrap();
         let source = root.join("source");
         let published = root.join("published");
         let directory = root.join("updates");
