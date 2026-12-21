@@ -57,7 +57,7 @@ pub use settings_table::{
     settings_table,
 };
 
-pub use start_check::{MemorySetBy, SERVERLESS_RECIPE, StartRefusal};
+pub use start_check::{MemoryNeeded, MemorySetBy, SERVERLESS_RECIPE, SpillNeeded, StartRefusal};
 pub use walking::{Continue, SkipReason, ThreadsError};
 
 #[doc(hidden)]

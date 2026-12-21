@@ -19,6 +19,18 @@ const MORE_THAN_ANY_DISK_IN_BYTES: &str = "1152921504606846976";
 const MORE_THAN_ANY_MACHINE: &str = "--memory.produced-bytes=1048576TiB";
 const DETECTED_CONTENTS: &[u8] = b"an object a serverless function was handed to scan";
 const SIGNATURE_NAME: &str = "Serverless.Test.Detected";
+const SIZED_FOR_ANY_TEST_MACHINE: &[&str] = &[
+    CHECK_AT_START,
+    "--threads.scans=1",
+    "--spill.space=64MiB",
+    "--limits.scan-size=100MiB",
+    "--limits.file-size=50MiB",
+    "--limits.files=1000",
+    "--limits.extra-files=1000",
+    "--limits.solid-blocks-kept=128MiB",
+    "--memory.picture=64MiB",
+    "--memory.type-finds=16384",
+];
 
 struct Function {
     directory: PathBuf,
@@ -132,12 +144,16 @@ fn with_spill_check_at_start_debar_scan_refuses_to_start_when_this_process_may_u
     let function = Function::in_scratch("serverless-memory");
 
     let refused = function.scan(&[CHECK_AT_START, MORE_THAN_ANY_MACHINE]);
-    assert_refused(REQUIREMENT, &refused, &["memory", "peak", "bytes"]);
+    assert_refused(
+        REQUIREMENT,
+        &refused,
+        &["memory", "peak", "bytes", "threads.scans"],
+    );
 
     let unbounded = function.scan(&[CHECK_AT_START, "--memory.produced-bytes=unbounded"]);
     assert_refused(REQUIREMENT, &unbounded, &["peak", "unbounded"]);
 
-    assert_detected(REQUIREMENT, &function.scan(&[CHECK_AT_START]));
+    assert_detected(REQUIREMENT, &function.scan(SIZED_FOR_ANY_TEST_MACHINE));
 }
 
 #[test]
@@ -154,6 +170,7 @@ fn with_spill_check_at_start_debar_scan_refuses_to_start_when_spill_directory_ha
             "spill.directory",
             "bytes free",
             "spill.space",
+            "threads.scans",
             MORE_THAN_ANY_DISK_IN_BYTES,
         ],
     );
@@ -180,7 +197,7 @@ fn with_spill_check_at_start_debar_scan_removes_the_spill_directories_ended_proc
     let function = Function::in_scratch("serverless-warm-sandbox");
     let left = function.left_by_an_ended_process();
 
-    let scanned = function.scan(&[CHECK_AT_START]);
+    let scanned = function.scan(SIZED_FOR_ANY_TEST_MACHINE);
     assert_detected(REQUIREMENT, &scanned);
     assert!(!left.exists(), "{REQUIREMENT}: {} is kept", left.display());
 }

@@ -1,10 +1,12 @@
 use std::fmt;
 use std::path::PathBuf;
 
-use debar_platform::filesystem::{MemoryLimitSetBy, memory_this_process_may_use};
+use debar_platform::filesystem::{
+    MemoryLimitSetBy, free_bytes_for_this_user, memory_this_process_may_use,
+};
 
 use crate::confinement::SpillSetupError;
-use crate::effective_settings::{PeakMemory, SettingsWarning};
+use crate::effective_settings::PeakMemory;
 use crate::scanner::Scanner;
 
 pub const SERVERLESS_RECIPE: &str = "docs/serverless.md";
@@ -15,12 +17,20 @@ pub enum StartRefusal {
     MemoryUnread {
         reason: String,
     },
-    MemoryBelowOneScansPeak {
+    MemoryBelowWhatTheScansNeed {
         may_use: u64,
         set_by: MemorySetBy,
-        peak: PeakMemory,
+        need: MemoryNeeded,
     },
-    SpillDirectoryShort(SettingsWarning),
+    SpillSpaceUnread {
+        spill_directory: PathBuf,
+        reason: String,
+    },
+    SpillSpaceBelowWhatTheScansNeed {
+        spill_directory: PathBuf,
+        free_bytes: u64,
+        need: SpillNeeded,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,41 +39,104 @@ pub enum MemorySetBy {
     MachineMemory,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MemoryNeeded {
+    pub one_scans_peak: PeakMemory,
+    pub scans_at_once: usize,
+    pub memory_budget: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SpillNeeded {
+    pub one_scans_spill: u64,
+    pub scans_at_once: usize,
+}
+
+impl MemoryNeeded {
+    #[must_use]
+    pub fn bytes(self) -> Option<u64> {
+        let every_scan = match self.one_scans_peak {
+            PeakMemory::Bounded(peak) => {
+                peak.checked_mul(u64::try_from(self.scans_at_once).unwrap_or(u64::MAX))
+            }
+            PeakMemory::Unbounded => None,
+        };
+        match (every_scan, self.memory_budget) {
+            (Some(every_scan), Some(budget)) => Some(every_scan.min(budget)),
+            (Some(every_scan), None) => Some(every_scan),
+            (None, Some(budget)) if self.one_scans_peak != PeakMemory::Unbounded => Some(budget),
+            (None, _) => None,
+        }
+    }
+}
+
+impl SpillNeeded {
+    #[must_use]
+    pub fn bytes(self) -> u64 {
+        self.one_scans_spill
+            .saturating_mul(u64::try_from(self.scans_at_once).unwrap_or(u64::MAX))
+    }
+}
+
 impl Scanner {
     pub fn refuse_unless_this_machine_holds_one_scan(&self) -> Result<(), StartRefusal> {
-        if !self.settings().command_settings().spill_check_at_start {
+        let process = self.settings().command_settings();
+        if !process.spill_check_at_start {
             return Ok(());
         }
         self.make_the_private_spill_directory()
             .map_err(StartRefusal::SpillNotMade)?;
-        self.refuse_memory_below_one_scans_peak()?;
-        match self.settings().spill_directory_short_of_space() {
-            Some(short) => Err(StartRefusal::SpillDirectoryShort(short)),
-            None => Ok(()),
-        }
-    }
-
-    fn refuse_memory_below_one_scans_peak(&self) -> Result<(), StartRefusal> {
-        let may_use =
-            memory_this_process_may_use().map_err(|unread| StartRefusal::MemoryUnread {
-                reason: unread.to_string(),
-            })?;
-        let peak = self.settings().one_scans_peak_memory();
-        let fits = match peak {
-            PeakMemory::Bounded(bytes) => bytes <= may_use.bytes,
-            PeakMemory::Unbounded => false,
-        };
-        if fits {
+        let scans_at_once = process.scans_at_once().get();
+        refuse_memory_below_what_the_scans_need(MemoryNeeded {
+            one_scans_peak: self.settings().one_scans_peak_memory(),
+            scans_at_once,
+            memory_budget: process.memory_budget,
+        })?;
+        let Some(one_scans_spill) = self.settings().disk_one_scans_spill_may_take() else {
             return Ok(());
-        }
-        Err(StartRefusal::MemoryBelowOneScansPeak {
-            may_use: may_use.bytes,
-            set_by: match may_use.set_by {
-                MemoryLimitSetBy::ControlGroup(limit_file) => MemorySetBy::ControlGroup(limit_file),
-                MemoryLimitSetBy::MachineMemory => MemorySetBy::MachineMemory,
+        };
+        refuse_spill_space_below_what_the_scans_need(
+            process.spill_directory,
+            SpillNeeded {
+                one_scans_spill,
+                scans_at_once,
             },
-            peak,
-        })
+        )
+    }
+}
+
+fn refuse_memory_below_what_the_scans_need(need: MemoryNeeded) -> Result<(), StartRefusal> {
+    let may_use = memory_this_process_may_use().map_err(|unread| StartRefusal::MemoryUnread {
+        reason: unread.to_string(),
+    })?;
+    if need.bytes().is_some_and(|bytes| bytes <= may_use.bytes) {
+        return Ok(());
+    }
+    Err(StartRefusal::MemoryBelowWhatTheScansNeed {
+        may_use: may_use.bytes,
+        set_by: match may_use.set_by {
+            MemoryLimitSetBy::ControlGroup(limit_file) => MemorySetBy::ControlGroup(limit_file),
+            MemoryLimitSetBy::MachineMemory => MemorySetBy::MachineMemory,
+        },
+        need,
+    })
+}
+
+fn refuse_spill_space_below_what_the_scans_need(
+    spill_directory: PathBuf,
+    need: SpillNeeded,
+) -> Result<(), StartRefusal> {
+    match free_bytes_for_this_user(&spill_directory) {
+        Ok(free_bytes) if free_bytes >= need.bytes() => Ok(()),
+        Ok(free_bytes) => Err(StartRefusal::SpillSpaceBelowWhatTheScansNeed {
+            spill_directory,
+            free_bytes,
+            need,
+        }),
+        Err(unread) => Err(StartRefusal::SpillSpaceUnread {
+            spill_directory,
+            reason: unread.reason.to_string(),
+        }),
     }
 }
 
@@ -79,10 +152,10 @@ impl fmt::Display for StartRefusal {
                 formatter,
                 "the memory this process may use cannot be read: {reason}"
             )?,
-            Self::MemoryBelowOneScansPeak {
+            Self::MemoryBelowWhatTheScansNeed {
                 may_use,
                 set_by,
-                peak,
+                need,
             } => {
                 let set_by = match set_by {
                     MemorySetBy::ControlGroup(limit_file) => {
@@ -90,18 +163,39 @@ impl fmt::Display for StartRefusal {
                     }
                     MemorySetBy::MachineMemory => "the machine's memory".to_owned(),
                 };
-                match peak {
-                    PeakMemory::Bounded(peak) => write!(
-                        formatter,
-                        "this process may use {may_use} bytes of memory ({set_by}), less than one scan's peak at these settings, {peak} bytes"
-                    )?,
-                    PeakMemory::Unbounded => write!(
-                        formatter,
-                        "one scan's peak at these settings is unbounded, more than the {may_use} bytes of memory this process may use ({set_by})"
-                    )?,
-                }
+                let peak = match need.one_scans_peak {
+                    PeakMemory::Bounded(peak) => format!("{peak} bytes"),
+                    PeakMemory::Unbounded => "unbounded".to_owned(),
+                };
+                let need_bytes = need
+                    .bytes()
+                    .map_or_else(|| "unbounded".to_owned(), |bytes| format!("{bytes} bytes"));
+                write!(
+                    formatter,
+                    "this process may use {may_use} bytes of memory ({set_by}), less than the {need_bytes} its scans need: one scan's peak at these settings, {peak}, for each of the {} scans threads.scans runs at once, at most memory.budget",
+                    need.scans_at_once
+                )?;
             }
-            Self::SpillDirectoryShort(short) => write!(formatter, "{short}")?,
+            Self::SpillSpaceUnread {
+                spill_directory,
+                reason,
+            } => write!(
+                formatter,
+                "the free space of spill.directory {} cannot be read: {reason}",
+                spill_directory.display()
+            )?,
+            Self::SpillSpaceBelowWhatTheScansNeed {
+                spill_directory,
+                free_bytes,
+                need,
+            } => write!(
+                formatter,
+                "spill.directory {} has {free_bytes} bytes free for this user, less than the {} bytes its scans' spills may take: the {} bytes spill.space lets one scan's spill take, for each of the {} scans threads.scans runs at once",
+                spill_directory.display(),
+                need.bytes(),
+                need.one_scans_spill,
+                need.scans_at_once
+            )?,
         }
         write!(
             formatter,
@@ -111,3 +205,40 @@ impl fmt::Display for StartRefusal {
 }
 
 impl std::error::Error for StartRefusal {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_scans_at_once_need_one_scans_peak_each_at_most_the_memory_budget() {
+        let need = |scans_at_once, memory_budget| MemoryNeeded {
+            one_scans_peak: PeakMemory::Bounded(1_000),
+            scans_at_once,
+            memory_budget,
+        };
+        assert_eq!(need(1, None).bytes(), Some(1_000));
+        assert_eq!(need(4, None).bytes(), Some(4_000));
+        assert_eq!(need(4, Some(2_500)).bytes(), Some(2_500));
+        assert_eq!(need(1, Some(5_000)).bytes(), Some(1_000));
+        assert_eq!(
+            MemoryNeeded {
+                one_scans_peak: PeakMemory::Unbounded,
+                scans_at_once: 1,
+                memory_budget: Some(5_000),
+            }
+            .bytes(),
+            None
+        );
+    }
+
+    #[test]
+    fn the_scans_at_once_need_one_scans_spill_each() {
+        let need = |scans_at_once| SpillNeeded {
+            one_scans_spill: 1_000,
+            scans_at_once,
+        };
+        assert_eq!(need(1).bytes(), 1_000);
+        assert_eq!(need(3).bytes(), 3_000);
+    }
+}

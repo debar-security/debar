@@ -1,6 +1,6 @@
 use std::fmt;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use super::{BoundedReadError, read_file_of_at_most};
 
@@ -30,6 +30,7 @@ pub enum MemoryLimitSetBy {
 pub enum MemoryLimitUnread {
     Unreadable(BoundedReadError),
     Unparsable { path: PathBuf },
+    GroupOutsideTheMountedHierarchy { group: String },
     NotOnThisSystem,
 }
 
@@ -40,6 +41,10 @@ impl fmt::Display for MemoryLimitUnread {
             Self::Unparsable { path } => {
                 write!(formatter, "{} does not hold a memory size", path.display())
             }
+            Self::GroupOutsideTheMountedHierarchy { group } => write!(
+                formatter,
+                "this process's control group {group} lies outside the hierarchy mounted at {CONTROL_GROUP_FILESYSTEM}, so its memory limit cannot be read"
+            ),
             Self::NotOnThisSystem => write!(
                 formatter,
                 "this system offers no control groups or machine memory to read"
@@ -71,7 +76,7 @@ fn memory_under(
     };
     let groups = description(&process_filesystem.join("self/cgroup"))?;
     let mut least = machine;
-    for limit_file in control_group_limit_files(&groups, control_group_filesystem) {
+    for limit_file in control_group_limit_files(&groups, control_group_filesystem)? {
         if let Some(bytes) = control_group_limit(&limit_file)?
             && bytes < least.bytes
         {
@@ -84,7 +89,10 @@ fn memory_under(
     Ok(least)
 }
 
-fn control_group_limit_files(groups: &str, control_group_filesystem: &Path) -> Vec<PathBuf> {
+fn control_group_limit_files(
+    groups: &str,
+    control_group_filesystem: &Path,
+) -> Result<Vec<PathBuf>, MemoryLimitUnread> {
     let mut limit_files = Vec::new();
     for line in groups.lines() {
         let (hierarchy_root, limit_file, group) =
@@ -114,6 +122,14 @@ fn control_group_limit_files(groups: &str, control_group_filesystem: &Path) -> V
                 )
             };
         let mut group = Path::new(group);
+        if !group
+            .components()
+            .all(|component| matches!(component, Component::RootDir | Component::Normal(_)))
+        {
+            return Err(MemoryLimitUnread::GroupOutsideTheMountedHierarchy {
+                group: group.display().to_string(),
+            });
+        }
         loop {
             let relative = group.strip_prefix("/").unwrap_or(group);
             limit_files.push(hierarchy_root.join(relative).join(limit_file));
@@ -123,7 +139,7 @@ fn control_group_limit_files(groups: &str, control_group_filesystem: &Path) -> V
             }
         }
     }
-    limit_files
+    Ok(limit_files)
 }
 
 fn control_group_limit(limit_file: &Path) -> Result<Option<u64>, MemoryLimitUnread> {
@@ -132,10 +148,7 @@ fn control_group_limit(limit_file: &Path) -> Result<Option<u64>, MemoryLimitUnre
             path: limit_file.to_path_buf(),
         })?,
         Err(BoundedReadError::Unreadable(error))
-            if matches!(
-                error.reason.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
-            ) =>
+            if error.reason.kind() == io::ErrorKind::NotFound =>
         {
             return Ok(None);
         }
@@ -249,7 +262,7 @@ mod tests {
     }
 
     #[test]
-    fn a_group_outside_the_mounted_hierarchy_falls_back_to_its_root() {
+    fn a_group_the_mounted_hierarchy_does_not_show_falls_back_to_its_root() {
         let machine = Machine::with("namespaced", "0::/docker/abc\n", 1024 * 1024);
         let set_by = machine.limit("", "memory.max", "67108864\n");
         let memory = machine.memory().unwrap();
@@ -268,6 +281,26 @@ mod tests {
         let memory = machine.memory().unwrap();
         assert_eq!(memory.bytes, 33_554_432);
         assert_eq!(memory.set_by, MemoryLimitSetBy::ControlGroup(set_by));
+    }
+
+    #[test]
+    fn a_limit_that_cannot_be_read_for_any_reason_but_its_absence_is_refused() {
+        let machine = Machine::with("unreadable", "0::/function\n", 1024 * 1024);
+        fs::create_dir_all(machine.root.join("cgroup/function/memory.max")).unwrap();
+        assert!(matches!(
+            machine.memory(),
+            Err(MemoryLimitUnread::Unreadable(_))
+        ));
+    }
+
+    #[test]
+    fn a_group_outside_the_mounted_hierarchy_is_refused() {
+        let machine = Machine::with("escaping", "0::/../../function\n", 1024 * 1024);
+        machine.limit("", "memory.max", "max\n");
+        assert!(matches!(
+            machine.memory(),
+            Err(MemoryLimitUnread::GroupOutsideTheMountedHierarchy { group }) if group == "/../../function"
+        ));
     }
 
     #[test]

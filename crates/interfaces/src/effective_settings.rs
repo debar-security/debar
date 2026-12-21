@@ -1091,8 +1091,10 @@ impl EffectiveSettings {
             .collect()
     }
 
-    pub(crate) fn spill_directory_short_of_space(&self) -> Option<SettingsWarning> {
-        self.spill_directory_short_of_space_at(&self.scan_settings())
+    pub(crate) fn disk_one_scans_spill_may_take(&self) -> Option<u64> {
+        self.scan_settings()
+            .disk_the_spill_space_lets_one_scan_take()
+            .filter(|bytes| *bytes > 0)
     }
 
     fn spill_directory_short_of_space_at(
