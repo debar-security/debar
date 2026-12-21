@@ -3,6 +3,7 @@ import { join, posix } from 'node:path';
 import { docsVersion } from '../version.mjs';
 
 const REDIRECT_STUB = /http-equiv="refresh"/;
+const SITE_ROOT_FILES = ['versions.json', 'sitemap.xml', 'robots.txt'].map((file) => `${docsVersion.siteRoot}/${file}`);
 
 function htmlFilesUnder(folder) {
   const files = [];
@@ -70,6 +71,9 @@ export function checkSite(builtDirectory) {
     const expected = `${docsVersion.origin}${canonicalBase}${path.slice(docsVersion.base.length)}`;
     if (canonicalLinks.length !== 1) report(path, `${canonicalLinks.length} canonical links, not 1`);
     else if (canonicalLinks[0] !== expected) report(path, `canonical is ${canonicalLinks[0]}, expected ${expected}`);
+    const sitemapLinks = (page.html.match(/<link\b[^>]*rel="sitemap"[^>]*>/g) ?? []).length;
+    if (docsVersion.isUnreleased && sitemapLinks > 0) report(path, 'an unreleased page must not link the sitemap');
+    if (!docsVersion.isUnreleased && sitemapLinks !== 1) report(path, `${sitemapLinks} sitemap links, not 1`);
     if (docsVersion.isUnreleased && !metaContent(page.html, 'name', 'robots')?.includes('noindex')) {
       report(path, 'an unreleased page must say noindex');
     }
@@ -78,10 +82,12 @@ export function checkSite(builtDirectory) {
     }
   }
 
+  const insideBase = (urlPath) => urlPath === docsVersion.base || urlPath.startsWith(`${docsVersion.base}/`);
+
   const known = (urlPath) => {
     const withoutHash = urlPath.split('#')[0];
     if (pages.has(withoutHash)) return pages.get(withoutHash);
-    if (!withoutHash.startsWith(docsVersion.base)) return undefined;
+    if (!insideBase(withoutHash)) return undefined;
     const file = join(builtDirectory, withoutHash.slice(docsVersion.base.length));
     return existsSync(file) && statSync(file).isFile() ? { asset: true } : undefined;
   };
@@ -89,11 +95,16 @@ export function checkSite(builtDirectory) {
   for (const [path, page] of pages) {
     for (const [tag, attribute] of [['a', 'href'], ['link', 'href'], ['script', 'src'], ['img', 'src']]) {
       for (const value of attributeValues(page.html, tag, attribute)) {
-        if (/^(https?:|mailto:|data:|\/\/)/.test(value) || value === '') continue;
+        if (/^([a-z][a-z0-9+.-]*:|\/\/)/i.test(value) || value === '') continue;
         const [pathPart, hash] = value.split('#');
         const target = pathPart === '' ? path : posix.resolve(path.endsWith('/') ? path : posix.dirname(path), pathPart);
         const resolved = pathPart.endsWith('/') && !target.endsWith('/') ? `${target}/` : target;
-        if (!resolved.startsWith(docsVersion.base)) continue;
+        if (!insideBase(resolved)) {
+          if (!SITE_ROOT_FILES.includes(resolved)) {
+            report(path, `link ${value} leaves this version's tree and cannot be verified from its build`);
+          }
+          continue;
+        }
         const found = known(resolved);
         if (!found) {
           report(path, `link ${value} goes nowhere`);

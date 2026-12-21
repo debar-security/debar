@@ -76,3 +76,28 @@ test('a redirect to a page that is not built is reported', () => {
   });
   assert.match(checkSite(root).join('\n'), /redirects to \/debar\/main\/gone\//);
 });
+
+for (const [what, href] of [
+  ['a site-root file that is not a known one', '/debar/PRODUCT.md'],
+  ['a path climbing out of the site', '../../../PRODUCT.md'],
+  ['a page of another version tree', '/debar/latest/nope/'],
+  ['a page of a sibling that only starts like the tree', '/debar/main-old/'],
+  ['an address outside the site', '/elsewhere/'],
+]) {
+  test(`a link to ${what} is reported as unverifiable`, () => {
+    const root = build({ '': {}, settings: { body: `<a href="${href}">x</a>` } });
+    assert.match(checkSite(root).join('\n'), /leaves this version's tree and cannot be verified/);
+  });
+}
+
+test('links to the site root files the publisher writes pass', () => {
+  const root = build({
+    '': { body: '<a href="/debar/versions.json">v</a><a href="/debar/sitemap.xml">s</a><a href="/debar/robots.txt">r</a>' },
+  });
+  assert.deepEqual(checkSite(root), []);
+});
+
+test('an unreleased page that links the sitemap is reported', () => {
+  const root = build({ '': { body: '<link rel="sitemap" href="/debar/sitemap.xml"/>' } });
+  assert.match(checkSite(root).join('\n'), /must not link the sitemap/);
+});

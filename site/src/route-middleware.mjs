@@ -24,12 +24,10 @@ export const onRequest = defineRouteMiddleware((context) => {
   route.head.push(
     { tag: 'link', attrs: { rel: 'canonical', href: canonical } },
     { tag: 'meta', attrs: { property: 'og:url', content: canonical } },
-    {
-      tag: 'link',
-      attrs: { rel: 'sitemap', href: `${docsVersion.siteRoot}/sitemap.xml` },
-    },
   );
   if (docsVersion.isUnreleased) {
     route.head.push({ tag: 'meta', attrs: { name: 'robots', content: 'noindex' } });
+  } else {
+    route.head.push({ tag: 'link', attrs: { rel: 'sitemap', href: `${docsVersion.siteRoot}/sitemap.xml` } });
   }
 });

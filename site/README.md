@@ -42,12 +42,16 @@ Examples: `/debar/latest/settings/limits/#limits-scan-size`, `/debar/v0.5/settin
 
 A version is a release **series**, `vMAJOR.MINOR`: the tag `v0.5.2` publishes the series `v0.5`, so a patch release's corrections replace its series' pages and a new minor release adds a tree. Addresses contain no hashes or query strings other than the anchor of a setting (`#limits-scan-size`), which is written into the generated page by name.
 
+## One-time setup, by someone who administers the repository
+
+Pages must be switched on once: Settings → Pages → Source "Deploy from a branch", branch `gh-pages`, folder `/ (root)`. The branch itself is created by the first publish (the first push to `main` after the workflow lands, or the first release tag), so the setting can be made before or after. If a ruleset covers every branch, `gh-pages` needs an exception for `github-actions`. Until this is done the workflow still builds and publishes the branch; nothing is served.
+
 ## How the versions coexist on Pages
 
 GitHub Pages serves the `gh-pages` branch, and that branch accumulates one folder per version beside `latest/` and `main/`. `scripts/deploy-to-pages-branch.sh` (run by `.github/workflows/docs-site.yml`) clones the branch, replaces only the folder of the version being published, rewrites the root files (`versions.json`, `index.html`, `robots.txt`, `sitemap.xml`, `404.html`) and pushes a new commit, retrying if the branch moved meanwhile. `scripts/publish-tree.mjs` holds the rules and is tested:
 
 - **A release tag** `vX.Y.Z` builds the pages twice, once at `/vX.Y/` and once at `/latest/` (every link inside a tree names its own tree). It replaces `/vX.Y/`, and replaces `/latest/` only when `X.Y` is not older than the series `latest` already is, so a patch of an older series never moves `latest`.
-- **A push to `main`** that touches `docs/` or `site/` replaces `/main/` and nothing else.
+- **A push to `main`** replaces `/main/` and nothing else; when nothing in the pages changed, the publish finds the branch already holds it and commits nothing. The push trigger has no path filter, so a release tag can never be skipped by one.
 - **A pull request** that touches `docs/` or `site/` builds and checks the site and publishes nothing.
 
 A release therefore needs nothing done by hand: tagging it adds its tree. The page's canonical link, `og:url` and sitemap entries are written at build time by `src/route-middleware.mjs`: a release tree's pages name the same page under `/latest/` as canonical.

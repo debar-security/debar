@@ -18,7 +18,7 @@ trap 'rm -rf "$work"' EXIT
 git_with_credentials() {
   if [ -n "${DEPLOY_TOKEN:-}" ]; then
     header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$DEPLOY_TOKEN" | base64 | tr -d '\n')"
-    git -c "http.extraheader=$header" "$@"
+    GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraheader GIT_CONFIG_VALUE_0="$header" git "$@"
   else
     git "$@"
   fi
@@ -27,12 +27,21 @@ git_with_credentials() {
 attempt=1
 while [ "$attempt" -le 5 ]; do
   pages="$work/pages-$attempt"
-  if git ls-remote --exit-code --heads "$remote" "$branch" >/dev/null 2>&1; then
-    git_with_credentials clone --quiet --depth 1 --branch "$branch" "$remote" "$pages"
-  else
-    git init --quiet --initial-branch "$branch" "$pages"
-    git -C "$pages" remote add origin "$remote"
-  fi
+  listing=0
+  git_with_credentials ls-remote --exit-code --heads "$remote" "$branch" >/dev/null || listing=$?
+  case "$listing" in
+    0)
+      git_with_credentials clone --quiet --depth 1 --branch "$branch" "$remote" "$pages"
+      ;;
+    2)
+      git init --quiet --initial-branch "$branch" "$pages"
+      git -C "$pages" remote add origin "$remote"
+      ;;
+    *)
+      echo "Could not list the branches of $remote (git exit $listing); not publishing." >&2
+      exit 1
+      ;;
+  esac
 
   if [ -n "$latest_build" ]; then
     node "$here/publish-tree.mjs" --pages "$pages" --version "$version" \
