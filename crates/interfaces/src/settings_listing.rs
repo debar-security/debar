@@ -1,5 +1,7 @@
 use std::fmt::Write as _;
 
+use debar_scan::PeakMemory;
+
 use crate::effective_settings::{EffectiveSetting, EffectiveSettings};
 use crate::settings_table::{Applies, Bound, PerRequest};
 
@@ -27,7 +29,39 @@ pub fn settings_listing(effective: &EffectiveSettings, listing: Listing) -> Stri
             text.push('\n');
         }
     }
+    if listing == Listing::Described {
+        text.push_str(&one_scans_room(effective));
+    }
     text
+}
+
+fn one_scans_room(effective: &EffectiveSettings) -> String {
+    let scan = effective.scan_settings();
+    let peak = match scan.peak_memory() {
+        PeakMemory::Bounded(bytes) => Some(bytes),
+        PeakMemory::Unbounded => None,
+    };
+    let mut text = String::new();
+    let _ = writeln!(
+        text,
+        "# What one scan may need at these settings; docs/sizing-memory-and-disk.md explains each figure."
+    );
+    let _ = writeln!(text, "# one scan's peak memory: {}", in_bytes(peak));
+    let _ = writeln!(
+        text,
+        "# one scan's kept content, in memory and its spill together: {}",
+        in_bytes(scan.kept_bound())
+    );
+    let _ = writeln!(
+        text,
+        "# one scan's temporary space, its spill: {}",
+        in_bytes(scan.disk_the_spill_space_lets_one_scan_take())
+    );
+    text
+}
+
+fn in_bytes(amount: Option<u64>) -> String {
+    amount.map_or_else(|| "unbounded".to_owned(), |bytes| format!("{bytes} bytes"))
 }
 
 fn description(entry: &EffectiveSetting) -> String {

@@ -88,6 +88,7 @@ fn described() -> Vec<BTreeMap<String, String>> {
             }
             fields
         })
+        .filter(|fields| fields.contains_key("line"))
         .collect()
 }
 
@@ -561,6 +562,70 @@ fn debar_settings_names_what_is_wrong_with_an_option_it_cannot_read() {
             .starts_with("usage: debar settings"),
         "{REQUIREMENT}"
     );
+}
+
+fn one_scans_room(arguments: &[&str]) -> BTreeMap<String, String> {
+    let mut described = vec!["--describe"];
+    described.extend_from_slice(arguments);
+    let output = debar_settings(&described, &[]);
+    assert!(output.status.success());
+    let printed = String::from_utf8(output.stdout).unwrap();
+    let ending: Vec<&str> = printed.lines().rev().take(3).collect();
+    ending
+        .into_iter()
+        .map(|line| {
+            let (name, amount) = line
+                .strip_prefix("# ")
+                .and_then(|line| line.split_once(": "))
+                .unwrap();
+            (name.to_owned(), amount.to_owned())
+        })
+        .collect()
+}
+
+fn bytes_of(amount: &str) -> u64 {
+    amount
+        .strip_suffix(" bytes")
+        .and_then(|bytes| bytes.parse().ok())
+        .unwrap()
+}
+
+#[test]
+fn debar_settings_describe_ends_with_one_scans_peak_memory_kept_content_and_temporary_space() {
+    const REQUIREMENT: &str = "debar settings --describe Ends With One Scan's Peak Memory, Kept Content And Temporary Space";
+    const PEAK: &str = "one scan's peak memory";
+    const KEPT: &str = "one scan's kept content, in memory and its spill together";
+    const TEMPORARY: &str = "one scan's temporary space, its spill";
+    let defaults = one_scans_room(&[]);
+    assert_eq!(
+        defaults.keys().collect::<Vec<_>>(),
+        [KEPT, PEAK, TEMPORARY].iter().collect::<Vec<_>>(),
+        "{REQUIREMENT}"
+    );
+    let picture_lowered = one_scans_room(&["--memory.picture=1GiB"]);
+    assert_eq!(
+        bytes_of(&defaults[PEAK]) - bytes_of(&picture_lowered[PEAK]),
+        1 << 30,
+        "{REQUIREMENT}"
+    );
+    let solid_blocks_lowered = one_scans_room(&["--limits.solid-blocks-kept=1GiB"]);
+    assert_eq!(
+        bytes_of(&defaults[KEPT]) - bytes_of(&solid_blocks_lowered[KEPT]),
+        1 << 30,
+        "{REQUIREMENT}"
+    );
+    let spill_space = one_scans_room(&["--spill.space=1GiB"]);
+    assert_eq!(bytes_of(&spill_space[TEMPORARY]), 1 << 30, "{REQUIREMENT}");
+    assert!(
+        bytes_of(&spill_space[TEMPORARY]) < bytes_of(&defaults[TEMPORARY]),
+        "{REQUIREMENT}"
+    );
+
+    let unbounded = one_scans_room(&["--limits.scan-size=unbounded"]);
+    assert_eq!(unbounded[KEPT], "unbounded", "{REQUIREMENT}");
+    assert_eq!(unbounded[TEMPORARY], "unbounded", "{REQUIREMENT}");
+    let unbounded = one_scans_room(&["--limits.files=unbounded"]);
+    assert_eq!(unbounded[PEAK], "unbounded", "{REQUIREMENT}");
 }
 
 #[test]
