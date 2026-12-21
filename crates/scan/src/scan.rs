@@ -19,10 +19,11 @@ use debar_matching::{
     AdmitsBeyondTheReference, BacktrackingBound, BlockedCertificates, BlockingRules, DigestNeed,
     ExecutableSection, GroupSelection, IconLikeness, LogicalEvent, MatchedGroups, MeasuredIcon,
     ObjectContext, ObjectDigests, PatternDetection, PatternRequest, PatternSettings,
-    ProgramTrigger, Recording, ScanStop, SignatureOutcome, StopReason, Trust, TrustingRules,
-    TypeFindsHeld, TypeFound, WorkMeter, container_entry_detections, executable_section_detections,
-    executable_section_digest_need, selection_tests_picture_fingerprints, whole_object_detections,
-    whole_object_digest_needs, whole_object_trust, whole_object_trust_digest_need,
+    ProgramTrigger, Recording, ScanStop, SetupWork, SignatureOutcome, StopReason, Trust,
+    TrustingRules, TypeFindsHeld, TypeFound, WorkMeter, container_entry_detections,
+    executable_section_detections, executable_section_digest_need,
+    selection_tests_picture_fingerprints, whole_object_detections, whole_object_digest_needs,
+    whole_object_trust, whole_object_trust_digest_need,
 };
 
 use std::collections::VecDeque;
@@ -1297,6 +1298,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 .map(Stepped::Ended);
         }
         if let Ok(Some(output)) = &output {
+            if self.content_output_refused(output) {
+                return self.limit_reached(Limit::ScanTime).map(Stepped::Ended);
+            }
             self.count_uncounted(output)?;
         }
         let flow = match output {
@@ -1337,6 +1341,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             Ok(Some(ModuleOutput::EveryEmbeddedCertificateRead { trust_judgement })) => {
                 self.every_embedded_certificate_read(run, trust_judgement)?
             }
+            Ok(Some(ModuleOutput::EmbeddedCertificatesUnreadable { at })) => {
+                self.record_fact(Fact::BrokenStructure { at });
+                Flow::Continue
+            }
         };
         Ok(match flow {
             Flow::Abort => Stepped::Ended(Flow::Abort),
@@ -1345,6 +1353,23 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             }
             Flow::Continue => Stepped::On(()),
         })
+    }
+
+    fn content_output_refused(&mut self, output: &ModuleOutput<'o>) -> bool {
+        match output {
+            ModuleOutput::Part(_)
+            | ModuleOutput::Entry(_)
+            | ModuleOutput::Fact(_)
+            | ModuleOutput::EmbeddedCertificate(_) => self
+                .ledger
+                .work()
+                .charge_setup_within_the_budget(SetupWork::ContentOutput)
+                .is_err(),
+            ModuleOutput::SwitchedOff(_)
+            | ModuleOutput::ExecutableSections(_)
+            | ModuleOutput::EveryEmbeddedCertificateRead { .. }
+            | ModuleOutput::EmbeddedCertificatesUnreadable { .. } => false,
+        }
     }
 
     fn every_embedded_certificate_read(
@@ -1407,6 +1432,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 if slots_left == 0 {
                     break;
                 }
+                if scan.content_output_refused(&output) {
+                    scan.limit_reached(Limit::ScanTime)?;
+                    break;
+                }
                 match output {
                     ModuleOutput::EmbeddedCertificate(_) => {}
                     ModuleOutput::EveryEmbeddedCertificateRead {
@@ -1415,6 +1444,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     ModuleOutput::EveryEmbeddedCertificateRead {
                         trust_judgement: None,
                     }
+                    | ModuleOutput::EmbeddedCertificatesUnreadable { .. }
                     | ModuleOutput::Part(_)
                     | ModuleOutput::Entry(_)
                     | ModuleOutput::Fact(_)
@@ -2708,19 +2738,17 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             return;
         }
         self.layers.mark_each_from_the_current_up_not_to_be_cached();
-        if let Some(record) = self
+        if self
             .not_scanned
-            .iter_mut()
-            .find(|record| record.what == what && record.cause == cause)
+            .iter()
+            .any(|record| record.what == what && record.cause == cause)
         {
-            record.at_least = record.at_least.saturating_add(1);
             return;
         }
         self.not_scanned.push(ContentNotScanned {
             first: self.layers.nearest_object_and_its_parent().0,
             what,
             cause,
-            at_least: 1,
         });
     }
 
@@ -3491,7 +3519,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             if self.ledger.scan_time_spent() {
                 return self.icons_out_of_time();
             }
-            let measured = self.measured_icons(bytes)?;
+            let measured = match self.measured_icons(bytes) {
+                Ok(measured) => measured,
+                Err(InputError::WorkSpent) => return self.icons_out_of_time(),
+                Err(failure) => return Err(failure.into()),
+            };
             if self.ledger.scan_time_spent() {
                 return self.icons_out_of_time();
             }
@@ -3524,10 +3556,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         })
     }
 
-    fn measured_icons(
-        &mut self,
-        bytes: &dyn ObjectBytes,
-    ) -> Result<Vec<MeasuredIcon>, ScanFailure> {
+    fn measured_icons(&mut self, bytes: &dyn ObjectBytes) -> Result<Vec<MeasuredIcon>, InputError> {
         let work = self.ledger.shared_work();
         let measured =
             executable_icons(bytes, &work, self.settings.limits.most_icon_group_entries)?;
