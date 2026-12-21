@@ -1,4 +1,7 @@
-# What Debar does not scan
+---
+title: "What Debar does not scan"
+description: "Every kind of content Debar cannot unpack or decode, what it does with each instead, and why."
+---
 
 Debar matches every signature against every object it can read: the file itself, and what it unpacks or decodes from it. Where it cannot unpack or decode a kind of content, a signature written against that content cannot match it. This page lists every such kind, what Debar does with it instead, and why.
 

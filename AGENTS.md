@@ -26,6 +26,7 @@ There is no decision log: never create one, write to one, or treat one as settle
 | The pieces, their order and what exists so far | `architecture-overview/ROADMAP.md` |
 | Where requirements live | `lazyspec.md` |
 | Work set aside for later | `DEFERRED.md` |
+| The documentation users read, and the site that publishes it | `docs/` (its pages) and `site/README.md` (how it is built and versioned) |
 | What Debar does not scan, and why | `docs/not-scanned.md` |
 | Work to do, who holds it, and its state | GitHub issues on the "Debar" board, https://github.com/orgs/debar-security/projects/1 |
 | What an automated review checks, in priority order | `REVIEWING.md`; CodeRabbit's checks are `.coderabbit/pre-merge-checks/` |
@@ -135,6 +136,7 @@ Everything builds and runs inside the toolchain image, on CI and on a developer 
 | check that a release may be cut (no borrowed piece, and the version right against the previous release) | `./in-toolchain cargo xtask release-check` |
 | claim an issue, classify it, take the next Open one, hand one back, record a pull request's size | `export GH_TOKEN="$(gh auth token)"`, then `./in-toolchain cargo xtask claim`, `classify-work`, `claim-next`, `check-claim`, `issue-brief`, `hand-back`, `record-pull-request-size` or `ready-for-review` (`.claude/README.md`; the token needs the `project` scope) |
 | regenerate the reference pages under `docs/reference` from the program (settings, exit codes, command help, the result line) | `./in-toolchain cargo xtask docs` |
+| build and check the documentation site, outside the toolchain image (needs Node, see `site/.node-version`) | `cd site && npm ci && npm run build && npm run check` |
 | format the code | `./in-toolchain cargo fmt --all` |
 | open a shell in the image | `./in-toolchain` |
 
