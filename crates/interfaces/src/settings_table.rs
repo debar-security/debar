@@ -528,10 +528,10 @@ pub fn settings_table() -> [Setting; 83] {
                 unit: "outputs",
                 default: DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS,
             },
-            does: "The most views, entries and facts format modules may hand one scan beyond one for each byte they read, which no other limit counts; past it the scan fails.",
+            does: "The most views, entries and facts format modules may hand one scan beyond one for each byte they read, which no other limit counts; a scan handed more ends incomplete, naming `module-outputs`.",
             bound: Bound::Ceiling {
                 bounds: "the outputs format modules hand one scan",
-                sizing: "each output is held only while it is scanned; a scan failing here means a damaged or hostile file",
+                sizing: "each output is held only while it is scanned; a scan reaching it is reading a damaged or hostile file",
             },
             per_request: PerRequest::Allowed,
             applies: Applies::Live,

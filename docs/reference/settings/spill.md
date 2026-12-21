@@ -53,7 +53,7 @@ The most produced bytes one scan keeps beyond `memory.produced-bytes`, sealed in
 
 **When to change it.** Lower it where disk for spilling is scarce, as in a serverless function or small container, accepting that content past it is left unscanned, naming `spill-space`; `debar scan` and `debar settings` warn when it is below one scan's worst case, or above the free space in `spill.directory`.
 
-**How to size it.** `auto`, the default, is one scan's worst case, set by `limits.scan-size`, `limits.file-size`, `limits.depth` and `limits.solid-blocks-kept`, so it never refuses content; lowering those lowers it. It counts in steps of 16MiB of content, and `spill.directory` needs room for it for each scan that can spill at once; a lower value costs no processor time.
+**How to size it.** `auto`, the default, is one scan's worst case, so it never refuses content: what one scan can keep, set by `limits.scan-size`, `limits.file-size`, `limits.depth`, `limits.solid-blocks-kept` and `limits.program-buffers`, less what `memory.produced-bytes` holds in memory; lowering those, or raising `memory.produced-bytes`, lowers it. It counts in steps of 16MiB of content, and `spill.directory` needs room for it for each scan that can spill at once; a lower value costs no processor time.
 
 **What it bounds.** the disk one scan's spill takes
 

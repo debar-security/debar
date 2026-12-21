@@ -213,7 +213,7 @@ The most memory one scan holds at once to read content that is decoded again eac
 | Applies | live |
 | Changes results | yes |
 
-**When to change it.** Raise it when results name `regenerated-reading` on large OLE2 documents, ZIP archives with many members or mail messages with many parts; content past what fits is not scanned. It cannot be set per request.
+**When to change it.** Raise it when results name `regenerated-reading-memory` on large OLE2 documents, ZIP archives with many members or mail messages with many parts; content past what fits is not scanned. It cannot be set per request.
 
 **How to size it.** One scan's peak memory grows by up to this amount, beside `memory.produced-bytes`. Size it for your largest such containers: an OLE2 document needs a bit for each sector and directory entry and its tables, a ZIP archive its list of members, a mail message its plan of parts.
 

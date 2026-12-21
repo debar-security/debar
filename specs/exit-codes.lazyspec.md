@@ -10,7 +10,7 @@ What each command's exit code means, and where a user reads it.
 
 ## debar exit-codes Lists What Each Exit Code Of Each Command Means
 
-- `debar exit-codes` lists each exit code of `debar scan`, `debar update` and `debar settings` with what it means; `--format json` prints the same as one JSON object.
+- `debar exit-codes` lists each exit code of `debar scan`, `debar update`, `debar settings` and `debar exit-codes` with what it means; `--format json` prints the same as one JSON object.
 - Each command's `--help` ends with that command's list.
 - No command lists one code twice.
 - Each command exits 4 when its options or settings are refused, and lists 4 so.

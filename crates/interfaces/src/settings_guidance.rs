@@ -123,7 +123,7 @@ pub const fn guidance(id: SettingId) -> Guidance {
             how_to_size: "It is memory held only while one signature is judged, a little over 1 KiB for each distinct certificate the signature embeds. A signature that does not fit does not trust its executable, which is then scanned as any other.",
         },
         SettingId::RegeneratedReading => Guidance {
-            when_to_change: "Raise it when results name `regenerated-reading` on large OLE2 documents, ZIP archives with many members or mail messages with many parts; content past what fits is not scanned. It cannot be set per request.",
+            when_to_change: "Raise it when results name `regenerated-reading-memory` on large OLE2 documents, ZIP archives with many members or mail messages with many parts; content past what fits is not scanned. It cannot be set per request.",
             how_to_size: "One scan's peak memory grows by up to this amount, beside `memory.produced-bytes`. Size it for your largest such containers: an OLE2 document needs a bit for each sector and directory entry and its tables, a ZIP archive its list of members, a mail message its plan of parts.",
         },
         SettingId::Decoder => Guidance {
@@ -228,7 +228,7 @@ pub const fn guidance(id: SettingId) -> Guidance {
         },
         SettingId::SpillSpace => Guidance {
             when_to_change: "Lower it where disk for spilling is scarce, as in a serverless function or small container, accepting that content past it is left unscanned, naming `spill-space`; `debar scan` and `debar settings` warn when it is below one scan's worst case, or above the free space in `spill.directory`.",
-            how_to_size: "`auto`, the default, is one scan's worst case, set by `limits.scan-size`, `limits.file-size`, `limits.depth` and `limits.solid-blocks-kept`, so it never refuses content; lowering those lowers it. It counts in steps of 16MiB of content, and `spill.directory` needs room for it for each scan that can spill at once; a lower value costs no processor time.",
+            how_to_size: "`auto`, the default, is one scan's worst case, so it never refuses content: what one scan can keep, set by `limits.scan-size`, `limits.file-size`, `limits.depth`, `limits.solid-blocks-kept` and `limits.program-buffers`, less what `memory.produced-bytes` holds in memory; lowering those, or raising `memory.produced-bytes`, lowers it. It counts in steps of 16MiB of content, and `spill.directory` needs room for it for each scan that can spill at once; a lower value costs no processor time.",
         },
         SettingId::SpillMode => Guidance {
             when_to_change: "There is nothing to change: it takes only `temp-file`.",

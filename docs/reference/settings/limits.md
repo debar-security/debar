@@ -387,7 +387,7 @@ The largest plain text or script matched through its normalised text.
 
 ## `limits.module-outputs`
 
-The most views, entries and facts format modules may hand one scan beyond one for each byte they read, which no other limit counts; past it the scan fails.
+The most views, entries and facts format modules may hand one scan beyond one for each byte they read, which no other limit counts; a scan handed more ends incomplete, naming `module-outputs`.
 
 | | |
 | --- | --- |
@@ -408,7 +408,7 @@ The most views, entries and facts format modules may hand one scan beyond one fo
 
 **What it bounds.** the outputs format modules hand one scan
 
-**What it costs.** each output is held only while it is scanned; a scan failing here means a damaged or hostile file
+**What it costs.** each output is held only while it is scanned; a scan reaching it is reading a damaged or hostile file
 
 <a id="limits-reads-per-scanned-byte"></a>
 

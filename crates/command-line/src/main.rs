@@ -23,8 +23,8 @@ use debar::{
     Provenance, Scanner, json_line, settings_json, settings_listing, terminal_safe, text_line,
 };
 use exit_codes::{
-    Command, ScanEnd, ScanExit, SettingsExit, UpdateExit, every_commands_exit_codes_json,
-    every_commands_exit_codes_text,
+    Command, ExitCodesExit, ScanEnd, ScanExit, SettingsExit, UpdateExit,
+    every_commands_exit_codes_json, every_commands_exit_codes_text,
 };
 
 const SETTINGS_USAGE: &str = "usage: debar settings [--settings-file FILE] [--describe] [--format text|json] [--help] [--SCOPE.SETTING=VALUE]...\n\
@@ -87,7 +87,7 @@ fn main() -> ExitCode {
 }
 
 const EXIT_CODES_USAGE: &str = "usage: debar exit-codes [--format text|json] [--help]\n\
-  Prints what each exit code of debar scan, debar update and debar settings means.";
+  Prints what each exit code of debar scan, debar update, debar settings and debar exit-codes means.";
 
 const FORMAT_OPTION: &str = "--format";
 
@@ -137,13 +137,16 @@ fn print_exit_codes(mut options: &[OsString]) -> ExitCode {
         match read {
             Ok(Some(named)) => format = named,
             Ok(None) => {
-                println!("{EXIT_CODES_USAGE}");
+                println!(
+                    "{EXIT_CODES_USAGE}\n\n{}",
+                    Command::ExitCodes.exit_codes_text()
+                );
                 return ExitCode::SUCCESS;
             }
             Err(refusal) => {
                 say(&refusal);
                 eprintln!("{EXIT_CODES_USAGE}");
-                return ExitCode::from(SettingsExit::Refused);
+                return ExitCode::from(ExitCodesExit::Refused);
             }
         }
     }
@@ -151,7 +154,7 @@ fn print_exit_codes(mut options: &[OsString]) -> ExitCode {
         PrintedFormat::Text => print!("{}", every_commands_exit_codes_text()),
         PrintedFormat::Json => print!("{}", every_commands_exit_codes_json()),
     }
-    ExitCode::SUCCESS
+    ExitCode::from(ExitCodesExit::Printed)
 }
 
 fn print_settings(options: &[OsString]) -> ExitCode {

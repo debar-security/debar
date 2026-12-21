@@ -154,6 +154,38 @@ impl SettingsExit {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExitCodesExit {
+    Printed,
+    Refused,
+}
+
+impl ExitCodesExit {
+    pub const EVERY: [Self; 2] = [Self::Printed, Self::Refused];
+
+    #[must_use]
+    pub const fn code(self) -> u8 {
+        match self {
+            Self::Printed => 0,
+            Self::Refused => 4,
+        }
+    }
+
+    #[must_use]
+    pub const fn meaning(self) -> &'static str {
+        match self {
+            Self::Printed => "Every command's exit codes were printed.",
+            Self::Refused => "An option could not be read or was refused; nothing is printed.",
+        }
+    }
+}
+
+impl From<ExitCodesExit> for ExitCode {
+    fn from(exit: ExitCodesExit) -> Self {
+        Self::from(exit.code())
+    }
+}
+
 impl From<ScanExit> for ExitCode {
     fn from(exit: ScanExit) -> Self {
         Self::from(exit.code())
@@ -177,10 +209,11 @@ pub enum Command {
     Scan,
     Update,
     Settings,
+    ExitCodes,
 }
 
 impl Command {
-    pub const EVERY: [Self; 3] = [Self::Scan, Self::Update, Self::Settings];
+    pub const EVERY: [Self; 4] = [Self::Scan, Self::Update, Self::Settings, Self::ExitCodes];
 
     #[must_use]
     pub const fn name(self) -> &'static str {
@@ -188,6 +221,7 @@ impl Command {
             Self::Scan => "scan",
             Self::Update => "update",
             Self::Settings => "settings",
+            Self::ExitCodes => "exit-codes",
         }
     }
 
@@ -203,6 +237,10 @@ impl Command {
                 .map(|exit| (exit.code(), exit.meaning()))
                 .collect(),
             Self::Settings => SettingsExit::EVERY
+                .iter()
+                .map(|exit| (exit.code(), exit.meaning()))
+                .collect(),
+            Self::ExitCodes => ExitCodesExit::EVERY
                 .iter()
                 .map(|exit| (exit.code(), exit.meaning()))
                 .collect(),
@@ -300,5 +338,6 @@ mod tests {
             UpdateExit::OptionsRefused.code(),
             SettingsExit::Refused.code()
         );
+        assert_eq!(ExitCodesExit::Refused.code(), SettingsExit::Refused.code());
     }
 }
