@@ -43,3 +43,11 @@ What a scan finds inside a PDF document, as a user of the supported signature fo
 ## An Object Refused By A Limit Ends The Scan Of A PDF's Objects
 
 - When an object extracted whole from a PDF is refused by the scan-size limit, no later object of the document is scanned.
+
+## An Encrypted PDF That Opens With An Empty Password Is Scanned Decrypted
+
+- A PDF encrypted by the standard security handler, revisions 2 to 6, with RC4, AES-128 or AES-256, whose user password is empty, has each filtered stream deciphered before its filters, and each script string deciphered, then scanned as in a PDF that is not encrypted.
+- Its page text is read from the deciphered content stream.
+- A stream with no filter in such a PDF is scanned as stored.
+- Such a PDF with nothing detected is `clean`.
+- An encrypted PDF whose user password is not empty is scanned as stored and is `incomplete`, naming `encrypted-document`.

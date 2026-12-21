@@ -24,6 +24,13 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: The only programs that exist for these points do nothing. A program that did something would be a difference a signature could observe, and no supported database holds one.
 - **Status**: Not planned. Decided 2026-12-08.
 
+## PDFs encrypted with a password
+
+- **What**: The strings and streams of an encrypted PDF that does not open with an empty user password: one with a user password, one under a security handler other than the standard one, or one whose `/Encrypt` reference or `/ID` cannot be read. Also, in a PDF that does open with an empty password, a stream with no filter and an object other than a stream or a script, which stay as stored.
+- **What Debar does instead**: The PDF is matched as its own bytes and as the structure Debar reads from it; its encrypted strings and streams are read as stored. A PDF that names an `/Encrypt` dictionary in its last 2 KiB or in any bytes of it Debar reads, and does not open with an empty password, is recognised as encrypted. With nothing detected, it is reported not wholly scanned, naming `encrypted-document` with the cause `encrypted` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content"). A PDF that opens with an empty password is decrypted (`specs/pdf-documents.lazyspec.md`, "An Encrypted PDF That Opens With An Empty Password Is Scanned Decrypted").
+- **Why**: There is no password to try, and signatures were written against the content of these PDFs as stored: their scanner opens only the empty password, and leaves unfiltered streams and other objects as stored even when it decrypts (Constitution §2).
+- **Status**: Not planned. Decided 2026-12-22.
+
 ## PDF streams filtered only by LZWDecode or RunLengthDecode
 
 - **What**: A PDF stream whose filters are only `LZWDecode` or `RunLengthDecode`, unless its object is also marked as an embedded file, page contents, a script, an open action or a launch action. Those are child objects holding the stream decoded by its filters, or its stored bytes when the first filter fails to decode, as with malformed `RunLengthDecode` data.
@@ -221,12 +228,12 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: Not built yet.
 - **Status**: Not yet.
 
-## PDF decryption
+## PDF streams filtered by /Crypt
 
-- **What**: The strings and streams of an encrypted PDF, including one that opens with an empty user password.
-- **What Debar does instead**: The PDF is matched as its own bytes and as the structure Debar reads from it; encrypted strings and streams are read as stored. A PDF that names an `/Encrypt` dictionary in its last 2 KiB or in any bytes of it Debar reads is recognised as encrypted. With nothing detected, the file is reported not wholly scanned, naming `encrypted-document` with the cause `encrypted` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
-- **Why**: Not built yet. Roadmap piece 6 lists it.
-- **Status**: Not yet. Roadmap piece 6.
+- **What**: In an encrypted PDF that opens with an empty password, a stream whose filters start with `/Crypt`: one whose `/DecodeParms` names a crypt filter, and an object stream filtered by `/Crypt`.
+- **What Debar does instead**: The stream is scanned as stored, and the objects of such an object stream are not found. No record is made.
+- **Why**: Not built yet (#756).
+- **Status**: Not yet, #756.
 
 ## Excel 4 macro sheets in OLE2 workbooks
 

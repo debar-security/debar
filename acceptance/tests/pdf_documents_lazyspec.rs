@@ -9,13 +9,18 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use acceptance::{
-    CompiledImage, comparison_report_objects, compile, detections, lowercase_hex,
+    CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, native_verdict,
     scratch_directory, write_file,
 };
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
+
+#[path = "builders/encrypted_pdf.rs"]
+mod encrypted_pdf;
+
+use encrypted_pdf::{Handler, Part, encrypted_pdf};
 
 const FILE_TYPES: &str = "0:0:255044462d:PDF document:CL_TYPE_ANY:CL_TYPE_PDF\n";
 const STREAM_BODY: &[u8] = b"PDFSTREAMBODY";
@@ -486,4 +491,106 @@ fn an_object_refused_by_a_limit_ends_the_scan_of_a_pdfs_objects() {
 
     assert!(holding(&refused, &later).is_none(), "{REQUIREMENT}");
     assert!(holding(&admitted, &later).is_some(), "{REQUIREMENT}");
+}
+
+#[test]
+fn an_encrypted_pdf_that_opens_with_an_empty_password_is_scanned_decrypted() {
+    const REQUIREMENT: &str =
+        "An Encrypted PDF That Opens With An Empty Password Is Scanned Decrypted";
+    let (directory, compiled) = databases("pdf-encrypted");
+    let content = b"BT /F1 12 Tf (hello pdf page) Tj ET\n";
+    let flated = text_holding(STREAM_BODY, "an encrypted flate stream");
+    let unfiltered = text_holding(STREAM_BODY, "an encrypted stream with no filter");
+    let parts = |content: &[u8], flated: &[u8], unfiltered: &[u8], script: &[u8]| {
+        vec![
+            (
+                "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+                None,
+                Vec::new(),
+            ),
+            (
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+                None,
+                Vec::new(),
+            ),
+            (
+                "<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>".to_owned(),
+                None,
+                Vec::new(),
+            ),
+            (String::new(), Some("/Filter /FlateDecode"), zlib(content)),
+            (String::new(), Some("/Filter /FlateDecode"), zlib(flated)),
+            (String::new(), Some("/Type /XObject"), unfiltered.to_vec()),
+            (String::new(), None, script.to_vec()),
+        ]
+    };
+    let quiet = text_holding(b"nothing to find", "a quiet stream");
+    let document = |handler: Handler, password: &[u8], literal: bool, probes: bool| {
+        let built = if probes {
+            parts(
+                content,
+                &flated,
+                &unfiltered,
+                b"var body = 'PDFSCRIPTBODY'; (x)",
+            )
+        } else {
+            parts(
+                b"BT (a quiet page) Tj ET\n",
+                &quiet,
+                &quiet,
+                b"var quiet = 1;",
+            )
+        };
+        let objects: Vec<Part<'_>> = built
+            .iter()
+            .map(|(plain, stream, data)| match stream {
+                Some(dictionary) => Part::Stream { dictionary, data },
+                None if plain.is_empty() && literal => Part::LiteralScript(data),
+                None if plain.is_empty() => Part::Script(data),
+                None => Part::Plain(plain.as_bytes()),
+            })
+            .collect();
+        encrypted_pdf(handler, password, &objects)
+    };
+
+    for handler in [
+        Handler::Rc4OfRevision2,
+        Handler::Rc4OfRevision3,
+        Handler::AesOfRevision4,
+        Handler::AesOfRevision6,
+    ] {
+        for literal in [false, true] {
+            let pdf = document(handler, b"", literal, true);
+            let found = objects(&directory, &compiled.image, &pdf, &[]);
+            let case = format!("{REQUIREMENT}: {handler:?}, literal script {literal}");
+            let decoded = holding(&found, &flated).expect(&case);
+            assert_eq!(detections(decoded), ["Test.Stream.UNOFFICIAL"], "{case}");
+            assert!(holding(&found, content).is_some(), "{case}");
+            assert!(holding(&found, &unfiltered).is_none(), "{case}");
+            let all = all_detections(&found);
+            assert!(
+                all.contains(&"Test.PageText.UNOFFICIAL".to_owned()),
+                "{case}: {all:?}"
+            );
+            assert!(
+                all.contains(&"Test.Script.UNOFFICIAL".to_owned()),
+                "{case}: {all:?}"
+            );
+        }
+        let clean = document(handler, b"", false, false);
+        let input = directory.join("clean.pdf");
+        write_file(&input, &clean).unwrap();
+        let native = native_verdict(&compiled.image, &input).unwrap();
+        assert_eq!(native.verdict, "clean", "{REQUIREMENT}: {handler:?}");
+        assert!(native.not_scanned.is_empty(), "{REQUIREMENT}: {handler:?}");
+    }
+
+    let locked = document(Handler::AesOfRevision4, b"secret", false, true);
+    let found = objects(&directory, &compiled.image, &locked, &[]);
+    assert!(holding(&found, &flated).is_none(), "{REQUIREMENT}");
+    let input = directory.join("locked.pdf");
+    write_file(&input, &locked).unwrap();
+    let native = native_verdict(&compiled.image, &input).unwrap();
+    assert_eq!(native.verdict, "incomplete", "{REQUIREMENT}");
+    assert_eq!(native.not_scanned, ["encrypted-document"], "{REQUIREMENT}");
 }

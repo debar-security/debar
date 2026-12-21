@@ -1,11 +1,22 @@
-use crate::byte_store::{Production, StoreError, write_within};
+use debar_matching::{ByteWork, WorkMeter};
+
+use crate::byte_store::{Production, write_within};
+use crate::module::ModuleError;
+use crate::pdf::ciphers::Deciphering;
 use crate::pdf::searchable::Searchable;
+use crate::pdf::string_values::unescaped;
 use crate::pdf::tokens::{dictionary_value, hex_pair, next_object};
 
 const JAVASCRIPT_NAME: &[u8] = b"/JavaScript";
 const SCRIPT_KEY: &[u8] = b"/JS";
 const SHORTEST_HEX_STRING: i64 = 3;
 const SCRIPT_BYTES_PER_WRITE: u64 = 64 * 1024;
+const DECIPHERED_BYTES_BEYOND_WHAT_IS_WRITTEN: u64 = 32;
+
+pub enum ScriptStrings {
+    AsStored,
+    Decrypted(Deciphering, WorkMeter),
+}
 
 pub fn scripts_written<T: Searchable + ?Sized>(
     text: &T,
@@ -14,14 +25,45 @@ pub fn scripts_written<T: Searchable + ?Sized>(
     admitted: &mut dyn FnMut(u64) -> bool,
     production: &mut dyn Production,
     most_written: u64,
-) -> Result<u64, StoreError> {
-    let mut walk = ScriptWalk::new(start, size);
+    strings: &ScriptStrings,
+) -> Result<u64, ModuleError> {
+    let deciphering = match strings {
+        ScriptStrings::AsStored => None,
+        ScriptStrings::Decrypted(deciphering, work) => Some((deciphering, work)),
+    };
+    let mut walk = ScriptWalk::new(start, size, deciphering.is_some());
     let mut length = 0u64;
     let mut admitting = true;
     let mut piece_bytes = Vec::new();
     while let Some(piece) = walk.next_piece(text) {
         admitting = admitted(length) && admitting;
         if !admitting {
+            continue;
+        }
+        if let Some((deciphering, work)) = deciphering
+            && piece.is_a_string()
+        {
+            let most_read = most_written.saturating_add(DECIPHERED_BYTES_BEYOND_WHAT_IS_WRITTEN);
+            let string = piece.whole_string(text, most_read);
+            let deciphered = match deciphering {
+                Deciphering::Deciphered(cipher) => {
+                    work.charge_bytes_within_the_budget(
+                        ByteWork::Decoded,
+                        u64::try_from(string.len()).unwrap_or(u64::MAX),
+                    )?;
+                    cipher.deciphered_whole(&string)
+                }
+                Deciphering::Copied | Deciphering::Refused => string,
+            };
+            let room = usize::try_from(most_written.saturating_sub(production.length()))
+                .unwrap_or(usize::MAX)
+                .min(deciphered.len());
+            write_within(
+                production,
+                deciphered.get(..room).unwrap_or_default(),
+                most_written,
+            )?;
+            length = length.saturating_add(u64::try_from(deciphered.len()).unwrap_or(u64::MAX));
             continue;
         }
         let mut written = 0u64;
@@ -44,6 +86,7 @@ pub fn scripts_written<T: Searchable + ?Sized>(
 pub enum ScriptPiece {
     Copied { from: u64, length: u64 },
     HexDecoded { from: u64, pairs: u64 },
+    Unescaped { from: u64, end: u64 },
 }
 
 impl ScriptPiece {
@@ -51,7 +94,28 @@ impl ScriptPiece {
         match self {
             Self::Copied { length, .. } => length,
             Self::HexDecoded { pairs, .. } => pairs,
+            Self::Unescaped { from, end } => end.saturating_sub(from),
         }
+    }
+
+    pub const fn is_a_string(self) -> bool {
+        matches!(self, Self::HexDecoded { .. } | Self::Unescaped { .. })
+    }
+
+    pub fn whole_string<T: Searchable + ?Sized>(self, text: &T, most: u64) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        if let Self::Unescaped { from, end } = self {
+            text.copy(from, end.saturating_sub(from).min(most), &mut bytes);
+            bytes = unescaped(&bytes);
+            let before_a_nul = bytes
+                .iter()
+                .position(|byte| *byte == 0)
+                .unwrap_or(bytes.len());
+            bytes.truncate(before_a_nul);
+        } else {
+            self.write(text, 0, most, &mut bytes);
+        }
+        bytes
     }
 
     pub fn write<T: Searchable + ?Sized>(
@@ -63,7 +127,9 @@ impl ScriptPiece {
     ) {
         let wanted = self.length().saturating_sub(offset).min(most);
         match self {
-            Self::Copied { from, .. } => text.copy(from.saturating_add(offset), wanted, into),
+            Self::Copied { from, .. } | Self::Unescaped { from, .. } => {
+                text.copy(from.saturating_add(offset), wanted, into);
+            }
             Self::HexDecoded { from, .. } => {
                 for pair in offset..offset.saturating_add(wanted) {
                     let at = from.saturating_add(pair.saturating_mul(2));
@@ -81,15 +147,17 @@ pub struct ScriptWalk {
     left: i64,
     trailing: Option<ScriptPiece>,
     ended: bool,
+    escapes_processed: bool,
 }
 
 impl ScriptWalk {
-    pub fn new(start: u64, size: u64) -> Self {
+    pub fn new(start: u64, size: u64, escapes_processed: bool) -> Self {
         Self {
             at: start,
             left: i64::try_from(size).unwrap_or(i64::MAX),
             trailing: None,
             ended: false,
+            escapes_processed,
         }
     }
 
@@ -111,7 +179,8 @@ impl ScriptWalk {
                 .left
                 .saturating_sub(distance(self.at, name).saturating_add(11));
             self.at = name.saturating_add(11);
-            let (script, ended_at) = script_string(text, self.at, self.left);
+            let (script, ended_at) =
+                script_string(text, self.at, self.left, self.escapes_processed);
             self.left = self.left.saturating_sub(distance(self.at, ended_at));
             self.at = ended_at;
             if script.is_some() && self.left > 0 {
@@ -161,6 +230,7 @@ fn script_string<T: Searchable + ?Sized>(
     text: &T,
     from: u64,
     length: i64,
+    escapes_processed: bool,
 ) -> (Option<ScriptPiece>, u64) {
     let Some(value) = dictionary_value(text, from, length, SCRIPT_KEY) else {
         return (None, from);
@@ -169,7 +239,7 @@ fn script_string<T: Searchable + ?Sized>(
         return (None, from);
     }
     match text.byte(value.at) {
-        Some(b'(') => literal_string(text, value.at, value.left)
+        Some(b'(') => literal_string(text, value.at, value.left, escapes_processed)
             .map_or((None, from), |(script, end)| (Some(script), end)),
         Some(b'<') if value.left >= SHORTEST_HEX_STRING => {
             match hex_string_close(text, value.at, value.left) {
@@ -185,6 +255,7 @@ fn literal_string<T: Searchable + ?Sized>(
     text: &T,
     open: u64,
     length: i64,
+    escapes_processed: bool,
 ) -> Option<(ScriptPiece, u64)> {
     let start = open.checked_add(1)?;
     let mut at = start;
@@ -208,6 +279,15 @@ fn literal_string<T: Searchable + ?Sized>(
     }
     let end = at;
     let content_end = at.checked_sub(1)?;
+    if escapes_processed {
+        return Some((
+            ScriptPiece::Unescaped {
+                from: start,
+                end: content_end,
+            },
+            end,
+        ));
+    }
     let before_a_nul = text
         .find_byte(0, start, content_end)
         .unwrap_or(content_end)
