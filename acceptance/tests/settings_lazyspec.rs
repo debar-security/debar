@@ -57,10 +57,27 @@ fn refusal(arguments: &[&str], environment: &[(&str, &str)]) -> (Option<i32>, St
     )
 }
 
-fn settings_file(test: &str, contents: &str) -> PathBuf {
-    let path = scratch_directory(test).unwrap().join("settings.toml");
+struct SettingsFile {
+    _directory: acceptance::ScratchDirectory,
+    path: PathBuf,
+}
+
+impl std::ops::Deref for SettingsFile {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.path
+    }
+}
+
+fn settings_file(test: &str, contents: &str) -> SettingsFile {
+    let directory = scratch_directory(test).unwrap();
+    let path = directory.join("settings.toml");
     write_file(&path, contents.as_bytes()).unwrap();
-    path
+    SettingsFile {
+        _directory: directory,
+        path,
+    }
 }
 
 fn path_text(path: &Path) -> &str {

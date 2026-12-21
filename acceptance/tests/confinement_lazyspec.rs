@@ -4,7 +4,7 @@ use std::fs;
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
 use acceptance::xz_files::{Check, xz_file};
@@ -30,16 +30,15 @@ const DYNAMIC_LOADER: &str = "/lib64/ld-linux-x86-64.so.2";
 #[cfg(target_arch = "aarch64")]
 const DYNAMIC_LOADER: &str = "/lib/ld-linux-aarch64.so.1";
 
-fn image(test: &str) -> Outcome<(PathBuf, CompiledImage)> {
+fn image(test: &str) -> Outcome<(acceptance::ScratchDirectory, CompiledImage)> {
     let directory = scratch_directory(test)?;
     let databases = directory.join("databases");
     fs::create_dir(&databases)?;
     write_file(&databases.join("local.ndb"), DATABASE.as_bytes())?;
     write_file(&databases.join("types.ftm"), TYPES.as_bytes())?;
-    let files = directory.join("files");
-    fs::create_dir(&files)?;
+    fs::create_dir(directory.join("files"))?;
     let compiled = compile(&databases, &directory, "confinement")?;
-    Ok((files, compiled))
+    Ok((directory, compiled))
 }
 
 fn text(bytes: &[u8]) -> String {
@@ -186,7 +185,8 @@ fn a_confined_scan_starts_no_program_opens_no_socket_and_reaches_no_file_but_tho
 
 fn nothing_written_to_the_standard_streams_reaches_a_terminal_unescaped() -> Outcome<()> {
     const REQUIREMENT: &str = "A Confined Scan Starts No Program, Opens No Socket And Reaches No File But Those It Was Given";
-    let (files, compiled) = image("confinement-standard-streams")?;
+    let (scratch, compiled) = image("confinement-standard-streams")?;
+    let files = scratch.join("files");
     let hostile = files.join("a\nforged\x1b[31m\u{202e}\u{9b}");
     write_file(&hostile, DETECTED)?;
     for asked in [
@@ -246,7 +246,8 @@ fn the_image_s_directory_is_the_one_its_image_was_mapped_from() -> Outcome<()> {
 
 fn a_tree_holding_the_spill_is_read_and_never_written() -> Outcome<()> {
     const REQUIREMENT: &str = "A Confined Scan Starts No Program, Opens No Socket And Reaches No File But Those It Was Given";
-    let (files, compiled) = image("confinement-over-the-spill")?;
+    let (scratch, compiled) = image("confinement-over-the-spill")?;
+    let files = scratch.join("files");
     let tree = files.join("tree");
     let spill = tree.join("spill");
     fs::create_dir_all(&spill)?;
@@ -481,7 +482,8 @@ fn scanned_through_descriptor_seven(
 
 fn named_descriptors_are_scanned_only_when_read_only_regular_files() -> Outcome<()> {
     const REQUIREMENT: &str = "A Confined Scan Starts No Program, Opens No Socket And Reaches No File But Those It Was Given";
-    let (files, compiled) = image("confinement-named-descriptors")?;
+    let (scratch, compiled) = image("confinement-named-descriptors")?;
+    let files = scratch.join("files");
     let detected = files.join("detected");
     write_file(&detected, DETECTED)?;
 
@@ -538,7 +540,8 @@ fn named_descriptors_are_scanned_only_when_read_only_regular_files() -> Outcome<
 #[test]
 fn debar_scan_runs_confined_where_the_system_can_confine_it() -> Outcome<()> {
     const REQUIREMENT: &str = "debar scan Runs Confined Where The System Can Confine It";
-    let (files, compiled) = image("confinement-confined")?;
+    let (scratch, compiled) = image("confinement-confined")?;
+    let files = scratch.join("files");
     let mut contents: Vec<u8> = (0..DECODED_PAST_TWO_MEBIBYTES)
         .map(|at| b'a'.saturating_add(u8::try_from(at % 23).unwrap_or(0)))
         .collect();
@@ -607,7 +610,8 @@ fn debar_scan_refuses_to_start_where_the_system_cannot_confine_it_unless_confine
         "{REQUIREMENT}: {required}"
     );
 
-    let (files, compiled) = image("confinement-missing-filters")?;
+    let (scratch, compiled) = image("confinement-missing-filters")?;
+    let files = scratch.join("files");
     let detected = files.join("detected");
     write_file(&detected, DETECTED)?;
 

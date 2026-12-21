@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used)]
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use acceptance::{
     CompiledImage, comparison_report_with, compile, detections, lowercase_hex, pinned_databases,
@@ -26,7 +26,10 @@ fn scan(directory: &Path, image: &Path, contents: &[u8]) -> Scan {
     }
 }
 
-fn loose_databases(test: &str, files: &[(&str, String)]) -> (PathBuf, CompiledImage) {
+fn loose_databases(
+    test: &str,
+    files: &[(&str, String)],
+) -> (acceptance::ScratchDirectory, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
@@ -37,7 +40,9 @@ fn loose_databases(test: &str, files: &[(&str, String)]) -> (PathBuf, CompiledIm
     (directory, compiled)
 }
 
-fn signed_containers_holding_the_eicar_hashes(test: &str) -> (PathBuf, CompiledImage) {
+fn signed_containers_holding_the_eicar_hashes(
+    test: &str,
+) -> (acceptance::ScratchDirectory, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();

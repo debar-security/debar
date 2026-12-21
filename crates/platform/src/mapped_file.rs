@@ -11,7 +11,9 @@ use std::path::{Path, PathBuf};
 
 use memmap2::{Advice, Mmap};
 
-use crate::directory_descriptor::{DirectoryDescriptor, NOT_WAITING_ON_A_PIPE, PrivateFileFault};
+use crate::directory_descriptor::{
+    DirectoryDescriptor, NOT_WAITING_ON_A_PIPE, PrivateFileFault, reopened_for_reading,
+};
 use crate::effective_user::EffectiveUser;
 use crate::filesystem::{FileIdentity, FilesystemError, Operation};
 use crate::process::{ConfinementInForce, confinement_in_force};
@@ -615,10 +617,17 @@ impl UnchangeableFile {
     }
 
     fn open_in(place: &MappingPlace) -> Result<Self, MappingError> {
-        Self::checked(
-            place.folder.open_child_without_waiting(&place.name),
-            &place.path,
-        )
+        let failed = |reason| MappingError::Open {
+            path: place.path.clone(),
+            reason,
+        };
+        let reached = place.folder.reach_child(&place.name).map_err(failed)?;
+        if !reached.metadata().map_err(failed)?.is_file() {
+            return Err(MappingError::NotARegularFile {
+                path: place.path.clone(),
+            });
+        }
+        Self::checked(reopened_for_reading(&reached), &place.path)
     }
 
     fn checked(opened: io::Result<File>, path: &Path) -> Result<Self, MappingError> {
@@ -1292,6 +1301,27 @@ mod tests {
         assert_eq!(
             left, 7,
             "three entries examined, the rest left for the next load"
+        );
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri cannot open with O_PATH or bind a socket")]
+    fn a_file_at_the_image_path_that_is_not_a_regular_file_is_refused_before_it_is_opened() {
+        let folder =
+            std::env::temp_dir().join(format!("debar-unopened-socket-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let at = folder.join("served.image");
+        let socket = std::os::unix::net::UnixListener::bind(&at).unwrap();
+        let place = MappingPlace::hold(&at).unwrap();
+
+        let refused = UnchangeableFile::open_in(&place).err();
+
+        drop(socket);
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert!(
+            matches!(refused, Some(MappingError::NotARegularFile { .. })),
+            "a socket refuses to be opened, so a refusal after opening names the open: {refused:?}"
         );
     }
 }

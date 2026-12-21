@@ -7,7 +7,7 @@
 )]
 
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use acceptance::cabinet::{
     BLOCK_BYTES, Compression, DATA_HEADER_BYTES, FOLDER_INDEX_AT, File, Folder, cabinet,
@@ -53,7 +53,10 @@ const DECODED_BEFORE_THE_FAILURE: usize = 64;
 const INPUT_REQUEST_BYTES: usize = 4096;
 const LZX_BYTES_BEFORE_THE_RAW_BYTES: usize = 16;
 
-fn databases(test: &str, container_signatures: &str) -> (PathBuf, CompiledImage) {
+fn databases(
+    test: &str,
+    container_signatures: &str,
+) -> (acceptance::ScratchDirectory, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
@@ -1780,7 +1783,7 @@ fn a_cab_file_compressed_with_quantum_is_tested_and_reported_as_not_wholly_scann
     .unwrap();
     let input = directory.join("native-input");
     write_file(&input, &only_quantum).unwrap();
-    let (_, without_container_signatures) = databases("cab-quantum-native", "");
+    let (_scratch, without_container_signatures) = databases("cab-quantum-native", "");
     let seen = seen_by_signatures(&without_container_signatures.image, &input, "1MiB").unwrap();
     let [.., report, _ending] = seen.as_slice() else {
         panic!("{REQUIREMENT}: the scan printed no report");

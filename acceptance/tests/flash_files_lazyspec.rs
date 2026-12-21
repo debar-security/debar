@@ -6,7 +6,7 @@
 )]
 
 use std::io::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 #[path = "builders/lzma_symbols.rs"]
@@ -62,7 +62,7 @@ const FAR_MATCH_DICTIONARY: u32 = 2 << 20;
 const NEAR_MATCH_FROM: usize = 3000;
 const NEAR_MATCH_DISTANCE: usize = 2047;
 
-fn databases(test: &str) -> (PathBuf, CompiledImage) {
+fn databases(test: &str) -> (acceptance::ScratchDirectory, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();

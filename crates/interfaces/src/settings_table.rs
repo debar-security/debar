@@ -1448,7 +1448,7 @@ pub fn settings_table() -> [Setting; 83] {
             does: "The directory into which Debar copies the image before mapping it, when the image is not on a local filesystem it maps in place from (ext2, ext3 or ext4, XFS, Btrfs, F2FS, ZFS or tmpfs): on overlay, whose lower layers may sit on a shared filesystem, and on NFS, SMB, FUSE, 9p, virtiofs or any other filesystem, another party could change or shorten the image while it is in use. A container that wants the image mapped in place bind-mounts the image's directory from a local host filesystem. The copy has no name, so no other process can reach it, and it is gone when Debar ends. It must be on one of the filesystems listed or on overlay, or the image is refused, naming it. Two settings map an image in place instead, each on the operator's word: `image.map-overlay-in-place` for an image on overlay, and `image.shared-folder-written-only-by-updater` for one on NFS, CephFS or Lustre.",
             bound: Bound::Ceiling {
                 bounds: "the filesystem that holds the copy of an image Debar does not map in place",
-                sizing: "that filesystem needs room for one copy of the image for each Debar process using one; an image on a listed filesystem is never copied",
+                sizing: "that filesystem needs room for two copies of the image for each Debar process using one: the copy in use, and the copy of a newer image taken while scans still hold the older one; an image on a listed filesystem is never copied",
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::AtRestart,
@@ -1464,7 +1464,7 @@ pub fn settings_table() -> [Setting; 83] {
             does: "The largest image Debar copies into `image.copy-directory` before mapping it; a larger image is refused, naming both sizes, before anything is written there. Only the length the image's header declares is copied: an image longer or shorter than it declares is refused, and so is a copy the filesystem of `image.copy-directory` has no room for, naming the room needed and the room available. It takes no `unbounded`, and a value over 1 TiB is refused. An image on a filesystem Debar maps in place from is never copied, whatever its size.",
             bound: Bound::Ceiling {
                 bounds: "the bytes one copy of the image takes in `image.copy-directory`, and the time copying them takes at each start",
-                sizing: "each Debar process that copies the image takes up to this much space in `image.copy-directory`, and copying takes time in proportion to the image's size",
+                sizing: "each Debar process that copies the image takes up to this much space in `image.copy-directory`, twice that while it takes a newer image and scans still hold the older one, and copying takes time in proportion to the image's size",
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::AtRestart,

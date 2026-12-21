@@ -6,6 +6,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
@@ -145,13 +146,65 @@ fn pinned_databases_directory() -> Outcome<PathBuf> {
     Ok(PathBuf::from(common_directory.trim_end()).join("pinned-databases"))
 }
 
-pub fn scratch_directory(name: &str) -> Outcome<PathBuf> {
-    let directory = target_directory().join("acceptance").join(name);
-    if directory.exists() {
-        fs::remove_dir_all(&directory)?;
+pub struct ScratchDirectory {
+    path: PathBuf,
+}
+
+impl Drop for ScratchDirectory {
+    fn drop(&mut self) {
+        if let Err(error) = fs::remove_dir_all(&self.path) {
+            eprintln!(
+                "cannot remove the scratch directory {}: {error}",
+                self.path.display()
+            );
+        }
     }
-    fs::create_dir_all(&directory)?;
-    Ok(directory)
+}
+
+impl std::ops::Deref for ScratchDirectory {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl AsRef<Path> for ScratchDirectory {
+    fn as_ref(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl AsRef<std::ffi::OsStr> for ScratchDirectory {
+    fn as_ref(&self) -> &std::ffi::OsStr {
+        self.path.as_os_str()
+    }
+}
+
+pub fn scratch_directory(name: &str) -> Outcome<ScratchDirectory> {
+    unique_directory_in(&target_directory().join("acceptance"), name)
+}
+
+pub fn memory_backed_directory(name: &str) -> Outcome<ScratchDirectory> {
+    unique_directory_in(Path::new("/dev/shm"), name)
+}
+
+pub fn temporary_directory(name: &str) -> Outcome<ScratchDirectory> {
+    unique_directory_in(&std::env::temp_dir(), name)
+}
+
+fn unique_directory_in(parent: &Path, name: &str) -> Outcome<ScratchDirectory> {
+    static CREATED: AtomicU64 = AtomicU64::new(0);
+    let path = parent.join(format!(
+        "{name}-{}-{}",
+        std::process::id(),
+        CREATED.fetch_add(1, Ordering::Relaxed)
+    ));
+    if path.exists() {
+        fs::remove_dir_all(&path)?;
+    }
+    fs::create_dir_all(&path)?;
+    Ok(ScratchDirectory { path })
 }
 
 pub struct CompiledImage {

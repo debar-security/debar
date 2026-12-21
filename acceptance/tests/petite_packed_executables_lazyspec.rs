@@ -18,7 +18,7 @@ mod petite_packed;
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use serde_json::{Value, json};
@@ -201,7 +201,7 @@ fn cases() -> BTreeMap<&'static str, Vec<u8>> {
     every_case().into_iter().collect()
 }
 
-fn databases(test: &str, switches: Option<&[u8]>) -> (PathBuf, CompiledImage) {
+fn databases(test: &str, switches: Option<&[u8]>) -> (acceptance::ScratchDirectory, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();

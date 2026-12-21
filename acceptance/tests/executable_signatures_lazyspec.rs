@@ -89,7 +89,7 @@ fn blocking_line(rule: &Rule<'_>) -> String {
     )
 }
 
-fn databases(test: &str, rules: &[Rule<'_>]) -> (PathBuf, CompiledImage) {
+fn databases(test: &str, rules: &[Rule<'_>]) -> (acceptance::ScratchDirectory, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
@@ -368,7 +368,7 @@ fn a_windows_executable_whose_signature_embeds_a_blocked_certificate_is_detected
     );
 }
 
-fn leaf_databases(test: &str, leaf: &Certificate) -> (PathBuf, CompiledImage) {
+fn leaf_databases(test: &str, leaf: &Certificate) -> (acceptance::ScratchDirectory, CompiledImage) {
     databases(
         test,
         &[Rule {
@@ -1117,7 +1117,11 @@ fn trusting_line(name: &str, certificate: &Certificate, uses: &str) -> String {
     )
 }
 
-fn trust_databases(test: &str, rules: &str, built: Option<u64>) -> (PathBuf, CompiledImage) {
+fn trust_databases(
+    test: &str,
+    rules: &str,
+    built: Option<u64>,
+) -> (acceptance::ScratchDirectory, CompiledImage) {
     trust_databases_matching(test, rules, built, MARKER_SIGNATURE)
 }
 
@@ -1126,7 +1130,7 @@ fn trust_databases_matching(
     rules: &str,
     built: Option<u64>,
     signatures: &str,
-) -> (PathBuf, CompiledImage) {
+) -> (acceptance::ScratchDirectory, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
@@ -1144,7 +1148,11 @@ fn trust_databases_matching(
     (directory, compiled)
 }
 
-fn root_trusted(test: &str, chain: &Chain, built: Option<u64>) -> (PathBuf, CompiledImage) {
+fn root_trusted(
+    test: &str,
+    chain: &Chain,
+    built: Option<u64>,
+) -> (acceptance::ScratchDirectory, CompiledImage) {
     trust_databases(
         test,
         &trusting_line("Test.Trust.Root", &chain.root, "1;1;1"),
@@ -2046,11 +2054,7 @@ fn untrusted_files_alike_with_trust_on_and_off(requirement: &str, chain: &Chain)
 
     let cases = cases_trust_must_leave_no_trace_on(chain);
     for (image, image_directory, loaded) in [
-        (
-            compiled.image.as_path(),
-            directory.as_path(),
-            "no blocking rule",
-        ),
+        (compiled.image.as_path(), &*directory, "no blocking rule"),
         (
             with_a_blocking_rule.as_path(),
             blocking_directory.as_path(),
@@ -2798,7 +2802,7 @@ fn with_databases(
     chain: &Chain,
     pinned: &[[&str; 2]],
     unsigned_built: Option<u64>,
-) -> (PathBuf, CompiledImage) {
+) -> (acceptance::ScratchDirectory, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
@@ -3659,7 +3663,7 @@ const SECURITY_DIRECTORY_SIZE_AT: usize = 0x80 + 24 + 96 + 4 * 8 + 4;
 const PAYLOAD_NAME: &str = "Test.Payload.UNOFFICIAL";
 const UNKNOWN_ATTRIBUTE: &[u8] = &[0x2b, 0x06, 0x01, 0x04, 0x01, 0x82, 0x37, 0x7f, 0x7f];
 
-fn payload_databases(test: &str, chain: &Chain) -> (PathBuf, CompiledImage) {
+fn payload_databases(test: &str, chain: &Chain) -> (acceptance::ScratchDirectory, CompiledImage) {
     let (directory, _) = root_trusted(test, chain, Some(BUILT_WHILE_VALID));
     let databases = directory.join("databases");
     write_file(

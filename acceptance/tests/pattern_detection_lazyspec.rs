@@ -6,13 +6,13 @@
 )]
 
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use acceptance::{
     CompiledImage, comparison_report_with, compile, detections, scratch_directory, write_file,
 };
 
-fn loose_databases(test: &str, ndb: &str) -> (PathBuf, CompiledImage) {
+fn loose_databases(test: &str, ndb: &str) -> (acceptance::ScratchDirectory, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
@@ -138,7 +138,10 @@ fn a_body_is_detected_wherever_it_lies_in_a_large_file() {
     );
 }
 
-fn databases_with(test: &str, files: &[(&str, &str)]) -> (PathBuf, CompiledImage) {
+fn databases_with(
+    test: &str,
+    files: &[(&str, &str)],
+) -> (acceptance::ScratchDirectory, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();

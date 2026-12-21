@@ -8,7 +8,7 @@
 #[path = "builders/upx_packed.rs"]
 mod upx_packed;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use serde_json::{Value, json};
@@ -55,7 +55,7 @@ fn databases(
     test: &str,
     whole_image: Option<(usize, &str)>,
     switches: Option<&[u8]>,
-) -> (PathBuf, CompiledImage) {
+) -> (acceptance::ScratchDirectory, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
@@ -1303,7 +1303,7 @@ fn unpacking_holds_only_the_packed_data_and_its_working_image(requirement: &str)
         + 8192
         + u64::from(executable.packed_data_length());
     let (directory, compiled) = databases("upx-peak-heap", None, None);
-    let (_, switched_off) = databases("upx-peak-heap-off", None, Some(UPX_UNPACKING_OFF));
+    let (_scratch, switched_off) = databases("upx-peak-heap-off", None, Some(UPX_UNPACKING_OFF));
     let input = directory.join("long-run");
     write_file(&input, &executable.bytes()).unwrap();
     let unpacking = peak_heap_bytes_to_scan(&compiled.image, &input, &directory).unwrap();
@@ -1401,7 +1401,7 @@ fn an_image_only_debar_unpacks_is_extra_content_and_one_the_reference_unpacks_is
     );
 }
 
-fn databases_typing_zip(test: &str) -> (PathBuf, CompiledImage) {
+fn databases_typing_zip(test: &str) -> (acceptance::ScratchDirectory, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
