@@ -55,6 +55,10 @@ How soon Debar is ready to scan and how much memory it holds, with every pinned 
 - It holds for the worst case of each state a format or matching holds: a PDF of 65,536 objects each naming 64 filters, a PDF stream behind 64 Flate filters, a CAB of 65,535 folders and files, a 7z header listing 200,000 named files, a file of 200,000 self-extracting CAB marks, a file of 1 MiB repeating an anchor 2,000 signatures share, a ZIP of 65,535 members, an OLE2 document of 150 storages of 150 streams of a byte each, a mail message of 10,000 parts, an mbox of 200 messages of 50 parts each, a file reaching 20,000 second-pass programs that share one anchor, and a file arming 20,000 following parts on one 2-byte anchor and then reaching it, these last two with `memory.matching-state` raised to 64 MiB to hold their image.
 - The matching state the image's signatures need is held once per scan, not once per level: a ZIP stored 6 levels deep, each level holding parts of 20,000 counted signatures, peaks less than one level's matching state above the same ZIP stored once.
 
+## One Scan's Peak Memory At The Default Settings Is At Most 2,818,922,628 Bytes
+
+- It is the peak "One Scan's Peak Heap Never Passes The Peak Its Settings Give" computes from the default settings, the amount `memory.budget` admits one scan by.
+
 ## memory.read-ahead Adds At Most Its Pages And Their Bookkeeping To A Scan's Memory
 
 - Beside `memory.produced-bytes`, a scan's byte store works in at most 384.5 KiB of its own and the pages `memory.read-ahead` keeps open, with at most 256 bytes of bookkeeping for each 4 KiB page.

@@ -1265,6 +1265,19 @@ fn files_measured_against_their_peak() -> Vec<MeasuredFile> {
     ]
 }
 
+const PEAK_AT_THE_DEFAULTS: u64 = 2_818_922_628;
+
+#[test]
+fn one_scans_peak_memory_at_the_default_settings_is_at_most_its_stated_figure() {
+    const REQUIREMENT: &str =
+        "One Scan's Peak Memory At The Default Settings Is At Most 2,818,922,628 Bytes";
+    let peak = computed_peak(&[], REQUIREMENT);
+    assert!(
+        peak <= PEAK_AT_THE_DEFAULTS,
+        "{REQUIREMENT}: the defaults give a peak of {peak} bytes"
+    );
+}
+
 #[test]
 fn one_scans_peak_heap_never_passes_the_peak_its_settings_give() {
     const REQUIREMENT: &str = "One Scan's Peak Heap Never Passes The Peak Its Settings Give";

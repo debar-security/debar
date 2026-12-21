@@ -45,5 +45,4 @@ impl FormatModule for PdfDocuments {
     }
 }
 
-pub(crate) const WALK_STATE_HELD_BYTES: usize =
-    objects::OBJECT_TABLE_HELD_BYTES + filters::FILTER_CHAIN_HELD_BYTES;
+pub const STREAM_DECODING_HELD_BYTES: usize = object_streams::LARGEST_READING_HELD_BYTES;

@@ -7735,6 +7735,7 @@ fn kept_bound_image() -> Vec<u8> {
     builder.add_type_magic(MagicTable::Files, 0, MAIL_MAGIC, ObjectKind::Mail);
     builder.add_type_magic(MagicTable::Files, 0, OLE2_MAGIC, ObjectKind::Ole2);
     builder.add_type_magic(MagicTable::Files, 0, RAR5_MAGIC, ObjectKind::Rar);
+    builder.add_type_magic(MagicTable::Files, 0, PDF_MAGIC, ObjectKind::Pdf);
     for kind in ObjectKind::ALL {
         builder.describe_object_kind(
             kind,
@@ -8804,6 +8805,7 @@ fn memory_regenerated_reading_holds_what_a_container_keeps_to_find_its_parts() {
         "memory.regenerated-reading Holds What A Container Keeps To Find Its Parts";
     const MEMBERS: usize = 200;
     const MAIL_PARTS: usize = 2000;
+    const OBJECTS: usize = 2000;
     let image = kept_bound_image();
     let image = Image::open(&image).unwrap();
     let mut members = vec![b"nothing to see here".to_vec(); MEMBERS - 1];
@@ -8850,6 +8852,17 @@ fn memory_regenerated_reading_holds_what_a_container_keeps_to_find_its_parts() {
         b"the last part MEMBER-END-MARK".to_vec(),
     ));
     let mail = multipart_mail("plan-of-parts", &parts);
+    let pdf = pdf_of_streams(OBJECTS);
+    let pdf_cut = scanned_reading_within(&image, &pdf, &list_too_large);
+    let first_object_detected = pdf_cut.reported.iter().any(|reported| {
+        reported.name == IN_THE_START_OF_GENERATED_TEXT && reported.layer != LayerId(0)
+    });
+    assert!(
+        regenerated_reading_named(&pdf_cut) && first_object_detected && !detected_inside(&pdf_cut),
+        "{REQUIREMENT}: a PDF whose table does not fit scans the objects found before it stopped fitting and not its later ones: {:?} {:?}",
+        pdf_cut.limits,
+        pdf_cut.reported
+    );
     let mail_cut = scanned_reading_within(&image, &mail, &list_too_large);
     let first_part_detected = mail_cut.reported.iter().any(|reported| {
         reported.name == IN_THE_START_OF_GENERATED_TEXT && reported.layer != LayerId(0)
@@ -8871,7 +8884,12 @@ fn memory_regenerated_reading_holds_what_a_container_keeps_to_find_its_parts() {
         ("the default", &[][..]),
         ("memory.produced-bytes at 0B", &nothing_produced[..]),
     ] {
-        for (container, file) in [("ZIP", &archive), ("OLE2", &document), ("mail", &mail)] {
+        for (container, file) in [
+            ("ZIP", &archive),
+            ("OLE2", &document),
+            ("mail", &mail),
+            ("PDF", &pdf),
+        ] {
             let report = scanned_reading_within(&image, file, given);
             assert!(
                 !regenerated_reading_named(&report) && detected_inside(&report),
@@ -9307,4 +9325,24 @@ fn type_recognition_of_an_undescribed_kind_is_checked_against_the_described_kind
             "{requirement}: an image {name} fails as a malformed image before type recognition matches an undescribed kind: {report:?}"
         );
     }
+}
+
+fn pdf_of_streams(objects: usize) -> Vec<u8> {
+    let mut pdf = b"%PDF-1.4\n".to_vec();
+    for number in 1..=objects {
+        let body = match number {
+            1 => generated_line(0),
+            last if last == objects => "the last object MEMBER-END-MARK".to_owned(),
+            _ => "nothing to see here".to_owned(),
+        };
+        pdf.extend_from_slice(
+            format!(
+                "{number} 0 obj<</Length {}>>stream\n{body}\nendstream endobj\n",
+                body.len()
+            )
+            .as_bytes(),
+        );
+    }
+    pdf.extend_from_slice(b"trailer<</Root 1 0 R>>\n%%EOF\n");
+    pdf
 }

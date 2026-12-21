@@ -3,6 +3,8 @@ use debar_platform::input::ObjectBytes;
 
 use crate::context::{ModuleContext, PartOutcome};
 use crate::facts::{DocumentAction, EncryptedContent, Fact, ScriptLanguage};
+use crate::held_bytes::BoundedMemory;
+use crate::limits::Limit;
 use crate::module::{ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource};
 use crate::object::Object;
 use crate::pdf::document::DocumentBytes;
@@ -34,6 +36,7 @@ pub struct OpenDocument<'o> {
     encrypted: bool,
     next: usize,
     waiting: Waiting<'o>,
+    refused_table_named: bool,
 }
 
 enum Waiting<'o> {
@@ -51,7 +54,8 @@ impl<'o> PartSource<'o> for DocumentParts<'o> {
             match std::mem::replace(self, Self::Finished(Vec::new())) {
                 Self::Unopened(object) => {
                     let encryption_wanted = context.records_wanted() || context.facts_wanted();
-                    if let Some(open) = open(&object, encryption_wanted)? {
+                    let table_memory = context.regenerated_reading().clone();
+                    if let Some(open) = open(&object, encryption_wanted, &table_memory)? {
                         let encrypted = open.encrypted;
                         *self = Self::Open(Box::new(open));
                         if encrypted {
@@ -92,6 +96,7 @@ enum Next<'o> {
 fn open<'o>(
     object: &Object<'o>,
     encryption_wanted: bool,
+    table_memory: &BoundedMemory,
 ) -> Result<Option<OpenDocument<'o>>, ModuleError> {
     let searched = object.length().min(HEADER_SEARCHED_WITHIN);
     let mut first = vec![0u8; usize::try_from(searched).unwrap_or(0)];
@@ -110,7 +115,7 @@ fn open<'o>(
     } else {
         DocumentBytes::new(from_the_header)
     };
-    let mut table = ObjectTable::default();
+    let mut table = ObjectTable::within(table_memory);
     let mut signs = DocumentSigns::default();
     find_objects(&document, &mut table);
     let mut length_value_walk = LengthValueWalk::new(&document);
@@ -141,11 +146,13 @@ fn open<'o>(
         encrypted,
         next: 0,
         waiting: Waiting::Nothing,
+        refused_table_named: false,
     }))
 }
 
 impl<'o> OpenDocument<'o> {
     fn next_output(&mut self, context: &mut ModuleContext) -> Result<Next<'o>, ModuleError> {
+        self.name_a_refused_table(context);
         match std::mem::replace(&mut self.waiting, Waiting::Nothing) {
             Waiting::Nothing => {}
             Waiting::ForTheObject(page_text) => {
@@ -178,6 +185,7 @@ impl<'o> OpenDocument<'o> {
                 signs: &mut self.signs,
             }
             .extract(index, context);
+            self.name_a_refused_table(context);
             self.document.take_failure()?;
             match extracted? {
                 Extracted::Part { bytes, page_text } => {
@@ -189,6 +197,13 @@ impl<'o> OpenDocument<'o> {
             }
         }
         Ok(Next::Ended)
+    }
+
+    fn name_a_refused_table(&mut self, context: &mut ModuleContext) {
+        if self.table.refused_for_memory() && !self.refused_table_named {
+            self.refused_table_named = true;
+            context.reached_silently(Limit::RegeneratedReadingMemory);
+        }
     }
 
     fn ending(&self, context: &ModuleContext) -> Vec<Fact> {
