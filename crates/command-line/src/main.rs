@@ -106,7 +106,9 @@ fn print_settings(options: &[OsString]) -> ExitCode {
     match EffectiveSettings::from_given(&given) {
         Ok(effective) => {
             warn_of(&effective);
-            print!("{}", settings_listing(&effective, listing));
+            for line in settings_listing(&effective, listing).lines() {
+                println!("{}", terminal_safe(line));
+            }
             ExitCode::SUCCESS
         }
         Err(error) => {
@@ -118,7 +120,7 @@ fn print_settings(options: &[OsString]) -> ExitCode {
 
 fn warn_of(effective: &EffectiveSettings) {
     for warning in effective.warnings() {
-        eprintln!("debar: warning: {warning}");
+        eprintln!("debar: warning: {}", terminal_safe(&warning.to_string()));
     }
 }
 
@@ -198,12 +200,7 @@ fn scan_asked_with_only_the_standard_streams(options: &[OsString]) -> Result<Sca
         }
     };
     let (image, given, paths) = asked;
-    let kept: Vec<PathBuf> = paths
-        .iter()
-        .chain(given.settings_file.as_ref())
-        .cloned()
-        .collect();
-    match close_the_inherited_descriptors(&kept) {
+    match close_the_inherited_descriptors(&paths, given.settings_file.as_deref()) {
         Ok(inherited) => Ok((image, given, paths, inherited)),
         Err(error) => {
             say(&error.to_string());

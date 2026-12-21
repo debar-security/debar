@@ -4,6 +4,7 @@ use std::process::ExitCode;
 
 use debar_matching::UnwantedCategories;
 use debar_platform::command_line::environment_variables;
+use debar_platform::terminal::terminal_safe;
 use debar_platform::threads::ThreadCount;
 use debar_scan::{
     CertificateTrust, DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS, DeepestLevel, Facts, Limits,
@@ -225,7 +226,7 @@ pub fn run_measuring_tool(arguments: &[OsString]) -> ExitCode {
     match outcome {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("debar: {error}");
+            eprintln!("debar: {}", terminal_safe(&error));
             ExitCode::FAILURE
         }
     }

@@ -8,6 +8,8 @@ use std::sync::{Mutex, PoisonError};
 use debar_image::Image;
 use debar_platform::input::{InputError, ScannedFile};
 use debar_platform::spill::Shortage;
+use debar_platform::terminal::acted_on_by_a_terminal;
+pub use debar_platform::terminal::terminal_safe;
 use debar_platform::threads::{self, ThreadCount, each_as_it_finishes};
 use debar_platform::walk::{WalkFailure, Walked, walk};
 use debar_scan::{
@@ -829,7 +831,7 @@ pub fn json_line(result: &FileResult, provenance: &Provenance) -> String {
         .to_string()
         .chars()
         .fold(String::new(), |mut line, character| {
-            if needs_escaping(character) {
+            if acted_on_by_a_terminal(character) {
                 let mut units = [0_u16; 2];
                 for unit in character.encode_utf16(&mut units) {
                     let _ = write!(line, "\\u{unit:04x}");
@@ -1020,38 +1022,12 @@ fn detection_records(detections: &[String]) -> Value {
     )
 }
 
-#[must_use]
-pub fn terminal_safe(text: &str) -> String {
-    text.chars().fold(String::new(), |mut escaped, character| {
-        if needs_escaping(character) {
-            let _ = write!(escaped, "\\u{{{:x}}}", u32::from(character));
-        } else {
-            escaped.push(character);
-        }
-        escaped
-    })
-}
-
-fn needs_escaping(character: char) -> bool {
-    character.is_control()
-        || matches!(
-            character,
-            '\u{061c}'
-                | '\u{200e}'
-                | '\u{200f}'
-                | '\u{2028}'
-                | '\u{2029}'
-                | '\u{202a}'..='\u{202e}'
-                | '\u{2066}'..='\u{2069}'
-        )
-}
-
 fn escaped_for_text(text: &str) -> String {
     text.chars().fold(String::new(), |mut escaped, character| {
         if character == '\\' || character == '"' {
             escaped.push('\\');
             escaped.push(character);
-        } else if needs_escaping(character) {
+        } else if acted_on_by_a_terminal(character) {
             let _ = write!(escaped, "\\u{{{:x}}}", u32::from(character));
         } else {
             escaped.push(character);
@@ -1205,7 +1181,7 @@ mod tests {
             not_scanned: Vec::new(),
         };
         let line = json_line(&result, &provenance());
-        assert!(!line.chars().any(needs_escaping), "{line}");
+        assert!(!line.chars().any(acted_on_by_a_terminal), "{line}");
         let parsed: Value = serde_json::from_str(&line).unwrap();
         assert_eq!(parsed["path"], HOSTILE);
         assert_eq!(parsed["error"]["message"], HOSTILE);
@@ -1227,7 +1203,7 @@ mod tests {
         assert!(
             !text_line(&result, &provenance())
                 .chars()
-                .any(needs_escaping)
+                .any(acted_on_by_a_terminal)
         );
     }
 
@@ -1259,7 +1235,7 @@ mod tests {
             ..provenance()
         };
         let line = text_line(&result, &hostile);
-        assert!(!line.chars().any(needs_escaping), "{line}");
+        assert!(!line.chars().any(acted_on_by_a_terminal), "{line}");
     }
 
     #[test]

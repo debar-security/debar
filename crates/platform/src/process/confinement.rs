@@ -1,9 +1,10 @@
-#[cfg(not(target_os = "linux"))]
-use std::path::Path;
-use std::path::PathBuf;
+use std::os::fd::OwnedFd;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use super::ProcessError;
+use super::inherited_descriptors::owned_from_the_start;
 use crate::mapped_file::MappingPlace;
 use crate::spill::PrivateSpillDirectory;
 
@@ -42,7 +43,9 @@ enum WhenTheFilterIsRefused {
 }
 
 #[derive(Debug)]
-pub struct OnlyTheStandardStreams(());
+pub struct OnlyTheStandardStreams {
+    read_only_until_confined: Mutex<Vec<OwnedFd>>,
+}
 
 #[derive(Debug)]
 pub enum InheritedDescriptors {
@@ -66,12 +69,53 @@ const DESCRIPTOR_FOLDERS: [&str; 2] = ["/dev/fd/", "/proc/self/fd/"];
 
 pub fn close_the_inherited_descriptors(
     named: &[PathBuf],
+    settings_file: Option<&Path>,
 ) -> Result<InheritedDescriptors, ProcessError> {
-    let kept = descriptors_named(named)?;
-    Ok(inherited_closing::closed_or_started_again(&kept))
+    let scanned = descriptors_named(named.iter().map(PathBuf::as_path))?;
+    let read_only_until_confined: Vec<libc::c_uint> = descriptors_named(settings_file)?
+        .into_iter()
+        .filter(|descriptor| !scanned.contains(descriptor))
+        .collect();
+    let kept: Vec<libc::c_uint> = scanned
+        .iter()
+        .chain(&read_only_until_confined)
+        .copied()
+        .collect();
+    Ok(match inherited_closing::closed_or_started_again(&kept) {
+        InheritedDescriptors::Closed(_) => match owned_from_the_start(&read_only_until_confined) {
+            Ok(owned) => InheritedDescriptors::Closed(OnlyTheStandardStreams {
+                read_only_until_confined: Mutex::new(owned),
+            }),
+            Err(reason) => left_open("hold the descriptors read until confined", &reason),
+        },
+        left_open @ InheritedDescriptors::LeftOpen { .. } => left_open,
+    })
 }
 
-fn descriptors_named(named: &[PathBuf]) -> Result<Vec<libc::c_uint>, ProcessError> {
+impl OnlyTheStandardStreams {
+    const fn only_them() -> Self {
+        Self {
+            read_only_until_confined: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn close_those_read_only_until_confined(&self) {
+        self.read_only_until_confined
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+    }
+}
+
+fn closed_before_confining(inherited: &InheritedDescriptors) {
+    if let InheritedDescriptors::Closed(streams) = inherited {
+        streams.close_those_read_only_until_confined();
+    }
+}
+
+fn descriptors_named<'path>(
+    named: impl IntoIterator<Item = &'path Path>,
+) -> Result<Vec<libc::c_uint>, ProcessError> {
     let mut kept = Vec::new();
     for path in named {
         let Some(descriptor) = path.to_str().and_then(|text| {
@@ -84,7 +128,9 @@ fn descriptors_named(named: &[PathBuf]) -> Result<Vec<libc::c_uint>, ProcessErro
         match inherited_closing::readable_regular_file(descriptor) {
             Some(true) => kept.push(descriptor),
             Some(false) => {
-                return Err(ProcessError::NamedDescriptorRefused { path: path.clone() });
+                return Err(ProcessError::NamedDescriptorRefused {
+                    path: path.to_path_buf(),
+                });
             }
             None => {}
         }
@@ -135,7 +181,7 @@ mod inherited_closing {
             })
             .collect();
         if others.is_empty() {
-            return InheritedDescriptors::Closed(OnlyTheStandardStreams(()));
+            return InheritedDescriptors::Closed(OnlyTheStandardStreams::only_them());
         }
         match this_program_is_the_one_running() {
             Ok(true) => {}
@@ -452,8 +498,8 @@ mod on_linux {
     use super::super::no_new_privileges::forbid_new_privileges;
     use super::super::system_call_filter::SystemCallFilter;
     use super::{
-        Confinement, MissingFilter, ScannerReach, WhenTheFilterIsRefused, recorded,
-        restriction_installed, with_the_descriptors,
+        Confinement, MissingFilter, ScannerReach, WhenTheFilterIsRefused, closed_before_confining,
+        recorded, restriction_installed, with_the_descriptors,
     };
 
     const THIS_PROCESS_THREADS: &str = "/proc/self/task";
@@ -482,6 +528,7 @@ mod on_linux {
     }
 
     pub fn confine_this_scanner(reach: &ScannerReach<'_>) -> Result<Confinement, ProcessError> {
+        closed_before_confining(reach.inherited);
         let _ = crate::threads::cores_available();
         recorded(
             confine(
@@ -622,6 +669,7 @@ pub fn confine_this_process(
 
 #[cfg(not(target_os = "linux"))]
 pub fn confine_this_scanner(reach: &ScannerReach<'_>) -> Result<Confinement, ProcessError> {
+    closed_before_confining(reach.inherited);
     recorded(Ok(with_the_descriptors(
         nothing_to_confine_with(),
         reach.inherited,
