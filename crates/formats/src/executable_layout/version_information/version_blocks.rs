@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use debar_platform::input::InputError;
 
@@ -28,7 +28,7 @@ pub struct VersionResource {
 
 pub struct VersionBlocks<'p, 'o> {
     pages: &'p mut ResourcePages<'o>,
-    keys_of_strings: HashMap<u64, Option<u64>>,
+    keys_of_strings: BTreeMap<u64, Option<u64>>,
 }
 
 enum Walked {
@@ -40,7 +40,7 @@ impl<'p, 'o> VersionBlocks<'p, 'o> {
     pub fn new(pages: &'p mut ResourcePages<'o>) -> Self {
         Self {
             pages,
-            keys_of_strings: HashMap::new(),
+            keys_of_strings: BTreeMap::new(),
         }
     }
 
