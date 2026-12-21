@@ -15,7 +15,7 @@ use debar_image::{
 };
 use debar_matching::{
     ExecutableLayout, ExecutableSection, GroupSelection, MatchedGroups, ObjectContext,
-    PatternRequest, PatternScan, PatternScanError, PatternSettings, UnwantedCategories,
+    PatternRequest, PatternScan, PatternScanError, PatternSettings, ScanEnd, UnwantedCategories,
     VersionInformationNeed, WorkMeter, scan_object_within,
 };
 use debar_platform::input::InputError;
@@ -681,4 +681,55 @@ fn a_scan_in_memory_whose_placement_is_refused_finds_nothing_after_it() {
 
     assert_eq!((plain_found, plain_within.ran_out()), (1, false));
     assert_eq!((placed_found, placed_within.ran_out()), (0, true));
+}
+
+#[test]
+fn a_scan_whose_executable_layout_ran_out_of_work_ends_out_of_work_and_finds_nothing_after_it() {
+    let image = image_with(&[
+        (
+            EXECUTABLES,
+            in_executable(ExecutableAnchor::VersionInformation, 0),
+            exact(MARKER),
+        ),
+        (GENERIC, Placement::Anywhere, exact(b"PLAINBODY")),
+    ]);
+    let image = Image::open(&image).unwrap();
+    let mut object = object_with_marker_at(0x800, 0x700);
+    object[0x100..0x109].copy_from_slice(b"PLAINBODY");
+    let request = PatternRequest {
+        selection: GroupSelection::ForKind(ObjectKind::WindowsExecutable),
+        settings: PatternSettings {
+            bounds: &debar_matching::MatchingBounds::DEFAULT,
+            potentially_unwanted: false,
+            unwanted_categories: UnwantedCategories::Every,
+            every_match: true,
+            largest_object_for_regular_expressions: None,
+            most_files: None,
+            most_extra_files: None,
+        },
+        object_length: object.len() as u64,
+        context: ObjectContext::TOP_LEVEL,
+        image_fuzzy_hash: None,
+    };
+    let mut scan = PatternScan::reusing_with_layout_for(
+        &image,
+        request,
+        &object[..],
+        |_| Err(InputError::WorkSpent),
+        &MatchedGroups::default(),
+        &WorkMeter::unlimited(),
+    )
+    .unwrap();
+
+    let fed = scan.feed(&object);
+
+    assert!(
+        matches!(fed, Err(PatternScanError::Input(InputError::WorkSpent))),
+        "{fed:?}"
+    );
+    let ended = scan.finish().unwrap();
+    assert!(matches!(
+        &ended,
+        ScanEnd::OutOfWork(outcomes) if outcomes.detections.is_empty()
+    ));
 }

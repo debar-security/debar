@@ -3515,7 +3515,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             if self.ledger.scan_time_spent() {
                 return self.icons_out_of_time();
             }
-            let measured = self.measured_icons(bytes)?;
+            let measured = match self.measured_icons(bytes) {
+                Ok(measured) => measured,
+                Err(InputError::WorkSpent) => return self.icons_out_of_time(),
+                Err(failure) => return Err(failure.into()),
+            };
             if self.ledger.scan_time_spent() {
                 return self.icons_out_of_time();
             }
@@ -3548,10 +3552,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         })
     }
 
-    fn measured_icons(
-        &mut self,
-        bytes: &dyn ObjectBytes,
-    ) -> Result<Vec<MeasuredIcon>, ScanFailure> {
+    fn measured_icons(&mut self, bytes: &dyn ObjectBytes) -> Result<Vec<MeasuredIcon>, InputError> {
         let work = self.ledger.shared_work();
         let measured =
             executable_icons(bytes, &work, self.settings.limits.most_icon_group_entries)?;
