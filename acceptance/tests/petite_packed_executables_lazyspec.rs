@@ -41,6 +41,8 @@ const IMAGE_BASE_WHOSE_HIGH_BYTE_IS_A_CALL: u32 = 0xe800_0000;
 const PESPIN_LOADER_ADDRESS: u32 = 0x3000;
 const SCAN_TIME_MILLISECONDS: &str = "100";
 const QUADRATIC_SECTION_BYTES: usize = 2 << 20;
+const WIDENED_SECTION_BYTES: u32 = 24 << 20;
+const WIDENED_SECTION_SCAN_TIME_MILLISECONDS: &str = "5";
 const SPARSE_IMAGE_BYTES: usize = 0x2_0400;
 const PETITE_RAW_SIZE_AT: usize = 0x178 + 40 + 16;
 
@@ -535,4 +537,23 @@ fn a_petite_packed_executable_past_a_limit_is_not_unpacked_and_names_the_limit()
             "{REQUIREMENT}: {case}: without unpacking the same file is scanned within the scan time"
         );
     }
+}
+
+#[test]
+fn moving_and_handing_out_a_widened_section_stops_at_the_scan_time_limit() {
+    let (directory, compiled) = databases("petite-widened-section-scan-time", None);
+    let contents = petite_packed::one_section_widened_over(WIDENED_SECTION_BYTES);
+    let found = objects(&directory, &compiled.image, &contents, &[]);
+    the_unpacked_image("within the scan time", "widened section", &found);
+    let found = objects(
+        &directory,
+        &compiled.image,
+        &contents,
+        &["--max-scan-time", WIDENED_SECTION_SCAN_TIME_MILLISECONDS],
+    );
+    assert!(
+        unpacked_objects(&found).is_empty(),
+        "no unpacked image past the scan time: {found:?}"
+    );
+    assert_eq!(found[0]["limits"], json!(["scan-time"]), "{found:?}");
 }

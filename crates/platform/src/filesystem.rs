@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 mod folders;
 mod free_space;
+mod memory_this_process_may_use;
 mod private_file;
 
 pub use folders::{
@@ -17,6 +18,9 @@ pub use folders::{
     size_of, sync_folder, write_new_read_only_file,
 };
 pub use free_space::free_bytes_for_this_user;
+pub use memory_this_process_may_use::{
+    MemoryLimitSetBy, MemoryLimitUnread, MemoryThisProcessMayUse, memory_this_process_may_use,
+};
 pub use private_file::{PrivateFileRefused, read_private_file};
 
 #[derive(Debug)]

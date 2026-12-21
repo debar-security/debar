@@ -645,6 +645,7 @@ fn spill_mode_is_temp_file_and_memory_only_is_refused() {
 }
 
 const ONE_SPILL_STEP: u64 = 16_842_752;
+const WORST_CASE_WARNING: &str = "spill.space keeps ";
 const LIMITS_NEEDING_SEVEN_STEPS: [&str; 5] = [
     "--limits.scan-size=64MiB",
     "--limits.file-size=16MiB",
@@ -691,7 +692,7 @@ fn debar_scan_and_debar_settings_warn_when_spill_space_is_below_one_scans_worst_
     ] {
         let quiet = warned_by_settings(spill_space, more);
         assert!(
-            quiet.is_empty(),
+            !quiet.contains(WORST_CASE_WARNING),
             "{REQUIREMENT}: {spill_space} {more:?}: {quiet}"
         );
     }
@@ -701,7 +702,7 @@ fn debar_scan_and_debar_settings_warn_when_spill_space_is_below_one_scans_worst_
     ] {
         let warned = warned_by_settings(&worst_case_steps, &[unbounded]);
         assert!(
-            warned.contains("warning") && warned.contains("unbounded"),
+            warned.contains(WORST_CASE_WARNING) && warned.contains("unbounded"),
             "{REQUIREMENT}: {unbounded}: {warned}"
         );
     }

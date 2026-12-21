@@ -5,7 +5,7 @@ mod icon_metrics;
 mod icon_resources;
 mod icon_scaling;
 
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 
 use debar_matching::{MeasuredIcon, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
@@ -43,12 +43,10 @@ pub fn executable_icons(
         first_group_name: None,
         icon_entries: 0,
         at_the_entry_limit: false,
-        icons_seen: HashSet::new(),
+        icons_seen: BTreeSet::new(),
     };
-    match walk.every_icon(object) {
-        Ok(()) | Err(InputError::WorkSpent) => Ok(walk.found),
-        Err(error) => Err(error),
-    }
+    walk.every_icon(object)?;
+    Ok(walk.found)
 }
 
 struct IconWalk<'w> {
@@ -58,7 +56,7 @@ struct IconWalk<'w> {
     first_group_name: Option<u32>,
     icon_entries: u64,
     at_the_entry_limit: bool,
-    icons_seen: HashSet<u32>,
+    icons_seen: BTreeSet<u32>,
 }
 
 impl IconWalk<'_> {

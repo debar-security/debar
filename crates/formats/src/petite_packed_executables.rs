@@ -15,7 +15,7 @@ use crate::packed_executables::rebuilt_executable::{
     RebuiltSection, SectionPlacement, rebuilt_headers,
 };
 use crate::packed_executables::unpacked_child::{Piece, unpacked_child};
-use crate::packed_executables::working_image::WorkingImage;
+use crate::packed_executables::working_image::{Loading, WorkingImage};
 use crate::petite_packed_executables::entry::{Version, compressed_at_level_zero, recognised};
 use crate::petite_packed_executables::original_entry::{EntryFacts, original_entry_point};
 use crate::petite_packed_executables::records::{PlacedRecord, compacted, in_address_order};
@@ -84,7 +84,7 @@ pub fn petite_attempt<'o>(
     let Some(unpacked) = unpacked else {
         return Ok(PetiteAttempt::NotUnpacked);
     };
-    match rebuilt(&image, layout, &unpacked, context)? {
+    match rebuilt(object, &image, layout, &unpacked, context)? {
         Some(child) => Ok(PetiteAttempt::Unpacked(child)),
         None => Ok(PetiteAttempt::NotUnpacked),
     }
@@ -118,13 +118,14 @@ fn loaded(
             return Ok(false);
         };
         let file_end = u64::from(section.start).saturating_add(u64::from(section.declared_length));
-        let place = position
-            .checked_add(length)
-            .and_then(|end| image.bytes_mut().get_mut(position..end));
-        let Some(place) = place.filter(|_| file_end <= object.length()) else {
+        if file_end > object.length() {
             return Ok(false);
-        };
-        object.read_at(u64::from(section.start), place)?;
+        }
+        match image.loaded_from_the_object(u64::from(section.start), position, length)? {
+            Loading::Loaded => {}
+            Loading::OutsideTheImage => return Ok(false),
+            Loading::WorkRanOut => break,
+        }
     }
     Ok(true)
 }
@@ -167,6 +168,7 @@ fn settled(image: WorkingImage<'_, '_>) -> Result<Vec<u8>, ModuleError> {
 }
 
 fn rebuilt<'o>(
+    object: &Object<'_>,
     image: &[u8],
     layout: &PackingLayout,
     unpacked: &Unpacked,
@@ -206,7 +208,7 @@ fn rebuilt<'o>(
         pieces.push(Piece::Bytes(data));
         pieces.push(Piece::Zeros(padding));
     }
-    Ok(Some(unpacked_child(&pieces, context)?))
+    Ok(Some(unpacked_child(object, &pieces, context)?))
 }
 
 #[derive(Debug, Clone, Copy)]
