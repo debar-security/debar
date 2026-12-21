@@ -2820,6 +2820,7 @@ fn with_databases(
     if let Some(built) = unsigned_built {
         let container = unsigned_container(
             "unofficial",
+            42,
             &[("unofficial.ndb", UNRELATED_SIGNATURE.as_bytes())],
             built,
         );

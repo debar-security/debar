@@ -1356,7 +1356,7 @@ pub fn settings_table() -> [Setting; 83] {
                 unit: "generations",
                 default: DEFAULT_KEEP_PREVIOUS,
             },
-            does: "How many earlier generations `debar update` keeps beside the current one, the newest first, so the operator's own infrastructure can put one back at `image.path` to recover from a bad update; after each publish it removes every other generation in `update.directory`, an unpublished one left by a crash among them, unless `update.keep-replaced-images-for` still keeps it.",
+            does: "How many earlier generations `debar update` keeps beside the current one, the newest first, so the operator's own infrastructure can put one back at `image.path` to recover from a bad update, restarting its scanners, which never move back to older databases on their own; after each publish it removes every other generation in `update.directory`, an unpublished one left by a crash among them, unless `update.keep-replaced-images-for` still keeps it.",
             bound: Bound::Ceiling {
                 bounds: "the generations kept in `update.directory`",
                 sizing: "each generation holds its image, about 493MiB for the official databases, and the databases that changed",
@@ -1486,7 +1486,7 @@ pub fn settings_table() -> [Setting; 83] {
             kind: Kind::Duration {
                 default: Amount::Bounded(DEFAULT_IMAGE_CHECK_INTERVAL_MILLISECONDS),
             },
-            does: "How often a running scanner looks, between scans, for a newer image at `image.path`: at most once in this time it reads the identity of the file there, and when that is not the file its image was opened from, it opens the newer image while scans go on and gives it to the scans that start after. A program built on Debar can also ask it to look at once. With `unbounded` it looks only when asked.",
+            does: "How often a running scanner looks, between scans, for a newer image at `image.path`: at most once in this time it reads the identity of the file there, and when that is not the file its image was opened from, it opens the newer image while scans go on and gives it to the scans that start after. It refuses, and reports, a newer image recording any database at a lower version than the image in use records it, so a running scanner never moves back to older signatures; restart it to use an older image on purpose. A program built on Debar can also ask it to look at once. With `unbounded` it looks only when asked.",
             bound: Bound::Ceiling {
                 bounds: "how long a running scanner goes on with an older image after a newer one is published",
                 sizing: "each look reads the identity of one file; taking a newer image holds two images until the scans on the older one end, and an image copied before it is mapped takes a second copy's room in `image.copy-directory` meanwhile",

@@ -6,6 +6,7 @@ use debar_platform::mapped_file::{MappedFile, MappingRules, Placement};
 use self_cell::self_cell;
 
 use crate::comparison_report::{ReadyImageError, ready_image};
+use crate::database_versions::{DatabaseVersions, OlderDatabase};
 use crate::file_results::image_digest;
 
 enum ImageBytes {
@@ -33,6 +34,7 @@ self_cell!(
 pub(crate) struct HeldImage {
     parsed: ParsedImage,
     digest: String,
+    databases: DatabaseVersions,
     source: FileIdentity,
     placement: Placement,
 }
@@ -45,9 +47,13 @@ impl HeldImage {
         let placement = mapped.placement();
         let parsed = ParsedImage::try_new(ImageBytes::Mapped(mapped), opened)?;
         let digest = parsed.with_dependent(|_, image| image_digest(image));
+        let databases = parsed
+            .with_dependent(|_, image| DatabaseVersions::recorded_in(image))
+            .map_err(ReadyImageError::Image)?;
         Ok(Self {
             parsed,
             digest,
+            databases,
             source,
             placement,
         })
@@ -82,9 +88,13 @@ impl HeldImage {
     ) -> Result<Self, ReadyImageError> {
         let parsed = ParsedImage::try_new(ImageBytes::Built(bytes), opened)?;
         let digest = parsed.with_dependent(|_, image| image_digest(image));
+        let databases = parsed
+            .with_dependent(|_, image| DatabaseVersions::recorded_in(image))
+            .map_err(ReadyImageError::Image)?;
         Ok(Self {
             parsed,
             digest,
+            databases,
             source,
             placement,
         })
@@ -99,6 +109,10 @@ impl HeldImage {
 
     pub(crate) fn digest(&self) -> &str {
         &self.digest
+    }
+
+    pub(crate) fn first_database_older_than(&self, held: &Self) -> Option<OlderDatabase> {
+        self.databases.first_older_than(&held.databases)
     }
 
     pub(crate) fn with_image<R>(&self, using: impl FnOnce(&OpenedImage<'_>) -> R) -> R {

@@ -7,6 +7,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use acceptance::database_container::unsigned_container;
 use acceptance::{Outcome, compile, scratch_directory, temporary_directory, write_file};
 use debar::{
     Amount, EffectiveSettings, FileResult, GivenSettings, Image, ImageCheck, Kind, NewerImageDelay,
@@ -632,5 +633,108 @@ fn a_named_pipe_at_the_image_path_is_refused_without_waiting_and_a_later_image_i
     );
     let (found, _) = scanned(&scanner)?;
     assert_eq!(found, [BETA], "{REQUIREMENT}");
+    Ok(())
+}
+
+fn compiled_at_versions(
+    directory: &Path,
+    name: &str,
+    signature: &str,
+    versions: &[(&str, u32)],
+) -> Checked<PathBuf> {
+    const BUILT: u64 = 1_767_225_600;
+    let databases = directory.join(format!("{name}-databases"));
+    std::fs::create_dir(&databases)?;
+    for (stem, version) in versions {
+        let member = format!("{stem}.ndb");
+        let container = unsigned_container(
+            stem,
+            *version,
+            &[(member.as_str(), signature.as_bytes())],
+            BUILT,
+        );
+        write_file(&databases.join(format!("{stem}.cud")), &container)?;
+    }
+    Ok(compile(&databases, directory, name)?.image)
+}
+
+#[test]
+fn a_running_scanner_never_takes_an_image_whose_databases_are_older_than_those_of_the_image_it_holds()
+-> Checked<()> {
+    const REQUIREMENT: &str = "A Running Scanner Never Takes An Image Whose Databases Are Older Than Those Of The Image It Holds";
+    let directory = scratch_directory("image-swap-older-databases")?;
+    let compiled = |name: &str, signature: &str, versions: &[(&str, u32)]| {
+        compiled_at_versions(&directory, name, signature, versions)
+    };
+    let held = compiled(
+        "held",
+        "Test.Alpha:0:*:414c5048\n",
+        &[("daily", 5), ("main", 3)],
+    )?;
+    let older = compiled(
+        "older",
+        "Test.Beta:0:*:42455441\n",
+        &[("daily", 4), ("main", 3)],
+    )?;
+    let mixed = compiled(
+        "mixed",
+        "Test.Beta:0:*:42455441\n",
+        &[("daily", 6), ("main", 2)],
+    )?;
+    let same = compiled(
+        "same",
+        "Test.Beta:0:*:42455441\n",
+        &[("daily", 5), ("main", 3)],
+    )?;
+    let newer = compiled(
+        "newer",
+        "Test.Gamma:0:*:47414d4d\n",
+        &[("daily", 6), ("extra", 1)],
+    )?;
+    let at = directory.join("served.image");
+    publish(&held, &at)?;
+    let image = Image::open(&at, &settings(&[NEVER_DUE])?)?;
+    let held_digest = image.digest();
+
+    for (refused, database) in [
+        (&older, "daily at version 4, older than version 5"),
+        (&mixed, "main at version 2, older than version 3"),
+    ] {
+        publish(refused, &at)?;
+        match image.check_now() {
+            ImageCheck::Refused(refusal) => {
+                let refusal = refusal.to_string();
+                assert!(
+                    refusal.contains(&at.display().to_string()) && refusal.contains(database),
+                    "{REQUIREMENT}: {refusal}"
+                );
+            }
+            other => return Err(format!("{REQUIREMENT}: {other:?}").into()),
+        }
+        assert!(
+            image
+                .refusal()
+                .is_some_and(|refusal| refusal.contains(database)),
+            "{REQUIREMENT}: the refusal is reported"
+        );
+        assert_eq!(image.digest(), held_digest, "{REQUIREMENT}");
+    }
+
+    publish(&same, &at)?;
+    assert!(
+        matches!(image.check_now(), ImageCheck::Switched),
+        "{REQUIREMENT}: the same versions are taken"
+    );
+    assert_eq!(image.refusal(), None, "{REQUIREMENT}");
+    publish(&newer, &at)?;
+    assert!(
+        matches!(image.check_now(), ImageCheck::Switched),
+        "{REQUIREMENT}: higher versions are taken, and main, recorded only by the image in use, is not compared"
+    );
+    publish(&held, &at)?;
+    assert!(
+        matches!(image.check_now(), ImageCheck::Refused(_)),
+        "{REQUIREMENT}: the image taken first is now older than the one in use"
+    );
     Ok(())
 }

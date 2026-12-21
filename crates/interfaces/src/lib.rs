@@ -3,6 +3,7 @@
 mod admission;
 mod comparison_report;
 pub mod confinement;
+mod database_versions;
 pub mod directory;
 mod effective_settings;
 mod file_results;

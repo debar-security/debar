@@ -14,6 +14,7 @@ use debar_platform::threads::start_thread;
 use debar_matching::{MatchingStateUnreadable, largest_matching_state_bytes};
 
 use crate::comparison_report::ReadyImageError;
+use crate::database_versions::OlderDatabase;
 use crate::effective_settings::{EffectiveSettings, IMAGE_DECLARED_LENGTH, SettingsError};
 use crate::held_image::HeldImage;
 
@@ -118,6 +119,7 @@ enum ImageFailure {
         scanners: Option<u64>,
         images: Option<u64>,
     },
+    DatabaseOlderThanTheImageInUse(OlderDatabase),
 }
 
 impl ImageError {
@@ -176,6 +178,12 @@ impl fmt::Display for ImageError {
                 written_bytes(*images),
                 written_bytes(*scanners)
             ),
+            ImageFailure::DatabaseOlderThanTheImageInUse(OlderDatabase { name, found, held }) => {
+                write!(
+                    formatter,
+                    "refused the image {path}: it records the database {name} at version {found}, older than version {held} in the image in use; a running scanner never moves to older databases, so restart it to use this image"
+                )
+            }
         }
     }
 }
@@ -190,7 +198,8 @@ impl std::error::Error for ImageError {
             ImageFailure::CheckedTooSeldom(error) => Some(error.as_ref()),
             ImageFailure::MatchingStateUnreadable(error) => Some(error),
             ImageFailure::MatchingStatePastItsSetting { .. }
-            | ImageFailure::MatchingStateSettingBelowTheImages { .. } => None,
+            | ImageFailure::MatchingStateSettingBelowTheImages { .. }
+            | ImageFailure::DatabaseOlderThanTheImageInUse(_) => None,
         }
     }
 }
@@ -406,7 +415,9 @@ impl Shared {
             overlay: self.overlay,
             shared_folder: self.image_folder,
         };
-        match held_image_in(&self.place, &rules, self.largest_matching_state) {
+        let opened = held_image_in(&self.place, &rules, self.largest_matching_state)
+            .and_then(|newer| no_database_older_than(&current, newer, self.place.path()));
+        match opened {
             Ok(newer) => taken_while_still_published(opened_from, newer, self.published()),
             Err(refused) => after_a_refusal(&current, refused, |current| {
                 current.private_copy(self.place.path(), &rules)
@@ -512,6 +523,20 @@ fn after_a_refusal(
                 refused: Box::new(refused),
                 not_copied,
             },
+        }),
+    }
+}
+
+fn no_database_older_than(
+    current: &HeldImage,
+    newer: HeldImage,
+    path: &Path,
+) -> Result<HeldImage, ImageError> {
+    match newer.first_database_older_than(current) {
+        None => Ok(newer),
+        Some(older) => Err(ImageError {
+            path: path.to_path_buf(),
+            failure: ImageFailure::DatabaseOlderThanTheImageInUse(older),
         }),
     }
 }
