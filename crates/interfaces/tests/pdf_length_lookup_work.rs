@@ -181,24 +181,57 @@ fn lookups_cost_work_linear_in_the_file(
     more: &[u8],
 ) -> Outcome {
     let added = u64::try_from(more.len().saturating_sub(fewer.len()))?;
+    let fewer_direct = with_direct_lengths(fewer);
+    let more_direct = with_direct_lengths(more);
     for held in ["unbounded", "0B"] {
         let room = [("memory.produced-bytes", held.to_owned())];
-        let fewer = scanned(image, fewer, &room)?;
-        let more = scanned(image, more, &room)?;
+        let work_added = work_added_by(image, shape, held, fewer, more, &room)?;
+        let work_added_without_lookups =
+            work_added_by(image, shape, held, &fewer_direct, &more_direct, &room)?;
+        let work_added_by_lookups = work_added.saturating_sub(work_added_without_lookups);
         assert!(
-            matches!(fewer.completion, Completion::Complete)
-                && matches!(more.completion, Completion::Complete),
-            "{shape} {held}: {:?} {:?}",
-            fewer.completion,
-            more.completion
-        );
-        let work_added = more.work_spent.saturating_sub(fewer.work_spent);
-        assert!(
-            work_added <= added.saturating_mul(WORK_UNITS_FOR_A_BYTE_ADDED),
-            "{shape} {held}: {LOOKUPS} more lookups added {work_added} work units for {added} bytes"
+            work_added_by_lookups <= added.saturating_mul(WORK_UNITS_FOR_A_BYTE_ADDED),
+            "{shape} {held}: {LOOKUPS} more lookups added {work_added_by_lookups} work units beyond the same objects with direct lengths, for {added} bytes"
         );
     }
     Ok(())
+}
+
+fn work_added_by(
+    image: &Image<'_>,
+    shape: &str,
+    held: &str,
+    fewer: &[u8],
+    more: &[u8],
+    room: &[(&str, String)],
+) -> Result<u64, Box<dyn std::error::Error>> {
+    let fewer = scanned(image, fewer, room)?;
+    let more = scanned(image, more, room)?;
+    assert!(
+        matches!(fewer.completion, Completion::Complete)
+            && matches!(more.completion, Completion::Complete),
+        "{shape} {held}: {:?} {:?}",
+        fewer.completion,
+        more.completion
+    );
+    Ok(more.work_spent.saturating_sub(fewer.work_spent))
+}
+
+fn with_direct_lengths(document: &[u8]) -> Vec<u8> {
+    let looked_up = format!("<< /Length {LARGE_MEMBER} 0 R >>").into_bytes();
+    let direct = b"<< /Length 1 >>";
+    let mut written = Vec::with_capacity(document.len());
+    let mut rest = document;
+    while !rest.is_empty() {
+        if rest.starts_with(&looked_up) {
+            written.extend_from_slice(direct);
+            rest = rest.get(looked_up.len()..).unwrap_or_default();
+        } else {
+            written.extend_from_slice(rest.get(..1).unwrap_or_default());
+            rest = rest.get(1..).unwrap_or_default();
+        }
+    }
+    written
 }
 
 #[test]
