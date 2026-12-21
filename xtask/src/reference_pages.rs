@@ -38,7 +38,7 @@ pub fn reference_pages(program: &ProgramOutput) -> Result<Pages, UnexpectedOutpu
     for (scope, in_scope) in by_scope(&settings) {
         pages.insert(
             page_path(&format!("settings/{scope}")),
-            scope_page(scope, &in_scope),
+            scope_page(scope, &in_scope)?,
         );
     }
     pages.insert(
@@ -159,7 +159,10 @@ fn settings_index(settings: &[DescribedSetting<'_>]) -> String {
     trimmed(page)
 }
 
-fn scope_page(scope: &str, settings: &[&DescribedSetting<'_>]) -> String {
+fn scope_page(
+    scope: &str,
+    settings: &[&DescribedSetting<'_>],
+) -> Result<String, UnexpectedOutput> {
     let mut page = front_matter(
         &format!("{scope} settings"),
         &format!(
@@ -167,13 +170,37 @@ fn scope_page(scope: &str, settings: &[&DescribedSetting<'_>]) -> String {
         ),
     );
     for setting in settings {
-        page.push_str(&setting_entry(setting));
+        page.push_str(&setting_entry(setting)?);
     }
-    trimmed(page)
+    Ok(trimmed(page))
 }
 
-fn setting_entry(setting: &DescribedSetting<'_>) -> String {
+fn value<'a>(record: &'a Value, field: &str) -> Result<&'a Value, UnexpectedOutput> {
+    record
+        .get(field)
+        .ok_or_else(|| UnexpectedOutput(format!("no {field} in {record}")))
+}
+
+fn bound_texts(record: &Value) -> Result<Vec<(&'static str, &str)>, UnexpectedOutput> {
+    match (
+        optional_text(record, "bounds"),
+        optional_text(record, "sizing"),
+        optional_text(record, "grants"),
+    ) {
+        (Some(bounds), Some(sizing), None) => {
+            Ok(vec![("What it bounds", bounds), ("What it costs", sizing)])
+        }
+        (None, None, Some(grants)) => Ok(vec![("What it grants", grants)]),
+        (None, None, None) => Ok(Vec::new()),
+        _ => Err(UnexpectedOutput(format!(
+            "a setting has bounds and sizing together, grants alone, or neither: {record}"
+        ))),
+    }
+}
+
+fn setting_entry(setting: &DescribedSetting<'_>) -> Result<String, UnexpectedOutput> {
     let record = setting.record;
+    let default = value(record, "default")?;
     let mut entry = String::new();
     let _ = writeln!(
         entry,
@@ -181,66 +208,55 @@ fn setting_entry(setting: &DescribedSetting<'_>) -> String {
         setting_anchor(setting.name),
         setting.name
     );
-    let _ = writeln!(entry, "{}\n", optional_text(record, "does").unwrap_or(""));
+    let _ = writeln!(entry, "{}\n", text(record, "does")?);
     entry.push_str("| | |\n| --- | --- |\n");
-    let default = record.get("default").unwrap_or(&Value::Null);
     let rows = [
-        ("Type", optional_text(record, "type").map(str::to_owned)),
-        ("Unit", optional_text(record, "unit").map(str::to_owned)),
-        ("Takes", optional_text(record, "takes").map(str::to_owned)),
-        ("Default", Some(format!("`{}`", bare_value(default)))),
+        ("Type", text(record, "type")?.to_owned()),
+        ("Unit", text(record, "unit")?.to_owned()),
+        ("Takes", text(record, "takes")?.to_owned()),
+        ("Default", format!("`{}`", bare_value(default))),
         (
             "Command line",
-            Some(format!("`--{}={}`", setting.name, bare_value(default))),
+            format!("`--{}={}`", setting.name, bare_value(default)),
         ),
-        (
-            "Environment",
-            optional_text(record, "environment").map(|variable| format!("`{variable}`")),
-        ),
+        ("Environment", format!("`{}`", text(record, "environment")?)),
         (
             "Settings file",
-            Some(format!(
+            format!(
                 "`{} = {}` under `[{}]`",
                 setting.setting,
                 settings_file_value(default),
                 setting.scope
-            )),
+            ),
         ),
         (
             "Per request",
-            switch(record, "per_request")
-                .ok()
-                .map(|allowed| yes_or_no(allowed).to_owned()),
+            yes_or_no(switch(record, "per_request")?).to_owned(),
         ),
-        (
-            "Applies",
-            optional_text(record, "applies").map(|applies| applies.replace('-', " ")),
-        ),
+        ("Applies", text(record, "applies")?.replace('-', " ")),
         (
             "Changes results",
-            switch(record, "changes_results")
-                .ok()
-                .map(|changes| yes_or_no(changes).to_owned()),
+            yes_or_no(switch(record, "changes_results")?).to_owned(),
         ),
     ];
     for (label, value) in rows {
-        if let Some(value) = value {
-            let _ = writeln!(entry, "| {label} | {} |", table_cell(&value));
-        }
+        let _ = writeln!(entry, "| {label} | {} |", table_cell(&value));
     }
     entry.push('\n');
-    for (label, field) in [
-        ("When to change it", "when_to_change"),
-        ("How to size it", "how_to_size"),
-        ("What it bounds", "bounds"),
-        ("What it costs", "sizing"),
-        ("What it grants", "grants"),
-    ] {
-        if let Some(text) = optional_text(record, field) {
-            let _ = writeln!(entry, "**{label}.** {text}\n");
-        }
+    let _ = writeln!(
+        entry,
+        "**When to change it.** {}\n",
+        text(record, "when_to_change")?
+    );
+    let _ = writeln!(
+        entry,
+        "**How to size it.** {}\n",
+        text(record, "how_to_size")?
+    );
+    for (label, said) in bound_texts(record)? {
+        let _ = writeln!(entry, "**{label}.** {said}\n");
     }
-    entry
+    Ok(entry)
 }
 
 const fn yes_or_no(answer: bool) -> &'static str {
@@ -264,7 +280,7 @@ fn settings_file_value(value: &Value) -> String {
 fn exit_codes_page(document: &Value) -> Result<String, UnexpectedOutput> {
     let mut page = front_matter(
         "Exit codes",
-        "What each exit code of debar scan, debar update and debar settings means.",
+        "What each exit code of debar scan, debar update, debar settings and debar exit-codes means.",
     );
     page.push_str("`debar exit-codes` prints these tables, and each command's `--help` ends with its own.\n\n");
     for command in document
@@ -359,7 +375,11 @@ fn field_list(required: Option<&Value>) -> String {
         })
 }
 
-fn description_of<'a>(property: &'a Value, schema: &'a Value) -> &'a str {
+fn description_of<'a>(
+    field: &str,
+    property: &'a Value,
+    schema: &'a Value,
+) -> Result<&'a str, UnexpectedOutput> {
     optional_text(property, "description")
         .or_else(|| {
             optional_text(property, "$ref")
@@ -367,7 +387,7 @@ fn description_of<'a>(property: &'a Value, schema: &'a Value) -> &'a str {
                 .and_then(|pointer| schema.pointer(pointer))
                 .and_then(|referenced| optional_text(referenced, "description"))
         })
-        .unwrap_or("")
+        .ok_or_else(|| UnexpectedOutput(format!("the schema does not describe {field}")))
 }
 
 fn fields_table(object: &Value, schema: &Value) -> Result<String, UnexpectedOutput> {
@@ -389,7 +409,7 @@ fn fields_table(object: &Value, schema: &Value) -> Result<String, UnexpectedOutp
             "| `{field}` | {} | {} | {} |",
             yes_or_no(required.contains(&field.as_str())),
             table_cell(&value_shape(property)),
-            table_cell(description_of(property, schema))
+            table_cell(description_of(field, property, schema)?)
         );
     }
     Ok(table)
@@ -501,6 +521,15 @@ mod tests {
             .cloned()
             .unwrap_or_default();
         assert!(index.contains("[`threads.scans`](./threads/#threads-scans)"));
+    }
+
+    #[test]
+    fn a_setting_without_guidance_is_refused() {
+        let mut broken = program();
+        if let Some(record) = broken.settings_described["settings"][0].as_object_mut() {
+            record.remove("when_to_change");
+        }
+        assert!(reference_pages(&broken).is_err());
     }
 
     #[test]

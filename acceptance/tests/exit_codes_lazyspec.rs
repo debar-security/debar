@@ -7,7 +7,7 @@ use std::process::{Command, Output};
 use acceptance::release_binaries;
 use serde_json::Value;
 
-const COMMANDS: [&str; 3] = ["scan", "update", "settings"];
+const COMMANDS: [&str; 4] = ["scan", "update", "settings", "exit-codes"];
 const REFUSED: u8 = 4;
 
 fn debar(arguments: &[&str]) -> Output {
