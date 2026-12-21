@@ -159,10 +159,7 @@ fn settings_index(settings: &[DescribedSetting<'_>]) -> String {
     trimmed(page)
 }
 
-fn scope_page(
-    scope: &str,
-    settings: &[&DescribedSetting<'_>],
-) -> Result<String, UnexpectedOutput> {
+fn scope_page(scope: &str, settings: &[&DescribedSetting<'_>]) -> Result<String, UnexpectedOutput> {
     let mut page = front_matter(
         &format!("{scope} settings"),
         &format!(

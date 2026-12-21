@@ -7,5 +7,9 @@ description: "What debar exit-codes does, its options and its exit codes, as deb
 
 ```text
 usage: debar exit-codes [--format text|json] [--help]
-Prints what each exit code of debar scan, debar update and debar settings means.
+Prints what each exit code of debar scan, debar update, debar settings and debar exit-codes means.
+
+exit codes:
+  0  Every command's exit codes were printed.
+  4  An option could not be read or was refused; nothing is printed.
 ```
