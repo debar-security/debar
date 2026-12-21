@@ -45,4 +45,5 @@ impl FormatModule for PdfDocuments {
     }
 }
 
-pub const STREAM_DECODING_HELD_BYTES: usize = object_streams::LARGEST_READING_HELD_BYTES;
+pub const STREAM_DECODING_HELD_BYTES: usize =
+    object_streams::READING_THROUGH_EVERY_FILTER_HELD_BYTES;

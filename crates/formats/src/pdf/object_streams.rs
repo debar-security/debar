@@ -16,7 +16,7 @@ use crate::pdf::searchable::Searchable;
 use crate::pdf::stream_length::LengthValueWalk;
 mod decoded_again;
 
-pub use decoded_again::{DecodedAgain, LARGEST_READING_HELD_BYTES};
+pub use decoded_again::{DecodedAgain, READING_THROUGH_EVERY_FILTER_HELD_BYTES};
 
 use crate::pdf::tokens::{
     dictionary_int, dictionary_value, is_digit, read_count, structure_space_forward,
