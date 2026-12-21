@@ -179,7 +179,7 @@ fn confinement_probe(words: &[&str]) -> Result<ExitCode, ProbeError> {
         ["close-with-a-descriptor-open", file] => {
             report("started");
             let held = std::fs::File::open(file).map_err(setup("open a file"))?;
-            let inherited = close_the_inherited_descriptors(&[], None)
+            let inherited = close_the_inherited_descriptors(&[])
                 .map_err(setup("close the inherited descriptors"))?;
             report(&format!("{inherited:?}"));
             drop(held);
@@ -267,13 +267,8 @@ fn confined_scanner(
         "inherited descriptor before: {}",
         open_or_closed(descriptor_seven)
     ));
-    let settings_file = Path::new(SETTINGS_FILE_DESCRIPTOR);
-    let inherited = close_the_inherited_descriptors(&named, Some(settings_file))
+    let inherited = close_the_inherited_descriptors(&named)
         .map_err(setup("close the inherited descriptors"))?;
-    report(&format!(
-        "settings file descriptor until confined: {}",
-        open_or_closed(settings_file)
-    ));
     let private = Spill::in_directory(spill, NonZeroUsize::MIN)
         .make_the_private_directory()
         .map_err(setup("make the private spill directory"))?;
@@ -292,10 +287,6 @@ fn confined_scanner(
     report(&format!(
         "inherited descriptor after: {}",
         open_or_closed(descriptor_seven)
-    ));
-    report(&format!(
-        "settings file descriptor once confined: {}",
-        open_or_closed(settings_file)
     ));
     let [named] = named;
     let the_image = image.join("image");
@@ -400,7 +391,6 @@ fn attempt_threads_programs_and_sockets(outside: &Path) -> Result<ExitCode, Prob
 }
 
 const INHERITED_DESCRIPTOR: &str = "/proc/self/fd/7";
-const SETTINGS_FILE_DESCRIPTOR: &str = "/dev/fd/8";
 const SIBLING: &str = "sibling";
 
 fn confined_over_the_spill(
@@ -410,7 +400,7 @@ fn confined_over_the_spill(
     outside: &Path,
 ) -> Result<ExitCode, ProbeError> {
     let named = [tree.to_path_buf()];
-    let inherited = close_the_inherited_descriptors(&named, None)
+    let inherited = close_the_inherited_descriptors(&named)
         .map_err(setup("close the inherited descriptors"))?;
     let private = Spill::in_directory(spill, NonZeroUsize::MIN)
         .make_the_private_directory()
@@ -474,8 +464,8 @@ fn confined_after_the_image_directory_moved(
     image: &Path,
     moved: &Path,
 ) -> Result<ExitCode, ProbeError> {
-    let inherited = close_the_inherited_descriptors(&[], None)
-        .map_err(setup("close the inherited descriptors"))?;
+    let inherited =
+        close_the_inherited_descriptors(&[]).map_err(setup("close the inherited descriptors"))?;
     let place =
         MappingPlace::hold(&image.join("image")).map_err(setup("hold the image's place"))?;
     std::fs::rename(image, moved).map_err(setup("move the image's directory"))?;
@@ -509,8 +499,8 @@ fn spill_after_confining(directory: &Path) -> Result<ExitCode, ProbeError> {
         report(&format!("made ahead: {first}"));
     }
     std::fs::create_dir(&spill_directory).map_err(setup("make the spill directory"))?;
-    let inherited = close_the_inherited_descriptors(&[], None)
-        .map_err(setup("close the inherited descriptors"))?;
+    let inherited =
+        close_the_inherited_descriptors(&[]).map_err(setup("close the inherited descriptors"))?;
     let image_place =
         MappingPlace::hold(&directory.join("image")).map_err(setup("hold the image's place"))?;
     let confinement = confine_this_scanner(&ScannerReach {
@@ -530,8 +520,8 @@ fn spill_after_confining(directory: &Path) -> Result<ExitCode, ProbeError> {
 }
 
 fn confined_as_a_scanner_after_a_compile(directory: &Path) -> Result<ExitCode, ProbeError> {
-    let inherited = close_the_inherited_descriptors(&[], None)
-        .map_err(setup("close the inherited descriptors"))?;
+    let inherited =
+        close_the_inherited_descriptors(&[]).map_err(setup("close the inherited descriptors"))?;
     let compile = confine_this_process(&[directory], &[directory])
         .map_err(setup("confine this process as a compile"))?;
     report(&format!("compile {compile:?}"));

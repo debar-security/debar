@@ -1,5 +1,5 @@
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use debar_platform::process as gate;
 use debar_platform::spill;
@@ -48,9 +48,8 @@ pub struct SpillSetupError(spill::SpillSetupError);
 
 pub fn close_the_inherited_descriptors(
     named: &[PathBuf],
-    settings_file: Option<&Path>,
 ) -> Result<InheritedDescriptors, ProcessError> {
-    gate::close_the_inherited_descriptors(named, settings_file)
+    gate::close_the_inherited_descriptors(named)
         .map(InheritedDescriptors)
         .map_err(ProcessError)
 }

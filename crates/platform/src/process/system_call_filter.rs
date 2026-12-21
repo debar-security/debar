@@ -954,6 +954,38 @@ mod tests {
     }
 
     #[test]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    fn this_machine_s_scan_filter_refuses_every_descriptor_command_but_the_five_a_scan_uses() {
+        let architecture = THIS_ARCHITECTURE.unwrap();
+        let program = installed(&SystemCallFilter::confining_a_scan(std::process::id()).unwrap());
+        let used: Vec<u32> = DESCRIPTOR_COMMANDS_A_SCAN_USES
+            .iter()
+            .map(|command| u32::try_from(*command).unwrap())
+            .collect();
+        let fcntl = u32::try_from(libc::SYS_fcntl).unwrap();
+        let every_command = (0..=1100_u32).flat_map(|command| {
+            [
+                command,
+                command | 0x8000_0000,
+                command | 0x0001_0000,
+                command | 0x0400_0000,
+            ]
+        });
+        for command in every_command.chain([u32::MAX]) {
+            let expected = if used.contains(&command) {
+                ALLOW
+            } else {
+                REFUSE_AS_NOT_PERMITTED
+            };
+            assert_eq!(
+                verdict_with(&program, architecture.audit_code, fcntl, [3, command, 0]),
+                expected,
+                "{command:#x}"
+            );
+        }
+    }
+
+    #[test]
     fn a_filter_whose_jumps_would_not_fit_is_not_built() {
         let too_many: Vec<u32> = (0..300).collect();
         assert!(refusing(X86_64, &too_many, Target::Refuse).is_none());

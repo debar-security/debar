@@ -44,7 +44,7 @@ pub const UNSAFE_BLOCKS: [UnsafeModule; 20] = [
     },
     UnsafeModule {
         path: "crates/platform/src/process/inherited_descriptors.rs",
-        blocks: 5,
+        blocks: 3,
     },
     UnsafeModule {
         path: "crates/platform/src/process/landlock_ruleset.rs",

@@ -1,44 +1,8 @@
 use std::io;
-use std::os::fd::{FromRawFd as _, OwnedFd, RawFd};
 use std::os::unix::process::CommandExt as _;
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 const FIRST_PAST_THE_STANDARD_STREAMS: libc::c_uint = 3;
-
-static OWNED_FROM_THE_START: AtomicBool = AtomicBool::new(false);
-
-pub(super) fn owned_from_the_start(descriptors: &[libc::c_uint]) -> io::Result<Vec<OwnedFd>> {
-    let mut beyond_the_standard_streams: Vec<libc::c_uint> = descriptors
-        .iter()
-        .copied()
-        .filter(|descriptor| *descriptor >= FIRST_PAST_THE_STANDARD_STREAMS)
-        .collect();
-    beyond_the_standard_streams.sort_unstable();
-    beyond_the_standard_streams.dedup();
-    if beyond_the_standard_streams.is_empty() {
-        return Ok(Vec::new());
-    }
-    if OWNED_FROM_THE_START.swap(true, Ordering::SeqCst) {
-        return Err(io::Error::other(
-            "the descriptors open at start are already owned",
-        ));
-    }
-    beyond_the_standard_streams
-        .into_iter()
-        .map(|descriptor| {
-            let raw = RawFd::try_from(descriptor).map_err(io::Error::other)?;
-            // SAFETY: F_GETFD reads no memory; it only asks whether `raw` is open.
-            if unsafe { libc::fcntl(raw, libc::F_GETFD) } == -1 {
-                return Err(io::Error::last_os_error());
-            }
-            // SAFETY: `raw` is open, as just asked, and was inherited at start: nothing in
-            // this process made it, so no other object owns it, and the flag above lets
-            // this happen once per process, so no descriptor is owned twice.
-            Ok(unsafe { OwnedFd::from_raw_fd(raw) })
-        })
-        .collect()
-}
 
 pub(super) fn keep_only_the_standard_streams(command: &mut Command) {
     // SAFETY: the closure runs in the child between fork and exec, where only
@@ -135,29 +99,5 @@ mod tests {
                 .any(|number| number == inheritable.to_string()),
             "descriptor {inheritable} reached the child: {listed}"
         );
-    }
-}
-
-#[cfg(test)]
-mod owning_tests {
-    #![allow(clippy::unwrap_used)]
-
-    use std::os::fd::{AsRawFd, IntoRawFd as _};
-
-    use super::owned_from_the_start;
-
-    #[test]
-    fn a_descriptor_open_at_start_is_owned_once_and_the_standard_streams_never() {
-        let raw = std::fs::File::open("/dev/null").unwrap().into_raw_fd();
-        let descriptor = libc::c_uint::try_from(raw).unwrap();
-
-        let owned = owned_from_the_start(&[0, 1, 2, descriptor, descriptor]).unwrap();
-
-        assert_eq!(
-            owned.iter().map(AsRawFd::as_raw_fd).collect::<Vec<_>>(),
-            [raw]
-        );
-        assert!(owned_from_the_start(&[descriptor]).is_err());
-        assert!(owned_from_the_start(&[0, 1, 2]).unwrap().is_empty());
     }
 }

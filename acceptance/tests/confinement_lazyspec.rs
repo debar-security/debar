@@ -81,20 +81,6 @@ fn without_confinement_filters(scan: &Command, inherited: &Path) -> Outcome<Comm
     Ok(command)
 }
 
-fn confined_scanner_holding(inherited: &Path, settings: &Path) -> Outcome<Command> {
-    let mut command = Command::new("/bin/sh");
-    command
-        .env_clear()
-        .arg("-c")
-        .arg("exec 7<\"$1\" 8<\"$2\"; shift 2; exec \"$@\"")
-        .arg("sh")
-        .arg(inherited)
-        .arg(settings)
-        .arg(&release_binaries()?.process_gate_probe)
-        .arg("confined-scanner");
-    Ok(command)
-}
-
 #[test]
 fn a_confined_scan_starts_no_program_opens_no_socket_and_reaches_no_file_but_those_it_was_given()
 -> Outcome<()> {
@@ -114,32 +100,29 @@ fn a_confined_scan_starts_no_program_opens_no_socket_and_reaches_no_file_but_tho
     write_file(&outside, b"not given to the scan")?;
     std::os::unix::fs::symlink(&outside, directory.join("outside.beside"))?;
     write_file(&spill.join("sibling"), b"another process's spill")?;
-    let settings = directory.join("settings");
-    write_file(&settings, b"")?;
 
-    let output = confined_scanner_holding(&outside, &settings)?
+    let output = Command::new("/bin/sh")
+        .env_clear()
+        .arg("-c")
+        .arg("exec 7<\"$1\"; shift; exec \"$@\"")
+        .arg("sh")
+        .arg(&outside)
+        .arg(&release_binaries()?.process_gate_probe)
+        .arg("confined-scanner")
         .args([&image, &copies, &spill, &named, &outside])
         .output()?;
 
     assert_eq!(output.status.code(), Some(0), "{REQUIREMENT}: {output:?}");
     let reported = text(&output.stderr);
     let lines: Vec<&str> = reported.lines().collect();
-    let [
-        before,
-        started_again,
-        settings_until_confined,
-        confinement,
-        attempts @ ..,
-    ] = lines.as_slice()
-    else {
+    let [before, started_again, confinement, attempts @ ..] = lines.as_slice() else {
         return Err(format!("{REQUIREMENT}: too little reported: {output:?}").into());
     };
     assert_eq!(
-        [*before, *started_again, *settings_until_confined],
+        [*before, *started_again],
         [
             "inherited descriptor before: open",
-            "inherited descriptor before: closed",
-            "settings file descriptor until confined: open",
+            "inherited descriptor before: closed"
         ],
         "{REQUIREMENT}: {reported}"
     );
@@ -152,7 +135,6 @@ fn a_confined_scan_starts_no_program_opens_no_socket_and_reaches_no_file_but_tho
         [
             "in force Confined",
             "inherited descriptor after: closed",
-            "settings file descriptor once confined: closed",
             "read the path named: done",
             "read the image: done",
             "write the image: refused",
@@ -497,6 +479,26 @@ fn scanned_through_descriptor_seven(
         .output()?)
 }
 
+fn set_through_descriptor_eight(
+    image: &Path,
+    opening: &str,
+    settings: &Path,
+    scanned: &Path,
+) -> Outcome<Output> {
+    Ok(Command::new("/bin/sh")
+        .env_clear()
+        .arg("-c")
+        .arg(format!("exec 8{opening}\"$1\"; shift; exec \"$@\""))
+        .arg("sh")
+        .arg(settings)
+        .arg(&release_binaries()?.debar)
+        .args(["scan", "--settings-file", "/dev/fd/8", "--image"])
+        .arg(image)
+        .arg("--")
+        .arg(scanned)
+        .output()?)
+}
+
 fn named_descriptors_are_scanned_only_when_read_only_regular_files() -> Outcome<()> {
     const REQUIREMENT: &str = "A Confined Scan Starts No Program, Opens No Socket And Reaches No File But Those It Was Given";
     let (files, compiled) = image("confinement-named-descriptors")?;
@@ -518,27 +520,24 @@ fn named_descriptors_are_scanned_only_when_read_only_regular_files() -> Outcome<
 
     let settings = files.join("settings");
     write_file(&settings, b"[output]\nformat = \"text\"\n")?;
-    let set_through_descriptor_eight = Command::new("/bin/sh")
-        .env_clear()
-        .arg("-c")
-        .arg("exec 8<\"$1\"; shift; exec \"$@\"")
-        .arg("sh")
-        .arg(&settings)
-        .arg(&release_binaries()?.debar)
-        .args(["scan", "--settings-file", "/dev/fd/8", "--image"])
-        .arg(&compiled.image)
-        .arg("--")
-        .arg(&detected)
-        .output()?;
+    let readable_settings =
+        set_through_descriptor_eight(&compiled.image, "<", &settings, &detected)?;
     assert_eq!(
-        set_through_descriptor_eight.status.code(),
+        readable_settings.status.code(),
         Some(SOMETHING_DETECTED),
-        "{REQUIREMENT}: {set_through_descriptor_eight:?}"
+        "{REQUIREMENT}: {readable_settings:?}"
     );
-    let written = text(&set_through_descriptor_eight.stdout);
+    let written = text(&readable_settings.stdout);
     assert!(
         written.contains(DETECTION) && !written.starts_with('{'),
         "{REQUIREMENT}: the settings read through descriptor 8 hold: {written}"
+    );
+    let writable_settings =
+        set_through_descriptor_eight(&compiled.image, "<>", &settings, &detected)?;
+    assert_eq!(
+        writable_settings.status.code(),
+        Some(REFUSED_TO_START),
+        "{REQUIREMENT}: {writable_settings:?}"
     );
 
     let writable =
