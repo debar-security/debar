@@ -105,11 +105,7 @@ pub fn layout(
     };
     let version_information = match (version_information, &parsed.headers.resource_directory) {
         (VersionInformationNeed::Wanted, Some(resources)) => {
-            match string_keys(object, resources, &parsed.addresses, work) {
-                Ok(keys) => keys,
-                Err(InputError::WorkSpent) => Vec::new(),
-                Err(error) => return Err(error),
-            }
+            string_keys(object, resources, &parsed.addresses, work)?
         }
         (VersionInformationNeed::NotWanted, _) | (VersionInformationNeed::Wanted, None) => {
             Vec::new()
