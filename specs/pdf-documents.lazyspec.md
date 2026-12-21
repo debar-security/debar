@@ -50,4 +50,5 @@ What a scan finds inside a PDF document, as a user of the supported signature fo
 - Its page text is read from the deciphered content stream.
 - A stream with no filter in such a PDF is scanned as stored.
 - Such a PDF with nothing detected is `clean`.
+- A PDF is decrypted only when its last 2 KiB hold a `startxref` before its last `%%EOF`; otherwise its streams and strings are scanned as stored.
 - An encrypted PDF whose user password is not empty is scanned as stored and is `incomplete`, naming `encrypted-document`.

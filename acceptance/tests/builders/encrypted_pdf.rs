@@ -19,7 +19,20 @@ pub enum Handler {
     Rc4OfRevision2,
     Rc4OfRevision3,
     AesOfRevision4,
+    AesOfRevision5,
     AesOfRevision6,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stored {
+    Enciphered,
+    InTheClear,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ending {
+    StartOfTheCrossReferenceAndEndOfFile,
+    NoEndOfFileMark,
 }
 
 pub enum Part<'p> {
@@ -30,11 +43,30 @@ pub enum Part<'p> {
 }
 
 pub fn encrypted_pdf(handler: Handler, user_password: &[u8], parts: &[Part<'_>]) -> Vec<u8> {
+    pdf_with_a_security_handler(
+        handler,
+        user_password,
+        parts,
+        Stored::Enciphered,
+        Ending::StartOfTheCrossReferenceAndEndOfFile,
+    )
+}
+
+pub fn pdf_with_a_security_handler(
+    handler: Handler,
+    user_password: &[u8],
+    parts: &[Part<'_>],
+    stored: Stored,
+    ending: Ending,
+) -> Vec<u8> {
     let (file_key, dictionary) = security_handler(handler, user_password);
     let mut document = b"%PDF-1.7\n".to_vec();
     for (number, part) in (1u32..).zip(parts) {
         document.extend_from_slice(format!("{number} 0 obj\n").as_bytes());
-        let cipher = |plain: &[u8]| enciphered(handler, &file_key, number, plain);
+        let cipher = |plain: &[u8]| match stored {
+            Stored::Enciphered => enciphered(handler, &file_key, number, plain),
+            Stored::InTheClear => plain.to_vec(),
+        };
         match part {
             Part::Plain(body) => document.extend_from_slice(body),
             Part::Script(script) => document.extend_from_slice(
@@ -60,8 +92,12 @@ pub fn encrypted_pdf(handler: Handler, user_password: &[u8], parts: &[Part<'_>])
     document.extend_from_slice(format!("{encrypt} 0 obj\n{dictionary}\nendobj\n").as_bytes());
     document.extend_from_slice(
         format!(
-            "trailer\n<< /Root 1 0 R /Encrypt {encrypt} 0 R /ID [<{id}> <{id}>] >>\n%%EOF\n",
-            id = hex(DOCUMENT_ID)
+            "trailer\n<< /Root 1 0 R /Encrypt {encrypt} 0 R /ID [<{id}> <{id}>] >>\nstartxref\n0\n{end}",
+            id = hex(DOCUMENT_ID),
+            end = match ending {
+                Ending::StartOfTheCrossReferenceAndEndOfFile => "%%EOF\n",
+                Ending::NoEndOfFileMark => "",
+            }
         )
         .as_bytes(),
     );
@@ -104,6 +140,35 @@ fn security_handler(handler: Handler, user_password: &[u8]) -> (Vec<u8>, String)
                     "<< /Filter /Standard {crypt_filters} /Length 128 /O <{}> /P {PERMISSIONS} /R {revision} /U <{}> >>",
                     hex(&owner),
                     hex(&user)
+                ),
+            )
+        }
+        Handler::AesOfRevision5 => {
+            let key = FILE_KEY_OF_REVISION_6.to_vec();
+            let user_salts = b"uvsaltsUkeysalt!";
+            let mut user = Sha256::digest([user_password, &user_salts[..8]].concat()).to_vec();
+            user.extend_from_slice(user_salts);
+            let user_key = aes_256_unpadded(
+                &Sha256::digest([user_password, &user_salts[8..]].concat()),
+                &key,
+            );
+            let owner_salts = b"ovsaltsOkeysalt!";
+            let mut owner =
+                Sha256::digest([OWNER_PASSWORD, &owner_salts[..8], &user].concat()).to_vec();
+            owner.extend_from_slice(owner_salts);
+            let owner_key = aes_256_unpadded(
+                &Sha256::digest([OWNER_PASSWORD, &owner_salts[8..], &user].concat()),
+                &key,
+            );
+            (
+                key,
+                format!(
+                    "<< /CF << /StdCF << /AuthEvent /DocOpen /CFM /AESV3 /Length 32 >> >> /Filter /Standard /Length 256 /O <{}> /OE <{}> /P {PERMISSIONS} /Perms <{}> /R 5 /StmF /StdCF /StrF /StdCF /U <{}> /UE <{}> /V 5 >>",
+                    hex(&owner),
+                    hex(&owner_key),
+                    hex(&[0x77; 16]),
+                    hex(&user),
+                    hex(&user_key)
                 ),
             )
         }
@@ -249,7 +314,7 @@ fn enciphered(handler: Handler, file_key: &[u8], number: u32, plain: &[u8]) -> V
     match handler {
         Handler::Rc4OfRevision2 | Handler::Rc4OfRevision3 => rc4(&object_key(false), plain),
         Handler::AesOfRevision4 => aes_padded(&object_key(true), plain),
-        Handler::AesOfRevision6 => aes_padded(file_key, plain),
+        Handler::AesOfRevision5 | Handler::AesOfRevision6 => aes_padded(file_key, plain),
     }
 }
 

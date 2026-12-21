@@ -1,4 +1,4 @@
-use debar_matching::{ByteWork, WorkMeter};
+use debar_matching::WorkMeter;
 
 use crate::byte_store::{Production, write_within};
 use crate::module::ModuleError;
@@ -47,11 +47,7 @@ pub fn scripts_written<T: Searchable + ?Sized>(
             let string = piece.whole_string(text, most_read);
             let deciphered = match deciphering {
                 Deciphering::Deciphered(cipher) => {
-                    work.charge_bytes_within_the_budget(
-                        ByteWork::Decoded,
-                        u64::try_from(string.len()).unwrap_or(u64::MAX),
-                    )?;
-                    cipher.deciphered_whole(&string)
+                    cipher.deciphered_whole_charged(&string, work)?
                 }
                 Deciphering::Copied | Deciphering::Refused => string,
             };

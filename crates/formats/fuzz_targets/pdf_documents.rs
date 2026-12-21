@@ -168,7 +168,7 @@ fn fuzzed(input: &[u8]) {
         .and_then(|chosen| SECURITY_HANDLERS.get(chosen))
     {
         document.extend_from_slice(
-            format!("\n65000 0 obj\n{handler}\nendobj\ntrailer\n<< /Encrypt 65000 0 R {DOCUMENT_ID} >>\n%%EOF\n")
+            format!("\n65000 0 obj\n{handler}\nendobj\ntrailer\n<< /Encrypt 65000 0 R {DOCUMENT_ID} >>\nstartxref\n0\n%%EOF\n")
                 .as_bytes(),
         );
     }

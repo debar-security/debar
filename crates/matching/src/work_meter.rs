@@ -69,6 +69,8 @@ const INSTRUCTIONS_FOR_A_TIFF_CHUNK_READ: u64 = 4_000;
 const INSTRUCTIONS_FOR_A_TIFF_DECODER_STARTED: u64 = 400_000;
 const INSTRUCTIONS_FOR_A_TIFF_DIRECTORY_ENTRY: u64 = 300;
 const INSTRUCTIONS_FOR_A_TIFF_CLEAR_CODE: u64 = 9_000;
+const INSTRUCTIONS_FOR_A_CIPHER_KEYED: u64 = 5_000;
+const INSTRUCTIONS_FOR_A_BYTE_CIPHERED: u64 = 20;
 const WORK_REFUSED: u64 = 1 << 63;
 const WORK_BETWEEN_STOP_CHECKS: u64 = 4_096;
 const PARTS_BETWEEN_STOP_CHECKS: u64 = WORK_BETWEEN_STOP_CHECKS * PARTS_OF_A_UNIT;
@@ -182,6 +184,10 @@ pub enum SetupWork {
         literal_coders: u64,
     },
     PictureFingerprint(PictureCounts),
+    CipherKeyed,
+    Ciphered {
+        bytes: u64,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -313,6 +319,10 @@ impl SetupWork {
                     .saturating_add(INSTRUCTIONS_FOR_AN_LZMA_MODEL),
             ),
             Self::PictureFingerprint(counts) => parts_for_instructions(counts.instructions()),
+            Self::CipherKeyed => parts_for_instructions(INSTRUCTIONS_FOR_A_CIPHER_KEYED),
+            Self::Ciphered { bytes } => {
+                parts_for_instructions(bytes.saturating_mul(INSTRUCTIONS_FOR_A_BYTE_CIPHERED))
+            }
         }
     }
 }

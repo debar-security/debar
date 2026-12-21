@@ -20,7 +20,7 @@ use sha2::{Digest as _, Sha256};
 #[path = "builders/encrypted_pdf.rs"]
 mod encrypted_pdf;
 
-use encrypted_pdf::{Handler, Part, encrypted_pdf};
+use encrypted_pdf::{Ending, Handler, Part, Stored, encrypted_pdf, pdf_with_a_security_handler};
 
 const FILE_TYPES: &str = "0:0:255044462d:PDF document:CL_TYPE_ANY:CL_TYPE_PDF\n";
 const STREAM_BODY: &[u8] = b"PDFSTREAMBODY";
@@ -557,6 +557,7 @@ fn an_encrypted_pdf_that_opens_with_an_empty_password_is_scanned_decrypted() {
         Handler::Rc4OfRevision2,
         Handler::Rc4OfRevision3,
         Handler::AesOfRevision4,
+        Handler::AesOfRevision5,
         Handler::AesOfRevision6,
     ] {
         for literal in [false, true] {
@@ -593,4 +594,37 @@ fn an_encrypted_pdf_that_opens_with_an_empty_password_is_scanned_decrypted() {
     let native = native_verdict(&compiled.image, &input).unwrap();
     assert_eq!(native.verdict, "incomplete", "{REQUIREMENT}");
     assert_eq!(native.not_scanned, ["encrypted-document"], "{REQUIREMENT}");
+
+    without_a_trailer_read_nothing_is_deciphered(REQUIREMENT, &directory, &compiled.image, &flated);
+}
+
+fn without_a_trailer_read_nothing_is_deciphered(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+    flated: &[u8],
+) {
+    let flated_stream = zlib(flated);
+    let without_a_trailer_read = [
+        Part::Plain(b"<< /Type /Catalog >>"),
+        Part::Stream {
+            dictionary: "/Filter /FlateDecode",
+            data: &flated_stream,
+        },
+    ];
+    for (stored, decoded_found) in [(Stored::Enciphered, false), (Stored::InTheClear, true)] {
+        let pdf = pdf_with_a_security_handler(
+            Handler::Rc4OfRevision2,
+            b"",
+            &without_a_trailer_read,
+            stored,
+            Ending::NoEndOfFileMark,
+        );
+        let found = objects(directory, image, &pdf, &[]);
+        assert_eq!(
+            holding(&found, flated).is_some(),
+            decoded_found,
+            "{requirement}: {stored:?} with no %%EOF"
+        );
+    }
 }

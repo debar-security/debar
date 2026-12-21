@@ -1,6 +1,6 @@
 use aes::{Aes128, Aes256};
 use cbc::cipher::{BlockModeDecrypt, KeyIvInit};
-use debar_matching::{ByteWork, WorkMeter};
+use debar_matching::{SetupWork, WorkMeter};
 use debar_platform::input::InputError;
 use md5::{Digest as _, Md5};
 use rc4::{KeyInit as _, Rc4, StreamCipher as _};
@@ -14,6 +14,7 @@ const OBJECT_KEY_BYTES_BEYOND_THE_FILE_KEY: usize = 5;
 const MOST_OBJECT_KEY_BYTES: usize = 16;
 const AES_128_KEY_BYTES: usize = 16;
 const AES_256_KEY_BYTES: usize = 32;
+const CIPHERED_BYTES_CHARGED_TOGETHER: usize = 64 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Method {
@@ -254,9 +255,35 @@ fn padding_removed(last_block: &[u8]) -> usize {
     if all_equal_the_pad { pad } else { 0 }
 }
 
+pub fn charged_for_deciphering(work: &WorkMeter, bytes: usize) -> Result<(), InputError> {
+    let mut left = bytes;
+    while left > 0 {
+        let charged = left.min(CIPHERED_BYTES_CHARGED_TOGETHER);
+        work.charge_setup_within_the_budget(SetupWork::Ciphered {
+            bytes: u64::try_from(charged).unwrap_or(u64::MAX),
+        })?;
+        left = left.saturating_sub(charged);
+    }
+    Ok(())
+}
+
+impl Cipher {
+    pub fn deciphered_whole_charged(
+        &self,
+        input: &[u8],
+        work: &WorkMeter,
+    ) -> Result<Vec<u8>, InputError> {
+        work.charge_setup_within_the_budget(SetupWork::CipherKeyed)?;
+        charged_for_deciphering(work, input.len())?;
+        Ok(self.deciphered_whole(input))
+    }
+}
+
 pub struct DecipheredSource<'a> {
     upstream: Box<dyn Pull + 'a>,
+    cipher: Cipher,
     deciphered: Option<Deciphered>,
+    finished: bool,
     work: WorkMeter,
     fresh: Vec<u8>,
 }
@@ -265,7 +292,9 @@ impl<'a> DecipheredSource<'a> {
     pub fn new(upstream: Box<dyn Pull + 'a>, cipher: &Cipher, work: WorkMeter) -> Self {
         Self {
             upstream,
-            deciphered: Some(cipher.started()),
+            cipher: cipher.clone(),
+            deciphered: None,
+            finished: false,
             work,
             fresh: Vec::new(),
         }
@@ -274,21 +303,27 @@ impl<'a> DecipheredSource<'a> {
 
 impl Pull for DecipheredSource<'_> {
     fn pull(&mut self, into: &mut Vec<u8>) -> Result<bool, InputError> {
+        if self.finished {
+            return Ok(false);
+        }
+        if self.deciphered.is_none() {
+            self.work
+                .charge_setup_within_the_budget(SetupWork::CipherKeyed)?;
+            self.deciphered = Some(self.cipher.started());
+        }
         let Some(deciphered) = self.deciphered.as_mut() else {
             return Ok(false);
         };
         self.fresh.clear();
         if self.upstream.pull(&mut self.fresh)? {
-            self.work.charge_bytes_within_the_budget(
-                ByteWork::Decoded,
-                u64::try_from(self.fresh.len()).unwrap_or(u64::MAX),
-            )?;
+            charged_for_deciphering(&self.work, self.fresh.len())?;
             deciphered.update(&self.fresh, into);
             return Ok(true);
         }
         if let Some(deciphered) = self.deciphered.take() {
             deciphered.finish(into);
         }
+        self.finished = true;
         Ok(true)
     }
 }

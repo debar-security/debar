@@ -10,7 +10,7 @@ pub struct RecordedBound {
     pub basis: Basis,
 }
 
-pub const LEDGER: [RecordedBound; 146] = [
+pub const LEDGER: [RecordedBound; 148] = [
     RecordedBound {
         path: "crates/formats/src/authenticode.rs",
         name: "LONGEST_ALIGNMENT_AFTER_THE_SIGNATURE",
@@ -86,6 +86,20 @@ pub const LEDGER: [RecordedBound; 146] = [
         name: "LONGEST_LENGTH_SYMBOL",
         basis: Basis::Format {
             fact: "the implode length tree has 64 symbols, 0 to 63",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/pdf/ciphers.rs",
+        name: "MOST_OBJECT_KEY_BYTES",
+        basis: Basis::Format {
+            fact: "the PDF standard security handler keys an object with the first n + 5 bytes of its digest, at most 16",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/pdf/security_handler.rs",
+        name: "MOST_RC4_KEY_BITS",
+        basis: Basis::Format {
+            fact: "the PDF standard security handler's RC4 key is 40 to 128 bits long",
         },
     },
     RecordedBound {

@@ -1,5 +1,7 @@
 use aes::{Aes128, Aes256};
 use cbc::cipher::{BlockModeDecrypt, BlockModeEncrypt, KeyIvInit};
+use debar_matching::{SetupWork, WorkMeter};
+use debar_platform::input::InputError;
 use md5::{Digest as _, Md5};
 use rc4::{KeyInit as _, Rc4, StreamCipher as _};
 use sha2::{Sha256, Sha384, Sha512};
@@ -15,6 +17,7 @@ const REHASHES_FROM_REVISION_3: usize = 50;
 const REKEYINGS_OF_THE_USER_CHECK: u8 = 19;
 const USER_CHECK_BYTES_FROM_REVISION_3: usize = 16;
 const HASH_BYTES: usize = 32;
+const HASH_BLOCK_BYTES: u64 = 128;
 const VALIDATION_SALT: std::ops::Range<usize> = 32..40;
 const KEY_SALT: std::ops::Range<usize> = 40..48;
 const USER_HASH_DATA_BYTES: usize = 48;
@@ -42,23 +45,45 @@ pub struct KeyMaterial<'k> {
     pub user_key: Option<&'k [u8]>,
 }
 
-pub fn file_key_of_the_empty_password(material: &KeyMaterial<'_>) -> Option<Vec<u8>> {
+pub fn file_key_of_the_empty_password(
+    material: &KeyMaterial<'_>,
+    work: &WorkMeter,
+) -> Result<Option<Vec<u8>>, InputError> {
     match material.revision {
-        Revision::Two | Revision::Three { .. } | Revision::Four { .. } => rc4_era_key(material),
-        Revision::Five => revision_5_key(material),
-        Revision::Six => revision_6_key(material),
+        Revision::Two | Revision::Three { .. } | Revision::Four { .. } => {
+            rc4_era_key(material, work)
+        }
+        Revision::Five => revision_5_key(material, work),
+        Revision::Six => revision_6_key(material, work),
     }
 }
 
-fn rc4_era_key(material: &KeyMaterial<'_>) -> Option<Vec<u8>> {
+fn charged_for_a_cipher_key(work: &WorkMeter) -> Result<(), InputError> {
+    work.charge_setup_within_the_budget(SetupWork::CipherKeyed)
+}
+
+fn charged_for_bytes_ciphered(work: &WorkMeter, bytes: usize) -> Result<(), InputError> {
+    let bytes = u64::try_from(bytes)
+        .unwrap_or(u64::MAX)
+        .max(HASH_BLOCK_BYTES);
+    work.charge_setup_within_the_budget(SetupWork::Ciphered { bytes })
+}
+
+fn rc4_era_key(
+    material: &KeyMaterial<'_>,
+    work: &WorkMeter,
+) -> Result<Option<Vec<u8>>, InputError> {
     let key_bytes = match material.revision {
         Revision::Two => RC4_KEY_BYTES_OF_REVISION_2,
         Revision::Three { key_bytes } => key_bytes,
         Revision::Four { .. } | Revision::Five | Revision::Six => AES_128_KEY_BYTES_OF_REVISION_4,
     };
+    let Some(owner) = material.owner.get(..HASH_BYTES) else {
+        return Ok(None);
+    };
     let mut digest = Md5::new();
     digest.update(PASSWORD_PADDING);
-    digest.update(material.owner.get(..HASH_BYTES)?);
+    digest.update(owner);
     digest.update(material.permissions.to_le_bytes());
     digest.update(material.document_id);
     if let Revision::Four {
@@ -67,99 +92,162 @@ fn rc4_era_key(material: &KeyMaterial<'_>) -> Option<Vec<u8>> {
     {
         digest.update(METADATA_LEFT_IN_THE_CLEAR);
     }
+    charged_for_bytes_ciphered(work, material.document_id.len())?;
     let mut hash = digest.finalize().to_vec();
     if material.revision != Revision::Two {
         for _ in 0..REHASHES_FROM_REVISION_3 {
-            hash = Md5::digest(hash.get(..key_bytes)?).to_vec();
+            let Some(rehashed) = hash.get(..key_bytes) else {
+                return Ok(None);
+            };
+            charged_for_bytes_ciphered(work, key_bytes)?;
+            hash = Md5::digest(rehashed).to_vec();
         }
     }
-    let key = hash.get(..key_bytes)?.to_vec();
-    user_check_passes(material, &key).then_some(key)
+    let Some(key) = hash.get(..key_bytes) else {
+        return Ok(None);
+    };
+    let key = key.to_vec();
+    Ok(user_check_passes(material, &key, work)?.then_some(key))
 }
 
-fn user_check_passes(material: &KeyMaterial<'_>, key: &[u8]) -> bool {
+fn user_check_passes(
+    material: &KeyMaterial<'_>,
+    key: &[u8],
+    work: &WorkMeter,
+) -> Result<bool, InputError> {
     if material.revision == Revision::Two {
-        let check = rc4(key, &PASSWORD_PADDING);
-        return material.user.get(..HASH_BYTES) == Some(check.as_slice());
+        let check = rc4(key, &PASSWORD_PADDING, work)?;
+        return Ok(material.user.get(..HASH_BYTES) == Some(check.as_slice()));
     }
     let mut digest = Md5::new();
     digest.update(PASSWORD_PADDING);
     digest.update(material.document_id);
-    let mut check = rc4(key, &digest.finalize());
+    charged_for_bytes_ciphered(work, material.document_id.len())?;
+    let mut check = rc4(key, &digest.finalize(), work)?;
     for rekeying in 1..=REKEYINGS_OF_THE_USER_CHECK {
         let rekeyed: Vec<u8> = key.iter().map(|byte| byte ^ rekeying).collect();
-        check = rc4(&rekeyed, &check);
+        check = rc4(&rekeyed, &check, work)?;
     }
-    material.user.get(..USER_CHECK_BYTES_FROM_REVISION_3)
-        == check.get(..USER_CHECK_BYTES_FROM_REVISION_3)
+    Ok(material.user.get(..USER_CHECK_BYTES_FROM_REVISION_3)
+        == check.get(..USER_CHECK_BYTES_FROM_REVISION_3))
 }
 
-fn rc4(key: &[u8], input: &[u8]) -> Vec<u8> {
+fn rc4(key: &[u8], input: &[u8], work: &WorkMeter) -> Result<Vec<u8>, InputError> {
+    charged_for_a_cipher_key(work)?;
+    charged_for_bytes_ciphered(work, input.len())?;
     let mut output = input.to_vec();
     if let Ok(mut cipher) = Rc4::new_from_slice(key) {
         cipher.apply_keystream(&mut output);
     }
-    output
+    Ok(output)
 }
 
-fn revision_5_key(material: &KeyMaterial<'_>) -> Option<Vec<u8>> {
-    let validation = Sha256::digest(material.user.get(VALIDATION_SALT)?);
-    if material.user.get(..HASH_BYTES)? != validation.as_slice() {
-        return None;
+fn sha256(input: &[u8], work: &WorkMeter) -> Result<Vec<u8>, InputError> {
+    charged_for_bytes_ciphered(work, input.len())?;
+    Ok(Sha256::digest(input).to_vec())
+}
+
+fn revision_5_key(
+    material: &KeyMaterial<'_>,
+    work: &WorkMeter,
+) -> Result<Option<Vec<u8>>, InputError> {
+    let (Some(validation_salt), Some(key_salt), Some(validation)) = (
+        material.user.get(VALIDATION_SALT),
+        material.user.get(KEY_SALT),
+        material.user.get(..HASH_BYTES),
+    ) else {
+        return Ok(None);
+    };
+    if validation != sha256(validation_salt, work)?.as_slice() {
+        return Ok(None);
     }
-    let intermediate = Sha256::digest(material.user.get(KEY_SALT)?);
-    unwrapped_file_key(&intermediate, material.user_key?)
+    let intermediate = sha256(key_salt, work)?;
+    let Some(user_key) = material.user_key else {
+        return Ok(None);
+    };
+    unwrapped_file_key(&intermediate, user_key, work)
 }
 
-fn revision_6_key(material: &KeyMaterial<'_>) -> Option<Vec<u8>> {
-    let user_data = material.user.get(..USER_HASH_DATA_BYTES)?;
-    let owner_validation = revision_6_hash(material.owner.get(VALIDATION_SALT)?, user_data);
-    if material.owner.get(..HASH_BYTES) == Some(owner_validation.as_slice())
-        && let Some(owner_key) = material.owner_key
+fn revision_6_key(
+    material: &KeyMaterial<'_>,
+    work: &WorkMeter,
+) -> Result<Option<Vec<u8>>, InputError> {
+    let (Some(user_data), Some(owner_validation_salt), Some(owner_key_salt)) = (
+        material.user.get(..USER_HASH_DATA_BYTES),
+        material.owner.get(VALIDATION_SALT),
+        material.owner.get(KEY_SALT),
+    ) else {
+        return Ok(None);
+    };
+    if let Some(owner_key) = material.owner_key
+        && material.owner.get(..HASH_BYTES)
+            == Some(revision_6_hash(owner_validation_salt, user_data, work)?.as_slice())
     {
-        let intermediate = revision_6_hash(material.owner.get(KEY_SALT)?, user_data);
-        return unwrapped_file_key(&intermediate, owner_key);
+        let intermediate = revision_6_hash(owner_key_salt, user_data, work)?;
+        if let Some(file_key) = unwrapped_file_key(&intermediate, owner_key, work)? {
+            return Ok(Some(file_key));
+        }
     }
-    let user_validation = revision_6_hash(material.user.get(VALIDATION_SALT)?, &[]);
-    if material.user.get(..HASH_BYTES)? != user_validation.as_slice() {
-        return None;
+    let (Some(validation_salt), Some(key_salt), Some(validation)) = (
+        material.user.get(VALIDATION_SALT),
+        material.user.get(KEY_SALT),
+        material.user.get(..HASH_BYTES),
+    ) else {
+        return Ok(None);
+    };
+    if validation != revision_6_hash(validation_salt, &[], work)?.as_slice() {
+        return Ok(None);
     }
-    let intermediate = revision_6_hash(material.user.get(KEY_SALT)?, &[]);
-    unwrapped_file_key(&intermediate, material.user_key?)
+    let intermediate = revision_6_hash(key_salt, &[], work)?;
+    let Some(user_key) = material.user_key else {
+        return Ok(None);
+    };
+    unwrapped_file_key(&intermediate, user_key, work)
 }
 
-fn unwrapped_file_key(intermediate: &[u8], wrapped: &[u8]) -> Option<Vec<u8>> {
+fn unwrapped_file_key(
+    intermediate: &[u8],
+    wrapped: &[u8],
+    work: &WorkMeter,
+) -> Result<Option<Vec<u8>>, InputError> {
     if wrapped.len() != HASH_BYTES {
-        return None;
+        return Ok(None);
     }
-    let mut chain =
-        cbc::Decryptor::<Aes256>::new_from_slices(intermediate, &[0u8; AES_BLOCK_BYTES]).ok()?;
+    charged_for_a_cipher_key(work)?;
+    charged_for_bytes_ciphered(work, wrapped.len())?;
+    let Ok(mut chain) =
+        cbc::Decryptor::<Aes256>::new_from_slices(intermediate, &[0u8; AES_BLOCK_BYTES])
+    else {
+        return Ok(None);
+    };
     let mut key = Vec::with_capacity(HASH_BYTES);
     for block in wrapped.chunks(AES_BLOCK_BYTES) {
-        let mut block = aes::Block::try_from(block).ok()?;
+        let Ok(mut block) = aes::Block::try_from(block) else {
+            return Ok(None);
+        };
         chain.decrypt_block(&mut block);
         key.extend_from_slice(&block);
     }
-    Some(key)
+    Ok(Some(key))
 }
 
-fn revision_6_hash(salt: &[u8], user_data: &[u8]) -> Vec<u8> {
-    let mut digest = Sha256::new();
-    digest.update(salt);
-    digest.update(user_data);
-    let mut hash = digest.finalize().to_vec();
+fn revision_6_hash(salt: &[u8], user_data: &[u8], work: &WorkMeter) -> Result<Vec<u8>, InputError> {
+    let mut hash = sha256(&[salt, user_data].concat(), work)?;
     let mut round = 0u32;
     loop {
         let one_input = [hash.as_slice(), user_data].concat();
+        let round_bytes = one_input.len().saturating_mul(REPEATS_OF_A_ROUND_INPUT);
+        charged_for_a_cipher_key(work)?;
+        charged_for_bytes_ciphered(work, round_bytes)?;
         let mut enciphered = one_input.repeat(REPEATS_OF_A_ROUND_INPUT);
         let (Some(key), Some(iv)) = (
             hash.get(..AES_BLOCK_BYTES),
             hash.get(AES_BLOCK_BYTES..HASH_BYTES),
         ) else {
-            return hash;
+            return Ok(hash);
         };
         let Ok(mut chain) = cbc::Encryptor::<Aes128>::new_from_slices(key, iv) else {
-            return hash;
+            return Ok(hash);
         };
         for block in enciphered.chunks_mut(AES_BLOCK_BYTES) {
             if let Ok(mut whole) = aes::Block::try_from(&*block) {
@@ -186,5 +274,71 @@ fn revision_6_hash(salt: &[u8], user_data: &[u8]) -> Vec<u8> {
         }
     }
     hash.truncate(HASH_BYTES);
-    hash
+    Ok(hash)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+    use super::*;
+
+    const FILE_KEY: [u8; 32] = *b"the file key of a revision 6 pdf";
+
+    fn wrapped(intermediate: &[u8]) -> Vec<u8> {
+        let mut chain =
+            cbc::Encryptor::<Aes256>::new_from_slices(intermediate, &[0u8; AES_BLOCK_BYTES])
+                .unwrap();
+        let mut wrapped = Vec::new();
+        for block in FILE_KEY.chunks(AES_BLOCK_BYTES) {
+            let mut block = aes::Block::try_from(block).unwrap();
+            chain.encrypt_block(&mut block);
+            wrapped.extend_from_slice(&block);
+        }
+        wrapped
+    }
+
+    #[test]
+    fn an_owner_match_without_a_whole_owner_key_falls_back_to_the_user_check() {
+        let user_salts = b"uvsaltsUkeysalt!";
+        let work = WorkMeter::unlimited();
+        let mut user = revision_6_hash(&user_salts[..8], &[], &work).unwrap();
+        user.extend_from_slice(user_salts);
+        let user_key = wrapped(&revision_6_hash(&user_salts[8..], &[], &work).unwrap());
+        let owner_salts = b"ovsaltsOkeysalt!";
+        let mut owner = revision_6_hash(&owner_salts[..8], &user, &work).unwrap();
+        owner.extend_from_slice(owner_salts);
+        for owner_key in [None, Some([7u8; 16].as_slice())] {
+            let material = KeyMaterial {
+                revision: Revision::Six,
+                owner: &owner,
+                user: &user,
+                permissions: -4,
+                document_id: b"id",
+                owner_key,
+                user_key: Some(&user_key),
+            };
+            assert_eq!(
+                file_key_of_the_empty_password(&material, &work).unwrap(),
+                Some(FILE_KEY.to_vec())
+            );
+        }
+    }
+
+    #[test]
+    fn every_round_of_a_revision_6_key_is_charged_before_it_runs() {
+        let unlimited = WorkMeter::unlimited();
+        let user_salts = b"uvsaltsUkeysalt!";
+        revision_6_hash(&user_salts[..8], &[], &unlimited).unwrap();
+        let one_hash = unlimited.spent();
+        let least_round_bytes = 64 * 32;
+        let least_charged_for_the_rounds = 64 * least_round_bytes * 20 / 35;
+        assert!(
+            one_hash >= least_charged_for_the_rounds,
+            "{one_hash} units for a hash of at least 64 rounds"
+        );
+        let short = WorkMeter::allowing(one_hash / 2);
+        assert!(revision_6_hash(&user_salts[..8], &[], &short).is_err());
+        assert!(short.spent() <= one_hash / 2 + 2 * least_round_bytes * 20 / 35 + 200);
+    }
 }

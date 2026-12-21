@@ -134,7 +134,7 @@ fn open<'o>(
         in_the_trailer_window || document.encrypt_key_seen()
     };
     document.stop_watching_for_an_encrypt_key();
-    let decryption = decryption(&document, &table);
+    let decryption = decryption(&document, &table, &object.work())?;
     document.take_failure()?;
     Ok(Some(OpenDocument {
         document,
