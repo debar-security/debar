@@ -1,0 +1,221 @@
+#![forbid(unsafe_code)]
+#![allow(clippy::unwrap_used)]
+
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use acceptance::{
+    CompiledImage, compile, lowercase_hex, release_binaries, scratch_directory, write_file,
+};
+use md5::{Digest as _, Md5};
+
+const SETTINGS_REFUSED: i32 = 4;
+const DETECTED: i32 = 1;
+const CHECK_AT_START: &str = "--spill.check-at-start=true";
+const RECIPE: &str = "docs/serverless.md";
+const MORE_THAN_ANY_DISK: &str = "--spill.space=1048576TiB";
+const MORE_THAN_ANY_DISK_IN_BYTES: &str = "1152921504606846976";
+const MORE_THAN_ANY_MACHINE: &str = "--memory.produced-bytes=1048576TiB";
+const DETECTED_CONTENTS: &[u8] = b"an object a serverless function was handed to scan";
+const SIGNATURE_NAME: &str = "Serverless.Test.Detected";
+
+struct Function {
+    directory: PathBuf,
+    image: CompiledImage,
+    object: PathBuf,
+    spill_directory: PathBuf,
+}
+
+impl Function {
+    fn in_scratch(name: &str) -> Self {
+        let directory = scratch_directory(name).unwrap();
+        let databases = directory.join("databases");
+        std::fs::create_dir(&databases).unwrap();
+        write_file(
+            &databases.join("serverless.hdb"),
+            format!(
+                "{}:{}:{SIGNATURE_NAME}\n",
+                lowercase_hex(&Md5::digest(DETECTED_CONTENTS)),
+                DETECTED_CONTENTS.len()
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        let image = compile(&databases, &directory, "serverless").unwrap();
+        let object = directory.join("object");
+        write_file(&object, DETECTED_CONTENTS).unwrap();
+        let spill_directory = directory.join("spill");
+        std::fs::create_dir(&spill_directory).unwrap();
+        std::fs::set_permissions(&spill_directory, std::fs::Permissions::from_mode(0o700)).unwrap();
+        Self {
+            directory,
+            image,
+            object,
+            spill_directory,
+        }
+    }
+
+    fn scan(&self, settings: &[&str]) -> Output {
+        Command::new(&release_binaries().unwrap().debar)
+            .env_clear()
+            .arg("scan")
+            .arg("--image")
+            .arg(&self.image.image)
+            .arg("--confinement.required=false")
+            .arg("--output.format=json-lines")
+            .arg(format!(
+                "--spill.directory={}",
+                self.spill_directory.display()
+            ))
+            .args(settings)
+            .arg(&self.object)
+            .output()
+            .unwrap()
+    }
+
+    fn left_by_an_ended_process(&self) -> PathBuf {
+        let left = self
+            .spill_directory
+            .join("debar-spill-0123456789abcdef0123456789abcdef");
+        std::fs::create_dir_all(left.join("nested")).unwrap();
+        write_file(&left.join("nested/spill-left"), &[0; 4096]).unwrap();
+        std::fs::set_permissions(&left, std::fs::Permissions::from_mode(0o700)).unwrap();
+        left
+    }
+}
+
+impl Drop for Function {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.directory);
+    }
+}
+
+fn said(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+fn assert_refused(requirement: &str, output: &Output, named: &[&str]) {
+    let said = said(output);
+    assert_eq!(
+        output.status.code(),
+        Some(SETTINGS_REFUSED),
+        "{requirement}: {said}"
+    );
+    assert!(
+        output.stdout.is_empty(),
+        "{requirement}: something was scanned"
+    );
+    for name in named.iter().chain(&["spill.check-at-start", RECIPE]) {
+        assert!(
+            said.contains(name),
+            "{requirement}: {name} not named: {said}"
+        );
+    }
+}
+
+fn assert_detected(requirement: &str, output: &Output) {
+    let results = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(DETECTED),
+        "{requirement}: {}",
+        said(output)
+    );
+    assert!(results.contains(SIGNATURE_NAME), "{requirement}: {results}");
+}
+
+#[test]
+fn with_spill_check_at_start_debar_scan_refuses_to_start_when_this_process_may_use_less_memory_than_one_scans_peak()
+ {
+    const REQUIREMENT: &str = "With spill.check-at-start, debar scan Refuses To Start When This Process May Use Less Memory Than One Scan's Peak";
+    let function = Function::in_scratch("serverless-memory");
+
+    let refused = function.scan(&[CHECK_AT_START, MORE_THAN_ANY_MACHINE]);
+    assert_refused(REQUIREMENT, &refused, &["memory", "peak", "bytes"]);
+
+    let unbounded = function.scan(&[CHECK_AT_START, "--memory.produced-bytes=unbounded"]);
+    assert_refused(REQUIREMENT, &unbounded, &["peak", "unbounded"]);
+
+    assert_detected(REQUIREMENT, &function.scan(&[CHECK_AT_START]));
+}
+
+#[test]
+fn with_spill_check_at_start_debar_scan_refuses_to_start_when_spill_directory_has_less_free_space_than_spill_space()
+ {
+    const REQUIREMENT: &str = "With spill.check-at-start, debar scan Refuses To Start When spill.directory Has Less Free Space Than spill.space";
+    let function = Function::in_scratch("serverless-spill-space");
+
+    let refused = function.scan(&[CHECK_AT_START, MORE_THAN_ANY_DISK]);
+    assert_refused(
+        REQUIREMENT,
+        &refused,
+        &[
+            "spill.directory",
+            "bytes free",
+            "spill.space",
+            MORE_THAN_ANY_DISK_IN_BYTES,
+        ],
+    );
+
+    let missing = function.directory.join("no-spill-directory");
+    let unmade = Command::new(&release_binaries().unwrap().debar)
+        .env_clear()
+        .arg("scan")
+        .arg("--image")
+        .arg(&function.image.image)
+        .arg("--confinement.required=false")
+        .arg(CHECK_AT_START)
+        .arg(format!("--spill.directory={}", missing.display()))
+        .arg(&function.object)
+        .output()
+        .unwrap();
+    assert_refused(REQUIREMENT, &unmade, &[path_text(&missing)]);
+}
+
+#[test]
+fn with_spill_check_at_start_debar_scan_removes_the_spill_directories_ended_processes_left_before_it_scans()
+ {
+    const REQUIREMENT: &str = "With spill.check-at-start, debar scan Removes The Spill Directories Ended Processes Left Before It Scans";
+    let function = Function::in_scratch("serverless-warm-sandbox");
+    let left = function.left_by_an_ended_process();
+
+    let scanned = function.scan(&[CHECK_AT_START]);
+    assert_detected(REQUIREMENT, &scanned);
+    assert!(!left.exists(), "{REQUIREMENT}: {} is kept", left.display());
+}
+
+#[test]
+fn spill_check_at_start_is_off_by_default_and_off_it_refuses_nothing() {
+    const REQUIREMENT: &str = "spill.check-at-start Is Off By Default, And Off It Refuses Nothing";
+    let function = Function::in_scratch("serverless-off");
+
+    let listed = Command::new(&release_binaries().unwrap().debar)
+        .env_clear()
+        .arg("settings")
+        .output()
+        .unwrap();
+    let listed = String::from_utf8(listed.stdout).unwrap();
+    assert!(
+        listed
+            .lines()
+            .any(|line| line == "spill.check-at-start = false # default"),
+        "{REQUIREMENT}: {listed}"
+    );
+
+    let short_of_both = function.scan(&[MORE_THAN_ANY_MACHINE, MORE_THAN_ANY_DISK]);
+    assert_detected(REQUIREMENT, &short_of_both);
+    assert!(
+        said(&short_of_both).contains("spill.directory")
+            && !said(&short_of_both).contains("spill.check-at-start"),
+        "{REQUIREMENT}: {}",
+        said(&short_of_both)
+    );
+
+    let switched_off = function.scan(&["--spill.check-at-start=false", MORE_THAN_ANY_MACHINE]);
+    assert_detected(REQUIREMENT, &switched_off);
+}
+
+fn path_text(path: &Path) -> &str {
+    path.to_str().unwrap()
+}

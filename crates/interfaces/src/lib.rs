@@ -17,6 +17,7 @@ mod scanner;
 mod setting_values;
 mod settings_listing;
 mod settings_table;
+mod start_check;
 pub mod update;
 mod walking;
 
@@ -56,6 +57,7 @@ pub use settings_table::{
     settings_table,
 };
 
+pub use start_check::{MemorySetBy, SERVERLESS_RECIPE, StartRefusal};
 pub use walking::{Continue, SkipReason, ThreadsError};
 
 #[doc(hidden)]

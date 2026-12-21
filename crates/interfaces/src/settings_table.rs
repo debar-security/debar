@@ -172,6 +172,7 @@ pub enum SettingId {
     SpillDirectory,
     SpillSpace,
     SpillMode,
+    SpillCheckAtStart,
     ImagePath,
     UpdateDirectory,
     OwnDatabases,
@@ -301,7 +302,7 @@ const SCAN_SPEED_SIZING: &str = "processor time grows in proportion to the bytes
 
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn settings_table() -> [Setting; 83] {
+pub fn settings_table() -> [Setting; 84] {
     [
         Setting {
             id: SettingId::FileSize,
@@ -1111,6 +1112,16 @@ pub fn settings_table() -> [Setting; 83] {
                 bounds: "where a scan keeps the produced content `memory.produced-bytes` cannot hold",
                 sizing: "at `temp-file`, that content takes disk in `spill.directory`, at most `spill.space` for one scan, and memory stays within `memory.produced-bytes`",
             },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::AtRestart,
+        },
+        Setting {
+            id: SettingId::SpillCheckAtStart,
+            scope: Scope::Spill,
+            setting: "check-at-start",
+            kind: Kind::Switch { default: false },
+            does: "Whether `debar scan` checks, before it scans, that this machine can hold one scan, and refuses to start, naming the serverless recipe in `docs/serverless.md`, when it cannot: it first makes its private spill directory in `spill.directory`, removing those that ended processes left there, such as one an earlier invocation killed at its time limit made, then refuses when the memory this process may use, the least of its control groups' limits and the machine's memory, is below one scan's peak at these settings, or when `spill.directory` has less free space for this user than `spill.space` lets one scan's spill take. Neither check changes a result, only whether the scan starts. Off, the default, nothing is made or checked until a scan spills, and a shortage of free space is only warned of. The serverless recipe turns it on.",
+            bound: Bound::NotABound,
             per_request: PerRequest::NotAllowed,
             applies: Applies::AtRestart,
         },
