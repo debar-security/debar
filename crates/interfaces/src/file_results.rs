@@ -8,8 +8,7 @@ use std::sync::{Mutex, PoisonError};
 use debar_image::Image;
 use debar_platform::input::{InputError, ScannedFile};
 use debar_platform::spill::Shortage;
-use debar_platform::terminal::acted_on_by_a_terminal;
-pub use debar_platform::terminal::terminal_safe;
+use debar_platform::terminal::{self, acted_on_by_a_terminal};
 use debar_platform::threads::{self, ThreadCount, each_as_it_finishes};
 use debar_platform::walk::{WalkFailure, Walked, walk};
 use debar_scan::{
@@ -841,6 +840,11 @@ pub fn json_line(result: &FileResult, provenance: &Provenance) -> String {
             }
             line
         })
+}
+
+#[must_use]
+pub fn terminal_safe(text: &str) -> String {
+    terminal::terminal_safe(text)
 }
 
 #[must_use]
