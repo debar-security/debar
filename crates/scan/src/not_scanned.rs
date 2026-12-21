@@ -33,7 +33,6 @@ pub struct ContentNotScanned {
     pub first: LayerId,
     pub what: WhatWasNotScanned,
     pub cause: NotScannedCause,
-    pub at_least: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
