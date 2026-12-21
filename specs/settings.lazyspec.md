@@ -72,6 +72,12 @@ How each setting is named and set, and what `debar settings` shows.
 - The output, with or without `--describe`, is itself a settings file, which read back gives the same values.
 - A settings file's path is shown with its control characters escaped, so a path holding a line break cannot add a setting.
 
+## debar settings --describe Ends With One Scan's Peak Memory, Kept Content And Temporary Space
+
+- `debar settings --describe` ends with three comment lines for the effective settings: one scan's peak memory, the content one scan may keep in memory and its spill together, and the temporary space one scan's spill may take.
+- Each is given in bytes, or as `unbounded` when a setting it depends on is unbounded.
+- A setting that adds to one of them, lowered by an amount, lowers it by that amount.
+
 ## spill.mode Is temp-file, And memory-only Is Refused
 
 - `spill.mode` is `temp-file` by default: produced content `memory.produced-bytes` cannot hold is sealed into the scan's spill.
