@@ -8,9 +8,10 @@ How much memory and temporary disk one scan can need, which settings decide it, 
 
 - The worst case for a 1 KB upload is the same as for a `limits.file-size` upload.
 - To bring memory and disk down, lower the settings. A smaller upload cap on its own does not lower them.
-- A file that reaches a limit is never reported clean. Its verdict is `incomplete`, `debar scan` exits 2, and the result names each limit reached, for example `{"kind":"not-scanned","limit":"file-size","setting":"limits.file-size"}`.
+- A file that reaches a limit and has no detection is never reported clean. Its verdict is `incomplete`, and the result names each limit reached, for example `{"kind":"not-scanned","limit":"file-size","setting":"limits.file-size"}`. `debar scan` exits 2 when that is the worst outcome of the files it scanned: a detection in any file gives exit 1, and a file that could not be scanned at all gives exit 3, ahead of it.
+- A file with a detection is `detected` even when a limit was reached, and its result still names the limit. The one file reported clean past a limit is one whose hash is on the false-positive list, which is clean by its hash.
 
-`debar settings --describe` ends with three lines that give one scan's needs at the settings it is given:
+`debar settings --describe` ends with a pointer to this page and three figures that give one scan's needs at the settings it is given:
 
 ```
 # What one scan may need at these settings; docs/sizing-memory-and-disk.md explains each figure.
@@ -19,7 +20,9 @@ How much memory and temporary disk one scan can need, which settings decide it, 
 # one scan's temporary space, its spill: 4092788736 bytes
 ```
 
-These are the figures at the defaults. Run it with your own settings file, or with `--limits.scan-size=...` and similar options, to get your figures. `debar scan --spill.check-at-start=true` refuses to start when the memory or the free space it has is below these figures, and names both. The serverless recipe, [serverless.md](./serverless.md), relies on that check.
+These are the figures at the defaults, for one scan. Run it with your own settings file, or with `--limits.scan-size=...` and similar options, to get your figures. They do not change with `threads.scans`: scans running at once each need their own, so multiply them by the scans at once (below).
+
+`debar scan --spill.check-at-start=true` makes these figures a check before it scans anything. It refuses to start, exits 4 and names both amounts when the memory the process may use (the least of its control groups' limits and the machine's memory) is below one scan's peak for each of the `threads.scans` scans running at once, at most `memory.budget`, or when `spill.directory` has less free space for this user than one scan's temporary space for each of them. Without it, a shortage of free space is only warned of, and an under-sized machine fails on the object that needs the room. The serverless recipe, [serverless.md](./serverless.md), turns the check on.
 
 ## What the spill is
 
@@ -27,9 +30,9 @@ A scan decodes and extracts content: the members of an archive, a decompressed s
 
 - **In memory first.** Up to `memory.produced-bytes` (16 MiB by default) of that content is held in memory.
 - **The spill takes the rest.** Content beyond `memory.produced-bytes` goes to the scan's **spill**: a temporary file in a private directory under `spill.directory` (`/var/tmp` by default). The file has no name, and it is encrypted under a key that never leaves the process. It is gone when the scan ends.
-- **`spill.space`** is how much of that temporary space the process's scans may hold at once. At its default, `auto`, it is one scan's worst case: the third figure above.
+- **`spill.space`** is how much temporary space **one scan** may take. Each scan a process runs at once has its own spill and its own `spill.space`; none is shared. Scans running at once can take `threads.scans` times it together, and `spill.directory` needs room for all of them. At its default, `auto`, it is one scan's worst case: the third figure above.
 
-The spill is space on disk, unless `spill.directory` is a memory filesystem. On many serverless platforms `/tmp` is memory, and then the spill is memory as well.
+The spill is space on disk, unless `spill.directory` is a memory filesystem. On many serverless platforms `/tmp` is memory, and then the spill is memory as well: add the temporary space to the memory figure, for each scan at once. `spill.directory` also holds whatever else is put there; in the serverless recipe that is the object being scanned, at most `limits.file-size`, and the copy of the image where it cannot be mapped in place, so give it room beside the spill.
 
 A scan that keeps less than `memory.produced-bytes` writes nothing to disk.
 
@@ -72,7 +75,7 @@ The biggest terms at the defaults, from `debar settings --describe`:
 | `limits.depth=8` (from 16), with `memory.picture=64MiB` and the upload limits below | 855,691,652 | −413,857,792, that is 51,732,224 a level |
 | the serverless profile ([serverless.md](./serverless.md)) | 1,053,052,292 | |
 
-The peak is an upper bound. Measured peak resident memory, including the image pages a scan touches, was between 22,404 KiB and 33,920 KiB for every crafted file below, at every profile on this page.
+The peak is an upper bound. Measured peak resident memory, including the image pages a scan touches, was at most 33,920 KiB for every crafted file below, at every profile on this page.
 
 ## Temporary space: what one scan may keep
 
@@ -92,9 +95,13 @@ The kept bound is the most that can be kept, not what a typical file keeps. Each
 
 The spill takes what the kept bound has beyond `memory.produced-bytes`, in whole **steps**. A step is 16,842,752 bytes on disk: 128 chunks of 128 KiB of content, each with 512 bytes of authentication tags. So one scan's temporary space at `spill.space=auto` is:
 
-⌈ (⌈kept bound ÷ 131,072⌉ − ⌊`memory.produced-bytes` ÷ 131,072⌋) ÷ 128 ⌉ × 16,842,752
+⌈ max(0, ⌈kept bound ÷ 131,072⌉ − ⌊`memory.produced-bytes` ÷ 131,072⌋) ÷ 128 ⌉ × 16,842,752
 
-At the defaults that is ⌈(31,144 − 128) ÷ 128⌉ = 243 steps, or 4,092,788,736 bytes. A set `spill.space` is used as given. Below one scan's worst case, content past it is not kept, and `spill.space` is named among the limits reached. `debar settings` warns when that can happen.
+At the defaults that is ⌈(31,144 − 128) ÷ 128⌉ = 243 steps, or 4,092,788,736 bytes. It is 0 when `memory.produced-bytes` holds all of the kept bound, such as at 10 GiB, and when `memory.produced-bytes` is `unbounded`, since nothing then spills; the peak memory is then far larger (14,070,995,076 bytes at 10 GiB) or `unbounded`.
+
+Because the steps are whole, lowering a limit by less than a step leaves the figure as it was: `limits.scan-size=399MiB` lowers the kept bound by 2 MiB (`limits.scan-size` counts twice) and the temporary space not at all. `limits.file-size` counts once for each of its 9 views at the default depth, so 1 MiB off it takes 9 MiB off the kept bound.
+
+A `spill.space` that is a size is the figure shown whatever the limits are, even with a limit `unbounded`; the spill keeps whole steps within it, so a little less than that figure can be used. At `unbounded` the figure is `unbounded`. Below one scan's worst case, content past it is not kept, and `spill.space` is named among the limits reached. `debar settings` warns when that can happen.
 
 ## What a crafted file reaches first
 
@@ -110,7 +117,7 @@ Measured with `debar scan` and the compiled official databases (3,647,104 signat
 | zip of 4 zips of 8 copies of the 1 GiB gzip (33,402,350 bytes) | 32 GiB | `file-size`; spill 88,424,544 | `scan-size`; spill 35,790,944 | `scan-size`; spill 45,264,992 |
 | 60 MiB of random bytes | itself | scanned whole: `clean`, exit 0 | `file-size`: not scanned, `incomplete`, exit 2 | |
 
-Every row with a limit was reported `incomplete` with exit code 2, naming the limit shown. None was reported clean. The order in which limits are reached:
+Every row with a limit was reported `incomplete` with exit code 2, naming the limit shown. None was reported clean, and none had a detection. The order in which limits are reached:
 
 - **`limits.file-size`** stops any one decoded object past it. A decompression bomb usually reaches it first: decoding stops a little past the limit, and that object is not scanned whole.
 - **`limits.scan-size`** stops the scan once the decoded objects scanned add up to it. Many members, or nesting, reach it first.
@@ -153,8 +160,8 @@ From `debar settings --describe` (memory / temporary space, in bytes):
 | 50 MiB | 3,350,642,308 / 6,467,616,768 | | 1,269,749,124 / 2,189,557,760 |
 | 100 MiB | 3,351,410,308 / 12,783,648,768 | | 1,269,998,724 / 4,244,373,504 |
 
-For the 10 MB site, `limits.scan-size=100MiB`, `limits.file-size=100MiB`, `limits.solid-blocks-kept=100MiB` and `memory.picture=64MiB` need about 1.3 GB of memory and 1.4 GB of temporary space for each scan running at once (`threads.scans`). `limits.file-size=10MiB` brings the temporary space to about 0.56 GB, at the cost of members over 10 MiB. `limits.depth=8` brings it to 505,282,560 bytes and the memory to 855,691,652, at the cost of nesting deeper than 8 levels.
+For the 10 MiB site, `limits.scan-size=100MiB`, `limits.file-size=100MiB`, `limits.solid-blocks-kept=100MiB` and `memory.picture=64MiB` need about 1.3 GB of memory and 1.4 GB of temporary space for each scan running at once (`threads.scans`). Beside that, the process holds at most 64 MiB of private memory once ready, and the pages of the image that scans touch count as memory too. Where `spill.directory` is a memory filesystem, the temporary space is memory as well: about 2.7 GB for each scan (1,269,653,124 + 1,414,791,168 bytes). `limits.file-size=10MiB` brings the temporary space to about 0.56 GB, at the cost of members over 10 MiB. `limits.depth=8` as well brings it to 505,282,560 bytes and the memory to 855,691,652, at the cost of nesting deeper than 8 levels.
 
-`limits.file-size` weighs most on disk, because the views term multiplies it by ⌊`limits.depth` ÷ 2⌋ + 1. `memory.picture` and `limits.depth` weigh most on memory. Every limit lowered leaves content past it not wholly scanned, and the scan names that limit; none is reported clean.
+`limits.file-size` weighs most on disk, because the views term multiplies it by ⌊`limits.depth` ÷ 2⌋ + 1. `memory.picture` and `limits.depth` weigh most on memory. Every limit lowered leaves content past it not wholly scanned, and the scan names that limit; a file with nothing detected is never reported clean.
 
-Several scans at once multiply these figures by `threads.scans`, within `memory.budget` and the shared `spill.space`.
+Several scans at once multiply these figures by the number of scans running at once, at most `threads.scans` (`auto` is the cores the process may use). Memory is held within `memory.budget` when it is set: a scan is admitted only once its peak fits what the scans running leave of it. Temporary space has no shared budget: each scan has its own `spill.space`, so `spill.directory` needs `threads.scans` times it.

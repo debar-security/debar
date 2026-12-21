@@ -596,6 +596,7 @@ fn debar_settings_describe_ends_with_one_scans_peak_memory_kept_content_and_temp
     const PEAK: &str = "one scan's peak memory";
     const KEPT: &str = "one scan's kept content, in memory and its spill together";
     const TEMPORARY: &str = "one scan's temporary space, its spill";
+    const STEP: u64 = 16_842_752;
     let defaults = one_scans_room(&[]);
     assert_eq!(
         defaults.keys().collect::<Vec<_>>(),
@@ -626,6 +627,65 @@ fn debar_settings_describe_ends_with_one_scans_peak_memory_kept_content_and_temp
     assert_eq!(unbounded[TEMPORARY], "unbounded", "{REQUIREMENT}");
     let unbounded = one_scans_room(&["--limits.files=unbounded"]);
     assert_eq!(unbounded[PEAK], "unbounded", "{REQUIREMENT}");
+
+    let sized_spill_with_unbounded_limit =
+        one_scans_room(&["--limits.scan-size=unbounded", "--spill.space=1GiB"]);
+    assert_eq!(
+        sized_spill_with_unbounded_limit[KEPT], "unbounded",
+        "{REQUIREMENT}"
+    );
+    assert_eq!(
+        bytes_of(&sized_spill_with_unbounded_limit[TEMPORARY]),
+        1 << 30,
+        "{REQUIREMENT}"
+    );
+    let unbounded_spill = one_scans_room(&["--spill.space=unbounded"]);
+    assert_eq!(unbounded_spill[TEMPORARY], "unbounded", "{REQUIREMENT}");
+    let nothing_spills = one_scans_room(&["--memory.produced-bytes=unbounded"]);
+    assert_eq!(nothing_spills[PEAK], "unbounded", "{REQUIREMENT}");
+    assert_eq!(nothing_spills[TEMPORARY], "0 bytes", "{REQUIREMENT}");
+    let nothing_spills_to_a_sized_spill =
+        one_scans_room(&["--memory.produced-bytes=unbounded", "--spill.space=1GiB"]);
+    assert_eq!(
+        nothing_spills_to_a_sized_spill[TEMPORARY], "0 bytes",
+        "{REQUIREMENT}"
+    );
+    let everything_held = one_scans_room(&["--memory.produced-bytes=10GiB"]);
+    assert_eq!(everything_held[KEPT], defaults[KEPT], "{REQUIREMENT}");
+    assert_eq!(everything_held[TEMPORARY], "0 bytes", "{REQUIREMENT}");
+
+    let scan_size_lowered = one_scans_room(&["--limits.scan-size=399MiB"]);
+    assert_eq!(
+        bytes_of(&defaults[KEPT]) - bytes_of(&scan_size_lowered[KEPT]),
+        2 << 20,
+        "{REQUIREMENT}"
+    );
+    assert_eq!(
+        scan_size_lowered[TEMPORARY], defaults[TEMPORARY],
+        "{REQUIREMENT}"
+    );
+    let scan_size_lowered_by_steps = one_scans_room(&["--limits.scan-size=300MiB"]);
+    let lowered_by =
+        bytes_of(&defaults[TEMPORARY]) - bytes_of(&scan_size_lowered_by_steps[TEMPORARY]);
+    assert!(
+        lowered_by > 0 && lowered_by.is_multiple_of(STEP),
+        "{REQUIREMENT}"
+    );
+    let file_size_lowered = one_scans_room(&["--limits.file-size=99MiB"]);
+    assert_eq!(
+        bytes_of(&defaults[KEPT]) - bytes_of(&file_size_lowered[KEPT]),
+        9 << 20,
+        "{REQUIREMENT}"
+    );
+
+    let many_scans_at_once = one_scans_room(&["--threads.scans=8"]);
+    assert_eq!(many_scans_at_once, defaults, "{REQUIREMENT}");
+    let many_scans_at_once_with_a_sized_spill =
+        one_scans_room(&["--threads.scans=8", "--spill.space=1GiB"]);
+    assert_eq!(
+        many_scans_at_once_with_a_sized_spill[TEMPORARY], spill_space[TEMPORARY],
+        "{REQUIREMENT}"
+    );
 }
 
 #[test]

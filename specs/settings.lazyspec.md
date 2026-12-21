@@ -75,8 +75,14 @@ How each setting is named and set, and what `debar settings` shows.
 ## debar settings --describe Ends With One Scan's Peak Memory, Kept Content And Temporary Space
 
 - `debar settings --describe` ends with three comment lines for the effective settings: one scan's peak memory, the content one scan may keep in memory and its spill together, and the temporary space one scan's spill may take.
-- Each is given in bytes, or as `unbounded` when a setting it depends on is unbounded.
-- A setting that adds to one of them, lowered by an amount, lowers it by that amount.
+- Each is given in bytes, or as `unbounded`.
+- Peak memory and kept content are `unbounded` when a setting they count is.
+- Temporary space is `spill.space` when that is a size, whatever the limits are, and `unbounded` when `spill.space` is `unbounded`.
+- At `spill.space` `auto`, temporary space is one scan's worst case in whole steps of 16,842,752 bytes, and `unbounded` when kept content is.
+- Temporary space is 0 bytes when `memory.produced-bytes` is `unbounded`, and at `auto` when `memory.produced-bytes` holds all of kept content, since nothing then spills.
+- A setting that is one term of one of them, lowered by an amount, lowers it by that amount for each time the figure counts it: `memory.picture` once in peak memory, `limits.solid-blocks-kept` once, `limits.scan-size` twice and `limits.file-size` once for each of ⌊`limits.depth` ÷ 2⌋ + 1 views in kept content.
+- At `auto`, a lowering that stays within a whole step leaves temporary space as it was, and a larger one lowers it by whole steps.
+- The three figures are one scan's, whatever `threads.scans` is: each scan running at once has its own spill and `spill.space`, and none is shared between scans.
 
 ## spill.mode Is temp-file, And memory-only Is Refused
 
