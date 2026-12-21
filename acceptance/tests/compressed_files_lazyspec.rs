@@ -527,6 +527,7 @@ fn xz_referring_back_beyond_64_mebibytes(filter: Option<&PreFilter>) -> (Vec<u8>
 
 fn matched_content(image: &Path, input: &Path, settings: &[&str]) -> Vec<Value> {
     let output = run(Command::new(&release_binaries().unwrap().debar)
+        .env_clear()
         .arg("matched-content")
         .arg("--image")
         .arg(image)
