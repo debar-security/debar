@@ -1,11 +1,11 @@
 #![forbid(unsafe_code)]
 
 use std::fmt::Write as _;
-use std::fs::{self, File};
+use std::fs::{self, File, TryLockError};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
@@ -146,12 +146,55 @@ fn pinned_databases_directory() -> Outcome<PathBuf> {
 }
 
 pub fn scratch_directory(name: &str) -> Outcome<PathBuf> {
-    let directory = target_directory().join("acceptance").join(name);
+    fresh_directory(target_directory().join("acceptance").join(name))
+}
+
+pub fn scratch_directory_on_a_linux_filesystem(name: &str) -> Outcome<PathBuf> {
+    fresh_directory(std::env::temp_dir().join("debar-acceptance").join(name))
+}
+
+fn fresh_directory(directory: PathBuf) -> Outcome<PathBuf> {
+    claim_for_this_test(&directory)?;
     if directory.exists() {
+        let _ = Command::new("chmod")
+            .arg("-R")
+            .arg("u+w")
+            .arg(&directory)
+            .output();
         fs::remove_dir_all(&directory)?;
     }
     fs::create_dir_all(&directory)?;
     Ok(directory)
+}
+
+fn claim_for_this_test(directory: &Path) -> Outcome<()> {
+    static CLAIMED: Mutex<Vec<(PathBuf, File)>> = Mutex::new(Vec::new());
+    let mut claimed = CLAIMED.lock().unwrap_or_else(PoisonError::into_inner);
+    if claimed.iter().any(|(held, _)| held == directory) {
+        return Ok(());
+    }
+    let locks = target_directory().join("acceptance-locks");
+    fs::create_dir_all(&locks)?;
+    let key = lowercase_hex(
+        Sha256::digest(directory.as_os_str().as_encoded_bytes())
+            .get(..8)
+            .unwrap_or_default(),
+    );
+    let lock = File::options()
+        .create(true)
+        .append(true)
+        .open(locks.join(format!("scratch-{key}.lock")))?;
+    match lock.try_lock() {
+        Ok(()) => {
+            claimed.push((directory.to_path_buf(), lock));
+            Ok(())
+        }
+        Err(TryLockError::WouldBlock) => Err(Failure(format!(
+            "{} is in use by another running test; no two tests may share a scratch directory name",
+            directory.display()
+        ))),
+        Err(TryLockError::Error(error)) => Err(error.into()),
+    }
 }
 
 pub struct CompiledImage {
@@ -175,11 +218,25 @@ pub fn compile(databases: &Path, into: &Path, name: &str) -> Outcome<CompiledIma
     })
 }
 
+pub fn exclusively_across_processes<T>(
+    name: &str,
+    work: impl FnOnce() -> Outcome<T>,
+) -> Outcome<T> {
+    let directory = target_directory().join("acceptance-locks");
+    fs::create_dir_all(&directory)?;
+    let lock = File::options()
+        .create(true)
+        .append(true)
+        .open(directory.join(format!("{name}.lock")))?;
+    lock.lock()?;
+    work()
+}
+
 pub fn official_image() -> Outcome<CompiledImage> {
-    static COMPILING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _one_at_a_time = COMPILING
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    exclusively_across_processes("official-image", compile_official_image)
+}
+
+fn compile_official_image() -> Outcome<CompiledImage> {
     let compiler = fs::read(&release_binaries()?.compiler)?;
     let directory = target_directory().join("acceptance").join(format!(
         "official-{}",
@@ -250,13 +307,27 @@ pub struct MemoryOnceReady {
 }
 
 pub fn memory_once_ready(image: &Path, into: &Path) -> Outcome<MemoryOnceReady> {
-    let input = into.join("input.fifo");
-    run(Command::new("mkfifo").arg(&input))?;
+    let copy = uncached_copy_no_other_process_holds(image, into)?;
+    let memory = memory_once_ready_mapping(&copy, into);
+    fs::remove_file(&copy)?;
+    memory
+}
+
+fn uncached_copy_no_other_process_holds(image: &Path, into: &Path) -> Outcome<PathBuf> {
+    let copy = into.join("measured.image");
+    fs::copy(image, &copy)?;
+    File::open(&copy)?.sync_all()?;
     run(Command::new("dd")
-        .arg(format!("if={}", image.display()))
+        .arg(format!("if={}", copy.display()))
         .arg("iflag=nocache")
         .arg("count=0")
         .arg("status=none"))?;
+    Ok(copy)
+}
+
+fn memory_once_ready_mapping(image: &Path, into: &Path) -> Outcome<MemoryOnceReady> {
+    let input = into.join("input.fifo");
+    run(Command::new("mkfifo").arg(&input))?;
     let mut child = Command::new(&release_binaries()?.debar)
         .arg("comparison-report")
         .arg("--image")

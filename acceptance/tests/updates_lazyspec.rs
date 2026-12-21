@@ -14,7 +14,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use acceptance::{pinned_databases, release_binaries, run, scratch_directory};
+use acceptance::{
+    pinned_databases, release_binaries, run, scratch_directory,
+    scratch_directory_on_a_linux_filesystem,
+};
 use loopback_certificates::loopback_certificates;
 use loopback_mirror::{LoopbackMirror, Served, Tls};
 
@@ -59,7 +62,17 @@ struct Deployment {
 
 impl Deployment {
     fn new(test: &str, files: &[&str]) -> Self {
-        let mut deployment = Self::compiling_for_real(test, files);
+        Self::remembering_compiles(Self::compiling_for_real(test, files))
+    }
+
+    fn on_a_linux_filesystem(test: &str, files: &[&str]) -> Self {
+        Self::remembering_compiles(Self::rooted_in(
+            scratch_directory_on_a_linux_filesystem(&format!("updates-{test}")).unwrap(),
+            files,
+        ))
+    }
+
+    fn remembering_compiles(mut deployment: Self) -> Self {
         let binaries = release_binaries().unwrap();
         let programs = deployment.root.join("remembering-compile");
         fs::create_dir(&programs).unwrap();
@@ -81,17 +94,13 @@ impl Deployment {
     }
 
     fn compiling_for_real(test: &str, files: &[&str]) -> Self {
-        let name = format!("updates-{test}");
-        let _ = Command::new("chmod")
-            .arg("-R")
-            .arg("u+w")
-            .arg(
-                acceptance::target_directory()
-                    .join("acceptance")
-                    .join(&name),
-            )
-            .output();
-        let root = scratch_directory(&name).unwrap();
+        Self::rooted_in(
+            scratch_directory(&format!("updates-{test}")).unwrap(),
+            files,
+        )
+    }
+
+    fn rooted_in(root: PathBuf, files: &[&str]) -> Self {
         let source = root.join("source");
         let published = root.join("published");
         let directory = root.join("updates");
@@ -1620,7 +1629,7 @@ fn own_databases_held_beyond_a_lowered_update_download_size_do_not_refuse_the_ne
 fn a_held_own_database_whose_name_is_not_text_refuses_the_update() {
     use std::os::unix::ffi::OsStrExt as _;
 
-    let deployment = Deployment::new("own-name-not-text", &SMALLEST_SIGNED_SET);
+    let deployment = Deployment::on_a_linux_filesystem("own-name-not-text", &SMALLEST_SIGNED_SET);
     let own = deployment.root.join("own");
     fs::create_dir(&own).unwrap();
     fs::set_permissions(&own, Permissions::from_mode(0o755)).unwrap();
@@ -1652,7 +1661,7 @@ fn an_image_folder_too_long_for_the_partial_link_is_refused_and_the_next_update_
     const REQUIREMENT: &str =
         "debar update Publishes A Folder's Signed Databases As One Generation At image.path";
     const LONGEST_FOLDER_WITH_ROOM: usize = 4_060;
-    let deployment = Deployment::new("long-image-folder", &SMALLEST_SIGNED_SET);
+    let deployment = Deployment::on_a_linux_filesystem("long-image-folder", &SMALLEST_SIGNED_SET);
     let root = fs::canonicalize(&deployment.root).unwrap();
     let too_long = folder_of_length(&root, 'a', LONGEST_FOLDER_WITH_ROOM + 1).join("image");
     let refused = deployment.update(&[&format!("--image.path={}", too_long.display())]);
