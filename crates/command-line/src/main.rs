@@ -32,6 +32,7 @@ const SETTINGS_USAGE: &str = "usage: debar settings [--settings-file FILE] [--de
   this text.";
 
 const SCAN_USAGE: &str = "usage: debar scan [--image IMAGE] [--settings-file FILE] [--SCOPE.SETTING=VALUE]... [--] PATH...\n\
+       debar scan [--image IMAGE] [--settings-file FILE] [--SCOPE.SETTING=VALUE]... [--stdin-length BYTES] -\n\
   Scans each file named, and each regular file under each directory named, with the compiled\n\
   IMAGE, or without --image the one at image.path that debar update publishes, and writes one result per file as that file finishes: as JSON Lines, or as text on a\n\
   terminal (output.format). A symbolic link is followed only when it is named. Settings are\n\
@@ -44,7 +45,10 @@ const SCAN_USAGE: &str = "usage: debar scan [--image IMAGE] [--settings-file FIL
   once its image is mapped, starts no program, opens no socket and reaches no file but those\n\
   under the image's directory and the paths named, read only, and its own private directory in\n\
   spill.directory. Where the system offers less, it refuses to start unless confinement.required\n\
-  is off.";
+  is off. With - alone in place of the paths, it scans standard input as one file named stdin,\n\
+  held whole up to 16 MiB, and with --stdin-length exactly BYTES of it: a stream that ends\n\
+  sooner gets an error record of kind stream-cut-short, and one announced longer than\n\
+  limits.file-size gets the result a file of that length gets, without a byte read.";
 
 const UPDATE_USAGE: &str = "usage: debar update [--from FOLDER] [--replace-unaccounted-image] [--settings-file FILE]\n\
                     [--SCOPE.SETTING=VALUE]...\n\
@@ -127,14 +131,51 @@ enum ScanRequest {
     Scan {
         image: Option<PathBuf>,
         given: GivenSettings,
-        paths: Vec<PathBuf>,
+        what: WhatIsScanned,
     },
 }
+
+enum WhatIsScanned {
+    Paths(Vec<PathBuf>),
+    StandardInput { announced_length: Option<u64> },
+}
+
+impl WhatIsScanned {
+    fn from_operands(paths: Vec<PathBuf>, announced_length: Option<u64>) -> Result<Self, String> {
+        let standard_input_named = paths
+            .iter()
+            .any(|path| path.as_os_str() == STANDARD_INPUT_OPERAND);
+        match (paths.as_slice(), announced_length) {
+            ([], _) => Err("no path to scan is given".to_owned()),
+            ([only], announced_length) if only.as_os_str() == STANDARD_INPUT_OPERAND => {
+                Ok(Self::StandardInput { announced_length })
+            }
+            (_, _) if standard_input_named => Err(format!(
+                "{STANDARD_INPUT_OPERAND} scans standard input alone, and is given beside another path or more than once"
+            )),
+            (_, Some(_)) => Err(format!(
+                "{STDIN_LENGTH_OPTION} is given without {STANDARD_INPUT_OPERAND}"
+            )),
+            (_, None) => Ok(Self::Paths(paths)),
+        }
+    }
+
+    fn named_paths(&self) -> &[PathBuf] {
+        match self {
+            Self::Paths(paths) => paths,
+            Self::StandardInput { .. } => &[],
+        }
+    }
+}
+
+const STANDARD_INPUT_OPERAND: &str = "-";
+const STDIN_LENGTH_OPTION: &str = "--stdin-length";
 
 fn scan_request_from(mut options: &[OsString]) -> Result<ScanRequest, String> {
     let mut image = None;
     let mut given = given_from_the_environment();
     let mut paths = Vec::new();
+    let mut announced_length = None;
     while let Some((option, rest)) = options.split_first() {
         options = rest;
         if option == "--" {
@@ -157,18 +198,37 @@ fn scan_request_from(mut options: &[OsString]) -> Result<ScanRequest, String> {
             };
             image = Some(PathBuf::from(file));
             options = rest;
+        } else if option == STDIN_LENGTH_OPTION {
+            if announced_length.is_some() {
+                return Err(format!("{STDIN_LENGTH_OPTION} is given more than once"));
+            }
+            let Some((length, rest)) = options.split_first() else {
+                return Err(format!("{STDIN_LENGTH_OPTION} has no length after it"));
+            };
+            announced_length = Some(announced_length_from(length)?);
+            options = rest;
         } else if !read_setting_option(option, &mut options, &mut given)? {
             return Err(format!("{option} is not an option of debar scan"));
         }
     }
-    if paths.is_empty() {
-        return Err("no path to scan is given".to_owned());
-    }
     Ok(ScanRequest::Scan {
         image,
         given,
-        paths,
+        what: WhatIsScanned::from_operands(paths, announced_length)?,
     })
+}
+
+fn announced_length_from(given: &OsString) -> Result<u64, String> {
+    given
+        .to_str()
+        .filter(|digits| !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()))
+        .and_then(|digits| digits.parse().ok())
+        .ok_or_else(|| {
+            format!(
+                "{STDIN_LENGTH_OPTION} takes the stream's length in bytes, as decimal digits, not {}",
+                given.to_string_lossy()
+            )
+        })
 }
 
 const IMAGE_OPTION: &str = "--image";
@@ -176,7 +236,7 @@ const IMAGE_OPTION: &str = "--image";
 type ScanAsked = (
     Option<PathBuf>,
     GivenSettings,
-    Vec<PathBuf>,
+    WhatIsScanned,
     InheritedDescriptors,
 );
 
@@ -186,25 +246,22 @@ fn scan_asked_with_only_the_standard_streams(options: &[OsString]) -> Result<Sca
             println!("{SCAN_USAGE}");
             return Err(ExitCode::SUCCESS);
         }
-        Ok(ScanRequest::Scan {
-            image,
-            given,
-            paths,
-        }) => (image, given, paths),
+        Ok(ScanRequest::Scan { image, given, what }) => (image, given, what),
         Err(refusal) => {
             say(&refusal);
             eprintln!("{SCAN_USAGE}");
             return Err(ExitCode::from(SETTINGS_REFUSED));
         }
     };
-    let (image, given, paths) = asked;
-    let kept: Vec<PathBuf> = paths
+    let (image, given, what) = asked;
+    let kept: Vec<PathBuf> = what
+        .named_paths()
         .iter()
         .chain(given.settings_file.as_ref())
         .cloned()
         .collect();
     match close_the_inherited_descriptors(&kept) {
-        Ok(inherited) => Ok((image, given, paths, inherited)),
+        Ok(inherited) => Ok((image, given, what, inherited)),
         Err(error) => {
             say(&error.to_string());
             Err(ExitCode::from(SETTINGS_REFUSED))
@@ -213,7 +270,7 @@ fn scan_asked_with_only_the_standard_streams(options: &[OsString]) -> Result<Sca
 }
 
 fn scan_command(options: &[OsString]) -> ExitCode {
-    let (image_path, given, paths, inherited) =
+    let (image_path, given, what, inherited) =
         match scan_asked_with_only_the_standard_streams(options) {
             Ok(asked) => asked,
             Err(ended) => return ended,
@@ -272,7 +329,7 @@ fn scan_command(options: &[OsString]) -> ExitCode {
     let fold = |result: &FileResult| worst.set(worst.get().max(result.outcome()));
     let mut unwritable = None;
     let mut output = std::io::stdout().lock();
-    let written = |result: &FileResult, provenance: &Provenance| {
+    let mut written = |result: &FileResult, provenance: &Provenance| {
         fold(result);
         let line = if as_text {
             text_line(result, provenance)
@@ -287,11 +344,20 @@ fn scan_command(options: &[OsString]) -> ExitCode {
             }
         }
     };
-    if let Err(refused) = confine_the_scan(&scanner, &paths, &inherited) {
+    if let Err(refused) = confine_the_scan(&scanner, what.named_paths(), &inherited) {
         say(&refused);
         return ExitCode::from(SETTINGS_REFUSED);
     }
-    let walk_ended = per_scan.scan_paths(paths, written, |result, _| fold(result));
+    let walk_ended = match what {
+        WhatIsScanned::Paths(paths) => {
+            per_scan.scan_paths(paths, written, |result, _| fold(result))
+        }
+        WhatIsScanned::StandardInput { announced_length } => {
+            let (result, provenance) = per_scan.scan_standard_input(announced_length);
+            let _: Continue = written(&result, &provenance);
+            Ok(())
+        }
+    };
     let end = match (walk_ended, unwritable) {
         (_, Some(error)) => {
             say(&format!("cannot write the results: {error}"));

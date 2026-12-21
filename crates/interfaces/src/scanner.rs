@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use debar_platform::input::{InputError, ScannedFile};
+use debar_platform::input::{InputError, ScannedFile, standard_input};
 use debar_scan::{ProcessSpill, ScanSettings, SpillOfTheProcess};
 
 use crate::admission::{Admission, AdmittedPeak};
@@ -19,6 +19,8 @@ use crate::held_image::HeldImage;
 use crate::image_handle::{Image, ImageError};
 use crate::scan_stop::ScanStop;
 use crate::walking::Continue;
+
+const STANDARD_INPUT_NAME: &str = "stdin";
 
 pub struct Scanner {
     image: Image,
@@ -194,6 +196,46 @@ impl PerScanSettings<'_> {
                 None => ScannedFile::from_stream(stream, allowance, passes_the_file_size_at),
             }
         })
+    }
+
+    #[must_use]
+    pub fn scan_stream_of_announced_length(
+        &self,
+        stream: &mut dyn Read,
+        announced_length: u64,
+        name: PathBuf,
+    ) -> (FileResult, Provenance) {
+        self.scanned_once_admitted(name, |settings| {
+            let passes_the_file_size_at = settings
+                .limits
+                .largest_file
+                .map(|largest| largest.saturating_add(1));
+            let allowance = settings.read_allowance();
+            match &self.stop {
+                Some(stop) => ScannedFile::from_announced_stream(
+                    &mut stop.checked_between_reads(stream),
+                    announced_length,
+                    allowance,
+                    passes_the_file_size_at,
+                ),
+                None => ScannedFile::from_announced_stream(
+                    stream,
+                    announced_length,
+                    allowance,
+                    passes_the_file_size_at,
+                ),
+            }
+        })
+    }
+
+    #[must_use]
+    pub fn scan_standard_input(&self, announced_length: Option<u64>) -> (FileResult, Provenance) {
+        let mut stream = standard_input();
+        let name = PathBuf::from(STANDARD_INPUT_NAME);
+        match announced_length {
+            Some(length) => self.scan_stream_of_announced_length(&mut stream, length, name),
+            None => self.scan_stream(&mut stream, name),
+        }
     }
 
     fn scanned_once_admitted(

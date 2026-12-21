@@ -174,6 +174,7 @@ pub enum FileErrorKind {
     SpillUnreadable,
     StoreBoundExceeded,
     StreamTooLarge,
+    StreamCutShort,
     ShuttingDown,
     ScanWallTime,
     ScanFailed,
@@ -194,6 +195,7 @@ impl FileErrorKind {
             Self::SpillUnreadable => "spill-unreadable",
             Self::StoreBoundExceeded => "store-bound-exceeded",
             Self::StreamTooLarge => "stream-too-large",
+            Self::StreamCutShort => "stream-cut-short",
             Self::ShuttingDown => StopReason::ShuttingDown.name(),
             Self::ScanWallTime => StopReason::ScanWallTime.name(),
             Self::ScanFailed => "scan-failed",
@@ -591,6 +593,7 @@ fn input_bound_that_ended(error: &InputError) -> Option<(&'static str, SettingId
         | InputError::Directory { .. }
         | InputError::NotARegularFile { .. }
         | InputError::StreamTooLarge { .. }
+        | InputError::StreamCutShort { .. }
         | InputError::Unreadable { .. }
         | InputError::ChangedWhileScanned(_)
         | InputError::StateUnreadable { .. }
@@ -674,6 +677,7 @@ fn failed_by_input(
         InputError::ChangedWhileScanned(_) => FileErrorKind::ChangedWhileScanned,
         InputError::SpillUnreadable(_) => FileErrorKind::SpillUnreadable,
         InputError::StreamTooLarge { .. } => FileErrorKind::StreamTooLarge,
+        InputError::StreamCutShort { .. } => FileErrorKind::StreamCutShort,
         InputError::Unreadable { .. }
         | InputError::StateUnreadable { .. }
         | InputError::BeyondTheEnd { .. }

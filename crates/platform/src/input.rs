@@ -26,6 +26,10 @@ pub enum InputError {
         largest: u64,
         length_read: u64,
     },
+    StreamCutShort {
+        announced: u64,
+        arrived: u64,
+    },
     Unreadable {
         offset: u64,
         reason: io::Error,
@@ -55,6 +59,7 @@ impl InputError {
             | Self::Directory { .. }
             | Self::NotARegularFile { .. }
             | Self::StreamTooLarge { .. }
+            | Self::StreamCutShort { .. }
             | Self::Unreadable { .. }
             | Self::ChangedWhileScanned { .. }
             | Self::StateUnreadable { .. }
@@ -86,6 +91,10 @@ impl fmt::Display for InputError {
             Self::StreamTooLarge { largest, .. } => write!(
                 formatter,
                 "the scanned stream is longer than the {largest} bytes Debar holds of a stream"
+            ),
+            Self::StreamCutShort { announced, arrived } => write!(
+                formatter,
+                "the scanned stream ended after {arrived} of the {announced} bytes announced"
             ),
             Self::Unreadable { offset, reason } => {
                 write!(
@@ -389,6 +398,30 @@ impl ScannedFile {
         })
     }
 
+    pub fn from_announced_stream(
+        stream: &mut dyn Read,
+        announced: u64,
+        allowance: u64,
+        passes_the_file_size_at: Option<u64>,
+    ) -> Result<Self, InputError> {
+        if passes_the_file_size_at.is_some_and(|passes_at| announced >= passes_at)
+            || announced > LARGEST_STREAM_HELD
+        {
+            return Err(InputError::StreamTooLarge {
+                largest: LARGEST_STREAM_HELD,
+                length_read: announced,
+            });
+        }
+        let held = exactly_the_announced_bytes(stream, announced)?;
+        Ok(Self {
+            content: Content::HeldStream(held),
+            length: announced,
+            remaining_allowance: Cell::new(allowance),
+            allowance,
+            bytes_read_again: Cell::new(0),
+        })
+    }
+
     fn from_open(mut file: File, path: &Path, allowance: u64) -> Result<Self, InputError> {
         let unopenable = |reason| InputError::Unopenable {
             path: path.to_path_buf(),
@@ -587,6 +620,41 @@ fn held_stream(
         largest,
         length_read,
     })
+}
+
+fn exactly_the_announced_bytes(
+    stream: &mut dyn Read,
+    announced: u64,
+) -> Result<Vec<u8>, InputError> {
+    let mut chunk = vec![0_u8; STREAM_READ_CHUNK];
+    let mut held = Vec::new();
+    while length_of(&held) < announced {
+        let arrived = length_of(&held);
+        let read = read_some(
+            stream,
+            announced.saturating_sub(arrived),
+            &mut chunk,
+            arrived,
+        )?;
+        if read.is_empty() {
+            return Err(InputError::StreamCutShort { announced, arrived });
+        }
+        held.extend_from_slice(read);
+    }
+    Ok(held)
+}
+
+pub struct StandardInput(io::Stdin);
+
+#[must_use]
+pub fn standard_input() -> StandardInput {
+    StandardInput(io::stdin())
+}
+
+impl Read for StandardInput {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        self.0.read(into)
+    }
 }
 
 const STREAM_READ_CHUNK: usize = 64 * 1024;

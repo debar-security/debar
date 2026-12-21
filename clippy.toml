@@ -25,6 +25,7 @@ disallowed-types = [
 ]
 
 disallowed-methods = [
+    { path = "std::io::stdin", reason = "standard input is scanned content, reached only through the platform layer's input gate (Constitution §9)" },
     { path = "std::fs::read", reason = "files are reached through the platform layer's filesystem gate (Constitution §9)" },
     { path = "std::fs::read_to_string", reason = "files are reached through the platform layer's filesystem gate (Constitution §9)" },
     { path = "std::fs::write", reason = "files are reached through the platform layer's filesystem gate (Constitution §9)" },
