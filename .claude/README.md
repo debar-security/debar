@@ -33,7 +33,7 @@ They need `GH_TOKEN` exported (`export GH_TOKEN="$(gh auth token)"`, with the `p
 | Task | Used by |
 | --- | --- |
 | `claim <issue>... [--branch <b>]` | `claim`, `pr` |
-| `classify-work <issue> [--theme …] [--kind …] [--area …] [--impact …] [--why …]`, `--options`, `--add-area` | `claim`, `pr` |
+| `classify-work <issue> [--theme …] [--kind …] [--area …] [--impact …] [--goal …] [--why …]`, `--options`, `--add-area` | `claim`, `pr` |
 | `record-pull-request-size`, `ready-for-review` | `pr` |
 | `claim-next [<issue> [--include-blocked]]`, `claim-next --peek` | `autofix`, `run-unattended` |
 | `check-claim <issue>...`, `issue-brief <issue>`, `hand-back <issue> (--body-file <f> \| --release-only)` | `autofix` |
@@ -45,7 +45,7 @@ They need `GH_TOKEN` exported (`export GH_TOKEN="$(gh auth token)"`, with the `p
 The "Debar" project, https://github.com/orgs/debar-security/projects/1, linked to this repository and to the comparison harness's.
 
 - **Status**: Open (not yet claimed), In Progress (held by the branch in **Branch** or an open pull request), In Review (pull request ready), Done (merged or closed). The board's workflows set Open when an item is added and Done when it closes or its pull request merges.
-- **Classification**: Theme, Kind, Area, Impact and Why it matters, chosen by [`skills/claim/work-classification.md`](./skills/claim/work-classification.md); **Lines changed** and **Files changed** for pull requests.
+- **Classification**: Theme, Kind, Area, Impact, Goal and Why it matters, chosen by [`skills/claim/work-classification.md`](./skills/claim/work-classification.md); **Lines changed** and **Files changed** for pull requests.
 - **Issue types**: Task, Bug, Feature. **Labels** the workflow reads: `agent-blocked` (an agent handed it back), `needs-decision` (a person must decide first); scheduled runs pass both over.
 - **Adding issues**: a user-owned project cannot be set to add a repository's issues by itself from the API, so create issues with `--project Debar` (the `claim` skill does); a claim or classification adds any issue that is missing. The `assign-issue-creator` workflow assigns every new issue to whoever opened it.
 - Harness issues live in the harness repository and on the same board, under the same rules. Its checkout has no `xtask`: claim a harness issue by checking on the board that no live branch or open pull request holds it, then setting its Branch and Status (In Progress) there and assigning yourself.

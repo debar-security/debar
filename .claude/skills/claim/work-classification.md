@@ -1,6 +1,6 @@
 # Work classification
 
-Every issue and pull request on the "Debar" board carries a Theme, Kind, Area, Impact and one sentence on why it matters. The options and what each one means live on the board, nowhere else. Read them before choosing:
+Every issue and pull request on the "Debar" board carries a Theme, Kind, Area, Goal, Impact and one sentence on why it matters. The options and what each one means live on the board, nowhere else. Read them before choosing:
 
 ```bash
 ./in-toolchain cargo xtask classify-work --options
@@ -22,6 +22,10 @@ Judge by who benefits. Apply these in order:
 6. What lets someone running Debar install, configure, update or observe it is Operability.
 7. Work whose only beneficiaries are the team (the toolchain, CI, the checks, the harness, the study tooling, the agent workflow) is Delivery & enablement.
 8. A specification, document or cleanup change takes the theme of what it is about; its Kind is Maintenance.
+
+## Goal
+
+The release goal the work moves toward, whose done-when the option describes. Pick the one goal the issue's done-when advances. Work that serves how we build and not what we ship is "Tooling and process"; work for after the first release is "After the first release". Never leave a claimed issue without one: the goal view of progress is computed from this field.
 
 ## Impact
 

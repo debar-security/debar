@@ -169,6 +169,7 @@ pub fn classify_work(arguments: &[String]) -> Result<TaskReport, TaskError> {
             "kind",
             "area",
             "impact",
+            "goal",
             "why",
             "add-area",
             "area-description",
@@ -180,6 +181,7 @@ pub fn classify_work(arguments: &[String]) -> Result<TaskReport, TaskError> {
         kind: parsed.value("kind").map(str::to_owned),
         area: parsed.value("area").map(str::to_owned),
         impact: parsed.value("impact").map(str::to_owned),
+        goal: parsed.value("goal").map(str::to_owned),
         why: parsed.value("why").map(str::to_owned),
     };
     let classifying = !parsed.positionals.is_empty() || !classification.is_empty();
@@ -242,6 +244,7 @@ pub fn classify_work(arguments: &[String]) -> Result<TaskReport, TaskError> {
         "kind": classification.kind,
         "area": classification.area,
         "impact": classification.impact,
+        "goal": classification.goal,
         "why": classification.why,
     });
     Ok(TaskReport::json(TaskExit::Done, &classified))

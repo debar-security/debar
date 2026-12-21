@@ -97,11 +97,11 @@ The board's own workflows give every issue added to it the status **Open**, and 
 
 ### Classify what you claimed
 
-Once claimed, record on the board what kind of value each claimed issue adds, so anyone can see where the work goes without reading it. Read the options and their definitions from the board, and choose by the rules in [work-classification.md](./work-classification.md):
+Once claimed, record on the board what kind of value each claimed issue adds, so anyone can see where the work goes without reading it. Read the options and their definitions from the board, and choose by the rules in [work-classification.md](./work-classification.md). Every claimed issue names the release goal it serves (**Goal**); work that serves none uses "Tooling and process" or "After the first release", said explicitly, never left blank:
 
 ```bash
 ./in-toolchain cargo xtask classify-work --options
-./in-toolchain cargo xtask classify-work <issue> --theme "<theme>" --kind "<kind>" --area "<area>"
+./in-toolchain cargo xtask classify-work <issue> --theme "<theme>" --kind "<kind>" --area "<area>" --goal "<goal>"
 ```
 
 An Area is a part of Debar a user or contributor would name. When the work creates a new one (a new signature-format part, a new compatibility interface, a new layer) and no Area fits, add it first with `classify-work --add-area "<name>" --area-description "<one sentence>"`. Never add one for an internal sub-part of an existing Area.
