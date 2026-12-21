@@ -1328,7 +1328,7 @@ pub struct PatternScan<'i, 'm, 'r> {
     positional: VecDeque<Candidate>,
     beyond_probed: VecDeque<Candidate>,
     queue: VecDeque<Candidate>,
-    arriving_far: Vec<Candidate>,
+    arriving_far: VecDeque<Candidate>,
     far_reaching: FarReaching<SignatureKey, Candidate>,
     waiting_far: WaitingFar,
     programs_waiting_far: Vec<IndexBits>,
@@ -1503,7 +1503,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             positional_placed: false,
             positional: VecDeque::new(),
             beyond_probed: VecDeque::new(),
-            arriving_far: Vec::new(),
+            arriving_far: VecDeque::new(),
             far_reaching: FarReaching::default(),
             waiting_far: WaitingFar::WithinBound,
             programs_waiting_far: Vec::new(),
@@ -2357,7 +2357,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         if candidate.reaches_beyond(self.settings.bounds.queued_reach, self.object_length)
             && !self.finds_a_type(&candidate)
         {
-            self.arriving_far.push(candidate);
+            self.arrive_far(candidate);
         } else {
             self.insert_in_queue(candidate);
         }
@@ -2368,6 +2368,13 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             .queue
             .partition_point(|queued| queued.verified_before_or_with(&candidate));
         self.queue.insert(at, candidate);
+    }
+
+    fn arrive_far(&mut self, candidate: Candidate) {
+        let at = self
+            .arriving_far
+            .partition_point(|arrived| arrived.verified_before_or_with(&candidate));
+        self.arriving_far.insert(at, candidate);
     }
 
     #[cold]
@@ -2389,7 +2396,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         if candidate.reaches_beyond(self.settings.bounds.queued_reach, self.object_length)
             && !self.finds_a_type(&candidate)
         {
-            self.arriving_far.push(candidate);
+            self.arrive_far(candidate);
         } else {
             self.queue.push_back(candidate);
         }
@@ -2562,11 +2569,12 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             self.far_reaching.clear();
             return Ok(false);
         }
-        if !self.arriving_far.is_empty() {
-            self.wait_arrivals()?;
-        }
         if self.far_reaching_comes_next() {
             self.verify_first_far_reaching()?;
+            return Ok(true);
+        }
+        if self.arrival_comes_next() {
+            self.wait_arrivals_coming_next()?;
             return Ok(true);
         }
         let Some(candidate) = self.queue.front() else {
@@ -2607,16 +2615,33 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
         let Some(ready_at) = self.far_reaching.first_ready_position() else {
             return false;
         };
-        match self.queue.front() {
-            Some(queued) => ready_at < queued.anchor,
+        let next_anchor = self
+            .queue
+            .front()
+            .into_iter()
+            .chain(self.arriving_far.front())
+            .map(|next| next.anchor)
+            .min();
+        match next_anchor {
+            Some(anchor) => ready_at < anchor,
             None => ready_at < self.probed_to || self.probed_to == self.object_length,
         }
     }
 
+    fn arrival_comes_next(&self) -> bool {
+        self.arriving_far.front().is_some_and(|arrival| {
+            self.queue
+                .front()
+                .is_none_or(|queued| arrival.verified_before_or_with(queued))
+        })
+    }
+
     #[inline(never)]
-    fn wait_arrivals(&mut self) -> Result<(), PatternScanError> {
-        for candidate in std::mem::take(&mut self.arriving_far) {
-            self.wait_far(candidate)?;
+    fn wait_arrivals_coming_next(&mut self) -> Result<(), PatternScanError> {
+        while self.arrival_comes_next() && !self.far_reaching_comes_next() {
+            if let Some(candidate) = self.arriving_far.pop_front() {
+                self.wait_far(candidate)?;
+            }
             self.give_up_waiting_beyond_their_bound()?;
         }
         Ok(())
