@@ -37,9 +37,9 @@ pub mod command_line {
 }
 
 pub use auto_from_the_environment::{
-    AutoFromTheEnvironment, AutoUnresolved, BudgetTaken, Environment, MemoryThisProcessMayUse,
-    READY_PROCESS_BYTES, ResolvedFromTheEnvironment, SpillShare, SpillShareBelowOneStep,
-    ThisProcess,
+    AutoFromTheEnvironment, AutoUnresolved, BudgetTaken, Environment, FreeSpaceUnread,
+    MemoryThisProcessMayUse, READY_PROCESS_BYTES, ResolvedFromTheEnvironment, SpillShare,
+    SpillShareBelowOneStep, ThisProcess,
 };
 pub use effective_settings::{
     EffectiveSetting, EffectiveSettings, GivenSettings, PeakMemory, PerScanRefusal, SettingsError,

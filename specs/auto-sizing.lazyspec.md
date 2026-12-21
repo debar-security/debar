@@ -14,6 +14,7 @@ How `spill.space` and `memory.budget` at `auto` fit what the process starting ma
 - Where the share holds one scan's worst case, `spill.space` is that worst case.
 - Where it does not, or the worst case is unbounded, `spill.space` is the share.
 - Where one scan spills nothing at the effective settings, as with `memory.produced-bytes` unbounded, `spill.space` is no space, and the free space is not read.
+- Where `spill.directory` does not exist, the free space is that of the nearest directory above it, which `debar settings` names, and the missing directory fails a scan only where it first spills.
 
 ## memory.budget Is auto By Default, And At auto Is 7/8 Of The Memory This Process May Use Beyond 64 MiB, And At Least One Scan's Peak
 

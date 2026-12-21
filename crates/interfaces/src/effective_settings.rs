@@ -1271,9 +1271,9 @@ impl EffectiveSettings {
                     },
                 )
             }),
-            Err(reason) => Some(SettingsWarning::SpillDirectoryFreeSpaceUnread {
+            Err(unread) => Some(SettingsWarning::SpillDirectoryFreeSpaceUnread {
                 spill_directory,
-                reason,
+                reason: unread.to_string(),
             }),
         }
     }

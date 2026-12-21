@@ -1,4 +1,5 @@
 use std::fmt;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use debar_platform::filesystem::{free_bytes_for_this_user, memory_this_process_may_use};
@@ -14,7 +15,22 @@ const EIGHTHS: u64 = 8;
 
 pub trait Environment {
     fn memory_this_process_may_use(&self) -> Result<MemoryThisProcessMayUse, String>;
-    fn free_bytes_for_this_user(&self, directory: &Path) -> Result<u64, String>;
+    fn free_bytes_for_this_user(&self, directory: &Path) -> Result<u64, FreeSpaceUnread>;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FreeSpaceUnread {
+    NoSuchDirectory,
+    Unreadable(String),
+}
+
+impl fmt::Display for FreeSpaceUnread {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoSuchDirectory => write!(formatter, "no such directory"),
+            Self::Unreadable(reason) => write!(formatter, "{reason}"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,8 +51,14 @@ impl Environment for ThisProcess {
             .map_err(|unread| unread.to_string())
     }
 
-    fn free_bytes_for_this_user(&self, directory: &Path) -> Result<u64, String> {
-        free_bytes_for_this_user(directory).map_err(|unread| unread.reason.to_string())
+    fn free_bytes_for_this_user(&self, directory: &Path) -> Result<u64, FreeSpaceUnread> {
+        free_bytes_for_this_user(directory).map_err(|unread| {
+            if unread.reason.kind() == io::ErrorKind::NotFound {
+                FreeSpaceUnread::NoSuchDirectory
+            } else {
+                FreeSpaceUnread::Unreadable(unread.reason.to_string())
+            }
+        })
     }
 }
 
@@ -56,6 +78,7 @@ pub enum AutoFromTheEnvironment {
 pub enum ResolvedFromTheEnvironment {
     SpillSpace {
         spill_directory: PathBuf,
+        measured_in: PathBuf,
         free_bytes: u64,
         scans_at_once: usize,
         share: SpillShare,
@@ -143,12 +166,13 @@ impl EffectiveSettings {
         }
         let command = self.command_settings();
         let spill_directory = command.spill_directory.clone();
-        let free_bytes = environment
-            .free_bytes_for_this_user(&spill_directory)
-            .map_err(|reason| AutoUnresolved::SpillDirectoryFreeSpace {
-                spill_directory: spill_directory.clone(),
-                reason,
-            })?;
+        let (measured_in, free_bytes) =
+            free_space_where_the_spill_would_be(environment, &spill_directory).map_err(
+                |reason| AutoUnresolved::SpillDirectoryFreeSpace {
+                    spill_directory: spill_directory.clone(),
+                    reason: reason.to_string(),
+                },
+            )?;
         let scans_at_once = command.scans_at_once().get();
         let share_steps = seven_eighths(free_bytes)
             .checked_div(u64::try_from(scans_at_once).unwrap_or(u64::MAX))
@@ -166,6 +190,7 @@ impl EffectiveSettings {
             Value::SpillSpace(SpillSpace::Bounded(bytes)),
             AutoFromTheEnvironment::Resolved(ResolvedFromTheEnvironment::SpillSpace {
                 spill_directory,
+                measured_in,
                 free_bytes,
                 scans_at_once,
                 share,
@@ -216,6 +241,20 @@ pub(crate) fn seven_eighths_beyond_the_ready_process(may_use: u64) -> u64 {
     seven_eighths(may_use.saturating_sub(READY_PROCESS_BYTES))
 }
 
+fn free_space_where_the_spill_would_be(
+    environment: &impl Environment,
+    spill_directory: &Path,
+) -> Result<(PathBuf, u64), FreeSpaceUnread> {
+    for directory in spill_directory.ancestors() {
+        match environment.free_bytes_for_this_user(directory) {
+            Ok(free_bytes) => return Ok((directory.to_path_buf(), free_bytes)),
+            Err(FreeSpaceUnread::NoSuchDirectory) => {}
+            Err(unreadable @ FreeSpaceUnread::Unreadable(_)) => return Err(unreadable),
+        }
+    }
+    Err(FreeSpaceUnread::NoSuchDirectory)
+}
+
 fn seven_eighths(bytes: u64) -> u64 {
     bytes.saturating_sub(bytes / EIGHTHS)
 }
@@ -238,13 +277,22 @@ impl fmt::Display for ResolvedFromTheEnvironment {
             ),
             Self::SpillSpace {
                 spill_directory,
+                measured_in,
                 free_bytes,
                 scans_at_once,
                 share,
             } => {
+                let directory = control_characters_escaped(&measured_in.display().to_string());
+                let measured = if measured_in == spill_directory {
+                    directory
+                } else {
+                    format!(
+                        "{directory}, the nearest directory above spill.directory {}, which does not exist",
+                        control_characters_escaped(&spill_directory.display().to_string())
+                    )
+                };
                 let share_of = format!(
-                    "of 7/8 of the {free_bytes} bytes free for this user in {}, shared by {scans_at_once} scans at once",
-                    control_characters_escaped(&spill_directory.display().to_string())
+                    "of 7/8 of the {free_bytes} bytes free for this user in {measured}, shared by {scans_at_once} scans at once"
                 );
                 match share {
                     SpillShare::HoldsOneScansWorstCase => write!(
@@ -327,6 +375,7 @@ impl EffectiveSettings {
                         free_bytes,
                         scans_at_once,
                         share: SpillShare::Steps(0),
+                        ..
                     },
                 )) => Some(SpillShareBelowOneStep {
                     spill_directory: spill_directory.clone(),

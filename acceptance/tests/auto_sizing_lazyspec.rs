@@ -8,9 +8,9 @@ use std::process::Command;
 
 use acceptance::{compile, release_binaries, scratch_directory, write_file};
 use debar::{
-    AutoFromTheEnvironment, EffectiveSettings, Environment, GivenSettings, Image, Listing,
-    MemoryBudget, MemorySetBy, MemoryThisProcessMayUse, PeakMemory, Scanner, SpillSpace, Value,
-    settings_listing,
+    AutoFromTheEnvironment, EffectiveSettings, Environment, FreeSpaceUnread, GivenSettings, Image,
+    Listing, MemoryBudget, MemorySetBy, MemoryThisProcessMayUse, PeakMemory, Scanner, SpillSpace,
+    Value, settings_listing,
 };
 
 const MEBIBYTE: u64 = 1024 * 1024;
@@ -21,7 +21,8 @@ const SETTINGS_REFUSED: i32 = 4;
 
 struct Function {
     memory: Result<u64, String>,
-    free_bytes: Result<u64, String>,
+    free_bytes: Result<u64, FreeSpaceUnread>,
+    spill_directory_missing: bool,
     reads: Cell<u32>,
 }
 
@@ -30,14 +31,23 @@ impl Function {
         Self {
             memory: Ok(memory),
             free_bytes: Ok(free_bytes),
+            spill_directory_missing: false,
             reads: Cell::new(0),
+        }
+    }
+
+    fn without_its_spill_directory(memory: u64, free_bytes: u64) -> Self {
+        Self {
+            spill_directory_missing: true,
+            ..Self::of(memory, free_bytes)
         }
     }
 
     fn unreadable() -> Self {
         Self {
             memory: Err("no memory controller here".to_owned()),
-            free_bytes: Err("no such directory".to_owned()),
+            free_bytes: Err(FreeSpaceUnread::Unreadable("permission denied".to_owned())),
+            spill_directory_missing: false,
             reads: Cell::new(0),
         }
     }
@@ -52,9 +62,17 @@ impl Environment for Function {
         })
     }
 
-    fn free_bytes_for_this_user(&self, directory: &Path) -> Result<u64, String> {
-        assert_eq!(directory, Path::new(SPILL_DIRECTORY));
+    fn free_bytes_for_this_user(&self, directory: &Path) -> Result<u64, FreeSpaceUnread> {
         self.reads.set(self.reads.get() + 1);
+        if self.spill_directory_missing && directory == Path::new(SPILL_DIRECTORY) {
+            return Err(FreeSpaceUnread::NoSuchDirectory);
+        }
+        let measured = if self.spill_directory_missing {
+            Path::new(SPILL_DIRECTORY).parent().unwrap()
+        } else {
+            Path::new(SPILL_DIRECTORY)
+        };
+        assert_eq!(directory, measured);
         self.free_bytes.clone()
     }
 }
@@ -166,6 +184,21 @@ fn spill_space_at_auto_is_one_scans_worst_case_at_most_an_equal_share_of_seven_e
         unreadable.reads.get(),
         0,
         "{REQUIREMENT}: nothing spills, so nothing is read"
+    );
+
+    let without_its_directory = Function::without_its_spill_directory(GIBIBYTE, 512 * MEBIBYTE);
+    let resolved = settings_in(&without_its_directory, &one_scan);
+    assert_eq!(
+        value_of(&resolved, "spill.space"),
+        Value::SpillSpace(SpillSpace::Bounded(27 * STEP)),
+        "{REQUIREMENT}: a spill.directory that does not exist"
+    );
+    let listing = settings_listing(&resolved, Listing::Values);
+    assert!(
+        listing.contains(
+            "the nearest directory above spill.directory /function/tmp, which does not exist"
+        ),
+        "{REQUIREMENT}: {listing}"
     );
 }
 
@@ -409,7 +442,7 @@ fn a_setting_at_auto_whose_environment_cannot_be_read_refuses_a_scans_start_and_
     assert!(
         refused.contains("spill.space")
             && refused.contains(SPILL_DIRECTORY)
-            && refused.contains("no such directory"),
+            && refused.contains("permission denied"),
         "{REQUIREMENT}: {refused}"
     );
 
@@ -438,7 +471,7 @@ fn a_setting_at_auto_whose_environment_cannot_be_read_refuses_a_scans_start_and_
         EffectiveSettings::listed_from_given_in(&given(&[]), &Function::unreadable()).unwrap();
     let listing = settings_listing(&listed, Listing::Values);
     for (name, reason) in [
-        ("spill.space", "no such directory"),
+        ("spill.space", "permission denied"),
         ("memory.budget", "no memory controller here"),
     ] {
         let line = listing
@@ -453,19 +486,21 @@ fn a_setting_at_auto_whose_environment_cannot_be_read_refuses_a_scans_start_and_
     }
 
     let directory = scratch_directory("auto-unresolved").unwrap();
-    let missing = directory.join("no-spill-directory");
-    let missing_setting = format!("--spill.directory={}", missing.display());
+    let a_file = directory.join("a-file");
+    write_file(&a_file, b"not a directory").unwrap();
+    let unreadable_spill_directory = a_file.join("spill");
+    let unreadable_setting = format!("--spill.directory={}", unreadable_spill_directory.display());
     let debar = &release_binaries().unwrap().debar;
     let settings = Command::new(debar)
         .env_clear()
-        .args(["settings", &missing_setting])
+        .args(["settings", &unreadable_setting])
         .output()
         .unwrap();
     let listed = String::from_utf8_lossy(&settings.stdout);
     assert!(
         settings.status.success()
             && listed.contains("spill.space = \"auto\" # default; auto, unresolved: ")
-            && listed.contains(missing.to_str().unwrap()),
+            && listed.contains(unreadable_spill_directory.to_str().unwrap()),
         "{REQUIREMENT}: debar settings: {listed}"
     );
     let scanned = directory.join("scanned");
@@ -474,7 +509,7 @@ fn a_setting_at_auto_whose_environment_cannot_be_read_refuses_a_scans_start_and_
         .env_clear()
         .args(["scan", "--image"])
         .arg(directory.join("no-image"))
-        .arg(&missing_setting)
+        .arg(&unreadable_setting)
         .arg(&scanned)
         .output()
         .unwrap();
@@ -483,7 +518,7 @@ fn a_setting_at_auto_whose_environment_cannot_be_read_refuses_a_scans_start_and_
         scan.status.code() == Some(SETTINGS_REFUSED)
             && scan.stdout.is_empty()
             && said.contains("spill.space")
-            && said.contains(missing.to_str().unwrap()),
+            && said.contains(unreadable_spill_directory.to_str().unwrap()),
         "{REQUIREMENT}: debar scan: {said}"
     );
     let _ = std::fs::remove_dir_all(&directory);
