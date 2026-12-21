@@ -560,3 +560,90 @@ fn a_shared_last_part_of_two_signatures_is_verified_in_one_order_however_it_was_
     assert!(whole.contains("Rar") && whole.contains("Zip"), "{whole}");
     assert_the_same_whatever_the_chunks(&image, &object, &whole);
 }
+
+const BYTE_NO_PATTERN_HOLDS: u8 = b'z';
+const ROOM_FOR_PROGRAMS_TO_REST: usize = 17 * 1024;
+
+#[test]
+fn programs_put_to_rest_while_much_is_left_to_scan_give_the_outcome_of_a_scan_too_short_to_rest_them()
+ {
+    let mut random = Random(0x0a57);
+    for round in 0..ROUNDS {
+        let bytes = random_image(&mut random);
+        let image = Image::open(&bytes).unwrap();
+        let object: Vec<u8> = (0..50 + random.below(6000))
+            .map(|_| random.byte())
+            .collect();
+        let mut followed_by_room = object.clone();
+        followed_by_room.resize(
+            object.len() + ROOM_FOR_PROGRAMS_TO_REST,
+            BYTE_NO_PATTERN_HOLDS,
+        );
+        for every_match in [true, false] {
+            let too_short_to_rest = outcomes_described(
+                &image,
+                &object,
+                &[object.len()],
+                every_match,
+                &MatchingBounds::DEFAULT,
+            );
+            for chunks in [&[followed_by_room.len()][..], &[7, 3], &[4096]] {
+                assert_eq!(
+                    outcomes_described(
+                        &image,
+                        &followed_by_room,
+                        chunks,
+                        every_match,
+                        &MatchingBounds::DEFAULT
+                    ),
+                    too_short_to_rest,
+                    "round {round}, chunks {chunks:?}, every_match {every_match}, object {object:02x?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_later_part_held_back_until_its_earlier_part_is_found_is_found_after_it_in_the_same_stretch() {
+    let mut builder = ImageBuilder::new();
+    builder.set_part_memory(GENERIC, PartMemory::FirstAndLatestEnds { latest: 3 });
+    let mut elements = exact_run(b"PART");
+    elements.push(PatternElement::PartBreak {
+        minimum: 0,
+        maximum: None,
+    });
+    elements.extend(exact_run(b"TAIL"));
+    builder
+        .add_pattern_signature(&PatternSignature {
+            group: GENERIC,
+            category: Category::Malware,
+            placement: Placement::Anywhere,
+            report_rank: 0,
+            pattern: &pattern(elements),
+            outcome: PatternOutcome::Detection {
+                name: "Test.Held-1",
+                indicator: Indicator::Strong,
+            },
+        })
+        .unwrap();
+    recognising(&mut builder);
+    let bytes = builder.finish().unwrap();
+    let image = Image::open(&bytes).unwrap();
+    let mut object = b"TAIL".to_vec();
+    object.resize(6000, BYTE_NO_PATTERN_HOLDS);
+    object.extend_from_slice(b"PART TAIL");
+    object.resize(
+        object.len() + ROOM_FOR_PROGRAMS_TO_REST,
+        BYTE_NO_PATTERN_HOLDS,
+    );
+    let found = outcomes_described(
+        &image,
+        &object,
+        &[object.len()],
+        true,
+        &MatchingBounds::DEFAULT,
+    );
+    assert!(found.contains("Test.Held-1"), "{found}");
+    assert_the_same_whatever_the_chunks(&image, &object, &found);
+}
