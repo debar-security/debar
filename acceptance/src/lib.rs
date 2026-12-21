@@ -152,13 +152,35 @@ pub struct ScratchDirectory {
 
 impl Drop for ScratchDirectory {
     fn drop(&mut self) {
-        if let Err(error) = fs::remove_dir_all(&self.path) {
-            eprintln!(
+        let removed =
+            made_writable_by_this_user(&self.path).and_then(|()| fs::remove_dir_all(&self.path));
+        if let Err(error) = removed {
+            let reason = format!(
                 "cannot remove the scratch directory {}: {error}",
                 self.path.display()
             );
+            eprintln!("{reason}");
+            assert!(
+                std::thread::panicking(),
+                "a test that leaves its scratch directory behind fails: {reason}"
+            );
         }
     }
+}
+
+fn made_writable_by_this_user(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_dir() {
+        return Ok(());
+    }
+    let mode = metadata.permissions().mode();
+    fs::set_permissions(path, fs::Permissions::from_mode(mode | 0o700))?;
+    for entry in fs::read_dir(path)? {
+        made_writable_by_this_user(&entry?.path())?;
+    }
+    Ok(())
 }
 
 impl std::ops::Deref for ScratchDirectory {
