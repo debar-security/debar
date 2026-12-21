@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 
 use debar_formats::{ExecutableIcons, executable_icons};
 use debar_matching::{MeasuredIcon, MeasuredPoint, WorkMeter};
+use debar_platform::input::InputError;
 
 type Outcome<T = ()> = Result<T, Box<dyn Error>>;
 
@@ -447,6 +448,28 @@ fn icons_are_measured_up_to_the_icon_group_entry_limit() -> Outcome {
     assert!(!whole.icon_entry_limit_reached);
     let first_only = measured(&program, 1)?;
     assert_eq!(first_only.icons.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn running_out_of_work_while_reading_icons_is_reported_and_no_icon_is_kept() -> Outcome {
+    let program = icons_program(
+        vec![(1, vec![1, 2, 3])],
+        vec![(1, red_square()), (2, black_ring()), (3, red_square())],
+    )?;
+    let whole = WorkMeter::unlimited();
+    executable_icons(&program.as_slice(), &whole, DEFAULT_ICON_GROUP_ENTRIES)?;
+
+    for allowed in [0, whole.spent() / 2, whole.spent().saturating_sub(1)] {
+        let work = WorkMeter::allowing(allowed);
+        let measured = executable_icons(&program.as_slice(), &work, DEFAULT_ICON_GROUP_ENTRIES);
+        assert!(
+            matches!(measured, Err(InputError::WorkSpent)),
+            "{allowed} of {} units: {measured:?}",
+            whole.spent()
+        );
+        assert!(work.ran_out(), "{allowed} units");
+    }
     Ok(())
 }
 
