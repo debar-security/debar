@@ -1,8 +1,10 @@
 #![forbid(unsafe_code)]
 
+#[path = "../../../acceptance/src/cabinet/mszip_frames.rs"]
+mod mszip_frames;
+
 use std::alloc::System;
 use std::cell::{Cell, RefCell};
-use std::io::Write as _;
 use std::rc::Rc;
 
 use cap::Cap;
@@ -15,8 +17,7 @@ use debar_formats::{
 use debar_image::ObjectKind;
 use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
-use flate2::Compression as Level;
-use flate2::write::DeflateEncoder;
+use mszip_frames::mszip_deflated;
 
 #[global_allocator]
 static ALLOCATOR: Cap<System> = Cap::new(System, usize::MAX);
@@ -257,16 +258,36 @@ fn entries_listed_back_and_forth_over_a_large_stored_folder_cost_each_a_step_per
     Ok(())
 }
 
+fn varied_words(length: usize, seed: u64) -> Vec<u8> {
+    const WORDS: [&[u8]; 10] = [
+        b"cabinet", b"folder", b"frame", b"member", b"block", b"history", b"window", b"deflate",
+        b"table", b"code",
+    ];
+    let mut state = seed | 1;
+    let mut text = Vec::with_capacity(length.saturating_add(16));
+    while text.len() < length {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        if let Some(word) = WORDS.get(usize::try_from(state % 10).unwrap_or(0)) {
+            text.extend_from_slice(word);
+        }
+        text.push(b' ');
+    }
+    text.truncate(length);
+    text
+}
+
 fn mszip_cabinet_of_one_large_member() -> Built {
     let mut blocks = Vec::new();
     for block in 0..MSZIP_BLOCKS {
-        let decoded: Vec<u8> = (0..BLOCK_DATA_BYTES)
-            .map(|at| u8::try_from((at ^ block) % 251).unwrap_or(0))
-            .collect();
-        let mut encoder = DeflateEncoder::new(Vec::new(), Level::default());
-        encoder.write_all(&decoded)?;
+        let decoded = varied_words(BLOCK_DATA_BYTES, u64::try_from(block)?.saturating_add(3));
+        let deflated = mszip_deflated(&decoded)?;
+        if deflated.len() >= decoded.len() {
+            return Err("each frame of the large member is compressed, not stored".into());
+        }
         blocks.push(Block {
-            payload: [MSZIP_MARK, encoder.finish()?.as_slice()].concat(),
+            payload: [MSZIP_MARK, deflated.as_slice()].concat(),
             decoded_length: BLOCK_DATA_BYTES,
         });
     }
@@ -391,10 +412,8 @@ fn mszip_cabinet_read_again_from_its_start() -> Built {
     let mut blocks = Vec::new();
     for block in 0..RESTARTED_BLOCKS {
         let decoded = incompressible(BLOCK_DATA_BYTES, u64::try_from(block)?.saturating_add(7));
-        let mut encoder = DeflateEncoder::new(Vec::new(), Level::default());
-        encoder.write_all(&decoded)?;
         blocks.push(Block {
-            payload: [MSZIP_MARK, encoder.finish()?.as_slice()].concat(),
+            payload: [MSZIP_MARK, mszip_deflated(&decoded)?.as_slice()].concat(),
             decoded_length: BLOCK_DATA_BYTES,
         });
     }

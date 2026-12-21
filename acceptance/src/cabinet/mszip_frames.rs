@@ -1,3 +1,10 @@
+use std::io::{self, Write as _};
+
+use flate2::Compression;
+use flate2::write::DeflateEncoder;
+
+const FRAME_BYTES: usize = 32 * 1024;
+const FINAL_STORED_BLOCK: u8 = 1;
 const LONGEST_CODE: usize = 15;
 const FULL_TABLE: u32 = 1 << LONGEST_CODE;
 const END_OF_BLOCK: u16 = 256;
@@ -12,39 +19,76 @@ const REPEAT_ZERO_LONG: u16 = 18;
 const CODE_LENGTH_ORDER: [usize; 19] = [
     16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
 ];
+const LENGTH_BASES: [u32; 29] = [
+    3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131,
+    163, 195, 227, 258,
+];
 const LENGTH_EXTRA_BITS: [u32; 29] = [
     0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
+];
+const DISTANCE_BASES: [u32; 30] = [
+    1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537,
+    2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
 ];
 const DISTANCE_EXTRA_BITS: [u32; 30] = [
     0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13,
     13,
 ];
 
-pub(super) fn every_table_full(deflated: &[u8]) -> bool {
-    walked(&mut Bits {
-        bytes: deflated,
-        at: 0,
-    })
-    .is_some()
+pub(super) fn mszip_deflated(frame: &[u8]) -> io::Result<Vec<u8>> {
+    let mut encoder = DeflateEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(frame)?;
+    let deflated = encoder.finish()?;
+    if inflated_with_full_tables(&deflated).as_deref() == Some(frame) {
+        return Ok(deflated);
+    }
+    let length = u16::try_from(frame.len()).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "an MSZIP frame holds at most 32 KiB",
+        )
+    })?;
+    let stored = [
+        [FINAL_STORED_BLOCK].as_slice(),
+        &length.to_le_bytes(),
+        &(!length).to_le_bytes(),
+        frame,
+    ]
+    .concat();
+    if inflated_with_full_tables(&stored).as_deref() == Some(frame) {
+        Ok(stored)
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the MSZIP frame does not inflate back to its bytes",
+        ))
+    }
 }
 
-fn walked(bits: &mut Bits<'_>) -> Option<()> {
+fn inflated_with_full_tables(deflated: &[u8]) -> Option<Vec<u8>> {
+    let mut inflating = Inflating {
+        bits: Bits {
+            bytes: deflated,
+            at: 0,
+        },
+        out: Vec::new(),
+    };
     loop {
-        let last = bits.take(1)? == 1;
-        match bits.take(2)? {
-            STORED_BLOCK => bits.skip_stored()?,
+        let last = inflating.bits.take(1)? == 1;
+        match inflating.bits.take(2)? {
+            STORED_BLOCK => inflating.stored()?,
             FIXED_BLOCK => {
                 let (literal, distance) = fixed_codes()?;
-                skip_coded(bits, &literal, &distance)?;
+                inflating.coded(&literal, &distance)?;
             }
             DYNAMIC_BLOCK => {
-                let (literal, distance) = dynamic_codes(bits)?;
-                skip_coded(bits, &literal, &distance)?;
+                let (literal, distance) = dynamic_codes(&mut inflating.bits)?;
+                inflating.coded(&literal, &distance)?;
             }
             _ => return None,
         }
         if last {
-            return Some(());
+            return Some(inflating.out);
         }
     }
 }
@@ -95,19 +139,59 @@ fn dynamic_codes(bits: &mut Bits<'_>) -> Option<(Code, Code)> {
     Some((Code::full(literal)?, Code::full(distance)?))
 }
 
-fn skip_coded(bits: &mut Bits<'_>, literal: &Code, distance: &Code) -> Option<()> {
-    loop {
-        let symbol = literal.decode(bits)?;
-        if symbol < END_OF_BLOCK {
-            continue;
+struct Inflating<'b> {
+    bits: Bits<'b>,
+    out: Vec<u8>,
+}
+
+impl Inflating<'_> {
+    fn put(&mut self, byte: u8) -> Option<()> {
+        if self.out.len() >= FRAME_BYTES {
+            return None;
         }
-        if symbol == END_OF_BLOCK {
-            return Some(());
+        self.out.push(byte);
+        Some(())
+    }
+
+    fn stored(&mut self) -> Option<()> {
+        self.bits.at = self.bits.at.checked_add(7)? & !7;
+        let length = self.bits.take(16)?;
+        let complement = self.bits.take(16)?;
+        if length != !complement & 0xffff {
+            return None;
         }
-        let length_code = usize::from(symbol.checked_sub(FIRST_LENGTH_SYMBOL)?);
-        bits.take(*LENGTH_EXTRA_BITS.get(length_code)?)?;
-        let distance_code = usize::from(distance.decode(bits)?);
-        bits.take(*DISTANCE_EXTRA_BITS.get(distance_code)?)?;
+        for _ in 0..length {
+            let byte = u8::try_from(self.bits.take(8)?).ok()?;
+            self.put(byte)?;
+        }
+        Some(())
+    }
+
+    fn coded(&mut self, literal: &Code, distance: &Code) -> Option<()> {
+        loop {
+            let symbol = literal.decode(&mut self.bits)?;
+            if symbol < END_OF_BLOCK {
+                self.put(u8::try_from(symbol).ok()?)?;
+                continue;
+            }
+            if symbol == END_OF_BLOCK {
+                return Some(());
+            }
+            let length_code = usize::from(symbol.checked_sub(FIRST_LENGTH_SYMBOL)?);
+            let length = LENGTH_BASES
+                .get(length_code)?
+                .checked_add(self.bits.take(*LENGTH_EXTRA_BITS.get(length_code)?)?)?;
+            let distance_code = usize::from(distance.decode(&mut self.bits)?);
+            let back = DISTANCE_BASES
+                .get(distance_code)?
+                .checked_add(self.bits.take(*DISTANCE_EXTRA_BITS.get(distance_code)?)?)?;
+            let mut from = self.out.len().checked_sub(usize::try_from(back).ok()?)?;
+            for _ in 0..length {
+                let byte = *self.out.get(from)?;
+                self.put(byte)?;
+                from = from.checked_add(1)?;
+            }
+        }
     }
 }
 
@@ -178,18 +262,5 @@ impl Bits<'_> {
             self.at = self.at.checked_add(1)?;
         }
         Some(value)
-    }
-
-    fn skip_stored(&mut self) -> Option<()> {
-        self.at = self.at.checked_add(7)? & !7;
-        let length = self.take(16)?;
-        let complement = self.take(16)?;
-        if length != !complement & 0xffff {
-            return None;
-        }
-        self.at = self
-            .at
-            .checked_add(usize::try_from(length).ok()?.checked_mul(8)?)?;
-        (self.at <= self.bytes.len().checked_mul(8)?).then_some(())
     }
 }
