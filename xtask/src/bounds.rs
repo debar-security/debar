@@ -6,9 +6,10 @@ use proc_macro2::{TokenStream, TokenTree};
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{
-    Attribute, Block, Expr, ExprAssign, ExprCall, ExprMethodCall, File, Ident, ImplItem,
-    ImplItemConst, Item, ItemConst, ItemMod, ItemStatic, ItemUse, Lit, Macro, Meta, Pat, Stmt,
-    TraitItem, TraitItemConst, Visibility,
+    Attribute, BinOp, Block, Expr, ExprAssign, ExprCall, ExprIf, ExprMatch, ExprMethodCall, File,
+    Ident, ImplItem, ImplItemConst, ImplItemFn, Item, ItemConst, ItemFn, ItemMod, ItemStatic,
+    ItemUse, Lit, Macro, Meta, Pat, Path as SyntaxPath, Stmt, TraitItem, TraitItemConst,
+    TraitItemFn, UnOp, Visibility,
 };
 
 use crate::bound_ledger::{Basis, RecordedBound, UNSETTLED_HELD_BY, UnsettledBound};
@@ -35,8 +36,19 @@ pub const BOUND_PREFIXES: [&str; 7] = [
 ];
 pub const BOUND_SUFFIXES: [&str; 1] = ["_WITHIN"];
 pub const STUDY_NOTES_ROOT: &str = "knowledge";
-const ADMISSION: &str = "admit";
-const DROPPING_ADAPTERS: [&str; 2] = ["ok", "err"];
+const ADMISSIONS: [&str; 7] = [
+    "admit",
+    "admit_a_part",
+    "admit_a_view",
+    "admit_a_declared_size",
+    "admission",
+    "admission_a_level_below",
+    "admits_a_level_below",
+];
+const KEPT_ADAPTER: &str = "ok";
+const REFUSAL_ADAPTER: &str = "err";
+pub const REPORTING_ONLY_HELPERS: [(&str, &str); 1] =
+    [("crates/formats/src/context.rs", "charge_noting_any_refusal")];
 const DROP_PATHS: [&[&str]; 4] = [
     &["drop"],
     &["mem", "drop"],
@@ -101,7 +113,17 @@ pub enum BoundFinding {
     NotACitation { path: String, name: String },
     Settled { path: String, name: String },
     DiscardedAdmission { path: String, line: usize },
+    EmptyRefusalArm { path: String, line: usize },
+    StaleReportingOnlyHelper { path: String, function: String },
     NotParsed { path: String, reason: String },
+}
+
+fn reporting_only_helpers_named() -> String {
+    REPORTING_ONLY_HELPERS
+        .iter()
+        .map(|(path, function)| format!("{function} in {path}"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 impl fmt::Display for BoundFinding {
@@ -138,6 +160,15 @@ impl fmt::Display for BoundFinding {
             Self::DiscardedAdmission { path, line } => write!(
                 formatter,
                 "{path}:{line} drops what the context's admission returned; a refusal is handled, or returned to the caller (Constitution §15)"
+            ),
+            Self::EmptyRefusalArm { path, line } => write!(
+                formatter,
+                "{path}:{line} carries on when the context's admission refuses, with an empty arm for the refusal (Constitution §15). Stop on the refusal: return it, or end the object. Only where the context has already recorded the refusal and nothing here may stop, call a reporting-only helper; the check accepts an empty refusal arm only in {}",
+                reporting_only_helpers_named()
+            ),
+            Self::StaleReportingOnlyHelper { path, function } => write!(
+                formatter,
+                "xtask/src/bounds.rs lists {function} in {path} as a reporting-only helper, but it holds no empty arm over a refusal; remove the entry"
             ),
             Self::NotParsed { path, reason } => {
                 write!(formatter, "{path} is not Rust that can be read: {reason}")
@@ -202,6 +233,8 @@ pub fn bound_findings(
         }
     };
     let mut present: BTreeSet<(String, String)> = BTreeSet::new();
+    let paths_read: BTreeSet<&str> = readings.iter().map(|(path, _, _)| *path).collect();
+    let mut helpers_used: BTreeSet<(&str, &str)> = BTreeSet::new();
     for (path, module, reading) in readings {
         for (inline, name) in reading.bounds {
             let defined_at: ItemPath = module
@@ -220,6 +253,30 @@ pub fn bound_findings(
             findings.push(BoundFinding::DiscardedAdmission {
                 path: path.to_owned(),
                 line,
+            });
+        }
+        for refusal in reading.empty_refusals {
+            let reporting_only = REPORTING_ONLY_HELPERS
+                .iter()
+                .find(|(helper_path, function)| {
+                    *helper_path == path && refusal.function.as_deref() == Some(*function)
+                });
+            match reporting_only {
+                Some(helper) => {
+                    helpers_used.insert(*helper);
+                }
+                None => findings.push(BoundFinding::EmptyRefusalArm {
+                    path: path.to_owned(),
+                    line: refusal.line,
+                }),
+            }
+        }
+    }
+    for (path, function) in REPORTING_ONLY_HELPERS {
+        if paths_read.contains(path) && !helpers_used.contains(&(path, function)) {
+            findings.push(BoundFinding::StaleReportingOnlyHelper {
+                path: path.to_owned(),
+                function: function.to_owned(),
             });
         }
     }
@@ -374,12 +431,32 @@ struct Reading {
     bounds: Vec<(ItemPath, String)>,
     reexports: Vec<(ItemPath, ItemPath, String)>,
     discarded_admissions: Vec<usize>,
+    empty_refusals: Vec<EmptyRefusal>,
+    functions: Vec<String>,
     test_only_children: Vec<TestOnlyChild>,
     inline_modules: Vec<String>,
     whole_file_for_tests: bool,
 }
 
+struct EmptyRefusal {
+    line: usize,
+    function: Option<String>,
+}
+
 impl Reading {
+    fn note_empty_refusal_at(&mut self, line: usize) {
+        self.empty_refusals.push(EmptyRefusal {
+            line,
+            function: self.functions.last().cloned(),
+        });
+    }
+
+    fn within_function(&mut self, name: &Ident, read: impl FnOnce(&mut Self)) {
+        self.functions.push(name.to_string());
+        read(self);
+        self.functions.pop();
+    }
+
     fn note_name(&mut self, name: &Ident) {
         let name = name.to_string();
         if is_a_bound_name(&name) {
@@ -410,23 +487,148 @@ fn path_attribute(attributes: &[Attribute]) -> Option<String> {
         })
 }
 
-fn holds_an_admission(expression: &Expr) -> bool {
-    match expression {
-        Expr::MethodCall(call) => {
-            call.method == ADMISSION
-                || (is_a_dropping_adapter(call) && holds_an_admission(&call.receiver))
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AdmissionAs {
+    Result,
+    OptionOfAdmitted,
+    OptionOfRefusal,
+}
+
+impl AdmissionAs {
+    const fn refusal_variant(self) -> &'static str {
+        match self {
+            Self::Result => "Err",
+            Self::OptionOfAdmitted => "None",
+            Self::OptionOfRefusal => "Some",
         }
-        Expr::Paren(inner) => holds_an_admission(&inner.expr),
-        Expr::Group(inner) => holds_an_admission(&inner.expr),
+    }
+
+    fn refusing_branch_of(self, asked: &Ident) -> Option<Branch> {
+        let (asked_refusal, asked_admitted) = match self {
+            Self::Result => ("is_err", "is_ok"),
+            Self::OptionOfAdmitted => ("is_none", "is_some"),
+            Self::OptionOfRefusal => ("is_some", "is_none"),
+        };
+        if asked == asked_refusal {
+            Some(Branch::Then)
+        } else if asked == asked_admitted {
+            Some(Branch::Else)
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Branch {
+    Then,
+    Else,
+}
+
+impl Branch {
+    const fn other(self) -> Self {
+        match self {
+            Self::Then => Self::Else,
+            Self::Else => Self::Then,
+        }
+    }
+}
+
+fn admission_in(expression: &Expr) -> Option<AdmissionAs> {
+    match expression {
+        Expr::MethodCall(call) if ADMISSIONS.iter().any(|name| call.method == name) => {
+            Some(AdmissionAs::Result)
+        }
+        Expr::MethodCall(call) if is_a_dropping_adapter(call) => admission_in(&call.receiver)
+            .filter(|shape| *shape == AdmissionAs::Result)
+            .map(|_| {
+                if call.method == KEPT_ADAPTER {
+                    AdmissionAs::OptionOfAdmitted
+                } else {
+                    AdmissionAs::OptionOfRefusal
+                }
+            }),
+        Expr::Paren(inner) => admission_in(&inner.expr),
+        Expr::Group(inner) => admission_in(&inner.expr),
+        _ => None,
+    }
+}
+
+fn holds_an_admission(expression: &Expr) -> bool {
+    admission_in(expression).is_some()
+}
+
+fn is_a_dropping_adapter(call: &ExprMethodCall) -> bool {
+    (call.method == KEPT_ADAPTER || call.method == REFUSAL_ADAPTER) && call.args.is_empty()
+}
+
+fn can_match(pattern: &Pat, variant: &str) -> bool {
+    match pattern {
+        Pat::Or(alternatives) => alternatives
+            .cases
+            .iter()
+            .any(|alternative| can_match(alternative, variant)),
+        Pat::Paren(inner) => can_match(&inner.pat, variant),
+        Pat::Reference(inner) => can_match(&inner.pat, variant),
+        Pat::Type(inner) => can_match(&inner.pat, variant),
+        Pat::TupleStruct(named) => ends_with_variant(&named.path, variant),
+        Pat::Struct(named) => ends_with_variant(&named.path, variant),
+        Pat::Path(named) => ends_with_variant(&named.path, variant),
+        Pat::Ident(binding) => binding.subpat.as_ref().map_or_else(
+            || {
+                let is_a_variant = binding.ident.to_string().starts_with(char::is_uppercase);
+                !is_a_variant || binding.ident == variant
+            },
+            |(_, inner)| can_match(inner, variant),
+        ),
+        _ => true,
+    }
+}
+
+fn ends_with_variant(path: &SyntaxPath, variant: &str) -> bool {
+    path.segments
+        .last()
+        .is_some_and(|segment| segment.ident == variant)
+}
+
+fn is_an_empty_body(expression: &Expr) -> bool {
+    match expression {
+        Expr::Block(block) => is_an_empty_block(&block.block),
+        Expr::Tuple(tuple) => tuple.elems.is_empty(),
+        Expr::Paren(inner) => is_an_empty_body(&inner.expr),
+        Expr::Group(inner) => is_an_empty_body(&inner.expr),
         _ => false,
     }
 }
 
-fn is_a_dropping_adapter(call: &ExprMethodCall) -> bool {
-    DROPPING_ADAPTERS
-        .iter()
-        .any(|adapter| call.method == adapter)
-        && call.args.is_empty()
+fn is_an_empty_block(block: &Block) -> bool {
+    block.stmts.iter().all(
+        |statement| matches!(statement, Stmt::Expr(expression, _) if is_an_empty_body(expression)),
+    )
+}
+
+fn branch_taken_on_refusal(condition: &Expr) -> Option<Branch> {
+    match condition {
+        Expr::Paren(inner) => branch_taken_on_refusal(&inner.expr),
+        Expr::Group(inner) => branch_taken_on_refusal(&inner.expr),
+        Expr::Unary(negated) if matches!(negated.op, UnOp::Not(_)) => {
+            branch_taken_on_refusal(&negated.expr).map(Branch::other)
+        }
+        Expr::Binary(joined) if matches!(joined.op, BinOp::Or(_) | BinOp::And(_)) => {
+            branch_taken_on_refusal(&joined.left).or_else(|| branch_taken_on_refusal(&joined.right))
+        }
+        Expr::MethodCall(asked) if asked.args.is_empty() => {
+            admission_in(&asked.receiver).and_then(|shape| shape.refusing_branch_of(&asked.method))
+        }
+        Expr::Let(matched) => admission_in(&matched.expr).map(|shape| {
+            if can_match(&matched.pat, shape.refusal_variant()) {
+                Branch::Then
+            } else {
+                Branch::Else
+            }
+        }),
+        _ => None,
+    }
 }
 
 fn is_drop(function: &Expr) -> bool {
@@ -516,6 +718,52 @@ impl<'ast> Visit<'ast> for Reading {
         if !is_only_for_tests(attributes_of_trait_item(item)) {
             visit::visit_trait_item(self, item);
         }
+    }
+
+    fn visit_item_fn(&mut self, function: &'ast ItemFn) {
+        self.within_function(&function.sig.ident, |reading| {
+            visit::visit_item_fn(reading, function);
+        });
+    }
+
+    fn visit_impl_item_fn(&mut self, function: &'ast ImplItemFn) {
+        self.within_function(&function.sig.ident, |reading| {
+            visit::visit_impl_item_fn(reading, function);
+        });
+    }
+
+    fn visit_trait_item_fn(&mut self, function: &'ast TraitItemFn) {
+        self.within_function(&function.sig.ident, |reading| {
+            visit::visit_trait_item_fn(reading, function);
+        });
+    }
+
+    fn visit_expr_match(&mut self, matched: &'ast ExprMatch) {
+        if let Some(shape) = admission_in(&matched.expr) {
+            for arm in &matched.arms {
+                if is_an_empty_body(&arm.body) && can_match(&arm.pat, shape.refusal_variant()) {
+                    self.note_empty_refusal_at(arm.span().start().line);
+                }
+            }
+        }
+        visit::visit_expr_match(self, matched);
+    }
+
+    fn visit_expr_if(&mut self, conditional: &'ast ExprIf) {
+        match branch_taken_on_refusal(&conditional.cond) {
+            Some(Branch::Then) if is_an_empty_block(&conditional.then_branch) => {
+                self.note_empty_refusal_at(conditional.then_branch.span().start().line);
+            }
+            Some(Branch::Else) => {
+                if let Some((_, otherwise)) = &conditional.else_branch
+                    && is_an_empty_body(otherwise)
+                {
+                    self.note_empty_refusal_at(otherwise.span().start().line);
+                }
+            }
+            Some(Branch::Then) | None => {}
+        }
+        visit::visit_expr_if(self, conditional);
     }
 
     fn visit_item_use(&mut self, item: &'ast ItemUse) {

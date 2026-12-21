@@ -3,8 +3,13 @@ use crate::jpeg_inverse_transform::{BLOCK_SIDE, samples_of};
 use crate::jpeg_segments::{
     ByteCursor, Corrupt, DecoderState, InputColours, MOST_COMPONENTS, Marker,
 };
+use crate::picture_planes::PicturePlanes;
 use crate::pixel_colours::PixelLayout;
 use crate::shrinking::PictureSize;
+
+mod scans_kept;
+
+pub(crate) use scans_kept::Stopped;
 
 const MARK: u8 = 0xff;
 const STUFFING: u8 = 0x00;
@@ -25,6 +30,8 @@ const BLEND_SHIFT: u32 = 2;
 const BLINN_ROUNDING: i32 = 128;
 const BLINN_SHIFT: u32 = 8;
 const RGB_BYTES: usize = 3;
+const COEFFICIENT_BYTES: usize = 2;
+const SAMPLE_BYTES: usize = 1;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Upsampling {
@@ -63,8 +70,33 @@ struct ComponentLayout {
     quantisation: [i32; BLOCK_SAMPLES],
 }
 
-pub(crate) struct BaselineFrame {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FrameCoding {
+    OneScan,
+    ScanPerComponent,
+    Progressive,
+}
+
+impl FrameCoding {
+    const fn kept_bytes_per_sample(self) -> usize {
+        match self {
+            Self::OneScan => 0,
+            Self::ScanPerComponent => SAMPLE_BYTES,
+            Self::Progressive => COEFFICIENT_BYTES,
+        }
+    }
+
+    const fn coefficient_bytes_per_sample(self) -> usize {
+        match self {
+            Self::OneScan | Self::ScanPerComponent => 0,
+            Self::Progressive => COEFFICIENT_BYTES,
+        }
+    }
+}
+
+pub(crate) struct JpegFrame {
     state: DecoderState,
+    coding: FrameCoding,
     entropy_start: usize,
     width: usize,
     height: usize,
@@ -83,17 +115,24 @@ enum RowEnd {
     Terminate,
 }
 
-impl BaselineFrame {
+impl JpegFrame {
     pub(crate) fn of(object: &[u8]) -> Option<Self> {
         let (mut state, entropy_start) =
             DecoderState::through_the_first_scan_header(object).ok()?;
         let count = state.components.len();
-        if state.progressive || state.motion_jpeg || usize::from(state.scan.components) != count {
+        if state.motion_jpeg {
             return None;
         }
+        let coding = if state.progressive {
+            FrameCoding::Progressive
+        } else if usize::from(state.scan.components) == count {
+            FrameCoding::OneScan
+        } else {
+            FrameCoding::ScanPerComponent
+        };
         state.colours = resolved_colours(state.colours, count)?;
         let output = output_of(count, state.colours)?;
-        if !tables_present(&state) {
+        if coding != FrameCoding::Progressive && !tables_present(&state) {
             return None;
         }
         let width = usize::from(state.width);
@@ -122,6 +161,7 @@ impl BaselineFrame {
             .any(|component| component.upsampling.is_vertical());
         Some(Self {
             entropy_start,
+            coding,
             width,
             height,
             padded_width,
@@ -175,8 +215,10 @@ impl BaselineFrame {
             .saturating_mul(self.components.len())
             .saturating_add(widest_stride);
         let output_row = self.width.saturating_mul(self.output.bytes_per_pixel());
+        let coefficient_bands = planes.saturating_mul(self.coding.coefficient_bytes_per_sample());
         u64::try_from(
             planes
+                .saturating_add(coefficient_bands)
                 .saturating_add(carried)
                 .saturating_add(row_scratch)
                 .saturating_add(output_row),
@@ -184,9 +226,35 @@ impl BaselineFrame {
         .unwrap_or(u64::MAX)
     }
 
-    pub(crate) fn decode(self, object: &[u8], emit: impl FnMut(&[u8])) -> Result<(), Corrupt> {
+    pub(crate) fn plane_bytes(&self) -> u64 {
+        let samples: usize = self
+            .components
+            .iter()
+            .map(|component| {
+                component
+                    .stride
+                    .saturating_mul(component.rows)
+                    .saturating_mul(self.mcu_rows)
+            })
+            .fold(0, usize::saturating_add);
+        u64::try_from(samples.saturating_mul(self.coding.kept_bytes_per_sample()))
+            .unwrap_or(u64::MAX)
+    }
+
+    pub(crate) fn decode<E>(
+        self,
+        object: &[u8],
+        planes: &mut impl PicturePlanes<E>,
+        emit: impl FnMut(&[u8]),
+    ) -> Result<(), Stopped<E>> {
+        let coding = self.coding;
         let mut decoding = Decoding::start(self, object, emit);
-        decoding.every_mcu_row()
+        match coding {
+            FrameCoding::OneScan => decoding.every_mcu_row().map_err(Stopped::from),
+            FrameCoding::ScanPerComponent | FrameCoding::Progressive => {
+                decoding.every_scan_kept(planes)
+            }
+        }
     }
 }
 
@@ -211,11 +279,12 @@ struct Carried {
 }
 
 struct Decoding<'object, Emit: FnMut(&[u8])> {
-    frame: BaselineFrame,
+    frame: JpegFrame,
     cursor: ByteCursor<'object>,
     reader: BitReader,
     dc_predictions: [i32; MOST_COMPONENTS],
     planes: Vec<Vec<u8>>,
+    coefficient_bands: Vec<Vec<u8>>,
     carried: Vec<Carried>,
     component_rows: Vec<Vec<u8>>,
     vertical_row: Vec<u8>,
@@ -225,11 +294,19 @@ struct Decoding<'object, Emit: FnMut(&[u8])> {
 }
 
 impl<'object, Emit: FnMut(&[u8])> Decoding<'object, Emit> {
-    fn start(frame: BaselineFrame, object: &'object [u8], emit: Emit) -> Self {
+    fn start(frame: JpegFrame, object: &'object [u8], emit: Emit) -> Self {
         let planes = frame
             .components
             .iter()
             .map(|component| vec![0_u8; component.stride.saturating_mul(component.rows)])
+            .collect();
+        let coefficient_bands = frame
+            .components
+            .iter()
+            .map(|component| {
+                let samples = component.stride.saturating_mul(component.rows);
+                vec![0_u8; samples.saturating_mul(frame.coding.coefficient_bytes_per_sample())]
+            })
             .collect();
         let carried = frame
             .components
@@ -261,6 +338,7 @@ impl<'object, Emit: FnMut(&[u8])> Decoding<'object, Emit> {
             reader: BitReader::new(),
             dc_predictions: [0; MOST_COMPONENTS],
             planes,
+            coefficient_bands,
             carried,
             component_rows: frame
                 .components
@@ -319,6 +397,9 @@ impl<'object, Emit: FnMut(&[u8])> Decoding<'object, Emit> {
                     Some(_) => (1, 1),
                     None => return Err(Corrupt),
                 };
+                if !self.has_tables_for(position) {
+                    return Err(Corrupt);
+                }
                 for block_row in 0..down {
                     for block_column in 0..across {
                         block.fill(0);
@@ -346,6 +427,20 @@ impl<'object, Emit: FnMut(&[u8])> Decoding<'object, Emit> {
             }
         }
         self.marker_after_the_row()
+    }
+
+    fn has_tables_for(&self, position: usize) -> bool {
+        let state = &self.frame.state;
+        state.components.get(position).is_some_and(|component| {
+            state
+                .dc_tables
+                .get(component.dc_table % MOST_COMPONENTS)
+                .is_some_and(Option::is_some)
+                && state
+                    .ac_tables
+                    .get(component.ac_table % MOST_COMPONENTS)
+                    .is_some_and(Option::is_some)
+        })
     }
 
     fn decode_block(&mut self, position: usize, block: &mut Block) -> Result<usize, Corrupt> {

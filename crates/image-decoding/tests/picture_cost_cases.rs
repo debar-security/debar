@@ -9,7 +9,7 @@
 
 use std::io::Cursor;
 
-use debar_image_decoding::{PictureFormat, PictureWork, picture_fingerprint};
+use debar_image_decoding::{PictureFormat, PictureWork, PlanesInMemory, picture_fingerprint};
 
 fn encoded_png(width: u32, height: u32, colour: png::ColorType, depth: png::BitDepth) -> Vec<u8> {
     let samples = match colour {
@@ -73,6 +73,7 @@ fn fingerprint_once(format: PictureFormat, bytes: &[u8]) -> PictureWork {
             charged.blocks_scanned += work.blocks_scanned;
             Ok(())
         },
+        &mut PlanesInMemory::default(),
     );
     charged
 }

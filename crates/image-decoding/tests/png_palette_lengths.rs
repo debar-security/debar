@@ -8,7 +8,7 @@
 
 use std::io::Cursor;
 
-use debar_image_decoding::{NoFingerprint, PictureFormat, picture_fingerprint};
+use debar_image_decoding::{NoFingerprint, PictureFormat, PlanesInMemory, picture_fingerprint};
 
 const SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
 const INDEXED_COLOUR: u8 = 3;
@@ -114,6 +114,7 @@ fn fingerprint_of(bytes: &[u8]) -> Result<u64, NoFingerprint<()>> {
         bytes.len() as u64,
         None,
         |_| Ok(()),
+        &mut PlanesInMemory::default(),
     )
 }
 

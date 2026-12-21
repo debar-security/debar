@@ -3,6 +3,10 @@ use crate::jpeg_huffman_tables::{
 };
 use crate::jpeg_segments::{ByteCursor, Corrupt, Marker, ZIGZAG_TO_NATURAL};
 
+mod progressive_coefficients;
+
+pub(crate) use progressive_coefficients::{Band, CoefficientBlock};
+
 pub(crate) const BLOCK_SAMPLES: usize = 64;
 
 const REFILL_BELOW: u8 = 32;
@@ -23,6 +27,7 @@ pub(crate) struct BitReader {
     pub(crate) marker: Option<Marker>,
     pub(crate) overread: bool,
     pub(crate) seen_the_end_of_image: bool,
+    pub(crate) eob_run: i32,
 }
 
 impl BitReader {
@@ -34,6 +39,7 @@ impl BitReader {
             marker: None,
             overread: false,
             seen_the_end_of_image: false,
+            eob_run: 0,
         }
     }
 
@@ -46,6 +52,7 @@ impl BitReader {
         self.marker = None;
         self.buffer = 0;
         self.aligned = 0;
+        self.eob_run = 0;
     }
 
     pub(crate) fn refill(&mut self, cursor: &mut ByteCursor<'_>) -> Result<(), Corrupt> {
@@ -184,6 +191,23 @@ impl BitReader {
             .unwrap_or(0)
     }
 
+    fn dc_difference(
+        &mut self,
+        cursor: &mut ByteCursor<'_>,
+        table: &HuffmanTable,
+    ) -> Result<i32, Corrupt> {
+        if self.bits_left < REFILL_BELOW {
+            self.refill(cursor)?;
+        }
+        let looked_up = Self::short_code(table, self.peek(LOOKAHEAD_BITS));
+        let size = self.decode_symbol(table, looked_up)?;
+        if size == 0 {
+            return Ok(0);
+        }
+        let bits = self.take_bits(u8::try_from(size).unwrap_or(u8::MAX));
+        Ok(extended(bits, size))
+    }
+
     pub(crate) fn decode_block(
         &mut self,
         cursor: &mut ByteCursor<'_>,
@@ -194,15 +218,7 @@ impl BitReader {
         if self.bits_left < 1 && self.marker.is_some() {
             return Err(Corrupt);
         }
-        if self.bits_left < REFILL_BELOW {
-            self.refill(cursor)?;
-        }
-        let looked_up = Self::short_code(tables.dc, self.peek(LOOKAHEAD_BITS));
-        let mut difference = self.decode_symbol(tables.dc, looked_up)?;
-        if difference != 0 {
-            let size = u8::try_from(difference).unwrap_or(u8::MAX);
-            difference = extended(self.take_bits(size), difference);
-        }
+        let difference = self.dc_difference(cursor, tables.dc)?;
         *dc_prediction = dc_prediction.wrapping_add(difference);
         block[0] = dc_prediction.wrapping_mul(tables.quantisation[0]);
         let mut position = 1_usize;

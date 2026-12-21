@@ -14,7 +14,9 @@ use std::alloc::System;
 use std::io::Cursor;
 
 use cap::Cap;
-use debar_image_decoding::{NoFingerprint, PictureFormat, Refusal, picture_fingerprint};
+use debar_image_decoding::{
+    NoFingerprint, PictureFormat, PlanesInMemory, Refusal, picture_fingerprint,
+};
 
 #[global_allocator]
 static ALLOCATOR: Cap<System> = Cap::new(System, usize::MAX);
@@ -59,6 +61,7 @@ fn fingerprint_within(bytes: &[u8], memory: u64) -> Result<u64, NoFingerprint<()
         bytes.len() as u64,
         Some(memory),
         |_| Ok(()),
+        &mut PlanesInMemory::default(),
     );
     ALLOCATOR.set_limit(usize::MAX).unwrap();
     outcome

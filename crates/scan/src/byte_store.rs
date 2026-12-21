@@ -1,4 +1,6 @@
+mod buffer_pages;
 mod open_pages;
+mod picture_planes;
 mod program_buffers;
 mod slots;
 
@@ -7,8 +9,8 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
 use debar_formats::{
-    ByteStore, ChargedRoom, Limit, ProducedBytesHeld, Production, ProgramBuffer, ProgramBuffers,
-    StoreError, StoreFault,
+    ByteStore, ChargedRoom, Limit, PicturePlane, PicturePlanePages, ProducedBytesHeld, Production,
+    ProgramBuffer, ProgramBuffers, StoreError, StoreFault,
 };
 use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
@@ -17,8 +19,8 @@ use debar_platform::spill::{
     SpillReadError, SpilledContent,
 };
 
+use crate::byte_store::buffer_pages::BufferPages;
 use crate::byte_store::open_pages::OpenPages;
-use crate::byte_store::program_buffers::BufferPages;
 use crate::byte_store::slots::Slots;
 use crate::process_spill::ProcessSpill;
 
@@ -247,6 +249,37 @@ impl ProgramBuffers for KeptBytes {
         if let Some(stack) = self.stack.get() {
             stack.stack.borrow_mut().free_buffers_from(first);
         }
+    }
+}
+
+impl PicturePlanePages for KeptBytes {
+    fn allocate_planes(&self, lengths: &[u64]) -> Result<Vec<PicturePlane>, StoreError> {
+        self.stack().stack.borrow_mut().allocate_planes(lengths)
+    }
+
+    fn read_plane(&self, plane: PicturePlane, at: u64, into: &mut [u8]) -> Result<(), StoreError> {
+        self.stack().stack.borrow_mut().read_plane(plane, at, into)
+    }
+
+    fn write_plane(&self, plane: PicturePlane, at: u64, bytes: &[u8]) -> Result<(), StoreError> {
+        self.stack()
+            .stack
+            .borrow_mut()
+            .write_plane(plane, at, bytes)
+    }
+
+    fn free_planes_from(&self, first: PicturePlane) {
+        if let Some(stack) = self.stack.get() {
+            stack.stack.borrow_mut().free_planes_from(first);
+        }
+    }
+
+    fn memory_held_for(&self, plane_bytes: u64) -> u64 {
+        let pages_reserved = self
+            .stack
+            .get()
+            .map_or(0, |stack| stack.stack.borrow().buffers.pages_reserved());
+        picture_planes::bookkeeping_held_for(pages_reserved, plane_bytes)
     }
 }
 

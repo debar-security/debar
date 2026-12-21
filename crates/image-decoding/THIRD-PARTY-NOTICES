@@ -40,14 +40,16 @@ SOFTWARE.
 ==========================================================================
 
 src/jpeg_segments.rs, src/jpeg_huffman_tables.rs, src/jpeg_entropy.rs,
-src/jpeg_inverse_transform.rs and src/jpeg_baseline_rows.rs reproduce the
-baseline decoding of zune-jpeg 0.5.8: its header and segment checks, its
-Huffman lookup tables, its bit reader's handling of markers and of data
-that ends early, its integer inverse transform and its constants, its
-upsampling and its colour conversion, so that a picture's fingerprint is
-the one zune-jpeg 0.5.8 gives. That work is offered under MIT OR
-Apache-2.0 OR Zlib; it is used here under the MIT licence, whose notice
-follows.
+src/jpeg_entropy/progressive_coefficients.rs, src/jpeg_inverse_transform.rs,
+src/jpeg_frames.rs and src/jpeg_frames/scans_kept.rs reproduce the
+baseline and progressive decoding of zune-jpeg 0.5.8: its header and
+segment checks, its Huffman lookup tables, its bit reader's handling of
+markers and of data that ends early, its progressive and multi-scan
+decoding and how it ends on damage, its integer inverse transform and its
+constants, its upsampling and its colour conversion, so that a
+picture's fingerprint is the one zune-jpeg 0.5.8 gives. That work is
+offered under MIT OR Apache-2.0 OR Zlib; it is used here under the MIT
+licence, whose notice follows.
 
 --------------------------------------------------------------------------
 

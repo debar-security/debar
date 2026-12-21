@@ -62,10 +62,11 @@ What a scan does with a picture that a loaded signature's picture fingerprint su
 - A PNG that is not interlaced, a BMP not coded in runs, or a TIFF of many strips, is fingerprinted within a `memory.picture` far smaller than its decoded picture, however many rows it has.
 - An interlaced PNG, a BMP coded in runs, or a TIFF in one strip, of the same size is not, since all its rows are held.
 
-## A Baseline JPEG Of One Scan Holds Memory For A Row Of Its Blocks, Not Its Picture
+## A JPEG Holds Memory For A Row Of Its Blocks, Not Its Picture Or Its Coefficients
 
 - A baseline JPEG whose first scan holds every component, grey, colour with its luma sampled once or twice each way, or of four components, is fingerprinted within a `memory.picture` far smaller than its decoded picture, however many rows it has.
-- A progressive JPEG, or a baseline one whose components arrive in separate scans, of the same size is not, since its whole picture and every component's coefficients are held.
+- A progressive JPEG, or a baseline one whose components arrive in separate scans, of the same size and sampling is fingerprinted within the same `memory.picture` too: its coefficients are kept with the content the scan keeps, in memory up to `memory.produced-bytes` and in its spill beyond it.
+- Where `memory.produced-bytes` and `spill.space` together cannot hold those coefficients, that JPEG has no fingerprint and the result names `spill.space`.
 
 ## matching.picture-hashes Off Decodes No Picture And Names The Pictures Left
 

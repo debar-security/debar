@@ -1,11 +1,17 @@
 #![forbid(unsafe_code)]
-#![allow(clippy::unwrap_used, clippy::arithmetic_side_effects, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::arithmetic_side_effects,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 
 #[path = "../../../acceptance/tests/builders/jpegs.rs"]
 mod jpegs;
 
 use debar_formats::{
-    Object, PictureFingerprint, PictureFormat, WhyNoFingerprint, fingerprint_picture,
+    ModuleError, Object, PictureFingerprint, PictureFormat, PicturePlanePagesInMemory,
+    WhyNoFingerprint, fingerprint_picture,
 };
 use debar_matching::WorkMeter;
 use debar_platform::input::InputError;
@@ -23,19 +29,31 @@ enum Admission {
     RefusedForMemory,
 }
 
-fn progressive_four_component_jpeg(width: u16, height: u16, encoded_length: usize) -> Vec<u8> {
-    let mut picture = jpegs::four_components(width, height, Some(0))
-        .progressive(0)
-        .headers_only();
+fn progressive_four_component_jpeg_of_a_sampling_held_whole(
+    width: u16,
+    height: u16,
+    encoded_length: usize,
+) -> Vec<u8> {
+    let mut jpeg = jpegs::four_components(width, height, Some(0)).progressive(0);
+    jpeg.components[3] = jpegs::Component {
+        horizontal: 2,
+        vertical: 2,
+    };
+    let mut picture = jpeg.headers_only();
     picture.resize(encoded_length.max(picture.len()), 0);
     picture
 }
 
-fn fingerprinted(picture: &[u8], memory: u64) -> Result<PictureFingerprint, InputError> {
+fn fingerprinted(picture: &[u8], memory: u64) -> Result<PictureFingerprint, ModuleError> {
     let length = u64::try_from(picture.len()).unwrap();
     let allowance = WORK_FOR_READING_THE_HEADERS + length * WORK_FOR_READING_A_BYTE;
     let object = Object::held(picture.to_vec(), WorkMeter::allowing(allowance));
-    fingerprint_picture(&object, PictureFormat::Jpeg, Some(memory))
+    fingerprint_picture(
+        &object,
+        PictureFormat::Jpeg,
+        Some(memory),
+        &PicturePlanePagesInMemory::default(),
+    )
 }
 
 fn admission_within_the_default(picture: &[u8]) -> Admission {
@@ -47,7 +65,7 @@ fn admission_within_the_default(picture: &[u8]) -> Admission {
         "the headers are read and the memory check runs before any payment"
     );
     match fingerprinted(picture, DEFAULT_LARGEST_PICTURE) {
-        Err(InputError::WorkSpent) => Admission::Admitted,
+        Err(ModuleError::Input(InputError::WorkSpent)) => Admission::Admitted,
         Ok(PictureFingerprint::NotMade(WhyNoFingerprint::MemoryLimit)) => {
             Admission::RefusedForMemory
         }
@@ -64,7 +82,9 @@ fn the_largest_jpeg_need_at_the_largest_picture_fingerprinted_fits_the_default_p
     ] {
         assert!(
             matches!(
-                admission_within_the_default(&progressive_four_component_jpeg(width, height, 0)),
+                admission_within_the_default(
+                    &progressive_four_component_jpeg_of_a_sampling_held_whole(width, height, 0)
+                ),
                 Admission::Admitted
             ),
             "{width} x {height}"
@@ -76,7 +96,7 @@ fn the_largest_jpeg_need_at_the_largest_picture_fingerprinted_fits_the_default_p
 fn the_held_encoded_picture_counts_against_the_default_picture_memory() {
     let side = SQUARE_SIDE_AT_THE_BOUND;
     assert!(matches!(
-        admission_within_the_default(&progressive_four_component_jpeg(
+        admission_within_the_default(&progressive_four_component_jpeg_of_a_sampling_held_whole(
             side,
             side,
             ENCODED_LENGTH_WITHIN_THE_DEFAULT
@@ -84,7 +104,7 @@ fn the_held_encoded_picture_counts_against_the_default_picture_memory() {
         Admission::Admitted
     ));
     assert!(matches!(
-        admission_within_the_default(&progressive_four_component_jpeg(
+        admission_within_the_default(&progressive_four_component_jpeg_of_a_sampling_held_whole(
             side,
             side,
             ENCODED_LENGTH_PAST_THE_DEFAULT
@@ -98,7 +118,7 @@ fn a_jpeg_past_the_largest_picture_fingerprinted_is_refused_before_its_memory() 
     let side = SQUARE_SIDE_AT_THE_BOUND + 1;
     assert!(matches!(
         fingerprinted(
-            &progressive_four_component_jpeg(side, side, 0),
+            &progressive_four_component_jpeg_of_a_sampling_held_whole(side, side, 0),
             DEFAULT_LARGEST_PICTURE
         ),
         Ok(PictureFingerprint::NotMade(

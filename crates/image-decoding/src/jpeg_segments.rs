@@ -195,6 +195,10 @@ pub(crate) struct Scan {
     pub(crate) components: u8,
     pub(crate) order: [usize; MOST_COMPONENTS],
     pub(crate) subsampled: bool,
+    pub(crate) spectral_start: u8,
+    pub(crate) spectral_end: u8,
+    pub(crate) approximation_high: u8,
+    pub(crate) approximation_low: u8,
 }
 
 #[derive(Clone)]
@@ -235,6 +239,10 @@ impl DecoderState {
                 components: 0,
                 order: [0; MOST_COMPONENTS],
                 subsampled: false,
+                spectral_start: 0,
+                spectral_end: 0,
+                approximation_high: 0,
+                approximation_low: 0,
             },
         }
     }
@@ -493,6 +501,10 @@ impl DecoderState {
         let spectral_start = cursor.byte()?;
         let spectral_end = cursor.byte()?;
         let approximation = cursor.byte()?;
+        self.scan.spectral_start = spectral_start;
+        self.scan.spectral_end = spectral_end;
+        self.scan.approximation_high = approximation >> 4;
+        self.scan.approximation_low = approximation & 0x0f;
         let valid = spectral_end <= LARGEST_SPECTRAL_INDEX
             && spectral_start <= LARGEST_SPECTRAL_INDEX
             && approximation >> 4 <= LARGEST_APPROXIMATION

@@ -8,8 +8,8 @@ use zune_jpeg::JpegDecoder;
 use zune_jpeg::errors::DecodeErrors;
 
 use crate::fingerprint_bits::fingerprint_of;
-use crate::jpeg_baseline_rows::BaselineFrame;
-use crate::jpeg_segments::Corrupt;
+use crate::jpeg_frames::{JpegFrame, Stopped};
+use crate::picture_planes::PicturePlanes;
 use crate::pixel_colours::{PixelLayout, grey_in_place, grey_row};
 use crate::shrinking::{PictureSize, ShrinkingPlan};
 use crate::{NoFingerprint, PictureWork, REFERENCE_PICTURE_BOUND, Refusal, allowance_after, paid};
@@ -46,6 +46,7 @@ pub(crate) fn jpeg_fingerprint<R: Read, E>(
     object_length: u64,
     memory: Option<u64>,
     mut pay: impl FnMut(PictureWork) -> Result<(), E>,
+    planes: &mut impl PicturePlanes<E>,
 ) -> Result<u64, NoFingerprint<E>> {
     let held_object = object_length.saturating_mul(HELD_COPIES_OF_THE_OBJECT);
     allowance_after(memory, held_object.saturating_add(DECODER_FIXED_BYTES))?;
@@ -69,8 +70,8 @@ pub(crate) fn jpeg_fingerprint<R: Read, E>(
         return Err(NoFingerprint::Refused(Refusal::BeyondTheReferenceBound));
     }
 
-    if let Some(frame) = BaselineFrame::of(&object).filter(|frame| header.is_read_alike_by(frame)) {
-        return fingerprint_by_mcu_rows(&object, &header, frame, memory, held_object, pay);
+    if let Some(frame) = JpegFrame::of(&object).filter(|frame| header.is_read_alike_by(frame)) {
+        return fingerprint_by_mcu_rows(&object, &header, frame, memory, held_object, pay, planes);
     }
 
     let plan = ShrinkingPlan::new(header.frame.size, false);
@@ -99,16 +100,18 @@ pub(crate) fn jpeg_fingerprint<R: Read, E>(
 fn fingerprint_by_mcu_rows<E>(
     object: &[u8],
     header: &Header,
-    frame: BaselineFrame,
+    frame: JpegFrame,
     memory: Option<u64>,
     held_object: u64,
     mut pay: impl FnMut(PictureWork) -> Result<(), E>,
+    planes: &mut impl PicturePlanes<E>,
 ) -> Result<u64, NoFingerprint<E>> {
     let size = header.frame.size;
     let plan = ShrinkingPlan::new(size, true);
     let grey_row_bytes = u64::from(size.width);
     let need = frame
         .held_bytes()
+        .saturating_add(planes.memory_held_for(frame.plane_bytes()))
         .saturating_add(grey_row_bytes)
         .saturating_add(held_object)
         .saturating_add(plan.working_bytes())
@@ -120,11 +123,14 @@ fn fingerprint_by_mcu_rows<E>(
     let mut grey = vec![0_u8; usize_of(grey_row_bytes)];
     let mut shrinking = plan.start();
     frame
-        .decode(object, |row| {
+        .decode(object, planes, |row| {
             grey_row(layout, row, &mut grey);
             shrinking.take_row(&grey);
         })
-        .map_err(|Corrupt| refusal_of_a_damaged_picture(object))?;
+        .map_err(|stopped| match stopped {
+            Stopped::Damaged => refusal_of_a_damaged_picture(object),
+            Stopped::PlanesNotKept(error) => NoFingerprint::PlanesNotKept(error),
+        })?;
     Ok(fingerprint_of(&shrinking.finish()))
 }
 
@@ -244,7 +250,7 @@ impl Header {
         })
     }
 
-    fn is_read_alike_by(&self, frame: &BaselineFrame) -> bool {
+    fn is_read_alike_by(&self, frame: &JpegFrame) -> bool {
         frame.output() == self.layout && frame.size() == self.frame.size
     }
 

@@ -8,7 +8,9 @@ mod jpegs;
 
 use std::io::Cursor;
 
-use debar_image_decoding::{NoFingerprint, PictureFormat, Refusal, picture_fingerprint};
+use debar_image_decoding::{
+    NoFingerprint, PictureFormat, PlanesInMemory, Refusal, picture_fingerprint,
+};
 use sha2::{Digest, Sha256};
 
 fn fingerprint(bytes: &[u8]) -> Result<u64, NoFingerprint<()>> {
@@ -18,6 +20,7 @@ fn fingerprint(bytes: &[u8]) -> Result<u64, NoFingerprint<()>> {
         bytes.len() as u64,
         None,
         |_| Ok(()),
+        &mut PlanesInMemory::default(),
     )
 }
 

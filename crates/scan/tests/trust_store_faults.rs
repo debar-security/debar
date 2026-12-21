@@ -11,8 +11,8 @@ use debar_formats::{
 };
 use debar_image::{EngineFeature, Image, ObjectKind};
 use debar_scan::{
-    CertificateTrust, Completion, DeepestLevel, FormatModules, ScanFailure, ScanSettings,
-    StoreFault, Unobserved, scan_with_modules,
+    CertificateTrust, Completion, DeepestLevel, FormatModules, PictureHashes, ScanFailure,
+    ScanSettings, StoreFault, Unobserved, scan_with_modules,
 };
 use test_container::signed_test_container_image_builder;
 
@@ -86,6 +86,7 @@ fn bytes_produced_past_the_kept_bound_while_trust_is_judged_fail_the_scan() {
     let image = Image::open(&image).unwrap();
     let mut settings = ScanSettings {
         certificate_trust: CertificateTrust::ByTrustingRules,
+        picture_hashes: PictureHashes::NotMade,
         ..ScanSettings::default()
     };
     settings.limits.largest_file = Some(LARGEST);

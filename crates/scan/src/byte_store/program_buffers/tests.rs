@@ -13,7 +13,7 @@ use debar_formats::{
 use debar_matching::WorkMeter;
 use debar_platform::threads::ThreadCount;
 
-use super::BUFFER_PAGES_KEPT_OPEN;
+use crate::byte_store::buffer_pages::BUFFER_PAGES_KEPT_OPEN;
 use crate::byte_store::{CHUNK_LENGTH, KeptBytes, KeptBytesSettings, WhenMemoryIsFull};
 use crate::process_spill::ProcessSpill;
 use crate::settings::DEFAULT_READ_AHEAD;

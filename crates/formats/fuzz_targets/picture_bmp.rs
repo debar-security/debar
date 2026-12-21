@@ -6,7 +6,8 @@ use std::io::{Cursor, Write};
 
 use cap::Cap;
 use debar_formats::{
-    Object, PictureFingerprint, PictureFormat, WhyNoFingerprint, fingerprint_picture,
+    ModuleError, Object, PictureFingerprint, PictureFormat, PicturePlanePagesInMemory,
+    WhyNoFingerprint, fingerprint_picture,
 };
 use debar_matching::WorkMeter;
 use debar_platform::input::InputError;
@@ -47,14 +48,19 @@ fn fuzzed(input: &[u8]) {
     let reference = reference_outcome(&bytes);
     let work = WorkMeter::allowing(WORK_ALLOWED);
     let object = Object::held(bytes, work.clone());
-    let debar = fingerprint_picture(&object, PictureFormat::Bmp, Some(PICTURE_MEMORY));
+    let debar = fingerprint_picture(
+        &object,
+        PictureFormat::Bmp,
+        Some(PICTURE_MEMORY),
+        &PicturePlanePagesInMemory::default(),
+    );
     assert!(
         work.spent() <= WORK_ALLOWED.saturating_add(1),
         "the meter's total spent passed the work allowed"
     );
     match (debar, reference) {
         (
-            Err(InputError::WorkSpent)
+            Err(ModuleError::Input(InputError::WorkSpent))
             | Ok(PictureFingerprint::NotMade(WhyNoFingerprint::MemoryLimit)),
             _,
         )
@@ -112,7 +118,12 @@ fn cause_of(error: &ImageError) -> WhyNoFingerprint {
 fn fingerprint_of_the_reference_picture(picture: &RgbImage) -> u64 {
     let png = png_of(picture);
     let object = Object::held(png, WorkMeter::allowing(u64::MAX));
-    match fingerprint_picture(&object, PictureFormat::Png, None) {
+    match fingerprint_picture(
+        &object,
+        PictureFormat::Png,
+        None,
+        &PicturePlanePagesInMemory::default(),
+    ) {
         Ok(PictureFingerprint::Made(fingerprint)) => fingerprint,
         other => unreachable_outcome(&other),
     }
