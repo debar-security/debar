@@ -104,6 +104,22 @@ impl<'w, 'o> WorkingImage<'w, 'o> {
         Searched::NotFound
     }
 
+    pub fn copied_out(&mut self, from: usize, length: usize, into: &mut Vec<u8>) -> Option<()> {
+        let end = from.checked_add(length)?;
+        if end > self.bytes.len() {
+            return None;
+        }
+        let mut at = from;
+        while at < end {
+            let piece = end.saturating_sub(at).min(COPIED_BETWEEN_CHARGES);
+            self.charge(u64::try_from(piece).ok()?)?;
+            let piece_end = at.checked_add(piece)?;
+            into.extend_from_slice(self.bytes.get(at..piece_end)?);
+            at = piece_end;
+        }
+        Some(())
+    }
+
     pub fn rewritten_in_steps(
         &mut self,
         start: usize,

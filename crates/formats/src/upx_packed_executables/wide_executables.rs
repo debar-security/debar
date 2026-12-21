@@ -165,7 +165,8 @@ fn planned(
     let working_image_bytes = room.saturating_add(u64::from(WORKING_ROOM_PAST_THE_IMAGE));
     let held_while_unpacking = working_image_bytes
         .saturating_add(u64::from(header.packed_length))
-        .saturating_add(u64::from(unpacked.virtual_address));
+        .saturating_add(u64::from(unpacked.virtual_address))
+        .saturating_add(u64::from(layout.new_header_at));
     match (u32::try_from(room), usize::try_from(working_image_bytes)) {
         (Ok(room), Ok(working_image_bytes)) => Planned::Unpackable(Plan {
             room,
@@ -212,9 +213,9 @@ fn program_unpacked(
         }
         CallsRestored::WorkRanOut => return WideOutcome::WorkRanOut,
     }
-    match program_image(unpacking, &stored) {
-        Some(program) => WideOutcome::Unpacked(program),
-        None => WideOutcome::NotUnpacked(Limit::DamagedStructure),
+    match program_image(unpacking, &stored, image) {
+        Ok(program) => WideOutcome::Unpacked(program),
+        Err(outcome) => outcome,
     }
 }
 
@@ -257,8 +258,10 @@ fn lzma_decoded_length(
 }
 
 struct StoredHeader {
-    bytes: Vec<u8>,
     at: usize,
+    length: usize,
+    code_address: u32,
+    code_length: u32,
     section_count: usize,
     section_alignment: u32,
 }
@@ -279,38 +282,65 @@ fn stored_header(image: &[u8], decoded: usize) -> Option<StoredHeader> {
     }
     let length =
         STORED_HEADER_BYTES.checked_add(section_count.checked_mul(SECTION_ENTRY_BYTES)?)?;
-    let bytes = decoded_bytes.get(at..at.checked_add(length)?)?;
-    let mut copy = Vec::new();
-    copy.try_reserve_exact(bytes.len()).ok()?;
-    copy.extend_from_slice(bytes);
+    if at.checked_add(length)? > decoded {
+        return None;
+    }
     Some(StoredHeader {
-        bytes: copy,
         at,
+        length,
+        code_address: u32_at(fixed, CODE_ADDRESS_AT)?,
+        code_length: u32_at(fixed, CODE_LENGTH_AT)?,
         section_count,
         section_alignment,
     })
 }
 
 fn filtered_code(stored: &StoredHeader, unpacked_address: u32) -> Option<FilteredCode> {
-    let code_address = u32_at(&stored.bytes, CODE_ADDRESS_AT)?;
-    let address_added = code_address.checked_sub(unpacked_address)?;
+    let address_added = stored.code_address.checked_sub(unpacked_address)?;
     Some(FilteredCode {
         start: usize::try_from(address_added).ok()?,
-        length: usize::try_from(u32_at(&stored.bytes, CODE_LENGTH_AT)?).ok()?,
+        length: usize::try_from(stored.code_length).ok()?,
         address_added,
     })
 }
 
-fn program_image(unpacking: &WideUnpacking<'_>, stored: &StoredHeader) -> Option<ProgramImage> {
+fn program_image(
+    unpacking: &WideUnpacking<'_>,
+    stored: &StoredHeader,
+    image: &mut WorkingImage<'_, '_>,
+) -> Result<ProgramImage, WideOutcome> {
+    let damaged = WideOutcome::NotUnpacked(Limit::DamagedStructure);
+    let prefix = unpacking.before_the_program_header;
+    let Some(headers_length) = prefix.len().checked_add(stored.length).filter(|length| {
+        u64::try_from(*length).is_ok_and(|length| length <= u64::from(unpacking.unpacked_address))
+    }) else {
+        return Err(damaged);
+    };
     let mut headers = Vec::new();
-    let headers_length = unpacking
-        .before_the_program_header
-        .len()
-        .checked_add(stored.bytes.len())?;
-    headers.try_reserve_exact(headers_length).ok()?;
-    headers.extend_from_slice(unpacking.before_the_program_header);
-    let table_at = headers.len().checked_add(STORED_HEADER_BYTES)?;
-    headers.extend_from_slice(&stored.bytes);
+    if headers.try_reserve_exact(headers_length).is_err() {
+        return Err(WideOutcome::NotUnpacked(Limit::LargestDecoderHistory));
+    }
+    headers.extend_from_slice(prefix);
+    if image
+        .copied_out(stored.at, stored.length, &mut headers)
+        .is_none()
+    {
+        return Err(if image.work_ran_out() {
+            WideOutcome::WorkRanOut
+        } else {
+            damaged
+        });
+    }
+    laid_out(headers, prefix.len(), stored, unpacking).ok_or(damaged)
+}
+
+fn laid_out(
+    mut headers: Vec<u8>,
+    stored_at: usize,
+    stored: &StoredHeader,
+    unpacking: &WideUnpacking<'_>,
+) -> Option<ProgramImage> {
+    let table_at = stored_at.checked_add(STORED_HEADER_BYTES)?;
     let mut image_end = 0usize;
     for index in 0..stored.section_count {
         let entry_at = table_at.checked_add(index.checked_mul(SECTION_ENTRY_BYTES)?)?;

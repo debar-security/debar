@@ -25,6 +25,8 @@ const PROGRAM_BYTES: usize = 0x2_0000;
 const HEADERS_BYTES: usize = 0x400;
 const STORED_HEADER_BYTES: usize = 0x108;
 const END_OF_STREAM_GAMMA: u32 = 0x0100_0002;
+const WORKING_ROOM_PAST_THE_IMAGE: u64 = 8192;
+const NEW_HEADER_AT: u64 = 0x80;
 
 fn describe(builder: &mut ImageBuilder, kind: ObjectKind, executable: bool) {
     builder.describe_object_kind(
@@ -137,14 +139,14 @@ fn nrv2b_literals(plain: &[u8]) -> Vec<u8> {
     writer.finished()
 }
 
-fn decoded_program() -> Vec<u8> {
+fn decoded_program(listed_sections: u16) -> Vec<u8> {
     let mut decoded = b"code of a 64-bit program ".repeat(PROGRAM_BYTES / 25);
     decoded.resize(PROGRAM_BYTES, 0);
     decoded[MARKER_AT..MARKER_AT + MARKER.len()].copy_from_slice(MARKER);
     let header_at = decoded.len();
     let mut header = vec![0u8; STORED_HEADER_BYTES];
     header[..4].copy_from_slice(b"PE\0\0");
-    header[6..8].copy_from_slice(&1u16.to_le_bytes());
+    header[6..8].copy_from_slice(&listed_sections.to_le_bytes());
     header[20..22].copy_from_slice(&0xf0u16.to_le_bytes());
     header[24..26].copy_from_slice(&0x20bu16.to_le_bytes());
     header[24 + 20..24 + 24].copy_from_slice(&UNPACKED_AT.to_le_bytes());
@@ -153,14 +155,21 @@ fn decoded_program() -> Vec<u8> {
     entry[8..12].copy_from_slice(&u32::try_from(PROGRAM_BYTES).unwrap().to_le_bytes());
     entry[12..16].copy_from_slice(&UNPACKED_AT.to_le_bytes());
     header.extend(entry);
+    header.resize(STORED_HEADER_BYTES + usize::from(listed_sections) * 40, 0);
     decoded.extend(header);
     decoded.extend(u32::try_from(header_at).unwrap().to_le_bytes());
     decoded
 }
 
-fn wide_upx_packed() -> Vec<u8> {
-    let decoded = decoded_program();
+struct WideUpxPacked {
+    file: Vec<u8>,
+    held_while_unpacking: u64,
+}
+
+fn wide_upx_packed(listed_sections: u16) -> WideUpxPacked {
+    let decoded = decoded_program(listed_sections);
     let packed = nrv2b_literals(&decoded);
+    let packed_length = packed.len();
     let mut pack_header = [0u8; 32];
     pack_header[..4].copy_from_slice(b"UPX!");
     pack_header[4] = 13;
@@ -222,13 +231,24 @@ fn wide_upx_packed() -> Vec<u8> {
         put(at + 20, &raw_at.to_le_bytes());
     }
     file.extend(data);
-    file
+    let room = u64::from(room) + u64::from(raw.next_multiple_of(SECTION_ALIGNMENT));
+    WideUpxPacked {
+        file,
+        held_while_unpacking: room
+            + WORKING_ROOM_PAST_THE_IMAGE
+            + u64::try_from(packed_length).unwrap()
+            + u64::from(UNPACKED_AT)
+            + NEW_HEADER_AT,
+    }
 }
 
 fn scanned_with(limits: &Limits) -> ScanReport {
+    scanned(&wide_upx_packed(1).file, limits)
+}
+
+fn scanned(file: &[u8], limits: &Limits) -> ScanReport {
     let compiled = compiled_image();
     let image = Image::open(&compiled).unwrap();
-    let file = wide_upx_packed();
     let settings = ScanSettings {
         matching: Matching::EveryMatch,
         limits: *limits,
@@ -236,7 +256,7 @@ fn scanned_with(limits: &Limits) -> ScanReport {
     };
     scan_for_a_comparison_report(
         &image,
-        &file.as_slice(),
+        &file,
         &settings,
         UnprovedExtraContent::Scanned,
         &mut Unobserved,
@@ -288,4 +308,48 @@ fn unpacking_a_wide_upx_image_counts_against_the_added_scan_time() {
     let limits = limits_of(&report);
     assert!(limits.contains(&Limit::AddedScanTime), "{limits:?}");
     assert!(!limits.contains(&Limit::ScanTime), "{limits:?}");
+}
+
+#[test]
+fn unpacking_a_wide_upx_image_holds_its_headers_within_memory_decoder() {
+    let packed = wide_upx_packed(1);
+    let within = scanned(
+        &packed.file,
+        &Limits {
+            largest_decoder_history: packed.held_while_unpacking,
+            ..Limits::default()
+        },
+    );
+    assert!(detected(&within), "{:?}", limits_of(&within));
+    let one_byte_short = scanned(
+        &packed.file,
+        &Limits {
+            largest_decoder_history: packed.held_while_unpacking - 1,
+            ..Limits::default()
+        },
+    );
+    assert!(!detected(&one_byte_short));
+    assert!(
+        limits_of(&one_byte_short).contains(&Limit::LargestDecoderHistory),
+        "{:?}",
+        limits_of(&one_byte_short)
+    );
+}
+
+#[test]
+fn a_stored_header_listing_more_sections_than_fit_before_the_first_is_damaged_within_memory_decoder()
+ {
+    let packed = wide_upx_packed(u16::MAX);
+    let report = scanned(
+        &packed.file,
+        &Limits {
+            largest_decoder_history: packed.held_while_unpacking,
+            ..Limits::default()
+        },
+    );
+    assert!(!detected(&report));
+    assert_eq!(
+        limits_of(&report),
+        [Limit::NotBuilt, Limit::DamagedStructure]
+    );
 }
