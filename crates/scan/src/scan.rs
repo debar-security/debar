@@ -1367,7 +1367,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 .is_err(),
             ModuleOutput::SwitchedOff(_)
             | ModuleOutput::ExecutableSections(_)
-            | ModuleOutput::EveryEmbeddedCertificateRead { .. } => false,
+            | ModuleOutput::EveryEmbeddedCertificateRead { .. }
+            | ModuleOutput::EmbeddedCertificatesUnreadable { .. } => false,
         }
     }
 
