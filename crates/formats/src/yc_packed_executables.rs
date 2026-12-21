@@ -80,7 +80,7 @@ pub fn yc_attempt<'o>(
     let Some(child) = child_length.and_then(|length| copy.get(..length)) else {
         return Ok(YcAttempt::NotUnpacked);
     };
-    let child = unpacked_child(&[Piece::Bytes(child)], context)?;
+    let child = unpacked_child(object, &[Piece::Bytes(child)], context)?;
     drop(file_memory);
     Ok(YcAttempt::Unpacked(child))
 }

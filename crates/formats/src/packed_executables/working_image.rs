@@ -1,5 +1,5 @@
 use debar_matching::WorkMeter;
-use debar_platform::input::InputError;
+use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::object::Object;
 
@@ -9,6 +9,12 @@ const COPIED_BETWEEN_CHARGES: usize = 64 * 1024;
 pub enum Searched<T> {
     Found(T),
     NotFound,
+    WorkRanOut,
+}
+
+pub enum Loading {
+    Loaded,
+    OutsideTheImage,
     WorkRanOut,
 }
 
@@ -50,12 +56,78 @@ impl<'w, 'o> WorkingImage<'w, 'o> {
         let mut copied = 0;
         while copied < length {
             let piece = length.saturating_sub(copied).min(COPIED_BETWEEN_CHARGES);
+            self.charge(u64::try_from(piece).ok()?)?;
             for step in copied..copied.checked_add(piece)? {
                 let byte = *self.bytes.get(from.checked_add(step)?)?;
                 *self.bytes.get_mut(to.checked_add(step)?)? = byte;
             }
-            self.charge(u64::try_from(piece).ok()?)?;
             copied = copied.checked_add(piece)?;
+        }
+        Some(())
+    }
+
+    pub fn loaded_from_the_object(
+        &mut self,
+        offset: u64,
+        at: usize,
+        length: usize,
+    ) -> Result<Loading, InputError> {
+        let Some(end) = at
+            .checked_add(length)
+            .filter(|end| *end <= self.bytes.len())
+        else {
+            return Ok(Loading::OutsideTheImage);
+        };
+        let past_the_object = u64::try_from(length)
+            .ok()
+            .and_then(|length| offset.checked_add(length))
+            .is_none_or(|object_end| object_end > self.meter.length());
+        if past_the_object {
+            let place = self.bytes.get_mut(at..end).unwrap_or_default();
+            return self.meter.read_at(offset, place).map(|()| Loading::Loaded);
+        }
+        let mut loaded = at;
+        let mut read_at = offset;
+        while loaded < end {
+            let piece_end = end.min(loaded.saturating_add(COPIED_BETWEEN_CHARGES));
+            let piece = u64::try_from(piece_end.saturating_sub(loaded)).unwrap_or(u64::MAX);
+            if self.charge(piece).is_none() {
+                return Ok(Loading::WorkRanOut);
+            }
+            let place = self.bytes.get_mut(loaded..piece_end).unwrap_or_default();
+            self.meter.read_at(read_at, place)?;
+            read_at = read_at.saturating_add(piece);
+            loaded = piece_end;
+        }
+        Ok(Loading::Loaded)
+    }
+
+    pub fn copied_into(&mut self, at: usize, length: usize, copy: &mut Vec<u8>) -> Option<()> {
+        let end = at.checked_add(length)?;
+        if end > self.bytes.len() {
+            return None;
+        }
+        let mut copied = at;
+        while copied < end {
+            let piece_end = end.min(copied.checked_add(COPIED_BETWEEN_CHARGES)?);
+            self.charge(u64::try_from(piece_end.checked_sub(copied)?).ok()?)?;
+            copy.extend_from_slice(self.bytes.get(copied..piece_end)?);
+            copied = piece_end;
+        }
+        Some(())
+    }
+
+    pub fn filled(&mut self, at: usize, length: usize, byte: u8) -> Option<()> {
+        let end = at.checked_add(length)?;
+        if end > self.bytes.len() {
+            return None;
+        }
+        let mut filled = at;
+        while filled < end {
+            let piece_end = end.min(filled.checked_add(COPIED_BETWEEN_CHARGES)?);
+            self.charge(u64::try_from(piece_end.checked_sub(filled)?).ok()?)?;
+            self.bytes.get_mut(filled..piece_end)?.fill(byte);
+            filled = piece_end;
         }
         Some(())
     }
@@ -206,5 +278,62 @@ impl<'w, 'o> WorkingImage<'w, 'o> {
                 None
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use debar_matching::WorkMeter;
+
+    use super::*;
+
+    const IMAGE_BYTES: usize = COPIED_BETWEEN_CHARGES;
+    const ALLOWED_UNITS: u64 = 0;
+    const LOADED: u8 = 0xaa;
+
+    fn object_of_the_image_length() -> Object<'static> {
+        Object::held(
+            vec![LOADED; IMAGE_BYTES],
+            WorkMeter::allowing(ALLOWED_UNITS),
+        )
+    }
+
+    fn untouched_at_the_end(image: &WorkingImage<'_, '_>) -> bool {
+        image.bytes().last() == Some(&0)
+    }
+
+    #[test]
+    fn loading_from_the_object_stops_before_reading_a_piece_it_cannot_pay_for() {
+        let object = object_of_the_image_length();
+        let mut image = WorkingImage::zeroed(IMAGE_BYTES, &object);
+        let loading = image.loaded_from_the_object(0, 0, IMAGE_BYTES).unwrap();
+        assert!(matches!(loading, Loading::WorkRanOut));
+        assert!(untouched_at_the_end(&image));
+    }
+
+    #[test]
+    fn filling_stops_before_a_piece_it_cannot_pay_for() {
+        let object = object_of_the_image_length();
+        let mut image = WorkingImage::zeroed(IMAGE_BYTES, &object);
+        assert!(image.filled(0, IMAGE_BYTES, LOADED).is_none());
+        assert!(untouched_at_the_end(&image));
+    }
+
+    #[test]
+    fn copying_out_stops_before_a_piece_it_cannot_pay_for() {
+        let object = object_of_the_image_length();
+        let mut image = WorkingImage::zeroed(IMAGE_BYTES, &object);
+        let mut copy = Vec::new();
+        assert!(image.copied_into(0, IMAGE_BYTES, &mut copy).is_none());
+        assert_eq!(copy, Vec::<u8>::new());
+    }
+
+    #[test]
+    fn copying_forward_stops_before_a_piece_it_cannot_pay_for() {
+        let object = object_of_the_image_length();
+        let mut image = WorkingImage::zeroed(IMAGE_BYTES + 1, &object);
+        image.bytes_mut().get_mut(..1).unwrap().fill(LOADED);
+        assert!(image.copy_forward(0, 1, IMAGE_BYTES).is_none());
+        assert!(untouched_at_the_end(&image));
     }
 }

@@ -1315,3 +1315,9 @@ pub fn import_walk_over(length: usize) -> Vec<u8> {
         Directories::default(),
     )
 }
+
+pub fn one_section_widened_over(room: u32) -> Vec<u8> {
+    let mut petite = Petite::of(vec![section(&payload(), room)]);
+    petite.targets = vec![Target::of(b".text", 0x1000, room, vec![0; 0x200])];
+    petite.bytes()
+}
