@@ -49,9 +49,15 @@ struct RecordHeader {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum StoreWalked {
-    PictureHandled,
-    NothingHandled,
+enum WalkAfterAStore {
+    GoesOn,
+    Stops,
+}
+
+enum NextHeader {
+    Whole(RecordHeader),
+    CutShort,
+    NothingLeft,
 }
 
 pub fn office_art_pictures(
@@ -69,13 +75,13 @@ pub fn office_art_pictures(
     }
     let end = drawing_group.length();
     let mut at = RECORD_HEADER_BYTES;
-    while let Some(record) = whole_header_before(drawing_group, at, end)? {
+    while let NextHeader::Whole(record) = next_header(drawing_group, at, end)? {
         let body = at.saturating_add(RECORD_HEADER_BYTES);
         if record.version == CONTAINER_VERSION && record.kind == PICTURE_STORE {
-            let store_end = body.saturating_add(record.length.min(end.saturating_sub(body)));
-            let walked = store_pictures(drawing_group, body, store_end, &mut pictures)?;
-            if walked == StoreWalked::NothingHandled {
-                break;
+            let store_end = body.saturating_add(record.length).min(end);
+            match store_pictures(drawing_group, body, store_end, &mut pictures)? {
+                WalkAfterAStore::GoesOn => {}
+                WalkAfterAStore::Stops => break,
             }
         }
         at = body.saturating_add(record.length);
@@ -88,49 +94,62 @@ fn store_pictures(
     start: u64,
     end: u64,
     pictures: &mut Vec<ObjectWindow>,
-) -> Result<StoreWalked, InputError> {
-    let mut walked = StoreWalked::NothingHandled;
+) -> Result<WalkAfterAStore, InputError> {
+    let mut when_cut_short = WalkAfterAStore::Stops;
     let mut at = start;
-    while let Some(entry) = whole_header_before(drawing_group, at, end)? {
+    loop {
+        let entry = match next_header(drawing_group, at, end)? {
+            NextHeader::Whole(entry) => entry,
+            NextHeader::CutShort => return Ok(when_cut_short),
+            NextHeader::NothingLeft => return Ok(WalkAfterAStore::GoesOn),
+        };
         let body = at.saturating_add(RECORD_HEADER_BYTES);
         if entry.kind == PICTURE_STORE_ENTRY {
-            let fixed_end = body.saturating_add(PICTURE_STORE_ENTRY_BYTES);
-            let fields = if fixed_end <= end {
-                bytes_at(drawing_group, body, PICTURE_STORE_ENTRY_BYTES)?
-            } else {
-                None
-            };
-            if let Some(fields) = fields {
-                let size = u64::from(Fields::of(&fields).u32_at(ENTRY_SIZE_AT));
-                let name_length = u64::from(fields.get(ENTRY_NAME_LENGTH_AT).copied().unwrap_or(0));
-                let picture_at = fixed_end.saturating_add(name_length);
-                if picture_at <= end {
-                    let extent = size.min(end.saturating_sub(picture_at));
-                    if extent < RECORD_HEADER_BYTES {
-                        return Ok(walked);
-                    }
-                    picture(drawing_group, picture_at, extent, pictures)?;
-                    walked = StoreWalked::PictureHandled;
+            if let Some(embedded) = embedded_picture(drawing_group, body, end)? {
+                if embedded.length < RECORD_HEADER_BYTES {
+                    return Ok(when_cut_short);
                 }
+                picture(drawing_group, embedded.offset, embedded.length, pictures)?;
+                when_cut_short = WalkAfterAStore::GoesOn;
             }
         } else if (FIRST_PICTURE_TYPE..=LAST_PICTURE_TYPE).contains(&entry.kind) {
             picture(drawing_group, at, end.saturating_sub(at), pictures)?;
-            walked = StoreWalked::PictureHandled;
+            when_cut_short = WalkAfterAStore::GoesOn;
         }
         at = body.saturating_add(entry.length);
     }
-    Ok(walked)
 }
 
-fn whole_header_before(
-    bytes: &dyn ObjectBytes,
-    at: u64,
-    end: u64,
-) -> Result<Option<RecordHeader>, InputError> {
-    if end.saturating_sub(at) < RECORD_HEADER_BYTES || at > end {
+fn embedded_picture(
+    drawing_group: &dyn ObjectBytes,
+    entry_body: u64,
+    store_end: u64,
+) -> Result<Option<ObjectWindow>, InputError> {
+    let fixed_end = entry_body.saturating_add(PICTURE_STORE_ENTRY_BYTES);
+    if fixed_end > store_end {
         return Ok(None);
     }
-    header_at(bytes, at)
+    let Some(fields) = bytes_at(drawing_group, entry_body, PICTURE_STORE_ENTRY_BYTES)? else {
+        return Ok(None);
+    };
+    let size = u64::from(Fields::of(&fields).u32_at(ENTRY_SIZE_AT));
+    let name_length = u64::from(fields.get(ENTRY_NAME_LENGTH_AT).copied().unwrap_or(0));
+    let offset = fixed_end.saturating_add(name_length);
+    Ok(store_end.checked_sub(offset).map(|left| ObjectWindow {
+        offset,
+        length: size.min(left),
+    }))
+}
+
+fn next_header(bytes: &dyn ObjectBytes, at: u64, end: u64) -> Result<NextHeader, InputError> {
+    let left = end.saturating_sub(at);
+    if left == 0 {
+        return Ok(NextHeader::NothingLeft);
+    }
+    if left < RECORD_HEADER_BYTES {
+        return Ok(NextHeader::CutShort);
+    }
+    Ok(header_at(bytes, at)?.map_or(NextHeader::CutShort, NextHeader::Whole))
 }
 
 fn picture(
@@ -243,27 +262,101 @@ mod tests {
             .collect()
     }
 
-    #[test]
-    fn a_store_handling_nothing_stops_the_walk_of_later_stores() {
-        let empty = record(0xf, 1, PICTURE_STORE, &[0; 3]);
-        let later = record(0xf, 1, PICTURE_STORE, &png(b"LATER"));
+    const LATER: &[u8] = b"LATER";
+    const FIRST: &[u8] = b"FIRST";
+    const UNRECOGNISED: u16 = 0xf00b;
 
-        assert_eq!(found(&container(&[empty, later])), Vec::<Vec<u8>>::new());
+    fn entry_with_a_picture_of(size: u32) -> Vec<u8> {
+        let mut fixed_fields = vec![0u8; 36];
+        fixed_fields[ENTRY_SIZE_AT..ENTRY_SIZE_AT + 4].copy_from_slice(&size.to_le_bytes());
+        record(2, 6, PICTURE_STORE_ENTRY, &fixed_fields)
+    }
+
+    fn found_after(first_store: &[u8]) -> Vec<Vec<u8>> {
+        found(&container(&[
+            record(0xf, 1, PICTURE_STORE, first_store),
+            record(0xf, 1, PICTURE_STORE, &png(LATER)),
+        ]))
     }
 
     #[test]
-    fn a_store_entry_whose_picture_has_no_room_for_a_header_stops_the_walk() {
-        let mut entry = vec![0u8; 36];
-        entry[20..24].copy_from_slice(&4u32.to_le_bytes());
-        let cut = record(
-            0xf,
-            1,
-            PICTURE_STORE,
-            &[record(2, 6, PICTURE_STORE_ENTRY, &entry), vec![0; 8]].concat(),
-        );
-        let later = record(0xf, 1, PICTURE_STORE, &png(b"LATER"));
+    fn a_store_walked_to_its_end_lets_the_walk_go_on_though_it_held_no_picture() {
+        let unrecognised = record(0, 0, UNRECOGNISED, &[1, 2, 3]);
+        let mut overrunning = unrecognised.clone();
+        overrunning[4] = 100;
+        let name_overrunning = {
+            let mut fixed_fields = vec![0u8; 36];
+            fixed_fields[ENTRY_NAME_LENGTH_AT] = 0xff;
+            record(2, 6, PICTURE_STORE_ENTRY, &fixed_fields)
+        };
+        for (case, store) in [
+            ("an empty store", Vec::new()),
+            ("an unrecognised record", unrecognised),
+            ("a record overrunning the store", overrunning),
+            (
+                "an entry whose fixed fields overrun the store",
+                record(2, 6, PICTURE_STORE_ENTRY, &[0; 20]),
+            ),
+            ("an entry whose name overruns the store", name_overrunning),
+            (
+                "a picture of no bytes",
+                [record(0, 0x6e0, 0xf01e, &[]), vec![0; 17]].concat(),
+            ),
+        ] {
+            assert_eq!(found_after(&store), [LATER], "{case}");
+        }
+    }
 
-        assert_eq!(found(&container(&[cut, later])), Vec::<Vec<u8>>::new());
+    #[test]
+    fn a_store_cut_short_before_any_picture_record_stops_the_walk() {
+        for (case, store) in [
+            ("three bytes", vec![1, 2, 3]),
+            (
+                "an unrecognised record, then five bytes",
+                [record(0, 0, UNRECOGNISED, &[1, 2, 3]), vec![0; 5]].concat(),
+            ),
+            (
+                "an entry overrunning the store, then five bytes",
+                [record(2, 6, PICTURE_STORE_ENTRY, &[0; 20]), vec![0; 5]].concat(),
+            ),
+            (
+                "an entry whose picture has no room for a header",
+                [entry_with_a_picture_of(4), vec![0; 8]].concat(),
+            ),
+        ] {
+            assert_eq!(found_after(&store), Vec::<Vec<u8>>::new(), "{case}");
+        }
+    }
+
+    #[test]
+    fn a_store_cut_short_after_a_picture_record_lets_the_walk_go_on() {
+        let first_and_three_bytes = [FIRST, &[0; 3]].concat();
+        let entry_without_room = [entry_with_a_picture_of(4), vec![0; 8]].concat();
+        let first_and_the_entry = [FIRST, &entry_without_room[..17]].concat();
+        for (case, store, expected) in [
+            (
+                "a picture, then three bytes",
+                [png(FIRST), vec![0; 3]].concat(),
+                vec![first_and_three_bytes, LATER.to_vec()],
+            ),
+            (
+                "a picture, then an entry whose picture has no room for a header",
+                [png(FIRST), entry_without_room].concat(),
+                vec![first_and_the_entry, LATER.to_vec()],
+            ),
+            (
+                "a picture of an unrecognised instance, then three bytes",
+                [record(0, 0x123, 0xf01e, &[0x11; 17]), vec![0; 3]].concat(),
+                vec![LATER.to_vec()],
+            ),
+            (
+                "a picture cut before its bytes, then three bytes",
+                [record(0, 0x6e0, 0xf01e, &[0x11; 4]), vec![0; 3]].concat(),
+                vec![LATER.to_vec()],
+            ),
+        ] {
+            assert_eq!(found_after(&store), expected, "{case}");
+        }
     }
 
     #[test]
@@ -272,16 +365,5 @@ mod tests {
         let group = container(&[record(0xf, 1, PICTURE_STORE, &overrun)]);
 
         assert_eq!(found(&group), [b"AFTER".to_vec()]);
-    }
-
-    #[test]
-    fn a_store_that_handled_a_picture_lets_the_walk_go_on() {
-        let first = record(0xf, 1, PICTURE_STORE, &[png(b"FIRST"), vec![0; 3]].concat());
-        let later = record(0xf, 1, PICTURE_STORE, &png(b"LATER"));
-
-        assert_eq!(
-            found(&container(&[first, later])),
-            [b"FIRST\0\0\0".to_vec(), b"LATER".to_vec()]
-        );
     }
 }

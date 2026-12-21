@@ -443,12 +443,12 @@ impl<'o> FolderPass<'o> {
         }
         let mut reading = ProjectTextReading::new(Rc::clone(&self.sectors), checked.segments, work);
         let mut production = context.produce()?;
-        let length = pull_into(
+        let pulled = pull_into(
             &mut reading,
             production.as_mut(),
             context.most_written_before_admission(),
         )?;
-        if context.admit_a_view(length).is_err() {
+        if context.admit_a_view(pulled.length).is_err() {
             return Ok(None);
         }
         Ok(Some(PartBytes::Kept(production.finished())))
@@ -460,50 +460,24 @@ impl<'o> FolderPass<'o> {
         context: &mut ModuleContext,
         pending: &mut VecDeque<ModuleOutput<'o>>,
     ) -> Result<bool, ModuleError> {
-        if let Some(bytes) = self.listing(chain, context)? {
-            pending.push_back(ModuleOutput::Part(Part {
+        let Some(workbook) = ChainedStream::measured(Rc::clone(&self.sectors), chain)? else {
+            return Ok(false);
+        };
+        match listing(&workbook, context)? {
+            Listing::Damaged => {
+                context.reached_silently(Limit::DamagedStructure);
+                return Ok(false);
+            }
+            Listing::PastALimit => {}
+            Listing::Whole(bytes) => pending.push_back(ModuleOutput::Part(Part {
                 bytes,
                 role: PartRole::View {
                     matched_as: ObjectKind::Script,
                 },
-            }));
+            })),
         }
-        drawing_group_pictures(&self.sectors, chain, context, pending)?;
+        drawing_group_pictures(&workbook, context, pending)?;
         Ok(!pending.is_empty())
-    }
-
-    fn listing(
-        &self,
-        chain: StreamChain,
-        context: &mut ModuleContext,
-    ) -> Result<Option<PartBytes<'o>>, ModuleError> {
-        let Some(workbook) = ChainedStream::measured(Rc::clone(&self.sectors), chain)? else {
-            return Ok(None);
-        };
-        let mut listing = MacroSheetListing::new(workbook, context.work());
-        let mut production = context.produce()?;
-        let length = pull_into(
-            &mut listing,
-            production.as_mut(),
-            context.most_written_before_admission(),
-        )?;
-        match listing.ending() {
-            Some(ListingEnd::Whole) => {}
-            Some(ListingEnd::Damaged) => {
-                context.reached_silently(Limit::DamagedStructure);
-                released_unfinished(production);
-                return Ok(None);
-            }
-            None => {
-                released_unfinished(production);
-                return Ok(None);
-            }
-        }
-        if context.admit_a_view(length).is_err() {
-            released_unfinished(production);
-            return Ok(None);
-        }
-        Ok(Some(PartBytes::Kept(production.finished())))
     }
 
     fn located_project(
@@ -553,6 +527,32 @@ impl<'o> FolderPass<'o> {
                 .collect(),
         ))
     }
+}
+
+enum Listing<'o> {
+    Whole(PartBytes<'o>),
+    PastALimit,
+    Damaged,
+}
+
+fn listing<'o>(
+    workbook: &ChainedStream<'_>,
+    context: &mut ModuleContext,
+) -> Result<Listing<'o>, ModuleError> {
+    let mut lines = MacroSheetListing::new(workbook, context.work());
+    let mut production = context.produce()?;
+    let pulled = pull_into(
+        &mut lines,
+        production.as_mut(),
+        context.most_written_before_admission(),
+    )?;
+    let listing = match pulled.ending {
+        ListingEnd::Damaged => Listing::Damaged,
+        ListingEnd::Whole if context.admit_a_view(pulled.length).is_err() => Listing::PastALimit,
+        ListingEnd::Whole => return Ok(Listing::Whole(PartBytes::Kept(production.finished()))),
+    };
+    released_unfinished(production);
+    Ok(listing)
 }
 
 enum ProjectLocation {

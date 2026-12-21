@@ -12,6 +12,9 @@ use std::process::Command;
 use acceptance::ole2_document::{
     Layout, Node, directory_entry_offset, ole2_document, ole2_document_with_layout, sector_offset,
 };
+use acceptance::produced_bytes::{
+    hands_matching_a_part_whole, pages_opened_from_the_spill, seen_by_signatures,
+};
 use acceptance::vba_project::{
     Module, US_ASCII, WINDOWS_1252, compressed, dir_stream, dir_stream_in_codepage,
     dir_stream_naming_one_stream_at, dir_stream_naming_streams_at, minimal_vba_project_stream,
@@ -1500,7 +1503,7 @@ fn damaged_workbooks(short_workbook: &[u8]) -> [Vec<u8>; 3] {
         [
             before_the_end,
             &biff_record(DRAWING_GROUP, &[]),
-            &biff_record(0x003c, &[]),
+            &biff_record(CONTINUED, &[]),
             &biff_record(END_OF_FILE, &[]),
         ]
         .concat(),
@@ -1601,6 +1604,9 @@ fn an_excel_workbooks_macro_sheet_is_matched_as_its_record_listing() {
 }
 
 const DRAWING_GROUP: u16 = 0x00eb;
+const CONTINUED: u16 = 0x003c;
+const LARGEST_RECORD_PIECE: usize = 8224;
+const BYTES_BEFORE_A_PNG_PICTURE: usize = 17;
 const PNG_PICTURE: &[u8] =
     b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x01\0\0\0\x01\x08\x02\0\0\0PNGMARKERXYZ";
 
@@ -1613,19 +1619,24 @@ fn office_art(version: u16, instance: u16, kind: u16, body: &[u8]) -> Vec<u8> {
 }
 
 fn png_record() -> Vec<u8> {
-    let body = [&[0x11; 16][..], &[0xff], PNG_PICTURE].concat();
+    picture_record(PNG_PICTURE)
+}
+
+fn picture_record(picture: &[u8]) -> Vec<u8> {
+    let body = [&[0x11; 16][..], &[0xff], picture].concat();
     office_art(0, 0x6e0, 0xf01e, &body)
 }
 
 fn workbook_with_pictures(store: &[u8]) -> Vec<u8> {
     let container = office_art(0xf, 0, 0xf000, &office_art(0xf, 1, 0xf001, store));
-    [
-        biff_record(BEGINNING_OF_FILE, &beginning_of_file()),
-        biff_record(DRAWING_GROUP, &container),
-        biff_record(SHEET, &sheet(b"Sheet1", 0, 0)),
-        biff_record(END_OF_FILE, &[]),
-    ]
-    .concat()
+    let mut workbook = biff_record(BEGINNING_OF_FILE, &beginning_of_file());
+    for (index, piece) in container.chunks(LARGEST_RECORD_PIECE).enumerate() {
+        let opcode = if index == 0 { DRAWING_GROUP } else { CONTINUED };
+        workbook.extend(biff_record(opcode, piece));
+    }
+    workbook.extend(biff_record(SHEET, &sheet(b"Sheet1", 0, 0)));
+    workbook.extend(biff_record(END_OF_FILE, &[]));
+    workbook
 }
 
 #[test]
@@ -1668,4 +1679,32 @@ fn the_pictures_in_an_excel_workbooks_drawing_group_are_scanned_as_objects_of_th
         sorted(&[&png_and_trail]),
         "{REQUIREMENT}"
     );
+}
+
+#[test]
+fn the_pictures_of_a_drawing_group_larger_than_the_produced_bytes_held_are_scanned_from_the_spill()
+{
+    let large_picture = text_holding(PNG_PICTURE, "a large picture", 256 * 1024);
+    let store = [
+        picture_record(&large_picture),
+        office_art(0, 0, 0xf00b, &[]),
+        png_record(),
+    ]
+    .concat();
+    let (directory, compiled) = databases("ole2-xlm-pictures-spilled");
+    let input = directory.join("workbook");
+    let document = ole2_document(&[Node::stream("Workbook", &workbook_with_pictures(&store))]);
+    write_file(&input, &document).unwrap();
+
+    let held = seen_by_signatures(&compiled.image, &input, "16MiB").unwrap();
+    let spilled = seen_by_signatures(&compiled.image, &input, "64KiB").unwrap();
+
+    let large_length = u64::try_from(large_picture.len() + BYTES_BEFORE_A_PNG_PICTURE).unwrap();
+    let small_length = u64::try_from(PNG_PICTURE.len()).unwrap();
+    for seen in [&held, &spilled] {
+        assert!(hands_matching_a_part_whole(seen, large_length), "{seen:?}");
+        assert!(hands_matching_a_part_whole(seen, small_length), "{seen:?}");
+    }
+    assert_eq!(pages_opened_from_the_spill(&held), 0);
+    assert!(pages_opened_from_the_spill(&spilled) > 0);
 }

@@ -8,26 +8,25 @@ use debar_platform::input::ObjectBytes;
 use crate::byte_store::{Production, released_unfinished};
 use crate::context::ModuleContext;
 use crate::kept_window::KeptWindow;
+use crate::limits::Limit;
 use crate::module::{ModuleError, ModuleOutput, Part, PartBytes, PartRole};
 use crate::ole2::biff_records::{BiffRecords, NextRecord};
 use crate::ole2::office_art_pictures::office_art_pictures;
-use crate::ole2::sectors::Sectors;
-use crate::ole2::stream_bytes::{ChainedStream, StreamChain};
+use crate::ole2::stream_bytes::ChainedStream;
 
-pub fn drawing_group_pictures<'o>(
-    sectors: &Rc<Sectors<'o>>,
-    chain: StreamChain,
+pub fn drawing_group_pictures(
+    workbook: &ChainedStream<'_>,
     context: &mut ModuleContext,
-    pending: &mut VecDeque<ModuleOutput<'o>>,
+    pending: &mut VecDeque<ModuleOutput<'_>>,
 ) -> Result<(), ModuleError> {
-    let Some(workbook) = ChainedStream::measured(Rc::clone(sectors), chain)? else {
-        return Ok(());
-    };
     let mut production = context.produce()?;
-    let collected = collected(workbook, production.as_mut(), context)?;
-    if collected == Collected::Damaged || production.length() == 0 {
-        released_unfinished(production);
-        return Ok(());
+    match collected(workbook, production.as_mut(), context)? {
+        Collected::Whole => {}
+        Collected::Damaged => {
+            context.reached_silently(Limit::DamagedStructure);
+            released_unfinished(production);
+            return Ok(());
+        }
     }
     let drawing_group = production.finished();
     for window in office_art_pictures(drawing_group.as_ref())? {
@@ -45,14 +44,13 @@ pub fn drawing_group_pictures<'o>(
     Ok(())
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Collected {
     Whole,
     Damaged,
 }
 
 fn collected(
-    workbook: ChainedStream<'_>,
+    workbook: &ChainedStream<'_>,
     production: &mut dyn Production,
     context: &ModuleContext,
 ) -> Result<Collected, ModuleError> {
