@@ -8,6 +8,7 @@ use std::process::{Command, ExitCode};
 use xtask::borrowed_pieces::release_blockers;
 use xtask::bound_ledger::{LEDGER, UNSETTLED};
 use xtask::bounds::{bound_findings, is_checked_source};
+use xtask::charge_sites::{ALLOWED_CHARGE_SITES, charge_site_findings, is_product_source};
 use xtask::exact_versions::loose_requirements;
 use xtask::fuzz_allowances::FuzzTree;
 use xtask::fuzz_corpus::{OWN_FUZZ_CORPUS_SETTING, fuzz_corpus_directory};
@@ -72,6 +73,7 @@ enum Check {
     LintTables,
     Layers,
     Bounds,
+    ChargeSites,
     ReferenceMentions,
     Requirements,
     UnsafeCode,
@@ -80,7 +82,7 @@ enum Check {
     SemanticVersion,
 }
 
-const EVERY_CHANGE: [Check; 13] = [
+const EVERY_CHANGE: [Check; 14] = [
     Check::Format,
     Check::Lints,
     Check::Tests,
@@ -88,6 +90,7 @@ const EVERY_CHANGE: [Check; 13] = [
     Check::LintTables,
     Check::Layers,
     Check::Bounds,
+    Check::ChargeSites,
     Check::ReferenceMentions,
     Check::Requirements,
     Check::UnsafeCode,
@@ -96,13 +99,14 @@ const EVERY_CHANGE: [Check; 13] = [
     Check::SemanticVersion,
 ];
 
-const EVERY_CHANGE_BUT_TESTS: [Check; 12] = [
+const EVERY_CHANGE_BUT_TESTS: [Check; 13] = [
     Check::Format,
     Check::Lints,
     Check::Dependencies,
     Check::LintTables,
     Check::Layers,
     Check::Bounds,
+    Check::ChargeSites,
     Check::ReferenceMentions,
     Check::Requirements,
     Check::UnsafeCode,
@@ -124,6 +128,7 @@ impl Check {
             Self::LintTables => "lint-tables",
             Self::Layers => "layers",
             Self::Bounds => "bounds",
+            Self::ChargeSites => "charge-sites",
             Self::ReferenceMentions => "reference-mentions",
             Self::Requirements => "requirements",
             Self::UnsafeCode => "unsafe-code",
@@ -179,6 +184,7 @@ impl Check {
             Self::LintTables => check_lint_tables(root),
             Self::Layers => check_layers(root),
             Self::Bounds => check_bounds(root),
+            Self::ChargeSites => check_charge_sites(root),
             Self::ReferenceMentions => check_reference_mentions(root),
             Self::Requirements => check_requirements(root),
             Self::UnsafeCode => check_unsafe_code(root),
@@ -644,6 +650,20 @@ fn check_bounds(root: &Path) -> Result<(), Failure> {
         &LEDGER,
         &UNSETTLED,
     ))
+}
+
+fn check_charge_sites(root: &Path) -> Result<(), Failure> {
+    let sources = tracked_paths(root)?
+        .into_iter()
+        .filter(|path| is_product_source(path))
+        .map(|path| {
+            Ok(TextFile {
+                text: read_text(root, &path)?,
+                path,
+            })
+        })
+        .collect::<Result<Vec<_>, Failure>>()?;
+    report_findings(&charge_site_findings(&sources, &ALLOWED_CHARGE_SITES))
 }
 
 fn workspace_members(root: &Path) -> Result<Vec<WorkspaceMember>, Failure> {

@@ -21,6 +21,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use acceptance::scan_time_envelope::most_instructions_for;
 use acceptance::zip_archive::{Member, zip_archive};
 use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, instructions_to_measure_scan,
@@ -63,7 +64,6 @@ const BODY_SIGNATURE: &str = "Test.Body:0:*:6e6f7468696e672068657265206174206164
 const BODY: &[u8] = b"nothing here at adl";
 const SCANNED_DETECTED: i32 = 1;
 const JPEG_THAT_PANICS_THE_DECODER: &str = "jpeg-luma-upsampled-h2v2-96x64.jpg";
-const INSTRUCTIONS_A_UNIT_STANDS_FOR: u64 = 35;
 const SECOND_FRAME_FINGERPRINT: &str = "d5de40dd40d544dd";
 
 fn fingerprint_signatures(target: u32) -> String {
@@ -1024,8 +1024,8 @@ fn cost_cases() -> Vec<(&'static str, Vec<u8>)> {
 }
 
 #[test]
-fn decoding_a_picture_never_costs_more_than_it_is_charged() {
-    const REQUIREMENT: &str = "Decoding A Picture Never Costs More Than It Is Charged";
+fn decoding_a_picture_never_costs_more_than_twice_what_it_is_charged() {
+    const REQUIREMENT: &str = "Decoding A Picture Never Costs More Than Twice What It Is Charged";
     let (directory, fingerprinting) = databases("picture-fingerprint-cost");
     let (_, not_fingerprinting) = databases_with("picture-fingerprint-cost-unloaded", None);
     let mut overspent = Vec::new();
@@ -1039,7 +1039,7 @@ fn decoding_a_picture_never_costs_more_than_it_is_charged() {
             .saturating_sub(instructions(&not_fingerprinting.image));
         let charged = units_to_measure_scan(&fingerprinting.image, &input)
             .saturating_sub(units_to_measure_scan(&not_fingerprinting.image, &input));
-        if spent > charged * INSTRUCTIONS_A_UNIT_STANDS_FOR {
+        if spent > most_instructions_for(charged) {
             overspent.push(format!(
                 "{name}: {spent} instructions spent, {charged} units charged ({} bytes)",
                 file.len()

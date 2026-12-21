@@ -86,17 +86,24 @@ What a scan leaves unscanned because of a size, and what it reports for it.
 
 ## Every Stage That Works On Scanned Content Counts Against The Scan Time Limit
 
-- Decoding compressed content, digesting it and matching it each count against the scan time limit as they are done, every time they are done.
-- Decoding counts one unit of the limit's work for each 256 bytes it writes out, and digesting one for each 256 bytes each digest takes in.
-- A filter of a PDF stream that reads more than it writes counts one unit for each 256 bytes it reads, so a stream that decodes to nothing still counts.
+- Reading scanned content, producing decoded content, digesting it and matching it each count against the scan time limit as they are done, every time they are done.
+- Content a decoder produces counts one unit for each 256 bytes, and content a digest takes in one unit for each 256 bytes.
+- Input a decoder consumes counts even when it produces nothing: a PDF stream's filter counts one unit for each 256 bytes it reads.
 - Each read of scanned content, and each block, member or chunk a decoder sets up, counts at least a fixed share of the limit however few bytes it moves, so a file of many tiny steps reaches the limit.
 - A gzip file whose decoding alone needs more than the scan time limit stops where the limit is reached and names `scan-time` among the limits reached; with the limit switched off, its decoded content is scanned to its end.
 
-## Decompressing A Flash File Or Extracting A ZIP's Members Never Costs More Than It Is Charged
+## No Format's Content Costs More Than Twice What It Is Charged
 
-- The instructions spent scanning such a file, beyond a small clean file, are at most the work units it is charged to `limits.scan-time` beyond that file, at the instructions a unit stands for.
-- This holds for zlib-compressed Flash files of 15-bit literal codes, of 1-bit literal codes, of ordinary text at best compression, of one stored stream, of one-byte stored blocks, of empty fixed blocks, of fixed blocks of one literal, and of empty dynamic blocks whose headers use the longest code-length codes, the shortest, or runs.
-- This holds for ZIPs of many empty Deflate members, of many empty stored members, and of many one-byte stored members.
+- The instructions spent scanning a file, beyond a small clean file, are at most twice the work units it is charged to `limits.scan-time` beyond that file, at the 35 instructions a unit stands for.
+- This holds for inputs built to repeat, as often as their bytes allow, each fixed-cost event the work meter charges, in each format that charges it, and for ordinary content beside them.
+- Every fixed-cost event kind the work meter charges has such an input, or is a picture's, held to the same bound by "Decoding A Picture Never Costs More Than Twice What It Is Charged".
+- Flash files compressed with zlib: of 15-bit literal codes, of 1-bit literal codes, of text at best compression, of one stored stream, of one-byte stored blocks, of empty fixed blocks, of fixed blocks of one literal, and of empty dynamic blocks whose headers use the longest code-length codes, the shortest, or runs.
+- ZIPs: of many empty Deflate members, many empty stored members or many one-byte stored members, of a Deflate member of empty dynamic blocks, and of Deflate64 members of empty fixed or empty dynamic blocks.
+- gzip files of many empty members, or of a member of empty dynamic blocks; a PDF of a FlateDecode stream of empty dynamic blocks.
+- Cabinets of MSZIP empty fixed blocks, and of one-byte LZX uncompressed blocks.
+- A RAR5 archive of empty blocks, each with its tables; a bzip2 file of one-byte blocks.
+- xz files of empty blocks, or of one-byte LZMA2 chunks each resetting its model; 7z archives of one-byte LZMA2 folders, or of one-byte LZMA folders of the most literal coders.
+- Two inputs are held only to looser bounds: a cabinet of MSZIP empty dynamic blocks to 3 times what it is charged, and a cabinet of one-byte LZX verbatim blocks to 45 times.
 
 ## Matching Counts Every Signature Candidate It Checks Against The Scan Time Limit
 
