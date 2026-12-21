@@ -55,6 +55,15 @@ impl ObjectDigests {
     }
 
     #[must_use]
+    pub fn limited_to(self, need: DigestNeed) -> Self {
+        Self {
+            md5: self.md5.filter(|_| need.md5),
+            sha1: self.sha1.filter(|_| need.sha1),
+            sha256: self.sha256.filter(|_| need.sha256),
+        }
+    }
+
+    #[must_use]
     pub fn agree_with(&self, other: &Self, need: DigestNeed) -> bool {
         (!need.md5 || self.md5 == other.md5)
             && (!need.sha1 || self.sha1 == other.sha1)

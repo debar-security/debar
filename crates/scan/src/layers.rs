@@ -126,7 +126,7 @@ impl<'o> Layer<'o> {
                 self.digests
                     .joined_with(digests_of(&self.bytes, missing, self.bytes.work())?);
         }
-        Ok(self.digests)
+        Ok(self.digests.limited_to(need))
     }
 
     fn trust(&mut self) {
