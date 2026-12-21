@@ -33,6 +33,7 @@
   --waiting: #e6c36a; --waiting-bg: #352c14; --none: #f0a07c; --none-bg: #3a2219;
   --later: #a8adb8; --later-bg: #262a30; --fail: #ff8a7a; --pass: #7fd09c; --pending: #e6c36a; color-scheme: dark }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 body { background: var(--bg); color: var(--fg); font-family: var(--font-body); font-size: 15px; line-height: 1.5; margin: 0;
   padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); padding-block: 28px 48px; }
 .wrap { max-width: 1100px; margin: 0 auto; display: grid; gap: 24px; }
@@ -71,7 +72,9 @@ details.goal summary:focus-visible { outline: 2px solid var(--accent); outline-o
 .two { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; }
 .body h3 { font-size: 11px; text-transform: uppercase; letter-spacing: 0.07em; color: var(--muted); margin: 0 0 4px; font-weight: 600; }
 .body ul { margin: 0; padding-left: 18px; display: grid; gap: 3px; }
-.measure { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; display: grid; gap: 8px; overflow-x: auto; }
+.measure { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; display: grid; gap: 8px; min-width: 0; }
+.measure > * { min-width: 0; }
+.measure .scroll { overflow-x: auto; }
 .measure .headline { font-weight: 600; }
 .measure table { border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
 .measure th, .measure td { text-align: right; padding: 2px 10px; border-top: 1px solid var(--line); white-space: nowrap; }
@@ -91,9 +94,17 @@ details.goal summary:focus-visible { outline: 2px solid var(--accent); outline-o
 .chip.c-pending { color: var(--pending); background: var(--waiting-bg); }
 .chip.c-active { color: var(--active); background: var(--active-bg); }
 .chip.c-done { color: var(--done); background: var(--done-bg); }
+.notice { background: var(--waiting-bg); color: var(--waiting); border: 1px solid var(--waiting); border-radius: 8px; padding: 8px 12px; font-size: 13px; }
+.notice.stale { background: var(--none-bg); color: var(--none); border-color: var(--none); font-weight: 600; }
 .empty { color: var(--muted); padding: 24px; text-align: center; background: var(--surface); border: 1px dashed var(--line); border-radius: 10px; }
 .found ul { columns: 2 260px; padding-left: 18px; margin: 0; }
 .found li { break-inside: avoid; margin-bottom: 4px; }
+@media (max-width: 640px) {
+  .issue { grid-template-columns: 3.6em minmax(0, 1fr); row-gap: 4px; }
+  .issue .chips { grid-column: 1 / -1; justify-content: flex-start; }
+  details.goal summary { padding: 12px; }
+  .body { padding: 0 12px 14px; }
+}
 </style>
 </head>
 <body>
@@ -124,6 +135,12 @@ const GATE_CLASS = { pass: "c-pass", fail: "c-fail", pending: "c-pending" };
 const GATE_WORD = { pass: "passed", fail: "failed", pending: "pending", none: "none" };
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const https = (u) => (typeof u === "string" && u.startsWith("https://")) ? u : null;
+const age = (iso) => {
+  const seconds = Math.max(0, (Date.now() - Date.parse(iso)) / 1000);
+  if (seconds < 3600) return Math.max(1, Math.round(seconds / 60)) + " min";
+  if (seconds < 86400) return Math.round(seconds / 3600) + " h";
+  return Math.round(seconds / 86400) + " days";
+};
 const times = (v) => v.toFixed(v < 10 ? 2 : 1) + "×";
 
 function gateChip(name, gate) {
@@ -147,6 +164,7 @@ function issueRow(i) {
   else {
     const b = i.progress || "Open";
     chips.append(el("span", "chip" + (b === "In Progress" ? " c-active" : b === "In Review" ? " c-pending" : ""), b));
+    if (i.claim) chips.append(el("span", "chip " + (i.claim.stale ? "c-fail" : "c-active"), i.claim.stale ? "stale claim" + (i.claim.branch ? ": " + i.claim.branch : "") : "claimed: " + i.claim.branch));
     if (i.pr) chips.append(...pullRequestChips(i.pr));
   }
   row.append(chips); return row;
@@ -162,7 +180,8 @@ function pullRequestRow(pr) {
 function table(headers, rows, shortCell) {
   const t = el("table"); const head = el("tr"); headers.forEach(h => head.append(el("th", null, h))); t.append(head);
   for (const r of rows) { const tr = el("tr"); r.forEach((c, k) => tr.append(el("td", shortCell && shortCell(r, k) ? "short" : null, c))); t.append(tr); }
-  return t;
+  const wrap = el("div", "scroll"); wrap.append(t);
+  return wrap;
 }
 
 function measurementBlock(m) {
@@ -175,13 +194,18 @@ function measurementBlock(m) {
     box.append(table(["Kind", "x86_64", "aarch64"], m.cells.map(c => [c.kind, times(c.x86_64), times(c.aarch64)]),
       (r, k) => k > 0 && parseFloat(r[k]) < m.target));
   } else if (m.kind === "budget-tests") {
+    const behind = m.commit && m.commit.commitsBehindMain > 0;
     box.append(el("div", "headline", m.met
-      ? "Target met: the budgets are proved on every change, and main's required checks passed."
+      ? (behind ? "Target met on the last main commit whose checks finished, not yet confirmed for main's current head." : "Target met: the budgets are proved on every change, and main's required checks passed.")
       : "Target not met: a required check on main has not passed, or a budget requirement is missing."));
     const ul = el("ul"); m.requirements.forEach(r => ul.append(el("li", null, r))); box.append(ul);
     if (m.missingRequirements?.length) box.append(el("div", "headline", "Missing from the specification: " + m.missingRequirements.join("; ")));
+    const c = m.commit;
+    if (!c) box.append(el("div", "notice stale", "No recent main commit has finished its required checks, so there is no result to show."));
+    else if (c.commitsBehindMain > 0) box.append(el("div", "notice stale", `Not main's current head: this result is from commit ${c.sha.slice(0, 7)}, committed ${age(c.committedAt)} ago and ${c.commitsBehindMain} commit${c.commitsBehindMain === 1 ? "" : "s"} behind main's head ${c.mainHead.slice(0, 7)}, whose required checks have not all finished.`));
+    else box.append(el("div", "notice", `From main's current head, commit ${c.sha.slice(0, 7)}, committed ${age(c.committedAt)} ago.`));
     const checked = Object.entries(m.checks || {});
-    if (checked.length) box.append(table(["Required check on main" + (m.commit ? " (" + m.commit.slice(0, 7) + ")" : ""), "Result"], checked.map(([n, c]) => [n, c || "pending"]), (r, k) => k === 1 && r[1] !== "success"));
+    if (checked.length) box.append(table(["Required check on main" + (c ? " (" + c.sha.slice(0, 7) + ")" : ""), "Result"], checked.map(([n, c]) => [n, c || "pending"]), (r, k) => k === 1 && r[1] !== "success"));
   }
   return box;
 }
@@ -226,12 +250,15 @@ function renderWarnings(snap) {
   w.hidden = !(issues.length || prs.length);
   if (w.hidden) return;
   const claimed = issues.filter(i => i.progress !== "Open");
-  w.append(el("h2", null, `${issues.length} open issue${issues.length === 1 ? "" : "s"} and ${prs.length} pull request${prs.length === 1 ? "" : "s"} with no goal`));
-  w.append(el("div", null, "Label each issue `goal: <name>` (cargo xtask classify-work <issue> --goal \"<name>\"), or use \"Tooling and process\" or \"After the first release\" for work that serves no release goal."));
+  const parts = [];
+  if (issues.length) parts.push(`${issues.length} open issue${issues.length === 1 ? "" : "s"}`);
+  if (prs.length) parts.push(`${prs.length} pull request${prs.length === 1 ? "" : "s"} that close${prs.length === 1 ? "s" : ""} no issue with a goal`);
+  w.append(el("h2", null, parts.join(" and ") + (issues.length ? " with no goal" : "")));
+  if (issues.length) w.append(el("div", null, "Label each issue `goal: <name>` (cargo xtask classify-work <issue> --goal \"<name>\"), or use \"Tooling and process\" or \"After the first release\" for work that serves no release goal."));
   if (claimed.length) { const box = el("div", "issues"); claimed.forEach(i => box.append(issueRow(i))); w.append(box); }
   const rest = issues.filter(i => i.progress === "Open");
   if (rest.length) { const det = el("details"); det.append(el("summary", null, `${rest.length} unclaimed issue${rest.length === 1 ? "" : "s"} with no goal`)); const box = el("div", "issues"); rest.forEach(i => box.append(issueRow(i))); det.append(box); w.append(det); }
-  if (prs.length) { const det = el("details"); det.append(el("summary", null, `${prs.length} pull request${prs.length === 1 ? "" : "s"} with no goal`)); const box = el("div", "issues"); prs.forEach(pr => box.append(pullRequestRow(pr))); det.append(box); w.append(det); }
+  if (prs.length) { const det = el("details"); det.append(el("summary", null, `${prs.length} pull request${prs.length === 1 ? "" : "s"} with no goal of their own or through an issue`)); const box = el("div", "issues"); prs.forEach(pr => box.append(pullRequestRow(pr))); det.append(box); w.append(det); }
 }
 
 function render(snap) {

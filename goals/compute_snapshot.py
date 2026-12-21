@@ -10,6 +10,8 @@ from pathlib import Path
 GOAL_LABEL_PREFIX = "goal: "
 REVIEW_LABELS = {"review: passed": "pass", "review: needed": "pending"}
 HARNESS_LABELS = {"harness: passed": "pass", "harness: needed": "pending"}
+CLAIMED_LABEL = "claimed"
+CLAIM_MARKER = re.compile(r"<!-- debar-claim: (.+) -->$")
 RECENTLY_CLOSED_DAYS = 14
 MAIN_COMMITS_TRIED = 10
 SPEED_RECORDS = "acceptance/best-scan-speed.json"
@@ -147,11 +149,16 @@ def required_checks(repository):
 
 def latest_main_checks(repository, required):
     commits = github("api", f"repos/{repository}/commits?sha=main&per_page={MAIN_COMMITS_TRIED}")
-    for commit in commits:
+    for behind, commit in enumerate(commits):
         conclusions = check_run_conclusions(repository, commit["sha"])
         settled = {name: conclusions.get(name) for name in required}
         if all(conclusion is not None for conclusion in settled.values()):
-            return commit["sha"], settled
+            return {
+                "sha": commit["sha"],
+                "committedAt": commit["commit"]["committer"]["date"],
+                "commitsBehindMain": behind,
+                "mainHead": commits[0]["sha"],
+            }, settled
     return None, {}
 
 
@@ -159,14 +166,14 @@ def measure_budget_tests(root, repository, required, definition):
     specification = (root / definition["specification"]).read_text()
     headings = requirement_headings(specification)
     missing = [name for name in definition["requirements"] if name not in headings]
-    sha, conclusions = latest_main_checks(repository, required)
+    settled_commit, conclusions = latest_main_checks(repository, required)
     passing = bool(conclusions) and all(conclusion == "success" for conclusion in conclusions.values())
     return {
         "kind": "budget-tests",
         "met": passing and not missing,
         "requirements": definition["requirements"],
         "missingRequirements": missing,
-        "commit": sha,
+        "commit": settled_commit,
         "checks": conclusions,
     }
 
@@ -238,6 +245,32 @@ def open_pull_requests(repository, required):
         after = connection["pageInfo"]["endCursor"]
 
 
+def claimed_branch(comment_body):
+    first_line = (comment_body or "").split("\n", 1)[0]
+    found = CLAIM_MARKER.match(first_line)
+    return found.group(1) if found else None
+
+
+def claim_state(comment_bodies, live_branches):
+    named = [branch for branch in map(claimed_branch, comment_bodies) if branch]
+    if not named:
+        return {"branch": None, "stale": True}
+    return {"branch": named[-1], "stale": named[-1] not in live_branches}
+
+
+def read_claims(repository, claimed_numbers):
+    if not claimed_numbers:
+        return {}
+    live_branches = {branch["name"] for branch in github_pages(f"repos/{repository}/branches?per_page=100")}
+    return {
+        number: claim_state(
+            [comment["body"] for comment in github_pages(f"repos/{repository}/issues/{number}/comments?per_page=100")],
+            live_branches,
+        )
+        for number in claimed_numbers
+    }
+
+
 def pull_request_shape(pull_request):
     return {key: pull_request[key] for key in ("number", "title", "url", "draft", "conflicts", "gates")}
 
@@ -246,13 +279,15 @@ def pull_request_progress(pull_request):
     return "In Progress" if pull_request["draft"] else "In Review"
 
 
-def issue_row(issue, closing_pull_requests):
+def issue_row(issue, closing_pull_requests, claim=None):
     closed = issue["state"] == "closed"
     serving = None if closed else min(closing_pull_requests, key=lambda pr: pr["draft"], default=None)
     if closed:
         progress = "Done"
     elif serving:
         progress = pull_request_progress(serving)
+    elif claim and not claim["stale"]:
+        progress = "In Progress"
     else:
         progress = "Open"
     return {
@@ -262,6 +297,7 @@ def issue_row(issue, closing_pull_requests):
         "state": issue["state"],
         "closedAt": issue["closed_at"],
         "progress": progress,
+        "claim": claim if claim and not closed and not serving else None,
         "pr": pull_request_shape(serving) if serving else None,
     }
 
@@ -311,9 +347,24 @@ def build_snapshot(root, repository, now):
         for number in pull_request["closes"]:
             closing.setdefault(number, []).append(pull_request)
 
-    problems = []
+    issues = read_issues(repository, cutoff)
+    claimed_numbers = [
+        issue["number"]
+        for issue in issues
+        if issue["state"] == "open"
+        and issue["number"] not in closing
+        and CLAIMED_LABEL in [label["name"] for label in issue["labels"]]
+    ]
+    claims = read_claims(repository, claimed_numbers)
+    problems = [
+        f"#{number} is labelled {CLAIMED_LABEL} but "
+        + (f"its branch {claim['branch']} no longer exists" if claim["branch"] else "no comment names its branch")
+        + ", so it reads as unclaimed"
+        for number, claim in claims.items()
+        if claim["stale"]
+    ]
     rows_by_goal, no_goal = {}, []
-    for issue in read_issues(repository, cutoff):
+    for issue in issues:
         labels = [label["name"] for label in issue["labels"]]
         goal_labels = [label for label in labels if label.startswith(GOAL_LABEL_PREFIX)]
         unknown = [label for label in goal_labels if label not in known_labels]
@@ -321,7 +372,7 @@ def build_snapshot(root, repository, now):
             problems.append(f"#{issue['number']} has goal labels that name no goal: {unknown}")
         if len([label for label in goal_labels if label in known_labels]) > 1:
             problems.append(f"#{issue['number']} has more than one goal label")
-        row = issue_row(issue, closing.get(issue["number"], []))
+        row = issue_row(issue, closing.get(issue["number"], []), claims.get(issue["number"]))
         goal_name = goal_of(labels, known_labels)
         if goal_name:
             rows_by_goal.setdefault(goal_name, []).append(row)

@@ -12,6 +12,7 @@ use crate::board::{
     OpenBoard, board_issues, find_board, read_issue_item, read_item, record_claim, release_claim,
 };
 use crate::board_items::{Board, IssueItem};
+use crate::claim_label::{clear_claim_mark, mark_claimed};
 use crate::claims::BoardStatus;
 use crate::github::{
     Repository, add_issue_label, assign_only_claimant, create_branch, current_branch,
@@ -186,6 +187,7 @@ fn finish_claim(
         return Ok(ClaimAttempt::Lost);
     }
     assign_only_claimant(repository, item.number)?;
+    mark_claimed(repository, item.number, branch)?;
     if let Some(draft) = &start.resumes_draft {
         delete_remote_branch(repository, draft)?;
     }
@@ -223,6 +225,7 @@ fn undo_claim(
     };
     if claimed_item_must_be_released(&held, branch) {
         release_claim(board, item.item_id)?;
+        clear_claim_mark(repository, item.number)?;
     }
     Ok(())
 }
@@ -331,6 +334,7 @@ pub fn hand_back(arguments: &[String]) -> Result<TaskReport, TaskError> {
         git(&["branch", "--quiet", "--delete", "--force", &branch])?;
     }
     release_claim(&board, item.item_id)?;
+    clear_claim_mark(&repository, number)?;
     Ok(TaskReport::json(
         TaskExit::Done,
         &json!({

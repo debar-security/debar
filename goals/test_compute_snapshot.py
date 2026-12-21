@@ -3,6 +3,7 @@ import re
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import compute_snapshot as snapshot
 
@@ -149,6 +150,88 @@ class IssueRows(unittest.TestCase):
 
     def test_a_closed_issue_is_done(self):
         self.assertEqual(snapshot.issue_row({**self.issue, "state": "closed"}, [self.pull_request(1, False)])["progress"], "Done")
+
+
+class Claims(unittest.TestCase):
+    issue = IssueRows.issue
+
+    def test_a_claim_comment_names_the_branch_on_its_first_line_only(self):
+        self.assertEqual(snapshot.claimed_branch("<!-- debar-claim: t3/some-work -->\nClaimed by branch `t3/some-work`."), "t3/some-work")
+        self.assertIsNone(snapshot.claimed_branch("note\n<!-- debar-claim: t3/some-work -->"))
+        self.assertIsNone(snapshot.claimed_branch("<!-- debar-claim:  -->"))
+        self.assertIsNone(snapshot.claimed_branch(None))
+
+    def test_a_claim_whose_branch_still_exists_is_live(self):
+        state = snapshot.claim_state(["<!-- debar-claim: t3/some-work -->"], {"main", "t3/some-work"})
+        self.assertEqual(state, {"branch": "t3/some-work", "stale": False})
+
+    def test_a_claim_whose_branch_is_gone_is_stale(self):
+        state = snapshot.claim_state(["<!-- debar-claim: t3/some-work -->"], {"main"})
+        self.assertEqual(state, {"branch": "t3/some-work", "stale": True})
+
+    def test_the_latest_claim_comment_decides(self):
+        bodies = ["<!-- debar-claim: t3/old -->", "talk", "<!-- debar-claim: t3/new -->"]
+        self.assertEqual(snapshot.claim_state(bodies, {"t3/new"})["stale"], False)
+        self.assertEqual(snapshot.claim_state(bodies, {"t3/old"})["stale"], True)
+
+    def test_a_claimed_label_with_no_comment_naming_a_branch_is_stale(self):
+        self.assertEqual(snapshot.claim_state(["unrelated"], {"main"}), {"branch": None, "stale": True})
+
+    def test_an_open_issue_with_a_live_claim_and_no_pull_request_is_in_progress(self):
+        row = snapshot.issue_row(self.issue, [], {"branch": "t3/some-work", "stale": False})
+        self.assertEqual(row["progress"], "In Progress")
+        self.assertEqual(row["claim"]["branch"], "t3/some-work")
+
+    def test_an_open_issue_with_a_stale_claim_stays_open_and_says_so(self):
+        row = snapshot.issue_row(self.issue, [], {"branch": "t3/gone", "stale": True})
+        self.assertEqual(row["progress"], "Open")
+        self.assertTrue(row["claim"]["stale"])
+
+    def test_a_closed_issue_ignores_its_claim(self):
+        row = snapshot.issue_row({**self.issue, "state": "closed"}, [], {"branch": "t3/some-work", "stale": False})
+        self.assertEqual((row["progress"], row["claim"]), ("Done", None))
+
+    def test_a_claimed_issue_makes_its_goal_active(self):
+        self.assertEqual(snapshot.goal_state({"gaps": []}, ["In Progress"], None), "active")
+
+    def test_a_claim_reads_the_live_branches_once_and_each_issues_comments(self):
+        listings = {
+            "repos/o/r/branches?per_page=100": [{"name": "t3/live"}],
+            "repos/o/r/issues/5/comments?per_page=100": [{"body": "<!-- debar-claim: t3/live -->"}],
+            "repos/o/r/issues/6/comments?per_page=100": [{"body": "<!-- debar-claim: t3/gone -->"}],
+        }
+        with mock.patch.object(snapshot, "github_pages", side_effect=lambda path: listings[path]):
+            claims = snapshot.read_claims("o/r", [5, 6])
+        self.assertEqual((claims[5]["stale"], claims[6]["stale"]), (False, True))
+
+    def test_no_claimed_issue_reads_nothing(self):
+        with mock.patch.object(snapshot, "github_pages", side_effect=AssertionError):
+            self.assertEqual(snapshot.read_claims("o/r", []), {})
+
+
+class MainChecksFreshness(unittest.TestCase):
+    commits = [
+        {"sha": "head", "commit": {"committer": {"date": "2026-12-22T01:00:00Z"}}},
+        {"sha": "older", "commit": {"committer": {"date": "2026-12-21T20:00:00Z"}}},
+    ]
+
+    def settle(self, conclusions_by_sha, required=("a",)):
+        with mock.patch.object(snapshot, "github", return_value=self.commits), \
+                mock.patch.object(snapshot, "check_run_conclusions", side_effect=lambda repository, sha: conclusions_by_sha[sha]):
+            return snapshot.latest_main_checks("o/r", list(required))
+
+    def test_the_head_commit_settled_is_the_head(self):
+        commit, conclusions = self.settle({"head": {"a": "success"}, "older": {"a": "success"}})
+        self.assertEqual((commit["sha"], commit["commitsBehindMain"], commit["mainHead"]), ("head", 0, "head"))
+        self.assertEqual(conclusions, {"a": "success"})
+
+    def test_a_head_still_running_falls_back_to_the_latest_settled_commit_and_says_how_far_behind(self):
+        commit, _ = self.settle({"head": {"a": None}, "older": {"a": "success"}})
+        self.assertEqual((commit["sha"], commit["commitsBehindMain"], commit["mainHead"]), ("older", 1, "head"))
+        self.assertEqual(commit["committedAt"], "2026-12-21T20:00:00Z")
+
+    def test_no_settled_commit_reports_none(self):
+        self.assertEqual(self.settle({"head": {}, "older": {}}), (None, {}))
 
 
 if __name__ == "__main__":

@@ -5,7 +5,7 @@ on:
     types: [opened, closed, labeled, unlabeled, reopened]
   workflow_run: # zizmor: ignore[dangerous-triggers]
     workflows: [Checks]
-    types: [requested, completed]
+    types: [completed]
   push:
     branches: [main]
   schedule:
@@ -14,13 +14,20 @@ on:
 
 permissions: {}
 
-concurrency:
-  group: ${{ github.workflow }}
-  cancel-in-progress: true
-
 jobs:
   compute:
     name: compute the goals snapshot
+    if: >-
+      ${{
+        (github.event_name != 'issues'
+          || (github.event.action != 'labeled' && github.event.action != 'unlabeled')
+          || startsWith(github.event.label.name, 'goal: ')
+          || github.event.label.name == 'claimed')
+        && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion != 'cancelled')
+      }}
+    concurrency:
+      group: goals-dashboard-compute
+      cancel-in-progress: true
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -50,6 +57,9 @@ jobs:
   publish:
     name: replace the goals folder on the pages branch
     needs: compute
+    concurrency:
+      group: goals-dashboard-publish
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

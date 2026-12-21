@@ -5,6 +5,7 @@ use crate::board::{
     replace_select_options, set_fields,
 };
 use crate::board_items::{Board, FieldType, require_field};
+use crate::claim_label::mark_claimed;
 use crate::claims::{ClaimCheck, IssueState, check_before_claim, settle_after_claim, work_status};
 use crate::github::{
     Repository, assign_only_claimant, branch_exists, branch_pull_request, current_branch, git,
@@ -121,7 +122,10 @@ fn claim_issues(numbers: &[u64], branch: &str) -> Result<TaskReport, TaskError> 
     for number in numbers {
         let after = read_claim(&repository, &board, *number, branch)?;
         match settle_after_claim(&after.state, branch) {
-            ClaimCheck::Free => claimed.push(after.state.url),
+            ClaimCheck::Free => {
+                mark_claimed(&repository, *number, branch)?;
+                claimed.push(after.state.url);
+            }
             check => lost.push(checked(&after.state.url, &check)),
         }
     }

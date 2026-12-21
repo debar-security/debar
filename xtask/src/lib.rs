@@ -7,6 +7,7 @@ pub mod board_items;
 pub mod borrowed_pieces;
 pub mod bound_ledger;
 pub mod bounds;
+pub mod claim_label;
 pub mod claiming;
 pub mod claims;
 pub mod exact_versions;
