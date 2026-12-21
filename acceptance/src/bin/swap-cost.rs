@@ -9,6 +9,7 @@ use std::sync::mpsc;
 use std::thread;
 
 use acceptance::{Failure, Outcome};
+use debar::for_the_crates_own_tests::scan_stream_holding_its_image_while_the_stream_is_read;
 use debar::{EffectiveSettings, GivenSettings, Image, ImageCheck, Scanner};
 
 const USAGE: &str = "usage: swap-cost [--end-before-the-open|--end-after-the-open] [--retain-heap BYTES] [--retain-a-thread] [--touch-reserved BYTES] [--per-scan-allocation BYTES] SERVED NEWER CORPUS_FILE...\n  Opens the image at SERVED and, while a scan holds that image, scans the corpus on it, publishes NEWER at SERVED,\n  opens it and scans the corpus on it. Prints, with one image and with both, the summed size of the private writable\n  mappings and the private pages committed in them, whether the heap region is present, the 64 MiB allocator arenas reserved and the threads. Under\n  callgrind, the endings around the open count its instructions by their difference. --retain-heap and\n  --retain-a-thread hold BYTES of heap, written in a mapping of their own, or a thread, from the newer image's scans on; --touch-reserved reserves BYTES\n  of heap in a mapping of their own, untouched before the first reading, and writes to them before the second. --per-scan-allocation holds BYTES of heap while each batch of scans runs,\n  as a per-scan allocation that grew by that much would.";
@@ -117,7 +118,8 @@ fn switch_while_a_scan_holds_the_older(
         let (started, has_started) = mpsc::channel();
         let (release, released) = mpsc::channel::<()>();
         let holding = scope.spawn(move || {
-            per_scan.scan_stream(
+            scan_stream_holding_its_image_while_the_stream_is_read(
+                per_scan,
                 &mut HeldUntilReleased {
                     started,
                     released,

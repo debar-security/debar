@@ -19,8 +19,13 @@ What a running scanner, the library and every program built on it, does when a n
 
 ## Every Result Names The One Image Its Scan Used
 
-- A scan started before a switch finishes on the image it started with.
+- A scan that took its image before a switch finishes on that image.
 - While images are published and taken, each result names one image and holds the detections that image gives the file.
+
+## A Scan Takes Its Image Only Once It Holds The File It Scans
+
+- A scan of a stream takes the image current once it holds the whole stream, in every folder, so a sender however slow or stalled holds no image while it sends.
+- A scan holds its image only while it scans the file it holds.
 
 ## A Scanner Holds At Most Two Images
 

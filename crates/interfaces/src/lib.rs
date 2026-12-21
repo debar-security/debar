@@ -67,4 +67,5 @@ pub mod for_the_debar_program {
 pub mod for_the_crates_own_tests {
     pub use crate::comparison_report::{ComparisonReportError, write_comparison_report};
     pub use crate::file_results::file_result;
+    pub use crate::scanner::scan_stream_holding_its_image_while_the_stream_is_read;
 }

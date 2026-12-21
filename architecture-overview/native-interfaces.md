@@ -61,7 +61,7 @@ Piece 8 owns the image a running process scans with, format-neutral and in the l
 
 Piece 9 only calls it:
 
-- **A scan takes its image from the swap at admission** and gives it back when it ends, so every scan the daemon runs uses one image, and the daemon's own drain on `SIGTERM` is independent of an image drain.
+- **A scan takes its image from the swap once it holds the file it scans** (for a stream, once the whole stream is read) and gives it back when it ends, so a client sending slowly or not at all holds no image, so every scan the daemon runs uses one image, and the daemon's own drain on `SIGTERM` is independent of an image drain.
 - **The daemon gives the swap its points between scans,** wherever the swap's interface asks for them, and never opens, maps or swaps an image itself.
 - **A package's reload command means "check now":** it asks the swap to check at once, and replies as its protocol says without waiting for the result.
 - **Readiness and results report what the swap reports:** every result names its image, and `/ready` gives the current image's digest, its databases' versions, its signatures' age and a new image's failure to open, so a stale scanner is visible. A process is ready once its first image is mapped; a later failure to open a new image, and signatures older than `image.stale-after`, are reported there and never make `/ready` fail.
